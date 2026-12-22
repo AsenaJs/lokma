@@ -18,6 +18,12 @@ pub mod zstd_stages;
 use std::io::BorrowedCursor;
 
 unsafe extern "C" {
+    fn highway_bswap16(data: *mut u8, len: usize);
+
+    fn highway_bswap32(data: *mut u8, len: usize);
+
+    fn highway_bswap64(data: *mut u8, len: usize);
+
     fn highway_index_of_char(haystack: *const u8, haystack_len: usize, needle: u8) -> usize;
 
     fn highway_last_index_of_char(haystack: *const u8, haystack_len: usize, needle: u8) -> usize;
@@ -595,6 +601,59 @@ pub fn memrmem16(haystack: &[u16], needle: &[u16]) -> Option<usize> {
         let found = match_at(result);
         debug_assert!(found.is_none_or(|i| haystack[i..].starts_with(needle)));
         found
+    }
+}
+
+/// [`memmem16`] of 16-bit units that may lie at odd addresses. The result counts units. The kernel
+/// gets two readable ranges of that many units and reads them with unaligned loads.
+pub fn memmem16_unaligned(haystack: &[[u8; 2]], needle: &[[u8; 2]]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if haystack.len() < needle.len() {
+        return None;
+    }
+    let result = unsafe {
+        highway_memmem16(
+            haystack.as_ptr().cast(),
+            haystack.len(),
+            needle.as_ptr().cast(),
+            needle.len(),
+        )
+    };
+    match_at(result)
+}
+
+/// [`memrmem16`] of 16-bit units that may lie at odd addresses, sound as [`memmem16_unaligned`] is.
+/// The result counts units.
+pub fn memrmem16_unaligned(haystack: &[[u8; 2]], needle: &[[u8; 2]]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(haystack.len());
+    }
+    if haystack.len() < needle.len() {
+        return None;
+    }
+    let result = unsafe {
+        highway_memrmem16(
+            haystack.as_ptr().cast(),
+            haystack.len(),
+            needle.as_ptr().cast(),
+            needle.len(),
+        )
+    };
+    match_at(result)
+}
+
+/// Reverses the bytes of every 2, 4 or 8 byte group. `data.len()` is a multiple of `WIDTH`. The
+/// kernels get `data.len()` writable bytes.
+pub fn swap_bytes<const WIDTH: usize>(data: &mut [u8]) {
+    let (pointer, length) = (data.as_mut_ptr(), data.len());
+    unsafe {
+        match WIDTH {
+            2 => highway_bswap16(pointer, length),
+            4 => highway_bswap32(pointer, length),
+            _ => highway_bswap64(pointer, length),
+        }
     }
 }
 

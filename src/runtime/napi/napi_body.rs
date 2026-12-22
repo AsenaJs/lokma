@@ -4722,7 +4722,6 @@ pub(crate) fn fix_dead_code_elimination() {
         posix_platform_specific_v8_apis::_ZN2v812HeapProfiler25StartSamplingHeapProfilerEmiNS0_13SamplingFlagsE,
     );
 
-    keep_symbols!(crate::node::buffer::BufferVectorized::fill);
 }
 
 // ──────────────────────────────────────────────────────────────────────────

@@ -99,6 +99,12 @@ pub(crate) mod win_watcher;
 #[path = "node/buffer.rs"]
 pub(crate) mod buffer;
 
+#[path = "node/node_buffer/mod.rs"]
+pub(crate) mod node_buffer;
+
+#[path = "node/string_decoder.rs"]
+pub(crate) mod string_decoder;
+
 #[path = "node/histogram.rs"]
 pub(crate) mod histogram;
 
