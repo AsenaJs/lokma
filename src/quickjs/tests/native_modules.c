@@ -154,6 +154,52 @@ char *mi_heap_dump_json(bool with_blocks, bool hide_addresses)
     return strdup(with_blocks ? "\"with blocks\"" : "\"without\"");
 }
 
+static char time_zone[64];
+
+bool JSGlobalObject__setTimeZone(JSContext *realm, const EncodedSlice *zone)
+{
+    static const char *const known[] = { "", "UTC", "GMT", "Europe/Istanbul" };
+    for (size_t i = 0; i < countof(known); i++) {
+        if (strlen(known[i]) == zone->len && !memcmp((const void *)((uintptr_t)zone->ptr & LK_SLICE_POINTER), known[i], zone->len)) {
+            strcpy(time_zone, known[i]);
+            return true;
+        }
+    }
+    return false;
+}
+
+static JSClassID instance_class;
+static size_t instance_struct_size = 40;
+
+static size_t reports_the_struct(const void *payload)
+{
+    return *(const size_t *)payload;
+}
+
+static size_t reports_twice_the_struct(const void *payload)
+{
+    return 2 * reports_the_struct(payload);
+}
+
+static const BindgenClass base_type = { .cell_size = 24, .struct_size = &instance_struct_size, .estimated_size = reports_the_struct };
+static const BindgenClass both_type
+    = { .cell_size = 24, .struct_size = &instance_struct_size, .estimated_size = reports_the_struct, .memory_cost = reports_twice_the_struct };
+static const BindgenClass derived_type = { .base = &base_type, .cell_size = 100 };
+static const BindgenClass silent_type = { .cell_size = 32 };
+static const BindgenClass *instance_type;
+static size_t instance_payload = 1000;
+static bool instance_has_no_payload;
+
+const BindgenClass *bindgen_class_of(LkValue v)
+{
+    return JS_GetClassID(lk_decode(v)) == instance_class ? instance_type : NULL;
+}
+
+void *bindgen_payload(LkValue v, const BindgenClass *type)
+{
+    return instance_has_no_payload ? NULL : &instance_payload;
+}
+
 static void gives_the_default_export(void)
 {
     give("types", lk_native_module_NodeUtilTypes(ctx));
@@ -190,7 +236,7 @@ static void nothing_was_compiled_ahead_of_time(void)
 static void gives_what_the_engine_can_answer(void)
 {
     give("jsc", lk_native_module_BunJSC(ctx));
-    CHECK(holds("Object.keys(jsc).length === 15 && Object.entries(jsc).every(([name, f]) => f.name === name && f.length === 1)"));
+    CHECK(holds("Object.keys(jsc).length === 32 && Object.entries(jsc).every(([name, f]) => f.name === name && f.length === 1)"));
     CHECK(holds("jsc.serialize() === 'serialized' && jsc.deserialize() === 'deserialized' && jsc.generateHeapSnapshotForDebugging() === 'snapshot'"));
     CHECK(holds("jsc.percentAvailableMemoryInUse() === null && jsc.heapSize() === 100"));
     CHECK(holds("jsc.gcAndSweep() === 101 && jsc.fullGC() === 102 && jsc.edenGC() === 103"));
@@ -201,6 +247,161 @@ static void gives_what_the_engine_can_answer(void)
     CHECK(js("jsc.drainMicrotasks()") == LK_EMPTY);
     CHECK(threw("TypeError"));
     draining_stops = false;
+}
+
+static void answers_as_a_bun_without_a_jit(void)
+{
+    CHECK(holds("[jsc.noInline, jsc.noFTL, jsc.noOSRExitFuzzing, jsc.optimizeNextInvocation].every(f => f() === undefined && f(f) === undefined && f(1) === undefined)"));
+    CHECK(holds("globalThis.plain = function () {}; [plain, () => 1, class {}, async () => {}, function* () {}, async function* () {}, ({ m() {} }).m]"
+                ".every(f => jsc.numberOfDFGCompiles(f) === 1000000)"));
+    CHECK(holds("[Math.max, plain.bind(), new Proxy(plain, {}), {}, 1, 'plain', undefined, null].every(v => jsc.numberOfDFGCompiles(v) === 0)"));
+    CHECK(holds("jsc.numberOfDFGCompiles() === undefined && jsc.reoptimizationRetryCount() === undefined"));
+    CHECK(holds("jsc.reoptimizationRetryCount(plain) === 0 && jsc.reoptimizationRetryCount(1) === 0"));
+    CHECK(holds("jsc.totalCompileTime() === 0 && jsc.totalCompileTime(plain) === 0 && jsc.bytecodeOrderStats() === null"));
+}
+
+static void describes_values(void)
+{
+    CHECK(holds("jsc.describe !== jsc.jscDescribe && jsc.describe() === undefined"));
+    CHECK(holds("[undefined, null, true, false].map(v => jsc.describe(v)).join() === 'Undefined,Null,True,False'"));
+    CHECK(holds("jsc.jscDescribe(1) === 'Int32: 1' && jsc.jscDescribe(-5) === 'Int32: -5'"));
+    CHECK(holds("jsc.jscDescribe(Math.fround(1)) === 'Int32: 1'"));
+    CHECK(holds("jsc.jscDescribe(-0) === 'Double: -9223372036854775808, -0.000000' && jsc.jscDescribe(1.5) === 'Double: 4609434218613702656, 1.500000'"));
+    CHECK(holds("jsc.jscDescribe(1.7976931348623157e308).endsWith('.000000')"));
+    CHECK(holds("jsc.jscDescribe(5n) === 'BigInt[short]: 5' && jsc.jscDescribe(-5n) === 'BigInt[short]: -5'"));
+    CHECK(holds("/^BigInt\\[heap-allocated\\]: addr=0x[0-9a-f]+, length=\\d+, sign=false$/.test(jsc.jscDescribe(2n ** 200n))"));
+    CHECK(holds("jsc.jscDescribe(-(2n ** 200n)).endsWith('sign=true')"));
+    CHECK(holds("/^Symbol: 0x[0-9a-f]+$/.test(jsc.jscDescribe(Symbol('s')))"));
+    CHECK(holds("jsc.jscDescribe('abc') === 'String (atomic),8Bit:(1),length:(3): abc'"));
+    CHECK(holds("jsc.jscDescribe('\\u0161\\u20ac') === 'String (atomic),8Bit:(0),length:(2): \\u0161\\u20ac'"));
+    CHECK(holds("jsc.jscDescribe(String(123456789)) === 'String,8Bit:(1),length:(9): 123456789'"));
+    CHECK(holds("jsc.jscDescribe('a\\0b') === 'String (atomic),8Bit:(1),length:(3): a\\0b'"));
+}
+
+static void describes_a_rope_without_reading_it(void)
+{
+    CHECK(holds("globalThis.half = 'y'.repeat(9000); globalThis.tied = half + half; jsc.jscDescribe(tied) === 'String (rope) (unresolved),8Bit:(1),length:(18000)'"));
+    CHECK(holds("jsc.isRope(tied)"));
+    CHECK(holds("globalThis.wide = '\\u0161' + half + half; jsc.jscDescribe(wide) === 'String (rope) (unresolved),8Bit:(0),length:(18001)'"));
+    CHECK(holds("tied.charCodeAt(9000) === 121 && jsc.jscDescribe(tied) === 'String,8Bit:(1),length:(18000): ' + tied"));
+}
+
+static void describes_an_object_by_its_shape(void)
+{
+    CHECK(holds("globalThis.number = text => /StructureID: (\\d+)$/.exec(jsc.jscDescribe(text))[1]; "
+                "globalThis.first = { a: 1, b: 2 }; globalThis.second = { a: 3, b: 4 }; "
+                "number(first) === number(second) && number(first) !== number({ b: 1 })"));
+    CHECK(holds("/^Object: 0x[0-9a-f]+ \\(Structure 0x[0-9a-f]+:\\[0x[0-9a-f]+, Object, \\{a:0, b:1\\}, Proto:0x[0-9a-f]+\\]\\), StructureID: \\d+$/.test(jsc.jscDescribe(first))"));
+    CHECK(holds("/0x[0-9a-f]+/.exec(jsc.jscDescribe(first))[0] === /0x[0-9a-f]+/.exec(jsc.jscDescribe(first))[0]"));
+    CHECK(holds("/0x[0-9a-f]+/.exec(jsc.jscDescribe(first))[0] !== /0x[0-9a-f]+/.exec(jsc.jscDescribe(second))[0]"));
+    CHECK(holds("delete first.a; jsc.jscDescribe(first).includes('{b:')"));
+    CHECK(holds("jsc.jscDescribe({ [Symbol('key')]: 1, '\\u0161': 2 }).includes('{key:0, \\u0161:1}')"));
+    CHECK(holds("!jsc.jscDescribe(Object.create(null)).includes('Proto') && jsc.jscDescribe(Object.create(null)).includes(', Object, {}')"));
+    CHECK(holds("/\\{(.*?)\\}/.exec(jsc.jscDescribe({}))[1] === ''"));
+    CHECK(holds("[[[], 'Array'], [new Map, 'Map'], [new Date, 'Date'], [() => 1, 'Function'], [new Proxy({}, { get() { throw 1 } }), 'ProxyObject'], "
+                "[new Uint8Array(1), 'Uint8Array']].every(([v, name]) => jsc.jscDescribe(v).includes(`, ${name}, `))"));
+}
+
+static void describes_the_elements_of_an_array(void)
+{
+    CHECK(holds("jsc.describeArray !== jsc.jscDescribeArray && jsc.jscDescribeArray() === undefined"));
+    CHECK(holds("[1, 'a', 1n, null, undefined, Symbol()].every(v => jsc.jscDescribeArray(v) === '<not object>')"));
+    CHECK(holds("[{}, { 0: 1, length: 1 }, new Uint8Array(4), () => 1].every(v => jsc.jscDescribeArray(v) === '<Elements: (nil); public length: 0; vector length: 0>')"));
+    CHECK(holds("globalThis.parts = v => /^<Elements: (0x[0-9a-f]+|\\(nil\\)); public length: (\\d+); vector length: (\\d+)>$/.exec(jsc.describeArray(v)).slice(1); "
+                "const [at, length, room] = parts([1, 2, 3]); at.startsWith('0x') && length === '3' && +room >= 3"));
+    CHECK(holds("const sparse = []; sparse[100000] = 1; parts(sparse).join() === '(nil),100001,0'"));
+    CHECK(holds("const huge = []; huge.length = 4294967295; parts(huge)[1] === '4294967295'"));
+    CHECK(holds("const long = []; long.length = 100; parts(long)[1] === '100' && +parts(long)[2] < 100"));
+}
+
+static double size_of(const char *expression)
+{
+    char source[256];
+    snprintf(source, sizeof(source), "jsc.estimateShallowMemoryUsageOf(%s)", expression);
+    double size = -1;
+    JS_ToFloat64(ctx, &size, lk_decode(js(source)));
+    return size;
+}
+
+static void estimates_what_a_value_holds(void)
+{
+    static const char *const without_cell[] = { "", "undefined", "null", "1", "1.5", "true", "5n" };
+    for (size_t i = 0; i < countof(without_cell); i++)
+        CHECK(size_of(without_cell[i]) == 0);
+    CHECK(size_of("'a'.repeat(100)") == size_of("''") + 100);
+    CHECK(size_of("'\\u0161'.repeat(100)") == size_of("''") + 200 - 1);
+    CHECK(size_of("half + half") == sizeof(JSStringRope));
+    CHECK(size_of("Symbol('abc')") > 0 && size_of("2n ** 200n") > size_of("2n ** 70n"));
+    CHECK(size_of("({})") >= sizeof(JSObject));
+    CHECK(size_of("({ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 })") > size_of("({})"));
+    CHECK(size_of("({ a: 'x'.repeat(1000) })") == size_of("({ a: 1 })"));
+    CHECK(size_of("new Array(1000).fill(1)") >= size_of("[]") + 1000 * sizeof(JSValue));
+    CHECK(size_of("new ArrayBuffer(1000)") >= size_of("new ArrayBuffer(0)") + 1000);
+    CHECK(size_of("new SharedArrayBuffer(1000)") >= 1000);
+    CHECK(size_of("new Uint8Array(1000)") == size_of("new Uint8Array(1)"));
+    CHECK(size_of("new Map([[1, 2], [3, 4]])") > size_of("new Map"));
+    CHECK(size_of("new Set([1, 2])") > size_of("new Set"));
+    CHECK(size_of("(function () { let a = 1, b = 2; return () => a + b })()") > size_of("() => 1"));
+    CHECK(size_of("plain.bind(null, 1, 2, 3)") > size_of("plain.bind(null)"));
+    CHECK(size_of("Promise.resolve()") > size_of("({})") && size_of("Math.max") >= sizeof(JSObject));
+    CHECK(size_of("(function () { return arguments })(1, 2, 3)") > size_of("(function () { return arguments })()"));
+}
+
+static void adds_what_a_generated_class_reports(void)
+{
+    JSClassDef definition = { .class_name = "Reporting" };
+    JS_NewClassID(rt, &instance_class);
+    JS_NewClass(rt, instance_class, &definition);
+    JSValue object = JS_NewObjectClass(ctx, instance_class);
+    static int opaque;
+    JS_SetOpaque(object, &opaque);
+    give("reporting", lk_own(ctx, object));
+    instance_type = NULL;
+    double plain = size_of("reporting");
+    size_t instance = offsetof(LkInstance, class_info);
+    instance_type = &silent_type;
+    CHECK(size_of("reporting") == plain + instance + 32);
+    instance_type = &base_type;
+    CHECK(size_of("reporting") == plain + instance + 24 + 40 + 1000);
+    instance_type = &both_type;
+    CHECK(size_of("reporting") == plain + instance + 24 + 40 + 2000);
+    instance_type = &derived_type;
+    CHECK(size_of("reporting") == plain + instance + 100 + 1000);
+    instance_has_no_payload = true;
+    CHECK(size_of("reporting") == plain + instance + 100);
+    instance_has_no_payload = false;
+    instance_type = &base_type;
+    JS_SetOpaque(object, NULL);
+    CHECK(size_of("reporting") == plain);
+    js("delete globalThis.reporting");
+}
+
+static void seeds_math_random(void)
+{
+    CHECK(holds("const seed = jsc.getRandomSeed(); Number.isInteger(seed) && seed >= 0 && seed < 2 ** 32 && jsc.getRandomSeed() === seed"));
+    CHECK(holds("jsc.setRandomSeed(jsc.getRandomSeed()) === undefined"));
+    CHECK(holds("globalThis.draw = seed => { jsc.setRandomSeed(seed); return [Math.random(), Math.random(), Math.random()].join() }; draw(7) === draw(7)"));
+    CHECK(holds("draw(7) !== draw(8) && draw(0) === draw() && new Set(draw(0).split()).size === 1"));
+    CHECK(holds("jsc.setRandomSeed(5); Math.random(); jsc.getRandomSeed() === 5"));
+    CHECK(holds("[[-1, 4294967295], [2 ** 32 + 7, 7], ['12', 12], [1.9, 1], [undefined, 0]].every(([given, kept]) => (jsc.setRandomSeed(given), jsc.getRandomSeed() === kept))"));
+    CHECK(js("jsc.setRandomSeed(1n)") == LK_EMPTY);
+    CHECK(threw("TypeError"));
+    CHECK(js("jsc.setRandomSeed({ valueOf() { throw new RangeError() } })") == LK_EMPTY);
+    CHECK(threw("RangeError"));
+    CHECK(holds("jsc.getRandomSeed() === 0"));
+}
+
+static void sets_the_time_zone(void)
+{
+    CHECK(holds("jsc.setTimeZone !== jsc.setTimezone && jsc.setTimeZone('Europe/Istanbul') === 'Europe/Istanbul'") && !strcmp(time_zone, "Europe/Istanbul"));
+    CHECK(holds("jsc.setTimezone('UTC') === 'Etc/UTC' && jsc.setTimeZone('GMT') === 'Etc/GMT' && jsc.setTimeZone('') === ''") && !*time_zone);
+    static const char *const refused[] = { "jsc.setTimeZone()", "jsc.setTimeZone(1)", "jsc.setTimeZone(new String('UTC'))" };
+    for (size_t i = 0; i < countof(refused); i++) {
+        CHECK(js(refused[i]) == LK_EMPTY);
+        CHECK(threw("TypeError") && holds("thrown.message === 'setTimeZone requires a timezone string'"));
+    }
+    CHECK(js("jsc.setTimeZone('Nope/Zone')") == LK_EMPTY);
+    CHECK(threw("TypeError") && holds("thrown.message === 'Invalid timezone: \"Nope/Zone\"'"));
 }
 
 static void tells_a_rope_until_it_is_read(void)
@@ -281,6 +482,15 @@ RUN_TESTS({ "gives the default export", gives_the_default_export },
     { "nothing was compiled ahead of time", nothing_was_compiled_ahead_of_time },
     { "gives what the engine can answer", gives_what_the_engine_can_answer },
     { "tells a rope until it is read", tells_a_rope_until_it_is_read },
+    { "answers as a Bun without a JIT", answers_as_a_bun_without_a_jit },
+    { "describes values", describes_values },
+    { "describes a rope without reading it", describes_a_rope_without_reading_it },
+    { "describes an object by its shape", describes_an_object_by_its_shape },
+    { "describes the elements of an array", describes_the_elements_of_an_array },
+    { "estimates what a value holds", estimates_what_a_value_holds },
+    { "adds what a generated class reports", adds_what_a_generated_class_reports },
+    { "seeds Math.random", seeds_math_random },
+    { "sets the time zone", sets_the_time_zone },
     { "names the script that calls", names_the_script_that_calls },
     { "counts the heap", counts_the_heap },
     { "orders counts as JavaScriptCore", orders_counts_as_javascriptcore })

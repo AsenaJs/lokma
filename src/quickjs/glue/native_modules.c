@@ -1,4 +1,5 @@
 #include "../lokma.h"
+#include "../bindgen.h"
 #include "../builtins.h"
 #include "../realm.h"
 
@@ -18,6 +19,7 @@ LkValue lk_heap_snapshot(JSContext *ctx, LkCallFrame *frame);
 LkValue *lk_strong_values(JSRuntime *rt, size_t *count);
 int getRSS(size_t *rss);
 int getPeakRSS(size_t *peak);
+bool JSGlobalObject__setTimeZone(JSContext *ctx, const EncodedSlice *time_zone);
 void mi_free(void *pointer);
 void mi_collect(bool force);
 void mi_process_info(size_t *elapsed, size_t *user, size_t *system, size_t *rss, size_t *peak_rss, size_t *commit, size_t *peak_commit, size_t *page_faults);
@@ -371,6 +373,324 @@ static LkValue native_modules_heap_stats(JSContext *ctx, LkCallFrame *frame)
     return stats;
 }
 
+/// quickjs-ng has no JIT. The answer of a Bun whose JIT is off, to whatever it is asked about.
+static LkValue native_modules_leave_the_compiler(JSContext *ctx, LkCallFrame *frame)
+{
+    return LK_UNDEFINED;
+}
+
+/// A Bun without a JIT says 1000000 for a function that has bytecode, so that a loop which waits for the optimizing compiler
+/// ends. quickjs-ng makes the bytecode of a function when it reads the script, so here that holds for one that never ran too.
+static LkValue native_modules_number_of_dfg_compiles(JSContext *ctx, LkCallFrame *frame)
+{
+    if (!frame->argc)
+        return LK_UNDEFINED;
+    JSValueConst value = lk_decode(frame->argv[0]);
+    bool has_bytecode = JS_IsObject(value) && js_class_has_bytecode(JS_VALUE_GET_OBJ(value)->class_id);
+    return lk_peek(JS_NewInt32(ctx, has_bytecode ? 1000000 : 0));
+}
+
+/// Nothing is optimized, so nothing is optimized a second time.
+static LkValue native_modules_reoptimization_retry_count(JSContext *ctx, LkCallFrame *frame)
+{
+    return frame->argc ? lk_peek(JS_NewInt32(ctx, 0)) : LK_UNDEFINED;
+}
+
+/// No time is spent compiling to machine code.
+static LkValue native_modules_total_compile_time(JSContext *ctx, LkCallFrame *frame)
+{
+    return lk_peek(JS_NewInt32(ctx, 0));
+}
+
+/// No executable has bytecode that an order file arranged, which is the case in which JavaScriptCore answers `null`.
+static LkValue native_modules_bytecode_order_stats(JSContext *ctx, LkCallFrame *frame)
+{
+    return LK_NULL;
+}
+
+static __attribute__((format(printf, 2, 3))) void native_modules_write(StringBuffer *text, const char *format, ...)
+{
+    char part[512];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(part, sizeof(part), format, arguments);
+    va_end(arguments);
+    string_buffer_puts8(text, part);
+}
+
+static void native_modules_write_atom(JSContext *ctx, StringBuffer *text, JSAtom atom)
+{
+    string_buffer_concat_value_free(text, JS_AtomToString(ctx, atom));
+}
+
+/// A rope that nobody has read is not read for its description, which would end it being one.
+static void native_modules_describe_string(StringBuffer *text, JSValueConst value)
+{
+    while (JS_VALUE_GET_TAG(value) == JS_TAG_STRING_ROPE) {
+        const JSStringRope *rope = JS_VALUE_GET_STRING_ROPE(value);
+        if (JS_VALUE_GET_TAG(rope->right) != JS_TAG_STRING || JS_VALUE_GET_STRING(rope->right)->len != 0) {
+            native_modules_write(text, "String (rope) (unresolved),8Bit:(%d),length:(%" PRIu32 ")", !rope->is_wide_char, rope->len);
+            return;
+        }
+        value = rope->left;
+    }
+    JSString *string = JS_VALUE_GET_STRING(value);
+    native_modules_write(text, "String%s,8Bit:(%d),length:(%" PRIu32 "): ", string->atom_type ? " (atomic)" : "",
+        !string->is_wide_char, (uint32_t)string->len);
+    string_buffer_concat(text, string, 0, string->len);
+}
+
+/// What JavaScriptCore calls a structure is a shape here: objects that have the same one share its number.
+static void native_modules_describe_object(JSContext *ctx, StringBuffer *text, const JSObject *object)
+{
+    JSShape *shape = object->shape;
+    native_modules_write(text, "Object: 0x%" PRIxPTR " (Structure 0x%" PRIxPTR ":[0x%" PRIxPTR ", ", (uintptr_t)object,
+        (uintptr_t)shape, (uintptr_t)shape);
+    if (object->class_id == JS_CLASS_PROXY)
+        native_modules_write(text, "ProxyObject");
+    else
+        native_modules_write_atom(ctx, text, ctx->rt->class_array[object->class_id].class_name);
+    native_modules_write(text, ", {");
+    const char *separator = "";
+    for (int i = 0; i < shape->prop_count; i++) {
+        JSAtom name = get_shape_prop(shape)[i].atom;
+        if (name == JS_ATOM_NULL)
+            continue;
+        native_modules_write(text, "%s", separator);
+        native_modules_write_atom(ctx, text, name);
+        native_modules_write(text, ":%d", i);
+        separator = ", ";
+    }
+    native_modules_write(text, "}");
+    if (shape->proto)
+        native_modules_write(text, ", Proto:0x%" PRIxPTR, (uintptr_t)shape->proto);
+    native_modules_write(text, "]), StructureID: %" PRIuPTR, (uintptr_t)shape);
+}
+
+static LkValue native_modules_describe(JSContext *ctx, LkCallFrame *frame)
+{
+    if (!frame->argc)
+        return LK_UNDEFINED;
+    JSValueConst value = lk_decode(frame->argv[0]);
+    StringBuffer text;
+    if (string_buffer_init(ctx, &text, 64))
+        return LK_EMPTY;
+    switch (JS_VALUE_GET_NORM_TAG(value)) {
+    case JS_TAG_UNDEFINED:
+        native_modules_write(&text, "Undefined");
+        break;
+    case JS_TAG_NULL:
+        native_modules_write(&text, "Null");
+        break;
+    case JS_TAG_BOOL:
+        native_modules_write(&text, JS_VALUE_GET_BOOL(value) ? "True" : "False");
+        break;
+    case JS_TAG_INT:
+        native_modules_write(&text, "Int32: %" PRId32, JS_VALUE_GET_INT(value));
+        break;
+    case JS_TAG_FLOAT64: {
+        double number = JS_VALUE_GET_FLOAT64(value);
+        int64_t bits;
+        memcpy(&bits, &number, sizeof(bits));
+        native_modules_write(&text, "Double: %" PRId64 ", %f", bits, number);
+        break;
+    }
+    case JS_TAG_SHORT_BIG_INT:
+        native_modules_write(&text, "BigInt[short]: %" PRId64, (int64_t)JS_VALUE_GET_SHORT_BIG_INT(value));
+        break;
+    case JS_TAG_BIG_INT: {
+        const JSBigInt *number = JS_VALUE_GET_PTR(value);
+        native_modules_write(&text, "BigInt[heap-allocated]: addr=0x%" PRIxPTR ", length=%" PRIu32 ", sign=%s", (uintptr_t)number,
+            number->len, (js_slimb_t)number->tab[number->len - 1] < 0 ? "true" : "false");
+        break;
+    }
+    case JS_TAG_SYMBOL:
+        native_modules_write(&text, "Symbol: 0x%" PRIxPTR, (uintptr_t)JS_VALUE_GET_PTR(value));
+        break;
+    case JS_TAG_STRING:
+    case JS_TAG_STRING_ROPE:
+        native_modules_describe_string(&text, value);
+        break;
+    case JS_TAG_OBJECT:
+        native_modules_describe_object(ctx, &text, JS_VALUE_GET_OBJ(value));
+        break;
+    default:
+        native_modules_write(&text, "Cell: 0x%" PRIxPTR, (uintptr_t)JS_VALUE_GET_PTR(value));
+        break;
+    }
+    return lk_own(ctx, string_buffer_end(&text));
+}
+
+/// The elements of an array that has them side by side: where they are, and for how many there is room. Every other object,
+/// and an array that keeps its elements as properties, has no such memory.
+static LkValue native_modules_describe_array(JSContext *ctx, LkCallFrame *frame)
+{
+    if (!frame->argc)
+        return LK_UNDEFINED;
+    JSValueConst value = lk_decode(frame->argv[0]);
+    if (!JS_IsObject(value))
+        return lk_own(ctx, JS_NewString(ctx, "<not object>"));
+    const JSObject *object = JS_VALUE_GET_OBJ(value);
+    const void *elements = NULL;
+    uint32_t length = 0, room = 0;
+    if (object->class_id == JS_CLASS_ARRAY) {
+        JSValueConst stored = object->prop[0].u.value;
+        length = JS_VALUE_GET_TAG(stored) == JS_TAG_INT ? (uint32_t)JS_VALUE_GET_INT(stored) : (uint32_t)JS_VALUE_GET_FLOAT64(stored);
+        if (object->fast_array) {
+            elements = object->u.array.u.values;
+            room = object->u.array.u1.size;
+        }
+    }
+    char address[32] = "(nil)", text[128];
+    if (elements)
+        snprintf(address, sizeof(address), "0x%" PRIxPTR, (uintptr_t)elements);
+    snprintf(text, sizeof(text), "<Elements: %s; public length: %" PRIu32 "; vector length: %" PRIu32 ">", address, length, room);
+    return lk_own(ctx, JS_NewString(ctx, text));
+}
+
+static size_t native_modules_string_size(const JSString *string)
+{
+    size_t characters = ((size_t)string->len << string->is_wide_char) + !string->is_wide_char;
+    if (string->kind == JS_STRING_KIND_SLICE)
+        return sizeof(JSString) + sizeof(JSStringSlice);
+    if (string->kind == JS_STRING_KIND_INDIRECT)
+        return sizeof(JSString) + sizeof(void *) + characters;
+    return sizeof(JSString) + characters;
+}
+
+/// What the engine holds for the object itself. What it refers to is not counted.
+static size_t native_modules_object_size(const JSObject *object)
+{
+    size_t size = sizeof(*object) + (size_t)object->shape->prop_size * sizeof(JSProperty);
+    switch (object->class_id) {
+    case JS_CLASS_ARRAY:
+        return size + (object->fast_array ? (size_t)object->u.array.u1.size * sizeof(JSValue) : 0);
+    case JS_CLASS_ARGUMENTS:
+        return size + (object->fast_array ? (size_t)object->u.array.count * sizeof(JSValue) : 0);
+    case JS_CLASS_MAPPED_ARGUMENTS:
+        return size + (object->fast_array ? (size_t)object->u.array.count * sizeof(JSVarRef *) : 0);
+    case JS_CLASS_ARRAY_BUFFER:
+    case JS_CLASS_SHARED_ARRAY_BUFFER:
+        return size + sizeof(JSArrayBuffer) + object->u.array_buffer->byte_length;
+    case JS_CLASS_MAP:
+    case JS_CLASS_SET:
+    case JS_CLASS_WEAKMAP:
+    case JS_CLASS_WEAKSET: {
+        const JSMapState *map = object->u.map_state;
+        return size + sizeof(*map) + map->record_count * sizeof(JSMapRecord) + map->hash_size * sizeof(*map->hash_table);
+    }
+    case JS_CLASS_PROMISE:
+        return size + sizeof(JSPromiseData);
+    case JS_CLASS_BOUND_FUNCTION:
+        return size + sizeof(JSBoundFunction) + (size_t)object->u.bound_function->argc * sizeof(JSValue);
+    default:
+        if (js_class_has_bytecode(object->class_id))
+            return size + (size_t)object->u.func.function_bytecode->closure_var_count * sizeof(JSVarRef *);
+        if (object->class_id >= JS_CLASS_UINT8C_ARRAY && object->class_id <= JS_CLASS_DATAVIEW)
+            return size + sizeof(JSTypedArray);
+        return size;
+    }
+}
+
+/// The cell and the struct of a generated class, and what the class reports for them: `memory_cost`, else `estimated_size`.
+static size_t native_modules_instance_size(LkValue value, const BindgenClass *type)
+{
+    size_t size = offsetof(LkInstance, class_info) + type->cell_size + (type->struct_size ? *type->struct_size : 0);
+    while (type && !type->memory_cost && !type->estimated_size)
+        type = type->base;
+    const void *payload = type ? bindgen_payload(value, type) : NULL;
+    if (!payload)
+        return size;
+    return size + (type->memory_cost ? type->memory_cost : type->estimated_size)(payload);
+}
+
+static LkValue native_modules_estimate_shallow_memory_usage(JSContext *ctx, LkCallFrame *frame)
+{
+    JSValueConst value = frame->argc ? lk_decode(frame->argv[0]) : JS_UNDEFINED;
+    size_t size = 0;
+    switch (JS_VALUE_GET_NORM_TAG(value)) {
+    case JS_TAG_STRING:
+    case JS_TAG_SYMBOL:
+        size = native_modules_string_size(JS_VALUE_GET_PTR(value));
+        break;
+    case JS_TAG_STRING_ROPE:
+        size = sizeof(JSStringRope);
+        break;
+    case JS_TAG_BIG_INT:
+        size = sizeof(JSBigInt) + ((const JSBigInt *)JS_VALUE_GET_PTR(value))->len * sizeof(js_limb_t);
+        break;
+    case JS_TAG_OBJECT: {
+        const JSObject *object = JS_VALUE_GET_OBJ(value);
+        size = native_modules_object_size(object);
+        const BindgenClass *type = bindgen_class_of(frame->argv[0]);
+        if (type && object->u.opaque)
+            size += native_modules_instance_size(frame->argv[0], type);
+        break;
+    }
+    }
+    return lk_own(ctx, JS_NewInt64(ctx, size));
+}
+
+/// The seed of `Math.random` of a context. The engine keeps only the state that follows from it.
+typedef struct NativeModulesRandom {
+    uint32_t seed;
+    bool is_seeded;
+} NativeModulesRandom;
+
+static const LkStateOps native_modules_random_ops = { .size = sizeof(NativeModulesRandom) };
+
+/// SplitMix64 spreads the seed over the state of the engine's generator, which must not be zero.
+static void native_modules_seed(JSContext *ctx, NativeModulesRandom *random, uint32_t seed)
+{
+    uint64_t state = seed + 0x9e3779b97f4a7c15ull;
+    state = (state ^ state >> 30) * 0xbf58476d1ce4e5b9ull;
+    state = (state ^ state >> 27) * 0x94d049bb133111ebull;
+    state ^= state >> 31;
+    ctx->random_state = state ? state : 1;
+    *random = (NativeModulesRandom){ seed, true };
+}
+
+/// A context starts with a random state and no seed. The first one that is asked for is drawn from that state and applied, so
+/// that `setRandomSeed` with it repeats what follows.
+static LkValue native_modules_get_random_seed(JSContext *ctx, LkCallFrame *frame)
+{
+    NativeModulesRandom *random = lk_state(ctx, LK_UNIT_NATIVE_MODULES, &native_modules_random_ops);
+    if (!random->is_seeded)
+        native_modules_seed(ctx, random, ctx->random_state >> 32);
+    return lk_own(ctx, JS_NewInt64(ctx, random->seed));
+}
+
+static LkValue native_modules_set_random_seed(JSContext *ctx, LkCallFrame *frame)
+{
+    uint32_t seed;
+    if (JS_ToUint32(ctx, &seed, frame->argc ? lk_decode(frame->argv[0]) : JS_UNDEFINED))
+        return LK_EMPTY;
+    native_modules_seed(ctx, lk_state(ctx, LK_UNIT_NATIVE_MODULES, &native_modules_random_ops), seed);
+    return LK_UNDEFINED;
+}
+
+/// Returns the name of the zone as it was given: there is no table of the other names of a zone here, as ICU has one.
+static LkValue native_modules_set_time_zone(JSContext *ctx, LkCallFrame *frame)
+{
+    JSValueConst value = frame->argc ? lk_decode(frame->argv[0]) : JS_UNDEFINED;
+    if (!JS_IsString(value))
+        return lk_own(ctx, JS_ThrowTypeError(ctx, "setTimeZone requires a timezone string"));
+    size_t length;
+    const char *name = JS_ToCStringLen(ctx, &length, value);
+    if (!name)
+        return LK_EMPTY;
+    EncodedSlice zone = { (const unsigned char *)((uintptr_t)name | LK_SLICE_UTF8), length };
+    JSValue result;
+    if (!JSGlobalObject__setTimeZone(ctx, &zone))
+        result = JS_ThrowTypeError(ctx, "Invalid timezone: \"%s\"", name);
+    else if (!strcmp(name, "UTC") || !strcmp(name, "GMT"))
+        result = JS_NewString(ctx, *name == 'U' ? "Etc/UTC" : "Etc/GMT");
+    else
+        result = JS_NewStringLen(ctx, name, length);
+    JS_FreeCString(ctx, name);
+    return lk_own(ctx, result);
+}
+
 /// What quickjs-ng can answer. A missing name is `undefined` to `require` and a `SyntaxError` to `import`.
 LkValue lk_native_module_BunJSC(JSContext *ctx)
 {
@@ -393,6 +713,23 @@ LkValue lk_native_module_BunJSC(JSContext *ctx)
         { "serialize", bindgen_StructuredClone_jsSerialize },
         { "deserialize", bindgen_StructuredClone_jsDeserialize },
         { "percentAvailableMemoryInUse", native_modules_percent_available_memory_in_use },
+        { "noInline", native_modules_leave_the_compiler },
+        { "noFTL", native_modules_leave_the_compiler },
+        { "noOSRExitFuzzing", native_modules_leave_the_compiler },
+        { "optimizeNextInvocation", native_modules_leave_the_compiler },
+        { "numberOfDFGCompiles", native_modules_number_of_dfg_compiles },
+        { "reoptimizationRetryCount", native_modules_reoptimization_retry_count },
+        { "totalCompileTime", native_modules_total_compile_time },
+        { "bytecodeOrderStats", native_modules_bytecode_order_stats },
+        { "describe", native_modules_describe },
+        { "jscDescribe", native_modules_describe },
+        { "describeArray", native_modules_describe_array },
+        { "jscDescribeArray", native_modules_describe_array },
+        { "estimateShallowMemoryUsageOf", native_modules_estimate_shallow_memory_usage },
+        { "getRandomSeed", native_modules_get_random_seed },
+        { "setRandomSeed", native_modules_set_random_seed },
+        { "setTimeZone", native_modules_set_time_zone },
+        { "setTimezone", native_modules_set_time_zone },
     };
     LkValue exports = lk_own(ctx, JS_NewObject(ctx));
     for (size_t i = 0; i < countof(functions) && exports != LK_EMPTY; i++) {
