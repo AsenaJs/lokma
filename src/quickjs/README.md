@@ -45,6 +45,15 @@ There is one engine instance per thread. Its end closes every scope that is stil
 
 Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
 
+## Equality, matchers and snapshots
+
+`glue/test_runner.c` has what `bun:test` asks of the engine: deep equality, `toMatchObject`, the built-in matchers, the walk over the properties of a snapshot. `Bun.deepEquals`, `Bun.deepMatch` and `assert.deepStrictEqual` are the same comparison with other rules, so `functionBunDeepEquals`, `functionBunDeepMatch`, `JSC__JSValue__strictDeepEquals` and `Bun__deepEqualsNodeStrict` are there too.
+
+- An answer below zero means that an exception is pending. A comparison that threw is never "different".
+- Two objects whose shapes list only data properties are compared by those alone. As soon as one has an accessor, an index or a property that is made late, the enumerable names of the prototypes count as well. This is what JavaScriptCore does, and tests depend on it.
+- The values that are compared are collected first, because comparing runs code of the program.
+- `lk_mock_is_state` (unit `test-mock`) and `lk_crypto_keys_equal` (unit `crypto-key`) are asked about objects whose content is no property.
+
 ## Tests
 
 ```sh
