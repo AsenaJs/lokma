@@ -227,6 +227,10 @@ enum class CommonStringsForRust : uint8_t {
     fetchOptionUnix = 31,
     fetchOptionVerbose = 32,
     fetchBasic = 33,
+    mockedFunction = 34,
+    mockResultReturn = 35,
+    mockResultThrow = 36,
+    mockResultIncomplete = 37,
 };
 
 static JSC::JSValue toJS(Zig::GlobalObject* globalObject, CommonStringsForRust commonString)
@@ -301,6 +305,14 @@ static JSC::JSValue toJS(Zig::GlobalObject* globalObject, CommonStringsForRust c
         return commonStrings.fetchOptionVerboseString();
     case CommonStringsForRust::fetchBasic:
         return commonStrings.fetchBasicString();
+    case CommonStringsForRust::mockedFunction:
+        return commonStrings.mockedFunctionString();
+    case CommonStringsForRust::mockResultReturn:
+        return commonStrings.mockResultReturnString();
+    case CommonStringsForRust::mockResultThrow:
+        return commonStrings.mockResultThrowString();
+    case CommonStringsForRust::mockResultIncomplete:
+        return commonStrings.mockResultIncompleteString();
     default: {
         ASSERT_NOT_REACHED();
         return jsUndefined();

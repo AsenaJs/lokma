@@ -59,16 +59,10 @@ int32_t Bun__StringDecoder__encoding(JSContext *context, LkValue value)
 }
 
 static JSValue decode_symbol;
-static JSValue natives;
 
 LkValue lk_private_symbol(JSRuntime *engine, LkPrivateName name)
 {
     return lk_peek(name == LK_PRIVATE_decode ? decode_symbol : JS_UNDEFINED);
-}
-
-LkValue lk_builtins_natives(JSContext *context)
-{
-    return lk_peek(natives);
 }
 
 LkValue lk_builtin_function(JSContext *context, const char *name)
@@ -126,7 +120,6 @@ static void forget(const char *name)
 static void the_prototype_is_that_of_node(void)
 {
     decode_symbol = JS_NewPrivateSymbol(ctx, "decode");
-    natives = JS_NewObject(ctx);
     give("Buffer", lk_node_buffer_constructor(ctx));
     CHECK(holds("Object.getPrototypeOf(Buffer.prototype) === Uint8Array.prototype"));
     CHECK(holds("Object.getPrototypeOf(Buffer) === Uint8Array"));
@@ -470,13 +463,10 @@ static void a_decoder_can_hang_on_another_object(void)
 
 static void offers_what_other_units_read(void)
 {
-    CHECK(lk_node_buffer_install(ctx));
-    give("natives", lk_peek(natives));
-    CHECK(holds("natives.Buffer === Buffer"));
+    CHECK(getBufferConstructor(ctx) == js("Buffer"));
     give("module", lk_native_module_NodeStringDecoder(ctx));
     CHECK(holds("Object.keys(module).join() === 'StringDecoder' && module.StringDecoder === StringDecoder"));
-    CHECK(holds("natives = undefined; module = undefined; true"));
-    JS_FreeValue(ctx, natives);
+    CHECK(holds("module = undefined; true"));
     JS_FreeValue(ctx, decode_symbol);
 }
 

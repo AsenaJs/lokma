@@ -135,8 +135,6 @@
 #include "streams/JSReadableStreamBYOBRequest.h"
 #include "streams/JSReadableStreamDefaultController.h"
 #include "streams/JSReadableStreamDefaultReader.h"
-#include "JSReactElement.h"
-#include "BunMarkdownMeta.h"
 #include "sqlite/NodeSqlite.h"
 #include "JSStringDecoder.h"
 #include "ModuleGraph.h"
@@ -163,7 +161,6 @@
 #include "napi.h"
 #include "NodeDiagnosticsChannel.h"
 #include "NodeVM.h"
-#include "ProcessBindingConstants.h"
 #include "streams/BunStreamConsumers.h"
 #include "streams/WebStreamsInternals.h"
 #include "WebCoreJSBuiltins.h"
@@ -192,8 +189,6 @@
 #include "JSAsymmetricKeyObjectPrototype.h"
 #include "JSPublicKeyObject.h"
 #include "JSPrivateKeyObject.h"
-#include "JSS3File.h"
-#include "S3Error.h"
 #include "NodeValidator.h"
 #include "ProcessBindingHTTPParser.h"
 #include "node/NodeTimers.h"
@@ -568,6 +563,7 @@ static void setDefaultGlobalObject(JSC::VM& vm, Zig::GlobalObject* globalObject)
 
 // Declare the native functions for LazyProperty initializers
 extern "C" JSC::EncodedJSValue Bun__ProcessBinding__create(JSC::JSGlobalObject*, uint8_t);
+extern "C" JSC::EncodedJSValue ProcessBindingConstants__create(JSC::JSGlobalObject*);
 extern "C" JSC::EncodedJSValue BunObject__createBunStdin(JSC::JSGlobalObject*);
 extern "C" JSC::EncodedJSValue BunObject__createBunStderr(JSC::JSGlobalObject*);
 extern "C" JSC::EncodedJSValue BunObject__createBunStdout(JSC::JSGlobalObject*);
@@ -2677,7 +2673,6 @@ void GlobalObject::finishCreation(VM& vm)
         JSC::AOT::disallowEvaluation(this);
 
     m_bindgenAdditions.initialize();
-    m_markdownTagStrings.initialize();
 
     static const LazyClassStructureInit lazyClassStructureInits[] = {
         { OBJECT_OFFSETOF(GlobalObject, m_JSX509CertificateClassStructure), [](LazyClassStructure::Initializer& init) {
@@ -2855,46 +2850,8 @@ void GlobalObject::finishCreation(VM& vm)
     };
 
     static const LazyPropertyInit<Structure> lazyStructureInits[] = {
-        { OBJECT_OFFSETOF(GlobalObject, m_JSS3FileStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(S3Client, Abort, void)
-             auto* structure = Bun::createJSS3FileStructure(init.vm, init.owner);
-             init.set(structure);
-             if (init.vm.hasCompiledCode()) [[unlikely]]
-                 JSC::AOT::hostDidCreateStructure(init.owner, structure);
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_S3ErrorStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(S3Client, Abort, void)
-             init.set(Bun::createS3ErrorStructure(init.vm, init.owner));
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
         { OBJECT_OFFSETOF(GlobalObject, m_commonJSModuleObjectStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
              init.set(Bun::createCommonJSModuleStructure(static_cast<Zig::GlobalObject*>(init.owner)));
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSReactElementStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(Markdown, Abort, void)
-             init.set(Bun::JSReactElement::createStructure(init.vm, init.owner));
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSMarkdownListItemMetaStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(Markdown, Abort, void)
-             init.set(Bun::MarkdownMeta::createListItemMetaStructure(init.vm, init.owner));
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSMarkdownListMetaStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(Markdown, Abort, void)
-             init.set(Bun::MarkdownMeta::createListMetaStructure(init.vm, init.owner));
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSMarkdownCellMetaStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(Markdown, Abort, void)
-             init.set(Bun::MarkdownMeta::createCellMetaStructure(init.vm, init.owner));
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSMarkdownLinkMetaStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(Markdown, Abort, void)
-             init.set(Bun::MarkdownMeta::createLinkMetaStructure(init.vm, init.owner));
-             BUN_END_REMOVABLE_ENTRY_POINT
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_memoryFootprintStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(BunJsc, Abort, void)
@@ -3099,10 +3056,7 @@ void GlobalObject::finishCreation(VM& vm)
              BUN_END_REMOVABLE_ENTRY_POINT
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_processBindingConstants), [](const LazyProperty<JSGlobalObject, JSObject>::Initializer& init) {
-             init.set(
-                 ProcessBindingConstants::create(
-                     init.vm,
-                     ProcessBindingConstants::createStructure(init.vm, init.owner)));
+             init.set(JSC::JSValue::decode(ProcessBindingConstants__create(init.owner)).getObject());
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_processBindingFs), [](const LazyProperty<JSGlobalObject, JSObject>::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(ProcessBinding, Abort, void)

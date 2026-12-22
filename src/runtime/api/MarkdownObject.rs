@@ -266,18 +266,38 @@ pub(crate) fn react<'a>(
             marked_args,
             Some(react_version),
         )?;
-        let fragment = JSReactElement__createFragment(global_this, react_version, children);
+        let fragment = create_react_fragment(global_this, react_version, children);
         marked_args.append(fragment);
         Ok(fragment)
     })
 }
 
-unsafe extern "C" {
-    safe fn JSReactElement__createFragment(
-        global_object: &JSGlobalObject,
-        react_version: u8,
-        children: JSValue,
-    ) -> JSValue;
+/// `{ $$typeof, type, key: null, ref: null, props }`. `react_version` 0 is React 18 and older, anything else React 19+.
+fn create_react_element(
+    global: &JSGlobalObject,
+    react_version: u8,
+    element_type: JSValue,
+    props: JSValue,
+) -> JSValue {
+    let typeof_key: &'static [u8] = if react_version == 0 {
+        b"react.element"
+    } else {
+        b"react.transitional.element"
+    };
+    let element = JSValue::create_empty_object(global, 5);
+    element.put(global, b"$$typeof", JSValue::symbol_for(global, typeof_key));
+    element.put(global, b"type", element_type);
+    element.put(global, b"key", JSValue::NULL);
+    element.put(global, b"ref", JSValue::NULL);
+    element.put(global, b"props", props);
+    element
+}
+
+fn create_react_fragment(global: &JSGlobalObject, react_version: u8, children: JSValue) -> JSValue {
+    let fragment_type = JSValue::symbol_for(global, b"react.fragment");
+    let props = JSValue::create_empty_object(global, 1);
+    props.put(global, b"children", children);
+    create_react_element(global, react_version, fragment_type, props)
 }
 
 fn render_ast(
@@ -328,8 +348,7 @@ fn render_ast(
 /// In plain mode (`react_version == None`), each element becomes:
 /// `{ type: "tagName", props: { ...metadata, children: [...] } }`
 ///
-/// In React mode (`react_version != None`), each element becomes a valid React element
-/// created via a cached JSC Structure with putDirectOffset:
+/// In React mode (`react_version != None`), each element becomes a valid React element:
 /// `{ $$typeof: Symbol.for('react.element'), type: "tagName", key: null, ref: null, props: { ...metadata, children: [...] } }`
 ///
 /// Uses HTML tag names (h1-h6, p, blockquote, a, em, strong, etc.).
@@ -344,15 +363,8 @@ struct ParseRenderer<'a> {
     heading_tracker: md::helpers::HeadingIdTracker,
     components: Components,
     react_version: Option<u8>,
-}
-
-unsafe extern "C" {
-    safe fn JSReactElement__create(
-        global_object: &JSGlobalObject,
-        react_version: u8,
-        element_type: JSValue,
-        props: JSValue,
-    ) -> JSValue;
+    /// The tag names made so far, by `TagIndex`. Each is also in `marked_args`.
+    tag_strings: [JSValue; TAG_NAMES.len()],
 }
 
 /// Component overrides keyed by HTML tag name.
@@ -463,6 +475,7 @@ impl<'a> ParseRenderer<'a> {
             heading_tracker: md::helpers::HeadingIdTracker::init(heading_ids),
             components: Components::default(),
             react_version,
+            tag_strings: [JSValue::ZERO; TAG_NAMES.len()],
         };
         // Root entry — its children array becomes the return value
         let root_array =
@@ -555,12 +568,22 @@ impl<'a> ParseRenderer<'a> {
         self.stack.pop()
     }
 
-    /// Creates an element node. In React mode, uses the C++ fast path with
-    /// a cached Structure and putDirectOffset. In plain mode, creates a
-    /// simple `{ type, props }` object.
+    fn tag_string(&mut self, tag: TagIndex) -> JsResult<JSValue> {
+        let cached = self.tag_strings[tag as usize];
+        if !cached.is_empty() {
+            return Ok(cached);
+        }
+        let string =
+            bun_core::String::static_(TAG_NAMES[tag as usize]).to_js(self.global_object)?;
+        self.marked_args.append(string);
+        self.tag_strings[tag as usize] = string;
+        Ok(string)
+    }
+
+    /// Creates an element node: a React element in React mode, else a simple `{ type, props }` object.
     fn create_element(&mut self, type_val: JSValue, props: JSValue) -> JSValue {
         if let Some(version) = self.react_version {
-            let obj = JSReactElement__create(self.global_object, version, type_val, props);
+            let obj = create_react_element(self.global_object, version, type_val, props);
             self.marked_args.append(obj);
             obj
         } else {
@@ -670,7 +693,7 @@ impl<'a> ParseRenderer<'a> {
         let type_val: JSValue = if !component.is_empty() {
             component
         } else {
-            get_cached_tag_string(g, tag_index)
+            self.tag_string(tag_index)?
         };
 
         let props = JSValue::create_empty_object(g, props_count);
@@ -788,7 +811,7 @@ impl<'a> ParseRenderer<'a> {
         let type_val: JSValue = if !component.is_empty() {
             component
         } else {
-            get_cached_tag_string(g, tag_index)
+            self.tag_string(tag_index)?
         };
 
         let props = JSValue::create_empty_object(g, props_count);
@@ -896,7 +919,7 @@ impl<'a> ParseRenderer<'a> {
                 let br_type: JSValue = if !br_component.is_empty() {
                     br_component
                 } else {
-                    get_cached_tag_string(g, TagIndex::Br)
+                    self.tag_string(TagIndex::Br)?
                 };
                 let empty_props = JSValue::create_empty_object(g, 0);
                 self.marked_args.append(empty_props);
@@ -1413,24 +1436,18 @@ impl<'a> JsCallbackRenderer<'a> {
                 }
                 Ok(Some(obj))
             }
-            md::BlockType::Ol => {
-                // SAFETY: FFI into JSC bindings.
-                Ok(Some(BunMarkdownMeta__createList(
-                    g,
-                    true,
-                    JSValue::js_number(data as f64),
-                    self.list_depth.saturating_sub(1),
-                )))
-            }
-            md::BlockType::Ul => {
-                // SAFETY: FFI into JSC bindings.
-                Ok(Some(BunMarkdownMeta__createList(
-                    g,
-                    false,
-                    JSValue::UNDEFINED,
-                    self.list_depth.saturating_sub(1),
-                )))
-            }
+            md::BlockType::Ol => Ok(Some(create_list_meta(
+                g,
+                true,
+                JSValue::js_number(data as f64),
+                self.list_depth.saturating_sub(1),
+            ))),
+            md::BlockType::Ul => Ok(Some(create_list_meta(
+                g,
+                false,
+                JSValue::UNDEFINED,
+                self.list_depth.saturating_sub(1),
+            ))),
             md::BlockType::Code => {
                 if flags & md::BLOCK_FENCED_CODE != 0 {
                     let lang = md::helpers::extract_language(self.src_text, data);
@@ -1449,8 +1466,9 @@ impl<'a> JsCallbackRenderer<'a> {
                 } else {
                     JSValue::UNDEFINED
                 };
-                // SAFETY: FFI into JSC bindings.
-                Ok(Some(BunMarkdownMeta__createCell(g, align_js)))
+                let meta = JSValue::create_empty_object(g, 1);
+                meta.put(g, b"align", align_js);
+                Ok(Some(meta))
             }
             md::BlockType::Li => {
                 // The li entry is still on top of the stack; parent ul/ol is at len-2.
@@ -1480,10 +1498,13 @@ impl<'a> JsCallbackRenderer<'a> {
                     JSValue::UNDEFINED
                 };
 
-                // SAFETY: FFI into JSC bindings.
-                Ok(Some(BunMarkdownMeta__createListItem(
-                    g, item_index, depth, is_ordered, start_js, checked_js,
-                )))
+                let meta = JSValue::create_empty_object(g, 5);
+                meta.put(g, b"index", JSValue::js_number(item_index as f64));
+                meta.put(g, b"depth", JSValue::js_number(depth as f64));
+                meta.put(g, b"ordered", JSValue::from(is_ordered));
+                meta.put(g, b"start", start_js);
+                meta.put(g, b"checked", checked_js);
+                Ok(Some(meta))
             }
             _ => Ok(None),
         }
@@ -1504,14 +1525,12 @@ impl<'a> JsCallbackRenderer<'a> {
                 } else {
                     JSValue::UNDEFINED
                 };
-                // SAFETY: FFI into JSC bindings.
-                Ok(Some(BunMarkdownMeta__createLink(g, href, title)))
+                let meta = JSValue::create_empty_object(g, 2);
+                meta.put(g, b"href", href);
+                meta.put(g, b"title", title);
+                Ok(Some(meta))
             }
             md::SpanType::Img => {
-                // Image meta shares shape with link (src/href are both the first
-                // field). We use a separate cached structure would require a
-                // second slot, so just fall back to the generic path here —
-                // images are rare enough that it doesn't matter.
                 let obj = JSValue::create_empty_object(g, 2);
                 obj.put(g, b"src", bun_string_jsc::create_utf8_for_js(g, href)?);
                 if !title.is_empty() {
@@ -1524,7 +1543,7 @@ impl<'a> JsCallbackRenderer<'a> {
     }
 }
 
-/// Cached tag string indices — must match `BunMarkdownTagStrings.h`.
+/// Indices into `TAG_NAMES`.
 #[repr(u8)]
 #[derive(Copy, Clone)]
 pub(crate) enum TagIndex {
@@ -1560,38 +1579,46 @@ pub(crate) enum TagIndex {
     Br = 29,
 }
 
-// `JSGlobalObject` is `#[repr(C)]` with `UnsafeCell<[usize; 0]>`, so `&JSGlobalObject`
-// is ABI-identical to a non-null pointer; all other params are value types.
-unsafe extern "C" {
-    safe fn BunMarkdownTagStrings__getTagString(global: &JSGlobalObject, index: u8) -> JSValue;
+const TAG_NAMES: [&str; 30] = [
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "p",
+    "blockquote",
+    "ul",
+    "ol",
+    "li",
+    "pre",
+    "hr",
+    "html",
+    "table",
+    "thead",
+    "tbody",
+    "tr",
+    "th",
+    "td",
+    "div",
+    "em",
+    "strong",
+    "a",
+    "img",
+    "code",
+    "del",
+    "math",
+    "u",
+    "br",
+];
 
-    // Fast-path meta-object constructors using cached Structures (see
-    // BunMarkdownMeta.cpp). Each constructs via putDirectOffset so the
-    // resulting objects share a single Structure and stay monomorphic.
-    safe fn BunMarkdownMeta__createListItem(
-        global: &JSGlobalObject,
-        index: u32,
-        depth: u32,
-        ordered: bool,
-        start: JSValue,
-        checked: JSValue,
-    ) -> JSValue;
-    safe fn BunMarkdownMeta__createList(
-        global: &JSGlobalObject,
-        ordered: bool,
-        start: JSValue,
-        depth: u32,
-    ) -> JSValue;
-    safe fn BunMarkdownMeta__createCell(global: &JSGlobalObject, align: JSValue) -> JSValue;
-    safe fn BunMarkdownMeta__createLink(
-        global: &JSGlobalObject,
-        href: JSValue,
-        title: JSValue,
-    ) -> JSValue;
-}
-
-fn get_cached_tag_string(global_object: &JSGlobalObject, tag: TagIndex) -> JSValue {
-    BunMarkdownTagStrings__getTagString(global_object, tag as u8)
+/// `ListMeta` of `Bun.markdown.render()`. `start` is `undefined` for an unordered list.
+fn create_list_meta(global: &JSGlobalObject, ordered: bool, start: JSValue, depth: u32) -> JSValue {
+    let meta = JSValue::create_empty_object(global, 3);
+    meta.put(global, b"ordered", JSValue::from(ordered));
+    meta.put(global, b"start", start);
+    meta.put(global, b"depth", JSValue::js_number(depth as f64));
+    meta
 }
 
 fn get_block_type_tag(block_type: md::BlockType, data: u32) -> TagIndex {

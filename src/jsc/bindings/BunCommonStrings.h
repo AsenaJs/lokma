@@ -116,7 +116,6 @@
     macro(quicDatagramAbandoned, "abandoned") \
     macro(quicDatagramAcknowledged, "acknowledged") \
     macro(quicDatagramLost, "lost") \
-    macro(s3Error, "S3Error") \
     macro(mySQLError, "MySQLError") \
     macro(postgresError, "PostgresError") \
     macro(jwkCrv, "crv") \

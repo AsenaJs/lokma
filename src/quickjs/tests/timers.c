@@ -165,6 +165,112 @@ LkValue Bun__JSValue__call(JSContext *context, LkValue function, LkValue this_va
     return lk_call(context, function, this_value, argc, argv);
 }
 
+static LkValue installed_fake;
+static int steps;
+static uint32_t last_step;
+static LkEventLoopTask *posted;
+static int origin_timer_reads;
+
+static LkValue fake_scheduled(const char *kind, LkValue callback, LkValue arguments, LkValue countdown)
+{
+    char name[40];
+    snprintf(name, sizeof(name), "fake %s", kind);
+    return scheduled(ctx, name, callback, arguments, countdown);
+}
+
+LkValue Bun__FakeTimers__setTimeout(JSContext *context, LkValue callback, LkValue arguments, LkValue countdown)
+{
+    return fake_scheduled("timeout", callback, arguments, countdown);
+}
+
+LkValue Bun__FakeTimers__setInterval(JSContext *context, LkValue callback, LkValue arguments, LkValue countdown)
+{
+    return fake_scheduled("interval", callback, arguments, countdown);
+}
+
+LkValue Bun__FakeTimers__setImmediate(JSContext *context, LkValue callback, LkValue arguments)
+{
+    return fake_scheduled("immediate", callback, arguments, LK_UNDEFINED);
+}
+
+LkValue Bun__FakeTimers__requestAnimationFrame(JSContext *context, LkValue function, LkValue callback)
+{
+    CHECK(function == js("fakes.requestAnimationFrame"));
+    return fake_scheduled("frame", callback, LK_UNDEFINED, LK_UNDEFINED);
+}
+
+void Bun__FakeTimers__queueTick(JSContext *context, LkValue callback, LkValue arguments)
+{
+    fake_scheduled("tick", callback, arguments, LK_UNDEFINED);
+}
+
+bool Bun__FakeTimers__isInstalled(LkValue function)
+{
+    return function == installed_fake;
+}
+
+void Bun__FakeTimers__runStep(JSContext *context, uint32_t id)
+{
+    steps++;
+    last_step = id;
+}
+
+double Bun__FakeTimers__replacedPerformanceNow(void)
+{
+    return origin_timer_reads ? NAN : 12.5;
+}
+
+void Bun__Process__queueNextTick(JSContext *context, TimersSlice callback_and_arguments)
+{
+    CHECK(callback_and_arguments.length == 2);
+    scheduled(context, "real tick", callback_and_arguments.values[0], callback_and_arguments.values[1], LK_UNDEFINED);
+}
+
+uint64_t Bun__readOriginTimer(void *bun_vm)
+{
+    return 7000000;
+}
+
+LkValue Bun__JSValue__bind(LkValue function, JSContext *context, LkValue bind_this, const BunString *name, double length, const LkValue *args, size_t args_len)
+{
+    CHECK(length == 1 && !args_len);
+    JSValueConst target = lk_decode(function), receiver = lk_decode(bind_this);
+    return lk_own(context, js_function_bind(context, target, 1, &receiver));
+}
+
+LkValue JSMock__stateOf(LkValue value)
+{
+    return value == js("globalThis.spy") && value != LK_UNDEFINED ? value : LK_EMPTY;
+}
+
+JSContext *lk_realm_default(JSContext *context)
+{
+    return context;
+}
+
+JSValue lk_realm_object(JSContext *context, LkRealmObject object)
+{
+    CHECK(object == LK_REALM_PROCESS);
+    return lk_dup(js("({ isProcess: true })"));
+}
+
+const void *Bun__Bindgen__DomContextNative__ofRealm(JSContext *context)
+{
+    return &handle;
+}
+
+void Bun__Bindgen__DomContextNative__postTaskAfterYield(const void *context, void *task)
+{
+    CHECK(context == &handle);
+    posted = task;
+}
+
+LkValue lk_builtin_function(JSContext *context, const char *name)
+{
+    CHECK(!strcmp(name, "createPerformance"));
+    return js("(original, now, timeOrigin) => ({ original, now, timeOrigin })");
+}
+
 int32_t lk_builtin_module_id(const char *name, size_t length)
 {
     return !module_is_missing && length == 20 && !memcmp(name, "node:timers/promises", 20) ? 7 : -1;
@@ -503,6 +609,138 @@ static void drops_a_stale_context_after_a_throw(void)
     reported = 0;
 }
 
+static BunString named(const char *name)
+{
+    return (BunString){ .tag = LK_BUN_STRING_STATIC, .impl.encoded = { (const unsigned char *)name, strlen(name) } };
+}
+
+static bool did(const char *source, const char *kind)
+{
+    js("lastKind = undefined");
+    if (js(source) == LK_EMPTY)
+        return false;
+    give("kind", lk_own(ctx, JS_NewString(ctx, kind)));
+    return holds("lastKind === kind");
+}
+
+static void makes_fakes(void)
+{
+    static const char *const names[] = { "setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate",
+        "nextTick", "queueMicrotask", "requestAnimationFrame", "cancelAnimationFrame", "dateNow", "performanceNow" };
+    js("globalThis.fakes = {}");
+    for (uint8_t i = 0; i < countof(names); i++) {
+        give("made", Bun__FakeTimers__createFunction(ctx, i));
+        give("name", lk_own(ctx, JS_NewString(ctx, names[i])));
+        js("fakes[name] = made");
+    }
+    CHECK(holds("Object.entries(fakes).every(([name, fake]) => fake.name === (name.endsWith('Now') ? 'now' : name) && fake.length === (name.endsWith('Now') ? 0 : 1))"));
+    CHECK(holds("fakes.setTimeout.clock === true && fakes.setInterval.clock === undefined"));
+    CHECK(holds("typeof fakes.setTimeout[Symbol.for('nodejs.util.promisify.custom')] === 'function' && !(Symbol.for('nodejs.util.promisify.custom') in fakes.setInterval)"));
+}
+
+static void a_fake_is_real_once_it_is_removed(void)
+{
+    static const struct {
+        const char *name;
+        const char *call;
+        const char *fake;
+        const char *real;
+    } rows[] = {
+        { "fakes.setTimeout", "fakes.setTimeout(() => 1, 5, 1, 2)", "fake timeout", "timeout" },
+        { "fakes.setInterval", "fakes.setInterval(() => 1, 5)", "fake interval", "interval" },
+        { "fakes.setImmediate", "fakes.setImmediate(() => 1)", "fake immediate", "immediate" },
+        { "fakes.nextTick", "fakes.nextTick(() => 1, 5)", "fake tick", "real tick" },
+        { "fakes.setTimeout", "fakes.setTimeout[Symbol.for('nodejs.util.promisify.custom')](5, 'value')", "fake timeout", "timeout" },
+        { "fakes.setImmediate", "fakes.setImmediate[Symbol.for('nodejs.util.promisify.custom')]('value')", "fake immediate", "immediate" },
+    };
+    for (size_t i = 0; i < countof(rows); i++) {
+        installed_fake = js(rows[i].name);
+        CHECK(did(rows[i].call, rows[i].fake));
+        installed_fake = LK_EMPTY;
+        CHECK(did(rows[i].call, rows[i].real));
+    }
+    installed_fake = js("fakes.queueMicrotask");
+    CHECK(did("fakes.queueMicrotask(() => { globalThis.ran = 1 })", "fake tick") && holds("globalThis.ran === undefined"));
+    installed_fake = LK_EMPTY;
+    js("fakes.queueMicrotask(() => { globalThis.ran = 1 })");
+    jobs();
+    CHECK(holds("ran === 1"));
+    CHECK(did("fakes.requestAnimationFrame(() => 1)", "fake frame"));
+    static const char *const refused[] = { "fakes.nextTick(1)", "fakes.queueMicrotask()", "fakes.requestAnimationFrame({})", "fakes.setTimeout()", "fakes.setImmediate(1)" };
+    for (size_t i = 0; i < countof(refused); i++) {
+        CHECK(js(refused[i]) == LK_EMPTY);
+        CHECK(threw("TypeError") && holds("thrown.code === 'ERR_INVALID_ARG_TYPE'"));
+    }
+    js("fakes.nextTick(1)");
+    CHECK(threw("TypeError") && holds("thrown.message === 'The \"callback\" argument must be of type function. Received type number (1)'"));
+}
+
+static void a_fake_clock_moves_the_date(void)
+{
+    CHECK(isnan(Bun__FakeTimers__overriddenDateNow(ctx)));
+    JSMock__setOverridenDateNow(ctx, 86400000.75);
+    CHECK(Bun__FakeTimers__overriddenDateNow(ctx) == 86400000.75);
+    CHECK(holds("Date.now() === 86400000 && new Date().toISOString() === '1970-01-02T00:00:00.000Z' && fakes.dateNow() === 86400000"));
+    JSMock__setOverridenDateNow(ctx, -1500);
+    CHECK(holds("Date.now() === -1500"));
+    JSMock__setOverridenDateNow(ctx, -1500.5);
+    CHECK(holds("new Date().getTime() === -1500"));
+    JSMock__setOverridenDateNow(ctx, 8.64e15);
+    CHECK(holds("new Date().getUTCFullYear() === 2262"));
+    JSMock__setOverridenDateNow(ctx, NAN);
+    CHECK(isnan(Bun__FakeTimers__overriddenDateNow(ctx)) && holds("Date.now() > 1.6e12"));
+    CHECK(holds("fakes.performanceNow() === 12.5"));
+    origin_timer_reads = 1;
+    CHECK(holds("fakes.performanceNow() === 7"));
+    origin_timer_reads = 0;
+    give("performance", Bun__FakeTimers__createPerformance(ctx, js("fakes"), 99.5));
+    CHECK(holds("performance.original === fakes && performance.now() === 12.5 && performance.timeOrigin === 99.5"));
+}
+
+static void loads_the_modules_and_keeps_no_value(void)
+{
+    size_t length = lk_thread_runtime->length;
+    Bun__FakeTimers__loadNodeTimers(ctx);
+    CHECK(lk_thread_runtime->length == length && !JS_HasException(ctx));
+}
+
+static void replaces_properties_and_remembers_them(void)
+{
+    js("var owner = { get accessor() { throw 1 }, plain: 1 }; Object.defineProperty(owner, 'hidden', { value: 2, configurable: true, writable: true })");
+    BunString hidden = named("hidden"), accessor = named("accessor"), missing = named("missing"), plain = named("plain");
+    CHECK(Bun__FakeTimers__getDirect(ctx, js("owner"), &hidden) == lk_peek(js_int32(2)));
+    CHECK(Bun__FakeTimers__getDirect(ctx, js("owner"), &accessor) == LK_EMPTY && Bun__FakeTimers__getDirect(ctx, js("owner"), &missing) == LK_EMPTY);
+    Bun__FakeTimers__putDirect(ctx, js("owner"), &hidden, js("3"));
+    Bun__FakeTimers__putDirect(ctx, js("owner"), &plain, js("4"));
+    Bun__FakeTimers__putDirect(ctx, js("owner"), &missing, js("5"));
+    Bun__FakeTimers__putDirect(ctx, js("owner"), &accessor, js("6"));
+    CHECK(holds("owner.hidden === 3 && Object.keys(owner).join() === 'accessor,plain,missing' && owner.plain === 4 && owner.missing === 5 && owner.accessor === 6"));
+    js("Object.defineProperty(owner, 'locked', { value: 7, enumerable: true })");
+    BunString locked = named("locked");
+    Bun__FakeTimers__putDirect(ctx, js("owner"), &locked, js("8"));
+    CHECK(holds("JSON.stringify(Object.getOwnPropertyDescriptor(owner, 'locked')) === '{\"value\":8,\"writable\":false,\"enumerable\":true,\"configurable\":false}'"));
+    js("var traps = 0; owner = new Proxy({ plain: 1 }, new Proxy({}, { get() { traps++ } }))");
+    CHECK(Bun__FakeTimers__getDirect(ctx, js("owner"), &plain) == LK_EMPTY);
+    Bun__FakeTimers__putDirect(ctx, js("owner"), &plain, js("2"));
+    CHECK(holds("traps === 0 && owner.plain === 1"));
+    js("owner = {}");
+    LkValue originals = Bun__FakeTimers__createOriginals(ctx);
+    Bun__FakeTimers__setOriginal(ctx, originals, js("fakes.setTimeout"), js("owner"));
+    CHECK(Bun__FakeTimers__originalOf(originals, js("fakes.setTimeout")) == js("owner"));
+    CHECK(Bun__FakeTimers__originalOf(originals, js("owner")) == LK_EMPTY && Bun__FakeTimers__originalOf(originals, LK_TRUE) == LK_EMPTY && Bun__FakeTimers__originalOf(originals, LK_EMPTY) == LK_EMPTY);
+    js("globalThis.spy = fakes.nextTick");
+    CHECK(Bun__FakeTimers__isNativeFunction(js("Date.now")) && Bun__FakeTimers__isNativeFunction(js("fakes.setTimeout")));
+    CHECK(!Bun__FakeTimers__isNativeFunction(js("spy")) && !Bun__FakeTimers__isNativeFunction(js("() => 1")) && !Bun__FakeTimers__isNativeFunction(LK_TRUE));
+    CHECK(Bun__FakeTimers__dateConstructor(ctx) == js("Date"));
+    give("process", Bun__FakeTimers__processObject(ctx));
+    CHECK(holds("process.isProcess"));
+    Bun__FakeTimers__postStep(ctx, 41);
+    CHECK(posted && !steps);
+    Bun__performTask(ctx, posted);
+    CHECK(steps == 1 && last_step == 41);
+    js("delete globalThis.spy; fakes = owner = performance = process = made = undefined; lastKind = lastCallback = lastArguments = undefined");
+}
+
 RUN_TESTS(
     { "set up", set_up },
     { "the functions look like those of Bun", the_functions_look_like_those_of_bun },
@@ -520,4 +758,9 @@ RUN_TESTS(
     { "takes a termination", takes_a_termination },
     { "hands on an uncatchable error that is not the termination", hands_on_an_uncatchable_error_that_is_not_the_termination },
     { "calls in the async context of the callback", calls_in_the_async_context_of_the_callback },
-    { "drops a stale context after a throw", drops_a_stale_context_after_a_throw }, )
+    { "drops a stale context after a throw", drops_a_stale_context_after_a_throw },
+    { "makes fakes", makes_fakes },
+    { "a fake is real once it is removed", a_fake_is_real_once_it_is_removed },
+    { "a fake clock moves the date", a_fake_clock_moves_the_date },
+    { "loads the modules and keeps no value", loads_the_modules_and_keeps_no_value },
+    { "replaces properties and remembers them", replaces_properties_and_remembers_them }, )
