@@ -4,6 +4,7 @@
  *
  *     bun prepare.ts <output directory>
  */
+import assert from "node:assert";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createHashTables } from "../../../codegen/create-hash-table.ts";
@@ -59,9 +60,10 @@ const table = `@begin everyKindOfRow
   builtin     JSBuiltin                                                        Function|Builtin 0
   Counter     Bun::Bindgen::Generated::BindgenTest::getTestCounterConstructor  DontEnum|PropertyCallback
   seven       7                                                                ReadOnly|DontDelete|ConstantInteger
-  level       jsLevel                                                          CustomAccessor
 @end`;
 writeFileSync(path.join(output, "table.h"), createHashTables(table, process.platform, "quickjs"));
+const accessor = "@begin anAccessor\n  level  jsLevel  CustomAccessor\n@end";
+assert.throws(() => createHashTables(accessor, process.platform, "quickjs"), /level is an accessor, which no lazy property makes/);
 
 /** The functions of Rust that the C of `web` calls, but for those that web.h has. */
 const written = readFileSync(path.join(import.meta.dir, "web.h"), "utf8");

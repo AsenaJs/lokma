@@ -78,9 +78,37 @@ describe("arrays", () => {
     expect(calls).toBe(4);
   });
 
-  it("an element that is refused releases the ones before it, and closes nothing", () => {
+  it("an element that is refused releases the ones before it", () => {
     for (let i = 0; i < 20; i++)
       expect(() => bindgen.sumArray([1, 2, i, "x"])).toThrow("element of numbers must be a number");
+  });
+
+  it("are closed after an element that does not convert, as in JavaScriptCore", () => {
+    const prototype = Object.getPrototypeOf([][Symbol.iterator]());
+    const after: unknown[] = [];
+    prototype.return = function () {
+      after.push(this.next().value);
+      return {};
+    };
+    try {
+      expect(bindgen.sumArray([1, 2, 3])).toBe(6);
+      expect(() => bindgen.sumArray([1, "x", 7])).toThrow("element of numbers must be a number");
+      expect(after).toEqual([7]);
+      const refusing = [1, 2, 3];
+      Object.defineProperty(refusing, 1, {
+        get() {
+          throw new RangeError("from the getter");
+        },
+      });
+      expect(() => bindgen.sumArray(refusing)).toThrow(new RangeError("from the getter"));
+      expect(after).toEqual([7]);
+      prototype.return = () => {
+        throw new RangeError("from return");
+      };
+      expect(() => bindgen.sumArray(["x"])).toThrow("element of numbers must be a number");
+    } finally {
+      delete prototype.return;
+    }
   });
 });
 
@@ -102,7 +130,9 @@ describe("passThis", () => {
   it("is new.target in a new call and this otherwise, as in JavaScriptCore", () => {
     const { constructibleThisAndCallee } = bindgen as any;
     const receiver = {};
-    expect(constructibleThisAndCallee.call(receiver, 1)).toEqual([receiver, constructibleThisAndCallee, 1]);
+    const [self, callee, value] = constructibleThisAndCallee.call(receiver, 1);
+    expect(self).toBe(receiver);
+    expect([callee, value]).toEqual([constructibleThisAndCallee, 1]);
     const made = new constructibleThisAndCallee(2);
     expect(made[0]).toBe(constructibleThisAndCallee);
     expect(Reflect.construct(constructibleThisAndCallee, [3], Array)[0]).toBe(Array);
@@ -141,5 +171,42 @@ describe("a coded error", () => {
     } finally {
       globalThis.TypeError = original;
     }
+  });
+});
+
+describe("the stand-ins of the Rust of the tests", () => {
+  const all = bindgen as any;
+
+  it.each(["TestCounter", "TestMutates"])("%s keeps every byte of its label", name => {
+    const object = new all[name](0);
+    for (const label of ["a".repeat(60), "a".repeat(58) + "é你", "a\0b", ""]) {
+      object.label = label;
+      expect(object.label).toBe(label);
+    }
+  });
+
+  it("wrap where Rust does", () => {
+    const { TestCounter, TestMutates, TestBoundThis, TestCallable, TestNonFinal, testNamespace } = all;
+    const largest = 2147483647;
+    const smallest = -2147483648;
+    expect(TestCounter.starting(-1).count).toBe(-1);
+    expect(new TestCounter(0).add("ab", largest)).toBe(-2);
+    expect(new TestCounter(largest).plus(new TestCounter(1))).toBe(smallest);
+    expect(new TestMutates(largest).increment(1)).toBe(smallest);
+    const bound = Object.setPrototypeOf(function () {}.bind(new TestBoundThis(largest)), TestBoundThis.prototype);
+    expect(bound.plus(1)).toBe(smallest);
+    expect(new TestCallable(largest)(1)).toBe(smallest);
+    expect(TestNonFinal.doubled(largest).value).toBe(-2);
+    expect(all.doubled(largest)).toBe(-2);
+    expect(testNamespace.increment(largest)).toBe(smallest);
+    expect(testNamespace.decrement(smallest)).toBe(largest);
+  });
+
+  it("readPromisePtr reads no other address", () => {
+    expect(() => all.readPromisePtr(0)).toThrow("not the context of promisePtrContext");
+  });
+
+  it("utf16le writes every code unit", () => {
+    expect(Array.from(Buffer.from("a\u{1f600}", "utf16le"))).toEqual([0x61, 0, 0x3d, 0xd8, 0x00, 0xde]);
   });
 });

@@ -111,6 +111,16 @@ static LkValue rust_list(const double *numbers, size_t count)
     return rust_take(&text);
 }
 
+static int32_t rust_wrapping_add(int32_t a, int32_t b)
+{
+    return (int32_t)((uint32_t)a + (uint32_t)b);
+}
+
+static int32_t rust_wrapping_mul(int32_t a, int32_t b)
+{
+    return (int32_t)((uint32_t)a * (uint32_t)b);
+}
+
 #define RUST(name, ...) LkValue Bun__Bindgen__BindgenTest__##name(JSContext *realm, ##__VA_ARGS__)
 #define RUST_VALUE(name) LkValue Bun__Bindgen__BindgenTest__##name(JSContext *realm)
 
@@ -283,9 +293,28 @@ RUST(describeValue, ExternTestValue *value)
     }
 }
 
+typedef struct RustLabel {
+    char *bytes;
+    size_t length;
+} RustLabel;
+
+static void rust_label_set(RustLabel *label, BindgenBytes value)
+{
+    free(label->bytes);
+    label->length = value.length;
+    label->bytes = malloc(value.length ? value.length : 1);
+    if (value.length)
+        memcpy(label->bytes, value.data, value.length);
+}
+
+static LkValue rust_label_get(const RustLabel *label)
+{
+    return rust_text(label->length ? label->bytes : "", label->length);
+}
+
 typedef struct TestCounter {
     int32_t count;
-    char *label;
+    RustLabel label;
 } TestCounter;
 typedef struct TestToken {
     uint32_t id;
@@ -559,7 +588,13 @@ const size_t Bun__Bindgen__TestCounter__structSize = sizeof(TestCounter);
 void Bun__Bindgen__TestCounterClass__finalize(void *payload)
 {
     alive_counters--;
-    free(((TestCounter *)payload)->label);
+    free(((TestCounter *)payload)->label.bytes);
+}
+
+static LkValue rust_counter(LkValue prototype, int32_t start)
+{
+    alive_counters++;
+    return CREATE(TestCounter, prototype, { start, { NULL, 0 } });
 }
 
 LkValue Bun__Bindgen__TestCounterClass__construct(JSContext *realm, LkValue prototype, int32_t start)
@@ -568,11 +603,10 @@ LkValue Bun__Bindgen__TestCounterClass__construct(JSContext *realm, LkValue prot
         JS_ThrowRangeError(ctx, "start must not be negative");
         return LK_EMPTY;
     }
-    alive_counters++;
-    return CREATE(TestCounter, prototype, { start, strdup("") });
+    return rust_counter(prototype, start);
 }
 
-LkValue Bun__Bindgen__TestCounterClass__starting(JSContext *realm, int32_t at) { return Bun__Bindgen__TestCounterClass__construct(realm, LK_EMPTY, at); }
+LkValue Bun__Bindgen__TestCounterClass__starting(JSContext *realm, int32_t at) { return rust_counter(LK_EMPTY, at); }
 LkValue Bun__Bindgen__TestCounterClass__alive(JSContext *realm) { return rust_number(alive_counters); }
 LkValue Bun__Bindgen__TestCounterClassGetter__count(JSContext *realm, LkValue self, const void *name) { return rust_number(alive_counters); }
 
@@ -585,15 +619,12 @@ LkValue Bun__Bindgen__TestCounterClassGetter__limit(JSContext *realm, LkValue se
 LkValue Bun__Bindgen__TestCounterPrototypeGetter__count(JSContext *realm, LkValue self) { return rust_number(PAYLOAD(TestCounter, self)->count); }
 LkValue Bun__Bindgen__TestCounterPrototypeGetter__label(JSContext *realm, LkValue self)
 {
-    const char *label = PAYLOAD(TestCounter, self)->label;
-    return rust_text(label, strlen(label));
+    return rust_label_get(&PAYLOAD(TestCounter, self)->label);
 }
 
 bool Bun__Bindgen__TestCounterPrototypeSetter__label(JSContext *realm, LkValue self, BindgenBytes value)
 {
-    TestCounter *counter = PAYLOAD(TestCounter, self);
-    free(counter->label);
-    counter->label = strndup((const char *)value.data, value.length);
+    rust_label_set(&PAYLOAD(TestCounter, self)->label, value);
     return true;
 }
 
@@ -603,13 +634,13 @@ LkValue Bun__Bindgen__TestCounterPrototypeGetter__sameTag(JSContext *realm, LkVa
 LkValue Bun__Bindgen__TestCounterPrototype__increment(JSContext *realm, LkValue self, int32_t by)
 {
     TestCounter *counter = PAYLOAD(TestCounter, self);
-    counter->count = (int32_t)((uint32_t)counter->count + (uint32_t)by);
+    counter->count = rust_wrapping_add(counter->count, by);
     return rust_number(counter->count);
 }
 
-LkValue Bun__Bindgen__TestCounterPrototype__add1(JSContext *realm, LkValue self, BindgenBytes text, int32_t times) { return Bun__Bindgen__TestCounterPrototype__increment(realm, self, (int32_t)text.length * times); }
+LkValue Bun__Bindgen__TestCounterPrototype__add1(JSContext *realm, LkValue self, BindgenBytes text, int32_t times) { return Bun__Bindgen__TestCounterPrototype__increment(realm, self, rust_wrapping_mul(text.length, times)); }
 LkValue Bun__Bindgen__TestCounterPrototype__add2(JSContext *realm, LkValue self, int32_t by) { return Bun__Bindgen__TestCounterPrototype__increment(realm, self, by); }
-LkValue Bun__Bindgen__TestCounterPrototype__plus(JSContext *realm, LkValue self, LkValue other) { return rust_number(PAYLOAD(TestCounter, self)->count + PAYLOAD(TestCounter, other)->count); }
+LkValue Bun__Bindgen__TestCounterPrototype__plus(JSContext *realm, LkValue self, LkValue other) { return rust_number(rust_wrapping_add(PAYLOAD(TestCounter, self)->count, PAYLOAD(TestCounter, other)->count)); }
 
 LkValue Bun__Bindgen__TestCounterPrototype__forgetTag(JSContext *realm, LkValue self)
 {
@@ -639,19 +670,19 @@ RUST(counterWithValue, BindgenWithValue_LkValue counter)
 
 typedef struct TestMutates {
     int32_t count;
-    char label[60];
+    RustLabel label;
 } TestMutates;
 
 const size_t Bun__Bindgen__TestMutates__structSize = sizeof(TestMutates);
-void Bun__Bindgen__TestMutatesClass__finalize(void *payload) { ((TestMutates *)payload)->count = -1; }
-LkValue Bun__Bindgen__TestMutatesClass__construct(JSContext *realm, LkValue prototype, int32_t count) { return CREATE(TestMutates, prototype, { count, "" }); }
+void Bun__Bindgen__TestMutatesClass__finalize(void *payload) { free(((TestMutates *)payload)->label.bytes); }
+LkValue Bun__Bindgen__TestMutatesClass__construct(JSContext *realm, LkValue prototype, int32_t count) { return CREATE(TestMutates, prototype, { count, { NULL, 0 } }); }
 LkValue Bun__Bindgen__TestMutatesPrototypeGetter__count(JSContext *realm, LkValue self) { return rust_number(PAYLOAD(TestMutates, self)->count); }
-LkValue Bun__Bindgen__TestMutatesPrototypeGetter__label(JSContext *realm, LkValue self) { return rust_format("%s", PAYLOAD(TestMutates, self)->label); }
-LkValue Bun__Bindgen__TestMutatesPrototype__increment(JSContext *realm, LkValue self, int32_t by) { return rust_number(PAYLOAD(TestMutates, self)->count += by); }
+LkValue Bun__Bindgen__TestMutatesPrototypeGetter__label(JSContext *realm, LkValue self) { return rust_label_get(&PAYLOAD(TestMutates, self)->label); }
+LkValue Bun__Bindgen__TestMutatesPrototype__increment(JSContext *realm, LkValue self, int32_t by) { return rust_number(PAYLOAD(TestMutates, self)->count = rust_wrapping_add(PAYLOAD(TestMutates, self)->count, by)); }
 
 bool Bun__Bindgen__TestMutatesPrototypeSetter__label(JSContext *realm, LkValue self, BindgenBytes value)
 {
-    snprintf(PAYLOAD(TestMutates, self)->label, 60, "%.*s", (int)value.length, value.data);
+    rust_label_set(&PAYLOAD(TestMutates, self)->label, value);
     return true;
 }
 
@@ -863,7 +894,7 @@ const size_t Bun__Bindgen__TestBoundThis__structSize = sizeof(TestBoundThis);
 void Bun__Bindgen__TestBoundThisClass__finalize(void *payload) { ((TestBoundThis *)payload)->value = 0; }
 LkValue Bun__Bindgen__TestBoundThisClass__construct(JSContext *realm, LkValue prototype, int32_t value) { return CREATE(TestBoundThis, prototype, { value, 0 }); }
 LkValue Bun__Bindgen__TestBoundThisPrototypeGetter__value(JSContext *realm, LkValue self) { return rust_number(PAYLOAD(TestBoundThis, self)->value); }
-LkValue Bun__Bindgen__TestBoundThisPrototype__plus(JSContext *realm, LkValue self, int32_t other) { return rust_number(PAYLOAD(TestBoundThis, self)->value + other); }
+LkValue Bun__Bindgen__TestBoundThisPrototype__plus(JSContext *realm, LkValue self, int32_t other) { return rust_number(rust_wrapping_add(PAYLOAD(TestBoundThis, self)->value, other)); }
 
 LkValue Bun__Bindgen__TestBoundThisPrototypeGetter__label(JSContext *realm, LkValue self)
 {
@@ -906,7 +937,7 @@ typedef struct TestCallable {
 const size_t Bun__Bindgen__TestCallable__structSize = sizeof(TestCallable);
 void Bun__Bindgen__TestCallableClass__finalize(void *payload) { ((TestCallable *)payload)->value = 0; }
 LkValue Bun__Bindgen__TestCallableClass__construct(JSContext *realm, LkValue prototype, int32_t value) { return CREATE(TestCallable, prototype, { value }); }
-LkValue Bun__Bindgen__TestCallablePrototype__callInstance(JSContext *realm, LkValue self, int32_t other) { return rust_number(PAYLOAD(TestCallable, self)->value + other); }
+LkValue Bun__Bindgen__TestCallablePrototype__callInstance(JSContext *realm, LkValue self, int32_t other) { return rust_number(rust_wrapping_add(PAYLOAD(TestCallable, self)->value, other)); }
 LkValue Bun__Bindgen__TestCallablePrototypeGetter__value(JSContext *realm, LkValue self) { return rust_number(PAYLOAD(TestCallable, self)->value); }
 
 typedef struct TestNonFinal {
@@ -924,7 +955,7 @@ void *Bun__Bindgen__TestNonFinalClass__construct(JSContext *realm, int32_t value
     return made;
 }
 
-LkValue Bun__Bindgen__TestNonFinalClass__doubled(JSContext *realm, int32_t value) { return Bun__Bindgen__TestNonFinal__create(ctx, Bun__Bindgen__TestNonFinalClass__construct(realm, value * 2)); }
+LkValue Bun__Bindgen__TestNonFinalClass__doubled(JSContext *realm, int32_t value) { return Bun__Bindgen__TestNonFinal__create(ctx, Bun__Bindgen__TestNonFinalClass__construct(realm, rust_wrapping_mul(value, 2))); }
 LkValue Bun__Bindgen__TestNonFinalPrototypeGetter__value(JSContext *realm, LkValue self) { return rust_number(PAYLOAD(TestNonFinal, self)->value); }
 
 typedef struct TestShape {
@@ -932,7 +963,7 @@ typedef struct TestShape {
     uint32_t side;
 } TestShape;
 
-static int dropped_shapes;
+static _Thread_local int dropped_shapes;
 const size_t Bun__Bindgen__TestShape__structSize = sizeof(TestShape);
 void Bun__Bindgen__TestShapeClass__finalize(void *payload) { dropped_shapes++; }
 size_t Bun__Bindgen__TestShape__estimatedSize(const void *payload) { return ((const TestShape *)payload)->sides; }
@@ -1065,15 +1096,22 @@ RUST(privateOptions, ExternTestPrivateOptions options) { return rust_array((cons
 RUST_VALUE(errorConstructor) { return Bun__Bindgen__constructorForClass(ctx, bindgen_class_TestError.index); }
 RUST(afterFirst, LkValue first, BindgenArguments rest) { return rust_array(rest.data, rest.length); }
 RUST(thisAndCallee, LkValue this_value, LkValue callee, LkValue value) { return rust_array((const LkValue[]){ this_value, callee, value }, 3); }
-RUST(doubled, int32_t value) { return rust_number(value * 2); }
+RUST(doubled, int32_t value) { return rust_number(rust_wrapping_mul(value, 2)); }
 RUST_VALUE(makeDoubled) { return bindgen_create_function(ctx, "doubled", 1, Bun__BindgenTest__doubled); }
 
 static int32_t promise_context = 42;
 RUST_VALUE(promisePtrContext) { return bindgen_double((double)(uintptr_t)&promise_context); }
-RUST(readPromisePtr, void *context) { return rust_number(*(int32_t *)context); }
+RUST(readPromisePtr, void *context)
+{
+    if (context != &promise_context) {
+        JS_ThrowRangeError(ctx, "not the context of promisePtrContext");
+        return LK_EMPTY;
+    }
+    return rust_number(promise_context);
+}
 RUST_VALUE(primes) { return rust_numbers((const uint8_t[]){ 2, 3, 5 }, 3); }
-RUST(increment, int32_t value) { return rust_number(value + 1); }
-RUST(decrement, int32_t value) { return rust_number(value - 1); }
+RUST(increment, int32_t value) { return rust_number(rust_wrapping_add(value, 1)); }
+RUST(decrement, int32_t value) { return rust_number(rust_wrapping_add(value, -1)); }
 RUST(negate1, double value) { return rust_number(-value); }
 RUST(negate2, bool value) { return lk_bool(!value); }
 RUST(nodeOptionsSize, ExternTestNodeOptions options) { return options.size.tag && !options.flag ? rust_number(options.size.data.some) : LK_UNDEFINED; }

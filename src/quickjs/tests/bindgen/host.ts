@@ -231,7 +231,8 @@ class Buffer extends Uint8Array {
   static from(source: any, encoding?: string): any {
     if (typeof source !== "string") return new Buffer(source);
     if (encoding !== "utf16le") return new Buffer(utf8(source));
-    return new Buffer([...source].flatMap(unit => [unit.charCodeAt(0) & 255, unit.charCodeAt(0) >> 8]));
+    const units = Array.from({ length: source.length }, (_, i) => source.charCodeAt(i));
+    return new Buffer(units.flatMap(unit => [unit & 255, unit >> 8]));
   }
   toString(encoding?: string) {
     if (encoding === "latin1") return Array.from(this, byte => String.fromCharCode(byte)).join("");

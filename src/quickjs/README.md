@@ -44,7 +44,7 @@ There is one engine instance per thread. Its end closes every scope that is stil
 - UTF-8 and copied bytes for an argument live in the pool, until the call returns.
 - `ignoresAssignment` shows a setter in the property descriptor. The engine has no accessor without a setter that takes an assignment in silence.
 
-`src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table.
+`src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table. It refuses a table with a row that no lazy property makes, such as a constructor or a `CustomAccessor`: 5 of the 10 tables convert.
 
 ## Bun's own modules
 

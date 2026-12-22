@@ -190,51 +190,20 @@ static void run_cases_of_bun(void)
     CHECK(holds("finished.failed === 0"));
 }
 
-#if __has_include("../realm.h")
 #include "../realm.h"
-#else
-/// The type of unit `vm`, until its header is here.
-enum { LK_LAZY_VALUE, LK_LAZY_FUNCTION, LK_LAZY_BUILTIN_FUNCTION, LK_LAZY_LIVE };
-typedef struct LkLazyProperty {
-    const char *name;
-    uint8_t kind;
-    uint8_t flags;
-    uint8_t length;
-    union {
-        LkValue (*value)(JSContext *ctx);
-        LkHostFunction *function;
-        const char *text;
-        struct {
-            LkValue (*get)(JSContext *ctx);
-            LkValue (*set)(JSContext *ctx, LkValue value);
-        } live;
-    };
-} LkLazyProperty;
-#endif
-
-static LkValue jsLevel(JSContext *realm)
-{
-    return LK_TRUE;
-}
-
-static LkValue setJSLevel(JSContext *realm, LkValue value)
-{
-    return LK_UNDEFINED;
-}
 
 #include "table.h"
 
 static void a_property_table_in_c(void)
 {
     const LkLazyProperty *row = everyKindOfRow;
-    CHECK(countof(everyKindOfRow) == 5);
+    CHECK(countof(everyKindOfRow) == 4);
     CHECK(row[0].kind == LK_LAZY_FUNCTION && row[0].function == bindgen_BindgenTest_jsIncrement && row[0].length == 1);
     CHECK(row[0].flags == (JS_PROP_WRITABLE | JS_PROP_ENUMERABLE));
     CHECK(row[1].kind == LK_LAZY_BUILTIN_FUNCTION && !strcmp(row[1].text, "builtin") && row[1].flags == JS_PROP_C_W_E);
     CHECK(row[2].kind == LK_LAZY_VALUE && row[2].flags == (JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE));
     CHECK(row[2].value(ctx) == bindgen_constructor(ctx, &bindgen_class_TestCounter));
     CHECK(row[3].value(ctx) == rust_number(7) && row[3].flags == JS_PROP_ENUMERABLE);
-    CHECK(row[4].kind == LK_LAZY_LIVE && row[4].live.get == jsLevel && row[4].live.set == setJSLevel);
 }
 
 static LkValue make_token(JSContext *realm, uint32_t id)
@@ -405,6 +374,7 @@ static void *in_another_thread(void *opaque)
 static void every_thread_has_the_classes(void)
 {
     bool are_right[3] = { 0 };
+    int dropped = dropped_shapes;
     pthread_t threads[3];
     for (int i = 0; i < 3; i++)
         CHECK(!pthread_create(&threads[i], NULL, in_another_thread, &are_right[i]));
@@ -412,6 +382,7 @@ static void every_thread_has_the_classes(void)
         pthread_join(threads[i], NULL);
         CHECK(are_right[i]);
     }
+    CHECK(dropped_shapes == dropped);
 }
 
 static int run_shard(int index)
