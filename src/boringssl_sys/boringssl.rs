@@ -244,9 +244,6 @@ const _: () = {
     let _ = <GENERAL_NAME as AmbiguousIfImpl<_>>::some_item;
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
-// ═══════════════════════════════════════════════════════════════════════════
-
 pub(crate) type OPENSSL_sk_free_func = Option<unsafe extern "C" fn(*mut c_void)>;
 pub(crate) type OPENSSL_sk_call_free_func =
     Option<unsafe extern "C" fn(OPENSSL_sk_free_func, *mut c_void)>;
@@ -589,11 +586,12 @@ pub struct CommonNames<'a> {
 impl Iterator for CommonNames<'_> {
     type Item = OpensslBytes;
 
+    /// The subject and its entries are owned by the certificate that is borrowed for `'a`, and every accessor is guarded
+    /// against null.
     fn next(&mut self) -> Option<OpensslBytes> {
         if self.subject.is_null() {
             return None;
         }
-        // SAFETY: the subject and its entries are owned by the certificate
         unsafe {
             loop {
                 let entry_idx = X509_NAME_get_index_by_NID(self.subject, NID_commonName, self.last);
@@ -932,9 +930,6 @@ pub(crate) type SSL_verify_cb = Option<extern "C" fn(c_int, &X509_STORE_CTX) -> 
 
 /// `int pem_password_cb(char *buf, int size, int rwflag, void *userdata)`.
 pub type pem_password_cb = unsafe extern "C" fn(*mut c_char, c_int, c_int, *mut c_void) -> c_int;
-
-// ═══════════════════════════════════════════════════════════════════════════
-// ═══════════════════════════════════════════════════════════════════════════
 
 unsafe extern "C" {
     // ── SSL_CTX ──────────────────────────────────────────────────────────
