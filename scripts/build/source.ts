@@ -1064,7 +1064,7 @@ function emitDirect(
         ...extra,
       ],
       orderOnlyInputs: orderOnly,
-      implicitInputs: implicit,
+      implicitInputs: typeof s === "string" ? implicit : [...implicit, ...(s.implicitInputs ?? [])],
     };
     return isC || isAsm ? cc(n, cfg, abs, opts) : cxx(n, cfg, abs, opts);
   });

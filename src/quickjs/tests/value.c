@@ -18,6 +18,13 @@ const BindgenClass *bindgen_class_of(LkValue value)
     return generated_instance && value == generated_instance ? &generated_class : NULL;
 }
 
+static LkValue process_env;
+
+bool lk_is_process_env(LkValue value)
+{
+    return process_env && value == process_env;
+}
+
 static bool script_is_stopped;
 static LkValue context_frame;
 static LkValue wrapped_callback;
@@ -672,6 +679,9 @@ static void tells_about_objects(void)
     CHECK(!JSC__JSObject__isOrdinaryData(js("[]"), ctx));
     CHECK(!JSC__JSObject__isOrdinaryData(js("new Error()"), ctx));
     CHECK(!JSC__JSObject__isOrdinaryData(js("globalThis"), ctx));
+    process_env = js("[]");
+    CHECK(JSC__JSObject__isOrdinaryData(process_env, ctx));
+    process_env = LK_EMPTY;
 
     CHECK(!JSC__JSObject__mayHaveEnumerableNames(js("[1, 2, 3]")));
     CHECK(!JSC__JSObject__mayHaveEnumerableNames(js("[1, , 3]")));

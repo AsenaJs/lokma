@@ -1,5 +1,5 @@
 //! The text that a setter of `WTF::URL` parses again. `None` if there is nothing to change.
-//! Derived from WebKit's `URL.cpp`, Copyright (C) 2004-2025 Apple Inc., 2012 Research In Motion Limited (BSD-2-Clause).
+//! Derived from WebKit's `URL.cpp`, Copyright (C) 2004-2025 Apple Inc., 2012 Research In Motion Limited (BSD-2-Clause, LICENSE.md).
 
 use bun_core::strings::CodeUnits;
 
