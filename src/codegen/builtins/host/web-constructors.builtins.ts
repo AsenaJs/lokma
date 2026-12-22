@@ -947,7 +947,7 @@ export default b.declarations(
   }),
   Object.entries({ write: 1, end: 1, text: 2 }).flatMap(([name, length]) =>
     b.extend(`node:string_decoder.StringDecoder.prototype.${name}`, {
-      functionObjectCode: { symbol: `WebCore::jsStringDecoderPrototypeFunction_${name}`, header: "JSStringDecoder.h" },
+      functionObjectCode: { symbol: `jsStringDecoderPrototypeFunction_${name}`, header: "JSStringDecoder.h" },
       length,
     }),
   ),

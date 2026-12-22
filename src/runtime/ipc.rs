@@ -24,6 +24,7 @@ use bun_io::{
 use bun_jsc as jsc;
 use bun_jsc::bindgen::{JsLocal, JsScope};
 use bun_jsc::js_value::Protected;
+use bun_jsc::process::hold_message;
 use bun_jsc::virtual_machine::VirtualMachine;
 use bun_jsc::{
     JSGlobalObject, JSObject, JSValue, JsError, JsResult, SerializeFor, StringJsc as _, Task,
@@ -1982,7 +1983,7 @@ fn deliver_handle(
     Ok(())
 }
 
-/// A `NODE_HANDLE` message that `Process__holdMessage` kept, with what `received_fd_to_js` made of its descriptor.
+/// A `NODE_HANDLE` message that [`hold_message`] kept, with what `received_fd_to_js` made of its descriptor.
 pub(crate) fn deliver_held_handle(
     global: &JSGlobalObject,
     message: JSValue,
@@ -1999,11 +2000,6 @@ enum IPCCommand {
     Handle(JSValue),
     Ack,
     Nack,
-}
-
-unsafe extern "C" {
-    /// `fd`: the descriptor of a `NODE_HANDLE` message, or `undefined`.
-    safe fn Process__holdMessage(global: &JSGlobalObject, message: JSValue, fd: JSValue) -> bool;
 }
 
 /// One decoded message's delivery. A JS exception raised while inspecting or delivering it is this message's
@@ -2093,7 +2089,7 @@ fn handle_ipc_message(
                 };
 
                 if target.is_null()
-                    && Process__holdMessage(global_this, msg_data, received_fd_to_js(received.fd()))
+                    && hold_message(global_this, msg_data, received_fd_to_js(received.fd()))?
                 {
                     // The held message has it.
                     received.into_raw();
@@ -2120,7 +2116,7 @@ fn handle_ipc_message(
     } else {
         if let DecodedIPCMessage::Data(data) = message
             && matches!(send_queue.owner.get(), Some(SendQueueOwner::Instance))
-            && Process__holdMessage(global_this, data, JSValue::UNDEFINED)
+            && hold_message(global_this, data, JSValue::UNDEFINED)?
         {
             return Ok(());
         }

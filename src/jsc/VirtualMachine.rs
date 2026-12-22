@@ -4,7 +4,7 @@
 //! sense. If that changes, this should be renamed `ScriptExecutionContext`.
 
 use core::cell::{Cell, OnceCell};
-use core::ffi::{c_int, c_void};
+use core::ffi::c_void;
 use core::ptr::NonNull;
 
 use bun_bundler::Transpiler;
@@ -468,17 +468,6 @@ pub struct TestIsolationState {
 // `&JSGlobalObject` is ABI-identical to a non-null `JSGlobalObject*` and C++
 // mutating VM/process state through it is interior mutation invisible to Rust.
 unsafe extern "C" {
-    safe fn Bun__handleUncaughtException(
-        global: &JSGlobalObject,
-        err: JSValue,
-        is_rejection: c_int,
-    ) -> c_int;
-    safe fn Bun__handleUnhandledRejection(
-        global: &JSGlobalObject,
-        reason: JSValue,
-        promise: JSValue,
-    ) -> c_int;
-    safe fn Bun__emitHandledPromiseEvent(global: &JSGlobalObject, promise: JSValue) -> bool;
     safe fn Bun__ModuleGraph__leaveEnteredContexts(global: &JSGlobalObject) -> JSValue;
     /// ModuleGraph.cpp: deliver an uncaught exception to the `onError` of the `Bun.ModuleGraph` in
     /// whose context it was thrown (the `Exception` carries it; a bare value: the context that is
@@ -498,8 +487,6 @@ unsafe extern "C" {
         owner: JSValue,
     ) -> bool;
 
-    safe fn Process__dispatchOnBeforeExit(global: &JSGlobalObject, code: u8);
-    safe fn Process__dispatchOnExit(global: &JSGlobalObject, code: u8);
     safe fn Bun__closeAllSQLiteDatabasesForTermination(global: &JSGlobalObject);
     safe fn Bun__closeAllNodeSqliteDatabasesForTermination(global: &JSGlobalObject);
     safe fn Bun__WebView__closeAllForTermination();
@@ -760,11 +747,6 @@ pub struct ExitHandler {
 
 impl ExitHandler {
     #[unsafe(no_mangle)]
-    pub(crate) extern "C" fn Bun__getExitCode(vm: &VirtualMachine) -> u8 {
-        vm.exit_handler.exit_code.get()
-    }
-
-    #[unsafe(no_mangle)]
     pub(crate) extern "C" fn Bun__VM__noteEntryEvaluationStarted(vm: &VirtualMachine) {
         vm.entry_evaluation_started.set(!vm.is_in_preload.get());
     }
@@ -813,16 +795,11 @@ impl ExitHandler {
         crate::web_worker::end_for_exhausted_heap(vm);
     }
 
-    #[unsafe(no_mangle)]
-    pub(crate) extern "C" fn Bun__setExitCode(vm: &VirtualMachine, code: u8) {
-        vm.exit_handler.exit_code.set(code);
-    }
-
     pub(crate) fn dispatch_on_exit(vm: &VirtualMachine) {
         let exit_code = vm.exit_handler.exit_code.get();
         // `process.on('exit')` handlers are user script (see `on_exit`).
         if vm.script_allowed() && !vm.exit_handler.skip_exit_listeners.get() {
-            Process__dispatchOnExit(vm.global(), exit_code);
+            crate::process::dispatch_on_exit(vm.global(), exit_code);
         }
         if vm.worker.get().is_none() {
             Bun__WebView__closeAllForTermination();
@@ -835,9 +812,7 @@ impl ExitHandler {
         }
         let exit_code = vm.exit_handler.exit_code.get();
         let global = vm.global();
-        let _ = jsc::from_js_host_call_generic(global, || {
-            Process__dispatchOnBeforeExit(global, exit_code)
-        });
+        let _ = crate::process::dispatch_on_before_exit(global, exit_code);
     }
 }
 
@@ -1604,7 +1579,7 @@ impl VirtualMachine {
         if self.is_shutting_down() {
             return true;
         }
-        Bun__emitHandledPromiseEvent(global_object, promise)
+        crate::process::emit_handled_promise(global_object, promise)
     }
 
     pub fn default_on_unhandled_rejection(
@@ -1795,11 +1770,11 @@ impl VirtualMachine {
             // What a listener throws comes back here, and is the runner's.
             if self.is_running_vitest_entry.get() && !self.is_handling_uncaught_exception.get() {
                 let _handling = self.is_handling_uncaught_exception.raise_for_scope();
-                let handled = Bun__handleUncaughtException(
+                let handled = crate::process::handle_uncaught_exception(
                     global_object,
                     err.to_error().unwrap_or(err),
-                    c_int::from(origin == ErrorOrigin::UnhandledRejection),
-                ) > 0;
+                    origin == ErrorOrigin::UnhandledRejection,
+                );
                 if handled {
                     return true;
                 }
@@ -1827,11 +1802,11 @@ impl VirtualMachine {
         }
         // Held across `on_unhandled_rejection`: a handler that throws there exits with code 7.
         let handling = self.is_handling_uncaught_exception.raise_for_scope();
-        let handled = Bun__handleUncaughtException(
+        let handled = crate::process::handle_uncaught_exception(
             global_object,
             err.to_error().unwrap_or(err),
-            c_int::from(origin == ErrorOrigin::UnhandledRejection),
-        ) > 0;
+            origin == ErrorOrigin::UnhandledRejection,
+        );
         if !handled {
             // `beforeExit` has already been dispatched, so the run is winding
             // down and there is no loop turn left to defer to: print the error
@@ -3630,17 +3605,6 @@ fn normalize_source(source: &[u8]) -> &[u8] {
 // `JSGlobalObject` / `VM` are opaque `UnsafeCell`-backed ZST handles, so
 // `&T` is ABI-identical to a non-null `T*`.
 unsafe extern "C" {
-    safe fn Bun__promises__isErrorLike(global: &JSGlobalObject, reason: JSValue) -> bool;
-    safe fn Bun__promises__emitUnhandledRejectionWarning(
-        global: &JSGlobalObject,
-        reason: JSValue,
-        promise: JSValue,
-    );
-    safe fn Bun__noSideEffectsToString(
-        vm: &VM,
-        global: &JSGlobalObject,
-        reason: JSValue,
-    ) -> JSValue;
     safe fn BakeCreateProdGlobal() -> *mut JSGlobalObject;
 }
 
@@ -3706,8 +3670,7 @@ impl VirtualMachine {
     }
 
     /// Whether to warn when a previously-unhandled rejection later gains a handler.
-    #[unsafe(export_name = "Bun__VM__allowRejectionHandledWarning")]
-    pub(crate) extern "C" fn allow_rejection_handled_warning(this: &VirtualMachine) -> bool {
+    pub(crate) fn allow_rejection_handled_warning(this: &VirtualMachine) -> bool {
         use bun_options_types::schema::api::UnhandledRejections;
         this.unhandled_rejections_mode() != UnhandledRejections::Bun
     }
@@ -3930,7 +3893,7 @@ impl VirtualMachine {
 
         if isBunTest.load(core::sync::atomic::Ordering::Relaxed) {
             if self.is_running_vitest_entry.get()
-                && Bun__handleUnhandledRejection(global_object, reason, promise) > 0
+                && crate::process::handle_unhandled_rejection(global_object, reason, promise)
             {
                 let _ = self.event_loop().drain_microtasks();
                 return;
@@ -3944,21 +3907,11 @@ impl VirtualMachine {
         let drain = |this: &Self| {
             let _ = this.event_loop().drain_microtasks();
         };
-        // Wrapper over the `Bun__handleUnhandledRejection` FFI call (returns
-        // whether a JS handler claimed it). Captures `global_object` / `reason`
+        // Returns whether a JS handler claimed it. Captures `global_object` / `reason`
         // / `promise` so the six branches below stay concise.
         let handle_unhandled =
-            || -> bool { Bun__handleUnhandledRejection(global_object, reason, promise) > 0 };
-        let emit_warning = |this: &Self| {
-            let r = jsc::from_js_host_call_generic(global_object, || {
-                Bun__promises__emitUnhandledRejectionWarning(global_object, reason, promise)
-            });
-            if let Err(e) = r {
-                let exc = global_object.take_exception(e);
-                // `exc` is already the exception's value; report it directly.
-                let _ = this.uncaught_exception(global_object, exc, ErrorOrigin::UncaughtException);
-            }
-        };
+            || crate::process::handle_unhandled_rejection(global_object, reason, promise);
+        let emit_warning = || crate::process::warn_of_unhandled_rejection(global_object, reason);
 
         match self.unhandled_rejections_mode() {
             Mode::Bun => {
@@ -3974,14 +3927,14 @@ impl VirtualMachine {
             }
             Mode::Warn => {
                 let _ = handle_unhandled();
-                emit_warning(self);
+                emit_warning();
                 drain(self);
                 return;
             }
             Mode::WarnWithErrorCode => {
                 let handled = handle_unhandled();
                 if !handled {
-                    emit_warning(self);
+                    emit_warning();
                     self.exit_handler.exit_code.set(1);
                 }
                 drain(self);
@@ -3999,7 +3952,7 @@ impl VirtualMachine {
                 );
                 let handled = handle_unhandled();
                 if !handled {
-                    emit_warning(self);
+                    emit_warning();
                 }
                 drain(self);
                 return;
@@ -6931,12 +6884,6 @@ impl VirtualMachine {
     }
 }
 
-fn is_error_like(global_object: &JSGlobalObject, reason: JSValue) -> JsResult<bool> {
-    jsc::from_js_host_call_generic(global_object, || {
-        Bun__promises__isErrorLike(global_object, reason)
-    })
-}
-
 /// What `--unhandled-rejections=strict|throw` hand to the uncaught-exception path for `reason`. If describing the
 /// rejection itself throws (a hostile Proxy under isErrorLike, an OOM resolving a rope), that failure does not
 /// replace the thing being reported: the rejection is the user's bug, so it is reported as-is — unless what was
@@ -6962,12 +6909,10 @@ fn wrap_unhandled_rejection_error_for_uncaught_exception(
     global_object: &JSGlobalObject,
     reason: JSValue,
 ) -> JsResult<JSValue> {
-    if is_error_like(global_object, reason)? {
+    if crate::process::is_like_error(global_object, reason)? {
         return Ok(reason);
     }
-    let reason_str = jsc::from_js_host_call_generic(global_object, || {
-        Bun__noSideEffectsToString(global_object.vm(), global_object, reason)
-    })?;
+    let reason_str = crate::process::describe_without_side_effects(global_object, reason)?;
     const MSG_1: &str = "This error originated either by throwing inside of an async function \
         without a catch block, or by rejecting a promise which was not handled with .catch(). \
         The promise rejected with the reason \"";

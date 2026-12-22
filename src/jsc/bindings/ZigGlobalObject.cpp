@@ -197,9 +197,7 @@
 #include "JSPrivateKeyObject.h"
 #include "JSS3File.h"
 #include "S3Error.h"
-#include "ProcessBindingBuffer.h"
 #include "NodeValidator.h"
-#include "ProcessBindingFs.h"
 #include "ProcessBindingHTTPParser.h"
 #include "node/NodeTimers.h"
 #include "JSConnectionsList.h"
@@ -210,9 +208,6 @@
 #include "JavaScriptCore/RemoteInspectorServer.h"
 #endif
 
-#include "NodeFSStatBinding.h"
-#include "NodeFSStatFSBinding.h"
-#include "NodeDirent.h"
 #include "../../runtime/webview/JSWebView.h"
 
 #if !OS(WINDOWS)
@@ -576,6 +571,7 @@ static void setDefaultGlobalObject(JSC::VM& vm, Zig::GlobalObject* globalObject)
 }
 
 // Declare the native functions for LazyProperty initializers
+extern "C" JSC::EncodedJSValue Bun__ProcessBinding__create(JSC::JSGlobalObject*, uint8_t);
 extern "C" JSC::EncodedJSValue BunObject__createBunStdin(JSC::JSGlobalObject*);
 extern "C" JSC::EncodedJSValue BunObject__createBunStderr(JSC::JSGlobalObject*);
 extern "C" JSC::EncodedJSValue BunObject__createBunStdout(JSC::JSGlobalObject*);
@@ -2688,11 +2684,6 @@ void GlobalObject::finishCreation(VM& vm)
     m_markdownTagStrings.initialize();
 
     static const LazyClassStructureInit lazyClassStructureInits[] = {
-        { OBJECT_OFFSETOF(GlobalObject, m_JSDirentClassStructure), [](LazyClassStructure::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(FsStats, Abort, void)
-             Bun::initJSDirentClassStructure(init);
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
         { OBJECT_OFFSETOF(GlobalObject, m_JSX509CertificateClassStructure), [](LazyClassStructure::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(X509, Abort, void)
              setupX509CertificateClassStructure(init);
@@ -2764,26 +2755,6 @@ void GlobalObject::finishCreation(VM& vm)
         { OBJECT_OFFSETOF(GlobalObject, m_JSConnectionsListClassStructure), [](LazyClassStructure::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(HttpParser, Abort, void)
              setupConnectionsListClassStructure(init);
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSStatsClassStructure), [](LazyClassStructure::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(FsStats, Abort, void)
-             Bun::initJSStatsClassStructure(init);
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSStatsBigIntClassStructure), [](LazyClassStructure::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(FsStats, Abort, void)
-             Bun::initJSBigIntStatsClassStructure(init);
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSStatFSClassStructure), [](LazyClassStructure::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(FsStats, Abort, void)
-             Bun::initJSStatFSClassStructure(init);
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSStatFSBigIntClassStructure), [](LazyClassStructure::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(FsStats, Abort, void)
-             Bun::initJSBigIntStatFSClassStructure(init);
              BUN_END_REMOVABLE_ENTRY_POINT
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_NapiClassStructure), [](LazyClassStructure::Initializer& init) {
@@ -3148,10 +3119,7 @@ void GlobalObject::finishCreation(VM& vm)
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_processBindingBuffer), [](const LazyProperty<JSGlobalObject, JSObject>::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(ProcessBinding, Abort, void)
-             init.set(
-                 ProcessBindingBuffer::create(
-                     init.vm,
-                     ProcessBindingBuffer::createStructure(init.vm, init.owner)));
+             init.set(JSC::JSValue::decode(Bun__ProcessBinding__create(init.owner, 2)).getObject());
              BUN_END_REMOVABLE_ENTRY_POINT
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_processBindingConstants), [](const LazyProperty<JSGlobalObject, JSObject>::Initializer& init) {
@@ -3162,10 +3130,7 @@ void GlobalObject::finishCreation(VM& vm)
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_processBindingFs), [](const LazyProperty<JSGlobalObject, JSObject>::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(ProcessBinding, Abort, void)
-             init.set(
-                 ProcessBindingFs::create(
-                     init.vm,
-                     ProcessBindingFs::createStructure(init.vm, init.owner)));
+             init.set(JSC::JSValue::decode(Bun__ProcessBinding__create(init.owner, 3)).getObject());
              BUN_END_REMOVABLE_ENTRY_POINT
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_processBindingHTTPParser), [](const LazyProperty<JSGlobalObject, JSObject>::Initializer& init) {
@@ -5156,6 +5121,7 @@ extern "C" bool Bun__VM__entryEvaluationStarted(void*);
 extern "C" BunString Bun__VM__entryRootKey(void*);
 extern "C" void Bun__VM__noteEntryEvaluationStarted(void*);
 extern "C" bool Bun__isMainThreadVM();
+extern "C" void Bun__Process__openChannelOfClusterWorker(JSC::JSGlobalObject*);
 
 // A module body is about to run. That means "the entry's graph is linked and executing" only if it is
 // part of the entry root's own evaluation — the root's record is Evaluating (or beyond) from the moment
@@ -5175,8 +5141,8 @@ static void noteModuleEvaluation(Zig::GlobalObject* globalObject, JSModuleLoader
     if (!cyclic || cyclic->status() < JSC::CyclicModuleRecord::Status::Evaluating)
         return;
     Bun__VM__noteEntryEvaluationStarted(bunVM);
-    if (Bun__isMainThreadVM())
-        globalObject->processObject()->openChannelOfClusterWorker(globalObject);
+    if (Bun__isMainThreadVM() && !Bun::hasCompiledModules())
+        Bun__Process__openChannelOfClusterWorker(globalObject);
 }
 
 // The body of a compiled module starts without moduleLoaderEvaluate(), so a starting Worker asks after each turn of its event loop.

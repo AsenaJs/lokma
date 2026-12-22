@@ -1727,7 +1727,7 @@ declare namespace $Node {
     _getFd(): number;
   }
 
-  // node:fs. src/runtime/node/node_fs_binding.bind.ts (NodeJSFS), node_fs.rs, Stat.rs, StatFS.rs; src/jsc/bindings/NodeFSStatBinding.cpp, NodeDirent.cpp
+  // node:fs. src/runtime/node/node_fs_binding.bind.ts (NodeJSFS), node_fs.rs, Stat.rs, StatFS.rs, node_dirent.rs
 
   /** Any view, with `Buffer` said apart from `Uint8Array`: the compiler does not yet take a value of the class `Buffer` at a position that names only its parent. */
   type AnyView = Buffer | ArrayBufferView;

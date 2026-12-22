@@ -49,7 +49,6 @@ pub fn read_origin_timer_start(vm: &VirtualMachine) -> f64 {
         / 1_000_000.0
 }
 
-// HOST_EXPORT(Bun__VirtualMachine__exitDuringUncaughtException, c)
 pub fn exit_during_uncaught_exception(this: &VirtualMachine) {
     this.exit_on_uncaught_exception.set(true);
 }

@@ -434,12 +434,6 @@ public:
     V(public, WriteBarrier<Structure>, m_mySQLErrorStructure)                                                \
     V(public, WriteBarrier<Structure>, m_postgresErrorStructure)                                             \
                                                                                                              \
-    V(public, JSC::LazyClassStructure, m_JSStatsClassStructure)                                              \
-    V(public, JSC::LazyClassStructure, m_JSStatsBigIntClassStructure)                                        \
-    V(public, JSC::LazyClassStructure, m_JSStatFSClassStructure)                                             \
-    V(public, JSC::LazyClassStructure, m_JSStatFSBigIntClassStructure)                                       \
-    V(public, JSC::LazyClassStructure, m_JSDirentClassStructure)                                             \
-                                                                                                             \
     V(private, std::unique_ptr<WebCore::JSBuiltinInternalFunctions>, m_builtinInternalFunctions)             \
     V(private, std::unique_ptr<WebCore::DOMConstructors>, m_constructors)                                    \
     V(private, Bun::MarkdownTagStrings, m_markdownTagStrings)                                                \

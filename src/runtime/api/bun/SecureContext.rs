@@ -6,8 +6,8 @@
 //! refcount is the only refcount and a socket safely outlives a GC'd
 //! SecureContext.
 //!
-//! `intern()` memoises by config digest at two levels: a `WeakGCMap` on the
-//! global (same digest → same `JSSecureContext` while alive) and the per-VM
+//! `intern()` memoises by config digest at two levels: weak handles in
+//! `RareData` (same realm and digest → same `JSSecureContext` while alive) and the per-VM
 //! native `SSLContextCache` (same digest → same `SSL_CTX*` regardless of which
 //! consumer asked). The "one config, thousands of connections" pattern
 //! allocates one of these and one `SSL_CTX` total — `tls.ts` no longer hashes
@@ -32,7 +32,7 @@ use core::cell::Cell;
 pub(crate) struct SecureContext {
     pub ctx: boringssl::OwnedSslCtx,
     /// `BunSocketContextOptions.digest()` — exactly the fields that reach
-    /// `us_ssl_ctx_from_options`. Stored so an `intern()` WeakGCMap hit (keyed by
+    /// `us_ssl_ctx_from_options`. Stored so an `intern()` hit (keyed by
     /// the low 64 bits) can do a full content-equality check before reusing.
     /// Also part of `ctx`'s session id context, so `addCACert` folds each added certificate into it.
     digest: Cell<[u8; 32]>,
