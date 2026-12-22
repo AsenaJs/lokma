@@ -49,8 +49,7 @@ pub mod error;
 pub use error::{Error as CrateError, Result as CrateResult};
 #[path = "CommonAbortReason.rs"]
 pub mod common_abort_reason;
-#[path = "CryptoKey.rs"]
-pub mod crypto_key;
+mod crypto_error;
 #[path = "CustomGetterSetter.rs"]
 mod custom_getter_setter;
 pub mod diagnostics_channel;
@@ -1275,7 +1274,7 @@ pub mod event_loop;
 pub use self::event_loop as EventLoop;
 pub mod job;
 pub use self::event_loop::{
-    ConcurrentCppTask, ConcurrentTask, CppTask, DeferredTaskQueue, EventLoopHandle, EventLoopTask,
+    ConcurrentTask, CppTask, DeferredTaskQueue, EventLoopHandle, EventLoopTask,
     GarbageCollectionController, MiniEventLoop, PosixSignalTask, Stopped, Task, WorkPool,
     WorkPoolTask,
 };

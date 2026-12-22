@@ -2,7 +2,7 @@
 
 use bun_boringssl::certificate::{self, KeyFields};
 use bun_boringssl_sys::{
-    ERR_clear_error, EVP_sha1, EVP_sha256, EVP_sha512, OwnedX509, X509, X509_NAME,
+    ERR_clear_error, EVP_sha1, EVP_sha256, EVP_sha512, X509, X509_NAME,
 };
 use bun_core::{EncodedSlice, String as BunString};
 use bun_jsc::{
@@ -53,11 +53,7 @@ pub(crate) fn to_js(cert: &X509, global: &JSGlobalObject) -> JsResult<JSValue> {
     Ok(object)
 }
 
-pub(crate) fn to_js_object(cert: OwnedX509, global_object: &JSGlobalObject) -> JSValue {
-    Bun__X509__toJS(cert, global_object)
-}
-
-/// [`to_js`] for `bun_sql_jsc` and C++: the empty value when it threw.
+/// [`to_js`] for `bun_sql_jsc`: the empty value when it threw.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn Bun__X509__toJSLegacyEncoding(
     cert: &X509,
@@ -175,8 +171,4 @@ fn put_key_fields(global: &JSGlobalObject, object: JSValue, cert: &X509) -> JsRe
         None => {}
     }
     Ok(())
-}
-
-unsafe extern "C" {
-    safe fn Bun__X509__toJS(cert: OwnedX509, global_object: &JSGlobalObject) -> JSValue;
 }

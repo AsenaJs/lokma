@@ -63,7 +63,6 @@ public:
     IsoSubspace* m_subspaceForV8GlobalInternals { nullptr };
     IsoSubspace* m_subspaceForFunctionTemplate { nullptr };
     IsoSubspace* m_subspaceForV8Function { nullptr };
-    IsoSubspace* m_subspaceForJSX509Certificate { nullptr };
     IsoSubspace* m_subspaceForWasmStreamingCompiler { nullptr };
     IsoSubspace* m_subspaceForJSWebView { nullptr };
     IsoSubspace* m_subspaceForBindgenClass[Bun::Bindgen::Counts::numberOfClasses] {};
@@ -112,8 +111,6 @@ public:
     IsoSubspace* m_subspaceForWritableStream { nullptr };
     IsoSubspace* m_subspaceForWritableStreamDefaultController { nullptr };
     IsoSubspace* m_subspaceForWritableStreamDefaultWriter { nullptr };
-    IsoSubspace* m_subspaceForCryptoKey { nullptr };
-    IsoSubspace* m_subspaceForSubtleCrypto { nullptr };
 
     IsoSubspace* m_subspaceForTextDecoderStream { nullptr };
     IsoSubspace* m_subspaceForTextEncoderStream { nullptr };
@@ -121,17 +118,6 @@ public:
 
     IsoSubspace* m_subspaceForBakeGlobalScope { nullptr };
 
-    IsoSubspace* m_subspaceForJSSign { nullptr };
-    IsoSubspace* m_subspaceForJSVerify { nullptr };
-    IsoSubspace* m_subspaceForJSHmac { nullptr };
-    IsoSubspace* m_subspaceForJSHash { nullptr };
-    IsoSubspace* m_subspaceForJSDiffieHellman { nullptr };
-    IsoSubspace* m_subspaceForJSDiffieHellmanGroup { nullptr };
-    IsoSubspace* m_subspaceForJSECDH { nullptr };
-    IsoSubspace* m_subspaceForJSCipher { nullptr };
-    IsoSubspace* m_subspaceForJSSecretKeyObject { nullptr };
-    IsoSubspace* m_subspaceForJSPublicKeyObject { nullptr };
-    IsoSubspace* m_subspaceForJSPrivateKeyObject { nullptr };
 
 };
 } // namespace WebCore

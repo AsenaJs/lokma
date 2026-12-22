@@ -529,6 +529,18 @@ static void undetachable_buffers(void)
     JSC__ArrayBuffer__deref(kept);
     CHECK(JSC__ArrayBuffer__createUndetachable(ctx, (size_t)INT32_MAX + 1) == NULL);
     CHECK(threw("RangeError"));
+
+    void *start = NULL;
+    BufferNative *filled = JSC__ArrayBuffer__tryCreateUninitialized(4, &start);
+    memcpy(start, "\1\2\3\4", 4);
+    give("filled", JSC__ArrayBuffer__toJS(filled, ctx));
+    CHECK(holds("String(new Uint8Array(filled)) === '1,2,3,4'"));
+    CHECK(JSC__ArrayBuffer__toJS(filled, ctx) == global("filled"));
+    JSC__ArrayBuffer__deref(filled);
+    CHECK(holds("new Uint8Array(filled)[3] === 4"));
+    forget("filled");
+    JSC__ArrayBuffer__deref(JSC__ArrayBuffer__tryCreateUninitialized(4, &start));
+    CHECK(JSC__ArrayBuffer__tryCreateUninitialized((size_t)INT32_MAX + 1, &start) == NULL);
     forget("state");
     forget("taken");
     forget("again");

@@ -329,6 +329,11 @@ pub fn import_key(
         {
             return Err(Error::unrecognized_algorithm_name());
         }
+        (KeyData::KeyObject(key), KeyClass::Rsa | KeyClass::Ec | KeyClass::Okp(_))
+            if key.asymmetric_key_type() == Some(AsymmetricKeyType::Dh) =>
+        {
+            return Err(Error::operation_failed());
+        }
         _ => {}
     }
     normalized.validate()?;

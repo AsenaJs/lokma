@@ -867,8 +867,28 @@ BufferNative *lk_array_buffer_ref(JSContext *ctx, LkValue array_buffer)
     return native;
 }
 
+/// It belongs to no runtime until `JSC__ArrayBuffer__toJS` makes its object. NULL if there is no memory.
+BufferNative *JSC__ArrayBuffer__tryCreateUninitialized(size_t length, void **start)
+{
+    BufferBlock *block = length <= INT32_MAX ? malloc(sizeof(*block) + (length ? length : 1)) : NULL;
+    if (!block)
+        return NULL;
+    atomic_init(&block->ref_count, 1);
+    block->length = length;
+    BufferNative *native = buffer_allocate(sizeof(*native));
+    *native = (BufferNative){ .ref_count = 1, .wrapper = LK_EMPTY, .block = block };
+    init_list_head(&native->link);
+    *start = block->bytes;
+    return native;
+}
+
 LkValue JSC__ArrayBuffer__toJS(BufferNative *native, JSContext *ctx)
 {
+    if (!native->runtime) {
+        native->runtime = lk_runtime(ctx);
+        list_del(&native->link);
+        list_add_tail(&native->link, &buffer_state(JS_GetRuntime(ctx))->natives);
+    }
     JSArrayBuffer *existing = buffer_storage(native->wrapper);
     if (existing && (!native->block || !existing->detached))
         return lk_own(ctx, lk_dup(native->wrapper));

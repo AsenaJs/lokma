@@ -504,6 +504,7 @@ export default b.declarations(
       "node_tls_binding.bind.ts",
       "getDefaultCA",
       "getDefaultCACertificateTypes",
+      "parseCACertificates",
       "setDefaultCA",
     ),
     ...nativeBindings(
@@ -522,7 +523,6 @@ export default b.declarations(
       "getOpenSSLDefaultCertificates",
       "getSystemCACertificates",
       "loadExtraCACertificates",
-      "parseCACertificates",
       "selectServerName",
     ),
   ),

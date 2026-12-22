@@ -2421,6 +2421,14 @@ static bool error_append_out_of_range(StringBuffer *text, LkValue value)
     return true;
 }
 
+BunString Bun__ErrorCode__inspectForOutOfRangeMessage(JSContext *ctx, LkValue value)
+{
+    StringBuffer text;
+    string_buffer_init(ctx, &text, 32);
+    bool is_whole = error_append_out_of_range(&text, value);
+    return error_text_end(&text, is_whole);
+}
+
 static LkValue error_argument(const LkCallFrame *frame, uint32_t i)
 {
     return i < frame->argc ? frame->argv[i] : LK_UNDEFINED;
