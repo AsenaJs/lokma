@@ -252,6 +252,9 @@ fn import_secret(
 ) -> Result<Option<KeyObjectData>> {
     use ErrorKind::{DataError, SyntaxError};
     let (algorithm, class) = (normalized.identifier, normalized.identifier.key_class());
+    if let KeyData::Bytes(KeyFormat::RawPublic | KeyFormat::RawSeed, _) = data {
+        return Ok(None);
+    }
     if is_extractable && matches!(class, KeyClass::Kdf) {
         let name = algorithm.name();
         return Err(SyntaxError.with_message(format!("{name} keys are not extractable")));

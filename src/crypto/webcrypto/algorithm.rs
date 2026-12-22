@@ -336,6 +336,10 @@ impl Algorithm {
             return Ok(());
         }
         let (article, name) = match (self.key_class(), origin) {
+            (KeyClass::Ec | KeyClass::Okp(_), Generated) => {
+                return Err(ErrorKind::SyntaxError
+                    .with_message("A required parameter was missing or out-of-range"));
+            }
             (KeyClass::Aes, _) => ("an ", "AES"),
             (KeyClass::Rsa, Generated) => ("a ", "RSA"),
             (KeyClass::Hmac, Imported) => ("", self.name()),
