@@ -32,6 +32,11 @@ There is one engine instance per thread. Its end closes every scope that is stil
 
 `JSGlobalObject*` is a `JSContext *`, `VM*` is a `JSRuntime *`. Pointers to typed cells carry the bits of the handle.
 
+## `process`
+
+`glue/process.c` makes it, over the functions of `src/jsc/process.rs` and `src/runtime/node/node_process*.rs`. An object has one class, and `process` needs two things that a class gives: it is an instance of the native `EventEmitter`, and its properties are made at the first read. So it is the instance, and the lazy properties are on a second object that script never gets. The class of `EventEmitter` has exotic methods that pass every question about an own property on to that object. Its other instances behave as without them.
+
+A property whose maker throws is reported and `undefined` from then on, as with JavaScriptCore. `process.versions` names neither `webkit` nor `icu` and `unicode`.
 ## Generated bindings
 
 `src/codegen/bindgen.ts --engine=quickjs` writes `Generated<Namespace>.c` and `.h` for each `*.bind.ts`, and `GeneratedBindings+Tables.c` for all of them. The Rust that it writes is the one for JavaScriptCore, but for how a method finds its struct (`bindgen::address_in_object`). The C sees `lokma.h`, `bindgen.h` and the names of the private symbols in `builtins.h`, and is compiled apart from the engine.
@@ -159,6 +164,9 @@ ReadableStream, WritableStream and TransformStream are JavaScript, `src/js/inter
 - Each loop over members has a scope per item. What is needed longer is in a `MarkedList`, and the result of a read leaves through the scope of `Deserializer::run`.
 - There is no `WebAssembly`, so its attachments do not exist under `cfg(bun_engine_quickjs)`.
 
+## `process.env`
+
+The engine writes to an ordinary property without asking the class of the object, and every value of `process.env` has to become a string. So `glue/process_env.c` has a class with exotic methods, and the variables are on a second object that script never gets. With `SHARE_ENV` they are in a `SharedEnvStore` that threads share. The object switches to it in place: what holds `process.env` or `Bun.env` already sees the shared variables too.
 ## Plugins
 
 `glue/plugins.c` keeps what `Bun.plugin()` registers: the state of a realm, which does not exist before the first plugin. `plugins.h` is what other units call.
@@ -199,3 +207,4 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0010-duplicate-group-names.patch` | Two groups with one name are a `SyntaxError` unless they are in different alternatives of the same disjunction. A `\|` anywhere between them was enough. A pattern with named groups may have more than 255 alternatives |
 | `0011-local-time.patch` | Local time around a change of the clock: an hour that comes twice means the first one, an hour that is skipped is counted with the offset before the change. The offset was looked up as if local time were UTC |
 | `0012-nan-index.patch` | `NaN` is a numeric index of a typed array, so it never reaches the prototype. Strict code that assigns to such a name in a `with` whose binding is gone gets its `ReferenceError` |
+| `0006-call-positions.patch` | A call has the position of the name it calls, also when its arguments contain calls: `f(g(x))` was reported at `g`. A read of a property has a position of its own. A token has the column where it starts, which was that of an earlier one if no space stood between them. Bytecode with positions grows by 5 %, without them it stays the same |
