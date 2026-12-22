@@ -1,9 +1,12 @@
+#include "../builtins.h"
+
 LkStringImpl *JSC__Identifier__create(JSContext *ctx, const EncodedSlice *name);
 
 #define PROPERTY_ABSENT 0x4ull
 #define PROPERTY_CACHE_START 4096
 #define PROPERTY_PROTOTYPE_LIMIT 40000
 #define PROPERTY_HEADER_SHAPES 4
+#define PROPERTY_STRUCTURE_LIMIT 4096
 
 typedef enum PropertyBuiltin {
     PROPERTY_METHOD,
@@ -48,12 +51,15 @@ typedef enum PropertyBuiltin {
     PROPERTY_BUILTIN_COUNT,
 } PropertyBuiltin;
 
-static const char *const property_builtin_names[PROPERTY_BUILTIN_COUNT] = {
+static const char *const property_builtin_names[PROPERTY_INTERNAL] = {
     "method", "headers", "status", "statusText", "url", "body", "data", "toString", "redirect",
     "nodejs.util.inspect.custom", "asyncIterator", "name", "message", "error", "default", "encoding",
     "fatal", "ignoreBOM", "type", "signal", "cmd", "errors", "maxHeaderPairs", "line", "column",
     "sourceURL", "stack", "cause", "handleEvent", "then", "target", "code", "next", "iterator",
-    "internal", "sharedFd", "defaultTimeout", "fdIsWriteOnly", "detail",
+};
+
+static const LkPrivateName property_private_names[PROPERTY_BUILTIN_COUNT - PROPERTY_INTERNAL] = {
+    LK_PRIVATE_internal, LK_PRIVATE_sharedFd, LK_PRIVATE_defaultTimeout, LK_PRIVATE_fdIsWriteOnly, LK_PRIVATE_detail,
 };
 
 enum {
@@ -85,8 +91,8 @@ typedef struct PropertyStructure {
 
 typedef struct PropertyCache {
     PropertyStructure *structures;
-    uint32_t structure_capacity;
     uint32_t structure_count;
+    uint32_t last_structure;
     PropertyName *slots;
     uint32_t capacity;
     uint32_t count;
@@ -165,7 +171,6 @@ static void property_cache_clear(JSRuntime *rt, void *opaque)
     cache->count = 0;
     free(cache->structures);
     cache->structures = NULL;
-    cache->structure_capacity = 0;
     cache->structure_count = 0;
     for (int i = 0; i < PROPERTY_BUILTIN_COUNT; i++) {
         if (cache->builtins[i])
@@ -329,9 +334,7 @@ static bool property_atom_is_index(JSContext *ctx, JSAtom atom)
     return JS_AtomIsArrayIndex(ctx, &index, atom);
 }
 
-/// The atom of a name in `BuiltinName`, borrowed. The names from `internal` on are private symbols:
-/// code that sets one of them from JavaScript has to use the same atom.
-JSAtom lk_property_builtin_atom(JSContext *ctx, uint8_t name)
+static JSAtom property_builtin_atom(JSContext *ctx, uint8_t name)
 {
     if (name >= PROPERTY_BUILTIN_COUNT)
         abort();
@@ -342,9 +345,11 @@ JSAtom lk_property_builtin_atom(JSContext *ctx, uint8_t name)
     PropertyCache *cache = property_cache(JS_GetRuntime(ctx));
     if (cache->builtins[name])
         return cache->builtins[name];
-    if (name == PROPERTY_INSPECT_CUSTOM || name >= PROPERTY_INTERNAL) {
-        JSValue symbol = name == PROPERTY_INSPECT_CUSTOM ? JS_NewSymbol(ctx, property_builtin_names[name], true)
-                                                         : JS_NewPrivateSymbol(ctx, property_builtin_names[name]);
+    if (name >= PROPERTY_INTERNAL) {
+        LkValue symbol = lk_private_symbol(JS_GetRuntime(ctx), property_private_names[name - PROPERTY_INTERNAL]);
+        cache->builtins[name] = JS_ValueToAtom(ctx, lk_decode(symbol));
+    } else if (name == PROPERTY_INSPECT_CUSTOM) {
+        JSValue symbol = JS_NewSymbol(ctx, property_builtin_names[name], true);
         if (JS_IsException(symbol))
             abort();
         cache->builtins[name] = JS_ValueToAtom(ctx, symbol);
@@ -527,8 +532,32 @@ static void property_list_add(JSContext *ctx, PropertyList *list, JSAtom atom)
     list->atoms[list->length++] = JS_DupAtom(ctx, atom);
 }
 
+/// What `JS_GetOwnPropertyNames` finds that is no index, without an entry for every element of an
+/// array: strings before symbols, each in the order they were added.
+static void property_collect_named(JSContext *ctx, PropertyList *list, const JSObject *p, int flags, bool unique)
+{
+    for (int kind = JS_ATOM_KIND_STRING; kind <= JS_ATOM_KIND_SYMBOL; kind++) {
+        if (!((flags >> kind) & 1))
+            continue;
+        JSShapeProperty *prs = get_shape_prop(p->shape);
+        for (uint32_t i = 0; i < p->shape->prop_count; i++, prs++) {
+            if (prs->atom == JS_ATOM_NULL || JS_AtomGetKind(ctx, prs->atom) != kind || property_atom_is_index(ctx, prs->atom))
+                continue;
+            if ((flags & JS_GPN_ENUM_ONLY) && !(prs->flags & JS_PROP_ENUMERABLE))
+                continue;
+            if (unique && property_list_has_seen(list, prs->atom))
+                continue;
+            property_list_add(ctx, list, prs->atom);
+        }
+    }
+}
+
 static int property_collect_own(JSContext *ctx, PropertyList *list, JSValueConst object, int flags, bool skips_indices, bool unique)
 {
+    if (skips_indices && JS_VALUE_GET_OBJ(object)->fast_array) {
+        property_collect_named(ctx, list, JS_VALUE_GET_OBJ(object), flags, unique);
+        return 0;
+    }
     JSPropertyEnum *found;
     uint32_t length;
     if (JS_GetOwnPropertyNames(ctx, &found, &length, object, flags) < 0)
@@ -819,24 +848,24 @@ LkValue JSC__JSGlobalObject__objectPrototype(JSContext *ctx)
 
 LkValue JSC__JSObject__getByBuiltinName(LkValue object, JSContext *ctx, uint8_t name)
 {
-    return property_get_and_free(ctx, object, JS_DupAtom(ctx, lk_property_builtin_atom(ctx, name)));
+    return property_get_and_free(ctx, object, JS_DupAtom(ctx, property_builtin_atom(ctx, name)));
 }
 
 LkValue JSC__JSObject__getIfExistsByBuiltinName(LkValue object, JSContext *ctx, uint8_t name)
 {
-    return property_get_if_exists_and_free(ctx, object, JS_DupAtom(ctx, lk_property_builtin_atom(ctx, name)));
+    return property_get_if_exists_and_free(ctx, object, JS_DupAtom(ctx, property_builtin_atom(ctx, name)));
 }
 
 void JSC__JSObject__putDirectByBuiltinName(LkValue object, JSContext *ctx, uint8_t name, LkValue value, bool is_enumerable)
 {
     int flags = JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE | (is_enumerable ? JS_PROP_ENUMERABLE : 0);
-    property_put_and_free(ctx, object, JS_DupAtom(ctx, lk_property_builtin_atom(ctx, name)), value, flags);
+    property_put_and_free(ctx, object, JS_DupAtom(ctx, property_builtin_atom(ctx, name)), value, flags);
 }
 
 LkValue JSC__JSObject__getOwnDataByBuiltinName(LkValue object, JSContext *ctx, uint8_t name)
 {
     JSPropertyDescriptor descriptor;
-    if (JS_GetOwnProperty(ctx, &descriptor, lk_decode(object), lk_property_builtin_atom(ctx, name)) <= 0)
+    if (JS_GetOwnProperty(ctx, &descriptor, lk_decode(object), property_builtin_atom(ctx, name)) <= 0)
         return LK_EMPTY;
     LkValue result = descriptor.flags & JS_PROP_GETSET ? LK_EMPTY : lk_own(ctx, js_dup(descriptor.value));
     js_free_desc(ctx, &descriptor);
@@ -1120,7 +1149,7 @@ LkValue JSC__JSValue__fastGet(LkValue value, JSContext *ctx, uint8_t name)
 {
     if (!property_is_object(value))
         return PROPERTY_ABSENT;
-    JSAtom atom = JS_DupAtom(ctx, lk_property_builtin_atom(ctx, name));
+    JSAtom atom = JS_DupAtom(ctx, property_builtin_atom(ctx, name));
     return property_get_unless_polluted(ctx, value, atom, PROPERTY_ABSENT);
 }
 
@@ -1349,26 +1378,29 @@ static uint32_t property_structure_place(const PropertyStructure *structures, ui
     return i;
 }
 
-/// An identifier per address of a shape, so that two shapes that are alive never share one. The
-/// multiplier is odd: it loses nothing and spreads the bits that Rust picks a cache line by.
+/// A number per address of a shape, so that two shapes that are alive never share one. No number is
+/// given out twice. The table is emptied when it is full: a shape that lives on then gets a new number,
+/// which costs Rust a look-up. The multiplier is odd: it loses nothing and spreads the bits that Rust
+/// picks a cache line by.
 uint32_t JSC__JSFinalObject__structureID(LkValue object)
 {
     const JSShape *sh = property_object(object)->shape;
     PropertyCache *cache = property_cache(lk_thread_runtime->rt);
-    if (2 * (cache->structure_count + 1) > cache->structure_capacity) {
-        uint32_t capacity = cache->structure_capacity ? cache->structure_capacity * 2 : 64;
-        PropertyStructure *structures = property_alloc(sizeof(*structures) * capacity);
-        for (uint32_t i = 0; i < cache->structure_capacity; i++)
-            if (cache->structures[i].shape)
-                structures[property_structure_place(structures, capacity, cache->structures[i].shape)] = cache->structures[i];
-        free(cache->structures);
-        cache->structures = structures;
-        cache->structure_capacity = capacity;
+    uint32_t capacity = 2 * PROPERTY_STRUCTURE_LIMIT;
+    if (!cache->structures)
+        cache->structures = property_alloc(sizeof(*cache->structures) * capacity);
+    if (cache->structure_count == PROPERTY_STRUCTURE_LIMIT) {
+        memset(cache->structures, 0, sizeof(*cache->structures) * capacity);
+        cache->structure_count = 0;
     }
-    PropertyStructure *entry = &cache->structures[property_structure_place(cache->structures, cache->structure_capacity, sh)];
-    if (!entry->shape)
-        *entry = (PropertyStructure){ sh, ++cache->structure_count * 0x9E3779B1u };
-    return entry->id;
+    uint32_t i = property_hash((uint32_t)((uintptr_t)sh >> 3), capacity);
+    while (cache->structures[i].shape && cache->structures[i].shape != sh)
+        i = (i + 1) & (capacity - 1);
+    if (!cache->structures[i].shape) {
+        cache->structures[i] = (PropertyStructure){ sh, ++cache->last_structure * 0x9E3779B1u };
+        cache->structure_count++;
+    }
+    return cache->structures[i].id;
 }
 
 size_t JSC__JSFinalObject__slotCount(LkValue object)

@@ -22,6 +22,36 @@ static bool test_impl_is(const LkStringImpl *impl, const void *characters, size_
     return true;
 }
 
+typedef struct TestPrivateSymbols {
+    JSValue symbols[LK_PRIVATE_COUNT];
+    bool made[LK_PRIVATE_COUNT];
+} TestPrivateSymbols;
+
+static void test_private_symbols_release(JSRuntime *runtime_of_symbols, void *opaque)
+{
+    TestPrivateSymbols *state = opaque;
+    for (int i = 0; i < LK_PRIVATE_COUNT; i++) {
+        if (state->made[i])
+            JS_FreeValueRT(runtime_of_symbols, state->symbols[i]);
+        state->made[i] = false;
+    }
+}
+
+static const LkStateOps test_private_symbols_ops = {
+    .size = sizeof(TestPrivateSymbols),
+    .release = test_private_symbols_release,
+};
+
+LkValue lk_private_symbol(JSRuntime *runtime_of_symbols, LkPrivateName name)
+{
+    TestPrivateSymbols *state = lk_runtime_state(runtime_of_symbols, LK_UNIT_MISC, &test_private_symbols_ops);
+    if (!state->made[name]) {
+        state->symbols[name] = JS_NewPrivateSymbol(ctx, "private");
+        state->made[name] = true;
+    }
+    return lk_peek(state->symbols[name]);
+}
+
 LkStringImpl *JSC__Identifier__create(JSContext *context, const EncodedSlice *name)
 {
     uintptr_t bits = (uintptr_t)name->ptr;
@@ -112,6 +142,8 @@ static LkValue text(const char *characters)
 
 static bool matches(const char *expression, LkValue value)
 {
+    if (value == LK_EMPTY)
+        return false;
     give("value", value);
     return holds(expression);
 }
@@ -153,6 +185,32 @@ static void iterates_own_properties(void)
     Bun__JSPropertyIterator__getName(iterator, &name, 0);
     CHECK(string_is(&name, "a"));
     Bun__JSPropertyIterator__deinit(iterator);
+}
+
+static void iterates_the_names_of_arrays_without_their_elements(void)
+{
+    const char *sources[] = {
+        "Object.assign([1, 2], { extra: 3, more: 4, [Symbol('s')]: 5 })",
+        "Object.assign(new Uint8Array(1 << 20), { extra: 3, more: 4, [Symbol('s')]: 5 })",
+        "(function () { return Object.assign(arguments, { extra: 3, more: 4, [Symbol('s')]: 5 }) })(1, 2)",
+        "Object.assign([1, , 3], { extra: 3, more: 4, [Symbol('s')]: 5, 4294967294: 0 })",
+    };
+    for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+        size_t mark = lk_scope_open(runtime);
+        LkValue object = js(sources[i]);
+        size_t count = 0;
+        BunString name = { 0 };
+        PropertyIterator *iterator = Bun__JSPropertyIterator__create(ctx, object, &count, true, true, true);
+        CHECK(count == 3);
+        Bun__JSPropertyIterator__getName(iterator, &name, 0);
+        CHECK(string_is(&name, "extra"));
+        Bun__JSPropertyIterator__getName(iterator, &name, 1);
+        CHECK(string_is(&name, "more"));
+        Bun__JSPropertyIterator__getName(iterator, &name, 2);
+        CHECK(string_is(&name, "s"));
+        Bun__JSPropertyIterator__deinit(iterator);
+        lk_scope_close(runtime, mark);
+    }
 }
 
 static void iterates_nothing(void)
@@ -349,7 +407,17 @@ static void reads_builtin_names(void)
     CHECK(JSC__JSObject__getOwnDataByBuiltinName(js("new Proxy({}, { getOwnPropertyDescriptor() { throw new EvalError('no') } })"), ctx, builtin_method) == LK_EMPTY);
     CHECK(threw("EvalError"));
     for (uint8_t name = 0; name < PROPERTY_BUILTIN_COUNT; name++)
-        CHECK(lk_property_builtin_atom(ctx, name) != JS_ATOM_NULL);
+        CHECK(property_builtin_atom(ctx, name) != JS_ATOM_NULL);
+    static const uint8_t private_names[] = { PROPERTY_INTERNAL, PROPERTY_SHARED_FD, PROPERTY_DEFAULT_TIMEOUT, PROPERTY_FD_IS_WRITE_ONLY, PROPERTY_DETAIL };
+    static const LkPrivateName shared[] = { LK_PRIVATE_internal, LK_PRIVATE_sharedFd, LK_PRIVATE_defaultTimeout, LK_PRIVATE_fdIsWriteOnly, LK_PRIVATE_detail };
+    for (size_t i = 0; i < sizeof(private_names); i++) {
+        JSValue target = JS_NewObject(ctx);
+        JSAtom atom = JS_ValueToAtom(ctx, lk_decode(lk_private_symbol(rt, shared[i])));
+        JS_DefinePropertyValue(ctx, target, atom, JS_NewInt32(ctx, (int)i), JS_PROP_C_W_E);
+        JS_FreeAtom(ctx, atom);
+        LkValue set_by_a_builtin = lk_own(ctx, target);
+        CHECK(JSC__JSValue__fastGet(set_by_a_builtin, ctx, private_names[i]) == number((int)i));
+    }
 }
 
 static void reads_unless_the_object_prototype_was_polluted(void)
@@ -392,7 +460,7 @@ static void reads_without_getters(void)
     CHECK(matches("value === 'three'", JSC__JSObject__getFromFresh(object, ctx, &three)));
     CHECK(JSC__JSObject__getFromFresh(object, ctx, &got) == LK_EMPTY);
     CHECK(JSC__JSObject__getFromFresh(object, ctx, &far) == LK_EMPTY);
-    CHECK(matches("value === 'e'", JSC__JSObject__getFromFresh(js("['e', 'f', 'g', 'e']"), ctx, &three)));
+    CHECK(matches("value === 'd'", JSC__JSObject__getFromFresh(js("['a', 'b', 'c', 'd']"), ctx, &three)));
     CHECK(matches("value === 'd'", JSC__JSObject__getDirectData(object, ctx, text("data"))));
     CHECK(JSC__JSObject__getDirectData(object, ctx, text("got")) == LK_EMPTY);
     CHECK(JSC__JSObject__getDirectData(object, ctx, text("far")) == LK_EMPTY);
@@ -538,8 +606,8 @@ static void replaces_what_a_property_was(void)
     CHECK(JSC__JSObject__putDirectMayBeIndex(fixed, ctx, &own, number(7)));
     CHECK(holds("fixed.own === 7 && Object.getOwnPropertyDescriptor(fixed, 'own').writable"));
     LkValue list = js("globalThis.list = Object.preventExtensions([1, 2]); list");
-    JSC__JSValue__put(list, ctx, &length, js("({ valueOf() { list.added = 1; return 1 } })"));
-    CHECK(holds("!('added' in list) && !Object.isExtensible(list)"));
+    JSC__JSValue__put(list, ctx, &length, js("({ valueOf() { globalThis.asked = true; list.added = 1; return 1 } })"));
+    CHECK(holds("asked === true && !('added' in list) && !Object.isExtensible(list)"));
 }
 
 static void sets_properties_as_code_does(void)
@@ -597,7 +665,8 @@ static void copies_enumerable_properties(void)
                         "Object.defineProperty(object, 'hidden', { value: 6 }); object");
     CHECK(matches("value !== object && JSON.stringify(value) === '{\"3\":3,\"own\":2,\"got\":5}' && value[Symbol.for('s')] === 4 && Object.getPrototypeOf(value) === Object.prototype",
         JSC__JSObject__copyEnumerableProperties(object, ctx, false)));
-    CHECK(matches("value.far === 1 && value.own === 2", JSC__JSObject__copyEnumerableProperties(object, ctx, true)));
+    CHECK(matches("value !== object && Object.getPrototypeOf(value) === Object.prototype && Object.hasOwn(value, 'far') && value.far === 1 && value.own === 2",
+        JSC__JSObject__copyEnumerableProperties(object, ctx, true)));
     CHECK(JSC__JSObject__copyEnumerableProperties(js("({ get a() { throw new EvalError('no') } })"), ctx, false) == LK_EMPTY);
     CHECK(threw("EvalError"));
 }
@@ -723,6 +792,19 @@ static void a_structure_stays_as_it_was(void)
     CHECK(matches("Object.keys(value).join() === 'y'", structure));
     structure = JSC__JSFinalObject__structure(js("Object.create(null, { g: { get() { return 1 }, enumerable: true } })"));
     CHECK(matches("Object.getPrototypeOf(value) === null", structure));
+}
+
+static void numbers_structures_without_end(void)
+{
+    LkValue object = js("({ numbered: 1 })"), other = js("({ numbered: 1, twice: 2 })");
+    uint32_t first = JSC__JSFinalObject__structureID(object), second = JSC__JSFinalObject__structureID(other);
+    CHECK(first != second && JSC__JSFinalObject__structureID(object) == first);
+    PropertyCache *cache = property_cache(rt);
+    cache->structure_count = PROPERTY_STRUCTURE_LIMIT;
+    uint32_t again = JSC__JSFinalObject__structureID(other);
+    CHECK(again != first && again != second && cache->structure_count == 1);
+    CHECK(JSC__JSFinalObject__structureID(object) != first);
+    CHECK(JSC__JSFinalObject__structureID(object) != again);
 }
 
 static void creates_objects_from_shapes(void)
@@ -873,6 +955,7 @@ int main(void)
     atexit(test_no_atom_is_left);
     LkTest tests[] = {
         { "iterates own properties", iterates_own_properties },
+        { "iterates the names of arrays without their elements", iterates_the_names_of_arrays_without_their_elements },
         { "iterates nothing", iterates_nothing },
         { "iterates the prototype chain", iterates_the_prototype_chain },
         { "iterates without running code", iterates_without_running_code },
@@ -896,6 +979,7 @@ int main(void)
         { "measures length", measures_length },
         { "lists the slots of plain objects", lists_the_slots_of_plain_objects },
         { "a structure stays as it was", a_structure_stays_as_it_was },
+        { "numbers structures without end", numbers_structures_without_end },
         { "creates objects from shapes", creates_objects_from_shapes },
         { "deletes from a new object without moving the slots", deletes_from_a_new_object_without_moving_the_slots },
         { "creates permanent shapes and dictionaries", creates_permanent_shapes_and_dictionaries },
