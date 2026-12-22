@@ -16,7 +16,6 @@ export const Blob = b.class({
   proto: { slice: { args: { start: b.i32, end: b.i32 }, returns: b.any, capability: "heap" } },
 });
 
-/** The keys of `EventTarget`, whose own schema needs the generators of JavaScriptCore. */
 export const Target = b.class({
   rustPath: "crate::blob::Target",
   webIDL: true,
