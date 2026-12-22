@@ -489,6 +489,20 @@ static LkValue stops_from_script(JSContext *context, LkCallFrame *frame)
     return LK_EMPTY;
 }
 
+static void says_whether_a_call_has_thrown(void)
+{
+    CHECK(!Bun__RETURN_IF_EXCEPTION(ctx));
+    js("throw new RangeError('no')");
+    CHECK(Bun__RETURN_IF_EXCEPTION(ctx) && Bun__RETURN_IF_EXCEPTION(ctx));
+    CHECK(threw("RangeError"));
+    CHECK(!Bun__RETURN_IF_EXCEPTION(ctx));
+    JSC__VM__notifyNeedTermination(rt);
+    CHECK(!JSGlobalObject__hasException(ctx) && Bun__RETURN_IF_EXCEPTION(ctx));
+    CHECK(JSC__JSGlobalObject__hasPendingTerminationException(ctx));
+    JSGlobalObject__clearTerminationException(ctx);
+    CHECK(!Bun__RETURN_IF_EXCEPTION(ctx));
+}
+
 static void a_termination_cannot_be_caught(void)
 {
     give_function("stop", stops_from_script);
@@ -1377,6 +1391,7 @@ RUN_TESTS(
     { "a stack shows who awaits", a_stack_shows_who_awaits },
     { "native errors get the stack of what awaits", native_errors_get_the_stack_of_what_awaits },
     { "scopes see what is pending", scopes_see_what_is_pending },
+    { "says whether a call has thrown", says_whether_a_call_has_thrown },
     { "a termination cannot be caught", a_termination_cannot_be_caught },
     { "another thread stops a loop", another_thread_stops_a_loop },
     { "reports what a callback throws", reports_what_a_callback_throws },

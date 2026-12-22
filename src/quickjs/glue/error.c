@@ -1462,11 +1462,24 @@ LkValue TopExceptionScope__pureException(JSContext **scope)
     return error_pending_cell(*scope);
 }
 
+/// A request to stop that has come from another thread becomes the pending exception here.
+static void error_take_trap(JSContext *ctx)
+{
+    if (!JS_HasException(ctx) && atomic_exchange_explicit(&error_runtime(ctx->rt)->trap, false, memory_order_acq_rel))
+        JSC__JSGlobalObject__throwTerminationException(ctx);
+}
+
 LkValue TopExceptionScope__exceptionIncludingTraps(JSContext **scope)
 {
-    if (!JS_HasException(*scope) && atomic_exchange_explicit(&error_runtime((*scope)->rt)->trap, false, memory_order_acq_rel))
-        JSC__JSGlobalObject__throwTerminationException(*scope);
+    error_take_trap(*scope);
     return error_pending_cell(*scope);
+}
+
+/// What a release build asks after a call into the engine, in place of a `TopExceptionScope`.
+bool Bun__RETURN_IF_EXCEPTION(JSContext *ctx)
+{
+    error_take_trap(ctx);
+    return JS_HasException(ctx);
 }
 
 bool TopExceptionScope__takeTerminationOutsideScript(JSContext **scope)
