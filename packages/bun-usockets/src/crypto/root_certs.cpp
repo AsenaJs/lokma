@@ -420,6 +420,18 @@ std::vector<X509 *> us_get_openssl_default_certs() {
   return certs;
 }
 
+extern "C" STACK_OF(X509) *us_root_extra_certs() { return us_get_root_extra_cert_instances(); }
+
+extern "C" void us_root_system_certs(X509_LAZY_CERT_SET **lazy, STACK_OF(X509) **parsed) {
+  const us_system_certs_t &system = us_get_root_system_certs();
+  *lazy = system.lazy;
+  *parsed = system.parsed;
+}
+
+extern "C" void us_for_each_openssl_default_cert(void (*visit)(void *context, X509 *cert), void *context) {
+  for (X509 *cert : us_get_openssl_default_certs()) visit(context, cert);
+}
+
 extern "C" const uint8_t *us_get_default_ca_store_digest() {
   using digest_t = std::array<uint8_t, SHA256_DIGEST_LENGTH>;
   static digest_t result;
