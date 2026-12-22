@@ -27,11 +27,11 @@ static COLLATORS: [OnceLock<RuleBasedCollator>; 2 * SEARCH as usize] =
 
 fn open(settings: u32) -> Result<RuleBasedCollator, UErrorCode> {
     let tailoring = if settings & SEARCH == 0 {
-        Arc::clone(ucol_res::root()?)
+        ucol_res::root()?
     } else {
-        ucol_res::load_root_search()?
+        ucol_res::root_search()?
     };
-    let mut collator = RuleBasedCollator::new(tailoring);
+    let mut collator = RuleBasedCollator::new(Arc::clone(tailoring));
     collator.set_attribute(UCOL_NORMALIZATION_MODE, UCOL_ON)?;
     for (bit, attribute, value) in [
         (PRIMARY, UCOL_STRENGTH, UCOL_PRIMARY),

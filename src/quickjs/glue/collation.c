@@ -29,6 +29,10 @@ typedef struct CollationLocale {
     int case_first;
     /// `co`: empty if it is not said.
     char collation[9];
+    /// Whether the keyword was there. Only the first of a key counts, also when its type is not known.
+    bool has_numeric;
+    bool has_case_first;
+    bool has_collation;
 } CollationLocale;
 
 /// The languages that the stock Bun has a collator for.
@@ -38,9 +42,15 @@ static const char collation_languages[] =
     " no nso om or pa pl ps pt ro ru sa se si sk sl smn sq sr st sv sw ta te th tk tn to tr ug uk ur uz vi wae wo xh yi yo"
     " zh zu blo ";
 
-static const char *const collation_language_aliases[][2] = {
-    { "iw", "he" }, { "in", "id" }, { "ji", "yi" }, { "mo", "ro" }, { "fra", "fr" },
-};
+/// Other codes of these languages, as the stock Bun reads them.
+static const char collation_language_aliases[] =
+    " iw>he in>id ji>yi mo>ro adp>dz afr>af amh>am ara>ar asm>as aze>az bel>be ben>bn bod>bo bos>bs bre>br bul>bg"
+    " cat>ca ces>cs cym>cy dan>da deu>de dzo>dz ell>el eng>en epo>eo est>et ewe>ee fao>fo fas>fa fin>fi fra>fr fry>fy"
+    " ful>ff gle>ga glg>gl guj>gu hau>ha heb>he hin>hi hrv>hr hun>hu hye>hy ibo>ig ind>id isl>is ita>it jpn>ja kal>kl"
+    " kan>kn kat>ka kaz>kk khm>km kir>ky kor>ko kur>ku lao>lo lav>lv lin>ln lit>lt ltz>lb mal>ml mar>mr mkd>mk mlt>mt"
+    " mol>ro mon>mn msa>ms mya>my nep>ne nld>nl nno>nn nob>nb nor>no ori>or orm>om pan>pa pol>pl por>pt pus>ps ron>ro"
+    " rus>ru san>sa sin>si slk>sk slv>sl sme>se sot>st spa>es sqi>sq srp>sr swa>sw swe>sv tam>ta tel>te tha>th ton>to"
+    " tsn>tn tuk>tk tur>tr uig>ug ukr>uk urd>ur uzb>uz vie>vi wol>wo xho>xh yid>yi yor>yo zho>zh zul>zu ";
 
 /// The collations that are not the standard one of their language, so that each needs a table of its own.
 static const char *const collation_tailored[][2] = {
@@ -129,19 +139,26 @@ static bool collation_parse_language_rest(CollationSubtags *s, bool *has_script,
 
 static void collation_keyword(CollationLocale *locale, const char *key, const CollationSubtags *type, size_t count)
 {
-    if (!memcmp(key, "kn", 2) && locale->numeric == -1) {
+    if (!memcmp(key, "kn", 2) && !locale->has_numeric) {
+        locale->has_numeric = true;
         if (!count || (count == 1 && (collation_is(type, "true") || collation_is(type, "yes"))))
             locale->numeric = 1;
         else if (count == 1 && collation_is(type, "false"))
             locale->numeric = 0;
-    } else if (!memcmp(key, "kf", 2) && locale->case_first == -1 && count == 1) {
+    } else if (!memcmp(key, "kf", 2) && !locale->has_case_first) {
+        locale->has_case_first = true;
+        if (count != 1)
+            return;
         if (collation_is(type, "upper"))
             locale->case_first = COLLATION_UPPER_FIRST;
         else if (collation_is(type, "lower"))
             locale->case_first = COLLATION_LOWER_FIRST;
         else if (collation_is(type, "false"))
             locale->case_first = 0;
-    } else if (!memcmp(key, "co", 2) && !locale->collation[0] && count == 1) {
+    } else if (!memcmp(key, "co", 2) && !locale->has_collation) {
+        locale->has_collation = true;
+        if (count != 1)
+            return;
         memcpy(locale->collation, type->start, type->length);
         locale->collation[type->length] = 0;
     }
@@ -236,21 +253,35 @@ static bool collation_parse_tag(const char *tag, size_t length, CollationLocale 
     }
     if (s.start)
         return false;
-    for (size_t i = 0; i < countof(collation_language_aliases); i++)
-        if (!strcmp(locale->language, collation_language_aliases[i][0]))
-            strcpy(locale->language, collation_language_aliases[i][1]);
     char spaced[6];
+    snprintf(spaced, sizeof(spaced), " %s>", locale->language);
+    const char *alias = locale->language[0] ? strstr(collation_language_aliases, spaced) : NULL;
+    if (alias) {
+        memcpy(locale->language, alias + strlen(spaced), 2);
+        locale->language[2] = 0;
+    }
     snprintf(spaced, sizeof(spaced), " %s ", locale->language);
     locale->is_found = locale->language[0] && strstr(collation_languages, spaced);
     locale->is_french_canadian = !strcmp(locale->language, "fr") && !has_script && is_canadian;
     return true;
 }
 
+/// `ToString`, then the UTF-8 of it. `JS_ToCStringLen` alone would read the `message` of an error whose `toString` throws.
+static const char *collation_to_utf8(JSContext *ctx, JSValueConst value, size_t *length)
+{
+    JSValue text = JS_ToString(ctx, value);
+    if (JS_IsException(text))
+        return NULL;
+    const char *utf8 = JS_ToCStringLen(ctx, length, text);
+    JS_FreeValue(ctx, text);
+    return utf8;
+}
+
 /// Checks a tag of the list, and keeps what it says if it is the first one that there is a collator for.
 static bool collation_add_tag(JSContext *ctx, JSValueConst value, CollationLocale *chosen)
 {
     size_t length;
-    const char *tag = JS_ToCStringLen(ctx, &length, value);
+    const char *tag = collation_to_utf8(ctx, value, &length);
     if (!tag)
         return false;
     char *lower = js_malloc(ctx, length + 1);
@@ -305,7 +336,7 @@ static bool collation_read_locales(JSContext *ctx, JSValueConst locales, Collati
 }
 
 /// `GetOption` for a text. Returns 1 and the text, which the caller frees, 0 if there is none, -1 with an exception.
-static int collation_text_option(JSContext *ctx, JSValueConst options, const char *name, const char **text)
+static int collation_text_option(JSContext *ctx, JSValueConst options, const char *name, const char **text, size_t *length)
 {
     *text = NULL;
     JSValue value = JS_GetPropertyStr(ctx, options, name);
@@ -313,7 +344,7 @@ static int collation_text_option(JSContext *ctx, JSValueConst options, const cha
         return 0;
     if (JS_IsException(value))
         return -1;
-    *text = JS_ToCString(ctx, value);
+    *text = collation_to_utf8(ctx, value, length);
     JS_FreeValue(ctx, value);
     return *text ? 1 : -1;
 }
@@ -322,12 +353,13 @@ static int collation_text_option(JSContext *ctx, JSValueConst options, const cha
 static int collation_choice_option(JSContext *ctx, JSValueConst options, const char *name, const char *const *values, int count, const char *message)
 {
     const char *text;
-    int found = collation_text_option(ctx, options, name, &text);
+    size_t length;
+    int found = collation_text_option(ctx, options, name, &text, &length);
     if (found <= 0)
         return found ? -2 : -1;
     int choice = -2;
     for (int i = 0; i < count; i++)
-        if (!strcmp(text, values[i]))
+        if (length == strlen(values[i]) && !memcmp(text, values[i], length))
             choice = i;
     if (choice == -2)
         JS_ThrowRangeError(ctx, "%s", message);
@@ -346,9 +378,9 @@ static int collation_boolean_option(JSContext *ctx, JSValueConst options, const 
     return JS_ToBoolFree(ctx, value);
 }
 
-static bool collation_is_type(const char *text)
+static bool collation_is_type(const char *text, size_t length)
 {
-    CollationSubtags s = { .next = text, .end = text + strlen(text) };
+    CollationSubtags s = { .next = text, .end = text + length };
     do {
         collation_advance(&s);
         for (size_t i = 0; i < s.length; i++)
@@ -396,15 +428,16 @@ static bool collation_read_options(JSContext *ctx, JSValueConst options_value, c
                 break;
             if (collation_choice_option(ctx, options, "localeMatcher", matchers, countof(matchers), "localeMatcher must be either \"lookup\" or \"best fit\"") == -2)
                 break;
-            int found = collation_text_option(ctx, options, "collation", &collation);
+            size_t length;
+            int found = collation_text_option(ctx, options, "collation", &collation, &length);
             if (found < 0)
                 break;
             if (found) {
-                if (!collation_is_type(collation)) {
+                if (!collation_is_type(collation, length)) {
                     JS_ThrowRangeError(ctx, "collation is not a well-formed collation value");
                     break;
                 }
-                if (strlen(collation) < sizeof(requested))
+                if (length < sizeof(requested))
                     strcpy(requested, collation);
             }
             numeric = collation_boolean_option(ctx, options, "numeric");

@@ -88,6 +88,10 @@ static void follows_the_locale(void)
     CHECK(holds("used('EN-U-KN') === 8 && used('en-u-kn-kn-false') === 8 && used('en-t-abc-u-kn') === 8"));
     CHECK(holds("used('en-u-ks-level1') === 0 && used('de-CH-u-kn-x-u-kf') === 8"));
     CHECK(holds("used(['xx', 'en-u-kn']) === 8 && used(['de', 'en-u-kn']) === 0 && used('xx-u-kn') === 0 && used('und-u-kn') === 0"));
+    CHECK(holds("used('en-u-kn-abc-kn-true') === 0 && used('en-u-kn-true-foo-kn') === 0 && used('en-u-kf-abc-kf-upper') === 0 && used('en-u-kf-kf-upper') === 0"));
+    CHECK(holds("used('en-u-co-co-emoji') === 0 && used('en-u-co-abc-def-co-emoji') === 0 && used('en-u-co-abc-co-emoji') === 0"));
+    CHECK(holds("['eng', 'deu', 'spa', 'nob', 'zho', 'zul', 'adp', 'in', 'ji', 'mo'].every(l => used(l + '-u-kn') === 8) && ['cmn', 'arb', 'jw'].every(l => used(l + '-u-kn') === 0)"));
+    CHECK(holds("used('tha') === 0x40 && failure(() => used('deu-u-co-phonebk')).endsWith('\"phonebk\"')"));
     CHECK(holds("used(['xx-u-kn', 'en']) === 0 && used('iw-u-kn') === 8"));
     CHECK(holds("used('fr-CA') === 0x80 && used('FR-ca') === 0x80 && used('fra-CA') === 0x80 && used(['xx', 'fr-CA']) === 0x80"));
     CHECK(holds("used('fr') === 0 && used('fr-Latn-CA') === 0 && used('fr-124') === 0 && used('en-CA') === 0 && used(['en', 'fr-CA']) === 0"));
@@ -131,6 +135,11 @@ static void throws_as_bun_does(void)
     CHECK(holds("['', 'x', '!!', 'abc-', 'abcdefghi'].every(c => failure(() => used(undefined, { collation: c })) === 'RangeError: collation is not a well-formed collation value')"));
     CHECK(holds("failure(() => used(undefined, { caseFirst: 'x' })) === 'RangeError: caseFirst must be either \"upper\", \"lower\", or \"false\"'"));
     CHECK(holds("failure(() => used(undefined, { sensitivity: 'x' })) === 'RangeError: sensitivity must be either \"base\", \"accent\", \"case\", or \"variant\"'"));
+    CHECK(holds("[['usage', 'sort'], ['localeMatcher', 'lookup'], ['collation', 'abc'], ['caseFirst', 'upper'], ['sensitivity', 'base']].every(([name, value]) => "
+                "['\\0', '\\0x'].every(end => failure(() => used(undefined, { [name]: value + end })).startsWith(`RangeError: ${name} `)))"));
+    CHECK(holds("var reads = 0; var error = new Error('en'); error.toString = () => { throw new Error('text'); };"
+                "Object.defineProperty(error, 'message', { get() { reads++; return 'en'; } });"
+                "failure(() => used([error])) === 'Error: text' && failure(() => used('en', { usage: error })) === 'Error: text' && reads === 0"));
     CHECK(holds("failure(() => used(undefined, { sensitivity: Symbol() })).startsWith('TypeError')"));
     CHECK(holds("['usage', 'localeMatcher', 'collation', 'numeric', 'caseFirst', 'sensitivity', 'ignorePunctuation'].every(name => "
                 "failure(() => used(undefined, { get [name]() { throw new Error(name); } })) === 'Error: ' + name)"));

@@ -52,9 +52,12 @@ pub(crate) fn root() -> Result<&'static Arc<CollationTailoring>, UErrorCode> {
 }
 
 /// The collation "search" of the root locale: the `%%CollationBin` of it in `coll/root.res`, which is compiled in.
-pub(crate) fn load_root_search() -> LoadResult {
-    let item = udata::decompress_frame(compiled_in_frame!("ucol-search.icu.zst")).map_err(set_oom)?;
-    try_shared(collationdatareader::read_tailoring(root()?, item)?)
+pub(crate) fn root_search() -> Result<&'static Arc<CollationTailoring>, UErrorCode> {
+    static ROOT_SEARCH: OnceBox<LoadResult> = OnceBox::new();
+    ROOT_SEARCH.get_or_init_caching_err(|| {
+        let item = udata::decompress_frame(compiled_in_frame!("ucol-search.icu.zst")).map_err(set_oom)?;
+        try_shared(collationdatareader::read_tailoring(root()?, item)?)
+    })
 }
 
 pub(crate) fn load_tailoring(locale: &Locale) -> LoadResult {
