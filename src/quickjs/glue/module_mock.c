@@ -1986,16 +1986,19 @@ void JSMock__undoModuleMocksOfTestFile(JSContext *ctx, bool next_load_shares_mod
     lk_scope_close(runtime, mark);
 }
 
-/// Whether modules are still loading that got the mocks of the last test file. Those that have loaded are forgotten.
-bool JSMock__hasModulesToEvict(JSContext *ctx)
+void lk_module_mock_evict_loaded(JSContext *ctx)
 {
-    const ModuleMockState *state = module_mock_state(ctx);
-    if (JS_IsUndefined(state->values[MODULE_MOCK_WAITING]))
-        return false;
     LkRuntime *runtime = lk_runtime(ctx);
     size_t mark = lk_scope_open(runtime);
     module_mock_evict_table(ctx, MODULE_MOCK_WAITING, MODULE_MOCK_WAITING);
     lk_scope_close(runtime, mark);
+}
+
+/// Whether modules are still loading that got the mocks of the last test file. Those that have loaded are forgotten.
+bool JSMock__hasModulesToEvict(JSContext *ctx)
+{
+    const ModuleMockState *state = module_mock_state(ctx);
+    lk_module_mock_evict_loaded(ctx);
     if (JS_IsUndefined(state->values[MODULE_MOCK_WAITING]))
         return false;
     const JSShape *left = JS_VALUE_GET_OBJ(state->values[MODULE_MOCK_WAITING])->shape;

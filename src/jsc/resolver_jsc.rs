@@ -31,7 +31,7 @@ extern "C" fn node_module_paths_js_value(
         .or_pending_exception()
 }
 
-fn node_module_paths_list(in_str: &BunString, use_dirname: bool) -> Vec<BunString> {
+pub(crate) fn node_module_paths_list(in_str: &BunString, use_dirname: bool) -> Vec<BunString> {
     let top_level_dir = bun_paths::fs::FileSystem::instance().top_level_dir();
     let utf8 = in_str.to_utf8();
     let base_path = match use_dirname {

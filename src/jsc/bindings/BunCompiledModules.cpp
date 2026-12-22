@@ -1585,14 +1585,14 @@ const String& uncompiledImportReferrer(const String& origin)
     return keepsFilesFromCodeFromDisk() ? nobody.get() : origin;
 }
 
-void didCreateRequire(VM& vm, CallFrame* callFrame, JSObject* require)
+void didCreateRequire(VM& vm, JSValue thisValue, JSObject* require)
 {
     JSCommonJSModule* module = hasCompiledModules() ? boundModuleOf(require) : nullptr;
     if (!module)
         return;
     // Compiled code that names createRequire() passes a private function as `this`. Other calls have an unknown caller.
     JSValue word = require->globalObject()->getDirect(vm, WebCore::builtinNames(vm).createCommonJSModulePrivateName());
-    module->isCreatedByImageCode = word && callFrame->thisValue() == word;
+    module->isCreatedByImageCode = word && thisValue == word;
 }
 
 void didCreateRequireOfCompiledModule(JSObject* require)
