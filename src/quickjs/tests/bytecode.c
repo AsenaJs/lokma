@@ -26,6 +26,7 @@ static const char *const source =
     "  derived: class Derived extends Array {},"
     "  anonymous: [class {}][0],"
     "  plain: function plain(a, b) { return a + b },"
+    "  getter: class Getter { static get name() { throw new Error('the getter ran') } },"
     "  arrow: () => 1,"
     "  generator: function* generator() {},"
     "  async: async function later() {},"
@@ -42,6 +43,7 @@ static void a_stripped_class_does_not_look_native(void)
         CHECK(holds("Function.prototype.toString.call(made.named) === 'class { [bytecode] }'"));
         CHECK(holds("String(made.derived) === 'class Derived { [bytecode] }'"));
         CHECK(holds("String(made.anonymous) === 'class { [bytecode] }'"));
+        CHECK(holds("String(made.getter) === 'class { [bytecode] }'"));
         CHECK(holds("String(made.plain) === 'function plain() { [bytecode] }'"));
         CHECK(holds("String(made.arrow) === 'function arrow() { [bytecode] }'"));
         CHECK(holds("String(made.generator) === 'function *generator() { [bytecode] }'"));
@@ -68,6 +70,7 @@ static void a_builtin_looks_native_in_every_mode(void)
         CHECK(through_bytecode(source, modes[i], JS_READ_OBJ_BUILTIN) == LK_UNDEFINED);
         CHECK(holds("String(made.plain) === 'function plain() {\\n    [native code]\\n}'"));
         CHECK(holds("String(made.async) === 'function later() {\\n    [native code]\\n}'"));
+        CHECK(holds("String(made.getter) === 'function () {\\n    [native code]\\n}'"));
         CHECK(holds("made.plain(1, 2) === 3"));
     }
     js("delete globalThis.made");

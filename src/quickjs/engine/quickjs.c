@@ -877,7 +877,6 @@ typedef struct JSFunctionBytecode {
     uint8_t backtrace_barrier : 1; /* stop backtrace on this function */
     uint8_t read_only_bytecode : 1; // byte_code_buf points into caller's buffer
     uint8_t is_builtin : 1;
-    /* XXX: 3 bits available */
     uint8_t *byte_code_buf; /* (self pointer) */
     int byte_code_len;
     JSAtom func_name;
@@ -43443,7 +43442,7 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
     JSObject *p;
     JSFunctionKindEnum func_kind = JS_FUNC_NORMAL;
     const char *suff = "() {\n    [native code]\n}";
-    JSValue name;
+    JSValue name = JS_UNDEFINED;
 
     if (check_function(ctx, this_val))
         return JS_EXCEPTION;
@@ -43452,21 +43451,24 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
     if (js_class_has_bytecode(p->class_id)) {
         JSFunctionBytecode *b = p->u.func.function_bytecode;
         /* `b->source` must be pure ASCII or UTF-8 encoded */
+        JSProperty *pr;
+        JSShapeProperty *prs;
         if (b->source && !b->is_builtin)
             return JS_NewStringLen(ctx, b->source, b->source_len);
+        prs = find_own_property(&pr, p, JS_ATOM_name);
+        if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
+            JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_STRING)
+            name = js_dup(pr->u.value);
+        else
+            name = js_empty_string(ctx->rt);
         if (!b->is_builtin) {
+            if (b->super_allowed && p->is_constructor) {
+                suff = JS_VALUE_GET_STRING(name)->len ? " { [bytecode] }"
+                                                      : "{ [bytecode] }";
+                return JS_ConcatString3(ctx, "class ", name, suff);
+            }
             func_kind = b->func_kind;
             suff = "() { [bytecode] }";
-        }
-        if (!b->is_builtin && b->super_allowed && p->is_constructor) {
-            JSProperty *pr;
-            JSShapeProperty *prs = find_own_property(&pr, p, JS_ATOM_name);
-            if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
-                JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_STRING &&
-                JS_VALUE_GET_STRING(pr->u.value)->len > 0)
-                return JS_ConcatString3(ctx, "class ", js_dup(pr->u.value),
-                                        " { [bytecode] }");
-            return js_new_string8(ctx, "class { [bytecode] }");
         }
     }
     {
@@ -43490,8 +43492,7 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
         // A proxy is callable even after it is revoked, so don't read
         // "name" through it: that throws for a revoked proxy and calls
         // the get trap otherwise.
-        name = JS_UNDEFINED;
-        if (p->class_id != JS_CLASS_PROXY)
+        if (JS_IsUndefined(name) && p->class_id != JS_CLASS_PROXY)
             name = JS_GetProperty(ctx, this_val, JS_ATOM_name);
         if (JS_IsUndefined(name))
             name = js_empty_string(ctx->rt);
