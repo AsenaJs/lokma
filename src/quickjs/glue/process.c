@@ -1362,8 +1362,10 @@ LK_JS_CALL static LkValue process_set_debug_port(JSContext *ctx, LkValue value)
     if ((port != 0 && port < 1024) || port > 65535) {
         JSValue error = JS_MakeError2(ctx, JS_RANGE_ERROR, true, "process.debugPort must be 0 or in range 1024 to 65535");
         if (!JS_IsException(error)) {
-            process_put(ctx, error, "code", JS_NewString(ctx, "ERR_OUT_OF_RANGE"));
-            JS_Throw(ctx, error);
+            if (process_put(ctx, error, "code", JS_NewString(ctx, "ERR_OUT_OF_RANGE")))
+                JS_Throw(ctx, error);
+            else
+                JS_FreeValue(ctx, error);
         }
         return LK_EMPTY;
     }
@@ -1548,7 +1550,10 @@ static bool process_is_called_by_builtin(JSContext *ctx)
 static LkValue process_binding(JSContext *ctx, LkCallFrame *frame)
 {
     ProcessRealm *realm = process_realm(ctx);
-    if (Bun__Node__ProcessPendingDeprecation && !realm->has_warned_of_binding && !process_is_called_by_builtin(ctx)) {
+    bool warns = Bun__Node__ProcessPendingDeprecation && !realm->has_warned_of_binding && !process_is_called_by_builtin(ctx);
+    if (JS_HasException(ctx))
+        return LK_EMPTY;
+    if (warns) {
         LkValue message = process_text(ctx, "process.binding() is deprecated. Please use public APIs instead.");
         LkValue type = message == LK_EMPTY ? LK_EMPTY : process_text(ctx, "DeprecationWarning");
         LkValue code = type == LK_EMPTY ? LK_EMPTY : process_text(ctx, "DEP0111");

@@ -1091,8 +1091,8 @@ static LkValue write_warning(const char *text, const char *file)
 static void warnings_are_written(void)
 {
     can_append = true;
-    CHECK(write_warning("'text'", "'/log'") == LK_UNDEFINED);
-    CHECK(noted("append(/log,text);"));
+    CHECK(write_warning("'kept'", "'/log'") == LK_UNDEFINED);
+    CHECK(noted("append(/log,kept);"));
     can_append = false;
     CHECK(write_warning("'text'", "'/log'") == LK_UNDEFINED);
     CHECK(noted("append(/log,text);"));
@@ -1286,9 +1286,29 @@ static void signals_go_to_the_kernel(void)
     CHECK(sigaction(SIGUSR1, &saved_action, NULL) == 0 && pthread_sigmask(SIG_SETMASK, &saved_mask, NULL) == 0);
 }
 
+static void a_refused_change_leaves_exit_code_live(void)
+{
+    exit_code = LK_UNDEFINED;
+    js("Object.defineProperty(process, 'exitCode', { enumerable: false })");
+    CHECK(threw("TypeError"));
+    js("process.exitCode = 3");
+    CHECK(exit_code == js("3"));
+    js("Object.defineProperty(process, 'exitCode', { get() { return 1 } })");
+    CHECK(threw("TypeError"));
+    js("process.exitCode = 4");
+    CHECK(exit_code == js("4"));
+    js("Object.seal(process)");
+    CHECK(!JS_HasException(ctx) && holds("Object.isSealed(process)"));
+    js("process.exitCode = 5");
+    CHECK(exit_code == js("5") && holds("process.exitCode === 5"));
+    exit_code = LK_UNDEFINED;
+    calls[0] = 0;
+}
+
 static void it_can_be_frozen(void)
 {
     js("Object.freeze(process)");
+    CHECK(!JS_HasException(ctx) && holds("Object.isFrozen(process)"));
     CHECK(noted("created;sync(sink2);sync(sink1);"));
     CHECK(holds("!Object.isExtensible(process) && !Reflect.set(process, 'fresh', 1) && !('fresh' in process)"));
     js("'use strict'; process.fresh = 1");
@@ -1383,6 +1403,7 @@ int main(void)
     GROUP("what Rust calls", it_is_made_once, members_and_equality, memory_is_counted, handlers_run_in_the_realm, signals_go_to_the_kernel);
     GROUP("replaced before it is read", it_is_made_once, define_describe, the_program_can_change_it);
     GROUP("frozen", it_can_be_frozen);
+    GROUP("sealed", a_refused_change_leaves_exit_code_live);
     GROUP("creation fails", it_can_fail_to_be_made);
     GROUP("a realm for each test file", it_is_made_once, a_realm_for_each_test_file);
     is_node_worker = true;
