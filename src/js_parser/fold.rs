@@ -691,10 +691,8 @@ impl<'a, const TYPESCRIPT: bool> P<'a, '_, TYPESCRIPT> {
                             return Some(p.new_expr(e_string_init(p.source.path.text), name_loc));
                         } else if name == b"url" {
                             // Inline import.meta.url as file:// URL
-                            let bunstr = bun_core::StringView::from_bytes(p.source.path.text);
-                            let url = p.arena.alloc_slice_copy(
-                                format!("{}", bun_url::file_url_from_string(&bunstr)).as_bytes(),
-                            );
+                            let url = bun_url::file_url_from_utf8(p.source.path.text);
+                            let url = p.arena.alloc_slice_copy(&url);
                             return Some(p.new_expr(e_string_init(url), name_loc));
                         }
                     }
