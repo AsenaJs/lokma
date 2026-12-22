@@ -1,8 +1,10 @@
 //! The text that Node.js reads out of an X.509 certificate, as the certificate object of
 //! `node:tls` shows it.
 
+use boring::OidFormat;
 use bun_boringssl_sys as boring;
 use bun_collections::StringArrayHashMap;
+use core::ffi::{c_int, c_ulong};
 
 /// Whether a name can stand in a list of names as it is. `utf8` says that bytes above ASCII
 /// are part of the text.
@@ -62,11 +64,10 @@ fn print_address(out: &mut Vec<u8>, octets: &[u8]) {
 }
 
 /// One name of `subjectAltName` or `authorityInfoAccess`. `false` when it cannot be printed.
-fn print_general_name(out: &mut Vec<u8>, name: &boring::GENERAL_NAME) -> bool {
+fn print_general_name(out: &mut Vec<u8>, name: boring::GeneralName<'_>) -> bool {
     use boring::GeneralName;
-    let Some(name) = name.view() else {
-        return false;
-    };
+    const RFC2253_WITHIN_UTF8_JSON: c_ulong =
+        boring::XN_FLAG_RFC2253 & !boring::ASN1_STRFLGS_ESC_MSB & !boring::ASN1_STRFLGS_ESC_CTRL;
     match name {
         GeneralName::Dns(text) => {
             out.extend_from_slice(b"DNS:");
@@ -80,15 +81,12 @@ fn print_general_name(out: &mut Vec<u8>, name: &boring::GENERAL_NAME) -> bool {
             out.extend_from_slice(b"URI:");
             print_alt_name(out, text, false);
         }
-        GeneralName::DirectoryName(directory) => {
+        GeneralName::Directory(directory) => {
             out.extend_from_slice(b"DirName:");
-            let Some(mut text) = boring::MemSink::new() else {
+            let Some(text) = directory.print(RFC2253_WITHIN_UTF8_JSON) else {
                 return false;
             };
-            if !text.print_name(directory, boring::XN_FLAG_RFC2253_WITHIN_UTF8_JSON) {
-                return false;
-            }
-            print_alt_name(out, text.contents(), true);
+            print_alt_name(out, &text, true);
         }
         GeneralName::Ip(octets) => {
             out.extend_from_slice(b"IP Address:");
@@ -97,11 +95,12 @@ fn print_general_name(out: &mut Vec<u8>, name: &boring::GENERAL_NAME) -> bool {
         GeneralName::RegisteredId(object) => {
             out.extend_from_slice(b"Registered ID:");
             let mut buf = [0u8; 256];
-            out.extend_from_slice(object.text(&mut buf, true).unwrap_or_default());
+            let text = object.to_text(&mut buf, OidFormat::Dotted);
+            out.extend_from_slice(text.unwrap_or_default());
         }
         GeneralName::OtherName => out.extend_from_slice(b"othername:<unsupported>"),
-        GeneralName::X400Address => out.extend_from_slice(b"X400Name:<unsupported>"),
-        GeneralName::EdiPartyName => out.extend_from_slice(b"EdiPartyName:<unsupported>"),
+        GeneralName::X400 => out.extend_from_slice(b"X400Name:<unsupported>"),
+        GeneralName::EdiParty => out.extend_from_slice(b"EdiPartyName:<unsupported>"),
     }
     true
 }
@@ -126,7 +125,7 @@ pub fn subject_alt_name(cert: &boring::X509) -> Option<Vec<u8>> {
 
 /// One line for each access description, `OCSP - URI:http://..`. `None` without the extension.
 pub fn info_access(cert: &boring::X509) -> Option<Vec<u8>> {
-    let Some(descriptions) = cert.authority_info_access() else {
+    let Some(descriptions) = cert.info_access() else {
         boring::ERR_clear_error();
         return None;
     };
@@ -136,7 +135,8 @@ pub fn info_access(cert: &boring::X509) -> Option<Vec<u8>> {
             out.push(b'\n');
         }
         let mut buf = [0u8; 80];
-        out.extend_from_slice(method.text(&mut buf, false).unwrap_or_default());
+        let method = method.to_text(&mut buf, OidFormat::NameOrDotted);
+        out.extend_from_slice(method.unwrap_or_default());
         out.extend_from_slice(b" - ");
         if !print_general_name(&mut out, location) {
             return None;
@@ -182,20 +182,24 @@ pub fn group_by_key<K: AsRef<[u8]>, V>(
     groups
 }
 
+fn short_name_of(nid: c_int) -> Option<&'static [u8]> {
+    boring::OBJ_nid2sn(nid).map(|name| name.to_cstr().to_bytes())
+}
+
 /// The attributes of a subject or an issuer, `("CN", ["a.example"])`, the values as UTF-8.
 pub fn name_attributes(name: &boring::X509_NAME) -> Vec<(Vec<u8>, Vec<Vec<u8>>)> {
-    group_by_key(name.entries().filter_map(|(object, value)| {
+    group_by_key(name.entries().filter_map(|entry| {
         let mut buf = [0u8; 80];
-        let nid = object.nid();
-        let short_name = (nid != 0).then(|| boring::nid_short_name(nid)).flatten();
+        let object = entry.object();
+        let short_name = object.nid().and_then(short_name_of);
         let key = match short_name.filter(|name| !name.is_empty()) {
             Some(name) => name,
-            None => object.text(&mut buf, true)?,
+            None => object.to_text(&mut buf, OidFormat::Dotted)?,
         };
         if key.is_empty() {
             return None;
         }
-        Some((key.to_vec(), value.to_utf8()?))
+        Some((key.to_vec(), entry.value_to_utf8()?.to_vec()))
     }))
 }
 
@@ -215,19 +219,15 @@ fn hex_with_colons(bytes: &[u8]) -> Vec<u8> {
 
 /// The digest of the whole certificate, as [`hex_with_colons`].
 pub fn fingerprint(cert: &boring::X509, md: &boring::EVP_MD) -> Option<Vec<u8>> {
-    let mut digest = [0u8; boring::EVP_MAX_MD_SIZE as usize];
-    let len = cert.digest(md, &mut digest)?;
-    (len != 0).then(|| hex_with_colons(&digest[..len]))
+    let digest = cert.digest(md)?;
+    (!digest.is_empty()).then(|| hex_with_colons(&digest))
 }
 
 /// `Jan  1 00:00:00 2020 GMT`. `None` when there is no memory.
-pub fn time_text(time: Option<&boring::asn1_string_st>) -> Option<Vec<u8>> {
-    let mut text = boring::MemSink::new()?;
-    if let Some(time) = time {
-        text.print_time(time);
-    }
+pub fn time_text(time: &boring::ASN1_TIME) -> Option<Vec<u8>> {
+    let text = time.print()?;
     boring::ERR_clear_error();
-    Some(text.contents().to_vec())
+    Some(text.to_vec())
 }
 
 /// In upper case hexadecimal.
@@ -247,7 +247,7 @@ pub fn extended_key_usage(cert: &boring::X509) -> Option<Vec<Vec<u8>>> {
             .iter()
             .filter_map(|object| {
                 let mut buf = [0u8; 256];
-                object.text(&mut buf, true).map(<[u8]>::to_vec)
+                (object.to_text(&mut buf, OidFormat::Dotted)).map(<[u8]>::to_vec)
             })
             .collect(),
     )
@@ -272,41 +272,50 @@ pub enum KeyFields {
     },
 }
 
+/// `BN_print` in upper case: hexadecimal without a leading zero.
+fn print_number(number: &boring::BIGNUM) -> Option<Vec<u8>> {
+    let hex = number.to_hex()?.to_ascii_uppercase();
+    Some(match hex.strip_prefix(b"0") {
+        Some(digits) if !digits.is_empty() => digits.to_vec(),
+        _ => hex,
+    })
+}
+
 /// `None` for a key of another kind than RSA and EC.
 pub fn key_fields(cert: &boring::X509) -> Option<KeyFields> {
-    let fields = cert.certificate_key().and_then(|key| match key {
-        boring::CertificateKey::Rsa(rsa) => {
-            let (modulus, exponent) = rsa.modulus_and_exponent();
-            let (modulus, exponent) = (modulus?, exponent?);
-            let printed = boring::MemSink::new().and_then(|mut text| {
-                text.print_number(modulus)
-                    .then(|| text.contents().to_ascii_uppercase())
-            });
-            Some(KeyFields::Rsa {
-                modulus: printed,
-                exponent: exponent
-                    .as_u64()
+    let fields = cert.public_key().and_then(|key| {
+        if let Some(rsa) = key.rsa() {
+            return Some(KeyFields::Rsa {
+                modulus: print_number(rsa.n()),
+                exponent: rsa
+                    .e()
+                    .to_u64()
                     .map(|exponent| format!("0x{exponent:x}").into_bytes()),
-                bits: modulus.bit_count(),
-                public_key: rsa.public_key_der(),
-            })
+                bits: rsa.n().num_bits(),
+                public_key: key.marshal_spki(),
+            });
         }
-        boring::CertificateKey::Ec(ec) => {
-            let group = ec.group()?;
-            let nid = group.curve_nid();
-            let named = (nid != 0).then_some(nid);
-            Some(KeyFields::Ec {
-                bits: u32::try_from(group.order_bits())
-                    .ok()
-                    .filter(|&bits| bits > 0),
-                public_key: ec.public_point_bytes(),
-                asn1_curve: named.and_then(boring::nid_short_name),
-                nist_curve: named.and_then(boring::curve_nist_name),
-            })
-        }
+        let ec = key.ec_key()?;
+        let group = ec.group();
+        let nid = Some(group.curve_nid()).filter(|&nid| nid != 0);
+        Some(KeyFields::Ec {
+            bits: Some(group.order().num_bits()).filter(|&bits| bits > 0),
+            public_key: ec
+                .public_key()
+                .and_then(|point| group.encode_point(point, ec.public_key_form())),
+            asn1_curve: nid.and_then(short_name_of),
+            nist_curve: nid
+                .and_then(boring::EC_curve_nid2nist)
+                .map(|name| name.to_cstr().to_bytes()),
+        })
     });
     boring::ERR_clear_error();
     fields
+}
+
+/// Whether a certificate says by its basic constraints that it is an authority.
+pub fn is_authority(cert: &boring::X509) -> bool {
+    cert.check_ca() && cert.extension_flags() & boring::EXFLAG_BCONS != 0
 }
 
 /// A certificate block of `tls.rootCertificates` (lines of 72, no newline at the end) or of

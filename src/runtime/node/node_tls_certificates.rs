@@ -90,14 +90,13 @@ fn certificates_of(
 pub(crate) fn get_extra_ca_certificates<'a>(heap: &JsHeap<'a>) -> Result<'a, JsLocal<'a>> {
     let mut pems = Vec::new();
     for cert in certificates_of(us_root_extra_certs()) {
-        let mut pem = boring::MemSink::new().ok_or_else(|| heap.memory_allocation_failed())?;
-        if !pem.write_pem(cert) {
-            return Err(operation_failed(heap, "X509 to PEM conversion"));
-        }
-        if pem.contents().is_empty() {
+        let pem = cert
+            .to_pem()
+            .ok_or_else(|| operation_failed(heap, "X509 to PEM conversion"))?;
+        if pem.is_empty() {
             return Err(operation_failed(heap, "Reading PEM data"));
         }
-        pems.push(pem.contents().to_vec());
+        pems.push(pem.to_vec());
     }
     frozen(heap, &pems)
 }
@@ -124,9 +123,8 @@ pub(crate) fn get_system_ca_certificates<'a>(heap: &JsHeap<'a>) -> Result<'a, Js
         pems.extend(der.map(|der| pem_of_der(der, false)));
     }
     for cert in certificates_of(parsed) {
-        let mut pem = boring::MemSink::new().ok_or_else(|| heap.memory_allocation_failed())?;
-        if pem.write_pem(cert) && !pem.contents().is_empty() {
-            pems.push(pem.contents().to_vec());
+        if let Some(pem) = cert.to_pem().filter(|pem| !pem.is_empty()) {
+            pems.push(pem.to_vec());
         }
     }
     frozen(heap, &pems)
@@ -158,16 +156,15 @@ enum ReadError {
 
 fn read_certificates(bytes: &[u8], pems: &mut StringSet) -> core::result::Result<(), ReadError> {
     boring::ERR_clear_error();
-    let mut input = boring::MemBio::new(bytes).ok_or(ReadError::OutOfMemory)?;
-    while let Some(cert) = input.read_pem_certificate() {
-        let mut pem = boring::MemSink::new().ok_or(ReadError::OutOfMemory)?;
-        if !pem.write_pem(&cert) {
+    let certs = boring::OwnedX509::iter_from_pem(bytes.into()).ok_or(ReadError::OutOfMemory)?;
+    for cert in certs {
+        let Some(pem) = cert.to_pem() else {
             return Err(ReadError::BoringSsl(boring::ERR_peek_last_error()));
-        }
-        pems.insert(pem.contents());
+        };
+        pems.insert(&pem);
     }
     let error = boring::ERR_peek_last_error();
-    if error != 0 && !boring::is_end_of_pem(error) {
+    if error != 0 && error != boring::ERR_PACK(boring::ERR_LIB_PEM, boring::PEM_R_NO_START_LINE) {
         return Err(ReadError::BoringSsl(error));
     }
     boring::ERR_clear_error();
@@ -343,7 +340,7 @@ pub(crate) fn clear_blocked_spkis_for_testing() {
 }
 
 pub(crate) fn put_boringssl_error_for_testing() {
-    boring::put_error_for_testing(boring::ERR_LIB_BN, boring::BN_R_BITS_TOO_SMALL);
+    boring::put_error(boring::ERR_LIB_BN, boring::BN_R_BITS_TOO_SMALL);
 }
 
 pub(crate) fn take_boringssl_error_queue_for_testing<'a>(

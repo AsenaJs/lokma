@@ -248,7 +248,7 @@ fn openssl_valid_pattern(pattern: &[u8]) -> bool {
 /// and OpenSSL `X509_check_host` semantics where they differ.
 fn match_hostname(pattern: &[u8], hostname: &[u8], opts: MatchOpts) -> bool {
     // Only `Anywhere` is Node lib/tls.js check(); every other variant is
-    // reached from Bun__X509__checkHost and follows OpenSSL X509_check_host.
+    // reached from `check_x509_host` and follows OpenSSL X509_check_host.
     let openssl_mode = opts.wildcards != Wildcards::Anywhere;
 
     let (pattern, hostname) = if openssl_mode {
@@ -431,15 +431,15 @@ pub fn check_x509_server_identity(x509: &boring::X509, hostname: &[u8]) -> bool 
         boring::SanLookup::Invalid => return false,
         boring::SanLookup::Absent => {}
         boring::SanLookup::Names(names) => {
-            for entry in names.subject_alt_names() {
+            for entry in names.iter() {
                 match entry {
-                    boring::SubjectAltName::Dns(name) => {
+                    boring::GeneralName::Dns(name) => {
                         has_dns_san = true;
                         if host_is_dns_name && match_dns_name(name, hostname) {
                             return true;
                         }
                     }
-                    boring::SubjectAltName::Ip(octets) => {
+                    boring::GeneralName::Ip(octets) => {
                         // As in Node.js, `::ffff:1.2.3.4` is not `1.2.3.4`: the 16 octets are not the 4.
                         let is_host_ip = match host_ip {
                             Some(IpAddr::V4(ip)) => ip.octets() == *octets,
@@ -450,7 +450,7 @@ pub fn check_x509_server_identity(x509: &boring::X509, hostname: &[u8]) -> bool 
                             return true;
                         }
                     }
-                    boring::SubjectAltName::Uri(_) => {}
+                    _ => {}
                 }
             }
         }
@@ -472,9 +472,7 @@ extern "C" fn Bun__X509__checkServerIdentity(x509: &boring::X509, host: CStrRef<
     check_x509_server_identity(x509, host.to_cstr().to_bytes())
 }
 
-/// OpenSSL `X509_CHECK_FLAG_*` values. BoringSSL defines four of these as `0`
-/// (the behaviour was removed), so `X509Certificate#checkHost` keeps its own
-/// copy and calls [`Bun__X509__checkHost`] instead of `X509_check_host`.
+/// OpenSSL's `X509_CHECK_FLAG_*`. BoringSSL has the same values for two, and ignores the other four.
 pub mod host_check {
     pub const ALWAYS_CHECK_SUBJECT: u32 = 0x01;
     pub const NO_WILDCARDS: u32 = 0x02;
@@ -498,33 +496,15 @@ fn match_dot_subdomain(pattern: &[u8], host: &[u8], single_label: bool) -> bool 
     eq_nocase(suffix, host)
 }
 
-fn set_peer(name: &[u8], out_peer: Option<&mut MaybeUninit<bun_core::String>>) {
-    if let Some(out_peer) = out_peer {
-        out_peer.write(bun_core::String::clone_utf8(name));
-    }
-}
-
-/// Node.js-compatible `X509Certificate#checkHost`. BoringSSL's
-/// `X509_check_host` hard-codes `NO_PARTIAL_WILDCARDS` and only falls back to
-/// the Subject CN when the SAN extension is absent, so `ncrypto`'s
-/// `X509View::checkHost` calls this instead and passes OpenSSL's real flag
-/// values.
-///
-/// Returns `1` (match), `0` (no match) or `-2` (invalid `host`). On match,
-/// `*out_peer` receives the matched certificate name.
-#[unsafe(no_mangle)]
-extern "C" fn Bun__X509__checkHost(
-    x509: Option<&boring::X509>,
-    host: FfiSlice<'_>,
+/// OpenSSL's `X509_check_host`. BoringSSL's ignores most of the flags, and the subject if there is a SAN extension.
+/// A certificate with an invalid SAN matches no host.
+pub fn check_x509_host(
+    x509: &boring::X509,
+    host: &[u8],
     flags: u32,
-    out_peer: Option<&mut MaybeUninit<bun_core::String>>,
-) -> c_int {
-    let Some(x509) = x509 else {
-        return 0;
-    };
-    let host = host.as_slice();
+) -> boring::CheckMatch<Vec<u8>> {
     if host.is_empty() || strings::index_of_char(host, 0).is_some() {
-        return -2;
+        return boring::CheckMatch::InvalidName;
     }
 
     let opts = MatchOpts {
@@ -550,15 +530,14 @@ extern "C" fn Bun__X509__checkHost(
 
     let mut has_dns_san = false;
     match x509.subject_alt_names() {
-        boring::SanLookup::Invalid => return 0,
+        boring::SanLookup::Invalid => return boring::CheckMatch::NoMatch,
         boring::SanLookup::Absent => {}
         boring::SanLookup::Names(names) => {
-            for entry in names.subject_alt_names() {
-                if let boring::SubjectAltName::Dns(name) = entry {
+            for entry in names.iter() {
+                if let boring::GeneralName::Dns(name) = entry {
                     has_dns_san = true;
                     if matches(name) {
-                        set_peer(name, out_peer);
-                        return 1;
+                        return boring::CheckMatch::Match(name.to_vec());
                     }
                 }
             }
@@ -568,18 +547,41 @@ extern "C" fn Bun__X509__checkHost(
     // OpenSSL falls back to the Subject CN when no dNSName SAN was present,
     // or unconditionally with ALWAYS_CHECK_SUBJECT, unless NEVER_CHECK_SUBJECT.
     if flags & host_check::NEVER_CHECK_SUBJECT != 0 {
-        return 0;
+        return boring::CheckMatch::NoMatch;
     }
     if has_dns_san && flags & host_check::ALWAYS_CHECK_SUBJECT == 0 {
-        return 0;
+        return boring::CheckMatch::NoMatch;
     }
     for cn in x509.common_names() {
         if matches(&cn) {
-            set_peer(&cn, out_peer);
-            return 1;
+            return boring::CheckMatch::Match(cn.to_vec());
         }
     }
-    0
+    boring::CheckMatch::NoMatch
+}
+
+/// [`check_x509_host`] for `ncrypto`. Returns 1 for a match, 0 for none and -2 for an invalid `host`. `out_peer`
+/// receives the name of the certificate that matched.
+#[unsafe(no_mangle)]
+extern "C" fn Bun__X509__checkHost(
+    x509: Option<&boring::X509>,
+    host: FfiSlice<'_>,
+    flags: u32,
+    out_peer: Option<&mut MaybeUninit<bun_core::String>>,
+) -> c_int {
+    let Some(x509) = x509 else {
+        return 0;
+    };
+    match check_x509_host(x509, host.as_slice(), flags) {
+        boring::CheckMatch::Match(name) => {
+            if let Some(out_peer) = out_peer {
+                out_peer.write(bun_core::String::clone_utf8(&name));
+            }
+            1
+        }
+        boring::CheckMatch::NoMatch | boring::CheckMatch::OperationFailed => 0,
+        boring::CheckMatch::InvalidName => -2,
+    }
 }
 
 /// Certificate name bytes (IA5 / Latin-1) for error messages.
@@ -645,21 +647,21 @@ impl core::fmt::Display for AltNameList<'_> {
                 f.write_str(", ")
             }
         };
-        for entry in self.0.subject_alt_names() {
+        for entry in self.0.iter() {
             match entry {
-                boring::SubjectAltName::Dns(name) => {
+                boring::GeneralName::Dns(name) => {
                     sep(f)?;
                     write!(f, "DNS:{}", NameBytes(name))?;
                 }
-                boring::SubjectAltName::Ip(octets) if matches!(octets.len(), 4 | 16) => {
+                boring::GeneralName::Ip(octets) if matches!(octets.len(), 4 | 16) => {
                     sep(f)?;
                     write!(f, "IP Address:{}", AltNameIp(octets))?;
                 }
-                boring::SubjectAltName::Uri(uri) => {
+                boring::GeneralName::Uri(uri) => {
                     sep(f)?;
                     write!(f, "URI:{}", NameBytes(uri))?;
                 }
-                boring::SubjectAltName::Ip(_) => {}
+                _ => {}
             }
         }
         Ok(())
@@ -674,8 +676,8 @@ impl core::fmt::Display for CanonicalIpList<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let Some(names) = self.0 else { return Ok(()) };
         let mut first = true;
-        for entry in names.subject_alt_names() {
-            let boring::SubjectAltName::Ip(octets) = entry else {
+        for entry in names.iter() {
+            let boring::GeneralName::Ip(octets) = entry else {
                 continue;
             };
             let v4 = <[u8; 4]>::try_from(octets).map(IpAddr::from);
@@ -708,7 +710,8 @@ pub fn write_server_identity_mismatch_reason(
     let Some(x509) = ssl_ptr.peer_leaf_certificate() else {
         return out.write_str(NO_DNS);
     };
-    let names = match x509.subject_alt_names() {
+    let lookup = x509.subject_alt_names();
+    let names = match &lookup {
         boring::SanLookup::Names(names) => Some(names),
         boring::SanLookup::Absent | boring::SanLookup::Invalid => None,
     };
@@ -717,16 +720,16 @@ pub fn write_server_identity_mismatch_reason(
         return write!(
             out,
             "IP: {host} is not in the cert's list: {}",
-            CanonicalIpList(names.as_ref())
+            CanonicalIpList(names)
         );
     }
     if is_shorthand {
         return out.write_str("Host is a non-canonical IP address");
     }
-    if let Some(names) = &names {
+    if let Some(names) = names {
         if names
-            .subject_alt_names()
-            .any(|e| matches!(e, boring::SubjectAltName::Dns(_)))
+            .iter()
+            .any(|e| matches!(e, boring::GeneralName::Dns(_)))
         {
             return write!(
                 out,
