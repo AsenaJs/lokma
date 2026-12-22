@@ -936,10 +936,10 @@ static void accessors_are_those_of_bun(void)
     js("var own = (name, object = process) => Object.getOwnPropertyDescriptor(object, name)");
     CHECK(holds("own('title').get === own('title').get && own('title').get.call({}) === process.title && String(own('title').get).includes('[native code]')"));
     CHECK(holds("['exitCode', 'connected'].every(name => own(name).get.call({}) === undefined && own(name).get.call() === undefined) && own('ppid').get.call() === process.ppid"));
-    js("var child = Object.create(process); child.title = 'child'; child.exitCode = 4; child.ppid = 1; child.connected = 1");
-    CHECK(holds("process.title === 'child' && Object.keys(child).join() === 'ppid' && child.ppid === 1 && process.ppid !== 1 && process.exitCode === undefined && child.exitCode === undefined"));
+    js("var parent = process.ppid; var child = Object.create(process); child.title = 'child'; child.exitCode = 4; child.ppid = -1; child.connected = 1");
+    CHECK(holds("process.title === 'child' && Object.keys(child).join() === 'ppid' && child.ppid === -1 && process.ppid === parent && process.exitCode === undefined && child.exitCode === undefined"));
     CHECK(holds("Reflect.set(process, 'connected', 1) && Reflect.set(process, '_eval', 1) && Reflect.set(process, 'title', 5) && process.title === 'child'"));
-    js("'use strict'; process.connected = 1; process._eval = 1; process.title = 5");
+    CHECK(holds("(function () { 'use strict'; process.connected = 1; process._eval = 1; process.title = 5; return true })()"));
     js("Object.defineProperty(process, 'exitCode', { value: 4 })");
     CHECK(threw("TypeError"));
     CHECK(holds("!Reflect.defineProperty(process, 'exitCode', { get() {} }) && describe('exitCode') === 'exitCode --e get exitCode/0 set exitCode/1'"));
