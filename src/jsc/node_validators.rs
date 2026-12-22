@@ -790,7 +790,7 @@ fn hex_data_length<'a>(cx: &mut JsScope<'a>, data: JsLocal<'a>) -> JsResult<u64>
     let value = data.to_js();
     let global = cx.global();
     if value.is_string_literal() {
-        return Ok(value.to_bun_string(global)?.length() as u64);
+        return value.get_length(global);
     }
     if let Some(buffer) = value.as_array_buffer(global) {
         return Ok(buffer.len as u64);
