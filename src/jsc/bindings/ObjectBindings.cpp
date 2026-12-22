@@ -4,8 +4,12 @@
 #include "helpers.h"
 #include "napi.h"
 #include <JavaScriptCore/AOTHost.h>
+#if ENABLE(AOT)
+#include <JavaScriptCore/AOTPropertyWalk.h>
+#endif
 #include <JavaScriptCore/BigIntObject.h>
 #include <JavaScriptCore/BooleanObject.h>
+#include <JavaScriptCore/CustomGetterSetter.h>
 #include <JavaScriptCore/IteratorOperations.h>
 #include <JavaScriptCore/JSCInlines.h>
 #include <JavaScriptCore/JSONCacheInlines.h>
@@ -328,6 +332,99 @@ extern "C" void JSC__JSObject__putHiddenGetter(JSObject* object, JSGlobalObject*
     auto identifier = Identifier::fromString(vm, Zig::toStringView(name).toString());
     auto* function = JSFunction::create(vm, globalObject, 0, makeString("get "_s, identifier.string()), getter, ImplementationVisibility::Public);
     object->putDirectAccessor(globalObject, identifier, GetterSetter::create(vm, globalObject, function, nullptr), PropertyAttribute::DontEnum | PropertyAttribute::Accessor);
+}
+
+extern "C" EncodedJSValue Bun__Stats__getDate(JSGlobalObject* globalObject, EncodedJSValue thisValue, uint8_t date, bool isBigInt);
+extern "C" EncodedJSValue Bun__Stats__setDate(JSGlobalObject* globalObject, EncodedJSValue thisValue, EncodedJSValue value, uint8_t date);
+
+template<uint8_t date, bool isBigInt>
+static JSC_DEFINE_CUSTOM_GETTER(statsDateGetter, (JSGlobalObject * globalObject, EncodedJSValue thisValue, PropertyName))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    EncodedJSValue result = Bun__Stats__getDate(globalObject, thisValue, date, isBigInt);
+    RETURN_IF_EXCEPTION(scope, {});
+    return result;
+}
+
+template<uint8_t date>
+static JSC_DEFINE_CUSTOM_SETTER(statsDateSetter, (JSGlobalObject * globalObject, EncodedJSValue thisValue, EncodedJSValue value, PropertyName))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    EncodedJSValue assigned = Bun__Stats__setDate(globalObject, thisValue, value, date);
+    RETURN_IF_EXCEPTION(scope, false);
+    return JSValue::decode(assigned).isTrue();
+}
+
+template<uint8_t date, bool isBigInt>
+static void putStatsDateAccessor(VM& vm, JSObject* prototype, ASCIILiteral name)
+{
+    auto* accessor = CustomGetterSetter::create(vm, statsDateGetter<date, isBigInt>, statsDateSetter<date>);
+    prototype->putDirectCustomAccessor(vm, Identifier::fromString(vm, name), accessor, PropertyAttribute::CustomAccessor | 0);
+}
+
+template<bool isBigInt>
+static void putStatsDateAccessors(VM& vm, JSObject* prototype)
+{
+    putStatsDateAccessor<0, isBigInt>(vm, prototype, "atime"_s);
+    putStatsDateAccessor<1, isBigInt>(vm, prototype, "mtime"_s);
+    putStatsDateAccessor<2, isBigInt>(vm, prototype, "ctime"_s);
+    putStatsDateAccessor<3, isBigInt>(vm, prototype, "birthtime"_s);
+}
+
+extern "C" void Bun__Stats__putDateAccessors(JSObject* prototype, JSGlobalObject* globalObject, bool isBigInt)
+{
+    VM& vm = globalObject->vm();
+    if (isBigInt)
+        putStatsDateAccessors<true>(vm, prototype);
+    else
+        putStatsDateAccessors<false>(vm, prototype);
+}
+
+extern "C" void JSC__JSObject__putClassPrototype(JSObject* constructor, JSGlobalObject* globalObject, JSObject* prototype)
+{
+    VM& vm = globalObject->vm();
+    constructor->putDirect(vm, vm.propertyNames->prototype, prototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
+    prototype->putDirect(vm, vm.propertyNames->constructor, constructor, PropertyAttribute::DontEnum | 0);
+    prototype->didBecomePrototype(vm);
+}
+
+extern "C" bool JSC__JSObject__mayBePrototype(JSObject* object)
+{
+    return object->structure()->mayBePrototype();
+}
+
+extern "C" bool JSC__JSObject__assignOwnValue(JSObject* object, JSGlobalObject* globalObject, const EncodedSlice& name, EncodedJSValue value)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto identifier = Identifier::fromString(vm, Zig::toStringView(name).toString());
+    if (object->type() == JSC::FinalObjectType || JSC::AOT::PropertyWalk::isCompiledObject(object)) [[likely]] {
+        putDirectOrThrow(globalObject, object, identifier, JSValue::decode(value), 0);
+    } else {
+        object->createDataProperty(globalObject, identifier, JSValue::decode(value), true);
+    }
+    RETURN_IF_EXCEPTION(scope, false);
+    return true;
+}
+
+extern "C" int64_t JSC__JSValue__toBigInt64(EncodedJSValue value, JSGlobalObject* globalObject)
+{
+    return JSValue::decode(value).toBigInt64(globalObject);
+}
+
+extern "C" void Bun__Dirent__putKind(JSObject* object, JSGlobalObject* globalObject, EncodedJSValue kind)
+{
+    VM& vm = globalObject->vm();
+    object->putDirect(vm, WebCore::builtinNames(vm).dataPrivateName(), JSValue::decode(kind), 0);
+}
+
+extern "C" EncodedJSValue Bun__Dirent__getKind(JSObject* object, JSGlobalObject* globalObject)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSValue kind = object->get(globalObject, WebCore::builtinNames(vm).dataPrivateName());
+    RETURN_IF_EXCEPTION(scope, {});
+    return JSValue::encode(kind);
 }
 
 extern "C" JSObject* JSC__createIteratorResultObject(JSGlobalObject* globalObject, EncodedJSValue value, bool isDone)

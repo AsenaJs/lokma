@@ -141,9 +141,6 @@ function isInt32(value): value is number {
 
 // libuv-style negative errnos used where Node reports uv error codes (the POSIX
 // values match every supported platform; Windows uses libuv's own values).
-// NOT from process.binding("uv"): Bun's ProcessBindingUV.cpp negates the
-// COMPILING HOST's <errno.h> value, so on Windows it reports -9/-22/-105
-// where Node/libuv report the synthetic -4083/-4071/-4081.
 const UV_EBADF = process.platform === "win32" ? -4083 : -9;
 const UV_EINVAL = process.platform === "win32" ? -4071 : -22;
 // Unlike the codes above, ECANCELED's number differs across the POSIX

@@ -79,6 +79,7 @@ pub mod task_tag {
         DomContext,
         H2HeldInput,              // bun_runtime::api::H2FrameParser
         HandledPromise,
+        HeldChannelEvent,
         HotReloadTask,
         HTMLRewriterBackgroundPull,
         JSBundleCompletionTask,
@@ -90,6 +91,8 @@ pub mod task_tag {
         NapiAsyncWork,            // FinishedAsyncWork
         NapiFinalizerTask,
         NativePromiseContextDeferredDerefTask,
+        NodeHTTPServerSocketClosed,
+        NodeHTTPWebSocketClosed,
         ParentToWorker,
         PerformanceObservers,
         PosixSignalTask,

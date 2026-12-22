@@ -48,11 +48,16 @@ typedef enum LkUnit {
     LK_UNIT_CRYPTO,
     LK_UNIT_DATA,
     LK_UNIT_MISC,
+    LK_UNIT_BUNDLER_PLUGIN,
     LK_UNIT_NAPI,
     LK_UNIT_NODEVM,
     LK_UNIT_FFI,
     LK_UNIT_BUILTINS,
+    LK_UNIT_NODE_FS,
+    LK_UNIT_NODE_BUFFER,
     LK_UNIT_STRUCTURED_CLONE,
+    LK_UNIT_PLUGINS,
+    LK_UNIT_HTTP,
     LK_UNIT_COUNT,
 } LkUnit;
 
@@ -106,11 +111,11 @@ struct LkClass {
 };
 
 struct LkInstance {
+    LkValue died_as;
     void *native;
+    LkValue wrapper;
     const LkClass *class_info;
     LkInstance *next_dead;
-    LkValue wrapper;
-    LkValue died_as;
     JSValue slots[];
 };
 

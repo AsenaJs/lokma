@@ -15,17 +15,6 @@ use crate::crypto::pbkdf2::{self, PBKDF2};
 use crate::generated_bindgen::node_crypto_binding::{RandomUUIDOptions, ScryptOptions};
 use crate::node::{StringOrBuffer, ThreadIsolated};
 
-// `&JSGlobalObject` is ABI-identical to a non-null pointer; remaining params
-// are by-value `JSValue`, so no caller-side preconditions remain.
-unsafe extern "C" {
-    safe fn Bun__Process__queueNextTick2(
-        global: &JSGlobalObject,
-        func: JSValue,
-        arg1: JSValue,
-        arg2: JSValue,
-    );
-}
-
 /// Local extension surface for `JSValue` methods not yet on `bun_jsc::JSValue`.
 /// (`with_async_context_if_needed` graduated to an inherent method upstream.)
 trait JSValueCryptoExt {
@@ -35,7 +24,7 @@ trait JSValueCryptoExt {
 impl JSValueCryptoExt for JSValue {
     #[inline]
     fn call_next_tick_2(self, global: &JSGlobalObject, a: JSValue, b: JSValue) -> JsResult<()> {
-        jsc::from_js_host_call_generic(global, || Bun__Process__queueNextTick2(global, self, a, b))
+        jsc::process::queue_next_tick_with_two(global, self, [a, b])
     }
 }
 

@@ -512,6 +512,20 @@ ErrorHandlerContextScope::~ErrorHandlerContextScope()
     m_globalObject->m_asyncContextData.get()->putInternalField(m_globalObject->vm(), 0, m_previous);
 }
 
+extern "C" EncodedJSValue Bun__ErrorHandlerContext__enterRealm(Zig::GlobalObject* globalObject, uint32_t* previouslyEntered)
+{
+    JSValue previous = globalObject->m_asyncContextData.get()->getInternalField(0);
+    *previouslyEntered = Bun__VirtualMachine__replaceEnteredContext(globalObject->bunVM(), globalObject->scriptExecutionContext()->identifier());
+    makeContextCurrent(globalObject, nullptr);
+    return JSValue::encode(previous);
+}
+
+extern "C" void Bun__ErrorHandlerContext__leaveRealm(Zig::GlobalObject* globalObject, EncodedJSValue previous, uint32_t previouslyEntered)
+{
+    Bun__VirtualMachine__replaceEnteredContext(globalObject->bunVM(), previouslyEntered);
+    globalObject->m_asyncContextData.get()->putInternalField(globalObject->vm(), 0, JSValue::decode(previous));
+}
+
 // As makeContextCurrent, for native code coming from the event loop: what it entered is what a
 // microtask checkpoint with no script on the stack resets the async context to.
 static JSValue enterContext(Zig::GlobalObject* globalObject, JSModuleGraph* graph)
@@ -827,7 +841,7 @@ extern "C" __attribute__((minsize)) void Bun__TestFile__leaveModuleGraph(Zig::Gl
     globalObject->onLoadPlugins.clear();
     globalObject->onResolvePlugins.clear();
     // The runner restores the working directory.
-    globalObject->processObject()->clearCachedCwd();
+    clearCachedCwd(globalObject);
 }
 
 // ─── Bun.ModuleGraph ──────────────────────────────────────────────────────────
