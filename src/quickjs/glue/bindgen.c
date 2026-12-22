@@ -3,6 +3,8 @@
 LkValue Bun__createErrorWithCode(JSContext *ctx, uint16_t code, const BunString *message);
 BunString Bun__ErrorCode__determineSpecificType(JSContext *ctx, LkValue value);
 void JSC__VM__reportExtraMemory(JSRuntime *rt, size_t size);
+/// A unit `error` export.
+void JSGlobalObject__throwOutOfMemoryError(JSContext *ctx);
 bool JSBuffer__isBuffer(JSContext *ctx, LkValue value);
 uint8_t Blob__sharedView(LkValue value, const uint8_t **data, size_t *length);
 void Blob__ref(void *blob);
@@ -137,6 +139,16 @@ static const LkStateOps bindgen_realm_state_ops = {
     .release = bindgen_realm_state_release,
     .destroy = bindgen_realm_state_destroy,
 };
+
+/// The `RangeError` of JavaScriptCore. It is made also where the heap is at its limit.
+static void bindgen_throw_out_of_memory(JSContext *ctx)
+{
+    JSMallocState *state = &ctx->rt->malloc_state;
+    size_t limit = state->malloc_limit;
+    state->malloc_limit = 0;
+    JSGlobalObject__throwOutOfMemoryError(ctx);
+    state->malloc_limit = limit;
+}
 
 static void *bindgen_calloc(size_t count, size_t size)
 {
@@ -856,7 +868,7 @@ static LkValue bindgen_atom_string(JSContext *ctx, LkValue v)
         return v;
     JSAtom atom = __JS_NewAtom(ctx->rt, JS_VALUE_GET_STRING(lk_dup(v)), JS_ATOM_TYPE_STRING);
     if (atom == JS_ATOM_NULL) {
-        JS_ThrowOutOfMemory(ctx);
+        bindgen_throw_out_of_memory(ctx);
         return LK_EMPTY;
     }
     LkValue string = lk_own(ctx, js_dup(JS_MKPTR(JS_TAG_STRING, ctx->rt->atom_array[atom])));
@@ -893,7 +905,7 @@ static LkStringImpl *bindgen_string_impl(JSContext *ctx, LkValue string)
         return NULL;
     LkStringImpl *impl = lk_impl_create(view.characters, view.length, view.is_16_bit);
     if (!impl)
-        JS_ThrowOutOfMemory(ctx);
+        bindgen_throw_out_of_memory(ctx);
     return impl;
 }
 
@@ -932,7 +944,7 @@ LkValue bindgen_string_of_string_object(JSContext *ctx, LkValue v)
 static uint8_t *bindgen_scoped_bytes(JSContext *ctx, size_t size)
 {
     if (size > INT32_MAX - sizeof(JSString) - 1) {
-        JS_ThrowOutOfMemory(ctx);
+        bindgen_throw_out_of_memory(ctx);
         return NULL;
     }
     JSString *memory = js_alloc_string(ctx, size, 0);
@@ -1219,7 +1231,7 @@ bool bindgen_to_array_buffer(JSContext *ctx, LkValue v, const BindgenContext *co
         BindgenBytes bytes = bindgen_buffer_bytes(v);
         uint8_t *copy = malloc(bytes.length ? bytes.length : 1);
         if (!copy) {
-            JS_ThrowOutOfMemory(ctx);
+            bindgen_throw_out_of_memory(ctx);
             return false;
         }
         memcpy(copy, bytes.data, bytes.length);
@@ -1311,7 +1323,7 @@ static bool bindgen_append_element(JSContext *ctx, const BindgenElements *elemen
         void *data = capacity > UINT32_MAX ? NULL : bindgen_realloc_for_rust(vector->data, capacity * elements->size);
         if (!data) {
             JS_FreeValue(ctx, v);
-            JS_ThrowOutOfMemory(ctx);
+            bindgen_throw_out_of_memory(ctx);
             return false;
         }
         vector->data = data;
@@ -1742,7 +1754,9 @@ static bool bindgen_define_accessor(JSContext *ctx, JSValueConst object, JSAtom 
         JS_FreeValue(ctx, setter);
         return false;
     }
-    return JS_DefinePropertyGetSet(ctx, object, key, getter, setter, property->flags & ~JS_PROP_WRITABLE) >= 0;
+    if (JS_DefinePropertyGetSet(ctx, object, key, getter, setter, property->flags & ~JS_PROP_WRITABLE) < 0)
+        return false;
+    return property->kind != BINDGEN_ACCESSOR_IGNORING_ASSIGNMENT || !JS_SetIgnoresAssignment(ctx, object, key);
 }
 
 static bool bindgen_define_property(JSContext *ctx, JSValueConst object, const BindgenProperty *property)
@@ -1753,7 +1767,7 @@ static bool bindgen_define_property(JSContext *ctx, JSValueConst object, const B
     if (key == JS_ATOM_NULL)
         return false;
     bool defined;
-    if (property->kind == BINDGEN_ACCESSOR) {
+    if (property->kind == BINDGEN_ACCESSOR || property->kind == BINDGEN_ACCESSOR_IGNORING_ASSIGNMENT) {
         defined = bindgen_define_accessor(ctx, object, key, property);
     } else {
         JSValue value = bindgen_property_value(ctx, object, property);
@@ -2105,6 +2119,8 @@ static bool bindgen_copy_own_properties(JSContext *ctx, JSValueConst object, JSV
         JSValue setter = property->u.getset.setter ? js_dup(JS_MKPTR(JS_TAG_OBJECT, property->u.getset.setter)) : JS_UNDEFINED;
         if (JS_DefinePropertyGetSet(ctx, object, shape->atom, getter, setter, shape->flags & JS_PROP_C_W_E) < 0)
             return false;
+        if ((shape->flags & JS_PROP_WRITABLE) && JS_SetIgnoresAssignment(ctx, object, shape->atom))
+            return false;
     }
     return true;
 }
@@ -2304,7 +2320,7 @@ bool Bun__Bindgen__isWithinHeapLimit(JSContext *ctx)
 {
     if (!bindgen_is_over_heap_limit(ctx->rt))
         return true;
-    JS_ThrowOutOfMemory(ctx);
+    bindgen_throw_out_of_memory(ctx);
     return false;
 }
 

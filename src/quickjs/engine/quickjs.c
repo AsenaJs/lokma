@@ -10313,7 +10313,7 @@ retry:
             desc->value = JS_UNDEFINED;
             if (unlikely(prs->flags & JS_PROP_TMASK)) {
                 if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
-                    desc->flags |= JS_PROP_GETSET;
+                    desc->flags = (desc->flags & ~JS_PROP_WRITABLE) | JS_PROP_GETSET;
                     if (pr->u.getset.getter)
                         desc->getter = js_dup(JS_MKPTR(JS_TAG_OBJECT, pr->u.getset.getter));
                     if (pr->u.getset.setter)
@@ -10338,7 +10338,7 @@ retry:
             if (pflags) {
                 *pflags = prs->flags & JS_PROP_C_W_E;
                 if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET)
-                    *pflags |= JS_PROP_GETSET;
+                    *pflags = (*pflags & ~JS_PROP_WRITABLE) | JS_PROP_GETSET;
             }
             /* for consistency, send the exception even if desc is NULL */
             if (unlikely((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF)) {
@@ -10935,6 +10935,16 @@ static int call_setter(JSContext *ctx, JSObject *setter,
     }
 }
 
+static int set_accessor(JSContext *ctx, int prop_flags, JSObject *setter,
+                        JSValueConst this_obj, JSValue val, int flags)
+{
+    if (prop_flags & JS_PROP_WRITABLE) {
+        JS_FreeValue(ctx, val);
+        return false;
+    }
+    return call_setter(ctx, setter, this_obj, val, flags);
+}
+
 /* set the array length and remove the array elements if necessary. */
 static int set_array_length(JSContext *ctx, JSObject *p, JSValue val,
                             int flags)
@@ -11189,7 +11199,7 @@ retry:
             assert(prop == JS_ATOM_length);
             return set_array_length(ctx, p, val, flags);
         } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
-            return call_setter(ctx, pr->u.getset.setter, this_obj, val, flags);
+            return set_accessor(ctx, prs->flags, pr->u.getset.setter, this_obj, val, flags);
         } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) {
             /* JS_PROP_WRITABLE is always true for variable
                references, but they are write protected in module name
@@ -11313,7 +11323,7 @@ retry:
         prs = find_own_property(&pr, p1, prop);
         if (prs) {
             if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
-                return call_setter(ctx, pr->u.getset.setter, this_obj, val, flags);
+                return set_accessor(ctx, prs->flags, pr->u.getset.setter, this_obj, val, flags);
             } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
                 /* Instantiate property and retry (potentially useless) */
                 if (JS_AutoInitProperty(ctx, p1, prop, pr, prs))
@@ -11830,6 +11840,16 @@ static int js_update_property_flags(JSContext *ctx, JSObject *p,
     return 0;
 }
 
+int JS_SetIgnoresAssignment(JSContext *ctx, JSValueConst obj, JSAtom prop)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(obj);
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, p, prop);
+
+    assert(prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET && !pr->u.getset.setter);
+    return js_update_property_flags(ctx, p, &prs, prs->flags | JS_PROP_WRITABLE);
+}
+
 /* allowed flags:
    JS_PROP_CONFIGURABLE, JS_PROP_WRITABLE, JS_PROP_ENUMERABLE
    JS_PROP_HAS_GET, JS_PROP_HAS_SET, JS_PROP_HAS_VALUE,
@@ -11882,6 +11902,11 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
             if (JS_AutoInitProperty(ctx, p, prop, pr, prs))
                 return -1;
             goto redo_prop_update;
+        }
+
+        if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET && (prs->flags & JS_PROP_CONFIGURABLE)) {
+            if (js_update_property_flags(ctx, p, &prs, prs->flags & ~JS_PROP_WRITABLE))
+                return -1;
         }
 
         if (flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE |

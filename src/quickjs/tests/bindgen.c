@@ -5,7 +5,23 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
     free(impl);
 }
 
+static bool is_out_of_memory;
+
+static void *scarce_malloc(size_t size)
+{
+    return is_out_of_memory ? NULL : malloc(size);
+}
+
+static void *scarce_realloc(void *memory, size_t size)
+{
+    return is_out_of_memory ? NULL : realloc(memory, size);
+}
+
+#define malloc scarce_malloc
+#define realloc scarce_realloc
 #include "../glue/bindgen.c"
+#undef malloc
+#undef realloc
 
 #include "builtins.h"
 #include "GeneratedBindgenTest.c"
@@ -377,6 +393,29 @@ static void when_a_script_has_to_stop(void)
     jobs();
 }
 
+/// Script catches a RangeError, as with JavaScriptCore.
+static void running_out_of_memory_can_be_caught(void)
+{
+    LkValue catches = js("(function (call) { try { call(); } catch (error) { return error instanceof RangeError && error.message === 'Out of memory'; } })");
+    LkValue calls[] = {
+        js("() => native.bindgen.sumArray([1, 2, 3])"),
+        js("() => native.bindgen.describeAnything(new Uint8Array(3))"),
+    };
+    is_out_of_memory = true;
+    for (size_t i = 0; i < countof(calls); i++)
+        CHECK(lk_call(ctx, catches, LK_UNDEFINED, 1, &calls[i]) == LK_TRUE);
+    is_out_of_memory = false;
+    uint8_t *none = bindgen_scoped_bytes(ctx, INT32_MAX);
+    CHECK(!none && threw("RangeError"));
+    size_t limit = rt->malloc_state.malloc_size - 1;
+    JS_SetMemoryLimit(rt, limit);
+    CHECK(Bun__Bindgen__mayHaveToStop(ctx) && !Bun__Bindgen__isWithinHeapLimit(ctx));
+    CHECK(rt->malloc_state.malloc_limit == limit);
+    JS_SetMemoryLimit(rt, 0);
+    CHECK(threw("RangeError"));
+    CHECK(!Bun__Bindgen__mayHaveToStop(ctx) && Bun__Bindgen__isWithinHeapLimit(ctx));
+}
+
 /// A runtime of its own, where another class takes the first id.
 static void *in_another_thread(void *opaque)
 {
@@ -423,6 +462,7 @@ static int run_shard(int index)
         { "a property table in C", a_property_table_in_c },
         { "a live property is like one of Bun", a_live_property_is_like_one_of_bun },
         { "a live constructor has a realm", a_live_constructor_has_a_realm },
+        { "running out of memory can be caught", running_out_of_memory_can_be_caught },
         { "every thread has the classes", every_thread_has_the_classes },
     };
     int failed = run_tests(tests, index == 0 ? countof(tests) : 1, (void *)0x1234567890ull);
