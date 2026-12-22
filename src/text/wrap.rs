@@ -8,7 +8,7 @@ use crate::grapheme::Segmenter;
 use crate::sgr::close_code;
 use crate::unit::{Unit, append_ascii, append_decimal, code_point_at, find_escape};
 use crate::width::code_point_width;
-use crate::{OutOfMemory, append, push};
+use crate::{OutOfMemory, append, check_list, push};
 
 /// The options of [`wrap_ansi`].
 #[derive(Clone, Copy)]
@@ -22,6 +22,10 @@ pub struct WrapOptions {
     /// Whether East Asian Ambiguous characters take one column.
     pub ambiguous_is_narrow: bool,
 }
+
+/// What a row counts for against the limit: what it took in the C++ that this replaces, so that a
+/// limit allows the same number of rows.
+const ROW_BYTES: usize = 32;
 
 const SPACE: u32 = 0x20;
 const TAB: u32 = 0x09;
@@ -38,10 +42,12 @@ struct Row {
     is_trim_done: bool,
 }
 
-/// The rows of one line, one after another in one buffer. Only the last one changes.
+/// The rows of one line, one after another in one buffer. Only the last one changes. Neither one
+/// row nor the list of rows may take more than `limit` bytes.
 struct Rows<T> {
     units: Vec<T>,
     rows: Vec<Row>,
+    limit: usize,
 }
 
 impl<T: Unit> Rows<T> {
@@ -51,6 +57,7 @@ impl<T: Unit> Rows<T> {
     }
 
     fn start_row(&mut self) -> Result<(), OutOfMemory> {
+        check_list(self.rows.len(), 1, ROW_BYTES, self.limit)?;
         let start = self.units.len();
         push(
             &mut self.rows,
@@ -62,10 +69,8 @@ impl<T: Unit> Rows<T> {
         )
     }
 
-    fn append(&mut self, units: &[T], limit: usize) -> Result<(), OutOfMemory> {
-        if self.units.len() + units.len() > limit {
-            return Err(OutOfMemory);
-        }
+    fn append(&mut self, units: &[T]) -> Result<(), OutOfMemory> {
+        check_list(self.last().len(), units.len(), size_of::<T>(), self.limit)?;
         append(&mut self.units, units)
     }
 
@@ -83,6 +88,15 @@ impl<T: Unit> Rows<T> {
             .get(index + 1)
             .map_or(self.units.len(), |next| next.start);
         &self.units[self.rows[index].start..end]
+    }
+
+    /// Makes the last row a part of the one before it.
+    fn join_last(&mut self) -> Result<(), OutOfMemory> {
+        let previous = self.rows.len() - 2;
+        let joined = self.units.len() - self.rows[previous].start;
+        check_list(0, joined, size_of::<T>(), self.limit)?;
+        self.rows.pop();
+        Ok(())
     }
 
     /// Removes the spaces and tabs at the start of the last row, between its escape sequences.
@@ -188,14 +202,13 @@ fn wrap_word<T: Unit>(
     word: &[T],
     columns: usize,
     options: WrapOptions,
-    limit: usize,
 ) -> Result<(), OutOfMemory> {
     let mut used = visible_width(rows.last(), options);
     let mut at = 0;
     while at < word.len() {
         if is_escape(word[at].value()) {
             let end = consume_ansi::<false, T>(word, at);
-            rows.append(&word[at..end], limit)?;
+            rows.append(&word[at..end])?;
             at = end;
             continue;
         }
@@ -205,7 +218,7 @@ fn wrap_word<T: Unit>(
             rows.start_row()?;
             used = 0;
         }
-        rows.append(&word[at..at + length], limit)?;
+        rows.append(&word[at..at + length])?;
         used += width;
         at += length;
         if used == columns && at < word.len() {
@@ -214,7 +227,7 @@ fn wrap_word<T: Unit>(
         }
     }
     if used == 0 && !rows.last().is_empty() && rows.rows.len() > 1 {
-        rows.rows.pop();
+        rows.join_last()?;
     }
     Ok(())
 }
@@ -459,7 +472,6 @@ fn wrap_line<T: Unit>(
     columns: usize,
     options: WrapOptions,
     rows: &mut Rows<T>,
-    limit: usize,
 ) -> Result<(), OutOfMemory> {
     if options.trim && line.iter().all(|&unit| is_blank(unit)) {
         return Ok(());
@@ -494,7 +506,7 @@ fn wrap_line<T: Unit>(
                 length = 0;
             }
             if length > 0 || !options.trim {
-                rows.append(&[T::from_value(SPACE)], limit)?;
+                rows.append(&[T::from_value(SPACE)])?;
                 length += 1;
             } else if let Some(last) = rows.last().last() {
                 has_space_before = false;
@@ -528,9 +540,9 @@ fn wrap_line<T: Unit>(
 
         if breaks_word {
             is_row_width_stale = true;
-            wrap_word(rows, word, columns, options, limit)?;
+            wrap_word(rows, word, columns, options)?;
         } else {
-            rows.append(word, limit)?;
+            rows.append(word)?;
             let adds_up = if has_space_before {
                 starts_new_cluster(word)
             } else {
@@ -553,7 +565,8 @@ fn wrap_line<T: Unit>(
 
 /// The text wrapped to `columns`, or `None` if it stays as it is: for no columns and no text.
 ///
-/// Fails if the result is longer than `limit`. Each row reopens the hyperlink, so it can be much
+/// Fails if the result, one row or the list of the rows of a line takes more than `limit` bytes,
+/// a UTF-16 unit counting as two in a row. Each row reopens the hyperlink, so the result can be much
 /// longer than the input.
 pub fn wrap_ansi<T: Unit>(
     input: &[T],
@@ -568,6 +581,7 @@ pub fn wrap_ansi<T: Unit>(
     let mut rows = Rows {
         units: Vec::new(),
         rows: Vec::new(),
+        limit,
     };
     let mut open = Open {
         code: None,
@@ -585,7 +599,7 @@ pub fn wrap_ansi<T: Unit>(
             append_ascii(&mut out, b"\n")?;
         }
         rows.clear();
-        wrap_line(&input[start..end], columns, options, &mut rows, limit)?;
+        wrap_line(&input[start..end], columns, options, &mut rows)?;
         join_rows(&rows, options, &mut out, &mut open, &mut scratch, limit)?;
         if end == input.len() {
             break;

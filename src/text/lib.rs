@@ -27,9 +27,25 @@ pub use unit::Unit;
 pub use width::{latin1_width, per_code_point_width, utf8_index_at_width, utf8_width, utf16_width};
 pub use wrap::{WrapOptions, wrap_ansi};
 
-/// The result is longer than the caller allows, or there is no memory for it.
+/// The result or a list on the way to it is longer than the caller allows, or there is no memory
+/// for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutOfMemory;
+
+/// Fails if a list that holds `len` entries of `entry_bytes` each cannot take `additional` more
+/// within `limit` bytes. The input decides how long such a list gets.
+#[inline]
+fn check_list(
+    len: usize,
+    additional: usize,
+    entry_bytes: usize,
+    limit: usize,
+) -> Result<(), OutOfMemory> {
+    if len + additional > limit / entry_bytes {
+        return Err(OutOfMemory);
+    }
+    Ok(())
+}
 
 fn reserve<T>(out: &mut Vec<T>, additional: usize) -> Result<(), OutOfMemory> {
     out.try_reserve(additional).map_err(|_| OutOfMemory)
