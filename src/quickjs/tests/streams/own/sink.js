@@ -250,6 +250,14 @@
 
   const direct = (source, strategy) => new ReadableStream({ type: "direct", ...source }, strategy);
   {
+    let pulls = 0;
+    const stream = direct({ pull: () => void pulls++ });
+    const sink = createSink();
+    rust.errorStream(stream, new RangeError("aborted"));
+    same(await outcome(rust.assignToStream(sink, stream)), "failed aborted", "a direct stream that failed before");
+    same([pulls, sink.calls], [0, ["close aborted"]], "it does not pull and the sink hears of the error");
+  }
+  {
     const sink = createSink();
     const stream = direct({
       pull(controller) {

@@ -426,6 +426,8 @@ int32_t ReadableStreamTag__tagged(JSContext *ctx, LkValue *possible, void **sour
         return streams_bun_tag(internal, source);
     if (!streams_bun_is_async_generator_function(value)) {
         JSValue method = JS_GetProperty(ctx, lk_decode(value), JS_ATOM_Symbol_asyncIterator);
+        if (JS_IsException(method))
+            return STREAMS_BUN_NO_STREAM;
         bool is_iterable = JS_IsFunction(ctx, method);
         JS_FreeValue(ctx, method);
         if (!is_iterable)

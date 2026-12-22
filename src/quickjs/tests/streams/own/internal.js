@@ -508,6 +508,44 @@
     Object.defineProperty(FormData, "from", { value: from, configurable: true });
   }
 
+  {
+    const calls = [];
+    const failed = () => {
+      const stream = new ReadableStream({
+        type: "direct",
+        pull(controller) {
+          calls.push("pull");
+          controller.write("x");
+          controller.end();
+        },
+        cancel: () => void calls.push("cancel"),
+        close: () => void calls.push("close"),
+      });
+      const reason = new Error("aborted");
+      controllerError(stream, reason);
+      return [stream, reason];
+    };
+    const uses = {
+      text: stream => stream.text(),
+      json: stream => stream.json(),
+      bytes: stream => stream.bytes(),
+      blob: stream => stream.blob(),
+      arrayBuffer: stream => Bun.readableStreamToArrayBuffer(stream),
+      array: stream => Bun.readableStreamToArray(stream),
+      formData: stream => Bun.readableStreamToFormData(stream, "text/x"),
+      read: stream => stream.getReader().read(),
+      cancel: stream => stream.cancel(),
+      tee: stream => stream.tee()[0].getReader().read(),
+      pipe: stream => stream.pipeTo(new WritableStream()),
+    };
+    for (const [name, use] of Object.entries(uses)) {
+      const [stream, reason] = failed();
+      const error = await Promise.race([failure(() => use(stream)), turn().then(() => "still pending")]);
+      check(error === reason, `${name} of a direct stream that has failed: ${error}`);
+    }
+    same(calls, [], "no method of its source is called");
+  }
+
   const uncaught = takeUncaughtErrors();
   check(uncaught.length === 0, `nobody handled ${uncaught.map(String)}`);
   print(`${checks} checks`);

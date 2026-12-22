@@ -385,6 +385,8 @@ static JSValue set_text_limit(JSContext *ctx, JSValueConst this_value, int argc,
 static JSValue with_memory(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     int64_t room;
+    if (argc < 2)
+        return JS_ThrowTypeError(ctx, "withMemory takes a number of bytes and a function");
     if (JS_ToInt64(ctx, &room, argv[0]))
         return JS_EXCEPTION;
     JS_SetMemoryLimit(ctx->rt, ctx->rt->malloc_state.malloc_size + room);

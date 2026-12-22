@@ -171,7 +171,7 @@ class ArrayPump implements ReadRequest {
   }
 }
 
-/** The same with `readMany()`, for a direct stream that somebody has started. */
+/** The same with `readMany()`, for a stream without a queue: a direct one, or one without a controller. */
 function collectMany(reader: DefaultReader, chunks: unknown[], batch: any): unknown[] | Promise<unknown[]> {
   while (!$isPromise(batch)) {
     const { value, done } = batch;
@@ -197,7 +197,7 @@ function collect(stream: Readable): Promise<unknown[]> {
   try {
     startLazySource(stream);
     const reader = acquireReader(stream);
-    if (stream.controller instanceof DirectController) {
+    if (stream.controller === undefined || stream.controller instanceof DirectController) {
       const chunks = collectMany(reader, [], reader.readMany());
       return $isPromise(chunks) ? chunks : fulfilledWith(chunks);
     }
