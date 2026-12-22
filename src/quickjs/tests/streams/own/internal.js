@@ -399,6 +399,15 @@
     same([ended, calls], ["stop", "abort stop;cancel stop;"], "an aborted pipe ends with a setter on arrays");
   }
 
+  {
+    const values = [new ReadableStream(), new WritableStream(), new TransformStream(), {}];
+    for (const [index, name] of ["readable", "writable", "transform"].entries()) {
+      const brand = load(`internal:webstreams/${name}`)[`${name}Brand`];
+      const known = values.map(value => brand?.of(value) !== undefined);
+      same(known, values.map((_, i) => i === index), `the brand that $inherits of native code asks for, ${name}`);
+    }
+  }
+
   const uncaught = takeUncaughtErrors();
   check(uncaught.length === 0, `nobody handled ${uncaught.map(String)}`);
   print(`${checks} checks`);
