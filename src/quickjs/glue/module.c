@@ -1100,23 +1100,24 @@ static int module_fill_requested(JSContext *ctx, ModuleEntry *entry)
 
 static bool module_sync_export(JSContext *ctx, JSValueConst object, JSAtom name, JSVarRef *variable)
 {
+    JSPropertyDescriptor property;
+    int exists = JS_GetOwnProperty(ctx, &property, object, name);
+    if (exists < 0)
+        return false;
+    if (!exists) {
+        set_value(ctx, variable->pvalue, JS_UNDEFINED);
+        return true;
+    }
+    bool is_native_accessor = property.flags & JS_PROP_GETSET && JS_GetClassID(property.getter) == lk_runtime(ctx)->host_function_class;
+    js_free_desc(ctx, &property);
     JSValue value = JS_GetProperty(ctx, object, name);
     if (JS_IsException(value))
         return false;
-    if (JS_IsStrictEqual(ctx, value, *variable->pvalue)) {
+    if (js_same_value(ctx, value, *variable->pvalue)) {
         JS_FreeValue(ctx, value);
         return true;
     }
-    JSPropertyDescriptor property;
-    int exists = JS_IsObject(value) ? JS_GetOwnProperty(ctx, &property, object, name) : 0;
-    if (exists < 0) {
-        JS_FreeValue(ctx, value);
-        return false;
-    }
-    bool is_accessor = exists > 0 && property.flags & JS_PROP_GETSET;
-    if (exists > 0)
-        js_free_desc(ctx, &property);
-    if (is_accessor) {
+    if (is_native_accessor && JS_IsObject(value)) {
         JSValue again = JS_GetProperty(ctx, object, name);
         bool is_new_each_time = !JS_IsException(again) && !JS_IsStrictEqual(ctx, value, again);
         JS_FreeValue(ctx, again);

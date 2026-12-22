@@ -78,24 +78,29 @@ LkValue Bun__NodeModule__builtinModules(JSContext *realm)
     return js("['fs', 'path']");
 }
 
-LkValue js2native_bindgen_NodeModuleModule__stat(JSContext *realm)
+LkValue BINDGEN_HOST_CALL js2native_bindgen_NodeModuleModule__stat(JSContext *realm)
 {
     return js("(function _stat(path) { return 0 })");
 }
 
-LkValue js2native_bindgen_resolver_jsc__nodeModulePaths(JSContext *realm)
+LkValue BINDGEN_HOST_CALL js2native_bindgen_resolver_jsc__nodeModulePaths(JSContext *realm)
 {
     return js("(function _nodeModulePaths(path) { return [path + '/node_modules'] })");
 }
 
-LkValue js2native_bindgen_sourcemap_findSourceMap(JSContext *realm)
+LkValue BINDGEN_HOST_CALL js2native_bindgen_sourcemap_findSourceMap(JSContext *realm)
 {
     return js("(function findSourceMap(path) {})");
 }
 
-LkValue js2native_bindgen_sourcemap_SourceMap(JSContext *realm)
+LkValue BINDGEN_HOST_CALL js2native_bindgen_sourcemap_SourceMap(JSContext *realm)
 {
     return js("(function SourceMap() {})");
+}
+
+LkValue Bun__JSValue__call(JSContext *realm, LkValue function, LkValue this_value, size_t args_len, const LkValue *args)
+{
+    return lk_call(realm, function, this_value, (uint32_t)args_len, args);
 }
 
 static bool patched_run_main;
@@ -154,7 +159,8 @@ static void constructs_modules(void)
     CHECK(holds("m = new Module('\\u0107/\\u0142/x'), m.id === '\\u0107/\\u0142/x' && m.path === '\\u0107/\\u0142'"));
     CHECK(holds("m = new Module('plain', null), m.path === '' && m.parent === null && Object.hasOwn(m, 'parent')"));
     CHECK(holds("new (class extends Module {})('/s/t').path === '/s'"));
-    js("m = undefined");
+    CHECK(holds("long = '/folder/' + 'a'.repeat(9000), long += '/' + 'b'.repeat(9000), m = new Module(long), m.id === long && m.path === '/folder/' + 'a'.repeat(9000)"));
+    js("m = long = undefined");
 }
 
 static void compiles_text_into_a_module(void)
@@ -204,13 +210,15 @@ static void lets_a_program_resolve_names(void)
 static void lets_a_program_replace_require(void)
 {
     open_module();
-    file("/app/a.cjs", CJS, "module.exports = [require('./b.cjs').b, module.require === Module.prototype.require]");
+    file("/app/a.cjs", CJS, "module.exports = [require('./b.cjs').b, module.require === Module.prototype.require, module.require('./b.cjs').b]");
     file("/app/b.cjs", CJS, "exports.b = 2");
     CHECK(holds("original = Module.prototype.require, typeof original === 'function' && original.name === 'require' && Module.prototype.require === original"));
-    CHECK(holds("Module.prototype.require = function (id) { log.push('hook ' + id); return original.apply(this, arguments) }, require('./a.cjs')[0] === 2"));
-    CHECK(holds("log.join() === 'hook ./a.cjs,hook ./b.cjs'"));
-    CHECK(holds("Module.prototype.require = original, log.length = 0, delete require.cache['/app/a.cjs'], require('./a.cjs')[0] === 2 && log.length === 0"));
-    js("original = undefined");
+    CHECK(holds("Module.prototype.require = function (id) { log.push('hook ' + id); return original.apply(this, arguments) }, loaded = require('./a.cjs'), loaded[0] === 2 && loaded[2] === 2"));
+    CHECK(holds("loaded[1] === false"));
+    CHECK(holds("log.join() === 'hook ./a.cjs,hook ./b.cjs,hook ./b.cjs'"));
+    CHECK(holds("Module.prototype.require = original, log.length = 0, delete require.cache['/app/a.cjs'], loaded = require('./a.cjs'), loaded[0] === 2 && loaded[2] === 2 && log.length === 0"));
+    CHECK(holds("loaded[1] === false"));
+    js("original = loaded = undefined");
 }
 
 static void changes_the_wrapper(void)
@@ -260,17 +268,25 @@ static void runs_the_main_file(void)
 static void syncs_the_exports_of_builtins(void)
 {
     open_module();
-    file("/app/main.js", ESM, "import * as fs from 'node:fs'; import { readFile } from 'node:fs'; export const read = () => readFile(); export const names = fs");
+    file("/app/main.js", ESM, "import * as fs from 'node:fs'; import { readFile } from 'node:fs'; import * as module from 'node:module'; export const read = () => readFile(); export const names = fs; export const own = module");
     load("/app/main.js");
     CHECK(holds("ns.read() === 'read' && ns.names.constants.O === 1"));
     give("fs", lk_own(ctx, lk_dup(lk_builtin_module(ctx, 0))));
     CHECK(holds("fs.readFile = () => 'changed', fs.constants = 4, ns.read() === 'read'"));
     CHECK(holds("Module.syncBuiltinESMExports() === undefined && ns.read() === 'changed' && ns.names.constants === 4"));
     CHECK(holds("delete fs.readFile, Module.syncBuiltinESMExports(), ns.names.readFile === undefined"));
-    CHECK(holds("Object.defineProperty(fs, 'constants', { get: () => ({}), configurable: true }), Module.syncBuiltinESMExports(), ns.names.constants === 4"));
+    CHECK(holds("fs.readFile = () => 'back', Module.syncBuiltinESMExports(), ns.read() === 'back'"));
+    CHECK(holds("delete fs.readFile, prototype = Object.getPrototypeOf(fs), Object.setPrototypeOf(fs, { readFile: 'inherited' }), Module.syncBuiltinESMExports(), ns.names.readFile === undefined"));
+    js("Object.setPrototypeOf(fs, prototype)");
+    CHECK(holds("fs.constants = 0, Module.syncBuiltinESMExports(), Object.is(ns.names.constants, 0)"));
+    CHECK(holds("fs.constants = -0, Module.syncBuiltinESMExports(), Object.is(ns.names.constants, -0)"));
+    CHECK(holds("fs.constants = NaN, Module.syncBuiltinESMExports(), Module.syncBuiltinESMExports(), Object.is(ns.names.constants, NaN)"));
+    CHECK(holds("reads = 0, Object.defineProperty(fs, 'constants', { get: () => ({ read: ++reads }), configurable: true }), Module.syncBuiltinESMExports(), reads === 1"));
+    CHECK(holds("ns.names.constants.read === 1"));
+    CHECK(holds("wrapper = ns.own.wrapper, Module.wrapper !== Module.wrapper && Module.syncBuiltinESMExports() === undefined && ns.own.wrapper === wrapper"));
     js("Object.defineProperty(fs, 'constants', { get() { throw new Error('getter') }, configurable: true }); Module.syncBuiltinESMExports()");
     CHECK(threw("Error"));
-    js("fs = undefined");
+    js("fs = prototype = wrapper = undefined");
 }
 
 static void answers_the_natives_of_the_builtins(void)

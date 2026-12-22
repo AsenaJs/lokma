@@ -13,7 +13,7 @@ export const _stat = b.fn({
 const js = { capability: "js", throws: true } as const;
 
 export const isBuiltin = b.fn({
-  args: { name: b.string.utf8.otherAsNull },
+  args: { name: b.string.otherAsNull },
   returns: b.bool,
   export: "jsFunctionIsBuiltinModule",
 });
@@ -26,7 +26,7 @@ export const wrap = b.fn({
 });
 
 export const createRequire = b.fn({
-  args: { filename: b.any.orAbsent },
+  args: { filename: b.any.ifPassed },
   returns: b.any,
   passThis: true,
   export: "jsFunctionNodeModuleCreateRequire",
@@ -34,7 +34,7 @@ export const createRequire = b.fn({
 });
 
 export const _resolveFilename = b.fn({
-  args: { request: b.any.orAbsent, parent: b.any.orAbsent, isMain: b.any.orAbsent, options: b.any.orAbsent },
+  args: { request: b.any.ifPassed, parent: b.any.orAbsent, isMain: b.any.orAbsent, options: b.any.orAbsent },
   returns: b.any,
   rustPath: "crate::node_module_module::resolve_filename",
   export: "jsFunctionResolveFileName",

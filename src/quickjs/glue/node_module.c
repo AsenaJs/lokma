@@ -1,4 +1,5 @@
 #include "../lokma.h"
+#include "../bindgen.h"
 #include "../module.h"
 #include "../builtins.h"
 
@@ -12,14 +13,15 @@ LkValue jsFunctionEnableCompileCache(JSContext *ctx, LkCallFrame *frame);
 LkValue jsFunctionGetCompileCacheDir(JSContext *ctx, LkCallFrame *frame);
 LkValue jsFunctionFlushCompileCache(JSContext *ctx, LkCallFrame *frame);
 LkValue Bun__NodeModule__builtinModules(JSContext *ctx);
-LkValue js2native_bindgen_NodeModuleModule__stat(JSContext *ctx);
-LkValue js2native_bindgen_resolver_jsc__nodeModulePaths(JSContext *ctx);
-LkValue js2native_bindgen_sourcemap_findSourceMap(JSContext *ctx);
-LkValue js2native_bindgen_sourcemap_SourceMap(JSContext *ctx);
+LkValue BINDGEN_HOST_CALL js2native_bindgen_NodeModuleModule__stat(JSContext *ctx);
+LkValue BINDGEN_HOST_CALL js2native_bindgen_resolver_jsc__nodeModulePaths(JSContext *ctx);
+LkValue BINDGEN_HOST_CALL js2native_bindgen_sourcemap_findSourceMap(JSContext *ctx);
+LkValue BINDGEN_HOST_CALL js2native_bindgen_sourcemap_SourceMap(JSContext *ctx);
 LkValue JSC__JSModuleLoader__resolveAndLoadAndEvaluateModule(JSContext *ctx, const BunString *specifier);
 void Bun__VirtualMachine__setOverrideModuleRunMain(void *bun_vm, bool is_patched);
 void Bun__VirtualMachine__setOverrideModuleRunMainPromise(void *bun_vm, LkValue promise);
 bool Bun__streamIterEnabled(void);
+LkValue Bun__JSValue__call(JSContext *ctx, LkValue function, LkValue this_value, size_t args_len, const LkValue *args);
 
 #define NODE_MODULE_WRAPPER_START "(function(exports,require,module,__filename,__dirname){"
 #define NODE_MODULE_WRAPPER_END "})"
@@ -174,11 +176,7 @@ LkValue NodeModuleModule__callOverriddenRunMain(JSContext *ctx, LkValue argv1)
     if (JS_IsException(node_module_run_main_default(ctx)))
         return LK_EMPTY;
     LkValue handler = lk_own(ctx, js_dup(node_module_state(ctx)->values[NODE_MODULE_RUN_MAIN]));
-    if (!JS_IsFunction(ctx, lk_decode(handler))) {
-        JS_ThrowTypeError(ctx, "Module.runMain is not a function");
-        return LK_EMPTY;
-    }
-    return lk_call(ctx, handler, lk_own(ctx, JS_GetGlobalObject(ctx)), 1, &argv1);
+    return Bun__JSValue__call(ctx, handler, lk_own(ctx, JS_GetGlobalObject(ctx)), 1, &argv1);
 }
 
 LkValue jsFunctionSetCJSWrapperItem(JSContext *ctx, LkCallFrame *frame)
@@ -255,6 +253,11 @@ static LkValue node_module_do_nothing(JSContext *ctx, LkCallFrame *frame)
     return LK_UNDEFINED;
 }
 
+static bool node_module_define(JSContext *ctx, JSValueConst object, const char *name, JSValue value)
+{
+    return !JS_IsException(value) && JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E) >= 0;
+}
+
 static LkValue node_module_construct(JSContext *ctx, LkCallFrame *frame)
 {
     if (lk_peek(lk_decode(frame->new_target)) == LK_UNDEFINED)
@@ -264,8 +267,10 @@ static LkValue node_module_construct(JSContext *ctx, LkCallFrame *frame)
     JSValue name = JS_IsString(id) ? js_dup(id) : JS_NewString(ctx, ".");
     JSValue dirname = JS_NewString(ctx, "");
     if (JS_IsString(id)) {
+        JSValue flat = JS_VALUE_GET_TAG(id) == JS_TAG_STRING_ROPE ? js_linearize_string_rope(ctx, id) : js_dup(id);
         LkStringView view;
-        if (!lk_view(ctx, id, &view)) {
+        if (JS_IsException(flat) || !lk_view(ctx, flat, &view)) {
+            JS_FreeValue(ctx, flat);
             JS_FreeValue(ctx, name);
             JS_FreeValue(ctx, dirname);
             return LK_EMPTY;
@@ -274,10 +279,11 @@ static LkValue node_module_construct(JSContext *ctx, LkCallFrame *frame)
             uint32_t unit = view.is_16_bit ? ((const uint16_t *)view.characters)[i] : ((const uint8_t *)view.characters)[i];
             if (unit == '/') {
                 JS_FreeValue(ctx, dirname);
-                dirname = js_sub_string(ctx, JS_VALUE_GET_STRING(id), 0, i);
+                dirname = js_sub_string(ctx, JS_VALUE_GET_STRING(flat), 0, i);
                 break;
             }
         }
+        JS_FreeValue(ctx, flat);
     }
     JSValue module = JS_IsException(name) || JS_IsException(dirname) ? JS_EXCEPTION : lk_module_new(ctx, name, dirname);
     JS_FreeValue(ctx, name);
@@ -285,17 +291,12 @@ static LkValue node_module_construct(JSContext *ctx, LkCallFrame *frame)
     if (JS_IsException(module))
         return LK_EMPTY;
     bool succeeded = JS_IsUndefined(parent) || JS_DefinePropertyValueStr(ctx, module, "parent", js_dup(parent), JS_PROP_C_W_E) >= 0;
-    succeeded = succeeded && JS_DefinePropertyValueStr(ctx, module, "exports", JS_NewObject(ctx), JS_PROP_C_W_E) >= 0;
+    succeeded = succeeded && node_module_define(ctx, module, "exports", JS_NewObject(ctx));
     if (!succeeded) {
         JS_FreeValue(ctx, module);
         return LK_EMPTY;
     }
     return lk_own(ctx, module);
-}
-
-static bool node_module_define(JSContext *ctx, JSValueConst object, const char *name, JSValue value)
-{
-    return !JS_IsException(value) && JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E) >= 0;
 }
 
 static bool node_module_define_function(JSContext *ctx, JSValueConst object, const char *name, int length, LkHostFunction *function)

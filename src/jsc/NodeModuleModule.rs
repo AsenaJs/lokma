@@ -1,7 +1,7 @@
 use crate::bindgen::{JsLocal, JsScope};
 use crate::node_validators::{invalid_arg_value, is_array_through_proxies};
 use crate::{
-    ErrorCode, JSGlobalObject, JSValue, JsResult, StringBuilder, StringJsc, Strong,
+    ErrorCode, JSGlobalObject, JSObject, JSValue, JsResult, StringBuilder, StringJsc, Strong,
     VirtualMachineRef as VirtualMachine, bun_string_jsc, host_fn,
 };
 use bun_ast::Loader;
@@ -172,8 +172,10 @@ extern "C" fn Bun__NodeModule__builtinModules(global: &JSGlobalObject) -> JSValu
 }
 
 /// `Module.isBuiltin`: false for what is not a string.
-pub fn is_builtin(name: Option<&[u8]>) -> bool {
+pub fn is_builtin(name: Option<BunString>) -> bool {
     name.is_some_and(|name| {
+        let name = name.to_utf8();
+        let name = name.slice();
         is_listed_builtin(name) || name.strip_prefix(b"node:").is_some_and(is_listed_builtin)
     })
 }
@@ -231,28 +233,41 @@ pub fn create_require<'a>(
     })
 }
 
+/// `object[key]` as an ordinary read, which also finds what is inherited from `Object.prototype`, as
+/// [`JSValue::get`] does not. `None` for a property that is missing or `undefined`.
+fn property<'a>(
+    cx: &mut JsScope<'a>,
+    object: JsLocal<'a, JSObject>,
+    key: &'static str,
+) -> JsResult<Option<JSValue>> {
+    let value = object.get_named(cx, key)?.to_js();
+    Ok((!value.is_undefined()).then_some(value))
+}
+
 /// The name of the file that `parent` stands for: itself if it is a string, else its `filename`, else
 /// its `id`, else the empty string.
-fn requirer_name(global: &JSGlobalObject, parent: JSValue) -> JsResult<JSValue> {
-    if parent.is_string_literal() {
-        return Ok(parent);
+fn requirer_name<'a>(cx: &mut JsScope<'a>, parent: JsLocal<'a>) -> JsResult<JSValue> {
+    let value = parent.to_js();
+    if value.is_string_literal() {
+        return Ok(value);
     }
+    let global = cx.global();
     let filename = host_fn::from_js_host_call_generic(global, || {
-        Bun__NodeModule__filenameOfModule(global, parent)
+        Bun__NodeModule__filenameOfModule(global, value)
     })?;
     if !filename.is_empty() {
         return Ok(filename);
     }
-    if parent.is_object() {
-        for key in [&b"filename"[..], b"id"] {
-            if let Some(name) = parent.get(global, key)?
+    if let Some(parent) = parent.as_object() {
+        for key in ["filename", "id"] {
+            if let Some(name) = property(cx, parent, key)?
                 && name.is_string_literal()
             {
                 return Ok(name);
             }
         }
     }
-    Ok(JSValue::js_empty_string(global))
+    Ok(JSValue::js_empty_string(cx.global()))
 }
 
 /// `Module._resolveFilename(request, parent, isMain, options)`, the one `require` uses.
@@ -266,25 +281,23 @@ pub fn resolve_filename<'a>(
     _is_main: Option<JsLocal<'a>>,
     options: Option<JsLocal<'a>>,
 ) -> JsResult<JSValue> {
-    let global = cx.global();
     let Some(request) = request else {
-        return Err(global.throw_type_error(format_args!(
+        return Err(cx.global().throw_type_error(format_args!(
             "Module._resolveFilename needs 2+ arguments (a string)"
         )));
     };
     let request = request.to_js();
     if request.is_undefined_or_null() {
-        return Err(global.throw_type_error(format_args!(
-            "Module._resolveFilename expects a string"
-        )));
+        return Err(cx
+            .global()
+            .throw_type_error(format_args!("Module._resolveFilename expects a string")));
     }
-    let from = requirer_name(global, parent.map_or(JSValue::UNDEFINED, JsLocal::to_js))?;
-    let options = options.map_or(JSValue::UNDEFINED, JsLocal::to_js);
-    let paths = if options.is_object() {
-        options.get(global, b"paths")?
-    } else {
-        None
+    let from = requirer_name(cx, parent.unwrap_or(JsLocal::UNDEFINED))?;
+    let paths = match options.and_then(JsLocal::as_object) {
+        Some(options) => property(cx, options, "paths")?,
+        None => None,
     };
+    let global = cx.global();
     let resolved = match paths.filter(|paths| !paths.is_undefined_or_null()) {
         Some(paths) => {
             if !is_array_through_proxies(global, paths)? {
@@ -300,18 +313,16 @@ pub fn resolve_filename<'a>(
                 folders.push(folder.to_bun_string(global)?);
                 Ok(())
             })?;
-            host_fn::from_js_host_call(global, || {
-                unsafe {
-                    Bun__resolveSyncWithPaths(
-                        global,
-                        request,
-                        from,
-                        false,
-                        true,
-                        folders.as_ptr(),
-                        folders.len(),
-                    )
-                }
+            host_fn::from_js_host_call(global, || unsafe {
+                Bun__resolveSyncWithPaths(
+                    global,
+                    request,
+                    from,
+                    false,
+                    true,
+                    folders.as_ptr(),
+                    folders.len(),
+                )
             })?
         }
         None => host_fn::from_js_host_call(global, || {
@@ -388,20 +399,16 @@ pub fn resolve_lookup_paths<'a>(
     request: JsLocal<'a>,
     parent: JsLocal<'a>,
 ) -> JsResult<JSValue> {
-    let global = cx.global();
-    let request = request.to_js().to_bun_string(global)?;
+    let request = request.to_js().to_bun_string(cx.global())?;
     if crate::module_loader::is_builtin(request.to_utf8().slice()) {
         return Ok(JSValue::NULL);
     }
-    let parent = parent.to_js();
     let (mut paths, mut filename) = (None, None);
-    if parent.is_object() {
-        paths = parent.get(global, b"paths")?.filter(|value| value.is_array());
-        filename = parent
-            .get(global, b"filename")?
-            .filter(|value| value.is_string_literal());
+    if let Some(parent) = parent.as_object() {
+        paths = property(cx, parent, "paths")?.filter(|value| value.is_array());
+        filename = property(cx, parent, "filename")?.filter(|value| value.is_string_literal());
     }
-    lookup_paths(global, &request, paths, filename, false)
+    lookup_paths(cx.global(), &request, paths, filename, false)
 }
 
 /// `require.resolve.paths(request)` of the module in `filename`.
@@ -476,18 +483,16 @@ pub fn enable_compile_cache<'a>(
     cx: &mut JsScope<'a>,
     options: Option<JsLocal<'a>>,
 ) -> JsResult<JSValue> {
-    let global = cx.global();
-    let options = options.map_or(JSValue::UNDEFINED, JsLocal::to_js);
-    let mut directory = options;
+    let options = options.unwrap_or(JsLocal::UNDEFINED);
+    let mut directory = options.to_js();
     let mut portable = None;
-    if options.is_object() && !options.is_callable() {
-        directory = options
-            .get(global, b"directory")?
-            .unwrap_or(JSValue::UNDEFINED);
-        portable = options
-            .get(global, b"portable")?
-            .map(|value| value.to_boolean());
+    if let Some(object) = options.as_object()
+        && !directory.is_callable()
+    {
+        directory = property(cx, object, "directory")?.unwrap_or(JSValue::UNDEFINED);
+        portable = property(cx, object, "portable")?.map(|value| value.to_boolean());
     }
+    let global = cx.global();
 
     let directory = if directory.is_undefined() {
         None
