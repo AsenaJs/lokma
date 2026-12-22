@@ -191,6 +191,18 @@ static LkValue make_object(JSContext *ctx, const char *kind)
     return made;
 }
 
+uint32_t Bun__Bindgen__DomContextNative__generateIdentifier(void)
+{
+    return next_identifier++;
+}
+
+JSContext *lk_node_vm_create_shadow(JSContext *from)
+{
+    note("shadow of a context;");
+    JS_ThrowTypeError(from, "no context");
+    return NULL;
+}
+
 LkValue Bun__Bindgen__PerformanceMemberFunction__createForRealm(JSContext *ctx)
 {
     return make_object(ctx, "performance");
@@ -509,6 +521,11 @@ LkValue createSubtleCrypto(JSContext *ctx)
 LkValue createJSDOMFileConstructor(JSContext *ctx)
 {
     return make_object(ctx, "File");
+}
+
+LkValue lk_shadow_realm_constructor(JSContext *ctx)
+{
+    return make_object(ctx, "ShadowRealm");
 }
 
 static LkValue make_class(JSContext *ctx, const char *name)
@@ -1291,6 +1308,40 @@ static void each_test_file_gets_a_realm(void)
     CHECK(holds("typeof leftover === 'undefined' && Bun.kind === 'Bun'"));
 }
 
+static void import_nothing(JSContext *context, const char *referrer, const char *specifier, JSValue token, JSValueConst attributes, void *opaque)
+{
+    JS_FreeValue(context, token);
+}
+
+static void a_shadow_realm_is_a_realm_of_its_own(void)
+{
+    CHECK(holds("Object.getOwnPropertyNames(globalThis).includes('ShadowRealm') && !Object.keys(globalThis).includes('ShadowRealm')"));
+    JS_SetDynamicImportFunc(rt, import_nothing, NULL);
+    int contexts = dom_contexts;
+    calls[0] = 0;
+    JSContext *shadow = lk_realm_create_shadow(ctx);
+    CHECK(shadow && shadow != ctx && noted("json;error;module;"));
+    CHECK(rt->dynamic_import == import_nothing && default_global == ctx && vm_runtime(rt)->realm == ctx);
+    CHECK(lk_realm_default(shadow) == shadow && vm_realm(shadow)->derived_from == vm_realm(ctx)->serial);
+    const DomContext *dom = Bun__Bindgen__DomContextNative__ofRealm(shadow);
+    CHECK(dom->realm == shadow && dom->identifier >= 100 && dom_contexts == contexts + 1);
+    JSContext *nested = lk_realm_create_shadow(shadow);
+    CHECK(nested && vm_realm(nested)->derived_from == vm_realm(ctx)->serial);
+    JSValue own = JS_Eval(shadow, "typeof Bun === 'object' && typeof Blob === 'function' && global === globalThis", 74, "shadow.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(JS_IsBool(own) && JS_VALUE_GET_BOOL(own));
+    JS_FreeValue(shadow, own);
+    calls[0] = 0;
+    lk_realm_derive(shadow, ctx);
+    JSContext *plain = lk_context_create(rt, lk_context(ctx)->bun_vm);
+    CHECK(!lk_realm_create_shadow(plain) && noted("shadow of a context;") && threw("TypeError"));
+    lk_context_destroy(plain);
+    lk_context_destroy(nested);
+    lk_context_destroy(shadow);
+    collect();
+    CHECK(dom_contexts == contexts);
+    JS_SetDynamicImportFunc(rt, NULL, NULL);
+}
+
 static void the_realm_shuts_down(void)
 {
     const DomContext *dom = Bun__Bindgen__DomContextNative__ofRealm(ctx);
@@ -1433,6 +1484,7 @@ static const LkTest tests[] = {
     { "a dead object is not live", a_dead_object_is_not_live },
     { "buffers that can shrink", buffers_that_can_shrink },
     { "realms are found", realms_are_found },
+    { "a shadow realm is a realm of its own", a_shadow_realm_is_a_realm_of_its_own },
     { "reloading forgets modules", reloading_forgets_modules },
     { "each test file gets a realm", each_test_file_gets_a_realm },
     { "the realm shuts down", the_realm_shuts_down },
