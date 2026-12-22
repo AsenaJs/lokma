@@ -1854,7 +1854,7 @@ static bool module_object_run(JSContext *ctx, ModuleState *state, JSValueConst m
         return true;
     ModuleBytecode bytecode = source->bytecode;
     source->bytecode = (ModuleBytecode){ 0 };
-    if (!JS_IsUndefined(state->values[MODULE_WRAPPER_BEFORE]))
+    if (bytecode.bytes && (!JS_IsUndefined(state->values[MODULE_WRAPPER_BEFORE]) || Bun__VM__specifierIsEvalEntryPoint(lk_context(ctx)->bun_vm, lk_peek(instance->slots[MODULE_SLOT_FILENAME]))))
         module_bytecode_free(&bytecode);
     JSValue code = bytecode.bytes ? JS_UNDEFINED : module_wrapped(ctx, state, lk_from_bun(ctx, &source->code));
     JSValue filename = js_dup(instance->slots[MODULE_SLOT_FILENAME]);
@@ -2020,18 +2020,18 @@ static JSModuleDef *module_compile_text(JSContext *ctx, ModuleEntry *entry, Modu
     const char *text = JS_IsException(code) ? NULL : JS_ToCStringLen(ctx, &length, code);
     JS_FreeValue(ctx, code);
     const char *name = text ? JS_AtomToCString(ctx, entry->key) : NULL;
-    if (name && lk_realm_is_for_eval(ctx))
-        entry->keeps_completion = Bun__VM__specifierIsEvalEntryPoint(lk_context(ctx)->bun_vm, lk_own(ctx, JS_NewString(ctx, name)));
     JSModuleDef *definition = name ? module_compile(ctx, text, length, name, entry->keeps_completion ? JS_EVAL_FLAG_COMPLETION : 0) : NULL;
     JS_FreeCString(ctx, name);
     JS_FreeCString(ctx, text);
     return definition;
 }
 
+/// The program of `bun -p` always runs from its text: the bytecode of a compile cache does not keep the value to print.
 static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSource *source)
 {
     JSModuleDef *definition;
-    if (source->bytecode.bytes) {
+    entry->keeps_completion = lk_realm_is_for_eval(ctx) && Bun__VM__specifierIsEvalEntryPoint(lk_context(ctx)->bun_vm, lk_own(ctx, JS_AtomToString(ctx, entry->key)));
+    if (source->bytecode.bytes && !entry->keeps_completion) {
         definition = module_read_bytecode(ctx, &source->bytecode, entry->key);
         module_source_free(source);
     } else {

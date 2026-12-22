@@ -2234,6 +2234,9 @@ static void runs_text_from_the_command_line(void)
     ModuleSourceResult result = { .success = true };
     result.result.value.source_code = owned("typeof arguments + __filename + module.id + (require.main === module) + typeof exports");
     result.result.value.is_commonjs_module = true;
+#ifdef TEST_MODULE_FROM_BYTECODE
+    give_bytecode(&result);
+#endif
     module_entry_accept(ctx, state, entry, &result, false, false);
     give("loading", JSC__JSModuleLoader__loadAndEvaluateModule(ctx, &key));
     js("keep(loading); loading = undefined");
@@ -2263,6 +2266,9 @@ static void keeps_the_value_of_the_last_statement(void)
         { "'lost'; throw new Error('at once')", "evalResult === 'none' && error.message === 'at once'" },
     };
     is_for_eval = true;
+#ifdef TEST_MODULE_FROM_BYTECODE
+    keeps_every_text = true;
+#endif
     for (size_t i = 0; i < countof(programs); i++) {
         reset();
         js("evalResult = 'none'");
@@ -2278,6 +2284,9 @@ static void keeps_the_value_of_the_last_statement(void)
     file("/app/[eval]", ESM, "1");
     load("/app/[eval]");
     CHECK(holds("evalResult === 'none'"));
+#ifdef TEST_MODULE_FROM_BYTECODE
+    keeps_every_text = false;
+#endif
     eval_entry = NULL;
     js("evalResult = undefined");
 }
