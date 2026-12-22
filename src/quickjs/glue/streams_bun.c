@@ -538,8 +538,10 @@ static void streams_bun_forget_exception(JSContext *ctx)
         JSGlobalObject__tryTakeException(ctx);
 }
 
+/// The stream is marked first: Rust has its bytes, whatever becomes of the call.
 void ReadableStream__closeConsumedAsBody(LkValue stream, JSContext *ctx)
 {
+    ReadableStream__markConsumedAsBody(stream, ctx);
     if (streams_bun_internal(stream) && streams_bun_call(ctx, STREAMS_BUN_ENTRY_closeConsumed, 1, &stream) == LK_EMPTY)
         streams_bun_forget_exception(ctx);
 }

@@ -50,7 +50,7 @@ const { react } = streams;
 const { bind } = Function.prototype;
 const { transferToFixedLength } = ArrayBuffer.prototype;
 const { create } = Object;
-const { min, max } = Math;
+const { min, max, floor } = Math;
 
 type Readable = InstanceType<typeof Readable>;
 
@@ -136,7 +136,7 @@ class ByteSink implements DirectSink {
   constructor(highWaterMark: number | undefined) {
     this.#highWaterMark =
       highWaterMark !== undefined && highWaterMark > 0
-        ? min(max(Math.floor(highWaterMark), 1), maxHighWaterMark)
+        ? min(max(floor(highWaterMark), 1), maxHighWaterMark)
         : defaultHighWaterMark;
   }
 

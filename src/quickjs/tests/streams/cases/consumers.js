@@ -91,11 +91,12 @@
   };
   for (const [name, chunks] of Object.entries(chunkLists)) {
     for (const [consumer, run] of Object.entries(consumers)) {
-      const all = [of([...chunks]), of([...chunks], true), pulled([...chunks])];
+      const all = [() => of([...chunks]), () => of([...chunks], true), () => pulled([...chunks])];
       const results = [];
-      for (const stream of all) {
+      for (const make of all) {
+        const stream = make();
         const result = await outcome(() => run(stream));
-        results.push(consumer === "json" && result.includes("SyntaxError") ? "SyntaxError" : result);
+        results.push(consumer === "json" ? result.replace(/SyntaxError.*/s, "SyntaxError") : result);
       }
       const isSame = results.every(result => result === results[0]);
       log(name, consumer, isSame ? results[0] : results.join(" | "));

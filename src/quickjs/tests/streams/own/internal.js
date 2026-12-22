@@ -509,6 +509,17 @@
   }
 
   {
+    const { floor } = Math;
+    const stream = new ReadableStream({ type: "direct", pull() {} }, { highWaterMark: 1.5 });
+    Math.floor = () => {
+      throw new Error("asked");
+    };
+    const error = await failure(() => stream.getReader());
+    Math.floor = floor;
+    same(error, undefined, "a direct stream starts without Math.floor of the program");
+  }
+
+  {
     const calls = [];
     const failed = () => {
       const stream = new ReadableStream({

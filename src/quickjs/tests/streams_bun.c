@@ -571,7 +571,7 @@ static void passes_on_errors(void)
     js("brokenEntry = false; var throwing = () => { throw new RangeError('in the entry') }; var entry = () => throwing;"
        "var stamp = function (object) { return object };"
        "var Branded = class extends stamp { #internal; constructor(object, internal) { super(object); this.#internal = internal } };"
-       "var stream = {}; new Branded(stream, { state: 'readable', bodyFacts: 3 })");
+       "var stream = {}; new Branded(stream, { state: 'readable', bodyFacts: 3, isDisturbed: false, taker: 0 })");
     LkValue sample[] = { js("stream") };
     LkCallFrame frame = { .ctx = ctx, .callee = LK_UNDEFINED, .this_value = LK_UNDEFINED, .new_target = LK_UNDEFINED, .argc = 1, .argv = sample };
     CHECK(!ReadableStream__is(sample[0]));
@@ -587,8 +587,10 @@ static void passes_on_errors(void)
     CHECK(threw("RangeError"));
     CHECK(!ReadableStream__tee(stream, ctx, &first, &second));
     CHECK(threw("RangeError"));
+    CHECK(!ReadableStream__isDisturbed(stream, ctx) && !ReadableStream__isLocked(stream, ctx));
     ReadableStream__closeConsumedAsBody(stream, ctx);
     CHECK(!JS_HasException(ctx));
+    CHECK(ReadableStream__isDisturbed(stream, ctx) && ReadableStream__isLocked(stream, ctx));
     Bun__NativeStreamSourceAdapter__onClose(ctx, LK_UNDEFINED);
     CHECK(!JS_HasException(ctx));
     LkValue possible = js("(async function* () {})");
