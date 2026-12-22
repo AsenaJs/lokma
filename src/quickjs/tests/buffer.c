@@ -1,5 +1,6 @@
 #include "harness.h"
 #include "../glue/buffer.c"
+#include "../glue/json.c"
 
 #include <pthread.h>
 
@@ -1210,6 +1211,10 @@ static void json_from_slices(void)
     slice = latin1("", 0);
     CHECK(EncodedSlice__toJSONObject(&slice, ctx) == LK_EMPTY);
     CHECK(threw("SyntaxError"));
+    slice = latin1("[1,]", 4);
+    CHECK(EncodedSlice__toJSONObject(&slice, ctx) == LK_EMPTY);
+    CHECK(threw("SyntaxError"));
+    CHECK(holds("thrown.message === 'JSON Parse error: Unexpected comma at the end of array expression'"));
     slice = latin1("1\0", 2);
     CHECK(EncodedSlice__toJSONObject(&slice, ctx) == LK_EMPTY);
     CHECK(threw("SyntaxError"));
