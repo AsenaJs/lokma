@@ -8,6 +8,7 @@ use core::cell::{Cell, RefCell};
 use core::mem::ManuallyDrop;
 
 use crate as jsc;
+use crate::diagnostics_channel::DiagnosticsHook;
 use crate::virtual_machine::VirtualMachine;
 use crate::{EventType, JSGlobalObject, JSValue, JsCell, JsResult, StringJsc as _};
 use bun_collections::HashMap;
@@ -315,8 +316,7 @@ fn throw_for_removed_table_printer(global: &JSGlobalObject) -> jsc::JsError {
 
 /// What publishes to `console.log` of `node:diagnostics_channel`, while that has subscribers.
 fn log_hook(global: &JSGlobalObject) -> Option<JSValue> {
-    let hook = crate::cpp::Bun__consoleLogDiagnosticsHook(global);
-    (!hook.is_empty()).then_some(hook)
+    crate::diagnostics_channel::hook(global, DiagnosticsHook::ConsoleLog)
 }
 
 /// In Node `method` calls `console.log()`. The hook makes its arguments from `values`.
