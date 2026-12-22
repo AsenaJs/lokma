@@ -1017,6 +1017,16 @@ static LkValue rust_square(uint32_t side)
 LkValue Bun__Bindgen__TestSquarePrototypeGetter__area(JSContext *realm, LkValue self) { return rust_number(PAYLOAD(TestShape, self)->side * PAYLOAD(TestShape, self)->side); }
 LkValue Bun__Bindgen__TestSquarePrototype__scale(JSContext *realm, LkValue self, uint32_t by) { return rust_square(PAYLOAD(TestShape, self)->side * by); }
 LkValue Bun__Bindgen__TestSquarePrototype__inspectCustom(JSContext *realm, LkValue self) { return rust_format("a square of %u", PAYLOAD(TestShape, self)->side); }
+LkValue Bun__Bindgen__TestTriangleClass__construct(JSContext *realm, LkValue prototype, uint32_t side)
+{
+    LkValue made = Bun__Bindgen__TestTriangle__create(ctx, prototype);
+    *PAYLOAD(TestShape, made) = (TestShape){ 3, side };
+    return made;
+}
+
+LkValue Bun__Bindgen__TestTrianglePrototypeGetter__side(JSContext *realm, LkValue self) { return rust_number(PAYLOAD(TestShape, self)->side); }
+LkValue Bun__Bindgen__TestTrianglePrototypeGetter__receiver(JSContext *realm, LkValue value) { return value; }
+
 RUST(makeShape, uint32_t sides) { return CREATE(TestShape, LK_EMPTY, { sides, 0 }); }
 RUST(makeSquare, uint32_t side) { return rust_square(side); }
 RUST(makeSquareWrapper, uint32_t side) { return rust_square(side); }

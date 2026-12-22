@@ -15,6 +15,7 @@
 #define MODULE_HOOK_IMPORT 6
 #define MODULE_WRAPPER_START "(function(exports,require,module,__filename,__dirname){"
 #define MODULE_WRAPPER_END "})"
+#define MODULE_PROTOTYPE_LIMIT 40000
 
 enum {
     MODULE_TAG_IGNORES_MARKER = 1,
@@ -142,6 +143,8 @@ BunString URL__fileSystemPath(const void *url);
 EncodedSlice URL__queryWithLeadingQuestionMark(const void *url);
 void URL__setQuery(void *url, const EncodedSlice *query);
 BunString URL__href(const void *url);
+JSValueConst lk_process_properties(JSContext *ctx, JSValueConst object);
+bool lk_lazy_is_made(JSContext *ctx, JSValueConst object, JSAtom name);
 LkValue Bun__diagnosticsHook(JSContext *ctx, uint8_t which);
 BunString URL__getFileURLString(const BunString *path);
 BunString URL__pathFromFileURL(const BunString *url);
@@ -910,7 +913,11 @@ static bool module_entry_synthesize(JSContext *ctx, ModuleEntry *entry, const Mo
         }
     }
     entry->is_lazy = JS_IsObject(lazy_object);
-    JSValue kept = entry->is_lazy ? js_dup(lazy_object) : js_create_array(ctx, exports->count, vc(exports->values));
+    JSValue kept = js_create_array(ctx, exports->count, vc(exports->values));
+    if (entry->is_lazy && !JS_IsException(kept) && JS_DefinePropertyValueUint32(ctx, kept, exports->count, js_dup(lazy_object), JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, kept);
+        kept = JS_EXCEPTION;
+    }
     if (JS_IsException(kept)) {
         js_free_module_def(ctx, definition);
         return false;
@@ -1045,13 +1052,7 @@ static int module_fill_export(JSContext *ctx, ModuleEntry *entry, int index)
     if (!JS_IsUninitialized(*variable->pvalue))
         return 0;
     JSValueConst source = entry->definition->private_value;
-    JSValue value;
-    if (!entry->is_lazy)
-        value = JS_GetPropertyUint32(ctx, source, index);
-    else if (exported->export_name == JS_ATOM_default && JS_GetOwnProperty(ctx, NULL, source, JS_ATOM_default) <= 0)
-        value = js_dup(source);
-    else
-        value = JS_GetProperty(ctx, source, exported->export_name);
+    JSValue value = entry->is_lazy ? JS_GetProperty(ctx, source, exported->export_name) : JS_GetPropertyUint32(ctx, source, index);
     if (JS_IsException(value)) {
         if (!module_swallow(ctx))
             return -1;
@@ -1069,17 +1070,98 @@ static int module_fill_all(JSContext *ctx, ModuleEntry *entry)
     return 0;
 }
 
+static ModuleEntry *module_entry_of_namespace(ModuleState *state, JSValueConst namespace)
+{
+    struct list_head *lists[] = { &state->entries, &state->evicted };
+    struct list_head *el;
+    for (int i = 0; i < countof(lists); i++) {
+        list_for_each(el, lists[i]) {
+            ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+            if (entry->definition && JS_IsObject(entry->definition->module_ns) && JS_VALUE_GET_PTR(entry->definition->module_ns) == JS_VALUE_GET_PTR(namespace))
+                return entry;
+        }
+    }
+    return NULL;
+}
+
+/// Runs when a script first asks a namespace for an export of a lazy module: ties the property to the variable of the
+/// export again, and reads the export.
+static int module_namespace_read(JSContext *ctx, JSValueConst namespace, JSAtom name)
+{
+    ModuleEntry *entry = module_entry_of_namespace(module_state(ctx), namespace);
+    int index = 0;
+    while (entry && index < entry->definition->export_entries_count && entry->definition->export_entries[index].export_name != name)
+        index++;
+    if (!entry || index == entry->definition->export_entries_count)
+        return 0;
+    JSObject *object = JS_VALUE_GET_OBJ(namespace);
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, object, name);
+    if (js_shape_prepare_update(ctx, object, &shape) < 0)
+        return -1;
+    shape->flags |= JS_PROP_VARREF;
+    property->u.var_ref = entry->definition->export_entries[index].u.local.var_ref;
+    JS_REF_COUNT_INC(property->u.var_ref);
+    return module_fill_export(ctx, entry, index);
+}
+
+/// The namespace of a lazy module, whose exports are not read before somebody asks for them: `import * as process from
+/// 'node:process'` does not open `stdin`.
+static JSValue module_lazy_namespace(JSContext *ctx, ModuleEntry *entry)
+{
+    bool is_new = JS_IsUndefined(entry->definition->module_ns);
+    JSValue namespace = JS_GetModuleNamespace(ctx, entry->definition);
+    if (JS_IsException(namespace) || !is_new)
+        return namespace;
+    JSObject *object = JS_VALUE_GET_OBJ(namespace);
+    if (js_shape_prepare_update(ctx, object, NULL) < 0) {
+        JS_FreeValue(ctx, namespace);
+        return JS_EXCEPTION;
+    }
+    for (int i = 0; i < entry->definition->export_entries_count; i++) {
+        JSExportEntry *exported = &entry->definition->export_entries[i];
+        if (!JS_IsUninitialized(*exported->u.local.var_ref->pvalue))
+            continue;
+        JSProperty *property;
+        JSShapeProperty *shape = find_own_property(&property, object, exported->export_name);
+        JSVarRef *variable = property->u.var_ref;
+        shape->flags = (shape->flags & ~JS_PROP_TMASK) | JS_PROP_AUTOINIT;
+        property->u.init.realm_and_id = (uintptr_t)JS_DupContext(ctx) | JS_AUTOINIT_ID_HOST;
+        property->u.init.opaque = (void *)module_namespace_read;
+        free_var_ref(ctx->rt, variable);
+    }
+    return namespace;
+}
+
+static int module_make_lazy_namespace(JSContext *ctx, ModuleEntry *entry)
+{
+    JSValue namespace = module_lazy_namespace(ctx, entry);
+    JS_FreeValue(ctx, namespace);
+    return JS_IsException(namespace) ? -1 : 0;
+}
+
 static int module_fill_named(JSContext *ctx, ModuleEntry *entry, JSAtom name)
 {
     if (!entry->is_lazy)
         return 0;
     if (name == JS_ATOM__star_)
-        return module_fill_all(ctx, entry);
+        return module_make_lazy_namespace(ctx, entry);
     JSModuleDef *definition = entry->definition;
     for (int i = 0; i < definition->export_entries_count; i++)
         if (definition->export_entries[i].export_name == name)
             return module_fill_export(ctx, entry, i);
     return 0;
+}
+
+/// Puts the captured exports of a lazy module into their variables. Its array has them, `JS_UNINITIALIZED` for one that
+/// waits, and behind them the object that those are read from, which takes the place of the array.
+static void module_fill_captured(JSContext *ctx, ModuleEntry *entry)
+{
+    JSModuleDef *definition = entry->definition;
+    int count = definition->export_entries_count;
+    for (int i = 0; i < count; i++)
+        set_value(ctx, definition->export_entries[i].u.local.var_ref->pvalue, JS_GetPropertyUint32(ctx, definition->private_value, i));
+    set_value(ctx, &definition->private_value, JS_GetPropertyUint32(ctx, definition->private_value, count));
 }
 
 static int module_prepare_synthetic(JSContext *ctx, ModuleEntry *entry)
@@ -1089,7 +1171,10 @@ static int module_prepare_synthetic(JSContext *ctx, ModuleEntry *entry)
     entry->is_prepared = true;
     for (int i = 0; i < entry->definition->export_entries_count; i++)
         *entry->definition->export_entries[i].u.local.var_ref->pvalue = JS_UNINITIALIZED;
-    return entry->is_lazy ? 0 : module_fill_all(ctx, entry);
+    if (!entry->is_lazy)
+        return module_fill_all(ctx, entry);
+    module_fill_captured(ctx, entry);
+    return 0;
 }
 
 static int module_fill_requested(JSContext *ctx, ModuleEntry *entry)
@@ -1106,9 +1191,11 @@ static int module_fill_requested(JSContext *ctx, ModuleEntry *entry)
             && module_fill_named(ctx, entry->dependencies[exported->u.req_module_idx], exported->local_name) < 0)
             return -1;
     }
-    for (int i = 0; i < definition->star_export_entries_count; i++)
-        if (module_fill_named(ctx, entry->dependencies[definition->star_export_entries[i].req_module_idx], JS_ATOM__star_) < 0)
+    for (int i = 0; i < definition->star_export_entries_count; i++) {
+        ModuleEntry *dependency = entry->dependencies[definition->star_export_entries[i].req_module_idx];
+        if (dependency->is_lazy && module_fill_all(ctx, dependency) < 0)
             return -1;
+    }
     return 0;
 }
 
@@ -1950,26 +2037,163 @@ static bool module_entry_set_value(JSContext *ctx, ModuleEntry *entry, JSValueCo
     return succeeded;
 }
 
+static bool module_exports_enumerable(JSContext *ctx, ModuleExports *exports, JSValueConst object)
+{
+    JSPropertyEnum *names = NULL;
+    uint32_t count = 0;
+    bool succeeded = JS_GetOwnPropertyNames(ctx, &names, &count, object, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) >= 0;
+    for (uint32_t i = 0; i < count && succeeded; i++)
+        if (!module_exports_has(exports, names[i].atom))
+            succeeded = module_exports_add(ctx, exports, names[i].atom, JS_UNDEFINED);
+    JS_FreePropertyEnum(ctx, names, count);
+    return succeeded;
+}
+
+/// Which rule of the C++ a built-in module follows: `appendInternalModuleExports` for one of src/js, the generator of a
+/// native one, or `exportObjectProperties` for the object that exists already, of which `process` inherits exports too.
+typedef enum ModuleBuiltinKind {
+    MODULE_BUILTIN_SCRIPT,
+    MODULE_BUILTIN_NATIVE,
+    MODULE_BUILTIN_OBJECT,
+    MODULE_BUILTIN_PROCESS,
+} ModuleBuiltinKind;
+
+static ModuleBuiltinKind module_builtin_kind(uint32_t id)
+{
+    if (id < lk_builtin_module_count)
+        return MODULE_BUILTIN_SCRIPT;
+    const char *name = lk_native_modules[id - lk_builtin_module_count].name;
+    if (strcmp(name, "node:process") == 0)
+        return MODULE_BUILTIN_PROCESS;
+    return strcmp(name, "node:module") == 0 || strcmp(name, "bun") == 0 ? MODULE_BUILTIN_OBJECT : MODULE_BUILTIN_NATIVE;
+}
+
+/// A getter that the engine or Bun made: a function in C, one of `lk_new_host_function`, or one of src/js, whose bytecode
+/// says so. A bound function is none of them.
+static bool module_getter_is_ours(JSContext *ctx, const JSObject *getter)
+{
+    if (!getter)
+        return false;
+    if (getter->class_id == JS_CLASS_C_FUNCTION || getter->class_id == JS_CLASS_C_FUNCTION_DATA || getter->class_id == JS_CLASS_C_CLOSURE
+        || getter->class_id == lk_runtime(ctx)->host_function_class)
+        return true;
+    return js_class_has_bytecode(getter->class_id) && getter->u.func.function_bytecode->is_builtin;
+}
+
+/// Whether `holder` has the property itself. Looking runs no code, so a proxy counts as having none.
+static bool module_holds(JSContext *ctx, JSValueConst holder, JSAtom name)
+{
+    JSObject *object = JS_VALUE_GET_OBJ(holder);
+    JSProperty *property;
+    if (find_own_property(&property, object, name))
+        return true;
+    return object->is_exotic && !JS_IsProxy(holder) && JS_GetOwnProperty(ctx, NULL, holder, name) > 0;
+}
+
+/// Whether an own property is read when somebody asks for the export, not while the module is made: Bun makes its value,
+/// so the read is not done before it is wanted (it could open `stdin`), and it runs no code of the program, which must not
+/// happen while modules are linked.
+static bool module_export_waits(JSContext *ctx, JSValueConst holder, JSAtom name)
+{
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(holder), name);
+    if (!shape)
+        return !lk_lazy_is_made(ctx, holder, name);
+    switch (shape->flags & JS_PROP_TMASK) {
+    case JS_PROP_AUTOINIT:
+        return true;
+    case JS_PROP_GETSET:
+        return module_getter_is_ours(ctx, property->u.getset.getter);
+    default:
+        return false;
+    }
+}
+
+/// As `bindInheritedMethod` of the C++: the method finds the object through `this`, which a call of the export does not
+/// pass, and the bound function is named after the export.
+static JSValue module_bind_inherited(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst method)
+{
+    JSValue bound = js_function_bind(ctx, method, 1, &object);
+    if (JS_IsException(bound))
+        return bound;
+    JSValue key = JS_AtomToString(ctx, name);
+    JSValue text = JS_IsException(key) ? key : JS_ConcatString3(ctx, "bound ", key, "");
+    if (JS_IsException(text) || JS_DefinePropertyValue(ctx, bound, JS_ATOM_name, text, JS_PROP_CONFIGURABLE) < 0) {
+        JS_FreeValue(ctx, bound);
+        return JS_EXCEPTION;
+    }
+    return bound;
+}
+
+/// What the export `name` is from now on, `JS_UNINITIALIZED` for one that waits. `holder` has the own properties of
+/// `object`. Whether the property is inherited is decided before the read, because a getter can add an own one.
+static JSValue module_builtin_export(JSContext *ctx, JSValueConst object, JSValueConst holder, JSAtom name, ModuleBuiltinKind kind)
+{
+    bool is_own = module_holds(ctx, holder, name);
+    if (name == JS_ATOM_default && (!is_own || kind == MODULE_BUILTIN_OBJECT || kind == MODULE_BUILTIN_PROCESS))
+        return js_dup(object);
+    if (is_own && kind != MODULE_BUILTIN_NATIVE && module_export_waits(ctx, holder, name))
+        return JS_UNINITIALIZED;
+    JSValue value = JS_GetProperty(ctx, object, name);
+    if (is_own || kind != MODULE_BUILTIN_PROCESS || !JS_IsFunction(ctx, value))
+        return value;
+    JSValue bound = module_bind_inherited(ctx, object, name, value);
+    JS_FreeValue(ctx, value);
+    return bound;
+}
+
+/// The names of the exports, then their values. The methods of `EventEmitter`, which `process` inherits, are exports of
+/// `node:process` too.
+static bool module_builtin_exports(JSContext *ctx, ModuleExports *exports, JSValueConst object, ModuleBuiltinKind kind)
+{
+    if (!JS_IsObject(object))
+        return module_exports_add(ctx, exports, JS_ATOM_default, js_dup(object));
+    JSValueConst holder = kind == MODULE_BUILTIN_PROCESS ? lk_process_properties(ctx, object) : object;
+    bool succeeded = module_exports_enumerable(ctx, exports, holder);
+    JSValue prototype = succeeded && kind == MODULE_BUILTIN_PROCESS ? JS_GetPrototype(ctx, object) : JS_NULL;
+    uint32_t depth = 1;
+    while (JS_IsObject(prototype) && succeeded) {
+        succeeded = module_exports_enumerable(ctx, exports, prototype);
+        if (!succeeded)
+            break;
+        JSValue next = JS_GetPrototype(ctx, prototype);
+        JS_FreeValue(ctx, prototype);
+        prototype = next;
+        if (JS_IsObject(prototype) && ++depth > MODULE_PROTOTYPE_LIMIT) {
+            JS_ThrowStackOverflow(ctx);
+            succeeded = false;
+        }
+    }
+    succeeded = succeeded && !JS_IsException(prototype);
+    JS_FreeValue(ctx, prototype);
+    if (succeeded && !module_exports_has(exports, JS_ATOM_default))
+        succeeded = module_exports_add(ctx, exports, JS_ATOM_default, JS_UNDEFINED);
+    for (int i = 0; i < exports->count && succeeded; i++) {
+        JSValue value = module_builtin_export(ctx, object, holder, exports->names[i], kind);
+        succeeded = !JS_IsException(value);
+        if (succeeded)
+            exports->values[i] = value;
+    }
+    return succeeded;
+}
+
+/// The exports are captured here, before anything is linked. A getter of the program runs for that, and it can load this
+/// module again. An `import()` is a job, and if the getter runs the jobs itself, it waits because the entry is being
+/// fetched. A `require` of an ES module that imports this one loads it a second time, and that inner load stands, whatever
+/// becomes of this one.
 static bool module_entry_set_builtin(JSContext *ctx, ModuleEntry *entry, uint32_t id)
 {
     JSValue object = module_builtin(ctx, id);
     if (JS_IsException(object))
         return false;
+    ModuleBuiltinKind kind = module_builtin_kind(id);
     ModuleExports exports = { 0 };
-    bool succeeded = true;
-    if (JS_IsObject(object)) {
-        JSPropertyEnum *names = NULL;
-        uint32_t count = 0;
-        succeeded = JS_GetOwnPropertyNames(ctx, &names, &count, object, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) >= 0;
-        for (uint32_t i = 0; i < count && succeeded; i++)
-            succeeded = module_exports_add(ctx, &exports, names[i].atom, JS_UNDEFINED);
-        JS_FreePropertyEnum(ctx, names, count);
-        if (succeeded && !module_exports_has(&exports, JS_ATOM_default))
-            succeeded = module_exports_add(ctx, &exports, JS_ATOM_default, JS_UNDEFINED);
-    } else {
-        succeeded = module_exports_add(ctx, &exports, JS_ATOM_default, js_dup(object));
-    }
-    succeeded = succeeded && module_entry_synthesize(ctx, entry, &exports, object);
+    entry->status = MODULE_FETCHING;
+    bool succeeded = module_builtin_exports(ctx, &exports, object, kind);
+    if (entry->definition)
+        succeeded = succeeded || module_swallow(ctx);
+    else
+        succeeded = succeeded && module_entry_synthesize(ctx, entry, &exports, kind == MODULE_BUILTIN_NATIVE ? JS_UNDEFINED : object);
     module_exports_free(ctx, &exports);
     JS_FreeValue(ctx, object);
     return succeeded;
@@ -2759,7 +2983,7 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
         if (!load->visited[i]->definition->init_func && load->visited[i]->definition->status == JS_MODULE_STATUS_UNLINKED)
             succeeded = module_fill_requested(ctx, load->visited[i]) >= 0;
     if (load && succeeded && load->root->is_lazy)
-        succeeded = module_fill_all(ctx, load->root) >= 0;
+        succeeded = module_make_lazy_namespace(ctx, load->root) >= 0;
     if (succeeded && js_link_module(ctx, definition) < 0) {
         succeeded = false;
         for (int i = 0; load && i < load->visited_count; i++) {
@@ -2903,9 +3127,7 @@ static JSValue module_load_start(JSContext *ctx, ModuleState *state, ModuleEntry
 
 static JSValue module_namespace(JSContext *ctx, ModuleEntry *entry)
 {
-    if (entry->is_lazy && module_fill_all(ctx, entry) < 0)
-        return JS_EXCEPTION;
-    return JS_GetModuleNamespace(ctx, entry->definition);
+    return entry->is_lazy ? module_lazy_namespace(ctx, entry) : JS_GetModuleNamespace(ctx, entry->definition);
 }
 
 static bool module_entry_is_evaluated(ModuleEntry *entry)
