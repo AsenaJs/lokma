@@ -4,8 +4,10 @@
 use crate::common::memory::{catch_oom_at_entry, try_box, try_zeroed};
 use crate::common::normalizer2::{Normalizer2, get_uts46_instance};
 use crate::common::sink::{TextBuf as _, WritableAlias};
+use crate::common::ucase::{CaseLocale, Mapping};
 use crate::common::ubidi_props::ubidi_get_class;
 use crate::common::unicode::uchar::{U_ARABIC_NUMBER, U_RIGHT_TO_LEFT, U_RIGHT_TO_LEFT_ARABIC};
+use crate::common::ustrcase;
 use crate::common::uts46::{OutputForm, Uts46};
 use crate::common::utypes::{U_BUFFER_OVERFLOW_ERROR, U_MEMORY_ALLOCATION_ERROR, UErrorCode};
 use std::ffi::c_void;
@@ -105,6 +107,43 @@ unsafe extern "C" fn Bun__UNormalizer2__isNormalized(
         )
     };
     run(|| normalizer.is_normalized(text)).map_or(-1, i8::from)
+}
+
+/// `toLocaleUpperCase` and `toLocaleLowerCase` where the language has its own rules: 1 is Turkish and Azerbaijani, 2
+/// Lithuanian, 3 Greek. Returns the length of the result, which is written to `out` if it fits in `capacity`. Returns a
+/// negative number if memory is refused.
+///
+/// # Safety
+/// `text` has `length` units, and `out` has room for `capacity` units.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__mapCaseUTF16(
+    language: u32,
+    to_upper: bool,
+    text: *const u16,
+    length: i32,
+    out: *mut u16,
+    capacity: i32,
+) -> i32 {
+    let (text, out) = unsafe {
+        (
+            slice::from_raw_parts(text, length as usize),
+            slice::from_raw_parts_mut(out, capacity as usize),
+        )
+    };
+    let locale = match language {
+        1 => CaseLocale::Turkish,
+        2 => CaseLocale::Lithuanian,
+        3 => CaseLocale::Greek,
+        _ => CaseLocale::Root,
+    };
+    let mapping = if to_upper {
+        Mapping::upper(locale)
+    } else {
+        Mapping::lower(locale)
+    };
+    run(|| Ok(ustrcase::map(mapping, text, out))).map_or(-1, |needed| {
+        i32::try_from(needed).unwrap_or(-1)
+    })
 }
 
 #[unsafe(no_mangle)]

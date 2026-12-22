@@ -6,6 +6,7 @@
 
 bool json_install(JSContext *ctx);
 bool collation_install(JSContext *ctx);
+bool intl_format_install(JSContext *ctx);
 bool JSC__VM__executionForbidden(JSRuntime *rt);
 bool JSC__JSGlobalObject__hasPendingTerminationException(JSContext *ctx);
 void JSC__JSGlobalObject__throwTerminationException(JSContext *ctx);
@@ -994,7 +995,7 @@ static JSContext *node_vm_context_create(JSContext *from, const NodeVmContextOpt
     realm->allows_strings = options->allows_strings;
     realm->has_own_queue = options->has_own_queue;
     realm->importer = js_dup(options->importer);
-    bool is_made = json_install(ctx) && collation_install(ctx) && node_vm_remove_engine_globals(ctx) && node_vm_define_console(ctx)
+    bool is_made = json_install(ctx) && collation_install(ctx) && intl_format_install(ctx) && node_vm_remove_engine_globals(ctx) && node_vm_define_console(ctx)
         && node_vm_define_shadow_realm(ctx);
     if (is_made && atomic_load_explicit(&node_vm_new_contexts_have_gc, memory_order_relaxed)) {
         JSC__JSGlobalObject__addGc(ctx);

@@ -311,6 +311,11 @@ bool collation_install(JSContext *ctx)
     return true;
 }
 
+bool intl_format_install(JSContext *ctx)
+{
+    return true;
+}
+
 static bool json_fails;
 
 bool json_install(JSContext *ctx)

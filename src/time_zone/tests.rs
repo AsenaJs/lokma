@@ -105,6 +105,18 @@ fn rules_of_the_north_and_the_south() {
 }
 
 #[test]
+fn summer_time_is_known() {
+    let north = ruled("CET-1CEST,M3.5.0,M10.5.0/3");
+    assert!(!north.is_summer_at(at(2024, 1, 5, 0)));
+    assert!(north.is_summer_at(at(2024, 7, 5, 0)));
+    let negative = ruled("IST-1GMT0,M10.5.0,M3.5.0/1");
+    assert!(negative.is_summer_at(at(2024, 1, 5, 0)));
+    assert!(!negative.is_summer_at(at(2024, 7, 5, 0)));
+    assert!(!ruled("JST-9").is_summer_at(at(2024, 7, 5, 0)));
+    assert!(!Zone::UTC.is_summer_at(0));
+}
+
+#[test]
 fn unusual_rules() {
     let nuuk = ruled("<-02>2<-01>,M3.5.0/-1,M10.5.0/0");
     assert_eq!(nuuk.offset_at(at(2026, 3, 29, 1) - 1), -2 * 3600);

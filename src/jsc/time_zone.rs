@@ -118,6 +118,36 @@ fn of_process() -> Option<&'static Known> {
     known.or_else(|| find(b"utc"))
 }
 
+/// The part of the path of a zone file that is the name of the zone, `None` for a path that leads elsewhere.
+fn name_in_path(path: &[u8]) -> Option<&[u8]> {
+    const FOLDER_NAME: &[u8] = b"zoneinfo/";
+    strings::index_of(path, FOLDER_NAME).map(|at| &path[at + FOLDER_NAME.len()..])
+}
+
+/// The name of the zone that the system is set to, empty if `/etc/localtime` does not say it.
+fn system_name() -> &'static [u8] {
+    static NAME: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let mut buffer = [0u8; 512];
+        let target = bun_sys::readlink(bun_core::zstr!("/etc/localtime"), &mut buffer)
+            .ok()
+            .and_then(|length| name_in_path(&buffer[..length]));
+        target.map_or_else(Vec::new, <[u8]>::to_vec)
+    })
+}
+
+/// The name of the zone, its offset from UTC and whether it has summer time, at `time` in seconds since 1970. The name
+/// is in lower case if it was asked for, and empty if the zone has none.
+pub(crate) fn at(id: u32, time: i64) -> (&'static [u8], i32, bool) {
+    let known: &'static Known = KNOWN.read()[id as usize];
+    let name = match known.name.as_slice() {
+        b"" => system_name(),
+        path if path.starts_with(b"/") => name_in_path(path).unwrap_or(b""),
+        name => name,
+    };
+    (name, known.zone.offset_at(time), known.zone.is_summer_at(time))
+}
+
 pub(crate) fn resolve(name: &[u8]) -> Option<u32> {
     if name.is_empty() || name.starts_with(b"/") {
         return None;
