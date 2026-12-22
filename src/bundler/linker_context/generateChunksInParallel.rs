@@ -430,7 +430,8 @@ pub(crate) fn generate_chunks_in_parallel<'a>(
     // cross-chunk import specifiers. During printing, cross-chunk imports use
     // unique_key placeholders as paths. Now that final paths are known, replace
     // those placeholders with the resolved paths and serialize.
-    let external_string_table = (c.options.generate_bytecode_cache
+    let external_string_table = (cfg!(not(bun_engine_quickjs))
+        && c.options.generate_bytecode_cache
         && c.options.compile_mode.is_executable())
     .then(crate::bundle_v2::dispatch::EncoderStringTableHandle::new);
     // A payload order file: every chunk's bytecode goes into one payload laid out by it, encoded after the chunk loop

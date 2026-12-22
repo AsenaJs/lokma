@@ -16,7 +16,7 @@ import { dirname, relative, resolve, sep } from "node:path";
 import type { Sources } from "../glob-sources.ts";
 import { binaryExpectations, exportList, shimExpectations, strippedExpectations } from "./binary-expectations.ts";
 import { emitCodegen, type CodegenOutputs } from "./codegen.ts";
-import { cc, cxx, engineStubs, link, pch, type LinkOpts, type PrecompiledHeader } from "./compile.ts";
+import { cc, cxx, engineStubs, link, objectPath, pch, type LinkOpts, type PrecompiledHeader } from "./compile.ts";
 import { bunExeName, shouldStrip, type Config } from "./config.ts";
 import { generateDepVersionsHeader } from "./depVersionsHeader.ts";
 import { allDeps } from "./deps/index.ts";
@@ -435,7 +435,10 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
     );
     const stubs = engineStubs(n, cfg, linkObjects, linkOptions, {
       rust: sources.rust.filter(path => path.endsWith(".rs")),
-      compilations: [...compilations].map(([command, of]) => ({ command, units: of.map(({ unit }) => unit) })),
+      compilations: [...compilations].map(([command, of]) => ({
+        command,
+        units: of.map(({ unit }) => ({ source: unit, object: objectPath(cfg, unit) })),
+      })),
     });
     linkObjects.push(cc(n, cfg, stubs, { flags: computeDepFlags(cfg).cflags }));
   }

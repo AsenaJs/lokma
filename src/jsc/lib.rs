@@ -89,6 +89,7 @@ pub mod script_execution_status;
 pub mod sizes;
 #[path = "SourceProvider.rs"]
 pub mod source_provider;
+mod time_zone;
 mod unsettled_top_level_await;
 #[cfg(not(bun_engine_quickjs))]
 #[path = "WebAssembly.rs"]

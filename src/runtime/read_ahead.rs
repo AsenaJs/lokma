@@ -37,9 +37,13 @@ extern "C" fn Bun__hasChangedRequireExtensions(global: &JSGlobalObject) -> bool 
     has_changed_extensions(global.bun_vm())
 }
 
-// HOST_EXPORT(Bun__Lint__isInKnownPackage, c)
-pub(crate) fn lint_is_in_known_package(path: &[u8]) -> bool {
-    is_in_known_package(path)
+/// For src/jsc/bindings/LintNodes.cpp.
+///
+/// # Safety
+/// `path_len` bytes lie at `path`, or none do and `path` may be anything.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__Lint__isInKnownPackage(path: *const u8, path_len: usize) -> bool {
+    is_in_known_package(unsafe { bun_core::ffi::slice(path, path_len) })
 }
 
 fn has_changed_extensions(vm: &VirtualMachine) -> bool {

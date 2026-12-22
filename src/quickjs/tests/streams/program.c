@@ -2,8 +2,30 @@
 #include "../../glue/promise.c"
 #include "../../glue/builtins.c"
 #include "../../glue/streams.c"
+#include "../../glue/buffer.c"
+#include "../../glue/streams_bun.c"
+
+#define CHECK_FIELD(condition) \
+    if (!(condition))          \
+    abort()
+#include "native.h"
 
 static JSValue standins;
+
+bool JSC__JSValue__canBeFreedWhilePinned(LkValue value)
+{
+    return false;
+}
+
+void EncodedSlice__freeGlobal(const unsigned char *bytes, size_t length)
+{
+    abort();
+}
+
+LkValue JSBuffer__prototype(JSContext *asked)
+{
+    abort();
+}
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -179,6 +201,138 @@ LkValue Bun__Bindgen__AbortControllerMemberFunction__signal(JSContext *ctx, LkVa
     return signal_call("signal", 1, &controller);
 }
 
+void Bun__Process__queueNextTick2(JSContext *ctx, LkValue function, LkValue first, LkValue second)
+{
+    signal_call("nextTick", 2, (LkValue[]){ function, first });
+}
+
+LkValue getArrayBufferSinkConstructor(JSContext *ctx)
+{
+    return standin_value(ctx, "ArrayBufferSink");
+}
+
+void Body__finishBlobOfStream(JSContext *ctx, LkValue blob, LkValue content_type, uint8_t facts)
+{
+    signal_call("finishBlobOfStream", 3, (LkValue[]){ blob, content_type, lk_peek(js_int32(facts)) });
+}
+
+/// The functions of streams_bun.c that Rust calls, for the scripts.
+#define RUST_FUNCTIONS(X)                                                                                                    \
+    X(isStream, lk_bool(ReadableStream__is(a)))                                                                              \
+    X(isDisturbed, lk_bool(ReadableStream__isDisturbed(a, ctx)))                                                             \
+    X(isLocked, lk_bool(ReadableStream__isLocked(a, ctx)))                                                                   \
+    X(isClosedUnread, lk_bool(ReadableStream__isClosedUnread(a, ctx)))                                                       \
+    X(bodyFacts, lk_peek(js_int32(ReadableStream__bodyFacts(a))))                                                            \
+    X(setBodyFacts, (ReadableStream__setBodyFacts(a, (uint8_t)b), LK_UNDEFINED))                                             \
+    X(markConsumedAsBody, (ReadableStream__markConsumedAsBody(a, ctx), LK_UNDEFINED))                                        \
+    X(closeConsumedAsBody, (ReadableStream__closeConsumedAsBody(a, ctx), LK_UNDEFINED))                                      \
+    X(tryLockNative, lk_bool(ReadableStream__tryLockNative(a, ctx)))                                                         \
+    X(endLockedStream, after(ctx, (Bun__NativeStreamSource__endLockedStream(a, ctx, b == LK_UNDEFINED ? LK_EMPTY : b), 0)))  \
+    X(storedError, streams_bun_or_undefined(ReadableStream__storedError(a)))                                                 \
+    X(cancel, after(ctx, (ReadableStream__cancel(a, ctx), 0)))                                                               \
+    X(cancelWithReason, after(ctx, (ReadableStream__cancelWithReason(a, ctx, b), 0)))                                        \
+    X(errorStream, after(ctx, (ReadableStream__error(a, ctx, b), 0)))                                                        \
+    X(emptyStream, ReadableStream__empty(ctx))                                                                               \
+    X(usedStream, ReadableStream__used(ctx, a == LK_TRUE))                                                                   \
+    X(erroredStream, ReadableStream__errored(ctx, a))                                                                        \
+    X(fromDecodedText, ReadableStream__fromDecodedText(ctx, a))                                                              \
+    X(textDecodeFrom, ReadableStream__textDecodeFrom(ctx, a))                                                                \
+    X(createNative, ZigGlobalObject__createNativeReadableStream(ctx, a))                                                     \
+    X(createNativeText, ZigGlobalObject__createNativeTextReadableStream(ctx, a))                                             \
+    X(sourceClosed, (Bun__NativeStreamSourceAdapter__onClose(ctx, a), LK_UNDEFINED))                                         \
+    X(toBodyBlob, ZigGlobalObject__readableStreamToBodyBlob(ctx, a, b))                                                      \
+    X(assignToStream, Bun__Bindgen__ReadableSinkControllerMemberFunction__assignToStream(ctx, a, b))                         \
+    X(sinkReady, succeeded(Bun__Bindgen__ReadableSinkControllerMemberFunction__onReady(ctx, a)))                             \
+    X(sinkClosed, succeeded(Bun__Bindgen__ReadableSinkControllerMemberFunction__onClose(ctx, a, b, c == LK_TRUE)))           \
+    X(setPipe, (Bun__Bindgen__ReadableSinkControllerMemberFunction__setPipe(a, b, c), LK_UNDEFINED))                         \
+    X(pipeStream, streams_bun_or_undefined(Bun__Bindgen__ReadableSinkControllerMemberFunction__pipeStream(a)))               \
+    X(takePipeDone, streams_bun_or_undefined(Bun__Bindgen__ReadableSinkControllerMemberFunction__takePipeDone(a)))           \
+    X(setFailReason, (Bun__Bindgen__ReadableSinkControllerMemberFunction__setFailReason(a, b), LK_UNDEFINED))                \
+    X(tagged, tag_and_stream(ctx, a))                                                                                        \
+    X(taggedStream, tag_of(ReadableStreamTag__taggedStream, a))                                                              \
+    X(unstarted, tag_of(ReadableStreamTag__unstarted, a))                                                                    \
+    X(teeBody, branches(ctx, a))                                                                                             \
+    X(readableStreamToText, jsFunctionReadableStreamToText(ctx, frame))                                                      \
+    X(readableStreamToArray, jsFunctionReadableStreamToArray(ctx, frame))                                                    \
+    X(readableStreamToArrayBuffer, jsFunctionReadableStreamToArrayBuffer(ctx, frame))                                        \
+    X(readableStreamToBytes, jsFunctionReadableStreamToBytes(ctx, frame))                                                    \
+    X(readableStreamToJSON, jsFunctionReadableStreamToJSON(ctx, frame))                                                      \
+    X(readableStreamToBlob, jsFunctionReadableStreamToBlob(ctx, frame))                                                      \
+    X(readableStreamToFormData, jsFunctionReadableStreamToFormData(ctx, frame))                                              \
+    X(transferToNative, jsFunctionTransferToNativeReadableStream(ctx, frame))                                                \
+    X(runCoderJob, lk_bool(native_run_coder_job(ctx)))                                                                       \
+    X(coderCount, lk_peek(js_int32(native_coders)))                                                                          \
+    X(lastLevel, lk_peek(js_int32(native_last_level)))                                                                       \
+    X(refuseCoders, (native_refuses_coders = a == LK_TRUE, LK_UNDEFINED))
+
+static LkValue after(JSContext *ctx, int done)
+{
+    return JS_HasException(ctx) ? LK_EMPTY : LK_UNDEFINED;
+}
+
+static LkValue succeeded(bool is_good)
+{
+    return is_good ? LK_UNDEFINED : LK_EMPTY;
+}
+
+static LkValue array_of(JSContext *ctx, LkValue first, LkValue second)
+{
+    if (first == LK_EMPTY || second == LK_EMPTY)
+        return LK_EMPTY;
+    JSValue array = JS_NewArray(ctx);
+    if (JS_IsException(array))
+        return LK_EMPTY;
+    if (JS_DefinePropertyValueUint32(ctx, array, 0, lk_dup(first), JS_PROP_C_W_E) < 0
+        || JS_DefinePropertyValueUint32(ctx, array, 1, lk_dup(second), JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, array);
+        return LK_EMPTY;
+    }
+    return lk_own(ctx, array);
+}
+
+static LkValue tag_of(int32_t (*ask)(LkValue value, void **source), LkValue value)
+{
+    void *source = NULL;
+    int32_t tag = ask(value, &source);
+    return array_of(ctx, lk_peek(js_int32(tag)), source ? native_object(source) : LK_NULL);
+}
+
+static LkValue tag_and_stream(JSContext *ctx, LkValue value)
+{
+    void *source = NULL;
+    int32_t tag = ReadableStreamTag__tagged(ctx, &value, &source);
+    return JS_HasException(ctx) ? LK_EMPTY : array_of(ctx, lk_peek(js_int32(tag)), value);
+}
+
+static LkValue branches(JSContext *ctx, LkValue stream)
+{
+    LkValue first, second;
+    if (ReadableStream__tee(stream, ctx, &first, &second))
+        return array_of(ctx, first, second);
+    return JS_HasException(ctx) ? LK_EMPTY : LK_FALSE;
+}
+
+#define X(name, result)                                                                              \
+    static LkValue rust_##name(JSContext *ctx, LkCallFrame *frame)                                    \
+    {                                                                                                \
+        LkValue a = streams_bun_argument(frame, 0);                                                  \
+        LkValue b = streams_bun_argument(frame, 1);                                                  \
+        LkValue c = streams_bun_argument(frame, 2);                                                  \
+        (void)a, (void)b, (void)c;                                                                   \
+        return result;                                                                               \
+    }
+RUST_FUNCTIONS(X)
+#undef X
+
+static JSValue rust_functions(JSContext *ctx)
+{
+    JSValue object = JS_NewObject(ctx);
+#define X(name, result) JS_SetPropertyStr(ctx, object, #name, lk_new_host_function(ctx, #name, 1, rust_##name, false));
+    RUST_FUNCTIONS(X)
+#undef X
+    return object;
+}
+
 JSValue lk_error_inspected(JSContext *asked, LkValue value)
 {
     LkValue text = signal_call("inspectValue", 1, &value);
@@ -222,6 +376,34 @@ static JSValue memory_used(JSContext *ctx, JSValueConst this_value, int argc, JS
     JS_RunGC(ctx->rt);
     JS_ComputeMemoryUsage(ctx->rt, &usage);
     return JS_NewInt64(ctx, usage.malloc_size);
+}
+
+/// 0: no limit.
+static JSValue set_text_limit(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    int64_t length;
+    if (JS_ToInt64(ctx, &length, argv[0]))
+        return JS_EXCEPTION;
+    Bun__stringSyntheticAllocationLimit = length ? (size_t)length : SIZE_MAX;
+    return JS_UNDEFINED;
+}
+
+/// `withMemory(room, function)`: calls it while the heap may grow by that many bytes, and returns what it throws. No
+/// script can catch the error of a full heap.
+static JSValue with_memory(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    int64_t room;
+    if (argc < 2)
+        return JS_ThrowTypeError(ctx, "withMemory takes a number of bytes and a function");
+    if (JS_ToInt64(ctx, &room, argv[0]))
+        return JS_EXCEPTION;
+    JS_SetMemoryLimit(ctx->rt, ctx->rt->malloc_state.malloc_size + room);
+    JSValue result = JS_Call(ctx, argv[1], JS_UNDEFINED, 0, NULL);
+    JS_SetMemoryLimit(ctx->rt, 0);
+    if (JS_IsException(result))
+        return JS_GetException(ctx);
+    JS_FreeValue(ctx, result);
+    return JS_UNDEFINED;
 }
 
 static JSValue get_async_context(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -306,6 +488,10 @@ static void report_uncaught(void)
     }
 #define STREAM_CLASSES(X)              \
     X(ByteLengthQueuingStrategy)       \
+    X(CompressionStream)               \
+    X(DecompressionStream)             \
+    X(TextEncoderStream)               \
+    X(TextDecoderStream)               \
     X(CountQueuingStrategy)            \
     X(ReadableByteStreamController)    \
     X(ReadableStream)                  \
@@ -336,10 +522,13 @@ int main(int argc, char **argv)
     G("print", print);
     G("collectGarbage", collect_garbage);
     G("memoryUsed", memory_used);
+    G("setTextLimit", set_text_limit);
+    G("withMemory", with_memory);
     G("getAsyncContext", get_async_context);
     G("setAsyncContext", set_async_context);
     G("closedPromiseFunction", closed_promise);
     G("controllerErrorFunction", controller_error);
+    JS_SetPropertyStr(ctx, ctx->global_obj, "rust", rust_functions(ctx));
     JS_SetPropertyStr(ctx, ctx->global_obj, "natives", lk_dup(lk_builtins_natives(ctx)));
     standins = run_file(argv[1]);
     JS_SetPropertyStr(ctx, ctx->global_obj, "standins", js_dup(standins));

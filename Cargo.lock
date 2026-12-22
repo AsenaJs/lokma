@@ -1136,6 +1136,7 @@ dependencies = [
  "bun_standalone_graph",
  "bun_sys",
  "bun_threading",
+ "bun_time_zone",
  "bun_url",
  "bun_uws",
  "bun_watcher",
@@ -2206,6 +2207,10 @@ dependencies = [
  "strum",
  "thiserror",
 ]
+
+[[package]]
+name = "bun_time_zone"
+version = "0.0.0"
 
 [[package]]
 name = "bun_trim"

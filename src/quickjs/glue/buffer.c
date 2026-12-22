@@ -8,6 +8,7 @@ LkValue JSBuffer__prototype(JSContext *ctx);
 bool JSC__JSValue__canBeFreedWhilePinned(LkValue value);
 void EncodedSlice__freeGlobal(const unsigned char *bytes, size_t length);
 extern size_t Bun__stringSyntheticAllocationLimit;
+JSValue json_parse(JSContext *ctx, JSValueConst value);
 
 typedef void BufferRelease(void *bytes, void *context);
 
@@ -1426,10 +1427,12 @@ LkValue EncodedSlice__toJSONObject(const EncodedSlice *slice, JSContext *ctx)
     bool too_long;
     char *text = buffer_utf8_of(ctx, *slice, buffer_string_limit(), &length, &too_long);
     if (too_long)
-        return lk_own(ctx, buffer_throw_coded(ctx, false, "ERR_STRING_TOO_LONG", "Cannot parse a JSON string longer than 2147483647 characters"));
+        return lk_own(ctx, buffer_throw_coded(ctx, false, "ERR_STRING_TOO_LONG", "Cannot parse a JSON string longer than 1073741823 characters"));
     if (!text)
         return lk_own(ctx, buffer_throw_allocation_failed(ctx));
-    JSValue result = JS_ParseJSON(ctx, text, length, "<input>");
+    JSValue string = JS_NewStringLen(ctx, text, length);
     js_free(ctx, text);
+    JSValue result = JS_IsException(string) ? JS_EXCEPTION : json_parse(ctx, string);
+    JS_FreeValue(ctx, string);
     return lk_own(ctx, result);
 }

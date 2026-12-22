@@ -1,4 +1,5 @@
 #include "../module.h"
+#include "../module_mock.h"
 #include "../plugins.h"
 #include "../realm.h"
 
@@ -26,12 +27,13 @@ typedef struct PluginsHooks {
 } PluginsHooks;
 
 /// `virtual_modules` is an object without a prototype that no script sees: from the name of a module to the function
-/// that `build.module()` got for it.
+/// that `build.module()` got for it, or to its mock.
 typedef struct PluginsState {
     PluginsHooks on_load;
     PluginsHooks on_resolve;
     JSObject *virtual_modules;
     bool resolves_statement;
+    bool looks_up_relative_names;
 } PluginsState;
 
 /// Mirrors `ResolveMode` in src/jsc/VirtualMachine.rs.
@@ -82,6 +84,7 @@ static void plugins_state_release(JSRuntime *rt, void *opaque)
     plugins_hooks_clear(rt, &state->on_resolve);
     JSObject *virtual_modules = state->virtual_modules;
     state->virtual_modules = NULL;
+    state->looks_up_relative_names = false;
     if (virtual_modules)
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, virtual_modules));
 }
@@ -101,6 +104,25 @@ static PluginsState *plugins_state(JSContext *ctx)
 static PluginsState *plugins_registered(JSContext *ctx)
 {
     return lk_context(lk_realm_default(ctx))->states[LK_UNIT_PLUGINS].state;
+}
+
+JSValue lk_plugins_virtual_modules(JSContext *ctx, bool makes_it)
+{
+    PluginsState *state = makes_it ? plugins_state(ctx) : plugins_registered(ctx);
+    if (!state || (!state->virtual_modules && !makes_it))
+        return JS_UNDEFINED;
+    if (!state->virtual_modules) {
+        JSValue made = JS_NewObjectProto(lk_realm_default(ctx), JS_NULL);
+        if (JS_IsException(made))
+            return made;
+        state->virtual_modules = JS_VALUE_GET_OBJ(made);
+    }
+    return js_dup(JS_MKPTR(JS_TAG_OBJECT, state->virtual_modules));
+}
+
+void lk_plugins_look_up_relative_names(JSContext *ctx)
+{
+    plugins_state(ctx)->looks_up_relative_names = true;
 }
 
 static uint32_t plugins_unit(const LkStringView *view, size_t index)
@@ -399,17 +421,11 @@ static LkValue plugins_module(JSContext *ctx, LkCallFrame *frame)
         return LK_EMPTY;
     }
     JSContext *realm = lk_realm_default(ctx);
-    PluginsState *state = plugins_state(ctx);
-    if (!state->virtual_modules) {
-        JSValue made = JS_NewObjectProto(realm, JS_NULL);
-        if (JS_IsException(made))
-            return LK_EMPTY;
-        state->virtual_modules = JS_VALUE_GET_OBJ(made);
-    }
-    JSAtom atom = JS_ValueToAtom(ctx, name);
+    LkValue modules = lk_own(ctx, lk_plugins_virtual_modules(ctx, true));
+    JSAtom atom = modules == LK_EMPTY ? JS_ATOM_NULL : JS_ValueToAtom(ctx, name);
     if (atom == JS_ATOM_NULL)
         return LK_EMPTY;
-    int defined = JS_DefinePropertyValue(ctx, JS_MKPTR(JS_TAG_OBJECT, state->virtual_modules), atom, js_dup(function), JS_PROP_C_W_E);
+    int defined = JS_DefinePropertyValue(ctx, lk_decode(modules), atom, js_dup(function), JS_PROP_C_W_E);
     JS_FreeAtom(ctx, atom);
     if (defined < 0)
         return LK_EMPTY;
@@ -492,6 +508,7 @@ void lk_plugins_clear(JSContext *ctx)
     PluginsState *state = plugins_registered(ctx);
     if (state)
         plugins_state_release(JS_GetRuntime(ctx), state);
+    lk_module_mock_clear(ctx);
 }
 
 static LkValue plugins_clear_all(JSContext *ctx, LkCallFrame *frame)
@@ -650,6 +667,25 @@ static JSValue plugins_run_virtual_module(JSContext *ctx, JSValueConst function,
     return JS_ThrowTypeError(ctx, "The function of a virtual module must return an object");
 }
 
+static bool plugins_ends_with(const LkStringView *text, const char *end)
+{
+    size_t length = strlen(end);
+    LkStringView tail = *text;
+    if (text->length < length)
+        return false;
+    tail.characters = (const uint8_t *)text->characters + (text->length - length) * (text->is_16_bit ? 2 : 1);
+    tail.length = length;
+    return plugins_is_text(&tail, end);
+}
+
+/// The length of a key without what `lk_module_mock_answer` adds to load the original of a mocked module.
+static size_t plugins_length_without_original(LkStringView key)
+{
+    while (plugins_ends_with(&key, "?actual") || plugins_ends_with(&key, "&actual"))
+        key.length -= strlen("?actual");
+    return key.length;
+}
+
 /// Asks the `onLoad()` callbacks for a key. One that has a query because a `file:` URL was imported is offered as it
 /// is first, and then as the path.
 static JSValue plugins_run_on_load(JSContext *ctx, const PluginsState *state, const BunString *key, JSValueConst name, bool can_wait)
@@ -668,9 +704,9 @@ static JSValue plugins_run_on_load(JSContext *ctx, const PluginsState *state, co
     if (!group)
         return JS_UNINITIALIZED;
     LkValue path = lk_peek(name);
-    if (length) {
-        JSString *whole = JS_VALUE_GET_STRING(name);
-        path = lk_own(ctx, js_sub_string(ctx, whole, length + 1, whole->len));
+    size_t end = plugins_length_without_original(view);
+    if (length || end < view.length) {
+        path = lk_own(ctx, js_sub_string(ctx, JS_VALUE_GET_STRING(name), length ? length + 1 : 0, end));
         if (path == LK_EMPTY || !lk_view(ctx, lk_decode(path), &view))
             return JS_EXCEPTION;
     }
@@ -705,9 +741,16 @@ JSValue lk_plugin_load(JSContext *ctx, const BunString *key, const BunString *ty
         JSValue function = plugins_virtual_module(ctx, state, lk_decode(name));
         if (JS_IsException(function))
             answer = JS_EXCEPTION;
+        else if (lk_module_mock_is(ctx, function))
+            answer = lk_module_mock_answer(ctx, function, is_import);
         else if (!JS_IsUndefined(function))
             answer = plugins_run_virtual_module(ctx, function, is_import);
+        *is_mock = !JS_IsException(answer) && lk_module_mock_is(ctx, function);
         JS_FreeValue(ctx, function);
+    }
+    if (JS_IsUninitialized(answer) && state->virtual_modules) {
+        answer = lk_module_mock_original_builtin(ctx, lk_decode(name));
+        *is_mock = JS_IsObject(answer);
     }
     if (JS_IsUninitialized(answer))
         answer = plugins_run_on_load(ctx, state, key, lk_decode(name), is_import);
@@ -821,6 +864,13 @@ static JSValue plugins_registered_name(JSContext *ctx, const PluginsState *state
     return function;
 }
 
+static bool plugins_is_relative(const LkStringView *path)
+{
+    LkStringView head = *path;
+    head.length = min_int(path->length, 2);
+    return plugins_is_text(&head, "./") || plugins_is_text(&head, "..");
+}
+
 BunString Bun__resolveVirtualModule(JSContext *ctx, const BunString *specifier, const BunString *importer)
 {
     BunString nobody = { .tag = LK_BUN_STRING_DEAD };
@@ -832,10 +882,16 @@ BunString Bun__resolveVirtualModule(JSContext *ctx, const BunString *specifier, 
     BunString key = nobody;
     LkValue asked = lk_own(ctx, lk_from_bun(ctx, specifier));
     LkStringView view;
-    if (lk_view(ctx, lk_decode(asked), &view)) {
+    bool is_text = lk_view(ctx, lk_decode(asked), &view);
+    if (is_text && state->looks_up_relative_names && plugins_is_relative(&view)) {
+        LkValue from = lk_own(ctx, lk_from_bun(ctx, importer));
+        asked = from == LK_EMPTY ? LK_EMPTY : lk_own(ctx, lk_module_mock_join(ctx, lk_decode(from), lk_decode(asked)));
+        is_text = asked != LK_EMPTY && lk_view(ctx, lk_decode(asked), &view);
+    }
+    if (is_text) {
         LkValue name = lk_own(ctx, plugins_registered_name(ctx, state, lk_decode(asked)));
         ptrdiff_t query = plugins_index_of(&view, '?');
-        if (name == LK_UNDEFINED && query >= 0 && plugins_is_absolute(&view)) {
+        if (name == LK_UNDEFINED && query >= 0 && plugins_is_absolute(&view) && plugins_length_without_original(view) == view.length) {
             LkValue path = lk_own(ctx, js_sub_string(ctx, JS_VALUE_GET_STRING(lk_decode(asked)), 0, query));
             name = path == LK_EMPTY ? path : lk_own(ctx, plugins_registered_name(ctx, state, lk_decode(path)));
         }

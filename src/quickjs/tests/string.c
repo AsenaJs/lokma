@@ -89,8 +89,9 @@ static void strings_are_made_from_bytes(void)
     drop(eight);
     drop(sixteen);
 
-    CHECK(BunString__fromLatin1Unitialized((size_t)INT32_MAX + 1).tag == LK_BUN_STRING_DEAD);
-    CHECK(BunString__fromUTF16Unitialized((size_t)INT32_MAX + 1).tag == LK_BUN_STRING_DEAD);
+    CHECK(BunString__fromLatin1Unitialized((size_t)JS_STRING_LEN_MAX + 1).tag == LK_BUN_STRING_DEAD);
+    CHECK(BunString__fromUTF16Unitialized((size_t)JS_STRING_LEN_MAX + 1).tag == LK_BUN_STRING_DEAD);
+    CHECK(BunString__createAtom((const uint8_t *)"x", (size_t)JS_STRING_LEN_MAX + 1).tag == LK_BUN_STRING_DEAD);
     CHECK(BunString__fromLatin1((const uint8_t *)"", 0).tag == LK_BUN_STRING_EMPTY);
 }
 
@@ -361,7 +362,7 @@ static void several_threads_can_hold_a_string(void)
 static void uninitialized_impls_and_well_formed_text(void)
 {
     CHECK(WTFStringImpl__tryCreateUninitialized8(0) == WTFStringImpl__empty());
-    CHECK(WTFStringImpl__tryCreateUninitialized16((size_t)INT32_MAX + 1) == NULL);
+    CHECK(WTFStringImpl__tryCreateUninitialized16((size_t)JS_STRING_LEN_MAX + 1) == NULL);
     LkStringImpl *eight = WTFStringImpl__tryCreateUninitialized8(2);
     LkStringImpl *sixteen = WTFStringImpl__tryCreateUninitialized16(2);
     CHECK(eight && !is_wide_impl(eight) && sixteen && is_wide_impl(sixteen));
@@ -921,8 +922,8 @@ static void a_builder_collects_text(void)
     StringBuilder__appendString(&builder, &strings[1]);
     StringBuilder__appendLChar(&builder, 'z');
     CHECK(StringBuilder__toString(&builder, ctx) == LK_EMPTY);
-    CHECK(JS_HasException(ctx));
-    JS_FreeValue(ctx, JS_GetException(ctx));
+    CHECK(threw("RangeError"));
+    CHECK(holds("thrown.message === 'Out of memory'"));
     StringBuilder__deinit(&builder);
 }
 
@@ -933,6 +934,18 @@ static void the_realm_of_another_context_works(void)
     CHECK(atom != LK_EMPTY && JSC__JSString__addressOfAtom(atom));
     lk_context_destroy(other);
     CHECK(is_text((const LkStringImpl *)JSC__JSString__addressOfAtom(atom), "there"));
+}
+
+static void a_text_that_gets_too_long_can_be_caught(void)
+{
+    js("globalThis.long = 'x'.repeat(2 ** 20); globalThis.edge = 'x'.repeat(2 ** 20 - 1);"
+       "for (let i = 0; i < 10; i++) { edge += long; if (i < 9) long += long }"
+       "globalThis.fails = make => { try { make(); return false } catch (error) { return error instanceof RangeError && error.message === 'Out of memory' } };"
+       "undefined");
+    CHECK(holds("long.length === 2 ** 29 && edge.length === 2 ** 30 - 1 && fails(() => edge + 'x') && fails(() => 'x' + edge)"));
+    CHECK(holds("fails(() => long + long) && fails(() => `${long}${long}`) && fails(() => { long += long }) && long.length === 2 ** 29"));
+    CHECK(holds("fails(() => 'x'.repeat(2 ** 30)) && fails(() => 'x'.padStart(2 ** 30)) && fails(() => 'x'.padEnd(2 ** 30))"));
+    js("delete globalThis.long; delete globalThis.edge; delete globalThis.fails");
 }
 
 RUN_TESTS(
@@ -961,4 +974,5 @@ RUN_TESTS(
     { "lengths, numbers and substrings", lengths_numbers_and_substrings },
     { "ropes are read in place", ropes_are_read_in_place },
     { "a builder collects text", a_builder_collects_text },
+    { "a text that gets too long can be caught", a_text_that_gets_too_long_can_be_caught },
     { "the realm of another context works", the_realm_of_another_context_works })
