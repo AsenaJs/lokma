@@ -1076,6 +1076,9 @@ macro_rules! ws {
 
 pub mod keep_names;
 
+#[path = "coverage.rs"]
+pub mod coverage;
+
 // PERF: `ascii_only`/`quote_char` are runtime args — collapses
 // the monomorphization fan-out; the inner branches are cheap and well-predicted.
 
@@ -1486,6 +1489,8 @@ pub struct Options<'a> {
     pub inline_script: bool,
     /// Marks the braces of object literals in the source map, see `mark_object_brace`.
     pub code_coverage: bool,
+    /// Adds the counters of `bun test --coverage`, see `coverage.rs`.
+    pub counts_executions: bool,
 
     pub inline_require_and_import_errors: bool,
     /// A bundler renamer named every symbol. Those renamers reserve `NaN`,
@@ -1576,6 +1581,7 @@ impl<'a> Default for Options<'a> {
             normalize: false,
             inline_script: false,
             code_coverage: false,
+            counts_executions: false,
             inline_require_and_import_errors: true,
             has_run_symbol_renamer: false,
             require_or_import_meta_source: None,
@@ -1816,6 +1822,8 @@ pub(crate) mod __gated_printer {
         pub(crate) was_lazy_export: bool,
         /// Only for [`Dialect::BunJs`].
         pub(crate) module_info: Option<&'a mut analyze_transpiled_module::ModuleInfo>,
+        /// `bun test --coverage`, see `coverage.rs`.
+        pub(crate) counting: Option<Box<coverage::Counting>>,
 
         /// Arena for transient allocations during printing (rope flattening,
         /// UTF-16→UTF-8 transcoding).
@@ -1958,6 +1966,8 @@ pub(crate) mod __gated_printer {
             let entry = v.entry;
             let mut flags = ExprFlagSet::from(ExprFlag::ParentWasUnaryOrBinaryOrIfTest);
 
+            let left_end = self.writer.slice().len();
+
             if e.op != Op::Code::BinComma {
                 self.print_space();
             }
@@ -1987,7 +1997,11 @@ pub(crate) mod __gated_printer {
             if self.keeps_names() && e.op.names_anonymous_function() {
                 self.propagate_name_of_target(&e.left, &e.right);
             }
-            self.print_expr(e.right, v.right_level, flags);
+            if self.counts() && coverage::skips_right_side(e.op) {
+                self.print_counted_expr(e.right, v.right_level, flags, Some(left_end));
+            } else {
+                self.print_expr(e.right, v.right_level, flags);
+            }
 
             if v.wrap {
                 self.print(b")");
@@ -2288,13 +2302,24 @@ pub(crate) mod __gated_printer {
 
         pub(crate) fn print_block_body(&mut self, stmts: &[Stmt]) {
             js_ast::prefetch_after(stmts.as_ptr());
+            let mut list = coverage::StatementList::default();
             for stmt in self.print_prologue_and_function_names(stmts) {
                 if self.can_omit_statement(stmt) {
                     continue;
                 }
                 self.print_semicolon_if_needed();
-                self.print_stmt(*stmt);
+                self.print_listed_stmt(&mut list, *stmt);
             }
+        }
+
+        #[inline]
+        pub(crate) fn print_listed_stmt(&mut self, list: &mut coverage::StatementList, stmt: Stmt) {
+            if !self.counts() {
+                return self.print_stmt(stmt);
+            }
+            let suspended_before = self.begin_statement(list, &stmt);
+            self.print_stmt(stmt);
+            self.end_statement(list, &stmt, suspended_before);
         }
 
         pub(crate) fn print_block(
@@ -2303,9 +2328,17 @@ pub(crate) mod __gated_printer {
             stmts: &[Stmt],
             close_brace_loc: Option<bun_ast::Loc>,
         ) {
+            let counter = self.take_body_counter();
+            let exits = self.exits_mark();
             self.add_source_mapping(loc);
             self.print(b"{");
-            if !stmts.is_empty() {
+            if let Some(counter) = counter {
+                self.print_newline();
+                self.indent();
+                self.print_counted_block_body(stmts, counter);
+                self.unindent();
+                self.print_indent();
+            } else if !stmts.is_empty() {
                 self.print_newline();
                 self.indent();
                 self.print_block_body(stmts);
@@ -2318,6 +2351,7 @@ pub(crate) mod __gated_printer {
                 }
             }
             self.print(b"}");
+            self.close_exits(exits);
             self.needs_semicolon = false;
         }
 
@@ -2689,16 +2723,23 @@ pub(crate) mod __gated_printer {
                 if let Some(default) = &arg.default {
                     self.print_whitespacer(ws!(b" = "));
                     self.propagate_name_of_binding(arg.binding, default);
-                    self.print_expr(*default, Level::Comma, ExprFlag::none());
+                    self.print_counted_expr(*default, Level::Comma, ExprFlag::none(), None);
                 }
             }
 
+            if self.counts() {
+                self.print_call_counter(!args.is_empty());
+            }
             self.print(b")");
         }
 
         pub(crate) fn print_func(&mut self, func: &G::Fn) {
             let was_in_function = self.is_in_function;
             self.is_in_function |= !func.body.loc.is_empty() || func.name.is_some();
+            let counted = self.enter_function();
+            if func.flags.contains(G::FnFlags::IsGenerator) {
+                self.count_generator_call(&counted, func);
+            }
             self.print_fn_args(
                 Some(func.open_parens_loc),
                 slice_of(func.args),
@@ -2708,7 +2749,15 @@ pub(crate) mod __gated_printer {
             let is_method = func.flags.contains(G::FnFlags::IsUniqueFormalParameters);
             let start = is_method.then(|| self.writer.slice().len());
             let outer_start = core::mem::replace(&mut self.method_body_start, start);
-            self.print_block(func.body.loc, slice_of(func.body.stmts), None);
+            if !func.flags.contains(G::FnFlags::IsGenerator) {
+                self.count_in_body(&counted);
+            }
+            if self.counts() && func.flags.contains(G::FnFlags::IsGenerator) {
+                self.print_counted_generator_body(func.body.loc, slice_of(func.body.stmts));
+            } else {
+                self.print_block(func.body.loc, slice_of(func.body.stmts), None);
+            }
+            self.leave_function(counted);
             self.method_body_start = outer_start;
             self.is_in_function = was_in_function;
         }
@@ -4038,6 +4087,8 @@ pub(crate) mod __gated_printer {
                         && e.optional_chain.is_none();
 
                     let is_indirect = is_unbound_eval || self.must_drop_this(e.kind, &target);
+                    let chain = (self.counts() && e.optional_chain.is_some()).then(|| self.enter_chain());
+                    self.enter_chain_target(&target);
                     self.print_callee(target, false, is_indirect, target_flags);
 
                     if e.optional_chain == Some(js_ast::OptionalChain::Start) {
@@ -4047,11 +4098,18 @@ pub(crate) mod __gated_printer {
                     self.print(b"(");
                     let args = e.args.slice();
 
-                    self.print_call_args(args);
+                    if self.counts() && e.optional_chain == Some(js_ast::OptionalChain::Start) {
+                        self.print_counted_call_args(args);
+                    } else {
+                        self.print_call_args(args);
+                    }
                     if e.close_paren_loc.start > expr.loc.start {
                         self.add_source_mapping(e.close_paren_loc);
                     }
                     self.print(b")");
+                    if let Some(chain) = chain {
+                        self.leave_chain(chain);
+                    }
                     if wrap {
                         self.print(b")");
                     }
@@ -4212,6 +4270,7 @@ pub(crate) mod __gated_printer {
                 ExprData::EDot(e) => {
                     js_ast::prefetch_after(&raw const **e);
                     let is_optional_chain = e.optional_chain == Some(js_ast::OptionalChain::Start);
+                    let chain = (self.counts() && e.optional_chain.is_some()).then(|| self.enter_chain());
 
                     let mut wrap = false;
                     if e.optional_chain.is_none() {
@@ -4239,13 +4298,21 @@ pub(crate) mod __gated_printer {
                         flags -= ExprFlag::ENDS_OPTIONAL_CHAIN;
                     }
 
+                    self.enter_chain_target(&e.target);
                     self.print_expr(
                         e.target,
                         Level::Postfix,
                         (flags & ExprFlag::ENDS_OPTIONAL_CHAIN) | ExprFlag::IsPropertyAccessTarget,
                     );
 
-                    if lexer::is_identifier(&e.name) {
+                    if is_optional_chain && self.counts() {
+                        let counter = self.begin_rest_of_chain();
+                        self.print(b"?.[");
+                        self.print_after_count(counter);
+                        self.add_source_mapping(e.name_loc);
+                        self.print_string_literal_utf8(&e.name, false);
+                        self.print(b")]");
+                    } else if lexer::is_identifier(&e.name) {
                         if is_optional_chain {
                             self.print(b"?.");
                         } else {
@@ -4269,6 +4336,9 @@ pub(crate) mod __gated_printer {
                         self.print(b"]");
                     }
 
+                    if let Some(chain) = chain {
+                        self.leave_chain(chain);
+                    }
                     if wrap {
                         self.print(b")");
                     }
@@ -4309,6 +4379,8 @@ pub(crate) mod __gated_printer {
                         flags -= ExprFlag::ENDS_OPTIONAL_CHAIN;
                     }
 
+                    let chain = (self.counts() && e.optional_chain.is_some()).then(|| self.enter_chain());
+                    self.enter_chain_target(&e.target);
                     self.print_expr(
                         e.target,
                         Level::Postfix,
@@ -4332,6 +4404,14 @@ pub(crate) mod __gated_printer {
                             }
                             self.print_symbol_at(e.index.loc, priv_.ref_);
                         }
+                        _ if is_optional_chain_start && self.counts() => {
+                            let counter = self.begin_rest_of_chain();
+                            self.print(b"[");
+                            self.print_after_count(counter);
+                            self.add_source_mapping(e.index.loc);
+                            self.print_expr(e.index, Level::Comma, ExprFlag::none());
+                            self.print(b")]");
+                        }
                         _ => {
                             self.print(b"[");
                             self.add_source_mapping(e.index.loc);
@@ -4340,6 +4420,9 @@ pub(crate) mod __gated_printer {
                         }
                     }
 
+                    if let Some(chain) = chain {
+                        self.leave_chain(chain);
+                    }
                     if wrap {
                         self.print(b")");
                     }
@@ -4365,12 +4448,13 @@ pub(crate) mod __gated_printer {
                     self.print(b"?");
                     self.print_newline_past_line_limit();
                     self.print_space();
-                    self.print_expr(e.yes, Level::Yield, ExprFlag::none());
+                    self.print_counted_expr(e.yes, Level::Yield, ExprFlag::none(), None);
+                    let yes_end = self.writer.slice().len();
                     self.print_space();
                     self.print(b":");
                     self.print_newline_past_line_limit();
                     self.print_space();
-                    self.print_expr(e.no, Level::Yield, flags & ExprFlag::ForbidIn);
+                    self.print_counted_expr(e.no, Level::Yield, flags & ExprFlag::ForbidIn, Some(yes_end));
                     if wrap {
                         self.print(b")");
                     }
@@ -4391,6 +4475,7 @@ pub(crate) mod __gated_printer {
                     if expr.has_no_side_effects_comment() {
                         self.print_no_side_effects_comment();
                     }
+                    let counted = self.enter_function();
                     if e.is_async {
                         self.add_source_mapping(expr.loc);
                         self.print_space_before_identifier();
@@ -4412,15 +4497,23 @@ pub(crate) mod __gated_printer {
                         if let StmtData::SReturn(ret) = slice_of(e.body.stmts)[0].data {
                             if let Some(val) = &ret.value {
                                 self.arrow_expr_start = self.writer.written();
-                                self.print_expr(*val, Level::Comma, flags & ExprFlag::ForbidIn);
+                                if let Some(function) = &counted {
+                                    self.print_after_count(function.counter);
+                                    self.print_expr(*val, Level::Comma, ExprFlag::none());
+                                    self.print(b")");
+                                } else {
+                                    self.print_expr(*val, Level::Comma, flags & ExprFlag::ForbidIn);
+                                }
                                 was_printed = true;
                             }
                         }
                     }
 
                     if !was_printed {
+                        self.count_in_body(&counted);
                         self.print_block(e.body.loc, slice_of(e.body.stmts), None);
                     }
+                    self.leave_function(counted);
                     self.is_in_function = was_in_function;
 
                     if wrap {
@@ -4445,6 +4538,7 @@ pub(crate) mod __gated_printer {
                         self.print_no_side_effects_comment();
                     }
                     self.print_space_before_identifier();
+                    self.set_function_start(self.writer.slice().len());
                     self.add_source_mapping(expr.loc);
                     if e.func.flags.contains(G::FnFlags::IsAsync) {
                         self.print(b"async ");
@@ -4787,6 +4881,7 @@ pub(crate) mod __gated_printer {
                     }
                 }
                 ExprData::EAwait(e) => {
+                    self.note_suspension();
                     let wrap = level.gte(Level::Prefix);
                     if wrap {
                         self.print(b"(");
@@ -4803,6 +4898,7 @@ pub(crate) mod __gated_printer {
                     }
                 }
                 ExprData::EYield(e) => {
+                    self.note_suspension();
                     let wrap = level.gte(Level::Assign);
                     if wrap {
                         self.print(b"(");
@@ -5547,6 +5643,7 @@ pub(crate) mod __gated_printer {
 
         pub(crate) fn print_property(&mut self, item_in: &G::Property) {
             let mut item = *item_in;
+            let start = self.writer.slice().len();
             if self.dialect != Dialect::Json {
                 if item.kind == G::PropertyKind::Spread {
                     self.print(b"...");
@@ -5711,6 +5808,7 @@ pub(crate) mod __gated_printer {
                     .expect("infallible: prop has value")
                     .data
                 {
+                    self.set_function_start(start);
                     self.print_func(&func.func);
                     return;
                 }
@@ -5719,6 +5817,7 @@ pub(crate) mod __gated_printer {
             if let Some(val) = &item.value {
                 if let ExprData::EFunction(f) = &val.data {
                     if item.flags.contains(js_ast::flags::Property::IsMethod) {
+                        self.set_function_start(start);
                         self.print_func(&f.func);
                         return;
                     }
@@ -5733,6 +5832,9 @@ pub(crate) mod __gated_printer {
             }
 
             if let Some(initial) = &item.initializer {
+                if item.value.is_none() {
+                    self.set_value_start(start);
+                }
                 self.print_property_initializer(&item, *initial);
             }
         }
@@ -5758,7 +5860,8 @@ pub(crate) mod __gated_printer {
             self.print_space();
             self.print(b"=");
             self.print_space();
-            self.print_expr(initial, Level::Comma, ExprFlag::none());
+            let start = self.take_value_start();
+            self.print_counted_expr(initial, Level::Comma, ExprFlag::none(), start);
         }
 
         pub(crate) fn print_binding(&mut self, binding: Binding, tlm: TopLevelAndIsExport) {
@@ -6004,6 +6107,7 @@ pub(crate) mod __gated_printer {
                     if s.func.flags.contains(G::FnFlags::IsExport) {
                         self.print(b"export ");
                     }
+                    self.set_function_start(self.writer.slice().len());
                     self.add_source_mapping(stmt.loc);
                     if s.func.flags.contains(G::FnFlags::IsAsync) {
                         self.print(b"async ");
@@ -6103,6 +6207,7 @@ pub(crate) mod __gated_printer {
                             match &s2.data {
                                 StmtData::SFunction(func) => {
                                     self.print_space_before_identifier();
+                                    self.set_function_start(self.writer.slice().len());
 
                                     if func.func.flags.contains(G::FnFlags::IsAsync) {
                                         self.print(b"async ");
@@ -6378,6 +6483,9 @@ pub(crate) mod __gated_printer {
                     self.record_export_from(s, import_record, printed_type);
                 }
                 StmtData::SLocal(s) => {
+                    if s.kind == S::Kind::KAwaitUsing {
+                        self.note_suspension();
+                    }
                     // `const { a } = await import(…)` whose names are all bound
                     // to exports declares nothing: only the load is left. The
                     // other declarators keep their order around it.
@@ -6415,7 +6523,13 @@ pub(crate) mod __gated_printer {
                     self.print_space_before_identifier();
                     self.add_source_mapping(stmt.loc);
                     self.print(b"do");
+                    let counted_body = self.counts().then(|| {
+                        self.print_counted_body(s.body);
+                        self.print_space();
+                        self.writer.slice().len()
+                    });
                     match s.body.data {
+                        _ if counted_body.is_some() => {}
                         StmtData::SBlock(block) => {
                             self.print_space();
                             self.print_block(
@@ -6438,7 +6552,7 @@ pub(crate) mod __gated_printer {
                     self.print(b"while");
                     self.print_space();
                     self.print(b"(");
-                    self.print_expr(s.test, Level::Lowest, ExprFlag::none());
+                    self.print_counted_expr(s.test, Level::Lowest, ExprFlag::none(), counted_body);
                     self.print(b")");
                     self.print_semicolon_after_statement();
                 }
@@ -6449,14 +6563,16 @@ pub(crate) mod __gated_printer {
                     self.print(b"for");
                     self.print_space();
                     self.print(b"(");
+                    let left_start = self.writer.slice().len();
                     self.print_for_loop_init(s.init, ExprFlag::none());
+                    let left_end = self.writer.slice().len();
                     self.print_space();
                     self.print_space_before_identifier();
                     self.print(b"in");
                     self.print_space();
                     self.print_expr(s.value, Level::Lowest, ExprFlag::none());
                     self.print(b")");
-                    self.print_body(s.body);
+                    self.print_loop_body(s.body, Some((left_start, left_end)));
                 }
                 StmtData::SForOf(s) => {
                     self.print_indent();
@@ -6468,14 +6584,19 @@ pub(crate) mod __gated_printer {
                     }
                     self.print_space();
                     self.print(b"(");
+                    let left_start = self.writer.slice().len();
                     self.print_for_loop_init(s.init, ExprFlag::is_followed_by_of());
+                    let left_end = self.writer.slice().len();
                     self.print_space();
                     self.print_space_before_identifier();
                     self.print(b"of");
                     self.print_space();
                     self.print_expr(s.value, Level::Comma, ExprFlag::none());
                     self.print(b")");
-                    self.print_body(s.body);
+                    if s.is_await {
+                        self.note_suspension();
+                    }
+                    self.print_loop_body(s.body, Some((left_start, left_end)));
                 }
                 StmtData::SWhile(s) => {
                     self.print_indent();
@@ -6484,9 +6605,9 @@ pub(crate) mod __gated_printer {
                     self.print(b"while");
                     self.print_space();
                     self.print(b"(");
-                    self.print_expr(s.test, Level::Lowest, ExprFlag::none());
+                    self.print_counted_expr(s.test, Level::Lowest, ExprFlag::none(), None);
                     self.print(b")");
-                    self.print_body(s.body);
+                    self.print_loop_body(s.body, None);
                 }
                 StmtData::SWith(s) => {
                     self.print_indent();
@@ -6517,6 +6638,7 @@ pub(crate) mod __gated_printer {
                     self.print(b"try");
                     self.print_space();
                     self.print_block(s.body_loc, slice_of(s.body), None);
+                    let try_end = self.writer.slice().len();
 
                     if let Some(catch) = &s.catch {
                         self.print_space();
@@ -6529,15 +6651,24 @@ pub(crate) mod __gated_printer {
                             self.print(b")");
                         }
                         self.print_space();
-                        self.print_block(catch.body_loc, slice_of(catch.body), None);
+                        if self.counts() {
+                            self.print_counted_clause(try_end, catch.body_loc, slice_of(catch.body));
+                        } else {
+                            self.print_block(catch.body_loc, slice_of(catch.body), None);
+                        }
                     }
 
                     if let Some(finally) = &s.finally {
+                        let clause_end = self.writer.slice().len().max(try_end);
                         self.print_space();
                         self.add_source_mapping(finally.loc);
                         self.print(b"finally");
                         self.print_space();
-                        self.print_block(finally.body_loc, slice_of(finally.stmts), None);
+                        if self.counts() {
+                            self.print_counted_clause(clause_end, finally.body_loc, slice_of(finally.stmts));
+                        } else {
+                            self.print_block(finally.body_loc, slice_of(finally.stmts), None);
+                        }
                     }
 
                     self.print_newline();
@@ -6559,18 +6690,18 @@ pub(crate) mod __gated_printer {
                     self.print(b";");
 
                     if let Some(test) = &s.test {
-                        self.print_expr(*test, Level::Lowest, ExprFlag::none());
+                        self.print_counted_expr(*test, Level::Lowest, ExprFlag::none(), None);
                     }
 
                     self.print(b";");
                     self.print_space();
 
                     if let Some(update) = s.update.and_then(|it| self.late_fold_unused(it)) {
-                        self.print_expr(update, Level::Lowest, ExprFlag::none());
+                        self.print_counted_expr(update, Level::Lowest, ExprFlag::none(), None);
                     }
 
                     self.print(b")");
-                    self.print_body(s.body);
+                    self.print_loop_body(s.body, None);
                 }
                 StmtData::SSwitch(s) => {
                     self.print_indent();
@@ -6590,6 +6721,8 @@ pub(crate) mod __gated_printer {
                     for c in slice_of(s.cases).iter() {
                         self.print_semicolon_if_needed();
                         self.print_indent();
+                        let case = self.counts().then(|| (self.writer.slice().len(), self.new_counter()));
+                        let exits = self.exits_mark();
                         self.add_source_mapping(c.loc);
 
                         if let Some(val) = &c.value {
@@ -6608,11 +6741,17 @@ pub(crate) mod __gated_printer {
                         if c_body.len() == 1 {
                             if let StmtData::SBlock(block) = &c_body[0].data {
                                 self.print_space();
+                                if let Some((_, counter)) = case {
+                                    self.count_next_block(counter);
+                                }
                                 self.print_block(
                                     c_body[0].loc,
                                     slice_of(block.stmts),
                                     Some(block.close_brace_loc),
                                 );
+                                if let Some((start, counter)) = case {
+                                    self.add_counted(start, counter);
+                                }
                                 self.print_newline();
                                 continue;
                             }
@@ -6623,12 +6762,22 @@ pub(crate) mod __gated_printer {
                         if must_name_functions && s.cases.len() == 1 {
                             self.print_function_names(c_body);
                         }
+                        if let Some((_, counter)) = case {
+                            self.print_indent();
+                            self.print_count(counter);
+                            self.print_newline();
+                        }
+                        let mut list = coverage::StatementList::default();
                         for st in c_body {
                             if self.can_omit_statement(st) {
                                 continue;
                             }
                             self.print_semicolon_if_needed();
-                            self.print_stmt(*st);
+                            self.print_listed_stmt(&mut list, *st);
+                        }
+                        if let Some((start, counter)) = case {
+                            self.add_counted(start, counter);
+                            self.close_exits(exits);
                         }
                         self.unindent();
                     }
@@ -7040,6 +7189,10 @@ pub(crate) mod __gated_printer {
             self.print(b"(");
             self.print_expr(s.test, Level::Lowest, ExprFlag::none());
             self.print(b")");
+
+            if self.counts() {
+                return self.print_counted_if(s);
+            }
 
             match &s.yes.data {
                 StmtData::SBlock(block) => {
@@ -7495,6 +7648,7 @@ pub(crate) mod __gated_printer {
             source_map_builder: SourceMap::chunk::Builder<'a>,
         ) -> Self {
             Self {
+                counting: opts.counts_executions.then(Box::default),
                 bump,
                 dialect: Dialect::Js,
                 generate_source_map: false,
@@ -8396,11 +8550,18 @@ pub fn print_ast<'a>(
         printer.print_top_level_function_names(tree);
     }
 
+    if printer.counts() {
+        printer.begin_counted_file();
+    }
+    let mut list = coverage::StatementList::default();
     for part in tree.parts.iter() {
         for stmt in slice_of(part.stmts).iter() {
-            printer.print_stmt(*stmt);
+            printer.print_listed_stmt(&mut list, *stmt);
             printer.print_semicolon_if_needed();
         }
+    }
+    if printer.counts() {
+        printer.end_counted_file(source.path.text);
     }
     printer.check_stack_overflow()?;
 

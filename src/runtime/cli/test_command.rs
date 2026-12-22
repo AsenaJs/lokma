@@ -2264,8 +2264,12 @@ impl CommandLineReporter {
         }
     }
 
-    /// `bun test --aot --coverage`: the files that ran as compiled code join those that JSC has counted.
-    pub(crate) fn add_compiled_files_to_coverage(vm: &VirtualMachine) {
+    /// Joins to the report the files that were printed with counters since the last call, and for `bun test --aot
+    /// --coverage` those that ran as compiled code.
+    pub(crate) fn add_files_to_coverage(vm: &VirtualMachine) {
+        ByteRangeMapping::add_instrumented_files(|path| {
+            BunTest__shouldGenerateCodeCoverage(&bun_core::StringView::from_bytes(path))
+        });
         let mut files: Vec<(Vec<u8>, Vec<u64>)> = Vec::new();
         bun_jsc::compiled_program::for_each_counted_file(
             vm.global(),
@@ -2327,9 +2331,7 @@ impl CommandLineReporter {
             });
 
             for entry in byte_ranges {
-                if let Some(report) =
-                    CodeCoverageReport::generate(vm.global(), entry, opts.ignore_sourcemap)
-                {
+                if let Some(report) = CodeCoverageReport::generate(entry, opts.ignore_sourcemap) {
                     each(report);
                 }
             }
@@ -2343,7 +2345,7 @@ impl CommandLineReporter {
         opts: &mut CodeCoverageOptions,
     ) -> bool {
         let _trace = bun::perf::trace("TestCommand.printCodeCoverage");
-        Self::add_compiled_files_to_coverage(vm);
+        Self::add_files_to_coverage(vm);
         if ByteRangeMapping::with_map(|map| map.is_empty()) {
             return true;
         }

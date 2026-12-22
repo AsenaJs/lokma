@@ -2077,6 +2077,7 @@ fn transpile_source_code_of_any_provenance<const DATA_ONLY: bool>(
                     set_breakpoint_on_first_line,
                     runtime_transpiler_cache: if !DATA_ONLY
                         && !disable_transpilying
+                        && !jsc_vm.transpiler.get().options.code_coverage
                         && !RuntimeTranspilerCache::is_disabled_by_env()
                     {
                         Some(&mut cache)

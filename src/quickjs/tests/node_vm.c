@@ -74,6 +74,11 @@ void lk_realm_derive(JSContext *derived, JSContext *from)
 {
 }
 
+bool lk_coverage_define_counters(JSContext *context)
+{
+    return true;
+}
+
 JSContext *lk_realm_default(JSContext *context)
 {
     return ctx;

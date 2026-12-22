@@ -1104,6 +1104,7 @@ dependencies = [
  "bun_options_types",
  "bun_sort",
  "bun_sourcemap",
+ "bun_threading",
  "bun_wyhash",
  "const_format",
  "enum-map",

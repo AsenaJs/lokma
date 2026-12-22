@@ -1,14 +1,12 @@
 use bun_sort::SortByNumber;
 use core::cell::RefCell;
-use core::ffi::{c_int, c_void};
 use std::borrow::Cow;
 
 use bun_collections::VecExt;
 use bun_collections::bit_set::DynamicBitSet;
-use bun_core::ffi::FfiSlice;
 use bun_core::{self, Utf8Bytes};
-use bun_jsc::{JSGlobalObject, JSValue, VM, bun_string_jsc};
-use bun_removable_features::{Feature, is_removed, removable_body_behind_value};
+use bun_js_printer::coverage::{CountedBytes, InstrumentedFile, count_of, take_instrumented_files};
+use bun_jsc::{JSGlobalObject, JSValue, bun_string_jsc};
 use bun_sourcemap::{InternalSourceMap, Ordinal, ParsedSourceMap};
 
 type LinesHits = Vec<u32>;
@@ -16,7 +14,7 @@ type Bitset = DynamicBitSet;
 
 /// Line and function coverage of one source file.
 ///
-/// A line is executable if the source map has code of it in the text JSC compiled, so comments,
+/// A line is executable if the source map has code of it in the text the engine compiled, so comments,
 /// blank lines and types are not. What ran does not change which lines are executable.
 pub struct Report<'a> {
     pub source_url: Cow<'a, [u8]>,
@@ -88,42 +86,20 @@ impl<'a> Report<'a> {
     }
 
     pub fn generate(
-        global_this: &JSGlobalObject,
         byte_range_mapping: &'a ByteRangeMapping,
         ignore_sourcemap_: bool,
     ) -> Option<Report<'a>> {
         bun_jsc::mark_binding();
-        let vm = global_this.vm();
 
-        let mut generator = Generator::default();
-
-        for &source_id in &byte_range_mapping.source_ids {
-            // SAFETY: `vm` is the live VM of `global_this`; the callback runs before the call returns.
-            let ok = unsafe {
-                CodeCoverage__withBlocksAndFunctions(
-                    vm,
-                    source_id,
-                    (&raw mut generator).cast::<c_void>(),
-                    Generator::do_,
-                )
-            };
-            if !ok {
-                return None;
-            }
-        }
-
-        if generator.loads == 0 && byte_range_mapping.compiled.is_none() {
+        if byte_range_mapping.loads.is_empty() && byte_range_mapping.compiled.is_none() {
             return None;
         }
-        if generator.loads > 1 {
-            fold(&mut generator.blocks);
-            fold(&mut generator.function_blocks);
-        }
+        let (blocks, functions) = byte_range_mapping.counted();
 
         Some(bun_core::handle_oom(
             byte_range_mapping.generate_report_from_blocks(
-                &generator.blocks,
-                &generator.function_blocks,
+                &blocks,
+                &functions,
                 ignore_sourcemap_,
             ),
         ))
@@ -532,76 +508,68 @@ pub mod lcov {
     }
 }
 
-unsafe extern "C" {
-    fn CodeCoverage__withBlocksAndFunctions(
-        vm: &VM,
-        source_id: i32,
-        ctx: *mut c_void,
-        cb: extern "C" fn(&mut Generator, FfiSlice<'_, BasicBlockRange>, usize),
-    ) -> bool;
+/// The ranges of one printing of a file, in code units of its output.
+struct Load {
+    blocks: Vec<CountedBytes>,
+    /// Each with the counter of what is around it.
+    functions: Vec<(CountedBytes, u32)>,
+    /// Of the output.
+    length: usize,
 }
 
-/// What JSC recorded for one file, under each of its SourceIDs.
-#[derive(Default)]
-struct Generator {
-    blocks: Vec<BasicBlockRange>,
-    function_blocks: Vec<BasicBlockRange>,
-    /// SourceIDs that had anything compiled.
-    loads: usize,
-}
-
-impl Generator {
-    extern "C" fn do_(
-        this: &mut Generator,
-        all: FfiSlice<'_, BasicBlockRange>,
-        function_start_offset: usize,
-    ) {
-        let all = all.as_slice();
-        let blocks: &[BasicBlockRange] = &all[0..function_start_offset];
-        let function_blocks: &[BasicBlockRange] = &all[function_start_offset..];
-
-        if blocks.is_empty() {
-            return;
+impl Load {
+    /// Printings of one text differ only in which counters they use, and each counter is printed as wide as any.
+    fn is_of_the_same_text(&self, other: &Load) -> bool {
+        fn extent(it: &CountedBytes) -> (u32, u32) {
+            (it.start, it.end)
         }
-
-        this.blocks.extend_from_slice(blocks);
-        this.function_blocks.extend_from_slice(function_blocks);
-        this.loads += 1;
+        self.length == other.length
+            && self.blocks.iter().map(extent).eq(other.blocks.iter().map(extent))
+            && (self.functions.iter().map(|it| extent(&it.0)))
+                .eq(other.functions.iter().map(|it| extent(&it.0)))
     }
 }
 
-/// One range per `[start, end)`, executed if it executed under any SourceID.
-fn fold(ranges: &mut Vec<BasicBlockRange>) {
-    ranges.sort_by_number(|r| (r.start_offset, r.end_offset));
-    ranges.dedup_by(|next, kept| {
-        (next.start_offset, next.end_offset) == (kept.start_offset, kept.end_offset) && {
-            kept.has_executed |= next.has_executed;
-            kept.execution_count = kept.execution_count.saturating_add(next.execution_count);
-            true
+/// By byte offset: how many code units are in front of it. `None`: as many as bytes.
+fn units_before(text: &[u8]) -> Option<Vec<u32>> {
+    (!text.is_ascii()).then(|| {
+        let mut before = Vec::with_capacity(text.len() + 1);
+        let mut units = 0u32;
+        for &byte in text {
+            before.push(units);
+            units += match byte {
+                0x80..=0xBF => 0,
+                0xF0..=0xFF => 2,
+                _ => 1,
+            };
         }
-    });
+        before.push(units);
+        before
+    })
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct BasicBlockRange {
-    start_offset: c_int,
-    end_offset: c_int,
-    has_executed: bool,
-    execution_count: usize,
+fn units_at(before: &Option<Vec<u32>>, offset: u32) -> u32 {
+    match before {
+        Some(before) => before
+            .get(offset as usize)
+            .or_else(|| before.last())
+            .copied()
+            .unwrap_or(0),
+        None => offset,
+    }
 }
 
 pub struct ByteRangeMapping {
-    /// A bit for each code unit of the text JSC compiled, which is what JSC's offsets and the
+    /// A bit for each code unit of the text the engine compiled, which is what the ranges and the
     /// source map's generated columns count. Set if the unit can make its line executable:
     /// not white space, `{` or `}`, or marked as a brace of an object literal. The text itself is
     /// only borrowed while this is made.
     executable_units: Bitset,
     /// Code unit offset of the first unit of each line of the text.
     line_starts: Vec<u32>,
-    /// JSC records coverage per `SourceProvider`, and each load of the file makes one.
-    pub(crate) source_ids: Vec<i32>,
-    /// Of the text.
+    /// Each printing of the file has counters of its own.
+    loads: Vec<Load>,
+    /// Of the text that `bun test --aot` found the file to be loaded as.
     source_hash: u64,
     pub source_url: Utf8Bytes<'static>,
     /// `bun test --aot --coverage`: JSC has compiled no text of the file, or not every time it was loaded.
@@ -636,29 +604,8 @@ impl CompiledCounts {
     /// that the transpiler makes and calls where it stands; `o <start> <end> <offset>` for text that the transpiler prints a second time where the text at the offset runs: it ran as often as the place that ran most;
     /// `r <start> <end> <offset>` for the value of a constant that is read at the offset: see `PlacesOfMappings`.
     fn parse(ranges: &[u8], counts: &[u64], text: &[u8]) -> Option<CompiledCounts> {
-        // By byte offset: how many code units are in front of it.
-        let units_before: Option<Vec<u32>> = (!text.is_ascii()).then(|| {
-            let mut before = Vec::with_capacity(text.len() + 1);
-            let mut units = 0u32;
-            for &byte in text {
-                before.push(units);
-                units += match byte {
-                    0x80..=0xBF => 0,
-                    0xF0..=0xFF => 2,
-                    _ => 1,
-                };
-            }
-            before.push(units);
-            before
-        });
-        let in_units = |offset: u32| match &units_before {
-            Some(before) => before
-                .get(offset as usize)
-                .or_else(|| before.last())
-                .copied()
-                .unwrap_or(0),
-            None => offset,
-        };
+        let before = units_before(text);
+        let in_units = |offset: u32| units_at(&before, offset);
         let count_of = |counter: usize| {
             u32::try_from(counts.get(counter).copied().unwrap_or(0)).unwrap_or(u32::MAX)
         };
@@ -833,10 +780,49 @@ impl ByteRangeMapping {
         MAP.with_borrow(f)
     }
 
+    /// The ranges of all loads, a range of one extent once, and the functions that are known of.
+    fn counted(&self) -> (Vec<CountedRange>, Vec<CountedRange>) {
+        let counted = |it: &CountedBytes, count: u32| CountedRange {
+            range: ByteRange {
+                start: it.start,
+                end: it.end,
+            },
+            count,
+        };
+        let mut blocks: Vec<CountedRange> = (self.loads.iter())
+            .flat_map(|load| load.blocks.iter())
+            .map(|it| counted(it, count_of(it.counter)))
+            .collect();
+        let mut functions: Vec<(CountedRange, u32)> = (self.loads.iter())
+            .flat_map(|load| load.functions.iter())
+            .map(|(it, maker)| (counted(it, count_of(it.counter)), count_of(*maker)))
+            .collect();
+        blocks.sort_by_number(|block| block.range);
+        blocks.dedup_by(|next, kept| {
+            next.range == kept.range && {
+                kept.count = kept.count.saturating_add(next.count);
+                true
+            }
+        });
+        functions.sort_by_number(|(function, _)| function.range);
+        functions.dedup_by(|next, kept| {
+            next.0.range == kept.0.range && {
+                kept.0.count = kept.0.count.saturating_add(next.0.count);
+                kept.1 = kept.1.saturating_add(next.1);
+                true
+            }
+        });
+        let known = (functions.into_iter())
+            .filter(|&(function, maker)| maker > 0 || function.count > 0)
+            .map(|(function, _)| function)
+            .collect();
+        (blocks, known)
+    }
+
     pub(crate) fn generate_report_from_blocks(
         &self,
-        blocks: &[BasicBlockRange],
-        function_blocks: &[BasicBlockRange],
+        blocks: &[CountedRange],
+        function_blocks: &[CountedRange],
         ignore_sourcemap: bool,
     ) -> Result<Report<'_>, bun_alloc::AllocError> {
         let source_url = self.source_url.slice();
@@ -851,28 +837,9 @@ impl ByteRangeMapping {
             saved_source_map()
         };
 
-        let mut blocks: Vec<CountedRange> =
-            blocks.iter().filter_map(CountedRange::from_jsc).collect();
-        blocks.sort_by_number(|block| block.range);
-
+        let mut blocks: Vec<CountedRange> = blocks.to_vec();
         let source_len = u32::try_from(self.executable_units.bit_length()).expect("int cast");
-        let mut functions: Vec<CountedRange> = Vec::with_capacity(function_blocks.len());
-        for function in function_blocks {
-            let Some(mut function) = CountedRange::from_jsc(function) else {
-                continue;
-            };
-            // JSC does not count calls. The function's first block runs once per call.
-            if function.count > 0 {
-                let first = blocks.partition_point(|b| b.range.start < function.range.start);
-                if let Some(entry) = blocks.get(first)
-                    && entry.range.start < function.range.end
-                {
-                    function.count = entry.count;
-                }
-            }
-            functions.push(function);
-        }
-        functions.sort_by_number(|function| function.range);
+        let mut functions: Vec<CountedRange> = function_blocks.to_vec();
 
         let counts = ExecutionCounts::new(&blocks, &functions);
         let mut lines = LineCounts::default();
@@ -974,8 +941,8 @@ impl ByteRangeMapping {
             }
         }
 
-        // A function the source does not have, such as the CommonJS wrapper or what stands in for a
-        // decorated `#private` member, is a range of JSC's like any function.
+        // A function the source does not have, such as what stands in for a decorated `#private`
+        // member, is a range like any function.
         if let Some(source_map) = source_map.as_deref() {
             functions.retain(|function| {
                 let (line, column) = self.line_and_column_of(function.range.start);
@@ -1068,7 +1035,6 @@ impl ByteRangeMapping {
     pub(crate) fn compute(
         source: &bun_core::String,
         source_hash: u64,
-        source_id: i32,
         source_url: Utf8Bytes<'static>,
     ) -> ByteRangeMapping {
         let (line_starts, executable_units) = if source.is_utf16() {
@@ -1079,7 +1045,7 @@ impl ByteRangeMapping {
         ByteRangeMapping {
             executable_units,
             line_starts,
-            source_ids: vec![source_id],
+            loads: Vec::new(),
             source_hash,
             source_url,
             compiled: None,
@@ -1101,7 +1067,51 @@ impl ByteRangeMapping {
         };
         MAP.with_borrow_mut(|map| {
             let path = &bun_core::StringView::from_bytes(path);
-            find_or_insert(map, path, transpiled, None, already_bundled).compiled = Some(compiled);
+            find_or_insert(map, path, transpiled, already_bundled).compiled = Some(compiled);
+        });
+    }
+
+    /// Takes the files that were printed with counters since the last call. `is_wanted` leaves out those that coverage
+    /// is not asked for.
+    pub fn add_instrumented_files(is_wanted: impl Fn(&[u8]) -> bool) {
+        for file in take_instrumented_files() {
+            if is_wanted(&file.path) {
+                Self::add_instrumented_file(file);
+            }
+        }
+    }
+
+    fn add_instrumented_file(file: InstrumentedFile) {
+        let before = units_before(&file.code);
+        let in_units = |it: CountedBytes| CountedBytes {
+            start: units_at(&before, it.start),
+            end: units_at(&before, it.end),
+            counter: it.counter,
+        };
+        let load = Load {
+            blocks: file.blocks.into_iter().map(in_units).collect(),
+            functions: (file.functions.into_iter())
+                .map(|function| (in_units(function.range), function.maker))
+                .collect(),
+            length: file.code.len(),
+        };
+        let source_url = bun_core::String::clone_utf8(&file.path).into_utf8();
+        let text = bun_core::String::clone_utf8(&file.code);
+        MAP.with_borrow_mut(|map| {
+            let hash = bun_wyhash::hash(source_url.slice());
+            // Another text replaces the entry: the line table and the saved source map describe one text.
+            if let Some(existing) = map.get_mut(&hash)
+                && (existing.loads.last()).is_some_and(|last| last.is_of_the_same_text(&load))
+            {
+                existing.loads.push(load);
+                return;
+            }
+            let compiled = map.get_mut(&hash).and_then(|existing| existing.compiled.take());
+            let mut new_value = ByteRangeMapping::compute(&text, 0, source_url);
+            new_value.set_object_braces_executable(&file.code, false);
+            new_value.compiled = compiled;
+            new_value.loads.push(load);
+            map.insert(hash, new_value);
         });
     }
 
@@ -1200,18 +1210,6 @@ struct CountedRange {
     count: u32,
 }
 
-impl CountedRange {
-    /// JSC's ranges include their end. The program of an empty file ends at -1.
-    fn from_jsc(range: &BasicBlockRange) -> Option<CountedRange> {
-        let start = u32::try_from(range.start_offset).ok()?;
-        let end = u32::try_from(range.end_offset).ok()?.checked_add(1)?;
-        Some(CountedRange {
-            range: ByteRange { start, end },
-            count: u32::try_from(range.execution_count).unwrap_or(u32::MAX),
-        })
-    }
-}
-
 fn split_executed(
     ranges: &[CountedRange],
 ) -> Result<(Vec<ByteRange>, Bitset), bun_alloc::AllocError> {
@@ -1224,8 +1222,7 @@ fn split_executed(
     Ok((ranges.iter().map(|range| range.range).collect(), executed))
 }
 
-/// How often each code unit of a text ran: as often as the smallest of JSC's ranges that holds
-/// it, which is how `ControlFlowProfiler::findBasicBlockAtTextOffset` reads them.
+/// How often each code unit of a text ran: as often as the smallest range that holds it.
 struct ExecutionCounts {
     /// `(offset, count)`: the count from `offset` up to the next step's. `None`: in no range.
     steps: Vec<(u32, Option<u32>)>,
@@ -1301,32 +1298,11 @@ impl LineCounts {
     }
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn ByteRangeMapping__generate(
-    str_: &bun_core::String,
-    source_contents_str: &bun_core::String,
-    source_id: i32,
-    already_bundled: bool,
-) {
-    removable_body_behind_value!(CodeCoverage, {
-        MAP.with_borrow_mut(|map| {
-            find_or_insert(
-                map,
-                str_,
-                source_contents_str,
-                Some(source_id),
-                already_bundled,
-            );
-        });
-    })
-}
-
-/// The entry of the file with that text, which JSC knows under `source_id` too.
+/// The entry of the file with that text.
 fn find_or_insert<'a>(
     map: &'a mut ByteRangeMappingHashMap,
     str_: &bun_core::String,
     source_contents_str: &bun_core::String,
-    source_id: Option<i32>,
     already_bundled: bool,
 ) -> &'a mut ByteRangeMapping {
     let source_url = str_.clone().into_utf8();
@@ -1334,50 +1310,16 @@ fn find_or_insert<'a>(
     let source_contents = source_contents_str.to_utf8();
     let source_hash = bun_wyhash::hash(source_contents.slice());
 
-    // Another text replaces the entry: the line table and the saved source map describe one text.
     if let Some(existing) = map.get_mut(&hash)
-        && existing.source_hash == source_hash
+        && (existing.source_hash == source_hash || !existing.loads.is_empty())
     {
-        existing.source_ids.extend(source_id);
         return existing;
     }
 
-    let mut new_value = ByteRangeMapping::compute(source_contents_str, source_hash, 0, source_url);
-    new_value.source_ids.clear();
-    new_value.source_ids.extend(source_id);
-    // `node:inspector` turns the profiler on too. Nothing is marked for it.
-    if bun_jsc::VirtualMachine::VirtualMachine::get()
-        .transpiler
-        .get()
-        .options
-        .code_coverage
-    {
-        new_value.set_object_braces_executable(source_contents.slice(), already_bundled);
-    }
+    let mut new_value = ByteRangeMapping::compute(source_contents_str, source_hash, source_url);
+    new_value.set_object_braces_executable(source_contents.slice(), already_bundled);
     map.insert(hash, new_value);
     map.get_mut(&hash).unwrap()
-}
-
-/// For a provider that wraps another one. `module._compile()` wraps a text of its own.
-#[unsafe(no_mangle)]
-extern "C" fn ByteRangeMapping__addSourceID(
-    source_url: &bun_core::String,
-    source_contents: &bun_core::String,
-    source_id: i32,
-) {
-    // `node:inspector` turns the profiler on too.
-    if is_removed(Feature::CodeCoverage) {
-        return;
-    }
-    removable_body_behind_value!(CodeCoverage, {
-        MAP.with_borrow_mut(|map| {
-            if let Some(this) = find(map, source_url)
-                && this.source_hash == bun_wyhash::hash(source_contents.to_utf8().slice())
-            {
-                this.source_ids.push(source_id);
-            }
-        });
-    })
 }
 
 fn find<'a>(
@@ -1390,6 +1332,10 @@ fn find<'a>(
     map.get_mut(&bun_wyhash::hash(path.to_utf8().slice()))
 }
 
+unsafe extern "C" {
+    safe fn BunTest__shouldGenerateCodeCoverage(source_url: &bun_core::String) -> bool;
+}
+
 /// The table row of `source_url`. `undefined`: nothing compiled yet. `null`: not instrumented.
 #[unsafe(no_mangle)]
 extern "C" fn ByteRangeMapping__findExecutedLines(
@@ -1398,10 +1344,12 @@ extern "C" fn ByteRangeMapping__findExecutedLines(
     ignore_sourcemap: bool,
 ) -> JSValue {
     let mut buf: Vec<u8> = Vec::new();
+    ByteRangeMapping::add_instrumented_files(|path| {
+        BunTest__shouldGenerateCodeCoverage(&bun_core::StringView::from_bytes(path))
+    });
     let written = MAP.with_borrow_mut(|map| {
         let this = find(map, source_url).ok_or(JSValue::NULL)?;
-        let report =
-            Report::generate(global_this, this, ignore_sourcemap).ok_or(JSValue::UNDEFINED)?;
+        let report = Report::generate(this, ignore_sourcemap).ok_or(JSValue::UNDEFINED)?;
         let thresholds = Fraction::default();
         Ok(text::write_format::<false>(
             &report,
@@ -1430,7 +1378,7 @@ extern "C" fn ByteRangeMapping__findExecutedLines(
 // writers and the test runner share one definition.
 pub use bun_options_types::code_coverage_options::Fraction;
 
-/// A basic block or function as `[start, end)` code unit offsets into the text JSC compiled, so
+/// A basic block or function as `[start, end)` code unit offsets into the text the engine compiled, so
 /// it identifies the same block across processes that loaded the same file.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ByteRange {

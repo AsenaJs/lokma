@@ -232,6 +232,9 @@ LkValue lk_builtin_module(JSContext *ctx, uint32_t id);
 /// How many times this process has compiled a built-in module from its text, in any thread. One that throws when it runs
 /// counts too.
 uint32_t lk_builtin_modules_compiled(void);
+
+/// How many built-in modules this process loaded from bytecode. None: the loader takes each from its text.
+uint32_t lk_builtin_modules_from_bytecode(void);
 /// A function of src/js/builtins by its name, one per context. LK_EMPTY: it threw, or there is none.
 LkValue lk_builtin_function(JSContext *ctx, const char *name);
 /// The symbol of `$name`. It belongs to the runtime.

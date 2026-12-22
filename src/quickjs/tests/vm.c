@@ -61,6 +61,15 @@ static const char *text_of(JSContext *ctx, LkValue value)
     return text;
 }
 
+uint32_t *Bun__coverageCounters(size_t *length)
+{
+    return NULL;
+}
+
+void Bun__enableCoverageCounters(void)
+{
+}
+
 void *Bun__getVM(void)
 {
     return (void *)0x1234567890ull;

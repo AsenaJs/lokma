@@ -792,7 +792,7 @@ fn worker_flush_aggregates(
 
     if coverage.enabled {
         let mut encoded: Vec<u8> = Vec::new();
-        CommandLineReporter::add_compiled_files_to_coverage(vm);
+        CommandLineReporter::add_files_to_coverage(vm);
         CommandLineReporter::for_each_coverage_report(vm, coverage, |report| {
             encoded.clear();
             code_coverage::wire::encode(&report, &mut encoded);

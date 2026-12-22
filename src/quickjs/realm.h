@@ -55,6 +55,10 @@ bool lk_temporal_define_date(JSContext *ctx);
 /// Notes that script of `from` has made `derived`, a context of `node:vm`: it is retired together with `from`.
 void lk_realm_derive(JSContext *derived, JSContext *from);
 
+/// Gives `ctx` the global array that the code of `bun test --coverage` counts in, if coverage is on. False with an
+/// exception.
+bool lk_coverage_define_counters(JSContext *ctx);
+
 /// `bun -e` and `bun -p`: the value of the last statement of the entry point is kept.
 bool lk_realm_is_for_eval(JSContext *ctx);
 
