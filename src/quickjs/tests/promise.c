@@ -981,6 +981,31 @@ static void what_is_left_at_exit_is_let_go(void)
     CHECK(retained_handles == 1);
 }
 
+static void a_retired_realm_runs_no_jobs(void)
+{
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    JSValue global = JS_GetGlobalObject(other);
+    give("other", lk_peek(global));
+    JS_FreeValue(other, global);
+    static const char late[] = "var ran = [], settle, promise = new Promise(resolve => settle = resolve), noting = what => () => { ran.push(what) };"
+                               "promise.then(noting('arrow')); promise.then(noting('bound').bind(1)); promise.then(noting('early'));"
+                               "(async () => { await promise; ran.push('await') })(); Promise.resolve().then(noting('queued'))";
+    JS_FreeValue(other, JS_Eval(other, late, strlen(late), "late", JS_EVAL_TYPE_GLOBAL));
+    lk_context(other)->is_retired = true;
+    js("var here = 0; Promise.resolve().then(() => here++); other.settle(); Promise.resolve().then(() => here++)");
+    lk_queue_microtask(ctx, js("other.noting('microtask')"), 0, NULL);
+    js("Promise.resolve({ then: other.noting('thenable') }); other.promise.then(() => here++)");
+    CHECK(lk_run_jobs(rt));
+    CHECK(holds("here === 3"));
+    CHECK(holds("other.ran.join() === ''"));
+    lk_context(other)->is_retired = false;
+    js("Promise.resolve().then(other.noting('again')); 0");
+    CHECK(lk_run_jobs(rt));
+    CHECK(holds("other.ran.join() === 'again'"));
+    js("delete globalThis.other");
+    lk_context_destroy(other);
+}
+
 RUN_TESTS({ "set up", set_up },
     { "creates settled promises", creates_settled_promises },
     { "settles once", settles_once },
@@ -996,6 +1021,7 @@ RUN_TESTS({ "set up", set_up },
     { "reading a derived rejection handles it", reading_a_derived_rejection_handles_it },
     { "a report can read the next rejection", a_report_can_read_the_next_rejection },
     { "another realm can go away", another_realm_can_go_away },
+    { "a retired realm runs no jobs", a_retired_realm_runs_no_jobs },
     { "a handled promise is not reported", a_handled_promise_is_not_reported },
     { "a report can reject and throw", a_report_can_reject_and_throw },
     { "holds rejections back", holds_rejections_back },
