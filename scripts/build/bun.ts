@@ -22,6 +22,7 @@ import { generateDepVersionsHeader } from "./depVersionsHeader.ts";
 import { allDeps } from "./deps/index.ts";
 import { lolhtml } from "./deps/lolhtml.ts";
 import { rustArgon2 } from "./deps/rust-argon2.ts";
+import { aotEngineSources } from "./deps/aot-sources.ts";
 import { jscPrograms, webkitEngineSources } from "./deps/webkit.ts";
 import { assert } from "./error.ts";
 import {
@@ -160,7 +161,12 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
 
   // ─── Step 1: codegen + rust ───
   // Emitted before the deps: scheduling ties go by emission order, and the Rust crate chain is the critical path (see the compile pool in compile.ts).
-  const codegen = emitCodegen(n, cfg, sources, webkitEngineSources(cfg));
+  const codegen = emitCodegen(
+    n,
+    cfg,
+    sources,
+    cfg.engine === "quickjs" ? aotEngineSources(cfg) : webkitEngineSources(cfg),
+  );
   const depsByName = new Map<DepName, ResolvedDep>();
 
   // Each Rust crate produces an rlib the link takes beside the C/C++
@@ -244,10 +250,13 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
   n.phony(headersReady, [...codegen.cppAll, ...depHeaders]);
 
   // ─── Step 4: PCH ───
-  const pchOut = pch(n, cfg, "src/jsc/bindings/root-pch.h", {
-    flags: cxxFlagsFull,
-    orderOnlyInputs: [headersReady],
-  });
+  const pchOut =
+    cfg.engine === "quickjs"
+      ? undefined
+      : pch(n, cfg, "src/jsc/bindings/root-pch.h", {
+          flags: cxxFlagsFull,
+          orderOnlyInputs: [headersReady],
+        });
 
   // ─── Step 5: compile C/C++ ───
 
@@ -258,7 +267,7 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
   // separate — those are already large single TUs and bundling them would
   // serialize work. Always called so stale bundles are pruned even with
   // --unifiedSources=false.
-  const split = generateUnifiedSources(n, cfg, sources.cxx);
+  const split = generateUnifiedSources(n, cfg, cfg.engine === "quickjs" ? sources.engineFreeCxx : sources.cxx);
   const cxxSources = [...split.unified, ...split.standalone];
   const cSources = [...sources.c];
 
@@ -301,7 +310,7 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
   noPchSources.add(resolve(cfg.cwd, "src/jsc/bindings/highway_zstd_stages.cpp"));
 
   // Codegen .cpp files — compiled like regular sources.
-  cxxSources.push(...codegen.cppSources);
+  if (cfg.engine !== "quickjs") cxxSources.push(...codegen.cppSources);
 
   // Compile all .cpp with PCH.
   // Emit compile_commands.json entries for the ORIGINAL bundled .cpp files
@@ -324,7 +333,7 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
     const opts: Parameters<typeof cxx>[3] = {
       flags: [...cxxFlagsFull, ...extraFlags],
     };
-    if (!noPchSources.has(src)) {
+    if (pchOut !== undefined && !noPchSources.has(src)) {
       // Waits for the headers through the PCH.
       opts.pch = pchOut.pch;
       opts.pchHeader = pchOut.wrapperHeader;
@@ -335,9 +344,12 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
     cxxObjects.push(object);
     if (codegen.builtinTableSources.includes(src)) builtinTableObjects.push(object);
   }
-  const aotNativeTestObjects = sources.aotNativeTests.map(src =>
-    cxx(n, cfg, src, { flags: cxxFlagsFull, pch: pchOut.pch, pchHeader: pchOut.wrapperHeader }),
-  );
+  const aotNativeTestObjects =
+    pchOut === undefined
+      ? []
+      : sources.aotNativeTests.map(src =>
+          cxx(n, cfg, src, { flags: cxxFlagsFull, pch: pchOut.pch, pchHeader: pchOut.wrapperHeader }),
+        );
 
   // Compile all .c files. No PCH.
   const cObjects = cSources.map(src => cc(n, cfg, src, { flags: cFlagsFull, orderOnlyInputs: [headersReady] }));
@@ -348,12 +360,14 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
   // input: `.incbin` is opaque to depfiles, and the `.S` itself rarely changes.
   // cFlagsFull carries --target/--sysroot/-march so a cross-compile's
   // preprocessor picks the right __APPLE__/_WIN32 branch and object format.
-  cObjects.push(
-    cc(n, cfg, codegen.internalModulesAsm, {
-      flags: cFlagsFull,
-      implicitInputs: [codegen.internalModulesBin],
-    }),
-  );
+  if (cfg.engine !== "quickjs") {
+    cObjects.push(
+      cc(n, cfg, codegen.internalModulesAsm, {
+        flags: cFlagsFull,
+        implicitInputs: [codegen.internalModulesBin],
+      }),
+    );
+  }
   if (codegen.builtinSourcesArchive !== undefined) {
     cObjects.push(
       cc(n, cfg, resolve(cfg.cwd, "src", "builtin_sources", "archive.S"), {
@@ -398,7 +412,9 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
     validations: [...depChecks, ...postLinkChecks(cfg, exeName)],
   });
 
-  emitJscPrograms(n, cfg, depsByName, rust, headersReady, builtinTableObjects, aotNativeTestObjects);
+  if (cfg.engine !== "quickjs") {
+    emitJscPrograms(n, cfg, depsByName, rust, headersReady, builtinTableObjects, aotNativeTestObjects);
+  }
 
   // ─── Step 7: post-link (strip, dsymutil, smoke test) ───
   const { strippedExe, dsym } = emitPostLink(n, cfg, exe, exeName, flags.stripflags, [

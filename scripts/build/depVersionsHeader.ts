@@ -47,7 +47,7 @@ function computeVersions(cfg: Config): [string, string][] {
   // ─── Deps: derived from allDeps source definitions ───
   // Single source of truth — bumping deps/<name>.ts updates this.
   for (const dep of allDeps) {
-    if (dep.versionMacro === undefined) continue;
+    if (dep.versionMacro === undefined || (dep.name === "WebKit" && cfg.engine !== "jsc")) continue;
     const source = dep.source(cfg);
     const id = sourceIdentifier(source);
     // WebKit special case: prebuilt.identity carries the artifact suffix, but

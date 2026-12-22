@@ -370,12 +370,14 @@ export interface Provides {
  */
 export type DepName =
   | "WebKit"
+  | "aot-sources"
   | "boringssl"
   | "highway"
   | "lolhtml"
   | "lsqpack"
   | "lsquic"
   | "nodejs"
+  | "quickjs"
   | "rust-argon2"
   | "sqlite"
   | "tinycc";
