@@ -9,6 +9,9 @@
 #endif
 
 #define MODULE_PLACEHOLDER "\x01"
+/// `DiagnosticsHook::ModuleRequire` and `ModuleImport` of src/jsc/diagnostics_channel.rs.
+#define MODULE_HOOK_REQUIRE 5
+#define MODULE_HOOK_IMPORT 6
 #define MODULE_WRAPPER_START "(function(exports,require,module,__filename,__dirname){"
 #define MODULE_WRAPPER_END "})"
 
@@ -137,6 +140,7 @@ BunString URL__fileSystemPath(const void *url);
 EncodedSlice URL__queryWithLeadingQuestionMark(const void *url);
 void URL__setQuery(void *url, const EncodedSlice *query);
 BunString URL__href(const void *url);
+LkValue Bun__diagnosticsHook(JSContext *ctx, uint8_t which);
 BunString URL__getFileURLString(const BunString *path);
 BunString URL__pathFromFileURL(const BunString *url);
 BunString URL__getHrefJoin(const BunString *base, const BunString *relative, bool exclude_fragment);
@@ -1607,7 +1611,8 @@ static bool module_object_load(JSContext *ctx, ModuleState *state, JSValueConst 
 
 static bool module_object_run_for_import(JSContext *ctx, ModuleState *state, JSValueConst module, ModuleSource *source)
 {
-    JSValueConst hook = state->values[MODULE_EVALUATION_HOOK];
+    LkValue traced = Bun__diagnosticsHook(ctx, MODULE_HOOK_REQUIRE);
+    JSValueConst hook = traced == LK_EMPTY ? state->values[MODULE_EVALUATION_HOOK] : lk_decode(traced);
     LkInstance *instance = module_instance(ctx, module);
     ModuleObject *native = module_native(instance);
     if (!JS_IsFunction(ctx, hook) || native->has_evaluated)
@@ -1683,6 +1688,7 @@ static void module_entry_forget(JSContext *ctx, ModuleEntry *entry)
 }
 
 static void module_load_fail(JSContext *ctx, ModuleLoad *load);
+static JSValue module_meta_url(JSContext *ctx, JSValueConst key);
 
 static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *load);
 
@@ -2900,6 +2906,24 @@ static JSValue module_require_esm(JSContext *ctx, ModuleState *state, JSAtom key
     return result;
 }
 
+/// What `traceImportCall` of NodeDiagnosticsChannel.cpp does before the load: tells the subscribers of
+/// `module.import` and returns the function that is given the promise of the `import()`.
+static JSValue module_trace_import(JSContext *ctx, LkValue hook, JSValueConst referrer, JSValueConst specifier)
+{
+    LkStringView view;
+    if (!lk_view(ctx, referrer, &view))
+        return JS_EXCEPTION;
+    bool is_builtin = !view.length || module_is_text(&view, "native") || module_has_prefix(&view, "builtin://")
+        || module_has_prefix(&view, "node:") || module_has_prefix(&view, "bun:") || module_has_prefix(&view, "internal:");
+    JSValue parent = is_builtin ? JS_UNDEFINED : module_meta_url(ctx, referrer);
+    if (JS_IsException(parent))
+        return parent;
+    JSValueConst arguments[] = { parent, specifier };
+    JSValue finish = JS_Call(ctx, lk_decode(hook), JS_UNDEFINED, 2, arguments);
+    JS_FreeValue(ctx, parent);
+    return finish;
+}
+
 static void module_dynamic_import(JSContext *ctx, const char *basename, const char *filename, JSValue token, JSValueConst attributes, void *opaque)
 {
     LkRuntime *runtime = lk_runtime(ctx);
@@ -2907,18 +2931,39 @@ static void module_dynamic_import(JSContext *ctx, const char *basename, const ch
     ModuleState *state = module_state(ctx);
     JSAtom referrer = JS_NewAtomLen(ctx, basename, lk_module_key_length(basename, strlen(basename)));
     JSValue specifier = JS_NewString(ctx, filename);
-    ModuleEntry *entry = JS_IsException(specifier) || referrer == JS_ATOM_NULL ? NULL : module_entry_resolve(ctx, state, specifier, attributes, referrer, false);
-    JSValue error = entry ? JS_UNDEFINED : JS_GetException(ctx);
     JSValue resolve = JS_GetProperty(ctx, token, JS_ATOM_resolve);
     JSValue reject = JS_GetProperty(ctx, token, JS_ATOM_reject);
     JS_FreeValue(ctx, token);
+    JSValue finish = JS_UNDEFINED;
+    JSValue promise = JS_UNDEFINED;
+    LkValue traced = Bun__diagnosticsHook(ctx, MODULE_HOOK_IMPORT);
+    if (traced != LK_EMPTY && !JS_IsException(specifier) && referrer != JS_ATOM_NULL) {
+        promise = JS_DupValue(ctx, JS_VALUE_GET_OBJ(resolve)->u.promise_function_data->promise);
+        JSValue referrer_name = JS_AtomToValue(ctx, referrer);
+        finish = JS_IsException(referrer_name) ? JS_EXCEPTION : module_trace_import(ctx, traced, referrer_name, specifier);
+        JS_FreeValue(ctx, referrer_name);
+    }
+    bool is_traced_off = JS_IsException(finish);
+    ModuleEntry *entry = is_traced_off || JS_IsException(specifier) || referrer == JS_ATOM_NULL ? NULL : module_entry_resolve(ctx, state, specifier, attributes, referrer, false);
+    JSValue error = entry ? JS_UNDEFINED : JS_GetException(ctx);
     bool is_loading = entry && module_load_into(ctx, state, entry, resolve, js_dup(reject));
     if (entry && !is_loading)
         error = JS_GetException(ctx);
     if (!entry)
         JS_FreeValue(ctx, resolve);
+    if (JS_IsFunction(ctx, finish)) {
+        JSValue done = JS_Call(ctx, finish, JS_UNDEFINED, 1, vc(&promise));
+        if (JS_IsException(done)) {
+            JSValue thrown = JS_GetException(ctx);
+            JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&thrown)));
+            JS_FreeValue(ctx, thrown);
+        }
+        JS_FreeValue(ctx, done);
+    }
     if (!is_loading)
         JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&error)));
+    JS_FreeValue(ctx, finish);
+    JS_FreeValue(ctx, promise);
     JS_FreeValue(ctx, reject);
     JS_FreeValue(ctx, error);
     JS_FreeValue(ctx, specifier);
@@ -4579,6 +4624,13 @@ static bool module_make_require_functions(JSContext *ctx, ModuleState *state)
     if (!JS_IsException(require))
         JS_FreeValue(ctx, require);
     return false;
+}
+
+/// One more function that does what the `require` of a module does, for `diagnostics_channel` to call
+/// whatever `Module.prototype.require` has become.
+LkValue createOriginalRequireFunction(JSContext *ctx)
+{
+    return lk_own(ctx, lk_new_host_function(ctx, "require", 1, module_overridable_require_host, false));
 }
 
 JSValue lk_module_overridable_require(JSContext *ctx)
