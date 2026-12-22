@@ -45,6 +45,11 @@ There is one engine instance per thread. Its end closes every scope that is stil
 - `ignoresAssignment` shows a setter in the property descriptor. The engine has no accessor without a setter that takes an assignment in silence.
 
 `src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table. It refuses a table with a row that no lazy property makes, such as a constructor or a `CustomAccessor`: 5 of the 10 tables convert.
+## `process`
+
+`glue/process.c` makes it, over the functions of `src/jsc/process.rs` and `src/runtime/node/node_process*.rs`. An object has one class, and `process` needs two things that a class gives: it is an instance of the native `EventEmitter`, and its properties are made at the first read. So it is the instance, and the lazy properties are on a second object that script never gets. The class of `EventEmitter` has exotic methods that pass every question about an own property on to that object. Its other instances behave as without them.
+
+A property whose maker throws is reported and `undefined` from then on, as with JavaScriptCore. `process.versions` names neither `webkit` nor `icu` and `unicode`.
 
 ## Bun's own modules
 
