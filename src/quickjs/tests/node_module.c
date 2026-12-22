@@ -98,11 +98,6 @@ LkValue BINDGEN_HOST_CALL js2native_bindgen_sourcemap_SourceMap(JSContext *realm
     return js("(function SourceMap() {})");
 }
 
-LkValue Bun__JSValue__call(JSContext *realm, LkValue function, LkValue this_value, size_t args_len, const LkValue *args)
-{
-    return lk_call(realm, function, this_value, (uint32_t)args_len, args);
-}
-
 static bool patched_run_main;
 static int run_main_promises;
 
@@ -218,7 +213,17 @@ static void lets_a_program_replace_require(void)
     CHECK(holds("log.join() === 'hook ./a.cjs,hook ./b.cjs,hook ./b.cjs'"));
     CHECK(holds("Module.prototype.require = original, log.length = 0, delete require.cache['/app/a.cjs'], loaded = require('./a.cjs'), loaded[0] === 2 && loaded[2] === 2 && log.length === 0"));
     CHECK(holds("loaded[1] === false"));
-    js("original = loaded = undefined");
+    file("/app/c.cjs", CJS, "exports.load = () => require('./b.cjs'); exports.method = () => module.require('./b.cjs')");
+    CHECK(holds("c = require('./c.cjs'), c.load().b === 2 && c.method().b === 2"));
+    CHECK(holds("Module.prototype.require = undefined, Module.prototype.require === undefined"));
+    js("require('./b.cjs')");
+    CHECK(threw("TypeError"));
+    js("c.load()");
+    CHECK(threw("TypeError"));
+    js("c.method()");
+    CHECK(threw("TypeError"));
+    CHECK(holds("Module.prototype.require = original, Module.prototype.require === original && require('./b.cjs').b === 2 && c.load().b === 2 && c.method().b === 2"));
+    js("original = loaded = c = undefined");
 }
 
 static void changes_the_wrapper(void)
@@ -278,6 +283,11 @@ static void syncs_the_exports_of_builtins(void)
     CHECK(holds("fs.readFile = () => 'back', Module.syncBuiltinESMExports(), ns.read() === 'back'"));
     CHECK(holds("delete fs.readFile, prototype = Object.getPrototypeOf(fs), Object.setPrototypeOf(fs, { readFile: 'inherited' }), Module.syncBuiltinESMExports(), ns.names.readFile === undefined"));
     js("Object.setPrototypeOf(fs, prototype)");
+    CHECK(holds("fs.readFile = same = () => 'same', Module.syncBuiltinESMExports(), ns.names.readFile === same"));
+    CHECK(holds("delete fs.readFile, Object.setPrototypeOf(fs, { readFile: same }), Module.syncBuiltinESMExports(), ns.names.readFile === same"));
+    js("Object.setPrototypeOf(fs, { get readFile() { throw new Error('inherited') } }); Module.syncBuiltinESMExports()");
+    CHECK(threw("Error"));
+    js("Object.setPrototypeOf(fs, prototype); same = undefined");
     CHECK(holds("fs.constants = 0, Module.syncBuiltinESMExports(), Object.is(ns.names.constants, 0)"));
     CHECK(holds("fs.constants = -0, Module.syncBuiltinESMExports(), Object.is(ns.names.constants, -0)"));
     CHECK(holds("fs.constants = NaN, Module.syncBuiltinESMExports(), Module.syncBuiltinESMExports(), Object.is(ns.names.constants, NaN)"));
@@ -287,6 +297,33 @@ static void syncs_the_exports_of_builtins(void)
     js("Object.defineProperty(fs, 'constants', { get() { throw new Error('getter') }, configurable: true }); Module.syncBuiltinESMExports()");
     CHECK(threw("Error"));
     js("fs = prototype = wrapper = undefined");
+}
+
+static void syncs_from_the_default_export(void)
+{
+    open_module();
+    js("delete globalThis.builtin0");
+    give("fs", lk_own(ctx, lk_dup(lk_builtin_module(ctx, 0))));
+    js("other = fs.default = { readFile: () => 'from default', constants: 'from default' }");
+    file("/app/main.js", ESM, "import * as fs from 'node:fs'; export const names = fs");
+    load("/app/main.js");
+    CHECK(holds("ns.names.default === other && ns.names.constants.O === 1"));
+    CHECK(holds("Module.syncBuiltinESMExports(), ns.names.constants === 'from default' && ns.names.readFile() === 'from default'"));
+    CHECK(holds("other.constants = 'changed', fs.default = { constants: 'reassigned' }, Module.syncBuiltinESMExports(), ns.names.constants === 'changed' && ns.names.default === other"));
+    js("fs = other = undefined");
+}
+
+static void leaves_the_exports_of_a_primitive_default(void)
+{
+    open_module();
+    js("delete globalThis.builtin0");
+    give("fs", lk_own(ctx, lk_dup(lk_builtin_module(ctx, 0))));
+    js("fs.default = 5");
+    file("/app/main.js", ESM, "import * as fs from 'node:fs'; export const names = fs");
+    load("/app/main.js");
+    CHECK(holds("ns.names.default === 5 && ns.names.constants.O === 1"));
+    CHECK(holds("fs.constants = 'own', delete fs.readFile, Module.syncBuiltinESMExports(), ns.names.constants.O === 1 && ns.names.readFile() === 'read'"));
+    js("fs = undefined");
 }
 
 static void answers_the_natives_of_the_builtins(void)
@@ -304,4 +341,6 @@ RUN_TESTS({ "lists the members in order", lists_the_members_in_order },
     { "changes the wrapper", changes_the_wrapper },
     { "runs the main file", runs_the_main_file },
     { "syncs the exports of builtins", syncs_the_exports_of_builtins },
+    { "syncs from the default export", syncs_from_the_default_export },
+    { "leaves the exports of a primitive default", leaves_the_exports_of_a_primitive_default },
     { "answers the natives of the builtins", answers_the_natives_of_the_builtins })

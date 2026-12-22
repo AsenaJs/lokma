@@ -7,7 +7,7 @@ use crate::{
 use bun_ast::Loader;
 use bun_bundler::options::DEFAULT_LOADERS;
 use bun_collections::MapEntry;
-use bun_core::{String as BunString, strings};
+use bun_core::{String as BunString, StringView, strings};
 use bun_options_types::LoaderExt as _;
 use bun_options_types::schema::api;
 
@@ -164,11 +164,13 @@ fn is_listed_builtin(name: &[u8]) -> bool {
 /// `Module.builtinModules`, a new array each time.
 #[unsafe(no_mangle)]
 extern "C" fn Bun__NodeModule__builtinModules(global: &JSGlobalObject) -> JSValue {
-    let names: Vec<BunString> = BUILTIN_MODULES
+    let names: Vec<StringView> = BUILTIN_MODULES
         .iter()
-        .map(|name| BunString::static_(name.as_bytes()))
+        .map(|name| StringView::ascii(name.as_bytes()))
         .collect();
-    host_fn::to_js_host_call(global, || bun_string_jsc::to_js_array(global, &names))
+    host_fn::to_js_host_call(global, || {
+        bun_string_jsc::to_js_array(global, StringView::as_strings(&names))
+    })
 }
 
 /// `Module.isBuiltin`: false for what is not a string.
@@ -345,12 +347,6 @@ fn dirname(global: &JSGlobalObject, path: JSValue) -> JsResult<JSValue> {
     })
 }
 
-fn array_of_one(global: &JSGlobalObject, value: JSValue) -> JsResult<JSValue> {
-    let array = JSValue::create_empty_array(global, 0)?;
-    array.push(global, value)?;
-    Ok(array)
-}
-
 /// The folders where `require(request)` looks, from the `paths` and `filename` of the module that
 /// asks. With `derives_paths`, a module that has no `paths` gets those of its `filename`.
 /// <https://github.com/nodejs/node/blob/40ef9d541ed79470977f90eb445c291b95ab75a0/lib/internal/modules/cjs/loader.js#L895>
@@ -391,7 +387,7 @@ fn lookup_paths(
         Some(filename) => dirname(global, filename)?,
         None => BunString::static_(b".").to_js(global)?,
     };
-    array_of_one(global, folder)
+    JSValue::create_array_from_slice(global, &[folder])
 }
 
 pub fn resolve_lookup_paths<'a>(

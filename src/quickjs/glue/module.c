@@ -104,6 +104,7 @@ void Bun__didFetchImport(void *bun_vm, const BunString *key);
 bool Bun__waitsForOtherImports(void *bun_vm, const BunString *key);
 void Bun__holdCommonJSFile(void *bun_vm, void *file);
 bool Bun__hasPlugins(JSContext *ctx);
+LkValue Bun__JSValue__call(JSContext *ctx, LkValue function, LkValue this_value, size_t args_len, const LkValue *args);
 BunString Bun__resolveVirtualModule(JSContext *ctx, const BunString *specifier, const BunString *importer);
 LkValue Bun__resolveSync(JSContext *ctx, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve);
 LkValue Bun__resolveSyncWithPaths(JSContext *ctx, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve, const BunString *paths, size_t length);
@@ -662,6 +663,7 @@ static ModuleState *module_state(JSContext *ctx)
         abort();
     for (int i = 0; i < MODULE_VALUE_COUNT; i++)
         state->values[i] = JS_UNDEFINED;
+    state->values[MODULE_OVERRIDABLE_REQUIRE] = JS_UNINITIALIZED;
     state->is_ready = true;
     return state;
 }
@@ -1105,7 +1107,12 @@ static bool module_sync_export(JSContext *ctx, JSValueConst object, JSAtom name,
     if (exists < 0)
         return false;
     if (!exists) {
-        set_value(ctx, variable->pvalue, JS_UNDEFINED);
+        JSValue inherited = JS_GetProperty(ctx, object, name);
+        if (JS_IsException(inherited))
+            return false;
+        if (!js_same_value(ctx, inherited, *variable->pvalue))
+            set_value(ctx, variable->pvalue, JS_UNDEFINED);
+        JS_FreeValue(ctx, inherited);
         return true;
     }
     bool is_native_accessor = property.flags & JS_PROP_GETSET && JS_GetClassID(property.getter) == lk_runtime(ctx)->host_function_class;
@@ -1130,10 +1137,33 @@ static bool module_sync_export(JSContext *ctx, JSValueConst object, JSAtom name,
     return true;
 }
 
+static bool module_sync_entry(JSContext *ctx, ModuleEntry *entry)
+{
+    JSModuleDef *definition = entry->definition;
+    JSValue object = JS_UNDEFINED;
+    for (int i = 0; i < definition->export_entries_count; i++) {
+        if (definition->export_entries[i].export_name != JS_ATOM_default)
+            continue;
+        if (module_fill_export(ctx, entry, i) < 0)
+            return false;
+        object = js_dup(*definition->export_entries[i].u.local.var_ref->pvalue);
+        break;
+    }
+    bool succeeded = true;
+    for (int i = 0; succeeded && JS_IsObject(object) && i < definition->export_entries_count; i++) {
+        JSExportEntry *exported = &definition->export_entries[i];
+        JSVarRef *variable = exported->u.local.var_ref;
+        if (exported->export_name != JS_ATOM_default && variable && !JS_IsUninitialized(*variable->pvalue))
+            succeeded = module_sync_export(ctx, object, exported->export_name, variable);
+    }
+    JS_FreeValue(ctx, object);
+    return succeeded;
+}
+
 bool lk_module_sync_builtin_exports(JSContext *ctx)
 {
     ModuleState *state = module_state(ctx);
-    JSModuleDef **definitions = NULL;
+    ModuleEntry **entries = NULL;
     int count = 0;
     int size = 0;
     bool succeeded = true;
@@ -1146,23 +1176,16 @@ bool lk_module_sync_builtin_exports(JSContext *ctx)
         bool is_node = name && strncmp(name, "node:", 5) == 0;
         succeeded = name != NULL;
         JS_FreeCString(ctx, name);
-        if (succeeded && is_node && js_resize_array(ctx, (void **)&definitions, sizeof(*definitions), &size, count + 1))
+        if (succeeded && is_node && js_resize_array(ctx, (void **)&entries, sizeof(*entries), &size, count + 1))
             succeeded = false;
         if (!succeeded)
             break;
         if (is_node)
-            definitions[count++] = entry->definition;
+            entries[count++] = entry;
     }
-    for (int i = 0; succeeded && i < count; i++) {
-        JSModuleDef *definition = definitions[i];
-        for (int j = 0; succeeded && j < definition->export_entries_count; j++) {
-            JSExportEntry *exported = &definition->export_entries[j];
-            JSVarRef *variable = exported->u.local.var_ref;
-            if (exported->export_name != JS_ATOM_default && variable && !JS_IsUninitialized(*variable->pvalue))
-                succeeded = module_sync_export(ctx, definition->private_value, exported->export_name, variable);
-        }
-    }
-    js_free(ctx, definitions);
+    for (int i = 0; succeeded && i < count; i++)
+        succeeded = module_sync_entry(ctx, entries[i]);
+    js_free(ctx, entries);
     return succeeded;
 }
 
@@ -3792,9 +3815,9 @@ static LkValue module_require_host(JSContext *ctx, LkCallFrame *frame)
 {
     ModuleState *state = module_state(ctx);
     JSValueConst override = state->values[MODULE_OVERRIDABLE_REQUIRE];
-    if (JS_IsUndefined(override))
+    if (JS_IsUninitialized(override))
         return module_overridable_require_host(ctx, frame);
-    return lk_call(ctx, lk_own(ctx, js_dup(override)), frame->this_value, frame->argc, frame->argv);
+    return Bun__JSValue__call(ctx, lk_own(ctx, js_dup(override)), frame->this_value, frame->argc, frame->argv);
 }
 
 static LkValue module_resolve_host(JSContext *ctx, LkCallFrame *frame)
@@ -4665,7 +4688,7 @@ static bool module_make_require_functions(JSContext *ctx, ModuleState *state)
 JSValue lk_module_overridable_require(JSContext *ctx)
 {
     ModuleState *state = module_state(ctx);
-    if (JS_IsUndefined(state->values[MODULE_OVERRIDABLE_REQUIRE])) {
+    if (JS_IsUninitialized(state->values[MODULE_OVERRIDABLE_REQUIRE])) {
         JSValue function = lk_new_host_function(ctx, "require", 1, module_overridable_require_host, false);
         if (JS_IsException(function))
             return function;
