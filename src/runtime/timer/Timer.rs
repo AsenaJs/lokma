@@ -470,7 +470,6 @@ pub(crate) fn fake_timers_run_step_export(global: &JSGlobalObject, id: u32) {
     })
 }
 
-// HOST_EXPORT(Bun__readHRTime, c)
 pub(crate) fn read_hrtime_export(vm: &VirtualMachine) -> u64 {
     let fake = crate::jsc_hooks::timer_all_of(vm).fake_timers.hrtime();
     fake.unwrap_or_else(|| vm.origin_timer.elapsed().as_nanos() as u64)

@@ -68,6 +68,7 @@ unsafe extern "C" {
 #[derive(Clone, Copy)]
 enum InternalFunction {
     CreateOnWarning = 0,
+    InitializeNextTickQueue = 1,
 }
 
 /// `process`, which is made if nothing has read it yet
@@ -110,8 +111,6 @@ extern "C" fn Bun__Process__didCreate(global: &JSGlobalObject, emitter_prototype
         js::set_listener_count(state, &cx.heap, listener_count);
     });
 }
-
-// ── events ──
 
 #[derive(Clone, Copy)]
 enum EmitterMethod {
@@ -257,8 +256,6 @@ pub(crate) fn emit_through_script<'a>(
     emit.call(cx, process, &[event, value])
 }
 
-// ── ticks ──
-
 fn create_private_function(
     global: &JSGlobalObject,
     name: &'static str,
@@ -272,14 +269,70 @@ fn create_private_function(
     JSFunction::create(global, name, function, length, options)
 }
 
-/// The function that `process.nextTick` started as. What a program has stored there since does not count.
+unsafe extern "C" {
+    /// All that this file knows of the queue: the object that `initializeNextTickQueue()` fills in and that the engine
+    /// drains. `None` in a realm that is not the default one of its thread, whose ticks nobody would run.
+    safe fn Bun__Process__nextTickQueue<'a>(heap: &JsHeap<'a>) -> Maybe<'a, JSObject>;
+    /// `bun build --compile` has left the function out, so a call of it says so.
+    safe fn Bun__Process__isLeftOut(function: JsLocal<'_, Callable>) -> bool;
+}
+
+/// `process.nextTick`, at its first read. The empty value with an exception pending if it cannot be made.
 #[unsafe(no_mangle)]
-extern "C" fn Bun__Process__setNextTickFunction(global: &JSGlobalObject, function: JSValue) {
-    let heap = JsHeap::from_global(global);
-    let function = JsLocal::new(heap, function);
+extern "C" fn Bun__Process__createNextTick(global: &JSGlobalObject) -> JSValue {
+    let function = JsScope::of(global, |cx| {
+        let function = create_next_tick(cx);
+        function
+            .map(JsLocal::to_js)
+            .map_err(|error| error.into_js_error(cx.global()))
+    });
+    crate::to_js_host_fn_result(global, function)
+}
+
+/// The function stays known: what a program stores in `process.nextTick` does not change what native code queues with.
+fn create_next_tick<'a>(cx: &mut JsScope<'a>) -> bindgen::Result<'a, JsLocal<'a>> {
+    let Some(queue) = Bun__Process__nextTickQueue(&cx.heap).get() else {
+        let queue_elsewhere =
+            crate::generated_bindgen::process::Bun__Process__nextTickInDefaultRealm;
+        let options = CreateJSFunctionOptions::default();
+        let function = JSFunction::create(cx.global(), "nextTick", queue_elsewhere, 1, options);
+        let function = JsLocal::new(&cx.heap, function);
+        keep_next_tick(&cx.heap, function);
+        return Ok(function);
+    };
+    let drain = crate::generated_bindgen::process::Bun__Process__drainMicrotasks;
+    let drain = create_private_function(cx.global(), "", drain, 1);
+    let process = process_object(&cx.heap);
+    let initialize =
+        Bun__Process__internalFunction(&cx.heap, InternalFunction::InitializeNextTickQueue);
+    let operands = [
+        process.as_value(),
+        queue.as_value(),
+        JsLocal::new(&cx.heap, drain),
+    ];
+    let this = cx.heap.default_realm().global_object_value();
+    match initialize.call(cx, this, &operands) {
+        Ok(function) => {
+            keep_next_tick(&cx.heap, function);
+            Ok(function)
+        }
+        Err(error) if Bun__Process__isLeftOut(initialize) => Err(error),
+        Err(error) => {
+            cx.report(error)?;
+            Ok(JsLocal::UNDEFINED)
+        }
+    }
+}
+
+fn keep_next_tick<'a>(heap: &JsHeap<'a>, function: JsLocal<'a>) {
     if let Some(function) = function.downcast::<JSObject>() {
         js::set_next_tick(state(heap), heap, function);
     }
+}
+
+/// Without the ticks, which the queue runs itself.
+pub(crate) fn drain_microtasks(cx: &mut JsScope<'_>) {
+    cx.global().vm().drain_microtasks();
 }
 
 /// `process.nextTick(...operands)`: the first is the function to call
@@ -370,8 +423,6 @@ pub(crate) fn next_tick_in_default_realm<'a>(
     let operands = JsLocal::to_js_slice(callback_and_arguments);
     JsScope::of(global, |cx| queue_next_tick(cx, operands))
 }
-
-// ── warnings ──
 
 fn is_text(value: JSValue, global: &JSGlobalObject, text: &'static str) -> JsResult<bool> {
     if !value.is_string_literal() {
@@ -613,8 +664,6 @@ fn print_warning<'a>(
     let process = process_object(&cx.heap);
     printer_of_warnings(cx)?.call(cx, process, &[warning])
 }
-
-// ── rejections and uncaught exceptions ──
 
 /// Node.js calls an object with a `stack` of its own an error.
 pub(crate) fn is_like_error(global: &JSGlobalObject, value: JSValue) -> JsResult<bool> {
@@ -886,8 +935,6 @@ pub(crate) fn fatal_exception<'a>(
     handle_uncaught_exception(cx.global(), error.to_js(), from_promise)
 }
 
-// ── the end ──
-
 /// `code` as `process.exitCode` takes it. `null` and `undefined` change nothing.
 fn set_exit_code<'a>(cx: &mut JsScope<'a>, code: JsLocal<'a>) -> bindgen::Result<'a, ()> {
     if code.is_undefined_or_null() {
@@ -989,7 +1036,9 @@ fn dispatch_exit(cx: &mut JsScope<'_>, code: u8) -> JsResult<()> {
     process.put(cx.global(), b"_exiting", JSValue::TRUE);
     let code = JsLocal::new(&cx.heap, JSValue::js_number_from_int32(code.into()));
     emit_if_heard(cx, "exit", &[code])?;
-    if let Some(thrown) = thrown {
+    if let Some(thrown) = thrown
+        && !Bun__Process__mustNotRunScript(cx.global())
+    {
         report_at_event_loop(cx.global(), thrown);
     }
     Ok(())
@@ -1048,7 +1097,7 @@ pub(crate) fn exit<'a>(cx: &mut JsScope<'a>, code: JsLocal<'a>) -> bindgen::Resu
 pub(crate) fn really_exit<'a>(cx: &mut JsScope<'a>, code: JsLocal<'a>) {
     let cx = cx.default_realm();
     let mut code = match code.to_js() {
-        code if code.is_any_int() => (code.to_int32() % 256) as u8,
+        code if code.is_any_int() => code.get_number().unwrap_or_default() as i64 as u8,
         _ => 0,
     };
     let was_exiting = state(&cx.heap).payload_guard().is_exiting.replace(true);
@@ -1061,8 +1110,6 @@ pub(crate) fn really_exit<'a>(cx: &mut JsScope<'a>, code: JsLocal<'a>) {
     }
     Bun__Process__exit(cx.global(), code);
 }
-
-// ── members that call what they are given ──
 
 /// `target[Symbol.for(symbol)] || target[name]`, called if it can be
 fn call_member<'a>(
@@ -1120,8 +1167,6 @@ pub(crate) fn open_stdin<'a>(cx: &mut JsScope<'a>) -> JsResult<JsLocal<'a>> {
     Ok(JsLocal::new(&cx.heap, stdin))
 }
 
-// ── the working directory ──
-
 /// `process.cwd()` as of its last call, unless `process.chdir()` has run since
 pub fn cached_cwd<'a>(heap: &JsHeap<'a>) -> Option<JsLocal<'a, JSString>> {
     js::cached_cwd(state(heap), heap)
@@ -1134,8 +1179,6 @@ pub fn set_cached_cwd<'a>(heap: &JsHeap<'a>, directory: JsLocal<'a, JSString>) {
 pub fn clear_cached_cwd(heap: &JsHeap<'_>) {
     js::clear_cached_cwd(state(heap));
 }
-
-// ── signals ──
 
 /// Whether a listener ran. Node.js has a watcher for each name, so every name of the number has its event.
 pub(crate) fn on_signal(global: &JSGlobalObject, number: i32) -> bool {
@@ -1279,8 +1322,6 @@ fn memory_pressure_listeners_changed(cx: &mut JsScope<'_>, is_added: bool) -> Js
     Ok(())
 }
 
-// ── the channel to the parent ──
-
 unsafe extern "C" {
     safe fn Bun__GlobalObject__hasIPC(global: &JSGlobalObject) -> bool;
     safe fn Bun__ensureProcessIPCInitialized(global: &JSGlobalObject);
@@ -1348,7 +1389,7 @@ pub fn hold_message(global: &JSGlobalObject, message: JSValue, fd: JSValue) -> J
     if !state.payload_guard().holds_channel_events.get() {
         return Ok(false);
     }
-    let content = if fd.is_undefined() {
+    let content = if fd.is_undefined() || !message.is_object() {
         message
     } else {
         let content = message.get_own(global, &BunString::static_("msg"))?;

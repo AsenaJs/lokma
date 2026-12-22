@@ -206,7 +206,6 @@ extern "C" void Bun__Process__emitWarning(JSGlobalObject*, EncodedJSValue warnin
 extern "C" EncodedJSValue Bun__Process__getExitCode(JSGlobalObject*);
 extern "C" bool Bun__Process__setExitCode(JSGlobalObject*, EncodedJSValue code);
 extern "C" bool Bun__Process__hasCaptureCallback(JSGlobalObject*);
-extern "C" void Bun__Process__setNextTickFunction(JSGlobalObject*, EncodedJSValue function);
 extern "C" void Bun__Process__clearCachedCwd(JSGlobalObject*);
 extern "C" EncodedJSValue Process__getCachedCwd(JSGlobalObject*);
 BUN_DECLARE_HOST_FUNCTION(Bun__Process__writeWarning);
@@ -863,11 +862,18 @@ extern "C" EncodedJSValue Bun__Process__readMember(JSGlobalObject* globalObject,
     RELEASE_AND_RETURN(scope, JSValue::encode(JSValue::decode(target).get(globalObject, identifier)));
 }
 
+extern "C" bool Bun__Process__isLooselyEqual(JSGlobalObject* globalObject, EncodedJSValue left, EncodedJSValue right)
+{
+    auto scope = DECLARE_THROW_SCOPE(JSC::getVM(globalObject));
+    RELEASE_AND_RETURN(scope, JSValue::equal(globalObject, JSValue::decode(left), JSValue::decode(right)));
+}
+
 extern "C" JSObject* Bun__Process__internalFunction(JSGlobalObject* globalObject, uint8_t which)
 {
     auto& vm = JSC::getVM(globalObject);
-    RELEASE_ASSERT(!which);
-    return JSFunction::create(vm, globalObject, processObjectInternalsCreateOnWarningCodeGenerator(vm), globalObject);
+    static constexpr JSC::BuiltinCode (*generators[])(VM&) = { processObjectInternalsCreateOnWarningCodeGenerator, processObjectInternalsInitializeNextTickQueueCodeGenerator };
+    RELEASE_ASSERT(which < std::size(generators));
+    return JSFunction::create(vm, globalObject, generators[which](vm), globalObject);
 }
 Process::~Process()
 {
@@ -3202,12 +3208,6 @@ JSC_DEFINE_HOST_FUNCTION(jsFunctionMakeProcessInheritFrom, (JSC::JSGlobalObject 
     return JSValue::encode(jsUndefined());
 }
 
-JSC_DEFINE_HOST_FUNCTION(jsFunctionDrainMicrotaskQueue, (JSC::JSGlobalObject * globalObject, JSC::CallFrame* callFrame))
-{
-    JSC::getVM(globalObject).drainMicrotasks();
-    return JSValue::encode(jsUndefined());
-}
-
 // This does the equivalent of
 // return require.cache.get(Bun.main)
 static JSValue constructMainModuleProperty(VM& vm, JSObject* processObject)
@@ -3271,55 +3271,30 @@ JSC_DEFINE_CUSTOM_SETTER(setProcessMainModuleOfTestFile, (JSGlobalObject * globa
 
 extern "C" void Bun__didCreateNextTickQueue(JSC::VM*);
 
-JSValue Process::constructNextTickFn(JSC::VM& vm, Zig::GlobalObject* globalObject)
+extern "C" JSObject* Bun__Process__nextTickQueue(Zig::GlobalObject* globalObject)
 {
     // Only the thread's default realm drains a tick queue (GlobalObject::drainMicrotasks), so other realms queue their ticks there.
-    if (!globalObject->isThreadLocalDefaultGlobalObject) {
-        auto* nextTickFunction = JSC::JSFunction::create(vm, globalObject, 1, "nextTick"_s, Bun__Process__nextTickInDefaultRealm, ImplementationVisibility::Public);
-        Bun__Process__setNextTickFunction(globalObject, JSValue::encode(nextTickFunction));
-        return nextTickFunction;
-    }
-
-    JSNextTickQueue* nextTickQueueObject;
-    if (!globalObject->m_nextTickQueue) {
-        nextTickQueueObject = JSNextTickQueue::create(globalObject);
-        globalObject->m_nextTickQueue.set(vm, globalObject, nextTickQueueObject);
-        Bun__didCreateNextTickQueue(&vm);
-    } else {
-        nextTickQueueObject = globalObject->m_nextTickQueue.get();
-    }
-
-    JSC::JSFunction* initializer = JSC::JSFunction::create(vm, globalObject, processObjectInternalsInitializeNextTickQueueCodeGenerator(vm), globalObject);
-
-    JSC::MarkedArgumentBuffer args;
-    args.append(this);
-    args.append(nextTickQueueObject);
-    args.append(JSC::JSFunction::create(vm, globalObject, 1, String(), jsFunctionDrainMicrotaskQueue, ImplementationVisibility::Private));
-
-    // Lazy property builder: exceptions must not propagate into
-    // reifyStaticProperty, which performs no exception check.
-    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-    JSValue nextTickFunction = JSC::profiledCall(globalObject, ProfilingReason::API, initializer, JSC::getCallData(initializer), globalObject->globalThis(), args);
-    if (auto* exception = scope.exception()) [[unlikely]] {
-        if (JSC::AOT::isFunctionDisallowed(initializer))
-            return {};
-        (void)scope.tryClearException();
-        Zig::GlobalObject::reportUncaughtExceptionAtEventLoop(globalObject, exception);
-        RETURN_IF_EXCEPTION(scope, {});
-        return JSC::jsUndefined();
-    }
-    if (nextTickFunction && nextTickFunction.isObject()) {
-        Bun__Process__setNextTickFunction(globalObject, JSValue::encode(nextTickFunction));
-    }
-
-    return nextTickFunction;
+    if (!globalObject->isThreadLocalDefaultGlobalObject)
+        return nullptr;
+    if (auto* queue = globalObject->m_nextTickQueue.get())
+        return queue;
+    auto& vm = JSC::getVM(globalObject);
+    auto* queue = JSNextTickQueue::create(globalObject);
+    globalObject->m_nextTickQueue.set(vm, globalObject, queue);
+    Bun__didCreateNextTickQueue(&vm);
+    return queue;
 }
 
-static JSValue constructProcessNextTickFn(VM& vm, JSObject* processObject)
+extern "C" bool Bun__Process__isLeftOut(JSObject* function)
 {
-    JSGlobalObject* lexicalGlobalObject = processObject->globalObject();
-    Zig::GlobalObject* globalObject = uncheckedDowncast<Zig::GlobalObject>(lexicalGlobalObject);
-    return uncheckedDowncast<Process>(processObject)->constructNextTickFn(JSC::getVM(globalObject), globalObject);
+    return JSC::AOT::isFunctionDisallowed(uncheckedDowncast<JSFunction>(function));
+}
+
+extern "C" EncodedJSValue Bun__Process__createNextTick(JSGlobalObject*);
+
+static JSValue constructProcessNextTickFn(VM&, JSObject* processObject)
+{
+    return JSValue::decode(Bun__Process__createNextTick(processObject->globalObject()));
 }
 
 static JSValue constructFeatures(VM& vm, JSObject* processObject)

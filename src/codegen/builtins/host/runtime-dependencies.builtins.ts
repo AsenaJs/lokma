@@ -692,11 +692,11 @@ const nativeCalls = [
     ],
   }),
   b.nativeCalls({
-    through: ["constructNextTickFn"],
+    through: ["create_next_tick"],
     calls: nextTickMaker,
-    otherMentions: [{ file: inBindings("BunProcess.cpp") }, { file: inBindings("BunProcess.h") }],
+    otherMentions: [{ file: "src/jsc/process.rs" }],
     callers: [
-      { file: inBindings("BunProcess.cpp"), caller: "constructProcessNextTickFn", onBehalfOf: ["process.nextTick"] },
+      { file: "src/jsc/process.rs", caller: "Bun__Process__createNextTick", onBehalfOf: ["process.nextTick"] },
     ],
   }),
   b.nativeCalls({
@@ -967,7 +967,7 @@ export default b.declarations(
     prototype: null,
     internalFields: { 2: [b.calledByHost({ times: "Repeatedly", this: b.undefined, args: [], result: b.dropped })] },
   }),
-  b.hostFunction(drainMicrotasksCell, "BunProcess.cpp", "jsFunctionDrainMicrotaskQueue", {
+  b.hostFunction(drainMicrotasksCell, "GeneratedProcess.cpp", "Bun__Process__drainMicrotasks", {
     returns: b.undefined,
     capability: "js",
     throws: true,

@@ -15,10 +15,13 @@ pub(crate) fn abort() {
     }
     #[cfg(windows)]
     {
+        unsafe extern "C" {
+            safe fn _exit(code: c_int) -> !;
+        }
         /// What a shell shows for a process that has aborted. The C runtime of Windows would exit with 3.
-        const ABORTED: u32 = 134;
-        bun_core::output::stdio::restore();
-        bun_core::Global::_exit(ABORTED);
+        const ABORTED: c_int = 134;
+        bun_core::output::source::stdio::restore();
+        _exit(ABORTED);
     }
 }
 
@@ -125,7 +128,7 @@ fn send_signal(pid: c_int, own_pid: c_int, signal: c_int) -> c_int {
         safe fn Bun__killProcess(pid: c_int, signal: c_int) -> c_int;
     }
     if ends_this_process(pid, own_pid, signal) {
-        bun_core::output::stdio::restore();
+        bun_core::output::source::stdio::restore();
     }
     Bun__killProcess(pid, signal)
 }
@@ -198,10 +201,17 @@ pub(crate) fn kill<'a>(
     Ok(true)
 }
 
-/// `value == number`, where `number` is what `value | 0` gave. Whatever `ToPrimitive` does to an object is done twice, as in Node.js.
+/// `value == number`, where `number` is what `value | 0` gave
 fn is_loosely_equal(global: &JSGlobalObject, value: JSValue, number: i32) -> JsResult<bool> {
-    if value.is_undefined_or_null() || value.is_symbol() {
-        return Ok(false);
+    unsafe extern "C" {
+        safe fn Bun__Process__isLooselyEqual(
+            global: &JSGlobalObject,
+            left: JSValue,
+            right: JSValue,
+        ) -> bool;
     }
-    Ok(value.to_number(global)? == f64::from(number))
+    let number = JSValue::js_number_from_int32(number);
+    bun_jsc::call_check_slow(global, || {
+        Bun__Process__isLooselyEqual(global, value, number)
+    })
 }

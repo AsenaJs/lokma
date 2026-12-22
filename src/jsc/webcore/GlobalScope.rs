@@ -171,8 +171,6 @@ impl GlobalScope {
         js::set_environment_data(Self::of(heap), heap, data);
     }
 
-    // ── process ──
-
     pub(crate) fn process_state<'a>(
         heap: &JsHeap<'a>,
         create: impl FnOnce(&JsHeap<'a>) -> JsWrapper<'a, ProcessState>,

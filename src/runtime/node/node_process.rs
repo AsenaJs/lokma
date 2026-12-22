@@ -78,8 +78,6 @@ extern "C" fn Bun__Process__getExecArgv(global: &JSGlobalObject) -> JSValue {
     bun_jsc::to_js_host_fn_result(global, get_exec_argv(global))
 }
 
-// ───────────────────────────── the working directory ─────────────────────────────
-
 /// As Node.js: only `process.chdir()` makes the next call ask the system again.
 pub(crate) fn cached_cwd<'a>(
     global: &JSGlobalObject,
@@ -125,8 +123,6 @@ extern "C" fn Bun__Process__getCwd(global: &JSGlobalObject) -> JSValue {
 extern "C" fn Bun__Process__clearCachedCwd(global: &JSGlobalObject) {
     bun_jsc::process::clear_cached_cwd(JsHeap::from_global(global));
 }
-
-// ───────────────────────────── umask, assert ─────────────────────────────
 
 /// Octal digits, behind white space and one `+`. `None` for anything else, and for more than 32 bits.
 fn parse_mask(text: &[u8]) -> Option<u32> {

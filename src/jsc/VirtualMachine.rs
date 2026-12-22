@@ -747,11 +747,6 @@ pub struct ExitHandler {
 
 impl ExitHandler {
     #[unsafe(no_mangle)]
-    pub(crate) extern "C" fn Bun__getExitCode(vm: &VirtualMachine) -> u8 {
-        vm.exit_handler.exit_code.get()
-    }
-
-    #[unsafe(no_mangle)]
     pub(crate) extern "C" fn Bun__VM__noteEntryEvaluationStarted(vm: &VirtualMachine) {
         vm.entry_evaluation_started.set(!vm.is_in_preload.get());
     }
@@ -798,11 +793,6 @@ impl ExitHandler {
     #[unsafe(no_mangle)]
     pub(crate) extern "C" fn WebWorker__endForExhaustedHeap(vm: &VirtualMachine) {
         crate::web_worker::end_for_exhausted_heap(vm);
-    }
-
-    #[unsafe(no_mangle)]
-    pub(crate) extern "C" fn Bun__setExitCode(vm: &VirtualMachine, code: u8) {
-        vm.exit_handler.exit_code.set(code);
     }
 
     pub(crate) fn dispatch_on_exit(vm: &VirtualMachine) {
@@ -3677,8 +3667,7 @@ impl VirtualMachine {
     }
 
     /// Whether to warn when a previously-unhandled rejection later gains a handler.
-    #[unsafe(export_name = "Bun__VM__allowRejectionHandledWarning")]
-    pub(crate) extern "C" fn allow_rejection_handled_warning(this: &VirtualMachine) -> bool {
+    pub(crate) fn allow_rejection_handled_warning(this: &VirtualMachine) -> bool {
         use bun_options_types::schema::api::UnhandledRejections;
         this.unhandled_rejections_mode() != UnhandledRejections::Bun
     }

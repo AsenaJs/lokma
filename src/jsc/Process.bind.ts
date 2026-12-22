@@ -62,6 +62,9 @@ export const emitThroughScript = b.fn({
   ...js,
 });
 
+/** The queue calls it between the ticks. */
+export const drainMicrotasks = b.fn({ export: "Bun__Process__drainMicrotasks", capability: "js" });
+
 /** `process.nextTick` of a realm that is not the default one of its thread: the default one runs the ticks. */
 export const nextTickInDefaultRealm = b.fn({
   export: "Bun__Process__nextTickInDefaultRealm",
