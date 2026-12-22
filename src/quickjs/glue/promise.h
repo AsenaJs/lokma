@@ -12,6 +12,7 @@ typedef struct LkModuleGraphHooks {
     void (*entered)(JSContext *ctx, LkValue async_context);
     bool (*handle_uncaught_exception)(JSContext *ctx, LkValue error);
     bool (*handle_unhandled_rejection)(JSContext *ctx, LkValue reason, LkValue owner);
+    LkValue (*of_context)(JSContext *ctx, LkValue async_context, LkValue *entered_with);
 } LkModuleGraphHooks;
 
 typedef struct LkEventLoopTask {
@@ -22,6 +23,7 @@ typedef struct LkEventLoopTask {
 
 void lk_promise_install(JSRuntime *rt);
 void lk_promise_set_module_graph_hooks(JSRuntime *rt, const LkModuleGraphHooks *hooks);
+const LkModuleGraphHooks *lk_promise_module_graph_hooks(JSRuntime *rt);
 
 bool lk_run_jobs(JSRuntime *rt);
 LkValue lk_run_jobs_function(JSContext *ctx, LkCallFrame *frame);

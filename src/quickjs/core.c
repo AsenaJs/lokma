@@ -637,6 +637,7 @@ static void lk_drop_job(JSRuntime *rt, JSJobEntry *job)
     for (int i = 0; i < job->argc; i++)
         JS_FreeValueRT(rt, job->argv[i]);
     JS_FreeValueRT(rt, job->async_context);
+    JS_FreeContext(job->ctx);
     js_free_rt(rt, job);
 }
 

@@ -881,6 +881,11 @@ LkValue Bun__ModuleGraph__leaveEnteredContexts(JSContext *ctx)
     return entered;
 }
 
+const LkModuleGraphHooks *lk_promise_module_graph_hooks(JSRuntime *rt)
+{
+    return promise_state(rt)->graphs;
+}
+
 static PromiseRealm *promise_realm(JSContext *ctx)
 {
     return lk_state(ctx, LK_UNIT_PROMISE, &promise_realm_ops);
