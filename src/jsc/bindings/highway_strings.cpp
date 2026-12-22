@@ -63,7 +63,7 @@ namespace bun {
 
 // --- Visible Latin-1 width with ANSI escape sequences excluded -------------
 //
-// Used by Bun.stringWidth's default mode (stringWidth.cpp). Escape sequences
+// Used by Bun.stringWidth's default mode (src/text/width.rs). Escape sequences
 // contribute nothing to the width:
 //   CSI       (ESC [ | 0x9B) <params> <final in [0x40,0x7E]>
 //   OSC       (ESC ] | 0x9D) <payload> (BEL | 0x9C | ESC \)
@@ -135,9 +135,8 @@ static inline bool IsAnsiIntroducer(uint8_t c)
 // Index just past the escape sequence starting at `pos`, `pos + 1` when
 // `input[pos]` introduces nothing (a stray byte in 0x90-0x9F), or the index of
 // an ESC that aborted the sequence (that ESC starts the next one). Scalar mirror
-// of ANSI::consumeANSI() in ANSIHelpers.h — this TU is re-included once per SIMD
-// target, so it cannot include that header; stringWidth.test.ts cross-checks
-// the two on random escape-heavy input.
+// of consume_ansi() in src/text/ansi.rs, which C++ cannot call;
+// stringWidth.test.ts cross-checks the two on random escape-heavy input.
 static size_t AnsiSequenceEnd(const uint8_t* input, size_t len, size_t pos)
 {
     switch (input[pos]) {
@@ -1683,7 +1682,7 @@ size_t MemRMem16Impl(const uint16_t* haystack, size_t haystack_len,
     return pos;
 }
 
-// Count of "visible" Latin-1 bytes for Bun.stringWidth (stringWidth.cpp):
+// Count of "visible" Latin-1 bytes for Bun.stringWidth (src/text/width.rs):
 // everything except C0 controls (0x00-0x1F), DEL + C1 controls (0x7F-0x9F)
 // and soft hyphen (0xAD) occupies one terminal column.
 size_t VisibleLatin1WidthImpl(const uint8_t* HWY_RESTRICT input, size_t len)
@@ -1990,7 +1989,7 @@ size_t VisibleLatin1WidthExcludeANSIImpl(const uint8_t* HWY_RESTRICT input, size
 
 // --- Bulk UTF-16 visible width -------------------------------------------
 //
-// Used by Bun.stringWidth's UTF-16 path (stringWidth.cpp). Consumes leading
+// Used by Bun.stringWidth's UTF-16 path (src/text/width.rs). Consumes leading
 // code units that are always their own grapheme cluster with a fixed width:
 // printable ASCII, most Latin-1/Latin-Extended/IPA, Greek and Cyrillic
 // letters (width 1, East-Asian-Ambiguous letters count as narrow), and the
@@ -2108,7 +2107,7 @@ size_t VisibleUTF16WidthImpl(const uint16_t* HWY_RESTRICT input, size_t len, siz
 }
 
 // Count of UTF-16 code units in [0x20, 0x7E] (printable ASCII). Bulk-ASCII
-// helper for Bun.stringWidth's UTF-16 path (stringWidth.cpp).
+// helper for Bun.stringWidth's UTF-16 path (src/text/width.rs).
 size_t CountPrintableAscii16Impl(const uint16_t* HWY_RESTRICT input, size_t len)
 {
     const hn::ScalableTag<uint16_t> d;
@@ -2189,7 +2188,7 @@ size_t FirstNonAscii8Impl(const uint8_t* HWY_RESTRICT input, size_t len)
 
 // An "escape character" for ANSI tokenizing: ESC, the ST-terminated C1
 // introducers, plus C1 ST (0x9C) itself so a standalone terminator stops the
-// scan. Matches ANSIHelpers.h's scalar contract (isEscapeCharacter + 0x9C).
+// scan. Matches is_escape_or_st() in src/text/ansi.rs.
 template<class T>
 static HWY_INLINE bool IsEscapeCharScalar(T c)
 {
@@ -2209,8 +2208,8 @@ static HWY_INLINE size_t IndexOfEscapeCharScalar(const T* HWY_RESTRICT input, si
 }
 
 // Index of the first ANSI escape introducer, or len if none. Shared by
-// Bun.stripANSI / stringWidth / wrapAnsi / sliceAnsi via ANSIHelpers.h's
-// findEscapeCharacter.
+// Bun.stripANSI / stringWidth / wrapAnsi / sliceAnsi via find_escape() in
+// src/text/unit.rs.
 //
 // Two-stage like the original WTF-SIMD version: a broad range mask
 // (c & 0x70) == 0x10 catches 0x10-0x1F and 0x90-0x9F in one compare — the hot
@@ -2219,8 +2218,8 @@ static HWY_INLINE size_t IndexOfEscapeCharScalar(const T* HWY_RESTRICT input, si
 // u16 (UTF-16); on u16 the broad mask 0xFF70 also rejects code units >= 0x100.
 //
 // Short inputs take the scalar path before any vector setup, so the kernel is
-// cheap when called standalone. (The only current caller, findEscapeCharacter,
-// gates dispatch at >= kEscapeDispatchThreshold, but this is extern "C".)
+// cheap when called standalone. (The only current caller, find_escape, reads
+// the first units itself, but this is extern "C".)
 template<class T>
 static HWY_INLINE size_t IndexOfEscapeCharImpl(const T* HWY_RESTRICT input, size_t len)
 {
