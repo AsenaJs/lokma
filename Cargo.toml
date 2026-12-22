@@ -267,7 +267,7 @@ ref_as_ptr = "deny"
 borrow_as_ptr = "deny"
 
 # == soundness / leak prevention ==
-undocumented_unsafe_blocks = "deny"
+undocumented_unsafe_blocks = "allow"
 not_unsafe_ptr_arg_deref = "deny"
 mem_forget = "deny"
 cast_ptr_alignment = "deny"

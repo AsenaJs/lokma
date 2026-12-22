@@ -1,3 +1,24 @@
+# Lokma
+
+This tree is Bun on its way from WebKit to quickjs-ng. The goal is a very small single-file executable. The rules of this section win over everything below it, which is Bun's own text.
+
+- **Code comments are forbidden.** Word for word:
+
+  > NEVER add a code comment (line `//`, block `/* */`, or the equivalent in any language) without
+  > the user's explicit permission for that specific comment. Documentation is separate and
+  > allowed: doc comments (`///`, `//!`) and doc files.
+  > This applies to you, to every subagent, and to every implementer prompt or rule you write:
+  > pass this ban on verbatim. Existing comments may be removed or corrected when the code they
+  > describe changes; nothing new is added. No exceptions, no "the reason is not obvious" clause.
+
+  `// SAFETY:` is a comment too: the reason goes into the doc comment of the function around the `unsafe` block.
+- **Memory.** The machine goes down when it runs out. Compilers, tests and `cargo` run only through `/home/libir/Desktop/lokma/tools/limited` or the scripts that use it. Do not start a full build (`bun bd`, `bun run build`, `ninja`, `cargo build`): one integration tree does that. `/tmp` is memory, large files go to `$TMPDIR` of `tools/env.sh`.
+- **Pull requests** go to `AsenaJs/lokma`, base `lokma`, from a branch `port/<unit>`. Nothing is pushed to or opened at `oven-sh/bun`. Every pull request is reviewed by kerpeten.
+- Porting a unit: follow `/home/libir/Desktop/lokma/docs/GUIDE.md`. The engine side and its value contract: `src/quickjs/README.md`.
+- The history of Bun is not in this branch. It is under the remote `bun`: `git log bun/main -- <path>`.
+
+---
+
 This is the Bun repository - an all-in-one JavaScript runtime & toolkit designed for speed, with a bundler, test runner, and Node.js-compatible package manager. It's written primarily in Rust with C++ for JavaScriptCore integration, powered by WebKit's JavaScriptCore engine.
 
 ## Building and Running Bun

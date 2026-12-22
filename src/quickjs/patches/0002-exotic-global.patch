@@ -1,0 +1,18 @@
+diff --git a/quickjs.c b/quickjs.c
+index 52292ce..e5d7c7b 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -12163,6 +12163,13 @@ static int JS_DefineGlobalVar(JSContext *ctx, JSAtom prop, int def_flags)
+         flags = JS_PROP_ENUMERABLE | JS_PROP_WRITABLE |
+             (def_flags & JS_PROP_CONFIGURABLE);
+         val = JS_UNDEFINED;
++        if (p->is_exotic) {
++            int found = JS_GetOwnProperty(ctx, NULL, ctx->global_obj, prop);
++            if (found)
++                return found < 0 ? -1 : 0;
++            return JS_DefinePropertyValue(ctx, ctx->global_obj, prop, val,
++                                          flags | JS_PROP_THROW) < 0 ? -1 : 0;
++        }
+     }
+     prs = find_own_property1(p, prop);
+     if (prs)

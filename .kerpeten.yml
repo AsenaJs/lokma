@@ -1,0 +1,15 @@
+models:
+  reviewer:
+    provider: chatgpt
+    model: gpt-6.3-astra
+    profile: normal
+  judge:
+    provider: chatgpt
+    model: gpt-6-luna
+    effort: max
+ignore:
+  - "src/quickjs/engine/**"
+  - "src/quickjs/units.h"
+  - "test/**/fixtures/**"
+limits:
+  max_judge_parallel: 3
