@@ -171,8 +171,10 @@ enum {
     BINDGEN_HAS_CONSTRUCTOR = 1 << 2,
     /// A receiver is a function that is bound to an instance.
     BINDGEN_FOR_BIND = 1 << 3,
+    /// The prototype of the prototype cannot be changed.
+    BINDGEN_IMMUTABLE_PROTOTYPE = 1 << 4,
     /// The prototype has no `Symbol.toStringTag` of its own.
-    BINDGEN_INHERITS_TO_STRING_TAG = 1 << 4,
+    BINDGEN_INHERITS_TO_STRING_TAG = 1 << 5,
 };
 
 enum {

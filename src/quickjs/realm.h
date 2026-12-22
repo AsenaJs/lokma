@@ -52,10 +52,15 @@ typedef enum LkLazyKind {
     LK_LAZY_BUILTIN_FUNCTION,
     LK_LAZY_TEXT,
     LK_LAZY_LIVE,
+    LK_LAZY_ACCESSOR,
 } LkLazyKind;
 
 /// A data property whose value is made at the first read. `LK_LAZY_LIVE` is one that asks `live.get` each time and
 /// gives what is assigned to `live.set`. A failing function returns LK_EMPTY with the exception pending.
+///
+/// `LK_LAZY_ACCESSOR` is a property that script sees as a getter and a setter. The two functions are made when one is
+/// needed. They are called as any other: `this_value` is the receiver, which can be another object. Without
+/// `accessor.set` the property has no setter. JS_PROP_WRITABLE has no meaning for it.
 ///
 /// `flags` are JS_PROP_CONFIGURABLE, JS_PROP_WRITABLE, JS_PROP_ENUMERABLE. A `name` like `[Symbol.iterator]` is that
 /// symbol.
@@ -74,11 +79,18 @@ typedef struct LkLazyProperty {
             LkValue (LK_JS_CALL *get)(JSContext *ctx);
             LkValue (LK_JS_CALL *set)(JSContext *ctx, LkValue value);
         } live;
+        struct {
+            LkHostFunction *get;
+            LkHostFunction *set;
+        } accessor;
     };
 } LkLazyProperty;
 
 /// Adds the properties to `object`, an ordinary object or one that has lazy properties already, in place of those with
 /// the same name. They are listed after its other properties. `properties` is constant data. Returns -1 on exception.
 int lk_lazy_define(JSContext *ctx, JSValueConst object, const LkLazyProperty *properties, uint32_t count);
+
+/// Whether `object`, which has lazy properties, has a LK_LAZY_ACCESSOR of that name. Makes nothing.
+bool lk_lazy_is_accessor(JSContext *ctx, JSValueConst object, JSAtom name);
 
 #endif

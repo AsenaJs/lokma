@@ -701,7 +701,6 @@ function emitJsModules(ctx: Ctx): void {
       .filter(path => (isQuickjs ? !path.startsWith("ahead-of-time/") : !isQuickjsOnly(path)))
       .map(path => path.replace(/^ahead-of-time\//, ""))
       .filter(path => /^(bun|node|thirdparty|internal)\//.test(path) || path === "internal-for-testing.ts")
-      .filter(path => cfg.engine === "quickjs" || !path.startsWith("internal/webstreams/"))
       .map(path => resolve(modulesPath, path.replace(/\.ts$/, ".js"))),
   );
   const types = [resolve(cfg.typesDir, "generated.d.ts"), resolve(cfg.typesDir, "WebCoreJSBuiltins.d.ts")];
