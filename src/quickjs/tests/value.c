@@ -1244,7 +1244,11 @@ static void tells_the_type_of_a_generated_class(void)
     CHECK(Bun__JSValue__jsType(generated_instance) == 0xf1);
     generated_class.type = BINDGEN_TYPE_OBJECT;
     CHECK(Bun__JSValue__jsType(generated_instance) == 34);
+    generated_instance = js("globalThis.callable = () => 1");
+    generated_class.type = BINDGEN_TYPE_DOM_WRAPPER;
+    CHECK(Bun__JSValue__jsType(generated_instance) == 0xee);
     generated_instance = LK_EMPTY;
+    CHECK(Bun__JSValue__jsType(js("callable")) == 37);
 }
 
 RUN_TESTS({ "tells the type of a generated class", tells_the_type_of_a_generated_class },
