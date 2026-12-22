@@ -147,12 +147,24 @@ static bool collections_atom_index(JSRuntime *rt, JSAtom atom, uint32_t *index)
 
 static JSShapeProperty *collections_own_element(JSContext *ctx, JSObject *object, uint32_t index, JSProperty **property)
 {
+    if (index == UINT32_MAX)
+        return NULL;
     JSAtom atom = JS_NewAtomUInt32(ctx, index);
-    if (atom == JS_ATOM_NULL)
-        abort();
-    JSShapeProperty *entry = find_own_property(property, object, atom);
-    JS_FreeAtom(ctx, atom);
-    return entry;
+    if (atom != JS_ATOM_NULL) {
+        JSShapeProperty *entry = find_own_property(property, object, atom);
+        JS_FreeAtom(ctx, atom);
+        return entry;
+    }
+    collections_give_up(ctx);
+    JSShapeProperty *properties = get_shape_prop(object->shape);
+    for (int i = 0; i < object->shape->prop_count; i++) {
+        uint32_t found;
+        if (collections_atom_index(JS_GetRuntime(ctx), properties[i].atom, &found) && found == index) {
+            *property = &object->prop[i];
+            return &properties[i];
+        }
+    }
+    return NULL;
 }
 
 static uint32_t collections_next_present(JSRuntime *rt, JSObject *object, uint32_t index, uint32_t end)

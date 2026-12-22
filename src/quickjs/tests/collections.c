@@ -130,6 +130,14 @@ static void reads_elements_as_they_are_stored(void)
     CHECK(JSC__JSObject__directElement(js("const high = {}; high['\\u011f4000000000'.slice(1)] = 8; high"), 4000000000u) == js("8"));
     CHECK(JSC__JSObject__directElement(js("(function (a) { delete arguments[1]; a = 6; return arguments })(1, 2)"), 0) == js("6"));
     CHECK(JSC__JSObject__directElement(js("({ get x() { return 1 } })"), 0) == LK_EMPTY);
+    CHECK(JSC__JSObject__directElement(js("({ 4294967295: 1 })"), UINT32_MAX) == LK_EMPTY);
+    LkValue far = js("({ a: 1, 4294967294: 9 })");
+    JS_SetMemoryLimit(rt, 1);
+    LkValue found = JSC__JSObject__directElement(far, 4294967294u);
+    LkValue missing = JSC__JSObject__directElement(far, 4000000000u);
+    JS_SetMemoryLimit(rt, 0);
+    CHECK(found == js("9") && missing == LK_EMPTY);
+    CHECK(!JS_HasException(ctx));
 
     LkValue accessors = js("({ get 0() { throw new Error('ran') }, set 1(v) {} })");
     LkValue first = JSC__JSObject__directElement(accessors, 0);
