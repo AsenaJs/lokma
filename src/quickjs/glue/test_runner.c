@@ -2156,8 +2156,9 @@ static uint32_t test_runner_length_if_array(JSValueConst v)
 
 #define TEST_RUNNER_PATTERN_NAMES (TEST_RUNNER_ENUMERABLE | JS_GPN_PRIVATE_MASK)
 
-/// Arrays have to have the same length and as many names.
-static int test_runner_same_array_size(JSContext *ctx, JSValueConst object, JSValueConst pattern, const TestRunnerNames *names)
+/// Arrays have to have the same length and as many names. `wants_array`: the private one of `Array.prototype` is among those of
+/// the pattern.
+static int test_runner_same_array_size(JSContext *ctx, JSValueConst object, JSValueConst pattern, const TestRunnerNames *names, bool wants_array)
 {
     int is_array = js_is_array(ctx, object);
     if (is_array > 0)
@@ -2167,7 +2168,10 @@ static int test_runner_same_array_size(JSContext *ctx, JSValueConst object, JSVa
     if (test_runner_length_if_array(object) != test_runner_length_if_array(pattern))
         return false;
     TestRunnerNames own = { 0 };
-    int same = test_runner_list_all(ctx, object, TEST_RUNNER_PATTERN_NAMES, &own) < 0 ? TEST_RUNNER_THREW : own.length == names->length;
+    bool has_array_prototype = false;
+    int same = TEST_RUNNER_THREW;
+    if (test_runner_list_chain(ctx, object, TEST_RUNNER_PATTERN_NAMES, &own, &has_array_prototype) == 0)
+        same = own.length + has_array_prototype == names->length + wants_array;
     test_runner_names_free(ctx, &own);
     return same;
 }
@@ -2197,7 +2201,7 @@ static int test_runner_match_object(JSContext *ctx, TestRunnerMatching *state, J
     bool wants_array = false;
     int matched = TEST_RUNNER_THREW;
     if (test_runner_list_chain(ctx, pattern, TEST_RUNNER_PATTERN_NAMES, &names, &wants_array) == 0)
-        matched = test_runner_same_array_size(ctx, object, pattern, &names);
+        matched = test_runner_same_array_size(ctx, object, pattern, &names, wants_array);
     for (size_t i = 0; i < names.length && matched > 0; i++)
         matched = test_runner_match_property(ctx, state, object, pattern, names.items[i]);
     if (matched > 0 && wants_array)

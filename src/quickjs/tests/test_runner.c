@@ -767,6 +767,7 @@ static void matches_objects(void)
         "!deepMatch(Object.create([]), {}) && !deepMatch(Object.create(new Proxy([], {})), [])",
         "deepMatch([], Object.create([])) && deepMatch([1], { __proto__: Array.prototype, 0: 1 }) && deepMatch(Object.create(Array.prototype), [])",
         "deepMatch(Object.setPrototypeOf([1], null), { 0: 1 }) && deepMatch([1], [1])",
+        "!deepMatch(Object.setPrototypeOf([1], null), [1]) && deepMatch(Object.setPrototypeOf([1], null), Object.setPrototypeOf([1], null))",
         "deepMatch([], Array.prototype) && deepMatch(Array.prototype, [])",
         "!matchObject({}, [])[0] && !toEqual(new Uint8Array([1]), objectContaining([1]))",
         "deepMatch(new Proxy({ x: 1 }, { has: () => false }), { x: 1 })",
