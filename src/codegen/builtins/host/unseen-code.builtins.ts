@@ -146,6 +146,7 @@ const classesWithConstructor = [
   "%Terminal%",
   "%TextDecoder%",
   "%Timeout%",
+  "%TTYWrap%",
   "%Verify%",
   "%X509Certificate%",
 ];
