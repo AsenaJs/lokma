@@ -105,7 +105,6 @@ const findsOrMakesEmitter = [
   b.definesName(["_events"], b.instance("EventEmitter").fresh),
 ];
 
-// event_emitter.rs of_receiver(): the emitter under `_events` of the receiver, or a new one that it lays there. The body is the same from there on, and so is what it answers.
 const onOtherReceiver = (firstParameter: string, returns: b.SignatureOptions["returns"]): b.FunctionField => ({
   this: b.any,
   args: { [firstParameter]: b.any.optional, operands: b.any.rest },

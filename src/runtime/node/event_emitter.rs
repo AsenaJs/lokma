@@ -195,7 +195,8 @@ impl EventEmitter {
         let index = match self.position(key) {
             Some((_, index)) => index,
             None => {
-                let name = key.to_name(this, cx, &table.kept)?;
+                let name = key.to_name(this, cx, &table.kept);
+                let name = name.inspect_err(|_| table.kept.release(this, &cx.heap, slot))?;
                 let mut groups = table.groups.borrow_mut();
                 groups.push(Group {
                     name,
