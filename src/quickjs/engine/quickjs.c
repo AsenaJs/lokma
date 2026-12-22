@@ -9668,7 +9668,8 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
                     /* Instantiate property and retry */
                     if (JS_AutoInitProperty(ctx, p, prop, pr, prs))
                         return JS_EXCEPTION;
-                    continue;
+                    return JS_GetPropertyInternal(ctx, obj, prop, this_obj,
+                                                  throw_ref_error);
                 }
             } else {
                 return js_dup(pr->u.value);
@@ -11196,8 +11197,9 @@ retry:
             } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
                 /* Instantiate property and retry (potentially useless) */
                 if (JS_AutoInitProperty(ctx, p1, prop, pr, prs))
-                    return -1;
-                goto retry2;
+                    goto fail;
+                return JS_SetPropertyInternal2(ctx, obj, prop, val, this_obj,
+                                               flags);
             } else if (!(prs->flags & JS_PROP_WRITABLE)) {
                 goto read_only_prop;
             } else {
@@ -23824,7 +23826,7 @@ static __exception int next_token(JSParseState *s)
             if (JS_VALUE_IS_NAN(ret) ||
                 lre_js_is_ident_next(utf8_decode(p, &p1))) {
                 JS_FreeValue(s->ctx, ret);
-                s->col_num = max_int(1, s->mark - s->eol);
+                s->col_num = max_int(1, s->mark - s->line_start + 1);
                 js_parse_error(s, "invalid number literal");
                 goto fail;
             }
@@ -24044,7 +24046,7 @@ static __exception int next_token(JSParseState *s)
         p++;
         break;
     }
-    s->token.col_num = max_int(1, s->mark - s->eol);
+    s->token.col_num = max_int(1, s->mark - s->line_start + 1);
     s->buf_ptr = p;
 
     //    dump_token(s, &s->token);
@@ -24366,7 +24368,7 @@ static __exception int json_next_token(JSParseState *s)
         p++;
         break;
     }
-    s->token.col_num = s->mark - s->eol;
+    s->token.col_num = s->mark - s->line_start + 1;
     s->buf_ptr = p;
 
     //    dump_token(s, &s->token);
@@ -38762,7 +38764,7 @@ static void js_parse_init(JSContext *ctx, JSParseState *s,
     s->buf_end = s->buf_ptr + input_len;
     s->line_start = s->buf_ptr;
     s->mark = s->buf_ptr;
-    s->eol = s->buf_ptr - 1;
+    s->eol = s->buf_ptr;
     s->token.val = ' ';
     s->token.line_num = 1;
     s->token.col_num = 1;

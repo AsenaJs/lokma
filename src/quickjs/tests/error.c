@@ -79,6 +79,8 @@ BunString Bun__inspect_singleline(JSContext *context, LkValue value)
 {
     JSValueConst arguments[] = { lk_decode(value) };
     JSValue json = JS_GetPropertyStr(context, context->global_obj, "inspect");
+    if (JS_IsException(json))
+        return (BunString){ .tag = LK_BUN_STRING_DEAD };
     JSValue text = JS_Call(context, json, JS_UNDEFINED, 1, arguments);
     JS_FreeValue(context, json);
     if (JS_IsException(text))
@@ -629,15 +631,10 @@ static void every_code_has_its_class(void)
     for (int i = 0; i < LK_ERROR_CODE_COUNT; i++) {
         size_t mark = lk_scope_open(runtime);
         LkValue error = Bun__createErrorWithCode(ctx, i, &text);
-        JSValue code = JS_GetPropertyStr(ctx, lk_decode(error), "code");
-        JSValue name = JS_GetPropertyStr(ctx, lk_decode(error), "name");
-        const char *code_text = JS_ToCString(ctx, code);
-        const char *name_text = JS_ToCString(ctx, name);
-        CHECK(!strcmp(code_text, lk_error_codes[i].code) && !strcmp(name_text, lk_error_codes[i].name));
-        JS_FreeCString(ctx, code_text);
-        JS_FreeCString(ctx, name_text);
-        JS_FreeValue(ctx, code);
-        JS_FreeValue(ctx, name);
+        CHECK(error != LK_EMPTY);
+        give("made", error);
+        IS("made.code", lk_error_codes[i].code);
+        IS("made.name", lk_error_codes[i].name);
         lk_scope_close(runtime, mark);
     }
     give("made", Bun__createErrorWithCode(ctx, LK_ERR_OUT_OF_RANGE, &text));
@@ -851,16 +848,27 @@ static void describes_an_error_for_rust(void)
     const struct { const char *source; int type; } types[] = {
         { "new Error('')", 0 }, { "new EvalError('')", 1 }, { "new RangeError('')", 2 }, { "new ReferenceError('')", 3 }, { "new SyntaxError('')", 4 },
         { "new URIError('')", 6 }, { "new AggregateError([])", 7 }, { "new (class A extends RangeError {})('')", 2 },
-        { "(() => { try { (function f() { f() })() } catch (e) { return e } })()", 253 },
+        { "(() => { try { (function f() { f() })() } catch (e) { e.message = 'changed'; return e } })()", 253 },
+        { "(() => { try { (function f() { f() })() } catch (e) { e.stack; return e } })()", 253 },
+        { "new RangeError('Maximum call stack size exceeded')", 2 }, { "new RangeError('Out of memory')", 2 }, { "new InternalError('out of memory')", 0 },
+        { "Object.setPrototypeOf(new AggregateError([]), null)", 7 }, { "Object.setPrototypeOf(new Error(''), AggregateError.prototype)", 0 },
+        { "(() => { Error.stackTraceLimit = 0; const e = new TypeError(''); Error.stackTraceLimit = 10; return Object.setPrototypeOf(e, null) })()", 5 },
     };
     for (size_t i = 0; i < countof(types); i++) {
+        size_t mark = lk_scope_open(runtime);
         holder = zig(js(types[i].source));
         CHECK(holder->exception.type == types[i].type);
         drop(holder);
+        lk_scope_close(runtime, mark);
     }
     holder = zig(JSGlobalObject__createOutOfMemoryError(ctx));
     CHECK(holder->exception.type == 8);
     drop(holder);
+    holder = zig(JSC__createStackOverflowError(ctx));
+    CHECK(holder->exception.type == 253);
+    drop(holder);
+    CHECK(JSC__JSValue__isAggregateError(js("Object.setPrototypeOf(new AggregateError([]), null)"), ctx));
+    CHECK(!JSC__JSValue__isAggregateError(js("Object.setPrototypeOf(new Error(''), AggregateError.prototype)"), ctx));
     holder = zig(js("Object.defineProperties(new Error('m'), { message: { get() { return 'read' } }, code: { get() { return 'unread' } } })"));
     CHECK(bun_equals(&holder->exception.message, "read") && bun_equals(&holder->exception.system_code, ""));
     drop(holder);
@@ -935,6 +943,12 @@ static void describes_what_is_no_error(void)
     holder = zig(js("Symbol('sym')"));
     CHECK(bun_equals(&holder->exception.message, "sym"));
     drop(holder);
+    holder = zig(js("Symbol()"));
+    CHECK(bun_equals(&holder->exception.message, ""));
+    drop(holder);
+    holder = zig(js("({ sourceURL: '/b.js', line: -2147483648 })"));
+    CHECK(holder->frames[0].position.line == -1);
+    drop(holder);
     holder = zig(js("({ get name() { throw 1 }, get message() { throw 2 }, get sourceURL() { throw 3 }, get line() { throw 4 } })"));
     CHECK(holder->exception.type == 255 && holder->exception.stack.frames_length == 0);
     drop(holder);
@@ -991,6 +1005,29 @@ static void the_frames_of_a_throw_can_be_read_alone(void)
     JSC__Exception__getStackTrace(error_pending_cell(ctx), ctx, &holder->exception.stack);
     CHECK(holder->exception.stack.frames_length == 0);
     drop(holder);
+}
+
+static void a_throw_that_was_swallowed_is_forgotten(void)
+{
+    js("globalThis.kept = new (class A extends Error { get name() { throw 1 } })('z')");
+    js("Error.prepareStackTrace = () => 'P'");
+    IS("kept.stack", "P");
+    js("Error.prepareStackTrace = undefined");
+    run("test.js", "(function second() { throw 1 })()");
+    Holder *holder = zig(JSGlobalObject__tryTakeException(ctx));
+    CHECK(frame_is(holder, 0, "second", "test.js", 1, 3));
+    drop(holder);
+    js("kept = undefined");
+}
+
+static void a_stack_can_be_read_through_a_prototype(void)
+{
+    js("globalThis.inherits = prepare => { const child = Object.create(new Error('p')); Error.prepareStackTrace = prepare(child); return child }");
+    IS("(() => { const child = inherits(c => () => { Object.setPrototypeOf(c, null); return 'P' }); const s = child.stack; Error.prepareStackTrace = undefined; return String(s) })()", "undefined");
+    IS("(() => { const child = inherits(c => () => { Object.setPrototypeOf(c, null); return 'P' }); child.stack = 'set'; Error.prepareStackTrace = undefined; return child.stack + Object.hasOwn(child, 'stack') })()", "settrue");
+    IS("(() => { const child = inherits(() => () => 'P'); const s = child.stack; Error.prepareStackTrace = undefined; return s })()", "P");
+    IS("(() => { const child = inherits(() => () => { throw new RangeError('no') }); try { child.stack = { heap: 1 } } catch (e) { return e.name } finally { Error.prepareStackTrace = undefined } })()", "RangeError");
+    js("inherits = undefined");
 }
 
 static void collects_the_lines_above(void)
@@ -1140,6 +1177,8 @@ RUN_TESTS(
     { "describes what is no error", describes_what_is_no_error },
     { "an uncaught error shows where it was made and thrown", an_uncaught_error_shows_where_it_was_made_and_thrown },
     { "the frames of a throw can be read alone", the_frames_of_a_throw_can_be_read_alone },
+    { "a throw that was swallowed is forgotten", a_throw_that_was_swallowed_is_forgotten },
+    { "a stack can be read through a prototype", a_stack_can_be_read_through_a_prototype },
     { "collects the lines above", collects_the_lines_above },
     { "finds the caller of a host function", finds_the_caller_of_a_host_function },
     { "reads the text of functions", reads_the_text_of_functions },

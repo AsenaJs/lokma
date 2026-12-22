@@ -122,6 +122,7 @@ typedef struct ErrorTrace {
     JSValue parsed_file;
     int parsed_line;
     int parsed_column;
+    uint8_t type;
     uint32_t count;
     ErrorFrame frames[];
 } ErrorTrace;
@@ -249,9 +250,26 @@ static bool error_same_value(JSValueConst a, JSValueConst b)
     return lk_peek(a) == lk_peek(b);
 }
 
+static void error_forget_throw(JSContext *ctx)
+{
+    JSValue holder = ctx->error_back_trace;
+    ctx->error_back_trace = JS_UNDEFINED;
+    JS_FreeValue(ctx, holder);
+}
+
+/// Takes what is pending. The same value may be thrown again somewhere else, so the frames of this throw are forgotten.
+static JSValue error_take_pending(JSContext *ctx)
+{
+    JSValue taken = JS_GetException(ctx);
+    ErrorTrace *recorded = error_trace_of(ctx->rt, ctx->error_back_trace);
+    if (recorded && error_same_value(recorded->thrown, taken))
+        error_forget_throw(ctx);
+    return taken;
+}
+
 static void error_drop_pending(JSContext *ctx)
 {
-    JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeValue(ctx, error_take_pending(ctx));
 }
 
 static JSObject *error_object(JSValueConst v)
@@ -477,13 +495,91 @@ static bool error_trace_has_position(const ErrorTrace *trace)
     return !JS_IsUndefined(trace->parsed_file);
 }
 
+static const uint8_t error_type_numbers[JS_NATIVE_ERROR_COUNT] = {
+    [JS_EVAL_ERROR] = 1,
+    [JS_RANGE_ERROR] = 2,
+    [JS_REFERENCE_ERROR] = 3,
+    [JS_SYNTAX_ERROR] = ERROR_TYPE_SYNTAX,
+    [JS_TYPE_ERROR] = 5,
+    [JS_URI_ERROR] = 6,
+    [JS_INTERNAL_ERROR] = ERROR_TYPE_ERROR,
+    [JS_AGGREGATE_ERROR] = ERROR_TYPE_AGGREGATE,
+    [JS_SUPPRESSED_ERROR] = ERROR_TYPE_SUPPRESSED,
+};
+
+static JSErrorEnum error_class_of(JSRuntime *rt, JSObject *error)
+{
+    struct list_head *el;
+    for (JSObject *prototype = error->shape->proto; prototype; prototype = prototype->shape->proto) {
+        list_for_each(el, &rt->context_list) {
+            JSContext *ctx = list_entry(el, JSContext, link);
+            for (int i = 0; i < JS_NATIVE_ERROR_COUNT; i++)
+                if (error_same_value(ctx->native_error_proto[i], JS_MKPTR(JS_TAG_OBJECT, prototype)))
+                    return i;
+        }
+    }
+    return JS_PLAIN_ERROR;
+}
+
+static bool error_message_is(JSObject *error, const char *text)
+{
+    JSValueConst message = error_own_data(error, JS_ATOM_message);
+    if (JS_VALUE_GET_TAG(message) != JS_TAG_STRING)
+        return false;
+    JSString *string = JS_VALUE_GET_STRING(message);
+    return !string->is_wide_char && string->len == strlen(text) && !memcmp(str8(string), text, string->len);
+}
+
+/// The type of an error that is being made. Its constructor knows it, and what the engine makes itself has a class and a fixed text.
+static uint8_t error_type_when_made(JSContext *ctx, JSObject *error, bool by_constructor)
+{
+    if (by_constructor && ctx->rt->current_stack_frame) {
+        JSObject *constructor = JS_VALUE_GET_OBJ(ctx->rt->current_stack_frame->cur_func);
+        if (constructor->class_id == JS_CLASS_C_FUNCTION && constructor->u.cfunc.c_function.generic_magic == js_error_constructor)
+            return constructor->u.cfunc.magic < 0 ? ERROR_TYPE_ERROR : error_type_numbers[constructor->u.cfunc.magic];
+    }
+    JSErrorEnum class = error_class_of(ctx->rt, error);
+    if (class == JS_RANGE_ERROR && error_message_is(error, ERROR_STACK_OVERFLOW_TEXT))
+        return ERROR_TYPE_STACK_OVERFLOW;
+    if (class == JS_INTERNAL_ERROR && error_message_is(error, "out of memory"))
+        return ERROR_TYPE_OUT_OF_MEMORY;
+    return class == JS_PLAIN_ERROR ? ERROR_TYPE_ERROR : error_type_numbers[class];
+}
+
+/// JSC::ErrorType, and what ZigException calls an error that ran out of stack or memory. It is known since the error was made: the trace
+/// holds it, and when the trace is gone, its place in the error does.
+static uint8_t error_type_of(JSRuntime *rt, JSObject *error)
+{
+    JSValueConst data = error->u.object_data;
+    ErrorTrace *trace = error_trace_of(rt, data);
+    if (trace)
+        return trace->type;
+    if (JS_VALUE_GET_TAG(data) == JS_TAG_INT)
+        return JS_VALUE_GET_INT(data);
+    JSErrorEnum class = error_class_of(rt, error);
+    return class == JS_PLAIN_ERROR ? ERROR_TYPE_ERROR : error_type_numbers[class];
+}
+
+static void error_set_type(JSContext *ctx, JSValueConst v, uint8_t type)
+{
+    JSObject *error = error_object(v);
+    if (!error)
+        return;
+    ErrorTrace *trace = error_trace_of(ctx->rt, error->u.object_data);
+    if (trace)
+        trace->type = type;
+    else
+        error->u.object_data = js_int32(type);
+}
+
 static void error_set_trace(JSContext *ctx, JSValueConst error, JSValue holder, bool shows_empty_stack)
 {
     JSObject *object = JS_VALUE_GET_OBJ(error);
+    ErrorTrace *trace = error_trace_of(ctx->rt, holder);
+    trace->type = error_type_of(ctx->rt, object);
     JSValue previous = object->u.object_data;
     object->u.object_data = holder;
     JS_FreeValue(ctx, previous);
-    ErrorTrace *trace = error_trace_of(ctx->rt, holder);
     bool is_empty = !trace->count && JS_IsUndefined(trace->parsed_file);
     if (!is_empty) {
         error_define_lazily(ctx, error, "line");
@@ -500,6 +596,7 @@ static void error_give_stack(JSContext *ctx, JSValueConst error, const char *fil
     JSObject *object = JS_VALUE_GET_OBJ(error);
     size_t limit;
     JSValue holder = JS_NULL;
+    object->u.object_data = js_int32(error_type_when_made(ctx, object, skip_first));
     if (error_stack_limit(ctx, &limit) && limit) {
         holder = error_trace_create(ctx, error_walk_here(ctx, skip_first), limit);
         if (JS_IsException(holder)) {
@@ -507,10 +604,8 @@ static void error_give_stack(JSContext *ctx, JSValueConst error, const char *fil
             holder = JS_NULL;
         }
     }
-    if (JS_IsNull(holder)) {
-        object->u.object_data = JS_NULL;
+    if (JS_IsNull(holder))
         return;
-    }
     ErrorTrace *trace = error_trace_of(ctx->rt, holder);
     if (file) {
         JSValue text = JS_NewString(ctx, file);
@@ -529,13 +624,6 @@ static bool error_is_termination(JSRuntime *rt, JSValueConst v)
 {
     ErrorRuntime *state = error_runtime(rt);
     return JS_IsObject(v) && (error_same_value(v, state->termination) || error_same_value(v, state->termination_cell));
-}
-
-static void error_forget_throw(JSContext *ctx)
-{
-    JSValue holder = ctx->error_back_trace;
-    ctx->error_back_trace = JS_UNDEFINED;
-    JS_FreeValue(ctx, holder);
 }
 
 static void error_record_throw(JSContext *ctx, JSValueConst thrown)
@@ -874,7 +962,7 @@ static JSValue error_describe_header(JSContext *ctx, JSValueConst error)
     }
     if (error_is_termination(ctx->rt, ctx->rt->current_exception))
         return name;
-    JSValue thrown = JS_GetException(ctx);
+    JSValue thrown = error_take_pending(ctx);
     JSValue description = JS_IsObject(thrown) ? error_read_header(ctx, thrown) : JS_UNDEFINED;
     JS_FreeValue(ctx, thrown);
     if (JS_IsException(description)) {
@@ -1017,7 +1105,7 @@ static int error_materialize(JSContext *ctx, JSValueConst error, JSAtom atom)
     if (!trace)
         return 0;
     JSValue holder = object->u.object_data;
-    object->u.object_data = JS_NULL;
+    object->u.object_data = js_int32(trace->type);
     bool has_stack = error_has_own(object, JS_ATOM_stack);
     JSValue stack = error_compute_stack(ctx, error, trace, true);
     JS_FreeValue(ctx, holder);
@@ -1209,7 +1297,7 @@ static JSValueConst error_termination(JSRuntime *rt)
     JSValue error = JS_NewObjectProtoClass(ctx, JS_NULL, JS_CLASS_ERROR);
     if (JS_IsException(error))
         abort();
-    JS_VALUE_GET_OBJ(error)->u.object_data = JS_NULL;
+    error_set_type(ctx, error, ERROR_TYPE_ERROR);
     JS_SetUncatchableError(ctx, error);
     state->termination = error;
     state->termination_cell = error_exception_create(ctx, error, JS_UNDEFINED);
@@ -1487,33 +1575,6 @@ LkValue JSC__JSValue__toError_(LkValue value)
     return JS_IsError(lk_decode(value)) ? lk_own_runtime(lk_thread_runtime, lk_dup(value)) : LK_EMPTY;
 }
 
-static const uint8_t error_type_numbers[JS_NATIVE_ERROR_COUNT] = {
-    [JS_EVAL_ERROR] = 1,
-    [JS_RANGE_ERROR] = 2,
-    [JS_REFERENCE_ERROR] = 3,
-    [JS_SYNTAX_ERROR] = ERROR_TYPE_SYNTAX,
-    [JS_TYPE_ERROR] = 5,
-    [JS_URI_ERROR] = 6,
-    [JS_INTERNAL_ERROR] = ERROR_TYPE_ERROR,
-    [JS_AGGREGATE_ERROR] = ERROR_TYPE_AGGREGATE,
-    [JS_SUPPRESSED_ERROR] = ERROR_TYPE_SUPPRESSED,
-};
-
-/// JSC::ErrorType, from the class that the error inherits from.
-static uint8_t error_type_of(JSRuntime *rt, JSObject *error)
-{
-    struct list_head *el;
-    for (JSObject *prototype = error->shape->proto; prototype; prototype = prototype->shape->proto) {
-        list_for_each(el, &rt->context_list) {
-            JSContext *ctx = list_entry(el, JSContext, link);
-            for (int i = 0; i < JS_NATIVE_ERROR_COUNT; i++)
-                if (error_same_value(ctx->native_error_proto[i], JS_MKPTR(JS_TAG_OBJECT, prototype)))
-                    return error_type_numbers[i];
-        }
-    }
-    return ERROR_TYPE_ERROR;
-}
-
 bool JSC__JSValue__isAggregateError(LkValue value, JSContext *ctx)
 {
     JSObject *error = error_object(lk_decode(value));
@@ -1559,9 +1620,21 @@ static JSValue error_native(JSContext *ctx, JSErrorEnum type, const char *messag
     return error_with_stack(ctx, error_create(ctx, error_native_prototype(ctx, type), JS_NewString(ctx, message)));
 }
 
+static JSValue error_of_resource(JSContext *ctx, const char *message, uint8_t type)
+{
+    JSValue error = error_native(ctx, JS_RANGE_ERROR, message);
+    error_set_type(ctx, error, type);
+    return error;
+}
+
 static JSValue error_out_of_memory(JSContext *ctx)
 {
-    return error_native(ctx, JS_RANGE_ERROR, "Out of memory");
+    return error_of_resource(ctx, "Out of memory", ERROR_TYPE_OUT_OF_MEMORY);
+}
+
+static JSValue error_stack_overflow(JSContext *ctx)
+{
+    return error_of_resource(ctx, ERROR_STACK_OVERFLOW_TEXT ".", ERROR_TYPE_STACK_OVERFLOW);
 }
 
 /// The caller throws or rejects with the result, so a text that is too long is replaced.
@@ -1577,8 +1650,8 @@ static JSValue error_message_of(JSContext *ctx, const BunString *message)
 
 LkValue BunString__toErrorInstance(const BunString *message, JSContext *ctx, uint8_t kind)
 {
-    static const JSErrorEnum types[] = { JS_PLAIN_ERROR, JS_TYPE_ERROR, JS_SYNTAX_ERROR, JS_RANGE_ERROR };
-    JSValueConst prototype = error_native_prototype(ctx, types[kind]);
+    static const JSErrorEnum error_types[] = { JS_PLAIN_ERROR, JS_TYPE_ERROR, JS_SYNTAX_ERROR, JS_RANGE_ERROR };
+    JSValueConst prototype = error_native_prototype(ctx, error_types[kind]);
     return lk_own(ctx, error_with_stack(ctx, error_create(ctx, prototype, error_message_of(ctx, message))));
 }
 
@@ -1596,14 +1669,14 @@ LkValue JSGlobalObject__createOutOfMemoryError(JSContext *ctx)
 
 void JSGlobalObject__throwStackOverflow(JSContext *ctx)
 {
-    JSValue error = error_native(ctx, JS_RANGE_ERROR, ERROR_STACK_OVERFLOW_TEXT ".");
+    JSValue error = error_stack_overflow(ctx);
     if (!JS_IsException(error))
         JS_Throw(ctx, error);
 }
 
 LkValue JSC__createStackOverflowError(JSContext *ctx)
 {
-    return lk_own(ctx, error_native(ctx, JS_RANGE_ERROR, ERROR_STACK_OVERFLOW_TEXT "."));
+    return lk_own(ctx, error_stack_overflow(ctx));
 }
 
 static bool error_describe_heap_limit(char *text, size_t size)
@@ -1633,7 +1706,7 @@ LkValue JSC__createErrorForLimitOfHeap(JSContext *ctx)
         return JSGlobalObject__createOutOfMemoryError(ctx);
     char message[128];
     snprintf(message, sizeof(message), "Out of memory: %s", description);
-    return lk_own(ctx, error_native(ctx, JS_RANGE_ERROR, message));
+    return lk_own(ctx, error_of_resource(ctx, message, ERROR_TYPE_OUT_OF_MEMORY));
 }
 
 LkValue Bun__createCodeGenerationFromStringsError(JSContext *ctx)
@@ -1772,11 +1845,11 @@ LkValue JSC__JSGlobalObject__createAggregateErrorWithArray(JSContext *ctx, LkVal
 
 LkValue JSC__ErrorInstance__createFromParts(JSContext *ctx, uint8_t type, LkValue message, uint32_t line, uint32_t column, LkValue source_url, LkValue stack)
 {
-    static const JSErrorEnum types[] = { JS_PLAIN_ERROR, JS_EVAL_ERROR, JS_RANGE_ERROR, JS_REFERENCE_ERROR, JS_SYNTAX_ERROR, JS_TYPE_ERROR, JS_URI_ERROR };
-    JSValue error = error_create(ctx, error_native_prototype(ctx, types[type]), message == LK_EMPTY ? JS_UNDEFINED : lk_dup(message));
+    static const JSErrorEnum error_types[] = { JS_PLAIN_ERROR, JS_EVAL_ERROR, JS_RANGE_ERROR, JS_REFERENCE_ERROR, JS_SYNTAX_ERROR, JS_TYPE_ERROR, JS_URI_ERROR };
+    JSValue error = error_create(ctx, error_native_prototype(ctx, error_types[type]), message == LK_EMPTY ? JS_UNDEFINED : lk_dup(message));
     if (JS_IsException(error))
         return LK_EMPTY;
-    JS_VALUE_GET_OBJ(error)->u.object_data = JS_NULL;
+    error_set_type(ctx, error, type);
     if (stack == LK_EMPTY)
         return lk_own(ctx, error);
     if (!error_put(ctx, error, "line", JS_NewUint32(ctx, line), ERROR_HIDDEN)
@@ -1852,7 +1925,7 @@ void JSC__JSObject__addErrorInfo(LkValue object, JSContext *ctx)
 
 static JSValue error_code_to_string(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
-    static const char *const between[] = { " [", "]: " };
+    static const char *const error_separators[] = { " [", "]: " };
     JSAtom atoms[] = { JS_ATOM_name, JS_ATOM_code, JS_ATOM_message };
     JSValue parts[3] = { JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED };
     JSValue result = JS_EXCEPTION;
@@ -1870,7 +1943,7 @@ static JSValue error_code_to_string(JSContext *ctx, JSValueConst this_value, int
     string_buffer_init(ctx, &text, 64);
     for (int i = 0; i < 3; i++) {
         if (i)
-            string_buffer_puts8(&text, between[i - 1]);
+            string_buffer_puts8(&text, error_separators[i - 1]);
         string_buffer_concat_value(&text, parts[i]);
     }
     result = string_buffer_end(&text);
@@ -1948,7 +2021,7 @@ static JSValue error_abort(JSContext *ctx, JSValueConst message, JSValueConst op
             cause = JS_GetProperty(ctx, options, JS_ATOM_cause);
     }
     if ((JS_IsException(text) || has_cause < 0 || JS_IsException(cause)) && !error_termination_is_pending(ctx->rt)) {
-        JSValue thrown = JS_GetException(ctx);
+        JSValue thrown = error_take_pending(ctx);
         if (JS_IsObject(thrown)) {
             JS_FreeValue(ctx, text);
             return thrown;
@@ -2249,14 +2322,14 @@ static void error_append_separated(StringBuffer *text, const LkStringView *digit
 
 static bool error_is_beyond_32_bits(const LkStringView *digits)
 {
-    static const char limit[] = "4294967296";
+    static const char error_limit[] = "4294967296";
     size_t start = digits->length && error_unit_at(digits, 0) == '-';
     size_t length = digits->length - start;
     if (length != 10)
         return length > 10;
     for (size_t i = 0; i < 10; i++)
-        if (error_unit_at(digits, start + i) != (uint8_t)limit[i])
-            return error_unit_at(digits, start + i) > (uint8_t)limit[i];
+        if (error_unit_at(digits, start + i) != (uint8_t)error_limit[i])
+            return error_unit_at(digits, start + i) > (uint8_t)error_limit[i];
     return false;
 }
 
@@ -2298,9 +2371,9 @@ static LkValue error_argument_text(JSContext *ctx, const LkCallFrame *frame, uin
 
 static void error_append_parameter(StringBuffer *text, const LkStringView *name)
 {
-    static const char suffix[] = " argument";
-    size_t length = sizeof(suffix) - 1;
-    if (name->length >= length && error_is_text(name, name->length - length, name->length, suffix)) {
+    static const char error_suffix[] = " argument";
+    size_t length = sizeof(error_suffix) - 1;
+    if (name->length >= length && error_is_text(name, name->length - length, name->length, error_suffix)) {
         error_append_view(text, name, 0, name->length);
         return;
     }
@@ -2338,9 +2411,9 @@ static LkStringView error_literal(const char *text)
 /// Sorts one entry of a list of expected types as Node's ERR_INVALID_ARG_TYPE does.
 static int error_expected_kind(LkStringView *entry)
 {
-    static const char *const primitives[] = { "string", "function", "number", "object", "boolean", "bigint", "symbol" };
-    for (size_t i = 0; i < countof(primitives); i++) {
-        if (error_is_text(entry, 0, entry->length, primitives[i]))
+    static const char *const error_primitives[] = { "string", "function", "number", "object", "boolean", "bigint", "symbol" };
+    for (size_t i = 0; i < countof(error_primitives); i++) {
+        if (error_is_text(entry, 0, entry->length, error_primitives[i]))
             return ERROR_EXPECTED_TYPE;
     }
     if (error_is_text(entry, 0, entry->length, "Function") || error_is_text(entry, 0, entry->length, "Object")) {
@@ -2477,8 +2550,10 @@ static bool error_write_missing_arguments(StringBuffer *text, JSContext *ctx, co
         if (js_get_length64(ctx, &length, lk_decode(first)) < 0)
             return false;
         for (int64_t i = 0; i < length; i++) {
-            LkValue name = lk_own(ctx, JS_GetPropertyInt64(ctx, lk_decode(first), i));
-            if (name == LK_EMPTY || !error_append_between(text, i ? "or \"" : "\"", name, "\" "))
+            JSValue name = JS_GetPropertyInt64(ctx, lk_decode(first), i);
+            bool is_appended = !JS_IsException(name) && error_append_between(text, i ? "or \"" : "\"", lk_peek(name), "\" ");
+            JS_FreeValue(ctx, name);
+            if (!is_appended)
                 return false;
         }
         string_buffer_puts8(text, "argument must be specified");
@@ -2829,7 +2904,7 @@ static JSValue error_peek_property(JSContext *ctx, JSValueConst object, const ch
         if (kind == JS_PROP_NORMAL)
             value = js_dup(property->u.value);
         else if (kind == JS_PROP_AUTOINIT)
-            value = JS_GetProperty(ctx, JS_MKPTR(JS_TAG_OBJECT, owner), atom);
+            value = JS_GetProperty(ctx, object, atom);
         break;
     }
     JS_FreeAtom(ctx, atom);
@@ -3162,26 +3237,6 @@ static void error_append_throw(JSContext *ctx, const ErrorTrace *thrown, ErrorZi
     }
 }
 
-static bool error_is_engine_text(JSContext *ctx, JSObject *error, const char *start)
-{
-    LkStringView text;
-    JSValueConst message = error_own_data(error, JS_ATOM_message);
-    return JS_IsString(message) && lk_view(ctx, message, &text) && error_starts_with(&text, 0, text.length, start);
-}
-
-static uint8_t error_zig_type(JSContext *ctx, JSObject *error)
-{
-    uint8_t type = error_type_of(ctx->rt, error);
-    bool is_range_error = type == error_type_numbers[JS_RANGE_ERROR];
-    if (is_range_error && error_is_engine_text(ctx, error, ERROR_STACK_OVERFLOW_TEXT))
-        return ERROR_TYPE_STACK_OVERFLOW;
-    if (is_range_error && error_is_engine_text(ctx, error, "Out of memory"))
-        return ERROR_TYPE_OUT_OF_MEMORY;
-    if (JS_IsUncatchableError(JS_MKPTR(JS_TAG_OBJECT, error)) && error_is_engine_text(ctx, error, "out of memory"))
-        return ERROR_TYPE_OUT_OF_MEMORY;
-    return type;
-}
-
 static void error_fill_text(JSContext *ctx, BunString *to, JSValue value)
 {
     if (JS_IsException(value)) {
@@ -3190,6 +3245,12 @@ static void error_fill_text(JSContext *ctx, BunString *to, JSValue value)
     }
     error_replace_bun_string(to, error_text_for_rust(ctx, value));
     JS_FreeValue(ctx, value);
+}
+
+/// A position that a program wrote counts from 1. -1 stands for none.
+static int32_t error_zero_based(int32_t number)
+{
+    return number > 0 ? number - 1 : -1;
 }
 
 static bool error_fill_number(JSContext *ctx, JSValueConst value, int32_t *to)
@@ -3233,15 +3294,15 @@ static void error_fill_own_position(JSContext *ctx, JSValueConst error, ErrorZig
         error_replace_bun_string(&frame->source_url, error_text_for_rust(ctx, file));
         JSValue column = error_peek_property(ctx, error, "column");
         if (error_fill_number(ctx, column, &number))
-            frame->position.column = number - 1;
+            frame->position.column = error_zero_based(number);
         JS_FreeValue(ctx, column);
         JSValue line = error_peek_property(ctx, error, "line");
         if (error_fill_number(ctx, line, &number)) {
-            frame->position.line = number - 1;
+            frame->position.line = error_zero_based(number);
             JSValue text = error_peek_property(ctx, error, "lineText");
             if (JS_IsString(text)) {
                 error_replace_bun_string(&to->stack.source_lines[0], error_text_for_rust(ctx, text));
-                to->stack.source_line_numbers[0] = number - 1;
+                to->stack.source_line_numbers[0] = error_zero_based(number);
                 to->stack.source_lines_length = 1;
                 to->remapped = true;
             }
@@ -3267,7 +3328,7 @@ static void error_fill_from_error(JSContext *ctx, JSValueConst error, ErrorZigEx
         error_zig_trace_fill(ctx, made, &to->stack);
         needs_text = false;
     }
-    to->type = error_zig_type(ctx, object);
+    to->type = error_type_of(ctx->rt, object);
     bool is_syntax_error = to->type == ERROR_TYPE_SYNTAX;
     JSValue message = is_syntax_error ? JS_UNINITIALIZED : error_read_property(ctx, error, "message");
     error_fill_text(ctx, &to->message, JS_IsUninitialized(message) ? error_plain_message(ctx, object) : message);
@@ -3300,7 +3361,7 @@ static void error_fill_from_error(JSContext *ctx, JSValueConst error, ErrorZigEx
 
 static void error_fill_from_object(JSContext *ctx, JSValueConst object, ErrorZigException *to)
 {
-    static const struct { const char *name; uint8_t type; } types[] = {
+    static const struct { const char *name; uint8_t type; } error_types[] = {
         { "Error", 0 }, { "EvalError", 1 }, { "RangeError", 2 }, { "ReferenceError", 3 },
         { "SyntaxError", 4 }, { "TypeError", 5 }, { "URIError", 6 }, { "AggregateError", 7 },
     };
@@ -3308,9 +3369,9 @@ static void error_fill_from_object(JSContext *ctx, JSValueConst object, ErrorZig
     JSValue name = error_read_property(ctx, object, "name");
     if (JS_IsString(name) && lk_view(ctx, name, &view)) {
         error_replace_bun_string(&to->name, error_text_for_rust(ctx, name));
-        for (size_t i = 0; i < countof(types); i++)
-            if (error_is_text(&view, 0, view.length, types[i].name))
-                to->type = types[i].type;
+        for (size_t i = 0; i < countof(error_types); i++)
+            if (error_is_text(&view, 0, view.length, error_types[i].name))
+                to->type = error_types[i].type;
     }
     JS_FreeValue(ctx, name);
     JSValue message = error_read_property(ctx, object, "message");
@@ -3332,10 +3393,17 @@ static void error_fill_from_object(JSContext *ctx, JSValueConst object, ErrorZig
         JSValue original = error_read_property(ctx, object, "originalLine");
         error_fill_number(ctx, original, &number);
         JS_FreeValue(ctx, original);
-        frame->position.line = number - 1;
+        frame->position.line = error_zero_based(number);
         to->stack.frames_length = 1;
     }
     JS_FreeValue(ctx, line);
+}
+
+static void error_fill_description(JSContext *ctx, JSValueConst symbol, ErrorZigException *to)
+{
+    JSValue description = js_symbol_get_description(ctx, symbol);
+    if (!JS_IsUndefined(description))
+        error_fill_text(ctx, &to->message, description);
 }
 
 /// For what is thrown and is no Error.
@@ -3346,7 +3414,7 @@ static void error_fill_from_value(JSContext *ctx, JSValueConst value, ErrorZigEx
     if (JS_IsObject(value))
         error_fill_from_object(ctx, value, to);
     else if (JS_IsSymbol(value))
-        error_fill_text(ctx, &to->message, js_symbol_get_description(ctx, value));
+        error_fill_description(ctx, value, to);
     else
         error_fill_text(ctx, &to->message, JS_ToString(ctx, value));
 }
@@ -3578,7 +3646,7 @@ static bool error_set_async_stack(JSContext *ctx, LkValue error, LkValue promise
 {
     size_t limit;
     JSObject *object = error_object(lk_decode(error));
-    if (JS_IsNull(object->u.object_data) || !error_stack_limit(ctx, &limit) || !limit)
+    if (JS_VALUE_GET_TAG(object->u.object_data) == JS_TAG_INT || !error_stack_limit(ctx, &limit) || !limit)
         return false;
     ErrorWalk walk = { .frame = error_awaiting_frame(lk_decode(promise)), .is_async = true };
     if (!walk.frame)
@@ -3608,33 +3676,41 @@ bool Bun__preferAsyncStackFromPromise(JSContext *ctx, LkValue error, LkValue pro
     return JS_IsError(lk_decode(error)) && error_set_async_stack(ctx, error, promise);
 }
 
-/// The last `--stack-trace-limit` of the command line. Empty if there is none or a word of it throws, which stays pending.
-static LkValue error_limit_option(JSContext *ctx, JSValueConst words)
+static JSValue error_word_at(JSContext *ctx, JSValueConst words, int64_t i)
 {
-    static const char option[] = "--stack-trace-limit=";
-    LkValue limit = LK_EMPTY;
+    return JS_ToStringFree(ctx, JS_GetPropertyInt64(ctx, words, i));
+}
+
+/// The last `--stack-trace-limit` of the command line. Undefined if there is none.
+static JSValue error_limit_option(JSContext *ctx, JSValueConst words)
+{
+    static const char error_option[] = "--stack-trace-limit=";
+    JSValue limit = JS_UNDEFINED;
     int64_t length;
     if (js_get_length64(ctx, &length, words) < 0)
-        return LK_EMPTY;
-    for (int64_t i = 0; i < length; i++) {
+        return JS_EXCEPTION;
+    for (int64_t i = 0; i < length && !JS_IsException(limit); i++) {
         LkStringView view;
-        LkValue word = lk_own(ctx, JS_ToStringFree(ctx, JS_GetPropertyInt64(ctx, words, i)));
-        if (word == LK_EMPTY || !lk_view(ctx, lk_decode(word), &view))
-            return LK_EMPTY;
-        if (error_is_text(&view, 0, view.length, "--trace-event-categories") || error_is_text(&view, 0, view.length, "--trace-event-file-pattern")) {
+        JSValue word = error_word_at(ctx, words, i);
+        JSValue found = JS_UNDEFINED;
+        if (JS_IsException(word) || !lk_view(ctx, word, &view)) {
+            found = JS_EXCEPTION;
+        } else if (error_is_text(&view, 0, view.length, "--trace-event-categories") || error_is_text(&view, 0, view.length, "--trace-event-file-pattern")) {
             i++;
         } else if (error_is_text(&view, 0, view.length, "--stack-trace-limit")) {
-            if (++i >= length)
-                break;
-            limit = lk_own(ctx, JS_ToStringFree(ctx, JS_GetPropertyInt64(ctx, words, i)));
-            if (limit == LK_EMPTY)
-                return LK_EMPTY;
-        } else if (error_starts_with(&view, 0, view.length, option)) {
+            if (++i < length)
+                found = error_word_at(ctx, words, i);
+        } else if (error_starts_with(&view, 0, view.length, error_option)) {
             StringBuffer rest;
             string_buffer_init(ctx, &rest, 8);
-            error_append_view(&rest, &view, sizeof(option) - 1, view.length);
-            limit = lk_own(ctx, string_buffer_end(&rest));
+            error_append_view(&rest, &view, sizeof(error_option) - 1, view.length);
+            found = string_buffer_end(&rest);
         }
+        JS_FreeValue(ctx, word);
+        if (JS_IsUndefined(found))
+            continue;
+        JS_FreeValue(ctx, limit);
+        limit = found;
     }
     return limit;
 }
@@ -3642,14 +3718,15 @@ static LkValue error_limit_option(JSContext *ctx, JSValueConst words)
 void Bun__applyStackTraceLimitOption(JSContext *ctx)
 {
     LkValue words = Bun__Process__getExecArgv(ctx);
-    LkValue text = words != LK_EMPTY && JS_IsArray(lk_decode(words)) ? error_limit_option(ctx, lk_decode(words)) : LK_EMPTY;
+    JSValue text = words != LK_EMPTY && JS_IsArray(lk_decode(words)) ? error_limit_option(ctx, lk_decode(words)) : JS_UNDEFINED;
     double limit;
-    if (text != LK_EMPTY && JS_ToFloat64(ctx, &limit, lk_decode(text)) == 0 && isfinite(limit)) {
+    if (JS_IsString(text) && JS_ToFloat64(ctx, &limit, text) == 0 && isfinite(limit)) {
         JSValue constructor = JS_GetPropertyStr(ctx, ctx->global_obj, "Error");
         if (JS_IsObject(constructor))
             JS_SetPropertyStr(ctx, constructor, "stackTraceLimit", js_number(limit));
         JS_FreeValue(ctx, constructor);
     }
+    JS_FreeValue(ctx, text);
     LkValue cell = error_pending_cell(ctx);
     if (cell != LK_EMPTY && error_clear_unless_termination(ctx))
         Bun__reportError(ctx, cell);
