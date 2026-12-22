@@ -144,8 +144,7 @@ pub(crate) fn string_width<'a>(
     let Some(input) = input else {
         return Ok(0.0);
     };
-    let view = input.view(&cx.heap)?;
-    if view.length() == 0 {
+    if input.view(&cx.heap)?.length() == 0 {
         return Ok(0.0);
     }
     let mut flags = WidthFlags {
@@ -164,6 +163,7 @@ pub(crate) fn string_width<'a>(
         })?;
     }
     let (count_ansi, ambiguous_as_wide) = (flags.count_ansi, !flags.ambiguous_is_narrow);
+    let view = input.view(&cx.heap)?;
     let width = match Characters::of(&view) {
         Characters::Latin1(text) if flags.per_code_point => {
             bun_text::per_code_point_width(text, count_ansi, ambiguous_as_wide)
@@ -197,8 +197,7 @@ pub(crate) fn wrap_ansi<'a>(
     columns: JsLocal<'a>,
     options: JsLocal<'a>,
 ) -> bindgen::Result<'a, JsLocal<'a, JSString>> {
-    let view = input.view(&cx.heap)?;
-    if view.length() == 0 {
+    if input.view(&cx.heap)?.length() == 0 {
         return Ok(input);
     }
     let columns = integer_or(cx, columns, 0.0)?;
@@ -227,6 +226,7 @@ pub(crate) fn wrap_ansi<'a>(
     }
     let limit = bun_core::String::max_length();
     let heap = &cx.heap;
+    let view = input.view(heap)?;
     match Characters::of(&view) {
         Characters::Latin1(text) => string_or_input(
             heap,
@@ -254,6 +254,7 @@ fn slice_into_js<'a, I: Unit, O: IntoJsString>(
     input: JsLocal<'a, JSString>,
     text: &[I],
     ellipsis: &[O],
+    ellipsis_string: JsLocal<'a, JSString>,
     ellipsis_width: usize,
     range: Range,
 ) -> bindgen::Result<'a, JsLocal<'a, JSString>> {
@@ -268,14 +269,7 @@ fn slice_into_js<'a, I: Unit, O: IntoJsString>(
     );
     match sliced {
         Ok(Sliced::Unchanged) => Ok(input),
-        Ok(Sliced::Ellipsis) => {
-            let mut units = Vec::new();
-            units
-                .try_reserve_exact(ellipsis.len())
-                .map_err(|_| heap.out_of_memory())?;
-            units.extend_from_slice(ellipsis);
-            O::into_js_string(heap, units)
-        }
+        Ok(Sliced::Ellipsis) => Ok(ellipsis_string),
         Ok(Sliced::Text(units)) => O::into_js_string(heap, units),
         Err(OutOfMemory) => Err(heap.out_of_memory()),
     }
@@ -289,8 +283,7 @@ pub(crate) fn slice_ansi<'a>(
     ellipsis_or_options: JsLocal<'a>,
     ambiguous_is_narrow: JsLocal<'a>,
 ) -> bindgen::Result<'a, JsLocal<'a, JSString>> {
-    let view = input.view(&cx.heap)?;
-    if view.length() == 0 {
+    if input.view(&cx.heap)?.length() == 0 {
         return Ok(input);
     }
     let start = integer_or(cx, start, 0.0)?;
@@ -324,29 +317,31 @@ pub(crate) fn slice_ansi<'a>(
             Ok(())
         })?;
     }
-    let ellipsis_view = match ellipsis.and_then(|value| JsLocal::new(&cx.heap, value).as_string()) {
-        Some(string) => Some(string.view(&cx.heap)?),
+    let heap = &cx.heap;
+    let mark_string = ellipsis.and_then(|value| JsLocal::new(heap, value).as_string());
+    let ellipsis_view = match mark_string {
+        Some(string) => Some(string.view(heap)?),
         None => None,
     };
     let ellipsis = match &ellipsis_view {
         Some(view) => Characters::of(view),
         None => Characters::Latin1(&[]),
     };
-
-    let heap = &cx.heap;
+    let mark_string = mark_string.unwrap_or_else(|| heap.empty_string());
+    let view = input.view(heap)?;
     let wide = range.ambiguous_as_wide;
     match (Characters::of(&view), ellipsis) {
         (Characters::Latin1(text), Characters::Latin1(mark)) => {
             let width = bun_text::latin1_width(mark, false, wide);
-            slice_into_js(heap, input, text, mark, width, range)
+            slice_into_js(heap, input, text, mark, mark_string, width, range)
         }
         (Characters::Latin1(text), Characters::Utf16(mark)) => {
             let width = bun_text::utf16_width(mark, false, wide);
-            slice_into_js(heap, input, text, mark, width, range)
+            slice_into_js(heap, input, text, mark, mark_string, width, range)
         }
         (Characters::Utf16(text), Characters::Utf16(mark)) => {
             let width = bun_text::utf16_width(mark, false, wide);
-            slice_into_js(heap, input, text, mark, width, range)
+            slice_into_js(heap, input, text, mark, mark_string, width, range)
         }
         (Characters::Utf16(text), Characters::Latin1(mark)) => {
             let width = bun_text::latin1_width(mark, false, wide);
@@ -355,7 +350,7 @@ pub(crate) fn slice_ansi<'a>(
                 .try_reserve_exact(mark.len())
                 .map_err(|_| heap.out_of_memory())?;
             widened.extend(mark.iter().map(|&byte| u16::from(byte)));
-            slice_into_js(heap, input, text, &widened, width, range)
+            slice_into_js(heap, input, text, &widened, mark_string, width, range)
         }
     }
 }
