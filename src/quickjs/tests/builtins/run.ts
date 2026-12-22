@@ -2,7 +2,7 @@
  * Bundles src/js for quickjs-ng, compiles every text in the engine of this tree, runs the files of `cases` there and in
  * the bun that runs this script, and compares what they print.
  *
- *     . $LOKMA/tools/env.sh; bun src/quickjs/tests/builtins/run.ts [--debug] [--keep] [case…]
+ *     . "$LOKMA/tools/env.sh" && bun src/quickjs/tests/builtins/run.ts [--debug] [--keep] [case…]
  */
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
