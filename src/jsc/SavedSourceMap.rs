@@ -7,7 +7,7 @@ use bun_collections::{HashMap, IdentityContext};
 use bun_core::MutableString;
 use bun_core::Ordinal;
 use bun_sourcemap::parsed_source_map::AnySourceProvider;
-use bun_sourcemap::{self as SourceMap, InternalSourceMap, ParsedSourceMap};
+use bun_sourcemap::{self as SourceMap, InternalSourceMap, ParsedSourceMap, SourceContentPtr};
 use bun_threading::Guarded;
 use bun_wyhash::hash;
 
@@ -18,12 +18,28 @@ pub struct SavedSourceMap {
     map: Guarded<HashTable>,
     /// Of texts that may never run, see [`Self::store_waiting`].
     waiting: Guarded<HashTable>,
+    /// Kept as long as this map, which hands out their addresses.
+    bundled: Guarded<HashMap<u64, Arc<BundledFile>, IdentityContext<u64>>>,
+}
+
+/// What is left of a file that runs as `bun build --target=bun` wrote it: its `//# sourceMappingURL` comment,
+/// or nothing, and then the map is the `.map` file beside it.
+struct BundledFile(Box<[u8]>);
+
+impl SourceMap::SourceProvider for BundledFile {
+    fn get_source_slice(&self) -> bun_core::StringView<'_> {
+        bun_core::StringView::from_bytes(&self.0)
+    }
+
+    fn to_source_content_ptr(&self) -> SourceContentPtr {
+        SourceContentPtr::from_source_provider::<Self>(self)
+    }
 }
 
 enum Value {
     /// The `InternalSourceMap` blob of a module that the runtime transpiled.
     Internal(Box<[u8]>),
-    /// A lazy external source provider. The FFI handle in it is borrowed.
+    /// A lazy external source provider. The handle in it is borrowed.
     Provider(AnySourceProvider),
     Parsed(Arc<ParsedSourceMap>),
 }
@@ -44,6 +60,21 @@ impl SavedSourceMap {
     /// unregisters it via [`Self::remove_source_provider`] before freeing it.
     pub fn put_source_provider(&self, provider: AnySourceProvider, path: &[u8]) {
         self.put_value(path, Value::Provider(provider));
+    }
+
+    pub fn put_bundled_file(&self, path: &[u8], contents: &[u8]) {
+        const NEEDLE: &[u8] = b"\n//# sourceMappingURL=";
+        let comment = bun_core::strings::last_index_of(contents, NEEDLE).map_or(&[][..], |start| {
+            let end = bun_core::strings::index_of_char_pos(contents, b'\n', start + NEEDLE.len())
+                .unwrap_or(contents.len());
+            &contents[start..end]
+        });
+        let key = bun_wyhash::hash_with_seed(hash(path), comment);
+        let mut bundled = self.bundled.lock();
+        let file = bundled
+            .entry(key)
+            .or_insert_with(|| Arc::new(BundledFile(comment.into())));
+        self.put_source_provider(AnySourceProvider::new(Arc::as_ptr(file)), path);
     }
 
     pub(crate) fn put_parsed(&self, path: &[u8], map: Arc<ParsedSourceMap>) {

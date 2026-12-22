@@ -373,45 +373,9 @@ impl core::fmt::Display for DebugIDFormatter {
     }
 }
 
-// This is a pointer to a ZigSourceProvider that may or may not have a `//# sourceMappingURL` comment
-// when we want to lookup this data, we will then resolve it to a ParsedSourceMap if it does.
-//
-// This is used for files that were pre-bundled with `bun build --target=bun --sourcemap`
-bun_opaque::opaque_handle! { pub struct SourceProviderMap; }
-
-unsafe extern "C" {
-    // `SourceProviderMap` is an UnsafeCell-backed opaque ZST (Rust holds zero
-    // bytes of it), so `&SourceProviderMap` carries no `readonly`/`noalias` —
-    // the foreign side owns all state behind the handle and may mutate it. The
-    // only param is that handle reference, so this is a `safe fn`.
-    safe fn ZigSourceProvider__getSourceSlice(this: &SourceProviderMap)
-    -> bun_core::StringView<'_>;
-}
-
-impl SourceProviderMap {
-    /// `Bun::toStringView` — a view into the provider's source.
-    pub(crate) fn get_source_slice(&self) -> bun_core::StringView<'_> {
-        ZigSourceProvider__getSourceSlice(self)
-    }
-
-    pub(crate) fn to_source_content_ptr(&self) -> SourceContentPtr {
-        SourceContentPtr::from_source_provider::<Self>(self)
-    }
-}
-
-impl SourceProvider for SourceProviderMap {
-    fn get_source_slice(&self) -> bun_core::StringView<'_> {
-        SourceProviderMap::get_source_slice(self)
-    }
-    fn to_source_content_ptr(&self) -> SourceContentPtr {
-        SourceProviderMap::to_source_content_ptr(self)
-    }
-}
-
 // ── SourceProvider trait + get_source_map_impl ─────────────────────────────
 
-/// Abstraction over the JSC-runtime provider ([`SourceProviderMap`]) and the
-/// externally-implemented providers that higher tiers pack into a
+/// Abstraction over the providers that higher tiers pack into a
 /// [`SourceContentPtr`] via `from_source_provider` — a trait with
 /// default-`None` optional capabilities so each provider only overrides what
 /// it actually has.
