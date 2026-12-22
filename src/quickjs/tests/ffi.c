@@ -477,6 +477,30 @@ static void what_a_callback_returns_stays_for_the_call(void)
     Bun__JSCFFICallbackClose(object);
 }
 
+static void enter_last_callback(void)
+{
+    during = NULL;
+    Bun__FFI__enterCallback(closures[compiled - 1], NULL, &first_answer);
+}
+
+static void a_later_argument_lets_go_of_no_result(void)
+{
+    uint8_t types[] = { FFI_PTR, FFI_PTR };
+    js("globalThis.weak = []");
+    LkValue object = Bun__CreateJSCFFICallback(ctx,
+        js("(() => { const bytes = new Uint8Array(64).fill(3); weak.push(new WeakRef(bytes)); return bytes; })"), NULL, 0, FFI_PTR, false);
+    define("outer", types, 2, FFI_VOID, 0);
+    define("leads", NULL, 0, FFI_VOID, 0);
+    define("next", NULL, 0, FFI_VOID, 0);
+    during = enter_last_callback;
+    js("globalThis.alive = false; outer({ get ptr() { leads(); return 1; } }, { get ptr() { next(); alive = weak[0].deref() !== undefined; return 2; } })");
+    CHECK(holds("alive"));
+    CHECK(holds("(() => { try { outer({}, 1); } catch { next(); return true; } })()"));
+    collect();
+    CHECK(holds("weak[0].deref() === undefined"));
+    Bun__JSCFFICallbackClose(object);
+}
+
 static void a_callback_that_no_function_entered(void)
 {
     define("inner", NULL, 0, FFI_VOID, 0);
@@ -571,6 +595,7 @@ RUN_TESTS(
     { "a callback outlives its object", a_callback_outlives_its_object },
     { "a threadsafe callback is queued", a_threadsafe_callback_is_queued },
     { "what a callback returns stays for the call", what_a_callback_returns_stays_for_the_call },
+    { "a later argument lets go of no result", a_later_argument_lets_go_of_no_result },
     { "a callback that no function entered", a_callback_that_no_function_entered },
     { "a threadsafe callback keeps nothing it returns", a_threadsafe_callback_keeps_nothing_it_returns },
     { "queued calls keep their text", queued_calls_keep_their_text },

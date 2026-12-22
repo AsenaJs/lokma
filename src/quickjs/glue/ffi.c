@@ -638,6 +638,7 @@ static LkValue ffi_function_invoke(JSContext *ctx, LkCallFrame *frame)
     for (uint32_t i = 0; i < count; i++)
         arguments[i] = (FfiArgument){ JS_UNDEFINED, NULL };
 
+    calls->depth++;
     LkValue result = LK_EMPTY;
     for (uint32_t i = 0; i < count; i++) {
         JSValue value = i < frame->argc ? lk_decode(frame->argv[i]) : JS_UNDEFINED;
@@ -655,13 +656,12 @@ static LkValue ffi_function_invoke(JSContext *ctx, LkCallFrame *frame)
     }
 
     uint64_t returned = 0;
-    calls->depth++;
     function->call(function->target, slots, &returned);
     if (!JS_HasException(ctx))
         result = lk_own(ctx, ffi_value_of_slot(ctx, function->return_type, returned));
-    calls->depth--;
 
 done:
+    calls->depth--;
     for (uint32_t i = 0; i < count; i++) {
         JS_FreeValue(ctx, arguments[i].object);
         free(arguments[i].text);
@@ -838,25 +838,31 @@ static void ffi_invocation_run(JSContext *ctx, void *data)
 }
 
 /// A queued call of a threadsafe callback, on the thread of C and without the engine. The texts of its `cstring`
-/// arguments lie behind the slots, because C may free them or write over them before the call runs.
+/// arguments lie behind the slots, because C may free them or write over them before the call runs. A text that another
+/// thread makes longer meanwhile is cut: every text that is still to come keeps a byte for its NUL.
 static FfiInvocation *ffi_invocation_create(FfiCallback *callback, const uint64_t *slots)
 {
-    size_t size = sizeof(FfiInvocation) + callback->count * sizeof(*slots);
-    for (uint32_t i = 0; i < callback->count; i++)
-        if (callback->types[i] == FFI_CSTRING && slots[i])
+    size_t size = sizeof(FfiInvocation) + callback->count * sizeof(*slots), texts = 0;
+    for (uint32_t i = 0; i < callback->count; i++) {
+        if (callback->types[i] == FFI_CSTRING && slots[i]) {
             size += strlen((const char *)(uintptr_t)slots[i]) + 1;
+            texts++;
+        }
+    }
     FfiInvocation *invocation = malloc(size);
     if (!invocation)
         abort();
     invocation->callback = callback;
     char *text = (char *)(invocation->slots + callback->count);
+    const char *end = (const char *)invocation + size;
     for (uint32_t i = 0; i < callback->count; i++) {
         invocation->slots[i] = slots[i];
         if (callback->types[i] == FFI_CSTRING && slots[i]) {
-            size_t length = strlen((const char *)(uintptr_t)slots[i]) + 1;
+            size_t length = strnlen((const char *)(uintptr_t)slots[i], end - text - texts--);
             memcpy(text, (const char *)(uintptr_t)slots[i], length);
+            text[length] = 0;
             invocation->slots[i] = (uintptr_t)text;
-            text += length;
+            text += length + 1;
         }
     }
     return invocation;
