@@ -245,6 +245,7 @@ It is configured by `configureCodegen()`, not `configure()`, and resolves a `Cod
 | `cmake.ts`                     | Reads file lists out of a project's CMake files without cmake: `parseCMake()`, `evaluateCMake()` (deps/webkit.ts, local mode)                                           |
 | `source.ts`                    | `Dependency` types, `resolveDep()`, fetch/configure/build emission                                                                                                      |
 | `codegen.ts`                   | Code generation steps, `emitCodegen()`, `CodegenOutputs`                                                                                                                |
+| `js-modules.ts`                | Which modules of src/js only a build with quickjs-ng has: for `codegen.ts` and for the scanner in src/codegen                                                           |
 | `rust.ts`                      | Rust step entry: target/rustflags/env (`cargoBuildInvocation()`), `emitRust()`, the Windows shim's plan, cross-compile matrix                                           |
 | `rust/plan.ts`                 | `cargo --unit-graph` + `cargo metadata` + `rustc --print` → `rust-target/plan.json` (build-time CLI and the types configure reads)                                      |
 | `rust/units.ts`                | Plan → per-unit rustc argv/env/outputs (cargo's command-line rules), unit manifests                                                                                     |

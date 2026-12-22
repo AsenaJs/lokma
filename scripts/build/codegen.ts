@@ -14,6 +14,7 @@ import { generateBuildOptionsRs } from "./buildOptionsRs.ts";
 import { webkitVersionName, type CodegenFields } from "./config.ts";
 import { BuildError, assert } from "./error.ts";
 import type { Graph } from "./graph.ts";
+import { isQuickjsOnly } from "./js-modules.ts";
 import { generateJsonByteClass } from "./jsonByteClass.ts";
 import { quote, quoteArgs, slash } from "./shell.ts";
 import { generateXmlByteClass } from "./xmlByteClass.ts";
@@ -697,7 +698,7 @@ function emitJsModules(ctx: Ctx): void {
   const modulesPath = resolve(cfg.buildDir, "js");
   const modules = new Set(
     js
-      .filter(path => !isQuickjs || !path.startsWith("ahead-of-time/"))
+      .filter(path => (isQuickjs ? !path.startsWith("ahead-of-time/") : !isQuickjsOnly(path)))
       .map(path => path.replace(/^ahead-of-time\//, ""))
       .filter(path => /^(bun|node|thirdparty|internal)\//.test(path) || path === "internal-for-testing.ts")
       .map(path => resolve(modulesPath, path.replace(/\.ts$/, ".js"))),
