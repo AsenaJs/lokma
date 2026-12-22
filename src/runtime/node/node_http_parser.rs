@@ -5,13 +5,15 @@ use core::cell::Cell;
 use bun_http1::message::{
     Eof, Event, Lenient, MessageKind, MessageParser, ParseError, is_http1_method, method_names,
 };
-use bun_jsc::bindgen::{JsHeap, JsLocal, JsScope, JsWrapper, to_js};
+use bun_jsc::bindgen::{self, JsHeap, JsLocal, JsScope, JsStructure, JsWrapper, to_js};
 use bun_jsc::{
-    ArrayBuffer, BuiltinName, ErrorCode, JSGlobalObject, JSString, JSType, JSValue, JsCell,
+    ArrayBuffer, BuiltinName, ErrorCode, JSGlobalObject, JSMap, JSString, JSType, JSValue, JsCell,
     JsError, JsResult, PinnedArrayBuffer,
 };
 
-use crate::generated_bindgen::node_http_parser::js_HTTPParser as js;
+use crate::generated_bindgen::node_http_parser::{
+    js_ConnectionsList as js_list, js_HTTPParser as js,
+};
 
 unsafe extern "C" {
     safe fn uv_hrtime() -> u64;
@@ -109,16 +111,23 @@ impl HTTPParser {
         if self.is_closed() {
             return Ok(());
         }
-        let global = cx.global();
         let kind = match r#type {
             REQUEST => MessageKind::Request,
             RESPONSE => MessageKind::Response,
-            _ => return Err(global.throw_invalid_argument_value(b"type", type_value.to_js())),
+            _ => {
+                let global = cx.global();
+                return Err(global.throw_invalid_argument_value(b"type", type_value.to_js()));
+            }
         };
-        let (this_value, connections) = (this_value.to_js(), connections.to_js());
-        if !js::set_connections(this_value, global, connections).as_boolean() {
+        if connections.is_undefined_or_null() {
+            js::clear_connections(this_value);
+        } else if let Some(list) = connections.as_wrapper::<ConnectionsList>() {
+            js::set_connections(this_value, &cx.heap, list);
+        } else {
             return Ok(());
         }
+        let global = cx.global();
+        let (this_value, connections) = (this_value.to_js(), connections.to_js());
 
         let max_header_size = match max_header_size.unwrap_or(0.0) as u64 {
             0 => bun_http::max_http_header_size() as u64,
@@ -163,7 +172,15 @@ impl HTTPParser {
     fn update_connections(&self, this_value: JSValue, global: &JSGlobalObject) -> JsResult<()> {
         let is_listed = !matches!(self.state.get(), State::Removed);
         let is_active = is_listed && self.start_time.get() != 0;
-        js::update_connections(this_value, global, is_listed, is_active)
+        let heap = JsHeap::from_global(global);
+        let parser = JsLocal::new(heap, this_value);
+        let list = parser
+            .as_wrapper::<Self>()
+            .and_then(|this_value| js::connections(this_value, heap));
+        match list {
+            Some(list) => ConnectionsList::update(list, heap, parser, is_listed, is_active),
+            None => Ok(()),
+        }
     }
 
     pub(crate) fn execute<'a>(
@@ -280,17 +297,159 @@ impl HTTPParser {
         (!self.is_closed()).then(|| self.progress.get() == Progress::HeadComplete)
     }
 
-    pub(crate) fn is_idle(&self) -> bool {
+    fn is_idle(&self) -> bool {
         !self.is_closed()
             && (self.start_time.get() == 0 || self.progress.get() == Progress::BeforeFirstMessage)
     }
 
-    pub(crate) fn is_expired(&self, headers_deadline: u64, request_deadline: u64) -> bool {
+    /// A deadline of 0 is none.
+    fn is_expired(&self, headers_deadline: u64, request_deadline: u64) -> bool {
         let start_time = self.start_time.get();
         !self.is_closed()
             && (start_time < request_deadline
                 || (start_time < headers_deadline && self.progress.get() != Progress::HeadComplete))
     }
+}
+
+/// The connections of a server that `HTTPParser` parses, for its timeouts and `closeIdleConnections()`.
+pub(crate) struct ConnectionsList;
+
+impl ConnectionsList {
+    pub(crate) fn constructor<'a>(
+        heap: &JsHeap<'a>,
+        structure: JsStructure<'a, Self>,
+    ) -> JsWrapper<'a, Self> {
+        let this_value = structure.create(heap, Self);
+        js_list::set_all_connections(this_value, heap, heap.create_map().as_seen());
+        js_list::set_active_connections(this_value, heap, heap.create_map().as_seen());
+        this_value
+    }
+
+    pub(crate) fn call() {}
+
+    /// A parser that is listed again moves to the end.
+    fn update<'a>(
+        this_value: JsWrapper<'a, Self>,
+        heap: &JsHeap<'a>,
+        parser: JsLocal<'a>,
+        is_listed: bool,
+        is_active: bool,
+    ) -> JsResult<()> {
+        let lists = [
+            (js_list::all_connections(this_value, heap), is_listed),
+            (js_list::active_connections(this_value, heap), is_active),
+        ];
+        for (list, is_member) in lists {
+            let Some(list) = list else {
+                continue;
+            };
+            list.remove(heap, parser)?;
+            if is_member {
+                list.set(heap, parser, JsLocal::new(heap, JSValue::TRUE))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The parsers of `list` that `takes` wants. The list keeps them alive.
+    fn parsers_of<'a>(
+        heap: &JsHeap<'a>,
+        list: Option<JsLocal<'a, JSMap>>,
+        takes: impl Fn(&HTTPParser) -> bool,
+    ) -> Vec<JsLocal<'a>> {
+        let mut parsers = Vec::new();
+        let Some(list) = list else {
+            return parsers;
+        };
+        let keys = list.keys(heap);
+        while let Some((parser, _)) = keys.next(heap) {
+            if parser
+                .as_class_ref::<HTTPParser>()
+                .is_some_and(|it| takes(&it))
+            {
+                parsers.push(parser);
+            }
+        }
+        parsers
+    }
+
+    fn array_of<'a>(
+        heap: &JsHeap<'a>,
+        parsers: &[JsLocal<'a>],
+    ) -> bindgen::Result<'a, JsLocal<'a>> {
+        heap.create_array(parsers, |_, &parser| Ok(parser))
+            .map(JsLocal::as_value)
+    }
+
+    pub(crate) fn all<'a>(
+        &self,
+        this_value: JsWrapper<'a, Self>,
+        cx: &mut JsScope<'a>,
+    ) -> bindgen::Result<'a, JsLocal<'a>> {
+        let heap = &cx.heap;
+        let list = js_list::all_connections(this_value, heap);
+        Self::array_of(heap, &Self::parsers_of(heap, list, |_| true))
+    }
+
+    pub(crate) fn idle<'a>(
+        &self,
+        this_value: JsWrapper<'a, Self>,
+        cx: &mut JsScope<'a>,
+    ) -> bindgen::Result<'a, JsLocal<'a>> {
+        let heap = &cx.heap;
+        let list = js_list::all_connections(this_value, heap);
+        Self::array_of(heap, &Self::parsers_of(heap, list, HTTPParser::is_idle))
+    }
+
+    pub(crate) fn active<'a>(
+        &self,
+        this_value: JsWrapper<'a, Self>,
+        cx: &mut JsScope<'a>,
+    ) -> bindgen::Result<'a, JsLocal<'a>> {
+        let heap = &cx.heap;
+        let list = js_list::active_connections(this_value, heap);
+        Self::array_of(heap, &Self::parsers_of(heap, list, |_| true))
+    }
+
+    /// Takes the parsers that are over a timeout, in milliseconds, out of the active ones. A timeout of 0 is none.
+    pub(crate) fn expired<'a>(
+        &self,
+        this_value: JsWrapper<'a, Self>,
+        cx: &mut JsScope<'a>,
+        headers_timeout: u32,
+        request_timeout: u32,
+    ) -> bindgen::Result<'a, JsLocal<'a>> {
+        let heap = &cx.heap;
+        let (headers_deadline, request_deadline) =
+            deadlines(uv_hrtime(), headers_timeout, request_timeout);
+        if headers_deadline == 0 && request_deadline == 0 {
+            return Self::array_of(heap, &[]);
+        }
+        let list = js_list::active_connections(this_value, heap);
+        let expired = Self::parsers_of(heap, list, |parser| {
+            parser.is_expired(headers_deadline, request_deadline)
+        });
+        let array = Self::array_of(heap, &expired)?;
+        if let Some(list) = list {
+            for parser in expired {
+                list.remove(heap, parser)?;
+            }
+        }
+        Ok(array)
+    }
+}
+
+/// What began before the deadline of the head, or of the whole request, is late. Both timeouts are in milliseconds.
+fn deadlines(now: u64, headers_timeout: u32, request_timeout: u32) -> (u64, u64) {
+    let (mut headers, mut request) = (headers_timeout, request_timeout);
+    if request > 0 && headers > request {
+        core::mem::swap(&mut headers, &mut request);
+    }
+    let deadline = |timeout: u32| match u64::from(timeout) * 1_000_000 {
+        0 => 0,
+        timeout => now.saturating_sub(timeout),
+    };
+    (deadline(headers), deadline(request))
 }
 
 fn throw_not_initialized(global: &JSGlobalObject) -> JsError {

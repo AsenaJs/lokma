@@ -1133,6 +1133,74 @@ static void finds_the_caller_of_a_host_function(void)
     js("ask = through = undefined");
 }
 
+static LkValue captures_a_call_site(JSContext *context, LkCallFrame *frame)
+{
+    return ExpectDeferred__captureCallSite(context);
+}
+
+static LkValue continues_a_stack(JSContext *context, LkCallFrame *frame)
+{
+    ExpectDeferred__continueStackAt(context, frame->argv[0], frame->argv[1]);
+    return LK_UNDEFINED;
+}
+
+static bool is_located(const char *call_site, const char *file, unsigned at_line)
+{
+    BunString url = { .tag = LK_BUN_STRING_EMPTY };
+    unsigned line = 0, column = 0;
+    ExpectDeferred__location(ctx, js(call_site), &url, &line, &column);
+    bool is_right = bun_equals(&url, file) && line == at_line && (column > 0) == (at_line > 0);
+    error_drop_bun_string(&url);
+    return is_right;
+}
+
+static void a_deferred_matcher_fails_where_it_was_called(void)
+{
+    give_function("toBe", captures_a_call_site);
+    give_function("continueStack", continues_a_stack);
+    js("globalThis.fails = function fails() { return new Error('late') }");
+    run("/a.test.js", "\nfunction inTest() { return toBe() }\nglobalThis.site = inTest()");
+    CHECK(is_located("site", "/a.test.js", 2));
+    CHECK(error_exception_of(js("site")) && holds("typeof site === 'object'"));
+    collect();
+    js("globalThis.late = (function matcher() { return fails() })(); continueStack(late, site)");
+    IS("[head(late), late.line, late.sourceURL].join()", "Error: late,1,test.js");
+    IS("late.stack.split('\\n').slice(1).map(l => l.trim().replace(/:\\d+/g, '')).join()",
+        "at fails (test.js),at matcher (test.js),at test.js,at toBe (unknown),at inTest (/a.test.js),at /a.test.js");
+    js("late = fails(); globalThis.read = late.stack; continueStack(late, site)");
+    CHECK(holds("late.stack === read"));
+    LkValue made_by_rust = lk_own(ctx, JS_NewError(ctx));
+    CHECK(error_trace_of(ctx->rt, error_object(lk_decode(made_by_rust))->u.object_data)->count == 0);
+    ExpectDeferred__continueStackAt(ctx, made_by_rust, js("site"));
+    give("late", made_by_rust);
+    IS("[at(late.stack), late.line, late.sourceURL].join()", "at toBe (unknown),2,/a.test.js");
+    js("late = fails(); Error.stackTraceLimit = 2; continueStack(late, site); Error.stackTraceLimit = 10");
+    IS("String(late.stack.split('\\n').length)", "3");
+    js("continueStack(1, site); continueStack(fails(), 1); continueStack(fails(), undefined); continueStack({}, site)");
+    CHECK(!JS_HasException(ctx));
+    run("node:events", "globalThis.through = f => f()");
+    run("/mapped.js", "globalThis.site = through(toBe)");
+    CHECK(is_located("site", "/src/original.ts", 101));
+    CHECK(is_located("undefined", "", 0) && is_located("new Error", "", 0));
+    give("site", ExpectDeferred__captureCallSite(ctx));
+    CHECK(is_located("site", "", 0));
+    js("site = late = read = through = fails = toBe = continueStack = undefined");
+}
+
+static void a_deferred_matcher_keeps_who_awaits_it(void)
+{
+    give_function("toBe", captures_a_call_site);
+    give_function("continueStack", continues_a_stack);
+    js("async function testBody() { await null; globalThis.site = toBe(); }; async function runs() { await testBody() }; runs()");
+    jobs();
+    js("async function innerMatcher() { await null; globalThis.late = new Error('late') }; async function outerMatcher() { await innerMatcher() }; outerMatcher()");
+    jobs();
+    js("continueStack(late, site)");
+    IS("late.stack.split('\\n').slice(1).map(l => l.trim().replace(/:\\d+/g, '')).join()",
+        "at innerMatcher (test.js),at toBe (unknown),at testBody (test.js),at async runs (test.js)");
+    js("site = late = toBe = continueStack = undefined");
+}
+
 static void reads_the_text_of_functions(void)
 {
     BunString text = { .tag = LK_BUN_STRING_EMPTY };
@@ -1231,6 +1299,8 @@ RUN_TESTS(
     { "a stack can be read through a prototype", a_stack_can_be_read_through_a_prototype },
     { "collects the lines above", collects_the_lines_above },
     { "finds the caller of a host function", finds_the_caller_of_a_host_function },
+    { "a deferred matcher fails where it was called", a_deferred_matcher_fails_where_it_was_called },
+    { "a deferred matcher keeps who awaits it", a_deferred_matcher_keeps_who_awaits_it },
     { "reads the text of functions", reads_the_text_of_functions },
     { "applies the option of the command line", applies_the_option_of_the_command_line },
     { "makes a stand-in", makes_a_stand_in },

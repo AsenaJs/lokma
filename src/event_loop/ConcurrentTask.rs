@@ -91,6 +91,8 @@ pub mod task_tag {
         NapiAsyncWork,            // FinishedAsyncWork
         NapiFinalizerTask,
         NativePromiseContextDeferredDerefTask,
+        NodeHTTPServerSocketClosed,
+        NodeHTTPWebSocketClosed,
         ParentToWorker,
         PerformanceObservers,
         PosixSignalTask,
