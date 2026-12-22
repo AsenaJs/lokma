@@ -48,7 +48,7 @@ A property whose maker throws is reported and `undefined` from then on, as with 
 - The ids of the classes are a block in each engine instance, taken at the first use, so an index means the same class in every thread.
 - UTF-8 and copied bytes for an argument live in the pool, until the call returns.
 
-`src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table. It refuses a table with a row that no lazy property makes, such as a constructor: 5 of the 7 tables convert.
+`src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table. It refuses a table with a row that no lazy property makes, such as a constructor: 3 of the 5 tables convert.
 
 ## Bun's own modules
 
