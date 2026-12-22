@@ -4562,6 +4562,7 @@ static ModuleEntry **module_awaiting(JSContext *ctx, ModuleState *state, int *co
 
 void Bun__forEachSuspendedTopLevelAwait(JSContext *ctx, void *context, void (*callback)(void *context, const BunString *url, int32_t line, int32_t column))
 {
+    ctx = module_file_ctx(ctx);
     int count;
     ModuleEntry **awaiting = module_awaiting(ctx, module_state(ctx), &count);
     for (int i = 0; i < count; i++) {
@@ -4622,6 +4623,7 @@ static JSValue module_add_notes(JSContext *ctx, JSValue notes, ModuleEntry **ent
 /// that wait for it. Returns lines that begin with "\nnote: " and name the modules that the others were stuck on.
 BunString Bun__evictUnfinishedModules(JSContext *ctx)
 {
+    ctx = module_file_ctx(ctx);
     enum { MOST_NOTES = 5 };
     ModuleState *state = module_state(ctx);
     int awaiting_count, fetching_count;
@@ -5253,7 +5255,6 @@ static LkValue module_overridable_require_host(JSContext *ctx, LkCallFrame *fram
 
 static LkValue module_require_host(JSContext *ctx, LkCallFrame *frame)
 {
-    ModuleState *state = module_state(ctx);
     JSValueConst override = module_settings(ctx)[MODULE_OVERRIDABLE_REQUIRE];
     if (JS_IsUninitialized(override))
         return module_overridable_require_host(ctx, frame);
@@ -5712,6 +5713,8 @@ static LkValue module_inspect_cache_host(JSContext *ctx, LkCallFrame *frame)
 
 JSValue lk_module_require_cache(JSContext *ctx)
 {
+    if (module_classes(JS_GetRuntime(ctx))->file_realm == ctx)
+        ctx = lk_context_host(ctx);
     ModuleState *state = module_state(ctx);
     if (!JS_IsUndefined(state->values[MODULE_REQUIRE_CACHE]))
         return js_dup(state->values[MODULE_REQUIRE_CACHE]);

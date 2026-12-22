@@ -30,6 +30,7 @@ void Bun__Bindgen__DomContextNative__deref(const void *context);
 uint32_t Bun__Bindgen__DomContextNative__identifier(const void *context);
 bool Bun__Bindgen__DomContextNative__isStopped(const void *context);
 __attribute__((weak)) void Bun__closeSQLiteDatabasesOfGraphContext(uint32_t graph_context);
+void Bun__Process__clearCachedCwd(JSContext *ctx);
 void Bun__reportError(JSContext *ctx, LkValue error);
 void Bun__throwInvalidArgType(JSContext *ctx, LkValue value, const char *name, const char *expected);
 
@@ -833,7 +834,8 @@ uint32_t Bun__TestFile__enterModuleGraph(JSContext *ctx)
     return identifier;
 }
 
-/// Disposes the graph of the finished file. Preloads run again for the next one and register their plugins and mocks.
+/// Disposes the graph of the finished file. Preloads run again for the next one and register their plugins and mocks,
+/// and the runner restores the working directory.
 void Bun__TestFile__leaveModuleGraph(JSContext *ctx)
 {
     ModuleGraphRealm *realm = module_graph_realm(ctx);
@@ -850,6 +852,7 @@ void Bun__TestFile__leaveModuleGraph(JSContext *ctx)
         JS_FreeValue(ctx, JS_GetException(ctx));
     lk_module_mock_clear(ctx);
     lk_plugins_clear(ctx);
+    Bun__Process__clearCachedCwd(ctx);
     JS_FreeValue(ctx, graph);
     lk_scope_close(runtime, mark);
 }

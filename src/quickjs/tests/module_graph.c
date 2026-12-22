@@ -18,7 +18,7 @@ static uint32_t context_count;
 static uint32_t first;
 static const LkModuleGraphHooks *set_hooks;
 static bool script_is_running;
-static int plugins_cleared, mocks_cleared;
+static int plugins_cleared, mocks_cleared, cwd_forgotten;
 
 void lk_promise_set_module_graph_hooks(JSRuntime *of_runtime, const LkModuleGraphHooks *hooks)
 {
@@ -53,6 +53,11 @@ void lk_module_mock_clear(JSContext *realm)
 LkValue lk_exception_value(LkValue value)
 {
     return value;
+}
+
+void Bun__Process__clearCachedCwd(JSContext *realm)
+{
+    cwd_forgotten++;
 }
 
 void Bun__reportError(JSContext *realm, LkValue error)
@@ -384,6 +389,19 @@ static void a_test_file_has_its_graph(void)
     start("/app/test.mjs");
     jobs();
     CHECK(holds("runs === 2"));
+    file("/app/stuck.mjs", ESM, "await new Promise(() => {})");
+    start("/app/stuck.mjs");
+    jobs();
+    BunString notes = Bun__evictUnfinishedModules(ctx);
+    give("notes", lk_own(ctx, lk_from_bun(ctx, &notes)));
+    module_string_free(&notes);
+    CHECK(holds("notes.includes('/app/stuck.mjs')"));
+    file("/app/cache.cjs", CJS, "module.exports = require.cache");
+    start("/app/cache.cjs");
+    jobs();
+    JSValue cache = lk_module_require_cache(ctx);
+    give("programs", lk_own(ctx, cache));
+    CHECK(holds("ns.default === programs && '/app/cache.cjs' in programs"));
     main_path = "/app/first.mjs";
     file("/app/first.mjs", ESM, "export const main = import.meta.main");
     start("/app/first.mjs");
@@ -392,10 +410,10 @@ static void a_test_file_has_its_graph(void)
     start("/app/test.mjs");
     jobs();
     CHECK(holds("runs === 2"));
-    int plugins = plugins_cleared, mocks = mocks_cleared;
+    int plugins = plugins_cleared, mocks = mocks_cleared, cwd = cwd_forgotten;
     Bun__TestFile__leaveModuleGraph(ctx);
     Bun__TestFile__leaveModuleGraph(ctx);
-    CHECK(contexts[first].is_stopped && plugins_cleared == plugins + 1 && mocks_cleared == mocks + 1);
+    CHECK(contexts[first].is_stopped && plugins_cleared == plugins + 1 && mocks_cleared == mocks + 1 && cwd_forgotten == cwd + 1);
     start("/app/test.mjs");
     jobs();
     CHECK(holds("runs === 2"));
