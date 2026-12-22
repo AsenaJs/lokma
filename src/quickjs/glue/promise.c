@@ -29,6 +29,7 @@ typedef struct PromiseRejection {
     JSValue promise;
     JSValue owner;
     JSValue async_context;
+    bool is_derived;
 } PromiseRejection;
 
 typedef struct PromiseRejections {
@@ -50,6 +51,9 @@ typedef struct PromiseState {
     JSValue reported;
     JSValue escaped;
     JSContext *realm_of_new_tick_queue;
+    JSContext *reporting_realm;
+    const PromiseRejection *reporting;
+    const void *derived_by_job;
     uint32_t running_jobs;
 } PromiseState;
 
@@ -88,10 +92,14 @@ static void promise_state_release(JSRuntime *rt, void *opaque)
     state->reported = JS_UNDEFINED;
     state->escaped = JS_UNINITIALIZED;
     state->realm_of_new_tick_queue = NULL;
+    JSContext *reporting_realm = state->reporting_realm;
+    state->reporting_realm = NULL;
     JS_FreeValueRT(rt, reported);
     JS_FreeValueRT(rt, escaped);
     if (realm)
         JS_FreeContext(realm);
+    if (reporting_realm)
+        JS_FreeContext(reporting_realm);
 }
 
 static void promise_state_destroy(JSRuntime *rt, void *opaque)
@@ -263,7 +271,8 @@ static void promise_resolve(JSContext *ctx, LkValue promise, LkValue value)
     }
     if (JS_IsFunction(ctx, then)) {
         JSValueConst arguments[] = { lk_decode(promise), resolution, then };
-        JS_EnqueueJob(ctx, js_promise_resolve_thenable_job, 3, arguments);
+        if (JS_EnqueueJob(ctx, js_promise_resolve_thenable_job, 3, arguments) < 0)
+            promise_reject_with_pending(ctx, promise);
     } else {
         promise_settle(ctx, promise, value, false);
     }
@@ -411,11 +420,28 @@ uint32_t JSC__JSPromise__status(LkValue promise)
     return promise_data(promise)->promise_state;
 }
 
+static bool promise_rejections_have_derived(const PromiseRejection *entries, size_t length, LkValue promise)
+{
+    for (size_t i = length; i-- > 0;)
+        if (lk_peek(entries[i].promise) == promise)
+            return entries[i].is_derived;
+    return false;
+}
+
+static bool promise_is_derived(const PromiseState *state, LkValue promise)
+{
+    return promise_rejections_have_derived(state->rejected.entries, state->rejected.length, promise)
+        || promise_rejections_have_derived(state->held.entries, state->held.length, promise)
+        || (state->reporting && promise_rejections_have_derived(state->reporting, 1, promise));
+}
+
 LkValue JSC__JSPromise__result(LkValue promise, JSRuntime *rt)
 {
     JSPromiseData *data = promise_data(promise);
     if (data->promise_state == JS_PROMISE_PENDING)
         return LK_EMPTY;
+    if (data->promise_state == JS_PROMISE_REJECTED && !data->is_handled && promise_is_derived(promise_state(rt), promise))
+        data->is_handled = true;
     return lk_own_runtime(lk_runtime_of(rt), js_dup(data->promise_result));
 }
 
@@ -509,6 +535,11 @@ LkValue Bun__NativePromiseContext__takeHeld(LkValue value)
     return held;
 }
 
+static LkValue promise_same(LkValue value)
+{
+    return lk_own_runtime(lk_thread_runtime, lk_dup(value));
+}
+
 static LkInstance *promise_frame(LkValue value)
 {
     return lk_instance_of(lk_decode(value), promise_state(lk_thread_runtime->rt)->frame_class);
@@ -549,7 +580,7 @@ static bool promise_context_is_stopped(JSContext *ctx, LkInstance *frame)
 LkValue AsyncContextFrame__withAsyncContextIfNeeded(JSContext *ctx, LkValue callback)
 {
     if (JS_IsUndefined(ctx->rt->async_context) || promise_frame(callback))
-        return callback;
+        return promise_same(callback);
     return promise_frame_create(ctx, callback, lk_peek(ctx->rt->async_context));
 }
 
@@ -563,14 +594,14 @@ LkValue AsyncContextFrame__withGraphContextIfNeeded(JSContext *ctx, LkValue call
     const LkModuleGraphHooks *graphs = promise_state(ctx->rt)->graphs;
     LkValue graph_frame = graphs ? graphs->current_frame(ctx) : LK_EMPTY;
     if (graph_frame == LK_EMPTY || promise_frame(callback))
-        return callback;
+        return promise_same(callback);
     return promise_frame_create(ctx, callback, graph_frame);
 }
 
 LkValue AsyncContextFrame__callbackOf(LkValue stored)
 {
     LkInstance *frame = promise_frame(stored);
-    return frame ? lk_own_runtime(lk_thread_runtime, js_dup(frame->slots[PROMISE_FRAME_CALLBACK])) : stored;
+    return frame ? lk_own_runtime(lk_thread_runtime, js_dup(frame->slots[PROMISE_FRAME_CALLBACK])) : promise_same(stored);
 }
 
 bool AsyncContextFrame__isOfStoppedGraph(JSContext *ctx, LkValue stored)
@@ -691,6 +722,7 @@ static void promise_was_rejected(JSContext *ctx, PromiseState *state, JSValueCon
         .promise = js_dup(promise),
         .owner = lk_dup(owner),
         .async_context = JS_GetAsyncContext(ctx->rt),
+        .is_derived = state->derived_by_job == JS_VALUE_GET_PTR(promise),
     });
 }
 
@@ -707,7 +739,7 @@ static void promise_was_handled(JSContext *ctx, PromiseState *state, JSValueCons
     if (JS_IsUndefined(state->reported))
         return;
     if (JS_VALUE_GET_BOOL(js_map_has(ctx, state->reported, 1, &promise, MAGIC_SET | MAGIC_WEAK)))
-        Bun__handleHandledPromise(ctx, lk_peek(promise));
+        Bun__handleHandledPromise(state->reporting_realm, lk_peek(promise));
 }
 
 static void promise_rejection_tracker(JSContext *ctx, JSValueConst promise, JSValueConst reason, bool is_handled, void *opaque)
@@ -742,7 +774,10 @@ static void promise_report_rejection(JSContext *ctx, PromiseState *state, const 
     if (state->graphs && async_context != LK_UNDEFINED)
         async_context = state->graphs->without_graphs(ctx, async_context);
     JS_SetAsyncContext(ctx->rt, async_context == LK_UNDEFINED ? js_dup(outer) : lk_dup(async_context));
+    const PromiseRejection *outer_report = state->reporting;
+    state->reporting = entry;
     Bun__handleRejectedPromise(ctx, lk_peek(entry->promise), lk_peek(entry->owner));
+    state->reporting = outer_report;
     if (JS_HasException(ctx) && !JSC__JSGlobalObject__hasPendingTerminationException(ctx))
         promise_report(ctx, JS_GetException(ctx));
     lk_scope_close(runtime, mark);
@@ -753,6 +788,12 @@ void lk_report_rejections(JSContext *ctx)
     PromiseState *state = promise_state(ctx->rt);
     if (!state->rejected.length)
         return;
+    if (state->reporting_realm != ctx) {
+        JSContext *previous = state->reporting_realm;
+        state->reporting_realm = JS_DupContext(ctx);
+        if (previous)
+            JS_FreeContext(previous);
+    }
     JSValue outer = JS_GetAsyncContext(ctx->rt);
     while (state->rejected.length && !JS_HasException(ctx)) {
         PromiseRejections entries = promise_rejections_take_unhandled(ctx->rt, &state->rejected, 0);
@@ -857,13 +898,24 @@ LkValue lk_next_tick_queue(JSContext *ctx)
     return lk_own(ctx, queue);
 }
 
+static const void *promise_derived_by(const JSJobEntry *job)
+{
+    if (job->job_func != promise_reaction_job)
+        return NULL;
+    JSPromiseFunctionData *reject = JS_GetOpaque(job->argv[1], JS_CLASS_PROMISE_REJECT_FUNCTION);
+    return reject ? JS_VALUE_GET_PTR(reject->promise) : NULL;
+}
+
 static bool promise_run_job(LkRuntime *runtime, PromiseState *state)
 {
     JSContext *ctx = JS_DupContext(JS_GetPendingJobContext(runtime->rt));
     size_t mark = lk_scope_open(runtime);
     JSContext *ran;
+    const void *outer_derived = state->derived_by_job;
+    state->derived_by_job = promise_derived_by(list_entry(runtime->rt->job_list.next, JSJobEntry, link));
     state->running_jobs++;
     int result = JS_ExecutePendingJob(runtime->rt, &ran);
+    state->derived_by_job = outer_derived;
     if (result < 0 && !JSC__JSGlobalObject__hasPendingTerminationException(ctx))
         promise_report(ctx, JS_GetException(ctx));
     if (!JS_IsUninitialized(state->escaped)) {
@@ -953,13 +1005,13 @@ bool Bun__hasJobsForCheckpoint(JSContext *ctx)
 
 static JSValue promise_microtask_job(JSContext *ctx, int argc, JSValueConst *argv)
 {
-    return JS_Call(ctx, argv[0], JS_UNDEFINED, argc - 1, argv + 1);
+    return JS_Call(ctx, argv[1], JS_UNDEFINED, argc - 2, argv + 2);
 }
 
 void lk_queue_microtask(JSContext *ctx, LkValue function, uint32_t argc, const LkValue *argv)
 {
-    JSValueConst arguments[4];
-    assert(argc < countof(arguments));
+    JSValueConst arguments[5] = { ctx->function_proto };
+    assert(argc + 2 <= countof(arguments));
     JSValueConst async_context = ctx->rt->async_context;
     LkInstance *frame = promise_frame(function);
     if (frame) {
@@ -968,12 +1020,12 @@ void lk_queue_microtask(JSContext *ctx, LkValue function, uint32_t argc, const L
         async_context = frame->slots[PROMISE_FRAME_CONTEXT];
         function = lk_peek(frame->slots[PROMISE_FRAME_CALLBACK]);
     }
-    arguments[0] = lk_decode(function);
-    if (!JS_IsFunction(ctx, arguments[0]))
+    arguments[1] = lk_decode(function);
+    if (!JS_IsFunction(ctx, arguments[1]))
         return;
     for (uint32_t i = 0; i < argc; i++)
-        arguments[i + 1] = argv[i] == LK_EMPTY ? JS_UNDEFINED : lk_decode(argv[i]);
-    js_enqueue_job(ctx, promise_microtask_job, argc + 1, arguments, async_context);
+        arguments[i + 2] = argv[i] == LK_EMPTY ? JS_UNDEFINED : lk_decode(argv[i]);
+    js_enqueue_job(ctx, promise_microtask_job, argc + 2, arguments, async_context);
 }
 
 void JSC__JSGlobalObject__queueMicrotaskJob(JSContext *ctx, LkValue function, LkValue first, LkValue second)

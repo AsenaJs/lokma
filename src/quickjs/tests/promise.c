@@ -70,8 +70,11 @@ void Bun__handleRejectedPromise(JSContext *asked, LkValue promise, LkValue owner
         during_rejection();
 }
 
+static JSContext *handled_in;
+
 void Bun__handleHandledPromise(JSContext *asked, LkValue promise)
 {
+    handled_in = asked;
     LkValue arguments[] = { promise, JSC__JSPromise__result(promise, rt) };
     call_global("onHandled", 2, arguments);
 }
@@ -370,6 +373,21 @@ static void wraps_a_native_call(void)
                 "unhandled:RangeError: returned/undefined/null unhandled:RangeError: returned/undefined/null"));
 }
 
+static void a_failed_allocation_rejects(void)
+{
+    LkValue promise = JSC__JSPromise__create(ctx);
+    LkValue thenable = js("({ then() {} })");
+    JS_SetMemoryLimit(rt, 1);
+    JSC__JSPromise__resolve(promise, ctx, thenable);
+    JS_SetMemoryLimit(rt, -1);
+    CHECK(JS_HasException(ctx) || JSC__JSPromise__status(promise) == 2);
+    CHECK(!JS_IsJobPending(rt));
+    if (JS_HasException(ctx))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    JSC__JSPromise__setHandled(promise);
+    lk_report_rejections(ctx);
+}
+
 static LkValue handler_context;
 static uint32_t handler_argc;
 
@@ -491,6 +509,44 @@ static void reports_rejections_after_the_drain(void)
     drain();
     lk_report_rejections(ctx);
     CHECK(noted("unhandled:async/undefined/null unhandled:constructed/undefined/null unhandled:derived/undefined/null"));
+}
+
+static void reading_a_derived_rejection_handles_it(void)
+{
+    js("globalThis.derived = Promise.resolve().then(() => { throw 'derived' });"
+       "globalThis.direct = Promise.reject('direct');"
+       "globalThis.other = Promise.resolve().then(() => { throw 'other' });");
+    drain();
+    CHECK(JSC__JSPromise__result(js("derived"), rt) != LK_EMPTY && JSC__JSPromise__result(js("direct"), rt) != LK_EMPTY);
+    lk_report_rejections(ctx);
+    CHECK(noted("unhandled:direct/undefined/null unhandled:other/undefined/null"));
+    js("derived.catch(() => {}); direct.catch(() => {}); other.catch(() => {})");
+    drain();
+    CHECK(noted("handled:direct"));
+}
+
+static LkValue ignores(JSContext *realm, LkCallFrame *frame)
+{
+    return LK_UNDEFINED;
+}
+
+static void another_realm_can_go_away(void)
+{
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    lk_queue_microtask(other, js("(() => note('kept its realm'))"), 0, NULL);
+    lk_context_destroy(other);
+    collect();
+    drain();
+    CHECK(noted("kept its realm"));
+
+    LkValue promise = js("globalThis.shared = Promise.reject('shared')");
+    lk_report_rejections(ctx);
+    other = lk_context_create(rt, (void *)0x1234567890ull);
+    JSC__JSValue___then(promise, other, LK_UNDEFINED, ignores, ignores);
+    CHECK(handled_in == ctx);
+    drain();
+    lk_context_destroy(other);
+    CHECK(noted("unhandled:shared/undefined/null handled:shared"));
 }
 
 static void a_handled_promise_is_not_reported(void)
@@ -724,6 +780,23 @@ static void frames_carry_the_context(void)
     CHECK(holds("getContext() === undefined"));
 }
 
+static void an_unwrapped_callback_is_owned(void)
+{
+    LkValue returned[2];
+    for (int i = 0; i < 2; i++) {
+        size_t mark = lk_scope_open(runtime);
+        js("globalThis.slot = () => 5");
+        lk_scope_close(runtime, mark);
+        JSValue global = JS_GetGlobalObject(ctx);
+        JSValue slot = JS_GetPropertyStr(ctx, global, "slot");
+        returned[i] = i ? AsyncContextFrame__callbackOf(lk_peek(slot)) : AsyncContextFrame__withAsyncContextIfNeeded(ctx, lk_peek(slot));
+        JS_FreeValue(ctx, slot);
+        JS_SetPropertyStr(ctx, global, "slot", JS_UNDEFINED);
+        JS_FreeValue(ctx, global);
+        CHECK(lk_call(ctx, returned[i], LK_UNDEFINED, 0, NULL) == js("5"));
+    }
+}
+
 static void enters_and_leaves(void)
 {
     CHECK(Bun__AsyncContext__currentStores(ctx) == LK_UNDEFINED);
@@ -866,11 +939,14 @@ RUN_TESTS({ "set up", set_up },
     { "resolves like the language", resolves_like_the_language },
     { "pipes", pipes },
     { "wraps a native call", wraps_a_native_call },
+    { "a failed allocation rejects", a_failed_allocation_rejects },
     { "calls native handlers", calls_native_handlers },
     { "a handler lives as long as its promise", a_handler_lives_as_long_as_its_promise },
     { "gives back the native part", gives_back_the_native_part },
     { "destroys what nobody took", destroys_what_nobody_took },
     { "reports rejections after the drain", reports_rejections_after_the_drain },
+    { "reading a derived rejection handles it", reading_a_derived_rejection_handles_it },
+    { "another realm can go away", another_realm_can_go_away },
     { "a handled promise is not reported", a_handled_promise_is_not_reported },
     { "a report can reject and throw", a_report_can_reject_and_throw },
     { "holds rejections back", holds_rejections_back },
@@ -883,6 +959,7 @@ RUN_TESTS({ "set up", set_up },
     { "a checkpoint under script keeps the context", a_checkpoint_under_script_keeps_the_context },
     { "a stopped vm runs nothing", a_stopped_vm_runs_nothing },
     { "frames carry the context", frames_carry_the_context },
+    { "an unwrapped callback is owned", an_unwrapped_callback_is_owned },
     { "enters and leaves", enters_and_leaves },
     { "await keeps the context", await_keeps_the_context },
     { "asks the module graph", asks_the_module_graph },
