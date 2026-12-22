@@ -1992,13 +1992,17 @@ static void publishes_the_files_of_an_import_to_module_require(void)
 static void publishes_the_import_call(void)
 {
     reset();
-    diagnostics_hooks[6] = js("(parent, specifier) => { log.push('start ' + parent + ' ' + specifier); return promise => { seen = promise; promise.then(m => log.push('loaded ' + m.v), e => log.push('failed')) } }");
+    diagnostics_hooks[6] = js("(parent, specifier) => { log.push('start ' + parent + ' ' + specifier); return promise => { promise.then(m => log.push('loaded ' + m.v), e => log.push('failed')) } }");
     file("/app/i.js", ESM, "export const v = 'v'");
-    file("/app/main.js", ESM, "log.push('before'); globalThis.imported = import('./i.js'); log.push('after')");
+    file("/app/main.js", ESM, "log.push('before'); import('./i.js').then(() => log.push('caller')); log.push('after')");
     load("/app/main.js");
     jobs();
-    CHECK(holds("imported === seen"));
-    CHECK(holds("log.join() === 'before,after,start file:///app/main.js ./i.js,loaded v'"));
+    CHECK(holds("log.join() === 'before,after,start file:///app/main.js ./i.js,loaded v,caller'"));
+    js("log.length = 0");
+    file("/app/gone.js", ESM, "import('./no.js').catch(() => log.push('caught'))");
+    load("/app/gone.js");
+    jobs();
+    CHECK(holds("log.join() === 'start file:///app/gone.js ./no.js,failed,caught'"));
     diagnostics_hooks[6] = js("() => { throw new RangeError('hook') }");
     js("log.length = 0");
     file("/app/thrown.js", ESM, "import('./i.js').catch(e => log.push(e.message))");
@@ -2028,7 +2032,7 @@ static void publishes_the_import_call(void)
     jobs();
     CHECK(holds("log.join() === 'RangeError finish,RangeError finish'"));
     diagnostics_hooks[6] = LK_EMPTY;
-    js("imported = seen = undefined; log.length = 0");
+    js("log.length = 0");
 }
 
 static void makes_one_more_require(void)

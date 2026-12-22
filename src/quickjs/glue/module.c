@@ -3690,13 +3690,23 @@ static void module_dynamic_import(JSContext *ctx, const char *basename, const ch
     JSValue reject = JS_GetProperty(ctx, token, JS_ATOM_reject);
     JS_FreeValue(ctx, token);
     JSValue finish = JS_UNDEFINED;
-    JSValue promise = JS_UNDEFINED;
+    JSValue observed = JS_UNDEFINED;
+    JSValue callers[2] = { JS_UNDEFINED, JS_UNDEFINED };
     LkValue traced = Bun__diagnosticsHook(ctx, MODULE_HOOK_IMPORT);
     if (traced != LK_EMPTY && !JS_IsException(specifier) && referrer != JS_ATOM_NULL) {
-        promise = JS_DupValue(ctx, JS_VALUE_GET_OBJ(resolve)->u.promise_function_data->promise);
-        JSValue referrer_name = JS_AtomToValue(ctx, referrer);
-        finish = JS_IsException(referrer_name) ? JS_EXCEPTION : module_trace_import(ctx, traced, referrer_name, specifier);
-        JS_FreeValue(ctx, referrer_name);
+        JSValue settlers[2];
+        observed = JS_NewPromiseCapability(ctx, settlers);
+        if (JS_IsException(observed)) {
+            finish = JS_EXCEPTION;
+        } else {
+            callers[0] = resolve;
+            callers[1] = reject;
+            resolve = settlers[0];
+            reject = settlers[1];
+            JSValue referrer_name = JS_AtomToValue(ctx, referrer);
+            finish = JS_IsException(referrer_name) ? JS_EXCEPTION : module_trace_import(ctx, traced, referrer_name, specifier);
+            JS_FreeValue(ctx, referrer_name);
+        }
     }
     bool is_traced_off = JS_IsException(finish);
     ModuleEntry *entry = is_traced_off || JS_IsException(specifier) || referrer == JS_ATOM_NULL ? NULL : module_entry_resolve(ctx, state, specifier, attributes, referrer, false);
@@ -3707,18 +3717,25 @@ static void module_dynamic_import(JSContext *ctx, const char *basename, const ch
     if (!entry)
         JS_FreeValue(ctx, resolve);
     if (JS_IsFunction(ctx, finish)) {
-        JSValue done = JS_Call(ctx, finish, JS_UNDEFINED, 1, vc(&promise));
+        JSValue done = JS_Call(ctx, finish, JS_UNDEFINED, 1, vc(&observed));
         if (JS_IsException(done)) {
             JSValue thrown = JS_GetException(ctx);
-            JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&thrown)));
+            JS_FreeValue(ctx, JS_Call(ctx, callers[1], JS_UNDEFINED, 1, vc(&thrown)));
             JS_FreeValue(ctx, thrown);
         }
         JS_FreeValue(ctx, done);
     }
     if (!is_loading)
         JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&error)));
+    if (!JS_IsUndefined(callers[0]) && !module_react(ctx, observed, callers)) {
+        JSValue failure = JS_GetException(ctx);
+        JS_FreeValue(ctx, JS_Call(ctx, callers[1], JS_UNDEFINED, 1, vc(&failure)));
+        JS_FreeValue(ctx, failure);
+    }
+    JS_FreeValue(ctx, callers[0]);
+    JS_FreeValue(ctx, callers[1]);
     JS_FreeValue(ctx, finish);
-    JS_FreeValue(ctx, promise);
+    JS_FreeValue(ctx, observed);
     JS_FreeValue(ctx, reject);
     JS_FreeValue(ctx, error);
     JS_FreeValue(ctx, specifier);
