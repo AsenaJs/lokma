@@ -631,6 +631,12 @@ bool Bun__JSValue__isAsyncContextFrame(LkValue value)
     return promise_frame(value) != NULL;
 }
 
+LkValue AsyncContextFrame__contextOf(LkValue stored)
+{
+    LkInstance *frame = promise_frame(stored);
+    return frame ? lk_own_runtime(lk_thread_runtime, js_dup(frame->slots[PROMISE_FRAME_CONTEXT])) : LK_UNDEFINED;
+}
+
 LkValue Bun__AsyncContext__currentStores(JSContext *ctx)
 {
     LkValue current = promise_current_context(ctx);

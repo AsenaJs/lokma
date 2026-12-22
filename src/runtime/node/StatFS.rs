@@ -1,8 +1,11 @@
 //! StatFS and BigIntStatFS classes from node:fs
 
-use bun_jsc::{JSGlobalObject, JSValue, JsResult};
+use bun_jsc::bindgen::{JsLocal, JsScope};
+use bun_jsc::webcore::{NativeObject, NativeShape};
+use bun_jsc::{JSGlobalObject, JSValue, JsResult, MarkedValues};
 use bun_sys::StatFS as RawStatFS;
 
+use super::fs_class::{self, Class};
 use super::stat::StatsKind;
 
 macro_rules! define_statfs_type {
@@ -22,37 +25,20 @@ macro_rules! define_statfs_type {
 
         impl $name {
             pub(crate) fn to_js(&self, global: &JSGlobalObject) -> JsResult<JSValue> {
-                self.statfs_to_js(global)
-            }
-
-            fn statfs_to_js(&self, global: &JSGlobalObject) -> JsResult<JSValue> {
-                if $big {
-                    return bun_jsc::from_js_host_call(global, || {
-                        Bun__createJSBigIntStatFSObject(
-                            global,
-                            self._fstype,
-                            self._bsize,
-                            self._frsize,
-                            self._blocks,
-                            self._bfree,
-                            self._bavail,
-                            self._files,
-                            self._ffree,
-                        )
-                    });
-                }
-
-                Ok(Bun__createJSStatFSObject(
+                create(
                     global,
-                    self._fstype,
-                    self._bsize,
-                    self._frsize,
-                    self._blocks,
-                    self._bfree,
-                    self._bavail,
-                    self._files,
-                    self._ffree,
-                ))
+                    $big,
+                    [
+                        self._fstype,
+                        self._bsize,
+                        self._frsize,
+                        self._blocks,
+                        self._bfree,
+                        self._bavail,
+                        self._files,
+                        self._ffree,
+                    ],
+                )
             }
 
             pub(crate) fn init(statfs_: &RawStatFS) -> Self {
@@ -98,30 +84,47 @@ macro_rules! define_statfs_type {
     };
 }
 
-unsafe extern "C" {
-    pub(crate) safe fn Bun__createJSStatFSObject(
-        global: &JSGlobalObject,
-        fstype: i64,
-        bsize: i64,
-        frsize: i64,
-        blocks: i64,
-        bfree: i64,
-        bavail: i64,
-        files: i64,
-        ffree: i64,
-    ) -> JSValue;
+const NAMES: [&str; 8] = [
+    "type", "bsize", "frsize", "blocks", "bfree", "bavail", "files", "ffree",
+];
 
-    pub(crate) safe fn Bun__createJSBigIntStatFSObject(
-        global: &JSGlobalObject,
-        fstype: i64,
-        bsize: i64,
-        frsize: i64,
-        blocks: i64,
-        bfree: i64,
-        bavail: i64,
-        files: i64,
-        ffree: i64,
-    ) -> JSValue;
+static STAT_FS: Class = Class {
+    tag: "StatFs",
+    prototype: NativeObject::StatFsPrototype,
+    constructor: None,
+    methods: &[],
+    date_accessors: None,
+};
+
+static BIG_INT_STAT_FS: Class = Class {
+    tag: "BigIntStatFs",
+    prototype: NativeObject::BigIntStatFsPrototype,
+    constructor: None,
+    methods: &[],
+    date_accessors: None,
+};
+
+/// `fields` are in the order of [`NAMES`].
+fn create(global: &JSGlobalObject, big: bool, fields: [i64; NAMES.len()]) -> JsResult<JSValue> {
+    let (class, shape) = if big {
+        (&BIG_INT_STAT_FS, NativeShape::BigIntStatFs)
+    } else {
+        (&STAT_FS, NativeShape::StatFs)
+    };
+    JsScope::of(global, |cx| {
+        MarkedValues::scope(|values| {
+            for field in fields {
+                let value = if big {
+                    let value = JSValue::from_int64_no_truncate(cx.global(), field)?;
+                    JsLocal::new(&cx.heap, value)
+                } else {
+                    JsLocal::number(field as f64)
+                };
+                fs_class::push(values, value);
+            }
+            Ok(class.create_instance(cx, shape, &NAMES, values)?.to_js())
+        })
+    })
 }
 
 define_statfs_type!(StatFSSmall, big = false);

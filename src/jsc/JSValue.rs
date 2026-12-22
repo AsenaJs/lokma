@@ -2658,9 +2658,7 @@ impl JSValue {
         global: &JSGlobalObject,
         arg: JSValue,
     ) -> JsResult<()> {
-        host_fn::from_js_host_call_generic(global, || {
-            Bun__Process__queueNextTick1(global, function, arg)
-        })
+        crate::process::queue_next_tick_in_context(global, function, arg)
     }
 
     // ── Structured clone. ────────────────────────
@@ -2733,7 +2731,6 @@ unsafe extern "C" {
     ) -> JSValue;
     safe fn Bun__JSValue__getArrayBufferViewByteOffset(this: JSValue) -> usize;
     safe fn Bun__JSValue__materializeArrayBufferViewBuffer(this: JSValue) -> bool;
-    safe fn Bun__Process__queueNextTick1(global: &JSGlobalObject, func: JSValue, arg: JSValue);
 }
 
 // ──────────────────────────────────────────────────────────────────────────

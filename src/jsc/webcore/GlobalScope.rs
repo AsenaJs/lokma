@@ -5,16 +5,22 @@ use core::cell::Cell;
 use super::event::{Event, EventType};
 use super::event_target::{Change, EventTarget, Overrides, Target};
 use super::message_port::MessagePortRef;
-use crate::bindgen::{Callable, JsHeap, JsLocal, JsPayload as _, JsScope, JsWrapper, Result};
+use crate::bindgen::{
+    Callable, HiddenSlots, JsHeap, JsHidden, JsLocal, JsPayload as _, JsScope, JsWrapper, Result,
+    Slots,
+};
 use crate::generated_bindgen::event::EventName;
 use crate::generated_bindgen::event_target::{OptionsToAdd, OptionsToRemove};
 use crate::generated_bindgen::global_scope::js_GlobalScope as js;
+use crate::js_final_object::{PlainObjectStructure, Shape};
 use crate::js_object::Writable;
+use crate::process::ProcessState;
 use crate::{JSObject, Stopped, WeakDomContext};
 
 #[derive(Default)]
 pub struct GlobalScope {
     has_entry_settled: Cell<bool>,
+    has_warned_of_uv_errname: Cell<bool>,
 }
 
 /// A function that an adapter of `bun:sql` hands to native code when it loads in a realm.
@@ -26,6 +32,36 @@ pub enum SqlCallback {
     MySQLResolveQuery,
     MySQLRejectQuery,
 }
+
+/// An object that native code makes once for each realm.
+#[derive(Clone, Copy)]
+pub enum NativeObject {
+    StatsPrototype,
+    StatsConstructor,
+    BigIntStatsPrototype,
+    BigIntStatsConstructor,
+    DirentPrototype,
+    DirentConstructor,
+    StatFsPrototype,
+    BigIntStatFsPrototype,
+    ProcessBindingUv,
+    ProcessBindingNatives,
+    ProcessBindingBuffer,
+    ProcessBindingFs,
+}
+
+/// What the objects have that native code makes many of.
+#[derive(Clone, Copy)]
+pub enum NativeShape {
+    Stats,
+    BigIntStats,
+    StatFs,
+    BigIntStatFs,
+    Dirent,
+}
+
+const NATIVE_OBJECTS: u32 = NativeObject::ProcessBindingFs as u32 + 1;
+const NATIVE_SHAPES: u32 = NativeShape::Dirent as u32 + 1;
 
 type Object<'a> = JsWrapper<'a, GlobalScope>;
 
@@ -105,6 +141,56 @@ impl GlobalScope {
         }
     }
 
+    fn native_objects<'a>(realm: &JsHeap<'a>) -> JsHidden<'a, Slots<JSObject>> {
+        let this = Self::of(realm);
+        js::native_objects(this, realm).unwrap_or_else(|| {
+            let slots = (realm.try_create_slots(NATIVE_OBJECTS))
+                .unwrap_or_else(|| bun_core::out_of_memory());
+            js::set_native_objects(this, realm, slots);
+            slots
+        })
+    }
+
+    fn native_shapes<'a>(realm: &JsHeap<'a>) -> JsHidden<'a, HiddenSlots<PlainObjectStructure>> {
+        let this = Self::of(realm);
+        js::native_shapes(this, realm).unwrap_or_else(|| {
+            let slots = (realm.try_create_hidden_slots(NATIVE_SHAPES))
+                .unwrap_or_else(|| bun_core::out_of_memory());
+            js::set_native_shapes(this, realm, slots);
+            slots
+        })
+    }
+
+    /// `None` until [`set_native_object`](Self::set_native_object) has been told. `heap` is of the default realm.
+    pub fn native_object<'a>(
+        heap: &JsHeap<'a>,
+        which: NativeObject,
+    ) -> Option<JsLocal<'a, JSObject>> {
+        Self::native_objects(heap).get(which as u32)
+    }
+
+    pub fn set_native_object<'a>(
+        heap: &JsHeap<'a>,
+        which: NativeObject,
+        object: JsLocal<'a, JSObject>,
+    ) {
+        Self::native_objects(heap).set(heap, which as u32, object);
+    }
+
+    pub fn native_shape<'a>(heap: &JsHeap<'a>, which: NativeShape) -> Option<Shape<'a>> {
+        Self::native_shapes(heap).get(which as u32)
+    }
+
+    pub fn set_native_shape<'a>(heap: &JsHeap<'a>, which: NativeShape, shape: Shape<'a>) {
+        Self::native_shapes(heap).set(heap, which as u32, shape);
+    }
+
+    /// True the first time a realm asks.
+    pub fn warns_of_uv_errname_once(heap: &JsHeap<'_>) -> bool {
+        let this = Self::of(heap);
+        !this.payload_guard().has_warned_of_uv_errname.replace(true)
+    }
+
     // ── Bun.serve() ──
 
     /// What `request.params` inherits from. No name of a parameter is found there.
@@ -168,6 +254,18 @@ impl GlobalScope {
 
     pub(super) fn set_environment_data<'a>(heap: &JsHeap<'a>, data: JsLocal<'a>) {
         js::set_environment_data(Self::of(heap), heap, data);
+    }
+
+    pub(crate) fn process_state<'a>(
+        heap: &JsHeap<'a>,
+        create: impl FnOnce(&JsHeap<'a>) -> JsWrapper<'a, ProcessState>,
+    ) -> JsWrapper<'a, ProcessState> {
+        let this = Self::of(heap);
+        js::process_state(this, heap).unwrap_or_else(|| {
+            let state = create(heap);
+            js::set_process_state(this, heap, state);
+            state
+        })
     }
 
     pub(crate) fn stdio_ports<'a>(heap: &JsHeap<'a>) -> JsLocal<'a> {

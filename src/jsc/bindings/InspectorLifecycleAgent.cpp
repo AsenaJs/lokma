@@ -172,7 +172,7 @@ Protocol::ErrorStringOr<ModuleGraph> InspectorLifecycleAgent::getModuleGraph()
     Ref<JSON::ArrayOf<String>> argv = JSON::ArrayOf<String>::create();
     {
         // process.argv is writable, so this can be any value.
-        auto argvValue = process->getArgv(global);
+        auto argvValue = process->get(global, JSC::Identifier::fromString(vm, "argv"_s));
         RETURN_IF_EXCEPTION(scope, fail("Failed to get argv"_s));
         if (auto* array = dynamicDowncast<JSC::JSArray>(argvValue)) {
             for (size_t i = 0, length = array->length(); i < length; i++) {
