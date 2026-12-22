@@ -250,20 +250,47 @@ static bool error_same_value(JSValueConst a, JSValueConst b)
     return lk_peek(a) == lk_peek(b);
 }
 
-static void error_forget_throw(JSContext *ctx)
+static JSValueConst error_trace_of_throw(JSRuntime *rt, JSValueConst thrown)
 {
-    JSValue holder = ctx->error_back_trace;
-    ctx->error_back_trace = JS_UNDEFINED;
-    JS_FreeValue(ctx, holder);
+    struct list_head *el;
+    list_for_each(el, &rt->context_list) {
+        JSContext *ctx = list_entry(el, JSContext, link);
+        ErrorTrace *trace = error_trace_of(rt, ctx->error_back_trace);
+        if (trace && error_same_value(trace->thrown, thrown))
+            return ctx->error_back_trace;
+    }
+    return JS_UNDEFINED;
+}
+
+static JSContext *error_realm_with_trace(JSRuntime *rt)
+{
+    struct list_head *el;
+    list_for_each(el, &rt->context_list) {
+        JSContext *ctx = list_entry(el, JSContext, link);
+        if (error_trace_of(rt, ctx->error_back_trace))
+            return ctx;
+    }
+    return NULL;
+}
+
+/// There is one pending exception, and the realm of the function that threw holds its frames. Letting go of them can end a realm,
+/// so the search starts again each time.
+static void error_forget_throw(JSRuntime *rt)
+{
+    JSContext *ctx;
+    while ((ctx = error_realm_with_trace(rt))) {
+        JSValue holder = ctx->error_back_trace;
+        ctx->error_back_trace = JS_UNDEFINED;
+        JS_FreeValueRT(rt, holder);
+    }
 }
 
 /// Takes what is pending. The same value may be thrown again somewhere else, so the frames of this throw are forgotten.
 static JSValue error_take_pending(JSContext *ctx)
 {
     JSValue taken = JS_GetException(ctx);
-    ErrorTrace *recorded = error_trace_of(ctx->rt, ctx->error_back_trace);
-    if (recorded && error_same_value(recorded->thrown, taken))
-        error_forget_throw(ctx);
+    if (JS_IsObject(error_trace_of_throw(ctx->rt, taken)))
+        error_forget_throw(ctx->rt);
     return taken;
 }
 
@@ -628,10 +655,9 @@ static bool error_is_termination(JSRuntime *rt, JSValueConst v)
 
 static void error_record_throw(JSContext *ctx, JSValueConst thrown)
 {
-    ErrorTrace *recorded = error_trace_of(ctx->rt, ctx->error_back_trace);
-    if (recorded && error_same_value(recorded->thrown, thrown))
+    if (JS_IsObject(error_trace_of_throw(ctx->rt, thrown)))
         return;
-    error_forget_throw(ctx);
+    error_forget_throw(ctx->rt);
     JSValue holder = error_trace_create(ctx, error_walk_here(ctx, false), ERROR_THROW_LIMIT);
     if (JS_IsException(holder)) {
         error_drop_pending(ctx);
@@ -1318,21 +1344,9 @@ static bool error_clear_unless_termination(JSContext *ctx)
         return false;
     if (JS_HasException(ctx)) {
         error_drop_pending(ctx);
-        error_forget_throw(ctx);
+        error_forget_throw(ctx->rt);
     }
     return true;
-}
-
-static JSValueConst error_trace_of_throw(JSRuntime *rt, JSValueConst thrown)
-{
-    struct list_head *el;
-    list_for_each(el, &rt->context_list) {
-        JSContext *ctx = list_entry(el, JSContext, link);
-        ErrorTrace *trace = error_trace_of(rt, ctx->error_back_trace);
-        if (trace && error_same_value(trace->thrown, thrown))
-            return ctx->error_back_trace;
-    }
-    return JS_UNDEFINED;
 }
 
 /// What is pending, as the cell that Rust knows as JSC::Exception. If there is no memory for the cell, the value itself.
@@ -1443,7 +1457,7 @@ void Bun__GlobalObject__clearExceptionsForExit(JSContext *ctx)
     error_runtime(ctx->rt)->has_termination_request = false;
     if (JS_HasException(ctx))
         error_drop_pending(ctx);
-    error_forget_throw(ctx);
+    error_forget_throw(ctx->rt);
 }
 
 LkValue JSGlobalObject__tryTakeException(JSContext *ctx)
@@ -1484,7 +1498,7 @@ static void error_throw(JSContext *ctx, LkValue value)
     JS_Throw(ctx, js_dup(error_unwrap(value)));
     if (!cell || !error_trace_of(ctx->rt, cell->slots[ERROR_EXCEPTION_TRACE]))
         return;
-    error_forget_throw(ctx);
+    error_forget_throw(ctx->rt);
     ctx->error_back_trace = js_dup(cell->slots[ERROR_EXCEPTION_TRACE]);
 }
 
@@ -1972,6 +1986,14 @@ static JSValueConst error_code_prototype(JSContext *ctx, LkErrorCode code)
     return prototype;
 }
 
+static JSValue error_of_code(JSContext *ctx, LkErrorCode code, JSValue error)
+{
+    JSErrorEnum class = lk_error_codes[code].type;
+    error = error_with_stack(ctx, error);
+    error_set_type(ctx, error, class == JS_PLAIN_ERROR ? ERROR_TYPE_ERROR : error_type_numbers[class]);
+    return error;
+}
+
 /// An error with a code. Takes `message`: undefined for none, and if it could not be made, the reason for that is the error.
 static JSValue error_coded(JSContext *ctx, LkErrorCode code, JSValue message)
 {
@@ -1988,7 +2010,7 @@ static JSValue error_coded(JSContext *ctx, LkErrorCode code, JSValue message)
         JS_FreeValue(ctx, message);
         return JS_EXCEPTION;
     }
-    return error_with_stack(ctx, error_create(ctx, prototype, message));
+    return error_of_code(ctx, code, error_create(ctx, prototype, message));
 }
 
 LkValue Bun__createErrorWithCode(JSContext *ctx, uint16_t code, const BunString *message)
@@ -2036,7 +2058,7 @@ static JSValue error_abort(JSContext *ctx, JSValueConst message, JSValueConst op
     }
     JS_FreeValue(ctx, cause);
     JS_FreeValue(ctx, text);
-    return error_with_stack(ctx, error);
+    return error_of_code(ctx, LK_ABORT_ERR, error);
 }
 
 LkValue Bun__wrapAbortError(JSContext *ctx, LkValue cause)
@@ -3233,6 +3255,7 @@ static void error_append_throw(JSContext *ctx, const ErrorTrace *thrown, ErrorZi
             continue;
         }
         frame->is_of_throw = true;
+        frame->index = -1;
         to->frames_length++;
     }
 }

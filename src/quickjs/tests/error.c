@@ -222,6 +222,11 @@ static void columns_count_from_one_on_every_line(void)
 {
     IS("eval('new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:5");
     IS("eval('\\nnew Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:5");
+    IS("eval('/*\u00e9*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:10");
+    IS("eval('\\n/*\u00e9\u20ac*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:11");
+    IS("eval('\\n/*\U0001f600*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:11");
+    IS("eval('(`\u20ac\\n\u20ac`, \"\u0131\", ((a, b) => new Error(1))())').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:25");
+    IS("(() => { try { new Function('/*\u00e9*/ a b') } catch (e) { return e.stack.match(/<parse> \\(<input>:(\\d+)/)[1] } })()", "3");
     IS("eval('  new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:7");
     IS("eval('\\n  new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:7");
 }
@@ -625,6 +630,54 @@ static void an_object_gets_the_text_of_javascriptcore(void)
     js("addInfo = undefined");
 }
 
+typedef struct Holder {
+    ErrorZigException exception;
+    ErrorZigFrame frames[32];
+    BunString lines[6];
+    int32_t numbers[6];
+} Holder;
+
+static Holder *hold(void)
+{
+    BunString empty = { .tag = LK_BUN_STRING_EMPTY };
+    Holder *holder = calloc(1, sizeof(*holder));
+    ErrorZigException *exception = &holder->exception;
+    exception->type = 255;
+    exception->syscall = exception->system_code = exception->path = exception->name = exception->message = exception->browser_url = empty;
+    exception->fd = -1;
+    exception->stack = (ErrorZigTrace){ .source_lines = holder->lines, .source_line_numbers = holder->numbers, .source_lines_length = 6,
+        .source_lines_to_collect = 6, .frames = holder->frames, .frames_capacity = 32 };
+    for (int i = 0; i < 32; i++)
+        holder->frames[i] = error_zig_frame_empty();
+    for (int i = 0; i < 6; i++) {
+        holder->lines[i] = empty;
+        holder->numbers[i] = -1;
+    }
+    return holder;
+}
+
+static void drop(Holder *holder)
+{
+    BunString *texts[] = { &holder->exception.syscall, &holder->exception.system_code, &holder->exception.path, &holder->exception.name, &holder->exception.message };
+    for (size_t i = 0; i < countof(texts); i++)
+        error_drop_bun_string(texts[i]);
+    for (int i = 0; i < 32; i++) {
+        error_drop_bun_string(&holder->frames[i].function_name);
+        error_drop_bun_string(&holder->frames[i].source_url);
+    }
+    for (int i = 0; i < 6; i++)
+        error_drop_bun_string(&holder->lines[i]);
+    free(holder);
+}
+
+static Holder *zig(LkValue value)
+{
+    Holder *holder = hold();
+    JSC__JSValue__toZigException(value, ctx, &holder->exception);
+    CHECK(!JS_HasException(ctx));
+    return holder;
+}
+
 static void every_code_has_its_class(void)
 {
     BunString text = text_of("coded");
@@ -642,6 +695,11 @@ static void every_code_has_its_class(void)
     IS("(p => [names(p), flags(p, 'name'), flags(p, 'code'), flags(p, 'toString'), Object.getPrototypeOf(p) === RangeError.prototype].join(' '))(Object.getPrototypeOf(made))", "name,code,toString wec wec wec true");
     give("other", Bun__createErrorWithCode(ctx, LK_ERR_OUT_OF_RANGE, &text));
     CHECK(holds("Object.getPrototypeOf(other) === Object.getPrototypeOf(made)"));
+    js("Object.setPrototypeOf(Object.getPrototypeOf(made), SyntaxError.prototype)");
+    Holder *holder = zig(Bun__createErrorWithCode(ctx, LK_ERR_OUT_OF_RANGE, &text));
+    CHECK(holder->exception.type == 2 && bun_equals(&holder->exception.system_code, "ERR_OUT_OF_RANGE"));
+    drop(holder);
+    js("Object.setPrototypeOf(Object.getPrototypeOf(made), RangeError.prototype)");
     error_drop_bun_string(&text);
     CHECK(js("made.toString.call({ name: Symbol() })") == LK_EMPTY);
     CHECK(threw("TypeError"));
@@ -761,54 +819,6 @@ static void makes_abort_errors(void)
     give("made", Bun__wrapAbortError(ctx, js("null")));
     IS("[made.name, made.cause, 'cause' in made].join()", "AbortError,,true");
     js("made = undefined");
-}
-
-typedef struct Holder {
-    ErrorZigException exception;
-    ErrorZigFrame frames[32];
-    BunString lines[6];
-    int32_t numbers[6];
-} Holder;
-
-static Holder *hold(void)
-{
-    BunString empty = { .tag = LK_BUN_STRING_EMPTY };
-    Holder *holder = calloc(1, sizeof(*holder));
-    ErrorZigException *exception = &holder->exception;
-    exception->type = 255;
-    exception->syscall = exception->system_code = exception->path = exception->name = exception->message = exception->browser_url = empty;
-    exception->fd = -1;
-    exception->stack = (ErrorZigTrace){ .source_lines = holder->lines, .source_line_numbers = holder->numbers, .source_lines_length = 6,
-        .source_lines_to_collect = 6, .frames = holder->frames, .frames_capacity = 32 };
-    for (int i = 0; i < 32; i++)
-        holder->frames[i] = error_zig_frame_empty();
-    for (int i = 0; i < 6; i++) {
-        holder->lines[i] = empty;
-        holder->numbers[i] = -1;
-    }
-    return holder;
-}
-
-static void drop(Holder *holder)
-{
-    BunString *texts[] = { &holder->exception.syscall, &holder->exception.system_code, &holder->exception.path, &holder->exception.name, &holder->exception.message };
-    for (size_t i = 0; i < countof(texts); i++)
-        error_drop_bun_string(texts[i]);
-    for (int i = 0; i < 32; i++) {
-        error_drop_bun_string(&holder->frames[i].function_name);
-        error_drop_bun_string(&holder->frames[i].source_url);
-    }
-    for (int i = 0; i < 6; i++)
-        error_drop_bun_string(&holder->lines[i]);
-    free(holder);
-}
-
-static Holder *zig(LkValue value)
-{
-    Holder *holder = hold();
-    JSC__JSValue__toZigException(value, ctx, &holder->exception);
-    CHECK(!JS_HasException(ctx));
-    return holder;
 }
 
 static Holder *zig_thrown(const char *file, const char *source)
@@ -967,6 +977,12 @@ static void an_uncaught_error_shows_where_it_was_made_and_thrown(void)
     CHECK(holder->exception.stack.frames_source == ERROR_FRAMES_OF_ERROR && holder->exception.stack.frames_length == 4);
     CHECK(frame_is(holder, 0, "maker", "test.js", 1, 3) && !holder->frames[1].is_of_throw && frame_is(holder, 2, "thrower", "/thrower.js", 2, 3) && holder->frames[2].is_of_throw);
     drop(holder);
+    CHECK(run("/thrower.js", "(function thrower() {\nthrow kept })()") == LK_EMPTY);
+    LkValue cell = JSGlobalObject__tryTakeException(ctx);
+    holder = zig(cell);
+    ZigException__collectSourceLines(cell, ctx, &holder->exception);
+    CHECK(frame_is(holder, 0, "maker", "test.js", 1, 3) && frame_is(holder, 2, "thrower", "/thrower.js", 2, 3) && holder->frames[2].index == -1);
+    drop(holder);
     js("kept.stack");
     holder = zig_thrown("/thrower.js", "(function thrower() {\nthrow kept })()");
     CHECK(holder->exception.remapped && holder->exception.stack.frames_length == 4 && frame_is(holder, 0, "maker", "test.js", 1, 3) && holder->frames[2].is_of_throw);
@@ -1018,6 +1034,22 @@ static void a_throw_that_was_swallowed_is_forgotten(void)
     CHECK(frame_is(holder, 0, "second", "test.js", 1, 3));
     drop(holder);
     js("kept = undefined");
+}
+
+static void a_throw_in_another_realm_is_forgotten_too(void)
+{
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    lk_error_install(other);
+    const char *source = "globalThis.first = function first() { throw 1 }; globalThis.second = function second() { throw 1 }; globalThis";
+    give("realm", lk_own(other, JS_Eval(other, source, strlen(source), "other.js", JS_EVAL_TYPE_GLOBAL)));
+    run("test.js", "realm.first()");
+    JSGlobalObject__tryTakeException(ctx);
+    run("test.js", "realm.second()");
+    Holder *holder = zig(JSGlobalObject__tryTakeException(ctx));
+    CHECK(frame_is(holder, 0, "second", "other.js", 1, 3));
+    drop(holder);
+    js("realm = undefined");
+    lk_context_destroy(other);
 }
 
 static void a_stack_can_be_read_through_a_prototype(void)
@@ -1178,6 +1210,7 @@ RUN_TESTS(
     { "an uncaught error shows where it was made and thrown", an_uncaught_error_shows_where_it_was_made_and_thrown },
     { "the frames of a throw can be read alone", the_frames_of_a_throw_can_be_read_alone },
     { "a throw that was swallowed is forgotten", a_throw_that_was_swallowed_is_forgotten },
+    { "a throw in another realm is forgotten too", a_throw_in_another_realm_is_forgotten_too },
     { "a stack can be read through a prototype", a_stack_can_be_read_through_a_prototype },
     { "collects the lines above", collects_the_lines_above },
     { "finds the caller of a host function", finds_the_caller_of_a_host_function },
