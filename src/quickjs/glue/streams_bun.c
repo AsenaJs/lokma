@@ -842,21 +842,23 @@ static bool streams_bun_read_chunk(JSContext *ctx, LkValue value, StreamsBunChun
     return true;
 }
 
+static size_t streams_bun_utf8_length(const LkStringView *text)
+{
+    if (!text->length)
+        return 0;
+    return text->is_16_bit
+        ? Bun__encoding__byteLengthUTF16AsUTF8(text->characters, text->length)
+        : Bun__encoding__byteLengthLatin1AsUTF8(text->characters, text->length);
+}
+
 /// How long the chunks are together as UTF-8. Sets the `length` of the strings.
 static size_t streams_bun_measure(StreamsBunChunk *chunks, uint32_t count)
 {
     size_t total = 0;
     for (uint32_t i = 0; i < count; i++) {
         StreamsBunChunk *chunk = &chunks[i];
-        const LkStringView *text = &chunk->text;
-        if (!chunk->is_text)
-            ;
-        else if (!text->length)
-            chunk->length = 0;
-        else if (text->is_16_bit)
-            chunk->length = Bun__encoding__byteLengthUTF16AsUTF8(text->characters, text->length);
-        else
-            chunk->length = Bun__encoding__byteLengthLatin1AsUTF8(text->characters, text->length);
+        if (chunk->is_text)
+            chunk->length = streams_bun_utf8_length(&chunk->text);
         total += chunk->length;
     }
     return total;
