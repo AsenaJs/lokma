@@ -625,10 +625,6 @@ public:
     bool hasWarnedCryptoKeyDeprecation = false;
     bool hasWarnedNonExtractableCryptoKeyDeprecation = false;
 
-    // WeakGCMap<uint64_t, JSObject> — JS-level dedup of SecureContext by
-    // config digest. WeakGCMap self-registers with the heap, so no
-    // visitChildren wiring needed (and it must NOT keep its values alive).
-
     std::unique_ptr<Bun::ModuleGraphState> m_moduleGraphs;
 
     // Backs node:v8's GCProfiler. Lazily created on first start(); its

@@ -37,7 +37,6 @@ pub(crate) const GEN_IPADD: c_int = 7;
 
 /// `struct asn1_string_st` — backing store for every `ASN1_*STRING` typedef.
 #[repr(C)]
-#[derive(Copy, Clone)]
 pub struct asn1_string_st {
     pub(crate) length: c_int,
     pub r#type: c_int,
@@ -233,12 +232,24 @@ pub union GENERAL_NAME_d {
 
 /// `struct GENERAL_NAME_st`.
 #[repr(C)]
-#[derive(Copy, Clone)]
 pub struct GENERAL_NAME {
     /// One of the `GEN_*` discriminants.
     pub(crate) name_type: c_int,
     pub(crate) d: GENERAL_NAME_d,
 }
+
+/// Fails to compile ("multiple applicable items") if `asn1_string_st` or `GENERAL_NAME` is `Clone`,
+/// which `Copy` requires. Both point to memory that their owner frees, and safe methods read it, so
+/// a copy could read it after the owner is gone.
+const _: () = {
+    trait AmbiguousIfImpl<A> {
+        fn some_item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+    impl<T: ?Sized + Clone> AmbiguousIfImpl<u8> for T {}
+    let _ = <asn1_string_st as AmbiguousIfImpl<_>>::some_item;
+    let _ = <GENERAL_NAME as AmbiguousIfImpl<_>>::some_item;
+};
 
 // ═══════════════════════════════════════════════════════════════════════════
 // OPENSSL_STACK low-level ABI (used by `GeneralNames`)

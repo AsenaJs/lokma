@@ -178,6 +178,7 @@ pub(crate) fn parse_ca_certificates<'a>(
     cx: &mut JsScope<'a>,
     certs: JsLocal<'a>,
 ) -> Result<'a, JsLocal<'a>> {
+    scopeguard::defer! { boring::ERR_clear_error(); }
     let certs = certs.to_js();
     if !certs.is_object() {
         return Err(cx
@@ -208,22 +209,23 @@ pub(crate) fn parse_ca_certificates<'a>(
 
         let mut pems = StringSet::new();
         for input in &inputs {
-            let read = match input {
-                Input::Text(text) => read_certificates(text, &mut pems),
+            let pinned;
+            let bytes: &[u8] = match input {
+                Input::Text(text) => text,
                 Input::View(view) => {
-                    let Some(bytes) = view.as_pinned_arraybuffer(global) else {
+                    let Some(buffer) = view.as_pinned_arraybuffer(global) else {
                         return Err(detached(global).into());
                     };
-                    let read = if i32::try_from(bytes.byte_len).is_ok() {
-                        Ok(read_certificates(bytes.byte_slice(), &mut pems))
-                    } else {
-                        Err(global.throw_type_error(format_args!("certificate is too large")))
-                    };
-                    bytes.unpin();
-                    read?
+                    pinned = scopeguard::guard(buffer, |buffer| buffer.unpin());
+                    pinned.byte_slice()
                 }
             };
-            match read {
+            if i32::try_from(bytes.len()).is_err() {
+                return Err(global
+                    .throw_type_error(format_args!("certificate is too large"))
+                    .into());
+            }
+            match read_certificates(bytes, &mut pems) {
                 Ok(()) => {}
                 Err(ReadError::OutOfMemory) => return Err(cx.heap.memory_allocation_failed()),
                 Err(ReadError::BoringSsl(code)) => {
