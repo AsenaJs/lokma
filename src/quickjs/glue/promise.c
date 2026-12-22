@@ -613,13 +613,6 @@ LkValue AsyncContextFrame__callbackOf(LkValue stored)
     return frame ? lk_own_runtime(lk_thread_runtime, js_dup(frame->slots[PROMISE_FRAME_CALLBACK])) : promise_same(stored);
 }
 
-/// The context that a stored callback carries, `undefined` for one that carries none.
-LkValue AsyncContextFrame__contextOf(LkValue stored)
-{
-    LkInstance *frame = promise_frame(stored);
-    return frame ? lk_own_runtime(lk_thread_runtime, js_dup(frame->slots[PROMISE_FRAME_CONTEXT])) : LK_UNDEFINED;
-}
-
 bool AsyncContextFrame__isOfStoppedGraph(JSContext *ctx, LkValue stored)
 {
     LkInstance *frame = promise_frame(stored);
