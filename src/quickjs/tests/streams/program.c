@@ -1,0 +1,309 @@
+#include "../harness.h"
+#include "../../glue/promise.c"
+#include "../../glue/builtins.c"
+#include "../../glue/streams.c"
+
+static JSValue standins;
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+const void *Bun__VmHandle__retain(void *bun_vm)
+{
+    return &standins;
+}
+
+void Bun__VmHandle__release(const void *released)
+{
+}
+
+bool Bun__VmHandle__scriptAllowed(const void *asked)
+{
+    return true;
+}
+
+bool JSC__VM__executionForbidden(JSRuntime *asked)
+{
+    return false;
+}
+
+bool JSC__JSGlobalObject__hasPendingTerminationException(JSContext *asked)
+{
+    return JS_IsUncatchableError(asked->rt->current_exception);
+}
+
+bool Bun__VM__takeTerminationOutsideScript(JSContext *asked)
+{
+    return false;
+}
+
+void Bun__NativePromiseContext__destroy(void *native, uint8_t tag)
+{
+    abort();
+}
+
+static void print_error(const char *what)
+{
+    JSValue error = JS_GetException(ctx);
+    const char *text = JS_ToCString(ctx, error);
+    JSValue stack = JS_IsObject(error) ? JS_GetPropertyStr(ctx, error, "stack") : JS_UNDEFINED;
+    const char *trace = JS_ToCString(ctx, stack);
+    fprintf(stderr, "%s: %s\n%s\n", what, text ? text : "?", trace ? trace : "");
+    JS_FreeCString(ctx, trace);
+    JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, stack);
+    JS_FreeValue(ctx, error);
+    failures++;
+}
+
+static JSValue call_global(const char *name, int argc, JSValueConst *argv)
+{
+    JSValue function = JS_GetPropertyStr(ctx, ctx->global_obj, name);
+    JSValue result = JS_Call(ctx, function, JS_UNDEFINED, argc, argv);
+    JS_FreeValue(ctx, function);
+    if (JS_IsException(result))
+        print_error(name);
+    return result;
+}
+
+void Bun__reportUnhandledError(JSContext *asked, LkValue error)
+{
+    JSValueConst arguments[] = { lk_decode(error) };
+    JS_FreeValue(ctx, call_global("onUncaughtError", 1, arguments));
+}
+
+void Bun__handleRejectedPromise(JSContext *asked, LkValue promise, LkValue owner)
+{
+    JSValueConst arguments[] = { lk_decode(JSC__JSPromise__result(promise, rt)) };
+    JS_FreeValue(ctx, call_global("onUncaughtError", 1, arguments));
+}
+
+void Bun__handleHandledPromise(JSContext *asked, LkValue promise)
+{
+}
+
+static JSValue standin(JSContext *ctx, const char *name)
+{
+    JSValue value = JS_GetPropertyStr(ctx, standins, name);
+    if (!JS_IsUndefined(value))
+        return value;
+    JSValue missing = JS_GetPropertyStr(ctx, standins, "missing");
+    JSValue text = JS_NewString(ctx, name);
+    value = JS_Call(ctx, missing, JS_UNDEFINED, 1, vc(&text));
+    JS_FreeValue(ctx, text);
+    JS_FreeValue(ctx, missing);
+    return value;
+}
+
+static LkValue standin_value(JSContext *ctx, const char *name)
+{
+    return lk_own(ctx, standin(ctx, name));
+}
+
+static LkValue standin_call(JSContext *ctx, LkCallFrame *frame, const char *name)
+{
+    return lk_call(ctx, lk_own(ctx, standin(ctx, name)), frame->this_value, frame->argc, frame->argv);
+}
+
+#define VALUE(symbol) \
+    LkValue symbol(JSContext *ctx) { return standin_value(ctx, #symbol); }
+#define FUNCTION(symbol) \
+    LkValue symbol(JSContext *ctx, LkCallFrame *frame) { return standin_call(ctx, frame, #symbol); }
+
+#include "standins.inc"
+
+/// What bindgen makes of the classes in EventTarget.bind.ts, on the AbortSignal of world.js.
+static LkValue signal_call(const char *name, uint32_t argc, const LkValue *argv)
+{
+    return lk_call(ctx, lk_own(ctx, standin(ctx, name)), LK_UNDEFINED, argc, argv);
+}
+
+void *Bun__Bindgen__AbortSignal__fromJS(LkValue value)
+{
+    return signal_call("isAbortSignal", 1, &value) == LK_TRUE ? &standins : NULL;
+}
+
+bool Bun__Bindgen__AbortSignalMemberFunction__isAborted(JSContext *ctx, LkValue signal)
+{
+    return signal_call("isAborted", 1, &signal) == LK_TRUE;
+}
+
+LkValue Bun__Bindgen__AbortSignalMemberFunction__abortReason(JSContext *ctx, LkValue signal)
+{
+    return signal_call("abortReason", 1, &signal);
+}
+
+LkValue Bun__Bindgen__AbortSignalMemberFunction__addAbortAlgorithm(JSContext *ctx, LkValue signal, LkValue algorithm)
+{
+    return signal_call("addAbortAlgorithm", 2, (LkValue[]){ signal, algorithm });
+}
+
+LkValue Bun__Bindgen__AbortSignalMemberFunction__removeAbortAlgorithm(JSContext *ctx, LkValue signal, double id)
+{
+    return signal_call("removeAbortAlgorithm", 2, (LkValue[]){ signal, lk_own(ctx, JS_NewFloat64(ctx, id)) });
+}
+
+LkValue Bun__Bindgen__AbortControllerMemberFunction__createForStream(JSContext *ctx)
+{
+    return signal_call("createForStream", 0, NULL);
+}
+
+LkValue Bun__Bindgen__AbortControllerMemberFunction__abortForStream(JSContext *ctx, LkValue controller, LkValue reason)
+{
+    return signal_call("abortForStream", 2, (LkValue[]){ controller, reason });
+}
+
+LkValue Bun__Bindgen__AbortControllerMemberFunction__signal(JSContext *ctx, LkValue controller)
+{
+    return signal_call("signal", 1, &controller);
+}
+
+static JSValue load(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    size_t length;
+    const char *name = JS_ToCStringLen(ctx, &length, argv[0]);
+    if (!name)
+        return JS_EXCEPTION;
+    int32_t id = lk_builtin_module_id(name, length);
+    JSValue module = id < 0 ? JS_ThrowReferenceError(ctx, "there is no module %s", name) : builtins_module(ctx, id);
+    JS_FreeCString(ctx, name);
+    return module;
+}
+
+static JSValue print(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    size_t length;
+    const char *text = JS_ToCStringLen(ctx, &length, argv[0]);
+    if (!text)
+        return JS_EXCEPTION;
+    fwrite(text, 1, length, stdout);
+    putchar('\n');
+    JS_FreeCString(ctx, text);
+    return JS_UNDEFINED;
+}
+
+static JSValue collect_garbage(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JS_RunGC(ctx->rt);
+    return JS_UNDEFINED;
+}
+
+/// Bytes of the heap in use, after a collection.
+static JSValue memory_used(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JSMemoryUsage usage;
+    JS_RunGC(ctx->rt);
+    JS_ComputeMemoryUsage(ctx->rt, &usage);
+    return JS_NewInt64(ctx, usage.malloc_size);
+}
+
+static JSValue closed_promise(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    return builtins_host_function(ctx, LK_BINDING_webStreamClosedPromise);
+}
+
+static JSValue controller_error(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    return builtins_host_function(ctx, LK_BINDING_webStreamControllerError);
+}
+
+static JSValue run_file(const char *path)
+{
+    size_t length;
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        perror(path);
+        exit(2);
+    }
+    fseek(file, 0, SEEK_END);
+    length = ftell(file);
+    rewind(file);
+    char *text = malloc(length + 1);
+    if (fread(text, 1, length, file) != length)
+        exit(2);
+    text[length] = 0;
+    fclose(file);
+    JSValue result = JS_Eval(ctx, text, length, path, JS_EVAL_TYPE_GLOBAL);
+    free(text);
+    if (JS_IsException(result))
+        print_error(path);
+    return result;
+}
+
+/// The event loop: jobs, rejections that nobody handled, then the next timer of world.js. Its clock jumps.
+static void run_waiting(void)
+{
+    bool more = true;
+    while (more) {
+        size_t mark = lk_scope_open(runtime);
+        lk_run_jobs(rt);
+        lk_report_rejections(ctx);
+        JSValue result = call_global("runNextTimer", 0, NULL);
+        more = JS_IsJobPending(rt) || (JS_IsBool(result) && JS_VALUE_GET_BOOL(result));
+        JS_FreeValue(ctx, result);
+        lk_scope_close(runtime, mark);
+    }
+}
+
+#define G(name, function) JS_SetPropertyStr(ctx, ctx->global_obj, name, JS_NewCFunction(ctx, function, name, 1))
+#define X(name) \
+    static JSValue define_##name(void) { return lk_dup(get##name##Constructor(ctx)); }
+#define STREAM_CLASSES(X)              \
+    X(ByteLengthQueuingStrategy)       \
+    X(CountQueuingStrategy)            \
+    X(ReadableByteStreamController)    \
+    X(ReadableStream)                  \
+    X(ReadableStreamBYOBReader)        \
+    X(ReadableStreamBYOBRequest)       \
+    X(ReadableStreamDefaultController) \
+    X(ReadableStreamDefaultReader)     \
+    X(TransformStream)                 \
+    X(TransformStreamDefaultController) \
+    X(WritableStream)                  \
+    X(WritableStreamDefaultController) \
+    X(WritableStreamDefaultWriter)
+STREAM_CLASSES(X)
+#undef X
+
+/// `program <standins.js> <world.js> <file.js>…`: runs the files in one realm.
+int main(int argc, char **argv)
+{
+    rt = lk_runtime_create(&failures);
+    runtime = lk_runtime_of(rt);
+    JS_SetMaxStackSize(rt, 4 << 20);
+    lk_promise_install(rt);
+    ctx = lk_context_create(rt, &failures);
+    size_t mark = lk_scope_open(runtime);
+    if (!lk_builtins_init(ctx))
+        print_error("lk_builtins_init");
+    G("load", load);
+    G("print", print);
+    G("collectGarbage", collect_garbage);
+    G("memoryUsed", memory_used);
+    G("closedPromiseFunction", closed_promise);
+    G("controllerErrorFunction", controller_error);
+    JS_SetPropertyStr(ctx, ctx->global_obj, "natives", lk_dup(lk_builtins_natives(ctx)));
+    standins = run_file(argv[1]);
+    JS_SetPropertyStr(ctx, ctx->global_obj, "standins", js_dup(standins));
+    JS_FreeValue(ctx, run_file(argv[2]));
+#define X(name)                                                                                               \
+    if (JS_DefinePropertyValueStr(ctx, ctx->global_obj, #name, define_##name(), JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE) < 0) \
+        print_error(#name);
+    STREAM_CLASSES(X)
+#undef X
+    for (int i = 3; i < argc && !failures; i++) {
+        JS_FreeValue(ctx, run_file(argv[i]));
+        run_waiting();
+    }
+    JS_FreeValue(ctx, standins);
+    lk_scope_close(runtime, mark);
+    lk_context_destroy(ctx);
+    int64_t left = lk_runtime_destroy(rt);
+    if (left) {
+        fprintf(stderr, "%lld objects are left at exit\n", (long long)left);
+        failures++;
+    }
+    return failures ? 1 : 0;
+}
