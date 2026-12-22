@@ -171,6 +171,8 @@ enum {
     BINDGEN_HAS_CONSTRUCTOR = 1 << 2,
     /// A receiver is a function that is bound to an instance.
     BINDGEN_FOR_BIND = 1 << 3,
+    /// The prototype has no `Symbol.toStringTag` of its own.
+    BINDGEN_INHERITS_TO_STRING_TAG = 1 << 4,
 };
 
 enum {
@@ -400,6 +402,8 @@ LkValue bindgen_empty_string(JSContext *ctx);
 bool bindgen_check_termination(JSContext *ctx);
 /// `result`, or a promise that is rejected with what is pending. What cannot be caught stays pending.
 LkValue bindgen_reject_if_thrown(JSContext *ctx, LkValue result);
+/// The same as WebIDL has it: the promise stays pending if the context of the script has stopped.
+LkValue bindgen_reject_unless_stopped(JSContext *ctx, LkValue result);
 
 /// The class of an instance, NULL for any other value.
 const BindgenClass *bindgen_class_of(LkValue v);
