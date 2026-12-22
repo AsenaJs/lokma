@@ -1,4 +1,5 @@
 #include "promise.h"
+#include "../module.h"
 
 void Bun__reportUnhandledError(JSContext *ctx, LkValue error);
 void Bun__handleRejectedPromise(JSContext *ctx, LkValue promise, LkValue rejection_owner);
@@ -1057,6 +1058,8 @@ uint8_t JSC__JSGlobalObject__drainMicrotasks(JSContext *ctx)
     LkRuntime *runtime = lk_runtime(ctx);
     size_t mark = lk_scope_open(runtime);
     lk_drop_async_context_at_event_loop(ctx);
+    if (!lk_script_is_running(ctx->rt))
+        lk_module_forget_file_context(ctx);
     uint8_t result = promise_checkpoint(ctx);
     lk_scope_close(runtime, mark);
     return result;

@@ -134,6 +134,7 @@ const classesWithConstructor = [
   "%Terminal%",
   "%TextDecoder%",
   "%Timeout%",
+  "%TTYWrap%",
 ];
 
 const prototypesWithoutConstructor = [
@@ -282,10 +283,10 @@ const nativeFiles = [
   "NoOpForTesting.cpp",
   "NodeAsyncHooks.cpp",
   "NodeDiagnosticsChannel.cpp",
+  "NodeTTY.bind.ts",
   "NodeUtilTypesModule.cpp",
   "NodeV8.cpp",
   "Path.cpp",
-  "ProcessBindingTTYWrap.cpp",
   "StructuredClone.bind.ts",
   "TestEnvironment.cpp",
   "TextObject.bind.ts",
