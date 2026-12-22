@@ -5,7 +5,7 @@
 LkValue JSBuffer__prototype(JSContext *ctx);
 bool JSC__JSValue__canBeFreedWhilePinned(LkValue value);
 void EncodedSlice__freeGlobal(const unsigned char *bytes, size_t length);
-extern _Atomic(size_t) Bun__stringSyntheticAllocationLimit;
+extern size_t Bun__stringSyntheticAllocationLimit;
 
 typedef void BufferRelease(void *bytes, void *context);
 
@@ -1289,7 +1289,7 @@ static JSValue buffer_string_of(JSContext *ctx, EncodedSlice slice, size_t limit
 
 static size_t buffer_string_limit(void)
 {
-    size_t limit = atomic_load_explicit(&Bun__stringSyntheticAllocationLimit, memory_order_relaxed);
+    size_t limit = __atomic_load_n(&Bun__stringSyntheticAllocationLimit, __ATOMIC_RELAXED);
     return limit < JS_STRING_LEN_MAX ? limit : JS_STRING_LEN_MAX;
 }
 

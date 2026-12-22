@@ -3,7 +3,7 @@
 
 #include <pthread.h>
 
-_Atomic(size_t) Bun__stringSyntheticAllocationLimit = UINT32_MAX;
+size_t Bun__stringSyntheticAllocationLimit = UINT32_MAX;
 
 static int freed_globals;
 static bool prototype_fails;
