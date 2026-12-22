@@ -1,24 +1,21 @@
 //! `importKey()`, `toCryptoKey()` and structured clone.
 
 use bun_boringssl_sys::{
-    Asn1Value, CHACHA20_POLY1305_KEY_LENGTH, ClearErrorOnReturn, EC_KEY, EVP_PKEY,
-    MarkPopErrorOnReturn, NID_X9_62_id_ecPublicKey, OwnedAsn1Sequence, OwnedEvpPkey, RSA,
+    Asn1Value, CHACHA20_POLY1305_KEY_LENGTH, ClearErrorOnReturn, EC_KEY, ERR_clear_error, EVP_PKEY,
+    MarkPopErrorOnReturn, NID_X9_62_id_ecPublicKey, OwnedAsn1Sequence, OwnedEvpPkey,
     RsaPrivateComponents,
 };
 use bun_core::{RacyBytes, SensitiveBytes};
 
 use super::algorithm::KeyOrigin;
-use super::error::{INVALID_KEY_DATA, NAMED_CURVE_MISMATCH, ensure};
+use super::error::{INVALID_KEY_DATA, INVALID_KEY_TYPE, NAMED_CURVE_MISMATCH, ensure};
 use super::{
-    Algorithm, Cause, CryptoKey, Error, ErrorKind, HashAlgorithm, JsonWebKey, KeyClass, KeyFormat,
+    Algorithm, CryptoKey, Error, ErrorKind, HashAlgorithm, JsonWebKey, KeyClass, KeyFormat,
     KeyUsages, NormalizedAlgorithm, Params, Result,
 };
 use crate::ec::{self, NamedCurve};
 use crate::jwk;
-use crate::key::{
-    AsymmetricKeyType, KeyObjectData, KeyType, OKP_PRIVATE_KEY_LENGTH, READ_PRIVATE_KEY_FAILED,
-    READ_PUBLIC_KEY_FAILED,
-};
+use crate::key::{AsymmetricKeyType, KeyObjectData, KeyType, OKP_PRIVATE_KEY_LENGTH};
 
 #[derive(Clone, Copy)]
 pub enum KeyData<'a> {
@@ -28,55 +25,65 @@ pub enum KeyData<'a> {
     KeyObject(&'a KeyObjectData),
 }
 
-/// `None` unless it names a curve and has a point. `EVP_parse_public_key` knows neither `id-ecDH` (RFC 5480, 2.1.2), which
-/// WebKit takes and Node does not, nor the curves that BoringSSL lacks, which are a mismatch here.
-fn import_ec_spki(
-    mut spki: &[u8],
-    algorithm: Algorithm,
-    curve: NamedCurve,
-) -> Option<Result<OwnedEvpPkey>> {
+/// The checks of the C++, in its order. `EVP_parse_public_key` knows neither `id-ecDH` (RFC 5480, 2.1.2), which ECDH
+/// takes, nor the curves that BoringSSL lacks, which are a mismatch here.
+fn import_ec_spki(der: &[u8], algorithm: Algorithm, curve: NamedCurve) -> Result<OwnedEvpPkey> {
     use Asn1Value::{BitString, Object, Sequence};
     const ID_EC_DH: &[u8] = b"\x2b\x81\x04\x01\x0c";
     let _pop = MarkPopErrorOnReturn::new();
-    let info = OwnedAsn1Sequence::parse(&mut spki).filter(|_| spki.is_empty())?;
-    let [Sequence(mut identifier), BitString(point)] = info.to_array()? else {
-        return None;
+    let other_type = || match OwnedEvpPkey::parse_spki(&mut &*der) {
+        Some(_) => ErrorKind::DataError.with_message(INVALID_KEY_TYPE),
+        None => Error::invalid_key_data(),
     };
-    let identifier = OwnedAsn1Sequence::parse(&mut identifier)?;
-    let [Object(oid), Object(parameters)] = identifier.to_array()? else {
-        return None;
+    let mut rest = der;
+    let info = (OwnedAsn1Sequence::parse(&mut rest).filter(|_| rest.is_empty()))
+        .ok_or_else(Error::invalid_key_data)?;
+    let Some([Sequence(mut identifier), point]) = info.to_array() else {
+        return Err(Error::invalid_key_data());
+    };
+    let identifier =
+        OwnedAsn1Sequence::parse(&mut identifier).ok_or_else(Error::invalid_key_data)?;
+    let Some([oid, parameters]) = identifier.to_array() else {
+        return Err(other_type());
+    };
+    let Object(oid) = oid else {
+        return Err(Error::invalid_key_data());
     };
     let is_supported = oid.nid() == Some(NID_X9_62_id_ecPublicKey)
         || (oid.as_bytes() == ID_EC_DH && algorithm == Algorithm::Ecdh);
-    is_supported.then(|| {
-        ensure(
-            parameters.nid() == Some(curve.nid()),
-            ErrorKind::DataError,
-            NAMED_CURVE_MISMATCH,
-        )?;
-        ec::import_raw_public(curve.nid(), point).ok_or_else(|| {
-            Error::invalid_key_data(Cause::capture_openssl_error(READ_PUBLIC_KEY_FAILED))
-        })
-    })
+    if !is_supported {
+        return Err(other_type());
+    }
+    let Object(parameters) = parameters else {
+        return Err(Error::invalid_key_data());
+    };
+    ensure(
+        parameters.nid() == Some(curve.nid()),
+        ErrorKind::DataError,
+        NAMED_CURVE_MISMATCH,
+    )?;
+    let BitString(point) = point else {
+        return Err(Error::invalid_key_data());
+    };
+    ec::import_raw_public(curve.nid(), point).ok_or_else(Error::invalid_key_data)
 }
 
 /// As in WebKit, what follows an RSA key is ignored.
 fn import_der_key(
     mut der: &[u8],
+    class: KeyClass,
     parse: fn(&mut &[u8]) -> Option<OwnedEvpPkey>,
-    default_message: &'static str,
-) -> Result<OwnedEvpPkey> {
-    let key = parse(&mut der).filter(|it| der.is_empty() || it.rsa().is_some());
-    key.ok_or_else(|| Error::invalid_key_data(Cause::capture_openssl_error(default_message)))
+) -> Option<OwnedEvpPkey> {
+    parse(&mut der).filter(|_| matches!(class, KeyClass::Rsa) || der.is_empty())
 }
 
 /// As in WebKit, malformed attributes make an RSA or EC key invalid.
-fn parse_pkcs8(der: &[u8], class: KeyClass) -> Result<OwnedEvpPkey> {
+fn parse_pkcs8(der: &[u8], class: KeyClass) -> Option<OwnedEvpPkey> {
     let parse = match class {
         KeyClass::Rsa | KeyClass::Ec => OwnedEvpPkey::parse_pkcs8_checking_attributes,
         _ => OwnedEvpPkey::parse_pkcs8,
     };
-    import_der_key(der, parse, READ_PRIVATE_KEY_FAILED)
+    import_der_key(der, class, parse)
 }
 
 /// https://github.com/nodejs/node/blob/4ff6e3fafbbba8684f61be8f51d4a9445f9d321b/lib/internal/crypto/ml_dsa.js#L107-L120
@@ -98,8 +105,8 @@ fn reject_pkcs8_without_seed(algorithm: Algorithm, der: &[u8]) -> Result<()> {
     )))
 }
 
-fn check_asymmetric_key_type(key: &EVP_PKEY, normalized: &NormalizedAlgorithm) -> Result<()> {
-    let expected = match normalized.identifier.key_class() {
+fn check_asymmetric_key_type(key: &EVP_PKEY, class: KeyClass) -> Result<()> {
+    let expected = match class {
         KeyClass::Okp(it) | KeyClass::Akp(it) => Some(it),
         KeyClass::Ec => Some(AsymmetricKeyType::Ec),
         KeyClass::Rsa => Some(AsymmetricKeyType::Rsa),
@@ -108,130 +115,144 @@ fn check_asymmetric_key_type(key: &EVP_PKEY, normalized: &NormalizedAlgorithm) -
     ensure(
         expected.is_some_and(|it| it.id() == key.id()),
         ErrorKind::DataError,
-        "Invalid key type",
+        INVALID_KEY_TYPE,
     )
 }
 
-fn check_ec_key(key: &EVP_PKEY, normalized: &NormalizedAlgorithm) -> Result<()> {
-    let Params::EcKey { named_curve } = normalized.params else {
-        return Ok(());
-    };
+fn check_ec_key(key: &EVP_PKEY, curve: NamedCurve) -> Result<()> {
     ensure(
         key.ec_key().is_some_and(EC_KEY::check_key),
         ErrorKind::DataError,
         INVALID_KEY_DATA,
     )?;
     ensure(
-        NamedCurve::from_pkey(key) == named_curve,
+        NamedCurve::from_pkey(key) == Some(curve),
         ErrorKind::DataError,
         NAMED_CURVE_MISMATCH,
     )
 }
 
-fn check_asymmetric_key_type_and_curve(
-    key: &EVP_PKEY,
+/// `raw-secret` and `raw-public` are other names of `raw` for the older algorithms with public keys and for the KDFs.
+/// Only ML-DSA and ML-KEM know `raw-public` besides, and `raw-seed`.
+fn alias_format(algorithm: Algorithm, format: KeyFormat) -> Result<KeyFormat> {
+    let class = algorithm.key_class();
+    let is_aliased = matches!(
+        class,
+        KeyClass::Rsa | KeyClass::Ec | KeyClass::Okp(_) | KeyClass::Kdf
+    );
+    match (format, class) {
+        (KeyFormat::RawSecret | KeyFormat::RawPublic, _) if is_aliased => Ok(KeyFormat::Raw),
+        (KeyFormat::RawPublic | KeyFormat::RawSeed, KeyClass::Akp(_)) => Ok(format),
+        (KeyFormat::RawPublic | KeyFormat::RawSeed, _) => Err(unable_to_import(algorithm, format)),
+        _ => Ok(format),
+    }
+}
+
+fn unable_to_import(algorithm: Algorithm, format: KeyFormat) -> Error {
+    let (name, format) = (algorithm.name(), format.name());
+    ErrorKind::NotSupportedError
+        .with_message(format!("Unable to import {name} using {format} format"))
+}
+
+fn import_asymmetric_bytes(
+    format: KeyFormat,
+    bytes: &[u8],
     normalized: &NormalizedAlgorithm,
-) -> Result<()> {
-    check_asymmetric_key_type(key, normalized)?;
-    check_ec_key(key, normalized)
+) -> Result<KeyObjectData> {
+    let (algorithm, class) = (normalized.identifier, normalized.identifier.key_class());
+    let invalid = || match class {
+        KeyClass::Akp(_) => Error::invalid_akp_key_data(),
+        _ => Error::invalid_key_data(),
+    };
+    let curve = match normalized.params {
+        Params::EcKey { named_curve } => named_curve,
+        _ => None,
+    };
+    if matches!(class, KeyClass::Ec) && curve.is_none() {
+        return Err(Error::invalid_key_data());
+    }
+    ERR_clear_error();
+    Ok(match (format, class) {
+        (KeyFormat::Pkcs8, _) => {
+            reject_pkcs8_without_seed(algorithm, bytes)?;
+            let key = parse_pkcs8(bytes, class).ok_or_else(invalid)?;
+            check_asymmetric_key_type(&key, class)?;
+            if let Some(curve) = curve {
+                check_ec_key(&key, curve)?;
+            }
+            KeyObjectData::Private(key)
+        }
+        (KeyFormat::Spki, _) => {
+            if let Some(curve) = curve {
+                return import_ec_spki(bytes, algorithm, curve).map(KeyObjectData::Public);
+            }
+            let key = import_der_key(bytes, class, OwnedEvpPkey::parse_spki).ok_or_else(invalid)?;
+            check_asymmetric_key_type(&key, class)?;
+            KeyObjectData::Public(key)
+        }
+        (KeyFormat::RawSeed, KeyClass::Akp(it)) => {
+            KeyObjectData::Private(it.import_raw_private_or_seed(bytes).ok_or_else(invalid)?)
+        }
+        (_, KeyClass::Okp(it) | KeyClass::Akp(it)) => {
+            KeyObjectData::Public(it.import_raw_public(bytes).ok_or_else(invalid)?)
+        }
+        (_, KeyClass::Ec) => KeyObjectData::Public(
+            (curve.and_then(|it| ec::import_raw_public(it.nid(), bytes))).ok_or_else(invalid)?,
+        ),
+        _ => return Err(unable_to_import(algorithm, format)),
+    })
 }
 
-fn check_rsa_or_ec_key(key: &EVP_PKEY, normalized: &NormalizedAlgorithm) -> Result<()> {
-    ensure(
-        key.rsa().is_none_or(RSA::check_key),
-        ErrorKind::DataError,
-        INVALID_KEY_DATA,
-    )?;
-    check_ec_key(key, normalized)
-}
-
-/// `None` if the algorithm does not have the format. The members of an AKP key are looked at before the usages.
+/// The members of an AKP key are looked at before the usages.
 fn import_asymmetric(
     data: KeyData<'_>,
     normalized: &NormalizedAlgorithm,
     is_extractable: bool,
     usages: KeyUsages,
-) -> Result<Option<KeyObjectData>> {
+) -> Result<KeyObjectData> {
     let (algorithm, class) = (normalized.identifier, normalized.identifier.key_class());
     let key_type = match (data, class) {
         (KeyData::KeyObject(key), _) => key.key_type(),
+        (KeyData::Jwk(jwk), KeyClass::Akp(_)) => {
+            jwk.validate_akp(algorithm, is_extractable, usages)?;
+            jwk.key_type(class)
+        }
         (KeyData::Jwk(jwk), _) => jwk.key_type(class),
         (KeyData::Bytes(KeyFormat::Spki, _), _)
         | (KeyData::Bytes(KeyFormat::Raw, _), KeyClass::Ec | KeyClass::Okp(_))
         | (KeyData::Bytes(KeyFormat::RawPublic, _), KeyClass::Akp(_)) => KeyType::Public,
         (KeyData::Bytes(KeyFormat::Pkcs8, _), _)
         | (KeyData::Bytes(KeyFormat::RawSeed, _), KeyClass::Akp(_)) => KeyType::Private,
-        (KeyData::Bytes(..), _) => return Ok(None),
+        (KeyData::Bytes(format, _), _) => return Err(unable_to_import(algorithm, format)),
     };
-    if let (KeyData::Jwk(jwk), KeyClass::Akp(_)) = (data, class) {
-        jwk.validate(algorithm, is_extractable, usages)?;
-    }
     algorithm.verify_acceptable_key_use(
         KeyOrigin::Imported,
         usages,
         algorithm.allowed_usages().for_key_type(key_type),
     )?;
-    let invalid_raw = || Error::invalid_key_data(Cause::InvalidRawKey);
-    let bytes = match data {
-        KeyData::Bytes(_, bytes) => SensitiveBytes::try_copy(bytes)?,
-        _ => SensitiveBytes::default(),
-    };
-    Ok(Some(match (data, class, &normalized.params) {
-        (KeyData::KeyObject(KeyObjectData::Secret(_)), ..) => return Ok(None),
-        (KeyData::KeyObject(KeyObjectData::Private(pkey)), ..) => {
-            check_asymmetric_key_type(pkey, normalized)?;
-            check_rsa_or_ec_key(pkey, normalized)?;
-            KeyObjectData::Private(pkey.clone())
+    match (data, class) {
+        (KeyData::Bytes(format, bytes), _) => {
+            import_asymmetric_bytes(format, &SensitiveBytes::try_copy(bytes)?, normalized)
         }
-        (KeyData::KeyObject(KeyObjectData::Public(pkey)), ..) => {
-            check_asymmetric_key_type(pkey, normalized)?;
-            let pkey = (pkey.copy_public())
-                .ok_or_else(|| ErrorKind::DataError.with_message(INVALID_KEY_DATA))?;
-            check_rsa_or_ec_key(&pkey, normalized)?;
-            KeyObjectData::Public(pkey)
+        (KeyData::Jwk(jwk), KeyClass::Akp(it)) => {
+            ERR_clear_error();
+            jwk.to_akp_key(it)
         }
-        (KeyData::Jwk(jwk), ..) => {
-            jwk.validate(algorithm, is_extractable, usages)?;
-            jwk.to_asymmetric_key(normalized)?
+        (KeyData::Jwk(jwk), _) => jwk.to_asymmetric_key(normalized, is_extractable, usages),
+        (KeyData::KeyObject(KeyObjectData::Private(pkey)), _) => {
+            check_asymmetric_key_type(pkey, class)?;
+            Ok(KeyObjectData::Private(pkey.clone()))
         }
-        (KeyData::Bytes(KeyFormat::Pkcs8, _), ..) => {
-            reject_pkcs8_without_seed(algorithm, &bytes)?;
-            let key = parse_pkcs8(&bytes, class)?;
-            check_asymmetric_key_type_and_curve(&key, normalized)?;
-            KeyObjectData::Private(key)
+        (KeyData::KeyObject(KeyObjectData::Public(pkey)), _) => {
+            check_asymmetric_key_type(pkey, class)?;
+            (pkey.copy_public())
+                .map(KeyObjectData::Public)
+                .ok_or_else(Error::operation_failed)
         }
-        (
-            KeyData::Bytes(KeyFormat::Spki, _),
-            _,
-            &Params::EcKey {
-                named_curve: Some(curve),
-            },
-        ) if let Some(key) = import_ec_spki(&bytes, algorithm, curve) => {
-            KeyObjectData::Public(key?)
+        (KeyData::KeyObject(KeyObjectData::Secret(_)), _) => {
+            Err(Error::unrecognized_algorithm_name())
         }
-        (KeyData::Bytes(KeyFormat::Spki, _), ..) => {
-            let key = import_der_key(&bytes, OwnedEvpPkey::parse_spki, READ_PUBLIC_KEY_FAILED)?;
-            check_asymmetric_key_type_and_curve(&key, normalized)?;
-            KeyObjectData::Public(key)
-        }
-        (
-            KeyData::Bytes(..),
-            _,
-            &Params::EcKey {
-                named_curve: Some(curve),
-            },
-        ) => KeyObjectData::Public(
-            ec::import_raw_public(curve.nid(), &bytes).ok_or_else(invalid_raw)?,
-        ),
-        (KeyData::Bytes(KeyFormat::RawSeed, _), KeyClass::Akp(it), _) => KeyObjectData::Private(
-            it.import_raw_private_or_seed(&bytes)
-                .ok_or_else(invalid_raw)?,
-        ),
-        (KeyData::Bytes(..), KeyClass::Okp(it) | KeyClass::Akp(it), _) => {
-            KeyObjectData::Public(it.import_raw_public(&bytes).ok_or_else(invalid_raw)?)
-        }
-        (KeyData::Bytes(..), ..) => return Ok(None),
-    }))
+    }
 }
 
 fn is_valid_key_length(class: KeyClass, len: usize) -> bool {
@@ -243,73 +264,91 @@ fn is_valid_key_length(class: KeyClass, len: usize) -> bool {
     }
 }
 
-/// `None` if the algorithm does not have the format.
+fn check_secret_length(len: usize, normalized: &NormalizedAlgorithm) -> Result<()> {
+    let class = normalized.identifier.key_class();
+    if !is_valid_key_length(class, len) {
+        return Err(match class {
+            KeyClass::Aes => Error::invalid_data(),
+            KeyClass::Hmac => ErrorKind::DataError.with_message("Zero-length key is not supported"),
+            _ => ErrorKind::DataError.with_message("Invalid key length"),
+        });
+    }
+    match normalized.params {
+        Params::HmacImport {
+            length: Some(length),
+            ..
+        } => ensure(
+            length as usize / 8 == len,
+            ErrorKind::DataError,
+            "Invalid key length",
+        ),
+        _ => Ok(()),
+    }
+}
+
 fn import_secret(
     data: KeyData<'_>,
     normalized: &NormalizedAlgorithm,
     is_extractable: bool,
     usages: KeyUsages,
-) -> Result<Option<KeyObjectData>> {
-    use ErrorKind::{DataError, SyntaxError};
+) -> Result<KeyObjectData> {
     let (algorithm, class) = (normalized.identifier, normalized.identifier.key_class());
-    if let KeyData::Bytes(KeyFormat::RawPublic | KeyFormat::RawSeed, _) = data {
-        return Ok(None);
+    let is_kdf = matches!(class, KeyClass::Kdf);
+    if is_kdf && matches!(data, KeyData::Jwk(_)) {
+        return Err(Error::not_supported());
     }
-    if is_extractable && matches!(class, KeyClass::Kdf) {
-        let name = algorithm.name();
-        return Err(SyntaxError.with_message(format!("{name} keys are not extractable")));
+    if let KeyData::Bytes(format, _) = data
+        && is_kdf
+        && format != KeyFormat::Raw
+    {
+        return Err(Error::not_supported());
     }
     algorithm.verify_acceptable_key_use(
         KeyOrigin::Imported,
         usages,
         algorithm.allowed_usages().private_or_secret,
     )?;
-    let check_key_length = |len| {
-        let message = match class {
-            KeyClass::Hmac => "Zero-length key is not supported",
-            _ => "Invalid key length",
-        };
-        ensure(is_valid_key_length(class, len), DataError, message)?;
-        match normalized.params {
-            Params::HmacImport {
-                length: Some(length),
-                ..
-            } => ensure(length as usize / 8 == len, DataError, "Invalid key length"),
-            _ => Ok(()),
-        }
-    };
+    if is_kdf && is_extractable {
+        let name = algorithm.name();
+        return Err(ErrorKind::SyntaxError.with_message(format!("{name} keys are not extractable")));
+    }
+    if matches!(class, KeyClass::Hmac) {
+        normalized.validate()?;
+    }
     match (data, class) {
         (KeyData::KeyObject(key @ KeyObjectData::Secret(secret)), _) => {
-            check_key_length(secret.len())?;
-            Ok(Some(key.clone()))
-        }
-        (KeyData::Bytes(KeyFormat::Raw, _), KeyClass::ChaCha20Poly1305)
-        | (KeyData::Jwk(_), KeyClass::Kdf) => Ok(None),
-        (KeyData::Bytes(KeyFormat::Raw | KeyFormat::RawSecret, bytes), _) => {
-            check_key_length(bytes.len())?;
-            Ok(Some(KeyObjectData::new_secret(SensitiveBytes::try_copy(
-                bytes,
-            )?)))
-        }
-        (KeyData::Jwk(jwk), _) => {
-            jwk.validate(algorithm, is_extractable, usages)?;
-            let secret = jwk.to_secret_bytes()?;
-            let len = secret.as_ref().map_or(0, |it| it.len());
-            let alg = algorithm.jwk_alg(normalized.hash(), Some(len));
-            if matches!(class, KeyClass::Aes) {
-                check_key_length(len)?;
-                jwk.check_alg(alg)?;
-            } else {
-                jwk.check_alg(alg)?;
-                check_key_length(len)?;
+            if matches!(class, KeyClass::Aes) && !is_valid_key_length(class, secret.len()) {
+                return Err(ErrorKind::DataError.with_message("Provided data is inadequate."));
             }
-            Ok(secret.map(KeyObjectData::new_secret))
+            check_secret_length(secret.len(), normalized)?;
+            Ok(key.clone())
         }
-        _ => Ok(None),
+        (KeyData::Bytes(KeyFormat::Raw, _), KeyClass::ChaCha20Poly1305) => {
+            Err(Error::not_supported())
+        }
+        (KeyData::Bytes(KeyFormat::Raw | KeyFormat::RawSecret, bytes), _) => {
+            check_secret_length(bytes.len(), normalized)?;
+            Ok(KeyObjectData::new_secret(SensitiveBytes::try_copy(bytes)?))
+        }
+        (KeyData::Jwk(jwk), KeyClass::Aes) => jwk
+            .to_aes_secret(algorithm, is_extractable, usages)
+            .map(KeyObjectData::new_secret),
+        (KeyData::Jwk(jwk), _) => {
+            jwk.validate_secret(algorithm, is_extractable, usages)?;
+            jwk.check_alg(algorithm.jwk_alg(normalized.hash(), None))?;
+            let secret = jwk.to_secret_bytes()?;
+            if matches!(class, KeyClass::Hmac) {
+                check_secret_length(secret.as_ref().map_or(0, |it| it.len()), normalized)?;
+            }
+            let secret = secret.ok_or_else(Error::invalid_key_data)?;
+            check_secret_length(secret.len(), normalized)?;
+            Ok(KeyObjectData::new_secret(secret))
+        }
+        _ => Err(Error::not_supported()),
     }
 }
 
-/// `raw-public` and `raw-secret` are other names of `raw` for the older algorithms with public keys and for the KDFs.
+/// An asymmetric `KeyObject` of an algorithm that is older than ML-DSA goes through its DER, as in the C++.
 pub fn import_key(
     mut data: KeyData<'_>,
     normalized: &NormalizedAlgorithm,
@@ -318,33 +357,32 @@ pub fn import_key(
 ) -> Result<CryptoKey> {
     let _clear = ClearErrorOnReturn::new();
     let algorithm = normalized.identifier;
-    match (&mut data, algorithm.key_class()) {
-        (
-            KeyData::Bytes(format @ (KeyFormat::RawPublic | KeyFormat::RawSecret), _),
-            KeyClass::Rsa | KeyClass::Ec | KeyClass::Okp(_) | KeyClass::Kdf,
-        ) => *format = KeyFormat::Raw,
-        (KeyData::KeyObject(key), _)
+    match &mut data {
+        KeyData::Bytes(format, _) => *format = alias_format(algorithm, *format)?,
+        KeyData::KeyObject(key)
             if algorithm.is_asymmetric() != key.as_asymmetric().is_some()
                 || algorithm == Algorithm::AesCfb =>
         {
             return Err(Error::unrecognized_algorithm_name());
         }
-        _ => {}
+        KeyData::KeyObject(key) if !matches!(algorithm.key_class(), KeyClass::Akp(_)) => {
+            let encoded = match key {
+                KeyObjectData::Public(key) => Some((KeyFormat::Spki, key.marshal_spki())),
+                KeyObjectData::Private(key) => Some((KeyFormat::Pkcs8, key.marshal_pkcs8())),
+                KeyObjectData::Secret(_) => None,
+            };
+            if let Some((format, der)) = encoded {
+                let der = der.ok_or_else(Error::operation_failed)?;
+                let data = KeyData::Bytes(format, (&*der).into());
+                return import_key(data, normalized, is_extractable, usages);
+            }
+        }
+        KeyData::Jwk(_) | KeyData::KeyObject(_) => {}
     }
-    normalized.validate()?;
     let key = if algorithm.is_asymmetric() {
         import_asymmetric(data, normalized, is_extractable, usages)?
     } else {
         import_secret(data, normalized, is_extractable, usages)?
-    };
-    let Some(key) = key else {
-        let format = match data {
-            KeyData::Bytes(format, _) => format,
-            _ => KeyFormat::Jwk,
-        };
-        let (name, format) = (algorithm.name(), format.name());
-        return Err(ErrorKind::NotSupportedError
-            .with_message(format!("Unable to import {name} using {format} format")));
     };
     if usages.is_empty() && key.key_type() != KeyType::Public {
         let key_type = key.key_type().name();
@@ -372,6 +410,11 @@ pub struct ImportKeyOperation {
 impl ImportKeyOperation {
     fn import(&self, data: KeyData<'_>) -> Result<CryptoKey> {
         import_key(data, &self.algorithm, self.is_extractable, self.usages)
+    }
+
+    /// What `unwrapKey()` looks at before it unwraps.
+    pub fn check_format(&self) -> Result<()> {
+        alias_format(self.algorithm.identifier, self.format).map(drop)
     }
 
     pub fn import_jwk(&self, jwk: &JsonWebKey) -> Result<CryptoKey> {
@@ -427,7 +470,7 @@ pub fn import_structured_clone_key(
             KeyObjectData::Public(ec::import_raw_public(curve.nid(), point)?)
         }
         (StructuredCloneKey::EcPrivate(curve, der), KeyClass::Ec) => {
-            let key = parse_pkcs8(der, class).ok()?;
+            let key = parse_pkcs8(der, class)?;
             let is_valid = NamedCurve::from_pkey(&key) == Some(curve) && key.ec_key()?.check_key();
             KeyObjectData::Private(is_valid.then_some(key)?)
         }
@@ -444,7 +487,7 @@ pub fn import_structured_clone_key(
             }
         }
         (StructuredCloneKey::AkpPrivate(der), KeyClass::Akp(it)) => {
-            let key = parse_pkcs8(der, class).ok()?;
+            let key = parse_pkcs8(der, class)?;
             KeyObjectData::Private((key.id() == it.id()).then_some(key)?)
         }
         _ => return None,

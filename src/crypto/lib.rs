@@ -2,7 +2,8 @@
 //!
 //! Keys and certificates come from anywhere and a panic aborts the process, so nothing here may panic.
 #![feature(core_io_borrowed_buf)]
-#![forbid(unsafe_code)]
+#![cfg_attr(not(test), forbid(unsafe_code))]
+#![cfg_attr(test, deny(unsafe_code))]
 #![deny(
     clippy::indexing_slicing,
     clippy::unwrap_used,
@@ -23,6 +24,9 @@ pub mod hkdf;
 pub mod jwk;
 pub mod key;
 pub mod keygen;
+#[cfg(test)]
+#[allow(unsafe_code, clippy::indexing_slicing, clippy::panic)]
+mod native_test_shims;
 pub mod prime;
 pub mod sign;
 pub mod spkac;
