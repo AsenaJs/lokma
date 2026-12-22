@@ -1062,6 +1062,38 @@ static void process_exports_what_it_inherits(void)
     CHECK(holds("require('node:process') === made_process"));
 }
 
+static void a_namespace_reads_an_export_when_it_is_asked_for_it(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import * as all from 'lazy'; import { eager } from 'lazy'; export { all, eager }; export const has = 'later' in all, names = Object.keys(all).join(), start = log.join(); export const read = () => all.later");
+    file("/app/again.js", ESM, "export * as inner from 'lazy'; export const load = () => import('lazy')");
+    load("/app/main.js");
+    CHECK(holds("ns.has && ns.names === 'bad,default,eager,later' && ns.start === 'eager' && log.join() === 'eager'"));
+    CHECK(holds("ns.read() === 2 && ns.read() === 2 && log.join() === 'eager,later'"));
+    CHECK(holds("(({ value, writable, enumerable, configurable }) => value === 2 && writable && enumerable && !configurable)(Object.getOwnPropertyDescriptor(ns.all, 'later'))"));
+    CHECK(holds("ns.all.eager === 1 && ns.all.bad === undefined && ns.all.default === builtin1 && log.join() === 'eager,later'"));
+    CHECK(holds("['later', 'none'].every(name => !Reflect.set(ns.all, name, 5) && Object.isFrozen(ns.all) === false) && ns.all.later === 2"));
+    js("globalThis.first = ns.all");
+    load("/app/again.js");
+    CHECK(holds("ns.inner === first"));
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    CHECK(holds("loaded === first"));
+    collect();
+    CHECK(holds("({ ...first }).later === 2"));
+}
+
+static void a_namespace_that_nobody_reads_reads_nothing(void)
+{
+    reset();
+    file("/app/main.js", ESM, "export const load = () => import('lazy')");
+    load("/app/main.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    CHECK(holds("log.length === 0 && Reflect.ownKeys(loaded).length === 5 && log.length === 0"));
+    CHECK(holds("Reflect.set(loaded, 'later', 5) === false && Reflect.deleteProperty(loaded, 'later') === false && loaded.later === 2"));
+}
+
 static void reads_lazy_exports_when_they_are_asked_for(void)
 {
     reset();
@@ -1804,6 +1836,8 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "makes modules of data", makes_modules_of_data },
     { "loads builtins", loads_builtins },
     { "process exports what it inherits", process_exports_what_it_inherits },
+    { "a namespace reads an export when it is asked for it", a_namespace_reads_an_export_when_it_is_asked_for_it },
+    { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
     { "runs a builtin as the program", runs_a_builtin_as_the_program },
     { "requires", requires },

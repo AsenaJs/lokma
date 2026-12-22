@@ -1069,12 +1069,82 @@ static int module_fill_all(JSContext *ctx, ModuleEntry *entry)
     return 0;
 }
 
+static ModuleEntry *module_entry_of_namespace(ModuleState *state, JSValueConst namespace)
+{
+    struct list_head *lists[] = { &state->entries, &state->evicted };
+    struct list_head *el;
+    for (int i = 0; i < countof(lists); i++) {
+        list_for_each(el, lists[i]) {
+            ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+            if (entry->definition && JS_IsObject(entry->definition->module_ns) && JS_VALUE_GET_PTR(entry->definition->module_ns) == JS_VALUE_GET_PTR(namespace))
+                return entry;
+        }
+    }
+    return NULL;
+}
+
+/// Runs when a script first asks a namespace for an export of a lazy module: ties the property to the variable of the
+/// export again, and reads the export.
+static int module_namespace_read(JSContext *ctx, JSValueConst namespace, JSAtom name)
+{
+    ModuleEntry *entry = module_entry_of_namespace(module_state(ctx), namespace);
+    int index = 0;
+    while (entry && index < entry->definition->export_entries_count && entry->definition->export_entries[index].export_name != name)
+        index++;
+    if (!entry || index == entry->definition->export_entries_count)
+        return 0;
+    JSObject *object = JS_VALUE_GET_OBJ(namespace);
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, object, name);
+    if (js_shape_prepare_update(ctx, object, &shape) < 0)
+        return -1;
+    shape->flags |= JS_PROP_VARREF;
+    property->u.var_ref = entry->definition->export_entries[index].u.local.var_ref;
+    JS_REF_COUNT_INC(property->u.var_ref);
+    return module_fill_export(ctx, entry, index);
+}
+
+/// The namespace of a lazy module, whose exports are not read before somebody asks for them: `import * as process from
+/// 'node:process'` does not open `stdin`.
+static JSValue module_lazy_namespace(JSContext *ctx, ModuleEntry *entry)
+{
+    bool is_new = JS_IsUndefined(entry->definition->module_ns);
+    JSValue namespace = JS_GetModuleNamespace(ctx, entry->definition);
+    if (JS_IsException(namespace) || !is_new)
+        return namespace;
+    JSObject *object = JS_VALUE_GET_OBJ(namespace);
+    if (js_shape_prepare_update(ctx, object, NULL) < 0) {
+        JS_FreeValue(ctx, namespace);
+        return JS_EXCEPTION;
+    }
+    for (int i = 0; i < entry->definition->export_entries_count; i++) {
+        JSExportEntry *exported = &entry->definition->export_entries[i];
+        if (!JS_IsUninitialized(*exported->u.local.var_ref->pvalue))
+            continue;
+        JSProperty *property;
+        JSShapeProperty *shape = find_own_property(&property, object, exported->export_name);
+        JSVarRef *variable = property->u.var_ref;
+        shape->flags = (shape->flags & ~JS_PROP_TMASK) | JS_PROP_AUTOINIT;
+        property->u.init.realm_and_id = (uintptr_t)JS_DupContext(ctx) | JS_AUTOINIT_ID_HOST;
+        property->u.init.opaque = (void *)module_namespace_read;
+        free_var_ref(ctx->rt, variable);
+    }
+    return namespace;
+}
+
+static int module_make_lazy_namespace(JSContext *ctx, ModuleEntry *entry)
+{
+    JSValue namespace = module_lazy_namespace(ctx, entry);
+    JS_FreeValue(ctx, namespace);
+    return JS_IsException(namespace) ? -1 : 0;
+}
+
 static int module_fill_named(JSContext *ctx, ModuleEntry *entry, JSAtom name)
 {
     if (!entry->is_lazy)
         return 0;
     if (name == JS_ATOM__star_)
-        return module_fill_all(ctx, entry);
+        return module_make_lazy_namespace(ctx, entry);
     JSModuleDef *definition = entry->definition;
     for (int i = 0; i < definition->export_entries_count; i++)
         if (definition->export_entries[i].export_name == name)
@@ -1106,9 +1176,11 @@ static int module_fill_requested(JSContext *ctx, ModuleEntry *entry)
             && module_fill_named(ctx, entry->dependencies[exported->u.req_module_idx], exported->local_name) < 0)
             return -1;
     }
-    for (int i = 0; i < definition->star_export_entries_count; i++)
-        if (module_fill_named(ctx, entry->dependencies[definition->star_export_entries[i].req_module_idx], JS_ATOM__star_) < 0)
+    for (int i = 0; i < definition->star_export_entries_count; i++) {
+        ModuleEntry *dependency = entry->dependencies[definition->star_export_entries[i].req_module_idx];
+        if (dependency->is_lazy && module_fill_all(ctx, dependency) < 0)
             return -1;
+    }
     return 0;
 }
 
@@ -2744,7 +2816,7 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
         if (!load->visited[i]->definition->init_func && load->visited[i]->definition->status == JS_MODULE_STATUS_UNLINKED)
             succeeded = module_fill_requested(ctx, load->visited[i]) >= 0;
     if (load && succeeded && load->root->is_lazy)
-        succeeded = module_fill_all(ctx, load->root) >= 0;
+        succeeded = module_make_lazy_namespace(ctx, load->root) >= 0;
     if (succeeded && js_link_module(ctx, definition) < 0) {
         succeeded = false;
         for (int i = 0; load && i < load->visited_count; i++) {
@@ -2884,9 +2956,7 @@ static JSValue module_load_start(JSContext *ctx, ModuleState *state, ModuleEntry
 
 static JSValue module_namespace(JSContext *ctx, ModuleEntry *entry)
 {
-    if (entry->is_lazy && module_fill_all(ctx, entry) < 0)
-        return JS_EXCEPTION;
-    return JS_GetModuleNamespace(ctx, entry->definition);
+    return entry->is_lazy ? module_lazy_namespace(ctx, entry) : JS_GetModuleNamespace(ctx, entry->definition);
 }
 
 static bool module_entry_is_evaluated(ModuleEntry *entry)
