@@ -100,6 +100,20 @@ bool Bun__JSValue__isNapiExternal(LkValue value)
     return false;
 }
 
+/// A KeyObject and a CryptoKey can only be made by the units crypto-key and webcrypto-core, which are not on quickjs yet. The
+/// first of them takes this function over: false if one of the two is a key and the other is not one that equals it.
+bool lk_crypto_keys_equal(LkValue a, LkValue b)
+{
+    return true;
+}
+
+/// Only a `JSCallback` of bun:ffi can be called from another thread, and there is none on quickjs yet. The unit that brings it
+/// takes this function over.
+bool Bun__FFI__hasThreadsafeCallbacks(void)
+{
+    return false;
+}
+
 bool Bun__JSValue__isBigIntObject(LkValue value)
 {
     return misc_has_class(value, JS_CLASS_BIG_INT);
@@ -213,7 +227,7 @@ void Bun__JSValue__freeze(JSContext *ctx, LkValue object)
     JS_FreezeObject(ctx, lk_decode(object));
 }
 
-void Bun__JSObject__defineNonConfigurable(JSContext *ctx, LkValue object, const EncodedSlice *name, LkValue value)
+static void misc_define_constant(JSContext *ctx, LkValue object, const EncodedSlice *name, LkValue value, int flags)
 {
     JSValue text = lk_from_slice(ctx, *name);
     if (JS_IsException(text))
@@ -222,8 +236,19 @@ void Bun__JSObject__defineNonConfigurable(JSContext *ctx, LkValue object, const 
     JS_FreeValue(ctx, text);
     if (atom == JS_ATOM_NULL)
         return;
-    JS_DefinePropertyValue(ctx, lk_decode(object), atom, lk_dup(value), JS_PROP_WRITABLE | JS_PROP_ENUMERABLE);
+    JS_DefinePropertyValue(ctx, lk_decode(object), atom, lk_dup(value), flags);
     JS_FreeAtom(ctx, atom);
+}
+
+void Bun__JSObject__defineNonConfigurable(JSContext *ctx, LkValue object, const EncodedSlice *name, LkValue value)
+{
+    misc_define_constant(ctx, object, name, value, JS_PROP_WRITABLE | JS_PROP_ENUMERABLE);
+}
+
+/// Not writable, not enumerable and not configurable.
+void Bun__JSObject__defineHiddenConstant(JSContext *ctx, LkValue object, const EncodedSlice *name, LkValue value)
+{
+    misc_define_constant(ctx, object, name, value, 0);
 }
 
 /// The order of src/jsc/bindings/js_classes.ts.
@@ -544,4 +569,10 @@ __attribute__((noreturn)) void Bun__abortForRemovedFeature(uint16_t feature)
     }
     misc_write_error_text("\n");
     _exit(70);
+}
+
+/// quickjs-ng has no profiler, and nothing here samples a program yet.
+LkValue jsFunction_isCPUProfilerRunning(JSContext *ctx, LkCallFrame *frame)
+{
+    return LK_FALSE;
 }
