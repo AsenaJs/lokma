@@ -431,6 +431,7 @@ int us_ssl_parse_pkcs12(const char *data, size_t len, const char *pass,
  * call consumes the reference. `error` != 0 aborts the handshake. Safe to call
  * after the socket closed (no-op). */
 void us_socket_sni_resolve(us_socket_r s, struct ssl_ctx_st *ctx, int error);
+size_t us_sni_select(const char *const *patterns, size_t count, const char *servername);
 /* For a context that didn't get the digest of its options as session id context (create_ssl_context_with_digest). */
 void us_ssl_ctx_set_own_session_id_context(struct ssl_ctx_st *ctx);
 /* Whether the application named the sessions of `ctx`. Without a name, a server that calls us_ssl_on_psk resumes none. */

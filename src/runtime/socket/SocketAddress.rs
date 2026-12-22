@@ -14,7 +14,9 @@ use bun_core::ip_address::{self, IpText};
 use bun_core::{CStrRef, String as BunString, strings};
 use bun_jsc::bindgen::{JsHeap, JsLocal, JsPayload as _, JsScope, JsWrapper};
 use bun_jsc::bun_string_jsc;
-use bun_jsc::{CommonString, JSGlobalObject, JSString, JSValue, JsError, JsResult, StringJsc};
+use bun_jsc::{
+    CommonString, JSGlobalObject, JSObject, JSString, JSValue, JsError, JsResult, StringJsc,
+};
 use bun_uws::AddressFamily;
 
 pub(crate) struct SocketAddress {
@@ -374,7 +376,7 @@ impl SocketAddress {
             ._presentation
             .take()
             .unwrap_or_else(|| self.fmt_presentation());
-        Ok(JSSocketAddressDTO__create(
+        Ok(dto_object(
             global,
             address.into_js(global)?,
             self.port(),
@@ -396,22 +398,48 @@ impl SocketAddress {
     ) -> JsResult<JSValue> {
         debug_assert!(!addr_.is_empty());
 
-        Ok(JSSocketAddressDTO__create(
+        Ok(dto_object(
             global_object,
             bun_string_jsc::create_utf8_for_js(global_object, addr_)?,
             port_,
             family == AddressFamily::Ipv6,
         ))
     }
+
+    /// Stores `family`, `address` and `port` on an object of the caller, with `[[Set]]` as
+    /// Node's `AddressToJS` does: a store that the object rejects is ignored.
+    pub(crate) fn assign_dto<'a>(
+        cx: &mut JsScope<'a>,
+        out: JsLocal<'a, JSObject>,
+        address: JSValue,
+        port: JSValue,
+        is_ipv6: bool,
+    ) -> JsResult<()> {
+        let family = family_name(cx.global(), is_ipv6);
+        for (name, value) in [("family", family), ("address", address), ("port", port)] {
+            let value = JsLocal::new(&cx.heap, value);
+            out.set_named(cx, name, value)?;
+        }
+        Ok(())
+    }
 }
 
-unsafe extern "C" {
-    safe fn JSSocketAddressDTO__create(
-        global_object: &JSGlobalObject,
-        address_: JSValue,
-        port_: u16,
-        is_ipv6: bool,
-    ) -> JSValue;
+fn family_name(global: &JSGlobalObject, is_ipv6: bool) -> JSValue {
+    let names = global.common_strings();
+    if is_ipv6 { names.ipv6() } else { names.ipv4() }
+}
+
+/// The `{ address, family, port }` object of `requestIP()`, `address()` and the socket events.
+fn dto_object(global: &JSGlobalObject, address: JSValue, port: u16, is_ipv6: bool) -> JSValue {
+    let object = JSValue::create_empty_object(global, 3);
+    object.put(global, "address", address);
+    object.put(global, "family", family_name(global, is_ipv6));
+    object.put(
+        global,
+        "port",
+        JSValue::js_number_from_int32(i32::from(port)),
+    );
+    object
 }
 
 // =============================================================================

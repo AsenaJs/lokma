@@ -41,6 +41,8 @@ pub(crate) use dom_form_data::{DOMFormData, FormDataIterator};
 pub(crate) use s3_client::S3Client;
 pub(crate) use text_encoder::TextEncoder;
 
+#[path = "webcore/fetch_bindings.rs"]
+pub(crate) mod fetch_bindings;
 #[path = "webcore/ObjectURLRegistry.rs"]
 pub(crate) mod object_url_registry;
 pub(crate) use object_url_registry::ObjectURLRegistry;
