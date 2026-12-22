@@ -138,14 +138,14 @@ impl Automocker<'_> {
         let function_prototype = engine::intrinsic(global, Intrinsic::FunctionPrototype);
         let reg_exp_prototype = engine::intrinsic(global, Intrinsic::RegExpPrototype);
         let prototype_key = string(global, "prototype")?;
-        let mut of_every_function = Vec::new();
+        let mut of_every_function = [JSValue::UNDEFINED; 4];
         if is_function {
-            of_every_function.extend([
+            of_every_function = [
                 string(global, "length")?,
                 string(global, "name")?,
                 string(global, "arguments")?,
                 string(global, "caller")?,
-            ]);
+            ];
         }
         let to_string_tag = engine::intrinsic(global, Intrinsic::ToStringTagSymbol);
 
@@ -160,7 +160,7 @@ impl Automocker<'_> {
                     continue;
                 }
                 seen.set(global, key, JSValue::TRUE)?;
-                if key.is_string() {
+                if is_function && key.is_string() {
                     let mut skipped = false;
                     for name in &of_every_function {
                         skipped = skipped || key.is_strict_equal(*name, global)?;

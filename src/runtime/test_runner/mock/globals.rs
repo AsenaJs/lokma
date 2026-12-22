@@ -58,8 +58,8 @@ impl<'a> Stubs<'a> {
         }
         let names = self.part(1)?;
         let place = names.get_length(global)? as u32;
-        names.push(global, name)?;
-        values.push(global, value)?;
+        names.put_index(global, place, name)?;
+        values.put_index(global, place, value)?;
         let places = self.part(0)?;
         JSMap::from_js(&places).expect("a map").set(global, name, JSValue::js_number_from_uint64(u64::from(place)))
     }
@@ -301,6 +301,7 @@ impl Imports<'_> {
         let keys = JSMap::from_js(&by_promise).expect("a map");
         let unsettled = JSValue::create_empty_array(global, 0)?;
         let mut pending = None;
+        let mut length = 0;
         for index in 0..imports.get_length(global)? {
             let import = imports.get_index(global, index as u32)?;
             let is_pending = import
@@ -310,7 +311,8 @@ impl Imports<'_> {
                 keys.remove(global, import)?;
                 continue;
             }
-            unsettled.push(global, import)?;
+            unsettled.put_index(global, length, import)?;
+            length += 1;
             if pending.is_some() {
                 continue;
             }
@@ -338,7 +340,8 @@ impl Imports<'_> {
             self.pending()?;
         }
         if keys.get(global, import)?.is_undefined() {
-            realm::imports(self.realm).expect("set above").push(global, import)?;
+            let imports = realm::imports(self.realm).expect("set above");
+            imports.put_index(global, imports.get_length(global)? as u32, import)?;
         }
         keys.set(global, import, if key.is_string() { key } else { JSValue::NULL })
     }
@@ -351,13 +354,11 @@ fn imports(global: &JSGlobalObject) -> JsResult<Imports<'_>> {
 /// For `vi.dynamicImportSettled()`. `import` is the module loader's own promise for an `import()`, not the one
 /// script gets. `key` is `undefined` unless there are module mocks.
 #[unsafe(no_mangle)]
-extern "C" fn Bun__Mock__didStartDynamicImport(global: &JSGlobalObject, import: JSValue, key: JSValue) {
-    crate::dispatch::fold(bun_jsc::from_js_host_call_generic(global, || {
-        let added = imports(global).and_then(|imports| imports.add(import, key));
-        if let Err(error) = added {
-            let _ = global.throw_value(global.take_exception(error));
-        }
-    }));
+extern "C" fn Bun__Mock__didStartDynamicImport(global: &JSGlobalObject, import: JSValue, key: JSValue) -> JSValue {
+    bun_jsc::to_js_host_call(global, || {
+        imports(global)?.add(import, key)?;
+        Ok(JSValue::UNDEFINED)
+    })
 }
 
 /// The module loader lets its registry go, so nothing of it can settle any more.

@@ -248,7 +248,7 @@ pub(crate) fn mock_name<'a>(cx: &mut JsScope<'a>, this_value: JsLocal<'a>, value
     let global = cx.global();
     let value = value.to_js();
     let name = if mock.has_trait(VITEST) {
-        value.is_string().then_some(value)
+        value.is_string_literal().then_some(value)
     } else if value.to_boolean() {
         Some(value.to_js_string(global)?.to_js())
     } else {
@@ -480,7 +480,7 @@ fn settled(global: &JSGlobalObject, result: JSValue) -> JsResult<JSValue> {
     }
 
     let did = |wanted: ResultType| -> JsResult<bool> {
-        if !kind.is_string() {
+        if !kind.is_string_literal() {
             return Ok(false);
         }
         kind.is_strict_equal(string(global, wanted.name())?, global)
@@ -498,8 +498,8 @@ fn settled(global: &JSGlobalObject, result: JSValue) -> JsResult<JSValue> {
         bun_jsc::PromiseStatus::Pending => {
             create_result(global, ResultType::Incomplete.name(), JSValue::UNDEFINED)
         }
-        bun_jsc::PromiseStatus::Fulfilled => create_result(global, "fulfilled", promise.result(global.vm())),
-        bun_jsc::PromiseStatus::Rejected => create_result(global, "rejected", promise.result(global.vm())),
+        bun_jsc::PromiseStatus::Fulfilled => create_result(global, "fulfilled", engine::promise_result(global, value)),
+        bun_jsc::PromiseStatus::Rejected => create_result(global, "rejected", engine::promise_result(global, value)),
     }
 }
 

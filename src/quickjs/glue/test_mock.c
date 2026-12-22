@@ -1,3 +1,4 @@
+#include "../module.h"
 #include "../realm.h"
 
 LkValue Bun__Mock__call(JSContext *ctx, LkValue state, LkValue this_value, const LkValue *arguments, size_t count);
@@ -194,10 +195,12 @@ LkValue JSMock__createFunction(JSContext *ctx, LkValue mock_state)
     JSValue function = lk_new_host_function(ctx, "", 0, test_mock_dispatch, true);
     if (JS_IsException(function))
         return LK_EMPTY;
-    if (JS_DeleteProperty(ctx, function, JS_ATOM_length, JS_PROP_THROW) < 0
+    JSAtom key = test_mock_state_key(ctx);
+    if (key == JS_ATOM_NULL
+        || JS_DeleteProperty(ctx, function, JS_ATOM_length, JS_PROP_THROW) < 0
         || JS_DeleteProperty(ctx, function, JS_ATOM_name, JS_PROP_THROW) < 0
         || JS_SetPrototype(ctx, function, state->function_prototype) < 0
-        || JS_DefinePropertyValue(ctx, function, test_mock_state_key(ctx), lk_dup(mock_state), 0) < 0) {
+        || JS_DefinePropertyValue(ctx, function, key, lk_dup(mock_state), 0) < 0) {
         JS_FreeValue(ctx, function);
         return LK_EMPTY;
     }
@@ -228,7 +231,7 @@ LkValue JSMock__createObject(JSContext *ctx, LkValue prototype)
     return lk_own(ctx, JS_NewObjectProto(ctx, test_mock_is_object(prototype) ? lk_decode(prototype) : JS_NULL));
 }
 
-bool JSMock__isStateOfMockFunction(JSContext *ctx, LkValue object)
+bool lk_mock_is_state(JSContext *ctx, LkValue object)
 {
     TestMockRealm *state = test_mock_realm(ctx);
     if (!test_mock_is_object(object) || !JS_IsObject(state->state_prototype))
@@ -239,7 +242,7 @@ bool JSMock__isStateOfMockFunction(JSContext *ctx, LkValue object)
 
 LkValue JSMock__strictThis(JSContext *ctx, LkValue this_value)
 {
-    return this_value;
+    return lk_own(ctx, lk_dup(this_value));
 }
 
 static const char *test_mock_type_of(JSContext *ctx, JSValueConst value)
@@ -281,17 +284,25 @@ void JSMock__throwInvalidThis(JSContext *ctx, LkValue this_value)
     }
     if (JS_IsException(text))
         return;
-    const char *detail = JS_IsUndefined(text) ? NULL : JS_ToCString(ctx, text);
+    size_t length = 0;
+    const char *detail = JS_IsUndefined(text) ? NULL : JS_ToCStringLen(ctx, &length, text);
     if (!detail && !JS_IsUndefined(text)) {
         JS_FreeValue(ctx, text);
         return;
     }
-    JS_ThrowTypeError(ctx, "Expected this to be instanceof Mock, but received %s%s", prefix, detail ? detail : "");
+    static const char format[] = "Expected this to be instanceof Mock, but received %s%s";
+    size_t size = sizeof(format) + strlen(prefix) + length;
+    char *message = js_malloc(ctx, size);
+    if (message)
+        snprintf(message, size, format, prefix, detail ? detail : "");
     JS_FreeCString(ctx, detail);
     JS_FreeValue(ctx, text);
-    JSValue error = JS_GetException(ctx);
-    JS_DefinePropertyValueStr(ctx, error, "code", JS_NewString(ctx, "ERR_INVALID_THIS"), JS_PROP_C_W_E);
-    JS_Throw(ctx, error);
+    if (!message)
+        return;
+    JSValue error = lk_error_with_code(ctx, "ERR_INVALID_THIS", message);
+    js_free(ctx, message);
+    if (!JS_IsException(error))
+        JS_Throw(ctx, error);
 }
 
 LkValue JSMock__toPropertyKey(JSContext *ctx, LkValue value)
@@ -570,11 +581,30 @@ LkValue JSMock__construct(JSContext *ctx, LkValue constructor, const LkValue *ar
 
 LkValue JSMock__spyTarget(JSContext *ctx, LkValue object, LkValue key)
 {
-    return object;
+    return lk_own(ctx, lk_dup(object));
 }
 
+static bool test_mock_is_builtin_function(JSValueConst value)
+{
+    return JS_IsObject(value) && js_class_has_bytecode(JS_VALUE_GET_OBJ(value)->class_id)
+        && JS_VALUE_GET_OBJ(value)->u.func.function_bytecode->is_builtin;
+}
+
+/// Only a getter of Bun's own modules is read. A getter of the program or a native one must not run here.
 void JSMock__materializeGetter(JSContext *ctx, LkValue object, LkValue key)
 {
+    if (test_mock_object(object)->class_id == JS_CLASS_PROXY)
+        return;
+    JSAtom atom = test_mock_atom(ctx, key);
+    if (atom == JS_ATOM_NULL)
+        return;
+    JSPropertyDescriptor descriptor;
+    if (JS_GetOwnProperty(ctx, &descriptor, lk_decode(object), atom) > 0) {
+        if ((descriptor.flags & JS_PROP_GETSET) && test_mock_is_builtin_function(descriptor.getter))
+            JS_FreeValue(ctx, JS_GetProperty(ctx, lk_decode(object), atom));
+        test_mock_free_descriptor(ctx, &descriptor);
+    }
+    JS_FreeAtom(ctx, atom);
 }
 
 uint8_t JSMock__lookupProperty(JSContext *ctx, LkValue object, LkValue key, uint32_t *attributes)
@@ -591,6 +621,11 @@ uint8_t JSMock__lookupProperty(JSContext *ctx, LkValue object, LkValue key, uint
     }
     JSValue holder = JS_DupValue(ctx, lk_decode(object));
     for (bool is_own = true; JS_IsObject(holder); is_own = false) {
+        if (!is_own && JS_VALUE_GET_OBJ(holder)->class_id == JS_CLASS_PROXY) {
+            if (JS_HasProperty(ctx, holder, atom) > 0)
+                found = 1 | 4;
+            break;
+        }
         JSPropertyDescriptor descriptor;
         int has = JS_GetOwnProperty(ctx, &descriptor, holder, atom);
         if (has < 0)
@@ -677,13 +712,18 @@ bool JSMock__canRedefine(JSContext *ctx, LkValue object, LkValue key)
     return can;
 }
 
-static uint8_t test_mock_kind_of_tag(JSContext *ctx, JSValueConst value, const char *tag)
+static bool test_mock_tag_is(const char *tag, size_t length, const char *expected)
 {
-    if (!strcmp(tag, "[object Object]"))
+    return length == strlen(expected) && !memcmp(tag, expected, length);
+}
+
+static uint8_t test_mock_kind_of_tag(JSContext *ctx, JSValueConst value, const char *tag, size_t length)
+{
+    if (test_mock_tag_is(tag, length, "[object Object]"))
         return 2;
-    if (!strcmp(tag, "[object Module]"))
+    if (test_mock_tag_is(tag, length, "[object Module]"))
         return 3;
-    return JS_IsFunction(ctx, value) && strstr(tag, "Function") ? 4 : 0;
+    return JS_IsFunction(ctx, value) && memmem(tag, length, "Function", strlen("Function")) ? 4 : 0;
 }
 
 uint8_t JSMock__automockKind(JSContext *ctx, LkValue value)
@@ -710,11 +750,12 @@ uint8_t JSMock__automockKind(JSContext *ctx, LkValue value)
             return 4;
         return test_mock_object(value)->class_id == JS_CLASS_OBJECT ? 2 : 0;
     }
-    const char *text = JS_ToCString(ctx, tag);
+    size_t length;
+    const char *text = JS_ToCStringLen(ctx, &length, tag);
     JS_FreeValue(ctx, tag);
     if (!text)
         return 0;
-    uint8_t kind = test_mock_kind_of_tag(ctx, object, text);
+    uint8_t kind = test_mock_kind_of_tag(ctx, object, text, length);
     JS_FreeCString(ctx, text);
     return kind;
 }
@@ -736,8 +777,7 @@ LkValue JSMock__processEnv(JSContext *ctx)
         return LK_EMPTY;
     if (!JS_IsObject(env)) {
         JS_FreeValue(ctx, env);
-        JS_ThrowTypeError(ctx, "process.env is not an object");
-        return LK_EMPTY;
+        env = lk_process_env(ctx);
     }
     return lk_own(ctx, env);
 }

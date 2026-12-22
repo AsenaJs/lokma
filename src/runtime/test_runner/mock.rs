@@ -162,7 +162,7 @@ pub(crate) fn js_set_system_time<'a>(
     let value = value.to_js();
     let milliseconds = if value.is_date() {
         value.get_unix_timestamp()
-    } else if value.is_string() {
+    } else if value.is_string_literal() {
         let text = value.to_bun_string(global)?;
         let parsed = bun_jsc::bun_string_jsc::parse_date(&text, global)?;
         let parsed = if parsed.abs() <= MAXIMUM_TIME { parsed.trunc() } else { f64::NAN };

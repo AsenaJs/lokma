@@ -126,6 +126,7 @@ unsafe extern "C" {
     safe fn JSMock__canRedefine(global: &JSGlobalObject, object: JSValue, key: JSValue) -> bool;
     safe fn JSMock__automockKind(global: &JSGlobalObject, value: JSValue) -> u8;
     safe fn JSMock__resolvedPromise(global: &JSGlobalObject, value: JSValue) -> JSValue;
+    safe fn JSMock__promiseResult(global: &JSGlobalObject, promise: JSValue) -> JSValue;
     safe fn JSMock__processEnv(global: &JSGlobalObject) -> JSValue;
     safe fn JSMock__setOverridenDateNow(global: &JSGlobalObject, milliseconds: f64);
     safe fn JSMock__getCurrentUnixTimeMs() -> f64;
@@ -350,6 +351,11 @@ pub(super) fn automock_kind(global: &JSGlobalObject, value: JSValue) -> JsResult
 /// `Promise.resolve(value)`: a promise comes back as it is, and a thenable is followed.
 pub(super) fn resolved_promise(global: &JSGlobalObject, value: JSValue) -> JsResult<JSValue> {
     jsc::from_js_host_call(global, || JSMock__resolvedPromise(global, value))
+}
+
+/// What a settled promise holds. A rejection stays unhandled.
+pub(super) fn promise_result(global: &JSGlobalObject, promise: JSValue) -> JSValue {
+    JSMock__promiseResult(global, promise)
 }
 
 /// `process.env` of the real `process`, which tests replace with a copy.

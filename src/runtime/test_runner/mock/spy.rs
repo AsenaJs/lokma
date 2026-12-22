@@ -162,7 +162,7 @@ fn spy_on(cx: &mut JsScope<'_>, arguments: &[JsLocal<'_>], is_vitest: bool) -> J
     let mut access = Access::Value;
     let access_type = argument(2);
     if access_type.to_boolean() {
-        if access_type.is_string() {
+        if access_type.is_string_literal() {
             let access_type = access_type.to_bun_string(global)?;
             if access_type.eq_ascii(b"get") {
                 access = Access::Get;

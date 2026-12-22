@@ -50,6 +50,23 @@ bool JSC__JSValue__isClass(LkValue value, JSContext *context)
     return is_class;
 }
 
+JSValue lk_error_with_code(JSContext *context, const char *code, const char *message)
+{
+    JSValue error = JS_NewError(context);
+    JS_SetPrototype(context, error, lk_decode(js("TypeError.prototype")));
+    JS_DefinePropertyValueStr(context, error, "code", JS_NewString(context, code), JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(context, error, "message", JS_NewString(context, message), JS_PROP_C_W_E);
+    return error;
+}
+
+JSValue lk_process_env(JSContext *context)
+{
+    JSValue global = JS_GetGlobalObject(context);
+    JSValue env = JS_GetPropertyStr(context, global, "theRealmEnv");
+    JS_FreeValue(context, global);
+    return env;
+}
+
 static LkValue text(const char *value)
 {
     return lk_own(ctx, JS_NewString(ctx, value));
@@ -121,6 +138,12 @@ static void makes_objects(void)
     CHECK(holds("Object.getPrototypeOf(made) === null"));
     CHECK(JSMock__strictThis(ctx, LK_UNDEFINED) == LK_UNDEFINED);
     CHECK(JSMock__strictThis(ctx, number(3)) == number(3));
+    LkValue receiver = js("({})");
+    size_t held = runtime->length;
+    CHECK(JSMock__strictThis(ctx, receiver) == receiver);
+    CHECK(runtime->length == held + 1);
+    CHECK(JSMock__spyTarget(ctx, receiver, LK_UNDEFINED) == receiver);
+    CHECK(runtime->length == held + 2);
     js("made = parent = undefined");
 }
 
@@ -129,9 +152,9 @@ static void knows_the_state_of_a_mock(void)
     install_realm();
     LkValue prototype = js("({})");
     JSMock__setRealm(ctx, js("({})"), js("Function.prototype"), prototype);
-    CHECK(JSMock__isStateOfMockFunction(ctx, JSMock__createObject(ctx, prototype)));
-    CHECK(!JSMock__isStateOfMockFunction(ctx, js("({})")));
-    CHECK(!JSMock__isStateOfMockFunction(ctx, number(1)));
+    CHECK(lk_mock_is_state(ctx, JSMock__createObject(ctx, prototype)));
+    CHECK(!lk_mock_is_state(ctx, js("({})")));
+    CHECK(!lk_mock_is_state(ctx, number(1)));
 }
 
 static void throws_for_another_this(void)
@@ -157,6 +180,18 @@ static void throws_for_another_this(void)
         give("received", text(cases[i][1]));
         CHECK(holds("error instanceof TypeError && error.code === 'ERR_INVALID_THIS'"
                     " && error.message === 'Expected this to be instanceof Mock, but received ' + received"));
+    }
+    const char *long_names[][2] = {
+        { "({ constructor: { name: 'N'.repeat(400) } })", "'an instance of ' + 'N'.repeat(400)" },
+        { "Object.defineProperty(function () {}, 'name', { value: '\\u00f6'.repeat(400) })", "'function ' + '\\u00f6'.repeat(400)" },
+    };
+    for (size_t i = 0; i < sizeof(long_names) / sizeof(long_names[0]); i++) {
+        JSMock__throwInvalidThis(ctx, js(long_names[i][0]));
+        JSValue error = JS_GetException(ctx);
+        give("error", lk_peek(error));
+        JS_FreeValue(ctx, error);
+        give("received", js(long_names[i][1]));
+        CHECK(holds("error.message === 'Expected this to be instanceof Mock, but received ' + received"));
     }
     JSMock__throwInvalidThis(ctx, js("({ get constructor() { throw new RangeError('x') } })"));
     CHECK(threw("RangeError"));
@@ -367,12 +402,53 @@ static void looks_up_properties(void)
     CHECK(JSMock__lookupProperty(ctx, js("new Proxy({ a: 1 }, {})"), text("a"), &attributes) == (1 | 2 | 4));
     CHECK(JSMock__lookupProperty(ctx, js("new Proxy({}, {})"), text("a"), &attributes) == 0);
     CHECK(JSMock__lookupProperty(ctx, js("Object.create(new Proxy({}, { getOwnPropertyDescriptor() { throw new RangeError('x') } }))"), text("a"), &attributes) == 0);
-    CHECK(threw("RangeError"));
-    JSMock__materializeGetter(ctx, object, text("accessed"));
-    JSMock__checkSpyIsAllowed(ctx, object, text("own"));
-    CHECK(JSMock__spyTarget(ctx, object, text("own")) == object);
     CHECK(!JS_HasException(ctx));
-    js("o = undefined");
+    LkValue behind = js("globalThis.asked = []; Object.create(new Proxy({ a: 1 }, {"
+                        " has(t, k) { asked.push(k); return k in t },"
+                        " getOwnPropertyDescriptor() { asked.push('descriptor') },"
+                        " getPrototypeOf() { asked.push('prototype'); return null } }))");
+    attributes = 99;
+    CHECK(JSMock__lookupProperty(ctx, behind, text("a"), &attributes) == (1 | 4));
+    CHECK(attributes == 0);
+    CHECK(JSMock__lookupProperty(ctx, behind, text("none"), &attributes) == 0);
+    CHECK(holds("asked.join() === 'a,none'"));
+    CHECK(JSMock__lookupProperty(ctx, js("Object.create(new Proxy({}, { has() { throw new RangeError('has trap') } }))"), text("none"), &attributes) == 0);
+    CHECK(threw("RangeError"));
+    CHECK(JSMock__lookupProperty(ctx, js("(() => { const p = new Proxy({}, { getPrototypeOf() { return p } }); return Object.create(p) })()"), text("none"), &attributes) == 0);
+    CHECK(!JS_HasException(ctx));
+    JSMock__checkSpyIsAllowed(ctx, object, text("own"));
+    CHECK(!JS_HasException(ctx));
+    js("o = asked = undefined");
+}
+
+static void mark_as_builtin(LkValue function)
+{
+    JS_VALUE_GET_OBJ(lk_decode(function))->u.func.function_bytecode->is_builtin = 1;
+}
+
+static void reads_the_lazy_getters_of_builtin_modules(void)
+{
+    LkValue lazy = js("globalThis.reads = 0; globalThis.lazy = { get value() { reads++;"
+                      " Object.defineProperty(this, 'value', { value: 42, configurable: true }); return 42 },"
+                      " get failing() { throw new RangeError('x') }, get ordinary() { reads += 100; return 1 }, plain: 1 }");
+    mark_as_builtin(js("Object.getOwnPropertyDescriptor(lazy, 'value').get"));
+    mark_as_builtin(js("Object.getOwnPropertyDescriptor(lazy, 'failing').get"));
+    JSMock__materializeGetter(ctx, js("Object.create(lazy)"), text("value"));
+    CHECK(holds("reads === 0"));
+    JSMock__materializeGetter(ctx, lazy, text("value"));
+    CHECK(!JS_HasException(ctx));
+    CHECK(holds("reads === 1 && Object.getOwnPropertyDescriptor(lazy, 'value').value === 42"));
+    JSMock__materializeGetter(ctx, lazy, text("value"));
+    JSMock__materializeGetter(ctx, lazy, text("ordinary"));
+    JSMock__materializeGetter(ctx, lazy, text("plain"));
+    JSMock__materializeGetter(ctx, lazy, text("absent"));
+    JSMock__materializeGetter(ctx, js("Map.prototype"), text("size"));
+    JSMock__materializeGetter(ctx, js("new Proxy({}, { getOwnPropertyDescriptor() { throw new Error('trap') } })"), text("a"));
+    CHECK(!JS_HasException(ctx));
+    CHECK(holds("reads === 1"));
+    JSMock__materializeGetter(ctx, lazy, text("failing"));
+    CHECK(threw("RangeError"));
+    js("lazy = reads = undefined");
 }
 
 static void replaces_exports_of_modules(void)
@@ -420,6 +496,9 @@ static void sorts_values_to_mock(void)
         { "new Map()", 0 }, { "new Date()", 0 }, { "Promise.resolve()", 0 }, { "({ [Symbol.toStringTag]: 'X' })", 0 },
         { "({ [Symbol.toStringTag]: 'Module' })", 3 }, { "globalThis", 0 }, { "1", 0 }, { "'s'", 0 }, { "null", 0 },
         { "({ get [Symbol.toStringTag]() { throw new Error('x') } })", 2 },
+        { "({ [Symbol.toStringTag]: 'Object]\\0' })", 0 },
+        { "({ [Symbol.toStringTag]: 'Module]\\0' })", 0 },
+        { "Object.defineProperty(function () {}, Symbol.toStringTag, { value: 'a\\0Function' })", 4 },
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         int kind = JSMock__automockKind(ctx, js(cases[i].source));
@@ -452,15 +531,16 @@ static void resolves_as_promise_resolve_does(void)
 
 static void reads_the_environment_and_the_clock(void)
 {
-    js("globalThis.theProcess = { env: { HOME: '/x' } }; globalThis.process = { env: {} }");
+    js("globalThis.theProcess = { env: { HOME: '/x' } }; globalThis.process = { env: {} }; globalThis.theRealmEnv = {}");
     give("got", JSMock__processEnv(ctx));
     CHECK(holds("got === theProcess.env"));
     js("theProcess.env = 1");
-    CHECK(JSMock__processEnv(ctx) == LK_EMPTY);
-    CHECK(threw("TypeError"));
+    give("got", JSMock__processEnv(ctx));
+    CHECK(!JS_HasException(ctx));
+    CHECK(holds("got === theRealmEnv"));
     CHECK(JSMock__getCurrentUnixTimeMs() > 1.6e12);
     CHECK(!JSMock__reactAheadOfProgram(ctx, LK_UNDEFINED, LK_UNDEFINED, LK_UNDEFINED));
-    js("theProcess = process = got = undefined");
+    js("theProcess = theRealmEnv = process = got = undefined");
 }
 
 static void leaves_nothing_behind(void)
@@ -490,6 +570,7 @@ RUN_TESTS({ "the realm is kept", the_realm_is_kept },
     { "sorts functions", sorts_functions },
     { "constructs with a new target", constructs_with_a_new_target },
     { "looks up properties", looks_up_properties },
+    { "reads the lazy getters of builtin modules", reads_the_lazy_getters_of_builtin_modules },
     { "replaces exports of modules", replaces_exports_of_modules },
     { "knows what can be redefined", knows_what_can_be_redefined },
     { "sorts values to mock", sorts_values_to_mock },

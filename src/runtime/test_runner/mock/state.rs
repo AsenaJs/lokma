@@ -258,7 +258,7 @@ impl Mock {
             let mut name = engine::intrinsic_name(global, value)?;
             if name.to_bun_string(global)?.is_empty() {
                 let property = get(global, value, "name")?;
-                if property.is_string() {
+                if property.is_string_literal() {
                     name = property;
                 }
             }

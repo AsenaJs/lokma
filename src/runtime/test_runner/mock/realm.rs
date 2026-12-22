@@ -125,18 +125,20 @@ fn for_each_in(
     };
     let handles = payload(&realm).lists[list as usize].replace(Vec::new());
     let mocks = JSValue::create_empty_array(global, 0)?;
+    let mut length = 0;
     for handle in &handles {
         if let Some(state) = handle.get() {
             let state_payload = Mock(state);
             let queued = state_payload.payload().queued.get();
             state_payload.payload().queued.set(queued & !list.bit());
-            mocks.push(global, state)?;
+            mocks.put_index(global, length, state)?;
+            length += 1;
         }
     }
 
     let mut first_error = None;
-    for index in (0..mocks.get_length(global)?).rev() {
-        let mock = Mock(mocks.get_index(global, index as u32)?);
+    for index in (0..length).rev() {
+        let mock = Mock(mocks.get_index(global, index)?);
         if mock.payload().member.get() & list.bit() == 0 {
             continue;
         }
@@ -190,11 +192,14 @@ fn has_spies(global: &JSGlobalObject) -> bool {
 /// mocks stay registered, because a module shared with the next file may own them.
 pub(crate) fn did_finish_test_file(global: &JSGlobalObject) -> JsResult<()> {
     let spies_of_preload = JSValue::create_empty_array(global, 0)?;
+    let mut preload_length = 0;
     let mut first_error = None;
     while has_spies(global) {
         let walked = for_each_in(global, List::Spies, |spy| {
             if spy.has_trait(MADE_BY_PRELOAD) {
-                return spies_of_preload.push(global, spy.0);
+                spies_of_preload.put_index(global, preload_length, spy.0)?;
+                preload_length += 1;
+                return Ok(());
             }
             if let Err(error) = spy.clear_spy(global, !spy.has_trait(VITEST)) {
                 spy.did_uninstall(global);
@@ -206,8 +211,8 @@ pub(crate) fn did_finish_test_file(global: &JSGlobalObject) -> JsResult<()> {
             keep_first_error(global, &mut first_error, error)?;
         }
     }
-    for index in 0..spies_of_preload.get_length(global)? {
-        let spy = Mock(spies_of_preload.get_index(global, index as u32)?);
+    for index in 0..preload_length {
+        let spy = Mock(spies_of_preload.get_index(global, index)?);
         if spy.spy_target().is_some() {
             enter(global, spy, List::Spies)?;
         }

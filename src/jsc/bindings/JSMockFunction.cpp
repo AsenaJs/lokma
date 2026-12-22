@@ -372,7 +372,9 @@ JSC::JSValue mockObject(Zig::GlobalObject* globalObject, JSC::JSValue exports, b
 
 void didStartDynamicImport(Zig::GlobalObject* globalObject, JSPromise* import, const String& key)
 {
+    auto scope = DECLARE_THROW_SCOPE(getVM(globalObject));
     Bun__Mock__didStartDynamicImport(globalObject, JSValue::encode(import), JSValue::encode(key.isNull() ? jsUndefined() : jsString(getVM(globalObject), key)));
+    RETURN_IF_EXCEPTION(scope, );
 }
 
 } // namespace Bun
@@ -512,8 +514,9 @@ extern "C" EncodedJSValue JSMock__ownKeys(JSGlobalObject* globalObject, EncodedJ
     RETURN_IF_EXCEPTION(scope, {});
     JSArray* array = constructEmptyArray(globalObject, nullptr);
     RETURN_IF_EXCEPTION(scope, {});
+    unsigned index = 0;
     for (const auto& key : keys) {
-        array->push(globalObject, identifierToJSValue(vm, key));
+        array->putDirectIndex(globalObject, index++, identifierToJSValue(vm, key));
         RETURN_IF_EXCEPTION(scope, {});
     }
     return JSValue::encode(array);
@@ -834,9 +837,12 @@ extern "C" void JSMock__checkSpyIsAllowed([[maybe_unused]] JSGlobalObject* globa
     Identifier propertyKey = propertyKeyOf(globalObject, key);
     RETURN_IF_EXCEPTION(scope, );
     JSObject* object = objectOf(objectValue);
-    PropertySlot slot(object, PropertySlot::InternalMethodType::HasProperty);
-    bool hasValue = object->getPropertySlot(globalObject, propertyKey, slot);
-    RETURN_IF_EXCEPTION(scope, );
+    PropertySlot slot(object, PropertySlot::InternalMethodType::GetOwnProperty);
+    bool hasValue = false;
+    if (object->type() != JSC::JSType::ProxyObjectType) {
+        hasValue = object->methodTable()->getOwnPropertySlot(object, globalObject, propertyKey, slot);
+        RETURN_IF_EXCEPTION(scope, );
+    }
 
     // The lock of a built-in object lists the members that a program could change. A member that the language makes read-only and not configurable is not listed, and putDirect asks no attribute.
     constexpr unsigned fixedByLanguage = PropertyAttribute::ReadOnly | PropertyAttribute::DontDelete;
@@ -935,6 +941,11 @@ extern "C" EncodedJSValue JSMock__resolvedPromise(JSGlobalObject* globalObject, 
     auto* promise = JSPromise::resolvedPromise(globalObject, JSValue::decode(value));
     RETURN_IF_EXCEPTION(scope, {});
     return JSValue::encode(promise);
+}
+
+extern "C" EncodedJSValue JSMock__promiseResult(JSGlobalObject*, EncodedJSValue promise)
+{
+    return JSValue::encode(uncheckedDowncast<JSPromise>(JSValue::decode(promise))->result());
 }
 
 extern "C" EncodedJSValue JSMock__processEnv(JSGlobalObject* globalObject)
