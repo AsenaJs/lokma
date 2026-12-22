@@ -37,7 +37,7 @@ There is one engine instance per thread. Its end closes every scope that is stil
 |---|---|
 | `JSValue::is_cell` | From `0x1000` up to the first number. A small BigInt, which has no pointer, counts: to JavaScriptCore every BigInt is a cell, and callers take what is no cell for a number, a boolean, `null` or `undefined` |
 | `JSValue::js_type` | String, symbol and BigInt from the bits, the rest from `Bun__JSValue__jsType` |
-| `ValueScope` | A scope of the pool. `EventLoop::enter` opens one and the exit closes it, the outermost exit also runs the waiting finalizers. The API lock is one, and so is an item of a long loop (`with_item_scopes()` of the two iterators) |
+| `ValueScope` | A scope of the pool. `EventLoop::enter` opens one and the exit closes it, the outermost exit also runs the waiting finalizers. The API lock is one, so are a turn of the event loop, each task, timer and immediate, whose dispatcher reads values before it enters, and an item of a long loop (`with_item_scopes()` of the two iterators) |
 | `EventLoopEnterGuard::exit_with` | Takes a value out of the scope of the event loop |
 | `HeldValue` | A field on the stack that holds a reference. `WrapperGuard`, `JSArrayIterator` and `ContextScope` use it |
 | `UnrootedValue` | A field that does not keep its value alive. It holds a weak handle: an object is gone at once, its finalizer runs later, and in between the field has to read as empty. `JsRef` uses it |

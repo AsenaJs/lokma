@@ -145,7 +145,7 @@ static void *without_an_engine(void *result)
     Lokma__JSValue__release(LK_TRUE);
     Lokma__Scope__close(mark);
     Lokma__Scope__closeAndFinalize(mark);
-    *(bool *)result = lk_thread_runtime == NULL;
+    *(bool *)result = lk_thread_runtime == NULL && Lokma__Scope__closeWith(mark, LK_TRUE) == LK_TRUE;
     return NULL;
 }
 
