@@ -20,6 +20,7 @@ import { cc, cxx, engineStubs, link, pch, type LinkOpts, type PrecompiledHeader 
 import { bunExeName, shouldStrip, type Config } from "./config.ts";
 import { generateDepVersionsHeader } from "./depVersionsHeader.ts";
 import { allDeps } from "./deps/index.ts";
+import { flagsOfGeneratedC } from "./deps/quickjs.ts";
 import { lolhtml } from "./deps/lolhtml.ts";
 import { rustArgon2 } from "./deps/rust-argon2.ts";
 import { aotEngineSources } from "./deps/aot-sources.ts";
@@ -361,12 +362,17 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
   // input: `.incbin` is opaque to depfiles, and the `.S` itself rarely changes.
   // cFlagsFull carries --target/--sysroot/-march so a cross-compile's
   // preprocessor picks the right __APPLE__/_WIN32 branch and object format.
-  cObjects.push(
-    cc(n, cfg, codegen.internalModulesAsm, {
-      flags: cFlagsFull,
-      implicitInputs: [codegen.internalModulesBin],
-    }),
-  );
+  if (cfg.engine !== "quickjs") {
+    cObjects.push(
+      cc(n, cfg, codegen.internalModulesAsm, {
+        flags: cFlagsFull,
+        implicitInputs: [codegen.internalModulesBin],
+      }),
+    );
+  }
+  for (const source of codegen.cSources) {
+    cObjects.push(cc(n, cfg, source, { flags: flagsOfGeneratedC(cfg), orderOnlyInputs: [headersReady] }));
+  }
   if (codegen.builtinSourcesArchive !== undefined) {
     cObjects.push(
       cc(n, cfg, resolve(cfg.cwd, "src", "builtin_sources", "archive.S"), {
@@ -416,6 +422,7 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
       ...sources.engineFreeCxx,
       ...sources.c,
       ...sources.quickjsGlue,
+      ...codegen.cSources,
     ]);
     linkObjects.push(cc(n, cfg, stubs, { flags: computeDepFlags(cfg).cflags }));
   }

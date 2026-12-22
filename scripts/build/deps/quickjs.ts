@@ -1,9 +1,14 @@
 import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Config } from "../config.ts";
-import type { Dependency } from "../source.ts";
+import { groupCompileFlags, type Dependency } from "../source.ts";
 
 const directory = "src/quickjs";
+
+export function flagsOfGeneratedC(cfg: Config): string[] {
+  const includes = [".", cfg.codegenDir];
+  return groupCompileFlags(cfg, resolve(cfg.cwd, directory), { includes, cflags: ["-funsigned-char"] }).c;
+}
 
 function includesOfUnits(cfg: Config): string {
   return readdirSync(resolve(cfg.cwd, directory, "glue"))
@@ -21,8 +26,12 @@ export const quickjs: Dependency = {
 
   build: cfg => ({
     kind: "direct",
-    sources: ["lokma.c", ...["dtoa.c", "libregexp.c", "libunicode.c"].map(name => join("engine", name))],
-    includes: ["."],
+    sources: [
+      { path: "lokma.c", implicitInputs: [join(cfg.codegenDir, "ErrorCode.generated.h")] },
+      "regexp.c",
+      ...["dtoa.c", "libregexp.c", "libunicode.c"].map(name => join("engine", name)),
+    ],
+    includes: [".", cfg.codegenDir],
     headers: { "units.h": includesOfUnits(cfg) },
     defines: {
       _GNU_SOURCE: true,

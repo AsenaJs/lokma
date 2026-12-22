@@ -944,7 +944,7 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
         : resolve(cwd, partial.buildDir)
       : resolve(cwd, "build", defaultBuildDirName);
   const codegenDir = resolve(buildDir, "codegen");
-  const typesDir = resolve(cwd, "build", "types");
+  const typesDir = resolve(cwd, "build", engine === "quickjs" ? "types-quickjs" : "types");
   // Local builds share one cache across checkouts and profiles so
   // ccache/tarballs/webkit reuse one another's work. CI stays per-build so
   // runners remain hermetic and `rm -rf build/` is a full reset — unless

@@ -472,6 +472,7 @@ struct Template {
     stamp_of_builtin_modules: u32,
 }
 
+#[cfg(not(bun_engine_quickjs))]
 #[repr(C)]
 struct BuiltinModulesHeader {
     magic: [u8; 8],
@@ -481,8 +482,20 @@ struct BuiltinModulesHeader {
 
 unsafe extern "C" {
     /// The header of the section with the modules, which nothing writes.
+    #[cfg(not(bun_engine_quickjs))]
     safe static bun_internal_modules_header: BuiltinModulesHeader;
     safe fn Bun__AOT__whatThisBuildLeavesOut() -> u32;
+}
+
+#[cfg(not(bun_engine_quickjs))]
+fn has_own_builtin_modules(template: &Template) -> bool {
+    template.stamp_of_builtin_modules == bun_internal_modules_header.source_stamp
+}
+
+/// The built-in modules of a build with quickjs-ng have another form, which no executable for compiled programs has.
+#[cfg(bun_engine_quickjs)]
+fn has_own_builtin_modules(_template: &Template) -> bool {
+    false
 }
 
 const OFFSET_OF_IMAGE_FORM_IN_DESCRIPTION: usize = 26;
@@ -548,8 +561,7 @@ fn find_difference(template: &Template) -> Option<Vec<u8>> {
         sentence.extend_from_slice(own_revision);
         return Some(sentence);
     }
-    let own_stamp = bun_internal_modules_header.source_stamp;
-    if template.stamp_of_builtin_modules != own_stamp {
+    if !has_own_builtin_modules(template) {
         return Some(b"its built-in modules have another text".to_vec());
     }
     let Some(engine) = template.description.record(RuntimeDescription::ENGINE) else {

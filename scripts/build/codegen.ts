@@ -170,6 +170,8 @@ export interface CodegenOutputs {
    */
   cppHeaders: string[];
 
+  cSources: string[];
+
   /**
    * ALL cpp-relevant codegen outputs — the union of cppHeaders and
    * cppSources. cxx compilation order-depends on THIS (not `all`): cxx
@@ -218,6 +220,7 @@ export function emitCodegen(n: Graph, cfg: CodegenFields, sources: Sources, engi
     cppSources: [],
     builtinTableSources: [],
     cppHeaders: [],
+    cSources: [],
     cppAll: [],
     internalModulesAsm: resolve(cfg.codegenDir, "InternalModuleRegistryConstants.S"),
     internalModulesBin: resolve(cfg.codegenDir, "InternalModuleRegistryConstants.bin"),
@@ -256,7 +259,7 @@ export function emitCodegen(n: Graph, cfg: CodegenFields, sources: Sources, engi
   emitJsModules(ctx);
   emitBake(ctx);
   emitBindgen(ctx);
-  emitObjectLuts(ctx);
+  if (cfg.engine !== "quickjs") emitObjectLuts(ctx);
   emitLintDocs(ctx);
   emitCompressedEmbeds(ctx);
 
@@ -264,7 +267,7 @@ export function emitCodegen(n: Graph, cfg: CodegenFields, sources: Sources, engi
   n.phony("generated-types", o.generatedTypes);
 
   // Assemble cppAll — the cxx-relevant subset. See field docstring.
-  o.cppAll = [...new Set([...o.cppHeaders, ...o.cppSources])];
+  o.cppAll = [...new Set([...o.cppHeaders, ...o.cppSources, ...o.cSources])];
 
   return o;
 }
@@ -665,20 +668,24 @@ function emitCppBind(ctx: Ctx): void {
 function emitJsModules(ctx: Ctx): void {
   const { cfg, sources, o } = ctx;
   const inCodegenDir = (names: string[]) => names.map(name => resolve(cfg.codegenDir, name));
-  const cpp = resolve(cfg.codegenDir, "WebCoreJSBuiltins.cpp");
-  const headers = inCodegenDir([
-    "BuiltinModuleKeys.h",
-    "BunBuiltinNames+extras.h",
-    "GeneratedJS2Native.h",
-    "InternalModuleRegistry+createInternalModuleById.h",
-    "InternalModuleRegistry+enum.h",
-    "InternalModuleRegistry+numberOfModules.h",
-    "InternalModuleRegistryConstants.h",
-    "JSClasses+enum.h",
-    "NativeModuleImpl.h",
-    "SyntheticModuleType.h",
-    "WebCoreJSBuiltins.h",
-  ]);
+  const isQuickjs = cfg.engine === "quickjs";
+  const cpp = isQuickjs ? [] : inCodegenDir(["WebCoreJSBuiltins.cpp"]);
+  const c = isQuickjs ? inCodegenDir(["lokma_builtin_texts.c", "lokma_builtin_natives.c"]) : [];
+  const headers = isQuickjs
+    ? []
+    : inCodegenDir([
+        "BuiltinModuleKeys.h",
+        "BunBuiltinNames+extras.h",
+        "GeneratedJS2Native.h",
+        "InternalModuleRegistry+createInternalModuleById.h",
+        "InternalModuleRegistry+enum.h",
+        "InternalModuleRegistry+numberOfModules.h",
+        "InternalModuleRegistryConstants.h",
+        "JSClasses+enum.h",
+        "NativeModuleImpl.h",
+        "SyntheticModuleType.h",
+        "WebCoreJSBuiltins.h",
+      ]);
   const jsDir = resolve(sourcesRoot, "src", "js");
   const js = sources.js.map(path => slash(relative(jsDir, path))).filter(path => !path.endsWith(".d.ts"));
   const rust = inCodegenDir([
@@ -690,21 +697,31 @@ function emitJsModules(ctx: Ctx): void {
   const modulesPath = resolve(cfg.buildDir, "js");
   const modules = new Set(
     js
+      .filter(path => !isQuickjs || !path.startsWith("ahead-of-time/"))
       .map(path => path.replace(/^ahead-of-time\//, ""))
       .filter(path => /^(bun|node|thirdparty|internal)\//.test(path) || path === "internal-for-testing.ts")
       .map(path => resolve(modulesPath, path.replace(/\.ts$/, ".js"))),
   );
   const types = [resolve(cfg.typesDir, "generated.d.ts"), resolve(cfg.typesDir, "WebCoreJSBuiltins.d.ts")];
-  const guarded = guards(ctx);
+  const guarded = isQuickjs ? { inputs: [], options: {} } : guards(ctx);
 
   generate(ctx, {
     script: "src/codegen/bundle-modules.ts",
     needsBun: true,
     desc: "JS modules (bundle-modules)",
-    outputs: [cpp, ...headers, ...rust, o.internalModulesAsm, o.internalModulesBin, ...modules, ...types],
+    outputs: [
+      ...cpp,
+      ...c,
+      ...headers,
+      ...rust,
+      ...(isQuickjs ? [] : [o.internalModulesAsm, o.internalModulesBin]),
+      ...modules,
+      ...types,
+    ],
     inputs: [
       ...sources.js,
       ...sources.aotPrelude,
+      ...(isQuickjs ? [resolve(cfg.cwd, "src", "quickjs", "builtins.h"), o.rootInstall] : []),
       ...tsconfigs(cfg, jsDir),
       // WebCoreJSBuiltins.d.ts has their names.
       cxxSourcesFile(ctx),
@@ -717,14 +734,15 @@ function emitJsModules(ctx: Ctx): void {
       typesPath: cfg.typesDir,
       modulesPath,
       typesOnly: typesOnlySchemas(cfg, sources),
-      webkitVersion: webkitVersionName(cfg.webkitVersion),
+      ...(isQuickjs ? { engine: cfg.engine } : { webkitVersion: webkitVersionName(cfg.webkitVersion) }),
       ...guarded.options,
     },
   });
 
   o.generatedTypes.push(...types);
   o.rustInputs.push(...rust);
-  o.cppSources.push(cpp);
+  o.cppSources.push(...cpp);
+  o.cSources.push(...c);
   o.cppHeaders.push(...headers);
 }
 
@@ -777,13 +795,13 @@ export function emitBindgen(ctx: Ctx): void {
     const first = outputNames.indexOf(name);
     if (first !== i) throw new BuildError(`${compiled[first]} and ${compiled[i]} both generate ${name}.h`);
   });
-  const cpp = outputNames.map(name => resolve(cfg.codegenDir, `${name}.cpp`));
-  const headers = [
-    ...outputNames.map(name => resolve(cfg.codegenDir, `${name}.h`)),
-    resolve(cfg.codegenDir, "GeneratedBindings+Tables.h"),
-    resolve(cfg.codegenDir, "GeneratedBindings+Counts.h"),
-    resolve(cfg.codegenDir, "GeneratedBindings+Classes.h"),
-  ];
+  const isQuickjs = cfg.engine === "quickjs";
+  const cpp = isQuickjs ? [] : outputNames.map(name => resolve(cfg.codegenDir, `${name}.cpp`));
+  const c = isQuickjs
+    ? [...outputNames, "GeneratedBindings+Tables"].map(name => resolve(cfg.codegenDir, `${name}.c`))
+    : [];
+  const tables = isQuickjs ? [] : ["Tables", "Counts", "Classes"].map(name => `GeneratedBindings+${name}`);
+  const headers = [...outputNames, ...tables].map(name => resolve(cfg.codegenDir, `${name}.h`));
   const rust = [...new Set(compiled.map(src => crates.get(src)))].map(crate =>
     resolve(cfg.codegenDir, `generated_bindgen_${crate}.rs`),
   );
@@ -794,7 +812,7 @@ export function emitBindgen(ctx: Ctx): void {
   generate(ctx, {
     script: "src/codegen/bindgen.ts",
     desc: ".bind.ts → Generated*.{cpp,h}, generated_bindgen_*.rs",
-    outputs: [...cpp, ...headers, ...rust, types],
+    outputs: [...cpp, ...c, ...headers, ...rust, types],
     inputs: guarded.inputs,
     options: {
       // Every schema: build/types is shared by every profile, so Bindgen.d.ts describes them all.
@@ -802,12 +820,14 @@ export function emitBindgen(ctx: Ctx): void {
       typesOnly: typesOnlySchemas(cfg, sources),
       codegenPath: cfg.codegenDir,
       typesPath: cfg.typesDir,
+      engine: isQuickjs ? cfg.engine : undefined,
       ...guarded.options,
     },
   });
 
   o.generatedTypes.push(types);
   o.rustInputs.push(...rust);
+  o.cSources.push(...c);
   o.cppSources.push(...cpp);
   o.cppHeaders.push(...headers);
 }
