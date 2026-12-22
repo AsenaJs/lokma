@@ -352,10 +352,15 @@ static void marks_a_promise_as_handled(void)
 
 static void makes_classes(void)
 {
-    js("function Base() {} Base.prototype.hello = () => 'hello'; Base.stat = 1; Made = first.classed; $toClass(Made, 'Renamed', Base)");
-    CHECK(holds("new Made() instanceof Base && new Made().hello() === 'hello' && Made.stat === 1 && Made.name === 'Renamed'"));
-    CHECK(holds("Made.prototype.constructor === Made && Object.keys(Made).length === 0 && Object.keys(Made.prototype).length === 0"));
-    CHECK(holds("(d => d.writable && !d.enumerable && d.configurable)(Object.getOwnPropertyDescriptor(Made, 'prototype'))"));
+    js("function Base() {} Base.prototype.hello = () => 'hello'; Base.stat = 1; function Ordinary() {}");
+    const char *functions[] = { "first.classed", "Ordinary" };
+    for (size_t i = 0; i < countof(functions); i++) {
+        give("Made", js(functions[i]));
+        js("$toClass(Made, 'Renamed', Base)");
+        CHECK(holds("new Made() instanceof Base && new Made().hello() === 'hello' && Made.stat === 1 && Made.name === 'Renamed'"));
+        CHECK(holds("Made.prototype.constructor === Made && Object.keys(Made).length === 0 && Object.keys(Made.prototype).length === 0"));
+        CHECK(holds("(d => d.writable && !d.enumerable && d.configurable)(Object.getOwnPropertyDescriptor(Made, 'prototype'))"));
+    }
     js("called = false; Alone = { a() {} }.a; Object.defineProperty(Alone, 'prototype', { set() { called = true; delete Alone.prototype }, configurable: true }); $toClass(Alone, 'Alone')");
     CHECK(holds("!called && 'value' in Object.getOwnPropertyDescriptor(Alone, 'prototype')"));
     CHECK(holds("Object.getPrototypeOf(Alone) === Function.prototype && Object.getPrototypeOf(Alone.prototype) === Object.prototype"));

@@ -718,6 +718,16 @@ static JSValue builtins_resolvePromiseWithFirstResolvingFunctionCallCheck(JSCont
     return builtins_settle(ctx, argv, JSC__JSPromise__resolve);
 }
 
+/// Lets the own `prototype` of any object be replaced, as JavaScriptCore's `putDirect` does without asking.
+static bool builtins_unlock_prototype(JSContext *ctx, JSObject *object)
+{
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, object, JS_ATOM_prototype);
+    if (!shape || shape->flags & JS_PROP_CONFIGURABLE)
+        return true;
+    return !js_update_property_flags(ctx, object, &shape, shape->flags | JS_PROP_CONFIGURABLE);
+}
+
 /// A function of src/js has no own `prototype` in JavaScriptCore until one is given to it. Removes the one that the
 /// engine gives to every function.
 static bool builtins_remove_prototype(JSContext *ctx, JSValueConst function)
@@ -729,7 +739,7 @@ static bool builtins_remove_prototype(JSContext *ctx, JSValueConst function)
     JSShapeProperty *shape = find_own_property(&property, object, JS_ATOM_prototype);
     if (!shape || (shape->flags & JS_PROP_C_W_E) != JS_PROP_WRITABLE)
         return true;
-    return !js_update_property_flags(ctx, object, &shape, shape->flags | JS_PROP_CONFIGURABLE)
+    return builtins_unlock_prototype(ctx, object)
         && JS_DeleteProperty(ctx, function, JS_ATOM_prototype, JS_PROP_THROW) >= 0;
 }
 
@@ -758,7 +768,7 @@ static JSValue builtins_toClass(JSContext *ctx, JSValueConst this_value, int arg
         return prototype;
     const int hidden = JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE | JS_PROP_THROW;
     if (JS_DefinePropertyValue(ctx, prototype, JS_ATOM_constructor, js_dup(target), hidden) < 0
-        || JS_SetPrototypeInternal(ctx, target, base, true) < 0 || !builtins_remove_prototype(ctx, target)) {
+        || JS_SetPrototypeInternal(ctx, target, base, true) < 0 || !builtins_unlock_prototype(ctx, JS_VALUE_GET_OBJ(target))) {
         JS_FreeValue(ctx, prototype);
         return JS_EXCEPTION;
     }
