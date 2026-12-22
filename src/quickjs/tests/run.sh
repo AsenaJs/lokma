@@ -24,7 +24,7 @@ trap 'rm -rf "$out"' EXIT
 within() {
   slot=$1
   shift
-  if [ -n "${LOKMA:-}" ]; then
+  if [ -n "${LOKMA:-}" ] && [ -x "$LOKMA/tools/limited" ]; then
     "$LOKMA/tools/limited" "$slot" "$@"
   else
     "$@"

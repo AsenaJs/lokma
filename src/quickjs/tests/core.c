@@ -217,6 +217,13 @@ static void the_state_of_a_realm_lives_as_long_as_the_realm(void)
     CHECK(states_destroyed == 1);
 }
 
+static bool succeeds_on_a_thread(void *(*body)(void *))
+{
+    pthread_t thread;
+    void *good = NULL;
+    return pthread_create(&thread, NULL, body, NULL) == 0 && pthread_join(thread, &good) == 0 && good;
+}
+
 static void *leaves_work_behind(void *unused)
 {
     JSRuntime *other_rt = lk_runtime_create(NULL);
@@ -239,27 +246,19 @@ static void *leaves_scopes_open(void *unused)
     const LkClass *thing = lk_class_register(other_rt, "Thing", 0, NULL);
     lk_scope_open(other);
     lk_scope_open(other);
-    lk_own(other_ctx, lk_instance_create(other_ctx, thing, other_ctx->class_proto[JS_CLASS_OBJECT], NULL));
+    bool good = lk_is_heap(lk_own(other_ctx, lk_instance_create(other_ctx, thing, other_ctx->class_proto[JS_CLASS_OBJECT], NULL)));
     lk_context_destroy(other_ctx);
-    return (void *)(uintptr_t)(lk_runtime_destroy(other_rt) == 0);
+    return (void *)(uintptr_t)(good && lk_runtime_destroy(other_rt) == 0);
 }
 
 static void an_engine_with_open_scopes_goes_away(void)
 {
-    pthread_t thread;
-    void *good = NULL;
-    CHECK(pthread_create(&thread, NULL, leaves_scopes_open, NULL) == 0);
-    pthread_join(thread, &good);
-    CHECK(good);
+    CHECK(succeeds_on_a_thread(leaves_scopes_open));
 }
 
 static void an_engine_with_waiting_jobs_and_an_error_goes_away(void)
 {
-    pthread_t thread;
-    void *good = NULL;
-    CHECK(pthread_create(&thread, NULL, leaves_work_behind, NULL) == 0);
-    pthread_join(thread, &good);
-    CHECK(good);
+    CHECK(succeeds_on_a_thread(leaves_work_behind));
 }
 
 static void lets_go_of_a_value(void *native)
@@ -301,12 +300,13 @@ static void *second_runtime(void *unused)
 static void every_thread_has_its_own_engine(void)
 {
     pthread_t threads[4];
-    for (int i = 0; i < 4; i++)
-        CHECK(pthread_create(&threads[i], NULL, second_runtime, NULL) == 0);
-    for (int i = 0; i < 4; i++) {
+    int started = 0;
+    while (started < 4 && pthread_create(&threads[started], NULL, second_runtime, NULL) == 0)
+        started++;
+    CHECK(started == 4);
+    for (int i = 0; i < started; i++) {
         void *good = NULL;
-        pthread_join(threads[i], &good);
-        CHECK(good);
+        CHECK(pthread_join(threads[i], &good) == 0 && good);
     }
     CHECK(lk_thread_runtime == runtime);
 }

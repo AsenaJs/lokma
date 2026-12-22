@@ -70,18 +70,18 @@ static void protects(void)
 static void protects_many_values_in_any_order(void)
 {
     enum { COUNT = 2000 };
-    static LkValue values[COUNT];
+    LkValue values[COUNT];
     js("globalThis.refs = []");
-    size_t mark = lk_scope_open(runtime);
     for (int i = 0; i < COUNT; i++) {
+        size_t mark = lk_scope_open(runtime);
         values[i] = js("(() => { const made = {}; refs.push(new WeakRef(made)); return made })()");
         Bun__JSValue__protect(values[i]);
         if (i % 3 == 0)
             Bun__JSValue__protect(values[i]);
+        lk_scope_close(runtime, mark);
     }
-    lk_scope_close(runtime, mark);
     CHECK(holds("refs.every(ref => ref.deref() !== undefined)"));
-    mark = lk_scope_open(runtime);
+    size_t mark = lk_scope_open(runtime);
     for (int i = 0; i < COUNT; i++)
         Bun__JSValue__unprotect(values[i * 7 % COUNT]);
     lk_scope_close(runtime, mark);
