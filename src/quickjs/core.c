@@ -187,7 +187,10 @@ static JSValue lk_host_function_call(JSContext *ctx, JSValueConst callee, JSValu
         .argv = arguments,
     };
     size_t mark = lk_scope_open(runtime);
+    JSStackFrame stack_frame = { .prev_frame = ctx->rt->current_stack_frame, .cur_func = unsafe_unconst(callee), .is_constructor = constructing };
+    ctx->rt->current_stack_frame = &stack_frame;
     LkValue returned = data->function(frame.ctx, &frame);
+    ctx->rt->current_stack_frame = stack_frame.prev_frame;
     JSValue result = returned == LK_EMPTY && !JS_HasException(ctx) ? JS_UNDEFINED : lk_dup(returned);
     lk_pool_drain(runtime, mark);
     lk_settle(runtime, mark);
