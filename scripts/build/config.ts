@@ -312,8 +312,9 @@ export interface Config {
   /** Generated code output, e.g. buildDir/codegen/. */
   codegenDir: string;
   /**
-   * The type declarations generated for src/js (`src/js/builtins.d.ts` references them): `build/types/`. They are made
-   * from source alone, so every profile writes the same files to the one place, like `vendor/`.
+   * The type declarations generated for src/js (`src/js/builtins.d.ts` references them): `build/types/`, or
+   * `build/types-quickjs/` with quickjs-ng. They are made from source alone, so every profile with the same engine
+   * writes the same files to the one place, like `vendor/`.
    */
   typesDir: string;
   /**
@@ -944,7 +945,7 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
         : resolve(cwd, partial.buildDir)
       : resolve(cwd, "build", defaultBuildDirName);
   const codegenDir = resolve(buildDir, "codegen");
-  const typesDir = resolve(cwd, "build", "types");
+  const typesDir = resolve(cwd, "build", engine === "quickjs" ? "types-quickjs" : "types");
   // Local builds share one cache across checkouts and profiles so
   // ccache/tarballs/webkit reuse one another's work. CI stays per-build so
   // runners remain hermetic and `rm -rf build/` is a full reset — unless
@@ -976,6 +977,8 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
   const revision = givenRevision || getGitRevision(cwd, revisionPin);
   // Default from versions.ts. Override via --nodejs-version=<v> to test a bump.
   const nodejsVersion = partial.nodejsVersion ?? versionDefaults.nodejsVersion;
+  const nodejsAbiVersion = partial.nodejsAbiVersion ?? versionDefaults.nodejsAbiVersion;
+  const nodejsV8Version = partial.nodejsV8Version ?? versionDefaults.nodejsV8Version;
   // Override via --webkit-version=<hash> to test a branch before bumping the pin.
   const webkitVersion = partial.webkitVersion ?? versionDefaults.webkitVersion;
 
@@ -992,6 +995,8 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
     revision,
     revisionPin,
     nodejsVersion,
+    nodejsAbiVersion,
+    nodejsV8Version,
     webkitVersion,
     abi,
     linux,
@@ -1040,6 +1045,8 @@ export type CodegenFields = Pick<
   | "revision"
   | "revisionPin"
   | "nodejsVersion"
+  | "nodejsAbiVersion"
+  | "nodejsV8Version"
   | "webkitVersion"
   | keyof JsToolchain
 >;
@@ -1096,6 +1103,8 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     revision,
     revisionPin,
     nodejsVersion,
+    nodejsAbiVersion,
+    nodejsV8Version,
     webkitVersion,
     bun,
     npm,
@@ -1435,12 +1444,6 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     const llvmArch = arch === "x64" ? "x86_64" : "aarch64";
     crossTarget = `${llvmArch}-pc-windows-msvc`;
   }
-
-  // ─── Versioning ───
-  // Defaults from versions.ts. Override to test a bump before changing the
-  // pinned default.
-  const nodejsAbiVersion = partial.nodejsAbiVersion ?? versionDefaults.nodejsAbiVersion;
-  const nodejsV8Version = partial.nodejsV8Version ?? versionDefaults.nodejsV8Version;
 
   // ─── macOS SDK ───
   // Native darwin: ask xcode-select/xcrun first. Cross-compiling from a non-darwin

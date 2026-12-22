@@ -88,7 +88,8 @@ static LkValue timers_set_interval(JSContext *ctx, LkCallFrame *frame)
     return timers_schedule(ctx, frame, Bun__Timer__setInterval, "setInterval requires 1 argument (a function)", "setInterval expects a function");
 }
 
-static LkValue timers_set_immediate(JSContext *ctx, LkCallFrame *frame)
+/// `setImmediate`. `node:net` also takes it by this name, whatever the program does to the global.
+LkValue functionSetImmediate(JSContext *ctx, LkCallFrame *frame)
 {
     if (!frame->argc)
         return timers_refuse(ctx, "setImmediate requires 1 argument (a function)");
@@ -177,7 +178,7 @@ LkValue createSetIntervalFunction(JSContext *ctx)
 
 LkValue createSetImmediateFunction(JSContext *ctx)
 {
-    return timers_function(ctx, "setImmediate", timers_set_immediate, timers_promisified_immediate);
+    return timers_function(ctx, "setImmediate", functionSetImmediate, timers_promisified_immediate);
 }
 
 static bool timers_script_is_stopped(JSContext *ctx)
