@@ -15,7 +15,7 @@ const {
   /** Fills `size` with [columns, rows]. */
   getWindowSize(fd: number | null, size: number[]): boolean;
   rawModeStateSize: number;
-} = $cpp("ProcessBindingTTYWrap.cpp", "createBunTTYFunctions");
+} = $bindgen("NodeTTY.bind.ts", "createBunTTYFunctions");
 
 const { validateInteger } = require("internal/validators");
 

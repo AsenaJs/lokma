@@ -69,7 +69,6 @@ typedef enum {
 
 #define CAPTURE_COUNT_MAX 255
 #define REGISTER_COUNT_MAX 255
-#define GROUP_NAME_SCOPE_MAX 255
 /* must be large enough to have a negligible runtime cost and small
    enough to call the interrupt callback often. */
 #define INTERRUPT_COUNTER_INIT 10000
@@ -79,6 +78,12 @@ typedef enum {
 #define CP_PS   0x2029
 
 #define TMP_BUF_SIZE 128
+
+typedef struct REDisjunction {
+    struct REDisjunction *parent;
+    size_t start;
+    size_t alternative;
+} REDisjunction;
 
 typedef struct {
     DynBuf byte_code;
@@ -91,12 +96,12 @@ typedef struct {
     bool ignore_case;
     bool multi_line;
     bool dotall;
-    uint8_t group_name_scope;
     int capture_count;
     int total_capture_count; /* -1 = not computed yet */
     int has_named_captures; /* -1 = don't know, 0 = no, 1 = yes */
     void *opaque;
     DynBuf group_names;
+    REDisjunction *disjunction;
     union {
         char error_msg[TMP_BUF_SIZE];
         char tmp_buf[TMP_BUF_SIZE];
@@ -1217,7 +1222,7 @@ static int get_class_atom(REParseState *s, REStringList *cr,
     case '^':
     case '`':
     case '~':
-        if (s->unicode_sets && p[1] == c) {
+        if (inclass && s->unicode_sets && p[1] == c) {
             /* forbidden double characters */
             return re_parse_error(s, "invalid class set operation in regular expression");
         }
@@ -1232,7 +1237,7 @@ static int get_class_atom(REParseState *s, REStringList *cr,
     case '/':
     case '-':
     case '|':
-        if (s->unicode_sets) {
+        if (inclass && s->unicode_sets) {
             /* invalid characters in unicode sets */
             return re_parse_error(s, "invalid character in class in regular expression");
         }
@@ -1825,12 +1830,22 @@ static int find_group_name(REParseState *s, const char *name, bool emit_group_in
     return n;
 }
 
-static bool is_duplicate_group_name(REParseState *s, const char *name, int scope)
+static bool is_in_other_alternative(REParseState *s, size_t pos)
+{
+    const REDisjunction *d;
+
+    for (d = s->disjunction; d; d = d->parent) {
+        if (pos >= d->start && pos < d->alternative)
+            return true;
+    }
+    return false;
+}
+
+static bool is_duplicate_group_name(REParseState *s, const char *name)
 {
     const char *p, *buf_end;
     size_t len, name_len;
-    int scope1;
-    
+
     p = (char *)s->group_names.buf;
     if (!p)
         return 0;
@@ -1838,11 +1853,9 @@ static bool is_duplicate_group_name(REParseState *s, const char *name, int scope
     name_len = strlen(name);
     while (p < buf_end) {
         len = strlen(p);
-        if (len == name_len && memcmp(name, p, name_len) == 0) {
-            scope1 = (uint8_t)p[len + 1];
-            if (scope == scope1)
-                return true;
-        }
+        if (len == name_len && memcmp(name, p, name_len) == 0 &&
+            !is_in_other_alternative(s, p - (char *)s->group_names.buf))
+            return true;
         p += len + LRE_GROUP_NAME_TRAILER_LEN;
     }
     return false;
@@ -2032,16 +2045,12 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
                                         &p)) {
                     return re_parse_error(s, "invalid group name");
                 }
-                /* poor's man method to test duplicate group
-                   names. */
-                /* XXX: this method does not catch all the errors*/
-                if (is_duplicate_group_name(s, s->u.tmp_buf, s->group_name_scope)) {
+                if (is_duplicate_group_name(s, s->u.tmp_buf)) {
                     return re_parse_error(s, "duplicate group name");
                 }
                 /* group name with a trailing zero */
                 dbuf_put(&s->group_names, (uint8_t *)s->u.tmp_buf,
                          strlen(s->u.tmp_buf) + 1);
-                dbuf_putc(&s->group_names, s->group_name_scope);
                 s->has_named_captures = 1;
                 goto parse_capture;
             } else {
@@ -2051,7 +2060,6 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
             int capture_index;
             p++;
             /* capture without group name */
-            dbuf_putc(&s->group_names, 0);
             dbuf_putc(&s->group_names, 0);
         parse_capture:
             if (s->capture_count >= CAPTURE_COUNT_MAX)
@@ -2453,9 +2461,14 @@ static int re_parse_alternative(REParseState *s, bool is_backward_dir)
 static int re_parse_disjunction(REParseState *s, bool is_backward_dir)
 {
     int start, len, pos;
+    REDisjunction disjunction;
 
     if (lre_check_stack_overflow(s->opaque, 0))
         return re_parse_error(s, "stack overflow");
+
+    disjunction.parent = s->disjunction;
+    disjunction.start = disjunction.alternative = s->group_names.size;
+    s->disjunction = &disjunction;
 
     start = s->byte_code.size;
     if (re_parse_alternative(s, is_backward_dir))
@@ -2474,10 +2487,7 @@ static int re_parse_disjunction(REParseState *s, bool is_backward_dir)
 
         pos = re_emit_op_u32(s, REOP_goto, 0);
 
-        if (re_has_named_captures(s) && s->group_name_scope == GROUP_NAME_SCOPE_MAX)
-            return re_parse_error(s, "too many named groups");
-
-        s->group_name_scope++;
+        disjunction.alternative = s->group_names.size;
 
         if (re_parse_alternative(s, is_backward_dir))
             return -1;
@@ -2488,6 +2498,7 @@ static int re_parse_disjunction(REParseState *s, bool is_backward_dir)
         len = s->byte_code.size - (pos + 4);
         put_u32(s->byte_code.buf + pos, len);
     }
+    s->disjunction = disjunction.parent;
     return 0;
 }
 

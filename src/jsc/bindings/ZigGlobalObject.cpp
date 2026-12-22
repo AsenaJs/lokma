@@ -165,7 +165,6 @@
 #include "NodeDiagnosticsChannel.h"
 #include "NodeVM.h"
 #include "ProcessBindingConstants.h"
-#include "ProcessBindingTTYWrap.h"
 #include "streams/BunStreamConsumers.h"
 #include "streams/WebStreamsInternals.h"
 #include "WebCoreJSBuiltins.h"
