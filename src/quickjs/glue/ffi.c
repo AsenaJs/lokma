@@ -91,11 +91,25 @@ typedef struct FfiInvocation {
     uint64_t slots[];
 } FfiInvocation;
 
+/// A value on its way to C. A view and a `JSCallback` give their address in `ffi_slot_of_object`, after the last
+/// argument has run its JavaScript.
+typedef struct FfiArgument {
+    JSValue object;
+    char *text;
+} FfiArgument;
+
+/// `held` is what callbacks answered C with that has an address in it. It stays until the next outermost call starts,
+/// because C, and the JavaScript that reads a `cstring` result of `cc()`, use the memory after the callback has
+/// returned. `depth` counts the calls and callbacks that are running.
 typedef struct FfiCalls {
     JSClassID function_class;
     const LkClass *callback_class;
     struct list_head callbacks;
     uint32_t open_threadsafe;
+    FfiArgument *held;
+    uint32_t held_count;
+    uint32_t held_size;
+    uint32_t depth;
 } FfiCalls;
 
 static void ffi_callback_drop(FfiCallback *callback)
@@ -134,11 +148,41 @@ static void ffi_callback_close(FfiCalls *calls, FfiCallback *callback)
         ffi_callback_release(callback);
 }
 
+static bool ffi_calls_hold(JSContext *ctx, FfiCalls *calls, FfiArgument argument)
+{
+    if (calls->held_count == calls->held_size) {
+        uint32_t size = calls->held_size ? calls->held_size * 2 : 4;
+        FfiArgument *held = js_realloc(ctx, calls->held, size * sizeof(*held));
+        if (!held)
+            return false;
+        calls->held = held;
+        calls->held_size = size;
+    }
+    calls->held[calls->held_count++] = argument;
+    return true;
+}
+
+/// Takes the list out of the state first, so that a finalizer does not see it half freed.
+static void ffi_calls_let_go(JSRuntime *rt, FfiCalls *calls)
+{
+    FfiArgument *held = calls->held;
+    uint32_t count = calls->held_count;
+    calls->held = NULL;
+    calls->held_count = 0;
+    calls->held_size = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        JS_FreeValueRT(rt, held[i].object);
+        free(held[i].text);
+    }
+    js_free_rt(rt, held);
+}
+
 static void ffi_calls_release(JSRuntime *rt, void *state)
 {
     FfiCalls *calls = state;
     if (!calls->callbacks.next)
         return;
+    ffi_calls_let_go(rt, calls);
     while (!list_empty(&calls->callbacks)) {
         FfiCallback *callback = list_entry(calls->callbacks.next, FfiCallback, link);
         callback->references++;
@@ -325,13 +369,6 @@ static char *ffi_encode_text(JSContext *ctx, JSValueConst value)
     return text;
 }
 
-/// A value on its way to C. A view and a `JSCallback` give their address in `ffi_slot_of_object`, after the last
-/// argument has run its JavaScript.
-typedef struct FfiArgument {
-    JSValue object;
-    char *text;
-} FfiArgument;
-
 /// The `ptr` of an object. A function of `cc()` reads an own data property alone and runs nothing.
 static JSValue ffi_pointer_property(JSContext *ctx, JSValueConst object, bool own_data_only)
 {
@@ -346,14 +383,15 @@ static JSValue ffi_pointer_property(JSContext *ctx, JSValueConst object, bool ow
     return shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL ? JS_DupValue(ctx, property->u.value) : JS_UNDEFINED;
 }
 
-/// What a value is converted for. A callback has no memory that lasts past its return, so no string for a `cstring`.
+/// What a value is converted for: an argument, an argument of a function of `cc()`, which takes no JavaScript string,
+/// or what a callback returns to C.
 typedef enum FfiUse {
     FFI_USE_ARGUMENT,
     FFI_USE_CC_ARGUMENT,
     FFI_USE_RESULT,
 } FfiUse;
 
-static int ffi_slot_of_pointer(JSContext *ctx, FfiType type, JSValueConst value, uint64_t *slot, FfiArgument *argument, bool is_result, bool own_data_only)
+static int ffi_slot_of_pointer(JSContext *ctx, FfiType type, JSValueConst value, uint64_t *slot, FfiArgument *argument, FfiUse use)
 {
     if (JS_IsNull(value) || JS_IsUndefined(value)) {
         if (type != FFI_FUNCTION)
@@ -368,8 +406,10 @@ static int ffi_slot_of_pointer(JSContext *ctx, FfiType type, JSValueConst value,
             JS_ThrowTypeError(ctx, "To convert a string to a pointer, encode it as a buffer");
             return -1;
         }
-        if (is_result)
-            return ffi_cannot_convert(ctx, type);
+        if (use == FFI_USE_CC_ARGUMENT) {
+            JS_ThrowTypeError(ctx, "bun:ffi: a JavaScript string is not valid here; return it from a 'cstring'-returning callback, or pass a pointer/TypedArray");
+            return -1;
+        }
         argument->text = ffi_encode_text(ctx, value);
         if (!argument->text)
             return -1;
@@ -384,7 +424,7 @@ static int ffi_slot_of_pointer(JSContext *ctx, FfiType type, JSValueConst value,
         argument->object = JS_DupValue(ctx, value);
         return 0;
     }
-    JSValue pointer = ffi_pointer_property(ctx, value, own_data_only);
+    JSValue pointer = ffi_pointer_property(ctx, value, use == FFI_USE_CC_ARGUMENT);
     if (JS_IsException(pointer))
         return -1;
     bool is_address = ffi_address_of_number(ctx, pointer, slot);
@@ -419,11 +459,7 @@ static int ffi_slot_of_value(JSContext *ctx, FfiType type, JSValueConst value, u
                 *slot = (uint64_t)bits;
                 return 0;
             }
-            JSValue global = JS_GetGlobalObject(ctx);
-            JSValue constructor = JS_GetPropertyStr(ctx, global, "Number");
-            number = JS_Call(ctx, constructor, JS_UNDEFINED, 1, &value);
-            JS_FreeValue(ctx, constructor);
-            JS_FreeValue(ctx, global);
+            number = js_number_constructor(ctx, JS_UNDEFINED, 1, &value);
         } else {
             number = JS_ToNumber(ctx, value);
         }
@@ -465,7 +501,7 @@ static int ffi_slot_of_value(JSContext *ctx, FfiType type, JSValueConst value, u
     case FFI_PTR:
     case FFI_CSTRING:
     case FFI_FUNCTION:
-        return ffi_slot_of_pointer(ctx, type, value, slot, argument, use == FFI_USE_RESULT, use == FFI_USE_CC_ARGUMENT);
+        return ffi_slot_of_pointer(ctx, type, value, slot, argument, use);
     case FFI_BUFFER:
     case FFI_BUFFER_LENGTH: {
         uint8_t *data;
@@ -582,6 +618,10 @@ static LkValue ffi_function_invoke(JSContext *ctx, LkCallFrame *frame)
     if (function->is_closed)
         return ffi_function_closed(ctx, frame->callee);
 
+    FfiCalls *calls = ffi_calls(ctx->rt);
+    if (!calls->depth)
+        ffi_calls_let_go(ctx->rt, calls);
+
     uint32_t count = function->count;
     uint64_t inline_slots[FFI_INLINE_ARGUMENTS];
     FfiArgument inline_arguments[FFI_INLINE_ARGUMENTS];
@@ -615,9 +655,11 @@ static LkValue ffi_function_invoke(JSContext *ctx, LkCallFrame *frame)
     }
 
     uint64_t returned = 0;
+    calls->depth++;
     function->call(function->target, slots, &returned);
     if (!JS_HasException(ctx))
         result = lk_own(ctx, ffi_value_of_slot(ctx, function->return_type, returned));
+    calls->depth--;
 
 done:
     for (uint32_t i = 0; i < count; i++) {
@@ -729,6 +771,24 @@ bool Bun__FFI__closeFunctions(JSContext *ctx, LkValue functions)
     return is_running;
 }
 
+/// Converts what the function of a callback returned. A view, a `JSCallback` and the text of a string go to the list
+/// of `FfiCalls`; C reads nothing of what a threadsafe callback returns, so that keeps nothing.
+static void ffi_callback_answer(JSContext *ctx, FfiCallback *callback, JSValueConst returned, uint64_t *result)
+{
+    FfiType type = callback->return_type;
+    FfiArgument argument = { JS_UNDEFINED, NULL };
+    if (ffi_slot_of_value(ctx, type, returned, result, &argument, FFI_USE_RESULT) < 0
+        || (!JS_IsUndefined(argument.object) && ffi_slot_of_object(ctx, type, argument.object, result) < 0)) {
+        *result = 0;
+    } else if (!callback->is_threadsafe && (!JS_IsUndefined(argument.object) || argument.text)) {
+        if (ffi_calls_hold(ctx, ffi_calls(ctx->rt), argument))
+            return;
+        *result = 0;
+    }
+    JS_FreeValue(ctx, argument.object);
+    free(argument.text);
+}
+
 /// Calls the function of a callback on its own thread. What it throws stays pending for the call that led to the native
 /// code.
 static void ffi_callback_run(FfiCallback *callback, const uint64_t *slots, uint64_t *result)
@@ -739,7 +799,6 @@ static void ffi_callback_run(FfiCallback *callback, const uint64_t *slots, uint6
         return;
     }
     JSValue callable = JS_DupValue(ctx, callback->callable);
-    FfiType return_type = callback->return_type;
     uint32_t count = callback->count, converted = 0;
     JSValue inline_values[FFI_INLINE_ARGUMENTS];
     JSValue *values = inline_values;
@@ -751,15 +810,12 @@ static void ffi_callback_run(FfiCallback *callback, const uint64_t *slots, uint6
             goto done;
     }
     callback->running++;
+    ffi_calls(ctx->rt)->depth++;
     JSValue returned = JS_Call(ctx, callable, JS_UNDEFINED, count, values);
-    if (!JS_IsException(returned) && return_type != FFI_VOID) {
-        FfiArgument argument = { JS_UNDEFINED, NULL };
-        if (ffi_slot_of_value(ctx, return_type, returned, result, &argument, FFI_USE_RESULT) < 0
-            || (!JS_IsUndefined(argument.object) && ffi_slot_of_object(ctx, return_type, argument.object, result) < 0))
-            *result = 0;
-        JS_FreeValue(ctx, argument.object);
-    }
+    if (!JS_IsException(returned) && callback->return_type != FFI_VOID)
+        ffi_callback_answer(ctx, callback, returned, result);
     JS_FreeValue(ctx, returned);
+    ffi_calls(ctx->rt)->depth--;
     callback->running--;
 done:
     while (converted)
@@ -781,6 +837,31 @@ static void ffi_invocation_run(JSContext *ctx, void *data)
         ffi_callback_release(callback);
 }
 
+/// A queued call of a threadsafe callback, on the thread of C and without the engine. The texts of its `cstring`
+/// arguments lie behind the slots, because C may free them or write over them before the call runs.
+static FfiInvocation *ffi_invocation_create(FfiCallback *callback, const uint64_t *slots)
+{
+    size_t size = sizeof(FfiInvocation) + callback->count * sizeof(*slots);
+    for (uint32_t i = 0; i < callback->count; i++)
+        if (callback->types[i] == FFI_CSTRING && slots[i])
+            size += strlen((const char *)(uintptr_t)slots[i]) + 1;
+    FfiInvocation *invocation = malloc(size);
+    if (!invocation)
+        abort();
+    invocation->callback = callback;
+    char *text = (char *)(invocation->slots + callback->count);
+    for (uint32_t i = 0; i < callback->count; i++) {
+        invocation->slots[i] = slots[i];
+        if (callback->types[i] == FFI_CSTRING && slots[i]) {
+            size_t length = strlen((const char *)(uintptr_t)slots[i]) + 1;
+            memcpy(text, (const char *)(uintptr_t)slots[i], length);
+            invocation->slots[i] = (uintptr_t)text;
+            text += length;
+        }
+    }
+    return invocation;
+}
+
 /// The machine code of a callback enters here. A threadsafe one only queues the call for the thread that made it and
 /// answers zero; another one that is called from a foreign thread answers zero too, its engine cannot be entered.
 void Bun__FFI__enterCallback(void *closure, const uint64_t *slots, uint64_t *result)
@@ -790,12 +871,7 @@ void Bun__FFI__enterCallback(void *closure, const uint64_t *slots, uint64_t *res
     if (atomic_load(&callback->is_closed))
         return;
     if (callback->is_threadsafe) {
-        FfiInvocation *invocation = malloc(sizeof(*invocation) + callback->count * sizeof(*slots));
-        if (!invocation)
-            abort();
-        invocation->callback = callback;
-        if (callback->count)
-            memcpy(invocation->slots, slots, callback->count * sizeof(*slots));
+        FfiInvocation *invocation = ffi_invocation_create(callback, slots);
         atomic_fetch_add(&callback->queued, 1);
         Bun__Bindgen__DomContextNative__postTaskTo(callback->context,
             lk_event_loop_task_create(ffi_invocation_run, free, invocation));

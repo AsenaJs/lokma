@@ -113,7 +113,8 @@ static void a_function_of_c_is_a_function(void)
     CHECK(threw("TypeError"));
     give("compiled_c", Bun__CreateJSCFFIFunction(ctx, NULL, NULL, 0, FFI_VOID, (void *)0x1000, LK_UNDEFINED, true));
     CHECK(holds("Object.getOwnPropertyNames(compiled_c).join() === 'length,name,ptr' && Object.keys(compiled_c).join() === 'ptr'"));
-    CHECK(holds("(compiled_c.native = compiled_c) === compiled_c"));
+    js("compiled_c.native = compiled_c");
+    CHECK(holds("compiled_c.native === compiled_c"));
 }
 
 static void narrow_integers_take_the_low_bytes(void)
@@ -185,6 +186,25 @@ static void a_function_of_cc_reads_no_getter(void)
     give("strict", Bun__CreateJSCFFIFunction(ctx, NULL, types, 1, FFI_PTR, (void *)(0x1000 | ECHO | 1), LK_UNDEFINED, true));
     CHECK(holds("strict({ ptr: 7 }) === 7 && strict(8) === 8"));
     CHECK(holds("[{ get ptr() { return 1; } }, Object.create({ ptr: 1 }), new Proxy({ ptr: 1 }, {}), {}].every(v => { try { strict(v); } catch (e) { return e.message === \"bun:ffi cannot convert argument to 'ptr'\"; } return false; })"));
+}
+
+static void a_function_of_cc_takes_no_string(void)
+{
+    uint8_t types[] = { FFI_CSTRING };
+    give("compiled_text", Bun__CreateJSCFFIFunction(ctx, NULL, types, 1, FFI_CSTRING, (void *)(0x1000 | ECHO | 1), LK_UNDEFINED, true));
+    echo("loaded_text", FFI_CSTRING);
+    CHECK(holds("loaded_text('words') === 'words'"));
+    CHECK(holds("(() => { try { compiled_text('words'); } catch (e) { return e instanceof TypeError && e.message === \"bun:ffi: a JavaScript string is not valid here; return it from a 'cstring'-returning callback, or pass a pointer/TypedArray\"; } return false; })()"));
+    CHECK(holds("compiled_text(new Uint8Array([104, 105, 0])) === 'hi' && compiled_text(null) === null"));
+}
+
+static void a_bigint_becomes_a_double_without_the_global_number(void)
+{
+    echo("wide_f64", FFI_DOUBLE);
+    echo("wide_f32", FFI_FLOAT);
+    js("globalThis.saved = Number; globalThis.Number = () => ({})");
+    CHECK(holds("wide_f64(42n) === 42 && wide_f32(42n) === 42 && wide_f64(2n ** 70n) === 2 ** 70"));
+    js("globalThis.Number = saved");
 }
 
 static void buffers_and_their_lengths(void)
@@ -321,8 +341,14 @@ static void what_a_callback_returns(void)
     CHECK(enter_with_result("(() => 4096)", FFI_PTR) == 4096);
     CHECK(enter_with_result("(() => 'x')", FFI_INT32) == 0);
     CHECK(threw("TypeError"));
-    CHECK(enter_with_result("(() => 'x')", FFI_CSTRING) == 0);
+    CHECK(enter_with_result("(() => 'x')", FFI_PTR) == 0);
     CHECK(threw("TypeError"));
+    const char *text = (const char *)(uintptr_t)enter_with_result("(() => 'x')", FFI_CSTRING);
+    CHECK(text && !strcmp(text, "x"));
+    text = (const char *)(uintptr_t)enter_with_result("(() => 'h\\u00e9 \\u4e2d\\ud83d\\ude00')", FFI_CSTRING);
+    CHECK(text && !strcmp(text, "h\xc3\xa9 \xe4\xb8\xad\xf0\x9f\x98\x80"));
+    text = (const char *)(uintptr_t)enter_with_result("(() => '')", FFI_CSTRING);
+    CHECK(text && !*text);
     CHECK(enter_with_result("(() => { throw new RangeError('boom'); })", FFI_INT32) == 0);
     CHECK(threw("RangeError"));
 }
@@ -422,6 +448,93 @@ static void a_threadsafe_callback_is_queued(void)
     CHECK(posted_count == 0);
 }
 
+static uint64_t first_answer, second_answer;
+
+static void call_last_callback_twice(void)
+{
+    Bun__FFI__enterCallback(closures[compiled - 1], NULL, &first_answer);
+    Bun__FFI__enterCallback(closures[compiled - 1], NULL, &second_answer);
+    CHECK(*(const uint8_t *)(uintptr_t)first_answer == 1);
+}
+
+static void what_a_callback_returns_stays_for_the_call(void)
+{
+    js("globalThis.weak = []; globalThis.round = 0");
+    LkValue object = Bun__CreateJSCFFICallback(ctx,
+        js("(() => { const bytes = new Uint8Array(64).fill(++round); weak.push(new WeakRef(bytes)); return bytes; })"), NULL, 0, FFI_PTR, false);
+    define("leads", NULL, 0, FFI_VOID, 0);
+    define("next", NULL, 0, FFI_VOID, 0);
+    during = call_last_callback_twice;
+    js("leads()");
+    during = NULL;
+    collect();
+    CHECK(first_answer != second_answer);
+    CHECK(*(const uint8_t *)(uintptr_t)first_answer == 1 && *(const uint8_t *)(uintptr_t)second_answer == 2);
+    CHECK(holds("weak.length === 2 && weak.every(w => w.deref() !== undefined)"));
+    js("next()");
+    collect();
+    CHECK(holds("weak.every(w => w.deref() === undefined)"));
+    Bun__JSCFFICallbackClose(object);
+}
+
+static void a_callback_that_no_function_entered(void)
+{
+    define("inner", NULL, 0, FFI_VOID, 0);
+    LkValue answering = Bun__CreateJSCFFICallback(ctx, js("(() => new Uint8Array(64).fill(7))"), NULL, 0, FFI_PTR, false);
+    void *first = closures[compiled - 1];
+    LkValue calling = Bun__CreateJSCFFICallback(ctx, js("(() => { inner(); })"), NULL, 0, FFI_VOID, false);
+    uint64_t answer_of_first, ignored;
+    Bun__FFI__enterCallback(first, NULL, &answer_of_first);
+    Bun__FFI__enterCallback(closures[compiled - 1], NULL, &ignored);
+    collect();
+    CHECK(*(const uint8_t *)(uintptr_t)answer_of_first == 7);
+    Bun__JSCFFICallbackClose(answering);
+    Bun__JSCFFICallbackClose(calling);
+}
+
+static void a_threadsafe_callback_keeps_nothing_it_returns(void)
+{
+    js("globalThis.weak = []");
+    LkValue bytes = Bun__CreateJSCFFICallback(ctx,
+        js("(() => { const bytes = new Uint8Array(8); weak.push(new WeakRef(bytes)); return bytes; })"), NULL, 0, FFI_PTR, true);
+    uint64_t result;
+    Bun__FFI__enterCallback(closures[compiled - 1], NULL, &result);
+    LkValue text = Bun__CreateJSCFFICallback(ctx, js("(() => 'words')"), NULL, 0, FFI_CSTRING, true);
+    Bun__FFI__enterCallback(closures[compiled - 1], NULL, &result);
+    run_posted();
+    collect();
+    CHECK(holds("weak.length === 1 && weak[0].deref() === undefined"));
+    Bun__JSCFFICallbackClose(bytes);
+    Bun__JSCFFICallbackClose(text);
+}
+
+static void queued_calls_keep_their_text(void)
+{
+    uint8_t types[] = { FFI_CSTRING, FFI_INT32, FFI_CSTRING, FFI_CSTRING };
+    LkValue object = Bun__CreateJSCFFICallback(ctx, js("((...all) => { globalThis.texts = all; })"), types, 4, FFI_VOID, true);
+    char first[] = "first", second[] = "second";
+    uint64_t slots[4] = { (uintptr_t)first, 5, 0, (uintptr_t)second };
+    uint64_t result;
+    Bun__FFI__enterCallback(closures[compiled - 1], slots, &result);
+    memset(first, 'x', sizeof(first) - 1);
+    memset(second, 'x', sizeof(second) - 1);
+    run_posted();
+    CHECK(holds("texts[0] === 'first' && texts[1] === 5 && texts[2] === null && texts[3] === 'second'"));
+    Bun__JSCFFICallbackClose(object);
+}
+
+static void results_that_no_call_lets_go_of(void)
+{
+    uint64_t result = 0;
+    Bun__CreateJSCFFICallback(ctx, js("(() => new Uint8Array(8))"), NULL, 0, FFI_PTR, false);
+    Bun__FFI__enterCallback(closures[compiled - 1], NULL, &result);
+    CHECK(result != 0);
+    result = 0;
+    Bun__CreateJSCFFICallback(ctx, js("(() => 'words')"), NULL, 0, FFI_CSTRING, false);
+    Bun__FFI__enterCallback(closures[compiled - 1], NULL, &result);
+    CHECK(result != 0);
+}
+
 static void queued_calls_that_never_run(void)
 {
     LkValue object = Bun__CreateJSCFFICallback(ctx, js("(() => {})"), NULL, 0, FFI_VOID, true);
@@ -441,6 +554,8 @@ RUN_TESTS(
     { "floating point and bool", floating_point_and_bool },
     { "pointers take what has an address", pointers_take_what_has_an_address },
     { "a function of cc() reads no getter", a_function_of_cc_reads_no_getter },
+    { "a function of cc() takes no string", a_function_of_cc_takes_no_string },
+    { "a BigInt becomes a double without the global Number", a_bigint_becomes_a_double_without_the_global_number },
     { "buffers and their lengths", buffers_and_their_lengths },
     { "a later argument cannot free an earlier buffer", a_later_argument_cannot_free_an_earlier_buffer },
     { "text is UTF-8 with a NUL", text_is_utf8_with_a_nul },
@@ -455,4 +570,9 @@ RUN_TESTS(
     { "closing from inside", closing_from_inside },
     { "a callback outlives its object", a_callback_outlives_its_object },
     { "a threadsafe callback is queued", a_threadsafe_callback_is_queued },
-    { "queued calls that never run", queued_calls_that_never_run })
+    { "what a callback returns stays for the call", what_a_callback_returns_stays_for_the_call },
+    { "a callback that no function entered", a_callback_that_no_function_entered },
+    { "a threadsafe callback keeps nothing it returns", a_threadsafe_callback_keeps_nothing_it_returns },
+    { "queued calls keep their text", queued_calls_keep_their_text },
+    { "queued calls that never run", queued_calls_that_never_run },
+    { "results that no call lets go of", results_that_no_call_lets_go_of })
