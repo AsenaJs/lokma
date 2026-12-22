@@ -46,6 +46,15 @@ describe("a class of the Web APIs", () => {
   });
 });
 
+describe("a constant", () => {
+  it("is read-only, unless it is writable", () => {
+    const { Blob } = native.classes;
+    const attributes = { enumerable: true, configurable: false };
+    expect(Object.getOwnPropertyDescriptor(Blob, "SMALLEST")).toEqual({ value: 1, writable: false, ...attributes });
+    expect(Object.getOwnPropertyDescriptor(Blob, "LARGEST")).toEqual({ value: 9, writable: true, ...attributes });
+  });
+});
+
 describe("arrays", () => {
   it("are read through an iterator that was replaced", () => {
     const numbers: any = [1, 2, 3];
