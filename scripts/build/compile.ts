@@ -546,11 +546,11 @@ export function link(n: Graph, cfg: Config, out: string, objects: string[], opts
   return absOut;
 }
 
-export function engineStubs(n: Graph, cfg: Config, objects: string[], opts: LinkOpts, rustSources: string[]): string {
+export function engineStubs(n: Graph, cfg: Config, objects: string[], opts: LinkOpts, sources: string[]): string {
   const source = resolve(cfg.buildDir, "engine-stubs.c");
   const script = resolve(cfg.cwd, "scripts", "build", "engine-stubs.ts");
   const report = resolve(cfg.buildDir, missingFunctionsFile);
-  const declarations = n.file(resolve(cfg.buildDir, "rust-sources.txt"), rustSources.map(path => `${path}\n`).join(""));
+  const declarations = n.file(resolve(cfg.buildDir, "stub-sources.txt"), sources.map(path => `${path}\n`).join(""));
   const q = (path: string) => quote(path, cfg.host.os === "windows");
   n.rule("engine_stubs", {
     command: `${cfg.jsRuntime} ${q(script)} generate $out ${q(report)} $out.probe ${q(declarations)} -- ${q(cfg.cxx)} @$out.rsp $lazy $ldflags -Wl,--warn-unresolved-symbols -Wl,--no-demangle -Wl,--strip-debug -Wl,--no-gdb-index`,

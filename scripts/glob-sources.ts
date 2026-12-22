@@ -128,6 +128,9 @@ const patterns = {
     ],
     exclude: ["src/jsc/bindings/stack_bounds.cpp"],
   },
+  quickjsGlue: {
+    paths: ["src/quickjs/*.{c,h}", "src/quickjs/glue/*.c"],
+  },
   engineFreeCxx: {
     paths: [
       "src/jsc/bindings/CPUFeatures.cpp",

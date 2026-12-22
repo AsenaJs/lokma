@@ -1254,6 +1254,9 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     { hint: "The -hardened WebKit prebuilts are compiled without it, the others with it" },
   );
   if (engine === "quickjs") {
+    assert(linux || freebsd, "engine=quickjs requires os=linux or os=freebsd", {
+      hint: "The stubs for missing functions are found with options of lld for ELF",
+    });
     assert(webkit === "prebuilt", "engine=quickjs links no WebKit: it can't be combined with webkit=local");
     for (const option of ["jit", "webAssembly", "shadowRealm", "trimmable", "hardened", "fuzzilli"] as const) {
       assert(!(partial[option] ?? false), `engine=quickjs can't be combined with ${option}=true`);

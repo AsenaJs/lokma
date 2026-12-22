@@ -3898,6 +3898,7 @@ mod v8_api {
         pub(super) fn v8_ScriptOrigin_GetHostDefinedOptions() -> *mut c_void;
         #[link_name = "?Options@ScriptOrigin@v8@@QEBA?AVScriptOriginOptions@2@XZ"]
         pub(super) fn v8_ScriptOrigin_Options() -> *mut c_void;
+        #[cfg(not(bun_engine_quickjs))]
         #[link_name = "?kLineOffsetNotFound@Function@v8@@2HB"]
         pub(super) static v8_Function_kLineOffsetNotFound: i32;
         #[link_name = "?Global@Context@v8@@QEAA?AV?$Local@VObject@v8@@@2@XZ"]
@@ -4686,6 +4687,7 @@ pub(crate) fn fix_dead_code_elimination() {
             v8_Map_Set,
             v8_Map_Delete,
         );
+        #[cfg(not(bun_engine_quickjs))]
         ::core::hint::black_box(&raw const v8_Function_kLineOffsetNotFound);
     }
 

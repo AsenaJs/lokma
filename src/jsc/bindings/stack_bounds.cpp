@@ -1,4 +1,5 @@
 #include "root.h"
+#include <algorithm>
 
 #if OS(WINDOWS)
 #include <windows.h>
@@ -14,6 +15,39 @@
 
 static thread_local void* endOfStack = nullptr;
 
+#if !OS(WINDOWS)
+static constexpr size_t defaultSizeOfMainStack = 8 * 1024 * 1024;
+
+static size_t limitOfMainStack(uintptr_t top)
+{
+    rlimit limit;
+    if (getrlimit(RLIMIT_STACK, &limit) || limit.rlim_cur == RLIM_INFINITY || limit.rlim_cur >= top)
+        return defaultSizeOfMainStack;
+    return static_cast<size_t>(limit.rlim_cur);
+}
+#endif
+
+#if OS(LINUX) || OS(FREEBSD)
+static bool findStack(uintptr_t& end, size_t& size)
+{
+    pthread_attr_t attributes;
+#if OS(FREEBSD)
+    if (pthread_attr_init(&attributes))
+        return false;
+    bool isFound = !pthread_attr_get_np(pthread_self(), &attributes);
+#else
+    if (pthread_getattr_np(pthread_self(), &attributes))
+        return false;
+    bool isFound = true;
+#endif
+    void* address = nullptr;
+    isFound = isFound && !pthread_attr_getstack(&attributes, &address, &size);
+    pthread_attr_destroy(&attributes);
+    end = reinterpret_cast<uintptr_t>(address);
+    return isFound;
+}
+#endif
+
 static void* findEndOfStack()
 {
 #if OS(WINDOWS)
@@ -23,32 +57,26 @@ static void* findEndOfStack()
     return reinterpret_cast<void*>(low);
 #elif OS(DARWIN)
     pthread_t thread = pthread_self();
-    char* origin = static_cast<char*>(pthread_get_stackaddr_np(thread));
-    rlimit limit;
-    if (pthread_main_np() && !getrlimit(RLIMIT_STACK, &limit))
-        return origin - (limit.rlim_cur == RLIM_INFINITY ? size_t { 8 } << 20 : static_cast<size_t>(limit.rlim_cur));
-    return origin - pthread_get_stacksize_np(thread);
+    uintptr_t top = reinterpret_cast<uintptr_t>(pthread_get_stackaddr_np(thread));
+    return reinterpret_cast<void*>(top - (pthread_main_np() ? limitOfMainStack(top) : pthread_get_stacksize_np(thread)));
 #else
-    void* end = nullptr;
+    uintptr_t end = 0;
     size_t size = 0;
-    pthread_attr_t attributes;
-#if OS(FREEBSD)
-    pthread_attr_init(&attributes);
-    int result = pthread_attr_get_np(pthread_self(), &attributes);
-#else
-    int result = pthread_getattr_np(pthread_self(), &attributes);
-#endif
-    RELEASE_ASSERT(!result);
-    pthread_attr_getstack(&attributes, &end, &size);
-    pthread_attr_destroy(&attributes);
+    bool isFound = findStack(end, size);
 #if OS(LINUX)
-    rlimit limit;
-    if (getpid() == static_cast<pid_t>(syscall(SYS_gettid)) && !getrlimit(RLIMIT_STACK, &limit)) {
-        size_t sizeOfMain = limit.rlim_cur == RLIM_INFINITY ? size_t { 8 } << 20 : static_cast<size_t>(limit.rlim_cur);
-        return static_cast<char*>(end) + size - (sizeOfMain - static_cast<size_t>(sysconf(_SC_PAGESIZE)));
+    if (getpid() == static_cast<pid_t>(syscall(SYS_gettid))) {
+        uintptr_t top = isFound ? end + size : reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+        size_t limit = limitOfMainStack(top);
+#if defined(__GLIBC__)
+        if (isFound)
+            limit = std::min(limit, size);
+#endif
+        size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+        return reinterpret_cast<void*>(top - (limit > page ? limit - page : limit));
     }
 #endif
-    return end;
+    RELEASE_ASSERT(isFound);
+    return reinterpret_cast<void*>(end);
 #endif
 }
 

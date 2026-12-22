@@ -57,21 +57,31 @@ export function stubSource(symbols: readonly string[]): string {
   ].join("\n");
 }
 
-function staticsDeclaredIn(sources: readonly string[], symbols: readonly string[]): string[] {
+const declarationsOfVariables = {
+  rust: [
+    /\bstatic\s+(?:mut\s+)?([A-Za-z_]\w*)\s*:/g,
+    /#\[(?:unsafe\()?link_name\s*=\s*"([^"]+)"\)?\]\s*(?:pub(?:\([^)]*\))?\s+)?(?:safe\s+|unsafe\s+)?static\b/g,
+  ],
+  c: [/^\s*extern\s+(?:"C"\s+)?[^(){};=]*?\b([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*;/gm],
+};
+
+export function variablesDeclaredIn(text: string, language: keyof typeof declarationsOfVariables): string[] {
+  return declarationsOfVariables[language].flatMap(pattern => [...text.matchAll(pattern)].map(([, name]) => name!));
+}
+
+function findVariables(sources: readonly string[], symbols: readonly string[]): string[] {
   const wanted = new Set(symbols);
   const found = new Set<string>();
   for (const source of sources) {
-    const text = readFileSync(source, "utf8");
-    for (const [, name] of text.matchAll(/\bstatic\s+(?:mut\s+)?([A-Za-z_]\w*)\s*:/g)) {
-      if (wanted.has(name!)) found.add(name!);
-    }
+    const names = variablesDeclaredIn(readFileSync(source, "utf8"), source.endsWith(".rs") ? "rust" : "c");
+    for (const name of names) if (wanted.has(name)) found.add(name);
   }
   return [...found].sort();
 }
 
 function generate(args: string[]): void {
   const separator = args.indexOf("--");
-  const [source, report, probe, rustSources] = args.slice(0, separator);
+  const [source, report, probe, sources] = args.slice(0, separator);
   const [linker, ...linkArgs] = args.slice(separator + 1);
   assert(separator === 4 && linker !== undefined, usage);
   const linked = spawnSync(linker, [...linkArgs, "-o", probe!], { encoding: "utf8", maxBuffer: 1 << 28 });
@@ -83,10 +93,10 @@ function generate(args: string[]): void {
   }
   const missing = parseUndefinedSymbols(linked.stderr);
   const symbols = missing.map(({ symbol }) => symbol);
-  const statics = staticsDeclaredIn(readFileSync(rustSources!, "utf8").split("\n").filter(Boolean), symbols);
-  if (statics.length > 0) {
+  const variables = findVariables(readFileSync(sources!, "utf8").split("\n").filter(Boolean), symbols);
+  if (variables.length > 0) {
     throw new BuildError(
-      `variables have no definition, and a stub can only stand in for a function: ${statics.join(", ")}`,
+      `variables have no definition, and a stub can only stand in for a function: ${variables.join(", ")}`,
     );
   }
   writeIfChanged(source!, stubSource(symbols));
@@ -138,10 +148,16 @@ function unitOf(symbol: string, units: ReadonlyMap<string, string>): string {
 }
 
 function list(args: string[]): void {
-  const directory =
-    option(args, "units") ?? join(process.env.LOKMA ?? "/home/libir/Desktop/lokma", "inventory", "units");
-  assert(existsSync(directory), `${directory} does not exist`, { hint: "Pass --units=<the folder inventory/units>" });
-  const units = unitsOfSymbols(directory);
+  const inventory = process.env.LOKMA === undefined ? undefined : join(process.env.LOKMA, "inventory", "units");
+  const directory = option(args, "units") ?? inventory;
+  if (directory === undefined) {
+    console.error(
+      "No work lists: only names with a known prefix get a unit. Pass --units=<the folder inventory/units>",
+    );
+  } else {
+    assert(existsSync(directory), `${directory} does not exist`, { hint: "Pass --units=<the folder inventory/units>" });
+  }
+  const units = directory === undefined ? new Map<string, string>() : unitsOfSymbols(directory);
   const byUnit = Map.groupBy(readMissing(args), ({ symbol }) => unitOf(symbol, units));
   const only = option(args, "unit");
   const shown = [...byUnit]

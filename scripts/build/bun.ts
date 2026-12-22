@@ -411,13 +411,12 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
     validations: [...depChecks, ...postLinkChecks(cfg, exeName)],
   };
   if (cfg.engine === "quickjs") {
-    const stubs = engineStubs(
-      n,
-      cfg,
-      linkObjects,
-      linkOptions,
-      sources.rust.filter(path => path.endsWith(".rs")),
-    );
+    const stubs = engineStubs(n, cfg, linkObjects, linkOptions, [
+      ...sources.rust.filter(path => path.endsWith(".rs")),
+      ...sources.engineFreeCxx,
+      ...sources.c,
+      ...sources.quickjsGlue,
+    ]);
     linkObjects.push(cc(n, cfg, stubs, { flags: computeDepFlags(cfg).cflags }));
   }
   const exe = link(n, cfg, exeName, linkObjects, linkOptions);
