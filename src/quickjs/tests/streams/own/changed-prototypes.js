@@ -2,7 +2,23 @@
 "use strict";
 
 (async () => {
-  const modules = ["readable", "bytes", "writable", "transform", "strategies", "iterate", "tee", "pipe", "text"];
+  const modules = [
+    "readable",
+    "bytes",
+    "writable",
+    "transform",
+    "strategies",
+    "iterate",
+    "tee",
+    "pipe",
+    "text",
+    "native",
+    "direct",
+    "consumers",
+    "sink",
+    "iterable",
+    "entry",
+  ];
   const loaded = Object.fromEntries(modules.map(name => [name, load(`internal:webstreams/${name}`)]));
   const { reached, restore } = changedPrototypes;
   restore();
@@ -77,6 +93,29 @@
   hasOwnFact(branch.controller.algorithms, "linksAnotherStream", true);
   hasOwnFact(algorithmsOf(new TransformStream().readable), "linksAnotherStream", false);
   hasOwnFact(loaded.text(readableBrand.of(new ReadableStream())).controller.algorithms, "linksAnotherStream", true);
+
+  const direct = new ReadableStream({ type: "direct", pull: it => void (it.write("a"), it.close()) });
+  const directReader = direct.getReader();
+  for (const [name, value] of [
+    ["isByteController", false],
+    ["queueLength", 0],
+  ]) {
+    hasOwnFact(readableBrand.of(direct).controller, name, value);
+  }
+  same((await directReader.readMany()).value.length, 1, "a direct stream");
+  for (const stream of [script, bytes]) hasOwnFact(readableBrand.of(stream).controller, "refusesReads", false);
+  const source = {
+    kind: "bytes",
+    start: () => 1,
+    drain() {},
+    lockChanged() {},
+    updateRef() {},
+    limited() {},
+    cancel() {},
+  };
+  const native = rust.createNative(source);
+  native.getReader();
+  hasOwnFact(algorithmsOf(native), "linksAnotherStream", false);
 
   const iterator = ReadableStream.from([1, 2]).values();
   for (const name of ["next", "return"]) same(flags(Object.getPrototypeOf(iterator), name), "wec", name);

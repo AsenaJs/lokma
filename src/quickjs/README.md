@@ -132,13 +132,28 @@ ReadableStream, WritableStream and TransformStream are JavaScript, `src/js/inter
 | `writable`, `transform`, `strategies` | The other classes                                                                                |
 | `text`                                | `textStream()` of a body                                                                         |
 | `node`                                | `$webStreamClosedPromise`, `$webStreamControllerError`                                           |
+| `native`                              | Streams over the sources of Rust: a Blob, a file or a pipe, the bytes of a body                  |
+| `direct`, `iterable`                  | `type: "direct"`, and the direct stream that a body makes of an async iterable                   |
+| `consumers`                           | `text()`, `json()`, `bytes()`, `blob()` and `Bun.readableStreamTo*`                              |
+| `sink`                                | The pump from a stream into a sink of Rust, and direct streams that write to one                 |
+| `entry`                               | The functions that `glue/streams_bun.c` calls                                                    |
 
 - A public object has an internal part, and the algorithms know only internal parts: `readableBrand.of(value)` gives it, `stream.facade` is the way back and makes the public object at the first use. A stream that no program sees has none.
 - A controller calls an object with `pull` and `cancel` (`SourceAlgorithms`), `write`, `close` and `abort` (`SinkAlgorithms`) or `transform`, `flush` and `cancel` (`TransformAlgorithms`). A new kind of source is a new class with these methods, `createStream` makes a stream of it.
 - A stream that starts at its first use has a `lazySource`. `isLockedWithoutReader` is the lock of native code that reads without a reader. `bodyFacts` are those of Rust.
 - `lk_streams_export(ctx, "internal:webstreams/readable", "readableBrand")` gives C what a module exports.
 
-`bun src/quickjs/tests/streams/run.ts` runs the web platform tests of `test/js/third_party/wpt-streams` in the engine, compares what a program sees of the classes with the bun that runs the script, and runs the tests of `tests/streams/own`.
+Bun's layer is `glue/streams_bun.c` and the modules from `native` on.
+
+- Rust asks often whether a value is a stream, is disturbed or locked, and which source it has. C answers by reading the fields of the internal part, no script runs and nothing can throw. It finds the internal part by the private name that `readable.ts` hands over when it is loaded, and the fields by their names: `STREAMS_BUN_NAMES` has to follow a change in `Readable`.
+- What changes a stream is a call of `entry.ts`.
+- `stream.native` is the source of Rust, `stream.lazySource` the same object until it is started. While it is unstarted, `text()` and the others call the source itself: no reader, no chunk, no controller.
+- `stream.taker` tells who has a stream for good: a body that was consumed, or a `Readable` of node:stream.
+- A sink of Rust has its pump or its direct source in the field `source`. `onReady` and `onClose` go there.
+- `STREAMS_BUN_FIELD` counts the fields of a generated class as `internalFields` in the `.bind.ts` lists them.
+
+`bun src/quickjs/tests/streams/run.ts` runs the web platform tests of `test/js/third_party/wpt-streams` in the engine, compares what a program sees of the classes, the consumers and the direct streams with the bun that runs the script, and runs the tests of `tests/streams/own`. The sources and sinks of Rust are objects of JavaScript there (`tests/streams/native.h`).
+
 ## Plugins of the bundler
 
 `glue/bundler_plugin.c` is the native side of src/js/builtins/BundlerPlugin.ts, for `Bun.build()`, `Bun.serve()` and Bake.
