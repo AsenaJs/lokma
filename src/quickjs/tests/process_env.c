@@ -259,6 +259,23 @@ static void check_setters_above(void)
     CHECK(noted("zone();zone(UTC);native(HTTP_PROXY=p);"));
 }
 
+static void check_followed_when_not_extensible(void)
+{
+    js("delete env.HTTP_PROXY; delete env.TZ; delete env.NODE_TLS_REJECT_UNAUTHORIZED; delete env.BUN_CONFIG_VERBOSE_FETCH; Object.preventExtensions(env)");
+    CHECK(noted("native(HTTP_PROXY);zone();tls(1);"));
+    CHECK(holds("Reflect.set(env, 'HTTP_PROXY', 'p') && env.HTTP_PROXY === 'p'"));
+    CHECK(noted("native(HTTP_PROXY=p);"));
+    CHECK(holds("Reflect.set(env, 'TZ', 'Asia/Tokyo') && env.TZ === 'Asia/Tokyo'"));
+    CHECK(noted("zone(Asia/Tokyo);"));
+    CHECK(holds("Reflect.set(env, 'NODE_TLS_REJECT_UNAUTHORIZED', '0') && env.NODE_TLS_REJECT_UNAUTHORIZED === '0'"));
+    CHECK(noted("tls(0);"));
+    CHECK(holds("!Reflect.set(env, 'BUN_CONFIG_VERBOSE_FETCH', '1') && !Object.hasOwn(env, 'BUN_CONFIG_VERBOSE_FETCH')"));
+    CHECK(holds("!Reflect.set(env, 'ORD', '1') && !Object.hasOwn(env, 'ORD')"));
+    CHECK(noted(""));
+    CHECK(holds("Reflect.defineProperty(env, 'ALL_PROXY', { value: 'q', writable: true, enumerable: true, configurable: true }) && env.ALL_PROXY === 'q'"));
+    CHECK(noted("native(ALL_PROXY=q);"));
+}
+
 static void check_proxies_above(void)
 {
     js("var log = []; Object.setPrototypeOf(env, new Proxy({}, { set(target, key, value, receiver) { log.push(key, typeof value, value, receiver === env); return true } })); env.QQ = 1");
@@ -314,6 +331,7 @@ static void writes_are_strings(void)
     in_realm(check_prototypes, VARIABLES({ "HOME", "/h" }));
     in_realm(check_setters_above, VARIABLES({ "HOME", "/h" }));
     in_realm(check_proxies_above, VARIABLES({ "HOME", "/h" }));
+    in_realm(check_followed_when_not_extensible, VARIABLES({ "HOME", "/h" }));
 }
 
 static void check_followed(void)

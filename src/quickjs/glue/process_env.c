@@ -174,8 +174,9 @@ static bool process_env_store_get(SharedEnvStore *store, LkStringView name, LkSt
     ProcessEnvVariable *found = process_env_store_find(store, name);
     if (found)
         *value = process_env_ref(found->value);
+    bool is_found = found;
     js_mutex_unlock(&store->lock);
-    return found;
+    return is_found;
 }
 
 static void process_env_store_set(SharedEnvStore *store, LkStringView name, LkStringView value)
@@ -211,10 +212,11 @@ static bool process_env_store_remove(SharedEnvStore *store, LkStringView name)
         memmove(found, found + 1, sizeof(*found) * after);
         store->count--;
     }
+    bool is_found = found;
     js_mutex_unlock(&store->lock);
     process_env_deref(removed.name);
     process_env_deref(removed.value);
-    return found;
+    return is_found;
 }
 
 static void process_env_realm_mark(JSRuntime *rt, void *opaque, JS_MarkFunc *mark)
@@ -519,9 +521,9 @@ static int process_env_put(JSContext *ctx, JSValueConst object, ProcessEnv *env,
     int exists = JS_GetOwnProperty(ctx, NULL, env->values, name);
     if (exists < 0)
         return -1;
-    if (!exists) {
-        bool is_ordinary = index == PROCESS_ENV_FOLLOWED_COUNT || index == PROCESS_ENV_VERBOSE_FETCH;
-        if (asks_above && is_ordinary && JS_VALUE_GET_OBJ(object)->shape->proto)
+    bool is_ordinary = index == PROCESS_ENV_FOLLOWED_COUNT || index == PROCESS_ENV_VERBOSE_FETCH;
+    if (!exists && is_ordinary) {
+        if (asks_above && JS_VALUE_GET_OBJ(object)->shape->proto)
             return process_env_pass_on(ctx, env, object, name, value, flags);
         if (!JS_VALUE_GET_OBJ(object)->extensible)
             return JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
