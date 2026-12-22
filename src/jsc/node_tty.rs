@@ -84,7 +84,7 @@ pub(crate) fn set_raw_mode<'a>(
         return Err(cx.heap.type_error(format_args!("fd must be a number")));
     }
     let fd = fd.to_js().coerce_to_i32(cx.global())?;
-    let mode = mode.to_js().coerce_to_i32(cx.global())?;
+    let mode = bun_ast::known_value::to_int32(mode.to_js().to_number(cx.global())?);
     #[cfg(windows)]
     let mode = if mode == 0 { 0 } else { UV_TTY_MODE_RAW_VT };
 
@@ -106,15 +106,15 @@ pub(crate) fn set_raw_mode<'a>(
 /// `getWindowSize(fd, size)` of `node:tty` and of the standard streams of `process`.
 pub(crate) fn get_window_size<'a>(
     cx: &mut JsScope<'a>,
-    args: &'a [JsLocal<'a>],
+    fd: Option<i32>,
+    size: Option<JsLocal<'a>>,
 ) -> bindgen::Result<'a, bool> {
-    let Some(&fd) = args.first() else {
+    let Some(fd) = fd else {
         return Err(cx.heap.type_error(format_args!(
             "getWindowSize requires 2 argument (a file descriptor)"
         )));
     };
-    let fd = fd.to_js().coerce_to_i32(cx.global())?;
-    let Some(array) = array_of_two(args.get(1).copied()) else {
+    let Some(array) = array_of_two(size) else {
         return Err(cx
             .heap
             .type_error(format_args!("getWindowSize requires 2 argument (an array)")));
@@ -159,7 +159,9 @@ extern "C" fn create_node_tty_wrap_object(global: &JSGlobalObject) -> JSValue {
         let constructor =
             host_fn::from_js_host_call_generic(global, || js_TTYWrap::get_constructor(global))?;
         let name = EncodedSlice::latin1(b"TTY");
-        Bun__JSObject__defineHiddenConstant(global, binding, &name, constructor);
+        host_fn::from_js_host_call_generic(global, || {
+            Bun__JSObject__defineHiddenConstant(global, binding, &name, constructor)
+        })?;
         Ok(binding)
     })
 }
@@ -181,14 +183,13 @@ impl TTYWrap {
     pub(crate) fn constructor<'a>(
         cx: &mut JsScope<'a>,
         _: JsStructure<'a, Self>,
-        fd: Option<JsLocal<'a>>,
+        fd: Option<i32>,
     ) -> bindgen::Result<'a, JsWrapper<'a, Self>> {
         let Some(fd) = fd else {
             return Err(cx
                 .heap
                 .type_error(format_args!("Expected at least 1 argument")));
         };
-        let fd = fd.to_js().coerce_to_i32(cx.global())?;
         if fd < 0 {
             return Err(cx
                 .heap
