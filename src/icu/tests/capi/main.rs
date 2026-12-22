@@ -1,6 +1,7 @@
 //! Calls the exported functions as C++ does: with buffers that are not initialized, and with pointers that it keeps.
 #![cfg(not(any(target_os = "macos", bun_system_icu)))]
 
+mod collation;
 mod package;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -45,7 +46,6 @@ declare! {
     ucfpos_constrainField(Handle, i32, i32, *mut Status);
     ucfpos_getIndexes(Handle, *mut i32, *mut i32, *mut Status);
     ucfpos_open(*mut Status) -> Handle;
-    ucol_open(*const c_char, *mut Status) -> Handle;
     uenum_close(Handle);
     uenum_next(Handle, *mut i32, *mut Status) -> *const c_char;
     ufieldpositer_close(Handle);
@@ -88,6 +88,37 @@ declare! {
     ures_getByKey(Handle, *const c_char, Handle, *mut Status) -> Handle;
     ures_getStringByKey(Handle, *const c_char, *mut i32, *mut Status) -> *const u16;
     ures_open(*const c_char, *const c_char, *mut Status) -> Handle;
+}
+
+/// What `bun_core` calls. The marks come from the JavaScript engine.
+mod domains {
+    use super::{Handle, Status};
+
+    unsafe extern "C" {
+        pub(super) safe fn Bun__UIDNA__open(options: u32) -> Handle;
+        pub(super) fn Bun__UIDNA__convert(
+            idna: Handle,
+            to_ascii: bool,
+            name: *const u16,
+            length: i32,
+            out: *mut u16,
+            capacity: i32,
+            errors: *mut u32,
+            status: *mut Status,
+        ) -> i32;
+        pub(super) safe fn Bun__UNormalizer2__uts46() -> Handle;
+        pub(super) fn Bun__UNormalizer2__isNormalized(
+            normalizer: Handle,
+            text: *const u16,
+            length: i32,
+        ) -> i8;
+        pub(super) safe fn Bun__isRightToLeftOrArabicNumber(code_point: u32) -> bool;
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn Bun__isMark(code_point: u32) -> bool {
+        matches!(code_point, 0x300..=0x36f | 0x93c | 0x941 | 0x94d)
+    }
 }
 
 thread_local! {
@@ -309,6 +340,125 @@ fn normalization() {
     }
 }
 
+/// The names are what the stock Bun answers, or the errors of `uidna.h`.
+#[test]
+fn domain_names() {
+    use domains::{Bun__UIDNA__convert, Bun__UIDNA__open};
+    const EMPTY_LABEL: u32 = 1;
+    const LABEL_TOO_LONG: u32 = 2;
+    const LEADING_COMBINING_MARK: u32 = 0x40;
+    const PUNYCODE: u32 = 0x100;
+    const INVALID_ACE_LABEL: u32 = 0x400;
+    const BIDI: u32 = 0x800;
+    const CONTEXTJ: u32 = 0x1000;
+    let idna = [Bun__UIDNA__open(0x4 | 0x8 | 0x10), Bun__UIDNA__open(0x20)];
+    let long = "ß".repeat(64);
+    let rows: &[(bool, &str, std::result::Result<&str, u32>)] = &[
+        (true, "bücher.de", Ok("xn--bcher-kva.de")),
+        (true, "BÜCHER.de", Ok("xn--bcher-kva.de")),
+        (true, "bu\u{308}cher.de", Ok("xn--bcher-kva.de")),
+        (true, "faß.de", Ok("xn--fa-hia.de")),
+        (true, "例え.jp", Ok("xn--r8jz45g.jp")),
+        (true, "اختبار.com", Ok("xn--mgbachtv.com")),
+        (true, "אב1.com", Ok("xn--1-zhcd.com")),
+        (true, "x\u{300}.com", Ok("xn--x-vbb.com")),
+        (true, "ＥＸＡＭＰＬＥ.com", Ok("example.com")),
+        (true, "İ.com", Ok("xn--i-9bb.com")),
+        (true, "نامه\u{200c}ای.com", Ok("xn--mgba3gch31f060k.com")),
+        (true, "क\u{94d}\u{200d}ष.com", Ok("xn--11b2ezcw70k.com")),
+        (true, "ab\u{ad}.com", Ok("ab.com")),
+        (true, "𝒳.org", Ok("x.org")),
+        (true, "a。b", Ok("a.b")),
+        (true, "a\u{200c}b.com", Err(CONTEXTJ)),
+        (true, "1אב.com", Err(BIDI)),
+        (true, "بa.com", Err(BIDI)),
+        (true, "\u{301}a.com", Err(LEADING_COMBINING_MARK)),
+        (true, "xn--0.com", Err(PUNYCODE)),
+        (true, "xn--a-ecp.ru\u{fc}", Err(INVALID_ACE_LABEL)),
+        (true, "xn--bcher-KVA.de", Ok("xn--bcher-kva.de")),
+        (true, "ü..de", Err(EMPTY_LABEL)),
+        (true, &long, Err(LABEL_TOO_LONG)),
+        (false, "xn--bcher-kva.de", Ok("bücher.de")),
+        (false, "XN--FA-HIA.DE", Ok("faß.de")),
+        (false, "xn--mgba3gch31f060k.com", Ok("نامه\u{200c}ای.com")),
+        (false, "xn--0.com", Err(PUNYCODE)),
+        (false, "xn--e28h-1f1a.com", Ok("e2\u{1a7f}8h.com")),
+    ];
+    for &(to_ascii, name, expected) in rows {
+        let (units, length) = utf16(name);
+        let idna = idna[usize::from(!to_ascii)];
+        check(expected.map(String::from), || {
+            let convert = |capacity| {
+                let (mut out, mut errors) = ([0x7777u16; 128], 0);
+                call(|status| unsafe {
+                    let (name, out) = (units.as_ptr(), out.as_mut_ptr());
+                    Bun__UIDNA__convert(
+                        idna,
+                        to_ascii,
+                        name,
+                        length,
+                        out,
+                        capacity,
+                        &raw mut errors,
+                        status,
+                    )
+                })
+                .map(|written| (written, out, errors))
+            };
+            let (written, out, errors) = convert(128)?;
+            if written > 0 {
+                let too_small = convert(written - 1);
+                assert!(matches!(
+                    too_small,
+                    Err(BUFFER_OVERFLOW | MEMORY_ALLOCATION)
+                ));
+            }
+            assert_eq!(convert(written)?, (written, out, errors));
+            assert_eq!(out[written as usize], 0x7777);
+            Ok(match errors {
+                0 => Ok(String::from_utf16(&out[..written as usize]).unwrap()),
+                errors => Err(errors),
+            })
+        });
+    }
+}
+
+#[test]
+fn what_the_mapping_of_domain_names_leaves() {
+    use domains::{Bun__UNormalizer2__isNormalized, Bun__UNormalizer2__uts46};
+    for (name, expected) in [
+        ("bücher", 1),
+        ("BÜCHER", 0),
+        ("u\u{308}", 0),
+        ("", 1),
+        ("ß", 1),
+    ] {
+        let (units, length) = utf16(name);
+        let result = unsafe {
+            Bun__UNormalizer2__isNormalized(Bun__UNormalizer2__uts46(), units.as_ptr(), length)
+        };
+        assert_eq!(result, expected, "{name}");
+    }
+}
+
+#[test]
+fn directions() {
+    for (c, expected) in [
+        ('a', false),
+        ('1', false),
+        ('א', true),
+        ('ب', true),
+        ('٣', true),
+    ] {
+        assert_eq!(
+            domains::Bun__isRightToLeftOrArabicNumber(c.into()),
+            expected,
+            "{c}"
+        );
+    }
+    assert!(!domains::Bun__isRightToLeftOrArabicNumber(u32::MAX));
+}
+
 #[test]
 fn locale_ids() {
     let id = c"de-at@collation=phonebook;calendar=roc".as_ptr();
@@ -464,10 +614,9 @@ fn what_stays_compressed_is_a_refused_allocation() {
 fn what_lacks_its_data_does_not_open() {
     type Opener = fn(*mut Status) -> Handle;
     // SAFETY: as above.
-    let openers: [Opener; 3] = unsafe {
+    let openers: [Opener; 2] = unsafe {
         [
             |status| ubrk_open(1, c"de".as_ptr(), null(), 0, status),
-            |status| ucol_open(c"de".as_ptr(), status),
             |status| unorm2_getNFKCInstance(status),
         ]
     };

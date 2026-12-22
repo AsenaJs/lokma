@@ -5,6 +5,8 @@
 
 use crate::{Category, Diagnostic, Report, TaskOutput};
 use bstr::{BStr, BString, ByteSlice};
+pub use bun_core::fmt::plural;
+use bun_core::fmt::with_commas;
 use bun_core::strings;
 use bun_sema::resolve::{CaseSensitivity, get_relative_path_from_directory, parent_directory};
 use bun_sema::util::FxHashMap;
@@ -63,24 +65,6 @@ fn display_path(path: &[u8], style: &Style) -> BString {
 /// `ConvertToRelativePath`
 fn relative_path(path: &[u8], from: &[u8], style: &Style) -> BString {
     get_relative_path_from_directory(from, path, style.case_sensitivity).into()
-}
-
-/// Formats `1234` as `1,234`.
-fn with_commas(n: usize) -> BString {
-    let digits = alloc_print!("{n}");
-    let mut out = BString::default();
-    for (i, &c) in digits.iter().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(b',');
-        }
-        out.push(c);
-    }
-    out
-}
-
-pub fn plural(n: usize, one: &[u8], many: &[u8]) -> BString {
-    let noun = if n == 1 { one } else { many };
-    alloc_print!("{} {}", with_commas(n), noun.as_bstr())
 }
 
 /// The display width of `text` in terminal columns: two for most East Asian characters and for

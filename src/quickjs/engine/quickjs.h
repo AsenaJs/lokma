@@ -452,7 +452,7 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
 #define JS_EVAL_TYPE_MASK     (3 << 0)
 
 #define JS_EVAL_FLAG_STRICT   (1 << 3) /* force 'strict' mode */
-#define JS_EVAL_FLAG_UNUSED   (1 << 4) /* unused */
+#define JS_EVAL_FLAG_COMPLETION (1 << 4)
 /* compile but do not run. The result is an object with a
    JS_TAG_FUNCTION_BYTECODE or JS_TAG_MODULE tag. It can be executed
    with JS_EvalFunction(). */
@@ -1262,10 +1262,12 @@ typedef void JSHostBacktraceFunc(JSContext *ctx, JSValueConst error,
                                  const char *filename, int line_num,
                                  int col_num, bool skip_first_level);
 JS_EXTERN void JS_SetHostBacktrace(JSRuntime *rt, JSHostBacktraceFunc *func);
+JS_EXTERN void JS_SetAtomicsWaitAsync(JSRuntime *rt, JSCFunction *func);
 /* if can_block is true, Atomics.wait() can be used */
 JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);
 /* set the [IsHTMLDDA] internal slot */
 JS_EXTERN void JS_SetIsHTMLDDA(JSContext *ctx, JSValueConst obj);
+JS_EXTERN int JS_SetIgnoresAssignment(JSContext *ctx, JSValueConst obj, JSAtom prop);
 
 typedef struct JSModuleDef JSModuleDef;
 

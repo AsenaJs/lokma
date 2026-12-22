@@ -706,6 +706,26 @@ impl JSValue {
             )
         })
     }
+    /// A Node `Buffer` over the `length` bytes at `bytes`, which `free` releases when the `Buffer` is collected.
+    ///
+    /// # Safety
+    /// `bytes` is null with `length` 0, or has `length` bytes that nothing else uses until `free` is called with it.
+    pub unsafe fn create_buffer_with_deallocator(
+        global: &JSGlobalObject,
+        bytes: *mut u8,
+        length: usize,
+        free: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    ) -> JsResult<JSValue> {
+        host_fn::from_js_host_call(global, || unsafe {
+            JSBuffer__bufferFromPointerAndLengthAndDeinit(
+                global,
+                bytes,
+                length,
+                core::ptr::null_mut(),
+                Some(free),
+            )
+        })
+    }
     pub fn from_date_number(global: &JSGlobalObject, value: f64) -> JSValue {
         JSC__JSValue__dateInstanceFromNumber(global, value)
     }

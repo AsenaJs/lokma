@@ -84,8 +84,6 @@ mod marked_list;
 pub use bun_yarr as regular_expression;
 #[path = "ScriptExecutionStatus.rs"]
 pub mod script_execution_status;
-#[path = "sizes.rs"]
-pub mod sizes;
 #[path = "SourceProvider.rs"]
 pub mod source_provider;
 mod time_zone;
@@ -1108,7 +1106,7 @@ pub struct ValidateObjectOpts {
 // ──────────────────────────────────────────────────────────────────────────
 #[path = "JSObject.rs"]
 pub mod js_object;
-pub use self::js_object::{ExternColumnIdentifier, JSObject, JSWrapperObject};
+pub use self::js_object::{JSObject, JSWrapperObject};
 
 // ──────────────────────────────────────────────────────────────────────────
 // CallFrame / ArgumentsSlice (real module in CallFrame.rs).

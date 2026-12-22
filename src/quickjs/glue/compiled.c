@@ -29,7 +29,14 @@ static uint32_t compiled_hash(uint32_t hash, const void *bytes, size_t length)
     return hash;
 }
 
-/// What bytecode depends on: its version, the instructions and the numbers of the names that every runtime starts with.
+#define DEF(id, size) #id " " #size "\n"
+static const char compiled_pattern_instructions[] =
+#include "../engine/libregexp-opcode.h"
+    ;
+#undef DEF
+
+/// What bytecode depends on: its version, the instructions, the layout of the compiled patterns inside it and the numbers of the names that every
+/// runtime starts with.
 static uint32_t compiled_engine(void)
 {
     uint32_t hash = 2166136261u ^ BC_VERSION;
@@ -37,6 +44,8 @@ static uint32_t compiled_engine(void)
         const uint8_t shape[] = { opcode_info[i].size, opcode_info[i].n_pop, opcode_info[i].n_push, opcode_info[i].fmt };
         hash = compiled_hash(hash, shape, sizeof(shape));
     }
+    hash = (hash ^ LRE_GROUP_NAME_TRAILER_LEN) * 16777619u;
+    hash = compiled_hash(hash, compiled_pattern_instructions, sizeof(compiled_pattern_instructions));
     return compiled_hash(hash, js_atom_init, sizeof(js_atom_init));
 }
 

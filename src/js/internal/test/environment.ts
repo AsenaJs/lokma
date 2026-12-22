@@ -7,11 +7,11 @@ const reportUncaughtException = $newCppFunction("BunProcess.cpp", "jsFunctionRep
 const isInPreload = $bindgen("environment.bind.ts", "isInPreload");
 // This module's copy in a global that outlives the test files.
 const lastingCopyOfThisModule: () => typeof setup = $newCppFunction(
-  "TestEnvironment.cpp",
+  "glue/test_runner.c",
   "jsFunctionTestEnvironmentModuleOfLastingRealm",
   0,
 );
-const hasReadOnlyBuiltins: () => boolean = $newCppFunction("TestEnvironment.cpp", "jsFunctionHasReadOnlyBuiltins", 0);
+const hasReadOnlyBuiltins: () => boolean = $newCppFunction("glue/test_runner.c", "jsFunctionHasReadOnlyBuiltins", 0);
 
 const { captureStackTrace } = Error;
 const { getPrototypeOf, isExtensible, prototype: ObjectPrototype } = Object;

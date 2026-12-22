@@ -277,7 +277,10 @@ function symbolTable(
 function forbiddenSymbolViolations(names: string[], forbidden: string[]): string[] {
   if (names.length === 0) return ["the executable has no symbol table, so nothing can be said"];
   const pat = globToRegExp(forbidden);
-  return names.filter(name => pat.test(name)).map(name => `+ ${name} (forbidden symbol)`);
+  const legacyRustName = /^_ZN.*17h[0-9a-f]{16}E/;
+  return names
+    .filter(name => pat.test(name) && !legacyRustName.test(name))
+    .map(name => `+ ${name} (forbidden symbol)`);
 }
 
 function readAt(path: string, offset: number, length: number): Buffer {

@@ -134,7 +134,6 @@
 #include "streams/JSReadableStreamBYOBRequest.h"
 #include "streams/JSReadableStreamDefaultController.h"
 #include "streams/JSReadableStreamDefaultReader.h"
-#include "JSSQLStatement.h"
 #include "sqlite/NodeSqlite.h"
 #include "JSStringDecoder.h"
 #include "ModuleGraph.h"
@@ -174,7 +173,6 @@
 #include "NodeModuleModule.h"
 #include <JavaScriptCore/JSCBytecodeCacheVersion.h>
 #include "NodeValidator.h"
-#include "ProcessBindingHTTPParser.h"
 #include "node/NodeTimers.h"
 #include <exception>
 #include <mutex>
@@ -2746,16 +2744,6 @@ void GlobalObject::finishCreation(VM& vm)
         { OBJECT_OFFSETOF(GlobalObject, m_commonJSModuleObjectStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
              init.set(Bun::createCommonJSModuleStructure(static_cast<Zig::GlobalObject*>(init.owner)));
          } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSSQLStatementStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(Sqlite, Abort, void)
-             init.set(WebCore::createJSSQLStatementStructure(init.owner));
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSSQLDatabaseStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(Sqlite, Abort, void)
-             init.set(WebCore::createJSSQLDatabaseStructure(init.owner));
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
         { OBJECT_OFFSETOF(GlobalObject, m_memoryFootprintStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(BunJsc, Abort, void)
              init.set(
@@ -2942,14 +2930,6 @@ void GlobalObject::finishCreation(VM& vm)
         { OBJECT_OFFSETOF(GlobalObject, m_processBindingFs), [](const LazyProperty<JSGlobalObject, JSObject>::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(ProcessBinding, Abort, void)
              init.set(JSC::JSValue::decode(Bun__ProcessBinding__create(init.owner, 3)).getObject());
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_processBindingHTTPParser), [](const LazyProperty<JSGlobalObject, JSObject>::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(ProcessBinding, Abort, void)
-             init.set(
-                 ProcessBindingHTTPParser::create(
-                     init.vm,
-                     ProcessBindingHTTPParser::createStructure(init.vm, init.owner)));
              BUN_END_REMOVABLE_ENTRY_POINT
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_JSFFICStringConstructor), [](const LazyProperty<JSGlobalObject, JSObject>::Initializer& init) {

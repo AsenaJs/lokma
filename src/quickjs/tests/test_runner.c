@@ -268,6 +268,14 @@ LkValue lk_builtin_module(JSContext *realm, uint32_t id)
     return lk_peek(js_int32(id));
 }
 
+static int lasting_realms;
+
+JSContext *lk_realm_lasting(JSContext *context)
+{
+    lasting_realms++;
+    return context;
+}
+
 static LkHostFunction *reaction_function;
 
 static JSValue react(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
@@ -906,6 +914,7 @@ static void makes_the_modules_once(void)
     CHECK(holds("module.path === '/a.test.ts'"));
     CHECK(Bun__TestEnvironment__setupFunction(ctx) == lk_peek(js_int32(3)));
     CHECK(Bun__TestGlobals__getRestoreFunction(ctx) == lk_peek(js_int32(4)));
+    CHECK(jsFunctionTestEnvironmentModuleOfLastingRealm(ctx, NULL) == lk_peek(js_int32(3)) && lasting_realms == 1);
 }
 
 static void a_module_that_failed_is_empty(void)

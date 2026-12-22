@@ -1566,7 +1566,7 @@ static bool json_put_primitive(JsonWriter *w, JSValueConst v)
         return json_put_text(w, "null", 4);
     case JS_TAG_SHORT_BIG_INT:
     case JS_TAG_BIG_INT:
-        JS_ThrowTypeError(w->ctx, "BigInt values are forbidden in JSON.stringify");
+        JS_ThrowTypeError(w->ctx, "JSON.stringify cannot serialize BigInt.");
         return false;
     default:
         return true;
@@ -1771,7 +1771,7 @@ static bool json_put_object(JsonWriter *w, JSValueConst v, const JsonParent *par
     }
     for (const JsonParent *up = parent; up; up = up->parent) {
         if (up->object == p) {
-            JS_ThrowTypeError(ctx, "circular reference");
+            JS_ThrowTypeError(ctx, "JSON.stringify cannot serialize cyclic structures.");
             return false;
         }
     }

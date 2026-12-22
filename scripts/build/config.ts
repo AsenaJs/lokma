@@ -30,8 +30,13 @@ export type WebKitMode = "prebuilt" | "local";
 export type PackageManager = "bun" | "npm";
 export type DebugInfo = "full" | "lines" | "none";
 
-export function defaultDebugInfo(cfg: Pick<Config, "debug" | "lto">): DebugInfo {
+export function defaultDebugInfo(cfg: Pick<Config, "debug" | "lto"> & Partial<Pick<Config, "engine">>): DebugInfo {
+  if (cfg.debug && cfg.engine === "quickjs") return "lines";
   return cfg.debug || !cfg.lto ? "full" : "lines";
+}
+
+export function isSmallDebugBuild(cfg: Pick<Config, "engine" | "debug" | "debugInfo">): boolean {
+  return cfg.engine === "quickjs" && cfg.debug && cfg.debugInfo !== "full";
 }
 
 /**
@@ -886,7 +891,7 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
   // with ld64.lld doing the Mach-O link. See the cross block further down.
   const darwinCross = darwin && host.os !== "darwin";
 
-  const engine = partial.engine ?? "jsc";
+  const engine = partial.engine ?? "quickjs";
   if (engine !== "jsc" && engine !== "quickjs") {
     throw new BuildError(`Unknown engine: ${engine}`, { hint: "Use jsc or quickjs" });
   }
@@ -1158,7 +1163,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     throw new BuildError("rustLto cannot be off where lto is on", { hint: "Pass --lto=off too" });
   }
 
-  const debugInfo = partial.debugInfo ?? defaultDebugInfo({ debug, lto });
+  const debugInfo = partial.debugInfo ?? defaultDebugInfo({ debug, lto, engine });
   if (debugInfo !== "full" && debugInfo !== "lines" && debugInfo !== "none") {
     throw new BuildError(`Unknown debugInfo: ${debugInfo}`, { hint: "Use full, lines or none" });
   }

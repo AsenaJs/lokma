@@ -7,7 +7,7 @@ use bun_jsc::{self as jsc, ArrayBuffer, JSFunction, JSGlobalObject, JSObject, JS
 use crate::generated_bindgen::{ffi, ffi_object};
 
 /// Reinterpret a user-supplied raw address (from `bun:ffi` JS land) as a
-/// JSC typed-array bytes deallocator. Centralized so the `usize → fn ptr`
+/// typed-array bytes deallocator. Centralized so the `usize → fn ptr`
 /// reinterpretation lives in one place.
 #[inline(always)]
 fn deallocator_from_addr(addr: usize) -> jsc::JSTypedArrayBytesDeallocator {
@@ -19,7 +19,6 @@ fn deallocator_from_addr(addr: usize) -> jsc::JSTypedArrayBytesDeallocator {
     unsafe { core::mem::transmute::<usize, jsc::JSTypedArrayBytesDeallocator>(addr) }
 }
 
-// ── Put helper from ZigGeneratedCode.cpp; it installs a host fn over its `*__slowpath` export ──
 unsafe extern "C" {
     safe fn FFI__ptr__put(global: &JSGlobalObject, object: &JSObject);
 }

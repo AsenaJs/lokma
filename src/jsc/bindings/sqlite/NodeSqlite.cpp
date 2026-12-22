@@ -95,7 +95,7 @@ static constexpr bool lazy_sqlite3_has_session = true;
 #define SQLITE_CHANGESET_FOREIGN_KEY 5
 #endif
 
-// Defined in JSSQLStatement.cpp so bun:sqlite (which does not depend on this file) owns it.
+// Defined in src/sql_jsc/sqlite/connection.rs so bun:sqlite (which does not depend on this file) owns it.
 extern "C" void Bun__sqliteCheckpointForTermination(sqlite3*);
 
 // process.versions.sqlite — the loaded library's version if a library has
@@ -125,6 +125,39 @@ static const char* probeSqliteVersion()
 }
 #endif
 
+#if LAZY_LOAD_SQLITE
+extern "C" bool Bun__loadSQLite(BunString* error)
+{
+    WTF::String message;
+    if (lazyLoadSQLite(&message) < 0) [[unlikely]] {
+        *error = Bun::toStringRef(message).leak();
+        return false;
+    }
+    return true;
+}
+
+extern "C" bool Bun__setCustomSQLite(const char* path, BunString* error)
+{
+    static const char* selectedSQLitePath = nullptr;
+    WTF::Locker locker { sqlite3_handle_lock };
+    if (sqlite3_handle) {
+        if (!selectedSQLitePath || strcmp(selectedSQLitePath, path)) {
+            *error = Bun::toStringRef(WTF::String("SQLite already loaded\nA custom SQLite path can only be selected before SQLite is loaded. Repeating a path is allowed only when that path selected the loaded library."_s)).leak();
+            return false;
+        }
+        return true;
+    }
+    selectedSQLitePath = strdup(path);
+    sqlite3_lib_path = selectedSQLitePath;
+    WTF::String message;
+    if (lazyLoadSQLiteUnlocked(&message) == -1) {
+        *error = Bun::toStringRef(message).leak();
+        return false;
+    }
+    return true;
+}
+#endif
+
 extern "C" const char* Bun__sqlite3_version()
 {
 #if LAZY_LOAD_SQLITE
@@ -145,7 +178,7 @@ using namespace WebCore;
 
 // Adopt a sqlite3_malloc'd buffer (serialize/changeset/patchset output) as a
 // Uint8Array without a copy; the ArrayBuffer destructor runs sqlite3_free.
-// Same technique bun:sqlite's serialize() uses (JSSQLStatement.cpp).
+// Same technique bun:sqlite's serialize() uses (src/sql_jsc/sqlite/database.rs).
 static JSC::JSUint8Array* adoptSqliteBuffer(JSGlobalObject* globalObject, SqlitePtr<void>&& data, size_t len)
 {
     auto* structure = globalObject->typedArrayStructureWithTypedArrayType<JSC::TypeUint8>();

@@ -47,9 +47,8 @@ A property whose maker throws is reported and `undefined` from then on, as with 
 - Where JavaScriptCore passes a `Structure*`, the prototype is passed. `LK_EMPTY` is the one of the class.
 - The ids of the classes are a block in each engine instance, taken at the first use, so an index means the same class in every thread.
 - UTF-8 and copied bytes for an argument live in the pool, until the call returns.
-- `ignoresAssignment` shows a setter in the property descriptor. The engine has no accessor without a setter that takes an assignment in silence.
 
-`src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table. It refuses a table with a row that no lazy property makes, such as a constructor: 5 of the 7 tables convert.
+`src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table. It refuses a table with a row that no lazy property makes, such as a constructor: 3 of the 5 tables convert.
 
 ## Bun's own modules
 
@@ -101,13 +100,14 @@ Generated Rust finds the native part and the fields of an object by their offset
 
 - The engine hands every new error and every throw to `error_on_backtrace`. It keeps the functions and positions. `stack`, `line`, `column` and `sourceURL` are own properties that are computed when one of them is read, as with JavaScriptCore.
 - An exception that Rust takes is a cell, as `JSC::Exception` is: the thrown value and the frames of the throw. A program must never see the cell. `lk_exception_value` gives the value, and gives any other value back as it is.
-- The termination is one error object that `catch` and `finally` do not see. `JSC__VM__notifyNeedTermination` may be called on any thread. The interrupt handler of the engine belongs to it: who needs the handler for a while puts the previous one back.
+- The termination is one error object that `catch` and `finally` do not see. `JSC__VM__notifyNeedTermination` may be called on any thread. When the script itself asks through a native function (`process.exit()` in a worker), it ends as soon as that function returns. The interrupt handler of the engine belongs to it: who needs the handler for a while puts the previous one back.
 - C code makes an error with a code through `lk_error_with_code`.
 
 ## Jobs, rejections and async context
 
 `glue/promise.c` owns them, `glue/promise.h` is what other units call.
 
+- `Atomics.waitAsync` (`glue/atomics.c`): the wait stays with the runtime that asked. The thread that notifies posts it to the event loop of that runtime with `Bun__queueJSCDeferredWorkTaskConcurrently`, and promises are settled only there. A wait does not keep the event loop alive.
 - `lk_promise_install` connects the rejection tracker. Whoever makes the runtime calls it once, before any script.
 - `lk_run_jobs` empties the job queue. An error that escapes a job is reported and the next job runs. It returns `false` when an exception is still pending, which is the termination. `lk_run_jobs_function` is the same for JavaScript: the `drain` argument of `initializeNextTickQueue`.
 - `JSC__JSGlobalObject__drainMicrotasks` is a whole checkpoint: scheduled ticks, jobs, and the ticks that the jobs scheduled.
@@ -207,6 +207,13 @@ The engine writes to an ordinary property without asking the class of the object
 - A module of `vm.Module` is taken out of the list that the engine keeps for each realm, and belongs to an object. So it goes when its importers, its namespace and its code are gone. `import.meta` is found by the name of the module, which therefore ends with `\x01` and a number. `error_file_of` cuts that off.
 - A `timeout` and `breakOnSigint` replace the interrupt handler for the run and ask the one before. The engine asks after some thousand steps, never in the middle of a native wait.
 - The hooks for `import()`, `eval` and promises are set when `node:vm` is loaded.
+## `ShadowRealm`
+
+`glue/language.c`. The realm of a `ShadowRealm` is a realm of Bun with all of its globals (`lk_realm_create_shadow`, `glue/vm.c`), or a context of `node:vm` when a context makes it, with the same rule for code from strings and no callback for `import()`. Making one while the program runs leaves the hooks of the engine as they are.
+
+- `evaluate` is an indirect `eval` there. A relative `import()` in that code, and `importValue`, start from the folder of the entry point, as in Bun.
+- A wrapped function is a callable of its own class. Primitives pass as they are and functions are wrapped again, everything else is a `TypeError`. What the other side throws arrives as a `TypeError` with its text, never as the value.
+
 ## Module mocks
 
 `glue/module_mock.c` has `mock.module()`, and the functions of `vi` and `jest` that mock modules. A mock is registered with the virtual modules of `glue/plugins.c`, under the key that the loader has for the module.
@@ -242,7 +249,7 @@ bun src/quickjs/tests/builtins/run.ts     # compiles every module of src/js, run
 
 ## Changing the engine
 
-A change is one patch in `patches/`, made against the original files, with a test that fails without it. `engine/` is always the original plus all patches in order.
+A change is one patch in `patches/`, made against the original files, with a test that fails without it. `engine/` is always the original plus all patches in order. A patch adds nothing to `quickjs-atom.h`: the bytecode of `Iterator.zip` and the other functions that come compiled refers to atoms by number. A function of a table can have a plain string for its name.
 
 | Patch | Why |
 |---|---|
@@ -260,5 +267,12 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0012-nan-index.patch` | `NaN` is a numeric index of a typed array, so it never reaches the prototype. Strict code that assigns to such a name in a `with` whose binding is gone gets its `ReferenceError` |
 | `0013-string-length.patch` | A text that would get longer than 2^30 − 1 characters is a `RangeError: Out of memory`, as in JavaScriptCore. For `a + b` it was an error that `catch` does not see |
 | `0014-immutable-prototype.patch` | An object can refuse another prototype, as `EventTarget.prototype` does (`immutablePrototype` of a schema). The rule was tied to the `Object.prototype` of the realm that runs, now that of every realm keeps its own. The message is the one of JavaScriptCore |
+| `0017-ignored-assignment.patch` | Assigning to an accessor without a setter can do nothing, in strict mode either: `JS_SetIgnoresAssignment`. JavaScriptCore has such accessors, and `Cookie` and `MIMEType` use them. Inside the engine the property is an accessor that is writable. Defining it again ends that if it is configurable, as in JavaScriptCore, but so does `Object.seal()`, which there does not |
 | `0015-for-await-close.patch` | A `for await` loop whose body throws waits for `return()` of the iterator before the error goes on, so `finally` of an async generator has run by then. The result of the call was dropped, and if it rejected, that was reported as unhandled. An iterator whose `next()` failed is not closed. One without `Symbol.asyncIterator` is closed when a value of it rejects |
 | `0016-refused-writes.patch` | A refused assignment, definition or deletion has the message of JavaScriptCore: `Attempted to assign to readonly property.` Programs and Node's tests compare it |
+| `0022-regexp-legacy.patch` | `RegExp.$1` to `$9`, `lastMatch`, `lastParen`, `leftContext`, `rightContext`, `input` and `multiline`, per realm, as in Bun. A match keeps only the text, the pattern and where it began. The captures are found again when a property is read |
+| `0017-error-texts.patch` | Errors of the engine say what they say in Bun: `Cannot convert a symbol to a string`, `Attempted to assign to readonly property.`, `Array.prototype.map callback must be a function`. Bun's tests and other programs compare them. Texts that quote the source (`evaluating 'a.b'`) are still those of quickjs-ng |
+| `0018-module-completion.patch` | A module that is compiled with `JS_EVAL_FLAG_COMPLETION` keeps the value of its last statement, as a script does. `bun -p` prints it |
+| `0019-atomics-wait-async.patch` | `Atomics.waitAsync` asks the host (`JS_SetAtomicsWaitAsync`), and `Atomics.notify` can wake a waiter that is no blocked thread. `glue/atomics.c` does the rest |
+| `0020-normalization.patch` | `normalize()` keeps U+11A7 after a Hangul syllable. It was taken for a trailing consonant and dropped in NFC and NFKC. Refused memory leaves no buffer behind |
+| `0021-module-using.patch` | A function declaration of a module can read a `using` declaration of the module. It read `undefined`: the name was a local of the module body, and function declarations are made before the body runs, in another call of the module function. The name is now a module binding like a `const`, and a hidden local holds the value that is disposed of. Bun leaves `using` to the engine |

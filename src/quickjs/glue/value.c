@@ -1803,3 +1803,37 @@ LkValue JSFunction__createFromZig(JSContext *ctx, const BunString *name, LkHostF
     }
     return lk_own(ctx, function);
 }
+
+/// A function of Rust that carries a pointer of its own, which `Bun__FFIFunction_getDataPtr` reads back.
+LkValue Bun__CreateFFIFunctionWithDataValue(JSContext *ctx, const EncodedSlice *symbol_name, uint32_t arg_count, LkHostFunction *implementation, void *data)
+{
+    JSValue function = lk_new_host_function(ctx, "", (int)arg_count, implementation, false);
+    if (JS_IsException(function))
+        return LK_EMPTY;
+    if (symbol_name) {
+        JSValue text = lk_from_slice(ctx, *symbol_name);
+        if (JS_IsException(text) || JS_DefinePropertyValue(ctx, function, JS_ATOM_name, text, JS_PROP_CONFIGURABLE) < 0) {
+            JS_FreeValue(ctx, function);
+            return LK_EMPTY;
+        }
+    }
+    LkHostFunctionData *slot = JS_GetOpaque(function, lk_runtime(ctx)->host_function_class);
+    slot->data = data;
+    slot->carries_data = true;
+    return lk_own(ctx, function);
+}
+
+/// Null for a value that is no function of `Bun__CreateFFIFunctionWithDataValue`.
+void *Bun__FFIFunction_getDataPtr(LkValue function)
+{
+    LkHostFunctionData *slot = JS_GetOpaque(lk_decode(function), lk_thread_runtime->host_function_class);
+    return slot ? slot->data : NULL;
+}
+
+/// Does nothing for a value that is no function of `Bun__CreateFFIFunctionWithDataValue`.
+void Bun__FFIFunction_setDataPtr(LkValue function, void *data)
+{
+    LkHostFunctionData *slot = JS_GetOpaque(lk_decode(function), lk_thread_runtime->host_function_class);
+    if (slot && slot->carries_data)
+        slot->data = data;
+}

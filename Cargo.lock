@@ -217,6 +217,7 @@ dependencies = [
  "bun_react_compiler",
  "bun_sema",
  "bun_sema_driver",
+ "bun_sort",
  "bun_trim",
 ]
 
@@ -868,6 +869,7 @@ dependencies = [
  "bun_sema_standalone",
  "bun_sys",
  "bun_wyhash",
+ "bun_zstd_decoder",
  "libc",
 ]
 
@@ -1843,6 +1845,7 @@ dependencies = [
  "bun_core",
  "bun_hash",
  "bun_paths",
+ "bun_resolve_builtins",
  "bun_sema_standalone",
  "bun_sort",
  "bun_threading",
@@ -1989,7 +1992,6 @@ dependencies = [
  "bun_hash",
  "bun_highway",
  "bun_io",
- "bun_opaque",
  "bun_parsers",
  "bun_paths",
  "bun_semver",
@@ -2079,6 +2081,7 @@ version = "0.0.0"
 dependencies = [
  "bitflags",
  "bstr",
+ "bun_alloc",
  "bun_analytics",
  "bun_boringssl",
  "bun_boringssl_sys",

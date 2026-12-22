@@ -103,7 +103,7 @@ enum {
 
 #define ERROR_DEFAULT_LIMIT 10
 #define ERROR_THROW_LIMIT 100
-#define ERROR_STACK_OVERFLOW_TEXT "Maximum call stack size exceeded"
+#define ERROR_STACK_OVERFLOW_TEXT "Maximum call stack size exceeded."
 #define ERROR_TOO_LONG_TEXT "The error message exceeds the maximum string length"
 #define ERROR_ABORT_TEXT "The operation was aborted"
 
@@ -653,6 +653,17 @@ static JSValue error_shown_file(JSContext *ctx, JSValue text)
     JSValue name = js_sub_string(ctx, JS_VALUE_GET_STRING(text), 0, shown - 1);
     JS_FreeValue(ctx, text);
     return name;
+}
+
+/// For an error of native code that shows none of the frames it was made under. The first read makes `stack`.
+void lk_error_give_empty_stack(JSContext *ctx, JSValueConst error)
+{
+    JSValue holder = error_trace_create(ctx, (ErrorWalk){ 0 }, 0);
+    if (JS_IsException(holder)) {
+        error_drop_pending(ctx);
+        return;
+    }
+    error_set_trace(ctx, error, holder, true);
 }
 
 static void error_give_stack(JSContext *ctx, JSValueConst error, const char *file, int line, int column, bool skip_first)
@@ -1585,10 +1596,16 @@ LkValue JSC__VM__terminationException(JSRuntime *rt)
     return lk_own_runtime(lk_runtime_of(rt), js_dup(error_runtime(rt)->termination_cell));
 }
 
-/// Other threads call this one.
+/// Other threads call this one. A script that asks for its own end does not get to its next statement: with the counters
+/// at zero, `lk_call_native` looks for an interrupt when the function that asked returns.
 void JSC__VM__notifyNeedTermination(JSRuntime *rt)
 {
     atomic_store_explicit(&error_runtime(rt)->trap, true, memory_order_release);
+    if (!lk_thread_runtime || lk_thread_runtime->rt != rt)
+        return;
+    struct list_head *element;
+    list_for_each(element, &rt->context_list)
+        list_entry(element, JSContext, link)->interrupt_counter = 0;
 }
 
 void JSC__JSGlobalObject__throwTerminationException(JSContext *ctx)
@@ -1760,7 +1777,7 @@ static JSValue error_out_of_memory(JSContext *ctx)
 
 static JSValue error_stack_overflow(JSContext *ctx)
 {
-    return error_of_resource(ctx, ERROR_STACK_OVERFLOW_TEXT ".", ERROR_TYPE_STACK_OVERFLOW);
+    return error_of_resource(ctx, ERROR_STACK_OVERFLOW_TEXT, ERROR_TYPE_STACK_OVERFLOW);
 }
 
 /// The caller throws or rejects with the result, so a text that is too long is replaced.

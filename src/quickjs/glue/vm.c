@@ -66,8 +66,10 @@ LK_JS_CALL void Bun__ConsoleObject__takeHeapSnapshot(JSContext *ctx);
 
 void JSC__VM__notifyNeedTermination(JSRuntime *rt);
 void lk_error_install(JSContext *ctx);
+void lk_atomics_install(JSRuntime *rt);
 
 bool json_install(JSContext *ctx);
+bool collation_install(JSContext *ctx);
 
 void lk_module_install(JSContext *ctx);
 void lk_module_clear(JSContext *ctx);
@@ -92,6 +94,8 @@ LkValue createProcessObject(JSContext *ctx);
 LkValue ProcessBindingConstants__create(JSContext *ctx);
 LkValue CryptoObject__create(JSContext *ctx);
 LkValue createJSDOMFileConstructor(JSContext *ctx);
+uint32_t Bun__Bindgen__DomContextNative__generateIdentifier(void);
+JSContext *lk_node_vm_create_shadow(JSContext *from);
 
 /// The table of `globalThis`: what ZigGlobalObject.lut.txt lists, in its order. Each entry names the function of another
 /// unit by the last part of its name in C++. `$natives` has the same entries, and what only the built-in modules read.
@@ -217,6 +221,7 @@ static const LkLazyProperty vm_globals[] = { VM_GLOBALS(F, F, V, V, O, C) };
 
 #define L(name, setter) { #name, LK_LAZY_LIVE, VM_CALLABLE, 0, .live = { Bun__Bindgen__GlobalScopeMemberFunction__##name, Bun__Bindgen__GlobalScopeMemberFunction__##setter } }
 static const LkLazyProperty vm_more_globals[] = {
+    { "ShadowRealm", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = lk_shadow_realm_constructor },
     { "console", LK_LAZY_OBJECT, VM_HIDDEN, 0, .object = LK_REALM_CONSOLE },
     L(onmessage, setOnmessage),
     L(onerror, setOnerror),
@@ -234,6 +239,7 @@ typedef struct VmRuntime {
     bool is_small;
     JSClassID holder_class;
     JSContext *realm;
+    JSContext *lasting_realm;
     uint32_t locks;
     uint32_t last_serial;
     uint32_t patience;
@@ -854,6 +860,15 @@ bool lk_lazy_is_made(JSContext *ctx, JSValueConst object, JSAtom name)
     return slot && slot->state == VM_SLOT_MADE;
 }
 
+bool lk_lazy_has_waiting(JSContext *ctx, JSValueConst object)
+{
+    VmHolder *holder = vm_holder(ctx->rt, object);
+    for (uint32_t i = 0; holder && i < holder->count; i++)
+        if (holder->slots[i].state == VM_SLOT_WAITING && (holder->slots[i].flags & JS_PROP_ENUMERABLE))
+            return true;
+    return false;
+}
+
 int lk_lazy_define(JSContext *ctx, JSValueConst object, const LkLazyProperty *properties, uint32_t count)
 {
     JSObject *target = JS_VALUE_GET_OBJ(object);
@@ -1152,6 +1167,12 @@ void JSC__VM__drainMicrotasks(JSRuntime *rt)
     lk_run_jobs(rt);
 }
 
+/// No script of this thread runs from now on.
+void lk_forbid_execution(JSRuntime *rt)
+{
+    vm_runtime(rt)->forbids_execution = true;
+}
+
 bool JSC__VM__executionForbidden(JSRuntime *rt)
 {
     return vm_runtime(rt)->forbids_execution;
@@ -1236,6 +1257,12 @@ JSContext *lk_realm_default(JSContext *ctx)
     return vm_realm(ctx)->is_bun ? ctx : vm_runtime(ctx->rt)->realm;
 }
 
+bool lk_realm_is_main(JSContext *ctx)
+{
+    const VmRealm *realm = vm_realm(ctx);
+    return realm->is_bun && !realm->derived_from;
+}
+
 bool lk_realm_is_retired(JSContext *ctx)
 {
     return lk_context(ctx)->is_retired;
@@ -1243,7 +1270,8 @@ bool lk_realm_is_retired(JSContext *ctx)
 
 void lk_realm_derive(JSContext *derived, JSContext *from)
 {
-    vm_realm(derived)->derived_from = vm_realm(lk_realm_default(from))->serial;
+    const VmRealm *maker = vm_realm(lk_realm_default(from));
+    vm_realm(derived)->derived_from = maker->derived_from ? maker->derived_from : maker->serial;
 }
 
 bool lk_realm_is_for_eval(JSContext *ctx)
@@ -2110,9 +2138,13 @@ static bool vm_define_globals(JSContext *ctx)
         && lk_lazy_define(ctx, global, vm_more_globals, countof(vm_more_globals)) >= 0;
 }
 
-static JSContext *vm_create_realm(JSRuntime *rt, uint32_t identifier)
+/// Without the default realm there is no program, so a failure ends the process. Any other realm is NULL then, with the
+/// exception pending if there is one.
+static JSContext *vm_create_realm(JSRuntime *rt, uint32_t identifier, bool is_default)
 {
     JSContext *ctx = lk_context_create(rt, lk_runtime_of(rt)->bun_vm);
+    if (!ctx && !is_default)
+        return NULL;
     if (!ctx)
         vm_give_up(NULL, "allocate JavaScript global object. Did your computer run out of memory?");
     LkRuntime *runtime = lk_runtime_of(rt);
@@ -2122,14 +2154,105 @@ static JSContext *vm_create_realm(JSRuntime *rt, uint32_t identifier)
     realm->dom_context = Bun__Bindgen__DomContextNative__createForRealm(ctx, identifier);
     if (!vm_runtime(rt)->realm)
         vm_runtime(rt)->realm = ctx;
-    if (!json_install(ctx) || !vm_remove_engine_globals(ctx) || !vm_keep_weak_ref_targets(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx))
-        vm_give_up(ctx, "set up the JavaScript global object");
+    if (!json_install(ctx) || !collation_install(ctx) || !vm_remove_engine_globals(ctx) || !vm_keep_weak_ref_targets(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx)) {
+        if (is_default)
+            vm_give_up(ctx, "set up the JavaScript global object");
+        lk_scope_close(runtime, mark);
+        lk_context_destroy(ctx);
+        return NULL;
+    }
     lk_error_install(ctx);
     lk_module_install(ctx);
-    vm_runtime(rt)->realm = ctx;
-    Bun__setDefaultGlobalObject(ctx);
+    if (is_default) {
+        vm_runtime(rt)->realm = ctx;
+        Bun__setDefaultGlobalObject(ctx);
+    }
     lk_scope_close(runtime, mark);
     return ctx;
+}
+
+/// The hooks of the engine that the making of a realm sets for the whole engine instance. A realm that is made while the
+/// program runs must leave those of `node:vm`, of a compiled executable and of a running `timeout` in place.
+typedef struct VmHooks {
+    bool normalize_has_attributes;
+    bool loader_has_attributes;
+    JSModuleNormalizeFunc *normalize;
+    JSModuleLoaderFunc *loader;
+    JSModuleCheckSupportedImportAttributes *check_attributes;
+    void *loader_opaque;
+    JSDynamicImportFunc *dynamic_import;
+    void *dynamic_import_opaque;
+    JSDynamicCodeHooks dynamic_code;
+    void *dynamic_code_opaque;
+    JSInterruptHandler *interrupt;
+    void *interrupt_opaque;
+} VmHooks;
+
+static VmHooks vm_hooks_save(const JSRuntime *rt)
+{
+    return (VmHooks){
+        .normalize_has_attributes = rt->module_normalize_has_attr,
+        .loader_has_attributes = rt->module_loader_has_attr,
+        .normalize = rt->normalize_u.module_normalize_func,
+        .loader = rt->u.module_loader_func,
+        .check_attributes = rt->module_check_attrs,
+        .loader_opaque = rt->module_loader_opaque,
+        .dynamic_import = rt->dynamic_import,
+        .dynamic_import_opaque = rt->dynamic_import_opaque,
+        .dynamic_code = rt->dynamic_code_hooks,
+        .dynamic_code_opaque = rt->dynamic_code_hooks_opaque,
+        .interrupt = rt->interrupt_handler,
+        .interrupt_opaque = rt->interrupt_opaque,
+    };
+}
+
+static void vm_hooks_restore(JSRuntime *rt, const VmHooks *hooks)
+{
+    rt->module_normalize_has_attr = hooks->normalize_has_attributes;
+    rt->module_loader_has_attr = hooks->loader_has_attributes;
+    rt->normalize_u.module_normalize_func = hooks->normalize;
+    rt->u.module_loader_func = hooks->loader;
+    rt->module_check_attrs = hooks->check_attributes;
+    rt->module_loader_opaque = hooks->loader_opaque;
+    rt->dynamic_import = hooks->dynamic_import;
+    rt->dynamic_import_opaque = hooks->dynamic_import_opaque;
+    rt->dynamic_code_hooks = hooks->dynamic_code;
+    rt->dynamic_code_hooks_opaque = hooks->dynamic_code_opaque;
+    JS_SetInterruptHandler(rt, hooks->interrupt, hooks->interrupt_opaque);
+}
+
+/// A realm of Bun beside the default one. NULL if it cannot be made, with the exception pending if there is one.
+static JSContext *vm_create_other_realm(JSRuntime *rt, uint32_t identifier)
+{
+    VmHooks hooks = vm_hooks_save(rt);
+    JSContext *ctx = vm_create_realm(rt, identifier, false);
+    vm_hooks_restore(rt, &hooks);
+    return ctx;
+}
+
+JSContext *lk_realm_create_shadow(JSContext *from)
+{
+    if (!vm_realm(from)->is_bun)
+        return lk_node_vm_create_shadow(from);
+    JSContext *ctx = vm_create_other_realm(from->rt, Bun__Bindgen__DomContextNative__generateIdentifier());
+    if (ctx)
+        lk_realm_derive(ctx, from);
+    else if (!JS_HasException(from))
+        JS_ThrowOutOfMemory(from);
+    return ctx;
+}
+
+/// A second realm with the globals of Bun does not become the default one: what is loaded into it is not a test file's,
+/// and lives as long as the runtime, through `bun test --isolate`.
+JSContext *lk_realm_lasting(JSContext *ctx)
+{
+    VmRuntime *vm = vm_runtime(ctx->rt);
+    if (!vm->lasting_realm) {
+        vm->lasting_realm = vm_create_other_realm(ctx->rt, VM_CONTEXT_OF_MACROS);
+        if (!vm->lasting_realm)
+            vm_give_up(ctx, "set up the JavaScript global object");
+    }
+    return vm->lasting_realm;
 }
 
 JSContext *Zig__GlobalObject__create(int32_t context_id, bool mini_mode, bool eval_mode, uint8_t worker_kind)
@@ -2142,7 +2265,8 @@ JSContext *Zig__GlobalObject__create(int32_t context_id, bool mini_mode, bool ev
     lk_measure_stack(rt);
     JS_SetCanBlock(rt, true);
     lk_promise_install(rt);
-    return vm_create_realm(rt, context_id == VM_CONTEXT_OF_MACROS || context_id > 1 ? context_id : 1);
+    lk_atomics_install(rt);
+    return vm_create_realm(rt, context_id == VM_CONTEXT_OF_MACROS || context_id > 1 ? context_id : 1, true);
 }
 
 /// The realm of the next test file of `bun test --isolate`, in place of `old`. Addons outlive a realm: when unit `napi`
@@ -2150,7 +2274,7 @@ JSContext *Zig__GlobalObject__create(int32_t context_id, bool mini_mode, bool ev
 JSContext *Zig__GlobalObject__createForTestIsolation(JSContext *old)
 {
     uint32_t identifier = Bun__Bindgen__DomContextNative__giveUpIdentifier(vm_realm(old)->dom_context);
-    JSContext *ctx = vm_create_realm(old->rt, identifier);
+    JSContext *ctx = vm_create_realm(old->rt, identifier, true);
     lk_process_share_env(ctx, old);
     lk_plugins_clear(old);
     lk_module_clear(old);
@@ -2197,12 +2321,21 @@ void JSC__JSGlobalObject__reload(JSContext *ctx)
         vm_collect(ctx->rt);
 }
 
-void Zig__GlobalObject__prepareForDestruction(JSContext *ctx)
+static void vm_prepare_for_destruction(JSContext *ctx)
 {
     const void *dom_context = vm_realm(ctx)->dom_context;
     lk_discard_jobs(ctx);
     Bun__Bindgen__DomContextNative__markTerminating(dom_context);
     Bun__Bindgen__DomContextNative__prepareForDestruction(ctx, dom_context);
+}
+
+/// The lasting realm stops with the default one, while the event loop still waits for what the two close.
+void Zig__GlobalObject__prepareForDestruction(JSContext *ctx)
+{
+    JSContext *lasting = vm_runtime(ctx->rt)->lasting_realm;
+    vm_prepare_for_destruction(ctx);
+    if (lasting)
+        vm_prepare_for_destruction(lasting);
 }
 
 void Zig__GlobalObject__forbidExecution(JSContext *ctx)
@@ -2211,7 +2344,7 @@ void Zig__GlobalObject__forbidExecution(JSContext *ctx)
     lk_module_clear(ctx);
     if (JS_HasException(ctx))
         JS_FreeValue(ctx, JS_GetException(ctx));
-    vm_runtime(ctx->rt)->forbids_execution = true;
+    lk_forbid_execution(ctx->rt);
     JSC__VM__notifyNeedTermination(ctx->rt);
 }
 
@@ -2284,12 +2417,20 @@ static void vm_destroy(JSContext *ctx)
     JSRuntime *rt = ctx->rt;
     LkRuntime *runtime = lk_runtime_of(rt);
     const void *dom_context = vm_realm(ctx)->dom_context;
+    JSContext *lasting = vm_runtime(rt)->lasting_realm;
+    const void *lasting_dom_context = lasting ? vm_realm(lasting)->dom_context : NULL;
     Bun__Bindgen__DomContextNative__ref(dom_context);
     runtime->settling = false;
+    if (lasting) {
+        Bun__Bindgen__DomContextNative__ref(lasting_dom_context);
+        lk_context_destroy(lasting);
+    }
     lk_context_destroy(ctx);
     if (rt->current_stack_frame)
         vm_finalize_below_frames(runtime);
     lk_runtime_destroy(rt);
+    if (lasting)
+        Bun__Bindgen__DomContextNative__deref(lasting_dom_context);
     Bun__Bindgen__DomContextNative__deref(dom_context);
 }
 

@@ -1,6 +1,7 @@
 #include "harness.h"
 #include "../glue/error.c"
 #include "../glue/node_vm.c"
+#include "../glue/language.c"
 
 static bool is_forbidden;
 static uint8_t strings_mode;
@@ -59,6 +60,11 @@ uint8_t Bun__codeGenerationFromStrings(void)
     return strings_mode;
 }
 
+bool collation_install(JSContext *ctx)
+{
+    return true;
+}
+
 bool json_install(JSContext *context)
 {
     return true;
@@ -71,6 +77,16 @@ void lk_realm_derive(JSContext *derived, JSContext *from)
 JSContext *lk_realm_default(JSContext *context)
 {
     return ctx;
+}
+
+JSContext *lk_realm_create_shadow(JSContext *from)
+{
+    return lk_node_vm_create_shadow(from);
+}
+
+LkValue LK_JS_CALL BunObject_getter_main(JSContext *context)
+{
+    return lk_own(context, JS_NewString(context, "/project/main.js"));
 }
 
 LkValue lk_private_symbol(JSRuntime *runtime, LkPrivateName name)
@@ -279,10 +295,24 @@ static void realms(void)
     IS("gone.deref()", "undefined");
 }
 
+static void shadow_realms_of_contexts(void)
+{
+    IS("runInNewContext('typeof ShadowRealm')", "function");
+    IS("runInNewContext('new ShadowRealm().evaluate(\"6 * 7\")')", "42");
+    CHECK(holds("(names => runInNewContext('new ShadowRealm()').evaluate(names) === runInNewContext(names))('Object.getOwnPropertyNames(globalThis).sort().join()')"));
+    CHECK(holds("runInContext('new ShadowRealm()', createContext({ outer: 1 })).evaluate('typeof outer') === 'undefined'"));
+    CHECK(holds("(wrapped => wrapped(20, 22) === 42)(runInNewContext('new ShadowRealm().evaluate(\"(a, b) => a + b\")'))"));
+    js("var sealed = runInContext('new ShadowRealm()', createContext({}, { codeGeneration: { strings: false } }))");
+    IS("String(failure(() => sealed.evaluate('1')))", "EvalError: Code generation from strings disallowed for this context");
+    strings_mode = 1;
+    IS("String(failure(() => runInNewContext('new ShadowRealm()').evaluate('1')))", "EvalError: Code generation from strings disallowed for this context");
+    strings_mode = 0;
+}
+
 static void errors_of_scripts(void)
 {
     js("var c = createContext({})");
-    IS("top(failure(() => new Script('var a = 1;\\nvar b = %;', { filename: 'x.js' })), 5)", "x.js:2|var b = %;|        ^||SyntaxError: unexpected token in expression: '%'");
+    IS("top(failure(() => new Script('var a = 1;\\nvar b = %;', { filename: 'x.js' })), 5)", "x.js:2|var b = %;|        ^||SyntaxError: Unexpected token '%'");
     IS("top(failure(() => new Script('var a = 1;\\nvar b = %;', { filename: 'x.js', lineOffset: 10, columnOffset: 5 })), 3)", "x.js:12|var b = %;|        ^");
     IS("top(failure(() => new Script('  %', { columnOffset: 5 })), 3)", "evalmachine.<anonymous>:1|  %|  ^");
     IS("top(failure(() => new Script('1;\\n%', { lineOffset: -5 })), 3)", "evalmachine.<anonymous>:-3|%|^");
@@ -610,6 +640,7 @@ static void garbage(void)
 }
 
 RUN_TESTS({ "setup", setup }, { "names", names }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
+    { "shadow realms of contexts", shadow_realms_of_contexts },
     { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "time limits", time_limits }, { "own queue", own_queue },
     { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },
     { "module contexts", module_contexts }, { "module meta", module_meta }, { "synthetic modules", synthetic_modules }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "garbage", garbage })

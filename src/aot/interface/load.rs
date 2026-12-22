@@ -2,7 +2,7 @@
 pub mod source_provider;
 
 pub(crate) mod data_modules {
-    pub(crate) use crate::linked::bun_aot_parse_json as parse_json;
+    pub(crate) use crate::linked_compiler::bun_aot_parse_json as parse_json;
 }
 
 pub(crate) mod loaders {

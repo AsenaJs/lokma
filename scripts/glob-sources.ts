@@ -110,7 +110,6 @@ const patterns = {
       "src/jsc/bindings/*.cpp",
       "src/jsc/bindings/Bindgen/*.cpp",
       "src/jsc/bindings/webcore/*.cpp",
-      "src/jsc/bindings/webcore/streams/*.cpp",
       "src/jsc/bindings/sqlite/*.cpp",
       "src/jsc/bindings/node/*.cpp",
       "src/jsc/bindings/v8/*.cpp",
@@ -146,7 +145,6 @@ const patterns = {
       "packages/bun-usockets/src/*.cpp",
       "packages/bun-usockets/src/crypto/*.cpp",
     ],
-    exclude: ["src/jsc/bindings/highway_strings_testing.cpp"],
   },
   /** the native tests of the AoT compiler that ask bun's table of built-ins: compiled like `cxx`, linked into testaot alone */
   aotNativeTests: {

@@ -1157,9 +1157,21 @@ pub struct TypeChecked<'a, 'i> {
     /// `None`: nothing is bundled.
     pub root_dir: Option<&'a [u8]>,
     /// Of a module specifier. `None`: only types are imported, and no option names it.
-    pub linkage_of: &'i (dyn Fn(&[u8]) -> Option<bun_sema::check::Linkage> + Sync),
+    pub linkage_of: &'i (dyn Fn(&[u8]) -> Option<Linkage> + Sync),
     /// For the check to fill, if it emits declaration files.
     pub declared_exports: &'i mut Vec<DeclaredExports>,
+}
+
+#[cfg(not(bun_no_code_tools))]
+pub use bun_sema::check::Linkage;
+
+/// As in the type checker, which is not in this build.
+#[cfg(bun_no_code_tools)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Linkage {
+    Bundled,
+    /// From a package: the specifier stays an import.
+    External,
 }
 
 /// The values that `import` gets from the declaration file of an entry point. The linker names them in its output

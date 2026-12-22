@@ -903,7 +903,8 @@ static bool module_mock_is_of_unready_variable(JSContext *ctx, JSValueConst erro
     JSValue message = JS_IsError(error) ? JS_GetPropertyStr(ctx, error, "message") : JS_UNDEFINED;
     LkStringView name_view, message_view;
     bool is_unready = lk_view(ctx, name, &name_view) && lk_view(ctx, message, &message_view)
-        && module_mock_has_prefix(&name_view, "ReferenceError") && module_mock_contains(&message_view, "not initialized");
+        && module_mock_has_prefix(&name_view, "ReferenceError") && module_mock_has_prefix(&message_view, "Cannot access ")
+        && (module_mock_contains(&message_view, "before initialization.") || module_mock_contains(&message_view, "uninitialized variable."));
     JS_FreeValue(ctx, name);
     JS_FreeValue(ctx, message);
     return is_unready;

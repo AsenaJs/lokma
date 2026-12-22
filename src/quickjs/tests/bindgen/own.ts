@@ -7,14 +7,10 @@ import shapes from "./shapes.json";
 declare const native: any;
 const describe = describeAlways.skipIf(false);
 const it = itAlways.skipIf(false);
-/** The engine has no accessor that ignores an assignment and shows no setter: `ignoresAssignment` has one here. */
-const showsSetter = /^prototype (essence|params): set /;
 
 describe("the classes of the Web APIs look as in Bun", () => {
   it.each(classes)("%s", name => {
-    const seen = shapeOf(native.classes[name]);
-    const isKnown = (line: string) => name === "MIMEType" && showsSetter.test(line);
-    expect(seen.filter(line => !isKnown(line))).toEqual((shapes as Record<string, string[]>)[name]);
+    expect(shapeOf(native.classes[name])).toEqual((shapes as Record<string, string[]>)[name]);
   });
 });
 
@@ -336,6 +332,35 @@ describe("what the classes of node:crypto use", () => {
     for (const receiver of [key, {}, new Proxy(key, {})]) expect(Reflect.set(key, "usage", 1, receiver)).toBe(true);
     expect(key.usage).toBe(4);
     expect(typeof Object.getOwnPropertyDescriptor(Key.prototype, "usage")!.set).toBe("function");
+  });
+
+  it("ignoresAssignment: true has no setter, and assigning does nothing in strict mode either", () => {
+    "use strict";
+    const key = new Key(4);
+    key.fixed = 1;
+    class Sub extends Key {}
+    const sub = new Sub(5);
+    sub.fixed = 1;
+    expect([key.fixed, sub.fixed]).toEqual([4, 5]);
+    for (const receiver of [key, {}, new Proxy(key, {})]) expect(Reflect.set(key, "fixed", 1, receiver)).toBe(false);
+    expect(Object.keys(key)).toEqual(["bits"]);
+    expect(Object.getOwnPropertyDescriptor(Key.prototype, "fixed")!.set).toBeUndefined();
+    expect(() => (key.bits = 1)).toThrow(TypeError);
+  });
+
+  it("ignoresAssignment: true belongs to the property, not to its getter, and ends when it is defined again", () => {
+    "use strict";
+    const key = new Key(4);
+    const fixed = Object.getOwnPropertyDescriptor(Key.prototype, "fixed")!;
+    expect("writable" in fixed).toBe(false);
+    const other = Object.defineProperty({} as any, "x", { get: fixed.get });
+    expect(() => (other.x = 1)).toThrow(TypeError);
+    const copy = Object.create(null, { fixed });
+    expect(() => (copy.fixed = 1)).toThrow(TypeError);
+    key.fixed = 1;
+    Object.defineProperty(Key.prototype, "fixed", fixed);
+    expect(() => (key.fixed = 1)).toThrow(TypeError);
+    expect(key.fixed).toBe(4);
   });
 
   it("a webIDL function that rejects gives a pending promise once the context has stopped", async () => {

@@ -551,6 +551,28 @@ static void another_thread_stops_a_loop(void)
     TopExceptionScope__destruct(&scope_storage);
 }
 
+static LkValue asks_for_the_end(JSContext *context, LkCallFrame *frame)
+{
+    JSC__VM__notifyNeedTermination(JS_GetRuntime(context));
+    if (!frame->argc)
+        return LK_TRUE;
+    JS_Throw(context, lk_dup(frame->argv[0]));
+    return LK_EMPTY;
+}
+
+static void a_script_ends_where_it_asks_to(void)
+{
+    give_function("end", asks_for_the_end);
+    js("globalThis.seen = ''");
+    CHECK(js("try { end(); seen += 'on' } catch { seen += 'catch' } finally { seen += 'finally' }") == LK_EMPTY);
+    CHECK(JSC__JSGlobalObject__hasPendingTerminationException(ctx));
+    CHECK(Bun__VM__takeTerminationOutsideScript(ctx) && forbidden());
+    CHECK(js("try { end(1) } catch { seen += 'catch' }; seen += 'on'") == LK_EMPTY);
+    CHECK(Bun__VM__takeTerminationOutsideScript(ctx) && forbidden());
+    IS("seen", "");
+    CHECK(js("seen + 'again'") != LK_EMPTY);
+}
+
 static void reports_what_a_callback_throws(void)
 {
     bool is_stopped = false;
@@ -1003,7 +1025,7 @@ static void describes_an_error_for_rust(void)
         { "new URIError('')", 6 }, { "new AggregateError([])", 7 }, { "new (class A extends RangeError {})('')", 2 },
         { "(() => { try { (function f() { f() })() } catch (e) { e.message = 'changed'; return e } })()", 253 },
         { "(() => { try { (function f() { f() })() } catch (e) { e.stack; return e } })()", 253 },
-        { "new RangeError('Maximum call stack size exceeded')", 2 }, { "new RangeError('Out of memory')", 2 }, { "new InternalError('out of memory')", 0 },
+        { "new RangeError('Maximum call stack size exceeded.')", 2 }, { "new RangeError('Out of memory')", 2 }, { "new InternalError('out of memory')", 0 },
         { "Object.setPrototypeOf(new AggregateError([]), null)", 7 }, { "Object.setPrototypeOf(new Error(''), AggregateError.prototype)", 0 },
         { "(() => { Error.stackTraceLimit = 0; const e = new TypeError(''); Error.stackTraceLimit = 10; return Object.setPrototypeOf(e, null) })()", 5 },
     };
@@ -1397,6 +1419,23 @@ static void throws_for_an_argument_of_the_wrong_type(void)
     IS("thrown.message", "The \"options\" argument must be of type object. Received null");
 }
 
+static void gives_an_error_a_stack_without_frames(void)
+{
+    js("globalThis.proto = Object.create(Error.prototype); proto.name = 'NativeError'; globalThis.seen = []");
+    js("Error.prepareStackTrace = (error, sites) => { seen.push(sites.length); return 'made at the read' }");
+    LkValue prototype = js("proto");
+    LkValue error;
+    {
+        JSValue made = JS_NewObjectProtoClass(ctx, lk_decode(prototype), JS_CLASS_ERROR);
+        lk_error_give_empty_stack(ctx, made);
+        error = lk_own(ctx, made);
+    }
+    give("error", error);
+    CHECK(holds("seen.length === 0 && !('line' in error) && !('column' in error)"));
+    CHECK(holds("error.stack === 'made at the read' && seen.join() === '0'"));
+    js("delete Error.prepareStackTrace; error = proto = seen = undefined");
+}
+
 RUN_TESTS(
     { "installs", installs },
     { "throws for an argument of the wrong type", throws_for_an_argument_of_the_wrong_type },
@@ -1418,6 +1457,7 @@ RUN_TESTS(
     { "scopes see what is pending", scopes_see_what_is_pending },
     { "says whether a call has thrown", says_whether_a_call_has_thrown },
     { "a termination cannot be caught", a_termination_cannot_be_caught },
+    { "a script ends where it asks to", a_script_ends_where_it_asks_to },
     { "another thread stops a loop", another_thread_stops_a_loop },
     { "reports what a callback throws", reports_what_a_callback_throws },
     { "makes errors for Rust", makes_errors_for_rust },
@@ -1445,6 +1485,7 @@ RUN_TESTS(
     { "finds the caller of a host function", finds_the_caller_of_a_host_function },
     { "a deferred matcher fails where it was called", a_deferred_matcher_fails_where_it_was_called },
     { "a deferred matcher keeps who awaits it", a_deferred_matcher_keeps_who_awaits_it },
+    { "gives an error a stack without frames", gives_an_error_a_stack_without_frames },
     { "reads the text of functions", reads_the_text_of_functions },
     { "applies the option of the command line", applies_the_option_of_the_command_line },
     { "makes a stand-in", makes_a_stand_in },

@@ -1,8 +1,10 @@
 use bun_core::strings;
 use bun_glob::walk::Globstar;
-use bun_glob::{BunGlobWalker, detect_glob_syntax, walk};
+#[cfg(not(bun_no_code_tools))]
+use bun_glob::detect_glob_syntax;
+use bun_glob::{BunGlobWalker, walk};
 use bun_paths::Path;
-use bun_sema::util::SharedSort;
+use bun_sort::SharedSort;
 
 use crate::bundle_v2::api::JSBundler::ENTRY_POINT_IMPORTER_NAMESPACE;
 use crate::bundle_v2::{FileMap, JSBundlerPlugin};
@@ -59,6 +61,7 @@ fn is_file(file_map: Option<&FileMap>, entry: &[u8], absolute_entry: &[u8]) -> b
     file_map.is_some_and(|file_map| file_map.contains(entry)) || bun_sys::exists(absolute_entry)
 }
 
+#[cfg(not(bun_no_code_tools))]
 pub(crate) fn is_entry_pattern(
     file_map: Option<&FileMap>,
     entry: &[u8],

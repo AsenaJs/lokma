@@ -3,16 +3,16 @@
 //! The WHATWG Compression Streams spec defines five formats (`deflate`,
 //! `deflate-raw`, `gzip`, plus Bun's `brotli` / `zstd` extensions), each a
 //! `TransformStream` whose transform step feeds bytes into a codec and
-//! enqueues whatever comes out. The C++ `JSCompressionStream` /
-//! `JSDecompressionStream` cells own one `CompressionStreamCoder` via a
+//! enqueues whatever comes out. The `CompressionStream` /
+//! `DecompressionStream` objects own one `CompressionStreamCoder` via a
 //! `void*` and drive it through the `extern "C"` fns at the bottom of this
 //! file.
 //!
 //! TransformStream backpressure only applies between chunks, and one chunk can
 //! expand without bound (a few hundred bytes of brotli decode to gigabytes), so
 //! a chunk is transformed in steps of bounded output
-//! ([`CompressionStreamCoder::step`]). The C++ arm
-//! (`JSCompressionStreamShared.cpp`) delivers each step's output and steps
+//! ([`CompressionStreamCoder::step`]). The transform of
+//! `src/js/internal/webstreams/codec.ts` delivers each step's output and steps
 //! again once the consumer has room; in between, the coder keeps the chunk's
 //! unconsumed input ([`Pending`]).
 
@@ -30,7 +30,7 @@ use crate::node::node_zlib_binding::{Loan, OutputScratch, SpareCodecMemory};
 use bun_zlib::{Deflater, Inflater, deflate, inflate};
 use bun_zstd::{EndDirective, Status};
 
-/// Matches `Bun::WebStreams::CompressionFormat` in `StreamsForward.h`.
+/// The number that `src/quickjs/glue/streams_bun.c` passes for a format.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Format {
@@ -544,7 +544,7 @@ impl AsyncInput {
     }
 }
 
-// ─── extern "C" surface (called from JSCompressionStream.cpp) ──────────────
+// ─── extern "C" surface (called from streams_bun.c) ────────────────────────
 
 /// `level` (present when `has_level`) is range-checked by the caller; ignored for decompression.
 #[inline(never)]
@@ -720,7 +720,7 @@ pub(crate) unsafe extern "C" fn CompressionStreamCoder__transformInto(
 // ─── off-thread path (chunks > kAsyncCodecThreshold) ───────────────────────
 
 unsafe extern "C" {
-    /// JS-thread completion in `JSCompressionStreamShared.cpp`. The cell owns `coder` again.
+    /// JS-thread completion in `streams_bun.c`. The stream owns `coder` again.
     fn Bun__CompressionStream__deliverAsync(
         global: &JSGlobalObject,
         stream_cell: JSValue,
