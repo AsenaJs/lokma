@@ -4100,7 +4100,7 @@ impl VirtualMachine {
             return true;
         }
         let held = u32::from(self.event_loop().holds_forever_poll.get());
-        self.has_work_left_besides(held) || crate::cpp::Bun__FFI__hasThreadsafeCallbacks()
+        self.has_work_left_besides(held) || crate::event_loop::Bun__FFI__hasThreadsafeCallbacks()
     }
 
     /// Performs a hot reload: evaluates the entry point again, once the load before it has settled or can't settle anymore.
