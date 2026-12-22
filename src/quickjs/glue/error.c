@@ -430,13 +430,13 @@ static void error_walk_next(ErrorWalk *walk)
     }
 }
 
-/// `Function.prototype.call`, `apply` and `Reflect.apply`, which have no frame in the stack of the stock Bun.
+/// `Function.prototype.call`, `apply`, `Reflect.apply` and `Reflect.construct`, which have no frame in the stack of the stock Bun.
 static bool error_only_forwards(JSValueConst function)
 {
     const JSObject *object = JS_VALUE_GET_OBJ(function);
     return object->class_id == JS_CLASS_C_FUNCTION
         && (object->u.cfunc.c_function.generic == js_function_call || object->u.cfunc.c_function.generic == js_reflect_apply
-            || object->u.cfunc.c_function.generic_magic == js_function_apply);
+            || object->u.cfunc.c_function.generic == js_reflect_construct || object->u.cfunc.c_function.generic_magic == js_function_apply);
 }
 
 /// The engine's own closures have no name and are nothing that a program called.

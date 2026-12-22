@@ -385,6 +385,7 @@ static void gives_call_sites_every_method_of_v8(void)
         "sourceURL lineNumber columnNumber functionName,test.js,true,true,maker");
     IS("['call', 'apply', 'reflect'].map(how => { const made = () => new Error('x'); const via = function through() { return how === 'call' ? made.call(null) : how === 'apply' ? made.apply(null) : Reflect.apply(made, null, []) };"
        " return sites(via).map(s => s.isNative() && ['call', 'apply'].includes(s.getFunctionName())).includes(true) }).join()", "false,false,false");
+    IS("sites(function through() { return Reflect.construct(function Made() { this.e = new Error('x') }, []).e }).slice(0, 2).map(s => s.getFunctionName()).join()", "Made,through");
     IS("(() => { const p = Object.getPrototypeOf(sites()[0]); try { p.isEval.call({}) } catch (e) { return e.name + p.getEvalOrigin.call(1) } })()", "TypeErrorundefined");
 }
 
