@@ -1987,7 +1987,6 @@ dependencies = [
  "bun_hash",
  "bun_highway",
  "bun_io",
- "bun_opaque",
  "bun_parsers",
  "bun_paths",
  "bun_semver",
