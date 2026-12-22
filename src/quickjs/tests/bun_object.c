@@ -10,6 +10,11 @@ void Bun__FetchResponse_finalize(void *context)
 {
 }
 
+LkValue lk_plugin_function(JSContext *context)
+{
+    return lk_own(context, lk_new_host_function(context, "plugin", 1, NULL, false));
+}
+
 static bool sql_is_missing;
 static const char *main_value = "/entry.js";
 static char main_given[64];

@@ -639,6 +639,7 @@ void Bun__holdCommonJSFile(void *bun_vm, void *file)
 
 static bool has_plugins;
 
+#ifndef MODULE_TEST_WITH_PLUGINS
 bool Bun__hasPlugins(JSContext *realm)
 {
     return has_plugins;
@@ -667,6 +668,20 @@ JSValue lk_plugin_load(JSContext *realm, const BunString *key, const BunString *
         return JS_UNINITIALIZED;
     return lk_dup(answer);
 }
+
+JSValue lk_module_mock_require(JSContext *realm, JSValueConst name)
+{
+    give("mockedBuiltin", lk_peek(name));
+    LkValue answer = js("globalThis.mocks && mockedBuiltin in mocks ? mocks[mockedBuiltin]() : undefined");
+    js("delete globalThis.mockedBuiltin");
+    return answer == LK_UNDEFINED ? JS_UNINITIALIZED : lk_dup(answer);
+}
+
+JSValue lk_module_mock_redirect(JSContext *realm, JSValue key, JSValueConst importer)
+{
+    return key;
+}
+#endif
 
 typedef struct FakeUrl {
     LkStringImpl *path;
@@ -755,7 +770,7 @@ BunString URL__getHrefJoin(const BunString *base, const BunString *relative, boo
     if (to[0] == '/')
         snprintf(href, sizeof(href), "file://%s", to);
     else
-        snprintf(href, sizeof(href), "%.*s/%s", (int)(strrchr(from, '/') - from), from, to + 2);
+        snprintf(href, sizeof(href), "%.*s/%s", (int)(strrchr(from, '/') - from), from, to + (strncmp(to, "file:", 5) == 0 ? 7 : 2));
     return owned(href);
 }
 

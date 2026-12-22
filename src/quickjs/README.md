@@ -207,6 +207,19 @@ The engine writes to an ordinary property without asking the class of the object
 - A module of `vm.Module` is taken out of the list that the engine keeps for each realm, and belongs to an object. So it goes when its importers, its namespace and its code are gone. `import.meta` is found by the name of the module, which therefore ends with `\x01` and a number. `error_file_of` cuts that off.
 - A `timeout` and `breakOnSigint` replace the interrupt handler for the run and ask the one before. The engine asks after some thousand steps, never in the middle of a native wait.
 - The hooks for `import()`, `eval` and promises are set when `node:vm` is loaded.
+## Module mocks
+
+`glue/module_mock.c` has `mock.module()`, and the functions of `vi` and `jest` that mock modules. A mock is registered with the virtual modules of `glue/plugins.c`, under the key that the loader has for the module.
+
+- A module that is not loaded is made from what the factory returns. A name that the factory left out is `undefined` for the importer, not an error, also through `export *` and `export { name } from`. The mock and its namespace do not get the name: while the importer is linked, its request points at a second module that only has the names that were left out.
+- A module that is loaded is patched in place: the variables behind its exports get new values, `module.exports` is replaced. The mock keeps what it has overwritten. A name that a real module does not export cannot be added.
+- A module that was made from a mock takes the names of a later mock: new ones are added to it and to its namespace, and those that the later mock lacks become `undefined`. Their keys stay in `Object.keys`.
+- `require()` of a Jest mock reads no getter. The view that an import gets of it, with the value itself as `default`, is made when the first import or patch needs it. That `default` is a key of the namespace.
+- The original of a mocked module has the key with `?actual` behind it. A factory that imports or requires its own module gets that one: it runs in an async context that says which mock it belongs to. What it has imported and links to the original for that reason goes when it ends. A module that already waits for the factory is loaded a second time for it.
+- The end of a mock keeps the `require.cache` entry of a CommonJS module: the file does not run again.
+- A test file that replaces or removes the mock of a preload writes into the module that the preload's mock has made. At the end of the file that module is put back under its key with what the preload's mock exports, so that what the preload has loaded follows the mocks of later files as well.
+- After a test file, `JSMock__undoModuleMocksOfTestFile` ends its mocks and forgets what has imported them. What is still loading goes as soon as it has loaded. A factory that has not settled is given up: its module and what waits for it go at once, and their promises stay pending.
+- `tests/module_mock.c` runs the real loader, plugins and mocks together, on the files of `tests/module.c`.
 
 ## Tests
 
