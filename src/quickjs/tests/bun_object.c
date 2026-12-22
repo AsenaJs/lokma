@@ -10,17 +10,23 @@ void Bun__FetchResponse_finalize(void *context)
 {
 }
 
-static const LkLazyProperty *defined;
-static uint32_t defined_count;
 static bool sql_is_missing;
 static const char *main_value = "/entry.js";
 static char main_given[64];
 
+static int define_accessor(JSContext *context, JSValueConst object, const LkLazyProperty *property)
+{
+    JSAtom name = JS_NewAtom(context, property->name);
+    JSValue getter = lk_new_host_function(context, "get", 0, property->accessor.get, false);
+    JSValue setter = lk_new_host_function(context, "set", 1, property->accessor.set, false);
+    int result = JS_DefinePropertyGetSet(context, object, name, getter, setter, property->flags & ~JS_PROP_WRITABLE);
+    JS_FreeAtom(context, name);
+    return result;
+}
+
 /// Stands in for unit vm: every property is made at once. What is made when is the test of that unit.
 int lk_lazy_define(JSContext *context, JSValueConst object, const LkLazyProperty *properties, uint32_t count)
 {
-    defined = properties;
-    defined_count = count;
     for (uint32_t i = 0; i < count; i++) {
         const LkLazyProperty *property = &properties[i];
         LkValue value = LK_EMPTY;
@@ -34,9 +40,10 @@ int lk_lazy_define(JSContext *context, JSValueConst object, const LkLazyProperty
         case LK_LAZY_FUNCTION:
             value = lk_own(context, lk_new_host_function(context, property->name, property->length, property->function, false));
             break;
-        case LK_LAZY_LIVE:
-            value = property->live.get(context);
-            break;
+        case LK_LAZY_ACCESSOR:
+            if (define_accessor(context, object, property) < 0)
+                return -1;
+            continue;
         default:
             abort();
         }
@@ -179,7 +186,7 @@ static void test_properties_order_and_attributes(void)
                 "'cron e-w', 'cwd --w', 'color e-w', 'deflateSync e-w', 'diff e-w', 'dns e--', 'enableANSIColors e-w',"
                 "'env e--', 'escapeHTML e-w', 'fetch e--', 'file e-w', 'fileURLToPath e-w', 'gc e-w', 'gunzipSync e-w',"
                 "'gzipSync e-w', 'hash e-w', 'indexOfLine e-w', 'inflateSync e-w', 'inspect e-w', 'isMainThread e--',"
-                "'isStandaloneExecutable e--', 'jest --w', 'listen e-w', 'udpSocket e-w', 'main e-w', 'mmap e-w',"
+                "'isStandaloneExecutable e--', 'jest --w', 'listen e-w', 'udpSocket e-w', 'main e--', 'mmap e-w',"
                 "'nanoseconds e-w', 'openInEditor e-w', 'origin ---', 'version_with_sha ---', 'password e-w',"
                 "'pathToFileURL e-w', 'peek e-w', 'randomUUIDv7 e-w', 'randomUUIDv5 e-w', 'registerMacro --w', 'resolve e-w',"
                 "'resolveSync e-w', 'revision e--', 'semver e--', 'sql e-w', 'postgres e-w', 'SQL e-w', 'serve e-w', 'sha e-w',"
@@ -309,13 +316,11 @@ static void test_peek_sql_and_main(void)
     sql_is_missing = false;
 
     CHECK(holds("Bun.main === '/entry.js'"));
-    const LkLazyProperty *main_property = NULL;
-    for (uint32_t i = 0; i < defined_count; i++)
-        if (!strcmp(defined[i].name, "main"))
-            main_property = &defined[i];
-    CHECK(main_property && main_property->kind == LK_LAZY_LIVE);
-    CHECK(main_property->live.set(ctx, text(ctx, "/other.js")) == LK_UNDEFINED);
+    CHECK(holds("(d => d.get.call() === '/entry.js' && typeof d.set === 'function')(Object.getOwnPropertyDescriptor(Bun, 'main'))"));
+    js("Bun.main = '/other.js'");
     CHECK(!strcmp(main_given, "/other.js"));
+    js("Object.create(Bun).main = '/child.js'");
+    CHECK(!strcmp(main_given, "/child.js"));
 }
 
 static void test_nanoseconds(void)
