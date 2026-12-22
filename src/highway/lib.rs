@@ -645,9 +645,11 @@ pub fn memrmem16_unaligned(haystack: &[[u8; 2]], needle: &[[u8; 2]]) -> Option<u
     match_at(result)
 }
 
-/// Reverses the bytes of every 2, 4 or 8 byte group. `data.len()` is a multiple of `WIDTH`. The
-/// kernels get `data.len()` writable bytes.
-pub fn swap_bytes<const WIDTH: usize>(data: &mut [u8]) {
+/// Reverses the bytes of every group, of 2, 4 or 8 bytes. The kernels get the bytes of whole groups,
+/// all writable.
+pub fn swap_bytes<const WIDTH: usize>(groups: &mut [[u8; WIDTH]]) {
+    const { assert!(WIDTH == 2 || WIDTH == 4 || WIDTH == 8) };
+    let data = groups.as_flattened_mut();
     let (pointer, length) = (data.as_mut_ptr(), data.len());
     unsafe {
         match WIDTH {

@@ -50,6 +50,8 @@ int32_t Bun__StringDecoder__encoding(JSContext *context, LkValue value)
     for (size_t i = 0; i < countof(names); i++)
         if (!strcmp(text, names[i]))
             found = i;
+    if (!strcmp(text, "ucs2"))
+        found = 2;
     if (found < 0)
         JS_ThrowTypeError(context, "Unknown encoding: %s", text);
     JS_FreeCString(context, text);
@@ -317,17 +319,22 @@ static void is_array_looks_through_proxies(void)
 static void lists_own_properties(void)
 {
     LkValue view = js(
-        "view = new Uint8Array(2); view.first = 1; view[Symbol('mark')] = 'é';"
+        "view = new Uint8Array(2); view[Symbol('mark')] = 'é'; view.first = 1;"
         "Object.defineProperty(view, 'hidden', { value: '☃' });"
-        "Object.defineProperty(view, 'computed', { enumerable: true, get() { return this.length } }); view");
+        "Object.defineProperty(view, 'computed', { enumerable: true, get() { reads++; return this.length } });"
+        "reads = 0; view.gone = 0; delete view.gone; view");
     give("listed", JSBuffer__ownProperties(ctx, view, false));
-    CHECK(holds("JSON.stringify(listed) === '[\"first\",1,\"computed\",2,\"mark\",\"é\"]'"));
+    CHECK(holds("reads === 0 && listed.map(String).join() === 'first,first,computed,computed,mark,Symbol(mark)'"));
     give("listed", JSBuffer__ownProperties(ctx, view, true));
-    CHECK(holds("JSON.stringify(listed) === '[\"first\",1,\"hidden\",\"☃\",\"computed\",2,\"mark\",\"é\"]'"));
+    CHECK(holds("listed.map(String).join() === 'first,first,hidden,hidden,computed,computed,mark,Symbol(mark)'"));
     give("listed", JSBuffer__ownProperties(ctx, js("new Uint8Array(3)"), true));
     CHECK(holds("listed.length === 0"));
-    LkValue failing = js("failing = new Uint8Array(1); Object.defineProperty(failing, 'no', { enumerable: true, get() { throw new EvalError('no') } }); failing");
-    CHECK(JSBuffer__ownProperties(ctx, failing, false) == LK_EMPTY);
+    give("read", JSBuffer__property(ctx, view, js("'computed'")));
+    CHECK(holds("read === 2 && reads === 1"));
+    give("read", JSBuffer__property(ctx, view, js("Object.getOwnPropertySymbols(view)[0]")));
+    CHECK(holds("read === 'é'"));
+    LkValue failing = js("failing = new Uint8Array(1); Object.defineProperty(failing, 'no', { get() { throw new EvalError('no') } }); failing");
+    CHECK(JSBuffer__property(ctx, failing, js("'no'")) == LK_EMPTY);
     CHECK(threw("EvalError"));
 }
 
@@ -353,12 +360,36 @@ static void the_decoder_is_that_of_node(void)
     CHECK(holds("decoder instanceof StringDecoder && Object.prototype.toString.call(decoder) === '[object StringDecoder]'"));
     CHECK(holds("new StringDecoder('hex').encoding === 'hex' && StringDecoder('base64').encoding === 'base64'"));
     CHECK(holds("decoder.write() === 'jsStringDecoderPrototypeFunction_write' && decoder.text() === 'jsStringDecoderPrototypeFunction_text'"));
-    CHECK(holds("class Sub extends StringDecoder {}; const sub = new Sub('ucs2'); sub instanceof Sub && sub.encoding === 'ucs2'"));
+    CHECK(holds("class Sub extends StringDecoder {}; const sub = new Sub('ucs2'); sub instanceof Sub && sub.encoding === 'utf16le'"));
     CHECK(holds("Object.getPrototypeOf(Reflect.construct(StringDecoder, [], Object.assign(function () {}, { prototype: 1 }))) === StringDecoder.prototype"));
     CHECK(holds("let caught = ''; try { new StringDecoder('nope') } catch (e) { caught = e.message } caught === 'Unknown encoding: nope'"));
     CHECK(holds("let read = ''; try { StringDecoder.prototype.lastNeed } catch (e) { read = e.message } read === 'The StringDecoder.lastNeed getter can only be used on instances of StringDecoder'"));
     CHECK(JSStringDecoder__state(ctx, js("decoder")) != NULL);
     CHECK(JSStringDecoder__state(ctx, js("decoder"))->encoding == 0);
+}
+
+static void a_state_outlives_what_replaces_it(void)
+{
+    CHECK(holds("replaced = Object.create(StringDecoder.prototype); StringDecoder.call(replaced, 'hex'); true"));
+    NodeBufferDecoder *state = JSStringDecoder__state(ctx, js("replaced"));
+    CHECK(state != NULL);
+    CHECK(holds("StringDecoder.call(replaced, 'base64'); true"));
+    collect();
+    lk_scope_close(runtime, lk_scope_open(runtime));
+    CHECK(state->encoding == 7);
+    CHECK(JSStringDecoder__state(ctx, js("replaced"))->encoding == 5);
+}
+
+static void a_foreign_new_target_gets_its_own_realm(void)
+{
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    size_t mark = lk_scope_open(runtime);
+    give("OtherDecoder", lk_node_buffer_string_decoder(other));
+    give("foreign", lk_own(other, JS_Eval(other, "(function () {})", 16, "other.js", JS_EVAL_TYPE_GLOBAL)));
+    CHECK(holds("foreign.prototype = 1; Object.getPrototypeOf(Reflect.construct(StringDecoder, [], foreign)) === OtherDecoder.prototype"));
+    CHECK(holds("OtherDecoder = undefined; foreign = undefined; true"));
+    lk_scope_close(runtime, mark);
+    lk_context_destroy(other);
 }
 
 static void a_decoder_can_hang_on_another_object(void)
@@ -395,4 +426,6 @@ RUN_TESTS({ "the prototype is that of node", the_prototype_is_that_of_node },
     { "lists own properties", lists_own_properties },
     { "names encodings", names_encodings },
     { "the decoder is that of node", the_decoder_is_that_of_node },
-    { "a decoder can hang on another object", a_decoder_can_hang_on_another_object })
+    { "a decoder can hang on another object", a_decoder_can_hang_on_another_object },
+    { "a state outlives what replaces it", a_state_outlives_what_replaces_it },
+    { "a foreign new target gets its own realm", a_foreign_new_target_gets_its_own_realm })

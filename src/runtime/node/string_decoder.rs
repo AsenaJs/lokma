@@ -2,8 +2,8 @@
 //! getters, and keeps a [`StringDecoder`] in each instance.
 
 use bun_jsc::bindgen::{JsHeap, JsLocal, JsScope};
-use bun_jsc::{JSGlobalObject, JSString, JSValue, JsResult, call_check_slow};
-use bun_node_buffer::{Parts, StringDecoder};
+use bun_jsc::{JSGlobalObject, JSString, JSValue, JsResult};
+use bun_node_buffer::Parts;
 
 use crate::node::Encoding;
 use crate::node::node_buffer::{
@@ -12,10 +12,40 @@ use crate::node::node_buffer::{
 };
 use crate::webcore::encoding;
 
-unsafe extern "C" {
-    /// The state inside `this`, or inside the decoder that `StringDecoder.call(this)` hung on it.
-    /// Null if there is neither. It is valid while the object is alive.
-    safe fn JSStringDecoder__state(global: &JSGlobalObject, this: JSValue) -> *mut StringDecoder;
+mod engine {
+    use core::ptr::NonNull;
+
+    use bun_jsc::{JSGlobalObject, JSValue, JsResult, call_check_slow};
+    use bun_node_buffer::StringDecoder;
+
+    unsafe extern "C" {
+        /// The state inside `this`, or inside the decoder that `StringDecoder.call(this)` hung on it.
+        /// Null if there is neither. The engine keeps its object alive for the call.
+        safe fn JSStringDecoder__state(
+            global: &JSGlobalObject,
+            this: JSValue,
+        ) -> *mut StringDecoder;
+    }
+
+    /// Where the state of one decoder is, for the length of the host call that asked.
+    pub(super) struct State(NonNull<StringDecoder>);
+
+    impl State {
+        pub(super) fn of(global: &JSGlobalObject, this: JSValue) -> JsResult<Option<Self>> {
+            let state = call_check_slow(global, || JSStringDecoder__state(global, this))?;
+            Ok(NonNull::new(state).map(Self))
+        }
+
+        /// Runs `step` on a copy of the state and stores it back, so no reference into the object
+        /// exists. The pointer is valid and aligned: it came from the glue in this host call, which
+        /// keeps the object alive until it returns.
+        pub(super) fn update<R>(&self, step: impl FnOnce(&mut StringDecoder) -> R) -> R {
+            let mut decoder = unsafe { self.0.read() };
+            let result = step(&mut decoder);
+            unsafe { self.0.write(decoder) };
+            result
+        }
+    }
 }
 
 fn encoding_of(global: &JSGlobalObject, value: JSValue) -> JsResult<Encoding> {
@@ -43,12 +73,11 @@ extern "C" fn Bun__StringDecoder__encoding(global: &JSGlobalObject, value: JSVal
     }
 }
 
-fn state_of(global: &JSGlobalObject, this: JSValue, method: &str) -> JsResult<*mut StringDecoder> {
-    let state = call_check_slow(global, || JSStringDecoder__state(global, this))?;
-    if state.is_null() {
-        return Err(invalid_this(global, "StringDecoder", method));
+fn state_of(global: &JSGlobalObject, this: JSValue, method: &str) -> JsResult<engine::State> {
+    match engine::State::of(global, this)? {
+        Some(state) => Ok(state),
+        None => Err(invalid_this(global, "StringDecoder", method)),
     }
-    Ok(state)
 }
 
 /// Each piece is decoded by itself, and the strings are joined.
@@ -85,12 +114,9 @@ enum Step {
 }
 
 /// Runs one step on the bytes of `view_value` from `start` on, or on none.
-///
-/// The state is copied out and written back before anything else can touch the object: `state` is
-/// valid and aligned (see `JSStringDecoder__state`), and no reference to it outlives this function.
 fn run(
     global: &JSGlobalObject,
-    state: *mut StringDecoder,
+    state: &engine::State,
     view_value: Option<JSValue>,
     start: usize,
     step: Step,
@@ -109,13 +135,14 @@ fn run(
         Some(view) => view.byte_slice(),
     };
     let input = &bytes[start.min(bytes.len())..];
-    let mut decoder = unsafe { state.read() };
-    let parts = match step {
-        Step::Write => decoder.write(input),
-        Step::End => decoder.end(input),
-    };
-    unsafe { state.write(decoder) };
-    decode(global, &parts, input, decoder.encoding)
+    let (parts, encoding) = state.update(|decoder| {
+        let parts = match step {
+            Step::Write => decoder.write(input),
+            Step::End => decoder.end(input),
+        };
+        (parts, decoder.encoding)
+    });
+    decode(global, &parts, input, encoding)
 }
 
 fn expected_uint8array(global: &JSGlobalObject, value: JSValue) -> JsResult<()> {
@@ -146,7 +173,7 @@ pub(crate) fn write<'a>(
             buffer,
         ));
     }
-    run(global, state, Some(buffer), 0, Step::Write)
+    run(global, &state, Some(buffer), 0, Step::Write)
 }
 
 pub(crate) fn end<'a>(
@@ -160,7 +187,7 @@ pub(crate) fn end<'a>(
     if let Some(buffer) = buffer {
         expected_uint8array(global, buffer)?;
     }
-    run(global, state, buffer, 0, Step::End)
+    run(global, &state, buffer, 0, Step::End)
 }
 
 pub(crate) fn text<'a>(
@@ -179,7 +206,7 @@ pub(crate) fn text<'a>(
     let byte_length = view_of(global, buffer).map_or(0, |view| view.byte_len);
     match usize::try_from(offset) {
         Ok(offset) if offset <= byte_length => {
-            run(global, state, Some(buffer), offset, Step::Write)
+            run(global, &state, Some(buffer), offset, Step::Write)
         }
         _ => Ok(JSValue::js_empty_string(global)),
     }

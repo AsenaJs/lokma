@@ -230,6 +230,13 @@ static bool node_buffer_define_getter(JSContext *ctx, JSValueConst object, const
     return defined;
 }
 
+static bool node_buffer_define_tag(JSContext *ctx, JSValueConst object, const char *tag)
+{
+    JSValue value = JS_NewString(ctx, tag);
+    return !JS_IsException(value)
+        && JS_DefinePropertyValue(ctx, object, JS_ATOM_Symbol_toStringTag, value, JS_PROP_CONFIGURABLE | JS_PROP_THROW) >= 0;
+}
+
 static JSValue node_buffer_builtin(JSContext *ctx, const char *name)
 {
     LkValue function = lk_builtin_function(ctx, name);
@@ -423,7 +430,7 @@ static bool node_buffer_build(JSContext *ctx, NodeBufferRealm *realm)
     JS_FreeValue(ctx, realm->prototype);
     realm->prototype = prototype;
 
-    if (JS_DefinePropertyValue(ctx, prototype, JS_ATOM_Symbol_toStringTag, JS_NewString(ctx, "Uint8Array"), JS_PROP_CONFIGURABLE) < 0)
+    if (!node_buffer_define_tag(ctx, prototype, "Uint8Array"))
         return false;
     if (!node_buffer_install(ctx, prototype, node_buffer_prototype_members, countof(node_buffer_prototype_members)))
         return false;
@@ -661,34 +668,44 @@ bool JSBuffer__isArray(JSContext *ctx, LkValue value)
     return js_is_array(ctx, lk_decode(value)) > 0;
 }
 
+static bool node_buffer_append(JSContext *ctx, JSValueConst array, uint32_t index, JSValue value)
+{
+    return !JS_IsException(value) && JS_DefinePropertyValueUint32(ctx, array, index, value, JS_PROP_C_W_E | JS_PROP_THROW) >= 0;
+}
+
 LkValue JSBuffer__ownProperties(JSContext *ctx, LkValue view, bool include_dont_enum)
 {
-    JSValueConst object = lk_decode(view);
-    JSPropertyEnum *names;
-    uint32_t count;
-    int flags = JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK | (include_dont_enum ? 0 : JS_GPN_ENUM_ONLY);
-    if (JS_GetOwnPropertyNames(ctx, &names, &count, object, flags) < 0)
-        return LK_EMPTY;
+    JSShape *shape = JS_VALUE_GET_OBJ(lk_decode(view))->shape;
     JSValue pairs = JS_NewArray(ctx);
+    if (JS_IsException(pairs))
+        return LK_EMPTY;
+    static const JSAtomKindEnum order[] = { JS_ATOM_KIND_STRING, JS_ATOM_KIND_SYMBOL };
     uint32_t length = 0;
-    for (uint32_t i = 0; i < count && !JS_IsException(pairs); i++) {
-        uint32_t index;
-        if (JS_AtomIsArrayIndex(ctx, &index, names[i].atom))
-            continue;
-        JSValue name = JS_AtomToString(ctx, names[i].atom);
-        if (JS_IsException(name) || JS_DefinePropertyValueUint32(ctx, pairs, length++, name, JS_PROP_C_W_E) < 0) {
-            JS_FreeValue(ctx, pairs);
-            pairs = JS_EXCEPTION;
-            break;
-        }
-        JSValue property = JS_GetProperty(ctx, object, names[i].atom);
-        if (JS_IsException(property) || JS_DefinePropertyValueUint32(ctx, pairs, length++, property, JS_PROP_C_W_E) < 0) {
-            JS_FreeValue(ctx, pairs);
-            pairs = JS_EXCEPTION;
+    for (size_t kind = 0; kind < countof(order); kind++) {
+        const JSShapeProperty *property = get_shape_prop(shape);
+        for (int i = 0; i < shape->prop_count; i++, property++) {
+            if (property->atom == JS_ATOM_NULL || JS_AtomGetKind(ctx, property->atom) != order[kind])
+                continue;
+            if (!include_dont_enum && !(property->flags & JS_PROP_ENUMERABLE))
+                continue;
+            if (!node_buffer_append(ctx, pairs, length++, JS_AtomToString(ctx, property->atom))
+                || !node_buffer_append(ctx, pairs, length++, JS_AtomToValue(ctx, property->atom))) {
+                JS_FreeValue(ctx, pairs);
+                return LK_EMPTY;
+            }
         }
     }
-    JS_FreePropertyEnum(ctx, names, count);
     return lk_own(ctx, pairs);
+}
+
+LkValue JSBuffer__property(JSContext *ctx, LkValue view, LkValue key)
+{
+    JSAtom atom = JS_ValueToAtom(ctx, lk_decode(key));
+    if (atom == JS_ATOM_NULL)
+        return LK_EMPTY;
+    JSValue value = JS_GetProperty(ctx, lk_decode(view), atom);
+    JS_FreeAtom(ctx, atom);
+    return lk_own(ctx, value);
 }
 
 double JSBuffer__inspectMaxBytes(JSContext *ctx)
@@ -729,8 +746,12 @@ NodeBufferDecoder *JSStringDecoder__state(JSContext *ctx, LkValue this_value)
         return NULL;
     for (JSObject *object = JS_VALUE_GET_OBJ(value); object; object = object->shape->proto) {
         JSProperty *property;
-        if (find_own_property(&property, object, decode))
-            return node_buffer_decoder_at(ctx, property->u.value);
+        if (!find_own_property(&property, object, decode))
+            continue;
+        decoder = node_buffer_decoder_at(ctx, property->u.value);
+        if (decoder)
+            lk_own(ctx, js_dup(property->u.value));
+        return decoder;
     }
     return NULL;
 }
@@ -764,11 +785,15 @@ static LkValue node_buffer_decoder_constructor(JSContext *ctx, LkCallFrame *fram
                 JS_FreeValue(ctx, prototype);
                 return LK_EMPTY;
             }
+            JS_FreeValue(ctx, prototype);
             if (JS_IsObject(chosen)) {
-                JS_FreeValue(ctx, prototype);
                 prototype = chosen;
             } else {
                 JS_FreeValue(ctx, chosen);
+                JSContext *other = JS_GetFunctionRealm(ctx, new_target);
+                if (!other || lk_node_buffer_string_decoder(other) == LK_EMPTY)
+                    return LK_EMPTY;
+                prototype = js_dup(node_buffer_realm(other)->decoder_prototype);
             }
         }
         JSValue decoder = node_buffer_decoder_create(ctx, prototype, encoding);
@@ -866,7 +891,7 @@ static bool node_buffer_build_decoder(JSContext *ctx, NodeBufferRealm *realm)
     JS_FreeValue(ctx, realm->decoder_prototype);
     realm->decoder_prototype = prototype;
 
-    if (JS_DefinePropertyValue(ctx, prototype, JS_ATOM_Symbol_toStringTag, JS_NewString(ctx, "StringDecoder"), JS_PROP_CONFIGURABLE) < 0)
+    if (!node_buffer_define_tag(ctx, prototype, "StringDecoder"))
         return false;
     for (size_t i = 0; i < countof(node_buffer_decoder_getters); i++) {
         const NodeBufferMember *member = &node_buffer_decoder_getters[i];

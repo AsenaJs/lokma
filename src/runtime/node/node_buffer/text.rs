@@ -415,7 +415,8 @@ pub(super) fn inspect(global: &JSGlobalObject, this: JSValue, args: Args) -> JsR
                 let name = properties.get_index(global, 2 * i)?.to_bun_string(global)?;
                 out.extend_from_slice(&name.to_utf8());
                 out.extend_from_slice(b": ");
-                let value = properties.get_index(global, 2 * i + 1)?;
+                let key = properties.get_index(global, 2 * i + 1)?;
+                let value = engine::property(global, this, key)?;
                 let inspected = crate::api::bun_object::bun_inspect_singleline(global, value);
                 if global.has_exception() {
                     return Err(JsError::Thrown);

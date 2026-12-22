@@ -17,7 +17,9 @@ use crate::node::Encoding;
 
 /// What the engine glue defines: `JSBuffer.cpp` on JavaScriptCore, `glue/node_buffer.c` on quickjs.
 pub(crate) mod engine {
-    use bun_jsc::{JSGlobalObject, JSValue, JsResult, call_check_slow, call_zero_is_throw};
+    use bun_jsc::{
+        ArrayBuffer, JSGlobalObject, JSValue, JsResult, call_check_slow, call_zero_is_throw,
+    };
 
     mod ffi {
         use bun_jsc::{JSGlobalObject, JSValue};
@@ -54,6 +56,11 @@ pub(crate) mod engine {
                 view: JSValue,
                 include_dont_enum: bool,
             ) -> JSValue;
+            pub(super) safe fn JSBuffer__property(
+                global: &JSGlobalObject,
+                view: JSValue,
+                key: JSValue,
+            ) -> JSValue;
             pub(super) safe fn JSBuffer__inspectMaxBytes(global: &JSGlobalObject) -> f64;
         }
     }
@@ -64,25 +71,67 @@ pub(crate) mod engine {
         })
     }
 
-    /// A `Buffer` of `length` bytes that hold whatever the allocator left there, and where they are.
-    /// The caller writes all of them before JavaScript can see the object.
+    /// A new `Buffer` whose bytes are whatever the allocator left there. The caller writes all of
+    /// them, through [`Self::write`] and [`Self::zero_from`], before JavaScript can see `buffer`.
     ///
-    /// The slice is sound because the engine gave the object `length` bytes at that address, the
-    /// object is new and stays alive on the caller's stack, and nothing else reads them until the
-    /// caller returns it.
-    pub(super) fn uninitialized<'b>(
-        global: &JSGlobalObject,
+    /// Those two are sound because the engine gave the object `length` writable bytes at `bytes`,
+    /// the object is new and stays alive on the caller's stack, and nothing else reaches it until
+    /// the caller returns it.
+    pub(super) struct Uninitialized {
+        pub(super) buffer: JSValue,
+        bytes: *mut u8,
         length: usize,
-    ) -> JsResult<(JSValue, &'b mut [u8])> {
+    }
+
+    impl Uninitialized {
+        pub(super) fn write(&mut self, at: usize, source: &[u8]) {
+            assert!(at <= self.length && source.len() <= self.length - at);
+            if !source.is_empty() {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        source.as_ptr(),
+                        self.bytes.add(at),
+                        source.len(),
+                    )
+                };
+            }
+        }
+
+        pub(super) fn zero_from(&mut self, at: usize) {
+            if at < self.length {
+                unsafe { self.bytes.add(at).write_bytes(0, self.length - at) };
+            }
+        }
+    }
+
+    pub(super) fn uninitialized(global: &JSGlobalObject, length: usize) -> JsResult<Uninitialized> {
         let mut bytes = core::ptr::null_mut();
         let buffer = call_zero_is_throw(global, || {
             ffi::JSBuffer__bufferUninitialized(global, length, &mut bytes)
         })?;
-        if length == 0 || bytes.is_null() {
-            return Ok((buffer, &mut []));
+        let length = if bytes.is_null() { 0 } else { length };
+        Ok(Uninitialized {
+            buffer,
+            bytes,
+            length,
+        })
+    }
+
+    /// `memmove` of `count` bytes from `source` at `from` to `target` at `to`. Two views can be of
+    /// the same memory, so no slice of either exists while this runs. Each view has `byte_len` bytes
+    /// at `ptr`, the ranges are inside them as asserted, and `copy` allows them to overlap.
+    pub(super) fn copy_between(
+        source: &ArrayBuffer,
+        from: usize,
+        target: &ArrayBuffer,
+        to: usize,
+        count: usize,
+    ) {
+        assert!(from <= source.byte_len && count <= source.byte_len - from);
+        assert!(to <= target.byte_len && count <= target.byte_len - to);
+        if count != 0 {
+            unsafe { core::ptr::copy(source.ptr.add(from), target.ptr.add(to), count) };
         }
-        let bytes = unsafe { core::slice::from_raw_parts_mut(bytes, length) };
-        Ok((buffer, bytes))
     }
 
     /// `length` of `usize::MAX` makes a `Buffer` that follows the length of a resizable buffer.
@@ -119,8 +168,8 @@ pub(crate) mod engine {
         call_check_slow(global, || ffi::JSBuffer__isArray(global, value))
     }
 
-    /// The own properties of `view` that are no indices, as `[name, value, name, value, ..]`. The
-    /// name of a symbol is its description.
+    /// The own properties of `view` that are no indices, as `[name, key, name, key, ..]`. The name
+    /// of a symbol is its description.
     pub(super) fn own_properties(
         global: &JSGlobalObject,
         view: JSValue,
@@ -129,6 +178,15 @@ pub(crate) mod engine {
         call_zero_is_throw(global, || {
             ffi::JSBuffer__ownProperties(global, view, include_dont_enum)
         })
+    }
+
+    /// `view[key]`
+    pub(super) fn property(
+        global: &JSGlobalObject,
+        view: JSValue,
+        key: JSValue,
+    ) -> JsResult<JSValue> {
+        call_zero_is_throw(global, || ffi::JSBuffer__property(global, view, key))
     }
 
     pub(super) fn inspect_max_bytes(global: &JSGlobalObject) -> f64 {

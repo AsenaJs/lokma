@@ -1,11 +1,12 @@
 //! `compare`, `copy`, `equals`, `indexOf`, `lastIndexOf`, `includes` and `swap*`.
 
-use bun_jsc::{ArrayBuffer, JSGlobalObject, JSValue, JsResult};
+use bun_jsc::{JSGlobalObject, JSValue, JsResult};
 use bun_node_buffer::{SearchRange, copy_offset, search_range, search_window, to_int32};
 
 use crate::node::Encoding;
 
 use super::construct::from_text;
+use super::engine;
 use super::errors;
 use super::{
     Args, MAX_LENGTH, encoding_named, is_detached, receiver, strict_this, to_number, uint8array_of,
@@ -69,14 +70,6 @@ pub(super) fn compare(global: &JSGlobalObject, this: JSValue, args: Args) -> JsR
     let a = &source.byte_slice()[source_start..source_end];
     let b = &target.byte_slice()[target_start..target_end];
     Ok(number(i64::from(a.cmp(b) as i8)))
-}
-
-/// `memmove` of `count` bytes from `source` at `from` to `target` at `to`. Two views can be of the
-/// same memory, so no slices of them exist at the same time. Each view has `byte_len` bytes at
-/// `ptr`, the ranges are inside them as asserted, and `copy` allows them to overlap.
-fn move_between(source: &ArrayBuffer, from: usize, target: &ArrayBuffer, to: usize, count: usize) {
-    assert!(from + count <= source.byte_len && to + count <= target.byte_len);
-    unsafe { core::ptr::copy(source.ptr.add(from), target.ptr.add(to), count) };
 }
 
 /// `buf.copy(target, targetStart, sourceStart, sourceEnd)`
@@ -148,7 +141,7 @@ pub(super) fn copy(global: &JSGlobalObject, this: JSValue, args: Args) -> JsResu
     let target_start = target_start as usize;
     let source_start = source_start as usize;
     let count = (source_end as usize - source_start).min(target.byte_len - target_start);
-    move_between(&source, source_start, &target, target_start, count);
+    engine::copy_between(&source, source_start, &target, target_start, count);
     Ok(JSValue::js_number(count as f64))
 }
 
@@ -426,6 +419,6 @@ pub(super) fn swap<const WIDTH: usize>(
             )
             .throw());
     }
-    bun_highway::swap_bytes::<WIDTH>(view.byte_slice_mut());
+    bun_highway::swap_bytes(view.byte_slice_mut().as_chunks_mut::<WIDTH>().0);
     Ok(this)
 }

@@ -82,6 +82,7 @@
 #include <JavaScriptCore/JSGenericTypedArrayViewInlines.h>
 #include <JavaScriptCore/JSObjectInlines.h>
 #include <JavaScriptCore/JSGlobalObjectInlines.h>
+#include <JavaScriptCore/IdentifierInlines.h>
 #include "GeneratedNodeBuffer.h"
 
 using namespace JSC;
@@ -940,15 +941,21 @@ extern "C" JSC::EncodedJSValue JSBuffer__ownProperties(JSC::JSGlobalObject* glob
     JSC::MarkedArgumentBuffer properties;
     for (auto name : names) {
         properties.append(JSC::jsString(vm, name.string()));
-        auto property = view->get(globalObject, name);
-        RETURN_IF_EXCEPTION(scope, {});
-        properties.append(property);
+        properties.append(JSC::identifierToJSValue(vm, name));
     }
     if (properties.hasOverflowed()) [[unlikely]] {
         JSC::throwOutOfMemoryError(globalObject, scope);
         return {};
     }
     RELEASE_AND_RETURN(scope, JSC::JSValue::encode(JSC::constructArray(globalObject, static_cast<JSC::ArrayAllocationProfile*>(nullptr), properties)));
+}
+
+extern "C" JSC::EncodedJSValue JSBuffer__property(JSC::JSGlobalObject* globalObject, JSC::EncodedJSValue value, JSC::EncodedJSValue key)
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    auto name = JSC::JSValue::decode(key).toPropertyKey(globalObject);
+    RETURN_IF_EXCEPTION(scope, {});
+    RELEASE_AND_RETURN(scope, JSC::JSValue::encode(asObject(JSC::JSValue::decode(value))->get(globalObject, name)));
 }
 
 extern "C" double JSBuffer__inspectMaxBytes(JSC::JSGlobalObject* globalObject)

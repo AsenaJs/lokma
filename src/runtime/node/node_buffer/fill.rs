@@ -5,6 +5,7 @@ use bun_node_buffer::{repeat_prefix, to_int32};
 
 use crate::node::Encoding;
 
+use super::engine;
 use super::errors;
 use super::{
     Args, MAX_LENGTH, optional_encoding, receiver, to_number, validate_integer, view_now, view_of,
@@ -69,33 +70,36 @@ pub(super) fn fill(global: &JSGlobalObject, this: JSValue, args: Args) -> JsResu
     };
 
     let mut view = view_now(global, this);
-    let bytes = view.byte_slice_mut();
-    let offset = offset.min(bytes.len());
-    let end = end.min(bytes.len());
+    let offset = offset.min(view.byte_len);
+    let end = end.min(view.byte_len);
     if offset >= end {
         return Ok(this);
     }
-    let out = &mut bytes[offset..end];
 
     match source {
         Source::Text(text) => {
+            let out = &mut view.byte_slice_mut()[offset..end];
             if text.is_empty() {
                 out.fill(0);
             } else if !crate::node::buffer::fill(&text.to_encoded_slice(), out, chosen) {
                 return Err(errors::invalid_arg_value(global, "value", value));
             }
         }
-        Source::View => repeat_view(out, &view_now(global, value)),
-        Source::Byte(byte) => out.fill(byte),
+        Source::View => repeat_view(&view_now(global, value), &mut view, offset, end),
+        Source::Byte(byte) => view.byte_slice_mut()[offset..end].fill(byte),
     }
     Ok(this)
 }
 
-/// Fills `out` with the bytes of `source`, over and over. The two can be of the same memory:
-/// `source` has `byte_len` bytes at `ptr` and `out` is `out.len()` writable bytes, `seed` is at most
-/// both, and `copy` allows them to overlap.
-fn repeat_view(out: &mut [u8], source: &ArrayBuffer) {
-    let seed = source.byte_len.min(out.len());
-    unsafe { core::ptr::copy(source.ptr, out.as_mut_ptr(), seed) };
-    repeat_prefix(out, seed);
+/// Fills `target[start..end]` with the bytes of `source`, over and over. The two can be of the same
+/// memory.
+pub(super) fn repeat_view(
+    source: &ArrayBuffer,
+    target: &mut ArrayBuffer,
+    start: usize,
+    end: usize,
+) {
+    let seed = source.byte_len.min(end - start);
+    engine::copy_between(source, 0, target, start, seed);
+    repeat_prefix(&mut target.byte_slice_mut()[start..end], seed);
 }

@@ -14,20 +14,21 @@ use crate::webcore::encoding;
 
 use super::engine;
 use super::errors;
+use super::fill::repeat_view;
 use super::{
     Args, MAX_LENGTH, MAX_SAFE_INTEGER, encoding_named, is_detached, optional_encoding, to_length,
-    to_number, uint8array_of, validate_integer, validate_number, view_of,
+    to_number, uint8array_of, validate_integer, validate_number, view_now, view_of,
 };
 
 fn empty(global: &JSGlobalObject) -> JsResult<JSValue> {
-    engine::uninitialized(global, 0).map(|(buffer, _)| buffer)
+    engine::uninitialized(global, 0).map(|new| new.buffer)
 }
 
 /// A new `Buffer` with a copy of `bytes`.
 pub(super) fn copy_of(global: &JSGlobalObject, bytes: &[u8]) -> JsResult<JSValue> {
-    let (buffer, out) = engine::uninitialized(global, bytes.len())?;
-    out.copy_from_slice(bytes);
-    Ok(buffer)
+    let mut new = engine::uninitialized(global, bytes.len())?;
+    new.write(0, bytes);
+    Ok(new.buffer)
 }
 
 fn size_argument(global: &JSGlobalObject, value: JSValue) -> JsResult<usize> {
@@ -44,7 +45,7 @@ pub(super) fn alloc(global: &JSGlobalObject, args: Args) -> JsResult<JSValue> {
         return engine::zeroed(global, length);
     }
 
-    let (buffer, bytes) = engine::uninitialized(global, length)?;
+    let buffer = engine::zeroed(global, length)?;
     let value = args.get(1);
     if value.is_string() {
         let encoding = if args.count() > 2 {
@@ -53,22 +54,23 @@ pub(super) fn alloc(global: &JSGlobalObject, args: Args) -> JsResult<JSValue> {
             Encoding::Utf8
         };
         let text = value.to_js_string_view(global)?;
-        if text.is_empty() {
-            bytes.fill(0);
-        } else if !crate::node::buffer::fill(&text.to_encoded_slice(), bytes, encoding) {
-            return Err(errors::invalid_arg_value(global, "value", value));
+        if !text.is_empty() {
+            let mut view = view_now(global, buffer);
+            if !crate::node::buffer::fill(&text.to_encoded_slice(), view.byte_slice_mut(), encoding)
+            {
+                return Err(errors::invalid_arg_value(global, "value", value));
+            }
         }
     } else if let Some(source) = view_of(global, value) {
         if source.byte_len == 0 {
             return Err(errors::invalid_arg_value(global, "value", value));
         }
-        let source = source.byte_slice();
-        let seed = source.len().min(bytes.len());
-        bytes[..seed].copy_from_slice(&source[..seed]);
-        bun_node_buffer::repeat_prefix(bytes, seed);
+        let mut view = view_now(global, buffer);
+        let end = view.byte_len;
+        repeat_view(&source, &mut view, 0, end);
     } else {
         let byte = to_int32(to_number(global, value)?) as u8;
-        bytes.fill(byte);
+        view_now(global, buffer).byte_slice_mut().fill(byte);
     }
     Ok(buffer)
 }
@@ -76,11 +78,11 @@ pub(super) fn alloc(global: &JSGlobalObject, args: Args) -> JsResult<JSValue> {
 /// `allocUnsafe`, `allocUnsafeSlow` and `SlowBuffer`.
 pub(super) fn alloc_unsafe(global: &JSGlobalObject, args: Args) -> JsResult<JSValue> {
     let length = size_argument(global, args.get(0))?;
-    let (buffer, bytes) = engine::uninitialized(global, length)?;
+    let mut new = engine::uninitialized(global, length)?;
     if crate::cli::arguments::Bun__Node__ZeroFillBuffers.load(Ordering::Relaxed) {
-        bytes.fill(0);
+        new.zero_from(0);
     }
-    Ok(buffer)
+    Ok(new.buffer)
 }
 
 fn string_byte_length(text: &bun_core::String, encoding: Encoding) -> usize {
@@ -237,27 +239,22 @@ pub(super) fn concat(global: &JSGlobalObject, args: Args) -> JsResult<JSValue> {
         ))));
     }
 
-    let buffer = if length <= available {
-        engine::uninitialized(global, length)?.0
-    } else {
-        engine::zeroed(global, length)?
-    };
-    let mut out = super::view_now(global, buffer);
-    let out = out.byte_slice_mut();
+    let mut new = engine::uninitialized(global, length)?;
     let mut filled = 0;
     for i in 0..count {
-        if filled == out.len() {
+        if filled == length {
             break;
         }
         let element = elements.get_index(global, i)?;
         if let Some(view) = view_of(global, element) {
             let source = view.byte_slice();
-            let take = source.len().min(out.len() - filled);
-            out[filled..filled + take].copy_from_slice(&source[..take]);
+            let take = source.len().min(length - filled);
+            new.write(filled, &source[..take]);
             filled += take;
         }
     }
-    Ok(buffer)
+    new.zero_from(filled);
+    Ok(new.buffer)
 }
 
 pub(super) fn copy_bytes_from(global: &JSGlobalObject, args: Args) -> JsResult<JSValue> {
