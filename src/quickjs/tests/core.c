@@ -257,12 +257,36 @@ static void a_job_can_be_the_last_to_hold_a_realm(void)
     collect();
     JSContext *ran = other;
     CHECK(JS_ExecutePendingJob(rt, &ran) == 1 && states_destroyed == 1);
+    CHECK(ran == other);
     JS_RunGC(rt);
     other = JS_NewContextRaw(rt);
     JS_EnqueueJob(other, adds_to_a_count, 1, &one);
     JS_FreeContext(other);
     lk_drop_jobs(rt);
     CHECK(!JS_IsJobPending(rt) && states_destroyed == 1);
+}
+
+static JSValue lets_go_of_its_realm(JSContext *job_ctx, int argc, JSValueConst *argv)
+{
+    set_value(job_ctx, &job_ctx->function_proto, JS_NULL);
+    for (int i = 0; i < rt->class_count; i++)
+        set_value(job_ctx, &job_ctx->class_proto[i], JS_NULL);
+    for (int i = 0; i < JS_NATIVE_ERROR_COUNT; i++)
+        set_value(job_ctx, &job_ctx->native_error_proto[i], JS_NULL);
+    set_value(job_ctx, &job_ctx->global_obj, JS_NULL);
+    set_value(job_ctx, &job_ctx->global_var_obj, JS_NULL);
+    CHECK(JS_REF_COUNT(job_ctx) == 1);
+    return JS_UNDEFINED;
+}
+
+static void a_job_that_held_the_last_reference_reports_no_realm(void)
+{
+    JSContext *other = JS_NewContextRaw(rt);
+    CHECK(JS_EnqueueJob(other, lets_go_of_its_realm, 0, NULL) == 0);
+    JS_FreeContext(other);
+    JSContext *ran = other;
+    CHECK(JS_ExecutePendingJob(rt, &ran) == 1);
+    CHECK(ran == NULL);
 }
 
 static void a_dying_realm_gets_no_cleanup_job(void)
@@ -282,6 +306,40 @@ static void a_dying_realm_gets_no_cleanup_job(void)
     jobs();
     CHECK(holds("cleaned === 0"));
     js("delete globalThis.cleaned; delete globalThis.cleanup");
+}
+
+static void a_registry_keeps_its_realm(void)
+{
+    states_destroyed = 0;
+    size_t mark = lk_scope_open(runtime);
+    js("globalThis.cleaned = 0; globalThis.cleanup = () => { cleaned++ }; undefined");
+    JSContext *other = lk_context_create(rt, NULL);
+    lk_state(other, LK_UNIT_MISC, &core_test_state_ops);
+    JSValue global = JS_GetGlobalObject(other);
+    JS_SetPropertyStr(other, global, "cleanup", lk_dup(js("cleanup")));
+    JS_FreeValue(other, global);
+    const char *source = "Object.setPrototypeOf(new FinalizationRegistry(cleanup), null)";
+    JSValue registry = JS_Eval(other, source, strlen(source), "other.js", JS_EVAL_TYPE_GLOBAL);
+    give("registry", lk_own(ctx, registry));
+    lk_context_destroy(other);
+    lk_scope_close(runtime, mark);
+    collect();
+    CHECK(states_destroyed == 0);
+    mark = lk_scope_open(runtime);
+    js("FinalizationRegistry.prototype.register.call(registry, {}, 1); undefined");
+    lk_scope_close(runtime, mark);
+    jobs();
+    CHECK(holds("cleaned === 1"));
+    js("delete globalThis.registry; delete globalThis.cleaned; delete globalThis.cleanup");
+    collect();
+    CHECK(states_destroyed == 1);
+    other = lk_context_create(rt, NULL);
+    lk_state(other, LK_UNIT_MISC, &core_test_state_ops);
+    source = "globalThis.own = new FinalizationRegistry(() => {}); undefined";
+    JS_FreeValue(other, JS_Eval(other, source, strlen(source), "other.js", JS_EVAL_TYPE_GLOBAL));
+    lk_context_destroy(other);
+    collect();
+    CHECK(states_destroyed == 2);
 }
 
 static void an_engine_without_our_layer_frees_the_realms_of_its_jobs(void)
@@ -401,7 +459,9 @@ RUN_TESTS({ "numbers keep their bits", numbers_keep_their_bits },
     { "the state of a realm lives as long as the realm", the_state_of_a_realm_lives_as_long_as_the_realm },
     { "a waiting job keeps its realm", a_waiting_job_keeps_its_realm },
     { "a job can be the last to hold a realm", a_job_can_be_the_last_to_hold_a_realm },
+    { "a job that held the last reference reports no realm", a_job_that_held_the_last_reference_reports_no_realm },
     { "a dying realm gets no cleanup job", a_dying_realm_gets_no_cleanup_job },
+    { "a registry keeps its realm", a_registry_keeps_its_realm },
     { "an engine without our layer frees the realms of its jobs", an_engine_without_our_layer_frees_the_realms_of_its_jobs },
     { "an engine with waiting jobs and an error goes away", an_engine_with_waiting_jobs_and_an_error_goes_away },
     { "an engine with open scopes goes away", an_engine_with_open_scopes_goes_away },

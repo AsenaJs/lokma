@@ -15,7 +15,7 @@
  /* return < 0 if exception, 0 if no job pending, 1 if a job was
 -   executed successfully. the context of the job is stored in '*pctx' */
 +   executed successfully. the context of the job is stored in '*pctx',
-+   or NULL if only the job kept it alive */
++   or NULL if the job held the last reference to it */
  int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx)
  {
      JSContext *ctx;
@@ -37,7 +37,32 @@
          js_free_rt(rt, e);
      }
      init_list_head(&rt->job_list);
-@@ -64387,11 +64390,11 @@
+@@ -64155,6 +64158,7 @@
+             js_finrec_free(rt, fre);
+         }
+         JS_FreeValueRT(rt, frd->cb);
++        JS_FreeContext(frd->ctx);
+         js_free_rt(rt, frd);
+     }
+ }
+@@ -64165,6 +64169,7 @@
+     JSFinalizationRegistryData *frd = JS_GetOpaque(val, JS_CLASS_FINALIZATION_REGISTRY);
+     if (frd) {
+         JS_MarkValue(rt, frd->cb, mark_func);
++        mark_func(rt, &frd->ctx->header);
+         struct list_head *el;
+         list_for_each(el, &frd->entries) {
+             JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
+@@ -64193,7 +64198,7 @@
+         return JS_EXCEPTION;
+     }
+     init_list_head(&frd->entries);
+-    frd->ctx = ctx;
++    frd->ctx = JS_DupContext(ctx);
+     frd->cb = js_dup(cb);
+     JS_SetOpaqueInternal(obj, frd);
+     return obj;
+@@ -64387,11 +64392,11 @@
              /**
               * During the GC sweep phase the held object might be
               * collected first (free_mark set). Also skip if the
