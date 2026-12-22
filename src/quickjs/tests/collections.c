@@ -127,6 +127,7 @@ static void reads_elements_as_they_are_stored(void)
     CHECK(JSC__JSObject__directElement(js("Object.create([1])"), 0) == LK_EMPTY);
     CHECK(JSC__JSObject__directElement(js("({ 3000000000: 7 })"), 3000000000u) == js("7"));
     CHECK(JSC__JSObject__directElement(js("({ 3000000000: 7 })"), 3000000001u) == LK_EMPTY);
+    CHECK(JSC__JSObject__directElement(js("const high = {}; high['\\u011f4000000000'.slice(1)] = 8; high"), 4000000000u) == js("8"));
     CHECK(JSC__JSObject__directElement(js("(function (a) { delete arguments[1]; a = 6; return arguments })(1, 2)"), 0) == js("6"));
     CHECK(JSC__JSObject__directElement(js("({ get x() { return 1 } })"), 0) == LK_EMPTY);
 
@@ -213,8 +214,6 @@ static void tells_what_it_holds(void)
 
 static void tells_whether_iteration_is_observable(void)
 {
-    JSContext *shared = ctx;
-    ctx = lk_context_create(rt, (void *)0x1234567890ull);
     CHECK(JSC__JSArray__isIteratedUnobservably(js("[1, 2]")));
     CHECK(JSC__JSArray__isIteratedUnobservably(js("new Array(2)")));
     CHECK(!JSC__JSArray__isIteratedUnobservably(js("const own = [1]; own[Symbol.iterator] = Array.prototype.values; own")));
@@ -235,8 +234,26 @@ static void tells_whether_iteration_is_observable(void)
     CHECK(!JSC__JSArray__isIteratedUnobservably(js("new Array(1)")));
     CHECK(JSC__JSArray__isIteratedUnobservably(js("[1]")));
     js("delete Array.prototype[0]; Array.prototype.length = 0");
-    lk_context_destroy(ctx);
-    ctx = shared;
+    CHECK(JSC__JSArray__isIteratedUnobservably(js("new Array(1)")));
+
+    js("Object.prototype[3000000000] = 1");
+    CHECK(!JSC__JSArray__isIteratedUnobservably(js("new Array(1)")));
+    js("delete Object.prototype[3000000000]");
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    JSValue global = JS_GetGlobalObject(other);
+    JS_SetPropertyStr(other, global, "theirs", lk_dup(js("Object.prototype")));
+    JS_FreeValue(other, global);
+    const char *source = "Object.defineProperty(theirs, 0, { get() { return 1 }, configurable: true })";
+    JS_FreeValue(other, JS_Eval(other, source, strlen(source), "other.js", JS_EVAL_TYPE_GLOBAL));
+    CHECK(!JSC__JSArray__isIteratedUnobservably(js("new Array(1)")));
+    CHECK(JSC__JSArray__isIteratedUnobservably(js("[1]")));
+    js("delete Object.prototype[0]");
+    lk_context_destroy(other);
+
+    js("Object.setPrototypeOf(Array.prototype, new Proxy({}, {}))");
+    CHECK(!JSC__JSArray__isIteratedUnobservably(js("new Array(1)")));
+    js("Object.setPrototypeOf(Array.prototype, Object.prototype)");
+    CHECK(JSC__JSArray__isIteratedUnobservably(js("new Array(1)")));
 }
 
 static void freezes(void)
@@ -394,6 +411,16 @@ static void collects_buffer_spans(void)
     LkValue tracking = js("const grows = new ArrayBuffer(4, { maxByteLength: 16 }); const both = [new Uint8Array(grows), new DataView(grows, 1)]; grows.resize(10); both");
     CHECK(Bun__JSArray__collectBufferSpans(ctx, tracking, false, &spans, append_span) == 0);
     CHECK(spans == 2 && span_bytes[0] == 10 && span_bytes[1] == 9);
+
+    size_t mark = lk_scope_open(runtime);
+    spans = 0;
+    LkValue rejected = js("const mixed = [0, 'no']; Object.defineProperty(mixed, 0, { get() { const made = new Uint8Array(1); "
+                          "globalThis.weakView = new WeakRef(made); return made } }); mixed");
+    refuse_pin = true;
+    CHECK(Bun__JSArray__collectBufferSpans(ctx, rejected, true, &spans, append_span) == 2);
+    refuse_pin = false;
+    CHECK(holds("weakView.deref() === undefined"));
+    lk_scope_close(runtime, mark);
 }
 
 static void finds_the_realm(void)
@@ -557,9 +584,34 @@ static void looks_ahead(void)
     iterator = JSC__JSSet__keys(big, ctx);
     JSC__JSMapOrSetIterator__upcoming(iterator, ctx, &upcoming);
     CHECK(upcoming.count == COLLECTIONS_QUICK_ENTRIES && upcoming.stride == 1 && !upcoming.has_values);
-    CHECK(upcoming.first[65535] == js("65535"));
+    CHECK(upcoming.first[31] == js("31"));
     JSC__JSMapOrSetIterator__moveTo(iterator, ctx, upcoming.storage, upcoming.count);
-    CHECK(JSC__JSMapOrSetIterator__next(iterator, ctx, &value) == js("65536"));
+    CHECK(JSC__JSMapOrSetIterator__next(iterator, ctx, &value) == js("32"));
+}
+
+static void what_was_looked_at_stays_alive(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    LkValue map = js("globalThis.held = new Map([1, 2].map(n => [{ n }, { twice: n * 2 }])); "
+                     "globalThis.weaks = [...held].map(([, value]) => new WeakRef(value)); held");
+    LkValue iterator = JSC__JSMap__entries(map, ctx);
+    CollectionsUpcoming upcoming = { 0 };
+    JSC__JSMapOrSetIterator__upcoming(iterator, ctx, &upcoming);
+    CHECK(upcoming.count == 2);
+    LkValue key = upcoming.first[0];
+    LkValue value = upcoming.first[1];
+    JSC__JSMap__clear(map, ctx);
+    collect();
+    CHECK(holds("weaks[0].deref()?.twice === 2 && weaks[1].deref()?.twice === 4"));
+    JSC__JSMapOrSetIterator__moveTo(iterator, ctx, upcoming.storage, 1);
+    collect();
+    give("key", key);
+    give("value", value);
+    CHECK(holds("key.n === 1 && value.twice === 2"));
+    CHECK(holds("weaks[1].deref() === undefined"));
+    js("key = value = undefined");
+    lk_scope_close(runtime, mark);
+    CHECK(holds("weaks[0].deref() === undefined"));
 }
 
 RUN_TESTS({ "creates arrays", creates_arrays },
@@ -584,4 +636,5 @@ RUN_TESTS({ "creates arrays", creates_arrays },
     { "adds many", adds_many },
     { "copies collections", copies_collections },
     { "iterates", iterates },
-    { "looks ahead", looks_ahead })
+    { "looks ahead", looks_ahead },
+    { "what was looked at stays alive", what_was_looked_at_stays_alive })
