@@ -295,9 +295,9 @@ void lk_process_open_cluster_channel(JSContext *realm)
     cluster_channels++;
 }
 
-void Bun__remapStackFramePositions(void *bun_vm, ModuleStackFrame *frames, size_t length)
+void lk_error_remap_position(JSContext *realm, BunString *source_url, int32_t *line, int32_t *column)
 {
-    frames[0].line_zero_based += 100;
+    *line += 100;
 }
 
 static uint8_t code_generation;

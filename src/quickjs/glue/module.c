@@ -83,21 +83,6 @@ _Static_assert(sizeof(ModuleResolvedSource) == 136 && offsetof(ModuleResolvedSou
 _Static_assert(sizeof(ModuleSourceResult) == 144, "the layout of ErrorableResolvedSource in src/jsc/Errorable.rs");
 _Static_assert(sizeof(ModuleStringResult) == 32, "the layout of ErrorableString in src/jsc/Errorable.rs");
 
-typedef struct ModuleStackFrame {
-    BunString function_name;
-    BunString source_url;
-    int32_t line_zero_based;
-    int32_t column_zero_based;
-    int32_t byte_position;
-    uint8_t code_type;
-    bool is_async;
-    bool remapped;
-    bool is_of_throw;
-    int32_t jsc_stack_frame_index;
-} ModuleStackFrame;
-
-_Static_assert(sizeof(ModuleStackFrame) == 72, "the layout of ZigStackFrame in src/jsc/ZigStackFrame.rs");
-
 typedef struct ModuleUrl {
     uint64_t storage[5];
 } ModuleUrl;
@@ -140,7 +125,7 @@ void Bun__VM__noteCommonJSEvaluation(void *bun_vm, LkValue filename);
 bool Bun__VM__entryEvaluationStarted(void *bun_vm);
 BunString Bun__VM__entryRootKey(void *bun_vm);
 void Bun__VM__noteEntryEvaluationStarted(void *bun_vm);
-void Bun__remapStackFramePositions(void *bun_vm, ModuleStackFrame *frames, size_t length);
+void lk_error_remap_position(JSContext *ctx, BunString *source_url, int32_t *line, int32_t *column);
 bool Bun__getEnvValue(JSContext *ctx, const EncodedSlice *name, EncodedSlice *value);
 uint8_t Bun__codeGenerationFromStrings(void);
 bool Bun__isCodeGenerationDisallowedByTrimming(void);
@@ -3081,12 +3066,12 @@ void Bun__forEachSuspendedTopLevelAwait(JSContext *ctx, void *context, void (*ca
         qsort(awaiting, count, sizeof(*awaiting), module_compare_awaiting);
     for (int i = 0; i < count; i++) {
         BunString url = module_string_of_atom(ctx, awaiting[i]->key);
-        int line = module_line_of_await(ctx, awaiting[i]->definition);
-        ModuleStackFrame frame = { .source_url = url, .line_zero_based = line - 1, .jsc_stack_frame_index = -1 };
+        int32_t line = module_line_of_await(ctx, awaiting[i]->definition);
+        int32_t column = line > 0;
         if (line > 0)
-            Bun__remapStackFramePositions(lk_context(ctx)->bun_vm, &frame, 1);
-        callback(context, &frame.source_url, line > 0 ? frame.line_zero_based + 1 : 0, line > 0 ? frame.column_zero_based + 1 : 0);
-        module_string_free(&frame.source_url);
+            lk_error_remap_position(ctx, &url, &line, &column);
+        callback(context, &url, line, column);
+        module_string_free(&url);
     }
     js_free(ctx, awaiting);
 }
