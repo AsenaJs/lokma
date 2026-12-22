@@ -213,8 +213,6 @@ extern "C" int Bun__ttySetMode(int fd, int mode, void* rawState, int drain)
 }
 #endif
 
-}
-
 // JS `Date.parse` with no VM, except that a date-time with no time zone reads as UTC.
 extern "C" double Bun__parseDateTimeString(const Latin1Character* string, size_t length)
 {

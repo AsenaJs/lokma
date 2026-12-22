@@ -13,7 +13,6 @@ void *Bun__Bindgen__Blob__fromJS(LkValue value);
 LkValue Bun__createErrorWithCode(JSContext *ctx, uint16_t code, const BunString *message);
 LkValue Bun__createCodeGenerationFromStringsError(JSContext *ctx);
 bool Bun__isCodeGenerationFromStringsStrictByFlags(void);
-size_t simdutf__base64_encode(const char *input, size_t length, char *output, int is_urlsafe);
 char *__cxa_demangle(const char *name, char *buffer, size_t *length, int *status);
 void Bun__atexit(void (*function)(void));
 extern volatile sig_atomic_t bun_stdio_modified[3];
@@ -275,11 +274,6 @@ LkValue jsFunctionInherits(JSContext *ctx, LkCallFrame *frame)
     default:
         abort();
     }
-}
-
-size_t WTF__base64URLEncode(const char *input, size_t length, char *output, size_t output_length)
-{
-    return simdutf__base64_encode(input, length, output, 1);
 }
 
 /// Writes one line per address to the standard error, numbered from 1, with the name of its symbol if the
