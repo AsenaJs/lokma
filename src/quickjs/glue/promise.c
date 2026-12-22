@@ -850,6 +850,11 @@ void lk_promise_set_module_graph_hooks(JSRuntime *rt, const LkModuleGraphHooks *
     promise_state(rt)->graphs = hooks;
 }
 
+const LkModuleGraphHooks *lk_promise_module_graph_hooks(JSRuntime *rt)
+{
+    return promise_state(rt)->graphs;
+}
+
 static PromiseRealm *promise_realm(JSContext *ctx)
 {
     return lk_state(ctx, LK_UNIT_PROMISE, &promise_realm_ops);
