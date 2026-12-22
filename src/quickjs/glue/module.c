@@ -104,6 +104,7 @@ void Bun__didFetchImport(void *bun_vm, const BunString *key);
 bool Bun__waitsForOtherImports(void *bun_vm, const BunString *key);
 void Bun__holdCommonJSFile(void *bun_vm, void *file);
 bool Bun__hasPlugins(JSContext *ctx);
+void JSC__JSPromise__setHandled(LkValue promise);
 BunString Bun__resolveVirtualModule(JSContext *ctx, const BunString *specifier, const BunString *importer);
 LkValue Bun__resolveSync(JSContext *ctx, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve);
 LkValue Bun__resolveSyncWithPaths(JSContext *ctx, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve, const BunString *paths, size_t length);
@@ -3045,6 +3046,15 @@ static LkValue module_load_key(JSContext *ctx, JSAtom key)
     return lk_own(ctx, entry ? module_load_start(ctx, state, entry, false) : JS_EXCEPTION);
 }
 
+/// Whoever loads an entry point reports that it failed, not the tracker of rejections.
+static LkValue module_entry_point_load(JSContext *ctx, LkValue promise)
+{
+    if (promise != LK_EMPTY)
+        JSC__JSPromise__setHandled(promise);
+    lk_drop_async_context_at_event_loop(ctx);
+    return promise;
+}
+
 LkValue JSC__JSModuleLoader__loadAndEvaluateModule(JSContext *ctx, const BunString *key)
 {
     JSValue name = lk_from_bun(ctx, key);
@@ -3052,8 +3062,7 @@ LkValue JSC__JSModuleLoader__loadAndEvaluateModule(JSContext *ctx, const BunStri
     JS_FreeValue(ctx, name);
     LkValue promise = module_load_key(ctx, atom);
     JS_FreeAtom(ctx, atom);
-    lk_drop_async_context_at_event_loop(ctx);
-    return promise;
+    return module_entry_point_load(ctx, promise);
 }
 
 static LkValue module_resolve_and_load(JSContext *ctx, const BunString *specifier, bool wants_namespace)
@@ -3067,9 +3076,7 @@ static LkValue module_resolve_and_load(JSContext *ctx, const BunString *specifie
 
 LkValue JSC__JSModuleLoader__resolveAndLoadAndEvaluateModule(JSContext *ctx, const BunString *specifier)
 {
-    LkValue promise = module_resolve_and_load(ctx, specifier, false);
-    lk_drop_async_context_at_event_loop(ctx);
-    return promise;
+    return module_entry_point_load(ctx, module_resolve_and_load(ctx, specifier, false));
 }
 
 LkValue JSModuleLoader__import(JSContext *ctx, const BunString *specifier)
