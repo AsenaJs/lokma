@@ -218,6 +218,12 @@ static const struct {
     { "Object.create(new Proxy({ a: 1 }, { get(t, k) { if (k === 'a') throw 1; return t[k]; } }))",
         "",
         "" },
+    { "Object.create(Object.setPrototypeOf(new Uint8Array(0), { 0: 42, '-0': 1, '1.5': 2, 'NaN': 3, x: 4, '01': 5 }))",
+        "x=value 01=value",
+        "" },
+    { "({ '\\u{1f600}': 1, '\\uffee': 2, z: 3 })",
+        "\U0001f600=value \uffee=value z=value",
+        "z=value \U0001f600=value \uffee=value" },
     { "Object.create(new Proxy({ a: 1 }, { getPrototypeOf() { return { c: 1 }; } }))",
         "a=value c=value",
         "" },
@@ -345,7 +351,13 @@ static void test_with_hidden(void)
     CHECK(shows("Object.assign(new String('ab'), { x: 1 })", each, "x=value"));
     CHECK(shows("Object.assign(/x/, { x: 1 })", each, "x=value"));
     CHECK(shows("new Proxy({ a: 1 }, {})", each, ""));
-    CHECK(shows("({ '\\u{1f600}': 1, '\\uffee': 2, z: 3 })", JSC__JSValue__forEachPropertyOrdered, "z=value \uffee=value \U0001f600=value"));
+    CHECK(shows("new Proxy({ a: 1 }, { ownKeys() { throw new TypeError('trap'); } })", each, ""));
+    CHECK(shows("Object.assign(new Uint8Array(4), { x: 1 })", each, "x=value"));
+    give("large", js("Object.assign(new Uint8Array(50000000), { x: 1 })"));
+    JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + (16 << 20));
+    CHECK(shows("large", each, "x=value"));
+    JS_SetMemoryLimit(rt, 0);
+    js("delete globalThis.large");
 }
 
 static LkValue test_native_getter(JSContext *context, LkCallFrame *frame)
@@ -382,6 +394,13 @@ static void test_changes_while_walking(void)
     CHECK(holds("values[1].c === 1 && values[2] === 3"));
     js("changing = { get a() { return 1; }, b: 2, c: 3 }; record = (...given) => { oldRecord(...given); delete changing.b; }");
     CHECK(shows("changing", JSC__JSValue__forEachProperty, "a=getter c=value"));
+    js("changed = { a: 1, b: 2, c: 3 }; changing = Object.create(changed);"
+       "record = (...given) => { oldRecord(...given); if (given[0] === 'a') Object.defineProperty(changed, 'b', { get() { throw 1; }, enumerable: true }); }");
+    CHECK(shows("changing", JSC__JSValue__forEachProperty, "a=value c=value"));
+    js("changed = { a: 1, b: 2, c: 3 }; changing = Object.create(changed);"
+       "record = (...given) => { oldRecord(...given); if (given[0] === 'a') Object.defineProperty(changed, 'b', { get() { return 7; }, enumerable: true }); }");
+    CHECK(shows("changing", JSC__JSValue__forEachProperty, "a=value b=value c=value"));
+    CHECK(holds("values[1] === 7"));
     js("record = oldRecord");
 }
 
@@ -442,6 +461,12 @@ static void test_globals(void)
     CHECK(holds("names.includes('theirs=value') && !names.includes('Array=value')"));
     CHECK(shows("Object.create(other)", JSC__JSValue__forEachProperty, ""));
     CHECK(shows("Object.assign(Object.create(other.Object.prototype), { a: 1 })", JSC__JSValue__forEachProperty, "a=value"));
+    js("Object.setPrototypeOf(globalThis, { inherited: 1 })");
+    walk(js("globalThis"), JSC__JSValue__forEachProperty);
+    CHECK(holds("names.includes('inherited=value')"));
+    walk(js("Object.create(globalThis)"), JSC__JSValue__forEachProperty);
+    CHECK(holds("names.includes('inherited=value')"));
+    js("Object.setPrototypeOf(globalThis, Object.prototype)");
     js("delete globalThis.other; delete globalThis.mine; names = values = undefined");
     JS_FreeValue(other, global);
     lk_context_destroy(other);

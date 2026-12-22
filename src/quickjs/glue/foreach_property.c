@@ -172,7 +172,8 @@ static bool foreach_property_is_bare(JSValueConst object)
 }
 
 /// Looks up the chain for `atom`, as a read does, without calling a getter. A proxy answers through its `get` trap, and
-/// then the property is one with a value. 1 if it is there, 0 if not, -1 with an exception pending.
+/// then the property is one with a value. A numeric name ends at a typed array; `JS_AtomIsNumericIndex` does not count
+/// `NaN` as one. 1 if it is there, 0 if not, -1 with an exception pending.
 static int foreach_property_find(JSContext *ctx, JSValueConst object, JSAtom atom, JSPropertyDescriptor *found)
 {
     JSValue holder = js_dup(object);
@@ -186,6 +187,13 @@ static int foreach_property_find(JSContext *ctx, JSValueConst object, JSAtom ato
             break;
         }
         result = JS_GetOwnPropertyInternal(ctx, found, p, atom);
+        if (!result && is_typed_array(p->class_id)) {
+            int is_numeric = atom == JS_ATOM_NaN ? 1 : JS_AtomIsNumericIndex(ctx, atom);
+            if (is_numeric) {
+                result = is_numeric < 0 ? -1 : 0;
+                break;
+            }
+        }
         if (result || !p->shape->proto)
             break;
         JSValue prototype = js_dup(JS_MKPTR(JS_TAG_OBJECT, p->shape->proto));
@@ -219,6 +227,14 @@ static JSValue foreach_property_value(JSContext *ctx, JSValueConst object, const
     LkValue accessor = Lokma__GetterSetter__create(ctx, JS_IsUndefined(found->getter) ? LK_EMPTY : lk_peek(found->getter),
         JS_IsUndefined(found->setter) ? LK_EMPTY : lk_peek(found->setter));
     return accessor == LK_EMPTY ? JS_EXCEPTION : lk_dup(accessor);
+}
+
+/// A plain read of a property that was found, with `object` as the receiver. No getter gives `undefined`.
+static JSValue foreach_property_read(JSContext *ctx, JSValueConst object, const JSPropertyDescriptor *found)
+{
+    if (!(found->flags & JS_PROP_GETSET))
+        return js_dup(found->value);
+    return JS_IsUndefined(found->getter) ? JS_UNDEFINED : JS_Call(ctx, found->getter, object, 0, NULL);
 }
 
 static EncodedSlice foreach_property_slice(const LkStringView *view)
@@ -307,14 +323,15 @@ static bool foreach_property_walk_quickly(ForeachPropertyWalk *walk, JSValueCons
         if (goes_on && found[i].is_read_later) {
             JSPropertyDescriptor property;
             int result = foreach_property_find(ctx, holder, found[i].atom, &property);
-            is_there = result > 0;
-            if (is_there) {
-                found[i].value = foreach_property_value(ctx, holder, &property, true);
+            if (result > 0) {
+                found[i].value = foreach_property_read(ctx, holder, &property);
                 js_free_desc(ctx, &property);
-                goes_on = !JS_IsException(found[i].value);
-            } else if (result < 0) {
-                goes_on = JSGlobalObject__clearExceptionExceptTermination(ctx);
+                if (JS_IsException(found[i].value))
+                    result = -1;
             }
+            is_there = result > 0;
+            if (result < 0)
+                goes_on = JSGlobalObject__clearExceptionExceptTermination(ctx);
         }
         if (goes_on && is_there) {
             *has_hits = true;
@@ -373,8 +390,7 @@ static void foreach_property_walk_slowly(ForeachPropertyWalk *walk, JSValue hold
             lk_scope_close(runtime, mark);
         }
         foreach_property_atoms_free(ctx, &names);
-        if (!goes_on || walk->skips_indices || is_other_global || JS_IsFunction(ctx, holder)
-            || JS_VALUE_GET_OBJ(holder) == JS_VALUE_GET_OBJ(ctx->global_obj))
+        if (!goes_on || walk->skips_indices || is_other_global || JS_IsFunction(ctx, holder))
             break;
         JSValue prototype = JS_GetPrototype(ctx, holder);
         JS_FreeValue(ctx, holder);
@@ -460,11 +476,10 @@ void JSC__JSValue__forEachPropertyCallingOwnGetters(LkValue value, JSContext *ct
     foreach_property_run(ctx, value, context, each, false, true);
 }
 
-/// A unit of UTF-16 so that comparing units compares code points: surrogates after everything else.
-static uint32_t foreach_property_rank(const LkStringView *view, size_t i)
+/// The unit of UTF-16 at `i`. `WTF::codePointCompare` compares these, in spite of its name.
+static uint32_t foreach_property_unit(const LkStringView *view, size_t i)
 {
-    uint32_t unit = view->is_16_bit ? ((const uint16_t *)view->characters)[i] : ((const uint8_t *)view->characters)[i];
-    return unit >= 0xd800 && unit < 0xe000 ? unit + 0x10000 : unit;
+    return view->is_16_bit ? ((const uint16_t *)view->characters)[i] : ((const uint8_t *)view->characters)[i];
 }
 
 static int foreach_property_compare(const void *left, const void *right)
@@ -472,7 +487,7 @@ static int foreach_property_compare(const void *left, const void *right)
     const ForeachPropertyName *a = left, *b = right;
     size_t shared = a->view.length < b->view.length ? a->view.length : b->view.length;
     for (size_t i = 0; i < shared; i++) {
-        uint32_t x = foreach_property_rank(&a->view, i), y = foreach_property_rank(&b->view, i);
+        uint32_t x = foreach_property_unit(&a->view, i), y = foreach_property_unit(&b->view, i);
         if (x != y)
             return x < y ? -1 : 1;
     }
@@ -486,13 +501,9 @@ static bool foreach_property_is_of_class(JSContext *ctx, JSValueConst object, JS
 {
     const JSObject *p = JS_VALUE_GET_OBJ(object);
     switch (p->class_id) {
-    case JS_CLASS_PROXY:
-    case JS_CLASS_MODULE_NS:
-        return true;
     case JS_CLASS_ARRAY:
-        return atom == JS_ATOM_length;
     case JS_CLASS_STRING:
-        return atom == JS_ATOM_length || foreach_property_is_index(ctx, atom);
+        return atom == JS_ATOM_length;
     case JS_CLASS_REGEXP:
         return atom == JS_ATOM_lastIndex;
     case JS_CLASS_ARGUMENTS:
@@ -501,21 +512,24 @@ static bool foreach_property_is_of_class(JSContext *ctx, JSValueConst object, JS
     case JS_CLASS_ERROR:
         return atom == JS_ATOM_stack;
     }
-    if (is_typed_array(p->class_id))
-        return foreach_property_is_index(ctx, atom);
     return JS_IsFunction(ctx, object) && (atom == JS_ATOM_length || atom == JS_ATOM_name || atom == JS_ATOM_prototype);
 }
 
-/// Own properties, sorted by the code points of their names. `with_hidden` adds those that are not enumerable, and
-/// leaves out what only the class of the object knows: older versions of `bun:test` printed that.
+/// Own properties, sorted by the UTF-16 units of their names. `with_hidden` adds those that are not enumerable, and
+/// leaves out what only the class of the object knows: older versions of `bun:test` printed that. No trap runs for it,
+/// a proxy and a module namespace show nothing, and the indices of a typed array or a `String` object are not listed.
 static void foreach_property_run_sorted(JSContext *ctx, LkValue value, void *context, ForeachPropertyEach *each, bool calls_getters, bool with_hidden)
 {
     JSValueConst object = lk_decode(value);
     if (!JS_IsObject(object))
         return;
+    JSClassID class_id = JS_VALUE_GET_OBJ(object)->class_id;
+    if (with_hidden && (class_id == JS_CLASS_PROXY || class_id == JS_CLASS_MODULE_NS))
+        return;
+    bool skips_indices = with_hidden && (class_id == JS_CLASS_STRING || is_typed_array(class_id));
     LkRuntime *runtime = lk_runtime(ctx);
     ForeachPropertyAtoms list = { 0 };
-    if (!foreach_property_list(ctx, &list, object, !with_hidden, false))
+    if (!foreach_property_list(ctx, &list, object, !with_hidden, skips_indices))
         return;
     ForeachPropertyName *names = foreach_property_grow(NULL, list.length + 1, sizeof(*names));
     uint32_t length = 0;
