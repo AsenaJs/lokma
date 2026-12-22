@@ -225,7 +225,7 @@ static JSValue atomics_wait_async(JSContext *ctx, JSValueConst this_value, int a
         return JS_EXCEPTION;
     }
     js_mutex_lock(&js_atomics_mutex);
-    bool is_equal = is_wide ? *(int64_t *)address == expected : *(int32_t *)address == narrow;
+    bool is_equal = is_wide ? atomic_load((_Atomic int64_t *)address) == expected : atomic_load((_Atomic int32_t *)address) == narrow;
     bool is_waiting = is_equal && !(timeout <= 0);
     if (is_waiting) {
         wait->waiter.linked = true;

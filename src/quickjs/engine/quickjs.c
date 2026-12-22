@@ -39132,11 +39132,11 @@ static __exception int js_parse_program(JSParseState *s)
 
         if (fd->eval_ret_idx >= 0) {
             if (fd->func_kind == JS_FUNC_ASYNC) {
-                emit_op(s, OP_object);
-                emit_op(s, OP_dup);
+                emit_op(s, OP_special_object);
+                emit_u8(s, OP_SPECIAL_OBJECT_NULL_PROTO);
                 emit_op(s, OP_get_loc);
                 emit_u16(s, fd->eval_ret_idx);
-                emit_op(s, OP_put_field);
+                emit_op(s, OP_define_field);
                 emit_atom(s, JS_ATOM_value);
             } else {
                 emit_op(s, OP_get_loc);
@@ -39157,11 +39157,11 @@ static __exception int js_parse_program(JSParseState *s)
     } else {
         if (fd->eval_ret_idx >= 0) {
             if (fd->func_kind == JS_FUNC_ASYNC) {
-                emit_op(s, OP_object);
-                emit_op(s, OP_dup);
+                emit_op(s, OP_special_object);
+                emit_u8(s, OP_SPECIAL_OBJECT_NULL_PROTO);
                 emit_op(s, OP_get_loc);
                 emit_u16(s, fd->eval_ret_idx);
-                emit_op(s, OP_put_field);
+                emit_op(s, OP_define_field);
                 emit_atom(s, JS_ATOM_value);
             } else {
                 emit_op(s, OP_get_loc);

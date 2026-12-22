@@ -2257,6 +2257,8 @@ static void keeps_the_value_of_the_last_statement(void)
         { "await 1; 'late'", "evalResult === 'late'" },
         { "Promise.resolve(5)", "evalResult instanceof Promise" },
         { "await 1; Promise.resolve(5)", "evalResult instanceof Promise" },
+        { "Object.defineProperty(Object.prototype, 'value', { configurable: true, set() { throw 1 } }); 42", "delete Object.prototype.value && evalResult === 42" },
+        { "Object.prototype.then = () => {}; 43", "delete Object.prototype.then && evalResult === 43" },
         { "await 1; throw new Error('late')", "evalResult === 'none' && error.message === 'late'" },
         { "'lost'; throw new Error('at once')", "evalResult === 'none' && error.message === 'at once'" },
     };

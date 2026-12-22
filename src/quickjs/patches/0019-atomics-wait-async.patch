@@ -77,11 +77,10 @@
  };
 --- a/quickjs.h
 +++ b/quickjs.h
-@@ -1262,6 +1262,8 @@
+@@ -1262,6 +1262,7 @@
                                   const char *filename, int line_num,
                                   int col_num, bool skip_first_level);
  JS_EXTERN void JS_SetHostBacktrace(JSRuntime *rt, JSHostBacktraceFunc *func);
-+/* what Atomics.waitAsync does: only the host can wake another thread */
 +JS_EXTERN void JS_SetAtomicsWaitAsync(JSRuntime *rt, JSCFunction *func);
  /* if can_block is true, Atomics.wait() can be used */
  JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);
