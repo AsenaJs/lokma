@@ -281,7 +281,7 @@ static void keeps_the_reason_when_the_error_cannot_be_made(void)
     CHECK(!JS_IsException(rt->current_exception));
     JS_FreeValue(ctx, JS_GetException(ctx));
     JS_SetMemoryLimit(rt, 1);
-    result = timers_set_immediate(ctx, &refused);
+    result = functionSetImmediate(ctx, &refused);
     JS_SetMemoryLimit(rt, limit);
     CHECK(result == LK_EMPTY && JS_HasException(ctx));
     CHECK(!JS_IsException(rt->current_exception));
