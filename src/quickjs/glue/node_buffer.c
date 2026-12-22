@@ -1,3 +1,5 @@
+#include "../builtins.h"
+
 #define NODE_BUFFER_PROTOTYPE_METHODS(X) \
     X(asciiSlice)                        \
     X(asciiWrite)                        \
@@ -91,7 +93,6 @@ LkHostFunction jsStringDecoderPrototypeFunction_end;
 LkHostFunction jsStringDecoderPrototypeFunction_text;
 
 int32_t Bun__StringDecoder__encoding(JSContext *ctx, LkValue value);
-LkValue lk_builtin_function(JSContext *ctx, const char *name);
 LkValue Bun__makeArrayBufferWithBytesNoCopy(JSContext *ctx, const void *bytes, size_t length,
     void (*release)(void *bytes, void *context), void *context);
 
@@ -99,6 +100,8 @@ LkValue JSBuffer__prototype(JSContext *ctx);
 LkValue lk_node_buffer_constructor(JSContext *ctx);
 LkValue lk_node_buffer_string_decoder(JSContext *ctx);
 void lk_node_buffer_set_inspect_max_bytes(JSContext *ctx, double max);
+bool lk_node_buffer_install(JSContext *ctx);
+LkValue lk_native_module_NodeStringDecoder(JSContext *ctx);
 
 typedef struct NodeBufferDecoder {
     uint8_t last_char[4];
@@ -129,7 +132,6 @@ typedef struct NodeBufferRealm {
 typedef struct NodeBufferRuntime {
     JSClassID prototype_class;
     const LkClass *decoder_class;
-    JSAtom decode;
 } NodeBufferRuntime;
 
 static void node_buffer_realm_mark(JSRuntime *rt, void *opaque, JS_MarkFunc *mark)
@@ -161,17 +163,8 @@ static const LkStateOps node_buffer_realm_ops = {
     .release = node_buffer_realm_release,
 };
 
-static void node_buffer_runtime_release(JSRuntime *rt, void *opaque)
-{
-    NodeBufferRuntime *state = opaque;
-    if (state->decode)
-        JS_FreeAtomRT(rt, state->decode);
-    state->decode = JS_ATOM_NULL;
-}
-
 static const LkStateOps node_buffer_runtime_ops = {
     .size = sizeof(NodeBufferRuntime),
-    .release = node_buffer_runtime_release,
 };
 
 static NodeBufferRealm *node_buffer_realm(JSContext *ctx)
@@ -193,6 +186,11 @@ static NodeBufferRealm *node_buffer_realm(JSContext *ctx)
 static NodeBufferRuntime *node_buffer_runtime(JSRuntime *rt)
 {
     return lk_runtime_state(rt, LK_UNIT_NODE_BUFFER, &node_buffer_runtime_ops);
+}
+
+static JSAtom node_buffer_decode_atom(JSContext *ctx)
+{
+    return js_symbol_to_atom(ctx, lk_decode(lk_private_symbol(ctx->rt, LK_PRIVATE_decode)));
 }
 
 static bool node_buffer_define(JSContext *ctx, JSValueConst object, const char *name, JSValue value, int flags)
@@ -741,9 +739,7 @@ NodeBufferDecoder *JSStringDecoder__state(JSContext *ctx, LkValue this_value)
     NodeBufferDecoder *decoder = node_buffer_decoder_at(ctx, value);
     if (decoder)
         return decoder;
-    JSAtom decode = node_buffer_runtime(ctx->rt)->decode;
-    if (!decode)
-        return NULL;
+    JSAtom decode = node_buffer_decode_atom(ctx);
     for (JSObject *object = JS_VALUE_GET_OBJ(value); object; object = object->shape->proto) {
         JSProperty *property;
         if (!find_own_property(&property, object, decode))
@@ -814,7 +810,7 @@ static LkValue node_buffer_decoder_constructor(JSContext *ctx, LkCallFrame *fram
         JS_FreeValue(ctx, decoder);
         return LK_EMPTY;
     }
-    if (JS_DefinePropertyValue(ctx, this_value, node_buffer_runtime(ctx->rt)->decode, decoder, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE | JS_PROP_THROW) < 0)
+    if (JS_DefinePropertyValue(ctx, this_value, node_buffer_decode_atom(ctx), decoder, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE | JS_PROP_THROW) < 0)
         return LK_EMPTY;
     return lk_own(ctx, js_dup(this_value));
 }
@@ -875,15 +871,6 @@ static bool node_buffer_build_decoder(JSContext *ctx, NodeBufferRealm *realm)
     NodeBufferRuntime *state = node_buffer_runtime(ctx->rt);
     if (!state->decoder_class)
         state->decoder_class = lk_class_register(ctx->rt, "StringDecoder", 0, free);
-    if (!state->decode) {
-        JSValue symbol = JS_NewPrivateSymbol(ctx, "decode");
-        if (JS_IsException(symbol))
-            return false;
-        state->decode = JS_ValueToAtom(ctx, symbol);
-        JS_FreeValue(ctx, symbol);
-        if (state->decode == JS_ATOM_NULL)
-            return false;
-    }
 
     JSValue prototype = JS_NewObject(ctx);
     if (JS_IsException(prototype))
@@ -923,4 +910,30 @@ LkValue lk_node_buffer_string_decoder(JSContext *ctx)
         realm->decoder = NODE_BUFFER_MADE;
     }
     return lk_own(ctx, js_dup(realm->decoder_constructor));
+}
+
+static LkValue node_buffer_natives_buffer(JSContext *ctx, LkCallFrame *frame)
+{
+    return lk_node_buffer_constructor(ctx);
+}
+
+bool lk_node_buffer_install(JSContext *ctx)
+{
+    JSValue getter = lk_new_host_function(ctx, "get Buffer", 0, node_buffer_natives_buffer, false);
+    return node_buffer_define_getter(ctx, lk_decode(lk_builtins_natives(ctx)), "Buffer", getter, JS_PROP_CONFIGURABLE);
+}
+
+LkValue lk_native_module_NodeStringDecoder(JSContext *ctx)
+{
+    LkValue constructor = lk_node_buffer_string_decoder(ctx);
+    if (constructor == LK_EMPTY)
+        return LK_EMPTY;
+    JSValue exports = JS_NewObject(ctx);
+    if (JS_IsException(exports))
+        return LK_EMPTY;
+    if (!node_buffer_define(ctx, exports, "StringDecoder", lk_dup(constructor), JS_PROP_C_W_E)) {
+        JS_FreeValue(ctx, exports);
+        return LK_EMPTY;
+    }
+    return lk_own(ctx, exports);
 }

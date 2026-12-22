@@ -58,6 +58,19 @@ int32_t Bun__StringDecoder__encoding(JSContext *context, LkValue value)
     return found;
 }
 
+static JSValue decode_symbol;
+static JSValue natives;
+
+LkValue lk_private_symbol(JSRuntime *engine, LkPrivateName name)
+{
+    return lk_peek(name == LK_PRIVATE_decode ? decode_symbol : JS_UNDEFINED);
+}
+
+LkValue lk_builtins_natives(JSContext *context)
+{
+    return lk_peek(natives);
+}
+
 LkValue lk_builtin_function(JSContext *context, const char *name)
 {
     char source[128];
@@ -112,6 +125,8 @@ static void forget(const char *name)
 
 static void the_prototype_is_that_of_node(void)
 {
+    decode_symbol = JS_NewPrivateSymbol(ctx, "decode");
+    natives = JS_NewObject(ctx);
     give("Buffer", lk_node_buffer_constructor(ctx));
     CHECK(holds("Object.getPrototypeOf(Buffer.prototype) === Uint8Array.prototype"));
     CHECK(holds("Object.getPrototypeOf(Buffer) === Uint8Array"));
@@ -412,6 +427,18 @@ static void a_decoder_can_hang_on_another_object(void)
     CHECK(!JS_HasException(ctx));
 }
 
+static void offers_what_other_units_read(void)
+{
+    CHECK(lk_node_buffer_install(ctx));
+    give("natives", lk_peek(natives));
+    CHECK(holds("natives.Buffer === Buffer"));
+    give("module", lk_native_module_NodeStringDecoder(ctx));
+    CHECK(holds("Object.keys(module).join() === 'StringDecoder' && module.StringDecoder === StringDecoder"));
+    CHECK(holds("natives = undefined; module = undefined; true"));
+    JS_FreeValue(ctx, natives);
+    JS_FreeValue(ctx, decode_symbol);
+}
+
 RUN_TESTS({ "the prototype is that of node", the_prototype_is_that_of_node },
     { "every method calls its function", every_method_calls_its_function },
     { "the constructor is that of node", the_constructor_is_that_of_node },
@@ -428,4 +455,5 @@ RUN_TESTS({ "the prototype is that of node", the_prototype_is_that_of_node },
     { "the decoder is that of node", the_decoder_is_that_of_node },
     { "a decoder can hang on another object", a_decoder_can_hang_on_another_object },
     { "a state outlives what replaces it", a_state_outlives_what_replaces_it },
-    { "a foreign new target gets its own realm", a_foreign_new_target_gets_its_own_realm })
+    { "a foreign new target gets its own realm", a_foreign_new_target_gets_its_own_realm },
+    { "offers what other units read", offers_what_other_units_read })
