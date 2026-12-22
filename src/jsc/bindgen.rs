@@ -934,6 +934,11 @@ impl<'a> JsLocal<'a, JSObject> {
 }
 
 impl<'a> JsLocal<'a> {
+    #[inline]
+    pub fn as_object(self) -> Option<JsLocal<'a, JSObject>> {
+        self.0.is_object().then(|| JsLocal::from_raw(self.0))
+    }
+
     /// A string, not a `String` object.
     #[inline(always)]
     pub fn as_string(self) -> Option<JsLocal<'a, JSString>> {

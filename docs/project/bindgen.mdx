@@ -87,20 +87,19 @@ includes the generated file, the crate root declares `mod generated_bindgen`, an
 outside of `bun bd`. If the Rust signature does not match the schema, the generated code does
 not compile.
 
-`cppSymbol: "Bun__NodeValidator__validateObject"`, in place of a `rustPath`, makes a C++ function the body, for code that
-other C++ shares: `extern "C" SYSV_ABI JSC::EncodedJSValue Bun__NodeValidator__validateObject(JSC::JSGlobalObject*, ..)`.
+`cppSymbol: "Bun__Example__validate"`, in place of a `rustPath`, makes a C++ function the body, for code that
+other C++ shares: `extern "C" SYSV_ABI JSC::EncodedJSValue Bun__Example__validate(JSC::JSGlobalObject*, ..)`.
 
 - It takes each argument as a Rust thunk would: a `b.any` as a `JSC::EncodedJSValue`, which is empty for a `.orAbsent`
   argument that compiled code leaves out, and a `b.f64` as a `double`.
 - It returns the JS value, or the empty value with an exception pending.
 - Nothing checks it against its `returns`, `capability` and `throws`, so read it all the way down before you write them.
 
-`cppInlineBody: { name: "Bun::NodeValidators::validateObject", header: "NodeValidatorBodies.h" }` is for a function whose
+`cppInlineBody: { name: "Bun::Example::validate", header: "ExampleBodies.h" }` is for a function whose
 arguments are all `b.any`. The generated host function then calls that function template,
 `name(JSC::JSGlobalObject*, const Arguments&)`, instead of the symbol, so it holds the body as a hand-written host function
 would. `arguments.at(n)` reads an argument from the frame where the body asks for it. The symbol calls the same template
-with the arguments it got in registers (`Bun::Bindgen::ArgumentsInRegisters`). `src/runtime/node/node_validators.bind.ts`
-is written this way.
+with the arguments it got in registers (`Bun::Bindgen::ArgumentsInRegisters`).
 
 To reach the function:
 

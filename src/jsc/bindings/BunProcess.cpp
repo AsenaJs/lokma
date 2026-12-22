@@ -4623,7 +4623,7 @@ JSC_DEFINE_HOST_FUNCTION(Process_functionsetgroups, (JSGlobalObject * globalObje
     auto& vm = JSC::getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto groups = callFrame->argument(0);
-    Bun::V::validateArray(scope, globalObject, groups, "groups"_s, jsUndefined());
+    Bun::V::validateArray(scope, globalObject, groups, "groups"_s);
     RETURN_IF_EXCEPTION(scope, {});
     auto* groupsArray = dynamicDowncast<JSC::JSArray>(groups);
     if (!groupsArray) [[unlikely]] {
