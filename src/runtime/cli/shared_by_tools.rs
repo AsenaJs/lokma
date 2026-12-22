@@ -3,6 +3,12 @@
 use bstr::BStr;
 use bun_core::{Global, Output};
 
+/// `process.versions.typescript`
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn Bun__typescript_version() -> *const core::ffi::c_char {
+    bun_resolve_builtins::node_core_modules::VERSION_C.as_ptr()
+}
+
 pub(crate) fn working_directory() -> Vec<u8> {
     let mut buf = bun_paths::path_buffer_pool::get();
     match bun_core::getcwd(&mut buf) {

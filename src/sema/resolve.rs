@@ -5776,8 +5776,7 @@ const TYPESCRIPT_VERSION: Version<'static> = Version {
     patch: 2,
     prerelease: b"",
 };
-/// `core.Version`
-pub const VERSION_C: &core::ffi::CStr = c"7.1.2";
+pub use bun_resolve_builtins::node_core_modules::VERSION_C;
 const VERSION: &[u8] = VERSION_C.to_bytes();
 /// `core.VersionMajorMinor`
 const VERSION_MAJOR_MINOR: &[u8] = b"7.1";

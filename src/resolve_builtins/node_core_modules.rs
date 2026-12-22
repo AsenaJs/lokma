@@ -1,4 +1,7 @@
-//! What TypeScript takes for a built-in module of Node.
+//! What TypeScript takes for a built-in module of Node, and its version.
+
+/// `core.Version`
+pub const VERSION_C: &core::ffi::CStr = c"7.1.2";
 
 bun_core::comptime_string_set! {
     /// `UnprefixedNodeCoreModules`: Node's built-in modules, with or without the `node:` prefix.
