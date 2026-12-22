@@ -1406,6 +1406,23 @@ static void throws_for_an_argument_of_the_wrong_type(void)
     IS("thrown.message", "The \"options\" argument must be of type object. Received null");
 }
 
+static void gives_an_error_a_stack_without_frames(void)
+{
+    js("globalThis.proto = Object.create(Error.prototype); proto.name = 'NativeError'; globalThis.seen = []");
+    js("Error.prepareStackTrace = (error, sites) => { seen.push(sites.length); return 'made at the read' }");
+    LkValue prototype = js("proto");
+    LkValue error;
+    {
+        JSValue made = JS_NewObjectProtoClass(ctx, lk_decode(prototype), JS_CLASS_ERROR);
+        lk_error_give_empty_stack(ctx, made);
+        error = lk_own(ctx, made);
+    }
+    give("error", error);
+    CHECK(holds("seen.length === 0 && !('line' in error) && !('column' in error)"));
+    CHECK(holds("error.stack === 'made at the read' && seen.join() === '0'"));
+    js("delete Error.prepareStackTrace; error = proto = seen = undefined");
+}
+
 RUN_TESTS(
     { "installs", installs },
     { "throws for an argument of the wrong type", throws_for_an_argument_of_the_wrong_type },
@@ -1454,6 +1471,7 @@ RUN_TESTS(
     { "finds the caller of a host function", finds_the_caller_of_a_host_function },
     { "a deferred matcher fails where it was called", a_deferred_matcher_fails_where_it_was_called },
     { "a deferred matcher keeps who awaits it", a_deferred_matcher_keeps_who_awaits_it },
+    { "gives an error a stack without frames", gives_an_error_a_stack_without_frames },
     { "reads the text of functions", reads_the_text_of_functions },
     { "applies the option of the command line", applies_the_option_of_the_command_line },
     { "makes a stand-in", makes_a_stand_in },

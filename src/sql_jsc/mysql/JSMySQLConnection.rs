@@ -774,10 +774,7 @@ impl JSMySQLConnection {
         let _scope = bun_jsc::ValueScope::open();
         let result_mode = request.result_mode.get();
         let shape = match result_mode {
-            ResultMode::Objects => {
-                let owner = self.js_value.try_get().unwrap_or_default();
-                RowShape::Object(statement.structure(owner, &self.global_object))
-            }
+            ResultMode::Objects => RowShape::Object(statement.structure()),
             ResultMode::Values => RowShape::Values,
             ResultMode::Raw => RowShape::Raw,
         };
@@ -793,13 +790,9 @@ impl JSMySQLConnection {
             Err(err) => return self.on_undecodable_row(request, err),
         };
         let pending_value = request.get_pending_value().unwrap_or(JSValue::UNDEFINED);
-        let Ok(row_value) = SQLDataCell::to_js_object(
-            &self.global_object,
-            pending_value,
-            &mut cells,
-            statement.fields_flags.get(),
-            shape,
-        ) else {
+        let Ok(row_value) =
+            SQLDataCell::to_js_object(&self.global_object, pending_value, &mut cells, shape)
+        else {
             return self.on_undecodable_row(request, AnyMySQLErrorT::JSError);
         };
 

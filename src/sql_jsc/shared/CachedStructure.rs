@@ -1,53 +1,26 @@
-use core::ffi::{CStr, c_char};
+use core::ffi::CStr;
 
-use crate::jsc::{
-    ExternColumnIdentifier, JSGlobalObject, JSObject, JSValue, JsResult, MarkedArgumentBuffer,
-    StrongOptional, bun_string_jsc,
-};
-use bun_collections::BoundedArray;
-use bun_jsc::Weak;
+use crate::jsc::{JSGlobalObject, JSValue, JsResult, bun_string_jsc};
+use bun_jsc::{StringJsc, Weak};
 use bun_sql::shared::ColumnIdentifier;
 
+/// What the row objects of a statement share: the names of their properties, which are made once.
 #[derive(Default)]
 pub struct CachedStructure {
-    layout: Layout,
+    /// Of the columns that have a name, in column order. A column whose name is an array index takes its key from the
+    /// cell. `None` until it is built.
+    names: Option<Box<[bun_core::String]>>,
     /// `result.statement`, kept alive only by the results that hold it.
     description: Weak<()>,
 }
 
-enum Layout {
-    /// Empty until it is built.
-    Structure(StrongOptional),
-    /// More than `JSObject::max_inline_capacity()` of them.
-    Fields(Box<[ExternColumnIdentifier]>),
-}
-
-impl Default for Layout {
-    fn default() -> Self {
-        Self::Structure(StrongOptional::empty())
-    }
-}
-
 impl CachedStructure {
     pub(crate) fn has(&self) -> bool {
-        match &self.layout {
-            Layout::Structure(structure) => structure.has(),
-            Layout::Fields(_) => true,
-        }
+        self.names.is_some()
     }
 
-    pub(crate) fn js_value(&self) -> Option<JSValue> {
-        match &self.layout {
-            Layout::Structure(structure) => structure.get(),
-            Layout::Fields(_) => None,
-        }
-    }
-
-    pub(crate) fn fields(&self) -> Option<&[ExternColumnIdentifier]> {
-        match &self.layout {
-            Layout::Structure(_) => None,
-            Layout::Fields(fields) => Some(fields),
-        }
+    pub(crate) fn names(&self) -> &[bun_core::String] {
+        self.names.as_deref().unwrap_or_default()
     }
 
     pub(crate) fn description(&self) -> Option<JSValue> {
@@ -62,54 +35,21 @@ impl CachedStructure {
         self.description = Weak::default();
     }
 
-    /// Populate this `CachedStructure` from a column-identifier sequence —
-    /// the shared body of `Columns::build_structure()` and `MySQLStatement::structure()`.
-    ///
-    /// Builds an `ExternColumnIdentifier` array on the stack when the
-    /// non-duplicate count fits in `JSObject::max_inline_capacity()` (then
-    /// bakes it into a JSC `Structure`), otherwise heap-allocates and stores
-    /// the boxed slice. Duplicates are skipped. Callers must
-    /// have already run `dedupe_columns()` so that
-    /// `ColumnIdentifier::Duplicate` tags are present.
-    ///
-    /// `columns` is iterated twice (count + build), hence the `Clone` bound;
-    /// `slice.iter().map(..)` satisfies it without allocation.
-    pub(crate) fn build_from_columns<'a, I>(
+    /// The names of `columns`, which have been through `dedupe_columns()`.
+    pub(crate) fn build_from_columns<'a>(
         &mut self,
-        global_object: &JSGlobalObject,
-        owner: JSValue,
-        columns: I,
-    ) where
-        I: Iterator<Item = &'a ColumnIdentifier> + Clone,
-    {
-        // lets de duplicate the fields early
-        let non_duplicated_count = columns
-            .clone()
-            .filter(|c| !matches!(c, ColumnIdentifier::Duplicate(_)))
-            .count();
-
-        let ids = columns.filter_map(|column| match column {
-            ColumnIdentifier::Name(name) => Some(ExternColumnIdentifier::Name(
-                bun_core::String::create_atom_if_possible(name),
-            )),
-            ColumnIdentifier::Index(index) => Some(ExternColumnIdentifier::Index(*index)),
-            ColumnIdentifier::Duplicate(_) => None,
-        });
-
-        if non_duplicated_count > JSObject::max_inline_capacity() as usize {
-            let mut heap_ids = Vec::with_capacity(non_duplicated_count);
-            heap_ids.extend(ids);
-            self.layout = Layout::Fields(heap_ids.into_boxed_slice());
-        } else {
-            let mut stack_ids = BoundedArray::<ExternColumnIdentifier, 70>::new();
-            ids.for_each(|id| stack_ids.append_assume_capacity(id));
-            let ids = stack_ids.slice();
-            // SAFETY: `owner` is a cell; `ids` is a valid initialized buffer.
-            let structure = unsafe {
-                JSObject::create_structure(global_object, owner, ids.len() as u32, ids.as_mut_ptr())
-            };
-            self.layout = Layout::Structure(StrongOptional::create(structure, global_object));
-        }
+        columns: impl Iterator<Item = &'a ColumnIdentifier>,
+    ) {
+        self.names = Some(
+            columns
+                .filter_map(|column| match column {
+                    ColumnIdentifier::Name(name) => {
+                        Some(bun_core::String::create_atom_if_possible(name))
+                    }
+                    ColumnIdentifier::Index(_) | ColumnIdentifier::Duplicate(_) => None,
+                })
+                .collect(),
+        );
     }
 }
 
@@ -136,43 +76,35 @@ impl<T> Undescribed<T> {
     }
 }
 
-/// Makes `result.statement`. `append_columns` appends a value per key, column after column.
-pub(crate) fn describe_statement<const KEYS: usize>(
+/// Makes `result.statement`: `{ string, types, columns }`, where a column is an object with `keys`, and
+/// `values_of` gives the value of each.
+pub(crate) fn describe_statement<Column, const KEYS: usize>(
     global_object: &JSGlobalObject,
     query: &bun_core::String,
     parameter_types: &[u32],
     keys: [&CStr; KEYS],
-    append_columns: impl FnOnce(&mut MarkedArgumentBuffer) -> JsResult<()>,
+    columns: &[Column],
+    values_of: impl Fn(&Column) -> JsResult<[JSValue; KEYS]>,
 ) -> JsResult<JSValue> {
-    unsafe extern "C" {
-        fn SQL__createStatementDescription(
-            global_object: &JSGlobalObject,
-            query: &bun_core::String,
-            parameter_types: *const u32,
-            parameter_count: usize,
-            keys: *const *const c_char,
-            key_count: usize,
-            column_values: &MarkedArgumentBuffer,
-        ) -> JSValue;
+    let described = JSValue::create_empty_array(global_object, columns.len())?;
+    for (index, column) in (0..).zip(columns) {
+        let _scope = bun_jsc::ValueScope::open();
+        let values = values_of(column)?;
+        let object = JSValue::create_empty_object(global_object, KEYS);
+        for (key, value) in keys.iter().zip(values) {
+            object.put(global_object, key.to_bytes(), value);
+        }
+        described.put_index(global_object, index, object)?;
     }
-    let keys = keys.map(|key| key.as_ptr());
-    MarkedArgumentBuffer::new(|column_values| {
-        append_columns(column_values)?;
-        bun_jsc::host_fn::from_js_host_call(global_object, || {
-            // SAFETY: each pointer has as many live elements as the count after it; C++ keeps none.
-            unsafe {
-                SQL__createStatementDescription(
-                    global_object,
-                    query,
-                    parameter_types.as_ptr(),
-                    parameter_types.len(),
-                    keys.as_ptr(),
-                    KEYS,
-                    column_values,
-                )
-            }
-        })
-    })
+
+    let statement = JSValue::create_empty_object(global_object, 3);
+    statement.put(global_object, b"string", query.to_js(global_object)?);
+    let types = JSValue::create_array_from_iter(global_object, parameter_types.iter(), |&kind| {
+        Ok(JSValue::js_number(f64::from(kind)))
+    })?;
+    statement.put(global_object, b"types", types);
+    statement.put(global_object, b"columns", described);
+    Ok(statement)
 }
 
 pub(crate) fn column_name_to_js(
