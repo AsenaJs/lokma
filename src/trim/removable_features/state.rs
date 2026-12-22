@@ -3,6 +3,8 @@ use core::ptr;
 use core::slice;
 use core::sync::atomic::{AtomicIsize, Ordering};
 
+#[cfg(bun_engine_quickjs)]
+use crate::TrimFeature;
 use crate::{Feature, Removal};
 
 #[repr(C)]
@@ -131,6 +133,41 @@ pub fn removal_of(feature: Feature) -> Removal {
 
 pub fn is_trimmed() -> bool {
     state().is_trimmed != 0
+}
+
+/// What `src/quickjs/glue/misc.c` says about a feature when a program asks for code that was removed.
+#[cfg(bun_engine_quickjs)]
+#[repr(C)]
+pub(crate) struct FeatureDescription {
+    text: *const u8,
+    text_len: usize,
+    trim_feature_name: *const u8,
+    trim_feature_name_len: usize,
+    removal: u8,
+    is_trimmed: bool,
+}
+
+/// An index that no executable can hold counts as removed, one that no feature has as "a part of Bun".
+#[cfg(bun_engine_quickjs)]
+#[unsafe(no_mangle)]
+extern "C" fn Bun__RemovableFeature__describe(index: u16) -> FeatureDescription {
+    let feature = Feature::from_index(index);
+    let text = feature.map_or("a part of Bun", Feature::text);
+    let name = feature
+        .and_then(Feature::narrowest_trim_feature)
+        .map_or("", TrimFeature::name);
+    let removal = state()
+        .removal
+        .get(usize::from(index))
+        .map_or(Removal::Unused, |&byte| removal_from_byte(byte));
+    FeatureDescription {
+        text: text.as_ptr(),
+        text_len: text.len(),
+        trim_feature_name: name.as_ptr(),
+        trim_feature_name_len: name.len(),
+        removal: removal as u8,
+        is_trimmed: is_trimmed(),
+    }
 }
 
 fn has_removed_range_list(state: &RemovableFeatureState) -> bool {

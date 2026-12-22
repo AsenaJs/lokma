@@ -119,6 +119,14 @@ ReadableStream, WritableStream and TransformStream are JavaScript, `src/js/inter
 - `lk_streams_export(ctx, "internal:webstreams/readable", "readableBrand")` gives C what a module exports.
 
 `bun src/quickjs/tests/streams/run.ts` runs the web platform tests of `test/js/third_party/wpt-streams` in the engine, compares what a program sees of the classes with the bun that runs the script, and runs the tests of `tests/streams/own`.
+## Equality, matchers and snapshots
+
+`glue/test_runner.c` has what `bun:test` asks of the engine: deep equality, `toMatchObject`, the built-in matchers, the walk over the properties of a snapshot. `Bun.deepEquals`, `Bun.deepMatch` and `assert.deepStrictEqual` are the same comparison with other rules, so `functionBunDeepEquals`, `functionBunDeepMatch`, `JSC__JSValue__strictDeepEquals` and `Bun__deepEqualsNodeStrict` are there too.
+
+- An answer below zero means that an exception is pending. A comparison that threw is never "different".
+- Two objects whose shapes list only data properties are compared by those alone. As soon as one has an accessor, an index or a property that is made late, the enumerable names of the prototypes count as well. This is what JavaScriptCore does, and tests depend on it.
+- The values that are compared are collected first, because comparing runs code of the program.
+- `lk_mock_is_state` (unit `test-mock`) and `lk_crypto_keys_equal` (unit `crypto-key`) are asked about objects whose content is no property.
 ## Structured clone
 
 `src/jsc/webcore/structured_clone/` is the same code for both engines: it writes the same bytes and asks the engine through the functions of the units.
