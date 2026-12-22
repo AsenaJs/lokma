@@ -24,7 +24,7 @@ export const Key = b.class({
   own: { bits: { getter: b.u32, configurable: true } },
   proto: {
     usage: { getter: b.u32, ignoresAssignment: "lenientSetter" },
-    fixed: { getter: b.u32, ignoresAssignment: true },
+    fixed: { getter: b.u32, configurable: true, ignoresAssignment: true },
   },
 });
 

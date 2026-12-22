@@ -1754,9 +1754,9 @@ static bool bindgen_define_accessor(JSContext *ctx, JSValueConst object, JSAtom 
         JS_FreeValue(ctx, setter);
         return false;
     }
-    if (property->kind == BINDGEN_ACCESSOR_IGNORING_ASSIGNMENT)
-        JS_SetIgnoresAssignment(ctx, getter);
-    return JS_DefinePropertyGetSet(ctx, object, key, getter, setter, property->flags & ~JS_PROP_WRITABLE) >= 0;
+    if (JS_DefinePropertyGetSet(ctx, object, key, getter, setter, property->flags & ~JS_PROP_WRITABLE) < 0)
+        return false;
+    return property->kind != BINDGEN_ACCESSOR_IGNORING_ASSIGNMENT || !JS_SetIgnoresAssignment(ctx, object, key);
 }
 
 static bool bindgen_define_property(JSContext *ctx, JSValueConst object, const BindgenProperty *property)
@@ -2118,6 +2118,8 @@ static bool bindgen_copy_own_properties(JSContext *ctx, JSValueConst object, JSV
         JSValue getter = js_dup(JS_MKPTR(JS_TAG_OBJECT, property->u.getset.getter));
         JSValue setter = property->u.getset.setter ? js_dup(JS_MKPTR(JS_TAG_OBJECT, property->u.getset.setter)) : JS_UNDEFINED;
         if (JS_DefinePropertyGetSet(ctx, object, shape->atom, getter, setter, shape->flags & JS_PROP_C_W_E) < 0)
+            return false;
+        if ((shape->flags & JS_PROP_WRITABLE) && JS_SetIgnoresAssignment(ctx, object, shape->atom))
             return false;
     }
     return true;

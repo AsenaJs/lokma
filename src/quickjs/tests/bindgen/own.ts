@@ -348,6 +348,21 @@ describe("what the classes of node:crypto use", () => {
     expect(() => (key.bits = 1)).toThrow(TypeError);
   });
 
+  it("ignoresAssignment: true belongs to the property, not to its getter, and ends when it is defined again", () => {
+    "use strict";
+    const key = new Key(4);
+    const fixed = Object.getOwnPropertyDescriptor(Key.prototype, "fixed")!;
+    expect("writable" in fixed).toBe(false);
+    const other = Object.defineProperty({} as any, "x", { get: fixed.get });
+    expect(() => (other.x = 1)).toThrow(TypeError);
+    const copy = Object.create(null, { fixed });
+    expect(() => (copy.fixed = 1)).toThrow(TypeError);
+    key.fixed = 1;
+    Object.defineProperty(Key.prototype, "fixed", fixed);
+    expect(() => (key.fixed = 1)).toThrow(TypeError);
+    expect(key.fixed).toBe(4);
+  });
+
   it("a webIDL function that rejects gives a pending promise once the context has stopped", async () => {
     const { later, stop } = native;
     await expect(later(-1)).rejects.toThrow(new RangeError("delay must not be negative"));
