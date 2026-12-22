@@ -7,7 +7,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createHashTables } from "../../../codegen/create-hash-table.ts";
-import errors from "../../../jsc/bindings/ErrorCode.ts";
 
 const output = path.resolve(process.argv[2]!);
 const root = path.resolve(import.meta.dir, "../../../..");
@@ -48,10 +47,6 @@ const bindings = [...internals.matchAll(/(\w+): \$bindgen\(\s*"bindgen_test\.bin
 writeFileSync(
   path.join(output, "bindings.h"),
   bindings.map(([, name, member]) => `BINDING(${name}, js2native_bindgen_bindgen_test_${member})\n`).join(""),
-);
-writeFileSync(
-  path.join(output, "codes.h"),
-  errors.map(([code, type, name]) => `CODE("${code}", "${type.name}", "${name ?? type.name}")\n`).join(""),
 );
 
 const table = `@begin everyKindOfRow

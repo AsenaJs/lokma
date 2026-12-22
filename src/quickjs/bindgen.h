@@ -231,7 +231,7 @@ typedef struct BindgenTables {
     const BindgenClass *const *classes;
     uint32_t class_count;
     uint32_t member_name_count;
-    /// Places in src/jsc/bindings/ErrorCode.ts.
+    /// Numbers of `LkErrorCode` in ErrorCode.generated.h. A row of ErrorCode.ts with several classes has one for each.
     uint16_t invalid_arg_type;
     uint16_t out_of_range;
     uint16_t missing_args;
