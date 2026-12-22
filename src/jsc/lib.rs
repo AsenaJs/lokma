@@ -429,14 +429,20 @@ pub(crate) mod fmt_jsc;
 pub mod http_server_agent;
 #[path = "JSSecrets.rs"]
 pub mod js_secrets;
+mod node_constants;
 #[path = "NodeModuleModule.rs"]
 pub mod node_module_module;
+mod node_native_modules;
+mod node_partial_deep_equal;
+mod node_tty;
+mod node_util_types;
 #[path = "PosixSignalHandle.rs"]
 pub mod posix_signal_handle;
 #[path = "resolve_path_jsc.rs"]
 pub mod resolve_path_jsc;
 #[path = "resolver_jsc.rs"]
 pub mod resolver_jsc;
+mod typed_elements;
 #[path = "virtual_machine_exports.rs"]
 pub mod virtual_machine_exports;
 
