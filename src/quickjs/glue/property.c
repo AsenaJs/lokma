@@ -448,6 +448,7 @@ static LkValue property_template(JSContext *ctx, JSShape *sh)
 }
 
 /// `putDirect`: an own data property, whatever was there, also on an object that is not extensible.
+/// The length of an array is out of its reach, as in the C++: nothing changes and no code runs.
 static int property_put_direct(JSContext *ctx, JSValueConst object, JSAtom atom, JSValueConst value, int flags)
 {
     if (JS_VALUE_GET_TAG(object) != JS_TAG_OBJECT) {
@@ -457,7 +458,9 @@ static int property_put_direct(JSContext *ctx, JSValueConst object, JSAtom atom,
     JSObject *p = JS_VALUE_GET_OBJ(object);
     JSProperty *pr;
     JSShapeProperty *prs = find_own_property(&pr, p, atom);
-    if (prs && !(prs->flags & JS_PROP_LENGTH)) {
+    if (prs && (prs->flags & JS_PROP_LENGTH))
+        return 0;
+    if (prs) {
         int kind = prs->flags & JS_PROP_TMASK;
         if (!kind || kind == JS_PROP_GETSET) {
             if (js_update_property_flags(ctx, p, &prs, flags))

@@ -358,11 +358,11 @@ static void reads_properties(void)
     CHECK(matches("value === 'wide'", JSC__JSObject__getProperty(object, ctx, &sey8)));
     CHECK(matches("value === 'seven'", JSC__JSObject__getProperty(object, ctx, &seven)));
     CHECK(JSC__JSObject__getProperty(object, ctx, &no) == LK_UNDEFINED);
-    CHECK(matches("value === true", JSC__JSObject__getPropertyIfExists(object, ctx, &got)));
+    CHECK(matches("value === true && reads === 1", JSC__JSObject__getPropertyIfExists(object, ctx, &got)));
     CHECK(matches("value === 'far'", JSC__JSObject__getPropertyIfExists(object, ctx, &far)));
     CHECK(JSC__JSObject__getPropertyIfExists(object, ctx, &no) == LK_EMPTY && !JS_HasException(ctx));
     CHECK(matches("value === 'own'", JSC__JSObject__getOwnProperty(object, ctx, &own)));
-    CHECK(matches("value === true", JSC__JSObject__getOwnProperty(object, ctx, &got)));
+    CHECK(matches("value === true && reads === 2", JSC__JSObject__getOwnProperty(object, ctx, &got)));
     CHECK(JSC__JSObject__getOwnProperty(object, ctx, &far) == LK_EMPTY && !JS_HasException(ctx));
     LkStringImpl *name = identifier("own"), *missing = identifier("no"), *inherited = identifier("far");
     CHECK(matches("value === 'own'", JSC__JSObject__getPropertyByImpl(object, ctx, name)));
@@ -411,12 +411,14 @@ static void reads_builtin_names(void)
     static const uint8_t private_names[] = { PROPERTY_INTERNAL, PROPERTY_SHARED_FD, PROPERTY_DEFAULT_TIMEOUT, PROPERTY_FD_IS_WRITE_ONLY, PROPERTY_DETAIL };
     static const LkPrivateName shared[] = { LK_PRIVATE_internal, LK_PRIVATE_sharedFd, LK_PRIVATE_defaultTimeout, LK_PRIVATE_fdIsWriteOnly, LK_PRIVATE_detail };
     for (size_t i = 0; i < sizeof(private_names); i++) {
+        size_t mark = lk_scope_open(runtime);
         JSValue target = JS_NewObject(ctx);
         JSAtom atom = JS_ValueToAtom(ctx, lk_decode(lk_private_symbol(rt, shared[i])));
         JS_DefinePropertyValue(ctx, target, atom, JS_NewInt32(ctx, (int)i), JS_PROP_C_W_E);
         JS_FreeAtom(ctx, atom);
         LkValue set_by_a_builtin = lk_own(ctx, target);
         CHECK(JSC__JSValue__fastGet(set_by_a_builtin, ctx, private_names[i]) == number((int)i));
+        lk_scope_close(runtime, mark);
     }
 }
 
@@ -606,8 +608,9 @@ static void replaces_what_a_property_was(void)
     CHECK(JSC__JSObject__putDirectMayBeIndex(fixed, ctx, &own, number(7)));
     CHECK(holds("fixed.own === 7 && Object.getOwnPropertyDescriptor(fixed, 'own').writable"));
     LkValue list = js("globalThis.list = Object.preventExtensions([1, 2]); list");
-    JSC__JSValue__put(list, ctx, &length, js("({ valueOf() { globalThis.asked = true; list.added = 1; return 1 } })"));
-    CHECK(holds("asked === true && !('added' in list) && !Object.isExtensible(list)"));
+    JSC__JSValue__put(list, ctx, &length, js("({ valueOf() { globalThis.asked = true; return 1 } })"));
+    CHECK(JSC__JSObject__putDirectMayBeIndex(list, ctx, &length, number(-1)));
+    CHECK(holds("typeof asked === 'undefined' && list.join() === '1,2' && !Object.isExtensible(list)"));
 }
 
 static void sets_properties_as_code_does(void)
