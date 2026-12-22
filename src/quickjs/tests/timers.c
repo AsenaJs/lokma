@@ -1,17 +1,18 @@
 #include "harness.h"
 #include "../glue/collections.c"
+#include "../glue/error.c"
 #include "../glue/promise.c"
 #include "../glue/timers.c"
 
 static bool stopped;
 static bool forbidden;
 static int retained_handles;
-static int taken_terminations;
+static int forbidden_executions;
 static int handle;
 static int reported;
+static bool reported_a_cell;
 static bool rust_throws;
 static bool module_is_missing;
-static bool error_cannot_be_made;
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -47,46 +48,41 @@ bool JSC__VM__executionForbidden(JSRuntime *asked)
     return forbidden;
 }
 
-bool JSC__JSGlobalObject__hasPendingTerminationException(JSContext *asked)
-{
-    return JS_IsUncatchableError(asked->rt->current_exception);
-}
-
-bool Bun__VM__takeTerminationOutsideScript(JSContext *asked)
-{
-    if (lk_script_is_running(asked->rt) || !JSC__JSGlobalObject__hasPendingTerminationException(asked))
-        return false;
-    taken_terminations++;
-    JS_FreeValue(asked, JS_GetException(asked));
-    return true;
-}
-
 void Bun__reportUnhandledError(JSContext *context, LkValue error)
 {
     reported++;
-    give("reportedError", error);
+    reported_a_cell = error_exception_of(error) != NULL;
+    give("reportedError", lk_exception_value(error));
     give("reportedContext", lk_own(context, JS_GetAsyncContext(context->rt)));
 }
 
-LkValue JSGlobalObject__tryTakeException(JSContext *context)
+void Bun__reportError(JSContext *context, LkValue error)
 {
-    if (!JS_HasException(context))
-        return LK_EMPTY;
-    JSValue cell = JS_NewObject(context);
-    JSValue value = JS_GetException(context);
-    JS_SetPropertyStr(context, cell, "cell", JS_TRUE);
-    JS_SetPropertyStr(context, cell, "value", value);
-    return lk_own(context, cell);
+    Bun__reportUnhandledError(context, error);
 }
 
-LkValue lk_exception_value(LkValue v)
+void Bun__remapStackFramePositions(void *bun_vm, ErrorZigFrame *frames, size_t count)
 {
-    if (!lk_is_heap(v) || !JS_IsObject(lk_decode(v)))
-        return v;
-    JSValue marker = JS_GetPropertyStr(ctx, lk_decode(v), "cell");
-    bool is_cell = JS_IsBool(marker) && JS_VALUE_GET_BOOL(marker);
-    JS_FreeValue(ctx, marker);
-    return is_cell ? lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(v), "value")) : v;
+}
+
+BunString Bun__inspect_singleline(JSContext *context, LkValue value)
+{
+    return (BunString){ .tag = LK_BUN_STRING_DEAD };
+}
+
+LkValue Bun__Process__getExecArgv(JSContext *context)
+{
+    return LK_UNDEFINED;
+}
+
+void lk_forbid_execution(JSRuntime *asked)
+{
+    forbidden_executions++;
+}
+
+bool Bun__isCodeGenerationDisallowedByTrimming(void)
+{
+    return false;
 }
 
 void Bun__handleRejectedPromise(JSContext *context, LkValue promise, LkValue owner)
@@ -164,16 +160,6 @@ LkValue Bun__JSValue__call(JSContext *context, LkValue function, LkValue this_va
     return lk_call(context, function, this_value, argc, argv);
 }
 
-JSValue lk_error_with_code(JSContext *context, const char *code, const char *message)
-{
-    if (error_cannot_be_made)
-        return JS_ThrowRangeError(context, "no error to be had");
-    JSValue error = JS_NewError(context);
-    JS_DefinePropertyValueStr(context, error, "message", JS_NewString(context, message), JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
-    JS_DefinePropertyValueStr(context, error, "code", JS_NewString(context, code), JS_PROP_C_W_E);
-    return error;
-}
-
 int32_t lk_builtin_module_id(const char *name, size_t length)
 {
     return !module_is_missing && length == 20 && !memcmp(name, "node:timers/promises", 20) ? 7 : -1;
@@ -191,7 +177,13 @@ static JSValue get_context(JSContext *context, JSValueConst this_value, int argc
 
 static JSValue terminate(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
 {
-    JS_ThrowInternalError(context, "terminated");
+    JSC__JSGlobalObject__throwTerminationException(context);
+    return JS_EXCEPTION;
+}
+
+static JSValue throw_uncatchable(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JS_ThrowInternalError(context, "uncatchable");
     JSValue error = JS_GetException(context);
     JS_SetUncatchableError(context, error);
     return JS_Throw(context, error);
@@ -199,10 +191,12 @@ static JSValue terminate(JSContext *context, JSValueConst this_value, int argc, 
 
 static void set_up(void)
 {
+    lk_error_install(ctx);
     lk_promise_install(rt);
     JSValue global = JS_GetGlobalObject(ctx);
     JS_SetPropertyStr(ctx, global, "getContext", JS_NewCFunction(ctx, get_context, "getContext", 0));
     JS_SetPropertyStr(ctx, global, "terminate", JS_NewCFunction(ctx, terminate, "terminate", 0));
+    JS_SetPropertyStr(ctx, global, "throwUncatchable", JS_NewCFunction(ctx, throw_uncatchable, "throwUncatchable", 0));
     JS_FreeValue(ctx, global);
     give("setTimeout", createSetTimeoutFunction(ctx));
     give("setInterval", createSetIntervalFunction(ctx));
@@ -233,9 +227,9 @@ static void schedules_timeouts_and_intervals(void)
 {
     CHECK(holds("['setTimeout', 'setInterval'].every(name => {"
                 "  const f = globalThis[name];"
-                "  return failure(() => f()) === 'Error ERR_INVALID_ARG_TYPE ' + name + ' requires 1 argument (a function)'"
+                "  return failure(() => f()) === 'TypeError ERR_INVALID_ARG_TYPE ' + name + ' requires 1 argument (a function)'"
                 "    && [1, 'x', {}, null, undefined].every(v =>"
-                "      failure(() => f(v)) === 'Error ERR_INVALID_ARG_TYPE ' + name + ' expects a function');"
+                "      failure(() => f(v)) === 'TypeError ERR_INVALID_ARG_TYPE ' + name + ' expects a function');"
                 "})"));
     CHECK(holds("var f = () => {}; setTimeout(f) === 'timeout' && lastCallback === f && lastArguments === undefined"
                 " && lastCountdown === undefined"));
@@ -258,8 +252,8 @@ static void schedules_timeouts_and_intervals(void)
 
 static void schedules_immediates(void)
 {
-    CHECK(holds("failure(() => setImmediate()) === 'Error ERR_INVALID_ARG_TYPE setImmediate requires 1 argument (a function)'"
-                " && failure(() => setImmediate(1)) === 'Error ERR_INVALID_ARG_TYPE setImmediate expects a function'"));
+    CHECK(holds("failure(() => setImmediate()) === 'TypeError ERR_INVALID_ARG_TYPE setImmediate requires 1 argument (a function)'"
+                " && failure(() => setImmediate(1)) === 'TypeError ERR_INVALID_ARG_TYPE setImmediate expects a function'"));
     CHECK(holds("var f = () => {}; setImmediate(f) === 'immediate' && lastCallback === f && lastArguments === undefined"));
     CHECK(holds("setImmediate(f, 7), lastArguments === 7"));
     CHECK(holds("setImmediate(f, 7, 8), typeof lastArguments === 'object'"));
@@ -269,12 +263,24 @@ static void schedules_immediates(void)
     rust_throws = false;
 }
 
-static void throws_what_stopped_the_error_from_being_made(void)
+static void keeps_the_reason_when_the_error_cannot_be_made(void)
 {
-    error_cannot_be_made = true;
-    CHECK(holds("failure(() => setTimeout()) === 'RangeError - no error to be had'"));
-    CHECK(holds("failure(() => setImmediate(1)) === 'RangeError - no error to be had'"));
-    error_cannot_be_made = false;
+    LkValue number = js("1");
+    LkCallFrame without = { .ctx = ctx, .this_value = LK_UNDEFINED, .new_target = LK_UNDEFINED };
+    LkCallFrame refused = { .ctx = ctx, .this_value = LK_UNDEFINED, .new_target = LK_UNDEFINED, .argc = 1, .argv = &number };
+    size_t limit = rt->malloc_state.malloc_limit;
+    JS_SetMemoryLimit(rt, 1);
+    LkValue result = timers_set_timeout(ctx, &without);
+    JS_SetMemoryLimit(rt, limit);
+    CHECK(result == LK_EMPTY && JS_HasException(ctx));
+    CHECK(!JS_IsException(rt->current_exception));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_SetMemoryLimit(rt, 1);
+    result = timers_set_immediate(ctx, &refused);
+    JS_SetMemoryLimit(rt, limit);
+    CHECK(result == LK_EMPTY && JS_HasException(ctx));
+    CHECK(!JS_IsException(rt->current_exception));
+    JS_FreeValue(ctx, JS_GetException(ctx));
 }
 
 static void throws_when_the_argument_list_cannot_be_made(void)
@@ -330,7 +336,7 @@ static void hands_on_what_is_thrown(void)
 {
     CHECK(holds("setTimeout(() => { throw new SyntaxError('boom') }), true"));
     CHECK(fire(NULL));
-    CHECK(reported == 1 && holds("reportedError.value.message === 'boom'"));
+    CHECK(reported == 1 && holds("reportedError.message === 'boom'"));
     LkValue thrown = LK_EMPTY;
     CHECK(fire(&thrown) && thrown != LK_EMPTY && reported == 1);
     give("thrownError", thrown);
@@ -346,13 +352,12 @@ static void hands_on_what_is_thrown(void)
 
 static void reports_the_exception_and_hands_on_its_value(void)
 {
-    CHECK(holds("setTimeout(() => { throw new SyntaxError('framed') }), true"));
+    CHECK(holds("var framed = new SyntaxError('framed'); setTimeout(() => { throw framed }), true"));
     CHECK(fire(NULL));
-    CHECK(holds("reportedError.cell === true && reportedError.value.message === 'framed'"));
+    CHECK(reported_a_cell && holds("reportedError === framed"));
     LkValue thrown = LK_EMPTY;
     CHECK(fire(&thrown));
-    give("thrownError", thrown);
-    CHECK(holds("thrownError.cell === undefined && thrownError.constructor === SyntaxError && thrownError.message === 'framed'"));
+    CHECK(!error_exception_of(thrown) && thrown == js("framed"));
     CHECK(reported == 1);
     reported = 0;
 }
@@ -405,14 +410,29 @@ static void runs_nothing_when_script_is_over(void)
 static void takes_a_termination(void)
 {
     CHECK(holds("setTimeout(() => terminate()), true"));
-    LkValue thrown = LK_EMPTY;
-    CHECK(fire(&thrown) && thrown == LK_EMPTY);
-    CHECK(taken_terminations == 1 && reported == 0 && !JS_HasException(ctx));
+    LkValue thrown = LK_NULL;
+    CHECK(fire(&thrown) && thrown == LK_NULL);
+    CHECK(forbidden_executions == 1 && reported == 0 && !JS_HasException(ctx));
     CHECK(JS_IsException(JS_Eval(ctx, "terminate()", 11, "test.js", JS_EVAL_TYPE_GLOBAL)));
     js("runs = 0;");
     CHECK(Bun__JSTimeout__call(ctx, LK_UNDEFINED, LK_UNDEFINED, LK_UNDEFINED, NULL));
-    CHECK(taken_terminations == 1 && reported == 0);
-    JS_FreeValue(ctx, JS_GetException(ctx));
+    CHECK(forbidden_executions == 1 && reported == 0);
+    JSGlobalObject__clearTerminationException(ctx);
+}
+
+static void hands_on_an_uncatchable_error_that_is_not_the_termination(void)
+{
+    int forbidden_before = forbidden_executions;
+    CHECK(holds("setTimeout(() => throwUncatchable()), true"));
+    LkValue thrown = LK_EMPTY;
+    CHECK(fire(&thrown) && thrown != LK_EMPTY && reported == 0);
+    CHECK(JS_IsUncatchableError(lk_decode(thrown)));
+    give("thrownError", thrown);
+    CHECK(holds("thrownError.message === 'uncatchable'"));
+    CHECK(fire(NULL));
+    CHECK(reported == 1 && reported_a_cell && holds("reportedError.message === 'uncatchable'"));
+    CHECK(forbidden_executions == forbidden_before && !JS_HasException(ctx));
+    reported = 0;
 }
 
 static LkValue in_context(const char *context, const char *callback)
@@ -467,7 +487,7 @@ RUN_TESTS(
     { "the functions look like those of Bun", the_functions_look_like_those_of_bun },
     { "schedules timeouts and intervals", schedules_timeouts_and_intervals },
     { "schedules immediates", schedules_immediates },
-    { "throws what stopped the error from being made", throws_what_stopped_the_error_from_being_made },
+    { "keeps the reason when the error cannot be made", keeps_the_reason_when_the_error_cannot_be_made },
     { "throws when the argument list cannot be made", throws_when_the_argument_list_cannot_be_made },
     { "clears", clears },
     { "calls the callback with its arguments", calls_the_callback_with_its_arguments },
@@ -477,5 +497,6 @@ RUN_TESTS(
     { "resolves the promise of a sleep", resolves_the_promise_of_a_sleep },
     { "runs nothing when script is over", runs_nothing_when_script_is_over },
     { "takes a termination", takes_a_termination },
+    { "hands on an uncatchable error that is not the termination", hands_on_an_uncatchable_error_that_is_not_the_termination },
     { "calls in the async context of the callback", calls_in_the_async_context_of_the_callback },
     { "drops a stale context after a throw", drops_a_stale_context_after_a_throw }, )
