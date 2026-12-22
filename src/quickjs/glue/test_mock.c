@@ -1,4 +1,4 @@
-#include "../lokma.h"
+#include "../realm.h"
 
 LkValue Bun__Mock__call(JSContext *ctx, LkValue state, LkValue this_value, const LkValue *arguments, size_t count);
 LkValue Bun__Mock__construct(JSContext *ctx, LkValue state, LkValue new_target, const LkValue *arguments, size_t count);
@@ -66,9 +66,10 @@ static const LkStateOps test_mock_runtime_ops = {
     .release = test_mock_runtime_release,
 };
 
+/// A context of `node:vm` shares the mocks of the realm that the thread runs its program in.
 static TestMockRealm *test_mock_realm(JSContext *ctx)
 {
-    TestMockRealm *state = lk_state(ctx, LK_UNIT_MOCK, &test_mock_realm_ops);
+    TestMockRealm *state = lk_state(lk_realm_default(ctx), LK_UNIT_MOCK, &test_mock_realm_ops);
     if (JS_VALUE_GET_TAG(state->realm) == JS_TAG_INT && JS_VALUE_GET_INT(state->realm) == 0)
         state->realm = state->function_prototype = state->state_prototype = JS_UNINITIALIZED;
     return state;
@@ -726,12 +727,10 @@ LkValue JSMock__resolvedPromise(JSContext *ctx, LkValue value)
 
 LkValue JSMock__processEnv(JSContext *ctx)
 {
-    JSValue global = JS_GetGlobalObject(ctx);
-    JSValue process = JS_GetPropertyStr(ctx, global, "process");
-    JS_FreeValue(ctx, global);
+    JSValue process = lk_realm_object(ctx, LK_REALM_PROCESS);
     if (JS_IsException(process))
         return LK_EMPTY;
-    JSValue env = JS_IsObject(process) ? JS_GetPropertyStr(ctx, process, "env") : JS_UNDEFINED;
+    JSValue env = JS_GetPropertyStr(ctx, process, "env");
     JS_FreeValue(ctx, process);
     if (JS_IsException(env))
         return LK_EMPTY;

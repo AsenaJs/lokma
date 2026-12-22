@@ -43,6 +43,10 @@ export class Guards {
     return this.#guardsByModule.get(specifier) ?? null;
   }
 
+  ofNativeBinding(kind: NativeCallKind, file: string, symbol: string): Guard | null {
+    return this.ofPath(textOfNativeBinding(kind, file, symbol));
+  }
+
   textOfNativeSymbol(symbol: string): string | null {
     return this.#textsByNativeSymbol.get(symbol) ?? null;
   }

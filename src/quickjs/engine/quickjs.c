@@ -390,6 +390,8 @@ struct JSRuntime {
     JSTimezoneOffsetFunc *timezone_offset;  // NULL: ask the operating system
     void *clock_opaque;
 
+    JSHostBacktraceFunc *host_backtrace;
+
     JSPromiseHook *promise_hook;
     void *promise_hook_opaque;
     // for smuggling the parent promise from js_promise_then
@@ -546,7 +548,10 @@ typedef enum {
     JS_AUTOINIT_ID_MODULE_NS,
     JS_AUTOINIT_ID_PROP,
     JS_AUTOINIT_ID_BYTECODE,
+    JS_AUTOINIT_ID_HOST,
 } JSAutoInitIDEnum;
+
+typedef int JSHostAutoInitFunc(JSContext *ctx, JSValueConst obj, JSAtom atom);
 
 enum {
     JS_BUILTIN_ARRAY_FROMASYNC = 1,
@@ -7062,12 +7067,12 @@ JSValue JS_NewCFunctionData(JSContext *ctx, JSCFunctionData *func,
 
 static JSContext *js_autoinit_get_realm(JSProperty *pr)
 {
-    return (JSContext *)(pr->u.init.realm_and_id & ~3);
+    return (JSContext *)(pr->u.init.realm_and_id & ~7);
 }
 
 static JSAutoInitIDEnum js_autoinit_get_id(JSProperty *pr)
 {
-    return pr->u.init.realm_and_id & 3;
+    return pr->u.init.realm_and_id & 7;
 }
 
 static void js_autoinit_free(JSRuntime *rt, JSProperty *pr)
@@ -8529,6 +8534,11 @@ static const char *get_func_name(JSContext *ctx, JSValueConst func)
     return JS_ToCString(ctx, val);
 }
 
+void JS_SetHostBacktrace(JSRuntime *rt, JSHostBacktraceFunc *func)
+{
+    rt->host_backtrace = func;
+}
+
 /* Note: it is important that no exception is returned by this function */
 static bool can_add_backtrace(JSValueConst obj)
 {
@@ -8635,6 +8645,11 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
     rt = ctx->rt;
     if (rt->in_build_stack_trace)
         return;
+    if (rt->host_backtrace) {
+        rt->host_backtrace(ctx, error_val, filename, line_num, col_num,
+                           backtrace_flags & JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL);
+        return;
+    }
     rt->in_build_stack_trace = true;
     error_obj = js_dup(error_val);
 
@@ -9096,6 +9111,8 @@ static JSValue JS_ThrowTypeErrorInvalidClass(JSContext *ctx, int class_id)
 
 static void JS_ThrowInterrupted(JSContext *ctx)
 {
+    if (JS_HasException(ctx))
+        return;
     JS_ThrowInternalError(ctx, "interrupted");
     JS_SetUncatchableError(ctx, ctx->rt->current_exception);
 }
@@ -9543,6 +9560,20 @@ static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
         return -1;
 
     realm = js_autoinit_get_realm(pr);
+    if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_HOST) {
+        JSHostAutoInitFunc *init = (JSHostAutoInitFunc *)pr->u.init.opaque;
+        JSValue obj = js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
+        int ret;
+
+        JS_DupContext(realm);
+        js_autoinit_free(ctx->rt, pr);
+        prs->flags &= ~JS_PROP_TMASK;
+        pr->u.value = JS_UNDEFINED;
+        ret = init(realm, obj, prop);
+        JS_FreeContext(realm);
+        JS_FreeValue(ctx, obj);
+        return ret;
+    }
     func = js_autoinit_func_table[js_autoinit_get_id(pr)];
     /* 'func' shall not modify the object properties 'pr' */
     val = func(realm, p, prop, pr->u.init.opaque);
@@ -9637,7 +9668,8 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
                     /* Instantiate property and retry */
                     if (JS_AutoInitProperty(ctx, p, prop, pr, prs))
                         return JS_EXCEPTION;
-                    continue;
+                    return JS_GetPropertyInternal(ctx, obj, prop, this_obj,
+                                                  throw_ref_error);
                 }
             } else {
                 return js_dup(pr->u.value);
@@ -11165,8 +11197,9 @@ retry:
             } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
                 /* Instantiate property and retry (potentially useless) */
                 if (JS_AutoInitProperty(ctx, p1, prop, pr, prs))
-                    return -1;
-                goto retry2;
+                    goto fail;
+                return JS_SetPropertyInternal2(ctx, obj, prop, val, this_obj,
+                                               flags);
             } else if (!(prs->flags & JS_PROP_WRITABLE)) {
                 goto read_only_prop;
             } else {
@@ -11953,8 +11986,8 @@ static int JS_DefineAutoInitProperty(JSContext *ctx, JSValueConst this_obj,
     if (unlikely(!pr))
         return -1;
     pr->u.init.realm_and_id = (uintptr_t)JS_DupContext(ctx);
-    assert((pr->u.init.realm_and_id & 3) == 0);
-    assert(id <= 3);
+    assert((pr->u.init.realm_and_id & 7) == 0);
+    assert(id <= 7);
     pr->u.init.realm_and_id |= id;
     pr->u.init.opaque = opaque;
     return true;
@@ -21362,7 +21395,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         }
     }
  exception:
-    if (needs_backtrace(rt->current_exception)
+    if (rt->host_backtrace || needs_backtrace(rt->current_exception)
     || JS_IsUndefined(ctx->error_back_trace)) {
         sf->cur_pc = pc;
         build_backtrace(ctx, rt->current_exception, JS_UNDEFINED,
@@ -22903,6 +22936,9 @@ typedef struct JSParseState {
     const uint8_t *line_start; /* first character of the current line */
     const uint8_t *eol;  // most recently seen end-of-line character
     const uint8_t *mark; // first token character, invariant: eol < mark
+    const uint8_t *col_line;
+    const uint8_t *col_ptr;
+    int col_surplus;
 
     /* current function code */
     JSFunctionDef *cur_func;
@@ -23046,6 +23082,15 @@ static void __attribute((unused)) dump_token(JSParseState *s,
     }
 }
 
+static int js_utf8_surplus(const uint8_t *p, const uint8_t *end)
+{
+    int surplus = 0;
+
+    for (; p < end; p++)
+        surplus += ((*p & 0xc0) == 0x80) - (*p >= 0xf0);
+    return surplus;
+}
+
 int JS_PRINTF_FORMAT_ATTR(2, 3) js_parse_error(JSParseState *s, JS_PRINTF_FORMAT const char *fmt, ...)
 {
     JSContext *ctx = s->ctx;
@@ -23061,7 +23106,8 @@ int JS_PRINTF_FORMAT_ATTR(2, 3) js_parse_error(JSParseState *s, JS_PRINTF_FORMAT
     // s->col_num isn't updated while scanning tokens
     int err_col_num = s->token.col_num;
     if (s->token.ptr && s->token.ptr >= s->token.line_start)
-        err_col_num = (int)(s->token.ptr - s->token.line_start) + 1;
+        err_col_num = (int)(s->token.ptr - s->token.line_start) + 1 -
+                      js_utf8_surplus(s->token.line_start, s->token.ptr);
     build_backtrace(ctx, ctx->rt->current_exception, JS_UNDEFINED, s->filename,
                     s->token.line_num, err_col_num, backtrace_flags);
     return -1;
@@ -23558,6 +23604,20 @@ static JSAtom parse_ident(JSParseState *s, const uint8_t **pp,
 }
 
 
+static int js_parse_column(JSParseState *s, const uint8_t *ptr)
+{
+    if (s->col_line != s->line_start || ptr < s->col_ptr) {
+        s->col_line = s->line_start;
+        s->col_ptr = s->line_start;
+        s->col_surplus = 0;
+    }
+    if (ptr > s->col_ptr) {
+        s->col_surplus += js_utf8_surplus(s->col_ptr, ptr);
+        s->col_ptr = ptr;
+    }
+    return ptr - s->line_start + 1 - s->col_surplus;
+}
+
 static __exception int next_token(JSParseState *s)
 {
     const uint8_t *p, *p_next;
@@ -23793,7 +23853,7 @@ static __exception int next_token(JSParseState *s)
             if (JS_VALUE_IS_NAN(ret) ||
                 lre_js_is_ident_next(utf8_decode(p, &p1))) {
                 JS_FreeValue(s->ctx, ret);
-                s->col_num = max_int(1, s->mark - s->eol);
+                s->col_num = max_int(1, js_parse_column(s, s->mark));
                 js_parse_error(s, "invalid number literal");
                 goto fail;
             }
@@ -24013,7 +24073,7 @@ static __exception int next_token(JSParseState *s)
         p++;
         break;
     }
-    s->token.col_num = max_int(1, s->mark - s->eol);
+    s->token.col_num = max_int(1, js_parse_column(s, s->mark));
     s->buf_ptr = p;
 
     //    dump_token(s, &s->token);
@@ -24335,7 +24395,7 @@ static __exception int json_next_token(JSParseState *s)
         p++;
         break;
     }
-    s->token.col_num = s->mark - s->eol;
+    s->token.col_num = js_parse_column(s, s->mark);
     s->buf_ptr = p;
 
     //    dump_token(s, &s->token);
@@ -25500,6 +25560,9 @@ typedef struct JSParsePos {
     const uint8_t *line_start;
     const uint8_t *eol;
     const uint8_t *mark;
+    const uint8_t *col_line;
+    const uint8_t *col_ptr;
+    int col_surplus;
 } JSParsePos;
 
 static int js_parse_get_pos(JSParseState *s, JSParsePos *sp)
@@ -25512,6 +25575,9 @@ static int js_parse_get_pos(JSParseState *s, JSParsePos *sp)
     sp->line_start = s->line_start;
     sp->eol = s->eol;
     sp->mark = s->mark;
+    sp->col_line = s->col_line;
+    sp->col_ptr = s->col_ptr;
+    sp->col_surplus = s->col_surplus;
     sp->got_lf = s->got_lf;
     return 0;
 }
@@ -25526,6 +25592,9 @@ static __exception int js_parse_seek_token(JSParseState *s, const JSParsePos *sp
     s->line_start = sp->line_start;
     s->eol = sp->eol;
     s->mark = sp->mark;
+    s->col_line = sp->col_line;
+    s->col_ptr = sp->col_ptr;
+    s->col_surplus = sp->col_surplus;
     s->got_lf = sp->got_lf;
     return next_token(s);
 }
@@ -27681,8 +27750,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
         {
             JSAtom name;
             int identifier_line_num = s->token.line_num;
-            int identifier_col_num =
-                (int)(s->token.ptr - s->line_start) + 1;
+            int identifier_col_num = js_parse_column(s, s->token.ptr);
             if (s->token.u.ident.is_reserved) {
                 return js_parse_error_reserved_identifier(s);
             }
@@ -38730,7 +38798,7 @@ static void js_parse_init(JSContext *ctx, JSParseState *s,
     s->buf_start = s->buf_ptr = (const uint8_t *)input;
     s->buf_end = s->buf_ptr + input_len;
     s->line_start = s->buf_ptr;
-    s->mark = s->buf_ptr + min_int(1, input_len);
+    s->mark = s->buf_ptr;
     s->eol = s->buf_ptr;
     s->token.val = ' ';
     s->token.line_num = 1;

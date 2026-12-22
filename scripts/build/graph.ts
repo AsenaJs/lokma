@@ -44,6 +44,7 @@ const ruleVars = {
   cxx: ["cxxflags"],
   cxx_pch: ["cxxflags", "pch_file", "pch_header"],
   cxx_pch_chained: ["cxxflags", "pch_file", "pch_header", "pch_bases"],
+  engine_stubs: ["ldflags", "lazy"],
   link: ["ldflags", "lazy"],
   link_trimmable: ["ldflags", "lazy"],
   nasm: ["nasmflags"],

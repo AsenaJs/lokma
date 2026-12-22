@@ -2987,6 +2987,16 @@ bool JSC__JSValue__hasOwnPropertyValue(JSC::EncodedJSValue value, JSC::JSGlobalO
     return result;
 }
 
+extern "C" bool JSC__JSValue__hasPropertyValue(JSC::EncodedJSValue value, JSC::JSGlobalObject* globalObject, JSC::EncodedJSValue key)
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    auto* object = uncheckedDowncast<JSC::JSObject>(JSC::JSValue::decode(value));
+    auto propertyKey = JSC::JSValue::decode(key).toPropertyKey(globalObject);
+    RETURN_IF_EXCEPTION(scope, {});
+
+    RELEASE_AND_RETURN(scope, object->hasProperty(globalObject, propertyKey));
+}
+
 JSC::EncodedJSValue JSC__JSValue__createEmptyObjectWithNullPrototype(JSC::JSGlobalObject* globalObject)
 {
     return JSValue::encode(
@@ -6307,6 +6317,11 @@ CPP_DECL [[ZIG_EXPORT(zero_is_throw)]] JSC::EncodedJSValue JSC__JSMap__get(JSC::
     const JSValue value = map->get(arg1, key);
     RETURN_IF_EXCEPTION(scope, {});
     return JSC::JSValue::encode(value);
+}
+
+CPP_DECL [[ZIG_EXPORT(check_slow)]] bool JSC__JSMap__has(JSC::JSMap* map, JSC::JSGlobalObject* arg1, JSC::EncodedJSValue JSValue2)
+{
+    return map->has(arg1, JSC::JSValue::decode(JSValue2));
 }
 
 CPP_DECL [[ZIG_EXPORT(check_slow)]] bool JSC__JSMap__remove(JSC::JSMap* map, JSC::JSGlobalObject* arg1, JSC::EncodedJSValue JSValue2)

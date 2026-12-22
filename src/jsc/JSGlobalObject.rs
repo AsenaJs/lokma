@@ -1,4 +1,4 @@
-use core::ffi::{CStr, c_void};
+use core::ffi::c_void;
 use core::fmt::Arguments;
 
 use crate::EncodedSliceJsc as _;
@@ -13,7 +13,7 @@ use crate::{
     CommonStrings, DOMExceptionCode, ErrorableString, JSObject, JSValue, JsError, JsResult,
     MAX_SAFE_INTEGER, MIN_SAFE_INTEGER, VM,
 };
-use bun_core::{CStrRef, EncodedSlice};
+use bun_core::EncodedSlice;
 
 use bun_core::{Output, fmt as bun_fmt};
 use bun_core::{String as BunString, StringView};
@@ -337,11 +337,28 @@ impl JSGlobalObject {
         JSGlobalObject__setTimeZone(self, time_zone)
     }
 
+    /// The context of the engine is no value: this is its global object.
+    #[cfg(bun_engine_quickjs)]
+    #[inline]
+    pub fn to_js_value(&self) -> JSValue {
+        Lokma__JSGlobalObject__toJSValue(self)
+    }
+
+    #[cfg(not(bun_engine_quickjs))]
     #[inline]
     pub fn to_js_value(&self) -> JSValue {
         // JSValue is #[repr(transparent)] over the encoded pointer-width word; a
         // cell pointer is encoded as its address.
         JSValue::from_encoded(std::ptr::from_ref::<Self>(self) as usize)
+    }
+
+    /// `value` is what [`to_js_value`](Self::to_js_value) returned, or empty. Null if that realm is gone.
+    #[inline]
+    pub(crate) fn ptr_from_js_value(value: JSValue) -> *const JSGlobalObject {
+        #[cfg(not(bun_engine_quickjs))]
+        return value.encoded() as *const JSGlobalObject;
+        #[cfg(bun_engine_quickjs)]
+        Lokma__JSGlobalObject__fromJSValue(value)
     }
 
     #[cold]
@@ -1506,24 +1523,6 @@ unsafe extern "C" {
     safe fn JSC__describeLimitOfHeap() -> BunString;
     safe fn JSC__createErrorForLimitOfHeap<'a>(heap: &JsHeap<'a>) -> JsLocal<'a>;
     safe fn Bun__createCodeGenerationFromStringsError<'a>(heap: &JsHeap<'a>) -> JsLocal<'a>;
-    safe fn Bun__validateArray(global: &JSGlobalObject, value: JsLocal<'_>, name: CStrRef<'static>);
-    safe fn Bun__validateObject(
-        global: &JSGlobalObject,
-        value: JsLocal<'_>,
-        name: CStrRef<'static>,
-    );
-    safe fn Bun__throwInvalidArgType(
-        global: &JSGlobalObject,
-        value: JsLocal<'_>,
-        name: CStrRef<'static>,
-        expected: CStrRef<'static>,
-    );
-    safe fn Bun__throwInvalidArgInstance(
-        global: &JSGlobalObject,
-        value: JsLocal<'_>,
-        name: CStrRef<'static>,
-        expected: CStrRef<'static>,
-    );
     safe fn Bun__Process__emitWorkerEvent(global: &JSGlobalObject, worker: JsLocal<'_>);
     safe fn Bun__loadNodeWorkerThreadsModule(global: &JSGlobalObject);
 }
@@ -1576,52 +1575,6 @@ impl<'a> JsHeap<'a> {
 }
 
 impl<'a> JsScope<'a> {
-    /// `validateArray()` of Node's lib/internal/validators.js.
-    pub(crate) fn validate_array(
-        &mut self,
-        value: JsLocal<'a>,
-        name: &'static CStr,
-    ) -> JsResult<()> {
-        let global = self.global();
-        crate::call_check_slow(global, || Bun__validateArray(global, value, name.into()))
-    }
-
-    /// `validateObject()` of the same.
-    pub(crate) fn validate_object(
-        &mut self,
-        value: JsLocal<'a>,
-        name: &'static CStr,
-    ) -> JsResult<()> {
-        let global = self.global();
-        crate::call_check_slow(global, || Bun__validateObject(global, value, name.into()))
-    }
-
-    /// `throw new ERR_INVALID_ARG_TYPE(name, expected, value)`
-    #[cold]
-    pub fn throw_invalid_arg_type(
-        &mut self,
-        name: &'static CStr,
-        expected: &'static CStr,
-        value: JsLocal<'a>,
-    ) -> JsError {
-        let global = self.global();
-        let throw = || Bun__throwInvalidArgType(global, value, name.into(), expected.into());
-        crate::call_check_slow(global, throw).expect_err("it throws")
-    }
-
-    /// As [`throw_invalid_arg_type`](Self::throw_invalid_arg_type), with "an instance of" for "of type".
-    #[cold]
-    pub fn throw_invalid_arg_instance(
-        &mut self,
-        name: &'static CStr,
-        expected: &'static CStr,
-        value: JsLocal<'a>,
-    ) -> JsError {
-        let global = self.global();
-        let throw = || Bun__throwInvalidArgInstance(global, value, name.into(), expected.into());
-        crate::call_check_slow(global, throw).expect_err("it throws")
-    }
-
     /// `process.emit("worker", worker)`, on the next tick.
     pub(crate) fn emit_worker_event(&mut self, worker: JsLocal<'a>) -> JsResult<()> {
         let global = self.global();
@@ -1684,6 +1637,12 @@ impl<'a> JsScope<'a> {
         }
         result
     }
+}
+
+#[cfg(bun_engine_quickjs)]
+unsafe extern "C" {
+    safe fn Lokma__JSGlobalObject__toJSValue(global: &JSGlobalObject) -> JSValue;
+    safe fn Lokma__JSGlobalObject__fromJSValue(value: JSValue) -> *const JSGlobalObject;
 }
 
 unsafe extern "C" {

@@ -123,7 +123,6 @@ public:
 
     GCClient::IsoSubspace* m_clientSubspaceForBakeGlobalScope { nullptr };
 
-    GCClient::IsoSubspace* m_clientSubspaceForEventEmitter { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSSign { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSVerify { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSHmac { nullptr };

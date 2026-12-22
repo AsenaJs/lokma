@@ -13,7 +13,7 @@ use crate::test_runner::mock;
 use bun_core::{Timespec, TimespecMockMode};
 use bun_jsc::bindgen::{self, JsHeap, JsLocal, JsScope};
 use bun_jsc::{
-    JSFunction, JSGlobalObject, JSHostFn, JSPromiseStrong, JSValue, JsError, JsResult, Strong,
+    HeldValue, JSFunction, JSGlobalObject, JSHostFn, JSPromiseStrong, JSValue, JsError, JsResult, Strong,
     StrongCell, StrongOptional,
 };
 use bun_jsc::virtual_machine::ErrorOrigin;
@@ -946,12 +946,12 @@ impl FakeTimers {
         this.advance_clock_to(global, at);
         let _firing = Firing::begin();
         let vm = VirtualMachine::get();
-        let mut thrown = JSValue::ZERO;
+        let thrown = HeldValue::empty();
         // SAFETY: `timer` was just popped from our heap.
         unsafe {
             match tag {
-                EventLoopTimerTag::TimeoutObject => TimeoutObject::fire(timer, vm, Some(&mut thrown)),
-                EventLoopTimerTag::ImmediateObject => ImmediateObject::fire(timer, vm, Some(&mut thrown)),
+                EventLoopTimerTag::TimeoutObject => TimeoutObject::fire(timer, vm, Some(&thrown)),
+                EventLoopTimerTag::ImmediateObject => ImmediateObject::fire(timer, vm, Some(&thrown)),
                 // An abort listener or cron job that throws is reported as uncaught, same as in the real drain.
                 _ => {
                     if let Err(err) = crate::dispatch::fire_timer(timer, &at, vm) {
@@ -964,7 +964,7 @@ impl FakeTimers {
         if global.has_exception() {
             return Err(JsError::Thrown);
         }
-        Ok(Some(thrown))
+        Ok(Some(thrown.get()))
     }
 
     /// On `Err`, the callbacks it didn't get to stay queued.

@@ -36,6 +36,12 @@ impl JSMap {
         crate::cpp::JSC__JSMap__get(self, global, key)
     }
 
+    /// As the JS `Map.prototype.has` method.
+    #[track_caller]
+    pub fn has(&self, global: &JSGlobalObject, key: JSValue) -> JsResult<bool> {
+        crate::cpp::JSC__JSMap__has(self, global, key)
+    }
+
     /// Attempt to remove a key from this JS Map object.
     #[track_caller]
     pub fn remove(&self, global: &JSGlobalObject, key: JSValue) -> JsResult<bool> {
@@ -84,6 +90,7 @@ struct RawUpcoming<'a> {
 }
 
 unsafe extern "C" {
+    safe fn JSC__JSSet__size(set: JsLocal<'_, JSSet>) -> u32;
     safe fn JSC__JSSet__create<'h, 'a>(heap: &'h JsHeap<'a>) -> JsLocal<'a, Fresh<'h, JSSet>>;
     fn JSC__JSMap__addAll(
         map: JsLocal<'_, Fresh<'_, JSMap>>,
@@ -212,6 +219,11 @@ impl<'a> JsLocal<'a, JSMap> {
 }
 
 impl<'a> JsLocal<'a, JSSet> {
+    #[inline]
+    pub fn size(self) -> u32 {
+        JSC__JSSet__size(self)
+    }
+
     /// As for a `Map`.
     #[inline]
     pub fn try_copy<'h>(self, heap: &'h JsHeap<'a>) -> Option<JsLocal<'a, Fresh<'h, JSSet>>> {
@@ -232,6 +244,7 @@ impl<'a> Entries<'a> {
         Some((key, value.get()))
     }
 
+    /// Under quickjs-ng there are none: its entries are no list of [`JSValue`]s.
     #[inline]
     pub fn upcoming<'h>(self, heap: &'h JsHeap<'a>) -> Upcoming<'h, 'a> {
         let mut raw = RawUpcoming {
@@ -243,7 +256,9 @@ impl<'a> Entries<'a> {
             deleted: JSValue::ZERO,
             storage: JSValue::ZERO,
         };
-        JSC__JSMapOrSetIterator__upcoming(self, heap, &mut raw);
+        if cfg!(not(bun_engine_quickjs)) {
+            JSC__JSMapOrSetIterator__upcoming(self, heap, &mut raw);
+        }
         Upcoming {
             heap,
             entries: self,
@@ -284,6 +299,9 @@ impl<'a> Iterator for Upcoming<'_, 'a> {
 impl Drop for Upcoming<'_, '_> {
     #[inline]
     fn drop(&mut self) {
+        if cfg!(bun_engine_quickjs) {
+            return;
+        }
         let next = self.raw.first_entry + self.taken;
         // SAFETY: it has taken no more than `count`.
         unsafe { JSC__JSMapOrSetIterator__moveTo(self.entries, self.heap, self.raw.storage, next) };

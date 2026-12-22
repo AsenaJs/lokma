@@ -29,6 +29,19 @@ LkValue Bun__Mock__construct(JSContext *context, LkValue state, LkValue new_targ
     return lk_own(context, result);
 }
 
+JSContext *lk_realm_default(JSContext *context)
+{
+    return context;
+}
+
+JSValue lk_realm_object(JSContext *context, LkRealmObject object)
+{
+    JSValue global = JS_GetGlobalObject(context);
+    JSValue made = JS_GetPropertyStr(context, global, "theProcess");
+    JS_FreeValue(context, global);
+    return made;
+}
+
 bool JSC__JSValue__isClass(LkValue value, JSContext *context)
 {
     give("maybe", value);
@@ -439,14 +452,15 @@ static void resolves_as_promise_resolve_does(void)
 
 static void reads_the_environment_and_the_clock(void)
 {
+    js("globalThis.theProcess = { env: { HOME: '/x' } }; globalThis.process = { env: {} }");
+    give("got", JSMock__processEnv(ctx));
+    CHECK(holds("got === theProcess.env"));
+    js("theProcess.env = 1");
     CHECK(JSMock__processEnv(ctx) == LK_EMPTY);
     CHECK(threw("TypeError"));
-    js("globalThis.process = { env: { HOME: '/x' } }");
-    give("got", JSMock__processEnv(ctx));
-    CHECK(holds("got === process.env"));
     CHECK(JSMock__getCurrentUnixTimeMs() > 1.6e12);
     CHECK(!JSMock__reactAheadOfProgram(ctx, LK_UNDEFINED, LK_UNDEFINED, LK_UNDEFINED));
-    js("process = got = undefined");
+    js("theProcess = process = got = undefined");
 }
 
 static void leaves_nothing_behind(void)
