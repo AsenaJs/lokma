@@ -973,7 +973,7 @@ function hostFunction(
     return `${hostFunctionBody(throwing, "static ", fn, body, takeThis)}
 ${linkage}${hostFunctionPrototype(name)}
 {
-    return bindgen_reject_if_thrown(ctx, ${throwing}(ctx, frame));
+    return ${fn.signatures[0].webIDL ? "bindgen_reject_unless_stopped" : "bindgen_reject_if_thrown"}(ctx, ${throwing}(ctx, frame));
 }
 `;
   }
@@ -1239,16 +1239,19 @@ ${definitionsFor(declared.signatures.flatMap(signature => signature.args.map(arg
 }
 
 function accessorReceiver(type: ClassType, getter: Getter, access: "getter" | "setter"): string {
+  if (getter.receiver === "value") return "    LkValue self = frame->this_value;\n";
   const self = `&${classVariable(type)}`;
   const name = cString(getter.name);
   const refuse =
     getter.invalidThis === "undefined"
       ? "return LK_UNDEFINED;"
-      : getter.invalidThis === undefined
-        ? `return bindgen_throw_invalid_${access}_this(ctx, ${self}, ${name});`
-        : type.webIDL
-          ? `return bindgen_throw_invalid_this_as_webidl(ctx, ${self}, ${name});`
-          : `return bindgen_throw_invalid_this(ctx, frame, ${self});`;
+      : getter.invalidThis === "throwAsNode"
+        ? `return bindgen_throw_invalid_this_as_node(ctx, ${self});`
+        : getter.invalidThis === undefined
+          ? `return bindgen_throw_invalid_${access}_this(ctx, ${self}, ${name});`
+          : type.webIDL
+            ? `return bindgen_throw_invalid_this_as_webidl(ctx, ${self}, ${name});`
+            : `return bindgen_throw_invalid_this(ctx, frame, ${self});`;
   return `    LkValue self = bindgen_receiver(frame, ${self});
     if (self == LK_EMPTY)
         ${refuse}
@@ -1465,6 +1468,7 @@ function classSource(type: ClassType, elements: ElementFunctions): string {
     ...(type.construct ? ["BINDGEN_HAS_CONSTRUCTOR"] : []),
     ...(type.forBind ? ["BINDGEN_FOR_BIND"] : []),
     ...(type.immutablePrototype ? ["BINDGEN_IMMUTABLE_PROTOTYPE"] : []),
+    ...(type.inheritsToStringTag ? ["BINDGEN_INHERITS_TO_STRING_TAG"] : []),
   ];
   const prototypeBase =
     type.forBind || type.callInstance ? "FUNCTION" : (type.prototypeBase?.toUpperCase() ?? "OBJECT");
@@ -1491,7 +1495,9 @@ function classSource(type: ClassType, elements: ElementFunctions): string {
     ...(type.hasOwnStruct ? [`.finalize = ${classSymbolName(type, "finalize")}`] : []),
     ...(type.memoryCost ? [`.memory_cost = ${symbolName(type, "memoryCost")}`] : []),
     ...(type.estimatedSize ? [`.estimated_size = ${symbolName(type, "estimatedSize")}`] : []),
-    ...(type.construct ? [`.construct = ${staticName(type.origin!, `construct${name}`)}`, `.construct_length = ${type.construct.length}`] : []),
+    ...(type.construct
+      ? [`.construct = ${staticName(type.origin!, `construct${name}`)}`, `.construct_length = ${type.construct.length}`]
+      : []),
     ...(type.callInstance ? [`.call_instance = ${methodName(type, type.callInstance)}`] : []),
     ...properties("prototype", "prototype", prototypeRows),
     ...properties("constructor", "constructor", constructorRows),
