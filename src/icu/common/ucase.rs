@@ -1,8 +1,8 @@
 //! Case properties and mappings of single code points. A value above U+10FFFF maps to itself. ICU4C: ucase.cpp
 
-use crate::common::bytes::U16s;
+use crate::common::bytes::{U16s, U32s};
 use crate::common::slice_ext::SliceExt;
-use crate::common::udata::{compiled_in, compiled_in_index};
+use crate::common::udata::{CompressedTable, compiled_in_frame, decompress_compiled_in};
 use crate::common::uniset::UnicodeSet;
 use crate::common::utf16;
 use crate::common::utrie2::{UTrie2, UTrie2ValueBits::Bits16};
@@ -11,18 +11,34 @@ const UCASE_IX_TRIE_SIZE: usize = 2;
 const UCASE_IX_EXC_LENGTH: usize = 3;
 const UCASE_IX_TOP: usize = 16;
 
-// Layout: indexes[16], trie, exceptions[], unfold[]
-const UCASE: &[u8] = compiled_in!("ucase.icu", b"cASE", 4).1;
-const EXCEPTIONS_OFFSET: usize = UCASE_IX_TOP * 4 + compiled_in_index!(UCASE, UCASE_IX_TRIE_SIZE);
+/// The parts of `ucase.icu` that are read. Layout: indexes[16], trie, exceptions[], unfold[]
+struct Tables {
+    trie: UTrie2<'static>,
+    exceptions: U16s<'static>,
+}
 
-const TRIE: UTrie2 =
-    UTrie2::open_from_serialized(Bits16, UCASE.split_at(UCASE_IX_TOP * 4).1).unwrap();
-const EXCEPTIONS: U16s = U16s::try_from_offset(
-    UCASE,
-    EXCEPTIONS_OFFSET,
-    compiled_in_index!(UCASE, UCASE_IX_EXC_LENGTH),
-)
-.unwrap();
+impl Tables {
+    fn open() -> Option<Self> {
+        let ucase =
+            decompress_compiled_in(compiled_in_frame!("ucase.icu.zst"), b"cASE", 4).ok()?;
+        let indexes = U32s::of(ucase.get(..UCASE_IX_TOP * 4)?);
+        let trie_size = indexes.at(UCASE_IX_TRIE_SIZE) as usize;
+        Some(Self {
+            trie: UTrie2::open_from_serialized(Bits16, ucase.get(UCASE_IX_TOP * 4..)?)?,
+            exceptions: U16s::try_from_offset(
+                ucase,
+                UCASE_IX_TOP * 4 + trie_size,
+                indexes.at(UCASE_IX_EXC_LENGTH) as usize,
+            )?,
+        })
+    }
+}
+
+#[inline(always)]
+fn tables() -> &'static Tables {
+    static TABLES: CompressedTable<Tables> = CompressedTable::new();
+    TABLES.get(Tables::open)
+}
 
 const UCASE_TYPE_MASK: u16 = 3;
 // The other types are none (0) and title (3).
@@ -35,7 +51,7 @@ const UCASE_DOT_MASK: u16 = 0x60;
 const UCASE_DELTA_SHIFT: u32 = 7;
 const UCASE_EXC_SHIFT: u32 = 4;
 
-/// The trie value of a code point. If `UCASE_EXCEPTION` is set, the higher bits are an index into `EXCEPTIONS`.
+/// The trie value of a code point. If `UCASE_EXCEPTION` is set, the higher bits are an index into the exceptions.
 #[derive(Clone, Copy)]
 pub(crate) struct Props {
     bits: u16,
@@ -55,7 +71,7 @@ impl Props {
     #[inline(always)]
     pub(crate) fn of(c: u32) -> Self {
         Self {
-            bits: TRIE.get16(c),
+            bits: tables().trie.get16(c),
         }
     }
 
@@ -63,7 +79,7 @@ impl Props {
     #[inline(always)]
     pub(crate) fn of_single(unit: u16) -> Self {
         Self {
-            bits: TRIE.get16_from_u16_single_lead(unit),
+            bits: tables().trie.get16_from_u16_single_lead(unit),
         }
     }
 
@@ -133,7 +149,7 @@ impl Props {
 }
 
 pub(crate) fn add_property_starts(sa: &mut UnicodeSet) {
-    TRIE.add_range_starts(sa);
+    tables().trie.add_range_starts(sa);
 }
 
 /// The discriminant is the slot of the simple mapping in an `Exception`, and the position of the full mapping string.
@@ -210,7 +226,7 @@ impl Exception {
     fn of(props: Props) -> Self {
         let index = usize::from(props.bits >> UCASE_EXC_SHIFT);
         Self {
-            word: EXCEPTIONS.at(index),
+            word: tables().exceptions.at(index),
             slots: index + 1,
         }
     }
@@ -228,7 +244,7 @@ impl Exception {
     #[inline(always)]
     fn slot(self, slot: u32) -> Option<u32> {
         self.has(1 << slot)
-            .then(|| EXCEPTIONS.at(self.slot_index(1 << slot)).into())
+            .then(|| tables().exceptions.at(self.slot_index(1 << slot)).into())
     }
 
     #[inline]
@@ -255,7 +271,7 @@ impl Exception {
         let Some(slot) = (flags & 0xf).checked_ilog2() else {
             return c;
         };
-        EXCEPTIONS.at(self.slot_index(1 << slot)).into()
+        tables().exceptions.at(self.slot_index(1 << slot)).into()
     }
 
     /// Returns `None` if the full mapping is the simple mapping.
@@ -268,7 +284,7 @@ impl Exception {
         let start = self.slot_index(1 << UCASE_EXC_FULL_MAPPINGS)
             + 1
             + nibble(lengths.wrapping_mul(0x1_1110));
-        Some(EXCEPTIONS.slice(start..start + length))
+        Some(tables().exceptions.slice(start..start + length))
     }
 }
 

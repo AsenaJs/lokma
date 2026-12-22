@@ -6,16 +6,15 @@ use crate::common::punycode::{self, ACE_PREFIX};
 use crate::common::sink::{TextBuf, TextSink, WritableAlias, replace};
 use crate::common::slice_ext::SliceExt;
 use crate::common::ubidi_props::{ubidi_get_class, ubidi_get_joining_type};
-use crate::common::uchar::u_char_type;
-use crate::common::udata::searches_files;
 use crate::common::unicode::uchar::{
     U_ARABIC_NUMBER, U_BOUNDARY_NEUTRAL, U_COMMON_NUMBER_SEPARATOR, U_DIR_NON_SPACING_MARK,
-    U_EUROPEAN_NUMBER, U_EUROPEAN_NUMBER_SEPARATOR, U_EUROPEAN_NUMBER_TERMINATOR, U_GC_M_MASK,
+    U_EUROPEAN_NUMBER, U_EUROPEAN_NUMBER_SEPARATOR, U_EUROPEAN_NUMBER_TERMINATOR,
     U_JT_DUAL_JOINING, U_JT_LEFT_JOINING, U_JT_RIGHT_JOINING, U_JT_TRANSPARENT, U_LEFT_TO_RIGHT,
     U_OTHER_NEUTRAL, U_RIGHT_TO_LEFT, U_RIGHT_TO_LEFT_ARABIC, UJoiningType,
 };
 use crate::common::utf16::{self, code_points};
 use crate::common::utypes::UErrorCode;
+use crate::sys::engine::is_mark;
 use std::ops::Range;
 
 const UIDNA_ERROR_EMPTY_LABEL: u32 = 1;
@@ -140,8 +139,6 @@ pub(crate) enum OutputForm {
 
 pub(crate) struct Uts46 {
     mapping: &'static Normalizer2,
-    /// The linked mapping lowercases ASCII like the fast path, and has a boundary before each ASCII character.
-    is_linked: bool,
     pub(crate) form: OutputForm,
 }
 
@@ -149,7 +146,6 @@ impl Uts46 {
     pub(crate) fn new(form: OutputForm) -> Result<Self, UErrorCode> {
         Ok(Self {
             mapping: get_uts46_instance()?,
-            is_linked: !searches_files()?,
             form,
         })
     }
@@ -171,7 +167,7 @@ impl Uts46 {
             // The last ASCII character may combine with what follows.
             let mapping_start = stop.saturating_sub(1);
             let tail = name.slice(mapping_start..);
-            if self.is_linked && !has_unpaired_surrogate(tail) {
+            if !has_unpaired_surrogate(tail) {
                 dest.truncate(mapping_start);
                 self.mapping.normalize_append(tail, 0, dest)?;
             } else {
@@ -523,9 +519,4 @@ impl Conversion<'_> {
                         && matches_joining_type(after, U_JT_RIGHT_JOINING))
             })
     }
-}
-
-#[inline(never)]
-fn is_mark(c: u32) -> bool {
-    (1 << u_char_type(c)) & U_GC_M_MASK != 0
 }

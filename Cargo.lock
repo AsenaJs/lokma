@@ -848,6 +848,7 @@ dependencies = [
  "bun_sema_standalone",
  "bun_sys",
  "bun_wyhash",
+ "bun_zstd_decoder",
  "libc",
 ]
 

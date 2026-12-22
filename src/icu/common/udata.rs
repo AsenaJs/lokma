@@ -16,7 +16,9 @@ use crate::sys::package;
 use bun_core::{ZStr, strings, zstr};
 use bun_paths::{DELIMITER, SEP, to_native_in_place};
 use bun_sys::CloseOnDrop;
+use bun_zstd_decoder::{ContentSize, Output, decompress, frame_content_size};
 use std::ffi::{CStr, CString};
+use std::sync::OnceLock;
 
 pub(crate) const U_ICUDATA_NAME: &[u8] = b"icudt79l";
 pub(crate) const U_ICUDATA_ALIAS: &[u8] = b"ICUDATA";
@@ -141,6 +143,70 @@ macro_rules! compiled_in_index {
     };
 }
 pub(crate) use {compiled_in, compiled_in_bytes, compiled_in_index};
+
+/// Embeds a zstd frame with an item of ICU4C. `decompress_compiled_in` turns it into the item.
+macro_rules! compiled_in_frame {
+    ($file:literal) => {
+        const {
+            static FRAME: &[u8] = include_bytes!(concat!("../data/", $file));
+            FRAME
+        }
+    };
+}
+pub(crate) use compiled_in_frame;
+
+/// Returns what a zstd frame holds, which is never freed.
+pub(crate) fn decompress_frame(frame: &[u8]) -> Result<&'static [u8], UErrorCode> {
+    let ContentSize::Known(size) = frame_content_size(frame) else {
+        return Err(U_INVALID_FORMAT_ERROR);
+    };
+    let mut item = memory::try_filled(0, size as usize)?;
+    if decompress(frame, &mut Output::slice(&mut item), None).is_err() {
+        return Err(U_INVALID_FORMAT_ERROR);
+    }
+    Ok(item.leak())
+}
+
+/// Returns the bytes after the header of what a frame from `compiled_in_frame!` holds. They are never freed, so a caller
+/// keeps the result. The frames are sound, so an error means that memory was refused.
+pub(crate) fn decompress_compiled_in(
+    frame: &[u8],
+    format: &[u8; 4],
+    format_version: u8,
+) -> Result<&'static [u8], UErrorCode> {
+    UDataInfo::split_item(decompress_frame(frame)?)
+        .filter(|(info, _)| {
+            info.matches_platform()
+                && &info.data_format == format
+                && info.format_version[0] == format_version
+        })
+        .map(|(_, memory)| memory)
+        .ok_or(U_INVALID_FORMAT_ERROR)
+}
+
+/// A table that is decompressed when it is first asked for. Its readers cannot fail, so refused memory ends the process.
+pub(crate) struct CompressedTable<T>(OnceLock<T>);
+
+impl<T> CompressedTable<T> {
+    pub(crate) const fn new() -> Self {
+        Self(OnceLock::new())
+    }
+
+    #[inline(always)]
+    pub(crate) fn get(&self, load: impl FnOnce() -> Option<T>) -> &T {
+        match self.0.get() {
+            Some(table) => table,
+            None => self.load(load),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn load(&self, load: impl FnOnce() -> Option<T>) -> &T {
+        self.0
+            .get_or_init(|| load().unwrap_or_else(|| bun_core::out_of_memory()))
+    }
+}
 
 /// Returns a list of directories as it was at the first call, so that all files come from one setting.
 fn directories(

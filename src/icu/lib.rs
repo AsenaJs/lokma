@@ -11,6 +11,7 @@
 #![warn(unused_must_use)]
 #![feature(allocator_ext, fn_align)]
 
+mod bun_exports;
 mod capi;
 mod common;
 mod i18n;
