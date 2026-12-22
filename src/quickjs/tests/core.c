@@ -147,6 +147,116 @@ static void strings_cross_in_both_encodings(void)
     js("delete globalThis.text");
 }
 
+static void viewing_a_rope_keeps_its_count(void)
+{
+    LkValue rope = js("globalThis.rope = 'left '.repeat(9000) + 'right '.repeat(9000)");
+    CHECK((rope & LK_KIND_MASK) == LK_KIND_ROPE);
+    JSStringRope *cell = JS_VALUE_GET_STRING_ROPE(lk_decode(rope));
+    int before = JS_REF_COUNT(cell);
+    for (int i = 0; i < 3; i++) {
+        size_t mark = lk_scope_open(runtime);
+        LkStringView view;
+        CHECK(lk_view(ctx, lk_decode(rope), &view) && view.length == 9000 * 11 && !view.is_16_bit);
+        lk_scope_close(runtime, mark);
+    }
+    CHECK(JS_REF_COUNT(cell) == before);
+    js("delete globalThis.rope");
+}
+
+typedef struct CoreTestState {
+    LkValue kept;
+} CoreTestState;
+
+static int states_destroyed;
+
+static void core_test_state_mark(JSRuntime *rt, void *state, JS_MarkFunc *mark)
+{
+    JS_MarkValue(rt, lk_decode(((CoreTestState *)state)->kept), mark);
+}
+
+static void core_test_state_release(JSRuntime *rt, void *state)
+{
+    JS_FreeValueRT(rt, lk_decode(((CoreTestState *)state)->kept));
+}
+
+static void core_test_state_destroy(JSRuntime *rt, void *state)
+{
+    states_destroyed++;
+}
+
+static const LkStateOps core_test_state_ops = {
+    .size = sizeof(CoreTestState),
+    .mark = core_test_state_mark,
+    .release = core_test_state_release,
+    .destroy = core_test_state_destroy,
+};
+
+static LkValue keep(JSContext *ctx, LkCallFrame *frame)
+{
+    CoreTestState *state = lk_state(ctx, LK_UNIT_MISC, &core_test_state_ops);
+    LkValue previous = state->kept ? state->kept : LK_UNDEFINED;
+    state->kept = lk_peek(lk_dup(frame->argv[0]));
+    return lk_own(ctx, lk_decode(previous));
+}
+
+static void the_state_of_a_realm_lives_as_long_as_the_realm(void)
+{
+    states_destroyed = 0;
+    size_t mark = lk_scope_open(runtime);
+    JSContext *other = lk_context_create(rt, NULL);
+    JSValue function = lk_new_host_function(other, "keep", 1, keep, false);
+    give("keep", lk_peek(function));
+    JS_FreeValue(other, function);
+    CHECK(holds("keep(keep) === undefined"));
+    lk_context_destroy(other);
+    CHECK(holds("keep(keep) === keep"));
+    CHECK(states_destroyed == 0);
+    js("delete globalThis.keep");
+    lk_scope_close(runtime, mark);
+    collect();
+    CHECK(states_destroyed == 1);
+}
+
+static void *leaves_work_behind(void *unused)
+{
+    JSRuntime *other_rt = lk_runtime_create(NULL);
+    LkRuntime *other = lk_runtime_of(other_rt);
+    JSContext *other_ctx = lk_context_create(other_rt, NULL);
+    size_t mark = lk_scope_open(other);
+    const char *source = "Promise.resolve({ held: globalThis }).then(value => value.held); undefinedName";
+    lk_own(other_ctx, JS_Eval(other_ctx, source, strlen(source), "test.js", JS_EVAL_TYPE_GLOBAL));
+    bool good = JS_HasException(other_ctx) && JS_IsJobPending(other_rt);
+    lk_scope_close(other, mark);
+    lk_context_destroy(other_ctx);
+    return (void *)(uintptr_t)(good && lk_runtime_destroy(other_rt) == 0);
+}
+
+static void an_engine_with_waiting_jobs_and_an_error_goes_away(void)
+{
+    pthread_t thread;
+    void *good = NULL;
+    CHECK(pthread_create(&thread, NULL, leaves_work_behind, NULL) == 0);
+    pthread_join(thread, &good);
+    CHECK(good);
+}
+
+static void lets_go_of_a_value(void *native)
+{
+    LkValue *held = native;
+    lk_release(lk_thread_runtime, *held);
+    free(held);
+}
+
+static void a_cycle_behind_a_native_object_goes_away_at_exit(void)
+{
+    const LkClass *holder = lk_class_register(rt, "Holder", 1, lets_go_of_a_value);
+    LkValue *held = malloc(sizeof(*held));
+    *held = lk_peek(lk_dup(js("(() => { const made = {}; made.itself = made; return made })()")));
+    JSValue instance = lk_instance_create(ctx, holder, ctx->class_proto[JS_CLASS_OBJECT], held);
+    lk_instance_set_slot(runtime, lk_instance_of(instance, holder), 0, instance);
+    CHECK(*held != LK_EMPTY);
+}
+
 static void *second_runtime(void *unused)
 {
     JSRuntime *other_rt = lk_runtime_create(NULL);
@@ -187,4 +297,8 @@ RUN_TESTS({ "numbers keep their bits", numbers_keep_their_bits },
     { "a native finalizer waits for the end of the call", a_native_finalizer_waits_for_the_end_of_the_call },
     { "the waiting finalizer has run", the_waiting_finalizer_has_run },
     { "strings cross in both encodings", strings_cross_in_both_encodings },
+    { "viewing a rope keeps its count", viewing_a_rope_keeps_its_count },
+    { "the state of a realm lives as long as the realm", the_state_of_a_realm_lives_as_long_as_the_realm },
+    { "an engine with waiting jobs and an error goes away", an_engine_with_waiting_jobs_and_an_error_goes_away },
+    { "a cycle behind a native object goes away at exit", a_cycle_behind_a_native_object_goes_away_at_exit },
     { "every thread has its own engine", every_thread_has_its_own_engine })

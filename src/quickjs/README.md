@@ -20,8 +20,12 @@ The engine counts references, Rust does not. In between stands the pool:
 - Calling from JavaScript into native code opens a scope. Arguments and `this` are borrowed for the length of the call.
 - A long loop opens a scope per item. `lk_scope_escape` carries one value out.
 - `lk_dup` makes a reference that belongs to the caller: for a field, a slot, a `Strong`.
-- When an object dies, its native part waits until the native call that is running returns, or until the outermost scope closes. No Rust destructor runs in the middle of the function that let go of the object.
+- When an object dies, its native part waits in a queue. The queue is emptied when a native call returns to JavaScript and when the outermost scope closes. So a destructor never runs in the middle of a native function, except while that function calls into JavaScript, as with JavaScriptCore's collector.
 - Fields that hold values are `slots` of the instance. The collector sees them.
+
+State that lives longer than a call belongs to the realm (`lk_state`) or to the engine instance (`lk_runtime_state`). Its `mark` shows the collector the values it holds, `release` lets go of them, `destroy` frees its memory. The state of a realm lives as long as anything of that realm can still be called.
+
+There is one engine instance per thread. Rust reads the slot of a `Strong` directly under JavaScriptCore and clears it by writing into it. Here it calls `Bun__StrongRef__get` and `Bun__StrongRef__clear`, because the pool and the reference count have to know.
 
 `JSGlobalObject*` is a `JSContext *`, `VM*` is a `JSRuntime *`. Pointers to typed cells carry the bits of the handle.
 

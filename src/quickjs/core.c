@@ -1,4 +1,7 @@
+#include "engine/quickjs.c"
 #include "lokma.h"
+
+_Static_assert(JS_ARENA_ALIGN == 8, "three bits of a heap pointer are free");
 
 _Thread_local LkRuntime *lk_thread_runtime;
 
@@ -98,6 +101,13 @@ static void lk_states_mark(JSRuntime *rt, LkStateSlot *slots, JS_MarkFunc *mark)
             slots[i].ops->mark(rt, slots[i].state, mark);
 }
 
+static void lk_states_release(JSRuntime *rt, LkStateSlot *slots)
+{
+    for (int i = 0; i < LK_UNIT_COUNT; i++)
+        if (slots[i].state && slots[i].ops->release)
+            slots[i].ops->release(rt, slots[i].state);
+}
+
 static void lk_states_destroy(JSRuntime *rt, LkStateSlot *slots)
 {
     for (int i = 0; i < LK_UNIT_COUNT; i++) {
@@ -109,6 +119,23 @@ static void lk_states_destroy(JSRuntime *rt, LkStateSlot *slots)
             slots[i].ops->destroy(rt, state);
         free(state);
     }
+}
+
+static void lk_realm_finalizer(JSRuntime *rt, JSValueConst v)
+{
+    LkContext *context = JS_GetOpaque(v, lk_runtime_of(rt)->realm_class);
+    if (!context)
+        return;
+    lk_states_release(rt, context->states);
+    lk_states_destroy(rt, context->states);
+    free(context);
+}
+
+static void lk_realm_mark(JSRuntime *rt, JSValueConst v, JS_MarkFunc *mark)
+{
+    LkContext *context = JS_GetOpaque(v, lk_runtime_of(rt)->realm_class);
+    if (context)
+        lk_states_mark(rt, context->states, mark);
 }
 
 static void *lk_state_get(LkStateSlot *slot, const LkStateOps *ops)
@@ -351,7 +378,7 @@ JSValue lk_new_utf8(JSContext *ctx, const char *bytes, size_t length)
 bool lk_view(JSContext *ctx, JSValueConst v, LkStringView *view)
 {
     if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING_ROPE)
-        v = lk_decode(lk_own(ctx, js_linearize_string_rope(ctx, js_dup(v))));
+        v = lk_decode(lk_own(ctx, js_linearize_string_rope(ctx, v)));
     if (JS_VALUE_GET_TAG(v) != JS_TAG_STRING)
         return false;
     JSString *string = JS_VALUE_GET_STRING(v);
@@ -435,8 +462,17 @@ BunString lk_to_bun(JSContext *ctx, JSValueConst v)
     return (BunString){ .tag = LK_BUN_STRING_IMPL, .impl.wtf = impl };
 }
 
+static void lk_register_internal_class(LkRuntime *runtime, JSClassID *id, const JSClassDef *definition)
+{
+    JS_NewClassID(runtime->rt, id);
+    if (JS_NewClass(runtime->rt, *id, definition) < 0)
+        abort();
+}
+
 JSRuntime *lk_runtime_create(void *bun_vm)
 {
+    if (lk_thread_runtime)
+        abort();
     LkRuntime *runtime = calloc(1, sizeof(*runtime));
     if (!runtime)
         abort();
@@ -446,25 +482,52 @@ JSRuntime *lk_runtime_create(void *bun_vm)
     runtime->bun_vm = bun_vm;
     JS_SetRuntimeOpaque(runtime->rt, runtime);
     lk_thread_runtime = runtime;
-    JS_NewClassID(runtime->rt, &runtime->host_function_class);
-    JSClassDef definition = {
+    lk_register_internal_class(runtime, &runtime->host_function_class, &(JSClassDef){
         .class_name = "Function",
         .finalizer = lk_host_function_finalizer,
         .gc_mark = lk_host_function_mark,
         .call = lk_host_function_call,
-    };
-    if (JS_NewClass(runtime->rt, runtime->host_function_class, &definition) < 0)
-        abort();
+    });
+    lk_register_internal_class(runtime, &runtime->realm_class, &(JSClassDef){
+        .class_name = "Realm",
+        .finalizer = lk_realm_finalizer,
+        .gc_mark = lk_realm_mark,
+    });
     return runtime->rt;
+}
+
+static void lk_drop_engine_roots(JSRuntime *rt)
+{
+    JSValue exception = rt->current_exception;
+    rt->current_exception = JS_UNINITIALIZED;
+    JS_FreeValueRT(rt, exception);
+    JS_SetAsyncContext(rt, JS_UNDEFINED);
+    while (!list_empty(&rt->job_list)) {
+        JSJobEntry *job = list_entry(rt->job_list.next, JSJobEntry, link);
+        list_del(&job->link);
+        for (int i = 0; i < job->argc; i++)
+            JS_FreeValueRT(rt, job->argv[i]);
+        JS_FreeValueRT(rt, job->async_context);
+        js_free_rt(rt, job);
+    }
 }
 
 int64_t lk_runtime_destroy(JSRuntime *rt)
 {
     LkRuntime *runtime = lk_runtime_of(rt);
+    rt->in_free = true;
+    size_t mark = lk_scope_open(runtime);
+    lk_states_release(rt, runtime->states);
+    lk_drop_engine_roots(rt);
+    lk_scope_close(runtime, mark);
+    bool finalized;
+    do {
+        mark = lk_scope_open(runtime);
+        JS_RunGC(rt);
+        finalized = runtime->dead != NULL;
+        lk_scope_close(runtime, mark);
+    } while (finalized);
     lk_states_destroy(rt, runtime->states);
-    lk_settle(runtime, 0);
-    JS_RunGC(rt);
-    lk_settle(runtime, 0);
     int64_t left = 0;
     struct list_head *el;
     list_for_each(el, &rt->gc_obj_list)
@@ -493,18 +556,19 @@ JSContext *lk_context_create(JSRuntime *rt, void *bun_vm)
     context->ctx = ctx;
     context->runtime = lk_runtime_of(rt);
     context->bun_vm = bun_vm;
+    JSValue realm = JS_NewObjectProtoClass(ctx, JS_NULL, context->runtime->realm_class);
+    if (JS_IsException(realm))
+        abort();
+    JS_SetOpaque(realm, context);
+    JS_SetClassProto(ctx, context->runtime->realm_class, realm);
     JS_SetContextOpaque(ctx, context);
     return ctx;
 }
 
 void lk_context_destroy(JSContext *ctx)
 {
-    LkContext *context = lk_context(ctx);
-    LkRuntime *runtime = context->runtime;
+    LkRuntime *runtime = lk_runtime(ctx);
     size_t mark = lk_scope_open(runtime);
-    lk_states_destroy(runtime->rt, context->states);
-    lk_scope_close(runtime, mark);
-    JS_SetContextOpaque(ctx, NULL);
-    free(context);
     JS_FreeContext(ctx);
+    lk_scope_close(runtime, mark);
 }

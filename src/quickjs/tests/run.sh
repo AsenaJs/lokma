@@ -1,7 +1,12 @@
 #!/bin/sh
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-hub=${LOKMA:-/home/libir/Desktop/lokma}
+hub=${LOKMA:-$(dirname "$(dirname "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)")")}
+if [ -x "$hub/tools/limited" ]; then
+  cache=$hub/.cache/glue
+else
+  cache=${XDG_CACHE_HOME:-$HOME/.cache}/lokma/glue
+fi
 quick=
 if [ "${1:-}" = --quick ]; then
   quick=1
@@ -13,9 +18,19 @@ fast="-O0 -g1 -fsanitize=address"
 asan="-O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=undefined"
 stress="-O1 -g1 -fsanitize=address -DFORCE_GC_AT_MALLOC"
 key=$(cat "$here"/../engine/*.c "$here"/../engine/*.h | cksum | cut -d' ' -f1)
-library=$hub/.cache/glue/$key
+library=$cache/$key
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
+
+within() {
+  slot=$1
+  shift
+  if [ -x "$hub/tools/limited" ]; then
+    "$hub/tools/limited" "$slot" "$@"
+  else
+    "$@"
+  fi
+}
 
 prepare() {
   mode=$1
@@ -32,11 +47,11 @@ unit() {
   name=$1
   mode=$2
   eval "flags=\$$mode"
-  slot=glue-$mode
-  [ "$mode" = fast ] && slot=free
-  if "$hub/tools/limited" "$slot" clang $flags $common -Wall -Wno-unused-function -Wno-sign-compare -Wno-missing-braces "$here/$name.c" \
+  lane=glue-$mode
+  [ "$mode" = fast ] && lane=free
+  if within "$lane" clang $flags $common -Wall -Wno-unused-function -Wno-sign-compare -Wno-missing-braces "$here/$name.c" \
     "$library/$mode-libregexp.o" "$library/$mode-libunicode.o" "$library/$mode-dtoa.o" -lm -lpthread -o "$out/$name-$mode" > "$out/$name-$mode.out" 2>&1 \
-    && "$hub/tools/limited" free timeout 60 "$out/$name-$mode" >> "$out/$name-$mode.out" 2>&1; then
+    && within free timeout 60 "$out/$name-$mode" >> "$out/$name-$mode.out" 2>&1; then
     echo "ok    $name ($mode): $(tail -1 "$out/$name-$mode.out")"
   else
     echo "FAIL  $name ($mode)"

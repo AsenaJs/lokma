@@ -1,7 +1,10 @@
 #ifndef LOKMA_H
 #define LOKMA_H
 
-#include "engine/quickjs.c"
+#include "engine/quickjs.h"
+
+#include <stdatomic.h>
+#include <stdlib.h>
 
 typedef uint64_t LkValue;
 
@@ -57,6 +60,7 @@ typedef struct LkClass LkClass;
 typedef struct LkStateOps {
     size_t size;
     void (*mark)(JSRuntime *rt, void *state, JS_MarkFunc *mark);
+    void (*release)(JSRuntime *rt, void *state);
     void (*destroy)(JSRuntime *rt, void *state);
 } LkStateOps;
 
@@ -75,6 +79,7 @@ typedef struct LkRuntime {
     uint32_t depth;
     bool settling;
     JSClassID host_function_class;
+    JSClassID realm_class;
     LkInstance *dead;
     LkClass *classes;
     LkStateSlot states[LK_UNIT_COUNT];
@@ -166,7 +171,6 @@ typedef struct BunString {
     } impl;
 } BunString;
 
-_Static_assert(JS_ARENA_ALIGN == 8, "three bits of a heap pointer are free");
 _Static_assert(sizeof(LkStringImpl) == 24, "the layout of WTFStringImplStruct in src/bun_alloc/lib.rs");
 _Static_assert(sizeof(BunString) == 24, "the layout of String in src/bun_core/string/mod.rs");
 
@@ -174,17 +178,17 @@ extern _Thread_local LkRuntime *lk_thread_runtime;
 
 static inline LkRuntime *lk_runtime_of(JSRuntime *rt)
 {
-    return rt->user_opaque;
+    return JS_GetRuntimeOpaque(rt);
 }
 
 static inline LkRuntime *lk_runtime(JSContext *ctx)
 {
-    return ctx->rt->user_opaque;
+    return JS_GetRuntimeOpaque(JS_GetRuntime(ctx));
 }
 
 static inline LkContext *lk_context(JSContext *ctx)
 {
-    return ctx->user_opaque;
+    return JS_GetContextOpaque(ctx);
 }
 
 static inline bool lk_is_heap(LkValue v)
@@ -216,11 +220,10 @@ static inline LkValue lk_peek(JSValueConst v)
     case JS_TAG_SHORT_BIG_INT:
         return LK_BIGINT32 | (uint32_t)JS_VALUE_GET_SHORT_BIG_INT(v);
     case JS_TAG_FLOAT64: {
-        JSFloat64Union u;
-        u.d = JS_VALUE_GET_FLOAT64(v);
-        if (u.d != u.d)
-            u.u64 = 0x7ff8000000000000ull;
-        return u.u64 + LK_DOUBLE_OFFSET;
+        union { double number; uint64_t bits; } u = { .number = JS_VALUE_GET_FLOAT64(v) };
+        if (u.number != u.number)
+            u.bits = 0x7ff8000000000000ull;
+        return u.bits + LK_DOUBLE_OFFSET;
     }
     default:
         return LK_EMPTY;
@@ -232,9 +235,8 @@ static inline JSValue lk_decode(LkValue v)
     if (v >= LK_NUMBER)
         return JS_MKVAL(JS_TAG_INT, (int32_t)(uint32_t)v);
     if (v >= LK_DOUBLE_OFFSET) {
-        JSFloat64Union u;
-        u.u64 = v - LK_DOUBLE_OFFSET;
-        return __JS_NewFloat64(u.d);
+        union { uint64_t bits; double number; } u = { .bits = v - LK_DOUBLE_OFFSET };
+        return __JS_NewFloat64(u.number);
     }
     if (v >= LK_BIGINT32)
         return JS_MKVAL(JS_TAG_SHORT_BIG_INT, (int32_t)(uint32_t)v);
@@ -270,7 +272,7 @@ static inline JSValue lk_decode(LkValue v)
 
 static inline JSValue lk_dup(LkValue v)
 {
-    return js_dup(lk_decode(v));
+    return JS_DupValueRT(NULL, lk_decode(v));
 }
 
 static inline LkValue lk_bool(bool value)
