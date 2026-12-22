@@ -1,3 +1,5 @@
+#include "../realm.h"
+
 LkValue JSC__JSValue__getIfPropertyExistsImpl(LkValue value, JSContext *ctx, const unsigned char *name, size_t length);
 
 typedef struct HttpText {
@@ -311,4 +313,39 @@ void NodeHTTPServer__copyAccessors(JSContext *ctx, LkValue to, LkValue from)
         JS_FreeValue(ctx, it->getter);
         JS_FreeValue(ctx, it->setter);
     }
+}
+
+LkValue LK_JS_CALL Bun__HTTPParser__createMethods(JSContext *ctx);
+LkValue LK_JS_CALL Bun__HTTPParser__createAllMethods(JSContext *ctx);
+LkValue LK_JS_CALL Bun__HTTPParser__createConstructor(JSContext *ctx);
+LkValue getConnectionsListConstructor(JSContext *ctx);
+
+static LkValue http_parser_methods(JSContext *ctx)
+{
+    return Bun__HTTPParser__createMethods(ctx);
+}
+
+static LkValue http_parser_all_methods(JSContext *ctx)
+{
+    return Bun__HTTPParser__createAllMethods(ctx);
+}
+
+static LkValue http_parser_constructor(JSContext *ctx)
+{
+    return Bun__HTTPParser__createConstructor(ctx);
+}
+
+/// What `process.binding('http_parser')` gives, and what the client of `node:http` has its parser from.
+LkValue ProcessBindingHTTPParser__create(JSContext *ctx)
+{
+    static const LkLazyProperty properties[] = {
+        { "methods", LK_LAZY_VALUE, JS_PROP_C_W_E, .value = http_parser_methods },
+        { "allMethods", LK_LAZY_VALUE, JS_PROP_C_W_E, .value = http_parser_all_methods },
+        { "HTTPParser", LK_LAZY_VALUE, JS_PROP_C_W_E, .value = http_parser_constructor },
+        { "ConnectionsList", LK_LAZY_VALUE, JS_PROP_C_W_E, .value = getConnectionsListConstructor },
+    };
+    LkValue binding = lk_own(ctx, JS_NewObjectProto(ctx, JS_NULL));
+    if (binding == LK_EMPTY || lk_lazy_define(ctx, lk_decode(binding), properties, HTTP_COUNT(properties)) < 0)
+        return LK_EMPTY;
+    return binding;
 }

@@ -331,9 +331,14 @@ static LkValue bun_object_stdout(JSContext *ctx)
     return BunObject__createBunStdout(ctx);
 }
 
-static LkValue LK_JS_CALL bun_object_set_main(JSContext *ctx, LkValue value)
+static LkValue bun_object_get_main(JSContext *ctx, LkCallFrame *frame)
 {
-    return BunObject_setter_main(ctx, value) ? LK_UNDEFINED : LK_EMPTY;
+    return BunObject_getter_main(ctx);
+}
+
+static LkValue bun_object_set_main(JSContext *ctx, LkCallFrame *frame)
+{
+    return BunObject_setter_main(ctx, frame->argc ? frame->argv[0] : LK_UNDEFINED) ? LK_UNDEFINED : LK_EMPTY;
 }
 
 static LkValue bun_object_nanoseconds(JSContext *ctx, LkCallFrame *frame)
@@ -584,7 +589,7 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_FUNCTION("jest", BUN_OBJECT_HIDDEN, 1, bindgen_Jest_jsJest),
     BUN_FUNCTION("listen", BUN_OBJECT_DONT_DELETE, 1, bindgen_Listener_jsListen),
     BUN_FUNCTION("udpSocket", BUN_OBJECT_DONT_DELETE, 1, bindgen_UdpSocket_jsUdpSocket),
-    { "main", LK_LAZY_LIVE, BUN_OBJECT_DONT_DELETE, 0, .live = { BunObject_getter_main, bun_object_set_main } },
+    { "main", LK_LAZY_ACCESSOR, BUN_OBJECT_DONT_DELETE, 0, .accessor = { bun_object_get_main, bun_object_set_main } },
     BUN_FUNCTION("mmap", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsMmap),
     BUN_FUNCTION("nanoseconds", BUN_OBJECT_DONT_DELETE, 0, bun_object_nanoseconds),
     BUN_FUNCTION("openInEditor", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsOpenInEditor),

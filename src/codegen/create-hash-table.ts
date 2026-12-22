@@ -80,6 +80,13 @@ function cNameOf(name: string): string {
   return /^get\w+Constructor$/.test(member!) ? member! : `bindgen_${namespace}_${member}`;
 }
 
+/** thing -> setThing, jsThing -> setJSThing */
+function setterOf(table: string, getter: string): string {
+  const setter = getter.replace(/\b(js(?=[A-Z])|\w)(?=\w*$)/, start => `set${start.toUpperCase()}`);
+  assert(setter !== getter, `${table}: ${getter} gives no name for a setter`);
+  return setter;
+}
+
 /** The same row as a property that unit `vm` makes at the first read (`lk_lazy_define`). */
 function readLazyRow(table: string, line: string): Row {
   const { key, value, names, length, unreadable } = splitRow(table, line);
@@ -100,7 +107,6 @@ function readLazyRow(table: string, line: string): Row {
     },
   });
   assert(!has("Constructable"), `${table}: ${key} is a constructor, which no lazy property makes`);
-  assert(!has("CustomAccessor"), `${table}: ${key} is an accessor, which no lazy property makes`);
   if (value === "JSBuiltin") return row("BUILTIN_FUNCTION", `.text = "${key}"`);
   if (has("Function")) {
     assert(length, `${table}: the function ${key} has no length`);
@@ -117,6 +123,10 @@ function readLazyRow(table: string, line: string): Row {
     );
   }
   if (has("PropertyCallback")) return row("VALUE", `.value = ${cNameOf(value)}`);
+  if (has("CustomAccessor")) {
+    const setter = has("ReadOnly") ? "NULL" : cNameOf(setterOf(table, value));
+    return row("ACCESSOR", `.accessor = { ${cNameOf(value)}, ${setter} }`);
+  }
   throw new BuildError(`${table}: ${key} is what only a GlobalObject in C++ has`);
 }
 
@@ -151,10 +161,7 @@ function readRow(table: string, line: string): Row {
   if (has("ClassStructure")) return row("LazyClassStructureType", offset());
   if (has("PropertyCallback")) return row("LazyPropertyType", value);
   if (has("ReadOnly")) return row("GetterSetterType", value, "0");
-  // thing -> setThing, jsThing -> setJSThing
-  const setter = value.replace(/\b(js(?=[A-Z])|\w)(?=\w*$)/, start => `set${start.toUpperCase()}`);
-  assert(setter !== value, `${table}: ${value} gives no name for a setter`);
-  return row("GetterSetterType", value, setter);
+  return row("GetterSetterType", value, setterOf(table, value));
 }
 
 function readRows(table: string, lines: string[], os: string, readRow: (table: string, line: string) => Row): Row[] {
