@@ -1331,6 +1331,17 @@ LkValue EncodedSlice__external(const EncodedSlice *slice, JSContext *ctx, void *
     return lk_own(ctx, string);
 }
 
+static size_t buffer_utf8_write(char *text, size_t size, const void *characters, size_t count, bool wide)
+{
+    memset(text, 0xff, size + 1);
+    if (wide)
+        utf8_encode_buf16(text, size + 1, characters, count);
+    else
+        utf8_encode_buf8(text, size + 1, characters, count);
+    const char *end = memchr(text, 0xff, size + 1);
+    return (end ? (size_t)(end - text) : size + 1) - 1;
+}
+
 static char *buffer_utf8_of(JSContext *ctx, EncodedSlice slice, size_t limit, size_t *length, bool *too_long)
 {
     uintptr_t bits = (uintptr_t)slice.ptr;
@@ -1353,24 +1364,30 @@ static char *buffer_utf8_of(JSContext *ctx, EncodedSlice slice, size_t limit, si
     } else if (!(bits & LK_SLICE_UTF8)) {
         size = utf8_encode_buf8(NULL, 0, characters, available);
     } else if (!valid) {
-        decoded = js_malloc_rt(JS_GetRuntime(ctx), units * sizeof(*decoded));
+        decoded = js_malloc_rt(JS_GetRuntime(ctx), available * sizeof(*decoded));
         if (!decoded)
             return NULL;
-        buffer_decode_utf8(characters, available, decoded, &valid);
+        units = buffer_decode_utf8(characters, available, decoded, &valid);
+        if (units > limit) {
+            *too_long = true;
+            js_free(ctx, decoded);
+            return NULL;
+        }
         wide = decoded;
         size = utf8_encode_buf16(NULL, 0, wide, units);
-        valid = false;
     }
     char *text = js_malloc_rt(JS_GetRuntime(ctx), size + 1);
     if (text) {
-        if (bits & LK_SLICE_UTF16 || decoded)
-            utf8_encode_buf16(text, size + 1, wide, units);
-        else if (!valid)
-            utf8_encode_buf8(text, size + 1, characters, available);
-        else if (size)
-            memcpy(text, characters, size);
-        text[size] = 0;
-        *length = size;
+        if (bits & LK_SLICE_UTF16 || decoded) {
+            *length = buffer_utf8_write(text, size, wide, units, true);
+        } else if (!(bits & LK_SLICE_UTF8)) {
+            *length = buffer_utf8_write(text, size, characters, available, false);
+        } else {
+            if (size)
+                memcpy(text, characters, size);
+            text[size] = 0;
+            *length = size;
+        }
     }
     js_free(ctx, decoded);
     return text;

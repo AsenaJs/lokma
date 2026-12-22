@@ -1174,6 +1174,61 @@ static void json_from_slices(void)
     forget("value");
 }
 
+static void json_from_invalid_utf8(void)
+{
+    enum { count = 4096 };
+    uint8_t *stray = malloc(count + 2);
+    memset(stray, 0xff, count + 2);
+    stray[0] = stray[count + 1] = '"';
+    EncodedSlice slice = utf8((const char *)stray, count + 2);
+    give("value", EncodedSlice__toJSONObject(&slice, ctx));
+    CHECK(holds("value === '\\ufffd'.repeat(4096)"));
+    free(stray);
+
+    static const char mixed[] = "\"\xff\xc3\xa9\xff\xe4\xb8\xad\x80\xf0\x9f\x98\x80\xfe\xff\"";
+    char *exact = malloc(sizeof(mixed) - 1);
+    memcpy(exact, mixed, sizeof(mixed) - 1);
+    slice = utf8(exact, sizeof(mixed) - 1);
+    give("value", EncodedSlice__toJSONObject(&slice, ctx));
+    CHECK(holds("value === '\\ufffd\\xe9\\ufffd\\u4e2d\\ufffd\\u{1f600}\\ufffd\\ufffd'"));
+
+    Bun__stringSyntheticAllocationLimit = 10;
+    CHECK(EncodedSlice__toJSONObject(&slice, ctx) == LK_EMPTY);
+    CHECK(threw("Error"));
+    CHECK(holds("thrown.code === 'ERR_STRING_TOO_LONG'"));
+    Bun__stringSyntheticAllocationLimit = UINT32_MAX;
+    free(exact);
+    forget("value");
+}
+
+static bool writes(size_t size, const void *characters, size_t count, bool wide, const char *expected, size_t length)
+{
+    char *text = malloc(size + 1);
+    size_t written = buffer_utf8_write(text, size, characters, count, wide);
+    bool matches = written == length && !memcmp(text, expected, length) && !text[length];
+    free(text);
+    return matches;
+}
+
+static void utf8_of_bytes_that_change_after_the_measure(void)
+{
+    static const uint8_t narrow[] = { 'a', 0xe9, 'b' };
+    CHECK(writes(4, narrow, 3, false, "a\xc3\xa9" "b", 4));
+    CHECK(writes(9, narrow, 3, false, "a\xc3\xa9" "b", 4));
+    CHECK(writes(3, narrow, 3, false, "a\xc3\xa9", 3));
+    CHECK(writes(2, narrow, 3, false, "a", 1));
+    CHECK(writes(0, narrow, 3, false, "", 0));
+    CHECK(writes(5, narrow, 0, false, "", 0));
+
+    static const uint16_t wide[] = { 'a', 0xd83d, 0xde00, 0x4e2d, 0 };
+    CHECK(writes(9, wide, 5, true, "a\xf0\x9f\x98\x80\xe4\xb8\xad\0", 9));
+    CHECK(writes(32, wide, 5, true, "a\xf0\x9f\x98\x80\xe4\xb8\xad\0", 9));
+    CHECK(writes(8, wide, 5, true, "a\xf0\x9f\x98\x80\xe4\xb8\xad", 8));
+    CHECK(writes(7, wide, 5, true, "a\xf0\x9f\x98\x80", 5));
+    CHECK(writes(4, wide, 5, true, "a", 1));
+    CHECK(writes(0, wide, 5, true, "", 0));
+}
+
 RUN_TESTS({ "element sizes", element_sizes },
     { "array buffer properties", array_buffer_properties },
     { "view properties", view_properties },
@@ -1204,4 +1259,6 @@ RUN_TESTS({ "element sizes", element_sizes },
     { "shared memfd", shared_memfd },
     { "slices to strings", slices_to_strings },
     { "external strings", external_strings },
-    { "JSON from slices", json_from_slices })
+    { "JSON from slices", json_from_slices },
+    { "JSON from invalid UTF-8", json_from_invalid_utf8 },
+    { "UTF-8 of bytes that change after the measure", utf8_of_bytes_that_change_after_the_measure })
