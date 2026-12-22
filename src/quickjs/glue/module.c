@@ -11,6 +11,7 @@
 #define MODULE_PLACEHOLDER "\x01"
 #define MODULE_WRAPPER_START "(function(exports,require,module,__filename,__dirname){"
 #define MODULE_WRAPPER_END "})"
+#define MODULE_PROTOTYPE_LIMIT 40000
 
 enum {
     MODULE_TAG_IGNORES_MARKER = 1,
@@ -1152,6 +1153,20 @@ static int module_fill_named(JSContext *ctx, ModuleEntry *entry, JSAtom name)
     return 0;
 }
 
+/// The export `INSPECT_MAX_BYTES` of `node:buffer` is the number at the time the module is made: an export cannot follow
+/// the accessor that the default export has. Every other export of a lazy module waits until somebody asks for it.
+static int module_fill_snapshot(JSContext *ctx, ModuleEntry *entry)
+{
+    JSAtom builtin = JS_NewAtom(ctx, "node:buffer");
+    JSAtom name = JS_NewAtom(ctx, "INSPECT_MAX_BYTES");
+    int result = builtin == JS_ATOM_NULL || name == JS_ATOM_NULL ? -1 : 0;
+    if (!result && entry->key == builtin)
+        result = module_fill_named(ctx, entry, name);
+    JS_FreeAtom(ctx, builtin);
+    JS_FreeAtom(ctx, name);
+    return result;
+}
+
 static int module_prepare_synthetic(JSContext *ctx, ModuleEntry *entry)
 {
     if (entry->is_prepared || !entry->definition->init_func)
@@ -1159,7 +1174,7 @@ static int module_prepare_synthetic(JSContext *ctx, ModuleEntry *entry)
     entry->is_prepared = true;
     for (int i = 0; i < entry->definition->export_entries_count; i++)
         *entry->definition->export_entries[i].u.local.var_ref->pvalue = JS_UNINITIALIZED;
-    return entry->is_lazy ? 0 : module_fill_all(ctx, entry);
+    return entry->is_lazy ? module_fill_snapshot(ctx, entry) : module_fill_all(ctx, entry);
 }
 
 static int module_fill_requested(JSContext *ctx, ModuleEntry *entry)
@@ -2046,11 +2061,18 @@ static bool module_entry_set_builtin(JSContext *ctx, ModuleEntry *entry, uint32_
     if (JS_IsObject(object)) {
         succeeded = module_exports_enumerable(ctx, &exports, object);
         JSValue holder = succeeded && module_builtin_exports_inherited(id) ? JS_GetPrototype(ctx, object) : JS_NULL;
+        uint32_t depth = 1;
         while (JS_IsObject(holder) && succeeded) {
             succeeded = module_exports_enumerable(ctx, &exports, holder);
+            if (!succeeded)
+                break;
             JSValue next = JS_GetPrototype(ctx, holder);
             JS_FreeValue(ctx, holder);
             holder = next;
+            if (JS_IsObject(holder) && ++depth > MODULE_PROTOTYPE_LIMIT) {
+                JS_ThrowStackOverflow(ctx);
+                succeeded = false;
+            }
         }
         succeeded = succeeded && !JS_IsException(holder);
         JS_FreeValue(ctx, holder);

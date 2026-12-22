@@ -220,7 +220,7 @@ LkValue Resolver__nodeModulePathsJSValue(const BunString *path, JSContext *realm
 
 bool ModuleLoader__isBuiltin(const char *name, size_t length)
 {
-    static const char *const names[] = { "fs", "node:fs", "node:native", "node:process", "bun:test" };
+    static const char *const names[] = { "fs", "node:fs", "node:native", "node:process", "node:buffer", "bun:test" };
     for (size_t i = 0; i < countof(names); i++)
         if (strlen(names[i]) == length && memcmp(names[i], name, length) == 0)
             return true;
@@ -394,7 +394,14 @@ static LkValue create_process(JSContext *realm)
               " { pid: { value: 1, enumerable: true }, hidden: { value: 2 }, own: { value() { return this }, enumerable: true } })");
 }
 
+static LkValue create_buffer(JSContext *realm)
+{
+    return js("(() => { let max = 50; return { get INSPECT_MAX_BYTES() { log.push('max'); return max }, set INSPECT_MAX_BYTES(value) { max = value },"
+              " get other() { log.push('other'); return 'read when asked' } } })()");
+}
+
 const LkNativeModule lk_native_modules[] = {
+    { "node:buffer", create_buffer },
     { "node:process", create_process },
     { "node:native", create_native },
     { "node:module", create_module_constructor },
@@ -1060,6 +1067,50 @@ static void process_exports_what_it_inherits(void)
     CHECK(holds("ns.on !== made_process.on && ns.on.length === 1 && ns.own === made_process.own && ns.pid === 1 && ns.shared === 7"));
     require_from("/app/x.js");
     CHECK(holds("require('node:process') === made_process"));
+}
+
+static void an_export_of_node_buffer_is_the_number_it_had(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import b, * as all from 'node:buffer'; export { b, all }; export const start = log.join()");
+    load("/app/main.js");
+    CHECK(holds("ns.start === 'max' && log.join() === 'max'"));
+    CHECK(holds("(ns.b.INSPECT_MAX_BYTES = 7, ns.all.INSPECT_MAX_BYTES === 50 && ns.b.INSPECT_MAX_BYTES === 7)"));
+    CHECK(holds("log.join() === 'max,max' && ns.all.other === 'read when asked' && log.join() === 'max,max,other'"));
+    reset();
+    file("/app/later.js", ESM, "export const load = () => import('node:buffer')");
+    require_from("/app/x.js");
+    CHECK(holds("(require('node:buffer').INSPECT_MAX_BYTES = 7, log.length === 0)"));
+    load("/app/later.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    CHECK(holds("log.join() === 'max' && (require('node:buffer').INSPECT_MAX_BYTES = 9, loaded.INSPECT_MAX_BYTES === 7)"));
+    CHECK(holds("loaded.default.INSPECT_MAX_BYTES === 9 && log.join() === 'max,max'"));
+}
+
+static void a_prototype_chain_of_process_without_an_end(void)
+{
+    reset();
+    require_from("/app/x.js");
+    js("globalThis.proto = Object.getPrototypeOf(require('node:process')); globalThis.traps = 0;"
+       "const endless = new Proxy({}, { getPrototypeOf() { traps++; return endless } }); Object.setPrototypeOf(require('node:process'), endless)");
+    file("/app/main.js", ESM, "import * as all from 'node:process'; export { all }");
+    load("/app/main.js");
+    CHECK(holds("error instanceof RangeError && error.message === 'Maximum call stack size exceeded' && traps === 40000"));
+    js("Object.setPrototypeOf(require('node:process'), proto)");
+}
+
+static void a_prototype_of_process_that_throws(void)
+{
+    reset();
+    require_from("/app/x.js");
+    js("globalThis.proto = Object.getPrototypeOf(require('node:process')); globalThis.after = 0; let asked_keys = false;"
+       "Object.setPrototypeOf(require('node:process'), new Proxy({}, { ownKeys() { asked_keys = true; throw new Error('no keys') },"
+       " getPrototypeOf() { if (asked_keys) { after++; throw new Error('not this one') } return null } }))");
+    file("/app/main.js", ESM, "import * as all from 'node:process'; export { all }");
+    load("/app/main.js");
+    CHECK(holds("error.message === 'no keys' && after === 0"));
+    js("Object.setPrototypeOf(require('node:process'), proto)");
 }
 
 static void a_namespace_reads_an_export_when_it_is_asked_for_it(void)
@@ -1836,6 +1887,9 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "makes modules of data", makes_modules_of_data },
     { "loads builtins", loads_builtins },
     { "process exports what it inherits", process_exports_what_it_inherits },
+    { "an export of node:buffer is the number it had", an_export_of_node_buffer_is_the_number_it_had },
+    { "a prototype chain of process without an end", a_prototype_chain_of_process_without_an_end },
+    { "a prototype of process that throws", a_prototype_of_process_that_throws },
     { "a namespace reads an export when it is asked for it", a_namespace_reads_an_export_when_it_is_asked_for_it },
     { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },

@@ -44,7 +44,7 @@ static bool node_buffer_module_read(JSValueConst value, NodeBufferModuleBytes *b
     const JSArrayBuffer *buffer = view->buffer->u.array_buffer;
     size_t length = 0;
     if (object->class_id != JS_CLASS_DATAVIEW)
-        length = typed_array_is_oob(object) ? 0 : (size_t)typed_array_length(object) << typed_array_size_log2(object->class_id);
+        length = typed_array_is_oob(object) ? 0 : (size_t)object->u.array.count << typed_array_size_log2(object->class_id);
     else if (view->track_rab ? view->offset <= buffer->byte_length : (int64_t)view->offset + view->length <= buffer->byte_length)
         length = view->track_rab ? buffer->byte_length - view->offset : view->length;
     *bytes = (NodeBufferModuleBytes){ length ? buffer->data + view->offset : NULL, length, true, buffer->detached, buffer->shared };

@@ -2,6 +2,7 @@
 
 size_t JSC__VM__runGC(JSRuntime *rt, bool sync);
 LkValue *lk_strong_values(JSRuntime *rt, size_t *count);
+extern size_t Bun__Feature__heap_snapshot;
 
 LkValue lk_heap_snapshot(JSContext *ctx, LkCallFrame *frame);
 
@@ -280,6 +281,7 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
 /// others. The numbers count for one snapshot, and an edge has no name.
 LkValue lk_heap_snapshot(JSContext *ctx, LkCallFrame *frame)
 {
+    Bun__Feature__heap_snapshot += 1;
     JSC__VM__runGC(ctx->rt, true);
     LkValue snapshot = lk_own(ctx, JS_NewObject(ctx));
     if (snapshot == LK_EMPTY)

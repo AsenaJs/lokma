@@ -257,6 +257,7 @@ static void counts_the_heap(void)
     CHECK(holds("stats.globalObjectCount === 1 && stats.protectedGlobalObjectCount === 1"));
     CHECK(holds("stats.heapCapacity === 200 && stats.extraMemorySize === 5000000000 && stats.mimalloc.pages === 3 && !('mimallocDump' in stats)"));
     CHECK(holds("jsc.heapStats({ dump: true }).mimallocDump === 'without' && jsc.heapStats({ dump: 'blocks' }).mimallocDump === 'with blocks'"));
+    CHECK(holds("jsc.heapStats({ dump: 'blocks\\0extra' }).mimallocDump === 'without'"));
     CHECK(holds("!('mimallocDump' in jsc.heapStats({ dump: 0 }))"));
     CHECK(holds("const found = jsc.getProtectedObjects(); found.length === 4 && found[0] === kept[0] && found[2] === other && found[3] === globalThis"));
     CHECK(js("jsc.heapStats({ get dump() { throw new RangeError() } })") == LK_EMPTY);

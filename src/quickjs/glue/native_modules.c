@@ -329,10 +329,11 @@ static bool native_modules_put_dump(JSContext *ctx, JSValueConst object, JSValue
         return true;
     bool with_blocks = false;
     if (JS_IsString(wanted)) {
-        const char *text = JS_ToCString(ctx, wanted);
+        size_t length;
+        const char *text = JS_ToCStringLen(ctx, &length, wanted);
         if (!text)
             return false;
-        with_blocks = strcmp(text, "blocks") == 0;
+        with_blocks = length == strlen("blocks") && memcmp(text, "blocks", length) == 0;
         JS_FreeCString(ctx, text);
     }
 #ifdef BUN_DEBUG

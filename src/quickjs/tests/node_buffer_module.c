@@ -149,6 +149,10 @@ static void validates_bytes(void)
     CHECK(holds("globalThis.bytes = new Uint8Array([233, 97, 98, 233]); buffer.isAscii(new DataView(bytes.buffer, 1, 2)) && buffer.isAscii(bytes.subarray(1, 3)) && !buffer.isAscii(new DataView(bytes.buffer, 1)) && !buffer.isAscii(bytes.buffer) && !buffer.isAscii(new Uint16Array(bytes.buffer, 2))"));
     CHECK(holds("globalThis.long = new ArrayBuffer(8, { maxByteLength: 16 }); globalThis.views = [new DataView(long, 4, 4), new Uint8Array(long, 4, 4), new DataView(long, 4), new Uint8Array(long, 4)]; new Uint8Array(long).fill(233); views.every(view => !buffer.isUtf8(view))"));
     CHECK(holds("long.resize(2); views.every(view => buffer.isUtf8(view)) && !buffer.isUtf8(long)"));
+    CHECK(holds("globalThis.tracked = new ArrayBuffer(8, { maxByteLength: 16 }); globalThis.follows = new Uint8Array(tracked); follows.fill(97); tracked.resize(12); follows.fill(233, 8); !buffer.isAscii(follows) && !buffer.isUtf8(follows) && buffer.transcode(follows, 'latin1', 'utf8').length === 16"));
+    CHECK(holds("tracked.resize(4); buffer.transcode(follows, 'latin1', 'utf8').length === 4 && buffer.isUtf8(follows) && buffer.isAscii(follows)"));
+    CHECK(holds("globalThis.wide = new ArrayBuffer(4, { maxByteLength: 16 }); globalThis.units = new Uint16Array(wide); wide.resize(8); new Uint8Array(wide).fill(97); new Uint8Array(wide).fill(233, 6); !buffer.isAscii(units) && !buffer.isUtf8(units)"));
+    CHECK(holds("wide.resize(2); buffer.isAscii(units) && buffer.isUtf8(units)"));
     CHECK(holds("[5, undefined, {}].every(value => { const error = caught(() => buffer.isUtf8(value)); return error.code === 'ERR_INVALID_ARG_TYPE' && error.message === 'First argument must be an ArrayBufferView' })"));
     give("invalid_state", lk_peek(js_int32(LK_ERR_INVALID_STATE)));
     CHECK(holds("globalThis.gone = new Uint8Array(4); globalThis.goneBuffer = gone.buffer; goneBuffer.transfer(); caught(() => buffer.isUtf8(gone)).message === 'ArrayBufferView is detached'"));

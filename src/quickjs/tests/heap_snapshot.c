@@ -6,6 +6,8 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
     free(impl);
 }
 
+size_t Bun__Feature__heap_snapshot;
+
 static LkValue strong;
 static size_t strong_count;
 
@@ -60,6 +62,13 @@ static void has_the_form_of_javascriptcore(void)
     CHECK(holds("shot.nodeClassNames.indexOf('Function') === shot.nodes[shot.nodes.findIndex((v, i) => i % 7 === 0 && heap.className.get(v) === 'Function') + 2]"));
 }
 
+static void counts_every_snapshot(void)
+{
+    size_t before = Bun__Feature__heap_snapshot;
+    js("read(); 0");
+    CHECK(Bun__Feature__heap_snapshot == before + 1);
+}
+
 static void follows_what_holds_a_cell(void)
 {
     js("globalThis.held = { inner: new Map([[1, new WeakMap]]) }; globalThis.heap = read(); 0");
@@ -108,6 +117,7 @@ static void gives_the_native_object(void)
 }
 
 RUN_TESTS({ "has the form of JavaScriptCore", has_the_form_of_javascriptcore },
+    { "counts every snapshot", counts_every_snapshot },
     { "follows what holds a cell", follows_what_holds_a_cell },
     { "tells the roots apart", tells_the_roots_apart },
     { "names functions without running anything", names_functions_without_running_anything },
