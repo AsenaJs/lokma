@@ -2037,6 +2037,8 @@ static BindgenRealmClass *bindgen_realm_class(JSContext *realm, const BindgenCla
     made->prototype = JS_NewObjectProto(realm, bindgen_prototype_base(realm, type));
     if (JS_IsException(made->prototype))
         abort();
+    if (type->flags & BINDGEN_IMMUTABLE_PROTOTYPE)
+        JS_VALUE_GET_OBJ(made->prototype)->has_immutable_prototype = true;
     if (type->flags & BINDGEN_HAS_CONSTRUCTOR) {
         made->constructor = bindgen_new_constructor(realm, type, made->prototype);
         if (JS_IsException(made->constructor))

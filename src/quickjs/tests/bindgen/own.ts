@@ -46,6 +46,30 @@ describe("a class of the Web APIs", () => {
   });
 });
 
+describe("the prototype of a prototype with immutablePrototype", () => {
+  it("cannot be changed", () => {
+    const { DerivedTarget, Event, Target } = native.classes;
+    const refused = expect.objectContaining({
+      name: "TypeError",
+      message: "Cannot set prototype of immutable prototype object",
+    });
+    for (const prototype of [Target.prototype, Object.prototype]) {
+      const before = Object.getPrototypeOf(prototype);
+      expect(() => Object.setPrototypeOf(prototype, {})).toThrow(refused);
+      expect(() => void ((prototype as any).__proto__ = {})).toThrow(refused);
+      expect(Reflect.setPrototypeOf(prototype, {})).toBe(false);
+      expect(Reflect.setPrototypeOf(prototype, before)).toBe(true);
+      expect(Object.getPrototypeOf(prototype)).toBe(before);
+      expect(Object.isExtensible(prototype)).toBe(true);
+    }
+    for (const prototype of [Event.prototype, DerivedTarget.prototype]) {
+      const before = Object.getPrototypeOf(prototype);
+      expect(Reflect.setPrototypeOf(prototype, {})).toBe(true);
+      expect(Reflect.setPrototypeOf(prototype, before)).toBe(true);
+    }
+  });
+});
+
 describe("a constant", () => {
   it("is read-only, unless it is writable", () => {
     const { Blob } = native.classes;
@@ -262,6 +286,10 @@ describe("what the classes of node:crypto use", () => {
       Object.setPrototypeOf(TestTriangle.prototype, base);
     }
     expect(new TestTriangle(1).describe()).toBe("3 sides");
+  });
+
+  it("an immutable prototype keeps its own tag", () => {
+    expect(Object.hasOwn(native.classes.Target.prototype, Symbol.toStringTag)).toBe(true);
   });
 
   it('a getter with invalidThis: "throwAsNode"', () => {

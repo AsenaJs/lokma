@@ -34,3 +34,18 @@ export const later = b.fn({
   rejects: true,
   webIDL: true,
 });
+
+export const Target = b.class({
+  rustPath: "crate::blob::Target",
+  webIDL: true,
+  final: false,
+  structSize: 8,
+  immutablePrototype: true,
+  construct: "illegal",
+});
+export const DerivedTarget = b.class({
+  rustPath: "crate::blob::DerivedTarget",
+  extends: Target,
+  webIDL: true,
+  construct: "illegal",
+});

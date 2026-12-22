@@ -1467,6 +1467,7 @@ function classSource(type: ClassType, elements: ElementFunctions): string {
     ...(type.webIDL ? ["BINDGEN_WEB_IDL"] : []),
     ...(type.construct ? ["BINDGEN_HAS_CONSTRUCTOR"] : []),
     ...(type.forBind ? ["BINDGEN_FOR_BIND"] : []),
+    ...(type.immutablePrototype ? ["BINDGEN_IMMUTABLE_PROTOTYPE"] : []),
     ...(type.inheritsToStringTag ? ["BINDGEN_INHERITS_TO_STRING_TAG"] : []),
   ];
   const prototypeBase =
