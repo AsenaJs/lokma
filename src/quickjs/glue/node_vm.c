@@ -1,0 +1,2483 @@
+#include "../builtins.h"
+#include "../realm.h"
+#include "ErrorCode.generated.h"
+
+#include <signal.h>
+
+bool json_install(JSContext *ctx);
+bool JSC__VM__executionForbidden(JSRuntime *rt);
+bool JSC__JSGlobalObject__hasPendingTerminationException(JSContext *ctx);
+void JSC__JSGlobalObject__throwTerminationException(JSContext *ctx);
+void JSC__JSGlobalObject__addGc(JSContext *ctx);
+void JSGlobalObject__clearTerminationException(JSContext *ctx);
+bool JSGlobalObject__clearExceptionExceptTermination(JSContext *ctx);
+LkValue JSGlobalObject__tryTakeException(JSContext *ctx);
+void Bun__reportUnhandledError(JSContext *ctx, LkValue error);
+uint8_t Bun__codeGenerationFromStrings(void);
+LkValue JSBuffer__prototype(JSContext *ctx);
+LkValue jsFunctionMakeErrorWithCode(JSContext *ctx, LkCallFrame *frame);
+uint64_t highway_xxhash3_64(const uint8_t *input, size_t length, uint64_t seed);
+#if !defined(_WIN32)
+void Bun__onPosixSignal(int number);
+void Bun__ensureSignalHandler(void);
+#endif
+
+#define NODE_VM_DEFAULT_FILENAME "evalmachine.<anonymous>"
+#define NODE_VM_STRINGS_DISALLOWED "Code generation from strings disallowed for this context"
+#define NODE_VM_NO_IMPORT_CALLBACK "A dynamic import callback was not specified."
+#define NODE_VM_LISTENERS 64
+
+/// A longer source line gets no arrow in the stack of an error, as in Node.
+#define NODE_VM_LONGEST_ARROW_LINE 1024
+
+/// `columnOffset` is applied by that many spaces before the first line. No line of real code starts further right.
+#define NODE_VM_MAX_COLUMN_OFFSET 65536
+
+/// The place of a hash in front of the bytes of `cachedData`, and of the hash of the source after it.
+#define NODE_VM_CACHE_HEADER 16
+
+enum {
+    NODE_VM_MODE_STRICT_NO_STRINGS = 2,
+};
+
+/// What every function of a compiled source refers to through its last constant: it lives as long as that code does.
+enum {
+    NODE_VM_CODE_CALLBACK,
+    NODE_VM_CODE_OWNER,
+    NODE_VM_CODE_TEXT,
+    NODE_VM_CODE_SLOTS,
+};
+
+typedef struct NodeVmCode {
+    int line_offset;
+    int padding;
+} NodeVmCode;
+
+enum {
+    NODE_VM_SCRIPT_CODE,
+    NODE_VM_SCRIPT_PROGRAM,
+    NODE_VM_SCRIPT_CACHED_DATA,
+    NODE_VM_SCRIPT_SLOTS,
+};
+
+typedef struct NodeVmScript {
+    uint8_t *bytecode;
+    size_t bytecode_length;
+    bool produces_cached_data;
+    int8_t is_rejected;
+} NodeVmScript;
+
+typedef struct NodeVmGlobal {
+    JSValue sandbox;
+    JSValue real;
+} NodeVmGlobal;
+
+typedef struct NodeVmListener {
+    _Atomic(uint64_t) order;
+    _Atomic(bool) is_interrupted;
+} NodeVmListener;
+
+typedef struct NodeVmRun NodeVmRun;
+
+/// One run with a `timeout` or `breakOnSigint`. Runs can be nested.
+struct NodeVmRun {
+    NodeVmRun *enclosing;
+    NodeVmListener *listener;
+    int64_t timeout;
+    uint64_t deadline;
+    bool is_late;
+    bool is_interrupted;
+};
+
+typedef struct NodeVmRuntime {
+    bool is_ready;
+    JSClassID context_class;
+    JSClassID global_class;
+    const LkClass *script_class;
+    const LkClass *code_class;
+    JSAtom context_mark;
+    JSAtom import_mark;
+    NodeVmRun *innermost;
+    JSInterruptHandler *enclosing_handler;
+    void *enclosing_handler_opaque;
+    JSDynamicImportFunc *default_import;
+    void *default_import_opaque;
+    JSDynamicCodeHooks default_hooks;
+    void *default_hooks_opaque;
+} NodeVmRuntime;
+
+typedef struct NodeVmRealm {
+    bool is_ready;
+    bool is_context;
+    bool allows_strings;
+    bool has_own_queue;
+    JSValue importer;
+    JSValue script_constructor;
+    JSValue script_prototype;
+    JSValue dont_contextify;
+    JSValue use_default_loader;
+    JSValue context_object;
+} NodeVmRealm;
+
+typedef struct NodeVmContextOptions {
+    bool allows_strings;
+    bool has_own_queue;
+    JSValue importer;
+} NodeVmContextOptions;
+
+typedef struct NodeVmOptions {
+    JSValue filename;
+    JSValue importer;
+    JSValue cached_data;
+    JSValue extensions;
+    JSContext *parsing_context;
+    int32_t line_offset;
+    int32_t column_offset;
+    int64_t timeout;
+    bool has_filename;
+    bool has_timeout;
+    bool produces_cached_data;
+    bool displays_errors;
+    bool breaks_on_sigint;
+} NodeVmOptions;
+
+typedef struct NodeVmFailure {
+    bool has_position;
+    size_t offset;
+    int line;
+} NodeVmFailure;
+
+/// `--expose-gc`: for the whole process, and for the contexts that are made after it is set.
+static _Atomic(bool) node_vm_new_contexts_have_gc;
+
+static NodeVmListener node_vm_listeners[NODE_VM_LISTENERS];
+static _Atomic(uint64_t) node_vm_last_listener;
+static pthread_mutex_t node_vm_listeners_lock = PTHREAD_MUTEX_INITIALIZER;
+static int node_vm_listener_count;
+
+static void node_vm_runtime_release(JSRuntime *rt, void *opaque)
+{
+    NodeVmRuntime *state = opaque;
+    if (!state->is_ready)
+        return;
+    JSAtom marks[] = { state->context_mark, state->import_mark };
+    state->context_mark = state->import_mark = JS_ATOM_NULL;
+    for (size_t i = 0; i < countof(marks); i++)
+        JS_FreeAtomRT(rt, marks[i]);
+}
+
+static const LkStateOps node_vm_runtime_ops = { .size = sizeof(NodeVmRuntime), .release = node_vm_runtime_release };
+
+#define NODE_VM_REALM_VALUES(X) \
+    X(importer)                 \
+    X(script_constructor)       \
+    X(script_prototype)         \
+    X(dont_contextify)          \
+    X(use_default_loader)       \
+    X(context_object)
+
+static void node_vm_realm_mark(JSRuntime *rt, void *opaque, JS_MarkFunc *mark)
+{
+    NodeVmRealm *realm = opaque;
+    if (!realm->is_ready)
+        return;
+#define X(name) JS_MarkValue(rt, realm->name, mark);
+    NODE_VM_REALM_VALUES(X)
+#undef X
+}
+
+static void node_vm_drop(JSRuntime *rt, JSValue *slot)
+{
+    JSValue value = *slot;
+    *slot = JS_UNDEFINED;
+    JS_FreeValueRT(rt, value);
+}
+
+static void node_vm_realm_release(JSRuntime *rt, void *opaque)
+{
+    NodeVmRealm *realm = opaque;
+    if (!realm->is_ready)
+        return;
+#define X(name) node_vm_drop(rt, &realm->name);
+    NODE_VM_REALM_VALUES(X)
+#undef X
+}
+
+static const LkStateOps node_vm_realm_ops = {
+    .size = sizeof(NodeVmRealm),
+    .mark = node_vm_realm_mark,
+    .release = node_vm_realm_release,
+};
+
+static NodeVmRealm *node_vm_realm(JSContext *ctx)
+{
+    NodeVmRealm *realm = lk_state(ctx, LK_UNIT_NODEVM, &node_vm_realm_ops);
+    if (realm->is_ready)
+        return realm;
+#define X(name) realm->name = JS_UNDEFINED;
+    NODE_VM_REALM_VALUES(X)
+#undef X
+    realm->allows_strings = true;
+    realm->is_ready = true;
+    return realm;
+}
+
+static void node_vm_context_finalizer(JSRuntime *rt, JSValueConst object)
+{
+    JSContext *ctx = JS_GetOpaque(object, JS_GetClassID(object));
+    if (ctx)
+        JS_FreeContext(ctx);
+}
+
+static void node_vm_context_mark(JSRuntime *rt, JSValueConst object, JS_MarkFunc *mark)
+{
+    JSContext *ctx = JS_GetOpaque(object, JS_GetClassID(object));
+    if (ctx)
+        mark(rt, &ctx->header);
+}
+
+static void node_vm_global_finalizer(JSRuntime *rt, JSValueConst object)
+{
+    NodeVmGlobal *global = JS_GetOpaque(object, JS_GetClassID(object));
+    if (!global)
+        return;
+    JS_FreeValueRT(rt, global->sandbox);
+    JS_FreeValueRT(rt, global->real);
+    js_free_rt(rt, global);
+}
+
+static void node_vm_global_mark(JSRuntime *rt, JSValueConst object, JS_MarkFunc *mark)
+{
+    NodeVmGlobal *global = JS_GetOpaque(object, JS_GetClassID(object));
+    if (!global)
+        return;
+    JS_MarkValue(rt, global->sandbox, mark);
+    JS_MarkValue(rt, global->real, mark);
+}
+
+static void node_vm_free_script(void *native)
+{
+    NodeVmScript *script = native;
+    free(script->bytecode);
+    free(script);
+}
+
+static const JSClassExoticMethods node_vm_global_methods;
+
+static NodeVmRuntime *node_vm_runtime(JSRuntime *rt)
+{
+    NodeVmRuntime *state = lk_runtime_state(rt, LK_UNIT_NODEVM, &node_vm_runtime_ops);
+    if (state->is_ready)
+        return state;
+    LkRuntime *runtime = lk_runtime_of(rt);
+    lk_register_internal_class(runtime, &state->context_class, &(JSClassDef){
+        .class_name = "Context",
+        .finalizer = node_vm_context_finalizer,
+        .gc_mark = node_vm_context_mark,
+    });
+    lk_register_internal_class(runtime, &state->global_class, &(JSClassDef){
+        .class_name = "Object",
+        .finalizer = node_vm_global_finalizer,
+        .gc_mark = node_vm_global_mark,
+        .exotic = (JSClassExoticMethods *)&node_vm_global_methods,
+    });
+    state->script_class = lk_class_register(rt, "Script", NODE_VM_SCRIPT_SLOTS, node_vm_free_script);
+    state->code_class = lk_class_register(rt, "Code", NODE_VM_CODE_SLOTS, free);
+    state->is_ready = true;
+    return state;
+}
+
+static JSAtom node_vm_mark(JSContext *ctx, JSAtom *mark, const char *name)
+{
+    if (*mark != JS_ATOM_NULL)
+        return *mark;
+    JSValue symbol = JS_NewPrivateSymbol(ctx, name);
+    if (JS_IsException(symbol))
+        abort();
+    *mark = JS_ValueToAtom(ctx, symbol);
+    JS_FreeValue(ctx, symbol);
+    if (*mark == JS_ATOM_NULL)
+        abort();
+    return *mark;
+}
+
+/// Hangs `value` on an object under a private symbol. The property goes into its shape without asking the object, because
+/// a proxy would see it in its traps and an object that is frozen would refuse it.
+static bool node_vm_attach(JSContext *ctx, JSValueConst object, JSAtom mark, JSValue value)
+{
+    JSProperty *property = add_property(ctx, JS_VALUE_GET_OBJ(object), mark, 0);
+    if (!property) {
+        JS_FreeValue(ctx, value);
+        return false;
+    }
+    property->u.value = value;
+    return true;
+}
+
+static JSValueConst node_vm_attached(JSValueConst object, JSAtom mark)
+{
+    JSProperty *property;
+    if (!JS_IsObject(object) || mark == JS_ATOM_NULL || !find_own_property(&property, JS_VALUE_GET_OBJ(object), mark))
+        return JS_UNDEFINED;
+    return property->u.value;
+}
+
+/// The context that `vm.createContext()` made for this object, or NULL.
+static JSContext *node_vm_context_of(JSRuntime *rt, JSValueConst object)
+{
+    NodeVmRuntime *state = node_vm_runtime(rt);
+    JSValueConst holder = node_vm_attached(object, state->context_mark);
+    return JS_IsObject(holder) ? JS_GetOpaque(holder, state->context_class) : NULL;
+}
+
+static LkInstance *node_vm_code_of(JSRuntime *rt, const JSFunctionBytecode *function)
+{
+    if (!function || !function->cpool_count)
+        return NULL;
+    JSValueConst last = function->cpool[function->cpool_count - 1];
+    return JS_IsObject(last) ? lk_instance_of(last, node_vm_runtime(rt)->code_class) : NULL;
+}
+
+static LkValue node_vm_text(JSContext *ctx, const char *text)
+{
+    return lk_own(ctx, JS_NewString(ctx, text));
+}
+
+static LkValue node_vm_throw_with(JSContext *ctx, int code, const char *name, LkValue second, LkValue third)
+{
+    LkValue arguments[] = { lk_peek(js_int32(code)), node_vm_text(ctx, name), second, third };
+    LkCallFrame frame = { .ctx = ctx, .argc = countof(arguments), .argv = arguments };
+    LkValue error = jsFunctionMakeErrorWithCode(ctx, &frame);
+    if (error != LK_EMPTY)
+        JS_Throw(ctx, lk_dup(error));
+    return LK_EMPTY;
+}
+
+static bool node_vm_throw_type(JSContext *ctx, const char *name, const char *expected, JSValueConst value)
+{
+    node_vm_throw_with(ctx, LK_ERR_INVALID_ARG_TYPE, name, node_vm_text(ctx, expected), lk_peek(value));
+    return false;
+}
+
+static bool node_vm_throw_instance(JSContext *ctx, const char *name, const char *expected, JSValueConst value)
+{
+    JSValue list = JS_NewArray(ctx);
+    if (JS_IsException(list) || JS_SetPropertyUint32(ctx, list, 0, JS_NewString(ctx, expected)) < 0) {
+        JS_FreeValue(ctx, list);
+        return false;
+    }
+    node_vm_throw_with(ctx, LK_ERR_INVALID_ARG_TYPE, name, lk_own(ctx, list), lk_peek(value));
+    return false;
+}
+
+static LkValue node_vm_throw_value(JSContext *ctx, const char *name, LkValue value, const char *reason)
+{
+    return node_vm_throw_with(ctx, LK_ERR_INVALID_ARG_VALUE, name, value, node_vm_text(ctx, reason));
+}
+
+static LkValue node_vm_throw_not_a_context(JSContext *ctx)
+{
+    JS_Throw(ctx, lk_error_with_code(ctx, "ERR_INVALID_ARG_TYPE", "The \"contextifiedObject\" argument must be an vm.Context"));
+    return LK_EMPTY;
+}
+
+static bool node_vm_refuses_strings(JSContext *ctx)
+{
+    if (Bun__codeGenerationFromStrings() != NODE_VM_MODE_STRICT_NO_STRINGS)
+        return false;
+    JS_Throw(ctx, JS_MakeError2(ctx, JS_EVAL_ERROR, true, NODE_VM_STRINGS_DISALLOWED));
+    return true;
+}
+
+static bool node_vm_forwards(JSContext *ctx, JSAtom name)
+{
+    return JS_AtomGetKind(ctx, name) != JS_ATOM_KIND_PRIVATE;
+}
+
+static NodeVmGlobal *node_vm_global_of(JSRuntime *rt, JSValueConst object)
+{
+    return JS_GetOpaque(object, node_vm_runtime(rt)->global_class);
+}
+
+/// Whether the engine reads a name of a program right now, and has to throw a ReferenceError if there is none. The hook
+/// for a property is not told, but the instruction that runs says so.
+static bool node_vm_is_reading_name(JSContext *ctx, JSValueConst global, JSAtom name, JSValueConst receiver)
+{
+    JSStackFrame *frame = ctx->rt->current_stack_frame;
+    JSFunctionBytecode *function = frame ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
+    if (!function || !frame->cur_pc || lk_peek(global) != lk_peek(receiver) || lk_peek(function->realm->global_obj) != lk_peek(global))
+        return false;
+    return frame->cur_pc - function->byte_code_buf >= 5 && frame->cur_pc[-5] == OP_get_var && get_u32(frame->cur_pc - 4) == name;
+}
+
+/// Whether what the object of the context inherits does not count as a property of its global: when `Reflect.has()` or a
+/// store in strict mode ask. A name that a program reads and writes in one step has to be found.
+static bool node_vm_asks_for_own(JSContext *ctx, JSAtom name)
+{
+    JSStackFrame *frame = ctx->rt->current_stack_frame;
+    JSFunctionBytecode *function = frame ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
+    if (!function || !frame->cur_pc)
+        return true;
+    return frame->cur_pc - function->byte_code_buf >= 5 && frame->cur_pc[-5] == OP_put_var && get_u32(frame->cur_pc - 4) == name;
+}
+
+static int node_vm_find(JSContext *ctx, JSValueConst start, JSAtom name, JSValueConst receiver, JSValue *value);
+
+/// 1 with the value of an own property, 0 if there is none, -1 if a getter or a trap threw.
+static int node_vm_find_own(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst receiver, JSValue *value)
+{
+    JSObject *raw = JS_VALUE_GET_OBJ(object);
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, raw, name);
+    if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL) {
+        *value = js_dup(property->u.value);
+        return 1;
+    }
+    if (!shape && !raw->is_exotic)
+        return 0;
+    JSPropertyDescriptor descriptor;
+    int found = JS_GetOwnProperty(ctx, &descriptor, object, name);
+    if (found <= 0)
+        return found;
+    if (descriptor.flags & JS_PROP_GETSET) {
+        JS_FreeValue(ctx, descriptor.setter);
+        *value = JS_IsUndefined(descriptor.getter) ? JS_UNDEFINED : JS_CallFree(ctx, descriptor.getter, receiver, 0, NULL);
+    } else {
+        *value = descriptor.value;
+    }
+    return JS_IsException(*value) ? -1 : 1;
+}
+
+/// What a context sees under a name before its prototypes: the object of the context with what that inherits, then its own
+/// built-ins. The object itself shows as the global.
+static int node_vm_global_find(JSContext *ctx, JSValueConst object, JSAtom name, JSValue *value)
+{
+    NodeVmGlobal *global = node_vm_global_of(ctx->rt, object);
+    if (node_vm_forwards(ctx, name)) {
+        int found = node_vm_find(ctx, global->sandbox, name, global->sandbox, value);
+        if (found < 0)
+            return found;
+        if (found) {
+            if (JS_IsObject(*value) && JS_VALUE_GET_OBJ(*value) == JS_VALUE_GET_OBJ(global->sandbox)) {
+                JS_FreeValue(ctx, *value);
+                *value = js_dup(object);
+            }
+            return found;
+        }
+    }
+    return node_vm_find_own(ctx, global->real, name, object, value);
+}
+
+/// `trap` is the `get` of the handler. The caller gives it away.
+static JSValue node_vm_call_get_trap(JSContext *ctx, JSValueConst proxy, JSValue trap, JSAtom name, JSValueConst receiver)
+{
+    JSProxyData *data = JS_GetOpaque(proxy, JS_CLASS_PROXY);
+    JSValue key = JS_AtomToValue(ctx, name);
+    if (JS_IsException(key)) {
+        JS_FreeValue(ctx, trap);
+        return key;
+    }
+    JSValue target = js_dup(data->target);
+    JSValueConst arguments[] = { target, key, receiver };
+    JSValue result = JS_CallFree(ctx, trap, data->handler, countof(arguments), arguments);
+    JS_FreeValue(ctx, key);
+    JSPropertyDescriptor descriptor;
+    int found = JS_IsException(result) ? 0 : JS_GetOwnProperty(ctx, &descriptor, target, name);
+    JS_FreeValue(ctx, target);
+    bool is_broken = false;
+    if (found > 0) {
+        bool is_accessor = descriptor.flags & JS_PROP_GETSET;
+        if (!(descriptor.flags & JS_PROP_CONFIGURABLE))
+            is_broken = is_accessor ? JS_IsUndefined(descriptor.getter) && !JS_IsUndefined(result)
+                                    : !(descriptor.flags & JS_PROP_WRITABLE) && !js_same_value(ctx, descriptor.value, result);
+        js_free_desc(ctx, &descriptor);
+    }
+    if (found >= 0 && !is_broken)
+        return result;
+    JS_FreeValue(ctx, result);
+    return is_broken ? JS_ThrowTypeError(ctx, "proxy: inconsistent get") : JS_EXCEPTION;
+}
+
+/// [[Get]] that says whether the property exists. A proxy always gives a value: with a `get` trap that is taken, without
+/// one its target is asked, as V8 does.
+static int node_vm_find(JSContext *ctx, JSValueConst start, JSAtom name, JSValueConst receiver, JSValue *value)
+{
+    if (js_check_stack_overflow(ctx->rt, 0)) {
+        JS_ThrowStackOverflow(ctx);
+        return -1;
+    }
+    JSClassID global_class = node_vm_runtime(ctx->rt)->global_class;
+    JSValue object = js_dup(start);
+    int found = 0;
+    while (true) {
+        JSClassID class_id = JS_GetClassID(object);
+        if (class_id == JS_CLASS_PROXY) {
+            JSValue trap;
+            JSProxyData *proxy = get_proxy_method(ctx, &trap, object, JS_ATOM_get);
+            if (!proxy) {
+                found = -1;
+            } else if (JS_IsUndefined(trap)) {
+                JSValue target = js_dup(proxy->target);
+                found = node_vm_find(ctx, target, name, receiver, value);
+                JS_FreeValue(ctx, target);
+            } else {
+                *value = node_vm_call_get_trap(ctx, object, trap, name, receiver);
+                found = JS_IsException(*value) ? -1 : 1;
+            }
+            break;
+        }
+        found = class_id == global_class ? node_vm_global_find(ctx, object, name, value) : node_vm_find_own(ctx, object, name, receiver, value);
+        if (found)
+            break;
+        if (is_typed_array(class_id)) {
+            found = JS_AtomIsNumericIndex(ctx, name);
+            if (found) {
+                found = found < 0 ? -1 : 0;
+                break;
+            }
+        }
+        JSObject *next = JS_VALUE_GET_OBJ(object)->shape->proto;
+        if (!next)
+            break;
+        JSValue prototype = js_dup(JS_MKPTR(JS_TAG_OBJECT, next));
+        JS_FreeValue(ctx, object);
+        object = prototype;
+    }
+    JS_FreeValue(ctx, object);
+    return found;
+}
+
+static JSValue node_vm_prototype_of(JSValueConst object)
+{
+    JSObject *prototype = JS_VALUE_GET_OBJ(object)->shape->proto;
+    return prototype ? js_dup(JS_MKPTR(JS_TAG_OBJECT, prototype)) : JS_NULL;
+}
+
+static JSValue node_vm_global_get(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst receiver)
+{
+    bool is_name = node_vm_is_reading_name(ctx, object, name, receiver);
+    JSValue value;
+    int found = node_vm_global_find(ctx, object, name, &value);
+    if (found)
+        return found < 0 ? JS_EXCEPTION : value;
+    JSValue prototype = node_vm_prototype_of(object);
+    if (JS_IsObject(prototype)) {
+        value = JS_GetPropertyInternal(ctx, prototype, name, receiver, false);
+        found = is_name && JS_IsUndefined(value) ? JS_HasProperty(ctx, prototype, name) : 1;
+        JS_FreeValue(ctx, prototype);
+        if (found)
+            return found < 0 ? JS_EXCEPTION : value;
+    }
+    return is_name ? JS_ThrowReferenceErrorNotDefined(ctx, name) : JS_UNDEFINED;
+}
+
+static int node_vm_global_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSValueConst object, JSAtom name)
+{
+    NodeVmGlobal *global = node_vm_global_of(ctx->rt, object);
+    if (node_vm_forwards(ctx, name)) {
+        int found = JS_GetOwnProperty(ctx, descriptor, global->sandbox, name);
+        if (found)
+            return found;
+    }
+    return JS_GetOwnProperty(ctx, descriptor, global->real, name);
+}
+
+/// How a name is declared: 0 not at all, -1 with an exception. `is_accessor` is set for an enumerable accessor. The traps
+/// of a proxy do not run for this, it counts as an object that has the name.
+static int node_vm_is_declared(JSContext *ctx, JSValueConst start, JSAtom name, bool *is_accessor)
+{
+    *is_accessor = false;
+    JSValue object = js_dup(start);
+    int found = 0;
+    while (JS_IsObject(object)) {
+        if (JS_GetClassID(object) == JS_CLASS_PROXY) {
+            found = 1;
+            break;
+        }
+        int flags;
+        found = JS_GetOwnPropertyFlagsInternal(ctx, &flags, JS_VALUE_GET_OBJ(object), name);
+        if (found) {
+            *is_accessor = found > 0 && (flags & JS_PROP_GETSET) && (flags & JS_PROP_ENUMERABLE);
+            break;
+        }
+        JSValue prototype = node_vm_prototype_of(object);
+        JS_FreeValue(ctx, object);
+        object = prototype;
+    }
+    JS_FreeValue(ctx, object);
+    return found;
+}
+
+static int node_vm_global_has(JSContext *ctx, JSValueConst object, JSAtom name)
+{
+    NodeVmGlobal *global = node_vm_global_of(ctx->rt, object);
+    int found = 0;
+    if (node_vm_forwards(ctx, name)) {
+        if (node_vm_asks_for_own(ctx, name))
+            found = JS_GetOwnProperty(ctx, NULL, global->sandbox, name);
+        else
+            found = JS_HasProperty(ctx, global->sandbox, name);
+    }
+    if (!found)
+        found = JS_GetOwnProperty(ctx, NULL, global->real, name);
+    if (found)
+        return found;
+    JSValue prototype = node_vm_prototype_of(object);
+    if (JS_IsObject(prototype))
+        found = JS_HasProperty(ctx, prototype, name);
+    JS_FreeValue(ctx, prototype);
+    return found;
+}
+
+/// The store of an ordinary global: into the built-ins, or to a setter further up with the global as `this`.
+static int node_vm_store_real(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst receiver, int flags)
+{
+    NodeVmGlobal *global = node_vm_global_of(ctx->rt, object);
+    if (lk_peek(receiver) != lk_peek(object))
+        return JS_SetPropertyInternal2(ctx, global->real, name, js_dup(value), receiver, flags);
+    int found = JS_GetOwnProperty(ctx, NULL, global->real, name);
+    if (found < 0)
+        return found;
+    if (!found) {
+        JSValue holder = node_vm_prototype_of(object);
+        while (JS_IsObject(holder)) {
+            int own_flags = 0;
+            bool is_exotic = JS_VALUE_GET_OBJ(holder)->is_exotic;
+            if (!is_exotic)
+                found = JS_GetOwnPropertyFlagsInternal(ctx, &own_flags, JS_VALUE_GET_OBJ(holder), name);
+            if (found < 0 || is_exotic || (found && ((own_flags & JS_PROP_GETSET) || !(own_flags & JS_PROP_WRITABLE)))) {
+                int stored = found < 0 ? -1 : JS_SetPropertyInternal2(ctx, holder, name, js_dup(value), receiver, flags);
+                JS_FreeValue(ctx, holder);
+                return stored;
+            }
+            if (found)
+                break;
+            JSValue prototype = node_vm_prototype_of(holder);
+            JS_FreeValue(ctx, holder);
+            holder = prototype;
+        }
+        JS_FreeValue(ctx, holder);
+        return JS_DefinePropertyValue(ctx, global->real, name, js_dup(value), JS_PROP_C_W_E | (flags & (JS_PROP_THROW | JS_PROP_THROW_STRICT)));
+    }
+    return JS_SetPropertyInternal2(ctx, global->real, name, js_dup(value), global->real, flags);
+}
+
+static int node_vm_global_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst receiver, int flags)
+{
+    NodeVmGlobal *global = node_vm_global_of(ctx->rt, object);
+    if (!node_vm_forwards(ctx, name))
+        return node_vm_store_real(ctx, object, name, value, receiver, flags);
+    if (js_check_stack_overflow(ctx->rt, 0)) {
+        JS_ThrowStackOverflow(ctx);
+        return -1;
+    }
+    bool is_accessor;
+    int declared = node_vm_is_declared(ctx, global->sandbox, name, &is_accessor);
+    if (declared < 0)
+        return declared;
+    if (!declared && JS_IsSymbol(value))
+        return node_vm_store_real(ctx, object, name, value, receiver, flags);
+    int stored = JS_SetPropertyInternal2(ctx, global->sandbox, name, js_dup(value), global->sandbox, flags);
+    if (stored <= 0 || is_accessor)
+        return stored;
+    return node_vm_store_real(ctx, object, name, value, receiver, flags);
+}
+
+static int node_vm_global_define(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags)
+{
+    NodeVmGlobal *global = node_vm_global_of(ctx->rt, object);
+    if (!node_vm_forwards(ctx, name))
+        return JS_DefineProperty(ctx, global->real, name, value, getter, setter, flags);
+    JSPropertyDescriptor descriptor;
+    int is_built_in = JS_GetOwnProperty(ctx, &descriptor, global->real, name);
+    if (is_built_in < 0)
+        return is_built_in;
+    if (is_built_in) {
+        js_free_desc(ctx, &descriptor);
+        if (!(descriptor.flags & (JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE)))
+            return JS_DefineProperty(ctx, global->real, name, value, getter, setter, flags);
+    }
+    bool is_accessor;
+    int declared = node_vm_is_declared(ctx, global->sandbox, name, &is_accessor);
+    if (declared < 0)
+        return declared;
+    int defined = JS_DefineProperty(ctx, global->sandbox, name, value, getter, setter, flags);
+    if (defined <= 0 || (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) || (declared && !is_built_in))
+        return defined;
+    return JS_DefineProperty(ctx, global->real, name, value, getter, setter, flags);
+}
+
+static int node_vm_global_delete(JSContext *ctx, JSValueConst object, JSAtom name)
+{
+    NodeVmGlobal *global = node_vm_global_of(ctx->rt, object);
+    if (node_vm_forwards(ctx, name)) {
+        int deleted = JS_DeleteProperty(ctx, global->sandbox, name, 0);
+        if (deleted <= 0)
+            return deleted;
+    }
+    return JS_DeleteProperty(ctx, global->real, name, 0);
+}
+
+static int node_vm_global_names(JSContext *ctx, JSPropertyEnum **names, uint32_t *length, JSValueConst object)
+{
+    NodeVmGlobal *global = node_vm_global_of(ctx->rt, object);
+    JSPropertyEnum *real;
+    uint32_t real_length;
+    int which = JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK;
+    if (JS_GetOwnPropertyNames(ctx, names, length, global->sandbox, which) < 0)
+        return -1;
+    if (JS_GetOwnPropertyNames(ctx, &real, &real_length, global->real, which) < 0)
+        goto fail;
+    JSPropertyEnum *all = js_realloc(ctx, *names, sizeof(**names) * max_int(*length + real_length, 1));
+    if (!all) {
+        js_free_prop_enum(ctx, real, real_length);
+        goto fail;
+    }
+    *names = all;
+    uint32_t of_sandbox = *length;
+    for (uint32_t i = 0; i < real_length; i++) {
+        uint32_t same = 0;
+        while (same < of_sandbox && all[same].atom != real[i].atom)
+            same++;
+        if (same == of_sandbox)
+            all[(*length)++] = real[i];
+        else
+            JS_FreeAtom(ctx, real[i].atom);
+    }
+    js_free(ctx, real);
+    return 0;
+fail:
+    js_free_prop_enum(ctx, *names, *length);
+    return -1;
+}
+
+static const JSClassExoticMethods node_vm_global_methods = {
+    .get_own_property = node_vm_global_get_own,
+    .get_own_property_names = node_vm_global_names,
+    .delete_property = node_vm_global_delete,
+    .define_own_property = node_vm_global_define,
+    .has_property = node_vm_global_has,
+    .get_property = node_vm_global_get,
+    .set_property = node_vm_global_set,
+};
+
+static LkValue node_vm_console_method(JSContext *ctx, LkCallFrame *frame)
+{
+    return LK_UNDEFINED;
+}
+
+/// The `console` of a context talks to an inspector, as in V8. There is none, so its methods have nobody to tell.
+static bool node_vm_define_console(JSContext *ctx)
+{
+    static const char *const methods[] = {
+        "debug", "error", "log", "info", "warn", "clear", "dir", "dirxml", "table", "trace", "assert", "count", "countReset",
+        "profile", "profileEnd", "time", "timeLog", "timeEnd", "timeStamp", "takeHeapSnapshot", "group", "groupCollapsed",
+        "groupEnd", "record", "recordEnd", "screenshot",
+    };
+    JSValue prototype = JS_NewObject(ctx);
+    JSValue console = JS_NewObjectProto(ctx, prototype);
+    JS_FreeValue(ctx, prototype);
+    bool defined = !JS_IsException(console)
+        && JS_DefinePropertyValue(ctx, console, JS_ATOM_Symbol_toStringTag, JS_NewString(ctx, "console"), JS_PROP_CONFIGURABLE) >= 0;
+    for (size_t i = 0; defined && i < countof(methods); i++)
+        defined = JS_DefinePropertyValueStr(ctx, console, methods[i], lk_new_host_function(ctx, methods[i], 0, node_vm_console_method, false), JS_PROP_C_W_E) >= 0;
+    if (!defined) {
+        JS_FreeValue(ctx, console);
+        return false;
+    }
+    return JS_DefinePropertyValueStr(ctx, ctx->global_obj, "console", console, JS_PROP_C_W_E & ~JS_PROP_ENUMERABLE) >= 0;
+}
+
+/// What the engine puts on `globalThis` and the language does not have.
+static bool node_vm_remove_engine_globals(JSContext *ctx)
+{
+    static const char *const names[] = { "InternalError", "DOMException", "atob", "btoa", "performance", "queueMicrotask", "navigator" };
+    bool removed = JS_DeleteProperty(ctx, ctx->global_obj, JS_ATOM_Symbol_toStringTag, 0) >= 0;
+    for (size_t i = 0; removed && i < countof(names); i++) {
+        JSAtom name = JS_NewAtom(ctx, names[i]);
+        removed = name != JS_ATOM_NULL && JS_DeleteProperty(ctx, ctx->global_obj, name, 0) >= 0;
+        JS_FreeAtom(ctx, name);
+    }
+    return removed;
+}
+
+/// Puts an object in front of the global of a new realm that looks into `sandbox` first.
+static bool node_vm_put_sandbox_first(JSContext *ctx, JSValueConst sandbox)
+{
+    NodeVmGlobal *global = js_malloc(ctx, sizeof(*global));
+    JSValue object = global ? JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_OBJECT], node_vm_runtime(ctx->rt)->global_class) : JS_EXCEPTION;
+    if (JS_IsException(object)) {
+        js_free(ctx, global);
+        return false;
+    }
+    global->sandbox = js_dup(sandbox);
+    global->real = ctx->global_obj;
+    JS_SetOpaque(object, global);
+    ctx->global_obj = object;
+    return JS_DefinePropertyValue(ctx, global->real, JS_ATOM_globalThis, js_dup(object), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) >= 0;
+}
+
+static JSValue node_vm_eval(JSContext *ctx, JSValueConst this_value, const char *input, size_t length, const char *filename, int line, int flags, int scope);
+static void node_vm_dynamic_import(JSContext *ctx, const char *referrer, const char *specifier, JSValue token, JSValueConst attributes, void *opaque);
+static int node_vm_ensure_can_compile(JSContext *ctx, const JSCompileInfo *info, void *opaque);
+static void node_vm_on_promise(JSContext *ctx, JSPromiseHookType type, JSValueConst promise, JSValueConst parent, void *opaque);
+
+/// Stands in front of the module loader for `import()` and `eval`. Nothing of this costs a program that never uses `node:vm`.
+/// A new realm of Bun puts the hooks of the loader back, so this looks each time.
+static void node_vm_hook(JSContext *ctx)
+{
+    JSRuntime *rt = ctx->rt;
+    NodeVmRuntime *state = node_vm_runtime(rt);
+    if (rt->dynamic_import != node_vm_dynamic_import) {
+        state->default_import = rt->dynamic_import;
+        state->default_import_opaque = rt->dynamic_import_opaque;
+        JS_SetDynamicImportFunc(rt, node_vm_dynamic_import, state);
+    }
+    if (rt->dynamic_code_hooks.ensure_can_compile != node_vm_ensure_can_compile) {
+        state->default_hooks = rt->dynamic_code_hooks;
+        state->default_hooks_opaque = rt->dynamic_code_hooks_opaque;
+        JSDynamicCodeHooks hooks = rt->dynamic_code_hooks;
+        hooks.ensure_can_compile = node_vm_ensure_can_compile;
+        JS_SetDynamicCodeHooks(rt, &hooks, state->default_hooks_opaque);
+    }
+    if (!rt->promise_hook)
+        JS_SetPromiseHook(rt, node_vm_on_promise, state);
+    if (ctx->eval_internal == __JS_EvalInternal)
+        ctx->eval_internal = node_vm_eval;
+}
+
+/// A realm for a context. `sandbox` is undefined for `vm.constants.DONT_CONTEXTIFY`. The caller owns the reference. NULL
+/// with an exception.
+static JSContext *node_vm_context_create(JSContext *from, const NodeVmContextOptions *options, JSValueConst sandbox)
+{
+    JSRuntime *rt = from->rt;
+    JSInterruptHandler *handler = rt->interrupt_handler;
+    void *handler_opaque = rt->interrupt_opaque;
+    JSContext *ctx = lk_context_create(rt, lk_context(from)->bun_vm);
+    if (!ctx) {
+        JS_ThrowOutOfMemory(from);
+        return NULL;
+    }
+    lk_realm_derive(ctx, from);
+    lk_error_install(ctx);
+    JS_SetInterruptHandler(rt, handler, handler_opaque);
+    NodeVmRealm *realm = node_vm_realm(ctx);
+    realm->is_context = true;
+    realm->allows_strings = options->allows_strings;
+    realm->has_own_queue = options->has_own_queue;
+    realm->importer = js_dup(options->importer);
+    bool is_made = json_install(ctx) && node_vm_remove_engine_globals(ctx) && node_vm_define_console(ctx);
+    if (is_made && atomic_load_explicit(&node_vm_new_contexts_have_gc, memory_order_relaxed)) {
+        JSC__JSGlobalObject__addGc(ctx);
+        is_made = !JS_HasException(ctx);
+    }
+    if (is_made && JS_IsObject(sandbox))
+        is_made = node_vm_put_sandbox_first(ctx, sandbox);
+    if (!is_made) {
+        JS_FreeContext(ctx);
+        return NULL;
+    }
+    realm->context_object = js_dup(JS_IsObject(sandbox) ? sandbox : ctx->global_obj);
+    node_vm_hook(ctx);
+    return ctx;
+}
+
+/// Makes `object` answer for the context from now on. Takes over the reference to the context.
+static bool node_vm_remember_context(JSContext *ctx, JSValueConst object, JSContext *context)
+{
+    NodeVmRuntime *state = node_vm_runtime(ctx->rt);
+    JSValue holder = JS_NewObjectProtoClass(ctx, JS_NULL, state->context_class);
+    if (JS_IsException(holder)) {
+        JS_FreeContext(context);
+        return false;
+    }
+    JS_SetOpaque(holder, context);
+    return node_vm_attach(ctx, object, node_vm_mark(ctx, &state->context_mark, "vmContext"), holder);
+}
+
+/// Gives each function of a compiled source its last constant.
+static void node_vm_adopt(JSContext *ctx, JSFunctionBytecode *function, JSValueConst code)
+{
+    for (int i = 0; i < function->cpool_count - 1; i++)
+        if (JS_VALUE_GET_TAG(function->cpool[i]) == JS_TAG_FUNCTION_BYTECODE)
+            node_vm_adopt(ctx, JS_VALUE_GET_PTR(function->cpool[i]), code);
+    set_value(ctx, &function->cpool[function->cpool_count - 1], js_dup(code));
+}
+
+static void node_vm_rename(JSContext *ctx, JSFunctionBytecode *function, JSAtom name)
+{
+    JS_FreeAtom(ctx, function->filename);
+    function->filename = JS_DupAtom(ctx, name);
+    for (int i = 0; i < function->cpool_count; i++)
+        if (JS_VALUE_GET_TAG(function->cpool[i]) == JS_TAG_FUNCTION_BYTECODE)
+            node_vm_rename(ctx, JS_VALUE_GET_PTR(function->cpool[i]), name);
+}
+
+/// Room for the last constant of each function, before the constants are copied into the bytecode.
+static bool node_vm_reserve(JSParseState *parser, JSFunctionDef *function)
+{
+    struct list_head *el;
+    list_for_each(el, &function->child_list)
+        if (!node_vm_reserve(parser, list_entry(el, JSFunctionDef, link)))
+            return false;
+    parser->cur_func = function;
+    return cpool_add(parser, JS_NULL) >= 0;
+}
+
+/// The value of the last comment `//# name=value` of a source, or an empty view.
+static LkStringView node_vm_directive(const char *text, size_t length, const char *name)
+{
+    size_t name_length = strlen(name);
+    for (size_t at = length; at-- > 0;) {
+        if (text[at] != name[0] || length - at < name_length || memcmp(text + at, name, name_length) || at < 4)
+            continue;
+        const char *before = text + at - 4;
+        if (memcmp(before, "//# ", 4) && memcmp(before, "//@ ", 4))
+            continue;
+        size_t start = at + name_length;
+        size_t end = start;
+        while (end < length && !strchr(" \t\r\n\"'`", text[end]))
+            end++;
+        size_t rest = end;
+        while (rest < length && (text[rest] == ' ' || text[rest] == '\t' || text[rest] == '\r'))
+            rest++;
+        if (end > start && (rest == length || text[rest] == '\n'))
+            return (LkStringView){ text + start, end - start, false };
+    }
+    return (LkStringView){ NULL, 0, false };
+}
+
+/// `__JS_EvalInternal` for a script or an `eval`, up to the bytecode, with room for the last constant of each function.
+static JSValue node_vm_parse(JSContext *ctx, const char *input, size_t length, const char *filename, int line, int flags, int scope, NodeVmFailure *failure)
+{
+    JSParseState parser, *s = &parser;
+    int type = flags & JS_EVAL_TYPE_MASK;
+    js_parse_init(ctx, s, input, length, filename, line);
+    skip_shebang(&s->buf_ptr, s->buf_end);
+    JSFunctionBytecode *caller = type == JS_EVAL_TYPE_DIRECT ? JS_GetFunctionBytecode(ctx->rt->current_stack_frame->cur_func) : NULL;
+    JSFunctionDef *function = js_new_function_def(ctx, NULL, true, false, filename, line, 1);
+    if (!function)
+        return JS_EXCEPTION;
+    s->cur_func = function;
+    function->eval_type = type;
+    function->has_this_binding = !caller;
+    function->backtrace_barrier = (flags & JS_EVAL_FLAG_BACKTRACE_BARRIER) != 0;
+    function->new_target_allowed = caller && caller->new_target_allowed;
+    function->super_call_allowed = caller && caller->super_call_allowed;
+    function->super_allowed = caller && caller->super_allowed;
+    function->arguments_allowed = !caller || caller->arguments_allowed;
+    function->is_strict_mode = caller ? caller->is_strict_mode : (flags & JS_EVAL_FLAG_STRICT) != 0;
+    function->func_name = JS_DupAtom(ctx, JS_ATOM__eval_);
+    s->allow_html_comments = true;
+    if (caller && add_closure_variables(ctx, function, caller, scope))
+        goto fail;
+    push_scope(s);
+    function->body_scope = function->scope_level;
+    if (js_parse_program(s)) {
+        if (failure && s->token.ptr) {
+            failure->has_position = true;
+            failure->offset = s->token.ptr - s->buf_start;
+            failure->line = s->token.line_num - line + 1;
+        }
+        goto fail;
+    }
+    if (!node_vm_reserve(s, function))
+        goto fail;
+    return js_create_function(ctx, function);
+fail:
+    free_token(s, &s->token);
+    js_free_function_def(ctx, function);
+    return JS_EXCEPTION;
+}
+
+/// Compiles a source whose functions refer to `code`. A comment `//# sourceURL=` gives them their file.
+static JSValue node_vm_compile(JSContext *ctx, const char *input, size_t length, const char *filename, int line, int flags, int scope, JSValueConst code, NodeVmFailure *failure)
+{
+    JSValue program = node_vm_parse(ctx, input, length, filename, line, flags, scope, failure);
+    if (JS_IsException(program))
+        return program;
+    JSFunctionBytecode *function = JS_VALUE_GET_PTR(program);
+    LkStringView url = node_vm_directive(input, length, "sourceURL=");
+    JSAtom name = url.length ? JS_NewAtomLen(ctx, url.characters, url.length) : JS_ATOM_NULL;
+    if (name != JS_ATOM_NULL)
+        node_vm_rename(ctx, function, name);
+    JS_FreeAtom(ctx, name);
+    node_vm_adopt(ctx, function, code);
+    return program;
+}
+
+/// The code that runs `eval` or `new Function`. What those compile can `import()` like the code itself.
+static LkInstance *node_vm_calling_code(JSRuntime *rt)
+{
+    for (JSStackFrame *frame = rt->current_stack_frame; frame; frame = frame->prev_frame) {
+        JSFunctionBytecode *function = JS_GetFunctionBytecode(frame->cur_func);
+        if (function)
+            return node_vm_code_of(rt, function);
+    }
+    return NULL;
+}
+
+static JSValue node_vm_eval(JSContext *ctx, JSValueConst this_value, const char *input, size_t length, const char *filename, int line, int flags, int scope)
+{
+    int type = flags & JS_EVAL_TYPE_MASK;
+    LkInstance *code = type == JS_EVAL_TYPE_DIRECT || type == JS_EVAL_TYPE_INDIRECT ? node_vm_calling_code(ctx->rt) : NULL;
+    if (!code || (flags & (JS_EVAL_FLAG_ASYNC | JS_EVAL_FLAG_COMPILE_ONLY)))
+        return __JS_EvalInternal(ctx, this_value, input, length, filename, line, flags, scope);
+    JSValue holder = lk_instance_wrapper(code);
+    JSValue program = node_vm_compile(ctx, input, length, filename, line, flags, scope, holder, NULL);
+    JS_FreeValue(ctx, holder);
+    if (JS_IsException(program))
+        return program;
+    JSStackFrame *frame = type == JS_EVAL_TYPE_DIRECT ? ctx->rt->current_stack_frame : NULL;
+    JSVarRef **variables = frame ? JS_VALUE_GET_OBJ(frame->cur_func)->u.func.var_refs : NULL;
+    return JS_EvalFunctionInternal(ctx, program, this_value, variables, frame);
+}
+
+static int node_vm_ensure_can_compile(JSContext *ctx, const JSCompileInfo *info, void *opaque)
+{
+    NodeVmRealm *realm = node_vm_realm(ctx);
+    if (realm->is_context) {
+        if (realm->allows_strings && Bun__codeGenerationFromStrings() != NODE_VM_MODE_STRICT_NO_STRINGS)
+            return 0;
+        JS_Throw(ctx, JS_MakeError2(ctx, JS_EVAL_ERROR, true, NODE_VM_STRINGS_DISALLOWED));
+        return -1;
+    }
+    NodeVmRuntime *state = node_vm_runtime(ctx->rt);
+    return state->default_hooks.ensure_can_compile ? state->default_hooks.ensure_can_compile(ctx, info, state->default_hooks_opaque) : 0;
+}
+
+/// `import()` runs in a job that knows only the name of the file. So the promise that the engine makes for it refers to the
+/// code that asks, which can be gone by then.
+static void node_vm_on_promise(JSContext *ctx, JSPromiseHookType type, JSValueConst promise, JSValueConst parent, void *opaque)
+{
+    if (type != JS_PROMISE_HOOK_INIT)
+        return;
+    JSStackFrame *frame = ctx->rt->current_stack_frame;
+    JSFunctionBytecode *function = frame ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
+    if (!function || !frame->cur_pc || frame->cur_pc <= function->byte_code_buf || frame->cur_pc[-1] != OP_import)
+        return;
+    NodeVmRuntime *state = node_vm_runtime(ctx->rt);
+    LkInstance *code = node_vm_code_of(ctx->rt, function);
+    if (code)
+        node_vm_attach(ctx, promise, node_vm_mark(ctx, &state->import_mark, "vmCode"), lk_instance_wrapper(code));
+}
+
+enum {
+    NODE_VM_REJECT_OTHERS,
+    NODE_VM_USE_OTHERS,
+    NODE_VM_PREFER_NAMESPACE,
+};
+
+/// Which namespace the settled result of `importModuleDynamically` stands for.
+static JSValue node_vm_finish_import(JSContext *ctx, JSValueConst result, int others)
+{
+    if (JS_GetClassID(result) == JS_CLASS_MODULE_NS)
+        return js_dup(result);
+    if (JS_IsObject(result) && others == NODE_VM_PREFER_NAMESPACE) {
+        JSValue namespace = JS_GetPropertyStr(ctx, result, "namespace");
+        if (!JS_IsUndefined(namespace) && !JS_IsNull(namespace))
+            return namespace;
+    }
+    if (others != NODE_VM_REJECT_OTHERS && !JS_IsUndefined(result) && !JS_IsNull(result))
+        return js_dup(result);
+    return JS_Throw(ctx, lk_error_with_code(ctx, "ERR_VM_MODULE_NOT_MODULE", "Provided module is not an instance of Module"));
+}
+
+static void node_vm_settle(JSContext *ctx, JSValueConst resolve, JSValueConst reject, JSValue value)
+{
+    JSValueConst function = resolve;
+    if (JS_IsException(value)) {
+        if (JSC__JSGlobalObject__hasPendingTerminationException(ctx))
+            return;
+        value = JS_GetException(ctx);
+        function = reject;
+    }
+    JS_FreeValue(ctx, JS_Call(ctx, function, JS_UNDEFINED, 1, vc(&value)));
+    JS_FreeValue(ctx, value);
+}
+
+static JSValue node_vm_import_settled(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int others, JSValueConst *data)
+{
+    JSValueConst result = argc ? argv[0] : JS_UNDEFINED;
+    if (others < 0)
+        JS_Throw(ctx, js_dup(result));
+    node_vm_settle(ctx, data[0], data[1], others < 0 ? JS_EXCEPTION : node_vm_finish_import(ctx, result, others));
+    return JS_HasException(ctx) ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+/// Whether nothing of the program runs when the engine reacts to this promise.
+static bool node_vm_is_plain_promise(JSContext *ctx, JSValueConst value)
+{
+    if (!JS_IsPromise(value))
+        return false;
+    JSObject *promise = JS_VALUE_GET_OBJ(value);
+    JSProperty *property;
+    JSObject *prototype = promise->shape->proto;
+    bool is_plain = prototype == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE])
+        || prototype == JS_VALUE_GET_OBJ(lk_realm_default(ctx)->class_proto[JS_CLASS_PROMISE]);
+    return is_plain && !find_own_property(&property, promise, JS_ATOM_then);
+}
+
+static JSValue node_vm_wait_for_import(JSContext *ctx, JSValue result, int others, JSValueConst resolve, JSValueConst reject)
+{
+    if (JS_IsException(result))
+        return result;
+    if (!node_vm_is_plain_promise(ctx, result)) {
+        JSValue functions[2];
+        JSValue promise = JS_NewPromiseCapability(ctx, functions);
+        if (!JS_IsException(promise)) {
+            JS_FreeValue(ctx, JS_Call(ctx, functions[0], JS_UNDEFINED, 1, vc(&result)));
+            JS_FreeValue(ctx, functions[0]);
+            JS_FreeValue(ctx, functions[1]);
+        }
+        JS_FreeValue(ctx, result);
+        if (JS_IsException(promise))
+            return promise;
+        result = promise;
+    }
+    JSValueConst data[] = { resolve, reject };
+    JSValue handlers[] = {
+        JS_NewCFunctionData(ctx, node_vm_import_settled, 1, others, countof(data), data),
+        JS_NewCFunctionData(ctx, node_vm_import_settled, 1, -1, countof(data), data),
+    };
+    JSValueConst nowhere[] = { JS_UNDEFINED, JS_UNDEFINED };
+    bool waits = !JS_IsException(handlers[0]) && !JS_IsException(handlers[1]) && perform_promise_then(ctx, result, vc(handlers), nowhere) >= 0;
+    JS_FreeValue(ctx, handlers[0]);
+    JS_FreeValue(ctx, handlers[1]);
+    JS_FreeValue(ctx, result);
+    return waits ? JS_UNDEFINED : JS_EXCEPTION;
+}
+
+static bool node_vm_is_default_loader(JSContext *ctx, JSValueConst value)
+{
+    return JS_IsSymbol(value) && lk_peek(value) == lk_peek(node_vm_realm(lk_realm_default(ctx))->use_default_loader);
+}
+
+static void node_vm_dynamic_import(JSContext *ctx, const char *referrer, const char *specifier, JSValue token, JSValueConst attributes, void *opaque)
+{
+    NodeVmRuntime *state = opaque;
+    LkRuntime *runtime = lk_runtime(ctx);
+    JSValue resolve = JS_GetProperty(ctx, token, JS_ATOM_resolve);
+    JSValue reject = JS_GetProperty(ctx, token, JS_ATOM_reject);
+    JSPromiseFunctionData *of_promise = JS_GetOpaque(resolve, JS_CLASS_PROMISE_RESOLVE_FUNCTION);
+    JSValueConst holder = of_promise ? node_vm_attached(of_promise->promise, state->import_mark) : JS_UNDEFINED;
+    LkInstance *code = JS_IsObject(holder) ? lk_instance_of(holder, state->code_class) : NULL;
+    NodeVmRealm *realm = node_vm_realm(ctx);
+    JSValueConst callback = code ? code->slots[NODE_VM_CODE_CALLBACK] : realm->importer;
+    bool is_default = code ? node_vm_is_default_loader(ctx, callback) : !realm->is_context;
+    if (is_default && state->default_import) {
+        JS_FreeValue(ctx, resolve);
+        JS_FreeValue(ctx, reject);
+        state->default_import(lk_realm_default(ctx), referrer, specifier, token, attributes, state->default_import_opaque);
+        return;
+    }
+    JS_FreeValue(ctx, token);
+    size_t mark = lk_scope_open(runtime);
+    JSValue outcome;
+    if (!JS_IsFunction(ctx, callback)) {
+        outcome = JS_Throw(ctx, lk_error_with_code(ctx, "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING", NODE_VM_NO_IMPORT_CALLBACK));
+    } else {
+        JSValue arguments[] = {
+            JS_NewString(ctx, specifier),
+            js_dup(code ? code->slots[NODE_VM_CODE_OWNER] : realm->context_object),
+            JS_IsObject(attributes) ? js_dup(attributes) : JS_NewObjectProto(ctx, JS_NULL),
+            JS_NewString(ctx, "evaluation"),
+        };
+        JSValue result = JS_Call(ctx, callback, JS_UNDEFINED, countof(arguments), vc(arguments));
+        for (size_t i = 0; i < countof(arguments); i++)
+            JS_FreeValue(ctx, arguments[i]);
+        outcome = node_vm_wait_for_import(ctx, result, JS_IsPromise(result) ? NODE_VM_USE_OTHERS : NODE_VM_PREFER_NAMESPACE, resolve, reject);
+    }
+    if (JS_IsException(outcome))
+        node_vm_settle(ctx, resolve, reject, outcome);
+    JS_FreeValue(ctx, resolve);
+    JS_FreeValue(ctx, reject);
+    lk_scope_close(runtime, mark);
+}
+
+/// One SIGINT stops the innermost run that listens, on whatever thread it is.
+static bool node_vm_interrupt_innermost(void)
+{
+    NodeVmListener *innermost = NULL;
+    uint64_t newest = 0;
+    for (size_t i = 0; i < countof(node_vm_listeners); i++) {
+        uint64_t order = atomic_load_explicit(&node_vm_listeners[i].order, memory_order_acquire);
+        if (order > newest) {
+            newest = order;
+            innermost = &node_vm_listeners[i];
+        }
+    }
+    if (innermost)
+        atomic_store_explicit(&innermost->is_interrupted, true, memory_order_release);
+    return innermost != NULL;
+}
+
+#if defined(_WIN32)
+static BOOL WINAPI node_vm_on_console_event(DWORD event)
+{
+    return event == CTRL_C_EVENT && node_vm_interrupt_innermost();
+}
+
+static void node_vm_catch_sigint(void)
+{
+    SetConsoleCtrlHandler(node_vm_on_console_event, TRUE);
+}
+
+static void node_vm_give_sigint_back(void)
+{
+    SetConsoleCtrlHandler(node_vm_on_console_event, FALSE);
+}
+#else
+static struct sigaction node_vm_previous_action;
+
+static void node_vm_on_sigint(int number)
+{
+    if (!node_vm_interrupt_innermost())
+        Bun__onPosixSignal(number);
+}
+
+static void node_vm_catch_sigint(void)
+{
+    Bun__ensureSignalHandler();
+    struct sigaction action = { .sa_handler = node_vm_on_sigint };
+    sigemptyset(&action.sa_mask);
+    sigaddset(&action.sa_mask, SIGINT);
+    sigaction(SIGINT, &action, &node_vm_previous_action);
+}
+
+/// A handler that the script put in place of ours stays.
+static void node_vm_give_sigint_back(void)
+{
+    struct sigaction current;
+    if (!sigaction(SIGINT, NULL, &current) && current.sa_handler == node_vm_on_sigint)
+        sigaction(SIGINT, &node_vm_previous_action, NULL);
+}
+#endif
+
+/// NULL if there are more nested runs than places. Such a run does not stop at a SIGINT, the ones around it do.
+static NodeVmListener *node_vm_listen(void)
+{
+    NodeVmListener *listener = NULL;
+    pthread_mutex_lock(&node_vm_listeners_lock);
+    for (size_t i = 0; !listener && i < countof(node_vm_listeners); i++)
+        if (!atomic_load_explicit(&node_vm_listeners[i].order, memory_order_relaxed))
+            listener = &node_vm_listeners[i];
+    if (listener) {
+        atomic_store_explicit(&listener->is_interrupted, false, memory_order_relaxed);
+        atomic_store_explicit(&listener->order, atomic_fetch_add_explicit(&node_vm_last_listener, 1, memory_order_relaxed) + 1, memory_order_release);
+        if (!node_vm_listener_count++)
+            node_vm_catch_sigint();
+    }
+    pthread_mutex_unlock(&node_vm_listeners_lock);
+    return listener;
+}
+
+static bool node_vm_stop_listening(NodeVmListener *listener)
+{
+    pthread_mutex_lock(&node_vm_listeners_lock);
+    if (!--node_vm_listener_count)
+        node_vm_give_sigint_back();
+    atomic_store_explicit(&listener->order, 0, memory_order_release);
+    bool is_interrupted = atomic_load_explicit(&listener->is_interrupted, memory_order_acquire);
+    pthread_mutex_unlock(&node_vm_listeners_lock);
+    return is_interrupted;
+}
+
+static void node_vm_run_look(NodeVmRun *run)
+{
+    if (run->deadline && js__hrtime_ns() >= run->deadline)
+        run->is_late = true;
+    if (run->listener && atomic_load_explicit(&run->listener->is_interrupted, memory_order_acquire))
+        run->is_interrupted = true;
+}
+
+static int node_vm_on_interrupt(JSContext *ctx, void *opaque)
+{
+    NodeVmRuntime *state = opaque;
+    for (NodeVmRun *run = state->innermost; run; run = run->enclosing) {
+        node_vm_run_look(run);
+        if (run->is_late || run->is_interrupted) {
+            JSC__JSGlobalObject__throwTerminationException(ctx);
+            return 1;
+        }
+    }
+    return state->enclosing_handler ? state->enclosing_handler(ctx, state->enclosing_handler_opaque) : 0;
+}
+
+/// Every run is on the list, so that one without a limit still ends when the time of one around it is over.
+static void node_vm_run_begin(JSRuntime *rt, NodeVmRun *run, const NodeVmOptions *options)
+{
+    NodeVmRuntime *state = node_vm_runtime(rt);
+    *run = (NodeVmRun){ .enclosing = state->innermost, .timeout = options->timeout };
+    if (options->breaks_on_sigint)
+        run->listener = node_vm_listen();
+    if (options->has_timeout) {
+        uint64_t now = js__hrtime_ns();
+        uint64_t most = (UINT64_MAX - now) / 1000000;
+        run->deadline = now + ((uint64_t)options->timeout < most ? options->timeout : most) * 1000000;
+    }
+    if (!state->innermost) {
+        state->enclosing_handler = rt->interrupt_handler;
+        state->enclosing_handler_opaque = rt->interrupt_opaque;
+        JS_SetInterruptHandler(rt, node_vm_on_interrupt, state);
+    }
+    state->innermost = run;
+}
+
+/// True if the run was cut short. Then its error is pending in place of whatever the script left.
+static bool node_vm_run_finish(JSContext *ctx, NodeVmRun *run)
+{
+    JSRuntime *rt = ctx->rt;
+    NodeVmRuntime *state = node_vm_runtime(rt);
+    node_vm_run_look(run);
+    if (run->listener && node_vm_stop_listening(run->listener))
+        run->is_interrupted = true;
+    state->innermost = run->enclosing;
+    if (!state->innermost)
+        JS_SetInterruptHandler(rt, state->enclosing_handler, state->enclosing_handler_opaque);
+    if ((!run->is_late && !run->is_interrupted) || JSC__VM__executionForbidden(rt))
+        return false;
+    JSGlobalObject__clearTerminationException(ctx);
+    if (JS_HasException(ctx))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    if (run->is_late) {
+        char message[80];
+        snprintf(message, sizeof(message), "Script execution timed out after %lldms", (long long)run->timeout);
+        JS_Throw(ctx, lk_error_with_code(ctx, "ERR_SCRIPT_EXECUTION_TIMEOUT", message));
+    } else {
+        JS_Throw(ctx, lk_error_with_code(ctx, "ERR_SCRIPT_EXECUTION_INTERRUPTED", "Script execution was interrupted by `SIGINT`"));
+    }
+    return true;
+}
+
+/// `microtaskMode: "afterEvaluate"`: runs the jobs of the context, and those that they add, before the run ends.
+static void node_vm_run_own_jobs(JSContext *ctx)
+{
+    JSRuntime *rt = ctx->rt;
+    while (!JS_HasException(ctx)) {
+        JSJobEntry *next = NULL;
+        struct list_head *el;
+        list_for_each(el, &rt->job_list) {
+            JSJobEntry *job = list_entry(el, JSJobEntry, link);
+            if (job->ctx == ctx) {
+                next = job;
+                break;
+            }
+        }
+        if (!next)
+            return;
+        list_del(&next->link);
+        list_add(&next->link, &rt->job_list);
+        JSContext *ran;
+        if (JS_ExecutePendingJob(rt, &ran) >= 0 || JSC__JSGlobalObject__hasPendingTerminationException(ctx))
+            continue;
+        LkValue error = JSGlobalObject__tryTakeException(ctx);
+        Bun__reportUnhandledError(lk_realm_default(ctx), error);
+    }
+}
+
+static bool node_vm_is_line_end(uint32_t unit)
+{
+    return unit == '\n' || unit == '\r' || unit == 0x2028 || unit == 0x2029;
+}
+
+static uint32_t node_vm_unit(const LkStringView *view, size_t i)
+{
+    return view->is_16_bit ? ((const uint16_t *)view->characters)[i] : ((const uint8_t *)view->characters)[i];
+}
+
+/// The line `number` of a text, counted from 1. False if there is none, or it is too long to show.
+static bool node_vm_line(const LkStringView *text, int64_t number, size_t *start, size_t *end)
+{
+    size_t at = 0;
+    if (number < 1)
+        return false;
+    for (int64_t line = 1;; line++) {
+        size_t stop = at;
+        while (stop < text->length && !node_vm_is_line_end(node_vm_unit(text, stop)))
+            stop++;
+        if (line == number) {
+            *start = at;
+            *end = stop;
+            return stop - at <= NODE_VM_LONGEST_ARROW_LINE;
+        }
+        if (stop == text->length)
+            return false;
+        at = stop + 1;
+        if (node_vm_unit(text, stop) == '\r' && at < text->length && node_vm_unit(text, at) == '\n')
+            at++;
+    }
+}
+
+/// Puts the file, the line and an arrow in front of the stack of an error, as Node does. `number` is the line in `text`,
+/// `column` counts from 1.
+static void node_vm_decorate(JSContext *ctx, JSValueConst error, JSValueConst url, int reported_line, JSValueConst text, int64_t number, int64_t column)
+{
+    JSRuntime *rt = ctx->rt;
+    JSAtom decorated = JS_ValueToAtom(ctx, lk_decode(lk_private_symbol(rt, LK_PRIVATE_vmErrorDecorated)));
+    if (decorated == JS_ATOM_NULL || !JS_IsUndefined(node_vm_attached(error, decorated))) {
+        JS_FreeAtom(ctx, decorated);
+        return;
+    }
+    JSValue stack = JS_GetProperty(ctx, error, JS_ATOM_stack);
+    if (JS_IsException(stack)) {
+        if (!JSGlobalObject__clearExceptionExceptTermination(ctx)) {
+            JS_FreeAtom(ctx, decorated);
+            return;
+        }
+        stack = JS_GetProperty(ctx, error, JS_ATOM_stack);
+    }
+    if (JS_IsString(stack)) {
+        StringBuffer header;
+        string_buffer_init(ctx, &header, 0);
+        string_buffer_concat_value(&header, url);
+        char position[16];
+        snprintf(position, sizeof(position), ":%d\n", reported_line);
+        string_buffer_puts8(&header, position);
+        LkStringView view;
+        size_t start, end;
+        if (JS_IsString(text) && lk_view(ctx, text, &view) && node_vm_line(&view, number, &start, &end) && column >= 1 && column <= (int64_t)(end - start) + 1) {
+            for (size_t i = start; i < end; i++)
+                string_buffer_putc16(&header, node_vm_unit(&view, i));
+            string_buffer_putc8(&header, '\n');
+            for (size_t i = start; i < start + column - 1; i++)
+                string_buffer_putc8(&header, node_vm_unit(&view, i) == '\t' ? '\t' : ' ');
+            string_buffer_puts8(&header, "^\n\n");
+        }
+        string_buffer_concat_value(&header, stack);
+        JSValue whole = string_buffer_end(&header);
+        if (JS_IsException(whole) || JS_DefinePropertyValue(ctx, error, JS_ATOM_stack, whole, JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE) < 0)
+            JSGlobalObject__clearExceptionExceptTermination(ctx);
+        else
+            node_vm_attach(ctx, error, decorated, JS_TRUE);
+    }
+    JS_FreeValue(ctx, stack);
+    JS_FreeAtom(ctx, decorated);
+}
+
+/// Decorates the error that a script threw, with the place of the throw. It stays pending.
+static void node_vm_decorate_pending(JSContext *ctx)
+{
+    if (!JS_HasException(ctx) || JSC__JSGlobalObject__hasPendingTerminationException(ctx))
+        return;
+    JSValue error = JS_GetException(ctx);
+    JSValueConst thrower;
+    int line, column;
+    if (JS_IsError(error) && lk_error_throw_site(ctx, error, &thrower, &line, &column)) {
+        JSFunctionBytecode *function = JS_GetFunctionBytecode(thrower);
+        LkInstance *code = node_vm_code_of(ctx->rt, function);
+        JSValue url = function ? JS_AtomToString(ctx, function->filename) : JS_NewString(ctx, "[native code]");
+        if (JS_IsEmptyString(url) || (code && !JS_IsException(url) && function->filename == JS_ATOM_NULL)) {
+            JS_FreeValue(ctx, url);
+            url = JS_NewString(ctx, NODE_VM_DEFAULT_FILENAME);
+        }
+        JSValue text = code ? js_dup(code->slots[NODE_VM_CODE_TEXT]) : JS_UNDEFINED;
+        int64_t number = 0;
+        if (code) {
+            const NodeVmCode *native = code->native;
+            number = (int64_t)line - native->line_offset;
+            if (number == 1)
+                column -= native->padding;
+        }
+        if (!JS_IsException(url))
+            node_vm_decorate(ctx, error, url, line, text, number, column);
+        JS_FreeValue(ctx, text);
+        JS_FreeValue(ctx, url);
+    }
+    if (JSC__JSGlobalObject__hasPendingTerminationException(ctx))
+        JS_FreeValue(ctx, error);
+    else
+        JS_Throw(ctx, error);
+}
+
+/// Decorates the SyntaxError that is pending after a source did not compile.
+static void node_vm_decorate_syntax_error(JSContext *ctx, JSValueConst url, JSValueConst text, const char *utf8, const NodeVmFailure *failure, int reported_line, int padding)
+{
+    if (!failure->has_position || JSC__JSGlobalObject__hasPendingTerminationException(ctx))
+        return;
+    JSValue error = JS_GetException(ctx);
+    if (JS_IsError(error)) {
+        const uint8_t *at = (const uint8_t *)utf8 + failure->offset;
+        const uint8_t *start = at;
+        while (start > (const uint8_t *)utf8 && start[-1] != '\n' && start[-1] != '\r')
+            start--;
+        int64_t column = at - start + 1 - js_utf8_surplus(start, at) - (failure->line == 1 ? padding : 0);
+        node_vm_decorate(ctx, error, url, reported_line, text, failure->line, column);
+    }
+    if (JSC__JSGlobalObject__hasPendingTerminationException(ctx))
+        JS_FreeValue(ctx, error);
+    else
+        JS_Throw(ctx, error);
+}
+
+static JSValueConst node_vm_argument(const LkCallFrame *frame, uint32_t index)
+{
+    return index < frame->argc ? lk_decode(frame->argv[index]) : JS_UNDEFINED;
+}
+
+static LkValue node_vm_returned(JSContext *ctx, JSValue value)
+{
+    return JS_IsException(value) ? LK_EMPTY : lk_own(ctx, value);
+}
+
+/// An option, held by the scope of the call. False with an exception.
+static bool node_vm_read(JSContext *ctx, JSValueConst options, const char *name, JSValue *value)
+{
+    LkValue read = node_vm_returned(ctx, JS_GetPropertyStr(ctx, options, name));
+    *value = lk_decode(read);
+    return read != LK_EMPTY;
+}
+
+static bool node_vm_check_options(JSContext *ctx, JSValueConst options)
+{
+    if (JS_IsObject(options) && !JS_IsArray(options) && !JS_IsFunction(ctx, options))
+        return true;
+    return node_vm_throw_type(ctx, "options", "object", options);
+}
+
+static bool node_vm_read_text(JSContext *ctx, JSValueConst options, const char *name, const char *title, JSValue *text)
+{
+    if (!node_vm_read(ctx, options, name, text))
+        return false;
+    return JS_IsUndefined(*text) || JS_IsString(*text) || node_vm_throw_type(ctx, title, "string", *text);
+}
+
+static bool node_vm_read_flag(JSContext *ctx, JSValueConst options, const char *name, const char *title, bool *flag)
+{
+    JSValue value;
+    if (!node_vm_read(ctx, options, name, &value))
+        return false;
+    if (JS_IsUndefined(value))
+        return true;
+    if (!JS_IsBool(value))
+        return node_vm_throw_type(ctx, title, "boolean", value);
+    *flag = JS_VALUE_GET_BOOL(value);
+    return true;
+}
+
+static bool node_vm_throw_range(JSContext *ctx, const char *title, const char *range, JSValueConst value)
+{
+    node_vm_throw_with(ctx, LK_ERR_OUT_OF_RANGE, title, node_vm_text(ctx, range), lk_peek(value));
+    return false;
+}
+
+static bool node_vm_read_offset(JSContext *ctx, JSValueConst options, const char *name, const char *title, int32_t *offset)
+{
+    JSValue value;
+    if (!node_vm_read(ctx, options, name, &value))
+        return false;
+    if (JS_IsUndefined(value))
+        return true;
+    if (!JS_IsNumber(value))
+        return node_vm_throw_type(ctx, title, "number", value);
+    double number;
+    JS_ToFloat64(ctx, &number, value);
+    if (number != trunc(number) || (number == 0 && signbit(number)) || fabs(number) > MAX_SAFE_INTEGER)
+        return node_vm_throw_range(ctx, title, "an integer", value);
+    if (number < INT32_MIN || number > INT32_MAX)
+        return node_vm_throw_range(ctx, title, ">= -2147483648 and <= 2147483647", value);
+    *offset = (int32_t)number;
+    return true;
+}
+
+static bool node_vm_read_timeout(JSContext *ctx, JSValueConst object, NodeVmOptions *options)
+{
+    JSValue value;
+    if (!node_vm_read(ctx, object, "timeout", &value))
+        return false;
+    if (JS_IsUndefined(value))
+        return true;
+    if (!JS_IsNumber(value))
+        return node_vm_throw_type(ctx, "options.timeout", "number", value);
+    double number;
+    JS_ToFloat64(ctx, &number, value);
+    if (number != trunc(number) || isinf(number))
+        return node_vm_throw_range(ctx, "options.timeout", "an integer", value);
+    if (number < 1 || number > 9223372036854775807.0)
+        return node_vm_throw_range(ctx, "options.timeout", ">= 1 && <= 9223372036854776000", value);
+    options->has_timeout = true;
+    options->timeout = number >= 9223372036854775807.0 ? INT64_MAX : (int64_t)number;
+    return true;
+}
+
+static void node_vm_throw_buffer(JSContext *ctx, JSValueConst value)
+{
+    static const char *const classes[] = { "Buffer", "TypedArray", "DataView" };
+    JSValue list = JS_NewArray(ctx);
+    bool is_made = !JS_IsException(list);
+    for (size_t i = 0; is_made && i < countof(classes); i++)
+        is_made = JS_SetPropertyUint32(ctx, list, i, JS_NewString(ctx, classes[i])) >= 0;
+    if (is_made)
+        node_vm_throw_with(ctx, LK_ERR_INVALID_ARG_TYPE, "options.cachedData", lk_own(ctx, list), lk_peek(value));
+    else
+        JS_FreeValue(ctx, list);
+}
+
+static bool node_vm_read_cache_options(JSContext *ctx, JSValueConst object, NodeVmOptions *options)
+{
+    if (!node_vm_read_flag(ctx, object, "produceCachedData", "options.produceCachedData", &options->produces_cached_data)
+        || !node_vm_read(ctx, object, "cachedData", &options->cached_data))
+        return false;
+    JSClassID class_id = JS_GetClassID(options->cached_data);
+    if (JS_IsUndefined(options->cached_data) || is_typed_array(class_id) || class_id == JS_CLASS_DATAVIEW || class_id == JS_CLASS_ARRAY_BUFFER || class_id == JS_CLASS_SHARED_ARRAY_BUFFER)
+        return true;
+    node_vm_throw_buffer(ctx, options->cached_data);
+    return false;
+}
+
+static bool node_vm_read_importer(JSContext *ctx, JSValueConst object, JSValue *importer, bool is_checked)
+{
+    JSValue value;
+    if (!node_vm_read(ctx, object, "importModuleDynamically", &value))
+        return false;
+    if (JS_IsFunction(ctx, value) || node_vm_is_default_loader(ctx, value))
+        *importer = value;
+    else if (is_checked && !JS_IsUndefined(value))
+        return node_vm_throw_type(ctx, "options.importModuleDynamically", "function", value);
+    return true;
+}
+
+static void node_vm_options_init(NodeVmOptions *options)
+{
+    *options = (NodeVmOptions){
+        .filename = JS_UNDEFINED,
+        .importer = JS_UNDEFINED,
+        .cached_data = JS_UNDEFINED,
+        .extensions = JS_UNDEFINED,
+        .displays_errors = true,
+    };
+}
+
+static bool node_vm_read_source_options(JSContext *ctx, JSValueConst object, NodeVmOptions *options)
+{
+    if (!node_vm_check_options(ctx, object)
+        || !node_vm_read_text(ctx, object, "filename", "options.filename", &options->filename)
+        || !node_vm_read_offset(ctx, object, "lineOffset", "options.lineOffset", &options->line_offset)
+        || !node_vm_read_offset(ctx, object, "columnOffset", "options.columnOffset", &options->column_offset))
+        return false;
+    options->has_filename = !JS_IsUndefined(options->filename);
+    return true;
+}
+
+static bool node_vm_read_script_options(JSContext *ctx, JSValueConst object, NodeVmOptions *options)
+{
+    if (JS_IsUndefined(object))
+        return true;
+    if (JS_IsString(object)) {
+        options->filename = JS_VALUE_GET_TAG(object) == JS_TAG_STRING ? unsafe_unconst(object) : lk_decode(lk_own(ctx, JS_ToString(ctx, object)));
+        options->has_filename = true;
+        return true;
+    }
+    JSValue text;
+    return node_vm_read_source_options(ctx, object, options)
+        && node_vm_read_text(ctx, object, "contextName", "options.contextName", &text)
+        && node_vm_read_text(ctx, object, "contextOrigin", "options.contextOrigin", &text)
+        && node_vm_read_timeout(ctx, object, options)
+        && node_vm_read_cache_options(ctx, object, options)
+        && node_vm_read_importer(ctx, object, &options->importer, true);
+}
+
+static bool node_vm_read_run_options(JSContext *ctx, JSValueConst object, NodeVmOptions *options)
+{
+    if (JS_IsUndefined(object))
+        return true;
+    return node_vm_read_source_options(ctx, object, options)
+        && node_vm_read_flag(ctx, object, "displayErrors", "options.displayErrors", &options->displays_errors)
+        && node_vm_read_timeout(ctx, object, options)
+        && node_vm_read_flag(ctx, object, "breakOnSigint", "options.breakOnSigint", &options->breaks_on_sigint);
+}
+
+static bool node_vm_read_extensions(JSContext *ctx, JSValueConst object, NodeVmOptions *options)
+{
+    if (!node_vm_read(ctx, object, "contextExtensions", &options->extensions))
+        return false;
+    if (JS_IsUndefined(options->extensions))
+        return true;
+    if (!JS_IsArray(options->extensions))
+        return node_vm_throw_instance(ctx, "options.contextExtensions", "Array", options->extensions);
+    uint32_t length;
+    if (js_get_length32(ctx, &length, options->extensions))
+        return false;
+    for (uint32_t i = 0; i < length; i++) {
+        LkValue extension = node_vm_returned(ctx, JS_GetPropertyUint32(ctx, options->extensions, i));
+        if (extension == LK_EMPTY)
+            return false;
+        if (!JS_IsObject(lk_decode(extension)))
+            return node_vm_throw_type(ctx, "options.contextExtensions[0]", "object", lk_decode(extension));
+    }
+    return true;
+}
+
+static bool node_vm_read_function_options(JSContext *ctx, JSValueConst object, NodeVmOptions *options)
+{
+    options->parsing_context = ctx;
+    if (JS_IsUndefined(object))
+        return true;
+    JSValue context;
+    if (!node_vm_read_source_options(ctx, object, options)
+        || !node_vm_read_cache_options(ctx, object, options)
+        || !node_vm_read(ctx, object, "parsingContext", &context))
+        return false;
+    if (!JS_IsUndefined(context)) {
+        options->parsing_context = node_vm_context_of(ctx->rt, context);
+        if (!options->parsing_context)
+            return node_vm_throw_instance(ctx, "options.parsingContext", "Context", context);
+    }
+    return node_vm_read_extensions(ctx, object, options) && node_vm_read_importer(ctx, object, &options->importer, false);
+}
+
+static bool node_vm_read_context_options(JSContext *ctx, JSValueConst object, bool is_for_run, NodeVmContextOptions *options)
+{
+    *options = (NodeVmContextOptions){ .allows_strings = true, .importer = JS_UNDEFINED };
+    if (!JS_IsObject(object))
+        return true;
+    JSValue value;
+    if (!node_vm_read_text(ctx, object, "name", "options.name", &value)
+        || !node_vm_read_text(ctx, object, "origin", "options.origin", &value)
+        || !node_vm_read_importer(ctx, object, &options->importer, false)
+        || !node_vm_read(ctx, object, "microtaskMode", &value))
+        return false;
+    if (!JS_IsUndefined(value)) {
+        LkStringView mode;
+        options->has_own_queue = JS_IsString(value) && lk_view(ctx, value, &mode) && !mode.is_16_bit && mode.length == 13 && !memcmp(mode.characters, "afterEvaluate", 13);
+        if (!options->has_own_queue) {
+            node_vm_throw_value(ctx, "options.microtaskMode", lk_peek(value), "must be one of: 'afterEvaluate', 'undefined'");
+            return false;
+        }
+    }
+    if (!node_vm_read(ctx, object, is_for_run ? "contextCodeGeneration" : "codeGeneration", &value))
+        return false;
+    if (JS_IsUndefined(value))
+        return true;
+    if (!JS_IsObject(value))
+        return node_vm_throw_type(ctx, is_for_run ? "options.contextCodeGeneration" : "options.codeGeneration", "object", value);
+    bool allows_wasm;
+    return node_vm_read_flag(ctx, value, "strings", is_for_run ? "options.contextCodeGeneration.strings" : "options.codeGeneration.strings", &options->allows_strings)
+        && node_vm_read_flag(ctx, value, "wasm", is_for_run ? "options.contextCodeGeneration.wasm" : "options.codeGeneration.wasm", &allows_wasm);
+}
+
+/// The object of a context: a new one for `undefined`, `undefined` for `vm.constants.DONT_CONTEXTIFY`. False for any other
+/// value that is no object.
+static bool node_vm_sandbox_of(JSContext *ctx, JSValueConst argument, JSValue *sandbox)
+{
+    *sandbox = JS_UNDEFINED;
+    if (JS_IsUndefined(argument))
+        *sandbox = lk_decode(lk_own(ctx, JS_NewObject(ctx)));
+    else if (JS_IsObject(argument))
+        *sandbox = unsafe_unconst(argument);
+    else
+        return JS_IsSymbol(argument) && lk_peek(argument) == lk_peek(node_vm_realm(ctx)->dont_contextify);
+    return true;
+}
+
+static LkValue node_vm_create_context(JSContext *ctx, LkCallFrame *frame)
+{
+    JSValueConst argument = node_vm_argument(frame, 0);
+    JSValueConst options_argument = node_vm_argument(frame, 1);
+    JSValue sandbox;
+    NodeVmContextOptions options;
+    if (!node_vm_sandbox_of(ctx, argument, &sandbox)) {
+        node_vm_throw_type(ctx, "context", "object", argument);
+        return LK_EMPTY;
+    }
+    if (!JS_IsUndefined(options_argument) && !node_vm_check_options(ctx, options_argument))
+        return LK_EMPTY;
+    if (!node_vm_read_context_options(ctx, options_argument, false, &options))
+        return LK_EMPTY;
+    if (JS_IsObject(sandbox) && node_vm_context_of(ctx->rt, sandbox))
+        return lk_peek(sandbox);
+    JSContext *context = node_vm_context_create(ctx, &options, sandbox);
+    if (!context)
+        return LK_EMPTY;
+    LkValue object = JS_IsObject(sandbox) ? lk_peek(sandbox) : lk_own(ctx, js_dup(context->global_obj));
+    return node_vm_remember_context(ctx, lk_decode(object), context) ? object : LK_EMPTY;
+}
+
+static LkValue node_vm_is_context(JSContext *ctx, LkCallFrame *frame)
+{
+    JSValueConst object = node_vm_argument(frame, 0);
+    if (!JS_IsObject(object)) {
+        node_vm_throw_type(ctx, "object", "object", object);
+        return LK_EMPTY;
+    }
+    return lk_bool(node_vm_context_of(ctx->rt, object));
+}
+
+/// Spaces before the first line, for the column where a source starts.
+static int node_vm_padding(const NodeVmOptions *options)
+{
+    return max_int(0, min_int(options->column_offset, NODE_VM_MAX_COLUMN_OFFSET));
+}
+
+/// The number before that of the first line, low enough that the last line still has one.
+static int node_vm_first_line(const NodeVmOptions *options, size_t length)
+{
+    int64_t most = (int64_t)INT_MAX - 2 - (int64_t)length;
+    if (options->line_offset <= 0 || most <= 0)
+        return 0;
+    return options->line_offset < most ? options->line_offset : (int)most;
+}
+
+static JSValue node_vm_new_code(JSContext *ctx, JSValueConst importer, JSValueConst text, int line_offset, int padding)
+{
+    NodeVmCode *native = malloc(sizeof(*native));
+    if (!native)
+        return JS_ThrowOutOfMemory(ctx);
+    *native = (NodeVmCode){ line_offset, padding };
+    JSValue holder = lk_instance_create(ctx, node_vm_runtime(ctx->rt)->code_class, JS_NULL, native);
+    if (JS_IsException(holder)) {
+        free(native);
+        return holder;
+    }
+    LkInstance *code = lk_instance_of(holder, node_vm_runtime(ctx->rt)->code_class);
+    code->slots[NODE_VM_CODE_CALLBACK] = js_dup(importer);
+    code->slots[NODE_VM_CODE_TEXT] = js_dup(text);
+    return holder;
+}
+
+/// Only a callback is told who imports, so the code refers to its owner only if it has one.
+static void node_vm_set_owner(JSContext *ctx, JSValueConst holder, JSValueConst owner)
+{
+    LkInstance *code = lk_instance_of(holder, node_vm_runtime(ctx->rt)->code_class);
+    if (JS_IsObject(code->slots[NODE_VM_CODE_CALLBACK]))
+        lk_instance_set_slot(lk_runtime(ctx), code, NODE_VM_CODE_OWNER, js_dup(owner));
+}
+
+static uint64_t node_vm_hash_text(JSContext *ctx, JSValueConst text)
+{
+    size_t length;
+    const char *bytes = JS_ToCStringLen(ctx, &length, text);
+    if (!bytes)
+        return 0;
+    uint64_t hash = highway_xxhash3_64((const uint8_t *)bytes, length, 0);
+    JS_FreeCString(ctx, bytes);
+    return hash;
+}
+
+/// Whether the bytes are what `node_vm_new_cached_data` made for this source. They are not run: each run links the bytecode
+/// that was compiled from the source.
+static bool node_vm_accepts_cached_data(JSContext *ctx, JSValueConst data, JSValueConst text)
+{
+    size_t length = 0;
+    const uint8_t *bytes = NULL;
+    JSClassID class_id = JS_GetClassID(data);
+    if (class_id == JS_CLASS_ARRAY_BUFFER || class_id == JS_CLASS_SHARED_ARRAY_BUFFER) {
+        bytes = JS_GetArrayBuffer(ctx, &length, data);
+    } else {
+        JSTypedArray *view = JS_VALUE_GET_OBJ(data)->u.typed_array;
+        size_t whole;
+        const uint8_t *buffer = JS_GetArrayBuffer(ctx, &whole, JS_MKPTR(JS_TAG_OBJECT, view->buffer));
+        if (buffer && view->offset <= whole) {
+            bytes = buffer + view->offset;
+            length = view->track_rab || view->length > whole - view->offset ? whole - view->offset : view->length;
+        }
+    }
+    if (JS_HasException(ctx))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    if (!bytes || length <= NODE_VM_CACHE_HEADER)
+        return false;
+    uint8_t *copy = malloc(length);
+    if (!copy)
+        return false;
+    memcpy(copy, bytes, length);
+    uint64_t hashes[2];
+    memcpy(hashes, copy, sizeof(hashes));
+    bool is_whole = hashes[0] == highway_xxhash3_64(copy + sizeof(uint64_t), length - sizeof(uint64_t), 0);
+    free(copy);
+    return is_whole && hashes[1] == node_vm_hash_text(ctx, text);
+}
+
+/// A `Buffer` with bytecode behind its hash and that of the source.
+static JSValue node_vm_new_cached_data(JSContext *ctx, const uint8_t *bytecode, size_t length, JSValueConst text)
+{
+    uint8_t *bytes = js_malloc(ctx, NODE_VM_CACHE_HEADER + length);
+    if (!bytes)
+        return JS_EXCEPTION;
+    uint64_t of_text = node_vm_hash_text(ctx, text);
+    memcpy(bytes + sizeof(uint64_t), &of_text, sizeof(of_text));
+    memcpy(bytes + NODE_VM_CACHE_HEADER, bytecode, length);
+    uint64_t of_rest = highway_xxhash3_64(bytes + sizeof(uint64_t), NODE_VM_CACHE_HEADER - sizeof(uint64_t) + length, 0);
+    memcpy(bytes, &of_rest, sizeof(of_rest));
+    JSValue buffer = JS_NewUint8ArrayCopy(ctx, bytes, NODE_VM_CACHE_HEADER + length);
+    js_free(ctx, bytes);
+    if (JS_IsException(buffer))
+        return buffer;
+    LkValue prototype = JSBuffer__prototype(ctx);
+    if (prototype == LK_EMPTY || JS_SetPrototype(ctx, buffer, lk_decode(prototype)) < 0) {
+        JS_FreeValue(ctx, buffer);
+        return JS_EXCEPTION;
+    }
+    return buffer;
+}
+
+/// The bytecode of a compiled source, without what its functions refer to. The caller frees it with `js_free`.
+static uint8_t *node_vm_serialize(JSContext *ctx, JSValueConst program, size_t *length)
+{
+    JSFunctionBytecode *function = JS_VALUE_GET_PTR(program);
+    JSValue code = js_dup(function->cpool[function->cpool_count - 1]);
+    node_vm_adopt(ctx, function, JS_NULL);
+    uint8_t *bytes = JS_WriteObject(ctx, length, program, JS_WRITE_OBJ_BYTECODE);
+    node_vm_adopt(ctx, function, code);
+    JS_FreeValue(ctx, code);
+    return bytes;
+}
+
+static LkInstance *node_vm_script_of(JSContext *ctx, JSValueConst value)
+{
+    return JS_IsObject(value) ? lk_instance_of(value, node_vm_runtime(ctx->rt)->script_class) : NULL;
+}
+
+/// The bytecode of a script for contexts other than its own, made at the first use.
+static bool node_vm_script_serialize(JSContext *ctx, LkInstance *script)
+{
+    NodeVmScript *native = script->native;
+    if (native->bytecode)
+        return true;
+    size_t length;
+    uint8_t *bytes = node_vm_serialize(ctx, script->slots[NODE_VM_SCRIPT_PROGRAM], &length);
+    if (!bytes)
+        return false;
+    native->bytecode = malloc(length);
+    if (native->bytecode) {
+        memcpy(native->bytecode, bytes, length);
+        native->bytecode_length = length;
+    }
+    js_free(ctx, bytes);
+    if (!native->bytecode)
+        JS_ThrowOutOfMemory(ctx);
+    return native->bytecode;
+}
+
+static JSValueConst node_vm_script_text(JSContext *ctx, LkInstance *script)
+{
+    return lk_instance_of(script->slots[NODE_VM_SCRIPT_CODE], node_vm_runtime(ctx->rt)->code_class)->slots[NODE_VM_CODE_TEXT];
+}
+
+/// Makes the `cachedData` of a script, once.
+static bool node_vm_script_cache(JSContext *ctx, LkInstance *script)
+{
+    if (!JS_IsUndefined(script->slots[NODE_VM_SCRIPT_CACHED_DATA]))
+        return true;
+    NodeVmScript *native = script->native;
+    if (!node_vm_script_serialize(ctx, script))
+        return false;
+    JSValue buffer = node_vm_new_cached_data(ctx, native->bytecode, native->bytecode_length, node_vm_script_text(ctx, script));
+    if (JS_IsException(buffer))
+        return false;
+    lk_instance_set_slot(lk_runtime(ctx), script, NODE_VM_SCRIPT_CACHED_DATA, buffer);
+    return true;
+}
+
+/// Compiles the program of a script. The source gets spaces in front, for the column where it starts.
+static JSValue node_vm_compile_script(JSContext *ctx, JSValueConst text, JSValueConst filename, const NodeVmOptions *options, JSValue *holder)
+{
+    size_t length, name_length;
+    const char *bytes = JS_ToCStringLen(ctx, &length, text);
+    const char *name = bytes ? JS_ToCStringLen(ctx, &name_length, filename) : NULL;
+    int padding = node_vm_padding(options);
+    int first_line = node_vm_first_line(options, length);
+    char *padded = NULL;
+    JSValue program = JS_EXCEPTION;
+    *holder = JS_UNDEFINED;
+    if (!name)
+        goto done;
+    if (padding) {
+        padded = js_malloc(ctx, padding + length + 1);
+        if (!padded)
+            goto done;
+        memset(padded, ' ', padding);
+        memcpy(padded + padding, bytes, length + 1);
+    }
+    *holder = node_vm_new_code(ctx, options->importer, text, first_line, padding);
+    if (JS_IsException(*holder))
+        goto done;
+    NodeVmFailure failure = { 0 };
+    const char *input = padded ? padded : bytes;
+    program = node_vm_compile(ctx, input, padding + length, name, first_line + 1, JS_EVAL_TYPE_GLOBAL, -1, *holder, &failure);
+    if (JS_IsException(program))
+        node_vm_decorate_syntax_error(ctx, filename, text, input, &failure, options->line_offset < 0 ? failure.line + options->line_offset : failure.line + first_line, padding);
+done:
+    js_free(ctx, padded);
+    JS_FreeCString(ctx, name);
+    JS_FreeCString(ctx, bytes);
+    return program;
+}
+
+static LkValue node_vm_script_construct(JSContext *ctx, LkCallFrame *frame)
+{
+    if (node_vm_refuses_strings(ctx))
+        return LK_EMPTY;
+    JSValueConst source = node_vm_argument(frame, 0);
+    LkValue text = node_vm_returned(ctx, JS_IsUndefined(source) ? js_empty_string(ctx->rt) : JS_ToString(ctx, source));
+    if (text == LK_EMPTY)
+        return LK_EMPTY;
+    NodeVmOptions options;
+    node_vm_options_init(&options);
+    if (!node_vm_read_script_options(ctx, node_vm_argument(frame, 1), &options))
+        return LK_EMPTY;
+    if (frame->new_target == LK_UNDEFINED) {
+        JS_ThrowTypeError(ctx, "Class constructor Script cannot be invoked without 'new'");
+        return LK_EMPTY;
+    }
+    LkValue prototype = node_vm_returned(ctx, JS_GetProperty(ctx, lk_decode(frame->new_target), JS_ATOM_prototype));
+    if (prototype == LK_EMPTY)
+        return LK_EMPTY;
+    if (!JS_IsObject(lk_decode(prototype)))
+        prototype = lk_peek(node_vm_realm(ctx)->script_prototype);
+    if (!options.has_filename)
+        options.filename = lk_decode(node_vm_text(ctx, NODE_VM_DEFAULT_FILENAME));
+    JSValue holder;
+    JSValue program = node_vm_compile_script(ctx, lk_decode(text), options.filename, &options, &holder);
+    NodeVmScript *native = JS_IsException(program) ? NULL : calloc(1, sizeof(*native));
+    JSValue wrapper = native ? lk_instance_create(ctx, node_vm_runtime(ctx->rt)->script_class, lk_decode(prototype), native) : JS_EXCEPTION;
+    if (JS_IsException(wrapper)) {
+        free(native);
+        JS_FreeValue(ctx, program);
+        JS_FreeValue(ctx, holder);
+        return LK_EMPTY;
+    }
+    LkInstance *script = node_vm_script_of(ctx, wrapper);
+    script->slots[NODE_VM_SCRIPT_CODE] = holder;
+    script->slots[NODE_VM_SCRIPT_PROGRAM] = program;
+    node_vm_set_owner(ctx, holder, wrapper);
+    LkValue result = lk_own(ctx, wrapper);
+    native->is_rejected = -1;
+    native->produces_cached_data = options.produces_cached_data;
+    if (!JS_IsUndefined(options.cached_data))
+        native->is_rejected = !node_vm_accepts_cached_data(ctx, options.cached_data, lk_decode(text));
+    return result;
+}
+
+/// Runs a script in a context and leaves what it throws pending.
+static JSValue node_vm_script_evaluate(JSContext *ctx, JSContext *target, LkInstance *script)
+{
+    JSValueConst own = script->slots[NODE_VM_SCRIPT_PROGRAM];
+    if (((JSFunctionBytecode *)JS_VALUE_GET_PTR(own))->realm == target)
+        return JS_EvalFunction(target, js_dup(own));
+    if (!node_vm_script_serialize(ctx, script))
+        return JS_EXCEPTION;
+    NodeVmScript *native = script->native;
+    JSValue program = JS_ReadObject(target, native->bytecode, native->bytecode_length, JS_READ_OBJ_BYTECODE);
+    if (JS_IsException(program))
+        return program;
+    node_vm_adopt(target, JS_VALUE_GET_PTR(program), script->slots[NODE_VM_SCRIPT_CODE]);
+    return JS_EvalFunction(target, program);
+}
+
+static LkValue node_vm_script_run(JSContext *ctx, JSContext *target, LkInstance *script, JSValueConst options_argument)
+{
+    NodeVmOptions options;
+    node_vm_options_init(&options);
+    if (!node_vm_read_run_options(target, options_argument, &options))
+        return LK_EMPTY;
+    node_vm_hook(target);
+    NodeVmRun run;
+    JS_DupContext(target);
+    node_vm_run_begin(ctx->rt, &run, &options);
+    LkValue result = node_vm_returned(target, node_vm_script_evaluate(ctx, target, script));
+    if (result != LK_EMPTY && node_vm_realm(target)->has_own_queue) {
+        node_vm_run_own_jobs(target);
+        if (JS_HasException(target))
+            result = LK_EMPTY;
+    }
+    if (node_vm_run_finish(target, &run))
+        result = LK_EMPTY;
+    else if (result == LK_EMPTY && options.displays_errors)
+        node_vm_decorate_pending(target);
+    JS_FreeContext(target);
+    return result;
+}
+
+static LkInstance *node_vm_this_script(JSContext *ctx, const LkCallFrame *frame)
+{
+    LkInstance *script = node_vm_script_of(ctx, lk_decode(frame->this_value));
+    if (!script)
+        node_vm_throw_value(ctx, "this", frame->this_value, "must be a Script");
+    return script;
+}
+
+static LkValue node_vm_run_in_this_context(JSContext *ctx, LkCallFrame *frame)
+{
+    LkInstance *script = node_vm_this_script(ctx, frame);
+    return script ? node_vm_script_run(ctx, ctx, script, node_vm_argument(frame, 0)) : LK_EMPTY;
+}
+
+static LkValue node_vm_run_in_context(JSContext *ctx, LkCallFrame *frame)
+{
+    LkInstance *script = node_vm_this_script(ctx, frame);
+    if (!script)
+        return LK_EMPTY;
+    JSValueConst object = node_vm_argument(frame, 0);
+    if (!JS_IsObject(object)) {
+        node_vm_throw_type(ctx, "context", "object", object);
+        return LK_EMPTY;
+    }
+    JSContext *target = node_vm_context_of(ctx->rt, object);
+    return target ? node_vm_script_run(ctx, target, script, node_vm_argument(frame, 1)) : node_vm_throw_not_a_context(ctx);
+}
+
+/// Each call makes another realm for the same object, but for `vm.constants.DONT_CONTEXTIFY`: what stands for such a context
+/// is its global, so the script runs there.
+static LkValue node_vm_run_in_new_context(JSContext *ctx, LkCallFrame *frame)
+{
+    LkInstance *script = node_vm_script_of(ctx, lk_decode(frame->this_value));
+    if (!script) {
+        JS_ThrowTypeError(ctx, "this.runInContext is not a function");
+        return LK_EMPTY;
+    }
+    JSValue sandbox;
+    if (!node_vm_sandbox_of(ctx, node_vm_argument(frame, 0), &sandbox)) {
+        JS_ThrowTypeError(ctx, "Context must be an object");
+        return LK_EMPTY;
+    }
+    JSValueConst argument = node_vm_argument(frame, 1);
+    NodeVmContextOptions options;
+    if (!node_vm_read_context_options(ctx, argument, true, &options))
+        return LK_EMPTY;
+    JSContext *existing = JS_IsObject(sandbox) ? node_vm_context_of(ctx->rt, sandbox) : NULL;
+    if (existing && lk_peek(existing->global_obj) == lk_peek(sandbox))
+        return node_vm_script_run(ctx, existing, script, argument);
+    JSContext *target = node_vm_context_create(ctx, &options, sandbox);
+    if (!target)
+        return LK_EMPTY;
+    LkValue result = node_vm_script_run(ctx, target, script, argument);
+    JS_FreeContext(target);
+    return result;
+}
+
+static LkValue node_vm_create_cached_data(JSContext *ctx, LkCallFrame *frame)
+{
+    LkInstance *script = node_vm_this_script(ctx, frame);
+    if (!script || !node_vm_script_serialize(ctx, script))
+        return LK_EMPTY;
+    NodeVmScript *native = script->native;
+    return node_vm_returned(ctx, node_vm_new_cached_data(ctx, native->bytecode, native->bytecode_length, node_vm_script_text(ctx, script)));
+}
+
+static LkValue node_vm_get_cached_data(JSContext *ctx, LkCallFrame *frame)
+{
+    LkInstance *script = node_vm_this_script(ctx, frame);
+    if (!script)
+        return LK_EMPTY;
+    if (!((NodeVmScript *)script->native)->produces_cached_data)
+        return LK_UNDEFINED;
+    return node_vm_script_cache(ctx, script) ? lk_own(ctx, js_dup(script->slots[NODE_VM_SCRIPT_CACHED_DATA])) : LK_EMPTY;
+}
+
+/// The engine can always write what it has compiled, so asking for `cachedData` produces it, unless some was given.
+static LkValue node_vm_get_cached_data_produced(JSContext *ctx, LkCallFrame *frame)
+{
+    LkInstance *script = node_vm_this_script(ctx, frame);
+    if (!script)
+        return LK_EMPTY;
+    NodeVmScript *native = script->native;
+    return lk_bool(native->produces_cached_data && native->is_rejected < 0);
+}
+
+static LkValue node_vm_get_cached_data_rejected(JSContext *ctx, LkCallFrame *frame)
+{
+    LkInstance *script = node_vm_this_script(ctx, frame);
+    if (!script)
+        return LK_EMPTY;
+    int8_t is_rejected = ((NodeVmScript *)script->native)->is_rejected;
+    return is_rejected < 0 ? LK_UNDEFINED : lk_bool(is_rejected);
+}
+
+static LkValue node_vm_get_source_map_url(JSContext *ctx, LkCallFrame *frame)
+{
+    LkInstance *script = node_vm_this_script(ctx, frame);
+    if (!script)
+        return LK_EMPTY;
+    size_t length;
+    const char *text = JS_ToCStringLen(ctx, &length, node_vm_script_text(ctx, script));
+    if (!text)
+        return LK_EMPTY;
+    LkStringView url = node_vm_directive(text, length, "sourceMappingURL=");
+    JSValue result = url.length ? JS_NewStringLen(ctx, url.characters, url.length) : JS_UNDEFINED;
+    JS_FreeCString(ctx, text);
+    return node_vm_returned(ctx, result);
+}
+
+typedef struct NodeVmMember {
+    const char *name;
+    int length;
+    LkHostFunction *function;
+    bool is_getter;
+} NodeVmMember;
+
+static bool node_vm_define_members(JSContext *ctx, JSValueConst object, const NodeVmMember *members, size_t count, int flags)
+{
+    for (size_t i = 0; i < count; i++) {
+        char name[40];
+        snprintf(name, sizeof(name), "%s%s", members[i].is_getter ? "get " : "", members[i].name);
+        JSValue function = lk_new_host_function(ctx, name, members[i].length, members[i].function, false);
+        JSAtom atom = JS_NewAtom(ctx, members[i].name);
+        int defined = -1;
+        if (JS_IsException(function) || atom == JS_ATOM_NULL)
+            JS_FreeValue(ctx, function);
+        else if (members[i].is_getter)
+            defined = JS_DefinePropertyGetSet(ctx, object, atom, function, JS_UNDEFINED, JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE);
+        else
+            defined = JS_DefinePropertyValue(ctx, object, atom, function, flags);
+        JS_FreeAtom(ctx, atom);
+        if (defined < 0)
+            return false;
+    }
+    return true;
+}
+
+static bool node_vm_make_script_class(JSContext *ctx, NodeVmRealm *realm)
+{
+    static const NodeVmMember members[] = {
+        { "createCachedData", 1, node_vm_create_cached_data },
+        { "runInContext", 2, node_vm_run_in_context },
+        { "runInNewContext", 2, node_vm_run_in_new_context },
+        { "runInThisContext", 2, node_vm_run_in_this_context },
+        { "sourceMapURL", 0, node_vm_get_source_map_url, true },
+        { "cachedData", 0, node_vm_get_cached_data, true },
+        { "cachedDataProduced", 0, node_vm_get_cached_data_produced, true },
+        { "cachedDataRejected", 0, node_vm_get_cached_data_rejected, true },
+    };
+    realm->script_prototype = JS_NewObject(ctx);
+    realm->script_constructor = lk_new_host_function(ctx, "Script", 1, node_vm_script_construct, true);
+    return !JS_IsException(realm->script_prototype) && !JS_IsException(realm->script_constructor)
+        && node_vm_define_members(ctx, realm->script_prototype, members, countof(members), JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE)
+        && JS_DefinePropertyValue(ctx, realm->script_prototype, JS_ATOM_Symbol_toStringTag, JS_NewString(ctx, "Script"), JS_PROP_CONFIGURABLE) >= 0
+        && JS_DefinePropertyValue(ctx, realm->script_prototype, JS_ATOM_constructor, js_dup(realm->script_constructor), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) >= 0
+        && JS_DefinePropertyValue(ctx, realm->script_constructor, JS_ATOM_prototype, js_dup(realm->script_prototype), 0) >= 0;
+}
+
+/// The text around the body of a compiled function. `start` is where the text of the function begins, `body` its body.
+typedef struct NodeVmWrapped {
+    JSValue text;
+    size_t start;
+    size_t end;
+    size_t body;
+} NodeVmWrapped;
+
+/// `with` gives the function its context extensions. Nothing but `this` is read there, so no extension sees a name of ours.
+static bool node_vm_wrap_function(JSContext *ctx, JSValueConst parameters, uint32_t parameter_count, JSValueConst body, uint32_t extension_count, NodeVmWrapped *wrapped)
+{
+    StringBuffer text;
+    string_buffer_init(ctx, &text, 0);
+    string_buffer_putc8(&text, '(');
+    if (extension_count) {
+        string_buffer_puts8(&text, "function(){");
+        for (uint32_t i = 0; i < extension_count; i++) {
+            char with[32];
+            snprintf(with, sizeof(with), "with(this[%u])", i);
+            string_buffer_puts8(&text, with);
+        }
+        string_buffer_puts8(&text, "return(");
+    }
+    wrapped->start = text.len;
+    string_buffer_puts8(&text, "function (");
+    for (uint32_t i = 0; i < parameter_count; i++) {
+        LkValue parameter = node_vm_returned(ctx, JS_GetPropertyUint32(ctx, parameters, i));
+        if (parameter == LK_EMPTY) {
+            string_buffer_free(&text);
+            return false;
+        }
+        if (i)
+            string_buffer_puts8(&text, ", ");
+        string_buffer_concat_value(&text, lk_decode(parameter));
+    }
+    string_buffer_puts8(&text, ") {\n");
+    wrapped->body = text.len;
+    string_buffer_concat_value(&text, body);
+    string_buffer_puts8(&text, "\n}");
+    wrapped->end = text.len;
+    string_buffer_puts8(&text, extension_count ? ")})" : ")");
+    LkValue whole = node_vm_returned(ctx, string_buffer_end(&text));
+    wrapped->text = lk_decode(whole);
+    return whole != LK_EMPTY;
+}
+
+/// The bytes that the first `units` UTF-16 units of a text take.
+static size_t node_vm_bytes_of_units(const char *text, size_t length, size_t units)
+{
+    size_t at = 0;
+    while (at < length && units) {
+        uint8_t first = text[at];
+        size_t width = first < 0x80 ? 1 : first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+        units -= width == 4 && units > 1 ? 2 : 1;
+        at += width;
+    }
+    return at;
+}
+
+/// The function expression of the wrapper. A body such as `});(function() {` ends it early.
+static JSFunctionBytecode *node_vm_inner_function(JSFunctionBytecode *program, bool has_extensions)
+{
+    for (int depth = 0; depth < (has_extensions ? 2 : 1); depth++) {
+        JSFunctionBytecode *inner = NULL;
+        for (int i = 0; !inner && i < program->cpool_count; i++)
+            if (JS_VALUE_GET_TAG(program->cpool[i]) == JS_TAG_FUNCTION_BYTECODE)
+                inner = JS_VALUE_GET_PTR(program->cpool[i]);
+        if (!inner)
+            return NULL;
+        program = inner;
+    }
+    return program;
+}
+
+static LkValue node_vm_compile_wrapped(JSContext *ctx, const NodeVmOptions *options, const NodeVmWrapped *wrapped, JSValueConst body, uint32_t extension_count)
+{
+    JSContext *target = options->parsing_context;
+    size_t length;
+    const char *bytes = JS_ToCStringLen(ctx, &length, wrapped->text);
+    const char *name = bytes ? JS_ToCString(ctx, options->filename) : NULL;
+    LkValue result = LK_EMPTY;
+    if (!name) {
+        JS_FreeCString(ctx, bytes);
+        return LK_EMPTY;
+    }
+    int first_line = node_vm_first_line(options, length);
+    size_t body_start = node_vm_bytes_of_units(bytes, length, wrapped->body);
+    size_t function_start = node_vm_bytes_of_units(bytes, length, wrapped->start);
+    size_t function_end = node_vm_bytes_of_units(bytes, length, wrapped->end);
+    JSValue holder = node_vm_new_code(ctx, options->importer, body, first_line, 0);
+    NodeVmFailure failure = { 0 };
+    JSValue program = JS_IsException(holder) ? holder : node_vm_compile(target, bytes, length, name, first_line, JS_EVAL_TYPE_GLOBAL, -1, holder, &failure);
+    if (!JS_IsException(program)) {
+        JSFunctionBytecode *function = node_vm_inner_function(JS_VALUE_GET_PTR(program), extension_count);
+        if (!function || function->source_len != function_end - function_start) {
+            size_t end = function ? function_start + function->source_len - 1 : body_start;
+            failure = (NodeVmFailure){ true, end, 1 };
+            for (size_t i = 0; i < end; i++)
+                failure.line += bytes[i] == '\n';
+            JS_FreeValue(ctx, program);
+            program = JS_EXCEPTION;
+            JS_ThrowSyntaxError(target, "Unexpected token '}'");
+        }
+    }
+    if (JS_IsException(program)) {
+        LkValue url = lk_own(ctx, JS_NewString(ctx, name));
+        if (failure.offset >= body_start) {
+            size_t body_end = function_end - 2;
+            failure.offset = (failure.offset < body_end ? failure.offset : body_end) - body_start;
+            failure.line = 1;
+            for (size_t i = 0; i < failure.offset; i++)
+                failure.line += bytes[body_start + i] == '\n';
+            node_vm_decorate_syntax_error(target, lk_decode(url), body, bytes + body_start, &failure, failure.line + (options->line_offset < 0 ? options->line_offset : first_line), 0);
+        } else {
+            node_vm_decorate_syntax_error(target, lk_decode(url), wrapped->text, bytes, &failure, failure.line + max_int(first_line - 1, 0), 0);
+        }
+    } else {
+        JSValue function = JS_EvalFunction(target, program);
+        if (extension_count && !JS_IsException(function))
+            function = JS_CallFree(target, function, options->extensions, 0, NULL);
+        result = node_vm_returned(ctx, function);
+        if (result != LK_EMPTY)
+            node_vm_set_owner(ctx, holder, lk_decode(result));
+    }
+    JS_FreeValue(ctx, holder);
+    JS_FreeCString(ctx, name);
+    JS_FreeCString(ctx, bytes);
+    return result;
+}
+
+static bool node_vm_put(JSContext *ctx, JSValueConst object, const char *name, JSValue value)
+{
+    return JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E) >= 0;
+}
+
+/// `cachedData` of a function: the bytecode of its wrapper is a function of the source alone, so it is made from that.
+static bool node_vm_cache_function(JSContext *ctx, LkValue function, const NodeVmOptions *options, const NodeVmWrapped *wrapped)
+{
+    JSValueConst object = lk_decode(function);
+    if (!JS_IsUndefined(options->cached_data))
+        return node_vm_put(ctx, object, "cachedDataRejected", js_bool(!node_vm_accepts_cached_data(ctx, options->cached_data, wrapped->text)));
+    if (!options->produces_cached_data)
+        return true;
+    size_t length;
+    uint8_t *bytecode = node_vm_serialize(ctx, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, JS_GetFunctionBytecode(object)), &length);
+    if (!bytecode)
+        return false;
+    JSValue buffer = node_vm_new_cached_data(ctx, bytecode, length, wrapped->text);
+    js_free(ctx, bytecode);
+    return !JS_IsException(buffer) && node_vm_put(ctx, object, "cachedData", buffer) && node_vm_put(ctx, object, "cachedDataProduced", JS_TRUE);
+}
+
+static LkValue node_vm_compile_function(JSContext *ctx, LkCallFrame *frame)
+{
+    if (node_vm_refuses_strings(ctx))
+        return LK_EMPTY;
+    JSValueConst body = node_vm_argument(frame, 0);
+    JSValueConst parameters = node_vm_argument(frame, 1);
+    if (!JS_IsString(body)) {
+        node_vm_throw_type(ctx, "code", "string", body);
+        return LK_EMPTY;
+    }
+    uint32_t parameter_count = 0;
+    if (!JS_IsUndefined(parameters)) {
+        if (JS_GetClassID(parameters) != JS_CLASS_ARRAY) {
+            node_vm_throw_instance(ctx, "params", "Array", parameters);
+            return LK_EMPTY;
+        }
+        if (js_get_length32(ctx, &parameter_count, parameters))
+            return LK_EMPTY;
+        for (uint32_t i = 0; i < parameter_count; i++) {
+            LkValue parameter = node_vm_returned(ctx, JS_GetPropertyUint32(ctx, parameters, i));
+            if (parameter == LK_EMPTY)
+                return LK_EMPTY;
+            if (!JS_IsString(lk_decode(parameter))) {
+                node_vm_throw_type(ctx, "params", "Array<string>", parameters);
+                return LK_EMPTY;
+            }
+        }
+    }
+    NodeVmOptions options;
+    node_vm_options_init(&options);
+    if (!node_vm_read_function_options(ctx, node_vm_argument(frame, 2), &options))
+        return LK_EMPTY;
+    if (!options.has_filename)
+        options.filename = lk_decode(node_vm_text(ctx, ""));
+    uint32_t extension_count = 0;
+    if (!JS_IsUndefined(options.extensions) && js_get_length32(ctx, &extension_count, options.extensions))
+        return LK_EMPTY;
+    NodeVmWrapped wrapped;
+    if (!node_vm_wrap_function(ctx, parameters, parameter_count, body, extension_count, &wrapped))
+        return LK_EMPTY;
+    node_vm_hook(options.parsing_context);
+    LkValue function = node_vm_compile_wrapped(ctx, &options, &wrapped, body, extension_count);
+    return function != LK_EMPTY && node_vm_cache_function(ctx, function, &options, &wrapped) ? function : LK_EMPTY;
+}
+
+void Bun__NodeVM__setNewContextsHaveGC(bool value)
+{
+    atomic_store_explicit(&node_vm_new_contexts_have_gc, value, memory_order_relaxed);
+}
+
+LkValue jsFunctionSetNewContextsHaveGC(JSContext *ctx, LkCallFrame *frame)
+{
+    Bun__NodeVM__setNewContextsHaveGC(JS_ToBool(ctx, node_vm_argument(frame, 0)));
+    return LK_UNDEFINED;
+}
+
+/// What src/js/node/vm.ts takes its functions from.
+LkValue createNodeVMBinding(JSContext *ctx)
+{
+    static const NodeVmMember members[] = {
+        { "createContext", 0, node_vm_create_context },
+        { "isContext", 0, node_vm_is_context },
+        { "compileFunction", 0, node_vm_compile_function },
+    };
+    NodeVmRealm *realm = node_vm_realm(ctx);
+    node_vm_hook(ctx);
+    if (JS_IsUndefined(realm->script_constructor)) {
+        realm->dont_contextify = JS_NewSymbol(ctx, "vm_dont_contextify", false);
+        realm->use_default_loader = JS_NewSymbol(ctx, "vm_use_main_context_default_loader", false);
+        if (JS_IsException(realm->dont_contextify) || JS_IsException(realm->use_default_loader) || !node_vm_make_script_class(ctx, realm))
+            return LK_EMPTY;
+    }
+    LkValue binding = node_vm_returned(ctx, JS_NewObject(ctx));
+    if (binding == LK_EMPTY)
+        return LK_EMPTY;
+    JSValueConst object = lk_decode(binding);
+    bool is_made = node_vm_put(ctx, object, "Script", js_dup(realm->script_constructor))
+        && node_vm_define_members(ctx, object, members, countof(members), JS_PROP_C_W_E)
+        && node_vm_put(ctx, object, "DONT_CONTEXTIFY", js_dup(realm->dont_contextify))
+        && node_vm_put(ctx, object, "USE_MAIN_CONTEXT_DEFAULT_LOADER", js_dup(realm->use_default_loader));
+    return is_made ? binding : LK_EMPTY;
+}

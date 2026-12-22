@@ -1,0 +1,437 @@
+#include "harness.h"
+#include "../glue/error.c"
+#include "../glue/node_vm.c"
+
+static bool is_forbidden;
+static uint8_t strings_mode;
+static LkValue private_symbols[LK_PRIVATE_COUNT];
+static JSValue buffer_prototype;
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+void Bun__remapStackFramePositions(void *bun_vm, ErrorZigFrame *frames, size_t count)
+{
+}
+
+void Bun__reportUnhandledError(JSContext *context, LkValue error)
+{
+    give("reported", lk_exception_value(error));
+}
+
+void Bun__reportError(JSContext *context, LkValue error)
+{
+    Bun__reportUnhandledError(context, error);
+}
+
+BunString Bun__inspect_singleline(JSContext *context, LkValue value)
+{
+    JSValue text = JS_JSONStringify(context, lk_decode(value), JS_UNDEFINED, JS_UNDEFINED);
+    BunString result = lk_to_bun(context, text);
+    JS_FreeValue(context, text);
+    return result;
+}
+
+LkValue Bun__Process__getExecArgv(JSContext *context)
+{
+    return LK_UNDEFINED;
+}
+
+void lk_forbid_execution(JSRuntime *runtime)
+{
+    is_forbidden = true;
+}
+
+bool JSC__VM__executionForbidden(JSRuntime *runtime)
+{
+    return is_forbidden;
+}
+
+bool Bun__isCodeGenerationDisallowedByTrimming(void)
+{
+    return false;
+}
+
+uint8_t Bun__codeGenerationFromStrings(void)
+{
+    return strings_mode;
+}
+
+bool json_install(JSContext *context)
+{
+    return true;
+}
+
+void lk_realm_derive(JSContext *derived, JSContext *from)
+{
+}
+
+JSContext *lk_realm_default(JSContext *context)
+{
+    return ctx;
+}
+
+LkValue lk_private_symbol(JSRuntime *runtime, LkPrivateName name)
+{
+    if (private_symbols[name] == LK_EMPTY)
+        private_symbols[name] = lk_peek(JS_NewPrivateSymbol(ctx, "private"));
+    return private_symbols[name];
+}
+
+static LkValue collect_garbage(JSContext *context, LkCallFrame *frame)
+{
+    collect();
+    return LK_UNDEFINED;
+}
+
+void JSC__JSGlobalObject__addGc(JSContext *context)
+{
+    JS_DefinePropertyValueStr(context, context->global_obj, "gc", lk_new_host_function(context, "gc", 0, collect_garbage, false), JS_PROP_C_W_E);
+}
+
+LkValue JSBuffer__prototype(JSContext *context)
+{
+    return lk_peek(buffer_prototype);
+}
+
+uint64_t highway_xxhash3_64(const uint8_t *input, size_t length, uint64_t seed)
+{
+    uint64_t hash = 14695981039346656037ull ^ seed;
+    for (size_t i = 0; i < length; i++)
+        hash = (hash ^ input[i]) * 1099511628211ull;
+    return hash;
+}
+
+static int signals;
+
+void Bun__onPosixSignal(int number)
+{
+    signals++;
+}
+
+void Bun__ensureSignalHandler(void)
+{
+}
+
+static void test_import(JSContext *context, const char *referrer, const char *specifier, JSValue token, JSValueConst attributes, void *opaque)
+{
+    JSValue resolve = JS_GetProperty(context, token, JS_ATOM_resolve);
+    JSValue text = JS_NewString(context, "default loader");
+    CHECK(context == ctx);
+    JS_FreeValue(context, JS_Call(context, resolve, JS_UNDEFINED, 1, vc(&text)));
+    JS_FreeValue(context, text);
+    JS_FreeValue(context, resolve);
+    JS_FreeValue(context, token);
+}
+
+static LkValue interrupt(JSContext *context, LkCallFrame *frame)
+{
+    raise(SIGINT);
+    return LK_UNDEFINED;
+}
+
+static LkValue sleep_for(JSContext *context, LkCallFrame *frame)
+{
+    struct timespec time = { .tv_nsec = JS_VALUE_GET_INT(lk_decode(frame->argv[0])) * 1000000l };
+    nanosleep(&time, NULL);
+    return LK_UNDEFINED;
+}
+
+static const char prelude[] =
+    "var { Script, createContext, isContext, compileFunction, DONT_CONTEXTIFY, USE_MAIN_CONTEXT_DEFAULT_LOADER } = vm;\n"
+    "var runInContext = (code, context, options) => new Script(code, options).runInContext(context, typeof options === 'string' ? undefined : options);\n"
+    "var runInThisContext = (code, options) => new Script(code, options).runInThisContext(options);\n"
+    "var runInNewContext = (code, object, options) => new Script(code, options).runInNewContext(object, options);\n"
+    "var text = value => JSON.stringify(value);\n"
+    "var failure = body => { try { return ['returned', body()] } catch (error) { return error } };\n"
+    "var top = (error, lines) => error.stack.split('\\n').slice(0, lines).join('|');\n";
+
+static void setup(void)
+{
+    lk_error_install(ctx);
+    JS_SetDynamicImportFunc(rt, test_import, NULL);
+    buffer_prototype = lk_dup(js("Object.create(Uint8Array.prototype)"));
+    LkValue binding = createNodeVMBinding(ctx);
+    CHECK(binding != LK_EMPTY);
+    give("vm", binding);
+    give("interrupt", lk_own(ctx, lk_new_host_function(ctx, "interrupt", 0, interrupt, false)));
+    give("sleep", lk_own(ctx, lk_new_host_function(ctx, "sleep", 1, sleep_for, false)));
+    give("collect", lk_own(ctx, lk_new_host_function(ctx, "collect", 0, collect_garbage, false)));
+    CHECK(js(prelude) != LK_EMPTY);
+}
+
+static bool js_is(const char *expression, const char *expected)
+{
+    LkValue result = js(expression);
+    JSValue error = result == LK_EMPTY ? JS_GetException(ctx) : JS_UNDEFINED;
+    const char *text = JS_ToCString(ctx, result == LK_EMPTY ? error : lk_decode(result));
+    bool is_same = text && !strcmp(text, expected);
+    if (!is_same)
+        printf("     is: %s\n", text ? text : "?");
+    JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, error);
+    return is_same;
+}
+
+#define IS(expression, expected) CHECK(js_is(expression, expected))
+
+static void names(void)
+{
+    js("var sandbox = { a: 1, Math: 'mine' }; sandbox.peek = name => sandbox[name]; var c = createContext(sandbox)");
+    CHECK(holds("c === sandbox && isContext(c) && !isContext({}) && createContext(c) === c"));
+    IS("text([runInContext('a = a + 1; a', c), c.a])", "[2,2]");
+    IS("text([runInContext('b = 3; b', c), c.b])", "[3,3]");
+    IS("text([runInContext('var y = 5; y = y + 1; peek(\"y\")', c), c.y])", "[6,6]");
+    IS("text([runInContext('var y; y', c), c.y])", "[6,6]");
+    IS("text([runInContext('function twice(v) { return v * 2 } twice(4)', c), c.twice(5)])", "[8,10]");
+    IS("text([runInContext('let hidden = 1; const fixed = 2; hidden + fixed', c), 'hidden' in c, runInContext('hidden + 1', c)])", "[3,false,2]");
+    IS("c.y = 100; runInContext('y', c)", "100");
+    IS("text([runInContext('[] instanceof Array', c), runInContext('[]', c) instanceof Array, runInContext('Math', c)])", "[true,false,\"mine\"]");
+    IS("text([runInContext('delete b', c), 'b' in c, runInContext('typeof b', c)])", "[true,false,\"undefined\"]");
+    IS("text([runInContext('this === globalThis', c), runInContext('globalThis.q = 1; q', c), c.q])", "[true,1,1]");
+    IS("failure(() => runInContext('nope', c)).name", "ReferenceError");
+    IS("runInContext('typeof nope', c)", "undefined");
+    IS("runInContext('globalThis.nope', c)", "undefined");
+    IS("text(runInContext('[\"a\" in globalThis, \"nope\" in globalThis, \"Array\" in globalThis]', c))", "[true,false,true]");
+    IS("failure(() => runInContext('\"use strict\"; undeclared = 1', c)).name", "ReferenceError");
+    IS("failure(() => runInContext('let let', c)).name", "SyntaxError");
+    IS("c.self = c; runInContext('self === globalThis', c)", "true");
+    IS("text(runInContext('Object.keys(globalThis).sort()', c))", "[\"Math\",\"a\",\"peek\",\"q\",\"self\",\"twice\",\"y\"]");
+    IS("runInContext('Object.getOwnPropertyNames(globalThis).includes(\"Array\")', c)", "true");
+    IS("runInContext('Object.prototype.toString.call(globalThis) + typeof console.log(1) + typeof atob + typeof performance', c)", "[object Object]undefinedundefinedundefined");
+    IS("runInContext('typeof unnamed; unnamed = Symbol(); typeof unnamed', c) + ('unnamed' in c)", "symbolfalse");
+}
+
+static void inherited(void)
+{
+    js("var parent = { inherited: 1, get computed() { return this === c } }; var c = createContext(Object.create(parent))");
+    IS("text([runInContext('inherited', c), runInContext('computed', c)])", "[1,true]");
+    IS("runInContext('inherited += 1; inherited', c) + text(Object.keys(c))", "2[\"inherited\"]");
+    js("var d = createContext(Object.create({ late: 1 }))");
+    IS("text([runInContext('Reflect.has(globalThis, \"late\")', d), runInContext('globalThis.hasOwnProperty(\"late\")', d)])", "[false,false]");
+    IS("failure(() => runInContext('\"use strict\"; late = 2', d)).name", "ReferenceError");
+    IS("runInContext('Object.setPrototypeOf(globalThis, { up: 5, get me() { return this === globalThis } }); text = up + String(me)', d)", "5true");
+    IS("runInContext('toString.call(1)', createContext({}))", "[object Number]");
+    IS("runInContext('Object.setPrototypeOf(globalThis, new Proxy({}, {})); typeof gone', d)", "undefined");
+    IS("failure(() => runInContext('gone', d)).name", "ReferenceError");
+}
+
+static void proxies(void)
+{
+    js("var log = []; var target = { a: 1 };"
+       "var c = createContext(new Proxy(target, { get(t, k, r) { log.push('get ' + String(k)); return Reflect.get(t, k, r) }, set(t, k, v) { log.push('set ' + k); t[k] = v; return true } }))");
+    IS("runInContext('a', c) + log.join()", "1get a");
+    IS("log.length = 0; runInContext('b = 2', c) + log.join() + target.b", "2set b2");
+    IS("runInContext('typeof nope', c)", "undefined");
+    js("var plain = createContext(new Proxy({ a: 7 }, {}))");
+    IS("runInContext('a', plain)", "7");
+    IS("failure(() => runInContext('nope', plain)).name", "ReferenceError");
+    js("var refuses = createContext(new Proxy({}, { set() { return false } }))");
+    IS("runInContext('me = 1; typeof me', refuses)", "undefined");
+    js("var circle = createContext({}); Object.setPrototypeOf(circle, new Proxy(circle, {}))");
+    IS("failure(() => runInContext('nope', circle)).name", "RangeError");
+    js("var broken = {}; Object.defineProperty(broken, 'x', { value: 1 }); var lies = createContext(new Proxy(broken, { get() { return 2 } }))");
+    IS("failure(() => runInContext('x', lies)).name", "TypeError");
+}
+
+static void descriptors(void)
+{
+    js("var c = createContext(Object.freeze({ a: 1 }))");
+    IS("text([runInContext('a = 2; a', c), runInContext('b = 2; typeof b', c)])", "[1,\"undefined\"]");
+    IS("failure(() => runInContext('\"use strict\"; a = 2', c)).name", "TypeError");
+    js("var o = createContext({})");
+    IS("runInContext('Object.defineProperty(globalThis, \"x\", { value: 1, configurable: true }); JSON.stringify(Object.getOwnPropertyDescriptor(globalThis, \"x\"))', o)",
+        "{\"value\":1,\"writable\":false,\"enumerable\":false,\"configurable\":true}");
+    IS("text(Object.getOwnPropertyDescriptor(o, 'x'))", "{\"value\":1,\"writable\":false,\"enumerable\":false,\"configurable\":true}");
+    IS("runInContext('Object.defineProperty(globalThis, \"g\", { get() { return 9 }, configurable: true }); g', o) * o.g", "81");
+    IS("failure(() => runInContext('Object.defineProperty(globalThis, \"undefined\", { value: 1 })', o)).name", "TypeError");
+    IS("runInContext('Array = 5; Array', o) * o.Array", "25");
+}
+
+static void whole_globals(void)
+{
+    js("var g = createContext(DONT_CONTEXTIFY)");
+    CHECK(holds("isContext(g) && runInContext('globalThis', g) === g"));
+    IS("text([runInContext('var x = 1; function f() {} ; x', g), g.x, typeof g.f, typeof g.Array])", "[1,1,\"function\",\"function\"]");
+    IS("runInContext('Object.getOwnPropertyDescriptor(globalThis, \"x\").configurable', g)", "false");
+    IS("new Script('x + 1').runInNewContext(g)", "2");
+    IS("typeof new Script('globalThis').runInNewContext(DONT_CONTEXTIFY).Array", "function");
+}
+
+static void realms(void)
+{
+    js("var c = createContext({})");
+    js("runInContext('let l = 1; var v = 2', c)");
+    IS("runInNewContext('typeof l + typeof v', c)", "undefinednumber");
+    js("var s = new Script('typeof count === \"undefined\" ? (count = 1) : ++count')");
+    IS("text([s.runInContext(c), s.runInContext(c), s.runInContext(createContext({})), s.runInThisContext(), s.runInThisContext()])", "[1,2,1,1,2]");
+    CHECK(holds("runInContext('(class A {})', c).constructor !== Function"));
+    IS("String(runInContext('(function named(a) { return a })', c))", "function named(a) { return a }");
+    js("var f; (() => { f = runInContext('var kept = 3; () => kept', createContext({})) })(); collect()");
+    IS("f()", "3");
+    js("var gone; (() => { gone = new WeakRef(createContext({ big: 1 })); runInContext('var f = () => 1', gone.deref()) })()");
+    jobs();
+    collect();
+    IS("gone.deref()", "undefined");
+}
+
+static void errors_of_scripts(void)
+{
+    js("var c = createContext({})");
+    IS("top(failure(() => new Script('var a = 1;\\nvar b = %;', { filename: 'x.js' })), 5)", "x.js:2|var b = %;|        ^||SyntaxError: unexpected token in expression: '%'");
+    IS("top(failure(() => new Script('var a = 1;\\nvar b = %;', { filename: 'x.js', lineOffset: 10, columnOffset: 5 })), 3)", "x.js:12|var b = %;|        ^");
+    IS("top(failure(() => new Script('  %', { columnOffset: 5 })), 3)", "evalmachine.<anonymous>:1|  %|  ^");
+    IS("top(failure(() => new Script('1;\\n%', { lineOffset: -5 })), 3)", "evalmachine.<anonymous>:-3|%|^");
+    IS("top(failure(() => new Script('\\u015f\\ud83d\\ude00 = %')), 1)", "evalmachine.<anonymous>:1");
+    IS("top(failure(() => runInContext('\\n\\n\\tthrow new Error(\"q\")', c, { filename: 'y.js' })), 2)", "y.js:3|\tthrow new Error(\"q\")");
+    IS("top(failure(() => runInContext('null.x', c, { filename: 'y.js', lineOffset: 3, columnOffset: 7 })), 2)", "y.js:4|null.x");
+    IS("top(failure(() => runInContext('null.x', c, { filename: 'y.js', lineOffset: 3, columnOffset: 7 })), 6)", "y.js:4|null.x|^||TypeError: cannot read property 'x' of null|    at y.js:4:8");
+    CHECK(holds("top(failure(() => runInContext('null.x', c, { filename: 'y.js', displayErrors: false })), 1).startsWith('TypeError')"));
+    IS("top(failure(() => runInThisContext('function foo(){\\n  null.x }\\nfoo()', { filename: 'z.js' })), 1)", "z.js:2");
+    CHECK(holds("top(failure(() => runInContext('throw new Error(1)\\n//# sourceURL=hey.js', c, { filename: 'y.js' })), 9).includes('hey.js:1')"));
+    IS("failure(() => runInContext('throw 1', c))", "1");
+    CHECK(holds("var e = failure(() => runInContext('null.x', c, 'a.js')); var before = e.stack; c.e = e; failure(() => runInContext('throw e', c, 'b.js')) === e && e.stack === before"));
+    CHECK(holds("failure(() => runInContext('null.x', c)) instanceof TypeError === false && failure(() => runInContext('%', c)) instanceof SyntaxError"));
+    IS("Error.prepareStackTrace = () => { throw 5 }; var e = failure(() => new Script('%%')); delete Error.prepareStackTrace; e.name", "SyntaxError");
+}
+
+static void option_errors(void)
+{
+    js("var c = createContext({}); var of = (options, run) => { var e = failure(() => run ? new Script('1').runInThisContext(options) : new Script('1', options)); return e.code + ' ' + e.message }");
+    IS("of({ filename: 1 })", "ERR_INVALID_ARG_TYPE The \"options.filename\" property must be of type string. Received type number (1)");
+    IS("of({ columnOffset: 1.5 })", "ERR_OUT_OF_RANGE The value of \"options.columnOffset\" is out of range. It must be an integer. Received 1.5");
+    IS("of({ lineOffset: 2 ** 40 })", "ERR_OUT_OF_RANGE The value of \"options.lineOffset\" is out of range. It must be >= -2147483648 and <= 2147483647. Received 1_099_511_627_776");
+    IS("of({ timeout: 0 })", "ERR_OUT_OF_RANGE The value of \"options.timeout\" is out of range. It must be >= 1 && <= 9223372036854776000. Received 0");
+    IS("of({ timeout: NaN })", "ERR_OUT_OF_RANGE The value of \"options.timeout\" is out of range. It must be an integer. Received NaN");
+    IS("of({ breakOnSigint: 'x' }, true)", "ERR_INVALID_ARG_TYPE The \"options.breakOnSigint\" property must be of type boolean. Received type string ('x')");
+    IS("of({ cachedData: 's' })", "ERR_INVALID_ARG_TYPE The \"options.cachedData\" property must be an instance of Buffer, TypedArray, or DataView. Received type string ('s')");
+    IS("of({ importModuleDynamically: 5 })", "ERR_INVALID_ARG_TYPE The \"options.importModuleDynamically\" property must be of type function. Received type number (5)");
+    IS("of(null)", "ERR_INVALID_ARG_TYPE The \"options\" argument must be of type object. Received null");
+    IS("failure(() => createContext(5)).message", "The \"context\" argument must be of type object. Received type number (5)");
+    IS("failure(() => createContext({}, { codeGeneration: { strings: 1 } })).message", "The \"options.codeGeneration.strings\" property must be of type boolean. Received type number (1)");
+    IS("failure(() => createContext({}, { microtaskMode: 'q' })).code", "ERR_INVALID_ARG_VALUE");
+    IS("failure(() => new Script('1').runInContext({})).message", "The \"contextifiedObject\" argument must be an vm.Context");
+    IS("failure(() => isContext(1)).message", "The \"object\" argument must be of type object. Received type number (1)");
+    IS("failure(() => Script('1')).message", "Class constructor Script cannot be invoked without 'new'");
+    IS("failure(() => Script.prototype.runInThisContext.call({})).message", "The argument 'this' must be a Script. Received {}");
+    IS("failure(() => new Script('1', { get filename() { throw 7 } }))", "7");
+}
+
+static void strings(void)
+{
+    IS("failure(() => runInContext('eval(\"1\")', createContext({}, { codeGeneration: { strings: false } }))).message", "Code generation from strings disallowed for this context");
+    IS("failure(() => runInNewContext('new Function(\"1\")', {}, { contextCodeGeneration: { strings: false } })).name", "EvalError");
+    IS("text([runInContext('(0, eval)(\"var made = 9; made\")', createContext({})), eval('1 + 1'), new Function('return 3')()])", "[9,2,3]");
+    IS("runInContext('(function (a) { return eval(\"a + 1\") })(4)', createContext({}))", "5");
+    strings_mode = 2;
+    IS("failure(() => new Script('1')).name + failure(() => compileFunction('1')).name", "EvalErrorEvalError");
+    strings_mode = 0;
+}
+
+static void time_limits(void)
+{
+    struct sigaction before;
+    sigaction(SIGINT, NULL, &before);
+    js("var c = createContext({ vm, sleep, interrupt, runInNewContext })");
+    IS("var e = failure(() => runInContext('for (;;) {}', c, { timeout: 5 })); e.code + ' ' + e.message", "ERR_SCRIPT_EXECUTION_TIMEOUT Script execution timed out after 5ms");
+    IS("failure(() => runInThisContext('try { for (;;) {} } catch { 1 } finally { 2 }', { timeout: 5 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    IS("runInContext('1 + 1', c, { timeout: 5000 })", "2");
+    IS("runInContext('let r; try { runInNewContext(\"for (;;) {}\", {}, { timeout: 5 }) } catch (e) { r = e.code } r', c, { timeout: 50000 })", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    IS("failure(() => runInContext('runInNewContext(\"for (;;) {}\", {}, { timeout: 50000 })', c, { timeout: 5 })).message", "Script execution timed out after 5ms");
+    IS("failure(() => runInContext('try { runInNewContext(\"sleep(30)\", { sleep }, { timeout: 5 }) } catch {} for (;;) {}', c, { timeout: 20 })).message", "Script execution timed out after 20ms");
+    IS("failure(() => runInContext('interrupt(); for (;;) {}', c, { breakOnSigint: true })).code", "ERR_SCRIPT_EXECUTION_INTERRUPTED");
+    IS("runInContext('2', c, { breakOnSigint: true })", "2");
+    struct sigaction after;
+    sigaction(SIGINT, NULL, &after);
+    CHECK(after.sa_handler == before.sa_handler);
+    CHECK(rt->interrupt_handler == error_on_interrupt);
+    CHECK(signals == 0);
+}
+
+static void own_queue(void)
+{
+    js("var c = createContext({ order: [] }, { microtaskMode: 'afterEvaluate' }); Promise.resolve().then(() => c.order.push('outside'))");
+    IS("runInContext('Promise.resolve().then(() => order.push(1)).then(() => order.push(2)); order.push(0)', c); text(c.order)", "[0,1,2]");
+    IS("failure(() => runInContext('Promise.resolve().then(() => { for (;;) {} }); 1', c, { timeout: 5 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    jobs();
+    IS("text(c.order)", "[0,1,2,\"outside\"]");
+}
+
+static void functions(void)
+{
+    IS("var f = compileFunction('return a+b', ['a', 'b']); text([f(1, 2), String(f), f.name, f.length])", "[3,\"function (a, b) {\\nreturn a+b\\n}\",\"\",2]");
+    IS("compileFunction('return a+b', [], { contextExtensions: [{ a: 1 }, { b: 5, a: 7 }] })()", "12");
+    js("var c = createContext({ a: 10 })");
+    IS("text([compileFunction('return a', [], { parsingContext: c })(), compileFunction('return Array', [], { parsingContext: c })() === Array])", "[10,false]");
+    IS("top(failure(() => compileFunction('1;\\n%%', [], { filename: 'f.js' })), 3)", "f.js:2|%%|^");
+    IS("top(failure(() => compileFunction('1;\\n%%', [], { filename: 'f.js', lineOffset: 5 })), 3)", "f.js:7|%%|^");
+    IS("top(failure(() => compileFunction('1;\\n%%', [], { lineOffset: -5 })), 3)", ":-3|%%|^");
+    IS("top(failure(() => compileFunction('});(function(){')), 5)", ":1|});(function(){|^||SyntaxError: Unexpected token '}'");
+    IS("failure(() => compileFunction('});(function(){', [], { contextExtensions: [{}] })).name", "SyntaxError");
+    IS("failure(() => compileFunction('', ['a){}, function(b'])).name", "SyntaxError");
+    IS("failure(() => compileFunction('if (1) {')).name", "SyntaxError");
+    IS("top(failure(() => compileFunction('return 1', ['a', '%'])), 3)", ":1|(function (a, %) {|              ^");
+    IS("top(failure(() => compileFunction('\\nthrow new Error(1)', [], { filename: 'f.js' })()), 2)", "Error: 1|    at <anonymous> (f.js:2:11)");
+    CHECK(holds("failure(() => compileFunction('%', [], { parsingContext: c })) instanceof SyntaxError === false"));
+    IS("failure(() => compileFunction(1)).message", "The \"code\" argument must be of type string. Received type number (1)");
+    IS("failure(() => compileFunction('1', 5)).message", "The \"params\" argument must be an instance of Array. Received type number (5)");
+    IS("failure(() => compileFunction('1', [5])).message", "The \"params\" argument must be of type Array<string>. Received an instance of Array");
+    IS("failure(() => compileFunction('1', [], { parsingContext: {} })).message", "The \"options.parsingContext\" property must be an instance of Context. Received an instance of Object");
+    IS("failure(() => compileFunction('1', [], { contextExtensions: [1] })).message", "The \"options.contextExtensions[0]\" property must be of type object. Received type number (1)");
+    IS("compileFunction('return \"\\u015f\\ud83d\\ude00\"', ['\\u0131'])()", "\xc5\x9f\xf0\x9f\x98\x80");
+}
+
+static void cached_data(void)
+{
+    js("var s = new Script('1+1', { produceCachedData: true }); var d = s.cachedData");
+    CHECK(holds("s.cachedDataProduced && s.cachedDataRejected === undefined && d === s.cachedData && d.length > 16"));
+    CHECK(holds("new Script('1+1', { cachedData: d }).cachedDataRejected === false && new Script('1+1', { cachedData: s.createCachedData() }).cachedDataRejected === false"));
+    CHECK(holds("new Script('1+2', { cachedData: d }).cachedDataRejected && new Script('1+1', { cachedData: d.subarray(1) }).cachedDataRejected && new Script('1', { cachedData: new Uint8Array(0) }).cachedDataRejected"));
+    CHECK(holds("d[20] ^= 1; new Script('1+1', { cachedData: d }).cachedDataRejected"));
+    CHECK(holds("new Script('1').cachedData === undefined && new Script('1').cachedDataProduced === false"));
+    IS("text([new Script('1\\n//# sourceMappingURL=a.map').sourceMapURL, new Script('\"//# sourceMappingURL=b.map\"').sourceMapURL])", "[\"a.map\",null]");
+    js("var f = compileFunction('return 1', [], { produceCachedData: true })");
+    CHECK(holds("f.cachedDataProduced && compileFunction('return 1', [], { cachedData: f.cachedData }).cachedDataRejected === false && compileFunction('return 2', [], { cachedData: f.cachedData }).cachedDataRejected"));
+}
+
+static void imports(void)
+{
+    js("var seen = []; var hook = (...all) => { seen.push(all); return { ns: 1 } }; var c = createContext({}); var out = {}; var keep = name => [v => out[name] = v, e => out[name] = e.code ?? e.message ?? e]");
+    js("var script = new Script('import(\"x\", { with: { type: \"json\" } })', { importModuleDynamically: hook }); script.runInThisContext().then(...keep('a'))");
+    js("runInContext('import(\"y\")', c, { importModuleDynamically: async () => ({ of: 'promise' }) }).then(...keep('b'))");
+    js("runInThisContext('import(\"z\")').then(...keep('c')); runInContext('import(\"z\")', c).then(...keep('d'))");
+    js("runInThisContext('import(\"z\")', { importModuleDynamically: USE_MAIN_CONTEXT_DEFAULT_LOADER }).then(...keep('e'))");
+    js("runInThisContext('import(\"z\")', { importModuleDynamically() { throw new Error('no') } }).then(...keep('f'))");
+    js("runInThisContext('import(\"z\")', { importModuleDynamically() { return { namespace: 4 } } }).then(...keep('g'))");
+    js("runInThisContext('import(\"z\")', { importModuleDynamically() {} }).then(...keep('h'))");
+    js("runInThisContext('eval(\"import(1)\")', { importModuleDynamically: s => 'eval ' + s }).then(...keep('i'))");
+    js("new Function('return import(\"z\")')().then(...keep('j'))");
+    js("var fn = compileFunction('return import(\"z\")', [], { importModuleDynamically: (s, owner) => owner === fn }); fn().then(...keep('k'))");
+    js("c.hostFunction = Function; runInContext('hostFunction(\"return import(2)\")', c, { importModuleDynamically: s => 'host ' + s })().then(...keep('l'))");
+    collect();
+    jobs();
+    IS("text(out)", "{\"c\":\"ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING\",\"d\":\"ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING\",\"e\":\"default loader\",\"f\":\"no\",\"j\":\"default loader\",\"a\":{\"ns\":1},\"b\":{\"of\":\"promise\"},\"g\":4,\"h\":\"ERR_VM_MODULE_NOT_MODULE\",\"i\":\"eval 1\",\"k\":true,\"l\":\"host 2\"}");
+    CHECK(holds("seen[0].length === 4 && seen[0][0] === 'x' && seen[0][1] === script && seen[0][2].type === 'json' && seen[0][3] === 'evaluation'"));
+    js("var weak; (() => { const holder = {}; holder.script = new Script('1', { importModuleDynamically: () => holder }); weak = new WeakRef(holder) })()");
+    jobs();
+    collect();
+    IS("weak.deref()", "undefined");
+}
+
+static void garbage(void)
+{
+    Bun__NodeVM__setNewContextsHaveGC(true);
+    IS("runInContext('typeof gc', createContext({}))", "function");
+    Bun__NodeVM__setNewContextsHaveGC(false);
+    IS("runInContext('typeof gc', createContext({}))", "undefined");
+    for (int i = 0; i < LK_PRIVATE_COUNT; i++)
+        if (private_symbols[i] != LK_EMPTY)
+            JS_FreeValue(ctx, lk_decode(private_symbols[i]));
+    JS_FreeValue(ctx, buffer_prototype);
+}
+
+RUN_TESTS({ "setup", setup }, { "names", names }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
+    { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "time limits", time_limits }, { "own queue", own_queue },
+    { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "garbage", garbage })

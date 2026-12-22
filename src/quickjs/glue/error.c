@@ -461,7 +461,7 @@ static JSValue error_trace_create(JSContext *ctx, ErrorWalk start, size_t limit)
             continue;
         frame->code_type = error_code_type(ctx, walk.frame, code);
         frame->is_constructor = frame->code_type == ERROR_CODE_CONSTRUCTOR;
-        frame->has_position = walk.frame->cur_pc && code->line_num > 0;
+        frame->has_position = walk.frame->cur_pc && (code->line_num > 0 || code->pc2line_len);
         if (frame->has_position)
             frame->pc = walk.frame->cur_pc - code->byte_code_buf - 1;
     }
@@ -745,6 +745,19 @@ static void error_position_of(JSContext *ctx, const ErrorFrame *frame, int *line
     *column = 0;
     if (frame->has_position)
         *line = find_line_num(ctx, JS_GetFunctionBytecode(frame->function), frame->pc, column);
+}
+
+bool lk_error_throw_site(JSContext *ctx, JSValueConst error, JSValueConst *function, int *line, int *column)
+{
+    JSObject *object = error_object(error);
+    ErrorTrace *trace = error_trace_of(ctx->rt, error_trace_of_throw(ctx->rt, error));
+    if (!trace && object)
+        trace = error_trace_of(ctx->rt, object->u.object_data);
+    if (!trace || !trace->count)
+        return false;
+    *function = trace->frames[0].function;
+    error_position_of(ctx, &trace->frames[0], line, column);
+    return true;
 }
 
 static JSValue error_name_of(JSContext *ctx, const ErrorFrame *frame)
