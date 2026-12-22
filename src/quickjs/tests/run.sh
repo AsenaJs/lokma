@@ -52,7 +52,7 @@ unit() {
   [ -d "$here/$name" ] && include="-I$here/.. -I$here/$name -I$out/$name"
   if within "$lane" clang $flags $common -Wall -Wno-unused-function -Wno-sign-compare -Wno-missing-braces $include "$here/$name.c" \
     "$library/$mode-libregexp.o" "$library/$mode-libunicode.o" "$library/$mode-dtoa.o" -lm -lpthread -o "$out/$name-$mode" > "$out/$name-$mode.out" 2>&1 \
-    && within free timeout 60 "$out/$name-$mode" >> "$out/$name-$mode.out" 2>&1; then
+    && within run timeout 60 "$out/$name-$mode" >> "$out/$name-$mode.out" 2>&1; then
     echo "ok    $name ($mode): $(tail -1 "$out/$name-$mode.out")"
   else
     echo "FAIL  $name ($mode)"

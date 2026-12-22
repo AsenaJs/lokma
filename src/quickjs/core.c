@@ -501,12 +501,8 @@ JSRuntime *lk_runtime_create(void *bun_vm)
     return runtime->rt;
 }
 
-static void lk_drop_engine_roots(JSRuntime *rt)
+static void lk_drop_jobs(JSRuntime *rt)
 {
-    JSValue exception = rt->current_exception;
-    rt->current_exception = JS_UNINITIALIZED;
-    JS_FreeValueRT(rt, exception);
-    JS_SetAsyncContext(rt, JS_UNDEFINED);
     while (!list_empty(&rt->job_list)) {
         JSJobEntry *job = list_entry(rt->job_list.next, JSJobEntry, link);
         list_del(&job->link);
@@ -515,6 +511,15 @@ static void lk_drop_engine_roots(JSRuntime *rt)
         JS_FreeValueRT(rt, job->async_context);
         js_free_rt(rt, job);
     }
+}
+
+static void lk_drop_engine_roots(JSRuntime *rt)
+{
+    JSValue exception = rt->current_exception;
+    rt->current_exception = JS_UNINITIALIZED;
+    JS_FreeValueRT(rt, exception);
+    JS_SetAsyncContext(rt, JS_UNDEFINED);
+    lk_drop_jobs(rt);
 }
 
 int64_t lk_runtime_destroy(JSRuntime *rt)

@@ -3573,6 +3573,7 @@ export interface BuiltinField {
 /** An integer that every instance shares, like a WebIDL `const`: a read-only data property. */
 export interface ConstantField {
   constant: number;
+  writable?: true;
   /** Defaults to the class's. */
   configurable?: boolean;
   /** Defaults to the class's. */
@@ -4002,12 +4003,14 @@ export class Constant {
   readonly value: number;
   readonly configurable: boolean | undefined;
   readonly enumerable: boolean | undefined;
+  readonly writable: boolean;
   constructor(name: string, options: ConstantField) {
     assert(Number.isSafeInteger(options.constant), `${name}: a constant is an integer`);
     this.name = name;
     this.value = options.constant;
     this.configurable = options.configurable;
     this.enumerable = options.enumerable;
+    this.writable = options.writable ?? false;
   }
 }
 

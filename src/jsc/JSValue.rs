@@ -1258,6 +1258,16 @@ impl JSValue {
             JSC__JSValue__hasOwnPropertyValue(self, global, key)
         })
     }
+    /// `key in self`, which calls no getter. `false` if `self` is no object.
+    #[track_caller]
+    pub fn has_property_value(self, global: &JSGlobalObject, key: JSValue) -> JsResult<bool> {
+        if !self.is_object() {
+            return Ok(false);
+        }
+        host_fn::from_js_host_call_generic(global, || {
+            JSC__JSValue__hasPropertyValue(self, global, key)
+        })
+    }
     /// `Function.prototype.bind` (via `Bun__JSValue__bind`,
     /// bindings.cpp:6305). Creates a bound-function
     /// object whose `name`/`length` are fixed up to the supplied values; `args`
@@ -1948,6 +1958,11 @@ unsafe extern "C" {
         buf: &mut [u8; 64],
     ) -> i32;
     safe fn JSC__JSValue__isPrimitive(this: JSValue) -> bool;
+    safe fn JSC__JSValue__hasPropertyValue(
+        this: JSValue,
+        global: &JSGlobalObject,
+        key: JSValue,
+    ) -> bool;
     safe fn JSC__JSValue__hasOwnPropertyValue(
         this: JSValue,
         global: &JSGlobalObject,

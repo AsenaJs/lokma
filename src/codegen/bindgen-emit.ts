@@ -1663,7 +1663,7 @@ function cppSourceForClass(type: ClassType, guards: Guards): string {
   const constantRow = (constant: Constant) =>
     row(
       constant.name,
-      `JSC::PropertyAttribute::ConstantInteger | JSC::PropertyAttribute::ReadOnly${attributes(isConstantConfigurable(type, constant), constant.enumerable)}`,
+      `JSC::PropertyAttribute::ConstantInteger${constant.writable ? "" : " | JSC::PropertyAttribute::ReadOnly"}${attributes(isConstantConfigurable(type, constant), constant.enumerable)}`,
       `JSC::HashTableValue::ConstantType, ${constant.value}`,
     );
   /** In the order the schema has them, which `for-in` shows. */

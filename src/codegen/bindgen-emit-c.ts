@@ -1134,6 +1134,7 @@ function rowsOf(type: ClassType, members: readonly ClassMember[]): Row[] {
         kind: "CONSTANT",
         enumerable: member.enumerable ?? type.enumerable,
         configurable: isConstantConfigurable(type, member),
+        writable: member.writable,
         constant: member.value,
       });
     } else if (member instanceof ImportedFunction) {
