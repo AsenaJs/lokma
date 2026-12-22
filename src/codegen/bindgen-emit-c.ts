@@ -98,7 +98,7 @@ import {
   WithValueType,
   type Origin,
 } from "./bindgen-lib-internal.ts";
-import nodeErrors from "../jsc/bindings/ErrorCode.ts";
+import { numberedErrorCodes } from "./replacements.ts";
 
 const includes = `#include "bindgen.h"\n`;
 
@@ -108,9 +108,9 @@ function cString(text: string): string {
 }
 
 const errorCode = (name: string): number => {
-  const index = nodeErrors.findIndex(([code]) => code === name);
-  assert(index >= 0, `${name} is not in ErrorCode.ts`);
-  return index;
+  const found = numberedErrorCodes.find(code => code.name === name);
+  assert(found, `${name} is not in ErrorCode.ts`);
+  return found.number;
 };
 
 const primitiveTypes: Readonly<Record<string, string>> = {

@@ -77,13 +77,6 @@ const noUnify: readonly string[] = [
 
   "src/boringssl_sys/boringssl_assertions.cpp",
 
-  // Uses `#ifdef S_IFBLK` / `#ifdef S_IFSOCK` etc. to decide which constants
-  // to expose in `fs.constants` — Node.js omits these on Windows. A sibling in
-  // the same bundle that `#define`s them makes the ifdefs fire and the
-  // constants leak into `fs.constants`, breaking Node.js parity and
-  // test/js/node/fs/fs.test.ts.
-  "src/jsc/bindings/ProcessBindingConstants.cpp",
-
   "src/jsc/bindings/process_startup.cpp",
 
   // Defines extern "C" replacements for platform symbols (environ, the glibc

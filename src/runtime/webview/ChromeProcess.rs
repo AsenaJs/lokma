@@ -86,7 +86,7 @@ static GENERATION: AtomicU32 = AtomicU32::new(0);
 /// The C++ side doesn't touch JS state; EVFILT_PROC → Bun__Chrome__died →
 /// rejectAllAndMarkDead handles promise rejection on the next loop tick.
 #[unsafe(no_mangle)]
-extern "C" fn Bun__Chrome__kill() {
+pub(super) extern "C" fn Bun__Chrome__kill() {
     let pid = PID.load(Ordering::Relaxed);
     if pid == 0 {
         return;

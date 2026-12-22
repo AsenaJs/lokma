@@ -64,6 +64,15 @@ extern "C" fn Bun__WebViewHost__kill() {
     kill(PID.load(Ordering::Relaxed));
 }
 
+/// Termination hook. Called from `dispatch_on_exit` and from `WebView.closeAll()`. SIGKILLs both browser subprocesses:
+/// no CDP `Browser.close`, no promise rejection, no socket teardown. At exit the event loop is past the point of
+/// processing any reply, what matters is that the subprocesses don't outlive us. Idempotent.
+#[unsafe(no_mangle)]
+extern "C" fn Bun__WebView__closeAllForTermination() {
+    super::chrome_process::Bun__Chrome__kill();
+    Bun__WebViewHost__kill();
+}
+
 /// HostClient::retireGlobal (`bun test --isolate`): unpublish and kill this host so the next file can spawn its own at once.
 #[unsafe(no_mangle)]
 extern "C" fn Bun__WebViewHost__retire() {
