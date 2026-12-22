@@ -613,6 +613,59 @@ static void a_visit_of_the_mocks_keeps_nothing(void)
     end();
 }
 
+static void what_a_preload_loaded_gets_its_mock_back(void)
+{
+    static const char *const changes[] = {
+        "mockModule('of-preload', () => ({ a: 'test', added: 1 })); mockModule('./leaf.js', () => ({ name: 'test' }))",
+        "mockModule('of-preload', () => ({ a: 'first' })); mockModule('of-preload', () => ({ a: 'test', added: 1 }))",
+        "await mockModule('of-preload', async () => { await 0; return { a: 'test', added: 1 } })",
+        "mockModule('of-preload', () => ({ a: 'test', added: 1 })); vi.unmock('of-preload')",
+        "jest.resetModules()",
+        "mockModule('of-preload', () => ({ a: 'test', added: 1 })); jest.resetModules()",
+        "vi.mock('of-preload', () => ({ a: later })); const later = 'test'; await import('of-preload')",
+    };
+    for (size_t i = 0; i < countof(changes); i++) {
+        begin();
+        is_in_preload = true;
+        CHECK(run("mockModule('of-preload', () => ({ a: 'preload' })); mockModule('./leaf.js', () => ({ name: 'pre' }))"));
+        file("/app/held.js", ESM, "import { a } from 'of-preload'; import { name } from './leaf.js'; export const read = () => a + ' ' + name");
+        load("/app/held.js");
+        js("user = ns");
+        is_in_preload = false;
+        JSMock__didBeginTestFile(ctx);
+        CHECK(run(changes[i]));
+        JSMock__undoModuleMocksOfTestFile(ctx, true);
+        CHECK(holds("user.read() === 'preload pre'"));
+        load("of-preload");
+        CHECK(holds("error === undefined && ns.a === 'preload' && ns.added === undefined"));
+        CHECK(run("mockModule('of-preload', () => ({ a: 'third' }))"));
+        CHECK(holds("user.read() === 'third pre'"));
+        JSMock__undoModuleMocksOfTestFile(ctx, true);
+        CHECK(holds("user.read() === 'preload pre'"));
+        end();
+    }
+}
+
+static void the_loader_looks_for_mocks_only_where_there_are_some(void)
+{
+    begin();
+    ModuleState *modules = module_state(ctx);
+    modules->has_mock_modules = false;
+    modules->factories = 0;
+    load("/app/user.js");
+    CHECK(!modules->has_mock_modules && !modules->factories);
+    CHECK(run("mockModule('settled', () => ({})); await import('settled')"));
+    CHECK(modules->has_mock_modules && !modules->factories);
+    CHECK(run("mockModule('fails-late', async () => { await 0; throw new Error('late') }); await import('fails-late').catch(() => {});"
+              "mockModule('fails-early', () => { throw new Error('early') }); await import('fails-early').catch(() => {})"));
+    CHECK(!modules->factories);
+    CHECK(run("mockModule('never', () => new Promise(() => {})); import('never'); for (let i = 0; i < 9; i++) await 0; mockModule('never', () => ({})); mockModule('pending', () => new Promise(() => {})); import('pending')"));
+    CHECK(modules->factories == 2);
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    CHECK(!modules->factories);
+    end();
+}
+
 static void isolated_files_keep_their_mocks(void)
 {
     begin();
@@ -679,6 +732,8 @@ RUN_TESTS(
     { "a second mock of a mock takes its place", a_second_mock_of_a_mock_takes_its_place },
     { "jest reads no getter for require", jest_reads_no_getter_for_require },
     { "a visit of the mocks keeps nothing", a_visit_of_the_mocks_keeps_nothing },
+    { "what a preload loaded gets its mock back", what_a_preload_loaded_gets_its_mock_back },
+    { "the loader looks for mocks only where there are some", the_loader_looks_for_mocks_only_where_there_are_some },
     { "isolated files keep their mocks", isolated_files_keep_their_mocks },
     { "patches a module that has yet to run", patches_a_module_that_has_yet_to_run },
     { "mocks that are left do not keep the engine", mocks_that_are_left_do_not_keep_the_engine })
