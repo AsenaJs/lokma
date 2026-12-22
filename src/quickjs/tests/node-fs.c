@@ -96,6 +96,19 @@ static void assigns_an_own_value(void)
     js("target = trapped = expected = thrown = undefined");
 }
 
+static void says_that_memory_has_run_out(void)
+{
+    LkValue target = js("({})");
+    LkValue value = js("3");
+    EncodedSlice name = slice("a name that no atom has yet");
+    JS_SetMemoryLimit(rt, 1);
+    bool assigned = JSC__JSObject__assignOwnValue(target, ctx, &name, value);
+    JS_SetMemoryLimit(rt, 0);
+    CHECK(!assigned);
+    CHECK(JS_HasException(ctx));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+}
+
 static int64_t big(const char *source)
 {
     return JSC__JSValue__toBigInt64(js(source), ctx);
@@ -149,5 +162,6 @@ RUN_TESTS(
     { "links a constructor and its prototype", links_a_constructor_and_its_prototype },
     { "knows what may be a prototype", knows_what_may_be_a_prototype },
     { "assigns an own value", assigns_an_own_value },
+    { "says that memory has run out", says_that_memory_has_run_out },
     { "converts to 64 bits", converts_to_64_bits },
     { "keeps the kind of an entry out of sight", keeps_the_kind_of_an_entry_out_of_sight })

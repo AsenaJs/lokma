@@ -50,6 +50,7 @@ pub(crate) fn object<'a>(
 }
 
 /// For `BunProcess.cpp` and `ZigGlobalObject.cpp`, which keep what it returns. `binding` is a [`Binding`].
+/// Making one can only fail for lack of memory, and their lazy properties take no failure.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn Bun__ProcessBinding__create(
     global: &JSGlobalObject,
@@ -63,7 +64,7 @@ pub(crate) extern "C" fn Bun__ProcessBinding__create(
     };
     JsScope::of(global, |cx| match object(cx, binding) {
         Ok(object) => object.to_js(),
-        Err(_) => JSValue::ZERO,
+        Err(_) => bun_core::out_of_memory(),
     })
 }
 
@@ -273,19 +274,18 @@ pub(crate) fn uv_errname<'a>(cx: &mut JsScope<'a>, code: JsLocal<'a>) -> JsResul
         global.emit_warning(warning, kind, deprecation, JSValue::UNDEFINED)?;
     }
 
-    let code = code.to_js().get_number().filter(|number| {
-        number.fract() == 0.0
-            && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(number)
-            && !(*number == 0.0 && number.is_sign_negative())
-    });
-    let Some(code) = code.map(|number| number as i32) else {
+    let code = code.to_js();
+    let code = (code.is_any_int())
+        .then(|| code.as_number() as i64)
+        .and_then(|code| i32::try_from(code).ok());
+    let Some(code) = code else {
         return Ok(cx
             .heap
             .create_latin1_string(b"Unknown system error")
             .to_js());
     };
-    let name = match ERRORS.iter().find(|error| error.2 == code) {
-        Some(&(name, ..)) => cx.heap.create_latin1_string(name.as_bytes()),
+    let name = match uv_e::name(code) {
+        Some(name) => cx.heap.create_latin1_string(name.as_bytes()),
         None => {
             let text = format!("Unknown system error {code}");
             cx.heap.create_latin1_string(text.as_bytes())

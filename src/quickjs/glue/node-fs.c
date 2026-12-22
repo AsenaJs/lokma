@@ -23,6 +23,8 @@ static JSAtom node_fs_dirent_kind_atom(JSContext *ctx)
     NodeFsState *state = lk_runtime_state(JS_GetRuntime(ctx), LK_UNIT_NODE_FS, &node_fs_state_ops);
     if (state->dirent_kind == JS_ATOM_NULL) {
         JSValue symbol = JS_NewPrivateSymbol(ctx, "direntKind");
+        if (JS_IsException(symbol))
+            return JS_ATOM_NULL;
         state->dirent_kind = JS_ValueToAtom(ctx, symbol);
         JS_FreeValue(ctx, symbol);
     }
@@ -32,6 +34,8 @@ static JSAtom node_fs_dirent_kind_atom(JSContext *ctx)
 static JSAtom node_fs_atom(JSContext *ctx, const EncodedSlice *name)
 {
     JSValue text = lk_from_slice(ctx, *name);
+    if (JS_IsException(text))
+        return JS_ATOM_NULL;
     JSAtom atom = JS_ValueToAtom(ctx, text);
     JS_FreeValue(ctx, text);
     return atom;
@@ -64,20 +68,23 @@ static JSValue node_fs_accessor(JSContext *ctx, const char *kind, const char *na
 void JSC__JSObject__putHiddenAccessor(LkValue object, JSContext *ctx, const EncodedSlice *name, LkHostFunction *getter, LkHostFunction *setter)
 {
     JSAtom atom = node_fs_atom(ctx, name);
-    const char *text = JS_AtomToCString(ctx, atom);
-    if (text) {
-        JSValue get = node_fs_accessor(ctx, "get", text, 0, getter);
-        JSValue set = node_fs_accessor(ctx, "set", text, 1, setter);
-        JS_DefinePropertyGetSet(ctx, lk_decode(object), atom, get, set, JS_PROP_CONFIGURABLE);
-        JS_FreeCString(ctx, text);
-    }
+    const char *text = atom == JS_ATOM_NULL ? NULL : JS_AtomToCString(ctx, atom);
+    if (!text)
+        abort();
+    JSValue get = node_fs_accessor(ctx, "get", text, 0, getter);
+    JSValue set = node_fs_accessor(ctx, "set", text, 1, setter);
+    if (JS_IsException(get) || JS_IsException(set)
+        || JS_DefinePropertyGetSet(ctx, lk_decode(object), atom, get, set, JS_PROP_CONFIGURABLE) < 0)
+        abort();
+    JS_FreeCString(ctx, text);
     JS_FreeAtom(ctx, atom);
 }
 
 void JSC__JSObject__putClassPrototype(LkValue constructor, JSContext *ctx, LkValue prototype)
 {
-    JS_DefinePropertyValue(ctx, lk_decode(constructor), JS_ATOM_prototype, lk_dup(prototype), 0);
-    JS_DefinePropertyValue(ctx, lk_decode(prototype), JS_ATOM_constructor, lk_dup(constructor), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+    if (JS_DefinePropertyValue(ctx, lk_decode(constructor), JS_ATOM_prototype, lk_dup(prototype), 0) < 0
+        || JS_DefinePropertyValue(ctx, lk_decode(prototype), JS_ATOM_constructor, lk_dup(constructor), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
+        abort();
 }
 
 bool JSC__JSObject__mayBePrototype(LkValue object)
@@ -91,6 +98,8 @@ bool JSC__JSObject__assignOwnValue(LkValue object, JSContext *ctx, const Encoded
 {
     JSValue target = lk_decode(object);
     JSAtom atom = node_fs_atom(ctx, name);
+    if (atom == JS_ATOM_NULL)
+        return false;
     int result;
     if (JS_VALUE_GET_OBJ(target)->class_id == JS_CLASS_OBJECT)
         result = node_fs_put_direct(ctx, target, atom, lk_decode(value));
@@ -110,12 +119,16 @@ int64_t JSC__JSValue__toBigInt64(LkValue value, JSContext *ctx)
 
 void Bun__Dirent__putKind(LkValue object, JSContext *ctx, LkValue kind)
 {
-    node_fs_put_direct(ctx, lk_decode(object), node_fs_dirent_kind_atom(ctx), lk_decode(kind));
+    JSAtom atom = node_fs_dirent_kind_atom(ctx);
+    if (atom == JS_ATOM_NULL || node_fs_put_direct(ctx, lk_decode(object), atom, lk_decode(kind)) < 0)
+        abort();
 }
 
 LkValue Bun__Dirent__getKind(LkValue object, JSContext *ctx)
 {
     JSAtom atom = node_fs_dirent_kind_atom(ctx);
+    if (atom == JS_ATOM_NULL)
+        return LK_EMPTY;
     for (JSObject *p = JS_VALUE_GET_OBJ(lk_decode(object)); p && p->class_id != JS_CLASS_PROXY; p = p->shape->proto) {
         JSProperty *property;
         if (find_own_property(&property, p, atom))

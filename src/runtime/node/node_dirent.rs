@@ -168,10 +168,8 @@ fn is_kind<'a>(cx: &mut JsScope<'a>, this_value: JsLocal<'a>, kind: i32) -> JsRe
     let Some(object) = this_value.downcast::<JSObject>() else {
         return Ok(false);
     };
-    let found = object.dirent_kind(cx)?.to_js().get_number();
-    Ok(found.is_some_and(|it| {
-        it.fract() == 0.0 && it.abs() < (1_u64 << 51) as f64 && it as i64 as i32 == kind
-    }))
+    let found = object.dirent_kind(cx)?.to_js();
+    Ok(found.is_any_int() && found.as_number() as i64 as i32 == kind)
 }
 
 macro_rules! kind_tests {
