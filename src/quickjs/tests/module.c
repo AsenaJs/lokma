@@ -307,6 +307,13 @@ void lk_error_remap_position(JSContext *realm, BunString *source_url, int32_t *l
 
 static uint8_t code_generation;
 
+static LkValue diagnostics_hooks[11];
+
+LkValue Bun__diagnosticsHook(JSContext *realm, uint8_t which)
+{
+    return diagnostics_hooks[which];
+}
+
 uint8_t Bun__codeGenerationFromStrings(void)
 {
     return code_generation;
@@ -1442,6 +1449,71 @@ static void traces_the_files_of_an_import(void)
     js("evaluate = outcomes = attempt = undefined");
 }
 
+static void publishes_the_files_of_an_import_to_module_require(void)
+{
+    reset();
+    give("evaluate", lk_own(ctx, lk_new_host_function(ctx, "evaluate", 2, jsFunctionEvaluateCommonJSModule, false)));
+    diagnostics_hooks[5] = js("(module, id) => { log.push('start ' + id); try { evaluate(module, undefined) } finally { log.push('end') } }");
+    file("/app/t.cjs", CJS, "log.push('t'); exports.t = 1");
+    load("/app/t.cjs");
+    CHECK(holds("ns.t === 1 && log.join() === 'start /app/t.cjs,t,end'"));
+    diagnostics_hooks[5] = LK_EMPTY;
+    js("evaluate = undefined; log.length = 0");
+}
+
+static void publishes_the_import_call(void)
+{
+    reset();
+    diagnostics_hooks[6] = js("(parent, specifier) => { log.push('start ' + parent + ' ' + specifier); return promise => { seen = promise; promise.then(m => log.push('loaded ' + m.v), e => log.push('failed')) } }");
+    file("/app/i.js", ESM, "export const v = 'v'");
+    file("/app/main.js", ESM, "log.push('before'); globalThis.imported = import('./i.js'); log.push('after')");
+    load("/app/main.js");
+    jobs();
+    CHECK(holds("imported === seen"));
+    CHECK(holds("log.join() === 'before,after,start file:///app/main.js ./i.js,loaded v'"));
+    diagnostics_hooks[6] = js("() => { throw new RangeError('hook') }");
+    js("log.length = 0");
+    file("/app/thrown.js", ESM, "import('./i.js').catch(e => log.push(e.message))");
+    load("/app/thrown.js");
+    jobs();
+    CHECK(holds("log.join() === 'hook'"));
+    diagnostics_hooks[6] = js("parent => { log.push(String(parent)); return () => {} }");
+    has_plugins = true;
+    js("answers = { 'virtual:js': () => ({ contents: \"import('/app/i.js')\", loader: 'js' }) }; plugin = key => answers[key]?.(); log.length = 0");
+    load("virtual:js");
+    CHECK(holds("log.join() === 'file:///virtual:js'"));
+    has_plugins = false;
+    js("answers = plugin = undefined; log.length = 0");
+    static const char *const names[] = { "/app/main.js?x=1", "ns:foo", "rel.js", "", "native", "builtin://node/fs", "node:fs", "bun:sql", "internal:html" };
+    for (size_t i = 0; i < countof(names); i++) {
+        const char *text = "import('/app/i.js')";
+        JSValue done = JS_Eval(ctx, text, strlen(text), names[i], JS_EVAL_TYPE_GLOBAL);
+        CHECK(!JS_IsException(done));
+        JS_FreeValue(ctx, done);
+        jobs();
+    }
+    CHECK(holds("log.join() === 'file:///app/main.js?x=1,file:///ns:foo,file:///rel.js,undefined,undefined,undefined,undefined,undefined,undefined'"));
+    diagnostics_hooks[6] = js("() => () => { throw new RangeError('finish') }");
+    js("log.length = 0");
+    file("/app/finished.js", ESM, "const note = e => log.push(e.name + ' ' + e.message); import('./i.js').then(() => log.push('loaded'), note); import('./missing.js').then(() => log.push('loaded'), note)");
+    load("/app/finished.js");
+    jobs();
+    CHECK(holds("log.join() === 'RangeError finish,RangeError finish'"));
+    diagnostics_hooks[6] = LK_EMPTY;
+    js("imported = seen = undefined; log.length = 0");
+}
+
+static void makes_one_more_require(void)
+{
+    reset();
+    give("original", createOriginalRequireFunction(ctx));
+    file("/app/o.cjs", CJS, "exports.o = 'o'");
+    file("/app/p.cjs", CJS, "exports.value = original.call(module, './o.cjs').o; exports.another = original !== require");
+    require_from("/app/x.js");
+    CHECK(holds("require('./p.cjs').value === 'o' && require('./p.cjs').another"));
+    js("original = undefined");
+}
+
 static void require_overtakes_an_import(void)
 {
     reset();
@@ -1814,6 +1886,9 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a file that runs shows what it has so far", a_file_that_runs_shows_what_it_has_so_far },
     { "carries the async context", carries_the_async_context },
     { "traces the files of an import", traces_the_files_of_an_import },
+    { "publishes the files of an import to module.require", publishes_the_files_of_an_import_to_module_require },
+    { "publishes the import call", publishes_the_import_call },
+    { "makes one more require", makes_one_more_require },
     { "require overtakes an import", require_overtakes_an_import },
     { "has extensions", has_extensions },
     { "lets a program replace parts", lets_a_program_replace_parts },
