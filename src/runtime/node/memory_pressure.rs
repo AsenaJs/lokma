@@ -37,10 +37,6 @@ pub(crate) mod level {
     pub(crate) const CRITICAL: i32 = 0x00000004;
 }
 
-unsafe extern "C" {
-    safe fn Process__emitMemoryPressureEvent(global: &JSGlobalObject, level: i32);
-}
-
 /// `run_task` target for `task_tag::MemoryPressureTask`. `lvl` is the
 /// task payload (macOS kevent `fflags`, or `level::CRITICAL` elsewhere).
 pub(crate) fn emit(global: &JSGlobalObject, lvl: i32) {
@@ -50,7 +46,7 @@ pub(crate) fn emit(global: &JSGlobalObject, lvl: i32) {
     } else {
         level::WARNING
     };
-    Process__emitMemoryPressureEvent(global, lvl);
+    let _ = bun_jsc::process::emit_memory_pressure(global, lvl);
 }
 
 /// The queued form of a pressure notification.

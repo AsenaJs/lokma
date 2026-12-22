@@ -288,7 +288,7 @@ export default b.declarations(
     implementation: b.hostCall,
   }),
   // It keeps the function. The process object calls it when the process or the worker starts to exit: inside process.exit() and process.reallyExit(), and when nothing is left to do.
-  b.static(cpp("BunProcess.cpp", "jsFunctionRunWhenProcessExits"), {
+  b.static("native:Bindgen:Process.bind.ts:runWhenProcessExits", {
     // It refuses nothing: what is no object is as good as nothing.
     args: { run: b.any },
     returns: b.undefined,

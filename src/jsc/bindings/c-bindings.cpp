@@ -1021,6 +1021,16 @@ extern "C" int32_t open_as_nonblocking_tty(int32_t fd, int32_t mode)
 
 #endif
 
+#if !OS(WINDOWS)
+extern "C" int Bun__callWithoutThreadSuspension(int (*function)(void*), void* context)
+{
+#if OS(LINUX)
+    WTF::ThreadSuspendLocker suspendLocker;
+#endif
+    return function(context);
+}
+#endif
+
 extern "C" [[ZIG_EXPORT(nothrow)]] size_t Bun__ramSize()
 {
     // This value is cached internally.

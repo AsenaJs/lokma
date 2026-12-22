@@ -124,6 +124,7 @@ use crate::napi::{FinishedAsyncWork, NapiFinalizerTask, ThreadSafeFunction, Tsfn
 use crate::webcore::websocket::WebSocketTask;
 use bun_js_parser_jsc::Macro::Invocation as MacroInvocation;
 use bun_jsc::PosixSignalTask;
+use bun_jsc::process::HeldChannelEvent;
 use bun_jsc::RuntimeTranspilerStore;
 use bun_jsc::WorkerRoomTimer;
 use bun_jsc::cpp_task::CppTask;
@@ -603,6 +604,7 @@ pub(crate) fn run_task(
         task_tag::PosixSignalTask => {
             PosixSignalTask::run_from_js_thread(payload!(task, PosixSignalTask), global);
         }
+        task_tag::HeldChannelEvent => HeldChannelEvent::run(global)?,
         task_tag::MemoryPressureTask => {
             crate::node::memory_pressure::emit(global, payload!(task, MemoryPressureTask));
         }
@@ -707,7 +709,7 @@ fn run_task_cold(task: Task) {
 /// `release_task_unrun` track `bun_event_loop::task_tag::COUNT`. Bump when
 /// adding a variant — and give it an arm in both.
 const _: () = assert!(
-    task_tag::COUNT == 85,
+    task_tag::COUNT == 86,
     "dispatch::run_task / release_task_unrun arm count out of sync with bun_event_loop::task_tag",
 );
 
@@ -1512,6 +1514,7 @@ unsafe fn __bun_release_task_unrun(task: bun_event_loop::Task) {
             )
         }
         task_tag::PosixSignalTask => release!(PosixSignalTask),
+        task_tag::HeldChannelEvent => release!(HeldChannelEvent),
         task_tag::MemoryPressureTask => release!(MemoryPressureTask),
         task_tag::ProcessWaiterThreadTask => {
             #[cfg(not(windows))]

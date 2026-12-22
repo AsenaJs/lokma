@@ -32,6 +32,17 @@ mod os_windows;
 pub(crate) mod process;
 // codegen (`generated_js2native.rs`) addresses this by its file-stem name.
 pub(crate) use process as node_process;
+#[path = "node/node_process_errors.rs"]
+pub(crate) mod process_errors;
+#[path = "node/node_process_execve.rs"]
+pub(crate) mod process_execve;
+#[cfg_attr(unix, path = "node/node_process_identity.rs")]
+#[cfg_attr(windows, path = "node/node_process_identity_windows.rs")]
+pub(crate) mod process_identity;
+#[path = "node/node_process_signals.rs"]
+pub(crate) mod process_signals;
+#[path = "node/node_process_usage.rs"]
+pub(crate) mod process_usage;
 #[cfg(windows)]
 #[path = "node/node_process_windows.rs"]
 mod process_windows;

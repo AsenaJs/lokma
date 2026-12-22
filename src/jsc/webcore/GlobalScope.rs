@@ -10,6 +10,7 @@ use crate::generated_bindgen::event::EventName;
 use crate::generated_bindgen::event_target::{OptionsToAdd, OptionsToRemove};
 use crate::generated_bindgen::global_scope::js_GlobalScope as js;
 use crate::js_object::Writable;
+use crate::process::ProcessState;
 use crate::{JSObject, Stopped, WeakDomContext};
 
 #[derive(Default)]
@@ -168,6 +169,20 @@ impl GlobalScope {
 
     pub(super) fn set_environment_data<'a>(heap: &JsHeap<'a>, data: JsLocal<'a>) {
         js::set_environment_data(Self::of(heap), heap, data);
+    }
+
+    // ── process ──
+
+    pub(crate) fn process_state<'a>(
+        heap: &JsHeap<'a>,
+        create: impl FnOnce(&JsHeap<'a>) -> JsWrapper<'a, ProcessState>,
+    ) -> JsWrapper<'a, ProcessState> {
+        let this = Self::of(heap);
+        js::process_state(this, heap).unwrap_or_else(|| {
+            let state = create(heap);
+            js::set_process_state(this, heap, state);
+            state
+        })
     }
 
     pub(crate) fn stdio_ports<'a>(heap: &JsHeap<'a>) -> JsLocal<'a> {
