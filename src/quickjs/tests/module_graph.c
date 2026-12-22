@@ -203,6 +203,35 @@ static void globals_are_variables_of_the_graph(void)
     js("make({ globals: Object.defineProperty({}, 'hidden', { value: 1, enumerable: false }) }).run(() => 1)");
 }
 
+static void require_made_in_a_graph_is_the_graphs(void)
+{
+    graphs();
+    file("/app/who.cjs", CJS, "module.exports = typeof TENANT === 'undefined' ? 'host' : 'graph'");
+    js("globalThis.a = make({ globals: { TENANT: true } })");
+    JSValue path = JS_NewString(ctx, "/app/x.js");
+    JSValue outside = lk_module_create_require(ctx, path);
+    LkValue previous = Bun__Bindgen__DomContextNative__enterModuleGraph(ctx, js("a"));
+    JSValue inside = lk_module_create_require(ctx, path);
+    Bun__Bindgen__DomContextNative__leaveModuleGraph(ctx, previous);
+    give("inside", lk_own(ctx, inside));
+    give("outside", lk_own(ctx, outside));
+    CHECK(holds("inside('./who.cjs') === 'graph' && outside('./who.cjs') === 'host'"));
+    JS_FreeValue(ctx, path);
+}
+
+static void what_a_program_replaces_holds_for_graphs(void)
+{
+    graphs();
+    file("/app/a.cjs", CJS, "module.exports = require('./b.cjs')");
+    file("/app/b.cjs", CJS, "module.exports = 'from b'");
+    lk_module_set_resolve_filename(ctx, lk_decode(js("(specifier => specifier === './b.cjs' ? '/app/c.cjs' : specifier.replace('./', '/app/'))")));
+    file("/app/c.cjs", CJS, "module.exports = 'from c'");
+    js("load(make(), '/app/a.cjs')");
+    jobs();
+    CHECK(holds("loaded.default === 'from c'"));
+    lk_module_set_resolve_filename(ctx, JS_UNDEFINED);
+}
+
 static void shared_prototypes_stay_observed(void)
 {
     graphs();
@@ -356,6 +385,8 @@ RUN_TESTS({ "has the shape of a class", has_the_shape_of_a_class },
     { "checks its arguments", checks_its_arguments },
     { "each graph has its modules", each_graph_has_its_modules },
     { "globals are variables of the graph", globals_are_variables_of_the_graph },
+    { "require made in a graph is the graph's", require_made_in_a_graph_is_the_graphs },
+    { "what a program replaces holds for graphs", what_a_program_replaces_holds_for_graphs },
     { "shared prototypes stay observed", shared_prototypes_stay_observed },
     { "run enters the graph", run_enters_the_graph },
     { "what native code enters stays for a checkpoint", what_native_code_enters_stays_for_a_checkpoint },

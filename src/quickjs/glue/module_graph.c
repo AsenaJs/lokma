@@ -480,6 +480,12 @@ const void *lk_module_graph_context(JSContext *ctx)
     return graph ? graph->dom_context : NULL;
 }
 
+static JSContext *module_graph_current_realm(JSContext *ctx)
+{
+    const ModuleGraph *graph = module_graph_native(JS_GetRuntime(ctx), module_graph_current(ctx, NULL));
+    return graph ? graph->ctx : NULL;
+}
+
 /// The names of `globals` become lexical variables over those of the realm, of which there are none but what a script has
 /// declared. Without `globals` a graph shares them.
 static JSValue module_graph_scope(JSContext *ctx, JSValueConst globals)
@@ -512,6 +518,7 @@ static JSValue module_graph_create(JSContext *ctx, JSValueConst globals, JSValue
 {
     const ModuleGraphRuntime *state = module_graph_runtime(ctx);
     lk_promise_set_module_graph_hooks(JS_GetRuntime(ctx), &module_graph_hooks);
+    lk_module_set_current_realm(ctx, module_graph_current_realm);
     JSValue scope = module_graph_scope(ctx, globals);
     if (JS_IsException(scope))
         return scope;

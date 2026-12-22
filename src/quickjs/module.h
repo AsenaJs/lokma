@@ -176,6 +176,10 @@ void lk_module_set_graph(JSContext *ctx, uint32_t identifier, JSValue (*enter)(J
 /// `graph.dispose()`: forgets the modules of the graph's context. It loads none from here on.
 void lk_module_dispose_graph(JSContext *ctx);
 
+/// `current` gives the context of the `Bun.ModuleGraph` whose script is running, or NULL: `createRequire`, `new Module`
+/// and `module._compile` belong to it.
+void lk_module_set_current_realm(JSContext *ctx, JSContext *(*current)(JSContext *ctx));
+
 /// The context whose modules are meant when somebody asks about those of the program of `ctx`: that of the running test
 /// file under `bun test --isolate=modules`. NULL for none.
 void lk_module_set_file_realm(JSContext *ctx, JSContext *file);

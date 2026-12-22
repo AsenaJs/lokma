@@ -297,6 +297,7 @@ typedef struct ModuleClasses {
     JSClassID extensions;
     JSClassID env;
     JSContext *file_realm;
+    JSContext *(*current_realm)(JSContext *ctx);
 } ModuleClasses;
 
 static void module_string_free(BunString *string)
@@ -864,6 +865,12 @@ size_t lk_module_key_length(const char *name, size_t length)
     while (digits > 0 && name[digits - 1] >= '0' && name[digits - 1] <= '9')
         digits--;
     return digits > 1 && digits < length && name[digits - 1] == '\x01' ? digits - 1 : length;
+}
+
+/// The values of the realm's own loader, for what `node:module` lets a program replace: that holds for every graph too.
+static JSValue *module_settings(JSContext *ctx)
+{
+    return module_state(lk_context_host(ctx))->values;
 }
 
 static char *module_normalize_to_placeholder(JSContext *ctx, const char *base, const char *name, void *opaque)
@@ -1597,6 +1604,14 @@ static JSContext *module_file_ctx(JSContext *ctx)
     return file && lk_context_host(file) == ctx ? file : ctx;
 }
 
+/// The context whose modules what `node:module` makes belongs to: that of the graph whose script is running, if any.
+static JSContext *module_caller_ctx(JSContext *ctx)
+{
+    JSContext *(*current)(JSContext *) = module_classes(JS_GetRuntime(ctx))->current_realm;
+    JSContext *graph = current ? current(ctx) : NULL;
+    return graph ? graph : module_file_ctx(ctx);
+}
+
 static JSValueConst module_require_map(JSContext *ctx, ModuleState *state)
 {
     if (JS_IsUndefined(state->values[MODULE_REQUIRE_MAP])) {
@@ -1735,7 +1750,7 @@ static JSValue module_new_require(JSContext *ctx, ModuleState *state, JSValueCon
 
 JSValue lk_module_create_require(JSContext *ctx, JSValueConst path)
 {
-    ctx = module_file_ctx(ctx);
+    ctx = module_caller_ctx(ctx);
     JSValue module = module_object_create(ctx, path, path, module_directory(ctx, path, JS_UNDEFINED));
     if (JS_IsException(module))
         return module;
@@ -1746,6 +1761,7 @@ JSValue lk_module_create_require(JSContext *ctx, JSValueConst path)
 
 JSValue lk_module_new(JSContext *ctx, JSValueConst id, JSValueConst dirname)
 {
+    ctx = module_caller_ctx(ctx);
     return module_object_create(ctx, id, JS_NULL, js_dup(dirname));
 }
 
@@ -1758,7 +1774,7 @@ JSValue lk_module_filename(JSContext *ctx, JSValueConst value)
 static JSValue module_wrapped(JSContext *ctx, ModuleState *state, JSValue code)
 {
     LkStringView text;
-    if (JS_IsUndefined(state->values[MODULE_WRAPPER_BEFORE]) || JS_IsException(code) || !lk_view(ctx, code, &text))
+    if (JS_IsUndefined(module_settings(ctx)[MODULE_WRAPPER_BEFORE]) || JS_IsException(code) || !lk_view(ctx, code, &text))
         return code;
     int64_t start = module_index_of(&text, '\n');
     if (start < 0)
@@ -1766,7 +1782,7 @@ static JSValue module_wrapped(JSContext *ctx, ModuleState *state, JSValue code)
     size_t end = text.length >= (size_t)start + 4 ? text.length - 4 : (size_t)start;
     JSValue body = module_substring(ctx, code, start, end);
     JS_FreeValue(ctx, code);
-    return JS_ConcatString(ctx, JS_ConcatString(ctx, js_dup(state->values[MODULE_WRAPPER_BEFORE]), body), js_dup(state->values[MODULE_WRAPPER_AFTER]));
+    return JS_ConcatString(ctx, JS_ConcatString(ctx, js_dup(module_settings(ctx)[MODULE_WRAPPER_BEFORE]), body), js_dup(module_settings(ctx)[MODULE_WRAPPER_AFTER]));
 }
 
 static JSValue module_evaluate_text(JSContext *ctx, JSValueConst code, JSValueConst name)
@@ -1873,7 +1889,7 @@ static bool module_object_run(JSContext *ctx, ModuleState *state, JSValueConst m
         return true;
     ModuleBytecode bytecode = source->bytecode;
     source->bytecode = (ModuleBytecode){ 0 };
-    if (bytecode.bytes && (!JS_IsUndefined(state->values[MODULE_WRAPPER_BEFORE]) || Bun__VM__specifierIsEvalEntryPoint(lk_context(ctx)->bun_vm, lk_peek(instance->slots[MODULE_SLOT_FILENAME]))))
+    if (bytecode.bytes && (!JS_IsUndefined(module_settings(ctx)[MODULE_WRAPPER_BEFORE]) || Bun__VM__specifierIsEvalEntryPoint(lk_context(ctx)->bun_vm, lk_peek(instance->slots[MODULE_SLOT_FILENAME]))))
         module_bytecode_free(&bytecode);
     JSValue code = bytecode.bytes ? JS_UNDEFINED : module_wrapped(ctx, state, lk_from_bun(ctx, &source->code));
     JSValue filename = js_dup(instance->slots[MODULE_SLOT_FILENAME]);
@@ -1925,7 +1941,7 @@ static bool module_object_load(JSContext *ctx, ModuleState *state, JSValueConst 
 static bool module_object_run_for_import(JSContext *ctx, ModuleState *state, JSValueConst module, ModuleSource *source)
 {
     LkValue traced = Bun__diagnosticsHook(ctx, MODULE_HOOK_REQUIRE);
-    JSValueConst hook = traced == LK_EMPTY ? state->values[MODULE_EVALUATION_HOOK] : lk_decode(traced);
+    JSValueConst hook = traced == LK_EMPTY ? module_settings(ctx)[MODULE_EVALUATION_HOOK] : lk_decode(traced);
     LkInstance *instance = module_instance(ctx, module);
     ModuleObject *native = module_native(instance);
     if (!JS_IsFunction(ctx, hook) || native->has_evaluated)
@@ -1969,7 +1985,7 @@ void lk_module_forget_file_context(JSContext *ctx)
 
 void lk_module_set_evaluation_hook(JSContext *ctx, JSValueConst function)
 {
-    module_value_set(ctx, module_state(ctx), MODULE_EVALUATION_HOOK, js_dup(function));
+    module_value_set(ctx, module_state(lk_context_host(ctx)), MODULE_EVALUATION_HOOK, js_dup(function));
 }
 
 static bool module_refuses_strings(JSContext *ctx)
@@ -2466,7 +2482,7 @@ static void module_entry_accept(JSContext *ctx, ModuleState *state, ModuleEntry 
             return;
         }
         entry->status = MODULE_FETCHING;
-        if (can_wait && JS_IsUndefined(state->values[MODULE_WRAPPER_BEFORE]) && Bun__waitsForOtherImports(bun_vm, &key)) {
+        if (can_wait && JS_IsUndefined(module_settings(ctx)[MODULE_WRAPPER_BEFORE]) && Bun__waitsForOtherImports(bun_vm, &key)) {
             ModuleHeldFile *file = malloc(sizeof(*file));
             if (!file)
                 abort();
@@ -3863,6 +3879,11 @@ void lk_module_dispose_graph(JSContext *ctx)
     lk_module_clear(ctx);
 }
 
+void lk_module_set_current_realm(JSContext *ctx, JSContext *(*current)(JSContext *ctx))
+{
+    module_classes(JS_GetRuntime(ctx))->current_realm = current;
+}
+
 void lk_module_set_file_realm(JSContext *ctx, JSContext *file)
 {
     module_classes(JS_GetRuntime(ctx))->file_realm = file;
@@ -4629,7 +4650,7 @@ static JSValue module_resolved_or_thrown(JSContext *ctx, LkValue result)
 
 static JSValue module_call_resolve_filename(JSContext *ctx, ModuleState *state, JSValueConst specifier, JSValueConst parent, JSValueConst options, bool is_for_require)
 {
-    JSValueConst override = state->values[MODULE_RESOLVE_FILENAME];
+    JSValueConst override = module_settings(ctx)[MODULE_RESOLVE_FILENAME];
     if (!JS_IsFunction(ctx, override))
         return JS_ThrowTypeError(ctx, "Module._resolveFilename is not a function");
     JSValue constructor = module_builtin_named(ctx, "node:module");
@@ -4696,7 +4717,7 @@ static JSValue module_resolve_for_require(JSContext *ctx, ModuleState *state, JS
     JSValue virtual_key = module_resolve_virtual(ctx, specifier, from);
     if (!JS_IsUndefined(virtual_key))
         return virtual_key;
-    if (!is_esm && !JS_IsUndefined(state->values[MODULE_RESOLVE_FILENAME]))
+    if (!is_esm && !JS_IsUndefined(module_settings(ctx)[MODULE_RESOLVE_FILENAME]))
         return module_call_resolve_filename(ctx, state, specifier, parent, options, !is_user_resolve);
     if (!is_esm && !JS_IsUndefined(paths) && !JS_IsNull(paths) && !(JS_IsString(specifier) && module_text_is_builtin(ctx, specifier, "")))
         return module_resolve_with_paths(ctx, specifier, from, paths, is_user_resolve);
@@ -5172,7 +5193,7 @@ static LkValue module_overridable_require_host(JSContext *ctx, LkCallFrame *fram
 static LkValue module_require_host(JSContext *ctx, LkCallFrame *frame)
 {
     ModuleState *state = module_state(ctx);
-    JSValueConst override = state->values[MODULE_OVERRIDABLE_REQUIRE];
+    JSValueConst override = module_settings(ctx)[MODULE_OVERRIDABLE_REQUIRE];
     if (JS_IsUninitialized(override))
         return module_overridable_require_host(ctx, frame);
     return Bun__JSValue__call(ctx, lk_own(ctx, js_dup(override)), frame->this_value, frame->argc, frame->argv);
@@ -5294,6 +5315,7 @@ static LkValue module_compile_host(JSContext *ctx, LkCallFrame *frame)
     JSValueConst module = lk_decode(frame->this_value);
     if (!module_instance(ctx, module))
         return LK_UNDEFINED;
+    ctx = module_caller_ctx(ctx);
     ModuleState *state = module_state(ctx);
     JSValue text = JS_ToString(ctx, module_argument(frame, 0));
     JSValue filename = JS_IsException(text) ? text : JS_ToString(ctx, module_argument(frame, 1));
@@ -5303,10 +5325,10 @@ static LkValue module_compile_host(JSContext *ctx, LkCallFrame *frame)
         return LK_EMPTY;
     }
     JSValue code;
-    if (JS_IsUndefined(state->values[MODULE_WRAPPER_BEFORE]))
+    if (JS_IsUndefined(module_settings(ctx)[MODULE_WRAPPER_BEFORE]))
         code = JS_ConcatString(ctx, JS_ConcatString(ctx, JS_NewString(ctx, MODULE_WRAPPER_START), text), JS_NewString(ctx, "\n" MODULE_WRAPPER_END));
     else
-        code = JS_ConcatString(ctx, JS_ConcatString(ctx, js_dup(state->values[MODULE_WRAPPER_BEFORE]), text), js_dup(state->values[MODULE_WRAPPER_AFTER]));
+        code = JS_ConcatString(ctx, JS_ConcatString(ctx, js_dup(module_settings(ctx)[MODULE_WRAPPER_BEFORE]), text), js_dup(module_settings(ctx)[MODULE_WRAPPER_AFTER]));
     JSValue dirname = JS_IsException(code) ? code : module_node_dirname(ctx, module_argument(frame, 1));
     bool succeeded = !JS_IsException(dirname) && module_object_evaluate(ctx, state, module, code, NULL, filename, filename, dirname);
     if (!JS_IsException(dirname))
@@ -6050,24 +6072,25 @@ LkValue createOriginalRequireFunction(JSContext *ctx)
 
 JSValue lk_module_overridable_require(JSContext *ctx)
 {
+    ctx = lk_context_host(ctx);
     ModuleState *state = module_state(ctx);
-    if (JS_IsUninitialized(state->values[MODULE_OVERRIDABLE_REQUIRE])) {
+    if (JS_IsUninitialized(module_settings(ctx)[MODULE_OVERRIDABLE_REQUIRE])) {
         JSValue function = lk_new_host_function(ctx, "require", 1, module_overridable_require_host, false);
         if (JS_IsException(function))
             return function;
         module_value_set(ctx, state, MODULE_OVERRIDABLE_REQUIRE, function);
     }
-    return js_dup(state->values[MODULE_OVERRIDABLE_REQUIRE]);
+    return js_dup(module_settings(ctx)[MODULE_OVERRIDABLE_REQUIRE]);
 }
 
 void lk_module_set_overridable_require(JSContext *ctx, JSValueConst function)
 {
-    module_value_set(ctx, module_state(ctx), MODULE_OVERRIDABLE_REQUIRE, js_dup(function));
+    module_value_set(ctx, module_state(lk_context_host(ctx)), MODULE_OVERRIDABLE_REQUIRE, js_dup(function));
 }
 
 void lk_module_set_resolve_filename(JSContext *ctx, JSValueConst function)
 {
-    module_value_set(ctx, module_state(ctx), MODULE_RESOLVE_FILENAME, js_dup(function));
+    module_value_set(ctx, module_state(lk_context_host(ctx)), MODULE_RESOLVE_FILENAME, js_dup(function));
 }
 
 bool lk_module_set_wrapper(JSContext *ctx, JSValueConst start, JSValueConst end)
@@ -6081,7 +6104,7 @@ bool lk_module_set_wrapper(JSContext *ctx, JSValueConst start, JSValueConst end)
     if (succeeded && !is_default && module_refuses_strings(ctx))
         succeeded = false;
     if (succeeded) {
-        ModuleState *state = module_state(ctx);
+        ModuleState *state = module_state(lk_context_host(ctx));
         module_value_set(ctx, state, MODULE_WRAPPER_BEFORE, is_default ? JS_UNDEFINED : js_dup(first));
         module_value_set(ctx, state, MODULE_WRAPPER_AFTER, is_default ? JS_UNDEFINED : js_dup(second));
     }
