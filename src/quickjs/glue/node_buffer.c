@@ -100,7 +100,7 @@ LkValue JSBuffer__prototype(JSContext *ctx);
 LkValue lk_node_buffer_constructor(JSContext *ctx);
 LkValue lk_node_buffer_string_decoder(JSContext *ctx);
 void lk_node_buffer_set_inspect_max_bytes(JSContext *ctx, double max);
-bool lk_node_buffer_install(JSContext *ctx);
+LkValue getBufferConstructor(JSContext *ctx);
 LkValue lk_native_module_NodeStringDecoder(JSContext *ctx);
 
 typedef struct NodeBufferDecoder {
@@ -919,15 +919,10 @@ LkValue lk_node_buffer_string_decoder(JSContext *ctx)
     return lk_own(ctx, js_dup(realm->decoder_constructor));
 }
 
-static LkValue node_buffer_natives_buffer(JSContext *ctx, LkCallFrame *frame)
+/// `Buffer` of `globalThis` and of `$natives`.
+LkValue getBufferConstructor(JSContext *ctx)
 {
     return lk_node_buffer_constructor(ctx);
-}
-
-bool lk_node_buffer_install(JSContext *ctx)
-{
-    JSValue getter = lk_new_host_function(ctx, "get Buffer", 0, node_buffer_natives_buffer, false);
-    return node_buffer_define_getter(ctx, lk_decode(lk_builtins_natives(ctx)), "Buffer", getter, JS_PROP_CONFIGURABLE);
 }
 
 LkValue lk_native_module_NodeStringDecoder(JSContext *ctx)
