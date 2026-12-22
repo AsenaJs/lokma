@@ -74,7 +74,6 @@ public:
     bool checkPrivateKey(const KeyObject&);
     bool verify(const KeyObject&);
     JSC::JSObject* toLegacyObject(JSGlobalObject*);
-    static JSObject* toLegacyObject(ncrypto::X509View view, JSGlobalObject*);
 
     // Certificate data access methods
     static JSValue getKeyUsage(ncrypto::X509View view, JSGlobalObject*);

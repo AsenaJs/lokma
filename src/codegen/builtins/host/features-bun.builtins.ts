@@ -515,8 +515,8 @@ export default b.declarations(
       "usePsk",
     ),
     ...nativeBindings(
-      "NewCppFunction",
-      "NodeTLS.cpp",
+      "Bindgen",
+      "node_tls_certificates.bind.ts",
       "getBundledRootCertificates",
       "getExtraCACertificates",
       "getOpenSSLDefaultCertificates",

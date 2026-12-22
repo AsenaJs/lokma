@@ -685,8 +685,14 @@ export class IntegerType extends PrimitiveType {
   protected get cppName(): string {
     return this.info.cpp;
   }
+  get conversion(): string {
+    return this.#conversion;
+  }
+  get allowsBigInt(): boolean {
+    return this.#allowBigInt;
+  }
   /** What a default has to be within. */
-  protected get range(): readonly [min: number | bigint, max: number | bigint] {
+  get range(): readonly [min: number | bigint, max: number | bigint] {
     return [this.info.min, this.info.max];
   }
   toCpp(value: unknown): string {
@@ -812,7 +818,7 @@ export class RangeType extends IntegerType {
     this.modifier = modifier;
     this.#range = [min, max];
   }
-  protected get range() {
+  get range() {
     return this.#range;
   }
   get parameterType(): ParameterType {
@@ -1458,8 +1464,11 @@ export class BytesType extends Type {
     assert(shared === "borrowed" || held !== "pinned", 'held: "pinned" pins a shared buffer; it does not copy one');
     assert(held !== "pinned" || !from.includes("blob"), 'held: "pinned" does not take a Blob');
   }
+  get options(): Readonly<Required<BytesOptions>> {
+    return this.#options;
+  }
   /** C++ converts a string to UTF-8 in the frame. Otherwise Rust gets the string. */
-  get #isView(): boolean {
+  get isView(): boolean {
     const { held, string } = this.#options;
     return string === "utf8" && (held === "borrowed" || held === "handle");
   }
@@ -1476,7 +1485,7 @@ export class BytesType extends Type {
     };
     const members = Object.entries(options).flatMap(([name, value]) => (value ? [`.${name} = true`] : []));
     const takesString = options.fromString || options.toStringOtherwise;
-    const sink = !this.#isView ? "JSBlobOrStringOrBuffer" : takesString ? "JSBytesView" : "JSBlobOrBufferView";
+    const sink = !this.isView ? "JSBlobOrStringOrBuffer" : takesString ? "JSBytesView" : "JSBlobOrBufferView";
     return `Bun::Bindgen::IDLBytes<Bun::Bindgen::${sink}, Bun::Bindgen::BytesOptions { ${members.join(", ")} }>`;
   }
   get tsType(): string {
@@ -1526,21 +1535,24 @@ export class BytesType extends Type {
   get convertsInPlace(): boolean {
     return true;
   }
-  cppConvertInto(target: string, value: string, ctx: string, name: string, failure: string): string {
+  /** What it takes without `ToString`, as the message says it. */
+  get expectation(): string {
     const spelling = { string: ["a string"], buffer: ["ArrayBuffer", "ArrayBufferView"], blob: ["Blob"] };
     const expected = (["string", "buffer", "blob"] as const)
       .filter(kind => this.#options.from.includes(kind))
       .flatMap(kind => spelling[kind]);
     if (!this.#options.from.includes("string")) expected[0] = `${/^A/.test(expected[0]) ? "an" : "a"} ${expected[0]}`;
     const last = expected.pop();
-    const list = expected.length > 0 ? `${expected.join(", ")} or ${last}` : last!;
+    return expected.length > 0 ? `${expected.join(", ")} or ${last}` : last!;
+  }
+  cppConvertInto(target: string, value: string, ctx: string, name: string, failure: string): string {
     return cppReturnIfFailed(
-      `WebCore::Converter<${this.idlType}>::convertInto(*globalObject, ${value}, ${ctx}, ${target}, ${asciiLiteral(list)})`,
+      `WebCore::Converter<${this.idlType}>::convertInto(*globalObject, ${value}, ${ctx}, ${target}, ${asciiLiteral(this.expectation)})`,
       failure,
     );
   }
   cppReadLast(target: string, value: string): string[] {
-    if (!this.#isView) return [];
+    if (!this.isView) return [];
     if (this.#options.shared === "copied")
       return [
         `Bun::Bindgen::BytesCopy ${target}Copy;`,
@@ -1552,11 +1564,11 @@ export class BytesType extends Type {
     return this.#options.held === "borrowed" ? [`${target}.read(${value});`] : [];
   }
   layout(): Layout {
-    const converted = this.#isView ? { size: 16, align: 8 } : { size: 8, align: 8 };
+    const converted = this.isView ? { size: 16, align: 8 } : { size: 8, align: 8 };
     return this.passesValue ? structLayout([converted, { size: 8, align: 8 }]) : converted;
   }
   rustExternType(): string {
-    const converted = `bindgen::extern_types::Extern${this.#isView ? "Bytes" : "String"}`;
+    const converted = `bindgen::extern_types::Extern${this.isView ? "Bytes" : "String"}`;
     return this.passesValue ? `bindgen::extern_types::ExternWithValue<${converted}>` : converted;
   }
   /** What the body gets, and the expression that makes it of `argument`. */
