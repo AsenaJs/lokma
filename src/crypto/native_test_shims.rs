@@ -17,10 +17,14 @@ unsafe fn input<'a, T>(start: *const T, len: usize) -> &'a [T] {
     }
 }
 
+/// Zeroes the memory first, which can be the unused capacity of a vector.
 unsafe fn output<'a>(start: *mut u8, len: usize) -> &'a mut [u8] {
     match len {
         0 => &mut [],
-        _ => unsafe { core::slice::from_raw_parts_mut(start, len) },
+        _ => unsafe {
+            start.write_bytes(0, len);
+            core::slice::from_raw_parts_mut(start, len)
+        },
     }
 }
 

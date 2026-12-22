@@ -4,7 +4,7 @@ use bun_boringssl_sys::{ClearErrorOnReturn, X25519_SHARED_KEY_LEN, hkdf, pbkdf2_
 use bun_core::SensitiveBytes;
 
 use super::error::{INVALID_FOR_KEY, NAMED_CURVE_MISMATCH, ensure};
-use super::{CryptoKey, Error, ErrorKind, NormalizedAlgorithm, Params, Result};
+use super::{Algorithm, CryptoKey, Error, ErrorKind, NormalizedAlgorithm, Params, Result};
 use crate::ec::NamedCurve;
 use crate::key::KeyObjectData;
 
@@ -33,18 +33,19 @@ fn check_kdf_derive_bits(params: &Params, length: Option<u32>) -> Result<()> {
     }
 }
 
-/// What `SubtleCrypto.supports()` says.
-pub fn can_derive_bits(params: &Params, length: Option<u32>) -> bool {
-    match params {
+/// What `SubtleCrypto.supports()` says, for parameters that nobody has validated.
+pub fn can_derive_bits(normalized: &NormalizedAlgorithm, length: Option<u32>) -> bool {
+    match &normalized.params {
         Params::Hkdf { .. } | Params::Pbkdf2 { .. } => {
             length.is_some_and(|length| length != 0 && length % 8 == 0)
         }
         Params::EcdhKeyDerive { public } => {
-            let max_length = match public.named_curve() {
-                None => X25519_SHARED_KEY_LEN as u32 * 8,
-                Some(NamedCurve::P256) => 256,
-                Some(NamedCurve::P384) => 384,
-                Some(NamedCurve::P521) => 528,
+            let max_length = match (normalized.identifier, public.named_curve()) {
+                (Algorithm::X25519, _) => X25519_SHARED_KEY_LEN as u32 * 8,
+                (_, None) => return false,
+                (_, Some(NamedCurve::P256)) => 256,
+                (_, Some(NamedCurve::P384)) => 384,
+                (_, Some(NamedCurve::P521)) => 528,
             };
             length.is_none_or(|length| length <= max_length)
         }

@@ -334,7 +334,8 @@ fn cipher_errors() {
             }
         }
     }
-    let key = secret(AesCbc);
+    let usages = all_usages(AesCbc);
+    let key = import(KeyFormat::Raw, &[0; 16], &plain(AesCbc), true, usages).unwrap();
     for (name, data) in [
         ("short", &[0; 4][..]),
         ("empty", &[]),
@@ -704,14 +705,15 @@ fn sign_errors() {
             },
         )
     };
-    let context = |length| {
+    let context_of = |identifier, length| {
         with(
-            MlDsa44,
+            identifier,
             Params::Context {
                 context: secret_bytes(&vec![0; length]),
             },
         )
     };
+    let context = |length| context_of(MlDsa44, length);
     let algorithms: [(Algorithm, &dyn Fn() -> NormalizedAlgorithm); 5] = [
         (RsassaPkcs1V15, &|| plain(RsassaPkcs1V15)),
         (RsaPss, &|| pss(32)),
@@ -735,7 +737,8 @@ fn sign_errors() {
         table.row(
             format_args!("{name} verify what is no signature"),
             SignOperation::new(SignMode::Verify, normalized(), &public)
-                .and_then(|it| it.verify(&[0; 4], &[0; 4])),
+                .and_then(|it| it.verify(&[0; 4], &[0; 4]))
+                .map(|is_valid| assert!(!is_valid, "{name}")),
             OK,
         );
     }
@@ -765,7 +768,7 @@ fn sign_errors() {
     );
     table.row(
         "ML-DSA sign with another algorithm, long context",
-        SignOperation::new(SignMode::Sign, plain(MlDsa65), &private),
+        SignOperation::new(SignMode::Sign, context_of(MlDsa65, 256), &private),
         access("Key algorithm mismatch"),
     );
 
@@ -786,7 +789,8 @@ fn sign_errors() {
         table.row(
             format_args!("RSA-PSS verify with salt {salt_length}"),
             SignOperation::new(SignMode::Verify, pss(salt_length), &public)
-                .and_then(|it| it.verify(&[0; 128], b"abc")),
+                .and_then(|it| it.verify(&[0; 128], b"abc"))
+                .map(|is_valid| assert!(!is_valid, "{salt_length}")),
             OK,
         );
     }
@@ -1003,13 +1007,33 @@ fn derive_bits_errors() {
 fn supported_derive_lengths() {
     for params in [pbkdf2(0), hkdf_params(4)] {
         for (length, expected) in [(None, false), (Some(0), false), (Some(7), false)] {
-            assert_eq!(
-                can_derive_bits(&params.params, length),
-                expected,
-                "{length:?}"
-            );
+            assert_eq!(can_derive_bits(&params, length), expected, "{length:?}");
         }
-        assert!(can_derive_bits(&params.params, Some(8 * 255 * 32 + 8)));
+        assert!(can_derive_bits(&params, Some(8 * 255 * 32 + 8)));
+    }
+    let (p256, _) = pair(Ecdh);
+    let (p384, _) = pair_of(&ec(Ecdh, NamedCurve::P384));
+    let (x25519, _) = pair(X25519);
+    let (rsa, _) = pair(RsaPss);
+    for (identifier, public, length, expected) in [
+        (Ecdh, &p256, None, true),
+        (Ecdh, &p256, Some(256), true),
+        (Ecdh, &p256, Some(257), false),
+        (Ecdh, &p384, Some(384), true),
+        (Ecdh, &p384, Some(385), false),
+        (Ecdh, &x25519, Some(128), false),
+        (Ecdh, &x25519, None, false),
+        (Ecdh, &rsa, Some(128), false),
+        (X25519, &x25519, Some(256), true),
+        (X25519, &x25519, Some(257), false),
+        (X25519, &p384, Some(320), false),
+    ] {
+        assert_eq!(
+            can_derive_bits(&ecdh(identifier, public), length),
+            expected,
+            "{} {length:?}",
+            identifier.name()
+        );
     }
 }
 
