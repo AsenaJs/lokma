@@ -47,7 +47,7 @@ pub(super) fn alloc(global: &JSGlobalObject, args: Args) -> JsResult<JSValue> {
 
     let buffer = engine::zeroed(global, length)?;
     let value = args.get(1);
-    if value.is_string() {
+    if value.is_string_literal() {
         let encoding = if args.count() > 2 {
             optional_encoding(global, args.get(2))?
         } else {
@@ -133,11 +133,11 @@ fn string_byte_length(
 pub(super) fn byte_length(global: &JSGlobalObject, args: Args) -> JsResult<JSValue> {
     let value = args.get(0);
     let mut encoding = Encoding::Utf8;
-    if args.count() > 1 && args.get(1).is_string() {
+    if args.count() > 1 && args.get(1).is_string_literal() {
         let name = args.get(1).to_js_string_view(global)?;
         encoding = encoding_named(&name).unwrap_or(encoding);
     }
-    let length = if value.is_string() {
+    let length = if value.is_string_literal() {
         string_byte_length(global, value, encoding)?
     } else if let Some(buffer) = value.as_array_buffer(global) {
         buffer.byte_len
@@ -333,7 +333,7 @@ pub(super) fn copy_bytes_from(global: &JSGlobalObject, args: Args) -> JsResult<J
 
 pub(super) fn is_encoding(global: &JSGlobalObject, args: Args) -> JsResult<JSValue> {
     let value = args.get(0);
-    if !value.is_string() {
+    if !value.is_string_literal() {
         return Ok(JSValue::js_boolean(false));
     }
     let name = value.to_js_string_view(global)?;
@@ -373,7 +373,7 @@ pub(super) fn from_text(
 fn from_string(global: &JSGlobalObject, value: JSValue, encoding: JSValue) -> JsResult<JSValue> {
     let text = value.to_js_string_view(global)?;
     let mut chosen = Encoding::Utf8;
-    if encoding.is_string() {
+    if encoding.is_string_literal() {
         let name = encoding.to_js_string_view(global)?;
         chosen = match encoding_named(&name) {
             Some(encoding) => encoding,
@@ -443,7 +443,7 @@ pub(super) fn buffer(global: &JSGlobalObject, args: Args) -> JsResult<JSValue> {
     }
     let value = args.get(0);
     if value.is_any_int() {
-        if args.get(1).is_string() {
+        if args.get(1).is_string_literal() {
             return Err(errors::invalid_arg_type(global, "string", "string", value));
         }
         let size = value.as_number();

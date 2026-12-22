@@ -371,7 +371,7 @@ fn parse_encoding_name(
     if let Some(encoding) = encoding_named(name) {
         return Ok(encoding);
     }
-    if validate && !original.is_string() {
+    if validate && !original.is_string_literal() {
         return Err(errors::invalid_arg_type(
             global, "encoding", "string", original,
         ));
@@ -390,7 +390,7 @@ fn optional_encoding(global: &JSGlobalObject, value: JSValue) -> JsResult<Encodi
         return Ok(Encoding::Utf8);
     }
     let name = value.to_js_string_view(global)?;
-    if value.is_string() && name.is_empty() {
+    if value.is_string_literal() && name.is_empty() {
         return Ok(Encoding::Utf8);
     }
     parse_encoding_name(global, &name, value, true)

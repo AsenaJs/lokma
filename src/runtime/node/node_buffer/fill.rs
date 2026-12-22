@@ -19,18 +19,18 @@ pub(super) fn fill(global: &JSGlobalObject, this: JSValue, args: Args) -> JsResu
     let mut end_value = args.get(2);
     let mut encoding_value = args.get(3);
 
-    if value.is_string() {
-        if offset_value.is_undefined() || offset_value.is_string() {
+    if value.is_string_literal() {
+        if offset_value.is_undefined() || offset_value.is_string_literal() {
             encoding_value = offset_value;
             offset_value = JSValue::UNDEFINED;
             end_value = JSValue::UNDEFINED;
-        } else if end_value.is_string() {
+        } else if end_value.is_string_literal() {
             encoding_value = end_value;
             end_value = JSValue::UNDEFINED;
         }
     }
 
-    let chosen = if value.is_string() {
+    let chosen = if value.is_string_literal() {
         optional_encoding(global, encoding_value)?
     } else {
         Encoding::Utf8
@@ -53,7 +53,7 @@ pub(super) fn fill(global: &JSGlobalObject, this: JSValue, args: Args) -> JsResu
         View,
         Byte(u8),
     }
-    let source = if value.is_string() {
+    let source = if value.is_string_literal() {
         Source::Text(value.to_js_string_view(global)?)
     } else if let Some(source) = view_of(global, value) {
         if source.byte_len == 0 {

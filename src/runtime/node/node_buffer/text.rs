@@ -220,7 +220,7 @@ pub(super) fn strict_write<const ENCODING: u8>(
         }
     };
 
-    if !string.is_string() {
+    if !string.is_string_literal() {
         return Err(global
             .err(
                 bun_jsc::ErrorCode::INVALID_ARG_TYPE,
@@ -251,7 +251,7 @@ pub(super) fn clamping_write<const ENCODING: u8>(
     let string = args.get(0);
     let offset_value = args.get(1);
     let length_value = args.get(2);
-    if !string.is_string() {
+    if !string.is_string_literal() {
         return Err(global
             .err(
                 bun_jsc::ErrorCode::INVALID_ARG_TYPE,
@@ -292,7 +292,7 @@ pub(super) fn clamping_write<const ENCODING: u8>(
 }
 
 fn validate_string(global: &JSGlobalObject, value: JSValue) -> JsResult<()> {
-    if value.is_string() {
+    if value.is_string_literal() {
         return Ok(());
     }
     Err(errors::invalid_arg_type(global, "string", "string", value))
@@ -315,7 +315,7 @@ pub(super) fn write(global: &JSGlobalObject, this: JSValue, args: Args) -> JsRes
 
     let offset;
     let mut length;
-    if length_value.is_undefined() && offset_value.is_string() {
+    if length_value.is_undefined() && offset_value.is_string_literal() {
         let text = string.to_js_string_view(global)?;
         let chosen = parse_encoding(global, offset_value, false)?;
         if is_detached(global, this) {
@@ -329,7 +329,7 @@ pub(super) fn write(global: &JSGlobalObject, this: JSValue, args: Args) -> JsRes
         let remaining = byte_length - offset;
         if length_value.is_undefined() {
             length = remaining;
-        } else if length_value.is_string() {
+        } else if length_value.is_string_literal() {
             encoding_value = length_value;
             length = remaining;
         } else {

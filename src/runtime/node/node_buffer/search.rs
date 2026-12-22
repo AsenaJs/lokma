@@ -253,7 +253,7 @@ fn position_of(
     let mut end_value = args.get(2);
     let mut encoding_value = args.get(3);
 
-    if end_value.is_string() {
+    if end_value.is_string_literal() {
         encoding_value = end_value;
         end_value = JSValue::UNDEFINED;
     }
@@ -266,7 +266,7 @@ fn position_of(
     }
 
     let mut byte_offset = f64::NAN;
-    if byte_offset_value.is_string() {
+    if byte_offset_value.is_string_literal() {
         encoding_value = byte_offset_value;
     } else {
         byte_offset = to_number(global, byte_offset_value)?;
@@ -300,7 +300,7 @@ fn position_of(
         }
     }
 
-    if value.is_string() {
+    if value.is_string_literal() {
         let Some(chosen) = chosen else {
             let name = encoding_name.unwrap_or_default();
             return Err(errors::unknown_encoding(global, &name));

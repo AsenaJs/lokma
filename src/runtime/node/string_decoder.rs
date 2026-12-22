@@ -54,7 +54,7 @@ fn encoding_of(global: &JSGlobalObject, value: JSValue) -> JsResult<Encoding> {
     }
     let name = value.to_js_string_view(global)?;
     match encoding_named(&name) {
-        Some(encoding) if value.is_string() => Ok(encoding),
+        Some(encoding) if value.is_string_literal() => Ok(encoding),
         _ => Err(unknown_encoding(global, &name)),
     }
 }
@@ -163,7 +163,7 @@ pub(crate) fn write<'a>(
         return Err(not_enough_arguments(global));
     };
     if view_of(global, buffer).is_none() || is_detached(global, buffer) {
-        if buffer.is_string() {
+        if buffer.is_string_literal() {
             return Ok(buffer);
         }
         return Err(invalid_arg_type(
