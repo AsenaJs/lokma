@@ -2,35 +2,18 @@
 // JavaScriptCore heap directly.
 #include "root.h"
 
-#include "ErrorCode.h"
 #include "NodeV8.h"
 #include "ZigGlobalObject.h"
 
 #include <JavaScriptCore/JSArray.h>
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/JSObject.h>
-#include <JavaScriptCore/JSString.h>
 #include <JavaScriptCore/ObjectConstructor.h>
 #include <wtf/StdLibExtras.h>
 
 namespace Bun {
 
 using namespace JSC;
-
-// v8.isStringOneByteRepresentation() asks whether the engine is storing the
-// string with one byte per character. JSC's JSString::is8Bit() answers exactly
-// that question, so this is a faithful mapping rather than a content scan.
-JSC_DEFINE_HOST_FUNCTION(functionIsStringOneByteRepresentation, (JSGlobalObject * globalObject, CallFrame* callFrame))
-{
-    auto& vm = JSC::getVM(globalObject);
-    auto scope = DECLARE_THROW_SCOPE(vm);
-
-    JSValue argument = callFrame->argument(0);
-    if (!argument.isString())
-        return Bun::ERR::INVALID_ARG_TYPE(scope, globalObject, "content"_s, "string"_s, argument);
-
-    return JSValue::encode(jsBoolean(asString(argument)->is8Bit()));
-}
 
 static GCProfilerObserver& ensureGCProfilerObserver(JSGlobalObject* globalObject)
 {
@@ -98,7 +81,6 @@ JSC::JSValue createNodeV8Binding(JSC::JSGlobalObject* globalObject)
 {
     auto& vm = JSC::getVM(globalObject);
     JSC::JSObject* object = JSC::constructEmptyObject(vm, globalObject->nullPrototypeObjectStructure());
-    object->putDirectNativeFunction(vm, globalObject, JSC::Identifier::fromString(vm, "isStringOneByteRepresentation"_s), 1, functionIsStringOneByteRepresentation, ImplementationVisibility::Public, JSC::NoIntrinsic, 0);
     object->putDirectNativeFunction(vm, globalObject, JSC::Identifier::fromString(vm, "startGCProfiler"_s), 0, functionStartGCProfiler, ImplementationVisibility::Public, JSC::NoIntrinsic, 0);
     object->putDirectNativeFunction(vm, globalObject, JSC::Identifier::fromString(vm, "stopGCProfiler"_s), 1, functionStopGCProfiler, ImplementationVisibility::Public, JSC::NoIntrinsic, 0);
     object->putDirectNativeFunction(vm, globalObject, JSC::Identifier::fromString(vm, "discardGCProfiler"_s), 1, functionDiscardGCProfiler, ImplementationVisibility::Public, JSC::NoIntrinsic, 0);
