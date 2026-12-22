@@ -450,6 +450,18 @@ function defineInterface(
   });
 }
 
+/** ERR_INVALID_ARG_TYPE for an argument of a class. Its text is that of native code, not that of node. */
+function wrongType(name: string, type: string, value: unknown): Error {
+  const error = $ERR_INVALID_ARG_TYPE(name, type, value);
+  const { message } = error;
+  const start = `The "${name}" argument must be `;
+  const words = "an instance of";
+  if (message.slice(start.length, start.length + words.length) === words) {
+    error.message = `${start}of type${message.slice(start.length + words.length)}`;
+  }
+  return error;
+}
+
 /** For an interface that a program can construct, called without `new`. */
 function throwCalledWithoutNew(name: string): never {
   const error = $ERR_ILLEGAL_CONSTRUCTOR();
@@ -498,6 +510,7 @@ export default {
   createBrand,
   defineMember,
   defineInterface,
+  wrongType,
   throwCalledWithoutNew,
   throwIllegalConstructor,
 };

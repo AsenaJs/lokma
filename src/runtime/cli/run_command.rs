@@ -1351,6 +1351,7 @@ impl Run<'_> {
 
         Self::add_conditional_globals(global, ctx);
 
+        #[cfg(not(bun_no_code_tools))]
         if ctx.runtime_options.eval.reads_configuration {
             bun_removable_features::removable_body_behind_value!(Tools, {
                 crate::read_ahead::enable(vm, true);

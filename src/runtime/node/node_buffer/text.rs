@@ -1,6 +1,7 @@
 //! Strings from buffers and into buffers: `toString`, `write`, their `*Slice` and `*Write` forms,
 //! `slice` and `inspect`.
 
+use bun_core::string::WTF_STRING_MAX_LENGTH;
 use bun_jsc::{JSGlobalObject, JSValue, JsError, JsResult, StringJsc as _};
 use bun_node_buffer::{adjust_slice_offset, inspect_bytes};
 
@@ -14,8 +15,6 @@ use super::{
     Args, encoding_from_byte, is_detached, parse_encoding, receiver, to_length, to_number,
     validate_integer, view_now, view_of,
 };
-
-const STRING_MAX_LENGTH: usize = i32::MAX as usize;
 
 fn empty_string(global: &JSGlobalObject) -> JsResult<JSValue> {
     Ok(JSValue::js_empty_string(global))
@@ -31,9 +30,10 @@ pub(crate) fn bytes_to_value(
         return empty_string(global);
     }
     let limit = match chosen {
-        Encoding::Hex => STRING_MAX_LENGTH / 2,
-        Encoding::Base64 | Encoding::Base64url => (STRING_MAX_LENGTH / 4) * 3,
-        _ => STRING_MAX_LENGTH,
+        Encoding::Hex => WTF_STRING_MAX_LENGTH / 2,
+        Encoding::Base64 | Encoding::Base64url => (WTF_STRING_MAX_LENGTH / 4) * 3,
+        Encoding::Latin1 | Encoding::Ascii => WTF_STRING_MAX_LENGTH,
+        _ => i32::MAX as usize,
     };
     if bytes.len() > limit {
         return Err(global.throw_string_too_long());

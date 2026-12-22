@@ -1,7 +1,7 @@
 use core::fmt;
 
 use bun_jsc::bindgen::{JsLocal, JsScope};
-use bun_jsc::cpp::JSMockFunction__getCalls as calls_of;
+use crate::test_runner::mock::calls_of;
 use bun_jsc::{JSGlobalObject, JSValue, JsError, JsResult, js_error_to_write_error};
 
 use super::Expect;

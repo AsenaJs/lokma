@@ -82,7 +82,6 @@ LkValue lk_builtin_module(JSContext *ctx, uint32_t id);
 LkValue lk_builtin_function(JSContext *ctx, const char *name);
 
 void lk_plugins_clear(JSContext *ctx);
-void lk_napi_move_environments(JSContext *to, JSContext *from);
 void lk_process_share_env(JSContext *to, JSContext *from);
 const void *lk_module_graph_context(JSContext *ctx);
 bool lk_buffer_is_inspect_function(LkValue value);
@@ -103,20 +102,20 @@ LkValue createJSDOMFileConstructor(JSContext *ctx);
 /// value, `A(name, flags, create)` one that another entry or this file declares, `O(name, flags, object)` an object of
 /// the realm, `C(name, flags)` the class that bindgen gives with `get<name>Constructor`.
 #define VM_GLOBALS(F, S, V, A, O, C)                                           \
-    F(addEventListener, 2, jsAddEventListener)                                 \
-    F(alert, 1, jsAlert)                                                       \
-    F(atob, 1, jsAtob)                                                         \
+    F(addEventListener, 2, bindgen_GlobalScope_jsAddEventListener)             \
+    F(alert, 1, bindgen_Prompt_jsAlert)                                        \
+    F(atob, 1, bindgen_TextObject_jsAtob)                                      \
     S(btoa, 1, vm_btoa)                                                        \
     F(clearImmediate, 1, functionClearImmediate)                               \
     F(clearInterval, 1, functionClearInterval)                                 \
     F(clearTimeout, 1, functionClearTimeout)                                   \
-    F(confirm, 1, jsConfirm)                                                   \
-    F(dispatchEvent, 1, jsDispatchEvent)                                       \
+    F(confirm, 1, bindgen_Prompt_jsConfirm)                                    \
+    F(dispatchEvent, 1, bindgen_GlobalScope_jsDispatchEvent)                   \
     V(fetch, VM_CALLABLE, constructBunFetchObject)                             \
-    F(postMessage, 1, jsPostMessage)                                           \
-    F(prompt, 1, jsPrompt)                                                     \
+    F(postMessage, 1, bindgen_Worker_jsPostMessage)                            \
+    F(prompt, 1, bindgen_Prompt_jsPrompt)                                      \
     S(queueMicrotask, 1, vm_queue_microtask)                                   \
-    F(removeEventListener, 2, jsRemoveEventListener)                           \
+    F(removeEventListener, 2, bindgen_GlobalScope_jsRemoveEventListener)       \
     S(reportError, 1, vm_report_error)                                         \
     V(setImmediate, VM_CALLABLE, createSetImmediateFunction)                   \
     V(setInterval, VM_CALLABLE, createSetIntervalFunction)                     \
@@ -1123,7 +1122,7 @@ static size_t vm_stack_reserve(size_t room)
 }
 
 /// Lets JavaScript use the stack of this thread up to what native code needs when it is called from the deepest frame.
-static void vm_measure_stack(JSRuntime *rt)
+void lk_measure_stack(JSRuntime *rt)
 {
     Bun__StackCheck__initialize();
     uintptr_t end = (uintptr_t)Bun__StackCheck__getMaxStack();
@@ -1139,7 +1138,7 @@ static void vm_measure_stack(JSRuntime *rt)
 void JSC__VM__getAPILock(JSRuntime *rt)
 {
     vm_runtime(rt)->locks++;
-    vm_measure_stack(rt);
+    lk_measure_stack(rt);
 }
 
 void JSC__VM__releaseAPILock(JSRuntime *rt)
@@ -1410,10 +1409,13 @@ static LkValue vm_btoa(JSContext *ctx, LkCallFrame *frame)
     }
     size_t length = (view.length + 2) / 3 * 4;
     JSString *encoded = NULL;
-    if (length > JS_STRING_LEN_MAX)
-        JS_ThrowOutOfMemory(ctx);
-    else
+    if (length > JS_STRING_LEN_MAX) {
+        JSValue error = lk_error_with_code(ctx, "ERR_STRING_TOO_LONG", "Cannot create a string longer than 1073741823 characters");
+        if (!JS_IsException(error))
+            JS_Throw(ctx, error);
+    } else {
         encoded = js_alloc_string(ctx, length, 0);
+    }
     if (encoded) {
         b64_encode(view.characters, view.length, (char *)str8(encoded), b64_enc);
         str8(encoded)[length] = 0;
@@ -2179,17 +2181,18 @@ JSContext *Zig__GlobalObject__create(int32_t context_id, bool mini_mode, bool ev
     vm->is_small = mini_mode;
     vm->is_for_eval = eval_mode && context_id != VM_CONTEXT_OF_MACROS && context_id <= 1;
     vm_begin_cycle(rt, vm);
-    vm_measure_stack(rt);
+    lk_measure_stack(rt);
     JS_SetCanBlock(rt, true);
     lk_promise_install(rt);
     return vm_create_realm(rt, context_id == VM_CONTEXT_OF_MACROS || context_id > 1 ? context_id : 1);
 }
 
+/// The realm of the next test file of `bun test --isolate`, in place of `old`. Addons outlive a realm: when unit `napi`
+/// can load one, it has to hand its environments on to the new realm here, before `old` is destroyed.
 JSContext *Zig__GlobalObject__createForTestIsolation(JSContext *old)
 {
     uint32_t identifier = Bun__Bindgen__DomContextNative__giveUpIdentifier(vm_realm(old)->dom_context);
     JSContext *ctx = vm_create_realm(old->rt, identifier);
-    lk_napi_move_environments(ctx, old);
     lk_process_share_env(ctx, old);
     lk_plugins_clear(old);
     lk_module_clear(old);

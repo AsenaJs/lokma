@@ -1,6 +1,7 @@
 /**
  * What a program and the streams find around them, as far as the tests of this folder need it: timers on a clock that
- * jumps, AbortController, DOMException, TextDecoder. It adds to the table that ../builtins/standins.js made.
+ * jumps, AbortController, DOMException, TextDecoder, Blob, ArrayBufferSink. It adds to the table that
+ * ../builtins/standins.js made. `rust` has the functions of glue/streams_bun.c.
  */
 (() => {
   "use strict";
@@ -158,7 +159,66 @@
     createForStream: () => new AbortController(),
     abortForStream: (controller, reason) => abort.call(controller, reason),
     signal: controller => signalOf.call(controller),
+    nextTick: (callback, value) => process.nextTick(callback, value),
+    finishBlobOfStream: (blob, type, facts) => void Object.assign(blob, { type, facts }),
   });
+
+  const bytesOf = chunk => {
+    if (typeof chunk === "string")
+      return Uint8Array.from(unescape(encodeURIComponent(chunk.toWellFormed())), c => c.charCodeAt());
+    if (ArrayBuffer.isView(chunk)) {
+      return chunk.buffer.detached ? new Uint8Array(0) : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    }
+    if (chunk instanceof ArrayBuffer) return new Uint8Array(chunk);
+    throw Object.assign(new TypeError("write() expects a string, ArrayBufferView, or ArrayBuffer"), {
+      code: chunk == null ? "ERR_STREAM_NULL_VALUES" : "ERR_INVALID_ARG_TYPE",
+    });
+  };
+  const joined = chunks => {
+    const all = new Uint8Array(chunks.reduce((sum, { length }) => sum + length, 0));
+    let at = 0;
+    for (const chunk of chunks) {
+      all.set(chunk, at);
+      at += chunk.length;
+    }
+    return all;
+  };
+  natives.Blob = globalThis.Blob = class Blob {
+    #bytes;
+    constructor(parts) {
+      this.#bytes = joined((parts ?? []).map(part => (part instanceof Blob ? part.#bytes : bytesOf(part)).slice()));
+    }
+    get size() {
+      return this.#bytes.length;
+    }
+    async text() {
+      return new natives.TextDecoder().decode(this.#bytes);
+    }
+  };
+  natives.FormData = class FormData {
+    static from(blob, contentType) {
+      return { blob, contentType };
+    }
+  };
+  standins.ArrayBufferSink = class ArrayBufferSink {
+    #chunks = [];
+    #asUint8Array = false;
+    start(options) {
+      this.#asUint8Array = options.asUint8Array;
+    }
+    write(chunk) {
+      const bytes = bytesOf(chunk).slice();
+      this.#chunks.push(bytes);
+      return bytes.length;
+    }
+    end() {
+      const all = joined(this.#chunks);
+      return this.#asUint8Array ? all : all.buffer;
+    }
+  };
+  for (const name of Object.keys(rust)) if (name.startsWith("readableStreamTo")) Bun[name] = rust[name];
+  /** The body that a Response makes of an async iterable. */
+  globalThis.bodyOf = iterable => rust.tagged(iterable)[1];
 
   /** The UTF-8 decoder of the Encoding standard, one byte at a time. */
   natives.TextDecoder = class TextDecoder {
@@ -168,6 +228,19 @@
     #lower = 0x80;
     #upper = 0xbf;
     #isFirst = true;
+    #fatal;
+    #ignoreBOM;
+    constructor(label = "utf-8", { fatal = false, ignoreBOM = false } = {}) {
+      if (!/^(utf-?8|unicode-1-1-utf-8)$/i.test(`${label}`.trim())) {
+        const error = new RangeError(`Unsupported encoding label "${label}"`);
+        throw Object.assign(error, { code: "ERR_ENCODING_NOT_SUPPORTED" });
+      }
+      this.#fatal = fatal;
+      this.#ignoreBOM = ignoreBOM;
+    }
+    get encoding() {
+      return "utf-8";
+    }
     #reset() {
       this.#needed = this.#seen = this.#codePoint = 0;
       this.#lower = 0x80;
@@ -182,8 +255,13 @@
             : new Uint8Array(input);
       let text = "";
       const emit = codePoint => {
-        if (!this.#isFirst || codePoint !== 0xfeff) text += String.fromCodePoint(codePoint);
+        if (!this.#isFirst || this.#ignoreBOM || codePoint !== 0xfeff) text += String.fromCodePoint(codePoint);
         this.#isFirst = false;
+      };
+      const replace = () => {
+        if (!this.#fatal) return emit(0xfffd);
+        const error = new TypeError("The encoded data was not valid for encoding utf-8");
+        throw Object.assign(error, { code: "ERR_ENCODING_INVALID_ENCODED_DATA" });
       };
       for (let i = 0; i < bytes.length; i++) {
         const byte = bytes[i];
@@ -198,10 +276,10 @@
             if (byte === 0xf0) this.#lower = 0x90;
             if (byte === 0xf4) this.#upper = 0x8f;
             [this.#needed, this.#codePoint] = [3, byte & 7];
-          } else emit(0xfffd);
+          } else replace();
         } else if (byte < this.#lower || byte > this.#upper) {
           this.#reset();
-          emit(0xfffd);
+          replace();
           i--;
         } else {
           [this.#lower, this.#upper] = [0x80, 0xbf];
@@ -214,11 +292,12 @@
         }
       }
       if (!stream) {
-        if (this.#needed > 0) emit(0xfffd);
+        if (this.#needed > 0) replace();
         this.#reset();
         this.#isFirst = true;
       }
       return text;
     }
   };
+  globalThis.TextDecoder = natives.TextDecoder;
 })();

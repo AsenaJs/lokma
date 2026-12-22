@@ -46,6 +46,10 @@ pub enum CommonStringsForRust {
     FetchOptionUnix = 31,
     FetchOptionVerbose = 32,
     FetchBasic = 33,
+    MockedFunction = 34,
+    MockResultReturn = 35,
+    MockResultThrow = 36,
+    MockResultIncomplete = 37,
 }
 
 unsafe extern "C" {
@@ -176,5 +180,25 @@ impl<'a> CommonStrings<'a> {
     #[inline]
     pub fn write(self) -> JSValue {
         CommonStringsForRust::Write.to_js(self.global_object)
+    }
+    /// `"mockedFunction"`
+    #[inline]
+    pub fn mocked_function(self) -> JSValue {
+        CommonStringsForRust::MockedFunction.to_js(self.global_object)
+    }
+    /// `"return"`
+    #[inline]
+    pub fn mock_result_return(self) -> JSValue {
+        CommonStringsForRust::MockResultReturn.to_js(self.global_object)
+    }
+    /// `"throw"`
+    #[inline]
+    pub fn mock_result_throw(self) -> JSValue {
+        CommonStringsForRust::MockResultThrow.to_js(self.global_object)
+    }
+    /// `"incomplete"`
+    #[inline]
+    pub fn mock_result_incomplete(self) -> JSValue {
+        CommonStringsForRust::MockResultIncomplete.to_js(self.global_object)
     }
 }

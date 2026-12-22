@@ -130,9 +130,9 @@ extern "C" double SnapshotFormat__toNumber(JSGlobalObject* globalObject, Encoded
 static bool isStateOfMockFunction(JSGlobalObject* globalObject, JSObject* object)
 {
     auto* global = dynamicDowncast<Zig::GlobalObject>(globalObject);
-    if (!global || !global->mockModule.mockObjectStructure.isInitialized())
+    if (!global || !global->mockModule.statePrototype)
         return false;
-    return object->getPrototypeDirect() == global->mockModule.mockObjectStructure.getInitializedOnMainThread(global)->storedPrototype();
+    return object->getPrototypeDirect() == global->mockModule.statePrototype.get();
 }
 
 extern "C" void SnapshotFormat__forEachProperty(JSGlobalObject* globalObject, EncodedJSValue encodedObject, bool isForVitest, bool isSorted, uint32_t maxWidth, void* context, bool (*each)(void* context, EncodedJSValue key, EncodedJSValue value))
