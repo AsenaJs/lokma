@@ -311,7 +311,7 @@ impl JSString {
     }
 
     /// `JSString::MaxLength`.
-    pub const MAX_LENGTH: usize = i32::MAX as usize;
+    pub const MAX_LENGTH: usize = bun_core::string::WTF_STRING_MAX_LENGTH;
 
     /// The string of one 8-bit character, which every VM already has.
     #[inline]

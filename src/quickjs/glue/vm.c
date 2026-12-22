@@ -1402,10 +1402,13 @@ static LkValue vm_btoa(JSContext *ctx, LkCallFrame *frame)
     }
     size_t length = (view.length + 2) / 3 * 4;
     JSString *encoded = NULL;
-    if (length > JS_STRING_LEN_MAX)
-        JS_ThrowOutOfMemory(ctx);
-    else
+    if (length > JS_STRING_LEN_MAX) {
+        JSValue error = lk_error_with_code(ctx, "ERR_STRING_TOO_LONG", "Cannot create a string longer than 1073741823 characters");
+        if (!JS_IsException(error))
+            JS_Throw(ctx, error);
+    } else {
         encoded = js_alloc_string(ctx, length, 0);
+    }
     if (encoded) {
         b64_encode(view.characters, view.length, (char *)str8(encoded), b64_enc);
         str8(encoded)[length] = 0;
