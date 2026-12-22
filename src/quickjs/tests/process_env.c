@@ -246,12 +246,74 @@ static void check_prototypes(void)
     CHECK(holds("Object.setPrototypeOf(env, null) === env && (env.ALONE = 1, env.ALONE === '1')"));
 }
 
+static void check_setters_above(void)
+{
+    js("var seen; Object.defineProperty(Object.prototype, 'DP', { set(value) { seen = [this === env, value] }, configurable: true })");
+    CHECK(holds("Object.defineProperty(env, 'DP', { value: 2, writable: true, enumerable: true, configurable: true }) === env && seen.join() === 'true,2' && !Object.hasOwn(env, 'DP')"));
+    js("Object.defineProperty(Object.prototype, 'RR', { set(value) { this.RR = value }, configurable: true }); env.RR = 1");
+    CHECK(threw("RangeError") && holds("!Object.hasOwn(env, 'RR')"));
+    js("delete env.BUN_CONFIG_VERBOSE_FETCH; var got = []; for (const name of ['BUN_CONFIG_VERBOSE_FETCH', 'TZ', 'HTTP_PROXY']) Object.defineProperty(Object.prototype, name, { set(value) { got.push(name, typeof value, value, this === env) }, configurable: true })");
+    js("env.BUN_CONFIG_VERBOSE_FETCH = 1; delete env.TZ; env.TZ = 'UTC'; env.HTTP_PROXY = 'p'");
+    CHECK(holds("got.join() === 'BUN_CONFIG_VERBOSE_FETCH,string,1,true' && !Object.hasOwn(env, 'BUN_CONFIG_VERBOSE_FETCH')"));
+    CHECK(holds("Object.hasOwn(env, 'TZ') && Object.hasOwn(env, 'HTTP_PROXY')"));
+    CHECK(noted("zone();zone(UTC);native(HTTP_PROXY=p);"));
+}
+
+static void check_proxies_above(void)
+{
+    js("var log = []; Object.setPrototypeOf(env, new Proxy({}, { set(target, key, value, receiver) { log.push(key, typeof value, value, receiver === env); return true } })); env.QQ = 1");
+    CHECK(holds("log.join() === 'QQ,string,1,true' && !Object.hasOwn(env, 'QQ')"));
+    js("Object.setPrototypeOf(env, new Proxy({}, {})); env.PT = 1");
+    CHECK(holds("JSON.stringify(Object.getOwnPropertyDescriptor(env, 'PT')) === '{\"value\":\"1\",\"writable\":true,\"enumerable\":true,\"configurable\":true}'"));
+    js("log = []; Object.setPrototypeOf(env, new Proxy({}, { set(target, key, value, receiver) { log.push(key); if (key === 'OUTER') env.INNER = value; return Reflect.set(target, key, value, receiver) } })); env.OUTER = 1");
+    CHECK(holds("log.join() === 'OUTER,INNER' && env.OUTER === '1' && env.INNER === '1'"));
+    js("Object.setPrototypeOf(env, new Proxy(env, {})); env.LOOP = 1");
+    CHECK(threw("RangeError") && holds("!Object.hasOwn(env, 'LOOP')"));
+    js("var self = new Proxy({}, { getPrototypeOf() { return self } }); Object.setPrototypeOf(env, self); env.PG = 1");
+    CHECK(holds("env.PG === '1'"));
+}
+
+static void check_beside_shared_variables(void)
+{
+    SharedEnvStore *store = Bun__SharedEnvStore__ensure(ctx);
+    js("Object.defineProperty(env, 'X', { value: 1 }); Object.defineProperty(env, 'X', { enumerable: false }); env.X = 2");
+    CHECK(holds("env.X === '2' && Object.keys(env).filter(key => key === 'X').length === 1 && Reflect.ownKeys(env).filter(key => key === 'X').length === 1"));
+
+    js("var seen, taken = Symbol('taken'); Object.defineProperty(Object.prototype, taken, { set(value) { seen = [this === env, value] }, configurable: true }); env[taken] = 5");
+    CHECK(holds("seen !== undefined && seen[0] && seen[1] === 5 && !Object.hasOwn(env, taken)"));
+    js("var readOnly = Symbol('readOnly'); Object.defineProperty(Object.prototype, readOnly, { value: 1, configurable: true })");
+    CHECK(holds("!Reflect.set(env, readOnly, 2) && !Object.hasOwn(env, readOnly)"));
+    js("'use strict'; env[readOnly] = 2");
+    CHECK(threw("TypeError"));
+    js("var mine = Symbol('mine'); env[mine] = 1; var fixed = Symbol('fixed'); Object.defineProperty(env, fixed, { value: 1 })");
+    CHECK(holds("!Reflect.set(env, fixed, 2) && env[fixed] === 1 && Reflect.set(env, mine, 2) && env[mine] === 2"));
+
+    js("Object.defineProperty(env, 'R', { writable: false }); var child = Object.create(env)");
+    CHECK(holds("!Reflect.set(child, 'R', 1) && !Object.hasOwn(child, 'R') && !Reflect.set(child, fixed, 2) && !Object.hasOwn(child, fixed)"));
+    js("'use strict'; child.R = 1");
+    CHECK(threw("TypeError"));
+    CHECK(holds("Reflect.set(env, 'R', 3) && env.R === '3'"));
+
+    js("var prototype = Object.getPrototypeOf(env); Object.setPrototypeOf(env, null); var alone = Symbol('alone'); env[alone] = 1; Object.setPrototypeOf(env, prototype)");
+    CHECK(holds("env[alone] === 1"));
+    js("Object.preventExtensions(env); var late = Symbol('late')");
+    CHECK(holds("!Reflect.set(env, late, 1) && !Object.hasOwn(env, late) && Reflect.set(env, mine, 3) && env[mine] === 3"));
+    CHECK(holds("!Reflect.defineProperty(env, 'PP', { enumerable: true }) && !('PP' in env)"));
+    js("Object.defineProperty(env, 'PP', { enumerable: true })");
+    CHECK(threw("TypeError"));
+    CHECK(holds("Reflect.defineProperty(env, 'HOME', { enumerable: false }) && env.HOME === '/h' && !Object.keys(env).includes('HOME')"));
+    CHECK(holds("Reflect.set(env, 'NN', 1) && env.NN === '1'"));
+    Bun__SharedEnvStore__deref(store);
+}
+
 static void writes_are_strings(void)
 {
     in_realm(check_writes, VARIABLES({ "HOME", "/h" }));
     in_realm(check_definitions, VARIABLES({ "HOME", "/h" }));
     in_realm(check_inheritors, VARIABLES({ "HOME", "/h" }));
     in_realm(check_prototypes, VARIABLES({ "HOME", "/h" }));
+    in_realm(check_setters_above, VARIABLES({ "HOME", "/h" }));
+    in_realm(check_proxies_above, VARIABLES({ "HOME", "/h" }));
 }
 
 static void check_followed(void)
@@ -381,6 +443,7 @@ static void check_sharing(void)
 static void threads_share_variables(void)
 {
     in_realm(check_sharing, VARIABLES({ "HOME", "/h" }, { "\xe4\xb8\x96", "\xe7\x95\x8c" }));
+    in_realm(check_beside_shared_variables, VARIABLES({ "HOME", "/h" }));
 }
 
 static void check_that_nothing_is_shared(void)

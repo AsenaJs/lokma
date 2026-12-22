@@ -64,6 +64,8 @@ typedef struct ProcessEnv {
     SharedEnvStore *store;
     /// Whether a write to BUN_CONFIG_VERBOSE_FETCH still changes what `fetch` prints: until it is deleted.
     bool follows_verbose_fetch;
+    /// The new property that the prototypes are being asked about, so that its creation does not ask them again.
+    JSAtom passed_on;
 } ProcessEnv;
 
 typedef struct ProcessEnvRuntime {
@@ -289,6 +291,11 @@ static bool process_env_text_is(const LkStringView *text, const char *expected)
     return !text->is_16_bit && text->length == strlen(expected) && !memcmp(text->characters, expected, text->length);
 }
 
+static EncodedSlice process_env_slice(LkStringView text)
+{
+    return (EncodedSlice){ (const unsigned char *)((uintptr_t)text.characters | (text.is_16_bit ? LK_SLICE_UTF16 : 0)), text.length };
+}
+
 /// The time zone is that of all threads, so a worker does not change it.
 static bool process_env_tell(JSContext *ctx, int index, JSValueConst value)
 {
@@ -302,7 +309,7 @@ static bool process_env_tell(JSContext *ctx, int index, JSValueConst value)
         if (is_deleted && isBunTest) {
             Bun__VM__restoreTestTimeZone(lk_context(ctx)->bun_vm);
         } else if (text.length < 32) {
-            EncodedSlice zone = { (const unsigned char *)((uintptr_t)text.characters | (text.is_16_bit ? LK_SLICE_UTF16 : 0)), text.length };
+            EncodedSlice zone = process_env_slice(text);
             JSGlobalObject__setTimeZone(ctx, &zone);
         }
     } else if (index == PROCESS_ENV_REJECT_UNAUTHORIZED) {
@@ -313,10 +320,10 @@ static bool process_env_tell(JSContext *ctx, int index, JSValueConst value)
     } else {
         const char *literal = process_env_followed[index];
         BunString name = { .tag = LK_BUN_STRING_STATIC, .impl.encoded = { (const unsigned char *)literal, strlen(literal) } };
-        BunString written = is_deleted ? (BunString){ .tag = LK_BUN_STRING_DEAD } : lk_to_bun(ctx, value);
+        BunString written = { .tag = is_deleted ? LK_BUN_STRING_DEAD : LK_BUN_STRING_EMPTY };
+        if (text.length)
+            written = (BunString){ .tag = LK_BUN_STRING_SLICE, .impl.encoded = process_env_slice(text) };
         Bun__setEnvValue(ctx, &name, &written);
-        if (written.tag == LK_BUN_STRING_IMPL)
-            lk_impl_deref(written.impl.wtf);
     }
     return !JS_HasException(ctx);
 }
@@ -346,7 +353,8 @@ static JSValue process_env_coerce(JSContext *ctx, JSValueConst value)
         LkValue text = lk_own(ctx, JS_NewString(ctx, message));
         LkValue type = lk_own(ctx, JS_NewString(ctx, "DeprecationWarning"));
         LkValue code = lk_own(ctx, JS_NewString(ctx, "DEP0104"));
-        Bun__Process__emitWarning(lk_realm_default(ctx), text, type, code, LK_UNDEFINED);
+        if (text != LK_EMPTY && type != LK_EMPTY && code != LK_EMPTY)
+            Bun__Process__emitWarning(lk_realm_default(ctx), text, type, code, LK_UNDEFINED);
         lk_scope_close(runtime, mark);
         if (JS_HasException(ctx))
             return JS_EXCEPTION;
@@ -428,10 +436,19 @@ static int process_env_add_names_of_store(JSContext *ctx, SharedEnvStore *store,
         JS_FreePropertyEnum(ctx, *names, *length);
         return -1;
     }
-    memcpy(all + filled, *names, sizeof(*all) * *length);
+    uint32_t total = filled;
+    for (uint32_t i = 0; i < *length; i++) {
+        uint32_t same = 0;
+        while (same < filled && all[same].atom != (*names)[i].atom)
+            same++;
+        if (same < filled)
+            JS_FreeAtom(ctx, (*names)[i].atom);
+        else
+            all[total++] = (*names)[i];
+    }
     js_free(ctx, *names);
     *names = all;
-    *length += filled;
+    *length = total;
     return 0;
 }
 
@@ -462,70 +479,50 @@ static int process_env_delete(JSContext *ctx, JSValueConst object, JSAtom name)
     return JS_DeleteProperty(ctx, env->values, name, 0);
 }
 
-/// A new variable meets what lies above `process.env`, as any new property does: a setter there takes the value, and a
-/// read-only property refuses it. True if that has settled the assignment, with `*result` as its outcome.
-static bool process_env_set_above(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, int flags, int *result)
+/// A new property meets what lies above `process.env`, as any new property does: a setter or a Proxy there takes the
+/// value, and a read-only property refuses it. When nothing does, the engine creates the property on `object`, which
+/// comes back through `process_env_define`.
+static int process_env_pass_on(JSContext *ctx, ProcessEnv *env, JSValueConst object, JSAtom name, JSValueConst value, int flags)
 {
-    JSValue above = JS_GetPrototype(ctx, object);
-    while (JS_IsObject(above)) {
-        JSPropertyDescriptor descriptor;
-        int found = JS_GetOwnProperty(ctx, &descriptor, above, name);
-        if (found) {
-            JS_FreeValue(ctx, above);
-            *result = found;
-            if (found < 0)
-                return true;
-            bool is_accessor = descriptor.flags & JS_PROP_GETSET;
-            if (is_accessor) {
-                JSObject *setter = JS_IsUndefined(descriptor.setter) ? NULL : JS_VALUE_GET_OBJ(descriptor.setter);
-                *result = call_setter(ctx, setter, object, js_dup(value), flags);
-            }
-            js_free_desc(ctx, &descriptor);
-            if (is_accessor)
-                return true;
-            if (descriptor.flags & JS_PROP_WRITABLE)
-                return false;
-            *result = JS_ThrowTypeErrorReadOnly(ctx, flags, name);
-            return true;
-        }
-        JSValue next = JS_GetPrototype(ctx, above);
-        JS_FreeValue(ctx, above);
-        above = next;
-    }
-    *result = -1;
-    return JS_IsException(above);
+    JSValue above = js_dup(JS_MKPTR(JS_TAG_OBJECT, JS_VALUE_GET_OBJ(object)->shape->proto));
+    JSAtom outer = env->passed_on;
+    env->passed_on = name;
+    int result = JS_SetPropertyInternal2(ctx, above, name, js_dup(value), object, flags);
+    env->passed_on = outer;
+    JS_FreeValue(ctx, above);
+    return result;
 }
 
-static int process_env_store_value(JSContext *ctx, ProcessEnv *env, JSAtom name, JSValueConst value)
+static int process_env_store_value(JSContext *ctx, SharedEnvStore *store, JSAtom name, JSValueConst value)
 {
     JSValue text;
     LkStringView name_view;
-    LkStringView value_view;
+    LkStringView value_view = { "", 0, false };
     if (!process_env_view(ctx, name, &text, &name_view))
         return -1;
     LkRuntime *runtime = lk_runtime(ctx);
     size_t mark = lk_scope_open(runtime);
-    bool is_viewed = lk_view(ctx, value, &value_view);
+    bool is_viewed = JS_IsUndefined(value) || lk_view(ctx, value, &value_view);
     if (is_viewed)
-        process_env_store_set(env->store, name_view, value_view);
+        process_env_store_set(store, name_view, value_view);
     lk_scope_close(runtime, mark);
     JS_FreeValue(ctx, text);
     return is_viewed ? true : -1;
 }
 
 /// `process.env[name] = value`, where `value` is a string already.
-static int process_env_put(JSContext *ctx, JSValueConst object, ProcessEnv *env, JSAtom name, JSValueConst value, int flags)
+static int process_env_put(JSContext *ctx, JSValueConst object, ProcessEnv *env, JSAtom name, JSValueConst value, int flags, bool asks_above)
 {
     int index = process_env_followed_index(ctx->rt, name);
     if (env->store)
-        return process_env_apply(ctx, index, value) ? process_env_store_value(ctx, env, name, value) : -1;
+        return process_env_apply(ctx, index, value) ? process_env_store_value(ctx, env->store, name, value) : -1;
     int exists = JS_GetOwnProperty(ctx, NULL, env->values, name);
     if (exists < 0)
         return -1;
     if (!exists) {
-        int result;
-        if (index == PROCESS_ENV_FOLLOWED_COUNT && process_env_set_above(ctx, object, name, value, flags, &result))
-            return result;
+        bool is_ordinary = index == PROCESS_ENV_FOLLOWED_COUNT || index == PROCESS_ENV_VERBOSE_FETCH;
+        if (asks_above && is_ordinary && JS_VALUE_GET_OBJ(object)->shape->proto)
+            return process_env_pass_on(ctx, env, object, name, value, flags);
         if (!JS_VALUE_GET_OBJ(object)->extensible)
             return JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
     }
@@ -539,11 +536,26 @@ static int process_env_put(JSContext *ctx, JSValueConst object, ProcessEnv *env,
     return JS_DefineProperty(ctx, env->values, name, value, JS_UNDEFINED, JS_UNDEFINED, attributes);
 }
 
-static int process_env_assign(JSContext *ctx, JSValueConst object, ProcessEnv *env, JSAtom name, JSValueConst value, int flags)
+/// With shared variables a symbol is an ordinary property of this thread, with the value as given.
+static int process_env_assign_symbol(JSContext *ctx, JSValueConst object, ProcessEnv *env, JSAtom name, JSValueConst value, int flags)
+{
+    int exists = JS_GetOwnProperty(ctx, NULL, env->values, name);
+    if (exists < 0)
+        return -1;
+    if (exists)
+        return JS_SetPropertyInternal2(ctx, env->values, name, js_dup(value), env->values, flags);
+    if (JS_VALUE_GET_OBJ(object)->shape->proto)
+        return process_env_pass_on(ctx, env, object, name, value, flags);
+    if (!JS_VALUE_GET_OBJ(object)->extensible)
+        return JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
+    return JS_DefinePropertyValue(ctx, env->values, name, js_dup(value), JS_PROP_C_W_E);
+}
+
+static int process_env_assign(JSContext *ctx, JSValueConst object, ProcessEnv *env, JSAtom name, JSValueConst value, int flags, bool asks_above)
 {
     if (!process_env_is_variable(ctx, name)) {
         if (env->store)
-            return JS_SetProperty(ctx, env->values, name, js_dup(value));
+            return process_env_assign_symbol(ctx, object, env, name, value, flags);
         JS_ThrowTypeError(ctx, "Cannot convert a symbol to a string");
         return -1;
     }
@@ -552,7 +564,7 @@ static int process_env_assign(JSContext *ctx, JSValueConst object, ProcessEnv *e
     JSValue text = process_env_coerce(ctx, value);
     if (JS_IsException(text))
         return -1;
-    int result = process_env_put(ctx, object, env, name, text, flags);
+    int result = process_env_put(ctx, object, env, name, text, flags, asks_above);
     JS_FreeValue(ctx, text);
     return result;
 }
@@ -563,10 +575,17 @@ static int process_env_set(JSContext *ctx, JSValueConst object, JSAtom name, JSV
 {
     ProcessEnv *env = process_env_of(ctx->rt, object);
     if (JS_IsObject(receiver) && JS_VALUE_GET_PTR(receiver) == JS_VALUE_GET_PTR(object))
-        return process_env_assign(ctx, object, env, name, value, flags);
-    int found = process_env_get_own(ctx, NULL, object, name);
+        return process_env_assign(ctx, object, env, name, value, flags, true);
+    JSPropertyDescriptor descriptor;
+    int found = process_env_get_own(ctx, &descriptor, object, name);
     if (found < 0)
         return -1;
+    if (found) {
+        bool is_writable = descriptor.flags & JS_PROP_WRITABLE;
+        js_free_desc(ctx, &descriptor);
+        if (!is_writable)
+            return JS_ThrowTypeErrorReadOnly(ctx, flags, name);
+    }
     JSObject *parent = found ? NULL : JS_VALUE_GET_OBJ(object)->shape->proto;
     JSValue next = parent ? js_dup(JS_MKPTR(JS_TAG_OBJECT, parent)) : JS_NewObjectProto(ctx, JS_NULL);
     if (JS_IsException(next))
@@ -585,7 +604,7 @@ static int process_env_refuse(JSContext *ctx, const char *message)
 }
 
 /// Shared variables take a descriptor without a value: what it describes is a property of this thread then.
-static int process_env_define_beside_store(JSContext *ctx, ProcessEnv *env, JSAtom name, JSValueConst value, int flags)
+static int process_env_define_beside_store(JSContext *ctx, JSValueConst object, ProcessEnv *env, JSAtom name, JSValueConst value, int flags)
 {
     if (process_env_is_variable(ctx, name)) {
         JSValue text;
@@ -604,6 +623,11 @@ static int process_env_define_beside_store(JSContext *ctx, ProcessEnv *env, JSAt
                 return -1;
         }
     }
+    int exists = JS_GetOwnProperty(ctx, NULL, env->values, name);
+    if (exists < 0)
+        return -1;
+    if (!exists && !JS_VALUE_GET_OBJ(object)->extensible)
+        return JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
     return JS_DefineProperty(ctx, env->values, name, value, JS_UNDEFINED, JS_UNDEFINED, flags);
 }
 
@@ -614,13 +638,13 @@ static int process_env_define(JSContext *ctx, JSValueConst object, JSAtom name, 
         return process_env_refuse(ctx, "'process.env' does not accept an accessor(getter/setter) descriptor");
     if (env->store) {
         if (!process_env_is_variable(ctx, name) || !(flags & JS_PROP_HAS_VALUE))
-            return process_env_define_beside_store(ctx, env, name, value, flags);
+            return process_env_define_beside_store(ctx, object, env, name, value, flags);
     } else {
         const int wanted = JS_PROP_C_W_E | JS_PROP_HAS_VALUE | JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_WRITABLE | JS_PROP_HAS_ENUMERABLE;
         if ((flags & wanted) != wanted)
             return process_env_refuse(ctx, "'process.env' only accepts a configurable, writable, and enumerable data descriptor");
     }
-    return process_env_assign(ctx, object, env, name, value, flags);
+    return process_env_assign(ctx, object, env, name, value, flags, name != env->passed_on);
 }
 
 static const JSClassExoticMethods process_env_methods = {
@@ -803,15 +827,7 @@ static SharedEnvStore *process_env_found_store(JSContext *ctx, ProcessEnv *env)
     bool is_complete = true;
     for (uint32_t i = 0; is_complete && i < count; i++) {
         JSValue value = JS_GetProperty(ctx, env->values, names[i].atom);
-        JSValue text;
-        LkStringView name_view;
-        LkStringView value_view = { "", 0, false };
-        is_complete = !JS_IsException(value) && (JS_IsUndefined(value) || lk_view(ctx, value, &value_view))
-            && process_env_view(ctx, names[i].atom, &text, &name_view);
-        if (is_complete) {
-            process_env_store_set(store, name_view, value_view);
-            JS_FreeValue(ctx, text);
-        }
+        is_complete = !JS_IsException(value) && process_env_store_value(ctx, store, names[i].atom, value) >= 0;
         JS_FreeValue(ctx, value);
     }
     JS_FreePropertyEnum(ctx, names, count);
