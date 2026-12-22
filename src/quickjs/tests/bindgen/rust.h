@@ -598,7 +598,7 @@ RUST(fail, uint32_t how, LkValue value)
         JS_ThrowPlainError(ctx, "an error");
         break;
     case 3:
-        stand_in_throw(invalid_arg_value_code, "an error with a code");
+        stand_in_throw(LK_ERR_INVALID_ARG_VALUE, "an error with a code");
         break;
     case 4: {
         JSValue error = JS_NewError(ctx);

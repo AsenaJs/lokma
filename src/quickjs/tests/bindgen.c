@@ -129,7 +129,6 @@ static void put_function(JSValue object, const char *name, LkHostFunction *funct
 static void set_up(void)
 {
     JS_SetSharedArrayBufferFunctions(rt, &(JSSharedArrayBufferFunctions){ shared_alloc, shared_free, shared_dup, NULL });
-    invalid_arg_value_code = error_code_named("ERR_INVALID_ARG_VALUE");
     promise_context_class = lk_class_register(rt, "NativePromiseContext", 0, promise_context_finalize);
     JSAtom description = JS_NewAtom(ctx, "kResistStopPropagation");
     private_symbols[LK_PRIVATE_kResistStopPropagation] = JS_NewSymbolFromAtom(ctx, description, JS_ATOM_TYPE_PRIVATE);
