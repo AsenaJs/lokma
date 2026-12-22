@@ -4,6 +4,7 @@
  *
  *     bun prepare.ts <output directory>
  */
+import assert from "node:assert";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createHashTables } from "../../../codegen/create-hash-table.ts";
@@ -41,6 +42,14 @@ const generator = Bun.spawnSync({
   stdout: "inherit",
 });
 if (generator.exitCode !== 0) process.exit(1);
+
+const thunks = readFileSync(path.join(output, "generated_bindgen_test.rs"), "utf8");
+const assertThunkCalls = (thunk: string, callee: string) => {
+  const [body = ""] = thunks.match(new RegExp(`^( *)pub fn ${thunk}\\(.*\\n[\\s\\S]*?^\\1\\}`, "m")) ?? [];
+  assert(body.includes(`${callee}(`), `the Rust thunk ${thunk} does not call ${callee}`);
+};
+assertThunkCalls("Bun__Bindgen__KeyClass__call", "<crate::blob::Key>::doubled");
+assertThunkCalls("Bun__Bindgen__TestTriangleClass__construct", "<crate::bindgen_test::TestShape>::triangle");
 
 const internals = readFileSync(path.join(root, "src/js/internal-for-testing.ts"), "utf8");
 const bindings = [...internals.matchAll(/(\w+): \$bindgen\(\s*"bindgen_test\.bind\.ts",\s*"(\w+)",?\s*\)/g)];

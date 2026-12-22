@@ -1,6 +1,7 @@
 /**
  * What a program and the streams find around them, as far as the tests of this folder need it: timers on a clock that
- * jumps, AbortController, DOMException, TextDecoder. It adds to the table that ../builtins/standins.js made.
+ * jumps, AbortController, DOMException, TextDecoder, Blob, ArrayBufferSink. It adds to the table that
+ * ../builtins/standins.js made. `rust` has the functions of glue/streams_bun.c.
  */
 (() => {
   "use strict";
@@ -158,7 +159,66 @@
     createForStream: () => new AbortController(),
     abortForStream: (controller, reason) => abort.call(controller, reason),
     signal: controller => signalOf.call(controller),
+    nextTick: (callback, value) => process.nextTick(callback, value),
+    finishBlobOfStream: (blob, type, facts) => void Object.assign(blob, { type, facts }),
   });
+
+  const bytesOf = chunk => {
+    if (typeof chunk === "string")
+      return Uint8Array.from(unescape(encodeURIComponent(chunk.toWellFormed())), c => c.charCodeAt());
+    if (ArrayBuffer.isView(chunk)) {
+      return chunk.buffer.detached ? new Uint8Array(0) : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    }
+    if (chunk instanceof ArrayBuffer) return new Uint8Array(chunk);
+    throw Object.assign(new TypeError("write() expects a string, ArrayBufferView, or ArrayBuffer"), {
+      code: chunk == null ? "ERR_STREAM_NULL_VALUES" : "ERR_INVALID_ARG_TYPE",
+    });
+  };
+  const joined = chunks => {
+    const all = new Uint8Array(chunks.reduce((sum, { length }) => sum + length, 0));
+    let at = 0;
+    for (const chunk of chunks) {
+      all.set(chunk, at);
+      at += chunk.length;
+    }
+    return all;
+  };
+  natives.Blob = globalThis.Blob = class Blob {
+    #bytes;
+    constructor(parts) {
+      this.#bytes = joined((parts ?? []).map(part => (part instanceof Blob ? part.#bytes : bytesOf(part)).slice()));
+    }
+    get size() {
+      return this.#bytes.length;
+    }
+    async text() {
+      return new natives.TextDecoder().decode(this.#bytes);
+    }
+  };
+  natives.FormData = class FormData {
+    static from(blob, contentType) {
+      return { blob, contentType };
+    }
+  };
+  standins.ArrayBufferSink = class ArrayBufferSink {
+    #chunks = [];
+    #asUint8Array = false;
+    start(options) {
+      this.#asUint8Array = options.asUint8Array;
+    }
+    write(chunk) {
+      const bytes = bytesOf(chunk).slice();
+      this.#chunks.push(bytes);
+      return bytes.length;
+    }
+    end() {
+      const all = joined(this.#chunks);
+      return this.#asUint8Array ? all : all.buffer;
+    }
+  };
+  for (const name of Object.keys(rust)) if (name.startsWith("readableStreamTo")) Bun[name] = rust[name];
+  /** The body that a Response makes of an async iterable. */
+  globalThis.bodyOf = iterable => rust.tagged(iterable)[1];
 
   /** The UTF-8 decoder of the Encoding standard, one byte at a time. */
   natives.TextDecoder = class TextDecoder {
@@ -221,4 +281,5 @@
       return text;
     }
   };
+  globalThis.TextDecoder = natives.TextDecoder;
 })();

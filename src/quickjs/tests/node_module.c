@@ -328,6 +328,20 @@ static void leaves_the_exports_of_a_primitive_default(void)
     js("fs = undefined");
 }
 
+static void syncs_the_methods_that_process_inherits(void)
+{
+    open_module();
+    file("/app/main.js", ESM, "import * as process from 'node:process'; export const names = process");
+    load("/app/main.js");
+    CHECK(holds("before = ns.names.on, before.name === 'bound on' && before('x')[0] === made_process"));
+    CHECK(holds("Module.syncBuiltinESMExports(), ns.names.on === before && ns.names.pid === 1"));
+    CHECK(holds("Object.getPrototypeOf(made_process).on = function (name) { return [name, this === made_process] }, Module.syncBuiltinESMExports(), ns.names.on !== before && ns.names.on.name === 'bound on' && ns.names.on('y').join() === 'y,true'"));
+    CHECK(holds("made_process.on = before, Module.syncBuiltinESMExports(), ns.names.on === before"));
+    CHECK(holds("delete made_process.on, Module.syncBuiltinESMExports(), ns.names.on('z').join() === 'z,true'"));
+    CHECK(holds("Object.getPrototypeOf(made_process).on = 5, Module.syncBuiltinESMExports(), ns.names.on === 5"));
+    js("before = undefined");
+}
+
 static void answers_the_natives_of_the_builtins(void)
 {
     open_module();
@@ -345,4 +359,5 @@ RUN_TESTS({ "lists the members in order", lists_the_members_in_order },
     { "syncs the exports of builtins", syncs_the_exports_of_builtins },
     { "syncs from the default export", syncs_from_the_default_export },
     { "leaves the exports of a primitive default", leaves_the_exports_of_a_primitive_default },
+    { "syncs the methods that process inherits", syncs_the_methods_that_process_inherits },
     { "answers the natives of the builtins", answers_the_natives_of_the_builtins })

@@ -52,7 +52,6 @@ const engineMessages: Record<string, string> = {
   "Cannot convert a symbol to a number": "cannot convert symbol to number",
   "Cannot convert a symbol to a string": "cannot convert symbol to string",
   "Cannot call a class constructor": "class constructors must be invoked with 'new'",
-  "Attempted to assign to readonly property.": "no setter for property",
 };
 const inThisEngine = (message: string) => engineMessages[message] ?? message;
 

@@ -16,6 +16,25 @@ export const Blob = b.class({
   proto: { slice: { args: { start: b.i32, end: b.i32 }, returns: b.any, capability: "heap" } },
 });
 
+/** Keys of a schema that the classes of `src/jsc/bindgen_test.bind.ts` do not have. */
+export const Key = b.class({
+  rustPath: "crate::blob::Key",
+  construct: { args: { bits: b.u32 } },
+  call: { args: { bits: b.u32 }, returns: b.self, capability: "heap", rustName: "doubled" },
+  own: { bits: { getter: b.u32, configurable: true } },
+  proto: { usage: { getter: b.u32, ignoresAssignment: "lenientSetter" } },
+});
+
+/** WebIDL: the promise of a call that throws stays pending in a context that has stopped. */
+export const later = b.fn({
+  args: { delay: b.f64 },
+  returns: b.any,
+  capability: "heap",
+  throws: true,
+  rejects: true,
+  webIDL: true,
+});
+
 export const Target = b.class({
   rustPath: "crate::blob::Target",
   webIDL: true,

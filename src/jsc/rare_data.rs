@@ -207,6 +207,12 @@ pub struct RareData {
     // practice). Hosting it in the consumer crate removes the upward
     // `s3_signing → jsc` hook.
     pub s3_default_client: Strong,
+    /// What `S3Error` instances of one global object inherit from.
+    pub s3_error_prototype: Strong,
+    /// The global object that `s3_error_prototype` was made for. It is only compared, never read
+    /// through. The cached prototype keeps its realm alive, so the address cannot be used again
+    /// while it is cached.
+    pub s3_error_prototype_global: Cell<*const JSGlobalObject>,
     /// Per-VM, like Node's quic `BindingData` (node/src/quic/bindingdata.h).
     pub node_quic_callbacks: Strong,
     default_csrf_secret: OnceCell<[u8; 16]>,
@@ -260,6 +266,8 @@ impl RareData {
             compression_scratch: Cell::new(None),
             websocket_inflate_scratch: Cell::new(None),
             s3_default_client: Strong::empty(),
+            s3_error_prototype: Strong::empty(),
+            s3_error_prototype_global: Cell::new(core::ptr::null()),
             node_quic_callbacks: Strong::empty(),
             default_csrf_secret: OnceCell::new(),
             tls_default_ciphers: JsCell::new(None),
@@ -658,6 +666,8 @@ fn lazy_group<'a>(
 impl RareData {
     pub(crate) fn release_js_handles(&self) {
         self.s3_default_client.clear();
+        self.s3_error_prototype.clear();
+        self.s3_error_prototype_global.set(core::ptr::null());
         self.node_quic_callbacks.clear();
         self.diagnostics_hooks.clear();
         self.secure_contexts.set(Default::default());

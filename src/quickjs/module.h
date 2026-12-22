@@ -23,6 +23,68 @@ bool lk_module_evict(JSContext *ctx, JSValueConst key);
 /// imports it and has run, as Bun does: those keep the old one otherwise. One that is still loading stays.
 void lk_module_evict_with_importers(JSContext *ctx, JSValueConst key);
 
+/// The same whether or not this is `bun test`. `keeps_module` spares the module itself, `keeps_required` only its
+/// CommonJS module in `require.cache`. With an object as `waiting`, a module that is still loading stays too, and its key
+/// becomes a property there. What a preload has loaded stays.
+void lk_module_evict_graph(JSContext *ctx, JSValueConst key, bool keeps_module, bool keeps_required, JSValueConst waiting);
+
+/// Evicts the ES module `key` that waits for an answer that never comes, and what imports it and has not run. The loads
+/// that wait for them never end, and count as loading no more.
+void lk_module_abandon(JSContext *ctx, JSValueConst key);
+
+/// Whether a path lies in a folder `node_modules`.
+bool lk_module_is_in_package(const LkStringView *path);
+
+/// Forgets every module, or every one outside of `node_modules`: `resetModules()`.
+void lk_module_evict_all(JSContext *ctx, bool keeps_packages);
+
+/// Notes that what is loaded now belongs to the preloads: nothing would load it again for the next test file.
+void lk_module_keep_loaded(JSContext *ctx);
+
+/// Whether the ES module `key` was loaded when `lk_module_keep_loaded` was called.
+bool lk_module_is_of_preload(JSContext *ctx, JSValueConst key);
+
+/// Whether a load is at work on the ES module `key`.
+bool lk_module_is_loading(JSContext *ctx, JSValueConst key);
+
+/// The ES module `key` if its variables exist. NULL if there is none, or with `is_stale` if there is one that has none
+/// yet, or several with different `type`s. It lives as long as the realm, evicted or not.
+JSModuleDef *lk_module_linked(JSContext *ctx, JSValueConst key, bool *is_stale);
+
+/// Whether the body of a linked module has yet to run and can run now. It would assign to what is written before.
+bool lk_module_has_to_run(JSModuleDef *definition);
+
+/// The value of an export, `JS_UNINITIALIZED` before its declaration has run. An export of a builtin that nobody has read
+/// is read now. The caller owns the value. False if there is no such export, or with an exception.
+bool lk_module_read_export(JSContext *ctx, JSModuleDef *definition, JSAtom name, JSValue *value);
+
+/// Writes to the variable behind an export, which every importer reads. Takes `value` over. False if there is none.
+bool lk_module_write_export(JSContext *ctx, JSModuleDef *definition, JSAtom name, JSValue value);
+
+/// A CommonJS module object for `key` with these exports, which `require()` of a mock gives as they are. The caller owns
+/// the value.
+JSValue lk_module_commonjs_object(JSContext *ctx, JSValueConst key, JSValueConst exports);
+
+/// Puts a module that was evicted back under its key, in the place of one that has been made since.
+void lk_module_restore(JSContext *ctx, JSModuleDef *definition);
+
+/// `change` is 1 when a factory of a mock begins to run and -1 when it ends. Only while one runs does an import look for
+/// a module that waits for the factory that asks for it.
+void lk_module_count_factory(JSContext *ctx, int change);
+
+/// Whether the module was made from what a mock has returned.
+bool lk_module_is_mock(JSContext *ctx, JSModuleDef *definition);
+
+/// Gives a module of a mock the export `name`, unless it has it. Those who have asked for the name and got `undefined`
+/// read the same variable. False with an exception.
+bool lk_module_add_export(JSContext *ctx, JSModuleDef *definition, JSAtom name);
+
+/// Imports a key without resolving it. Gives a promise for the namespace object, or `JS_EXCEPTION`.
+JSValue lk_module_import(JSContext *ctx, JSValueConst key);
+
+/// Puts a module with these exports in the place of `key`. False with an exception.
+bool lk_module_provide(JSContext *ctx, JSValueConst key, JSValueConst exports);
+
 /// Whether a module is known under `key`, as an ES module, which may still be loading, or as a CommonJS one.
 bool lk_module_is_loaded(JSContext *ctx, JSValueConst key);
 
