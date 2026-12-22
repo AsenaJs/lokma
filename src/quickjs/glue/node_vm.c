@@ -2086,14 +2086,9 @@ static bool node_vm_accepts_cached_data(JSContext *ctx, JSValueConst data, JSVal
     const uint8_t *bytes = node_vm_bytes_of(ctx, data, &length);
     if (!bytes || length <= NODE_VM_CACHE_HEADER)
         return false;
-    uint8_t *copy = malloc(length);
-    if (!copy)
-        return false;
-    memcpy(copy, bytes, length);
     uint64_t hashes[2];
-    memcpy(hashes, copy, sizeof(hashes));
-    bool is_whole = hashes[0] == highway_xxhash3_64(copy + sizeof(uint64_t), length - sizeof(uint64_t), 0);
-    free(copy);
+    memcpy(hashes, bytes, sizeof(hashes));
+    bool is_whole = hashes[0] == highway_xxhash3_64(bytes + sizeof(uint64_t), length - sizeof(uint64_t), 0);
     return is_whole && hashes[1] == node_vm_hash_text(ctx, text, kind);
 }
 
@@ -3087,6 +3082,33 @@ static LkValue node_vm_module_fail(JSContext *ctx, LkInstance *instance)
     return LK_EMPTY;
 }
 
+/// Gives the modules that are about to run their `import.meta`, dependencies first. What an initializer throws, now or in an
+/// earlier evaluation, fails each module on the way to it.
+static bool node_vm_prepare(JSContext *ctx, LkInstance *instance)
+{
+    NodeVmModule *module = node_vm_module(instance);
+    if (module->status == NODE_VM_ERRORED && node_vm_definition(instance)->status == JS_MODULE_STATUS_LINKED) {
+        JS_Throw(ctx, js_dup(instance->slots[NODE_VM_MODULE_ERROR]));
+        return false;
+    }
+    if (module->status != NODE_VM_LINKED)
+        return true;
+    if (js_check_stack_overflow(ctx->rt, 0)) {
+        JS_ThrowStackOverflow(ctx);
+        return false;
+    }
+    module->status = NODE_VM_EVALUATING;
+    JSValueConst list = instance->slots[NODE_VM_MODULE_DEPENDENCIES];
+    uint32_t length = node_vm_list_length(list);
+    bool is_ready = true;
+    for (uint32_t i = 0; is_ready && i < length; i++)
+        is_ready = node_vm_prepare(ctx, node_vm_module_of(ctx->rt, JS_VALUE_GET_OBJ(list)->u.array.u.values[i]));
+    is_ready = is_ready && node_vm_initialize_meta(ctx, instance);
+    if (!is_ready)
+        node_vm_module_fail(ctx, instance);
+    return is_ready;
+}
+
 typedef struct NodeVmSuspended {
     JSModuleDef *definition;
     JSModuleDef *cycle_root;
@@ -3102,24 +3124,11 @@ static JSValue node_vm_evaluate_graph(JSContext *ctx, LkInstance *root)
         return JS_EXCEPTION;
     NodeVmSuspended *suspended = js_malloc(ctx, sizeof(*suspended) * graph.length);
     size_t suspended_length = 0;
-    bool is_ready = suspended != NULL;
+    bool is_ready = suspended && node_vm_prepare(ctx, root);
     for (size_t i = 0; is_ready && i < graph.length; i++) {
-        if (node_vm_module(graph.modules[i])->status == NODE_VM_ERRORED && node_vm_definition(graph.modules[i])->status == JS_MODULE_STATUS_LINKED) {
-            JS_Throw(ctx, js_dup(graph.modules[i]->slots[NODE_VM_MODULE_ERROR]));
-            is_ready = false;
-        }
-    }
-    for (size_t i = 0; is_ready && i < graph.length; i++) {
-        NodeVmModule *module = node_vm_module(graph.modules[i]);
         JSModuleDef *definition = node_vm_definition(graph.modules[i]);
-        if (definition->status == JS_MODULE_STATUS_EVALUATING) {
+        if (definition->status == JS_MODULE_STATUS_EVALUATING)
             suspended[suspended_length++] = (NodeVmSuspended){ definition, definition->cycle_root };
-        } else if (module->status == NODE_VM_LINKED) {
-            module->status = NODE_VM_EVALUATING;
-            is_ready = node_vm_initialize_meta(ctx, graph.modules[i]);
-            if (!is_ready)
-                node_vm_module_fail(ctx, graph.modules[i]);
-        }
     }
     JSValue promise = JS_EXCEPTION;
     if (is_ready) {

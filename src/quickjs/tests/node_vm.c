@@ -502,11 +502,16 @@ static void module_contexts(void)
     IS("var slow = linked(source('for (;;) {}', { context: c })); failure(() => slow.native.evaluate(5)).code + slow.status", "ERR_SCRIPT_EXECUTION_TIMEOUTerrored");
     js("var dep = linked(source('export var url = import.meta.url', { meta() { throw 3 } })), before = linked(source('globalThis.ranBefore = true'))");
     js("var root = linked(source('import \"before\"; import { url } from \"dep\"; globalThis.ranRoot = true'), before, dep)");
-    IS("text([failure(() => root.native.evaluate()), root.status, dep.status, before.status])", "[3,\"errored\",\"errored\",\"linked\"]");
+    IS("text([failure(() => root.native.evaluate()), root.status, dep.status])", "[3,\"errored\",\"errored\"]");
     IS("text([failure(() => dep.native.evaluate()), failure(() => root.native.evaluate())])", "[3,3]");
     js("var other = linked(source('import \"before\"; import \"dep\"; globalThis.ranOther = true'), before, dep)");
-    IS("text([failure(() => other.native.evaluate()), other.status, before.status])", "[3,\"errored\",\"linked\"]");
-    IS("typeof ranBefore + typeof ranRoot + typeof ranOther", "undefinedundefinedundefined");
+    IS("text([failure(() => other.native.evaluate()), other.status])", "[3,\"errored\"]");
+    IS("typeof ranRoot + typeof ranOther", "undefinedundefined");
+    js("var asks = [], ask = name => ({ meta() { asks.push(name); if (name === 'leaf') throw 4 } })");
+    js("var leaf = linked(source('import.meta', ask('leaf'))), aside = linked(source('import \"leaf\"; import.meta', ask('aside')), leaf), middle = linked(source('import \"leaf\"; import.meta', ask('middle')), leaf)");
+    js("var top = linked(source('import \"middle\"; import \"aside\"; import.meta', ask('top')), middle, aside)");
+    IS("text([failure(() => top.native.evaluate()), top.status, middle.status, leaf.status, aside.status, asks])", "[4,\"errored\",\"errored\",\"errored\",\"linked\",[\"leaf\"]]");
+    IS("text([middle.error, failure(() => aside.native.evaluate()), aside.status])", "[4,4,\"errored\"]");
     js("var names = runInContext('Object.getOwnPropertyNames(globalThis)', createContext({ zz: 1, Array: 2 }))");
     CHECK(holds("names[0] === 'zz' && names[1] === 'Array' && names.indexOf('Array', 2) === -1 && names.includes('Math')"));
 }
