@@ -45,17 +45,6 @@ class Matcher {
   ) {}
 }
 
-/** What an error of the engine itself says: on the left in JavaScriptCore, on the right in quickjs. */
-const engineMessages: Record<string, string> = {
-  "Conversion from 'BigInt' to 'number' is not allowed": "cannot convert BigInt to number",
-  "Conversion from 'BigInt' to 'number' is not allowed.": "cannot convert BigInt to number",
-  "Cannot convert a symbol to a number": "cannot convert symbol to number",
-  "Cannot convert a symbol to a string": "cannot convert symbol to string",
-  "Cannot call a class constructor": "class constructors must be invoked with 'new'",
-  "Attempted to assign to readonly property.": "no setter for property",
-};
-const inThisEngine = (message: string) => engineMessages[message] ?? message;
-
 function equals(actual: any, expected: any, mode: "strict" | "loose" | "subset"): boolean {
   if (expected instanceof Matcher) return expected.matches(actual);
   if (Object.is(actual, expected)) return true;
@@ -65,7 +54,7 @@ function equals(actual: any, expected: any, mode: "strict" | "loose" | "subset")
   if (Object.prototype.toString.call(actual) !== Object.prototype.toString.call(expected)) return false;
   if (expected instanceof Date) return Object.is(actual.getTime(), expected.getTime());
   if (expected instanceof Error)
-    return actual.name === expected.name && actual.message === inThisEngine(expected.message);
+    return actual.name === expected.name && actual.message === expected.message;
   if (Array.isArray(expected) && actual.length !== expected.length) return false;
   const present = (object: any) =>
     Reflect.ownKeys(object).filter(
@@ -81,10 +70,10 @@ function equals(actual: any, expected: any, mode: "strict" | "loose" | "subset")
 
 function isThrown(error: any, expected: any): boolean {
   if (expected === undefined) return true;
-  if (typeof expected === "string") return String(error?.message ?? error).includes(inThisEngine(expected));
+  if (typeof expected === "string") return String(error?.message ?? error).includes(expected);
   if (typeof expected === "function") return error instanceof expected;
   if (expected instanceof Matcher) return expected.matches(error);
-  return error.message === inThisEngine(expected.message) && error.name === expected.name;
+  return error.message === expected.message && error.name === expected.name;
 }
 
 let assertions = 0;
@@ -157,10 +146,8 @@ function expect(actual: any) {
 }
 Object.assign(expect, {
   objectContaining: (members: Record<string, unknown>) => {
-    const wanted =
-      typeof members.message === "string" ? { ...members, message: inThisEngine(members.message) } : members;
     return new Matcher(`an object with ${show(members)}`, value =>
-      Reflect.ownKeys(wanted).every(key => value != null && equals(value[key], (wanted as any)[key], "loose")),
+      Reflect.ownKeys(members).every(key => value != null && equals(value[key], (members as any)[key], "loose")),
     );
   },
   stringContaining: (text: string) =>
