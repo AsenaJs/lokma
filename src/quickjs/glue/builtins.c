@@ -3,6 +3,7 @@
 #define BUILTINS_TUPLE_FIELDS 3
 
 typedef struct BuiltinsRuntime {
+    bool started;
     bool ready;
     JSValue symbols[LK_PRIVATE_COUNT];
     const LkClass *tuple;
@@ -11,6 +12,7 @@ typedef struct BuiltinsRuntime {
 } BuiltinsRuntime;
 
 typedef struct BuiltinsContext {
+    bool started;
     bool ready;
     uint32_t module_count;
     uint32_t function_count;
@@ -50,7 +52,7 @@ static void builtins_values_clear(JSValue *values, size_t count)
 static void builtins_runtime_release(JSRuntime *rt, void *pointer)
 {
     BuiltinsRuntime *state = pointer;
-    if (!state->ready)
+    if (!state->started)
         return;
     builtins_values_free(rt, state->symbols, LK_PRIVATE_COUNT);
 }
@@ -71,7 +73,7 @@ static const LkStateOps builtins_runtime_ops = {
 static void builtins_context_mark(JSRuntime *rt, void *pointer, JS_MarkFunc *mark)
 {
     BuiltinsContext *state = pointer;
-    if (!state->ready)
+    if (!state->started)
         return;
     builtins_values_mark(rt, state->bindings, LK_BINDING_COUNT, mark);
     builtins_values_mark(rt, state->modules, state->module_count, mark);
@@ -81,7 +83,7 @@ static void builtins_context_mark(JSRuntime *rt, void *pointer, JS_MarkFunc *mar
 static void builtins_context_release(JSRuntime *rt, void *pointer)
 {
     BuiltinsContext *state = pointer;
-    if (!state->ready)
+    if (!state->started)
         return;
     builtins_values_free(rt, state->bindings, LK_BINDING_COUNT);
     builtins_values_free(rt, state->modules, state->module_count);
@@ -137,6 +139,10 @@ static bool builtins_reaches_target(JSContext *ctx, JSAtom atom)
 static JSObject *builtins_proxy_target(JSContext *ctx, JSValueConst proxy)
 {
     JSProxyData *data = JS_GetOpaque(proxy, JS_CLASS_PROXY);
+    if (js_check_stack_overflow(ctx->rt, 0)) {
+        JS_ThrowStackOverflow(ctx);
+        return NULL;
+    }
     if (data->is_revoked) {
         JS_ThrowTypeErrorRevokedProxy(ctx);
         return NULL;
@@ -208,6 +214,13 @@ static int builtins_proxy_set(JSContext *ctx, JSValueConst proxy, JSAtom atom, J
     return JS_SetPropertyInternal2(ctx, object, atom, js_dup(value), is_receiver ? object : receiver, flags);
 }
 
+/// A setup that failed is not tried again: what it left behind is only good for being freed.
+static bool builtins_refuse_second_start(JSContext *ctx)
+{
+    JS_ThrowInternalError(ctx, "the built-in modules could not be set up");
+    return false;
+}
+
 static bool builtins_runtime_init(JSContext *ctx)
 {
     static const char *const names[] = {
@@ -218,8 +231,10 @@ static bool builtins_runtime_init(JSContext *ctx)
     BuiltinsRuntime *state = builtins_runtime(ctx->rt);
     if (state->ready)
         return true;
+    if (state->started)
+        return builtins_refuse_second_start(ctx);
     builtins_values_clear(state->symbols, LK_PRIVATE_COUNT);
-    state->ready = true;
+    state->started = true;
     for (int i = 0; i < LK_PRIVATE_COUNT; i++) {
         state->symbols[i] = JS_NewPrivateSymbol(ctx, names[i]);
         if (JS_IsException(state->symbols[i]))
@@ -236,6 +251,7 @@ static bool builtins_runtime_init(JSContext *ctx)
     state->proxy.get_property = builtins_proxy_get;
     state->proxy.set_property = builtins_proxy_set;
     proxy->exotic = &state->proxy;
+    state->ready = true;
     return true;
 }
 
@@ -372,6 +388,8 @@ bool lk_builtins_init(JSContext *ctx)
     BuiltinsContext *state = lk_state(ctx, LK_UNIT_BUILTINS, &builtins_context_ops);
     if (state->ready)
         return true;
+    if (state->started)
+        return builtins_refuse_second_start(ctx);
     state->module_count = lk_builtin_module_count + lk_native_module_count;
     state->function_count = lk_builtin_function_count;
     state->modules = malloc(sizeof(JSValue) * (state->module_count + 1));
@@ -381,7 +399,7 @@ bool lk_builtins_init(JSContext *ctx)
     builtins_values_clear(state->bindings, LK_BINDING_COUNT);
     builtins_values_clear(state->modules, state->module_count);
     builtins_values_clear(state->functions, state->function_count);
-    state->ready = true;
+    state->started = true;
     for (size_t i = 0; i < countof(builtins_primordials); i++) {
         const BuiltinsPrimordial *primordial = &builtins_primordials[i];
         JSValue value = primordial->holder ? builtins_read(ctx, builtins_global(ctx, primordial->holder), primordial->name)
@@ -397,7 +415,8 @@ bool lk_builtins_init(JSContext *ctx)
     state->bindings[LK_BINDING_natives] = natives;
     JSValue async_context = lk_instance_create(ctx, builtins_runtime(ctx->rt)->tuple, JS_NULL, NULL);
     state->bindings[LK_BINDING_asyncContext] = async_context;
-    return !JS_IsException(natives) && !JS_IsException(async_context);
+    state->ready = !JS_IsException(natives) && !JS_IsException(async_context);
+    return state->ready;
 }
 
 LkValue lk_builtins_natives(JSContext *ctx)
@@ -699,17 +718,19 @@ static JSValue builtins_resolvePromiseWithFirstResolvingFunctionCallCheck(JSCont
     return builtins_settle(ctx, argv, JSC__JSPromise__resolve);
 }
 
-static int builtins_define_hidden(JSContext *ctx, JSValueConst object, JSAtom name, JSValue value)
+/// A function of src/js has no own `prototype` in JavaScriptCore until one is given to it. Removes the one that the
+/// engine gives to every function.
+static bool builtins_remove_prototype(JSContext *ctx, JSValueConst function)
 {
-    const int flags = JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE;
+    JSObject *object = JS_VALUE_GET_OBJ(function);
+    if (object->class_id != JS_CLASS_BYTECODE_FUNCTION || object->u.func.function_bytecode->source)
+        return true;
     JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(object), name);
-    if (!shape)
-        return JS_DefinePropertyValue(ctx, object, name, value, flags);
-    if (JS_SetPropertyInternal(ctx, object, name, value, JS_PROP_THROW) < 0)
-        return -1;
-    shape = find_own_property(&property, JS_VALUE_GET_OBJ(object), name);
-    return js_update_property_flags(ctx, JS_VALUE_GET_OBJ(object), &shape, (shape->flags & JS_PROP_TMASK) | flags);
+    JSShapeProperty *shape = find_own_property(&property, object, JS_ATOM_prototype);
+    if (!shape || (shape->flags & JS_PROP_C_W_E) != JS_PROP_WRITABLE)
+        return true;
+    return !js_update_property_flags(ctx, object, &shape, shape->flags | JS_PROP_CONFIGURABLE)
+        && JS_DeleteProperty(ctx, function, JS_ATOM_prototype, JS_PROP_THROW) >= 0;
 }
 
 /// `$toClass(fn, name, base)` gives a function what `class name extends base {}` has.
@@ -735,33 +756,35 @@ static JSValue builtins_toClass(JSContext *ctx, JSValueConst this_value, int arg
     JS_FreeValue(ctx, inherited);
     if (JS_IsException(prototype))
         return prototype;
-    if (builtins_define_hidden(ctx, prototype, JS_ATOM_constructor, js_dup(target)) < 0
-        || JS_SetPrototypeInternal(ctx, target, base, true) < 0) {
+    const int hidden = JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE | JS_PROP_THROW;
+    if (JS_DefinePropertyValue(ctx, prototype, JS_ATOM_constructor, js_dup(target), hidden) < 0
+        || JS_SetPrototypeInternal(ctx, target, base, true) < 0 || !builtins_remove_prototype(ctx, target)) {
         JS_FreeValue(ctx, prototype);
         return JS_EXCEPTION;
     }
-    if (builtins_define_hidden(ctx, target, JS_ATOM_prototype, prototype) < 0
-        || JS_DefinePropertyValue(ctx, target, JS_ATOM_name, js_dup(argv[1]), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
+    if (JS_DefinePropertyValue(ctx, target, JS_ATOM_prototype, prototype, hidden) < 0
+        || JS_DefinePropertyValue(ctx, target, JS_ATOM_name, js_dup(argv[1]), hidden) < 0)
         return JS_EXCEPTION;
     return JS_UNDEFINED;
 }
 
-/// `Object.defineProperty(fn, "prototype", descriptor)`. A function of src/js has no own `prototype` in JavaScriptCore,
-/// so the property that the engine gives to every function is removed first.
+/// `fn.prototype = value`
+static JSValue builtins_assignPrototype(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    if (JS_IsObject(argv[0]) && !builtins_remove_prototype(ctx, argv[0]))
+        return JS_EXCEPTION;
+    if (JS_SetPropertyInternal(ctx, argv[0], JS_ATOM_prototype, js_dup(argv[1]), JS_PROP_THROW) < 0)
+        return JS_EXCEPTION;
+    return js_dup(argv[1]);
+}
+
+/// `Object.defineProperty(fn, "prototype", descriptor)`
 static JSValue builtins_definePrototype(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     if (!JS_IsObject(argv[0]))
         return JS_ThrowTypeErrorNotAnObject(ctx);
-    JSObject *object = JS_VALUE_GET_OBJ(argv[0]);
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, object, JS_ATOM_prototype);
-    bool is_ours = object->class_id == JS_CLASS_BYTECODE_FUNCTION && !object->u.func.function_bytecode->source;
-    if (is_ours && shape && (shape->flags & JS_PROP_C_W_E) == JS_PROP_WRITABLE) {
-        if (js_update_property_flags(ctx, object, &shape, shape->flags | JS_PROP_CONFIGURABLE)
-            || JS_DeleteProperty(ctx, argv[0], JS_ATOM_prototype, JS_PROP_THROW) < 0)
-            return JS_EXCEPTION;
-    }
-    if (JS_DefinePropertyDesc(ctx, argv[0], JS_ATOM_prototype, argv[1], JS_PROP_THROW) < 0)
+    if (!builtins_remove_prototype(ctx, argv[0])
+        || JS_DefinePropertyDesc(ctx, argv[0], JS_ATOM_prototype, argv[1], JS_PROP_THROW) < 0)
         return JS_EXCEPTION;
     return js_dup(argv[0]);
 }
@@ -823,6 +846,7 @@ typedef struct BuiltinsOperation {
 static const BuiltinsOperation builtins_operations[LK_ENGINE_BINDING_COUNT] = {
     OPERATION(apply, 3),
     OPERATION(arrayPush, 2),
+    OPERATION(assignPrototype, 2),
     OPERATION(builtin, 1),
     OPERATION(call, 2),
     OPERATION(createUninitializedArrayBuffer, 1),
@@ -983,7 +1007,7 @@ LkValue lk_builtin_function(JSContext *ctx, const char *name)
 
 static bool builtins_has_name(const char *candidate, const char *name, size_t length)
 {
-    return !strncmp(candidate, name, length) && !candidate[length];
+    return strlen(candidate) == length && !memcmp(candidate, name, length);
 }
 
 int32_t lk_builtin_module_id(const char *name, size_t length)

@@ -10,11 +10,8 @@ const failure = run => {
 };
 const noop = () => {};
 
-print(
-  Object.keys(EventEmitter)
-    .filter(name => name !== "prototype")
-    .join(),
-);
+print(Object.keys(EventEmitter).join());
+print(JSON.stringify({ ...Object.getOwnPropertyDescriptor(EventEmitter, "prototype"), value: 0 }));
 print(Object.getOwnPropertyNames(EventEmitter.prototype).join());
 for (const name of Object.getOwnPropertyNames(EventEmitter.prototype)) {
   const { value, writable, enumerable, configurable } = Object.getOwnPropertyDescriptor(EventEmitter.prototype, name);

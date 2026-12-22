@@ -12,6 +12,7 @@
  * | `$Buffer`, `$requireMap`                  | `$natives.Buffer`, which native code makes at the first read   |
  * | `$createFIFO`                             | `$builtin(3)`, a function of src/js/builtins                   |
  * | `require("node:path")`                    | `$require(180)`                                                |
+ * | `f.prototype = value`                     | `$assignPrototype(f, value)`, for the same reason as the next  |
  * | `Object.defineProperty(f, "prototype", d)` | `$definePrototype(f, d)`: functions of src/js have none before |
  *
  * Whatever still begins with `$` is a parameter of the function around the text. src/quickjs/builtins.h lists what such
@@ -283,7 +284,8 @@ class Rewriter {
       case "newArrayWithSize":
         return `new ${this.#binding("Array")}(${this.#arguments(node)})`;
       case "argument":
-        return `arguments[${this.#arguments(node)}]`;
+        if (!ts.isNumericLiteral(first!)) this.#fail(node.getStart(this.#file), "$argument takes a number");
+        return `(arguments.length>${first.text}?arguments[${first.text}]:void 0)`;
       case "argumentCount":
         return "arguments.length";
       case "getByIdDirectPrivate":
@@ -324,6 +326,14 @@ class Rewriter {
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
       const id = this.#moduleId(node.left);
       return id !== undefined && id === this.#moduleId(node.right) ? `${this.#binding("require")}(${id})` : undefined;
+    }
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(node.left) &&
+      node.left.name.text === "prototype"
+    ) {
+      return `${this.#binding("assignPrototype")}(${this.textOf(node.left.expression)},${this.textOf(node.right)})`;
     }
     if (ts.isExpressionStatement(node)) {
       return this.#exported(node.expression) ?? this.#thrown(node.expression);

@@ -92,6 +92,7 @@
     X(Uint8ClampedArray)                                 \
     X(apply)                                             \
     X(arrayPush)                                         \
+    X(assignPrototype)                                   \
     X(asyncContext)                                      \
     X(builtin)                                           \
     X(call)                                              \

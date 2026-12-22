@@ -42,7 +42,7 @@ static const uint16_t gone_uses[] = { LK_BINDING_throwTypeError };
 static const uint16_t natives_uses[] = { LK_BINDING_natives, LK_BINDING_makeErrorWithCode, LK_BINDING_builtin };
 
 const LkBuiltin lk_builtin_modules[] = {
-    { "node:first", 0, TEXT("(function($require,$$data){\"use strict\";const second=$require(1);return{second,read:()=>second[$$data],shown:function(){}}})"), first_uses, 2 },
+    { "node:first", 0, TEXT("(function($require,$$data){\"use strict\";const second=$require(1);return{second,read:()=>second[$$data],shown:function(){},given:function(){},classed:function(){}}})"), first_uses, 2 },
     { "internal:second", 1, TEXT("(function($$data,$lazy){\"use strict\";return{[$$data]:7,answer:$lazy(0),add:$lazy(1),self:this,Kept:class Kept{},async later(){},*few(){}}})"), second_uses, 2 },
     { "node:gone", 2, TEXT("(function($throwTypeError){\"use strict\";$throwTypeError(\"no such luck\")})"), gone_uses, 1 },
     { "node:broken", 3, TEXT("(function(){\"use strict\";return $lazy(})"), NULL, 0 },
@@ -93,6 +93,7 @@ static void finds_modules(void)
     CHECK(id_of("node:fir") == -1);
     CHECK(id_of("node:firstly") == -1);
     CHECK(lk_builtin_module_id("node:first?", 10) == 0);
+    CHECK(lk_builtin_module_id("node:first\0more", 15) == -1);
 }
 
 static void loads_a_module_once(void)
@@ -199,7 +200,10 @@ static void a_proxy_does_not_see_private_names(void)
     CHECK(holds("['set', 'deleteProperty', 'defineProperty', 'getOwnPropertyDescriptor'].every(trap => traps.includes(trap))"));
     js("heir = Object.create(proxy); heir[$$data] = 1; heir[$$isOpen] = 2");
     CHECK(holds("heir[$$data] === 1 && heir[$$isOpen] === 2 && target[$$data] === 1 && !($$isOpen in target)"));
-    js("revoked = Proxy.revocable({}, {}); revoked.revoke(); revoked.proxy[$$isOpen]");
+    js("own = {}; Object.setPrototypeOf(own, new Proxy(own, {})); own[$$isOpen]");
+    CHECK(JS_HasException(ctx));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    js("Object.setPrototypeOf(own, null); own = undefined; revoked = Proxy.revocable({}, {}); revoked.revoke(); revoked.proxy[$$isOpen]");
     CHECK(threw("TypeError"));
 }
 
@@ -348,15 +352,29 @@ static void marks_a_promise_as_handled(void)
 
 static void makes_classes(void)
 {
-    js("function Base() {} Base.prototype.hello = () => 'hello'; Base.stat = 1; function Made() {} $toClass(Made, 'Renamed', Base)");
+    js("function Base() {} Base.prototype.hello = () => 'hello'; Base.stat = 1; Made = first.classed; $toClass(Made, 'Renamed', Base)");
     CHECK(holds("new Made() instanceof Base && new Made().hello() === 'hello' && Made.stat === 1 && Made.name === 'Renamed'"));
     CHECK(holds("Made.prototype.constructor === Made && Object.keys(Made).length === 0 && Object.keys(Made.prototype).length === 0"));
     CHECK(holds("(d => d.writable && !d.enumerable && d.configurable)(Object.getOwnPropertyDescriptor(Made, 'prototype'))"));
-    js("function Alone() {} $toClass(Alone, 'Alone')");
+    js("called = false; Alone = { a() {} }.a; Object.defineProperty(Alone, 'prototype', { set() { called = true; delete Alone.prototype }, configurable: true }); $toClass(Alone, 'Alone')");
+    CHECK(holds("!called && 'value' in Object.getOwnPropertyDescriptor(Alone, 'prototype')"));
     CHECK(holds("Object.getPrototypeOf(Alone) === Function.prototype && Object.getPrototypeOf(Alone.prototype) === Object.prototype"));
     js("method = { m() {} }.m; $toClass(method, 'M', Base)");
     CHECK(holds("method.prototype instanceof Base"));
     js("$toClass(Alone, 'Alone', { __proto__: null })");
+    CHECK(threw("TypeError"));
+}
+
+static void assigns_a_prototype(void)
+{
+    js("made = {}; { const { given } = first; $assignPrototype(given, made) }");
+    CHECK(holds("(d => d.value === made && d.writable && d.enumerable && d.configurable)(Object.getOwnPropertyDescriptor(first.given, 'prototype'))"));
+    CHECK(holds("$assignPrototype(first.given, made = {}) === made && first.given.prototype === made"));
+    js("other = function () {}; $assignPrototype(other, made)");
+    CHECK(holds("(d => d.value === made && d.writable && !d.enumerable && !d.configurable)(Object.getOwnPropertyDescriptor(other, 'prototype'))"));
+    js("$assignPrototype(class {}, {})");
+    CHECK(threw("TypeError"));
+    js("$assignPrototype(undefined, {})");
     CHECK(threw("TypeError"));
 }
 
@@ -394,6 +412,18 @@ static void a_second_realm_has_its_own(void)
     lk_context_destroy(other);
 }
 
+static void does_not_start_twice_after_a_failure(void)
+{
+    JSContext *other = lk_context_create(rt, NULL);
+    JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + 1000);
+    CHECK(!lk_builtins_init(other));
+    JS_SetMemoryLimit(rt, 0);
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    CHECK(!lk_builtins_init(other));
+    CHECK(threw("InternalError"));
+    lk_context_destroy(other);
+}
+
 RUN_TESTS(
     { "starts", starts },
     { "finds modules", finds_modules },
@@ -414,7 +444,9 @@ RUN_TESTS(
     { "settles promises", settles_promises },
     { "marks a promise as handled", marks_a_promise_as_handled },
     { "makes classes", makes_classes },
+    { "assigns a prototype", assigns_a_prototype },
     { "defines a prototype", defines_a_prototype },
     { "converts", converts },
     { "keeps the methods of the start", keeps_the_methods_of_the_start },
-    { "a second realm has its own", a_second_realm_has_its_own })
+    { "a second realm has its own", a_second_realm_has_its_own },
+    { "does not start twice after a failure", does_not_start_twice_after_a_failure })
