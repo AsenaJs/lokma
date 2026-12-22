@@ -287,6 +287,18 @@ void Bun__VM__setEntryPointEvalResultCJS(void *bun_vm, LkValue result)
     give("evalResult", result);
 }
 
+static bool is_for_eval;
+
+bool lk_realm_is_for_eval(JSContext *realm)
+{
+    return is_for_eval;
+}
+
+void Bun__VM__setEntryPointEvalResultESM(void *bun_vm, LkValue result)
+{
+    give("evalResult", result);
+}
+
 void Bun__VM__noteCommonJSEvaluation(void *bun_vm, LkValue filename)
 {
     noted_commonjs++;
@@ -1992,13 +2004,23 @@ static void publishes_the_files_of_an_import_to_module_require(void)
 static void publishes_the_import_call(void)
 {
     reset();
-    diagnostics_hooks[6] = js("(parent, specifier) => { log.push('start ' + parent + ' ' + specifier); return promise => { seen = promise; promise.then(m => log.push('loaded ' + m.v), e => log.push('failed')) } }");
+    diagnostics_hooks[6] = js("(parent, specifier) => { log.push('start ' + parent + ' ' + specifier); return promise => { promise.then(m => log.push('loaded ' + m.v), e => log.push('failed')) } }");
     file("/app/i.js", ESM, "export const v = 'v'");
-    file("/app/main.js", ESM, "log.push('before'); globalThis.imported = import('./i.js'); log.push('after')");
+    file("/app/main.js", ESM, "log.push('before'); import('./i.js').then(() => log.push('caller')); log.push('after')");
     load("/app/main.js");
     jobs();
-    CHECK(holds("imported === seen"));
-    CHECK(holds("log.join() === 'before,after,start file:///app/main.js ./i.js,loaded v'"));
+    CHECK(holds("log.join() === 'before,after,start file:///app/main.js ./i.js,loaded v,caller'"));
+    js("log.length = 0");
+    file("/app/gone.js", ESM, "import('./no.js').catch(() => log.push('caught'))");
+    load("/app/gone.js");
+    jobs();
+    CHECK(holds("log.join() === 'start file:///app/gone.js ./no.js,failed,caught'"));
+    js("log.length = 0");
+    file("/app/thenable.js", ESM, "export function then(resolve) { let reads = 0; resolve({ v: 'once', get then() { if (reads++) throw new Error('read again') } }) }");
+    file("/app/once.js", ESM, "import('./thenable.js').then(m => log.push('caller ' + m.v), e => log.push(e.message))");
+    load("/app/once.js");
+    jobs();
+    CHECK(holds("log.join() === 'start file:///app/once.js ./thenable.js,loaded once,caller once'"));
     diagnostics_hooks[6] = js("() => { throw new RangeError('hook') }");
     js("log.length = 0");
     file("/app/thrown.js", ESM, "import('./i.js').catch(e => log.push(e.message))");
@@ -2028,7 +2050,7 @@ static void publishes_the_import_call(void)
     jobs();
     CHECK(holds("log.join() === 'RangeError finish,RangeError finish'"));
     diagnostics_hooks[6] = LK_EMPTY;
-    js("imported = seen = undefined; log.length = 0");
+    js("log.length = 0");
 }
 
 static void makes_one_more_require(void)
@@ -2222,6 +2244,9 @@ static void runs_text_from_the_command_line(void)
     ModuleSourceResult result = { .success = true };
     result.result.value.source_code = owned("typeof arguments + __filename + module.id + (require.main === module) + typeof exports");
     result.result.value.is_commonjs_module = true;
+#ifdef TEST_MODULE_FROM_BYTECODE
+    give_bytecode(&result);
+#endif
     module_entry_accept(ctx, state, entry, &result, false, false);
     give("loading", JSC__JSModuleLoader__loadAndEvaluateModule(ctx, &key));
     js("keep(loading); loading = undefined");
@@ -2230,6 +2255,50 @@ static void runs_text_from_the_command_line(void)
     CHECK(holds("error === undefined && module.id === '.' && __dirname === '/app'"));
     eval_entry = NULL;
     js("delete globalThis.module; delete globalThis.exports; delete globalThis.__filename; delete globalThis.__dirname; evalResult = undefined");
+}
+
+static void keeps_the_value_of_the_last_statement(void)
+{
+    static const struct {
+        const char *text;
+        const char *expected;
+    } programs[] = {
+        { "import { two } from '/app/two.js'; two + 1", "evalResult === 3" },
+        { "for (let i = 0; i < 4; i++) i * 2", "evalResult === 6" },
+        { "if (true) { 'yes' } let after = 1;", "evalResult === 'yes'" },
+        { "const nothing = 1", "evalResult === undefined" },
+        { "await 1; 'late'", "evalResult === 'late'" },
+        { "Promise.resolve(5)", "evalResult instanceof Promise" },
+        { "await 1; Promise.resolve(5)", "evalResult instanceof Promise" },
+        { "Object.defineProperty(Object.prototype, 'value', { configurable: true, set() { throw 1 } }); 42", "delete Object.prototype.value && evalResult === 42" },
+        { "Object.prototype.then = () => {}; 43", "delete Object.prototype.then && evalResult === 43" },
+        { "await 1; throw new Error('late')", "evalResult === 'none' && error.message === 'late'" },
+        { "'lost'; throw new Error('at once')", "evalResult === 'none' && error.message === 'at once'" },
+    };
+    is_for_eval = true;
+#ifdef TEST_MODULE_FROM_BYTECODE
+    keeps_every_text = true;
+#endif
+    for (size_t i = 0; i < countof(programs); i++) {
+        reset();
+        js("evalResult = 'none'");
+        eval_entry = main_path = "/app/[eval]";
+        file("/app/two.js", ESM, "export const two = 2; 'not this'");
+        file("/app/[eval]", ESM, programs[i].text);
+        load("/app/[eval]");
+        CHECK(holds(programs[i].expected));
+    }
+    is_for_eval = false;
+    reset();
+    js("evalResult = 'none'");
+    file("/app/[eval]", ESM, "1");
+    load("/app/[eval]");
+    CHECK(holds("evalResult === 'none'"));
+#ifdef TEST_MODULE_FROM_BYTECODE
+    keeps_every_text = false;
+#endif
+    eval_entry = NULL;
+    js("evalResult = undefined");
 }
 
 static void refuses_code_from_strings(void)
@@ -2441,6 +2510,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "shows the environment of a test", shows_the_environment_of_a_test },
     { "asks plugins", asks_plugins },
     { "runs text from the command line", runs_text_from_the_command_line },
+    { "keeps the value of the last statement", keeps_the_value_of_the_last_statement },
     { "refuses code from strings", refuses_code_from_strings },
     { "notes that the entry runs", notes_that_the_entry_runs },
     { "gives functions to the builtins", gives_functions_to_the_builtins },

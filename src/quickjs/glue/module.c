@@ -3,6 +3,7 @@
 #include "../module.h"
 #include "../module_mock.h"
 #include "../plugins.h"
+#include "../realm.h"
 
 #ifdef _WIN32
 #define MODULE_SEPARATOR '\\'
@@ -134,6 +135,7 @@ void lk_drop_async_context_at_event_loop(JSContext *ctx);
 bool Bun__isMainThreadVM(void);
 bool Bun__VM__specifierIsEvalEntryPoint(void *bun_vm, LkValue specifier);
 void Bun__VM__setEntryPointEvalResultCJS(void *bun_vm, LkValue result);
+void Bun__VM__setEntryPointEvalResultESM(void *bun_vm, LkValue result);
 void Bun__VM__noteCommonJSEvaluation(void *bun_vm, LkValue filename);
 bool Bun__VM__entryEvaluationStarted(void *bun_vm);
 BunString Bun__VM__entryRootKey(void *bun_vm);
@@ -197,6 +199,8 @@ struct ModuleEntry {
     bool has_failed;
     bool is_mock;
     bool is_of_preload;
+    /// `bun -p` prints the value of its last statement.
+    bool keeps_completion;
     JSModuleDef *definition;
     JSModuleDef *left_out;
     ModuleEntry *twin;
@@ -887,12 +891,12 @@ static JSModuleDef *module_load_placeholder(JSContext *ctx, const char *name, vo
     return module_placeholder(ctx, module_state(ctx));
 }
 
-JSModuleDef *lk_module_compile(JSContext *ctx, const char *text, size_t length, const char *name)
+static JSModuleDef *module_compile(JSContext *ctx, const char *text, size_t length, const char *name, int flags)
 {
     JSModuleDef *placeholder = module_placeholder(ctx, module_state(ctx));
     if (!placeholder)
         return NULL;
-    JSValue compiled = JS_Eval(ctx, text, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    JSValue compiled = JS_Eval(ctx, text, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY | flags);
     if (JS_IsException(compiled))
         return NULL;
     JSModuleDef *definition = JS_VALUE_GET_PTR(compiled);
@@ -900,6 +904,11 @@ JSModuleDef *lk_module_compile(JSContext *ctx, const char *text, size_t length, 
     list_del(&definition->link);
     list_add(&definition->link, &placeholder->link);
     return definition;
+}
+
+JSModuleDef *lk_module_compile(JSContext *ctx, const char *text, size_t length, const char *name)
+{
+    return module_compile(ctx, text, length, name, 0);
 }
 
 /// The same for the bytecode of a module. It takes the name `key`, whatever it was compiled as.
@@ -1845,7 +1854,7 @@ static bool module_object_run(JSContext *ctx, ModuleState *state, JSValueConst m
         return true;
     ModuleBytecode bytecode = source->bytecode;
     source->bytecode = (ModuleBytecode){ 0 };
-    if (!JS_IsUndefined(state->values[MODULE_WRAPPER_BEFORE]))
+    if (bytecode.bytes && (!JS_IsUndefined(state->values[MODULE_WRAPPER_BEFORE]) || Bun__VM__specifierIsEvalEntryPoint(lk_context(ctx)->bun_vm, lk_peek(instance->slots[MODULE_SLOT_FILENAME]))))
         module_bytecode_free(&bytecode);
     JSValue code = bytecode.bytes ? JS_UNDEFINED : module_wrapped(ctx, state, lk_from_bun(ctx, &source->code));
     JSValue filename = js_dup(instance->slots[MODULE_SLOT_FILENAME]);
@@ -2011,16 +2020,18 @@ static JSModuleDef *module_compile_text(JSContext *ctx, ModuleEntry *entry, Modu
     const char *text = JS_IsException(code) ? NULL : JS_ToCStringLen(ctx, &length, code);
     JS_FreeValue(ctx, code);
     const char *name = text ? JS_AtomToCString(ctx, entry->key) : NULL;
-    JSModuleDef *definition = name ? lk_module_compile(ctx, text, length, name) : NULL;
+    JSModuleDef *definition = name ? module_compile(ctx, text, length, name, entry->keeps_completion ? JS_EVAL_FLAG_COMPLETION : 0) : NULL;
     JS_FreeCString(ctx, name);
     JS_FreeCString(ctx, text);
     return definition;
 }
 
+/// The program of `bun -p` always runs from its text: the bytecode of a compile cache does not keep the value to print.
 static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSource *source)
 {
     JSModuleDef *definition;
-    if (source->bytecode.bytes) {
+    entry->keeps_completion = lk_realm_is_for_eval(ctx) && Bun__VM__specifierIsEvalEntryPoint(lk_context(ctx)->bun_vm, lk_own(ctx, JS_AtomToString(ctx, entry->key)));
+    if (source->bytecode.bytes && !entry->keeps_completion) {
         definition = module_read_bytecode(ctx, &source->bytecode, entry->key);
         module_source_free(source);
     } else {
@@ -3441,6 +3452,39 @@ void Bun__noteEntryEvaluation(JSContext *ctx)
     module_note_entry_evaluation(ctx, NULL);
 }
 
+static JSValue module_on_completion(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    JSModuleDef *definition = JS_VALUE_GET_PTR(data[0]);
+    Bun__VM__setEntryPointEvalResultESM(lk_context(ctx)->bun_vm, lk_own(ctx, js_dup(definition->completion)));
+    return JS_UNDEFINED;
+}
+
+/// Hands on the value that `bun -p` prints, now or once the `await`s of the program are over. Whoever waits for `promise`
+/// still finds out whether somebody handles it.
+static bool module_report_completion(JSContext *ctx, const ModuleLoad *load, JSValueConst promise)
+{
+    ModuleEntry *entry = NULL;
+    for (int i = 0; i < load->visited_count && !entry; i++)
+        entry = load->visited[i]->keeps_completion ? load->visited[i] : NULL;
+    if (!entry)
+        return true;
+    JSValue definition = JS_NewModuleValue(ctx, entry->definition);
+    bool succeeded = true;
+    if (JS_PromiseState(ctx, promise) == JS_PROMISE_PENDING) {
+        JSPromiseData *data = JS_GetOpaque(promise, JS_CLASS_PROMISE);
+        bool is_handled = data->is_handled;
+        JSValue handlers[2] = { JS_NewCFunctionData(ctx, module_on_completion, 0, 0, 1, vc(&definition)), JS_UNDEFINED };
+        JSValueConst nobody[2] = { JS_UNDEFINED, JS_UNDEFINED };
+        succeeded = !JS_IsException(handlers[0]) && perform_promise_then(ctx, promise, vc(handlers), nobody) >= 0;
+        data->is_handled = is_handled;
+        JS_FreeValue(ctx, handlers[0]);
+    } else if (JS_PromiseState(ctx, promise) == JS_PROMISE_FULFILLED) {
+        module_on_completion(ctx, JS_UNDEFINED, 0, NULL, 0, vc(&definition));
+    }
+    JS_FreeValue(ctx, definition);
+    return succeeded;
+}
+
 static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition, ModuleLoad *load)
 {
     ModuleState *state = module_state(ctx);
@@ -3491,6 +3535,10 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
             module_note_entry_evaluation(ctx, load->root);
         state->running++;
         promise = js_evaluate_module(ctx, definition);
+        if (load && !JS_IsException(promise) && !module_report_completion(ctx, load, promise)) {
+            JS_FreeValue(ctx, promise);
+            promise = JS_EXCEPTION;
+        }
         state->running--;
         if (is_import)
             module_leave_file(ctx, state, previous);
@@ -3679,6 +3727,13 @@ static JSValue module_trace_import(JSContext *ctx, LkValue hook, JSValueConst re
     return finish;
 }
 
+/// Settles the promise of an `import()` as the promise that the hook observes was settled, without a second look at `then`.
+static JSValue module_import_settled(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int is_rejected, JSValueConst *data)
+{
+    fulfill_or_reject_promise(ctx, data[0], argv[0], is_rejected);
+    return JS_UNDEFINED;
+}
+
 static void module_dynamic_import(JSContext *ctx, const char *basename, const char *filename, JSValue token, JSValueConst attributes, void *opaque)
 {
     LkRuntime *runtime = lk_runtime(ctx);
@@ -3690,13 +3745,23 @@ static void module_dynamic_import(JSContext *ctx, const char *basename, const ch
     JSValue reject = JS_GetProperty(ctx, token, JS_ATOM_reject);
     JS_FreeValue(ctx, token);
     JSValue finish = JS_UNDEFINED;
-    JSValue promise = JS_UNDEFINED;
+    JSValue observed = JS_UNDEFINED;
+    JSValue callers[2] = { JS_UNDEFINED, JS_UNDEFINED };
     LkValue traced = Bun__diagnosticsHook(ctx, MODULE_HOOK_IMPORT);
     if (traced != LK_EMPTY && !JS_IsException(specifier) && referrer != JS_ATOM_NULL) {
-        promise = JS_DupValue(ctx, JS_VALUE_GET_OBJ(resolve)->u.promise_function_data->promise);
-        JSValue referrer_name = JS_AtomToValue(ctx, referrer);
-        finish = JS_IsException(referrer_name) ? JS_EXCEPTION : module_trace_import(ctx, traced, referrer_name, specifier);
-        JS_FreeValue(ctx, referrer_name);
+        JSValue settlers[2];
+        observed = JS_NewPromiseCapability(ctx, settlers);
+        if (JS_IsException(observed)) {
+            finish = JS_EXCEPTION;
+        } else {
+            callers[0] = resolve;
+            callers[1] = reject;
+            resolve = settlers[0];
+            reject = settlers[1];
+            JSValue referrer_name = JS_AtomToValue(ctx, referrer);
+            finish = JS_IsException(referrer_name) ? JS_EXCEPTION : module_trace_import(ctx, traced, referrer_name, specifier);
+            JS_FreeValue(ctx, referrer_name);
+        }
     }
     bool is_traced_off = JS_IsException(finish);
     ModuleEntry *entry = is_traced_off || JS_IsException(specifier) || referrer == JS_ATOM_NULL ? NULL : module_entry_resolve(ctx, state, specifier, attributes, referrer, false);
@@ -3707,18 +3772,34 @@ static void module_dynamic_import(JSContext *ctx, const char *basename, const ch
     if (!entry)
         JS_FreeValue(ctx, resolve);
     if (JS_IsFunction(ctx, finish)) {
-        JSValue done = JS_Call(ctx, finish, JS_UNDEFINED, 1, vc(&promise));
+        JSValue done = JS_Call(ctx, finish, JS_UNDEFINED, 1, vc(&observed));
         if (JS_IsException(done)) {
             JSValue thrown = JS_GetException(ctx);
-            JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&thrown)));
+            JS_FreeValue(ctx, JS_Call(ctx, callers[1], JS_UNDEFINED, 1, vc(&thrown)));
             JS_FreeValue(ctx, thrown);
         }
         JS_FreeValue(ctx, done);
     }
     if (!is_loading)
         JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&error)));
+    if (!JS_IsUndefined(callers[0])) {
+        JSValue *promise = &JS_VALUE_GET_OBJ(callers[0])->u.promise_function_data->promise;
+        JSValue handlers[] = {
+            JS_NewCFunctionData(ctx, module_import_settled, 1, 0, 1, vc(promise)),
+            JS_NewCFunctionData(ctx, module_import_settled, 1, 1, 1, vc(promise)),
+        };
+        if (!module_react(ctx, observed, handlers)) {
+            JSValue failure = JS_GetException(ctx);
+            JS_FreeValue(ctx, JS_Call(ctx, callers[1], JS_UNDEFINED, 1, vc(&failure)));
+            JS_FreeValue(ctx, failure);
+        }
+        JS_FreeValue(ctx, handlers[0]);
+        JS_FreeValue(ctx, handlers[1]);
+    }
+    JS_FreeValue(ctx, callers[0]);
+    JS_FreeValue(ctx, callers[1]);
     JS_FreeValue(ctx, finish);
-    JS_FreeValue(ctx, promise);
+    JS_FreeValue(ctx, observed);
     JS_FreeValue(ctx, reject);
     JS_FreeValue(ctx, error);
     JS_FreeValue(ctx, specifier);

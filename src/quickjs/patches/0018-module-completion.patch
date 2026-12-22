@@ -1,0 +1,140 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1081,6 +1081,7 @@
+        eval_exception */
+     bool eval_has_exception;
+     JSValue eval_exception;
++    JSValue completion;
+     JSValue meta_obj; /* for import.meta */
+     JSValue private_value; /* private value for C modules */
+ };
+@@ -23212,6 +23213,7 @@
+     /* current function code */
+     JSFunctionDef *cur_func;
+     bool is_module; /* parsing a module */
++    bool keeps_completion;
+     bool allow_html_comments;
+ } JSParseState;
+ 
+@@ -31200,6 +31202,7 @@
+     m->module_ns = JS_UNDEFINED;
+     m->func_obj = JS_UNDEFINED;
+     m->eval_exception = JS_UNDEFINED;
++    m->completion = JS_UNDEFINED;
+     m->meta_obj = JS_UNDEFINED;
+     m->promise = JS_UNDEFINED;
+     m->resolving_funcs[0] = JS_UNDEFINED;
+@@ -31231,6 +31234,7 @@
+     JS_MarkValue(rt, m->module_ns, mark_func);
+     JS_MarkValue(rt, m->func_obj, mark_func);
+     JS_MarkValue(rt, m->eval_exception, mark_func);
++    JS_MarkValue(rt, m->completion, mark_func);
+     JS_MarkValue(rt, m->meta_obj, mark_func);
+     JS_MarkValue(rt, m->promise, mark_func);
+     JS_MarkValue(rt, m->resolving_funcs[0], mark_func);
+@@ -31273,6 +31277,7 @@
+     JS_FreeValue(ctx, m->module_ns);
+     JS_FreeValue(ctx, m->func_obj);
+     JS_FreeValue(ctx, m->eval_exception);
++    JS_FreeValue(ctx, m->completion);
+     JS_FreeValue(ctx, m->meta_obj);
+     JS_FreeValue(ctx, m->promise);
+     JS_FreeValue(ctx, m->resolving_funcs[0]);
+@@ -33156,6 +33161,15 @@
+     return JS_UNDEFINED;
+ }
+ 
++static void js_set_module_completion(JSContext *ctx, JSModuleDef *m,
++                                     JSValueConst result)
++{
++    if (JS_IsObject(result)) {
++        JS_FreeValue(ctx, m->completion);
++        m->completion = JS_GetProperty(ctx, result, JS_ATOM_value);
++    }
++}
++
+ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst this_val,
+                                                    int argc, JSValueConst *argv, int magic,
+                                                    JSValueConst *func_data)
+@@ -33172,6 +33186,7 @@
+     assert(!module->eval_has_exception);
+     assert(module->async_evaluation);
+     module->async_evaluation = false;
++    js_set_module_completion(ctx, module, argc > 0 ? argv[0] : JS_UNDEFINED);
+     js_set_module_evaluated(ctx, module);
+ 
+     exec_list->tab = NULL;
+@@ -33247,6 +33262,9 @@
+             goto fail;
+         state = JS_PromiseState(ctx, promise);
+         if (state == JS_PROMISE_FULFILLED) {
++            JSValue result = JS_PromiseResult(ctx, promise);
++            js_set_module_completion(ctx, m, result);
++            JS_FreeValue(ctx, result);
+             JS_FreeValue(ctx, promise);
+         } else if (state == JS_PROMISE_REJECTED) {
+             *pvalue = JS_PromiseResult(ctx, promise);
+@@ -39072,7 +39090,7 @@
+         (fd->eval_type == JS_EVAL_TYPE_MODULE) ||
+         !fd->is_strict_mode;
+ 
+-    if (!s->is_module) {
++    if (!s->is_module || s->keeps_completion) {
+         /* hidden variable for the return value */
+         fd->eval_ret_idx = idx = add_var(s->ctx, fd, JS_ATOM__ret_);
+         if (idx < 0)
+@@ -39106,13 +39124,13 @@
+             emit_op(s, OP_using_dispose_end);
+         }
+ 
+-        if (!s->is_module) {
++        if (fd->eval_ret_idx >= 0) {
+             if (fd->func_kind == JS_FUNC_ASYNC) {
+-                emit_op(s, OP_object);
+-                emit_op(s, OP_dup);
++                emit_op(s, OP_special_object);
++                emit_u8(s, OP_SPECIAL_OBJECT_NULL_PROTO);
+                 emit_op(s, OP_get_loc);
+                 emit_u16(s, fd->eval_ret_idx);
+-                emit_op(s, OP_put_field);
++                emit_op(s, OP_define_field);
+                 emit_atom(s, JS_ATOM_value);
+             } else {
+                 emit_op(s, OP_get_loc);
+@@ -39131,13 +39149,13 @@
+ 
+         emit_label(s, label_end);
+     } else {
+-        if (!s->is_module) {
++        if (fd->eval_ret_idx >= 0) {
+             if (fd->func_kind == JS_FUNC_ASYNC) {
+-                emit_op(s, OP_object);
+-                emit_op(s, OP_dup);
++                emit_op(s, OP_special_object);
++                emit_u8(s, OP_SPECIAL_OBJECT_NULL_PROTO);
+                 emit_op(s, OP_get_loc);
+                 emit_u16(s, fd->eval_ret_idx);
+-                emit_op(s, OP_put_field);
++                emit_op(s, OP_define_field);
+                 emit_atom(s, JS_ATOM_value);
+             } else {
+                 emit_op(s, OP_get_loc);
+@@ -39288,6 +39306,7 @@
+         fd->func_kind = JS_FUNC_ASYNC;
+     }
+     s->is_module = (m != NULL);
++    s->keeps_completion = (flags & JS_EVAL_FLAG_COMPLETION) != 0;
+     s->allow_html_comments = !s->is_module;
+ 
+     push_scope(s); /* body scope */
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -452,7 +452,7 @@
+ #define JS_EVAL_TYPE_MASK     (3 << 0)
+ 
+ #define JS_EVAL_FLAG_STRICT   (1 << 3) /* force 'strict' mode */
+-#define JS_EVAL_FLAG_UNUSED   (1 << 4) /* unused */
++#define JS_EVAL_FLAG_COMPLETION (1 << 4)
+ /* compile but do not run. The result is an object with a
+    JS_TAG_FUNCTION_BYTECODE or JS_TAG_MODULE tag. It can be executed
+    with JS_EvalFunction(). */
