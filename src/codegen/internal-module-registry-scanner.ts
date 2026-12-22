@@ -11,7 +11,8 @@ export function idToEnumName(id: string) {
     .join("");
 }
 
-export function createInternalModuleRegistry(basedir: string) {
+/** `aheadOfTime`: whether the modules that only compiled programs have get an id. */
+export function createInternalModuleRegistry(basedir: string, { aheadOfTime = true } = {}) {
   const listModules = (root: string) =>
     ["bun", "node", "thirdparty", "internal"]
       .map(dir => path.join(root, dir))
@@ -22,7 +23,7 @@ export function createInternalModuleRegistry(basedir: string) {
       .map(x => x.replaceAll("\\", "/"));
   // A module of compiled programs alone has a text in ahead-of-time and none beside that folder. It is numbered like every other.
   const moduleList = [
-    ...new Set([...listModules(basedir), ...listModules(path.join(basedir, "ahead-of-time"))]),
+    ...new Set([...listModules(basedir), ...(aheadOfTime ? listModules(path.join(basedir, "ahead-of-time")) : [])]),
   ].sort();
 
   // Create the Internal Module Registry
