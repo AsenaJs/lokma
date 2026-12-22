@@ -1414,6 +1414,14 @@ pub(crate) fn parse(cmd: CommandTag, ctx: Context<'_>) -> crate::Result<api::Tra
         }
     }
 
+    #[cfg(bun_engine_quickjs)]
+    if cmd == CommandTag::TestCommand
+        && core::mem::take(&mut ctx.test_options.coverage.enabled)
+        && !args.flag(b"--test-worker")
+    {
+        bun_core::warn!("code coverage is not there yet, the tests run without it");
+    }
+
     // So far these are `[bundle] entryPoints`. An AOT build expands patterns, in which `\` escapes.
     for name in &mut ctx.args.entry_points {
         let path: Box<[u8]> = match from_portable_rooted(name) {
@@ -2261,11 +2269,6 @@ fn parse_test_command_options(args: &clap::Args<clap::Help>, ctx: Context<'_>) {
                 Global::exit(1);
             }
         }
-    }
-
-    #[cfg(bun_engine_quickjs)]
-    if core::mem::take(&mut ctx.test_options.coverage.enabled) && !args.flag(b"--test-worker") {
-        bun_core::warn!("code coverage is not there yet, the tests run without it");
     }
 
     if let Some(reporter_outfile) = args.option(b"--reporter-outfile") {
