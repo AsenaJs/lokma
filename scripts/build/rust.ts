@@ -669,6 +669,7 @@ export function cargoBuildInvocation(cfg: Config): CargoInvocation {
   if (cfg.rustIncremental) {
     env.CARGO_PROFILE_RELEASE_INCREMENTAL = "true";
   }
+  if (cfg.engine === "quickjs" && cfg.debug) env.CARGO_PROFILE_DEV_INCREMENTAL = String(cfg.rustIncremental);
   if (cfg.assertions) {
     // Turn `debug_assert!()` / `#[cfg(debug_assertions)]` on in the release
     // cargo profile. `cfg.assertions` defaults to `debug || asan`
