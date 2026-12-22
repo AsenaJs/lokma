@@ -16,7 +16,7 @@ use crate::js_map::JSMapOrSetIterator;
 use crate::webcore::DOMException;
 use crate::{
     JSArray, JSArrayBuffer, JSArrayBufferView, JSCompiledObject, JSFinalObject, JSObject, JSString,
-    JSValue, MarkedList, MarkedValues,
+    JSValue, MarkedList, MarkedValues, ValueScope,
 };
 
 const MAX_DEPTH: u32 = 1000;
@@ -24,6 +24,7 @@ const MAX_DEPTH: u32 = 1000;
 const MAX_BUFFER_BYTES: u64 = 1 << 30;
 /// Of long ones. A message has only one copy of those that are the same.
 const MAX_SUBSTRING_BYTES: usize = 1 << 24;
+const RECENT_SHAPES: usize = 4;
 
 #[derive(Default)]
 pub(super) struct Scratch {
@@ -55,8 +56,8 @@ struct Copier<'s, 'h, 'a> {
     depth: u32,
     buffer_bytes: u64,
     substring_bytes: usize,
-    /// Of sources whose copies have the same.
-    recent_shapes: [Option<Shape<'a>>; 4],
+    /// Four slots, for shapes of sources whose copies have the same.
+    recent_shapes: MarkedList<'s, Shape<'a>>,
     sources: MarkedList<'s, JsLocal<'a, JSObject>>,
     /// As `sources`. For a buffer, it can be the typed array that has not been asked for its buffer yet.
     copies: MarkedList<'s, JsLocal<'a, FreshIfFillable<'h>>>,
@@ -69,6 +70,7 @@ struct Copier<'s, 'h, 'a> {
 }
 
 struct Rooted<'s, 'h, 'a> {
+    recent_shapes: MarkedList<'s, Shape<'a>>,
     sources: MarkedList<'s, JsLocal<'a, JSObject>>,
     copies: MarkedList<'s, JsLocal<'a, FreshIfFillable<'h>>>,
     shapes: MarkedList<'s, Shape<'a>>,
@@ -84,12 +86,15 @@ impl<'h, 'a> Rooted<'_, 'h, 'a> {
                 MarkedList::scope(|shapes| {
                     MarkedList::scope(|strings| {
                         MarkedValues::scope(|entries| {
-                            f(Rooted {
-                                sources,
-                                copies,
-                                shapes,
-                                strings,
-                                entries,
+                            MarkedList::scope(|recent_shapes| {
+                                f(Rooted {
+                                    recent_shapes,
+                                    sources,
+                                    copies,
+                                    shapes,
+                                    strings,
+                                    entries,
+                                })
                             })
                         })
                     })
@@ -158,13 +163,14 @@ fn try_copy_graph<'a>(heap: &JsHeap<'a>, value: JsLocal<'a>) -> Result<Option<Js
     let kept = &super::Scratch::get().copier;
     let mut scratch = kept.take()?;
     let result = Rooted::scope(|rooted| {
+        rooted.recent_shapes.push_empty_slots(RECENT_SHAPES);
         let result = Copier {
             heap,
             stack: StackCheck::init(),
             depth: 0,
             buffer_bytes: 0,
             substring_bytes: 0,
-            recent_shapes: [None; 4],
+            recent_shapes: rooted.recent_shapes,
             sources: rooted.sources,
             copies: rooted.copies,
             shapes: rooted.shapes,
@@ -240,7 +246,7 @@ impl<'h, 'a> Copier<'_, 'h, 'a> {
             return Ok(copy);
         }
         let id = source.structure_id() as usize;
-        let recent = self.recent_shapes[(id >> 7) % 4];
+        let recent = self.recent_shapes.get((id >> 7) % RECENT_SHAPES);
         let copy = recent.and_then(|it| source.try_copy(self.heap, it));
         let copy = match copy {
             Some(copy) => copy,
@@ -256,7 +262,7 @@ impl<'h, 'a> Copier<'_, 'h, 'a> {
         id: usize,
     ) -> Copied<'a, Fresh<'h, JSFinalObject>> {
         if let Some(shape) = source.shape_for_copy(self.heap) {
-            self.recent_shapes[(id >> 7) % 4] = Some(shape);
+            self.recent_shapes.set((id >> 7) % RECENT_SHAPES, shape);
             return (source.try_copy(self.heap, shape)).ok_or(GAVE_UP);
         }
         let known = self.scratch.structures.find(id);
@@ -303,6 +309,7 @@ impl<'h, 'a> Copier<'_, 'h, 'a> {
         self.descend()?;
         let (from, to) = (InlineSlots::of(copy.as_seen()), InlineSlots::of_fresh(copy));
         for slot in from.range() {
+            let _scope = ValueScope::open();
             if let Some(value) = self.copy(from.get(slot))? {
                 to.set(self.heap, slot as u32, value);
             }
@@ -322,6 +329,7 @@ impl<'h, 'a> Copier<'_, 'h, 'a> {
         slots: Range<i32>,
     ) -> Result<()> {
         for slot in slots {
+            let _scope = ValueScope::open();
             if let Some(value) = self.copy(copy.as_seen().slot(slot))? {
                 copy.set_slot(self.heap, slot, value);
             }
@@ -343,6 +351,7 @@ impl<'h, 'a> Copier<'_, 'h, 'a> {
         self.descend()?;
         if copy.as_seen().can_hold_cells() {
             for index in 0..copy.as_seen().length() {
+                let _scope = ValueScope::open();
                 poll(self.heap, index)?;
                 if let Some(value) = self.copy(
                     copy.as_seen()
@@ -443,7 +452,11 @@ impl<'h, 'a> Copier<'_, 'h, 'a> {
         for entry in source.upcoming(self.heap) {
             self.entry(entry)?;
         }
-        while let Some(entry) = source.next(self.heap) {
+        loop {
+            let _scope = ValueScope::open();
+            let Some(entry) = source.next(self.heap) else {
+                break;
+            };
             self.entry(entry)?;
         }
         self.depth -= 1;

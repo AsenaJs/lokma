@@ -47,6 +47,7 @@ A name that is in none of them stops the generator. What `src/js` reads from `$n
 - The numbers of `$makeErrorWithCode` are those of `ErrorCode.ts`, those of `$inherits` the order of `js_classes.ts`. `lk_native_module_<name>` and the symbols of `lokma_builtin_natives.c` return `LK_EMPTY` with an exception pending when they fail.
 - A Proxy hides private names from its traps, as in JavaScriptCore. `glue/builtins.c` replaces the methods of the class for that, the engine is not patched.
 - A function of `src/js` prints `[native code]`. A class, an async function and a generator print their text, because `util.inspect` looks at how it begins.
+
 ## What Rust does
 
 `bun_jsc` calls C for almost everything. Where it reads JavaScriptCore's memory itself, `cfg(bun_engine_quickjs)` has another form of the same function.
@@ -73,6 +74,7 @@ Generated Rust finds the native part and the fields of an object by their offset
 - `Bun__Bindgen__cellMemory(object)` returns a block that belongs to the object. What is at `offset` in the cell is at `offset` in the block: the payload, or the pointer of a `refCounted` class. The first word is the handle of the object. It stays there when the object dies, because a finalizer compares it.
 - `Bun__Bindgen__internalField(object, offset)` returns the field, held by the scope, or `LK_EMPTY`. `Bun__Bindgen__setInternalField` with `LK_EMPTY` clears it.
 - The handle and the block have different addresses. Generated Rust that adds an offset to `this` has to go through `bindgen::address_in_object`.
+
 ## Errors
 
 `glue/error.c` has them. `lk_error_install` prepares every realm before the first script runs in it.
@@ -81,6 +83,7 @@ Generated Rust finds the native part and the fields of an object by their offset
 - An exception that Rust takes is a cell, as `JSC::Exception` is: the thrown value and the frames of the throw. A program must never see the cell. `lk_exception_value` gives the value, and gives any other value back as it is.
 - The termination is one error object that `catch` and `finally` do not see. `JSC__VM__notifyNeedTermination` may be called on any thread. The interrupt handler of the engine belongs to it: who needs the handler for a while puts the previous one back.
 - C code makes an error with a code through `lk_error_with_code`.
+
 ## Jobs, rejections and async context
 
 `glue/promise.c` owns them, `glue/promise.h` is what other units call.
@@ -96,6 +99,15 @@ Generated Rust finds the native part and the fields of an object by their offset
 - `LkModuleGraphHooks` are for `Bun.ModuleGraph`. While nobody sets them there is no graph, and every answer is that of a program without one.
 
 Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
+
+## Structured clone
+
+`src/jsc/webcore/structured_clone/` is the same code for both engines: it writes the same bytes and asks the engine through the functions of the units.
+
+- `markAsUncloneable` and `markAsUntransferable` add a property under a private symbol to the object itself (`glue/structured_clone.c`). It is not enumerable, so the shape says that the object is not plain and the quick copies leave it alone. The property goes in without `JS_DefineProperty`: a proxy would see it, a frozen object would refuse it.
+- A string is told from others by its handle. The characters that Rust gets are a copy whose address the next string can have.
+- Each loop over members has a scope per item. What is needed longer is in a `MarkedList`, and the result of a read leaves through the scope of `Deserializer::run`.
+- There is no `WebAssembly`, so its attachments do not exist under `cfg(bun_engine_quickjs)`.
 
 ## Tests
 

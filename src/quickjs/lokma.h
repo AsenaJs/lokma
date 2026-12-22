@@ -52,6 +52,7 @@ typedef enum LkUnit {
     LK_UNIT_NODEVM,
     LK_UNIT_FFI,
     LK_UNIT_BUILTINS,
+    LK_UNIT_STRUCTURED_CLONE,
     LK_UNIT_COUNT,
 } LkUnit;
 

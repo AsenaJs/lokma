@@ -89,6 +89,7 @@ pub mod sizes;
 #[path = "SourceProvider.rs"]
 pub mod source_provider;
 mod unsettled_top_level_await;
+#[cfg(not(bun_engine_quickjs))]
 #[path = "WebAssembly.rs"]
 pub mod web_assembly;
 #[path = "WTF.rs"]
@@ -398,6 +399,7 @@ pub use self::marked_list::{MarkedList, MarkedValues};
 pub use self::regular_expression::RegularExpression;
 pub use self::script_execution_status::ScriptExecutionStatus;
 pub use self::source_provider::SourceProvider;
+#[cfg(not(bun_engine_quickjs))]
 pub use self::web_assembly::{JSWebAssemblyMemory, JSWebAssemblyModule};
 pub use self::zig_stack_frame_code::ZigStackFrameCode;
 pub use self::zig_stack_frame_position::ZigStackFramePosition;
