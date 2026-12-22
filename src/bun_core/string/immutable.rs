@@ -20,11 +20,9 @@ pub use self::unicode::{
 };
 
 // Sub-modules (peer files under `src/string/immutable/`).
-#[path = "immutable/escapeHTML.rs"]
-pub mod escape_html;
 #[path = "immutable/exact_size_matcher.rs"]
 pub mod exact_size_matcher;
-pub use escape_html::{html_escape_entity, xml_escape_entity};
+pub use bun_text::{html_escape_entity, xml_escape_entity};
 #[path = "immutable/whitespace.rs"]
 mod whitespace;
 pub use whitespace::{
@@ -88,9 +86,7 @@ pub use unicode_draft::{
     wtf8_sequence,
 };
 
-/// `bun.strings.visible` — terminal-visible-width helpers. The implementation
-/// lives in C++ (`src/jsc/bindings/stringWidth.cpp`); this module is the FFI
-/// surface for the remaining Rust callers.
+/// `bun.strings.visible` — terminal-visible-width helpers of `bun_text`.
 pub use visible_impl::visible;
 
 /// `unicode` surface needed by `immutable.rs` itself (CodepointIterator +
@@ -2039,49 +2035,7 @@ pub const fn is_unicode_space_separator(cp: u32) -> bool {
     )
 }
 
-/// SIMD-accelerated iterator that yields slices of text between ANSI escape sequences.
-/// The C++ side uses ANSI::findEscapeCharacter (SIMD) and ANSI::consumeANSI.
-#[repr(C)]
-pub struct ANSIIterator {
-    pub(crate) input: *const u8,
-    pub(crate) input_len: usize,
-    pub(crate) cursor: usize,
-    pub(crate) slice_ptr: *const u8,
-    pub(crate) slice_len: usize,
-}
-
-impl ANSIIterator {
-    pub fn init(input: &[u8]) -> ANSIIterator {
-        ANSIIterator {
-            input: input.as_ptr(),
-            input_len: input.len(),
-            cursor: 0,
-            slice_ptr: core::ptr::null(),
-            slice_len: 0,
-        }
-    }
-
-    /// Returns the next slice of non-ANSI text, or null when done.
-    pub fn next(&mut self) -> Option<&[u8]> {
-        if Bun__ANSI__next(self) {
-            if self.slice_ptr.is_null() {
-                return None;
-            }
-            // SAFETY: slice_ptr/slice_len point into the input buffer per C++ contract.
-            return Some(unsafe { core::slice::from_raw_parts(self.slice_ptr, self.slice_len) });
-        }
-        None
-    }
-}
-
-unsafe extern "C" {
-    // `&mut ANSIIterator` is ABI-identical to the C++ `ANSIIterator*` (thin
-    // non-null pointer to a `#[repr(C)]` POD struct); C++ reads `input`/
-    // `input_len`/`cursor` and writes `cursor`/`slice_ptr`/`slice_len`. The
-    // `&mut` encodes the only pointer-validity precondition, so `safe fn`
-    // discharges the link-time proof and callers need no `unsafe`.
-    safe fn Bun__ANSI__next(it: &mut ANSIIterator) -> bool;
-}
+pub use bun_text::AnsiIterator as ANSIIterator;
 
 // Transcoding allocators live in T0 `crate::strings_impl` so collections can
 // reach them without a same-tier cycle. Re-export here for callers that go

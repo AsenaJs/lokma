@@ -172,10 +172,9 @@ export function createConsoleConstructor(console: Console) {
 
   const kCounts = Symbol("counts");
 
-  const internalGetStringWidth: (input: string, options?: unknown) => number = $newCppFunction(
-    "stringWidth.cpp",
-    "jsFunctionBunStringWidth",
-    1,
+  const internalGetStringWidth: (input: string, options?: unknown) => number = $bindgen(
+    "TextObject.bind.ts",
+    "stringWidth",
   );
 
   /**

@@ -46,6 +46,21 @@ A name that is in none of them stops the generator. What `src/js` reads from `$n
 - The numbers of `$makeErrorWithCode` are those of `ErrorCode.ts`, those of `$inherits` the order of `js_classes.ts`. `lk_native_module_<name>` and the symbols of `lokma_builtin_natives.c` return `LK_EMPTY` with an exception pending when they fail.
 - A Proxy hides private names from its traps, as in JavaScriptCore. `glue/builtins.c` replaces the methods of the class for that, the engine is not patched.
 - A function of `src/js` prints `[native code]`. A class, an async function and a generator print their text, because `util.inspect` looks at how it begins.
+## Jobs, rejections and async context
+
+`glue/promise.c` owns them, `glue/promise.h` is what other units call.
+
+- `lk_promise_install` connects the rejection tracker. Whoever makes the runtime calls it once, before any script.
+- `lk_run_jobs` empties the job queue. An error that escapes a job is reported and the next job runs. It returns `false` when an exception is still pending, which is the termination. `lk_run_jobs_function` is the same for JavaScript: the `drain` argument of `initializeNextTickQueue`.
+- `JSC__JSGlobalObject__drainMicrotasks` is a whole checkpoint: scheduled ticks, jobs, and the ticks that the jobs scheduled.
+- `lk_next_tick_queue` gives the marker object of `process.nextTick`, an instance with three slots: scheduled (0 or 1), the queue, the function that runs it.
+- `$asyncContext` is not an object here: its field 0 is `JS_GetAsyncContext` and `JS_SetAsyncContext`. The engine always tracks it, so nothing has to be switched on.
+- A callback that is stored for later goes through `AsyncContextFrame__withAsyncContextIfNeeded` and is called with `lk_call_with_async_context`. The wrapper itself is not callable.
+- Rejections wait in a queue until `lk_report_rejections`. `lk_hold_rejections` and `lk_release_rejections` set them aside and put them back.
+- `lk_drop_async_context_at_event_loop` belongs at the end of each native entry that ran script without a checkpoint.
+- `LkModuleGraphHooks` are for `Bun.ModuleGraph`. While nobody sets them there is no graph, and every answer is that of a program without one.
+
+Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
 
 ## Tests
 
@@ -66,3 +81,4 @@ A change is one patch in `patches/`, made against the original files, with a tes
 |---|---|
 | `0001-async-context.patch` | `AsyncLocalStorage`: promise reactions and jobs carry the context of the moment they were made |
 | `0002-exotic-global.patch` | `node:vm`: a global object that asks the sandbox first |
+| `0003-stripped-source.patch` | A class or function whose source was stripped prints as `class A { [bytecode] }`, not as native code. AsenaJS and other libraries take `[native code]` for a built-in. Bytecode read with `JS_READ_OBJ_BUILTIN` keeps printing as native code, for the engine's and Bun's own modules |

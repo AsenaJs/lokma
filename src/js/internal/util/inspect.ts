@@ -2872,7 +2872,7 @@ function formatWithOptionsInternal(inspectOptions: InspectOptions | undefined, a
 const internalGetStringWidth: (
   str: string,
   options?: { __proto__?: null; perCodePoint?: boolean; countAnsiEscapeCodes?: boolean },
-) => number = $newCppFunction("stringWidth.cpp", "jsFunctionBunStringWidth", 1);
+) => number = $bindgen("TextObject.bind.ts", "stringWidth");
 /**
  * Returns the number of columns required to display the given string.
  */
