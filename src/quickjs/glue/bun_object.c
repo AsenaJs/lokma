@@ -149,9 +149,9 @@ BUN_OBJECT_GENERATED_FUNCTIONS(BUN_OBJECT_DECLARE_FUNCTION)
 BUN_OBJECT_RUST_GETTERS(BUN_OBJECT_DECLARE_GETTER)
 #undef BUN_OBJECT_DECLARE_GETTER
 
-LkValue LK_JS_CALL BunObject__createBunStdin(JSContext *ctx);
-LkValue LK_JS_CALL BunObject__createBunStderr(JSContext *ctx);
-LkValue LK_JS_CALL BunObject__createBunStdout(JSContext *ctx);
+LkValue BunObject__createBunStdin(JSContext *ctx);
+LkValue BunObject__createBunStderr(JSContext *ctx);
+LkValue BunObject__createBunStdout(JSContext *ctx);
 LkValue LK_JS_CALL BunObject_getter_main(JSContext *ctx);
 bool LK_JS_CALL BunObject_setter_main(JSContext *ctx, LkValue value);
 uint64_t Bun__readOriginTimer(void *bun_vm);

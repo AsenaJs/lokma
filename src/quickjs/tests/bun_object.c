@@ -79,17 +79,17 @@ BUN_OBJECT_GENERATED_FUNCTIONS(STAND_IN_FUNCTION)
     }
 BUN_OBJECT_RUST_GETTERS(STAND_IN_GETTER)
 
-LkValue LK_JS_CALL BunObject__createBunStdin(JSContext *context)
+LkValue BunObject__createBunStdin(JSContext *context)
 {
     return text(context, "stdin");
 }
 
-LkValue LK_JS_CALL BunObject__createBunStderr(JSContext *context)
+LkValue BunObject__createBunStderr(JSContext *context)
 {
     return text(context, "stderr");
 }
 
-LkValue LK_JS_CALL BunObject__createBunStdout(JSContext *context)
+LkValue BunObject__createBunStdout(JSContext *context)
 {
     return text(context, "stdout");
 }
