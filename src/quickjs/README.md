@@ -7,6 +7,7 @@
 | `lokma.h` | The contract between the engine and everything above it |
 | `core.c` | Its implementation: handles, pool, scopes, classes, finalizers, strings |
 | `glue/<unit>.c` | The C functions that Rust calls, one file per unit. `strong.c` is the example |
+| `bindgen.h` | What the generated bindings call, on top of `lokma.h`. `glue/bindgen.c` implements it |
 | `tests/<unit>.c` | The tests of a unit, on `harness.h` |
 | `lokma.c`, `units.h` | One translation unit out of all of the above |
 
@@ -29,12 +30,29 @@ There is one engine instance per thread. Its end closes every scope that is stil
 
 `JSGlobalObject*` is a `JSContext *`, `VM*` is a `JSRuntime *`. Pointers to typed cells carry the bits of the handle.
 
+## Generated bindings
+
+`src/codegen/bindgen.ts --engine=quickjs` writes `Generated<Namespace>.c` and `.h` for each `*.bind.ts`, and `GeneratedBindings+Tables.c` for all of them. The Rust that it writes is the one for JavaScriptCore, but for how a method finds its struct (`bindgen::address_in_object`). The C sees `lokma.h`, `bindgen.h` and the names of the private symbols in `builtins.h`, and is compiled apart from the engine.
+
+- A function of a schema is `bindgen_<Namespace>_js<Name>`, or its `export` name. `js2native_bindgen_<file>_<name>` is what `$bindgen` gives.
+- An instance is one block: the `LkInstance`, the internal fields, then the struct, or the pointer to it for a `refCounted` class. The generated Rust counts its offsets from `Bun__Bindgen__cellMemory`. The first word there is the handle of the object, and stays when the object is gone.
+- Where JavaScriptCore passes a `Structure*`, the prototype is passed. `LK_EMPTY` is the one of the class.
+- The ids of the classes are a block in each engine instance, taken at the first use, so an index means the same class in every thread.
+- UTF-8 and copied bytes for an argument live in the pool, until the call returns.
+- `ignoresAssignment` shows a setter in the property descriptor. The engine has no accessor without a setter that takes an assignment in silence.
+
+`src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table.
+
 ## Tests
 
 ```sh
 src/quickjs/tests/run.sh --quick <unit>   # address sanitizer, 2 seconds
 src/quickjs/tests/run.sh <unit>           # address and undefined behaviour, then a collection at every allocation
 ```
+
+A test with a folder `tests/<unit>/` has it on the include path. Its `prepare.ts` runs first and writes files to include.
+
+`tests/bindgen.c` runs `test/internal/bindgen.test.ts` as it is, on the generated C and on `src/jsc/bindgen_test.rs` written in C. `tests/bindgen/not-applicable.ts` lists the cases that need more than the engine.
 
 ## Changing the engine
 

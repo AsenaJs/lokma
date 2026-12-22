@@ -1,0 +1,391 @@
+#include "harness.h"
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+#include "../glue/bindgen.c"
+
+#include "builtins.h"
+#include "GeneratedBindgenTest.c"
+#include "GeneratedBlob.c"
+#include "GeneratedEvent.c"
+#include "GeneratedFetchHeaders.c"
+#include "GeneratedMIMEType.c"
+#include "GeneratedBindings+Tables.c"
+
+#include "bindgen/units.h"
+#include "bindgen/rust.h"
+#include "bindgen/native.h"
+#include "bindgen/web.h"
+
+#include <sys/wait.h>
+#include <unistd.h>
+
+#ifdef FORCE_GC_AT_MALLOC
+#define SHARDS 6
+#else
+#define SHARDS 1
+#endif
+
+static int shard;
+
+static const char cases[] =
+#include "cases.h"
+    ;
+
+typedef struct Binding {
+    const char *name;
+    LkValue (*create)(JSContext *realm);
+} Binding;
+
+static const Binding bindings[] = {
+#define BINDING(name, create) { #name, create },
+#include "bindings.h"
+#undef BINDING
+};
+
+static LkValue native_gc(JSContext *realm, LkCallFrame *frame)
+{
+    collect();
+    return LK_UNDEFINED;
+}
+
+static LkValue native_print(JSContext *realm, LkCallFrame *frame)
+{
+    const char *text = JS_ToCString(realm, lk_decode(frame->argv[0]));
+    printf("%s\n", text);
+    fflush(stdout);
+    JS_FreeCString(realm, text);
+    return LK_UNDEFINED;
+}
+
+static LkValue native_is_proxy(JSContext *realm, LkCallFrame *frame)
+{
+    return lk_bool(bindgen_has_class(frame->argv[0], JS_CLASS_PROXY));
+}
+
+/// What JavaScriptCore reports: a cell in steps of 16 bytes, and what the struct says that it has outside.
+static LkValue native_shallow_size(JSContext *realm, LkCallFrame *frame)
+{
+    const BindgenClass *type = bindgen_class_of(frame->argv[0]);
+    size_t cell = type->cell_size + (type->struct_size && !(type->flags & BINDGEN_REF_COUNTED) ? *type->struct_size : 0);
+    size_t size = (cell + 15) & ~(size_t)15;
+    if (type->flags & BINDGEN_REF_COUNTED)
+        size += *type->struct_size;
+    while (type && !type->memory_cost && !type->estimated_size)
+        type = type->base;
+    if (type)
+        size += (type->memory_cost ? type->memory_cost : type->estimated_size)(bindgen_payload(frame->argv[0], type));
+    return rust_number(size);
+}
+
+static LkValue native_extra_memory(JSContext *realm, LkCallFrame *frame)
+{
+    return rust_number(extra_memory);
+}
+
+static LkValue native_instances(JSContext *realm, LkCallFrame *frame)
+{
+    uint32_t *counts = calloc(bindgen_tables.class_count, sizeof(*counts));
+    struct list_head *entry;
+    list_for_each(entry, &rt->gc_obj_list)
+    {
+        JSGCObjectHeader *header = list_entry(entry, JSGCObjectHeader, link);
+        if (JS_GC_TYPE(header) != JS_GC_OBJ_TYPE_JS_OBJECT)
+            continue;
+        const BindgenClass *type = bindgen_class_of(lk_peek(JS_MKPTR(JS_TAG_OBJECT, header)));
+        if (type)
+            counts[type->index]++;
+    }
+    JSValue made = JS_NewObject(realm);
+    for (uint32_t i = 0; i < bindgen_tables.class_count; i++)
+        JS_DefinePropertyValueStr(realm, made, bindgen_tables.classes[i]->name, JS_NewUint32(realm, counts[i]), JS_PROP_C_W_E);
+    free(counts);
+    return lk_own(realm, made);
+}
+
+static LkValue native_private_options(JSContext *realm, LkCallFrame *frame)
+{
+    JSValue options = JS_NewObject(realm);
+    JSAtom name = JS_ValueToAtom(realm, private_symbols[LK_PRIVATE_kResistStopPropagation]);
+    JS_DefinePropertyValue(realm, options, name, JS_NewInt32(realm, 1), JS_PROP_C_W_E);
+    JS_FreeAtom(realm, name);
+    LkValue argument = lk_own(realm, options);
+    return lk_call(realm, js2native_bindgen_bindgen_test_privateOptions(realm), LK_UNDEFINED, 1, &argument);
+}
+
+static void put(JSValue object, const char *name, JSValue value)
+{
+    JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E);
+}
+
+static void put_function(JSValue object, const char *name, LkHostFunction *function)
+{
+    put(object, name, lk_new_host_function(ctx, name, 0, function, false));
+}
+
+static void set_up(void)
+{
+    JS_SetSharedArrayBufferFunctions(rt, &(JSSharedArrayBufferFunctions){ shared_alloc, shared_free, shared_dup, NULL });
+    invalid_arg_value_code = error_code_named("ERR_INVALID_ARG_VALUE");
+    promise_context_class = lk_class_register(rt, "NativePromiseContext", 0, promise_context_finalize);
+    private_symbols[LK_PRIVATE_kResistStopPropagation] = JS_NewSymbolFromAtom(ctx, JS_NewAtom(ctx, "kResistStopPropagation"), JS_ATOM_TYPE_PRIVATE);
+    JSValue made = JS_NewObject(ctx);
+    for (size_t i = 0; i < countof(bindings); i++) {
+        LkValue binding = bindings[i].create(ctx);
+        CHECK(binding != LK_EMPTY);
+        put(made, bindings[i].name, lk_dup(binding));
+    }
+    put_function(made, "privateOptionsFromBuiltin", native_private_options);
+    JSValue native = JS_NewObject(ctx);
+    put(native, "bindgen", made);
+    put_function(native, "gc", native_gc);
+    put_function(native, "print", native_print);
+    put_function(native, "isProxy", native_is_proxy);
+    put_function(native, "shallowSize", native_shallow_size);
+    put_function(native, "extraMemory", native_extra_memory);
+    put_function(native, "instances", native_instances);
+    put_function(native, "eventBubbles", native_event_bubbles);
+    JSValue classes = JS_NewObject(ctx);
+    for (uint32_t i = 0; i < bindgen_tables.class_count; i++) {
+        const BindgenClass *type = bindgen_tables.classes[i];
+        if (type->flags & BINDGEN_HAS_CONSTRUCTOR)
+            put(classes, type->name, lk_dup(bindgen_constructor(ctx, type)));
+    }
+    put(native, "classes", classes);
+    put(native, "Blob", lk_dup(bindgen_constructor(ctx, &bindgen_class_Blob)));
+    put(native, "shard", JS_NewInt32(ctx, shard));
+    put(native, "shards", JS_NewInt32(ctx, SHARDS));
+    give("native", lk_own(ctx, native));
+}
+
+static void print_exception(void)
+{
+    JSValue error = JS_GetException(ctx);
+    JSValue stack = JS_GetPropertyStr(ctx, error, "stack");
+    const char *text = JS_ToCString(ctx, error);
+    const char *where = JS_ToCString(ctx, stack);
+    printf("%s\n%s\n", text, where);
+    JS_FreeCString(ctx, where);
+    JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, stack);
+    JS_FreeValue(ctx, error);
+}
+
+static void run_cases_of_bun(void)
+{
+    set_up();
+    JSValue result = JS_Eval(ctx, cases, sizeof(cases) - 1, "bindgen.test.js", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(result))
+        print_exception();
+    CHECK(JS_IsUndefined(result) || JS_IsObject(result));
+    JS_FreeValue(ctx, result);
+    jobs();
+    CHECK(holds("finished.ran > 150"));
+    CHECK(holds("finished.failed === 0"));
+}
+
+#if __has_include("../realm.h")
+#include "../realm.h"
+#else
+/// The type of unit `vm`, until its header is here.
+enum { LK_LAZY_VALUE, LK_LAZY_FUNCTION, LK_LAZY_BUILTIN_FUNCTION, LK_LAZY_LIVE };
+typedef struct LkLazyProperty {
+    const char *name;
+    uint8_t kind;
+    uint8_t flags;
+    uint8_t length;
+    union {
+        LkValue (*value)(JSContext *ctx);
+        LkHostFunction *function;
+        const char *text;
+        struct {
+            LkValue (*get)(JSContext *ctx);
+            LkValue (*set)(JSContext *ctx, LkValue value);
+        } live;
+    };
+} LkLazyProperty;
+#endif
+
+static LkValue jsLevel(JSContext *realm)
+{
+    return LK_TRUE;
+}
+
+static LkValue setJSLevel(JSContext *realm, LkValue value)
+{
+    return LK_UNDEFINED;
+}
+
+#include "table.h"
+
+static void a_property_table_in_c(void)
+{
+    const LkLazyProperty *row = everyKindOfRow;
+    CHECK(countof(everyKindOfRow) == 5);
+    CHECK(row[0].kind == LK_LAZY_FUNCTION && row[0].function == bindgen_BindgenTest_jsIncrement && row[0].length == 1);
+    CHECK(row[0].flags == (JS_PROP_WRITABLE | JS_PROP_ENUMERABLE));
+    CHECK(row[1].kind == LK_LAZY_BUILTIN_FUNCTION && !strcmp(row[1].text, "builtin") && row[1].flags == JS_PROP_C_W_E);
+    CHECK(row[2].kind == LK_LAZY_VALUE && row[2].flags == (JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE));
+    CHECK(row[2].value(ctx) == bindgen_constructor(ctx, &bindgen_class_TestCounter));
+    CHECK(row[3].value(ctx) == rust_number(7) && row[3].flags == JS_PROP_ENUMERABLE);
+    CHECK(row[4].kind == LK_LAZY_LIVE && row[4].live.get == jsLevel && row[4].live.set == setJSLevel);
+}
+
+static LkValue make_token(JSContext *realm, uint32_t id)
+{
+    LkValue token = bindgen_create(realm, &bindgen_class_TestToken, LK_EMPTY, NULL);
+    ((TestToken *)bindgen_payload(token, &bindgen_class_TestToken))->id = id;
+    return token;
+}
+
+static void rust_reaches_the_cell(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    LkValue token = make_token(ctx, 7);
+    char *cell = Bun__Bindgen__cellMemory(token);
+    CHECK(*(LkValue *)(void *)cell == token);
+    CHECK(((TestToken *)(void *)(cell + bindgen_class_TestToken.payload_offset))->id == 7);
+    CHECK(Bun__Bindgen__TestToken__fromJS(token) == (void *)(cell + bindgen_class_TestToken.payload_offset));
+    CHECK(Bun__Bindgen__globalObjectOf(token) == ctx);
+    CHECK(bindgen_class_of(token) == &bindgen_class_TestToken);
+    CHECK(!bindgen_class_of(LK_UNDEFINED) && !bindgen_class_of(js("({})")));
+    lk_scope_close(runtime, mark);
+    lk_settle(runtime, runtime->length);
+    CHECK(object_of_last_token == token);
+}
+
+static void a_field_holds_its_value(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    LkValue note = js("new native.bindgen.TestNote({ text: 1 })");
+    uint32_t field = FIELD(TestNote, 0);
+    give("note", note);
+    lk_scope_close(runtime, mark);
+    collect();
+    note = js("note");
+    CHECK(holds("note.text.text === 1"));
+    Bun__Bindgen__setInternalField(ctx, note, field, note);
+    CHECK(Bun__Bindgen__internalField(note, field) == note);
+    Bun__Bindgen__setInternalField(ctx, note, field, LK_UNDEFINED);
+    CHECK(Bun__Bindgen__internalField(note, field) == LK_UNDEFINED);
+    Bun__Bindgen__setInternalField(ctx, note, field, LK_EMPTY);
+    CHECK(Bun__Bindgen__internalField(note, field) == LK_EMPTY);
+    js("note = undefined");
+}
+
+static LkValue some_iterator(JSContext *realm, LkCallFrame *frame)
+{
+    return LK_UNDEFINED;
+}
+
+static void who_iterates_an_object(void)
+{
+    LkValue object = js("globalThis.base = {}; globalThis.iterated = Object.create(base)");
+    CHECK(!bindgen_is_iterated_by(object, some_iterator));
+    give("some", bindgen_create_function(ctx, "some", 0, some_iterator));
+    js("base[Symbol.iterator] = some");
+    CHECK(bindgen_is_iterated_by(object, some_iterator));
+    CHECK(!bindgen_is_iterated_by(object, native_gc));
+    js("iterated[Symbol.iterator] = () => {}");
+    CHECK(!bindgen_is_iterated_by(object, some_iterator));
+    js("Object.defineProperty(iterated, Symbol.iterator, { get: () => some })");
+    CHECK(!bindgen_is_iterated_by(object, some_iterator));
+    CHECK(!bindgen_is_iterated_by(js("new Proxy(base, {})"), some_iterator));
+}
+
+static int interrupt(JSContext *realm, void *stops)
+{
+    return *(bool *)stops;
+}
+
+static void when_a_script_has_to_stop(void)
+{
+    bool stops = false;
+    CHECK(!Bun__Bindgen__mayHaveToStop(ctx) && bindgen_check_termination(ctx));
+    JS_SetInterruptHandler(rt, interrupt, &stops);
+    CHECK(!Bun__Bindgen__mayHaveToStop(ctx) && bindgen_check_termination(ctx));
+    stops = true;
+    CHECK(Bun__Bindgen__mayHaveToStop(ctx) && !bindgen_check_termination(ctx));
+    JS_SetInterruptHandler(rt, NULL, NULL);
+    CHECK(bindgen_reject_if_thrown(ctx, LK_EMPTY) == LK_EMPTY);
+    CHECK(JS_HasException(ctx));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_ThrowPlainError(ctx, "refused");
+    LkValue promise = bindgen_reject_if_thrown(ctx, LK_EMPTY);
+    CHECK(JS_PromiseState(ctx, lk_decode(promise)) == JS_PROMISE_REJECTED);
+    give("rejected", promise);
+    js("rejected.catch(() => {}); rejected = undefined");
+    jobs();
+}
+
+/// A runtime of its own, where another class takes the first id.
+static void *in_another_thread(void *opaque)
+{
+    bool *is_right = opaque;
+    JSRuntime *own = lk_runtime_create(NULL);
+    JSContext *realm = lk_context_create(own, NULL);
+    LkRuntime *own_runtime = lk_runtime_of(own);
+    size_t mark = lk_scope_open(own_runtime);
+    lk_class_register(own, "First", 0, NULL);
+    LkValue square = bindgen_create(realm, &bindgen_class_TestSquare, LK_EMPTY, NULL);
+    LkValue token = make_token(realm, 9);
+    *is_right = bindgen_class_of(token) == &bindgen_class_TestToken && Bun__Bindgen__TestShape__fromJS(square)
+        && !Bun__Bindgen__TestToken__fromJS(square) && ((TestToken *)Bun__Bindgen__TestToken__fromJS(token))->id == 9;
+    lk_scope_close(own_runtime, mark);
+    lk_context_destroy(realm);
+    *is_right &= lk_runtime_destroy(own) == 0;
+    return NULL;
+}
+
+static void every_thread_has_the_classes(void)
+{
+    bool are_right[3] = { 0 };
+    pthread_t threads[3];
+    for (int i = 0; i < 3; i++)
+        CHECK(!pthread_create(&threads[i], NULL, in_another_thread, &are_right[i]));
+    for (int i = 0; i < 3; i++) {
+        pthread_join(threads[i], NULL);
+        CHECK(are_right[i]);
+    }
+}
+
+static int run_shard(int index)
+{
+    shard = index;
+    LkTest tests[] = {
+        { "test/internal/bindgen.test.ts and own.ts", run_cases_of_bun },
+        { "Rust reaches the cell by its first word", rust_reaches_the_cell },
+        { "a field holds its value", a_field_holds_its_value },
+        { "who iterates an object", who_iterates_an_object },
+        { "when a script has to stop", when_a_script_has_to_stop },
+        { "a property table in C", a_property_table_in_c },
+        { "every thread has the classes", every_thread_has_the_classes },
+    };
+    int failed = run_tests(tests, index == 0 ? countof(tests) : 1, (void *)0x1234567890ull);
+    if (alive_counters || alive_ref_counted || live_blobs || live_buffers || live_natives) {
+        printf("FAIL left alive: %d counters, %d counted, %d blobs, %d buffers, %u natives\n", alive_counters, alive_ref_counted, live_blobs, live_buffers, live_natives);
+        return 1;
+    }
+    return failed;
+}
+
+/// The first shard runs in this process.
+int main(void)
+{
+    pid_t children[SHARDS];
+    for (int i = 1; i < SHARDS; i++) {
+        children[i] = fork();
+        if (children[i] == 0)
+            return run_shard(i);
+    }
+    int failed = 0;
+    for (int i = 1; i < SHARDS; i++) {
+        int status;
+        if (waitpid(children[i], &status, 0) < 0 || status != 0)
+            failed = 1;
+    }
+    return run_shard(0) || failed;
+}

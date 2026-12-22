@@ -48,7 +48,9 @@ unit() {
   eval "flags=\$$mode"
   lane=glue-$mode
   [ "$mode" = fast ] && lane=free
-  if within "$lane" clang $flags $common -Wall -Wno-unused-function -Wno-sign-compare -Wno-missing-braces "$here/$name.c" \
+  include=
+  [ -d "$here/$name" ] && include="-I$here/.. -I$here/$name -I$out/$name"
+  if within "$lane" clang $flags $common -Wall -Wno-unused-function -Wno-sign-compare -Wno-missing-braces $include "$here/$name.c" \
     "$library/$mode-libregexp.o" "$library/$mode-libunicode.o" "$library/$mode-dtoa.o" -lm -lpthread -o "$out/$name-$mode" > "$out/$name-$mode.out" 2>&1 \
     && within free timeout 60 "$out/$name-$mode" >> "$out/$name-$mode.out" 2>&1; then
     echo "ok    $name ($mode): $(tail -1 "$out/$name-$mode.out")"
@@ -63,6 +65,12 @@ modes=${quick:+fast}
 modes=${modes:-asan stress}
 for mode in $modes; do prepare "$mode"; done
 for name in "$@"; do
+  if [ -f "$here/$name/prepare.ts" ] && ! within free bun "$here/$name/prepare.ts" "$out/$name" > "$out/$name.out" 2>&1; then
+    echo "FAIL  $name: prepare.ts"
+    head -80 "$out/$name.out"
+    : > "$out/failed"
+    continue
+  fi
   for mode in $modes; do unit "$name" "$mode" & done
   wait
 done

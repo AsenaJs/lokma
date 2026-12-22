@@ -43,8 +43,20 @@ export class Guards {
     return this.#guardsByModule.get(specifier) ?? null;
   }
 
+  ofNativeBinding(kind: NativeCallKind, file: string, symbol: string): Guard | null {
+    return this.ofPath(textOfNativeBinding(kind, file, symbol));
+  }
+
   textOfNativeSymbol(symbol: string): string | null {
     return this.#textsByNativeSymbol.get(symbol) ?? null;
+  }
+
+  ofClassMember(className: string, side: ClassSide, name: string | null): Guard | null {
+    return this.ofPath(textOfClassMember(className, side, name, this));
+  }
+
+  ofStaticTableEntry(holderText: string, key: string): Guard | null {
+    return this.ofPath(textOfStaticTableEntry(holderText, key));
   }
 
   #add(entry: BuiltinEntry): void {
