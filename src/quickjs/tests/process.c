@@ -955,7 +955,8 @@ static void live_properties_ask_each_time(void)
     js("process.debugPort = { valueOf() { throw new SyntaxError('no') } }");
     CHECK(threw("SyntaxError"));
     js("process.debugPort = 9229");
-    CHECK(holds("process.ppid > 0 && Number.isInteger(process.ppid)"));
+    give("parent", LK_NUMBER | (uint32_t)getppid());
+    CHECK(holds("process.ppid === parent"));
     js("process.ppid = 'mine'");
     CHECK(holds("process.ppid === 'mine' && delete process.ppid && !('ppid' in process)"));
 }
@@ -1179,6 +1180,7 @@ static void the_main_module_of_a_test(void)
     js("globalThis.named = Object.getOwnPropertyNames(process).join(); process.mainModule = 5; Bun.main = '/main.js'");
     CHECK(holds("process.mainModule === 5 && describe('mainModule') === 'mainModule cwe number'"));
     CHECK(holds("Object.getOwnPropertyNames(process).join() === named"));
+    CHECK(holds("(at => named.split(',').slice(at - 1, at + 2).join() === 'kill,mainModule,memoryUsage')(named.split(',').indexOf('mainModule'))"));
 }
 
 static void arguments_are_made_anew(void)
@@ -1189,6 +1191,10 @@ static void arguments_are_made_anew(void)
     CHECK(holds("process.argv[1] === 'main1.js' && process.argv === process.argv"));
     Bun__Process__resetArgv(ctx);
     CHECK(holds("process.argv[1] === 'main2.js' && Bun.argv === process.argv"));
+    js("delete process.argv");
+    argvs = 0;
+    Bun__Process__resetArgv(ctx);
+    CHECK(argvs == 0 && holds("!('argv' in process)"));
 }
 
 static void flags_are_shown(void)
@@ -1264,12 +1270,20 @@ static void signals_go_to_the_kernel(void)
 {
     struct sigaction action = { .sa_handler = on_signal };
     struct sigaction previous;
+    struct sigaction by_default = { .sa_handler = SIG_DFL };
+    struct sigaction saved_action;
+    sigset_t user_signal;
+    sigset_t saved_mask;
+    sigemptyset(&user_signal);
+    sigaddset(&user_signal, SIGUSR1);
+    CHECK(sigaction(SIGUSR1, &by_default, &saved_action) == 0 && pthread_sigmask(SIG_UNBLOCK, &user_signal, &saved_mask) == 0);
     CHECK(Bun__setSignalAction(SIGUSR1, &action, &previous) == 0 && previous.sa_handler == SIG_DFL);
     raise(SIGUSR1);
     CHECK(signals == SIGUSR1);
     Bun__setDefaultSignalAction(SIGUSR1);
     CHECK(Bun__setSignalAction(SIGUSR1, NULL, &previous) == 0 && previous.sa_handler == SIG_DFL);
     CHECK(!Bun__mayReportOwnCrash(SIGSEGV));
+    CHECK(sigaction(SIGUSR1, &saved_action, NULL) == 0 && pthread_sigmask(SIG_SETMASK, &saved_mask, NULL) == 0);
 }
 
 static void it_can_be_frozen(void)

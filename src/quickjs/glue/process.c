@@ -1400,6 +1400,8 @@ LK_JS_CALL static LkValue process_set_title(JSContext *ctx, LkValue value)
 /// A built-in module as `require(name)` gives it.
 static LkValue process_require(JSContext *ctx, LkValue name)
 {
+    if (name == LK_EMPTY)
+        return LK_EMPTY;
     JSValue path = JS_NewString(ctx, "/");
     JSValue require = JS_IsException(path) ? path : lk_module_create_require(ctx, path);
     JS_FreeValue(ctx, path);
@@ -1547,9 +1549,13 @@ static LkValue process_binding(JSContext *ctx, LkCallFrame *frame)
 {
     ProcessRealm *realm = process_realm(ctx);
     if (Bun__Node__ProcessPendingDeprecation && !realm->has_warned_of_binding && !process_is_called_by_builtin(ctx)) {
-        realm->has_warned_of_binding = true;
         LkValue message = process_text(ctx, "process.binding() is deprecated. Please use public APIs instead.");
-        Bun__Process__emitWarning(ctx, message, process_text(ctx, "DeprecationWarning"), process_text(ctx, "DEP0111"), LK_UNDEFINED);
+        LkValue type = message == LK_EMPTY ? LK_EMPTY : process_text(ctx, "DeprecationWarning");
+        LkValue code = type == LK_EMPTY ? LK_EMPTY : process_text(ctx, "DEP0111");
+        if (code == LK_EMPTY)
+            return LK_EMPTY;
+        realm->has_warned_of_binding = true;
+        Bun__Process__emitWarning(ctx, message, type, code, LK_UNDEFINED);
         if (JS_HasException(ctx))
             return LK_EMPTY;
     }
@@ -1701,14 +1707,24 @@ static bool process_define_aliases(JSContext *ctx, JSValueConst properties)
     return true;
 }
 
+/// `process_table`, where `bun test` has another `mainModule` in the same place.
+static bool process_define_table(JSContext *ctx, JSValueConst properties)
+{
+    uint32_t main_module = 0;
+    while (strcmp(process_table[main_module].name, "mainModule"))
+        main_module++;
+    return lk_lazy_define(ctx, properties, process_table, main_module) >= 0
+        && lk_lazy_define(ctx, properties, isBunTest ? &process_main_module_of_test : &process_table[main_module], 1) >= 0
+        && lk_lazy_define(ctx, properties, &process_table[main_module + 1], countof(process_table) - main_module - 1) >= 0;
+}
+
 static JSValue process_create_properties(JSContext *ctx)
 {
     JSValue properties = JS_NewObjectProto(ctx, JS_NULL);
     if (JS_IsException(properties))
         return properties;
-    bool is_made = lk_lazy_define(ctx, properties, process_table, countof(process_table)) >= 0
+    bool is_made = process_define_table(ctx, properties)
         && lk_lazy_define(ctx, properties, process_tag_and_state, countof(process_tag_and_state)) >= 0
-        && (!isBunTest || lk_lazy_define(ctx, properties, &process_main_module_of_test, 1) >= 0)
         && (Bun__VM__isNodeWorker() || lk_lazy_define(ctx, properties, process_of_main_thread, countof(process_of_main_thread)) >= 0)
         && process_define_aliases(ctx, properties);
     if (is_made)
@@ -1863,11 +1879,13 @@ void Bun__Process__heapUsage(JSContext *ctx, ProcessHeapUsage *usage)
     }
 }
 
-/// `argv[1]` is the main module, and `bun test --isolate=modules` runs many with one `process`.
+/// `argv[1]` is the main module, and `bun test --isolate=modules` runs many with one `process`. A deleted `argv` stays
+/// deleted.
 void Bun__Process__resetArgv(JSContext *ctx)
 {
     ProcessRealm *realm = process_realm(ctx);
-    if (!realm || !realm->settled[PROCESS_SETTLED_ARGV])
+    if (!realm || !realm->settled[PROCESS_SETTLED_ARGV]
+        || JS_GetOwnProperty(ctx, NULL, realm->properties, realm->settling_names[PROCESS_SETTLED_ARGV]) <= 0)
         return;
     LkRuntime *runtime = lk_runtime(ctx);
     size_t mark = lk_scope_open(runtime);
