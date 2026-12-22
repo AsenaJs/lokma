@@ -80,7 +80,6 @@ unsafe extern "C" {
     safe fn JSMock__setName(global: &JSGlobalObject, function: JSValue, name: JSValue);
     safe fn JSMock__createObject(global: &JSGlobalObject, prototype: JSValue) -> JSValue;
     safe fn JSMock__strictThis(global: &JSGlobalObject, this_value: JSValue) -> JSValue;
-    safe fn JSMock__throwInvalidThis(global: &JSGlobalObject, this_value: JSValue);
     safe fn JSMock__toPropertyKey(global: &JSGlobalObject, value: JSValue) -> JSValue;
     safe fn JSMock__get(global: &JSGlobalObject, object: JSValue, key: JSValue) -> JSValue;
     safe fn JSMock__put(global: &JSGlobalObject, object: JSValue, key: JSValue, value: JSValue, is_strict: bool);
@@ -117,7 +116,13 @@ unsafe extern "C" {
     ) -> JSValue;
     safe fn JSMock__spyTarget(global: &JSGlobalObject, object: JSValue, key: JSValue) -> JSValue;
     safe fn JSMock__materializeGetter(global: &JSGlobalObject, object: JSValue, key: JSValue);
-    safe fn JSMock__lookupProperty(global: &JSGlobalObject, object: JSValue, key: JSValue, attributes: &mut u32) -> u8;
+    safe fn JSMock__lookupProperty(
+        global: &JSGlobalObject,
+        object: JSValue,
+        key: JSValue,
+        attributes: &mut u32,
+        value: &mut JSValue,
+    ) -> u8;
     safe fn JSMock__isOpaqueProperty(global: &JSGlobalObject, object: JSValue, key: JSValue) -> bool;
     safe fn JSMock__checkSpyIsAllowed(global: &JSGlobalObject, object: JSValue, key: JSValue);
     safe fn JSMock__isModuleNamespace(value: JSValue) -> bool;
@@ -176,9 +181,20 @@ pub(crate) fn strict_this(global: &JSGlobalObject, this_value: JSValue) -> JSVal
 
 #[cold]
 pub(super) fn throw_invalid_this(global: &JSGlobalObject, this_value: JSValue) -> jsc::JsError {
-    match jsc::call_check_slow(global, || JSMock__throwInvalidThis(global, this_value)) {
+    let this_value = strict_this(global, this_value);
+    if this_value.is_undefined() {
+        return global
+            .err(jsc::ErrorCode::INVALID_THIS, format_args!("Expected this to be instanceof Mock"))
+            .throw();
+    }
+    match JSGlobalObject::determine_specific_type(global, this_value) {
+        Ok(received) => global
+            .err(
+                jsc::ErrorCode::INVALID_THIS,
+                format_args!("Expected this to be instanceof Mock, but received {received}"),
+            )
+            .throw(),
         Err(error) => error,
-        Ok(()) => global.throw_type_error(format_args!("Expected this to be instanceof Mock")),
     }
 }
 
@@ -310,10 +326,14 @@ pub(super) fn materialize_getter(global: &JSGlobalObject, object: JSValue, key: 
     jsc::call_check_slow(global, || JSMock__materializeGetter(global, object, key))
 }
 
-pub(super) fn lookup(global: &JSGlobalObject, object: JSValue, key: JSValue) -> JsResult<(u8, u32)> {
+/// The value is there if the lookup gave it without running script.
+pub(super) fn lookup(global: &JSGlobalObject, object: JSValue, key: JSValue) -> JsResult<(u8, u32, Option<JSValue>)> {
     let mut attributes = 0;
-    let found = jsc::call_check_slow(global, || JSMock__lookupProperty(global, object, key, &mut attributes))?;
-    Ok((found, attributes))
+    let mut value = JSValue::ZERO;
+    let found = jsc::call_check_slow(global, || {
+        JSMock__lookupProperty(global, object, key, &mut attributes, &mut value)
+    })?;
+    Ok((found, attributes, (!value.is_empty()).then_some(value)))
 }
 
 /// A proxy, or a `node:vm` global for a key of its sandbox: what is written there directly, script never sees.

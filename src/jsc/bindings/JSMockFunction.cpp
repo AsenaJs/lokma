@@ -447,13 +447,6 @@ extern "C" EncodedJSValue JSMock__strictThis(JSGlobalObject* globalObject, Encod
     return JSValue::encode(JSValue::decode(thisValue).toThis(globalObject, ECMAMode::strict()));
 }
 
-extern "C" void JSMock__throwInvalidThis(JSGlobalObject* globalObject, EncodedJSValue thisValue)
-{
-    auto scope = DECLARE_THROW_SCOPE(getVM(globalObject));
-    scope.release();
-    throwInvalidThisError(globalObject, scope, JSValue::decode(thisValue), "Mock"_s);
-}
-
 extern "C" EncodedJSValue JSMock__toPropertyKey(JSGlobalObject* globalObject, EncodedJSValue value)
 {
     auto& vm = getVM(globalObject);
@@ -797,7 +790,7 @@ extern "C" void JSMock__materializeGetter(JSGlobalObject* globalObject, EncodedJ
     }
 }
 
-extern "C" uint8_t JSMock__lookupProperty(JSGlobalObject* globalObject, EncodedJSValue objectValue, EncodedJSValue key, uint32_t* attributes)
+extern "C" uint8_t JSMock__lookupProperty(JSGlobalObject* globalObject, EncodedJSValue objectValue, EncodedJSValue key, uint32_t* attributes, EncodedJSValue* value)
 {
     auto& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -816,6 +809,11 @@ extern "C" uint8_t JSMock__lookupProperty(JSGlobalObject* globalObject, EncodedJ
         RETURN_IF_EXCEPTION(scope, 0);
     }
     *attributes = hasValue ? slot.attributes() : 0;
+    if (hasValue && slot.isValue() && !slot.isTaintedByOpaqueObject()) {
+        JSValue held = slot.getValue(globalObject, propertyKey);
+        RETURN_IF_EXCEPTION(scope, 0);
+        *value = JSValue::encode(held);
+    }
     return (hasValue ? 1 : 0) | (isOwn ? 2 : 0) | (hasValue && slot.isValue() ? 4 : 0);
 }
 

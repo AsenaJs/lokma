@@ -3,7 +3,7 @@
 use core::cell::Cell;
 
 use bun_core::String as BunString;
-use bun_jsc::{JSGlobalObject, JSValue, JsClass as _, JsResult, StringJsc as _, WrapperGuard};
+use bun_jsc::{JSGlobalObject, JSMap, JSValue, JsClass as _, JsResult, StringJsc as _, WrapperGuard};
 
 use super::engine::{self, ACCESSOR, DONT_DELETE, DONT_ENUM, Intrinsic, READ_ONLY};
 use super::realm::{self, List};
@@ -280,6 +280,7 @@ impl Mock {
         let promisify = JSValue::symbol_for(global, b"nodejs.util.promisify.custom");
         let skipped = [string(global, "length")?, string(global, "name")?, string(global, "prototype")?];
 
+        let mut without_descriptor = None;
         let mut holder = function;
         while holder != function_prototype && holder != object_prototype {
             let keys = engine::own_keys(global, holder)?;
@@ -292,11 +293,23 @@ impl Mock {
                     }
                     found
                 };
-                if is_of_every_function || key == promisify || engine::has_property(global, mock, key)? {
+                if is_of_every_function || key == promisify {
                     continue;
                 }
-                if let Some(descriptor) = engine::own_descriptor(global, holder, key)? {
-                    put_own_property(global, mock, key, &descriptor)?;
+                if let Some(keys) = without_descriptor
+                    && !JSMap::from_js(&keys).expect("a map").get(global, key)?.is_undefined()
+                {
+                    continue;
+                }
+                if engine::has_property(global, mock, key)? {
+                    continue;
+                }
+                match engine::own_descriptor(global, holder, key)? {
+                    Some(descriptor) => put_own_property(global, mock, key, &descriptor)?,
+                    None => {
+                        let keys = *without_descriptor.get_or_insert_with(|| JSMap::create(global));
+                        JSMap::from_js(&keys).expect("a map").set(global, key, JSValue::TRUE)?;
+                    }
                 }
             }
             let next = holder.get_prototype(global)?;

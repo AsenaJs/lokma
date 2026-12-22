@@ -526,21 +526,13 @@ pub(super) fn for_each_index(
             continue;
         }
         let key = key.to_bun_string(global)?.to_owned_slice();
-        if let Some(index) = array_index(&key)
+        if let Some(index) = bun_core::fmt::js_array_index(&key)
             && u64::from(index) < length
         {
             apply(index)?;
         }
     }
     Ok(())
-}
-
-/// The index that a property key spells, if it is one in canonical form.
-fn array_index(key: &[u8]) -> Option<u32> {
-    if key.is_empty() || (key.len() > 1 && key[0] == b'0') || !key.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    core::str::from_utf8(key).ok()?.parse::<u32>().ok().filter(|index| *index != u32::MAX)
 }
 
 pub(crate) fn settled_results_getter<'a>(cx: &mut JsScope<'a>, this_value: JsLocal<'a>) -> JsResult<JSValue> {

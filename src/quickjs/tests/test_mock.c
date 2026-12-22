@@ -50,15 +50,6 @@ bool JSC__JSValue__isClass(LkValue value, JSContext *context)
     return is_class;
 }
 
-JSValue lk_error_with_code(JSContext *context, const char *code, const char *message)
-{
-    JSValue error = JS_NewError(context);
-    JS_SetPrototype(context, error, lk_decode(js("TypeError.prototype")));
-    JS_DefinePropertyValueStr(context, error, "code", JS_NewString(context, code), JS_PROP_C_W_E);
-    JS_DefinePropertyValueStr(context, error, "message", JS_NewString(context, message), JS_PROP_C_W_E);
-    return error;
-}
-
 JSValue lk_process_env(JSContext *context)
 {
     JSValue global = JS_GetGlobalObject(context);
@@ -127,6 +118,11 @@ static void a_mock_function_calls_and_constructs(void)
     CHECK(holds("(() => { const d = Object.getOwnPropertyDescriptor(mock, 'name'); return d.value === 'fn' && !d.writable && !d.enumerable && d.configurable })()"));
     JSMock__setName(ctx, js("mock"), text("m\xc3\xb6\xc4\x9f"));
     CHECK(holds("mock.name === 'm\\u00f6\\u011f'"));
+    js("Object.defineProperty(mock, 'name', { enumerable: true }); Object.freeze(mock)");
+    JSMock__setName(ctx, js("mock"), text("new"));
+    CHECK(!JS_HasException(ctx));
+    CHECK(holds("(() => { const d = Object.getOwnPropertyDescriptor(mock, 'name'); return d.value === 'new' && !d.writable && !d.enumerable && d.configurable })()"));
+    CHECK(holds("!Object.isExtensible(mock)"));
     js("mock = theState = got = undefined");
 }
 
@@ -155,47 +151,6 @@ static void knows_the_state_of_a_mock(void)
     CHECK(lk_mock_is_state(ctx, JSMock__createObject(ctx, prototype)));
     CHECK(!lk_mock_is_state(ctx, js("({})")));
     CHECK(!lk_mock_is_state(ctx, number(1)));
-}
-
-static void throws_for_another_this(void)
-{
-    const char *cases[][2] = {
-        { "({})", "an instance of Object" },
-        { "new (class Thing {})()", "an instance of Thing" },
-        { "Object.create(null)", "an instance of Object" },
-        { "undefined", "undefined" },
-        { "null", "null" },
-        { "(function named() {})", "function named" },
-        { "1", "type number" },
-        { "'s'", "type string" },
-        { "true", "type boolean" },
-        { "Symbol()", "type symbol" },
-        { "1n", "type bigint" },
-    };
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        JSMock__throwInvalidThis(ctx, js(cases[i][0]));
-        JSValue error = JS_GetException(ctx);
-        give("error", lk_peek(error));
-        JS_FreeValue(ctx, error);
-        give("received", text(cases[i][1]));
-        CHECK(holds("error instanceof TypeError && error.code === 'ERR_INVALID_THIS'"
-                    " && error.message === 'Expected this to be instanceof Mock, but received ' + received"));
-    }
-    const char *long_names[][2] = {
-        { "({ constructor: { name: 'N'.repeat(400) } })", "'an instance of ' + 'N'.repeat(400)" },
-        { "Object.defineProperty(function () {}, 'name', { value: '\\u00f6'.repeat(400) })", "'function ' + '\\u00f6'.repeat(400)" },
-    };
-    for (size_t i = 0; i < sizeof(long_names) / sizeof(long_names[0]); i++) {
-        JSMock__throwInvalidThis(ctx, js(long_names[i][0]));
-        JSValue error = JS_GetException(ctx);
-        give("error", lk_peek(error));
-        JS_FreeValue(ctx, error);
-        give("received", js(long_names[i][1]));
-        CHECK(holds("error.message === 'Expected this to be instanceof Mock, but received ' + received"));
-    }
-    JSMock__throwInvalidThis(ctx, js("({ get constructor() { throw new RangeError('x') } })"));
-    CHECK(threw("RangeError"));
-    js("error = received = undefined");
 }
 
 static void reads_and_writes_properties(void)
@@ -392,33 +347,43 @@ static void looks_up_properties(void)
 {
     LkValue object = js("globalThis.o = Object.create({ inherited: 1, get accessed() { return 1 } }, { own: { value: 2 } })");
     uint32_t attributes = 0;
-    CHECK(JSMock__lookupProperty(ctx, object, text("own"), &attributes) == (1 | 2 | 4));
+    LkValue value = LK_UNDEFINED;
+    CHECK(JSMock__lookupProperty(ctx, object, text("own"), &attributes, &value) == (1 | 2 | 4));
+    CHECK(value == number(2));
     CHECK(attributes == (TEST_MOCK_READ_ONLY | TEST_MOCK_DONT_ENUM | TEST_MOCK_DONT_DELETE));
-    CHECK(JSMock__lookupProperty(ctx, object, text("inherited"), &attributes) == (1 | 4));
+    CHECK(JSMock__lookupProperty(ctx, object, text("inherited"), &attributes, &value) == (1 | 4));
+    CHECK(value == number(1));
     CHECK(attributes == 0);
-    CHECK(JSMock__lookupProperty(ctx, object, text("accessed"), &attributes) == 1);
+    CHECK(JSMock__lookupProperty(ctx, object, text("accessed"), &attributes, &value) == 1);
+    CHECK(value == LK_EMPTY);
     CHECK(attributes == TEST_MOCK_ACCESSOR);
-    CHECK(JSMock__lookupProperty(ctx, object, text("absent"), &attributes) == 0);
-    CHECK(JSMock__lookupProperty(ctx, js("new Proxy({ a: 1 }, {})"), text("a"), &attributes) == (1 | 2 | 4));
-    CHECK(JSMock__lookupProperty(ctx, js("new Proxy({}, {})"), text("a"), &attributes) == 0);
-    CHECK(JSMock__lookupProperty(ctx, js("Object.create(new Proxy({}, { getOwnPropertyDescriptor() { throw new RangeError('x') } }))"), text("a"), &attributes) == 0);
+    CHECK(JSMock__lookupProperty(ctx, object, text("absent"), &attributes, &value) == 0);
+    CHECK(value == LK_EMPTY);
+    CHECK(JSMock__lookupProperty(ctx, js("new Proxy({ a: 1 }, {})"), text("a"), &attributes, &value) == (1 | 2 | 4));
+    CHECK(value == LK_EMPTY);
+    CHECK(JSMock__lookupProperty(ctx, js("new Proxy({}, {})"), text("a"), &attributes, &value) == 0);
+    CHECK(JSMock__lookupProperty(ctx, js("Object.create(new Proxy({}, { getOwnPropertyDescriptor() { throw new RangeError('x') } }))"), text("a"), &attributes, &value) == 0);
     CHECK(!JS_HasException(ctx));
     LkValue behind = js("globalThis.asked = []; Object.create(new Proxy({ a: 1 }, {"
                         " has(t, k) { asked.push(k); return k in t },"
                         " getOwnPropertyDescriptor() { asked.push('descriptor') },"
                         " getPrototypeOf() { asked.push('prototype'); return null } }))");
     attributes = 99;
-    CHECK(JSMock__lookupProperty(ctx, behind, text("a"), &attributes) == (1 | 4));
+    CHECK(JSMock__lookupProperty(ctx, behind, text("a"), &attributes, &value) == (1 | 4));
+    CHECK(value == LK_EMPTY);
     CHECK(attributes == 0);
-    CHECK(JSMock__lookupProperty(ctx, behind, text("none"), &attributes) == 0);
+    CHECK(JSMock__lookupProperty(ctx, behind, text("none"), &attributes, &value) == 0);
     CHECK(holds("asked.join() === 'a,none'"));
-    CHECK(JSMock__lookupProperty(ctx, js("Object.create(new Proxy({}, { has() { throw new RangeError('has trap') } }))"), text("none"), &attributes) == 0);
+    CHECK(JSMock__lookupProperty(ctx, js("Object.create(new Proxy({}, { has() { throw new RangeError('has trap') } }))"), text("none"), &attributes, &value) == 0);
     CHECK(threw("RangeError"));
-    CHECK(JSMock__lookupProperty(ctx, js("(() => { const p = new Proxy({}, { getPrototypeOf() { return p } }); return Object.create(p) })()"), text("none"), &attributes) == 0);
+    CHECK(JSMock__lookupProperty(ctx, js("(() => { const p = new Proxy({}, { getPrototypeOf() { return p } }); return Object.create(p) })()"), text("none"), &attributes, &value) == 0);
     CHECK(!JS_HasException(ctx));
     JSMock__checkSpyIsAllowed(ctx, object, text("own"));
     CHECK(!JS_HasException(ctx));
-    js("o = asked = undefined");
+    LkValue sandbox = js("globalThis.held = {}; held.self = held; held");
+    CHECK(JSMock__lookupProperty(ctx, sandbox, text("self"), &attributes, &value) == (1 | 2 | 4));
+    CHECK(value == sandbox);
+    js("o = asked = held = undefined");
 }
 
 static void mark_as_builtin(LkValue function)
@@ -464,6 +429,12 @@ static void replaces_exports_of_modules(void)
     CHECK(JSMock__isModuleNamespace(namespace));
     CHECK(!JSMock__isModuleNamespace(js("({})")));
     CHECK(!JSMock__isModuleNamespace(number(1)));
+    uint32_t attributes = 0;
+    LkValue value = LK_UNDEFINED;
+    CHECK(JSMock__lookupProperty(ctx, namespace, text("value"), &attributes, &value) == (1 | 2 | 4));
+    CHECK(value == LK_EMPTY);
+    CHECK(JSMock__lookupProperty(ctx, JSMock__createObject(ctx, namespace), text("value"), &attributes, &value) == (1 | 4));
+    CHECK(value == LK_EMPTY);
     CHECK(JSMock__replaceExport(ctx, namespace, text("value"), text("replaced")));
     CHECK(holds("ns.value === 'replaced' && ns.read() === 'replaced'"));
     JSMock__restoreExport(ctx, namespace, text("value"), text("original"));
@@ -507,6 +478,10 @@ static void sorts_values_to_mock(void)
         CHECK(kind == cases[i].kind);
         CHECK(!JS_HasException(ctx));
     }
+    CHECK(JSMock__automockKind(ctx, js("new Proxy({}, { get() { throw new Error('x') } })")) == 2);
+    CHECK(!JS_HasException(ctx));
+    CHECK(JSMock__automockKind(ctx, js("new Proxy(function () {}, { get() { throw new Error('x') } })")) == 4);
+    CHECK(!JS_HasException(ctx));
     CHECK(JSMock__automockKind(ctx, JSMock__createFunction(ctx, js("({})"))) == 0);
     CHECK(JSMock__automockKind(ctx, js("(() => { const r = Proxy.revocable([], {}); r.revoke(); return r.proxy })()")) == 0);
     CHECK(threw("TypeError"));
@@ -571,7 +546,6 @@ RUN_TESTS({ "the realm is kept", the_realm_is_kept },
     { "a mock function calls and constructs", a_mock_function_calls_and_constructs },
     { "makes objects", makes_objects },
     { "knows the state of a mock", knows_the_state_of_a_mock },
-    { "throws for another this", throws_for_another_this },
     { "reads and writes properties", reads_and_writes_properties },
     { "lists own keys", lists_own_keys },
     { "describes and defines", describes_and_defines },

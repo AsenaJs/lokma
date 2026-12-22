@@ -221,11 +221,6 @@ LkValue JSMock__stateOf(LkValue value)
     return state == LK_EMPTY ? LK_EMPTY : lk_own_runtime(lk_thread_runtime, lk_dup(state));
 }
 
-void JSMock__setName(JSContext *ctx, LkValue function, LkValue name)
-{
-    JS_DefinePropertyValue(ctx, lk_decode(function), JS_ATOM_name, lk_dup(name), JS_PROP_CONFIGURABLE | JS_PROP_THROW);
-}
-
 LkValue JSMock__createObject(JSContext *ctx, LkValue prototype)
 {
     return lk_own(ctx, JS_NewObjectProto(ctx, test_mock_is_object(prototype) ? lk_decode(prototype) : JS_NULL));
@@ -243,66 +238,6 @@ bool lk_mock_is_state(JSContext *ctx, LkValue object)
 LkValue JSMock__strictThis(JSContext *ctx, LkValue this_value)
 {
     return lk_own(ctx, lk_dup(this_value));
-}
-
-static const char *test_mock_type_of(JSContext *ctx, JSValueConst value)
-{
-    if (JS_IsNumber(value))
-        return "number";
-    if (JS_IsString(value))
-        return "string";
-    if (JS_IsBool(value))
-        return "boolean";
-    if (JS_IsSymbol(value))
-        return "symbol";
-    return "bigint";
-}
-
-void JSMock__throwInvalidThis(JSContext *ctx, LkValue this_value)
-{
-    JSValue value = lk_decode(this_value);
-    JSValue text = JS_UNDEFINED;
-    const char *prefix = "";
-    if (JS_IsUndefined(value) || JS_IsNull(value)) {
-        prefix = JS_IsNull(value) ? "null" : "undefined";
-    } else if (JS_IsFunction(ctx, value)) {
-        prefix = "function ";
-        text = JS_GetProperty(ctx, value, JS_ATOM_name);
-    } else if (JS_IsObject(value)) {
-        prefix = "an instance of ";
-        JSValue constructor = JS_GetProperty(ctx, value, JS_ATOM_constructor);
-        if (JS_IsObject(constructor))
-            text = JS_GetProperty(ctx, constructor, JS_ATOM_name);
-        else if (JS_IsException(constructor))
-            text = JS_EXCEPTION;
-        else
-            text = JS_NewString(ctx, "Object");
-        JS_FreeValue(ctx, constructor);
-    } else {
-        prefix = "type ";
-        text = JS_NewString(ctx, test_mock_type_of(ctx, value));
-    }
-    if (JS_IsException(text))
-        return;
-    size_t length = 0;
-    const char *detail = JS_IsUndefined(text) ? NULL : JS_ToCStringLen(ctx, &length, text);
-    if (!detail && !JS_IsUndefined(text)) {
-        JS_FreeValue(ctx, text);
-        return;
-    }
-    static const char format[] = "Expected this to be instanceof Mock, but received %s%s";
-    size_t size = sizeof(format) + strlen(prefix) + length;
-    char *message = js_malloc(ctx, size);
-    if (message)
-        snprintf(message, size, format, prefix, detail ? detail : "");
-    JS_FreeCString(ctx, detail);
-    JS_FreeValue(ctx, text);
-    if (!message)
-        return;
-    JSValue error = lk_error_with_code(ctx, "ERR_INVALID_THIS", message);
-    js_free(ctx, message);
-    if (!JS_IsException(error))
-        JS_Throw(ctx, error);
 }
 
 LkValue JSMock__toPropertyKey(JSContext *ctx, LkValue value)
@@ -479,6 +414,12 @@ static void test_mock_force(JSContext *ctx, JSValueConst object, JSAtom atom, JS
     p->extensible = was_extensible;
 }
 
+void JSMock__setName(JSContext *ctx, LkValue function, LkValue name)
+{
+    test_mock_force(ctx, lk_decode(function), JS_ATOM_name, lk_decode(name), JS_UNDEFINED, JS_UNDEFINED,
+        TEST_MOCK_READ_ONLY | TEST_MOCK_DONT_ENUM);
+}
+
 void JSMock__putOwnPropertyStorage(JSContext *ctx, LkValue object, LkValue key, LkValue storage, uint32_t attributes, bool is_opaque)
 {
     JSAtom atom = test_mock_atom(ctx, key);
@@ -607,9 +548,10 @@ void JSMock__materializeGetter(JSContext *ctx, LkValue object, LkValue key)
     JS_FreeAtom(ctx, atom);
 }
 
-uint8_t JSMock__lookupProperty(JSContext *ctx, LkValue object, LkValue key, uint32_t *attributes)
+uint8_t JSMock__lookupProperty(JSContext *ctx, LkValue object, LkValue key, uint32_t *attributes, LkValue *value)
 {
     *attributes = 0;
+    *value = LK_EMPTY;
     JSAtom atom = test_mock_atom(ctx, key);
     if (atom == JS_ATOM_NULL)
         return 0;
@@ -633,6 +575,8 @@ uint8_t JSMock__lookupProperty(JSContext *ctx, LkValue object, LkValue key, uint
         if (has) {
             *attributes = test_mock_attributes(descriptor.flags);
             found = 1 | (is_own ? 2 : 0) | (descriptor.flags & JS_PROP_GETSET ? 0 : 4);
+            if (!(descriptor.flags & JS_PROP_GETSET) && JS_VALUE_GET_OBJ(holder)->class_id != JS_CLASS_MODULE_NS)
+                *value = lk_own(ctx, JS_DupValue(ctx, descriptor.value));
             test_mock_free_descriptor(ctx, &descriptor);
             break;
         }
@@ -748,7 +692,8 @@ uint8_t JSMock__automockKind(JSContext *ctx, LkValue value)
         JS_FreeValue(ctx, error);
         if (JS_IsFunction(ctx, object))
             return 4;
-        return test_mock_object(value)->class_id == JS_CLASS_OBJECT ? 2 : 0;
+        JSClassID class_id = test_mock_object(value)->class_id;
+        return class_id == JS_CLASS_OBJECT || class_id == JS_CLASS_PROXY ? 2 : 0;
     }
     size_t length;
     const char *text = JS_ToCStringLen(ctx, &length, tag);

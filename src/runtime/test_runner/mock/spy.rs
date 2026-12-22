@@ -2,7 +2,7 @@
 
 use bun_core::String as BunString;
 use bun_jsc::bindgen::{JsLocal, JsScope};
-use bun_jsc::{JSFunction, JSGlobalObject, JSType, JSValue, JsResult, StringJsc as _};
+use bun_jsc::{JSFunction, JSGlobalObject, JSType, JSValue, JsResult, StringBuilder};
 
 use super::engine::{self, ACCESSOR, DONT_DELETE, DONT_ENUM, READ_ONLY};
 use super::methods::wrap_function;
@@ -29,12 +29,17 @@ fn key_for_message(global: &JSGlobalObject, key: JSValue) -> JsResult<String> {
 
 /// The name of the getter or setter of `key`.
 fn accessor_name(global: &JSGlobalObject, prefix: &str, key: JSValue) -> JsResult<JSValue> {
-    let key = if key.is_symbol() {
-        format!("[{}]", key.get_description(global))
+    let mut name = StringBuilder::init();
+    name.append_latin1(prefix.as_bytes());
+    name.append_latin1(b" ");
+    if key.is_symbol() {
+        name.append_latin1(b"[");
+        name.append_string(&key.get_description(global));
+        name.append_latin1(b"]");
     } else {
-        key.to_bun_string(global)?.to_string()
-    };
-    BunString::clone_utf8(format!("{prefix} {key}").as_bytes()).into_js(global)
+        name.append_string(&key.to_bun_string(global)?);
+    }
+    name.to_string(global)
 }
 
 fn is_prototype_key(global: &JSGlobalObject, key: JSValue) -> JsResult<bool> {
@@ -110,6 +115,7 @@ struct Property {
     is_own: bool,
     is_data: bool,
     attributes: u32,
+    value: Option<JSValue>,
     descriptor: Option<engine::Descriptor>,
 }
 
@@ -118,7 +124,7 @@ fn inspect(global: &JSGlobalObject, object: JSValue, key: JSValue, access: Acces
         engine::materialize_getter(global, object, key)?;
     }
 
-    let (found, attributes) = engine::lookup(global, object, key)?;
+    let (found, attributes, value) = engine::lookup(global, object, key)?;
     let has = found & engine::HAS != 0;
     let mut property = Property {
         is_easy: false,
@@ -127,6 +133,7 @@ fn inspect(global: &JSGlobalObject, object: JSValue, key: JSValue, access: Acces
         is_own: found & engine::OWN != 0,
         is_data: found & engine::DATA != 0,
         attributes: if has { attributes } else { 0 },
+        value,
         descriptor: None,
     };
     property.is_easy = access == Access::Value && (!has || property.is_data);
@@ -192,7 +199,10 @@ fn spy_on_value(global: &JSGlobalObject, target: Target, property: &Property, is
     let Target { object, key, .. } = target;
     let mut value = JSValue::UNDEFINED;
     if property.has {
-        value = engine::get(global, object, key)?;
+        value = match property.value {
+            Some(value) => value,
+            None => engine::get(global, object, key)?,
+        };
         if Mock::of(value).is_some() {
             return Ok(value);
         }
