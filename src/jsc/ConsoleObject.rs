@@ -808,6 +808,7 @@ impl<'a> TablePrinter<'a> {
             //    columns on-demand
             if !self.properties.is_undefined() {
                 for column in columns[1..].iter_mut() {
+                    let _scope = jsc::ValueScope::open();
                     if let Some(value) = row_value.get_own(self.global_object, &column.name)? {
                         let cell = self.format_cell::<ENABLE_ANSI_COLORS>(cell_text, value)?;
                         column.width = column.width.max(cell.width);
@@ -955,7 +956,8 @@ impl<'a> TablePrinter<'a> {
 
         // if the "properties" arg was provided, pre-populate the columns
         if !self.properties.is_undefined() {
-            let mut properties_iter = jsc::JSArrayIterator::init(self.properties, global_object)?;
+            let mut properties_iter =
+                jsc::JSArrayIterator::init(self.properties, global_object)?.with_item_scopes();
             while let Some(value) = properties_iter.next()? {
                 columns.push(Column {
                     name: value.to_bun_string(global_object)?,
