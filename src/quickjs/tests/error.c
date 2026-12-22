@@ -231,6 +231,44 @@ static void columns_count_from_one_on_every_line(void)
     IS("eval('\\n  new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:7");
 }
 
+static void a_call_is_where_its_name_is(void)
+{
+    static const struct {
+        const char *source;
+        const char *place;
+    } calls[] = {
+        { "fail(1)", "1:1" },
+        { "fail(same(1))", "1:1" },
+        { "same(fail(same(1)))", "1:6" },
+        { "box.fail(same(1))", "1:5" },
+        { "box . fail (same(1))", "1:7" },
+        { "box['fail'](same(1))", "1:12" },
+        { "box?.fail(same(1))", "1:6" },
+        { "box.fail?.(same(1))", "1:11" },
+        { "fail(...[same(1)])", "1:1" },
+        { "fail`a${same(1)}`", "1:1" },
+        { "new fail(same(1))", "1:5" },
+        { "new box.fail(same(1))", "1:9" },
+        { "new fail", "1:1" },
+        { "(fail)(same(1))", "1:7" },
+        { "fail(\n  same(1),\n  same(2)\n)", "1:1" },
+        { "box\n  .fail(\n    same(1))", "2:4" },
+        { "/*é😀*/box.über(same(1))", "1:12" },
+        { "box.none.deeper", "1:9" },
+        { "box.none.deeper(same(1))", "1:9" },
+        { "same(1);box.none[same(1)]", "1:17" },
+        { "1+box.none.deeper", "1:11" },
+        { "same(box.none.deeper)+1", "1:14" },
+    };
+    js("globalThis.fail = (0, eval)('(function fail() { throw new Error(1) })\\n//# sourceURL=fail.js'); globalThis.same = x => x;"
+       "globalThis.box = { fail, 'über': fail };"
+       "globalThis.place = source => { try { (0, eval)(source) } catch (e) { return e.stack.split('\\n').map(l => /<input>:(\\d+:\\d+)/.exec(l)?.[1]).filter(Boolean).at(-1) } }");
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+        give("source", lk_own(ctx, JS_NewString(ctx, calls[i].source)));
+        IS("place(source)", calls[i].place);
+    }
+}
+
 static void frames_are_named_as_in_node(void)
 {
     js("globalThis.at = (s, i = 1) => s.split('\\n')[i].replace(/:\\d+/g, '').trim()");
@@ -1198,6 +1236,7 @@ RUN_TESTS(
     { "the limit is read when an error is made", the_limit_is_read_when_an_error_is_made },
     { "a thrown error keeps the stack it was made with", a_thrown_error_keeps_the_stack_it_was_made_with },
     { "columns count from one on every line", columns_count_from_one_on_every_line },
+    { "a call is where its name is", a_call_is_where_its_name_is },
     { "frames are named as in Node", frames_are_named_as_in_node },
     { "positions are those of the original file", positions_are_those_of_the_original_file },
     { "remaps a place for other units", remaps_a_place_for_other_units },

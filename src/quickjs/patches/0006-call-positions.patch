@@ -1,0 +1,141 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -23618,6 +23618,23 @@
+     return ptr - s->line_start + 1 - s->col_surplus;
+ }
+ 
++static int js_callee_column(JSParseState *s)
++{
++    const uint8_t *end = s->token.ptr;
++    const uint8_t *start;
++
++    while (end > s->line_start && (end[-1] == ' ' || end[-1] == '\t'))
++        end--;
++    start = end;
++    while (start > s->line_start && (start[-1] >= 0x80 || start[-1] == '#' ||
++                                     lre_is_id_continue_byte(start[-1])))
++        start--;
++    if (start == end)
++        return s->token.col_num;
++    return s->token.col_num - (int)(s->token.ptr - start) +
++           js_utf8_surplus(start, s->token.ptr);
++}
++
+ static __exception int next_token(JSParseState *s)
+ {
+     const uint8_t *p, *p_next;
+@@ -24073,7 +24090,7 @@
+         p++;
+         break;
+     }
+-    s->token.col_num = max_int(1, js_parse_column(s, s->mark));
++    s->token.col_num = max_int(1, js_parse_column(s, s->token.ptr < s->line_start ? s->mark : s->token.ptr));
+     s->buf_ptr = p;
+ 
+     //    dump_token(s, &s->token);
+@@ -27626,6 +27643,7 @@
+     FuncCallType call_type;
+     int optional_chaining_label;
+     int import_line_num, import_col_num;
++    int new_line_num, new_col_num;
+     bool accept_lparen = (parse_flags & PF_POSTFIX_CALL) != 0;
+ 
+     call_type = FUNC_CALL_NORMAL;
+@@ -27814,6 +27832,8 @@
+         }
+         break;
+     case TOK_NEW:
++        new_line_num = s->token.line_num;
++        new_col_num = s->token.col_num;
+         if (next_token(s))
+             return -1;
+         if (s->token.val == '.') {
+@@ -27835,6 +27855,7 @@
+             accept_lparen = true;
+             if (s->token.val != '(') {
+                 /* new operator on an object */
++                emit_source_loc_at(s, new_line_num, new_col_num);
+                 emit_op(s, OP_dup);
+                 emit_op(s, OP_call_constructor);
+                 emit_u16(s, 0);
+@@ -27923,12 +27944,18 @@
+     for(;;) {
+         JSFunctionDef *fd = s->cur_func;
+         bool has_optional_chain = false;
++        int line_num = s->token.line_num;
++        int col_num = s->token.col_num;
+ 
+         if (s->token.val == TOK_QUESTION_MARK_DOT) {
+             /* optional chaining */
+             if (next_token(s))
+                 return -1;
+             has_optional_chain = true;
++            if (s->token.val == '(' || s->token.val == '[') {
++                line_num = s->token.line_num;
++                col_num = s->token.col_num;
++            }
+             if (s->token.val == '(' && accept_lparen) {
+                 goto parse_func_call;
+             } else if (s->token.val == '[') {
+@@ -27942,18 +27969,20 @@
+                 return js_parse_error(s, "template literal cannot appear in an optional chain");
+             }
+             call_type = FUNC_CALL_TEMPLATE;
++            col_num = js_callee_column(s);
+             goto parse_func_call2;
+         } else if (s->token.val == '(' && accept_lparen) {
+             int opcode, arg_count, drop_count;
+ 
+             /* function call */
+         parse_func_call:
++            if (!has_optional_chain)
++                col_num = js_callee_column(s);
+             if (next_token(s))
+                 return -1;
+ 
+             if (call_type == FUNC_CALL_NORMAL) {
+             parse_func_call2:
+-                emit_source_loc(s);
+                 switch(opcode = get_prev_opcode(fd)) {
+                 case OP_get_field:
+                     /* keep the object on the stack */
+@@ -28123,6 +28152,7 @@
+                 emit_op(s, OP_drop);
+ 
+                 /* apply function call */
++                emit_source_loc_at(s, line_num, col_num);
+                 switch(opcode) {
+                 case OP_get_field:
+                 case OP_scope_get_private_field:
+@@ -28167,6 +28197,7 @@
+                 if (next_token(s))
+                     return -1;
+             emit_func_call:
++                emit_source_loc_at(s, line_num, col_num);
+                 switch(opcode) {
+                 case OP_get_field:
+                 case OP_scope_get_private_field:
+@@ -28216,6 +28247,7 @@
+                 if (has_optional_chain) {
+                     optional_chain_test(s, &optional_chaining_label, 1);
+                 }
++                emit_source_loc_at(s, line_num, col_num);
+                 emit_op(s, OP_scope_get_private_field);
+                 emit_atom(s, s->token.u.ident.atom);
+                 emit_u16(s, s->cur_func->scope_level);
+@@ -28236,6 +28268,7 @@
+                     if (has_optional_chain) {
+                         optional_chain_test(s, &optional_chaining_label, 1);
+                     }
++                    emit_source_loc_at(s, line_num, col_num);
+                     emit_op(s, OP_get_field);
+                     emit_atom(s, s->token.u.ident.atom);
+                 }
+@@ -28259,6 +28292,7 @@
+             if (prev_op == OP_get_super) {
+                 emit_op(s, OP_get_super_value);
+             } else {
++                emit_source_loc_at(s, line_num, col_num);
+                 emit_op(s, OP_get_array_el);
+             }
+         } else {
