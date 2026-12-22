@@ -203,19 +203,19 @@ static bool same_field(LkValue a, LkValue b)
     return js_strict_eq(ctx, lk_decode(bindgen_field(a, FIELDS_AT)), lk_decode(bindgen_field(b, FIELDS_AT)));
 }
 
-LkValue bindgen_URL_hasSameHrefAs(JSContext *realm, LkValue self, LkValue other)
+LkValue Bun__Bindgen__URLMemberFunction__hasSameHrefAs(JSContext *realm, LkValue self, LkValue other)
 {
     return lk_bool(same_field(self, other));
 }
 
-LkValue bindgen_URLSearchParams_hasSamePairsAs(JSContext *realm, LkValue self, LkValue other)
+bool Bun__Bindgen__URLSearchParamsMemberFunction__hasSamePairsAs(JSContext *realm, LkValue self, LkValue other)
 {
-    return lk_bool(same_field(self, other));
+    return same_field(self, other);
 }
 
-LkValue bindgen_Headers_hasSameFieldsAs(JSContext *realm, LkValue self, LkValue other)
+bool Bun__Bindgen__HeadersMemberFunction__hasSameFieldsAs(JSContext *realm, LkValue self, LkValue other)
 {
-    return lk_bool(same_field(self, other));
+    return same_field(self, other);
 }
 
 LkValue bindgen_Jest_jsJest(JSContext *realm, LkCallFrame *frame)

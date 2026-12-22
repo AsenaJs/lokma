@@ -18,9 +18,9 @@ extern const BindgenClass bindgen_class_URL;
 extern const BindgenClass bindgen_class_URLSearchParams;
 extern const BindgenClass bindgen_class_Headers;
 
-LkValue bindgen_URL_hasSameHrefAs(JSContext *ctx, LkValue self, LkValue other);
-LkValue bindgen_URLSearchParams_hasSamePairsAs(JSContext *ctx, LkValue self, LkValue other);
-LkValue bindgen_Headers_hasSameFieldsAs(JSContext *ctx, LkValue self, LkValue other);
+LkValue Bun__Bindgen__URLMemberFunction__hasSameHrefAs(JSContext *ctx, LkValue self, LkValue other);
+bool Bun__Bindgen__URLSearchParamsMemberFunction__hasSamePairsAs(JSContext *ctx, LkValue self, LkValue other);
+bool Bun__Bindgen__HeadersMemberFunction__hasSameFieldsAs(JSContext *ctx, LkValue self, LkValue other);
 LkValue bindgen_Jest_jsJest(JSContext *ctx, LkCallFrame *frame);
 
 bool Expect_readFlagsAndProcessPromise(LkValue instance, JSContext *ctx, uint8_t *flags, LkValue *value, uint8_t *constructor_type);
@@ -1559,11 +1559,9 @@ static int test_runner_compare_boxes(JSContext *ctx, JSObject *a, JSObject *b)
     return TEST_RUNNER_UNDECIDED;
 }
 
-static int test_runner_truth(JSContext *ctx, LkValue answer)
+static bool test_runner_has_same_href(JSContext *ctx, LkValue self, LkValue other)
 {
-    if (JS_HasException(ctx))
-        return TEST_RUNNER_THREW;
-    return answer != LK_FALSE;
+    return Bun__Bindgen__URLMemberFunction__hasSameHrefAs(ctx, self, other) != LK_FALSE;
 }
 
 /// Two objects of the same kind of class: what URL, URLSearchParams and Headers hold is no property.
@@ -1571,11 +1569,11 @@ static int test_runner_compare_wrappers(JSContext *ctx, const TestRunnerMode *mo
 {
     static const struct {
         const BindgenClass *type;
-        LkValue (*compare)(JSContext *ctx, LkValue self, LkValue other);
+        bool (*compare)(JSContext *ctx, LkValue self, LkValue other);
     } kinds[] = {
-        { &bindgen_class_URL, bindgen_URL_hasSameHrefAs },
-        { &bindgen_class_URLSearchParams, bindgen_URLSearchParams_hasSamePairsAs },
-        { &bindgen_class_Headers, bindgen_Headers_hasSameFieldsAs },
+        { &bindgen_class_URL, test_runner_has_same_href },
+        { &bindgen_class_URLSearchParams, Bun__Bindgen__URLSearchParamsMemberFunction__hasSamePairsAs },
+        { &bindgen_class_Headers, Bun__Bindgen__HeadersMemberFunction__hasSameFieldsAs },
     };
     for (size_t i = 0; i < countof(kinds); i++) {
         bool is_first = bindgen_is_instance(a, kinds[i].type), is_second = bindgen_is_instance(b, kinds[i].type);
@@ -1585,9 +1583,9 @@ static int test_runner_compare_wrappers(JSContext *ctx, const TestRunnerMode *mo
             continue;
         LkRuntime *runtime = lk_runtime(ctx);
         size_t mark = lk_scope_open(runtime);
-        int same = test_runner_truth(ctx, kinds[i].compare(ctx, a, b));
+        bool is_same = kinds[i].compare(ctx, a, b);
         lk_scope_close(runtime, mark);
-        return same > 0 ? TEST_RUNNER_UNDECIDED : same;
+        return JS_HasException(ctx) ? TEST_RUNNER_THREW : is_same ? TEST_RUNNER_UNDECIDED : TEST_RUNNER_DIFFERENT;
     }
     return TEST_RUNNER_UNDECIDED;
 }

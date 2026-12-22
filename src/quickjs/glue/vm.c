@@ -118,7 +118,7 @@ LkValue createJSDOMFileConstructor(JSContext *ctx);
     V(setImmediate, VM_CALLABLE, createSetImmediateFunction)                   \
     V(setInterval, VM_CALLABLE, createSetIntervalFunction)                     \
     V(setTimeout, VM_CALLABLE, createSetTimeoutFunction)                       \
-    F(structuredClone, 2, jsStructuredClone)                                   \
+    F(structuredClone, 2, bindgen_StructuredClone_jsStructuredClone)           \
     A(global, VM_CALLABLE, vm_global_this)                                     \
     O(Bun, JS_PROP_ENUMERABLE, LK_REALM_BUN)                                   \
     O(File, VM_CALLABLE, LK_REALM_FILE)                                        \
