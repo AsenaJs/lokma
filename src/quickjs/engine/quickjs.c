@@ -4303,12 +4303,13 @@ static JSValue JS_AtomIsNumericIndex1(JSContext *ctx, JSAtom atom)
             if (c == '0' && len == 2)
                 goto minus_zero;
         }
-        /* XXX: should test NaN, but the tests do not check it */
         if (!is_num(c)) {
             /* XXX: String should be normalized, therefore 8-bit only */
             const uint16_t nfinity16[7] = { 'n', 'f', 'i', 'n', 'i', 't', 'y' };
+            const uint16_t nan16[3] = { 'N', 'a', 'N' };
             if (!(c =='I' && (r_end - r) == 8 &&
-                  !memcmp(r + 1, nfinity16, sizeof(nfinity16))))
+                  !memcmp(r + 1, nfinity16, sizeof(nfinity16))) &&
+                !(len == 3 && !memcmp(r, nan16, sizeof(nan16))))
                 return JS_UNDEFINED;
         }
     } else {
@@ -4329,7 +4330,8 @@ static JSValue JS_AtomIsNumericIndex1(JSContext *ctx, JSAtom atom)
         }
         if (!is_num(c)) {
             if (!(c =='I' && (r_end - r) == 8 &&
-                  !memcmp(r + 1, "nfinity", 7)))
+                  !memcmp(r + 1, "nfinity", 7)) &&
+                !(len == 3 && !memcmp(r, "NaN", 3)))
                 return JS_UNDEFINED;
         }
     }
@@ -11111,6 +11113,10 @@ retry:
                         if (ret < 0)
                             goto fail;
                     typed_array_oob:
+                        if (flags & JS_PROP_NO_ADD) {
+                            JS_ThrowReferenceErrorNotDefined(ctx, prop);
+                            goto fail;
+                        }
                         // [[Set]] (10.4.5.5): evaluate the value only if the
                         // receiver |p| is the typed array |p1|; |p| is NULL if
                         // the receiver is a primitive
@@ -58388,6 +58394,22 @@ static double time_clip(double t) {
         return NAN;
 }
 
+static double utc_from_local_time(JSRuntime *rt, double local)
+{
+    int before, after;
+    double first, second;
+
+    if (!(local >= -8.7e15 && local <= 8.7e15))
+        return NAN;
+    before = getTimezoneOffset(rt, local - 86400000);
+    after = getTimezoneOffset(rt, local + 86400000);
+    first = local + before * 60000.0;
+    if (before == after || getTimezoneOffset(rt, first) == before)
+        return first;
+    second = local + after * 60000.0;
+    return getTimezoneOffset(rt, second) == after ? second : first;
+}
+
 /* The spec mandates the use of 'double' and it specifies the order
    of the operations */
 static double set_date_fields(JSContext *ctx, double fields[minimum_length(7)],
@@ -58443,10 +58465,8 @@ static double set_date_fields(JSContext *ctx, double fields[minimum_length(7)],
         goto out;
 
     /* adjust for local time and clip */
-    if (is_local) {
-        int64_t ti = tv < INT64_MIN ? INT64_MIN : tv >= 0x1p63 ? INT64_MAX : (int64_t)tv;
-        tv += getTimezoneOffset(ctx->rt, ti) * 60000;
-    }
+    if (is_local)
+        tv = utc_from_local_time(ctx->rt, tv);
     d = time_clip(tv);
 out:
     JS_X87_FPCW_RESTORE(fpcw);

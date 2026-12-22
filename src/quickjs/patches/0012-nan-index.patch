@@ -1,0 +1,39 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -4303,12 +4303,13 @@
+             if (c == '0' && len == 2)
+                 goto minus_zero;
+         }
+-        /* XXX: should test NaN, but the tests do not check it */
+         if (!is_num(c)) {
+             /* XXX: String should be normalized, therefore 8-bit only */
+             const uint16_t nfinity16[7] = { 'n', 'f', 'i', 'n', 'i', 't', 'y' };
++            const uint16_t nan16[3] = { 'N', 'a', 'N' };
+             if (!(c =='I' && (r_end - r) == 8 &&
+-                  !memcmp(r + 1, nfinity16, sizeof(nfinity16))))
++                  !memcmp(r + 1, nfinity16, sizeof(nfinity16))) &&
++                !(len == 3 && !memcmp(r, nan16, sizeof(nan16))))
+                 return JS_UNDEFINED;
+         }
+     } else {
+@@ -4329,7 +4330,8 @@
+         }
+         if (!is_num(c)) {
+             if (!(c =='I' && (r_end - r) == 8 &&
+-                  !memcmp(r + 1, "nfinity", 7)))
++                  !memcmp(r + 1, "nfinity", 7)) &&
++                !(len == 3 && !memcmp(r, "NaN", 3)))
+                 return JS_UNDEFINED;
+         }
+     }
+@@ -11111,6 +11113,10 @@
+                         if (ret < 0)
+                             goto fail;
+                     typed_array_oob:
++                        if (flags & JS_PROP_NO_ADD) {
++                            JS_ThrowReferenceErrorNotDefined(ctx, prop);
++                            goto fail;
++                        }
+                         // [[Set]] (10.4.5.5): evaluate the value only if the
+                         // receiver |p| is the typed array |p1|; |p| is NULL if
+                         // the receiver is a primitive
