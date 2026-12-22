@@ -29,6 +29,13 @@ const {
   throwIllegalConstructor,
 } = require("internal/webstreams/shared") as typeof import("./shared").default;
 
+/** Lets native code find the internal part of a stream without a call. */
+const rememberReadableBrand: (sample: object) => void = $newCppFunction(
+  "glue/streams_bun.c",
+  "streamsRememberReadableBrand",
+  1,
+);
+
 const { react, defer } = native;
 const { create, defineProperty } = Object;
 
@@ -67,8 +74,29 @@ export interface ReadableController {
   error(reason: unknown): void;
   /** How many chunks are in the queue. */
   readonly queueLength: number;
+  /** A read would end at once, although the stream is readable. */
+  readonly refusesReads?: boolean;
   /** Moves the whole queue to the end of `chunks`, then closes or pulls. Returns [[queueTotalSize]] of before. */
   drainInto(chunks: unknown[]): number;
+}
+
+/** Who has the stream for good. Numbers, because glue/streams_bun.c reads and writes them. */
+const enum Taker {
+  Nobody = 0,
+  /** What consumed it as the body of a request or a response. */
+  Body = 1,
+  /** A `Readable` of node:stream has its native source. */
+  NodeStream = 2,
+}
+
+/** The source of a stream that Rust implements. It stays with the stream after it has started. */
+export interface NativeSourceOfStream extends LazySource {
+  /** The object of the source in Rust. */
+  readonly handle: object;
+  /** The stream gives strings. */
+  readonly isText: boolean;
+  readerAttached(): void;
+  readerReleased(stream: Readable): void;
 }
 
 /** A source that starts when somebody uses the stream for the first time. */
@@ -81,7 +109,7 @@ export interface LazySource {
 
 const currentAsyncContext = () => $getInternalField($asyncContext, 0);
 
-/** The internal part of a ReadableStream. */
+/** The internal part of a ReadableStream. glue/streams_bun.c reads its fields by their names. */
 class Readable {
   state: ReadableState = "readable";
   reader: Reader | undefined = undefined;
@@ -95,6 +123,11 @@ class Readable {
   didLazyStartFail = false;
   /** For Request and Response, `BodyFacts` in Rust. Both branches of a tee get them. */
   bodyFacts = 0;
+  /** The native source, started or not. */
+  native: NativeSourceOfStream | undefined = undefined;
+  taker: Taker = Taker.Nobody;
+  /** What the program gave to the constructor, as a number. A native sink that takes the stream starts with it. */
+  highWaterMark: number | undefined = undefined;
   /** Callbacks of the source run in the async context in which the stream was made. */
   asyncContext: any = currentAsyncContext();
   /** What `closedPromiseOf` gave out. */
@@ -117,6 +150,11 @@ class Readable {
 }
 
 const readableBrand: Brand<Readable> = createBrand();
+{
+  const sample = {};
+  readableBrand.attach(sample, sample as Readable);
+  rememberReadableBrand(sample);
+}
 const defaultReaderBrand: Brand<DefaultReader> = createBrand();
 const defaultControllerBrand: Brand<DefaultController> = createBrand();
 
@@ -174,8 +212,29 @@ class ScriptSource implements SourceAlgorithms {
   }
 }
 
+const isTaken = (stream: Readable): boolean => stream.taker !== Taker.Nobody;
+
 /** IsReadableStreamLocked */
-const isLocked = (stream: Readable): boolean => stream.reader !== undefined || stream.isLockedWithoutReader;
+const isLocked = (stream: Readable): boolean =>
+  stream.reader !== undefined || stream.isLockedWithoutReader || isTaken(stream);
+
+/** Closes a stream that may have ended already. */
+function closeIfReadable(stream: Readable): void {
+  if (stream.state === "readable") closeStream(stream);
+}
+
+/** Nothing has started or locked the native source: every byte is behind its handle, none is in a queue. */
+const hasPendingNativeSource = (stream: Readable): boolean =>
+  stream.native !== undefined &&
+  stream.lazySource === stream.native &&
+  stream.state === "readable" &&
+  !isLocked(stream);
+
+/** The stream is the body of something that reads it now. It stays disturbed and locked, also once the reader is gone. */
+function takeAsBody(stream: Readable): void {
+  stream.isDisturbed = true;
+  stream.taker = Taker.Body;
+}
 
 /** ReadableStreamGetNumReadRequests. A reader that was released in the meantime has none. */
 function readRequestCount({ reader }: Readable): number {
@@ -274,7 +333,7 @@ function cancelStreamLater(stream: Readable, reason: unknown): Promise<unknown> 
 /** Whoever wants to read calls this first. It throws what the source throws. */
 function startLazySource(stream: Readable): void {
   const { lazySource } = stream;
-  if (lazySource === undefined || stream.isLockedWithoutReader) return;
+  if (lazySource === undefined || stream.isLockedWithoutReader || isTaken(stream)) return;
   stream.lazySource = undefined;
   try {
     lazySource.start(stream);
@@ -331,6 +390,7 @@ class Reader {
   release(): void {
     const stream = this.stream!;
     const error = $ERR_INVALID_STATE_TypeError("Reader released");
+    stream.native?.readerReleased(stream);
     if (stream.state === "readable") rejectAsHandled(this.closedPromise, error);
     else this.closedPromise = rejectedWithAsHandled(error);
     stream.controller?.releaseSteps();
@@ -345,6 +405,11 @@ class DefaultReader extends Reader {
   declare readonly isBYOB: false;
   static {
     (this.prototype as any).isBYOB = false;
+  }
+
+  constructor(stream: Readable) {
+    super(stream);
+    stream.native?.readerAttached();
   }
 
   /** ReadableStreamDefaultReaderRead */
@@ -385,7 +450,7 @@ class DefaultReader extends Reader {
     if (stream.state === "errored") throw stream.storedError;
     const { controller } = stream;
     if (controller !== undefined && controller.queueLength > 0) return takeQueue(controller, []);
-    if (stream.state === "closed") return { value: [], size: 0, done: true };
+    if (stream.state === "closed" || controller?.refusesReads) return { value: [], size: 0, done: true };
     if (controller === undefined) throw $ERR_INVALID_STATE_TypeError("This ReadableStream has no controller");
     const promise = $newPromise<any>();
     controller.pullSteps(new PromiseRequest(promise));
@@ -652,7 +717,7 @@ export interface UnderlyingSource {
   readonly cancel: Function | undefined;
   readonly pull: Function | undefined;
   readonly start: Function | undefined;
-  readonly type: "bytes" | undefined;
+  readonly type: "bytes" | "direct" | undefined;
 }
 
 /** Converts an UnderlyingSource, in the order of the alphabet. */
@@ -664,7 +729,7 @@ function toUnderlyingSource(source: any): UnderlyingSource {
   const pull = callbackMember(source, "pull", owner);
   const start = callbackMember(source, "start", owner);
   let { type } = source;
-  if (type !== undefined && (type = `${type}`) !== "bytes") {
+  if (type !== undefined && (type = `${type}`) !== "bytes" && type !== "direct") {
     $throwTypeError(`'${type}' is not a valid underlying source 'type'; expected "bytes", "direct", or undefined`);
   }
   return { object: source, autoAllocateChunkSize, cancel, pull, start, type };
@@ -678,6 +743,13 @@ function ReadableStream(this: object, underlyingSource: any = undefined, strateg
   const converted = toStrategy(strategy, "ReadableStream constructor takes an object as second argument, if any");
   const source = underlyingSource === undefined ? undefined : toUnderlyingSource(underlyingSource);
   const stream = new Readable(this);
+  stream.highWaterMark = converted.highWaterMark;
+  if (source?.type === "direct") {
+    const { DirectSource } = require("internal/webstreams/direct") as typeof import("./direct").default;
+    const close = callbackMember(source.object, "close", "underlying source");
+    stream.lazySource = new DirectSource(source.object, source.pull, source.cancel, close);
+    return;
+  }
   let controller: PullingController;
   if (source?.type === "bytes") {
     if (converted.size !== undefined) {
@@ -726,6 +798,8 @@ const pipe = (
   options: PipeOptions,
 ): Promise<void> =>
   (require("internal/webstreams/pipe") as typeof import("./pipe").default)(source, destination, options);
+
+const consumers = () => require("internal/webstreams/consumers") as typeof import("./consumers").default;
 
 function throwIfLocked(source: Readable, destination: { readonly writer: unknown }): void {
   if (isLocked(source)) throw $ERR_INVALID_STATE_TypeError("The ReadableStream is locked");
@@ -832,6 +906,25 @@ const readableStreamPrototype = {
     startLazySource(stream);
     const { createAsyncIterator } = require("internal/webstreams/iterate") as typeof import("./iterate").default;
     return createAsyncIterator(acquireReader(stream), preventCancel);
+  },
+  blob(): unknown {
+    return consumers().toBlob(toReadable(this));
+  },
+  bytes(): unknown {
+    return consumers().toBytes(toReadable(this));
+  },
+  json(): unknown {
+    return consumers().toJSON(toReadable(this));
+  },
+  text(): unknown {
+    return consumers().toText(toReadable(this));
+  },
+  /** The object of the native source, for node:stream and node:tty. -1: somebody has taken it. */
+  get $bunNativePtr(): unknown {
+    const stream = toReadable(this);
+    if (isTaken(stream)) return -1;
+    const { native: source } = stream;
+    return source === undefined || source.isText || stream.state === "errored" ? undefined : source.handle;
   },
 };
 
@@ -973,7 +1066,13 @@ export default {
   PromiseRequest,
   nothingToRead,
   readableBrand,
+  callInContext,
   isLocked,
+  isTaken,
+  closeIfReadable,
+  hasPendingNativeSource,
+  takeAsBody,
+  wasTakenAsBody: (stream: Readable): boolean => stream.taker === Taker.Body,
   readRequestCount,
   readIntoRequestCount,
   fulfillRequest,
@@ -984,6 +1083,7 @@ export default {
   cancelStream,
   cancelStreamLater,
   startLazySource,
+  startLazySourceOrError,
   closedPromiseOf,
   afterDrain,
   pullIfNeeded,
