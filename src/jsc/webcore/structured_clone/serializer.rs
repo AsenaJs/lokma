@@ -27,7 +27,7 @@ use crate::webcore::DOMException;
 use crate::webcore_types::serializable;
 use crate::{
     BuiltinName, ErrorInstance, GetterSetter, JSArray, JSArrayBuffer, JSArrayBufferView, JSBigInt,
-    JSCompiledObject, JSFinalObject, JSObject, JSString, JSValue, MarkedList,
+    JSCompiledObject, JSFinalObject, JSObject, JSString, JSValue, MarkedList, ValueScope,
 };
 
 /// In bytes. The receiver of a message takes over the copy of such a buffer.
@@ -898,6 +898,17 @@ fn address_of(string: &WTFStringImplStruct) -> usize {
     core::ptr::from_ref(string).addr()
 }
 
+/// What tells the text of `string` from that of others while `string` is alive.
+///
+/// Under quickjs-ng `characters` is a copy that goes away before `string` does, so there it is the string itself.
+#[inline]
+fn identity_of(string: JsLocal<'_, JSString>, characters: &WTFStringImplStruct) -> usize {
+    if cfg!(bun_engine_quickjs) {
+        return string.address();
+    }
+    address_of(characters)
+}
+
 impl<'a> Output<'_, 'a> {
     /// False, with nothing written, if it is neither an immediate value nor a string.
     #[inline]
@@ -924,7 +935,10 @@ impl<'a> Output<'_, 'a> {
         {
             return self.uncommon_string(heap, &characters);
         }
-        match (self.dialect, recent.find_or_insert(address_of(&characters))) {
+        match (
+            self.dialect,
+            recent.find_or_insert(identity_of(string, &characters)),
+        ) {
             (Dialect::Message, Ok(number)) => writer.tagged_u32(tag::SAME_TEXT, number),
             (Dialect::Message, Err(number)) => {
                 *number = self.recent.len() as u32;
@@ -1116,6 +1130,7 @@ impl<'a> Serializer<'_, 'a> {
             };
             in_order = self.lists.frames.len();
             self.suspend_at_depth = self.depth + MAX_NESTED_CALLS;
+            let _scope = ValueScope::open();
             result = self.members(object, members);
         }
         result
@@ -1385,6 +1400,7 @@ impl<'a> Serializer<'_, 'a> {
         'after_cell: while result.is_ok() && epoch == self.world.epoch {
             let (list, heap) = (&mut self.lists.names[LIST], self.world.heap());
             while !names.is_empty() {
+                let _scope = ValueScope::open();
                 let name = &list.entries[names.start as usize];
                 if LIST == TEMPORARY {
                     poll_at_name(heap, name, names.start)?;
@@ -1522,6 +1538,7 @@ impl<'a> Serializer<'_, 'a> {
         };
         let list = left.source.list();
         while let Some(index) = left.names.next() {
+            let _scope = ValueScope::open();
             if left.epoch != self.world.epoch {
                 self.revalidate(object, &mut left);
             }
@@ -1589,6 +1606,7 @@ impl<'a> Serializer<'_, 'a> {
             _ => unreachable!(),
         };
         while let Some(position) = left.indices.next() {
+            let _scope = ValueScope::open();
             poll(self.world.heap(), position)?;
             let index = self.lists.names[TEMPORARY].indices[position as usize];
             let value = match Kind::of(indexed.direct_element(index)) {
@@ -1683,6 +1701,7 @@ impl<'a> Serializer<'_, 'a> {
         let array = self.array_at(number);
         let mut by_name = 0..0;
         while let Some(index) = left.next() {
+            let _scope = ValueScope::open();
             if index % STEPS_PER_POLL == STEPS_PER_POLL - 1 {
                 let next = self.more_immediates(array, index..left.end)?;
                 if next != index {
@@ -1773,6 +1792,7 @@ impl<'a> Serializer<'_, 'a> {
     fn dense_elements(&mut self, number: u32, mut left: Range<u32>) -> Result<()> {
         let array = self.array_at(number);
         while let Some(index) = left.next() {
+            let _scope = ValueScope::open();
             poll(self.world.heap(), index)?;
             let value = match Kind::of(array.upcast::<OrdinaryElements>().direct_element(index)) {
                 Kind::Empty => {
@@ -1874,7 +1894,11 @@ impl<'a> Serializer<'_, 'a> {
         }
         let last = self.entries.len() - 1;
         let entries = self.entries.get(last).unwrap();
-        while let Some((key, value)) = self.simple_entries(entries)? {
+        loop {
+            let _scope = ValueScope::open();
+            let Some((key, value)) = self.simple_entries(entries)? else {
+                break;
+            };
             if let Some(key) = key {
                 // Below what the key adds.
                 let length = self.held.len();
@@ -2058,6 +2082,7 @@ impl<'a> Serializer<'_, 'a> {
                     crypto_key::write(&mut self.out.writer, &properties, &parts);
                 }
             }
+            #[cfg(not(bun_engine_quickjs))]
             Class::WasmModule(module) => {
                 if self.purpose.context == Context::Default {
                     return self.plain_object(object);
@@ -2065,6 +2090,7 @@ impl<'a> Serializer<'_, 'a> {
                 let module = Attachment::Module(module.module());
                 self.out.attach(tag::ATTACHMENT, module);
             }
+            #[cfg(not(bun_engine_quickjs))]
             Class::WasmMemory(memory) => {
                 if !memory.is_shared() || self.purpose.context != Context::WorkerPostMessage {
                     return Err(Failure::DataClone);

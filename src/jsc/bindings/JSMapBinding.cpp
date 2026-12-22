@@ -109,6 +109,8 @@ extern "C" EncodedJSValue JSC__JSMap__values(JSMap* map, JSGlobalObject* globalO
     return JSValue::encode(JSMapIterator::create(globalObject->vm(), globalObject->mapIteratorStructure(), map, IterationKind::Values));
 }
 
+extern "C" uint32_t JSC__JSSet__size(JSSet* set) { return set->size(); }
+
 extern "C" EncodedJSValue JSC__JSSet__keys(JSSet* set, JSGlobalObject* globalObject)
 {
     return JSValue::encode(JSSetIterator::create(globalObject->vm(), globalObject->setIteratorStructure(), set, IterationKind::Keys));

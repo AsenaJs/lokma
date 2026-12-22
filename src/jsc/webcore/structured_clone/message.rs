@@ -10,6 +10,7 @@ use super::value::{Class, Kind};
 use super::{Failure, LONG_STRING, Purpose, Result};
 use crate::bindgen::{JsHeap, JsLocal, JsScope};
 use crate::js_array_buffer::ArrayBufferContents;
+#[cfg(not(bun_engine_quickjs))]
 use crate::web_assembly::{SharedWasmMemory, WasmModule};
 use crate::webcore::MessagePortRef;
 use crate::webcore_types::serializable;
@@ -71,7 +72,9 @@ pub(super) enum Attachment {
     /// Transferred, shared or copied.
     Buffer(ArrayBufferContents),
     String(SharedString),
+    #[cfg(not(bun_engine_quickjs))]
     Module(WasmModule),
+    #[cfg(not(bun_engine_quickjs))]
     Memory(Option<SharedWasmMemory>),
     Native(Box<dyn serializable::Shared>),
     Nothing,
@@ -90,8 +93,11 @@ impl Attachment {
         match self {
             Self::Buffer(contents) => contents.byte_length(),
             Self::String(string) => string.byte_length(),
+            #[cfg(not(bun_engine_quickjs))]
             Self::Memory(memory) => memory.as_ref().map_or(0, SharedWasmMemory::byte_length),
-            Self::Module(_) | Self::Native(_) | Self::Nothing => 0,
+            #[cfg(not(bun_engine_quickjs))]
+            Self::Module(_) => 0,
+            Self::Native(_) | Self::Nothing => 0,
         }
     }
 }
