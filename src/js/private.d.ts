@@ -915,13 +915,13 @@ declare namespace $Node {
     dgramType?: "udp4" | "udp6";
   }
 
-  // src/jsc/bindings/sqlite/JSSQLStatement.cpp. `bun:sqlite` wraps them.
+  // src/sql_jsc/sqlite.bind.ts. `bun:sqlite` wraps them.
 
-  /** JSSQLDatabase: what `SQLStatementConstructor.open` answers. It has no members. */
+  /** SQLDatabase: what `SQLStatementConstructor.open` answers. It has no members. */
   interface SQLDatabase {}
   /** Where `run` leaves `changes` and `lastInsertRowid`. */
-  type SQLChangesTuple = InternalFieldObject<[changes: number, lastInsertRowid: number | bigint]>;
-  /** The arguments of the public method, as an array: SQLiteBinder::bind decides what they are. */
+  type SQLChangesTuple = [changes: number, lastInsertRowid: number | bigint];
+  /** The arguments of the public method, as an array: Binder::bind in src/sql_jsc/sqlite/bind.rs decides what they are. */
   type SQLBindings = unknown[];
   type SQLValue = string | bigint | number | Uint8Array | null;
 
