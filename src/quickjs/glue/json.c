@@ -1,0 +1,1652 @@
+#define JSON_KEYS 128
+#define JSON_SITES 32
+#define JSON_TEXTS 64
+#define JSON_SHORT_TEXT 16
+#define JSON_NUMBER_TEXT 128
+
+#define JSON_BYTES(b) (0x0101010101010101ull * (b))
+#define JSON_UNITS(u) (0x0001000100010001ull * (u))
+
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the scanners find the first character in the low bits");
+_Static_assert(sizeof(JSProperty) == sizeof(JSValue), "values of a new object are copied in one block");
+
+static inline uint64_t json_load64(const void *p)
+{
+    uint64_t word;
+    memcpy(&word, p, sizeof(word));
+    return word;
+}
+
+static inline uint32_t json_load32(const void *p)
+{
+    uint32_t word;
+    memcpy(&word, p, sizeof(word));
+    return word;
+}
+
+/// The high bit of every byte that ends a run of plain characters: a quote, a backslash or a control character.
+/// Bits above the lowest one that is set can be wrong.
+static inline uint64_t json_special_bytes(uint64_t word)
+{
+    uint64_t quote = word ^ JSON_BYTES('"');
+    uint64_t backslash = word ^ JSON_BYTES('\\');
+    uint64_t found = ((quote - JSON_BYTES(1)) & ~quote) | ((backslash - JSON_BYTES(1)) & ~backslash) | ((word - JSON_BYTES(0x20)) & ~word);
+    return found & JSON_BYTES(0x80);
+}
+
+/// The same for characters of 16 bits. With `surrogates` those end a run too.
+static inline uint64_t json_special_units(uint64_t word, bool surrogates)
+{
+    uint64_t quote = word ^ JSON_UNITS('"');
+    uint64_t backslash = word ^ JSON_UNITS('\\');
+    uint64_t found = ((quote - JSON_UNITS(1)) & ~quote) | ((backslash - JSON_UNITS(1)) & ~backslash) | ((word - JSON_UNITS(0x20)) & ~word);
+    if (surrogates) {
+        uint64_t surrogate = word ^ JSON_UNITS(0xd800);
+        found |= (surrogate - JSON_UNITS(0x800)) & ~surrogate;
+    }
+    return found & JSON_UNITS(0x8000);
+}
+
+static inline bool json_is_special(uint32_t c)
+{
+    return c == '"' || c == '\\' || c < 0x20;
+}
+
+static inline const uint8_t *json_scan8(const uint8_t *p, const uint8_t *end)
+{
+    while (end - p >= 8) {
+        uint64_t found = json_special_bytes(json_load64(p));
+        if (found)
+            return p + (ctz64(found) >> 3);
+        p += 8;
+    }
+    while (p < end && !json_is_special(*p))
+        p++;
+    return p;
+}
+
+static inline const uint16_t *json_scan16(const uint16_t *p, const uint16_t *end, bool surrogates)
+{
+    while (end - p >= 4) {
+        uint64_t found = json_special_units(json_load64(p), surrogates);
+        if (found)
+            return p + (ctz64(found) >> 4);
+        p += 4;
+    }
+    while (p < end && !json_is_special(*p) && !(surrogates && is_surrogate(*p)))
+        p++;
+    return p;
+}
+
+static inline bool json_equal8(const uint8_t *a, const uint8_t *b, size_t length)
+{
+    if (length >= 8) {
+        for (size_t i = 0; i + 8 < length; i += 8)
+            if (json_load64(a + i) != json_load64(b + i))
+                return false;
+        return json_load64(a + length - 8) == json_load64(b + length - 8);
+    }
+    if (length >= 4)
+        return json_load32(a) == json_load32(b) && json_load32(a + length - 4) == json_load32(b + length - 4);
+    for (size_t i = 0; i < length; i++)
+        if (a[i] != b[i])
+            return false;
+    return true;
+}
+
+static inline uint32_t json_hash8(const uint8_t *p, size_t length)
+{
+    uint64_t h = length;
+    if (length >= 8) {
+        h ^= json_load64(p) ^ (json_load64(p + length - 8) * 0x9e3779b97f4a7c15ull);
+    } else if (length >= 4) {
+        h ^= json_load32(p) | (uint64_t)json_load32(p + length - 4) << 32;
+    } else if (length > 0) {
+        h ^= (uint64_t)p[0] << 8 | (uint64_t)p[length >> 1] << 16 | (uint64_t)p[length - 1] << 24;
+    }
+    return (h * 0xd6e8feb86659fd93ull) >> 32;
+}
+
+static const double json_powers_of_ten[] = {
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+};
+
+static const uint64_t json_integer_powers_of_ten[] = {
+    1ull, 10ull, 100ull, 1000ull, 10000ull, 100000ull, 1000000ull, 10000000ull, 100000000ull, 1000000000ull,
+    10000000000ull, 100000000000ull, 1000000000000ull, 10000000000000ull, 100000000000000ull,
+    1000000000000000ull, 10000000000000000ull, 100000000000000000ull, 1000000000000000000ull, 10000000000000000000ull,
+};
+
+/// Divides `high * 2^64 + low` by `divisor`, whose top bit is set and which is larger than `high`.
+static uint64_t json_divide(uint64_t high, uint64_t low, uint64_t divisor, uint64_t *remainder)
+{
+    uint64_t upper = divisor >> 32, lower = (uint32_t)divisor;
+    uint64_t quotient = 0;
+    for (int shift = 32; shift >= 0; shift -= 32) {
+        uint64_t next = (uint32_t)(low >> shift);
+        uint64_t digit = high / upper;
+        uint64_t rest = high % upper;
+        while (digit >> 32 || digit * lower > (rest << 32 | next)) {
+            digit--;
+            rest += upper;
+            if (rest >> 32)
+                break;
+        }
+        high = (high << 32 | next) - digit * divisor;
+        quotient = quotient << 32 | digit;
+    }
+    *remainder = high;
+    return quotient;
+}
+
+/// `digits / 10^power`, rounded once, to the nearest double and to the even one in the middle.
+/// `digits` is not zero and `power` is 1 to 19, so that the quotient is far from the limits of a double.
+static double json_scale_down(uint64_t digits, int power)
+{
+    uint64_t divisor = json_integer_powers_of_ten[power];
+    int digits_shift = clz64(digits), divisor_shift = clz64(divisor);
+    int exponent = divisor_shift - digits_shift - 64;
+    uint64_t high = digits << digits_shift, low = 0;
+    divisor <<= divisor_shift;
+    if (high >= divisor) {
+        low = high << 63;
+        high >>= 1;
+        exponent++;
+    }
+    uint64_t remainder;
+    uint64_t quotient = json_divide(high, low, divisor, &remainder);
+    uint64_t mantissa = quotient >> 11;
+    uint64_t dropped = quotient & 0x7ff;
+    if (dropped > 0x400 || (dropped == 0x400 && (remainder || (mantissa & 1))))
+        mantissa++;
+    JSFloat64Union scale = { .u64 = (uint64_t)(exponent + 11 + 1023) << 52 };
+    return (double)mantissa * scale.d;
+}
+
+typedef enum JsonStatus {
+    JSON_OK,
+    JSON_SYNTAX,
+    JSON_THROWN,
+} JsonStatus;
+
+typedef struct JsonFrame {
+    size_t base;
+    size_t atom_base;
+    JSShape *expected;
+    JSAtom site;
+    bool is_array;
+    bool escaped;
+} JsonFrame;
+
+typedef struct JsonParser {
+    JSContext *ctx;
+    JSRuntime *rt;
+    JSValue *values;
+    size_t value_count;
+    size_t value_capacity;
+    JSAtom *atoms;
+    size_t atom_count;
+    size_t atom_capacity;
+    JsonFrame *frames;
+    size_t frame_count;
+    size_t frame_capacity;
+    uint16_t *scratch;
+    size_t scratch_capacity;
+    JSShape *sites[JSON_SITES];
+    JSAtom keys[JSON_KEYS];
+    JSString *texts[JSON_TEXTS];
+    JSValue inline_values[32];
+    JSAtom inline_atoms[32];
+    JsonFrame inline_frames[16];
+} JsonParser;
+
+static no_inline bool json_grow(JSContext *ctx, void **list, void *inline_list, size_t *capacity, size_t item)
+{
+    size_t grown = *capacity * 2;
+    void *moved = *list == inline_list ? js_malloc(ctx, grown * item) : js_realloc(ctx, *list, grown * item);
+    if (!moved)
+        return false;
+    if (*list == inline_list)
+        memcpy(moved, inline_list, *capacity * item);
+    *list = moved;
+    *capacity = grown;
+    return true;
+}
+
+static inline bool json_push_value(JsonParser *s, JSValue v)
+{
+    if (unlikely(s->value_count == s->value_capacity) && !json_grow(s->ctx, (void **)&s->values, s->inline_values, &s->value_capacity, sizeof(JSValue))) {
+        JS_FreeValue(s->ctx, v);
+        return false;
+    }
+    s->values[s->value_count++] = v;
+    return true;
+}
+
+static inline bool json_push_atom(JsonParser *s, JSAtom atom)
+{
+    if (unlikely(s->atom_count == s->atom_capacity) && !json_grow(s->ctx, (void **)&s->atoms, s->inline_atoms, &s->atom_capacity, sizeof(JSAtom))) {
+        JS_FreeAtom(s->ctx, atom);
+        return false;
+    }
+    s->atoms[s->atom_count++] = atom;
+    return true;
+}
+
+static inline JSShape **json_site(JsonParser *s, JSAtom site)
+{
+    return &s->sites[(uint32_t)(site * 0x9e3779b1u) >> 27];
+}
+
+static inline bool json_push_frame(JsonParser *s, JSAtom site, bool is_array)
+{
+    if (unlikely(s->frame_count == s->frame_capacity) && !json_grow(s->ctx, (void **)&s->frames, s->inline_frames, &s->frame_capacity, sizeof(JsonFrame)))
+        return false;
+    JSShape *expected = is_array ? NULL : *json_site(s, site);
+    s->frames[s->frame_count++] = (JsonFrame){
+        .base = s->value_count,
+        .atom_base = s->atom_count,
+        .expected = expected ? js_dup_shape(expected) : NULL,
+        .site = site,
+        .is_array = is_array,
+    };
+    return true;
+}
+
+static void json_parser_init(JsonParser *s, JSContext *ctx)
+{
+    s->ctx = ctx;
+    s->rt = ctx->rt;
+    s->values = s->inline_values;
+    s->value_count = 0;
+    s->value_capacity = countof(s->inline_values);
+    s->atoms = s->inline_atoms;
+    s->atom_count = 0;
+    s->atom_capacity = countof(s->inline_atoms);
+    s->frames = s->inline_frames;
+    s->frame_count = 0;
+    s->frame_capacity = countof(s->inline_frames);
+    s->scratch = NULL;
+    s->scratch_capacity = 0;
+    memset(s->sites, 0, sizeof(s->sites));
+    memset(s->keys, 0, sizeof(s->keys));
+    memset(s->texts, 0, sizeof(s->texts));
+}
+
+static void json_parser_free(JsonParser *s)
+{
+    while (s->value_count)
+        JS_FreeValue(s->ctx, s->values[--s->value_count]);
+    while (s->atom_count)
+        JS_FreeAtom(s->ctx, s->atoms[--s->atom_count]);
+    while (s->frame_count)
+        js_free_shape_null(s->rt, s->frames[--s->frame_count].expected);
+    for (int i = 0; i < JSON_SITES; i++)
+        js_free_shape_null(s->rt, s->sites[i]);
+    for (int i = 0; i < JSON_KEYS; i++)
+        JS_FreeAtom(s->ctx, s->keys[i]);
+    for (int i = 0; i < JSON_TEXTS; i++)
+        if (s->texts[i])
+            js_free_string(s->rt, s->texts[i]);
+    if (s->values != s->inline_values)
+        js_free(s->ctx, s->values);
+    if (s->atoms != s->inline_atoms)
+        js_free(s->ctx, s->atoms);
+    if (s->frames != s->inline_frames)
+        js_free(s->ctx, s->frames);
+    js_free(s->ctx, s->scratch);
+}
+
+static bool json_reserve_scratch(JsonParser *s, size_t units)
+{
+    if (units <= s->scratch_capacity)
+        return true;
+    size_t capacity = max_int64(units, s->scratch_capacity * 2);
+    uint16_t *scratch = js_realloc(s->ctx, s->scratch, capacity * sizeof(uint16_t));
+    if (!scratch)
+        return false;
+    s->scratch = scratch;
+    s->scratch_capacity = capacity;
+    return true;
+}
+
+static JSValue json_text8(JsonParser *s, const uint8_t *p, size_t length)
+{
+    if (length == 0)
+        return js_empty_string(s->rt);
+    if (length > JSON_SHORT_TEXT)
+        return js_new_string8_len(s->ctx, (const char *)p, length);
+    JSString **slot = &s->texts[json_hash8(p, length) % JSON_TEXTS];
+    JSString *known = *slot;
+    if (known && known->len == length && json_equal8((const uint8_t *)(known + 1), p, length))
+        return js_dup(JS_MKPTR(JS_TAG_STRING, known));
+    JSValue text = js_new_string8_len(s->ctx, (const char *)p, length);
+    if (JS_IsException(text))
+        return text;
+    if (known)
+        js_free_string(s->rt, known);
+    *slot = JS_VALUE_GET_STRING(js_dup(text));
+    return text;
+}
+
+static JSValue json_text16(JsonParser *s, const uint16_t *p, size_t length)
+{
+    if (length == 0)
+        return js_empty_string(s->rt);
+    uint16_t bits = 0;
+    for (size_t i = 0; i < length; i++)
+        bits |= p[i];
+    if (bits > 0xff)
+        return js_new_string16_len(s->ctx, p, length);
+    JSString *string = js_alloc_string(s->ctx, length, 0);
+    if (!string)
+        return JS_EXCEPTION;
+    uint8_t *to = (uint8_t *)(string + 1);
+    for (size_t i = 0; i < length; i++)
+        to[i] = p[i];
+    to[length] = 0;
+    return JS_MKPTR(JS_TAG_STRING, string);
+}
+
+/// Finds the object layout with these properties in this order, or makes it. A key that occurs twice keeps its
+/// first place and its last value: `count` then becomes smaller. The caller owns the result.
+static JSShape *json_shape_for(JsonParser *s, JSAtom *atoms, JSValue *values, size_t *count)
+{
+    JSRuntime *rt = s->rt;
+    JSObject *proto = JS_VALUE_GET_OBJ(s->ctx->class_proto[JS_CLASS_OBJECT]);
+    size_t n = *count;
+    for (;;) {
+        uint32_t hash = shape_initial_hash(proto);
+        for (size_t i = 0; i < n; i++)
+            hash = shape_hash(rt, hash, atoms[i], JS_PROP_C_W_E);
+        for (JSShape *known = rt->shape_hash[get_shape_hash(hash, rt->shape_hash_bits)]; known; known = known->shape_hash_next) {
+            if (known->hash != hash || known->proto != proto || known->prop_count != n)
+                continue;
+            JSShapeProperty *properties = get_shape_prop(known);
+            size_t same = 0;
+            while (same < n && properties[same].atom == atoms[same] && properties[same].flags == JS_PROP_C_W_E)
+                same++;
+            if (same == n)
+                return js_dup_shape(known);
+        }
+        int hash_size = JS_PROP_INITIAL_HASH_SIZE;
+        while (hash_size < n)
+            hash_size *= 2;
+        JSShape *shape = js_new_shape2(s->ctx, proto, hash_size, max_int(n, JS_PROP_INITIAL_SIZE));
+        if (!shape)
+            return NULL;
+        size_t kept = 0;
+        for (size_t i = 0; i < n; i++) {
+            JSAtom atom = atoms[i];
+            JSShapeProperty *properties = get_shape_prop(shape);
+            uint32_t place = prop_hash_end(shape)[-(intptr_t)hash_atom(atom, shape->prop_hash_mask, shape->prop_hash_seed) - 1];
+            while (place && properties[place - 1].atom != atom)
+                place = properties[place - 1].hash_next;
+            if (!place && add_shape_property(s->ctx, &shape, NULL, atom, JS_PROP_C_W_E)) {
+                js_free_shape(rt, shape);
+                return NULL;
+            }
+            JSValue value = values[i];
+            values[i] = JS_UNDEFINED;
+            atoms[i] = JS_ATOM_NULL;
+            if (place) {
+                JS_FreeAtom(s->ctx, atom);
+                JS_FreeValue(s->ctx, values[place - 1]);
+                values[place - 1] = value;
+            } else {
+                atoms[kept] = atom;
+                values[kept++] = value;
+            }
+        }
+        if (kept == n)
+            return shape;
+        js_free_shape(rt, shape);
+        n = *count = kept;
+    }
+}
+
+/// The keys so far are those of the expected layout: puts them on the stack, because the next one is another.
+static no_inline bool json_leave_expected(JsonParser *s, JsonFrame *frame)
+{
+    JSShape *expected = frame->expected;
+    size_t matched = s->value_count - frame->base;
+    frame->expected = NULL;
+    bool pushed = true;
+    for (size_t i = 0; i < matched && pushed; i++)
+        pushed = json_push_atom(s, JS_DupAtom(s->ctx, get_shape_prop(expected)[i].atom));
+    js_free_shape(s->rt, expected);
+    return pushed;
+}
+
+static JSValue json_close_object(JsonParser *s)
+{
+    JsonFrame *frame = &s->frames[s->frame_count - 1];
+    size_t count = s->value_count - frame->base;
+    JSShape *shape = frame->expected;
+    if (count == 0) {
+        s->frame_count--;
+        js_free_shape_null(s->rt, shape);
+        return JS_NewObject(s->ctx);
+    }
+    if (shape && shape->prop_count == count) {
+        s->frame_count--;
+    } else {
+        if (shape && !json_leave_expected(s, frame))
+            return JS_EXCEPTION;
+        JSAtom *atoms = s->atoms + frame->atom_base;
+        shape = json_shape_for(s, atoms, s->values + frame->base, &count);
+        if (!shape)
+            return JS_EXCEPTION;
+        while (s->atom_count > frame->atom_base)
+            JS_FreeAtom(s->ctx, s->atoms[--s->atom_count]);
+        if (!frame->escaped) {
+            JSShape **site = json_site(s, frame->site);
+            js_free_shape_null(s->rt, *site);
+            *site = js_dup_shape(shape);
+        }
+        s->frame_count--;
+    }
+    s->value_count = frame->base;
+    return JS_NewObjectFromShape(s->ctx, shape, JS_CLASS_OBJECT, (JSProperty *)(s->values + frame->base));
+}
+
+static JSValue json_close_array(JsonParser *s)
+{
+    JsonFrame *frame = &s->frames[--s->frame_count];
+    size_t count = s->value_count - frame->base;
+    JSValue array = JS_NewArray(s->ctx);
+    if (JS_IsException(array) || count == 0)
+        return array;
+    JSValue *values = js_malloc(s->ctx, count * sizeof(JSValue));
+    if (!values) {
+        JS_FreeValue(s->ctx, array);
+        return JS_EXCEPTION;
+    }
+    memcpy(values, s->values + frame->base, count * sizeof(JSValue));
+    s->value_count = frame->base;
+    JSObject *object = JS_VALUE_GET_OBJ(array);
+    object->u.array.u.values = values;
+    object->u.array.u1.size = count;
+    object->u.array.count = count;
+    object->prop[0].u.value = js_int32(count);
+    return array;
+}
+
+#define JSON_TEMPLATE static inline __attribute__((always_inline))
+
+JSON_TEMPLATE uint32_t json_unit(const uint8_t *p, bool wide)
+{
+    return wide ? *(const uint16_t *)p : *p;
+}
+
+JSON_TEMPLATE const uint8_t *json_scan(const uint8_t *p, const uint8_t *end, bool wide)
+{
+    return wide ? (const uint8_t *)json_scan16((const uint16_t *)p, (const uint16_t *)end, false) : json_scan8(p, end);
+}
+
+JSON_TEMPLATE JSValue json_text(JsonParser *s, const uint8_t *p, size_t length, bool wide)
+{
+    return wide ? json_text16(s, (const uint16_t *)p, length) : json_text8(s, p, length);
+}
+
+JSON_TEMPLATE const uint8_t *json_skip_space(const uint8_t *p, const uint8_t *end, bool wide)
+{
+    while (p < end) {
+        uint32_t c = json_unit(p, wide);
+        if (c > ' ' || (c != ' ' && c != '\n' && c != '\r' && c != '\t'))
+            break;
+        p += 1 + wide;
+    }
+    return p;
+}
+
+/// Reads the rest of a string that has escapes. `start` is its first character, `p` the first backslash.
+static no_inline JsonStatus json_unescape(JsonParser *s, const uint8_t *start, const uint8_t **pp, const uint8_t *end, JSValue *result, bool wide)
+{
+    const size_t unit = 1 + wide;
+    const uint8_t *p = *pp;
+    while (p < end && json_unit(p, wide) == '\\') {
+        if (end - p <= unit)
+            return JSON_SYNTAX;
+        p = json_scan(p + 2 * unit, end, wide);
+    }
+    if (p == end || json_unit(p, wide) != '"')
+        return JSON_SYNTAX;
+    const uint8_t *close = p;
+    if (!json_reserve_scratch(s, (close - start) / unit))
+        return JSON_THROWN;
+    uint16_t *to = s->scratch;
+    p = start;
+    for (;;) {
+        const uint8_t *run = json_scan(p, close, wide);
+        for (; p < run; p += unit)
+            *to++ = json_unit(p, wide);
+        if (p == close)
+            break;
+        uint32_t c = json_unit(p + unit, wide);
+        p += 2 * unit;
+        switch (c) {
+        case '"':
+        case '\\':
+        case '/':
+            break;
+        case 'b':
+            c = '\b';
+            break;
+        case 'f':
+            c = '\f';
+            break;
+        case 'n':
+            c = '\n';
+            break;
+        case 'r':
+            c = '\r';
+            break;
+        case 't':
+            c = '\t';
+            break;
+        case 'u':
+            if (close - p < 4 * unit)
+                return JSON_SYNTAX;
+            c = 0;
+            for (int i = 0; i < 4; i++, p += unit) {
+                uint32_t digit = json_unit(p, wide);
+                int hex = digit < 0x80 ? from_hex(digit) : -1;
+                if (hex < 0)
+                    return JSON_SYNTAX;
+                c = c << 4 | hex;
+            }
+            break;
+        default:
+            return JSON_SYNTAX;
+        }
+        *to++ = c;
+    }
+    *pp = close + unit;
+    *result = json_text16(s, s->scratch, to - s->scratch);
+    return JS_IsException(*result) ? JSON_THROWN : JSON_OK;
+}
+
+JSON_TEMPLATE bool json_is_key(const JSString *key, const uint8_t *p, size_t length, bool wide)
+{
+    if (key->len != length)
+        return false;
+    if (key->is_wide_char)
+        return wide && !memcmp(key + 1, p, length * 2);
+    if (!wide)
+        return json_equal8((const uint8_t *)(key + 1), p, length);
+    for (size_t i = 0; i < length; i++)
+        if (((const uint8_t *)(key + 1))[i] != ((const uint16_t *)p)[i])
+            return false;
+    return true;
+}
+
+static JSAtom json_atom_of(JsonParser *s, JSValue text)
+{
+    if (JS_IsException(text))
+        return JS_ATOM_NULL;
+    JSAtom atom = JS_NewAtomStr(s->ctx, JS_VALUE_GET_STRING(text));
+    if (atom == JS_ATOM_NULL)
+        JS_ThrowOutOfMemory(s->ctx);
+    return atom;
+}
+
+/// The atom of a key that starts with a digit: often an index, which is an atom without text.
+static no_inline JSAtom json_digit_key(JsonParser *s, const uint8_t *p, size_t length, bool wide)
+{
+    uint32_t index = 0;
+    size_t i = 0;
+    if (length <= 9 && (length == 1 || json_unit(p, wide) != '0'))
+        for (; i < length && is_digit(json_unit(p + i * (1 + wide), wide)); i++)
+            index = index * 10 + (json_unit(p + i * (1 + wide), wide) - '0');
+    return i == length ? __JS_AtomFromUInt32(index) : json_atom_of(s, json_text(s, p, length, wide));
+}
+
+/// The atom of a key without escapes. The caller owns it.
+JSON_TEMPLATE JSAtom json_key(JsonParser *s, const uint8_t *p, size_t length, bool wide)
+{
+    if (length && is_digit(json_unit(p, wide)))
+        return json_digit_key(s, p, length, wide);
+    uint32_t hash = length;
+    if (wide) {
+        for (size_t i = 0; i < length && i < 16; i++)
+            hash = (hash ^ ((const uint16_t *)p)[i]) * 0x01000193;
+        hash ^= hash >> 15;
+    } else {
+        hash = json_hash8(p, length);
+    }
+    JSAtom *slot = &s->keys[hash % JSON_KEYS];
+    if (*slot != JS_ATOM_NULL && json_is_key(s->rt->atom_array[*slot], p, length, wide))
+        return JS_DupAtom(s->ctx, *slot);
+    JSAtom atom = wide ? JS_ATOM_NULL : __JS_FindAtom(s->rt, (const char *)p, length, JS_ATOM_TYPE_STRING);
+    if (atom == JS_ATOM_NULL)
+        atom = json_atom_of(s, wide ? json_text16(s, (const uint16_t *)p, length) : js_new_string8_len(s->ctx, (const char *)p, length));
+    if (atom == JS_ATOM_NULL)
+        return atom;
+    JS_FreeAtom(s->ctx, *slot);
+    *slot = JS_DupAtom(s->ctx, atom);
+    return atom;
+}
+
+/// Reads a number that is too long or too extreme for the exact arithmetic of `json_number`.
+static no_inline JsonStatus json_long_number(JsonParser *s, const uint8_t *p, size_t length, JSValue *result, bool wide)
+{
+    char inline_text[JSON_NUMBER_TEXT];
+    char *text = inline_text;
+    if (length >= sizeof(inline_text)) {
+        if (!json_reserve_scratch(s, length / 2 + 1))
+            return JSON_THROWN;
+        text = (char *)s->scratch;
+    }
+    for (size_t i = 0; i < length; i++)
+        text[i] = json_unit(p + i * (1 + wide), wide);
+    text[length] = 0;
+    *result = js_number(strtod(text, NULL));
+    return JSON_OK;
+}
+
+JSON_TEMPLATE JsonStatus json_number(JsonParser *s, const uint8_t **pp, const uint8_t *end, JSValue *result, bool wide)
+{
+    const size_t unit = 1 + wide;
+    const uint8_t *start = *pp, *p = start;
+    bool negative = json_unit(p, wide) == '-';
+    if (negative)
+        p += unit;
+    uint64_t digits = 0;
+    const uint8_t *first = p;
+    while (p < end && is_digit(json_unit(p, wide))) {
+        digits = digits * 10 + (json_unit(p, wide) - '0');
+        p += unit;
+    }
+    size_t count = (p - first) / unit;
+    if (count == 0 || (count > 1 && json_unit(first, wide) == '0'))
+        return JSON_SYNTAX;
+    int64_t exponent = 0;
+    if (p < end && json_unit(p, wide) == '.') {
+        const uint8_t *fraction = p += unit;
+        while (p < end && is_digit(json_unit(p, wide))) {
+            digits = digits * 10 + (json_unit(p, wide) - '0');
+            p += unit;
+        }
+        if (p == fraction)
+            return JSON_SYNTAX;
+        exponent = -(int64_t)((p - fraction) / unit);
+        count -= exponent;
+    }
+    if (p < end && (json_unit(p, wide) | 0x20) == 'e') {
+        p += unit;
+        bool down = p < end && json_unit(p, wide) == '-';
+        if (down || (p < end && json_unit(p, wide) == '+'))
+            p += unit;
+        const uint8_t *power_start = p;
+        int64_t power = 0;
+        while (p < end && is_digit(json_unit(p, wide))) {
+            if (power < 1000000)
+                power = power * 10 + (json_unit(p, wide) - '0');
+            p += unit;
+        }
+        if (p == power_start)
+            return JSON_SYNTAX;
+        exponent += down ? -power : power;
+    }
+    *pp = p;
+    double number;
+    if (count <= 19) {
+        if (exponent == 0 && digits <= INT32_MAX && (digits || !negative)) {
+            *result = js_int32(negative ? -(int32_t)digits : (int32_t)digits);
+            return JSON_OK;
+        }
+        if (digits == 0 || exponent == 0)
+            number = digits;
+        else if (digits <= 1ull << 53 && exponent < 0 && exponent >= -22)
+            number = (double)digits / json_powers_of_ten[-exponent];
+        else if (digits <= 1ull << 53 && exponent > 0 && exponent <= 22)
+            number = (double)digits * json_powers_of_ten[exponent];
+        else if (exponent < 0 && exponent >= -19)
+            number = json_scale_down(digits, -exponent);
+        else
+            return json_long_number(s, start, (p - start) / unit, result, wide);
+        *result = js_number(negative ? -number : number);
+        return JSON_OK;
+    }
+    return json_long_number(s, start, (p - start) / unit, result, wide);
+}
+
+JSON_TEMPLATE bool json_word(const uint8_t **pp, const uint8_t *end, const char *word, size_t length, bool wide)
+{
+    const size_t unit = 1 + wide;
+    if ((size_t)(end - *pp) < length * unit)
+        return false;
+    for (size_t i = 0; i < length; i++)
+        if (json_unit(*pp + i * unit, wide) != (uint8_t)word[i])
+            return false;
+    *pp += length * unit;
+    return true;
+}
+
+/// Reads a key and the colon behind it. While the keys of an object are those of the layout that the last object
+/// in this place had, they are only compared.
+JSON_TEMPLATE JsonStatus json_member(JsonParser *s, const uint8_t **pp, const uint8_t *end, JSAtom *site, bool wide)
+{
+    const size_t unit = 1 + wide;
+    const uint8_t *p = *pp;
+    if (p == end || json_unit(p, wide) != '"')
+        return JSON_SYNTAX;
+    p += unit;
+    JsonFrame *frame = &s->frames[s->frame_count - 1];
+    JSShape *expected = frame->expected;
+    if (expected) {
+        size_t index = s->value_count - frame->base;
+        if (index < expected->prop_count) {
+            JSAtom atom = get_shape_prop(expected)[index].atom;
+            if (!__JS_AtomIsTaggedInt(atom)) {
+                const JSString *key = s->rt->atom_array[atom];
+                size_t bytes = (size_t)key->len * unit;
+                if ((size_t)(end - p) > bytes && json_unit(p + bytes, wide) == '"' && json_is_key(key, p, key->len, wide)) {
+                    *site = atom;
+                    p += bytes + unit;
+                    goto colon;
+                }
+            }
+        }
+        if (!json_leave_expected(s, frame))
+            return JSON_THROWN;
+    }
+    const uint8_t *start = p;
+    p = json_scan(p, end, wide);
+    if (p == end)
+        return JSON_SYNTAX;
+    JSAtom atom;
+    if (json_unit(p, wide) == '"') {
+        atom = json_key(s, start, (p - start) / unit, wide);
+        p += unit;
+    } else {
+        JSValue text;
+        JsonStatus status = json_unescape(s, start, &p, end, &text, wide);
+        if (status != JSON_OK)
+            return status;
+        frame->escaped = true;
+        atom = json_atom_of(s, text);
+    }
+    if (atom == JS_ATOM_NULL || !json_push_atom(s, atom))
+        return JSON_THROWN;
+    *site = atom;
+colon:
+    p = json_skip_space(p, end, wide);
+    if (p == end || json_unit(p, wide) != ':')
+        return JSON_SYNTAX;
+    *pp = p + unit;
+    return JSON_OK;
+}
+
+/// Reads one document into `s->values[0]`. Containers that are not finished wait in `s->frames`, not on the stack.
+JSON_TEMPLATE JsonStatus json_document(JsonParser *s, const uint8_t *p, const uint8_t *end, bool wide)
+{
+    const size_t unit = 1 + wide;
+    JSAtom site = JS_ATOM_NULL;
+    JsonStatus status;
+    JSValue v;
+value:
+    p = json_skip_space(p, end, wide);
+    if (p == end)
+        return JSON_SYNTAX;
+    switch (json_unit(p, wide)) {
+    case '{':
+        if (!json_push_frame(s, site, false))
+            return JSON_THROWN;
+        p = json_skip_space(p + unit, end, wide);
+        if (p < end && json_unit(p, wide) == '}')
+            goto close;
+        goto member;
+    case '[':
+        if (!json_push_frame(s, site, true))
+            return JSON_THROWN;
+        p = json_skip_space(p + unit, end, wide);
+        if (p < end && json_unit(p, wide) == ']')
+            goto close;
+        goto value;
+    case '"': {
+        const uint8_t *start = p + unit;
+        p = json_scan(start, end, wide);
+        if (p == end)
+            return JSON_SYNTAX;
+        if (json_unit(p, wide) == '"') {
+            v = json_text(s, start, (p - start) / unit, wide);
+            p += unit;
+            break;
+        }
+        status = json_unescape(s, start, &p, end, &v, wide);
+        if (status != JSON_OK)
+            return status;
+        break;
+    }
+    case 't':
+        if (!json_word(&p, end, "true", 4, wide))
+            return JSON_SYNTAX;
+        v = JS_TRUE;
+        break;
+    case 'f':
+        if (!json_word(&p, end, "false", 5, wide))
+            return JSON_SYNTAX;
+        v = JS_FALSE;
+        break;
+    case 'n':
+        if (!json_word(&p, end, "null", 4, wide))
+            return JSON_SYNTAX;
+        v = JS_NULL;
+        break;
+    default:
+        status = json_number(s, &p, end, &v, wide);
+        if (status != JSON_OK)
+            return status;
+        break;
+    }
+finished:
+    if (JS_IsException(v) || !json_push_value(s, v))
+        return JSON_THROWN;
+    p = json_skip_space(p, end, wide);
+    if (s->frame_count == 0)
+        return p == end ? JSON_OK : JSON_SYNTAX;
+    if (p == end)
+        return JSON_SYNTAX;
+    JsonFrame *frame = &s->frames[s->frame_count - 1];
+    uint32_t c = json_unit(p, wide);
+    if (c == ',') {
+        p += unit;
+        if (frame->is_array) {
+            site = frame->site;
+            goto value;
+        }
+        p = json_skip_space(p, end, wide);
+        goto member;
+    }
+    if (c != (frame->is_array ? ']' : '}'))
+        return JSON_SYNTAX;
+close:
+    p += unit;
+    v = s->frames[s->frame_count - 1].is_array ? json_close_array(s) : json_close_object(s);
+    goto finished;
+member:
+    status = json_member(s, &p, end, &site, wide);
+    if (status != JSON_OK)
+        return status;
+    goto value;
+}
+
+static no_inline JsonStatus json_document8(JsonParser *s, const uint8_t *text, size_t length)
+{
+    return json_document(s, text, text + length, false);
+}
+
+static no_inline JsonStatus json_document16(JsonParser *s, const uint8_t *text, size_t length)
+{
+    return json_document(s, text, text + length * 2, true);
+}
+
+/// Reads a document that is in memory. Nothing is garbage while it is read, so the collector waits until the end.
+static JsonStatus json_read(JSContext *ctx, const void *characters, size_t length, bool is_16_bit, JSValue *result)
+{
+    JsonParser parser;
+    json_parser_init(&parser, ctx);
+    size_t threshold = ctx->rt->malloc_gc_threshold;
+    ctx->rt->malloc_gc_threshold = SIZE_MAX;
+    JsonStatus status = is_16_bit ? json_document16(&parser, characters, length) : json_document8(&parser, characters, length);
+    ctx->rt->malloc_gc_threshold = threshold;
+    if (status == JSON_OK)
+        *result = parser.values[--parser.value_count];
+    json_parser_free(&parser);
+    return status;
+}
+
+/// `JSON.parse(text)` for a string of the engine. A text with a mistake goes to the parser of the engine, which
+/// finds the same mistake and words the error.
+static JSValue json_parse_text(JSContext *ctx, JSValueConst text)
+{
+    JSString *string = JS_VALUE_GET_STRING(text);
+    JSValue result;
+    switch (json_read(ctx, strv(string), string->len, string->is_wide_char, &result)) {
+    case JSON_OK:
+        return result;
+    case JSON_THROWN:
+        return JS_EXCEPTION;
+    default:
+        return js_json_parse(ctx, JS_UNDEFINED, 1, &text);
+    }
+}
+
+JSValue json_parse(JSContext *ctx, JSValueConst value)
+{
+    JSValue text = JS_ToString(ctx, value);
+    if (JS_IsException(text))
+        return text;
+    JSValue result = json_parse_text(ctx, text);
+    JS_FreeValue(ctx, text);
+    return result;
+}
+
+/// `JSON.parse` of characters outside the engine: 8 bits are Latin-1, 16 bits UTF-16.
+JSValue json_parse_characters(JSContext *ctx, const void *characters, size_t length, bool is_16_bit)
+{
+    JSValue result;
+    if (length <= JS_STRING_LEN_MAX) {
+        JsonStatus status = json_read(ctx, characters, length, is_16_bit, &result);
+        if (status != JSON_SYNTAX)
+            return status == JSON_OK ? result : JS_EXCEPTION;
+    }
+    JSValue text = is_16_bit ? lk_new_utf16(ctx, characters, length) : lk_new_latin1(ctx, characters, length);
+    if (JS_IsException(text))
+        return text;
+    result = js_json_parse(ctx, JS_UNDEFINED, 1, vc(&text));
+    JS_FreeValue(ctx, text);
+    return result;
+}
+
+/// `JSON.parse` of a slice of Rust. UTF-8 that is all ASCII is read where it is.
+JSValue json_parse_slice(JSContext *ctx, EncodedSlice slice)
+{
+    uintptr_t bits = (uintptr_t)slice.ptr;
+    const uint8_t *characters = (const uint8_t *)(bits & LK_SLICE_POINTER);
+    if (bits & LK_SLICE_UTF16)
+        return json_parse_characters(ctx, characters, slice.len, true);
+    if (bits & LK_SLICE_UTF8) {
+        size_t i = 0;
+        while (slice.len - i >= 8 && !(json_load64(characters + i) & JSON_BYTES(0x80)))
+            i += 8;
+        while (i < slice.len && characters[i] < 0x80)
+            i++;
+        if (i < slice.len) {
+            JSValue text = lk_new_utf8(ctx, (const char *)characters, slice.len);
+            if (JS_IsException(text))
+                return text;
+            JSValue result = json_parse_text(ctx, text);
+            JS_FreeValue(ctx, text);
+            return result;
+        }
+    }
+    return json_parse_characters(ctx, characters, slice.len, false);
+}
+
+typedef struct JsonParent {
+    const struct JsonParent *parent;
+    JSObject *object;
+} JsonParent;
+
+typedef struct JsonWriter {
+    JSContext *ctx;
+    StringBuffer buffer;
+    JSValueConst replacer;
+    JSAtom *list;
+    size_t list_count;
+    bool has_list;
+    JSValue gap;
+    uint32_t depth;
+    JSShape *plain_shapes[16];
+} JsonWriter;
+
+/// The key of a value. It becomes a string only when a function asks for it.
+typedef struct JsonKey {
+    JSAtom atom;
+    int64_t index;
+} JsonKey;
+
+static JSValue json_key_text(JSContext *ctx, JsonKey key)
+{
+    return key.atom == JS_ATOM_NULL ? JS_ToStringFree(ctx, js_int64(key.index)) : JS_AtomToString(ctx, key.atom);
+}
+
+static inline bool json_reserve(JsonWriter *w, size_t count)
+{
+    StringBuffer *b = &w->buffer;
+    size_t needed = b->len + count;
+    if (likely(needed <= b->size))
+        return true;
+    return string_buffer_realloc(b, needed > JS_STRING_LEN_MAX ? JS_STRING_LEN_MAX + 1 : needed, 0) == 0;
+}
+
+static inline uint8_t *json_end8(JsonWriter *w)
+{
+    return (uint8_t *)(w->buffer.str + 1) + w->buffer.len;
+}
+
+static inline bool json_put(JsonWriter *w, char c)
+{
+    if (likely(w->buffer.len < w->buffer.size && !w->buffer.is_wide_char)) {
+        *json_end8(w) = c;
+        w->buffer.len++;
+        return true;
+    }
+    return string_buffer_putc8(&w->buffer, c) == 0;
+}
+
+static inline bool json_put_text(JsonWriter *w, const char *text, size_t length)
+{
+    return string_buffer_write8(&w->buffer, (const uint8_t *)text, length) == 0;
+}
+
+static bool json_put_escape(JsonWriter *w, uint32_t c)
+{
+    static const char digits[] = "0123456789abcdef";
+    static const char letters[] = "btn\0fr";
+    if (c == '"' || c == '\\')
+        return json_put_text(w, (char[]){ '\\', c }, 2);
+    if (c >= '\b' && c <= '\r' && letters[c - '\b'])
+        return json_put_text(w, (char[]){ '\\', letters[c - '\b'] }, 2);
+    return json_put_text(w, (char[]){ '\\', 'u', digits[c >> 12], digits[c >> 8 & 15], digits[c >> 4 & 15], digits[c & 15] }, 6);
+}
+
+/// The usual string: 8 bits into a buffer of 8 bits. Characters are stored first and checked afterwards, there is
+/// always room for as many as the string still has.
+static bool json_put_quoted8(JsonWriter *w, const uint8_t *p, size_t length)
+{
+    const uint8_t *end = p + length;
+    if (!json_reserve(w, length + 2))
+        return false;
+    uint8_t *to = json_end8(w);
+    *to++ = '"';
+    for (;;) {
+        while (end - p >= 8) {
+            uint64_t word = json_load64(p);
+            memcpy(to, &word, 8);
+            uint64_t found = json_special_bytes(word);
+            size_t plain = found ? ctz64(found) >> 3 : 8;
+            p += plain;
+            to += plain;
+            if (found)
+                goto escape;
+        }
+        while (p < end && !json_is_special(*p))
+            *to++ = *p++;
+        if (p == end)
+            break;
+    escape:
+        w->buffer.len = to - (uint8_t *)(w->buffer.str + 1);
+        if (!json_put_escape(w, *p++) || !json_reserve(w, end - p + 1))
+            return false;
+        to = json_end8(w);
+    }
+    *to++ = '"';
+    w->buffer.len = to - (uint8_t *)(w->buffer.str + 1);
+    return true;
+}
+
+static bool json_put_quoted16(JsonWriter *w, const uint16_t *p, size_t length)
+{
+    const uint16_t *end = p + length;
+    if (!json_put(w, '"'))
+        return false;
+    while (p < end) {
+        const uint16_t *run = p;
+        for (;;) {
+            p = json_scan16(p, end, true);
+            if (end - p < 2 || !is_hi_surrogate(p[0]) || !is_lo_surrogate(p[1]))
+                break;
+            p += 2;
+        }
+        if (p > run && string_buffer_write16(&w->buffer, run, p - run))
+            return false;
+        if (p < end && !json_put_escape(w, *p++))
+            return false;
+    }
+    return json_put(w, '"');
+}
+
+static bool json_put_quoted(JsonWriter *w, JSString *string)
+{
+    if (string->is_wide_char)
+        return json_put_quoted16(w, str16(string), string->len);
+    const uint8_t *p = str8(string), *end = p + string->len;
+    if (!w->buffer.is_wide_char)
+        return json_put_quoted8(w, p, string->len);
+    if (!json_put(w, '"'))
+        return false;
+    while (p < end) {
+        const uint8_t *run = p;
+        p = json_scan8(p, end);
+        if (p > run && string_buffer_write8(&w->buffer, run, p - run))
+            return false;
+        if (p < end && !json_put_escape(w, *p++))
+            return false;
+    }
+    return json_put(w, '"');
+}
+
+static bool json_put_key(JsonWriter *w, JSAtom atom)
+{
+    if (__JS_AtomIsTaggedInt(atom)) {
+        char text[16];
+        text[0] = '"';
+        size_t length = 1 + u32toa(text + 1, __JS_AtomToUInt32(atom));
+        text[length++] = '"';
+        return json_put_text(w, text, length);
+    }
+    return json_put_quoted(w, w->ctx->rt->atom_array[atom]);
+}
+
+/// Writes a number with up to six decimals, such as a price or a coordinate. At most 15 digits are tried: no two of
+/// those are the same double, so the first that gives `d` back is the shortest text for it. Returns 0 for others.
+static size_t json_short_decimal(char *text, double d)
+{
+    double size = fabs(d);
+    if (size >= 1e9 || size == 0)
+        return 0;
+    for (int places = 1; places <= 6; places++) {
+        uint64_t digits = (uint64_t)(size * json_powers_of_ten[places] + 0.5);
+        if ((double)digits / json_powers_of_ten[places] != size)
+            continue;
+        uint64_t scale = json_integer_powers_of_ten[places];
+        size_t length = 0;
+        if (d < 0)
+            text[length++] = '-';
+        length += u32toa(text + length, digits / scale);
+        text[length] = '.';
+        uint32_t fraction = digits % scale;
+        for (int i = places; i > 0; i--, fraction /= 10)
+            text[length + i] = '0' + fraction % 10;
+        return length + 1 + places;
+    }
+    return 0;
+}
+
+static bool json_put_number(JsonWriter *w, double d)
+{
+    char text[JSON_NUMBER_TEXT];
+    JSDTOATempMem memory;
+    if (!isfinite(d))
+        return json_put_text(w, "null", 4);
+    if (double_is_int32(d))
+        return json_put_text(w, text, i32toa(text, (int32_t)d));
+    if (fabs(d) < 1e15 && d == (double)(int64_t)d && d != 0)
+        return json_put_text(w, text, i64toa(text, (int64_t)d));
+    size_t length = json_short_decimal(text, d);
+    if (length)
+        return json_put_text(w, text, length);
+    return json_put_text(w, text, js_dtoa(text, d, 10, 0, JS_DTOA_FORMAT_FREE, &memory));
+}
+
+static bool json_put_line(JsonWriter *w)
+{
+    JSString *gap = JS_VALUE_GET_STRING(w->gap);
+    if (gap->len == 0)
+        return true;
+    if (!json_put(w, '\n'))
+        return false;
+    for (uint32_t i = 0; i < w->depth; i++)
+        if (string_buffer_concat(&w->buffer, gap, 0, gap->len))
+            return false;
+    return true;
+}
+
+/// Whether reading `toJSON` finds nothing and runs nothing.
+static inline bool json_has_no_method(JSObject *p)
+{
+    for (; p; p = p->shape->proto) {
+        if ((p->is_exotic && p->class_id != JS_CLASS_ARRAY) || find_own_property1(p, JS_ATOM_toJSON))
+            return false;
+    }
+    return true;
+}
+
+/// What is written for a value: the result of its `toJSON` and of the replacer. Takes over `v`. The result is
+/// `undefined` for everything that JSON leaves out.
+static JSValue json_replace(JsonWriter *w, JSValueConst holder, JSValue v, JsonKey key)
+{
+    JSContext *ctx = w->ctx;
+    JSValue text = JS_UNDEFINED;
+    if ((JS_IsObject(v) && !json_has_no_method(JS_VALUE_GET_OBJ(v))) || JS_IsBigInt(v)) {
+        JSValue method = JS_GetProperty(ctx, v, JS_ATOM_toJSON);
+        if (JS_IsException(method))
+            goto fail;
+        if (JS_IsFunction(ctx, method)) {
+            text = json_key_text(ctx, key);
+            if (JS_IsException(text)) {
+                JS_FreeValue(ctx, method);
+                goto fail;
+            }
+            JSValue result = JS_CallFree(ctx, method, v, 1, vc(&text));
+            JS_FreeValue(ctx, v);
+            v = result;
+            if (JS_IsException(v))
+                goto fail;
+        } else {
+            JS_FreeValue(ctx, method);
+        }
+    }
+    if (!JS_IsUndefined(w->replacer)) {
+        if (JS_IsUndefined(text))
+            text = json_key_text(ctx, key);
+        if (JS_IsException(text))
+            goto fail;
+        JSValueConst arguments[] = { text, v };
+        JSValue result = JS_Call(ctx, w->replacer, holder, 2, arguments);
+        JS_FreeValue(ctx, v);
+        v = result;
+        if (JS_IsException(v))
+            goto fail;
+    }
+    JS_FreeValue(ctx, text);
+    switch (JS_VALUE_GET_NORM_TAG(v)) {
+    case JS_TAG_OBJECT:
+        if (!JS_IsFunction(ctx, v))
+            return v;
+        break;
+    case JS_TAG_STRING:
+    case JS_TAG_STRING_ROPE:
+    case JS_TAG_INT:
+    case JS_TAG_FLOAT64:
+    case JS_TAG_BOOL:
+    case JS_TAG_NULL:
+    case JS_TAG_SHORT_BIG_INT:
+    case JS_TAG_BIG_INT:
+        return v;
+    default:
+        break;
+    }
+    JS_FreeValue(ctx, v);
+    return JS_UNDEFINED;
+fail:
+    JS_FreeValue(ctx, text);
+    JS_FreeValue(ctx, v);
+    return JS_EXCEPTION;
+}
+
+static bool json_put_object(JsonWriter *w, JSValueConst v, const JsonParent *parent);
+
+static bool json_put_primitive(JsonWriter *w, JSValueConst v)
+{
+    switch (JS_VALUE_GET_NORM_TAG(v)) {
+    case JS_TAG_STRING:
+        return json_put_quoted(w, JS_VALUE_GET_STRING(v));
+    case JS_TAG_STRING_ROPE: {
+        JSValue flat = js_linearize_string_rope(w->ctx, v);
+        if (JS_IsException(flat))
+            return false;
+        bool written = json_put_quoted(w, JS_VALUE_GET_STRING(flat));
+        JS_FreeValue(w->ctx, flat);
+        return written;
+    }
+    case JS_TAG_INT: {
+        char text[16];
+        return json_put_text(w, text, i32toa(text, JS_VALUE_GET_INT(v)));
+    }
+    case JS_TAG_FLOAT64:
+        return json_put_number(w, JS_VALUE_GET_FLOAT64(v));
+    case JS_TAG_BOOL:
+        return JS_VALUE_GET_BOOL(v) ? json_put_text(w, "true", 4) : json_put_text(w, "false", 5);
+    case JS_TAG_NULL:
+        return json_put_text(w, "null", 4);
+    case JS_TAG_SHORT_BIG_INT:
+    case JS_TAG_BIG_INT:
+        JS_ThrowTypeError(w->ctx, "BigInt values are forbidden in JSON.stringify");
+        return false;
+    default:
+        return true;
+    }
+}
+
+/// Writes a value that `json_replace` returned.
+static bool json_put_value(JsonWriter *w, JSValueConst v, const JsonParent *parent)
+{
+    return JS_IsObject(v) ? json_put_object(w, v, parent) : json_put_primitive(w, v);
+}
+
+/// Whether the value is written as it is, with no function to ask first.
+static inline bool json_is_simple(JsonWriter *w, JSValueConst v)
+{
+    if (!JS_IsUndefined(w->replacer))
+        return false;
+    switch (JS_VALUE_GET_NORM_TAG(v)) {
+    case JS_TAG_STRING:
+    case JS_TAG_STRING_ROPE:
+    case JS_TAG_INT:
+    case JS_TAG_FLOAT64:
+    case JS_TAG_BOOL:
+    case JS_TAG_NULL:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool json_put_array(JsonWriter *w, JSValueConst v, const JsonParent *self)
+{
+    JSContext *ctx = w->ctx;
+    JSObject *p = JS_VALUE_GET_OBJ(v);
+    int64_t length;
+    if (js_get_length64(ctx, &length, v) || !json_put(w, '['))
+        return false;
+    w->depth++;
+    for (int64_t i = 0; i < length; i++) {
+        if ((i > 0 && !json_put(w, ',')) || !json_put_line(w))
+            return false;
+        bool in_place = p->class_id == JS_CLASS_ARRAY && p->fast_array && i < p->u.array.count;
+        if (in_place && json_is_simple(w, p->u.array.u.values[i])) {
+            if (!json_put_primitive(w, p->u.array.u.values[i]))
+                return false;
+            continue;
+        }
+        JSValue item = in_place ? js_dup(p->u.array.u.values[i]) : JS_GetPropertyInt64(ctx, v, i);
+        if (JS_IsException(item))
+            return false;
+        item = json_replace(w, v, item, (JsonKey){ .index = i });
+        if (JS_IsException(item))
+            return false;
+        bool written = JS_IsUndefined(item) ? json_put_text(w, "null", 4) : json_put_value(w, item, self);
+        JS_FreeValue(ctx, item);
+        if (!written)
+            return false;
+    }
+    w->depth--;
+    return (length == 0 || json_put_line(w)) && json_put(w, ']');
+}
+
+static bool json_put_member_start(JsonWriter *w, JSAtom atom, bool *has_content)
+{
+    if ((*has_content && !json_put(w, ',')) || !json_put_line(w) || !json_put_key(w, atom) || !json_put(w, ':'))
+        return false;
+    *has_content = true;
+    return JS_VALUE_GET_STRING(w->gap)->len == 0 || json_put(w, ' ');
+}
+
+/// Writes one property. Takes over `member`.
+static bool json_put_member(JsonWriter *w, JSValueConst holder, JSValue member, JSAtom atom, const JsonParent *self, bool *has_content)
+{
+    if (JS_IsException(member))
+        return false;
+    member = json_replace(w, holder, member, (JsonKey){ .atom = atom });
+    if (JS_IsException(member))
+        return false;
+    bool written = JS_IsUndefined(member) || (json_put_member_start(w, atom, has_content) && json_put_value(w, member, self));
+    JS_FreeValue(w->ctx, member);
+    return written;
+}
+
+/// Whether the keys to write are the properties of the layout in their order. Then the layout is the list of keys:
+/// it cannot change while somebody holds it.
+static bool json_is_plain_shape(JsonWriter *w, JSShape *shape)
+{
+    if (!shape->is_hashed)
+        return false;
+    JSShape **slot = &w->plain_shapes[((uintptr_t)shape >> 5) % countof(w->plain_shapes)];
+    if (*slot == shape)
+        return true;
+    JSShapeProperty *properties = get_shape_prop(shape);
+    for (int i = 0; i < shape->prop_count; i++) {
+        JSAtom atom = properties[i].atom;
+        if (atom == JS_ATOM_NULL)
+            continue;
+        if (__JS_AtomIsTaggedInt(atom) || (properties[i].flags & JS_PROP_TMASK) == JS_PROP_VARREF)
+            return false;
+        JSString *key = w->ctx->rt->atom_array[atom];
+        if (key->atom_type == JS_ATOM_TYPE_STRING && key->len && is_digit(string_get(key, 0)))
+            return false;
+    }
+    js_free_shape_null(w->ctx->rt, *slot);
+    *slot = js_dup_shape(shape);
+    return true;
+}
+
+static bool json_put_shape(JsonWriter *w, JSValueConst v, const JsonParent *self, bool *has_content)
+{
+    JSContext *ctx = w->ctx;
+    JSObject *p = JS_VALUE_GET_OBJ(v);
+    JSShape *shape = js_dup_shape(p->shape);
+    bool written = true;
+    for (int i = 0; written && i < shape->prop_count; i++) {
+        JSShapeProperty property = get_shape_prop(shape)[i];
+        if (property.atom == JS_ATOM_NULL || !(property.flags & JS_PROP_ENUMERABLE))
+            continue;
+        if (ctx->rt->atom_array[property.atom]->atom_type != JS_ATOM_TYPE_STRING)
+            continue;
+        if (p->shape == shape && !(property.flags & JS_PROP_TMASK)) {
+            JSValueConst member = p->prop[i].u.value;
+            if (json_is_simple(w, member))
+                written = json_put_member_start(w, property.atom, has_content) && json_put_primitive(w, member);
+            else
+                written = json_put_member(w, v, js_dup(member), property.atom, self, has_content);
+        } else {
+            written = json_put_member(w, v, JS_GetProperty(ctx, v, property.atom), property.atom, self, has_content);
+        }
+    }
+    js_free_shape(ctx->rt, shape);
+    return written;
+}
+
+static bool json_put_listed(JsonWriter *w, JSValueConst v, const JSAtom *atoms, size_t count, const JsonParent *self, bool *has_content)
+{
+    for (size_t i = 0; i < count; i++)
+        if (!json_put_member(w, v, JS_GetProperty(w->ctx, v, atoms[i]), atoms[i], self, has_content))
+            return false;
+    return true;
+}
+
+/// Lists the keys as `Object.keys` does, before the first value is read.
+static bool json_put_own_keys(JsonWriter *w, JSValueConst v, const JsonParent *self, bool *has_content)
+{
+    JSContext *ctx = w->ctx;
+    JSObject *p = JS_VALUE_GET_OBJ(v);
+    JSPropertyEnum *own;
+    uint32_t count;
+    if (JS_GetOwnPropertyNamesInternal(ctx, &own, &count, p, JS_GPN_STRING_MASK))
+        return false;
+    bool written = false;
+    size_t kept = 0;
+    JSAtom *atoms = js_malloc(ctx, sizeof(JSAtom) * max_int(count, 1));
+    if (!atoms)
+        goto done;
+    for (uint32_t i = 0; i < count; i++) {
+        int flags;
+        int found = JS_GetOwnPropertyFlagsInternal(ctx, &flags, p, own[i].atom);
+        if (found < 0)
+            goto done;
+        if (found && (flags & JS_PROP_ENUMERABLE))
+            atoms[kept++] = own[i].atom;
+    }
+    written = json_put_listed(w, v, atoms, kept, self, has_content);
+done:
+    js_free(ctx, atoms);
+    js_free_prop_enum(ctx, own, count);
+    return written;
+}
+
+/// Writes what a wrapper object holds. Takes over `v`.
+static bool json_put_unwrapped(JsonWriter *w, JSValue v)
+{
+    if (JS_IsException(v))
+        return false;
+    bool written = json_put_primitive(w, v);
+    JS_FreeValue(w->ctx, v);
+    return written;
+}
+
+static bool json_put_object(JsonWriter *w, JSValueConst v, const JsonParent *parent)
+{
+    JSContext *ctx = w->ctx;
+    JSObject *p = JS_VALUE_GET_OBJ(v);
+    if (js_check_stack_overflow(ctx->rt, 0)) {
+        JS_ThrowStackOverflow(ctx);
+        return false;
+    }
+    switch (p->class_id) {
+    case JS_CLASS_STRING:
+        return json_put_unwrapped(w, JS_ToString(ctx, v));
+    case JS_CLASS_NUMBER:
+        return json_put_unwrapped(w, JS_ToNumber(ctx, v));
+    case JS_CLASS_BOOLEAN:
+    case JS_CLASS_BIG_INT:
+        return json_put_unwrapped(w, js_dup(p->u.object_data));
+    case JS_CLASS_RAWJSON: {
+        JSValue text = JS_GetProperty(ctx, v, JS_ATOM_rawJSON);
+        return !JS_IsException(text) && string_buffer_concat_value_free(&w->buffer, text) == 0;
+    }
+    }
+    for (const JsonParent *up = parent; up; up = up->parent) {
+        if (up->object == p) {
+            JS_ThrowTypeError(ctx, "circular reference");
+            return false;
+        }
+    }
+    JsonParent self = { .parent = parent, .object = p };
+    int is_array = js_is_array(ctx, v);
+    if (is_array < 0)
+        return false;
+    if (is_array)
+        return json_put_array(w, v, &self);
+    bool has_content = false;
+    if (!json_put(w, '{'))
+        return false;
+    w->depth++;
+    bool written = w->has_list                                            ? json_put_listed(w, v, w->list, w->list_count, &self, &has_content)
+                   : !p->is_exotic && json_is_plain_shape(w, p->shape) ? json_put_shape(w, v, &self, &has_content)
+                                                                          : json_put_own_keys(w, v, &self, &has_content);
+    w->depth--;
+    return written && (!has_content || json_put_line(w)) && json_put(w, '}');
+}
+
+/// Reads the list of keys that is given in place of a replacer.
+static bool json_read_list(JsonWriter *w, JSValueConst replacer)
+{
+    JSContext *ctx = w->ctx;
+    int64_t length;
+    int capacity = 0;
+    w->has_list = true;
+    if (js_get_length64(ctx, &length, replacer))
+        return false;
+    for (int64_t i = 0; i < length; i++) {
+        JSValue item = JS_GetPropertyInt64(ctx, replacer, i);
+        if (JS_IsException(item))
+            return false;
+        JSClassID class_id = JS_IsObject(item) ? JS_VALUE_GET_OBJ(item)->class_id : 0;
+        if (!JS_IsString(item) && !JS_IsNumber(item) && class_id != JS_CLASS_STRING && class_id != JS_CLASS_NUMBER) {
+            JS_FreeValue(ctx, item);
+            continue;
+        }
+        item = JS_ToStringFree(ctx, item);
+        if (JS_IsException(item))
+            return false;
+        JSAtom atom = JS_ValueToAtom(ctx, item);
+        JS_FreeValue(ctx, item);
+        if (atom == JS_ATOM_NULL)
+            return false;
+        size_t known = 0;
+        while (known < w->list_count && w->list[known] != atom)
+            known++;
+        if (known < w->list_count) {
+            JS_FreeAtom(ctx, atom);
+            continue;
+        }
+        if (js_resize_array(ctx, (void **)&w->list, sizeof(JSAtom), &capacity, w->list_count + 1)) {
+            JS_FreeAtom(ctx, atom);
+            return false;
+        }
+        w->list[w->list_count++] = atom;
+    }
+    return true;
+}
+
+static JSValue json_read_gap(JSContext *ctx, JSValueConst space)
+{
+    JSValue v = js_dup(space);
+    if (JS_IsObject(v)) {
+        JSClassID class_id = JS_VALUE_GET_OBJ(v)->class_id;
+        if (class_id == JS_CLASS_NUMBER)
+            v = JS_ToNumberFree(ctx, v);
+        else if (class_id == JS_CLASS_STRING)
+            v = JS_ToStringFree(ctx, v);
+        if (JS_IsException(v))
+            return v;
+    }
+    if (JS_IsNumber(v)) {
+        int count;
+        if (JS_ToInt32Clamp(ctx, &count, v, 0, 10, 0))
+            return JS_EXCEPTION;
+        return JS_NewStringLen(ctx, "          ", count);
+    }
+    if (JS_IsString(v)) {
+        v = JS_ToStringFree(ctx, v);
+        if (JS_IsException(v))
+            return v;
+        JSString *text = JS_VALUE_GET_STRING(v);
+        JSValue gap = js_sub_string(ctx, text, 0, min_int(text->len, 10));
+        JS_FreeValue(ctx, v);
+        return gap;
+    }
+    JS_FreeValue(ctx, v);
+    return js_empty_string(ctx->rt);
+}
+
+/// `JSON.stringify(value, replacer, space)`. The caller owns the result: a string, or `undefined`.
+JSValue json_stringify(JSContext *ctx, JSValueConst value, JSValueConst replacer, JSValueConst space)
+{
+    JsonWriter writer = { .ctx = ctx, .replacer = JS_UNDEFINED, .gap = JS_UNDEFINED };
+    JsonWriter *w = &writer;
+    JSValue result = JS_EXCEPTION, holder = JS_UNDEFINED, root = JS_UNDEFINED;
+    if (string_buffer_init(ctx, &w->buffer, 200))
+        return JS_EXCEPTION;
+    if (JS_IsFunction(ctx, replacer)) {
+        w->replacer = replacer;
+        holder = JS_NewObject(ctx);
+        if (JS_IsException(holder) || JS_DefinePropertyValue(ctx, holder, JS_ATOM_empty_string, js_dup(value), JS_PROP_C_W_E) < 0)
+            goto done;
+    } else {
+        int is_array = js_is_array(ctx, replacer);
+        if (is_array < 0 || (is_array && !json_read_list(w, replacer)))
+            goto done;
+    }
+    w->gap = json_read_gap(ctx, space);
+    if (JS_IsException(w->gap))
+        goto done;
+    root = json_replace(w, holder, js_dup(value), (JsonKey){ .atom = JS_ATOM_empty_string });
+    if (JS_IsUndefined(root))
+        result = JS_UNDEFINED;
+    else if (!JS_IsException(root) && json_put_value(w, root, NULL))
+        result = string_buffer_end(&w->buffer);
+done:
+    string_buffer_free(&w->buffer);
+    JS_FreeValue(ctx, root);
+    JS_FreeValue(ctx, holder);
+    JS_FreeValue(ctx, w->gap);
+    for (size_t i = 0; i < w->list_count; i++)
+        JS_FreeAtom(ctx, w->list[i]);
+    js_free(ctx, w->list);
+    for (size_t i = 0; i < countof(w->plain_shapes); i++)
+        js_free_shape_null(ctx->rt, w->plain_shapes[i]);
+    return result;
+}
+
+/// With a reviver the engine does the work: it keeps the source text of every value for the third argument.
+static JSValue json_parse_function(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    if (argc > 1 && JS_IsFunction(ctx, argv[1]))
+        return js_json_parse(ctx, this_value, argc, argv);
+    return json_parse(ctx, argv[0]);
+}
+
+static JSValue json_stringify_function(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    return json_stringify(ctx, argv[0], argv[1], argv[2]);
+}
+
+static const JSCFunctionListEntry json_functions[] = {
+    JS_CFUNC_DEF(&builtin[JS_ATOM_isRawJSON], 1, js_json_isRawJSON),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_parse], 2, json_parse_function),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_rawJSON], 1, js_json_rawJSON),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_stringify], 3, json_stringify_function),
+    JS_PROP_STRING_DEF(&builtin[JS_ATOM_Symbol_toStringTag], "JSON", JS_PROP_CONFIGURABLE),
+};
+
+static const JSCFunctionListEntry json_object[] = {
+    JS_OBJECT_DEF(&builtin[JS_ATOM_JSON], json_functions, countof(json_functions), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE),
+};
+
+/// Puts these functions behind `JSON` of a new realm. The object is still made at its first use. Returns false when
+/// a script has used `JSON` before.
+bool json_install(JSContext *ctx)
+{
+    JSProperty *slot;
+    JSShapeProperty *property = find_own_property(&slot, JS_VALUE_GET_OBJ(ctx->global_obj), JS_ATOM_JSON);
+    if (!property || (property->flags & JS_PROP_TMASK) != JS_PROP_AUTOINIT || slot->u.init.opaque != js_json_obj)
+        return false;
+    slot->u.init.opaque = (void *)json_object;
+    return true;
+}

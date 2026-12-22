@@ -1,0 +1,340 @@
+#include "harness.h"
+#include "../glue/json.c"
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+#ifdef FORCE_GC_AT_MALLOC
+#define ROUNDS "60"
+#define MEMORY_STEP 4000
+#else
+#define ROUNDS "4000"
+#define MEMORY_STEP 64
+#endif
+
+static JSValue engine_parse(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    return js_json_parse(context, this_value, argc, argv);
+}
+
+static JSValue engine_stringify(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    return js_json_stringify(context, this_value, argc, argv);
+}
+
+static JSValue is_narrow(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    return JS_NewBool(context, JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING && !JS_VALUE_GET_STRING(argv[0])->is_wide_char);
+}
+
+static const char tools[] =
+    "globalThis.engine = { parse: engineParse, stringify: engineStringify };\n"
+    "let seed = 1;\n"
+    "const random = n => { seed = (seed * 48271) % 2147483647; return seed % n; };\n"
+    "const pick = list => list[random(list.length)];\n"
+    "const same = (a, b) => {\n"
+    "  if (typeof a !== 'object' || a === null || b === null || typeof b !== 'object') return Object.is(a, b);\n"
+    "  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b) || Array.isArray(a) !== Array.isArray(b)) return false;\n"
+    "  const x = Reflect.ownKeys(a), y = Reflect.ownKeys(b);\n"
+    "  if (x.length !== y.length) return false;\n"
+    "  return x.every((key, i) => {\n"
+    "    if (key !== y[i]) return false;\n"
+    "    const p = Object.getOwnPropertyDescriptor(a, key), q = Object.getOwnPropertyDescriptor(b, key);\n"
+    "    return p.writable === q.writable && p.enumerable === q.enumerable && p.configurable === q.configurable && same(p.value, q.value);\n"
+    "  });\n"
+    "};\n"
+    "const outcome = (json, name, args) => {\n"
+    "  try { return { value: json[name](...args) }; }\n"
+    "  catch (error) { return { error: [error?.name, error?.message, error?.stack] }; }\n"
+    "};\n"
+    "const show = o => o.error ? o.error.join(' | ') : engine.stringify(o.value);\n"
+    "const agree = (name, ...args) => {\n"
+    "  const both = [engine, JSON].map(json => outcome(json, name, args));\n"
+    "  if (same(both[0].value, both[1].value) && String(both[0].error) === String(both[1].error)) return true;\n"
+    "  throw new Error(name + ' of ' + String(args[0]).slice(0, 300) + ': ' + both.map(show).join(' / '));\n"
+    "};\n"
+    "const B = String.fromCharCode(92), Q = '\"';\n"
+    "const characters = ['a', 'b', 'key', ' ', '/', '\\u00e9', '\\u00ff', '\\u0100', '\\u015f', '\\u20ac', '\\ud83d\\ude00', '\\ud83d', '\\ude00', '\\u007f', '\\u2028'];\n"
+    "const escapes = ['n', 't', 'r', 'b', 'f', '/', Q, B, 'u0041', 'u00e9', 'u20AC', 'ud83d', 'ude00', 'u0000', 'u001f', 'u0022', 'u005c'].map(e => B + e);\n"
+    "const spaces = () => random(4) ? '' : pick([' ', '\\n', '\\r\\n', '\\t', '  ', '\\r']);\n"
+    "const text = kinds => {\n"
+    "  let out = '';\n"
+    "  for (let n = random(random(5) ? 6 : 40); n > 0; n--) {\n"
+    "    const kind = random(10);\n"
+    "    out += kind < 6 ? pick(['a', 'b', 'cd', 'word', ' ', '0', '-']) : kind < 8 && kinds > 1 ? pick(characters) : kinds > 0 ? pick(escapes) : 'x';\n"
+    "  }\n"
+    "  return Q + out + Q;\n"
+    "};\n"
+    "const digits = n => Array.from({ length: n }, () => random(10)).join('');\n"
+    "const numeral = () => {\n"
+    "  let out = random(3) ? '' : '-';\n"
+    "  out += pick(['0', '1', '7', '10', '2147483647', '2147483648', '4294967296', '9007199254740993', '1' + digits(random(25)), '9' + digits(random(9))]);\n"
+    "  if (random(2)) out += '.' + digits(1 + random(random(4) ? 6 : 25));\n"
+    "  if (!random(3)) out += pick(['e', 'E']) + pick(['', '+', '-']) + digits(1 + random(random(5) ? 2 : 4));\n"
+    "  return out;\n"
+    "};\n"
+    "const names = ['id', 'name', 'value', 'tags', 'nested', '__proto__', 'constructor', 'toJSON', 'length', '', '0', '1', '12', '01', '4294967295', '4294967294', '2147483648', '99999999999', '-1', 'a long property name', '\\u015fehir', 'caf\\u00e9'];\n"
+    "const document = (depth, kinds) => {\n"
+    "  const kind = random(depth > 0 ? 10 : 5);\n"
+    "  if (kind === 0) return pick(['true', 'false', 'null']);\n"
+    "  if (kind < 3) return numeral();\n"
+    "  if (kind < 5) return text(kinds);\n"
+    "  const items = [];\n"
+    "  if (kind < 7) {\n"
+    "    for (let n = random(6); n > 0; n--) items.push(spaces() + document(depth - 1, kinds) + spaces());\n"
+    "    return '[' + spaces() + items.join(',') + spaces() + ']';\n"
+    "  }\n"
+    "  const record = random(3) ? ['id', 'name', 'value', 'tags', 'nested'].slice(0, 1 + random(5)) : null;\n"
+    "  for (let n = record ? record.length : random(random(8) ? 6 : 40), i = 0; i < n; i++) {\n"
+    "    const key = record ? Q + record[i] + Q : random(4) ? Q + pick(kinds > 1 ? names : names.slice(0, -2)) + Q : text(kinds);\n"
+    "    items.push(spaces() + key + spaces() + ':' + spaces() + document(depth - 1, kinds) + spaces());\n"
+    "  }\n"
+    "  return '{' + spaces() + items.join(',') + spaces() + '}';\n"
+    "};\n"
+    "const damage = source => {\n"
+    "  const at = random(source.length + 1);\n"
+    "  switch (random(5)) {\n"
+    "    case 0: return source.slice(0, at);\n"
+    "    case 1: return source.slice(0, at) + source.slice(at + 1);\n"
+    "    case 2: return source.slice(0, at) + pick([',', ':', Q, B, '{', '}', '[', ']', '0', '-', '.', 'e', 'x', 'null', '\\0', '\\n', '\\v', '\\ufeff', '\\u00a0', '\\u0130', '\\ud800', '\\'', '//', '+']) + source.slice(at);\n"
+    "    case 3: return source.slice(0, at) + source.slice(at + random(10));\n"
+    "    default: return source.slice(at) + source.slice(0, at);\n"
+    "  }\n"
+    "};\n";
+
+static void prepare(void)
+{
+    CHECK(json_install(ctx));
+    give("engineParse", lk_own(ctx, JS_NewCFunction(ctx, engine_parse, "parse", 2)));
+    give("engineStringify", lk_own(ctx, JS_NewCFunction(ctx, engine_stringify, "stringify", 3)));
+    give("isNarrow", lk_own(ctx, JS_NewCFunction(ctx, is_narrow, "isNarrow", 1)));
+    CHECK(js(tools) != LK_EMPTY);
+}
+
+static void replaces_the_functions_of_the_realm(void)
+{
+    CHECK(holds("JSON.parse !== engine.parse && JSON.parse('[1]')[0] === 1"));
+    CHECK(!json_install(ctx));
+    CHECK(holds("Reflect.ownKeys(JSON).map(String).join() === 'isRawJSON,parse,rawJSON,stringify,Symbol(Symbol.toStringTag)'"));
+    CHECK(holds("JSON.parse.length === 2 && JSON.parse.name === 'parse' && JSON.stringify.length === 3 && JSON.stringify.name === 'stringify'"));
+    CHECK(holds("(d => d.writable && d.configurable && !d.enumerable)(Object.getOwnPropertyDescriptor(JSON, 'parse'))"));
+    CHECK(holds("(d => d.writable && d.configurable && !d.enumerable)(Object.getOwnPropertyDescriptor(globalThis, 'JSON'))"));
+    CHECK(holds("Object.prototype.toString.call(JSON) === '[object JSON]'"));
+}
+
+static void parses_as_the_engine_does(void)
+{
+    CHECK(holds("for (let i = 0; i < " ROUNDS "; i++) agree('parse', spaces() + document(4, i % 3) + spaces()); true"));
+    CHECK(holds("['', ' ', 'nul', 'truex', 'nullnull', '-', '-0', '-0.0', '0e5', '-0e-5', '01', '1.', '.5', '1e', '1e+', '+1', 'NaN', '1e400', '-1e400', '5e-324', '2e-324',"
+                "'[', ']', '{', '}', '[,]', '[1,]', '{,}', '{\"a\"}', '{\"a\":}', '{\"a\":1,}', '{\"a\":1 \"b\":2}', '{a:1}', '[1 2]', '1 2', Q, Q + B, Q + B + Q, Q + B + 'u12' + Q, Q + B + 'x' + Q,"
+                "'{\"a\":1,\"a\":{\"b\":2},\"c\":3,\"a\":4}', '{\"__proto__\":[1]}', '{\"2\":0,\"1\":0,\"b\":0,\"a\":0}', '[[],{},[{}]]'].every(t => agree('parse', t))"));
+    CHECK(holds("[Q, B, B + 'n'].every(c => agree('parse', '[{' + Q + 'a' + B + (c === B + 'n' ? 'n' : c) + 'b' + Q + ':1},{' + Q + 'a' + (c === B + 'n' ? '\\n' : c) + 'b' + Q + ':2}]'))"));
+    CHECK(holds("[undefined, null, true, 1.5, {}, [], [1], Symbol('s'), { toString() { return '[2]'; } }, { toString() { throw new RangeError('no'); } }, 'a'.repeat(9000) + 1].every(v => agree('parse', v))"));
+}
+
+static void finds_the_same_mistakes(void)
+{
+    CHECK(holds("for (let i = 0; i < " ROUNDS "; i++) agree('parse', damage(document(3, i % 3))); true"));
+    CHECK(holds("for (let i = 0; i < 300; i++) agree('parse', '{\"a\":1,\\n\"b\":[1,2,3],\"c\":{\"d\":' + damage('\"text\"') + '}}'); true"));
+}
+
+static void reads_numbers_exactly(void)
+{
+    CHECK(holds("for (let i = 0; i < 5 * " ROUNDS "; i++) { const n = numeral(); if (!Object.is(JSON.parse(n), engine.parse(n))) throw new Error(n); } true"));
+    CHECK(holds("for (let i = 0; i < 4 * " ROUNDS "; i++) {"
+                "  const n = pick(['1', '9', '4503599627370497', '9007199254740991', '9007199254740993', '1844674407370955161', '1000000000000000000']) + digits(random(3));"
+                "  const at = random(n.length), t = (n.slice(0, at) || '0') + '.' + n.slice(at);"
+                "  if (!Object.is(JSON.parse(t), engine.parse(t))) throw new Error(t);"
+                "} true"));
+    CHECK(json_scale_down(9007199254740993ull * 10, 1) == 9007199254740992.0);
+    CHECK(json_scale_down(9007199254740995ull * 10, 1) == 9007199254740996.0);
+    CHECK(json_scale_down(9007199254740993ull * 10 + 1, 1) == 9007199254740994.0);
+    CHECK(json_scale_down(UINT64_MAX, 19) == strtod("1.8446744073709551615", NULL));
+    CHECK(json_scale_down(1, 19) == 1e-19);
+    give("five", lk_own(ctx, json_parse(ctx, lk_decode(js("'[5,5.0,-0]'")))));
+    CHECK(JS_VALUE_GET_TAG(JS_VALUE_GET_OBJ(lk_decode(js("five")))->u.array.u.values[0]) == JS_TAG_INT);
+}
+
+static void gives_objects_that_work_on(void)
+{
+    CHECK(holds("(() => { const list = JSON.parse('[{\"a\":1,\"b\":2},{\"a\":3,\"b\":4},{\"a\":5}]');"
+                "list[0].c = 1; delete list[1].a; list[1].a = 9; list[2].b = 6; list.push(7);"
+                "return engine.stringify(list) === '[{\"a\":1,\"b\":2,\"c\":1},{\"b\":4,\"a\":9},{\"a\":5,\"b\":6},7]'; })()"));
+    CHECK(holds("(() => { const list = JSON.parse('[1,2,3]'); list.length = 1; list[3] = 4; return engine.stringify(list) === '[1,null,null,4]'; })()"));
+    CHECK(holds("isNarrow(JSON.parse(Q + 'caf\\u00e9' + B + 'u00e9' + Q)) && isNarrow(JSON.parse('[\"\\u20ac\",\"abc\"]')[1])"));
+    CHECK(holds("(() => { const big = '{' + Array.from({ length: 3000 }, (_, i) => Q + 'key' + i % 2000 + Q + ':' + i).join() + '}'; return agree('parse', big); })()"));
+    CHECK(holds("(() => { const n = 20000; let v = JSON.parse('['.repeat(n) + ']'.repeat(n)), depth = 0; while (v) { v = v[0]; depth++; } return depth === n; })()"));
+    CHECK(holds("agree('parse', '['.repeat(20000) + '{')"));
+}
+
+static void leaves_the_collector_as_it_was(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    size_t threshold = rt->malloc_gc_threshold;
+    LkValue text = js("'[' + Array.from({ length: 5000 }, () => '{\"a\":[]}').join() + ']'");
+    rt->malloc_gc_threshold = threshold = rt->malloc_state.malloc_size + 100000;
+    CHECK(lk_own(ctx, json_parse(ctx, lk_decode(text))) != LK_EMPTY);
+    CHECK(rt->malloc_gc_threshold == threshold);
+    CHECK(rt->malloc_state.malloc_size > threshold);
+#endif
+}
+
+static void fails_cleanly_without_memory(void)
+{
+    LkValue text = js("engine.stringify(Array.from({ length: 80 }, (_, i) => ({ ['k' + i]: 'text' + i, n: [i, i / 7, 'a' + B + Q + 'long enough to be alone'] })))");
+    LkValue value = js("JSON.parse(engine.stringify(Array.from({ length: 80 }, (_, i) => ({ ['k' + i]: 'text' + i, n: [i, i / 7] }))))");
+    int failed = 0;
+    for (size_t extra = 0; extra < 40000; extra += MEMORY_STEP) {
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + extra);
+        JSValue result = extra / MEMORY_STEP % 2 ? json_parse(ctx, lk_decode(text)) : json_stringify(ctx, lk_decode(value), JS_UNDEFINED, JS_UNDEFINED);
+        JS_SetMemoryLimit(rt, 0);
+        if (JS_IsException(result)) {
+            failed++;
+            CHECK(JS_HasException(ctx));
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        }
+        JS_FreeValue(ctx, result);
+    }
+    CHECK(failed > 3);
+}
+
+static void hands_a_reviver_to_the_engine(void)
+{
+    CHECK(holds("(() => { const run = json => { const log = [];"
+                "const value = json.parse('{\"a\":[1,2.50],\"b\":\"x\"}', function (key, v, context) { log.push(key, context.source, Array.isArray(this)); return key === '0' ? undefined : v; });"
+                "return engine.stringify([value, log]); }; return run(JSON) === run(engine) && run(JSON).includes('2.50'); })()"));
+    CHECK(holds("agree('parse', '[1]', 5) && agree('parse', '[1]', {})"));
+}
+
+static void reads_text_of_rust(void)
+{
+    static const uint16_t wide[] = { '[', '"', 0x20ac, '"', ',', '1', '2', ']' };
+    static const uint8_t latin1[] = { '"', 0xe9, '"' };
+    static const char utf8[] = "{\"caf\xc3\xa9\":\"\xe2\x82\xac\"}";
+    static const char ascii[] = "{\"plain\":[1,true,null]} trailing";
+    give("wide", lk_own(ctx, json_parse_characters(ctx, wide, countof(wide), true)));
+    CHECK(holds("wide[0] === '\\u20ac' && wide[1] === 12"));
+    give("latin", lk_own(ctx, json_parse_characters(ctx, latin1, sizeof(latin1), false)));
+    CHECK(holds("latin === '\\u00e9'"));
+    give("utf8", lk_own(ctx, json_parse_slice(ctx, (EncodedSlice){ (const uint8_t *)((uintptr_t)utf8 | LK_SLICE_UTF8), strlen(utf8) })));
+    CHECK(holds("utf8['caf\\u00e9'] === '\\u20ac'"));
+    give("ascii", lk_own(ctx, json_parse_slice(ctx, (EncodedSlice){ (const uint8_t *)((uintptr_t)ascii | LK_SLICE_UTF8), 23 })));
+    CHECK(holds("ascii.plain.length === 3 && ascii.plain[2] === null"));
+    give("units", lk_own(ctx, json_parse_slice(ctx, (EncodedSlice){ (const uint8_t *)((uintptr_t)wide | LK_SLICE_UTF16), countof(wide) })));
+    CHECK(holds("units[1] === 12"));
+    CHECK(JS_IsException(json_parse_slice(ctx, (EncodedSlice){ (const uint8_t *)ascii, strlen(ascii) })));
+    CHECK(threw("SyntaxError"));
+    CHECK(JS_IsException(json_parse_characters(ctx, wide, countof(wide) - 1, true)));
+    CHECK(threw("SyntaxError"));
+    CHECK(JS_IsException(json_parse_characters(ctx, "", 0, false)));
+    CHECK(threw("SyntaxError"));
+}
+
+static const char graphs[] =
+    "const build = log => {\n"
+    "  const made = [];\n"
+    "  const label = v => { try { return typeof v === 'symbol' ? 'symbol' : Array.isArray(v) ? 'array' : typeof v; } catch { return 'revoked'; } };\n"
+    "  const make = depth => {\n"
+    "    const kind = random(depth > 0 ? 34 : 14);\n"
+    "    switch (kind) {\n"
+    "      case 0: return pick([true, false, null, undefined]);\n"
+    "      case 1: return pick([0, -0, 1.5, -2147483648, 2147483648, 1e21, 1e-7, NaN, Infinity, 0.1 + 0.2, 1e15, 123456789012345, 19.99, -0.000001, 999999999.5]);\n"
+    "      case 2: return random(1000000) / pick([1, 2, 7, 10, 100, 1000, 1e9]);\n"
+    "      case 3: return Symbol('s');\n"
+    "      case 4: return () => 1;\n"
+    "      case 5: return random(6) ? 'x' : pick([1n, 12345678901234567890n]);\n"
+    "      case 6: return 'left'.repeat(random(3000)) + Q + 'right'.repeat(random(3000));\n"
+    "      case 7: return new String(pick(characters) + Q);\n"
+    "      case 8: return new Number(random(100) / 4);\n"
+    "      case 9: return pick([new Boolean(false), new Date(random(1e9)), /x/g, new Map([[1, 2]]), new Uint8Array([1, 2]), JSON.rawJSON('1e5'), Object(Symbol('t'))]);\n"
+    "      case 10: case 11: case 12: case 13: return JSON.parse(text(2));\n"
+    "      case 14: return made.length ? pick(made) : 1;\n"
+    "      case 15: { const o = { toJSON(key) { log.push('toJSON', key, this === o); return random(2) ? child : undefined; } }, child = make(depth - 1); return o; }\n"
+    "      case 16: { const child = make(depth - 1); const change = random(3); return { get late() {\n"
+    "        log.push('get late');\n"
+    "        if (change === 0) { delete this.after; this.added = 1; }\n"
+    "        if (change === 1) Object.defineProperty(this, 'last', { get() { log.push('get last'); return this.after; } });\n"
+    "        if (change === 2) for (let i = 0; i < 12; i++) delete this['p' + i];\n"
+    "        return child;\n"
+    "      }, p0: 0, p1: 1, p2: 2, p3: 3, p4: 4, p5: 5, p6: 6, p7: 7, p8: 8, p9: 9, p10: 10, p11: 11, after: 2, last: 3 }; }\n"
+    "      case 17: return new Proxy(make(depth - 1) ?? {}, trace);\n"
+    "      case 18: { const a = [make(depth - 1), , make(depth - 1)]; if (random(2)) a.length = 6; if (random(2)) a[9] = 1; return a; }\n"
+    "      case 19: { class Point { constructor() { this.x = 1; this.y = make(depth - 1); } get z() { return 3; } } return new Point(); }\n"
+    "      case 20: { const o = { a: 1, b: 2, c: 3 }; delete o[pick(['a', 'b', 'c'])]; o.d = make(depth - 1); return o; }\n"
+    "      case 21: return Object.create(random(2) ? null : { inherited: 1, toJSON: 5 }, { hidden: { value: 1 }, shown: { value: make(depth - 1), enumerable: true }, [Symbol('k')]: { value: 1, enumerable: true } });\n"
+    "      case 22: { const a = [1, 2, 3]; Object.defineProperty(a, 1, { get() { log.push('get 1'); a.length = 2; return 'cut'; }, enumerable: true }); return a; }\n"
+    "      case 23: return Object.assign([1, 2], { toJSON(key) { log.push('array toJSON', key); return [key]; } });\n"
+    "      case 24: { const error = { toJSON() { throw new RangeError('refused'); } }; return random(4) ? 1 : error; }\n"
+    "      default: {\n"
+    "        const o = random(2) ? {} : [];\n"
+    "        made.push(o);\n"
+    "        for (let n = random(6); n > 0; n--) { const v = make(depth - 1); if (Array.isArray(o)) o.push(v); else o[random(3) ? pick(names) : JSON.parse(text(2))] = v; }\n"
+    "        if (random(12)) made.pop();\n"
+    "        return o;\n"
+    "      }\n"
+    "    }\n"
+    "  };\n"
+    "  const trace = new Proxy({}, { get: (_, trap) => (target, ...rest) => { log.push(trap, typeof rest[0] === 'symbol' ? 'symbol' : rest[0]); return Reflect[trap](target, ...rest); } });\n"
+    "  const value = random(20) ? make(5) : new Proxy({ a: make(2), 1: 2 }, trace);\n"
+    "  const replacer = pick([undefined, undefined, undefined, null, 5, {},\n"
+    "    function (key, v) { log.push('replacer', key, label(v), label(this)); return key === 'id' ? undefined : typeof v === 'bigint' ? String(v) : v; },\n"
+    "    ['id', 'name', 'x', 1, 'id', new String('value'), new Number(12), true, {}, 'shown', 'a', 'late', 'added'], []]);\n"
+    "  const space = pick([undefined, undefined, undefined, 0, 1, 2, 4.9, 11, -3, NaN, '\\t', '--', '\\u20ac ', 'twelve chars', '', true, new Number(3), new String('ab'), {}]);\n"
+    "  return [value, replacer, space];\n"
+    "};\n"
+    "const compareOnce = start => {\n"
+    "  const runs = [engine, JSON].map(json => {\n"
+    "    seed = start;\n"
+    "    const log = [];\n"
+    "    let args;\n"
+    "    try { args = build(log); } catch (error) { return ['not built']; }\n"
+    "    const after = seed, result = outcome(json, 'stringify', args);\n"
+    "    return [typeof result.value, result.value, String(result.error), log.join('|'), result.value === undefined || isNarrow(result.value), after];\n"
+    "  });\n"
+    "  if (runs[0].every((part, i) => part === runs[1][i])) return runs[0].length > 1;\n"
+    "  throw new Error('seed ' + start + ': ' + runs.map(run => run.join(' ~ ').slice(0, 400)).join(' /// '));\n"
+    "};\n";
+
+static void writes_as_the_engine_does(void)
+{
+    CHECK(js(graphs) != LK_EMPTY);
+    CHECK(holds("(() => { let compared = 0; for (let i = 1; i <= " ROUNDS "; i++) compared += compareOnce(i * 7919); return compared > " ROUNDS " * 0.8; })()"));
+    CHECK(holds("for (let i = 0; i < " ROUNDS "; i++) { const v = engine.parse(document(4, i % 3)); agree('stringify', v); agree('stringify', v, null, i % 5); } true"));
+#ifndef FORCE_GC_AT_MALLOC
+    CHECK(holds("(() => { let deep = []; for (let i = 0; i < 60000; i++) deep = i % 2 ? { deep } : [deep]; return agree('stringify', deep) && agree('stringify', deep, null, 1); })()"));
+#endif
+    CHECK(holds("(() => { const loop = { a: [] }; loop.a.push({ loop }); return agree('stringify', loop); })()"));
+    CHECK(holds("agree('stringify') && agree('stringify', undefined) && agree('stringify', () => 1) && agree('stringify', Symbol('a')) && agree('stringify', 1n)"));
+}
+
+static void writes_numbers_as_the_engine_does(void)
+{
+    CHECK(holds("for (let i = 0; i < 2 * " ROUNDS "; i++) {"
+                "  const n = (random(2) ? 1 : -1) * (random(2147483646) + random(1000) / 1000) * 10 ** (random(30) - 18);"
+                "  for (const v of [n, Math.round(n * 100) / 100, Math.trunc(n), Number(n.toFixed(6)), Number(n.toPrecision(15))])"
+                "    if (JSON.stringify(v) !== String(v) && !(v === 0)) throw new Error(String(v));"
+                "} true"));
+}
+
+static void writes_every_character(void)
+{
+    CHECK(holds("(() => { let all = ''; for (let c = 0; c < 65536; c++) all += String.fromCharCode(c);"
+                "return agree('stringify', all) && agree('stringify', [all.slice(0, 256), all, 'narrow after wide' + Q]) && agree('stringify', { [all.slice(0, 256)]: 1, [all]: 2 })"
+                "&& JSON.parse(JSON.stringify(all)) === all; })()"));
+}
+
+RUN_TESTS({ "prepare", prepare },
+    { "replaces the functions of the realm", replaces_the_functions_of_the_realm },
+    { "parses as the engine does", parses_as_the_engine_does },
+    { "finds the same mistakes", finds_the_same_mistakes },
+    { "reads numbers exactly", reads_numbers_exactly },
+    { "gives objects that work on", gives_objects_that_work_on },
+    { "leaves the collector as it was", leaves_the_collector_as_it_was },
+    { "fails cleanly without memory", fails_cleanly_without_memory },
+    { "hands a reviver to the engine", hands_a_reviver_to_the_engine },
+    { "reads text of Rust", reads_text_of_rust },
+    { "writes as the engine does", writes_as_the_engine_does },
+    { "writes numbers as the engine does", writes_numbers_as_the_engine_does },
+    { "writes every character", writes_every_character })
