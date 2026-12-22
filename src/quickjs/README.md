@@ -25,7 +25,7 @@ The engine counts references, Rust does not. In between stands the pool:
 
 State that lives longer than a call belongs to the realm (`lk_state`) or to the engine instance (`lk_runtime_state`). Its `mark` shows the collector the values it holds, `release` lets go of them, `destroy` frees its memory. The state of a realm lives as long as anything of that realm can still be called.
 
-There is one engine instance per thread. Its end closes every scope that is still open. Rust reads the slot of a `Strong` directly under JavaScriptCore and clears it by writing into it. Here it calls `Bun__StrongRef__get` and `Bun__StrongRef__clear`, because the pool and the reference count have to know.
+There is one engine instance per thread. Its end closes every scope that is still open. Under JavaScriptCore, Rust reads the slot of a `Strong` directly and clears it by writing into it. Here it calls `Bun__StrongRef__get` and `Bun__StrongRef__clear`, because the pool and the reference count have to know.
 
 `JSGlobalObject*` is a `JSContext *`, `VM*` is a `JSRuntime *`. Pointers to typed cells carry the bits of the handle.
 
@@ -44,6 +44,32 @@ There is one engine instance per thread. Its end closes every scope that is stil
 - `LkModuleGraphHooks` are for `Bun.ModuleGraph`. While nobody sets them there is no graph, and every answer is that of a program without one.
 
 Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
+## What Rust does
+
+`bun_jsc` calls C for almost everything. Where it reads JavaScriptCore's memory itself, `cfg(bun_engine_quickjs)` has another form of the same function.
+
+| In Rust | Under `cfg(bun_engine_quickjs)` |
+|---|---|
+| `JSValue::is_cell` | From `0x1000` up to the first number. A small BigInt, which has no pointer, counts: to JavaScriptCore every BigInt is a cell, and callers take what is no cell for a number, a boolean, `null` or `undefined` |
+| `JSValue::js_type` | String, symbol and BigInt from the bits, the rest from `Bun__JSValue__jsType` |
+| `ValueScope` | A scope of the pool. `EventLoop::enter` opens one and the exit closes it, the outermost exit also runs the waiting finalizers. The API lock is one, and so is an item of a long loop (`with_item_scopes()` of the two iterators) |
+| `EventLoopEnterGuard::exit_with` | Takes a value out of the scope of the event loop |
+| `HeldValue` | A field on the stack that holds a reference. `WrapperGuard`, `JSArrayIterator` and `ContextScope` use it |
+| `UnrootedValue` | A field that does not keep its value alive. It holds a weak handle: an object is gone at once, its finalizer runs later, and in between the field has to read as empty. `JsRef` uses it |
+| `ensure_still_alive`, `EnsureStillAlive` | Hold nothing. The scope does |
+| Arrays, `Map`, `Set` | `with_elements`, `upcoming` and the fast path of `JSArrayIterator` read slots of 8 bytes. They answer that there is nothing to read in place, and the callers go element by element |
+| `JsLocal<JSString>::resolve` | A string has no `StringImpl`, so the result owns a copy. `flat_latin1`, `latin1` and `view` read the characters in place |
+| `JSGlobalObject::to_js_value` | The context is no value: the global object of the context |
+
+`glue/rust.c` has the C side of the scopes, of the references and of the last two rows.
+
+### Objects of generated classes
+
+Generated Rust finds the native part and the fields of an object by their offsets in the JavaScriptCore cell. The generator keeps these numbers, and C gives them a meaning:
+
+- `Bun__Bindgen__cellMemory(object)` returns a block that belongs to the object. What is at `offset` in the cell is at `offset` in the block: the payload, or the pointer of a `refCounted` class. The first word is the handle of the object. It stays there when the object dies, because a finalizer compares it.
+- `Bun__Bindgen__internalField(object, offset)` returns the field, held by the scope, or `LK_EMPTY`. `Bun__Bindgen__setInternalField` with `LK_EMPTY` clears it.
+- The handle and the block have different addresses. Generated Rust that adds an offset to `this` has to go through `bindgen::address_in_object`.
 
 ## Tests
 

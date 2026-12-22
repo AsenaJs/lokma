@@ -203,7 +203,7 @@ impl Stringifier {
     }
 
     fn stringify_array(&mut self, global: &JSGlobalObject, value: JSValue) -> StringifyResult<()> {
-        let mut iter = value.array_iterator(global)?;
+        let mut iter = value.array_iterator(global)?.with_item_scopes();
 
         if iter.len == 0 {
             self.builder.append_latin1(b"[]");
@@ -262,7 +262,8 @@ impl Stringifier {
                 include_value: true,
                 ..Default::default()
             },
-        )?;
+        )?
+        .with_item_scopes();
 
         if iter.len == 0 {
             self.builder.append_latin1(b"{}");

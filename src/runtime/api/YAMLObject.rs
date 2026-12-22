@@ -260,7 +260,7 @@ impl<'a> Stringifier<'a> {
         self.known_collection_roots.append(unwrapped);
 
         if unwrapped.is_array() {
-            let mut iter = unwrapped.array_iterator(global)?;
+            let mut iter = unwrapped.array_iterator(global)?.with_item_scopes();
             while let Some(item) = iter.next()? {
                 if item.is_undefined() || item.is_symbol() || item.is_function() {
                     continue;
@@ -280,7 +280,8 @@ impl<'a> Stringifier<'a> {
                 include_value: true,
                 ..Default::default()
             },
-        )?;
+        )?
+        .with_item_scopes();
 
         while let Some((prop_name, value)) = iter.next()? {
             if value.is_undefined() || value.is_symbol() || value.is_function() {
@@ -425,7 +426,7 @@ impl<'a> Stringifier<'a> {
         }
 
         if unwrapped.is_array() {
-            let mut iter = unwrapped.array_iterator(global)?;
+            let mut iter = unwrapped.array_iterator(global)?.with_item_scopes();
 
             if iter.len == 0 {
                 if after_key {
@@ -496,7 +497,8 @@ impl<'a> Stringifier<'a> {
                 include_value: true,
                 ..Default::default()
             },
-        )?;
+        )?
+        .with_item_scopes();
 
         if iter.len == 0 {
             if after_key {
@@ -1166,6 +1168,7 @@ impl<'a> ParserCtx<'a> {
                 self.seen_objects.put(key, arr);
 
                 for (_i, item) in e_array.slice().iter().enumerate() {
+                    let _scope = bun_jsc::ValueScope::open();
                     let i: u32 = u32::try_from(_i).expect("int cast");
                     let value = self.to_js(args, *item)?;
                     arr.put_index(self.global, i, value)?;
@@ -1190,6 +1193,7 @@ impl<'a> ParserCtx<'a> {
                 // Those after the first that waits wait too, to be defined in the order they are written in.
                 let mut is_pending = false;
                 for prop in e_object.properties.slice() {
+                    let _scope = bun_jsc::ValueScope::open();
                     let key_expr = prop.key.expect("infallible: prop has key");
                     let value_expr = prop.value.expect("infallible: prop has value");
 
