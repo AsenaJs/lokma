@@ -63936,7 +63936,7 @@ static const JSCFunctionListEntry js_atomics_funcs[] = {
     JS_CFUNC_DEF(&builtin[JS_ATOM_isLockFree], 1, js_atomics_isLockFree ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_pause], 0, js_atomics_pause ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_wait], 4, js_atomics_wait ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_waitAsync], 4, js_atomics_waitAsync ),
+    JS_CFUNC_DEF("waitAsync", 4, js_atomics_waitAsync ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_notify], 3, js_atomics_notify ),
     JS_PROP_STRING_DEF(&builtin[JS_ATOM_Symbol_toStringTag], "Atomics", JS_PROP_CONFIGURABLE ),
 };

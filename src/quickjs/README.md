@@ -195,7 +195,7 @@ bun src/quickjs/tests/builtins/run.ts     # compiles every module of src/js, run
 
 ## Changing the engine
 
-A change is one patch in `patches/`, made against the original files, with a test that fails without it. `engine/` is always the original plus all patches in order.
+A change is one patch in `patches/`, made against the original files, with a test that fails without it. `engine/` is always the original plus all patches in order. A patch adds nothing to `quickjs-atom.h`: the bytecode of `Iterator.zip` and the other functions that come compiled refers to atoms by number. A function of a table can have a plain string for its name.
 
 | Patch | Why |
 |---|---|
