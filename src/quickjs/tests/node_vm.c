@@ -299,6 +299,9 @@ static void shadow_realms_of_contexts(void)
     CHECK(holds("(wrapped => wrapped(20, 22) === 42)(runInNewContext('new ShadowRealm().evaluate(\"(a, b) => a + b\")'))"));
     js("var sealed = runInContext('new ShadowRealm()', createContext({}, { codeGeneration: { strings: false } }))");
     IS("String(failure(() => sealed.evaluate('1')))", "EvalError: Code generation from strings disallowed for this context");
+    strings_mode = 1;
+    IS("String(failure(() => runInNewContext('new ShadowRealm()').evaluate('1')))", "EvalError: Code generation from strings disallowed for this context");
+    strings_mode = 0;
 }
 
 static void errors_of_scripts(void)

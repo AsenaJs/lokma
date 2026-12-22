@@ -1010,11 +1010,12 @@ static JSContext *node_vm_context_create(JSContext *from, const NodeVmContextOpt
     return ctx;
 }
 
-/// `new ShadowRealm()` in a context makes another one, which may make code from strings if that one may. Its `import()`
-/// has no callback.
+/// `new ShadowRealm()` in a context makes another one, which may make code from strings if that one may and the options of
+/// the process allow it. Its `import()` has no callback.
 JSContext *lk_node_vm_create_shadow(JSContext *from)
 {
-    NodeVmContextOptions options = { .allows_strings = node_vm_realm(from)->allows_strings, .importer = JS_UNDEFINED };
+    bool allows_strings = node_vm_realm(from)->allows_strings && !Bun__codeGenerationFromStrings();
+    NodeVmContextOptions options = { .allows_strings = allows_strings, .importer = JS_UNDEFINED };
     return node_vm_context_create(from, &options, JS_UNDEFINED);
 }
 
