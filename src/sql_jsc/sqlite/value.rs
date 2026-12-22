@@ -14,7 +14,7 @@ pub(crate) enum Source {
 }
 
 impl Source {
-    fn kind(self) -> c_int {
+    pub(crate) fn kind(self) -> c_int {
         unsafe {
             match self {
                 Source::Column(statement, column) => ffi::sqlite3_column_type(statement, column),
@@ -23,7 +23,7 @@ impl Source {
         }
     }
 
-    fn integer(self) -> i64 {
+    pub(crate) fn integer(self) -> i64 {
         unsafe {
             match self {
                 Source::Column(statement, column) => ffi::sqlite3_column_int64(statement, column),
@@ -32,7 +32,7 @@ impl Source {
         }
     }
 
-    fn real(self) -> f64 {
+    pub(crate) fn real(self) -> f64 {
         unsafe {
             match self {
                 Source::Column(statement, column) => ffi::sqlite3_column_double(statement, column),
@@ -52,7 +52,7 @@ impl Source {
     }
 
     /// The bytes of a TEXT or a BLOB. SQLite keeps them until the next step, or the end of the callback.
-    fn bytes<'a>(self, is_text: bool) -> &'a [u8] {
+    pub(crate) fn bytes<'a>(self, is_text: bool) -> &'a [u8] {
         let length = self.length();
         if length == 0 {
             return b"";
@@ -128,7 +128,7 @@ pub(crate) enum Sink {
 }
 
 impl Sink {
-    fn null(self) -> c_int {
+    pub(crate) fn null(self) -> c_int {
         unsafe {
             match self {
                 Sink::Parameter(statement, index) => ffi::sqlite3_bind_null(statement, index),
@@ -140,7 +140,7 @@ impl Sink {
         }
     }
 
-    fn integer(self, value: i64) -> c_int {
+    pub(crate) fn integer(self, value: i64) -> c_int {
         unsafe {
             match self {
                 Sink::Parameter(statement, index) => {
@@ -154,7 +154,7 @@ impl Sink {
         }
     }
 
-    fn real(self, value: f64) -> c_int {
+    pub(crate) fn real(self, value: f64) -> c_int {
         unsafe {
             match self {
                 Sink::Parameter(statement, index) => {
@@ -169,7 +169,7 @@ impl Sink {
     }
 
     /// SQLite copies the bytes: script can free the memory before the statement runs.
-    fn text(self, utf8: &[u8]) -> c_int {
+    pub(crate) fn text(self, utf8: &[u8]) -> c_int {
         let pointer = utf8.as_ptr().cast::<c_char>();
         let length = utf8.len() as u64;
         unsafe {
@@ -197,7 +197,7 @@ impl Sink {
     }
 
     /// As `text`. A null pointer, which a detached buffer has, would bind NULL, so "" stands in for it.
-    fn blob(self, bytes: &[u8]) -> c_int {
+    pub(crate) fn blob(self, bytes: &[u8]) -> c_int {
         let pointer: *const c_void = if bytes.is_empty() {
             c"".as_ptr().cast()
         } else {

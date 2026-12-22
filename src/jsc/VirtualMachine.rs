@@ -495,7 +495,6 @@ unsafe extern "C" {
     ) -> bool;
 
     safe fn Bun__closeAllSQLiteDatabasesForTermination(global: &JSGlobalObject);
-    #[cfg(not(bun_engine_quickjs))]
     safe fn Bun__closeAllNodeSqliteDatabasesForTermination(global: &JSGlobalObject);
     safe fn Bun__WebView__closeAllForTermination();
     safe fn Zig__GlobalObject__prepareForDestruction(global: &JSGlobalObject);
@@ -2084,7 +2083,6 @@ impl VirtualMachine {
             Bun__closeAllSQLiteDatabasesForTermination,
             self.global()
         );
-        #[cfg(not(bun_engine_quickjs))]
         bun_removable_features::call_removable!(
             Sqlite,
             ReturnDefault,
