@@ -13,6 +13,8 @@
 #define MODULE_PACKAGES "/node_modules/"
 #endif
 
+JSValue json_parse(JSContext *ctx, JSValueConst text);
+
 #define MODULE_PLACEHOLDER "\x01"
 /// `DiagnosticsHook::ModuleRequire` and `ModuleImport` of src/jsc/diagnostics_channel.rs.
 #define MODULE_HOOK_REQUIRE 5
@@ -113,6 +115,7 @@ void Bun__didFetchImport(void *bun_vm, const BunString *key);
 bool Bun__waitsForOtherImports(void *bun_vm, const BunString *key);
 void Bun__holdCommonJSFile(void *bun_vm, void *file);
 bool Bun__hasPlugins(JSContext *ctx);
+LkValue Bun__JSValue__call(JSContext *ctx, LkValue function, LkValue this_value, size_t args_len, const LkValue *args);
 void JSC__JSPromise__setHandled(LkValue promise);
 BunString Bun__resolveVirtualModule(JSContext *ctx, const BunString *specifier, const BunString *importer);
 LkValue Bun__resolveSync(JSContext *ctx, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve);
@@ -714,6 +717,7 @@ static ModuleState *module_state(JSContext *ctx)
         abort();
     for (int i = 0; i < MODULE_VALUE_COUNT; i++)
         state->values[i] = JS_UNDEFINED;
+    state->values[MODULE_OVERRIDABLE_REQUIRE] = JS_UNINITIALIZED;
     state->is_ready = true;
     return state;
 }
@@ -1260,6 +1264,114 @@ static int module_fill_requested(JSContext *ctx, ModuleEntry *entry)
     return 0;
 }
 
+static JSValue module_bind_inherited(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst method);
+
+/// An export whose name is no own property of the module object. If the export is an inherited method that was bound to
+/// the object, it follows what the object inherits now. Any other export was an own property, which is gone.
+static bool module_sync_inherited(JSContext *ctx, JSValueConst object, JSAtom name, JSVarRef *variable)
+{
+    JSValue inherited = JS_GetProperty(ctx, object, name);
+    if (JS_IsException(inherited))
+        return false;
+    JSValueConst current = *variable->pvalue;
+    bool is_same = js_same_value(ctx, inherited, current);
+    const JSBoundFunction *bound = JS_GetClassID(current) == JS_CLASS_BOUND_FUNCTION ? JS_VALUE_GET_OBJ(current)->u.bound_function : NULL;
+    bool follows = bound && js_same_value(ctx, bound->this_val, object);
+    if (follows)
+        is_same = is_same || js_same_value(ctx, inherited, bound->func_obj);
+    JSValue value = JS_UNDEFINED;
+    if (!is_same && follows)
+        value = JS_IsFunction(ctx, inherited) ? module_bind_inherited(ctx, object, name, inherited) : js_dup(inherited);
+    JS_FreeValue(ctx, inherited);
+    if (JS_IsException(value))
+        return false;
+    if (!is_same)
+        set_value(ctx, variable->pvalue, value);
+    return true;
+}
+
+static bool module_sync_export(JSContext *ctx, JSValueConst object, JSAtom name, JSVarRef *variable)
+{
+    JSPropertyDescriptor property;
+    int exists = JS_GetOwnProperty(ctx, &property, object, name);
+    if (exists < 0)
+        return false;
+    if (!exists)
+        return module_sync_inherited(ctx, object, name, variable);
+    bool is_native_accessor = property.flags & JS_PROP_GETSET && JS_GetClassID(property.getter) == lk_runtime(ctx)->host_function_class;
+    js_free_desc(ctx, &property);
+    JSValue value = JS_GetProperty(ctx, object, name);
+    if (JS_IsException(value))
+        return false;
+    if (js_same_value(ctx, value, *variable->pvalue)) {
+        JS_FreeValue(ctx, value);
+        return true;
+    }
+    if (is_native_accessor && JS_IsObject(value)) {
+        JSValue again = JS_GetProperty(ctx, object, name);
+        bool is_new_each_time = !JS_IsException(again) && !JS_IsStrictEqual(ctx, value, again);
+        JS_FreeValue(ctx, again);
+        if (JS_IsException(again) || is_new_each_time) {
+            JS_FreeValue(ctx, value);
+            return !JS_IsException(again);
+        }
+    }
+    set_value(ctx, variable->pvalue, value);
+    return true;
+}
+
+static bool module_sync_entry(JSContext *ctx, ModuleEntry *entry)
+{
+    JSModuleDef *definition = entry->definition;
+    JSValue object = JS_UNDEFINED;
+    for (int i = 0; i < definition->export_entries_count; i++) {
+        if (definition->export_entries[i].export_name != JS_ATOM_default)
+            continue;
+        if (module_fill_export(ctx, entry, i) < 0)
+            return false;
+        object = js_dup(*definition->export_entries[i].u.local.var_ref->pvalue);
+        break;
+    }
+    bool succeeded = true;
+    for (int i = 0; succeeded && JS_IsObject(object) && i < definition->export_entries_count; i++) {
+        JSExportEntry *exported = &definition->export_entries[i];
+        JSVarRef *variable = exported->u.local.var_ref;
+        if (exported->export_name != JS_ATOM_default && variable && !JS_IsUninitialized(*variable->pvalue))
+            succeeded = module_sync_export(ctx, object, exported->export_name, variable);
+    }
+    JS_FreeValue(ctx, object);
+    return succeeded;
+}
+
+bool lk_module_sync_builtin_exports(JSContext *ctx)
+{
+    ModuleState *state = module_state(ctx);
+    ModuleEntry **entries = NULL;
+    int count = 0;
+    int size = 0;
+    bool succeeded = true;
+    struct list_head *el;
+    list_for_each(el, &state->entries) {
+        ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (!entry->definition || !entry->is_lazy || !entry->is_prepared)
+            continue;
+        const char *name = JS_AtomToCString(ctx, entry->key);
+        bool is_node = name && strncmp(name, "node:", 5) == 0;
+        succeeded = name != NULL;
+        JS_FreeCString(ctx, name);
+        if (succeeded && is_node && js_resize_array(ctx, (void **)&entries, sizeof(*entries), &size, count + 1))
+            succeeded = false;
+        if (!succeeded)
+            break;
+        if (is_node)
+            entries[count++] = entry;
+    }
+    for (int i = 0; succeeded && i < count; i++)
+        succeeded = module_sync_entry(ctx, entries[i]);
+    js_free(ctx, entries);
+    return succeeded;
+}
+
 static JSValue module_builtin(JSContext *ctx, uint32_t id)
 {
     if (id < lk_builtin_module_count)
@@ -1611,6 +1723,17 @@ JSValue lk_module_create_require(JSContext *ctx, JSValueConst path)
     JSValue require = module_new_require(ctx, module_state(ctx), module);
     JS_FreeValue(ctx, module);
     return require;
+}
+
+JSValue lk_module_new(JSContext *ctx, JSValueConst id, JSValueConst dirname)
+{
+    return module_object_create(ctx, id, JS_NULL, js_dup(dirname));
+}
+
+JSValue lk_module_filename(JSContext *ctx, JSValueConst value)
+{
+    LkInstance *instance = module_instance(ctx, value);
+    return instance ? js_dup(instance->slots[MODULE_SLOT_FILENAME]) : JS_UNINITIALIZED;
 }
 
 static JSValue module_wrapped(JSContext *ctx, ModuleState *state, JSValue code)
@@ -2101,10 +2224,7 @@ void Bun__HeldCommonJSFile__handToLoader(ModuleHeldFile *file)
 static JSValue module_parse_json(JSContext *ctx, const BunString *source)
 {
     JSValue text = lk_from_bun(ctx, source);
-    size_t length;
-    const char *bytes = JS_IsException(text) ? NULL : JS_ToCStringLen(ctx, &length, text);
-    JSValue value = bytes ? JS_ParseJSON(ctx, bytes, length, "<input>") : JS_EXCEPTION;
-    JS_FreeCString(ctx, bytes);
+    JSValue value = JS_IsException(text) ? JS_EXCEPTION : json_parse(ctx, text);
     JS_FreeValue(ctx, text);
     return value;
 }
@@ -4189,24 +4309,41 @@ static int module_line_of_await(JSContext *ctx, JSModuleDef *definition)
     return 0;
 }
 
-void Bun__forEachSuspendedTopLevelAwait(JSContext *ctx, void *context, void (*callback)(void *context, const BunString *url, int32_t line, int32_t column))
+static bool module_entry_is_settled(ModuleEntry *entry)
 {
-    ModuleState *state = module_state(ctx);
+    if (entry->status == MODULE_FAILED)
+        return true;
+    if (entry->status != MODULE_READY)
+        return false;
+    return entry->definition->init_func || entry->definition->status == JS_MODULE_STATUS_EVALUATED;
+}
+
+/// The modules that wait on an `await` of their own, not on one that they import, in the order they came to it. The caller
+/// frees the list.
+static ModuleEntry **module_awaiting(JSContext *ctx, ModuleState *state, int *count)
+{
     ModuleEntry **awaiting = NULL;
-    int count = 0;
     int size = 0;
     struct list_head *el;
+    *count = 0;
     list_for_each(el, &state->entries) {
         ModuleEntry *entry = list_entry(el, ModuleEntry, link);
         JSModuleDef *definition = entry->definition;
         if (!definition || definition->status != JS_MODULE_STATUS_EVALUATING_ASYNC || !definition->has_tla || definition->pending_async_dependencies)
             continue;
-        if (js_resize_array(ctx, (void **)&awaiting, sizeof(*awaiting), &size, count + 1))
+        if (js_resize_array(ctx, (void **)&awaiting, sizeof(*awaiting), &size, *count + 1))
             abort();
-        awaiting[count++] = entry;
+        awaiting[(*count)++] = entry;
     }
-    if (count)
-        qsort(awaiting, count, sizeof(*awaiting), module_compare_awaiting);
+    if (*count)
+        qsort(awaiting, *count, sizeof(*awaiting), module_compare_awaiting);
+    return awaiting;
+}
+
+void Bun__forEachSuspendedTopLevelAwait(JSContext *ctx, void *context, void (*callback)(void *context, const BunString *url, int32_t line, int32_t column))
+{
+    int count;
+    ModuleEntry **awaiting = module_awaiting(ctx, module_state(ctx), &count);
     for (int i = 0; i < count; i++) {
         BunString url = module_string_of_atom(ctx, awaiting[i]->key);
         int32_t line = module_line_of_await(ctx, awaiting[i]->definition);
@@ -4217,6 +4354,88 @@ void Bun__forEachSuspendedTopLevelAwait(JSContext *ctx, void *context, void (*ca
         module_string_free(&url);
     }
     js_free(ctx, awaiting);
+}
+
+static int module_compare_keys(const void *a, const void *b, void *opaque)
+{
+    JSContext *ctx = opaque;
+    JSValue first = JS_AtomToString(ctx, (*(ModuleEntry *const *)a)->key);
+    JSValue second = JS_AtomToString(ctx, (*(ModuleEntry *const *)b)->key);
+    int order = JS_IsString(first) && JS_IsString(second) ? js_string_compare(JS_VALUE_GET_STRING(first), JS_VALUE_GET_STRING(second)) : 0;
+    JS_FreeValue(ctx, first);
+    JS_FreeValue(ctx, second);
+    return order;
+}
+
+/// The modules whose source never came. The caller frees the list.
+static ModuleEntry **module_fetching(JSContext *ctx, ModuleState *state, int *count)
+{
+    ModuleEntry **fetching = NULL;
+    int size = 0;
+    struct list_head *el;
+    *count = 0;
+    list_for_each(el, &state->entries) {
+        ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (entry->status != MODULE_FETCHING || entry->has_arrived)
+            continue;
+        if (js_resize_array(ctx, (void **)&fetching, sizeof(*fetching), &size, *count + 1))
+            abort();
+        fetching[(*count)++] = entry;
+    }
+    if (*count)
+        rqsort(fetching, *count, sizeof(*fetching), module_compare_keys, ctx);
+    return fetching;
+}
+
+static JSValue module_add_notes(JSContext *ctx, JSValue notes, ModuleEntry **entries, int count, const char *text)
+{
+    for (int i = 0; i < count; i++) {
+        JSValue key = JS_AtomToString(ctx, entries[i]->key);
+        JSValue quoted = JS_IsException(key) ? JS_EXCEPTION : JS_JSONStringify(ctx, key, JS_UNDEFINED, JS_UNDEFINED);
+        JS_FreeValue(ctx, key);
+        notes = JS_ConcatString(ctx, notes, JS_ConcatString(ctx, JS_NewString(ctx, text), quoted));
+    }
+    return notes;
+}
+
+/// Evicts every module that has not finished loading, so that the next importer loads it again, and gives up the loads
+/// that wait for it. Returns lines that begin with "\nnote: " and name the modules that the others were stuck on.
+BunString Bun__evictUnfinishedModules(JSContext *ctx)
+{
+    enum { MOST_NOTES = 5 };
+    ModuleState *state = module_state(ctx);
+    int awaiting_count, fetching_count;
+    ModuleEntry **awaiting = module_awaiting(ctx, state, &awaiting_count);
+    ModuleEntry **fetching = module_fetching(ctx, state, &fetching_count);
+    int first = min_int(awaiting_count, MOST_NOTES);
+    int second = min_int(fetching_count, MOST_NOTES - first);
+    JSValue notes = module_add_notes(ctx, JS_NewString(ctx, ""), awaiting, first, "\nnote: unsettled top-level await in ");
+    notes = module_add_notes(ctx, notes, fetching, second, "\nnote: an onLoad() plugin or a mock.module() factory never settled for ");
+    int left = awaiting_count + fetching_count - first - second;
+    if (left) {
+        char more[48];
+        snprintf(more, sizeof(more), "\nnote: and %d more", left);
+        notes = JS_ConcatString(ctx, notes, JS_NewString(ctx, more));
+    }
+    js_free(ctx, awaiting);
+    js_free(ctx, fetching);
+    struct list_head *el, *next;
+    list_for_each_safe(el, next, &state->entries) {
+        ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (module_entry_is_settled(entry))
+            continue;
+        for (int i = 0; i < entry->waiting_count; i++)
+            entry->waiting[i]->is_abandoned = true;
+        module_entry_evict(ctx, state, entry);
+    }
+    lk_module_mock_evict_loaded(ctx);
+    if (JS_HasException(ctx))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    if (JS_IsException(notes))
+        return (BunString){ .tag = LK_BUN_STRING_EMPTY };
+    BunString result = lk_to_bun(ctx, notes);
+    JS_FreeValue(ctx, notes);
+    return result;
 }
 
 static JSValueConst module_argument(const LkCallFrame *frame, uint32_t index)
@@ -4804,9 +5023,9 @@ static LkValue module_require_host(JSContext *ctx, LkCallFrame *frame)
 {
     ModuleState *state = module_state(ctx);
     JSValueConst override = state->values[MODULE_OVERRIDABLE_REQUIRE];
-    if (JS_IsUndefined(override))
+    if (JS_IsUninitialized(override))
         return module_overridable_require_host(ctx, frame);
-    return lk_call(ctx, lk_own(ctx, js_dup(override)), frame->this_value, frame->argc, frame->argv);
+    return Bun__JSValue__call(ctx, lk_own(ctx, js_dup(override)), frame->this_value, frame->argc, frame->argv);
 }
 
 static LkValue module_resolve_host(JSContext *ctx, LkCallFrame *frame)
@@ -5020,15 +5239,6 @@ LkValue functionEsmNamespaceForCjs(JSContext *ctx, LkCallFrame *frame)
 LkValue functionEsmRegistryHasEvaluated(JSContext *ctx, LkCallFrame *frame)
 {
     return lk_bool(module_evaluated_entry(ctx, module_argument(frame, 0)));
-}
-
-static bool module_entry_is_settled(ModuleEntry *entry)
-{
-    if (entry->status == MODULE_FAILED)
-        return true;
-    if (entry->status != MODULE_READY)
-        return false;
-    return entry->definition->init_func || entry->definition->status == JS_MODULE_STATUS_EVALUATED;
 }
 
 static bool module_delete_settled(JSContext *ctx, JSValueConst name)
@@ -5599,6 +5809,15 @@ JSValue lk_module_prototype(JSContext *ctx)
     return prototype;
 }
 
+JSValue lk_module_compile_function(JSContext *ctx)
+{
+    JSValue prototype = lk_module_prototype(ctx);
+    if (JS_IsException(prototype))
+        return prototype;
+    JS_FreeValue(ctx, prototype);
+    return js_dup(module_state(ctx)->values[MODULE_COMPILE]);
+}
+
 enum {
     MODULE_REQUIRE_FIELD_CACHE,
     MODULE_REQUIRE_FIELD_EXTENSIONS,
@@ -5677,7 +5896,7 @@ LkValue createOriginalRequireFunction(JSContext *ctx)
 JSValue lk_module_overridable_require(JSContext *ctx)
 {
     ModuleState *state = module_state(ctx);
-    if (JS_IsUndefined(state->values[MODULE_OVERRIDABLE_REQUIRE])) {
+    if (JS_IsUninitialized(state->values[MODULE_OVERRIDABLE_REQUIRE])) {
         JSValue function = lk_new_host_function(ctx, "require", 1, module_overridable_require_host, false);
         if (JS_IsException(function))
             return function;

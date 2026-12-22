@@ -7,6 +7,11 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
     free(impl);
 }
 
+JSValue json_parse(JSContext *context, JSValueConst text)
+{
+    return js_json_parse(context, JS_UNDEFINED, 1, &text);
+}
+
 bool isBunTest;
 
 void lk_measure_stack(JSRuntime *engine)
@@ -409,6 +414,11 @@ LkValue lk_builtin_module(JSContext *realm, uint32_t id)
     return lk_own(realm, loaded);
 }
 
+LkValue Bun__JSValue__call(JSContext *realm, LkValue function, LkValue this_value, size_t args_len, const LkValue *args)
+{
+    return lk_call(realm, function, this_value, (uint32_t)args_len, args);
+}
+
 static int natives_made;
 
 static LkValue create_native(JSContext *realm)
@@ -417,10 +427,13 @@ static LkValue create_native(JSContext *realm)
     return js("({ default: 'the default', named: 5 })");
 }
 
+#ifndef TEST_MODULE_CONSTRUCTOR
 static LkValue create_module_constructor(JSContext *realm)
 {
     return js("(function Module() {})");
 }
+#define TEST_MODULE_CONSTRUCTOR create_module_constructor
+#endif
 
 /// An object that keeps its own properties in another one, as `process` does.
 typedef struct Keeper {
@@ -525,7 +538,7 @@ const LkNativeModule lk_native_modules[] = {
     { "node:buffer", create_buffer },
     { "node:process", create_process },
     { "node:native", create_native },
-    { "node:module", create_module_constructor },
+    { "node:module", TEST_MODULE_CONSTRUCTOR },
 };
 const uint32_t lk_native_module_count = countof(lk_native_modules);
 
@@ -780,6 +793,10 @@ JSValue lk_module_mock_require(JSContext *realm, JSValueConst name)
 JSValue lk_module_mock_redirect(JSContext *realm, JSValue key, JSValueConst importer)
 {
     return key;
+}
+
+void lk_module_mock_evict_loaded(JSContext *realm)
+{
 }
 #endif
 
@@ -1220,6 +1237,68 @@ static void lists_what_never_ends(void)
     CHECK(suspended_count == 2 && suspended_line == 0);
 }
 
+static bool notes_are(const char *expected)
+{
+    char text[512];
+    BunString notes = Bun__evictUnfinishedModules(ctx);
+    read_text(&notes, text, sizeof(text));
+    module_string_free(&notes);
+    if (strcmp(text, expected) == 0)
+        return true;
+    printf("     notes: %s\n", text);
+    return false;
+}
+
+static bool any_load_is_live(void)
+{
+    struct list_head *el;
+    list_for_each(el, &module_state(ctx)->loads)
+        if (module_load_is_live(list_entry(el, ModuleLoad, link)))
+            return true;
+    return false;
+}
+
+static void evicts_what_never_ends(void)
+{
+    reset();
+    CHECK(notes_are(""));
+    file("/app/main.js", ESM, "import './waits.js'; import './done.js'; await 1; export const main = gate");
+    file("/app/waits.js", ESM, "export const w = await gate");
+    file("/app/done.js", ESM, "done = (globalThis.done ?? 0) + 1");
+    js("gate = new Promise(() => {}); globalThis.done = 0");
+    load("/app/main.js");
+    CHECK(notes_are("\nnote: unsettled top-level await in \"/app/waits.js\"") && notes_are(""));
+    js("gate = 'open'");
+    load("/app/main.js");
+    CHECK(holds("ns.main === 'open' && done === 1"));
+    CHECK(notes_are(""));
+
+    reset();
+    file("/app/many.js", ESM, "import './1.js'; import './2.js'; import './3.js'; import './4.js'; import './5.js'; import './6.js'; import './7.js'");
+    static const char *const names[] = { "/app/1.js", "/app/2.js", "/app/3.js", "/app/4.js", "/app/5.js", "/app/6.js", "/app/7.js" };
+    for (int i = 0; i < 7; i++)
+        file(names[i], ESM, "await new Promise(() => {})");
+    load("/app/many.js");
+    CHECK(notes_are("\nnote: unsettled top-level await in \"/app/1.js\"\nnote: unsettled top-level await in \"/app/2.js\"\nnote: unsettled top-level await in \"/app/3.js\"\nnote: unsettled top-level await in \"/app/4.js\"\nnote: unsettled top-level await in \"/app/5.js\"\nnote: and 2 more"));
+
+    reset();
+    file("/app/main.js", ESM, "import './b.js'; import './a.js'; export const old = true");
+    file_async("/app/a.js", ESM, "export const a = 1");
+    file_async("/app/b.js", ESM, "export const b = 1");
+    load("/app/main.js");
+    CHECK(delivery_count == 2 && any_load_is_live());
+    CHECK(notes_are("\nnote: an onLoad() plugin or a mock.module() factory never settled for \"/app/a.js\"\nnote: an onLoad() plugin or a mock.module() factory never settled for \"/app/b.js\"") && notes_are(""));
+    CHECK(!any_load_is_live());
+    file("/app/main.js", ESM, "export const again = 'again'");
+    load("/app/main.js");
+    CHECK(holds("ns.again === 'again'"));
+    deliver(0);
+    deliver(0);
+    CHECK(delivery_count == 0 && holds("ns.old === true"));
+    load("/app/main.js");
+    CHECK(holds("ns.again === 'again'") && notes_are(""));
+}
+
 static void makes_modules_of_data(void)
 {
     reset();
@@ -1470,7 +1549,7 @@ static void a_prototype_chain_of_process_without_an_end(void)
        "const endless = new Proxy({}, { getPrototypeOf() { traps++; return endless } }); Object.setPrototypeOf(require('node:process'), endless)");
     file("/app/main.js", ESM, "import * as all from 'node:process'; export { all }");
     load("/app/main.js");
-    CHECK(holds("error instanceof RangeError && error.message === 'Maximum call stack size exceeded' && traps === 40000"));
+    CHECK(holds("error instanceof RangeError && error.message === 'Maximum call stack size exceeded.' && traps === 40000"));
     js("Object.setPrototypeOf(require('node:process'), proto)");
 }
 
@@ -2348,6 +2427,7 @@ static void leaves_loads_unfinished_at_exit(void)
     JS_FreeValue(ctx, deliveries[0].resolve[1]);
 }
 
+#ifndef TEST_MODULE_AS_STAND_INS
 #ifndef MODULE_TEST_WITH_PLUGINS
 #ifndef TEST_MODULE_MORE_TESTS
 #define TEST_MODULE_MORE_TESTS
@@ -2363,6 +2443,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "imports dynamically", imports_dynamically },
     { "awaits at the top level", awaits_at_the_top_level },
     { "lists what never ends", lists_what_never_ends },
+    { "evicts what never ends", evicts_what_never_ends },
     { "makes modules of data", makes_modules_of_data },
     { "loads builtins", loads_builtins },
     { "process exports what it inherits", process_exports_what_it_inherits },
@@ -2418,4 +2499,5 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "loads a file URL with a query", loads_a_file_url_with_a_query },
     TEST_MODULE_MORE_TESTS
     { "leaves loads unfinished at exit", leaves_loads_unfinished_at_exit })
+#endif
 #endif

@@ -8,7 +8,7 @@
      JSValue meta_obj; /* for import.meta */
      JSValue private_value; /* private value for C modules */
  };
-@@ -22982,6 +22989,7 @@
+@@ -23212,6 +23219,7 @@
      /* current function code */
      JSFunctionDef *cur_func;
      bool is_module; /* parsing a module */
@@ -16,7 +16,7 @@
      bool allow_html_comments;
  } JSParseState;
  
-@@ -30967,6 +30975,7 @@
+@@ -31200,6 +31208,7 @@
      m->module_ns = JS_UNDEFINED;
      m->func_obj = JS_UNDEFINED;
      m->eval_exception = JS_UNDEFINED;
@@ -24,7 +24,7 @@
      m->meta_obj = JS_UNDEFINED;
      m->promise = JS_UNDEFINED;
      m->resolving_funcs[0] = JS_UNDEFINED;
-@@ -30998,6 +31007,7 @@
+@@ -31231,6 +31240,7 @@
      JS_MarkValue(rt, m->module_ns, mark_func);
      JS_MarkValue(rt, m->func_obj, mark_func);
      JS_MarkValue(rt, m->eval_exception, mark_func);
@@ -32,7 +32,7 @@
      JS_MarkValue(rt, m->meta_obj, mark_func);
      JS_MarkValue(rt, m->promise, mark_func);
      JS_MarkValue(rt, m->resolving_funcs[0], mark_func);
-@@ -31040,6 +31050,7 @@
+@@ -31273,6 +31283,7 @@
      JS_FreeValue(ctx, m->module_ns);
      JS_FreeValue(ctx, m->func_obj);
      JS_FreeValue(ctx, m->eval_exception);
@@ -40,7 +40,7 @@
      JS_FreeValue(ctx, m->meta_obj);
      JS_FreeValue(ctx, m->promise);
      JS_FreeValue(ctx, m->resolving_funcs[0]);
-@@ -32923,6 +32934,15 @@
+@@ -33156,6 +33167,15 @@
      return JS_UNDEFINED;
  }
  
@@ -56,7 +56,7 @@
  static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst this_val,
                                                     int argc, JSValueConst *argv, int magic,
                                                     JSValueConst *func_data)
-@@ -32939,6 +32959,7 @@
+@@ -33172,6 +33192,7 @@
      assert(!module->eval_has_exception);
      assert(module->async_evaluation);
      module->async_evaluation = false;
@@ -64,7 +64,7 @@
      js_set_module_evaluated(ctx, module);
  
      exec_list->tab = NULL;
-@@ -33014,6 +33035,9 @@
+@@ -33247,6 +33268,9 @@
              goto fail;
          state = JS_PromiseState(ctx, promise);
          if (state == JS_PROMISE_FULFILLED) {
@@ -74,7 +74,7 @@
              JS_FreeValue(ctx, promise);
          } else if (state == JS_PROMISE_REJECTED) {
              *pvalue = JS_PromiseResult(ctx, promise);
-@@ -38841,7 +38865,7 @@
+@@ -39072,7 +39096,7 @@
          (fd->eval_type == JS_EVAL_TYPE_MODULE) ||
          !fd->is_strict_mode;
  
@@ -83,7 +83,7 @@
          /* hidden variable for the return value */
          fd->eval_ret_idx = idx = add_var(s->ctx, fd, JS_ATOM__ret_);
          if (idx < 0)
-@@ -38875,7 +38899,7 @@
+@@ -39106,7 +39130,7 @@
              emit_op(s, OP_using_dispose_end);
          }
  
@@ -92,7 +92,7 @@
              if (fd->func_kind == JS_FUNC_ASYNC) {
                  emit_op(s, OP_object);
                  emit_op(s, OP_dup);
-@@ -38900,7 +38924,7 @@
+@@ -39131,7 +39155,7 @@
  
          emit_label(s, label_end);
      } else {
@@ -101,7 +101,7 @@
              if (fd->func_kind == JS_FUNC_ASYNC) {
                  emit_op(s, OP_object);
                  emit_op(s, OP_dup);
-@@ -39057,6 +39081,7 @@
+@@ -39288,6 +39312,7 @@
          fd->func_kind = JS_FUNC_ASYNC;
      }
      s->is_module = (m != NULL);

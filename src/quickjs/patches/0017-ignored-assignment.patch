@@ -1,0 +1,94 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -10223,7 +10223,7 @@
+             desc->value = JS_UNDEFINED;
+             if (unlikely(prs->flags & JS_PROP_TMASK)) {
+                 if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
+-                    desc->flags |= JS_PROP_GETSET;
++                    desc->flags = (desc->flags & ~JS_PROP_WRITABLE) | JS_PROP_GETSET;
+                     if (pr->u.getset.getter)
+                         desc->getter = js_dup(JS_MKPTR(JS_TAG_OBJECT, pr->u.getset.getter));
+                     if (pr->u.getset.setter)
+@@ -10248,7 +10248,7 @@
+             if (pflags) {
+                 *pflags = prs->flags & JS_PROP_C_W_E;
+                 if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET)
+-                    *pflags |= JS_PROP_GETSET;
++                    *pflags = (*pflags & ~JS_PROP_WRITABLE) | JS_PROP_GETSET;
+             }
+             /* for consistency, send the exception even if desc is NULL */
+             if (unlikely((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF)) {
+@@ -10845,6 +10845,16 @@
+     }
+ }
+ 
++static int set_accessor(JSContext *ctx, int prop_flags, JSObject *setter,
++                        JSValueConst this_obj, JSValue val, int flags)
++{
++    if (prop_flags & JS_PROP_WRITABLE) {
++        JS_FreeValue(ctx, val);
++        return false;
++    }
++    return call_setter(ctx, setter, this_obj, val, flags);
++}
++
+ /* set the array length and remove the array elements if necessary. */
+ static int set_array_length(JSContext *ctx, JSObject *p, JSValue val,
+                             int flags)
+@@ -11089,7 +11099,7 @@
+             assert(prop == JS_ATOM_length);
+             return set_array_length(ctx, p, val, flags);
+         } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
+-            return call_setter(ctx, pr->u.getset.setter, this_obj, val, flags);
++            return set_accessor(ctx, prs->flags, pr->u.getset.setter, this_obj, val, flags);
+         } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) {
+             /* JS_PROP_WRITABLE is always true for variable
+                references, but they are write protected in module name
+@@ -11213,7 +11223,7 @@
+         prs = find_own_property(&pr, p1, prop);
+         if (prs) {
+             if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
+-                return call_setter(ctx, pr->u.getset.setter, this_obj, val, flags);
++                return set_accessor(ctx, prs->flags, pr->u.getset.setter, this_obj, val, flags);
+             } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
+                 /* Instantiate property and retry (potentially useless) */
+                 if (JS_AutoInitProperty(ctx, p1, prop, pr, prs))
+@@ -11726,6 +11736,16 @@
+     return 0;
+ }
+ 
++int JS_SetIgnoresAssignment(JSContext *ctx, JSValueConst obj, JSAtom prop)
++{
++    JSObject *p = JS_VALUE_GET_OBJ(obj);
++    JSProperty *pr;
++    JSShapeProperty *prs = find_own_property(&pr, p, prop);
++
++    assert(prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET && !pr->u.getset.setter);
++    return js_update_property_flags(ctx, p, &prs, prs->flags | JS_PROP_WRITABLE);
++}
++
+ /* allowed flags:
+    JS_PROP_CONFIGURABLE, JS_PROP_WRITABLE, JS_PROP_ENUMERABLE
+    JS_PROP_HAS_GET, JS_PROP_HAS_SET, JS_PROP_HAS_VALUE,
+@@ -11780,6 +11800,11 @@
+             goto redo_prop_update;
+         }
+ 
++        if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET && (prs->flags & JS_PROP_CONFIGURABLE)) {
++            if (js_update_property_flags(ctx, p, &prs, prs->flags & ~JS_PROP_WRITABLE))
++                return -1;
++        }
++
+         if (flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE |
+                      JS_PROP_HAS_GET | JS_PROP_HAS_SET)) {
+             if (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) {
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1266,6 +1266,7 @@
+ JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);
+ /* set the [IsHTMLDDA] internal slot */
+ JS_EXTERN void JS_SetIsHTMLDDA(JSContext *ctx, JSValueConst obj);
++JS_EXTERN int JS_SetIgnoresAssignment(JSContext *ctx, JSValueConst obj, JSAtom prop);
+ 
+ typedef struct JSModuleDef JSModuleDef;
+ 

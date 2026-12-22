@@ -782,10 +782,6 @@ void lk_plugins_clear(JSContext *ctx)
 {
 }
 
-void lk_napi_move_environments(JSContext *to, JSContext *from)
-{
-}
-
 void lk_process_share_env(JSContext *to, JSContext *from)
 {
 }

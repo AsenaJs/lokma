@@ -1268,6 +1268,7 @@ JS_EXTERN void JS_SetAtomicsWaitAsync(JSRuntime *rt, JSCFunction *func);
 JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);
 /* set the [IsHTMLDDA] internal slot */
 JS_EXTERN void JS_SetIsHTMLDDA(JSContext *ctx, JSValueConst obj);
+JS_EXTERN int JS_SetIgnoresAssignment(JSContext *ctx, JSValueConst obj, JSAtom prop);
 
 typedef struct JSModuleDef JSModuleDef;
 

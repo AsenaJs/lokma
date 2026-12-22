@@ -103,7 +103,7 @@ enum {
 
 #define ERROR_DEFAULT_LIMIT 10
 #define ERROR_THROW_LIMIT 100
-#define ERROR_STACK_OVERFLOW_TEXT "Maximum call stack size exceeded"
+#define ERROR_STACK_OVERFLOW_TEXT "Maximum call stack size exceeded."
 #define ERROR_TOO_LONG_TEXT "The error message exceeds the maximum string length"
 #define ERROR_ABORT_TEXT "The operation was aborted"
 
@@ -477,7 +477,7 @@ static JSValue error_trace_create(JSContext *ctx, ErrorWalk start, size_t limit)
             continue;
         frame->code_type = error_code_type(ctx, walk.frame, code);
         frame->is_constructor = frame->code_type == ERROR_CODE_CONSTRUCTOR;
-        frame->has_position = walk.frame->cur_pc && code->line_num > 0;
+        frame->has_position = walk.frame->cur_pc && (code->line_num > 0 || code->pc2line_len);
         if (frame->has_position)
             frame->pc = walk.frame->cur_pc - code->byte_code_buf - 1;
     }
@@ -634,6 +634,27 @@ static void error_set_trace(JSContext *ctx, JSValueConst error, JSValue holder, 
         error_define_lazily(ctx, error, "stack");
 }
 
+static uint32_t error_unit_at(const LkStringView *view, size_t i)
+{
+    return view->is_16_bit ? ((const uint16_t *)view->characters)[i] : ((const uint8_t *)view->characters)[i];
+}
+
+/// A file name without what the loader and `node:vm` put behind it, `\x01` and a number, to tell two modules of one name apart.
+static JSValue error_shown_file(JSContext *ctx, JSValue text)
+{
+    LkStringView view;
+    if (JS_IsException(text) || !lk_view(ctx, text, &view))
+        return text;
+    size_t shown = view.length;
+    while (shown && error_unit_at(&view, shown - 1) >= '0' && error_unit_at(&view, shown - 1) <= '9')
+        shown--;
+    if (!shown || shown == view.length || error_unit_at(&view, shown - 1) != 1)
+        return text;
+    JSValue name = js_sub_string(ctx, JS_VALUE_GET_STRING(text), 0, shown - 1);
+    JS_FreeValue(ctx, text);
+    return name;
+}
+
 static void error_give_stack(JSContext *ctx, JSValueConst error, const char *file, int line, int column, bool skip_first)
 {
     JSObject *object = JS_VALUE_GET_OBJ(error);
@@ -651,7 +672,7 @@ static void error_give_stack(JSContext *ctx, JSValueConst error, const char *fil
         return;
     ErrorTrace *trace = error_trace_of(ctx->rt, holder);
     if (file) {
-        JSValue text = JS_NewString(ctx, file);
+        JSValue text = error_shown_file(ctx, JS_NewString(ctx, file));
         if (JS_IsException(text)) {
             error_drop_pending(ctx);
         } else {
@@ -747,7 +768,7 @@ static JSValue error_file_of(JSContext *ctx, const ErrorFrame *frame)
     JSFunctionBytecode *code = JS_GetFunctionBytecode(frame->function);
     if (!code || code->filename == JS_ATOM_NULL)
         return js_empty_string(ctx->rt);
-    JSValue text = JS_AtomToString(ctx, code->filename);
+    JSValue text = error_shown_file(ctx, JS_AtomToString(ctx, code->filename));
     if (JS_IsException(text)) {
         error_drop_pending(ctx);
         return js_empty_string(ctx->rt);
@@ -761,6 +782,19 @@ static void error_position_of(JSContext *ctx, const ErrorFrame *frame, int *line
     *column = 0;
     if (frame->has_position)
         *line = find_line_num(ctx, JS_GetFunctionBytecode(frame->function), frame->pc, column);
+}
+
+bool lk_error_throw_site(JSContext *ctx, JSValueConst error, JSValueConst *function, int *line, int *column)
+{
+    JSObject *object = error_object(error);
+    ErrorTrace *trace = error_trace_of(ctx->rt, error_trace_of_throw(ctx->rt, error));
+    if (!trace && object)
+        trace = error_trace_of(ctx->rt, object->u.object_data);
+    if (!trace || !trace->count)
+        return false;
+    *function = trace->frames[0].function;
+    error_position_of(ctx, &trace->frames[0], line, column);
+    return true;
 }
 
 static JSValue error_name_of(JSContext *ctx, const ErrorFrame *frame)
@@ -1732,7 +1766,7 @@ static JSValue error_out_of_memory(JSContext *ctx)
 
 static JSValue error_stack_overflow(JSContext *ctx)
 {
-    return error_of_resource(ctx, ERROR_STACK_OVERFLOW_TEXT ".", ERROR_TYPE_STACK_OVERFLOW);
+    return error_of_resource(ctx, ERROR_STACK_OVERFLOW_TEXT, ERROR_TYPE_STACK_OVERFLOW);
 }
 
 /// The caller throws or rejects with the result, so a text that is too long is replaced.
@@ -2155,11 +2189,6 @@ LkValue Bun__wrapAbortError(JSContext *ctx, LkValue cause)
     JSValue error = error_put(ctx, options, "cause", lk_dup(cause), JS_PROP_C_W_E) ? error_abort(ctx, JS_UNDEFINED, options) : JS_EXCEPTION;
     JS_FreeValue(ctx, options);
     return lk_own(ctx, error);
-}
-
-static uint32_t error_unit_at(const LkStringView *view, size_t i)
-{
-    return view->is_16_bit ? ((const uint16_t *)view->characters)[i] : ((const uint8_t *)view->characters)[i];
 }
 
 static size_t error_find(const LkStringView *view, const char *text, size_t from, size_t to)

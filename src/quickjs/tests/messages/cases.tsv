@@ -1,0 +1,904 @@
+String(Symbol('a')) + Symbol('a')	TypeError: Cannot convert a symbol to a string
+`${Symbol('a')}`	TypeError: Cannot convert a symbol to a string
+'' + Symbol()	TypeError: Cannot convert a symbol to a string
+Symbol() + 1	TypeError: Cannot convert a symbol to a number
++Symbol()	TypeError: Cannot convert a symbol to a number
+Symbol() * 2	TypeError: Cannot convert a symbol to a number
+Number(Symbol())	TypeError: Cannot convert a symbol to a number
+Math.max(Symbol())	TypeError: Cannot convert a symbol to a number
++1n	TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+1n + 1	TypeError: Invalid mix of BigInt and other type in addition.
+1n * 1.5	TypeError: Invalid mix of BigInt and other type in multiplication.
+1 - 1n	TypeError: Invalid mix of BigInt and other type in subtraction.
+Math.max(1n)	TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+1n >>> 0n	TypeError: BigInt does not support >>> operator
+1n / 0n	RangeError: 0 is an invalid divisor value.
+1n % 0n	RangeError: 0 is an invalid divisor value.
+2n ** -1n	RangeError: Negative exponent is not allowed
+BigInt(1.5)	RangeError: Not an integer
+BigInt('x')	SyntaxError: Failed to parse String to BigInt
+BigInt(undefined)	TypeError: Invalid argument type in ToBigInt operation
+BigInt(null)	TypeError: Invalid argument type in ToBigInt operation
+BigInt(Symbol())	TypeError: Invalid argument type in ToBigInt operation
+BigInt(NaN)	RangeError: Not an integer
+BigInt.asIntN(-1, 1n)	RangeError: number of bits cannot be negative
+isNaN(1n)	TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+parseInt(Symbol())	TypeError: Cannot convert a symbol to a string
+[].at(1n)	TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+new Date(1n)	TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+undefinedVariable	ReferenceError: undefinedVariable is not defined
+undefinedVariable()	ReferenceError: undefinedVariable is not defined
+undefinedVariable.x	ReferenceError: undefinedVariable is not defined
+typeof lateLet; let lateLet = 1	ReferenceError: Cannot access 'lateLet' before initialization.
+lateConst; const lateConst = 1	ReferenceError: Cannot access 'lateConst' before initialization.
+new LateClass; class LateClass {}	ReferenceError: Cannot access 'LateClass' before initialization.
+{ x1; let x1 }	ReferenceError: Cannot access 'x1' before initialization.
+const c1 = 1; c1 = 2	TypeError: Attempted to assign to readonly property.
+const c2 = 1; c2++	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; Object.freeze({ a: 1 }).a = 2 })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; Object.freeze([1])[0] = 2 })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; Object.freeze([1]).push(2) })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; delete Object.freeze({ a: 1 }).a })()	TypeError: Unable to delete property.
+(() => { 'use strict'; delete Object.freeze([1])[0] })()	TypeError: Unable to delete property.
+(() => { 'use strict'; Object.freeze({}).b = 2 })()	TypeError: Attempting to define property on object that is not extensible.
+(() => { 'use strict'; Object.preventExtensions([]).push(1) })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; ({ get a() { return 1 } }).a = 2 })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; 'abc'.length = 1 })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; 'abc'[0] = 'x' })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; 'abc'.foo = 'x' })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; (5).foo = 'x' })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; NaN = 1 })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; undefined = 1 })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; (function f() { f = 1 })() })()	TypeError: Attempted to assign to readonly property.
+Object.defineProperty(Object.freeze({ a: 1 }), 'a', { value: 2 })	TypeError: Attempting to change value of a readonly property.
+Object.defineProperty(Object.freeze({}), 'b', { value: 2 })	TypeError: Attempting to define property on object that is not extensible.
+Object.defineProperty(Object.freeze([]), 0, { value: 2 })	TypeError: Attempting to define numeric property on array with non-writable length property.
+Object.defineProperty(1, 'b', {})	TypeError: Properties can only be defined on Objects.
+Object.defineProperty({}, 'b', 1)	TypeError: Property description must be an object.
+Object.defineProperty({}, 'b', { get: 1 })	TypeError: Getter must be a function.
+Object.defineProperty({}, 'b', { set: 1 })	TypeError: Setter must be a function.
+Object.defineProperty({}, 'b', { get() {}, value: 1 })	TypeError: Invalid property.  'value' present on property with getter or setter.
+Object.defineProperty({}, 'b', { get() {}, writable: true })	TypeError: Invalid property.  'writable' present on property with getter or setter.
+Object.defineProperty([], 'length', { value: -1 })	RangeError: Invalid array length
+Object.defineProperties(1, {})	TypeError: Properties can only be defined on Objects.
+Object.defineProperties({}, { a: 1 })	TypeError: Property description must be an object.
+Object.create(1)	TypeError: Object prototype may only be an Object or null.
+Object.create()	TypeError: Object prototype may only be an Object or null.
+Object.setPrototypeOf(1)	TypeError: Prototype value can only be an object or null
+Object.setPrototypeOf({}, 1)	TypeError: Prototype value can only be an object or null
+Object.setPrototypeOf(null, {})	TypeError: Cannot set prototype of undefined or null
+Object.setPrototypeOf(Object.preventExtensions({}), {})	TypeError: Attempted to assign to readonly property.
+{ const a = {}; Object.setPrototypeOf(a, Object.create(a)) }	TypeError: cyclic __proto__ value
+{ const a = {}; a.__proto__ = Object.create(a) }	TypeError: cyclic __proto__ value
+({}).__proto__.__proto__ = {}	TypeError: Cannot set prototype of immutable prototype object
+Object.entries(null)	TypeError: Object.entries requires that input parameter not be null or undefined
+Object.values(undefined)	TypeError: Object.values requires that input parameter not be null or undefined
+Object.assign(null)	TypeError: Object.assign requires that input parameter not be null or undefined
+Object.fromEntries([1])	TypeError: Object.fromEntries requires the first iterable parameter yields objects
+Object.groupBy(null)	TypeError: Object.groupBy requires that the first argument not be null or undefined
+Object.groupBy([1], 1)	TypeError: Object.groupBy requires that the second argument must be a function
+Object.prototype.__defineGetter__.call({}, 'a', 1)	TypeError: invalid getter usage
+Object.prototype.__defineSetter__.call({}, 'a', 1)	TypeError: invalid setter usage
+({ toString: null, valueOf: null }) + ''	TypeError: No default value
+({ toString() { return {} }, valueOf() { return {} } }) + ''	TypeError: No default value
+({ [Symbol.toPrimitive]: 1 }) + ''	TypeError: Symbol.toPrimitive is not a function, undefined, or null
+({ [Symbol.toPrimitive]() { return {} } }) + ''	TypeError: Symbol.toPrimitive returned an object
+String({ toString: 1, valueOf: 1 })	TypeError: No default value
+Object.create(null) + ''	TypeError: No default value
+Reflect.ownKeys(1)	TypeError: Reflect.ownKeys requires the first argument be an object
+Reflect.get(1, 'a')	TypeError: Reflect.get requires the first argument be an object
+Reflect.set(1, 'a', 1)	TypeError: Reflect.set requires the first argument be an object
+Reflect.has(1, 'a')	TypeError: Reflect.has requires the first argument be an object
+Reflect.apply(1)	TypeError: Reflect.apply requires the first argument be a function
+Reflect.apply(() => {}, null, 1)	TypeError: Reflect.apply requires the third argument be an object
+Reflect.construct(1)	TypeError: Reflect.construct requires the first argument be a constructor
+Reflect.construct(function () {}, 1)	TypeError: Reflect.construct requires the second argument be an object
+Reflect.construct(function () {}, [], 1)	TypeError: Reflect.construct requires the third argument be a constructor if present
+Reflect.construct(() => {}, [])	TypeError: Reflect.construct requires the first argument be a constructor
+Reflect.defineProperty(1, 'a', {})	TypeError: Reflect.defineProperty requires the first argument be an object
+Reflect.defineProperty({}, 'a', 1)	TypeError: Property description must be an object.
+Reflect.deleteProperty(1, 'a')	TypeError: Reflect.deleteProperty requires the first argument be an object
+Reflect.getPrototypeOf(1)	TypeError: Reflect.getPrototypeOf requires the first argument be an object
+Reflect.setPrototypeOf(1)	TypeError: Reflect.setPrototypeOf requires the first argument be an object
+Reflect.setPrototypeOf({}, 1)	TypeError: Reflect.setPrototypeOf requires the second argument be either an object or null
+Reflect.isExtensible(1)	TypeError: Reflect.isExtensible requires the first argument be an object
+Reflect.preventExtensions(1)	TypeError: Reflect.preventExtensions requires the first argument be an object
+Reflect.getOwnPropertyDescriptor(1, 'a')	TypeError: Reflect.getOwnPropertyDescriptor requires the first argument be an object
+1 instanceof 1	TypeError: Right hand side of instanceof is not an object
+({}) instanceof undefined	TypeError: Right hand side of instanceof is not an object
+({}) instanceof (() => {})	TypeError: instanceof called on an object with an invalid prototype property.
+({}) instanceof Object.assign(function () {}, { prototype: 1 })	TypeError: instanceof called on an object with an invalid prototype property.
+Function.prototype.toString.call(1)	TypeError: Type error
+Function.prototype.toString.call({})	TypeError: Type error
+Function.prototype.bind.call(1)	TypeError: |this| is not a function inside Function.prototype.bind
+Function.prototype.caller	TypeError: 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+(function () { 'use strict'; return arguments.callee })()	TypeError: 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+new Array(-1)	RangeError: Array length must be a positive integer of safe magnitude.
+new Array(1.5)	RangeError: Array length must be a positive integer of safe magnitude.
+new Array(2 ** 32)	RangeError: Array length must be a positive integer of safe magnitude.
+[].length = -1	RangeError: Invalid array length
+[].length = 1.5	RangeError: Invalid array length
+Array.from(null)	TypeError: Array.from requires an array-like object - not null or undefined
+Array.from(undefined)	TypeError: Array.from requires an array-like object - not null or undefined
+Array.from([], 1)	TypeError: Array.from requires that the second argument, when provided, be a function
+Array.from({ [Symbol.iterator]() {} })	TypeError: Iterator result interface is not an object.
+Array.from({ [Symbol.iterator]() { return { next() {} } } })	TypeError: Iterator result interface is not an object.
+[].reduce((a, b) => a)	TypeError: reduce of empty array with no initial value
+[].reduceRight((a, b) => a)	TypeError: reduceRight of empty array with no initial value
+[].reduce()	TypeError: Array.prototype.reduce callback must be a function
+[].reduce(1)	TypeError: Array.prototype.reduce callback must be a function
+[1].map()	TypeError: Array.prototype.map callback must be a function
+[1].map(1)	TypeError: Array.prototype.map callback must be a function
+[1].map(null)	TypeError: Array.prototype.map callback must be a function
+[1].map({})	TypeError: Array.prototype.map callback must be a function
+[1].map('a')	TypeError: Array.prototype.map callback must be a function
+[1].forEach()	TypeError: Array.prototype.forEach callback must be a function
+[1].forEach(undefined)	TypeError: Array.prototype.forEach callback must be a function
+[1].forEach([])	TypeError: Array.prototype.forEach callback must be a function
+[1].filter()	TypeError: Array.prototype.filter callback must be a function
+[1].some()	TypeError: Array.prototype.some callback must be a function
+[1].every()	TypeError: Array.prototype.every callback must be a function
+[1].find()	TypeError: Array.prototype.find callback must be a function
+[1].findIndex()	TypeError: Array.prototype.findIndex callback must be a function
+[1].findLast()	TypeError: Array.prototype.findLast callback must be a function
+[1].findLastIndex()	TypeError: Array.prototype.findLastIndex callback must be a function
+[1].flatMap()	TypeError: Array.prototype.flatMap callback must be a function
+[1].sort(1)	TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+[1].sort(null)	TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+[1].toSorted(1)	TypeError: Array.prototype.toSorted requires the comparator argument to be a function or undefined
+[1].with(5, 1)	RangeError: Array index out of range
+Array.prototype.map.call(null, x => x)	TypeError: Array.prototype.map requires that |this| not be null or undefined
+Array.prototype.forEach.call(undefined, x => x)	TypeError: Array.prototype.forEach requires that |this| not be null or undefined
+Array.prototype.push.call({ length: 2 ** 53 - 1 }, 1)	TypeError: push cannot produce an array of length larger than (2 ** 53) - 1
+Array.prototype.concat.call(null)	TypeError: Array.prototype.concat requires that |this| not be null or undefined
+Array.prototype.includes.call(null)	TypeError: Array.prototype.includes requires that |this| not be null or undefined
+Array.prototype.at.call(null)	TypeError: Array.prototype.at requires that |this| not be null or undefined
+Array.prototype.flat.call(null)	TypeError: Array.prototype.flat requires that |this| not be null or undefined
+Array.prototype.fill.call(null)	TypeError: Array.prototype.fill requires that |this| not be null or undefined
+String.prototype.trim.call(null)	TypeError: Type error
+String.prototype.trim.call(undefined)	TypeError: Type error
+String.prototype.at.call(null)	TypeError: Type error
+String.prototype.charAt.call(null)	TypeError: Type error
+String.prototype.charCodeAt.call(undefined)	TypeError: Type error
+String.prototype.codePointAt.call(null)	TypeError: Type error
+String.prototype.concat.call(null)	TypeError: String.prototype.concat requires that |this| not be null or undefined
+String.prototype.endsWith.call(null)	TypeError: Type error
+String.prototype.includes.call(null)	TypeError: Type error
+String.prototype.indexOf.call(null)	TypeError: Type error
+String.prototype.lastIndexOf.call(null)	TypeError: Type error
+String.prototype.localeCompare.call(null)	TypeError: String.prototype.localeCompare requires that |this| not be null or undefined
+String.prototype.match.call(null)	TypeError: String.prototype.match requires that |this| not be null or undefined
+String.prototype.matchAll.call(null)	TypeError: String.prototype.matchAll requires |this| not to be null nor undefined
+String.prototype.normalize.call(null)	TypeError: Type error
+String.prototype.padEnd.call(null)	TypeError: String.prototype.padEnd requires that |this| not be null or undefined
+String.prototype.padStart.call(null)	TypeError: String.prototype.padStart requires that |this| not be null or undefined
+String.prototype.repeat.call(null)	TypeError: String.prototype.repeat requires that |this| not be null or undefined
+String.prototype.replace.call(null)	TypeError: String.prototype.replace requires that |this| not be null or undefined
+String.prototype.replaceAll.call(null)	TypeError: String.prototype.replaceAll requires |this| not to be null nor undefined
+String.prototype.search.call(null)	TypeError: String.prototype.search requires that |this| not be null or undefined
+String.prototype.slice.call(null)	TypeError: Type error
+String.prototype.split.call(null)	TypeError: String.prototype.split requires that |this| not be null or undefined
+String.prototype.startsWith.call(null)	TypeError: Type error
+String.prototype.substring.call(null)	TypeError: Type error
+String.prototype.substr.call(null)	TypeError: Type error
+String.prototype.toLowerCase.call(null)	TypeError: Type error
+String.prototype.toUpperCase.call(null)	TypeError: Type error
+String.prototype.trimEnd.call(null)	TypeError: Type error
+String.prototype.trimStart.call(null)	TypeError: Type error
+String.prototype.isWellFormed.call(null)	TypeError: Type error
+String.prototype.toWellFormed.call(null)	TypeError: Type error
+String.prototype[Symbol.iterator].call(null)	TypeError: Type error
+String.prototype.toString.call(1)	TypeError: Type error
+String.prototype.valueOf.call({})	TypeError: Type error
+String.prototype.anchor.call(null)	TypeError: String.prototype.anchor requires that |this| not be null or undefined
+'a'.repeat(-1)	RangeError: String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity
+'a'.repeat(Infinity)	RangeError: String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity
+'a'.normalize('x')	RangeError: argument does not match any normalization form
+'a'.startsWith(/a/)	TypeError: Argument to String.prototype.startsWith cannot be a RegExp
+'a'.endsWith(/a/)	TypeError: Argument to String.prototype.endsWith cannot be a RegExp
+'a'.includes(/a/)	TypeError: Argument to String.prototype.includes cannot be a RegExp
+'a'.matchAll(/a/)	TypeError: String.prototype.matchAll argument must not be a non-global regular expression
+'a'.replaceAll(/a/, 'b')	TypeError: String.prototype.replaceAll argument must not be a non-global regular expression
+String.fromCodePoint(-1)	RangeError: Arguments contain a value that is out of range of code points
+String.fromCodePoint(1.5)	RangeError: Arguments contain a value that is out of range of code points
+String.raw()	TypeError: String.raw requires template not be null or undefined
+Number.prototype.toString.call('a')	TypeError: thisNumberValue called on incompatible string
+Number.prototype.valueOf.call({})	TypeError: thisNumberValue called on incompatible object
+Number.prototype.toFixed.call('a')	TypeError: thisNumberValue called on incompatible string
+(1).toString(1)	RangeError: toString() radix argument must be between 2 and 36
+(1).toString(37)	RangeError: toString() radix argument must be between 2 and 36
+(1).toFixed(-1)	RangeError: toFixed() argument must be between 0 and 100
+(1).toFixed(101)	RangeError: toFixed() argument must be between 0 and 100
+(1).toPrecision(0)	RangeError: toPrecision() argument must be between 1 and 100
+(1).toPrecision(101)	RangeError: toPrecision() argument must be between 1 and 100
+(1).toExponential(-1)	RangeError: toExponential() argument must be between 0 and 100
+(1).toExponential(101)	RangeError: toExponential() argument must be between 0 and 100
+1n.toString(1)	RangeError: toString() radix argument must be between 2 and 36
+BigInt.prototype.toString.call(1)	TypeError: 'this' value must be a BigInt or BigIntObject
+BigInt.prototype.valueOf.call(1)	TypeError: 'this' value must be a BigInt or BigIntObject
+Boolean.prototype.toString.call(1)	TypeError: Type error
+Boolean.prototype.valueOf.call(1)	TypeError: Type error
+Symbol.prototype.toString.call(1)	TypeError: Symbol.prototype.toString requires that |this| be a symbol or a symbol object
+Symbol.prototype.valueOf.call(1)	TypeError: Symbol.prototype.valueOf requires that |this| be a symbol or a symbol object
+Object.getOwnPropertyDescriptor(Symbol.prototype, 'description').get.call(1)	TypeError: Symbol.prototype.description requires that |this| be a symbol or a symbol object
+Symbol.keyFor(1)	TypeError: Symbol.keyFor requires that the first argument be a symbol
+Symbol.prototype[Symbol.toPrimitive].call(1)	TypeError: Symbol.prototype.valueOf requires that |this| be a symbol or a symbol object
+new Date(NaN).toISOString()	RangeError: Invalid Date
+Date.prototype.getTime.call({})	TypeError: Type error
+Date.prototype.toString.call({})	TypeError: Type error
+Date.prototype.setTime.call({})	TypeError: Type error
+Date.prototype.toISOString.call(1)	TypeError: Type error
+Date.prototype.toJSON.call({ toISOString: 1 })	TypeError: toISOString is not a function
+Date.prototype[Symbol.toPrimitive].call(1)	TypeError: Date.prototype[Symbol.toPrimitive] expected |this| to be an object.
+Date.prototype[Symbol.toPrimitive].call({}, 'x')	TypeError: Expected primitive hint to match one of 'default', 'number', 'string'.
+RegExp.prototype.exec.call({})	TypeError: Builtin RegExp exec can only be called on a RegExp object
+RegExp.prototype.test.call(1)	TypeError: RegExp.prototype.test requires that |this| be an Object
+RegExp.prototype.toString.call(1)	TypeError: Type error
+RegExp.prototype.compile.call(1)	TypeError: Type error
+RegExp.prototype[Symbol.replace].call(1)	TypeError: RegExp.prototype.@@replace requires that |this| be an Object
+RegExp.prototype[Symbol.match].call(1)	TypeError: RegExp.prototype.@@match requires that |this| be an Object
+RegExp.prototype[Symbol.split].call(1)	TypeError: RegExp.prototype.@@split requires that |this| be an Object
+Object.getOwnPropertyDescriptor(RegExp.prototype, 'flags').get.call(1)	TypeError: The RegExp.prototype.flags getter can only be called on an object
+Object.getOwnPropertyDescriptor(RegExp.prototype, 'global').get.call({})	TypeError: The RegExp.prototype.global getter can only be called on a RegExp object
+Object.getOwnPropertyDescriptor(RegExp.prototype, 'source').get.call({})	TypeError: The RegExp.prototype.source getter can only be called on a RegExp object
+new RegExp('(')	SyntaxError: Invalid regular expression: missing )
+new RegExp('[')	SyntaxError: Invalid regular expression: missing terminating ] for character class
+new RegExp('a', 'x')	SyntaxError: Invalid flags supplied to RegExp constructor.
+new RegExp('a', 'gg')	SyntaxError: Invalid flags supplied to RegExp constructor.
+new RegExp('a', 'uv')	SyntaxError: Invalid flags supplied to RegExp constructor.
+new RegExp('*')	SyntaxError: Invalid regular expression: nothing to repeat
+new RegExp('a**')	SyntaxError: Invalid regular expression: nothing to repeat
+new RegExp('a{2,1}')	SyntaxError: Invalid regular expression: numbers out of order in {} quantifier
+new RegExp('[b-a]')	SyntaxError: Invalid regular expression: range out of order in character class
+new RegExp(')')	SyntaxError: Invalid regular expression: unmatched parentheses
+new RegExp('\\u{110000}', 'u')	SyntaxError: Invalid regular expression: invalid Unicode code point \u{} escape
+new RegExp('\\p{x}', 'u')	SyntaxError: Invalid regular expression: invalid property expression
+new RegExp('(?<a')	SyntaxError: Invalid regular expression: invalid group specifier name
+new RegExp('(?<a>.)(?<a>.)')	SyntaxError: Invalid regular expression: duplicate group specifier name
+new RegExp('\\k<a>', 'u')	SyntaxError: Invalid regular expression: invalid \k<> named backreference
+new RegExp('{1}', 'u')	SyntaxError: Invalid regular expression: nothing to repeat
+new RegExp('\\1', 'u')	SyntaxError: Invalid regular expression: invalid backreference for Unicode pattern
+new RegExp('\\-', 'u')	SyntaxError: Invalid regular expression: invalid escaped character for Unicode pattern
+new RegExp(']', 'u')	SyntaxError: Invalid regular expression: unmatched ] or } bracket for Unicode pattern
+Map()	TypeError: calling Map constructor without new is invalid
+Set()	TypeError: calling Set constructor without new is invalid
+WeakMap()	TypeError: calling WeakMap constructor without new is invalid
+WeakSet()	TypeError: calling WeakSet constructor without new is invalid
+WeakRef({})	TypeError: calling WeakRef constructor without new is invalid
+Promise()	TypeError: Cannot call a constructor Promise without |new|
+Proxy()	TypeError: calling Proxy constructor without new is invalid
+ArrayBuffer(1)	TypeError: calling ArrayBuffer constructor without new is invalid
+DataView()	TypeError: calling DataView constructor without new is invalid
+Uint8Array(1)	TypeError: calling Uint8Array constructor without new is invalid
+new Map([1])	TypeError: Type error
+new WeakMap([[1, 1]])	TypeError: WeakMap keys must be objects or non-registered symbols
+new WeakMap().set(1, 1)	TypeError: WeakMap keys must be objects or non-registered symbols
+new WeakSet().add(1)	TypeError: WeakSet values must be objects or non-registered symbols
+new WeakSet([1])	TypeError: WeakSet values must be objects or non-registered symbols
+new WeakRef()	TypeError: First argument to WeakRef should be an object or a non-registered symbol
+new WeakRef(1)	TypeError: First argument to WeakRef should be an object or a non-registered symbol
+new FinalizationRegistry()	TypeError: First argument to FinalizationRegistry should be a function
+new FinalizationRegistry(1)	TypeError: First argument to FinalizationRegistry should be a function
+new FinalizationRegistry(() => {}).register(1)	TypeError: register requires an object or a non-registered symbol as the target
+{ const o = {}; new FinalizationRegistry(() => {}).register(o, o) }	TypeError: register expects the target object and the holdings parameter are not the same. Otherwise, the target can never be collected
+new FinalizationRegistry(() => {}).unregister(1)	TypeError: unregister requires an object or a non-registered symbol as the unregistration token
+Map.prototype.get.call({}, 1)	TypeError: Map operation called on non-Map object
+Map.prototype.forEach.call({})	TypeError: Map operation called on non-Map object
+Map.prototype.keys.call({})	TypeError: Map operation called on non-Map object
+Object.getOwnPropertyDescriptor(Map.prototype, 'size').get.call({})	TypeError: Map operation called on non-Map object
+new Map().forEach()	TypeError: Map.prototype.forEach callback must be a function
+new Map([[1, 1]]).forEach(1)	TypeError: Map.prototype.forEach callback must be a function
+new Set().forEach(1)	TypeError: Set.prototype.forEach callback must be a function
+Set.prototype.add.call({}, 1)	TypeError: Set operation called on non-Set object
+Set.prototype.has.call([], 1)	TypeError: Set operation called on non-Set object
+Set.prototype.values.call({})	TypeError: Set operation called on non-Set object
+Object.getOwnPropertyDescriptor(Set.prototype, 'size').get.call({})	TypeError: Set operation called on non-Set object
+WeakMap.prototype.get.call({}, 1)	TypeError: Called WeakMap function on a non-WeakMap object
+WeakSet.prototype.has.call({}, 1)	TypeError: Called WeakSet function on a non-WeakSet object
+WeakRef.prototype.deref.call({})	TypeError: Called WeakRef function on a non-WeakRef object
+Map.groupBy(null)	TypeError: Map.groupBy requires that the first argument not be null or undefined
+Map.groupBy([], 1)	TypeError: Map.groupBy requires that the second argument must be a function
+new Set().union(1)	TypeError: Set operation expects first argument to be an object
+new Set().union([])	TypeError: Set operation expects first argument to have non-NaN 'size' property
+new Set().union({ size: NaN })	TypeError: Set operation expects first argument to have non-NaN 'size' property
+new Set().union({ size: -1, has() {}, keys() {} })	RangeError: Set operation expects first argument to have non-negative 'size' property
+new Set().union({ size: 1 })	TypeError: Set.prototype.union expects other.has to be callable
+new Set().union({ size: 1, has() {} })	TypeError: Set.prototype.union expects other.keys to be callable
+[][Symbol.iterator]().next.call({})	TypeError: %ArrayIteratorPrototype%.next requires that |this| be an Array Iterator instance
+new Map().keys().next.call({})	TypeError: %MapIteratorPrototype%.next requires that |this| be a Map Iterator instance
+''[Symbol.iterator]().next.call({})	TypeError: %StringIteratorPrototype%.next requires that |this| be a String Iterator instance
+new Promise()	TypeError: Promise constructor takes a function argument
+new Promise(1)	TypeError: Promise constructor takes a function argument
+Promise.resolve.call(1)	TypeError: |this| is not an object
+Promise.prototype.then.call(1)	TypeError: |this| is not a Promise
+Promise.prototype.then.call({})	TypeError: |this| is not a Promise
+Promise.prototype.catch.call(1)	TypeError: |this|.then is not a function
+Promise.prototype.finally.call(1)	TypeError: |this| is not an object
+Promise.all.call(1)	TypeError: |this| is not an object
+Promise.withResolvers.call(1)	TypeError: argument is not a constructor
+new Proxy(1, {})	TypeError: A Proxy's 'target' should be an Object
+new Proxy({}, 1)	TypeError: A Proxy's 'handler' should be an Object
+new Proxy()	TypeError: A Proxy's 'target' should be an Object
+{ const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); proxy.a }	TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+{ const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); proxy.a = 1 }	TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+{ const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); 'a' in proxy }	TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+{ const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); delete proxy.a }	TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+{ const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); Object.keys(proxy) }	TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+{ const { proxy, revoke } = Proxy.revocable(function () {}, {}); revoke(); proxy() }	TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+{ const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); Object.getPrototypeOf(proxy) }	TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+{ const { proxy, revoke } = Proxy.revocable([], {}); revoke(); Array.isArray(proxy) }	TypeError: Array.isArray cannot be called on a Proxy that has been revoked
+new Proxy({}, { get: 1 }).a	TypeError: 'get' property of a Proxy's handler should be callable
+new Proxy(Object.freeze({ a: 1 }), { get: () => 2 }).a	TypeError: Proxy handler's 'get' result of a non-configurable and non-writable property should be the same value as the target's property
+(() => { 'use strict'; new Proxy({}, { set: () => false }).a = 1 })()	TypeError: Proxy object's 'set' trap returned falsy value for property 'a'
+(() => { 'use strict'; new Proxy(Object.freeze({ a: 1 }), { set: () => true }).a = 2 })()	TypeError: Proxy handler's 'set' on a non-configurable and non-writable property on 'target' should either return false or be the same value already on the 'target'
+'a' in new Proxy(Object.freeze({ a: 1 }), { has: () => false })	TypeError: Proxy 'has' must return 'true' for non-configurable properties
+(() => { 'use strict'; delete new Proxy({}, { deleteProperty: () => false }).a })()	TypeError: Unable to delete property.
+delete new Proxy(Object.freeze({ a: 1 }), { deleteProperty: () => true }).a	TypeError: Proxy handler's 'deleteProperty' method should return false when the target's property is not configurable
+Object.keys(new Proxy({}, { ownKeys: () => 1 }))	TypeError: Proxy handler's 'ownKeys' method must return an object
+Object.keys(new Proxy({}, { ownKeys: () => [1] }))	TypeError: Proxy handler's 'ownKeys' method must return an array-like object containing only Strings and Symbols
+Object.keys(new Proxy({}, { ownKeys: () => ['a', 'a'] }))	TypeError: Proxy handler's 'ownKeys' trap result must not contain any duplicate names
+Object.keys(new Proxy(Object.freeze({ a: 1 }), { ownKeys: () => [] }))	TypeError: Proxy object's 'target' has the non-configurable property 'a' that was not in the result from the 'ownKeys' trap
+Object.keys(new Proxy(Object.freeze({ a: 1 }), { ownKeys: () => ['a', 'b'] }))	TypeError: Proxy handler's 'ownKeys' method returned a key that was not present in its non-extensible target
+Object.defineProperty(new Proxy({}, { defineProperty: () => false }), 'a', {})	TypeError: Proxy's 'defineProperty' trap returned falsy value for property 'a'
+Object.defineProperty(new Proxy(Object.preventExtensions({}), { defineProperty: () => true }), 'a', {})	TypeError: Proxy's 'defineProperty' trap returned true even though getOwnPropertyDescriptor of the Proxy's target returned undefined and the target is non-extensible
+Object.getOwnPropertyDescriptor(new Proxy({}, { getOwnPropertyDescriptor: () => 1 }), 'a')	TypeError: result of 'getOwnPropertyDescriptor' call should either be an Object or undefined
+Object.getOwnPropertyDescriptor(new Proxy(Object.freeze({ a: 1 }), { getOwnPropertyDescriptor: () => undefined }), 'a')	TypeError: When the result of 'getOwnPropertyDescriptor' is undefined the target must be configurable
+Object.getPrototypeOf(new Proxy({}, { getPrototypeOf: () => 1 }))	TypeError: Proxy handler's 'getPrototypeOf' trap should either return an object or null
+Object.getPrototypeOf(new Proxy(Object.preventExtensions({}), { getPrototypeOf: () => ({}) }))	TypeError: Proxy's 'getPrototypeOf' trap for a non-extensible target should return the same value as the target's prototype
+Object.setPrototypeOf(new Proxy({}, { setPrototypeOf: () => false }), {})	TypeError: Proxy 'setPrototypeOf' returned false indicating it could not set the prototype value. The operation was expected to succeed
+Object.setPrototypeOf(new Proxy(Object.preventExtensions({}), { setPrototypeOf: () => true }), {})	TypeError: Proxy 'setPrototypeOf' trap returned true when its target is non-extensible and the new prototype value is not the same as the current prototype value. It should have returned false
+Object.isExtensible(new Proxy({}, { isExtensible: () => false }))	TypeError: Proxy object's 'isExtensible' trap returned false when the target is extensible. It should have returned true
+Object.preventExtensions(new Proxy({}, { preventExtensions: () => false }))	TypeError: Unable to prevent extension in Object.preventExtensions
+Object.preventExtensions(new Proxy({}, { preventExtensions: () => true }))	TypeError: Proxy's 'preventExtensions' trap returned true even though its target is extensible. It should have returned false
+new Proxy(function () {}, { apply: 1 })()	TypeError: 'apply' property of a Proxy's handler should be callable
+new (new Proxy(function () {}, { construct: () => 1 }))()	TypeError: Result from Proxy handler's 'construct' method should be an object
+new ArrayBuffer(-1)	RangeError: length cannot be negative
+new ArrayBuffer(2 ** 53)	RangeError: length larger than (2 ** 53) - 1
+new ArrayBuffer(8, { maxByteLength: 1 })	RangeError: ArrayBuffer length exceeds maxByteLength option
+new ArrayBuffer(8).resize(1)	TypeError: ArrayBuffer is not resizable
+new ArrayBuffer(8, { maxByteLength: 16 }).resize(17)	RangeError: ArrayBuffer resize failed with new byte length 17
+{ const b = new ArrayBuffer(8); b.transfer(); b.slice() }	TypeError: Receiver is detached
+{ const b = new ArrayBuffer(8); b.transfer(); new Uint8Array(b) }	TypeError: Buffer is already detached
+{ const b = new ArrayBuffer(8); b.transfer(); new DataView(b) }	TypeError: Buffer is already detached
+{ const b = new ArrayBuffer(8); const u = new Uint8Array(b); b.transfer(); u.fill(1) }	TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+ArrayBuffer.prototype.slice.call({})	TypeError: Receiver must be ArrayBuffer
+Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get.call({})	TypeError: Receiver must be ArrayBuffer
+new DataView(1)	TypeError: Expected ArrayBuffer for the first argument.
+new DataView({})	TypeError: Expected ArrayBuffer for the first argument.
+new DataView(new ArrayBuffer(1), 2)	RangeError: byteOffset exceeds source ArrayBuffer byteLength
+new DataView(new ArrayBuffer(1), 0, 2)	RangeError: Length out of range of buffer
+new DataView(new ArrayBuffer(1)).getInt32(0)	RangeError: Out of bounds access
+new DataView(new ArrayBuffer(1)).getInt8(-1)	RangeError: byteOffset cannot be negative
+new DataView(new ArrayBuffer(1)).setInt8(5, 1)	RangeError: Out of bounds access
+DataView.prototype.getInt8.call({}, 0)	TypeError: Receiver of DataView method must be a DataView
+new Uint8Array(-1)	RangeError: length cannot be negative
+new Uint8Array(2 ** 53)	RangeError: length larger than (2 ** 53) - 1
+new Uint8Array(Symbol())	TypeError: Cannot convert a symbol to a number
+new Uint16Array(new ArrayBuffer(3))	RangeError: ArrayBuffer length minus the byteOffset is not a multiple of the element size
+new Uint16Array(new ArrayBuffer(4), 1)	RangeError: byteOffset modulo TypedArray.BYTES_PER_ELEMENT must be 0
+new Uint8Array(new ArrayBuffer(4), 5)	RangeError: Length out of range of buffer
+new Uint8Array(new ArrayBuffer(4), 0, 5)	RangeError: Length out of range of buffer
+new Uint8Array([1n])	TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+new BigInt64Array([1])	TypeError: Invalid argument type in ToBigInt operation
+new BigInt64Array(1).fill(1)	TypeError: Invalid argument type in ToBigInt operation
+new Uint8Array(1).fill(1n)	TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+new Uint8Array(1).set([1, 2])	RangeError: Range consisting of offset and length are out of bounds
+new Uint8Array(1).set([1], -1)	RangeError: Offset should not be negative
+new Uint8Array(1).set(new Uint8Array(2))	RangeError: Range consisting of offset and length are out of bounds
+new Uint8Array(1).set(new BigInt64Array(1))	TypeError: Content types of source and destination typed arrays are different
+new Uint8Array(1).with(5, 1)	RangeError: index is out of range
+new Uint8Array(1).map()	TypeError: TypedArray.prototype.map callback must be a function
+new Uint8Array(0).reduce((a, b) => a)	TypeError: TypedArray.prototype.reduce of empty array with no initial value
+new Uint8Array(1).sort(1)	TypeError: TypedArray.prototype.sort requires the comparator argument to be a function or undefined
+new Uint8Array(1).subarray.call({})	TypeError: Receiver should be a typed array view
+new Uint8Array(new BigInt64Array(1))	TypeError: Content types of source and new typed array are different
+Uint8Array.from(null)	TypeError: TypedArray.from requires an array-like object - not null or undefined
+Uint8Array.from([], 1)	TypeError: TypedArray.from requires that the second argument, when provided, be a function
+Uint8Array.from.call(1, [])	TypeError: TypedArray.from requires |this| to be a constructor
+Uint8Array.prototype.fill.call([])	TypeError: Receiver should be a typed array view
+Object.getPrototypeOf(Uint8Array)()	TypeError: %TypedArray% should not be called directly
+new (Object.getPrototypeOf(Uint8Array))()	TypeError: %TypedArray% should not be called directly
+Uint8Array.fromBase64('*')	SyntaxError: Uint8Array.fromBase64 requires a valid base64 string
+Uint8Array.fromBase64(1)	TypeError: Uint8Array.fromBase64 requires a string
+Uint8Array.fromBase64('aa', { alphabet: 'x' })	TypeError: Uint8Array.fromBase64 requires that alphabet be "base64" or "base64url"
+Uint8Array.fromHex('a')	SyntaxError: Uint8Array.fromHex requires a string of even length
+Uint8Array.fromHex('zz')	SyntaxError: Uint8Array.prototype.fromHex requires a string containing only "0123456789abcdefABCDEF"
+Uint8Array.fromHex(1)	TypeError: Uint8Array.fromHex requires a string
+Atomics.add([], 0, 0)	TypeError: Argument needs to be a typed array.
+Atomics.add(new Float32Array(1), 0, 0)	TypeError: Typed array argument must be an Int8Array, Int16Array, Int32Array, Uint8Array, Uint16Array, Uint32Array, BigInt64Array, or BigUint64Array.
+Atomics.add(new Int32Array(1), 5, 0)	RangeError: Access index out of bounds for atomic access.
+Atomics.wait(new Int32Array(1), 0, 0)	TypeError: Typed array for wait/waitAsync/notify must wrap a SharedArrayBuffer.
+Atomics.notify(new Int8Array(1), 0)	TypeError: Typed array argument must be an Int32Array or BigInt64Array.
+JSON.parse(Symbol())	TypeError: Cannot convert a symbol to a string
+JSON.stringify(1n)	TypeError: JSON.stringify cannot serialize BigInt.
+{ const a = {}; a.a = a; JSON.stringify(a) }	TypeError: JSON.stringify cannot serialize cyclic structures.
+{ const a = []; a[0] = { b: a }; JSON.stringify(a) }	TypeError: JSON.stringify cannot serialize cyclic structures.
+{ const a = {}; a.x = { y: { z: a } }; JSON.stringify(a) }	TypeError: JSON.stringify cannot serialize cyclic structures.
+decodeURIComponent('%')	URIError: URI error
+decodeURI('%zz')	URIError: URI error
+encodeURIComponent('\ud800')	URIError: String contained an illegal UTF-16 sequence.
+class A1 {}; A1()	TypeError: Cannot call a class constructor A1 without |new|
+class A4 extends Object { constructor() { } }; new A4()	ReferenceError: 'super()' must be called in derived constructor before accessing |this| or returning non-object.
+class A5 extends Object { constructor() { this.a } }; new A5()	ReferenceError: 'super()' must be called in derived constructor before accessing |this| or returning non-object.
+class A6 extends Object { constructor() { super(); super() } }; new A6()	ReferenceError: 'super()' can't be called more than once in a constructor.
+class A7 extends Object { constructor() { return 1 } }; new A7()	TypeError: Cannot return a non-object type in the constructor of a derived class A7.
+class A8 extends 1 {}	TypeError: The superclass is not a constructor.
+class A9 extends undefined {}	TypeError: The superclass is not a constructor.
+class A10 extends (() => {}) {}	TypeError: The superclass is not a constructor.
+class A11 extends Object.assign(function () {}, { prototype: 1 }) {}	TypeError: The value of the superclass's prototype property is not an object or null.
+class B4 { #a() {} static g(o) { o.#a = 1 } }; B4.g(new B4)	TypeError: Trying to access an undefined private setter
+class B5 { get #a() { return 1 } static g(o) { o.#a = 1 } }; B5.g(new B5)	TypeError: Trying to access an undefined private setter
+class B6 { set #a(v) {} static g(o) { return o.#a } }; B6.g(new B6)	TypeError: Trying to access an undefined private getter
+class B8 { static prototype() {} }	SyntaxError: Cannot declare a static method named 'prototype'.
+new (class { constructor() { new.target() } })	TypeError: Cannot call a class constructor without |new|
+[1, 2].map(undefined)	TypeError: Array.prototype.map callback must be a function
+for (const a of { [Symbol.iterator]() {} });	TypeError: Iterator result interface is not an object.
+for (const a of { [Symbol.iterator]() { return { next() { return 1 } } } });	TypeError: Iterator result interface is not an object.
+{ const g = (function* () { g.next() })(); g.next() }	TypeError: Generator is executing
+(function* () {})().next.call({})	TypeError: |this| should be a generator
+Object.getPrototypeOf(function* () {}).prototype.next.call(1)	TypeError: |this| should be a generator
+Iterator()	TypeError: calling Iterator constructor without new is invalid
+new Iterator()	TypeError: Iterator cannot be constructed directly
+Iterator.from(1)	TypeError: GetIteratorFlattenable expects its first argument to be an object or a string
+Iterator.prototype.map.call(1, x => x)	TypeError: Iterator.prototype.map requires that |this| be an Object.
+[1].values().map(1)	TypeError: Iterator.prototype.map callback must be a function.
+[1].values().take(-1)	RangeError: Iterator.prototype.take argument must be non-negative safe integer or +Infinity
+[1].values().take(NaN)	RangeError: Iterator.prototype.take argument must not be NaN.
+[1].values().drop(-1)	RangeError: Iterator.prototype.drop argument must be non-negative safe integer or +Infinity
+[].values().reduce((a, b) => a)	TypeError: Iterator.prototype.reduce requires an initial value or an iterator that is not done.
+[1].values().flatMap(x => 1).next()	TypeError: GetIteratorFlattenable expects its first argument to be an object
+[1].values().forEach()	TypeError: Iterator.prototype.forEach requires the callback argument to be callable.
+Iterator.concat(1)	TypeError: Iterator.concat expects all arguments to be objects
+Error.prototype.toString.call(1)	TypeError: Type error
+(function f() { f() })()	RangeError: Maximum call stack size exceeded.
+eval('(')	SyntaxError: Unexpected end of script
+new Function('return (')	SyntaxError: Unexpected token '}'
+eval('1 = 2')	SyntaxError: Left side of assignment is not a reference.
+eval('for (')	SyntaxError: Unexpected end of script
+eval('"use strict"; with (a) {}')	SyntaxError: 'with' statements are not valid in strict mode.
+eval('break')	SyntaxError: 'break' is only valid inside a switch or loop statement.
+eval('return')	SyntaxError: Return statements are only valid inside functions.
+eval('class { }')	SyntaxError: Class statements must have a name.
+eval('"abc')	SyntaxError: Unexpected EOF
+eval('\u0060a')	SyntaxError: Unexpected EOF
+eval('{')	SyntaxError: Unexpected end of script
+eval('if')	SyntaxError: Unexpected end of script
+eval('"use strict"; 010')	SyntaxError: Decimal integer literals with a leading zero are forbidden in strict mode
+eval('super()')	SyntaxError: super is not valid in this context.
+eval('super.a')	SyntaxError: super is not valid in this context.
+eval('import.meta')	SyntaxError: import.meta is only valid inside modules.
+eval('({ a: 1, a')	SyntaxError: Unexpected end of script
+eval('function (')	SyntaxError: Function statements must have a name.
+eval('continue')	SyntaxError: 'continue' is only valid inside a loop statement.
+eval('({ __proto__: 1, __proto__: 2 })')	SyntaxError: Attempted to redefine __proto__ property.
+eval('class A { constructor() {} constructor() {} }')	SyntaxError: Cannot declare multiple constructors in a single class.
+eval('class A { #a; #a }')	SyntaxError: Cannot declare private field twice.
+eval('a.#b')	SyntaxError: Cannot reference undeclared private names: "#b"
+(() => { 'use strict'; Symbol().a = 1 })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; Math.PI = 1 })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; delete Math.PI })()	TypeError: Unable to delete property.
+(() => { 'use strict'; delete [].length })()	TypeError: Unable to delete property.
+(() => { 'use strict'; Object.defineProperty({}, 'a', { value: 1 }).a = 2 })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; const o = Object.create(Object.freeze({ a: 1 })); o.a = 2 })()	TypeError: Attempted to assign to readonly property.
+new DisposableStack().use(1)	TypeError: Disposable value must be an object
+{ const s = new DisposableStack(); s.dispose(); s.use(null) }	ReferenceError: DisposableStack.prototype.use requires that |this| be a pending DisposableStack object
+new DisposableStack().defer(1)	TypeError: DisposableStack.prototype.defer requires that onDispose argument be a callable
+DisposableStack()	TypeError: calling DisposableStack constructor without new is invalid
+1n - 1	TypeError: Invalid mix of BigInt and other type in subtraction.
+1n / 1	TypeError: Invalid mix of BigInt and other type in division.
+1n % 1	TypeError: Invalid mix of BigInt and other type in remainder.
+1n ** 1	TypeError: Invalid mix of BigInt and other type in exponentiation.
+1n & 1	TypeError: Invalid mix of BigInt and other type in bitwise 'and' operation.
+1n | 1	TypeError: Invalid mix of BigInt and other type in bitwise 'or' operation.
+1n ^ 1	TypeError: Invalid mix of BigInt and other type in bitwise 'xor' operation.
+1n << 1	TypeError: Invalid mix of BigInt and other type in left shift operation.
+1n >> 1	TypeError: Invalid mix of BigInt and other type in signed right shift operation.
+1n >>> 1	TypeError: BigInt does not support >>> operator
+1 >>> 1n	TypeError: BigInt does not support >>> operator
+2n ** (2n ** 40n)	RangeError: Out of memory: BigInt generated from this operation is too big
+BigInt.asUintN(-1, 1n)	RangeError: number of bits cannot be negative
+BigInt.asUintN(2 ** 53, 1n)	RangeError: number of bits larger than (2 ** 53) - 1
+Object.defineProperty(Object.defineProperty({}, 'a', { value: 1 }), 'a', { configurable: true })	TypeError: Attempting to change configurable attribute of unconfigurable property.
+Object.defineProperty(Object.defineProperty({}, 'a', { value: 1 }), 'a', { enumerable: true })	TypeError: Attempting to change enumerable attribute of unconfigurable property.
+Object.defineProperty(Object.defineProperty({}, 'a', { value: 1 }), 'a', { get() {} })	TypeError: Attempting to change access mechanism for an unconfigurable property.
+Object.defineProperty(Object.defineProperty({}, 'a', { value: 1 }), 'a', { writable: true })	TypeError: Attempting to change writable attribute of unconfigurable property.
+Object.defineProperty(Object.defineProperty({}, 'a', { value: 1 }), 'a', { value: 2 })	TypeError: Attempting to change value of a readonly property.
+Object.defineProperty(Object.defineProperty({}, 'a', { get() {} }), 'a', { value: 2 })	TypeError: Attempting to change access mechanism for an unconfigurable property.
+Object.defineProperty(Object.defineProperty({}, 'a', { get() {} }), 'a', { get() {} })	TypeError: Attempting to change the getter of an unconfigurable property.
+Object.defineProperty(Object.defineProperty({}, 'a', { get() {} }), 'a', { set() {} })	TypeError: Attempting to change the setter of an unconfigurable property.
+Object.defineProperty(Object.defineProperty({}, 'a', { get() {} }), 'a', { enumerable: true })	TypeError: Attempting to change enumerable attribute of unconfigurable property.
+Object.defineProperty([], 'length', { get() {} })	TypeError: Attempting to change access mechanism for an unconfigurable property.
+Object.defineProperty([], 'length', { enumerable: true })	TypeError: Attempting to change enumerable attribute of unconfigurable property.
+Object.defineProperty([], 'length', { configurable: true })	TypeError: Attempting to change configurable attribute of unconfigurable property.
+Object.defineProperty(Object.freeze([1]), 'length', { value: 0 })	TypeError: Attempting to change value of a readonly property.
+Object.defineProperty(Object.freeze([1]), 'length', { writable: true })	TypeError: Attempting to change writable attribute of unconfigurable property.
+Object.defineProperty(Object.freeze([1]), 0, { value: 0 })	TypeError: Attempting to change value of a readonly property.
+Object.defineProperty(Object.preventExtensions([1]), 1, { value: 0 })	TypeError: Attempting to define property on object that is not extensible.
+Object.defineProperty(new Uint8Array(1), 0, { configurable: false })	TypeError: Attempting to store non-configurable property on a typed array at index: 0
+Object.defineProperty(new Uint8Array(1), 0, { enumerable: false })	TypeError: Attempting to store non-enumerable property on a typed array at index: 0
+Object.defineProperty(new Uint8Array(1), 0, { writable: false })	TypeError: Attempting to store non-writable property on a typed array at index: 0
+Object.defineProperty(new Uint8Array(1), 0, { get() {} })	TypeError: Attempting to store accessor property on a typed array at index: 0
+Object.defineProperty(new Uint8Array(1), 5, { value: 1 })	TypeError: Attempting to store out-of-bounds property on a typed array at index: 5
+Object.defineProperty(new Uint8Array(1), -1, { value: 1 })	TypeError: Attempting to store canonical numeric string property on a typed array
+Object.defineProperty(new Uint8Array(1), '1.5', { value: 1 })	TypeError: Attempting to store canonical numeric string property on a typed array
+Object.defineProperty(new Uint8Array(1), '-0', { value: 1 })	TypeError: Attempting to store canonical numeric string property on a typed array
+Object.defineProperty('abc', 0, {})	TypeError: Properties can only be defined on Objects.
+Object.defineProperty(new String('abc'), 0, { value: 'x' })	TypeError: Attempting to change value of a readonly property.
+Object.freeze(new Uint8Array(1))	TypeError: Attempting to store non-configurable property on a typed array at index: 0
+Object.seal(new Uint8Array(1))	TypeError: Attempting to store non-configurable property on a typed array at index: 0
+(() => { 'use strict'; Object.freeze([1])[1] = 2 })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; Object.preventExtensions([1])[1] = 2 })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; Object.preventExtensions([1])[5] = 2 })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; Object.preventExtensions({}).a = 2 })()	TypeError: Attempting to define property on object that is not extensible.
+(() => { 'use strict'; Object.freeze([1]).length = 0 })()	TypeError: Array length is not writable
+(() => { 'use strict'; Object.freeze([1]).pop() })()	TypeError: Unable to delete property.
+(() => { 'use strict'; Object.freeze([1]).shift() })()	TypeError: Unable to delete property.
+(() => { 'use strict'; Object.freeze([1]).unshift(1) })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; Object.freeze([1]).splice(0, 1) })()	TypeError: Unable to delete property.
+(() => { 'use strict'; Object.freeze([2, 1]).sort() })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; Object.freeze([2, 1]).reverse() })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; Object.freeze([2, 1]).fill(1) })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; Object.freeze([2, 1]).copyWithin(0, 1) })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; Object.freeze([]).push(2) })()	TypeError: Attempted to assign to readonly property.
+(() => { 'use strict'; Object.seal([1]).pop() })()	TypeError: Unable to delete property.
+Object.setPrototypeOf(1, 1)	TypeError: Prototype value can only be an object or null
+Object.setPrototypeOf(undefined, null)	TypeError: Cannot set prototype of undefined or null
+Object.setPrototypeOf({})	TypeError: Prototype value can only be an object or null
+Object.preventExtensions({}).__proto__ = {}	TypeError: Attempted to assign to readonly property.
+Object.getOwnPropertyDescriptor(Object.prototype, '__proto__').set.call(null, {})	TypeError: Object.prototype.__proto__ called on null or undefined
+new Map([[1, 1]]).getOrInsertComputed(1)	TypeError: Map.prototype.getOrInsertComputed requires the callback argument to be callable.
+new Map().getOrInsertComputed(1)	TypeError: Map.prototype.getOrInsertComputed requires the callback argument to be callable.
+new WeakMap().getOrInsert(1, 1)	TypeError: WeakMap keys must be objects or non-registered symbols
+new WeakMap().getOrInsertComputed({}, 1)	TypeError: WeakMap.prototype.getOrInsertComputed requires the callback argument to be callable.
+{ const s = Map.prototype.set; Map.prototype.set = 1; try { new Map([[1, 1]]) } finally { Map.prototype.set = s } }	TypeError: 'set' property of a Map should be callable.
+{ const s = Set.prototype.add; Set.prototype.add = 1; try { new Set([1]) } finally { Set.prototype.add = s } }	TypeError: 'add' property of a Set should be callable.
+{ const s = WeakMap.prototype.set; WeakMap.prototype.set = 1; try { new WeakMap([[1, 1]]) } finally { WeakMap.prototype.set = s } }	TypeError: 'set' property of a WeakMap should be callable.
+{ const s = WeakSet.prototype.add; WeakSet.prototype.add = 1; try { new WeakSet([1]) } finally { WeakSet.prototype.add = s } }	TypeError: 'add' property of a WeakSet should be callable.
+new WeakMap([1])	TypeError: WeakMap requires that an entry be an Object.
+Map.prototype.set.call({}, 1)	TypeError: Map operation called on non-Map object
+Map.prototype.delete.call({}, 1)	TypeError: Map operation called on non-Map object
+Map.prototype.clear.call([])	TypeError: Map operation called on non-Map object
+Map.prototype.entries.call([])	TypeError: Map operation called on non-Map object
+Map.prototype[Symbol.iterator].call([])	TypeError: Map operation called on non-Map object
+Map.prototype.getOrInsert.call({}, 1, 1)	TypeError: Map operation called on non-Map object
+Set.prototype.delete.call({}, 1)	TypeError: Set operation called on non-Set object
+Set.prototype.clear.call({})	TypeError: Set operation called on non-Set object
+Set.prototype.forEach.call({}, x => x)	TypeError: Set operation called on non-Set object
+Set.prototype.keys.call({})	TypeError: Set operation called on non-Set object
+Set.prototype.union.call({}, new Set())	TypeError: Set operation called on non-Set object
+Set.prototype.isSubsetOf.call({}, new Set())	TypeError: Set operation called on non-Set object
+new Set().intersection(1)	TypeError: Set operation expects first argument to be an object
+new Set().difference({ size: 1 })	TypeError: Set.prototype.difference expects other.has to be callable
+new Set().symmetricDifference({ size: 1, has() {} })	TypeError: Set.prototype.symmetricDifference expects other.keys to be callable
+new Set().isSubsetOf({ size: 1 })	TypeError: Set.prototype.isSubsetOf expects other.has to be callable
+new Set().isSupersetOf({ size: 1, has() {} })	TypeError: Set.prototype.isSupersetOf expects other.keys to be callable
+new Set().isDisjointFrom({ size: 1 })	TypeError: Set.prototype.isDisjointFrom expects other.has to be callable
+WeakMap.prototype.set.call({}, {}, 1)	TypeError: Called WeakMap function on a non-WeakMap object
+WeakMap.prototype.delete.call({}, 1)	TypeError: Called WeakMap function on a non-WeakMap object
+WeakSet.prototype.add.call({}, {})	TypeError: Called WeakSet function on a non-WeakSet object
+WeakMap.prototype.get.call(1, 1)	TypeError: Called WeakMap function on non-object
+WeakRef.prototype.deref.call(1)	TypeError: Called WeakRef function on non-object
+FinalizationRegistry.prototype.register.call({}, {}, 1)	TypeError: Called FinalizationRegistry function on a non-FinalizationRegistry object
+FinalizationRegistry.prototype.unregister.call({}, {})	TypeError: Called FinalizationRegistry function on a non-FinalizationRegistry object
+FinalizationRegistry(() => {})	TypeError: calling FinalizationRegistry constructor without new is invalid
+new FinalizationRegistry(() => {}).register({}, 1, 1)	TypeError: register requires an object or a non-registered symbol as the unregistration token
+new Set()[Symbol.iterator]().next.call({})	TypeError: %SetIteratorPrototype%.next requires that |this| be a Set Iterator instance
+'a'.matchAll(/./g).next.call({})	TypeError: %RegExpStringIteratorPrototype%.next requires |this| to be a RegExp String Iterator instance
+[1].values().map(x => x).next.call({})	TypeError: |this| should be an iterator helper
+Iterator.from({ next() {} }).next.call({})	TypeError: %WrapForValidIteratorPrototype%.next requires that |this| be a WrapForValidIteratorPrototype object
+''.matchAll.call(1, /a/)	TypeError: String.prototype.matchAll argument must not be a non-global regular expression
+'a'.replaceAll({ [Symbol.match]: true, flags: undefined }, 'x')	TypeError: String.prototype.replaceAll argument must not be a non-global regular expression
+'a'.matchAll({ [Symbol.match]: true, flags: null })	TypeError: String.prototype.matchAll argument must not be a non-global regular expression
+RegExp.prototype.exec.call(1)	TypeError: Builtin RegExp exec can only be called on a RegExp object
+RegExp.prototype[Symbol.search].call(1)	TypeError: RegExp.prototype.@@search requires that |this| be an Object
+RegExp.prototype[Symbol.matchAll].call(1)	TypeError: RegExp.prototype.@@matchAll requires that |this| be an Object
+Object.getOwnPropertyDescriptor(RegExp.prototype, 'global').get.call(1)	TypeError: The RegExp.prototype.global getter can only be called on a RegExp object
+Object.getOwnPropertyDescriptor(RegExp.prototype, 'ignoreCase').get.call({})	TypeError: The RegExp.prototype.ignoreCase getter can only be called on a RegExp object
+Object.getOwnPropertyDescriptor(RegExp.prototype, 'unicodeSets').get.call({})	TypeError: The RegExp.prototype.unicodeSets getter can only be called on a RegExp object
+Object.getOwnPropertyDescriptor(RegExp.prototype, 'hasIndices').get.call({})	TypeError: The RegExp.prototype.hasIndices getter can only be called on a RegExp object
+Object.getOwnPropertyDescriptor(RegExp.prototype, 'source').get.call(1)	TypeError: The RegExp.prototype.source getter can only be called on a RegExp object
+/a/.compile(/b/, 'g')	TypeError: Cannot supply flags when constructing one RegExp from another.
+RegExp.escape(1)	TypeError: RegExp.escape requires a string
+/a/.exec.call({}, 'a')	TypeError: Builtin RegExp exec can only be called on a RegExp object
+RegExp.prototype.test.call({ exec() { return 1 } }, 'a')	TypeError: The result of RegExp exec must be null or an object
+new RegExp({ [Symbol.match]: true, source: '(' })	SyntaxError: Invalid regular expression: missing )
+new RegExp('(?a)')	SyntaxError: Invalid regular expression: unrecognized character after (?
+new RegExp('(?<1>a)')	SyntaxError: Invalid regular expression: invalid group specifier name
+new RegExp('(?i-i:a)')	SyntaxError: Invalid regular expression: invalid regular expression modifier
+new RegExp('(?ii:a)')	SyntaxError: Invalid regular expression: invalid regular expression modifier
+new RegExp('(?-:a)')	SyntaxError: Invalid regular expression: invalid regular expression modifier
+new RegExp('a{1', 'u')	SyntaxError: Invalid regular expression: incomplete {} quantifier for Unicode pattern
+new RegExp('\\c', 'u')	SyntaxError: Invalid regular expression: invalid escaped character for Unicode pattern
+new RegExp('\\01', 'u')	SyntaxError: Invalid regular expression: invalid octal escape for Unicode pattern
+new RegExp('\\u{', 'u')	SyntaxError: Invalid regular expression: invalid Unicode code point \u{} escape
+new RegExp('\\u12', 'u')	SyntaxError: Invalid regular expression: invalid Unicode \u escape
+new RegExp('\\x1', 'u')	SyntaxError: Invalid regular expression: invalid escaped character for Unicode pattern
+new RegExp('[\\d-a]', 'u')	SyntaxError: Invalid regular expression: invalid range in character class for Unicode pattern
+new RegExp('[a-\\d]', 'u')	SyntaxError: Invalid regular expression: invalid range in character class for Unicode pattern
+new RegExp('[(]', 'v')	SyntaxError: Invalid regular expression: invalid class set character
+new RegExp('[a--b&&c]', 'v')	SyntaxError: Invalid regular expression: invalid operation in class set
+new RegExp('[^\\q{ab}]', 'v')	SyntaxError: Invalid regular expression: negated class set may contain strings
+new RegExp('[\\q{ab]', 'v')	SyntaxError: Invalid regular expression: invalid class set character
+new RegExp('[&&a]', 'v')	SyntaxError: Invalid regular expression: invalid operation in class set
+new RegExp('(?<a>a)\\k')	SyntaxError: Invalid regular expression: invalid \k<> named backreference
+new RegExp('(?<a>a)\\k<b>')	SyntaxError: Invalid regular expression: invalid \k<> named backreference
+new RegExp('(?=a)*', 'u')	SyntaxError: Invalid regular expression: nothing to repeat
+new RegExp('(?!a){2}', 'u')	SyntaxError: Invalid regular expression: nothing to repeat
+new RegExp('}', 'u')	SyntaxError: Invalid regular expression: unmatched ] or } bracket for Unicode pattern
+new RegExp('\\p{Script=x}', 'u')	SyntaxError: Invalid regular expression: invalid property expression
+new RegExp('\\p', 'u')	SyntaxError: Invalid regular expression: invalid property expression
+new RegExp('\\P{Lu', 'u')	SyntaxError: Invalid regular expression: invalid property expression
+new RegExp('(?:')	SyntaxError: Invalid regular expression: missing )
+new RegExp('(?')	SyntaxError: Invalid regular expression: unrecognized character after (?
+new RegExp('a|*')	SyntaxError: Invalid regular expression: nothing to repeat
+new RegExp('+')	SyntaxError: Invalid regular expression: nothing to repeat
+new RegExp('?')	SyntaxError: Invalid regular expression: nothing to repeat
+new RegExp('^*')	SyntaxError: Invalid regular expression: nothing to repeat
+new RegExp('\\b+')	SyntaxError: Invalid regular expression: nothing to repeat
+Function.prototype.toString.call(new Proxy({}, {}))	TypeError: Type error
+Function.prototype.bind.call(undefined)	TypeError: |this| is not a function inside Function.prototype.bind
+Function.prototype.arguments	TypeError: 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+(() => {}).caller	TypeError: 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+(() => {}).arguments	TypeError: 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+(function () { 'use strict' }).caller	TypeError: 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+Reflect.construct(1, [])	TypeError: Reflect.construct requires the first argument be a constructor
+Reflect.construct(function () {}, [], () => {})	TypeError: Reflect.construct requires the third argument be a constructor if present
+Reflect.apply(1, null, [])	TypeError: Reflect.apply requires the first argument be a function
+Reflect.apply({}, null, [])	TypeError: Reflect.apply requires the first argument be a function
+Reflect.getOwnPropertyDescriptor(undefined, 'a')	TypeError: Reflect.getOwnPropertyDescriptor requires the first argument be an object
+new Array(NaN)	RangeError: Array length must be a positive integer of safe magnitude.
+new Array('a', 'b').length = 'x'	RangeError: Invalid array length
+[].concat.call(undefined)	TypeError: Array.prototype.concat requires that |this| not be null or undefined
+Array.of.call(function () { return Object.freeze({}) }, 1)	TypeError: Attempting to define property on object that is not extensible.
+Array.from.call(1, [1], 1)	TypeError: Array.from requires that the second argument, when provided, be a function
+Array.from([1], null)	TypeError: Array.from requires that the second argument, when provided, be a function
+Array.from([1], {})	TypeError: Array.from requires that the second argument, when provided, be a function
+[].toSpliced.call({ length: 2 ** 53 - 1 }, 0, 0, 1)	TypeError: Array length exceeds 2**53 - 1
+[].splice.call({ length: 2 ** 53 - 1 }, 0, 0, 1)	TypeError: Splice cannot produce an array of length larger than (2 ** 53) - 1
+[].unshift.call({ length: 2 ** 53 - 1 }, 1)	TypeError: unshift cannot produce an array of length larger than (2 ** 53) - 1
+[1].with(-2, 1)	RangeError: Array index out of range
+[].findLast.call(null, x => x)	TypeError: Array.prototype.findLast requires that |this| not be null or undefined
+[].every.call(null, x => x)	TypeError: Array.prototype.every requires that |this| not be null or undefined
+[].some.call(null, x => x)	TypeError: Array.prototype.some requires that |this| not be null or undefined
+[].filter.call(null, x => x)	TypeError: Array.prototype.filter requires that |this| not be null or undefined
+[].reduce.call(null, x => x)	TypeError: Array.prototype.reduce requires that |this| not be null or undefined
+[].reduceRight.call(null, x => x)	TypeError: Array.prototype.reduceRight requires that |this| not be null or undefined
+[].reduceRight(1)	TypeError: Array.prototype.reduceRight callback must be a function
+[].find.call(null, x => x)	TypeError: Array.prototype.find requires that |this| not be null or undefined
+[].findIndex.call(null, x => x)	TypeError: Array.prototype.findIndex requires that |this| not be null or undefined
+[].flatMap.call(null, x => x)	TypeError: Array.prototype.flatMap requires that |this| not be null or undefined
+[].copyWithin.call(null)	TypeError: Array.prototype.copyWithin requires that |this| not be null or undefined
+[].toReversed.call(null)	TypeError: Array.prototype.toReversed requires that |this| not be null or undefined
+[].toSorted.call(null)	TypeError: Array.prototype.toSorted requires that |this| not be null or undefined
+[].toSpliced.call(null)	TypeError: Array.prototype.toSpliced requires that |this| not be null or undefined
+[].with.call(null)	TypeError: Array.prototype.with requires that |this| not be null or undefined
+new Uint8Array(1).forEach()	TypeError: TypedArray.prototype.forEach callback must be a function
+new Uint8Array(1).every()	TypeError: TypedArray.prototype.every callback must be a function
+new Uint8Array(1).some(1)	TypeError: TypedArray.prototype.some callback must be a function
+new Uint8Array(1).filter()	TypeError: TypedArray.prototype.filter callback must be a function
+new Uint8Array(1).find()	TypeError: TypedArray.prototype.find callback must be a function
+new Uint8Array(1).findIndex()	TypeError: TypedArray.prototype.findIndex callback must be a function
+new Uint8Array(1).findLast()	TypeError: TypedArray.prototype.findLast callback must be a function
+new Uint8Array(1).findLastIndex()	TypeError: TypedArray.prototype.findLastIndex callback must be a function
+new Uint8Array(1).reduce()	TypeError: TypedArray.prototype.reduce callback must be a function
+new Uint8Array(1).reduceRight()	TypeError: TypedArray.prototype.reduceRight callback must be a function
+new Uint8Array(0).reduceRight((a, b) => a)	TypeError: TypedArray.prototype.reduceRight of empty array with no initial value
+new Uint8Array(1).toSorted(1)	TypeError: TypedArray.prototype.toSorted requires the comparator argument to be a function or undefined
+new Uint8Array(1).at.call([])	TypeError: Receiver should be a typed array view
+new Uint8Array(1).join.call([])	TypeError: Receiver should be a typed array view
+new Uint8Array(1).map.call([], x => x)	TypeError: Receiver should be a typed array view
+new Uint8Array(1).forEach.call([], x => x)	TypeError: Receiver should be a typed array view
+new Uint8Array(1).set.call([], [])	TypeError: Receiver should be a typed array view
+new Uint8Array(1).slice.call([])	TypeError: Receiver should be a typed array view
+new Uint8Array(1).sort.call([])	TypeError: Receiver should be a typed array view
+new Uint8Array(1).keys.call([])	TypeError: Receiver should be a typed array view
+new Uint8Array(1).indexOf.call([])	TypeError: Receiver should be a typed array view
+new Uint8Array(1).with.call([], 0, 1)	TypeError: Receiver should be a typed array view
+new Uint8Array(1).toLocaleString.call([])	TypeError: Receiver should be a typed array view
+Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'length').get.call([])	TypeError: Receiver should be a typed array view
+Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'buffer').get.call([])	TypeError: Receiver should be a typed array view
+Uint8Array.of.call(1, 1)	TypeError: TypedArray.of requires |this| to be a constructor
+Uint8Array.from.call(Array, [1])	TypeError: Receiver should be a typed array view
+Uint8Array.from.call(function () { return new Uint8Array(0) }, [1])	TypeError: TypedArray.from constructed typed array of insufficient length
+{ class U extends Uint8Array { static get [Symbol.species]() { return function () { return new Uint8Array(0) } } }; new U(2).map(x => x) }	TypeError: TypedArray.prototype.slice constructed typed array of insufficient length
+{ class A extends Array { static get [Symbol.species]() { return 1 } }; new A(2).map(x => x) }	TypeError: Species construction did not get a valid constructor
+{ class P extends Promise { static get [Symbol.species]() { return 1 } }; P.resolve().then() }	TypeError: |this|.constructor[Symbol.species] is not a constructor
+{ class A extends Array { static get [Symbol.species]() { return {} } }; new A(2).map(x => x) }	TypeError: Species construction did not get a valid constructor
+{ const p = Promise.resolve(); p.constructor = 1; p.then() }	TypeError: |this|.constructor is not an Object or undefined
+{ const a = []; a.constructor = 1; a.map(x => x) }	TypeError: Species construction did not get a valid constructor
+new Uint8Array(1).subarray(0).with(0, Symbol())	TypeError: Cannot convert a symbol to a number
+new Uint8Array({ length: 2 ** 53 })	RangeError: Out of memory
+new Uint8Array([Symbol()])	TypeError: Cannot convert a symbol to a number
+new ArrayBuffer(1).slice.call(new SharedArrayBuffer(1))	TypeError: Receiver must be ArrayBuffer
+new SharedArrayBuffer(1).slice.call(new ArrayBuffer(1))	TypeError: Receiver must be SharedArrayBuffer
+new ArrayBuffer(Symbol())	TypeError: Cannot convert a symbol to a number
+new ArrayBuffer(1n)	TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+new ArrayBuffer(8, { maxByteLength: -1 })	RangeError: maxByteLength cannot be negative
+SharedArrayBuffer(1)	TypeError: calling ArrayBuffer constructor without new is invalid
+new SharedArrayBuffer(-1)	RangeError: length cannot be negative
+new SharedArrayBuffer(8, { maxByteLength: 1 })	RangeError: ArrayBuffer length exceeds maxByteLength option
+new SharedArrayBuffer(8).grow(9)	TypeError: SharedArrayBuffer is not growable
+ArrayBuffer.prototype.resize.call({})	TypeError: Receiver must be ArrayBuffer
+ArrayBuffer.prototype.transfer.call({})	TypeError: Receiver must be ArrayBuffer
+new ArrayBuffer(8).transfer(-1)	RangeError: newLength cannot be negative
+{ const b = new ArrayBuffer(8, { maxByteLength: 16 }); b.transfer(); b.resize(1) }	TypeError: Receiver is detached
+{ const b = new ArrayBuffer(8); b.transfer(); b.transfer() }	TypeError: Receiver is detached
+{ const b = new ArrayBuffer(8); const d = new DataView(b); b.transfer(); d.getInt8(0) }	TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+{ const b = new ArrayBuffer(8); const d = new DataView(b); b.transfer(); d.setInt8(0, 1) }	TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+{ const b = new ArrayBuffer(8); const d = new DataView(b); b.transfer(); d.byteLength }	TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+{ const b = new ArrayBuffer(8); const d = new DataView(b); b.transfer(); d.byteOffset }	TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+{ const b = new ArrayBuffer(8); const u = new Uint8Array(b); b.transfer(); u.map(x => x) }	TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+{ const b = new ArrayBuffer(8); const u = new Uint8Array(b); b.transfer(); u.slice() }	TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+{ const b = new ArrayBuffer(8); const u = new Uint8Array(b); b.transfer(); u.set([1]) }	TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+{ const b = new ArrayBuffer(8); const u = new Uint8Array(b); b.transfer(); new Uint8Array(u) }	TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+{ const b = new ArrayBuffer(8); const u = new Uint8Array(b); b.transfer(); [...u] }	TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+{ const b = new ArrayBuffer(8); const u = new Int32Array(b); b.transfer(); Atomics.load(u, 0) }	TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+new DataView(new ArrayBuffer(8), -1)	RangeError: byteOffset cannot be negative
+new DataView(new ArrayBuffer(8), 0, -1)	RangeError: byteLength cannot be negative
+new DataView()	TypeError: DataView constructor requires at least one argument.
+new DataView(new ArrayBuffer(8)).setBigInt64(0, 1)	TypeError: Invalid argument type in ToBigInt operation
+new DataView(new ArrayBuffer(8)).getInt8.call(new Uint8Array(1))	TypeError: Receiver of DataView method must be a DataView
+Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer').get.call({})	TypeError: DataView.prototype.buffer expects |this| to be a DataView object
+Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength').get.call({})	TypeError: DataView.prototype.byteLength expects |this| to be a DataView object
+Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset').get.call(1)	TypeError: DataView.prototype.byteOffset expects |this| to be a DataView object
+new Uint8Array(new ArrayBuffer(4), -1)	RangeError: byteOffset cannot be negative
+new Uint8Array(new ArrayBuffer(4), 0, -1)	RangeError: length cannot be negative
+new Uint16Array(new ArrayBuffer(4), 0, 5)	RangeError: Length out of range of buffer
+new Uint16Array(new ArrayBuffer(4), 6)	RangeError: Length out of range of buffer
+new Float64Array(new ArrayBuffer(4))	RangeError: ArrayBuffer length minus the byteOffset is not a multiple of the element size
+Atomics.store(new Int32Array(1), 5, 0)	RangeError: Access index out of bounds for atomic access.
+Atomics.load(new Int32Array(1), -1)	RangeError: accessIndex cannot be negative
+Atomics.load(new Int32Array(1), 1.5)	RangeError: Access index out of bounds for atomic access.
+Atomics.isLockFree(Symbol())	TypeError: Cannot convert a symbol to a number
+Atomics.notify(new Int32Array(1), 5)	RangeError: Access index out of bounds for atomic access.
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 5, 0)	RangeError: Access index out of bounds for atomic access.
+Atomics.compareExchange(1)	TypeError: Argument needs to be a typed array.
+Atomics.pause('a')	TypeError: Atomics.pause argument needs to be either undefined or integer number
+Uint8Array.fromBase64('a')	SyntaxError: Uint8Array.fromBase64 requires a valid base64 string
+Uint8Array.fromBase64('aa', { lastChunkHandling: 'x' })	TypeError: Uint8Array.fromBase64 requires that lastChunkHandling be "loose", "strict", or "stop-before-partial"
+Uint8Array.fromBase64('aa', { lastChunkHandling: 'strict' })	SyntaxError: Uint8Array.fromBase64 requires a valid base64 string
+Uint8Array.fromBase64('aa', { alphabet: 1 })	TypeError: Uint8Array.fromBase64 requires that alphabet be "base64" or "base64url"
+Uint8Array.fromBase64('aa', { lastChunkHandling: 1 })	TypeError: Uint8Array.fromBase64 requires that lastChunkHandling be "loose", "strict", or "stop-before-partial"
+Uint8Array.fromBase64('aa', 1)	TypeError: Uint8Array.fromBase64 requires that options be an object
+new Uint8Array(1).toBase64(1)	TypeError: Uint8Array.prototype.toBase64 requires that options be an object
+new Uint8Array(1).toBase64({ alphabet: 'x' })	TypeError: Uint8Array.prototype.toBase64 requires that alphabet be "base64" or "base64url"
+new Uint8Array(1).toBase64.call([])	TypeError: Uint8Array.prototype.toBase64 requires that |this| be a Uint8Array
+new Uint8Array(1).toHex.call([])	TypeError: Uint8Array.prototype.toHex requires that |this| be a Uint8Array
+new Uint8Array(1).setFromBase64(1)	TypeError: Uint8Array.prototype.setFromBase64 requires a string
+new Uint8Array(1).setFromBase64('*')	SyntaxError: Uint8Array.prototype.setFromBase64 requires a valid base64 string
+new Uint8Array(1).setFromHex(1)	TypeError: Uint8Array.prototype.setFromHex requires a string
+new Uint8Array(1).setFromHex('a')	SyntaxError: Uint8Array.prototype.setFromHex requires a string of even length
+new Uint8Array(1).setFromHex('zz')	SyntaxError: Uint8Array.prototype.setFromHex requires a string containing only "0123456789abcdefABCDEF"
+new Uint8Array(1).setFromHex.call([], 'aa')	TypeError: Uint8Array.prototype.setFromHex requires that |this| be a Uint8Array
+new Uint8Array(1).setFromBase64.call([], 'aa')	TypeError: Uint8Array.prototype.setFromBase64 requires that |this| be a Uint8Array
+Number.prototype.toFixed.call({})	TypeError: thisNumberValue called on incompatible object
+Number.prototype.toString.call(null)	TypeError: thisNumberValue called on incompatible object
+Number.prototype.toString.call(undefined)	TypeError: thisNumberValue called on incompatible undefined
+Number.prototype.toString.call(true)	TypeError: thisNumberValue called on incompatible boolean
+Number.prototype.toString.call(Symbol())	TypeError: thisNumberValue called on incompatible symbol
+Number.prototype.toString.call(1n)	TypeError: thisNumberValue called on incompatible bigint
+Number.prototype.toPrecision.call('a')	TypeError: thisNumberValue called on incompatible string
+Number.prototype.toExponential.call([])	TypeError: thisNumberValue called on incompatible object
+Number.prototype.toLocaleString.call('a')	TypeError: thisNumberValue called on incompatible string
+Symbol.for(Symbol())	TypeError: Cannot convert a symbol to a string
+Symbol(Symbol())	TypeError: Cannot convert a symbol to a string
+Symbol.prototype[Symbol.toPrimitive].call({})	TypeError: Symbol.prototype.valueOf requires that |this| be a symbol or a symbol object
+Date.prototype.valueOf.call(1)	TypeError: Type error
+Date.prototype.setHours.call({}, 1)	TypeError: Type error
+Date.prototype.toLocaleString.call({})	TypeError: Type error
+Date.prototype.toUTCString.call(1)	TypeError: Type error
+Date.prototype.getYear.call({})	TypeError: Type error
+Date.prototype.toJSON.call({})	TypeError: toISOString is not a function
+new Date(Symbol())	TypeError: Cannot convert a symbol to a number
+Error.prototype.toString.call(undefined)	TypeError: Type error
+Math.sumPrecise([1n])	TypeError: Math.sumPrecise was passed a non-number
+Math.sumPrecise(['a'])	TypeError: Math.sumPrecise was passed a non-number
+Iterator.prototype.toArray.call(1)	TypeError: Iterator.prototype.toArray requires that |this| be an Object.
+Iterator.prototype.reduce.call({}, 1)	TypeError: Iterator.prototype.reduce reducer argument must be a function.
+[1].values().reduce()	TypeError: Iterator.prototype.reduce reducer argument must be a function.
+[1].values().some()	TypeError: Iterator.prototype.some callback must be a function.
+[1].values().every(1)	TypeError: Iterator.prototype.every callback must be a function.
+[1].values().find()	TypeError: Iterator.prototype.find callback must be a function.
+[1].values().filter()	TypeError: Iterator.prototype.filter callback must be a function.
+[1].values().flatMap()	TypeError: Iterator.prototype.flatMap callback must be a function.
+[1].values().take()	RangeError: Iterator.prototype.take argument must not be NaN.
+[1].values().drop()	RangeError: Iterator.prototype.drop argument must not be NaN.
+[1].values().drop(NaN)	RangeError: Iterator.prototype.drop argument must not be NaN.
+[1].values().take(Symbol())	TypeError: Cannot convert a symbol to a number
+Iterator.prototype[Symbol.toStringTag] = 1	TypeError: SetterThatIgnoresPrototypeProperties was called on a home object.
+Iterator.prototype.constructor = 1	TypeError: SetterThatIgnoresPrototypeProperties was called on a home object.
+Iterator.concat({})	TypeError: Iterator.concat expects all arguments to be iterable
+Iterator.from({ [Symbol.iterator]() { return 1 } })	TypeError: Iterator is not an object
+[1].values().flatMap(x => 'ab').next()	TypeError: GetIteratorFlattenable expects its first argument to be an object
+{ const i = [1, 2].values().map(() => i.next()); i.next() }	TypeError: Generator is executing
+Promise.race.call(1)	TypeError: |this| is not an object
+Promise.try.call(1)	TypeError: |this| is not an object
+Promise.reject.call(1)	TypeError: |this| is not an object
+Promise.any.call(1)	TypeError: |this| is not an object
+Promise.allSettled.call(undefined)	TypeError: |this| is not an object
+Promise.all.call(function (f) { f(1, 1) }, [])	TypeError: executor did not take a resolve function
+Promise.all.call(function (f) { f(() => {}, () => {}); f(() => {}, () => {}) }, [])	TypeError: resolve function is already set
+Promise.resolve.call(function () {}, 1)	TypeError: executor did not take a resolve function
+Promise.resolve.call(() => {}, 1)	TypeError: argument is not a constructor
+Promise.prototype.then.call(undefined)	TypeError: |this| is not a Promise
+Promise.prototype.finally.call({})	TypeError: |this|.then is not a function
+Object.groupBy([1])	TypeError: Object.groupBy requires that the second argument must be a function
+Object.groupBy(undefined, x => x)	TypeError: Object.groupBy requires that the first argument not be null or undefined
+Object.fromEntries([[1, 2], 3])	TypeError: Object.fromEntries requires the first iterable parameter yields objects
+Object.create(null, { a: 1 })	TypeError: Property description must be an object.
+Object.entries(undefined)	TypeError: Object.entries requires that input parameter not be null or undefined
+encodeURI('\ud800')	URIError: String contained an illegal UTF-16 sequence.
+decodeURI('%E0%A4%A')	URIError: URI error
+decodeURIComponent('%ff')	URIError: URI error
+escape(Symbol())	TypeError: Cannot convert a symbol to a string
+parseFloat(Symbol())	TypeError: Cannot convert a symbol to a string
+Proxy.revocable(1, {})	TypeError: A Proxy's 'target' should be an Object
+Proxy.revocable({}, 1)	TypeError: A Proxy's 'handler' should be an Object
+Proxy.revocable()	TypeError: Proxy.revocable needs to be called with two arguments: the target and the handler
+new Proxy({}, null)	TypeError: A Proxy's 'handler' should be an Object
+{ const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); new Proxy(proxy, {}); proxy.x() }	TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+{ const { proxy, revoke } = Proxy.revocable(class {}, {}); revoke(); new proxy() }	TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+Object.getOwnPropertyDescriptor(new Proxy({}, { getOwnPropertyDescriptor: () => ({ value: 1, configurable: false }) }), 'a')	TypeError: Result from 'getOwnPropertyDescriptor' can't be non-configurable when the 'target' doesn't have it as an own property or if it is a configurable own property on 'target'
+Object.getOwnPropertyDescriptor(new Proxy(Object.preventExtensions({ a: 1 }), { getOwnPropertyDescriptor: () => undefined }), 'a')	TypeError: When 'getOwnPropertyDescriptor' returns undefined, the 'target' of a Proxy should be extensible
+Object.getOwnPropertyDescriptor(new Proxy(Object.preventExtensions({}), { getOwnPropertyDescriptor: () => ({ value: 1, configurable: true }) }), 'a')	TypeError: Result from 'getOwnPropertyDescriptor' fails the IsCompatiblePropertyDescriptor test
+Object.getOwnPropertyDescriptor(new Proxy({ a: 1 }, { getOwnPropertyDescriptor: () => ({ value: 1, configurable: false }) }), 'a')	TypeError: Result from 'getOwnPropertyDescriptor' can't be non-configurable when the 'target' doesn't have it as an own property or if it is a configurable own property on 'target'
+Object.defineProperty(new Proxy({}, { defineProperty: () => true }), 'a', { configurable: false, value: 1 })	TypeError: Proxy's 'defineProperty' trap returned true for a non-configurable field even though getOwnPropertyDescriptor of the Proxy's target returned undefined
+Object.defineProperty(new Proxy({ a: 1 }, { defineProperty: () => true }), 'a', { configurable: false, value: 1 })	TypeError: Proxy's 'defineProperty' trap did not define a non-configurable property on its target even though the input descriptor to the trap said it must do so
+Object.defineProperty(new Proxy(Object.freeze({ a: 1 }), { defineProperty: () => true }), 'a', { value: 2 })	TypeError: Proxy's 'defineProperty' trap did not define a property on its target that is compatible with the trap's input descriptor
+Object.defineProperty(new Proxy(Object.defineProperty({}, 'a', { value: 1, writable: true }), { defineProperty: () => true }), 'a', { value: 1, writable: false })	TypeError: Proxy's 'defineProperty' trap returned true for a non-writable input descriptor when the target's property is non-configurable and writable
+new Proxy(Object.defineProperty({}, 'a', { get: undefined, set: undefined }), { get: () => 2 }).a	TypeError: Proxy handler's 'get' result of a non-configurable accessor property without a getter should be undefined
+new Proxy(Object.defineProperty({}, 'a', { get: () => 1 }), { set: () => true }).a = 1	TypeError: Proxy handler's 'set' method on a non-configurable accessor property without a setter should return false
+'a' in new Proxy(Object.preventExtensions({ a: 1 }), { has: () => false })	TypeError: Proxy 'has' must return 'true' for a non-extensible 'target' object with a configurable property
+delete new Proxy(Object.preventExtensions({ a: 1 }), { deleteProperty: () => true }).a	TypeError: Proxy handler's 'deleteProperty' method should return false when the target has property and is not extensible
+Object.isExtensible(new Proxy(Object.preventExtensions({}), { isExtensible: () => true }))	TypeError: Proxy object's 'isExtensible' trap returned true when the target is non-extensible. It should have returned false
+Reflect.setPrototypeOf(new Proxy(Object.preventExtensions({}), { setPrototypeOf: () => true }), {})	TypeError: Proxy 'setPrototypeOf' trap returned true when its target is non-extensible and the new prototype value is not the same as the current prototype value. It should have returned false
+(function* () {})().throw.call({})	TypeError: |this| should be a generator
+(function* () {})().return.call(1)	TypeError: |this| should be a generator
+{ const g = (function* () { g.return() })(); g.next() }	TypeError: Generator is executing
+class C2 extends Object { constructor() { super.x } }; new C2()	ReferenceError: 'super()' must be called in derived constructor before accessing |this| or returning non-object.
+class C3 extends Object { constructor() { super(); return 1 } }; new C3()	TypeError: Cannot return a non-object type in the constructor of a derived class C3.
+class C5 extends C5 {}	ReferenceError: Cannot access 'C5' before initialization.
+new DisposableStack().adopt(1)	TypeError: DisposableStack.prototype.adopt requires that onDispose argument be a callable
+new DisposableStack().use({})	TypeError: @@dispose must not be undefined or null
+new DisposableStack().use({ [Symbol.dispose]: 1 })	TypeError: @@dispose must be callable
+{ const s = new DisposableStack(); s.dispose(); s.defer(() => {}) }	ReferenceError: DisposableStack.prototype.defer requires that |this| be a pending DisposableStack object
+{ const s = new DisposableStack(); s.dispose(); s.adopt(1, () => {}) }	ReferenceError: DisposableStack.prototype.adopt requires that |this| be a pending DisposableStack object
+{ const s = new DisposableStack(); s.dispose(); s.move() }	ReferenceError: DisposableStack.prototype.move requires that |this| be a pending DisposableStack object
+DisposableStack.prototype.dispose.call({})	TypeError: DisposableStack.prototype.dispose requires that |this| be a DisposableStack object
+DisposableStack.prototype.use.call({}, null)	TypeError: DisposableStack.prototype.use requires that |this| be a DisposableStack object
+AsyncDisposableStack()	TypeError: calling AsyncDisposableStack constructor without new is invalid
+new AsyncDisposableStack().use(1)	TypeError: Disposable value must be an object
+AsyncDisposableStack.prototype.use.call({}, null)	TypeError: AsyncDisposableStack.prototype.use requires that |this| be a AsyncDisposableStack object
+String(Object.create(null))	TypeError: No default value
+Number({ valueOf() { return {} }, toString() { return {} } })	TypeError: No default value
+Object(1n) + 1	TypeError: Invalid mix of BigInt and other type in addition.
+[Symbol()] + ''	TypeError: Cannot convert a symbol to a string
+[Symbol()].join()	TypeError: Cannot convert a symbol to a string
+Array(3).join(Symbol())	TypeError: Cannot convert a symbol to a string
+({ [Symbol.toPrimitive]: 1 }) * 1	TypeError: Symbol.toPrimitive is not a function, undefined, or null
+({ [Symbol.toPrimitive]: {} }) + 1	TypeError: Symbol.toPrimitive is not a function, undefined, or null
+Object.defineProperty(new Uint8Array(1), 2147483648, { value: 1 })	TypeError: Attempting to store out-of-bounds property on a typed array at index: 2147483648
+Object.defineProperty(new Uint8Array(1), 4294967296, { value: 1 })	TypeError: Attempting to store out-of-bounds property on a typed array at index: 4294967296
+Object.defineProperty(new Uint8Array(1), 1e16, { value: 1 })	TypeError: Attempting to store out-of-bounds property on a typed array at index: 10000000000000000
+Object.defineProperty(new Uint8Array(1), 1e20, { value: 1 })	TypeError: Attempting to store canonical numeric string property on a typed array
+Object.defineProperty(Object.freeze([1, , 3]), 1, { value: 1 })	TypeError: Attempting to define property on object that is not extensible.
+Object.defineProperty(Object.freeze([1]), 5, { value: 1 })	TypeError: Attempting to define numeric property on array with non-writable length property.
+Object.defineProperty(Object.freeze([1]), 3000000000, { value: 1 })	TypeError: Attempting to define numeric property on array with non-writable length property.
+Object.defineProperty(Object.defineProperty([1], 'length', { writable: false }), 1, { value: 1, writable: true, enumerable: true, configurable: true })	TypeError: Attempting to define numeric property on array with non-writable length property.
+Reflect.defineProperty(Object.freeze([]), 0, { value: 1 })	no error
+Object.defineProperty(Object.defineProperty({}, 'a', { get() {}, set(v) {} }), 'a', { get() {}, set(v) {} })	TypeError: Attempting to change the setter of an unconfigurable property.
+new Uint8Array(1).set(new BigInt64Array(5), 9)	RangeError: Range consisting of offset and length are out of bounds
+new Uint8Array(0).set(new BigInt64Array(1))	RangeError: Range consisting of offset and length are out of bounds
+Object.getOwnPropertyDescriptor(new Proxy(Object.defineProperty({}, 'a', { value: 1, writable: true }), { getOwnPropertyDescriptor() { return { value: 1, configurable: false, writable: false } } }), 'a')	TypeError: Result from 'getOwnPropertyDescriptor' can't be non-configurable and non-writable when the target's property is writable
+Uint8Array.fromHex('\u00e9')	SyntaxError: Uint8Array.fromHex requires a string of even length
+Uint8Array.fromHex('\u00e90')	SyntaxError: Uint8Array.prototype.fromHex requires a string containing only "0123456789abcdefABCDEF"
+new Uint8Array(0).setFromHex('\u00e9')	SyntaxError: Uint8Array.prototype.setFromHex requires a string of even length
+new Uint8Array(1).setFromHex('\u00e90')	SyntaxError: Uint8Array.prototype.setFromHex requires a string containing only "0123456789abcdefABCDEF"
+(() => { const name = Reflect.construct.name; delete Reflect.construct.name; try { Reflect.construct(Object, 1) } finally { Object.defineProperty(Reflect.construct, 'name', { value: name, configurable: true }) } })()	TypeError: Reflect.construct requires the second argument be an object
+Object.defineProperty(new Proxy(Object.defineProperty({}, 'a', { value: 1, writable: true }), { defineProperty() { return true } }), 'a', { configurable: true })	TypeError: Proxy's 'defineProperty' trap did not define a property on its target that is compatible with the trap's input descriptor
+Object.defineProperty(new Proxy(Object.defineProperty({}, 'a', { value: 1, writable: true }), { defineProperty() { return true } }), 'a', { value: 2 })	no error
+Object.defineProperty(new Proxy(Object.defineProperty({}, 'a', { value: 1, writable: true }), { defineProperty() { return true } }), 'a', { writable: true })	no error
+Object.defineProperty(new Proxy(Object.defineProperty({}, 'a', { value: 1, writable: true }), { defineProperty() { return true } }), 'a', { writable: false })	TypeError: Proxy's 'defineProperty' trap returned true for a non-writable input descriptor when the target's property is non-configurable and writable
+Object.defineProperty(new String('abc'), 0, { value: 'a', configurable: true })	TypeError: Attempting to change configurable attribute of unconfigurable property.
+Object.defineProperty(new String('abc'), 0, { value: 'a', writable: true })	TypeError: Attempting to change writable attribute of unconfigurable property.
+Object.defineProperty(new String('abc'), 0, { value: 'a', enumerable: false })	TypeError: Attempting to change enumerable attribute of unconfigurable property.

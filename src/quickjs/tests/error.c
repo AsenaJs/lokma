@@ -1012,7 +1012,7 @@ static void describes_an_error_for_rust(void)
         { "new URIError('')", 6 }, { "new AggregateError([])", 7 }, { "new (class A extends RangeError {})('')", 2 },
         { "(() => { try { (function f() { f() })() } catch (e) { e.message = 'changed'; return e } })()", 253 },
         { "(() => { try { (function f() { f() })() } catch (e) { e.stack; return e } })()", 253 },
-        { "new RangeError('Maximum call stack size exceeded')", 2 }, { "new RangeError('Out of memory')", 2 }, { "new InternalError('out of memory')", 0 },
+        { "new RangeError('Maximum call stack size exceeded.')", 2 }, { "new RangeError('Out of memory')", 2 }, { "new InternalError('out of memory')", 0 },
         { "Object.setPrototypeOf(new AggregateError([]), null)", 7 }, { "Object.setPrototypeOf(new Error(''), AggregateError.prototype)", 0 },
         { "(() => { Error.stackTraceLimit = 0; const e = new TypeError(''); Error.stackTraceLimit = 10; return Object.setPrototypeOf(e, null) })()", 5 },
     };

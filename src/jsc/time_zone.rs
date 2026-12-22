@@ -1,0 +1,164 @@
+//! Time zones by name for SQL and `Bun.cron`, from the zone files of the system.
+//!
+//! A `TimeZoneID` counts the zones in the order in which they were asked for. The zones stay for as long as the process
+//! runs. `Date` does not come here: it asks the C library, which goes by `TZ`. The zone of the process is the one that the
+//! C library would take.
+
+use bun_core::strings;
+use bun_paths::Path;
+use bun_sys::{Fd, File};
+use bun_threading::RwLock;
+use bun_time_zone::{Date, Zone, is_name, weekday_of_day};
+
+use crate::GregorianDateTime;
+
+const DAY: i64 = 24 * 60 * 60;
+/// `Date` knows no time further from 1970, in milliseconds.
+const LAST: i64 = 8_640_000_000_000_000;
+
+const FOLDER: &[u8] = if cfg!(target_vendor = "apple") {
+    b"/var/db/timezone/zoneinfo"
+} else {
+    b"/usr/share/zoneinfo"
+};
+const SYSTEM_ZONE: &[u8] = b"/etc/localtime";
+
+/// Other spellings of all files, and files that name no zone.
+const NOT_ZONES: [&[u8]; 5] = [b"posix", b"right", b"posixrules", b"localtime", b"factory"];
+/// These work without files too.
+const UTC_NAMES: [&[u8]; 6] = [b"utc", b"z", b"gmt", b"etc/utc", b"etc/gmt", b"zulu"];
+
+struct Known {
+    /// In lower case. Empty for the zone that the system is set to.
+    name: Vec<u8>,
+    id: u32,
+    zone: Zone,
+}
+
+static KNOWN: RwLock<Vec<&'static Known>> = RwLock::new(Vec::new());
+
+fn read(path: &[u8]) -> Option<Zone> {
+    Zone::parse(&File::read_from(Fd::cwd(), path).ok()?)
+}
+
+/// The zone file with this name, however its letters are written.
+fn read_named(name: &[u8]) -> Option<Zone> {
+    let first = strings::split(name, b"/").next()?;
+    if !is_name(name)
+        || NOT_ZONES
+            .iter()
+            .any(|other| first.eq_ignore_ascii_case(other))
+    {
+        return None;
+    }
+    let mut path = Path::from(FOLDER);
+    path.push(name);
+    if let Some(zone) = read(&path) {
+        return Some(zone);
+    }
+    let mut path = Path::from(FOLDER);
+    for part in strings::split(name, b"/") {
+        let folder = bun_sys::Dir::open(&path).ok()?;
+        let mut entries = bun_sys::iterate_dir(folder.fd());
+        let spelled = loop {
+            let entry = entries.next().ok()??;
+            if entry.name.slice_u8().eq_ignore_ascii_case(part) {
+                break entry.name.slice_u8().to_vec();
+            }
+        };
+        path.push(&spelled);
+    }
+    read(&path)
+}
+
+/// `None` for a name that no zone has. An empty one stands for the zone that the system is set to, a path for the zone in
+/// that file.
+fn find(name: &[u8]) -> Option<&'static Known> {
+    let is_path = name.starts_with(b"/");
+    let name = if is_path {
+        name.to_vec()
+    } else {
+        name.to_ascii_lowercase()
+    };
+    let known = |zones: &[&'static Known]| zones.iter().copied().find(|known| known.name == name);
+    if let Some(known) = known(&KNOWN.read()) {
+        return Some(known);
+    }
+    let zone = if name.is_empty() {
+        read(SYSTEM_ZONE).unwrap_or(Zone::UTC)
+    } else if is_path {
+        read(&name)?
+    } else if UTC_NAMES.contains(&name.as_slice()) {
+        Zone::UTC
+    } else {
+        read_named(&name)?
+    };
+    let mut zones = KNOWN.write();
+    if let Some(known) = known(&zones) {
+        return Some(known);
+    }
+    let id = u32::try_from(zones.len()).ok()?;
+    let known: &'static Known = Box::leak(Box::new(Known { name, id, zone }));
+    zones.push(known);
+    Some(known)
+}
+
+/// `id` comes from one of the functions below.
+fn zone(id: u32) -> &'static Zone {
+    &KNOWN.read()[id as usize].zone
+}
+
+/// The zone of `TZ`, or without it the one that the system is set to. UTC for a `TZ` that names no zone.
+fn of_process() -> Option<&'static Known> {
+    let Some(name) = bun_core::getenv_z(bun_core::zstr!("TZ")) else {
+        return find(b"");
+    };
+    let name = name.strip_prefix(b":").unwrap_or(name);
+    let known = if name.is_empty() { None } else { find(name) };
+    known.or_else(|| find(b"utc"))
+}
+
+pub(crate) fn resolve(name: &[u8]) -> Option<u32> {
+    if name.is_empty() || name.starts_with(b"/") {
+        return None;
+    }
+    find(name).map(|known| known.id)
+}
+
+pub(crate) fn id_of_process() -> u32 {
+    of_process().map_or(0, |known| known.id)
+}
+
+pub(crate) fn offset_seconds(ms: i64, id: u32) -> i64 {
+    i64::from(zone(id).offset_at(ms.div_euclid(1000)))
+}
+
+pub(crate) fn date_time_of_ms(ms: f64, id: u32) -> GregorianDateTime {
+    let time = (ms as i64).clamp(-LAST, LAST).div_euclid(1000);
+    let local = time + i64::from(zone(id).offset_at(time));
+    let (days, rest) = (local.div_euclid(DAY), local.rem_euclid(DAY));
+    let date = Date::of_day(days);
+    GregorianDateTime {
+        year: date.year as i32,
+        month: date.month as i32,
+        day: date.day as i32,
+        hour: (rest / 3600) as i32,
+        minute: (rest / 60 % 60) as i32,
+        second: (rest % 60) as i32,
+        weekday: weekday_of_day(days) as i32,
+    }
+}
+
+/// `fields` are the year, the month from 1, the day, the hour, the minute and the second. NaN for a time that `Date` does
+/// not know.
+pub(crate) fn ms_of_date_time(fields: [i32; 6], millisecond: i32, id: u32) -> f64 {
+    let [year, month, day, hour, minute, second] = fields.map(i64::from);
+    let days = Date { year, month, day }.days();
+    let local = days * DAY + hour * 3600 + minute * 60 + second;
+    let ms = zone(id).time_of_local(local) * 1000 + i64::from(millisecond);
+    if ms.abs() <= LAST {
+        ms as f64
+    } else {
+        f64::NAN
+    }
+}
