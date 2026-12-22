@@ -18,6 +18,7 @@ const {
   uint8Kind,
   toUnsignedLongLong,
   createBrand,
+  defineMember,
   defineInterface,
   throwCalledWithoutNew,
   throwIllegalConstructor,
@@ -101,7 +102,7 @@ class BYOBRequest {
 class BYOBReader extends Reader {
   declare readonly isBYOB: true;
   static {
-    (this.prototype as any).isBYOB = true;
+    defineMember(this.prototype, "isBYOB", true);
   }
 
   /** SetUpReadableStreamBYOBReader */
@@ -144,7 +145,7 @@ class ByteController implements PullingController {
   #facade: object | undefined;
 
   static {
-    (this.prototype as any).isByteController = true;
+    defineMember(this.prototype, "isByteController", true);
   }
 
   constructor(

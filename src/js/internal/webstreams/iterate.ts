@@ -2,7 +2,7 @@
 import type { ReadableController, ReadRequest, SourceAlgorithms } from "./readable";
 import type { Brand } from "./shared";
 
-const { native, resolvedWith, rejectedWith, isPending, chain, createBrand } =
+const { native, resolvedWith, rejectedWith, isPending, chain, createBrand, defineMember } =
   require("internal/webstreams/shared") as typeof import("./shared").default;
 const { createStream } = require("internal/webstreams/readable") as typeof import("./readable").default;
 
@@ -126,8 +126,8 @@ const iteratorMethods = {
 /** %AsyncIteratorPrototype% */
 const asyncIteratorPrototype = getPrototypeOf(getPrototypeOf(async function* () {}.prototype));
 const iteratorPrototype = create(asyncIteratorPrototype);
-iteratorPrototype.next = iteratorMethods.next;
-iteratorPrototype.return = iteratorMethods.return;
+defineMember(iteratorPrototype, "next", iteratorMethods.next);
+defineMember(iteratorPrototype, "return", iteratorMethods.return);
 
 function createAsyncIterator(reader: DefaultReader, preventCancel: boolean): object {
   const facade = create(iteratorPrototype) as object;
@@ -216,8 +216,7 @@ class SyncIteratorRecord implements IteratorLike {
 }
 
 function throwNotIterable(value: unknown): never {
-  const { inspect } = require("internal/util/inspect");
-  throw $ERR_ARG_NOT_ITERABLE(`${inspect(value)} must be iterable`);
+  throw $ERR_ARG_NOT_ITERABLE(`${native.inspectValue(value)} must be iterable`);
 }
 
 /** GetMethod, for a value of any type. */
@@ -242,7 +241,7 @@ class IteratorSource implements SourceAlgorithms {
   readonly #iterator: IteratorLike;
   declare readonly linksAnotherStream: false;
   static {
-    (this.prototype as any).linksAnotherStream = false;
+    defineMember(this.prototype, "linksAnotherStream", false);
   }
 
   constructor(iterator: IteratorLike) {

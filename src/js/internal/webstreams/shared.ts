@@ -28,6 +28,8 @@ export interface WebStreamsBinding {
   isAbortSignal(value: unknown): value is AbortSignal;
   isAborted(signal: AbortSignal): boolean;
   abortReason(signal: AbortSignal): unknown;
+  /** The value as it stands in the message of an error: a function by its name, an object in one line. */
+  inspectValue(value: unknown): string;
   /** The algorithm runs before the listeners of the program. Returns what `removeAbortAlgorithm` takes. */
   addAbortAlgorithm(signal: AbortSignal, algorithm: (reason: unknown) => void): number;
   removeAbortAlgorithm(signal: AbortSignal, id: number): void;
@@ -402,6 +404,11 @@ function createBrand<Internal extends object>(): Brand<Internal> {
   };
 }
 
+/** A member as an assignment would make it, without asking the prototypes for a setter. */
+function defineMember(object: object, name: PropertyKey, value: unknown): void {
+  defineProperty(object, name, { __proto__: null, value, writable: true, enumerable: true, configurable: true });
+}
+
 const inspectCustom = Symbol.for("nodejs.util.inspect.custom");
 
 /** `ReadableStream { locked: false }`, for util.inspect. */
@@ -413,13 +420,14 @@ function inspectAs(name: string, facts: object, options: InspectOptions | undefi
 
 /** Defines `[Symbol.toStringTag]` and what util.inspect shows, after the other members. */
 function defineTagAndInspection(prototype: object, name: string, factsOf: (value: unknown) => object | undefined) {
-  const inspection = function (this: unknown, depth: any, options: InspectOptions) {
-    const facts = factsOf(this);
-    return facts === undefined || +depth < 0 ? this : inspectAs(name, facts, options);
-  };
-  defineProperty(inspection, "name", { value: "anonymous", configurable: true });
-  defineProperty(prototype, inspectCustom, { value: inspection, writable: true, configurable: true });
-  defineProperty(prototype, Symbol.toStringTag, { value: name, configurable: true });
+  const inspection = {
+    anonymous(this: unknown, depth: any, options: InspectOptions) {
+      const facts = factsOf(this);
+      return facts === undefined || +depth < 0 ? this : inspectAs(name, facts, options);
+    },
+  }.anonymous;
+  defineProperty(prototype, inspectCustom, { __proto__: null, value: inspection, writable: true, configurable: true });
+  defineProperty(prototype, Symbol.toStringTag, { __proto__: null, value: name, configurable: true });
 }
 
 /**
@@ -431,9 +439,10 @@ function defineInterface(
   prototype: { constructor: Function },
   factsOf: (value: unknown) => object | undefined,
 ): void {
-  defineProperty(prototype, "constructor", { enumerable: false });
+  defineProperty(prototype, "constructor", { __proto__: null, enumerable: false });
   defineTagAndInspection(prototype, constructor.name, factsOf);
-  Object.defineProperty(constructor, "prototype", {
+  defineProperty(constructor, "prototype", {
+    __proto__: null,
     value: prototype,
     writable: false,
     enumerable: false,
@@ -487,6 +496,7 @@ export default {
   toStrategy,
   highWaterMarkOf,
   createBrand,
+  defineMember,
   defineInterface,
   throwCalledWithoutNew,
   throwIllegalConstructor,

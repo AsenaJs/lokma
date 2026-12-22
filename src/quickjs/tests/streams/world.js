@@ -141,6 +141,11 @@
       return error;
     },
     js2native_bindgen_TextObject_stringWidth: text => text.length,
+    inspectValue(value) {
+      if (typeof value === "function") return value.name ? `[Function: ${value.name}]` : "[Function (anonymous)]";
+      if (typeof value !== "object" || value === null) return String(value);
+      return load("internal:util/inspect").inspect(value, { breakLength: Infinity, depth: Infinity, compact: true });
+    },
     isAbortSignal: value => internals.has(value),
     isAborted: signal => internals.get(signal).aborted,
     abortReason: signal => internals.get(signal).reason,

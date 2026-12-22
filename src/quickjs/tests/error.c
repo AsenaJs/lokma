@@ -728,6 +728,15 @@ static void every_code_has_its_class(void)
     IS("[made, made.code].join()", "Error: own,OWN_CODE");
 }
 
+static bool in_message(const char *value, const char *expected)
+{
+    JSValue text = lk_error_inspected(ctx, js(value));
+    if (JS_IsException(text))
+        return false;
+    give("in_message", lk_own(ctx, text));
+    return js_is("in_message", expected);
+}
+
 static bool describes(const char *value, const char *expected)
 {
     return takes(Bun__ErrorCode__determineSpecificType(ctx, js(value)), expected);
@@ -761,6 +770,23 @@ static void describes_values_as_node_does(void)
 static void make_error(const char *code, int number)
 {
     give(code, LK_NUMBER | (uint32_t)number);
+}
+
+static void inspects_a_value_for_a_message(void)
+{
+    CHECK(in_message("(function named() {})", "[Function: named]") && in_message("(() => {})", "[Function (anonymous)]"));
+    CHECK(in_message("(function throws() {})", "[Function: throws]"));
+    js("var custom = Symbol.for('nodejs.util.inspect.custom'); var asked = 0;"
+       "var shy = function shy() {}; shy[custom] = () => { asked++; throw new RangeError('asked') };");
+    CHECK(in_message("shy", "[Function: shy]"));
+    CHECK(holds("asked === 0"));
+    CHECK(in_message("'it\\'s'", "it's") && in_message("'\\u0142'", "\u0142"));
+    CHECK(in_message("Symbol('s')", "Symbol(s)") && in_message("Symbol()", "symbol"));
+    CHECK(in_message("5", "5") && in_message("-0", "0") && in_message("null", "null") && in_message("true", "true"));
+    CHECK(in_message("({ a: 1 })", "{\"a\":1}"));
+    JSValue text = lk_error_inspected(ctx, js("({ toJSON() { throw new RangeError('inspection') } })"));
+    CHECK(JS_IsException(text));
+    CHECK(threw("RangeError"));
 }
 
 static void writes_the_messages_of_node(void)
@@ -1218,6 +1244,7 @@ RUN_TESTS(
     { "an object gets the text of JavaScriptCore", an_object_gets_the_text_of_javascriptcore },
     { "every code has its class", every_code_has_its_class },
     { "describes values as Node does", describes_values_as_node_does },
+    { "inspects a value for a message", inspects_a_value_for_a_message },
     { "writes the messages of Node", writes_the_messages_of_node },
     { "makes abort errors", makes_abort_errors },
     { "describes an error for Rust", describes_an_error_for_rust },

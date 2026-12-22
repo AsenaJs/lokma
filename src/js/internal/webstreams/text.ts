@@ -1,7 +1,7 @@
 /** `textStream()` of a body: a stream of strings that reads a stream of bytes. */
 import type { ReadableController, ReadRequest, SourceAlgorithms } from "./readable";
 
-const { native, resolvedWith, isView, isArrayBuffer, markAsHandled } =
+const { native, resolvedWith, isView, isArrayBuffer, markAsHandled, defineMember } =
   require("internal/webstreams/shared") as typeof import("./shared").default;
 const { createStream, acquireReader, cancelStreamLater, startLazySource, pullIfNeeded } =
   require("internal/webstreams/readable") as typeof import("./readable").default;
@@ -21,7 +21,7 @@ class TextSource implements SourceAlgorithms {
   readonly #decoder = new TextDecoder();
   declare readonly linksAnotherStream: true;
   static {
-    (this.prototype as any).linksAnotherStream = true;
+    defineMember(this.prototype, "linksAnotherStream", true);
   }
 
   constructor(reader: DefaultReader) {

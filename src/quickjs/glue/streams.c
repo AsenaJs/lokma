@@ -1,5 +1,7 @@
 #include "../builtins.h"
 
+JSValue lk_error_inspected(JSContext *ctx, LkValue value);
+
 /// What the web streams of src/js/internal/webstreams need from native code, and what native code needs from them.
 
 /// The functions that bindgen makes for `calledFromCpp` of AbortSignal and AbortController (EventTarget.bind.ts).
@@ -122,6 +124,12 @@ static LkValue streams_remove_abort_algorithm(JSContext *ctx, LkCallFrame *frame
     return Bun__Bindgen__AbortSignalMemberFunction__removeAbortAlgorithm(ctx, streams_argument(frame, 0), id);
 }
 
+static LkValue streams_inspect_value(JSContext *ctx, LkCallFrame *frame)
+{
+    JSValue text = lk_error_inspected(ctx, streams_argument(frame, 0));
+    return JS_IsException(text) ? LK_EMPTY : lk_own(ctx, text);
+}
+
 static bool streams_define(JSContext *ctx, JSValueConst object, const char *name, JSValue value)
 {
     return !JS_IsException(value) && JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E) >= 0;
@@ -143,6 +151,7 @@ LkValue createWebStreamsBinding(JSContext *ctx)
         { "abortReason", 1, streams_abort_reason },
         { "addAbortAlgorithm", 2, streams_add_abort_algorithm },
         { "removeAbortAlgorithm", 2, streams_remove_abort_algorithm },
+        { "inspectValue", 1, streams_inspect_value },
     };
     JSValue rethrow = JS_NewCFunction(ctx, streams_rethrow, "", 1);
     JSValue binding = JS_IsException(rethrow) ? JS_EXCEPTION : JS_NewObjectProto(ctx, JS_NULL);

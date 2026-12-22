@@ -121,7 +121,9 @@ class Pipe {
   }
 
   #abort(reason: unknown): void {
-    this.#shutDown(() => this.#abortBoth(reason), true, reason);
+    const { preventAbort, preventCancel } = this.#options;
+    const action = preventAbort && preventCancel ? undefined : () => this.#abortBoth(reason);
+    this.#shutDown(action, true, reason);
   }
 
   /** Starts both, then waits for both. The first error ends the pipe. */
@@ -141,7 +143,6 @@ class Pipe {
       $arrayPush(actions, source.state === "readable" ? cancelStream(source, reason) : resolvedWith(undefined));
     }
     let left = actions.length;
-    if (left === 0) $resolvePromise(result, undefined);
     const didEnd = () => {
       if (--left === 0) $resolvePromise(result, undefined);
     };
