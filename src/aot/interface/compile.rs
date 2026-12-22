@@ -3,7 +3,7 @@ mod paths;
 
 pub use self::paths::{EntryPointPaths, FolderPaths, FollowedName};
 use crate::engine::EngineResult;
-pub use crate::linked::bun_aot_compile as compile;
+pub use crate::linked_compiler::bun_aot_compile as compile;
 use crate::module_list::ModuleList;
 use crate::report::SourceTexts;
 use crate::statistics::{Stage, Statistics};

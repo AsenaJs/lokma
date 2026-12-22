@@ -1,6 +1,8 @@
+use core::any::Any;
 use core::ffi::c_void;
 use core::fmt;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use bun_core::LosslessFrom;
 
@@ -36,6 +38,9 @@ pub struct ParsedSourceMap {
     /// rely on source contents)
     pub underlying_provider: SourceContentPtr,
 
+    /// Keeps the provider behind [`Self::underlying_provider`] alive, if this map owns a share of it.
+    pub underlying_provider_owner: Option<Arc<dyn Any + Send + Sync>>,
+
     /// Set for a map of the standalone module graph: what its source code is read from.
     pub standalone_module_graph: Option<&'static crate::SerializedSourceMap::Loaded>,
 }
@@ -47,6 +52,7 @@ impl Default for ParsedSourceMap {
             internal: None,
             external_source_names: Box::default(),
             underlying_provider: SourceContentPtr::NONE,
+            underlying_provider_owner: None,
             standalone_module_graph: None,
         }
     }

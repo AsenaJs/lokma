@@ -17,6 +17,7 @@ use bun_threading::WaitGroup;
 pub use bv2_impl::api;
 pub use bv2_impl::bake_types;
 pub use bv2_impl::dispatch;
+#[cfg(not(bun_no_code_tools))]
 pub(crate) use bv2_impl::write_metafile_output;
 pub use bv2_impl::{
     CompileResult, ContentHasher, ImportTracker, PartRange, StableRef, WrapKind,
@@ -1141,6 +1142,7 @@ pub mod bv2_impl {
             }
 
             #[derive(Copy, Clone)]
+            #[cfg_attr(bun_no_code_tools, allow(dead_code))]
             pub(crate) enum ResolveOwner {
                 Bundle,
                 Waiter(core::ptr::NonNull<crate::aot::plugins::PluginWaiter>),
@@ -2438,8 +2440,7 @@ pub mod bv2_impl {
         /// `BundleOptions::type_check`. Every file is parsed, so the pool is idle and the text of
         /// each file is in the graph.
         fn type_check(&mut self) -> Result<(), Error> {
-            use crate::aot::data_values::write_json_with_type_of;
-            use bun_sema::check::Linkage;
+            use crate::options::Linkage;
             let Some(type_check) = self.transpiler.options.type_check else {
                 return Ok(());
             };
@@ -2499,8 +2500,10 @@ pub mod bv2_impl {
                     if let bun_ast::ExprData::EUndefined(_) = *value {
                         return None;
                     }
-                    let mut json = Vec::new();
-                    write_json_with_type_of(&value, 0, self.graph.heap, &mut json);
+                    #[cfg(not(bun_no_code_tools))]
+                    let json = crate::aot::data_values::json_with_type_of(&value, self.graph.heap);
+                    #[cfg(bun_no_code_tools)]
+                    let json = Vec::new();
                     Some((sources[index].path.text, json))
                 })
                 .collect();

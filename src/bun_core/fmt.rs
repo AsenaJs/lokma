@@ -2693,6 +2693,44 @@ pub fn bytes(n: usize) -> SizeFormatter {
     }
 }
 
+/// `1234` as `1,234`.
+pub fn with_commas(n: usize) -> bstr::BString {
+    let mut buffer = itoa::Buffer::new();
+    let digits = buffer.format(n);
+    let mut out = bstr::BString::default();
+    for (index, &digit) in digits.as_bytes().iter().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(b',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// `1,234 files`, `1 file`.
+pub fn plural(n: usize, one: &[u8], many: &[u8]) -> bstr::BString {
+    let mut text = with_commas(n);
+    text.push(b' ');
+    text.extend_from_slice(if n == 1 { one } else { many });
+    text
+}
+
+#[cfg(test)]
+#[test]
+fn counts_are_written_with_commas() {
+    let written = [0, 1, 999, 1_000, 1_234_567].map(|n| plural(n, b"file", b"files"));
+    assert_eq!(
+        written,
+        [
+            "0 files",
+            "1 file",
+            "999 files",
+            "1,000 files",
+            "1,234,567 files"
+        ]
+    );
+}
+
 /// Lowercase hex encode into `out` (must be `2 * input.len()`). Used by
 /// Bun's hash printers.
 pub fn bytes_to_hex_lower(input: &[u8], out: &mut [u8]) -> usize {

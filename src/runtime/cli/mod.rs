@@ -131,6 +131,7 @@ pub(crate) mod fuzzilli_run_comparison;
 pub(crate) mod install_command;
 #[path = "repl_command.rs"]
 pub(crate) mod repl_command;
+#[cfg_attr(bun_no_code_tools, allow(dead_code))]
 #[path = "run_compiled.rs"]
 pub(crate) mod run_compiled;
 pub(crate) mod startup_options;
@@ -142,9 +143,11 @@ pub(crate) mod upgrade_command;
 pub(crate) mod add_command;
 #[path = "audit_command.rs"]
 pub(crate) mod audit_command;
-#[path = "check_command.rs"]
+#[cfg_attr(not(bun_no_code_tools), path = "check_command.rs")]
+#[cfg_attr(bun_no_code_tools, path = "check_command_left_out.rs")]
 pub(crate) mod check_command;
-#[path = "content_mapper_process.rs"]
+#[cfg_attr(not(bun_no_code_tools), path = "content_mapper_process.rs")]
+#[cfg_attr(bun_no_code_tools, path = "content_mapper_process_left_out.rs")]
 pub(crate) mod content_mapper_process;
 #[path = "dedupe_command.rs"]
 pub(crate) mod dedupe_command;
@@ -207,7 +210,10 @@ pub(crate) mod remove_command;
 pub(crate) mod scan_command;
 #[path = "script_or_command.rs"]
 pub(crate) mod script_or_command;
+pub(crate) mod shared_by_tools;
+#[cfg(not(bun_no_code_tools))]
 mod short_run;
+#[cfg(not(bun_no_code_tools))]
 pub(crate) mod typescript_libs;
 #[path = "unlink_command.rs"]
 pub(crate) mod unlink_command;
@@ -2233,6 +2239,9 @@ Execute a shell script directly from Bun.
             Tag::AuditCommand => {
                 pm_print_help(PmSubcommand::Audit);
             }
+            #[cfg(bun_no_code_tools)]
+            Tag::CheckCommand => crate::cli::check_command::exit_without_checker(),
+            #[cfg(not(bun_no_code_tools))]
             Tag::CheckCommand => {
                 pretty!(
                     "\

@@ -21,8 +21,6 @@ public:
     GCClient::IsoSubspace* m_clientSubspaceForFFIFunction { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForWrappingFunction { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForNapiClass { nullptr };
-    GCClient::IsoSubspace* m_clientSubspaceForJSSQLStatement { nullptr };
-    GCClient::IsoSubspace* m_clientSubspaceForJSSQLDatabase { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForNodeSqliteDatabaseSync { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForNodeSqliteStatementSync { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForNodeSqliteStatementSyncIterator { nullptr };

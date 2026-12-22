@@ -16,7 +16,7 @@
 #include <span>
 #include <wtf/SetForScope.h>
 
-// JSSQLStatement.cpp: the one-time sqlite3_config() calls of the process.
+// src/sql_jsc/sqlite/connection.rs: the one-time sqlite3_config() calls of the process.
 extern "C" void Bun__initializeSQLite();
 
 namespace Bun {

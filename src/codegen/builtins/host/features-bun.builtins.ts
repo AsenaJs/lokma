@@ -275,7 +275,7 @@ export default b.declarations(
   extendAll(
     ["Sqlite", "SqliteExtensions", "Buffer"],
     "node:sqlite",
-    ...nativeBindings("Cpp", "JSSQLStatement.cpp", "createJSSQLStatementConstructor"),
+    ...nativeBindings("Bindgen", "sqlite.bind.ts", "SQL"),
   ),
   extendAll(["Sqlite"], "bun:sqlite"),
   extendAll(["Sqlite", "Buffer"], ...nativeBindings("Bindgen", "node_fs_binding.bind.ts", "findEmbeddedFile")),

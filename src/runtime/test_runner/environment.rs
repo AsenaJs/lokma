@@ -12,6 +12,10 @@ use bun_jsc::{
 };
 use bun_options_types::context::TestEnvironment;
 
+unsafe extern "C" {
+    safe fn Bun__TestEnvironment__setupFunction(global: &bun_jsc::JSGlobalObject) -> JSValue;
+}
+
 #[derive(Default)]
 struct Pragmas<'a> {
     environment: Option<&'a [u8]>,
@@ -247,7 +251,8 @@ fn setup(
         return Ok(None);
     }
     let global = vm.global();
-    let teardown = bun_jsc::cpp::Bun__TestEnvironment__setupFunction(global)?.call(
+    let setup = bun_jsc::from_js_host_call(global, || Bun__TestEnvironment__setupFunction(global))?;
+    let teardown = setup.call(
         global,
         JSValue::UNDEFINED,
         &[

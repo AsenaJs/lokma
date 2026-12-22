@@ -191,6 +191,18 @@ static LkValue make_object(JSContext *ctx, const char *kind)
     return made;
 }
 
+uint32_t Bun__Bindgen__DomContextNative__generateIdentifier(void)
+{
+    return next_identifier++;
+}
+
+JSContext *lk_node_vm_create_shadow(JSContext *from)
+{
+    note("shadow of a context;");
+    JS_ThrowTypeError(from, "no context");
+    return NULL;
+}
+
 LkValue Bun__Bindgen__PerformanceMemberFunction__createForRealm(JSContext *ctx)
 {
     return make_object(ctx, "performance");
@@ -294,10 +306,19 @@ void lk_error_install(JSContext *ctx)
     note("error;");
 }
 
+bool collation_install(JSContext *ctx)
+{
+    return true;
+}
+
+static bool json_fails;
+
 bool json_install(JSContext *ctx)
 {
     note("json;");
-    return true;
+    if (json_fails)
+        JS_ThrowTypeError(ctx, "no JSON");
+    return !json_fails;
 }
 
 void lk_promise_install(JSRuntime *rt)
@@ -509,6 +530,11 @@ LkValue createSubtleCrypto(JSContext *ctx)
 LkValue createJSDOMFileConstructor(JSContext *ctx)
 {
     return make_object(ctx, "File");
+}
+
+LkValue lk_shadow_realm_constructor(JSContext *ctx)
+{
+    return make_object(ctx, "ShadowRealm");
 }
 
 static LkValue make_class(JSContext *ctx, const char *name)
@@ -803,6 +829,15 @@ static void tells_whether_a_value_is_made(void)
     js("delete told.text");
     CHECK(!is_made(told, "text"));
     js("delete globalThis.told");
+    LkValue waiting = js("globalThis.waiting = {}");
+    CHECK(!lk_lazy_has_waiting(ctx, lk_decode(waiting)));
+    CHECK(lk_lazy_define(ctx, lk_decode(waiting), properties, 1) == 0);
+    CHECK(lk_lazy_has_waiting(ctx, lk_decode(waiting)));
+    js("Object.keys(waiting)");
+    CHECK(lk_lazy_has_waiting(ctx, lk_decode(waiting)));
+    js("({ ...waiting })");
+    CHECK(!lk_lazy_has_waiting(ctx, lk_decode(waiting)));
+    js("delete globalThis.waiting");
 }
 
 static LkValue remove_what_is_listed(JSContext *ctx)
@@ -1291,13 +1326,75 @@ static void each_test_file_gets_a_realm(void)
     CHECK(holds("typeof leftover === 'undefined' && Bun.kind === 'Bun'"));
 }
 
+static void import_nothing(JSContext *context, const char *referrer, const char *specifier, JSValue token, JSValueConst attributes, void *opaque)
+{
+    JS_FreeValue(context, token);
+}
+
+static void a_shadow_realm_is_a_realm_of_its_own(void)
+{
+    CHECK(holds("Object.getOwnPropertyNames(globalThis).includes('ShadowRealm') && !Object.keys(globalThis).includes('ShadowRealm')"));
+    JS_SetDynamicImportFunc(rt, import_nothing, NULL);
+    int contexts = dom_contexts;
+    calls[0] = 0;
+    JSContext *shadow = lk_realm_create_shadow(ctx);
+    CHECK(shadow && shadow != ctx && noted("json;error;module;"));
+    CHECK(rt->dynamic_import == import_nothing && default_global == ctx && vm_runtime(rt)->realm == ctx);
+    CHECK(lk_realm_default(shadow) == shadow && vm_realm(shadow)->derived_from == vm_realm(ctx)->serial);
+    const DomContext *dom = Bun__Bindgen__DomContextNative__ofRealm(shadow);
+    CHECK(dom->realm == shadow && dom->identifier >= 100 && dom_contexts == contexts + 1);
+    JSContext *nested = lk_realm_create_shadow(shadow);
+    CHECK(nested && vm_realm(nested)->derived_from == vm_realm(ctx)->serial);
+    JSValue own = JS_Eval(shadow, "typeof Bun === 'object' && typeof Blob === 'function' && global === globalThis", 74, "shadow.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(JS_IsBool(own) && JS_VALUE_GET_BOOL(own));
+    JS_FreeValue(shadow, own);
+    JSContext *context = lk_context_create(rt, NULL);
+    lk_realm_derive(context, shadow);
+    CHECK(vm_realm(context)->derived_from == vm_realm(ctx)->serial);
+    lk_context_destroy(context);
+    json_fails = true;
+    CHECK(!lk_realm_create_shadow(ctx) && threw("TypeError"));
+    json_fails = false;
+    CHECK(rt->dynamic_import == import_nothing && default_global == ctx && vm_runtime(rt)->realm == ctx);
+    calls[0] = 0;
+    JSContext *plain = lk_context_create(rt, lk_context(ctx)->bun_vm);
+    CHECK(!lk_realm_create_shadow(plain) && noted("shadow of a context;") && threw("TypeError"));
+    lk_context_destroy(plain);
+    lk_context_destroy(nested);
+    lk_context_destroy(shadow);
+    collect();
+    CHECK(dom_contexts == contexts);
+    JS_SetDynamicImportFunc(rt, NULL, NULL);
+}
+
+static void one_realm_lasts_through_the_test_files(void)
+{
+    JSContext *first = ctx;
+    JS_SetDynamicImportFunc(rt, import_nothing, NULL);
+    JSContext *lasting = lk_realm_lasting(ctx);
+    CHECK(rt->dynamic_import == import_nothing);
+    JS_SetDynamicImportFunc(rt, NULL, NULL);
+    CHECK(lasting != ctx && default_global == ctx && vm_runtime(rt)->realm == ctx && lk_realm_lasting(ctx) == lasting);
+    CHECK(lk_realm_default(lasting) == lasting && dom_contexts == 2);
+    ctx = Zig__GlobalObject__createForTestIsolation(first);
+    Zig__GlobalObject__retireForTestIsolation(ctx);
+    CHECK(lk_realm_lasting(ctx) == lasting && !lk_realm_is_retired(lasting) && default_global == ctx);
+    lk_context(ctx)->is_retired = false;
+    collect();
+    CHECK(dom_contexts == 2);
+    calls[0] = 0;
+}
+
 static void the_realm_shuts_down(void)
 {
     const DomContext *dom = Bun__Bindgen__DomContextNative__ofRealm(ctx);
+    const DomContext *lasting = vm_realm(lk_realm_lasting(ctx))->dom_context;
+    CHECK(!lasting->is_terminating && !lasting->is_stopped);
     calls[0] = 0;
     js("var ran = 0; Promise.resolve().then(() => ran++)");
     Zig__GlobalObject__prepareForDestruction(ctx);
     CHECK(dom->is_terminating && dom->is_stopped && !JS_IsJobPending(rt));
+    CHECK(lasting->is_terminating && lasting->is_stopped);
     clearing_fails = true;
     Zig__GlobalObject__forbidExecution(ctx);
     clearing_fails = false;
@@ -1433,8 +1530,10 @@ static const LkTest tests[] = {
     { "a dead object is not live", a_dead_object_is_not_live },
     { "buffers that can shrink", buffers_that_can_shrink },
     { "realms are found", realms_are_found },
+    { "a shadow realm is a realm of its own", a_shadow_realm_is_a_realm_of_its_own },
     { "reloading forgets modules", reloading_forgets_modules },
     { "each test file gets a realm", each_test_file_gets_a_realm },
+    { "one realm lasts through the test files", one_realm_lasts_through_the_test_files },
     { "the realm shuts down", the_realm_shuts_down },
 };
 

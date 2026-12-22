@@ -1,6 +1,7 @@
 //! Calls the exported functions as C++ does: with buffers that are not initialized, and with pointers that it keeps.
 #![cfg(not(any(target_os = "macos", bun_system_icu)))]
 
+mod collation;
 mod package;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -45,7 +46,6 @@ declare! {
     ucfpos_constrainField(Handle, i32, i32, *mut Status);
     ucfpos_getIndexes(Handle, *mut i32, *mut i32, *mut Status);
     ucfpos_open(*mut Status) -> Handle;
-    ucol_open(*const c_char, *mut Status) -> Handle;
     uenum_close(Handle);
     uenum_next(Handle, *mut i32, *mut Status) -> *const c_char;
     ufieldpositer_close(Handle);
@@ -614,10 +614,9 @@ fn what_stays_compressed_is_a_refused_allocation() {
 fn what_lacks_its_data_does_not_open() {
     type Opener = fn(*mut Status) -> Handle;
     // SAFETY: as above.
-    let openers: [Opener; 3] = unsafe {
+    let openers: [Opener; 2] = unsafe {
         [
             |status| ubrk_open(1, c"de".as_ptr(), null(), 0, status),
-            |status| ucol_open(c"de".as_ptr(), status),
             |status| unorm2_getNFKCInstance(status),
         ]
     };
