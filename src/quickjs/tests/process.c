@@ -811,6 +811,10 @@ void lk_process_share_env(JSContext *to, JSContext *from)
 {
 }
 
+void lk_napi_move_environments(JSContext *to, JSContext *from)
+{
+}
+
 const void *lk_module_graph_context(JSContext *ctx)
 {
     return NULL;
