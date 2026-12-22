@@ -3880,10 +3880,64 @@ void lk_module_set_graph(JSContext *ctx, uint32_t identifier, JSValue (*enter)(J
     state->enter_graph = enter;
 }
 
+/// The loads whose modules have not begun to be evaluated end here. One that waits at a top-level `await` stays pending.
+static void module_fail_loads_of_disposed(JSContext *ctx, ModuleState *state)
+{
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    struct list_head *el, *next;
+    list_for_each_safe(el, next, &state->loads) {
+        ModuleLoad *load = list_entry(el, ModuleLoad, link);
+        if (load->is_done)
+            continue;
+        bool was_ready = load->is_ready;
+        load->references++;
+        if (was_ready) {
+            list_del(&load->ready);
+            load->is_ready = false;
+        }
+        module_throw_disposed(ctx);
+        module_load_fail(ctx, load);
+        if (was_ready)
+            module_load_release(rt, load);
+        module_load_release(rt, load);
+    }
+}
+
 void lk_module_dispose_graph(JSContext *ctx)
 {
-    module_state(ctx)->is_disposed = true;
+    ModuleState *state = module_state(ctx);
+    if (!state->is_disposed) {
+        state->is_disposed = true;
+        LkRuntime *runtime = lk_runtime(ctx);
+        size_t mark = lk_scope_open(runtime);
+        module_fail_loads_of_disposed(ctx, state);
+        lk_scope_close(runtime, mark);
+    }
     lk_module_clear(ctx);
+}
+
+JSValue lk_module_follow(JSContext *ctx, JSValue promise)
+{
+    if (JS_IsException(promise))
+        return promise;
+    JSValue settlers[2];
+    JSValue followed = JS_NewPromiseCapability(ctx, settlers);
+    if (!JS_IsException(followed)) {
+        JS_FreeValue(ctx, settlers[0]);
+        JS_FreeValue(ctx, settlers[1]);
+        JSValue handlers[] = {
+            JS_NewCFunctionData(ctx, module_import_settled, 1, 0, 1, vc(&followed)),
+            JS_NewCFunctionData(ctx, module_import_settled, 1, 1, 1, vc(&followed)),
+        };
+        if (!module_react(ctx, promise, handlers)) {
+            JS_FreeValue(ctx, followed);
+            followed = JS_EXCEPTION;
+        }
+        JS_FreeValue(ctx, handlers[0]);
+        JS_FreeValue(ctx, handlers[1]);
+    }
+    JS_FreeValue(ctx, promise);
+    return followed;
 }
 
 void lk_module_set_current_realm(JSContext *ctx, JSContext *(*current)(JSContext *ctx))

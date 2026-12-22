@@ -353,6 +353,25 @@ static void a_disposed_graph_loads_nothing(void)
     CHECK(holds("[() => a.run(() => 1), () => r.req()].every(call => { try { call(); return false } catch (error) { return error.code === 'ERR_INVALID_STATE' } })"));
 }
 
+static void an_import_is_the_callers(void)
+{
+    graphs();
+    file("/app/bad.mjs", ESM, "throw new Error('top')");
+    file("/app/never.mjs", ESM, "await new Promise(() => {})");
+    file("/app/dep.mjs", ESM, "export default 1");
+    js("globalThis.a = make(); load(a, '/app/bad.mjs')");
+    jobs();
+    CHECK(holds("failed.message === 'top'"));
+    js("globalThis.b = make(); load(b, '/app/never.mjs')");
+    jobs();
+    js("b.dispose()");
+    jobs();
+    CHECK(holds("loaded === undefined && failed === undefined"));
+    js("globalThis.c = make(); load(c, '/app/dep.mjs'); c.dispose()");
+    jobs();
+    CHECK(holds("failed.code === 'ERR_INVALID_STATE'"));
+}
+
 static void a_test_file_has_its_graph(void)
 {
     graphs();
@@ -405,5 +424,6 @@ RUN_TESTS({ "has the shape of a class", has_the_shape_of_a_class },
     { "frames of graphs are left out", frames_of_graphs_are_left_out },
     { "errors go to the handler", errors_go_to_the_handler },
     { "a disposed graph loads nothing", a_disposed_graph_loads_nothing },
+    { "an import is the caller's", an_import_is_the_callers },
     { "a test file has its graph", a_test_file_has_its_graph },
     { "a graph that nobody holds is collected", a_graph_that_nobody_holds_is_collected })

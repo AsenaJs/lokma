@@ -184,6 +184,10 @@ void lk_module_set_current_realm(JSContext *ctx, JSContext *(*current)(JSContext
 /// file under `bun test --isolate=modules`. NULL for none.
 void lk_module_set_file_realm(JSContext *ctx, JSContext *file);
 
+/// A promise that is settled like `promise`, which it takes over, by jobs of the async context that asks: what nobody
+/// handles is reported there, not in the context that the load runs in.
+JSValue lk_module_follow(JSContext *ctx, JSValue promise);
+
 /// Resolves `specifier` from the file `referrer` and imports it. Gives a promise for the namespace object, or
 /// `JS_EXCEPTION`. The first import of a graph makes its file the graph's main module.
 JSValue lk_module_import_from(JSContext *ctx, JSValueConst specifier, JSValueConst referrer);

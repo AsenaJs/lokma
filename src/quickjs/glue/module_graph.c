@@ -576,8 +576,11 @@ static JSValue module_graph_throw_type(JSContext *ctx, JSValueConst value, const
 static ModuleGraph *module_graph_this(JSContext *ctx, JSValueConst this_value, const char *method)
 {
     ModuleGraph *graph = module_graph_native(JS_GetRuntime(ctx), this_value);
-    if (!graph)
-        JS_ThrowTypeError(ctx, "Can only call ModuleGraph.%s on instances of ModuleGraph", method);
+    if (!graph) {
+        char message[96];
+        snprintf(message, sizeof(message), "Can only call ModuleGraph.%s on instances of ModuleGraph", method);
+        JS_Throw(ctx, lk_error_with_code(ctx, "ERR_INVALID_THIS", message));
+    }
     return graph;
 }
 
@@ -622,7 +625,7 @@ static JSValue module_graph_load(JSContext *ctx, JSValueConst this_value, const 
     if (!JS_IsUninitialized(previous) && !JS_IsException(previous))
         JS_SetAsyncContext(JS_GetRuntime(ctx), previous);
     JS_FreeValue(ctx, referrer);
-    return promise;
+    return lk_module_follow(ctx, promise);
 }
 
 static JSValue module_graph_import(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
