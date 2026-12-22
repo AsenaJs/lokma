@@ -227,6 +227,30 @@ void Bun__JSValue__unprotect(LkValue value)
     lk_release(lk_thread_runtime, value);
 }
 
+/// The heap values that `Strong` handles and `Bun__JSValue__protect` keep alive. The list belongs to the caller, who frees
+/// it, the references in it do not.
+LkValue *lk_strong_values(JSRuntime *rt, size_t *count)
+{
+    StrongState *state = strong_state(rt);
+    size_t capacity = state->used;
+    struct list_head *el;
+    list_for_each(el, &state->slots)
+        capacity++;
+    LkValue *values = malloc(sizeof(*values) * (capacity + 1));
+    if (!values)
+        abort();
+    *count = 0;
+    list_for_each(el, &state->slots) {
+        LkValue value = list_entry(el, StrongSlot, link)->value;
+        if (lk_is_heap(value))
+            values[(*count)++] = value;
+    }
+    for (size_t i = 0; i < state->capacity; i++)
+        if (state->table[i].count)
+            values[(*count)++] = state->table[i].value;
+    return values;
+}
+
 static void strong_weak_watch(StrongWeak *weak, JSValueConst target)
 {
     JSRuntime *rt = weak->runtime->rt;
