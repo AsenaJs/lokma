@@ -2263,6 +2263,11 @@ fn parse_test_command_options(args: &clap::Args<clap::Help>, ctx: Context<'_>) {
         }
     }
 
+    #[cfg(bun_engine_quickjs)]
+    if core::mem::take(&mut ctx.test_options.coverage.enabled) && !args.flag(b"--test-worker") {
+        bun_core::warn!("code coverage is not there yet, the tests run without it");
+    }
+
     if let Some(reporter_outfile) = args.option(b"--reporter-outfile") {
         ctx.test_options.reporter_outfile = Some(reporter_outfile.into());
     }
