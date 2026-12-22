@@ -47,7 +47,7 @@ static const char tools[] =
     "};\n"
     "const outcome = (json, name, args) => {\n"
     "  try { return { value: json[name](...args) }; }\n"
-    "  catch (error) { return { error: [error?.name, error?.message, error?.stack] }; }\n"
+    "  catch (error) { return { error: name === 'parse' && error instanceof SyntaxError ? ['SyntaxError'] : [error?.name, error?.message, error?.stack] }; }\n"
     "};\n"
     "const show = o => o.error ? o.error.join(' | ') : engine.stringify(o.value);\n"
     "const agree = (name, ...args) => {\n"
@@ -166,7 +166,7 @@ static void gives_objects_that_work_on(void)
     CHECK(holds("isNarrow(JSON.parse(Q + 'caf\\u00e9' + B + 'u00e9' + Q)) && isNarrow(JSON.parse('[\"\\u20ac\",\"abc\"]')[1])"));
     CHECK(holds("(() => { const big = '{' + Array.from({ length: 3000 }, (_, i) => Q + 'key' + i % 2000 + Q + ':' + i).join() + '}'; return agree('parse', big); })()"));
     CHECK(holds("(() => { const n = 20000; let v = JSON.parse('['.repeat(n) + ']'.repeat(n)), depth = 0; while (v) { v = v[0]; depth++; } return depth === n; })()"));
-    CHECK(holds("agree('parse', '['.repeat(20000) + '{')"));
+    CHECK(holds("(() => { try { JSON.parse('['.repeat(20000) + '{') } catch (error) { return error.message === \"JSON Parse error: Expected '}'\" } })()"));
 }
 
 static void leaves_the_collector_as_it_was(void)
@@ -338,10 +338,67 @@ static void writes_every_character(void)
                 "&& JSON.parse(JSON.stringify(all)) === all; })()"));
 }
 
+/// The words are those of the stock Bun 1.5.0.
+static void mistakes_have_the_words_of_bun(void)
+{
+    js("globalThis.mistakes = [\n"
+        "  ['', 'Unexpected EOF'],\n"
+        "  ['{', 'Expected \\'}\\''],\n"
+        "  ['[1', 'Expected \\']\\''],\n"
+        "  ['[1,', 'Unexpected EOF'],\n"
+        "  ['[1,]', 'Unexpected comma at the end of array expression'],\n"
+        "  ['{\"a\"', 'Expected \\':\\' before value in object property definition'],\n"
+        "  ['{\"a\":', 'Unexpected EOF'],\n"
+        "  ['{\"a\":1', 'Expected \\'}\\''],\n"
+        "  ['{\"a\":1,}', 'Property name must be a string literal'],\n"
+        "  ['{\"a\":1,2', 'Property name must be a string literal'],\n"
+        "  ['{a:1}', 'Expected \\'}\\''],\n"
+        "  ['[\\'a\\']', 'Single quotes (\\') are not allowed in JSON'],\n"
+        "  ['\"abc', 'Unterminated string'],\n"
+        "  ['\"a\\u000ab\"', 'Unterminated string'],\n"
+        "  ['\"\\\\x\"', 'Invalid escape character x'],\n"
+        "  ['\"\\\\u12', '\\\\u must be followed by 4 hex digits'],\n"
+        "  ['\"\\\\u12G4\"', '\"\\\\u12G4\" is not a valid unicode escape'],\n"
+        "  ['1.', 'Invalid digits after decimal point'],\n"
+        "  ['-', 'Invalid number'],\n"
+        "  ['1e', 'Unable to parse JSON string'],\n"
+        "  ['01', 'Unable to parse JSON string'],\n"
+        "  ['[1 2]', 'Expected \\']\\''],\n"
+        "  ['nul', 'Unexpected identifier \"nul\"'],\n"
+        "  ['undefined', 'Unexpected identifier \"undefined\"'],\n"
+        "  ['trues', 'Unable to parse JSON string'],\n"
+        "  ['[1}', 'Expected \\']\\''],\n"
+        "  ['{\"a\":1]', 'Expected \\'}\\''],\n"
+        "  ['}', 'Unexpected token \\'}\\''],\n"
+        "  ['[,', 'Unexpected token \\',\\''],\n"
+        "  ['[:', 'Unexpected token \\':\\''],\n"
+        "  ['#', 'Unrecognized token \\'#\\''],\n"
+        "  ['/', 'Unrecognized token \\'/\\''],\n"
+        "  ['\\u00e9', 'Unrecognized token \\'\\u00e9\\''],\n"
+        "  ['\"\\\\\\u044f\"', 'Invalid escape character \\u044f'],\n"
+        "  ['\\u044f', 'Unrecognized token \\'\\u044f\\''],\n"
+        "  ['{} x', 'Unable to parse JSON string'],\n"
+        "  ['{\"a\":1 \"b\"', 'Expected \\'}\\''],\n"
+        "  ['=', 'Unexpected token \\'=\\''],\n"
+        "  ['(', 'Unexpected token \\'(\\''],\n"
+        "  ['[[1,2],{\"a\":[}]}', 'Unexpected token \\'}\\''],\n"
+        "]");
+    CHECK(holds("mistakes.map(([text, words]) => { try { JSON.parse(text) } catch (error) {"
+                "  return error instanceof SyntaxError && error.message === 'JSON Parse error: ' + words ? '' : text + ': ' + error.message } }).join('') === ''"));
+    CHECK(holds("mistakes.every(([text, words]) => { try { JSON.parse(text, () => { throw 1 }) } catch (error) { return error.message === 'JSON Parse error: ' + words } })"));
+    CHECK(holds("(() => { try { JSON.parse('[1]', () => { throw new SyntaxError('mine') }) } catch (error) { return error.message === 'mine' } })()"));
+    CHECK(holds("(() => { let count = 0; try { JSON.parse({ toString() { count++; return '{' } }, () => 1) } catch { return count === 1 } })()"));
+    CHECK(holds("(() => { try { JSON.parse('x'.repeat(1000)) } catch (error) { return error.message.length === 1000 + 'JSON Parse error: Unexpected identifier \"\"'.length } })()"));
+    CHECK(holds("(() => { try { JSON.parse('{') } catch (error) { const { writable, enumerable, configurable } = Object.getOwnPropertyDescriptor(error, 'message');"
+                "  return writable && !enumerable && configurable } })()"));
+    js("delete globalThis.mistakes");
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "replaces the functions of the realm", replaces_the_functions_of_the_realm },
     { "parses as the engine does", parses_as_the_engine_does },
     { "finds the same mistakes", finds_the_same_mistakes },
+    { "mistakes have the words of Bun", mistakes_have_the_words_of_bun },
     { "reads numbers exactly", reads_numbers_exactly },
     { "gives objects that work on", gives_objects_that_work_on },
     { "leaves the collector as it was", leaves_the_collector_as_it_was },
