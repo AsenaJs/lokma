@@ -1218,7 +1218,7 @@ function emitForbidUndefined(
  * Format a -D flag. String values become shell-escaped C string literals
  * (-DNAME=\"val\" → compiler sees "val"); numbers/true pass through bare.
  */
-function defineFlag(name: string, value: string | number | true): string {
+export function defineFlag(name: string, value: string | number | true): string {
   if (value === true) return `-D${name}`;
   if (typeof value === "number") return `-D${name}=${value}`;
   return `-D${name}=\\"${value}\\"`;
