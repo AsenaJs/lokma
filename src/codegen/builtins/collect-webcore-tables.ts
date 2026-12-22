@@ -517,7 +517,6 @@ export const tablesReadByNobody: readonly string[] = [
   "NodeVMModulePrototypeTableValues", // NodeVMModule.cpp
   "RequireFunctionPrototypeValues", // JSCommonJSModule.cpp
   "RequireResolveFunctionPrototypeValues", // JSCommonJSModule.cpp
-  "TTYWrapPrototypeValues", // ProcessBindingTTYWrap.cpp
 ];
 
 function checkEveryTableIsRead(

@@ -262,7 +262,7 @@ export default b.declarations(
   ),
   // getWindowSize stores the columns and the rows into the array it is handed.
   bindingAnswering(
-    "native:Cpp:ProcessBindingTTYWrap.cpp:createBunTTYFunctions",
+    "native:Bindgen:NodeTTY.bind.ts:createBunTTYFunctions",
     b.builtin(ttyFunctions),
     filledWithBytes,
   ),

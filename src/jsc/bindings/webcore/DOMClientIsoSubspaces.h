@@ -52,7 +52,6 @@ public:
     GCClient::IsoSubspace* m_clientSubspaceForBunInspectorConnection { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSNextTickQueue { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSModuleGraph { nullptr };
-    GCClient::IsoSubspace* m_clientSubspaceForTTYWrapObject { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForHandleScopeImpl { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForStrongRootBlock { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForNapiTypeTag { nullptr };

@@ -1,6 +1,13 @@
 #include "harness.h"
 #include "../glue/value.c"
 
+static LkValue exception_cell;
+
+bool JSC__JSValue__isException(LkValue value, JSRuntime *asked)
+{
+    return value == exception_cell;
+}
+
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
     free(impl);
@@ -1165,6 +1172,11 @@ static void numbers_the_types(void)
             printf("     %s is %d\n", cases[i].source, type);
     }
     CHECK(Bun__JSValue__jsType(LK_EMPTY) == 0);
+    LkValue cell = lk_own(ctx, lk_instance_create(ctx, lk_class_register(rt, "Exception", 0, NULL), JS_NULL, NULL));
+    CHECK(Bun__JSValue__jsType(cell) != 0);
+    exception_cell = cell;
+    CHECK(Bun__JSValue__jsType(cell) == 0);
+    exception_cell = LK_EMPTY;
 }
 
 static LkValue shout(JSContext *context, LkCallFrame *frame)
