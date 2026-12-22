@@ -801,6 +801,23 @@ fn sign_errors() {
     );
 }
 
+#[test]
+fn an_operation_signs_or_verifies() {
+    let mut table = Table::default();
+    for (mode, usage) in [(SignMode::Verify, Verify), (SignMode::Sign, Sign)] {
+        let key = import(KeyFormat::Raw, &[1; 32], &hmac(None), false, usage.into()).unwrap();
+        let operation = SignOperation::new(mode, plain(Hmac), &key).unwrap();
+        let signed = operation.sign(b"abc").map(drop);
+        let verified = operation.verify(&[0; 32], b"abc").map(drop);
+        let (allowed, refused) = match mode {
+            SignMode::Sign => (signed, verified),
+            SignMode::Verify => (verified, signed),
+        };
+        table.row("its own", allowed, OK);
+        table.row("the other", refused, OPERATION);
+    }
+}
+
 fn pbkdf2(iterations: u32) -> NormalizedAlgorithm {
     with(
         Pbkdf2,

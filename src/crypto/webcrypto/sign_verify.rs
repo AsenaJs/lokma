@@ -11,6 +11,7 @@ use crate::sign::{self, MessageSignOptions, RsaSignOptions, SignMode};
 
 /// `new` does the cheap checks. The rest can run on another thread.
 pub struct SignOperation {
+    mode: SignMode,
     key: CryptoKey,
     params: Params,
 }
@@ -34,6 +35,7 @@ impl SignOperation {
             };
         }
         Ok(Self {
+            mode,
             key: key.clone(),
             params: normalized.params,
         })
@@ -63,6 +65,9 @@ impl SignOperation {
     }
 
     pub fn sign(&self, data: &[u8]) -> Result<Vec<u8>> {
+        if !matches!(self.mode, SignMode::Sign) {
+            return Err(Error::operation_failed());
+        }
         let _clear = ClearErrorOnReturn::new();
         let signature = match (&self.key.handle, &self.params) {
             (KeyObjectData::Secret(key), _) => self.compute_hmac(key, data).map(|it| it.to_vec()),
@@ -81,6 +86,9 @@ impl SignOperation {
     }
 
     pub fn verify(&self, signature: &[u8], data: &[u8]) -> Result<bool> {
+        if !matches!(self.mode, SignMode::Verify) {
+            return Err(Error::operation_failed());
+        }
         let _clear = ClearErrorOnReturn::new();
         let is_valid = match (&self.key.handle, &self.params) {
             (KeyObjectData::Secret(key), _) => (self.compute_hmac(key, data))
