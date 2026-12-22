@@ -799,7 +799,7 @@ fn supports_derive_bits<'a>(
     length: Option<u32>,
 ) -> Result<'a, bool> {
     let algorithm = normalize_if_valid(cx, algorithm, Operation::DeriveBits)?;
-    Ok(algorithm.is_some_and(|it| webcrypto::can_derive_bits(&it.params, length)))
+    Ok(algorithm.is_some_and(|it| webcrypto::can_derive_bits(&it, length)))
 }
 
 fn normalize_if_valid<'a>(

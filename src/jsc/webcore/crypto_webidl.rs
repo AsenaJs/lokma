@@ -36,9 +36,7 @@ pub(super) fn webcrypto_error<'a>(cx: &mut JsScope<'a>, error: webcrypto::Error)
         ErrorKind::InvalidAccessError => DOMExceptionCode::InvalidAccessError,
         ErrorKind::DataError => DOMExceptionCode::DataError,
         ErrorKind::OperationError => DOMExceptionCode::OperationError,
-        ErrorKind::InvalidArgValue => {
-            return error_with_code(ErrorCode::INVALID_ARG_VALUE, message);
-        }
+        ErrorKind::TypeError => return heap.type_error(format_args!("{message}")),
     };
     let cause = match error.cause {
         None => return heap.dom_exception(code, format_args!("{message}")),
