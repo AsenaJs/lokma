@@ -173,6 +173,8 @@ enum {
     BINDGEN_FOR_BIND = 1 << 3,
     /// The prototype of the prototype cannot be changed.
     BINDGEN_IMMUTABLE_PROTOTYPE = 1 << 4,
+    /// The prototype has no `Symbol.toStringTag` of its own.
+    BINDGEN_INHERITS_TO_STRING_TAG = 1 << 5,
 };
 
 enum {
@@ -402,6 +404,8 @@ LkValue bindgen_empty_string(JSContext *ctx);
 bool bindgen_check_termination(JSContext *ctx);
 /// `result`, or a promise that is rejected with what is pending. What cannot be caught stays pending.
 LkValue bindgen_reject_if_thrown(JSContext *ctx, LkValue result);
+/// The same as WebIDL has it: the promise stays pending if the context of the script has stopped.
+LkValue bindgen_reject_unless_stopped(JSContext *ctx, LkValue result);
 
 /// The class of an instance, NULL for any other value.
 const BindgenClass *bindgen_class_of(LkValue v);
