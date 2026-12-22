@@ -130,6 +130,9 @@ void NodeModuleModule__onRequireExtensionModifyNonFunction(JSContext *ctx, const
 BunString Bun__ErrorCode__inspectForErrorMessage(JSContext *ctx, LkValue value);
 BunString Bun__ErrorCode__determineSpecificType(JSContext *ctx, LkValue value);
 LkValue BunObject_getter_main(JSContext *ctx);
+LkValue Bun__Bindgen__NodePath__dirnamePosix(JSContext *ctx, LkValue path);
+LkValue Bun__Bindgen__NodePath__dirnameWin32(JSContext *ctx, LkValue path);
+void lk_drop_async_context_at_event_loop(JSContext *ctx);
 bool Bun__isMainThreadVM(void);
 bool Bun__VM__specifierIsEvalEntryPoint(void *bun_vm, LkValue specifier);
 void Bun__VM__setEntryPointEvalResultCJS(void *bun_vm, LkValue result);
@@ -183,11 +186,13 @@ struct ModuleEntry {
     bool is_prepared;
     bool threw_in_require;
     bool can_retry;
+    bool has_failed;
     JSModuleDef *definition;
     ModuleEntry **dependencies;
     ModuleSource source;
     JSValue promise;
     JSValue error;
+    JSValue module;
     ModuleLoad **waiting;
     int waiting_count;
     int waiting_size;
@@ -237,6 +242,8 @@ typedef enum ModuleValue {
     MODULE_WRAPPER_AFTER,
     MODULE_META_PROTOTYPE,
     MODULE_META_ENV,
+    MODULE_FILE_CONTEXT,
+    MODULE_EVALUATION_HOOK,
     MODULE_VALUE_COUNT,
 } ModuleValue;
 
@@ -569,6 +576,7 @@ static void module_state_mark(JSRuntime *rt, void *opaque, JS_MarkFunc *mark)
             ModuleEntry *entry = list_entry(el, ModuleEntry, link);
             JS_MarkValue(rt, entry->promise, mark);
             JS_MarkValue(rt, entry->error, mark);
+            JS_MarkValue(rt, entry->module, mark);
         }
     }
     list_for_each(el, &state->loads) {
@@ -603,6 +611,7 @@ static void module_state_release(JSRuntime *rt, void *opaque)
             ModuleEntry *entry = list_entry(el, ModuleEntry, link);
             module_value_clear(rt, &entry->promise);
             module_value_clear(rt, &entry->error);
+            module_value_clear(rt, &entry->module);
         }
     }
     list_for_each(el, &state->loads) {
@@ -729,6 +738,7 @@ static ModuleEntry *module_entry_get(JSContext *ctx, ModuleState *state, JSAtom 
     entry->type = JS_DupAtom(ctx, type);
     entry->promise = JS_UNDEFINED;
     entry->error = JS_UNDEFINED;
+    entry->module = JS_UNDEFINED;
     if (state->entry_count >= state->table_size)
         module_table_grow(state);
     entry->hash_next = state->table[key & (state->table_size - 1)];
@@ -1152,6 +1162,7 @@ typedef enum ModuleSlot {
 } ModuleSlot;
 
 typedef struct ModuleObject {
+    ModuleSource pending;
     bool has_evaluated;
     bool is_running;
     bool ignores_marker;
@@ -1170,6 +1181,12 @@ typedef enum ModuleMetaSlot {
     MODULE_META_REQUIRE,
     MODULE_META_COUNT,
 } ModuleMetaSlot;
+
+static void module_object_free(void *native)
+{
+    module_source_free(&((ModuleObject *)native)->pending);
+    free(native);
+}
 
 static const JSClassExoticMethods module_require_cache_methods;
 static const JSClassExoticMethods module_extensions_methods;
@@ -1211,7 +1228,7 @@ static ModuleClasses *module_classes(JSRuntime *rt)
     ModuleClasses *classes = lk_runtime_state(rt, LK_UNIT_MODULE, &module_classes_ops);
     if (classes->object)
         return classes;
-    classes->object = lk_class_register(rt, "Module", MODULE_SLOT_COUNT, free);
+    classes->object = lk_class_register(rt, "Module", MODULE_SLOT_COUNT, module_object_free);
     classes->meta = lk_class_register(rt, "ImportMeta", MODULE_META_COUNT, NULL);
     classes->require_cache = module_register_exotic(rt, "Object", &module_require_cache_methods);
     classes->extensions = module_register_exotic(rt, "Object", &module_extensions_methods);
@@ -1321,26 +1338,26 @@ static JSValue module_directory(JSContext *ctx, JSValueConst filename, JSValueCo
     return index < 0 ? JS_AtomToString(ctx, JS_ATOM_empty_string) : module_substring(ctx, filename, 0, index);
 }
 
-static JSValue module_node_dirname(JSContext *ctx, JSValueConst filename)
+static JSValue module_node_dirname(JSContext *ctx, JSValueConst path)
 {
-    LkStringView path;
-    if (!lk_view(ctx, filename, &path))
-        return JS_EXCEPTION;
-    size_t end = path.length;
-    while (end > 1 && module_unit(&path, end - 1) == MODULE_SEPARATOR)
-        end--;
-    int64_t index = module_last_index_of(&path, MODULE_SEPARATOR, end);
-    if (index < 0)
-        return JS_NewString(ctx, ".");
-    while (index > 0 && module_unit(&path, index - 1) == MODULE_SEPARATOR)
-        index--;
-    return module_substring(ctx, filename, 0, index ? index : 1);
+    JSValueConst text = JS_GetClassID(path) == JS_CLASS_STRING ? JS_VALUE_GET_OBJ(path)->u.object_data : path;
+    if (!JS_IsString(text))
+        return module_throw_invalid_type(ctx, "path", text);
+#ifdef _WIN32
+    return lk_dup(Bun__Bindgen__NodePath__dirnameWin32(ctx, lk_peek(text)));
+#else
+    return lk_dup(Bun__Bindgen__NodePath__dirnamePosix(ctx, lk_peek(text)));
+#endif
 }
 
 static JSValue module_object_create(JSContext *ctx, JSValueConst id, JSValueConst filename, JSValue dirname)
 {
     if (JS_IsException(dirname))
         return dirname;
+    if (JS_HasException(ctx)) {
+        JS_FreeValue(ctx, dirname);
+        return JS_EXCEPTION;
+    }
     JSValue prototype = lk_module_prototype(ctx);
     ModuleObject *native = calloc(1, sizeof(*native));
     if (!native)
@@ -1365,7 +1382,7 @@ static JSValue module_object_create(JSContext *ctx, JSValueConst id, JSValueCons
 
 static bool module_set_exports(JSContext *ctx, JSValueConst module, JSValue exports)
 {
-    return JS_DefinePropertyValueStr(ctx, module, "exports", exports, JS_PROP_C_W_E) >= 0;
+    return !JS_IsException(exports) && JS_DefinePropertyValueStr(ctx, module, "exports", exports, JS_PROP_C_W_E) >= 0;
 }
 
 static bool module_set_parent(JSContext *ctx, LkInstance *instance, JSValueConst parent)
@@ -1576,6 +1593,61 @@ static bool module_object_run(JSContext *ctx, ModuleState *state, JSValueConst m
     return succeeded;
 }
 
+static bool module_object_load(JSContext *ctx, ModuleState *state, JSValueConst module)
+{
+    ModuleObject *native = module_native(module_instance(ctx, module));
+    if (native->has_evaluated || module_string_is_empty(&native->pending.code))
+        return true;
+    ModuleSource source = native->pending;
+    native->pending = (ModuleSource){ 0 };
+    bool succeeded = module_object_run(ctx, state, module, &source);
+    module_source_free(&source);
+    return succeeded;
+}
+
+static bool module_object_run_for_import(JSContext *ctx, ModuleState *state, JSValueConst module, ModuleSource *source)
+{
+    JSValueConst hook = state->values[MODULE_EVALUATION_HOOK];
+    LkInstance *instance = module_instance(ctx, module);
+    ModuleObject *native = module_native(instance);
+    if (!JS_IsFunction(ctx, hook) || native->has_evaluated)
+        return module_object_run(ctx, state, module, source);
+    module_source_free(&native->pending);
+    native->pending = *source;
+    *source = (ModuleSource){ 0 };
+    JSValue filename = js_dup(instance->slots[MODULE_SLOT_FILENAME]);
+    JSValueConst arguments[] = { module, filename };
+    JSValue result = JS_Call(ctx, hook, JS_UNDEFINED, 2, arguments);
+    JS_FreeValue(ctx, filename);
+    JS_FreeValue(ctx, result);
+    return !JS_IsException(result);
+}
+
+static JSValue module_enter_file(JSContext *ctx, ModuleState *state)
+{
+    JSValue previous = JS_GetAsyncContext(ctx->rt);
+    JSValue left = state->values[MODULE_FILE_CONTEXT];
+    state->values[MODULE_FILE_CONTEXT] = JS_UNDEFINED;
+    JS_SetAsyncContext(ctx->rt, left);
+    return previous;
+}
+
+static void module_leave_file(JSContext *ctx, ModuleState *state, JSValue previous)
+{
+    module_value_set(ctx, state, MODULE_FILE_CONTEXT, JS_GetAsyncContext(ctx->rt));
+    JS_SetAsyncContext(ctx->rt, previous);
+}
+
+void lk_module_forget_file_context(JSContext *ctx)
+{
+    module_value_set(ctx, module_state(ctx), MODULE_FILE_CONTEXT, JS_UNDEFINED);
+}
+
+void lk_module_set_evaluation_hook(JSContext *ctx, JSValueConst function)
+{
+    module_value_set(ctx, module_state(ctx), MODULE_EVALUATION_HOOK, js_dup(function));
+}
+
 static bool module_refuses_strings(JSContext *ctx)
 {
     if (Bun__codeGenerationFromStrings() != 2)
@@ -1705,25 +1777,14 @@ static JSValue module_filename_of_entry(JSContext *ctx, ModuleEntry *entry)
     return path;
 }
 
-typedef enum ModuleOutcome {
-    MODULE_OUTCOME_FAILED,
-    MODULE_OUTCOME_DONE,
-    MODULE_OUTCOME_BUSY,
-} ModuleOutcome;
-
-static ModuleOutcome module_entry_run_commonjs(JSContext *ctx, ModuleState *state, ModuleEntry *entry, bool is_synchronous)
+static bool module_entry_run_commonjs(JSContext *ctx, ModuleState *state, ModuleEntry *entry)
 {
     JSValueConst map = module_require_map(ctx, state);
     JSValue filename = module_filename_of_entry(ctx, entry);
     if (JS_IsException(filename))
-        return MODULE_OUTCOME_FAILED;
+        return false;
     JSValue existing = module_map_get(ctx, map, filename);
     LkInstance *instance = module_instance(ctx, existing);
-    if (instance && module_native(instance)->is_running && is_synchronous) {
-        JS_FreeValue(ctx, existing);
-        JS_FreeValue(ctx, filename);
-        return MODULE_OUTCOME_BUSY;
-    }
     JSValue data = JS_UNDEFINED;
     if (instance && module_native(instance)->holds_typed_data) {
         data = existing;
@@ -1733,51 +1794,57 @@ static ModuleOutcome module_entry_run_commonjs(JSContext *ctx, ModuleState *stat
     ModuleSource source = entry->source;
     entry->source = (ModuleSource){ 0 };
     entry->status = MODULE_RUNNING;
+    bool runs = !instance && !entry->threw_in_require;
+    entry->threw_in_require = false;
     JSValue module = JS_UNDEFINED;
-    bool succeeded = true;
-    if (instance) {
+    if (instance)
         module = js_dup(existing);
-        succeeded = module_object_run(ctx, state, module, &source);
-    } else if (!entry->threw_in_require) {
+    else if (runs)
         module = module_create_for_import(ctx, state, filename, existing, &source);
-        succeeded = !JS_IsException(module) && (JS_IsUndefined(data) || module_map_set(ctx, map, filename, data));
-        if (succeeded && !module_object_run(ctx, state, module, &source)) {
-            succeeded = false;
-            JSValue current = module_map_get(ctx, map, filename);
-            if (JS_VALUE_GET_TAG(current) == JS_TAG_OBJECT && JS_VALUE_GET_PTR(current) == JS_VALUE_GET_PTR(module))
-                module_map_delete(ctx, map, filename);
-            JS_FreeValue(ctx, current);
-        }
+    bool succeeded = !JS_IsException(module) && (JS_IsUndefined(data) || module_map_set(ctx, map, filename, data));
+    if (succeeded && JS_IsObject(module)) {
+        module_value_clear(JS_GetRuntime(ctx), &entry->module);
+        entry->module = js_dup(module);
+        succeeded = module_object_run_for_import(ctx, state, module, &source);
+        module_value_clear(JS_GetRuntime(ctx), &entry->module);
     }
-    if (succeeded) {
+    if (!succeeded && runs && JS_IsObject(module)) {
+        JSValue current = module_map_get(ctx, map, filename);
+        if (JS_VALUE_GET_TAG(current) == JS_TAG_OBJECT && JS_VALUE_GET_PTR(current) == JS_VALUE_GET_PTR(module))
+            module_map_delete(ctx, map, filename);
+        JS_FreeValue(ctx, current);
+    }
+    if (succeeded && !entry->definition) {
         ModuleExports none = { 0 };
         succeeded = JS_IsUndefined(module) ? module_entry_synthesize(ctx, entry, &none, JS_UNDEFINED) : module_entry_set_commonjs(ctx, entry, module);
     }
+    if (!succeeded)
+        entry->definition = NULL;
     module_source_free(&source);
     JS_FreeValue(ctx, module);
     JS_FreeValue(ctx, data);
     JS_FreeValue(ctx, existing);
     JS_FreeValue(ctx, filename);
-    return succeeded ? MODULE_OUTCOME_DONE : MODULE_OUTCOME_FAILED;
+    return succeeded;
 }
 
 static void module_entry_use_source(JSContext *ctx, ModuleState *state, ModuleEntry *entry, bool is_synchronous)
 {
-    JSValue context = JS_GetAsyncContext(ctx->rt);
-    JS_SetAsyncContext(ctx->rt, JS_UNDEFINED);
-    ModuleOutcome outcome;
-    bool is_commonjs = entry->source.is_commonjs;
-    if (is_commonjs)
-        outcome = module_entry_run_commonjs(ctx, state, entry, is_synchronous);
-    else
-        outcome = module_entry_compile(ctx, entry, &entry->source) ? MODULE_OUTCOME_DONE : MODULE_OUTCOME_FAILED;
-    JS_SetAsyncContext(ctx->rt, context);
-    if (outcome == MODULE_OUTCOME_FAILED && is_commonjs)
-        module_entry_fail(ctx, entry);
-    else if (outcome == MODULE_OUTCOME_FAILED)
-        module_entry_forget(ctx, entry);
-    else if (outcome == MODULE_OUTCOME_DONE)
+    if (!entry->source.is_commonjs) {
+        if (module_entry_compile(ctx, entry, &entry->source))
+            entry->status = MODULE_READY;
+        else
+            module_entry_forget(ctx, entry);
+        return;
+    }
+    JSValue previous = is_synchronous ? JS_UNDEFINED : module_enter_file(ctx, state);
+    bool succeeded = module_entry_run_commonjs(ctx, state, entry);
+    if (!is_synchronous)
+        module_leave_file(ctx, state, previous);
+    if (succeeded)
         entry->status = MODULE_READY;
+    else
+        module_entry_fail(ctx, entry);
 }
 
 static JSValue module_arrival_job(JSContext *ctx, int argc, JSValueConst *argv)
@@ -1791,7 +1858,8 @@ static JSValue module_arrival_job(JSContext *ctx, int argc, JSValueConst *argv)
     list_del(&entry->arrival);
     entry->has_arrived = false;
     if (entry->status == MODULE_FETCHING) {
-        if (!JS_IsUndefined(entry->error)) {
+        if (entry->has_failed) {
+            entry->has_failed = false;
             entry->status = MODULE_FAILED;
             entry->can_retry = true;
         } else {
@@ -1987,6 +2055,7 @@ void Bun__onFulfillAsyncModule(JSContext *ctx, LkValue promise, LkValue module_l
         entry->source = module_source_take(&result->result.value);
     else
         entry->error = lk_dup(result->result.error);
+    entry->has_failed = !result->success;
     module_entry_arrive(ctx, state, entry);
 }
 
@@ -2287,11 +2356,8 @@ static void module_entry_fetch(JSContext *ctx, ModuleState *state, ModuleEntry *
     }
     BunString key = module_string_of_atom(ctx, entry->key);
     if (is_synchronous) {
-        ModuleStatus before = entry->status;
         entry->status = MODULE_NEW;
         module_entry_ask_everyone(ctx, state, entry, &key, true);
-        if (entry->status == MODULE_NEW)
-            entry->status = before;
     } else {
         BunString by = importer == JS_ATOM_NULL ? (BunString){ 0 } : module_string_of_atom(ctx, importer);
         Bun__willFetch(bun_vm, 0, importer == JS_ATOM_NULL ? NULL : &by);
@@ -2493,6 +2559,14 @@ static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *
         }
         if (entry->status == MODULE_NEW || (load->is_synchronous && entry->status == MODULE_FETCHING))
             module_entry_fetch(ctx, state, entry, step.importer ? step.importer->key : JS_ATOM_NULL, load->is_synchronous);
+        if (load->is_synchronous && entry->status == MODULE_RUNNING && JS_IsObject(entry->module)) {
+            if (module_entry_set_commonjs(ctx, entry, entry->module))
+                entry->status = MODULE_READY;
+            else
+                module_load_fail(ctx, load);
+        }
+        if (load->is_done)
+            break;
         if (entry->status == MODULE_READY) {
             if (entry->waiting_count)
                 module_entry_wake(ctx, state, entry);
@@ -2648,14 +2722,15 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
         }
     }
     if (succeeded) {
-        JSValue context = JS_GetAsyncContext(ctx->rt);
-        JS_SetAsyncContext(ctx->rt, JS_UNDEFINED);
+        bool is_import = load && !load->is_synchronous;
+        JSValue previous = is_import ? module_enter_file(ctx, state) : JS_UNDEFINED;
         if (load)
             module_note_entry_evaluation(ctx, load->root);
         state->running++;
         promise = js_evaluate_module(ctx, definition);
         state->running--;
-        JS_SetAsyncContext(ctx->rt, context);
+        if (is_import)
+            module_leave_file(ctx, state, previous);
     }
     module_resume_running(ctx, suspended, count);
     return promise;
@@ -2911,6 +2986,7 @@ LkValue JSC__JSModuleLoader__loadAndEvaluateModule(JSContext *ctx, const BunStri
     JS_FreeValue(ctx, name);
     LkValue promise = module_load_key(ctx, atom);
     JS_FreeAtom(ctx, atom);
+    lk_drop_async_context_at_event_loop(ctx);
     return promise;
 }
 
@@ -2925,7 +3001,9 @@ static LkValue module_resolve_and_load(JSContext *ctx, const BunString *specifie
 
 LkValue JSC__JSModuleLoader__resolveAndLoadAndEvaluateModule(JSContext *ctx, const BunString *specifier)
 {
-    return module_resolve_and_load(ctx, specifier, false);
+    LkValue promise = module_resolve_and_load(ctx, specifier, false);
+    lk_drop_async_context_at_event_loop(ctx);
+    return promise;
 }
 
 LkValue JSModuleLoader__import(JSContext *ctx, const BunString *specifier)
@@ -3178,7 +3256,8 @@ static bool module_list_child(JSContext *ctx, JSValueConst parent, JSValueConst 
 
 static JSValue module_exports_of_existing(JSContext *ctx, JSValue existing, JSValueConst parent)
 {
-    JSValue exports = module_list_child(ctx, parent, existing) ? JS_GetPropertyStr(ctx, existing, "exports") : JS_EXCEPTION;
+    bool is_loaded = module_list_child(ctx, parent, existing) && (!module_instance(ctx, existing) || module_object_load(ctx, module_state(ctx), existing));
+    JSValue exports = is_loaded ? JS_GetPropertyStr(ctx, existing, "exports") : JS_EXCEPTION;
     JS_FreeValue(ctx, existing);
     return exports;
 }
@@ -3471,7 +3550,7 @@ static void module_forget_after_throw(JSContext *ctx, ModuleState *state, JSValu
     module_map_delete(ctx, module_require_map(ctx, state), id);
     JSAtom atom = JS_ValueToAtom(ctx, id);
     ModuleEntry *entry = atom == JS_ATOM_NULL ? NULL : module_entry_find(state, atom, JS_ATOM_empty_string);
-    if (entry && entry->status == MODULE_FETCHING)
+    if (entry && entry->status == MODULE_FETCHING && entry->has_arrived && entry->source.is_commonjs)
         entry->threw_in_require = true;
     JS_FreeAtom(ctx, atom);
 }
@@ -3577,7 +3656,7 @@ static LkValue module_resolve_host(JSContext *ctx, LkCallFrame *frame)
 {
     JSValueConst module = lk_decode(frame->this_value);
     JSValueConst options = module_argument(frame, 1);
-    JSValue paths = JS_IsObject(options) ? JS_GetPropertyStr(ctx, options, "paths") : JS_UNDEFINED;
+    JSValue paths = JS_IsObject(options) && !JS_IsFunction(ctx, options) ? JS_GetPropertyStr(ctx, options, "paths") : JS_UNDEFINED;
     if (JS_IsException(paths))
         return LK_EMPTY;
     JSValue filename = JS_GetPropertyStr(ctx, module, "filename");
@@ -3702,7 +3781,7 @@ static LkValue module_compile_host(JSContext *ctx, LkCallFrame *frame)
         code = JS_ConcatString(ctx, JS_ConcatString(ctx, JS_NewString(ctx, MODULE_WRAPPER_START), text), JS_NewString(ctx, "\n" MODULE_WRAPPER_END));
     else
         code = JS_ConcatString(ctx, JS_ConcatString(ctx, js_dup(state->values[MODULE_WRAPPER_BEFORE]), text), js_dup(state->values[MODULE_WRAPPER_AFTER]));
-    JSValue dirname = JS_IsException(code) ? code : module_node_dirname(ctx, filename);
+    JSValue dirname = JS_IsException(code) ? code : module_node_dirname(ctx, module_argument(frame, 1));
     bool succeeded = !JS_IsException(dirname) && module_object_evaluate(ctx, state, module, code, filename, filename, dirname);
     if (!JS_IsException(dirname))
         JS_FreeValue(ctx, dirname);
@@ -3726,7 +3805,15 @@ LkValue jsFunctionEvaluateCommonJSModule(JSContext *ctx, LkCallFrame *frame)
 {
     if (!module_instance(ctx, module_argument(frame, 0)))
         return LK_UNDEFINED;
-    return module_list_child(ctx, module_argument(frame, 1), module_argument(frame, 0)) ? LK_NULL : LK_EMPTY;
+    ModuleState *state = module_state(ctx);
+    LkInstance *instance = module_instance(ctx, module_argument(frame, 0));
+    if (!module_list_child(ctx, module_argument(frame, 1), module_argument(frame, 0)))
+        return LK_EMPTY;
+    if (module_object_load(ctx, state, module_argument(frame, 0)))
+        return LK_NULL;
+    JSValue error = JS_GetException(ctx);
+    module_map_delete(ctx, module_require_map(ctx, state), instance->slots[MODULE_SLOT_FILENAME]);
+    return module_returned(ctx, JS_Throw(ctx, error));
 }
 
 LkValue jsFunctionRequireCommonJS(JSContext *ctx, LkCallFrame *frame)
@@ -4137,7 +4224,9 @@ static int module_extensions_set_property(JSContext *ctx, JSValueConst object, J
         return 1;
     if (!module_extension_assigned(module_realm_of(object), key, value))
         return -1;
-    return JS_SetProperty(ctx, module_extension_table(object), key, js_dup(value));
+    JSValueConst table = module_extension_table(object);
+    bool is_direct = JS_IsObject(receiver) && JS_VALUE_GET_PTR(receiver) == JS_VALUE_GET_PTR(object);
+    return JS_SetPropertyInternal2(ctx, table, key, js_dup(value), is_direct ? table : receiver, flags);
 }
 
 static const JSClassExoticMethods module_extensions_methods = {

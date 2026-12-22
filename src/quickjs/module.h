@@ -52,6 +52,15 @@ void lk_module_set_resolve_filename(JSContext *ctx, JSValueConst function);
 /// `Module.wrapper`. False with an exception if the program may not make code from strings.
 bool lk_module_set_wrapper(JSContext *ctx, JSValueConst start, JSValueConst end);
 
+/// Runs instead of a CommonJS file that an `import` leads to, with the module object and its filename. It calls
+/// `$evaluateCommonJSModule` to run the file. `undefined` removes it. For the channel `module.require` of
+/// `node:diagnostics_channel`.
+void lk_module_set_evaluation_hook(JSContext *ctx, JSValueConst function);
+
+/// Forgets the async context that the last file of an import left for the next one. A microtask checkpoint that begins
+/// with no script on the stack calls it, where it drops the async context too.
+void lk_module_forget_file_context(JSContext *ctx);
+
 /// Compiles an ES module without looking for what it imports: every request points at an empty module until
 /// the caller links it. `text` has a zero at `text[length]`. NULL with an exception if it does not compile.
 JSModuleDef *lk_module_compile(JSContext *ctx, const char *text, size_t length, const char *name);

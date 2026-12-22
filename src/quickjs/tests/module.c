@@ -108,6 +108,22 @@ BunString Bun__ErrorCode__inspectForErrorMessage(JSContext *realm, LkValue value
     return Bun__ErrorCode__determineSpecificType(realm, value);
 }
 
+LkValue Bun__Bindgen__NodePath__dirnamePosix(JSContext *realm, LkValue path)
+{
+    const char *text = JS_ToCString(realm, lk_decode(path));
+    const char *slash = strrchr(text, '/');
+    LkValue folder = lk_own(realm, slash ? JS_NewStringLen(realm, text, slash == text ? 1 : slash - text) : JS_NewString(realm, "."));
+    JS_FreeCString(realm, text);
+    return folder;
+}
+
+static int contexts_dropped;
+
+void lk_drop_async_context_at_event_loop(JSContext *realm)
+{
+    contexts_dropped++;
+}
+
 static bool resolve_path(const char *specifier, const char *from, char *out, size_t size, char *query, size_t query_size)
 {
     char path[512];
@@ -417,7 +433,7 @@ static void fill_result(const char *path, const char *type, ModuleSourceResult *
         value->tag = MODULE_TAG_EXPORT_DEFAULT_ONLY;
     } else if (kind == BROKEN) {
         module_result_free(result);
-        *result = (ModuleSourceResult){ .result.error = error_with("BUILD", found->text) };
+        *result = (ModuleSourceResult){ .result.error = strcmp(found->text, "undefined") == 0 ? LK_UNDEFINED : error_with("BUILD", found->text) };
     } else {
         value->source_code = owned(found->text);
     }
@@ -455,6 +471,9 @@ void *Bun__transpileFile(void *bun_vm, JSContext *realm, const BunString *specif
 
 static void deliver(int index)
 {
+    CHECK(index < delivery_count);
+    if (index >= delivery_count)
+        return;
     Delivery delivery = deliveries[index];
     memmove(&deliveries[index], &deliveries[index + 1], sizeof(Delivery) * (--delivery_count - index));
     ModuleSourceResult result = { 0 };
@@ -737,6 +756,11 @@ static void waits_for_the_transpiler(void)
     CHECK(delivery_count == 1);
     deliver(0);
     CHECK(holds("error.message === 'late parse error'"));
+    file_async("/app/nothing.js", BROKEN, "undefined");
+    load("/app/nothing.js");
+    js("ns = 'pending'");
+    deliver(0);
+    CHECK(holds("ns === 'pending' && error === undefined"));
     file("/app/broken.js", ESM, "export const fixed = 1");
     load("/app/broken.js?v=1");
     CHECK(holds("ns.fixed === 1"));
@@ -1017,7 +1041,9 @@ static void checks_what_require_gets(void)
     CHECK(holds("caught(() => require.resolve()) === 'ERR_INVALID_ARG_TYPE|The \"request\" argument must be of type string. Received undefined'"));
     CHECK(holds("caught(() => require('./none')).startsWith('MODULE_NOT_FOUND')"));
     CHECK(holds("caught(() => require.resolve('./x.cjs', { paths: 3 })) === \"ERR_INVALID_ARG_VALUE|The property 'options.paths' is invalid. Received 3\""));
-    CHECK(holds("caught(() => require.resolve('./x.cjs', { paths: [] })).startsWith('MODULE_NOT_FOUND')"));
+    file("/app/near.cjs", CJS, "");
+    CHECK(holds("require.resolve('./near.cjs') === '/app/near.cjs' && caught(() => require.resolve('./near.cjs', { paths: [] })).startsWith('MODULE_NOT_FOUND')"));
+    CHECK(holds("require.resolve('./near.cjs', Object.defineProperty(() => {}, 'paths', { get() { throw 1 } })) === '/app/near.cjs'"));
     file("/app/order.cjs", CJS, "exports.path = require.resolve('./x.cjs', { get paths() { module.filename = '/lib/y.js' } })");
     CHECK(holds("require('./order.cjs').path === '/lib/x.cjs'"));
     CHECK(holds("caught(() => require.resolve('./x.cjs', { paths: [3] })) === 'ERR_INVALID_ARG_TYPE|The \"paths[0]\" argument must be of type string. Received 3'"));
@@ -1047,6 +1073,9 @@ static void has_the_fields_of_a_module(void)
     CHECK(holds("m.parent = m, m.parent === m"));
     CHECK(holds("m.children = 'x', m.children === 'x'"));
     CHECK(holds("m._compile('exports.zz = [arguments.length, __filename, __dirname]', '/q/w.js') === undefined && m.exports.zz.join() === '5,/q/w.js,/q'"));
+    js("m._compile('log.push(1)', 42)");
+    CHECK(threw("TypeError"));
+    CHECK(holds("log.length === 0 && (m._compile('exports.boxed = __dirname', new String('/r/s.js')), m.exports.boxed === '/r')"));
     CHECK(holds("m.filename = '/z', m.filename === '/z' && (m.path = '/y', m.path === '/y')"));
     js("m = proto = undefined");
 }
@@ -1155,19 +1184,20 @@ static void holds_commonjs_files_back(void)
     file("/app/main.js", ESM, "import './one.cjs'; import './two.cjs'; import './three.cjs'");
     file("/app/one.cjs", CJS, "log.push('one'); require('./two.cjs'); try { require('./three.cjs') } catch {}");
     file("/app/two.cjs", CJS, "log.push('two')");
-    file("/app/three.cjs", CJS, "log.push('three'); throw 1");
+    file("/app/three.cjs", CJS, "log.push('three'); if (log.length < 4) throw 1; exports.value = 3");
     holds_files = true;
     load("/app/main.js");
     CHECK(held_count == 3 && holds("log.length === 0"));
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < held_count; i++) {
         Bun__HeldCommonJSFile__handToLoader(held[i]);
         Bun__HeldCommonJSFile__destroy(held[i]);
         jobs();
     }
-    CHECK(holds("log.join() === 'one,two,three' && error === undefined && ns !== undefined"));
+    CHECK(holds("log.join() === 'one,two,three,three' && error === undefined && ns !== undefined"));
     load("/app/two.cjs?again");
     CHECK(held_count == 4);
-    Bun__HeldCommonJSFile__destroy(held[3]);
+    while (held_count > 3)
+        Bun__HeldCommonJSFile__destroy(held[--held_count]);
 }
 
 static void requires_es_modules(void)
@@ -1216,15 +1246,86 @@ static void requires_inside_of_a_running_graph(void)
     CHECK(holds("ns.sum === 11 && log.length === 3"));
 }
 
-static void a_file_that_runs_cannot_be_imported_by_what_it_requires(void)
+static void a_file_that_runs_shows_what_it_has_so_far(void)
 {
     reset();
-    file("/app/a.cjs", CJS, "exports.x = 1; try { require('./e.js') } catch (e) { exports.code = e.code }; exports.y = 2");
-    file("/app/e.js", ESM, "import a from './a.cjs'; export const seen = a");
+    file("/app/a.cjs", CJS, "exports.x = 1; exports.keys = Object.keys(require('./e.js')); exports.y = 2");
+    file("/app/e.js", ESM, "import a, { x } from './a.cjs'; log.push(x, a.y); export const seen = a");
+    file("/app/self.cjs", CJS, "exports.value = 's'; delete require.cache[__filename]; require('./back.js'); exports.late = 1");
+    file("/app/back.js", ESM, "import s from './self.cjs'; log.push(s.value)");
     require_from("/app/x.js");
-    CHECK(holds("require('./a.cjs').code === 'ERR_REQUIRE_ASYNC_MODULE'"));
-    load("/app/e.js");
-    CHECK(holds("ns.seen.y === 2"));
+    CHECK(holds("required = require('./a.cjs'), required.keys.join() === 'seen' && log.join() === '1,'"));
+    load("/app/a.cjs");
+    CHECK(holds("Object.keys(ns).join() === 'default,x' && ns.default === required && ns.default.y === 2"));
+    reset();
+    file("/app/a.cjs", CJS, "exports.x = 1; exports.keys = Object.keys(require('./e.js')); exports.y = 2");
+    file("/app/e.js", ESM, "import a, { x } from './a.cjs'; log.push(x, a.y); export const seen = a");
+    file("/app/self.cjs", CJS, "exports.value = 's'; delete require.cache[__filename]; require('./back.js'); exports.late = 1");
+    file("/app/back.js", ESM, "import s from './self.cjs'; log.push(s.value)");
+    load("/app/a.cjs");
+    CHECK(holds("Object.keys(ns).join() === 'default,x' && ns.default.keys.join() === 'seen' && ns.default.y === 2"));
+    load("/app/self.cjs");
+    CHECK(holds("Object.keys(ns).join() === 'default,value' && ns.default.late === 1 && log.join() === '1,,s'"));
+    js("required = undefined");
+}
+
+static void set_context(const char *source)
+{
+    JS_SetAsyncContext(rt, lk_dup(js(source)));
+}
+
+static LkValue enter_context(JSContext *realm, LkCallFrame *frame)
+{
+    JS_SetAsyncContext(rt, lk_dup(frame->argv[0]));
+    return LK_UNDEFINED;
+}
+
+static LkValue read_context(JSContext *realm, LkCallFrame *frame)
+{
+    return lk_own(realm, JS_GetAsyncContext(rt));
+}
+
+static void carries_the_async_context(void)
+{
+    reset();
+    give("enter", lk_own(ctx, lk_new_host_function(ctx, "enter", 1, enter_context, false)));
+    give("read", lk_own(ctx, lk_new_host_function(ctx, "read", 0, read_context, false)));
+    file("/app/main.js", ESM, "import './k.cjs'; import { seen as f } from './f.js'; import { seen as w } from './w.js'; import { seen as last } from './last.js'; export const all = [f, w, last, read()].join()");
+    file("/app/k.cjs", CJS, "exports.seen = read(); enter('k')");
+    file("/app/f.js", ESM, "export const seen = read(); enter('f')");
+    file("/app/w.js", ESM, "export const seen = read(); await 1; enter('w')");
+    file("/app/last.js", ESM, "import './w.js'; export const seen = read(); enter('last')");
+    set_context("'caller'");
+    load("/app/main.js");
+    CHECK(holds("ns.all === 'k,f,f,last' && read() === 'caller'"));
+    require_from("/app/x.js");
+    CHECK(holds("require('./k.cjs').seen === undefined"));
+    lk_module_forget_file_context(ctx);
+    load("/app/f.js?next");
+    CHECK(holds("ns.seen === undefined && read() === 'caller'"));
+    lk_module_forget_file_context(ctx);
+    CHECK(holds("require('./f.js?sync').seen === 'caller' && read() === 'f'"));
+    CHECK(holds("require('./k.cjs?sync').seen === 'f' && read() === 'k'"));
+    JS_SetAsyncContext(rt, JS_UNDEFINED);
+    js("enter = read = undefined");
+}
+
+static void traces_the_files_of_an_import(void)
+{
+    reset();
+    give("evaluate", lk_own(ctx, lk_new_host_function(ctx, "evaluate", 2, jsFunctionEvaluateCommonJSModule, false)));
+    LkValue hook = js("(module, id) => { log.push('start ' + id + ' ' + module.loaded); try { evaluate(module, undefined) } finally { log.push('end') } }");
+    lk_module_set_evaluation_hook(ctx, lk_decode(hook));
+    file("/app/a.cjs", CJS, "log.push('a'); exports.a = 1");
+    file("/app/bad.cjs", CJS, "throw new Error('bad')");
+    load("/app/a.cjs");
+    CHECK(holds("ns.a === 1 && log.join() === 'start /app/a.cjs false,a,end'"));
+    load("/app/bad.cjs");
+    CHECK(holds("error.message === 'bad' && log.length === 5"));
+    require_from("/app/x.js");
+    CHECK(holds("!('/app/bad.cjs' in require.cache) && require('./a.cjs') === require.cache['/app/a.cjs'].exports"));
+    lk_module_set_evaluation_hook(ctx, JS_UNDEFINED);
+    js("evaluate = undefined");
 }
 
 static void require_overtakes_an_import(void)
@@ -1268,7 +1369,9 @@ static void has_extensions(void)
     js("ext['.js'](target, 'a\\0b')");
     CHECK(threw("TypeError"));
     CHECK(holds("require('./x.node').addon === '/app/x.node'"));
-    js("ext = file = Module = target = undefined");
+    js("child = Object.create(ext); child['.ts'] = 7");
+    CHECK(holds("child['.ts'] === 7 && Object.hasOwn(child, '.ts') && typeof ext['.ts'] === 'function'"));
+    js("child = ext = file = Module = target = undefined");
 }
 
 static void lets_a_program_replace_parts(void)
@@ -1306,6 +1409,7 @@ static void has_import_meta(void)
     main_path = "/app/src/main.js";
     file("/app/src/main.js", ESM, "export const meta = import.meta; export const same = import.meta === import.meta");
     file("/app/src/b.js", ESM, "export const b = 1");
+    file("/other/b.js", ESM, "export const b = 2");
     load("/app/src/main.js?x=1");
     CHECK(holds("meta = ns.meta, ns.same"));
     CHECK(holds("[meta.dir, meta.dirname, meta.file, meta.filename, meta.path, meta.url, meta.main].join() === '/app/src,/app/src,main.js,/app/src/main.js,/app/src/main.js,file:///app/src/main.js?x=1,true'"));
@@ -1314,8 +1418,8 @@ static void has_import_meta(void)
     CHECK(holds("meta.require = 3, typeof meta.require === 'function' && (meta.require = () => 4, meta.require() === 4)"));
     CHECK(holds("meta.resolve('./zz.js') === 'file:///app/src/zz.js' && meta.resolve('/q') === 'file:///q' && meta.resolve('node:zork') === 'node:zork' && meta.resolve('fs') === 'node:fs'"));
     CHECK(holds("meta.resolve('./x.js', '/z/y.js') === 'file:///z/x.js'"));
-    CHECK(holds("meta.resolveSync('./b.js') === '/app/src/b.js' && meta.resolveSync('./b.js', '/app/src/zz') === '/app/src/b.js'"));
-    CHECK(holds("meta.resolveSync('./b.js', { paths: ['/app/src/q'] }) === '/app/src/b.js' && meta.resolveSync.length === 0"));
+    CHECK(holds("meta.resolveSync('./b.js') === '/app/src/b.js' && meta.resolveSync('./b.js', '/other/zz') === '/other/b.js'"));
+    CHECK(holds("meta.resolveSync('./b.js', { paths: ['/other/q'] }) === '/other/b.js' && meta.resolveSync.length === 0"));
     js("meta.resolveSync()");
     CHECK(threw("TypeError"));
     js("meta.resolveSync.call(undefined, 'fs')");
@@ -1569,7 +1673,9 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "requires ES modules", requires_es_modules },
     { "refuses a module that waits", refuses_a_module_that_waits },
     { "requires inside of a running graph", requires_inside_of_a_running_graph },
-    { "a file that runs cannot be imported by what it requires", a_file_that_runs_cannot_be_imported_by_what_it_requires },
+    { "a file that runs shows what it has so far", a_file_that_runs_shows_what_it_has_so_far },
+    { "carries the async context", carries_the_async_context },
+    { "traces the files of an import", traces_the_files_of_an_import },
     { "require overtakes an import", require_overtakes_an_import },
     { "has extensions", has_extensions },
     { "lets a program replace parts", lets_a_program_replace_parts },

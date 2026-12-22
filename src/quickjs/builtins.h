@@ -92,6 +92,7 @@
     X(Uint8ClampedArray)                                 \
     X(apply)                                             \
     X(arrayPush)                                         \
+    X(assignPrototype)                                   \
     X(asyncContext)                                      \
     X(builtin)                                           \
     X(call)                                              \
@@ -230,6 +231,9 @@ LkValue lk_builtin_module(JSContext *ctx, uint32_t id);
 LkValue lk_builtin_function(JSContext *ctx, const char *name);
 /// The symbol of `$name`. It belongs to the runtime.
 LkValue lk_private_symbol(JSRuntime *rt, LkPrivateName name);
+/// What `jsSetAsyncHooksEnabled` is with quickjs-ng: the engine always carries the async context along, so there is
+/// nothing to switch on.
+LkValue lk_async_context_is_always_tracked(JSContext *ctx, LkCallFrame *frame);
 /// An object with three fields for `$getInternalField` and `$putInternalField`.
 LkValue lk_tuple_create(JSContext *ctx);
 LkValue lk_tuple_get(JSContext *ctx, LkValue tuple, uint32_t index);
