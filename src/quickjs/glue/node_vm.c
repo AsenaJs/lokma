@@ -963,6 +963,17 @@ static void node_vm_hook(JSContext *ctx)
         ctx->eval_internal = node_vm_eval;
 }
 
+static bool node_vm_define_shadow_realm(JSContext *ctx)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkValue constructor = lk_shadow_realm_constructor(ctx);
+    bool defined = constructor != LK_EMPTY
+        && JS_DefinePropertyValueStr(ctx, ctx->global_obj, "ShadowRealm", lk_dup(constructor), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) >= 0;
+    lk_scope_close(runtime, mark);
+    return defined;
+}
+
 /// A realm for a context. `sandbox` is undefined for `vm.constants.DONT_CONTEXTIFY`. The caller owns the reference. NULL
 /// with an exception.
 static JSContext *node_vm_context_create(JSContext *from, const NodeVmContextOptions *options, JSValueConst sandbox)
@@ -983,7 +994,8 @@ static JSContext *node_vm_context_create(JSContext *from, const NodeVmContextOpt
     realm->allows_strings = options->allows_strings;
     realm->has_own_queue = options->has_own_queue;
     realm->importer = js_dup(options->importer);
-    bool is_made = json_install(ctx) && collation_install(ctx) && node_vm_remove_engine_globals(ctx) && node_vm_define_console(ctx);
+    bool is_made = json_install(ctx) && collation_install(ctx) && node_vm_remove_engine_globals(ctx) && node_vm_define_console(ctx)
+        && node_vm_define_shadow_realm(ctx);
     if (is_made && atomic_load_explicit(&node_vm_new_contexts_have_gc, memory_order_relaxed)) {
         JSC__JSGlobalObject__addGc(ctx);
         is_made = !JS_HasException(ctx);
@@ -997,6 +1009,15 @@ static JSContext *node_vm_context_create(JSContext *from, const NodeVmContextOpt
     realm->context_object = js_dup(JS_IsObject(sandbox) ? sandbox : ctx->global_obj);
     node_vm_hook(ctx);
     return ctx;
+}
+
+/// `new ShadowRealm()` in a context makes another one, which may make code from strings if that one may and the options of
+/// the process allow it. Its `import()` has no callback.
+JSContext *lk_node_vm_create_shadow(JSContext *from)
+{
+    bool allows_strings = node_vm_realm(from)->allows_strings && !Bun__codeGenerationFromStrings();
+    NodeVmContextOptions options = { .allows_strings = allows_strings, .importer = JS_UNDEFINED };
+    return node_vm_context_create(from, &options, JS_UNDEFINED);
 }
 
 /// Makes `object` answer for the context from now on. Takes over the reference to the context.
