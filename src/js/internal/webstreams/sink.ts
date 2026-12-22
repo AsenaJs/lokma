@@ -39,6 +39,7 @@ const {
   markAsHandled,
   rejectAsHandled,
   rejectedWithAsHandled,
+  defineMember,
 } = require("internal/webstreams/shared") as typeof import("./shared").default;
 const {
   readableBrand,
@@ -70,10 +71,11 @@ class SinkController implements ReadableController {
   readonly facade: NativeSink;
   declare readonly isByteController: false;
   declare readonly queueLength: 0;
+  declare readonly refusesReads: false;
   static {
-    const prototype = this.prototype as any;
-    prototype.isByteController = false;
-    prototype.queueLength = 0;
+    defineMember(this.prototype, "isByteController", false);
+    defineMember(this.prototype, "queueLength", 0);
+    defineMember(this.prototype, "refusesReads", false);
   }
 
   constructor(stream: Readable, sink: NativeSink) {

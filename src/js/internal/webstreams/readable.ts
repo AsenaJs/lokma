@@ -76,7 +76,7 @@ export interface ReadableController {
   /** How many chunks are in the queue. */
   readonly queueLength: number;
   /** A read would end at once, although the stream is readable. */
-  readonly refusesReads?: boolean;
+  readonly refusesReads: boolean;
   /** Moves the whole queue to the end of `chunks`, then closes or pulls. Returns [[queueTotalSize]] of before. */
   drainInto(chunks: unknown[]): number;
 }
@@ -509,10 +509,12 @@ class DefaultController implements ReadableController, QueueWithSizes {
   isPulling = false;
   pullsAgain = false;
   declare readonly isByteController: false;
+  declare readonly refusesReads: false;
   #facade: object | undefined;
 
   static {
     defineMember(this.prototype, "isByteController", false);
+    defineMember(this.prototype, "refusesReads", false);
   }
 
   constructor(stream: Readable, algorithms: SourceAlgorithms, highWaterMark: number, size: Strategy["size"]) {

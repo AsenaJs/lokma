@@ -30,6 +30,7 @@ const {
   rejectedWith,
   rejectAsHandled,
   native: streams,
+  defineMember,
 } = require("internal/webstreams/shared") as typeof import("./shared").default;
 const {
   Readable,
@@ -286,9 +287,8 @@ class DirectController implements ReadableController {
   declare readonly isByteController: false;
   declare readonly queueLength: 0;
   static {
-    const prototype = this.prototype as any;
-    prototype.isByteController = false;
-    prototype.queueLength = 0;
+    defineMember(this.prototype, "isByteController", false);
+    defineMember(this.prototype, "queueLength", 0);
   }
 
   constructor(stream: Readable, source: DirectSource | undefined, sink: DirectSink) {

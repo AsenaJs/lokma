@@ -40,6 +40,7 @@ const {
   reactToStart,
   isView,
   ViewFacts,
+  defineMember,
 } = require("internal/webstreams/shared") as typeof import("./shared").default;
 const { Readable, DefaultController, nothingToRead, isTaken, pullIfNeeded, controllerStarted, controllerFailed } =
   require("internal/webstreams/readable") as typeof import("./readable").default;
@@ -163,7 +164,7 @@ class NativeAdapter implements SourceAlgorithms {
   isSevered = false;
   declare readonly linksAnotherStream: false;
   static {
-    (this.prototype as any).linksAnotherStream = false;
+    defineMember(this.prototype, "linksAnotherStream", false);
   }
 
   constructor(handle: Handle, isText: boolean, chunkSize: number) {
