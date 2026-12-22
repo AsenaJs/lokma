@@ -3738,7 +3738,7 @@ LkValue Process_functionDlopen(JSContext *ctx, LkCallFrame *frame)
         size_t length = strlen(text);
         if (napi_has_suffix(text, length, "better_sqlite3.node"))
             napi_fail(ctx, "ERR_DLOPEN_FAILED",
-                "'better-sqlite3' is not yet supported in Bun.\nTrack the status in https://github.com/oven-sh/bun/issues/4290\nIn the meantime, you could try bun:sqlite which has a similar API.");
+                "'better-sqlite3' is not yet supported in Bun.\nIn the meantime, you could try bun:sqlite which has a similar API.");
         else if (length >= PATH_MAX)
             napi_fail(ctx, "ERR_DLOPEN_FAILED", "dlopen failed: File name too long");
         else
