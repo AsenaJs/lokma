@@ -71,6 +71,15 @@ Generated Rust finds the native part and the fields of an object by their offset
 - `Bun__Bindgen__internalField(object, offset)` returns the field, held by the scope, or `LK_EMPTY`. `Bun__Bindgen__setInternalField` with `LK_EMPTY` clears it.
 - The handle and the block have different addresses. Generated Rust that adds an offset to `this` has to go through `bindgen::address_in_object`.
 
+## Structured clone
+
+`src/jsc/webcore/structured_clone/` is the same code for both engines: it writes the same bytes and asks the engine through the functions of the units.
+
+- `markAsUncloneable` and `markAsUntransferable` add a property under a private symbol to the object itself (`glue/structured_clone.c`). It is not enumerable, so the shape says that the object is not plain and the quick copies leave it alone. The property goes in without `JS_DefineProperty`: a proxy would see it, a frozen object would refuse it.
+- A string is told from others by its handle. The characters that Rust gets are a copy whose address the next string can have.
+- Each loop over members has a scope per item. What is needed longer is in a `MarkedList`, and the result of a read leaves through the scope of `Deserializer::run`.
+- There is no `WebAssembly`, so its attachments do not exist under `cfg(bun_engine_quickjs)`.
+
 ## Tests
 
 ```sh
