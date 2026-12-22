@@ -7,6 +7,7 @@ use bun_http::Headers;
 use bun_http_types::ETag::Header;
 use bun_http1::Response;
 use bun_jsc::bindgen::{Callable, JsHeap, JsLocal, JsScope, Result};
+use bun_jsc::diagnostics_channel::{self, DiagnosticsHook};
 use bun_jsc::virtual_machine::VirtualMachine;
 use bun_jsc::{
     DOMExceptionCode, JSArray, JSObject, JSString, JSValue, JsResult, SysErrorJsc as _,
@@ -170,8 +171,8 @@ impl WebSocket {
             return None;
         }
         let hook = (self.context)
-            .with_scope(|cx| bun_jsc::cpp::Bun__webSocketDiagnosticsHook(cx.global()));
-        hook.filter(|it| !it.is_empty())
+            .with_scope(|cx| diagnostics_channel::hook(cx.global(), DiagnosticsHook::WebSocket));
+        hook.flatten()
     }
 
     fn publish<'a>(

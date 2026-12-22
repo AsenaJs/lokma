@@ -7,10 +7,12 @@ use std::sync::Arc;
 use crate::JSGlobalObject;
 use crate::JsCell;
 use crate::bindgen::JsHeap;
+use crate::diagnostics_channel::DiagnosticsHooks;
 use crate::spawn_sync_event_loop::SpawnSyncEventLoop;
 use crate::strong::Optional as Strong;
 use crate::virtual_machine::VirtualMachine;
 use crate::webcore_types::store::{Data, File, Store};
+use crate::{JSGlobalObject, JSValue, Weak};
 use bun_boringssl::c as boring;
 use bun_core::strings;
 use bun_core::{Mutex, Output};
@@ -222,6 +224,11 @@ pub struct RareData {
     /// PEM blocks given to `tls.setDefaultCACertificates`, for clients built natively.
     pub(crate) tls_default_ca: JsCell<Option<Box<[Box<[u8]>]>>>,
 
+    pub(crate) diagnostics_hooks: DiagnosticsHooks,
+
+    /// The live `tls.createSecureContext()` wrapper of a realm for the low 64 bits of a config digest.
+    secure_contexts: JsCell<FxHashMap<(usize, u64), Weak<()>>>,
+
     // proxy_env_storage moved to VirtualMachine — see comment there on why
     // lazy RareData creation raced with worker spawn.
     spawn_sync_event_loop_: OnceCell<Box<SpawnSyncEventLoop>>,
@@ -266,6 +273,8 @@ impl RareData {
             default_csrf_secret: OnceCell::new(),
             tls_default_ciphers: JsCell::new(None),
             tls_default_ca: JsCell::new(None),
+            diagnostics_hooks: DiagnosticsHooks::default(),
+            secure_contexts: JsCell::default(),
             spawn_sync_event_loop_: OnceCell::new(),
             path_buf: JsCell::default(),
             last_ropes: LastRopes::default(),
@@ -661,8 +670,27 @@ impl RareData {
         self.s3_error_prototype.clear();
         self.s3_error_prototype_global.set(core::ptr::null());
         self.node_quic_callbacks.clear();
+        self.diagnostics_hooks.clear();
+        self.secure_contexts.set(Default::default());
         self.last_base_url.clear();
         (self.node_http_header_values.iter()).for_each(|it| it.set(None));
+    }
+
+    pub fn cached_secure_context(&self, global: &JSGlobalObject, digest: u64) -> Option<JSValue> {
+        let key = (core::ptr::from_ref(global).addr(), digest);
+        self.secure_contexts.get().get(&key)?.get()
+    }
+
+    /// Entries whose wrapper has been collected are dropped when the map would otherwise grow.
+    pub fn cache_secure_context(&self, global: &JSGlobalObject, digest: u64, wrapper: JSValue) {
+        let key = (core::ptr::from_ref(global).addr(), digest);
+        let weak = Weak::create_passive(wrapper, global);
+        self.secure_contexts.with_mut(|contexts| {
+            if contexts.len() == contexts.capacity() {
+                contexts.retain(|_, context| context.get().is_some());
+            }
+            contexts.insert(key, weak);
+        });
     }
 
     // ── lazy-init: hot_map ─────────────────────────────────────────────────
