@@ -17,14 +17,14 @@ _Lokma_ is Turkish for a bite, and for the little ball of fried dough above.
 
 Turn a JavaScript or TypeScript project into **one executable file that is as small as possible** and needs nothing else on the machine.
 
-Bun can already make such a file, but it carries WebKit's JavaScript engine: in the smallest program Bun makes, WebKit is 10.5 of 19.4 MB. Lokma is Bun with another engine inside, [quickjs-ng](https://github.com/quickjs-ng/quickjs), which takes about 1 MB. What makes Bun useful stays: its APIs, its Node.js compatibility, its tools.
+Bun can already make such a file, but it carries WebKit's JavaScript engine: in the smallest program Bun makes, WebKit is 10.5 of 19.4 MB. Lokma is Bun with another engine inside, [quickjs-ng](https://github.com/quickjs-ng/quickjs), which takes 1.07 MB with its parser. What makes Bun useful stays: its APIs, its Node.js compatibility, its tools.
 
 | Program in one file                   | Bun, `bun build --compile` | Bun, `bun compile --trim` | Lokma, the goal  |
 | ------------------------------------- | -------------------------- | ------------------------- | ---------------- |
 | `console.log("hello")`                | 161 MB                     | 19.4 MB                   | **3 MB or less** |
 | A server with `Bun.serve` and `fetch` | 161 MB                     | 30.9 MB                   | **8 MB or less** |
 
-The sizes of Bun are measured, with Bun 1.5.0 on Linux x64. The last column is a goal, nothing is measured there yet.
+The sizes of Bun are measured, with Bun 1.5.0 on Linux x64, and so is the size of the engine, on its own at `-O2`. The last column is a goal, nothing is measured there yet.
 
 The first real application on Lokma will be one written with [AsenaJS](https://github.com/AsenaJs).
 
@@ -49,14 +49,14 @@ Everything that the engine does not prevent.
 
 These limits come from the engine. They are the known facts of the project: accepted, and not bugs.
 
-|                            |                                                                                                                                                                                                                                                                                             |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **A JIT**                  | Code is interpreted. Work for the processor takes longer than in Bun: about 2 times as long for sorting, up to 70 times for tight loops over typed arrays, in our measurements. A program that waits for network and disk is affected little. A JIT may be tried once everything else works |
-| **Machine code**           | The ahead-of-time compiler of Bun belongs to its engine. Lokma uses bytecode                                                                                                                                                                                                                |
-| **`WebAssembly`**          | The engine has none                                                                                                                                                                                                                                                                         |
-| **Step-by-step debugging** | No `--inspect` and no breakpoints. CPU profiles and memory numbers will be there                                                                                                                                                                                                            |
-| **Very large data**        | A `Buffer` or `ArrayBuffer` holds at most 2 GiB (`RangeError: invalid array buffer length`), a string at most 2^30 − 1 characters (`RangeError: string too long`)                                                                                                                           |
-| **Tail calls**             | Very deep tail recursion fills the stack                                                                                                                                                                                                                                                    |
+|                            |                                                                                                                                                                                                                                                                                                          |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A JIT**                  | Code is interpreted. Work for the processor takes longer than in Bun: about 2 times as long for sorting, up to 70 times for tight loops over typed arrays, in our measurements. A program that mostly waits for network and disk does little of this work. A JIT may be tried once everything else works |
+| **Machine code**           | The ahead-of-time compiler of Bun belongs to its engine. Lokma uses bytecode                                                                                                                                                                                                                             |
+| **`WebAssembly`**          | The engine has none                                                                                                                                                                                                                                                                                      |
+| **Step-by-step debugging** | No `--inspect` and no breakpoints. CPU profiles and memory numbers will be there                                                                                                                                                                                                                         |
+| **Very large data**        | A `Buffer` or `ArrayBuffer` holds at most 2^31 − 1 bytes, one less than 2 GiB (`RangeError: invalid array buffer length`), a string at most 2^30 − 1 characters (`string too long`)                                                                                                                      |
+| **Tail calls**             | Very deep tail recursion fills the stack                                                                                                                                                                                                                                                                 |
 
 If you need one of these, use [Bun](https://bun.com).
 
@@ -70,4 +70,4 @@ If you need one of these, use [Bun](https://bun.com).
 
 ## Origin and license
 
-Lokma stands on the work of the people behind [Bun](https://github.com/oven-sh/bun) and [quickjs-ng](https://github.com/quickjs-ng/quickjs), both under the MIT license. [LICENSE.md](LICENSE.md) has the licenses of everything inside. Lokma is an independent project and not a part of Bun.
+Lokma stands on the work of the people behind [Bun](https://github.com/oven-sh/bun) and [quickjs-ng](https://github.com/quickjs-ng/quickjs), both under the MIT license. [LICENSE.md](LICENSE.md) has the licenses of Bun and the libraries in it, [src/quickjs/engine/LICENSE](src/quickjs/engine/LICENSE) the one of quickjs-ng. Lokma is an independent project and not a part of Bun.
