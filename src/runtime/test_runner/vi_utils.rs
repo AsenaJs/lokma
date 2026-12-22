@@ -4,30 +4,18 @@ use bun_options_types::context::RESETS_BEFORE_EACH_TEST;
 
 use super::bun_test::Calling;
 use super::jest::Jest;
+use super::mock;
 use crate::generated_bindgen::vi_utils as generated;
 
-unsafe extern "C" {
-    safe fn ViUtils__putFunctions(global: &JSGlobalObject, vi: JSValue);
-    safe fn ViUtils__unstubAllEnvs(global: &JSGlobalObject);
-    safe fn ViUtils__unstubAllGlobals(global: &JSGlobalObject);
-    safe fn ViUtils__stubWhatPreloadStubbed(global: &JSGlobalObject);
-    safe fn ViUtils__forgetDynamicImports(global: &JSGlobalObject);
-    safe fn JSMock__restoreAllMocks(global: &JSGlobalObject);
-    safe fn JSMock__resetAllMocks(global: &JSGlobalObject);
-    safe fn JSMock__clearAllMocks(global: &JSGlobalObject);
-    safe fn JSMock__didFinishTestFile(global: &JSGlobalObject);
-    safe fn JSMock__willRunTest(global: &JSGlobalObject);
-}
-
-type Reset = extern "C" fn(&JSGlobalObject);
+type Reset = fn(&JSGlobalObject) -> JsResult<()>;
 
 /// Same order as `RESETS_BEFORE_EACH_TEST`.
 const RESETS: [Reset; RESETS_BEFORE_EACH_TEST.len()] = [
-    JSMock__restoreAllMocks,
-    JSMock__resetAllMocks,
-    JSMock__clearAllMocks,
-    ViUtils__unstubAllEnvs,
-    ViUtils__unstubAllGlobals,
+    mock::restore_all,
+    mock::reset_all,
+    mock::clear_all,
+    mock::unstub_all_envs,
+    mock::unstub_all_globals,
 ];
 const CLEAR_MOCKS: usize = 2;
 
@@ -43,13 +31,11 @@ pub(crate) struct Config {
 
 /// Reports a thrown error as uncaught, so only call this with no JS on the stack.
 fn run(global: &JSGlobalObject, reset: Reset) {
-    crate::dispatch::fold(bun_jsc::from_js_host_call_generic(global, || {
-        reset(global)
-    }));
+    crate::dispatch::fold(reset(global));
 }
 
 pub(crate) fn before_each_attempt(global: &JSGlobalObject, calling: Calling) {
-    JSMock__willRunTest(global);
+    run(global, mock::will_run_test);
     let Some(runner) = Jest::runner() else { return };
     let set = runner.vi_config.get().resets;
     let configured = runner.resets_before_each_test;
@@ -59,12 +45,6 @@ pub(crate) fn before_each_attempt(global: &JSGlobalObject, calling: Calling) {
             run(global, reset);
         }
     }
-}
-
-/// False inside a hook that a preload registered, because that hook runs on behalf of a test file.
-#[unsafe(no_mangle)]
-extern "C" fn ViUtils__isLoadingPreload(global: &JSGlobalObject) -> bool {
-    global.bun_vm().is_in_preload.get()
 }
 
 /// If `next_load_shares_global` is false, `global` is thrown away and the preloads run again, so there's nothing to undo.
@@ -78,11 +58,11 @@ pub(crate) fn on_test_file_end(global: &JSGlobalObject, next_load_shares_global:
     if !next_load_shares_global {
         return;
     }
-    run(global, JSMock__didFinishTestFile);
-    run(global, ViUtils__unstubAllEnvs);
-    run(global, ViUtils__unstubAllGlobals);
-    run(global, ViUtils__stubWhatPreloadStubbed);
-    ViUtils__forgetDynamicImports(global);
+    run(global, mock::did_finish_test_file);
+    run(global, mock::unstub_all_envs);
+    run(global, mock::unstub_all_globals);
+    run(global, mock::stub_what_preload_stubbed);
+    mock::forget_dynamic_imports(global);
 }
 
 /// Like Vitest's timeouts, anything that isn't a positive finite number becomes 0, which means none.
@@ -153,7 +133,6 @@ const FNS: &[(&str, u32, JSHostFn)] = &[
 ];
 
 pub(crate) fn put_fns(global: &JSGlobalObject, _jest: JSValue, vi: JSValue) {
-    ViUtils__putFunctions(global, vi);
     for &(name, arity, func) in FNS {
         vi.put(
             global,
