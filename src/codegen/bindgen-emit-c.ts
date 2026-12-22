@@ -96,6 +96,7 @@ import {
   VariadicType,
   wellKnownSymbol,
   WithValueType,
+  type Origin,
 } from "./bindgen-lib-internal.ts";
 import nodeErrors from "../jsc/bindings/ErrorCode.ts";
 
@@ -417,6 +418,9 @@ function bytesFlags({ options }: BytesType): string {
   ].join(" | ");
 }
 
+/** A name that only its file has, which no other file of the same translation unit takes. */
+const staticName = (origin: Origin, name: string) => `bindgen_${origin.namespace}_${name}`;
+
 const classVariable = (type: ClassType) => `bindgen_class_${type.name}`;
 const enumerationVariable = (type: EnumerationType) => `bindgen_enumeration_${type.name}`;
 const converterName = (type: DictionaryType | UnionType) => `bindgen_convert_${type.name}`;
@@ -438,13 +442,17 @@ function isOwned(type: Type): boolean {
 /** Functions for the elements of arrays, which the file that converts one has. */
 class ElementFunctions {
   readonly #texts = new Map<string, string>();
+  readonly #origin: Origin;
+  constructor(origin: Origin) {
+    this.#origin = origin;
+  }
   get text(): string {
     return [...this.#texts.values()].join("");
   }
   #name(prefix: string, body: string, declare: (name: string) => string): string {
     let name = [...this.#texts].find(([key]) => key === `${prefix} ${body}`)?.[1].match(/\w+(?=\()/)?.[0];
     if (name) return name;
-    name = `${prefix}_${this.#texts.size}`;
+    name = staticName(this.#origin, `${prefix}_${this.#texts.size}`);
     this.#texts.set(`${prefix} ${body}`, declare(name));
     return name;
   }
@@ -703,9 +711,10 @@ const declare = (type: string, name: string) => `${type}${type.endsWith("*") ? "
 function sourceForEnumeration(type: EnumerationType): string {
   if (!type.accepted) return "";
   const rows = type.spellings.flatMap((spellings, i) => spellings.map(text => `{ ${cString(text)}, ${i} }`));
+  const spellings = staticName(type.origin!, `${type.name}_spellings`);
   return `
-static const BindgenSpelling ${type.name}_spellings[] = { ${rows.join(", ")} };
-const BindgenEnumeration ${enumerationVariable(type)} = { ${cString(humanName(type)!.text)}, ${type.name}_spellings, ${rows.length} };
+static const BindgenSpelling ${spellings}[] = { ${rows.join(", ")} };
+const BindgenEnumeration ${enumerationVariable(type)} = { ${cString(humanName(type)!.text)}, ${spellings}, ${rows.length} };
 `;
 }
 
@@ -959,9 +968,10 @@ function hostFunction(
   fn: FunctionDefinition,
   body: (signature: Signature) => string,
   takeThis: string,
+  local = name,
 ): string {
   if (fn.signatures[0].rejects) {
-    const throwing = `${name}_or_throw`;
+    const throwing = `${local}_or_throw`;
     return `${hostFunctionBody(throwing, "static ", fn, body, takeThis)}
 ${linkage}${hostFunctionPrototype(name)}
 {
@@ -969,7 +979,7 @@ ${linkage}${hostFunctionPrototype(name)}
 }
 `;
   }
-  return hostFunctionBody(name, linkage, fn, body, takeThis);
+  return hostFunctionBody(name, linkage, fn, body, takeThis, local);
 }
 
 function hostFunctionBody(
@@ -978,19 +988,20 @@ function hostFunctionBody(
   fn: FunctionDefinition,
   body: (signature: Signature) => string,
   takeThis: string,
+  local = name,
 ): string {
   const begin = `${linkage}${hostFunctionPrototype(name)}\n{\n${takeThis}${throwIfArgumentsMissing(fn.signatures[0])}`;
   if (fn.signatures.length === 1) return `${begin}${body(fn.signatures[0])}\n}\n`;
   const [parameter, passed] = takeThis ? [", LkValue self", ", self"] : ["", ""];
   const overloads = fn.signatures.map(
-    signature => `static LkValue ${name}${overloadSuffix(fn, signature)}(JSContext *ctx, LkCallFrame *frame${parameter})
+    signature => `static LkValue ${local}${overloadSuffix(fn, signature)}(JSContext *ctx, LkCallFrame *frame${parameter})
 {
 ${body(signature)}
 }
 `,
   );
   const dispatchTo = (dispatch: OverloadDispatch): string => {
-    if (dispatch instanceof Signature) return `return ${name}${overloadSuffix(fn, dispatch)}(ctx, frame${passed});`;
+    if (dispatch instanceof Signature) return `return ${local}${overloadSuffix(fn, dispatch)}(ctx, frame${passed});`;
     const branch = (condition: string, next: OverloadDispatch) => {
       const text = indent(dispatchTo(next), 4);
       return `if (${condition})${next instanceof Signature ? `\n${text}` : ` {\n${text}\n}`}`;
@@ -1023,7 +1034,8 @@ ${callBody(signature, { symbol }, elements)}
 }
 `;
   }
-  const leading = [...(fn.passThis ? ["frame->this_value"] : []), ...(fn.passCallee ? ["frame->callee"] : [])];
+  const thisValue = "frame->new_target != LK_UNDEFINED ? frame->new_target : frame->this_value";
+  const leading = [...(fn.passThis ? [thisValue] : []), ...(fn.passCallee ? ["frame->callee"] : [])];
   const name = hostFunctionSymbol(fn);
   const declarations = fn.signatures.map(signature =>
     externDeclaration(
@@ -1040,6 +1052,7 @@ ${definitions}${declarations.join("")}${hostFunction(
     fn,
     signature => callBody(signature, { symbol: thunkSymbol(fn, signature), leading }, elements),
     "",
+    name.startsWith("bindgen_") ? name : staticName(fn.origin!, name),
   )}
 BINDGEN_HOST_CALL LkValue ${jsToNativeSymbol(stem, fn.name)}(JSContext *ctx)
 {
@@ -1087,8 +1100,14 @@ function rowText(row: Row): string {
 const table = (name: string, rows: readonly Row[]) =>
   rows.length > 0 ? `static const BindgenProperty ${name}[] = {\n${rows.map(rowText).join("\n")}\n};\n` : "";
 
-const setterHostFunctionName = (type: ClassType, getter: { name: string; isStatic?: boolean }) =>
-  getterHostFunctionName(type, getter).replace("Getter_", "Setter_");
+const methodName = (type: ClassType, fn: FunctionDefinition) =>
+  staticName(type.origin!, methodHostFunctionName(type, fn));
+
+const getterName = (type: ClassType, getter: { name: string; isStatic?: boolean }) =>
+  staticName(type.origin!, getterHostFunctionName(type, getter));
+
+const setterName = (type: ClassType, getter: { name: string; isStatic?: boolean }) =>
+  getterName(type, getter).replace("Getter_", "Setter_");
 
 const keyOf = (name: string): Pick<Row, "name" | "key"> => {
   if (name === "@@inspectCustom") return { name: "inspectCustom", key: "INSPECT" };
@@ -1107,7 +1126,7 @@ function rowsOf(type: ClassType, members: readonly ClassMember[]): Row[] {
   const hidden = { writable: true, configurable: true };
   const functionRow = (fn: FunctionDefinition): Row => {
     const method = fn.signatures[0] as Method;
-    const row = { kind: "FUNCTION", length: fn.length, function: methodHostFunctionName(type, fn) } as const;
+    const row = { kind: "FUNCTION", length: fn.length, function: methodName(type, fn) } as const;
     if (method.privateSymbol)
       return { ...row, name: fn.name, key: "PRIVATE", privateName: method.privateSymbol, text: fn.name };
     if (!wellKnownSymbol(fn.name)) return { ...row, name: fn.name, ...functionFlags(method) };
@@ -1171,8 +1190,8 @@ function getterRow(type: ClassType, getter: Getter | InternalFieldAccessor): Row
     kind: isGetter && getter.looksLikeData ? "LIVE_DATA" : "ACCESSOR",
     enumerable: getter.enumerable ?? type.enumerable,
     configurable: (isGetter ? getter.configurable : undefined) ?? type.configurable,
-    function: getterHostFunctionName(type, getter),
-    setter: isAssignable ? setterHostFunctionName(type, getter) : undefined,
+    function: getterName(type, getter),
+    setter: isAssignable ? setterName(type, getter) : undefined,
   };
 }
 
@@ -1218,7 +1237,7 @@ ${standIn ? `    if (self == LK_EMPTY)\n        self = ${standIn}(ctx, frame->th
   return `
 ${definitionsFor(declared.signatures.flatMap(signature => signature.args.map(arg => arg.type)))}${declarations.join("")}${
     standIn ? `BINDGEN_HOST_CALL LkValue ${standIn}(JSContext *, LkValue);\n` : ""
-  }${hostFunction(methodHostFunctionName(type, declared), "static ", declared, body, takeThis)}`;
+  }${hostFunction(methodName(type, declared), "static ", declared, body, takeThis)}`;
 }
 
 function accessorReceiver(type: ClassType, getter: Getter, access: "getter" | "setter"): string {
@@ -1252,13 +1271,13 @@ function getterSource(type: ClassType, getter: Getter, elements: ElementFunction
     return result;`;
   const read = getter.isStatic
     ? `BINDGEN_HOST_CALL LkValue ${get}(JSContext *, LkValue, const void *);
-static ${hostFunctionPrototype(getterHostFunctionName(type, getter))}
+static ${hostFunctionPrototype(getterName(type, getter))}
 {
     return ${get}(ctx, frame->this_value, NULL);
 }
 `
     : `BINDGEN_HOST_CALL LkValue ${get}(JSContext *, LkValue);
-static ${hostFunctionPrototype(getterHostFunctionName(type, getter))}
+static ${hostFunctionPrototype(getterName(type, getter))}
 {
 ${accessorReceiver(type, getter, "getter")}${compute}
 }
@@ -1267,7 +1286,7 @@ ${accessorReceiver(type, getter, "getter")}${compute}
 }
 
 function setterSource(type: ClassType, getter: Getter, elements: ElementFunctions): string {
-  const name = `static ${hostFunctionPrototype(setterHostFunctionName(type, getter))}`;
+  const name = `static ${hostFunctionPrototype(setterName(type, getter))}`;
   if (getter.writable)
     return `${name}
 {
@@ -1313,13 +1332,13 @@ function internalFieldAccessorSource(type: ClassType, accessor: InternalFieldAcc
   const ifEmpty = holdsString ? "bindgen_empty_string(ctx)" : accessor.ifEmpty === null ? "LK_NULL" : "LK_UNDEFINED";
   const args = `ctx, frame, &${classVariable(type)}, ${cString(accessor.name)}, ${fieldOffset(type, accessor.internalField)}`;
   return `
-static ${hostFunctionPrototype(getterHostFunctionName(type, accessor))}
+static ${hostFunctionPrototype(getterName(type, accessor))}
 {
     return bindgen_get_field(${args}, ${ifEmpty});
 }
 ${
   accessor.hasSetter
-    ? `static ${hostFunctionPrototype(setterHostFunctionName(type, accessor))}
+    ? `static ${hostFunctionPrototype(setterName(type, accessor))}
 {
     return bindgen_put_field(${args});
 }
@@ -1332,9 +1351,9 @@ function constructorSource(type: ClassType, elements: ElementFunctions): string 
   const { construct } = type;
   if (!construct) return "";
   const self = `&${classVariable(type)}`;
-  const name = `construct${type.name}`;
+  const name = staticName(type.origin!, `construct${type.name}`);
   const called = type.call
-    ? `return ${methodHostFunctionName(type, type.call)}(ctx, frame);`
+    ? `return ${methodName(type, type.call)}(ctx, frame);`
     : type.webIDL && type.illegalConstructor
       ? `return bindgen_throw_illegal_constructor(ctx, ${self});`
       : `return bindgen_throw_called_without_new(ctx, ${self});`;
@@ -1390,7 +1409,8 @@ ${definitionsFor(construct.signatures.flatMap(signature => signature.args.map(ar
 
 function ownClocksSource(type: ClassType): string {
   if (type.ownClocks.length === 0) return "";
-  const id = (clock: Method) => `js${type.name}InstanceFunction_${clock.name}`;
+  const id = (clock: Method) => staticName(type.origin!, `js${type.name}InstanceFunction_${clock.name}`);
+  const clocks = staticName(type.origin!, `${type.name}_clocks`);
   const rows = type.ownClocks.map((clock): Row => ({
     name: clock.name,
     kind: "FUNCTION",
@@ -1408,10 +1428,10 @@ ${externDeclaration(methodSymbolName(type, clock), clock, [], "double")}static $
 }
 `,
     )
-    .join("")}${table(`${type.name}_clocks`, rows)}
+    .join("")}${table(clocks, rows)}
 void ${symbolName(type, "putOwnClocks")}(JSContext *ctx, LkValue object)
 {
-    bindgen_put_functions(ctx, object, ${type.name}_clocks, ${rows.length});
+    bindgen_put_functions(ctx, object, ${clocks}, ${rows.length});
 }
 `;
 }
@@ -1451,8 +1471,9 @@ function classSource(type: ClassType, elements: ElementFunctions): string {
     type.forBind || type.callInstance ? "FUNCTION" : (type.prototypeBase?.toUpperCase() ?? "OBJECT");
   const structSize = symbolName(type.structOwner, "structSize");
   const hasStructSize = type.refCounted || type.structOwner.structSize === undefined;
+  const tableName = (id: string) => staticName(type.origin!, `${name}_${id}`);
   const properties = (field: string, id: string, rows: readonly Row[]) =>
-    rows.length > 0 ? [`.${field}_properties = ${name}_${id}`, `.${field}_count = ${rows.length}`] : [];
+    rows.length > 0 ? [`.${field}_properties = ${tableName(id)}`, `.${field}_count = ${rows.length}`] : [];
   const errorCodeIfCalled = errorCode(type.errorCodeIfCalled ?? "ERR_ILLEGAL_CONSTRUCTOR");
   const fields = [
     `.name = ${cString(name)}`,
@@ -1471,8 +1492,8 @@ function classSource(type: ClassType, elements: ElementFunctions): string {
     ...(type.hasOwnStruct ? [`.finalize = ${classSymbolName(type, "finalize")}`] : []),
     ...(type.memoryCost ? [`.memory_cost = ${symbolName(type, "memoryCost")}`] : []),
     ...(type.estimatedSize ? [`.estimated_size = ${symbolName(type, "estimatedSize")}`] : []),
-    ...(type.construct ? [`.construct = construct${name}`, `.construct_length = ${type.construct.length}`] : []),
-    ...(type.callInstance ? [`.call_instance = ${methodHostFunctionName(type, type.callInstance)}`] : []),
+    ...(type.construct ? [`.construct = ${staticName(type.origin!, `construct${name}`)}`, `.construct_length = ${type.construct.length}`] : []),
+    ...(type.callInstance ? [`.call_instance = ${methodName(type, type.callInstance)}`] : []),
     ...properties("prototype", "prototype", prototypeRows),
     ...properties("constructor", "constructor", constructorRows),
     ...properties("own", "own", ownRows),
@@ -1492,7 +1513,7 @@ ${hasStructSize ? `extern const size_t ${structSize};\n` : ""}${type.hasOwnStruc
     .join(
       "",
     )}${type.internalFieldAccessors.map(accessor => internalFieldAccessorSource(type, accessor)).join("")}${ownClocksSource(type)}
-${table(`${name}_prototype`, prototypeRows)}${table(`${name}_constructor`, constructorRows)}${table(`${name}_own`, ownRows)}const BindgenClass ${self} = {
+${table(tableName("prototype"), prototypeRows)}${table(tableName("constructor"), constructorRows)}${table(tableName("own"), ownRows)}const BindgenClass ${self} = {
 ${fields.map(field => `    ${field},`).join("\n")}
 };
 ${type.methods
@@ -1562,7 +1583,7 @@ bool ${symbolName(type, "isInstance")}(LkValue value)
       ? `
 bool ${symbolName(type, "hasOriginalIterator")}(LkValue object)
 {
-    return bindgen_is_iterated_by(object, ${methodHostFunctionName(type, type.originalIterator)});
+    return bindgen_is_iterated_by(object, ${methodName(type, type.originalIterator)});
 }
 `
       : ""
@@ -1594,12 +1615,13 @@ function namespaceSource(namespace: NamespaceDefinition): string {
     function: hostFunctionSymbol(fn),
   }));
   const { stem } = namespace.functions[0].origin!;
-  const call = namespace.call ? `&${namespace.name}_functions[${namespace.functions.indexOf(namespace.call)}]` : "NULL";
+  const functions = staticName(namespace.functions[0].origin!, `${namespace.name}_functions`);
+  const call = namespace.call ? `&${functions}[${namespace.functions.indexOf(namespace.call)}]` : "NULL";
   const creator = namespaceCreator(namespace);
   return `
-${table(`${namespace.name}_functions`, rows)}LkValue ${creator}(JSContext *ctx)
+${table(functions, rows)}LkValue ${creator}(JSContext *ctx)
 {
-    return bindgen_create_namespace(ctx, ${namespace.name}_functions, ${rows.length}, ${cString(namespace.name)}, ${call});
+    return bindgen_create_namespace(ctx, ${functions}, ${rows.length}, ${cString(namespace.name)}, ${call});
 }
 
 BINDGEN_HOST_CALL LkValue ${jsToNativeSymbol(stem, namespace.name)}(JSContext *ctx)
@@ -1726,7 +1748,7 @@ ${classes.map(type => `extern const BindgenClass ${classVariable(type)};\n`).joi
 }
 
 export function cSource(file: SchemaFile): string {
-  const elements = new ElementFunctions();
+  const elements = new ElementFunctions(file.origin);
   const classes = file.types.filter(isClass);
   const used = [
     ...file.types,

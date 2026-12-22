@@ -311,7 +311,7 @@ Object.assign(globalThis, {
   Response,
   URL,
   Headers,
-  Bun: { gc: native.gc, sleepSync() {}, file: () => native.Blob.file(), Glob, S3Client },
+  Bun: { gc: native.gc, file: () => native.Blob.file(), Glob, S3Client },
   TextEncoder: class {
     encode = (text: string) => Uint8Array.from(utf8(text));
   },

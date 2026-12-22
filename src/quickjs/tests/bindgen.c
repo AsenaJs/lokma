@@ -131,7 +131,9 @@ static void set_up(void)
     JS_SetSharedArrayBufferFunctions(rt, &(JSSharedArrayBufferFunctions){ shared_alloc, shared_free, shared_dup, NULL });
     invalid_arg_value_code = error_code_named("ERR_INVALID_ARG_VALUE");
     promise_context_class = lk_class_register(rt, "NativePromiseContext", 0, promise_context_finalize);
-    private_symbols[LK_PRIVATE_kResistStopPropagation] = JS_NewSymbolFromAtom(ctx, JS_NewAtom(ctx, "kResistStopPropagation"), JS_ATOM_TYPE_PRIVATE);
+    JSAtom description = JS_NewAtom(ctx, "kResistStopPropagation");
+    private_symbols[LK_PRIVATE_kResistStopPropagation] = JS_NewSymbolFromAtom(ctx, description, JS_ATOM_TYPE_PRIVATE);
+    JS_FreeAtom(ctx, description);
     JSValue made = JS_NewObject(ctx);
     for (size_t i = 0; i < countof(bindings); i++) {
         LkValue binding = bindings[i].create(ctx);
@@ -139,6 +141,7 @@ static void set_up(void)
         put(made, bindings[i].name, lk_dup(binding));
     }
     put_function(made, "privateOptionsFromBuiltin", native_private_options);
+    put(made, "constructibleThisAndCallee", lk_new_host_function(ctx, "thisAndCallee", 1, bindgen_BindgenTest_jsThisAndCallee, true));
     JSValue native = JS_NewObject(ctx);
     put(native, "bindgen", made);
     put_function(native, "gc", native_gc);
@@ -296,6 +299,51 @@ static void who_iterates_an_object(void)
     CHECK(!bindgen_is_iterated_by(js("new Proxy(base, {})"), some_iterator));
 }
 
+static void a_fresh_live_property(void)
+{
+    JSValueConst prototype = lk_decode(bindgen_prototype(ctx, &bindgen_class_Blob));
+    give("Live", lk_own(ctx, bindgen_new_constructor(ctx, &bindgen_class_Blob, prototype)));
+}
+
+static void a_live_property_is_like_one_of_bun(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    js("globalThis.of = () => Object.getOwnPropertyDescriptor(Live, 'kinds');"
+       "globalThis.flags = () => [of().writable, of().enumerable, of().configurable].join();"
+       "globalThis.names = () => Object.getOwnPropertyNames(Live).join();"
+       "globalThis.all = 'length,name,file,SMALLEST,LARGEST,prototype,kinds';");
+    a_fresh_live_property();
+    CHECK(holds("flags() === 'false,true,true' && names() === all && Array.isArray(of().value) && Live.kinds !== Live.kinds"));
+    CHECK(holds("(() => { 'use strict'; try { Live.kinds = 1 } catch (error) { return error instanceof TypeError } })()"));
+    CHECK(holds("Reflect.set(Live, 'kinds', 1) === false && Array.isArray(Live.kinds)"));
+    CHECK(holds("(() => { class Sub extends Live {} return Array.isArray(Sub.kinds) && !Reflect.set(Sub, 'kinds', 1) && !Object.hasOwn(Sub, 'kinds') })()"));
+    CHECK(holds("Reflect.defineProperty(Live, 'kinds', { enumerable: true }) && Live.kinds !== Live.kinds && flags() === 'false,true,true'"));
+    CHECK(holds("Reflect.defineProperty(Live, 'kinds', { enumerable: false }) && Live.kinds !== Live.kinds && flags() === 'false,false,true' && !Object.keys(Live).includes('kinds')"));
+    CHECK(holds("Reflect.defineProperty(Live, 'kinds', { value: 5 }) && Live.kinds === 5 && flags() === 'false,false,true' && names() === all"));
+    CHECK(holds("Reflect.defineProperty(Live, 'kinds', { value: 6 }) && Live.kinds === 6 && Reflect.set(Live, 'kinds', 1) === false"));
+    a_fresh_live_property();
+    CHECK(holds("Reflect.deleteProperty(Live, 'kinds') && Live.kinds === undefined && !('kinds' in Live) && names() === all.replace(',kinds', '')"));
+    CHECK(holds("Reflect.defineProperty(Live, 'kinds', { value: 6, configurable: true }) && Live.kinds === 6 && flags() === 'false,false,true' && names() === all"));
+    a_fresh_live_property();
+    CHECK(holds("Object.isFrozen(Object.freeze(Live)) && flags() === 'false,true,false' && Live.kinds !== Live.kinds"));
+    CHECK(holds("!Reflect.defineProperty(Live, 'kinds', { value: 1 }) && !Reflect.deleteProperty(Live, 'kinds') && Array.isArray(Live.kinds)"));
+    CHECK(holds("!Reflect.defineProperty(Live, 'kinds', { get: () => 1 }) && !Reflect.defineProperty(Live, 'kinds', { configurable: true })"));
+    CHECK(holds("!Reflect.defineProperty(Live, 'kinds', { writable: true }) && !Reflect.defineProperty(Live, 'kinds', { enumerable: false })"));
+    CHECK(holds("(() => { 'use strict'; try { delete Live.kinds } catch (error) { return error instanceof TypeError } })()"));
+    a_fresh_live_property();
+    CHECK(holds("Reflect.defineProperty(Live, 'kinds', { writable: true }) && flags() === 'true,true,true' && Live.kinds !== Live.kinds"));
+    CHECK(holds("Reflect.set(Live, 'kinds', 3) && Live.kinds === 3 && flags() === 'true,true,true' && names() === all"));
+    a_fresh_live_property();
+    CHECK(holds("Reflect.defineProperty(Live, 'kinds', { get: () => 7 }) && Live.kinds === 7 && of().writable === undefined && names() === all"));
+    a_fresh_live_property();
+    CHECK(holds("Object.preventExtensions(Live) && !Reflect.defineProperty(Live, 'other', { value: 1 }) && Reflect.defineProperty(Live, 'kinds', { value: 1 }) && Live.kinds === 1 && !Object.isExtensible(Live)"));
+    CHECK(holds("Reflect.deleteProperty(Live, 'kinds') && !Reflect.defineProperty(Live, 'kinds', { value: 1 }) && !('kinds' in Live)"));
+    a_fresh_live_property();
+    CHECK(holds("(Live.other = 2, Live.other === 2 && Object.getOwnPropertyDescriptor(Live, 'other').writable)"));
+    js("globalThis.Live = undefined");
+    lk_scope_close(runtime, mark);
+}
+
 static int interrupt(JSContext *realm, void *stops)
 {
     return *(bool *)stops;
@@ -362,6 +410,7 @@ static int run_shard(int index)
         { "who iterates an object", who_iterates_an_object },
         { "when a script has to stop", when_a_script_has_to_stop },
         { "a property table in C", a_property_table_in_c },
+        { "a live property is like one of Bun", a_live_property_is_like_one_of_bun },
         { "every thread has the classes", every_thread_has_the_classes },
     };
     int failed = run_tests(tests, index == 0 ? countof(tests) : 1, (void *)0x1234567890ull);

@@ -97,3 +97,49 @@ describe('held: "pinned"', () => {
     ).toThrow(new RangeError("from the callback"));
   });
 });
+
+describe("passThis", () => {
+  it("is new.target in a new call and this otherwise, as in JavaScriptCore", () => {
+    const { constructibleThisAndCallee } = bindgen as any;
+    const receiver = {};
+    expect(constructibleThisAndCallee.call(receiver, 1)).toEqual([receiver, constructibleThisAndCallee, 1]);
+    const made = new constructibleThisAndCallee(2);
+    expect(made[0]).toBe(constructibleThisAndCallee);
+    expect(Reflect.construct(constructibleThisAndCallee, [3], Array)[0]).toBe(Array);
+  });
+});
+
+describe("arguments that are longer than a fixed buffer", () => {
+  const { overloaded, words, describeDefaults, bytesOfBufferOrBlob } = bindgen as any;
+  it("come back whole", () => {
+    expect(overloaded("abc", 100)).toBe("text times " + "abc".repeat(100));
+    expect(overloaded("a".repeat(246), true)).toBe("text upper " + "A".repeat(246));
+    expect(overloaded(Array(300).fill(1))).toBe(`list [${Array(300).fill("1.0").join(", ")}]`);
+    expect(words("x ".repeat(8193))).toHaveLength(8193);
+    expect(describeDefaults({ rest: new Uint8Array(100) })).toContain(`rest: [${Array(100).fill(0).join(", ")}]`);
+  });
+
+  it("a slice of the Blob of the tests stays inside it", () => {
+    const one = new Blob([new Uint8Array([7])]) as any;
+    const sliced = (start: number, end: number) => bytesOfBufferOrBlob(one.slice(start, end));
+    expect(sliced(0, 2)).toEqual([7]);
+    expect(sliced(-1, 5)).toEqual([7]);
+    expect(sliced(1, 0)).toEqual([]);
+    expect(sliced(-5, -2)).toEqual([]);
+  });
+});
+
+describe("a coded error", () => {
+  it("is what its constructor threw, if that throws", () => {
+    const { Event } = native.classes;
+    const original = globalThis.TypeError;
+    globalThis.TypeError = function () {
+      throw new RangeError("replaced");
+    } as any;
+    try {
+      expect(() => new Event()).toThrow(new RangeError("replaced"));
+    } finally {
+      globalThis.TypeError = original;
+    }
+  });
+});

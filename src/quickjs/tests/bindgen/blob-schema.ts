@@ -11,6 +11,7 @@ export const Blob = b.class({
     file: { returns: b.any, capability: "heap" },
     SMALLEST: { constant: 1 },
     LARGEST: { constant: 9, writable: true },
+    kinds: { getter: b.any, looksLikeData: true, enumerable: true, configurable: true, capability: "heap" },
   },
-  proto: { slice: { args: { start: b.u32, end: b.u32 }, returns: b.any, capability: "heap" } },
+  proto: { slice: { args: { start: b.i32, end: b.i32 }, returns: b.any, capability: "heap" } },
 });

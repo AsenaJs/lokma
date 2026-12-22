@@ -16,14 +16,30 @@ static LkValue rust_text(const void *bytes, size_t length)
     return rust_own(lk_new_utf8(ctx, bytes, length));
 }
 
+static LkValue rust_take(DynBuf *text)
+{
+    if (dbuf_error(text))
+        abort();
+    LkValue made = rust_text(text->buf, text->size);
+    dbuf_free(text);
+    return made;
+}
+
 static LkValue rust_format(const char *format, ...)
 {
-    char text[4096];
-    va_list arguments;
+    DynBuf text;
+    dbuf_init(&text);
+    va_list arguments, again;
     va_start(arguments, format);
-    int length = vsnprintf(text, sizeof(text), format, arguments);
+    va_copy(again, arguments);
+    int length = vsnprintf(NULL, 0, format, arguments);
+    if (dbuf_claim(&text, (size_t)length + 1))
+        abort();
+    vsnprintf((char *)text.buf, (size_t)length + 1, format, again);
+    text.size = length;
+    va_end(again);
     va_end(arguments);
-    return rust_text(text, length);
+    return rust_take(&text);
 }
 
 static LkValue rust_text_after(const char *before, BindgenBytes bytes)
@@ -84,12 +100,15 @@ static uint32_t rust_sum(BindgenBytes bytes)
 }
 
 /// `{:?}` of a `Vec<f64>`.
-static void rust_list(char *to, size_t size, const double *numbers, size_t count, const char *before)
+static LkValue rust_list(const double *numbers, size_t count)
 {
-    size_t at = snprintf(to, size, "%s[", before);
+    DynBuf text;
+    dbuf_init(&text);
+    dbuf_putstr(&text, "list [");
     for (size_t i = 0; i < count; i++)
-        at += snprintf(to + at, size - at, "%s%.*f", i ? ", " : "", numbers[i] == trunc(numbers[i]) ? 1 : 1, numbers[i]);
-    snprintf(to + at, size - at, "]");
+        dbuf_printf(&text, "%s%.1f", i ? ", " : "", numbers[i]);
+    dbuf_putc(&text, ']');
+    return rust_take(&text);
 }
 
 #define RUST(name, ...) LkValue Bun__Bindgen__BindgenTest__##name(JSContext *realm, ##__VA_ARGS__)
@@ -174,13 +193,13 @@ RUST(optionsEcho, ExternTestOptions *options)
 }
 
 typedef struct RustWords {
-    BindgenBytes words[8192];
     size_t count;
+    BindgenBytes words[];
 } RustWords;
 
 static RustWords *rust_words(BindgenBytes text)
 {
-    RustWords *found = calloc(1, sizeof(*found));
+    RustWords *found = calloc(1, sizeof(*found) + sizeof(*found->words) * (text.length / 2 + 1));
     for (size_t i = 0; i < text.length;) {
         while (i < text.length && text.data[i] == ' ')
             i++;
@@ -251,12 +270,15 @@ RUST(describeValue, ExternTestValue *value)
     case 2:
         return rust_text_after("text ", value->data.text);
     default: {
-        char text[1024] = "list [";
+        DynBuf text;
+        dbuf_init(&text);
+        dbuf_putstr(&text, "list [");
         const int32_t *numbers = value->data.list.data;
         for (uint32_t i = 0; i < value->data.list.length; i++)
-            snprintf(text + strlen(text), sizeof(text) - strlen(text), "%s%d", i ? ", " : "", numbers[i]);
+            dbuf_printf(&text, "%s%d", i ? ", " : "", numbers[i]);
+        dbuf_putc(&text, ']');
         free(value->data.list.data);
-        return rust_format("%s]", text);
+        return rust_take(&text);
     }
     }
 }
@@ -307,10 +329,9 @@ RUST(describeAnything, ExternTestAnything *value)
     case 7:
         return rust_format("token %u", PAYLOAD(TestToken, value->data.token)->id);
     case 8: {
-        char text[1024];
-        rust_list(text, sizeof(text), value->data.list.data, value->data.list.length, "list ");
+        LkValue text = rust_list(value->data.list.data, value->data.list.length);
         free(value->data.list.data);
-        return rust_format("%s", text);
+        return text;
     }
     default:
         return rust_format("options %d", value->data.options.count);
@@ -319,42 +340,50 @@ RUST(describeAnything, ExternTestAnything *value)
 
 RUST(describeDefaults, ExternTestOuter *options)
 {
-    char inner[256] = "none";
+    DynBuf text;
+    dbuf_init(&text);
+    dbuf_putstr(&text, "inner: ");
     if (options->inner.tag) {
         ExternTestInner *it = &options->inner.data.some;
-        snprintf(inner, sizeof(inner), "a=%s b=%d name=%.*s", it->a ? "true" : "false", it->b, (int)it->name.length, it->name.data);
+        dbuf_printf(&text, "a=%s b=%d name=", it->a ? "true" : "false", it->b);
+        dbuf_put(&text, it->name.data, it->name.length);
+    } else {
+        dbuf_putstr(&text, "none");
     }
     const char *choice = options->choice.tag == 0 ? "none" : options->choice.data.flag ? "true" : "false";
-    char rest[256] = "given";
+    dbuf_printf(&text, "; value: %s; choice: %s; rest: ", options->value == LK_UNDEFINED ? "undefined" : "given", choice);
     if (options->rest.tag == 0) {
-        snprintf(rest, sizeof(rest), "%s", (const char *const[]){ "Red", "Green", "Blue" }[options->rest.data.color]);
+        dbuf_putstr(&text, (const char *const[]){ "Red", "Green", "Blue" }[options->rest.data.color]);
     } else if (options->rest.tag == 1) {
         BindgenBytes bytes = Bun__Bindgen__bytesOfBlobOrBuffer(options->rest.data.bytes);
-        snprintf(rest, sizeof(rest), "[");
+        dbuf_putc(&text, '[');
         for (size_t i = 0; i < bytes.length; i++)
-            snprintf(rest + strlen(rest), sizeof(rest) - strlen(rest), "%s%d", i ? ", " : "", bytes.data[i]);
-        strcat(rest, "]");
-    } else if (options->rest.data.rest == LK_UNDEFINED) {
-        snprintf(rest, sizeof(rest), "undefined");
+            dbuf_printf(&text, "%s%d", i ? ", " : "", bytes.data[i]);
+        dbuf_putc(&text, ']');
+    } else {
+        dbuf_putstr(&text, options->rest.data.rest == LK_UNDEFINED ? "undefined" : "given");
     }
-    return rust_format("inner: %s; value: %s; choice: %s; rest: %s", inner, options->value == LK_UNDEFINED ? "undefined" : "given", choice, rest);
+    return rust_take(&text);
 }
 
 RUST(overloaded1, BindgenBytes text, uint32_t times)
 {
-    char result[256] = "text times ";
+    DynBuf result;
+    dbuf_init(&result);
+    dbuf_putstr(&result, "text times ");
     for (uint32_t i = 0; i < times; i++)
-        strncat(result, (const char *)text.data, text.length);
-    return rust_format("%s", result);
+        dbuf_put(&result, text.data, text.length);
+    return rust_take(&result);
 }
 
 static LkValue rust_text_upper(BindgenBytes text, bool upper)
 {
-    char result[256] = "text upper ";
-    size_t at = strlen(result);
+    DynBuf result;
+    dbuf_init(&result);
+    dbuf_putstr(&result, "text upper ");
     for (size_t i = 0; i < text.length; i++)
-        result[at + i] = upper && text.data[i] >= 'a' && text.data[i] <= 'z' ? text.data[i] - 32 : text.data[i];
-    return rust_format("%s", result);
+        dbuf_putc(&result, upper && text.data[i] >= 'a' && text.data[i] <= 'z' ? text.data[i] - 32 : text.data[i]);
+    return rust_take(&result);
 }
 
 RUST(overloaded2, BindgenBytes text, bool upper) { return rust_text_upper(text, upper); }
@@ -366,10 +395,9 @@ RUST(requiredPair, double a, double b) { return rust_format("two numbers %g %g",
 
 RUST(overloaded5, BindgenVector list)
 {
-    char text[1024];
-    rust_list(text, sizeof(text), list.data, list.length, "list ");
+    LkValue text = rust_list(list.data, list.length);
     free(list.data);
-    return rust_format("%s", text);
+    return text;
 }
 
 RUST(overloaded6, LkValue counter) { return rust_format("counter %d", PAYLOAD(TestCounter, counter)->count); }

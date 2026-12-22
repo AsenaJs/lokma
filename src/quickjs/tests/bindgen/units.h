@@ -17,26 +17,38 @@ static const ErrorCode error_codes[] = {
 #undef CODE
 };
 
+static bool stand_in_define_text(JSContext *realm, JSValueConst object, const char *name, const char *text)
+{
+    JSValue value = JS_NewString(realm, text);
+    return !JS_IsException(value) && JS_DefinePropertyValueStr(realm, object, name, value, JS_PROP_C_W_E) >= 0;
+}
+
 LkValue Bun__createErrorWithCode(JSContext *realm, uint16_t code, const BunString *message)
 {
     const ErrorCode *found = &error_codes[code];
     JSValue global = JS_GetGlobalObject(realm);
     JSValue constructor = JS_GetPropertyStr(realm, global, found->type);
     JSValue text = lk_from_bun(realm, message);
-    JSValue error = JS_CallConstructor(realm, constructor, 1, vc(&text));
+    JSValue error = JS_IsException(constructor) || JS_IsException(text) ? JS_EXCEPTION : JS_CallConstructor(realm, constructor, 1, vc(&text));
     JS_FreeValue(realm, text);
     JS_FreeValue(realm, constructor);
     JS_FreeValue(realm, global);
-    if (strcmp(found->name, found->type))
-        JS_DefinePropertyValueStr(realm, error, "name", JS_NewString(realm, found->name), JS_PROP_C_W_E);
-    JS_DefinePropertyValueStr(realm, error, "code", JS_NewString(realm, found->code), JS_PROP_C_W_E);
+    if (JS_IsException(error))
+        return LK_EMPTY;
+    if ((strcmp(found->name, found->type) && !stand_in_define_text(realm, error, "name", found->name))
+        || !stand_in_define_text(realm, error, "code", found->code)) {
+        JS_FreeValue(realm, error);
+        return LK_EMPTY;
+    }
     return lk_own(realm, error);
 }
 
 static LkValue stand_in_throw(uint16_t code, const char *message)
 {
     BunString text = { LK_BUN_STRING_STATIC, .impl.encoded = { (const uint8_t *)message, strlen(message) } };
-    JS_Throw(ctx, lk_dup(Bun__createErrorWithCode(ctx, code, &text)));
+    LkValue error = Bun__createErrorWithCode(ctx, code, &text);
+    if (error != LK_EMPTY)
+        JS_Throw(ctx, lk_dup(error));
     return LK_EMPTY;
 }
 
@@ -195,15 +207,29 @@ void *Bun__Bindgen__BlobClass__construct(JSContext *realm, LkValue parts)
     return new_blob(bytes.data, bytes.length, false);
 }
 
+LkValue Bun__Bindgen__BlobClassGetter__kinds(JSContext *realm, LkValue this_value, const void *unused)
+{
+    JSValue kinds = JS_NewArray(realm);
+    JS_DefinePropertyValueUint32(realm, kinds, 0, JS_NewString(realm, "blob"), JS_PROP_C_W_E);
+    return lk_own(realm, kinds);
+}
+
 LkValue Bun__Bindgen__BlobClass__file(JSContext *realm)
 {
     return Bun__Bindgen__Blob__create(realm, new_blob(NULL, 0, true));
 }
 
-LkValue Bun__Bindgen__BlobPrototype__slice(JSContext *realm, LkValue self, uint32_t start, uint32_t end)
+static size_t blob_index(const Blob *blob, int32_t index)
+{
+    int64_t at = index < 0 ? (int64_t)blob->length + index : index;
+    return at < 0 ? 0 : (size_t)at > blob->length ? blob->length : (size_t)at;
+}
+
+LkValue Bun__Bindgen__BlobPrototype__slice(JSContext *realm, LkValue self, int32_t start, int32_t end)
 {
     Blob *blob = bindgen_payload(self, &bindgen_class_Blob);
-    return Bun__Bindgen__Blob__create(realm, new_blob(blob->bytes + start, end - start, false));
+    size_t from = blob_index(blob, start), to = blob_index(blob, end);
+    return Bun__Bindgen__Blob__create(realm, new_blob(blob->bytes + from, to > from ? to - from : 0, false));
 }
 
 void Bun__Bindgen__TestRefCountedClass__finalize(void *wrapped);

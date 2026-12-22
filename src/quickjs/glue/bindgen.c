@@ -63,9 +63,17 @@ typedef struct BindgenRealmState {
     BindgenRealmClass *classes;
 } BindgenRealmState;
 
+typedef struct BindgenLiveProperty {
+    uint8_t flags;
+    /// It was deleted or got a value of its own: it is an ordinary property of the constructor from then on, or none.
+    bool is_released;
+} BindgenLiveProperty;
+
 typedef struct BindgenLiveConstructor {
     JSContext *realm;
     const BindgenClass *type;
+    /// Has one for every property of the constructor. Only those of BINDGEN_LIVE_DATA are used.
+    BindgenLiveProperty live[];
 } BindgenLiveConstructor;
 
 static void bindgen_runtime_state_release(JSRuntime *rt, void *opaque)
@@ -1730,6 +1738,12 @@ static bool bindgen_define_properties(JSContext *ctx, LkValue object, const Bind
     return defined;
 }
 
+static bool bindgen_define_text(JSContext *ctx, JSValueConst object, JSAtom key, const char *text, int flags)
+{
+    JSValue value = JS_NewString(ctx, text);
+    return !JS_IsException(value) && JS_DefinePropertyValue(ctx, object, key, value, flags) >= 0;
+}
+
 static JSValue bindgen_live_constructor_call(JSContext *ctx, JSValueConst callee, JSValueConst this_val, int argc, JSValueConst *argv, int flags)
 {
     BindgenLiveConstructor *data = JS_VALUE_GET_OBJ(callee)->u.opaque;
@@ -1752,28 +1766,36 @@ static void bindgen_live_constructor_mark(JSRuntime *rt, JSValueConst v, JS_Mark
         mark(rt, &data->realm->header);
 }
 
-static int bindgen_live_constructor_get(JSContext *ctx, JSPropertyDescriptor *desc, JSValueConst v, JSAtom name)
+/// Which of the live properties that the constructor still computes `name` is, or -1.
+static int bindgen_live_index(JSContext *ctx, const BindgenLiveConstructor *data, JSAtom name)
 {
-    BindgenLiveConstructor *data = JS_VALUE_GET_OBJ(v)->u.opaque;
     if (!data || __JS_AtomIsTaggedInt(name))
-        return 0;
+        return -1;
     for (uint32_t i = 0; i < data->type->constructor_count; i++) {
         const BindgenProperty *property = &data->type->constructor_properties[i];
-        if (property->kind != BINDGEN_LIVE_DATA)
+        if (property->kind != BINDGEN_LIVE_DATA || data->live[i].is_released)
             continue;
         JSAtom key = JS_NewAtom(ctx, property->name);
         JS_FreeAtom(ctx, key);
-        if (key != name)
-            continue;
-        if (!desc)
-            return 1;
-        JSValue value = lk_call_native(data->realm, property->function, v, v, 0, NULL, 0);
-        if (JS_IsException(value))
-            return -1;
-        *desc = (JSPropertyDescriptor){ property->flags, value, JS_UNDEFINED, JS_UNDEFINED };
-        return 1;
+        if (key == name)
+            return i;
     }
-    return 0;
+    return -1;
+}
+
+static int bindgen_live_constructor_get(JSContext *ctx, JSPropertyDescriptor *desc, JSValueConst v, JSAtom name)
+{
+    BindgenLiveConstructor *data = JS_VALUE_GET_OBJ(v)->u.opaque;
+    int index = bindgen_live_index(ctx, data, name);
+    if (index < 0)
+        return 0;
+    if (!desc)
+        return 1;
+    JSValue value = lk_call_native(data->realm, data->type->constructor_properties[index].function, v, v, 0, NULL, 0);
+    if (JS_IsException(value))
+        return -1;
+    *desc = (JSPropertyDescriptor){ data->live[index].flags, value, JS_UNDEFINED, JS_UNDEFINED };
+    return 1;
 }
 
 static int bindgen_live_constructor_names(JSContext *ctx, JSPropertyEnum **names, uint32_t *count, JSValueConst v)
@@ -1785,21 +1807,70 @@ static int bindgen_live_constructor_names(JSContext *ctx, JSPropertyEnum **names
         return -1;
     for (uint32_t i = 0; i < data->type->constructor_count; i++) {
         const BindgenProperty *property = &data->type->constructor_properties[i];
-        if (property->kind != BINDGEN_LIVE_DATA)
+        if (property->kind != BINDGEN_LIVE_DATA || data->live[i].is_released)
             continue;
         JSAtom name = JS_NewAtom(ctx, property->name);
         if (name == JS_ATOM_NULL) {
             JS_FreePropertyEnum(ctx, *names, *count);
             return -1;
         }
-        (*names)[(*count)++] = (JSPropertyEnum){ property->flags & JS_PROP_ENUMERABLE, name };
+        (*names)[(*count)++] = (JSPropertyEnum){ data->live[i].flags & JS_PROP_ENUMERABLE, name };
     }
     return 0;
+}
+
+static int bindgen_live_constructor_delete(JSContext *ctx, JSValueConst v, JSAtom name)
+{
+    BindgenLiveConstructor *data = JS_VALUE_GET_OBJ(v)->u.opaque;
+    int index = bindgen_live_index(ctx, data, name);
+    if (index < 0)
+        return true;
+    if (!(data->live[index].flags & JS_PROP_CONFIGURABLE))
+        return false;
+    data->live[index].is_released = true;
+    return true;
+}
+
+/// A definition that only changes attributes leaves the value computed. One with a value or an accessor replaces the property,
+/// also where the constructor takes no new ones.
+static int bindgen_live_constructor_define(JSContext *ctx, JSValueConst v, JSAtom name, JSValueConst value,
+    JSValueConst getter, JSValueConst setter, int flags)
+{
+    BindgenLiveConstructor *data = JS_VALUE_GET_OBJ(v)->u.opaque;
+    int index = bindgen_live_index(ctx, data, name);
+    if (index < 0)
+        return JS_DefineProperty(ctx, v, name, value, getter, setter, flags | JS_PROP_NO_EXOTIC);
+    BindgenLiveProperty *live = &data->live[index];
+    int given = (flags >> JS_PROP_HAS_SHIFT) & JS_PROP_C_W_E;
+    int merged = (live->flags & ~given) | (flags & given);
+    int replaces = flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_GET | JS_PROP_HAS_SET);
+    if (!(live->flags & JS_PROP_CONFIGURABLE)) {
+        bool is_refused = (merged & JS_PROP_CONFIGURABLE) || ((merged ^ live->flags) & JS_PROP_ENUMERABLE)
+            || (!(live->flags & JS_PROP_WRITABLE) && ((merged & JS_PROP_WRITABLE) || replaces))
+            || (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET));
+        if (is_refused)
+            return JS_ThrowTypeErrorOrFalse(ctx, flags, "property is not configurable");
+    }
+    if (!replaces) {
+        live->flags = merged;
+        return true;
+    }
+    JSObject *object = JS_VALUE_GET_OBJ(v);
+    bool is_extensible = object->extensible;
+    object->extensible = true;
+    int defined = JS_DefineProperty(ctx, v, name, value, getter, setter,
+        merged | replaces | (flags & (JS_PROP_THROW | JS_PROP_THROW_STRICT)) | JS_PROP_NO_EXOTIC);
+    object->extensible = is_extensible;
+    if (defined > 0)
+        live->is_released = true;
+    return defined;
 }
 
 static JSClassExoticMethods bindgen_live_constructor_methods = {
     .get_own_property = bindgen_live_constructor_get,
     .get_own_property_names = bindgen_live_constructor_names,
+    .delete_property = bindgen_live_constructor_delete,
+    .define_own_property = bindgen_live_constructor_define,
 };
 
 /// A constructor with a BINDGEN_LIVE_DATA property.
@@ -1818,15 +1889,18 @@ static JSValue bindgen_new_live_constructor(JSContext *ctx, const BindgenClass *
     JSValue constructor = JS_NewObjectProtoClass(ctx, ctx->function_proto, state->live_constructor_class);
     if (JS_IsException(constructor))
         return constructor;
-    BindgenLiveConstructor *data = js_malloc(ctx, sizeof(*data));
+    BindgenLiveConstructor *data = js_malloc(ctx, sizeof(*data) + sizeof(*data->live) * type->constructor_count);
     if (!data) {
         JS_FreeValue(ctx, constructor);
         return JS_EXCEPTION;
     }
-    *data = (BindgenLiveConstructor){ JS_DupContext(ctx), type };
+    data->realm = JS_DupContext(ctx);
+    data->type = type;
+    for (uint32_t i = 0; i < type->constructor_count; i++)
+        data->live[i] = (BindgenLiveProperty){ type->constructor_properties[i].flags, false };
     JS_SetOpaque(constructor, data);
     if (JS_DefinePropertyValue(ctx, constructor, JS_ATOM_length, JS_NewInt32(ctx, type->construct_length), JS_PROP_CONFIGURABLE) < 0
-        || JS_DefinePropertyValue(ctx, constructor, JS_ATOM_name, JS_NewString(ctx, type->name), JS_PROP_CONFIGURABLE) < 0) {
+        || !bindgen_define_text(ctx, constructor, JS_ATOM_name, type->name, JS_PROP_CONFIGURABLE)) {
         JS_FreeValue(ctx, constructor);
         return JS_EXCEPTION;
     }
@@ -1906,9 +1980,9 @@ static bool bindgen_fill_prototype(JSContext *ctx, const BindgenClass *type, JSV
     if (!bindgen_define_properties(ctx, lk_peek(prototype), type->prototype_properties, type->prototype_count))
         return false;
     if (type->prototype_base == BINDGEN_BASE_ERROR && !is_web_idl
-        && JS_DefinePropertyValue(ctx, prototype, JS_ATOM_name, JS_NewString(ctx, type->name), JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE) < 0)
+        && !bindgen_define_text(ctx, prototype, JS_ATOM_name, type->name, JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE))
         return false;
-    if (JS_DefinePropertyValue(ctx, prototype, JS_ATOM_Symbol_toStringTag, JS_NewString(ctx, type->class_name), JS_PROP_CONFIGURABLE) < 0)
+    if (!bindgen_define_text(ctx, prototype, JS_ATOM_Symbol_toStringTag, type->class_name, JS_PROP_CONFIGURABLE))
         return false;
     return is_web_idl || !has_constructor || bindgen_define_constructor_property(ctx, prototype, constructor);
 }
