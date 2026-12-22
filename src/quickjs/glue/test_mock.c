@@ -766,6 +766,11 @@ LkValue JSMock__resolvedPromise(JSContext *ctx, LkValue value)
     return lk_own(ctx, js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&argument), 0));
 }
 
+LkValue JSMock__promiseResult(JSContext *ctx, LkValue promise)
+{
+    return lk_own(ctx, JS_PromiseResult(ctx, lk_decode(promise)));
+}
+
 LkValue JSMock__processEnv(JSContext *ctx)
 {
     JSValue process = lk_realm_object(ctx, LK_REALM_PROCESS);

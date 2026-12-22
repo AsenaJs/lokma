@@ -529,6 +529,18 @@ static void resolves_as_promise_resolve_does(void)
     js("p = made = followed = refused = seen = undefined");
 }
 
+static void reads_a_result_and_leaves_a_rejection_unhandled(void)
+{
+    LkValue rejected = js("globalThis.reason = { name: 'reason' }; Promise.reject(reason)");
+    give("got", JSMock__promiseResult(ctx, rejected));
+    CHECK(holds("got === reason"));
+    JSPromiseData *data = JS_GetOpaque(lk_decode(rejected), JS_CLASS_PROMISE);
+    CHECK(!data->is_handled);
+    give("got", JSMock__promiseResult(ctx, js("Promise.resolve('value')")));
+    CHECK(holds("got === 'value'"));
+    js("got = reason = undefined");
+}
+
 static void reads_the_environment_and_the_clock(void)
 {
     js("globalThis.theProcess = { env: { HOME: '/x' } }; globalThis.process = { env: {} }; globalThis.theRealmEnv = {}");
@@ -575,5 +587,6 @@ RUN_TESTS({ "the realm is kept", the_realm_is_kept },
     { "knows what can be redefined", knows_what_can_be_redefined },
     { "sorts values to mock", sorts_values_to_mock },
     { "resolves as Promise.resolve does", resolves_as_promise_resolve_does },
+    { "reads a result and leaves a rejection unhandled", reads_a_result_and_leaves_a_rejection_unhandled },
     { "reads the environment and the clock", reads_the_environment_and_the_clock },
     { "leaves nothing behind", leaves_nothing_behind })
