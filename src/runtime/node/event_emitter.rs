@@ -2,6 +2,10 @@
 //!
 //! Unlike `EventEmitter` of `node:events` it takes the same function any number of times, emits no `removeListener`, and
 //! reports what a listener throws as uncaught.
+//!
+//! Derived from Bun's `EventEmitter.cpp` and `IdentifierEventListenerMap.cpp`, which come from WebKit's `EventTarget.cpp` and
+//! `EventListenerMap.cpp`, Copyright (C) 1999 Lars Knoll, 1999 Antti Koivisto, 2001 Dirk Mueller,
+//! 2004-2021 Apple Inc., 2006 Alexey Proskuryakov, 2007, 2008 Nikolas Zimmermann, 2011 Andreas Kling (BSD-2-Clause, LICENSE.md).
 
 use core::cell::{Cell, OnceCell, RefCell};
 
