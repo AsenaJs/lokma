@@ -10,7 +10,7 @@ use bun_jsc::{self as jsc, GlobalRef, JSGlobalObject, JSValue, JsResult, Strong,
 use bun_jsc::virtual_machine::{ErrorOrigin, VirtualMachine};
 use bun_jsc::js_promise::Status as PromiseStatus;
 use bun_ptr::{CellExt as _, RefPtr};
-use bun_sema::util::SmallLocalVec;
+use bun_collections::StableList;
 use super::jest::{File, Jest};
 use crate::jsc_hooks::timer_all;
 use crate::timer::{EventLoopTimer, EventLoopTimerState, EventLoopTimerTag, OwnedTimer};
@@ -543,7 +543,7 @@ pub(crate) struct SequenceEntryId(NonZeroU32);
 /// The hooks that preload scripts register, which every file runs.
 struct Preload {
     scope: DescribeScope,
-    entries: SmallLocalVec<ExecutionEntry>,
+    entries: StableList<ExecutionEntry>,
 }
 
 impl Preload {
@@ -554,7 +554,7 @@ impl Preload {
                 BaseScope::init(BaseScopeCfg::default(), None, None, false),
                 Default::default(),
             ),
-            entries: SmallLocalVec::new(),
+            entries: StableList::new(),
         })
     }
 }
@@ -613,9 +613,9 @@ pub(crate) struct BunTest {
     pub(crate) default_concurrent: bool,
     pub(crate) first_last: FirstLast,
     preload: Rc<Preload>,
-    scopes: SmallLocalVec<DescribeScope>,
-    entries: SmallLocalVec<ExecutionEntry>,
-    sequence_entries: SmallLocalVec<SequenceEntry>,
+    scopes: StableList<DescribeScope>,
+    entries: StableList<ExecutionEntry>,
+    sequence_entries: StableList<SequenceEntry>,
     pub(crate) wants_wakeup: Cell<bool>,
     /// The phase passed to the most recent `run_next_tick`.
     pending_phase: Cell<RefDataValue>,
@@ -661,7 +661,7 @@ impl BunTest {
 
         let root = BaseScope::init(BaseScopeCfg::default(), None, Some(&preload.scope), false);
         root.only.set(if reporter.jest.only { Only::Contains } else { Only::No });
-        let scopes = SmallLocalVec::new();
+        let scopes = StableList::new();
         scopes.push(DescribeScope::create(ScopeId::ROOT, root, Default::default()));
 
         BunTest {
@@ -677,8 +677,8 @@ impl BunTest {
             first_last,
             preload,
             scopes,
-            entries: SmallLocalVec::new(),
-            sequence_entries: SmallLocalVec::new(),
+            entries: StableList::new(),
+            sequence_entries: StableList::new(),
             // `EventLoopTimer` has no `Default`; `init_paused` sets
             // `next = EPOCH, state = PENDING`.
             timer: OwnedTimer::init_paused(EventLoopTimerTag::BunTest),
@@ -1957,7 +1957,7 @@ impl DescribeScope {
     /// `entries`: `Preload::entries` for the preload scope, else `BunTest::entries`.
     fn append_hook(
         &self,
-        entries: &SmallLocalVec<ExecutionEntry>,
+        entries: &StableList<ExecutionEntry>,
         tag: HookTag,
         callback: Option<JSValue>,
         cfg: ExecutionEntryCfg,
@@ -2087,7 +2087,7 @@ impl ExecutionEntry {
         }
     }
 
-    fn push_to(self, entries: &SmallLocalVec<ExecutionEntry>) -> EntryId {
+    fn push_to(self, entries: &StableList<ExecutionEntry>) -> EntryId {
         let preload_bit = if self.added_in_phase == AddedInPhase::Preload { EntryId::PRELOAD_BIT } else { 0 };
         EntryId(NonZeroU32::MIN.saturating_add(entries.push(self)) | preload_bit)
     }

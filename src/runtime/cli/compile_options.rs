@@ -255,6 +255,7 @@ pub(crate) struct CompileSettings {
     pub trim: TrimRequest,
 }
 
+#[cfg_attr(bun_no_code_tools, allow(dead_code))]
 pub(crate) enum OptionError<'a> {
     Requires {
         option: OptionName,
@@ -986,6 +987,7 @@ fn exit_with_error(error: &OptionError<'_>, origin: RequestOrigin) -> ! {
     exit_with_message(&message);
 }
 
+#[cfg_attr(bun_no_code_tools, allow(dead_code))]
 pub(crate) fn code_generation_from_strings(exec_argv: &[u8]) -> CodeGenerationFromStrings {
     read_exec_argv(exec_argv).code_generation_from_strings
 }
@@ -1343,6 +1345,7 @@ fn check_runtime_conflicts(ctx: &Context<'_>, compiles: bool) {
 }
 
 /// Asked where the build that compiles begins. A page, which `--target=browser` makes of HTML entry points, doesn't come by.
+#[cfg_attr(bun_no_code_tools, allow(dead_code))]
 pub(crate) fn check_build_conflicts(ctx: &Context<'_>, origin: RequestOrigin) {
     let error = if ctx.debug.hot_reload != HotReload::None {
         OptionError::Watch
@@ -1358,6 +1361,7 @@ pub(crate) fn check_build_conflicts(ctx: &Context<'_>, origin: RequestOrigin) {
     exit_with_error(&error, origin);
 }
 
+#[cfg_attr(bun_no_code_tools, allow(dead_code))]
 pub(crate) fn note_options_without_effect(ctx: &Context<'_>) {
     if matches!(
         ctx.args.source_map,

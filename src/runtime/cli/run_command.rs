@@ -710,7 +710,7 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
         path: &[u8],
         loader: Option<Loader>,
         arguments: &[Box<[u8]>],
-        before_read: Option<bun_sema_driver::host::BeforeRead>,
+        before_read: Option<crate::cli::check_command::BeforeRead>,
     ) -> bool {
         bun_removable_features::removable_definition!(Check, Self::check_main);
         use crate::cli::check_command::{EntryPoint, check_before};

@@ -374,11 +374,21 @@ pub(crate) mod js_bundler {
     }
 
     fn ensure_type_checker(global_this: &JSGlobalObject, option: &str) -> JsResult<()> {
+        if cfg!(bun_no_code_tools) {
+            return Err(global_this.throw_invalid_arguments(format_args!(
+                "{option}: the type checker is not in this build: it was built with --code-tools=off"
+            )));
+        }
         let check = bun_removable_features::Feature::Check;
         ensure_included(global_this, check, option, "the type checker", "check")
     }
 
     fn ensure_compiler(global_this: &JSGlobalObject) -> JsResult<()> {
+        if cfg!(bun_no_code_tools) {
+            return Err(global_this.throw_invalid_arguments(format_args!(
+                "compile.aot: the ahead-of-time compiler is not in this build: it was built with --code-tools=off"
+            )));
+        }
         let compiler = bun_removable_features::Feature::AotCompiler;
         let part = "the ahead-of-time compiler";
         ensure_included(global_this, compiler, "compile.aot", part, "aot")
@@ -1952,6 +1962,9 @@ pub(crate) mod js_bundler {
                     if compile.outfile.is_empty() {
                         let entry_point: &[u8] = &entry_files.keys()[0];
                         // The build expands the patterns again, and reports one without a match.
+                        #[cfg(bun_no_code_tools)]
+                        let expanded_entry_points: Option<Vec<Vec<u8>>> = None;
+                        #[cfg(not(bun_no_code_tools))]
                         let expanded_entry_points = compile.aot.as_ref().and_then(|_| {
                             bun_bundler::aot::expand_entry_points(
                                 this.entry_points.keys(),

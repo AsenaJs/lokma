@@ -18,6 +18,9 @@ use bun_threading::{Condition, Guarded, Mutex};
 use super::{BundleJs, JSBundleCompletionTask};
 use crate::cli::content_mapper_process::KillSwitch;
 
+/// That of the threads of the type checker, which may run here: `bun_sema_driver::WORKER_STACK_SIZE`.
+const STACK_SIZE: u32 = 8 * bun_threading::thread_pool::DEFAULT_THREAD_STACK_SIZE;
+
 /// How long the plugins may be silent if a build is likely to be ahead of one that it needs. Per started build.
 const SHORT_PATIENCE: Duration = Duration::from_millis(100);
 /// The same if that is less likely, the first time.
@@ -191,7 +194,7 @@ impl State {
             return Ok(());
         }
         if self.idle_threads == 0 {
-            spawn("Bundler", bun_sema_driver::WORKER_STACK_SIZE, thread_main)?;
+            spawn("Bundler", STACK_SIZE, thread_main)?;
             self.idle_threads = 1;
         }
         IDLE.signal();
@@ -363,6 +366,7 @@ pub(super) fn cancel_if_started(js: &BundleJs) {
 }
 
 /// `Started::content_mappers` of the build whose seat has `cancelled`, for its type check.
+#[cfg_attr(bun_no_code_tools, allow(dead_code))]
 pub(super) fn content_mappers(cancelled: &AtomicBool) -> KillSwitch {
     let state = STATE.lock();
     let started =

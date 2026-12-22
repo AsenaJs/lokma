@@ -35,7 +35,7 @@ use bun_trim::TrimPlan;
 
 use super::{
     AssetError, BundlerInputs, CompileFailure, CompileOutcome, CompileProduct, CompileRequest,
-    configuration, reports, trimming,
+    configuration, reports, trimming_of_compiled,
 };
 use crate::cli::build_command::{collect_compile_assets, to_embedded_name};
 use crate::cli::run_compiled;
@@ -100,12 +100,12 @@ pub(crate) fn compile_to_executable(
     used.starts_workers_from_unseen_code = build.starts_workers_from_unseen_code
         && options.code_generation_from_strings != CodeGenerationFromStrings::Strict;
     used.can_reach_test_runner |= options.runs_tests || options.loads_code_from_disk;
-    let trimming = trimming::decide_trimming(request, &used)?;
+    let trimming = trimming_of_compiled::decide_trimming(request, &used)?;
     let untrimmed_outfile = bun_core::env_var::BUN_DEBUG_TEST_UNTRIMMED_OUTFILE
         .get_not_empty()
         .filter(|_| options.trim.removes_unused);
     let untrimmed = match untrimmed_outfile {
-        Some(outfile) => Some((outfile, trimming::plan_without_trim_flag(request, &used)?)),
+        Some(outfile) => Some((outfile, trimming_of_compiled::plan_without_trim_flag(request, &used)?)),
         None => None,
     };
     log_part_outside_stages("behind the engine: used features, trimming");

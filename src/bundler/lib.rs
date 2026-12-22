@@ -146,6 +146,10 @@ pub mod ServerComponentParseTask;
 pub mod HTMLImportManifest;
 
 pub mod HTMLScanner;
+#[cfg(not(bun_no_code_tools))]
+pub mod aot;
+#[cfg(bun_no_code_tools)]
+#[path = "aot_left_out.rs"]
 pub mod aot;
 pub mod cache;
 pub mod css_module_graph;

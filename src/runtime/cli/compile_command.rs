@@ -1,42 +1,64 @@
+#[cfg(not(bun_no_code_tools))]
 mod build;
+#[cfg_attr(bun_no_code_tools, path = "compile_command/command_left_out.rs")]
 mod command;
+#[cfg(not(bun_no_code_tools))]
 mod configuration;
+#[cfg(not(bun_no_code_tools))]
 mod entry_points;
 mod failure;
+#[cfg(not(bun_no_code_tools))]
 mod library;
+#[cfg_attr(bun_no_code_tools, allow(dead_code))]
 mod printing;
+#[cfg(not(bun_no_code_tools))]
 mod reports;
 mod stored_strings;
 mod trimming;
+#[cfg(not(bun_no_code_tools))]
+mod trimming_of_compiled;
 
 use core::time::Duration;
 
 use bun_aot::report::ReportMessage;
+#[cfg(not(bun_no_code_tools))]
 use bun_bundler::aot::PluginSetup;
+#[cfg(not(bun_no_code_tools))]
 use bun_bundler::bundle_v2::FileMap;
 use bun_bundler::options::OutputFile;
+#[cfg(not(bun_no_code_tools))]
 use bun_bundler::transpiler::Transpiler;
 use bun_exe_format::identity::IdentityError;
+#[cfg(not(bun_no_code_tools))]
 use bun_options_types::WindowsOptions;
+#[cfg(not(bun_no_code_tools))]
 use bun_options_types::aot_options::AotOptions;
+#[cfg(not(bun_no_code_tools))]
 use bun_options_types::compile_target::CompileTarget;
-use bun_standalone_graph::StandaloneModuleGraph::{
-    CompileError, ExecutableDetails, Flags, RuntimeOptions,
-};
+use bun_standalone_graph::StandaloneModuleGraph::{CompileError, ExecutableDetails};
+#[cfg(not(bun_no_code_tools))]
+use bun_standalone_graph::StandaloneModuleGraph::{Flags, RuntimeOptions};
+#[cfg(not(bun_no_code_tools))]
 use bun_sys::Fd;
 use bun_trim::TrimError;
 
+#[cfg(not(bun_no_code_tools))]
 pub(crate) use self::build::{check_entry_points_are_kept, compile_to_executable};
 pub(crate) use self::command::compile_from_context;
+#[cfg(bun_no_code_tools)]
+pub(crate) use self::command::DEFAULT_LIBRARY_OUTDIR;
+#[cfg(not(bun_no_code_tools))]
 pub(crate) use self::configuration::DEFAULT_LIBRARY_OUTDIR;
+#[cfg(not(bun_no_code_tools))]
 pub(crate) use self::library::{
     TypedOutputs, add_declaration_files, add_package_files, add_typed_files,
     check_names_of_entry_points, configure_library,
 };
 pub(crate) use self::printing::{
-    exit_with_failure, print_error_and_notes, print_failure, print_log, print_report_messages,
-    time_since_start, write_trimmed_size,
+    exit_with_failure, print_error_and_notes, print_failure, print_log, write_trimmed_size,
 };
+#[cfg(not(bun_no_code_tools))]
+pub(crate) use self::printing::{print_report_messages, time_since_start};
 pub(crate) use self::stored_strings::print_stored_strings_and_exit;
 pub(crate) use self::trimming::{plan_trimming, trim_settings_of};
 
@@ -60,6 +82,7 @@ impl RequestOrigin {
 }
 
 #[derive(Copy, Clone)]
+#[cfg_attr(bun_no_code_tools, allow(dead_code))]
 pub(crate) enum CompileProduct<'r> {
     Executable {
         outfile: &'r [u8],
@@ -72,6 +95,7 @@ pub(crate) enum CompileProduct<'r> {
     ReportsOnly,
 }
 
+#[cfg(not(bun_no_code_tools))]
 pub(crate) struct BundlerInputs<'a> {
     pub(crate) transpiler: &'a mut Transpiler<'a>,
     pub(crate) arena: &'a bun_alloc::Arena,
@@ -81,6 +105,7 @@ pub(crate) struct BundlerInputs<'a> {
     pub(crate) file_map: Option<&'a FileMap>,
 }
 
+#[cfg(not(bun_no_code_tools))]
 pub(crate) struct ExecutableSettings<'r> {
     pub(crate) target: &'r CompileTarget,
     pub(crate) executable_path: Option<&'r [u8]>,
@@ -97,6 +122,7 @@ pub(crate) struct ExecutableSettings<'r> {
     pub(crate) embeds_source_maps: bool,
 }
 
+#[cfg(not(bun_no_code_tools))]
 pub(crate) struct CompileRequest<'r, 'a> {
     pub(crate) origin: RequestOrigin,
     pub(crate) product: CompileProduct<'r>,
@@ -107,6 +133,7 @@ pub(crate) struct CompileRequest<'r, 'a> {
     pub(crate) log: &'a bun_ast::Log,
 }
 
+#[cfg_attr(bun_no_code_tools, allow(dead_code))]
 pub(crate) struct CompileOutcome {
     pub(crate) output_files: Vec<OutputFile>,
     pub(crate) graph_bytes: Option<Vec<u8>>,
@@ -134,6 +161,7 @@ pub(crate) struct CompileOutcome {
     pub(crate) check_time: Duration,
 }
 
+#[cfg_attr(bun_no_code_tools, allow(dead_code))]
 pub(crate) enum AssetError {
     WorkingDirectoryUnreadable(bun_sys::Error),
     Unreadable {
@@ -150,6 +178,7 @@ pub(crate) enum AssetError {
     NotCollected(String),
 }
 
+#[cfg_attr(bun_no_code_tools, allow(dead_code))]
 pub(crate) enum CompileFailure {
     NoCompiler,
     CrossCompilation,

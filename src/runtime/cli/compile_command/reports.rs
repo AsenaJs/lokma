@@ -10,7 +10,7 @@ use bun_options_types::aot_options::{AotOptions, ExplainSet};
 use bun_sys::Fd;
 use bun_trim::UsedFeatures;
 
-use super::trimming::Trimming;
+use super::trimming_of_compiled::Trimming;
 use super::{CompileFailure, CompileOutcome};
 
 /// The checker runs while the program is lowered, so the two share one time.
