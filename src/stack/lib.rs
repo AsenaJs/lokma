@@ -66,24 +66,28 @@ fn main_stack_limit() -> usize {
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
 mod system {
     /// The lowest address and the size of the current thread's stack. The attributes are filled
-    /// in before they are read, destroyed once, and `base` and `size` are valid for a write.
+    /// in before they are read, destroyed once after whatever initialized them, and `base` and
+    /// `size` are valid for a write.
     fn attributes() -> Option<(usize, usize)> {
         unsafe {
             let mut attributes: libc::pthread_attr_t = core::mem::zeroed();
             #[cfg(target_os = "freebsd")]
-            let got = libc::pthread_attr_init(&raw mut attributes) == 0
-                && libc::pthread_attr_get_np(libc::pthread_self(), &raw mut attributes) == 0;
-            #[cfg(not(target_os = "freebsd"))]
-            let got = libc::pthread_getattr_np(libc::pthread_self(), &raw mut attributes) == 0;
-            if !got {
+            if libc::pthread_attr_init(&raw mut attributes) != 0 {
                 return None;
             }
+            #[cfg(target_os = "freebsd")]
+            let got = libc::pthread_attr_get_np(libc::pthread_self(), &raw mut attributes) == 0;
+            #[cfg(not(target_os = "freebsd"))]
+            let got = libc::pthread_getattr_np(libc::pthread_self(), &raw mut attributes) == 0;
             let mut base = core::ptr::null_mut();
             let mut size = 0;
-            let read =
-                libc::pthread_attr_getstack(&raw const attributes, &raw mut base, &raw mut size);
-            libc::pthread_attr_destroy(&raw mut attributes);
-            (read == 0).then(|| (base.addr(), size))
+            let read = got
+                && libc::pthread_attr_getstack(&raw const attributes, &raw mut base, &raw mut size)
+                    == 0;
+            if got || cfg!(target_os = "freebsd") {
+                libc::pthread_attr_destroy(&raw mut attributes);
+            }
+            read.then(|| (base.addr(), size))
         }
     }
 

@@ -166,6 +166,13 @@ static double services_utc_of_local(double local)
     return os_timezone_offset((int64_t)second) == after ? second : first;
 }
 
+static double services_wall_time(double fields[7])
+{
+    double day = fields[0] > 1970 ? 1 : -1;
+    fields[2] -= day;
+    return set_date_fields(NULL, fields, 0) + day * 86400000;
+}
+
 static double services_date(const uint8_t *text, size_t length, bool without_zone_is_utc)
 {
     uint8_t line[128];
@@ -189,9 +196,7 @@ static double services_date(const uint8_t *text, size_t length, bool without_zon
     double fields[7];
     for (int i = 0; i < 7; i++)
         fields[i] = parsed[i];
-    double time = set_date_fields(NULL, fields, 0);
-    if (time != time)
-        return NAN;
+    double time = services_wall_time(fields);
     if (is_local && !without_zone_is_utc)
         time = services_utc_of_local(time);
     return time_clip(time - parsed[8] * 60000.0);
@@ -224,8 +229,7 @@ double Bun__parseDate(JSContext *ctx, const BunString *string)
 double Bun__gregorianDateTimeToMS(JSContext *ctx, int year, int month, int day, int hour, int minute, int second, int millisecond, bool local)
 {
     double fields[7] = { year, month - 1.0, day, hour, minute, second, millisecond };
-    double time = set_date_fields(ctx, fields, 0);
-    return local ? time_clip(services_utc_of_local(time)) : time;
+    return local ? time_clip(services_utc_of_local(services_wall_time(fields))) : set_date_fields(ctx, fields, 0);
 }
 
 void Bun__msToGregorianDateTime(JSContext *ctx, double ms, bool local, int *year, int *month, int *day, int *hour, int *minute, int *second, int *weekday)

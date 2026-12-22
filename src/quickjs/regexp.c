@@ -1,7 +1,7 @@
+#include "engine/cutils.h"
 #include "engine/libregexp.h"
 #include "engine/quickjs.h"
 
-#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -33,7 +33,6 @@ enum {
 #define REGEXP_STACK_UNKNOWN (256 * 1024)
 #define REGEXP_MEMORY_LIMIT (256 * 1024 * 1024)
 #define REGEXP_MATCH_POLLS 10000
-#define REGEXP_IDLE_HOSTS 32
 #define REGEXP_INLINE_CAPTURES 64
 
 typedef struct RegexpPattern {
@@ -41,8 +40,6 @@ typedef struct RegexpPattern {
     int registers;
     uint8_t bytecode[];
 } RegexpPattern;
-
-static _Atomic(JSContext *) regexp_idle[REGEXP_IDLE_HOSTS];
 
 static size_t regexp_stack_budget(void)
 {
@@ -54,13 +51,64 @@ static size_t regexp_stack_budget(void)
     return here > end + REGEXP_STACK_RESERVE ? here - end - REGEXP_STACK_RESERVE : 1;
 }
 
-static JSContext *regexp_borrow(void)
+static void regexp_drop_host(void *opaque)
 {
-    JSContext *ctx = NULL;
-    for (size_t i = 0; i < REGEXP_IDLE_HOSTS && !ctx; i++) {
-        if (atomic_load_explicit(&regexp_idle[i], memory_order_relaxed))
-            ctx = atomic_exchange_explicit(&regexp_idle[i], NULL, memory_order_acquire);
-    }
+    JSContext *ctx = opaque;
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+}
+
+static js_once_t regexp_once = JS_ONCE_INIT;
+
+#ifdef _WIN32
+static DWORD regexp_key;
+
+static void WINAPI regexp_thread_ends(void *opaque)
+{
+    if (opaque)
+        regexp_drop_host(opaque);
+}
+
+static void regexp_make_key(void)
+{
+    regexp_key = FlsAlloc(regexp_thread_ends);
+}
+
+static JSContext *regexp_kept_host(void)
+{
+    js_once(&regexp_once, regexp_make_key);
+    return FlsGetValue(regexp_key);
+}
+
+static bool regexp_keep_host(JSContext *ctx)
+{
+    return FlsSetValue(regexp_key, ctx);
+}
+#else
+static pthread_key_t regexp_key;
+
+static void regexp_make_key(void)
+{
+    if (pthread_key_create(&regexp_key, regexp_drop_host))
+        abort();
+}
+
+static JSContext *regexp_kept_host(void)
+{
+    js_once(&regexp_once, regexp_make_key);
+    return pthread_getspecific(regexp_key);
+}
+
+static bool regexp_keep_host(JSContext *ctx)
+{
+    return !pthread_setspecific(regexp_key, ctx);
+}
+#endif
+
+static JSContext *regexp_host(void)
+{
+    JSContext *ctx = regexp_kept_host();
     if (!ctx) {
         JSRuntime *rt = JS_NewRuntime();
         if (!rt)
@@ -71,23 +119,15 @@ static JSContext *regexp_borrow(void)
             return NULL;
         }
         JS_SetMemoryLimit(rt, REGEXP_MEMORY_LIMIT);
+        if (!regexp_keep_host(ctx)) {
+            regexp_drop_host(ctx);
+            return NULL;
+        }
     }
     JSRuntime *rt = JS_GetRuntime(ctx);
     JS_UpdateStackTop(rt);
     JS_SetMaxStackSize(rt, regexp_stack_budget());
     return ctx;
-}
-
-static void regexp_give_back(JSContext *ctx)
-{
-    for (size_t i = 0; i < REGEXP_IDLE_HOSTS; i++) {
-        JSContext *empty = NULL;
-        if (atomic_compare_exchange_strong_explicit(&regexp_idle[i], &empty, ctx, memory_order_release, memory_order_relaxed))
-            return;
-    }
-    JSRuntime *rt = JS_GetRuntime(ctx);
-    JS_FreeContext(ctx);
-    JS_FreeRuntime(rt);
 }
 
 static int regexp_lre_flags(uint16_t flags)
@@ -189,7 +229,7 @@ RegexpPattern *Yarr__RegularExpression__compile(const void *characters, uint32_t
     uint8_t *text = regexp_pattern_text(characters, length, is_8_bit, flags & (REGEXP_UNICODE | REGEXP_UNICODE_SETS), &size);
     if (!text)
         return NULL;
-    JSContext *ctx = regexp_borrow();
+    JSContext *ctx = regexp_host();
     if (!ctx) {
         free(text);
         return NULL;
@@ -212,7 +252,6 @@ RegexpPattern *Yarr__RegularExpression__compile(const void *characters, uint32_t
         }
         js_free_rt(JS_GetRuntime(ctx), bytecode);
     }
-    regexp_give_back(ctx);
     return pattern;
 }
 
@@ -235,13 +274,12 @@ static int regexp_run(const RegexpPattern *pattern, const void *characters, uint
             return LRE_RET_MEMORY_ERROR;
     }
     int result = LRE_RET_MEMORY_ERROR;
-    JSContext *ctx = regexp_borrow();
+    JSContext *ctx = regexp_host();
     if (ctx) {
         int polls = REGEXP_MATCH_POLLS;
         JS_SetInterruptHandler(JS_GetRuntime(ctx), regexp_give_up, &polls);
         result = lre_exec(capture, pattern->bytecode, characters, (int)start, (int)length, is_8_bit ? 0 : 1, ctx);
         JS_SetInterruptHandler(JS_GetRuntime(ctx), NULL, NULL);
-        regexp_give_back(ctx);
     }
     if (result == 1 && offsets) {
         const uint8_t *base = characters;

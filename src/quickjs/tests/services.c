@@ -105,6 +105,11 @@ static double parsed_as_utc(const char *text)
     return Bun__parseDateTimeString((const uint8_t *)text, strlen(text));
 }
 
+static double local_ms(int year, int month, int day, int hour, int minute)
+{
+    return Bun__gregorianDateTimeToMS(ctx, year, month, day, hour, minute, 0, 0, true);
+}
+
 static void reads_dates(void)
 {
     zone("America/New_York");
@@ -127,6 +132,16 @@ static void reads_dates(void)
         CHECK(isnan(parsed(none[i])));
         CHECK(isnan(parsed_as_utc(none[i])));
     }
+    CHECK(parsed("+275760-09-13T01:00:00+01:00") == 8.64e15);
+    CHECK(parsed("-271821-04-19T23:00:00-01:00") == -8.64e15);
+    CHECK(isnan(parsed("+275760-09-13T00:00:00-01:00")));
+    CHECK(isnan(parsed_as_utc("+275760-09-13T00:00:01")));
+    zone("Etc/GMT-3");
+    CHECK(parsed("+275760-09-13T03:00:00") == 8.64e15);
+    CHECK(isnan(parsed("+275760-09-13T03:00:01")));
+    CHECK(local_ms(275760, 9, 13, 3, 0) == 8.64e15);
+    CHECK(isnan(local_ms(275760, 9, 13, 3, 1)));
+    zone("America/New_York");
     char spaces[300];
     memset(spaces, ' ', sizeof(spaces));
     CHECK(isnan(WTF__parseDate((const uint8_t *)spaces, sizeof(spaces))));
@@ -144,11 +159,6 @@ static void reads_a_date_as_date_parse_does(void)
     CHECK(isnan(Bun__parseDate(ctx, &text)));
     text = (BunString){ .tag = LK_BUN_STRING_EMPTY };
     CHECK(isnan(Bun__parseDate(ctx, &text)));
-}
-
-static double local_ms(int year, int month, int day, int hour, int minute)
-{
-    return Bun__gregorianDateTimeToMS(ctx, year, month, day, hour, minute, 0, 0, true);
 }
 
 static void turns_fields_into_time(void)

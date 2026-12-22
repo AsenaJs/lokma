@@ -332,10 +332,9 @@ pub fn to_exponential(
     text.finish()
 }
 
-/// The decimal number that `text` starts with, and how many bytes it is: an optional sign, digits
-/// with an optional point among them, and an optional exponent. No space before it, no `Infinity`,
-/// no `NaN`, no other radix. `None` if `text` starts with no number.
-pub fn parse_prefix(text: &[u8]) -> Option<(f64, usize)> {
+/// The length of the `StrUnsignedDecimalLiteral` of ECMAScript that `text` starts with, `Infinity`
+/// apart: what `parseFloat` reads behind the sign. 0: none.
+pub fn decimal_literal_len(text: &[u8]) -> usize {
     let digits = |from: usize| {
         text.get(from..)
             .unwrap_or_default()
@@ -343,9 +342,8 @@ pub fn parse_prefix(text: &[u8]) -> Option<(f64, usize)> {
             .take_while(|c| c.is_ascii_digit())
             .count()
     };
-    let mut len = usize::from(matches!(text.first(), Some(b'+' | b'-')));
-    let whole = digits(len);
-    len += whole;
+    let whole = digits(0);
+    let mut len = whole;
     let mut fraction = 0;
     if text.get(len) == Some(&b'.') {
         fraction = digits(len + 1);
@@ -354,7 +352,7 @@ pub fn parse_prefix(text: &[u8]) -> Option<(f64, usize)> {
         }
     }
     if whole + fraction == 0 {
-        return None;
+        return 0;
     }
     if matches!(text.get(len), Some(b'e' | b'E')) {
         let sign = usize::from(matches!(text.get(len + 1), Some(b'+' | b'-')));
@@ -363,6 +361,19 @@ pub fn parse_prefix(text: &[u8]) -> Option<(f64, usize)> {
             len += 1 + sign + exponent;
         }
     }
+    len
+}
+
+/// The decimal number that `text` starts with, and how many bytes it is: an optional sign, then
+/// what [`decimal_literal_len`] accepts. No space before it, no `Infinity`, no `NaN`, no other
+/// radix. `None` if `text` starts with no number.
+pub fn parse_prefix(text: &[u8]) -> Option<(f64, usize)> {
+    let sign = usize::from(matches!(text.first(), Some(b'+' | b'-')));
+    let unsigned = decimal_literal_len(&text[sign..]);
+    if unsigned == 0 {
+        return None;
+    }
+    let len = sign + unsigned;
     let number = core::str::from_utf8(&text[..len]).ok()?.parse().ok()?;
     Some((number, len))
 }

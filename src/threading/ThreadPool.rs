@@ -1396,10 +1396,6 @@ impl Thread {
             } else {
                 bun_core::zstr!("Bun Pool")
             };
-            // Pools whose tasks never consult `StackCheck` (install, HTTP) opt
-            // out via `needs_stack_bounds = false`. Bundler/parser pools leave
-            // it `true` (the parser's recursion guard reads the stack end this
-            // initializes).
             if thread_pool.get().needs_stack_bounds {
                 Output::Source::configure_named_thread(named);
             } else {

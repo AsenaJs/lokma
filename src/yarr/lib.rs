@@ -100,14 +100,17 @@ unsafe extern "C" {
 }
 
 /// Calls `read` with the characters of `string`, transcoded if they are UTF-8.
-fn with_text<R>(string: &BunString, read: impl FnOnce(Text<'_>) -> R) -> Option<R> {
+fn with_text<R>(string: &BunString, read: impl FnOnce(Text<'_>) -> R) -> R {
     if string.is_utf16() {
-        Some(read(Text::Utf16(string.utf16())))
+        read(Text::Utf16(string.utf16()))
     } else if string.is_utf8() {
-        let units = bun_core::strings::to_utf16_alloc_for_real(string.byte_slice(), false).ok()?;
-        Some(read(Text::Utf16(&units)))
+        let units = bun_core::handle_oom(bun_core::strings::to_utf16_alloc_for_real(
+            string.byte_slice(),
+            false,
+        ));
+        read(Text::Utf16(&units))
     } else {
-        Some(read(Text::Latin1(string.latin1())))
+        read(Text::Latin1(string.latin1()))
     }
 }
 
@@ -130,7 +133,6 @@ impl RegularExpression {
         with_text(pattern, |text| {
             OwnedRegularExpression::new(text, flags as u16).ok()
         })
-        .flatten()
         .map(|(regex, _)| regex)
     }
 
@@ -145,7 +147,6 @@ impl RegularExpression {
                 Yarr__RegularExpression__matches(self.as_mut_ptr(), characters, length, is_8_bit)
             }
         })
-        .unwrap_or(false)
     }
 }
 
