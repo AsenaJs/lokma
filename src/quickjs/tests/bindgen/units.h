@@ -78,6 +78,28 @@ JSContext *lk_realm_default(JSContext *realm)
     return realm;
 }
 
+static bool context_is_stopped;
+
+const void *Bun__Bindgen__DomContextNative__current(JSContext *realm)
+{
+    return &context_is_stopped;
+}
+
+bool Bun__Bindgen__DomContextNative__isStopped(const void *context)
+{
+    return *(const bool *)context;
+}
+
+bool Bun__Bindgen__DomContextNative__isJSExecutionForbidden(const void *context)
+{
+    return false;
+}
+
+LkValue JSC__JSPromise__create(JSContext *realm)
+{
+    return js("new Promise(() => {})");
+}
+
 LkValue lk_builtin_function(JSContext *realm, const char *name)
 {
     return js(name);
@@ -219,6 +241,55 @@ LkValue Bun__Bindgen__BlobPrototype__slice(JSContext *realm, LkValue self, int32
     Blob *blob = bindgen_payload(self, &bindgen_class_Blob);
     size_t from = blob_index(blob, start), to = blob_index(blob, end);
     return Bun__Bindgen__Blob__create(realm, new_blob(blob->bytes + from, to > from ? to - from : 0, false));
+}
+
+static LkValue new_key(LkValue prototype, uint32_t bits)
+{
+    LkValue key = Bun__Bindgen__Key__create(ctx, prototype);
+    *(uint32_t *)bindgen_payload(key, &bindgen_class_Key) = bits;
+    return key;
+}
+
+const size_t Bun__Bindgen__Key__structSize = sizeof(uint32_t);
+
+void Bun__Bindgen__KeyClass__finalize(void *payload)
+{
+    *(uint32_t *)payload = 0;
+}
+
+LkValue Bun__Bindgen__KeyClass__construct(JSContext *realm, LkValue prototype, uint32_t bits)
+{
+    return new_key(prototype, bits);
+}
+
+LkValue Bun__Bindgen__KeyClass__call(JSContext *realm, uint32_t bits)
+{
+    return new_key(LK_EMPTY, bits * 2);
+}
+
+LkValue Bun__Bindgen__KeyPrototypeGetter__bits(JSContext *realm, LkValue self)
+{
+    return lk_peek(JS_NewUint32(realm, *(uint32_t *)bindgen_payload(self, &bindgen_class_Key)));
+}
+
+LkValue Bun__Bindgen__KeyPrototypeGetter__usage(JSContext *realm, LkValue self)
+{
+    return Bun__Bindgen__KeyPrototypeGetter__bits(realm, self);
+}
+
+LkValue Bun__Bindgen__Blob__later(JSContext *realm, double delay)
+{
+    if (delay < 0) {
+        JS_ThrowRangeError(realm, "delay must not be negative");
+        return LK_EMPTY;
+    }
+    return JSC__JSPromise__create(realm);
+}
+
+static LkValue native_stop(JSContext *realm, LkCallFrame *frame)
+{
+    context_is_stopped = frame->argv[0] == LK_TRUE;
+    return LK_UNDEFINED;
 }
 
 void Bun__Bindgen__TestRefCountedClass__finalize(void *wrapped);

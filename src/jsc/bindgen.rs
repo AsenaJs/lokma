@@ -1390,6 +1390,10 @@ pub unsafe trait JsPayload: Sized + 'static {
     /// It is [`JsDerived`], so an object takes two payloads.
     #[doc(hidden)]
     const FOLLOWS_PAYLOAD_OF_BASE: bool = false;
+    /// Defined lazily, `Object.keys()` and `Object.values()` would disagree on their order. On quickjs-ng they are defined with
+    /// every instance.
+    #[doc(hidden)]
+    const DEFINES_OWN_ACCESSORS_AT_CREATION: bool = false;
     /// # Safety
     /// The caller writes the payload before anything else runs. A null `structure` is the class's own.
     #[doc(hidden)]
@@ -1747,6 +1751,10 @@ impl<'a, T: JsPayload> JsWrapper<'a, T> {
                     self.0.as_ptr(),
                     size,
                 );
+            }
+            #[cfg(not(bun_engine_quickjs))]
+            if T::DEFINES_OWN_ACCESSORS_AT_CREATION {
+                extern_types::Bun__Bindgen__defineOwnAccessors(heap.global_ptr(), self.0.as_ptr());
             }
         }
         self

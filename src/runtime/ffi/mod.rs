@@ -20,50 +20,16 @@ pub(crate) mod ffi_object_draft;
 
 // ─── DOMCall slowpath C-ABI exports ──────────────────────────────────────────
 // The C++ DOMJIT side expects a `<class>__<fn>__slowpath` export with
-// signature `slowpath(global, this, args_ptr, args_len)`. The bodies live in
-// `ffi_object_draft::reader::*` / `ffi_object_draft::ptr`;
-// these shims are the exported wrappers.
+// signature `slowpath(global, this, args_ptr, args_len)`. The body lives in
+// `ffi_object_draft::ptr`; this shim is the exported wrapper.
 mod dom_call_slowpath {
     use super::ffi_object_draft as ffi_object;
     use crate::jsc::{JSGlobalObject, JSValue};
 
-    macro_rules! dom_call_slowpath {
-        ($( $sym:ident => $target:path ),* $(,)?) => {$(
-            #[unsafe(no_mangle)]
-            #[bun_jsc::host_call]
-            pub(crate) fn $sym(
-                global: *mut JSGlobalObject,
-                this_value: JSValue,
-                arguments_ptr: *const JSValue,
-                arguments_len: usize,
-            ) -> JSValue {
-                // SAFETY: C++ DOMJIT slowpath caller passes a live global and a
-                // valid `[JSValue; arguments_len]` span (ZigGeneratedCode.cpp).
-                let (global, arguments) = unsafe {
-                    (&*global, core::slice::from_raw_parts(arguments_ptr, arguments_len))
-                };
-                bun_jsc::to_js_host_call(global, move || $target(global, this_value, arguments))
-            }
-        )*};
-    }
-
-    dom_call_slowpath! {
-        Reader__u8__slowpath     => ffi_object::reader::u8,
-        Reader__u16__slowpath    => ffi_object::reader::u16,
-        Reader__u32__slowpath    => ffi_object::reader::u32,
-        Reader__ptr__slowpath    => ffi_object::reader::ptr,
-        Reader__i8__slowpath     => ffi_object::reader::i8,
-        Reader__i16__slowpath    => ffi_object::reader::i16,
-        Reader__i32__slowpath    => ffi_object::reader::i32,
-        Reader__i64__slowpath    => ffi_object::reader::i64,
-        Reader__u64__slowpath    => ffi_object::reader::u64,
-        Reader__intptr__slowpath => ffi_object::reader::intptr,
-        Reader__f32__slowpath    => ffi_object::reader::f32,
-        Reader__f64__slowpath    => ffi_object::reader::f64,
-    }
-
     // `FFI.ptr` slowpath — body returns bare `JSValue` (errors are values, not
     // exceptions), so no `to_js_host_call` mapping.
+    /// The caller is the host function of `ZigGeneratedCode.cpp`, which passes a live global object and a
+    /// valid `[JSValue; arguments_len]` span.
     #[unsafe(no_mangle)]
     #[bun_jsc::host_call]
     fn FFI__ptr__slowpath(
@@ -72,7 +38,6 @@ mod dom_call_slowpath {
         arguments_ptr: *const JSValue,
         arguments_len: usize,
     ) -> JSValue {
-        // SAFETY: see `dom_call_slowpath!` above.
         let (global, arguments) = unsafe {
             (
                 &*global,

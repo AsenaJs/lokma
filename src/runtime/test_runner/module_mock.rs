@@ -4,7 +4,7 @@ use bun_jsc::JSGlobalObject;
 
 /// Also true inside a hook that a preload registered, because a preload's `beforeAll` runs once for all test files.
 #[unsafe(no_mangle)]
-extern "C" fn JSMock__isInPreload(global: &JSGlobalObject) -> bool {
+pub(super) extern "C" fn JSMock__isInPreload(global: &JSGlobalObject) -> bool {
     if global.bun_vm().is_in_preload.get() {
         return true;
     }
