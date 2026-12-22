@@ -875,6 +875,7 @@ extern "C" JSObject* Bun__Process__internalFunction(JSGlobalObject* globalObject
     RELEASE_ASSERT(which < std::size(generators));
     return JSFunction::create(vm, globalObject, generators[which](vm), globalObject);
 }
+
 Process::~Process()
 {
 }
@@ -1054,6 +1055,7 @@ void Process::installDefaultWarningListener(JSC::VM& vm)
     vm.writeBarrier(this, onWarning);
     wrapped().setThisObject(this);
 }
+
 static JSValue constructRawDebug(VM& vm, JSObject* processObject)
 {
     auto* globalObject = defaultGlobalObject(processObject->globalObject());

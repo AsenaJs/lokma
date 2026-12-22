@@ -993,7 +993,9 @@ extern "C" fn Bun__Process__getExitCode(global: &JSGlobalObject) -> JSValue {
     JSValue::js_number_from_int32(global.bun_vm().exit_handler.exit_code.get().into())
 }
 
+/// It makes `process`, because the end of a program that has none runs nothing.
 pub(crate) fn run_when_process_exits<'a>(heap: &JsHeap<'a>, function: JsLocal<'a>) {
+    process_object(heap);
     let state = state(heap);
     match function.as_callable() {
         Some(function) => js::set_runs_when_process_exits(state, heap, function),

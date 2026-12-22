@@ -231,6 +231,7 @@ pub(crate) mod posix {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn a_number_can_have_two_names() {
         let aborted = number_of(b"SIGABRT").unwrap();
@@ -239,6 +240,15 @@ mod tests {
         assert_eq!(number_of(b"SIGIOT"), Some(aborted));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn only_what_the_console_makes_or_what_ends_a_process_can_be_sent() {
+        assert_eq!(number_of(b"SIGBREAK"), Some(21));
+        assert_eq!(number_of(b"SIGABRT"), None);
+        assert_eq!(names_of(22).collect::<Vec<_>>(), ["SIGABRT"]);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn names_that_only_the_system_knows_are_unknown() {
         for name in [&b"SIGSTKFLT"[..], b"SIGPWR", b"SIGBREAK", b"SIGNOPE", b""] {
