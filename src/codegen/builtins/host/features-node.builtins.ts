@@ -136,7 +136,14 @@ export default b.declarations(
   extendAll(["NodeFs", "FsStats"], "%StatWatcher%"),
   extendAll(["NodeFs"], "%FSWatcher%"),
 
-  extendAll(["HttpParser"], "%HTTPParser%", "node:_http_common", "node:_http_client", "node:_http_server"),
+  extendAll(
+    ["HttpParser"],
+    "%ConnectionsList%",
+    "%HTTPParser%",
+    "node:_http_common",
+    "node:_http_client",
+    "node:_http_server",
+  ),
 
   extendAll(["StringDecoder", "Buffer"], "node:string_decoder"),
 
@@ -160,10 +167,11 @@ export default b.declarations(
     ...nativeBindings("Bindgen", "node_url_binding.bind.ts", "domainToASCII", "domainToUnicode", "idnaToASCII"),
   ),
 
-  extendAll(["NodeHttp", "Buffer"], ...nativeBindings("Cpp", "NodeHTTP.cpp", "createNodeHTTPInternalBinding")),
+  extendAll(["NodeHttp", "Buffer"], ...nativeBindings("Bindgen", "hw_exports.bind.ts", "drainMicrotasks")),
   extendAll(
     ["NodeHttp"],
     "%NodeHTTPResponse%",
+    "%NodeHTTPServerSocket%",
     ...nativeBindings(
       "Bindgen",
       "node_http_binding.bind.ts",
@@ -267,11 +275,11 @@ export default b.declarations(
   extendAll(["Buffer"], "Buffer", "internal/stream", "internal/streams/legacy", "internal/streams/readable"),
   extendAll(["NodeBufferModule", "Buffer"], "node:buffer"),
 
-  extendAll(["NodeFetch"], "node-fetch", ...nativeBindings("Cpp", "NodeFetch.cpp", "createNodeFetchInternalBinding")),
+  extendAll(["NodeFetch"], "node-fetch", ...nativeBindings("Bindgen", "fetch_bindings.bind.ts", "nodeFetch")),
 
   extendAll(
     ["Undici", "TlsSockets", "X509", "Tls", "Buffer"],
-    ...nativeBindings("Cpp", "Undici.cpp", "createUndiciInternalBinding"),
+    ...nativeBindings("Bindgen", "fetch_bindings.bind.ts", "undici"),
   ),
 
   extendAll(["NodeEvents"], "node:events"),

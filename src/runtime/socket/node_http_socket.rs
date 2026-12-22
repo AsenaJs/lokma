@@ -4,16 +4,17 @@ use core::ffi::{c_int, c_void};
 use core::mem::ManuallyDrop;
 use std::rc::Rc;
 
-use bun_core::ffi::FfiSlice;
 use bun_jsc::virtual_machine::VirtualMachine;
 use bun_jsc::{JSGlobalObject, JSValue, JsResult};
 use bun_ptr::{AsCtxPtr as _, RefPtr};
 use bun_uws::{self as uws, SocketOwnerRef, SocketWithOwner, UnownedSocket, us_socket_t};
+use bun_uws_sys::node_http::{Leftovers, NodeHttpConnection, prepare_for_web_socket};
 use bun_websocket::deflate::Params;
 
 use super::{Handlers, NewSocket, SocketFlags, TCPSocket, TLSSocket};
 use crate::dispatch::fold;
-use crate::server::{AnyServer, ServerWebSocket};
+use crate::server::node_http_server_socket::WebSocketHandleClosed;
+use crate::server::{AnyServer, NodeHTTPResponse, NodeHTTPServerSocket, ServerWebSocket};
 
 type Transport<'a, const SSL: bool> = uws::NewSocketHandler<'a, SSL>;
 
@@ -27,19 +28,22 @@ pub(crate) struct AcceptedSocketConfig {
 }
 
 impl<const SSL: bool> NewSocket<SSL> {
-    /// SAFETY: as for [`Bun__NodeHTTPSocket__create`].
-    unsafe fn accept_from_http(
+    /// The handle of an open connection of the server that `config` is for, with the connection's ref on it, which
+    /// `connection_ref` does not drop. `forget_connection` detaches the transport, or `leave_http` makes the socket its own.
+    fn accept_from_http(
         config: &AcceptedSocketConfig,
-        s: &us_socket_t,
-        reject_unauthorized: bool,
-    ) -> *mut c_void {
+        connection: NodeHttpConnection<'_>,
+    ) -> RefPtr<Self> {
         let this = Self::new(Some(Rc::clone(&config.handlers)));
         let connection_ref = ManuallyDrop::new(SocketOwnerRef::new(Some(this.clone())));
-        // SAFETY: fn contract. `forgetConnection` detaches it, or `leave_http` makes the socket its own.
-        unsafe { SocketWithOwner::new(&connection_ref, Transport::from_uws_http(s)) }.attach();
+        let transport = unsafe { Transport::from_uws_http(connection.socket()) };
+        unsafe { SocketWithOwner::new(&connection_ref, transport) }.attach();
         this.protos.set(config.protos.clone());
         this.update_flags(|f| {
-            f.set(SocketFlags::REJECT_UNAUTHORIZED, reject_unauthorized);
+            f.set(
+                SocketFlags::REJECT_UNAUTHORIZED,
+                SSL && connection.rejects_unauthorized(),
+            );
             f.insert(
                 SocketFlags::NO_DELAY
                     | SocketFlags::HELD_BY_SERVER
@@ -48,38 +52,41 @@ impl<const SSL: bool> NewSocket<SSL> {
         });
         let global = config.handlers.global_object;
         Self::data_set_cached(this.get_this_value(&global), &global, config.data);
-        this.as_ptr().cast()
+        unsafe { RefPtr::from_raw(this.as_ptr()) }
+    }
+
+    /// The connection, while uWS owns it: `accept_from_http` attached the socket, and it is replaced when the connection closes
+    /// or leaves HTTP.
+    fn http_connection(&self) -> Option<NodeHttpConnection<'_>> {
+        match self.socket.get().socket {
+            uws::InternalSocket::UwsHttp(s) => Some(unsafe { NodeHttpConnection::new(SSL, s) }),
+            _ => None,
+        }
     }
 
     /// Bytes read from the connection, after TLS decryption. uWS counts them while it owns the connection.
     pub(crate) fn total_bytes_read(&self) -> u64 {
-        match self.socket.get().socket {
-            uws::InternalSocket::UwsHttp(s) => Bun__NodeHTTPServerSocket__bytesRead(s, SSL),
-            _ => self.bytes_read.get(),
-        }
+        self.http_connection()
+            .map_or_else(|| self.bytes_read.get(), NodeHttpConnection::bytes_read)
     }
 
     /// What `socket.write()` wrote and the bodies of the finished responses, plus the body of the response that has the connection while uWS owns it.
     pub(crate) fn total_bytes_written(&self) -> u64 {
-        let own = self.bytes_written.get();
-        match self.socket.get().socket {
-            uws::InternalSocket::UwsHttp(s) => {
-                own + Bun__NodeHTTPServerSocket__responseBytesWritten(s, SSL)
-            }
-            _ => own,
-        }
+        let of_response = (self.http_connection())
+            .and_then(response_on)
+            .map_or(0, |response| response.get_bytes_written() as u64);
+        self.bytes_written.get() + of_response
     }
 
-    /// The bytes that the kernel hasn't taken yet, sealed TLS records too. uWS and the response that has the connection hold them while uWS owns it.
+    /// The bytes that the kernel hasn't taken yet, sealed TLS records too. uWS holds them while it owns the connection, and the response that has it counts the tail that it sends from the caller's buffer too.
     pub(crate) fn write_queue_size(&self) -> u64 {
-        let socket = self.socket.get();
-        match socket.socket {
-            uws::InternalSocket::UwsHttp(s) => Bun__NodeHTTPServerSocket__writeQueueSize(s, SSL),
-            _ => {
-                self.buffered_data_for_node_net.get().len() as u64
-                    + u64::from(socket.ssl_spill_len())
-            }
-        }
+        let Some(connection) = self.http_connection() else {
+            return self.buffered_data_for_node_net.get().len() as u64
+                + u64::from(self.socket.get().ssl_spill_len());
+        };
+        let of_response =
+            response_on(connection).map_or(0, |response| response.get_buffered_amount());
+        connection.buffered_amount().max(of_response) + u64::from(connection.spill_len())
     }
 
     /// uWS has let go of `s`, which is open, and has destructed its ext: nothing here may ask the `UwsHttp` transport. `unsent` is what uWS accepted and the kernel hasn't taken.
@@ -127,12 +134,10 @@ pub(crate) struct WebSocketUpgrade<'a> {
     pub(crate) deflate_params: Option<Params>,
 }
 
-unsafe extern "C" {
-    safe fn Bun__NodeHTTPServerSocket__bytesRead(s: &us_socket_t, ssl: bool) -> u64;
-    safe fn Bun__NodeHTTPServerSocket__responseBytesWritten(s: &us_socket_t, ssl: bool) -> u64;
-    safe fn Bun__NodeHTTPServerSocket__writeQueueSize(s: &us_socket_t, ssl: bool) -> u64;
-    safe fn Bun__getNodeHTTPServerSocketThisValue(is_ssl: bool, socket: *mut c_void) -> JSValue;
-    fn Bun__NodeHTTPSocket__prepareForWebSocket(ssl: bool, s: &us_socket_t, handle: *mut c_void);
+fn response_on(connection: NodeHttpConnection<'_>) -> Option<RefPtr<NodeHTTPResponse>> {
+    connection
+        .socket_data::<NodeHTTPServerSocket>()?
+        .current_response()
 }
 
 impl<const SSL: bool> NewSocket<SSL> {
@@ -170,7 +175,7 @@ impl<const SSL: bool> NewSocket<SSL> {
         let Some(s) = self.socket_for_web_socket(server_handlers) else {
             return Ok(None);
         };
-        // SAFETY: its ext holds only the ref on this socket. `forgetWebSocket` detaches it.
+        // SAFETY: its ext holds only the ref on this socket. `forget_web_socket` detaches it.
         let adopted =
             unsafe { adopt_into_web_socket(SSL, s, self.as_ctx_ptr().cast(), server, upgrade) };
         let Some(ws) = adopted else {
@@ -203,22 +208,24 @@ unsafe fn adopt_into_web_socket(
     // SAFETY: the caller's contract. `context` is for `WsPackageSocket`, a transparent wrapper of the type of `ws`.
     // `ws` is rooted by `init` until `on_close`, then by the stack frame of any event that `Close` is nested in.
     unsafe {
-        Bun__NodeHTTPSocket__prepareForWebSocket(ssl, s, handle);
+        let on_closed = if ssl {
+            WebSocketHandleClosed::on_adopted_web_socket_closed::<true>
+        } else {
+            WebSocketHandleClosed::on_adopted_web_socket_closed::<false>
+        };
+        prepare_for_web_socket(s, handle, on_closed);
         let user_data = ws.as_ptr().cast();
         context.adopt(s, ssl, user_data, upgrade.deflate_params, upgrade.handshake);
     }
     Some(ws.to_js())
 }
 
-/// The ref that `Bun__NodeHTTPSocket__create` returned. Script can release it: clone a borrow before script runs.
-#[repr(C, u8)]
+/// The connection's ref on its handle. Script can release it: clone a borrow before script runs.
 #[derive(Clone)]
-#[expect(dead_code, reason = "C++ makes it")]
 pub(crate) enum SocketHandleRef {
-    Tcp(RefPtr<TCPSocket>) = 0,
-    Tls(RefPtr<TLSSocket>) = 1,
+    Tcp(RefPtr<TCPSocket>),
+    Tls(RefPtr<TLSSocket>),
 }
-bun_core::assert_ffi_layout!(SocketHandleRef, 16, 8);
 
 macro_rules! with_handle {
     ($handle:expr, |$this:ident| $body:expr) => {
@@ -229,143 +236,115 @@ macro_rules! with_handle {
     };
 }
 
-/// Returns the connection's ref. SAFETY: `config` is a server's `node_socket_config`, and `s` is an open connection of that server.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn Bun__NodeHTTPSocket__create(
-    config: &AcceptedSocketConfig,
-    s: &us_socket_t,
-    ssl: bool,
-    reject_unauthorized: bool,
-) -> *mut c_void {
-    // SAFETY: the caller's contract.
-    unsafe {
-        if ssl {
-            NewSocket::<true>::accept_from_http(config, s, reject_unauthorized)
+/// What uWS and the HTTP side of a connection tell the handle.
+impl SocketHandleRef {
+    pub(crate) fn accept_from_http(
+        config: &AcceptedSocketConfig,
+        connection: NodeHttpConnection<'_>,
+    ) -> Self {
+        if connection.is_ssl() {
+            Self::Tls(TLSSocket::accept_from_http(config, connection))
         } else {
-            NewSocket::<false>::accept_from_http(config, s, false)
+            Self::Tcp(TCPSocket::accept_from_http(config, connection))
         }
     }
-}
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn Bun__NodeHTTPSocket__onOpen(handle: &SocketHandleRef) {
-    with_handle!(handle.clone(), |this| fold(this.on_open()))
-}
+    /// SAFETY: `handle` is a ref on a `NewSocket` whose `SSL` is `ssl`, which the result takes over.
+    pub(crate) unsafe fn from_raw(ssl: bool, handle: *mut c_void) -> Self {
+        unsafe {
+            if ssl {
+                Self::Tls(RefPtr::from_raw(handle.cast()))
+            } else {
+                Self::Tcp(RefPtr::from_raw(handle.cast()))
+            }
+        }
+    }
 
-/// uWS has sent all that it buffered for the connection.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn Bun__NodeHTTPSocket__onWritable(handle: &SocketHandleRef) {
-    with_handle!(handle.clone(), |this| fold(this.on_writable()))
-}
+    /// node:net's accept path, which emits 'connection'. A listener can close the connection.
+    pub(crate) fn on_open(&self) {
+        with_handle!(self.clone(), |this| fold(this.on_open()))
+    }
 
-/// The HTTP side of a connection that uWS owns, a JSNodeHTTPServerSocket. `None` for every other socket.
-pub(crate) fn http_connection_of<const SSL: bool>(socket: &NewSocket<SSL>) -> Option<JSValue> {
-    match socket.socket.get().socket {
-        uws::InternalSocket::UwsHttp(s) => Some(Bun__getNodeHTTPServerSocketThisValue(
-            SSL,
-            s.as_mut_ptr().cast(),
+    /// uWS has sent all that it buffered for the connection.
+    pub(crate) fn on_writable(&self) {
+        with_handle!(self.clone(), |this| fold(this.on_writable()))
+    }
+
+    /// A read that the JS socket gets before the HTTP parser does.
+    pub(crate) fn on_data(&self, data: &[u8]) {
+        with_handle!(self.clone(), |this| fold(this.on_data(data)))
+    }
+
+    pub(crate) fn on_end(&self) {
+        with_handle!(self.clone(), |this| fold(this.on_end()))
+    }
+
+    /// The TLS handshake ended. The socket can be closed when this returns.
+    pub(crate) fn on_handshake(
+        &self,
+        success: c_int,
+        verify_error: uws::us_bun_verify_error_t<'_>,
+    ) {
+        if let Self::Tls(this) = self {
+            fold(this.clone().on_handshake(success, verify_error));
+        }
+    }
+
+    /// Another response takes the connection from one that wrote `bytes` of body.
+    pub(crate) fn add_bytes_written(&self, bytes: u64) {
+        with_handle!(self, |this| this
+            .bytes_written
+            .set(this.bytes_written.get() + bytes))
+    }
+
+    /// uWS closed the connection and is about to free the `us_socket_t`. JavaScript hears of it in `on_close`.
+    pub(crate) fn forget_connection(&self) {
+        with_handle!(self, |this| {
+            this.bytes_read.set(this.total_bytes_read());
+            this.bytes_written.set(this.total_bytes_written());
+            this.socket.detach()
+        })
+    }
+
+    /// The WebSocket that `become_web_socket` made of the connection closed.
+    pub(crate) fn forget_web_socket(&self, sent_everything: bool) {
+        with_handle!(self, |this| {
+            this.update_flags(|f| f.set(SocketFlags::CLOSED_WITH_ALL_DATA_SENT, sent_everything));
+            this.socket.detach();
+            // `on_close` comes after the socket is freed.
+            this.forget_socket_without_close_event()
+        })
+    }
+
+    pub(crate) fn on_close(self, read_error: c_int, runs_script: bool) {
+        with_handle!(self, |this| {
+            this.socket.detach();
+            this.update_flags(|f| f.remove(SocketFlags::HELD_BY_SERVER));
+            if !runs_script {
+                this.update_flags(|f| f.insert(SocketFlags::CLOSED_SILENTLY));
+            }
+            fold(this.on_close(Transport::default(), read_error))
+        })
+    }
+
+    /// The ext slot of `socket` takes over the connection's ref. The connection is open, and has just left HTTP.
+    pub(crate) fn leave_http(
+        self,
+        socket: UnownedSocket<'_>,
+        leftovers: Leftovers<'_>,
+        response_bytes_written: u64,
+    ) {
+        with_handle!(self, |this| this.leave_http(
+            socket,
+            leftovers.unsent.as_slice(),
+            leftovers.reads_paused,
+            leftovers.bytes_read,
+            response_bytes_written
         ))
-        .filter(|it| !it.is_empty()),
-        _ => None,
     }
 }
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn Bun__NodeHTTPSocket__globalObject(
-    handle: &SocketHandleRef,
-) -> *const JSGlobalObject {
-    with_handle!(handle, |this| core::ptr::from_ref::<JSGlobalObject>(
-        &this.get_handlers().global_object
-    ))
-}
-
-/// A read that the JS socket gets before the HTTP parser does.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn Bun__NodeHTTPSocket__onData(handle: &SocketHandleRef, data: FfiSlice<'_>) {
-    with_handle!(handle.clone(), |this| fold(this.on_data(data.as_slice())))
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn Bun__NodeHTTPSocket__onEnd(handle: &SocketHandleRef) {
-    with_handle!(handle.clone(), |this| fold(this.on_end()))
-}
-
-/// Another response takes the connection from one that wrote `bytes` of body.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn Bun__NodeHTTPSocket__addBytesWritten(
-    handle: &SocketHandleRef,
-    bytes: u64,
-) {
-    with_handle!(handle, |this| {
-        this.bytes_written.set(this.bytes_written.get() + bytes)
-    })
-}
-
-/// uWS closed the connection and is about to free the `us_socket_t`. JavaScript hears of it in `onClose`.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn Bun__NodeHTTPSocket__forgetConnection(handle: &SocketHandleRef) {
-    with_handle!(handle, |this| {
-        this.bytes_read.set(this.total_bytes_read());
-        this.bytes_written.set(this.total_bytes_written());
-        this.socket.detach()
-    })
-}
-
-/// The WebSocket that `become_web_socket` made of the connection closed.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn Bun__NodeHTTPSocket__forgetWebSocket(
-    handle: &SocketHandleRef,
-    sent_everything: bool,
-) {
-    with_handle!(handle, |this| {
-        this.update_flags(|f| f.set(SocketFlags::CLOSED_WITH_ALL_DATA_SENT, sent_everything));
-        this.socket.detach();
-        // `onClose` comes after the socket is freed.
-        this.forget_socket_without_close_event()
-    })
-}
-
-/// The TLS handshake ended. The socket can be closed when this returns.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn Bun__NodeHTTPSocket__onHandshake(
-    handle: ManuallyDrop<RefPtr<TLSSocket>>,
-    success: c_int,
-    verify_error: uws::us_bun_verify_error_t,
-) {
-    fold(RefPtr::clone(&handle).on_handshake(success, verify_error))
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn Bun__NodeHTTPSocket__onClose(
-    handle: SocketHandleRef,
-    read_error: c_int,
-    run_script: bool,
-) {
-    with_handle!(handle, |this| {
-        this.socket.detach();
-        this.update_flags(|f| f.remove(SocketFlags::HELD_BY_SERVER));
-        if !run_script {
-            this.update_flags(|f| f.insert(SocketFlags::CLOSED_SILENTLY));
-        }
-        fold(this.on_close(Transport::default(), read_error))
-    })
-}
-
-/// The ext slot of `s` takes over the connection's ref. `s` is open, and `HttpResponse::leaveHttp()` has run on it.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn Bun__NodeHTTPSocket__leaveHttp(
-    handle: SocketHandleRef,
-    s: UnownedSocket<'_>,
-    unsent: FfiSlice<'_>,
-    reads_paused: bool,
-    bytes_read: u64,
-    response_bytes_written: u64,
-) {
-    with_handle!(handle, |this| this.leave_http(
-        s,
-        unsent.as_slice(),
-        reads_paused,
-        bytes_read,
-        response_bytes_written
-    ))
+/// The HTTP side of a connection that uWS owns, a `NodeHTTPServerSocket`. `None` for every other socket.
+pub(crate) fn http_connection_of<const SSL: bool>(socket: &NewSocket<SSL>) -> Option<JSValue> {
+    NodeHTTPServerSocket::object_of(socket.http_connection()?)
 }

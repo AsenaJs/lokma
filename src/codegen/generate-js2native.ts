@@ -46,7 +46,7 @@ const sourceFiles = () =>
   (foundSourceFiles ??= readdirRecursiveWithExclusionsAndExtensionsSync(
     srcDir,
     ["deps", "node_modules", "WebKit"],
-    [".cpp", ".bind.ts"],
+    [".cpp", ".c", ".bind.ts"],
   ));
 
 function callBaseName(x: string) {
@@ -54,9 +54,12 @@ function callBaseName(x: string) {
 }
 
 function resolveNativeFileId(call_type: NativeCallType, filename: string) {
-  const ext = call_type === "bind" ? ".bind.ts" : `.${call_type}`;
-  if (!filename.endsWith(ext)) {
-    throw new Error(`Expected filename for $${call_type} to have ${ext} extension, got ${JSON.stringify(filename)}`);
+  const extensions = call_type === "bind" ? [".bind.ts"] : [".cpp", ".c"];
+  if (!extensions.some(extension => filename.endsWith(extension))) {
+    const expected = extensions.join(" or ");
+    throw new Error(
+      `Expected filename for $${call_type} to have ${expected} extension, got ${JSON.stringify(filename)}`,
+    );
   }
 
   filename = filename.replaceAll("/", sep);
@@ -282,7 +285,7 @@ export function getJS2NativeDTS() {
   return [
     "declare type NativeBasenameCPP = " +
       sourceFiles()
-        .filter(x => x.endsWith("cpp"))
+        .filter(x => x.endsWith(".cpp") || x.endsWith(".c"))
         .map(x => JSON.stringify(basename(x)))
         .join("|"),
     // resolveNativeFileId matches any path suffix of a source file, e.g. "streams/BunStreamConsumers.cpp".

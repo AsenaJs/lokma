@@ -1,6 +1,6 @@
 //! Mozilla's root CAs (NSS certdata.txt, via packages/bun-usockets/generate-root-certs.mjs), embedded as DER.
 //! `root_certs.cpp` hands them to BoringSSL as an `X509_LAZY_CERT_SET`, so a root is parsed only when a chain names
-//! it, and `NodeTLS.cpp` re-encodes them for `tls.rootCertificates`.
+//! it, and `node_tls_certificates.rs` re-encodes them for `tls.rootCertificates`.
 
 use bun_core::bytes_at;
 

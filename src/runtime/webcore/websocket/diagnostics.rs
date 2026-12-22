@@ -7,8 +7,12 @@ use bun_http::Headers;
 use bun_http_types::ETag::Header;
 use bun_http1::Response;
 use bun_jsc::bindgen::{Callable, JsHeap, JsLocal, JsScope, Result};
+use bun_jsc::diagnostics_channel::{self, DiagnosticsHook};
 use bun_jsc::virtual_machine::VirtualMachine;
-use bun_jsc::{DOMExceptionCode, JSArray, JSObject, JSString, JSValue, JsResult, WeakDomContext};
+use bun_jsc::{
+    DOMExceptionCode, JSArray, JSObject, JSString, JSValue, JsResult, SysErrorJsc as _,
+    WeakDomContext,
+};
 use bun_url::whatwg::URL;
 use bun_uws::SocketTCP;
 use bun_websocket::frame::Opcode;
@@ -16,7 +20,7 @@ use bun_websocket::frame::Opcode;
 use super::events::{Completion, Failure, Step, allocated, create_fields};
 use super::request::{Request, isomorphic_encode};
 use super::{Connection, Flags, Object, WebSocket, js, with_client};
-use crate::socket::socket_body::Bun__socketReadErrorFromCloseCode;
+use crate::socket::socket_body::read_error_from_close_code;
 use crate::webcore::fetch::fetch_trace::{self, RequestEvent};
 
 /// Keep in sync with internal/undici_channels.ts
@@ -167,8 +171,8 @@ impl WebSocket {
             return None;
         }
         let hook = (self.context)
-            .with_scope(|cx| bun_jsc::cpp::Bun__webSocketDiagnosticsHook(cx.global()));
-        hook.filter(|it| !it.is_empty())
+            .with_scope(|cx| diagnostics_channel::hook(cx.global(), DiagnosticsHook::WebSocket));
+        hook.flatten()
     }
 
     fn publish<'a>(
@@ -416,7 +420,7 @@ impl WebSocket {
                 close_code,
                 direction,
             } => {
-                let error = Bun__socketReadErrorFromCloseCode(cx.global(), close_code);
+                let error = read_error_from_close_code(close_code).to_js(cx.global());
                 let syscall: &[u8] = match direction {
                     Direction::Write => b"write",
                     Direction::Read => b"read",

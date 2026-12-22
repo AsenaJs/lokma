@@ -7,7 +7,7 @@ const kEmptyObject = ObjectCreate(null);
 const noop = () => {};
 
 var fetch: (input: string | URL | Request, init?: object) => Promise<Response> = Bun.fetch;
-const bindings = $cpp("Undici.cpp", "createUndiciInternalBinding");
+const bindings = $bindgen("fetch_bindings.bind.ts", "undici")();
 const Response: typeof globalThis.Response = bindings[0];
 const Request: typeof globalThis.Request = bindings[1];
 const Headers: typeof globalThis.Headers = bindings[2];

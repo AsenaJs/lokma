@@ -10,10 +10,14 @@
     macro(embeddedFiles) \
     macro(enableANSIColors) \
     macro(inspect) \
+    macro(isMainThread) \
     macro(isStandaloneExecutable) \
     macro(origin) \
+    macro(revision) \
     macro(s3) \
     macro(valkey) \
+    macro(version) \
+    macro(version_with_sha) \
 
 // declaration for the exported function in src/runtime/api/BunObject.rs
 #define DECLARE_ZIG_BUN_OBJECT_GETTER(name) extern "C" JSC::EncodedJSValue SYSV_ABI BunObject_lazyPropCb_##name(JSC::JSGlobalObject*, JSC::JSObject*);
