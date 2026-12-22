@@ -60,6 +60,7 @@ static void nan_is_an_index_of_a_typed_array(void)
     CHECK(holds("bytes.NaN = 1; Reflect.set(bytes, 'NaN', 1) && Object.keys(bytes).join() === '0' && delete bytes.NaN"));
     CHECK(holds("!Reflect.defineProperty(bytes, 'NaN', { value: 1 }) && !Object.hasOwn(bytes, 'NaN')"));
     CHECK(holds("bytes['-NaN'] = 1; Object.keys(bytes).join() === '0,-NaN'"));
+    CHECK(holds("bytes['-\\u0416\\u0416'] === undefined && bytes['-N\\u0416'] === undefined && !('-\\u0416\\u0416' in bytes)"));
     CHECK(holds("({ NaN: 2 })[NaN] === 2 && parent.NaN === 'inherited'"));
     CHECK(holds("['NaN', 'Infinity'].every(name => {"
                 "  const scope = Object.defineProperty(Object.create(bytes), name, { value: 1, configurable: true });"

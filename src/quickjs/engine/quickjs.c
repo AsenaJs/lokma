@@ -4309,7 +4309,7 @@ static JSValue JS_AtomIsNumericIndex1(JSContext *ctx, JSAtom atom)
             const uint16_t nan16[3] = { 'N', 'a', 'N' };
             if (!(c =='I' && (r_end - r) == 8 &&
                   !memcmp(r + 1, nfinity16, sizeof(nfinity16))) &&
-                !(len == 3 && !memcmp(r, nan16, sizeof(nan16))))
+                !((r_end - r) == 3 && !memcmp(r, nan16, sizeof(nan16))))
                 return JS_UNDEFINED;
         }
     } else {
@@ -4331,7 +4331,7 @@ static JSValue JS_AtomIsNumericIndex1(JSContext *ctx, JSAtom atom)
         if (!is_num(c)) {
             if (!(c =='I' && (r_end - r) == 8 &&
                   !memcmp(r + 1, "nfinity", 7)) &&
-                !(len == 3 && !memcmp(r, "NaN", 3)))
+                !((r_end - r) == 3 && !memcmp(r, "NaN", 3)))
                 return JS_UNDEFINED;
         }
     }

@@ -12,7 +12,7 @@
              if (!(c =='I' && (r_end - r) == 8 &&
 -                  !memcmp(r + 1, nfinity16, sizeof(nfinity16))))
 +                  !memcmp(r + 1, nfinity16, sizeof(nfinity16))) &&
-+                !(len == 3 && !memcmp(r, nan16, sizeof(nan16))))
++                !((r_end - r) == 3 && !memcmp(r, nan16, sizeof(nan16))))
                  return JS_UNDEFINED;
          }
      } else {
@@ -22,7 +22,7 @@
              if (!(c =='I' && (r_end - r) == 8 &&
 -                  !memcmp(r + 1, "nfinity", 7)))
 +                  !memcmp(r + 1, "nfinity", 7)) &&
-+                !(len == 3 && !memcmp(r, "NaN", 3)))
++                !((r_end - r) == 3 && !memcmp(r, "NaN", 3)))
                  return JS_UNDEFINED;
          }
      }
