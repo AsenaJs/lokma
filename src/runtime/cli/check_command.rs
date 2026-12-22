@@ -49,6 +49,22 @@ pub(crate) use typed_files::{
 
 pub(crate) struct CheckCommand;
 
+/// `--code-tools=off`: whatever would check types says that this build cannot, and fails. The linker then drops the
+/// type checker, since nothing calls it.
+const IS_LEFT_OUT: bool = cfg!(bun_no_code_tools);
+const MISSING_CHECKER: &str =
+    "the type checker is not in this build: it was built with --code-tools=off";
+
+fn exit_without_checker() -> ! {
+    Output::err_generic("{}", (MISSING_CHECKER,));
+    Global::exit(1);
+}
+
+fn report_missing_checker(log: &bun_ast::Log) -> bool {
+    log.add_error(None, bun_ast::Loc::EMPTY, MISSING_CHECKER.as_bytes());
+    false
+}
+
 #[derive(Default)]
 struct Options {
     /// The paths, `--project`, `--build`, `--strict`, `--target es2022` and so on.
@@ -316,6 +332,40 @@ fn provided_content_mappers(stopped_by: Option<KillSwitch>) -> ContentMappers {
 /// `provided_content_mappers` for a command, which nothing stops but the end of the process.
 fn content_mappers_of_command(runs_external_code: bool) -> ContentMappers {
     provided_content_mappers(runs_external_code.then(KillSwitch::default))
+}
+
+/// Prints the output of `bun lint`, `bun fmt` or `bun check` and returns the exit code. `stdout` is the requested
+/// output: the formatted text, the report, a list. `Output` drops write errors, and with exit code 0 a script like
+/// `bun fmt --stdin-filepath f < f > f.tmp && mv f.tmp f` would then lose `f` on a full disk. So that's an error here.
+/// A reader that has gone away (`| head`) isn't.
+pub(crate) fn print(stdout: &[u8], stderr: &[u8], exit_code: u8) -> u8 {
+    finish(write_to_stdout(stdout), stderr, exit_code)
+}
+
+pub(super) fn write_to_stdout(text: &[u8]) -> bun_sys::Result<()> {
+    bun_sys::write_all_to_stdio(bun_core::Fd::stdout(), text)
+}
+
+/// [`print`], after the write to standard output.
+pub(super) fn finish(write_result: bun_sys::Result<()>, stderr: &[u8], exit_code: u8) -> u8 {
+    Output::error_writer().write_all(stderr);
+    let reader_is_gone = |error: &bun_sys::Error| {
+        use bun_sys::E;
+        matches!(error.get_errno(), E::EPIPE | E::ENOTCONN | E::ECONNRESET)
+    };
+    let exit_code = match write_result {
+        Err(error) if !reader_is_gone(&error) => {
+            let why = error.msg().unwrap_or(b"unknown error");
+            Output::err_generic(
+                "Cannot write standard output: {}: {}",
+                (BStr::new(error.name()), BStr::new(why)),
+            );
+            2
+        }
+        _ => exit_code,
+    };
+    Output::flush();
+    exit_code
 }
 
 fn reject(rejected: &RejectedFlag) -> ! {
@@ -609,6 +659,9 @@ const HAS_TYPESCRIPT_TEST_RUNNER: bool =
 
 impl CheckCommand {
     pub(crate) fn exec(ctx: &mut ContextData, args: &[&ZStr]) -> ! {
+        if IS_LEFT_OUT {
+            exit_without_checker();
+        }
         if HAS_TYPESCRIPT_TEST_RUNNER
             && let [first, rest @ ..] = args
             && first.as_bytes() == b"--run-typescript-tests"
@@ -635,6 +688,9 @@ impl CheckCommand {
     }
 
     fn exec_with(ctx: &mut ContextData, options: &Options) -> ! {
+        if IS_LEFT_OUT {
+            exit_without_checker();
+        }
         if options.aot {
             // Nothing else that checks types needs the compiler. With `Throw` the trim table doesn't keep it for `Bun.build({ check: true })`.
             bun_removable_features::call_removable_or!(
@@ -730,7 +786,7 @@ fn print_report(report: &Report, options: &Options, cwd: &[u8]) -> u8 {
         }
         format::write_slowest_files(&mut summary, report, &summary_style);
     }
-    super::lint_command::print(&out, &summary, u8::from(!report.is_ok()))
+    print(&out, &summary, u8::from(!report.is_ok()))
 }
 
 /// A file or snippet that's about to run.
@@ -892,6 +948,9 @@ struct Build {
 /// Doesn't reread the bundle's files (`sources`). Adds the errors to `log`, which the build reports
 /// like its own. Runs on the bundler's thread.
 fn check_for_build(checked: TypeChecked, log: &bun_ast::Log, build: Build) -> bool {
+    if IS_LEFT_OUT {
+        return report_missing_checker(log);
+    }
     let TypeChecked {
         cwd,
         tsconfig,
@@ -1125,6 +1184,9 @@ pub(crate) fn check_project_before(
 #[inline(never)]
 fn check_and_report(args: &TransformOptions, paths: &Paths, provided: Provided) -> bool {
     bun_removable_features::removable_definition!(Check, check_and_report);
+    if IS_LEFT_OUT {
+        exit_without_checker();
+    }
     let cwd = working_directory();
     let then = |report| report;
     let report = run(
