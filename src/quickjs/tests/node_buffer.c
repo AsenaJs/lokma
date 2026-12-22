@@ -338,6 +338,11 @@ static void each_realm_has_its_own(void)
     lk_node_buffer_set_inspect_max_bytes(other, 7);
     CHECK(JSBuffer__inspectMaxBytes(other) == 7);
     CHECK(JSBuffer__inspectMaxBytes(ctx) == 50);
+    CHECK(lk_buffer_is_inspect_function(js("Buffer.prototype.inspect")));
+    CHECK(lk_buffer_is_inspect_function(lk_own(other, JS_GetPropertyStr(other, lk_decode(prototype), "inspect"))));
+    CHECK(!lk_buffer_is_inspect_function(js("Buffer.prototype.toString")));
+    CHECK(!lk_buffer_is_inspect_function(js("(function inspect() {})")));
+    CHECK(!lk_buffer_is_inspect_function(LK_UNDEFINED));
     CHECK(lk_node_buffer_string_decoder(other) != lk_node_buffer_string_decoder(ctx));
     lk_scope_close(runtime, mark);
     lk_context_destroy(other);

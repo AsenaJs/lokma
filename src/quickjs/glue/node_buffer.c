@@ -726,6 +726,13 @@ LkValue JSBuffer__property(JSContext *ctx, LkValue view, LkValue key)
     return lk_own(ctx, value);
 }
 
+/// Whether a value is `Buffer.prototype.inspect`, of whichever realm.
+bool lk_buffer_is_inspect_function(LkValue value)
+{
+    LkHostFunctionData *data = JS_GetOpaque(lk_decode(value), lk_thread_runtime->host_function_class);
+    return data && data->function == jsBufferPrototypeFunction_inspect;
+}
+
 double JSBuffer__inspectMaxBytes(JSContext *ctx)
 {
     return node_buffer_realm(ctx)->inspect_max_bytes;

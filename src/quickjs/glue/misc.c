@@ -385,7 +385,8 @@ size_t Bun__ttyStateSize(void)
     return sizeof(MiscTtyState);
 }
 
-/// Port of `uv_tty_set_mode` of libuv. `raw_state` points at `Bun__ttyStateSize()` zeroed bytes of any
+/// Port of `uv_tty_set_mode` of libuv, Copyright Joyent, Inc. and other Node contributors (MIT, LICENSE.md).
+/// `raw_state` points at `Bun__ttyStateSize()` zeroed bytes of any
 /// alignment. `mode` is 0 for normal, 1 for raw, 2 for io. `drain` must be 0 for the master of a pseudo
 /// terminal, where waiting for the output to drain deadlocks. Returns 0 or the `errno`.
 int Bun__ttySetMode(int fd, int mode, void *raw_state, int drain)
