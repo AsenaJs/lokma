@@ -800,12 +800,14 @@ static void frames_carry_the_context(void)
     CHECK(AsyncContextFrame__withAsyncContextIfNeeded(ctx, callback) == callback);
     CHECK(!Bun__JSValue__isAsyncContextFrame(callback) && !Bun__JSValue__isAsyncContextFrame(LK_TRUE));
     CHECK(AsyncContextFrame__callbackOf(callback) == callback && AsyncContextFrame__callbackOf(LK_NULL) == LK_NULL);
+    CHECK(AsyncContextFrame__contextOf(callback) == LK_UNDEFINED && AsyncContextFrame__contextOf(LK_NULL) == LK_UNDEFINED);
     LkValue empty = AsyncContextFrame__withAsyncContext(ctx, callback);
     CHECK(Bun__JSValue__isAsyncContextFrame(empty));
     js("setContext('kept')");
     LkValue frame = AsyncContextFrame__withAsyncContextIfNeeded(ctx, callback);
     CHECK(Bun__JSValue__isAsyncContextFrame(frame));
     CHECK(AsyncContextFrame__callbackOf(frame) == callback);
+    CHECK(AsyncContextFrame__contextOf(frame) == js("getContext()") && AsyncContextFrame__contextOf(empty) == LK_UNDEFINED);
     CHECK(AsyncContextFrame__withAsyncContextIfNeeded(ctx, frame) == frame);
     CHECK(!AsyncContextFrame__isOfStoppedGraph(ctx, frame));
     CHECK(AsyncContextFrame__withGraphContextIfNeeded(ctx, callback) == callback);

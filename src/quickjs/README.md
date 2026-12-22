@@ -31,6 +31,12 @@ There is one engine instance per thread. Its end closes every scope that is stil
 
 `JSGlobalObject*` is a `JSContext *`, `VM*` is a `JSRuntime *`. Pointers to typed cells carry the bits of the handle.
 
+## `process`
+
+`glue/process.c` makes it, over the functions of `src/jsc/process.rs` and `src/runtime/node/node_process*.rs`. An object has one class, and `process` needs two things that a class gives: it is an instance of the native `EventEmitter`, and its properties are made at the first read. So it is the instance, and the lazy properties are on a second object that script never gets. The class of `EventEmitter` has exotic methods that pass every question about an own property on to that object. Its other instances behave as without them.
+
+A property whose maker throws is reported and `undefined` from then on, as with JavaScriptCore. `process.versions` names neither `webkit` nor `icu` and `unicode`.
+
 ## Bun's own modules
 
 `src/js` is written for a parser that only JavaScriptCore has. `bundle-modules.ts --engine=quickjs` turns it into plain JavaScript and writes two files into the codegen directory: `lokma_builtin_texts.c` (the texts) and `lokma_builtin_natives.c` (what `$bindgen`, `$cpp`, `$newCppFunction` and the native modules name). They are compiled on their own, with `src/quickjs` as an include directory. `builtins.h` declares both, `glue/builtins.c` loads them. The generator needs no file of WebKit. It reads its lists from `builtins.h`:
