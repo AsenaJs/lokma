@@ -210,6 +210,7 @@ static void buffer_sources(void)
 
 static void contents_share_and_clone(void)
 {
+    size_t mark = lk_scope_open(runtime);
     LkValue shared = js("globalThis.shared = new SharedArrayBuffer(4, { maxByteLength: 6 }); shared");
     BufferContents *contents = JSC__JSArrayBuffer__tryShareContents(shared);
     CHECK(contents && JSC__ArrayBufferContents__byteLength(contents) == 4);
@@ -220,8 +221,11 @@ static void contents_share_and_clone(void)
     CHECK(holds("new Uint8Array(first)[1] = 8, new Uint8Array(shared)[1] === 8 && new Uint8Array(second)[1] === 8"));
     contents = JSC__JSArrayBuffer__tryShareContents(shared);
     js("shared = first = second = undefined");
+    lk_scope_close(runtime, mark);
     collect();
-    JSC__ArrayBufferContents__delete(contents);
+    give("later", JSC__JSArrayBuffer__tryAdopt(ctx, contents));
+    CHECK(holds("new Uint8Array(later)[1] === 8"));
+    forget("later");
     CHECK(JSC__JSArrayBuffer__tryShareContents(js("new ArrayBuffer(2)")) == NULL);
     BufferContents *owned = JSC__BufferSource__tryCopyContents(js("new Uint8Array([5, 6])"));
     BufferContents *other = JSC__ArrayBufferContents__tryClone(owned);
@@ -298,6 +302,7 @@ static void contents_transfer(void)
 typedef struct OtherThread {
     BufferContents *contents;
     bool saw;
+    int64_t left;
 } OtherThread;
 
 static void *other_thread(void *argument)
@@ -314,18 +319,25 @@ static void *other_thread(void *argument)
     ((uint8_t *)span.ptr)[1] = 43;
     lk_scope_close(second_runtime, mark);
     lk_context_destroy(second_ctx);
-    lk_runtime_destroy(second);
+    other->left = lk_runtime_destroy(second);
     return NULL;
 }
 
 static void shared_memory_crosses_threads(void)
 {
     LkValue shared = js("globalThis.shared = new SharedArrayBuffer(4); new Uint8Array(shared)[0] = 42; shared");
-    OtherThread other = { JSC__JSArrayBuffer__tryShareContents(shared), false };
+    OtherThread other = { .contents = JSC__JSArrayBuffer__tryShareContents(shared), .left = -1 };
     pthread_t thread;
-    CHECK(pthread_create(&thread, NULL, other_thread, &other) == 0);
-    CHECK(pthread_join(thread, NULL) == 0);
+    int created = pthread_create(&thread, NULL, other_thread, &other);
+    CHECK(created == 0);
+    if (created) {
+        JSC__ArrayBufferContents__delete(other.contents);
+        return;
+    }
+    if (pthread_join(thread, NULL))
+        abort();
     CHECK(other.saw);
+    CHECK(other.left == 0);
     CHECK(holds("new Uint8Array(shared)[1] === 43"));
     forget("shared");
 }
@@ -397,9 +409,11 @@ static void creating_views(void)
         "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "DataView" };
     uint64_t two = 2;
     for (int i = 0; i < 13; i++) {
+        size_t mark = lk_scope_open(runtime);
         give("made", JSC__JSArrayBufferView__create(ctx, int8_type + i, buffer, 8, &two));
         give("name", lk_own(ctx, JS_NewString(ctx, names[i])));
         CHECK(holds("made instanceof globalThis[name] && made.buffer === base && made.byteOffset === 8 && (made.length ?? made.byteLength) === 2"));
+        lk_scope_close(runtime, mark);
     }
     uint64_t much = 7;
     CHECK(JSC__JSArrayBufferView__create(ctx, int32_type, buffer, 8, &much) == LK_NULL);
@@ -527,11 +541,13 @@ static void as_array_buffer(void)
     const char *names[] = { "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array",
         "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array" };
     for (int i = 0; i < 12; i++) {
+        size_t mark = lk_scope_open(runtime);
         give("name", lk_own(ctx, JS_NewString(ctx, names[i])));
         LkValue view = js("globalThis.view = new globalThis[name](new ArrayBuffer(32), 8, 2)");
         CHECK(JSC__JSValue__asArrayBuffer(view, ctx, &out));
         CHECK(out.cell_type == int8_type + i && out.len == 2 && out.byte_len == 2 * JSC__elementSize(int8_type + i));
         CHECK(out._value == (int64_t)view && !out.shared && !out.resizable && !out.pinned && out.ptr);
+        lk_scope_close(runtime, mark);
     }
     CHECK(JSC__JSValue__asArrayBuffer(js("new DataView(new ArrayBuffer(8), 1)"), ctx, &out));
     CHECK(out.cell_type == dataview_type && out.len == 7 && out.byte_len == 7);
@@ -548,8 +564,11 @@ static void as_array_buffer(void)
     CHECK(JSC__JSValue__asArrayBuffer(js("globalThis.rab = new ArrayBuffer(8, { maxByteLength: 8 }); globalThis.cut = new Uint8Array(rab, 4, 4); rab.resize(2); cut"), ctx, &out));
     CHECK(out.ptr && !out.len && out.resizable);
     const char *others[] = { "({})", "[1]", "'text'", "1", "null", "undefined", "(function () {})", "new Proxy(new Uint8Array(1), {})", "Symbol()", "10n" };
-    for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); i++)
+    for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); i++) {
+        size_t mark = lk_scope_open(runtime);
         CHECK(!JSC__JSValue__asArrayBuffer(js(others[i]), ctx, &out));
+        lk_scope_close(runtime, mark);
+    }
     CHECK(!JSC__JSValue__asArrayBuffer(LK_EMPTY, ctx, &out));
     CHECK(!JS_HasException(ctx));
     forget("view");
@@ -643,10 +662,12 @@ static void pins_of_resizable_and_shared(void)
     CHECK(JSC__JSValue__pinArrayBuffer(shared));
     JSC__JSValue__unpinArrayBuffer(shared);
     for (int i = 0; i < 40; i++) {
+        size_t mark = lk_scope_open(runtime);
         LkValue many = js("new Uint8Array(1)");
         CHECK(JSC__JSValue__pinArrayBuffer(many));
         if (i % 2)
             JSC__JSValue__unpinArrayBuffer(many);
+        lk_scope_close(runtime, mark);
     }
     CHECK(JSC__JSValue__pinArrayBuffer(js("globalThis.leftPinned = new ArrayBuffer(1, { maxByteLength: 2 }); leftPinned")));
     CHECK(holds("leftPinned.resize(2), leftPinned.byteLength === 2"));
@@ -844,12 +865,7 @@ static void memory_without_a_copy(void)
     bytes[0] = 8;
     CHECK(holds("new Uint8Array(wrapped)[0] === 8"));
     CHECK(releases == 0);
-    {
-        size_t mark = lk_scope_open(runtime);
-        js("wrapped = undefined");
-        collect();
-        lk_scope_close(runtime, mark);
-    }
+    forget("wrapped");
 
     uint16_t *units = malloc(6);
     units[0] = 1;
@@ -1094,9 +1110,11 @@ static void json_from_slices(void)
 
     const char *broken[] = { "{", "1 2", "\xef\xbb\xbf" "1", "'a'", "[1,]" };
     for (size_t i = 0; i < 5; i++) {
+        size_t mark = lk_scope_open(runtime);
         slice = utf8(broken[i], strlen(broken[i]));
         CHECK(EncodedSlice__toJSONObject(&slice, ctx) == LK_EMPTY);
         CHECK(threw("SyntaxError"));
+        lk_scope_close(runtime, mark);
     }
     slice = latin1("", 0);
     CHECK(EncodedSlice__toJSONObject(&slice, ctx) == LK_EMPTY);

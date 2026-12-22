@@ -478,26 +478,27 @@ static JSValue buffer_new_view(JSContext *ctx, JSClassID class_id, JSValue buffe
         JS_FreeValue(ctx, buffer);
         return object;
     }
-    if (class_id == JS_CLASS_DATAVIEW) {
-        JSTypedArray *array = js_malloc(ctx, sizeof(*array));
-        if (!array) {
-            JS_FreeValue(ctx, buffer);
-            JS_FreeValue(ctx, object);
-            return JS_EXCEPTION;
-        }
-        JSObject *view = JS_VALUE_GET_OBJ(object);
-        array->obj = view;
-        array->buffer = JS_VALUE_GET_OBJ(buffer);
-        array->offset = offset;
-        array->length = length;
-        array->track_rab = track;
-        list_add_tail(&array->link, &array->buffer->u.array_buffer->array_list);
-        view->u.typed_array = array;
-        return object;
-    }
-    if (typed_array_init(ctx, object, buffer, offset, length, track)) {
+    JSTypedArray *array = js_malloc(ctx, sizeof(*array));
+    if (!array) {
+        JS_FreeValue(ctx, buffer);
         JS_FreeValue(ctx, object);
         return JS_EXCEPTION;
+    }
+    JSObject *view = JS_VALUE_GET_OBJ(object);
+    JSArrayBuffer *storage = JS_VALUE_GET_OBJ(buffer)->u.array_buffer;
+    size_t available = storage->byte_length;
+    size_t bytes = length * buffer_element_size(class_id);
+    array->obj = view;
+    array->buffer = JS_VALUE_GET_OBJ(buffer);
+    array->offset = offset;
+    array->length = bytes;
+    array->track_rab = track;
+    list_add_tail(&array->link, &storage->array_list);
+    view->u.typed_array = array;
+    if (class_id != JS_CLASS_DATAVIEW) {
+        bool within = offset <= available && bytes <= available - offset;
+        view->u.array.count = within ? length : 0;
+        view->u.array.u.ptr = within ? storage->data + offset : NULL;
     }
     return object;
 }
@@ -797,10 +798,7 @@ static JSValue buffer_create_view(JSContext *ctx, uint8_t type, JSValueConst buf
     if (storage->detached || offset > limit || offset % element || (length && *length > (limit - offset) / element))
         return JS_NULL;
     uint64_t count = length ? *length : offset < available ? (available - offset) / element : 0;
-    JSValue view = buffer_new_view(ctx, class_id, JS_DupValue(ctx, buffer), offset, count, !length, JS_UNDEFINED);
-    if (!JS_IsException(view) && resizable)
-        js_array_buffer_update_typed_arrays(storage);
-    return view;
+    return buffer_new_view(ctx, class_id, JS_DupValue(ctx, buffer), offset, count, !length, JS_UNDEFINED);
 }
 
 LkValue JSC__JSArrayBufferView__create(JSContext *ctx, uint8_t type, LkValue buffer, uint64_t offset, const uint64_t *length)
