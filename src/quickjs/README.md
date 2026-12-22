@@ -83,6 +83,7 @@ Generated Rust finds the native part and the fields of an object by their offset
 - An exception that Rust takes is a cell, as `JSC::Exception` is: the thrown value and the frames of the throw. A program must never see the cell. `lk_exception_value` gives the value, and gives any other value back as it is.
 - The termination is one error object that `catch` and `finally` do not see. `JSC__VM__notifyNeedTermination` may be called on any thread. The interrupt handler of the engine belongs to it: who needs the handler for a while puts the previous one back.
 - C code makes an error with a code through `lk_error_with_code`.
+
 ## Jobs, rejections and async context
 
 `glue/promise.c` owns them, `glue/promise.h` is what other units call.
