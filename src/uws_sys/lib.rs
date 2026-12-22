@@ -7,7 +7,7 @@
     // wrapper is `unsafe fn` or not.
     clippy::not_unsafe_ptr_arg_deref
 )]
-#![feature(arbitrary_self_types)]
+#![feature(arbitrary_self_types, core_io_borrowed_buf)]
 #![warn(unused_must_use)]
 //! Low-level FFI bindings for uSockets / uWebSockets as used by Bun.
 //!
@@ -236,6 +236,8 @@ mod iocp;
 pub mod listen_socket;
 #[path = "Loop.rs"]
 pub mod loop_;
+#[path = "node_http.rs"]
+pub mod node_http;
 #[path = "quic.rs"]
 pub mod quic;
 #[path = "Request.rs"]

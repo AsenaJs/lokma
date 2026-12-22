@@ -52,6 +52,21 @@ __attribute__((always_inline)) static inline auto withRes(uws_http1_res_r res, F
   return res->ssl ? fn((uWS::HttpResponse<true> *)res->socket) : fn((uWS::HttpResponse<false> *)res->socket);
 }
 
+template <typename F>
+__attribute__((always_inline)) static inline auto withNodeHttp(uws_http1_res_r res, F &&fn)
+{
+  return withSSL(res->ssl, [&](auto isSSL) {
+    return fn(isSSL, (uWS::HttpResponse<isSSL> *)res->socket, (uWS::NodeHttpResponseData<isSSL> *)us_socket_ext(res->socket));
+  });
+}
+
+struct uws_node_http_leftovers_t {
+  const char *unsent;
+  size_t unsentLength;
+  uint64_t bytesRead;
+  bool readsPaused;
+};
+
 extern "C"
 {
 
@@ -656,6 +671,161 @@ __attribute__((callback (corker, ctx)))
   void *uws_res_get_native_handle(uws_http1_res_r res)
   {
     return withRes(res, [](auto *uwsRes) { return uwsRes->getNativeHandle(); });
+  }
+
+  void uws_app_enable_node_http(const uws_any_app_t *app, const uWS::NodeHttpSocketHooks *hooks)
+  {
+    withApp(app, [&](auto *uwsApp) { uwsApp->enableNodeHttpCompat(hooks); });
+  }
+
+  void uws_app_set_using_custom_expect_handler(const uws_any_app_t *app, bool value)
+  {
+    withApp(app, [&](auto *uwsApp) { uwsApp->setUsingCustomExpectHandler(value); });
+  }
+
+  bool uws_node_http_has_block(uws_http1_res_r res)
+  {
+    return withNodeHttp(res, [&](auto isSSL, auto *, auto *) { return uWS::HttpContext<isSSL>::fromSocket(res->socket)->isNodeHttp(); });
+  }
+
+  void *uws_node_http_socket_data(uws_http1_res_r res)
+  {
+    return withNodeHttp(res, [](auto, auto *, auto *data) { return data->socketData; });
+  }
+
+  void uws_node_http_set_socket_data(uws_http1_res_r res, void *socketData)
+  {
+    withNodeHttp(res, [&](auto, auto *, auto *data) { data->socketData = socketData; });
+  }
+
+  void uws_node_http_change_state(uws_http1_res_r res, uint32_t cleared, uint32_t set)
+  {
+    withNodeHttp(res, [&](auto, auto *, auto *data) { data->state = (data->state & ~cleared) | set; });
+  }
+
+  uint32_t uws_node_http_state_for_request(uws_http1_res_r res, bool isAncient)
+  {
+    return withNodeHttp(res, [&](auto, auto *, auto *data) { return data->stateForRequest(isAncient); });
+  }
+
+  bool uws_node_http_has_queued_responses(uws_http1_res_r res)
+  {
+    return withNodeHttp(res, [](auto, auto *, auto *data) { return data->nodeHttpQueuedPipelinedCount > 0; });
+  }
+
+  void uws_node_http_begin_queued_response(uws_http1_res_r res, uint32_t requestState)
+  {
+    withNodeHttp(res, [&](auto, auto *, auto *data) {
+      data->beginResponse(requestState);
+      data->nodeHttpResponseTrailers.clear();
+      data->nodeHttpQueuedPipelinedCount--;
+    });
+  }
+
+  void uws_node_http_set_response_trailers(uws_http1_res_r res, const us_iovec_t *trailers)
+  {
+    withNodeHttp(res, [&](auto isSSL, auto *, auto *data) {
+      data->nodeHttpResponseTrailers = stringViewFromC(trailers);
+      data->state |= uWS::HttpResponseData<isSSL>::HTTP_NODE_HAS_RESPONSE_TRAILERS;
+    });
+  }
+
+  void uws_node_http_pause_reads(uws_http1_res_r res, uint8_t reason)
+  {
+    withRes(res, [&](auto *uwsRes) { uwsRes->pauseReads(reason); });
+  }
+
+  void uws_node_http_resume_reads(uws_http1_res_r res, uint8_t reasons)
+  {
+    withRes(res, [&](auto *uwsRes) { uwsRes->resumeReads(reasons); });
+  }
+
+  uint8_t uws_node_http_read_pause_reasons(uws_http1_res_r res)
+  {
+    return withNodeHttp(res, [](auto, auto *, auto *data) { return data->readPauseReasons; });
+  }
+
+  void uws_node_http_end_flood_pause_if_drained(uws_http1_res_r res)
+  {
+    withRes(res, [](auto *uwsRes) { uwsRes->endFloodPauseIfDrained(); });
+  }
+
+  void uws_node_http_give_up_rest_of_read(uws_http1_res_r res)
+  {
+    withNodeHttp(res, [](auto, auto *, auto *data) { data->isConnectRequest = true; });
+  }
+
+  void uws_node_http_set_parked(uws_http1_res_r res, bool parked)
+  {
+    withRes(res, [&](auto *uwsRes) { uwsRes->setParked(parked); });
+  }
+
+  bool uws_node_http_is_parsing(uws_http1_res_r res)
+  {
+    return withNodeHttp(res, [&](auto isSSL, auto *, auto *) { return uWS::HttpContext<isSSL>::getSocketContextDataS(res->socket)->isParsing(res->socket); });
+  }
+
+  bool uws_node_http_finish_parsing(uws_http1_res_r res)
+  {
+    return withRes(res, [](auto *uwsRes) { return uwsRes->finishParsing(); });
+  }
+
+  bool uws_node_http_close_if_idle(uws_http1_res_r res)
+  {
+    return withRes(res, [](auto *uwsRes) { return uwsRes->closeIfIdle(); });
+  }
+
+  uint64_t uws_node_http_bytes_read(uws_http1_res_r res)
+  {
+    return withNodeHttp(res, [](auto, auto *, auto *data) { return data->bytesRead; });
+  }
+
+  bool uws_node_http_is_request_timed_out(uws_http1_res_r res, uint64_t headersTimeoutMs, uint64_t requestTimeoutMs)
+  {
+    return withNodeHttp(res, [&](auto, auto *, auto *data) {
+      const uint64_t start = data->lastMessageStartMs;
+      if (data->isParserDetached() || data->requestTimeoutReported || start == 0) {
+        return false;
+      }
+      const uint64_t now = uWS::nodeCompatMonotonicMs();
+      const uint64_t elapsed = now > start ? now - start : 0;
+      data->requestTimeoutReported = (headersTimeoutMs > 0 && !data->headersCompleted && elapsed > headersTimeoutMs)
+        || (requestTimeoutMs > 0 && elapsed > requestTimeoutMs);
+      return data->requestTimeoutReported;
+    });
+  }
+
+  void uws_node_http_cork(uws_http1_res_r res) { asyncSocket(res->socket)->cork(); }
+
+  bool uws_node_http_has_sent_body(uws_http1_res_r res)
+  {
+    return withNodeHttp(res, [](auto, auto *, auto *data) { return data->offset != 0; });
+  }
+
+  char *uws_node_http_reserve_in_cork_buffer(uws_http1_res_r res, size_t length)
+  {
+    return withRes(res, [&](auto *uwsRes) { return uwsRes->reserveInCorkBuffer(length); });
+  }
+
+  void uws_node_http_finish_in_cork_buffer(uws_http1_res_r res, size_t bodyLength)
+  {
+    withRes(res, [&](auto *uwsRes) { uwsRes->finishResponseInCorkBuffer(bodyLength); });
+  }
+
+  void uws_node_http_leave(uws_http1_res_r res, bool restOfReadTaken, void *context, void (*next)(void *context, us_socket_t *socket, uws_node_http_leftovers_t leftovers))
+  {
+    withNodeHttp(res, [&](auto isSSL, auto *uwsRes, auto *) {
+      if (restOfReadTaken) {
+        uWS::HttpContext<isSSL>::getSocketContextDataS(res->socket)->markRestOfReadTaken(res->socket);
+      }
+      auto left = uwsRes->leaveHttp();
+      next(context, res->socket, {left.backpressure.data(), left.backpressure.length(), left.bytesRead, left.readsPaused});
+    });
+  }
+
+  void uws_node_http_prepare_for_web_socket(us_socket_r s, void *handle, void (*onClosed)(void *handle, us_socket_t *s))
+  {
+    new (us_socket_ext(s)) uWS::UpgradedSocketData{{}, handle, onClosed};
   }
 
   LIBUS_SOCKET_DESCRIPTOR us_socket_get_fd(us_socket_r s) {

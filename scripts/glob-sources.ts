@@ -115,7 +115,6 @@ const patterns = {
       "src/jsc/bindings/webcrypto/*.cpp",
       "src/jsc/bindings/node/*.cpp",
       "src/jsc/bindings/node/crypto/*.cpp",
-      "src/jsc/bindings/node/http/*.cpp",
       "src/jsc/bindings/v8/*.cpp",
       "src/jsc/bindings/v8/shim/*.cpp",
       "src/runtime/webview/*.cpp",

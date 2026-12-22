@@ -524,7 +524,6 @@ export const tablesReadByNobody: readonly string[] = [
   "ImportMetaObjectPrototypeValues", // ImportMetaObject.cpp
   "JSBigIntStatsPrototypeTableValues", // NodeFSStatBinding.cpp
   "JSBundlerPluginHashTable", // JSBundlerPlugin.cpp
-  "JSConnectionsListPrototypeTableValues", // node/http/JSConnectionsListPrototype.cpp
   "JSDatabaseSyncPrototypeTableValues", // sqlite/NodeSqlite.cpp
   "JSDirentPrototypeTableValues", // NodeDirent.cpp
   "JSHashPrototypeTableValues", // node/crypto/JSHash.cpp

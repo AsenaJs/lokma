@@ -1,4 +1,5 @@
 import * as b from "../../codegen/bindgen-lib.ts";
+import * as table from "../../codegen/builtins/lib.ts";
 
 const runsCallbacks = { returns: b.any, passThis: true, capability: "js", throws: true, length: 0 } as const;
 
@@ -9,7 +10,7 @@ export const HTTPParser = b.class({
   construct: {},
   call: {},
   internalFields: {
-    connections: b.cell("Bun::JSConnectionsList", "JSConnectionsList.h"),
+    connections: b.instance(() => ConnectionsList),
     /** The view that `execute()` is reading. */
     input: b.any,
   },
@@ -40,14 +41,30 @@ export const HTTPParser = b.class({
     duration: { returns: b.f64.optional },
     headersCompleted: { returns: b.bool.optional },
   },
-  calledFromCpp: {
-    isIdle: { returns: b.bool },
-    /** A deadline of 0 is none. */
-    isExpired: { args: { headersDeadline: b.u64, requestDeadline: b.u64 }, returns: b.bool },
-  },
-  calledFromRust: {
-    /** Whether `list` is a `ConnectionsList`, `null` or `undefined`. */
-    setConnections: { args: { list: b.any }, returns: b.any, capability: "heap" },
-    updateConnections: { args: { isListed: b.bool, isActive: b.bool }, throws: true },
+});
+
+const map = b.cell("JSC::JSMap", "JavaScriptCore/JSMap.h", "bindgen::JsLocal<'a, bun_jsc::JSMap>");
+const list = {
+  returns: b.any.returning("Array"),
+  passThis: true,
+  capability: "js",
+  throws: true,
+  invalidThis: "undefined",
+} as const;
+
+/** https://github.com/nodejs/node/blob/v26.12.1/src/node_http_parser.cc: `ConnectionsList` */
+export const ConnectionsList = b.class({
+  rustPath: "crate::node::node_http_parser::ConnectionsList",
+  types: [table.exactType("$Bindgen.ConnectionsList")],
+  configurable: true,
+  construct: { passStructure: true, capability: "heap" },
+  call: {},
+  /** `Map`s whose keys are parsers, in the order that they were listed in. */
+  internalFields: { allConnections: map, activeConnections: map },
+  proto: {
+    all: list,
+    idle: list,
+    active: list,
+    expired: { ...list, args: { headersTimeout: b.u32.wrap, requestTimeout: b.u32.wrap } },
   },
 });
