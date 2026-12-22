@@ -17,7 +17,8 @@ use bun_jsc::bindgen::{Callable, JsHeap, JsLocal};
 use bun_jsc::webcore::GlobalScope;
 pub use bun_jsc::{
     ErrorBuilder, ErrorCode, GlobalRef, JSArrayIterator, JSGlobalObject, JSObject, JSType, JSValue,
-    JsCell, JsError, JsRef, JsResult, StringJsc, Strong, StrongOptional, bun_string_jsc,
+    JsCell, JsError, JsRef, JsResult, MarkedArgumentBuffer, StringJsc, Strong, StrongOptional,
+    bun_string_jsc,
 };
 
 pub use bun_jsc::IntegerRange;
