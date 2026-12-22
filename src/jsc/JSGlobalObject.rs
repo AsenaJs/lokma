@@ -1567,21 +1567,13 @@ impl<'a> JsHeap<'a> {
 
 impl<'a> JsScope<'a> {
     /// `validateArray()` of Node's lib/internal/validators.js.
-    pub fn validate_array(
-        &mut self,
-        value: JsLocal<'a>,
-        name: &'static CStr,
-    ) -> JsResult<()> {
+    pub fn validate_array(&mut self, value: JsLocal<'a>, name: &'static CStr) -> JsResult<()> {
         let global = self.global();
         crate::call_check_slow(global, || Bun__validateArray(global, value, name.into()))
     }
 
     /// `validateObject()` of the same.
-    pub fn validate_object(
-        &mut self,
-        value: JsLocal<'a>,
-        name: &'static CStr,
-    ) -> JsResult<()> {
+    pub fn validate_object(&mut self, value: JsLocal<'a>, name: &'static CStr) -> JsResult<()> {
         let global = self.global();
         crate::call_check_slow(global, || Bun__validateObject(global, value, name.into()))
     }
