@@ -6,6 +6,7 @@
 | `patches/` | What we changed in the engine, one file per reason |
 | `lokma.h` | The contract between the engine and everything above it |
 | `core.c` | Its implementation: handles, pool, scopes, classes, finalizers, strings |
+| `realm.h` | What the realm offers to other units (`glue/vm.c`): the objects it makes once, and properties that are made at the first read |
 | `glue/<unit>.c` | The C functions that Rust calls, one file per unit. `strong.c` is the example |
 | `tests/<unit>.c` | The tests of a unit, on `harness.h` |
 | `lokma.c`, `units.h` | One translation unit out of all of the above |

@@ -54,7 +54,9 @@ static void lk_settle(LkRuntime *runtime, size_t mark)
     while (runtime->dead) {
         LkInstance *instance = runtime->dead;
         runtime->dead = instance->next_dead;
+        runtime->ending = instance;
         lk_instance_destroy(runtime, instance);
+        runtime->ending = NULL;
         lk_pool_drain(runtime, mark);
     }
     runtime->settling = false;
@@ -276,6 +278,7 @@ static void lk_instance_finalizer(JSRuntime *rt, JSValueConst v)
     if (!instance)
         return;
     LkRuntime *runtime = lk_runtime_of(rt);
+    instance->died_as = instance->wrapper;
     instance->wrapper = LK_EMPTY;
     for (uint32_t i = 0; i < instance->class_info->slots; i++)
         JS_FreeValueRT(rt, instance->slots[i]);
