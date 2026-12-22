@@ -1163,6 +1163,68 @@ static void lists_what_never_ends(void)
     CHECK(suspended_count == 2 && suspended_line == 0);
 }
 
+static bool notes_are(const char *expected)
+{
+    char text[512];
+    BunString notes = Bun__evictUnfinishedModules(ctx);
+    read_text(&notes, text, sizeof(text));
+    module_string_free(&notes);
+    if (strcmp(text, expected) == 0)
+        return true;
+    printf("     notes: %s\n", text);
+    return false;
+}
+
+static bool any_load_is_live(void)
+{
+    struct list_head *el;
+    list_for_each(el, &module_state(ctx)->loads)
+        if (module_load_is_live(list_entry(el, ModuleLoad, link)))
+            return true;
+    return false;
+}
+
+static void evicts_what_never_ends(void)
+{
+    reset();
+    CHECK(notes_are(""));
+    file("/app/main.js", ESM, "import './waits.js'; import './done.js'; await 1; export const main = gate");
+    file("/app/waits.js", ESM, "export const w = await gate");
+    file("/app/done.js", ESM, "done = (globalThis.done ?? 0) + 1");
+    js("gate = new Promise(() => {}); globalThis.done = 0");
+    load("/app/main.js");
+    CHECK(notes_are("\nnote: unsettled top-level await in \"/app/waits.js\"") && notes_are(""));
+    js("gate = 'open'");
+    load("/app/main.js");
+    CHECK(holds("ns.main === 'open' && done === 1"));
+    CHECK(notes_are(""));
+
+    reset();
+    file("/app/many.js", ESM, "import './1.js'; import './2.js'; import './3.js'; import './4.js'; import './5.js'; import './6.js'; import './7.js'");
+    static const char *const names[] = { "/app/1.js", "/app/2.js", "/app/3.js", "/app/4.js", "/app/5.js", "/app/6.js", "/app/7.js" };
+    for (int i = 0; i < 7; i++)
+        file(names[i], ESM, "await new Promise(() => {})");
+    load("/app/many.js");
+    CHECK(notes_are("\nnote: unsettled top-level await in \"/app/1.js\"\nnote: unsettled top-level await in \"/app/2.js\"\nnote: unsettled top-level await in \"/app/3.js\"\nnote: unsettled top-level await in \"/app/4.js\"\nnote: unsettled top-level await in \"/app/5.js\"\nnote: and 2 more"));
+
+    reset();
+    file("/app/main.js", ESM, "import './b.js'; import './a.js'; export const old = true");
+    file_async("/app/a.js", ESM, "export const a = 1");
+    file_async("/app/b.js", ESM, "export const b = 1");
+    load("/app/main.js");
+    CHECK(delivery_count == 2 && any_load_is_live());
+    CHECK(notes_are("\nnote: an onLoad() plugin or a mock.module() factory never settled for \"/app/a.js\"\nnote: an onLoad() plugin or a mock.module() factory never settled for \"/app/b.js\"") && notes_are(""));
+    CHECK(!any_load_is_live());
+    file("/app/main.js", ESM, "export const again = 'again'");
+    load("/app/main.js");
+    CHECK(holds("ns.again === 'again'"));
+    deliver(0);
+    deliver(0);
+    CHECK(delivery_count == 0 && holds("ns.old === true"));
+    load("/app/main.js");
+    CHECK(holds("ns.again === 'again'") && notes_are(""));
+}
+
 static void makes_modules_of_data(void)
 {
     reset();
@@ -2267,6 +2329,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "imports dynamically", imports_dynamically },
     { "awaits at the top level", awaits_at_the_top_level },
     { "lists what never ends", lists_what_never_ends },
+    { "evicts what never ends", evicts_what_never_ends },
     { "makes modules of data", makes_modules_of_data },
     { "loads builtins", loads_builtins },
     { "process exports what it inherits", process_exports_what_it_inherits },
