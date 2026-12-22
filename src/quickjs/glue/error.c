@@ -667,6 +667,17 @@ static JSValue error_shown_file(JSContext *ctx, JSValue text)
     return name;
 }
 
+/// For an error of native code that shows none of the frames it was made under. The first read makes `stack`.
+void lk_error_give_empty_stack(JSContext *ctx, JSValueConst error)
+{
+    JSValue holder = error_trace_create(ctx, (ErrorWalk){ 0 }, 0);
+    if (JS_IsException(holder)) {
+        error_drop_pending(ctx);
+        return;
+    }
+    error_set_trace(ctx, error, holder, true);
+}
+
 static void error_give_stack(JSContext *ctx, JSValueConst error, const char *file, int line, int column, bool skip_first)
 {
     JSObject *object = JS_VALUE_GET_OBJ(error);

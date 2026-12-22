@@ -5,7 +5,7 @@ use bun_aot::engine::{
 use bun_aot::statistics::{log_part_outside_stages, log_time_outside_stages};
 use bun_ast::Loader;
 use bun_bundler::aot::{
-    AotBuild, AotBuildFailure, AotBuildRequest, AotEntryPoint, FileIdentity, FilesForFileSystem,
+    AotBuild, AotBuildFailure, AotBuildRequest, AotEntryPoint, FilesForFileSystem,
     read_database_with_log,
 };
 use bun_bundler::options::{self, OutputFile};
@@ -33,9 +33,10 @@ use bun_standalone_graph::{
 use bun_sys::{Fd, File};
 use bun_trim::TrimPlan;
 
+use super::kept_entry_points::{check_entry_points_are_kept, real_path};
 use super::{
     AssetError, BundlerInputs, CompileFailure, CompileOutcome, CompileProduct, CompileRequest,
-    configuration, reports, trimming,
+    configuration, reports, trimming_of_compiled,
 };
 use crate::cli::build_command::{collect_compile_assets, to_embedded_name};
 use crate::cli::run_compiled;
@@ -100,12 +101,15 @@ pub(crate) fn compile_to_executable(
     used.starts_workers_from_unseen_code = build.starts_workers_from_unseen_code
         && options.code_generation_from_strings != CodeGenerationFromStrings::Strict;
     used.can_reach_test_runner |= options.runs_tests || options.loads_code_from_disk;
-    let trimming = trimming::decide_trimming(request, &used)?;
+    let trimming = trimming_of_compiled::decide_trimming(request, &used)?;
     let untrimmed_outfile = bun_core::env_var::BUN_DEBUG_TEST_UNTRIMMED_OUTFILE
         .get_not_empty()
         .filter(|_| options.trim.removes_unused);
     let untrimmed = match untrimmed_outfile {
-        Some(outfile) => Some((outfile, trimming::plan_without_trim_flag(request, &used)?)),
+        Some(outfile) => Some((
+            outfile,
+            trimming_of_compiled::plan_without_trim_flag(request, &used)?,
+        )),
         None => None,
     };
     log_part_outside_stages("behind the engine: used features, trimming");
@@ -152,66 +156,11 @@ pub(crate) fn compile_to_executable(
     Ok(outcome)
 }
 
-/// Letter case and `./` spell one place in several ways, so the files themselves are compared. The executable replaces what
-/// is at `outfile`: a link to an entry point is another place, unless it is the entry point as it was `written`.
-pub(crate) fn check_entry_points_are_kept<'a>(
-    outfile: &[u8],
-    mut written: impl Iterator<Item = &'a [u8]>,
-    mut sources: impl Iterator<Item = &'a [u8]>,
-) -> Result<(), CompileFailure> {
-    let path = ZBox::from_bytes(outfile);
-    let (Ok(place), Ok(target)) = (bun_sys::lstat(&path), bun_sys::stat(&path)) else {
-        return Ok(());
-    };
-    let target_identity = identify(&target, || real_path(outfile));
-    let source = sources.find(|path| {
-        bun_sys::stat(&ZBox::from_bytes(path))
-            .is_ok_and(|found| identify(&found, || real_path(path)).is_same_file(&target_identity))
-    });
-    let Some(source) = source else {
-        return Ok(());
-    };
-    let is_overwritten = match bun_sys::S::ISLNK(place.st_mode as _) {
-        // Of a file with several hard links, one is replaced and the others stay.
-        false => target.st_nlink == 1 || real_path(outfile) == real_path(source),
-        true => {
-            let link = identify(&place, || real_path_of_link(outfile));
-            written.any(|path| {
-                bun_sys::lstat(&ZBox::from_bytes(path)).is_ok_and(|found| {
-                    identify(&found, || real_path_of_link(path)).is_same_file(&link)
-                })
-            })
-        }
-    };
-    match is_overwritten {
-        true => Err(CompileFailure::OverwritesEntryPoint {
-            outfile: outfile.to_vec(),
-        }),
-        false => Ok(()),
-    }
-}
-
 /// The regular file that writing `path` replaces. `None` for a symlink, which is replaced itself.
 fn find_replaced_file(path: &[u8]) -> Option<Vec<u8>> {
     let stat = bun_sys::lstat(&ZBox::from_bytes(path)).ok()?;
     let is_replaced = bun_sys::S::ISREG(stat.st_mode as _);
     if is_replaced { real_path(path) } else { None }
-}
-
-fn identify(stat: &bun_sys::Stat, find_path: impl FnOnce() -> Option<Vec<u8>>) -> FileIdentity {
-    FileIdentity::new(stat.st_dev as u64, stat.st_ino as u64, find_path)
-}
-
-/// The path of the link itself.
-fn real_path_of_link(path: &[u8]) -> Option<Vec<u8>> {
-    let folder = bun_paths::dirname(path).filter(|folder| !folder.is_empty());
-    let folder = real_path(folder.unwrap_or(b"."))?;
-    Some(Path::from_parts(&[&folder, bun_paths::basename(path)]).to_vec())
-}
-fn real_path(path: &[u8]) -> Option<Vec<u8>> {
-    let mut buffer = bun_paths::path_buffer_pool::get();
-    let found = bun_sys::realpath(&ZBox::from_bytes(path), &mut buffer).ok()?;
-    Some(found.to_vec())
 }
 
 #[allow(clippy::needless_pass_by_value)] // made for this call

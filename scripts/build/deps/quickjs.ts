@@ -41,6 +41,7 @@ function definesOf(cfg: Config): Record<string, string | number | true> {
     _GNU_SOURCE: true,
     ...versionsOfDependencies(cfg),
     ...(cfg.debug ? { BUN_DEBUG: 1 } : {}),
+    ...(cfg.ffi ? {} : { BUN_DISABLE_FFI: 1 }),
     ...(cfg.windows ? { WIN32_LEAN_AND_MEAN: true, _WIN32_WINNT: 0x0601 } : {}),
   };
 }

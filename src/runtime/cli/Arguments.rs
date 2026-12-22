@@ -1497,6 +1497,7 @@ pub(crate) fn parse(cmd: CommandTag, ctx: Context<'_>) -> crate::Result<api::Tra
             bun_core::argv().as_slice().get(1..).unwrap_or_default(),
             ctx.passthrough.len(),
         );
+    #[cfg(not(bun_no_code_tools))]
     super::check_command::set_command_runs_external_code(ctx.runs_external_code);
 
     if matches!(

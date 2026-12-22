@@ -1,5 +1,6 @@
 use bun_ast::ImportKind;
-use bun_sema::util::{FxHashSet, SharedSort};
+use bun_sort::SharedSort;
+use std::collections::HashSet;
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct ModuleList {
@@ -15,7 +16,7 @@ impl ModuleList {
     pub fn add_files(&mut self, mut files: Vec<(Vec<u8>, u64)>) {
         files.shared_sort();
         let listed = self.inputs.iter().map(|it| it.path.clone());
-        let mut listed: FxHashSet<Vec<u8>> = listed.collect();
+        let mut listed: HashSet<Vec<u8>> = listed.collect();
         files.retain(|(path, _)| listed.insert(path.clone()));
         let inputs = files.into_iter().map(|(path, byte_count)| ModuleInput {
             path,

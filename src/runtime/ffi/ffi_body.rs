@@ -9,14 +9,13 @@ use std::sync::OnceLock;
 
 use bstr::BStr;
 
-use crate::napi;
 use bun_collections::StringArrayHashMap;
 use bun_core::{EncodedSlice, ZStr};
 use bun_core::{ZBox, env_var, fmt as bun_fmt, zstr};
 use bun_jsc::bindgen::{JsLocal, JsPayload as _, JsScope, JsWrapper};
 use bun_jsc::bun_string_jsc;
 use bun_jsc::{
-    self as jsc, EncodedSliceJsc, ErrorCode, JSGlobalObject, JSObject, JSPropertyIterator, JSValue,
+    self as jsc, ErrorCode, JSGlobalObject, JSObject, JSPropertyIterator, JSValue,
     JsClass, JsError, JsResult, SystemError,
 };
 #[cfg(target_os = "macos")]
@@ -69,34 +68,7 @@ fn dangerously_run_without_jit_protections<R>(func: impl FnOnce() -> R) -> R {
     func()
 }
 
-/// Mirrors `FFIFields` in `src/jsc/bindings/ffi.cpp`.
-#[repr(C)]
-struct Offsets {
-    js_array_buffer_view_offset_of_length: u32,
-    js_array_buffer_view_offset_of_byte_offset: u32,
-    js_array_buffer_view_offset_of_vector: u32,
-    js_cell_offset_of_type: u32,
-    call_frame_argument_count_including_this_slot: u32,
-}
-
 unsafe extern "C" {
-    safe fn Bun__FFI__offsets() -> Offsets;
-}
-
-// ─── Local extern thin-wrappers (codegen / `bun_jsc` surface not yet wired) ──
-unsafe extern "C" {
-    /// `BunSignalActions.cpp`.
-    safe fn Bun__FFI__replaceSignalFunction(function: *mut c_void) -> *mut c_void;
-    /// `host_fn::NewRuntimeFunction` — `Bun__CreateFFIFunctionValue`.
-    fn Bun__CreateFFIFunctionValue(
-        global: *const JSGlobalObject,
-        symbol_name: *const EncodedSlice,
-        arg_count: u32,
-        function_pointer: *const c_void,
-        add_ptr_property: bool,
-        input_function_ptr: *mut c_void,
-    ) -> JSValue;
-
     fn Bun__CreateJSCFFIFunction(
         global: *const JSGlobalObject,
         symbol_name: *const EncodedSlice,
@@ -105,6 +77,7 @@ unsafe extern "C" {
         return_type: u8,
         target: *mut c_void,
         owner: JSValue,
+        is_of_cc: bool,
     ) -> JSValue;
 
     fn Bun__CreateJSCFFICallback(
@@ -117,7 +90,7 @@ unsafe extern "C" {
     ) -> JSValue;
 }
 
-/// `Ok(JSValue::ZERO)` is the C++ side's "could not create" without a
+/// `Ok(JSValue::ZERO)` is the glue's "could not create" without a
 /// pending exception; a TypeError for an unsupported signature comes back as
 /// `Err`.
 fn create_jsc_ffi_function(
@@ -126,9 +99,9 @@ fn create_jsc_ffi_function(
     function: &Function,
     target: *mut c_void,
     owner: JSValue,
+    is_of_cc: bool,
 ) -> JsResult<JSValue> {
     let arg_types: Vec<u8> = function.arg_types.iter().map(|t| *t as u8).collect();
-    // SAFETY: `global` is a live JSC handle and `arg_types` outlives the call.
     jsc::call_check_slow(global, || unsafe {
         Bun__CreateJSCFFIFunction(
             global,
@@ -142,6 +115,7 @@ fn create_jsc_ffi_function(
             function.return_type as u8,
             target,
             owner,
+            is_of_cc,
         )
     })
 }
@@ -149,53 +123,9 @@ fn create_jsc_ffi_function(
 /// Throws in a Bun built with `--ffi=off`. Loading a library runs its constructors.
 fn throw_if_disabled(global: &JSGlobalObject) -> JsResult<()> {
     unsafe extern "C" {
-        /// Defined in `JSCFFIBridge.cpp`.
         safe fn Bun__FFI__throwIfDisabled(global: &JSGlobalObject);
     }
     jsc::call_check_slow(global, || Bun__FFI__throwIfDisabled(global))
-}
-
-/// Raw extern fn pointers fed to the TCC-JIT'd C trampolines via `add_symbol`.
-mod exposed_to_ffi {
-    use super::{JSGlobalObject, JSValue};
-    unsafe extern "C" {
-        /// Defined in `JSCFFIBridge.cpp`.
-        #[link_name = "Bun__FFI__jsValueToSlotSlow"]
-        pub(super) fn JSVALUE_TO_SLOT_SLOW(
-            global: *mut JSGlobalObject,
-            abi_type: i32,
-            threw: *mut bool,
-            value: JSValue,
-        ) -> u64;
-        #[link_name = "JSC__JSValue__fromInt64NoTruncate"]
-        pub(super) fn INT64_TO_JSVALUE(global: *mut JSGlobalObject, i: i64) -> JSValue;
-        #[link_name = "JSC__JSValue__fromUInt64NoTruncate"]
-        pub(super) fn UINT64_TO_JSVALUE(global: *mut JSGlobalObject, i: u64) -> JSValue;
-    }
-}
-
-/// `host_fn::NewRuntimeFunction` thin wrapper. See host_fn.rs:310.
-#[inline]
-fn new_runtime_function(
-    global: &JSGlobalObject,
-    symbol_name: &EncodedSlice,
-    arg_count: u32,
-    function_pointer: *const c_void,
-    add_ptr_property: bool,
-    input_function_ptr: Option<*mut c_void>,
-) -> JSValue {
-    // SAFETY: thin FFI wrapper; `global` is a live opaque JSC handle,
-    // `function_pointer` is a JIT'd entry point owned by the caller.
-    unsafe {
-        Bun__CreateFFIFunctionValue(
-            global,
-            symbol_name,
-            arg_count,
-            function_pointer,
-            add_ptr_property,
-            input_function_ptr.unwrap_or(core::ptr::null_mut()),
-        )
-    }
 }
 
 pub(crate) struct FFI {
@@ -750,19 +680,6 @@ impl CompileC {
         self.error_check()
             .map_err(|_| crate::Error::DeferredErrors)?;
 
-        for symbol in self.symbols.map.values() {
-            if symbol.needs_napi_env() {
-                // napi env is process-lifetime; valid for JIT'd code.
-                state
-                    .add_symbol(
-                        zstr!("Bun__thisFFIModuleNapiEnv"),
-                        global_this.make_napi_env_for_ffi().cast_const(),
-                    )
-                    .map_err(|_| crate::Error::DeferredErrors)?;
-                break;
-            }
-        }
-
         for define in self.define.iter() {
             state.define_symbol(&define[0], &define[1]);
             self.error_check()
@@ -1109,6 +1026,12 @@ impl FFI {
             }
         }
 
+        if compile_c.symbols.map.values().iter().any(Function::needs_napi_env) {
+            return Err(global_this.throw_type_error(format_args!(
+                "bun:ffi: napi_env and napi_value need N-API, which is not there yet"
+            )));
+        }
+
         // Now we compile the code with tinycc.
         let shared_code = match compile_c.compile(global_this) {
             Ok(s) => s,
@@ -1141,40 +1064,29 @@ impl FFI {
             },
         };
 
-        let napi_env = make_napi_env_if_needed(compile_c.symbols.map.values(), global_this);
-
         let obj = JSValue::create_empty_object(global_this, compile_c.symbols.map.len());
         // `close()` closes the functions in this array. It can't use `obj` because JS can modify it.
         let functions = JSValue::create_empty_array(global_this, compile_c.symbols.map.len())?;
         for (i, function) in (0u32..).zip(compile_c.symbols.map.values_mut()) {
-            // Clone the name before `compile(&mut self)` so the
-            // immutable borrow of `function.base_name` doesn't overlap.
             let function_name = function.base_name.clone();
-
-            let function_pointer = match function.compile(napi_env) {
-                Ok(Ok(function_pointer)) => function_pointer,
-                Ok(Err(msg)) => {
-                    let res = EncodedSlice::utf8(&msg).to_error_instance(global_this);
-                    return Err(global_this.throw_value(res));
-                }
-                Err(err) => {
-                    let ret = global_this.to_invalid_arguments(format_args!(
-                        "{} when translating symbol \"{}\"",
-                        err.name(),
-                        BStr::new(function_name.as_bytes())
-                    ));
-                    return Err(global_this.throw_value(ret));
-                }
+            let Some(target) = function.symbol_from_dynamic_library else {
+                return Err(global_this.throw(format_args!(
+                    "{} is missing from the compiled code",
+                    bun_fmt::quote(function_name.as_bytes())
+                )));
             };
+            if function.return_type == ABIType::CString {
+                function.return_type = ABIType::Ptr;
+            }
             let symbol_name = EncodedSlice::utf8(function_name.as_bytes());
-            let cb = new_runtime_function(
+            let cb = create_jsc_ffi_function(
                 global_this,
                 &symbol_name,
-                u32::try_from(function.arg_types.len()).expect("int cast"),
-                function_pointer.as_ptr().cast_const(),
+                function,
+                target,
+                JSValue::UNDEFINED,
                 true,
-                function.symbol_from_dynamic_library,
-            );
+            )?;
             // `cb` is rooted by the `symbolsValue` cached own-property set below.
             obj.put(global_this, symbol_name, cb);
             functions.put_index(global_this, i, cb)?;
@@ -1194,7 +1106,7 @@ impl FFI {
 
     pub(crate) fn close_callback(callback: JsLocal<'_>) {
         unsafe extern "C" {
-            /// Type-checks the cell (`dynamicDowncast`) before use.
+            /// Any other value than a callback is left as it is.
             safe fn Bun__JSCFFICallbackClose(callback: JSValue);
         }
         Bun__JSCFFICallbackClose(callback.to_js());
@@ -1235,8 +1147,6 @@ impl FFI {
         js_callback.ensure_still_alive();
 
         let arg_types: Vec<u8> = func.arg_types.iter().map(|t| *t as u8).collect();
-        // SAFETY: `global_this` is a live JSC handle and `js_callback` is a live callable.
-        // Empty without an exception is the C++ side's "could not create".
         let cb = jsc::call_check_slow(global_this, || unsafe {
             Bun__CreateJSCFFICallback(
                 global_this,
@@ -1261,22 +1171,14 @@ impl FFI {
 
     pub(crate) fn close<'a>(&self, this_value: JsWrapper<'a, Self>, cx: &mut JsScope<'a>) {
         unsafe extern "C" {
-            /// Type-checks `library` (`dynamicDowncast`) before use.
-            fn Bun__FFI__closeFunctions(global: &JSGlobalObject, library: JSValue) -> bool;
+            safe fn Bun__FFI__closeFunctions(global: &JSGlobalObject, functions: JSValue) -> bool;
         }
         jsc::mark_binding();
-        // SAFETY: C++ indexes `functionsValue` unchecked up to its length. It is empty or the array
-        // that `cc` filled from 0 to its length, which JS never sees.
-        let is_running = unsafe { Bun__FFI__closeFunctions(cx.global(), this_value.to_js()) };
-        let mut functions = self.functions.take();
-        if is_running {
-            // The running call returns into the compiled code, so leak it.
-            functions
-                .values_mut()
-                .iter_mut()
-                .filter_map(|function| function.compiled_code.take())
-                .for_each(TCC::CompiledCode::leak);
-        }
+        let library = this_value.to_js();
+        let is_running = js::functions_value_get_cached(library)
+            .is_some_and(|functions| Bun__FFI__closeFunctions(cx.global(), functions));
+        js::functions_value_set_cached(library, cx.global(), JSValue::UNDEFINED);
+        let functions = self.functions.take();
         self.dylib.set(None);
         // C code with a `napi_env` can register callbacks into itself that are never unregistered, so leak it.
         let has_napi_env = functions.values().iter().any(Function::needs_napi_env);
@@ -1335,15 +1237,9 @@ impl FFI {
             }
         }
         let mut strs: Vec<bun_core::String> = Vec::with_capacity(symbols.len());
-        for function in symbols.values_mut() {
-            let mut arraylist: Vec<u8> = Vec::new();
-            if function.print_source_code(&mut arraylist).is_err() {
-                // an error while generating source code
-                return Ok(global.create_error_instance(format_args!(
-                    "Failed to generate the FFI wrapper code"
-                )));
-            }
-            strs.push(bun_core::String::clone_utf8(&arraylist));
+        for function in symbols.values() {
+            let source = trampoline::call_source(&function.arg_types, function.return_type);
+            strs.push(bun_core::String::clone_utf8(&source));
         }
 
         bun_string_jsc::to_js_array(global, &strs)
@@ -1553,7 +1449,7 @@ impl FFI {
 
                 *function
                     .symbol_from_dynamic_library
-                    .insert(Bun__FFI__replaceSignalFunction(resolved_symbol))
+                    .insert(resolved_symbol)
             };
 
             if let Some(err) = function.reject_napi_types_error(global) {
@@ -1561,7 +1457,7 @@ impl FFI {
             }
             let symbol_name = EncodedSlice::utf8(function_name.as_bytes());
             let cb =
-                match create_jsc_ffi_function(global, &symbol_name, function, target, js_object) {
+                match create_jsc_ffi_function(global, &symbol_name, function, target, js_object, false) {
                     Ok(cb) if !cb.is_empty() => cb,
                     result => {
                         // An exception the constructor left pending is the caller's.
@@ -1635,7 +1531,7 @@ impl FFI {
             }
             let symbol_name = EncodedSlice::utf8(function_name.as_bytes());
             let cb =
-                match create_jsc_ffi_function(global, &symbol_name, function, target, js_object) {
+                match create_jsc_ffi_function(global, &symbol_name, function, target, js_object, false) {
                     Ok(cb) if !cb.is_empty() => cb,
                     result => {
                         // An exception the constructor left pending is the caller's.
@@ -1692,6 +1588,7 @@ impl FFI {
             &function,
             target,
             JSValue::UNDEFINED,
+            false,
         )?;
         if cb.is_empty() {
             return Ok(global.to_invalid_arguments(format_args!("Failed to create FFI function")));
@@ -1878,7 +1775,6 @@ pub(super) fn generate_symbols(
 pub(crate) struct Function {
     pub symbol_from_dynamic_library: Option<*mut c_void>,
     pub base_name: ZBox,
-    pub compiled_code: Option<TCC::CompiledCode>,
 
     pub return_type: ABIType,
     pub arg_types: Vec<ABIType>,
@@ -1891,7 +1787,6 @@ impl Default for Function {
         Self {
             symbol_from_dynamic_library: None,
             base_name: ZBox::default(),
-            compiled_code: None,
             return_type: ABIType::Void,
             arg_types: Vec::new(),
             threadsafe: false,
@@ -1900,264 +1795,6 @@ impl Default for Function {
 }
 
 impl Function {
-    pub(crate) fn needs_handle_scope(&self) -> bool {
-        for arg in self.arg_types.iter() {
-            if *arg == ABIType::NapiEnv || *arg == ABIType::NapiValue {
-                return true;
-            }
-        }
-        self.return_type == ABIType::NapiValue
-    }
-
-    pub(crate) fn ffi_header() -> &'static [u8] {
-        bun_core::runtime_embed_file!(Src, "runtime/ffi/FFI.h").as_bytes()
-    }
-
-    /// The address of the generated wrapper, or why TinyCC refused it.
-    pub(crate) fn compile(
-        &mut self,
-        napi_env: Option<NonNull<c_void>>,
-    ) -> crate::Result<Result<NonNull<c_void>, Box<[u8]>>> {
-        let mut source_code: Vec<u8> = Vec::new();
-        self.print_source_code(&mut source_code)?;
-
-        source_code.push(0);
-        let tcc_options: &'static ZStr = if cfg!(debug_assertions) {
-            zstr!("-std=c11 -nostdlib -Wl,--export-all-symbols -g")
-        } else {
-            zstr!("-std=c11 -nostdlib -Wl,--export-all-symbols")
-        };
-        let config = TCC::Config {
-            options: Some(tcc_options),
-            output_type: TCC::OutputFormat::Memory,
-        };
-        let messages = TCC::ErrorMessages::default();
-        let fail = |fallback: &[u8]| {
-            Ok(Err(messages
-                .take()
-                .pop()
-                .unwrap_or_else(|| fallback.into())))
-        };
-        let state = match TCC::CompilationContext::init::<false>(&config, &messages) {
-            Ok(s) => s,
-            Err(_) => return Err(crate::Error::TCCMissing),
-        };
-
-        if let Some(env) = napi_env {
-            // `makeNapiEnvForFFI` leaks a ref on `env`: the address stays valid for JIT'd code.
-            if state
-                .add_symbol(zstr!("Bun__thisFFIModuleNapiEnv"), env.as_ptr())
-                .is_err()
-            {
-                return fail(b"Failed to add NAPI env symbol");
-            }
-        }
-
-        CompilerRT::define(&state);
-
-        if state
-            .compile_string(ZStr::from_slice_with_nul(&source_code[..]))
-            .is_err()
-        {
-            return fail(b"Failed to compile source code");
-        }
-
-        CompilerRT::inject(&state);
-        // `symbol_from_dynamic_library` is a dlsym'd address; valid for the
-        // loaded library's lifetime, which outlives the TCC state.
-        if state
-            .add_symbol(&self.base_name, self.symbol_from_dynamic_library.unwrap())
-            .is_err()
-        {
-            return fail(b"Failed to compile: TinyCC produced no output");
-        }
-
-        // TinyCC now manages relocation memory internally
-        if dangerously_run_without_jit_protections(|| state.relocate()).is_err() {
-            return fail(b"tcc_relocate returned a negative value");
-        }
-
-        let Some(symbol) = state.get_symbol(zstr!("JSFunctionCall")) else {
-            return fail(b"missing generated symbol in source code");
-        };
-
-        self.compiled_code = Some(state.into_compiled_code());
-        Ok(Ok(symbol))
-    }
-
-    pub(crate) fn print_source_code(&self, writer: &mut impl std::io::Write) -> crate::Result<()> {
-        if !self.arg_types.is_empty() {
-            writer.write_all(b"#define HAS_ARGUMENTS\n")?;
-        }
-
-        'brk: {
-            if self.return_type.is_floating_point() {
-                writer.write_all(b"#define USES_FLOAT 1\n")?;
-                break 'brk;
-            }
-
-            for arg in self.arg_types.iter() {
-                // conditionally include math.h
-                if arg.is_floating_point() {
-                    writer.write_all(b"#define USES_FLOAT 1\n")?;
-                    break;
-                }
-            }
-        }
-
-        writer.write_all(Self::ffi_header())?;
-
-        // -- Generate the FFI function symbol
-        writer.write_all(b"/* --- The Function To Call */\n")?;
-        self.return_type.typename(writer)?;
-        writer.write_all(b" ")?;
-        writer.write_all(self.base_name.as_bytes())?;
-        writer.write_all(b"(")?;
-        let mut first = true;
-        for (i, arg) in self.arg_types.iter().enumerate() {
-            if !first {
-                writer.write_all(b", ")?;
-            }
-            first = false;
-            arg.typename(writer)?;
-            write!(writer, " arg{}", i)?;
-        }
-        writer.write_all(
-            b");\n\
-              \n\
-              /* ---- Your Wrapper Function ---- */\n\
-              ZIG_REPR_TYPE JSFunctionCall(void* JS_GLOBAL_OBJECT, void* callFrame) {\n",
-        )?;
-
-        if !self.arg_types.is_empty() {
-            writeln!(
-                writer,
-                "  LOAD_ARGUMENTS_FROM_CALL_FRAME({});",
-                self.arg_types.len()
-            )?;
-            for (i, arg) in self.arg_types.iter().enumerate() {
-                if *arg == ABIType::NapiEnv {
-                    write!(
-                        writer,
-                        "  napi_env arg{} = (napi_env)&Bun__thisFFIModuleNapiEnv;\n  argsPtr++;\n",
-                        i
-                    )?;
-                } else if *arg == ABIType::NapiValue {
-                    writeln!(
-                        writer,
-                        "  EncodedJSValue arg{} = {{ .asInt64 = *argsPtr++ }};",
-                        i
-                    )?;
-                } else if arg.needs_a_cast_in_c() {
-                    if i < self.arg_types.len() - 1 {
-                        writeln!(
-                            writer,
-                            "  EncodedJSValue arg{} = {{ .asInt64 = *argsPtr++ }};",
-                            i
-                        )?;
-                    } else {
-                        write!(
-                            writer,
-                            "  EncodedJSValue arg{};\n  arg{}.asInt64 = *argsPtr;\n",
-                            i, i
-                        )?;
-                    }
-                } else {
-                    if i < self.arg_types.len() - 1 {
-                        writeln!(writer, "  int64_t arg{} = *argsPtr++;", i)?;
-                    } else {
-                        writeln!(writer, "  int64_t arg{} = *argsPtr;", i)?;
-                    }
-                }
-            }
-        }
-
-        let mut arg_buf = [0u8; 512];
-        arg_buf[0..3].copy_from_slice(b"arg");
-
-        // Convert first so a conversion that throws returns before the handle scope opens and the native call runs.
-        let mut declared_threw = false;
-        for (i, arg) in self.arg_types.iter().enumerate() {
-            if !arg.arg_conversion_can_throw() {
-                continue;
-            }
-            if !declared_threw {
-                declared_threw = true;
-                writer.write_all(b"  bool threw = false;\n")?;
-            }
-            let length_buf = bun_core::fmt::print_int(&mut arg_buf[3..], i);
-            let arg_name = &arg_buf[0..3 + length_buf];
-            writer.write_all(b"  ")?;
-            arg.typename(writer)?;
-            write!(
-                writer,
-                " converted{} = {};\n  if (threw) return 0;\n",
-                i,
-                arg.to_c(arg_name)
-            )?;
-        }
-
-        if self.needs_handle_scope() {
-            writer.write_all(
-                b"  void* handleScope = NapiHandleScope__open(&Bun__thisFFIModuleNapiEnv, false);\n",
-            )?;
-        }
-
-        writer.write_all(b"    ")?;
-        if self.return_type != ABIType::Void {
-            self.return_type.typename(writer)?;
-            writer.write_all(b" return_value = ")?;
-        }
-        write!(writer, "{}(", BStr::new(self.base_name.as_bytes()))?;
-        first = true;
-        for (i, arg) in self.arg_types.iter().enumerate() {
-            if !first {
-                writer.write_all(b", ")?;
-            }
-            first = false;
-            writer.write_all(b"    ")?;
-
-            let length_buf = bun_core::fmt::print_int(&mut arg_buf[3..], i);
-            let arg_name = &arg_buf[0..3 + length_buf];
-            if arg.arg_conversion_can_throw() {
-                write!(writer, "converted{}", i)?;
-            } else if arg.needs_a_cast_in_c() {
-                write!(writer, "{}", arg.to_c(arg_name))?;
-            } else {
-                writer.write_all(arg_name)?;
-            }
-        }
-        writer.write_all(b");\n")?;
-
-        if !first {
-            writer.write_all(b"\n")?;
-        }
-
-        writer.write_all(b"    ")?;
-
-        if self.needs_handle_scope() {
-            writer.write_all(
-                b"  NapiHandleScope__close(&Bun__thisFFIModuleNapiEnv, handleScope);\n\
-                  \x20   if (NapiEnv__throwPendingException(&Bun__thisFFIModuleNapiEnv)) return 0;\n",
-            )?;
-        }
-
-        writer.write_all(b"return ")?;
-
-        if self.return_type != ABIType::Void {
-            write!(
-                writer,
-                "{}.asZigRepr",
-                self.return_type.to_js(b"return_value")
-            )?;
-        } else {
-            writer.write_all(b"ValueUndefined.asZigRepr")?;
-        }
-
-        writer.write_all(b";\n}\n\n")?;
-        Ok(())
-    }
-
     pub(crate) fn reject_cc_unsupported_types_error(
         &self,
         global: &JSGlobalObject,
@@ -2393,101 +2030,234 @@ impl CompilerRT {
             }
         }
 
-        let offsets = Bun__FFI__offsets();
-        state.define_symbols(&[
-            (
-                zstr!("Bun_FFI_PointerOffsetToArgumentsList"),
-                bun_jsc::sizes::BUN_FFI_POINTER_OFFSET_TO_ARGUMENTS_LIST as i64,
-            ),
-            (
-                zstr!("Bun_FFI_PointerOffsetToArgumentCountIncludingThis"),
-                offsets.call_frame_argument_count_including_this_slot as i64,
-            ),
-            (
-                zstr!("JSArrayBufferView__offsetOfLength"),
-                offsets.js_array_buffer_view_offset_of_length as i64,
-            ),
-            (
-                zstr!("JSArrayBufferView__offsetOfVector"),
-                offsets.js_array_buffer_view_offset_of_vector as i64,
-            ),
-            (
-                zstr!("JSCell__offsetOfType"),
-                offsets.js_cell_offset_of_type as i64,
-            ),
-            (
-                zstr!("JSTypeArrayBufferViewMin"),
-                jsc::JSType::MIN_TYPED_ARRAY.0 as i64,
-            ),
-            (
-                zstr!("JSTypeArrayBufferViewMax"),
-                jsc::JSType::MAX_TYPED_ARRAY.0 as i64,
-            ),
-        ]);
     }
 
     pub(crate) fn inject(state: &TCC::State) {
-        // Re-declare the C++ NapiHandleScope hooks locally — the canonical
-        // declarations live in `crate::napi::napi_body` which is private, and
-        // we only need the symbol addresses to hand to TCC. The canonical
-        // signatures use `*mut NapiHandleScope` (an opaque type not re-exported
-        // here); `*mut c_void` is ABI-identical for address-taking purposes.
-        unsafe extern "C" {
-            fn NapiHandleScope__open(env: *mut napi::NapiEnv, escapable: bool) -> *mut c_void;
-            fn NapiHandleScope__close(env: *mut napi::NapiEnv, current: *mut c_void);
-            fn NapiEnv__throwPendingException(env: *mut napi::NapiEnv) -> bool;
-        }
         for (name, address) in [
             (zstr!("memset"), Self::memset as *const c_void),
             (zstr!("memcpy"), Self::memcpy as *const c_void),
-            (
-                zstr!("NapiHandleScope__open"),
-                NapiHandleScope__open as *const c_void,
-            ),
-            (
-                zstr!("NapiHandleScope__close"),
-                NapiHandleScope__close as *const c_void,
-            ),
-            (
-                zstr!("NapiEnv__throwPendingException"),
-                NapiEnv__throwPendingException as *const c_void,
-            ),
-            (
-                zstr!("JSVALUE_TO_SLOT_SLOW"),
-                exposed_to_ffi::JSVALUE_TO_SLOT_SLOW as *const c_void,
-            ),
-            (
-                zstr!("INT64_TO_JSVALUE_SLOW"),
-                WORKAROUND.int64_to_jsvalue as *const c_void,
-            ),
-            (
-                zstr!("UINT64_TO_JSVALUE_SLOW"),
-                WORKAROUND.uint64_to_jsvalue as *const c_void,
-            ),
         ] {
             state.add_symbol(name, address).expect("unreachable");
         }
     }
 }
 
-struct MyFunctionSStructWorkAround {
-    int64_to_jsvalue: unsafe extern "C" fn(*mut JSGlobalObject, i64) -> JSValue,
-    uint64_to_jsvalue: unsafe extern "C" fn(*mut JSGlobalObject, u64) -> JSValue,
-}
+/// The C between the glue and native code. It knows the C types of a signature and no JavaScript value: the glue
+/// converts them to and from slots of 64 bits.
+mod trampoline {
+    use super::*;
 
-static WORKAROUND: MyFunctionSStructWorkAround = MyFunctionSStructWorkAround {
-    int64_to_jsvalue: exposed_to_ffi::INT64_TO_JSVALUE,
-    uint64_to_jsvalue: exposed_to_ffi::UINT64_TO_JSVALUE,
-};
+    /// `void JSFunctionCall(void *target, const uint64_t *slot, uint64_t *result)` for one signature.
+    pub(super) fn call_source(arg_types: &[ABIType], return_type: ABIType) -> Vec<u8> {
+        let mut source = Vec::new();
+        source.extend_from_slice(
+            b"void JSFunctionCall(void *target, const unsigned long long *slot, unsigned long long *result)\n{\n    ",
+        );
+        if return_type != ABIType::Void {
+            source.extend_from_slice(b"*(");
+            source.extend_from_slice(return_type.c_type());
+            source.extend_from_slice(b" *)result = ");
+        }
+        source.extend_from_slice(b"((");
+        source.extend_from_slice(return_type.c_type());
+        source.extend_from_slice(b" (*)(");
+        if arg_types.is_empty() {
+            source.extend_from_slice(b"void");
+        }
+        for (i, arg) in arg_types.iter().enumerate() {
+            if i > 0 {
+                source.extend_from_slice(b", ");
+            }
+            source.extend_from_slice(arg.c_type());
+        }
+        source.extend_from_slice(b"))target)(");
+        for (i, arg) in arg_types.iter().enumerate() {
+            if i > 0 {
+                source.extend_from_slice(b", ");
+            }
+            source.extend_from_slice(b"*(const ");
+            source.extend_from_slice(arg.c_type());
+            let _ = write!(&mut source, " *)&slot[{i}]");
+        }
+        source.extend_from_slice(b");\n}\n");
+        source
+    }
 
-fn make_napi_env_if_needed<'a>(
-    functions: impl IntoIterator<Item = &'a Function>,
-    global_this: &JSGlobalObject,
-) -> Option<NonNull<c_void>> {
-    for function in functions {
-        if function.needs_napi_env() {
-            return NonNull::new(global_this.make_napi_env_for_ffi());
+    /// The C function of one `JSCallback`: it hands its arguments to the glue with the address of `closure`.
+    pub(super) fn callback_source(
+        arg_types: &[ABIType],
+        return_type: ABIType,
+        closure: usize,
+    ) -> Vec<u8> {
+        let mut source = Vec::new();
+        source.extend_from_slice(return_type.c_type());
+        source.extend_from_slice(b" lokma_ffi_callback(");
+        if arg_types.is_empty() {
+            source.extend_from_slice(b"void");
+        }
+        for (i, arg) in arg_types.iter().enumerate() {
+            if i > 0 {
+                source.extend_from_slice(b", ");
+            }
+            source.extend_from_slice(arg.c_type());
+            let _ = write!(&mut source, " arg{i}");
+        }
+        let _ = write!(
+            &mut source,
+            ")\n{{\n    unsigned long long slot[{}];\n    unsigned long long result = 0;\n",
+            arg_types.len().max(1)
+        );
+        for (i, arg) in arg_types.iter().enumerate() {
+            let _ = write!(&mut source, "    slot[{i}] = 0;\n    *(");
+            source.extend_from_slice(arg.c_type());
+            let _ = write!(&mut source, " *)&slot[{i}] = arg{i};\n");
+        }
+        let _ = write!(
+            &mut source,
+            "    ((void (*)(void *, const unsigned long long *, unsigned long long *))0x{:x}ULL)((void *)0x{:x}ULL, slot, &result);\n",
+            Bun__FFI__enterCallback as *const () as usize,
+            closure
+        );
+        if return_type != ABIType::Void {
+            source.extend_from_slice(b"    return *(");
+            source.extend_from_slice(return_type.c_type());
+            source.extend_from_slice(b" *)&result;\n");
+        }
+        source.extend_from_slice(b"}\n");
+        source
+    }
+
+    unsafe extern "C" {
+        fn Bun__FFI__enterCallback(closure: *mut c_void, slots: *const u64, result: *mut u64);
+    }
+
+    fn compile(
+        mut source: Vec<u8>,
+        entry: &ZStr,
+    ) -> Result<(NonNull<c_void>, TCC::CompiledCode), Box<[u8]>> {
+        source.push(0);
+        let config = TCC::Config {
+            options: Some(zstr!("-std=c11 -nostdlib -Wl,--export-all-symbols")),
+            output_type: TCC::OutputFormat::Memory,
+        };
+        let messages = TCC::ErrorMessages::default();
+        let failed = |fallback: &[u8]| {
+            Err(messages
+                .take()
+                .pop()
+                .unwrap_or_else(|| fallback.into()))
+        };
+        let Ok(state) = TCC::CompilationContext::init::<false>(&config, &messages) else {
+            return failed(b"TinyCC is not available");
+        };
+        if state
+            .compile_string(ZStr::from_slice_with_nul(&source[..]))
+            .is_err()
+        {
+            return failed(b"Failed to compile source code");
+        }
+        if dangerously_run_without_jit_protections(|| state.relocate()).is_err() {
+            return failed(b"tcc_relocate returned a negative value");
+        }
+        let Some(symbol) = state.get_symbol(entry) else {
+            return failed(b"missing generated symbol in source code");
+        };
+        Ok((symbol, state.into_compiled_code()))
+    }
+
+    /// The types that the glue gave, which are numbers of [`ABIType`].
+    ///
+    /// # Safety
+    /// `types` points to `count` bytes, or `count` is 0.
+    unsafe fn signature(types: *const u8, count: u32, return_type: u8) -> Option<(Vec<ABIType>, ABIType)> {
+        let types: &[u8] = if count == 0 {
+            &[]
+        } else {
+            unsafe { core::slice::from_raw_parts(types, count as usize) }
+        };
+        let arg_types = types
+            .iter()
+            .map(|t| ABIType::from_int(i32::from(*t)))
+            .collect::<Option<Vec<_>>>()?;
+        Some((arg_types, ABIType::from_int(i32::from(return_type))?))
+    }
+
+    /// The call of each signature, which is compiled once and stays for the life of the process.
+    static CALLS: std::sync::LazyLock<bun_core::Mutex<StringArrayHashMap<usize>>> =
+        std::sync::LazyLock::new(Default::default);
+
+    /// Null with an exception pending if TinyCC refuses the signature.
+    ///
+    /// # Safety
+    /// `types` points to `count` bytes, or `count` is 0.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn Bun__FFI__compileCall(
+        global: &JSGlobalObject,
+        types: *const u8,
+        count: u32,
+        return_type: u8,
+    ) -> *const c_void {
+        let Some((arg_types, return_type)) = (unsafe { signature(types, count, return_type) }) else {
+            global.throw(format_args!("bun:ffi: unsupported signature"));
+            return core::ptr::null();
+        };
+        let mut key = vec![return_type as u8];
+        key.extend(arg_types.iter().map(|t| *t as u8));
+        let mut calls = CALLS.lock();
+        if let Some(call) = calls.get(&key) {
+            return *call as *const c_void;
+        }
+        match compile(call_source(&arg_types, return_type), zstr!("JSFunctionCall")) {
+            Ok((call, code)) => {
+                code.leak();
+                calls.insert(&key, call.as_ptr() as usize);
+                call.as_ptr()
+            }
+            Err(message) => {
+                drop(calls);
+                global.throw(format_args!("{}", BStr::new(&message)));
+                core::ptr::null()
+            }
         }
     }
-    None
+
+    /// The address of the C function of a `JSCallback`, and in `code` what `Bun__FFI__releaseCallbackCode` takes.
+    /// Null with an exception pending if TinyCC refuses the signature.
+    ///
+    /// # Safety
+    /// `types` points to `count` bytes, or `count` is 0, and `code` can be written.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn Bun__FFI__compileCallback(
+        global: &JSGlobalObject,
+        types: *const u8,
+        count: u32,
+        return_type: u8,
+        closure: *mut c_void,
+        code: *mut *mut c_void,
+    ) -> *const c_void {
+        let Some((arg_types, return_type)) = (unsafe { signature(types, count, return_type) }) else {
+            global.throw(format_args!("bun:ffi: unsupported callback signature"));
+            return core::ptr::null();
+        };
+        let source = callback_source(&arg_types, return_type, closure as usize);
+        match compile(source, zstr!("lokma_ffi_callback")) {
+            Ok((function, compiled)) => {
+                unsafe { code.write(bun_core::heap::into_raw(Box::new(compiled)).cast()) };
+                function.as_ptr()
+            }
+            Err(message) => {
+                global.throw(format_args!("{}", BStr::new(&message)));
+                core::ptr::null()
+            }
+        }
+    }
+
+    /// Unmaps the machine code of a callback that nothing runs.
+    ///
+    /// # Safety
+    /// `code` is what `Bun__FFI__compileCallback` gave, and is given here once.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn Bun__FFI__releaseCallbackCode(code: *mut c_void) {
+        unsafe { bun_core::heap::destroy(code.cast::<TCC::CompiledCode>()) };
+    }
 }

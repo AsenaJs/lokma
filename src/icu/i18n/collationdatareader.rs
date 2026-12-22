@@ -1,12 +1,11 @@
 //! Reads binary collation data. ICU4C: collationdatareader.h
 
 use crate::common::bytes::{I32s, U_IS_BIG_ENDIAN, U16s, U32s, U64s};
-use crate::common::memory::{try_make_mut, try_shared_result};
+use crate::common::memory::{set_oom, try_make_mut, try_shared_result};
 use crate::common::slice_ext::{to_index, to_length};
-use crate::common::udata::{self, UDataInfo};
+use crate::common::udata::{self, UDataInfo, compiled_in_frame};
 use crate::common::uniset::UnicodeSet;
 use crate::common::uresdata::DataString;
-use crate::common::uresimp::U_ICUDATA_COLL;
 use crate::common::utrie2::{UTrie2, UTrie2ValueBits};
 use crate::common::utypes::*;
 use crate::i18n::collation;
@@ -154,9 +153,13 @@ pub(crate) fn read_tailoring(
     })
 }
 
+/// Loads `coll/ucadata.icu`, which is compiled in.
 pub(crate) fn load_root() -> Result<CollationTailoring, UErrorCode> {
-    let item = udata::open_choice(Some(U_ICUDATA_COLL), b"icu", b"ucadata", is_acceptable)?;
-    let image = Image::new(item.memory)?;
+    let item = udata::decompress_frame(compiled_in_frame!("ucadata.icu.zst")).map_err(set_oom)?;
+    let (info, bytes) = UDataInfo::split_item(item)
+        .filter(|(info, _)| is_acceptable(info))
+        .ok_or(U_INVALID_FORMAT_ERROR)?;
+    let image = Image::new(bytes)?;
     let trie = image.part(TRIE)?.ok_or(U_INVALID_FORMAT_ERROR)?;
     check(image.index(IX_JAMO_CE32S_START) >= 0 && image.has(UNSAFE_BWD))?;
     let mut data = CollationData::empty();
@@ -170,7 +173,7 @@ pub(crate) fn load_root() -> Result<CollationTailoring, UErrorCode> {
         settings: try_shared_result(&mut Ok(settings))?,
         rules: DataString::EMPTY,
         reorder_codes: I32s::EMPTY,
-        uca_version: uca_version(&item.info),
+        uca_version: uca_version(&info),
     })
 }
 

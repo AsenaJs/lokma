@@ -10,11 +10,11 @@ use bun_options_types::schema::api;
 use bun_sys::Fd;
 
 use super::build::compile_to_executable;
-use super::configuration::{self, NamedBy, request_from_context};
+use super::configuration::{self, request_from_context};
+use super::named_entry_points::{self, NamedBy};
 use super::printing::{exit_with_failure, print_outcome};
 use super::reports::write_metafiles;
 use super::{CompileCommand, CompileFailure, CompileOutcome, CompileProduct, RequestOrigin};
-use crate::cli::build_command::{BuildCommand, has_only_html_entry_points};
 use crate::cli::command::{Context, ContextData};
 use crate::cli::compile_options;
 
@@ -25,28 +25,13 @@ impl CompileCommand {
         let named_by = NamedBy::of(&ctx.bundler_options.outfile);
         run(ctx, RequestOrigin::BuildFlag, named_by)
     }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn exec_command(ctx: Context<'_>) -> Result<(), crate::Error> {
-        let named_by = NamedBy::of(&ctx.bundler_options.outfile);
-        configuration::use_installed_executable(ctx);
-        if ctx.bundler_options.aot.is_none() || ctx.args.target == Some(api::Target::Browser) {
-            configuration::use_default_entry_point(ctx);
-            if ctx.bundler_options.aot.is_none()
-                || has_only_html_entry_points(&ctx.args.entry_points)
-            {
-                ctx.bundler_options.aot = None;
-                ctx.bundler_options.keeps_entry_points = true;
-                configuration::load_script_as_code(ctx);
-                return BuildCommand::exec(ctx, None);
-            }
-        }
-        run(ctx, RequestOrigin::CompileCommand, named_by)
-    }
 }
 
-fn run(ctx: Context<'_>, origin: RequestOrigin, named_by: NamedBy) -> Result<(), crate::Error> {
+pub(super) fn run(
+    ctx: Context<'_>,
+    origin: RequestOrigin,
+    named_by: NamedBy,
+) -> Result<(), crate::Error> {
     Global::configure_allocator(Global::AllocatorConfiguration {
         long_running: true,
         ..Default::default()
@@ -65,7 +50,7 @@ fn run(ctx: Context<'_>, origin: RequestOrigin, named_by: NamedBy) -> Result<(),
             &CompileFailure::NoCompiler,
         );
     }
-    configuration::use_default_entry_point(ctx);
+    named_entry_points::use_default_entry_point(ctx);
     #[cfg(all(bun_fuzzilli, unix))]
     if crate::cli::fuzzilli_compile_loop::is_started_by_fuzzilli() {
         crate::cli::fuzzilli_compile_loop::compile_programs(ctx);

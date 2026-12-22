@@ -373,45 +373,9 @@ impl core::fmt::Display for DebugIDFormatter {
     }
 }
 
-// This is a pointer to a ZigSourceProvider that may or may not have a `//# sourceMappingURL` comment
-// when we want to lookup this data, we will then resolve it to a ParsedSourceMap if it does.
-//
-// This is used for files that were pre-bundled with `bun build --target=bun --sourcemap`
-bun_opaque::opaque_handle! { pub struct SourceProviderMap; }
-
-unsafe extern "C" {
-    // `SourceProviderMap` is an UnsafeCell-backed opaque ZST (Rust holds zero
-    // bytes of it), so `&SourceProviderMap` carries no `readonly`/`noalias` —
-    // the foreign side owns all state behind the handle and may mutate it. The
-    // only param is that handle reference, so this is a `safe fn`.
-    safe fn ZigSourceProvider__getSourceSlice(this: &SourceProviderMap)
-    -> bun_core::StringView<'_>;
-}
-
-impl SourceProviderMap {
-    /// `Bun::toStringView` — a view into the provider's source.
-    pub(crate) fn get_source_slice(&self) -> bun_core::StringView<'_> {
-        ZigSourceProvider__getSourceSlice(self)
-    }
-
-    pub(crate) fn to_source_content_ptr(&self) -> SourceContentPtr {
-        SourceContentPtr::from_source_provider::<Self>(self)
-    }
-}
-
-impl SourceProvider for SourceProviderMap {
-    fn get_source_slice(&self) -> bun_core::StringView<'_> {
-        SourceProviderMap::get_source_slice(self)
-    }
-    fn to_source_content_ptr(&self) -> SourceContentPtr {
-        SourceProviderMap::to_source_content_ptr(self)
-    }
-}
-
 // ── SourceProvider trait + get_source_map_impl ─────────────────────────────
 
-/// Abstraction over the JSC-runtime provider ([`SourceProviderMap`]) and the
-/// externally-implemented providers that higher tiers pack into a
+/// Abstraction over the providers that higher tiers pack into a
 /// [`SourceContentPtr`] via `from_source_provider` — a trait with
 /// default-`None` optional capabilities so each provider only overrides what
 /// it actually has.
@@ -1156,13 +1120,20 @@ pub fn append_null_mapping(
     j.push_owned(mapping.into_boxed_slice());
 }
 
+const SOURCE_MAPPING_URL_NEEDLE: &[u8] = b"\n//# sourceMappingURL=";
+
+/// The last `//# sourceMappingURL=` comment that follows a newline, from that newline to the end of the comment's line.
+pub fn find_source_mapping_url_comment(source: &[u8]) -> Option<&[u8]> {
+    let start = bun_core::strings::last_index_of(source, SOURCE_MAPPING_URL_NEEDLE)?;
+    let url = start + SOURCE_MAPPING_URL_NEEDLE.len();
+    let end = bun_core::strings::index_of_char_pos(source, b'\n', url).unwrap_or(source.len());
+    Some(&source[start..end])
+}
+
 /// Always returns UTF-8.
 fn find_source_mapping_url_u8(source: &[u8]) -> Option<bun_core::Utf8Bytes<'_>> {
-    const NEEDLE: &[u8] = b"\n//# sourceMappingURL=";
-    let found = bun_core::strings::last_index_of(source, NEEDLE)?;
-    let start = found + NEEDLE.len();
-    let end = bun_core::strings::index_of_char_pos(source, b'\n', start).unwrap_or(source.len());
-    let url = bun_core::strings::trim_right(&source[start..end], b" \r");
+    let comment = find_source_mapping_url_comment(source)?;
+    let url = bun_core::strings::trim_right(&comment[SOURCE_MAPPING_URL_NEEDLE.len()..], b" \r");
     Some(bun_core::Utf8Bytes::Borrowed(url))
 }
 

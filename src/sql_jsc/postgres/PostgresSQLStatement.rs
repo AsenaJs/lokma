@@ -1,7 +1,7 @@
 use crate::jsc::{JSGlobalObject, JSValue, JsResult, Strong};
 
 use crate::shared::cached_structure::{CachedStructure, column_name_to_js, describe_statement};
-use crate::shared::sql_data_cell::{Flags as DataCellFlags, dedupe_columns};
+use crate::shared::sql_data_cell::dedupe_columns;
 
 use bun_jsc::JsCell;
 use bun_ptr::{CellRefCounted as _, RefPtr};
@@ -31,18 +31,16 @@ impl Error {
 pub struct Columns {
     pub(crate) fields: Vec<protocol::FieldDescription>,
     pub(crate) structure: CachedStructure,
-    pub(crate) flags: DataCellFlags,
 }
 
 impl Columns {
-    pub(crate) fn build_structure(&mut self, owner: JSValue, global_object: &JSGlobalObject) {
+    pub(crate) fn build_structure(&mut self) {
         if self.structure.has() {
             return;
         }
-        self.flags = dedupe_columns(self.fields.iter_mut().rev().map(|f| &mut f.name_or_index));
-        let names = self.fields.iter().map(|f| &f.name_or_index);
+        dedupe_columns(self.fields.iter_mut().rev().map(|f| &mut f.name_or_index));
         self.structure
-            .build_from_columns(global_object, owner, names);
+            .build_from_columns(self.fields.iter().map(|f| &f.name_or_index));
     }
 
     /// `result.statement` of the results of a named statement.
@@ -75,14 +73,14 @@ pub(crate) fn describe(
         query,
         parameters,
         [c"name", c"type", c"table", c"number"],
-        |values| {
-            for field in fields {
-                values.append(column_name_to_js(global_object, &field.name_or_index)?);
-                values.append(JSValue::js_number_from_uint64(field.type_oid.into()));
-                values.append(JSValue::js_number_from_uint64(field.table_oid.into()));
-                values.append(JSValue::js_number_from_int32(field.attribute_number.into()));
-            }
-            Ok(())
+        fields,
+        |field| {
+            Ok([
+                column_name_to_js(global_object, &field.name_or_index)?,
+                JSValue::js_number_from_uint64(field.type_oid.into()),
+                JSValue::js_number_from_uint64(field.table_oid.into()),
+                JSValue::js_number_from_int32(field.attribute_number.into()),
+            ])
         },
     )
 }

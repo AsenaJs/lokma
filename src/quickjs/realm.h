@@ -38,6 +38,16 @@ JSContext *lk_realm_default(JSContext *ctx);
 /// `bun test --isolate` is done with the file of this realm. Its script does not run again, its jobs are dropped.
 bool lk_realm_is_retired(JSContext *ctx);
 
+/// The realm of a new `ShadowRealm` that script of `from` makes: one of Bun, or a context of `node:vm` if `from` is one.
+/// The caller owns the reference. NULL with an exception.
+JSContext *lk_realm_create_shadow(JSContext *from);
+
+/// Whether `ctx` is the realm that a thread runs its program in: not one of a `ShadowRealm` or of `node:vm`.
+bool lk_realm_is_main(JSContext *ctx);
+
+/// Unit `language`. `globalThis.ShadowRealm` of this realm.
+LkValue lk_shadow_realm_constructor(JSContext *ctx);
+
 /// Notes that script of `from` has made `derived`, a context of `node:vm`: it is retired together with `from`.
 void lk_realm_derive(JSContext *derived, JSContext *from);
 

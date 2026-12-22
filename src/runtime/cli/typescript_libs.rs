@@ -84,9 +84,3 @@ pub(crate) const BUNDLED: BundledLibs = BundledLibs {
     has: |name| frame(name).is_some(),
     read,
 };
-
-/// `process.versions.typescript`
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn Bun__typescript_version() -> *const core::ffi::c_char {
-    bun_sema_driver::TYPESCRIPT_VERSION.as_ptr()
-}

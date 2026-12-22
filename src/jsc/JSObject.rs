@@ -6,12 +6,12 @@ use crate::bindgen::{
 };
 use crate::js_function::CreateJSFunctionOptions;
 use crate::{
-    BuiltinName, GetterSetter, JSAtomString, JSCell, JSFunction, JSGlobalObject, JSHostFn,
-    JSString, JSType, JSValue, JsResult,
+    BuiltinName, GetterSetter, JSAtomString, JSFunction, JSGlobalObject, JSHostFn, JSString,
+    JSType, JSValue, JsResult,
 };
 use bun_alloc::{AllocError, WTFStringImplStruct};
 use bun_core::ffi::FfiSlice;
-use bun_core::{EncodedSlice, String as BunString, WTFString};
+use bun_core::{EncodedSlice, WTFString};
 
 unsafe extern "C" {
     // safe: read-only `const unsigned` exported by C++ (link-time constant).
@@ -24,12 +24,6 @@ unsafe extern "C" {
         obj: &JSObject,
     ) -> JSValue;
     safe fn JSC__JSValue__createEmptyObject(global: &JSGlobalObject, len: usize) -> &JSObject;
-    fn JSC__createStructure(
-        global: *mut JSGlobalObject,
-        owner: *mut JSCell,
-        length: u32,
-        names: *mut ExternColumnIdentifier,
-    ) -> JSValue;
 }
 
 bun_opaque::opaque_handle! {
@@ -123,30 +117,6 @@ impl JSObject {
         })?;
 
         Ok(cell)
-    }
-
-    /// # Safety
-    /// `owner` must be a cell-tagged `JSValue` (its payload is a live
-    /// `JSCell*`) that remains valid for the duration of the call.
-    /// `names` must point to `length` initialized `ExternColumnIdentifier`s
-    /// valid for the duration of the call; C++ does not retain the pointer.
-    pub unsafe fn create_structure(
-        global: &JSGlobalObject,
-        owner: JSValue,
-        length: u32,
-        names: *mut ExternColumnIdentifier,
-    ) -> JSValue {
-        crate::mark_binding!();
-        debug_assert!(owner.is_cell());
-        // A cell-tagged JSValue's
-        // payload IS the JSCell* (NotCellMask bits are zero), so the raw usize
-        // is the pointer. SAFETY: caller guarantees `owner.is_cell()`.
-        let owner_cell = owner.0 as *mut JSCell;
-        // SAFETY: thin FFI shim; `owner_cell` is non-null per caller contract.
-        // `global.as_ptr()` yields the raw FFI handle — JSGlobalObject is an
-        // opaque JSC cell with interior mutability on the C++ side; Rust holds
-        // no `&`-derived view of any field C++ mutates.
-        unsafe { JSC__createStructure(global.as_ptr(), owner_cell, length, names) }
     }
 
     #[track_caller]
@@ -1079,14 +1049,6 @@ impl<'a> JsLocal<'a> {
         }
     }
 }
-
-/// `ExternColumnIdentifier` in SQLClient.cpp.
-#[repr(C, u8)]
-pub enum ExternColumnIdentifier {
-    Index(u32) = 1,
-    Name(BunString) = 2,
-}
-bun_opaque::assert_ffi_layout!(ExternColumnIdentifier, 32, 8);
 
 /// Compile-time field enumeration for POJO marshalling.
 ///

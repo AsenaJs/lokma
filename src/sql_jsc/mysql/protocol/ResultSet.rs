@@ -147,7 +147,7 @@ impl<'a> Row<'a> {
     fn decode_text(&self, reader: PacketReader<'_>) -> Result<Vec<SQLDataCell>, AnyMySQLError> {
         let mut cells = Vec::with_capacity(self.columns.len());
 
-        for (index, column) in self.columns.iter().enumerate() {
+        for column in self.columns.iter() {
             let Some(result) = decode_length_int(reader.peek()) else {
                 return Err(AnyMySQLError::InvalidResultRow);
             };
@@ -163,10 +163,7 @@ impl<'a> Row<'a> {
                 let string_data = reader.read(usize::lossless_from(result.value))?;
                 self.parse_value(column, string_data)
             };
-            value.set_column(
-                u32::try_from(index).expect("int cast"),
-                &column.name_or_index,
-            );
+            value.set_column(&column.name_or_index);
             cells.push(value);
         }
 
@@ -195,7 +192,7 @@ impl<'a> Row<'a> {
             } else {
                 decode_binary_value(self.global_object, column, self.raw, self.bigint, reader)?
             };
-            value.set_column(u32::try_from(i).expect("int cast"), &column.name_or_index);
+            value.set_column(&column.name_or_index);
             cells.push(value);
         }
 
