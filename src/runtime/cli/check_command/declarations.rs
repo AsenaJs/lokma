@@ -161,9 +161,6 @@ fn emit_declarations(
     writes_package_json: bool,
     content_mappers: Option<&KillSwitch>,
 ) -> bool {
-    if super::IS_LEFT_OUT {
-        return super::report_missing_checker(log);
-    }
     let TypeChecked {
         cwd,
         tsconfig,

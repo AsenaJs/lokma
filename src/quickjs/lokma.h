@@ -66,6 +66,8 @@ typedef enum LkUnit {
     LK_UNIT_NODE_MODULE,
     LK_UNIT_NATIVE_MODULES,
     LK_UNIT_ATOMICS,
+    LK_UNIT_FFI_CALLS,
+    LK_UNIT_LANGUAGE,
     LK_UNIT_COUNT,
 } LkUnit;
 

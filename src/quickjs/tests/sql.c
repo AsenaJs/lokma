@@ -6,6 +6,23 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
     free(impl);
 }
 
+int32_t lk_builtin_module_id(const char *name, size_t length)
+{
+    return length == 19 && !memcmp(name, "internal:sql/errors", 19) ? 3 : -1;
+}
+
+LkValue lk_builtin_module(JSContext *context, uint32_t id)
+{
+    return id == 3 ? js("globalThis.sqlErrors ??= { PostgresError: class PostgresError extends Error {}, MySQLError: class MySQLError extends Error {} }") : LK_EMPTY;
+}
+
+static int stacks_given;
+
+void lk_error_give_empty_stack(JSContext *context, JSValueConst error)
+{
+    stacks_given++;
+}
+
 static EncodedSlice latin1(const char *text)
 {
     return (EncodedSlice){ (const unsigned char *)text, strlen(text) };
@@ -47,6 +64,20 @@ static void reads_a_name_of_16_bit_units(void)
     js("error = undefined");
 }
 
+static void makes_the_errors_of_the_clients(void)
+{
+    static const uint8_t message[] = { 'b', 'a', 'd', ' ', 0xc3, 0xa9 };
+    int before = stacks_given;
+    give("error", Bun__SQLError__create(ctx, 0, message, sizeof(message)));
+    CHECK(holds("error instanceof sqlErrors.PostgresError && error.message === 'bad \\u00e9'"));
+    CHECK(holds("Object.keys(error).join() === 'name' && error.name === 'PostgresError'"));
+    give("error", Bun__SQLError__create(ctx, 1, message, 0));
+    CHECK(holds("error instanceof sqlErrors.MySQLError && error.message === '' && error.name === 'MySQLError'"));
+    CHECK(stacks_given == before + 2);
+    js("error = undefined; sqlErrors = undefined");
+}
+
 RUN_TESTS({ "puts a property that stays", puts_a_property_that_stays },
     { "takes no setter of the prototype", takes_no_setter_of_the_prototype },
-    { "reads a name of 16-bit units", reads_a_name_of_16_bit_units })
+    { "reads a name of 16-bit units", reads_a_name_of_16_bit_units },
+    { "makes the errors of the clients", makes_the_errors_of_the_clients })

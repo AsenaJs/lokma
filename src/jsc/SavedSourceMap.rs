@@ -1,5 +1,6 @@
 #![warn(unused_must_use)]
 
+use core::any::Any;
 use core::ffi::c_void;
 use std::sync::Arc;
 
@@ -7,7 +8,7 @@ use bun_collections::{HashMap, IdentityContext};
 use bun_core::MutableString;
 use bun_core::Ordinal;
 use bun_sourcemap::parsed_source_map::AnySourceProvider;
-use bun_sourcemap::{self as SourceMap, InternalSourceMap, ParsedSourceMap};
+use bun_sourcemap::{self as SourceMap, InternalSourceMap, ParsedSourceMap, SourceContentPtr};
 use bun_threading::Guarded;
 use bun_wyhash::hash;
 
@@ -20,11 +21,30 @@ pub struct SavedSourceMap {
     waiting: Guarded<HashTable>,
 }
 
+/// What is left of a file that runs as `bun build --target=bun` wrote it: its `//# sourceMappingURL` comment,
+/// or nothing, and then the map is the `.map` file beside it.
+///
+/// Its provider handle is its own address, so whoever dispatches through the handle holds the `Arc`: the table, a lookup that
+/// parses it, and the map parsed from it.
+struct BundledFile(Box<[u8]>);
+
+impl SourceMap::SourceProvider for BundledFile {
+    fn get_source_slice(&self) -> bun_core::StringView<'_> {
+        bun_core::StringView::from_bytes(&self.0)
+    }
+
+    fn to_source_content_ptr(&self) -> SourceContentPtr {
+        SourceContentPtr::from_source_provider::<Self>(self)
+    }
+}
+
 enum Value {
     /// The `InternalSourceMap` blob of a module that the runtime transpiled.
     Internal(Box<[u8]>),
-    /// A lazy external source provider. The FFI handle in it is borrowed.
+    /// A lazy external source provider. The handle in it is borrowed.
     Provider(AnySourceProvider),
+    /// A lazy source provider that this table shares the ownership of. Every registration has its own.
+    Bundled(Arc<BundledFile>),
     Parsed(Arc<ParsedSourceMap>),
 }
 
@@ -46,6 +66,11 @@ impl SavedSourceMap {
         self.put_value(path, Value::Provider(provider));
     }
 
+    pub fn put_bundled_file(&self, path: &[u8], contents: &[u8]) {
+        let comment = SourceMap::find_source_mapping_url_comment(contents).unwrap_or_default();
+        self.put_value(path, Value::Bundled(Arc::new(BundledFile(comment.into()))));
+    }
+
     pub(crate) fn put_parsed(&self, path: &[u8], map: Arc<ParsedSourceMap>) {
         self.put_value(path, Value::Parsed(map));
     }
@@ -62,7 +87,7 @@ impl SavedSourceMap {
         let provider = match map.get(&key) {
             Some(Value::Provider(provider)) => Some(*provider),
             Some(Value::Parsed(parsed)) => parsed.underlying_provider.provider(),
-            Some(Value::Internal(_)) | None => None,
+            Some(Value::Internal(_) | Value::Bundled(_)) | None => None,
         };
         if provider.is_some_and(|provider| provider.ptr() == opaque_source_provider) {
             map.remove(&key);
@@ -137,7 +162,7 @@ impl SavedSourceMap {
             return SourceMap::ParseUrl::default();
         };
 
-        let provider = match mapping {
+        let (provider, bundled) = match mapping {
             Value::Internal(blob) => {
                 // Wraps the blob: no VLQ decode, no `Mapping.List`.
                 let blob = core::mem::take(blob).into_vec();
@@ -154,22 +179,47 @@ impl SavedSourceMap {
                     ..Default::default()
                 };
             }
-            Value::Provider(provider) => *provider,
+            Value::Provider(provider) => (*provider, None),
+            Value::Bundled(file) => (
+                AnySourceProvider::new(Arc::as_ptr(file)),
+                Some(Arc::clone(file)),
+            ),
         };
         drop(map);
 
-        // Not under the lock: this parses JSON. The handle's owner unregisters it before freeing it.
-        if let Some(parse) = provider.get_source_map(path, Default::default(), hint) {
-            if let Some(ref parsed_map) = parse.map {
-                self.put_parsed(path, Arc::clone(parsed_map));
-
-                return parse;
-            }
-        }
+        // Not under the lock: this parses JSON.
+        let mut parse = provider.get_source_map(path, Default::default(), hint);
+        let parsed_map = parse
+            .as_mut()
+            .and_then(|parse| parse.map.as_mut())
+            .map(|parsed_map| {
+                if let Some(file) = &bundled {
+                    let owner: Arc<dyn Any + Send + Sync> = file.clone();
+                    Arc::get_mut(parsed_map)
+                        .expect("a map fresh from the parser has one owner")
+                        .underlying_provider_owner = Some(owner);
+                }
+                Arc::clone(parsed_map)
+            });
 
         let mut map = self.map.lock();
+        let is_same_registration = match (map.get(&h), &bundled) {
+            (Some(Value::Bundled(current)), Some(file)) => Arc::ptr_eq(current, file),
+            (Some(Value::Provider(current)), None) => current.ptr() == provider.ptr(),
+            _ => false,
+        };
+
+        if let (Some(parse), Some(parsed_map)) = (parse, parsed_map) {
+            if is_same_registration {
+                map.insert(h, Value::Parsed(parsed_map));
+            }
+            return parse;
+        }
+
         // does not have a valid source map. let's not try again
-        map.remove(&h);
+        if is_same_registration {
+            map.remove(&h);
+        }
 
         // Store path for a user note.
         missing_source_map_note_info::record(path);

@@ -1,14 +1,5 @@
-//! `ABIType` — the FFI C-type tag enum, its label table, and the C/JS
-//! source-code formatters. Single source of truth: must be kept in sync with
-//! `JSFFIFunction.h`.
-
-use core::fmt;
-
-use bstr::BStr;
-
-// ═════════════════════════════════════════════════════════════════════════════
-// ABIType — must be kept in sync with JSFFIFunction.h
-// ═════════════════════════════════════════════════════════════════════════════
+//! `ABIType`, the FFI C type of a parameter or result, and its names. Kept in step with `FfiType` in
+//! `src/quickjs/glue/ffi.c` and with `FFIType` in `src/js/bun/ffi.ts`.
 
 #[repr(i32)]
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -101,69 +92,30 @@ bun_core::comptime_string_map! {
     };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Per-variant string table — single source of truth for typename_label /
-// ToCFormatter / ToJSFormatter. Indexed by `self as usize`.
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Selects the `FFI.h` function a generated wrapper calls to convert an argument.
-enum ToC {
-    /// Either [`ToCFormatter`] writes the conversion inline or this isn't an argument type.
-    Special,
-    /// `f(arg)`
-    Infallible(&'static str),
-    /// `f(JS_GLOBAL_OBJECT, <ABIType>, &threw, arg)`. Can throw from `JSVALUE_TO_SLOT_SLOW`.
-    Fallible(&'static str),
-}
-
-struct AbiRow {
-    c_type: &'static [u8],
-    to_c: ToC,
-    to_js: Option<(&'static str, &'static str)>,
-}
-
-#[rustfmt::skip]
-static ABI_TABLE: [AbiRow; 22] = {
-    use ToC::*;
-    const fn r(
-        c_type: &'static [u8],
-        to_c: ToC,
-        to_js: Option<(&'static str, &'static str)>,
-    ) -> AbiRow {
-        AbiRow { c_type, to_c, to_js }
-    }
-    [
-    /* Char      */ r(b"char",       Infallible("JSVALUE_TO_INT32"),   Some(("INT32_TO_JSVALUE((int32_t)", ")"))),
-    /* Int8T     */ r(b"int8_t",     Infallible("JSVALUE_TO_INT32"),   Some(("INT32_TO_JSVALUE((int32_t)", ")"))),
-    /* Uint8T    */ r(b"uint8_t",    Infallible("JSVALUE_TO_INT32"),   Some(("INT32_TO_JSVALUE((int32_t)", ")"))),
-    /* Int16T    */ r(b"int16_t",    Infallible("JSVALUE_TO_INT32"),   Some(("INT32_TO_JSVALUE((int32_t)", ")"))),
-    /* Uint16T   */ r(b"uint16_t",   Infallible("JSVALUE_TO_INT32"),   Some(("INT32_TO_JSVALUE((int32_t)", ")"))),
-    /* Int32T    */ r(b"int32_t",    Infallible("JSVALUE_TO_INT32"),   Some(("INT32_TO_JSVALUE((int32_t)", ")"))),
-    /* Uint32T   */ r(b"uint32_t",   Infallible("JSVALUE_TO_INT32"),   Some(("UINT32_TO_JSVALUE(", ")"))),
-    /* Int64T    */ r(b"int64_t",    Fallible("JSVALUE_TO_INT64"),     Some(("INT64_TO_JSVALUE_SLOW(JS_GLOBAL_OBJECT, ", ")"))),
-    /* Uint64T   */ r(b"uint64_t",   Fallible("JSVALUE_TO_UINT64"),    Some(("UINT64_TO_JSVALUE_SLOW(JS_GLOBAL_OBJECT, ", ")"))),
-    /* Double    */ r(b"double",     Infallible("JSVALUE_TO_DOUBLE"),  Some(("DOUBLE_TO_JSVALUE(", ")"))),
-    /* Float     */ r(b"float",      Infallible("JSVALUE_TO_FLOAT"),   Some(("FLOAT_TO_JSVALUE(", ")"))),
-    /* Bool      */ r(b"bool",       Infallible("JSVALUE_TO_BOOL"),    Some(("BOOLEAN_TO_JSVALUE(", ")"))),
-    /* Ptr       */ r(b"void*",      Fallible("JSVALUE_TO_PTR"),       Some(("PTR_TO_JSVALUE(", ")"))),
-    /* Void      */ r(b"void",       Special,                          None),
-    /* CString   */ r(b"void*",      Fallible("JSVALUE_TO_PTR"),       Some(("PTR_TO_JSVALUE(", ")"))),
-    /* I64Fast   */ r(b"int64_t",    Fallible("JSVALUE_TO_INT64"),     Some(("INT64_TO_JSVALUE(JS_GLOBAL_OBJECT, (int64_t)", ")"))),
-    /* U64Fast   */ r(b"uint64_t",   Fallible("JSVALUE_TO_UINT64"),    Some(("UINT64_TO_JSVALUE(JS_GLOBAL_OBJECT, ", ")"))),
-    /* Function  */ r(b"void*",      Fallible("JSVALUE_TO_PTR"),       Some(("PTR_TO_JSVALUE(", ")"))),
-    /* NapiEnv   */ r(b"napi_env",   Special,                          None),
-    /* NapiValue */ r(b"napi_value", Special,                          None),
-    /* Buffer    */ r(b"void*",      Fallible("JSVALUE_TO_BUFFER"),    None),
-    /* BufferLen */ r(b"uint64_t",   Special,                          None),
-    ]
-};
-
-impl ABIType {
-    #[inline]
-    fn row(self) -> &'static AbiRow {
-        &ABI_TABLE[self as usize]
-    }
-}
+static C_TYPES: [&[u8]; 22] = [
+    b"char",
+    b"signed char",
+    b"unsigned char",
+    b"short",
+    b"unsigned short",
+    b"int",
+    b"unsigned int",
+    b"long long",
+    b"unsigned long long",
+    b"double",
+    b"float",
+    b"_Bool",
+    b"void *",
+    b"void",
+    b"void *",
+    b"long long",
+    b"unsigned long long",
+    b"void *",
+    b"void *",
+    b"long long",
+    b"void *",
+    b"unsigned long long",
+];
 
 impl ABIType {
     pub(crate) const MAX: i32 = ABIType::NapiValue as i32;
@@ -201,93 +153,8 @@ impl ABIType {
         })
     }
 
-    /// Types that we can directly pass through as an `int64_t`
-    pub(crate) fn needs_a_cast_in_c(self) -> bool {
-        !matches!(
-            self,
-            ABIType::Char
-                | ABIType::Int8T
-                | ABIType::Uint8T
-                | ABIType::Int16T
-                | ABIType::Uint16T
-                | ABIType::Int32T
-                | ABIType::Uint32T
-        )
-    }
-
-    pub(crate) fn is_floating_point(self) -> bool {
-        matches!(self, ABIType::Double | ABIType::Float)
-    }
-
-    /// True if converting an argument of this type can throw. See [`ToC::Fallible`].
-    pub(crate) fn arg_conversion_can_throw(self) -> bool {
-        matches!(self.row().to_c, ToC::Fallible(_))
-    }
-
-    pub(crate) fn to_c(self, symbol: &[u8]) -> ToCFormatter<'_> {
-        ToCFormatter { tag: self, symbol }
-    }
-
-    pub(crate) fn to_js(self, symbol: &[u8]) -> ToJSFormatter<'_> {
-        ToJSFormatter { tag: self, symbol }
-    }
-
-    pub(crate) fn typename(self, writer: &mut impl std::io::Write) -> Result<(), crate::Error> {
-        writer.write_all(self.typename_label())?;
-        Ok(())
-    }
-
-    pub(crate) fn typename_label(self) -> &'static [u8] {
-        self.row().c_type
-    }
-}
-
-pub(crate) struct ToCFormatter<'a> {
-    pub(crate) symbol: &'a [u8],
-    pub(crate) tag: ABIType,
-}
-
-impl fmt::Display for ToCFormatter<'_> {
-    fn fmt(&self, writer: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let symbol = BStr::new(self.symbol);
-        match self.tag.row().to_c {
-            ToC::Infallible(function) => write!(writer, "{function}({symbol})"),
-            ToC::Fallible(function) => write!(
-                writer,
-                "{function}(JS_GLOBAL_OBJECT, {}, &threw, {symbol})",
-                self.tag as i32
-            ),
-            ToC::Special => match self.tag {
-                ABIType::Void => Ok(()),
-                ABIType::NapiEnv => writer.write_str("((napi_env)&Bun__thisFFIModuleNapiEnv)"),
-                ABIType::NapiValue => write!(writer, "{symbol}.asNapiValue"),
-                _ => unreachable!(),
-            },
-        }
-    }
-}
-
-pub(crate) struct ToJSFormatter<'a> {
-    pub(crate) symbol: &'a [u8],
-    pub(crate) tag: ABIType,
-}
-
-impl fmt::Display for ToJSFormatter<'_> {
-    fn fmt(&self, writer: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.tag.row().to_js {
-            Some((pre, suf)) => write!(writer, "{pre}{}{suf}", BStr::new(self.symbol)),
-            None => match self.tag {
-                ABIType::Void => Ok(()),
-                ABIType::NapiEnv => writer.write_str("((napi_env)&Bun__thisFFIModuleNapiEnv)"),
-                // NULL has the same bits as the empty JSValue. Return `undefined` like Node does.
-                ABIType::NapiValue => write!(
-                    writer,
-                    "({sym} ? ((EncodedJSValue) {{.asNapiValue = {sym} }}) : ValueUndefined)",
-                    sym = BStr::new(self.symbol)
-                ),
-                ABIType::Buffer => writer.write_str("0"),
-                _ => unreachable!(),
-            },
-        }
+    /// The name of the type in the C that TinyCC compiles.
+    pub(crate) fn c_type(self) -> &'static [u8] {
+        C_TYPES[self as usize]
     }
 }

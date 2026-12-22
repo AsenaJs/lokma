@@ -182,6 +182,8 @@ mod drain_result {
 unsafe extern "C" {
     safe fn JSC__JSGlobalObject__drainMicrotasks(global: &JSGlobalObject) -> u8;
     safe fn Bun__noteEntryEvaluation(global: &JSGlobalObject);
+    /// Whether a threadsafe `JSCallback` of `bun:ffi` is open on this thread.
+    pub(crate) safe fn Bun__FFI__hasThreadsafeCallbacks() -> bool;
 }
 
 impl JSGlobalObject {
@@ -1195,7 +1197,7 @@ impl EventLoop {
                 || crate::cpp::Bun__hasJobsForCheckpoint(vm.global())
             {
                 self.auto_tick();
-            } else if vm.has_work_left() || crate::cpp::Bun__FFI__hasThreadsafeCallbacks() {
+            } else if vm.has_work_left() || Bun__FFI__hasThreadsafeCallbacks() {
                 // Another thread can call a threadsafe `JSCallback` until it is closed.
                 self.auto_tick_asleep();
             } else {

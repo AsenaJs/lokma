@@ -6,8 +6,8 @@ use bun_sql::postgres::postgres_protocol as protocol;
 use bun_sql::postgres::postgres_types as types;
 use bun_sql::postgres::postgres_types::AnyPostgresError;
 
+use crate::shared::sql_data_cell::RowShape;
 pub(crate) use crate::shared::sql_data_cell::SQLDataCell;
-use crate::shared::sql_data_cell::{Flags, RowShape};
 
 type Result<T, E = AnyPostgresError> = core::result::Result<T, E>;
 
@@ -463,15 +463,14 @@ impl<'a> Putter<'a> {
     pub(crate) fn to_js(
         &mut self,
         array: JSValue,
-        flags: Flags,
         shape: RowShape<'_>,
     ) -> Result<JSValue, AnyPostgresError> {
         // A short DataRow still has to match the Structure built from these fields.
-        for (i, field) in self.fields.iter().enumerate().skip(self.list.len()) {
+        for field in self.fields.iter().skip(self.list.len()) {
             self.list
-                .push(SQLDataCell::null_for_column(i as u32, &field.name_or_index));
+                .push(SQLDataCell::null_for_column(&field.name_or_index));
         }
-        SQLDataCell::to_js_object(self.global_object, array, &mut self.list, flags, shape)
+        SQLDataCell::to_js_object(self.global_object, array, &mut self.list, shape)
             .map_err(crate::jsc::js_error_to_postgres)
     }
 
@@ -504,7 +503,7 @@ impl<'a> Putter<'a> {
         // TODO: when duplicate and we know the result will be an object
         // and not a .values() array, we can discard the data
         // immediately.
-        cell.set_column(index, &field.name_or_index);
+        cell.set_column(&field.name_or_index);
         self.list.push(cell);
         Ok(true)
     }

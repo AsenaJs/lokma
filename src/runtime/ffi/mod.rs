@@ -1,10 +1,8 @@
 //! `Bun.FFI` / `bun:ffi`.
 //!
-//! `ABIType` (CType) enum and formatters live in `abi_type`; the `FFI`/
-//! `Function` structs, dlopen data path, JSC host-fn entry
-//! points, and the full TinyCC compile bodies (`CompileC`,
-//! `Function::compile`, `cc`/`linkSymbols`/`callback`) live in `ffi_body`
-//! on top of `bun_tcc_sys::State`.
+//! The options of `dlopen`, `linkSymbols`, `CFunction`, `JSCallback` and `cc` are read in `ffi_body`, which also has
+//! what TinyCC compiles. The functions that JavaScript gets, and the conversion of their values, are in
+//! `src/quickjs/glue/ffi.c`.
 
 // ─── implementation modules ──────────────────────────────────────────────────
 
@@ -19,16 +17,14 @@ pub(crate) mod ffi_object_draft;
 // `api/BunObject.rs` references `crate::ffi::ffi_object_draft::getter`.
 
 // ─── DOMCall slowpath C-ABI exports ──────────────────────────────────────────
-// The C++ DOMJIT side expects a `<class>__<fn>__slowpath` export with
-// signature `slowpath(global, this, args_ptr, args_len)`. The body lives in
-// `ffi_object_draft::ptr`; this shim is the exported wrapper.
+// The body lives in `ffi_object_draft::ptr`; this shim is the exported wrapper.
 mod dom_call_slowpath {
     use super::ffi_object_draft as ffi_object;
     use crate::jsc::{JSGlobalObject, JSValue};
 
     // `FFI.ptr` slowpath — body returns bare `JSValue` (errors are values, not
     // exceptions), so no `to_js_host_call` mapping.
-    /// The caller is the host function of `ZigGeneratedCode.cpp`, which passes a live global object and a
+    /// The caller is the host function of `src/quickjs/glue/ffi_pointer.c`, which passes a live global object and a
     /// valid `[JSValue; arguments_len]` span.
     #[unsafe(no_mangle)]
     #[bun_jsc::host_call]

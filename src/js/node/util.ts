@@ -603,16 +603,20 @@ interface CallSiteObject {
   column: number;
 }
 
+const scriptIds: Record<string, number> = { __proto__: null } as any;
+let scriptCount = 0;
+
 function prepareCallSites(_err: Error, callSites: NodeJS.CallSite[]) {
   const result: CallSiteObject[] = [];
   for (let i = 0; i < callSites.length; i++) {
     const callSite = callSites[i];
     // node exposes the column under both names.
     const columnNumber = callSite.getColumnNumber() ?? 0;
+    const scriptName = callSite.getFileName() ?? "";
     result.push({
       functionName: callSite.getFunctionName() ?? "",
-      scriptId: `${callSite.getScriptId()}`,
-      scriptName: callSite.getFileName() ?? "",
+      scriptId: `${(scriptIds[scriptName] ??= ++scriptCount)}`,
+      scriptName,
       lineNumber: callSite.getLineNumber() ?? 0,
       columnNumber,
       column: columnNumber,
