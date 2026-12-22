@@ -397,6 +397,15 @@ JSValue lk_module_require_map(JSContext *ctx)
     return JS_NewString(ctx, "require map");
 }
 
+bool lk_module_define_repl_scope(JSContext *ctx, JSValueConst filename, JSValueConst dirname)
+{
+    JSValue global = JS_GetGlobalObject(ctx);
+    bool succeeded = JS_SetPropertyStr(ctx, global, "replFilename", js_dup(filename)) >= 0
+        && JS_SetPropertyStr(ctx, global, "replDirname", js_dup(dirname)) >= 0;
+    JS_FreeValue(ctx, global);
+    return succeeded;
+}
+
 LkValue ProcessBindingConstants__create(JSContext *ctx)
 {
     return lk_own(ctx, JS_NewString(ctx, "constants"));
@@ -1086,6 +1095,59 @@ static void modules_become_globals_on_request(void)
     modules_fail = false;
 }
 
+static LkValue repl_evaluate(const char *source, LkValue *exception)
+{
+    return Bun__REPL__evaluate(ctx, (const unsigned char *)source, strlen(source), (const unsigned char *)"[eval]", 6, exception);
+}
+
+static void the_repl_evaluates_completes_and_reads(void)
+{
+    LkValue exception = LK_UNDEFINED;
+    give("result", repl_evaluate("var replVariable = 40; let replLexical = 2; replVariable + replLexical", &exception));
+    CHECK(exception == LK_UNDEFINED && holds("result === 42"));
+    give("result", repl_evaluate("replVariable + replLexical + 1", &exception));
+    CHECK(exception == LK_UNDEFINED && holds("result === 43"));
+    give("result", repl_evaluate("throw new RangeError('typed')", &exception));
+    give("thrown", exception);
+    CHECK(holds("result === undefined && thrown instanceof RangeError && _error === thrown"));
+    exception = LK_UNDEFINED;
+    give("result", repl_evaluate("(", &exception));
+    give("thrown", exception);
+    CHECK(holds("result === undefined && thrown instanceof SyntaxError"));
+    exception = LK_UNDEFINED;
+    give("result", Bun__REPL__evaluate(ctx, (const unsigned char *)"new Error().stack", 17, (const unsigned char *)"", 0, &exception));
+    CHECK(holds("result.includes('[repl]')"));
+
+    LkValue object = js("(() => { const object = Object.create({ inherited: 1, alphaBelow: 2 }); object.alpha = 1; object['\u00e9t\u00e9'] = 2;"
+        " Object.defineProperty(object, 'alphaHidden', { value: 3 }); object[Symbol('alphaSymbol')] = 4; return object })()");
+    give("result", Bun__REPL__getCompletions(ctx, object, (const unsigned char *)"alpha", 5));
+    CHECK(holds("result.join() === 'alpha,alphaHidden,alphaBelow'"));
+    give("result", Bun__REPL__getCompletions(ctx, object, (const unsigned char *)"\xc3\xa9", 2));
+    CHECK(holds("result.join() === '\u00e9t\u00e9'"));
+    give("result", Bun__REPL__getCompletions(ctx, LK_UNDEFINED, (const unsigned char *)"replVar", 7));
+    CHECK(holds("result.join() === 'replVariable'"));
+    give("result", Bun__REPL__getCompletions(ctx, js("new Uint8Array(1 << 24)"), (const unsigned char *)"", 0));
+    CHECK(holds("result.includes('subarray') && !result.includes('0') && result.length < 200"));
+    give("result", Bun__REPL__getCompletions(ctx, js("'text'"), (const unsigned char *)"toUpper", 7));
+    CHECK(holds("result.join() === 'toUpperCase'"));
+    give("result", Bun__REPL__getCompletions(ctx, js("new Proxy({ proxied: 1 }, {})"), (const unsigned char *)"prox", 4));
+    CHECK(holds("result.join() === 'proxied'"));
+    give("result", Bun__REPL__getCompletions(ctx, js("new Proxy({}, { ownKeys() { throw new Error('keys') } })"), (const unsigned char *)"", 0));
+    CHECK(holds("result === undefined"));
+
+    give("result", Bun__REPL__getProperty(ctx, js("({ get value() { return 5 } })"), (const unsigned char *)"value", 5));
+    CHECK(holds("result === 5"));
+    give("result", Bun__REPL__getProperty(ctx, js("'text'"), (const unsigned char *)"length", 6));
+    CHECK(holds("result === 4"));
+    give("result", Bun__REPL__getProperty(ctx, js("({ get value() { throw 1 } })"), (const unsigned char *)"value", 5));
+    CHECK(holds("result === undefined"));
+    CHECK(Bun__REPL__getProperty(ctx, LK_NULL, (const unsigned char *)"value", 5) == LK_UNDEFINED);
+
+    Bun__REPL__setupGlobalRequire(ctx, (const unsigned char *)"/work", 5);
+    CHECK(holds("replDirname === '/work' && replFilename === '/work/[repl]'"));
+    js("delete globalThis.result; delete globalThis.thrown; delete globalThis._error; delete globalThis.replFilename; delete globalThis.replDirname");
+}
+
 static LkValue is_entered(JSContext *ctx, LkCallFrame *frame)
 {
     return lk_bool(JSC__VM__isEntered(ctx->rt) && !JSC__VM__shrinkFootprintNow(ctx->rt));
@@ -1452,6 +1514,7 @@ static const LkTest tests[] = {
     { "console is an object", console_is_an_object },
     { "custom inspect functions", custom_inspect_functions },
     { "modules become globals on request", modules_become_globals_on_request },
+    { "the REPL evaluates, completes and reads", the_repl_evaluates_completes_and_reads },
     { "the engine knows whether script runs", the_engine_knows_whether_script_runs },
     { "a target stays until the turn ends", a_target_stays_until_the_turn_ends },
     { "memory is collected", memory_is_collected },

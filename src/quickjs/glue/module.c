@@ -135,6 +135,7 @@ void lk_drop_async_context_at_event_loop(JSContext *ctx);
 bool Bun__isMainThreadVM(void);
 bool Bun__VM__specifierIsEvalEntryPoint(void *bun_vm, LkValue specifier);
 void Bun__VM__setEntryPointEvalResultCJS(void *bun_vm, LkValue result);
+void Bun__storeWaitingSourceMap(void *bun_vm, const BunString *path);
 void Bun__VM__setEntryPointEvalResultESM(void *bun_vm, LkValue result);
 void Bun__VM__noteCommonJSEvaluation(void *bun_vm, LkValue filename);
 bool Bun__VM__entryEvaluationStarted(void *bun_vm);
@@ -1425,6 +1426,7 @@ typedef struct ModuleObject {
     ModuleSource pending;
     bool has_pending;
     bool has_evaluated;
+    bool has_run_as_commonjs;
     bool is_running;
     bool ignores_marker;
     bool holds_typed_data;
@@ -1773,6 +1775,22 @@ static bool module_define_global(JSContext *ctx, const char *name, JSValue value
     return JS_DefinePropertyValueStr(ctx, ctx->global_obj, name, value, JS_PROP_C_W_E) >= 0;
 }
 
+bool lk_module_define_repl_scope(JSContext *ctx, JSValueConst filename, JSValueConst dirname)
+{
+    JSValue module = module_object_create(ctx, filename, filename, js_dup(dirname));
+    if (JS_IsException(module))
+        return false;
+    module_native(module_instance(ctx, module))->has_evaluated = true;
+    JSValue require = module_new_require(ctx, module_state(ctx), module);
+    bool succeeded = !JS_IsException(require)
+        && JS_DefinePropertyValueStr(ctx, module, "require", js_dup(require), JS_PROP_C_W_E) >= 0
+        && module_define_global(ctx, "require", js_dup(require)) && module_define_global(ctx, "module", js_dup(module))
+        && module_define_global(ctx, "__filename", js_dup(filename)) && module_define_global(ctx, "__dirname", js_dup(dirname));
+    JS_FreeValue(ctx, require);
+    JS_FreeValue(ctx, module);
+    return succeeded;
+}
+
 static bool module_run_as_eval_entry(JSContext *ctx, JSValueConst module, JSValueConst code, JSValueConst filename, JSValueConst dirname, JSValueConst require)
 {
     JSValue exports = JS_GetPropertyStr(ctx, module, "exports");
@@ -1835,6 +1853,7 @@ static bool module_object_evaluate(JSContext *ctx, ModuleState *state, JSValueCo
     bool succeeded = !JS_IsException(require) && JS_DefinePropertyValueStr(ctx, module, "require", js_dup(require), JS_PROP_C_W_E) >= 0;
     if (succeeded) {
         native->has_evaluated = true;
+        native->has_run_as_commonjs = true;
         native->is_running = true;
         succeeded = is_eval_entry ? module_run_as_eval_entry(ctx, module, code, filename, dirname, require)
                                   : module_call_wrapper(ctx, module, function, filename, dirname, require);
@@ -2027,9 +2046,35 @@ static JSModuleDef *module_compile_text(JSContext *ctx, ModuleEntry *entry, Modu
 }
 
 /// The program of `bun -p` always runs from its text: the bytecode of a compile cache does not keep the value to print.
+static JSValue module_filename_of_entry(JSContext *ctx, ModuleEntry *entry);
+
+/// The ES module text of a .cjs or .cts file, which has no exports, doesn't run if the file has run as CommonJS.
+static bool module_entry_has_run_as_commonjs(JSContext *ctx, ModuleState *state, ModuleEntry *entry)
+{
+    JSValue key = JS_AtomToString(ctx, entry->key);
+    JSValue existing = JS_IsException(key) ? JS_UNDEFINED : module_map_get(ctx, module_require_map(ctx, state), key);
+    LkInstance *instance = module_instance(ctx, existing);
+    bool has_run = instance && module_native(instance)->has_run_as_commonjs;
+    JS_FreeValue(ctx, existing);
+    JS_FreeValue(ctx, key);
+    return has_run;
+}
+
 static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSource *source)
 {
     JSModuleDef *definition;
+    if (module_entry_has_run_as_commonjs(ctx, module_state(ctx), entry)) {
+        ModuleExports none = { 0 };
+        module_source_free(source);
+        return module_entry_synthesize(ctx, entry, &none, JS_UNDEFINED);
+    }
+    JSValue filename = module_filename_of_entry(ctx, entry);
+    if (JS_IsException(filename))
+        return false;
+    BunString path = lk_to_bun(ctx, filename);
+    JS_FreeValue(ctx, filename);
+    Bun__storeWaitingSourceMap(lk_context(ctx)->bun_vm, &path);
+    module_string_free(&path);
     entry->keeps_completion = lk_realm_is_for_eval(ctx) && Bun__VM__specifierIsEvalEntryPoint(lk_context(ctx)->bun_vm, lk_own(ctx, JS_AtomToString(ctx, entry->key)));
     if (source->bytecode.bytes && !entry->keeps_completion) {
         definition = module_read_bytecode(ctx, &source->bytecode, entry->key);

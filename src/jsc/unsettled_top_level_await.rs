@@ -80,7 +80,10 @@ impl Suspended {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         // A source map can lead to the start of the statement, and a file can have changed since.
         let from = byte_offset_of_utf16(line, (self.column.max(1) - 1) as usize);
-        let Some(caret) = bun_core::strings::index_of(&line[from..], b"await").map(|it| from + it)
+        // The engine gives an `await` the position of the call inside of it, which is to its right.
+        let Some(caret) = bun_core::strings::index_of(&line[from..], b"await")
+            .map(|it| from + it)
+            .or_else(|| bun_core::strings::last_index_of(&line[..from], b"await"))
         else {
             return;
         };
