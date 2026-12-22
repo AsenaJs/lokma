@@ -31,6 +31,7 @@ typedef struct HeapSnapshot {
 
 typedef struct HeapSnapshotState {
     HeapSnapshot *current;
+    size_t kept;
 } HeapSnapshotState;
 
 static const LkStateOps heap_snapshot_state_ops = { .size = sizeof(HeapSnapshotState) };
@@ -84,6 +85,7 @@ static void heap_snapshot_walk(JSRuntime *rt, HeapSnapshot *heap)
         heap->nodes[heap->count++].cell = cell;
     }
     HeapSnapshotState *state = lk_runtime_state(rt, LK_UNIT_HEAP_SNAPSHOT, &heap_snapshot_state_ops);
+    state->kept++;
     state->current = heap;
     for (heap->from = 1; heap->from < heap->count; heap->from++)
         mark_children(rt, heap->nodes[heap->from].cell, heap_snapshot_add_edge);
@@ -96,11 +98,18 @@ static void heap_snapshot_walk(JSRuntime *rt, HeapSnapshot *heap)
     free(values);
 }
 
-static void heap_snapshot_free(HeapSnapshot *heap)
+static void heap_snapshot_free(JSRuntime *rt, HeapSnapshot *heap)
 {
     free(heap->nodes);
     free(heap->table);
     free(heap->edges);
+    ((HeapSnapshotState *)lk_runtime_state(rt, LK_UNIT_HEAP_SNAPSHOT, &heap_snapshot_state_ops))->kept--;
+}
+
+/// Whether a snapshot of this runtime was taken and not freed.
+bool lk_heap_snapshot_is_kept(JSRuntime *rt)
+{
+    return ((HeapSnapshotState *)lk_runtime_state(rt, LK_UNIT_HEAP_SNAPSHOT, &heap_snapshot_state_ops))->kept > 0;
 }
 
 static size_t heap_snapshot_size(const JSGCObjectHeader *cell)
@@ -290,6 +299,6 @@ LkValue lk_heap_snapshot(JSContext *ctx, LkCallFrame *frame)
     HeapSnapshot heap;
     heap_snapshot_walk(ctx->rt, &heap);
     bool succeeded = heap_snapshot_describe(ctx, &heap, lk_decode(snapshot));
-    heap_snapshot_free(&heap);
+    heap_snapshot_free(ctx->rt, &heap);
     return succeeded ? snapshot : LK_EMPTY;
 }

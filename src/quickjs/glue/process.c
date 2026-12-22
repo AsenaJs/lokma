@@ -1864,7 +1864,7 @@ LkValue Bun__Process__internalFunction(JSContext *ctx, uint8_t which)
 /// Only the realm that a thread runs its program in drains a queue of ticks.
 LkValue Bun__Process__nextTickQueue(JSContext *ctx)
 {
-    return lk_realm_default(ctx) == ctx && !lk_realm_is_retired(ctx) ? lk_next_tick_queue(ctx) : LK_EMPTY;
+    return lk_realm_is_main(ctx) && !lk_realm_is_retired(ctx) ? lk_next_tick_queue(ctx) : LK_EMPTY;
 }
 
 /// Every function of src/js is in the executable.

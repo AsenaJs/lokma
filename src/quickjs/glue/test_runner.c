@@ -1,4 +1,5 @@
 #include "../bindgen.h"
+#include "../realm.h"
 
 #include <math.h>
 
@@ -3041,6 +3042,12 @@ static LkValue test_runner_builtin_module(JSContext *ctx, const char *name)
 LkValue Bun__TestEnvironment__setupFunction(JSContext *ctx)
 {
     return test_runner_builtin_module(ctx, "internal:test/environment");
+}
+
+/// This module's copy in the realm that outlives the test files, so that a DOM package is loaded once for all of them.
+LkValue jsFunctionTestEnvironmentModuleOfLastingRealm(JSContext *ctx, LkCallFrame *frame)
+{
+    return Bun__TestEnvironment__setupFunction(lk_realm_lasting(ctx));
 }
 
 LkValue Bun__TestGlobals__getRestoreFunction(JSContext *ctx)

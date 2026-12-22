@@ -198,7 +198,7 @@ fn write_bytes_to_sink<T: JsSinkType>(sink: &T, global: &JSGlobalObject, bytes: 
         .to_js(&global.js_thread_of_caller())
 }
 
-/// A sink can leave an exception pending and return no error. A termination stays pending: `BunStreamSource.cpp` stops on it.
+/// A sink can leave an exception pending and return no error. A termination stays pending.
 fn pending_exception_or<R>(global: &JSGlobalObject, result: sys::Result<R>) -> JsResult<R> {
     if global.has_exception() {
         return Err(JsError::Thrown);
