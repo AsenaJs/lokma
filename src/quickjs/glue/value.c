@@ -14,6 +14,7 @@ typedef struct ValueBytes {
 } ValueBytes;
 
 bool lk_is_process_env(LkValue value);
+bool JSC__JSValue__isException(LkValue value, JSRuntime *rt);
 
 typedef void ValueIterationCallback(JSRuntime *rt, JSContext *ctx, void *context, LkValue value);
 
@@ -1729,6 +1730,7 @@ static uint8_t value_object_type(JSRuntime *rt, JSObject *p)
     return VALUE_TYPE_OBJECT;
 }
 
+/// The cell around a thrown value is no object, as in JavaScriptCore: nobody may read a property of it.
 uint8_t Bun__JSValue__jsType(LkValue value)
 {
     if (value_is_big_int(value))
@@ -1738,6 +1740,8 @@ uint8_t Bun__JSValue__jsType(LkValue value)
     if (value_is_symbol(value))
         return VALUE_TYPE_SYMBOL;
     if (!value_is_object(value))
+        return VALUE_TYPE_CELL;
+    if (value_object(value)->class_id >= JS_CLASS_INIT_COUNT && JSC__JSValue__isException(value, lk_thread_runtime->rt))
         return VALUE_TYPE_CELL;
     return value_object_type(lk_thread_runtime->rt, value_object(value));
 }
