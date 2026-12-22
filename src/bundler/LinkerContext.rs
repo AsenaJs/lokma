@@ -14,7 +14,7 @@ use bun_sourcemap::{self as SourceMap, InputSourceMap, LineOffsetTable, SourceMa
 // `ThreadPoolLib::Task` / `ThreadPoolLib::Batch` resolve as nested items.
 use crate::bake_types as bake;
 use bun_ast::{ImportKind, ImportRecord};
-use bun_sema::components::strongly_connected_components;
+use bun_collections::graph::strongly_connected_components;
 use bun_threading::{WaitGroup, thread_pool as ThreadPoolLib};
 
 use crate::BundledAst as JSAst;

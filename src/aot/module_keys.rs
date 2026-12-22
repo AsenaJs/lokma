@@ -1,9 +1,12 @@
 use bun_ast::Loader;
 use bun_paths::Path;
 use bun_paths::fs::PathName;
-use bun_sema::resolve::normalize_slashes;
 use core::cmp::Ordering;
 use std::hash::{DefaultHasher, Hasher};
+
+fn slashes_of(path: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    bun_core::strings::replace_char(path, b'\\', b'/')
+}
 
 pub fn stamp_of_file(written_seconds: i64, written_nanoseconds: i64, size: u64) -> u64 {
     let written = (written_seconds as u64)
@@ -248,7 +251,7 @@ pub struct PlacesOfForm {
 pub const DATABASE_NAMESPACE: &[u8] = b"database";
 
 pub fn name_of_database(specifier: &[u8]) -> Vec<u8> {
-    let normalized = Path::resolve(&[&normalize_slashes(specifier)]).into_portable();
+    let normalized = Path::resolve(&[&slashes_of(specifier)]).into_portable();
     match matches!(
         normalized.as_bytes(),
         [b'/', ..] | [b'.', b'/', ..] | [b'.', b'.', b'/', ..]

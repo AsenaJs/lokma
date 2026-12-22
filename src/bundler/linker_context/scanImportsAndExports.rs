@@ -1536,7 +1536,7 @@ fn mark_wrapped_cycles(flags: &mut [js_meta::Flags], import_records: &[ImportRec
                 .collect(),
         })
         .collect();
-    let (component_of, _) = bun_sema::components::strongly_connected_components(&imports);
+    let (component_of, _) = bun_collections::graph::strongly_connected_components(&imports);
     for ((flags, imports), component) in flags.iter_mut().zip(&imports).zip(&component_of) {
         flags.is_on_cycle = imports
             .iter()

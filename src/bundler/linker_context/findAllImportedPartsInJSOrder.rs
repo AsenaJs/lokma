@@ -5,7 +5,7 @@ use crate::mal_prelude::*;
 use bun_ast::{DependencyTarget, ImportKind, ImportRecord, StmtData, StmtOrExpr};
 use bun_collections::{AutoBitSet, HashMap, StringHashMap, VecExt};
 use bun_hash::{FxHashMap, FxHashSet};
-use bun_sema::components::strongly_connected_components;
+use bun_collections::graph::strongly_connected_components;
 use bun_threading::Guarded;
 
 use crate::linker_context::merge_small_chunks::part_has_no_side_effects;

@@ -80,6 +80,9 @@ impl BuildCommand {
         }
 
         if ctx.bundler_options.library {
+            #[cfg(bun_no_code_tools)]
+            crate::cli::check_command::exit_without_checker();
+            #[cfg(not(bun_no_code_tools))]
             super::compile_command::configure_library(ctx);
         }
 
@@ -259,7 +262,7 @@ impl BuildCommand {
                 root_dir: None,
                 linkage_of: &|it| {
                     (are_packages_external || options::is_marked_external(external, it))
-                        .then_some(bun_sema::check::Linkage::External)
+                        .then_some(options::Linkage::External)
                 },
                 declared_exports: &mut Vec::new(),
             };
@@ -597,6 +600,7 @@ impl BuildCommand {
             break 'brk1 &*result;
         };
 
+        #[cfg(not(bun_no_code_tools))]
         if ctx.bundler_options.library {
             super::compile_command::check_names_of_entry_points(ctx, src_root_dir);
         }
@@ -706,6 +710,7 @@ impl BuildCommand {
         let destination_dir: Box<[u8]> = (this_transpiler.options.destination_dir(true))
             .unwrap_or_default()
             .into();
+        #[cfg(not(bun_no_code_tools))]
         let opt_loaders = this_transpiler.options.loaders.clone();
         let opt_minify_identifiers = this_transpiler.options.minify_identifiers;
         let opt_minify_whitespace = this_transpiler.options.minify_whitespace;
@@ -795,7 +800,9 @@ impl BuildCommand {
             }
         }
 
+        #[cfg(not(bun_no_code_tools))]
         let mut already_in_outdir = Vec::new();
+        #[cfg(not(bun_no_code_tools))]
         if ctx.bundler_options.dts {
             already_in_outdir = super::compile_command::add_declaration_files(
                 crate::cli::check_command::take_declaration_files(),
@@ -811,7 +818,9 @@ impl BuildCommand {
             }
         }
 
+        #[cfg(not(bun_no_code_tools))]
         let mut compiler_options = Vec::new();
+        #[cfg(not(bun_no_code_tools))]
         if writes_typed_files {
             let request = super::compile_command::TypedOutputs {
                 working_directory: bun_resolver::fs::FileSystem::get().top_level_dir(),
@@ -827,6 +836,7 @@ impl BuildCommand {
                 super::compile_command::add_typed_files(&request, log, &mut output_files);
         }
 
+        #[cfg(not(bun_no_code_tools))]
         if ctx.bundler_options.library {
             super::compile_command::add_package_files(
                 ctx,

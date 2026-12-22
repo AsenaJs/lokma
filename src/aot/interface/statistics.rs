@@ -1,6 +1,8 @@
+#[cfg(not(bun_no_code_tools))]
 #[path = "../statistics/limit_values.rs"]
 pub mod limit_values;
 
+#[cfg(not(bun_no_code_tools))]
 pub use self::limit_values::{HOST_ARCHITECTURE, LimitValues, limit_of_queries};
 use crate::Opaque;
 pub use crate::ir::generated::{Architecture, LimitId, Stage, StatisticId};

@@ -1,5 +1,5 @@
 use bun_aot::report::ReportMessage;
-use bun_ast::{Data, Kind, Log, Msg};
+use bun_ast::{Kind, Log};
 use bun_bundler::aot::{MetafileFiles, write_metafile_files};
 use bun_bundler::bundle_v2::BuildResult;
 use bun_bundler::options;
@@ -13,6 +13,7 @@ use bun_sys::Dir;
 #[cfg(not(windows))]
 use bun_sys::OpenDirOptions;
 
+use super::bundle_trimming::add_notes;
 use super::{CompileOptions, JSBundlerConfig, executable_path, opt_box};
 use crate::cli::compile_command::{
     BundlerInputs, CompileFailure, CompileOutcome, CompileProduct, CompileRequest,
@@ -26,46 +27,6 @@ struct ExecutableDestination {
     outfile: Box<[u8]>,
     flags: StandaloneFlags,
     windows: WindowsOptions,
-}
-
-pub(super) fn add_notes(log: &Log, lines: Vec<Vec<u8>>) {
-    for line in lines {
-        log.add_msg(Msg {
-            kind: Kind::Note,
-            data: Data {
-                text: line.into(),
-                location: None,
-            },
-            ..Default::default()
-        });
-    }
-}
-
-pub(super) fn plan_bundle_trimming(
-    compile_options: &CompileOptions,
-    output_files: &[options::OutputFile],
-    env: &mut bun_dotenv::Loader,
-    flags: StandaloneFlags,
-) -> Result<Option<bun_trim::TrimPlan>, Vec<u8>> {
-    let template_path = compile_options.executable_path.list.as_slice();
-    crate::cli::build_command::plan_bundle_trimming(
-        &compile_options.compile_target,
-        output_files,
-        env,
-        (!template_path.is_empty()).then_some(template_path),
-        &compile_options.exec_argv.list,
-        flags,
-        &compile_options.trim,
-    )
-    .map_err(|failure| {
-        let mut message = Vec::new();
-        failure.write_message(
-            RequestOrigin::BuildApi,
-            &compile_options.compile_target,
-            &mut message,
-        );
-        message
-    })
 }
 
 fn add_compile_logs(

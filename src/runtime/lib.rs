@@ -53,7 +53,9 @@ pub(crate) mod shell;
 // cycle the `bun_bun_js` shims were papering over.
 #[path = "api.rs"]
 pub(crate) mod api;
+#[cfg_attr(bun_no_code_tools, path = "checker_queries_testing_left_out.rs")]
 pub(crate) mod checker_queries_testing;
+#[cfg_attr(bun_no_code_tools, path = "code_resolver_testing_left_out.rs")]
 pub(crate) mod code_resolver_testing;
 pub(crate) mod dispatch;
 pub(crate) mod hw_exports;
