@@ -40,6 +40,7 @@ typedef struct PromiseRejections {
 
 typedef struct PromiseReport {
     const PromiseRejections *entries;
+    const PromiseRejection *current;
     const struct PromiseReport *outer;
 } PromiseReport;
 
@@ -435,6 +436,8 @@ static bool promise_rejections_have_derived(const PromiseRejections *list, LkVal
 
 static bool promise_is_derived(const PromiseState *state, LkValue promise)
 {
+    if (state->reporting && lk_peek(state->reporting->current->promise) == promise)
+        return state->reporting->current->is_derived;
     for (const PromiseReport *report = state->reporting; report; report = report->outer)
         if (promise_rejections_have_derived(report->entries, promise))
             return true;
@@ -800,11 +803,13 @@ void lk_report_rejections(JSContext *ctx)
     JSValue outer = JS_GetAsyncContext(ctx->rt);
     while (state->rejected.length && !JS_HasException(ctx)) {
         PromiseRejections entries = promise_rejections_take_unhandled(ctx->rt, &state->rejected, 0);
-        PromiseReport report = { .entries = &entries, .outer = state->reporting };
-        state->reporting = &report;
-        for (size_t i = 0; i < entries.length && !JS_HasException(ctx); i++)
-            if (!promise_is_handled(&entries.entries[i]))
-                promise_report_rejection(ctx, state, &entries.entries[i], outer);
+        PromiseReport report = { .entries = &entries, .current = entries.entries, .outer = state->reporting };
+        state->reporting = entries.length ? &report : report.outer;
+        for (size_t i = 0; i < entries.length && !JS_HasException(ctx); i++) {
+            report.current = &entries.entries[i];
+            if (!promise_is_handled(report.current))
+                promise_report_rejection(ctx, state, report.current, outer);
+        }
         state->reporting = report.outer;
         promise_rejections_clear(ctx->rt, &entries);
     }
