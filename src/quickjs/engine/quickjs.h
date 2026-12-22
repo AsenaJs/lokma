@@ -1266,6 +1266,7 @@ JS_EXTERN void JS_SetHostBacktrace(JSRuntime *rt, JSHostBacktraceFunc *func);
 JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);
 /* set the [IsHTMLDDA] internal slot */
 JS_EXTERN void JS_SetIsHTMLDDA(JSContext *ctx, JSValueConst obj);
+JS_EXTERN void JS_SetIgnoresAssignment(JSContext *ctx, JSValueConst getter);
 
 typedef struct JSModuleDef JSModuleDef;
 

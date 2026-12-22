@@ -22,7 +22,10 @@ export const Key = b.class({
   construct: { args: { bits: b.u32 } },
   call: { args: { bits: b.u32 }, returns: b.self, capability: "heap", rustName: "doubled" },
   own: { bits: { getter: b.u32, configurable: true } },
-  proto: { usage: { getter: b.u32, ignoresAssignment: "lenientSetter" } },
+  proto: {
+    usage: { getter: b.u32, ignoresAssignment: "lenientSetter" },
+    fixed: { getter: b.u32, ignoresAssignment: true },
+  },
 });
 
 /** WebIDL: the promise of a call that throws stays pending in a context that has stopped. */

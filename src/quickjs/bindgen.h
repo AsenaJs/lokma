@@ -125,6 +125,8 @@ enum {
     BINDGEN_FUNCTION,
     /// `function` is the getter, `setter` the setter if there is one.
     BINDGEN_ACCESSOR,
+    /// The same without a setter. Assigning to it does nothing, in strict mode either.
+    BINDGEN_ACCESSOR_IGNORING_ASSIGNMENT,
     /// The integer `constant`.
     BINDGEN_CONSTANT,
     /// Looks like a data property whose value is what `function` returns at each read. Only of a constructor.

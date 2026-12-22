@@ -47,7 +47,6 @@ A property whose maker throws is reported and `undefined` from then on, as with 
 - Where JavaScriptCore passes a `Structure*`, the prototype is passed. `LK_EMPTY` is the one of the class.
 - The ids of the classes are a block in each engine instance, taken at the first use, so an index means the same class in every thread.
 - UTF-8 and copied bytes for an argument live in the pool, until the call returns.
-- `ignoresAssignment` shows a setter in the property descriptor. The engine has no accessor without a setter that takes an assignment in silence.
 
 `src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table. It refuses a table with a row that no lazy property makes, such as a constructor: 5 of the 7 tables convert.
 
@@ -211,3 +210,4 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0011-local-time.patch` | Local time around a change of the clock: an hour that comes twice means the first one, an hour that is skipped is counted with the offset before the change. The offset was looked up as if local time were UTC |
 | `0012-nan-index.patch` | `NaN` is a numeric index of a typed array, so it never reaches the prototype. Strict code that assigns to such a name in a `with` whose binding is gone gets its `ReferenceError` |
 | `0014-immutable-prototype.patch` | An object can refuse another prototype, as `EventTarget.prototype` does (`immutablePrototype` of a schema). The rule was tied to the `Object.prototype` of the realm that runs, now that of every realm keeps its own. The message is the one of JavaScriptCore |
+| `0015-ignored-assignment.patch` | A getter can say that assigning to its accessor does nothing, in strict mode either, while the accessor has no setter: `JS_SetIgnoresAssignment`. JavaScriptCore has such accessors, and `Cookie` and `MIMEType` use them |
