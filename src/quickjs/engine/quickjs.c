@@ -10925,7 +10925,7 @@ static int set_array_length(JSContext *ctx, JSObject *p, JSValue val,
         }
         set_value(ctx, &p->prop[0].u.value, js_uint32(cur_len));
         if (unlikely(cur_len > len)) {
-            return JS_ThrowTypeErrorOrFalse(ctx, flags, "not configurable");
+            return JS_ThrowTypeErrorOrFalse(ctx, flags, "Unable to delete property.");
         }
     }
     return true;
@@ -11234,7 +11234,8 @@ retry:
 
     if (p == JS_VALUE_GET_OBJ(obj)) {
         if (unlikely(!p->extensible)) {
-            if (p->class_id == JS_CLASS_ARRAY && __JS_AtomIsTaggedInt(prop))
+            uint32_t idx;
+            if (p->class_id == JS_CLASS_ARRAY && JS_AtomIsArrayIndex(ctx, &idx, prop))
                 goto read_only_prop;
             ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to define property on object that is not extensible.");
             goto done;
@@ -11665,7 +11666,7 @@ static bool check_define_prop_flags(int prop_flags, int flags)
     return true;
 }
 
-/// What a definition would change of a property that is not configurable.
+/// What a definition would change of a property that is not configurable. The getter and the setter are compared by the caller.
 static const char *js_refused_definition(int prop_flags, int flags)
 {
     bool is_accessor = (prop_flags & JS_PROP_TMASK) == JS_PROP_GETSET;
@@ -11675,9 +11676,6 @@ static const char *js_refused_definition(int prop_flags, int flags)
         return "Attempting to change enumerable attribute of unconfigurable property.";
     if (is_accessor ? flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE) : flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))
         return "Attempting to change access mechanism for an unconfigurable property.";
-    if (is_accessor)
-        return flags & JS_PROP_HAS_SET ? "Attempting to change the setter of an unconfigurable property."
-                                       : "Attempting to change the getter of an unconfigurable property.";
     if ((flags & JS_PROP_HAS_WRITABLE) && (flags & JS_PROP_WRITABLE))
         return "Attempting to change writable attribute of unconfigurable property.";
     return "Attempting to change value of a readonly property.";
@@ -11808,13 +11806,13 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
                     pr->u.getset.setter = NULL;
                 } else {
                     if (!(prs->flags & JS_PROP_CONFIGURABLE)) {
-                        if ((flags & JS_PROP_HAS_GET) &&
-                            new_getter != pr->u.getset.getter) {
-                            goto not_configurable;
-                        }
                         if ((flags & JS_PROP_HAS_SET) &&
                             new_setter != pr->u.getset.setter) {
-                            goto not_configurable;
+                            return JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to change the setter of an unconfigurable property.");
+                        }
+                        if ((flags & JS_PROP_HAS_GET) &&
+                            new_getter != pr->u.getset.getter) {
+                            return JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to change the getter of an unconfigurable property.");
                         }
                     }
                 }
@@ -47885,7 +47883,7 @@ static int js_string_define_own_property(JSContext *ctx,
                 goto fail;
             if (string_get(p1, idx) != string_get(p2, 0)) {
             fail:
-                return JS_ThrowTypeErrorOrFalse(ctx, flags, "property is not configurable");
+                return JS_ThrowTypeErrorOrFalse(ctx, flags, "%s", js_refused_definition(JS_PROP_ENUMERABLE, flags));
             }
         }
         return true;

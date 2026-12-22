@@ -18,7 +18,16 @@
              return -1;
          }
          return false;
-@@ -11228,13 +11228,15 @@
+@@ -10925,7 +10925,7 @@
+         }
+         set_value(ctx, &p->prop[0].u.value, js_uint32(cur_len));
+         if (unlikely(cur_len > len)) {
+-            return JS_ThrowTypeErrorOrFalse(ctx, flags, "not configurable");
++            return JS_ThrowTypeErrorOrFalse(ctx, flags, "Unable to delete property.");
+         }
+     }
+     return true;
+@@ -11228,13 +11228,16 @@
      }
  
      if (unlikely(!p)) {
@@ -30,13 +39,14 @@
      if (p == JS_VALUE_GET_OBJ(obj)) {
          if (unlikely(!p->extensible)) {
 -            ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
-+            if (p->class_id == JS_CLASS_ARRAY && __JS_AtomIsTaggedInt(prop))
++            uint32_t idx;
++            if (p->class_id == JS_CLASS_ARRAY && JS_AtomIsArrayIndex(ctx, &idx, prop))
 +                goto read_only_prop;
 +            ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to define property on object that is not extensible.");
              goto done;
          }
          if (p->is_exotic) {
-@@ -11278,7 +11280,7 @@
+@@ -11278,7 +11281,7 @@
                                  JS_PROP_HAS_VALUE);
      } else {
          if (unlikely(!p->extensible)) {
@@ -45,7 +55,7 @@
              goto done;
          }
      generic_create_prop:
-@@ -11598,7 +11600,7 @@
+@@ -11598,7 +11601,7 @@
  
      if (!p->extensible) {
      not_extensible:
@@ -54,11 +64,11 @@
      }
  
      if (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) {
-@@ -11663,6 +11665,24 @@
+@@ -11663,6 +11666,21 @@
      return true;
  }
  
-+/// What a definition would change of a property that is not configurable.
++/// What a definition would change of a property that is not configurable. The getter and the setter are compared by the caller.
 +static const char *js_refused_definition(int prop_flags, int flags)
 +{
 +    bool is_accessor = (prop_flags & JS_PROP_TMASK) == JS_PROP_GETSET;
@@ -68,9 +78,6 @@
 +        return "Attempting to change enumerable attribute of unconfigurable property.";
 +    if (is_accessor ? flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE) : flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))
 +        return "Attempting to change access mechanism for an unconfigurable property.";
-+    if (is_accessor)
-+        return flags & JS_PROP_HAS_SET ? "Attempting to change the setter of an unconfigurable property."
-+                                       : "Attempting to change the getter of an unconfigurable property.";
 +    if ((flags & JS_PROP_HAS_WRITABLE) && (flags & JS_PROP_WRITABLE))
 +        return "Attempting to change writable attribute of unconfigurable property.";
 +    return "Attempting to change value of a readonly property.";
@@ -79,7 +86,7 @@
  /* ensure that the shape can be safely modified */
  static int js_shape_prepare_update(JSContext *ctx, JSObject *p,
                                     JSShapeProperty **pprs)
-@@ -11746,7 +11766,7 @@
+@@ -11746,7 +11764,7 @@
          /* property already exists */
          if (!check_define_prop_flags(prs->flags, flags)) {
          not_configurable:
@@ -88,7 +95,26 @@
          }
  
          if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
-@@ -12437,7 +12457,7 @@
+@@ -11788,13 +11806,13 @@
+                     pr->u.getset.setter = NULL;
+                 } else {
+                     if (!(prs->flags & JS_PROP_CONFIGURABLE)) {
+-                        if ((flags & JS_PROP_HAS_GET) &&
+-                            new_getter != pr->u.getset.getter) {
+-                            goto not_configurable;
+-                        }
+                         if ((flags & JS_PROP_HAS_SET) &&
+                             new_setter != pr->u.getset.setter) {
+-                            goto not_configurable;
++                            return JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to change the setter of an unconfigurable property.");
++                        }
++                        if ((flags & JS_PROP_HAS_GET) &&
++                            new_getter != pr->u.getset.getter) {
++                            return JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to change the getter of an unconfigurable property.");
+                         }
+                     }
+                 }
+@@ -12437,7 +12455,7 @@
          return res;
      if ((flags & JS_PROP_THROW) ||
          ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
@@ -97,3 +123,12 @@
          return -1;
      }
      return false;
+@@ -47865,7 +47883,7 @@
+                 goto fail;
+             if (string_get(p1, idx) != string_get(p2, 0)) {
+             fail:
+-                return JS_ThrowTypeErrorOrFalse(ctx, flags, "property is not configurable");
++                return JS_ThrowTypeErrorOrFalse(ctx, flags, "%s", js_refused_definition(JS_PROP_ENUMERABLE, flags));
+             }
+         }
+         return true;
