@@ -94,7 +94,11 @@ unsafe extern "C" fn Bun__collateUTF8(
     b: *const u8,
     b_length: usize,
 ) -> i32 {
-    let settings = if is_numeric_and_base { PRIMARY | NUMERIC } else { 0 };
+    let settings = if is_numeric_and_base {
+        PRIMARY | NUMERIC
+    } else {
+        0
+    };
     unsafe { compare(settings, units(a, a_length), units(b, b_length)) }
 }
 
@@ -110,7 +114,11 @@ unsafe extern "C" fn Bun__collateUTF16(
     b: *const u16,
     b_length: usize,
 ) -> i32 {
-    let settings = if is_numeric_and_base { PRIMARY | NUMERIC } else { 0 };
+    let settings = if is_numeric_and_base {
+        PRIMARY | NUMERIC
+    } else {
+        0
+    };
     unsafe { compare(settings, units(a, a_length), units(b, b_length)) }
 }
 

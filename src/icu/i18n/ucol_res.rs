@@ -3,8 +3,8 @@
 use crate::common::cstring::until_nul;
 use crate::common::locid::Locale;
 use crate::common::memory::{set_oom, try_cstring, try_push, try_shared};
-use crate::common::udata::{self, compiled_in_frame};
 use crate::common::resource::{ResourceSink, ResourceValue};
+use crate::common::udata::{self, compiled_in_frame};
 use crate::common::uenum::{Item, StringEnumeration};
 use crate::common::uinvchar::{append_invariant_chars, invariant_prefix};
 use crate::common::uloc::Subtag;
@@ -55,7 +55,8 @@ pub(crate) fn root() -> Result<&'static Arc<CollationTailoring>, UErrorCode> {
 pub(crate) fn root_search() -> Result<&'static Arc<CollationTailoring>, UErrorCode> {
     static ROOT_SEARCH: OnceBox<LoadResult> = OnceBox::new();
     ROOT_SEARCH.get_or_init_caching_err(|| {
-        let item = udata::decompress_frame(compiled_in_frame!("ucol-search.icu.zst")).map_err(set_oom)?;
+        let item =
+            udata::decompress_frame(compiled_in_frame!("ucol-search.icu.zst")).map_err(set_oom)?;
         try_shared(collationdatareader::read_tailoring(root()?, item)?)
     })
 }
