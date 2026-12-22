@@ -27,7 +27,7 @@
 
 #include <span>
 #include <string>
-#include <wtf/Vector.h>
+#include "InlineVector.h"
 
 namespace uWS {
 
@@ -312,13 +312,13 @@ struct HttpResponseData : AsyncSocketData<SSL>, HttpParser {
 
     /* Bun.serve: what the parser left for later (parkAtNextBoundary), from parkedRequestBytesStart on. */
     unsigned int parkedRequestBytesStart = 0;
-    WTF::Vector<char> parkedRequestBytes;
+    Vector<char> parkedRequestBytes;
     /* The buffer HttpContext::replayParkedRequestBytes is parsing, or nullptr. */
-    WTF::Vector<char> *replayedRequestBytes = nullptr;
+    Vector<char> *replayedRequestBytes = nullptr;
 
     void parkRequestBytes(char *data, unsigned int length) {
         /* A replay parks the tail of its own buffer. Take the buffer back and move the start, so N parked requests don't cost N copies. */
-        if (WTF::Vector<char> *replayed = std::exchange(replayedRequestBytes, nullptr)) {
+        if (Vector<char> *replayed = std::exchange(replayedRequestBytes, nullptr)) {
             if (length >= replayed->size() / 2) {
                 parkedRequestBytesStart = (unsigned int) (data - replayed->mutableSpan().data());
                 replayed->shrink(parkedRequestBytesStart + length);

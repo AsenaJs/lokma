@@ -558,6 +558,7 @@ impl All {
             is_past_delay: false,
         };
         while let Some(t) = self.next(&mut drain) {
+            let _scope = bun_jsc::ValueScope::open();
             // SAFETY: `t` was just popped from the intrusive heap and is live.
             let fired = unsafe { crate::dispatch::fire_timer(t, &drain.now, vm) };
             if fold_timer(vm, fired).is_err() {

@@ -4,7 +4,7 @@
 // For the actual parsing, see builtin-parser.ts
 
 import path, { basename, sep } from "path";
-import { textOfNativeBinding, type Guard, type Guards } from "./builtins/guards.ts";
+import type { Guard, Guards } from "./builtins/guards.ts";
 import type { NativeCallKind } from "./builtins/vocabulary.ts";
 import { readdirRecursiveWithExclusionsAndExtensionsSync } from "./helpers.ts";
 import { guardedBindingCreation, recordedPointer, removableFeatures } from "./removable-entry-points.ts";
@@ -169,6 +169,36 @@ export function createdFunctionList(): CreatedFunctionRecord[] {
   }));
 }
 
+export interface NativeInC {
+  /** For a function `fn.name`, else what src/js names. */
+  name: string;
+  /** With the namespaces of C++. */
+  symbol: string;
+  /** Nothing: the symbol makes the value. */
+  functionLength?: number;
+}
+
+/** Functions of JavaScriptCore's side that have another answer in quickjs-ng. src/quickjs/builtins.h declares them. */
+const functionsOfQuickjs: Record<string, string> = {
+  jsSetAsyncHooksEnabled: "lk_async_context_is_always_tracked",
+};
+
+/** The rows of `lk_natives` in src/quickjs/builtins.h, in the order of the ids. */
+export function nativesForC(): NativeInC[] {
+  return nativeCalls.map(call => {
+    const wrapper = wrapperCalls.find(
+      ({ symbol_generated, filename }) =>
+        call.is_wrapped && symbol_generated === call.symbol && filename === call.filename,
+    );
+    if (wrapper) {
+      const symbol = functionsOfQuickjs[wrapper.symbol_target] ?? wrapper.symbol_target;
+      return { name: wrapper.display_name, symbol, functionLength: wrapper.call_length };
+    }
+    const symbol = call.type === "bind" ? bindgenSymbol(call) : call.symbol;
+    return { name: `${call.written_file} ${call.written_symbol}`, symbol };
+  });
+}
+
 export function nativeCallListStamp(): string {
   const lines = nativeCallList()
     .map(call => `${call.id} ${call.type} ${call.file} ${call.symbol} ${call.isWrapped}\n`)
@@ -201,7 +231,7 @@ function nativeCallExpression(call: NativeCall, guard: Guard | null) {
 
 export function getJS2NativeCPP(guards: Guards) {
   const guardOf = (call: Pick<NativeCall, "written_kind" | "written_file" | "written_symbol">) =>
-    guards.ofPath(textOfNativeBinding(call.written_kind, call.written_file, call.written_symbol));
+    guards.ofNativeBinding(call.written_kind, call.written_file, call.written_symbol);
 
   const files = [
     ...new Set(nativeCalls.filter(x => x.filename.endsWith(".cpp")).map(x => x.filename.replace(/.cpp$/, ".h"))),

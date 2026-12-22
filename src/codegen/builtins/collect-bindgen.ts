@@ -997,7 +997,7 @@ const partsOfConstructor = ({ construct }: ClassType): Pick<MemberDeclaration, "
 
 /** Of a class that a file of the table declares. A row written by hand wins, and data/own-properties.txt has the method for util.inspect. */
 function completeWrittenClass(type: ClassType, name: BuiltinPath, joins: Joins): Declaration[] {
-  const { hasPrototype = true } = joins.writtenClasses.get(name)!;
+  const { hasPrototype = true, hasConstructor = true } = joins.writtenClasses.get(name)!;
   const isLeft = (path: BuiltinPath) => !joins.writtenMembers.has(path);
   const collectSide = (side: "static" | "proto", members: readonly ClassMember[]) =>
     members.toSorted(byName).flatMap(member => {
@@ -1013,12 +1013,12 @@ function completeWrittenClass(type: ClassType, name: BuiltinPath, joins: Joins):
   return [
     ...collectConstructorBinding(type, name, joins),
     // Where nothing is said of the instances, nothing is said of what making one starts.
-    ...(hasPrototype && type.construct && isLeft(name)
+    ...(hasPrototype && hasConstructor && type.construct && isLeft(name)
       ? setMemberParts(b.construction(name, collectConstructions(type)), partsOfConstructor(type))
       : []),
     ...(hasPrototype && isLeft(tag) ? b.method(tag, b.property(b.enumeration([type.className]))) : []),
     ...(hasPrototype ? collectSide("proto", type.protoMembers) : []),
-    ...collectSide("static", type.staticMembers),
+    ...(hasConstructor ? collectSide("static", type.staticMembers) : []),
   ];
 }
 
