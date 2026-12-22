@@ -96,6 +96,7 @@
     X(builtin)                                           \
     X(call)                                              \
     X(createUninitializedArrayBuffer)                    \
+    X(definePrototype)                                   \
     X(getByIdDirect)                                     \
     X(getInternalField)                                  \
     X(getPrototypeOf)                                    \
@@ -229,8 +230,8 @@ LkValue lk_builtin_module(JSContext *ctx, uint32_t id);
 LkValue lk_builtin_function(JSContext *ctx, const char *name);
 /// The symbol of `$name`. It belongs to the runtime.
 LkValue lk_private_symbol(JSRuntime *rt, LkPrivateName name);
-/// An object with `count` fields for `$getInternalField` and `$putInternalField`.
-LkValue lk_tuple_create(JSContext *ctx, uint32_t count);
+/// An object with three fields for `$getInternalField` and `$putInternalField`.
+LkValue lk_tuple_create(JSContext *ctx);
 LkValue lk_tuple_get(JSContext *ctx, LkValue tuple, uint32_t index);
 void lk_tuple_put(JSContext *ctx, LkValue tuple, uint32_t index, LkValue value);
 

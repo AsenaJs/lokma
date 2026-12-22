@@ -12,6 +12,7 @@
  * | `$Buffer`, `$requireMap`                  | `$natives.Buffer`, which native code makes at the first read   |
  * | `$createFIFO`                             | `$builtin(3)`, a function of src/js/builtins                   |
  * | `require("node:path")`                    | `$require(180)`                                                |
+ * | `Object.defineProperty(f, "prototype", d)` | `$definePrototype(f, d)`: functions of src/js have none before |
  *
  * Whatever still begins with `$` is a parameter of the function around the text. src/quickjs/builtins.h lists what such
  * a parameter can be.
@@ -231,8 +232,25 @@ class Rewriter {
     return `throw ${this.#newError(node, errors[name]!)};`;
   }
 
+  /** `Object.defineProperty(fn, "prototype", descriptor)`, or with the function in a variable `defineProperty`. */
+  #definesPrototype(node: ts.CallExpression): boolean {
+    const { expression: callee, arguments: list } = node;
+    const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
+    return (
+      ts.isIdentifier(name) &&
+      /defineProperty$/i.test(name.text) &&
+      list.length === 3 &&
+      ts.isStringLiteral(list[1]!) &&
+      list[1].text === "prototype"
+    );
+  }
+
   #call(node: ts.CallExpression): string | undefined {
     const { expression: callee } = node;
+    if (this.#definesPrototype(node)) {
+      const [target, , descriptor] = node.arguments.map(this.textOf);
+      return `${this.#binding("definePrototype")}(${target},${descriptor})`;
+    }
     if (ts.isPropertyAccessExpression(callee)) {
       const name = intrinsicName(callee.name);
       const isPlainCall =
