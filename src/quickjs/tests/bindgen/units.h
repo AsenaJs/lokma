@@ -1,20 +1,16 @@
 /// What `glue/bindgen.c` takes from the units after it, and the struct behind `Blob`.
 
+#include "ErrorCode.generated.h"
+
 static JSValue private_symbols[LK_PRIVATE_COUNT];
-static uint16_t invalid_arg_value_code;
 static size_t extra_memory;
 static const LkClass *promise_context_class;
 
-typedef struct ErrorCode {
-    const char *code;
-    const char *type;
-    const char *name;
-} ErrorCode;
-
-static const ErrorCode error_codes[] = {
-#define CODE(code, type, name) { code, type, name },
-#include "codes.h"
-#undef CODE
+static const char *const error_constructors[] = {
+    [JS_PLAIN_ERROR] = "Error",
+    [JS_RANGE_ERROR] = "RangeError",
+    [JS_SYNTAX_ERROR] = "SyntaxError",
+    [JS_TYPE_ERROR] = "TypeError",
 };
 
 static bool stand_in_define_text(JSContext *realm, JSValueConst object, const char *name, const char *text)
@@ -25,9 +21,10 @@ static bool stand_in_define_text(JSContext *realm, JSValueConst object, const ch
 
 LkValue Bun__createErrorWithCode(JSContext *realm, uint16_t code, const BunString *message)
 {
-    const ErrorCode *found = &error_codes[code];
+    const LkErrorCodeData *found = &lk_error_codes[code];
+    const char *type = error_constructors[found->type];
     JSValue global = JS_GetGlobalObject(realm);
-    JSValue constructor = JS_GetPropertyStr(realm, global, found->type);
+    JSValue constructor = JS_GetPropertyStr(realm, global, type);
     JSValue text = lk_from_bun(realm, message);
     JSValue error = JS_IsException(constructor) || JS_IsException(text) ? JS_EXCEPTION : JS_CallConstructor(realm, constructor, 1, vc(&text));
     JS_FreeValue(realm, text);
@@ -35,7 +32,7 @@ LkValue Bun__createErrorWithCode(JSContext *realm, uint16_t code, const BunStrin
     JS_FreeValue(realm, global);
     if (JS_IsException(error))
         return LK_EMPTY;
-    if ((strcmp(found->name, found->type) && !stand_in_define_text(realm, error, "name", found->name))
+    if ((strcmp(found->name, type) && !stand_in_define_text(realm, error, "name", found->name))
         || !stand_in_define_text(realm, error, "code", found->code)) {
         JS_FreeValue(realm, error);
         return LK_EMPTY;
@@ -50,14 +47,6 @@ static LkValue stand_in_throw(uint16_t code, const char *message)
     if (error != LK_EMPTY)
         JS_Throw(ctx, lk_dup(error));
     return LK_EMPTY;
-}
-
-static uint16_t error_code_named(const char *code)
-{
-    for (size_t i = 0; i < countof(error_codes); i++)
-        if (!strcmp(error_codes[i].code, code))
-            return i;
-    abort();
 }
 
 BunString Bun__ErrorCode__determineSpecificType(JSContext *realm, LkValue value)
