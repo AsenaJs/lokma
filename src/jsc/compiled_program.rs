@@ -1084,6 +1084,7 @@ pub extern "C" fn Bun__AOT__allowsCodeFromDisk() -> bool {
     program_of_executable().is_some_and(|program| program.allows_code_from_disk)
 }
 
+#[cfg(not(bun_engine_quickjs))]
 unsafe extern "C" {
     /// False: there is no room. `pages` may stay null.
     safe fn Bun__AOT__tryReservePagesForNewThread(
@@ -1096,7 +1097,8 @@ unsafe extern "C" {
     safe fn Bun__AOT__didStartThread();
 }
 
-/// The address space for the tables of a thread that has not started. Null if it needs none.
+/// The address space for the tables of a thread that has not started. Null if it needs none, which is always so with
+/// quickjs-ng.
 pub(crate) struct ReservedPages(*mut c_void);
 
 // SAFETY: it is address space that nothing uses before a thread adopts it.
@@ -1104,8 +1106,17 @@ unsafe impl Send for ReservedPages {}
 
 impl ReservedPages {
     pub(crate) fn try_new(threads_are_ending: bool) -> Option<Self> {
-        let mut pages = core::ptr::null_mut();
-        Bun__AOT__tryReservePagesForNewThread(&mut pages, threads_are_ending).then(|| Self(pages))
+        #[cfg(not(bun_engine_quickjs))]
+        {
+            let mut pages = core::ptr::null_mut();
+            Bun__AOT__tryReservePagesForNewThread(&mut pages, threads_are_ending)
+                .then(|| Self(pages))
+        }
+        #[cfg(bun_engine_quickjs)]
+        {
+            let _ = threads_are_ending;
+            Some(Self(core::ptr::null_mut()))
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -1113,12 +1124,16 @@ impl ReservedPages {
     }
 
     pub(crate) fn adopt(self) -> PagesOfThread {
+        #[cfg(not(bun_engine_quickjs))]
         // SAFETY: what was reserved, which `self` gives up.
-        unsafe { Bun__AOT__adoptPagesForNewThread(core::mem::ManuallyDrop::new(self).0) };
+        unsafe {
+            Bun__AOT__adoptPagesForNewThread(core::mem::ManuallyDrop::new(self).0)
+        };
         PagesOfThread(core::marker::PhantomData)
     }
 }
 
+#[cfg(not(bun_engine_quickjs))]
 impl Drop for ReservedPages {
     fn drop(&mut self) {
         // SAFETY: as in `adopt`.
@@ -1132,12 +1147,14 @@ pub(crate) struct PagesOfThread(core::marker::PhantomData<*const ()>);
 
 impl Drop for PagesOfThread {
     fn drop(&mut self) {
+        #[cfg(not(bun_engine_quickjs))]
         Bun__AOT__releaseUnusedPagesOfThread();
         did_start_thread();
     }
 }
 
 pub(crate) fn did_start_thread() {
+    #[cfg(not(bun_engine_quickjs))]
     Bun__AOT__didStartThread();
 }
 

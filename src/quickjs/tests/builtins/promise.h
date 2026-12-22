@@ -1,4 +1,4 @@
-/// The unit promise with stand-ins for the functions of Rust and of the unit vm that it calls.
+/// The unit promise with stand-ins for the functions of Rust and of the units vm and module that it calls.
 #include "../../glue/promise.c"
 
 const void *Bun__VmHandle__retain(void *bun_vm)
@@ -28,6 +28,10 @@ bool JSC__JSGlobalObject__hasPendingTerminationException(JSContext *ctx)
 bool Bun__VM__takeTerminationOutsideScript(JSContext *ctx)
 {
     return false;
+}
+
+void lk_module_forget_file_context(JSContext *ctx)
+{
 }
 
 void Bun__reportUnhandledError(JSContext *ctx, LkValue error)
