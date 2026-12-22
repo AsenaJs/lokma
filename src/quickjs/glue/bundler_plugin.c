@@ -424,11 +424,11 @@ static uint64_t bundler_plugin_request_id(const LkCallFrame *frame)
     return number >= 1 && number <= MAX_SAFE_INTEGER && number == (double)(uint64_t)number ? (uint64_t)number : 0;
 }
 
-/// Reads the namespace of a hook. `file` is the same as none.
-static bool bundler_plugin_read_namespace(JSContext *ctx, LkValue value, LkStringView *view)
+/// The characters of the namespace of a hook, which is a string already. `file` is the same as none. The view is only
+/// valid until JavaScript can run again.
+static bool bundler_plugin_view_namespace(JSContext *ctx, LkValue text, LkStringView *view)
 {
-    LkValue text = lk_own(ctx, JS_ToString(ctx, lk_decode(value)));
-    if (text == LK_EMPTY || !lk_view(ctx, lk_decode(text), view))
+    if (!lk_view(ctx, lk_decode(text), view))
         return false;
     if (bundler_plugin_is_text(view, "file", 4))
         view->length = 0;
@@ -448,9 +448,12 @@ static LkValue bundler_plugin_add_filter(JSContext *ctx, LkCallFrame *frame)
     if (!JS_IsRegExp(filter))
         return bundler_plugin_fail(ctx, "ERR_INVALID_ARG_TYPE", "Expected filter (1st argument) to be a RegExp");
     LkValue namespace = bundler_plugin_argument(frame, 1);
-    LkStringView name = { .characters = "" };
-    if (namespace != LK_UNDEFINED && !bundler_plugin_read_namespace(ctx, namespace, &name))
-        return LK_EMPTY;
+    LkValue text = LK_UNDEFINED;
+    if (namespace != LK_UNDEFINED) {
+        text = lk_own(ctx, JS_ToString(ctx, lk_decode(namespace)));
+        if (text == LK_EMPTY)
+            return LK_EMPTY;
+    }
     uint32_t is_on_load;
     if (JS_ToUint32(ctx, &is_on_load, lk_decode(bundler_plugin_argument(frame, 2))) < 0)
         return LK_EMPTY;
@@ -458,6 +461,9 @@ static LkValue bundler_plugin_add_filter(JSContext *ctx, LkCallFrame *frame)
         return bundler_plugin_fail(ctx, "ERR_INVALID_STATE", "addFilter() called after the build started");
     BundlerPluginHooks *hooks = is_on_load ? &plugin->on_load : &plugin->on_resolve;
     bool is_for_any = !is_on_load && namespace == LK_UNDEFINED;
+    LkStringView name = { .characters = "" };
+    if (text != LK_UNDEFINED && !bundler_plugin_view_namespace(ctx, text, &name))
+        return LK_EMPTY;
     bundler_plugin_group_add(is_for_any ? &hooks->any_namespace : bundler_plugin_group_ensure(hooks, &name), bundler_plugin_hook(filter));
     return LK_UNDEFINED;
 }
@@ -497,8 +503,8 @@ static LkValue bundler_plugin_on_before_parse(JSContext *ctx, LkCallFrame *frame
     JSValueConst filter = lk_decode(bundler_plugin_argument(frame, 0));
     if (!JS_IsRegExp(filter))
         return bundler_plugin_fail(ctx, "ERR_INVALID_ARG_TYPE", "Expected filter (1st argument) to be a RegExp");
-    LkStringView name;
-    if (!bundler_plugin_read_namespace(ctx, bundler_plugin_argument(frame, 1), &name))
+    LkValue text = lk_own(ctx, JS_ToString(ctx, lk_decode(bundler_plugin_argument(frame, 1))));
+    if (text == LK_EMPTY)
         return LK_EMPTY;
     JSValueConst addon = lk_decode(bundler_plugin_argument(frame, 2));
     if (!JS_IsObject(addon))
@@ -539,6 +545,9 @@ static LkValue bundler_plugin_on_before_parse(JSContext *ctx, LkCallFrame *frame
     if (has_external && !bundler_plugin_keep(ctx, bundler_plugin_instance(frame->this_value), BUNDLER_PLUGIN_EXTERNALS, lk_decode(external)))
         return LK_EMPTY;
     const char *const *plugin_name = bundler_plugin_symbol(library, "BUN_PLUGIN_NAME");
+    LkStringView name;
+    if (!bundler_plugin_view_namespace(ctx, text, &name))
+        return LK_EMPTY;
     BundlerPluginHook compiled = bundler_plugin_hook(filter);
     hook.pattern = compiled.pattern;
     hook.matches_all = compiled.matches_all;
@@ -626,9 +635,12 @@ LkValue JSBundlerPlugin__create(JSContext *ctx, uint8_t target)
         free(plugin);
     for (size_t i = 0; is_whole && i < countof(names); i++)
         is_whole = JS_DefinePropertyValueStr(ctx, object, names[i], JS_UNDEFINED, JS_PROP_C_W_E) >= 0;
+    LkRuntime *runtime = lk_runtime(ctx);
     for (size_t i = 0; is_whole && i < countof(functions); i++) {
+        size_t mark = lk_scope_open(runtime);
         JSValue function = lk_new_host_function(ctx, functions[i].name, functions[i].length, functions[i].function, false);
         is_whole = !JS_IsException(function) && JS_DefinePropertyValueStr(ctx, object, functions[i].name, function, JS_PROP_ENUMERABLE) >= 0;
+        lk_scope_close(runtime, mark);
     }
     if (!is_whole)
         abort();
@@ -668,15 +680,18 @@ bool JSBundlerPlugin__anyResolveMatches(LkValue handle, BundlerPluginBytes impor
 }
 
 /// Calls a function of BundlerPlugin.ts for a request, which is answered exactly once, on this thread: by the plugins,
-/// with the error that they threw, or as cancelled if they can no longer run.
+/// with the error that they threw, or as cancelled if they can no longer run. The function can drop the last other
+/// reference to the plugin, so the pool holds one.
 static void bundler_plugin_dispatch(LkValue handle, uint8_t kind, uint64_t id, void *context, const char *name, uint32_t argc, const LkValue *argv)
 {
     BundlerPlugin *plugin = bundler_plugin_of(handle);
     JSContext *ctx = plugin->ctx;
     bool is_ready = !JS_HasException(ctx);
     LkValue function = is_ready ? lk_builtin_function(ctx, name) : LK_EMPTY;
-    if (function != LK_EMPTY)
+    if (function != LK_EMPTY) {
+        lk_own(ctx, lk_dup(handle));
         lk_call(ctx, function, handle, argc, argv);
+    }
     if (!JS_HasException(ctx))
         return;
     LkValue error = LK_EMPTY;
@@ -786,11 +801,13 @@ void JSBundlerPlugin__drainDeferred(LkValue handle, bool rejected)
     if (promises != LK_UNDEFINED)
         JS_GetLength(ctx, lk_decode(promises), &length);
     for (int64_t i = 0; i < length && !JS_HasException(ctx); i++) {
+        size_t item = lk_scope_open(runtime);
         LkValue promise = lk_own(ctx, JS_GetPropertyInt64(ctx, lk_decode(promises), i));
         if (rejected)
             JSC__JSPromise__reject(promise, ctx, LK_UNDEFINED);
         else
             JSC__JSPromise__resolve(promise, ctx, LK_UNDEFINED);
+        lk_scope_close(runtime, item);
     }
     lk_scope_close(runtime, mark);
 }
@@ -815,11 +832,15 @@ void JSBundlerPlugin__freezeFilters(LkValue handle)
     bundler_plugin_of(handle)->filters_are_frozen = true;
 }
 
+/// `this` is only borrowed by the engine, so the pool holds the plugin while the function runs.
 static LkValue bundler_plugin_call(LkValue handle, const char *name, uint32_t argc, const LkValue *argv)
 {
     JSContext *ctx = bundler_plugin_of(handle)->ctx;
     LkValue function = lk_builtin_function(ctx, name);
-    return function == LK_EMPTY ? LK_EMPTY : lk_call(ctx, function, handle, argc, argv);
+    if (function == LK_EMPTY)
+        return LK_EMPTY;
+    lk_own(ctx, lk_dup(handle));
+    return lk_call(ctx, function, handle, argc, argv);
 }
 
 LkValue JSBundlerPlugin__runSetupFunction(LkValue handle, LkValue setup, LkValue config, LkValue promises, LkValue is_last, LkValue is_bake)

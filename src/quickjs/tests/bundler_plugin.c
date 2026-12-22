@@ -536,6 +536,89 @@ static void calls_native_plugins(void)
     end();
 }
 
+static LkValue drop_the_plugin(JSContext *realm, LkCallFrame *frame)
+{
+    JSBundlerPlugin__tombstone(handle);
+    JS_FreeValue(realm, lk_decode(handle));
+    return LK_UNDEFINED;
+}
+
+static LkValue drop_the_plugin_and_use_this(JSContext *realm, LkCallFrame *frame)
+{
+    drop_the_plugin(realm, frame);
+    return lk_bool(!JSBundlerPlugin__heldRequest(frame->this_value, 1, true));
+}
+
+static LkValue plugin_of_one_reference(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    LkValue kept = lk_peek(lk_dup(JSBundlerPlugin__create(ctx, 0)));
+    lk_scope_close(runtime, mark);
+    return kept;
+}
+
+static void holds_the_plugin_while_it_calls_javascript(void)
+{
+    begin();
+    give("drop", lk_own(ctx, lk_new_host_function(ctx, "drop", 0, drop_the_plugin, false)));
+    js("functions.runOnLoadPlugins = functions.runOnResolvePlugins = () => { drop(); throw 'broken' }");
+    handle = plugin_of_one_reference();
+    ask_load(1);
+    CHECK(traced("cancelled 1 1;") && !JS_HasException(ctx));
+    handle = plugin_of_one_reference();
+    ask_resolve(2);
+    CHECK(traced("cancelled 2 0;") && !JS_HasException(ctx));
+    give("dropAndUseThis", lk_own(ctx, lk_new_host_function(ctx, "dropAndUseThis", 0, drop_the_plugin_and_use_this, false)));
+    js("functions.runOnEndCallbacks = dropAndUseThis");
+    handle = plugin_of_one_reference();
+    CHECK(JSBundlerPlugin__runOnEndCallbacks(handle, LK_UNDEFINED, LK_UNDEFINED, LK_UNDEFINED, false) == LK_TRUE);
+    js("delete globalThis.drop; delete globalThis.dropAndUseThis");
+    end();
+}
+
+static const char *long_namespace(char first)
+{
+    static char name[18001];
+    memset(name, first, 9000);
+    memset(name + 9000, 'z', 9000);
+    return name;
+}
+
+static void keeps_the_namespace_while_javascript_runs(void)
+{
+    begin();
+    give("handleName", lk_private_symbol(rt, LK_PRIVATE_napiDlopenHandle));
+    js("globalThis.addon = { [handleName]: { external: -1 } };"
+       "globalThis.rope = first => first.repeat(9000) + 'z'.repeat(9000);"
+       "globalThis.named = first => ({ toString() { log.push('toString'); return rope(first) } });"
+       "globalThis.trap = name => { log.push(name); const strings = []; for (let i = 0; i < 300; i++) strings.push('q'.repeat(60) + i) }");
+    CHECK(JS_VALUE_GET_TAG(lk_decode(js("rope('a')"))) == JS_TAG_STRING_ROPE);
+    CHECK(js("plugin.addFilter(/^x/, named('a'), { valueOf() { trap('valueOf'); return 1 } })") == LK_UNDEFINED);
+    CHECK(js("plugin.onBeforeParse(/^x/, named('b'), new Proxy(addon, { get(target, key) { trap('get'); return target[key] } }), 'on_before_parse')") == LK_UNDEFINED);
+    CHECK(holds("log.join() === 'toString,valueOf,toString,get'"));
+    CHECK(loads(long_namespace('a'), "x") && !loads(long_namespace('b'), "x") && !loads("", "x"));
+    CHECK(before_parse(long_namespace('b'), "x") == 1 && traced("in <unknown>;called -1;"));
+    CHECK(before_parse(long_namespace('a'), "x") == -1 && before_parse("", "x") == -1);
+    js("delete globalThis.addon; delete globalThis.handleName; delete globalThis.rope; delete globalThis.named; delete globalThis.trap");
+    end();
+}
+
+static void drains_with_a_scope_per_promise(void)
+{
+    begin();
+    js("functions.runOnLoadPlugins = () => {}");
+    ask_load(1);
+    js("for (let i = 0; i < 300; i++) plugin.generateDeferPromise(1).then(() => log.push(i))");
+    trace[0] = 0;
+    size_t length = runtime->length;
+    runtime->high_water = length;
+    JSBundlerPlugin__drainDeferred(handle, false);
+    CHECK(runtime->high_water < length + 8);
+    jobs();
+    CHECK(holds("log.length === 300"));
+    end();
+}
+
 static void calls_the_functions_of_the_builtins(void)
 {
     begin();
@@ -593,4 +676,7 @@ RUN_TESTS(
     { "calls native plugins", calls_native_plugins },
     { "calls the functions of the builtins", calls_the_functions_of_the_builtins },
     { "forgets the data of a build", forgets_the_data_of_a_build },
+    { "holds the plugin while it calls JavaScript", holds_the_plugin_while_it_calls_javascript },
+    { "keeps the namespace while JavaScript runs", keeps_the_namespace_while_javascript_runs },
+    { "drains with a scope per promise", drains_with_a_scope_per_promise },
     { "parses the metafile when it is read", parses_the_metafile_when_it_is_read })
