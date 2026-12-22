@@ -168,4 +168,20 @@ void lk_process_open_cluster_channel(JSContext *ctx);
 /// What `Bun.jest(filename)` answers, for `require("bun:test")`. The caller owns the value. Unit `test-runner`.
 JSValue lk_test_module(JSContext *ctx, JSValueConst filename);
 
+/// Says that `ctx` is the context of a `Bun.ModuleGraph`, the one of the context `identifier`. `enter` makes the graph's
+/// async context current and gives what `JS_SetAsyncContext` puts back, or `JS_UNINITIALIZED` if there is nothing to do.
+/// `import()` of the graph's code loads under it.
+void lk_module_set_graph(JSContext *ctx, uint32_t identifier, JSValue (*enter)(JSContext *ctx));
+
+/// `graph.dispose()`: forgets the modules of the graph's context. It loads none from here on.
+void lk_module_dispose_graph(JSContext *ctx);
+
+/// The context whose modules are meant when somebody asks about those of the program of `ctx`: that of the running test
+/// file under `bun test --isolate=modules`. NULL for none.
+void lk_module_set_file_realm(JSContext *ctx, JSContext *file);
+
+/// Resolves `specifier` from the file `referrer` and imports it. Gives a promise for the namespace object, or
+/// `JS_EXCEPTION`. The first import of a graph makes its file the graph's main module.
+JSValue lk_module_import_from(JSContext *ctx, JSValueConst specifier, JSValueConst referrer);
+
 #endif

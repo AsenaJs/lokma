@@ -1,88 +1,346 @@
-#include "harness.h"
+#include "../lokma.h"
+
+#define TEST_MODULE_AS_STAND_INS
+#include "module.c"
 #include "../glue/module_graph.c"
 
-void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
-{
-    free(impl);
-}
+typedef struct FakeDomContext {
+    uint32_t identifier;
+    bool is_stopped;
+    bool is_destroyed;
+    bool is_released;
+    const struct FakeDomContext *maker;
+} FakeDomContext;
 
+static FakeDomContext realm_context = { .identifier = 1 };
+static FakeDomContext contexts[256];
+static uint32_t context_count;
+static uint32_t first;
 static const LkModuleGraphHooks *set_hooks;
+static bool script_is_running;
+static int plugins_cleared, mocks_cleared;
+
+void lk_promise_set_module_graph_hooks(JSRuntime *of_runtime, const LkModuleGraphHooks *hooks)
+{
+    set_hooks = hooks;
+}
 
 const LkModuleGraphHooks *lk_promise_module_graph_hooks(JSRuntime *of_runtime)
 {
     return set_hooks;
 }
 
-static LkValue walk_of_context(JSContext *realm, LkValue async_context, LkValue *entered_with)
+bool lk_script_is_running(JSRuntime *of_runtime)
 {
-    LkValue global = lk_own(realm, JS_GetGlobalObject(realm));
-    LkValue current = async_context;
-    while (JS_IsObject(lk_decode(current))) {
-        LkValue storage = lk_own(realm, JS_GetPropertyStr(realm, lk_decode(current), "storage"));
-        if (storage == global)
-            break;
-        if (JS_IsObject(lk_decode(storage))) {
-            LkValue is_stopped = lk_own(realm, JS_GetPropertyStr(realm, lk_decode(storage), "isStopped"));
-            if (is_stopped != LK_UNDEFINED) {
-                if (entered_with)
-                    *entered_with = current;
-                return storage;
-            }
-        }
-        current = lk_own(realm, JS_GetPropertyStr(realm, lk_decode(current), "prev"));
+    return script_is_running;
+}
+
+JSContext *lk_realm_default(JSContext *realm)
+{
+    return lk_context_host(realm);
+}
+
+void lk_plugins_clear(JSContext *realm)
+{
+    plugins_cleared++;
+}
+
+void lk_module_mock_clear(JSContext *realm)
+{
+    mocks_cleared++;
+}
+
+void Bun__reportError(JSContext *realm, LkValue error)
+{
+    give("reportedError", error);
+    js("reported.push(reportedError.message + ' in ' + (Bun.ModuleGraph.current === undefined ? 'the realm' : 'a graph'))");
+}
+
+void Bun__throwInvalidArgType(JSContext *realm, LkValue value, const char *name, const char *expected)
+{
+    JS_ThrowTypeError(realm, "%s must be of type %s", name, expected);
+}
+
+const void *Bun__Bindgen__DomContextNative__ofRealm(JSContext *realm)
+{
+    return &realm_context;
+}
+
+const void *Bun__Bindgen__DomContextNative__createForModuleGraph(const void *realm)
+{
+    FakeDomContext *context = &contexts[context_count];
+    *context = (FakeDomContext){ .identifier = ++context_count + 1 };
+    return context;
+}
+
+void Bun__Bindgen__DomContextNative__setModuleGraph(JSContext *realm, const void *context, LkValue graph)
+{
+}
+
+void Bun__Bindgen__DomContextNative__ownGraphContext(JSContext *realm, const void *context, const void *made)
+{
+    ((FakeDomContext *)made)->maker = context;
+}
+
+void Bun__Bindgen__DomContextNative__stop(JSContext *realm, const void *context)
+{
+    ((FakeDomContext *)context)->is_stopped = true;
+}
+
+void Bun__Bindgen__DomContextNative__moduleGraphDestroyed(const void *context)
+{
+    ((FakeDomContext *)context)->is_destroyed = true;
+}
+
+void Bun__Bindgen__DomContextNative__deref(const void *context)
+{
+    ((FakeDomContext *)context)->is_released = true;
+}
+
+uint32_t Bun__Bindgen__DomContextNative__identifier(const void *context)
+{
+    return ((const FakeDomContext *)context)->identifier;
+}
+
+bool Bun__Bindgen__DomContextNative__isStopped(const void *context)
+{
+    return ((const FakeDomContext *)context)->is_stopped;
+}
+
+static LkValue graph_of_frame(JSContext *realm, LkCallFrame *frame)
+{
+    return jsFunctionModuleGraphOfFrame(realm, frame);
+}
+
+static void graphs(void)
+{
+    reset();
+    first = context_count;
+    script_is_running = true;
+    give("Bun", lk_own(ctx, JS_NewObject(ctx)));
+    give("ModuleGraph", lk_module_graph_constructor(ctx));
+    js("Bun.ModuleGraph = ModuleGraph; globalThis.reported = []; globalThis.make = options => new ModuleGraph(options);"
+       "globalThis.load = (graph, specifier) => { loaded = failed = undefined; graph.import(specifier).then(value => { loaded = value }, reason => { failed = reason }) };"
+       "globalThis.loaded = globalThis.failed = undefined");
+}
+
+static void has_the_shape_of_a_class(void)
+{
+    graphs();
+    CHECK(holds("ModuleGraph.name === 'ModuleGraph' && ModuleGraph.length === 1"));
+    CHECK(holds("Object.getOwnPropertyNames(ModuleGraph.prototype).join() === 'import,dispose,run,constructor'"));
+    CHECK(holds("ModuleGraph.prototype[Symbol.dispose] === ModuleGraph.prototype.dispose && Object.prototype.toString.call(make()) === '[object ModuleGraph]'"));
+    CHECK(holds("(d => typeof d.get === 'function' && d.set === undefined && !d.enumerable && d.configurable)(Object.getOwnPropertyDescriptor(ModuleGraph, 'current'))"));
+    js("ModuleGraph()");
+    CHECK(threw("TypeError"));
+    js("class X extends ModuleGraph { hi() { return 1 } }; globalThis.sub = new X()");
+    CHECK(holds("sub.hi() === 1 && sub instanceof ModuleGraph && sub.run(() => ModuleGraph.current) === sub"));
+}
+
+static void checks_its_arguments(void)
+{
+    graphs();
+    const char *const bad[] = { "make(1)", "make(null)", "make([])", "make(() => 1)", "make({ globals: 1 })", "make({ globals: [] })",
+        "make({ onError: 1 })", "make().run(1)", "ModuleGraph.prototype.run.call({}, () => 1)", "ModuleGraph.prototype.dispose.call(1)",
+        "ModuleGraph.prototype.import.call({}, 'a')" };
+    for (size_t i = 0; i < countof(bad); i++) {
+        js(bad[i]);
+        CHECK(threw("TypeError"));
     }
-    return LK_EMPTY;
+    js("make({ get globals() { throw new RangeError('globals') } })");
+    CHECK(threw("RangeError"));
+    js("make({ globals: { get x() { throw new RangeError('x') } } })");
+    CHECK(threw("RangeError"));
+    js("load(make(), 5)");
+    jobs();
+    CHECK(holds("failed instanceof TypeError && /specifier/.test(failed.message)"));
 }
 
-static bool walk_is_stopped(JSContext *realm, LkValue async_context)
+static void each_graph_has_its_modules(void)
 {
-    LkValue graph = walk_of_context(realm, async_context, NULL);
-    return graph != LK_EMPTY && lk_own(realm, JS_GetPropertyStr(realm, lk_decode(graph), "isStopped")) == LK_TRUE;
+    graphs();
+    file("/app/dep.mjs", ESM, "export let count = 0; export const add = () => ++count; globalThis.loads = (globalThis.loads || 0) + 1");
+    file("/app/main.mjs", ESM, "import * as dep from './dep.mjs'; export { dep }; export const array = () => [1]; export const main = import.meta.main");
+    js("globalThis.a = make(); globalThis.b = make(); load(a, '/app/main.mjs'); load(b, '/app/main.mjs')");
+    jobs();
+    js("globalThis.first = loaded; load(a, '/app/main.mjs')");
+    jobs();
+    CHECK(holds("loads === 2 && loaded.dep.add() === 1 && first.dep.count === 0 && loaded.array() instanceof Array && loaded.main === true"));
+    js("load(a, '/app/dep.mjs')");
+    jobs();
+    CHECK(holds("loaded.count === 1 && loads === 2"));
+    start("/app/dep.mjs");
+    jobs();
+    CHECK(holds("ns.count === 0 && loads === 3"));
+    js("load(a, '/app/nothing.mjs')");
+    jobs();
+    CHECK(holds("failed !== undefined && loaded === undefined"));
 }
 
-static void give_functions(void)
+static void globals_are_variables_of_the_graph(void)
 {
-    give("graph", lk_own(ctx, lk_new_host_function(ctx, "graph", 1, jsFunctionModuleGraphOfFrame, false)));
-    give("frameOf", lk_own(ctx, lk_new_host_function(ctx, "frameOf", 1, jsFunctionModuleGraphFrameOfFrame, false)));
-    give("stopped", lk_own(ctx, lk_new_host_function(ctx, "stopped", 1, jsFunctionIsFrameOfStoppedModuleGraph, false)));
+    graphs();
+    file("/app/g.mjs", ESM, "export const read = () => [x, typeof process, typeof y, globalThis.x]; export const write = value => { x = value }; export const evaluated = () => eval('x')");
+    file("/app/c.cjs", CJS, "exports.seen = [x, typeof x]");
+    js("globalThis.y = 'global'; globalThis.a = make({ globals: { x: 'one', process: 1 } }); globalThis.b = make({ globals: { x: 'two' } }); load(a, '/app/g.mjs')");
+    jobs();
+    js("globalThis.first = loaded; load(b, '/app/g.mjs')");
+    jobs();
+    CHECK(holds("first.read().join() === 'one,number,string,' && loaded.read().join() === 'two,object,string,'"));
+    CHECK(holds("first.write('three'), first.read()[0] === 'three' && first.evaluated() === 'three' && loaded.read()[0] === 'two' && typeof x === 'undefined'"));
+    js("load(a, '/app/c.cjs')");
+    jobs();
+    CHECK(holds("loaded.default.seen.join() === 'three,string'"));
+    js("make({ globals: Object.defineProperty({}, 'hidden', { value: 1, enumerable: false }) }).run(() => 1)");
 }
 
-static void take_functions(void)
+static void run_enters_the_graph(void)
 {
-    js("graph = frameOf = stopped = undefined");
+    graphs();
+    js("globalThis.a = make(); globalThis.b = make()");
+    CHECK(holds("ModuleGraph.current === undefined && a.run(() => ModuleGraph.current) === a && b.run(() => a.run(() => ModuleGraph.current)) === a"));
+    CHECK(holds("a.run((p, q) => [p, q].join(), 1, 2) === '1,2' && ModuleGraph.current === undefined"));
+    js("a.run(() => { throw new RangeError('from run') })");
+    CHECK(threw("RangeError"));
+    CHECK(holds("ModuleGraph.current === undefined"));
+    give("graphOfFrame", lk_own(ctx, lk_new_host_function(ctx, "graphOfFrame", 1, graph_of_frame, false)));
+    CHECK(lk_module_graph_context(ctx) == NULL);
+    js("a.run(() => 1)");
+    LkValue graph = js("a");
+    LkValue previous = Bun__Bindgen__DomContextNative__enterModuleGraph(ctx, graph);
+    CHECK(previous != LK_EMPTY && lk_module_graph_context(ctx) == &contexts[first]);
+    CHECK(Bun__Bindgen__DomContextNative__enterModuleGraph(ctx, graph) == LK_EMPTY);
+    CHECK(holds("ModuleGraph.current === a"));
+    LkValue inside = Bun__Bindgen__DomContextNative__enterModuleGraph(ctx, LK_EMPTY);
+    CHECK(holds("ModuleGraph.current === undefined"));
+    Bun__Bindgen__DomContextNative__leaveModuleGraph(ctx, inside);
+    CHECK(holds("ModuleGraph.current === a"));
+    Bun__Bindgen__DomContextNative__leaveModuleGraph(ctx, previous);
+    CHECK(holds("ModuleGraph.current === undefined"));
 }
 
-static void no_context_belongs_to_a_graph(void)
+static void what_native_code_enters_stays_for_a_checkpoint(void)
 {
-    give_functions();
-    CHECK(holds("[undefined, {}, { storage: globalThis }].every(frame => graph(frame) === undefined && frameOf(frame) === undefined && stopped(frame) === false)"));
-    CHECK(holds("graph() === undefined && frameOf() === undefined && stopped() === false"));
-    take_functions();
+    graphs();
+    js("globalThis.a = make()");
+    LkValue graph = js("a");
+    script_is_running = false;
+    LkValue previous = Bun__Bindgen__DomContextNative__enterModuleGraph(ctx, graph);
+    CHECK(set_hooks->context_at_event_loop(ctx) != LK_UNDEFINED);
+    Bun__Bindgen__DomContextNative__leaveModuleGraph(ctx, previous);
+    CHECK(set_hooks->context_at_event_loop(ctx) == LK_UNDEFINED);
+    script_is_running = true;
 }
 
-static void asks_the_hooks_about_the_context(void)
+static void frames_of_graphs_are_left_out(void)
 {
-    static const LkModuleGraphHooks hooks = {
-        .is_stopped = walk_is_stopped,
-        .of_context = walk_of_context,
-    };
-    set_hooks = &hooks;
-    give_functions();
-    js("globalThis.running = { isStopped: false }; globalThis.halted = { isStopped: true };"
-       "globalThis.entered = { storage: running, prev: undefined };"
-       "globalThis.covered = { storage: 'store', prev: { storage: {}, prev: entered } };"
-       "globalThis.disposed = { storage: 'store', prev: { storage: halted } };");
-    CHECK(holds("graph(entered) === running && frameOf(entered) === entered"));
-    CHECK(holds("graph(covered) === running && frameOf(covered) === entered"));
-    CHECK(holds("[undefined, {}, { storage: 'store' }, { storage: globalThis, prev: entered }]"
-                ".every(frame => graph(frame) === undefined && frameOf(frame) === undefined && stopped(frame) === false)"));
-    CHECK(holds("graph() === undefined && frameOf() === undefined && stopped() === false"));
-    CHECK(holds("stopped(disposed) === true && graph(disposed) === halted && frameOf(disposed) === disposed.prev"));
-    CHECK(holds("stopped(entered) === false && stopped(covered) === false"));
-    take_functions();
-    js("running = halted = entered = covered = disposed = undefined");
-    set_hooks = NULL;
+    graphs();
+    js("globalThis.a = make()");
+    LkValue graph = js("a");
+    LkValue outer = js("({ storage: { name: 'als' }, value: 1, prev: undefined, masked: undefined })");
+    JS_SetAsyncContext(rt, lk_dup(outer));
+    LkValue previous = Bun__Bindgen__DomContextNative__enterModuleGraph(ctx, graph);
+    LkValue inner = lk_own(ctx, JS_GetAsyncContext(rt));
+    CHECK(set_hooks->without_graphs(ctx, inner) == outer);
+    CHECK(set_hooks->without_graphs(ctx, outer) == outer);
+    CHECK(set_hooks->of_context(ctx, inner, NULL) == graph && set_hooks->of_context(ctx, outer, NULL) == LK_EMPTY);
+    CHECK(set_hooks->current_frame(ctx) == inner);
+    Bun__Bindgen__DomContextNative__leaveModuleGraph(ctx, previous);
+    CHECK(set_hooks->current_frame(ctx) == LK_EMPTY);
+    JS_SetAsyncContext(rt, JS_UNDEFINED);
 }
 
-RUN_TESTS({ "no context belongs to a graph", no_context_belongs_to_a_graph },
-          { "asks the hooks about the context", asks_the_hooks_about_the_context })
+static void errors_go_to_the_handler(void)
+{
+    graphs();
+    js("globalThis.seen = []; globalThis.a = make({ onError: (error, kind) => { seen.push(kind + ' ' + error.message + ' ' + (ModuleGraph.current === undefined)) } });"
+       "globalThis.made = a.run(() => make());"
+       "globalThis.plain = make();"
+       "globalThis.throwing = make({ onError: () => { throw new Error('from the handler') } });"
+       "globalThis.boom = new Error('boom')");
+    LkValue error = js("boom");
+    CHECK(!set_hooks->handle_uncaught_exception(ctx, error));
+    CHECK(set_hooks->rejecting(ctx) == LK_NULL);
+    LkValue graph = js("made");
+    LkValue previous = Bun__Bindgen__DomContextNative__enterModuleGraph(ctx, graph);
+    LkValue owner = set_hooks->rejecting(ctx);
+    CHECK(set_hooks->handle_uncaught_exception(ctx, error));
+    Bun__Bindgen__DomContextNative__leaveModuleGraph(ctx, previous);
+    CHECK(set_hooks->handle_unhandled_rejection(ctx, error, owner));
+    CHECK(!set_hooks->handle_unhandled_rejection(ctx, error, LK_NULL));
+    CHECK(holds("seen.join() === 'uncaughtException boom true,unhandledRejection boom true'"));
+    graph = js("plain");
+    previous = Bun__Bindgen__DomContextNative__enterModuleGraph(ctx, graph);
+    CHECK(!set_hooks->handle_uncaught_exception(ctx, error));
+    Bun__Bindgen__DomContextNative__leaveModuleGraph(ctx, previous);
+    graph = js("throwing");
+    previous = Bun__Bindgen__DomContextNative__enterModuleGraph(ctx, graph);
+    CHECK(set_hooks->handle_uncaught_exception(ctx, error));
+    CHECK(holds("reported.join() === 'from the handler in the realm' && ModuleGraph.current === throwing"));
+    Bun__Bindgen__DomContextNative__leaveModuleGraph(ctx, previous);
+}
+
+static void a_disposed_graph_loads_nothing(void)
+{
+    graphs();
+    file("/app/d.mjs", ESM, "export const dyn = () => import('./dep.mjs')");
+    file("/app/r.cjs", CJS, "exports.req = () => require('./c.cjs')");
+    file("/app/dep.mjs", ESM, "export default 1");
+    file("/app/c.cjs", CJS, "module.exports = 1");
+    js("globalThis.a = make(); load(a, '/app/r.cjs')");
+    jobs();
+    js("globalThis.r = loaded.default; load(a, '/app/d.mjs')");
+    jobs();
+    js("globalThis.m = loaded; a.dispose(); a.dispose(); load(a, '/app/d.mjs'); globalThis.late = undefined; m.dyn().catch(reason => { late = reason })");
+    jobs();
+    CHECK(contexts[first].is_stopped);
+    CHECK(holds("failed.code === 'ERR_INVALID_STATE' && late.code === 'ERR_INVALID_STATE'"));
+    CHECK(holds("[() => a.run(() => 1), () => r.req()].every(call => { try { call(); return false } catch (error) { return error.code === 'ERR_INVALID_STATE' } })"));
+}
+
+static void a_test_file_has_its_graph(void)
+{
+    graphs();
+    file("/app/test.mjs", ESM, "globalThis.runs = (globalThis.runs || 0) + 1; export default ModuleGraph.current");
+    start("/app/test.mjs");
+    jobs();
+    CHECK(holds("runs === 1 && ns.default === undefined"));
+    uint32_t identifier = Bun__TestFile__enterModuleGraph(ctx);
+    CHECK(identifier == contexts[first].identifier);
+    start("/app/test.mjs");
+    jobs();
+    CHECK(holds("runs === 2"));
+    start("/app/test.mjs");
+    jobs();
+    CHECK(holds("runs === 2"));
+    int plugins = plugins_cleared, mocks = mocks_cleared;
+    Bun__TestFile__leaveModuleGraph(ctx);
+    Bun__TestFile__leaveModuleGraph(ctx);
+    CHECK(contexts[first].is_stopped && plugins_cleared == plugins + 1 && mocks_cleared == mocks + 1);
+    start("/app/test.mjs");
+    jobs();
+    CHECK(holds("runs === 2"));
+}
+
+static void a_graph_that_nobody_holds_is_collected(void)
+{
+    graphs();
+    file("/app/dep.mjs", ESM, "export default 1");
+    js("(() => { const g = make({ globals: { x: {} } }); load(g, '/app/dep.mjs') })()");
+    jobs();
+    js("loaded = failed = undefined");
+    JS_RunGC(rt);
+    CHECK(contexts[first].is_destroyed && contexts[first].is_released);
+}
+
+RUN_TESTS({ "has the shape of a class", has_the_shape_of_a_class },
+    { "checks its arguments", checks_its_arguments },
+    { "each graph has its modules", each_graph_has_its_modules },
+    { "globals are variables of the graph", globals_are_variables_of_the_graph },
+    { "run enters the graph", run_enters_the_graph },
+    { "what native code enters stays for a checkpoint", what_native_code_enters_stays_for_a_checkpoint },
+    { "frames of graphs are left out", frames_of_graphs_are_left_out },
+    { "errors go to the handler", errors_go_to_the_handler },
+    { "a disposed graph loads nothing", a_disposed_graph_loads_nothing },
+    { "a test file has its graph", a_test_file_has_its_graph },
+    { "a graph that nobody holds is collected", a_graph_that_nobody_holds_is_collected })
