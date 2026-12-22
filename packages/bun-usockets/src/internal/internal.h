@@ -68,7 +68,11 @@ void us_internal_loop_update_pending_ready_polls(struct us_loop_t *loop,
 #define UNLIKELY(cond) __builtin_expect(!!(cond), 0)
 #endif
 
+#ifdef __cplusplus
+extern "C" void __attribute__((__noreturn__)) Bun__panic(const char *message, size_t length);
+#else
 extern void __attribute__((__noreturn__)) Bun__panic(const char *message, size_t length);
+#endif
 #define BUN_PANIC(message) Bun__panic(message, sizeof(message) - 1)
 
 /* Reports "Bun ran out of memory" through the crash handler and aborts. For

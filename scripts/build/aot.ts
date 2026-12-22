@@ -251,6 +251,7 @@ export function emitAotCodegen(ctx: Ctx): void {
   emitRemovableFeatures(ctx);
   if (ctx.engine === undefined) return;
   emitAotSchema(ctx);
+  if (ctx.cfg.engine === "quickjs") return;
   emitBuiltinsTable(ctx);
   emitBuiltinSources(ctx);
 }

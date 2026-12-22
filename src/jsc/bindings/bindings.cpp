@@ -2987,6 +2987,16 @@ bool JSC__JSValue__hasOwnPropertyValue(JSC::EncodedJSValue value, JSC::JSGlobalO
     return result;
 }
 
+extern "C" bool JSC__JSValue__hasPropertyValue(JSC::EncodedJSValue value, JSC::JSGlobalObject* globalObject, JSC::EncodedJSValue key)
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    auto* object = uncheckedDowncast<JSC::JSObject>(JSC::JSValue::decode(value));
+    auto propertyKey = JSC::JSValue::decode(key).toPropertyKey(globalObject);
+    RETURN_IF_EXCEPTION(scope, {});
+
+    RELEASE_AND_RETURN(scope, object->hasProperty(globalObject, propertyKey));
+}
+
 JSC::EncodedJSValue JSC__JSValue__createEmptyObjectWithNullPrototype(JSC::JSGlobalObject* globalObject)
 {
     return JSValue::encode(

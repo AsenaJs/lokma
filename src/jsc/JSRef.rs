@@ -1,9 +1,8 @@
-use core::cell::Cell;
 use core::marker::PhantomData;
 
 use crate::bindgen::JsWrapper;
 use crate::virtual_machine::VirtualMachine;
-use crate::{JSGlobalObject, JSValue, WrapperGuard, strong};
+use crate::{JSGlobalObject, JSValue, UnrootedValue, WrapperGuard, strong};
 
 /// Holds a reference to a JSValue with lifecycle management.
 ///
@@ -86,7 +85,7 @@ use crate::{JSGlobalObject, JSValue, WrapperGuard, strong};
 /// and must be dropped on the JS thread.
 pub struct JsRef {
     /// `UNDEFINED` until it is set, `ZERO` once finalized.
-    value: Cell<JSValue>,
+    value: UnrootedValue,
     /// The GC root of `value` in the strong state. Not allocated in the other states.
     root: strong::Optional,
 }
@@ -99,11 +98,19 @@ const _: PhantomData<*const ()> = PhantomData;
 impl JsRef {
     pub fn empty() -> Self {
         JsRef {
-            value: Cell::new(JSValue::UNDEFINED),
+            value: UnrootedValue::new(JSValue::UNDEFINED),
             root: strong::Optional::empty(),
         }
     }
 
+    /// The field sees the death of the object at once: it is empty then.
+    #[cfg(bun_engine_quickjs)]
+    pub fn try_get(&self) -> Option<JSValue> {
+        let value = self.value.get();
+        (!value.is_empty_or_undefined_or_null()).then_some(value)
+    }
+
+    #[cfg(not(bun_engine_quickjs))]
     pub fn try_get(&self) -> Option<JSValue> {
         let value = self.value.get();
         (self.is_strong() || (self.is_not_empty() && value.is_live_cell())).then_some(value)
@@ -162,11 +169,11 @@ impl JsRef {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.value.get().is_empty_or_undefined_or_null()
+        self.value.identity().is_empty_or_undefined_or_null()
     }
 
     pub fn is_finalized(&self) -> bool {
-        self.value.get().is_empty()
+        self.value.identity().is_empty()
     }
 
     pub fn is_not_empty(&self) -> bool {
@@ -189,7 +196,17 @@ pub unsafe trait HasJsRef: Sized {
         self.js_ref().set_weak(JSValue::ZERO);
     }
     /// What `self` shares its `JsRef` with can have got another object since `collected` died.
+    ///
+    /// quickjs-ng can give that one the address of the collected one, so there it matters which of them is alive.
     #[doc(hidden)]
+    #[cfg(bun_engine_quickjs)]
+    fn finalize_js_ref_to(&self, _collected: JSValue) {
+        if self.js_ref().value.get().is_empty_or_undefined_or_null() {
+            self.finalize_js_ref();
+        }
+    }
+    #[doc(hidden)]
+    #[cfg(not(bun_engine_quickjs))]
     fn finalize_js_ref_to(&self, collected: JSValue) {
         let value = self.js_ref().value.get();
         if !value.is_cell() || value == collected {

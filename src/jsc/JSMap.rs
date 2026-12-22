@@ -244,6 +244,7 @@ impl<'a> Entries<'a> {
         Some((key, value.get()))
     }
 
+    /// Under quickjs-ng there are none: its entries are no list of [`JSValue`]s.
     #[inline]
     pub fn upcoming<'h>(self, heap: &'h JsHeap<'a>) -> Upcoming<'h, 'a> {
         let mut raw = RawUpcoming {
@@ -255,7 +256,9 @@ impl<'a> Entries<'a> {
             deleted: JSValue::ZERO,
             storage: JSValue::ZERO,
         };
-        JSC__JSMapOrSetIterator__upcoming(self, heap, &mut raw);
+        if cfg!(not(bun_engine_quickjs)) {
+            JSC__JSMapOrSetIterator__upcoming(self, heap, &mut raw);
+        }
         Upcoming {
             heap,
             entries: self,
@@ -296,6 +299,9 @@ impl<'a> Iterator for Upcoming<'_, 'a> {
 impl Drop for Upcoming<'_, '_> {
     #[inline]
     fn drop(&mut self) {
+        if cfg!(bun_engine_quickjs) {
+            return;
+        }
         let next = self.raw.first_entry + self.taken;
         // SAFETY: it has taken no more than `count`.
         unsafe { JSC__JSMapOrSetIterator__moveTo(self.entries, self.heap, self.raw.storage, next) };

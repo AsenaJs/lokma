@@ -20,7 +20,7 @@ pub(crate) fn declared_types(
     global: &JSGlobalObject,
     values: JSValue,
 ) -> JsResult<Vec<Option<Int4>>> {
-    let mut iter = JSArrayIterator::init(values, global)?;
+    let mut iter = JSArrayIterator::init(values, global)?.with_item_scopes();
     // Parse takes `u16::MAX` parameters and refuses a longer list.
     let mut declared = Vec::with_capacity((iter.len as usize).min(u16::MAX as usize));
     while let Some(value) = iter.next()? {
@@ -47,7 +47,7 @@ fn is_list(js_type: JSType) -> bool {
 
 /// A list goes as JSON, an array literal or `String(list)`, an object with `toString` as JSON or that string.
 pub(crate) fn needs_parameter_types(global: &JSGlobalObject, values: JSValue) -> JsResult<bool> {
-    let mut iter = JSArrayIterator::init(values, global)?;
+    let mut iter = JSArrayIterator::init(values, global)?.with_item_scopes();
     while let Some(value) = iter.next()? {
         let js_type = value.js_type();
         if !js_type.is_object()
@@ -72,7 +72,7 @@ pub(crate) fn stage_parameters(
     values: JSValue,
     statement: &PostgresSQLStatement,
 ) -> JsResult<bool> {
-    let mut iter = JSArrayIterator::init(values, global)?;
+    let mut iter = JSArrayIterator::init(values, global)?.with_item_scopes();
     let mut index: u32 = 0;
     let mut replaced = false;
     while let Some(value) = iter.next()? {
@@ -180,7 +180,9 @@ pub(crate) fn bind_and_execute(
         Ok((length, format_codes))
     })?;
 
-    let mut iter = JSArrayIterator::init(values, global).map_err(js_error_to_postgres)?;
+    let mut iter = JSArrayIterator::init(values, global)
+        .map_err(js_error_to_postgres)?
+        .with_item_scopes();
     let mut i: usize = 0;
     while let Some(value) = iter.next().map_err(js_error_to_postgres)? {
         let tag = parameter_tag(statement, i);

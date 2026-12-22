@@ -479,6 +479,7 @@ const configFlags: { [K in keyof Required<PartialConfig>]: ConfigFlagKind<NonNul
   linkerMap: "boolean",
   ci: "boolean",
   buildkite: "boolean",
+  engine: "string",
   webkit: "string",
   localDeps: "string",
   packageManager: "string",
