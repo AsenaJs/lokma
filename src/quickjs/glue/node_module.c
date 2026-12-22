@@ -370,6 +370,18 @@ static JSValue node_module_prototype(JSContext *ctx)
     return JS_EXCEPTION;
 }
 
+static bool node_module_move_to_end(JSContext *ctx, JSValueConst object, JSAtom name)
+{
+    JSValue value = JS_GetProperty(ctx, object, name);
+    if (JS_IsException(value))
+        return false;
+    if (JS_DeleteProperty(ctx, object, name, JS_PROP_THROW) < 0) {
+        JS_FreeValue(ctx, value);
+        return false;
+    }
+    return JS_DefinePropertyValue(ctx, object, name, value, JS_PROP_CONFIGURABLE) >= 0;
+}
+
 static bool node_module_fill(JSContext *ctx, JSValueConst module)
 {
     JSValue prototype;
@@ -405,7 +417,9 @@ static bool node_module_fill(JSContext *ctx, JSValueConst module)
         && node_module_define_function(ctx, module, "syncBuiltinESMExports", 0, node_module_sync_builtin_esm_exports)
         && node_module_define_function(ctx, module, "wrap", 1, jsFunctionWrap)
         && node_module_define_accessor(ctx, module, "wrapper", node_module_get_wrapper, node_module_set_wrapper, JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE)
-        && node_module_define(ctx, module, "Module", js_dup(module));
+        && node_module_define(ctx, module, "Module", js_dup(module))
+        && node_module_move_to_end(ctx, module, JS_ATOM_length)
+        && node_module_move_to_end(ctx, module, JS_ATOM_name);
 }
 
 LkValue lk_native_module_NodeModule(JSContext *ctx)

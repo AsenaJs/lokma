@@ -129,6 +129,8 @@ static void lists_the_members_in_order(void)
     open_module();
     CHECK(holds("Object.keys(Module).join() === '_cache,_debug,_extensions,_findPath,_initPaths,_load,_nodeModulePaths,_pathCache,_preloadModules,_resolveFilename,_resolveLookupPaths,_stat,builtinModules,constants,createRequire,enableCompileCache,findSourceMap,flushCompileCache,getCompileCacheDir,globalPaths,isBuiltin,register,runMain,SourceMap,syncBuiltinESMExports,wrap,wrapper,Module'"));
     CHECK(holds("Module.name === 'Module' && Module.length === 1 && Module.Module === Module && Object.getPrototypeOf(Module) === Function.prototype"));
+    CHECK(holds("Object.getOwnPropertyNames(Module).slice(-3).join() === 'Module,length,name'"));
+    CHECK(holds("[['length', 1], ['name', 'Module']].every(([key, value]) => { const d = Object.getOwnPropertyDescriptor(Module, key); return d.value === value && !d.writable && !d.enumerable && d.configurable })"));
     CHECK(holds("[['_findPath', 3], ['_load', 1], ['_preloadModules', 0], ['_resolveLookupPaths', 2], ['createRequire', 1], ['enableCompileCache', 1], ['flushCompileCache', 0], ['getCompileCacheDir', 0], ['isBuiltin', 1], ['register', 1], ['syncBuiltinESMExports', 0], ['wrap', 1]].every(([name, length]) => Module[name].name === name && Module[name].length === length)"));
     CHECK(holds("descriptor = Object.getOwnPropertyDescriptor(Module, 'prototype'), descriptor.writable && !descriptor.enumerable && !descriptor.configurable"));
     CHECK(holds("['_resolveFilename', 'runMain', 'wrapper'].every(name => { const d = Object.getOwnPropertyDescriptor(Module, name); return d.enumerable && d.configurable && d.get.name === 'get ' + name && d.set.name === 'set ' + name })"));

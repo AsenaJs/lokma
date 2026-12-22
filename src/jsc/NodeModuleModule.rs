@@ -262,7 +262,7 @@ fn requirer_name<'a>(cx: &mut JsScope<'a>, parent: JsLocal<'a>) -> JsResult<JSVa
     }
     if let Some(parent) = parent.as_object() {
         for key in ["filename", "id"] {
-            if let Some(name) = property(cx, parent, key)?
+            if let Some(name) = parent.get_named_if_exists(cx, key)?.map(JsLocal::to_js)
                 && name.is_string_literal()
             {
                 return Ok(name);
@@ -311,8 +311,15 @@ pub fn resolve_filename<'a>(
                     .throw());
             }
             let mut folders: Vec<BunString> = Vec::new();
+            let most_folders = crate::virtual_machine::synthetic_allocation_limit()
+                .min((u32::MAX >> 1) as usize)
+                / core::mem::size_of::<BunString>();
             paths.try_for_each(global, |folder| {
-                folders.push(folder.to_bun_string(global)?);
+                let folder = folder.to_bun_string(global)?;
+                if folders.len() >= most_folders || folders.try_reserve(1).is_err() {
+                    return Err(global.throw_out_of_memory());
+                }
+                folders.push(folder);
                 Ok(())
             })?;
             host_fn::from_js_host_call(global, || unsafe {
