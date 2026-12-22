@@ -5,7 +5,6 @@
 typedef struct BuiltinsRuntime {
     bool ready;
     JSValue symbols[LK_PRIVATE_COUNT];
-    JSValue settled;
     const LkClass *tuple;
     const JSClassExoticMethods *proxy_before;
     JSClassExoticMethods proxy;
@@ -19,6 +18,9 @@ typedef struct BuiltinsContext {
     JSValue *modules;
     JSValue *functions;
 } BuiltinsContext;
+
+void JSC__JSPromise__resolve(LkValue promise, JSContext *ctx, LkValue value);
+void JSC__JSPromise__reject(LkValue promise, JSContext *ctx, LkValue reason);
 
 #define X(name, length, symbol) LkValue symbol(JSContext *ctx, LkCallFrame *frame);
 LK_HOST_BINDINGS(X)
@@ -51,7 +53,6 @@ static void builtins_runtime_release(JSRuntime *rt, void *pointer)
     if (!state->ready)
         return;
     builtins_values_free(rt, state->symbols, LK_PRIVATE_COUNT);
-    builtins_values_free(rt, &state->settled, 1);
 }
 
 static void builtins_runtime_destroy(JSRuntime *rt, void *pointer)
@@ -218,16 +219,12 @@ static bool builtins_runtime_init(JSContext *ctx)
     if (state->ready)
         return true;
     builtins_values_clear(state->symbols, LK_PRIVATE_COUNT);
-    state->settled = JS_UNINITIALIZED;
     state->ready = true;
     for (int i = 0; i < LK_PRIVATE_COUNT; i++) {
         state->symbols[i] = JS_NewPrivateSymbol(ctx, names[i]);
         if (JS_IsException(state->symbols[i]))
             return false;
     }
-    state->settled = JS_NewPrivateSymbol(ctx, "settled");
-    if (JS_IsException(state->settled))
-        return false;
     state->tuple = lk_class_register(ctx->rt, "InternalFieldTuple", BUILTINS_TUPLE_FIELDS, NULL);
     JSClass *proxy = &ctx->rt->class_array[JS_CLASS_PROXY];
     state->proxy_before = proxy->exotic;
@@ -418,22 +415,25 @@ LkValue lk_tuple_create(JSContext *ctx)
     return lk_own(ctx, lk_instance_create(ctx, builtins_runtime(ctx->rt)->tuple, JS_NULL, NULL));
 }
 
-static LkInstance *builtins_tuple(JSContext *ctx, JSValueConst value)
+/// Any object of native code that has slots: a tuple, or the queue of `process.nextTick`.
+static LkInstance *builtins_instance(JSContext *ctx, JSValueConst value)
 {
-    return lk_instance_of(value, builtins_runtime(ctx->rt)->tuple);
+    if (!JS_IsObject(value) || ctx->rt->class_array[JS_VALUE_GET_OBJ(value)->class_id].finalizer != lk_instance_finalizer)
+        return NULL;
+    return lk_any_instance(value);
 }
 
 LkValue lk_tuple_get(JSContext *ctx, LkValue tuple, uint32_t index)
 {
-    LkInstance *instance = builtins_tuple(ctx, lk_decode(tuple));
-    assert(instance && index < BUILTINS_TUPLE_FIELDS);
+    LkInstance *instance = builtins_instance(ctx, lk_decode(tuple));
+    assert(instance && index < instance->class_info->slots);
     return lk_own(ctx, js_dup(instance->slots[index]));
 }
 
 void lk_tuple_put(JSContext *ctx, LkValue tuple, uint32_t index, LkValue value)
 {
-    LkInstance *instance = builtins_tuple(ctx, lk_decode(tuple));
-    assert(instance && index < BUILTINS_TUPLE_FIELDS);
+    LkInstance *instance = builtins_instance(ctx, lk_decode(tuple));
+    assert(instance && index < instance->class_info->slots);
     lk_instance_set_slot(lk_runtime(ctx), instance, index, lk_dup(value));
 }
 
@@ -547,8 +547,8 @@ static bool builtins_is_async_context(JSContext *ctx, JSValueConst value)
 
 static bool builtins_field(JSContext *ctx, JSValueConst object, JSValueConst index, LkInstance **instance, uint32_t *field)
 {
-    *instance = builtins_tuple(ctx, object);
-    if (!*instance || JS_ToUint32(ctx, field, index) || *field >= BUILTINS_TUPLE_FIELDS) {
+    *instance = builtins_instance(ctx, object);
+    if (!*instance || JS_ToUint32(ctx, field, index) || *field >= (*instance)->class_info->slots) {
         JS_ThrowInternalError(ctx, "the object has no such internal field");
         return false;
     }
@@ -563,7 +563,9 @@ static JSValue builtins_getInternalField(JSContext *ctx, JSValueConst this_value
     JSClassID class_id = builtins_class_of(argv[0]);
     if (class_id == JS_CLASS_MAP_ITERATOR || class_id == JS_CLASS_SET_ITERATOR) {
         JSMapIteratorData *iterator = JS_VALUE_GET_OBJ(argv[0])->u.map_iterator_data;
-        int32_t field = JS_VALUE_GET_INT(argv[1]);
+        int32_t field;
+        if (JS_ToInt32(ctx, &field, argv[1]))
+            return JS_EXCEPTION;
         return field == 1 ? js_dup(iterator->obj) : field == 3 ? js_int32(iterator->kind) : JS_UNDEFINED;
     }
     LkInstance *instance;
@@ -592,7 +594,7 @@ static JSValue builtins_getProxyInternalField(JSContext *ctx, JSValueConst this_
     JSProxyData *proxy = JS_GetOpaque(argv[0], JS_CLASS_PROXY);
     if (!proxy || proxy->is_revoked)
         return JS_NULL;
-    return js_dup(JS_VALUE_GET_INT(argv[1]) ? proxy->handler : proxy->target);
+    return js_dup(JS_ToBool(ctx, argv[1]) ? proxy->handler : proxy->target);
 }
 
 static JSValue builtins_isJSArray(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -664,54 +666,37 @@ static JSValue builtins_pokePromiseAsHandled(JSContext *ctx, JSValueConst this_v
     return JS_UNDEFINED;
 }
 
-static JSValue builtins_settle(JSContext *ctx, JSValueConst promise, JSValueConst value, bool is_reject)
-{
-    if (is_reject || !JS_IsObject(value)) {
-        fulfill_or_reject_promise(ctx, promise, value, is_reject);
-        return JS_UNDEFINED;
-    }
-    JSValue settle[2];
-    if (js_create_resolving_functions(ctx, settle, promise) < 0)
-        return JS_EXCEPTION;
-    JSValue result = JS_Call(ctx, settle[0], JS_UNDEFINED, 1, &value);
-    JS_FreeValue(ctx, settle[0]);
-    JS_FreeValue(ctx, settle[1]);
-    return result;
-}
+typedef void BuiltinsSettle(LkValue promise, JSContext *ctx, LkValue value);
 
-/// As the functions that an executor gets: the first call decides, even if it was given a thenable that is not done.
-static JSValue builtins_settle_once(JSContext *ctx, JSValueConst promise, JSValueConst value, bool is_reject)
+static JSValue builtins_settle(JSContext *ctx, JSValueConst *argv, BuiltinsSettle *settle)
 {
-    if (JS_PromiseState(ctx, promise) != JS_PROMISE_PENDING)
-        return JS_UNDEFINED;
-    JSAtom settled = js_symbol_to_atom(ctx, builtins_runtime(ctx->rt)->settled);
-    int found = JS_GetOwnPropertyInternal(ctx, NULL, JS_VALUE_GET_OBJ(promise), settled);
-    if (found)
-        return found < 0 ? JS_EXCEPTION : JS_UNDEFINED;
-    JSValue result = builtins_settle(ctx, promise, value, is_reject);
-    if (JS_IsException(result) || JS_PromiseState(ctx, promise) != JS_PROMISE_PENDING)
-        return result;
-    return JS_DefinePropertyValue(ctx, promise, settled, JS_TRUE, 0) < 0 ? JS_EXCEPTION : result;
+    if (!JS_IsPromise(argv[0]))
+        return JS_ThrowTypeError(ctx, "not a promise");
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    settle(lk_peek(argv[0]), ctx, lk_peek(argv[1]));
+    lk_scope_close(runtime, mark);
+    return JS_HasException(ctx) ? JS_EXCEPTION : JS_UNDEFINED;
 }
 
 static JSValue builtins_rejectPromise(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
-    return builtins_settle(ctx, argv[0], argv[1], true);
+    return builtins_settle(ctx, argv, JSC__JSPromise__reject);
 }
 
 static JSValue builtins_rejectPromiseWithFirstResolvingFunctionCallCheck(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
-    return builtins_settle_once(ctx, argv[0], argv[1], true);
+    return builtins_settle(ctx, argv, JSC__JSPromise__reject);
 }
 
 static JSValue builtins_resolvePromise(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
-    return builtins_settle(ctx, argv[0], argv[1], false);
+    return builtins_settle(ctx, argv, JSC__JSPromise__resolve);
 }
 
 static JSValue builtins_resolvePromiseWithFirstResolvingFunctionCallCheck(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
-    return builtins_settle_once(ctx, argv[0], argv[1], false);
+    return builtins_settle(ctx, argv, JSC__JSPromise__resolve);
 }
 
 static int builtins_define_hidden(JSContext *ctx, JSValueConst object, JSAtom name, JSValue value)
@@ -901,19 +886,28 @@ static JSValueConst builtins_binding(JSContext *ctx, LkBinding binding)
     return made;
 }
 
-/// Bun's own code does not show its text. A class keeps it: `util.inspect` tells a class from a function by it.
+/// Bun's own code does not show its text. A class, an async function and a generator keep it: `util.inspect` tells them
+/// from other functions by it.
 static void builtins_drop_source(JSContext *ctx, JSValueConst function)
 {
     if (JS_VALUE_GET_TAG(function) != JS_TAG_FUNCTION_BYTECODE)
         return;
     JSFunctionBytecode *code = JS_VALUE_GET_PTR(function);
-    if (code->source && strncmp(code->source, "class", 5) != 0) {
+    if (code->source && code->func_kind == JS_FUNC_NORMAL && strncmp(code->source, "class", 5) != 0) {
         js_free(ctx, code->source);
         code->source = NULL;
         code->source_len = 0;
+#ifdef JS_READ_OBJ_BUILTIN
+        code->is_builtin = true;
+#endif
     }
     for (int i = 0; i < code->cpool_count; i++)
         builtins_drop_source(ctx, code->cpool[i]);
+}
+
+LkValue lk_async_context_is_always_tracked(JSContext *ctx, LkCallFrame *frame)
+{
+    return LK_UNDEFINED;
 }
 
 static JSValue builtins_evaluate(JSContext *ctx, const LkBuiltin *builtin, const char *file)

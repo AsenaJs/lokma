@@ -1,5 +1,6 @@
 #include "harness.h"
 #include "../glue/builtins.c"
+#include "builtins/promise.h"
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -42,7 +43,7 @@ static const uint16_t natives_uses[] = { LK_BINDING_natives, LK_BINDING_makeErro
 
 const LkBuiltin lk_builtin_modules[] = {
     { "node:first", 0, TEXT("(function($require,$$data){\"use strict\";const second=$require(1);return{second,read:()=>second[$$data],shown:function(){}}})"), first_uses, 2 },
-    { "internal:second", 1, TEXT("(function($$data,$lazy){\"use strict\";return{[$$data]:7,answer:$lazy(0),add:$lazy(1),self:this,Kept:class Kept{}}})"), second_uses, 2 },
+    { "internal:second", 1, TEXT("(function($$data,$lazy){\"use strict\";return{[$$data]:7,answer:$lazy(0),add:$lazy(1),self:this,Kept:class Kept{},async later(){},*few(){}}})"), second_uses, 2 },
     { "node:gone", 2, TEXT("(function($throwTypeError){\"use strict\";$throwTypeError(\"no such luck\")})"), gone_uses, 1 },
     { "node:broken", 3, TEXT("(function(){\"use strict\";return $lazy(})"), NULL, 0 },
     { "internal:natives", 4, TEXT("(function($natives,$makeErrorWithCode,$builtin){\"use strict\";return{natives:$natives,host:$makeErrorWithCode(1),builtin:$builtin(0)}})"), natives_uses, 3 },
@@ -162,10 +163,11 @@ static void makes_a_function_once(void)
     CHECK(threw("InternalError"));
 }
 
-static void hides_its_text_but_for_a_class(void)
+static void hides_its_text(void)
 {
     CHECK(holds("first.shown.toString().includes('[native code]')"));
     CHECK(holds("first.second.Kept.toString() === 'class Kept{}'"));
+    CHECK(holds("first.second.later.toString() === 'async later(){}' && first.second.few.toString() === '*few(){}'"));
 }
 
 static void private_names_are_hidden(void)
@@ -273,6 +275,11 @@ static void has_internal_fields(void)
     CHECK(threw("InternalError"));
     js("$putInternalField({}, 0, 1)");
     CHECK(threw("InternalError"));
+    const LkClass *other = lk_class_register(rt, "Other", 1, NULL);
+    give("tuple", lk_own(ctx, lk_instance_create(ctx, other, JS_NULL, NULL)));
+    CHECK(holds("$putInternalField(tuple, 0, 1) === 1 && $getInternalField(tuple, 0) === 1"));
+    js("$getInternalField(tuple, 1)");
+    CHECK(threw("InternalError"));
     js("tuple = undefined; map = new Map([[1, 2]])");
     CHECK(holds("$getInternalField(map.keys(), 1) === map && $getInternalField(map.keys(), 3) === 0"));
     CHECK(holds("$getInternalField(map.values(), 3) === 1 && $getInternalField(map.entries(), 3) === 2"));
@@ -314,6 +321,10 @@ static void settles_promises(void)
     js("log.sort()");
     CHECK(holds("log.slice(0, 6).join() === '0:1,1!2,2:3,3:4,4!7,5:9'"));
     CHECK(holds("log.length === 7 && log[6].startsWith('6!TypeError')"));
+    js("$resolvePromise({}, 1)");
+    CHECK(threw("TypeError"));
+    js("$rejectPromise()");
+    CHECK(threw("TypeError"));
 }
 
 static int unhandled;
@@ -391,7 +402,7 @@ RUN_TESTS(
     { "reports a module that fails", reports_a_module_that_fails },
     { "gives what other units define", gives_what_other_units_define },
     { "makes a function once", makes_a_function_once },
-    { "hides its text, but for a class", hides_its_text_but_for_a_class },
+    { "hides its text", hides_its_text },
     { "private names are hidden", private_names_are_hidden },
     { "a Proxy does not see private names", a_proxy_does_not_see_private_names },
     { "calls", calls },

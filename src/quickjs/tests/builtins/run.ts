@@ -26,7 +26,11 @@ async function run(command: string[]) {
     stderr: "pipe",
     timeout: 120_000,
   });
-  const [stdout, stderr, status] = await Promise.all([program.stdout.text(), program.stderr.text(), program.exited]);
+  const [stdout, stderr, status] = await Promise.all([
+    new Response(program.stdout).text(),
+    new Response(program.stderr).text(),
+    program.exited,
+  ]);
   return { status, stdout, stderr };
 }
 
@@ -54,6 +58,7 @@ async function generate(): Promise<void> {
   const declared = natives.matchAll(/^LkValue (\w+)\(JSContext \*ctx(, LkCallFrame \*frame)?\);$/gm);
   const symbols = new Map([...declared].map(([, symbol, frame]) => [symbol!, frame ? "FUNCTION" : "VALUE"]));
   for (const [, symbol] of header.matchAll(/^ +X\(\w+, \d+, (\w+)\)/gm)) symbols.set(symbol!, "FUNCTION");
+  for (const symbol of symbols.keys()) if (header.includes(`LkValue ${symbol}(`)) symbols.delete(symbol);
   mkdirSync(at("include"));
   writeFileSync(at("include", "standins.inc"), [...symbols].map(([name, kind]) => `${kind}(${name})\n`).join(""));
 

@@ -1,15 +1,15 @@
 # quickjs-ng under Bun
 
-| Path | Content |
-|---|---|
-| `engine/` | quickjs-ng `664effea99b` (73 commits after 0.18.0), only the files of the library, with the patches applied |
-| `patches/` | What we changed in the engine, one file per reason |
-| `lokma.h` | The contract between the engine and everything above it |
-| `core.c` | Its implementation: handles, pool, scopes, classes, finalizers, strings |
-| `builtins.h` | The table of the modules and functions of `src/js`, and the names that they share with native code |
-| `glue/<unit>.c` | The C functions that Rust calls, one file per unit. `strong.c` is the example |
-| `tests/<unit>.c` | The tests of a unit, on `harness.h` |
-| `lokma.c`, `units.h` | One translation unit out of all of the above |
+| Path                 | Content                                                                                                     |
+| -------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `engine/`            | quickjs-ng `664effea99b` (73 commits after 0.18.0), only the files of the library, with the patches applied |
+| `patches/`           | What we changed in the engine, one file per reason                                                          |
+| `lokma.h`            | The contract between the engine and everything above it                                                     |
+| `core.c`             | Its implementation: handles, pool, scopes, classes, finalizers, strings                                     |
+| `builtins.h`         | The table of the modules and functions of `src/js`, and the names that they share with native code          |
+| `glue/<unit>.c`      | The C functions that Rust calls, one file per unit. `strong.c` is the example                               |
+| `tests/<unit>.c`     | The tests of a unit, on `harness.h`                                                                         |
+| `lokma.c`, `units.h` | One translation unit out of all of the above                                                                |
 
 ## Values
 
@@ -34,18 +34,18 @@ There is one engine instance per thread. Its end closes every scope that is stil
 
 `src/js` is written for a parser that only JavaScriptCore has. `bundle-modules.ts --engine=quickjs` turns it into plain JavaScript and writes two files into the codegen directory: `lokma_builtin_texts.c` (the texts) and `lokma_builtin_natives.c` (what `$bindgen`, `$cpp`, `$newCppFunction` and the native modules name). They are compiled on their own, with `src/quickjs` as an include directory. `builtins.h` declares both, `glue/builtins.c` loads them. The generator needs no file of WebKit. It reads its lists from `builtins.h`:
 
-| List | Who defines the values |
-|---|---|
-| `LK_PRIVATE_NAMES` | `object.$name`. One private symbol per runtime, `lk_private_symbol` gives it to native code |
-| `LK_ENGINE_BINDINGS` | `glue/builtins.c` |
-| `LK_HOST_BINDINGS` | Other units, under the C name in the list |
+| List                 | Who defines the values                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------- |
+| `LK_PRIVATE_NAMES`   | `object.$name`. One private symbol per runtime, `lk_private_symbol` gives it to native code |
+| `LK_ENGINE_BINDINGS` | `glue/builtins.c`                                                                           |
+| `LK_HOST_BINDINGS`   | Other units, under the C name in the list                                                   |
 
 A name that is in none of them stops the generator. What `src/js` reads from `$natives` (`Blob`, `Buffer`, `ReadableStream`, `requireMap`, `processBindingConstants`, `setTimeout` …) the units define on the object of `lk_builtins_natives`, lazily where that saves work at startup.
 
 - `lk_builtins_init` runs right after `lk_context_create`, before any script: it keeps the methods that a program may replace later.
 - The numbers of `$makeErrorWithCode` are those of `ErrorCode.ts`, those of `$inherits` the order of `js_classes.ts`. `lk_native_module_<name>` and the symbols of `lokma_builtin_natives.c` return `LK_EMPTY` with an exception pending when they fail.
 - A Proxy hides private names from its traps, as in JavaScriptCore. `glue/builtins.c` replaces the methods of the class for that, the engine is not patched.
-- A function of `src/js` prints `[native code]`. A class prints its text, because `util.inspect` looks for it.
+- A function of `src/js` prints `[native code]`. A class, an async function and a generator print their text, because `util.inspect` looks at how it begins.
 
 ## Tests
 
@@ -62,7 +62,7 @@ bun src/quickjs/tests/builtins/run.ts     # compiles every module of src/js, run
 
 A change is one patch in `patches/`, made against the original files, with a test that fails without it. `engine/` is always the original plus all patches in order.
 
-| Patch | Why |
-|---|---|
+| Patch                      | Why                                                                                            |
+| -------------------------- | ---------------------------------------------------------------------------------------------- |
 | `0001-async-context.patch` | `AsyncLocalStorage`: promise reactions and jobs carry the context of the moment they were made |
-| `0002-exotic-global.patch` | `node:vm`: a global object that asks the sandbox first |
+| `0002-exotic-global.patch` | `node:vm`: a global object that asks the sandbox first                                         |

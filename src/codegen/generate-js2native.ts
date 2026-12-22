@@ -178,6 +178,11 @@ export interface NativeInC {
   functionLength?: number;
 }
 
+/** Functions of JavaScriptCore's side that have another answer in quickjs-ng. src/quickjs/builtins.h declares them. */
+const functionsOfQuickjs: Record<string, string> = {
+  jsSetAsyncHooksEnabled: "lk_async_context_is_always_tracked",
+};
+
 /** The rows of `lk_natives` in src/quickjs/builtins.h, in the order of the ids. */
 export function nativesForC(): NativeInC[] {
   return nativeCalls.map(call => {
@@ -186,7 +191,8 @@ export function nativesForC(): NativeInC[] {
         call.is_wrapped && symbol_generated === call.symbol && filename === call.filename,
     );
     if (wrapper) {
-      return { name: wrapper.display_name, symbol: wrapper.symbol_target, functionLength: wrapper.call_length };
+      const symbol = functionsOfQuickjs[wrapper.symbol_target] ?? wrapper.symbol_target;
+      return { name: wrapper.display_name, symbol, functionLength: wrapper.call_length };
     }
     const symbol = call.type === "bind" ? bindgenSymbol(call) : call.symbol;
     return { name: `${call.written_file} ${call.written_symbol}`, symbol };

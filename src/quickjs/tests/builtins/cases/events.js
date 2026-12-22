@@ -23,6 +23,8 @@ for (const name of Object.getOwnPropertyNames(EventEmitter.prototype)) {
 print(`${EventEmitter.name} ${EventEmitter.length} ${EventEmitter === EventEmitter.EventEmitter}`);
 print(`${EventEmitter.defaultMaxListeners} ${String(errorMonitor)} ${String(captureRejectionSymbol)}`);
 
+print(/^async/.test(EventEmitter.once) + "," + /^async/.test(EventEmitter.on));
+
 const emitter = new EventEmitter();
 const log = [];
 const record = name =>
