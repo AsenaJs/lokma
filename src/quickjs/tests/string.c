@@ -91,6 +91,7 @@ static void strings_are_made_from_bytes(void)
 
     CHECK(BunString__fromLatin1Unitialized((size_t)JS_STRING_LEN_MAX + 1).tag == LK_BUN_STRING_DEAD);
     CHECK(BunString__fromUTF16Unitialized((size_t)JS_STRING_LEN_MAX + 1).tag == LK_BUN_STRING_DEAD);
+    CHECK(BunString__createAtom((const uint8_t *)"x", (size_t)JS_STRING_LEN_MAX + 1).tag == LK_BUN_STRING_DEAD);
     CHECK(BunString__fromLatin1((const uint8_t *)"", 0).tag == LK_BUN_STRING_EMPTY);
 }
 
@@ -921,8 +922,8 @@ static void a_builder_collects_text(void)
     StringBuilder__appendString(&builder, &strings[1]);
     StringBuilder__appendLChar(&builder, 'z');
     CHECK(StringBuilder__toString(&builder, ctx) == LK_EMPTY);
-    CHECK(JS_HasException(ctx));
-    JS_FreeValue(ctx, JS_GetException(ctx));
+    CHECK(threw("RangeError"));
+    CHECK(holds("thrown.message === 'Out of memory'"));
     StringBuilder__deinit(&builder);
 }
 

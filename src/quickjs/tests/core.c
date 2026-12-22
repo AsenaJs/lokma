@@ -144,6 +144,12 @@ static void strings_cross_in_both_encodings(void)
     lk_impl_deref(string.impl.wtf);
     string = lk_to_bun(ctx, lk_decode(js("''")));
     CHECK(string.tag == LK_BUN_STRING_EMPTY);
+    CHECK(JS_IsException(lk_new_latin1(ctx, (const uint8_t *)"x", (size_t)JS_STRING_LEN_MAX + 1)));
+    CHECK(threw("RangeError"));
+    CHECK(holds("thrown.message === 'Out of memory'"));
+    CHECK(JS_IsException(lk_new_utf16(ctx, wide, (size_t)JS_STRING_LEN_MAX + 1)));
+    CHECK(threw("RangeError"));
+    CHECK(holds("thrown.message === 'Out of memory'"));
     js("delete globalThis.text");
 }
 

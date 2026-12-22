@@ -522,6 +522,8 @@ bool BunString__fromJS(JSContext *ctx, LkValue value, BunString *out)
 
 BunString BunString__createAtom(const uint8_t *bytes, size_t length)
 {
+    if (length > JS_STRING_LEN_MAX)
+        return string_bun_tag(LK_BUN_STRING_DEAD);
     LkStringImpl *atom = string_atomize(string_view_of_latin1(bytes, length));
     return atom ? string_bun_impl(atom) : string_bun_tag(LK_BUN_STRING_OUT_OF_MEMORY);
 }
@@ -1519,7 +1521,7 @@ void StringBuilder__ensureUnusedCapacity(StringBuilder *builder, size_t addition
 LkValue StringBuilder__toString(StringBuilder *builder, JSContext *ctx)
 {
     if (builder->overflowed) {
-        JS_ThrowOutOfMemory(ctx);
+        JS_ThrowStringTooLong(ctx);
         return LK_EMPTY;
     }
     LkStringView view = { .characters = builder->characters, .length = builder->length, .is_16_bit = builder->is_16_bit };
