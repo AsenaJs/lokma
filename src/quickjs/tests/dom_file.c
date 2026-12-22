@@ -27,7 +27,7 @@ LkValue bindgen_prototype_for_new_target(JSContext *asked, LkCallFrame *frame, c
     LkValue prototype = lk_own(ctx, JS_GetProperty(ctx, lk_decode(frame->new_target), JS_ATOM_prototype));
     if (prototype == LK_EMPTY || bindgen_is_object(prototype))
         return prototype;
-    return js("OtherRealmBlob.prototype");
+    return js(JS_GetFunctionRealm(ctx, lk_decode(frame->new_target)) == ctx ? "Blob.prototype" : "OtherRealmBlob.prototype");
 }
 
 LkValue bindgen_create(JSContext *asked, const BindgenClass *type, LkValue prototype, void *wrapped)
@@ -113,7 +113,14 @@ static void follows_new_target(void)
 {
     install();
     CHECK(holds("var Named = class extends File {}; var named = new Named(['a'], 'n'); Object.getPrototypeOf(named) === Named.prototype"));
-    CHECK(holds("var target = function () {}; target.prototype = 1; Object.getPrototypeOf(Reflect.construct(File, ['a', 'n'], target)) === OtherRealmBlob.prototype"));
+    CHECK(holds("var target = function () {}; target.prototype = 1; Object.getPrototypeOf(Reflect.construct(File, ['a', 'n'], target)) === Blob.prototype"));
+    size_t mark = lk_scope_open(runtime);
+    JSContext *other = lk_context_create(rt, NULL);
+    give("foreign", lk_own(other, JS_Eval(other, "(function () {})", 16, "foreign.js", JS_EVAL_TYPE_GLOBAL)));
+    CHECK(holds("foreign.prototype = 1; Object.getPrototypeOf(Reflect.construct(File, ['a', 'n'], foreign)) === OtherRealmBlob.prototype"));
+    js("delete globalThis.foreign");
+    lk_scope_close(runtime, mark);
+    lk_context_destroy(other);
     CHECK(holds("var throwing = new Proxy(function () {}, { get() { throw new EvalError('prototype'); } });"
                 "try { Reflect.construct(File, ['a', 'n'], throwing); false } catch (e) { e instanceof EvalError }"));
 }
