@@ -6,6 +6,7 @@ use core::ptr::NonNull;
 use std::sync::Arc;
 
 use bun_alloc::Arena;
+#[cfg(not(bun_no_code_tools))]
 use bun_bundler::aot::PluginSetup;
 use bun_bundler::bundle_v2::{BuildResult, BundleV2, dispatch};
 use bun_bundler::options::{self, OutputFile, OutputKind, Side};
@@ -35,7 +36,9 @@ use crate::api::js_bundler::js_bundler::{
     CompileOptions, Config as JSBundlerConfig, OwnedPlugin, Plugin, PluginJscExt,
 };
 use crate::api::output_file_jsc::OutputFileJsc as _;
+#[cfg(not(bun_no_code_tools))]
 use crate::cli::compile_command::BundlerInputs;
+#[cfg(not(bun_no_code_tools))]
 use crate::cli::content_mapper_process::KillSwitch;
 use crate::node::fs::{self as node_fs, NodeFS, args as fs_args};
 use crate::node::types::{FileSystemFlags, PathLike, PathOrFileDescriptor, StringOrBuffer};
@@ -44,6 +47,9 @@ use crate::server::html_bundle;
 #[path = "bundle_thread.rs"]
 mod bundle_thread;
 pub(crate) use bundle_thread::{StuckBuildsProbe, park, unpark};
+#[path = "bundle_trimming.rs"]
+mod bundle_trimming;
+#[cfg(not(bun_no_code_tools))]
 #[path = "compile_ahead_of_time.rs"]
 mod compile_ahead_of_time;
 
@@ -97,12 +103,14 @@ enum Delivery {
     Abandon,
 }
 
+#[cfg_attr(bun_no_code_tools, allow(dead_code))]
 struct DeclarationOutputs {
     loaders: bun_ast::LoaderHashTable,
     typed_files: TypedFiles,
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(bun_no_code_tools, allow(dead_code))]
 enum TypedFiles {
     NoTypeScriptEntryPoint,
     SkippedFor(&'static str),
@@ -290,6 +298,7 @@ fn check_types_and_emit_declarations_with_external_code(
     })
 }
 
+#[cfg(not(bun_no_code_tools))]
 fn write_declarations(outdir: &[u8], output_files: &mut [OutputFile]) -> bun_bundler::Result<()> {
     let directory = Dir::cwd().make_open_path(outdir, bun_sys::OpenDirOptions::default())?;
     for file in output_files.iter_mut() {
@@ -302,6 +311,7 @@ fn write_declarations(outdir: &[u8], output_files: &mut [OutputFile]) -> bun_bun
 }
 
 impl JSBundleCompletionTask {
+    #[cfg(not(bun_no_code_tools))]
     fn add_declarations(&mut self, declarations: &DeclarationOutputs) {
         bun_removable_features::removable_body!(Check, Abort, {
             use crate::cli::{check_command, compile_command};
@@ -530,7 +540,7 @@ impl JSBundleCompletionTask {
             flags |= StandaloneFlags::DISABLE_AUTOLOAD_PACKAGE_JSON;
         }
 
-        let trim_plan = match compile_ahead_of_time::plan_bundle_trimming(
+        let trim_plan = match bundle_trimming::plan_bundle_trimming(
             compile_options,
             output_files,
             env,
@@ -580,7 +590,7 @@ impl JSBundleCompletionTask {
                 return CompileResult::fail_fmt(format_args!("{}", bstr::BStr::new(err.name())));
             }
         };
-        compile_ahead_of_time::add_notes(
+        bundle_trimming::add_notes(
             log,
             crate::cli::build_command::collect_trim_log_lines(
                 &additions.details,
@@ -883,6 +893,7 @@ bun_jsc::jsc_abi_extern! {
 // ─── On the bundle thread ────────────────────────────────────────────────────
 
 /// Stops the content mappers of the build of `completion`, which the bundle thread runs.
+#[cfg(not(bun_no_code_tools))]
 pub(crate) fn kill_switch_of(completion: dispatch::CompletionHandle<'_>) -> KillSwitch {
     bundle_thread::content_mappers(completion.cancelled)
 }
@@ -1149,6 +1160,7 @@ impl JSBundleCompletionTask {
         // It knows a source by its address, and the log outlives the sources.
         self.log.line_column_tracker.set(None);
         // Without the turn, what the checker has emitted is another build's.
+        #[cfg(not(bun_no_code_tools))]
         if let Some(declarations) = self.declarations.take()
             && seat.has_turn()
         {
@@ -1233,6 +1245,7 @@ impl JSBundleCompletionTask {
         let file_map = (!config.files.map.is_empty()).then_some(&config.files);
         let entry_points: Vec<&[u8]> = config.entry_points.keys().iter().map(|b| &**b).collect();
 
+        #[cfg(not(bun_no_code_tools))]
         if let Some(compile) = &config.compile
             && let Some(aot) = compile.aot.as_deref()
         {

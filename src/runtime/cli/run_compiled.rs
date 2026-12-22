@@ -500,6 +500,7 @@ impl WatchedFiles {
 
     fn add_read_file(&self, path: &[u8]) {
         if !bun_core::strings::contains(path, b"/node_modules/") {
+            #[cfg(not(bun_no_code_tools))]
             self.add(bun_sema_driver::host::to_native(path));
         }
     }

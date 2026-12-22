@@ -31,8 +31,6 @@ pub(crate) mod s3_stat;
 mod serializable;
 #[path = "webcore/TextEncoder.rs"]
 pub(crate) mod text_encoder;
-#[path = "webcore/TextEncoderStreamEncoder.rs"]
-pub(crate) mod text_encoder_stream_encoder;
 
 // ─── flat re-exports ─────────────────────────────────────────────────────────
 pub(crate) use cookie::Cookie;

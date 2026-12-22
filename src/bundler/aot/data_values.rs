@@ -452,8 +452,14 @@ pub(crate) fn data_value_from_expr<'s>(
     Ok(builder.finish())
 }
 
+pub(crate) fn json_with_type_of(value: &Data, scratch: &Arena) -> Vec<u8> {
+    let mut json = Vec::new();
+    write_json_with_type_of(value, 0, scratch, &mut json);
+    json
+}
+
 /// JSON of the same type as `value`, with one array item per shape. What JSON lacks, like a TOML date, is `{}`.
-pub(crate) fn write_json_with_type_of(
+fn write_json_with_type_of(
     value: &Data,
     depth: u8,
     scratch: &Arena,

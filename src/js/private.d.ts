@@ -462,7 +462,7 @@ declare var AbortController: {
   prototype: AbortController;
 };
 
-// src/jsc/bindings/webcore/streams/JSReadableStreamDefaultController.cpp
+// src/js/internal/webstreams/readable.ts
 interface ReadableStreamDefaultController<R = any> {
   readonly desiredSize: number | null;
   close(): void;
@@ -473,14 +473,14 @@ declare var ReadableStreamDefaultController: {
   prototype: ReadableStreamDefaultController;
 };
 
-// src/jsc/bindings/webcore/streams/JSReadableStreamBYOBRequest.cpp. builtins.d.ts declares the class.
+// src/js/internal/webstreams/bytes.ts. builtins.d.ts declares the class.
 interface ReadableStreamBYOBRequest {
   readonly view: ArrayBufferView | null;
   respond(bytesWritten: number): void;
   respondWithNewView(view: ArrayBufferView): void;
 }
 
-// src/jsc/bindings/webcore/streams/JSReadableByteStreamController.cpp. builtins.d.ts declares the class.
+// src/js/internal/webstreams/bytes.ts. builtins.d.ts declares the class.
 interface ReadableByteStreamController {
   readonly byobRequest: ReadableStreamBYOBRequest | null;
   readonly desiredSize: number | null;
@@ -489,7 +489,7 @@ interface ReadableByteStreamController {
   error(reason?: unknown): void;
 }
 
-// src/jsc/bindings/webcore/streams/JSWritableStream.cpp
+// src/js/internal/webstreams/writable.ts
 interface WritableStream<W = any> {
   readonly locked: boolean;
   abort(reason?: unknown): Promise<void>;
@@ -511,7 +511,7 @@ declare var WritableStream: {
   prototype: WritableStream;
 };
 
-// src/jsc/bindings/webcore/streams/JSWritableStreamDefaultWriter.cpp
+// src/js/internal/webstreams/writable.ts
 interface WritableStreamDefaultWriter<W = any> {
   readonly closed: Promise<void>;
   readonly desiredSize: number | null;
@@ -526,7 +526,7 @@ declare var WritableStreamDefaultWriter: {
   prototype: WritableStreamDefaultWriter;
 };
 
-// src/jsc/bindings/webcore/streams/JSWritableStreamDefaultController.cpp
+// src/js/internal/webstreams/writable.ts
 interface WritableStreamDefaultController {
   readonly signal: AbortSignal;
   error(reason?: unknown): void;
@@ -535,7 +535,7 @@ declare var WritableStreamDefaultController: {
   prototype: WritableStreamDefaultController;
 };
 
-// src/jsc/bindings/webcore/streams/JSTransformStream.cpp
+// src/js/internal/webstreams/transform.ts
 interface TransformStream<I = any, O = any> {
   readonly readable: ReadableStream<O>;
   readonly writable: WritableStream<I>;
@@ -568,7 +568,7 @@ declare module "node:string_decoder" {
   };
 }
 
-// The Web Streams classes are native (src/jsc/bindings/webcore/streams). The members Bun's own modules call:
+// The Web Streams classes are in src/js/internal/webstreams. The members Bun's own modules call:
 interface ReadableStream<R = any> {
   readonly locked: boolean;
   getReader(options: { mode: "byob" }): import("node:stream/web").ReadableStreamBYOBReader;
@@ -577,7 +577,7 @@ interface ReadableStream<R = any> {
   [Symbol.asyncIterator](): AsyncIteratorObject<R, undefined, unknown>;
 }
 
-// src/jsc/bindings/webcore/streams/JSReadableStreamDefaultReader.cpp
+// src/js/internal/webstreams/readable.ts
 interface ReadableStreamDefaultReader<R = any> {
   readonly closed: Promise<void>;
   read(): Promise<{ done: false; value: R } | { done: true; value: undefined }>;
@@ -915,13 +915,13 @@ declare namespace $Node {
     dgramType?: "udp4" | "udp6";
   }
 
-  // src/jsc/bindings/sqlite/JSSQLStatement.cpp. `bun:sqlite` wraps them.
+  // src/sql_jsc/sqlite.bind.ts. `bun:sqlite` wraps them.
 
-  /** JSSQLDatabase: what `SQLStatementConstructor.open` answers. It has no members. */
+  /** SQLDatabase: what `SQLStatementConstructor.open` answers. It has no members. */
   interface SQLDatabase {}
   /** Where `run` leaves `changes` and `lastInsertRowid`. */
-  type SQLChangesTuple = InternalFieldObject<[changes: number, lastInsertRowid: number | bigint]>;
-  /** The arguments of the public method, as an array: SQLiteBinder::bind decides what they are. */
+  type SQLChangesTuple = [changes: number, lastInsertRowid: number | bigint];
+  /** The arguments of the public method, as an array: Binder::bind in src/sql_jsc/sqlite/bind.rs decides what they are. */
   type SQLBindings = unknown[];
   type SQLValue = string | bigint | number | Uint8Array | null;
 

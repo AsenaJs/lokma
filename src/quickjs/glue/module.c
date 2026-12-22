@@ -286,7 +286,6 @@ typedef struct ModuleState {
     bool is_disposed;
     JSValue (*enter_graph)(JSContext *ctx);
     JSModuleDef *placeholder;
-    JSValue *natives;
     JSValue values[MODULE_VALUE_COUNT];
 } ModuleState;
 
@@ -633,9 +632,6 @@ static void module_state_mark(JSRuntime *rt, void *opaque, JS_MarkFunc *mark)
     }
     for (int i = 0; i < MODULE_VALUE_COUNT; i++)
         JS_MarkValue(rt, state->values[i], mark);
-    if (state->natives)
-        for (uint32_t i = 0; i < lk_native_module_count; i++)
-            JS_MarkValue(rt, state->natives[i], mark);
 }
 
 static void module_value_clear(JSRuntime *rt, JSValue *slot)
@@ -669,9 +665,6 @@ static void module_state_release(JSRuntime *rt, void *opaque)
     }
     for (int i = 0; i < MODULE_VALUE_COUNT; i++)
         module_value_clear(rt, &state->values[i]);
-    if (state->natives)
-        for (uint32_t i = 0; i < lk_native_module_count; i++)
-            module_value_clear(rt, &state->natives[i]);
 }
 
 static void module_state_destroy(JSRuntime *rt, void *opaque)
@@ -693,7 +686,6 @@ static void module_state_destroy(JSRuntime *rt, void *opaque)
         }
     }
     free(state->table);
-    free(state->natives);
 }
 
 static const LkStateOps module_state_ops = {
@@ -1387,28 +1379,9 @@ bool lk_module_sync_builtin_exports(JSContext *ctx)
 static JSValue module_builtin(JSContext *ctx, uint32_t id)
 {
     ctx = lk_context_host(ctx);
-    if (id < lk_builtin_module_count)
-        return lk_dup(lk_builtin_module(ctx, id));
-    uint32_t index = id - lk_builtin_module_count;
-    if (index >= lk_native_module_count)
+    if (id >= lk_builtin_module_count + lk_native_module_count)
         return JS_Throw(ctx, JS_MakeError2(ctx, JS_PLAIN_ERROR, true, "Failed to fetch builtin module"));
-    ModuleState *state = module_state(ctx);
-    if (!state->natives) {
-        state->natives = malloc(sizeof(JSValue) * lk_native_module_count);
-        if (!state->natives)
-            abort();
-        for (uint32_t i = 0; i < lk_native_module_count; i++)
-            state->natives[i] = JS_UNDEFINED;
-    }
-    if (JS_IsUndefined(state->natives[index])) {
-        JSValue created = lk_dup(lk_native_modules[index].create(ctx));
-        if (JS_IsException(created))
-            return created;
-        JSValue previous = state->natives[index];
-        state->natives[index] = created;
-        JS_FreeValue(ctx, previous);
-    }
-    return js_dup(state->natives[index]);
+    return lk_dup(lk_builtin_module(ctx, id));
 }
 
 static JSValue module_builtin_named(JSContext *ctx, const char *name)

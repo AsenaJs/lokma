@@ -16,7 +16,11 @@ use bun_threading::guarded::GuardedLock;
 use bun_threading::{Condition, Guarded, Mutex};
 
 use super::{BundleJs, JSBundleCompletionTask};
+#[cfg(not(bun_no_code_tools))]
 use crate::cli::content_mapper_process::KillSwitch;
+
+/// That of the threads of the type checker, which may run here: `bun_sema_driver::WORKER_STACK_SIZE`.
+const STACK_SIZE: u32 = 8 * bun_threading::thread_pool::DEFAULT_THREAD_STACK_SIZE;
 
 /// How long the plugins may be silent if a build is likely to be ahead of one that it needs. Per started build.
 const SHORT_PATIENCE: Duration = Duration::from_millis(100);
@@ -101,6 +105,7 @@ struct Started {
     /// The address of its `BundleJs`.
     js_addr: usize,
     /// Stops its content mappers, whose answers the thread waits for without a limit.
+    #[cfg(not(bun_no_code_tools))]
     content_mappers: KillSwitch,
     seat: &'static Seat,
     claims: Claims,
@@ -191,7 +196,7 @@ impl State {
             return Ok(());
         }
         if self.idle_threads == 0 {
-            spawn("Bundler", bun_sema_driver::WORKER_STACK_SIZE, thread_main)?;
+            spawn("Bundler", STACK_SIZE, thread_main)?;
             self.idle_threads = 1;
         }
         IDLE.signal();
@@ -350,11 +355,13 @@ pub(super) fn cancel_if_started(js: &BundleJs) {
     let js_addr = core::ptr::from_ref(js).addr();
     for Started {
         seat,
+        #[cfg(not(bun_no_code_tools))]
         content_mappers,
         ..
     } in state.started.iter().filter(|it| it.js_addr == js_addr)
     {
         seat.cancelled.store(true, Ordering::SeqCst);
+        #[cfg(not(bun_no_code_tools))]
         content_mappers.stop();
         // SAFETY: a thread that has a loop never exits or frees it, and wakeup is thread-safe.
         unsafe { bun_uws::us_wakeup_loop(seat.uws_loop.load(Ordering::Relaxed)) };
@@ -363,6 +370,7 @@ pub(super) fn cancel_if_started(js: &BundleJs) {
 }
 
 /// `Started::content_mappers` of the build whose seat has `cancelled`, for its type check.
+#[cfg(not(bun_no_code_tools))]
 pub(super) fn content_mappers(cancelled: &AtomicBool) -> KillSwitch {
     let state = STATE.lock();
     let started =
@@ -482,6 +490,7 @@ fn start_next(seat: &'static Seat, mut state: Locked) -> (QueuedBuild, Generatio
     state.idle_threads -= 1;
     state.started.push(Started {
         js_addr: next.task.js.as_ptr().addr(),
+        #[cfg(not(bun_no_code_tools))]
         content_mappers: KillSwitch::default(),
         seat,
         claims: Claims::of(&next.task),

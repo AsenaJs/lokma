@@ -10,7 +10,7 @@ use bun_lint_driver::cli::{Options, UsageError};
 use bun_lint_driver::{Environment, Outcome, Script, Stream, bunfig, git};
 use bun_sys::{Fd, File};
 
-use super::check_command::{finish, working_directory, write_to_stdout};
+use super::shared_by_tools::{finish, working_directory, write_to_stdout};
 use super::command::{ContextData, Tag};
 use super::lint_js::Engines;
 use super::script_or_command::{arguments_before, directory_of_cwd, place_of_command};

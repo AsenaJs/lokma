@@ -1,12 +1,8 @@
-use core::ffi::c_void;
-
 use crate::generated_bindgen::virtual_machine_exports::RustDomains;
 use crate::virtual_machine::ErrorOrigin;
 use crate::webcore::structured_clone::Message;
 use crate::{JSGlobalObject, JSPromise, JSValue, Strong, VirtualMachineRef as VirtualMachine};
 use bun_core::{LosslessFrom, String as BunString};
-use bun_sourcemap::SourceProviderMap;
-use bun_sourcemap::parsed_source_map::AnySourceProvider;
 
 // `#[unsafe(no_mangle)] extern "C"` thunks for everything below are emitted by
 // `src/codegen/generate-host-exports.ts` from the `// HOST_EXPORT(Sym, c)`
@@ -175,34 +171,6 @@ pub fn set_verbose_fetch_value(value: i32) {
 // `Bun__{add,remove}DevServerSourceProvider` live in
 // `bun_runtime::bake::source_provider_exports` (their callers are bake's C++
 // source providers; LAYERING).
-
-// HOST_EXPORT(Bun__addSourceProviderSourceMap, c)
-pub fn add_source_provider_source_map(
-    vm: &VirtualMachine,
-    opaque_source_provider: *mut c_void,
-    specifier: &BunString,
-) {
-    let slice = specifier.to_utf8();
-    vm.source_mappings.put_source_provider(
-        AnySourceProvider::new(
-            opaque_source_provider
-                .cast::<SourceProviderMap>()
-                .cast_const(),
-        ),
-        slice.slice(),
-    );
-}
-
-// HOST_EXPORT(Bun__removeSourceProviderSourceMap, c)
-pub fn remove_source_provider_source_map(
-    vm: &VirtualMachine,
-    opaque_source_provider: *mut c_void,
-    specifier: &BunString,
-) {
-    let slice = specifier.to_utf8();
-    vm.source_mappings
-        .remove_source_provider(opaque_source_provider, slice.slice());
-}
 
 // HOST_EXPORT(Bun__storeWaitingSourceMap, c)
 pub fn store_waiting_source_map(vm: &VirtualMachine, path: &BunString) {

@@ -14,6 +14,7 @@ bun_io.workspace = true
 bstr.workspace = true
 scopeguard.workspace = true
 bitflags.workspace = true
+bun_alloc.workspace = true
 bun_analytics.workspace = true
 bun_boringssl.workspace = true
 bun_boringssl_sys.workspace = true

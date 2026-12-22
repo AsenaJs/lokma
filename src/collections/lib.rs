@@ -11,6 +11,9 @@
 #![allow(incomplete_features)]
 #![warn(unused_must_use)]
 
+pub mod graph;
+mod stable_list;
+pub use stable_list::StableList;
 pub mod hive_array;
 pub mod index_sort;
 mod multi_array_list;

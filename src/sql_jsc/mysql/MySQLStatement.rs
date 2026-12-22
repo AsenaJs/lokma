@@ -4,7 +4,7 @@ use crate::jsc::{JSGlobalObject, JSValue, JsCell, JsResult, bun_string_jsc};
 
 use crate::shared::CachedStructure;
 use crate::shared::cached_structure::{column_name_to_js, describe_statement};
-use crate::shared::sql_data_cell::{Flags as DataCellFlags, dedupe_columns};
+use crate::shared::sql_data_cell::dedupe_columns;
 
 use bun_ptr::RefPtr;
 use bun_sql::mysql::mysql_types::FieldType;
@@ -18,9 +18,8 @@ bun_core::declare_scope!(MySQLStatement, hidden);
 pub struct MySQLStatement {
     ref_count: Cell<u32>,
     pub(crate) wire: JsCell<Statement>,
-    /// Made from `wire.columns` at the first row, like `fields_flags`.
+    /// Made from `wire.columns` at the first row.
     cached_structure: JsCell<CachedStructure>,
-    pub(crate) fields_flags: Cell<DataCellFlags>,
     /// What its executions declare for each parameter. `None`: only NULL so far.
     parameter_types: Box<[Cell<Option<ParameterType>>]>,
 }
@@ -44,7 +43,6 @@ impl MySQLStatement {
             ref_count: Cell::new(1),
             wire: JsCell::default(),
             cached_structure: JsCell::default(),
-            fields_flags: Cell::default(),
             parameter_types,
         }
     }
@@ -82,25 +80,20 @@ impl MySQLStatement {
 
     pub(crate) fn clear_structure(&self) {
         self.cached_structure.set(Default::default());
-        self.fields_flags.set(Default::default());
     }
 
     pub(crate) fn clear_description(&self) {
         self.cached_structure.with_mut(|c| c.clear_description());
     }
 
-    pub(crate) fn structure(
-        &self,
-        owner: JSValue,
-        global_object: &JSGlobalObject,
-    ) -> &CachedStructure {
+    pub(crate) fn structure(&self) -> &CachedStructure {
         if !self.cached_structure.get().has() {
-            self.fields_flags.set(self.wire.with_mut(|wire| {
+            self.wire.with_mut(|wire| {
                 dedupe_columns(wire.columns.iter_mut().rev().map(|c| &mut c.name_or_index))
-            }));
+            });
             let names = self.wire.get().columns.iter().map(|c| &c.name_or_index);
             self.cached_structure
-                .with_mut(|cached| cached.build_from_columns(global_object, owner, names));
+                .with_mut(|cached| cached.build_from_columns(names));
         }
         self.cached_structure.get()
     }
@@ -149,18 +142,15 @@ pub(crate) fn describe(
         query,
         &parameter_types,
         [c"name", c"type", c"table", c"length", c"flags"],
-        |values| {
-            for column in columns {
-                values.append(column_name_to_js(global_object, &column.name_or_index)?);
-                values.append(JSValue::js_number_from_int32(column.column_type as i32));
-                values.append(bun_string_jsc::create_utf8_for_js(
-                    global_object,
-                    &column.table,
-                )?);
-                values.append(JSValue::js_number_from_uint64(column.column_length.into()));
-                values.append(JSValue::js_number_from_int32(column.flags.bits().into()));
-            }
-            Ok(())
+        columns,
+        |column| {
+            Ok([
+                column_name_to_js(global_object, &column.name_or_index)?,
+                JSValue::js_number_from_int32(column.column_type as i32),
+                bun_string_jsc::create_utf8_for_js(global_object, &column.table)?,
+                JSValue::js_number_from_uint64(column.column_length.into()),
+                JSValue::js_number_from_int32(column.flags.bits().into()),
+            ])
         },
     )
 }

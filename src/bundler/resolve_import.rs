@@ -26,7 +26,7 @@ pub(crate) fn is_unknown_builtin(specifier: &[u8]) -> bool {
     (specifier.starts_with(b"node:") || specifier.starts_with(b"bun:"))
         && !Alias::has(specifier, bun_ast::Target::Bun, Default::default())
         && Alias::bun_prefixed_builtin(specifier).is_none()
-        && !bun_sema::resolve::is_node_core_module(specifier)
+        && !bun_resolve_builtins::node_core_modules::is_node_core_module(specifier)
 }
 
 /// Unused named imports are still dropped: they may be of a builtin that is newer than Bun.

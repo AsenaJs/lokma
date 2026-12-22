@@ -53,6 +53,7 @@ unit() {
   [ "$mode" = fast ] && lane=free
   include=
   [ -d "$here/$name" ] && include="-I$here/.. -I$here/$name -I$out/$name"
+  [ -f "$here/$name/flags" ] && include="$include $(cat "$here/$name/flags")"
   if within "$lane" clang $flags $common -I"$out/codegen" -Wall -Wno-unused-function -Wno-sign-compare -Wno-missing-braces $include "$here/$name.c" \
     "$library/$mode-libregexp.o" "$library/$mode-libunicode.o" "$library/$mode-dtoa.o" -lm -lpthread -o "$out/$name-$mode" > "$out/$name-$mode.out" 2>&1 \
     && within run timeout 60 "$out/$name-$mode" >> "$out/$name-$mode.out" 2>&1; then

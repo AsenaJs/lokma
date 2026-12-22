@@ -1470,10 +1470,7 @@ impl PostgresSQLConnection {
         let global = self.global();
         let result_mode = request.result_mode.get();
         if result_mode == SQLQueryResultMode::Objects {
-            let owner = self.js_value.try_get().unwrap_or_default();
-            statement
-                .columns
-                .with_mut(|columns| columns.build_structure(owner, global));
+            statement.columns.with_mut(Columns::build_structure);
         }
         let columns = statement.columns.get();
         let shape = match result_mode {
@@ -1515,7 +1512,7 @@ impl PostgresSQLConnection {
         let pending_value =
             postgres_sql_query::js::pending_value_get_cached(this_value).unwrap_or_default();
         pending_value.ensure_still_alive();
-        match putter.to_js(pending_value, columns.flags, shape) {
+        match putter.to_js(pending_value, shape) {
             Ok(result) if pending_value.is_empty() => {
                 postgres_sql_query::js::pending_value_set_cached(this_value, global, result)
             }

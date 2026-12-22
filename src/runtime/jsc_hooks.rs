@@ -2309,6 +2309,7 @@ fn transpile_source_code_of_any_provenance<const DATA_ONLY: bool>(
                     let already_bundled = core::mem::take(&mut parse_result.already_bundled);
                     let is_commonjs_module = already_bundled.is_common_js();
                     let bytecode_cache = Bytecode::owned(already_bundled.into_bytecode());
+                    jsc_vm.source_mappings.put_bundled_file(path.text, &source.contents);
                     return Ok(ResolvedSource {
                         source_code: bun_core::String::clone_latin1(&source.contents),
                         source_url: input_specifier.create_if_different(path.text),

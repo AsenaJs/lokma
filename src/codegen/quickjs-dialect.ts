@@ -17,6 +17,9 @@
  *
  * Whatever still begins with `$` is a parameter of the function around the text. src/quickjs/builtins.h lists what such
  * a parameter can be.
+ *
+ * A text that names `process` gets it from the global object when it is evaluated: a script that declares
+ * `let process` hides the global property from every later lookup of the bare name.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -110,6 +113,7 @@ class Rewriter {
   readonly #ownNames = new Set<string>();
   /** Private names that the text declares as variables: `const { $data } = object`. */
   readonly #variables = new Set<string>();
+  #readsProcess = false;
 
   constructor(name: string, text: string, functionIds: ReadonlyMap<string, number>) {
     this.#file = ts.createSourceFile(name, text, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS);
@@ -137,10 +141,21 @@ class Rewriter {
     for (const parameter of this.#parameters.keys()) {
       if (this.#ownNames.has(parameter)) this.#fail(0, `${parameter} is a name of the bundler and of the text itself`);
     }
+    const process = this.#readsProcess && !this.#declaresAtTop("process") ? "var process=this.process;" : "";
     return {
-      text: `(function(${[...this.#parameters.keys()].join(",")}){"use strict";${body}})`,
+      text: `(function(${[...this.#parameters.keys()].join(",")}){"use strict";${process}${body}})`,
       uses: [...this.#parameters.values()],
     };
+  }
+
+  #declaresAtTop(name: string): boolean {
+    return this.statements.some(statement =>
+      ts.isVariableStatement(statement)
+        ? statement.declarationList.declarations.some(
+            declaration => ts.isIdentifier(declaration.name) && declaration.name.text === name,
+          )
+        : ts.isFunctionDeclaration(statement) && statement.name?.text === name,
+    );
   }
 
   textOf = (node: ts.Node): string => this.#rewritten(node) ?? this.#withChildrenRewritten(node);
@@ -316,6 +331,8 @@ class Rewriter {
       const name = intrinsicName(node);
       if (name === undefined) {
         this.#ownNames.add(node.text);
+        const isPropertyName = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node;
+        if (node.text === "process" && !isPropertyName && !isMemberName(node)) this.#readsProcess = true;
         return undefined;
       }
       return isMemberName(node) ? `[${this.#privateSymbol(name, node)}]` : this.#global(name, node);

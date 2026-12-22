@@ -216,6 +216,12 @@ The engine writes to an ordinary property without asking the class of the object
 - Which graph's script is running is what the async context says, as with `AsyncLocalStorage`: a frame whose `storage` is the graph.
 - A loader function that the host calls about "the modules of the program" means those of the running test file under `--isolate=modules`. `createRequire`, `new Module` and `module._compile` mean those of the current graph.
 - What differs from Bun: a graph transpiles on the thread of the program; `Error.stackTraceLimit` and `Error.prepareStackTrace` that are set after a graph was made do not reach errors that the engine makes in its code; a graph with `globals` does not see `let` and `const` that a script of the host declared globally. Since the prototypes are shared, the engine's fast path for appending to an array is off once a graph exists.
+## `ShadowRealm`
+
+`glue/language.c`. The realm of a `ShadowRealm` is a realm of Bun with all of its globals (`lk_realm_create_shadow`, `glue/vm.c`), or a context of `node:vm` when a context makes it, with the same rule for code from strings and no callback for `import()`. Making one while the program runs leaves the hooks of the engine as they are.
+
+- `evaluate` is an indirect `eval` there. A relative `import()` in that code, and `importValue`, start from the folder of the entry point, as in Bun.
+- A wrapped function is a callable of its own class. Primitives pass as they are and functions are wrapped again, everything else is a `TypeError`. What the other side throws arrives as a `TypeError` with its text, never as the value.
 
 ## Module mocks
 
@@ -234,6 +240,28 @@ The engine writes to an ordinary property without asking the class of the object
 - A test file that replaces or removes the mock of a preload writes into the module that the preload's mock has made. At the end of the file that module is put back under its key with what the preload's mock exports, so that what the preload has loaded follows the mocks of later files as well.
 - After a test file, `JSMock__undoModuleMocksOfTestFile` ends its mocks and forgets what has imported them. What is still loading goes as soon as it has loaded. A factory that has not settled is given up: its module and what waits for it go at once, and their promises stay pending.
 - `tests/module_mock.c` runs the real loader, plugins and mocks together, on the files of `tests/module.c`.
+
+## Node-API
+
+`glue/napi.c` has the functions of Node-API that are not written in Rust (`src/runtime/napi/napi_body.rs`: most
+string and number makers, handle scopes, async work, thread-safe functions), `process.dlopen` and
+`napi_module_register`.
+
+- A `napi_value` is the handle of the value. A handle scope of Node-API is a scope of the pool.
+- A strong `napi_ref` is a reference of the engine. A weak one is a record in the engine's list of weak references,
+  whose value is a notice: when the target is gone, the notice is queued like any dead instance. So no finalizer
+  runs in the middle of a collection, and one of a module of a numbered version runs as a task of the event loop.
+  Only a module of the experimental version has its finalizer run straight from the queue.
+- What `napi_wrap`, `napi_type_tag_object` and the loader add to an object is a property under a private symbol,
+  added without asking the object.
+- An environment is created for each load and lives in the state of the engine instance, not of a realm.
+  `bun test --isolate` moves it to the next realm.
+- An external buffer is an `ArrayBuffer` whose reallocate function belongs to the unit: its free is the death of
+  the contents, a transfer to another length copies them into memory of the engine.
+- The engine has no strings and no shared memory over bytes of somebody else: `node_api_create_external_string_*`
+  and `node_api_create_external_sharedarraybuffer` copy and give the addon its bytes back at once.
+- `tests/napi` has the addons of the unit test. `checks.js` also runs with the stock bun, which is where its
+  expected values come from: `bun checks.js <addon.node>`.
 
 ## Tests
 
@@ -273,6 +301,7 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0017-ignored-assignment.patch` | Assigning to an accessor without a setter can do nothing, in strict mode either: `JS_SetIgnoresAssignment`. JavaScriptCore has such accessors, and `Cookie` and `MIMEType` use them. Inside the engine the property is an accessor that is writable. Defining it again ends that if it is configurable, as in JavaScriptCore, but so does `Object.seal()`, which there does not |
 | `0015-for-await-close.patch` | A `for await` loop whose body throws waits for `return()` of the iterator before the error goes on, so `finally` of an async generator has run by then. The result of the call was dropped, and if it rejected, that was reported as unhandled. An iterator whose `next()` failed is not closed. One without `Symbol.asyncIterator` is closed when a value of it rejects |
 | `0016-refused-writes.patch` | A refused assignment, definition or deletion has the message of JavaScriptCore: `Attempted to assign to readonly property.` Programs and Node's tests compare it |
+| `0022-regexp-legacy.patch` | `RegExp.$1` to `$9`, `lastMatch`, `lastParen`, `leftContext`, `rightContext`, `input` and `multiline`, per realm, as in Bun. A match keeps only the text, the pattern and where it began. The captures are found again when a property is read |
 | `0017-error-texts.patch` | Errors of the engine say what they say in Bun: `Cannot convert a symbol to a string`, `Attempted to assign to readonly property.`, `Array.prototype.map callback must be a function`. Bun's tests and other programs compare them. Texts that quote the source (`evaluating 'a.b'`) are still those of quickjs-ng |
 | `0018-module-completion.patch` | A module that is compiled with `JS_EVAL_FLAG_COMPLETION` keeps the value of its last statement, as a script does. `bun -p` prints it |
 | `0019-atomics-wait-async.patch` | `Atomics.waitAsync` asks the host (`JS_SetAtomicsWaitAsync`), and `Atomics.notify` can wake a waiter that is no blocked thread. `glue/atomics.c` does the rest |

@@ -2,8 +2,8 @@ use core::time::Duration;
 use std::io::Write as _;
 
 use bstr::BStr;
+use bun_core::fmt::plural;
 use bun_core::write_pretty;
-use bun_sema_driver::format::plural;
 
 const MIN_LINES_FOR_RATE: u64 = 1_000;
 const MIN_TIME_WIDTH: usize = "[10.00s]".len();
