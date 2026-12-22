@@ -59,7 +59,7 @@ async function must(slot: "free" | "run", command: string[]): Promise<string> {
   return stdout;
 }
 
-/** The texts of src/js, and what stands in for the native code that they name, but for what glue/streams.c defines. */
+/** The texts of src/js, and what stands in for the native code that they name, but for what the two units of the streams define. */
 async function generate(): Promise<void> {
   await must("free", [
     process.execPath,
@@ -74,7 +74,9 @@ async function generate(): Promise<void> {
   ]);
   const natives = readFileSync(at("codegen", "lokma_builtin_natives.c"), "utf8");
   const header = readFileSync(join(quickjs, "builtins.h"), "utf8");
-  const defined = readFileSync(join(quickjs, "glue/streams.c"), "utf8") + header;
+  const defined = ["glue/streams.c", "glue/streams_bun.c"]
+    .map(file => readFileSync(join(quickjs, file), "utf8"))
+    .join(header);
   const declared = natives.matchAll(/^LkValue (\w+)\(JSContext \*ctx(, LkCallFrame \*frame)?\);$/gm);
   const symbols = new Map([...declared].map(([, symbol, frame]) => [symbol!, frame ? "FUNCTION" : "VALUE"]));
   for (const [, symbol] of header.matchAll(/^ +X\(\w+, \d+, (\w+)\)/gm)) symbols.set(symbol!, "FUNCTION");
@@ -117,7 +119,7 @@ async function compile(): Promise<string> {
   const mode = flags.includes("--fast") ? ["-O2"] : ["-O0", "-g1", "-fsanitize=address"];
   const common = ["-std=gnu17", "-D_GNU_SOURCE", "-funsigned-char", "-w", ...mode];
   const cache = objectFolder();
-  const included = [".", "engine", "glue", "tests"].flatMap(folder =>
+  const included = [".", "engine", "glue", "tests", "tests/streams"].flatMap(folder =>
     readdirSync(join(quickjs, folder))
       .filter(file => /\.[ch]$/.test(file))
       .map(file => join(quickjs, folder, file)),

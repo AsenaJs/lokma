@@ -107,6 +107,7 @@ pub(crate) struct RuntimeState {
     pub(crate) browsers: crate::webview::Browsers,
     pub(crate) spare_codec_memory: JsCell<crate::node::node_zlib_binding::SpareCodecMemory>,
     /// `bun lint`: what runs the rules of JavaScript plugins in this VM.
+    #[cfg(not(bun_no_code_tools))]
     pub(crate) lint: core::cell::OnceCell<Box<crate::cli::lint_js::LintVm>>,
     /// The `uv_loop_t` that addons get for this VM. Stored inline because addons
     /// keep its address for as long as the VM lives.
@@ -189,12 +190,14 @@ pub(crate) fn request_pools(vm: &VirtualMachine) -> &crate::server::RequestPools
 }
 
 /// [`RuntimeState::lint`] of this thread's VM.
+#[cfg(not(bun_no_code_tools))]
 #[inline]
 pub(crate) fn lint_vm() -> &'static core::cell::OnceCell<Box<crate::cli::lint_js::LintVm>> {
     &runtime_state().lint
 }
 
 /// Takes [`RuntimeState::lint`] out of this thread's VM, which is about to end.
+#[cfg(not(bun_no_code_tools))]
 pub(crate) fn take_lint_vm() -> Option<Box<crate::cli::lint_js::LintVm>> {
     let state = RUNTIME_STATE.get();
     debug_assert!(!state.is_null(), "take_lint_vm before init_runtime_state");
@@ -312,6 +315,7 @@ fn init_runtime_state(
         memory_pressure_watcher: Default::default(),
         browsers: Default::default(),
         spare_codec_memory: JsCell::default(),
+        #[cfg(not(bun_no_code_tools))]
         lint: core::cell::OnceCell::new(),
         uv_loop: crate::napi::uv::UvLoop::new(handle),
     }));
@@ -3915,6 +3919,7 @@ fn transpile_file<const DATA_ONLY: bool>(
         bun_jsc::node_compile_cache::init_from_env_once();
     }
 
+    #[cfg(not(bun_no_code_tools))]
     if !DATA_ONLY
         && crate::read_ahead::is_enabled(jsc_vm)
         && let Some(loader) = lr.loader.filter(|it| it.is_java_script_like())

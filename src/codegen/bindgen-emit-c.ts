@@ -1061,7 +1061,7 @@ BINDGEN_HOST_CALL LkValue ${jsToNativeSymbol(stem, fn.name)}(JSContext *ctx)
 
 interface Row {
   name: string;
-  kind: "FUNCTION" | "ACCESSOR" | "CONSTANT" | "LIVE_DATA" | "BUILTIN" | "ALIAS";
+  kind: "FUNCTION" | "ACCESSOR" | "ACCESSOR_IGNORING_ASSIGNMENT" | "CONSTANT" | "LIVE_DATA" | "BUILTIN" | "ALIAS";
   key?: "SYMBOL" | "INSPECT" | "PRIVATE";
   writable?: boolean;
   enumerable?: boolean;
@@ -1182,10 +1182,12 @@ function rowsOf(type: ClassType, members: readonly ClassMember[]): Row[] {
 
 function getterRow(type: ClassType, getter: Getter | InternalFieldAccessor): Row {
   const isGetter = getter instanceof Getter;
-  const isAssignable = getter.hasSetter || (isGetter && (getter.writable || getter.ignoresAssignment));
+  const isAssignable = getter.hasSetter || (isGetter && (getter.writable || getter.hasLenientSetter));
+  const ignoresAssignment = isGetter && getter.ignoresAssignment === true;
   return {
     name: getter.name,
-    kind: isGetter && getter.looksLikeData ? "LIVE_DATA" : "ACCESSOR",
+    kind:
+      isGetter && getter.looksLikeData ? "LIVE_DATA" : ignoresAssignment ? "ACCESSOR_IGNORING_ASSIGNMENT" : "ACCESSOR",
     enumerable: getter.enumerable ?? type.enumerable,
     configurable: (isGetter ? getter.configurable : undefined) ?? type.configurable,
     function: getterName(type, getter),
@@ -1294,7 +1296,7 @@ function setterSource(type: ClassType, getter: Getter, elements: ElementFunction
     return bindgen_put_field(ctx, frame, &${classVariable(type)}, ${cString(getter.name)}, ${fieldOffset(type, getter.internalField!)});
 }
 `;
-  if (getter.ignoresAssignment)
+  if (getter.hasLenientSetter)
     return `${name}
 {
     return LK_UNDEFINED;

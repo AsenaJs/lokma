@@ -58,9 +58,13 @@ typedef enum LkUnit {
     LK_UNIT_STRUCTURED_CLONE,
     LK_UNIT_PLUGINS,
     LK_UNIT_HTTP,
+    LK_UNIT_MODULE_MOCK,
     LK_UNIT_HEAP_SNAPSHOT,
     LK_UNIT_PROCESS_ENV,
     LK_UNIT_MOCK,
+    LK_UNIT_TIMERS,
+    LK_UNIT_NODE_MODULE,
+    LK_UNIT_NATIVE_MODULES,
     LK_UNIT_COUNT,
 } LkUnit;
 
@@ -351,5 +355,8 @@ BunString lk_to_bun(JSContext *ctx, JSValueConst v);
 void lk_error_install(JSContext *ctx);
 JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message);
 LkValue lk_exception_value(LkValue v);
+/// The function that threw `error`, which has just been taken, and the place in it, counted from 1 and not remapped. The place
+/// is 0 in native code. False if nobody noted it. The function is borrowed.
+bool lk_error_throw_site(JSContext *ctx, JSValueConst error, JSValueConst *function, int *line, int *column);
 
 #endif

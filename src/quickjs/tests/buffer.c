@@ -1,5 +1,6 @@
 #include "harness.h"
 #include "../glue/buffer.c"
+#include "../glue/json.c"
 
 #include <pthread.h>
 
@@ -1210,6 +1211,10 @@ static void json_from_slices(void)
     slice = latin1("", 0);
     CHECK(EncodedSlice__toJSONObject(&slice, ctx) == LK_EMPTY);
     CHECK(threw("SyntaxError"));
+    slice = latin1("[1,]", 4);
+    CHECK(EncodedSlice__toJSONObject(&slice, ctx) == LK_EMPTY);
+    CHECK(threw("SyntaxError"));
+    CHECK(holds("thrown.message === 'JSON Parse error: Unexpected comma at the end of array expression'"));
     slice = latin1("1\0", 2);
     CHECK(EncodedSlice__toJSONObject(&slice, ctx) == LK_EMPTY);
     CHECK(threw("SyntaxError"));
@@ -1218,7 +1223,7 @@ static void json_from_slices(void)
     slice = latin1("1234", 4);
     CHECK(EncodedSlice__toJSONObject(&slice, ctx) == LK_EMPTY);
     CHECK(threw("Error"));
-    CHECK(holds("thrown.code === 'ERR_STRING_TOO_LONG' && thrown.message === 'Cannot parse a JSON string longer than 2147483647 characters'"));
+    CHECK(holds("thrown.code === 'ERR_STRING_TOO_LONG' && thrown.message === 'Cannot parse a JSON string longer than 1073741823 characters'"));
     slice = utf8("\"\xc3\xa9\"", 4);
     give("value", EncodedSlice__toJSONObject(&slice, ctx));
     CHECK(holds("value === '\\xe9'"));

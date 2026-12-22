@@ -861,7 +861,6 @@ function emitObjectLuts(ctx: Ctx): void {
     "bindings/ZigGlobalObject.lut.txt",
     "bindings/JSBuffer.cpp",
     "bindings/BunProcess.cpp",
-    "bindings/ProcessBindingHTTPParser.cpp",
     "modules/NodeModuleModule.cpp",
   ]) {
     const input = resolve(cfg.cwd, "src", "jsc", source);

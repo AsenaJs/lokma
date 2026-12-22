@@ -68,6 +68,11 @@ void JSC__VM__reportExtraMemory(JSRuntime *runtime_of_engine, size_t size)
     extra_memory += size;
 }
 
+void JSGlobalObject__throwOutOfMemoryError(JSContext *realm)
+{
+    JS_ThrowRangeError(realm, "Out of memory");
+}
+
 bool JSBuffer__isBuffer(JSContext *realm, LkValue value)
 {
     return false;
@@ -273,6 +278,11 @@ LkValue Bun__Bindgen__KeyPrototypeGetter__bits(JSContext *realm, LkValue self)
 }
 
 LkValue Bun__Bindgen__KeyPrototypeGetter__usage(JSContext *realm, LkValue self)
+{
+    return Bun__Bindgen__KeyPrototypeGetter__bits(realm, self);
+}
+
+LkValue Bun__Bindgen__KeyPrototypeGetter__fixed(JSContext *realm, LkValue self)
 {
     return Bun__Bindgen__KeyPrototypeGetter__bits(realm, self);
 }

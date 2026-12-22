@@ -104,6 +104,23 @@ fn throw(
     }
 }
 
+/// `throw new ERR_INVALID_ARG_VALUE(name, value, reason)`, where `name` is an argument.
+pub(crate) fn invalid_arg_value(
+    global: &JSGlobalObject,
+    name: &[u8],
+    value: JSValue,
+    reason: &[u8],
+) -> JsError {
+    throw(global, ErrorCode::INVALID_ARG_VALUE, |message| {
+        message.text(b"The argument '");
+        message.text(name);
+        message.text(b"' ");
+        message.text(reason);
+        message.text(b". Received ");
+        message.inspected(global, value)
+    })
+}
+
 /// Whether `expected` names no type, and reads as "must be an X".
 fn is_phrase(expected: &[u8]) -> bool {
     strings::contains_char(expected, b' ')
@@ -379,7 +396,7 @@ pub(crate) fn boolean(global: &JSGlobalObject, value: JSValue, name: Name<'_>) -
 }
 
 /// `Array.isArray()`: true for a proxy of an array, and an error for a revoked proxy.
-fn is_array_through_proxies(global: &JSGlobalObject, mut value: JSValue) -> JsResult<bool> {
+pub(crate) fn is_array_through_proxies(global: &JSGlobalObject, mut value: JSValue) -> JsResult<bool> {
     loop {
         if value.is_array() {
             return Ok(true);

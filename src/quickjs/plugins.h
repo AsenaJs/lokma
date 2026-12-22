@@ -22,6 +22,13 @@ JSValue lk_plugin_load(JSContext *ctx, const BunString *key, const BunString *ty
 /// `kind`. Returns what it was before: the loader puts that back when the specifier is resolved.
 bool lk_plugins_resolve_statement(JSContext *ctx, bool is_statement);
 
+/// The object from the name of each virtual module and of each mocked one to its function or mock. It has no prototype,
+/// and no script may see it. The caller owns the value. `JS_UNDEFINED` if there is none and `makes_it` is false.
+JSValue lk_plugins_virtual_modules(JSContext *ctx, bool makes_it);
+
+/// Notes that a mock is registered under a path that only `./` or `../` from a file leads to.
+void lk_plugins_look_up_relative_names(JSContext *ctx);
+
 /// Forgets every plugin of the realm: `Bun.plugin.clearAll()`, and the end of a test file under `--isolate`.
 void lk_plugins_clear(JSContext *ctx);
 
