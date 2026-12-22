@@ -274,7 +274,7 @@ describe("what the classes of node:crypto use", () => {
     expect(child.receiver).toBe(child);
   });
 
-  it("call without new runs the function that rustName names", () => {
+  it("call without new makes an instance of the class", () => {
     const key = Key(4);
     expect(Object.getPrototypeOf(key)).toBe(Key.prototype);
     expect([key.bits, new Key(4).bits]).toEqual([8, 4]);
