@@ -5,7 +5,7 @@
 use core::ffi::{CStr, c_char};
 
 use bun_core::fmt::NodeNumber;
-use bun_core::{String, strings};
+use bun_core::{EncodedSlice, String, strings};
 
 use crate::bindgen::{self, JsLocal, JsScope};
 use crate::js_value::ProxyField;
@@ -735,9 +735,7 @@ pub(crate) fn validate_one_of<'a>(
         let values = Name::Literal(b"values");
         return Err(invalid_arg_type(global, values, b"Array", one_of).into());
     }
-    let length = one_of.get_length(global)?;
-    let length = u32::try_from(length).unwrap_or(u32::MAX);
-    for index in 0..length {
+    for index in 0..array_length(global, one_of)? {
         let element = one_of.get_index(global, index)?;
         if element == value || same_value_zero(global, value, element)? {
             return Ok(());
@@ -751,6 +749,7 @@ pub(crate) fn validate_one_of<'a>(
         message.text(b" '");
         message.string(&name);
         message.text(b"' must be one of: ");
+        let length = array_length(global, one_of)?;
         for index in 0..length {
             let element = one_of.get_index(global, index)?;
             if element.is_string_literal() {
@@ -768,6 +767,12 @@ pub(crate) fn validate_one_of<'a>(
         message.inspected(global, value)
     })
     .into())
+}
+
+/// The length of an array, which a getter of an element can change.
+fn array_length(global: &JSGlobalObject, array: JSValue) -> JsResult<u32> {
+    let length = array.get_length(global)?;
+    Ok(u32::try_from(length).unwrap_or(u32::MAX))
 }
 
 fn same_value_zero(global: &JSGlobalObject, a: JSValue, b: JSValue) -> JsResult<bool> {
@@ -812,8 +817,9 @@ pub(crate) fn validate_encoding<'a>(
         return Ok(());
     }
     let name = encoding.to_bun_string(cx.global())?;
-    let name = name.to_utf8();
-    if !(name.eq_ignore_ascii_case(b"hex") || name.eq_ignore_ascii_case(b"hex\0")) {
+    let name = name.to_encoded_slice();
+    let is = |spelling: &[u8]| name.eq_ignore_ascii_case(EncodedSlice::latin1(spelling));
+    if !(is(b"hex") || is(b"hex\0")) {
         return Ok(());
     }
     let length = hex_data_length(cx, data)?;

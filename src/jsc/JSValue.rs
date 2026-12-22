@@ -1258,9 +1258,12 @@ impl JSValue {
             JSC__JSValue__hasOwnPropertyValue(self, global, key)
         })
     }
-    /// `key in self`, which calls no getter. `self` **must** be an object.
+    /// `key in self`, which calls no getter. `false` if `self` is no object.
     #[track_caller]
     pub fn has_property_value(self, global: &JSGlobalObject, key: JSValue) -> JsResult<bool> {
+        if !self.is_object() {
+            return Ok(false);
+        }
         host_fn::from_js_host_call_generic(global, || {
             JSC__JSValue__hasPropertyValue(self, global, key)
         })
