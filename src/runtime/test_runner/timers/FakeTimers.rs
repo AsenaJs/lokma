@@ -730,7 +730,7 @@ impl FakeTimers {
         if self.active.get() {
             self.forget_installation(global);
         }
-        JSMock__setOverridenDateNow(global, f64::NAN);
+        mock::set_overriden_date_now(global, f64::NAN);
         self.replaced.take();
         self.originals.clear();
         self.ticks.take();
