@@ -103,20 +103,20 @@ LkValue createJSDOMFileConstructor(JSContext *ctx);
 /// value, `A(name, flags, create)` one that another entry or this file declares, `O(name, flags, object)` an object of
 /// the realm, `C(name, flags)` the class that bindgen gives with `get<name>Constructor`.
 #define VM_GLOBALS(F, S, V, A, O, C)                                           \
-    F(addEventListener, 2, jsAddEventListener)                                 \
-    F(alert, 1, jsAlert)                                                       \
-    F(atob, 1, jsAtob)                                                         \
+    F(addEventListener, 2, bindgen_GlobalScope_jsAddEventListener)             \
+    F(alert, 1, bindgen_Prompt_jsAlert)                                        \
+    F(atob, 1, bindgen_TextObject_jsAtob)                                      \
     S(btoa, 1, vm_btoa)                                                        \
     F(clearImmediate, 1, functionClearImmediate)                               \
     F(clearInterval, 1, functionClearInterval)                                 \
     F(clearTimeout, 1, functionClearTimeout)                                   \
-    F(confirm, 1, jsConfirm)                                                   \
-    F(dispatchEvent, 1, jsDispatchEvent)                                       \
+    F(confirm, 1, bindgen_Prompt_jsConfirm)                                    \
+    F(dispatchEvent, 1, bindgen_GlobalScope_jsDispatchEvent)                   \
     V(fetch, VM_CALLABLE, constructBunFetchObject)                             \
-    F(postMessage, 1, jsPostMessage)                                           \
-    F(prompt, 1, jsPrompt)                                                     \
+    F(postMessage, 1, bindgen_Worker_jsPostMessage)                            \
+    F(prompt, 1, bindgen_Prompt_jsPrompt)                                      \
     S(queueMicrotask, 1, vm_queue_microtask)                                   \
-    F(removeEventListener, 2, jsRemoveEventListener)                           \
+    F(removeEventListener, 2, bindgen_GlobalScope_jsRemoveEventListener)       \
     S(reportError, 1, vm_report_error)                                         \
     V(setImmediate, VM_CALLABLE, createSetImmediateFunction)                   \
     V(setInterval, VM_CALLABLE, createSetIntervalFunction)                     \
@@ -847,6 +847,14 @@ static VmRealm *vm_realm(JSContext *ctx)
     realm->serial = ++vm_runtime(ctx->rt)->last_serial;
     realm->ctx = ctx;
     return realm;
+}
+
+/// Whether `name` is a lazy property of `object` whose value exists, so that a read of it runs nothing.
+bool lk_lazy_is_made(JSContext *ctx, JSValueConst object, JSAtom name)
+{
+    VmHolder *holder = vm_holder(ctx->rt, object);
+    VmSlot *slot = holder ? vm_slot(holder, name) : NULL;
+    return slot && slot->state == VM_SLOT_MADE;
 }
 
 int lk_lazy_define(JSContext *ctx, JSValueConst object, const LkLazyProperty *properties, uint32_t count)

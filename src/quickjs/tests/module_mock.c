@@ -410,6 +410,21 @@ static void a_factory_gets_the_original_when_files_arrive_later(void)
     end();
 }
 
+static void a_namespace_of_a_builtin_that_nobody_has_read(void)
+{
+    begin();
+    file("/app/files.js", ESM, "export * as fs from 'node:fs'; import * as all from 'node:fs'; export { all }");
+    CHECK(run("const { fs, all } = await import('./files.js'); log.push(fs === all, fs.readFile());"
+              "mockModule('node:fs', () => ({ readFile: () => 'mock' })); log.push(fs.readFile(), (await import('node:fs')).readFile());"
+              "vi.unmock('node:fs'); log.push(all.readFile())"));
+    CHECK(holds("log.join() === 'true,read,mock,mock,read'"));
+    end();
+    begin();
+    CHECK(run("const all = await import('node:fs'); mockModule('node:fs', () => ({ readFile: () => 'mock' })); log.push(all.readFile()); vi.unmock('node:fs'); log.push(all.readFile())"));
+    CHECK(holds("log.join() === 'mock,read'"));
+    end();
+}
+
 static void a_circle_is_reported(void)
 {
     begin();
@@ -939,6 +954,7 @@ RUN_TESTS(
     { "a factory gets the original of its own module", a_factory_gets_the_original_of_its_own_module },
     { "what a factory loads does not keep the original", what_a_factory_loads_does_not_keep_the_original },
     { "a factory gets the original when files arrive later", a_factory_gets_the_original_when_files_arrive_later },
+    { "a namespace of a builtin that nobody has read", a_namespace_of_a_builtin_that_nobody_has_read },
     { "a circle is reported", a_circle_is_reported },
     { "mocks end with the test file", mocks_end_with_the_test_file },
     { "waits for modules that are still loading", waits_for_modules_that_are_still_loading },

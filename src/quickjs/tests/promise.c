@@ -927,6 +927,27 @@ static void graph_entered(JSContext *realm, LkValue async_context)
     entered_contexts++;
 }
 
+static bool graph_takes_exception(JSContext *realm, LkValue error)
+{
+    return error == LK_TRUE;
+}
+
+static bool graph_takes_rejection(JSContext *realm, LkValue reason, LkValue owner)
+{
+    return reason == LK_TRUE && owner == LK_FALSE;
+}
+
+static void no_error_belongs_to_a_graph_that_nobody_made(void)
+{
+    CHECK(!Bun__ModuleGraph__handleUncaughtException(ctx, LK_TRUE));
+    CHECK(!Bun__ModuleGraph__handleUnhandledRejection(ctx, LK_TRUE, LK_FALSE));
+    CHECK(Bun__ModuleGraph__rejecting(ctx) == LK_NULL);
+    js("setContext('kept')");
+    CHECK(Bun__ModuleGraph__leaveEnteredContexts(ctx) == LK_EMPTY && !JS_HasException(ctx));
+    CHECK(holds("getContext() === 'kept'"));
+    js("setContext(undefined)");
+}
+
 static void asks_the_module_graph(void)
 {
     static const LkModuleGraphHooks hooks = {
@@ -936,8 +957,18 @@ static void asks_the_module_graph(void)
         .context_at_event_loop = graph_at_event_loop,
         .is_stopped = graph_stopped,
         .entered = graph_entered,
+        .handle_uncaught_exception = graph_takes_exception,
+        .handle_unhandled_rejection = graph_takes_rejection,
     };
     lk_promise_set_module_graph_hooks(rt, &hooks);
+    CHECK(Bun__ModuleGraph__handleUncaughtException(ctx, LK_TRUE) && !Bun__ModuleGraph__handleUncaughtException(ctx, LK_NULL));
+    CHECK(Bun__ModuleGraph__handleUnhandledRejection(ctx, LK_TRUE, LK_FALSE) && !Bun__ModuleGraph__handleUnhandledRejection(ctx, LK_TRUE, LK_NULL));
+    give("owner", Bun__ModuleGraph__rejecting(ctx));
+    CHECK(holds("owner === 'owner'"));
+    js("setContext('inside')");
+    give("entered", Bun__ModuleGraph__leaveEnteredContexts(ctx));
+    CHECK(holds("entered === 'loop' && getContext() === undefined") && entered_contexts == 1);
+    entered_contexts = 0;
     LkValue callback = js("(() => { note(getContext()); return 1 })");
     CHECK(AsyncContextFrame__withGraphContextIfNeeded(ctx, callback) == callback);
     graph = js("'graph'");
@@ -1060,5 +1091,6 @@ RUN_TESTS({ "set up", set_up },
     { "enters and leaves", enters_and_leaves },
     { "await keeps the context", await_keeps_the_context },
     { "asks the module graph", asks_the_module_graph },
+    { "no error belongs to a graph that nobody made", no_error_belongs_to_a_graph_that_nobody_made },
     { "runs and deletes tasks", runs_and_deletes_tasks },
     { "what is left at exit is let go", what_is_left_at_exit_is_let_go })

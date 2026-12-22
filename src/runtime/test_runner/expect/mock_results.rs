@@ -74,7 +74,7 @@ impl<'a> Results<'a> {
     #[optimize(size)]
     fn of(m: &Matcher<'a>, mock: JSValue, kind: Kind) -> JsResult<Self> {
         let global = m.global;
-        let mut entries = bun_jsc::cpp::JSMockFunction__getReturns(global, mock)?;
+        let mut entries = crate::test_runner::mock::returns_of(global, mock)?;
         if !entries.is_array() {
             return Err(mock::throw_not_a_mock(global, "", mock));
         }
