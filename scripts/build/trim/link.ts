@@ -72,6 +72,8 @@ export interface Arguments {
   featuresPath: string;
   builtinUsesPath: string;
   demangler: string | undefined;
+  /** The minimum sizes in `src/trim/features` were measured with JavaScriptCore. */
+  withoutMinimums?: true | undefined;
   command: string[];
 }
 
@@ -82,8 +84,9 @@ export const builtinModulesHeaderBytes = 48;
 
 const usage =
   "usage: link.ts <work directory> <features.json> <builtin-uses.json> " +
-  "[--demangler=<llvm-cxxfilt>] -- <link command>";
+  "[--demangler=<llvm-cxxfilt>] [--without-minimums] -- <link command>";
 const demanglerOption = "--demangler=";
+const withoutMinimumsOption = "--without-minimums";
 const responseFileArgument = /^((?:\/clang:)?-Wl,)?@(.*)$/;
 const rangeCountMargin = 1.25;
 const maxListedOutputs = 8;
@@ -117,8 +120,10 @@ export function parseArguments(argv: string[]): Arguments {
   if (separator < 0) throw new BuildError(usage);
   const positional: string[] = [];
   let demangler: string | undefined;
+  let withoutMinimums: true | undefined;
   for (const word of argv.slice(2, separator)) {
     if (!word.startsWith("--")) positional.push(word);
+    else if (word === withoutMinimumsOption) withoutMinimums = true;
     else if (word.startsWith(demanglerOption) && word.length > demanglerOption.length) {
       demangler = word.slice(demanglerOption.length);
     } else throw new BuildError(`unknown option ${word}\n${usage}`);
@@ -126,7 +131,7 @@ export function parseArguments(argv: string[]): Arguments {
   const command = argv.slice(separator + 1);
   if (positional.length !== 3 || command.length === 0) throw new BuildError(usage);
   const [work, featuresPath, builtinUsesPath] = positional as [string, string, string];
-  return { work, featuresPath, builtinUsesPath, demangler, command };
+  return { work, featuresPath, builtinUsesPath, demangler, withoutMinimums, command };
 }
 
 interface ResponseFileLine {
@@ -702,12 +707,17 @@ export function printSummary(layout: Layout, { model, uses, format, stopwatch }:
   console.log(`the trimmable link took ${stopwatch.describe()}`);
 }
 
+export function modelWithoutMinimums(model: FeatureModel): FeatureModel {
+  return { ...model, features: model.features.map(feature => ({ ...feature, minimumBytes: {} })) };
+}
+
 function main(): void {
   try {
     const stopwatch = new Stopwatch();
     const arguments_ = parseArguments(process.argv);
     const { demangler } = arguments_;
-    const model = readFeatureModel(arguments_.featuresPath);
+    const written = readFeatureModel(arguments_.featuresPath);
+    const model = arguments_.withoutMinimums ? modelWithoutMinimums(written) : written;
     const uses = readBuiltinUses(arguments_.builtinUsesPath);
     checkBuiltinUses(uses, model, arguments_.builtinUsesPath);
     const { linker, format: objectFormat } = createLinker(arguments_);

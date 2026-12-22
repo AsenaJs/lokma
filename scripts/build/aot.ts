@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { codegenTarget, crateOf, generate, shJoin, typesOnlySchemas, type Ctx } from "./codegen.ts";
 import type { CodegenFields } from "./config.ts";
 import { assert } from "./error.ts";
+import { serializeBuiltinUses } from "./trim/builtin-uses.ts";
 
 export interface EngineSources {
   /** `Source/JavaScriptCore` of the checkout this graph compiles. Undefined when it links a prebuilt WebKit. */
@@ -251,7 +252,10 @@ export function emitAotCodegen(ctx: Ctx): void {
   emitRemovableFeatures(ctx);
   if (ctx.engine === undefined) return;
   emitAotSchema(ctx);
-  if (ctx.cfg.engine === "quickjs") return;
+  if (ctx.cfg.engine === "quickjs") {
+    ctx.n.file(builtinUsesJson(ctx.cfg), serializeBuiltinUses({ entries: [] }));
+    return;
+  }
   emitBuiltinsTable(ctx);
   emitBuiltinSources(ctx);
 }
