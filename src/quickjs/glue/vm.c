@@ -70,6 +70,7 @@ void lk_error_install(JSContext *ctx);
 void lk_atomics_install(JSRuntime *rt);
 
 bool json_install(JSContext *ctx);
+bool collation_install(JSContext *ctx);
 
 void lk_module_install(JSContext *ctx);
 void lk_module_clear(JSContext *ctx);
@@ -2171,7 +2172,7 @@ static JSContext *vm_create_realm(JSRuntime *rt, uint32_t identifier)
     realm->dom_context = Bun__Bindgen__DomContextNative__createForRealm(ctx, identifier);
     if (!vm_runtime(rt)->realm)
         vm_runtime(rt)->realm = ctx;
-    if (!json_install(ctx) || !vm_remove_engine_globals(ctx) || !vm_keep_weak_ref_targets(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx))
+    if (!json_install(ctx) || !collation_install(ctx) || !vm_remove_engine_globals(ctx) || !vm_keep_weak_ref_targets(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx))
         vm_give_up(ctx, "set up the JavaScript global object");
     lk_error_install(ctx);
     lk_module_install(ctx);

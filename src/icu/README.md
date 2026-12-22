@@ -17,12 +17,17 @@ WebKit without `BUN_ICU_ROOT`.
 ## With quickjs-ng
 
 There is no data package, so everything that opens an item of it fails, unless `ICU_DATA` names one. What works is what
-is compiled in: domain names, case mapping, NFC and NFD, and the properties of characters. Nothing of the rest is linked
+is compiled in: domain names, case mapping, NFC and NFD, collation in the root locale, and the properties of characters. Nothing of the rest is linked
 as long as nobody calls it. Whether a character is a mark is asked of the engine
 (`sys/engine.rs`), because `uprops.icu` has 171 KB.
 
 The files `data/*.zst` are items as ICU has them, compressed with `zstd --ultra -22 --no-check`. They are decompressed at
 the first use (`compiled_in_frame!`), and `ICU_DATA` does not replace them.
+
+`bun_collation.rs` compares texts, for `bun_core` and for `localeCompare`. `ucadata.icu` is `coll/ucadata.icu` of ICU
+79, 170 KB compressed and 602 KB at run time. `ucol-search.icu` is the `%%CollationBin` of the collation "search" in
+`coll/root.res`, 1 KB. The tables of other languages, and the root collations "emoji" (9 KB) and "eor" (3 KB), are not
+compiled in.
 
 ## When a caller changes
 

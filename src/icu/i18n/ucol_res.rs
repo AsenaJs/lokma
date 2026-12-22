@@ -2,7 +2,8 @@
 
 use crate::common::cstring::until_nul;
 use crate::common::locid::Locale;
-use crate::common::memory::{try_cstring, try_push, try_shared};
+use crate::common::memory::{set_oom, try_cstring, try_push, try_shared};
+use crate::common::udata::{self, compiled_in_frame};
 use crate::common::resource::{ResourceSink, ResourceValue};
 use crate::common::uenum::{Item, StringEnumeration};
 use crate::common::uinvchar::{append_invariant_chars, invariant_prefix};
@@ -45,9 +46,19 @@ pub(crate) fn has_keywords(locale: &Locale) -> bool {
     locale.get_name().len() != locale.get_base_name().len()
 }
 
-pub(crate) fn load_tailoring(locale: &Locale) -> LoadResult {
+pub(crate) fn root() -> Result<&'static Arc<CollationTailoring>, UErrorCode> {
     static ROOT: OnceBox<LoadResult> = OnceBox::new();
-    let root = ROOT.get_or_init_caching_err(|| try_shared(collationdatareader::load_root()?))?;
+    ROOT.get_or_init_caching_err(|| try_shared(collationdatareader::load_root()?))
+}
+
+/// The collation "search" of the root locale: the `%%CollationBin` of it in `coll/root.res`, which is compiled in.
+pub(crate) fn load_root_search() -> LoadResult {
+    let item = udata::decompress_frame(compiled_in_frame!("ucol-search.icu.zst")).map_err(set_oom)?;
+    try_shared(collationdatareader::read_tailoring(root()?, item)?)
+}
+
+pub(crate) fn load_tailoring(locale: &Locale) -> LoadResult {
+    let root = root()?;
     if matches!(locale.get_name(), b"" | ROOT_LOCALE_NAME) {
         return Ok(Arc::clone(root));
     }

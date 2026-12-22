@@ -754,6 +754,11 @@ void lk_error_install(JSContext *ctx)
 {
 }
 
+bool collation_install(JSContext *ctx)
+{
+    return true;
+}
+
 bool json_install(JSContext *ctx)
 {
     return true;
