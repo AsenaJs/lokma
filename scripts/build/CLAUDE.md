@@ -146,6 +146,7 @@ Tables: `cpuTargetFlags` (`-march`/`-mcpu`/`-mtune`), `globalFlags` (bun + all d
 - `deps/quickjs.ts` compiles `src/quickjs/lokma.c`, one translation unit with the engine, and writes the `units.h` that it includes from the files in `src/quickjs/glue/`.
 - C and C++ see `LOKMA_QUICKJS`. `root.h` then stands for `engine_free.h`: the platform macros and the assertions, no JavaScriptCore and no WTF. Compiled are the files that `engineFreeCxx` in `scripts/glob-sources.ts` names. The generated C++ is not. There is no precompiled header.
 - Rust sees `cfg(bun_engine_quickjs)`. `bun_aot`, `bun_icu` and `bun_icu_data` are not in the crate graph.
+- `deps/simdutf.ts` is the simdutf that WebKit has inside of it, in the same version.
 - The one thing that comes from WebKit is `bun-webkit-aot-sources.tar.gz` (`deps/aot-sources.ts`): the generator of `aot_schema_interface.rs`, which `bun_aot_interface` includes.
 - `engine-stubs.ts` links once without an output that is kept, reads the undefined symbols from what the linker prints, and writes `engine-stubs.c`: a weak function for each of them, which prints its name and aborts. A real definition replaces its stub by existing. A missing variable fails the build, since nothing can stand in for it.
 - `bun run quickjs:missing` prints how many are left, `bun run quickjs:missing:list` lists them by porting unit. Both read `missing-functions.tsv` in the build directory (`--build-dir=<dir>`).

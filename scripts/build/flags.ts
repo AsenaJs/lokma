@@ -1654,6 +1654,11 @@ export const linkerFlags: Flag[] = [
     desc: "Export list + version script",
   },
   {
+    flag: "-Wl,--undefined-version",
+    when: c => (c.linux || c.freebsd) && c.engine === "quickjs",
+    desc: "The version script names functions for native addons that have no counterpart on quickjs-ng yet",
+  },
+  {
     flag: c => `-Wl,--version-script=${libcFunctionsScriptPath(c)}`,
     when: definesLibcFunctions,
     desc: "Export the functions of libc that the executable defines, without a version",

@@ -3539,6 +3539,7 @@ mod v8_api {
         pub(super) fn _ZNK2v812ScriptOrigin12SourceMapUrlEv() -> *mut c_void;
         pub(super) fn _ZNK2v812ScriptOrigin21GetHostDefinedOptionsEv() -> *mut c_void;
         pub(super) fn _ZNK2v812ScriptOrigin7OptionsEv() -> *mut c_void;
+        #[cfg(not(bun_engine_quickjs))]
         pub(super) static _ZN2v88Function19kLineOffsetNotFoundE: i32;
         pub(super) fn _ZN2v87Context6GlobalEv() -> *mut c_void;
         pub(super) fn _ZNK2v86Object18InternalFieldCountEv() -> *mut c_void;
@@ -4482,6 +4483,7 @@ pub(crate) fn fix_dead_code_elimination() {
             _ZN2v83Map6DeleteENS_5LocalINS_7ContextEEENS1_INS_5ValueEEE,
         );
         // Data symbol: keep_symbols! only takes function paths.
+        #[cfg(not(bun_engine_quickjs))]
         ::core::hint::black_box(&raw const _ZN2v88Function19kLineOffsetNotFoundE);
     }
     #[cfg(windows)]

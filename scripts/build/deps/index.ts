@@ -20,6 +20,7 @@ import { lsquic } from "./lsquic.ts";
 import { nodejsHeaders } from "./nodejs-headers.ts";
 import { quickjs } from "./quickjs.ts";
 import { rustArgon2 } from "./rust-argon2.ts";
+import { simdutf } from "./simdutf.ts";
 import { sqlite } from "./sqlite.ts";
 import { tinycc } from "./tinycc.ts";
 import { webkit } from "./webkit.ts";
@@ -45,6 +46,7 @@ export const allDeps: readonly Dependency[] = [
   // a DirectBuild dep its .o files go straight on the link line so static
   // link order doesn't apply.
   lsquic,
+  simdutf,
   quickjs,
   // WebKit LAST in link order — WTF/JSC provide symbols that everything
   // above might reference (via JavaScriptCore types in headers).
@@ -62,6 +64,7 @@ export {
   nodejsHeaders,
   quickjs,
   rustArgon2,
+  simdutf,
   sqlite,
   tinycc,
   webkit,

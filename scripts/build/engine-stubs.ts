@@ -122,12 +122,27 @@ function unitsOfSymbols(directory: string): Map<string, string> {
   return units;
 }
 
+const unitsByPrefix: readonly (readonly [prefix: string, unit: string])[] = [
+  ["Bun__Bindgen__", "bindgen"],
+  ["_ZN2v8", "v8-api"],
+  ["_ZNK2v8", "v8-api"],
+  ["_ZN4node", "v8-api"],
+  ["_ZN3uWS", "http"],
+  ["simdutf__", "services"],
+  ["Bun__AOT__", "(goes with the ahead-of-time compiler)"],
+  ["bun_aot_interface.", "(goes with the ahead-of-time compiler)"],
+];
+
+function unitOf(symbol: string, units: ReadonlyMap<string, string>): string {
+  return units.get(symbol) ?? unitsByPrefix.find(([prefix]) => symbol.startsWith(prefix))?.[1] ?? "(no unit)";
+}
+
 function list(args: string[]): void {
   const directory =
     option(args, "units") ?? join(process.env.LOKMA ?? "/home/libir/Desktop/lokma", "inventory", "units");
   assert(existsSync(directory), `${directory} does not exist`, { hint: "Pass --units=<the folder inventory/units>" });
   const units = unitsOfSymbols(directory);
-  const byUnit = Map.groupBy(readMissing(args), ({ symbol }) => units.get(symbol) ?? "(no unit)");
+  const byUnit = Map.groupBy(readMissing(args), ({ symbol }) => unitOf(symbol, units));
   const only = option(args, "unit");
   const shown = [...byUnit]
     .filter(([unit]) => only === undefined || unit === only)

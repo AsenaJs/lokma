@@ -483,7 +483,7 @@ export function strippedExpectations(cfg: Config): (Omit<BinaryExpectations, "el
 }
 
 const symbolsOfWebKit = [
-  ...["3JSC", "3WTF", "7WebCore", "7bmalloc"].map(name => `*${name}*`),
+  ...["3JSC", "3WTF", "7WebCore", "7bmalloc"].map(name => `_Z*${name}*`),
   ...[
     "bmalloc_",
     "pas_",

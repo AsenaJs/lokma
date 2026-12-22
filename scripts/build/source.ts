@@ -379,6 +379,7 @@ export type DepName =
   | "nodejs"
   | "quickjs"
   | "rust-argon2"
+  | "simdutf"
   | "sqlite"
   | "tinycc";
 

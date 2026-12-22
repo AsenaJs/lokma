@@ -361,14 +361,12 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
   // input: `.incbin` is opaque to depfiles, and the `.S` itself rarely changes.
   // cFlagsFull carries --target/--sysroot/-march so a cross-compile's
   // preprocessor picks the right __APPLE__/_WIN32 branch and object format.
-  if (cfg.engine !== "quickjs") {
-    cObjects.push(
-      cc(n, cfg, codegen.internalModulesAsm, {
-        flags: cFlagsFull,
-        implicitInputs: [codegen.internalModulesBin],
-      }),
-    );
-  }
+  cObjects.push(
+    cc(n, cfg, codegen.internalModulesAsm, {
+      flags: cFlagsFull,
+      implicitInputs: [codegen.internalModulesBin],
+    }),
+  );
   if (codegen.builtinSourcesArchive !== undefined) {
     cObjects.push(
       cc(n, cfg, resolve(cfg.cwd, "src", "builtin_sources", "archive.S"), {
