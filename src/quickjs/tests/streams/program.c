@@ -39,6 +39,10 @@ bool Bun__VM__takeTerminationOutsideScript(JSContext *asked)
     return false;
 }
 
+void lk_module_forget_file_context(JSContext *asked)
+{
+}
+
 void Bun__NativePromiseContext__destroy(void *native, uint8_t tag)
 {
     abort();

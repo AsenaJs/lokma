@@ -159,9 +159,9 @@ unsafe extern "C" {
     ) -> JSValue;
 }
 
-/// For `JSONRowsToJS.cpp`: a UTF-8 tape string that strict UTF-8 decoding
-/// rejected, i.e. WTF-8 carrying a lone surrogate from a JSON `\uD800`-style
-/// escape. Decoded the way every other WTF-8 string in the runtime is.
+/// For `src/quickjs/glue/json_rows.c`: a UTF-8 tape string that is not ASCII. It
+/// can be WTF-8 carrying a lone surrogate from a JSON `\uD800`-style escape.
+/// Decoded the way every other WTF-8 string in the runtime is.
 #[unsafe(no_mangle)]
 extern "C" fn Bun__JSONRows__wtf8ToJS(global: &JSGlobalObject, bytes: FfiSlice<'_>) -> JSValue {
     match utf8_bytes_to_js(bytes.as_slice(), global) {

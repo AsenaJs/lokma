@@ -115,7 +115,7 @@ export default b.declarations(
   }),
   // The function is called ttySetMode, so only its native code tells that it is this one.
   b.extend(`${ttyFunctions}.setRawMode`, {
-    functionObjectCode: { symbol: "Bun::jsTTYSetMode", header: "ProcessBindingTTYWrap.h" },
+    functionObjectCode: { symbol: "jsTTYSetMode", header: "GeneratedNodeTTY.h" },
     length: 0,
   }),
 

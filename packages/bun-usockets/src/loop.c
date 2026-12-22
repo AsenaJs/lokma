@@ -708,6 +708,7 @@ void us_loop_run_bun_tick(struct us_loop_t *loop, const struct timespec* timeout
     /* `now_ns` is the reading the JS side took to pick `timeout`
      * (timer::All::get_timeout), reused here to rate-limit the idle sweep; 0
      * if it had none to share. */
+#ifndef LOKMA_QUICKJS
     int released_heap_access = 0;
     if (will_idle_inside_event_loop && loop->data.jsc_vm) {
         static const struct timespec no_wait = {0, 0};
@@ -715,6 +716,7 @@ void us_loop_run_bun_tick(struct us_loop_t *loop, const struct timespec* timeout
         /* A finalizer can have queued a task, closed a socket or set a timeout. */
         wait_ns = us_internal_next_wakeup_ns(loop, queued_task ? &no_wait : timeout, &wait_start_ns);
     }
+#endif
     const uint32_t idle_sweeps = us_internal_idle_sweeps(loop);
 
     /* Must come after everything that can change a poll. */
@@ -748,8 +750,10 @@ void us_loop_run_bun_tick(struct us_loop_t *loop, const struct timespec* timeout
     if (idle_sweeps)
         us_internal_skip_idle_sweeps(loop, idle_sweeps, wait_start_ns + wait_ns);
     /* Before anything touches the JS heap again (this may run a finished collection's epilogue, i.e. destructors). */
+#ifndef LOKMA_QUICKJS
     if (released_heap_access)
         Bun__JSC_acquireHeapAccessAfterWait(loop->data.jsc_vm);
+#endif
 
     us_internal_loop_dispatch(loop);
     us_internal_sweep_if_due(loop, idle_sweeps);

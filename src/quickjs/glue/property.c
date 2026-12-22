@@ -1839,3 +1839,27 @@ LkValue JSC__CompiledObject__tryCopy(LkValue source, JSContext *ctx, bool only_i
 void JSC__CompiledObject__rememberStructureOfCopy(LkValue source, JSContext *ctx, LkValue copy)
 {
 }
+
+/// `getOwnNonIndexProperties` of Node, with its `PropertyFilter`: the own keys of an object that are no index.
+LkValue jsFunctionGetOwnNonIndexProperties(JSContext *ctx, LkCallFrame *frame)
+{
+    enum { ONLY_ENUMERABLE = 1 << 1, SKIP_STRINGS = 1 << 3, SKIP_SYMBOLS = 1 << 4 };
+    LkValue object = lk_own(ctx, JS_ToObject(ctx, frame->argc > 0 ? lk_decode(frame->argv[0]) : JS_UNDEFINED));
+    int32_t filter;
+    if (object == LK_EMPTY || JS_ToInt32(ctx, &filter, frame->argc > 1 ? lk_decode(frame->argv[1]) : JS_UNDEFINED) < 0)
+        return LK_EMPTY;
+    int flags = (filter & SKIP_STRINGS ? 0 : JS_GPN_STRING_MASK) | (filter & SKIP_SYMBOLS ? 0 : JS_GPN_SYMBOL_MASK)
+        | (filter & ONLY_ENUMERABLE ? JS_GPN_ENUM_ONLY : 0);
+    JSValue keys = JS_NewArray(ctx);
+    if (JS_IsException(keys) || !(flags & (JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK)))
+        return lk_own(ctx, keys);
+    PropertyList list = { 0 };
+    bool succeeded = property_collect_own(ctx, &list, lk_decode(object), flags, true, false) == 0;
+    for (uint32_t i = 0; i < list.length && succeeded; i++)
+        succeeded = JS_DefinePropertyValueUint32(ctx, keys, i, JS_AtomToValue(ctx, list.atoms[i]), JS_PROP_C_W_E) >= 0;
+    property_list_free(ctx, &list);
+    if (succeeded)
+        return lk_own(ctx, keys);
+    JS_FreeValue(ctx, keys);
+    return LK_EMPTY;
+}
