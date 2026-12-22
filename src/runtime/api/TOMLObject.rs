@@ -163,7 +163,7 @@ impl Stringifier {
         if value.is_array() {
             // An array becomes [[key]] sections when it is non-empty and
             // every element is a plain object; otherwise it is inline.
-            let mut iter = value.array_iterator(global)?;
+            let mut iter = value.array_iterator(global)?.with_item_scopes();
             if iter.len == 0 {
                 return Ok(Layout::Keyval);
             }
@@ -212,7 +212,8 @@ impl Stringifier {
         };
 
         // Pass 1: keyvals.
-        let iter = jsc::JSPropertyIterator::init(global, table.to_object(global)?, iter_options)?;
+        let iter = jsc::JSPropertyIterator::init(global, table.to_object(global)?, iter_options)?
+            .with_item_scopes();
         while let Some((prop_name, prop_value)) = iter.next()? {
             let value = prop_value.unwrap_boxed_primitive(global)?;
             if value.is_null() {
@@ -236,7 +237,8 @@ impl Stringifier {
 
         // Pass 2: sections. Values are re-read; an array-of-tables element
         // that is no longer a plain object during emission gets an error.
-        let iter = jsc::JSPropertyIterator::init(global, table.to_object(global)?, iter_options)?;
+        let iter = jsc::JSPropertyIterator::init(global, table.to_object(global)?, iter_options)?
+            .with_item_scopes();
         while let Some((prop_name, prop_value)) = iter.next()? {
             let value = prop_value.unwrap_boxed_primitive(global)?;
             match self.layout_of(global, value)? {
@@ -258,7 +260,7 @@ impl Stringifier {
                         parent: path,
                         key: &prop_name,
                     };
-                    let mut items = value.array_iterator(global)?;
+                    let mut items = value.array_iterator(global)?.with_item_scopes();
                     while let Some(item) = items.next()? {
                         let item = item.unwrap_boxed_primitive(global)?;
                         if !item.is_object()
@@ -334,7 +336,7 @@ impl Stringifier {
         if value.is_array() {
             self.mark_visiting(global, value)?;
             self.builder.append_lchar(b'[');
-            let mut iter = value.array_iterator(global)?;
+            let mut iter = value.array_iterator(global)?.with_item_scopes();
             let mut first = true;
             while let Some(item) = iter.next()? {
                 if !first {
@@ -362,7 +364,8 @@ impl Stringifier {
                 include_value: true,
                 ..Default::default()
             },
-        )?;
+        )?
+        .with_item_scopes();
         let mut first = true;
         while let Some((prop_name, value)) = iter.next()? {
             let prop_value = value.unwrap_boxed_primitive(global)?;
