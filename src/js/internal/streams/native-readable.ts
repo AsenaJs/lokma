@@ -7,7 +7,7 @@
 // to which it will take this path.
 const Readable = require("internal/streams/readable");
 const transferToNativeReadable: (stream: ReadableStream) => NativePtr | undefined = $newCppFunction(
-  "streams/BunStreamConsumers.cpp",
+  "glue/streams_bun.c",
   "jsFunctionTransferToNativeReadableStream",
   1,
 );
