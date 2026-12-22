@@ -1,15 +1,15 @@
 # quickjs-ng under Bun
 
-| Path                 | Content                                                                                                     |
-| -------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `engine/`            | quickjs-ng `664effea99b` (73 commits after 0.18.0), only the files of the library, with the patches applied |
-| `patches/`           | What we changed in the engine, one file per reason                                                          |
-| `lokma.h`            | The contract between the engine and everything above it                                                     |
-| `core.c`             | Its implementation: handles, pool, scopes, classes, finalizers, strings                                     |
-| `builtins.h`         | The table of the modules and functions of `src/js`, and the names that they share with native code          |
-| `glue/<unit>.c`      | The C functions that Rust calls, one file per unit. `strong.c` is the example                               |
-| `tests/<unit>.c`     | The tests of a unit, on `harness.h`                                                                         |
-| `lokma.c`, `units.h` | One translation unit out of all of the above                                                                |
+| Path | Content |
+|---|---|
+| `engine/` | quickjs-ng `664effea99b` (73 commits after 0.18.0), only the files of the library, with the patches applied |
+| `patches/` | What we changed in the engine, one file per reason |
+| `lokma.h` | The contract between the engine and everything above it |
+| `core.c` | Its implementation: handles, pool, scopes, classes, finalizers, strings |
+| `builtins.h` | The table of the modules and functions of `src/js`, and the names that they share with native code |
+| `glue/<unit>.c` | The C functions that Rust calls, one file per unit. `strong.c` is the example |
+| `tests/<unit>.c` | The tests of a unit, on `harness.h` |
+| `lokma.c`, `units.h` | One translation unit out of all of the above |
 
 ## Values
 
@@ -62,7 +62,7 @@ bun src/quickjs/tests/builtins/run.ts     # compiles every module of src/js, run
 
 A change is one patch in `patches/`, made against the original files, with a test that fails without it. `engine/` is always the original plus all patches in order.
 
-| Patch                      | Why                                                                                            |
-| -------------------------- | ---------------------------------------------------------------------------------------------- |
+| Patch | Why |
+|---|---|
 | `0001-async-context.patch` | `AsyncLocalStorage`: promise reactions and jobs carry the context of the moment they were made |
-| `0002-exotic-global.patch` | `node:vm`: a global object that asks the sandbox first                                         |
+| `0002-exotic-global.patch` | `node:vm`: a global object that asks the sandbox first |
