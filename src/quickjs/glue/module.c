@@ -127,6 +127,7 @@ LkValue Resolver__nodeModulePathsJSValue(const BunString *path, JSContext *ctx, 
 bool ModuleLoader__isBuiltin(const char *name, size_t length);
 void NodeModuleModule__onRequireExtensionModify(JSContext *ctx, const BunString *extension, uint8_t loader, LkValue value);
 void NodeModuleModule__onRequireExtensionModifyNonFunction(JSContext *ctx, const BunString *extension);
+BunString Bun__ErrorCode__inspectForErrorMessage(JSContext *ctx, LkValue value);
 BunString Bun__ErrorCode__determineSpecificType(JSContext *ctx, LkValue value);
 LkValue BunObject_getter_main(JSContext *ctx);
 bool Bun__isMainThreadVM(void);
@@ -181,6 +182,7 @@ struct ModuleEntry {
     bool is_lazy;
     bool is_prepared;
     bool threw_in_require;
+    bool can_retry;
     JSModuleDef *definition;
     ModuleEntry **dependencies;
     ModuleSource source;
@@ -194,6 +196,7 @@ struct ModuleEntry {
 typedef struct ModuleStep {
     ModuleEntry *entry;
     ModuleEntry *importer;
+    bool is_wakeup;
 } ModuleStep;
 
 struct ModuleLoad {
@@ -446,6 +449,30 @@ static JSValue module_throw_async_required(JSContext *ctx, JSAtom key)
     dbuf_putc(&message, '\0');
     JS_FreeCString(ctx, name);
     JSValue result = dbuf_error(&message) ? JS_ThrowOutOfMemory(ctx) : module_throw(ctx, "ERR_REQUIRE_ASYNC_MODULE", (const char *)message.buf);
+    dbuf_free(&message);
+    return result;
+}
+
+static JSValue module_throw_invalid_value(JSContext *ctx, const char *reason, JSValueConst value)
+{
+    BunString shown = Bun__ErrorCode__inspectForErrorMessage(ctx, lk_peek(value));
+    if (JS_HasException(ctx)) {
+        module_string_free(&shown);
+        return JS_EXCEPTION;
+    }
+    JSValue text = module_string_take(ctx, &shown);
+    const char *received = JS_ToCString(ctx, text);
+    JS_FreeValue(ctx, text);
+    if (!received)
+        return JS_EXCEPTION;
+    DynBuf message;
+    js_dbuf_init(ctx, &message);
+    dbuf_putstr(&message, reason);
+    dbuf_putstr(&message, " Received ");
+    dbuf_putstr(&message, received);
+    dbuf_putc(&message, '\0');
+    JS_FreeCString(ctx, received);
+    JSValue result = dbuf_error(&message) ? JS_ThrowOutOfMemory(ctx) : module_throw(ctx, "ERR_INVALID_ARG_VALUE", (const char *)message.buf);
     dbuf_free(&message);
     return result;
 }
@@ -1576,19 +1603,21 @@ static void module_entry_fail(JSContext *ctx, ModuleEntry *entry)
     JS_FreeValue(ctx, previous);
 }
 
-static void module_entry_forget(JSContext *ctx, ModuleState *state, ModuleEntry *entry)
+static void module_entry_forget(JSContext *ctx, ModuleEntry *entry)
 {
     module_entry_fail(ctx, entry);
-    module_entry_evict(ctx, state, entry);
+    entry->can_retry = true;
 }
+
+static void module_load_fail(JSContext *ctx, ModuleLoad *load);
 
 static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *load);
 
-static bool module_load_push(JSContext *ctx, ModuleLoad *load, ModuleEntry *entry, ModuleEntry *importer)
+static bool module_load_push(JSContext *ctx, ModuleLoad *load, ModuleEntry *entry, ModuleEntry *importer, bool is_wakeup)
 {
     if (js_resize_array(ctx, (void **)&load->stack, sizeof(*load->stack), &load->stack_size, load->stack_count + 1))
         return false;
-    load->stack[load->stack_count++] = (ModuleStep){ entry, importer };
+    load->stack[load->stack_count++] = (ModuleStep){ entry, importer, is_wakeup };
     return true;
 }
 
@@ -1601,8 +1630,10 @@ static void module_entry_wake(JSContext *ctx, ModuleState *state, ModuleEntry *e
     for (int i = 0; i < count; i++) {
         ModuleLoad *load = waiting[i];
         load->pending--;
-        if (!load->is_done && module_load_push(ctx, load, entry, NULL))
+        if (!load->is_done && module_load_push(ctx, load, entry, NULL, true))
             module_load_advance(ctx, state, load);
+        else if (!load->is_done)
+            module_load_fail(ctx, load);
         module_load_release(JS_GetRuntime(ctx), load);
     }
     js_free(ctx, waiting);
@@ -1744,7 +1775,7 @@ static void module_entry_use_source(JSContext *ctx, ModuleState *state, ModuleEn
     if (outcome == MODULE_OUTCOME_FAILED && is_commonjs)
         module_entry_fail(ctx, entry);
     else if (outcome == MODULE_OUTCOME_FAILED)
-        module_entry_forget(ctx, state, entry);
+        module_entry_forget(ctx, entry);
     else if (outcome == MODULE_OUTCOME_DONE)
         entry->status = MODULE_READY;
 }
@@ -1762,7 +1793,7 @@ static JSValue module_arrival_job(JSContext *ctx, int argc, JSValueConst *argv)
     if (entry->status == MODULE_FETCHING) {
         if (!JS_IsUndefined(entry->error)) {
             entry->status = MODULE_FAILED;
-            module_entry_evict(ctx, state, entry);
+            entry->can_retry = true;
         } else {
             module_entry_use_source(ctx, state, entry, false);
         }
@@ -1876,7 +1907,7 @@ static void module_entry_accept(JSContext *ctx, ModuleState *state, ModuleEntry 
 {
     if (!result->success) {
         JS_Throw(ctx, lk_dup(result->result.error));
-        module_entry_forget(ctx, state, entry);
+        module_entry_forget(ctx, entry);
         return;
     }
     ModuleResolvedSource *value = &result->result.value;
@@ -1922,7 +1953,7 @@ static void module_entry_accept(JSContext *ctx, ModuleState *state, ModuleEntry 
     if (succeeded)
         entry->status = MODULE_READY;
     else
-        module_entry_forget(ctx, state, entry);
+        module_entry_forget(ctx, entry);
 }
 
 void Bun__onFulfillAsyncModule(JSContext *ctx, LkValue promise, LkValue module_loader, ModuleSourceResult *result, const BunString *specifier, const BunString *referrer)
@@ -1936,12 +1967,13 @@ void Bun__onFulfillAsyncModule(JSContext *ctx, LkValue promise, LkValue module_l
     ModuleEntry *entry = state->table[key & (state->table_size - 1)];
     while (entry && (entry->key != key || lk_peek(entry->promise) != promise))
         entry = entry->hash_next;
-    if (!entry) {
-        struct list_head *el;
-        list_for_each(el, &state->evicted) {
-            ModuleEntry *evicted = list_entry(el, ModuleEntry, link);
-            if (evicted->key == key && lk_peek(evicted->promise) == promise)
-                entry = evicted;
+    struct list_head *lists[] = { &state->entries, &state->evicted };
+    struct list_head *el;
+    for (int i = 0; !entry && i < 2; i++) {
+        list_for_each(el, lists[i]) {
+            ModuleEntry *other = list_entry(el, ModuleEntry, link);
+            if (lk_peek(other->promise) == promise)
+                entry = other;
         }
     }
     JS_FreeAtom(ctx, key);
@@ -2120,7 +2152,7 @@ static void module_entry_answered(JSContext *ctx, ModuleState *state, ModuleEntr
     if (succeeded)
         entry->status = MODULE_READY;
     else
-        module_entry_forget(ctx, state, entry);
+        module_entry_forget(ctx, entry);
 }
 
 static void module_entry_transpile(JSContext *ctx, ModuleState *state, ModuleEntry *entry, bool is_synchronous)
@@ -2152,7 +2184,7 @@ static JSValue module_answer_settled(JSContext *ctx, JSValueConst this_value, in
     if (entry->status == MODULE_FETCHING && !entry->has_arrived) {
         if (magic & 1) {
             JS_Throw(ctx, js_dup(argv[0]));
-            module_entry_forget(ctx, state, entry);
+            module_entry_forget(ctx, entry);
         } else if (JS_IsUndefined(argv[0]) && !is_mock) {
             module_entry_transpile(ctx, state, entry, false);
         } else {
@@ -2163,6 +2195,12 @@ static JSValue module_answer_settled(JSContext *ctx, JSValueConst this_value, in
     }
     lk_scope_close(runtime, mark);
     return JS_UNDEFINED;
+}
+
+static bool module_react(JSContext *ctx, JSValueConst promise, const JSValue handlers[2])
+{
+    JSValueConst nobody[] = { JS_UNDEFINED, JS_UNDEFINED };
+    return !JS_IsException(handlers[0]) && !JS_IsException(handlers[1]) && perform_promise_then(ctx, promise, (JSValueConst *)handlers, nobody) >= 0;
 }
 
 static bool module_entry_ask_plugins(JSContext *ctx, ModuleState *state, ModuleEntry *entry, const BunString *key, bool is_synchronous)
@@ -2182,7 +2220,7 @@ static bool module_entry_ask_plugins(JSContext *ctx, ModuleState *state, ModuleE
     }
     entry->status = MODULE_NEW;
     if (JS_IsException(answer)) {
-        module_entry_forget(ctx, state, entry);
+        module_entry_forget(ctx, entry);
         return true;
     }
     if (JS_IsUninitialized(answer))
@@ -2195,7 +2233,7 @@ static bool module_entry_ask_plugins(JSContext *ctx, ModuleState *state, ModuleE
         answer = settled;
         if (is_rejected) {
             JS_Throw(ctx, answer);
-            module_entry_forget(ctx, state, entry);
+            module_entry_forget(ctx, entry);
             return true;
         }
         if (JS_IsUndefined(answer) && !is_mock)
@@ -2212,10 +2250,8 @@ static bool module_entry_ask_plugins(JSContext *ctx, ModuleState *state, ModuleE
         JS_NewCFunctionData(ctx, module_answer_settled, 1, is_mock ? 2 : 0, 1, vc(&address)),
         JS_NewCFunctionData(ctx, module_answer_settled, 1, is_mock ? 3 : 1, 1, vc(&address)),
     };
-    JSValue chained = js_promise_then(ctx, answer, 2, vc(handlers));
-    if (JS_IsException(chained))
-        module_entry_forget(ctx, state, entry);
-    JS_FreeValue(ctx, chained);
+    if (!module_react(ctx, answer, handlers))
+        module_entry_forget(ctx, entry);
     JS_FreeValue(ctx, handlers[0]);
     JS_FreeValue(ctx, handlers[1]);
     JS_FreeValue(ctx, address);
@@ -2246,7 +2282,7 @@ static void module_entry_fetch(JSContext *ctx, ModuleState *state, ModuleEntry *
     JS_FreeValue(ctx, name);
     if (is_addon) {
         JS_ThrowTypeError(ctx, "To load Node-API modules, use require() or process.dlopen instead of import.");
-        module_entry_forget(ctx, state, entry);
+        module_entry_forget(ctx, entry);
         return;
     }
     BunString key = module_string_of_atom(ctx, entry->key);
@@ -2373,7 +2409,7 @@ static ModuleEntry *module_entry_resolve(JSContext *ctx, ModuleState *state, JSV
 static ModuleEntry *module_entry_dependency(JSContext *ctx, ModuleState *state, ModuleEntry *entry, int index)
 {
     ModuleEntry *known = entry->dependencies[index];
-    if (known && !(known->is_evicted && known->status == MODULE_FAILED))
+    if (known)
         return known;
     JSReqModuleEntry *request = &entry->definition->req_module_entries[index];
     JSValue specifier = JS_AtomToString(ctx, request->module_name);
@@ -2438,7 +2474,7 @@ static bool module_load_expand(JSContext *ctx, ModuleState *state, ModuleLoad *l
         if (!module_entry_dependency(ctx, state, entry, i))
             return false;
     for (int i = count; i-- > 0;)
-        if (!module_load_push(ctx, load, entry->dependencies[i], entry))
+        if (!module_load_push(ctx, load, entry->dependencies[i], entry, false))
             return false;
     return true;
 }
@@ -2450,6 +2486,11 @@ static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *
     while (!load->is_done && load->stack_count) {
         ModuleStep step = load->stack[--load->stack_count];
         ModuleEntry *entry = step.entry;
+        if (entry->status == MODULE_FAILED && entry->can_retry && !step.is_wakeup) {
+            entry->can_retry = false;
+            entry->status = MODULE_NEW;
+            module_value_clear(JS_GetRuntime(ctx), &entry->error);
+        }
         if (entry->status == MODULE_NEW || (load->is_synchronous && entry->status == MODULE_FETCHING))
             module_entry_fetch(ctx, state, entry, step.importer ? step.importer->key : JS_ATOM_NULL, load->is_synchronous);
         if (entry->status == MODULE_READY) {
@@ -2665,14 +2706,16 @@ static JSValue module_finish_job(JSContext *ctx, int argc, JSValueConst *argv)
     if (JS_IsException(promise)) {
         module_load_fail(ctx, load);
     } else {
-        load->is_done = true;
         JSValue module = load->wants_namespace ? JS_NewModuleValue(ctx, load->root->definition) : JS_UNDEFINED;
         JSValueConst data[] = { load->resolve[0], load->resolve[1], module };
         JSValue handlers[] = {
             JS_NewCFunctionData(ctx, module_load_evaluated, 1, 0, 3, data),
             JS_NewCFunctionData(ctx, module_load_evaluated, 1, 1, 3, data),
         };
-        JS_FreeValue(ctx, js_promise_then(ctx, promise, 2, vc(handlers)));
+        if (module_react(ctx, promise, handlers))
+            load->is_done = true;
+        else
+            module_load_fail(ctx, load);
         JS_FreeValue(ctx, handlers[0]);
         JS_FreeValue(ctx, handlers[1]);
         JS_FreeValue(ctx, module);
@@ -2693,10 +2736,26 @@ static ModuleLoad *module_load_create(JSContext *ctx, ModuleState *state, Module
     load->is_synchronous = is_synchronous;
     load->resolve[0] = load->resolve[1] = load->error = JS_UNDEFINED;
     list_add_tail(&load->link, &state->loads);
-    if (module_load_push(ctx, load, root, NULL))
+    if (module_load_push(ctx, load, root, NULL, false))
         return load;
     module_load_release(JS_GetRuntime(ctx), load);
     return NULL;
+}
+
+static bool module_load_into(JSContext *ctx, ModuleState *state, ModuleEntry *root, JSValue resolve, JSValue reject)
+{
+    ModuleLoad *load = module_load_create(ctx, state, root, false);
+    if (!load) {
+        JS_FreeValue(ctx, resolve);
+        JS_FreeValue(ctx, reject);
+        return false;
+    }
+    load->wants_namespace = true;
+    load->resolve[0] = resolve;
+    load->resolve[1] = reject;
+    module_load_advance(ctx, state, load);
+    module_load_release(JS_GetRuntime(ctx), load);
+    return true;
 }
 
 static JSValue module_load_start(JSContext *ctx, ModuleState *state, ModuleEntry *root, bool wants_namespace)
@@ -2745,7 +2804,7 @@ static JSValue module_require_esm(JSContext *ctx, ModuleState *state, JSAtom key
         return JS_EXCEPTION;
     module_load_advance(ctx, state, load);
     JSValue result = JS_EXCEPTION;
-    if (!JS_IsUndefined(load->error)) {
+    if (load->is_done) {
         JS_Throw(ctx, js_dup(load->error));
     } else {
         JSValue promise = module_load_evaluate(ctx, load);
@@ -2773,8 +2832,19 @@ static void module_dynamic_import(JSContext *ctx, const char *basename, const ch
     JSAtom referrer = JS_NewAtomLen(ctx, basename, lk_module_key_length(basename, strlen(basename)));
     JSValue specifier = JS_NewString(ctx, filename);
     ModuleEntry *entry = JS_IsException(specifier) || referrer == JS_ATOM_NULL ? NULL : module_entry_resolve(ctx, state, specifier, attributes, referrer, false);
-    JSValue promise = entry ? module_load_start(ctx, state, entry, true) : JS_EXCEPTION;
-    JS_FinishDynamicImport(ctx, token, promise, JS_IsException(promise) ? JS_GetException(ctx) : JS_UNDEFINED);
+    JSValue error = entry ? JS_UNDEFINED : JS_GetException(ctx);
+    JSValue resolve = JS_GetProperty(ctx, token, JS_ATOM_resolve);
+    JSValue reject = JS_GetProperty(ctx, token, JS_ATOM_reject);
+    JS_FreeValue(ctx, token);
+    bool is_loading = entry && module_load_into(ctx, state, entry, resolve, js_dup(reject));
+    if (entry && !is_loading)
+        error = JS_GetException(ctx);
+    if (!entry)
+        JS_FreeValue(ctx, resolve);
+    if (!is_loading)
+        JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&error)));
+    JS_FreeValue(ctx, reject);
+    JS_FreeValue(ctx, error);
     JS_FreeValue(ctx, specifier);
     JS_FreeAtom(ctx, referrer);
     lk_scope_close(runtime, mark);
@@ -3008,8 +3078,9 @@ static JSValue module_call_resolve_filename(JSContext *ctx, ModuleState *state, 
         return JS_EXCEPTION;
     }
     if (module_index_of(&view, 0) >= 0) {
+        JSValue thrown = module_throw_invalid_value(ctx, "The argument 'path' must be a string, Uint8Array, or URL without null bytes.", text);
         JS_FreeValue(ctx, text);
-        return module_throw(ctx, "ERR_INVALID_ARG_VALUE", "The argument 'path' must be a string, Uint8Array, or URL without null bytes.");
+        return thrown;
     }
     if (!module_has_prefix(&view, "node:") && module_text_is_builtin(ctx, text, "node:"))
         return JS_ConcatString(ctx, JS_NewString(ctx, "node:"), text);
@@ -3019,7 +3090,7 @@ static JSValue module_call_resolve_filename(JSContext *ctx, ModuleState *state, 
 static JSValue module_resolve_with_paths(JSContext *ctx, JSValueConst specifier, JSValueConst from, JSValueConst paths, bool is_user_resolve)
 {
     if (!JS_IsArray(paths))
-        return module_throw(ctx, "ERR_INVALID_ARG_VALUE", "The property 'options.paths' is invalid.");
+        return module_throw_invalid_value(ctx, "The property 'options.paths' is invalid.", paths);
     if (!JS_IsString(specifier))
         return module_throw_invalid_type(ctx, "request", specifier);
     BunString *folders = NULL;
@@ -3350,7 +3421,7 @@ static ModuleRequired module_fetch_for_require(JSContext *ctx, ModuleState *stat
         JSAtom atom = JS_ValueToAtom(ctx, key);
         ModuleEntry *loaded = atom == JS_ATOM_NULL ? NULL : module_entry_find(state, atom, JS_ATOM_empty_string);
         JS_FreeAtom(ctx, atom);
-        if (loaded && (loaded->status == MODULE_READY || loaded->status == MODULE_FAILED)) {
+        if (loaded && (loaded->status == MODULE_READY || (loaded->status == MODULE_FAILED && !loaded->can_retry))) {
             required = MODULE_REQUIRED_ESM;
         } else {
             Bun__transpileFile(bun_vm, ctx, &name, &importer, typed, &result, false, true, MODULE_LOADER_NONE, LK_EMPTY);
@@ -3410,9 +3481,10 @@ static JSValue module_require_new(JSContext *ctx, ModuleState *state, JSValueCon
     JSValue module = module_object_for_key(ctx, id, JS_NewObject(ctx), false, parent);
     if (JS_IsException(module))
         return module;
-    JSValue type = JS_IsObject(options) ? JS_GetPropertyStr(ctx, options, "type") : JS_UNDEFINED;
+    bool is_listed = module_map_set(ctx, module_require_map(ctx, state), id, module);
+    JSValue type = is_listed && JS_IsObject(options) ? JS_GetPropertyStr(ctx, options, "type") : JS_UNDEFINED;
     ModuleRequired required = MODULE_REQUIRED_NOTHING;
-    if (!JS_IsException(type) && module_map_set(ctx, module_require_map(ctx, state), id, module))
+    if (is_listed && !JS_IsException(type))
         required = module_fetch_for_require(ctx, state, module, id, parent_filename, type);
     JS_FreeValue(ctx, type);
     JSValue exports = JS_EXCEPTION;
@@ -3428,10 +3500,8 @@ static JSValue module_require_new(JSContext *ctx, ModuleState *state, JSValueCon
             JS_FreeValue(ctx, exports);
             exports = JS_EXCEPTION;
         }
-    } else if (required == MODULE_REQUIRED_COMMONJS && module_list_child(ctx, parent, module)) {
-        exports = JS_GetPropertyStr(ctx, module, "exports");
-        JS_FreeValue(ctx, module);
-        return exports;
+    } else if (required == MODULE_REQUIRED_COMMONJS) {
+        return module_exports_of_existing(ctx, module, parent);
     }
     JS_FreeValue(ctx, module);
     if (JS_IsException(exports)) {
@@ -3507,11 +3577,13 @@ static LkValue module_resolve_host(JSContext *ctx, LkCallFrame *frame)
 {
     JSValueConst module = lk_decode(frame->this_value);
     JSValueConst options = module_argument(frame, 1);
-    JSValue filename = JS_GetPropertyStr(ctx, module, "filename");
     JSValue paths = JS_IsObject(options) ? JS_GetPropertyStr(ctx, options, "paths") : JS_UNDEFINED;
+    if (JS_IsException(paths))
+        return LK_EMPTY;
+    JSValue filename = JS_GetPropertyStr(ctx, module, "filename");
     JSValue empty = JS_IsUndefined(options) || JS_IsNull(options) ? JS_NewObject(ctx) : js_dup(options);
     JSValue result = JS_EXCEPTION;
-    if (!JS_IsException(filename) && !JS_IsException(paths) && !JS_IsException(empty))
+    if (!JS_IsException(filename) && !JS_IsException(empty))
         result = module_resolve_for_require(ctx, module_state(ctx), module_argument(frame, 0), filename, false, true, paths, module, empty);
     JS_FreeValue(ctx, empty);
     JS_FreeValue(ctx, paths);
@@ -3563,8 +3635,9 @@ static JSValue module_load_extension(JSContext *ctx, const LkCallFrame *frame, u
         return JS_EXCEPTION;
     }
     if (module_index_of(&view, 0) >= 0) {
+        JSValue thrown = module_throw_invalid_value(ctx, "The argument 'path' must be a string, Uint8Array, or URL without null bytes.", key);
         JS_FreeValue(ctx, key);
-        return module_throw(ctx, "ERR_INVALID_ARG_VALUE", "The argument 'path' must be a string, Uint8Array, or URL without null bytes.");
+        return thrown;
     }
     ModuleState *state = module_state(ctx);
     BunString name = lk_to_bun(ctx, key);
@@ -3807,18 +3880,16 @@ static bool module_key_is_builtin(JSContext *ctx, JSAtom key)
 
 static JSValue module_cache_lookup(JSContext *ctx, JSAtom key)
 {
-    if (module_is_symbol(ctx, key))
-        return JS_UNDEFINED;
     ModuleState *state = module_state(ctx);
     JSValueConst map = module_require_map(ctx, state);
-    JSValue name = JS_AtomToString(ctx, key);
+    JSValue name = JS_AtomToValue(ctx, key);
     if (JS_IsException(name))
         return name;
     JSValue entry = module_map_get(ctx, map, name);
     if (JS_ToBool(ctx, entry) <= 0) {
         JS_FreeValue(ctx, entry);
         entry = JS_UNDEFINED;
-        ModuleEntry *loaded = module_key_is_builtin(ctx, key) ? NULL : module_entry_of_key(state, key);
+        ModuleEntry *loaded = module_is_symbol(ctx, key) || module_key_is_builtin(ctx, key) ? NULL : module_entry_of_key(state, key);
         if (module_entry_is_evaluated(loaded)) {
             JSValue namespace = module_namespace(ctx, loaded);
             entry = JS_IsException(namespace) ? namespace : module_object_for_key(ctx, name, namespace, true, JS_UNDEFINED);
@@ -3834,14 +3905,12 @@ static JSValue module_cache_lookup(JSContext *ctx, JSAtom key)
 
 static bool module_cache_contains(JSContext *ctx, JSAtom key)
 {
-    if (module_is_symbol(ctx, key))
-        return false;
     ModuleState *state = module_state(ctx);
-    JSValue name = JS_AtomToString(ctx, key);
+    JSValue name = JS_AtomToValue(ctx, key);
     JSMapState *map = JS_GetOpaque(module_require_map(ctx, state), JS_CLASS_MAP);
     bool is_listed = !JS_IsException(name) && map_find_record(ctx, map, name);
     JS_FreeValue(ctx, name);
-    return is_listed || (!module_key_is_builtin(ctx, key) && module_entry_is_evaluated(module_entry_of_key(state, key)));
+    return is_listed || (!module_is_symbol(ctx, key) && !module_key_is_builtin(ctx, key) && module_entry_is_evaluated(module_entry_of_key(state, key)));
 }
 
 static int module_cache_get_own_property(JSContext *caller, JSPropertyDescriptor *property, JSValueConst object, JSAtom key)
@@ -3892,10 +3961,8 @@ static int module_cache_get_own_property_names(JSContext *caller, JSPropertyEnum
 
 static int module_cache_delete_property(JSContext *caller, JSValueConst object, JSAtom key)
 {
-    if (module_is_symbol(caller, key))
-        return 1;
     JSContext *ctx = module_realm_of(object);
-    JSValue name = JS_AtomToString(ctx, key);
+    JSValue name = JS_AtomToValue(ctx, key);
     if (JS_IsException(name))
         return -1;
     module_map_delete(ctx, module_require_map(ctx, module_state(ctx)), name);
@@ -4281,6 +4348,7 @@ JSValue lk_module_prototype(JSContext *ctx)
     JSValue prototype = JS_NewObject(ctx);
     JSValue compile = JS_IsException(prototype) ? prototype : lk_new_host_function(ctx, "_compile", 2, module_compile_host, false);
     if (JS_IsException(compile) || JS_SetPropertyFunctionList(ctx, prototype, module_prototype_fields, countof(module_prototype_fields)) < 0) {
+        JS_FreeValue(ctx, compile);
         JS_FreeValue(ctx, prototype);
         return JS_EXCEPTION;
     }

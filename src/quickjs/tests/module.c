@@ -103,6 +103,11 @@ BunString Bun__ErrorCode__determineSpecificType(JSContext *realm, LkValue value)
     return string;
 }
 
+BunString Bun__ErrorCode__inspectForErrorMessage(JSContext *realm, LkValue value)
+{
+    return Bun__ErrorCode__determineSpecificType(realm, value);
+}
+
 static bool resolve_path(const char *specifier, const char *from, char *out, size_t size, char *query, size_t query_size)
 {
     char path[512];
@@ -148,14 +153,14 @@ static LkValue resolve_sync(LkValue specifier, LkValue from)
     JSValue base = JS_ToString(ctx, lk_decode(from));
     const char *name = JS_ToCString(ctx, text);
     const char *folder = JS_ToCString(ctx, base);
-    char path[1100], search[512];
+    char path[1100], search[512], key[1700];
     bool found = resolve_path(name, folder, path, sizeof(path), search, sizeof(search));
-    strcat(path, search);
+    snprintf(key, sizeof(key), "%s%s", path, search);
     JS_FreeCString(ctx, name);
     JS_FreeCString(ctx, folder);
     JS_FreeValue(ctx, text);
     JS_FreeValue(ctx, base);
-    return found ? lk_own(ctx, JS_NewString(ctx, path)) : error_with("MODULE_NOT_FOUND", "Cannot find module");
+    return found ? lk_own(ctx, JS_NewString(ctx, key)) : error_with("MODULE_NOT_FOUND", "Cannot find module");
 }
 
 LkValue Bun__resolveSync(JSContext *realm, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve)
@@ -165,10 +170,12 @@ LkValue Bun__resolveSync(JSContext *realm, LkValue specifier, LkValue from, bool
 
 LkValue Bun__resolveSyncWithPaths(JSContext *realm, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve, const BunString *paths, size_t length)
 {
-    char folder[512];
+    if (!length)
+        return error_with("MODULE_NOT_FOUND", "Cannot find module");
+    char folder[512], file_inside[520];
     read_text(&paths[length - 1], folder, sizeof(folder));
-    strcat(folder, "/x");
-    return resolve_sync(specifier, lk_own(ctx, JS_NewString(ctx, folder)));
+    snprintf(file_inside, sizeof(file_inside), "%s/x", folder);
+    return resolve_sync(specifier, lk_own(ctx, JS_NewString(ctx, file_inside)));
 }
 
 bool Bun__resolveWithOnResolve(ModuleStringResult *result, JSContext *realm, const BunString *specifier, const BunString *from, BunString *query)
@@ -436,7 +443,7 @@ void *Bun__transpileFile(void *bun_vm, JSContext *realm, const BunString *specif
         return NULL;
     }
     File *found = find_file(path);
-    if (found && found->is_async && allow_promise) {
+    if (found && found->is_async && allow_promise && !type) {
         Delivery *delivery = &deliveries[delivery_count++];
         snprintf(delivery->path, sizeof(delivery->path), "%s", path);
         delivery->promise = JS_NewPromiseCapability(ctx, delivery->resolve);
@@ -452,7 +459,9 @@ static void deliver(int index)
     memmove(&deliveries[index], &deliveries[index + 1], sizeof(Delivery) * (--delivery_count - index));
     ModuleSourceResult result = { 0 };
     fill_result(delivery.path, NULL, &result);
-    BunString path = bun(delivery.path);
+    char reported[512];
+    snprintf(reported, sizeof(reported), "%.*s", result.success ? (int)strlen(delivery.path) : (int)strcspn(delivery.path, "?"), delivery.path);
+    BunString path = bun(reported);
     BunString referrer = bun("undefined");
     Bun__onFulfillAsyncModule(ctx, lk_peek(delivery.promise), LK_EMPTY, &result, &path, &referrer);
     module_result_free(&result);
@@ -716,7 +725,21 @@ static void waits_for_the_transpiler(void)
     collect();
     deliver(0);
     CHECK(holds("ns.sum === 3 && log.join() === 'b,c,main'"));
-    js("second = undefined");
+    js("keep(second.then(() => 'second')); second = undefined");
+    jobs();
+    CHECK(holds("ns === 'second'"));
+    js("globalThis.later = import('/app/main.js?again', { with: { type: 'text' } }); keep(later); later = undefined");
+    jobs();
+    CHECK(delivery_count == 0);
+    CHECK(holds("ns.default.startsWith('import { b }')"));
+    file_async("/app/broken.js", BROKEN, "late parse error");
+    load("/app/broken.js?v=1");
+    CHECK(delivery_count == 1);
+    deliver(0);
+    CHECK(holds("error.message === 'late parse error'"));
+    file("/app/broken.js", ESM, "export const fixed = 1");
+    load("/app/broken.js?v=1");
+    CHECK(holds("ns.fixed === 1"));
 }
 
 static void an_evicted_module_still_arrives(void)
@@ -779,6 +802,27 @@ static void names_the_export_that_is_missing(void)
     CHECK(holds("/ambiguous/.test(error.message)"));
     load("/app/one.js");
     CHECK(holds("error instanceof SyntaxError"));
+}
+
+static void survives_what_a_program_does_to_promises(void)
+{
+    reset();
+    file("/app/a.js", ESM, "Object.defineProperty(Promise, Symbol.species, { configurable: true, get() { throw new Error('species') } }); export const a = 1; export const again = () => import('./b.js')");
+    file("/app/b.js", ESM, "export const b = 2");
+    file("/app/undefined.cjs", CJS, "throw undefined");
+    file("/app/uses.js", ESM, "import './undefined.cjs'");
+    js("globalThis.settled = []; plainThen = (promise, name) => { promise.constructor = { [Symbol.species]: Promise }; promise.then(value => { settled.push([name, value]) }, reason => { settled.push([name, reason]) }) }");
+    BunString name = bun("/app/a.js");
+    give("loading", JSModuleLoader__import(ctx, &name));
+    js("plainThen(loading, 'a')");
+    jobs();
+    CHECK(holds("settled.length === 1 && settled[0][1].a === 1"));
+    js("plainThen(settled[0][1].again(), 'b')");
+    jobs();
+    CHECK(holds("settled.length === 2 && settled[1][1].b === 2"));
+    js("Object.defineProperty(Promise, Symbol.species, { configurable: true, get() { return this } }); settled = plainThen = loading = undefined");
+    require_from("/app/x.js");
+    CHECK(holds("caughtUndefined = false; try { require('./uses.js') } catch (e) { caughtUndefined = e === undefined } caughtUndefined"));
 }
 
 static void imports_in_a_circle(void)
@@ -926,8 +970,17 @@ static void requires(void)
     js("b = require('./b.cjs')");
     CHECK(holds("b.first === b.second && b.children.length === 1 && b.children[0] === b.first.self"));
     CHECK(holds("log.join() === '/app/a.cjs,/app/a.cjs,/app,/app/a.cjs,/app,5,true,/app/b.cjs,true'"));
-    CHECK(holds("Object.keys(b.first.self).join() === 'exports,require,self' || Object.keys(b.first.self).join() === 'exports,require'"));
-    CHECK(holds("require('./missing.cjs') === 1") == false);
+    CHECK(holds("Object.keys(b.first.self).join() === 'exports,require' && b.first.self.exports.self === b.first.self"));
+    js("require('./missing.cjs')");
+    CHECK(threw("Error"));
+    CHECK(holds("thrown.code === 'MODULE_NOT_FOUND'"));
+    file("/app/again.cjs", CJS, "exports.runs = log.push('again')");
+    js("log = []; again = require('./again.cjs', { get type() { seen = require('./again.cjs'); return undefined } })");
+    CHECK(holds("log.length === 1 && again.runs === 1 && again === seen"));
+    file("/app/parent.cjs", CJS, "module.children.push = () => { throw new Error('push') }; try { require('./child.cjs') } catch (e) { exports.message = e.message }");
+    file("/app/child.cjs", CJS, "log.push('child')");
+    CHECK(holds("require('./parent.cjs').message === 'push' && '/app/child.cjs' in require.cache"));
+    js("again = seen = undefined");
     js("b = undefined");
 }
 
@@ -963,7 +1016,10 @@ static void checks_what_require_gets(void)
     CHECK(holds("caught(() => require(3)) === 'ERR_INVALID_ARG_TYPE|The \"id\" argument must be of type string. Received 3'"));
     CHECK(holds("caught(() => require.resolve()) === 'ERR_INVALID_ARG_TYPE|The \"request\" argument must be of type string. Received undefined'"));
     CHECK(holds("caught(() => require('./none')).startsWith('MODULE_NOT_FOUND')"));
-    CHECK(holds("caught(() => require.resolve('./x.cjs', { paths: 3 })).startsWith('ERR_INVALID_ARG_VALUE')"));
+    CHECK(holds("caught(() => require.resolve('./x.cjs', { paths: 3 })) === \"ERR_INVALID_ARG_VALUE|The property 'options.paths' is invalid. Received 3\""));
+    CHECK(holds("caught(() => require.resolve('./x.cjs', { paths: [] })).startsWith('MODULE_NOT_FOUND')"));
+    file("/app/order.cjs", CJS, "exports.path = require.resolve('./x.cjs', { get paths() { module.filename = '/lib/y.js' } })");
+    CHECK(holds("require('./order.cjs').path === '/lib/x.cjs'"));
     CHECK(holds("caught(() => require.resolve('./x.cjs', { paths: [3] })) === 'ERR_INVALID_ARG_TYPE|The \"paths[0]\" argument must be of type string. Received 3'"));
     CHECK(holds("require.resolve('./x.cjs', { paths: ['/lib'] }) === '/lib/x.cjs'"));
     CHECK(holds("require.resolve('fs', { paths: [3] }) === 'node:fs'"));
@@ -1030,7 +1086,8 @@ static void has_a_cache(void)
     CHECK(holds("require('./a.cjs') === 'fake'"));
     js("cache['fs'] = { exports: 'mine' }");
     CHECK(holds("require('fs') === 'mine' && require('node:fs') !== 'mine'"));
-    js("first = cache = old = undefined");
+    CHECK(holds("key = Symbol('mine'), cache[key] = 4, cache[key] === 4 && key in cache && delete cache[key] && cache[key] === undefined && !(key in cache)"));
+    js("first = cache = old = key = undefined");
 }
 
 static void an_evicted_module_keeps_its_import_meta(void)
@@ -1235,9 +1292,10 @@ static void lets_a_program_replace_parts(void)
     lk_module_set_overridable_require(ctx, lk_decode(original));
     give("map", lk_own(ctx, lk_module_require_map(ctx)));
     lk_private_symbol(rt, LK_PRIVATE_traceRequire);
-    js("map[traceRequire] = function trace(parent, id, options) { log.push('trace ' + id); return original.call(parent, id, options, trace) }");
+    js("map[traceRequire] = function trace(parent, id, options) { log.push('trace ' + id); return original.call(parent, id, trace, trace) }");
     lk_module_set_overridable_require(ctx, lk_decode(original));
-    js("map[traceRequire] = function trace(parent, id) { log.push('trace ' + id); return 'traced' }");
+    CHECK(holds("require('./b.cjs').b === 1 && log.join() === 'trace ./b.cjs'"));
+    js("log = []; map[traceRequire] = function trace(parent, id) { log.push('trace ' + id); return 'traced' }");
     CHECK(holds("require('./b.cjs') === 'traced' && log.join() === 'trace ./b.cjs'"));
     js("delete map[traceRequire]; map = original = resolving = traceRequire = undefined");
 }
@@ -1336,7 +1394,7 @@ static void asks_plugins(void)
 static void runs_text_from_the_command_line(void)
 {
     reset();
-    eval_entry = "/app/[eval]";
+    eval_entry = main_path = "/app/[eval]";
     file("/app/[eval]", CJS, "");
     BunString key = bun("/app/[eval]");
     ModuleState *state = module_state(ctx);
@@ -1344,13 +1402,13 @@ static void runs_text_from_the_command_line(void)
     ModuleEntry *entry = module_entry_get(ctx, state, atom, JS_ATOM_empty_string);
     JS_FreeAtom(ctx, atom);
     ModuleSourceResult result = { .success = true };
-    result.result.value.source_code = owned("typeof arguments + __filename + module.id + (require.main === undefined) + typeof exports");
+    result.result.value.source_code = owned("typeof arguments + __filename + module.id + (require.main === module) + typeof exports");
     result.result.value.is_commonjs_module = true;
     module_entry_accept(ctx, state, entry, &result, false, false);
     give("loading", JSC__JSModuleLoader__loadAndEvaluateModule(ctx, &key));
     js("keep(loading); loading = undefined");
     jobs();
-    CHECK(holds("evalResult === 'undefined/app/[eval].falseobject' || evalResult === 'undefined/app/[eval].trueobject'"));
+    CHECK(holds("evalResult === 'undefined/app/[eval].trueobject'"));
     CHECK(holds("error === undefined && module.id === '.' && __dirname === '/app'"));
     eval_entry = NULL;
     js("delete globalThis.module; delete globalThis.exports; delete globalThis.__filename; delete globalThis.__dirname; evalResult = undefined");
@@ -1464,8 +1522,9 @@ static void loads_a_file_url_with_a_query(void)
     reset();
     file("/app/a.cjs", CJS, "exports.f = __filename; exports.d = __dirname");
     load("file:///app/a.cjs?v=1/2");
-    CHECK(holds("ns.f === '/app/a.cjs?v=1/2' || ns.f === '/app/a.cjs'"));
-    CHECK(holds("ns.d === '/app'"));
+    CHECK(holds("ns.f === '/app/a.cjs' && ns.d === '/app'"));
+    load("/app/a.cjs?w=1/2");
+    CHECK(holds("ns.f === '/app/a.cjs?w=1/2' && ns.d === '/app'"));
 }
 
 static void leaves_loads_unfinished_at_exit(void)
@@ -1487,6 +1546,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "an evicted module still arrives", an_evicted_module_still_arrives },
     { "reports what fails", reports_what_fails },
     { "names the export that is missing", names_the_export_that_is_missing },
+    { "survives what a program does to promises", survives_what_a_program_does_to_promises },
     { "imports in a circle", imports_in_a_circle },
     { "imports dynamically", imports_dynamically },
     { "awaits at the top level", awaits_at_the_top_level },
