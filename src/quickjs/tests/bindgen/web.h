@@ -10,8 +10,11 @@ __attribute__((used)) void unreached(void)
 
 #include "unreached.h"
 
+static int live_events;
+
 LkValue Bun__Bindgen__EventClass__construct(JSContext *realm, LkValue prototype, LkValue type, ExternEventInit options)
 {
+    live_events++;
     LkValue event = Bun__Bindgen__Event__create(realm, prototype);
     *(bool *)bindgen_payload(event, &bindgen_class_Event) = options.bubbles;
     bindgen_set_field(event, FIELD(Event, 0), type);
@@ -20,6 +23,7 @@ LkValue Bun__Bindgen__EventClass__construct(JSContext *realm, LkValue prototype,
 
 void Bun__Bindgen__EventClass__finalize(void *payload)
 {
+    live_events--;
 }
 
 static LkValue native_event_bubbles(JSContext *realm, LkCallFrame *frame)

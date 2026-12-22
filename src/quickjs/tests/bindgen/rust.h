@@ -99,14 +99,49 @@ static uint32_t rust_sum(BindgenBytes bytes)
     return sum;
 }
 
+/// `{}` of a `f64`, and `{:?}` if `is_debug`: the shortest digits that read back as the same number.
+static void rust_put_double(DynBuf *text, double number, bool is_debug)
+{
+    if (isnan(number) || isinf(number)) {
+        dbuf_putstr(text, isnan(number) ? "NaN" : number < 0 ? "-inf" : "inf");
+        return;
+    }
+    double magnitude = fabs(number);
+    bool has_exponent = is_debug && magnitude != 0 && (magnitude < 1e-5 || magnitude >= 1e16);
+    int flags = JS_DTOA_FORMAT_FREE | JS_DTOA_MINUS_ZERO | (has_exponent ? JS_DTOA_EXP_ENABLED : JS_DTOA_EXP_DISABLED);
+    JSDTOATempMem memory;
+    char *digits = malloc(js_dtoa_max_len(number, 10, 0, flags) + 1);
+    js_dtoa(digits, number, 10, 0, flags, &memory);
+    for (const char *digit = digits; *digit; digit++)
+        if (*digit != '+')
+            dbuf_putc(text, *digit);
+    if (is_debug && !has_exponent && !strchr(digits, '.'))
+        dbuf_putstr(text, ".0");
+    free(digits);
+}
+
+static LkValue rust_doubles(const char *before, const double *numbers, size_t count)
+{
+    DynBuf text;
+    dbuf_init(&text);
+    dbuf_putstr(&text, before);
+    for (size_t i = 0; i < count; i++) {
+        dbuf_putc(&text, ' ');
+        rust_put_double(&text, numbers[i], false);
+    }
+    return rust_take(&text);
+}
+
 /// `{:?}` of a `Vec<f64>`.
 static LkValue rust_list(const double *numbers, size_t count)
 {
     DynBuf text;
     dbuf_init(&text);
     dbuf_putstr(&text, "list [");
-    for (size_t i = 0; i < count; i++)
-        dbuf_printf(&text, "%s%.1f", i ? ", " : "", numbers[i]);
+    for (size_t i = 0; i < count; i++) {
+        dbuf_putstr(&text, i ? ", " : "");
+        rust_put_double(&text, numbers[i], true);
+    }
     dbuf_putc(&text, ']');
     return rust_take(&text);
 }
@@ -417,10 +452,10 @@ static LkValue rust_text_upper(BindgenBytes text, bool upper)
 
 RUST(overloaded2, BindgenBytes text, bool upper) { return rust_text_upper(text, upper); }
 RUST(requiredOverloaded1, BindgenBytes text, bool upper) { return rust_text_upper(text, upper); }
-RUST(overloaded3, double number) { return rust_format("number %g", number); }
-RUST(requiredOverloaded2, double number) { return rust_format("number %g", number); }
-RUST(overloaded4, double a, double b) { return rust_format("two numbers %g %g", a, b); }
-RUST(requiredPair, double a, double b) { return rust_format("two numbers %g %g", a, b); }
+RUST(overloaded3, double number) { return rust_doubles("number", &number, 1); }
+RUST(requiredOverloaded2, double number) { return rust_doubles("number", &number, 1); }
+RUST(overloaded4, double a, double b) { return rust_doubles("two numbers", (const double[]){ a, b }, 2); }
+RUST(requiredPair, double a, double b) { return rust_doubles("two numbers", (const double[]){ a, b }, 2); }
 
 RUST(overloaded5, BindgenVector list)
 {
@@ -664,7 +699,8 @@ LkValue Bun__Bindgen__TestCounterPrototype__notify(JSContext *realm, LkValue sel
 
 RUST(counterWithValue, BindgenWithValue_LkValue counter)
 {
-    PAYLOAD(TestCounter, counter.converted)->count++;
+    TestCounter *counted = PAYLOAD(TestCounter, counter.converted);
+    counted->count = rust_wrapping_add(counted->count, 1);
     return counter.value;
 }
 
@@ -1205,11 +1241,25 @@ const size_t Bun__Bindgen__TestError__structSize = sizeof(TestError);
 void Bun__Bindgen__TestErrorClass__finalize(void *payload) { ((TestError *)payload)->code = 0; }
 LkValue Bun__Bindgen__TestErrorClass__construct(JSContext *realm, LkValue prototype, int32_t code) { return CREATE(TestError, prototype, { code }); }
 
+/// `JSValue::to_int32`: a number out of range becomes the nearest one in range.
+static bool rust_to_int32(LkValue value, int32_t *result)
+{
+    if (!bindgen_is_number(value))
+        return JS_ToInt32(ctx, result, lk_decode(value)) == 0;
+    double number = bindgen_number(value);
+    *result = isnan(number) ? 0 : number >= INT32_MAX ? INT32_MAX : number <= INT32_MIN ? INT32_MIN : (int32_t)number;
+    return true;
+}
+
 LkValue Bun__Bindgen__TestErrorClass__call(JSContext *realm, BindgenArguments codes)
 {
     int32_t code = 0;
-    for (size_t i = 0; i < codes.length; i++)
-        code += (int32_t)codes.data[i];
+    for (size_t i = 0; i < codes.length; i++) {
+        int32_t next;
+        if (!rust_to_int32(codes.data[i], &next))
+            return LK_EMPTY;
+        code = rust_wrapping_add(code, next);
+    }
     return CREATE(TestError, LK_EMPTY, { code });
 }
 
@@ -1246,7 +1296,7 @@ LkValue Bun__Bindgen__TestMemberFunctionsClass__construct(JSContext *realm, LkVa
 LkValue Bun__Bindgen__TestMemberFunctionsPrototype__twice(JSContext *realm, LkValue self, int32_t n)
 {
     PAYLOAD(TestMemberFunctions, self)->call_count++;
-    return rust_number(n * 2);
+    return rust_number(rust_wrapping_mul(n, 2));
 }
 
 LkValue Bun__Bindgen__TestMemberFunctionsPrototype__run(JSContext *realm, LkValue self, LkValue n, bool fail) { return Bun__Bindgen__TestMemberFunctionsMemberFunction__runInCpp(ctx, self, n, fail); }

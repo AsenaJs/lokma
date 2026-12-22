@@ -323,8 +323,10 @@ Object.assign(globalThis, {
   await import("../../../../test/internal/bindgen.test.ts");
   await import("./own.ts");
   let failed = 0;
+  let ran = 0;
   for (const [index, { name, run }] of cases.entries()) {
     if (index % native.shards !== native.shard) continue;
+    ran++;
     try {
       await run();
     } catch (error: any) {
@@ -337,6 +339,6 @@ Object.assign(globalThis, {
     failed++;
     native.print(`FAIL ${name} is in not-applicable.ts, and there is no such case`);
   }
-  native.print(`     ${cases.length} cases, ${assertions} assertions, ${left.size} left out`);
-  (globalThis as any).finished = { ran: cases.length, failed };
+  native.print(`     ${ran} of ${cases.length} cases, ${assertions} assertions, ${left.size} left out`);
+  (globalThis as any).finished = { cases: cases.length, ran, failed };
 })();

@@ -186,7 +186,7 @@ static void run_cases_of_bun(void)
     CHECK(JS_IsUndefined(result) || JS_IsObject(result));
     JS_FreeValue(ctx, result);
     jobs();
-    CHECK(holds("finished.ran > 150"));
+    CHECK(holds("finished.cases > 150 && finished.ran === Math.ceil((finished.cases - native.shard) / native.shards)"));
     CHECK(holds("finished.failed === 0"));
 }
 
@@ -377,9 +377,10 @@ static void every_thread_has_the_classes(void)
     int dropped = dropped_shapes;
     pthread_t threads[3];
     for (int i = 0; i < 3; i++)
-        CHECK(!pthread_create(&threads[i], NULL, in_another_thread, &are_right[i]));
+        if (pthread_create(&threads[i], NULL, in_another_thread, &are_right[i]))
+            abort();
     for (int i = 0; i < 3; i++) {
-        pthread_join(threads[i], NULL);
+        CHECK(!pthread_join(threads[i], NULL));
         CHECK(are_right[i]);
     }
     CHECK(dropped_shapes == dropped);
@@ -400,8 +401,8 @@ static int run_shard(int index)
         { "every thread has the classes", every_thread_has_the_classes },
     };
     int failed = run_tests(tests, index == 0 ? countof(tests) : 1, (void *)0x1234567890ull);
-    if (alive_counters || alive_ref_counted || live_blobs || live_buffers || live_natives) {
-        printf("FAIL left alive: %d counters, %d counted, %d blobs, %d buffers, %u natives\n", alive_counters, alive_ref_counted, live_blobs, live_buffers, live_natives);
+    if (alive_counters || alive_ref_counted || live_blobs || live_buffers || live_natives || live_events) {
+        printf("FAIL left alive: %d counters, %d counted, %d blobs, %d buffers, %u natives, %d events\n", alive_counters, alive_ref_counted, live_blobs, live_buffers, live_natives, live_events);
         return 1;
     }
     return failed;

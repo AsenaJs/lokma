@@ -578,8 +578,9 @@ static void an_array_buffer_reference_outlives_its_runtime(void)
     BufferNative *native = NULL;
     pthread_t thread;
     void *left = &thread;
-    CHECK(!pthread_create(&thread, NULL, a_runtime_that_ends, &native));
-    CHECK(!pthread_join(thread, &left) && !left);
+    if (pthread_create(&thread, NULL, a_runtime_that_ends, &native) || pthread_join(thread, &left))
+        abort();
+    CHECK(!left);
     BufferDescription out;
     JSC__ArrayBuffer__asBunArrayBuffer(native, &out);
     CHECK(out.len == 0 && out.byte_len == 0 && out.ptr == (char *)buffer_empty_byte);

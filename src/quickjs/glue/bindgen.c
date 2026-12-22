@@ -2120,8 +2120,9 @@ void *bindgen_direct_payload(LkValue v, const BindgenClass *type)
     if (bindgen_class_of(v) != type)
         return NULL;
     BindgenCell *cell = bindgen_cell(v);
-    JSShape *shape = bindgen_object(v)->shape;
-    if (shape->proto != JS_VALUE_GET_OBJ(bindgen_realm_class(cell->realm, type)->prototype) || shape->prop_count != bindgen_own_count(type))
+    JSObject *object = bindgen_object(v);
+    JSShape *shape = object->shape;
+    if (!object->extensible || shape->proto != JS_VALUE_GET_OBJ(bindgen_realm_class(cell->realm, type)->prototype) || shape->prop_count != bindgen_own_count(type))
         return NULL;
     return bindgen_payload_of_cell(cell, type);
 }

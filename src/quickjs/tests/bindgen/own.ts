@@ -210,3 +210,25 @@ describe("the stand-ins of the Rust of the tests", () => {
     expect(Array.from(Buffer.from("a\u{1f600}", "utf16le"))).toEqual([0x61, 0, 0x3d, 0xd8, 0x00, 0xde]);
   });
 });
+
+describe("what the stand-ins print and add", () => {
+  const { overloaded, TestError, TestNote, isNoteFromJSDirect } = bindgen as any;
+  it("a number keeps its digits, as in Rust", () => {
+    expect(overloaded(1234567)).toBe("number 1234567");
+    expect(overloaded(0.1234567891)).toBe("number 0.1234567891");
+    expect(overloaded(1e21)).toBe("number 1000000000000000000000");
+    expect(overloaded(-0)).toBe("number -0");
+    expect(overloaded(1234567.5, NaN)).toBe("two numbers 1234567.5 NaN");
+    expect(overloaded([1.25, 3, 1e16, 1.5e-7])).toBe("list [1.25, 3.0, 1e16, 1.5e-7]");
+  });
+
+  it("TestError() adds integers, and wraps", () => {
+    expect(TestError(1.5, 2).code).toBe(3);
+    expect(TestError(2147483647, 1).code).toBe(-2147483648);
+    expect(TestError({ valueOf: () => 7 }).code).toBe(7);
+  });
+
+  it("an instance that takes no new properties is not one of the class's own structure", () => {
+    expect(isNoteFromJSDirect(Object.preventExtensions(new TestNote("text")))).toBe(false);
+  });
+});
