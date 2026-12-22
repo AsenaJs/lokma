@@ -43457,14 +43457,15 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
             return JS_NewStringLen(ctx, b->source, b->source_len);
         prs = find_own_property(&pr, p, JS_ATOM_name);
         if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
-            JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_STRING)
+            JS_IsString(pr->u.value))
             name = js_dup(pr->u.value);
         else
             name = js_empty_string(ctx->rt);
         if (!b->is_builtin) {
             if (b->super_allowed && p->is_constructor) {
-                suff = JS_VALUE_GET_STRING(name)->len ? " { [bytecode] }"
-                                                      : "{ [bytecode] }";
+                bool is_anonymous = JS_VALUE_GET_TAG(name) == JS_TAG_STRING &&
+                                    JS_VALUE_GET_STRING(name)->len == 0;
+                suff = is_anonymous ? "{ [bytecode] }" : " { [bytecode] }";
                 return JS_ConcatString3(ctx, "class ", name, suff);
             }
             func_kind = b->func_kind;

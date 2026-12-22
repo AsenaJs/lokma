@@ -44,6 +44,8 @@ static void a_stripped_class_does_not_look_native(void)
         CHECK(holds("String(made.derived) === 'class Derived { [bytecode] }'"));
         CHECK(holds("String(made.anonymous) === 'class { [bytecode] }'"));
         CHECK(holds("String(made.getter) === 'class { [bytecode] }'"));
+        CHECK(holds("Object.defineProperty(made.derived, 'name', { value: 'Long'.repeat(5000) + 'Name'.repeat(5000) });"
+                    "String(made.derived) === 'class ' + made.derived.name + ' { [bytecode] }'"));
         CHECK(holds("String(made.plain) === 'function plain() { [bytecode] }'"));
         CHECK(holds("String(made.arrow) === 'function arrow() { [bytecode] }'"));
         CHECK(holds("String(made.generator) === 'function *generator() { [bytecode] }'"));
