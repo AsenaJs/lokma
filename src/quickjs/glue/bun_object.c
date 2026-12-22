@@ -160,7 +160,6 @@ LkValue Bun__Process__environment(JSContext *ctx);
 LkValue lk_builtin_function(JSContext *ctx, const char *name);
 int32_t lk_builtin_module_id(const char *name, size_t length);
 LkValue lk_builtin_module(JSContext *ctx, uint32_t id);
-JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message);
 
 static LkValue bun_object_function(JSContext *ctx, const char *name, int length, LkHostFunction *function)
 {
@@ -641,7 +640,8 @@ LkValue createBunObject(JSContext *ctx)
     LkValue bun = lk_own(ctx, object);
     if (bun == LK_EMPTY || lk_lazy_define(ctx, object, bun_object_table, countof(bun_object_table)) < 0)
         return LK_EMPTY;
-    if (JS_DefinePropertyValue(ctx, object, JS_ATOM_Symbol_toStringTag, JS_NewString(ctx, "Bun"), JS_PROP_CONFIGURABLE) < 0)
+    JSValue tag = JS_NewString(ctx, "Bun");
+    if (JS_IsException(tag) || JS_DefinePropertyValue(ctx, object, JS_ATOM_Symbol_toStringTag, tag, JS_PROP_CONFIGURABLE) < 0)
         return LK_EMPTY;
     return bun;
 }

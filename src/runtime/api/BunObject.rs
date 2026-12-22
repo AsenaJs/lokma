@@ -192,8 +192,9 @@ fn get_version_with_sha(global: &JSGlobalObject, _: &JSObject) -> JsResult<JSVal
     BunString::static_(WITH_SHA).to_js(global)
 }
 
+/// `Bun.isMainThread`
 fn get_is_main_thread(global: &JSGlobalObject, _: &JSObject) -> JSValue {
-    JSValue::from(global.bun_vm().is_main_thread())
+    JSValue::from(global.bun_vm().initial_script_execution_context_identifier == 1)
 }
 
 fn get_cron_object(global_this: &JSGlobalObject, obj: &JSObject) -> JSValue {

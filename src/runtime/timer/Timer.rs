@@ -327,16 +327,6 @@ pub(crate) fn fake_set_immediate_export(
     ))
 }
 
-// HOST_EXPORT(Bun__Timer__sleep, c)
-pub(crate) fn sleep_export(
-    global: &JSGlobalObject,
-    promise: JSValue,
-    countdown: JSValue,
-) -> JsResult<JSValue> {
-    let context = global.bun_vm().context_of_caller();
-    All::sleep(&global.js_thread(context), promise, countdown)
-}
-
 // HOST_EXPORT(Bun__Timer__setTimeout, c)
 pub(crate) fn set_timeout_export(
     global: &JSGlobalObject,

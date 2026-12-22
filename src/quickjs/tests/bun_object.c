@@ -368,6 +368,12 @@ static void test_concat_array_buffers(void)
                 "  { get() { held.transfer(); return a; } }))) === detached"));
     CHECK(holds("failure(() => c(Object.defineProperty([a, 0], 1, { get() { throw new SyntaxError('from the getter'); } })))"
                 " === 'SyntaxError - from the getter'"));
+    CHECK(holds("var shrunk = [0, b];"
+                "Object.defineProperty(shrunk, 0, { get() { shrunk.length = 1; return b; } });"
+                "failure(() => c(shrunk)) === element"));
+    CHECK(holds("var grown = [0, new Uint8Array([2, 3])];"
+                "Object.defineProperty(grown, 0, { get() { grown.push(new Uint8Array([4])); return new Uint8Array([1]); } });"
+                "of(c(grown)) === 'ArrayBuffer 1,2,3'"));
     CHECK(holds("var huge = []; huge.length = 2 ** 31; failure(() => c(huge)) === 'RangeError - Out of memory'"));
 }
 
