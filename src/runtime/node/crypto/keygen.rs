@@ -105,12 +105,12 @@ pub(crate) fn generate_key_sync<'a>(
         .value)
 }
 
+/// Above `i32::MAX` this wraps negative, which BoringSSL rejects.
 fn parse_rsa_params<'a>(
     cx: &mut JsScope<'a>,
     options: JsLocal<'a, JSObject>,
 ) -> Result<'a, KeyPairParams> {
     let modulus_length = options.get_named(cx, "modulusLength")?;
-    // Above `i32::MAX` this wraps negative, which BoringSSL rejects.
     let modulus_length = cx.validate_uint32(modulus_length, &"options.modulusLength")? as i32;
     let public_exponent = options.get_named(cx, "publicExponent")?;
     let public_exponent = if public_exponent.is_undefined_or_null() {
@@ -192,7 +192,6 @@ fn parse_ec_params<'a>(
         None if param_encoding.is_undefined_or_null() => EcParamEncoding::Named,
         None => return Err(cx.invalid_arg_value(&"options.paramEncoding", param_encoding)),
     };
-    // Node accepts these key types as curve names.
     Ok(match curve_nid_by_name(&cx.heap, curve)? {
         EVP_PKEY_ED25519 => KeyPairParams::Named(AsymmetricKeyType::Ed25519),
         EVP_PKEY_X25519 => KeyPairParams::Named(AsymmetricKeyType::X25519),
@@ -217,6 +216,7 @@ fn reject_incompatible_options<'a>(
     Ok(())
 }
 
+/// BoringSSL's `EVP_PKEY_CTX` does not generate parameters.
 fn parse_dh_params<'a>(
     cx: &mut JsScope<'a>,
     options: JsLocal<'a, JSObject>,
@@ -257,7 +257,6 @@ fn parse_dh_params<'a>(
     } else {
         cx.validate_int32(generator, &"options.generator", 0..)? as u64
     };
-    // BoringSSL's `EVP_PKEY_CTX` does not generate parameters.
     let Some(prime) = prime else {
         return Ok(KeyPairParams::Unsupported);
     };

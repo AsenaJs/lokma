@@ -284,7 +284,6 @@ impl DiffieHellmanBase {
         let heap = &cx.heap;
         let _clear = ClearErrorOnReturn::new();
         let dh = match (size_or_key, generator) {
-            // Node's behavior when it is built with BoringSSL.
             (SizeOrKey::Size(..MIN_PRIME_BITS), _) => {
                 put_error(ERR_LIB_BN, BN_R_BITS_TOO_SMALL);
                 return Err(take_crypto_error_or(cx, "Invalid prime length"));
@@ -314,7 +313,6 @@ impl DiffieHellmanBase {
                 };
                 let generator = generator
                     .ok_or_else(|| invalid_arg_value_with_message(heap, "Invalid generator"))?;
-                // A generator that does not fit in a word is large enough.
                 if generator
                     .to_u64()
                     .is_some_and(|it| it < MIN_GENERATOR as u64)
@@ -325,7 +323,6 @@ impl DiffieHellmanBase {
             }
         };
         let dh = dh.ok_or_else(|| invalid_arg_value_with_message(heap, "Invalid DH parameters"))?;
-        // Node's constructor reads `verifyError`.
         match dh::verify_error(&dh) {
             Some(verify_error) => Ok(DiffieHellman(Self::new(dh, verify_error))),
             None => Err(operation_failed(heap, "Checking DH parameters failed")),
@@ -392,7 +389,6 @@ impl DiffieHellmanBase {
         let prime = prime_by_group_name(&cx.heap, name)?;
         let dh =
             OwnedBignum::from_u64(dh::STANDARD_GENERATOR).and_then(|it| OwnedDh::new(prime, it));
-        // Not checked: https://github.com/nodejs/node/blob/v26.12.1/deps/ncrypto/ncrypto.cc#L2314
         Ok(DiffieHellmanGroup(Self::new(
             dh.ok_or(AllocError)?,
             NO_VERIFY_ERROR,

@@ -20,7 +20,7 @@ bun_opaque::owned_handle! {
     OwnedBnCtx(BN_CTX) => BN_CTX_free;
 }
 
-// SAFETY: it is the only owner of the number, which is tied to no thread.
+/// SAFETY: it is the only owner of the number, which is tied to no thread.
 unsafe impl Send for OwnedBignum {}
 
 pub const BN_prime_checks_for_validation: c_int = 64;
@@ -72,12 +72,12 @@ fn with_gencb<F: FnMut() -> bool, R>(
     mut should_continue: F,
     call: impl FnOnce(&mut BN_GENCB) -> R,
 ) -> R {
+    /// SAFETY: `cb` is the one below, and nothing else uses `should_continue` while `call` runs.
     unsafe extern "C" fn callback<F: FnMut() -> bool>(
         _: c_int,
         _: c_int,
         cb: *mut BN_GENCB,
     ) -> c_int {
-        // SAFETY: `cb` is the one below, and nothing else uses `should_continue` while `call` runs.
         c_int::from(unsafe { (*(*cb).arg.cast::<F>())() })
     }
     call(&mut BN_GENCB {
@@ -110,22 +110,23 @@ impl OwnedBignum {
     }
 
     /// As wide as `bytes`, so that the time of a modular exponentiation does not depend on the value.
+    /// SAFETY: BoringSSL reads `bytes.len()` bytes, whatever they are.
     pub fn from_be_bytes<'a>(bytes: impl Into<RacyBytes<'a>>) -> Option<Self> {
         let bytes = bytes.into();
-        // SAFETY: BoringSSL reads `bytes.len()` bytes, whatever they are.
         unsafe { BN_bin2bn(bytes.as_ptr(), bytes.len(), null_mut()) }
     }
 
+    /// SAFETY: BoringSSL reads `bytes.len()` bytes.
     pub fn from_le_bytes(bytes: &[u8]) -> Option<Self> {
-        // SAFETY: BoringSSL reads `bytes.len()` bytes.
         unsafe { BN_lebin2bn(bytes.as_ptr(), bytes.len(), null_mut()) }
     }
 
+    /// SAFETY: nothing else has the number.
     pub fn from_u64(value: u64) -> Option<Self> {
-        // SAFETY: nothing else has the number.
         BN_new().filter(|bn| unsafe { BN_set_u64(bn, value) } == 1)
     }
 
+    /// SAFETY: given null, it allocates the result.
     pub fn rfc3526_prime(prime: Rfc3526Prime) -> Option<Self> {
         let get = match prime {
             Rfc3526Prime::Bits1536 => BN_get_rfc3526_prime_1536,
@@ -135,11 +136,11 @@ impl OwnedBignum {
             Rfc3526Prime::Bits6144 => BN_get_rfc3526_prime_6144,
             Rfc3526Prime::Bits8192 => BN_get_rfc3526_prime_8192,
         };
-        // SAFETY: given null, it allocates the result.
         unsafe { get(null_mut()) }
     }
 
     /// Gives up once `should_continue` returns `false`.
+    /// SAFETY: nothing else has `prime`, and the callback is not kept.
     pub fn generate_prime(
         bits: c_int,
         kind: PrimeKind,
@@ -149,7 +150,6 @@ impl OwnedBignum {
     ) -> Option<Self> {
         let prime = BN_new()?;
         let safe = kind == PrimeKind::Safe;
-        // SAFETY: nothing else has `prime`, and the callback is not kept.
         let ok = with_gencb(should_continue, |cb| unsafe {
             BN_generate_prime_ex(&prime, bits, safe.into(), add, rem, cb)
         });
@@ -180,15 +180,15 @@ impl BIGNUM {
         BN_cmp(self, other).cmp(&0)
     }
 
+    /// SAFETY: nothing else has the product.
     pub(crate) fn mul(&self, other: &Self) -> Option<OwnedBignum> {
         let ctx = BN_CTX_new()?;
-        // SAFETY: nothing else has the product.
         BN_new().filter(|product| unsafe { BN_mul(product, self, other, &ctx) } == 1)
     }
 
     /// Fills all of `out` with the absolute value, unless that does not fit.
+    /// SAFETY: it writes `len` bytes, or fails.
     pub fn write_be_bytes(&self, out: BorrowedCursor<'_, u8>) -> bool {
-        // SAFETY: it writes `len` bytes, or fails.
         unsafe {
             output::fill(out, |out, len| {
                 (BN_bn2bin_padded(out, len, self) == 1).then_some(len)
@@ -207,8 +207,8 @@ impl BIGNUM {
     }
 
     /// `None` if the absolute value does not fit in `len` bytes.
+    /// SAFETY: it writes `len` bytes, or fails.
     pub fn to_le_bytes_padded(&self, len: usize) -> Option<SensitiveBytes> {
-        // SAFETY: it writes `len` bytes, or fails.
         SensitiveBytes::try_new_with(len, |out| unsafe {
             output::fill(out, |out, len| {
                 (BN_bn2le_padded(out, len, self) == 1).then_some(len)
@@ -217,16 +217,16 @@ impl BIGNUM {
     }
 
     /// Lower case, two digits for each byte, after a `-` if it is negative. Zero is `0`.
+    /// SAFETY: it is a new string from `OPENSSL_malloc`.
     pub fn to_hex(&self) -> Option<OpensslBytes> {
         let hex = NonNull::new(BN_bn2hex(self))?.as_ptr();
-        // SAFETY: it is a new string from `OPENSSL_malloc`.
         unsafe { OpensslBytes::from_raw(hex.cast(), CStr::from_ptr(hex).count_bytes()) }
     }
 
     /// `None` on failure, or once `should_continue` returns `false`.
+    /// SAFETY: the callback is not kept.
     pub fn is_prime(&self, checks: c_int, should_continue: impl FnMut() -> bool) -> Option<bool> {
         let ctx = BN_CTX_new()?;
-        // SAFETY: the callback is not kept.
         let result = with_gencb(should_continue, |cb| unsafe {
             BN_is_prime_ex(self, checks, &ctx, cb)
         });

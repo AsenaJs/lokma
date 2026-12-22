@@ -62,9 +62,9 @@ pub struct RsaPrivateComponents<T> {
 }
 
 impl OwnedRsa {
+    /// SAFETY: nothing else has the key, which takes them over.
     pub fn from_public_components(n: OwnedBignum, e: OwnedBignum) -> Option<Self> {
         let rsa = RSA_new()?;
-        // SAFETY: nothing else has the key, which takes them over.
         let ok = transfer_ownership([n, e], |[n, e]| unsafe {
             RSA_set0_key(&rsa, Some(n), Some(e), None)
         });
@@ -72,6 +72,8 @@ impl OwnedRsa {
     }
 
     /// `None` unless `n` is the product of `p` and `q`, which is what the operations rely on.
+    /// The sizes first: they bound the multiplication.
+    /// SAFETY: as in `from_public_components`.
     pub fn from_private_components(
         n: OwnedBignum,
         e: OwnedBignum,
@@ -86,7 +88,6 @@ impl OwnedRsa {
             qi,
         } = components;
         let bits = n.num_bits();
-        // The sizes first: they bound the multiplication.
         if bits > OPENSSL_RSA_MAX_MODULUS_BITS
             || p.num_bits().max(q.num_bits()) > bits
             || p.mul(&q)?.cmp(&n).is_ne()
@@ -94,7 +95,6 @@ impl OwnedRsa {
             return None;
         }
         let rsa = Self::from_public_components(n, e)?;
-        // SAFETY: as in `from_public_components`.
         let ok = unsafe {
             transfer_ownership(d, |d| RSA_set0_key(&rsa, None, None, Some(d)))
                 && transfer_ownership([p, q], |[p, q]| RSA_set0_factors(&rsa, p, q))
@@ -145,8 +145,8 @@ impl RSA {
         write_to_new_bio(self, i2d_RSAPrivateKey_bio)
     }
 
+    /// SAFETY: it takes its arguments like `PEM_write_bio_PrivateKey`.
     pub fn to_pkcs1_private_key_pem(&self, encryption: Option<&KeyEncryption>) -> Option<BioBytes> {
-        // SAFETY: it takes its arguments like `PEM_write_bio_PrivateKey`.
         unsafe { write_private_key(self, encryption, PEM_write_bio_RSAPrivateKey) }
     }
 }

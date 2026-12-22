@@ -2471,6 +2471,7 @@ impl<F: FnMut(JSValue) -> JsResult<()>> Iteration<F> {
         Self { each, result }
     }
 
+    /// The engine's loop only stops for a pending exception, and an iterator does not have to end.
     pub(crate) extern "C" fn next(
         _: *mut crate::VM,
         global: &JSGlobalObject,
@@ -2478,7 +2479,6 @@ impl<F: FnMut(JSValue) -> JsResult<()>> Iteration<F> {
         item: JSValue,
     ) {
         if iteration.result.is_ok() {
-            // The engine's loop only stops for a pending exception, and an iterator does not have to end.
             iteration.result = (iteration.each)(item).map_err(|error| match error {
                 crate::JsError::OutOfMemory => global.throw_out_of_memory(),
                 error => error,

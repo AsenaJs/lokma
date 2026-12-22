@@ -100,7 +100,6 @@ fn import_rsa_jwk<'a>(
     let [n, e, d, oth] = get_jwk_members(cx, jwk, ["n", "e", "d", "oth"])?;
     let [n, e] = decode_jwk_members(&cx.heap, [n, e], INVALID_KEY)?;
     let d = decode_optional_jwk_member(&cx.heap, d, INVALID_KEY)?;
-    // BoringSSL has no multi-prime RSA.
     if !oth.is_undefined() {
         return Err(invalid_jwk(&cx.heap, INVALID_KEY));
     }

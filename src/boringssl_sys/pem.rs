@@ -34,6 +34,10 @@ pub struct KeyEncryption {
 }
 
 /// SAFETY: `write` takes its arguments as `PEM_write_bio_PrivateKey` does.
+
+///
+
+/// Inside: it writes to `bio`, and reads `len` bytes of the passphrase.
 pub(crate) unsafe fn write_private_key<T>(
     key: &T,
     encryption: Option<&KeyEncryption>,
@@ -43,25 +47,24 @@ pub(crate) unsafe fn write_private_key<T>(
     let passphrase = passphrase.unwrap_or_default();
     let pass = passphrase.as_ptr();
     let len = c_int::try_from(passphrase.len()).ok()?;
-    // SAFETY: it writes to `bio`, and reads `len` bytes of the passphrase.
     BioBytes::try_new_with(|bio| unsafe {
         write(bio, key, cipher, pass, len, None, null_mut()) == 1
     })
 }
 
+/// SAFETY: it points to the argument of `with_passphrase`, which is alive while `read` runs. `buf` has
+/// room for `size` bytes.
 unsafe extern "C" fn password_callback(
     buf: *mut c_char,
     size: c_int,
     _: c_int,
     passphrase: *mut c_void,
 ) -> c_int {
-    // SAFETY: it points to the argument of `with_passphrase`, which is alive while `read` runs.
     let passphrase = unsafe { *passphrase.cast::<Option<&[u8]>>() };
     let fits = |passphrase: &&[u8]| passphrase.len() <= size.max(0) as usize;
     let Some(passphrase) = passphrase.filter(fits) else {
         return -1;
     };
-    // SAFETY: `buf` has room for `size` bytes.
     unsafe { core::ptr::copy_nonoverlapping(passphrase.as_ptr(), buf.cast(), passphrase.len()) };
     passphrase.len() as c_int
 }
@@ -75,19 +78,23 @@ pub(crate) fn with_passphrase<R>(
 }
 
 /// SAFETY: `read` takes its arguments as `PEM_read_bio_PrivateKey` does, and `R` owns its result.
+
+///
+
+/// Inside: it reads from `bio`, and keeps nothing.
 pub(crate) unsafe fn read_with_passphrase<T, R>(
     data: RacyBytes<'_>,
     passphrase: Option<&[u8]>,
     read: ReadWithPassphraseFn<T, Option<R>>,
 ) -> Option<R> {
     let bio = MemBio::new(data)?;
-    // SAFETY: it reads from `bio`, and keeps nothing.
     with_passphrase(passphrase, |cb, userdata| unsafe {
         read(bio.as_ptr(), null_mut(), cb, userdata)
     })
 }
 
 /// Parses the payload of the first `expected_name` block. If there is none, the error queue is left alone.
+/// SAFETY: it allocates `len` bytes, or leaves `der` as it is.
 pub fn parse_pem<T>(
     pem: RacyBytes<'_>,
     expected_name: CStrRef<'_>,
@@ -96,7 +103,6 @@ pub fn parse_pem<T>(
     let bio = MemBio::new(pem)?;
     let (mut der, mut len): (_, c_long) = (null_mut(), 0);
     let mark = MarkPopErrorOnReturn::new();
-    // SAFETY: it allocates `len` bytes, or leaves `der` as it is.
     let (found, der) = with_passphrase(None, |cb, userdata| unsafe {
         let found = PEM_bytes_read_bio(
             &raw mut der,

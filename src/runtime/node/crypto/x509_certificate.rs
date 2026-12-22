@@ -107,7 +107,6 @@ fn parse_check_flags<'a>(cx: &mut JsScope<'a>, options: JsLocal<'a>) -> Result<'
     let Some(options) = cx.validate_optional_object(options, &"options")? else {
         return Ok(0);
     };
-    // Node reads them from `{ ...options }`.
     let mut get_own = |name: &str| -> Result<'a, _> {
         let name = Identifier::new(&cx.heap, EncodedSlice::latin1(name.as_bytes()));
         let value = options.get_if_own_enumerable(cx, &name)?;
@@ -190,7 +189,6 @@ impl X509Certificate {
         let heap = &cx.heap;
         let _clear = ClearErrorOnReturn::new();
         let view = email.view(heap)?;
-        // A string too long to convert cannot be in the certificate.
         let Ok(utf8) = view.to_encoded_slice().try_to_utf8() else {
             return Ok(None);
         };
@@ -205,7 +203,6 @@ impl X509Certificate {
         options: JsLocal<'a>,
     ) -> Result<'a, Option<Text<'a>>> {
         let flags = parse_check_flags(cx, options)?;
-        // An empty string, or one too long to convert, cannot be in the certificate.
         if name.is_empty() {
             return Ok(None);
         }
@@ -225,7 +222,6 @@ impl X509Certificate {
         ip: Text<'a>,
         options: JsLocal<'a>,
     ) -> Result<'a, Option<Text<'a>>> {
-        // The options are validated, but do not affect the result.
         parse_check_flags(cx, options)?;
         let heap = &cx.heap;
         let _clear = ClearErrorOnReturn::new();

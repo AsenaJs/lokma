@@ -45,7 +45,7 @@ pub(super) const INVALID_KEY_DATA: &str = "Invalid keyData";
 pub(super) const PRIVATE_KEY_REQUIRED: &str = "Key must be a private key";
 pub(super) const PUBLIC_KEY_REQUIRED: &str = "Key must be a public key";
 pub(super) const NAMED_CURVE_MISMATCH: &str = "Named curve mismatch";
-// Node has both.
+/// Node has both.
 pub(super) const ALGORITHM_MISMATCH_CAPITALIZED: &str = "Key algorithm mismatch";
 pub(super) const ALGORITHM_MISMATCH_LOWERCASE: &str = "key algorithm mismatch";
 

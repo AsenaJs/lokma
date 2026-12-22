@@ -385,6 +385,12 @@ int32_t Bun__JSArray__collectBufferSpans(JSContext *ctx, LkValue value, bool pin
     return status;
 }
 
+/// `Array.isArray`, which sees through a proxy and throws for a revoked one.
+bool JSC__JSArray__isArray(JSContext *ctx, LkValue value)
+{
+    return js_is_array(ctx, lk_decode(value)) > 0;
+}
+
 uint32_t JSC__JSArray__length(LkValue array)
 {
     return collections_length(collections_object(array));

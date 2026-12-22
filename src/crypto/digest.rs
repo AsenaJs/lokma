@@ -99,7 +99,6 @@ bun_core::comptime_string_map! {
 }
 
 pub fn by_name(name: &[u8]) -> Option<&'static EVP_MD> {
-    // Most names are in lower case, which saves folding them.
     let getter = (DIGESTS.get(name))
         .or_else(|| DIGESTS.get_ascii_case_insensitive(name))
         .or_else(|| BUN_ONLY_ALIASES.get_ascii_case_insensitive(name));
@@ -107,7 +106,6 @@ pub fn by_name(name: &[u8]) -> Option<&'static EVP_MD> {
         return Some(getter());
     }
     match name {
-        // DSA's names for SHA-1, which Node takes in these two spellings.
         b"dss1" | b"DSS1" => Some(EVP_sha1()),
         _ => crate::with_cstr(name, EVP_get_digestbyname),
     }

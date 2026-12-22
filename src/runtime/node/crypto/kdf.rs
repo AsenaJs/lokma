@@ -36,6 +36,7 @@ fn derivation_failed(message: &'static str) -> OpensslError {
     CryptoErrorStore::capture_without_primary().into_openssl_error(message)
 }
 
+/// `derive` fails before it writes, and zeroing would commit memory that has only been reserved.
 fn derive_bytes(
     length: usize,
     failure_message: &'static str,
@@ -46,7 +47,6 @@ fn derive_bytes(
     if output.append_with(length, derive) {
         return Ok(output);
     }
-    // `derive` fails before it writes, and zeroing would commit memory that has only been reserved.
     drop(output.into_vec_without_zeroing());
     Err(failed())
 }
@@ -59,8 +59,8 @@ fn kdf_result_to_buffer<'a>(
     (cx.heap).create_buffer_from_vec(bytes.into_vec_without_zeroing())
 }
 
+/// OpenSSL rejects a zero length, BoringSSL accepts it.
 fn derive_hkdf(md: &EVP_MD, key: &[u8], salt: &[u8], info: &[u8], length: usize) -> KdfResult {
-    // OpenSSL rejects a zero length, BoringSSL accepts it.
     derive_bytes(length, "HKDF derivation failed", |out| {
         length != 0 && boringssl::hkdf(md, key, salt, info, out)
     })
@@ -250,7 +250,6 @@ impl Pbkdf2OrScrypt {
         if params.is_valid() {
             return Ok(Self::Scrypt(params));
         }
-        // https://github.com/nodejs/node/blob/4ff6e3fafbbba8684f61be8f51d4a9445f9d321b/src/crypto/crypto_scrypt.cc#L95
         let mut buf = [0; MESSAGE_BUFFER_SIZE];
         let code = ErrorCode::CRYPTO_INVALID_SCRYPT_PARAMS;
         Err(match ERR_peek_last_error() {
@@ -275,11 +274,9 @@ impl Pbkdf2OrScrypt {
     fn derive(self, password: &[u8], salt: &[u8], out: BorrowedCursor<'_, u8>) -> bool {
         let is_empty = out.capacity() == 0;
         match self {
-            // OpenSSL rejects a zero length.
             Self::Pbkdf2 { md, iterations } => {
                 !is_empty && boringssl::pbkdf2_hmac_buf(password, salt, iterations, md, out)
             }
-            // Node returns an empty key.
             Self::Scrypt(params) => is_empty || params.derive(password, salt, out),
         }
     }
@@ -475,13 +472,11 @@ impl Argon2Params {
             lanes: self.parallelism,
             mem_cost: self.memory,
             secret,
-            // As in `Bun.password`. The result depends on the lanes, not on the threads.
             thread_mode: rust_argon2::ThreadMode::Sequential,
             time_cost: self.passes,
             variant: self.variant,
             version: rust_argon2::Version::Version13,
         };
-        // `checkArgon2()` validated the parameters, so only allocation can fail.
         let hash = rust_argon2::hash_raw(message, nonce, &config);
         hash.map(SensitiveBytes::from).map_err(|_| failed())
     }

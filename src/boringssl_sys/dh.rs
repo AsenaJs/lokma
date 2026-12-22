@@ -43,35 +43,35 @@ unsafe extern "C" {
 }
 
 impl OwnedDh {
+    /// SAFETY: nothing else has `dh`, which takes them over.
     pub fn new(p: OwnedBignum, g: OwnedBignum) -> Option<Self> {
         let dh = DH_new()?;
-        // SAFETY: nothing else has `dh`, which takes them over.
         let ok = transfer_ownership([p, g], |[p, g]| unsafe {
             DH_set0_pqg(&dh, Some(p), None, Some(g))
         });
         ok.then_some(dh)
     }
 
+    /// SAFETY: nothing else has `dh`.
     pub fn generate_parameters(prime_bits: c_int, generator: c_int) -> Option<Self> {
-        // SAFETY: nothing else has `dh`.
         DH_new().filter(|dh| unsafe {
             DH_generate_parameters_ex(dh, prime_bits, generator, null_mut()) == 1
         })
     }
 
     /// Keeps the private key if there is one.
+    /// SAFETY: nothing borrows the key that it replaces.
     pub fn generate_key(&mut self) -> bool {
-        // SAFETY: nothing borrows the key that it replaces.
         unsafe { DH_generate_key(self) == 1 }
     }
 
+    /// SAFETY: nothing borrows the key that it replaces, and it takes this one over.
     pub fn set_public_key(&mut self, key: OwnedBignum) -> bool {
-        // SAFETY: nothing borrows the key that it replaces, and it takes this one over.
         transfer_ownership(key, |key| unsafe { DH_set0_key(self, Some(key), None) })
     }
 
+    /// SAFETY: as in `set_public_key`.
     pub fn set_private_key(&mut self, key: OwnedBignum) -> bool {
-        // SAFETY: as in `set_public_key`.
         transfer_ownership(key, |key| unsafe { DH_set0_key(self, None, Some(key)) })
     }
 }
@@ -105,8 +105,8 @@ impl DH {
         (DH_check_pub_key(self, key, &mut flags) == 1).then_some(flags)
     }
 
+    /// SAFETY: it writes `DH_size` bytes.
     pub fn compute_key_padded(&self, peer: &BIGNUM) -> Option<SensitiveBytes> {
-        // SAFETY: it writes `DH_size` bytes.
         unsafe {
             output::alloc_and_fill(DH_size(self) as usize, |out, _| {
                 DH_compute_key_padded(out, peer, self).try_into().ok()

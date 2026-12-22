@@ -280,6 +280,7 @@ enum SignJobError {
 }
 
 impl SignConfiguration {
+    /// A malformed signature is `false` here, while `Verify` throws.
     fn sign_or_verify(
         &self,
         data: &[u8],
@@ -309,7 +310,6 @@ impl SignConfiguration {
                     .map(SignOutput::VerifyResult)
             }
             (SignMode::Verify, Some(bytes_of_rs)) => {
-                // A malformed signature is `false` here, while `Verify` throws.
                 let der = sign::p1363_to_der(signature, bytes_of_rs);
                 let der = der.as_deref().unwrap_or_default();
                 sign::verify_message(&self.key, message_options, der, data)
@@ -372,7 +372,6 @@ fn sign_or_verify_one_shot<'a>(
         return Err(key_required(&cx.heap));
     }
     let mut options = SigningOptions::from_js(cx, key)?;
-    // A negative padding is the default: https://github.com/nodejs/node/blob/4ff6e3fafbbba8684f61be8f51d4a9445f9d321b/src/crypto/crypto_sig.cc#L679
     options.rsa_options.padding = options.rsa_options.padding.filter(|&it| it >= 0);
     let context_string = get_named_or_undefined(cx, key.downcast(), "context")?;
     let context_string = match context_string.downcast::<JSArrayBufferView>() {

@@ -34,13 +34,13 @@ fn create_record<'a, T>(
     Ok(record.as_seen().upcast())
 }
 
+/// Fails with `AllocError`, so the JS error is created after the caller frees its buffers.
 fn create_string_in_charset<'a>(
     heap: &JsHeap<'a>,
     text: &[u8],
     charset: Charset,
 ) -> Result<'a, JsLocal<'a>> {
     match charset {
-        // Fails with `AllocError`, so the JS error is created after the caller frees its buffers.
         Charset::Latin1 => Ok(heap
             .try_create_string(EncodedSlice::latin1(text))?
             .as_value()),

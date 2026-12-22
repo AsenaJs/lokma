@@ -48,6 +48,9 @@ pub struct KeyOps {
 }
 
 impl KeyOps {
+    /// A run of equal names, like the holes of a sparse array, is caught without storing it.
+    /// Grows more often than by doubling, so that this tends to run out of memory before JavaScriptCore,
+    /// which aborts.
     pub fn add(&mut self, name: WTFString) -> Result<(), AllocError> {
         if self.has_found_duplicate {
             return Ok(());
@@ -56,19 +59,17 @@ impl KeyOps {
             self.has_found_duplicate = !self.known.insert(usage);
             return Ok(());
         }
-        // A run of equal names, like the holes of a sparse array, is caught without storing it.
         self.has_found_duplicate = (self.unknown.last()).is_some_and(|it| it.eq_code_units(&name));
         let len = self.unknown.len();
         if len == self.unknown.capacity() {
-            // Grows more often than by doubling, so that this tends to run out of memory before JavaScriptCore, which aborts.
             (self.unknown.try_reserve_exact(len / 2 + 4)).map_err(|_| AllocError)?;
         }
         self.unknown.push(name);
         Ok(())
     }
 
+    /// `WTFString::hash` has 24 bits, and hashbrown takes its tag from the top bits of 64.
     fn has_duplicate(&self) -> Result<bool, AllocError> {
-        // `WTFString::hash` has 24 bits, and hashbrown takes its tag from the top bits of 64.
         let hash = |it: &&WTFString| u64::from(it.hash()).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         if self.has_found_duplicate {
             return Ok(true);
@@ -207,9 +208,7 @@ impl JsonWebKey {
             decode_member_forgiving(self.n.as_ref())?,
             decode_member_forgiving(self.e.as_ref())?,
         );
-        // RFC 7518, 6.3.1.1
         let n = n.strip_prefix(&[0]).unwrap_or(&n);
-        // BoringSSL has no multi-prime RSA.
         if n.is_empty() || e.is_empty() || self.has_oth {
             return None;
         }
@@ -238,6 +237,7 @@ impl JsonWebKey {
         jwk::import_rsa(n, &e, Some(components))
     }
 
+    /// Other libraries append the public key to the seed.
     pub(super) fn to_asymmetric_key(
         &self,
         normalized: &NormalizedAlgorithm,
@@ -255,12 +255,10 @@ impl JsonWebKey {
                     self.check_alg(Some("Ed25519"))?;
                 }
                 let import = || {
-                    // Node decodes them as `Buffer.from()` does.
                     let (x, d) = (
                         decode_member_lenient(self.x.as_ref())?,
                         decode_optional_member(self.d.as_ref(), decode_member_lenient)?,
                     );
-                    // Other libraries append the public key to the seed.
                     let seed = (d.as_deref()).and_then(|it| it.strip_suffix(&x[..]));
                     let seed = seed.filter(|it| {
                         it.len() == OKP_PRIVATE_KEY_LENGTH && algorithm == Algorithm::Ed25519

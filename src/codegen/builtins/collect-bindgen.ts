@@ -960,7 +960,6 @@ function collectConstruction(type: ClassType, construction: Construction): Decla
   if (type.illegalConstructor)
     return { ...createField(construction, null, b.never.spec, true), capability: "heap", throws: true };
   const instance = b.instance(type.name);
-  // `fresh` claims that the row lists the own properties of a new instance, and this one lists none.
   const createdInstance = type.ownGetters.length > 0 ? instance.unaliased : instance.fresh;
   const field = createField(construction, null, (construction.isFresh ? createdInstance : instance).spec, true);
   const isLongest = type.constructions.every(({ args }) => args.length <= construction.args.length);

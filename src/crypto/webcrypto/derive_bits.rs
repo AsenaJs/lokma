@@ -45,7 +45,6 @@ pub fn can_derive_bits(params: &Params, length: Option<u32>) -> bool {
     let Params::EcdhKeyDerive { public } = params else {
         return check_kdf_derive_bits(params, length).is_ok();
     };
-    // https://github.com/nodejs/node/blob/4ff6e3fafbbba8684f61be8f51d4a9445f9d321b/lib/internal/crypto/webcrypto.js#L1955-L1966
     let max_length = match public.named_curve() {
         None => X25519_SHARED_KEY_LEN as u32 * 8,
         Some(NamedCurve::P256) => 256,

@@ -26,6 +26,8 @@ pub fn to_pkcs8_der_with_public_key(key: &EVP_PKEY) -> Option<OpensslBytes> {
     OwnedEvpPkey::from_ec_key(copy)?.marshal_pkcs8()
 }
 
+/// A zero-modulus RSA key imports from JWK, but cannot be exported. These three formats get their own
+/// error below.
 pub fn export_key(format: KeyFormat, key: &CryptoKey) -> Result<ExportedKey<'_>> {
     let (name, class) = (key.algorithm.name(), key.algorithm.key_class());
     if matches!(class, KeyClass::Kdf) {
@@ -37,7 +39,6 @@ pub fn export_key(format: KeyFormat, key: &CryptoKey) -> Result<ExportedKey<'_>>
         ErrorKind::InvalidAccessError,
         "key is not extractable",
     )?;
-    // A zero-modulus RSA key imports from JWK, but cannot be exported. These three formats get their own error below.
     if !matches!(
         format,
         KeyFormat::RawPublic | KeyFormat::RawPrivate | KeyFormat::RawSeed

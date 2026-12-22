@@ -16,7 +16,6 @@ fn with_spkac_bytes<'a>(
 ) -> Result<'a, JsLocal<'a>> {
     input.with_racy_bytes(heap, |bytes| {
         check_size_int32(heap, bytes.len(), "spkac is too large")?;
-        // https://github.com/nodejs/node/blob/v26.12.1/src/crypto/crypto_spkac.cc#L26
         if bytes.is_empty() {
             return Ok(heap.empty_string().as_value());
         }

@@ -296,7 +296,6 @@ fn import_secret(
             let secret = jwk.to_secret_bytes()?;
             let len = secret.as_ref().map_or(0, |it| it.len());
             let alg = algorithm.jwk_alg(normalized.hash(), Some(len));
-            // The `alg` of AES depends on the length.
             if matches!(class, KeyClass::Aes) {
                 check_key_length(len)?;
                 jwk.check_alg(alg)?;
@@ -324,7 +323,6 @@ pub fn import_key(
             KeyData::Bytes(format @ (KeyFormat::RawPublic | KeyFormat::RawSecret), _),
             KeyClass::Rsa | KeyClass::Ec | KeyClass::Okp(_) | KeyClass::Kdf,
         ) => *format = KeyFormat::Raw,
-        // `toCryptoKey()` has separate algorithm lists for secret and asymmetric keys. AES-CFB is in neither.
         (KeyData::KeyObject(key), _)
             if algorithm.is_asymmetric() != key.as_asymmetric().is_some()
                 || algorithm == Algorithm::AesCfb =>

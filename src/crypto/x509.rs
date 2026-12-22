@@ -19,7 +19,7 @@ use crate::CryptoErrorStore;
 
 const UNSUPPORTED: &[u8] = b"<unsupported>";
 
-// They bound the text of an object identifier, and include the NUL. Node 26 has no bound.
+/// They bound the text of an object identifier, and include the NUL. Node 26 has no bound.
 const OID_BUFFER_SIZE: usize = 256;
 const OBJECT_NAME_BUFFER_SIZE: usize = 80;
 const SIGNATURE_ALGORITHM_OID_BUFFER_SIZE: usize = 128;

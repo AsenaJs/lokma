@@ -40,27 +40,27 @@ pub const fn ERR_PACK(library: c_int, reason: c_int) -> u32 {
     (library as u32 & 0xff) << 24 | (reason as u32 & 0xfff)
 }
 
+/// SAFETY: the queue keeps the pointer, which is to a static string.
 pub fn put_error(library: c_int, reason: c_int) {
-    // SAFETY: the queue keeps the pointer, which is to a static string.
     unsafe { ERR_put_error(library, 0, reason, c"".as_ptr(), 0) }
 }
 
 /// Formats `packed_error` into `buf` via `ERR_error_string_n`, cut short to fit.
+/// SAFETY: BoringSSL writes at most `buf.len()` bytes.
 pub fn error_string(packed_error: u32, buf: &mut [u8]) -> &[u8] {
-    // SAFETY: BoringSSL writes at most `buf.len()` bytes.
     unsafe { ERR_error_string_n(packed_error, buf.as_mut_ptr().cast(), buf.len()) };
     bun_core::slice_to_nul(buf)
 }
 
 /// `ERR_reason_error_string`
+/// SAFETY: it is copied at once.
 pub fn reason_error_string(packed_error: u32) -> Vec<u8> {
-    // SAFETY: it is copied at once.
     let reason = unsafe { ERR_reason_error_string(packed_error) };
     reason.to_cstr().to_bytes().to_vec()
 }
 
+/// `ERR_clear_error` visits every slot.
 fn clear_error_if_any() {
-    // `ERR_clear_error` visits every slot.
     if ERR_peek_error() != 0 {
         ERR_clear_error();
     }

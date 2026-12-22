@@ -32,7 +32,6 @@ pub(super) fn encoding_by_name<'a>(
 ) -> Result<'a, Option<Encoding>> {
     encoding_name.with_first_characters(heap, |name| match Encoding::from(name)? {
         Encoding::Buffer => None,
-        // Only Bun has this spelling.
         Encoding::Utf16le if name.eq_ignore_ascii_case(b"utf16-le") => None,
         encoding => Some(encoding),
     })
@@ -78,6 +77,7 @@ pub(super) fn parse_input_encoding<'a>(
 }
 
 /// As `Encoding::encode_with_max_size`, but `fill(0)` on a `Buffer` clears the only copy.
+/// Not SIMD: AVX-512 lowers the clock of Skylake servers, which costs the next hash 13%.
 pub(super) fn encode<'a>(
     heap: &JsHeap<'a>,
     bytes: &[u8],
@@ -87,7 +87,6 @@ pub(super) fn encode<'a>(
     let text = match encoding {
         Encoding::Buffer => return Ok(heap.create_non_moving_buffer(bytes)?.as_value()),
         Encoding::Hex if bytes.len() <= MAX_DIGEST_LENGTH => {
-            // Not SIMD: AVX-512 lowers the clock of Skylake servers, which costs the next hash 13%.
             let mut hex = [0; 2 * MAX_DIGEST_LENGTH];
             let len = bytes_to_hex_lower(bytes, &mut hex);
             heap.create_latin1_string(&hex[..len])
@@ -258,6 +257,5 @@ fn ill_formed_utf16_to_utf8(mut text: &[u16], mut utf8: BorrowedCursor<'_, u8>) 
             .unwrap_or_else(|| WithUtf8Len::utf16(well_formed.filled()));
         simdutf::convert::utf16::to::utf8::with_errors::le(chunk, utf8.reborrow());
     }
-    // The text can be a secret.
     secure_zero_uninit(&mut buf[..dirty_len]);
 }

@@ -13,7 +13,7 @@ pub const AES_BLOCK_SIZE: usize = 16;
 const AES_MAXNR: usize = 14;
 /// RFC 3394: the input is a multiple of this, and the output is longer by this.
 pub const AES_KEY_WRAP_BLOCK_SIZE: usize = 8;
-// RFC 8439, 2.8
+/// RFC 8439, 2.8
 pub const CHACHA20_POLY1305_KEY_LENGTH: usize = 32;
 pub const CHACHA20_POLY1305_NONCE_LENGTH: usize = 12;
 pub const CHACHA20_POLY1305_TAG_LENGTH: usize = 16;
@@ -219,18 +219,18 @@ unsafe extern "C" {
 }
 
 /// `EVP_CIPHER_do_all_sorted`
+/// SAFETY: the names are string literals, and neither argument is kept.
 pub fn cipher_names() -> Vec<&'static [u8]> {
+    /// SAFETY: it is the vector below, which nothing else uses meanwhile.
     unsafe extern "C" fn add(
         _: *const EVP_CIPHER,
         name: CStrRef<'static>,
         _: *const c_char,
         names: *mut c_void,
     ) {
-        // SAFETY: it is the vector below, which nothing else uses meanwhile.
         unsafe { &mut *names.cast::<Vec<&[u8]>>() }.push(name.to_cstr().to_bytes());
     }
     let mut names = Vec::new();
-    // SAFETY: the names are string literals, and neither argument is kept.
     unsafe { EVP_CIPHER_do_all_sorted(add, (&raw mut names).cast()) };
     names
 }
@@ -270,9 +270,9 @@ pub enum CipherDirection {
 }
 
 impl OwnedEvpCipherCtx {
+    /// SAFETY: nothing else has the context. There is neither a key nor an IV to read.
     fn new(cipher: &'static EVP_CIPHER, direction: CipherDirection) -> Option<Self> {
         let enc = direction as c_int;
-        // SAFETY: nothing else has the context. There is neither a key nor an IV to read.
         unsafe {
             EVP_CIPHER_CTX_new().filter(|ctx| {
                 EVP_CipherInit_ex(ctx, Some(cipher), null_mut(), null(), null(), enc) == 1
@@ -280,19 +280,20 @@ impl OwnedEvpCipherCtx {
         }
     }
 
+    /// SAFETY: it has a cipher.
     fn set_key_length(&self, len: usize) -> bool {
-        c_uint::try_from(len).is_ok_and(|len| {
-            // SAFETY: it has a cipher.
-            unsafe { EVP_CIPHER_CTX_set_key_length(self, len) == 1 }
-        })
+        c_uint::try_from(len)
+            .is_ok_and(|len| unsafe { EVP_CIPHER_CTX_set_key_length(self, len) == 1 })
     }
 
     /// SAFETY: `ptr` is what the command takes, for `len` bytes.
+
+    ///
+
+    /// Inside: forwarded.
     unsafe fn ctrl(&self, command: c_int, len: usize, ptr: *mut u8) -> bool {
-        c_int::try_from(len).is_ok_and(|len| {
-            // SAFETY: forwarded.
-            unsafe { EVP_CIPHER_CTX_ctrl(self, command, len, ptr.cast()) > 0 }
-        })
+        c_int::try_from(len)
+            .is_ok_and(|len| unsafe { EVP_CIPHER_CTX_ctrl(self, command, len, ptr.cast()) > 0 })
     }
 }
 
@@ -308,6 +309,9 @@ pub struct CipherCtx(OwnedEvpCipherCtx);
 impl CipherCtx {
     pub const ESTIMATED_SIZE: usize = size_of::<evp_cipher_ctx_st>();
 
+    /// The length check below catches a failure.
+    /// SAFETY: the command has no pointer. The key and the IV are only read if the context takes their
+    /// lengths.
     pub fn new(
         cipher: &'static EVP_CIPHER,
         direction: CipherDirection,
@@ -316,10 +320,8 @@ impl CipherCtx {
     ) -> Result<Self, CipherInitError> {
         const KEEP_DIRECTION: c_int = -1;
         let ctx = OwnedEvpCipherCtx::new(cipher, direction).ok_or(CipherInitError::Failed)?;
-        // SAFETY: the command has no pointer. The key and the IV are only read if the context takes their lengths.
         unsafe {
             if cipher.mode() == EVP_CIPH_GCM_MODE {
-                // The length check below catches a failure.
                 ctx.ctrl(EVP_CTRL_AEAD_SET_IVLEN, iv.len(), null_mut());
             }
             if EVP_CIPHER_CTX_iv_length(&ctx) as usize != iv.len() {
@@ -343,19 +345,19 @@ impl CipherCtx {
         }
     }
 
+    /// SAFETY: it has a cipher.
     pub fn block_size(&self) -> usize {
-        // SAFETY: it has a cipher.
         unsafe { EVP_CIPHER_CTX_block_size(&self.0) as usize }
     }
 
+    /// SAFETY: it sets a flag.
     pub fn set_padding(&mut self, padding: bool) {
-        // SAFETY: it sets a flag.
         unsafe { EVP_CIPHER_CTX_set_padding(&self.0, padding.into()) };
     }
 
     /// The buffered final block, which BoringSSL loses if padding is turned off mid-stream.
+    /// SAFETY: `EVP_CIPHER_CTX_new` has zeroed them, and BoringSSL only writes them for `&mut self`.
     fn held_back_block(&self) -> &[u8] {
-        // SAFETY: `EVP_CIPHER_CTX_new` has zeroed them, and BoringSSL only writes them for `&mut self`.
         let fields = unsafe { self.0.0.cast::<evp_cipher_ctx_st>().as_ref() };
         if fields.final_used == 0 || fields.flags & EVP_CIPH_NO_PADDING == 0 {
             return &[];
@@ -363,26 +365,27 @@ impl CipherCtx {
         &fields.r#final[..self.block_size()]
     }
 
+    /// SAFETY: as in `held_back_block`, and `block` is not used again.
     fn flush_held_back_block(&mut self, out: &mut BorrowedCursor<'_, u8>) {
         let block = self.held_back_block();
         if !block.is_empty() {
             out.append(block);
-            // SAFETY: as in `held_back_block`, and `block` is not used again.
             unsafe { self.0.0.cast::<evp_cipher_ctx_st>().as_mut().final_used = 0 };
         }
     }
 
     /// The capacity that [`update`](Self::update) needs.
+    /// SAFETY: it has a cipher.
     pub fn max_next_update(&self, input_len: usize) -> usize {
-        // SAFETY: it has a cipher.
         let next = unsafe { EVP_CIPHER_CTX_max_next_update(&self.0, input_len) };
         self.held_back_block().len() + next
     }
 
+    /// SAFETY: BoringSSL reads `input.len()` bytes, whatever they are. `out` is borrowed exclusively, so it
+    /// does not overlap them.
     pub fn update(&mut self, input: RacyBytes<'_>, mut out: BorrowedCursor<'_, u8>) -> bool {
         self.flush_held_back_block(&mut out);
         let mut written = 0;
-        // SAFETY: BoringSSL reads `input.len()` bytes, whatever they are. `out` is borrowed exclusively, so it does not overlap them.
         unsafe {
             output::fill(out, |out, capacity| {
                 let (input, len) = (input.as_ptr(), input.len());
@@ -392,16 +395,16 @@ impl CipherCtx {
         }
     }
 
+    /// SAFETY: BoringSSL reads `aad.len()` bytes, whatever they are.
     pub fn update_aad(&mut self, aad: RacyBytes<'_>) -> bool {
-        // SAFETY: BoringSSL reads `aad.len()` bytes, whatever they are.
         unsafe { EVP_CipherUpdateAAD(&self.0, aad.as_ptr(), aad.len()) == 1 }
     }
 
     /// Writes two blocks at most.
+    /// SAFETY: it writes at most `capacity` bytes.
     pub fn finish(&mut self, mut out: BorrowedCursor<'_, u8>) -> bool {
         self.flush_held_back_block(&mut out);
         let mut written = 0;
-        // SAFETY: it writes at most `capacity` bytes.
         unsafe {
             output::fill(out, |out, capacity| {
                 (EVP_CipherFinal_ex2(&self.0, out, &mut written, capacity) == 1).then_some(written)
@@ -409,15 +412,15 @@ impl CipherCtx {
         }
     }
 
+    /// SAFETY: it copies the tag.
     pub fn set_tag(&mut self, tag: RacyBytes<'_>) -> bool {
         let (len, tag) = (tag.len(), tag.as_ptr().cast_mut());
-        // SAFETY: it copies the tag.
         unsafe { self.0.ctrl(EVP_CTRL_AEAD_SET_TAG, len, tag) }
     }
 
     /// Fills all of `out`.
+    /// SAFETY: it writes `len` bytes, or fails.
     pub fn get_tag(&mut self, out: BorrowedCursor<'_, u8>) -> bool {
-        // SAFETY: it writes `len` bytes, or fails.
         unsafe {
             output::fill(out, |out, len| {
                 let ok = self.0.ctrl(EVP_CTRL_AEAD_GET_TAG, len, out);
@@ -430,11 +433,12 @@ impl CipherCtx {
 /// Encrypts each block on its own, for a mode of operation that BoringSSL does not have.
 pub struct Aes(OwnedEvpCipherCtx);
 
-// SAFETY: it is the only owner of the context, which is tied to no thread.
+/// SAFETY: it is the only owner of the context, which is tied to no thread.
 unsafe impl Send for Aes {}
 
 impl Aes {
     /// `None` unless `key` has 16, 24 or 32 bytes, and there is memory.
+    /// SAFETY: `key` is as long as `cipher` takes it, which has no IV.
     pub fn new(key: &[u8]) -> Option<Self> {
         let cipher = match key.len() {
             16 => EVP_aes_128_ecb(),
@@ -442,7 +446,6 @@ impl Aes {
             32 => EVP_aes_256_ecb(),
             _ => return None,
         };
-        // SAFETY: `key` is as long as `cipher` takes it, which has no IV.
         let ctx = unsafe {
             EVP_CIPHER_CTX_new().filter(|ctx| {
                 EVP_EncryptInit_ex(ctx, cipher, null_mut(), key.as_ptr(), null()) == 1
@@ -455,9 +458,9 @@ impl Aes {
     }
 
     /// Panics if `out` is shorter than `blocks`.
+    /// SAFETY: `new` initialized the context, and each pointer is valid for the length next to it.
     pub fn encrypt(&mut self, blocks: &[[u8; AES_BLOCK_SIZE]], out: &mut [[u8; AES_BLOCK_SIZE]]) {
         let (blocks, out, mut written) = (blocks.as_flattened(), out.as_flattened_mut(), 0);
-        // SAFETY: `new` initialized the context, and each pointer is valid for the length next to it.
         unsafe {
             EVP_EncryptUpdate_ex(
                 &self.0,
@@ -477,6 +480,7 @@ pub struct AesKey(MaybeUninit<AES_KEY>);
 
 impl AesKey {
     /// `None` unless `key` has 16, 24 or 32 bytes.
+    /// SAFETY: the key has that many bits.
     pub fn with<R>(
         direction: CipherDirection,
         key: &[u8],
@@ -490,20 +494,19 @@ impl AesKey {
             CipherDirection::Decrypt => AES_set_decrypt_key,
         };
         let mut this = Self(MaybeUninit::uninit());
-        // SAFETY: the key has that many bits.
         let result = unsafe { set_key(key.as_ptr(), key.len() as c_uint * 8, this.0.as_mut_ptr()) };
         (result == 0).then(|| f(&this))
     }
 
+    /// SAFETY: `with` has set the key.
     #[inline]
     pub fn encrypt_block(&self, block: &[u8; AES_BLOCK_SIZE], out: &mut [u8; AES_BLOCK_SIZE]) {
-        // SAFETY: `with` has set the key.
         unsafe { AES_encrypt(block, out, self.0.as_ptr()) }
     }
 
     /// RFC 3394. `out` needs [`AES_KEY_WRAP_BLOCK_SIZE`] bytes more than `data`.
+    /// SAFETY: `with` has set the key, and there is room for what it writes.
     pub fn wrap_key(&self, data: &[u8], out: BorrowedCursor<'_, u8>) -> bool {
-        // SAFETY: `with` has set the key, and there is room for what it writes.
         unsafe {
             output::fill(out, |out, capacity| {
                 assert!(capacity >= data.len() + AES_KEY_WRAP_BLOCK_SIZE);
@@ -514,8 +517,8 @@ impl AesKey {
     }
 
     /// RFC 3394. `out` needs [`AES_KEY_WRAP_BLOCK_SIZE`] bytes less than `data`, and is written to even on failure.
+    /// SAFETY: `with` has set the key, and there is room for what it writes.
     pub fn unwrap_key(&self, data: &[u8], out: BorrowedCursor<'_, u8>) -> bool {
-        // SAFETY: `with` has set the key, and there is room for what it writes.
         unsafe {
             output::fill(out, |out, capacity| {
                 assert!(capacity + AES_KEY_WRAP_BLOCK_SIZE >= data.len());
@@ -533,6 +536,7 @@ impl Drop for AesKey {
 }
 
 /// RFC 8439. The tag follows the ciphertext.
+/// SAFETY: each pointer is valid for the length next to it.
 pub fn chacha20_poly1305(
     direction: CipherDirection,
     key: &[u8],
@@ -547,7 +551,6 @@ pub fn chacha20_poly1305(
     };
     let aead = EVP_aead_chacha20_poly1305();
     let mut written = 0;
-    // SAFETY: each pointer is valid for the length next to it.
     unsafe {
         output::fill(out, |out, capacity| {
             let ctx =

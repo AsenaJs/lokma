@@ -132,7 +132,6 @@ impl<'a> JsScope<'a> {
         let Some(number) = value.to_js().get_number() else {
             return Err(self.invalid_arg_type(name, "of type number", value));
         };
-        // The fraction of NaN and of the infinities is NaN.
         if number.fract() != 0.0 {
             return Err(self.out_of_range(name, &"an integer", value));
         }

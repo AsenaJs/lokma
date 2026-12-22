@@ -170,13 +170,13 @@ pub fn export(key: &KeyObjectData) -> Result<Members<'_>, ExportJwkError> {
     members.ok_or(ExportJwkError::Failed)
 }
 
+/// BoringSSL computes on leading zeros, which the checks of the sizes do not count.
 pub fn import_rsa(
     n: &[u8],
     e: &[u8],
     private: Option<RsaPrivateComponents<&[u8]>>,
 ) -> Option<KeyObjectData> {
     let _pop = MarkPopErrorOnReturn::new();
-    // BoringSSL computes on leading zeros, which the checks of the sizes do not count.
     let bignum = |bytes| OwnedBignum::from_be_bytes(strings::trim_leading_char(bytes, 0));
     let (n, e) = (bignum(n)?, bignum(e)?);
     let Some(components) = private else {

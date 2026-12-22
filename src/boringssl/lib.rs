@@ -245,7 +245,6 @@ fn openssl_valid_pattern(pattern: &[u8]) -> bool {
 /// and OpenSSL `X509_check_host` semantics where they differ.
 fn match_hostname(pattern: &[u8], hostname: &[u8], opts: MatchOpts) -> bool {
     // Only `Anywhere` is Node lib/tls.js check(); every other variant is
-    // reached from `check_x509_host` and follows OpenSSL X509_check_host.
     let openssl_mode = opts.wildcards != Wildcards::Anywhere;
 
     let (pattern, hostname) = if openssl_mode {
@@ -494,6 +493,7 @@ fn match_dot_subdomain(pattern: &[u8], host: &[u8], single_label: bool) -> bool 
 }
 
 /// OpenSSL's `X509_check_host`. BoringSSL's ignores most of the flags, and the subject if there is a SAN extension.
+/// As in OpenSSL, an invalid SAN counts as absent here. TLS verification rejects it.
 pub fn check_x509_host(
     x509: &boring::X509,
     host: &[u8],
@@ -526,7 +526,6 @@ pub fn check_x509_host(
 
     let mut has_dns_san = false;
     match x509.subject_alt_names() {
-        // As in OpenSSL, an invalid SAN counts as absent here. TLS verification rejects it.
         boring::SanLookup::Absent | boring::SanLookup::Invalid => {}
         boring::SanLookup::Names(names) => {
             for entry in names.iter() {
@@ -579,6 +578,7 @@ fn is_safe_alt_name(name: &[u8], charset: Charset) -> bool {
 }
 
 /// Node's `PrintAltName`, after the prefix: JSON-quotes `name` unless it is safe.
+/// Commas are escaped for code that splits the list at them.
 pub fn print_alt_name<E>(
     name: &[u8],
     charset: Charset,
@@ -591,7 +591,6 @@ pub fn print_alt_name<E>(
     for &byte in name {
         match byte {
             b'\\' | b'"' => write(&[b'\\', byte])?,
-            // Commas are escaped for code that splits the list at them.
             _ if byte != b',' && charset.is_printable(byte) => write(&[byte])?,
             _ => {
                 let [high, low] = hex_byte_lower(byte);

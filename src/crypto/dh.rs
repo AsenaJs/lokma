@@ -35,7 +35,6 @@ fn is_rfc3526_group(dh: &DH) -> bool {
 /// `DH_CHECK_*` flags. `None` if the check cannot run.
 pub fn verify_error(dh: &DH) -> Option<c_int> {
     let _clear = ClearErrorOnReturn::new();
-    // https://github.com/nodejs/node/blob/4ff6e3fafbbba8684f61be8f51d4a9445f9d321b/deps/ncrypto/ncrypto.cc#L2619
     if is_rfc3526_group(dh) {
         return Some(0);
     }

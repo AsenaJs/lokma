@@ -367,7 +367,6 @@ pub(crate) fn create_secret_key<'a>(
     encoding: JsLocal<'a>,
 ) -> Result<'a, Object<'a>> {
     let Some(bytes) = StringOrBufferSource::from_js(&cx.heap, key, encoding.as_string())? else {
-        // Node leaves strings out of the message: https://github.com/nodejs/node/blob/4ff6e3fafbbba8684f61be8f51d4a9445f9d321b/lib/internal/crypto/keys.js#L763-L769
         return Err(cx.invalid_arg_type(&"key", EXPECTED_BUFFER_SOURCE, key));
     };
     let data = KeyObjectData::new_secret(bytes.check_size_int32_and_copy(&cx.heap, KEY_TOO_BIG)?);

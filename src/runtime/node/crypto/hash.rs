@@ -132,6 +132,7 @@ pub(crate) struct Hash {
 }
 
 impl Hash {
+    /// An `outputLength` getter may have finalized `original`.
     pub(crate) fn constructor<'a>(
         cx: &mut JsScope<'a>,
         algorithm: JsLocal<'a>,
@@ -158,7 +159,6 @@ impl Hash {
                 _ if original.is_finalized.get() => return Err(hash_finalized(&cx.heap)),
                 HashState::Evp(ctx) => SupportedLength::Fixed(ctx.md().size()),
                 HashState::RustCrypto(hasher) => SupportedLength::from_hasher(hasher),
-                // The stream has ended. Node returns a copy that cannot be used.
                 HashState::InlineDigest(_) | HashState::HeapDigest(_) => {
                     return Err(hash_finalized(&cx.heap));
                 }
@@ -170,7 +170,6 @@ impl Hash {
             .unwrap_or_else(|| supported_length.default_length() as u32);
         if !supported_length.allows(output_length as usize) {
             let _clear = ClearErrorOnReturn::new();
-            // https://github.com/nodejs/node/blob/2a6f90813f4802def79f2df1bfe20e95df279abf/src/crypto/crypto_hash.cc#L346
             put_error(ERR_LIB_EVP, EVP_R_NOT_XOF_OR_INVALID_LENGTH);
             return Err(take_crypto_error_or(cx, UNSUPPORTED_DIGEST));
         }
@@ -182,7 +181,6 @@ impl Hash {
             HashSource::Named(HashBackend::RustCrypto(hasher)) => {
                 (HashState::RustCrypto(hasher), 0)
             }
-            // An `outputLength` getter may have finalized `original`.
             HashSource::CopyOf(original) => match original.state.get() {
                 HashState::Evp(it) => (HashState::Evp(it.clone()), DigestCtx::ESTIMATED_SIZE),
                 HashState::RustCrypto(it) => (HashState::RustCrypto(it.copy()), 0),
@@ -221,7 +219,6 @@ impl Hash {
             self.state.with_mut(|state| match state {
                 HashState::Evp(ctx) => ctx.update(chunk.into()),
                 HashState::RustCrypto(hasher) => hasher.update(chunk),
-                // OpenSSL takes empty input after the end: https://github.com/openssl/openssl/blob/openssl-3.5.0/crypto/evp/digest.c#L387-L393
                 _ => has_failed |= !chunk.is_empty(),
             });
         })?;
@@ -231,6 +228,7 @@ impl Hash {
         Ok(true)
     }
 
+    /// Filled in place, so that no move leaves a copy on the stack.
     pub(crate) fn digest<'a>(
         &self,
         cx: &mut JsScope<'a>,
@@ -246,7 +244,6 @@ impl Hash {
         self.state.with_mut(|state| {
             match state {
                 HashState::Evp(_) => {
-                    // Filled in place, so that no move leaves a copy on the stack.
                     let previous =
                         core::mem::replace(state, HashState::InlineDigest(InlineDigest([0; _])));
                     if let (HashState::Evp(ctx), HashState::InlineDigest(digest)) =
@@ -265,7 +262,6 @@ impl Hash {
             Ok::<_, AllocError>(())
         })?;
         self.estimated_size.store(length, Ordering::Relaxed);
-        // Only `digest()` sets `kFinalized`: https://github.com/nodejs/node/blob/v26.3.0/lib/internal/crypto/hash.js#L129-L160
         if caller == CalledFrom::PublicMethod {
             self.is_finalized.set(true);
         }
@@ -311,7 +307,6 @@ fn one_shot_digest<'a>(
         let prefix = format!("Output length {length} is invalid for ");
         return Err(digest_error(&prefix, ", which does not support XOF"));
     }
-    // Only cSHAKE has options, and BoringSSL lacks it.
     if has_digest_options {
         return Err(heap.error(format_args!("Digest options are not supported")));
     }
@@ -434,6 +429,7 @@ impl Hmac {
         Ok(true)
     }
 
+    /// The encoding's `toString()` called `digest()`.
     pub(crate) fn digest<'a>(
         &self,
         cx: &mut JsScope<'a>,
@@ -453,7 +449,6 @@ impl Hmac {
         self.estimated_size.store(0, Ordering::Relaxed);
         match self.ctx.take() {
             Some(ctx) => encode(&cx.heap, &ctx.finish(), encoding),
-            // The encoding's `toString()` called `digest()`.
             None => encode(&cx.heap, &[], encoding),
         }
     }

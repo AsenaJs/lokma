@@ -20,9 +20,9 @@ unsafe extern "C" {
 pub struct MemBio<'a>(NonNull<BIO>, PhantomData<RacyBytes<'a>>);
 
 impl<'a> MemBio<'a> {
+    /// SAFETY: the `BIO` only hands out copies of `data`, which outlives it.
     pub fn new(data: impl Into<RacyBytes<'a>>) -> Option<Self> {
         let data = data.into();
-        // SAFETY: the `BIO` only hands out copies of `data`, which outlives it.
         let bio = unsafe { BIO_new_mem_buf(data.as_ptr().cast(), data.len() as ossl_ssize_t) };
         NonNull::new(bio).map(|bio| Self(bio, PhantomData))
     }
@@ -33,8 +33,8 @@ impl<'a> MemBio<'a> {
 }
 
 impl Drop for MemBio<'_> {
+    /// SAFETY: we own the `BIO`, freed once.
     fn drop(&mut self) {
-        // SAFETY: we own the `BIO`, freed once.
         unsafe { BIO_free(self.0.as_ptr()) };
     }
 }
@@ -44,18 +44,18 @@ pub struct BioBytes(NonNull<BIO>);
 
 impl BioBytes {
     /// `None` unless `write` returns `true`.
+    /// SAFETY: it is alive, and nothing borrows the bytes yet.
     pub(crate) fn try_new_with(write: impl FnOnce(&BIO) -> bool) -> Option<Self> {
         let this = Self(BIO_new(BIO_s_mem())?);
-        // SAFETY: it is alive, and nothing borrows the bytes yet.
         write(unsafe { this.0.as_ref() }).then_some(this)
     }
 }
 
 impl core::ops::Deref for BioBytes {
     type Target = [u8];
+    /// SAFETY: the `BIO` owns the bytes, and only `try_new_with` writes to it.
     fn deref(&self) -> &[u8] {
         let (mut bytes, mut len) = (null(), 0);
-        // SAFETY: the `BIO` owns the bytes, and only `try_new_with` writes to it.
         unsafe {
             BIO_mem_contents(self.0.as_ptr(), &mut bytes, &mut len);
             bun_core::ffi::slice(bytes, len)
@@ -64,8 +64,8 @@ impl core::ops::Deref for BioBytes {
 }
 
 impl Drop for BioBytes {
+    /// SAFETY: nothing else has the pointer.
     fn drop(&mut self) {
-        // SAFETY: nothing else has the pointer.
         unsafe { BIO_free(self.0.as_ptr()) };
     }
 }

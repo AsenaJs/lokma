@@ -198,6 +198,7 @@ pub fn sign_digest(
     signer.sign(&md_ctx.finish()).ok_or(SignDigestError::Sign)
 }
 
+/// BoringSSL refuses digests for an EC key that OpenSSL takes, so the signature may be a valid one.
 pub fn verify_digest(
     key: &EVP_PKEY,
     rsa_options: RsaSignOptions,
@@ -210,7 +211,6 @@ pub fn verify_digest(
     {
         return Ok(verifier.verify(signature, &md_ctx.finish()));
     }
-    // BoringSSL refuses digests for an EC key that OpenSSL takes, so the signature may be a valid one.
     match key.id() {
         EVP_PKEY_RSA => Ok(false),
         _ => Err(SignDigestError::SetDigest),

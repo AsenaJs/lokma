@@ -69,8 +69,8 @@ impl<T: CryptoJob> JobContext for JobState<T> {
     type OffThread = Self;
     type Js = JobCallback;
 
+    /// Leftover errors would be reported by the next job on this thread.
     fn run(this: &mut Self, done: Completion<Self>) -> Option<Completion<Self>> {
-        // Leftover errors would be reported by the next job on this thread.
         let _clear = ClearErrorOnReturn::new();
         if let Self::Pending(job) = core::mem::replace(this, Self::Running) {
             *this = Self::Done(job.run(&|| done.ticket().script_allowed()));

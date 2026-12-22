@@ -56,6 +56,7 @@ unsafe extern "C" {
 }
 
 /// Fills all of `out`, unless that is more than 255 digests.
+/// SAFETY: each pointer is valid for the length next to it.
 pub fn hkdf(
     digest: &EVP_MD,
     secret: &[u8],
@@ -63,7 +64,6 @@ pub fn hkdf(
     info: &[u8],
     out: BorrowedCursor<'_, u8>,
 ) -> bool {
-    // SAFETY: each pointer is valid for the length next to it.
     unsafe {
         output::fill(out, |out, len| {
             let ok = HKDF(
@@ -94,6 +94,7 @@ pub fn pbkdf2_hmac(
 }
 
 /// [`pbkdf2_hmac`] for memory that can be uninitialized. Fills all of `out`.
+/// SAFETY: each pointer is valid for the length next to it.
 pub fn pbkdf2_hmac_buf(
     password: &[u8],
     salt: &[u8],
@@ -101,7 +102,6 @@ pub fn pbkdf2_hmac_buf(
     digest: &EVP_MD,
     out: BorrowedCursor<'_, u8>,
 ) -> bool {
-    // SAFETY: each pointer is valid for the length next to it.
     unsafe {
         output::fill(out, |out, len| {
             let ok = PKCS5_PBKDF2_HMAC(
@@ -128,9 +128,9 @@ pub struct ScryptParams {
 }
 
 impl ScryptParams {
+    /// SAFETY: there is nothing to read or write.
     pub fn is_valid(self) -> bool {
         let Self { n, r, p, .. } = self;
-        // SAFETY: there is nothing to read or write.
         unsafe {
             EVP_PBE_validate_scrypt_params(
                 null(),
@@ -148,8 +148,8 @@ impl ScryptParams {
     }
 
     /// Fills all of `out`.
+    /// SAFETY: each pointer is valid for the length next to it.
     pub fn derive(self, password: &[u8], salt: &[u8], out: BorrowedCursor<'_, u8>) -> bool {
-        // SAFETY: each pointer is valid for the length next to it.
         unsafe {
             output::fill(out, |out, len| {
                 let ok = EVP_PBE_scrypt(

@@ -18,7 +18,6 @@
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
 
-// Sizes, offsets and values that the Rust files of this directory hard-code.
 static_assert(sizeof(ACCESS_DESCRIPTION) == 16 && offsetof(ACCESS_DESCRIPTION, method) == 0 && offsetof(ACCESS_DESCRIPTION, location) == 8);
 static_assert(sizeof(AES_KEY) == 244 && alignof(AES_KEY) == 4);
 static_assert(sizeof(ASN1_STRING) == 24 && offsetof(ASN1_STRING, length) == 0 && offsetof(ASN1_STRING, type) == 4 && offsetof(ASN1_STRING, data) == 8);

@@ -231,6 +231,9 @@ impl<'a> JsHeap<'a> {
     }
 
     /// As [`try_create_latin1_string`](Self::try_create_latin1_string). Aborts unless `fill` writes `length` characters.
+    /// The engine caches empty and single-character strings.
+    /// SAFETY: it has been initialized from the start. There is room for `length` characters, and `fill`
+    /// has written them all if it returns. If it allocates, this frame still holds the string.
     #[inline]
     pub fn try_create_latin1_string_with(
         &self,
@@ -242,18 +245,15 @@ impl<'a> JsHeap<'a> {
             fill(characters.unfilled());
             assert!(characters.len() == length);
         };
-        // The engine caches empty and single-character strings.
         if length < 2 {
             let mut buf = [core::mem::MaybeUninit::new(0)];
             fill(&mut buf[..length]);
-            // SAFETY: it has been initialized from the start.
             let character = unsafe { buf[0].assume_init() };
             return Ok(self.create_latin1_string(&[character][..length]));
         }
         if length > bun_core::String::max_length() {
             return Err(self.string_too_long());
         }
-        // SAFETY: there is room for `length` characters, and `fill` has written them all if it returns. If it allocates, this frame still holds the string.
         let string = unsafe {
             JSString::try_create_latin1_with(self.global_object(), length, |start| {
                 fill(bun_core::ffi::slice_mut(start.cast(), length));
