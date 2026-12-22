@@ -165,7 +165,6 @@
 #include "napi_type_tag.h"
 #include "NativePromiseContext.h"
 #include "napi.h"
-#include "NodeHTTP.h"
 #include "NodeDiagnosticsChannel.h"
 #include "NodeVM.h"
 #include "ProcessBindingConstants.h"
@@ -203,7 +202,6 @@
 #include "NodeValidator.h"
 #include "ProcessBindingHTTPParser.h"
 #include "node/NodeTimers.h"
-#include "JSConnectionsList.h"
 #include <exception>
 #include <mutex>
 
@@ -2747,11 +2745,6 @@ void GlobalObject::finishCreation(VM& vm)
              setupPrivateKeyObjectClassStructure(init);
              BUN_END_REMOVABLE_ENTRY_POINT
          } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSConnectionsListClassStructure), [](LazyClassStructure::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(HttpParser, Abort, void)
-             setupConnectionsListClassStructure(init);
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
         { OBJECT_OFFSETOF(GlobalObject, m_NapiClassStructure), [](LazyClassStructure::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(NativeAddons, Abort, void)
              init.setStructure(Zig::NapiClass::createStructure(init.vm, init.global, init.global->functionPrototype()));
@@ -2859,11 +2852,6 @@ void GlobalObject::finishCreation(VM& vm)
     };
 
     static const LazyPropertyInit<Structure> lazyStructureInits[] = {
-        { OBJECT_OFFSETOF(GlobalObject, m_JSNodeHTTPServerSocketStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(NodeHttp, Abort, void)
-             init.set(Bun::createNodeHTTPServerSocketStructure(init.vm, init.owner));
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
         { OBJECT_OFFSETOF(GlobalObject, m_JSS3FileStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(S3Client, Abort, void)
              auto* structure = Bun::createJSS3FileStructure(init.vm, init.owner);
