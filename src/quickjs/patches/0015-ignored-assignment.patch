@@ -7,16 +7,16 @@
 +    uint8_t ignores_assignment : 1;
      uint8_t tmp_mark : 1; /* used in JS_WriteObjectRec() */
      uint8_t is_HTMLDDA : 1; /* specific annex B IsHtmlDDA behavior */
-     uint16_t class_id; /* see JS_CLASS_x */
-@@ -6517,6 +6518,7 @@
+     uint8_t has_immutable_prototype : 1;
+@@ -6523,6 +6524,7 @@
      p->fast_array = 0;
      p->is_constructor = 0;
      p->is_uncatchable_error = 0;
 +    p->ignores_assignment = 0;
      p->tmp_mark = 0;
      p->is_HTMLDDA = 0;
-     p->is_prototype = 0;
-@@ -10804,7 +10806,13 @@
+     p->has_immutable_prototype = 0;
+@@ -10814,7 +10816,13 @@
      return true;
  }
  
@@ -31,7 +31,7 @@
                         JSValueConst this_obj, JSValue val, int flags)
  {
      JSValue ret, func;
-@@ -10820,6 +10828,8 @@
+@@ -10830,6 +10838,8 @@
          return true;
      } else {
          JS_FreeValue(ctx, val);
@@ -40,7 +40,7 @@
          if ((flags & JS_PROP_THROW) ||
              ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
              JS_ThrowTypeError(ctx, "no setter for property");
-@@ -11073,7 +11083,7 @@
+@@ -11083,7 +11093,7 @@
              assert(prop == JS_ATOM_length);
              return set_array_length(ctx, p, val, flags);
          } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
@@ -49,7 +49,7 @@
          } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) {
              /* JS_PROP_WRITABLE is always true for variable
                 references, but they are write protected in module name
-@@ -11156,12 +11166,16 @@
+@@ -11170,12 +11180,16 @@
                              goto fail;
                          if (ret) {
                              if (desc.flags & JS_PROP_GETSET) {
@@ -68,7 +68,7 @@
                                  JS_FreeValue(ctx, desc.getter);
                                  JS_FreeValue(ctx, desc.setter);
                                  return ret;
-@@ -11193,7 +11207,7 @@
+@@ -11207,7 +11221,7 @@
          prs = find_own_property(&pr, p1, prop);
          if (prs) {
              if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
@@ -79,7 +79,7 @@
                  if (JS_AutoInitProperty(ctx, p1, prop, pr, prs))
 --- a/quickjs.h
 +++ b/quickjs.h
-@@ -1264,6 +1264,7 @@
+@@ -1266,6 +1266,7 @@
  JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);
  /* set the [IsHTMLDDA] internal slot */
  JS_EXTERN void JS_SetIsHTMLDDA(JSContext *ctx, JSValueConst obj);
