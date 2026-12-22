@@ -366,6 +366,26 @@ static void calls_prepare_stack_trace_when_the_stack_is_read(void)
     IS("(() => { Error.prepareStackTrace = (e, s) => s.length; const o = {}; Error.captureStackTrace(o); Error.prepareStackTrace = undefined; return o.stack })()", "2");
 }
 
+static void gives_call_sites_every_method_of_v8(void)
+{
+    js("globalThis.sites = make => { Error.prepareStackTrace = (e, s) => s; try { return (make ?? (() => new Error('x')))().stack } finally { Error.prepareStackTrace = undefined } }");
+    IS("Object.getOwnPropertyNames(Object.getPrototypeOf(sites()[0])).join()",
+        "getThis,getTypeName,getFunction,getFunctionName,getMethodName,getFileName,getLineNumber,getColumnNumber,getScriptId,getEvalOrigin,"
+        "getScriptNameOrSourceURL,isToplevel,isEval,isNative,isConstructor,isAsync,isPromiseAll,getPromiseIndex,toString,toJSON");
+    IS("Object.keys(Object.getPrototypeOf(sites()[0])).join() + Object.getOwnPropertyNames(sites()[0]).length + Object.getOwnPropertySymbols(sites()[0]).length", "toJSON00");
+    IS("Object.prototype.toString.call(sites()[0])", "[object CallSite]");
+    IS("(() => { const s = sites(function maker() { return new Error('x') })[0]; return [s.getThis(), s.getTypeName(), s.getMethodName(), s.getEvalOrigin(), s.getScriptNameOrSourceURL(), s.getScriptId() > 0, s.isToplevel(), s.isEval(), s.isAsync(), s.isPromiseAll(), s.getPromiseIndex()].join() })()",
+        ",undefined,maker,,test.js,true,false,false,false,false,");
+    IS("sites(function maker() { 'use strict'; return new Error('x') })[0].isToplevel()", "true");
+    IS("(() => { const s = sites(() => eval('new Error(1)'))[0]; return [s.isEval(), s.isToplevel()].join() })()", "true,true");
+    IS("(() => { const s = sites(() => [1].map(() => new Error('x'))[0])[1]; return [s.isNative(), s.getScriptId(), s.isToplevel(), String(s)].join() })()", "true,0,true,map (native)");
+    IS("/^maker \\(test\\.js:\\d+:\\d+\\)$/.test(String(sites(function maker() { return new Error('x') })[0]))", "true");
+    IS("/^new Made \\(test\\.js:\\d+:\\d+\\)$/.test(String(sites(() => { function Made() { this.e = new Error('x') } return new Made().e })[0]))", "true");
+    IS("(() => { const s = sites(function maker() { return new Error('x') })[0]; const j = s.toJSON(); return [Object.keys(j).join(' '), j.sourceURL, j.lineNumber === s.getLineNumber(), j.columnNumber === s.getColumnNumber(), j.functionName].join() })()",
+        "sourceURL lineNumber columnNumber functionName,test.js,true,true,maker");
+    IS("(() => { const p = Object.getPrototypeOf(sites()[0]); try { p.isEval.call({}) } catch (e) { return e.name + p.getEvalOrigin.call(1) } })()", "TypeErrorundefined");
+}
+
 static void the_default_prepare_stack_trace_formats(void)
 {
     LkValue prepare = lk_own(ctx, js_dup(error_realm(ctx)->default_prepare));
@@ -1421,6 +1441,7 @@ RUN_TESTS(
     { "captures a stack for any object", captures_a_stack_for_any_object },
     { "appends the frames of one error to another", appends_the_frames_of_one_error_to_another },
     { "calls prepareStackTrace when the stack is read", calls_prepare_stack_trace_when_the_stack_is_read },
+    { "gives call sites every method of V8", gives_call_sites_every_method_of_v8 },
     { "the default prepareStackTrace formats", the_default_prepare_stack_trace_formats },
     { "a stack shows who awaits", a_stack_shows_who_awaits },
     { "native errors get the stack of what awaits", native_errors_get_the_stack_of_what_awaits },
