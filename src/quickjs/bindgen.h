@@ -171,6 +171,10 @@ enum {
     BINDGEN_HAS_CONSTRUCTOR = 1 << 2,
     /// A receiver is a function that is bound to an instance.
     BINDGEN_FOR_BIND = 1 << 3,
+    /// The prototype of the prototype cannot be changed.
+    BINDGEN_IMMUTABLE_PROTOTYPE = 1 << 4,
+    /// The prototype has no `Symbol.toStringTag` of its own.
+    BINDGEN_INHERITS_TO_STRING_TAG = 1 << 5,
 };
 
 enum {
@@ -229,7 +233,7 @@ typedef struct BindgenTables {
     const BindgenClass *const *classes;
     uint32_t class_count;
     uint32_t member_name_count;
-    /// Places in src/jsc/bindings/ErrorCode.ts.
+    /// Numbers of `LkErrorCode` in ErrorCode.generated.h. A row of ErrorCode.ts with several classes has one for each.
     uint16_t invalid_arg_type;
     uint16_t out_of_range;
     uint16_t missing_args;
@@ -400,6 +404,8 @@ LkValue bindgen_empty_string(JSContext *ctx);
 bool bindgen_check_termination(JSContext *ctx);
 /// `result`, or a promise that is rejected with what is pending. What cannot be caught stays pending.
 LkValue bindgen_reject_if_thrown(JSContext *ctx, LkValue result);
+/// The same as WebIDL has it: the promise stays pending if the context of the script has stopped.
+LkValue bindgen_reject_unless_stopped(JSContext *ctx, LkValue result);
 
 /// The class of an instance, NULL for any other value.
 const BindgenClass *bindgen_class_of(LkValue v);

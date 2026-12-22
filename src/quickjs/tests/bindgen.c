@@ -129,7 +129,6 @@ static void put_function(JSValue object, const char *name, LkHostFunction *funct
 static void set_up(void)
 {
     JS_SetSharedArrayBufferFunctions(rt, &(JSSharedArrayBufferFunctions){ shared_alloc, shared_free, shared_dup, NULL });
-    invalid_arg_value_code = error_code_named("ERR_INVALID_ARG_VALUE");
     promise_context_class = lk_class_register(rt, "NativePromiseContext", 0, promise_context_finalize);
     JSAtom description = JS_NewAtom(ctx, "kResistStopPropagation");
     private_symbols[LK_PRIVATE_kResistStopPropagation] = JS_NewSymbolFromAtom(ctx, description, JS_ATOM_TYPE_PRIVATE);
@@ -151,6 +150,8 @@ static void set_up(void)
     put_function(native, "extraMemory", native_extra_memory);
     put_function(native, "instances", native_instances);
     put_function(native, "eventBubbles", native_event_bubbles);
+    put_function(native, "stop", native_stop);
+    put(native, "later", lk_dup(js2native_bindgen_Blob_later(ctx)));
     JSValue classes = JS_NewObject(ctx);
     for (uint32_t i = 0; i < bindgen_tables.class_count; i++) {
         const BindgenClass *type = bindgen_tables.classes[i];
@@ -192,18 +193,42 @@ static void run_cases_of_bun(void)
 
 #include "../realm.h"
 
+static LkValue jsLevel(JSContext *realm, LkCallFrame *frame)
+{
+    return frame->this_value;
+}
+
+static LkValue setJSLevel(JSContext *realm, LkCallFrame *frame)
+{
+    return LK_UNDEFINED;
+}
+
+static LkValue bindgen_Table_jsWidth(JSContext *realm, LkCallFrame *frame)
+{
+    return frame->this_value;
+}
+
+static LkValue bindgen_Table_setJSWidth(JSContext *realm, LkCallFrame *frame)
+{
+    return LK_UNDEFINED;
+}
+
 #include "table.h"
 
 static void a_property_table_in_c(void)
 {
     const LkLazyProperty *row = everyKindOfRow;
-    CHECK(countof(everyKindOfRow) == 4);
+    CHECK(countof(everyKindOfRow) == 7);
     CHECK(row[0].kind == LK_LAZY_FUNCTION && row[0].function == bindgen_BindgenTest_jsIncrement && row[0].length == 1);
     CHECK(row[0].flags == (JS_PROP_WRITABLE | JS_PROP_ENUMERABLE));
     CHECK(row[1].kind == LK_LAZY_BUILTIN_FUNCTION && !strcmp(row[1].text, "builtin") && row[1].flags == JS_PROP_C_W_E);
     CHECK(row[2].kind == LK_LAZY_VALUE && row[2].flags == (JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE));
     CHECK(row[2].value(ctx) == bindgen_constructor(ctx, &bindgen_class_TestCounter));
     CHECK(row[3].value(ctx) == rust_number(7) && row[3].flags == JS_PROP_ENUMERABLE);
+    CHECK(row[4].kind == LK_LAZY_ACCESSOR && row[4].accessor.get == jsLevel && row[4].accessor.set == setJSLevel);
+    CHECK((row[4].flags & (JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE)) == JS_PROP_ENUMERABLE);
+    CHECK(row[5].kind == LK_LAZY_ACCESSOR && row[5].accessor.get == jsLevel && !row[5].accessor.set);
+    CHECK(row[6].kind == LK_LAZY_ACCESSOR && row[6].accessor.get == bindgen_Table_jsWidth && row[6].accessor.set == bindgen_Table_setJSWidth);
 }
 
 static LkValue make_token(JSContext *realm, uint32_t id)
@@ -417,11 +442,11 @@ int main(void)
         if (children[i] == 0)
             return run_shard(i);
     }
-    int failed = 0;
+    int failed = run_shard(0);
     for (int i = 1; i < SHARDS; i++) {
         int status;
         if (waitpid(children[i], &status, 0) < 0 || status != 0)
             failed = 1;
     }
-    return run_shard(0) || failed;
+    return failed;
 }

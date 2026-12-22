@@ -24,6 +24,11 @@ bool JSC__JSValue__pinArrayBuffer(LkValue value)
     return true;
 }
 
+void lk_module_forget_file_context(JSContext *asked)
+{
+    CHECK(asked == ctx);
+}
+
 const void *Bun__VmHandle__retain(void *bun_vm)
 {
     CHECK(bun_vm == (void *)0x1234567890ull);

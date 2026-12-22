@@ -46,6 +46,30 @@ describe("a class of the Web APIs", () => {
   });
 });
 
+describe("the prototype of a prototype with immutablePrototype", () => {
+  it("cannot be changed", () => {
+    const { DerivedTarget, Event, Target } = native.classes;
+    const refused = expect.objectContaining({
+      name: "TypeError",
+      message: "Cannot set prototype of immutable prototype object",
+    });
+    for (const prototype of [Target.prototype, Object.prototype]) {
+      const before = Object.getPrototypeOf(prototype);
+      expect(() => Object.setPrototypeOf(prototype, {})).toThrow(refused);
+      expect(() => void ((prototype as any).__proto__ = {})).toThrow(refused);
+      expect(Reflect.setPrototypeOf(prototype, {})).toBe(false);
+      expect(Reflect.setPrototypeOf(prototype, before)).toBe(true);
+      expect(Object.getPrototypeOf(prototype)).toBe(before);
+      expect(Object.isExtensible(prototype)).toBe(true);
+    }
+    for (const prototype of [Event.prototype, DerivedTarget.prototype]) {
+      const before = Object.getPrototypeOf(prototype);
+      expect(Reflect.setPrototypeOf(prototype, {})).toBe(true);
+      expect(Reflect.setPrototypeOf(prototype, before)).toBe(true);
+    }
+  });
+});
+
 describe("a constant", () => {
   it("is read-only, unless it is writable", () => {
     const { Blob } = native.classes;
@@ -230,5 +254,104 @@ describe("what the stand-ins print and add", () => {
 
   it("an instance that takes no new properties is not one of the class's own structure", () => {
     expect(isNoteFromJSDirect(Object.preventExtensions(new TestNote("text")))).toBe(false);
+  });
+});
+
+describe("what the classes of node:crypto use", () => {
+  const { TestTriangle, makeShape, makeSquare, shapeFromJS } = bindgen as any;
+  const { Key } = native.classes;
+  const getterOf = (prototype: object, key: string) => Object.getOwnPropertyDescriptor(prototype, key)!.get!;
+
+  it("a constructor returns the struct of the base", () => {
+    class Sub extends TestTriangle {}
+    for (const Class of [TestTriangle, Sub]) {
+      const triangle = new Class(7);
+      expect(Object.getPrototypeOf(triangle)).toBe(Class.prototype);
+      expect([triangle.sides, triangle.side, triangle.describe()]).toEqual([3, 7, "3 sides"]);
+      expect(shapeFromJS(triangle)).toEqual([true, false, false]);
+    }
+    expect(() => new TestTriangle("7")).toThrow(expect.objectContaining({ code: "ERR_INVALID_ARG_TYPE" }));
+  });
+
+  it("inheritsToStringTag", () => {
+    expect(Object.hasOwn(TestTriangle.prototype, Symbol.toStringTag)).toBe(false);
+    expect(Object.prototype.toString.call(new TestTriangle(1))).toBe("[object TestShape]");
+  });
+
+  it("inheritsToStringTag leaves the prototype changeable", () => {
+    const base = Object.getPrototypeOf(TestTriangle.prototype);
+    try {
+      expect(Reflect.setPrototypeOf(TestTriangle.prototype, {})).toBe(true);
+    } finally {
+      Object.setPrototypeOf(TestTriangle.prototype, base);
+    }
+    expect(new TestTriangle(1).describe()).toBe("3 sides");
+  });
+
+  it("an immutable prototype keeps its own tag", () => {
+    expect(Object.hasOwn(native.classes.Target.prototype, Symbol.toStringTag)).toBe(true);
+  });
+
+  it('a getter with invalidThis: "throwAsNode"', () => {
+    const get = getterOf(TestTriangle.prototype, "side");
+    for (const receiver of [makeShape(3), makeSquare(3), {}, undefined, 1, TestTriangle.prototype])
+      expect(() => get.call(receiver)).toThrow(
+        expect.objectContaining({
+          name: "TypeError",
+          code: "ERR_INVALID_THIS",
+          message: 'Value of "this" must be of type TestTriangle',
+        }),
+      );
+  });
+
+  it('a getter with invalidThis: "accept"', () => {
+    const get = getterOf(TestTriangle.prototype, "receiver");
+    for (const receiver of [new TestTriangle(1), makeShape(3), {}, undefined, null, 1, "a", globalThis])
+      expect(get.call(receiver)).toBe(receiver);
+    const child = Object.create(TestTriangle.prototype);
+    expect(child.receiver).toBe(child);
+  });
+
+  it("call without new makes an instance of the class", () => {
+    const key = Key(4);
+    expect(Object.getPrototypeOf(key)).toBe(Key.prototype);
+    expect([key.bits, new Key(4).bits]).toEqual([8, 4]);
+  });
+
+  it("an own accessor can be configurable, and comes before what is added", () => {
+    const key = Object.assign(new Key(4), { added: 1 });
+    expect(Object.getOwnPropertyDescriptor(key, "bits")!.configurable).toBe(true);
+    expect(Object.entries(key)).toEqual([
+      ["bits", 4],
+      ["added", 1],
+    ]);
+    expect(delete key.bits).toBe(true);
+    expect(Object.keys(key)).toEqual(["added"]);
+  });
+
+  it('ignoresAssignment: "lenientSetter" has a setter that does nothing, for any receiver', () => {
+    "use strict";
+    const key = new Key(4);
+    key.usage = 1;
+    for (const receiver of [key, {}, new Proxy(key, {})]) expect(Reflect.set(key, "usage", 1, receiver)).toBe(true);
+    expect(key.usage).toBe(4);
+    expect(typeof Object.getOwnPropertyDescriptor(Key.prototype, "usage")!.set).toBe("function");
+  });
+
+  it("a webIDL function that rejects gives a pending promise once the context has stopped", async () => {
+    const { later, stop } = native;
+    await expect(later(-1)).rejects.toThrow(new RangeError("delay must not be negative"));
+    await expect(later("1")).rejects.toThrow("delay must be a number");
+    stop(true);
+    let settled = 0;
+    const count = () => settled++;
+    try {
+      later(-1).then(count, count);
+      later("1").then(count, count);
+    } finally {
+      stop(false);
+    }
+    for (let i = 0; i < 5; i++) await null;
+    expect(settled).toBe(0);
   });
 });

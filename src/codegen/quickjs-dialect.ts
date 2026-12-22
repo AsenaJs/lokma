@@ -355,9 +355,19 @@ class Rewriter {
     return undefined;
   }
 
-  /** bundle-modules.ts writes `$$EXPORT$$(value).$$EXPORT_END$$;` where the module ends. */
+  /**
+   * bundle-modules.ts writes `$$EXPORT$$(value).$$EXPORT_END$$;` where the module ends. If the module has named exports,
+   * the bundler puts one `export { … }` behind it, and they are the value.
+   */
   #exported(node: ts.Expression): string | undefined {
     if (!ts.isPropertyAccessExpression(node) || node.name.text !== "$$EXPORT_END$$") return undefined;
+    const named = this.statements.filter(ts.isExportDeclaration).flatMap(({ exportClause }) => {
+      if (!exportClause || !ts.isNamedExports(exportClause)) return [];
+      return exportClause.elements.map(({ name, propertyName }) =>
+        propertyName ? `${name.text}:${propertyName.text}` : name.text,
+      );
+    });
+    if (named.length > 0) return `return{${named.join(",")}};`;
     const call = node.expression as ts.CallExpression;
     return `return ${call.arguments.map(this.textOf).join(",")};`;
   }
