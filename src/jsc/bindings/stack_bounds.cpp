@@ -1,7 +1,5 @@
 #include "root.h"
 
-#if defined(LOKMA_QUICKJS)
-
 #if OS(WINDOWS)
 #include <windows.h>
 #else
@@ -64,5 +62,3 @@ extern "C" void* Bun__StackCheck__getMaxStack()
 {
     return endOfStack;
 }
-
-#endif

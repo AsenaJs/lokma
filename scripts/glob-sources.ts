@@ -126,6 +126,7 @@ const patterns = {
       "packages/bun-usockets/src/*.cpp",
       "packages/bun-usockets/src/crypto/*.cpp",
     ],
+    exclude: ["src/jsc/bindings/stack_bounds.cpp"],
   },
   engineFreeCxx: {
     paths: [
