@@ -46,6 +46,13 @@ static has_bun_garbage_collector_flag_enabled: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 #[unsafe(no_mangle)]
 pub static isBunTest: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Whether this thread is a `Worker` of `node:worker_threads`.
+#[unsafe(no_mangle)]
+extern "C" fn Bun__VM__isNodeWorker() -> bool {
+    let worker = VirtualMachine::get().worker_ref();
+    worker.is_some_and(|it| it.options.kind == crate::web_worker::WorkerKind::Node)
+}
 #[unsafe(no_mangle)]
 pub(crate) static Bun__defaultRemainingRunsUntilSkipReleaseAccess: core::sync::atomic::AtomicI32 =
     core::sync::atomic::AtomicI32::new(10);

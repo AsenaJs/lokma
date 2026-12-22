@@ -12,6 +12,8 @@ typedef struct ValueBytes {
     size_t len;
 } ValueBytes;
 
+bool lk_is_process_env(LkValue value);
+
 typedef void ValueIterationCallback(JSRuntime *rt, JSContext *ctx, void *context, LkValue value);
 
 extern const char *const Bun__Bindgen__memberNames[];
@@ -1038,7 +1040,9 @@ bool JSC__JSValue__isIterable(LkValue value, JSContext *ctx)
 bool JSC__JSObject__isOrdinaryData(LkValue object, JSContext *ctx)
 {
     JSObject *p = value_object(object);
-    return !p->is_exotic && value_object_type(JS_GetRuntime(ctx), p) == VALUE_TYPE_FINAL_OBJECT && p->class_id == JS_CLASS_OBJECT;
+    if (p->is_exotic)
+        return lk_is_process_env(object);
+    return value_object_type(JS_GetRuntime(ctx), p) == VALUE_TYPE_FINAL_OBJECT && p->class_id == JS_CLASS_OBJECT;
 }
 
 bool JSC__JSObject__mayHaveEnumerableNames(LkValue collection)

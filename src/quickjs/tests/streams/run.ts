@@ -6,7 +6,7 @@
  * - the files of `own`: they check by themselves. A file of the same name in `preludes` runs before the classes of the
  *   streams are made
  *
- *     . /home/libir/Desktop/lokma/tools/env.sh; bun src/quickjs/tests/streams/run.ts [--debug] [--fast] [part of a name…]
+ *     . "$LOKMA/tools/env.sh" && bun src/quickjs/tests/streams/run.ts [--debug] [--fast] [part of a name…]
  *
  * `--fast` compiles without the address sanitizer.
  */
