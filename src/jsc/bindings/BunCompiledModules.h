@@ -54,7 +54,7 @@ WTF::String requesterForRequire(JSCommonJSModule* target, const WTF::String& wri
 // Called before and after require() and require.resolve() resolve a name. For importers from disk, files on disk take precedence over compiled ones. Null: nothing to restore.
 std::optional<bool> willResolveName(JSC::JSGlobalObject*, JSC::JSValue requirer);
 void didResolveName(JSC::JSGlobalObject*, bool previous);
-void didCreateRequire(JSC::VM&, JSC::CallFrame*, JSC::JSObject* require);
+void didCreateRequire(JSC::VM&, JSC::JSValue thisValue, JSC::JSObject* require);
 void didCreateRequireOfCompiledModule(JSC::JSObject* require);
 // The requester, as the key of the importing module in the loader.
 const WTF::String& requesterForImporter(const WTF::String& importer);

@@ -1,0 +1,291 @@
+#include "../lokma.h"
+
+LkValue lk_native_module_NodeModule(JSContext *ctx);
+
+#define TEST_MODULE_CONSTRUCTOR lk_native_module_NodeModule
+#define TEST_MODULE_AS_STAND_INS
+#include "module.c"
+#include "../glue/node_module.c"
+
+#define ARGUMENT(index) ((index) < frame->argc ? frame->argv[index] : LK_UNDEFINED)
+
+LkValue lk_builtin_function(JSContext *realm, const char *name)
+{
+    if (strcmp(name, "_initPaths") == 0)
+        return js("(function _initPaths() { require('node:module').globalPaths = ['/home/.node_modules'] })");
+    return js("(function (onMutate, start, end) { const wrapper = [start, end]; return new Proxy(wrapper, { set(target, key, value) { const before = target[key]; target[key] = value; try { onMutate(target[0], target[1]) } catch (error) { target[key] = before; throw error } return true } }) })");
+}
+
+LkValue jsFunctionIsBuiltinModule(JSContext *realm, LkCallFrame *frame)
+{
+    give("argument", ARGUMENT(0));
+    return lk_bool(holds("argument === 'fs' || argument === 'node:fs'"));
+}
+
+LkValue jsFunctionWrap(JSContext *realm, LkCallFrame *frame)
+{
+    give("argument", ARGUMENT(0));
+    return js("'(wrapped ' + argument + ')'");
+}
+
+LkValue jsFunctionNodeModuleCreateRequire(JSContext *realm, LkCallFrame *frame)
+{
+    BunString name = lk_to_bun(realm, lk_decode(ARGUMENT(0)));
+    LkValue require = Bun__NodeModule__createRequire(realm, frame->this_value, &name);
+    if (name.tag == LK_BUN_STRING_IMPL)
+        lk_impl_deref(name.impl.wtf);
+    return require;
+}
+
+LkValue jsFunctionResolveFileName(JSContext *realm, LkCallFrame *frame)
+{
+    LkValue parent = ARGUMENT(1);
+    LkValue filename = Bun__NodeModule__filenameOfModule(realm, parent);
+    if (filename == LK_EMPTY) {
+        give("parent", parent);
+        filename = js("typeof parent === 'string' ? parent : parent?.filename ?? parent?.id ?? ''");
+    }
+    return Bun__resolveSync(realm, ARGUMENT(0), filename, false, true);
+}
+
+LkValue jsFunctionResolveLookupPaths(JSContext *realm, LkCallFrame *frame)
+{
+    return js("['looked']");
+}
+
+LkValue jsFunctionFindPath(JSContext *realm, LkCallFrame *frame)
+{
+    return LK_FALSE;
+}
+
+LkValue jsFunctionEnableCompileCache(JSContext *realm, LkCallFrame *frame)
+{
+    return js("({ status: 1 })");
+}
+
+LkValue jsFunctionGetCompileCacheDir(JSContext *realm, LkCallFrame *frame)
+{
+    return LK_UNDEFINED;
+}
+
+LkValue jsFunctionFlushCompileCache(JSContext *realm, LkCallFrame *frame)
+{
+    return LK_UNDEFINED;
+}
+
+LkValue Bun__NodeModule__builtinModules(JSContext *realm)
+{
+    return js("['fs', 'path']");
+}
+
+LkValue js2native_bindgen_NodeModuleModule__stat(JSContext *realm)
+{
+    return js("(function _stat(path) { return 0 })");
+}
+
+LkValue js2native_bindgen_resolver_jsc__nodeModulePaths(JSContext *realm)
+{
+    return js("(function _nodeModulePaths(path) { return [path + '/node_modules'] })");
+}
+
+LkValue js2native_bindgen_sourcemap_findSourceMap(JSContext *realm)
+{
+    return js("(function findSourceMap(path) {})");
+}
+
+LkValue js2native_bindgen_sourcemap_SourceMap(JSContext *realm)
+{
+    return js("(function SourceMap() {})");
+}
+
+static bool patched_run_main;
+static int run_main_promises;
+
+void Bun__VirtualMachine__setOverrideModuleRunMain(void *bun_vm, bool is_patched)
+{
+    patched_run_main = is_patched;
+}
+
+void Bun__VirtualMachine__setOverrideModuleRunMainPromise(void *bun_vm, LkValue promise)
+{
+    run_main_promises++;
+    give("runMainPromise", promise);
+}
+
+bool Bun__streamIterEnabled(void)
+{
+    return true;
+}
+
+static void open_module(void)
+{
+    reset();
+    require_from("/app/x.js");
+    give("Module", lk_native_module_NodeModule(ctx));
+}
+
+static void lists_the_members_in_order(void)
+{
+    open_module();
+    CHECK(holds("Object.keys(Module).join() === '_cache,_debug,_extensions,_findPath,_initPaths,_load,_nodeModulePaths,_pathCache,_preloadModules,_resolveFilename,_resolveLookupPaths,_stat,builtinModules,constants,createRequire,enableCompileCache,findSourceMap,flushCompileCache,getCompileCacheDir,globalPaths,isBuiltin,register,runMain,SourceMap,syncBuiltinESMExports,wrap,wrapper,Module'"));
+    CHECK(holds("Module.name === 'Module' && Module.length === 1 && Module.Module === Module && Object.getPrototypeOf(Module) === Function.prototype"));
+    CHECK(holds("[['_findPath', 3], ['_load', 1], ['_preloadModules', 0], ['_resolveLookupPaths', 2], ['createRequire', 1], ['enableCompileCache', 1], ['flushCompileCache', 0], ['getCompileCacheDir', 0], ['isBuiltin', 1], ['register', 1], ['syncBuiltinESMExports', 0], ['wrap', 1]].every(([name, length]) => Module[name].name === name && Module[name].length === length)"));
+    CHECK(holds("descriptor = Object.getOwnPropertyDescriptor(Module, 'prototype'), descriptor.writable && !descriptor.enumerable && !descriptor.configurable"));
+    CHECK(holds("['_resolveFilename', 'runMain', 'wrapper'].every(name => { const d = Object.getOwnPropertyDescriptor(Module, name); return d.enumerable && d.configurable && d.get.name === 'get ' + name && d.set.name === 'set ' + name })"));
+    CHECK(holds("JSON.stringify(Module.constants) === '{\"compileCacheStatus\":{\"FAILED\":0,\"ENABLED\":1,\"ALREADY_ENABLED\":2,\"DISABLED\":3}}' && Object.getPrototypeOf(Module.constants) === null && Object.getPrototypeOf(Module._pathCache) === null"));
+    CHECK(holds("Array.isArray(Module.globalPaths) && Module.globalPaths.length === 0 && typeof Module._debug === 'object' && Module.builtinModules.join() === 'fs,path'"));
+    CHECK(holds("Module._load('x') === undefined && Module.register() === undefined && Module._preloadModules() === undefined"));
+    CHECK(holds("Module.isBuiltin('fs') && !Module.isBuiltin('nope') && Module.wrap('x') === '(wrapped x)' && Module._findPath('x') === false"));
+    CHECK(holds("Module._initPaths.name === '_initPaths' && Module.findSourceMap.name === 'findSourceMap' && Module._stat.name === '_stat'"));
+    give("other", lk_native_module_NodeModule(ctx));
+    CHECK(holds("other === Module"));
+    CHECK(holds("require('node:module') === Module"));
+    js("descriptor = other = undefined");
+}
+
+static void constructs_modules(void)
+{
+    open_module();
+    CHECK(holds("Module('x') === undefined && Module.call({}) === undefined"));
+    CHECK(holds("m = new Module('/a/b/c.js'), [m.id, m.path, m.filename, m.loaded].join() === '/a/b/c.js,/a/b,,false' && m.filename === null && Object.keys(m.exports).length === 0"));
+    CHECK(holds("m.paths.length === 1 && m.parent === undefined && Object.getPrototypeOf(m) !== Module.prototype && !(m instanceof Module)"));
+    CHECK(holds("m = new Module(), m.id === '.' && m.path === '' && m.parent === null && !Object.hasOwn(m, 'parent')"));
+    CHECK(holds("m = new Module(5, { a: 1 }), m.id === '.' && m.parent.a === 1 && Object.keys(m).join() === 'parent,exports'"));
+    CHECK(holds("m = new Module('\\u0107/\\u0142/x'), m.id === '\\u0107/\\u0142/x' && m.path === '\\u0107/\\u0142'"));
+    CHECK(holds("m = new Module('plain', null), m.path === '' && m.parent === null && Object.hasOwn(m, 'parent')"));
+    CHECK(holds("new (class extends Module {})('/s/t').path === '/s'"));
+    js("m = undefined");
+}
+
+static void compiles_text_into_a_module(void)
+{
+    open_module();
+    file("/app/dep.js", CJS, "exports.dep = 7");
+    CHECK(holds("typeof Module.prototype._compile === 'function' && Module.prototype._compile.name === '_compile' && Module.prototype._compile.length === 2"));
+    CHECK(holds("m = new Module('/app/made.js'), m._compile === Module.prototype._compile"));
+    CHECK(holds("m._compile('module.exports = [require(\"/app/dep.js\").dep, __filename, __dirname]', '/app/made.js'), m.exports.join() === '7,/app/made.js,/app'"));
+    CHECK(holds("Object.keys(Module.prototype).join() === 'require,_compile'"));
+    CHECK(holds("Module.prototype._compile = 3, Module.prototype._compile === 3"));
+    js("m = undefined");
+}
+
+static void creates_require(void)
+{
+    open_module();
+    file("/app/b.cjs", CJS, "exports.b = 2");
+    CHECK(holds("Module.createRequire('/app/y.js')('./b.cjs').b === 2"));
+    CHECK(holds("Module.createRequire('/app/y.js').resolve('./b.cjs') === '/app/b.cjs'"));
+    CHECK(holds("Module._cache === Module.createRequire('/app/y.js').cache && Module._extensions === require.extensions"));
+}
+
+static void lets_a_program_resolve_names(void)
+{
+    open_module();
+    file("/app/b.cjs", CJS, "exports.b = 2");
+    file("/app/c.cjs", CJS, "exports.c = 3");
+    CHECK(holds("original = Module._resolveFilename, original.name === '_resolveFilename' && original.length === 2 && original === Module._resolveFilename"));
+    CHECK(jsFunctionIsModuleResolveFilenameSlowPathEnabled(ctx, &(LkCallFrame){ .ctx = ctx }) == LK_FALSE);
+    CHECK(holds("Module._resolveFilename = function (request, ...rest) { log.push(request); return original.call(this, request === 'other' ? './c.cjs' : request, ...rest) }, require('other').c === 3"));
+    CHECK(holds("require('./b.cjs').b === 2 && log.join() === 'other,./b.cjs'"));
+    CHECK(jsFunctionIsModuleResolveFilenameSlowPathEnabled(ctx, &(LkCallFrame){ .ctx = ctx }) == LK_TRUE);
+    CHECK(holds("Module._resolveFilename = original, log.length = 0, require('./b.cjs').b === 2 && log.length === 0 && Module._resolveFilename === original"));
+    CHECK(jsFunctionIsModuleResolveFilenameSlowPathEnabled(ctx, &(LkCallFrame){ .ctx = ctx }) == LK_FALSE);
+    CHECK(holds("Module._resolveFilename = undefined, Module._resolveFilename === undefined"));
+    js("require('./b.cjs')");
+    CHECK(threw("TypeError"));
+    CHECK(holds("Module._resolveFilename = 5, Module._resolveFilename === 5"));
+    js("require('./b.cjs')");
+    CHECK(threw("TypeError"));
+    CHECK(holds("Module._resolveFilename = original, require('./b.cjs').b === 2"));
+    CHECK(holds("m = new Module('/app/q.js'), m.filename = '/app/q.js', original('./b.cjs', m) === '/app/b.cjs' && original('./b.cjs', '/app/q.js') === '/app/b.cjs' && original('./b.cjs', { id: '/app/q.js' }) === '/app/b.cjs'"));
+    js("original = m = undefined");
+}
+
+static void lets_a_program_replace_require(void)
+{
+    open_module();
+    file("/app/a.cjs", CJS, "module.exports = [require('./b.cjs').b, module.require === Module.prototype.require]");
+    file("/app/b.cjs", CJS, "exports.b = 2");
+    CHECK(holds("original = Module.prototype.require, typeof original === 'function' && original.name === 'require' && Module.prototype.require === original"));
+    CHECK(holds("Module.prototype.require = function (id) { log.push('hook ' + id); return original.apply(this, arguments) }, require('./a.cjs')[0] === 2"));
+    CHECK(holds("log.join() === 'hook ./a.cjs,hook ./b.cjs'"));
+    CHECK(holds("Module.prototype.require = original, log.length = 0, delete require.cache['/app/a.cjs'], require('./a.cjs')[0] === 2 && log.length === 0"));
+    js("original = undefined");
+}
+
+static void changes_the_wrapper(void)
+{
+    open_module();
+    file("/app/w.cjs", CJS, "exports.seen = typeof added");
+    CHECK(holds("Module.wrapper.join('|') === '(function(exports,require,module,__filename,__dirname){|})' && Module.wrapper !== Module.wrapper"));
+    CHECK(holds("Module.wrapper[0] = '(function(exports,require,module,__filename,__dirname){const added = 1;', require('./w.cjs').seen === 'number'"));
+    CHECK(holds("Module.wrapper = ['(function(exports,require,module,__filename,__dirname){', '})'], delete require.cache['/app/w.cjs'], require('./w.cjs').seen === 'undefined'"));
+    CHECK(holds("Module.wrapper = ['(function(exports,require,module,__filename,__dirname){const added = 2;', '\\n})'], delete require.cache['/app/w.cjs'], require('./w.cjs').seen === 'number'"));
+    CHECK(holds("Module.wrapper = 5, delete require.cache['/app/w.cjs'], require('./w.cjs').seen === 'number'"));
+    CHECK(holds("Module.wrapper = ['(function(exports,require,module,__filename,__dirname){', '})'], true"));
+    js("Module.wrapper = { get 0() { throw new Error('start') } }");
+    CHECK(threw("Error"));
+    js("Module.wrapper = [Symbol(), '']");
+    CHECK(threw("TypeError"));
+}
+
+static void runs_the_main_file(void)
+{
+    open_module();
+    file("/app/main.js", ESM, "globalThis.ran = (globalThis.ran ?? 0) + 1");
+    patched_run_main = false;
+    run_main_promises = 0;
+    CHECK(holds("original = Module.runMain, original.name === 'runMain' && original.length === 2 && original === Module.runMain"));
+    CHECK(holds("Module.runMain = 5, Module.runMain === original"));
+    CHECK(!patched_run_main);
+    CHECK(holds("globalThis.ran = 0, Module.runMain = function (name) { log.push(name, this === globalThis); return 'patched' }, Module.runMain !== original"));
+    CHECK(patched_run_main);
+    LkValue name = lk_own(ctx, JS_NewString(ctx, "/app/main.js"));
+    give("result", NodeModuleModule__callOverriddenRunMain(ctx, name));
+    CHECK(holds("result === 'patched' && log.join() === '/app/main.js,true'"));
+    CHECK(holds("Module.runMain = 'x', Module.runMain === 'x'"));
+    CHECK(NodeModuleModule__callOverriddenRunMain(ctx, name) == LK_EMPTY);
+    CHECK(threw("TypeError"));
+    CHECK(holds("Module.runMain = original, Module.runMain === original"));
+    CHECK(!patched_run_main);
+    CHECK(holds("Module.runMain('/app/main.js') === undefined"));
+    CHECK(run_main_promises == 1);
+    jobs();
+    CHECK(holds("globalThis.ran === 1"));
+    js("Module.runMain(Symbol())");
+    CHECK(threw("TypeError"));
+    js("original = result = runMainPromise = undefined");
+}
+
+static void syncs_the_exports_of_builtins(void)
+{
+    open_module();
+    file("/app/main.js", ESM, "import * as fs from 'node:fs'; import { readFile } from 'node:fs'; export const read = () => readFile(); export const names = fs");
+    load("/app/main.js");
+    CHECK(holds("ns.read() === 'read' && ns.names.constants.O === 1"));
+    give("fs", lk_own(ctx, lk_dup(lk_builtin_module(ctx, 0))));
+    CHECK(holds("fs.readFile = () => 'changed', fs.constants = 4, ns.read() === 'read'"));
+    CHECK(holds("Module.syncBuiltinESMExports() === undefined && ns.read() === 'changed' && ns.names.constants === 4"));
+    CHECK(holds("delete fs.readFile, Module.syncBuiltinESMExports(), ns.names.readFile === undefined"));
+    CHECK(holds("Object.defineProperty(fs, 'constants', { get: () => ({}), configurable: true }), Module.syncBuiltinESMExports(), ns.names.constants === 4"));
+    js("Object.defineProperty(fs, 'constants', { get() { throw new Error('getter') }, configurable: true }); Module.syncBuiltinESMExports()");
+    CHECK(threw("Error"));
+    js("fs = undefined");
+}
+
+static void answers_the_natives_of_the_builtins(void)
+{
+    open_module();
+    CHECK(createStreamIterEnabledFlag(ctx) == LK_TRUE);
+}
+
+RUN_TESTS({ "lists the members in order", lists_the_members_in_order },
+    { "constructs modules", constructs_modules },
+    { "compiles text into a module", compiles_text_into_a_module },
+    { "creates require", creates_require },
+    { "lets a program resolve names", lets_a_program_resolve_names },
+    { "lets a program replace require", lets_a_program_replace_require },
+    { "changes the wrapper", changes_the_wrapper },
+    { "runs the main file", runs_the_main_file },
+    { "syncs the exports of builtins", syncs_the_exports_of_builtins },
+    { "answers the natives of the builtins", answers_the_natives_of_the_builtins })

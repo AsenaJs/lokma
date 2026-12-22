@@ -1097,6 +1097,73 @@ static int module_fill_requested(JSContext *ctx, ModuleEntry *entry)
     return 0;
 }
 
+static bool module_sync_export(JSContext *ctx, JSValueConst object, JSAtom name, JSVarRef *variable)
+{
+    JSValue value = JS_GetProperty(ctx, object, name);
+    if (JS_IsException(value))
+        return false;
+    if (JS_IsStrictEqual(ctx, value, *variable->pvalue)) {
+        JS_FreeValue(ctx, value);
+        return true;
+    }
+    JSPropertyDescriptor property;
+    int exists = JS_IsObject(value) ? JS_GetOwnProperty(ctx, &property, object, name) : 0;
+    if (exists < 0) {
+        JS_FreeValue(ctx, value);
+        return false;
+    }
+    bool is_accessor = exists > 0 && property.flags & JS_PROP_GETSET;
+    if (exists > 0)
+        js_free_desc(ctx, &property);
+    if (is_accessor) {
+        JSValue again = JS_GetProperty(ctx, object, name);
+        bool is_new_each_time = !JS_IsException(again) && !JS_IsStrictEqual(ctx, value, again);
+        JS_FreeValue(ctx, again);
+        if (JS_IsException(again) || is_new_each_time) {
+            JS_FreeValue(ctx, value);
+            return !JS_IsException(again);
+        }
+    }
+    set_value(ctx, variable->pvalue, value);
+    return true;
+}
+
+bool lk_module_sync_builtin_exports(JSContext *ctx)
+{
+    ModuleState *state = module_state(ctx);
+    JSModuleDef **definitions = NULL;
+    int count = 0;
+    int size = 0;
+    bool succeeded = true;
+    struct list_head *el;
+    list_for_each(el, &state->entries) {
+        ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (!entry->definition || !entry->is_lazy || !entry->is_prepared)
+            continue;
+        const char *name = JS_AtomToCString(ctx, entry->key);
+        bool is_node = name && strncmp(name, "node:", 5) == 0;
+        succeeded = name != NULL;
+        JS_FreeCString(ctx, name);
+        if (succeeded && is_node && js_resize_array(ctx, (void **)&definitions, sizeof(*definitions), &size, count + 1))
+            succeeded = false;
+        if (!succeeded)
+            break;
+        if (is_node)
+            definitions[count++] = entry->definition;
+    }
+    for (int i = 0; succeeded && i < count; i++) {
+        JSModuleDef *definition = definitions[i];
+        for (int j = 0; succeeded && j < definition->export_entries_count; j++) {
+            JSExportEntry *exported = &definition->export_entries[j];
+            JSVarRef *variable = exported->u.local.var_ref;
+            if (exported->export_name != JS_ATOM_default && variable && !JS_IsUninitialized(*variable->pvalue))
+                succeeded = module_sync_export(ctx, definition->private_value, exported->export_name, variable);
+        }
+    }
+    js_free(ctx, definitions);
+    return succeeded;
+}
+
 static JSValue module_builtin(JSContext *ctx, uint32_t id)
 {
     if (id < lk_builtin_module_count)
@@ -1438,6 +1505,17 @@ JSValue lk_module_create_require(JSContext *ctx, JSValueConst path)
     JSValue require = module_new_require(ctx, module_state(ctx), module);
     JS_FreeValue(ctx, module);
     return require;
+}
+
+JSValue lk_module_new(JSContext *ctx, JSValueConst id, JSValueConst dirname)
+{
+    return module_object_create(ctx, id, JS_NULL, js_dup(dirname));
+}
+
+JSValue lk_module_filename(JSContext *ctx, JSValueConst value)
+{
+    LkInstance *instance = module_instance(ctx, value);
+    return instance ? js_dup(instance->slots[MODULE_SLOT_FILENAME]) : JS_UNINITIALIZED;
 }
 
 static JSValue module_wrapped(JSContext *ctx, ModuleState *state, JSValue code)
@@ -4429,6 +4507,15 @@ JSValue lk_module_prototype(JSContext *ctx)
     module_value_set(ctx, state, MODULE_COMPILE, compile);
     module_value_set(ctx, state, MODULE_OBJECT_PROTOTYPE, js_dup(prototype));
     return prototype;
+}
+
+JSValue lk_module_compile_function(JSContext *ctx)
+{
+    JSValue prototype = lk_module_prototype(ctx);
+    if (JS_IsException(prototype))
+        return prototype;
+    JS_FreeValue(ctx, prototype);
+    return js_dup(module_state(ctx)->values[MODULE_COMPILE]);
 }
 
 enum {

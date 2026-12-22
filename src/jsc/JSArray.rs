@@ -2,7 +2,7 @@ use bun_core::RacyBytes;
 use bun_core::ffi::FfiSlice;
 
 use crate::bindgen::{Fresh, JsHeap, JsLocal, Maybe};
-use crate::{JSArrayIterator, JSGlobalObject, JSValue, JsResult};
+use crate::{JSGlobalObject, JSValue, JsResult};
 
 bun_opaque::opaque_handle! {
     /// Opaque FFI handle for `JSC::JSArray`. Always used behind a reference/pointer.
@@ -17,10 +17,6 @@ impl JSArray {
     #[track_caller]
     pub fn create_empty(global: &JSGlobalObject, len: usize) -> JsResult<JSValue> {
         crate::from_js_host_call(global, || JSArray__constructEmptyArray(global, len))
-    }
-
-    pub(crate) fn iterator<'a>(&self, global: &'a JSGlobalObject) -> JsResult<JSArrayIterator<'a>> {
-        JSValue::from_cell(self).array_iterator(global)
     }
 }
 

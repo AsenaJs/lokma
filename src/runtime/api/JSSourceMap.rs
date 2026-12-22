@@ -230,12 +230,20 @@ impl JSSourceMap {
         };
         let name = self.mapping_name_to_js(global, &mapping)?;
         let source = self.source_name_to_js(global, &mapping)?;
-        Ok(Bun__createNodeModuleSourceMapOriginObject(
+        Ok(data_object(
             global,
-            name,
-            JSValue::js_number(mapping.original.lines.zero_based() as f64),
-            JSValue::js_number(mapping.original.columns.zero_based() as f64),
-            source,
+            &[
+                ("name", name),
+                (
+                    "line",
+                    JSValue::js_number(mapping.original.lines.zero_based() as f64),
+                ),
+                (
+                    "column",
+                    JSValue::js_number(mapping.original.columns.zero_based() as f64),
+                ),
+                ("fileName", source),
+            ],
         ))
     }
 
@@ -258,14 +266,28 @@ impl JSSourceMap {
 
         let name = self.mapping_name_to_js(global, &mapping)?;
         let source = self.source_name_to_js(global, &mapping)?;
-        Ok(Bun__createNodeModuleSourceMapEntryObject(
+        Ok(data_object(
             global,
-            JSValue::js_number(mapping.generated.lines.zero_based() as f64),
-            JSValue::js_number(mapping.generated.columns.zero_based() as f64),
-            JSValue::js_number(mapping.original.lines.zero_based() as f64),
-            JSValue::js_number(mapping.original.columns.zero_based() as f64),
-            source,
-            name,
+            &[
+                (
+                    "generatedLine",
+                    JSValue::js_number(mapping.generated.lines.zero_based() as f64),
+                ),
+                (
+                    "generatedColumn",
+                    JSValue::js_number(mapping.generated.columns.zero_based() as f64),
+                ),
+                (
+                    "originalLine",
+                    JSValue::js_number(mapping.original.lines.zero_based() as f64),
+                ),
+                (
+                    "originalColumn",
+                    JSValue::js_number(mapping.original.columns.zero_based() as f64),
+                ),
+                ("originalSource", source),
+                ("name", name),
+            ],
         ))
     }
 }
@@ -282,23 +304,10 @@ fn get_line_column(
     ])
 }
 
-// Hand-written in `src/jsc/modules/NodeModuleModule.cpp`.
-unsafe extern "C" {
-    safe fn Bun__createNodeModuleSourceMapOriginObject(
-        globalObject: &JSGlobalObject,
-        name: JSValue,
-        line: JSValue,
-        column: JSValue,
-        source: JSValue,
-    ) -> JSValue;
-
-    safe fn Bun__createNodeModuleSourceMapEntryObject(
-        globalObject: &JSGlobalObject,
-        generatedLine: JSValue,
-        generatedColumn: JSValue,
-        originalLine: JSValue,
-        originalColumn: JSValue,
-        source: JSValue,
-        name: JSValue,
-    ) -> JSValue;
+fn data_object(global: &JSGlobalObject, properties: &[(&str, JSValue)]) -> JSValue {
+    let object = JSValue::create_empty_object(global, properties.len());
+    for &(name, value) in properties {
+        object.put(global, name, value);
+    }
+    object
 }
