@@ -1,5 +1,5 @@
 use bun_jsc::bindgen::{JsLocal, JsScope};
-use bun_jsc::{JSGlobalObject, JSValue, JsCell, JsClass as _, JsResult};
+use bun_jsc::{HeldValue, JSGlobalObject, JSValue, JsCell, JsClass as _, JsResult};
 
 use super::super::bun_test;
 use super::super::jest::Jest;
@@ -168,19 +168,19 @@ impl ExpectMatcherContext {
 /// Until dropped, deep equality uses `testers` (`ZERO` for none) instead of the registered ones.
 pub(crate) struct EqualityTestersScope<'a> {
     global: &'a JSGlobalObject,
-    outer: JSValue,
+    outer: HeldValue,
 }
 
 impl<'a> EqualityTestersScope<'a> {
     pub(crate) fn enter(global: &'a JSGlobalObject, testers: JSValue) -> JsResult<Self> {
         let outer = Expect::equality_testers(global)?.unwrap_or_default();
         js::equality_testers_set_cached(ExpectMatcherUtils::singleton(global), global, testers);
-        Ok(Self { global, outer })
+        Ok(Self { global, outer: HeldValue::new(outer) })
     }
 }
 
 impl Drop for EqualityTestersScope<'_> {
     fn drop(&mut self) {
-        js::equality_testers_set_cached(ExpectMatcherUtils::singleton(self.global), self.global, self.outer);
+        js::equality_testers_set_cached(ExpectMatcherUtils::singleton(self.global), self.global, self.outer.peek());
     }
 }

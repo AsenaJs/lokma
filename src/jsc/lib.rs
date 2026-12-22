@@ -89,6 +89,7 @@ pub mod sizes;
 #[path = "SourceProvider.rs"]
 pub mod source_provider;
 mod unsettled_top_level_await;
+#[cfg(not(bun_engine_quickjs))]
 #[path = "WebAssembly.rs"]
 pub mod web_assembly;
 #[path = "WTF.rs"]
@@ -146,6 +147,7 @@ pub mod encoded_slice;
 pub use encoded_slice::EncodedSliceJsc;
 #[path = "Exception.rs"]
 pub mod exception;
+mod held_value;
 #[path = "JSArray.rs"]
 pub mod js_array;
 #[path = "JSBigInt.rs"]
@@ -158,6 +160,9 @@ pub mod js_module_loader;
 pub mod js_promise;
 #[path = "JSRef.rs"]
 pub mod js_ref;
+pub use held_value::{HeldValue, UnrootedValue};
+pub mod value_scope;
+pub use value_scope::ValueScope;
 #[path = "JSType.rs"]
 pub mod js_type;
 #[path = "JSValue.rs"]
@@ -394,6 +399,7 @@ pub use self::marked_list::{MarkedList, MarkedValues};
 pub use self::regular_expression::RegularExpression;
 pub use self::script_execution_status::ScriptExecutionStatus;
 pub use self::source_provider::SourceProvider;
+#[cfg(not(bun_engine_quickjs))]
 pub use self::web_assembly::{JSWebAssemblyMemory, JSWebAssemblyModule};
 pub use self::zig_stack_frame_code::ZigStackFrameCode;
 pub use self::zig_stack_frame_position::ZigStackFramePosition;
@@ -936,6 +942,8 @@ impl BuiltinName {
 
 /// RAII guard that keeps a `JSValue` reachable across an FFI call by emitting
 /// a use of the value at scope exit. Mirrors `JSC::EnsureStillAliveScope`.
+///
+/// It holds no reference: under quickjs-ng the innermost [`ValueScope`] keeps the value.
 #[repr(transparent)]
 pub struct EnsureStillAlive(pub JSValue);
 impl Drop for EnsureStillAlive {
@@ -948,10 +956,16 @@ impl Drop for EnsureStillAlive {
     }
 }
 
+#[cfg(not(bun_engine_quickjs))]
+type WrapperOwner = EnsureStillAlive;
+#[cfg(bun_engine_quickjs)]
+type WrapperOwner = HeldValue;
+
 /// What a JS wrapper owns. Keeps the wrapper visible to the conservative stack scan until dropped. No root on the heap.
+/// Under quickjs-ng it holds a reference.
 pub struct WrapperGuard<'a, T, const MAPPED: bool = false> {
     native: core::ptr::NonNull<T>,
-    wrapper: EnsureStillAlive,
+    wrapper: WrapperOwner,
     /// Borrows the value that was cast.
     _value: core::marker::PhantomData<&'a JSValue>,
 }
@@ -969,7 +983,10 @@ impl<'a, T> WrapperGuard<'a, T> {
     pub unsafe fn from_parts(wrapper: JSValue, native: core::ptr::NonNull<T>) -> Self {
         Self {
             native,
+            #[cfg(not(bun_engine_quickjs))]
             wrapper: EnsureStillAlive(wrapper),
+            #[cfg(bun_engine_quickjs)]
+            wrapper: HeldValue::new(wrapper),
             _value: core::marker::PhantomData,
         }
     }
@@ -988,7 +1005,10 @@ impl<'a, T, const MAPPED: bool> WrapperGuard<'a, T, MAPPED> {
     }
 
     pub fn to_js(&self) -> JSValue {
-        self.wrapper.0
+        #[cfg(not(bun_engine_quickjs))]
+        return self.wrapper.0;
+        #[cfg(bun_engine_quickjs)]
+        self.wrapper.get()
     }
 
     /// The pointer that the wrapper holds. After [`map`](Self::map), and for the `Blob` of a `BuildArtifact`, the address of the part.

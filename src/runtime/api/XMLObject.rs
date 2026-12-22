@@ -338,7 +338,8 @@ impl Stringifier {
                     global,
                     attributes.to_object(global)?,
                     iter_options(),
-                )?;
+                )?
+                .with_item_scopes();
                 while let Some((attr_name, prop_value)) = iter.next()? {
                     match self.scalar(global, prop_value, "an attribute value")? {
                         Scalar::Skip | Scalar::Empty => {}
@@ -370,7 +371,7 @@ impl Stringifier {
         let mut count = 0usize;
         let mut has_text = false;
         {
-            let mut iter = children.array_iterator(global)?;
+            let mut iter = children.array_iterator(global)?.with_item_scopes();
             while let Some(child) = iter.next()? {
                 let child = child.unwrap_boxed_primitive(global)?;
                 if child.is_null() || skipped(child) {
@@ -391,7 +392,7 @@ impl Stringifier {
         if pretty {
             self.indent += 1;
         }
-        let mut iter = children.array_iterator(global)?;
+        let mut iter = children.array_iterator(global)?.with_item_scopes();
         while let Some(child) = iter.next()? {
             let child = child.unwrap_boxed_primitive(global)?;
             if child.is_null() || skipped(child) {
@@ -603,7 +604,7 @@ impl Stringifier {
         if !value.is_array() {
             return Ok(true);
         }
-        let mut iter = value.array_iterator(global)?;
+        let mut iter = value.array_iterator(global)?.with_item_scopes();
         while let Some(item) = iter.next()? {
             let item = item.unwrap_boxed_primitive(global)?;
             if !skipped(item) {
@@ -648,7 +649,7 @@ impl Stringifier {
         value: JSValue,
         separate: bool,
     ) -> StringifyResult<()> {
-        let mut iter = value.array_iterator(global)?;
+        let mut iter = value.array_iterator(global)?.with_item_scopes();
         let mut first = true;
         while let Some(item) = iter.next()? {
             let item = item.unwrap_boxed_primitive(global)?;
@@ -710,7 +711,8 @@ impl Stringifier {
         self.builder.append_string(name);
         let mut has_elements = false;
         let mut has_text = false;
-        let iter = jsc::JSPropertyIterator::init(global, object, iter_options())?;
+        let iter =
+            jsc::JSPropertyIterator::init(global, object, iter_options())?.with_item_scopes();
         while let Some((key, child)) = iter.next()? {
             if skipped(child) {
                 continue;
@@ -748,7 +750,8 @@ impl Stringifier {
         if pretty {
             self.indent += 1;
         }
-        let iter = jsc::JSPropertyIterator::init(global, object, iter_options())?;
+        let iter =
+            jsc::JSPropertyIterator::init(global, object, iter_options())?.with_item_scopes();
         while let Some((key, child)) = iter.next()? {
             if skipped(child) || key.starts_with_ascii(b"@") {
                 continue;

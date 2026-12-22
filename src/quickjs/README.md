@@ -7,6 +7,7 @@
 | `lokma.h` | The contract between the engine and everything above it |
 | `core.c` | Its implementation: handles, pool, scopes, classes, finalizers, strings |
 | `builtins.h` | The table of the modules and functions of `src/js`, and the names that they share with native code |
+| `realm.h` | What the realm offers to other units (`glue/vm.c`): the objects it makes once, and properties that are made at the first read |
 | `glue/<unit>.c` | The C functions that Rust calls, one file per unit. `strong.c` is the example |
 | `tests/<unit>.c` | The tests of a unit, on `harness.h` |
 | `lokma.c` | One translation unit out of all of the above. It includes `units.h`, which the build writes from the files in `glue/` |
@@ -26,7 +27,7 @@ The engine counts references, Rust does not. In between stands the pool:
 
 State that lives longer than a call belongs to the realm (`lk_state`) or to the engine instance (`lk_runtime_state`). Its `mark` shows the collector the values it holds, `release` lets go of them, `destroy` frees its memory. The state of a realm lives as long as anything of that realm can still be called.
 
-There is one engine instance per thread. Its end closes every scope that is still open. Rust reads the slot of a `Strong` directly under JavaScriptCore and clears it by writing into it. Here it calls `Bun__StrongRef__get` and `Bun__StrongRef__clear`, because the pool and the reference count have to know.
+There is one engine instance per thread. Its end closes every scope that is still open. Under JavaScriptCore, Rust reads the slot of a `Strong` directly and clears it by writing into it. Here it calls `Bun__StrongRef__get` and `Bun__StrongRef__clear`, because the pool and the reference count have to know.
 
 `JSGlobalObject*` is a `JSContext *`, `VM*` is a `JSRuntime *`. Pointers to typed cells carry the bits of the handle.
 
@@ -46,6 +47,43 @@ A name that is in none of them stops the generator. What `src/js` reads from `$n
 - The numbers of `$makeErrorWithCode` are those of `ErrorCode.ts`, those of `$inherits` the order of `js_classes.ts`. `lk_native_module_<name>` and the symbols of `lokma_builtin_natives.c` return `LK_EMPTY` with an exception pending when they fail.
 - A Proxy hides private names from its traps, as in JavaScriptCore. `glue/builtins.c` replaces the methods of the class for that, the engine is not patched.
 - A function of `src/js` prints `[native code]`. A class, an async function and a generator print their text, because `util.inspect` looks at how it begins.
+
+## What Rust does
+
+`bun_jsc` calls C for almost everything. Where it reads JavaScriptCore's memory itself, `cfg(bun_engine_quickjs)` has another form of the same function.
+
+| In Rust | Under `cfg(bun_engine_quickjs)` |
+|---|---|
+| `JSValue::is_cell` | From `0x1000` up to the first number. A small BigInt, which has no pointer, counts: to JavaScriptCore every BigInt is a cell, and callers take what is no cell for a number, a boolean, `null` or `undefined` |
+| `JSValue::js_type` | String, symbol and BigInt from the bits, the rest from `Bun__JSValue__jsType` |
+| `ValueScope` | A scope of the pool. `EventLoop::enter` opens one and the exit closes it, the outermost exit also runs the waiting finalizers. The API lock is one, so are a turn of the event loop, each task, timer and immediate, whose dispatcher reads values before it enters, and an item of a long loop (`with_item_scopes()` of the two iterators) |
+| `EventLoopEnterGuard::exit_with` | Takes a value out of the scope of the event loop |
+| `HeldValue` | A field on the stack that holds a reference. `WrapperGuard`, `JSArrayIterator` and `ContextScope` use it |
+| `UnrootedValue` | A field that does not keep its value alive. It holds a weak handle: an object is gone at once, its finalizer runs later, and in between the field has to read as empty. `JsRef` uses it |
+| `ensure_still_alive`, `EnsureStillAlive` | Hold nothing. The scope does |
+| Arrays, `Map`, `Set` | `with_elements`, `upcoming` and the fast path of `JSArrayIterator` read slots of 8 bytes. They answer that there is nothing to read in place, and the callers go element by element |
+| `JsLocal<JSString>::resolve` | A string has no `StringImpl`, so the result owns a copy. `flat_latin1`, `latin1` and `view` read the characters in place |
+| `JSGlobalObject::to_js_value` | The context is no value: the global object of the context |
+
+`glue/rust.c` has the C side of the scopes, of the references and of the last two rows.
+
+### Objects of generated classes
+
+Generated Rust finds the native part and the fields of an object by their offsets in the JavaScriptCore cell. The generator keeps these numbers, and C gives them a meaning:
+
+- `Bun__Bindgen__cellMemory(object)` returns a block that belongs to the object. What is at `offset` in the cell is at `offset` in the block: the payload, or the pointer of a `refCounted` class. The first word is the handle of the object. It stays there when the object dies, because a finalizer compares it.
+- `Bun__Bindgen__internalField(object, offset)` returns the field, held by the scope, or `LK_EMPTY`. `Bun__Bindgen__setInternalField` with `LK_EMPTY` clears it.
+- The handle and the block have different addresses. Generated Rust that adds an offset to `this` has to go through `bindgen::address_in_object`.
+
+## Errors
+
+`glue/error.c` has them. `lk_error_install` prepares every realm before the first script runs in it.
+
+- The engine hands every new error and every throw to `error_on_backtrace`. It keeps the functions and positions. `stack`, `line`, `column` and `sourceURL` are own properties that are computed when one of them is read, as with JavaScriptCore.
+- An exception that Rust takes is a cell, as `JSC::Exception` is: the thrown value and the frames of the throw. A program must never see the cell. `lk_exception_value` gives the value, and gives any other value back as it is.
+- The termination is one error object that `catch` and `finally` do not see. `JSC__VM__notifyNeedTermination` may be called on any thread. The interrupt handler of the engine belongs to it: who needs the handler for a while puts the previous one back.
+- C code makes an error with a code through `lk_error_with_code`.
+
 ## Jobs, rejections and async context
 
 `glue/promise.c` owns them, `glue/promise.h` is what other units call.
@@ -61,6 +99,15 @@ A name that is in none of them stops the generator. What `src/js` reads from `$n
 - `LkModuleGraphHooks` are for `Bun.ModuleGraph`. While nobody sets them there is no graph, and every answer is that of a program without one.
 
 Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
+
+## Structured clone
+
+`src/jsc/webcore/structured_clone/` is the same code for both engines: it writes the same bytes and asks the engine through the functions of the units.
+
+- `markAsUncloneable` and `markAsUntransferable` add a property under a private symbol to the object itself (`glue/structured_clone.c`). It is not enumerable, so the shape says that the object is not plain and the quick copies leave it alone. The property goes in without `JS_DefineProperty`: a proxy would see it, a frozen object would refuse it.
+- A string is told from others by its handle. The characters that Rust gets are a copy whose address the next string can have.
+- Each loop over members has a scope per item. What is needed longer is in a `MarkedList`, and the result of a read leaves through the scope of `Deserializer::run`.
+- There is no `WebAssembly`, so its attachments do not exist under `cfg(bun_engine_quickjs)`.
 
 ## Tests
 
@@ -82,3 +129,5 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0001-async-context.patch` | `AsyncLocalStorage`: promise reactions and jobs carry the context of the moment they were made |
 | `0002-exotic-global.patch` | `node:vm`: a global object that asks the sandbox first |
 | `0003-stripped-source.patch` | A class or function whose source was stripped prints as `class A { [bytecode] }`, not as native code. AsenaJS and other libraries take `[native code]` for a built-in. Bytecode read with `JS_READ_OBJ_BUILTIN` keeps printing as native code, for the engine's and Bun's own modules |
+| `0004-host-backtrace.patch` | The host gets the frames of an error and of a throw, without a limit of 64. Properties that the host makes when they are read first, and that may run JavaScript. An interrupt handler may throw its own error |
+| `0005-columns.patch` | Columns count UTF-16 units from 1, as source maps do. They counted bytes, and from 0 on the first line of a file |

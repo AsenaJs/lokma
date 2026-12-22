@@ -123,6 +123,7 @@ pub(crate) fn reply_to_js(
         RESPValue::Map(entries) => {
             let js_obj = JSValue::create_empty_object_with_null_prototype(global);
             for entry in entries.iter_mut() {
+                let _scope = bun_jsc::ValueScope::open();
                 let js_key = resp_value_to_js(&mut entry.key, global)?;
                 let js_value = reply_to_js(&mut entry.value, global, reply)?;
 

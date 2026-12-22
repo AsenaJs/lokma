@@ -12,12 +12,6 @@ fn __bun_crash_handler_out_of_memory() -> ! {
     panic!("out of memory");
 }
 
-/// Stands in for wtf-bindings.cpp; no test sends a double.
-#[unsafe(no_mangle)]
-extern "C" fn WTF__parseDouble(_: *const u8, _: usize, _: *mut usize) -> f64 {
-    unreachable!()
-}
-
 /// Stands in for highway_strings.cpp.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn highway_memmem(

@@ -3,9 +3,10 @@ use crate::crypto_key::{JSCryptoKey, JSKeyObject, JSX509Certificate};
 use crate::webcore::{DOMException, MessagePortRef};
 use crate::{
     ErrorInstance, GetterSetter, JSArray, JSArrayBuffer, JSArrayBufferView, JSBigInt,
-    JSCompiledObject, JSFinalObject, JSMap, JSObject, JSSet, JSString, JSType, JSWebAssemblyMemory,
-    JSWebAssemblyModule, JSWrapperObject,
+    JSCompiledObject, JSFinalObject, JSMap, JSObject, JSSet, JSString, JSType, JSWrapperObject,
 };
+#[cfg(not(bun_engine_quickjs))]
+use crate::{JSWebAssemblyMemory, JSWebAssemblyModule};
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind<'a> {
@@ -82,7 +83,9 @@ pub(super) enum Class<'a> {
     Error(JsLocal<'a, ErrorInstance>),
     Port(JsWrapper<'a, MessagePortRef>),
     CryptoKey(JsLocal<'a, JSCryptoKey>),
+    #[cfg(not(bun_engine_quickjs))]
     WasmModule(JsLocal<'a, JSWebAssemblyModule>),
+    #[cfg(not(bun_engine_quickjs))]
     WasmMemory(JsLocal<'a, JSWebAssemblyMemory>),
     DomException(JsWrapper<'a, DOMException>),
     Certificate(JsLocal<'a, JSX509Certificate>),
@@ -102,14 +105,16 @@ impl<'a> Class<'a> {
     fn of_uncommon(object: JsLocal<'a, JSObject>) -> Self {
         let boxed = object.downcast::<JSWrapperObject>();
         let boxed = boxed.map(JsLocal::internal_value);
-        (boxed.filter(|it| !it.to_js().is_symbol()).map(Self::Boxed))
+        let class = (boxed.filter(|it| !it.to_js().is_symbol()).map(Self::Boxed))
             .or_else(|| object.as_wrapper().map(Self::Port))
             .or_else(|| object.as_wrapper().map(Self::DomException))
             .or_else(|| object.downcast().map(Self::CryptoKey))
             .or_else(|| object.downcast().map(Self::KeyObject))
-            .or_else(|| object.downcast().map(Self::Certificate))
+            .or_else(|| object.downcast().map(Self::Certificate));
+        #[cfg(not(bun_engine_quickjs))]
+        let class = class
             .or_else(|| object.downcast().map(Self::WasmModule))
-            .or_else(|| object.downcast().map(Self::WasmMemory))
-            .unwrap_or(Self::Other)
+            .or_else(|| object.downcast().map(Self::WasmMemory));
+        class.unwrap_or(Self::Other)
     }
 }

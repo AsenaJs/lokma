@@ -1,7 +1,7 @@
 use bun_jsc::bindgen::{JsScope, JsWrapper};
 use bun_jsc::event_loop::QueuedImmediate;
 use bun_jsc::virtual_machine::VirtualMachine;
-use bun_jsc::{JSValue, JsCell, JsThread, ScriptTimer, WrapperGuard};
+use bun_jsc::{HeldValue, JSValue, JsCell, JsThread, ScriptTimer, WrapperGuard};
 use bun_ptr::{RefCount, RefPtr};
 
 use crate::generated_bindgen::timer::js_Immediate as js;
@@ -97,7 +97,7 @@ impl ImmediateObject {
         }
     }
 
-    fn call(&self, vm: &VirtualMachine, this: JSValue, thrown: Option<&mut JSValue>) -> bool {
+    fn call(&self, vm: &VirtualMachine, this: JSValue, thrown: Option<&HeldValue>) -> bool {
         // It runs once, and can outlive that.
         let threw = js::callback_take_cached(this, vm.global()).is_some_and(|callback| {
             let arguments = js::arguments_take_cached(this, vm.global());
@@ -135,7 +135,7 @@ impl ImmediateObject {
     pub(crate) unsafe fn fire(
         node: *mut EventLoopTimer,
         vm: &VirtualMachine,
-        thrown: Option<&mut JSValue>,
+        thrown: Option<&HeldValue>,
     ) {
         // Dropped last: the microtask checkpoint does not keep the object alive.
         let _entered;
