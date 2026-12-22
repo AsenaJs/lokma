@@ -9,6 +9,9 @@ __attribute__((used)) void unreached(void)
 }
 
 #include "unreached.h"
+UNREACHED(Bun__Bindgen__TargetClass__finalize)
+UNREACHED(Bun__Bindgen__DerivedTargetClass__finalize)
+UNREACHED_SIZE(Bun__Bindgen__DerivedTarget__structSize)
 
 static int live_events;
 
