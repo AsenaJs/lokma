@@ -171,24 +171,26 @@ LkValue ExpectMatcherUtils_createSigleton(JSContext *realm)
     return instance_with(&bindgen_class_ExpectMatcherUtils, (Payload){ 0 }, 0, NULL);
 }
 
-static LkValue make_module(JSContext *realm)
+static LkValue make_module(JSContext *realm, const char *kind)
 {
     if (creating_fails) {
         JS_ThrowTypeError(realm, "no module");
         return LK_EMPTY;
     }
     made_modules++;
-    return lk_own(realm, JS_NewObject(realm));
+    LkValue module = lk_own(realm, JS_NewObject(realm));
+    JS_SetPropertyStr(realm, lk_decode(module), "kind", JS_NewString(realm, kind));
+    return module;
 }
 
 LkValue Bun__Jest__createTestModuleObject(JSContext *realm)
 {
-    return make_module(realm);
+    return make_module(realm, "bun");
 }
 
 LkValue Bun__Jest__createVitestModuleObject(JSContext *realm)
 {
-    return make_module(realm);
+    return make_module(realm, "vitest");
 }
 
 bool Bun__VM__isRunningVitestEntry(void *bun_vm)
@@ -863,6 +865,10 @@ static void makes_the_modules_once(void)
     CHECK(module != LK_EMPTY && module == Bun__Jest__testModuleObject(ctx) && module == lk_native_module_BunTest(ctx));
     LkValue vitest = Bun__Jest__vitestModuleObject(ctx);
     CHECK(vitest != module && vitest == lk_native_module_BunTestVitest(ctx) && made_modules == 2);
+    give("bunModule", module);
+    give("vitestModule", vitest);
+    CHECK(holds("bunModule.kind === 'bun' && vitestModule.kind === 'vitest'"));
+    js("bunModule = vitestModule = undefined");
     CHECK(ExpectMatcherUtils__getSingleton(ctx) == ExpectMatcherUtils__getSingleton(ctx));
     give("name", Expect__getPrototype(ctx));
     CHECK(holds("name === 'Expect'"));
