@@ -12,7 +12,7 @@ export function idToEnumName(id: string) {
 }
 
 /** The modules that stand in for C++ on JavaScriptCore: only a build with quickjs-ng has them. */
-const isQuickjsOnly = (module: string) => module.startsWith("internal/webstreams/");
+export const isQuickjsOnly = (module: string) => module.startsWith("internal/webstreams/");
 
 /** With JavaScriptCore the modules that only compiled programs have get an id, with quickjs-ng those of `isQuickjsOnly`. */
 export function createInternalModuleRegistry(basedir: string, { isQuickjs = false } = {}) {

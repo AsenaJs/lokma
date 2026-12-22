@@ -8,6 +8,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isQuickjsOnly } from "../../src/codegen/internal-module-registry-scanner.ts";
 import { root as sourcesRoot, type Sources } from "../glob-sources.ts";
 import { builtinUsesJson, emitAotCodegen, type EngineSources } from "./aot.ts";
 import { generateBuildOptionsRs } from "./buildOptionsRs.ts";
@@ -692,6 +693,7 @@ function emitJsModules(ctx: Ctx): void {
     js
       .map(path => path.replace(/^ahead-of-time\//, ""))
       .filter(path => /^(bun|node|thirdparty|internal)\//.test(path) || path === "internal-for-testing.ts")
+      .filter(path => cfg.engine === "quickjs" || !isQuickjsOnly(path))
       .map(path => resolve(modulesPath, path.replace(/\.ts$/, ".js"))),
   );
   const types = [resolve(cfg.typesDir, "generated.d.ts"), resolve(cfg.typesDir, "WebCoreJSBuiltins.d.ts")];
