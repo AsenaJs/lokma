@@ -3,7 +3,7 @@ use core::cell::Cell;
 use bun_core::{Timespec, TimespecMockMode};
 use bun_jsc::bindgen::{JsLocal, JsScope, JsWrapper};
 use bun_jsc::virtual_machine::VirtualMachine;
-use bun_jsc::{JSValue, JsCell, JsResult, JsThread, ScriptTimer, WrapperGuard};
+use bun_jsc::{HeldValue, JSValue, JsCell, JsResult, JsThread, ScriptTimer, WrapperGuard};
 use bun_ptr::{RefCount, RefPtr};
 
 use crate::generated_bindgen::timer::js_Timeout as js;
@@ -189,7 +189,7 @@ impl TimeoutObject {
     pub(crate) unsafe fn fire(
         node: *mut EventLoopTimer,
         vm: &VirtualMachine,
-        thrown: Option<&mut JSValue>,
+        thrown: Option<&HeldValue>,
     ) {
         // Dropped last: the microtask checkpoint sees the final phase, and does not keep the object alive.
         let _entered;

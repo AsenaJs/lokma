@@ -898,12 +898,10 @@ impl SourceProvider for BundlerServices {
     }
 
     fn write_url(&self, text: &[u8], base: Option<&[u8]>) -> Option<Vec<u8>> {
-        let text = bun_core::StringView::borrow_utf8(text);
-        let href = match base {
-            None => bun_url::href_from_string(&text),
-            Some(base) => bun_url::join(&bun_core::StringView::borrow_utf8(base), &text),
-        };
-        (!href.is_dead()).then(|| href.to_owned_slice())
+        match base {
+            None => bun_url::href_from_utf8(text),
+            Some(base) => bun_url::join_utf8(base, text),
+        }
     }
 
     fn asset_paths_ignore_contents(&self) -> bool {

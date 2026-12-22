@@ -1,3 +1,4 @@
+#[cfg(not(bun_engine_quickjs))]
 use core::ffi::c_void;
 
 use bun_base64::VLQ;
@@ -9,7 +10,9 @@ use bun_removable_features::trap::TRAP_OF_REMOVED_CODE;
 use crate::build_id::{build_id, write_hexadecimal};
 
 unsafe extern "C" {
+    #[cfg(not(bun_engine_quickjs))]
     safe fn Bun__AOT__offsetInCode(address: *const c_void) -> i64;
+    #[cfg(not(bun_engine_quickjs))]
     safe fn Bun__AOT__frameAtReturnAddress(return_address: *const c_void) -> i64;
     fn Bun__AOT__describeAddresses(
         addresses: *const usize,
@@ -43,18 +46,34 @@ pub(crate) fn object_name_with_build() -> Option<[u8; OBJECT_NAME.len() + ID_DIG
     Some(name)
 }
 
+#[cfg(not(bun_engine_quickjs))]
 pub(crate) fn offset_in_code(address: usize) -> Option<i32> {
     i32::try_from(Bun__AOT__offsetInCode(address as *const c_void))
         .ok()
         .filter(|offset| *offset >= 0)
 }
 
+#[cfg(not(bun_engine_quickjs))]
 pub(crate) fn frame_at_return_address(
     return_address: usize,
 ) -> Option<bun_core::debug::CompiledFrame> {
     bun_core::debug::CompiledFrame::decode(Bun__AOT__frameAtReturnAddress(
         return_address as *const c_void,
     ))
+}
+
+/// With quickjs-ng no program is compiled ahead of time, so no address lies in the code of one.
+#[cfg(bun_engine_quickjs)]
+pub(crate) fn offset_in_code(_address: usize) -> Option<i32> {
+    None
+}
+
+/// As for [`offset_in_code`].
+#[cfg(bun_engine_quickjs)]
+pub(crate) fn frame_at_return_address(
+    _return_address: usize,
+) -> Option<bun_core::debug::CompiledFrame> {
+    None
 }
 
 fn describe(addresses: &[usize], buffer: &mut [u8]) -> usize {

@@ -30,7 +30,6 @@
 #include "JSDOMConvertBufferSource.h"
 #include "JSDOMConvertDictionary.h"
 #include "JSDOMConvertEnumeration.h"
-#include "JSDOMConvertEventListener.h"
 #include "JSDOMConvertInterface.h"
 #include "JSDOMConvertNull.h"
 #include "JSDOMConvertNullable.h"
