@@ -7,6 +7,7 @@ use bun_boringssl_sys::{
 };
 use bun_core::{RacyBytes, SensitiveBytes};
 
+use super::algorithm::KeyOrigin;
 use super::error::{INVALID_KEY_DATA, NAMED_CURVE_MISMATCH, ensure};
 use super::{
     Algorithm, Cause, CryptoKey, Error, ErrorKind, HashAlgorithm, JsonWebKey, KeyClass, KeyFormat,
@@ -144,7 +145,7 @@ fn check_rsa_or_ec_key(key: &EVP_PKEY, normalized: &NormalizedAlgorithm) -> Resu
     check_ec_key(key, normalized)
 }
 
-/// `None` if the algorithm does not have the format.
+/// `None` if the algorithm does not have the format. The members of an AKP key are looked at before the usages.
 fn import_asymmetric(
     data: KeyData<'_>,
     normalized: &NormalizedAlgorithm,
@@ -162,8 +163,14 @@ fn import_asymmetric(
         | (KeyData::Bytes(KeyFormat::RawSeed, _), KeyClass::Akp(_)) => KeyType::Private,
         (KeyData::Bytes(..), _) => return Ok(None),
     };
-    algorithm
-        .verify_acceptable_key_use(usages, algorithm.allowed_usages().for_key_type(key_type))?;
+    if let (KeyData::Jwk(jwk), KeyClass::Akp(_)) = (data, class) {
+        jwk.validate(algorithm, is_extractable, usages)?;
+    }
+    algorithm.verify_acceptable_key_use(
+        KeyOrigin::Imported,
+        usages,
+        algorithm.allowed_usages().for_key_type(key_type),
+    )?;
     let invalid_raw = || Error::invalid_key_data(Cause::InvalidRawKey);
     let bytes = match data {
         KeyData::Bytes(_, bytes) => SensitiveBytes::try_copy(bytes)?,
@@ -249,7 +256,11 @@ fn import_secret(
         let name = algorithm.name();
         return Err(SyntaxError.with_message(format!("{name} keys are not extractable")));
     }
-    algorithm.verify_acceptable_key_use(usages, algorithm.allowed_usages().private_or_secret)?;
+    algorithm.verify_acceptable_key_use(
+        KeyOrigin::Imported,
+        usages,
+        algorithm.allowed_usages().private_or_secret,
+    )?;
     let check_key_length = |len| {
         let message = match class {
             KeyClass::Hmac => "Zero-length key is not supported",
@@ -296,6 +307,7 @@ fn import_secret(
     }
 }
 
+/// `raw-public` and `raw-secret` are other names of `raw` for the older algorithms with public keys and for the KDFs.
 pub fn import_key(
     mut data: KeyData<'_>,
     normalized: &NormalizedAlgorithm,
@@ -305,10 +317,10 @@ pub fn import_key(
     let _clear = ClearErrorOnReturn::new();
     let algorithm = normalized.identifier;
     match (&mut data, algorithm.key_class()) {
-        // An alias, as in Node's `aliasKeyFormat`.
-        (KeyData::Bytes(format @ KeyFormat::RawPublic, _), KeyClass::Ec | KeyClass::Okp(_)) => {
-            *format = KeyFormat::Raw;
-        }
+        (
+            KeyData::Bytes(format @ (KeyFormat::RawPublic | KeyFormat::RawSecret), _),
+            KeyClass::Rsa | KeyClass::Ec | KeyClass::Okp(_) | KeyClass::Kdf,
+        ) => *format = KeyFormat::Raw,
         // `toCryptoKey()` has separate algorithm lists for secret and asymmetric keys. AES-CFB is in neither.
         (KeyData::KeyObject(key), _)
             if algorithm.is_asymmetric() != key.as_asymmetric().is_some()

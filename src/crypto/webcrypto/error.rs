@@ -27,6 +27,8 @@ pub enum Cause {
     InvalidJwk(&'static str),
     /// `ERR_INVALID_ARG_VALUE`
     InvalidRawKey,
+    /// `ERR_OUT_OF_RANGE`
+    OutOfRange(&'static str),
 }
 
 #[derive(Debug, thiserror::Error)]

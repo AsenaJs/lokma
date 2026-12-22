@@ -50,6 +50,7 @@ pub(super) fn webcrypto_error<'a>(cx: &mut JsScope<'a>, error: webcrypto::Error)
         Some(Cause::InvalidRawKey) => {
             error_with_code(ErrorCode::INVALID_ARG_VALUE, "Invalid key data")
         }
+        Some(Cause::OutOfRange(reason)) => error_with_code(ErrorCode::OUT_OF_RANGE, reason),
     };
     cx.dom_exception_with_cause(code, format_args!("{message}"), cause)
 }
@@ -288,14 +289,16 @@ impl<'a> ValueToConvert<'a, '_> {
             f(cx, element)
         };
         if self.is_parsed_json() {
-            if let Some(array) = self.value.downcast::<JSArray>() {
-                for index in 0..array.length() {
-                    let value = JSObject::get_index(array.to_js(), cx.global(), index)?;
-                    let value = JsLocal::new(&cx.heap, value);
-                    visit(cx, value, index as usize)?;
-                }
-                return Ok(());
+            let Some(array) = self.value.downcast::<JSArray>() else {
+                let message = EncodedSlice::latin1(b"Value is not a sequence");
+                return Err((cx.heap).coded_type_error(ErrorCode::INVALID_ARG_TYPE, [message]));
+            };
+            for index in 0..array.length() {
+                let value = JSObject::get_index(array.to_js(), cx.global(), index)?;
+                let value = JsLocal::new(&cx.heap, value);
+                visit(cx, value, index as usize)?;
             }
+            return Ok(());
         } else if let Some(object) = self.value.downcast::<JSObject>()
             && let Some(method) = object.get(cx, BuiltinName::iterator)?.as_callable()
         {
@@ -483,36 +486,23 @@ impl<'a> ValueToConvert<'a, '_> {
 /// https://w3c.github.io/webcrypto/#concept-parse-a-jwk
 /// The error of a text that does not parse is ours: the parser's own message would quote key material.
 pub(super) fn parse_jwk<'a>(cx: &mut JsScope<'a>, utf8: &[u8]) -> Result<'a, JsonWebKey> {
-    const INVALID_WRAPPED_JWK: &str = "Invalid wrapped JWK key";
-    fn parse<'a>(cx: &mut JsScope<'a>, utf8: &[u8]) -> Result<'a, JsonWebKey> {
-        if !bun_core::strings::is_valid_utf8(utf8) {
-            let message = format_args!("The encoded data was not valid for encoding utf-8");
-            let code = ErrorCode::ENCODING_INVALID_ENCODED_DATA;
-            return Err(cx.heap.error_with_code(code, message));
-        }
+    let mut parsed = None;
+    if bun_core::strings::is_valid_utf8(utf8) {
         let json = bun_core::StringView::from_bytes(bun_core::strings::without_utf8_bom(utf8));
         let value = json.to_js_by_parse_json(cx.global());
         let value = value.map(|it| JsLocal::new(&cx.heap, it));
-        let Some(value) = ok_unless_terminated(cx, value.map_err(Error::from))? else {
-            return Err(cx.heap.syntax_error(format_args!("Failed to parse JSON")));
-        };
-        ValueToConvert {
-            value,
-            source: ValueSource::ParsedJson,
-            context: MessageContext::Value,
-        }
-        .to_json_web_key(cx)
+        parsed = ok_unless_terminated(cx, value.map_err(Error::from))?;
     }
-    let code = DOMExceptionCode::DataError;
-    match parse(cx, utf8) {
-        Ok(jwk) if jwk.kty.is_some() => Ok(jwk),
-        Ok(_) => Err(cx
-            .heap
-            .dom_exception(code, format_args!("{INVALID_WRAPPED_JWK}"))),
-        Err(cause) => {
-            Err(cx.dom_exception_with_cause(code, format_args!("{INVALID_WRAPPED_JWK}"), cause))
-        }
+    let Some(value) = parsed else {
+        let message = format_args!("WrappedKey cannot be converted to a JSON object");
+        return Err((cx.heap).dom_exception(DOMExceptionCode::DataError, message));
+    };
+    ValueToConvert {
+        value,
+        source: ValueSource::ParsedJson,
+        context: MessageContext::Value,
     }
+    .to_json_web_key(cx)
 }
 
 impl From<MemberName> for JwkMemberName {

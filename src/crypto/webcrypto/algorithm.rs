@@ -9,7 +9,7 @@ use bun_core::SensitiveBytes;
 use strum::VariantArray as _;
 
 use super::error::{ALGORITHM_MISMATCH_LOWERCASE, ensure};
-use super::{CryptoKey, Error, ErrorKind, KeyUsage, KeyUsages, Result};
+use super::{Cause, CryptoKey, Error, ErrorKind, KeyUsage, KeyUsages, Result};
 use crate::ec::NamedCurve;
 use crate::hkdf;
 use crate::key::{AsymmetricKeyType, KeyType};
@@ -111,6 +111,13 @@ pub enum Algorithm {
     MlKem768,
     #[strum(serialize = "ML-KEM-1024")]
     MlKem1024,
+}
+
+/// Where the usages of a new key come from.
+#[derive(Clone, Copy)]
+pub(super) enum KeyOrigin {
+    Generated,
+    Imported,
 }
 
 #[derive(Clone, Copy)]
@@ -317,19 +324,26 @@ impl Algorithm {
         }
     }
 
+    /// The message differs between the ways to make a key, with and without an article, as in WebKit.
     pub(super) fn verify_acceptable_key_use(
         self,
+        origin: KeyOrigin,
         usages: KeyUsages,
         allowed: KeyUsages,
     ) -> Result<()> {
+        use KeyOrigin::{Generated, Imported};
         if allowed.is_superset(usages) {
             return Ok(());
         }
-        let article = match self.key_class() {
-            KeyClass::Kdf => "a ",
-            _ => "",
+        let (article, name) = match (self.key_class(), origin) {
+            (KeyClass::Aes, _) => ("an ", "AES"),
+            (KeyClass::Rsa, Generated) => ("a ", "RSA"),
+            (KeyClass::Hmac, Imported) => ("", self.name()),
+            (KeyClass::ChaCha20Poly1305 | KeyClass::Kdf, _) | (KeyClass::Akp(_), Imported) => {
+                ("a ", self.name())
+            }
+            _ => ("an ", self.name()),
         };
-        let name = self.name();
         Err(ErrorKind::SyntaxError
             .with_message(format!("Unsupported key usage for {article}{name} key")))
     }
@@ -571,16 +585,17 @@ impl NormalizedAlgorithm {
             Params::Hkdf { info, .. } => {
                 validate_max_buffer_length(info.len(), "algorithm.info", hkdf::MAX_INFO_LENGTH)
             }
-            Params::Context { context } => validate_max_buffer_length(
-                context.len(),
-                "ContextParams.context",
-                MAX_CONTEXT_STRING_LENGTH,
-            ),
+            Params::Context { context } if context.len() > MAX_CONTEXT_STRING_LENGTH => {
+                Err(Error::operation_failed_with(Cause::OutOfRange(
+                    "context string must be at most 255 bytes",
+                )))
+            }
             Params::None
             | Params::RsaHashedImport { .. }
             | Params::Ecdsa { .. }
             | Params::RsaPss { .. }
             | Params::RsaOaep { .. }
+            | Params::Context { .. }
             | Params::Pbkdf2 { .. } => Ok(()),
         }
     }

@@ -13,8 +13,7 @@ use crate::key::{AsymmetricKeyType, KeyObjectData, KeyType};
 use crate::webcrypto::KeyUsages;
 
 /// In the order of the members of a Web IDL dictionary.
-#[derive(Clone, Copy, strum::IntoStaticStr)]
-#[strum(serialize_all = "snake_case")]
+#[derive(Clone, Copy)]
 pub enum MemberName {
     Alg,
     Crv,
@@ -34,12 +33,6 @@ pub enum MemberName {
     Qi,
     X,
     Y,
-}
-
-impl MemberName {
-    pub(crate) fn as_str(self) -> &'static str {
-        self.into()
-    }
 }
 
 pub enum MemberValue<'k> {

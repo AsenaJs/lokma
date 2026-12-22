@@ -1,11 +1,10 @@
 //! https://w3c.github.io/webcrypto/#subtlecrypto-interface
 
-use core::fmt::Display;
-
 use bstr::BStr;
 use bun_base64::url_safe_encode_len;
 use bun_boringssl_sys::{AES_KEY_WRAP_BLOCK_SIZE, CipherDirection};
-use bun_core::{RacyBytes, SensitiveBytes};
+use bun_core::{EncodedSlice, RacyBytes, SensitiveBytes};
+use bun_crypto::jwk::Members;
 use bun_crypto::sign::SignMode;
 use bun_crypto::webcrypto::{
     self, Algorithm, CipherOperation, DeriveBitsOperation, ExportedKey, GenerateKeyOperation,
@@ -19,7 +18,9 @@ use super::crypto_webidl::{
 };
 use super::{CryptoKey, DomContext};
 use crate::bindgen::{BufferSource, Error, JsHeap, JsLocal, JsScope, Result};
-use crate::generated_bindgen::subtle_crypto::{CryptoKeyPair, EncapsulatedBits, EncapsulatedKey};
+use crate::generated_bindgen::subtle_crypto::{
+    CryptoKeyPair, EncapsulatedBits, EncapsulatedKey, js_SubtleCrypto,
+};
 use crate::{
     Completion, ErrorCode, JSObject, JSPromise, JSPromiseStrong, Job, JobContext, JsResult,
     JsThread,
@@ -209,11 +210,11 @@ fn promise_from_output<'a>(
 
 /// Never inspects the value, so key material cannot leak into the message.
 #[cold]
-fn invalid_key_data<'a>(heap: &JsHeap<'a>, expected: &str, received: &dyn Display) -> Error<'a> {
+fn not_a_json_web_key<'a>(heap: &JsHeap<'a>, class: &BStr) -> Error<'a> {
     heap.error_with_code(
         ErrorCode::INVALID_ARG_TYPE,
         format_args!(
-            "The \"keyData\" argument must be an instance of {expected}. Received {received}"
+            "The \"keyData\" argument must be an instance of JsonWebKey. Received an instance of {class}"
         ),
     )
 }
@@ -309,6 +310,16 @@ fn encrypt_or_decrypt<'a>(
     key.check_algorithm_and_usage(algorithm.identifier, usage)
         .map_err(|error| webcrypto_error(cx, error))?;
     cipher_or_wrap(cx, direction, algorithm, &key, data, None)
+}
+
+fn create_jwk_within_allocation_limit<'a>(
+    heap: &JsHeap<'a>,
+    members: &Members<'_>,
+) -> Result<'a, JsLocal<'a>> {
+    for bytes in members.iter().filter_map(|(_, value)| value.as_bytes()) {
+        check_allocation_limit(heap, url_safe_encode_len(bytes), "Output")?;
+    }
+    heap.create_jwk(members)
 }
 
 impl SubtleCrypto {
@@ -445,6 +456,7 @@ impl SubtleCrypto {
         .schedule(cx))
     }
 
+    /// The members of a JWK are read only for the format `jwk`.
     pub(crate) fn import_key<'a>(
         &self,
         cx: &mut JsScope<'a>,
@@ -454,32 +466,27 @@ impl SubtleCrypto {
         let format = args.next().to_key_format(cx)?;
         let key_data = args.next();
         let mut jwk = None;
-        let key_data = if key_data.is_buffer_source() {
+        let key_data = if format != KeyFormat::Jwk || key_data.is_buffer_source() {
             KeyDataArgument::Bytes(key_data.to_buffer_source(&cx.heap)?)
         } else {
             KeyDataArgument::Jwk(jwk.insert(key_data.to_json_web_key(cx)?))
         };
         let import_operation =
             NewKeyArguments::parse(cx, &mut args)?.to_import_operation(cx, format)?;
-        let key = match (format, key_data) {
-            (KeyFormat::Jwk, KeyDataArgument::Jwk(jwk)) => import_operation.import_jwk(jwk),
-            (KeyFormat::Jwk, KeyDataArgument::Bytes(buffer)) => {
+        let key = match key_data {
+            KeyDataArgument::Jwk(jwk) => import_operation.import_jwk(jwk),
+            KeyDataArgument::Bytes(buffer) if format == KeyFormat::Jwk => {
                 let class = BStr::new(if buffer.to_js().is_buffer(cx.global()) {
                     &b"Buffer"[..]
                 } else {
                     buffer.to_js().get_class_info_name().unwrap_or_default()
                 });
-                let received = format_args!("an instance of {class}");
-                return Err(invalid_key_data(&cx.heap, "JsonWebKey", &received));
+                return Err(not_a_json_web_key(&cx.heap, class));
             }
-            (_, KeyDataArgument::Bytes(buffer)) => {
+            KeyDataArgument::Bytes(buffer) => {
                 with_bytes_within_allocation_limit(&cx.heap, buffer, |bytes| {
                     import_operation.import_bytes(bytes)
                 })?
-            }
-            (_, KeyDataArgument::Jwk(_)) => {
-                let received = "[Object: null prototype]";
-                return Err(invalid_key_data(&cx.heap, "BufferSource", &received));
             }
         };
         cx.heap.release(jwk)?;
@@ -498,17 +505,13 @@ impl SubtleCrypto {
             .map_err(|error| webcrypto_error(cx, error))?
         {
             ExportedKey::Bytes(bytes) => OperationOutput::Bytes(bytes).into_js(cx)?,
-            ExportedKey::Jwk(members) => {
-                for bytes in members.iter().filter_map(|(_, value)| value.as_bytes()) {
-                    check_allocation_limit(&cx.heap, url_safe_encode_len(bytes), "Output")?;
-                }
-                cx.heap.create_jwk(&members)?
-            }
+            ExportedKey::Jwk(members) => create_jwk_within_allocation_limit(&cx.heap, &members)?,
         };
         Ok(fulfilled_promise_unless_stopped(cx, exported))
     }
 
     /// The note in step 13 of <https://w3c.github.io/webcrypto/#SubtleCrypto-method-wrapKey> is why a JWK is padded.
+    /// It is made and written as an object of the program, so an inherited `toJSON` runs.
     pub(crate) fn wrap_key<'a>(
         &self,
         cx: &mut JsScope<'a>,
@@ -531,8 +534,11 @@ impl SubtleCrypto {
                     Algorithm::AesKw => AES_KEY_WRAP_BLOCK_SIZE,
                     _ => 1,
                 };
-                webcrypto::jwk_to_padded_json(&members, block_size)
-                    .map_err(|error| webcrypto_error(cx, error))?
+                let jwk = create_jwk_within_allocation_limit(&cx.heap, &members)?;
+                let json = jwk.to_js().json_stringify_fast(cx.global())?;
+                let mut json = json.to_utf8().to_vec();
+                json.resize(json.len().next_multiple_of(block_size), b' ');
+                json.into()
             }
         };
         let operation = CipherOperation::new(
@@ -677,7 +683,7 @@ impl SubtleCrypto {
     }
 
     /// https://wicg.github.io/webcrypto-modern-algos/#SubtleCrypto-method-supports
-    pub(crate) fn supports<'a>(cx: &mut JsScope<'a>, args: Args<'a>) -> Result<'a, bool> {
+    fn supports<'a>(cx: &mut JsScope<'a>, args: Args<'a>) -> Result<'a, bool> {
         let mut args = ArgumentReader::new(&cx.heap, "supports", args, 2)?;
         let operation = args.next().to_dom_string(cx)?;
         let algorithm = args.next().to_algorithm_identifier(cx)?;
@@ -737,6 +743,20 @@ impl SubtleCrypto {
             (SupportsOperation::Other(operation), _) => is_supported(cx, algorithm, operation),
         }
     }
+}
+
+/// `SubtleCrypto.supports()`, which works only on the constructor itself.
+pub(crate) fn supports<'a>(
+    cx: &mut JsScope<'a>,
+    this_value: JsLocal<'a>,
+    args: Args<'a>,
+) -> Result<'a, bool> {
+    if this_value.to_js() != js_SubtleCrypto::constructor(&cx.heap).to_js() {
+        let message = "Value of \"this\" must be of type SubtleCrypto constructor";
+        let message = EncodedSlice::latin1(message.as_bytes());
+        return Err((cx.heap).coded_type_error(ErrorCode::INVALID_THIS, [message]));
+    }
+    SubtleCrypto::supports(cx, args)
 }
 
 enum SupportsOperation {

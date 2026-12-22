@@ -77,12 +77,23 @@ export const EncapsulatedKey = b.dictionary({ ciphertext: b.bufferSource, shared
 const args = { args: b.any.variadic };
 const method = (length: number) => ({ args, length, returns: b.any, rejects: true, ...brandCheck, ...js }) as const;
 
+/** Of no instance: the body refuses every receiver but the constructor. */
+export const supports = b.fn({
+  rustPath: "crate::webcore::subtle_crypto::supports",
+  args,
+  length: 2,
+  returns: b.bool,
+  passThis: true,
+  feature: "WebCrypto",
+  ...js,
+});
+
 export const SubtleCrypto = b.class({
   rustPath: "crate::webcore::SubtleCrypto",
   webIDL: true,
   outlivesFeature: "accessorsOnly",
   construct: "illegal",
-  static: { supports: { args, length: 2, returns: b.bool, ...js } },
+  static: { supports: { function: supports } },
   proto: {
     encrypt: method(3),
     decrypt: method(3),

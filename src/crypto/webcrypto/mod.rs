@@ -11,6 +11,7 @@ mod json_web_key;
 mod kem;
 mod sign_verify;
 
+use algorithm::KeyOrigin;
 pub use algorithm::{
     Algorithm, DictionaryType, HashAlgorithm, KeyClass, MAX_BUFFER_LENGTH, NormalizedAlgorithm,
     Operation, Params, check_data_length,
@@ -23,7 +24,7 @@ pub use generate::{GenerateKeyOperation, GeneratedKey};
 pub use import::{
     ImportKeyOperation, KeyData, StructuredCloneKey, import_key, import_structured_clone_key,
 };
-pub use json_web_key::{JsonWebKey, KeyOps, jwk_to_padded_json};
+pub use json_web_key::{JsonWebKey, KeyOps};
 pub use kem::{decapsulate, encapsulate};
 pub use sign_verify::SignOperation;
 
@@ -184,8 +185,11 @@ impl CryptoKey {
                 return Err(ErrorKind::NotSupportedError.with_message("key must be a private key"));
             }
         };
-        (self.algorithm)
-            .verify_acceptable_key_use(usages, self.algorithm.allowed_usages().public)?;
+        (self.algorithm).verify_acceptable_key_use(
+            KeyOrigin::Imported,
+            usages,
+            self.algorithm.allowed_usages().public,
+        )?;
         let _clear = ClearErrorOnReturn::new();
         Ok(Self {
             is_extractable: true,

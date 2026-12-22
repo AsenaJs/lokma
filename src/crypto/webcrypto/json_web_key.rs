@@ -1,10 +1,9 @@
 //! What the Web Crypto API adds to JSON Web Keys.
 
 use bun_alloc::AllocError;
-use bun_base64::{Alphabet, url_safe_encode_len};
+use bun_base64::Alphabet;
 use bun_boringssl_sys::RsaPrivateComponents;
 use bun_core::{SensitiveBytes, String, WTFString, WTFStringImplExt as _};
-use bun_simdutf_sys::simdutf;
 use bun_sort::SortByNumber as _;
 use hashbrown::HashTable;
 use hashbrown::hash_table::Entry;
@@ -331,57 +330,4 @@ pub(super) fn export_jwk(key: &CryptoKey) -> Option<Members<'_>> {
     members.push((MemberName::KeyOps, MemberValue::KeyOps(key.usages)));
     members.sort_by_number(|&(name, _)| name as u8);
     Some(members)
-}
-
-/// Padded with spaces to a multiple of `block_size`.
-pub fn jwk_to_padded_json(members: &Members<'_>, block_size: usize) -> Result<SensitiveBytes> {
-    let max_member_len = |(name, value): &(MemberName, MemberValue<'_>)| {
-        let value_len = match value {
-            MemberValue::Ext => "true".len(),
-            MemberValue::KeyOps(usages) => (usages.iter())
-                .map(|it| r#","""#.len() + it.name().len())
-                .sum(),
-            MemberValue::Text(text) => text.len(),
-            MemberValue::Bytes(bytes) => url_safe_encode_len(bytes),
-            MemberValue::BorrowedBytes(bytes) => url_safe_encode_len(bytes),
-        };
-        r#","":"""#.len() + name.as_str().len() + value_len
-    };
-    let capacity = members.iter().map(max_member_len).sum::<usize>() + "}".len() + block_size;
-    let mut json = SensitiveBytes::try_with_capacity(capacity)?;
-    json.append_with(capacity, |mut out| {
-        for (index, (name, value)) in members.iter().enumerate() {
-            out.append(if index == 0 { b"{\"" } else { b",\"" });
-            out.append(name.as_str().as_bytes());
-            out.append(b"\":");
-            match value {
-                MemberValue::Ext => out.append(b"true"),
-                MemberValue::KeyOps(usages) => {
-                    out.append(b"[");
-                    for (index, usage) in usages.iter().enumerate() {
-                        out.append(if index == 0 { b"\"" } else { b",\"" });
-                        out.append(usage.name().as_bytes());
-                        out.append(b"\"");
-                    }
-                    out.append(b"]");
-                }
-                MemberValue::Text(text) => {
-                    out.append(b"\"");
-                    out.append(text.as_bytes());
-                    out.append(b"\"");
-                }
-                MemberValue::Bytes(_) | MemberValue::BorrowedBytes(_) => {
-                    out.append(b"\"");
-                    let bytes = value.as_bytes().unwrap_or_default();
-                    simdutf::base64::encode(bytes, out.reborrow(), Alphabet::UrlSafe);
-                    out.append(b"\"");
-                }
-            }
-        }
-        out.append(b"}");
-        while !(capacity - out.capacity()).is_multiple_of(block_size) {
-            out.append(b" ");
-        }
-    });
-    Ok(json)
 }

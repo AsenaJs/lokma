@@ -2,7 +2,7 @@
 
 use bun_boringssl_sys::{CHACHA20_POLY1305_KEY_LENGTH, ClearErrorOnReturn, EcParamEncoding};
 
-use super::algorithm::exponent_to_u32;
+use super::algorithm::{KeyOrigin, exponent_to_u32};
 use super::error::ensure;
 use super::{
     Algorithm, Cause, CryptoKey, Error, ErrorKind, HashAlgorithm, KeyClass, KeyUsages,
@@ -40,7 +40,11 @@ impl GenerateKeyOperation {
     ) -> Result<Self> {
         let algorithm = normalized.identifier;
         let allowed = algorithm.allowed_usages();
-        algorithm.verify_acceptable_key_use(usages, allowed.public | allowed.private_or_secret)?;
+        algorithm.verify_acceptable_key_use(
+            KeyOrigin::Generated,
+            usages,
+            allowed.public | allowed.private_or_secret,
+        )?;
         normalized.validate()?;
         ensure(
             !usages.is_disjoint(allowed.private_or_secret),
