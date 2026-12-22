@@ -375,7 +375,7 @@ JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length)
     return JS_MKPTR(JS_TAG_STRING, string);
 }
 
-size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units)
+size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units, size_t capacity)
 {
     size_t count = 0;
     size_t at = 0;
@@ -411,17 +411,22 @@ size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units)
                 high = 0xbf;
             }
         }
-        if (point > 0xffff) {
-            if (units) {
+        size_t width = point > 0xffff ? 2 : 1;
+        if (units) {
+            if (width > capacity - count)
+                break;
+            if (width == 2) {
                 units[count] = get_hi_surrogate(point);
                 units[count + 1] = get_lo_surrogate(point);
-            }
-            count += 2;
-        } else {
-            if (units)
+            } else {
                 units[count] = point;
-            count++;
+            }
         }
+        count += width;
+    }
+    if (units) {
+        while (count < capacity)
+            units[count++] = 0xfffd;
     }
     return count;
 }
@@ -433,11 +438,11 @@ JSValue lk_new_utf8(JSContext *ctx, const char *bytes, size_t length)
         ascii++;
     if (ascii == length)
         return length ? lk_new_latin1(ctx, (const uint8_t *)bytes, length) : js_empty_string(ctx->rt);
-    size_t count = lk_utf8_decode((const uint8_t *)bytes, length, NULL);
+    size_t count = lk_utf8_decode((const uint8_t *)bytes, length, NULL, 0);
     uint16_t *units = js_malloc(ctx, count * 2);
     if (!units)
         return JS_EXCEPTION;
-    lk_utf8_decode((const uint8_t *)bytes, length, units);
+    lk_utf8_decode((const uint8_t *)bytes, length, units, count);
     JSValue string = lk_new_utf16(ctx, units, count);
     js_free(ctx, units);
     return string;

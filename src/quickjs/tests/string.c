@@ -126,6 +126,33 @@ static void utf8_is_decoded_as_the_standard_says(void)
     CHECK(holds("made === ''"));
 }
 
+static void decoding_stays_inside_what_was_counted(void)
+{
+    const struct {
+        const char *counted;
+        const char *changed;
+        size_t units;
+        uint16_t expected[4];
+    } cases[] = {
+        { "\xc3\xa9\xc4\xb1", "abcd", 2, { 'a', 'b' } },
+        { "abcd", "\xc3\xa9\xc4\xb1", 4, { 0xe9, 0x131, 0xfffd, 0xfffd } },
+        { "\xc3\xa9\xc3\xa9\xc3\xa9", "ab\xf0\x9f\x98\x80", 3, { 'a', 'b', 0xfffd } },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        size_t length = strlen(cases[i].counted);
+        CHECK(strlen(cases[i].changed) == length);
+        uint8_t bytes[8];
+        memcpy(bytes, cases[i].counted, length);
+        size_t count = lk_utf8_decode(bytes, length, NULL, 0);
+        CHECK(count == cases[i].units);
+        uint16_t *units = malloc(count * 2);
+        memcpy(bytes, cases[i].changed, length);
+        CHECK(lk_utf8_decode(bytes, length, units, count) == count);
+        CHECK(!memcmp(units, cases[i].expected, count * 2));
+        free(units);
+    }
+}
+
 static void atoms_are_shared_and_go_away(void)
 {
     BunString first = BunString__createAtom((const uint8_t *)"content-type", 12);
@@ -911,6 +938,7 @@ static void the_realm_of_another_context_works(void)
 RUN_TESTS(
     { "strings are made from bytes", strings_are_made_from_bytes },
     { "utf-8 is decoded as the standard says", utf8_is_decoded_as_the_standard_says },
+    { "decoding stays inside what was counted", decoding_stays_inside_what_was_counted },
     { "atoms are shared and go away", atoms_are_shared_and_go_away },
     { "external characters are given back", external_characters_are_given_back },
     { "static strings are never freed", static_strings_are_never_freed },

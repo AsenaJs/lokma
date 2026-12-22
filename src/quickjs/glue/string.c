@@ -317,10 +317,10 @@ static LkStringView string_view_of_slice(EncodedSlice slice)
 static uint16_t *string_decode_slice(EncodedSlice slice, size_t *length)
 {
     const uint8_t *bytes = string_slice_characters(slice);
-    *length = lk_utf8_decode(bytes, slice.len, NULL);
+    *length = lk_utf8_decode(bytes, slice.len, NULL, 0);
     uint16_t *units = malloc(*length * 2);
     if (units)
-        lk_utf8_decode(bytes, slice.len, units);
+        lk_utf8_decode(bytes, slice.len, units, *length);
     return units;
 }
 
@@ -366,7 +366,7 @@ static JSValue string_new_from_utf8(JSContext *ctx, const void *bytes, size_t le
 {
     if (string_is_ascii(bytes, length))
         return string_new_value(ctx, string_view_of_latin1(bytes, length));
-    if (lk_utf8_decode(bytes, length, NULL) > JS_STRING_LEN_MAX)
+    if (lk_utf8_decode(bytes, length, NULL, 0) > JS_STRING_LEN_MAX)
         return string_throw_too_long(ctx);
     return lk_new_utf8(ctx, bytes, length);
 }
@@ -807,9 +807,9 @@ BunString BunString__fromBytes(const uint8_t *bytes, size_t length)
 {
     if (string_is_ascii(bytes, length))
         return string_bun_new(bytes, length, false);
-    BunString result = string_bun_new(NULL, lk_utf8_decode(bytes, length, NULL), true);
+    BunString result = string_bun_new(NULL, lk_utf8_decode(bytes, length, NULL, 0), true);
     if (result.tag == LK_BUN_STRING_IMPL)
-        lk_utf8_decode(bytes, length, (uint16_t *)result.impl.wtf->characters);
+        lk_utf8_decode(bytes, length, (uint16_t *)result.impl.wtf->characters, result.impl.wtf->length);
     return result;
 }
 
