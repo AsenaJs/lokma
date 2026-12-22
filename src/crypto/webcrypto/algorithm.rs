@@ -8,7 +8,7 @@ use bun_boringssl_sys::{
 use bun_core::SensitiveBytes;
 use strum::VariantArray as _;
 
-use super::error::{ALGORITHM_MISMATCH_LOWERCASE, ensure};
+use super::error::ALGORITHM_MISMATCH_LOWERCASE;
 use super::{Cause, CryptoKey, Error, ErrorKind, KeyUsage, KeyUsages, Result};
 use crate::ec::NamedCurve;
 use crate::hkdf;
@@ -459,14 +459,14 @@ pub struct NormalizedAlgorithm {
     pub params: Params,
 }
 
-pub(super) fn validate_max_buffer_length(len: usize, name: &str, max: usize) -> Result<()> {
-    if len <= max {
+fn check_input_size(len: usize) -> Result<()> {
+    if len <= MAX_BUFFER_LENGTH {
         return Ok(());
     }
-    Err(ErrorKind::OperationError.with_message(format!("{name} must be at most {max} bytes")))
+    Err(Error::input_too_large())
 }
 
-fn validate_byte_length(len: usize, name: &str, target: usize) -> Result<()> {
+pub(super) fn validate_byte_length(len: usize, name: &str, target: usize) -> Result<()> {
     if len == target {
         return Ok(());
     }
@@ -474,76 +474,57 @@ fn validate_byte_length(len: usize, name: &str, target: usize) -> Result<()> {
         .with_message(format!("{name} must contain exactly {target} bytes")))
 }
 
+fn check_operation(condition: bool) -> Result<()> {
+    if condition {
+        return Ok(());
+    }
+    Err(Error::operation_failed())
+}
+
 pub const MAX_BUFFER_LENGTH: usize = i32::MAX as usize;
 /// In bits.
 pub(super) const DEFAULT_TAG_LENGTH: u8 = 128;
-/// https://github.com/nodejs/node/blob/4ff6e3fafbbba8684f61be8f51d4a9445f9d321b/lib/internal/crypto/webidl.js#L182
-const MIN_RSA_MODULUS_LENGTH: u32 = 512;
 
 pub fn check_data_length(len: usize) -> Result<()> {
-    validate_max_buffer_length(len, "data", MAX_BUFFER_LENGTH)
+    check_input_size(len)
 }
 
+/// Fails if it does not fit.
 pub(super) fn exponent_to_u32(bytes: &[u8]) -> Result<u32> {
     let (high, low) = bytes.split_at(bytes.len().saturating_sub(size_of::<u32>()));
-    ensure(
-        bun_core::strings::index_of_not_char(high, 0).is_none(),
-        ErrorKind::OperationError,
-        "algorithm.publicExponent must fit in an unsigned 32-bit integer",
-    )?;
+    check_operation(bun_core::strings::index_of_not_char(high, 0).is_none())?;
     Ok(low.iter().fold(0, |acc, &byte| acc << 8 | u32::from(byte)))
 }
 
 impl NormalizedAlgorithm {
-    /// The checks that need only the parameters.
+    /// The checks that need only the parameters. Each operation makes them where the C++ does, and `importKey()` only
+    /// for HMAC.
     pub fn validate(&self) -> Result<()> {
         use ErrorKind::{DataError, NotSupportedError, OperationError};
         match &self.params {
             Params::RsaHashedKeyGen {
-                modulus_length,
-                public_exponent,
-                ..
+                public_exponent, ..
             } => {
-                if *modulus_length < MIN_RSA_MODULUS_LENGTH {
-                    return Err(OperationError.with_message(format!(
-                        "algorithm.modulusLength must be at least {MIN_RSA_MODULUS_LENGTH}"
-                    )));
-                }
                 let exponent = exponent_to_u32(public_exponent)?;
-                ensure(
-                    exponent >= 3,
-                    OperationError,
-                    "algorithm.publicExponent must be at least 3",
-                )?;
-                ensure(
-                    exponent % 2 == 1,
-                    OperationError,
-                    "algorithm.publicExponent must be odd",
-                )
+                check_operation(exponent >= 3 && exponent % 2 == 1)
             }
-            Params::EcKey { named_curve } => ensure(
-                named_curve.is_some(),
-                NotSupportedError,
-                "Unrecognized namedCurve",
-            ),
+            Params::EcKey { named_curve } => match named_curve {
+                Some(_) => Ok(()),
+                None => Err(Error::not_supported()),
+            },
             Params::EcdhKeyDerive { public } => {
-                public.require_public("algorithm.public must be a public key")?;
+                if public.key_type() != KeyType::Public {
+                    return Err(Error::invalid_access());
+                }
                 public.check_algorithm(self.identifier, ALGORITHM_MISMATCH_LOWERCASE)
             }
-            Params::AesKey { length } => ensure(
-                matches!(length, 128 | 192 | 256),
-                OperationError,
-                "AES key length must be 128, 192, or 256 bits",
-            ),
+            Params::AesKey { length } => check_operation(matches!(length, 128 | 192 | 256)),
             Params::AesCtr { counter, length } => {
-                validate_byte_length(counter.len(), "algorithm.counter", AES_BLOCK_SIZE)?;
-                ensure(
-                    matches!(length, 1..=128),
-                    OperationError,
-                    "AES-CTR algorithm.length must be between 1 and 128",
-                )
+                check_input_size(counter.len())?;
+                check_operation(counter.len() == AES_BLOCK_SIZE && matches!(length, 1..=128))
             }
             Params::AesCbcOrCfb { iv } => {
+                check_input_size(iv.len())?;
                 validate_byte_length(iv.len(), "algorithm.iv", AES_BLOCK_SIZE)
             }
             Params::Aead {
@@ -551,32 +532,26 @@ impl NormalizedAlgorithm {
                 iv,
                 tag_length,
             } => {
+                check_input_size(additional_data.len())?;
+                check_input_size(iv.len())?;
                 let is_gcm = self.identifier == Algorithm::AesGcm;
-                validate_max_buffer_length(
-                    additional_data.len(),
-                    "algorithm.additionalData",
-                    MAX_BUFFER_LENGTH,
-                )?;
-                if is_gcm {
-                    validate_max_buffer_length(iv.len(), "algorithm.iv", MAX_BUFFER_LENGTH)?;
-                } else {
-                    validate_byte_length(iv.len(), "algorithm.iv", CHACHA20_POLY1305_NONCE_LENGTH)?;
-                }
                 match *tag_length {
-                    None | Some(DEFAULT_TAG_LENGTH) => Ok(()),
-                    Some(32 | 64 | 96 | 104 | 112 | 120) if is_gcm => Ok(()),
+                    None | Some(DEFAULT_TAG_LENGTH) => {}
+                    Some(32 | 64 | 96 | 104 | 112 | 120) if is_gcm => {}
                     Some(length) => {
                         let name = self.identifier.name();
-                        Err(OperationError
-                            .with_message(format!("{length} is not a valid {name} tag length")))
+                        return Err(OperationError
+                            .with_message(format!("{length} is not a valid {name} tag length")));
                     }
                 }
+                if is_gcm {
+                    return Ok(());
+                }
+                validate_byte_length(iv.len(), "algorithm.iv", CHACHA20_POLY1305_NONCE_LENGTH)
             }
-            Params::HmacKeyGen { length, .. } => match length {
-                Some(0) => Err(OperationError.with_message("HmacKeyGenParams.length cannot be 0")),
-                Some(length) if length % 8 != 0 => Err(Error::operation_failed()),
-                _ => Ok(()),
-            },
+            Params::HmacKeyGen { length, .. } => {
+                check_operation(length.is_none_or(|length| length != 0 && length % 8 == 0))
+            }
             Params::HmacImport { length, .. } => match length {
                 Some(0) => Err(DataError.with_message("HmacImportParams.length cannot be 0")),
                 Some(length) if length % 8 != 0 => {
@@ -584,10 +559,24 @@ impl NormalizedAlgorithm {
                 }
                 _ => Ok(()),
             },
-            Params::Hkdf { info, .. } => {
-                validate_max_buffer_length(info.len(), "algorithm.info", hkdf::MAX_INFO_LENGTH)
+            Params::Hkdf { info, salt, .. } => {
+                check_input_size(salt.len())?;
+                check_input_size(info.len())?;
+                if info.len() <= hkdf::MAX_INFO_LENGTH {
+                    return Ok(());
+                }
+                Err(OperationError.with_message(format!(
+                    "algorithm.info must be at most {} bytes",
+                    hkdf::MAX_INFO_LENGTH
+                )))
             }
-            Params::Context { context } if context.len() > MAX_CONTEXT_STRING_LENGTH => {
+            Params::Pbkdf2 { salt, .. } => check_input_size(salt.len()),
+            Params::RsaOaep { label } => check_input_size(label.len()),
+            Params::Context { context } => {
+                check_input_size(context.len())?;
+                if context.len() <= MAX_CONTEXT_STRING_LENGTH {
+                    return Ok(());
+                }
                 Err(Error::operation_failed_with(Cause::OutOfRange(
                     "context string must be at most 255 bytes",
                 )))
@@ -595,10 +584,7 @@ impl NormalizedAlgorithm {
             Params::None
             | Params::RsaHashedImport { .. }
             | Params::Ecdsa { .. }
-            | Params::RsaPss { .. }
-            | Params::RsaOaep { .. }
-            | Params::Context { .. }
-            | Params::Pbkdf2 { .. } => Ok(()),
+            | Params::RsaPss { .. } => Ok(()),
         }
     }
 
@@ -613,14 +599,17 @@ impl NormalizedAlgorithm {
         }
     }
 
-    /// In bits.
+    /// In bits. The errors are those of `deriveKey()`.
     pub fn get_key_length(&self) -> Result<Option<u32>> {
+        const FAILED: &str = "Cannot get key length from derivedKeyType";
         match self.params {
-            Params::AesKey { length } => self.validate().map(|()| Some(length.into())),
+            Params::AesKey { length } => match length {
+                128 | 192 | 256 => Ok(Some(length.into())),
+                _ => Err(ErrorKind::OperationError.with_message(FAILED)),
+            },
             Params::HmacImport {
                 length: Some(0), ..
-            } => Err(ErrorKind::InvalidArgValue
-                .with_message("The property 'algorithm.length' must not be zero. Received 0")),
+            } => Err(ErrorKind::TypeError.with_message(FAILED)),
             Params::HmacImport { hash, length } => {
                 Ok(Some(length.unwrap_or_else(|| hash.block_size_bits())))
             }

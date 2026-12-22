@@ -3,8 +3,8 @@
 use bun_boringssl_sys::{ClearErrorOnReturn, X25519_SHARED_KEY_LEN, hkdf, pbkdf2_hmac_buf};
 use bun_core::SensitiveBytes;
 
-use super::error::{NAMED_CURVE_MISMATCH, ensure};
-use super::{CryptoKey, Error, ErrorKind, NormalizedAlgorithm, Params, Result};
+use super::error::{INVALID_FOR_KEY, NAMED_CURVE_MISMATCH, ensure};
+use super::{Algorithm, CryptoKey, Error, ErrorKind, NormalizedAlgorithm, Params, Result};
 use crate::ec::NamedCurve;
 use crate::key::KeyObjectData;
 
@@ -20,38 +20,37 @@ fn require_kdf_length(length: Option<u32>) -> Result<u32> {
 }
 
 fn check_kdf_derive_bits(params: &Params, length: Option<u32>) -> Result<()> {
-    use ErrorKind::OperationError;
     match *params {
-        Params::Hkdf { hash, .. } => ensure(
-            require_kdf_length(length)? as usize / 8 <= crate::hkdf::max_output_length(hash.md()),
-            OperationError,
-            "length exceeds the maximum derived bit length",
-        ),
+        Params::Hkdf { .. } => require_kdf_length(length).map(drop),
         Params::Pbkdf2 { iterations, .. } => {
-            let length = require_kdf_length(length)?;
-            ensure(iterations != 0, OperationError, "iterations cannot be zero")?;
-            ensure(
-                length == 0 || i32::try_from(iterations).is_ok(),
-                OperationError,
-                "iterations exceeds the implementation limit",
-            )
+            require_kdf_length(length)?;
+            if iterations == 0 {
+                return Err(Error::operation_failed());
+            }
+            Ok(())
         }
         _ => Ok(()),
     }
 }
 
-/// `params` must be valid.
-pub fn can_derive_bits(params: &Params, length: Option<u32>) -> bool {
-    let Params::EcdhKeyDerive { public } = params else {
-        return check_kdf_derive_bits(params, length).is_ok();
-    };
-    let max_length = match public.named_curve() {
-        None => X25519_SHARED_KEY_LEN as u32 * 8,
-        Some(NamedCurve::P256) => 256,
-        Some(NamedCurve::P384) => 384,
-        Some(NamedCurve::P521) => 528,
-    };
-    length.is_none_or(|length| length <= max_length)
+/// What `SubtleCrypto.supports()` says, for parameters that nobody has validated.
+pub fn can_derive_bits(normalized: &NormalizedAlgorithm, length: Option<u32>) -> bool {
+    match &normalized.params {
+        Params::Hkdf { .. } | Params::Pbkdf2 { .. } => {
+            length.is_some_and(|length| length != 0 && length % 8 == 0)
+        }
+        Params::EcdhKeyDerive { public } => {
+            let max_length = match (normalized.identifier, public.named_curve()) {
+                (Algorithm::X25519, _) => X25519_SHARED_KEY_LEN as u32 * 8,
+                (_, None) => return false,
+                (_, Some(NamedCurve::P256)) => 256,
+                (_, Some(NamedCurve::P384)) => 384,
+                (_, Some(NamedCurve::P521)) => 528,
+            };
+            length.is_none_or(|length| length <= max_length)
+        }
+        _ => true,
+    }
 }
 
 fn truncate_to_bit_length(mut secret: SensitiveBytes, bits: u32) -> Result<SensitiveBytes> {
@@ -85,9 +84,11 @@ impl DeriveBitsOperation {
         length: Option<u32>,
     ) -> Result<Self> {
         check_kdf_derive_bits(&normalized.params, length)?;
+        if let Params::EcdhKeyDerive { .. } = normalized.params {
+            base_key.require_private(INVALID_FOR_KEY)?;
+        }
         normalized.validate()?;
         if let Params::EcdhKeyDerive { public } = &normalized.params {
-            base_key.require_private("baseKey must be a private key")?;
             ensure(
                 public.named_curve() == base_key.named_curve(),
                 ErrorKind::InvalidAccessError,
@@ -129,6 +130,6 @@ impl DeriveBitsOperation {
             }),
             _ => None,
         };
-        derived.ok_or_else(Error::deriving_bits_failed)
+        derived.ok_or_else(Error::operation_failed)
     }
 }

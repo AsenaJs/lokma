@@ -1,4 +1,4 @@
-//! The Web Crypto API. The checks, their order and their messages are those of Node.js, except where noted.
+//! The Web Crypto API. The checks, their order and their messages are those of Bun's `src/jsc/bindings/webcrypto`.
 
 mod algorithm;
 mod derive_bits;
@@ -10,6 +10,14 @@ mod import;
 mod json_web_key;
 mod kem;
 mod sign_verify;
+#[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic
+)]
+mod tests;
 
 use algorithm::KeyOrigin;
 pub use algorithm::{
@@ -32,7 +40,7 @@ use bun_boringssl_sys::{ClearErrorOnReturn, OwnedEvpPkey};
 use bun_core::EncodedSlice;
 use strum::VariantArray as _;
 
-use self::error::{ALGORITHM_MISMATCH_CAPITALIZED, INVALID_KEY_DATA, ensure};
+use self::error::{ALGORITHM_MISMATCH_CAPITALIZED, ensure};
 use crate::ec::NamedCurve;
 use crate::key::{KeyObjectData, KeyType};
 
@@ -80,8 +88,11 @@ pub enum KeyFormat {
 }
 
 impl KeyFormat {
+    /// `raw-private` is not a format of the Web Crypto API.
     pub fn from_name(name: EncodedSlice<'_>) -> Option<Self> {
-        (Self::VARIANTS.iter().copied()).find(|it| name.eq_ascii(it.name().as_bytes()))
+        (Self::VARIANTS.iter().copied())
+            .filter(|&it| it != Self::RawPrivate)
+            .find(|it| name.eq_ascii(it.name().as_bytes()))
     }
 
     fn name(self) -> &'static str {
@@ -195,9 +206,7 @@ impl CryptoKey {
             is_extractable: true,
             usages,
             handle: KeyObjectData::Public(
-                private
-                    .copy_public()
-                    .ok_or_else(|| ErrorKind::DataError.with_message(INVALID_KEY_DATA))?,
+                private.copy_public().ok_or_else(Error::operation_failed)?,
             ),
             ..*self
         })

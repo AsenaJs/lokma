@@ -34,21 +34,21 @@ pub fn decode_lenient(
     })
 }
 
-/// Takes one alphabet throughout, white space and trailing `=`. `None` for anything else.
-pub(crate) fn decode_forgiving(
-    text: EncodedSlice<'_>,
-) -> Result<Option<SensitiveBytes>, AllocError> {
+/// As `base64URLDecode` of WTF does: the URL alphabet, and any number of `=` at the end. `None` for anything else.
+pub(crate) fn decode_url(text: EncodedSlice<'_>) -> Result<Option<SensitiveBytes>, AllocError> {
     if text.is_16bit() && !text.is_ascii() {
         return Ok(None);
     }
     with_narrowed_bytes(text, |text| {
-        let text = strings::trim_right(text, b"= \t\n\x0c\r");
+        let text = strings::trim_right(text, b"=");
+        let is_in_alphabet =
+            |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+        if text.len() % 4 == 1 || !text.iter().all(is_in_alphabet) {
+            return Ok(None);
+        }
         let len = bun_base64::decode_lenient_len(text.len());
         let mut bytes = SensitiveBytes::try_with_capacity(len)?;
-        let is_decoded = [Alphabet::UrlSafe, Alphabet::Standard]
-            .into_iter()
-            .map(|alphabet| bytes.append_with(len, |out| base64::decode(text, out, alphabet)))
-            .any(|result| result.is_successful());
-        Ok(is_decoded.then_some(bytes))
+        let result = bytes.append_with(len, |out| base64::decode(text, out, Alphabet::UrlSafe));
+        Ok(result.is_successful().then_some(bytes))
     })
 }

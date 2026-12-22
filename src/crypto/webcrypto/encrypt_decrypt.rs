@@ -9,13 +9,9 @@ use bun_boringssl_sys::{
 };
 use bun_core::SensitiveBytes;
 
-use super::algorithm::{
-    DEFAULT_TAG_LENGTH, MAX_BUFFER_LENGTH, check_data_length, select_by_aes_key_len,
-    validate_max_buffer_length,
-};
-use super::{
-    Algorithm, Cause, CryptoKey, Error, HashAlgorithm, NormalizedAlgorithm, Params, Result,
-};
+use super::algorithm::{DEFAULT_TAG_LENGTH, check_data_length, select_by_aes_key_len};
+use super::error::INVALID_FOR_KEY;
+use super::{Algorithm, CryptoKey, Error, HashAlgorithm, NormalizedAlgorithm, Params, Result};
 use crate::cipher::EvpCipherGetter;
 use crate::key::KeyObjectData;
 
@@ -179,12 +175,10 @@ impl CipherOperation {
     ) -> Result<Self> {
         check_data_length(data_len)?;
         normalized.validate()?;
-        if let Params::RsaOaep { label } = &normalized.params {
-            validate_max_buffer_length(label.len(), "algorithm.label", MAX_BUFFER_LENGTH)?;
-            let message = "The requested operation is not valid for the provided key";
+        if let Params::RsaOaep { .. } = normalized.params {
             match direction {
-                CipherDirection::Encrypt => key.require_public(message)?,
-                CipherDirection::Decrypt => key.require_private(message)?,
+                CipherDirection::Encrypt => key.require_public(INVALID_FOR_KEY)?,
+                CipherDirection::Decrypt => key.require_private(INVALID_FOR_KEY)?,
             };
         }
         Ok(Self {
@@ -246,8 +240,6 @@ impl CipherOperation {
 
     pub fn run(&self, data: &[u8]) -> Result<SensitiveBytes> {
         let _clear = ClearErrorOnReturn::new();
-        (self.encrypt_or_decrypt(data)).ok_or_else(|| {
-            Error::operation_failed_with(Cause::capture_openssl_error("Cipher job failed"))
-        })
+        (self.encrypt_or_decrypt(data)).ok_or_else(Error::operation_failed)
     }
 }

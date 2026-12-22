@@ -4,7 +4,7 @@ use bun_boringssl_sys::{ClearErrorOnReturn, MLKEM1024_CIPHERTEXT_BYTES};
 use bun_core::{RacyBytes, SensitiveBytes};
 
 use super::error::{ALGORITHM_MISMATCH_LOWERCASE, PRIVATE_KEY_REQUIRED, PUBLIC_KEY_REQUIRED};
-use super::{Algorithm, Cause, CryptoKey, Error, KeyUsage, Result};
+use super::{Algorithm, CryptoKey, Error, KeyUsage, Result};
 
 /// The ciphertext and the shared key.
 pub fn encapsulate(
@@ -16,8 +16,7 @@ pub fn encapsulate(
     key.check_usage("encapsulationKey", usage)?;
     let key = key.require_public(PUBLIC_KEY_REQUIRED)?;
     let _clear = ClearErrorOnReturn::new();
-    (key.encapsulate())
-        .ok_or_else(|| Error::operation_failed_with(Cause::OperationFailed("Encapsulation failed")))
+    (key.encapsulate()).ok_or_else(Error::operation_failed)
 }
 
 /// One spare byte keeps overlong input invalid after truncation.
@@ -34,6 +33,5 @@ pub fn decapsulate(
     let mut copy = [0; MLKEM1024_CIPHERTEXT_BYTES + 1];
     ciphertext.copy_to(&mut copy);
     let ciphertext = copy.get(..ciphertext.len()).unwrap_or(&copy);
-    (key.decapsulate(ciphertext))
-        .ok_or_else(|| Error::operation_failed_with(Cause::OperationFailed("Decapsulation failed")))
+    (key.decapsulate(ciphertext)).ok_or_else(Error::operation_failed)
 }

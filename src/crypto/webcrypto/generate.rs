@@ -5,7 +5,7 @@ use bun_boringssl_sys::{CHACHA20_POLY1305_KEY_LENGTH, ClearErrorOnReturn, EcPara
 use super::algorithm::{KeyOrigin, exponent_to_u32};
 use super::error::ensure;
 use super::{
-    Algorithm, Cause, CryptoKey, Error, ErrorKind, HashAlgorithm, KeyClass, KeyUsages,
+    Algorithm, CryptoKey, Error, ErrorKind, HashAlgorithm, KeyClass, KeyUsages,
     NormalizedAlgorithm, Params, Result,
 };
 use crate::key::KeyObjectData;
@@ -16,6 +16,7 @@ enum KeyGenConfig {
     Pair(KeyPairParams),
 }
 
+/// `new` does the cheap checks. `run` makes the key, and only then refuses one that could do nothing.
 pub struct GenerateKeyOperation {
     algorithm: Algorithm,
     hash: Option<HashAlgorithm>,
@@ -46,11 +47,6 @@ impl GenerateKeyOperation {
             allowed.public | allowed.private_or_secret,
         )?;
         normalized.validate()?;
-        ensure(
-            !usages.is_disjoint(allowed.private_or_secret),
-            ErrorKind::SyntaxError,
-            "Usages cannot be empty when creating a key.",
-        )?;
         let config = match (&normalized.params, algorithm.key_class()) {
             (
                 Params::RsaHashedKeyGen {
@@ -126,8 +122,13 @@ impl GenerateKeyOperation {
                 })
             }),
         };
-        generated.ok_or_else(|| {
-            Error::operation_failed_with(Cause::capture_openssl_error("Key generation job failed"))
-        })
+        let generated = generated.ok_or_else(Error::operation_failed)?;
+        let (GeneratedKey::Secret(key) | GeneratedKey::Pair { private: key, .. }) = &generated;
+        ensure(
+            !key.usages.is_empty(),
+            ErrorKind::SyntaxError,
+            "Usages cannot be empty when creating a key.",
+        )?;
+        Ok(generated)
     }
 }

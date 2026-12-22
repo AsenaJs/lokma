@@ -5,11 +5,11 @@ use bun_boringssl_sys::{
 };
 use bun_core::SensitiveBytes;
 
-use super::error::{PRIVATE_KEY_REQUIRED, PUBLIC_KEY_REQUIRED, ensure};
+use super::error::{INVALID_FOR_KEY, ensure};
 use super::json_web_key::export_jwk;
-use super::{Cause, CryptoKey, Error, ErrorKind, KeyClass, KeyFormat, Result};
+use super::{CryptoKey, Error, ErrorKind, KeyClass, KeyFormat, Result};
 use crate::jwk::Members;
-use crate::key::{self, KeyObjectData};
+use crate::key::{self, KeyObjectData, KeyType};
 
 pub enum ExportedKey<'k> {
     Bytes(SensitiveBytes),
@@ -26,24 +26,41 @@ pub fn to_pkcs8_der_with_public_key(key: &EVP_PKEY) -> Option<OpensslBytes> {
     OwnedEvpPkey::from_ec_key(copy)?.marshal_pkcs8()
 }
 
-/// A zero-modulus RSA key imports from JWK, but cannot be exported. These three formats get their own
-/// error below.
+fn unable_to_export(key: &CryptoKey, format: KeyFormat) -> Error {
+    let (name, key_type, format) = (key.algorithm.name(), key.key_type().name(), format.name());
+    ErrorKind::NotSupportedError.with_message(format!(
+        "Unable to export {name} {key_type} key using {format} format"
+    ))
+}
+
+/// `raw-public` is another name of `raw` for a public EC or OKP key. Only ML-DSA and ML-KEM know it besides, and
+/// `raw-seed`.
+fn alias_format(format: KeyFormat, key: &CryptoKey) -> Result<KeyFormat> {
+    match (format, key.algorithm.key_class()) {
+        (KeyFormat::RawPublic | KeyFormat::RawSeed, KeyClass::Akp(_)) => Ok(format),
+        (KeyFormat::RawPublic, KeyClass::Ec | KeyClass::Okp(_))
+            if key.key_type() == KeyType::Public =>
+        {
+            Ok(KeyFormat::Raw)
+        }
+        (KeyFormat::RawPublic | KeyFormat::RawSeed, _) => Err(unable_to_export(key, format)),
+        _ => Ok(format),
+    }
+}
+
+/// A zero-modulus RSA key imports from JWK, but cannot be exported.
 pub fn export_key(format: KeyFormat, key: &CryptoKey) -> Result<ExportedKey<'_>> {
-    let (name, class) = (key.algorithm.name(), key.algorithm.key_class());
+    let class = key.algorithm.key_class();
     if matches!(class, KeyClass::Kdf) {
-        return Err(ErrorKind::NotSupportedError
-            .with_message(format!("{name} key export is not supported")));
+        return Err(ErrorKind::NotSupportedError.with_message("The operation is not supported."));
     }
     ensure(
         key.is_extractable,
         ErrorKind::InvalidAccessError,
         "key is not extractable",
     )?;
-    if !matches!(
-        format,
-        KeyFormat::RawPublic | KeyFormat::RawPrivate | KeyFormat::RawSeed
-    ) && (key.handle.as_asymmetric()).is_some_and(|it| it.rsa().is_some() && it.size() == 0)
-    {
+    let format = alias_format(format, key)?;
+    if (key.handle.as_asymmetric()).is_some_and(|it| it.rsa().is_some() && it.size() == 0) {
         return Err(Error::operation_failed());
     }
     let _clear = ClearErrorOnReturn::new();
@@ -54,36 +71,36 @@ pub fn export_key(format: KeyFormat, key: &CryptoKey) -> Result<ExportedKey<'_>>
                 .map(ExportedKey::Jwk)
                 .ok_or_else(Error::operation_failed);
         }
+        (KeyFormat::RawSecret, KeyClass::Akp(_), _)
+        | (KeyFormat::Raw, KeyClass::Akp(_), _)
+        | (KeyFormat::Spki, KeyClass::Akp(_), KeyObjectData::Private(_))
+        | (KeyFormat::Pkcs8 | KeyFormat::RawSeed, KeyClass::Akp(_), KeyObjectData::Public(_))
+        | (KeyFormat::RawPublic, KeyClass::Akp(_), KeyObjectData::Private(_)) => {
+            return Err(unable_to_export(key, format));
+        }
         (KeyFormat::RawSecret, _, KeyObjectData::Secret(secret))
         | (KeyFormat::Raw, KeyClass::Aes | KeyClass::Hmac, KeyObjectData::Secret(secret)) => {
             copy(secret)
         }
         (KeyFormat::Spki, _, KeyObjectData::Public(_) | KeyObjectData::Private(_)) => {
-            (key.require_public(PUBLIC_KEY_REQUIRED)?.marshal_spki()).and_then(|it| copy(&it))
+            (key.require_public(INVALID_FOR_KEY)?.marshal_spki()).and_then(|it| copy(&it))
         }
         (KeyFormat::Pkcs8, _, KeyObjectData::Public(_) | KeyObjectData::Private(_)) => {
-            to_pkcs8_der_with_public_key(key.require_private(PRIVATE_KEY_REQUIRED)?)
+            to_pkcs8_der_with_public_key(key.require_private(INVALID_FOR_KEY)?)
                 .and_then(|it| copy(&it))
         }
-        (KeyFormat::Raw | KeyFormat::RawPublic, KeyClass::Ec | KeyClass::Okp(_), _)
+        (KeyFormat::Raw, KeyClass::Ec | KeyClass::Okp(_), _)
         | (KeyFormat::RawPublic, KeyClass::Akp(_), _) => {
             let raw = key::export_raw_public(
-                key.require_public(PUBLIC_KEY_REQUIRED)?,
+                key.require_public(INVALID_FOR_KEY)?,
                 PointConversionForm::Uncompressed,
             );
             raw.ok().map(Into::into)
         }
         (KeyFormat::RawSeed, KeyClass::Akp(_), _) => {
-            key.require_private(PRIVATE_KEY_REQUIRED)?.private_seed()
+            key.require_private(INVALID_FOR_KEY)?.private_seed()
         }
-        _ => {
-            let (key_type, format) = (key.key_type().name(), format.name());
-            return Err(ErrorKind::NotSupportedError.with_message(format!(
-                "Unable to export {name} {key_type} key using {format} format"
-            )));
-        }
+        _ => return Err(Error::not_supported()),
     };
-    let failed =
-        || Error::operation_failed_with(Cause::capture_openssl_error("Failed to encode key"));
-    bytes.map(ExportedKey::Bytes).ok_or_else(failed)
+    (bytes.map(ExportedKey::Bytes)).ok_or_else(Error::operation_failed)
 }

@@ -445,8 +445,7 @@ impl EVP_PKEY {
         EVP_PKEY_copy_public(self)
     }
 
-    /// `EVP_PKEY_get0_*` adds to the error queue for a key of another type.
-
+    /// `None` for a key of another type, without asking `EVP_PKEY_get0_RSA`, which adds to the error queue for one.
     pub fn rsa(&self) -> Option<&RSA> {
         (self.id() == EVP_PKEY_RSA).then(|| EVP_PKEY_get0_RSA(self))?
     }

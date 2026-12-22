@@ -2,13 +2,16 @@
 
 use bun_boringssl_sys::{ClearErrorOnReturn, DigestBytes, RSA_PKCS1_PSS_PADDING, constant_time_eq};
 
-use super::error::{PRIVATE_KEY_REQUIRED, PUBLIC_KEY_REQUIRED};
-use super::{CryptoKey, Error, HashAlgorithm, KeyUsage, NormalizedAlgorithm, Params, Result};
+use super::error::{INVALID_FOR_KEY, PRIVATE_KEY_REQUIRED, PUBLIC_KEY_REQUIRED};
+use super::{
+    CryptoKey, Error, HashAlgorithm, KeyClass, KeyUsage, NormalizedAlgorithm, Params, Result,
+};
 use crate::key::{KeyObjectData, KeyType};
 use crate::sign::{self, MessageSignOptions, RsaSignOptions, SignMode};
 
 /// `new` does the cheap checks. The rest can run on another thread.
 pub struct SignOperation {
+    mode: SignMode,
     key: CryptoKey,
     params: Params,
 }
@@ -20,14 +23,19 @@ impl SignOperation {
             SignMode::Verify => KeyUsage::Verify,
         };
         key.check_algorithm_and_usage(normalized.identifier, usage)?;
+        normalized.validate()?;
         if key.key_type() != KeyType::Secret {
+            let (private_message, public_message) = match key.algorithm.key_class() {
+                KeyClass::Akp(_) => (PRIVATE_KEY_REQUIRED, PUBLIC_KEY_REQUIRED),
+                _ => (INVALID_FOR_KEY, INVALID_FOR_KEY),
+            };
             match mode {
-                SignMode::Sign => key.require_private(PRIVATE_KEY_REQUIRED)?,
-                SignMode::Verify => key.require_public(PUBLIC_KEY_REQUIRED)?,
+                SignMode::Sign => key.require_private(private_message)?,
+                SignMode::Verify => key.require_public(public_message)?,
             };
         }
-        normalized.validate()?;
         Ok(Self {
+            mode,
             key: key.clone(),
             params: normalized.params,
         })
@@ -57,6 +65,9 @@ impl SignOperation {
     }
 
     pub fn sign(&self, data: &[u8]) -> Result<Vec<u8>> {
+        if !matches!(self.mode, SignMode::Sign) {
+            return Err(Error::operation_failed());
+        }
         let _clear = ClearErrorOnReturn::new();
         let signature = match (&self.key.handle, &self.params) {
             (KeyObjectData::Secret(key), _) => self.compute_hmac(key, data).map(|it| it.to_vec()),
@@ -71,10 +82,13 @@ impl SignOperation {
             }
             (KeyObjectData::Public(_), _) => None,
         };
-        signature.ok_or_else(Error::deriving_bits_failed)
+        signature.ok_or_else(Error::operation_failed)
     }
 
     pub fn verify(&self, signature: &[u8], data: &[u8]) -> Result<bool> {
+        if !matches!(self.mode, SignMode::Verify) {
+            return Err(Error::operation_failed());
+        }
         let _clear = ClearErrorOnReturn::new();
         let is_valid = match (&self.key.handle, &self.params) {
             (KeyObjectData::Secret(key), _) => (self.compute_hmac(key, data))
@@ -87,6 +101,6 @@ impl SignOperation {
             },
             (KeyObjectData::Private(_), _) => None,
         };
-        is_valid.ok_or_else(Error::deriving_bits_failed)
+        is_valid.ok_or_else(Error::operation_failed)
     }
 }
