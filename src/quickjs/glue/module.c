@@ -1023,6 +1023,20 @@ static bool module_exports_of_commonjs(JSContext *ctx, ModuleExports *exports, J
     return succeeded;
 }
 
+/// A method that the object inherits is an export of its own, bound to the object.
+static JSValue module_read_export(JSContext *ctx, JSValueConst source, JSAtom name)
+{
+    JSValue value = JS_GetProperty(ctx, source, name);
+    if (!JS_IsFunction(ctx, value))
+        return value;
+    int is_own = JS_GetOwnProperty(ctx, NULL, source, name);
+    if (is_own > 0)
+        return value;
+    JSValue bound = is_own < 0 ? JS_EXCEPTION : js_function_bind(ctx, value, 1, &source);
+    JS_FreeValue(ctx, value);
+    return bound;
+}
+
 static int module_fill_export(JSContext *ctx, ModuleEntry *entry, int index)
 {
     JSExportEntry *exported = &entry->definition->export_entries[index];
@@ -1036,7 +1050,7 @@ static int module_fill_export(JSContext *ctx, ModuleEntry *entry, int index)
     else if (exported->export_name == JS_ATOM_default && JS_GetOwnProperty(ctx, NULL, source, JS_ATOM_default) <= 0)
         value = js_dup(source);
     else
-        value = JS_GetProperty(ctx, source, exported->export_name);
+        value = module_read_export(ctx, source, exported->export_name);
     if (JS_IsException(value)) {
         if (!module_swallow(ctx))
             return -1;
@@ -1925,6 +1939,24 @@ static bool module_entry_set_value(JSContext *ctx, ModuleEntry *entry, JSValueCo
     return succeeded;
 }
 
+static bool module_exports_enumerable(JSContext *ctx, ModuleExports *exports, JSValueConst object)
+{
+    JSPropertyEnum *names = NULL;
+    uint32_t count = 0;
+    bool succeeded = JS_GetOwnPropertyNames(ctx, &names, &count, object, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) >= 0;
+    for (uint32_t i = 0; i < count && succeeded; i++)
+        if (!module_exports_has(exports, names[i].atom))
+            succeeded = module_exports_add(ctx, exports, names[i].atom, JS_UNDEFINED);
+    JS_FreePropertyEnum(ctx, names, count);
+    return succeeded;
+}
+
+/// The methods of `EventEmitter`, which `process` inherits, are exports of `node:process` too.
+static bool module_builtin_exports_inherited(uint32_t id)
+{
+    return id >= lk_builtin_module_count && strcmp(lk_native_modules[id - lk_builtin_module_count].name, "node:process") == 0;
+}
+
 static bool module_entry_set_builtin(JSContext *ctx, ModuleEntry *entry, uint32_t id)
 {
     JSValue object = module_builtin(ctx, id);
@@ -1933,12 +1965,16 @@ static bool module_entry_set_builtin(JSContext *ctx, ModuleEntry *entry, uint32_
     ModuleExports exports = { 0 };
     bool succeeded = true;
     if (JS_IsObject(object)) {
-        JSPropertyEnum *names = NULL;
-        uint32_t count = 0;
-        succeeded = JS_GetOwnPropertyNames(ctx, &names, &count, object, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) >= 0;
-        for (uint32_t i = 0; i < count && succeeded; i++)
-            succeeded = module_exports_add(ctx, &exports, names[i].atom, JS_UNDEFINED);
-        JS_FreePropertyEnum(ctx, names, count);
+        succeeded = module_exports_enumerable(ctx, &exports, object);
+        JSValue holder = succeeded && module_builtin_exports_inherited(id) ? JS_GetPrototype(ctx, object) : JS_NULL;
+        while (JS_IsObject(holder) && succeeded) {
+            succeeded = module_exports_enumerable(ctx, &exports, holder);
+            JSValue next = JS_GetPrototype(ctx, holder);
+            JS_FreeValue(ctx, holder);
+            holder = next;
+        }
+        succeeded = succeeded && !JS_IsException(holder);
+        JS_FreeValue(ctx, holder);
         if (succeeded && !module_exports_has(&exports, JS_ATOM_default))
             succeeded = module_exports_add(ctx, &exports, JS_ATOM_default, JS_UNDEFINED);
     } else {

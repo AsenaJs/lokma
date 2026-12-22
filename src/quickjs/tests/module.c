@@ -215,7 +215,7 @@ LkValue Resolver__nodeModulePathsJSValue(const BunString *path, JSContext *realm
 
 bool ModuleLoader__isBuiltin(const char *name, size_t length)
 {
-    static const char *const names[] = { "fs", "node:fs", "node:native", "bun:test" };
+    static const char *const names[] = { "fs", "node:fs", "node:native", "node:process", "bun:test" };
     for (size_t i = 0; i < countof(names); i++)
         if (strlen(names[i]) == length && memcmp(names[i], name, length) == 0)
             return true;
@@ -383,7 +383,14 @@ static LkValue create_module_constructor(JSContext *realm)
     return js("(function Module() {})");
 }
 
+static LkValue create_process(JSContext *realm)
+{
+    return js("globalThis.made_process = Object.create({ on(name) { return [this, name] }, shared: 7, __proto__: { emit() { return this } } },"
+              " { pid: { value: 1, enumerable: true }, hidden: { value: 2 }, own: { value() { return this }, enumerable: true } })");
+}
+
 const LkNativeModule lk_native_modules[] = {
+    { "node:process", create_process },
     { "node:native", create_native },
     { "node:module", create_module_constructor },
 };
@@ -958,6 +965,18 @@ static void loads_builtins(void)
     CHECK(holds("require('fs') === require('node:fs') && require('native').named === 5"));
     CHECK(natives_made == 1);
     CHECK(holds("!Object.keys(require.cache).some(key => key.startsWith('node:'))"));
+}
+
+static void process_exports_what_it_inherits(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import * as all from 'node:process'; import process, { on, emit, own, pid, shared } from 'node:process'; export { all, process, on, emit, own, pid, shared }");
+    load("/app/main.js");
+    CHECK(holds("ns.process === made_process && Object.keys(ns.all).join() === 'default,emit,on,own,pid,shared'"));
+    CHECK(holds("ns.on('exit')[0] === made_process && ns.on('exit')[1] === 'exit' && ns.emit() === made_process"));
+    CHECK(holds("ns.on !== made_process.on && ns.on.length === 1 && ns.own === made_process.own && ns.pid === 1 && ns.shared === 7"));
+    require_from("/app/x.js");
+    CHECK(holds("require('node:process') === made_process"));
 }
 
 static void reads_lazy_exports_when_they_are_asked_for(void)
@@ -1675,6 +1694,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "lists what never ends", lists_what_never_ends },
     { "makes modules of data", makes_modules_of_data },
     { "loads builtins", loads_builtins },
+    { "process exports what it inherits", process_exports_what_it_inherits },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
     { "runs a builtin as the program", runs_a_builtin_as_the_program },
     { "requires", requires },

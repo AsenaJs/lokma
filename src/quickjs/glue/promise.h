@@ -10,6 +10,8 @@ typedef struct LkModuleGraphHooks {
     LkValue (*context_at_event_loop)(JSContext *ctx);
     bool (*is_stopped)(JSContext *ctx, LkValue async_context);
     void (*entered)(JSContext *ctx, LkValue async_context);
+    bool (*handle_uncaught_exception)(JSContext *ctx, LkValue error);
+    bool (*handle_unhandled_rejection)(JSContext *ctx, LkValue reason, LkValue owner);
 } LkModuleGraphHooks;
 
 typedef struct LkEventLoopTask {
