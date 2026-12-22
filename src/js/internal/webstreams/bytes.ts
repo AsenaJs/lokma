@@ -140,12 +140,14 @@ class ByteController implements PullingController {
   isPulling = false;
   pullsAgain = false;
   declare readonly isByteController: true;
+  declare readonly refusesReads: false;
   #byobRequest: BYOBRequest | undefined = undefined;
   #byobRequestFacade: object | undefined = undefined;
   #facade: object | undefined;
 
   static {
     defineMember(this.prototype, "isByteController", true);
+    defineMember(this.prototype, "refusesReads", false);
   }
 
   constructor(
