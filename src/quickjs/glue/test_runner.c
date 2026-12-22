@@ -1669,10 +1669,10 @@ static int test_runner_compare_by_class(JSContext *ctx, const TestRunnerMode *mo
             JSContext *realm = type ? NULL : test_runner_realm_of_global(ctx->rt, a);
             if (realm && lk_realm_default(realm) == realm)
                 result = false;
-            else if (type && other && type->type == other->type && (type->type == BINDGEN_TYPE_DOM_WRAPPER || type->type == BINDGEN_TYPE_AS_JSON))
-                result = test_runner_compare_wrappers(ctx, mode, lk_peek(test_runner_value(a)), lk_peek(test_runner_value(b)));
             else if (a->class_id >= JS_CLASS_INIT_COUNT && !lk_crypto_keys_equal(lk_peek(test_runner_value(a)), lk_peek(test_runner_value(b))))
                 result = false;
+            else if (type && other && type->type == other->type && (type->type == BINDGEN_TYPE_DOM_WRAPPER || type->type == BINDGEN_TYPE_AS_JSON))
+                result = test_runner_compare_wrappers(ctx, mode, lk_peek(test_runner_value(a)), lk_peek(test_runner_value(b)));
         }
     }
     if (result == TEST_RUNNER_UNDECIDED && mode->is_node && (test_runner_is_opaque(a) || test_runner_is_opaque(b)))

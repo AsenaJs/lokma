@@ -30,6 +30,7 @@ CLASS(URL, BINDGEN_TYPE_DOM_WRAPPER, 1);
 CLASS(URLSearchParams, BINDGEN_TYPE_DOM_WRAPPER, 1);
 CLASS(Headers, BINDGEN_TYPE_DOM_WRAPPER, 1);
 CLASS(KeyObject, BINDGEN_TYPE_OBJECT, 1);
+CLASS(CryptoKey, BINDGEN_TYPE_DOM_WRAPPER, 1);
 
 static const BindgenClass *const classes[] = {
     &bindgen_class_ExpectAnything,
@@ -48,6 +49,7 @@ static const BindgenClass *const classes[] = {
     &bindgen_class_URLSearchParams,
     &bindgen_class_Headers,
     &bindgen_class_KeyObject,
+    &bindgen_class_CryptoKey,
 };
 
 typedef struct Payload {
@@ -225,10 +227,15 @@ LkValue bindgen_Jest_jsJest(JSContext *realm, LkCallFrame *frame)
     return module;
 }
 
+static bool is_same_key(const BindgenClass *type, LkValue a, LkValue b)
+{
+    bool is_key = bindgen_is_instance(a, type);
+    return is_key == bindgen_is_instance(b, type) && (!is_key || same_field(a, b));
+}
+
 bool lk_crypto_keys_equal(LkValue a, LkValue b)
 {
-    bool is_key = bindgen_is_instance(a, &bindgen_class_KeyObject), is_other_key = bindgen_is_instance(b, &bindgen_class_KeyObject);
-    return is_key == is_other_key && (!is_key || same_field(a, b));
+    return is_same_key(&bindgen_class_KeyObject, a, b) && is_same_key(&bindgen_class_CryptoKey, a, b);
 }
 
 bool lk_mock_is_state(JSContext *realm, LkValue object)
@@ -747,6 +754,7 @@ static void compares_what_bun_objects_hold(void)
     CHECK(holds("toEqual(make('URL', 0, 'a'), make('Headers', 0, 'a')) && !toStrictEqual(make('URL', 0, 'a'), make('Headers', 0, 'a'))"));
     CHECK(holds("!deepEquals(make('URLSearchParams', 0, 'a'), make('URLSearchParams', 0, 'b')) && node(make('Headers', 0, 'a'), make('Headers', 0, 'a'))"));
     CHECK(holds("toEqual(make('KeyObject', 0, 'a'), make('KeyObject', 0, 'a')) && !toEqual(make('KeyObject', 0, 'a'), make('KeyObject', 0, 'b')) && !toEqual({}, make('KeyObject', 0, 'b'))"));
+    CHECK(holds("toEqual(make('CryptoKey', 0, 'a'), make('CryptoKey', 0, 'a')) && !toEqual(make('CryptoKey', 0, 'a'), make('CryptoKey', 0, 'b')) && !toEqual({}, make('CryptoKey', 0, 'b'))"));
 }
 
 static void matches_objects(void)
