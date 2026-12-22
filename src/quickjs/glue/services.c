@@ -229,7 +229,7 @@ double Bun__parseDate(JSContext *ctx, const BunString *string)
 double Bun__gregorianDateTimeToMS(JSContext *ctx, int year, int month, int day, int hour, int minute, int second, int millisecond, bool local)
 {
     double fields[7] = { year, month - 1.0, day, hour, minute, second, millisecond };
-    return local ? time_clip(services_utc_of_local(services_wall_time(fields))) : set_date_fields(ctx, fields, 0);
+    return set_date_fields(ctx, fields, local);
 }
 
 void Bun__msToGregorianDateTime(JSContext *ctx, double ms, bool local, int *year, int *month, int *day, int *hour, int *minute, int *second, int *weekday)

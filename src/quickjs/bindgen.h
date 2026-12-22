@@ -171,6 +171,8 @@ enum {
     BINDGEN_HAS_CONSTRUCTOR = 1 << 2,
     /// A receiver is a function that is bound to an instance.
     BINDGEN_FOR_BIND = 1 << 3,
+    /// The prototype of the prototype cannot be changed.
+    BINDGEN_IMMUTABLE_PROTOTYPE = 1 << 4,
 };
 
 enum {
