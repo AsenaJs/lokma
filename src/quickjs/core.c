@@ -518,6 +518,8 @@ int64_t lk_runtime_destroy(JSRuntime *rt)
 {
     LkRuntime *runtime = lk_runtime_of(rt);
     rt->in_free = true;
+    runtime->depth = 0;
+    lk_pool_drain(runtime, 0);
     size_t mark = lk_scope_open(runtime);
     lk_states_release(rt, runtime->states);
     lk_drop_engine_roots(rt);
