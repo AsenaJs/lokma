@@ -1,4 +1,5 @@
 //! The percent-encode sets and the forbidden code points of the URL Standard, and percent-encoding.
+//! The classes follow the tables of WebKit's `URLParser.cpp`, Copyright (C) 2016-2024 Apple Inc. (BSD-2-Clause, LICENSE.md).
 
 use bun_core::fmt::hex_byte_upper;
 use bun_core::strings::{self, CodeUnits};

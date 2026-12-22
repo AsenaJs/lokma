@@ -2691,7 +2691,7 @@ static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
     e = js_malloc(ctx, sizeof(*e) + argc * sizeof(JSValue));
     if (!e)
         return -1;
-    e->ctx = ctx;
+    e->ctx = JS_DupContext(ctx);
     e->job_func = job_func;
     e->async_context = js_dup(async_context);
     e->argc = argc;
@@ -2734,7 +2734,8 @@ JSContext *JS_GetPendingJobContext(JSRuntime *rt)
 }
 
 /* return < 0 if exception, 0 if no job pending, 1 if a job was
-   executed successfully. the context of the job is stored in '*pctx' */
+   executed successfully. the context of the job is stored in '*pctx',
+   or NULL if the job held the last reference to it */
 int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx)
 {
     JSContext *ctx;
@@ -2763,7 +2764,8 @@ int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx)
         ret = 1;
     JS_FreeValue(ctx, res);
     js_free(ctx, e);
-    *pctx = ctx;
+    *pctx = JS_REF_COUNT(ctx) > 1 ? ctx : NULL;
+    JS_FreeContext(ctx);
     return ret;
 }
 
@@ -2865,6 +2867,7 @@ void JS_FreeRuntime(JSRuntime *rt)
         for(i = 0; i < e->argc; i++)
             JS_FreeValueRT(rt, e->argv[i]);
         JS_FreeValueRT(rt, e->async_context);
+        JS_FreeContext(e->ctx);
         js_free_rt(rt, e);
     }
     init_list_head(&rt->job_list);
@@ -22930,6 +22933,7 @@ typedef struct JSParseState {
     JSContext *ctx;
     int last_line_num;  /* line number of last token */
     int last_col_num;   /* column number of last token */
+    int last_token_val;
     int line_num;       /* line number of current offset */
     int col_num;        /* column number of current offset */
     const char *filename;
@@ -23642,6 +23646,7 @@ static __exception int next_token(JSParseState *s)
     s->got_lf = false;
     s->last_line_num = s->token.line_num;
     s->last_col_num = s->token.col_num;
+    s->last_token_val = s->token.val;
  redo:
     s->token.line_num = s->line_num;
     s->token.col_num = s->col_num;
@@ -24079,7 +24084,12 @@ static __exception int next_token(JSParseState *s)
         p++;
         break;
     }
-    s->token.col_num = max_int(1, js_parse_column(s, s->mark));
+    if (s->token.ptr < s->line_start)
+        s->token.col_num = s->token.ptr - s->token.line_start + 1 -
+                           js_utf8_surplus(s->token.line_start, s->token.ptr);
+    else
+        s->token.col_num = js_parse_column(s, s->token.ptr);
+    s->token.col_num = max_int(1, s->token.col_num);
     s->buf_ptr = p;
 
     //    dump_token(s, &s->token);
@@ -25441,6 +25451,15 @@ static bool token_is_ident(int tok)
              tok <= TOK_LAST_KEYWORD));
 }
 
+static void js_callee_pos(JSParseState *s, int *line_num, int *col_num)
+{
+    if (token_is_ident(s->last_token_val) ||
+        s->last_token_val == TOK_PRIVATE_NAME) {
+        *line_num = s->last_line_num;
+        *col_num = s->last_col_num;
+    }
+}
+
 /* if the property is an expression, name = JS_ATOM_NULL */
 static int __exception js_parse_property_name(JSParseState *s,
                                               JSAtom *pname,
@@ -25559,6 +25578,7 @@ static int __exception js_parse_property_name(JSParseState *s,
 typedef struct JSParsePos {
     int last_line_num;
     int last_col_num;
+    int last_token_val;
     int line_num;
     int col_num;
     bool got_lf;
@@ -25575,6 +25595,7 @@ static int js_parse_get_pos(JSParseState *s, JSParsePos *sp)
 {
     sp->last_line_num = s->last_line_num;
     sp->last_col_num = s->last_col_num;
+    sp->last_token_val = s->last_token_val;
     sp->line_num = s->token.line_num;
     sp->col_num = s->token.col_num;
     sp->ptr = s->token.ptr;
@@ -25602,7 +25623,10 @@ static __exception int js_parse_seek_token(JSParseState *s, const JSParsePos *sp
     s->col_ptr = sp->col_ptr;
     s->col_surplus = sp->col_surplus;
     s->got_lf = sp->got_lf;
-    return next_token(s);
+    if (next_token(s))
+        return -1;
+    s->last_token_val = sp->last_token_val;
+    return 0;
 }
 
 /* return true if a regexp literal is allowed after this token */
@@ -27632,6 +27656,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
     FuncCallType call_type;
     int optional_chaining_label;
     int import_line_num, import_col_num;
+    int new_line_num, new_col_num;
     bool accept_lparen = (parse_flags & PF_POSTFIX_CALL) != 0;
 
     call_type = FUNC_CALL_NORMAL;
@@ -27820,6 +27845,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
         }
         break;
     case TOK_NEW:
+        new_line_num = s->token.line_num;
+        new_col_num = s->token.col_num;
         if (next_token(s))
             return -1;
         if (s->token.val == '.') {
@@ -27841,6 +27868,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             accept_lparen = true;
             if (s->token.val != '(') {
                 /* new operator on an object */
+                emit_source_loc_at(s, new_line_num, new_col_num);
                 emit_op(s, OP_dup);
                 emit_op(s, OP_call_constructor);
                 emit_u16(s, 0);
@@ -27929,12 +27957,18 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
     for(;;) {
         JSFunctionDef *fd = s->cur_func;
         bool has_optional_chain = false;
+        int line_num = s->token.line_num;
+        int col_num = s->token.col_num;
 
         if (s->token.val == TOK_QUESTION_MARK_DOT) {
             /* optional chaining */
             if (next_token(s))
                 return -1;
             has_optional_chain = true;
+            if (s->token.val == '(' || s->token.val == '[') {
+                line_num = s->token.line_num;
+                col_num = s->token.col_num;
+            }
             if (s->token.val == '(' && accept_lparen) {
                 goto parse_func_call;
             } else if (s->token.val == '[') {
@@ -27948,18 +27982,20 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 return js_parse_error(s, "template literal cannot appear in an optional chain");
             }
             call_type = FUNC_CALL_TEMPLATE;
+            js_callee_pos(s, &line_num, &col_num);
             goto parse_func_call2;
         } else if (s->token.val == '(' && accept_lparen) {
             int opcode, arg_count, drop_count;
 
             /* function call */
         parse_func_call:
+            if (!has_optional_chain)
+                js_callee_pos(s, &line_num, &col_num);
             if (next_token(s))
                 return -1;
 
             if (call_type == FUNC_CALL_NORMAL) {
             parse_func_call2:
-                emit_source_loc(s);
                 switch(opcode = get_prev_opcode(fd)) {
                 case OP_get_field:
                     /* keep the object on the stack */
@@ -28129,6 +28165,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 emit_op(s, OP_drop);
 
                 /* apply function call */
+                emit_source_loc_at(s, line_num, col_num);
                 switch(opcode) {
                 case OP_get_field:
                 case OP_scope_get_private_field:
@@ -28173,6 +28210,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 if (next_token(s))
                     return -1;
             emit_func_call:
+                emit_source_loc_at(s, line_num, col_num);
                 switch(opcode) {
                 case OP_get_field:
                 case OP_scope_get_private_field:
@@ -28222,6 +28260,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 if (has_optional_chain) {
                     optional_chain_test(s, &optional_chaining_label, 1);
                 }
+                emit_source_loc_at(s, line_num, col_num);
                 emit_op(s, OP_scope_get_private_field);
                 emit_atom(s, s->token.u.ident.atom);
                 emit_u16(s, s->cur_func->scope_level);
@@ -28242,6 +28281,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                     if (has_optional_chain) {
                         optional_chain_test(s, &optional_chaining_label, 1);
                     }
+                    emit_source_loc_at(s, line_num, col_num);
                     emit_op(s, OP_get_field);
                     emit_atom(s, s->token.u.ident.atom);
                 }
@@ -28265,6 +28305,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             if (prev_op == OP_get_super) {
                 emit_op(s, OP_get_super_value);
             } else {
+                emit_source_loc_at(s, line_num, col_num);
                 emit_op(s, OP_get_array_el);
             }
         } else {
@@ -64161,6 +64202,7 @@ static void js_finrec_finalizer(JSRuntime *rt, JSValueConst val)
             js_finrec_free(rt, fre);
         }
         JS_FreeValueRT(rt, frd->cb);
+        JS_FreeContext(frd->ctx);
         js_free_rt(rt, frd);
     }
 }
@@ -64171,6 +64213,7 @@ static void js_finrec_mark(JSRuntime *rt, JSValueConst val,
     JSFinalizationRegistryData *frd = JS_GetOpaque(val, JS_CLASS_FINALIZATION_REGISTRY);
     if (frd) {
         JS_MarkValue(rt, frd->cb, mark_func);
+        mark_func(rt, &frd->ctx->header);
         struct list_head *el;
         list_for_each(el, &frd->entries) {
             JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
@@ -64199,7 +64242,7 @@ static JSValue js_finrec_constructor(JSContext *ctx, JSValueConst new_target,
         return JS_EXCEPTION;
     }
     init_list_head(&frd->entries);
-    frd->ctx = ctx;
+    frd->ctx = JS_DupContext(ctx);
     frd->cb = js_dup(cb);
     JS_SetOpaqueInternal(obj, frd);
     return obj;
@@ -64393,11 +64436,11 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
             /**
              * During the GC sweep phase the held object might be
              * collected first (free_mark set). Also skip if the
-             * callback or held value are part of a cycle being
-             * collected (header.mark is set for objects on
+             * callback, held value or context are part of a cycle
+             * being collected (header.mark is set for objects on
              * tmp_obj_list during gc_free_cycles).
              */
-            bool enqueue = !rt->in_free;
+            bool enqueue = !rt->in_free && !JS_GC_MARK(fre->ctx);
             if (enqueue && JS_IsObject(fre->held_val)) {
                 JSObject *p = JS_VALUE_GET_OBJ(fre->held_val);
                 if (p->free_mark || JS_GC_MARK(p))
