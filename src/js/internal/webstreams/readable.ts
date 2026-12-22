@@ -861,12 +861,13 @@ defineInterface(ReadableStream, readableStreamPrototype, value => {
   );
 });
 
-ReadableStream.from = {
+const { from } = {
   from(asyncIterable: unknown): object {
     const { createFromIterable } = require("internal/webstreams/iterate") as typeof import("./iterate").default;
     return createFromIterable(asyncIterable).facade;
   },
-}.from;
+};
+defineMember(ReadableStream, "from", from);
 
 function ReadableStreamDefaultReader(this: object, stream: unknown) {
   if (new.target === undefined) throwCalledWithoutNew("ReadableStreamDefaultReader");

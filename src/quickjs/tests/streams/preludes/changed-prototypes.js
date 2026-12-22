@@ -4,7 +4,7 @@
 
   const asyncIteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf(async function* () {}.prototype));
   const reached = [];
-  const trapped = ["isBYOB", "isByteController", "linksAnotherStream"];
+  const trapped = ["isBYOB", "isByteController", "linksAnotherStream", "from"];
   for (const name of trapped) {
     Object.defineProperty(Object.prototype, name, {
       __proto__: null,
