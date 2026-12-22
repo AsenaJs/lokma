@@ -496,6 +496,25 @@ static void works_with_a_map(void)
     CHECK(threw("TypeError"));
 }
 
+static void asks_for_a_key_and_counts_a_set(void)
+{
+    LkValue map = js("globalThis.map = new Map([['a', undefined], ['\u011f', 1], [0, 2]]); map");
+    CHECK(JSC__JSMap__has(map, ctx, js("'a'")));
+    CHECK(JSC__JSMap__has(map, ctx, js("'\u011f'")));
+    CHECK(JSC__JSMap__has(map, ctx, js("-0")));
+    CHECK(!JSC__JSMap__has(map, ctx, js("'b'")));
+    CHECK(!JS_HasException(ctx));
+    CHECK(!JSC__JSMap__has(js("new Set"), ctx, js("1")));
+    CHECK(threw("TypeError"));
+    LkValue set = js("globalThis.set = new Set([1, 1, '\u011f', {}]); set");
+    CHECK(JSC__JSSet__size(set) == 3);
+    js("set.delete(1)");
+    CHECK(JSC__JSSet__size(set) == 2);
+    js("set.clear()");
+    CHECK(JSC__JSSet__size(set) == 0);
+    CHECK(JSC__JSSet__size(js("new (class extends Set {})([1, 2])")) == 2);
+}
+
 static void adds_many(void)
 {
     LkValue map = JSC__JSMap__create(ctx);
@@ -641,6 +660,7 @@ RUN_TESTS({ "creates arrays", creates_arrays },
     { "finds the realm", finds_the_realm },
     { "keeps values in slots", keeps_values_in_slots },
     { "works with a map", works_with_a_map },
+    { "asks for a key and counts a set", asks_for_a_key_and_counts_a_set },
     { "adds many", adds_many },
     { "copies collections", copies_collections },
     { "iterates", iterates },

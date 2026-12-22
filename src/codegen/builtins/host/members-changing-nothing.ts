@@ -32,6 +32,11 @@ export const membersChangingNothing: Readonly<Record<string, Members>> = {
     getters: {},
     accessors: {},
   },
+  "%NodeHTTPServerSocket%": {
+    methods: {},
+    getters: {},
+    accessors: {},
+  },
   "%NodeJSFS%": {
     methods: {},
     getters: {},
