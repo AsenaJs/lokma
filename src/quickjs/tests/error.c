@@ -1,0 +1,1220 @@
+#include "harness.h"
+#include "../glue/error.c"
+
+#include <pthread.h>
+
+static LkValue reported;
+static int reports;
+static bool report_stops;
+static LkValue exec_argv;
+static bool is_trimmed;
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+static BunString text_of(const char *text)
+{
+    return (BunString){ .tag = LK_BUN_STRING_IMPL, .impl.wtf = lk_impl_create(text, strlen(text), false) };
+}
+
+static BunString wide_text_of(const uint16_t *text, size_t length)
+{
+    return (BunString){ .tag = LK_BUN_STRING_IMPL, .impl.wtf = lk_impl_create(text, length, true) };
+}
+
+static bool bun_equals(const BunString *string, const char *expected)
+{
+    if (string->tag == LK_BUN_STRING_EMPTY)
+        return !*expected;
+    if (string->tag != LK_BUN_STRING_IMPL)
+        return false;
+    LkStringImpl *impl = string->impl.wtf;
+    LkStringView view = { impl->characters, impl->length, !(impl->hash_and_flags & LK_IMPL_8_BIT) };
+    bool result = error_is_text(&view, 0, view.length, expected);
+    if (!result)
+        printf("     is: %.*s\n", (int)impl->length, (const char *)impl->characters);
+    return result;
+}
+
+static bool takes(BunString string, const char *expected)
+{
+    bool result = bun_equals(&string, expected);
+    error_drop_bun_string(&string);
+    return result;
+}
+
+void Bun__remapStackFramePositions(void *bun_vm, ErrorZigFrame *frames, size_t count)
+{
+    CHECK(bun_vm == (void *)0x1234567890ull);
+    for (size_t i = 0; i < count; i++) {
+        if (frames[i].position.line < 0 || !frames[i].source_url.tag || frames[i].source_url.tag == LK_BUN_STRING_EMPTY)
+            continue;
+        LkStringImpl *impl = frames[i].source_url.impl.wtf;
+        if (impl->length != 10 || memcmp(impl->characters, "/mapped.js", 10))
+            continue;
+        error_replace_bun_string(&frames[i].source_url, text_of("/src/original.ts"));
+        frames[i].position.line += 100;
+        frames[i].position.column += 1000;
+        frames[i].remapped = true;
+    }
+}
+
+void Bun__reportUnhandledError(JSContext *context, LkValue error)
+{
+    reports++;
+    reported = error;
+    give("reported", lk_exception_value(error));
+    if (report_stops)
+        JSC__JSGlobalObject__throwTerminationException(context);
+}
+
+void Bun__reportError(JSContext *context, LkValue error)
+{
+    Bun__reportUnhandledError(context, error);
+}
+
+BunString Bun__inspect_singleline(JSContext *context, LkValue value)
+{
+    JSValueConst arguments[] = { lk_decode(value) };
+    JSValue json = JS_GetPropertyStr(context, context->global_obj, "inspect");
+    if (JS_IsException(json))
+        return (BunString){ .tag = LK_BUN_STRING_DEAD };
+    JSValue text = JS_Call(context, json, JS_UNDEFINED, 1, arguments);
+    JS_FreeValue(context, json);
+    if (JS_IsException(text))
+        return (BunString){ .tag = LK_BUN_STRING_DEAD };
+    BunString result = lk_to_bun(context, text);
+    JS_FreeValue(context, text);
+    return result;
+}
+
+LkValue Bun__Process__getExecArgv(JSContext *context)
+{
+    return exec_argv;
+}
+
+static bool is_forbidden;
+
+void lk_forbid_execution(JSRuntime *runtime)
+{
+    is_forbidden = true;
+}
+
+bool Bun__isCodeGenerationDisallowedByTrimming(void)
+{
+    return is_trimmed;
+}
+
+static LkValue run(const char *file, const char *source)
+{
+    return lk_own(ctx, JS_Eval(ctx, source, strlen(source), file, JS_EVAL_TYPE_GLOBAL));
+}
+
+static bool js_is(const char *expression, const char *expected)
+{
+    LkValue result = js(expression);
+    if (result == LK_EMPTY) {
+        JSValue error = JS_GetException(ctx);
+        const char *text = JS_ToCString(ctx, error);
+        printf("     threw: %s\n", text ? text : "?");
+        JS_FreeCString(ctx, text);
+        JS_FreeValue(ctx, error);
+        return false;
+    }
+    const char *text = JS_ToCString(ctx, lk_decode(result));
+    bool is_same = text && !strcmp(text, expected);
+    if (!is_same)
+        printf("     is: %s\n", text ? text : "?");
+    JS_FreeCString(ctx, text);
+    return is_same;
+}
+
+#define IS(expression, expected) CHECK(js_is(expression, expected))
+
+static void give_function(const char *name, LkHostFunction *function)
+{
+    give(name, lk_own(ctx, lk_new_host_function(ctx, name, 0, function, false)));
+}
+
+static void installs(void)
+{
+    JS_SetMaxStackSize(rt, 6 << 20);
+    lk_error_install(ctx);
+    js("globalThis.names = e => Object.getOwnPropertyNames(e).join();"
+       "globalThis.head = e => e.stack.split('\\n')[0];"
+       "globalThis.inspect = v => JSON.stringify(v);"
+       "globalThis.flags = (o, k) => { const d = Object.getOwnPropertyDescriptor(o, k);"
+       " return ['writable', 'enumerable', 'configurable'].map(f => d[f] ? f[0] : '-').join('') }");
+    give_function("makeError", jsFunctionMakeErrorWithCode);
+    give_function("makeAbort", jsFunctionMakeAbortError);
+    IS("flags(Error, 'stackTraceLimit')", "wec");
+    IS("flags(Error, 'prepareStackTrace')", "w-c");
+    IS("flags(Error, 'captureStackTrace')", "w-c");
+    IS("[Error.stackTraceLimit, Error.captureStackTrace.length, Error.appendStackTrace.length, Error.prepareStackTrace.length, Error.prepareStackTrace.name].join()",
+        "10,2,2,2,ErrorPrepareStackTrace");
+    CHECK(holds("!('stack' in Error.prototype)"));
+}
+
+static void errors_have_the_properties_of_javascriptcore(void)
+{
+    IS("names(new Error('x'))", "message,line,column,sourceURL,stack");
+    IS("names(new Error('x', { cause: 1 }))", "message,cause,line,column,sourceURL,stack");
+    IS("names(new AggregateError([1], 'm', { cause: 3 }))", "message,cause,errors,line,column,sourceURL,stack");
+    IS("flags(new Error('x'), 'stack')", "w-c");
+    IS("flags(new Error('x'), 'line')", "w-c");
+    IS("(() => { const e = new Error('x'); return [e.line, typeof e.column, e.sourceURL].join() })()", "1,number,test.js");
+    IS("(function outer() { return new Error('x') })().stack.replace(/:\\d+/g, '')", "Error: x\n    at outer (test.js)\n    at test.js");
+    CHECK(holds("/^Error: x\\n    at outer \\(test\\.js:1:\\d+\\)\\n    at test\\.js:2:\\d+$/.test((function outer() { return new Error('x') })\n().stack)"));
+    IS("(() => { const e = new Error('m'); e.stack = 5; return e.stack + flags(e, 'stack') })()", "5w-c");
+    IS("(() => { const e = new Error('m'); e.stack = undefined; return String(e.stack) })()", "undefined");
+    IS("(() => { const e = new Error('m'); delete e.stack; e.line; return names(e) })()", "message,line,column,sourceURL");
+    IS("(() => { const e = Object.freeze(new Error('m')); return head(e) })()", "Error: m");
+}
+
+static void the_header_is_made_when_the_stack_is_read(void)
+{
+    IS("(() => { const e = new Error('m'); e.message = 'changed'; return head(e) })()", "Error: changed");
+    IS("head(new (class A extends Error {})('m'))", "Error: m");
+    IS("head(new (class A extends TypeError {})('m'))", "Error: m");
+    IS("head(new (class A extends Error { constructor(m) { super(m); this.name = 'Foo' } })('m'))", "Foo: m");
+    IS("head(new (class A extends Error { get name() { throw 1 } })('m'))", "Error: m");
+    IS("head(new TypeError('m'))", "TypeError: m");
+    IS("head(new Error())", "Error");
+    IS("head(Object.assign(new Error('m'), { name: '' }))", "m");
+    IS("new Error('').stack.slice(0, 13)", "Error\n    at ");
+    IS("head(Object.assign(new Error('m'), { name: {} }))", "Error: m");
+    IS("head(Object.assign(new Error('m'), { name: 5 }))", "5: m");
+    IS("head(Object.assign(new Error('m'), { message: {} }))", "Error");
+    IS("head(Object.defineProperty(new Error('m'), 'message', { get() { return 'G' } }))", "Error");
+    IS("head(new Error('\\u0131\\ud800 \\u00e9'))", "Error: \u0131\xed\xa0\x80 \u00e9");
+    CHECK(js("head(Object.assign(new Error('m'), { message: Symbol('q') }))") == LK_EMPTY);
+    CHECK(threw("TypeError"));
+}
+
+static void the_limit_is_read_when_an_error_is_made(void)
+{
+    const char *const without[] = { "0", "'a'", "undefined", "-1", "NaN", "null" };
+    for (size_t i = 0; i < countof(without); i++) {
+        char source[200];
+        snprintf(source, sizeof(source), "(() => { Error.stackTraceLimit = %s; const e = new Error('x'); Error.stackTraceLimit = 10; return names(e) + e.stack })()", without[i]);
+        IS(source, "messageundefined");
+    }
+    IS("(() => { delete Error.stackTraceLimit; const e = new Error('x'); Error.stackTraceLimit = 10; return String(e.stack) })()", "undefined");
+    js("globalThis.deep = (n, limit) => { Error.stackTraceLimit = limit; const r = m => m ? r(m - 1) + '' : new Error('x').stack; const s = r(n); Error.stackTraceLimit = 10; return s.split('\\n').length - 1 }");
+    IS("deep(80, 1.9)", "1");
+    IS("deep(80, 10)", "10");
+    IS("deep(80, 70)", "70");
+    IS("deep(80, Infinity)", "83");
+}
+
+static void a_thrown_error_keeps_the_stack_it_was_made_with(void)
+{
+    IS("(() => { const e = new Error('kept'); try { (function thrower() { throw e })() } catch {} return e.stack.includes('thrower') })()", "false");
+    IS("(() => { try { (function reader() { null.x })() } catch (e) { return e.stack.replace(/:\\d+/g, '').split('\\n').slice(1, 3).join() } })()", "    at reader (test.js),    at <anonymous> (test.js)");
+    IS("(() => { try { [1].map(function each() { undefinedName }) } catch (e) { return e.stack.replace(/:\\d+/g, '').split('\\n').slice(1, 3).join() } })()", "    at each (test.js),    at map (native)");
+    IS("(() => { try { new Array(-1) } catch (e) { return e.stack.replace(/:\\d+/g, '').split('\\n').slice(1, 3).join() } })()", "    at Array (native),    at <anonymous> (test.js)");
+    IS("(() => { Error.stackTraceLimit = 0; const e = new Error('x'); Error.stackTraceLimit = 10; try { throw e } catch {} return String(e.stack) })()", "undefined");
+}
+
+static void columns_count_from_one_on_every_line(void)
+{
+    IS("eval('new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:5");
+    IS("eval('\\nnew Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:5");
+    IS("eval('/*\u00e9*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:10");
+    IS("eval('\\n/*\u00e9\u20ac*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:11");
+    IS("eval('\\n/*\U0001f600*/new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:11");
+    IS("eval('(`\u20ac\\n\u20ac`, \"\u0131\", ((a, b) => new Error(1))())').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:25");
+    IS("(() => { try { new Function('/*\u00e9*/ a b') } catch (e) { return e.stack.match(/<parse> \\(<input>:(\\d+)/)[1] } })()", "3");
+    IS("eval('  new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "1:7");
+    IS("eval('\\n  new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:7");
+}
+
+static void frames_are_named_as_in_node(void)
+{
+    js("globalThis.at = (s, i = 1) => s.split('\\n')[i].replace(/:\\d+/g, '').trim()");
+    IS("at(new (class K { constructor() { this.s = new Error('x').stack } })().s)", "at new K (test.js)");
+    IS("at(new (class { constructor() { this.s = new Error('x').stack } })().s)", "at <anonymous> (test.js)");
+    IS("at(({ m() { return new Error('x').stack } }).m())", "at m (test.js)");
+    IS("at(({ get q() { return new Error('x').stack } }).q)", "at get q (test.js)");
+    IS("(() => { function zz() { return at(new Error('x').stack) } Object.defineProperty(zz, 'name', { value: 'over' }); return zz() })()", "at over (test.js)");
+    IS("(() => { function zz() { return at(new Error('x').stack) } Object.defineProperty(zz, 'name', { get() { throw 1 } }); return zz() })()", "at zz (test.js)");
+    IS("(() => { const f = (() => () => at(new Error('x').stack))(); f.displayName = 'shown'; return f() })()", "at shown (test.js)");
+    IS("at(eval(\"new Error('x')\").stack)", "at <anonymous> (<input>)");
+    IS("at((0, eval)(\"new Error('x')\").stack, 2)", "at eval (native)");
+    IS("at(new Function(\"return new Error('x')\")().stack)", "at anonymous (<input>)");
+    IS("(() => { try { new Function('a b') } catch (e) { return [at(e.stack), e.sourceURL].join() } })()", "at <parse> (<input>),test.js");
+}
+
+static void positions_are_those_of_the_original_file(void)
+{
+    run("/mapped.js", "\nglobalThis.mapped = function mapped() { return new Error('x') }\n");
+    CHECK(holds("/^Error: x\\n    at mapped \\(\\/src\\/original\\.ts:102:10\\d\\d\\)\\n    at test\\.js:1:\\d+$/.test(mapped().stack)"));
+    IS("(() => { const e = mapped(); return [names(e), e.line, e.originalLine, e.column - e.originalColumn, e.sourceURL, names(e), flags(e, 'originalLine')].join(' ') })()",
+        "message,line,column,sourceURL,stack 102 2 1000 /src/original.ts message,line,column,sourceURL,stack,originalLine,originalColumn w-c");
+}
+
+static void captures_a_stack_for_any_object(void)
+{
+    IS("(() => { const o = { name: 'N', message: 'M' }; const r = Error.captureStackTrace(o); return [r, head(o), flags(o, 'stack'), names(o)].join(' ') })()", " Error w-c name,message,stack");
+    IS("(() => { const o = {}; (function a() { (function b() { Error.captureStackTrace(o, b) })() })(); return at(o.stack) })()", "at a (test.js)");
+    IS("(() => { const o = new TypeError('T'); (function a() { (function b() { Error.captureStackTrace(o, b) })() })(); return [head(o), at(o.stack), names(o)].join(' ') })()",
+        "TypeError: T at a (test.js) message,line,column,sourceURL,stack");
+    IS("(() => { const o = new TypeError('T'); o.stack; Error.captureStackTrace(o); return at(o.stack) })()", "at <anonymous> (test.js)");
+    IS("(() => { const o = new TypeError('T'); Error.captureStackTrace(o, () => {}); return o.stack })()", "TypeError: T");
+    IS("(() => { const o = {}; Error.captureStackTrace(o, () => {}); return o.stack })()", "Error");
+    IS("(() => { Error.stackTraceLimit = 0; const o = {}; Error.captureStackTrace(o); Error.stackTraceLimit = 10; return at(o.stack) })()", "at <anonymous> (test.js)");
+    CHECK(js("Error.captureStackTrace(1)") == LK_EMPTY);
+    CHECK(threw("TypeError") && holds("thrown.message === 'invalid_argument'"));
+    CHECK(js("Error.captureStackTrace(new Proxy({}, {}))") == LK_EMPTY);
+    CHECK(threw("TypeError"));
+    CHECK(js("Error.captureStackTrace(Object.freeze({}))") == LK_EMPTY);
+    CHECK(threw("TypeError"));
+}
+
+static void appends_the_frames_of_one_error_to_another(void)
+{
+    IS("(() => { const a = (function first() { return new Error('a') })(), b = (function second() { return new Error('b') })();"
+       "Error.appendStackTrace(a, b); return [head(b), at(b.stack), at(b.stack, 4)].join() })()", "Error: b,at second (test.js),at first (test.js)");
+    IS("(() => { const a = new Error('a'); const before = new Error('a').stack.split('\\n').length; Error.appendStackTrace(a, a); return a.stack.split('\\n').length === before })()", "true");
+    CHECK(js("Error.appendStackTrace(1, 2)") == LK_EMPTY);
+    CHECK(threw("TypeError"));
+}
+
+static void calls_prepare_stack_trace_when_the_stack_is_read(void)
+{
+    js("globalThis.prepared = (prepare, make = () => new Error('x')) => { const e = make(); Error.prepareStackTrace = prepare; try { return e.stack } finally { Error.prepareStackTrace = undefined } }");
+    IS("(() => { let calls = 0; const r = prepared(() => ++calls); return r + ',' + calls })()", "1,1");
+    IS("prepared((e, s) => [head(e), s.length, s[0].getFileName(), s[0].getLineNumber(), typeof s[0].getColumnNumber(), s[0].isNative(), s[0].isConstructor(), s[0].getFunctionName()].join(), function maker() { return new Error('x') })",
+        "Error: x,3,test.js,1,number,false,false,maker");
+    IS("prepared((e, s) => [s[1].isNative(), s[1].getFunctionName(), s[1].getLineNumber(), s[1].getFileName()].join(), () => [1].map(() => new Error('x'))[0])", "true,map,1,[unknown]");
+    IS("prepared((e, s) => typeof s[0].getFunction() + typeof s[1].getFunction(), function sloppy() { return new Error('x') })", "functionfunction");
+    IS("prepared((e, s) => typeof s[0].getFunction() + typeof s[1].getFunction(), function strict() { 'use strict'; return new Error('x') })", "undefinedundefined");
+    IS("String(prepared(() => null))", "undefined");
+    IS("prepared((e, s) => 'P' + head(new Error('in')))", "PError: in");
+    IS("(() => { const e = new Error('x'); Error.prepareStackTrace = () => { throw new RangeError('in') }; try { e.stack } catch (t) { return t.name + head(e) } finally { Error.prepareStackTrace = undefined } })()", "RangeErrorError: x");
+    IS("prepared(e => head(e), () => new (class A extends TypeError {})('m'))", "TypeError: m");
+    IS("prepared(e => head(e), () => new (class A extends Error { get name() { throw new RangeError('bad') } })('z'))", "<error: RangeError: bad>");
+    IS("prepared(e => head(e), () => new (class A extends Error { get name() { throw 1 } })('z'))", "<error>");
+    IS("prepared((e, s) => s[0].getFileName() + ':' + s[0].getLineNumber(), mapped)", "/src/original.ts:102");
+    IS("(() => { delete Error.prepareStackTrace; Error.prepareStackTrace = () => 'P'; const s = new Error('x').stack; Error.prepareStackTrace = undefined; return s })()", "P");
+    IS("(() => { Error.prepareStackTrace = (e, s) => s.length; const o = {}; Error.captureStackTrace(o); Error.prepareStackTrace = undefined; return o.stack })()", "2");
+}
+
+static void the_default_prepare_stack_trace_formats(void)
+{
+    LkValue prepare = lk_own(ctx, js_dup(error_realm(ctx)->default_prepare));
+    give("prepare", prepare);
+    IS("prepare({ name: 'N', message: 'M' })", "N: M");
+    IS("prepare({ name: 'N', message: 'M' }, ['a', {}, null])", "N: M\n    at a\n    at [object Object]\n    at null");
+    IS("prepare(new Error('x'), [])", "Error: x");
+    IS("prepared((e, s) => prepare(e, s).replace(/:\\d+/g, ''), function maker() { return [1].map(() => new Error('x'))[0] }).split('\\n').slice(0, 4).join()",
+        "Error: x,    at <anonymous> (test.js),    at map (native),    at maker (test.js)");
+    CHECK(js("prepare(1)") == LK_EMPTY);
+    CHECK(threw("TypeError"));
+    CHECK(js("prepare({ name: Symbol() }, [])") == LK_EMPTY);
+    CHECK(threw("TypeError"));
+    CHECK(js("prepare({}, [{ toString() { throw new RangeError('item') } }])") == LK_EMPTY);
+    CHECK(threw("RangeError"));
+}
+
+static void a_stack_shows_who_awaits(void)
+{
+    js("globalThis.result = undefined;"
+       "async function a1() { await null; await null; throw new Error('as') }"
+       "async function a2() { await a1() }"
+       "async function a3() { await Promise.all([a2()]) }"
+       "async function a4() { return a3() }"
+       "async function a5() { await a4().then(x => x) }"
+       "a5().catch(e => { result = e.stack.replace(/:\\d+/g, '') })");
+    jobs();
+    IS("result", "Error: as\n    at a1 (test.js)\n    at async a2 (test.js)\n    at async a3 (test.js)\n    at async a5 (test.js)");
+}
+
+static LkValue make_pending_promise(void)
+{
+    return js("(() => { const p = new Promise(r => { globalThis.settle = r }); (async function waiter() { await p })(); return p })()");
+}
+
+static void native_errors_get_the_stack_of_what_awaits(void)
+{
+    LkValue promise = make_pending_promise();
+    jobs();
+    BunString message = text_of("native");
+    LkValue error = BunString__toErrorInstance(&message, ctx, 1);
+    error_drop_bun_string(&message);
+    give("e", error);
+    IS("[e.name, e.message, names(e), String(e.stack)].join()", "TypeError,native,message,undefined");
+    Bun__attachAsyncStackFromPromise(ctx, error, promise);
+    IS("e.stack.replace(/:\\d+/g, '')", "TypeError: native\n    at async waiter (test.js)");
+    CHECK(!Bun__preferAsyncStackFromPromise(ctx, error, promise));
+    LkValue own = js("globalThis.e = (function maker() { return new Error('own') })()");
+    Bun__attachAsyncStackFromPromise(ctx, own, promise);
+    CHECK(Bun__preferAsyncStackFromPromise(ctx, own, js("Promise.resolve(1)")) == false);
+    CHECK(Bun__preferAsyncStackFromPromise(ctx, own, promise));
+    IS("e.stack.replace(/:\\d+/g, '')", "Error: own\n    at async waiter (test.js)");
+    LkValue kept = js("globalThis.e = (function maker() { return new Error('own') })()");
+    Bun__attachAsyncStackFromPromise(ctx, kept, promise);
+    Bun__attachAsyncStackFromPromise(ctx, kept, LK_EMPTY);
+    Bun__attachAsyncStackFromPromise(ctx, js("({})"), promise);
+    IS("at(e.stack)", "at maker (test.js)");
+    js("settle()");
+    jobs();
+}
+
+static JSContext *scope_storage;
+
+static void scopes_see_what_is_pending(void)
+{
+    TopExceptionScope__construct(&scope_storage, ctx, "function", "file", 1, 8, 8);
+    CHECK(TopExceptionScope__pureException(&scope_storage) == LK_EMPTY);
+    TopExceptionScope__assertNoException(&scope_storage);
+    CHECK(Bun__Bindgen__exceptionPresenceMatches(ctx, false) && !Bun__Bindgen__exceptionPresenceMatches(ctx, true));
+    CHECK(js("throw 1") == LK_EMPTY);
+    CHECK(JSGlobalObject__hasException(ctx));
+    CHECK(Bun__Bindgen__exceptionPresenceMatches(ctx, true) && !Bun__Bindgen__exceptionPresenceMatches(ctx, false));
+    LkValue cell = TopExceptionScope__exceptionIncludingTraps(&scope_storage);
+    CHECK(cell != LK_EMPTY && JSC__JSValue__isException(cell, rt));
+    CHECK(lk_exception_value(cell) == js("1") && lk_exception_value(js("2")) == js("2"));
+    CHECK(JSC__JSValue__toError_(cell) == js("1"));
+    CHECK(JSC__JSValue__isAnyError(cell) && !JSC__JSValue__isTerminationException(cell));
+    CHECK(JSC__Exception__asJSValue(cell) == cell);
+    CHECK(!TopExceptionScope__takeTerminationOutsideScript(&scope_storage));
+    TopExceptionScope__clearExceptionExceptTermination(&scope_storage);
+    CHECK(!JSGlobalObject__hasException(ctx));
+    TopExceptionScope__destruct(&scope_storage);
+    CHECK(JSGlobalObject__tryTakeException(ctx) == LK_EMPTY);
+    js("throw new RangeError('taken')");
+    LkValue taken = JSGlobalObject__tryTakeException(ctx);
+    CHECK(!JSGlobalObject__hasException(ctx) && JSC__JSValue__isException(taken, rt));
+    give("taken", JSC__JSValue__toError_(taken));
+    IS("taken.name", "RangeError");
+    JSC__VM__throwError(rt, ctx, taken);
+    CHECK(threw("RangeError") && holds("thrown === taken"));
+    Bun__Bindgen__throwToCaller(ctx, js("new TypeError('to')"));
+    CHECK(threw("TypeError"));
+    js("throw 1");
+    JSGlobalObject__clearException(ctx);
+    CHECK(!JSGlobalObject__hasException(ctx));
+    js("throw 1");
+    CHECK(JSGlobalObject__clearExceptionExceptTermination(ctx) && !JSGlobalObject__hasException(ctx));
+    js("throw 1");
+    Bun__GlobalObject__clearExceptionsForExit(ctx);
+    CHECK(!JSGlobalObject__hasException(ctx));
+    CHECK(JSC__JSValue__toError_(js("({ message: 'no' })")) == LK_EMPTY && JSC__JSValue__toError_(js("5")) == LK_EMPTY);
+    LkValue error = js("globalThis.kept = new Error('y')");
+    CHECK(JSC__JSValue__toError_(error) == error && JSC__JSValue__isAnyError(error) && !JSC__JSValue__isAnyError(js("({})")) && !JSC__JSValue__isAnyError(LK_TRUE));
+    js("kept = undefined");
+}
+
+static bool forbidden(void)
+{
+    bool result = is_forbidden;
+    is_forbidden = false;
+    return result;
+}
+
+static LkValue stops_from_script(JSContext *context, LkCallFrame *frame)
+{
+    CHECK(JSC__VM__terminationException(rt) != LK_EMPTY);
+    JSC__JSGlobalObject__throwTerminationException(context);
+    JSC__JSGlobalObject__throwTerminationException(context);
+    CHECK(JSC__JSGlobalObject__hasPendingTerminationException(context));
+    CHECK(!Bun__VM__takeTerminationOutsideScript(context));
+    return LK_EMPTY;
+}
+
+static void a_termination_cannot_be_caught(void)
+{
+    give_function("stop", stops_from_script);
+    js("globalThis.seen = ''");
+    CHECK(js("try { [1].forEach(() => stop()) } catch { seen += 'catch' } finally { seen += 'finally' }") == LK_EMPTY);
+    IS("seen", "");
+    CHECK(JSC__JSGlobalObject__hasPendingTerminationException(ctx) && JSGlobalObject__hasException(ctx));
+    CHECK(!JSGlobalObject__clearExceptionExceptTermination(ctx));
+    JSGlobalObject__clearException(ctx);
+    LkValue cell = JSGlobalObject__tryTakeException(ctx);
+    CHECK(JSC__JSValue__isTerminationException(cell) && JSC__JSValue__isException(cell, rt) && cell == JSC__VM__terminationException(rt));
+    CHECK(JSC__JSValue__toError_(cell) == LK_EMPTY);
+    CHECK(JSC__JSGlobalObject__hasPendingTerminationException(ctx));
+    CHECK(Bun__Bindgen__exceptionPresenceMatches(ctx, false));
+    CHECK(Bun__VM__takeTerminationOutsideScript(ctx) && forbidden() && !JSGlobalObject__hasException(ctx));
+    CHECK(!Bun__VM__takeTerminationOutsideScript(ctx) && !forbidden());
+    js("stop()");
+    JSGlobalObject__clearTerminationException(ctx);
+    CHECK(!JSGlobalObject__hasException(ctx) && !error_runtime(rt)->has_termination_request);
+    js("throw 1");
+    JSGlobalObject__clearTerminationException(ctx);
+    CHECK(JSGlobalObject__hasException(ctx));
+    JSGlobalObject__clearException(ctx);
+}
+
+static void *notify(void *opaque)
+{
+    JSC__VM__notifyNeedTermination(opaque);
+    return NULL;
+}
+
+static void another_thread_stops_a_loop(void)
+{
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, notify, rt) == 0);
+    CHECK(js("for (;;) try { for (;;) ; } catch {}") == LK_EMPTY);
+    pthread_join(thread, NULL);
+    CHECK(JSC__JSGlobalObject__hasPendingTerminationException(ctx));
+    CHECK(Bun__VM__takeTerminationOutsideScript(ctx) && forbidden());
+    notify(rt);
+    TopExceptionScope__construct(&scope_storage, ctx, "function", "file", 1, 8, 8);
+    CHECK(TopExceptionScope__pureException(&scope_storage) == LK_EMPTY);
+    CHECK(JSC__JSValue__isTerminationException(TopExceptionScope__exceptionIncludingTraps(&scope_storage)));
+    CHECK(TopExceptionScope__takeTerminationOutsideScript(&scope_storage) && forbidden());
+    CHECK(TopExceptionScope__exceptionIncludingTraps(&scope_storage) == LK_EMPTY);
+    TopExceptionScope__destruct(&scope_storage);
+}
+
+static void reports_what_a_callback_throws(void)
+{
+    bool is_stopped = false;
+    LkValue arguments[] = { js("20"), js("22") };
+    ErrorArguments list = { arguments, 2 };
+    CHECK(JSC__JSObject__callOrReport(js("((a, b) => a + b)"), ctx, LK_UNDEFINED, &list, &is_stopped) == js("42"));
+    CHECK(!reports && !is_stopped);
+    CHECK(JSC__JSObject__callOrReport(js("(() => { throw new RangeError('called') })"), ctx, LK_UNDEFINED, &list, &is_stopped) == LK_EMPTY);
+    CHECK(reports == 1 && !is_stopped && JSC__JSValue__isException(reported, rt) && !JSGlobalObject__hasException(ctx));
+    IS("reported.message", "called");
+    CHECK(JSC__JSObject__callOrReport(js("stop"), ctx, LK_UNDEFINED, &list, &is_stopped) == LK_EMPTY);
+    CHECK(reports == 1 && is_stopped && !JSGlobalObject__hasException(ctx));
+    JSGlobalObject__clearTerminationException(ctx);
+    CHECK(WebCore__reportException(ctx, js("new TypeError('unthrown')")) && reports == 2);
+    IS("reported.name", "TypeError");
+    js("throw 7");
+    CHECK(WebCore__reportException(ctx, LK_EMPTY) && reports == 3 && !JSGlobalObject__hasException(ctx));
+    IS("reported", "7");
+    report_stops = true;
+    CHECK(!WebCore__reportException(ctx, js("8")) && !JSGlobalObject__hasException(ctx));
+    report_stops = false;
+    JSGlobalObject__clearTerminationException(ctx);
+}
+
+static bool makes(LkValue error, const char *type, const char *message)
+{
+    give("made", error);
+    char source[300];
+    snprintf(source, sizeof(source), "made instanceof %s && made.constructor === %s && made.name === '%s'", type, type, type);
+    return error != LK_EMPTY && holds(source) && js_is("made.message", message);
+}
+
+static void makes_errors_for_rust(void)
+{
+    BunString text = text_of("text");
+    uint16_t wide[] = { 0x131, 0x20ac };
+    BunString wide_text = wide_text_of(wide, 2);
+    BunString empty = { .tag = LK_BUN_STRING_EMPTY };
+    BunString dead = { .tag = LK_BUN_STRING_DEAD };
+    CHECK(makes(BunString__toErrorInstance(&text, ctx, 0), "Error", "text"));
+    CHECK(makes(BunString__toErrorInstance(&text, ctx, 1), "TypeError", "text"));
+    CHECK(makes(BunString__toErrorInstance(&text, ctx, 2), "SyntaxError", "text"));
+    CHECK(makes(BunString__toErrorInstance(&wide_text, ctx, 3), "RangeError", "\u0131\u20ac"));
+    CHECK(makes(BunString__toErrorInstance(&empty, ctx, 0), "Error", ""));
+    CHECK(makes(BunString__toErrorInstance(&dead, ctx, 0), "Error", "The error message exceeds the maximum string length"));
+    CHECK(makes(JSGlobalObject__createOutOfMemoryError(ctx), "RangeError", "Out of memory"));
+    CHECK(makes(JSC__createStackOverflowError(ctx), "RangeError", "Maximum call stack size exceeded."));
+    CHECK(makes(WebCore__createNotEnoughArgumentsError(ctx), "TypeError", "Not enough arguments"));
+    IS("made.code + flags(made, 'code')", "ERR_MISSING_ARGSwec");
+    CHECK(makes(Bun__createCodeGenerationFromStringsError(ctx), "EvalError", "Code generation from strings disallowed for this context"));
+    is_trimmed = true;
+    give("made", Bun__createCodeGenerationFromStringsError(ctx));
+    CHECK(holds("made.message.includes('removed by --trim')"));
+    is_trimmed = false;
+    JSGlobalObject__throwOutOfMemoryError(ctx);
+    CHECK(threw("RangeError"));
+    JSGlobalObject__throwStackOverflow(ctx);
+    CHECK(threw("RangeError"));
+    CHECK(takes(JSC__describeLimitOfHeap(), ""));
+    CHECK(makes(JSC__createErrorForLimitOfHeap(ctx), "RangeError", "Out of memory"));
+    JS_SetMemoryLimit(rt, 64 << 20);
+    CHECK(takes(JSC__describeLimitOfHeap(), "the heap of this thread is limited to 64 MB"));
+    CHECK(makes(JSC__createErrorForLimitOfHeap(ctx), "RangeError", "Out of memory: the heap of this thread is limited to 64 MB"));
+    JS_SetMemoryLimit(rt, 0);
+    LkValue errors[] = { js("1"), js("({ two: 2 })") };
+    CHECK(makes(JSC__JSGlobalObject__createAggregateError(ctx, errors, 2, &text), "AggregateError", "text"));
+    IS("[made.errors.length, made.errors[1].two, names(made), flags(made, 'errors')].join()", "2,2,message,cause,errors,w-c");
+    CHECK(JSC__JSValue__isAggregateError(js("made"), ctx) && JSC__JSValue__isAggregateError(js("new (class A extends AggregateError {})([])"), ctx));
+    CHECK(!JSC__JSValue__isAggregateError(js("new Error('')"), ctx) && !JSC__JSValue__isAggregateError(js("({})"), ctx) && !JSC__JSValue__isAggregateError(LK_NULL, ctx));
+    CHECK(makes(JSC__JSGlobalObject__createAggregateErrorWithArray(ctx, js("globalThis.list = [3]"), &text, js("'why'")), "AggregateError", "text"));
+    IS("[made.errors === list, made.cause].join()", "true,why");
+    error_drop_bun_string(&text);
+    error_drop_bun_string(&wide_text);
+    js("made = list = undefined");
+}
+
+static LkValue makes_native(JSContext *context, LkCallFrame *frame)
+{
+    BunString text = text_of("inside");
+    LkValue error = BunString__toErrorInstance(&text, context, 0);
+    error_drop_bun_string(&text);
+    return error;
+}
+
+static void a_native_error_has_the_stack_of_its_caller(void)
+{
+    give_function("native", makes_native);
+    IS("(function caller() { return native() })().stack.replace(/:\\d+/g, '')", "Error: inside\n    at native (unknown)\n    at caller (test.js)\n    at test.js");
+    js("native = undefined");
+}
+
+static void makes_system_errors(void)
+{
+    BunString empty = { .tag = LK_BUN_STRING_EMPTY };
+    ErrorSystemError system = {
+        .errno_ = -2,
+        .code = text_of("ENOENT"),
+        .message = text_of("no such file"),
+        .path = text_of("/nope"),
+        .syscall = text_of("open"),
+        .hostname = empty,
+        .fd = INT32_MIN,
+        .dest = empty,
+    };
+    CHECK(makes(SystemError__toErrorInstance(&system, ctx), "Error", "no such file"));
+    IS("[names(made), Object.keys(made), made.code, made.path, made.syscall, made.errno, flags(made, 'code'), flags(made, 'errno')].join(' ')",
+        "message,code,path,syscall,errno code,path,syscall,errno ENOENT /nope open -2 we- we-");
+    system.fd = 3;
+    system.hostname = text_of("host");
+    system.dest = text_of("/to");
+    CHECK(makes(SystemError__toTypeErrorInstance(&system, ctx), "TypeError", "no such file"));
+    IS("Object.keys(made) + made.fd + made.hostname + made.dest", "code,path,dest,fd,syscall,hostname,errno3host/to");
+    give("made", SystemError__toErrorInstanceWithInfoObject(&system, ctx));
+    IS("[made.name, made.message, made.code, Object.keys(made), JSON.stringify(made.info), flags(made, 'name'), flags(made, 'info')].join(' ')",
+        "SystemError A system error occurred: open returned ENOENT (no such file) ERR_SYSTEM_ERROR info,syscall,errno {\"code\":\"ENOENT\",\"syscall\":\"open\",\"message\":\"no such file\",\"errno\":-2} w-c we-");
+    BunString *texts[] = { &system.code, &system.message, &system.path, &system.syscall, &system.hostname, &system.dest };
+    for (size_t i = 0; i < countof(texts); i++)
+        error_drop_bun_string(texts[i]);
+}
+
+static void makes_an_error_from_its_parts(void)
+{
+    LkValue message = js("'parts'"), file = js("'/a.js'"), stack = js("'the stack'");
+    CHECK(makes(JSC__ErrorInstance__createFromParts(ctx, 5, message, 3, 4, file, stack), "TypeError", "parts"));
+    IS("[names(made), made.line, made.column, made.sourceURL, made.stack].join(' ')", "message,line,column,sourceURL,stack 3 4 /a.js the stack");
+    LkValue bare = JSC__ErrorInstance__createFromParts(ctx, 0, LK_EMPTY, 0, 0, LK_EMPTY, LK_EMPTY);
+    give("made", bare);
+    IS("(() => { try { throw made } catch {} return names(made) + made.stack })()", "undefined");
+    JSC__ErrorInstance__putUnderAtom(bare, ctx, js("'added'"), js("9"));
+    IS("made.added + flags(made, 'added')", "9wec");
+    LkValue lazy = js("globalThis.made = new Error('lazy')");
+    JSC__ErrorInstance__materialize(lazy, ctx);
+    js("made.message = 'later'");
+    IS("head(made)", "Error: lazy");
+    js("Error.prepareStackTrace = () => { throw new RangeError('prepare') }");
+    JSC__ErrorInstance__materialize(js("new Error('lazy')"), ctx);
+    CHECK(threw("RangeError"));
+    js("Error.prepareStackTrace = undefined");
+    LkValue plain = js("globalThis.made = {}");
+    JSC__JSObject__addErrorInfo(plain, ctx);
+    IS("names(made) + made.stack", "stack");
+}
+
+static LkValue adds_error_info(JSContext *context, LkCallFrame *frame)
+{
+    JSC__JSObject__addErrorInfo(frame->argv[0], context);
+    return LK_UNDEFINED;
+}
+
+static void an_object_gets_the_text_of_javascriptcore(void)
+{
+    give_function("addInfo", adds_error_info);
+    IS("(function caller() { const o = {}; [1].map(() => addInfo(o)); return names(o) + ' ' + o.line + ' ' + o.sourceURL + ' ' + o.stack.replace(/:\\d+/g, '').replaceAll('\\n', '|') + flags(o, 'stack') })()",
+        "line,column,sourceURL,stack 1 test.js addInfo@[native code]|@test.js|map@[native code]|caller@test.js|@test.jsw-c");
+    js("addInfo = undefined");
+}
+
+typedef struct Holder {
+    ErrorZigException exception;
+    ErrorZigFrame frames[32];
+    BunString lines[6];
+    int32_t numbers[6];
+} Holder;
+
+static Holder *hold(void)
+{
+    BunString empty = { .tag = LK_BUN_STRING_EMPTY };
+    Holder *holder = calloc(1, sizeof(*holder));
+    ErrorZigException *exception = &holder->exception;
+    exception->type = 255;
+    exception->syscall = exception->system_code = exception->path = exception->name = exception->message = exception->browser_url = empty;
+    exception->fd = -1;
+    exception->stack = (ErrorZigTrace){ .source_lines = holder->lines, .source_line_numbers = holder->numbers, .source_lines_length = 6,
+        .source_lines_to_collect = 6, .frames = holder->frames, .frames_capacity = 32 };
+    for (int i = 0; i < 32; i++)
+        holder->frames[i] = error_zig_frame_empty();
+    for (int i = 0; i < 6; i++) {
+        holder->lines[i] = empty;
+        holder->numbers[i] = -1;
+    }
+    return holder;
+}
+
+static void drop(Holder *holder)
+{
+    BunString *texts[] = { &holder->exception.syscall, &holder->exception.system_code, &holder->exception.path, &holder->exception.name, &holder->exception.message };
+    for (size_t i = 0; i < countof(texts); i++)
+        error_drop_bun_string(texts[i]);
+    for (int i = 0; i < 32; i++) {
+        error_drop_bun_string(&holder->frames[i].function_name);
+        error_drop_bun_string(&holder->frames[i].source_url);
+    }
+    for (int i = 0; i < 6; i++)
+        error_drop_bun_string(&holder->lines[i]);
+    free(holder);
+}
+
+static Holder *zig(LkValue value)
+{
+    Holder *holder = hold();
+    JSC__JSValue__toZigException(value, ctx, &holder->exception);
+    CHECK(!JS_HasException(ctx));
+    return holder;
+}
+
+static void every_code_has_its_class(void)
+{
+    BunString text = text_of("coded");
+    for (int i = 0; i < LK_ERROR_CODE_COUNT; i++) {
+        size_t mark = lk_scope_open(runtime);
+        LkValue error = Bun__createErrorWithCode(ctx, i, &text);
+        CHECK(error != LK_EMPTY);
+        give("made", error);
+        IS("made.code", lk_error_codes[i].code);
+        IS("made.name", lk_error_codes[i].name);
+        lk_scope_close(runtime, mark);
+    }
+    give("made", Bun__createErrorWithCode(ctx, LK_ERR_OUT_OF_RANGE, &text));
+    IS("[made instanceof RangeError, String(made), names(made), Object.keys(made).length].join(' ')", "true RangeError [ERR_OUT_OF_RANGE]: coded message 0");
+    IS("(p => [names(p), flags(p, 'name'), flags(p, 'code'), flags(p, 'toString'), Object.getPrototypeOf(p) === RangeError.prototype].join(' '))(Object.getPrototypeOf(made))", "name,code,toString wec wec wec true");
+    give("other", Bun__createErrorWithCode(ctx, LK_ERR_OUT_OF_RANGE, &text));
+    CHECK(holds("Object.getPrototypeOf(other) === Object.getPrototypeOf(made)"));
+    js("Object.setPrototypeOf(Object.getPrototypeOf(made), SyntaxError.prototype)");
+    Holder *holder = zig(Bun__createErrorWithCode(ctx, LK_ERR_OUT_OF_RANGE, &text));
+    CHECK(holder->exception.type == 2 && bun_equals(&holder->exception.system_code, "ERR_OUT_OF_RANGE"));
+    drop(holder);
+    js("Object.setPrototypeOf(Object.getPrototypeOf(made), RangeError.prototype)");
+    error_drop_bun_string(&text);
+    CHECK(js("made.toString.call({ name: Symbol() })") == LK_EMPTY);
+    CHECK(threw("TypeError"));
+    CHECK(js("made.toString.call(undefined)") == LK_EMPTY);
+    CHECK(threw("TypeError"));
+    js("made = other = undefined");
+    give("made", lk_own(ctx, lk_error_with_code(ctx, "ERR_INVALID_THIS", "this")));
+    IS("[made, made instanceof TypeError, Object.hasOwn(made, 'code')].join()", "TypeError [ERR_INVALID_THIS]: this,true,false");
+    give("made", lk_own(ctx, lk_error_with_code(ctx, "OWN_CODE", "own")));
+    IS("[made, made.code].join()", "Error: own,OWN_CODE");
+}
+
+static bool describes(const char *value, const char *expected)
+{
+    return takes(Bun__ErrorCode__determineSpecificType(ctx, js(value)), expected);
+}
+
+static bool inspects(const char *value, const char *expected)
+{
+    return takes(Bun__ErrorCode__inspectForErrorMessage(ctx, js(value)), expected);
+}
+
+static void describes_values_as_node_does(void)
+{
+    CHECK(describes("null", "null") && describes("undefined", "undefined"));
+    CHECK(describes("1.5", "type number (1.5)") && describes("NaN", "type number (NaN)") && describes("-Infinity", "type number (-Infinity)"));
+    CHECK(describes("true", "type boolean (true)") && describes("10n", "type bigint (10n)") && describes("2n ** 70n", "type bigint (1180591620717411303424n)"));
+    CHECK(describes("Symbol('q')", "type symbol (Symbol(q))") && describes("Symbol()", "type symbol (Symbol())"));
+    CHECK(describes("(function named() {})", "function named") && describes("(() => {})", "function ") && describes("Map", "function Map"));
+    CHECK(describes("'short'", "type string ('short')") && describes("\"it's \\\"q\\\"\"", "type string (\"it's \\\"q\\\"\")"));
+    CHECK(describes("'a'.repeat(28)", "type string ('aaaaaaaaaaaaaaaaaaaaaaaaaaaa')") && describes("'a'.repeat(29)", "type string ('aaaaaaaaaaaaaaaaaaaaaaaaa...')"));
+    CHECK(describes("new Map", "an instance of Map") && describes("[]", "an instance of Array") && describes("({ constructor: { name: 5 } })", "an instance of 5"));
+    CHECK(describes("Object.assign(Object.create(null), { a: 1 })", "{\"a\":1}"));
+    CHECK(takes(Bun__ErrorCode__determineSpecificType(ctx, js("({ get constructor() { throw new RangeError('c') } })")), ""));
+    CHECK(threw("RangeError"));
+    CHECK(takes(Bun__ErrorCode__determineSpecificType(ctx, js("({ __proto__: null, toJSON() { throw new RangeError('j') } })")), ""));
+    CHECK(threw("RangeError"));
+    CHECK(inspects("'it'", "'it'") && inspects("\"it's\"", "\"it's\"") && inspects("'a\\n\\t\\b\\f\\r\\\\\\x01\\x7f\\x9f'", "'a\\n\\t\\b\\f\\r\\\\\\x01\\x7f\\x9f'"));
+    CHECK(inspects("\"'\\\"\"", "\"'\\\"\"") && inspects("-0", "-0") && inspects("null", "null") && inspects("({ a: 1 })", "{\"a\":1}"));
+    CHECK(inspects("Symbol()", "symbol") && inspects("Symbol('s')", "Symbol(s)") && inspects("(function f() {})", "[Function: f]") && inspects("(() => {})", "[Function (anonymous)]"));
+}
+
+static void make_error(const char *code, int number)
+{
+    give(code, LK_NUMBER | (uint32_t)number);
+}
+
+static void writes_the_messages_of_node(void)
+{
+#define CODE(name) make_error(#name, LK_##name)
+    CODE(ERR_INVALID_ARG_TYPE); CODE(ERR_INVALID_ARG_VALUE); CODE(ERR_INVALID_ARG_VALUE_RangeError); CODE(ERR_OUT_OF_RANGE); CODE(ERR_MISSING_ARGS);
+    CODE(ERR_INVALID_RETURN_VALUE); CODE(ERR_INVALID_MIME_SYNTAX); CODE(ERR_INVALID_ADDRESS_FAMILY); CODE(ERR_UNHANDLED_ERROR); CODE(ERR_BUFFER_OUT_OF_BOUNDS);
+    CODE(ERR_TLS_CERT_ALTNAME_INVALID); CODE(ERR_INVALID_URL); CODE(ERR_INVALID_CHAR); CODE(ERR_VM_MODULE_LINK_FAILURE); CODE(ERR_SSL_NO_CIPHER_MATCH);
+    CODE(ERR_INSPECTOR_ALREADY_ACTIVATED); CODE(ERR_INVALID_PROTOCOL); CODE(ERR_STREAM_DESTROYED); CODE(ERR_IPC_CHANNEL_CLOSED); CODE(ERR_ASSERTION);
+    CODE(ERR_UNKNOWN_ENCODING); CODE(ERR_OPERATION_FAILED); CODE(ERR_INVALID_IP_ADDRESS); CODE(ERR_ZIP_NOT_WRITABLE);
+#undef CODE
+    js("globalThis.m = (...a) => makeError(...a).message");
+    IS("m(ERR_INVALID_ARG_TYPE, 'size', 'number', 'x')", "The \"size\" argument must be of type number. Received type string ('x')");
+    IS("m(ERR_INVALID_ARG_TYPE, 'options.size', 'number', 1)", "The \"options.size\" property must be of type number. Received type number (1)");
+    IS("m(ERR_INVALID_ARG_TYPE, 'first argument', 'Array of unique strings', null)", "The first argument must be an Array of unique strings. Received null");
+    IS("m(ERR_INVALID_ARG_TYPE, 'a', 'string, Buffer, or URL', 1)", "The \"a\" argument must be of type string, Buffer, or URL. Received type number (1)");
+    IS("m(ERR_INVALID_ARG_TYPE, 'a', ['string', 'Buffer', 'URL'], 1)", "The \"a\" argument must be of type string or an instance of Buffer or URL. Received type number (1)");
+    IS("m(ERR_INVALID_ARG_TYPE, 'a', ['Function', 'string', 'bigint', 'number'], 1)", "The \"a\" argument must be one of type function, string, bigint, or number. Received type number (1)");
+    IS("m(ERR_INVALID_ARG_TYPE, 'a', ['Object', 'A', 'B'], 1)", "The \"a\" argument must be an instance of A, B, or Object. Received type number (1)");
+    IS("m(ERR_INVALID_ARG_TYPE, 'a', ['object', 'an iterable'], 1)", "The \"a\" argument must be of type object or an iterable. Received type number (1)");
+    IS("m(ERR_INVALID_ARG_TYPE, 'a', ['Any Thing'], 1)", "The \"a\" argument must be an Any Thing. Received type number (1)");
+    IS("m(ERR_INVALID_ARG_TYPE, 'a', ['x y', 'z w'], 1)", "The \"a\" argument must be one of x y or z w. Received type number (1)");
+    IS("m(ERR_INVALID_ARG_VALUE, 'a', 'v')", "The argument 'a' is invalid. Received 'v'");
+    IS("m(ERR_INVALID_ARG_VALUE, 'a.b', 'v', 'must be w')", "The property 'a.b' must be w. Received 'v'");
+    IS("makeError(ERR_INVALID_ARG_VALUE_RangeError, 'a', 1).name", "RangeError");
+    IS("m(ERR_OUT_OF_RANGE, 'n', '>= 0', 4294967297)", "The value of \"n\" is out of range. It must be >= 0. Received 4_294_967_297");
+    IS("m(ERR_OUT_OF_RANGE, 'n', '>= 0', 4294967296)", "The value of \"n\" is out of range. It must be >= 0. Received 4294967296");
+    IS("m(ERR_OUT_OF_RANGE, 'n', '>= 0', -5000000000)", "The value of \"n\" is out of range. It must be >= 0. Received -5_000_000_000");
+    IS("m(ERR_OUT_OF_RANGE, 'n', '>= 0', 2n ** 64n)", "The value of \"n\" is out of range. It must be >= 0. Received 18_446_744_073_709_551_616n");
+    IS("m(ERR_OUT_OF_RANGE, 'n', '>= 0', 4294967296n)", "The value of \"n\" is out of range. It must be >= 0. Received 4294967296n");
+    IS("m(ERR_OUT_OF_RANGE, 'n', '>= 0', -0)", "The value of \"n\" is out of range. It must be >= 0. Received -0");
+    IS("m(ERR_MISSING_ARGS, 'a')", "The \"a\" argument must be specified");
+    IS("m(ERR_MISSING_ARGS, ['a', 'b', 'c'])", "The \"a\" or \"b\" or \"c\" argument must be specified");
+    IS("m(ERR_MISSING_ARGS, 'a', 'b')", "The \"a\" and \"b\" arguments must be specified");
+    IS("m(ERR_MISSING_ARGS, 'a', 'b', 'c')", "The \"a\", \"b\", and \"c\" arguments must be specified");
+    IS("m(ERR_INVALID_RETURN_VALUE, 'a stream', 'body', 1)", "Expected a stream to be returned from the \"body\" function but got type number (1).");
+    IS("(e => [e.message, e.host, e.port].join())(makeError(ERR_INVALID_ADDRESS_FAMILY, 5, '::1', 80))", "Invalid address family: 5 ::1:80,::1,80");
+    IS("m(ERR_UNHANDLED_ERROR) + m(ERR_UNHANDLED_ERROR, 'x')", "Unhandled error.Unhandled error. (x)");
+    IS("m(ERR_BUFFER_OUT_OF_BOUNDS) + m(ERR_BUFFER_OUT_OF_BOUNDS, 'o')", "Attempt to access memory outside buffer bounds\"o\" is outside of buffer bounds");
+    IS("(e => [e.message, Object.keys(e), e.reason, e.host, e.cert].join())(makeError(ERR_TLS_CERT_ALTNAME_INVALID, 'r', 'h', 'c'))", "Hostname/IP does not match certificate's altnames: r,reason,host,cert,r,h,c");
+    IS("(e => [e.message, Object.keys(e), e.input].join())(makeError(ERR_INVALID_URL, 'i', null))", "Invalid URL,input,i");
+    IS("(e => [e.base, e.input].join())(makeError(ERR_INVALID_URL, 'i', 'b'))", "b,i");
+    IS("m(ERR_INVALID_CHAR, 'h') + m(ERR_INVALID_CHAR, 'h', 'n')", "Invalid character in hInvalid character in h [\"n\"]");
+    IS("(e => [e.message, e.cause].join())(makeError(ERR_VM_MODULE_LINK_FAILURE, 'l', 'c'))", "l,c");
+    IS("(e => [e.message, e.reason, e.library].join())(makeError(ERR_SSL_NO_CIPHER_MATCH))", "No cipher match,no cipher match,SSL routines");
+    IS("m(ERR_INSPECTOR_ALREADY_ACTIVATED, 'z') + m(ERR_INSPECTOR_ALREADY_ACTIVATED).slice(0, 12)", "zInspector is");
+    IS("m(ERR_INVALID_PROTOCOL, 'a:', 'b:')", "Protocol \"a:\" not supported. Expected \"b:\"");
+    IS("m(ERR_STREAM_DESTROYED, 'write') + m(ERR_IPC_CHANNEL_CLOSED, 'unused')", "Cannot call write after a stream was destroyedChannel closed");
+    IS("m(ERR_ASSERTION, 'own \\u20ac')", "own \u20ac");
+    IS("m(ERR_UNKNOWN_ENCODING, 'e') + m(ERR_OPERATION_FAILED, 1) + m(ERR_INVALID_IP_ADDRESS, 'i') + m(ERR_ZIP_NOT_WRITABLE)", "Unknown encoding: eOperation failed: 1Invalid IP address: ithis archive was not opened for writing");
+    CHECK(js("makeError(ERR_INVALID_MIME_SYNTAX, 'type', 'x', 3)") == LK_EMPTY);
+    CHECK(threw("TypeError") && js_is("thrown.message", "The MIME syntax for a type in \"x\" is invalid at 3"));
+    CHECK(js("makeError(ERR_INVALID_MIME_SYNTAX, 'type', 'x', -1)") == LK_EMPTY);
+    CHECK(threw("TypeError") && js_is("thrown.message", "The MIME syntax for a type in \"x\" is invalid"));
+    CHECK(js("makeError()") == LK_EMPTY && threw("TypeError"));
+    CHECK(js("makeError(100000)") == LK_EMPTY && threw("TypeError"));
+    CHECK(js("makeError(ERR_ASSERTION, Symbol())") == LK_EMPTY && threw("TypeError"));
+    CHECK(js("makeError(ERR_INVALID_ARG_TYPE, 'a', [{ toString() { throw new RangeError('t') } }], 1)") == LK_EMPTY && threw("RangeError"));
+    IS("(() => { try { return m(ERR_INVALID_PROTOCOL, 'a'.repeat(2 ** 30 - 1), 'b') } catch (e) { return 'threw' } })()", "Out of memory");
+}
+
+static void makes_abort_errors(void)
+{
+    IS("(e => [e.name, e.code, e.message, names(e)].join())(makeAbort())", "AbortError,ABORT_ERR,The operation was aborted,message,line,column,sourceURL,stack");
+    IS("(e => [e.message, e.cause, flags(e, 'cause')].join())(makeAbort('m', { cause: 5 }))", "m,5,w-c");
+    IS("makeAbort(undefined, {}).message", "The operation was aborted");
+    IS("makeAbort('m', { get cause() { throw new RangeError('getter') } }).message", "getter");
+    CHECK(js("makeAbort('m', 'options')") == LK_EMPTY);
+    CHECK(threw("TypeError") && js_is("thrown.message + thrown.code", "The \"options\" argument must be of type object. Received type string ('options')ERR_INVALID_ARG_TYPE"));
+    give("made", Bun__wrapAbortError(ctx, LK_UNDEFINED));
+    IS("[made.name, 'cause' in made].join()", "AbortError,false");
+    give("made", Bun__wrapAbortError(ctx, js("null")));
+    IS("[made.name, made.cause, 'cause' in made].join()", "AbortError,,true");
+    js("made = undefined");
+}
+
+static Holder *zig_thrown(const char *file, const char *source)
+{
+    CHECK(run(file, source) == LK_EMPTY);
+    LkValue cell = JSGlobalObject__tryTakeException(ctx);
+    give("cellValue", lk_exception_value(cell));
+    return zig(cell);
+}
+
+static bool frame_is(const Holder *holder, int i, const char *function, const char *file, int line, uint8_t type)
+{
+    const ErrorZigFrame *frame = &holder->frames[i];
+    bool result = i < holder->exception.stack.frames_length && bun_equals(&frame->function_name, function) && bun_equals(&frame->source_url, file)
+        && frame->position.line == line - 1 && frame->code_type == type;
+    if (!result)
+        printf("     line %d, type %d, of %d frames\n", frame->position.line + 1, frame->code_type, holder->exception.stack.frames_length);
+    return result;
+}
+
+static void describes_an_error_for_rust(void)
+{
+    Holder *holder = zig(js("globalThis.kept = Object.assign((function maker() { return [1].map(() => new TypeError('m'))[0] })(), { code: 'C', syscall: 'open', path: '/p', fd: 4, errno: -2 })"));
+    ErrorZigException *e = &holder->exception;
+    CHECK(e->type == 5 && bun_equals(&e->name, "TypeError") && bun_equals(&e->message, "m"));
+    CHECK(bun_equals(&e->system_code, "C") && bun_equals(&e->syscall, "open") && bun_equals(&e->path, "/p") && e->fd == 4 && e->errno_ == -2 && !e->remapped);
+    CHECK(e->stack.frames_source == ERROR_FRAMES_OF_ERROR && e->stack.frames_length == 3);
+    CHECK(frame_is(holder, 0, "", "test.js", 1, 3) && frame_is(holder, 1, "maker", "test.js", 1, 3) && frame_is(holder, 2, "", "test.js", 1, 4));
+    CHECK(holder->frames[1].index == 2 && holder->frames[0].position.column > 0 && !holder->frames[0].remapped);
+    drop(holder);
+    IS("head(kept)", "TypeError: m");
+    holder = zig(js("kept"));
+    CHECK(holder->exception.remapped && holder->exception.stack.frames_length == 4 && holder->frames[0].remapped && holder->frames[0].index == -1);
+    CHECK(frame_is(holder, 2, "maker", "test.js", 1, 3) && frame_is(holder, 3, "", "test.js", 1, 4));
+    drop(holder);
+    js("kept = undefined");
+    const struct { const char *source; int type; } types[] = {
+        { "new Error('')", 0 }, { "new EvalError('')", 1 }, { "new RangeError('')", 2 }, { "new ReferenceError('')", 3 }, { "new SyntaxError('')", 4 },
+        { "new URIError('')", 6 }, { "new AggregateError([])", 7 }, { "new (class A extends RangeError {})('')", 2 },
+        { "(() => { try { (function f() { f() })() } catch (e) { e.message = 'changed'; return e } })()", 253 },
+        { "(() => { try { (function f() { f() })() } catch (e) { e.stack; return e } })()", 253 },
+        { "new RangeError('Maximum call stack size exceeded')", 2 }, { "new RangeError('Out of memory')", 2 }, { "new InternalError('out of memory')", 0 },
+        { "Object.setPrototypeOf(new AggregateError([]), null)", 7 }, { "Object.setPrototypeOf(new Error(''), AggregateError.prototype)", 0 },
+        { "(() => { Error.stackTraceLimit = 0; const e = new TypeError(''); Error.stackTraceLimit = 10; return Object.setPrototypeOf(e, null) })()", 5 },
+    };
+    for (size_t i = 0; i < countof(types); i++) {
+        size_t mark = lk_scope_open(runtime);
+        holder = zig(js(types[i].source));
+        CHECK(holder->exception.type == types[i].type);
+        drop(holder);
+        lk_scope_close(runtime, mark);
+    }
+    holder = zig(JSGlobalObject__createOutOfMemoryError(ctx));
+    CHECK(holder->exception.type == 8);
+    drop(holder);
+    holder = zig(JSC__createStackOverflowError(ctx));
+    CHECK(holder->exception.type == 253);
+    drop(holder);
+    CHECK(JSC__JSValue__isAggregateError(js("Object.setPrototypeOf(new AggregateError([]), null)"), ctx));
+    CHECK(!JSC__JSValue__isAggregateError(js("Object.setPrototypeOf(new Error(''), AggregateError.prototype)"), ctx));
+    holder = zig(js("Object.defineProperties(new Error('m'), { message: { get() { return 'read' } }, code: { get() { return 'unread' } } })"));
+    CHECK(bun_equals(&holder->exception.message, "read") && bun_equals(&holder->exception.system_code, ""));
+    drop(holder);
+    holder = zig(js("Object.defineProperties(new Error('m'), { message: { get() { throw 1 } } })"));
+    CHECK(bun_equals(&holder->exception.message, "") && bun_equals(&holder->exception.name, "Error"));
+    drop(holder);
+    holder = zig(LK_EMPTY);
+    CHECK(bun_equals(&holder->exception.message, "Unknown error") && bun_equals(&holder->exception.name, "Error") && holder->exception.type == 0);
+    drop(holder);
+}
+
+static void code_types_and_async_frames_reach_rust(void)
+{
+    js("globalThis.kept = undefined; class K { constructor() { kept = new Error('k') } } new K()");
+    Holder *holder = zig(js("kept"));
+    CHECK(frame_is(holder, 0, "K", "test.js", 1, 6) && !holder->frames[0].is_async);
+    drop(holder);
+    js("eval('kept = new Error(1)')");
+    holder = zig(js("kept"));
+    CHECK(frame_is(holder, 0, "", "<input>", 1, 1));
+    drop(holder);
+    js("(async function inner() { await null; kept = new Error('a') })().then(() => {})");
+    js("(async function outer() { await (async function inner() { await null; kept = new Error('a') })() })()");
+    jobs();
+    holder = zig(js("kept"));
+    CHECK(frame_is(holder, 0, "inner", "test.js", 1, 3) && frame_is(holder, 1, "outer", "test.js", 1, 3) && !holder->frames[0].is_async && holder->frames[1].is_async);
+    drop(holder);
+    const char *module = "kept = new Error('module')";
+    LkValue result = lk_own(ctx, JS_Eval(ctx, module, strlen(module), "/module.js", JS_EVAL_TYPE_MODULE));
+    CHECK(result != LK_EMPTY);
+    holder = zig(js("kept"));
+    CHECK(frame_is(holder, 0, "", "/module.js", 1, 2));
+    drop(holder);
+    js("kept = undefined");
+}
+
+static void frames_are_read_from_the_text_of_a_stack(void)
+{
+    js("globalThis.withStack = s => { const e = new Error('m'); e.stack = s; return e }");
+    Holder *holder = zig(js("withStack('Error: m\\n    at f (/a (b)/c.js:3:4)\\n    at async g (/d.js:5:6)\\n    at new K (C:\\\\x.js:7:8)\\n    at /e.js:9:10\\n    at async /e.js:11:12\\n    at <anonymous> (node:fs)\\n    at h (/i.js:13)\\n    at unknown\\n    at nothing here\\n    at z (/z.js:1:1)')"));
+    CHECK(holder->exception.stack.frames_length == 8 && holder->exception.remapped);
+    CHECK(frame_is(holder, 0, "f", "/a (b)/c.js", 3, 3) && holder->frames[0].position.column == 3);
+    CHECK(frame_is(holder, 1, "g", "/d.js", 5, 3) && holder->frames[1].is_async);
+    CHECK(frame_is(holder, 2, "K", "C:\\x.js", 7, 6) && frame_is(holder, 3, "", "/e.js", 9, 4) && !holder->frames[3].is_async);
+    CHECK(frame_is(holder, 4, "", "/e.js", 11, 4) && holder->frames[4].is_async);
+    CHECK(frame_is(holder, 5, "", "node:fs", 1, 3) && frame_is(holder, 6, "h", "/i.js", 13, 3) && frame_is(holder, 7, "", "unknown", 1, 0));
+    drop(holder);
+    holder = zig(js("withStack('\\u20ac\\n    at \\u20acf (/\\u20ac.js:3:4)')"));
+    CHECK(holder->exception.stack.frames_length == 1 && holder->frames[0].function_name.impl.wtf->length == 2 && holder->frames[0].position.line == 2);
+    drop(holder);
+    holder = zig(js("(() => { const e = withStack(); e.sourceURL = '/s.js'; e.line = 5; e.column = 6; e.lineText = 'the line'; return e })()"));
+    CHECK(frame_is(holder, 0, "", "/s.js", 5, 0) && holder->frames[0].position.column == 5 && bun_equals(&holder->lines[0], "the line") && holder->numbers[0] == 4);
+    CHECK(holder->exception.stack.source_lines_length == 1 && holder->exception.remapped);
+    drop(holder);
+    holder = zig(js("(() => { const e = new Error('self'); e.stack = e; return e })()"));
+    CHECK(holder->exception.stack.frames_length == 0);
+    drop(holder);
+}
+
+static void describes_what_is_no_error(void)
+{
+    Holder *holder = zig_thrown("test.js", "(function thrower() { throw { name: 'TypeError', message: 'like' } })()");
+    CHECK(holder->exception.type == 5 && bun_equals(&holder->exception.name, "TypeError") && bun_equals(&holder->exception.message, "like"));
+    CHECK(holder->exception.stack.frames_source == ERROR_FRAMES_OF_THROW && frame_is(holder, 0, "thrower", "test.js", 1, 3));
+    drop(holder);
+    holder = zig_thrown("test.js", "(function thrower() { throw 5 })()");
+    CHECK(bun_equals(&holder->exception.message, "5") && frame_is(holder, 0, "thrower", "test.js", 1, 3) && holder->exception.stack.frames_length == 2);
+    drop(holder);
+    holder = zig(js("({ sourceURL: '/b.js', line: 3, originalLine: 8 })"));
+    CHECK(frame_is(holder, 0, "", "/b.js", 8, 0));
+    drop(holder);
+    holder = zig(js("Symbol('sym')"));
+    CHECK(bun_equals(&holder->exception.message, "sym"));
+    drop(holder);
+    holder = zig(js("Symbol()"));
+    CHECK(bun_equals(&holder->exception.message, ""));
+    drop(holder);
+    holder = zig(js("({ sourceURL: '/b.js', line: -2147483648 })"));
+    CHECK(holder->frames[0].position.line == -1);
+    drop(holder);
+    holder = zig(js("({ get name() { throw 1 }, get message() { throw 2 }, get sourceURL() { throw 3 }, get line() { throw 4 } })"));
+    CHECK(holder->exception.type == 255 && holder->exception.stack.frames_length == 0);
+    drop(holder);
+    holder = zig(js("({ message: 5, name: 5 })"));
+    CHECK(bun_equals(&holder->exception.message, "") && bun_equals(&holder->exception.name, ""));
+    drop(holder);
+}
+
+static void an_uncaught_error_shows_where_it_was_made_and_thrown(void)
+{
+    Holder *holder = zig_thrown("test.js", "(function maker() {\nthrow new Error('here') })()");
+    CHECK(holder->exception.stack.frames_source == ERROR_FRAMES_OF_THROW && holder->exception.stack.frames_length == 2 && frame_is(holder, 0, "maker", "test.js", 2, 3));
+    drop(holder);
+    js("globalThis.kept = (function maker() { return new Error('kept') })()");
+    holder = zig_thrown("/thrower.js", "(function thrower() {\nthrow kept })()");
+    CHECK(holder->exception.stack.frames_source == ERROR_FRAMES_OF_ERROR && holder->exception.stack.frames_length == 4);
+    CHECK(frame_is(holder, 0, "maker", "test.js", 1, 3) && !holder->frames[1].is_of_throw && frame_is(holder, 2, "thrower", "/thrower.js", 2, 3) && holder->frames[2].is_of_throw);
+    drop(holder);
+    CHECK(run("/thrower.js", "(function thrower() {\nthrow kept })()") == LK_EMPTY);
+    LkValue cell = JSGlobalObject__tryTakeException(ctx);
+    holder = zig(cell);
+    ZigException__collectSourceLines(cell, ctx, &holder->exception);
+    CHECK(frame_is(holder, 0, "maker", "test.js", 1, 3) && frame_is(holder, 2, "thrower", "/thrower.js", 2, 3) && holder->frames[2].index == -1);
+    drop(holder);
+    js("kept.stack");
+    holder = zig_thrown("/thrower.js", "(function thrower() {\nthrow kept })()");
+    CHECK(holder->exception.remapped && holder->exception.stack.frames_length == 4 && frame_is(holder, 0, "maker", "test.js", 1, 3) && holder->frames[2].is_of_throw);
+    drop(holder);
+    holder = zig_thrown("node:thing", "(function thrower() {\nthrow kept })()");
+    CHECK(holder->exception.stack.frames_length == 2);
+    drop(holder);
+    holder = zig_thrown("test.js", "(function outer() { const e = (function helper() { return new Error('made further down') })(); throw e })()");
+    CHECK(holder->exception.stack.frames_length == 3 && frame_is(holder, 0, "helper", "test.js", 1, 3) && !holder->frames[2].is_of_throw);
+    drop(holder);
+    holder = zig_thrown("test.js", "(function reader() { const e = new Error('read'); e.stack; throw e })()");
+    CHECK(holder->exception.stack.frames_source == ERROR_FRAMES_OF_THROW && holder->exception.stack.frames_length == 2 && !holder->exception.remapped);
+    drop(holder);
+    js("kept = cellValue = undefined");
+}
+
+static void the_frames_of_a_throw_can_be_read_alone(void)
+{
+    run("test.js", "(function thrower() { throw 5 })()");
+    LkValue cell = JSGlobalObject__tryTakeException(ctx);
+    Holder *holder = hold();
+    JSC__Exception__getStackTrace(cell, ctx, &holder->exception.stack);
+    CHECK(holder->exception.stack.frames_length == 2 && frame_is(holder, 0, "thrower", "test.js", 1, 3));
+    drop(holder);
+    JSC__VM__throwError(rt, ctx, cell);
+    holder = zig(TopExceptionScope__pureException(&(JSContext *){ ctx }) == LK_EMPTY ? LK_EMPTY : JSGlobalObject__tryTakeException(ctx));
+    CHECK(holder->exception.stack.frames_length == 2);
+    drop(holder);
+    run("test.js", "(function first() { throw 5 })()");
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    run("test.js", "(function second() { throw 6 })()");
+    holder = zig(JSGlobalObject__tryTakeException(ctx));
+    CHECK(frame_is(holder, 0, "second", "test.js", 1, 3));
+    drop(holder);
+    holder = hold();
+    JSC__Exception__getStackTrace(error_pending_cell(ctx), ctx, &holder->exception.stack);
+    CHECK(holder->exception.stack.frames_length == 0);
+    drop(holder);
+}
+
+static void a_throw_that_was_swallowed_is_forgotten(void)
+{
+    js("globalThis.kept = new (class A extends Error { get name() { throw 1 } })('z')");
+    js("Error.prepareStackTrace = () => 'P'");
+    IS("kept.stack", "P");
+    js("Error.prepareStackTrace = undefined");
+    run("test.js", "(function second() { throw 1 })()");
+    Holder *holder = zig(JSGlobalObject__tryTakeException(ctx));
+    CHECK(frame_is(holder, 0, "second", "test.js", 1, 3));
+    drop(holder);
+    js("kept = undefined");
+}
+
+static void a_throw_in_another_realm_is_forgotten_too(void)
+{
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    lk_error_install(other);
+    const char *source = "globalThis.first = function first() { throw 1 }; globalThis.second = function second() { throw 1 }; globalThis";
+    give("realm", lk_own(other, JS_Eval(other, source, strlen(source), "other.js", JS_EVAL_TYPE_GLOBAL)));
+    run("test.js", "realm.first()");
+    JSGlobalObject__tryTakeException(ctx);
+    run("test.js", "realm.second()");
+    Holder *holder = zig(JSGlobalObject__tryTakeException(ctx));
+    CHECK(frame_is(holder, 0, "second", "other.js", 1, 3));
+    drop(holder);
+    js("realm = undefined");
+    lk_context_destroy(other);
+}
+
+static void a_stack_can_be_read_through_a_prototype(void)
+{
+    js("globalThis.inherits = prepare => { const child = Object.create(new Error('p')); Error.prepareStackTrace = prepare(child); return child }");
+    IS("(() => { const child = inherits(c => () => { Object.setPrototypeOf(c, null); return 'P' }); const s = child.stack; Error.prepareStackTrace = undefined; return String(s) })()", "undefined");
+    IS("(() => { const child = inherits(c => () => { Object.setPrototypeOf(c, null); return 'P' }); child.stack = 'set'; Error.prepareStackTrace = undefined; return child.stack + Object.hasOwn(child, 'stack') })()", "settrue");
+    IS("(() => { const child = inherits(() => () => 'P'); const s = child.stack; Error.prepareStackTrace = undefined; return s })()", "P");
+    IS("(() => { const child = inherits(() => () => { throw new RangeError('no') }); try { child.stack = { heap: 1 } } catch (e) { return e.name } finally { Error.prepareStackTrace = undefined } })()", "RangeError");
+    js("inherits = undefined");
+}
+
+static void collects_the_lines_above(void)
+{
+    run("test.js", "globalThis.kept = (\nfunction lines() {\n  const one = 1\n  const two = 2\n  return new Error('l')\n})()");
+    LkValue kept = js("kept");
+    Holder *holder = zig(kept);
+    ZigException__collectSourceLines(kept, ctx, &holder->exception);
+    CHECK(bun_equals(&holder->lines[0], "  return new Error('l')") && holder->numbers[0] == 4);
+    CHECK(bun_equals(&holder->lines[1], "  const two = 2") && bun_equals(&holder->lines[2], "  const one = 1") && bun_equals(&holder->lines[3], "function lines() {"));
+    CHECK(holder->numbers[3] == 1 && holder->numbers[4] == -1 && frame_is(holder, 0, "lines", "test.js", 5, 3));
+    drop(holder);
+    js("kept = undefined");
+    CHECK(run("test.js", "(function thrower() {\nthrow 5 })()") == LK_EMPTY);
+    LkValue cell = JSGlobalObject__tryTakeException(ctx);
+    holder = zig(cell);
+    ZigException__collectSourceLines(cell, ctx, &holder->exception);
+    CHECK(bun_equals(&holder->lines[0], "throw 5 }") && holder->numbers[1] == -1);
+    drop(holder);
+    holder = hold();
+    ZigException__collectSourceLines(LK_EMPTY, ctx, &holder->exception);
+    CHECK(holder->numbers[0] == -1);
+    drop(holder);
+}
+
+static LkValue asks_for_its_caller(JSContext *context, LkCallFrame *frame)
+{
+    BunString file = { .tag = LK_BUN_STRING_EMPTY };
+    unsigned line = 7, column = 7;
+    Bun__CallFrame__getCallerSrcLoc(frame, context, &file, &line, &column);
+    JSValue text = lk_from_bun(context, &file);
+    give("callerFile", lk_own(context, text));
+    give("callerLine", LK_NUMBER | line);
+    give("callerColumn", LK_NUMBER | column);
+    give("callerNumber", LK_NUMBER | JSC__JSGlobalObject__getCallerLineNumber(context));
+    error_drop_bun_string(&file);
+    CHECK(!strcmp(Bun__CallFrame__describeFrame(frame), "ask with 2 arguments"));
+    return LK_UNDEFINED;
+}
+
+static void finds_the_caller_of_a_host_function(void)
+{
+    give_function("ask", asks_for_its_caller);
+    js("\n[1].map(() => ask(1, 2))");
+    IS("[callerFile, callerLine, callerColumn > 0, callerNumber].join()", "test.js,2,true,2");
+    run("node:fs", "globalThis.through = f => f(1, 2)");
+    js("\n\nthrough(ask)");
+    IS("[callerFile, callerNumber].join()", "node:fs,3");
+    run("/mapped.js", "ask(1, 2)");
+    IS("[callerFile, callerLine, callerNumber].join()", "/src/original.ts,101,101");
+    BunString file = { .tag = LK_BUN_STRING_EMPTY };
+    unsigned line = 7, column = 7;
+    JSC__JSGlobalObject__getCallerSrcLoc(ctx, &file, &line, &column);
+    CHECK(file.tag == LK_BUN_STRING_EMPTY && !line && !column && !JSC__JSGlobalObject__getCallerLineNumber(ctx));
+    js("ask = through = undefined");
+}
+
+static void reads_the_text_of_functions(void)
+{
+    BunString text = { .tag = LK_BUN_STRING_EMPTY };
+    bool flag = false;
+    CHECK(JSC__JSFunction__getSourceCode(js("(function f(a, \u00e9) { return a })"), &text));
+    CHECK(text.impl.wtf->length == 29);
+    error_drop_bun_string(&text);
+    CHECK(!JSC__JSFunction__getSourceCode(js("Map"), &text) && !JSC__JSFunction__getSourceCode(js("5"), &text));
+    CHECK(takes(Bun__JSFunction__compiledSource(js("(a => a)"), &flag), "a => a") && !flag);
+    CHECK(takes(Bun__JSFunction__compiledSource(js("({ class (a) {} }).class"), &flag), "class (a) {}"));
+    CHECK(Bun__JSFunction__compiledSource(js("(class A {})"), &flag).tag == LK_BUN_STRING_DEAD && !flag);
+    CHECK(Bun__JSFunction__compiledSource(js("Map"), &flag).tag == LK_BUN_STRING_DEAD && !flag);
+    CHECK(Bun__JSFunction__sourceFromParameters(js("(a => a)"), &flag).tag == LK_BUN_STRING_DEAD);
+    LkValue stripped = js("(function stripped() {})");
+    JSFunctionBytecode *code = JS_GetFunctionBytecode(lk_decode(stripped));
+    js_free(ctx, code->source);
+    code->source = NULL;
+    CHECK(Bun__JSFunction__compiledSource(stripped, &flag).tag == LK_BUN_STRING_DEAD && flag);
+}
+
+static void applies_the_option_of_the_command_line(void)
+{
+    exec_argv = LK_UNDEFINED;
+    Bun__applyStackTraceLimitOption(ctx);
+    IS("Error.stackTraceLimit", "10");
+    exec_argv = js("['--stack-trace-limit=3', '--trace-event-categories', '--stack-trace-limit=9', '--stack-trace-limit', '25']");
+    Bun__applyStackTraceLimitOption(ctx);
+    IS("Error.stackTraceLimit", "25");
+    exec_argv = js("['--stack-trace-limit=x']");
+    Bun__applyStackTraceLimitOption(ctx);
+    IS("Error.stackTraceLimit", "25");
+    int before = reports;
+    exec_argv = js("[{ toString() { throw new RangeError('word') } }]");
+    Bun__applyStackTraceLimitOption(ctx);
+    CHECK(reports == before + 1);
+    IS("reported.message", "word");
+    js("Error.stackTraceLimit = 10");
+}
+
+static void makes_a_stand_in(void)
+{
+    give("made", Bun__createStandInForRemovedInstance(ctx, js("(globalThis.Gone = class Gone {})")));
+    CHECK(holds("made instanceof Gone"));
+    CHECK(Bun__createStandInForRemovedInstance(ctx, js("({ get prototype() { throw new RangeError('p') } })")) == LK_EMPTY);
+    CHECK(threw("RangeError"));
+}
+
+static void errors_hold_nothing_back(void)
+{
+    js("globalThis.weak = (() => { let target = {}; const e = new Error('x'); e.self = e; e.target = target; try { throw e } catch {} return new WeakRef(target) })()");
+    collect();
+    CHECK(holds("weak.deref() === undefined"));
+    js("globalThis.weak = (() => { let f = () => new Error('x'); globalThis.kept = f(); kept.stack; return new WeakRef(f) })()");
+    collect();
+    CHECK(holds("weak.deref() === undefined"));
+    js("for (const k of Object.keys(globalThis)) globalThis[k] = undefined");
+}
+
+RUN_TESTS(
+    { "installs", installs },
+    { "errors have the properties of JavaScriptCore", errors_have_the_properties_of_javascriptcore },
+    { "the header is made when the stack is read", the_header_is_made_when_the_stack_is_read },
+    { "the limit is read when an error is made", the_limit_is_read_when_an_error_is_made },
+    { "a thrown error keeps the stack it was made with", a_thrown_error_keeps_the_stack_it_was_made_with },
+    { "columns count from one on every line", columns_count_from_one_on_every_line },
+    { "frames are named as in Node", frames_are_named_as_in_node },
+    { "positions are those of the original file", positions_are_those_of_the_original_file },
+    { "captures a stack for any object", captures_a_stack_for_any_object },
+    { "appends the frames of one error to another", appends_the_frames_of_one_error_to_another },
+    { "calls prepareStackTrace when the stack is read", calls_prepare_stack_trace_when_the_stack_is_read },
+    { "the default prepareStackTrace formats", the_default_prepare_stack_trace_formats },
+    { "a stack shows who awaits", a_stack_shows_who_awaits },
+    { "native errors get the stack of what awaits", native_errors_get_the_stack_of_what_awaits },
+    { "scopes see what is pending", scopes_see_what_is_pending },
+    { "a termination cannot be caught", a_termination_cannot_be_caught },
+    { "another thread stops a loop", another_thread_stops_a_loop },
+    { "reports what a callback throws", reports_what_a_callback_throws },
+    { "makes errors for Rust", makes_errors_for_rust },
+    { "a native error has the stack of its caller", a_native_error_has_the_stack_of_its_caller },
+    { "makes system errors", makes_system_errors },
+    { "makes an error from its parts", makes_an_error_from_its_parts },
+    { "an object gets the text of JavaScriptCore", an_object_gets_the_text_of_javascriptcore },
+    { "every code has its class", every_code_has_its_class },
+    { "describes values as Node does", describes_values_as_node_does },
+    { "writes the messages of Node", writes_the_messages_of_node },
+    { "makes abort errors", makes_abort_errors },
+    { "describes an error for Rust", describes_an_error_for_rust },
+    { "code types and async frames reach Rust", code_types_and_async_frames_reach_rust },
+    { "frames are read from the text of a stack", frames_are_read_from_the_text_of_a_stack },
+    { "describes what is no error", describes_what_is_no_error },
+    { "an uncaught error shows where it was made and thrown", an_uncaught_error_shows_where_it_was_made_and_thrown },
+    { "the frames of a throw can be read alone", the_frames_of_a_throw_can_be_read_alone },
+    { "a throw that was swallowed is forgotten", a_throw_that_was_swallowed_is_forgotten },
+    { "a throw in another realm is forgotten too", a_throw_in_another_realm_is_forgotten_too },
+    { "a stack can be read through a prototype", a_stack_can_be_read_through_a_prototype },
+    { "collects the lines above", collects_the_lines_above },
+    { "finds the caller of a host function", finds_the_caller_of_a_host_function },
+    { "reads the text of functions", reads_the_text_of_functions },
+    { "applies the option of the command line", applies_the_option_of_the_command_line },
+    { "makes a stand-in", makes_a_stand_in },
+    { "errors hold nothing back", errors_hold_nothing_back })
