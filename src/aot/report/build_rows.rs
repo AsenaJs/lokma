@@ -2,6 +2,7 @@ use core::time::Duration;
 use std::io::Write as _;
 
 use bstr::BStr;
+use bun_core::fmt::plural;
 use bun_core::write_pretty;
 
 const MIN_LINES_FOR_RATE: u64 = 1_000;
@@ -140,21 +141,6 @@ pub fn write_note_row(label: &str, lines: &[Vec<u8>], has_colors: bool, out: &mu
         write_dimmed(out, has_colors, line);
         out.push(b'\n');
     }
-}
-
-/// `1,234 files`, `1 file`.
-fn plural(count: usize, one: &[u8], many: &[u8]) -> bstr::BString {
-    let digits = count.to_string();
-    let mut text = bstr::BString::default();
-    for (index, &digit) in digits.as_bytes().iter().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            text.push(b',');
-        }
-        text.push(digit);
-    }
-    text.push(b' ');
-    text.extend_from_slice(if count == 1 { one } else { many });
-    text
 }
 
 #[cfg(test)]
