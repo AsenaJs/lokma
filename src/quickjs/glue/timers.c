@@ -35,11 +35,13 @@ void JSC__JSCellButterfly__set(LkValue slots, JSContext *ctx, uint32_t index, Lk
 bool lk_is_cell_butterfly(LkValue value);
 
 LkValue Bun__JSValue__call(JSContext *ctx, LkValue function, LkValue this_value, size_t argc, const LkValue *argv);
-JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message);
+LkValue JSGlobalObject__tryTakeException(JSContext *ctx);
 
 static LkValue timers_refuse(JSContext *ctx, const char *message)
 {
-    JS_Throw(ctx, lk_error_with_code(ctx, "ERR_INVALID_ARG_TYPE", message));
+    JSValue error = lk_error_with_code(ctx, "ERR_INVALID_ARG_TYPE", message);
+    if (!JS_IsException(error))
+        JS_Throw(ctx, error);
     return LK_EMPTY;
 }
 
@@ -52,8 +54,10 @@ static LkValue timers_arguments(JSContext *ctx, const LkCallFrame *frame, uint32
     if (frame->argc == first + 1)
         return frame->argv[first];
     LkValue list = JSC__JSCellButterfly__tryCreate(ctx, frame->argc - first);
-    if (list == LK_EMPTY)
+    if (list == LK_EMPTY) {
+        JS_ThrowOutOfMemory(ctx);
         return LK_EMPTY;
+    }
     for (uint32_t i = first; i < frame->argc; i++)
         JSC__JSCellButterfly__set(list, ctx, i - first, frame->argv[i]);
     return list;
@@ -224,20 +228,22 @@ bool Bun__JSTimeout__call(JSContext *ctx, LkValue timer, LkValue callback, LkVal
         if (JSC__JSGlobalObject__hasPendingTerminationException(ctx)) {
             Bun__VM__takeTerminationOutsideScript(ctx);
         } else {
-            LkValue error = lk_own(ctx, JS_GetException(ctx));
+            LkValue exception = JSGlobalObject__tryTakeException(ctx);
             if (thrown)
-                kept = error;
+                kept = lk_exception_value(exception);
             else
-                Bun__reportUnhandledError(ctx, error);
+                Bun__reportUnhandledError(ctx, exception);
         }
     }
     if (previous != LK_EMPTY)
         Bun__AsyncContext__leave(ctx, previous);
     else if (threw)
         lk_drop_async_context_at_event_loop(ctx);
-    if (kept != LK_EMPTY)
+    if (kept != LK_EMPTY) {
         *thrown = lk_scope_escape(runtime, mark, kept);
-    else
+        lk_scope_close(runtime, runtime->length);
+    } else {
         lk_scope_close(runtime, mark);
+    }
     return threw;
 }

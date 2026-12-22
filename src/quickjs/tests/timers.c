@@ -11,6 +11,7 @@ static int handle;
 static int reported;
 static bool rust_throws;
 static bool module_is_missing;
+static bool error_cannot_be_made;
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -65,6 +66,27 @@ void Bun__reportUnhandledError(JSContext *context, LkValue error)
     reported++;
     give("reportedError", error);
     give("reportedContext", lk_own(context, JS_GetAsyncContext(context->rt)));
+}
+
+LkValue JSGlobalObject__tryTakeException(JSContext *context)
+{
+    if (!JS_HasException(context))
+        return LK_EMPTY;
+    JSValue cell = JS_NewObject(context);
+    JSValue value = JS_GetException(context);
+    JS_SetPropertyStr(context, cell, "cell", JS_TRUE);
+    JS_SetPropertyStr(context, cell, "value", value);
+    return lk_own(context, cell);
+}
+
+LkValue lk_exception_value(LkValue v)
+{
+    if (!lk_is_heap(v) || !JS_IsObject(lk_decode(v)))
+        return v;
+    JSValue marker = JS_GetPropertyStr(ctx, lk_decode(v), "cell");
+    bool is_cell = JS_IsBool(marker) && JS_VALUE_GET_BOOL(marker);
+    JS_FreeValue(ctx, marker);
+    return is_cell ? lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(v), "value")) : v;
 }
 
 void Bun__handleRejectedPromise(JSContext *context, LkValue promise, LkValue owner)
@@ -144,6 +166,8 @@ LkValue Bun__JSValue__call(JSContext *context, LkValue function, LkValue this_va
 
 JSValue lk_error_with_code(JSContext *context, const char *code, const char *message)
 {
+    if (error_cannot_be_made)
+        return JS_ThrowRangeError(context, "no error to be had");
     JSValue error = JS_NewError(context);
     JS_DefinePropertyValueStr(context, error, "message", JS_NewString(context, message), JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
     JS_DefinePropertyValueStr(context, error, "code", JS_NewString(context, code), JS_PROP_C_W_E);
@@ -245,6 +269,29 @@ static void schedules_immediates(void)
     rust_throws = false;
 }
 
+static void throws_what_stopped_the_error_from_being_made(void)
+{
+    error_cannot_be_made = true;
+    CHECK(holds("failure(() => setTimeout()) === 'RangeError - no error to be had'"));
+    CHECK(holds("failure(() => setImmediate(1)) === 'RangeError - no error to be had'"));
+    error_cannot_be_made = false;
+}
+
+static void throws_when_the_argument_list_cannot_be_made(void)
+{
+    js("lastKind = undefined;");
+    LkValue argv[] = { js("(() => {})"), js("1"), js("'a'"), js("'b'") };
+    LkCallFrame frame = { .ctx = ctx, .this_value = LK_UNDEFINED, .new_target = LK_UNDEFINED, .argc = 4, .argv = argv };
+    size_t limit = rt->malloc_state.malloc_limit;
+    JS_SetMemoryLimit(rt, 1);
+    LkValue result = timers_set_timeout(ctx, &frame);
+    JS_SetMemoryLimit(rt, limit);
+    CHECK(result == LK_EMPTY);
+    CHECK(JS_HasException(ctx));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    CHECK(holds("lastKind === undefined"));
+}
+
 static void clears(void)
 {
     CHECK(holds("clearTimeout(4), lastKind === 'clearTimeout' && lastId === 4"));
@@ -283,7 +330,7 @@ static void hands_on_what_is_thrown(void)
 {
     CHECK(holds("setTimeout(() => { throw new SyntaxError('boom') }), true"));
     CHECK(fire(NULL));
-    CHECK(reported == 1 && holds("reportedError.message === 'boom'"));
+    CHECK(reported == 1 && holds("reportedError.value.message === 'boom'"));
     LkValue thrown = LK_EMPTY;
     CHECK(fire(&thrown) && thrown != LK_EMPTY && reported == 1);
     give("thrownError", thrown);
@@ -294,6 +341,39 @@ static void hands_on_what_is_thrown(void)
     thrown = LK_EMPTY;
     CHECK(holds("setTimeout(() => {}), true"));
     CHECK(!fire(&thrown) && thrown == LK_EMPTY);
+    reported = 0;
+}
+
+static void reports_the_exception_and_hands_on_its_value(void)
+{
+    CHECK(holds("setTimeout(() => { throw new SyntaxError('framed') }), true"));
+    CHECK(fire(NULL));
+    CHECK(holds("reportedError.cell === true && reportedError.value.message === 'framed'"));
+    LkValue thrown = LK_EMPTY;
+    CHECK(fire(&thrown));
+    give("thrownError", thrown);
+    CHECK(holds("thrownError.cell === undefined && thrownError.constructor === SyntaxError && thrownError.message === 'framed'"));
+    CHECK(reported == 1);
+    reported = 0;
+}
+
+static void leaves_no_scope_open(void)
+{
+    uint32_t depth = runtime->depth;
+    CHECK(holds("setTimeout(() => { throw new Error('kept') }), true"));
+    LkValue thrown = LK_EMPTY;
+    CHECK(fire(&thrown));
+    CHECK(runtime->depth == depth);
+    collect();
+    give("thrownError", thrown);
+    CHECK(holds("thrownError.message === 'kept'"));
+    CHECK(fire(NULL));
+    CHECK(runtime->depth == depth);
+    CHECK(holds("setTimeout(() => {}), true"));
+    CHECK(!fire(&thrown));
+    CHECK(runtime->depth == depth);
+    CHECK(!fire(NULL));
+    CHECK(runtime->depth == depth);
     reported = 0;
 }
 
@@ -387,9 +467,13 @@ RUN_TESTS(
     { "the functions look like those of Bun", the_functions_look_like_those_of_bun },
     { "schedules timeouts and intervals", schedules_timeouts_and_intervals },
     { "schedules immediates", schedules_immediates },
+    { "throws what stopped the error from being made", throws_what_stopped_the_error_from_being_made },
+    { "throws when the argument list cannot be made", throws_when_the_argument_list_cannot_be_made },
     { "clears", clears },
     { "calls the callback with its arguments", calls_the_callback_with_its_arguments },
     { "hands on what is thrown", hands_on_what_is_thrown },
+    { "reports the exception and hands on its value", reports_the_exception_and_hands_on_its_value },
+    { "leaves no scope open", leaves_no_scope_open },
     { "resolves the promise of a sleep", resolves_the_promise_of_a_sleep },
     { "runs nothing when script is over", runs_nothing_when_script_is_over },
     { "takes a termination", takes_a_termination },
