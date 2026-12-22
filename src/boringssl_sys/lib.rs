@@ -3,6 +3,8 @@
 #![warn(unused_must_use)]
 pub mod boringssl;
 pub use boringssl::*;
+mod certificate;
+pub use certificate::*;
 
 use core::ptr::{NonNull, null, null_mut};
 

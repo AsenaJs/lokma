@@ -1,41 +1,22 @@
-//! Rust view of `Bun::JSSocketHandlers` (`src/jsc/bindings/JSSocketHandlers.cpp`):
-//! a GC-visited internal-fields cell holding a socket context's JS callbacks
-//! and its pending `Bun.connect` promise.
+//! The JS callbacks of a `Bun.listen` / `Bun.connect` socket context and its pending
+//! `Bun.connect` promise, in a cell of slots that no script can reach.
 //!
 //! The cell is what keeps those values alive. It is stored in the visited
 //! `handlers` slot of the listener's JS wrapper and of every socket's wrapper,
 //! so the callbacks live exactly as long as something that can still invoke
 //! them — no `gcProtect` bookkeeping to unbalance.
 
-use bun_jsc::{JSGlobalObject, JSValue, Strong};
+use bun_jsc::bindgen::JsHeap;
+use bun_jsc::{JSGlobalObject, JSValue, JsResult, Strong};
 
 unsafe extern "C" {
-    /// Allocates the cell with the 15 callback fields populated barrier-free
-    /// (the cell is not yet GC-visible); the promise field starts `undefined`.
-    safe fn Bun__SocketHandlers__create(
-        global: &JSGlobalObject,
-        callbacks: &[JSValue; CALLBACK_COUNT],
-    ) -> JSSocketHandlers;
-    safe fn Bun__SocketHandlers__getField(cell: JSSocketHandlers, field: Field) -> JSValue;
-    safe fn Bun__SocketHandlers__setField(
-        global: &JSGlobalObject,
-        cell: JSSocketHandlers,
-        field: Field,
-        value: JSValue,
-    );
-    /// Overwrites all 15 callback fields on a live cell with one trailing
-    /// write barrier.
-    safe fn Bun__SocketHandlers__setCallbacks(
-        global: &JSGlobalObject,
-        cell: JSSocketHandlers,
-        callbacks: &[JSValue; CALLBACK_COUNT],
-    );
+    safe fn JSC__JSCellButterfly__tryCreate(heap: &JsHeap<'_>, count: u32) -> JSValue;
+    fn JSC__JSCellButterfly__get(slots: JSValue, index: u32) -> JSValue;
+    fn JSC__JSCellButterfly__set(slots: JSValue, heap: &JsHeap<'_>, index: u32, value: JSValue);
 }
 
-/// A field of the cell. Discriminants are ABI shared with
-/// `Bun::JSSocketHandlers::Field` in `src/jsc/bindings/JSSocketHandlers.h`.
-/// An implementation detail of this module: callers name fields through the
-/// accessors below.
+/// A field of the cell. An implementation detail of this module: callers name fields through
+/// the accessors below.
 #[repr(u32)]
 #[derive(Clone, Copy)]
 enum Field {
@@ -58,11 +39,13 @@ enum Field {
     Promise,
 }
 
-/// Number of callback fields (everything before `Promise`). Matches
-/// `Bun::JSSocketHandlers::numberOfCallbacks`.
+/// Number of callback fields (everything before `Promise`).
 pub(crate) const CALLBACK_COUNT: usize = Field::Promise as usize;
 
-/// A `Bun::JSSocketHandlers` cell.
+const FIELD_COUNT: u32 = Field::Promise as u32 + 1;
+
+/// The cell. Only [`JSSocketHandlers::create`] makes one, so what it holds is a cell of
+/// `FIELD_COUNT` slots.
 ///
 /// Unrooted: a `JSSocketHandlers` is only valid while some JS wrapper holds it
 /// in a visited slot, or while a [`root`](Self::root) handle is alive. It is
@@ -90,10 +73,20 @@ macro_rules! callback_getters {
 }
 
 impl JSSocketHandlers {
-    /// Allocates the cell with `callbacks` stored via the barrier-free
-    /// early-init path. `JSValue::ZERO` entries are stored as `undefined`.
-    pub(crate) fn create(global: &JSGlobalObject, callbacks: &[JSValue; CALLBACK_COUNT]) -> Self {
-        Bun__SocketHandlers__create(global, callbacks)
+    /// Allocates the cell with `callbacks`. `JSValue::ZERO` entries are stored as
+    /// `undefined`, and so is the promise.
+    pub(crate) fn create(
+        global: &JSGlobalObject,
+        callbacks: &[JSValue; CALLBACK_COUNT],
+    ) -> JsResult<Self> {
+        let slots = JSC__JSCellButterfly__tryCreate(JsHeap::from_global(global), FIELD_COUNT);
+        if slots.is_empty() {
+            return Err(global.throw_out_of_memory());
+        }
+        let cell = Self(slots);
+        cell.set_callbacks(global, callbacks);
+        cell.set(global, Field::Promise, JSValue::ZERO);
+        Ok(cell)
     }
 
     /// The cell as a `JSValue`, to store in a wrapper's visited slot.
@@ -135,13 +128,15 @@ impl JSSocketHandlers {
 
     /// Replaces every callback on a live cell. `JSValue::ZERO` entries clear
     /// the field, so `socket.reload()` also drops callbacks the new options
-    /// omit. One write barrier for the whole batch.
+    /// omit.
     pub(crate) fn set_callbacks(
         self,
         global: &JSGlobalObject,
         callbacks: &[JSValue; CALLBACK_COUNT],
     ) {
-        Bun__SocketHandlers__setCallbacks(global, self, callbacks);
+        for (index, &value) in (0..).zip(callbacks) {
+            self.set_slot(global, index, value);
+        }
     }
 
     /// Drops the `open` callback: a client socket clears it after its first TLS
@@ -172,9 +167,12 @@ impl JSSocketHandlers {
 
     /// Reads a field. Unset fields (stored as `undefined`) read back as
     /// `JSValue::ZERO` so call sites keep their `is_empty()` checks.
+    ///
+    /// The `unsafe` read is in bounds: `self` is a cell of [`JSSocketHandlers::create`] and every
+    /// [`Field`] is below `FIELD_COUNT`.
     #[inline]
     fn get(self, field: Field) -> JSValue {
-        let value = Bun__SocketHandlers__getField(self, field);
+        let value = unsafe { JSC__JSCellButterfly__get(self.0, field as u32) };
         if value.is_undefined() {
             JSValue::ZERO
         } else {
@@ -185,11 +183,18 @@ impl JSSocketHandlers {
     /// Writes a field. `JSValue::ZERO` clears it.
     #[inline]
     fn set(self, global: &JSGlobalObject, field: Field, value: JSValue) {
+        self.set_slot(global, field as u32, value);
+    }
+
+    /// The `unsafe` write is to a cell of [`JSSocketHandlers::create`], and the two callers pass an
+    /// `index` below `FIELD_COUNT`.
+    #[inline]
+    fn set_slot(self, global: &JSGlobalObject, index: u32, value: JSValue) {
         let value = if value.is_empty() {
             JSValue::UNDEFINED
         } else {
             value
         };
-        Bun__SocketHandlers__setField(global, self, field, value);
+        unsafe { JSC__JSCellButterfly__set(self.0, JsHeap::from_global(global), index, value) };
     }
 }

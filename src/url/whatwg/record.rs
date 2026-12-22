@@ -1,4 +1,5 @@
 //! Where the parts of a serialized URL are.
+//! Derived from WebKit's `URL.h` and `URL.cpp`, Copyright (C) 2003-2025 Apple Inc., 2012 Research In Motion Limited (BSD-2-Clause, LICENSE.md).
 
 use bun_core::strings::CodeUnits;
 

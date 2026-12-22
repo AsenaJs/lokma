@@ -275,11 +275,11 @@ export default b.declarations(
   extendAll(["Buffer"], "Buffer", "internal/stream", "internal/streams/legacy", "internal/streams/readable"),
   extendAll(["NodeBufferModule", "Buffer"], "node:buffer"),
 
-  extendAll(["NodeFetch"], "node-fetch", ...nativeBindings("Cpp", "NodeFetch.cpp", "createNodeFetchInternalBinding")),
+  extendAll(["NodeFetch"], "node-fetch", ...nativeBindings("Bindgen", "fetch_bindings.bind.ts", "nodeFetch")),
 
   extendAll(
     ["Undici", "TlsSockets", "X509", "Tls", "Buffer"],
-    ...nativeBindings("Cpp", "Undici.cpp", "createUndiciInternalBinding"),
+    ...nativeBindings("Bindgen", "fetch_bindings.bind.ts", "undici"),
   ),
 
   extendAll(["NodeEvents"], "node:events"),
