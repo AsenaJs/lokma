@@ -76,11 +76,19 @@
 #define BUN_EXPORT JS_EXPORT
 
 #ifdef __cplusplus
+#include <cerrno>
+#include <climits>
+#include <cstdarg>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
+#include <utility>
 
 namespace Bun {
 [[noreturn]] NEVER_INLINE inline void reportFailedAssertion(const char* file, int line, const char* assertion)

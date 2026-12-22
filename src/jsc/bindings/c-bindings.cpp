@@ -246,6 +246,8 @@ extern "C" void windows_enable_stdio_inheritance()
 #if OS(LINUX)
 
 #include <linux/fs.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
 
 static inline void make_pos_h_l(unsigned long* pos_h, unsigned long* pos_l,
     off_t offset)

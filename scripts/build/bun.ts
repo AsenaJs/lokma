@@ -16,7 +16,7 @@ import { dirname, relative, resolve, sep } from "node:path";
 import type { Sources } from "../glob-sources.ts";
 import { binaryExpectations, exportList, shimExpectations, strippedExpectations } from "./binary-expectations.ts";
 import { emitCodegen, type CodegenOutputs } from "./codegen.ts";
-import { cc, cxx, link, pch, type PrecompiledHeader } from "./compile.ts";
+import { cc, cxx, engineStubs, link, pch, type LinkOpts, type PrecompiledHeader } from "./compile.ts";
 import { bunExeName, shouldStrip, type Config } from "./config.ts";
 import { generateDepVersionsHeader } from "./depVersionsHeader.ts";
 import { allDeps } from "./deps/index.ts";
@@ -27,6 +27,7 @@ import { jscPrograms, webkitEngineSources } from "./deps/webkit.ts";
 import { assert } from "./error.ts";
 import {
   bunIncludes,
+  computeDepFlags,
   computeFlags,
   computeTargetLinkFlags,
   exportListPath,
@@ -398,7 +399,7 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
   const depLink = lazyDepObjects(cfg, depObjects);
   const linkObjects = [...cxxObjects, ...cObjects, ...depLink.eager, ...rust.rlibs, ...windowsRes];
   const ldflags = [...flags.ldflags, ...systemLibs(cfg)];
-  const exe = link(n, cfg, exeName, linkObjects, {
+  const linkOptions: LinkOpts = {
     libs: depLibs,
     lazyObjects: depLink.lazy,
     flags: ldflags,
@@ -410,7 +411,12 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
     // Static scans: the deps' forbidden-symbol checks on the objects going
     // in, the smoke test on the executable coming out.
     validations: [...depChecks, ...postLinkChecks(cfg, exeName)],
-  });
+  };
+  if (cfg.engine === "quickjs") {
+    const stubs = engineStubs(n, cfg, linkObjects, linkOptions, sources.rust.filter(path => path.endsWith(".rs")));
+    linkObjects.push(cc(n, cfg, stubs, { flags: computeDepFlags(cfg).cflags }));
+  }
+  const exe = link(n, cfg, exeName, linkObjects, linkOptions);
 
   if (cfg.engine !== "quickjs") {
     emitJscPrograms(n, cfg, depsByName, rust, headersReady, builtinTableObjects, aotNativeTestObjects);

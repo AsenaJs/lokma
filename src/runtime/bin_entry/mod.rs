@@ -42,7 +42,9 @@ use bun_platform as _;
 
 // Likewise, for the allocator, for ICU and for what its hook calls.
 use bun_global_allocator as _;
+#[cfg(not(bun_engine_quickjs))]
 use bun_icu as _;
+#[cfg(not(bun_engine_quickjs))]
 use bun_icu_data as _;
 
 use bun_core::CStrRef;

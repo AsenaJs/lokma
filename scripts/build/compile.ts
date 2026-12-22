@@ -11,6 +11,7 @@ import { availableParallelism } from "node:os";
 import { basename, delimiter, dirname, extname, relative, resolve, sep } from "node:path";
 import { builtinUsesJson, removableFeaturesJson, trimDirectory, trimScript } from "./aot.ts";
 import { linksWithLld, type Config } from "./config.ts";
+import { missingFunctionsFile } from "./engine-stubs.ts";
 import { assert } from "./error.ts";
 import { btiScriptPath, usesBranchProtection } from "./flags.ts";
 import type { BuildNode, Graph, Rule } from "./graph.ts";
@@ -539,6 +540,36 @@ const trimReviewFiles = ["entry-points.txt", "requires.txt", "needs.txt", "group
  */
 export function link(n: Graph, cfg: Config, out: string, objects: string[], opts: LinkOpts): string {
   const absOut = resolve(cfg.buildDir, out + cfg.exeSuffix);
+  const edge = linkEdge(n, cfg, absOut, objects, opts);
+  if (opts.trimmable === true && cfg.trimmable) n.build<"link_trimmable">({ ...edge, rule: "link_trimmable" });
+  else n.build(edge);
+  return absOut;
+}
+
+export function engineStubs(n: Graph, cfg: Config, objects: string[], opts: LinkOpts, rustSources: string[]): string {
+  const source = resolve(cfg.buildDir, "engine-stubs.c");
+  const script = resolve(cfg.cwd, "scripts", "build", "engine-stubs.ts");
+  const report = resolve(cfg.buildDir, missingFunctionsFile);
+  const declarations = n.file(resolve(cfg.buildDir, "rust-sources.txt"), rustSources.map(path => `${path}\n`).join(""));
+  const q = (path: string) => quote(path, cfg.host.os === "windows");
+  n.rule("engine_stubs", {
+    command: `${cfg.jsRuntime} ${q(script)} generate $out ${q(report)} $out.probe ${q(declarations)} -- ${q(cfg.cxx)} @$out.rsp $lazy $ldflags -Wl,--warn-unresolved-symbols -Wl,--no-demangle -Wl,--strip-debug -Wl,--no-gdb-index`,
+    description: "look for functions without a counterpart",
+    responseFile: true,
+  });
+  const { trimmable: _, validations: _validations, linkerMapOutputs: _maps, ...probed } = opts;
+  const flags = opts.flags.filter(flag => !flag.startsWith("-Wl,-Map="));
+  const edge = linkEdge(n, cfg, source, objects, { ...probed, flags });
+  n.build<"engine_stubs">({
+    ...edge,
+    rule: "engine_stubs",
+    implicitOutputs: [report],
+    implicitInputs: [...(edge.implicitInputs ?? []), script, declarations],
+  });
+  return source;
+}
+
+function linkEdge(n: Graph, cfg: Config, absOut: string, objects: string[], opts: LinkOpts): BuildNode<"link"> {
   const trimmable = opts.trimmable === true && cfg.trimmable;
 
   // Linker maps are implicit outputs (not in $out)
@@ -564,9 +595,9 @@ export function link(n: Graph, cfg: Config, out: string, objects: string[], opts
     lazyInputs.push(rsp, ...lazy);
   }
 
-  const node: BuildNode = {
+  const node: BuildNode<"link"> = {
     outputs: [absOut],
-    rule: trimmable ? "link_trimmable" : "link",
+    rule: "link",
     inputs,
     vars,
   };
@@ -582,9 +613,7 @@ export function link(n: Graph, cfg: Config, out: string, objects: string[], opts
   ];
   if (opts.nice !== undefined) node.nice = opts.nice;
   if (opts.validations !== undefined && opts.validations.length > 0) node.validations = opts.validations;
-  n.build(node);
-
-  return absOut;
+  return node;
 }
 
 /**
