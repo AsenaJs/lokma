@@ -85,39 +85,49 @@ pub(super) fn alloc_unsafe(global: &JSGlobalObject, args: Args) -> JsResult<JSVa
     Ok(new.buffer)
 }
 
-fn string_byte_length(text: &bun_core::String, encoding: Encoding) -> usize {
+fn base64_byte_length(text: &bun_core::String) -> usize {
     let mut length = text.length();
-    if length == 0 {
-        return 0;
+    let is_padding = |i: usize| {
+        if text.is_8bit() {
+            text.latin1()[i] == b'='
+        } else {
+            text.utf16()[i] == u16::from(b'=')
+        }
+    };
+    if is_padding(length - 1) {
+        length -= 1;
+        if length > 1 && is_padding(length - 1) {
+            length -= 1;
+        }
     }
-    match encoding {
+    (length * 3) >> 2
+}
+
+fn utf8_byte_length(text: &bun_core::String) -> usize {
+    if text.is_8bit() {
+        strings::element_length_latin1_into_utf8(text.latin1())
+    } else {
+        strings::element_length_utf16_into_utf8(text.utf16())
+    }
+}
+
+/// `Buffer.byteLength` of a string. Only base64 and UTF-8 read the characters, so only they make the
+/// engine flatten a rope.
+fn string_byte_length(
+    global: &JSGlobalObject,
+    value: JSValue,
+    encoding: Encoding,
+) -> JsResult<usize> {
+    let string = value.to_js_string(global)?;
+    let length = string.length();
+    Ok(match encoding {
         Encoding::Ucs2 | Encoding::Utf16le => length * 2,
         Encoding::Latin1 | Encoding::Ascii | Encoding::Buffer => length,
         Encoding::Hex => length >> 1,
-        Encoding::Base64 | Encoding::Base64url => {
-            let is_padding = |i: usize| {
-                if text.is_8bit() {
-                    text.latin1()[i] == b'='
-                } else {
-                    text.utf16()[i] == u16::from(b'=')
-                }
-            };
-            if is_padding(length - 1) {
-                length -= 1;
-                if length > 1 && is_padding(length - 1) {
-                    length -= 1;
-                }
-            }
-            (length * 3) >> 2
-        }
-        Encoding::Utf8 => {
-            if text.is_8bit() {
-                strings::element_length_latin1_into_utf8(text.latin1())
-            } else {
-                strings::element_length_utf16_into_utf8(text.utf16())
-            }
-        }
-    }
+        Encoding::Base64 | Encoding::Base64url if length == 0 => 0,
+        Encoding::Base64 | Encoding::Base64url => base64_byte_length(&*string.view(global)?),
+        Encoding::Utf8 => utf8_byte_length(&*string.view(global)?),
+    })
 }
 
 pub(super) fn byte_length(global: &JSGlobalObject, args: Args) -> JsResult<JSValue> {
@@ -128,7 +138,7 @@ pub(super) fn byte_length(global: &JSGlobalObject, args: Args) -> JsResult<JSVal
         encoding = encoding_named(&name).unwrap_or(encoding);
     }
     let length = if value.is_string() {
-        string_byte_length(&*value.to_js_string_view(global)?, encoding)
+        string_byte_length(global, value, encoding)?
     } else if let Some(buffer) = value.as_array_buffer(global) {
         buffer.byte_len
     } else {
@@ -239,7 +249,33 @@ pub(super) fn concat(global: &JSGlobalObject, args: Args) -> JsResult<JSValue> {
         ))));
     }
 
-    let mut new = engine::uninitialized(global, length)?;
+    if length > available {
+        let buffer = engine::zeroed(global, length)?;
+        let mut view = view_now(global, buffer);
+        let target = view.byte_slice_mut();
+        for_each_piece(global, elements, count, length, |at, piece| {
+            target[at..at + piece.len()].copy_from_slice(piece);
+        })?;
+        Ok(buffer)
+    } else {
+        let mut new = engine::uninitialized(global, length)?;
+        let filled = for_each_piece(global, elements, count, length, |at, piece| {
+            new.write(at, piece);
+        })?;
+        new.zero_from(filled);
+        Ok(new.buffer)
+    }
+}
+
+/// Hands `put` the bytes of the first `count` elements and where each piece goes, up to `length`
+/// bytes in all. Returns how many bytes that were.
+fn for_each_piece(
+    global: &JSGlobalObject,
+    elements: JSValue,
+    count: u32,
+    length: usize,
+    mut put: impl FnMut(usize, &[u8]),
+) -> JsResult<usize> {
     let mut filled = 0;
     for i in 0..count {
         if filled == length {
@@ -249,12 +285,11 @@ pub(super) fn concat(global: &JSGlobalObject, args: Args) -> JsResult<JSValue> {
         if let Some(view) = view_of(global, element) {
             let source = view.byte_slice();
             let take = source.len().min(length - filled);
-            new.write(filled, &source[..take]);
+            put(filled, &source[..take]);
             filled += take;
         }
     }
-    new.zero_from(filled);
-    Ok(new.buffer)
+    Ok(filled)
 }
 
 pub(super) fn copy_bytes_from(global: &JSGlobalObject, args: Args) -> JsResult<JSValue> {
@@ -290,7 +325,7 @@ pub(super) fn copy_bytes_from(global: &JSGlobalObject, args: Args) -> JsResult<J
         let length = validate_integer(global, length_value, "length", 0.0, MAX_SAFE_INTEGER)?;
         end = end.min(offset + length);
     }
-    let element = view.byte_len / view.len;
+    let element = view.bytes_per_element().map_or(1, usize::from);
     let start = (offset as usize * element).min(bytes.len());
     let end = (end as usize * element).clamp(start, bytes.len());
     copy_of(global, &bytes[start..end])

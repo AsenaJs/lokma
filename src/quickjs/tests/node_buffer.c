@@ -194,6 +194,7 @@ static void allocates_buffers(void)
 
     CHECK(JSBuffer__bufferFromLength(ctx, -1) == LK_EMPTY);
     CHECK(threw("RangeError"));
+    CHECK(holds("thrown.code === 'ERR_OUT_OF_RANGE'"));
     CHECK(JSBuffer__bufferFromLength(ctx, (int64_t)INT32_MAX + 1) == LK_EMPTY);
     CHECK(threw("RangeError"));
     CHECK(JSBuffer__bufferUninitialized(ctx, SIZE_MAX, &bytes) == LK_EMPTY);
@@ -277,8 +278,11 @@ static void adopts_bytes(void)
     lk_scope_close(runtime, mark);
     collect();
     lk_scope_close(runtime, lk_scope_open(runtime));
+    CHECK(released == 1);
+    CHECK(released_context == &released);
     give_buffer("nothing", JSBuffer__bufferFromPointerAndLengthAndDeinit(ctx, bytes, 0, &released_context, count_release));
     CHECK(holds("nothing.length === 0 && Object.getPrototypeOf(nothing) === Buffer.prototype"));
+    CHECK(released == 2);
     CHECK(released_context == &released_context);
 
     mark = lk_scope_open(runtime);
@@ -318,6 +322,38 @@ static void each_realm_has_its_own(void)
     CHECK(lk_node_buffer_string_decoder(other) != lk_node_buffer_string_decoder(ctx));
     lk_scope_close(runtime, mark);
     lk_context_destroy(other);
+}
+
+static void *registers_after_a_failure(void *seen)
+{
+    JSRuntime *small = lk_runtime_create(NULL);
+    LkRuntime *small_runtime = lk_runtime_of(small);
+    JSContext *other = lk_context_create(small, NULL);
+    size_t mark = lk_scope_open(small_runtime);
+    double max = JSBuffer__inspectMaxBytes(other);
+    while (small->js_class_id_alloc < small->class_count) {
+        JSClassID spent = 0;
+        JS_NewClassID(small, &spent);
+    }
+    JS_SetMemoryLimit(small, 1);
+    bool refused = JSBuffer__prototype(other) == LK_EMPTY;
+    bool thrown = JS_HasException(other);
+    JS_SetMemoryLimit(small, 0);
+    JS_FreeValue(other, JS_GetException(other));
+    bool made = JSBuffer__prototype(other) != LK_EMPTY && !JS_HasException(other);
+    lk_scope_close(small_runtime, mark);
+    lk_context_destroy(other);
+    bool gone = lk_runtime_destroy(small) == 0;
+    *(bool *)seen = max == 50 && refused && thrown && made && gone;
+    return NULL;
+}
+
+static void a_failed_registration_can_be_tried_again(void)
+{
+    bool good = false;
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, registers_after_a_failure, &good) == 0 && pthread_join(thread, NULL) == 0);
+    CHECK(good);
 }
 
 static void is_array_looks_through_proxies(void)
@@ -449,6 +485,7 @@ RUN_TESTS({ "the prototype is that of node", the_prototype_is_that_of_node },
     { "adopts bytes", adopts_bytes },
     { "tells buffers from the rest", tells_buffers_from_the_rest },
     { "each realm has its own", each_realm_has_its_own },
+    { "a failed registration can be tried again", a_failed_registration_can_be_tried_again },
     { "isArray looks through proxies", is_array_looks_through_proxies },
     { "lists own properties", lists_own_properties },
     { "names encodings", names_encodings },

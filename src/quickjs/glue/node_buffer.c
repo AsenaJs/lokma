@@ -416,9 +416,13 @@ static bool node_buffer_build(JSContext *ctx, NodeBufferRealm *realm)
     NodeBufferRuntime *state = node_buffer_runtime(ctx->rt);
     if (!state->prototype_class) {
         JSClassDef definition = { .class_name = "Object" };
-        JS_NewClassID(ctx->rt, &state->prototype_class);
-        if (JS_NewClass(ctx->rt, state->prototype_class, &definition) < 0)
+        JSClassID id = 0;
+        JS_NewClassID(ctx->rt, &id);
+        if (JS_NewClass(ctx->rt, id, &definition) < 0) {
+            JS_ThrowOutOfMemory(ctx);
             return false;
+        }
+        state->prototype_class = id;
     }
 
     JSValueConst uint8_prototype = ctx->class_proto[JS_CLASS_UINT8_ARRAY];
@@ -552,7 +556,10 @@ LkValue JSBuffer__bufferFromLength(JSContext *ctx, int64_t length)
     if (length < 0) {
         JS_ThrowRangeError(ctx, "Invalid array length");
         JSValue error = JS_GetException(ctx);
-        JS_DefinePropertyValueStr(ctx, error, "code", JS_NewString(ctx, "ERR_OUT_OF_RANGE"), JS_PROP_C_W_E);
+        if (!node_buffer_define(ctx, error, "code", JS_NewString(ctx, "ERR_OUT_OF_RANGE"), JS_PROP_C_W_E)) {
+            JS_FreeValue(ctx, error);
+            return LK_EMPTY;
+        }
         JS_Throw(ctx, error);
         return LK_EMPTY;
     }

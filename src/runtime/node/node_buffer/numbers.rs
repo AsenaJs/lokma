@@ -60,7 +60,7 @@ macro_rules! scalar {
 
 /// The bytes may be any NaN, and a JavaScript number must be the canonical one.
 fn number(value: f64) -> JSValue {
-    JSValue::js_number(if value.is_nan() { f64::NAN } else { value })
+    JSValue::js_number(JSValue::purify_nan(value))
 }
 
 scalar! {
