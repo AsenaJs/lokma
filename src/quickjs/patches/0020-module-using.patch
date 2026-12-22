@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -29724,10 +29724,23 @@
+@@ -29732,10 +29732,23 @@
                  goto var_error;
              }
              int using_method_idx = -1;
@@ -25,7 +25,7 @@
              if (tok == TOK_USING) {
                  /* Allocate a paired hidden local for the cached dispose
                     method. Must be allocated immediately after the value
-@@ -29799,6 +29812,11 @@
+@@ -29807,6 +29820,11 @@
                          // variables have the same name
                          emit_op(s, OP_put_loc);
                          emit_u16(s, using_method_idx);
