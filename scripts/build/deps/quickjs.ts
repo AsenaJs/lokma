@@ -1,12 +1,22 @@
 import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Config } from "../config.ts";
-import type { Dependency } from "../source.ts";
+import { defineFlag, depBuildDir, groupCompileFlags, type Dependency } from "../source.ts";
 import { boringssl } from "./boringssl.ts";
 import { lolhtml } from "./lolhtml.ts";
 import { tinycc } from "./tinycc.ts";
 
 const directory = "src/quickjs";
+
+export function flagsOfGeneratedC(cfg: Config): string[] {
+  const includes = [".", cfg.codegenDir, depBuildDir(cfg, "quickjs")];
+  const defines = Object.entries(definesOf(cfg)).map(([name, value]) => defineFlag(name, value));
+  return groupCompileFlags(cfg, resolve(cfg.cwd, directory), { includes, cflags: ["-funsigned-char", ...defines] }).c;
+}
+
+export function unitsOfEngine(cfg: Config): string[] {
+  return ["lokma.c", "regexp.c"].map(name => resolve(cfg.cwd, directory, name));
+}
 
 function includesOfUnits(cfg: Config): string {
   return readdirSync(resolve(cfg.cwd, directory, "glue"))
@@ -26,6 +36,15 @@ function versionsOfDependencies(cfg: Config): Record<string, string> {
   return versions;
 }
 
+function definesOf(cfg: Config): Record<string, string | number | true> {
+  return {
+    _GNU_SOURCE: true,
+    ...versionsOfDependencies(cfg),
+    ...(cfg.debug ? { BUN_DEBUG: 1 } : {}),
+    ...(cfg.windows ? { WIN32_LEAN_AND_MEAN: true, _WIN32_WINNT: 0x0601 } : {}),
+  };
+}
+
 export const quickjs: Dependency = {
   name: "quickjs",
   enabled: cfg => cfg.engine === "quickjs",
@@ -34,15 +53,14 @@ export const quickjs: Dependency = {
 
   build: cfg => ({
     kind: "direct",
-    sources: ["lokma.c", ...["dtoa.c", "libregexp.c", "libunicode.c"].map(name => join("engine", name))],
-    includes: ["."],
+    sources: [
+      { path: "lokma.c", implicitInputs: [join(cfg.codegenDir, "ErrorCode.generated.h")] },
+      "regexp.c",
+      ...["dtoa.c", "libregexp.c", "libunicode.c"].map(name => join("engine", name)),
+    ],
+    includes: [".", cfg.codegenDir],
     headers: { "units.h": includesOfUnits(cfg) },
-    defines: {
-      _GNU_SOURCE: true,
-      ...versionsOfDependencies(cfg),
-      ...(cfg.debug ? { BUN_DEBUG: 1 } : {}),
-      ...(cfg.windows ? { WIN32_LEAN_AND_MEAN: true, _WIN32_WINNT: 0x0601 } : {}),
-    },
+    defines: definesOf(cfg),
     cflags: ["-funsigned-char", "-w"],
   }),
 

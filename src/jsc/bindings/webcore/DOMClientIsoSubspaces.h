@@ -52,7 +52,6 @@ public:
     GCClient::IsoSubspace* m_clientSubspaceForBunInspectorConnection { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSNextTickQueue { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSModuleGraph { nullptr };
-    GCClient::IsoSubspace* m_clientSubspaceForJSSocketHandlers { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSDiffieHellman { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSDiffieHellmanGroup { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSECDH { nullptr };
@@ -66,7 +65,6 @@ public:
     GCClient::IsoSubspace* m_clientSubspaceForV8GlobalInternals { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForFunctionTemplate { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForV8Function { nullptr };
-    GCClient::IsoSubspace* m_clientSubspaceForJSNodeHTTPServerSocket { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSX509Certificate { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForWasmStreamingCompiler { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSWebView { nullptr };
@@ -134,6 +132,5 @@ public:
     GCClient::IsoSubspace* m_clientSubspaceForJSPublicKeyObject { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSPrivateKeyObject { nullptr };
 
-    GCClient::IsoSubspace* m_clientSubspaceForJSConnectionsList { nullptr };
 };
 } // namespace WebCore

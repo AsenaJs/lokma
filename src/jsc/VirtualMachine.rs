@@ -5282,6 +5282,7 @@ impl VirtualMachine {
             // node:quic events into the dead realm.
             if !shares_global {
                 rare.node_quic_callbacks.clear();
+                rare.diagnostics_hooks.clear();
                 // The next file's `node:tls` starts from the stock defaults, so native clients must too.
                 let had_ca = rare.tls_default_ca.take().is_some();
                 let had_ciphers = rare.tls_default_ciphers.take().is_some();

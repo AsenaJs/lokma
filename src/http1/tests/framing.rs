@@ -1,7 +1,9 @@
+#![feature(core_io_borrowed_buf)]
 use bun_http1::{ChunkedDecoder, Error, HeadOptions, ResponseParser};
 
 mod message;
 mod request;
+mod response_head;
 
 #[bun_core::define_linked(bun_alloc)]
 fn __bun_crash_handler_out_of_memory() -> ! {

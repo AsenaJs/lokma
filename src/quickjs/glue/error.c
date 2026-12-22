@@ -1226,6 +1226,35 @@ static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value
     return JS_UNDEFINED;
 }
 
+/// The first `kept_count` frames of `kept` and then those of `appended`, together at most `limit`. What it knows of a syntax error
+/// comes from `kept`.
+static JSValue error_trace_join(JSContext *ctx, const ErrorTrace *kept, size_t kept_count, const ErrorTrace *appended, size_t limit)
+{
+    size_t count = kept_count + appended->count;
+    if (count > limit)
+        count = limit;
+    ErrorTrace *joined = js_mallocz(ctx, sizeof(*joined) + sizeof(ErrorFrame) * count);
+    if (!joined)
+        return JS_EXCEPTION;
+    joined->thrown = JS_UNDEFINED;
+    joined->parsed_file = JS_UNDEFINED;
+    JSValue holder = JS_NewObjectProtoClass(ctx, JS_NULL, error_runtime(ctx->rt)->trace_class);
+    if (JS_IsException(holder)) {
+        js_free(ctx, joined);
+        return holder;
+    }
+    joined->parsed_file = js_dup(kept->parsed_file);
+    joined->parsed_line = kept->parsed_line;
+    joined->parsed_column = kept->parsed_column;
+    for (; joined->count < count; joined->count++) {
+        ErrorFrame frame = joined->count < kept_count ? kept->frames[joined->count] : appended->frames[joined->count - kept_count];
+        js_dup(frame.function);
+        joined->frames[joined->count] = frame;
+    }
+    JS_SetOpaque(holder, joined);
+    return holder;
+}
+
 static JSValue error_append_stack_trace(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     JSObject *source = error_object(argv[0]);
@@ -1233,28 +1262,14 @@ static JSValue error_append_stack_trace(JSContext *ctx, JSValueConst this_value,
     if (!source || !destination)
         return JS_ThrowTypeError(ctx, "First & second argument must be an Error object");
     ErrorTrace *appended = error_trace_of(ctx->rt, source->u.object_data);
-    ErrorTrace *kept = error_trace_of(ctx->rt, destination->u.object_data);
+    const ErrorTrace *kept = error_trace_of(ctx->rt, destination->u.object_data);
     if (source == destination || !kept || !appended)
         return JS_UNDEFINED;
-    JSValue holder = error_trace_create(ctx, (ErrorWalk){ 0 }, 0);
+    JSValue holder = error_trace_join(ctx, kept, kept->count, appended, SIZE_MAX);
     if (JS_IsException(holder))
         return holder;
-    ErrorTrace *joined = js_mallocz(ctx, sizeof(*joined) + sizeof(ErrorFrame) * (kept->count + appended->count));
-    if (!joined) {
-        JS_FreeValue(ctx, holder);
-        return JS_EXCEPTION;
-    }
-    joined->thrown = JS_UNDEFINED;
-    joined->parsed_file = js_dup(kept->parsed_file);
-    joined->parsed_line = kept->parsed_line;
-    joined->parsed_column = kept->parsed_column;
-    joined->count = kept->count + appended->count;
-    memcpy(joined->frames, kept->frames, sizeof(ErrorFrame) * kept->count);
-    memcpy(joined->frames + kept->count, appended->frames, sizeof(ErrorFrame) * appended->count);
-    kept->count = 0;
-    appended->count = 0;
-    js_free(ctx, error_trace_of(ctx->rt, holder));
-    JS_SetOpaque(holder, joined);
+    while (appended->count)
+        JS_FreeValue(ctx, appended->frames[--appended->count].function);
     error_set_trace(ctx, argv[1], holder, true);
     return JS_UNDEFINED;
 }
@@ -2262,6 +2277,21 @@ static bool error_append_inspected(StringBuffer *text, LkValue value, bool quote
         return false;
     string_buffer_concat_value_free(text, string);
     return true;
+}
+
+/// `value` as `Bun::JSValueToStringSafe` writes it into a message, a string without quotes: a function by its name,
+/// an object by what util.inspect gives in one line. JS_EXCEPTION: an exception is pending.
+JSValue lk_error_inspected(JSContext *ctx, LkValue value)
+{
+    if (JS_IsNumber(lk_decode(value)))
+        return JS_ToString(ctx, lk_decode(value));
+    StringBuffer text;
+    string_buffer_init(ctx, &text, 32);
+    if (!error_append_inspected(&text, value, false)) {
+        string_buffer_free(&text);
+        return JS_EXCEPTION;
+    }
+    return string_buffer_end(&text);
 }
 
 static bool error_append_string_type(StringBuffer *text, LkValue value)
@@ -3609,6 +3639,19 @@ void ZigException__collectSourceLines(LkValue value, JSContext *ctx, ErrorZigExc
         error_fill_from_value(ctx, error_unwrap(value), to);
 }
 
+/// Where a frame is in the program's own file. `to` holds nothing yet.
+static void error_locate(JSContext *ctx, const ErrorFrame *frame, ErrorZigFrame *to)
+{
+    int line, column;
+    error_position_of(ctx, frame, &line, &column);
+    JSValue file = error_file_of(ctx, frame);
+    to->source_url = error_text_for_rust(ctx, file);
+    to->position = (ErrorZigPosition){ line - 1, column - 1, 0 };
+    JS_FreeValue(ctx, file);
+    if (to->source_url.tag != LK_BUN_STRING_EMPTY)
+        Bun__remapStackFramePositions(lk_context(ctx)->bun_vm, to, 1);
+}
+
 typedef bool ErrorSkipFile(JSContext *ctx, JSAtom file);
 
 /// The innermost frame of JavaScript, in the program's own file. False if none is running.
@@ -3620,14 +3663,7 @@ static bool error_caller(JSContext *ctx, ErrorSkipFile *skips, ErrorZigFrame *to
         if (!code || !frame->cur_pc || code->line_num <= 0 || (skips && skips(ctx, code->filename)))
             continue;
         ErrorFrame found = { .function = frame->cur_func, .pc = frame->cur_pc - code->byte_code_buf - 1, .has_position = true };
-        int line, column;
-        error_position_of(ctx, &found, &line, &column);
-        JSValue file = error_file_of(ctx, &found);
-        to->source_url = error_text_for_rust(ctx, file);
-        to->position = (ErrorZigPosition){ line - 1, column - 1, 0 };
-        JS_FreeValue(ctx, file);
-        if (to->source_url.tag != LK_BUN_STRING_EMPTY)
-            Bun__remapStackFramePositions(lk_context(ctx)->bun_vm, to, 1);
+        error_locate(ctx, &found, to);
         return true;
     }
     return false;
@@ -3660,6 +3696,65 @@ unsigned JSC__JSGlobalObject__getCallerLineNumber(JSContext *ctx)
     bool is_found = error_caller(ctx, error_is_bun_file, &frame);
     error_drop_bun_string(&frame.source_url);
     return is_found ? frame.position.line + 1 : 0;
+}
+
+/// The stack at this point, in the cell of an exception: its frames stay when the text of an error's stack is made. Undefined if
+/// there is no memory for it.
+LkValue ExpectDeferred__captureCallSite(JSContext *ctx)
+{
+    JSValue holder = error_trace_create(ctx, error_walk_here(ctx, false), ERROR_THROW_LIMIT);
+    JSValue cell = JS_IsException(holder) ? JS_EXCEPTION : error_exception_create(ctx, JS_UNDEFINED, holder);
+    JS_FreeValue(ctx, holder);
+    if (!JS_IsException(cell))
+        return lk_own(ctx, cell);
+    error_drop_pending(ctx);
+    return LK_UNDEFINED;
+}
+
+static const ErrorTrace *error_trace_of_call_site(JSContext *ctx, LkValue call_site)
+{
+    LkInstance *cell = error_exception_of(call_site);
+    return cell ? error_trace_of(ctx->rt, cell->slots[ERROR_EXCEPTION_TRACE]) : NULL;
+}
+
+/// Gives `error` the stack it would have if the matcher had thrown at `call_site`: its own frames up to the outermost one of the
+/// matcher, then those of the call. An error whose stack was read already keeps it.
+void ExpectDeferred__continueStackAt(JSContext *ctx, LkValue error, LkValue call_site)
+{
+    JSObject *object = error_object(lk_decode(error));
+    const ErrorTrace *thrown = object ? error_trace_of(ctx->rt, object->u.object_data) : NULL;
+    const ErrorTrace *called = error_trace_of_call_site(ctx, call_site);
+    if (!thrown || !called)
+        return;
+    size_t inside_matcher = 0;
+    for (uint32_t i = 0; i < thrown->count; i++)
+        if (thrown->frames[i].has_position && !thrown->frames[i].is_async)
+            inside_matcher = i + 1;
+    size_t limit;
+    if (!error_stack_limit(ctx, &limit))
+        limit = 0;
+    JSValue holder = error_trace_join(ctx, thrown, inside_matcher, called, limit);
+    if (JS_IsException(holder))
+        error_drop_pending(ctx);
+    else
+        error_set_trace(ctx, lk_decode(error), holder, false);
+}
+
+/// The innermost place in the program's own files. Nothing is written if there is none.
+void ExpectDeferred__location(JSContext *ctx, LkValue call_site, BunString *source_url, unsigned *line, unsigned *column)
+{
+    const ErrorTrace *called = error_trace_of_call_site(ctx, call_site);
+    for (uint32_t i = 0; called && i < called->count; i++) {
+        const ErrorFrame *frame = &called->frames[i];
+        if (!frame->has_position || error_is_bun_file(ctx, JS_GetFunctionBytecode(frame->function)->filename))
+            continue;
+        ErrorZigFrame found = error_zig_frame_empty();
+        error_locate(ctx, frame, &found);
+        error_replace_bun_string(source_url, found.source_url);
+        *line = found.position.line + 1;
+        *column = found.position.column + 1;
+        return;
+    }
 }
 
 /// The text lives until the next call on this thread.

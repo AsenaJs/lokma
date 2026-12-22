@@ -9,6 +9,7 @@
 | `builtins.h` | The table of the modules and functions of `src/js`, and the names that they share with native code |
 | `realm.h` | What the realm offers to other units (`glue/vm.c`): the objects it makes once, and properties that are made at the first read |
 | `glue/<unit>.c` | The C functions that Rust calls, one file per unit. `strong.c` is the example |
+| `bindgen.h` | What the generated bindings call, on top of `lokma.h`. `glue/bindgen.c` implements it |
 | `tests/<unit>.c` | The tests of a unit, on `harness.h` |
 | `lokma.c` | One translation unit out of all of the above. It includes `units.h`, which the build writes from the files in `glue/` |
 
@@ -36,6 +37,19 @@ There is one engine instance per thread. Its end closes every scope that is stil
 `glue/process.c` makes it, over the functions of `src/jsc/process.rs` and `src/runtime/node/node_process*.rs`. An object has one class, and `process` needs two things that a class gives: it is an instance of the native `EventEmitter`, and its properties are made at the first read. So it is the instance, and the lazy properties are on a second object that script never gets. The class of `EventEmitter` has exotic methods that pass every question about an own property on to that object. Its other instances behave as without them.
 
 A property whose maker throws is reported and `undefined` from then on, as with JavaScriptCore. `process.versions` names neither `webkit` nor `icu` and `unicode`.
+## Generated bindings
+
+`src/codegen/bindgen.ts --engine=quickjs` writes `Generated<Namespace>.c` and `.h` for each `*.bind.ts`, and `GeneratedBindings+Tables.c` for all of them. The Rust that it writes is the one for JavaScriptCore, but for how a method finds its struct (`bindgen::address_in_object`). The C sees `lokma.h`, `bindgen.h` and the names of the private symbols in `builtins.h`, and is compiled apart from the engine.
+
+- A function of a schema is `bindgen_<Namespace>_js<Name>`, or its `export` name. `js2native_bindgen_<file>_<name>` is what `$bindgen` gives.
+- The constructor of a class is `get<Name>Constructor`, the name that `glue/vm.c` calls. Every `static` name starts with `bindgen_<Namespace>_`, so all generated files can be one translation unit.
+- An instance is one block: the `LkInstance`, the internal fields, then the struct, or the pointer to it for a `refCounted` class. The generated Rust counts its offsets from `Bun__Bindgen__cellMemory`. The first word there is the handle of the object, and stays when the object is gone.
+- Where JavaScriptCore passes a `Structure*`, the prototype is passed. `LK_EMPTY` is the one of the class.
+- The ids of the classes are a block in each engine instance, taken at the first use, so an index means the same class in every thread.
+- UTF-8 and copied bytes for an argument live in the pool, until the call returns.
+- `ignoresAssignment` shows a setter in the property descriptor. The engine has no accessor without a setter that takes an assignment in silence.
+
+`src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table. It refuses a table with a row that no lazy property makes, such as a constructor or a `CustomAccessor`: 5 of the 10 tables convert.
 
 ## Bun's own modules
 
@@ -106,6 +120,41 @@ Generated Rust finds the native part and the fields of an object by their offset
 
 Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
 
+## Web streams
+
+ReadableStream, WritableStream and TransformStream are JavaScript, `src/js/internal/webstreams`. A build with JavaScriptCore leaves these modules out, its streams are C++. `glue/streams.c` has what JavaScript cannot do and what native code asks.
+
+| Module                                | Content                                                                                          |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `shared`                              | Promises, buffers, queues, dictionaries, `createBrand` and `defineInterface`                     |
+| `readable`                            | The stream, the default controller and the default reader. Loads the others when they are needed |
+| `bytes`, `tee`, `pipe`, `iterate`     | Byte streams and BYOB, `tee()`, `pipeTo()`, `for await` and `ReadableStream.from()`              |
+| `writable`, `transform`, `strategies` | The other classes                                                                                |
+| `text`                                | `textStream()` of a body                                                                         |
+| `node`                                | `$webStreamClosedPromise`, `$webStreamControllerError`                                           |
+
+- A public object has an internal part, and the algorithms know only internal parts: `readableBrand.of(value)` gives it, `stream.facade` is the way back and makes the public object at the first use. A stream that no program sees has none.
+- A controller calls an object with `pull` and `cancel` (`SourceAlgorithms`), `write`, `close` and `abort` (`SinkAlgorithms`) or `transform`, `flush` and `cancel` (`TransformAlgorithms`). A new kind of source is a new class with these methods, `createStream` makes a stream of it.
+- A stream that starts at its first use has a `lazySource`. `isLockedWithoutReader` is the lock of native code that reads without a reader. `bodyFacts` are those of Rust.
+- `lk_streams_export(ctx, "internal:webstreams/readable", "readableBrand")` gives C what a module exports.
+
+`bun src/quickjs/tests/streams/run.ts` runs the web platform tests of `test/js/third_party/wpt-streams` in the engine, compares what a program sees of the classes with the bun that runs the script, and runs the tests of `tests/streams/own`.
+## Plugins of the bundler
+
+`glue/bundler_plugin.c` is the native side of src/js/builtins/BundlerPlugin.ts, for `Bun.build()`, `Bun.serve()` and Bake.
+
+- The bundle threads run the filters. A filter is compiled again by `regexp.c`, without anything of the engine, and the lists are not changed any more after `JSBundlerPlugin__freezeFilters`, so there is no lock. These functions must not touch a reference count.
+- A request gets a number and is answered once: by the plugin, with the error that it threw, or as cancelled.
+- `lk_napi_external_value` of the unit napi reads the pointers of `onBeforeParse`.
+
+## Equality, matchers and snapshots
+
+`glue/test_runner.c` has what `bun:test` asks of the engine: deep equality, `toMatchObject`, the built-in matchers, the walk over the properties of a snapshot. `Bun.deepEquals`, `Bun.deepMatch` and `assert.deepStrictEqual` are the same comparison with other rules, so `functionBunDeepEquals`, `functionBunDeepMatch`, `JSC__JSValue__strictDeepEquals` and `Bun__deepEqualsNodeStrict` are there too.
+
+- An answer below zero means that an exception is pending. A comparison that threw is never "different".
+- Two objects whose shapes list only data properties are compared by those alone. As soon as one has an accessor, an index or a property that is made late, the enumerable names of the prototypes count as well. This is what JavaScriptCore does, and tests depend on it.
+- The values that are compared are collected first, because comparing runs code of the program.
+- `lk_mock_is_state` (unit `test-mock`) and `lk_crypto_keys_equal` (unit `crypto-key`) are asked about objects whose content is no property.
 ## Structured clone
 
 `src/jsc/webcore/structured_clone/` is the same code for both engines: it writes the same bytes and asks the engine through the functions of the units.
@@ -115,12 +164,26 @@ Promises that native code makes have no resolving functions. While one is pendin
 - Each loop over members has a scope per item. What is needed longer is in a `MarkedList`, and the result of a read leaves through the scope of `Deserializer::run`.
 - There is no `WebAssembly`, so its attachments do not exist under `cfg(bun_engine_quickjs)`.
 
+## Plugins
+
+`glue/plugins.c` keeps what `Bun.plugin()` registers: the state of a realm, which does not exist before the first plugin. `plugins.h` is what other units call.
+
+- The loader asks `lk_plugin_load` for every module that is no builtin. The resolver asks `Bun__runOnResolvePlugins` and `Bun__resolveVirtualModule`.
+- A hook holds the compiled program of its filter, not the `RegExp` object. So `lastIndex`, `compile()` and an overwritten `exec` change nothing.
+- An `onLoad()` callback may give a promise. The import then gets a promise of ours, which asks the callbacks that are left if that one gives nothing.
+- `lk_plugins_resolve_statement` tells `onResolve()` whether an `import` statement or `import()` asks. The loader sets it around the resolver.
+- `build.module()` for a loaded name evicts the importers only in `bun test`, as in Bun.
+
 ## Tests
 
 ```sh
 src/quickjs/tests/run.sh --quick <unit>   # address sanitizer, 2 seconds
 src/quickjs/tests/run.sh <unit>           # address and undefined behaviour, then a collection at every allocation
 ```
+
+A test with a folder `tests/<unit>/` has it on the include path. Its `prepare.ts` runs first and writes files to include.
+
+`tests/bindgen.c` runs `test/internal/bindgen.test.ts` as it is, on the generated C and on `src/jsc/bindgen_test.rs` written in C. `tests/bindgen/not-applicable.ts` lists the cases that need more than the engine.
 
 ```sh
 bun src/quickjs/tests/builtins/run.ts     # compiles every module of src/js, runs some of them, compares with the stock bun

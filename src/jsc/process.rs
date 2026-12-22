@@ -8,6 +8,7 @@ use core::ffi::c_int;
 use bun_core::{EncodedSlice, String as BunString};
 
 use crate::bindgen::{self, Callable, JsHeap, JsLocal, JsPayload as _, JsScope, JsWrapper, Maybe};
+use crate::diagnostics_channel::{self, DiagnosticsHook};
 use crate::generated_bindgen::process::js_ProcessState as js;
 use crate::js_function::{CreateJSFunctionOptions, ImplementationVisibility};
 use crate::process_signals;
@@ -84,11 +85,12 @@ pub fn environment_object<'a>(cx: &mut JsScope<'a>) -> JsResult<JsLocal<'a>> {
 }
 
 /// What `node:diagnostics_channel` hears of `process.execve()` with, while the channel of that name has a subscriber
+///
+/// The `unsafe` use of the global object only looks up a value, which runs no JavaScript.
 pub fn hook_of_execve<'a>(heap: &JsHeap<'a>) -> Option<JsLocal<'a, JSObject>> {
-    unsafe extern "C" {
-        safe fn Bun__DiagnosticsHook__processExecve<'a>(heap: &JsHeap<'a>) -> Maybe<'a, JSObject>;
-    }
-    Bun__DiagnosticsHook__processExecve(heap).get()
+    let global = unsafe { heap.default_realm().global() };
+    let hook = diagnostics_channel::hook(global, DiagnosticsHook::ProcessExecve)?;
+    JsLocal::new(heap, hook).downcast()
 }
 
 fn state<'a>(heap: &JsHeap<'a>) -> State<'a> {

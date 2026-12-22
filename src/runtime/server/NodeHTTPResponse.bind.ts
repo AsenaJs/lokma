@@ -112,3 +112,43 @@ export const NodeHTTPResponse = b.class({
 const reaction = { args: { value: b.any, context: NodeHTTPResponse.withValue }, capability: "js" } as const;
 export const onResolve = b.fn({ ...reaction, export: "Bun__NodeHTTPRequest__onResolve" });
 export const onReject = b.fn({ ...reaction, export: "Bun__NodeHTTPRequest__onReject" });
+
+const onSocket = { capability: "js", enumerable: false, invalidThis: "undefined" } as const;
+const socketFlag = { getter: b.bool, invalidThis: "undefined" } as const;
+
+/** One connection of a `node:http` server: `kHandle` of the server's sockets in `src/js/node/_http_server.ts`. */
+export const NodeHTTPServerSocket = b.class({
+  rustPath: "crate::server::NodeHTTPServerSocket",
+  refCounted: true,
+  finalize: true,
+  thisValue: "this_value",
+  configurable: true,
+  types: [table.exactType("$Node.NodeHTTPServerSocket"), table.exactType("$Bindgen.NodeHTTPServerSocket")],
+  internalFields: ["callback", "duplexStream", "currentResponse"],
+  proto: {
+    /** With `(socket, head)` when the connection has left HTTP behind the body of an Upgrade request: it is open then. */
+    onclose: { getter: b.any, setter: { capability: "js" }, passThis: true },
+    closed: socketFlag,
+    response: { getter: b.any, passThis: true, invalidThis: "undefined" },
+    duplex: { getter: b.any, setter: { capability: "js" }, passThis: true },
+    close: { ...onSocket, rustName: "do_close" },
+    leaveHttpAfterBody: onSocket,
+    setRawReads: { ...onSocket, args: { enabled: b.any } },
+    isRequestTimedOut: {
+      ...onSocket,
+      args: { headersTimeout: b.f64.loose, requestTimeout: b.f64.loose },
+      returns: b.bool,
+    },
+    stopParsing: onSocket,
+    detachParser: { ...onSocket, args: { restOfReadTaken: b.any }, length: 0 },
+    detachParserAfterRead: onSocket,
+    finishParsing: { ...onSocket, returns: b.bool },
+    closeIfIdle: { ...onSocket, returns: b.bool },
+    copyAccessors: { ...onSocket, args: { to: b.any, from: b.any }, throws: true, uses: { to: [table.everything] } },
+    closeError: { getter: b.any, capability: "js", invalidThis: "undefined" },
+    peerEnded: socketFlag,
+    finSent: socketFlag,
+    mayCloseLate: socketFlag,
+    leaveHttp: { ...onSocket, args: { restOfReadTaken: b.any }, returns: b.bool },
+  },
+});

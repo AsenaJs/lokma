@@ -86,7 +86,6 @@
 #include "BunModuleSource.h"
 #include "BunPlugin.h"
 #include "BunProcess.h"
-#include "BunSecureContextCache.h"
 #include "NodeV8.h"
 #include "GeneratedGlobalScope.h"
 #include "GeneratedPerformance.h"
@@ -129,7 +128,6 @@
 #include "JSFFIFunction.h"
 #include "JSFFICString.h"
 #include "JSNextTickQueue.h"
-#include "JSSocketHandlers.h"
 #include "streams/JSReadableByteStreamController.h"
 #include "streams/JSReadableStream.h"
 #include "streams/JSReadableStreamBYOBReader.h"
@@ -137,7 +135,6 @@
 #include "streams/JSReadableStreamBYOBRequest.h"
 #include "streams/JSReadableStreamDefaultController.h"
 #include "streams/JSReadableStreamDefaultReader.h"
-#include "JSSocketAddressDTO.h"
 #include "JSReactElement.h"
 #include "BunMarkdownMeta.h"
 #include "JSSQLStatement.h"
@@ -165,7 +162,6 @@
 #include "napi_type_tag.h"
 #include "NativePromiseContext.h"
 #include "napi.h"
-#include "NodeHTTP.h"
 #include "NodeDiagnosticsChannel.h"
 #include "NodeVM.h"
 #include "ProcessBindingConstants.h"
@@ -203,7 +199,6 @@
 #include "NodeValidator.h"
 #include "ProcessBindingHTTPParser.h"
 #include "node/NodeTimers.h"
-#include "JSConnectionsList.h"
 #include <exception>
 #include <mutex>
 
@@ -1797,6 +1792,14 @@ GlobalObject::~GlobalObject()
     m_scriptExecutionContext->globalObjectDestroyed();
 }
 
+extern "C" JSC::EncodedJSValue Bun__diagnosticsHook(JSC::JSGlobalObject*, Bun::DiagnosticsHook);
+
+JSObject* GlobalObject::diagnosticsHook(Bun::DiagnosticsHook hook) const
+{
+    JSValue function = JSValue::decode(Bun__diagnosticsHook(const_cast<GlobalObject*>(this), hook));
+    return function ? function.getObject() : nullptr;
+}
+
 void GlobalObject::destroy(JSCell* cell)
 {
     static_cast<GlobalObject*>(cell)->GlobalObject::~GlobalObject();
@@ -2747,11 +2750,6 @@ void GlobalObject::finishCreation(VM& vm)
              setupPrivateKeyObjectClassStructure(init);
              BUN_END_REMOVABLE_ENTRY_POINT
          } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSConnectionsListClassStructure), [](LazyClassStructure::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(HttpParser, Abort, void)
-             setupConnectionsListClassStructure(init);
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
         { OBJECT_OFFSETOF(GlobalObject, m_NapiClassStructure), [](LazyClassStructure::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(NativeAddons, Abort, void)
              init.setStructure(Zig::NapiClass::createStructure(init.vm, init.global, init.global->functionPrototype()));
@@ -2859,11 +2857,6 @@ void GlobalObject::finishCreation(VM& vm)
     };
 
     static const LazyPropertyInit<Structure> lazyStructureInits[] = {
-        { OBJECT_OFFSETOF(GlobalObject, m_JSNodeHTTPServerSocketStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(NodeHttp, Abort, void)
-             init.set(Bun::createNodeHTTPServerSocketStructure(init.vm, init.owner));
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
         { OBJECT_OFFSETOF(GlobalObject, m_JSS3FileStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(S3Client, Abort, void)
              auto* structure = Bun::createJSS3FileStructure(init.vm, init.owner);
@@ -2879,9 +2872,6 @@ void GlobalObject::finishCreation(VM& vm)
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_commonJSModuleObjectStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
              init.set(Bun::createCommonJSModuleStructure(static_cast<Zig::GlobalObject*>(init.owner)));
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSSocketAddressDTOStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
-             init.set(Bun::JSSocketAddressDTO::createStructure(init.vm, init.owner));
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_JSReactElementStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(Markdown, Abort, void)
@@ -2969,9 +2959,6 @@ void GlobalObject::finishCreation(VM& vm)
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_pendingVirtualModuleResultStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
              init.set(Bun::PendingVirtualModuleResult::createStructure(init.vm, init.owner, init.owner->objectPrototype()));
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSSocketHandlersStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
-             init.set(Bun::JSSocketHandlers::createStructure(init.vm, init.owner, JSC::jsNull()));
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_NapiExternalStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(NativeAddons, Abort, void)

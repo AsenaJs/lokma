@@ -535,6 +535,58 @@ static void undetachable_buffers(void)
     forget("nothing");
 }
 
+static void array_buffers_that_native_code_holds(void)
+{
+    js("globalThis.held = new ArrayBuffer(4); new Uint8Array(held)[0] = 3");
+    BufferNative *native = lk_array_buffer_ref(ctx, global("held"));
+    BufferDescription out;
+    JSC__ArrayBuffer__asBunArrayBuffer(native, &out);
+    CHECK(out.len == 4 && out.byte_len == 4 && out.cell_type == 50 && !out.shared && !out.resizable && out.ptr[0] == 3);
+    out.ptr[1] = 4;
+    CHECK(holds("new Uint8Array(held)[1] === 4"));
+    js("new Uint8Array(held)[2] = 5");
+    CHECK(out.ptr[2] == 5);
+    CHECK(JSC__ArrayBuffer__toJS(native, ctx) == global("held"));
+    JSC__ArrayBuffer__ref(native);
+    js("globalThis.moved = held.transfer()");
+    JSC__ArrayBuffer__asBunArrayBuffer(native, &out);
+    CHECK(out.len == 0 && out.byte_len == 0 && out.ptr == (char *)buffer_empty_byte);
+    CHECK(JSC__ArrayBuffer__toJS(native, ctx) == global("held"));
+    forget("held");
+    give("back", JSC__ArrayBuffer__toJS(native, ctx));
+    CHECK(holds("back.detached && back.byteLength === 0"));
+    JSC__ArrayBuffer__deref(native);
+    JSC__ArrayBuffer__deref(native);
+    forget("back");
+    forget("moved");
+}
+
+static void *a_runtime_that_ends(void *argument)
+{
+    BufferNative **held = argument;
+    JSRuntime *own = lk_runtime_create(NULL);
+    JSContext *realm = lk_context_create(own, NULL);
+    size_t mark = lk_scope_open(lk_runtime_of(own));
+    *held = lk_array_buffer_ref(realm, lk_own(realm, JS_NewArrayBufferCopy(realm, (const uint8_t *)"ab", 2)));
+    lk_scope_close(lk_runtime_of(own), mark);
+    lk_context_destroy(realm);
+    return lk_runtime_destroy(own) ? argument : NULL;
+}
+
+static void an_array_buffer_reference_outlives_its_runtime(void)
+{
+    BufferNative *native = NULL;
+    pthread_t thread;
+    void *left = &thread;
+    if (pthread_create(&thread, NULL, a_runtime_that_ends, &native) || pthread_join(thread, &left))
+        abort();
+    CHECK(!left);
+    BufferDescription out;
+    JSC__ArrayBuffer__asBunArrayBuffer(native, &out);
+    CHECK(out.len == 0 && out.byte_len == 0 && out.ptr == (char *)buffer_empty_byte);
+    JSC__ArrayBuffer__deref(native);
+}
+
 static void as_array_buffer(void)
 {
     BufferDescription out;
@@ -1242,6 +1294,8 @@ RUN_TESTS({ "element sizes", element_sizes },
     { "creating views", creating_views },
     { "creating typed arrays", creating_typed_arrays },
     { "undetachable buffers", undetachable_buffers },
+    { "array buffers that native code holds", array_buffers_that_native_code_holds },
+    { "an array buffer reference outlives its runtime", an_array_buffer_reference_outlives_its_runtime },
     { "as array buffer", as_array_buffer },
     { "pins keep the memory", pins_keep_the_memory },
     { "pins of resizable and shared buffers", pins_of_resizable_and_shared },

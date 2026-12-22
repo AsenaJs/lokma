@@ -53,7 +53,6 @@ public:
     IsoSubspace* m_subspaceForBunInspectorConnection { nullptr };
     IsoSubspace* m_subspaceForJSNextTickQueue { nullptr };
     IsoSubspace* m_subspaceForJSModuleGraph { nullptr };
-    IsoSubspace* m_subspaceForJSSocketHandlers { nullptr };
     IsoSubspace* m_subspaceForTTYWrapObject { nullptr };
     IsoSubspace* m_subspaceForHandleScopeImpl { nullptr };
     IsoSubspace* m_subspaceForStrongRootBlock { nullptr };
@@ -64,7 +63,6 @@ public:
     IsoSubspace* m_subspaceForV8GlobalInternals { nullptr };
     IsoSubspace* m_subspaceForFunctionTemplate { nullptr };
     IsoSubspace* m_subspaceForV8Function { nullptr };
-    IsoSubspace* m_subspaceForJSNodeHTTPServerSocket { nullptr };
     IsoSubspace* m_subspaceForJSX509Certificate { nullptr };
     IsoSubspace* m_subspaceForWasmStreamingCompiler { nullptr };
     IsoSubspace* m_subspaceForJSWebView { nullptr };
@@ -135,7 +133,6 @@ public:
     IsoSubspace* m_subspaceForJSPublicKeyObject { nullptr };
     IsoSubspace* m_subspaceForJSPrivateKeyObject { nullptr };
 
-    IsoSubspace* m_subspaceForJSConnectionsList { nullptr };
 };
 } // namespace WebCore
 
