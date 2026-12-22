@@ -93,13 +93,6 @@ static bool misc_is_prototype_of_a_realm(JSObject *object, JSClassID class_id)
     return false;
 }
 
-/// Only `napi_create_external` makes such a value, and there is no Node-API on quickjs yet. The unit that
-/// brings it takes this function over.
-bool Bun__JSValue__isNapiExternal(LkValue value)
-{
-    return false;
-}
-
 /// A KeyObject and a CryptoKey can only be made by the units crypto-key and webcrypto-core, which are not on quickjs yet. The
 /// first of them takes this function over: false if one of the two is a key and the other is not one that equals it.
 bool lk_crypto_keys_equal(LkValue a, LkValue b)
