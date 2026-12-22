@@ -271,7 +271,7 @@ static void realms(void)
     IS("String(runInContext('(function named(a) { return a })', c))", "function named(a) { return a }");
     js("var f; (() => { f = runInContext('var kept = 3; () => kept', createContext({})) })(); collect()");
     IS("f()", "3");
-    js("var gone; (() => { gone = new WeakRef(createContext({ big: 1 })); runInContext('var f = () => 1', gone.deref()) })()");
+    js("var gone; (() => { const held = createContext({ big: 1 }); gone = new WeakRef(held); runInContext('var f = () => 1', held) })()");
     jobs();
     collect();
     IS("gone.deref()", "undefined");
