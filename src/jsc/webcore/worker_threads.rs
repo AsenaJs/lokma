@@ -46,13 +46,6 @@ fn element<'a>(cx: &mut JsScope<'a>, array: JsLocal<'a>, index: u32) -> JsResult
     Ok(JsLocal::new(&cx.heap, value))
 }
 
-/// Whether this thread is a `Worker` of `node:worker_threads`.
-#[unsafe(no_mangle)]
-extern "C" fn Bun__VM__isNodeWorker() -> bool {
-    let worker = VirtualMachine::get().worker_ref();
-    worker.is_some_and(|it| it.options.kind == WorkerKind::Node)
-}
-
 pub(crate) fn binding<'a>(cx: &mut JsScope<'a>) -> Result<'a, JsLocal<'a>> {
     let worker = VirtualMachine::get().worker_ref();
     let heap = &cx.heap;
