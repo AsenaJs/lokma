@@ -1,0 +1,576 @@
+#include "engine/quickjs.c"
+#include "lokma.h"
+
+_Static_assert(JS_ARENA_ALIGN == 8, "three bits of a heap pointer are free");
+
+_Thread_local LkRuntime *lk_thread_runtime;
+
+static __attribute__((noinline)) void lk_pool_grow(LkRuntime *runtime)
+{
+    runtime->capacity = runtime->capacity ? runtime->capacity * 2 : 256;
+    runtime->pool = realloc(runtime->pool, runtime->capacity * sizeof(LkValue));
+    if (!runtime->pool)
+        abort();
+}
+
+static inline void lk_pool_push(LkRuntime *runtime, LkValue v)
+{
+    if (unlikely(runtime->length == runtime->capacity))
+        lk_pool_grow(runtime);
+    runtime->pool[runtime->length++] = v;
+    if (runtime->length > runtime->high_water)
+        runtime->high_water = runtime->length;
+}
+
+LkValue lk_own_runtime(LkRuntime *runtime, JSValue v)
+{
+    LkValue encoded = lk_peek(v);
+    if (lk_is_heap(encoded)) {
+        assert(runtime->depth > 0 && "a value was made with no open scope");
+        lk_pool_push(runtime, encoded);
+    }
+    return encoded;
+}
+
+static void lk_pool_drain(LkRuntime *runtime, size_t mark)
+{
+    while (runtime->length > mark)
+        JS_FreeValueRT(runtime->rt, lk_decode(runtime->pool[--runtime->length]));
+}
+
+static void lk_instance_destroy(LkRuntime *runtime, LkInstance *instance)
+{
+    if (instance->class_info->finalize)
+        instance->class_info->finalize(instance->native);
+    js_free_rt(runtime->rt, instance);
+}
+
+static void lk_settle(LkRuntime *runtime, size_t mark)
+{
+    lk_pool_drain(runtime, mark);
+    if (runtime->settling)
+        return;
+    runtime->settling = true;
+    while (runtime->dead) {
+        LkInstance *instance = runtime->dead;
+        runtime->dead = instance->next_dead;
+        lk_instance_destroy(runtime, instance);
+        lk_pool_drain(runtime, mark);
+    }
+    runtime->settling = false;
+}
+
+size_t lk_scope_open(LkRuntime *runtime)
+{
+    runtime->depth++;
+    return runtime->length;
+}
+
+void lk_scope_close(LkRuntime *runtime, size_t mark)
+{
+    lk_pool_drain(runtime, mark);
+    if (runtime->depth == 1)
+        lk_settle(runtime, mark);
+    runtime->depth--;
+}
+
+LkValue lk_scope_escape(LkRuntime *runtime, size_t mark, LkValue result)
+{
+    JSValue kept = lk_dup(result);
+    lk_pool_drain(runtime, mark);
+    LkValue moved = lk_peek(kept);
+    if (lk_is_heap(moved))
+        lk_pool_push(runtime, moved);
+    return moved;
+}
+
+void lk_release(LkRuntime *runtime, LkValue v)
+{
+    if (!lk_is_heap(v))
+        return;
+    if (runtime->depth > 0)
+        lk_pool_push(runtime, v);
+    else
+        JS_FreeValueRT(runtime->rt, lk_decode(v));
+}
+
+static void lk_states_mark(JSRuntime *rt, LkStateSlot *slots, JS_MarkFunc *mark)
+{
+    for (int i = 0; i < LK_UNIT_COUNT; i++)
+        if (slots[i].state && slots[i].ops->mark)
+            slots[i].ops->mark(rt, slots[i].state, mark);
+}
+
+static void lk_states_release(JSRuntime *rt, LkStateSlot *slots)
+{
+    for (int i = 0; i < LK_UNIT_COUNT; i++)
+        if (slots[i].state && slots[i].ops->release)
+            slots[i].ops->release(rt, slots[i].state);
+}
+
+static void lk_states_destroy(JSRuntime *rt, LkStateSlot *slots)
+{
+    for (int i = 0; i < LK_UNIT_COUNT; i++) {
+        void *state = slots[i].state;
+        slots[i].state = NULL;
+        if (!state)
+            continue;
+        if (slots[i].ops->destroy)
+            slots[i].ops->destroy(rt, state);
+        free(state);
+    }
+}
+
+static void lk_realm_finalizer(JSRuntime *rt, JSValueConst v)
+{
+    LkContext *context = JS_GetOpaque(v, lk_runtime_of(rt)->realm_class);
+    if (!context)
+        return;
+    lk_states_release(rt, context->states);
+    lk_states_destroy(rt, context->states);
+    free(context);
+}
+
+static void lk_realm_mark(JSRuntime *rt, JSValueConst v, JS_MarkFunc *mark)
+{
+    LkContext *context = JS_GetOpaque(v, lk_runtime_of(rt)->realm_class);
+    if (context)
+        lk_states_mark(rt, context->states, mark);
+}
+
+static void *lk_state_get(LkStateSlot *slot, const LkStateOps *ops)
+{
+    if (!slot->state) {
+        slot->state = calloc(1, ops->size);
+        if (!slot->state)
+            abort();
+        slot->ops = ops;
+    }
+    assert(slot->ops == ops);
+    return slot->state;
+}
+
+void *lk_state(JSContext *ctx, LkUnit unit, const LkStateOps *ops)
+{
+    return lk_state_get(&lk_context(ctx)->states[unit], ops);
+}
+
+void *lk_runtime_state(JSRuntime *rt, LkUnit unit, const LkStateOps *ops)
+{
+    return lk_state_get(&lk_runtime_of(rt)->states[unit], ops);
+}
+
+typedef struct LkHostFunctionData {
+    LkHostFunction *function;
+    JSContext *realm;
+} LkHostFunctionData;
+
+static JSValue lk_host_function_call(JSContext *ctx, JSValueConst callee, JSValueConst this_val, int argc, JSValueConst *argv, int flags)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    LkHostFunctionData *data = JS_GetOpaque(callee, runtime->host_function_class);
+    LkValue inline_arguments[8];
+    LkValue *arguments = argc <= 8 ? inline_arguments : js_malloc(ctx, sizeof(LkValue) * argc);
+    if (!arguments)
+        return JS_EXCEPTION;
+    for (int i = 0; i < argc; i++)
+        arguments[i] = lk_peek(argv[i]);
+    bool constructing = flags & JS_CALL_FLAG_CONSTRUCTOR;
+    LkCallFrame frame = {
+        .ctx = data->realm,
+        .callee = lk_peek(callee),
+        .this_value = constructing ? LK_UNDEFINED : lk_peek(this_val),
+        .new_target = constructing ? lk_peek(this_val) : LK_UNDEFINED,
+        .argc = argc,
+        .argv = arguments,
+    };
+    size_t mark = lk_scope_open(runtime);
+    LkValue returned = data->function(frame.ctx, &frame);
+    JSValue result = returned == LK_EMPTY && !JS_HasException(ctx) ? JS_UNDEFINED : lk_dup(returned);
+    lk_pool_drain(runtime, mark);
+    lk_settle(runtime, mark);
+    runtime->depth--;
+    if (arguments != inline_arguments)
+        js_free(ctx, arguments);
+    return result;
+}
+
+static void lk_host_function_finalizer(JSRuntime *rt, JSValueConst v)
+{
+    LkHostFunctionData *data = JS_GetOpaque(v, lk_runtime_of(rt)->host_function_class);
+    if (!data)
+        return;
+    JS_FreeContext(data->realm);
+    js_free_rt(rt, data);
+}
+
+static void lk_host_function_mark(JSRuntime *rt, JSValueConst v, JS_MarkFunc *mark)
+{
+    LkHostFunctionData *data = JS_GetOpaque(v, lk_runtime_of(rt)->host_function_class);
+    if (data)
+        mark(rt, &data->realm->header);
+}
+
+JSValue lk_new_host_function(JSContext *ctx, const char *name, int length, LkHostFunction *function, bool constructor)
+{
+    JSValue object = JS_NewObjectProtoClass(ctx, ctx->function_proto, lk_runtime(ctx)->host_function_class);
+    if (JS_IsException(object))
+        return object;
+    LkHostFunctionData *data = js_malloc(ctx, sizeof(*data));
+    if (!data) {
+        JS_FreeValue(ctx, object);
+        return JS_EXCEPTION;
+    }
+    data->function = function;
+    data->realm = JS_DupContext(ctx);
+    JS_SetOpaque(object, data);
+    JSValue text = JS_NewString(ctx, name);
+    if (JS_IsException(text) || JS_DefinePropertyValue(ctx, object, JS_ATOM_length, JS_NewInt32(ctx, length), JS_PROP_CONFIGURABLE) < 0) {
+        JS_FreeValue(ctx, text);
+        JS_FreeValue(ctx, object);
+        return JS_EXCEPTION;
+    }
+    if (JS_DefinePropertyValue(ctx, object, JS_ATOM_name, text, JS_PROP_CONFIGURABLE) < 0) {
+        JS_FreeValue(ctx, object);
+        return JS_EXCEPTION;
+    }
+    if (constructor)
+        JS_SetConstructorBit(ctx, object, true);
+    return object;
+}
+
+static LkValue lk_invoke(JSContext *ctx, LkValue function, LkValue this_value, uint32_t argc, const LkValue *argv, bool constructing)
+{
+    JSValue inline_arguments[8];
+    JSValue *arguments = argc <= 8 ? inline_arguments : js_malloc(ctx, sizeof(JSValue) * argc);
+    if (!arguments)
+        return LK_EMPTY;
+    for (uint32_t i = 0; i < argc; i++)
+        arguments[i] = lk_decode(argv[i]);
+    JSValue result = constructing ? JS_CallConstructor(ctx, lk_decode(function), argc, vc(arguments))
+                                  : JS_Call(ctx, lk_decode(function), lk_decode(this_value), argc, vc(arguments));
+    if (arguments != inline_arguments)
+        js_free(ctx, arguments);
+    return lk_own(ctx, result);
+}
+
+LkValue lk_call(JSContext *ctx, LkValue function, LkValue this_value, uint32_t argc, const LkValue *argv)
+{
+    return lk_invoke(ctx, function, this_value, argc, argv, false);
+}
+
+LkValue lk_construct(JSContext *ctx, LkValue function, uint32_t argc, const LkValue *argv)
+{
+    return lk_invoke(ctx, function, LK_UNDEFINED, argc, argv, true);
+}
+
+static LkInstance *lk_any_instance(JSValueConst v)
+{
+    JSClassID id;
+    return JS_GetAnyOpaque(v, &id);
+}
+
+static void lk_instance_finalizer(JSRuntime *rt, JSValueConst v)
+{
+    LkInstance *instance = lk_any_instance(v);
+    if (!instance)
+        return;
+    LkRuntime *runtime = lk_runtime_of(rt);
+    instance->wrapper = LK_EMPTY;
+    for (uint32_t i = 0; i < instance->class_info->slots; i++)
+        JS_FreeValueRT(rt, instance->slots[i]);
+    instance->next_dead = runtime->dead;
+    runtime->dead = instance;
+}
+
+static void lk_instance_mark(JSRuntime *rt, JSValueConst v, JS_MarkFunc *mark)
+{
+    LkInstance *instance = lk_any_instance(v);
+    if (!instance)
+        return;
+    for (uint32_t i = 0; i < instance->class_info->slots; i++)
+        JS_MarkValue(rt, instance->slots[i], mark);
+}
+
+const LkClass *lk_class_register(JSRuntime *rt, const char *name, uint32_t slots, LkFinalizeNative *finalize)
+{
+    LkRuntime *runtime = lk_runtime_of(rt);
+    LkClass *class_info = calloc(1, sizeof(*class_info));
+    if (!class_info)
+        abort();
+    class_info->slots = slots;
+    class_info->finalize = finalize;
+    JS_NewClassID(rt, &class_info->id);
+    JSClassDef definition = { .class_name = name, .finalizer = lk_instance_finalizer, .gc_mark = lk_instance_mark };
+    if (JS_NewClass(rt, class_info->id, &definition) < 0)
+        abort();
+    class_info->next = runtime->classes;
+    runtime->classes = class_info;
+    return class_info;
+}
+
+JSValue lk_instance_create(JSContext *ctx, const LkClass *class_info, JSValueConst prototype, void *native)
+{
+    LkInstance *instance = js_mallocz(ctx, sizeof(*instance) + sizeof(JSValue) * class_info->slots);
+    if (!instance)
+        return JS_EXCEPTION;
+    instance->native = native;
+    instance->class_info = class_info;
+    for (uint32_t i = 0; i < class_info->slots; i++)
+        instance->slots[i] = JS_UNDEFINED;
+    JSValue object = JS_NewObjectProtoClass(ctx, prototype, class_info->id);
+    if (JS_IsException(object)) {
+        js_free(ctx, instance);
+        return object;
+    }
+    JS_SetOpaque(object, instance);
+    instance->wrapper = lk_peek(object);
+    return object;
+}
+
+LkInstance *lk_instance_of(JSValueConst v, const LkClass *class_info)
+{
+    return JS_GetOpaque(v, class_info->id);
+}
+
+JSValue lk_instance_wrapper(LkInstance *instance)
+{
+    return instance->wrapper ? lk_dup(instance->wrapper) : JS_UNDEFINED;
+}
+
+void lk_instance_set_slot(LkRuntime *runtime, LkInstance *instance, uint32_t index, JSValue v)
+{
+    LkValue previous = lk_peek(instance->slots[index]);
+    instance->slots[index] = v;
+    lk_release(runtime, previous);
+}
+
+JSValue lk_new_latin1(JSContext *ctx, const uint8_t *characters, size_t length)
+{
+    if (length > JS_STRING_LEN_MAX)
+        return JS_ThrowRangeError(ctx, "string too long");
+    return js_new_string8_len(ctx, (const char *)characters, length);
+}
+
+JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length)
+{
+    if (length > JS_STRING_LEN_MAX)
+        return JS_ThrowRangeError(ctx, "string too long");
+    uint16_t bits = 0;
+    for (size_t i = 0; i < length; i++)
+        bits |= characters[i];
+    if (bits > 0xff)
+        return JS_NewStringUTF16(ctx, characters, length);
+    JSString *string = js_alloc_string(ctx, length, 0);
+    if (!string)
+        return JS_EXCEPTION;
+    for (size_t i = 0; i < length; i++)
+        str8(string)[i] = characters[i];
+    str8(string)[length] = 0;
+    return JS_MKPTR(JS_TAG_STRING, string);
+}
+
+JSValue lk_new_utf8(JSContext *ctx, const char *bytes, size_t length)
+{
+    return JS_NewStringLen(ctx, bytes, length);
+}
+
+bool lk_view(JSContext *ctx, JSValueConst v, LkStringView *view)
+{
+    if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING_ROPE)
+        v = lk_decode(lk_own(ctx, js_linearize_string_rope(ctx, v)));
+    if (JS_VALUE_GET_TAG(v) != JS_TAG_STRING)
+        return false;
+    JSString *string = JS_VALUE_GET_STRING(v);
+    view->characters = strv(string);
+    view->length = string->len;
+    view->is_16_bit = string->is_wide_char;
+    return true;
+}
+
+LkStringImpl *lk_impl_create(const void *characters, size_t length, bool is_16_bit)
+{
+    size_t bytes = is_16_bit ? length * 2 : length;
+    LkStringImpl *impl = malloc(sizeof(*impl) + bytes);
+    if (!impl)
+        return NULL;
+    atomic_init(&impl->ref_count, LK_IMPL_REF);
+    impl->length = length;
+    impl->characters = impl + 1;
+    atomic_init(&impl->hash_and_flags, LK_IMPL_INTERNAL | (is_16_bit ? 0 : LK_IMPL_8_BIT));
+    if (characters && bytes)
+        memcpy(impl + 1, characters, bytes);
+    return impl;
+}
+
+void lk_impl_ref(LkStringImpl *impl)
+{
+    if (!(atomic_load_explicit(&impl->ref_count, memory_order_relaxed) & LK_IMPL_STATIC))
+        atomic_fetch_add_explicit(&impl->ref_count, LK_IMPL_REF, memory_order_relaxed);
+}
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl);
+
+void lk_impl_deref(LkStringImpl *impl)
+{
+    if (atomic_load_explicit(&impl->ref_count, memory_order_relaxed) & LK_IMPL_STATIC)
+        return;
+    if (atomic_fetch_sub_explicit(&impl->ref_count, LK_IMPL_REF, memory_order_acq_rel) == LK_IMPL_REF)
+        Bun__WTFStringImpl__destroy(impl);
+}
+
+JSValue lk_from_slice(JSContext *ctx, EncodedSlice slice)
+{
+    uintptr_t bits = (uintptr_t)slice.ptr;
+    const void *characters = (const void *)(bits & LK_SLICE_POINTER);
+    if (bits & LK_SLICE_UTF16)
+        return lk_new_utf16(ctx, characters, slice.len);
+    if (bits & LK_SLICE_UTF8)
+        return lk_new_utf8(ctx, characters, slice.len);
+    return lk_new_latin1(ctx, characters, slice.len);
+}
+
+JSValue lk_from_bun(JSContext *ctx, const BunString *string)
+{
+    switch (string->tag) {
+    case LK_BUN_STRING_IMPL: {
+        const LkStringImpl *impl = string->impl.wtf;
+        bool is_8_bit = atomic_load_explicit(&impl->hash_and_flags, memory_order_relaxed) & LK_IMPL_8_BIT;
+        return is_8_bit ? lk_new_latin1(ctx, impl->characters, impl->length) : lk_new_utf16(ctx, impl->characters, impl->length);
+    }
+    case LK_BUN_STRING_SLICE:
+    case LK_BUN_STRING_STATIC:
+        return lk_from_slice(ctx, string->impl.encoded);
+    default:
+        return lk_new_latin1(ctx, (const uint8_t *)"", 0);
+    }
+}
+
+BunString lk_to_bun(JSContext *ctx, JSValueConst v)
+{
+    JSValue text = JS_ToString(ctx, v);
+    if (JS_IsException(text))
+        return (BunString){ .tag = LK_BUN_STRING_DEAD };
+    LkStringView view;
+    if (!lk_view(ctx, lk_decode(lk_own(ctx, text)), &view))
+        return (BunString){ .tag = LK_BUN_STRING_DEAD };
+    if (view.length == 0)
+        return (BunString){ .tag = LK_BUN_STRING_EMPTY };
+    LkStringImpl *impl = lk_impl_create(view.characters, view.length, view.is_16_bit);
+    if (!impl)
+        return (BunString){ .tag = LK_BUN_STRING_OUT_OF_MEMORY };
+    return (BunString){ .tag = LK_BUN_STRING_IMPL, .impl.wtf = impl };
+}
+
+static void lk_register_internal_class(LkRuntime *runtime, JSClassID *id, const JSClassDef *definition)
+{
+    JS_NewClassID(runtime->rt, id);
+    if (JS_NewClass(runtime->rt, *id, definition) < 0)
+        abort();
+}
+
+JSRuntime *lk_runtime_create(void *bun_vm)
+{
+    if (lk_thread_runtime)
+        abort();
+    LkRuntime *runtime = calloc(1, sizeof(*runtime));
+    if (!runtime)
+        abort();
+    runtime->rt = JS_NewRuntime();
+    if (!runtime->rt)
+        abort();
+    runtime->bun_vm = bun_vm;
+    JS_SetRuntimeOpaque(runtime->rt, runtime);
+    lk_thread_runtime = runtime;
+    lk_register_internal_class(runtime, &runtime->host_function_class, &(JSClassDef){
+        .class_name = "Function",
+        .finalizer = lk_host_function_finalizer,
+        .gc_mark = lk_host_function_mark,
+        .call = lk_host_function_call,
+    });
+    lk_register_internal_class(runtime, &runtime->realm_class, &(JSClassDef){
+        .class_name = "Realm",
+        .finalizer = lk_realm_finalizer,
+        .gc_mark = lk_realm_mark,
+    });
+    return runtime->rt;
+}
+
+static void lk_drop_engine_roots(JSRuntime *rt)
+{
+    JSValue exception = rt->current_exception;
+    rt->current_exception = JS_UNINITIALIZED;
+    JS_FreeValueRT(rt, exception);
+    JS_SetAsyncContext(rt, JS_UNDEFINED);
+    while (!list_empty(&rt->job_list)) {
+        JSJobEntry *job = list_entry(rt->job_list.next, JSJobEntry, link);
+        list_del(&job->link);
+        for (int i = 0; i < job->argc; i++)
+            JS_FreeValueRT(rt, job->argv[i]);
+        JS_FreeValueRT(rt, job->async_context);
+        js_free_rt(rt, job);
+    }
+}
+
+int64_t lk_runtime_destroy(JSRuntime *rt)
+{
+    LkRuntime *runtime = lk_runtime_of(rt);
+    rt->in_free = true;
+    runtime->depth = 0;
+    lk_pool_drain(runtime, 0);
+    size_t mark = lk_scope_open(runtime);
+    lk_states_release(rt, runtime->states);
+    lk_drop_engine_roots(rt);
+    lk_scope_close(runtime, mark);
+    bool finalized;
+    do {
+        mark = lk_scope_open(runtime);
+        JS_RunGC(rt);
+        finalized = runtime->dead != NULL;
+        lk_scope_close(runtime, mark);
+    } while (finalized);
+    lk_states_destroy(rt, runtime->states);
+    int64_t left = 0;
+    struct list_head *el;
+    list_for_each(el, &rt->gc_obj_list)
+        left++;
+    if (!left)
+        JS_FreeRuntime(rt);
+    while (runtime->classes) {
+        LkClass *next = runtime->classes->next;
+        free(runtime->classes);
+        runtime->classes = next;
+    }
+    free(runtime->pool);
+    free(runtime);
+    lk_thread_runtime = NULL;
+    return left;
+}
+
+JSContext *lk_context_create(JSRuntime *rt, void *bun_vm)
+{
+    JSContext *ctx = JS_NewContext(rt);
+    if (!ctx)
+        return NULL;
+    LkContext *context = calloc(1, sizeof(*context));
+    if (!context)
+        abort();
+    context->ctx = ctx;
+    context->runtime = lk_runtime_of(rt);
+    context->bun_vm = bun_vm;
+    JSValue realm = JS_NewObjectProtoClass(ctx, JS_NULL, context->runtime->realm_class);
+    if (JS_IsException(realm))
+        abort();
+    JS_SetOpaque(realm, context);
+    JS_SetClassProto(ctx, context->runtime->realm_class, realm);
+    JS_SetContextOpaque(ctx, context);
+    return ctx;
+}
+
+void lk_context_destroy(JSContext *ctx)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    JS_FreeContext(ctx);
+    lk_scope_close(runtime, mark);
+}

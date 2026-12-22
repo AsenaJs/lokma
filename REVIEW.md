@@ -37,7 +37,7 @@ The C++ on this branch is the specification of behaviour: what the caller sees, 
 - A loop that creates values opens a scope per item (`lk_scope_open`, `lk_scope_close`, `lk_scope_escape`). A loop over an array reads its length again after JavaScript could run.
 - A class that holds JavaScript values keeps them in `slots`, which are marked. A value in plain C memory without `mark` leaks in a cycle, a value without a reference is a use after free.
 - State belongs to `lk_state` or `lk_runtime_state`. A plain `static` variable is shared by every worker thread and is a bug, except constant tables.
-- Every unit is compiled into one translation unit. Every `static` name starts with the name of its unit.
+- Every unit is compiled into one translation unit. Every `static` name starts with the name of its unit. In `core.c` that name is `lk_`.
 - An exported function keeps the exact name, argument order, argument widths and return type of the Rust `extern` declaration. A `bool`, `u8`, `u32`, `usize` or a `#[repr(C)]` struct declared differently on both sides is a bug.
 
 ## Melt: Rust

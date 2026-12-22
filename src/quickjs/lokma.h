@@ -1,0 +1,324 @@
+#ifndef LOKMA_H
+#define LOKMA_H
+
+#include "engine/quickjs.h"
+
+#include <stdatomic.h>
+#include <stdlib.h>
+
+typedef uint64_t LkValue;
+
+enum {
+    LK_KIND_OBJECT = 0,
+    LK_KIND_STRING = 1,
+    LK_KIND_ROPE = 2,
+    LK_KIND_SYMBOL = 3,
+    LK_KIND_BIGINT = 4,
+};
+
+#define LK_KIND_MASK 7ull
+#define LK_EMPTY 0x0ull
+#define LK_NULL 0x2ull
+#define LK_FALSE 0x6ull
+#define LK_TRUE 0x7ull
+#define LK_UNDEFINED 0xaull
+#define LK_SMALLEST_POINTER 0x1000ull
+#define LK_BIGINT32 0x0001000000000000ull
+#define LK_DOUBLE_OFFSET 0x0002000000000000ull
+#define LK_NUMBER 0xfffe000000000000ull
+
+typedef enum LkUnit {
+    LK_UNIT_STRING,
+    LK_UNIT_PROPERTY,
+    LK_UNIT_COLLECTIONS,
+    LK_UNIT_BUFFER,
+    LK_UNIT_VALUE,
+    LK_UNIT_ERROR,
+    LK_UNIT_PROMISE,
+    LK_UNIT_STRONG,
+    LK_UNIT_CLASS,
+    LK_UNIT_BINDGEN,
+    LK_UNIT_VM,
+    LK_UNIT_MODULE,
+    LK_UNIT_CONSOLE,
+    LK_UNIT_PROCESS,
+    LK_UNIT_TEST,
+    LK_UNIT_NET,
+    LK_UNIT_STREAMS,
+    LK_UNIT_CRYPTO,
+    LK_UNIT_DATA,
+    LK_UNIT_MISC,
+    LK_UNIT_NAPI,
+    LK_UNIT_NODEVM,
+    LK_UNIT_FFI,
+    LK_UNIT_COUNT,
+} LkUnit;
+
+typedef struct LkInstance LkInstance;
+typedef struct LkClass LkClass;
+
+typedef struct LkStateOps {
+    size_t size;
+    void (*mark)(JSRuntime *rt, void *state, JS_MarkFunc *mark);
+    void (*release)(JSRuntime *rt, void *state);
+    void (*destroy)(JSRuntime *rt, void *state);
+} LkStateOps;
+
+typedef struct LkStateSlot {
+    void *state;
+    const LkStateOps *ops;
+} LkStateSlot;
+
+typedef struct LkRuntime {
+    JSRuntime *rt;
+    void *bun_vm;
+    LkValue *pool;
+    size_t length;
+    size_t capacity;
+    size_t high_water;
+    uint32_t depth;
+    bool settling;
+    JSClassID host_function_class;
+    JSClassID realm_class;
+    LkInstance *dead;
+    LkClass *classes;
+    LkStateSlot states[LK_UNIT_COUNT];
+} LkRuntime;
+
+typedef struct LkContext {
+    JSContext *ctx;
+    LkRuntime *runtime;
+    void *bun_vm;
+    LkStateSlot states[LK_UNIT_COUNT];
+} LkContext;
+
+typedef void LkFinalizeNative(void *native);
+
+struct LkClass {
+    LkClass *next;
+    JSClassID id;
+    uint32_t slots;
+    LkFinalizeNative *finalize;
+};
+
+struct LkInstance {
+    void *native;
+    const LkClass *class_info;
+    LkInstance *next_dead;
+    LkValue wrapper;
+    JSValue slots[];
+};
+
+typedef struct LkCallFrame {
+    JSContext *ctx;
+    LkValue callee;
+    LkValue this_value;
+    LkValue new_target;
+    uint32_t argc;
+    const LkValue *argv;
+} LkCallFrame;
+
+typedef LkValue LkHostFunction(JSContext *ctx, LkCallFrame *frame);
+
+typedef struct LkStringView {
+    const void *characters;
+    size_t length;
+    bool is_16_bit;
+} LkStringView;
+
+typedef struct EncodedSlice {
+    const unsigned char *ptr;
+    size_t len;
+} EncodedSlice;
+
+#define LK_SLICE_UTF16 (1ull << 63)
+#define LK_SLICE_UTF8 (1ull << 61)
+#define LK_SLICE_POINTER ((1ull << 53) - 1)
+
+typedef struct LkStringImpl {
+    _Atomic(uint32_t) ref_count;
+    uint32_t length;
+    const void *characters;
+    _Atomic(uint32_t) hash_and_flags;
+} LkStringImpl;
+
+#define LK_IMPL_REF 2u
+#define LK_IMPL_STATIC 1u
+#define LK_IMPL_OWNERSHIP 3u
+#define LK_IMPL_INTERNAL 0u
+#define LK_IMPL_OWNED 1u
+#define LK_IMPL_SUBSTRING 2u
+#define LK_IMPL_EXTERNAL 3u
+#define LK_IMPL_8_BIT (1u << 2)
+#define LK_IMPL_ATOM (1u << 4)
+#define LK_IMPL_SYMBOL (1u << 5)
+#define LK_IMPL_HASH_SHIFT 8
+
+enum {
+    LK_BUN_STRING_DEAD = 0,
+    LK_BUN_STRING_IMPL = 1,
+    LK_BUN_STRING_SLICE = 2,
+    LK_BUN_STRING_STATIC = 3,
+    LK_BUN_STRING_EMPTY = 4,
+    LK_BUN_STRING_OUT_OF_MEMORY = 5,
+};
+
+typedef struct BunString {
+    uint8_t tag;
+    union {
+        EncodedSlice encoded;
+        LkStringImpl *wtf;
+    } impl;
+} BunString;
+
+_Static_assert(sizeof(LkStringImpl) == 24, "the layout of WTFStringImplStruct in src/bun_alloc/lib.rs");
+_Static_assert(sizeof(BunString) == 24, "the layout of String in src/bun_core/string/mod.rs");
+
+extern _Thread_local LkRuntime *lk_thread_runtime;
+
+static inline LkRuntime *lk_runtime_of(JSRuntime *rt)
+{
+    return JS_GetRuntimeOpaque(rt);
+}
+
+static inline LkRuntime *lk_runtime(JSContext *ctx)
+{
+    return JS_GetRuntimeOpaque(JS_GetRuntime(ctx));
+}
+
+static inline LkContext *lk_context(JSContext *ctx)
+{
+    return JS_GetContextOpaque(ctx);
+}
+
+static inline bool lk_is_heap(LkValue v)
+{
+    return v >= LK_SMALLEST_POINTER && v < LK_BIGINT32;
+}
+
+static inline LkValue lk_peek(JSValueConst v)
+{
+    switch (JS_VALUE_GET_TAG(v)) {
+    case JS_TAG_OBJECT:
+        return (uintptr_t)JS_VALUE_GET_PTR(v) | LK_KIND_OBJECT;
+    case JS_TAG_STRING:
+        return (uintptr_t)JS_VALUE_GET_PTR(v) | LK_KIND_STRING;
+    case JS_TAG_STRING_ROPE:
+        return (uintptr_t)JS_VALUE_GET_PTR(v) | LK_KIND_ROPE;
+    case JS_TAG_SYMBOL:
+        return (uintptr_t)JS_VALUE_GET_PTR(v) | LK_KIND_SYMBOL;
+    case JS_TAG_BIG_INT:
+        return (uintptr_t)JS_VALUE_GET_PTR(v) | LK_KIND_BIGINT;
+    case JS_TAG_INT:
+        return LK_NUMBER | (uint32_t)JS_VALUE_GET_INT(v);
+    case JS_TAG_BOOL:
+        return JS_VALUE_GET_BOOL(v) ? LK_TRUE : LK_FALSE;
+    case JS_TAG_NULL:
+        return LK_NULL;
+    case JS_TAG_UNDEFINED:
+        return LK_UNDEFINED;
+    case JS_TAG_SHORT_BIG_INT:
+        return LK_BIGINT32 | (uint32_t)JS_VALUE_GET_SHORT_BIG_INT(v);
+    case JS_TAG_FLOAT64: {
+        union { double number; uint64_t bits; } u = { .number = JS_VALUE_GET_FLOAT64(v) };
+        if (u.number != u.number)
+            u.bits = 0x7ff8000000000000ull;
+        return u.bits + LK_DOUBLE_OFFSET;
+    }
+    default:
+        return LK_EMPTY;
+    }
+}
+
+static inline JSValue lk_decode(LkValue v)
+{
+    if (v >= LK_NUMBER)
+        return JS_MKVAL(JS_TAG_INT, (int32_t)(uint32_t)v);
+    if (v >= LK_DOUBLE_OFFSET) {
+        union { uint64_t bits; double number; } u = { .bits = v - LK_DOUBLE_OFFSET };
+        return __JS_NewFloat64(u.number);
+    }
+    if (v >= LK_BIGINT32)
+        return JS_MKVAL(JS_TAG_SHORT_BIG_INT, (int32_t)(uint32_t)v);
+    if (v < LK_SMALLEST_POINTER) {
+        switch (v) {
+        case LK_NULL:
+            return JS_NULL;
+        case LK_FALSE:
+            return JS_FALSE;
+        case LK_TRUE:
+            return JS_TRUE;
+        case LK_UNDEFINED:
+            return JS_UNDEFINED;
+        default:
+            return JS_EXCEPTION;
+        }
+    }
+    void *pointer = (void *)(uintptr_t)(v & ~LK_KIND_MASK);
+    switch (v & LK_KIND_MASK) {
+    case LK_KIND_OBJECT:
+        return JS_MKPTR(JS_TAG_OBJECT, pointer);
+    case LK_KIND_STRING:
+        return JS_MKPTR(JS_TAG_STRING, pointer);
+    case LK_KIND_ROPE:
+        return JS_MKPTR(JS_TAG_STRING_ROPE, pointer);
+    case LK_KIND_SYMBOL:
+        return JS_MKPTR(JS_TAG_SYMBOL, pointer);
+    case LK_KIND_BIGINT:
+        return JS_MKPTR(JS_TAG_BIG_INT, pointer);
+    }
+    abort();
+}
+
+static inline JSValue lk_dup(LkValue v)
+{
+    return JS_DupValueRT(NULL, lk_decode(v));
+}
+
+static inline LkValue lk_bool(bool value)
+{
+    return value ? LK_TRUE : LK_FALSE;
+}
+
+LkValue lk_own_runtime(LkRuntime *runtime, JSValue v);
+
+static inline LkValue lk_own(JSContext *ctx, JSValue v)
+{
+    return lk_own_runtime(lk_runtime(ctx), v);
+}
+
+size_t lk_scope_open(LkRuntime *runtime);
+void lk_scope_close(LkRuntime *runtime, size_t mark);
+LkValue lk_scope_escape(LkRuntime *runtime, size_t mark, LkValue result);
+void lk_release(LkRuntime *runtime, LkValue v);
+
+JSRuntime *lk_runtime_create(void *bun_vm);
+int64_t lk_runtime_destroy(JSRuntime *rt);
+JSContext *lk_context_create(JSRuntime *rt, void *bun_vm);
+void lk_context_destroy(JSContext *ctx);
+void *lk_state(JSContext *ctx, LkUnit unit, const LkStateOps *ops);
+void *lk_runtime_state(JSRuntime *rt, LkUnit unit, const LkStateOps *ops);
+
+JSValue lk_new_host_function(JSContext *ctx, const char *name, int length, LkHostFunction *function, bool constructor);
+LkValue lk_call(JSContext *ctx, LkValue function, LkValue this_value, uint32_t argc, const LkValue *argv);
+LkValue lk_construct(JSContext *ctx, LkValue function, uint32_t argc, const LkValue *argv);
+
+const LkClass *lk_class_register(JSRuntime *rt, const char *name, uint32_t slots, LkFinalizeNative *finalize);
+JSValue lk_instance_create(JSContext *ctx, const LkClass *class_info, JSValueConst prototype, void *native);
+LkInstance *lk_instance_of(JSValueConst v, const LkClass *class_info);
+JSValue lk_instance_wrapper(LkInstance *instance);
+void lk_instance_set_slot(LkRuntime *runtime, LkInstance *instance, uint32_t index, JSValue v);
+
+JSValue lk_new_latin1(JSContext *ctx, const uint8_t *characters, size_t length);
+JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length);
+JSValue lk_new_utf8(JSContext *ctx, const char *bytes, size_t length);
+bool lk_view(JSContext *ctx, JSValueConst v, LkStringView *view);
+
+LkStringImpl *lk_impl_create(const void *characters, size_t length, bool is_16_bit);
+void lk_impl_ref(LkStringImpl *impl);
+void lk_impl_deref(LkStringImpl *impl);
+JSValue lk_from_slice(JSContext *ctx, EncodedSlice slice);
+JSValue lk_from_bun(JSContext *ctx, const BunString *string);
+BunString lk_to_bun(JSContext *ctx, JSValueConst v);
+
+#endif
