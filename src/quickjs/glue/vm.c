@@ -287,7 +287,6 @@ static void vm_realm_release(JSRuntime *rt, void *opaque)
     VmRealm *realm = opaque;
     if (!realm->ctx)
         return;
-    lk_drop_jobs_of(rt, realm->ctx);
     JSValue scope = realm->global_scope;
     realm->global_scope = JS_UNDEFINED;
     JS_FreeValueRT(rt, scope);
@@ -322,12 +321,15 @@ typedef enum VmSlotState {
     VM_SLOT_LIVE,
 } VmSlotState;
 
+/// An accessor has JS_PROP_GETSET in `flags` and its getter in `value`. Both functions are `undefined` until it is
+/// VM_SLOT_MADE.
 typedef struct VmSlot {
     JSAtom name;
     uint8_t state;
     uint8_t flags;
     const LkLazyProperty *property;
     JSValue value;
+    JSValue setter;
 } VmSlot;
 
 /// The lazy properties of an object, which has the class `holder_class` for them.
@@ -520,6 +522,31 @@ static void vm_free_block(void *opaque, void *block)
     def_malloc_funcs.js_free(opaque, block);
 }
 
+static JSValue vm_make_accessor(JSContext *ctx, const LkLazyProperty *property, bool is_setter)
+{
+    char name[64];
+    snprintf(name, sizeof(name), "%s %s", is_setter ? "set" : "get", property->name);
+    return lk_new_host_function(ctx, name, is_setter, is_setter ? property->accessor.set : property->accessor.get, false);
+}
+
+/// Makes the functions of an accessor, unless they are there.
+static bool vm_slot_make_accessor(VmHolder *holder, VmSlot *slot)
+{
+    if (slot->state == VM_SLOT_MADE)
+        return true;
+    JSValue getter = vm_make_accessor(holder->realm, slot->property, false);
+    JSValue setter = slot->property->accessor.set ? vm_make_accessor(holder->realm, slot->property, true) : JS_UNDEFINED;
+    if (JS_IsException(getter) || JS_IsException(setter)) {
+        JS_FreeValue(holder->realm, getter);
+        JS_FreeValue(holder->realm, setter);
+        return false;
+    }
+    slot->value = getter;
+    slot->setter = setter;
+    slot->state = VM_SLOT_MADE;
+    return true;
+}
+
 static int vm_lazy_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSValueConst object, JSAtom name)
 {
     VmHolder *holder = vm_holder(ctx->rt, object);
@@ -529,6 +556,12 @@ static int vm_lazy_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSV
     if (!descriptor)
         return true;
     int flags = slot->flags;
+    if (flags & JS_PROP_GETSET) {
+        if (!vm_is_listing(ctx->rt) && !vm_slot_make_accessor(holder, slot))
+            return -1;
+        *descriptor = (JSPropertyDescriptor){ .flags = flags, .getter = js_dup(slot->value), .setter = js_dup(slot->setter), .value = JS_UNDEFINED };
+        return true;
+    }
     JSValue value = JS_UNDEFINED;
     if (!vm_is_listing(ctx->rt)) {
         int found = vm_slot_read(ctx, holder, object, slot, &value);
@@ -561,8 +594,11 @@ static int vm_lazy_names(JSContext *ctx, JSPropertyEnum **names, uint32_t *lengt
 
 static void vm_slot_remove(JSContext *ctx, VmSlot *slot)
 {
+    JSValue setter = slot->setter;
+    slot->setter = JS_UNDEFINED;
     vm_slot_replace(ctx, slot, JS_UNDEFINED);
     slot->state = VM_SLOT_GONE;
+    JS_FreeValue(ctx, setter);
 }
 
 static int vm_lazy_delete(JSContext *ctx, JSValueConst object, JSAtom name)
@@ -597,9 +633,50 @@ static bool vm_keeps_attributes(int slot_flags, int flags)
     return !(flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) && ((slot_flags ^ flags) & vm_asked_attributes(flags)) == 0;
 }
 
+/// Whether the change is one that a property which is not configurable does not allow.
+static bool vm_is_refused_when_fixed(int slot_flags, int flags)
+{
+    return (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))
+        || ((flags & JS_PROP_HAS_CONFIGURABLE) && (flags & JS_PROP_CONFIGURABLE))
+        || ((flags & JS_PROP_HAS_ENUMERABLE) && ((slot_flags ^ flags) & JS_PROP_ENUMERABLE));
+}
+
+static JSObject *vm_function_or_null(JSValueConst function)
+{
+    return JS_IsUndefined(function) ? NULL : JS_VALUE_GET_OBJ(js_dup(function));
+}
+
+static int vm_slot_settle_accessor(JSContext *ctx, VmHolder *holder, JSValueConst object, VmSlot *slot)
+{
+    if (!vm_slot_make_accessor(holder, slot))
+        return -1;
+    JSProperty *property = add_property(ctx, JS_VALUE_GET_OBJ(object), slot->name, slot->flags);
+    if (!property)
+        return -1;
+    property->u.getset.getter = vm_function_or_null(slot->value);
+    property->u.getset.setter = vm_function_or_null(slot->setter);
+    vm_slot_remove(ctx, slot);
+    return 1;
+}
+
+/// A definition over an accessor that cannot be configured never moves it, whether the definition is taken or refused.
+static int vm_slot_define_fixed_accessor(JSContext *ctx, VmHolder *holder, VmSlot *slot, JSValueConst getter, JSValueConst setter, int flags)
+{
+    bool is_same = !(flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE)) && ((slot->flags ^ flags) & vm_asked_attributes(flags)) == 0;
+    if (is_same && (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))) {
+        if (!vm_slot_make_accessor(holder, slot))
+            return -1;
+        is_same = (!(flags & JS_PROP_HAS_GET) || js_same_value(ctx, getter, slot->value))
+            && (!(flags & JS_PROP_HAS_SET) || js_same_value(ctx, setter, slot->setter));
+    }
+    return is_same ? true : JS_ThrowTypeErrorOrFalse(ctx, flags, "property is not configurable");
+}
+
 /// Turns a slot into an ordinary property of the object.
 static int vm_slot_settle(JSContext *ctx, VmHolder *holder, JSValueConst object, VmSlot *slot, int flags)
 {
+    if (slot->flags & JS_PROP_GETSET)
+        return vm_slot_settle_accessor(ctx, holder, object, slot);
     uint32_t position = slot - holder->slots;
     JSValue value = JS_UNDEFINED;
     bool is_replaced = (slot->flags & JS_PROP_CONFIGURABLE) && (flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_GET | JS_PROP_HAS_SET));
@@ -624,6 +701,8 @@ static int vm_lazy_define(JSContext *ctx, JSValueConst object, JSAtom name, JSVa
     VmHolder *holder = vm_holder(ctx->rt, object);
     VmSlot *slot = vm_slot(holder, name);
     if (slot) {
+        if ((slot->flags & (JS_PROP_GETSET | JS_PROP_CONFIGURABLE)) == JS_PROP_GETSET)
+            return vm_slot_define_fixed_accessor(ctx, holder, slot, getter, setter, flags);
         bool only_value = (flags & JS_PROP_HAS_VALUE) && vm_keeps_attributes(slot->flags, flags);
         if (only_value && slot->state == VM_SLOT_LIVE)
             return vm_live_set(holder->realm, slot->property, value);
@@ -631,7 +710,12 @@ static int vm_lazy_define(JSContext *ctx, JSValueConst object, JSAtom name, JSVa
             vm_slot_replace(ctx, slot, js_dup(value));
             return true;
         }
-        if (slot->state == VM_SLOT_MAKING && (slot->flags & JS_PROP_CONFIGURABLE) && !(flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_GET | JS_PROP_HAS_SET))) {
+        bool is_live = slot->state == VM_SLOT_LIVE;
+        if (is_live && !(slot->flags & JS_PROP_CONFIGURABLE) && vm_is_refused_when_fixed(slot->flags, flags))
+            return JS_ThrowTypeErrorOrFalse(ctx, flags, "property is not configurable");
+        bool stays = is_live ? !(flags & JS_PROP_HAS_WRITABLE) || (flags & JS_PROP_WRITABLE)
+                             : slot->state == VM_SLOT_MAKING && (slot->flags & JS_PROP_CONFIGURABLE);
+        if (stays && !(flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_GET | JS_PROP_HAS_SET))) {
             int asked = vm_asked_attributes(flags);
             slot->flags = (slot->flags & ~asked) | (flags & asked);
             return true;
@@ -677,6 +761,11 @@ static int vm_lazy_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValue
         JS_FreeValue(ctx, next);
         return result;
     }
+    if (slot->flags & JS_PROP_GETSET) {
+        if (!vm_slot_make_accessor(holder, slot))
+            return -1;
+        return call_setter(ctx, JS_IsUndefined(slot->setter) ? NULL : JS_VALUE_GET_OBJ(slot->setter), receiver, js_dup(value), flags);
+    }
     if (!(slot->flags & JS_PROP_WRITABLE))
         return JS_ThrowTypeErrorReadOnly(ctx, flags, name);
     if (JS_VALUE_GET_TAG(receiver) != JS_TAG_OBJECT || JS_VALUE_GET_PTR(receiver) != JS_VALUE_GET_PTR(object))
@@ -695,6 +784,7 @@ static void vm_holder_finalizer(JSRuntime *rt, JSValueConst object)
     for (uint32_t i = 0; i < holder->count; i++) {
         JS_FreeAtomRT(rt, holder->slots[i].name);
         JS_FreeValueRT(rt, holder->slots[i].value);
+        JS_FreeValueRT(rt, holder->slots[i].setter);
     }
     js_free_rt(rt, holder->slots);
     js_free_rt(rt, holder->index);
@@ -707,8 +797,10 @@ static void vm_holder_mark(JSRuntime *rt, JSValueConst object, JS_MarkFunc *mark
     VmHolder *holder = vm_holder(rt, object);
     if (!holder)
         return;
-    for (uint32_t i = 0; i < holder->count; i++)
+    for (uint32_t i = 0; i < holder->count; i++) {
         JS_MarkValue(rt, holder->slots[i].value, mark);
+        JS_MarkValue(rt, holder->slots[i].setter, mark);
+    }
     mark(rt, &holder->realm->header);
 }
 
@@ -809,12 +901,20 @@ int lk_lazy_define(JSContext *ctx, JSValueConst object, const LkLazyProperty *pr
         vm_holder_append(holder, (VmSlot){
             .name = name,
             .state = property->kind == LK_LAZY_LIVE ? VM_SLOT_LIVE : VM_SLOT_WAITING,
-            .flags = property->flags,
+            .flags = property->kind == LK_LAZY_ACCESSOR ? (property->flags & ~JS_PROP_WRITABLE) | JS_PROP_GETSET : property->flags,
             .property = property,
             .value = JS_UNDEFINED,
+            .setter = JS_UNDEFINED,
         });
     }
     return 0;
+}
+
+bool lk_lazy_is_accessor(JSContext *ctx, JSValueConst object, JSAtom name)
+{
+    VmHolder *holder = vm_holder(ctx->rt, object);
+    VmSlot *slot = holder ? vm_slot(holder, name) : NULL;
+    return slot && (slot->flags & JS_PROP_GETSET);
 }
 
 static void vm_collect(JSRuntime *rt)
@@ -1110,6 +1210,17 @@ bool JSC__JSValue__isLiveCell(LkValue value)
         if (dead->died_as == value)
             return false;
     return true;
+}
+
+/// There is no WebAssembly on quickjs-ng, so no buffer is a view of a `WebAssembly.Memory`.
+bool JSC__JSValue__isNonSharedWasmMemory(LkValue value)
+{
+    return false;
+}
+
+LkValue JSC__JSValue__findWasmMemory(LkValue value, size_t *out_offset)
+{
+    return LK_EMPTY;
 }
 
 bool JSC__JSValue__canBeFreedWhilePinned(LkValue value)

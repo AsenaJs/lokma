@@ -10,7 +10,6 @@ class ScriptArguments;
 
 namespace Bun {
 
-JSC_DECLARE_HOST_FUNCTION(jsSetDiagnosticsHook);
 JSC_DECLARE_HOST_FUNCTION(jsObservePromise);
 // One more instance of the function that Module.prototype.require holds at start-up.
 JSC::JSValue createOriginalRequireFunction(Zig::GlobalObject*);

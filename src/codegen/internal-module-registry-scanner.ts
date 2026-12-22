@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { isQuickjsOnly } from "../../scripts/build/js-modules.ts";
 import { cap, readdirRecursive, resolveSyncOrNull } from "./helpers.ts";
 
 export function idToEnumName(id: string) {
@@ -11,8 +12,8 @@ export function idToEnumName(id: string) {
     .join("");
 }
 
-/** `aheadOfTime`: whether the modules that only compiled programs have get an id. */
-export function createInternalModuleRegistry(basedir: string, { aheadOfTime = true } = {}) {
+/** With JavaScriptCore the modules that only compiled programs have get an id, with quickjs-ng those of `isQuickjsOnly`. */
+export function createInternalModuleRegistry(basedir: string, { isQuickjs = false } = {}) {
   const listModules = (root: string) =>
     ["bun", "node", "thirdparty", "internal"]
       .map(dir => path.join(root, dir))
@@ -23,7 +24,14 @@ export function createInternalModuleRegistry(basedir: string, { aheadOfTime = tr
       .map(x => x.replaceAll("\\", "/"));
   // A module of compiled programs alone has a text in ahead-of-time and none beside that folder. It is numbered like every other.
   const moduleList = [
-    ...new Set([...listModules(basedir), ...(aheadOfTime ? listModules(path.join(basedir, "ahead-of-time")) : [])]),
+    ...new Set(
+      isQuickjs
+        ? listModules(basedir)
+        : [
+            ...listModules(basedir).filter(module => !isQuickjsOnly(module)),
+            ...listModules(path.join(basedir, "ahead-of-time")),
+          ],
+    ),
   ].sort();
 
   // Create the Internal Module Registry

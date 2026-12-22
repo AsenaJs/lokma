@@ -62,6 +62,10 @@ std::vector<X509 *> us_get_openssl_default_certs();
 #define CPPDECL extern
 #endif
 
+CPPDECL STACK_OF(X509) *us_root_extra_certs();
+CPPDECL void us_root_system_certs(X509_LAZY_CERT_SET **lazy, STACK_OF(X509) **parsed);
+CPPDECL void us_for_each_openssl_default_cert(void (*visit)(void *context, X509 *cert), void *context);
+
 CPPDECL X509_STORE *us_get_default_ca_store();
 CPPDECL X509_STORE *us_get_shared_default_ca_store();
 // SHA256_DIGEST_LENGTH bytes, the same in two processes only if their default stores hold the same.

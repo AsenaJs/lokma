@@ -15,17 +15,23 @@ LkValue lk_plugin_function(JSContext *context)
     return lk_own(context, lk_new_host_function(context, "plugin", 1, NULL, false));
 }
 
-static const LkLazyProperty *defined;
-static uint32_t defined_count;
 static bool sql_is_missing;
 static const char *main_value = "/entry.js";
 static char main_given[64];
 
+static int define_accessor(JSContext *context, JSValueConst object, const LkLazyProperty *property)
+{
+    JSAtom name = JS_NewAtom(context, property->name);
+    JSValue getter = lk_new_host_function(context, "get", 0, property->accessor.get, false);
+    JSValue setter = lk_new_host_function(context, "set", 1, property->accessor.set, false);
+    int result = JS_DefinePropertyGetSet(context, object, name, getter, setter, property->flags & ~JS_PROP_WRITABLE);
+    JS_FreeAtom(context, name);
+    return result;
+}
+
 /// Stands in for unit vm: every property is made at once. What is made when is the test of that unit.
 int lk_lazy_define(JSContext *context, JSValueConst object, const LkLazyProperty *properties, uint32_t count)
 {
-    defined = properties;
-    defined_count = count;
     for (uint32_t i = 0; i < count; i++) {
         const LkLazyProperty *property = &properties[i];
         LkValue value = LK_EMPTY;
@@ -39,9 +45,10 @@ int lk_lazy_define(JSContext *context, JSValueConst object, const LkLazyProperty
         case LK_LAZY_FUNCTION:
             value = lk_own(context, lk_new_host_function(context, property->name, property->length, property->function, false));
             break;
-        case LK_LAZY_LIVE:
-            value = property->live.get(context);
-            break;
+        case LK_LAZY_ACCESSOR:
+            if (define_accessor(context, object, property) < 0)
+                return -1;
+            continue;
         default:
             abort();
         }
@@ -184,7 +191,7 @@ static void test_properties_order_and_attributes(void)
                 "'cron e-w', 'cwd --w', 'color e-w', 'deflateSync e-w', 'diff e-w', 'dns e--', 'enableANSIColors e-w',"
                 "'env e--', 'escapeHTML e-w', 'fetch e--', 'file e-w', 'fileURLToPath e-w', 'gc e-w', 'gunzipSync e-w',"
                 "'gzipSync e-w', 'hash e-w', 'indexOfLine e-w', 'inflateSync e-w', 'inspect e-w', 'isMainThread e--',"
-                "'isStandaloneExecutable e--', 'jest --w', 'listen e-w', 'udpSocket e-w', 'main e-w', 'mmap e-w',"
+                "'isStandaloneExecutable e--', 'jest --w', 'listen e-w', 'udpSocket e-w', 'main e--', 'mmap e-w',"
                 "'nanoseconds e-w', 'openInEditor e-w', 'origin ---', 'version_with_sha ---', 'password e-w',"
                 "'pathToFileURL e-w', 'peek e-w', 'plugin e--', 'randomUUIDv7 e-w', 'randomUUIDv5 e-w', 'registerMacro --w', 'resolve e-w',"
                 "'resolveSync e-w', 'revision e--', 'semver e--', 'sql e-w', 'postgres e-w', 'SQL e-w', 'serve e-w', 'sha e-w',"
@@ -200,22 +207,22 @@ static void test_every_property_leads_to_its_function(void)
 {
     install();
     CHECK(holds("Object.entries({"
-                "  Archive: 'Archive_getArchiveConstructor', ArrayBufferSink: 'Sink_getArrayBufferSinkConstructor',"
-                "  Cookie: 'Cookie_getCookieConstructor', CookieMap: 'Cookie_getCookieMapConstructor',"
-                "  CryptoHasher: 'CryptoHasher_getCryptoHasherConstructor', FetchSession: 'FetchSession_getFetchSessionConstructor',"
-                "  FileSystemRouter: 'FilesystemRouter_getFileSystemRouterConstructor', Glob: 'Glob_getGlobConstructor',"
-                "  Image: 'Image_getImageConstructor', MD4: 'CryptoHasher_getMD4Constructor', MD5: 'CryptoHasher_getMD5Constructor',"
-                "  SHA1: 'CryptoHasher_getSHA1Constructor', SHA224: 'CryptoHasher_getSHA224Constructor',"
-                "  SHA256: 'CryptoHasher_getSHA256Constructor', SHA384: 'CryptoHasher_getSHA384Constructor',"
-                "  SHA512: 'CryptoHasher_getSHA512Constructor', SHA512_256: 'CryptoHasher_getSHA512_256Constructor',"
+                "  Archive: 'getArchiveConstructor', ArrayBufferSink: 'getArrayBufferSinkConstructor',"
+                "  Cookie: 'getCookieConstructor', CookieMap: 'getCookieMapConstructor',"
+                "  CryptoHasher: 'getCryptoHasherConstructor', FetchSession: 'getFetchSessionConstructor',"
+                "  FileSystemRouter: 'getFileSystemRouterConstructor', Glob: 'getGlobConstructor',"
+                "  Image: 'getImageConstructor', MD4: 'getMD4Constructor', MD5: 'getMD5Constructor',"
+                "  SHA1: 'getSHA1Constructor', SHA224: 'getSHA224Constructor',"
+                "  SHA256: 'getSHA256Constructor', SHA384: 'getSHA384Constructor',"
+                "  SHA512: 'getSHA512Constructor', SHA512_256: 'getSHA512_256Constructor',"
                 "  JSONC: 'JSONCObject_createJSONC', JSON5: 'JSON5Object_createJSON5', markdown: 'MarkdownObject_createMarkdown',"
                 "  TOML: 'TOMLObject_createTOML', XML: 'XMLObject_createXML', YAML: 'YAMLObject_createYAML',"
-                "  Transpiler: 'Transpiler_getTranspilerConstructor', S3Client: 'S3Client_getS3ClientConstructor',"
+                "  Transpiler: 'getTranspilerConstructor', S3Client: 'getS3ClientConstructor',"
                 "  CSRF: 'CsrfJsc_createCSRF', diff: 'DiffObject_createDiff', hash: 'HashObject_createHash',"
                 "  password: 'PasswordObject_createPassword', semver: 'SemverObject_createSemver',"
-                "  Terminal: 'Terminal_getTerminalConstructor', unsafe: 'UnsafeObject_createUnsafe',"
-                "  RedisClient: 'Valkey_getRedisClientConstructor',"
-                "}).every(([key, name]) => Bun[key].from === 'bindgen_' + name)"));
+                "  Terminal: 'getTerminalConstructor', unsafe: 'UnsafeObject_createUnsafe',"
+                "  RedisClient: 'getRedisClientConstructor',"
+                "}).every(([key, name]) => Bun[key].from === (name.startsWith('get') ? name : 'bindgen_' + name))"));
     CHECK(holds("Object.entries({"
                 "  allocUnsafe: 'BunObject_jsAllocUnsafe', build: 'JSBundler_jsBuild', connect: 'Listener_jsConnect',"
                 "  color: 'ColorJs_jsColor', deflateSync: 'BunObject_jsDeflateSync', escapeHTML: 'TextObject_jsEscapeHTML',"
@@ -314,13 +321,11 @@ static void test_peek_sql_and_main(void)
     sql_is_missing = false;
 
     CHECK(holds("Bun.main === '/entry.js'"));
-    const LkLazyProperty *main_property = NULL;
-    for (uint32_t i = 0; i < defined_count; i++)
-        if (!strcmp(defined[i].name, "main"))
-            main_property = &defined[i];
-    CHECK(main_property && main_property->kind == LK_LAZY_LIVE);
-    CHECK(main_property->live.set(ctx, text(ctx, "/other.js")) == LK_UNDEFINED);
+    CHECK(holds("(d => d.get.call() === '/entry.js' && typeof d.set === 'function')(Object.getOwnPropertyDescriptor(Bun, 'main'))"));
+    js("Bun.main = '/other.js'");
     CHECK(!strcmp(main_given, "/other.js"));
+    js("Object.create(Bun).main = '/child.js'");
+    CHECK(!strcmp(main_given, "/child.js"));
 }
 
 static void test_nanoseconds(void)

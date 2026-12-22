@@ -59,6 +59,7 @@ typedef enum LkUnit {
     LK_UNIT_PLUGINS,
     LK_UNIT_HTTP,
     LK_UNIT_MODULE_MOCK,
+    LK_UNIT_PROCESS_ENV,
     LK_UNIT_COUNT,
 } LkUnit;
 
@@ -112,11 +113,11 @@ struct LkClass {
 };
 
 struct LkInstance {
+    LkValue died_as;
     void *native;
+    LkValue wrapper;
     const LkClass *class_info;
     LkInstance *next_dead;
-    LkValue wrapper;
-    LkValue died_as;
     JSValue slots[];
 };
 

@@ -654,6 +654,63 @@ static void self_is_an_accessor(void)
     CHECK(holds("self === 5 && shape('self') === 'WEC'"));
 }
 
+static int live_value;
+
+LK_JS_CALL static LkValue read_live_value(JSContext *ctx)
+{
+    return LK_NUMBER | (uint32_t)live_value;
+}
+
+LK_JS_CALL static LkValue write_live_value(JSContext *ctx, LkValue value)
+{
+    JS_ToInt32(ctx, &live_value, lk_decode(value));
+    return LK_UNDEFINED;
+}
+
+static void a_live_property_stays_live(void)
+{
+    static const LkLazyProperty properties[] = {
+        { "fixed", LK_LAZY_LIVE, JS_PROP_WRITABLE | JS_PROP_ENUMERABLE, 0, .live = { read_live_value, write_live_value } },
+        { "loose", LK_LAZY_LIVE, VM_CALLABLE, 0, .live = { read_live_value, write_live_value } },
+    };
+    static const char *const refused[] = {
+        "{ enumerable: false }",
+        "{ enumerable: false, value: 9 }",
+        "{ configurable: true }",
+        "{ get() { return 9 } }",
+        "{ set(value) {} }",
+    };
+    CHECK(lk_lazy_define(ctx, lk_decode(js("globalThis.kept = {}")), properties, countof(properties)) == 0);
+    for (size_t i = 0; i < countof(refused); i++) {
+        char source[128];
+        snprintf(source, sizeof(source), "Object.defineProperty(kept, 'fixed', %s)", refused[i]);
+        js(source);
+        CHECK(threw("TypeError"));
+        snprintf(source, sizeof(source), "!Reflect.defineProperty(kept, 'fixed', %s)", refused[i]);
+        CHECK(holds(source));
+        live_value = 0;
+        js("kept.fixed = 1");
+        CHECK(live_value == 1);
+    }
+    js("Object.defineProperty(kept, 'fixed', { enumerable: true, configurable: false })");
+    js("kept.fixed = 2");
+    CHECK(live_value == 2 && holds("shape('fixed', kept) === 'WE-'"));
+    js("Object.defineProperty(kept, 'loose', { enumerable: false })");
+    js("kept.loose = 3");
+    CHECK(live_value == 3 && holds("Object.keys(kept).join() === 'fixed' && shape('loose', kept) === 'W-C'"));
+    js("Object.seal(kept)");
+    CHECK(holds("Object.isSealed(kept) && shape('fixed', kept) === 'WE-' && shape('loose', kept) === 'W--'"));
+    js("kept.fixed = 4");
+    CHECK(live_value == 4);
+    js("kept.loose = 5");
+    CHECK(live_value == 5);
+    js("Object.freeze(kept)");
+    CHECK(holds("Object.isFrozen(kept) && kept.fixed === 5 && kept.loose === 5"));
+    js("'use strict'; kept.fixed = 6");
+    CHECK(threw("TypeError") && live_value == 5);
+    js("delete globalThis.kept");
+}
+
 static LkValue define_one_more(JSContext *ctx)
 {
     return lk_own(ctx, JS_Eval(ctx, "lazy.more = 1; lazy.second = 'set'; delete lazy.third; 'made'", 61, "more", JS_EVAL_TYPE_GLOBAL));
@@ -718,6 +775,68 @@ static LkValue remove_what_is_listed(JSContext *ctx)
 {
     static const char source[] = "for (const name of ['a', 'b', 'c']) delete lazy[name]; lazy.d = 1; 'made'";
     return lk_own(ctx, JS_Eval(ctx, source, strlen(source), "remove", JS_EVAL_TYPE_GLOBAL));
+}
+
+static LkValue get_level(JSContext *ctx, LkCallFrame *frame)
+{
+    LkValue level = lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(frame->this_value), "level"));
+    if (level != LK_NULL)
+        return level;
+    JS_ThrowTypeError(ctx, "no level");
+    return LK_EMPTY;
+}
+
+static LkValue set_level(JSContext *ctx, LkCallFrame *frame)
+{
+    if (JS_SetPropertyStr(ctx, lk_decode(frame->this_value), "level", lk_dup(frame->argv[0])) < 0)
+        return LK_EMPTY;
+    return LK_UNDEFINED;
+}
+
+static void accessors_show_their_functions(void)
+{
+    static const LkLazyProperty properties[] = {
+        { "volume", LK_LAZY_ACCESSOR, VM_CALLABLE, 0, .accessor = { get_level, set_level } },
+        { "fixed", LK_LAZY_ACCESSOR, JS_PROP_ENUMERABLE, 0, .accessor = { get_level, set_level } },
+        { "constant", LK_LAZY_ACCESSOR, VM_HIDDEN, 0, .accessor = { get_level } },
+    };
+    LkValue lazy = js("globalThis.lazy = { level: 1 }");
+    CHECK(lk_lazy_define(ctx, lk_decode(lazy), properties, countof(properties)) == 0);
+    js("var own = (name, object = lazy) => Object.getOwnPropertyDescriptor(object, name)");
+    CHECK(holds("Object.getOwnPropertyNames(lazy).join() === 'level,volume,fixed,constant' && 'constant' in lazy"));
+    CHECK(vm_holder(rt, lk_decode(lazy))->slots[0].state == VM_SLOT_WAITING);
+    JSAtom volume = JS_NewAtom(ctx, "volume");
+    JSAtom level = JS_NewAtom(ctx, "level");
+    JSAtom fixed = JS_NewAtom(ctx, "fixed");
+    CHECK(lk_lazy_is_accessor(ctx, lk_decode(lazy), volume) && !lk_lazy_is_accessor(ctx, lk_decode(lazy), level));
+    CHECK(!lk_lazy_is_accessor(ctx, lk_decode(js("({ volume: 1 })")), volume));
+    CHECK(vm_holder(rt, lk_decode(lazy))->slots[0].state == VM_SLOT_WAITING);
+    CHECK(holds("Object.keys(lazy).join() === 'level,volume,fixed' && lazy.volume === 1 && ((lazy.volume = 2), lazy.volume === 2) && lazy.level === 2"));
+    CHECK(holds("own('volume').get === own('volume').get && own('volume').get.name === 'get volume' && own('volume').set.name === 'set volume'"));
+    CHECK(holds("own('volume').get.length === 0 && own('volume').set.length === 1 && !('value' in own('volume')) && !('writable' in own('volume'))"));
+    CHECK(holds("shape('volume', lazy) === 'AEC' && shape('fixed', lazy) === 'AE-' && shape('constant', lazy) === 'A-C' && own('constant').set === undefined"));
+    js("var names = Object.getOwnPropertyNames(lazy).join(); var defines = descriptor => Reflect.defineProperty(lazy, 'fixed', descriptor)");
+    CHECK(holds("[{}, { enumerable: true }, { configurable: false }, own('fixed')].every(descriptor => defines(descriptor))"));
+    CHECK(holds("[{ enumerable: false }, { configurable: true }, { value: 1 }, { value: undefined }, { writable: false }, { writable: true }, { get() {} }, { get: undefined }, { set: undefined }].every(descriptor => !defines(descriptor))"));
+    CHECK(holds("Object.getOwnPropertyNames(lazy).join() === names && shape('fixed', lazy) === 'AE-'"));
+    CHECK(lk_lazy_is_accessor(ctx, lk_decode(lazy), fixed));
+    CHECK(holds("own('volume').get.call({ level: 9 }) === 9 && (child => { child.volume = 5; return child.level === 5 && !Object.hasOwn(child, 'volume') && lazy.level === 2 })(Object.create(lazy))"));
+    js("lazy.level = null; lazy.volume");
+    CHECK(threw("TypeError"));
+    CHECK(holds("((lazy.level = 3), { ...lazy }).volume === 3 && !Reflect.set(lazy, 'constant', 1) && !delete lazy.fixed"));
+    js("'use strict'; lazy.constant = 1");
+    CHECK(threw("TypeError"));
+    js("Object.defineProperty(lazy, 'fixed', { value: 1 })");
+    CHECK(threw("TypeError"));
+    CHECK(holds("shape('fixed', lazy) === 'AE-' && lazy.fixed === 3"));
+    CHECK(holds("(set => { Object.defineProperty(lazy, 'volume', { get() { return 'own' }, enumerable: false }); return lazy.volume === 'own' && own('volume').set === set && shape('volume', lazy) === 'A-C' })(own('volume').set)"));
+    CHECK(!lk_lazy_is_accessor(ctx, lk_decode(lazy), volume));
+    CHECK(holds("Object.defineProperty(lazy, 'constant', { value: 7 }).constant === 7 && shape('constant', lazy) === '--C' && delete lazy.constant && !('constant' in lazy)"));
+    CHECK(lk_lazy_define(ctx, lk_decode(lazy), properties, 1) == 0 && holds("lazy.volume === 3 && delete lazy.volume && !('volume' in lazy)"));
+    JS_FreeAtom(ctx, volume);
+    JS_FreeAtom(ctx, level);
+    JS_FreeAtom(ctx, fixed);
+    js("delete globalThis.lazy");
 }
 
 static void a_value_can_be_made_while_names_are_listed(void)
@@ -1053,6 +1172,9 @@ static void a_dead_object_is_not_live(void)
 
 static void buffers_that_can_shrink(void)
 {
+    size_t offset = 7;
+    CHECK(!JSC__JSValue__isNonSharedWasmMemory(js("new ArrayBuffer(8)")) && !JSC__JSValue__isNonSharedWasmMemory(LK_EMPTY));
+    CHECK(JSC__JSValue__findWasmMemory(js("new Uint8Array(8)"), &offset) == LK_EMPTY && offset == 7);
     CHECK(!JSC__JSValue__canBeFreedWhilePinned(js("new ArrayBuffer(8)")) && !JSC__JSValue__canBeFreedWhilePinned(js("({})")));
     CHECK(JSC__JSValue__canBeFreedWhilePinned(js("new ArrayBuffer(8, { maxByteLength: 16 })")));
     CHECK(JSC__JSValue__canBeFreedWhilePinned(js("new Uint8Array(new ArrayBuffer(8, { maxByteLength: 16 }))")));
@@ -1246,7 +1368,9 @@ static const LkTest tests[] = {
     { "names keep their order", names_keep_their_order },
     { "handlers of the scope are live", handlers_of_the_scope_are_live },
     { "self is an accessor", self_is_an_accessor },
+    { "a live property stays live", a_live_property_stays_live },
     { "making a property may change the object", making_a_property_may_change_the_object },
+    { "accessors show their functions", accessors_show_their_functions },
     { "a value can be made while names are listed", a_value_can_be_made_while_names_are_listed },
     { "natives do not see what the program does", natives_do_not_see_what_the_program_does },
     { "base64", base64 },

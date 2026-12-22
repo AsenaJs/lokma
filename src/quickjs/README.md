@@ -9,6 +9,7 @@
 | `builtins.h` | The table of the modules and functions of `src/js`, and the names that they share with native code |
 | `realm.h` | What the realm offers to other units (`glue/vm.c`): the objects it makes once, and properties that are made at the first read |
 | `glue/<unit>.c` | The C functions that Rust calls, one file per unit. `strong.c` is the example |
+| `bindgen.h` | What the generated bindings call, on top of `lokma.h`. `glue/bindgen.c` implements it |
 | `tests/<unit>.c` | The tests of a unit, on `harness.h` |
 | `lokma.c` | One translation unit out of all of the above. It includes `units.h`, which the build writes from the files in `glue/` |
 
@@ -30,6 +31,25 @@ State that lives longer than a call belongs to the realm (`lk_state`) or to the 
 There is one engine instance per thread. Its end closes every scope that is still open. Under JavaScriptCore, Rust reads the slot of a `Strong` directly and clears it by writing into it. Here it calls `Bun__StrongRef__get` and `Bun__StrongRef__clear`, because the pool and the reference count have to know.
 
 `JSGlobalObject*` is a `JSContext *`, `VM*` is a `JSRuntime *`. Pointers to typed cells carry the bits of the handle.
+
+## `process`
+
+`glue/process.c` makes it, over the functions of `src/jsc/process.rs` and `src/runtime/node/node_process*.rs`. An object has one class, and `process` needs two things that a class gives: it is an instance of the native `EventEmitter`, and its properties are made at the first read. So it is the instance, and the lazy properties are on a second object that script never gets. The class of `EventEmitter` has exotic methods that pass every question about an own property on to that object. Its other instances behave as without them.
+
+A property whose maker throws is reported and `undefined` from then on, as with JavaScriptCore. `process.versions` names neither `webkit` nor `icu` and `unicode`.
+## Generated bindings
+
+`src/codegen/bindgen.ts --engine=quickjs` writes `Generated<Namespace>.c` and `.h` for each `*.bind.ts`, and `GeneratedBindings+Tables.c` for all of them. The Rust that it writes is the one for JavaScriptCore, but for how a method finds its struct (`bindgen::address_in_object`). The C sees `lokma.h`, `bindgen.h` and the names of the private symbols in `builtins.h`, and is compiled apart from the engine.
+
+- A function of a schema is `bindgen_<Namespace>_js<Name>`, or its `export` name. `js2native_bindgen_<file>_<name>` is what `$bindgen` gives.
+- The constructor of a class is `get<Name>Constructor`, the name that `glue/vm.c` calls. Every `static` name starts with `bindgen_<Namespace>_`, so all generated files can be one translation unit.
+- An instance is one block: the `LkInstance`, the internal fields, then the struct, or the pointer to it for a `refCounted` class. The generated Rust counts its offsets from `Bun__Bindgen__cellMemory`. The first word there is the handle of the object, and stays when the object is gone.
+- Where JavaScriptCore passes a `Structure*`, the prototype is passed. `LK_EMPTY` is the one of the class.
+- The ids of the classes are a block in each engine instance, taken at the first use, so an index means the same class in every thread.
+- UTF-8 and copied bytes for an argument live in the pool, until the call returns.
+- `ignoresAssignment` shows a setter in the property descriptor. The engine has no accessor without a setter that takes an assignment in silence.
+
+`src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table. It refuses a table with a row that no lazy property makes, such as a constructor: 5 of the 7 tables convert.
 
 ## Bun's own modules
 
@@ -96,10 +116,29 @@ Generated Rust finds the native part and the fields of an object by their offset
 - A callback that is stored for later goes through `AsyncContextFrame__withAsyncContextIfNeeded` and is called with `lk_call_with_async_context`. The wrapper itself is not callable.
 - Rejections wait in a queue until `lk_report_rejections`. `lk_hold_rejections` and `lk_release_rejections` set them aside and put them back.
 - `lk_drop_async_context_at_event_loop` belongs at the end of each native entry that ran script without a checkpoint.
-- `LkModuleGraphHooks` are for `Bun.ModuleGraph`. While nobody sets them there is no graph, and every answer is that of a program without one.
+- `LkModuleGraphHooks` are for `Bun.ModuleGraph`. While nobody sets them there is no graph, and every answer is that of a program without one. `of_context` answers which graph an async context is inside of and which frame entered it, or `LK_EMPTY` when there is none, and `glue/module_graph.c` asks it for the built-in modules.
 
 Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
 
+## Web streams
+
+ReadableStream, WritableStream and TransformStream are JavaScript, `src/js/internal/webstreams`. A build with JavaScriptCore leaves these modules out, its streams are C++. `glue/streams.c` has what JavaScript cannot do and what native code asks.
+
+| Module                                | Content                                                                                          |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `shared`                              | Promises, buffers, queues, dictionaries, `createBrand` and `defineInterface`                     |
+| `readable`                            | The stream, the default controller and the default reader. Loads the others when they are needed |
+| `bytes`, `tee`, `pipe`, `iterate`     | Byte streams and BYOB, `tee()`, `pipeTo()`, `for await` and `ReadableStream.from()`              |
+| `writable`, `transform`, `strategies` | The other classes                                                                                |
+| `text`                                | `textStream()` of a body                                                                         |
+| `node`                                | `$webStreamClosedPromise`, `$webStreamControllerError`                                           |
+
+- A public object has an internal part, and the algorithms know only internal parts: `readableBrand.of(value)` gives it, `stream.facade` is the way back and makes the public object at the first use. A stream that no program sees has none.
+- A controller calls an object with `pull` and `cancel` (`SourceAlgorithms`), `write`, `close` and `abort` (`SinkAlgorithms`) or `transform`, `flush` and `cancel` (`TransformAlgorithms`). A new kind of source is a new class with these methods, `createStream` makes a stream of it.
+- A stream that starts at its first use has a `lazySource`. `isLockedWithoutReader` is the lock of native code that reads without a reader. `bodyFacts` are those of Rust.
+- `lk_streams_export(ctx, "internal:webstreams/readable", "readableBrand")` gives C what a module exports.
+
+`bun src/quickjs/tests/streams/run.ts` runs the web platform tests of `test/js/third_party/wpt-streams` in the engine, compares what a program sees of the classes with the bun that runs the script, and runs the tests of `tests/streams/own`.
 ## Plugins of the bundler
 
 `glue/bundler_plugin.c` is the native side of src/js/builtins/BundlerPlugin.ts, for `Bun.build()`, `Bun.serve()` and Bake.
@@ -125,6 +164,9 @@ Promises that native code makes have no resolving functions. While one is pendin
 - Each loop over members has a scope per item. What is needed longer is in a `MarkedList`, and the result of a read leaves through the scope of `Deserializer::run`.
 - There is no `WebAssembly`, so its attachments do not exist under `cfg(bun_engine_quickjs)`.
 
+## `process.env`
+
+The engine writes to an ordinary property without asking the class of the object, and every value of `process.env` has to become a string. So `glue/process_env.c` has a class with exotic methods, and the variables are on a second object that script never gets. With `SHARE_ENV` they are in a `SharedEnvStore` that threads share. The object switches to it in place: what holds `process.env` or `Bun.env` already sees the shared variables too.
 ## Plugins
 
 `glue/plugins.c` keeps what `Bun.plugin()` registers: the state of a realm, which does not exist before the first plugin. `plugins.h` is what other units call.
@@ -156,6 +198,10 @@ src/quickjs/tests/run.sh --quick <unit>   # address sanitizer, 2 seconds
 src/quickjs/tests/run.sh <unit>           # address and undefined behaviour, then a collection at every allocation
 ```
 
+A test with a folder `tests/<unit>/` has it on the include path. Its `prepare.ts` runs first and writes files to include.
+
+`tests/bindgen.c` runs `test/internal/bindgen.test.ts` as it is, on the generated C and on `src/jsc/bindgen_test.rs` written in C. `tests/bindgen/not-applicable.ts` lists the cases that need more than the engine.
+
 ```sh
 bun src/quickjs/tests/builtins/run.ts     # compiles every module of src/js, runs some of them, compares with the stock bun
 ```
@@ -171,3 +217,6 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0003-stripped-source.patch` | A class or function whose source was stripped prints as `class A { [bytecode] }`, not as native code. AsenaJS and other libraries take `[native code]` for a built-in. Bytecode read with `JS_READ_OBJ_BUILTIN` keeps printing as native code, for the engine's and Bun's own modules |
 | `0004-host-backtrace.patch` | The host gets the frames of an error and of a throw, without a limit of 64. Properties that the host makes when they are read first, and that may run JavaScript. An interrupt handler may throw its own error |
 | `0005-columns.patch` | Columns count UTF-16 units from 1, as source maps do. They counted bytes, and from 0 on the first line of a file |
+| `0006-call-positions.patch` | A call has the position of the name it calls, also when its arguments contain calls: `f(g(x))` was reported at `g`. A read of a property has a position of its own. A token has the column where it starts, which was that of an earlier one if no space stood between them. Bytecode with positions grows by 5 %, without them it stays the same |
+| `0008-job-context.patch` | A job holds a reference to its context. The queue kept a bare pointer, and a realm that was dropped while a job of it waited (`node:vm`, `bun test --isolate`) was used after it was freed. A `FinalizationRegistry` holds its realm too, and one that dies together with its realm queues no callback |
+| `0014-immutable-prototype.patch` | An object can refuse another prototype, as `EventTarget.prototype` does (`immutablePrototype` of a schema). The rule was tied to the `Object.prototype` of the realm that runs, now that of every realm keeps its own. The message is the one of JavaScriptCore |

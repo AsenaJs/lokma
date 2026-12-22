@@ -54,19 +54,84 @@ export function hashOf(key: string): number {
 
 interface Row {
   key: string;
+  /** With `--engine=quickjs`: the initializer of an `LkLazyProperty` of src/quickjs/realm.h, and what it needs before the table. */
+  lazy?: { initializer: string; definition?: string };
   attributes: string;
   intrinsic: string;
   /** The arguments of a constructor of `HashTableValue::ValueStorage`. */
   storage: string[];
 }
 
-function readRow(table: string, line: string): Row {
+function splitRow(table: string, line: string) {
   const unreadable = `${table}: cannot read \`${line}\``;
   const [, key, value, list, length, intrinsic = "NoIntrinsic"] =
     /^([\w$][\w$./-]*)\s+(\S+)\s+(\w+(?:\|\w+)*)(?:\s+(0|[1-9]\d*)(?:\s+(\w+))?)?$/.exec(line) ?? [];
   assert(key && value && list, unreadable);
+  return { key, value, names: list.split("|"), length, intrinsic, unreadable };
+}
 
-  const names = list.split("|");
+/**
+ * The C name of a function, as bindgen-emit-c.ts has it: `Bun::Bindgen::Generated::Blob::jsSlice` is `bindgen_Blob_jsSlice`.
+ * The getter of a constructor, `get<Name>Constructor`, has no namespace.
+ */
+function cNameOf(name: string): string {
+  const [, namespace, member] = /^&?Bun::Bindgen::Generated::(\w+)::(\w+)$/.exec(name) ?? [];
+  if (!namespace) return name.replace(/^&?(?:\w+::)*/, "");
+  return /^get\w+Constructor$/.test(member!) ? member! : `bindgen_${namespace}_${member}`;
+}
+
+/** thing -> setThing, jsThing -> setJSThing */
+function setterOf(table: string, getter: string): string {
+  const setter = getter.replace(/\b(js(?=[A-Z])|\w)(?=\w*$)/, start => `set${start.toUpperCase()}`);
+  assert(setter !== getter, `${table}: ${getter} gives no name for a setter`);
+  return setter;
+}
+
+/** The same row as a property that unit `vm` makes at the first read (`lk_lazy_define`). */
+function readLazyRow(table: string, line: string): Row {
+  const { key, value, names, length, unreadable } = splitRow(table, line);
+  const has = (name: string) => names.includes(name);
+  const flags = [
+    ...(has("DontDelete") ? [] : ["JS_PROP_CONFIGURABLE"]),
+    ...(has("ReadOnly") ? [] : ["JS_PROP_WRITABLE"]),
+    ...(has("DontEnum") ? [] : ["JS_PROP_ENUMERABLE"]),
+  ];
+  const row = (kind: string, member: string, definition?: string): Row => ({
+    key,
+    attributes: "",
+    intrinsic: "",
+    storage: [],
+    lazy: {
+      initializer: `{ "${key}", LK_LAZY_${kind}, ${flags.join(" | ") || "0"}, ${length ?? 0}, ${member} }`,
+      definition,
+    },
+  });
+  assert(!has("Constructable"), `${table}: ${key} is a constructor, which no lazy property makes`);
+  if (value === "JSBuiltin") return row("BUILTIN_FUNCTION", `.text = "${key}"`);
+  if (has("Function")) {
+    assert(length, `${table}: the function ${key} has no length`);
+    return row("FUNCTION", `.function = ${cNameOf(value)}`);
+  }
+  assert(!length, unreadable);
+  if (has("ConstantInteger")) {
+    const name = `${table}_${key}`;
+    assert(/^\w+$/.test(name), `${table}: ${key} is not a name in C`);
+    return row(
+      "VALUE",
+      `.value = ${name}`,
+      `static LkValue ${name}(JSContext *ctx)\n{\n    return lk_peek(JS_NewInt64(ctx, ${value}));\n}\n`,
+    );
+  }
+  if (has("PropertyCallback")) return row("VALUE", `.value = ${cNameOf(value)}`);
+  if (has("CustomAccessor")) {
+    const setter = has("ReadOnly") ? "NULL" : cNameOf(setterOf(table, value));
+    return row("ACCESSOR", `.accessor = { ${cNameOf(value)}, ${setter} }`);
+  }
+  throw new BuildError(`${table}: ${key} is what only a GlobalObject in C++ has`);
+}
+
+function readRow(table: string, line: string): Row {
+  const { key, value, names, length, intrinsic, unreadable } = splitRow(table, line);
   const has = (name: string) => names.includes(name);
   const isBuiltin = value === "JSBuiltin";
   assert(
@@ -96,13 +161,10 @@ function readRow(table: string, line: string): Row {
   if (has("ClassStructure")) return row("LazyClassStructureType", offset());
   if (has("PropertyCallback")) return row("LazyPropertyType", value);
   if (has("ReadOnly")) return row("GetterSetterType", value, "0");
-  // thing -> setThing, jsThing -> setJSThing
-  const setter = value.replace(/\b(js(?=[A-Z])|\w)(?=\w*$)/, start => `set${start.toUpperCase()}`);
-  assert(setter !== value, `${table}: ${value} gives no name for a setter`);
-  return row("GetterSetterType", value, setter);
+  return row("GetterSetterType", value, setterOf(table, value));
 }
 
-function readRows(table: string, lines: string[], os: string): Row[] {
+function readRows(table: string, lines: string[], os: string, readRow: (table: string, line: string) => Row): Row[] {
   const rows = new Map<string, Row>();
   let open: "#if" | "#else" | undefined;
   let holds = true;
@@ -164,6 +226,16 @@ function printTable(table: string, rows: Row[]): string {
   ].join("\n");
 }
 
+function printLazyTable(table: string, rows: Row[]): string {
+  return [
+    ...rows.flatMap(({ lazy }) => lazy?.definition ?? []),
+    `static const LkLazyProperty ${table}[${rows.length}] = {`,
+    ...rows.map(({ lazy }) => `    ${lazy!.initializer},`),
+    "};",
+    "",
+  ].join("\n");
+}
+
 const osOfPlatform = new Map([
   ["win32", "WINDOWS"],
   ["darwin", "DARWIN"],
@@ -172,7 +244,7 @@ const osOfPlatform = new Map([
   ["freebsd", "FREEBSD"],
 ]);
 
-export function createHashTables(source: string, platform: string): string {
+export function createHashTables(source: string, platform: string, engine: "jsc" | "quickjs" = "jsc"): string {
   const os = osOfPlatform.get(platform);
   assert(os, `${platform} is not one of ${[...osOfPlatform.keys()].join(", ")}`);
   const shape = "a table is `@begin name`, rows and `@end`, each on a line of its own";
@@ -182,16 +254,26 @@ export function createHashTables(source: string, platform: string): string {
     const [table, ...lines] = text.split("\n").map(line => line.trim());
     const end = lines.indexOf("@end");
     assert(table && /^\w+$/.test(table) && end !== -1, shape);
-    return printTable(table, readRows(table, lines.slice(0, end), os));
+    const rows = lines.slice(0, end);
+    return engine === "jsc"
+      ? printTable(table, readRows(table, rows, os, readRow))
+      : printLazyTable(table, readRows(table, rows, os, readLazyRow));
   });
   return `#pragma once\n// File generated via \`create-hash-table.ts\`\n${printed.join("\n")}`;
 }
 
 if (import.meta.main) {
-  const { input, output, platform } = readOptions({ input: "path", output: "path", platform: "text" });
+  const { input, output, platform, engine } = readOptions({
+    input: "path",
+    output: "path",
+    platform: "text",
+    /** `jsc`, which is the default, or `quickjs`. */
+    engine: "text?",
+  });
   let header: string;
   try {
-    header = createHashTables(readFileSync(input, "utf8"), platform);
+    assert(engine === undefined || engine === "jsc" || engine === "quickjs", `${engine} is neither jsc nor quickjs`);
+    header = createHashTables(readFileSync(input, "utf8"), platform, engine);
   } catch (error) {
     if (!(error instanceof BuildError)) throw error;
     fail(new BuildError(error.message, { file: input }));

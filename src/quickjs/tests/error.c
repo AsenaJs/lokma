@@ -231,6 +231,54 @@ static void columns_count_from_one_on_every_line(void)
     IS("eval('\\n  new Error(1)').stack.match(/<input>:(\\d+:\\d+)/)[1]", "2:7");
 }
 
+static void a_call_is_where_its_name_is(void)
+{
+    static const struct {
+        const char *source;
+        const char *place;
+    } calls[] = {
+        { "fail(1)", "1:1" },
+        { "fail(same(1))", "1:1" },
+        { "same(fail(same(1)))", "1:6" },
+        { "box.fail(same(1))", "1:5" },
+        { "box . fail (same(1))", "1:7" },
+        { "box['fail'](same(1))", "1:12" },
+        { "box?.fail(same(1))", "1:6" },
+        { "box.fail?.(same(1))", "1:11" },
+        { "fail(...[same(1)])", "1:1" },
+        { "fail`a${same(1)}`", "1:1" },
+        { "new fail(same(1))", "1:5" },
+        { "new box.fail(same(1))", "1:9" },
+        { "new fail", "1:1" },
+        { "(fail)(same(1))", "1:7" },
+        { "fail(\n  same(1),\n  same(2)\n)", "1:1" },
+        { "box\n  .fail(\n    same(1))", "2:4" },
+        { "/*é😀*/box.über(same(1))", "1:12" },
+        { "box.none.deeper", "1:9" },
+        { "box.none.deeper(same(1))", "1:9" },
+        { "same(1);box.none[same(1)]", "1:17" },
+        { "1+box.none.deeper", "1:11" },
+        { "same(box.none.deeper)+1", "1:14" },
+        { "fail\n(1)", "1:1" },
+        { "  fail\n  (same(1))", "1:3" },
+        { "fail /* gap */ (1)", "1:1" },
+        { "f\\u0061il(1)", "1:1" },
+        { "  box.fail`a\n b`", "1:7" },
+        { "  box.fail`a\n ${same(1)}`", "1:7" },
+        { "  (fail)`a\n b`", "1:9" },
+        { "x = 1, fail\n  `a`", "1:8" },
+        { "new box\n .fail(same(1))", "2:3" },
+    };
+    js("globalThis.fail = (0, eval)('(function fail() { throw new Error(1) })\\n//# sourceURL=fail.js'); globalThis.same = x => x;"
+       "globalThis.box = { fail, 'über': fail }; globalThis.x = 0;"
+       "globalThis.place = source => { try { (0, eval)(source) } catch (e) { return e.stack.split('\\n').map(l => /<input>:(\\d+:\\d+)/.exec(l)?.[1]).filter(Boolean).at(-1) } }");
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+        give("source", lk_own(ctx, JS_NewString(ctx, calls[i].source)));
+        IS("place(source)", calls[i].place);
+    }
+    IS("(() => { try { (0, eval)('class A { #m = fail; go() { this.#m(same(1)) } } new A().go()') } catch (e) { return /at go \\(<input>:(\\d+:\\d+)/.exec(e.stack)?.[1] } })()", "1:34");
+}
+
 static void frames_are_named_as_in_node(void)
 {
     js("globalThis.at = (s, i = 1) => s.split('\\n')[i].replace(/:\\d+/g, '').trim()");
@@ -580,6 +628,32 @@ static void a_native_error_has_the_stack_of_its_caller(void)
     js("native = undefined");
 }
 
+static LkValue reads_the_call_stack(JSContext *context, LkCallFrame *frame)
+{
+    return lk_own(context, lk_error_call_stack(context));
+}
+
+static void the_call_stack_is_that_of_the_callers(void)
+{
+    give_function("frames", reads_the_call_stack);
+    IS("(function caller() { return frames() })().replace(/:\\d+/g, '')", "\n    at caller (test.js)\n    at test.js");
+    IS("(() => { let calls = 0; Error.prepareStackTrace = () => { calls++; return 'mine' }; Error.stackTraceLimit = 0;"
+       " const text = (function caller() { return frames() })().replace(/:\\d+/g, '');"
+       " Error.prepareStackTrace = undefined; Error.stackTraceLimit = 10; return calls + text })()",
+        "0\n    at caller (test.js)\n    at <anonymous> (test.js)\n    at test.js");
+    IS("(function deep(n) { return n ? deep(n - 1) + '' : frames() })(30).split('at deep (').length - 1", "31");
+    js("globalThis.seen = undefined;"
+       "let release; const released = new Promise(resolve => { release = resolve });"
+       "async function first() { await released }"
+       "async function second(promise) { await promise }"
+       "async function third() { await null; seen = frames() }"
+       "second(first()).then(release); third().then(release)");
+    jobs();
+    IS("seen.replace(/:\\d+/g, '').startsWith('\\n    at third (test.js)\\n    at async first (test.js)\\n    at async second (test.js)')", "true");
+    IS("seen.split('\\n').length < 12", "true");
+    js("frames = undefined");
+}
+
 static void makes_system_errors(void)
 {
     BunString empty = { .tag = LK_BUN_STRING_EMPTY };
@@ -728,6 +802,15 @@ static void every_code_has_its_class(void)
     IS("[made, made.code].join()", "Error: own,OWN_CODE");
 }
 
+static bool in_message(const char *value, const char *expected)
+{
+    JSValue text = lk_error_inspected(ctx, js(value));
+    if (JS_IsException(text))
+        return false;
+    give("in_message", lk_own(ctx, text));
+    return js_is("in_message", expected);
+}
+
 static bool describes(const char *value, const char *expected)
 {
     return takes(Bun__ErrorCode__determineSpecificType(ctx, js(value)), expected);
@@ -761,6 +844,23 @@ static void describes_values_as_node_does(void)
 static void make_error(const char *code, int number)
 {
     give(code, LK_NUMBER | (uint32_t)number);
+}
+
+static void inspects_a_value_for_a_message(void)
+{
+    CHECK(in_message("(function named() {})", "[Function: named]") && in_message("(() => {})", "[Function (anonymous)]"));
+    CHECK(in_message("(function throws() {})", "[Function: throws]"));
+    js("var custom = Symbol.for('nodejs.util.inspect.custom'); var asked = 0;"
+       "var shy = function shy() {}; shy[custom] = () => { asked++; throw new RangeError('asked') };");
+    CHECK(in_message("shy", "[Function: shy]"));
+    CHECK(holds("asked === 0"));
+    CHECK(in_message("'it\\'s'", "it's") && in_message("'\\u0142'", "\u0142"));
+    CHECK(in_message("Symbol('s')", "Symbol(s)") && in_message("Symbol()", "symbol"));
+    CHECK(in_message("5", "5") && in_message("-0", "0") && in_message("null", "null") && in_message("true", "true"));
+    CHECK(in_message("({ a: 1 })", "{\"a\":1}"));
+    JSValue text = lk_error_inspected(ctx, js("({ toJSON() { throw new RangeError('inspection') } })"));
+    CHECK(JS_IsException(text));
+    CHECK(threw("RangeError"));
 }
 
 static void writes_the_messages_of_node(void)
@@ -1133,6 +1233,74 @@ static void finds_the_caller_of_a_host_function(void)
     js("ask = through = undefined");
 }
 
+static LkValue captures_a_call_site(JSContext *context, LkCallFrame *frame)
+{
+    return ExpectDeferred__captureCallSite(context);
+}
+
+static LkValue continues_a_stack(JSContext *context, LkCallFrame *frame)
+{
+    ExpectDeferred__continueStackAt(context, frame->argv[0], frame->argv[1]);
+    return LK_UNDEFINED;
+}
+
+static bool is_located(const char *call_site, const char *file, unsigned at_line)
+{
+    BunString url = { .tag = LK_BUN_STRING_EMPTY };
+    unsigned line = 0, column = 0;
+    ExpectDeferred__location(ctx, js(call_site), &url, &line, &column);
+    bool is_right = bun_equals(&url, file) && line == at_line && (column > 0) == (at_line > 0);
+    error_drop_bun_string(&url);
+    return is_right;
+}
+
+static void a_deferred_matcher_fails_where_it_was_called(void)
+{
+    give_function("toBe", captures_a_call_site);
+    give_function("continueStack", continues_a_stack);
+    js("globalThis.fails = function fails() { return new Error('late') }");
+    run("/a.test.js", "\nfunction inTest() { return toBe() }\nglobalThis.site = inTest()");
+    CHECK(is_located("site", "/a.test.js", 2));
+    CHECK(error_exception_of(js("site")) && holds("typeof site === 'object'"));
+    collect();
+    js("globalThis.late = (function matcher() { return fails() })(); continueStack(late, site)");
+    IS("[head(late), late.line, late.sourceURL].join()", "Error: late,1,test.js");
+    IS("late.stack.split('\\n').slice(1).map(l => l.trim().replace(/:\\d+/g, '')).join()",
+        "at fails (test.js),at matcher (test.js),at test.js,at toBe (unknown),at inTest (/a.test.js),at /a.test.js");
+    js("late = fails(); globalThis.read = late.stack; continueStack(late, site)");
+    CHECK(holds("late.stack === read"));
+    LkValue made_by_rust = lk_own(ctx, JS_NewError(ctx));
+    CHECK(error_trace_of(ctx->rt, error_object(lk_decode(made_by_rust))->u.object_data)->count == 0);
+    ExpectDeferred__continueStackAt(ctx, made_by_rust, js("site"));
+    give("late", made_by_rust);
+    IS("[at(late.stack), late.line, late.sourceURL].join()", "at toBe (unknown),2,/a.test.js");
+    js("late = fails(); Error.stackTraceLimit = 2; continueStack(late, site); Error.stackTraceLimit = 10");
+    IS("String(late.stack.split('\\n').length)", "3");
+    js("continueStack(1, site); continueStack(fails(), 1); continueStack(fails(), undefined); continueStack({}, site)");
+    CHECK(!JS_HasException(ctx));
+    run("node:events", "globalThis.through = f => f()");
+    run("/mapped.js", "globalThis.site = through(toBe)");
+    CHECK(is_located("site", "/src/original.ts", 101));
+    CHECK(is_located("undefined", "", 0) && is_located("new Error", "", 0));
+    give("site", ExpectDeferred__captureCallSite(ctx));
+    CHECK(is_located("site", "", 0));
+    js("site = late = read = through = fails = toBe = continueStack = undefined");
+}
+
+static void a_deferred_matcher_keeps_who_awaits_it(void)
+{
+    give_function("toBe", captures_a_call_site);
+    give_function("continueStack", continues_a_stack);
+    js("async function testBody() { await null; globalThis.site = toBe(); }; async function runs() { await testBody() }; runs()");
+    jobs();
+    js("async function innerMatcher() { await null; globalThis.late = new Error('late') }; async function outerMatcher() { await innerMatcher() }; outerMatcher()");
+    jobs();
+    js("continueStack(late, site)");
+    IS("late.stack.split('\\n').slice(1).map(l => l.trim().replace(/:\\d+/g, '')).join()",
+        "at innerMatcher (test.js),at toBe (unknown),at testBody (test.js),at async runs (test.js)");
+    js("site = late = toBe = continueStack = undefined");
+}
+
 static void reads_the_text_of_functions(void)
 {
     BunString text = { .tag = LK_BUN_STRING_EMPTY };
@@ -1198,6 +1366,7 @@ RUN_TESTS(
     { "the limit is read when an error is made", the_limit_is_read_when_an_error_is_made },
     { "a thrown error keeps the stack it was made with", a_thrown_error_keeps_the_stack_it_was_made_with },
     { "columns count from one on every line", columns_count_from_one_on_every_line },
+    { "a call is where its name is", a_call_is_where_its_name_is },
     { "frames are named as in Node", frames_are_named_as_in_node },
     { "positions are those of the original file", positions_are_those_of_the_original_file },
     { "remaps a place for other units", remaps_a_place_for_other_units },
@@ -1213,11 +1382,13 @@ RUN_TESTS(
     { "reports what a callback throws", reports_what_a_callback_throws },
     { "makes errors for Rust", makes_errors_for_rust },
     { "a native error has the stack of its caller", a_native_error_has_the_stack_of_its_caller },
+    { "the call stack is that of the callers", the_call_stack_is_that_of_the_callers },
     { "makes system errors", makes_system_errors },
     { "makes an error from its parts", makes_an_error_from_its_parts },
     { "an object gets the text of JavaScriptCore", an_object_gets_the_text_of_javascriptcore },
     { "every code has its class", every_code_has_its_class },
     { "describes values as Node does", describes_values_as_node_does },
+    { "inspects a value for a message", inspects_a_value_for_a_message },
     { "writes the messages of Node", writes_the_messages_of_node },
     { "makes abort errors", makes_abort_errors },
     { "describes an error for Rust", describes_an_error_for_rust },
@@ -1231,6 +1402,8 @@ RUN_TESTS(
     { "a stack can be read through a prototype", a_stack_can_be_read_through_a_prototype },
     { "collects the lines above", collects_the_lines_above },
     { "finds the caller of a host function", finds_the_caller_of_a_host_function },
+    { "a deferred matcher fails where it was called", a_deferred_matcher_fails_where_it_was_called },
+    { "a deferred matcher keeps who awaits it", a_deferred_matcher_keeps_who_awaits_it },
     { "reads the text of functions", reads_the_text_of_functions },
     { "applies the option of the command line", applies_the_option_of_the_command_line },
     { "makes a stand-in", makes_a_stand_in },

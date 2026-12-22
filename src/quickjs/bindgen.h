@@ -171,6 +171,8 @@ enum {
     BINDGEN_HAS_CONSTRUCTOR = 1 << 2,
     /// A receiver is a function that is bound to an instance.
     BINDGEN_FOR_BIND = 1 << 3,
+    /// The prototype of the prototype cannot be changed.
+    BINDGEN_IMMUTABLE_PROTOTYPE = 1 << 4,
 };
 
 enum {
@@ -407,7 +409,7 @@ const BindgenClass *bindgen_class_of(LkValue v);
 bool bindgen_is_instance(LkValue v, const BindgenClass *type);
 /// The struct of an instance, NULL if `v` is none. It does not move, and lives until it is finalized.
 void *bindgen_payload(LkValue v, const BindgenClass *type);
-/// The same, NULL also for an instance with another prototype or with a property that a new one lacks.
+/// The same, NULL also for an instance with another prototype, with a property that a new one lacks, or that takes no new ones.
 void *bindgen_direct_payload(LkValue v, const BindgenClass *type);
 /// LK_EMPTY if the field is empty.
 LkValue bindgen_field(LkValue instance, uint32_t offset);
@@ -441,5 +443,10 @@ void bindgen_put_functions(JSContext *ctx, LkValue object, const BindgenProperty
 LkValue bindgen_create_function(JSContext *ctx, const char *name, int length, LkHostFunction *function);
 /// An object with those functions, or `call` with them.
 LkValue bindgen_create_namespace(JSContext *ctx, const BindgenProperty *functions, uint32_t count, const char *name, const BindgenProperty *call);
+
+struct BufferNative;
+/// The native buffer behind an ArrayBuffer, with a reference that is the caller's: a unit `buffer` export.
+/// It shares the bytes with JavaScript and holds the ArrayBuffer.
+struct BufferNative *lk_array_buffer_ref(JSContext *ctx, LkValue array_buffer);
 
 #endif
