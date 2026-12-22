@@ -50,7 +50,7 @@ const functionsWithUndeclaredMembers = [
 
 const functionsBelowOtherObjects = ["%ModuleRequire%.resolve", "%ModuleRequirePrototype%.resolve", "Bun.$", "Bun.sql"];
 
-// src/jsc/modules/NodeUtilTypesModule.cpp. Each looks at the type or the C++ class of a cell, isAsyncFunction also at what lies above a function.
+// src/jsc/node_util_types.rs. Each looks at the type or the C++ class of a cell, isAsyncFunction also at what lies above a function.
 const typeTestsOfNode = [
   "isAnyArrayBuffer",
   "isArgumentsObject",
@@ -288,7 +288,7 @@ export default b.declarations(
     implementation: b.hostCall,
   }),
   // It keeps the function. The process object calls it when the process or the worker starts to exit: inside process.exit() and process.reallyExit(), and when nothing is left to do.
-  b.static(cpp("BunProcess.cpp", "jsFunctionRunWhenProcessExits"), {
+  b.static("native:Bindgen:Process.bind.ts:runWhenProcessExits", {
     // It refuses nothing: what is no object is as good as nothing.
     args: { run: b.any },
     returns: b.undefined,

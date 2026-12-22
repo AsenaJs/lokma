@@ -616,6 +616,17 @@ LIBC_FUNCTION int sigsetmask(int bits) LIBC_THROW
 
 #endif // DEFINES_SIGNAL_FUNCTIONS_OF_LIBC
 
+extern "C" int Bun__setSignalAction(int signalNumber, const struct sigaction* action, struct sigaction* previousAction)
+{
+    return Bun::setSignalAction(signalNumber, action, previousAction);
+}
+
+extern "C" void Bun__setDefaultSignalAction(int signalNumber) { Bun::setDefaultSignalAction(signalNumber); }
+
+extern "C" bool Bun__mayReportOwnCrash(int signalNumber) { return Bun::mayReportOwnCrash(signalNumber); }
+
+extern "C" void Bun__reportOwnCrash(int signalNumber, siginfo_t* info, void* context) { Bun::reportOwnCrash(signalNumber, info, context); }
+
 #endif // !OS(WINDOWS)
 
 // A function that bun:ffi found by name in libc itself.

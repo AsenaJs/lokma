@@ -192,14 +192,10 @@ impl Source {
         Self::configure_thread();
     }
 
-    /// Like [`configure_thread`] but **skips** the JSC `StackCheck` FFI call
-    /// (`Bun__StackCheck__initialize` → `WTF::StackBounds::currentThreadStackBoundsInternal`).
+    /// Like [`configure_thread`] but **skips** reading the thread's stack bounds.
     ///
     /// Use on pure-Rust worker threads (ThreadPool workers, HTTP client,
-    /// watchers) that never execute JavaScript. On the `bun install` cold path
-    /// the WTF/JSC `.text` pages backing those C++ symbols sit ~6 pages across
-    /// three otherwise-untouched 64 KB blocks; faulting them in from every
-    /// worker is pure overhead when no JS will ever run on that thread.
+    /// watchers) that never execute JavaScript and never consult `StackCheck`.
     ///
     /// Threads that *may* run JS (web workers, debugger, the main VM thread)
     /// must keep using [`configure_thread`] / [`configure_named_thread`].

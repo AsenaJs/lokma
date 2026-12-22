@@ -373,6 +373,9 @@ function cxxSourcesFile({ n, cfg, sources }: Ctx): string {
 /** What a script needs to guard what `--trim` can remove. Without an engine nothing compiles the C++ it generates. */
 function guards({ cfg, engine }: Ctx) {
   if (engine === undefined) return { inputs: [], options: {} };
+  if (cfg.engine === "quickjs") {
+    return { inputs: engine.schemaInputs, options: { engineDirectory: engine.directory } };
+  }
   const builtinUses = builtinUsesJson(cfg);
   return { inputs: [builtinUses], options: { engineDirectory: engine.directory, builtinUses } };
 }
@@ -607,7 +610,9 @@ function emitStringMaps(ctx: Ctx): void {
 
 function emitErrorCode(ctx: Ctx): void {
   const { cfg, o } = ctx;
-  const headers = [resolve(cfg.codegenDir, "ErrorCode+List.h"), resolve(cfg.codegenDir, "ErrorCode+Data.h")];
+  const headers = ["ErrorCode+List.h", "ErrorCode+Data.h", "ErrorCode.generated.h"].map(name =>
+    resolve(cfg.codegenDir, name),
+  );
   const rust = resolve(cfg.codegenDir, "ErrorCode.generated.rs");
   const types = resolve(cfg.typesDir, "ErrorCode.d.ts");
 
@@ -835,10 +840,7 @@ function emitObjectLuts(ctx: Ctx): void {
     "bindings/ZigGlobalObject.lut.txt",
     "bindings/JSBuffer.cpp",
     "bindings/BunProcess.cpp",
-    "bindings/ProcessBindingBuffer.cpp",
     "bindings/ProcessBindingConstants.cpp",
-    "bindings/ProcessBindingFs.cpp",
-    "bindings/ProcessBindingNatives.cpp",
     "bindings/ProcessBindingHTTPParser.cpp",
     "modules/NodeModuleModule.cpp",
   ]) {

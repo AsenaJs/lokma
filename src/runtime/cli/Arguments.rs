@@ -1140,7 +1140,7 @@ fn tag_table(cmd: CommandTag) -> &'static clap::ConvertedTable {
 // `#[no_mangle]` symbol layout is unchanged for the C++ side that reads these
 // as plain `bool`. Rust writes go through `.store(.., Relaxed)`.
 #[unsafe(no_mangle)]
-static Bun__Node__ZeroFillBuffers: core::sync::atomic::AtomicBool =
+pub(crate) static Bun__Node__ZeroFillBuffers: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 #[unsafe(no_mangle)]
 static Bun__Node__ProcessNoDeprecation: core::sync::atomic::AtomicBool =

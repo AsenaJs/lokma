@@ -20,6 +20,8 @@ let listHeader = ``;
 let rustConsts = ``;
 let rustAliases = ``;
 let rustCodeStr = ``;
+let cEnum = ``;
+let cTable = ``;
 
 enumHeader = `
 // clang-format off
@@ -49,6 +51,11 @@ struct ErrorCodeData {
 static constexpr ErrorCodeData errors[${count}] = {
 `;
 
+function quickjsErrorType(constructorName: string): string {
+  if (constructorName === "Error") return "JS_PLAIN_ERROR";
+  return `JS_${constructorName.replace(/Error$/, "").toUpperCase()}_ERROR`;
+}
+
 let i = 0;
 for (let [code, constructor, name, ...other_constructors] of NodeErrors) {
   if (name == null) name = constructor.name;
@@ -64,6 +71,8 @@ for (let [code, constructor, name, ...other_constructors] of NodeErrors) {
     rustAliases += `    pub const ${code}: ErrorCode = ErrorCode::${codeWithoutPrefix};\n`;
   }
   rustCodeStr += `    "${code}",\n`;
+  cEnum += `    LK_${code} = ${i},\n`;
+  cTable += `    { ${quickjsErrorType(constructor.name)}, "${name}", "${code}" },\n`;
   i++;
 
   for (const con of other_constructors) {
@@ -74,6 +83,8 @@ for (let [code, constructor, name, ...other_constructors] of NodeErrors) {
     rustConsts += `    /// \`${code}\` (instanceof ${con.name})\n`;
     rustConsts += `    pub const ${codeWithoutPrefix}_${con.name}: ErrorCode = ErrorCode(${i});\n`;
     rustCodeStr += `    "${code}",\n`;
+    cEnum += `    LK_${code}_${con.name} = ${i},\n`;
+    cTable += `    { ${quickjsErrorType(con.name)}, "${con.name}", "${code}" },\n`;
     i++;
   }
 }
@@ -115,6 +126,26 @@ static CODE_STR: [&str; ErrorCode::COUNT as usize] = [
 ${rustCodeStr}];
 `;
 
+const cSource = `
+#ifndef LK_ERROR_CODES_H
+#define LK_ERROR_CODES_H
+
+typedef enum LkErrorCode {
+${cEnum}    LK_ERROR_CODE_COUNT = ${count},
+} LkErrorCode;
+
+typedef struct LkErrorCodeData {
+    JSErrorEnum type;
+    const char *name;
+    const char *code;
+} LkErrorCodeData;
+
+static const LkErrorCodeData lk_error_codes[LK_ERROR_CODE_COUNT] = {
+${cTable}};
+
+#endif
+`;
+
 let builtindtsPath = path.join(import.meta.dirname, "..", "..", "src", "js", "builtins.d.ts");
 let builtindts = readFileSync(builtindtsPath, "utf8");
 
@@ -147,6 +178,7 @@ writeOutputs(
   new Map([
     [path.join(codegenPath, "ErrorCode+List.h"), enumHeader],
     [path.join(codegenPath, "ErrorCode+Data.h"), listHeader],
+    [path.join(codegenPath, "ErrorCode.generated.h"), cSource],
     [path.join(typesPath, "ErrorCode.d.ts"), dts],
     [path.join(codegenPath, "ErrorCode.generated.rs"), rustSource],
   ]),

@@ -3,14 +3,10 @@
 use bun_core::EncodedSlice;
 use bun_core::env_var;
 use bun_core::{self, Environment, Global};
-use bun_jsc::{EncodedSliceJsc as _, JSGlobalObject, JSValue, JsResult};
+use bun_jsc::bindgen::{self, JsHeap, JsLocal, JsScope};
+use bun_jsc::{EncodedSliceJsc as _, ErrorCode, JSGlobalObject, JSString, JSValue, JsResult};
 
-// Both materialize the array on first access through `Bun__Process__createArgv`
-// / `createExecArgv` below, which return zero with the exception pending.
-unsafe extern "C" {
-    safe fn Bun__Process__getArgv(global: &JSGlobalObject) -> JSValue;
-    safe fn Bun__Process__getExecArgv(global: &JSGlobalObject) -> JSValue;
-}
+use super::process_errors::{throw_invalid_arg_type, throw_invalid_arg_value};
 
 // ───────────────────────────── argv0 / execPath ─────────────────────────────
 
@@ -62,12 +58,155 @@ pub(crate) fn set_stdio_blocking(fd: i32, blocking: bool) -> i32 {
     }
 }
 
+/// `process[name]`, which makes the list at the first read
+fn read_list(global: &JSGlobalObject, name: &[u8]) -> JsResult<JSValue> {
+    let heap = JsHeap::from_global(global);
+    let process = bun_jsc::process::process_object(heap).to_js();
+    Ok(process.get(global, name)?.unwrap_or(JSValue::UNDEFINED))
+}
+
 pub(crate) fn get_argv(global: &JSGlobalObject) -> JsResult<JSValue> {
-    bun_jsc::call_zero_is_throw(global, || Bun__Process__getArgv(global))
+    read_list(global, b"argv")
 }
 
 pub(crate) fn get_exec_argv(global: &JSGlobalObject) -> JsResult<JSValue> {
-    bun_jsc::call_zero_is_throw(global, || Bun__Process__getExecArgv(global))
+    read_list(global, b"execArgv")
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn Bun__Process__getExecArgv(global: &JSGlobalObject) -> JSValue {
+    bun_jsc::to_js_host_fn_result(global, get_exec_argv(global))
+}
+
+/// As Node.js: only `process.chdir()` makes the next call ask the system again.
+pub(crate) fn cached_cwd<'a>(
+    global: &JSGlobalObject,
+    heap: &JsHeap<'a>,
+) -> JsResult<JsLocal<'a, JSString>> {
+    if let Some(directory) = bun_jsc::process::cached_cwd(heap) {
+        return Ok(directory);
+    }
+    let directory = JsLocal::new(heap, _impl::get_cwd(global)?);
+    let directory = directory.as_string().expect("it was made as one");
+    bun_jsc::process::set_cached_cwd(heap, directory);
+    Ok(directory)
+}
+
+pub(crate) fn cwd(cx: &mut JsScope<'_>) -> JsResult<JSValue> {
+    let global = cx.global();
+    Ok(cached_cwd(global, JsHeap::from_global(global))?.to_js())
+}
+
+pub(crate) fn chdir<'a>(cx: &mut JsScope<'a>, directory: JsLocal<'a>) -> JsResult<JSValue> {
+    if !directory.to_js().is_string_literal() {
+        return Err(cx.throw_invalid_arg_type(c"directory", c"string", directory));
+    }
+    let global = cx.global();
+    let directory = directory.to_js().to_bun_string(global)?;
+    let result = _impl::set_cwd(global, &directory.to_encoded_slice())?;
+    bun_jsc::process::clear_cached_cwd(&cx.heap);
+    Ok(result)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn Process__getCachedCwd(global: &JSGlobalObject) -> JSValue {
+    let directory = cached_cwd(global, JsHeap::from_global(global));
+    bun_jsc::to_js_host_fn_result(global, directory.map(JsLocal::to_js))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn Bun__Process__getCwd(global: &JSGlobalObject) -> JSValue {
+    bun_jsc::to_js_host_fn_result(global, _impl::get_cwd(global))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn Bun__Process__clearCachedCwd(global: &JSGlobalObject) {
+    bun_jsc::process::clear_cached_cwd(JsHeap::from_global(global));
+}
+
+/// Octal digits, behind white space and one `+`. `None` for anything else, and for more than 32 bits.
+fn parse_mask(text: &[u8]) -> Option<u32> {
+    let is_space = |byte: &u8| matches!(byte, b' ' | b'\t'..=b'\r');
+    let start = text.iter().take_while(|byte| is_space(byte)).count();
+    let digits = &text[start..];
+    let digits = digits.strip_prefix(b"+").unwrap_or(digits);
+    if digits.is_empty() {
+        return None;
+    }
+    digits.iter().try_fold(0u32, |mask, &digit| {
+        let digit = digit.checked_sub(b'0').filter(|&digit| digit < 8)?;
+        mask.checked_mul(8)?.checked_add(digit.into())
+    })
+}
+
+/// The mask that there was. Without `mask` it stays.
+fn exchange_umask(mask: Option<u32>) -> u32 {
+    #[cfg(windows)]
+    if mask.is_none() {
+        return bun_sys::windows::current_umask();
+    }
+    let previous = bun_sys::umask(mask.unwrap_or(0));
+    if mask.is_none() {
+        bun_sys::umask(previous);
+    }
+    previous
+}
+
+pub(crate) fn umask<'a>(cx: &mut JsScope<'a>, mask: JsLocal<'a>) -> JsResult<u32> {
+    let global = cx.global();
+    let mask = mask.to_js();
+    if mask.is_undefined() {
+        return Ok(exchange_umask(None));
+    }
+    let number = if mask.is_string_literal() {
+        let text = mask.to_bun_string(global)?;
+        parse_mask(&text.to_utf8()).ok_or_else(|| {
+            let reason = "must be a 32-bit unsigned integer or an octal string";
+            let code = ErrorCode::INVALID_ARG_VALUE;
+            throw_invalid_arg_value(global, code, "mask", mask, reason)
+        })?
+    } else {
+        let range = 0..=i64::from(u32::MAX);
+        super::validators::validate_integer(global, mask, "mask", range)? as u32
+    };
+    Ok(exchange_umask(Some(number)))
+}
+
+pub(crate) fn assert<'a>(
+    cx: &mut JsScope<'a>,
+    condition: bool,
+    message: JsLocal<'a>,
+) -> bindgen::Result<'a, ()> {
+    if condition {
+        return Ok(());
+    }
+    let message = if message.to_boolean() {
+        message.to_js().to_bun_string(cx.global())?
+    } else {
+        bun_core::String::static_("assertion error")
+    };
+    let parts = [message.to_encoded_slice()];
+    Err(cx
+        .heap
+        .error_with_code_of_parts(ErrorCode::ASSERTION, parts))
+}
+
+/// Source maps are always applied, so the answer changes nothing.
+pub(crate) fn set_source_maps_enabled<'a>(
+    cx: &mut JsScope<'a>,
+    enabled: JsLocal<'a>,
+) -> JsResult<()> {
+    let enabled = enabled.to_js();
+    if enabled.is_boolean() {
+        return Ok(());
+    }
+    let expected = "of type boolean";
+    Err(throw_invalid_arg_type(
+        cx.global(),
+        "enabled",
+        expected,
+        enabled,
+    ))
 }
 
 // ───────────────────────────── exit ─────────────────────────────
@@ -106,24 +245,6 @@ pub(crate) extern "C" fn exit(global_object: &JSGlobalObject, code: u8) {
 #[unsafe(no_mangle)]
 extern "C" fn Bun__NODE_NO_WARNINGS() -> bool {
     env_var::NODE_NO_WARNINGS.get() == Some(b"1")
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn Bun__getUmask() -> u32 {
-    bun_sys::windows::current_umask()
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn Bun__setUmask(mask: u32) -> u32 {
-    bun_sys::umask(mask)
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn Bun__isatty(fd: i32) -> bool {
-    bun_sys::isatty(bun_sys::Fd::from_crt(fd))
 }
 
 /// `--redirect-warnings=<path>` value; `Dead` when unset.
@@ -469,13 +590,6 @@ mod _impl {
 
     // ───────────────────────────── cwd ─────────────────────────────
 
-    // C++ (headers.h) declares
-    // `EncodedJSValue Bun__Process__getCwd(JSGlobalObject*)`, not a `JSHostFunctionType`.
-    #[unsafe(no_mangle)]
-    extern "C" fn Bun__Process__getCwd(global_object: &JSGlobalObject) -> JSValue {
-        bun_jsc::to_js_host_fn_result(global_object, get_cwd(global_object))
-    }
-
     /// The executable spells its folders with `/`. A program gets them as it gets `__dirname`.
     fn directory_in_executable_to_js(
         global_object: &JSGlobalObject,
@@ -484,7 +598,7 @@ mod _impl {
         bun_string_jsc::create_utf8_for_js(global_object, &bun_paths::to_native(directory))
     }
 
-    fn get_cwd(global_object: &JSGlobalObject) -> JsResult<JSValue> {
+    pub(super) fn get_cwd(global_object: &JSGlobalObject) -> JsResult<JSValue> {
         if let Some(directory) = bun_core::working_directory_in_executable() {
             return directory_in_executable_to_js(global_object, directory);
         }
@@ -517,17 +631,6 @@ mod _impl {
                 Err(global_object.throw_value(err.to_error_instance(global_object)))
             }
         }
-    }
-
-    // C++ (headers.h) declares
-    // `EncodedJSValue Bun__Process__setCwd(JSGlobalObject*, const EncodedSlice*)`. Hand-roll
-    // the shim; the second arg is a `const EncodedSlice*`, not a CallFrame.
-    #[unsafe(no_mangle)]
-    extern "C" fn Bun__Process__setCwd(
-        global_object: &JSGlobalObject,
-        to: &EncodedSlice,
-    ) -> JSValue {
-        bun_jsc::to_js_host_fn_result(global_object, set_cwd(global_object, to))
     }
 
     enum ChdirTarget<'a> {
@@ -564,7 +667,7 @@ mod _impl {
         ChdirTarget::OnDisk(if current.is_some() { path } else { to })
     }
 
-    fn set_cwd(global_object: &JSGlobalObject, to: &EncodedSlice) -> JsResult<JSValue> {
+    pub(super) fn set_cwd(global_object: &JSGlobalObject, to: &EncodedSlice) -> JsResult<JSValue> {
         if to.is_empty() {
             return Err(global_object
                 .throw_invalid_arguments(format_args!("Expected path to be a non-empty string")));

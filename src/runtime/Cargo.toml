@@ -84,6 +84,7 @@ bun_ast.workspace = true
 bun_ast_jsc.workspace = true
 lol_html.workspace = true
 bun_md.workspace = true
+bun_node_buffer.workspace = true
 bun_node_path.workspace = true
 bun_options_types.workspace = true
 bun_output.workspace = true
@@ -129,11 +130,13 @@ bun_zip.workspace = true
 bun_zlib.workspace = true
 bun_zstd.workspace = true
 bun_global_allocator.workspace = true
-bun_icu.workspace = true
-bun_icu_data.workspace = true
 bun_install_jsc.workspace = true
 bun_patch_jsc.workspace = true
 bun_css_jsc.workspace = true
+
+[target.'cfg(not(bun_engine_quickjs))'.dependencies]
+bun_icu.workspace = true
+bun_icu_data.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 bun_iocp.workspace = true

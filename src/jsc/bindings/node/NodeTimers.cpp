@@ -28,6 +28,7 @@ extern "C" bool Bun__FakeTimers__isInstalled(JSC::EncodedJSValue function);
 extern "C" bool Bun__FakeTimers__fakes(uint8_t function);
 extern "C" void Bun__FakeTimers__runStep(JSC::JSGlobalObject*, uint32_t id);
 extern "C" uint64_t Bun__readOriginTimer(void*);
+extern "C" void Bun__Process__queueNextTick(JSC::JSGlobalObject*, FfiSlice<JSC::EncodedJSValue> operands);
 extern "C" double Bun__FakeTimers__replacedPerformanceNow();
 extern "C" bool isBunTest;
 
@@ -324,7 +325,8 @@ JSC_DEFINE_HOST_FUNCTION(functionFakeNextTick, (JSGlobalObject * globalObject, C
     auto scope = DECLARE_THROW_SCOPE(JSC::getVM(globalObject));
     V::validateFunction(scope, globalObject, callFrame->argument(0), "callback"_s);
     RETURN_IF_EXCEPTION(scope, {});
-    defaultGlobalObject(globalObject)->processObject()->queueNextTick(globalObject, ArgList(callFrame));
+    ArgList operands(callFrame);
+    Bun__Process__queueNextTick(globalObject, { operands.data(), operands.size() });
     RETURN_IF_EXCEPTION(scope, {});
     return JSValue::encode(jsUndefined());
 }

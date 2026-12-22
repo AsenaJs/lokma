@@ -902,7 +902,7 @@ export default b.declarations(
     ...endsOfTransformStream("TextEncoderStream"),
   }),
 
-  // What the module abort-controller exports is this constructor (objectModules in collect-modules.ts), on which it puts three more members when it is loaded: src/jsc/modules/AbortControllerModuleModule.h.
+  // What the module abort-controller exports is this constructor (objectModules in collect-modules.ts), on which it puts three more members when it is loaded: src/jsc/node_native_modules.rs.
   Object.entries({
     AbortController: "AbortController",
     AbortSignal: "AbortSignal",
@@ -947,7 +947,7 @@ export default b.declarations(
   }),
   Object.entries({ write: 1, end: 1, text: 2 }).flatMap(([name, length]) =>
     b.extend(`node:string_decoder.StringDecoder.prototype.${name}`, {
-      functionObjectCode: { symbol: `WebCore::jsStringDecoderPrototypeFunction_${name}`, header: "JSStringDecoder.h" },
+      functionObjectCode: { symbol: `jsStringDecoderPrototypeFunction_${name}`, header: "JSStringDecoder.h" },
       length,
     }),
   ),

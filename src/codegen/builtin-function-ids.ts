@@ -13,9 +13,11 @@ const listFunctionFiles = (directory: string) => readdirSync(directory).filter(i
  * Where the text that every Bun holds of each file of built-in functions is, by the name of the file and in the order of the names. `directory` is src/js/builtins.
  * A file of functions that native code makes in compiled programs alone has a text in src/js/ahead-of-time/builtins and none in `directory`.
  */
-export function builtinFunctionFiles(directory: string): Map<string, string> {
+export function builtinFunctionFiles(directory: string, { aheadOfTime = true } = {}): Map<string, string> {
   const forCompiler = path.join(directory, "../ahead-of-time/builtins");
-  const found = new Map(listFunctionFiles(forCompiler).map(file => [file, path.join(forCompiler, file)]));
+  const found = new Map(
+    aheadOfTime ? listFunctionFiles(forCompiler).map(file => [file, path.join(forCompiler, file)]) : [],
+  );
   for (const file of listFunctionFiles(directory)) found.set(file, path.join(directory, file));
   return new Map([...found].sort(([a], [b]) => (a < b ? -1 : 1)));
 }

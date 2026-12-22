@@ -3,12 +3,21 @@
 #include "root.h"
 #include "BufferEncodingType.h"
 
+#include "GeneratedStringDecoder.h"
+
+namespace Bun {
+
+struct StringDecoderState {
+    uint8_t lastChar[4];
+    uint8_t lastTotal;
+    uint8_t lastNeed;
+    uint8_t encoding;
+};
+
+}
+
 namespace WebCore {
 using namespace JSC;
-
-JSC_DECLARE_HOST_FUNCTION(jsStringDecoderPrototypeFunction_write);
-JSC_DECLARE_HOST_FUNCTION(jsStringDecoderPrototypeFunction_end);
-JSC_DECLARE_HOST_FUNCTION(jsStringDecoderPrototypeFunction_text);
 
 class JSStringDecoder : public JSC::JSDestructibleObject {
     using Base = JSC::JSDestructibleObject;
@@ -16,9 +25,7 @@ class JSStringDecoder : public JSC::JSDestructibleObject {
 public:
     JSStringDecoder(JSC::VM& vm, JSC::Structure* structure, BufferEncodingType encoding)
         : Base(vm, structure)
-        , m_lastNeed(0)
-        , m_lastTotal(0)
-        , m_encoding(encoding)
+        , m_state { { 0, 0, 0, 0 }, 0, 0, static_cast<uint8_t>(encoding) }
     {
     }
 
@@ -54,19 +61,7 @@ public:
         static_cast<JSStringDecoder*>(thisObject)->~JSStringDecoder();
     }
 
-    // These return nullptr with an exception pending on failure.
-    JSC::JSString* write(JSC::VM&, JSC::JSGlobalObject*, uint8_t*, uint32_t);
-    JSC::JSString* end(JSC::VM&, JSC::JSGlobalObject*, uint8_t*, uint32_t);
-
-    uint8_t m_lastNeed = 0;
-    uint8_t m_lastTotal = 0;
-    uint8_t m_lastChar[4] = { 0, 0, 0, 0 };
-    BufferEncodingType m_encoding = BufferEncodingType::utf8;
-
-private:
-    JSC::JSString* fillLast(JSC::VM&, JSC::JSGlobalObject*, uint8_t*, uint32_t);
-    JSC::JSString* text(JSC::VM&, JSC::JSGlobalObject*, uint8_t*, uint32_t, uint32_t);
-    uint8_t utf8CheckIncomplete(uint8_t*, uint32_t, uint32_t);
+    Bun::StringDecoderState m_state;
 };
 
 class JSStringDecoderPrototype : public JSC::JSNonFinalObject {

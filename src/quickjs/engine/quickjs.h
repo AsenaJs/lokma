@@ -1256,6 +1256,10 @@ JS_EXTERN void JS_SetDynamicCodeHooks(JSRuntime *rt,
 /* return != 0 if the JS code needs to be interrupted */
 typedef int JSInterruptHandler(JSContext *ctx, void *opaque);
 JS_EXTERN void JS_SetInterruptHandler(JSRuntime *rt, JSInterruptHandler *cb, void *opaque);
+typedef void JSHostBacktraceFunc(JSContext *ctx, JSValueConst error,
+                                 const char *filename, int line_num,
+                                 int col_num, bool skip_first_level);
+JS_EXTERN void JS_SetHostBacktrace(JSRuntime *rt, JSHostBacktraceFunc *func);
 /* if can_block is true, Atomics.wait() can be used */
 JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);
 /* set the [IsHTMLDDA] internal slot */

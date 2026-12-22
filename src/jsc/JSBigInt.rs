@@ -1,10 +1,10 @@
 use core::cmp::Ordering;
 
-use crate::bindgen::{JsHeap, JsLocal, Maybe};
+use crate::bindgen::{JsHeap, JsLocal, JsScope, Maybe};
 use crate::{JSGlobalObject, JSValue, JsResult};
 use bun_core::{RacyBytes, String as BunString};
 
-bun_opaque::opaque_handle! {
+bun_opaque::tagged_handle! {
     /// Opaque JSC BigInt cell. Always used behind a reference (`&JSBigInt`).
     /// A reference keeps the cell alive only from the stack, whatever its lifetime.
     pub struct JSBigInt;
@@ -74,6 +74,7 @@ unsafe extern "C" {
     safe fn JSC__JSBigInt__sign(this: JsLocal<'_, JSBigInt>) -> bool;
     safe fn JSC__JSBigInt__length(this: JsLocal<'_, JSBigInt>) -> u32;
     safe fn JSC__JSBigInt__digit(this: JsLocal<'_, JSBigInt>, index: u32) -> u64;
+    safe fn JSC__JSValue__toBigInt64(value: JSValue, global: &JSGlobalObject) -> i64;
     safe fn JSC__JSBigInt__tryCreateFromDigits<'a>(
         heap: &JsHeap<'a>,
         is_negative: bool,
@@ -89,6 +90,14 @@ impl JsLocal<'_, JSBigInt> {
     /// Of the magnitude, the lowest first.
     pub fn digits(self) -> impl ExactSizeIterator<Item = u64> {
         (0..JSC__JSBigInt__length(self)).map(move |index| JSC__JSBigInt__digit(self, index))
+    }
+}
+
+impl<'a> JsLocal<'a> {
+    /// `ToBigInt(value)`, wrapped to 64 bits.
+    pub fn to_big_int64(self, cx: &mut JsScope<'a>) -> JsResult<i64> {
+        let global = cx.global();
+        crate::call_check_slow(global, || JSC__JSValue__toBigInt64(self.to_js(), global))
     }
 }
 

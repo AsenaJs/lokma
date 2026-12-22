@@ -32,6 +32,17 @@ mod os_windows;
 pub(crate) mod process;
 // codegen (`generated_js2native.rs`) addresses this by its file-stem name.
 pub(crate) use process as node_process;
+#[path = "node/node_process_errors.rs"]
+pub(crate) mod process_errors;
+#[path = "node/node_process_execve.rs"]
+pub(crate) mod process_execve;
+#[cfg_attr(unix, path = "node/node_process_identity.rs")]
+#[cfg_attr(windows, path = "node/node_process_identity_windows.rs")]
+pub(crate) mod process_identity;
+#[path = "node/node_process_signals.rs"]
+pub(crate) mod process_signals;
+#[path = "node/node_process_usage.rs"]
+pub(crate) mod process_usage;
 #[cfg(windows)]
 #[path = "node/node_process_windows.rs"]
 mod process_windows;
@@ -44,6 +55,13 @@ pub(crate) mod crypto;
 pub(crate) mod fs_events;
 
 // Sibling modules node_fs.rs imports by `super::` path.
+#[path = "node/fs_class.rs"]
+mod fs_class;
+#[path = "node/node_dirent.rs"]
+pub(crate) mod node_dirent;
+#[path = "node/process_binding.rs"]
+pub(crate) mod process_binding;
+
 #[path = "node/Stat.rs"]
 pub(crate) mod stat;
 pub(crate) use stat::StatsSmall;
@@ -79,6 +97,9 @@ pub(crate) mod dirent {
 #[path = "node/node_fs.rs"]
 pub(crate) mod fs;
 
+#[path = "node/event_emitter.rs"]
+pub(crate) mod event_emitter;
+
 // fs.watch() / fs.watchFile() backends — declared here so `fs` can reach the real
 // `Arguments` / `FSWatcher` / `StatWatcher` types instead of opaque local stand-ins.
 #[path = "node/memory_pressure.rs"]
@@ -98,6 +119,12 @@ pub(crate) mod win_watcher;
 
 #[path = "node/buffer.rs"]
 pub(crate) mod buffer;
+
+#[path = "node/node_buffer/mod.rs"]
+pub(crate) mod node_buffer;
+
+#[path = "node/string_decoder.rs"]
+pub(crate) mod string_decoder;
 
 #[path = "node/histogram.rs"]
 pub(crate) mod histogram;

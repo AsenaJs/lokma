@@ -624,6 +624,12 @@ bool Bun__JSValue__isAsyncContextFrame(LkValue value)
     return promise_frame(value) != NULL;
 }
 
+LkValue AsyncContextFrame__contextOf(LkValue stored)
+{
+    LkInstance *frame = promise_frame(stored);
+    return frame ? lk_own_runtime(lk_thread_runtime, js_dup(frame->slots[PROMISE_FRAME_CONTEXT])) : LK_UNDEFINED;
+}
+
 LkValue Bun__AsyncContext__currentStores(JSContext *ctx)
 {
     LkValue current = promise_current_context(ctx);
@@ -917,6 +923,43 @@ static const void *promise_derived_by(const JSJobEntry *job)
     return reject ? JS_VALUE_GET_PTR(reject->promise) : NULL;
 }
 
+static JSValue promise_microtask_job(JSContext *ctx, int argc, JSValueConst *argv);
+
+static bool promise_realm_is_retired(JSContext *ctx)
+{
+    const LkContext *realm = ctx ? lk_context(ctx) : NULL;
+    return realm && realm->is_retired;
+}
+
+/// The realm of a function that a job calls: for an `await` that of the async function that goes on.
+static JSContext *promise_realm_of_function(LkRuntime *runtime, JSContext *ctx, JSValueConst function)
+{
+    if (!JS_IsObject(function))
+        return ctx;
+    JSObject *object = JS_VALUE_GET_OBJ(function);
+    if (object->class_id == runtime->host_function_class)
+        return ((LkHostFunctionData *)object->u.opaque)->realm;
+    if (object->class_id == promise_state(runtime->rt)->handler_class)
+        return ((PromiseHandler *)object->u.opaque)->realm;
+    if (object->class_id == JS_CLASS_ASYNC_FUNCTION_RESOLVE || object->class_id == JS_CLASS_ASYNC_FUNCTION_REJECT) {
+        const JSAsyncFunctionData *waiting = object->u.async_function_data;
+        return waiting->is_active ? JS_GetFunctionRealm(ctx, waiting->func_state.frame.cur_func) : ctx;
+    }
+    return object->class_id == JS_CLASS_PROXY ? ctx : JS_GetFunctionRealm(ctx, function);
+}
+
+/// Whether a job would go on with script of a realm that is retired. The context of the job tells that only if it calls no
+/// function: it is that of whoever settled the promise.
+static bool promise_job_is_retired(LkRuntime *runtime, const JSJobEntry *job)
+{
+    JSValueConst function = JS_UNDEFINED;
+    if (job->job_func == promise_reaction_job || job->job_func == js_promise_resolve_thenable_job)
+        function = job->argv[2];
+    else if (job->job_func == promise_microtask_job)
+        function = job->argv[1];
+    return promise_realm_is_retired(promise_realm_of_function(runtime, job->ctx, function));
+}
+
 static bool promise_run_job(LkRuntime *runtime, PromiseState *state)
 {
     JSContext *ctx = JS_DupContext(JS_GetPendingJobContext(runtime->rt));
@@ -950,8 +993,13 @@ bool lk_run_jobs(JSRuntime *rt)
     if (JSC__VM__executionForbidden(rt))
         lk_drop_jobs(rt);
     bool is_done = JS_IsUninitialized(rt->current_exception);
-    while (is_done && JS_IsJobPending(rt))
-        is_done = promise_run_job(runtime, state);
+    while (is_done && JS_IsJobPending(rt)) {
+        JSJobEntry *job = list_entry(rt->job_list.next, JSJobEntry, link);
+        if (promise_job_is_retired(runtime, job))
+            lk_drop_job(rt, job);
+        else
+            is_done = promise_run_job(runtime, state);
+    }
     return is_done;
 }
 

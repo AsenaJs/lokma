@@ -125,7 +125,7 @@ const results: Record<string, table.TableType> = {
   realpath: textOrBytes,
   realpathNative: textOrBytes,
   stat: statsIfFound,
-  // NodeFSStatFSBinding.cpp: an ordinary object with eight numbers or bigints. Its prototype is an object that nothing else leads to.
+  // StatFS.rs: an ordinary object with eight numbers or bigints. Its prototype is an object that nothing else leads to.
   statfs: table.instance("Object"),
   write: table.f64,
   writev: table.f64,

@@ -329,7 +329,7 @@ impl ValueIds {
         let Some(map) = JSMap::from_js(&self.map) else {
             return Err(global.throw_out_of_memory());
         };
-        let mut elements = JSArrayIterator::init(array, global)?;
+        let mut elements = JSArrayIterator::init(array, global)?.with_item_scopes();
         if elements.len > MAX_COPY_LENGTH {
             return Err(global.throw_out_of_memory());
         }

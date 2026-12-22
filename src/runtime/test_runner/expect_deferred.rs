@@ -9,7 +9,7 @@ use bun_jsc::bindgen::{JsLocal, JsScope, JsWrapper};
 use bun_jsc::call_frame::CallerSrcLoc;
 use bun_jsc::js_promise::{UnwrapMode, Unwrapped};
 use bun_jsc::{
-    AnyPromise, JSFunction, JSGlobalObject, JSHostFn, JSPromise, JSValue,
+    AnyPromise, HeldValue, JSFunction, JSGlobalObject, JSHostFn, JSPromise, JSValue,
     JsClass as _, JsError, JsResult, Strong,
 };
 use bun_ptr::CellExt as _;
@@ -340,7 +340,7 @@ enum Role {
     Barrier,
 }
 
-/// One run of a matcher body. Must stay on the stack, where the GC's conservative scan keeps its JSValues alive.
+/// One run of a matcher body. Must stay on the stack, where a [`HeldValue`] keeps its value alive.
 pub(crate) struct Pass {
     outer: Cell<*const Pass>,
     role: Role,
@@ -351,9 +351,9 @@ pub(crate) struct Pass {
     /// For `Role::Matcher`, a flat array of `[kind, who, what, answer]` records, empty until the matcher has to wait or
     /// `recent` fills up. For `Role::Replaying`, the `ExpectDeferred`.
     /// Only accessed as own properties, so script can't observe or change it through `Array.prototype`.
-    journal: Cell<JSValue>,
+    journal: HeldValue,
     /// `[who, what, answer]` per `once()` call, until `journal` exists.
-    recent: [[Cell<JSValue>; 3]; Pass::RECENT],
+    recent: [[HeldValue; 3]; Pass::RECENT],
 }
 
 pub(crate) struct EnteredPass<'a>(&'a Pass);
@@ -376,8 +376,8 @@ impl Pass {
             role,
             cursor: Cell::new(0),
             recent_kinds: Cell::new(0),
-            journal: Cell::new(journal),
-            recent: [const { [const { Cell::new(JSValue::ZERO) }; 3] }; Self::RECENT],
+            journal: HeldValue::new(journal),
+            recent: [const { [const { HeldValue::empty() }; 3] }; Self::RECENT],
         }
     }
 
@@ -452,7 +452,7 @@ impl Pass {
             pass.journal.set(journal);
         }
         let Some([who, what, answered]) =
-            pass.recent.get(at as usize).filter(|_| pass.journal.get().is_empty())
+            pass.recent.get(at as usize).filter(|_| pass.journal.is_empty())
         else {
             return pass.once_in_journal(global, at, question, &mut ask);
         };
@@ -493,7 +493,7 @@ impl Pass {
     #[cold]
     #[optimize(size)]
     fn journal(&self, global: &JSGlobalObject, recorded: u32) -> JsResult<JSValue> {
-        if self.journal.get().is_empty() {
+        if self.journal.is_empty() {
             let mut elements = [JSValue::UNDEFINED; Self::RECENT * Self::STRIDE as usize];
             let recorded = (recorded as usize).min(Self::RECENT);
             for (index, [who, what, answered]) in self.recent[..recorded].iter().enumerate() {

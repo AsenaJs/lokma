@@ -771,6 +771,7 @@ impl JSMySQLConnection {
         if request.is_discarding_response() {
             return Ok(());
         }
+        let _scope = bun_jsc::ValueScope::open();
         let result_mode = request.result_mode.get();
         let shape = match result_mode {
             ResultMode::Objects => {
