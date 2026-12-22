@@ -855,6 +855,26 @@ static void makes_and_runs_regular_expressions(void)
     CHECK(SnapshotFormat__toRegExp(ctx, object) == object && runtime->length == held + 2);
 }
 
+static LkValue calls_what_it_wraps(JSContext *realm, LkCallFrame *frame)
+{
+    return lk_call(realm, Bun__JSWrappingFunction__getWrappedFunction(frame->callee, realm), frame->this_value, frame->argc, frame->argv);
+}
+
+static void wraps_a_matcher_of_the_program(void)
+{
+    BunString name = lk_to_bun(ctx, lk_decode(js("'toBe\\u4e2d'")));
+    give("wrapper", Bun__JSWrappingFunction__create(ctx, &name, calls_what_it_wraps, js("globalThis.matcher = function (n) { return [this.x, n] }")));
+    lk_impl_deref(name.impl.wtf);
+    collect();
+    CHECK(holds("wrapper.name === 'toBe\\u4e2d' && wrapper.length === 0 && Object.getPrototypeOf(wrapper) === Object.prototype"));
+    CHECK(holds("Reflect.ownKeys(wrapper).join() === 'length,name' && wrapper.call === undefined && ({ x: 1, wrapper }).wrapper(2).join() === '1,2'"));
+    js("new wrapper");
+    CHECK(threw("TypeError"));
+    CHECK(Bun__JSWrappingFunction__getWrappedFunction(js("wrapper"), ctx) == js("matcher"));
+    CHECK(Bun__JSWrappingFunction__getWrappedFunction(js("matcher"), ctx) == LK_EMPTY && Bun__JSWrappingFunction__getWrappedFunction(LK_TRUE, ctx) == LK_EMPTY);
+    js("wrapper = matcher = undefined");
+}
+
 static void makes_the_modules_once(void)
 {
     creating_fails = true;
@@ -1131,6 +1151,7 @@ RUN_TESTS(
     { "shows the matchers in place of what they matched", shows_the_matchers_in_place_of_what_they_matched },
     { "tells the type of a constructor", tells_the_type_of_a_constructor },
     { "makes and runs regular expressions", makes_and_runs_regular_expressions },
+    { "wraps a matcher of the program", wraps_a_matcher_of_the_program },
     { "makes the modules once", makes_the_modules_once },
     { "a module that failed is empty", a_module_that_failed_is_empty },
     { "knows the objects of a retired realm", knows_the_objects_of_a_retired_realm },

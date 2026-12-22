@@ -624,6 +624,10 @@ void JSC__VM__notifyNeedTermination(JSRuntime *rt)
 {
 }
 
+void lk_module_forget_file_context(JSContext *ctx)
+{
+}
+
 void Bun__handleRejectedPromise(JSContext *ctx, LkValue promise, LkValue owner)
 {
 }
@@ -826,22 +830,22 @@ VM_GLOBALS(F, S, V, A, O, C)
 #undef O
 #undef C
 
-/// Name, attributes, type, and of a native function its name and length: what Bun 1.5.0 answers on Linux. Its live
-/// properties are accessors there, `live` here.
+/// Name, attributes, type, and of a native function its name and length: what Bun 1.5.0 answers on Linux. Of an
+/// accessor both functions.
 static const char properties_of_bun[] =
-    "_eval cwe live,_getActiveHandles cwe _getActiveHandles/0,_getActiveRequests cwe _getActiveRequests/0,_kill cwe _kill/2,"
+    "_eval c-e get _eval/0 set _eval/1,_getActiveHandles cwe _getActiveHandles/0,_getActiveRequests cwe _getActiveRequests/0,_kill cwe _kill/2,"
     "_linkedBinding cwe _linkedBinding/0,_preload_modules cwe object,_rawDebug cwe /0,_tickCallback cwe _tickCallback/0,abort cwe abort/1,"
     "allowedNodeEnvironmentFlags cwe object,loadEnvFile cwe /1,finalization cwe object,arch cwe string,argv cwe object,argv0 cwe string,"
     "assert cwe assert/1,availableMemory cwe availableMemory/0,binding cwe binding/1,browser cwe boolean,channel cwe undefined,chdir cwe chdir/1,"
-    "config cwe object,connected cwe live,constrainedMemory cwe constrainedMemory/0,cpuUsage cwe cpuUsage/1,threadCpuUsage cwe threadCpuUsage/1,"
-    "cwd cwe cwd/1,debugPort cwe live,disconnect cwe undefined,dlopen cwe dlopen/1,emitWarning cwe emitWarning/1,env cwe object,execArgv cwe object,"
-    "execPath cwe string,execve cwe execve/3,exit cwe exit/1,exitCode -we live,_fatalException cwe _fatalException/1,features cwe object,"
+    "config cwe object,connected c-e get connected/0 set connected/1,constrainedMemory cwe constrainedMemory/0,cpuUsage cwe cpuUsage/1,threadCpuUsage cwe threadCpuUsage/1,"
+    "cwd cwe cwd/1,debugPort c-e get debugPort/0 set debugPort/1,disconnect cwe undefined,dlopen cwe dlopen/1,emitWarning cwe emitWarning/1,env cwe object,execArgv cwe object,"
+    "execPath cwe string,execve cwe execve/3,exit cwe exit/1,exitCode --e get exitCode/0 set exitCode/1,_fatalException cwe _fatalException/1,features cwe object,"
     "getActiveResourcesInfo cwe getActiveResourcesInfo/0,getBuiltinModule cwe getBuiltinModule/1,"
     "hasUncaughtExceptionCaptureCallback cwe hasUncaughtExceptionCaptureCallback/0,hrtime cwe hrtime/0,isBun cwe boolean,kill cwe kill/2,"
     "mainModule cwe object,memoryUsage cwe memoryUsage/0,moduleLoadList cwe object,nextTick cwe nextTick/1,openStdin cwe openStdin/0,pid cwe number,"
-    "platform cwe string,ppid cwe live,reallyExit cwe reallyExit/1,ref cwe ref/1,release cwe object,report cwe object,resourceUsage cwe resourceUsage/0,"
+    "platform cwe string,ppid c-e get ppid/0 set ppid/1,reallyExit cwe reallyExit/1,ref cwe ref/1,release cwe object,report cwe object,resourceUsage cwe resourceUsage/0,"
     "revision cwe string,send cwe undefined,setSourceMapsEnabled cwe setSourceMapsEnabled/1,"
-    "setUncaughtExceptionCaptureCallback cwe setUncaughtExceptionCaptureCallback/1,stderr cwe object,stdin cwe object,stdout cwe object,title cwe live,"
+    "setUncaughtExceptionCaptureCallback cwe setUncaughtExceptionCaptureCallback/1,stderr cwe object,stdin cwe object,stdout cwe object,title c-e get title/0 set title/1,"
     "umask cwe umask/1,unref cwe unref/1,uptime cwe uptime/1,version cwe string,versions cwe object,getegid cwe getegid/0,geteuid cwe geteuid/0,"
     "getgid cwe getgid/0,getgroups cwe getgroups/0,getuid cwe getuid/0,setegid cwe setegid/1,seteuid cwe seteuid/1,setgid cwe setgid/1,"
     "setgroups cwe setgroups/1,initgroups cwe initgroups/2,setuid cwe setuid/1,_exiting cwe boolean,_debugEnd cwe _debugEnd/0,"
@@ -876,9 +880,9 @@ static void it_is_made_once(void)
 
 static void define_describe(void)
 {
-    js("globalThis.live = ['_eval', 'connected', 'debugPort', 'exitCode', 'ppid', 'title'];"
+    js("const callable = f => `${f.name}/${f.length}`;"
        "globalThis.describe = key => { const d = Object.getOwnPropertyDescriptor(process, key), v = d.value;"
-       " return `${String(key)} ${d.configurable ? 'c' : '-'}${d.writable ? 'w' : '-'}${d.enumerable ? 'e' : '-'} ${live.includes(key) ? 'live' : typeof v === 'function' ? `${v.name}/${v.length}` : typeof v}` }");
+       " return `${String(key)} ${d.configurable ? 'c' : '-'}${d.writable ? 'w' : '-'}${d.enumerable ? 'e' : '-'} ${d.get ? `${callable(d.get)} ${callable(d.set)}` : typeof v === 'function' ? callable(v) : typeof v}` }");
 }
 
 static void it_has_the_properties_of_bun(void)
@@ -931,6 +935,32 @@ static void the_report_describes_the_process(void)
     CHECK(holds("report.environmentVariables === process.env && report.userLimits.open_files.soft !== undefined"));
 }
 
+static void accessors_are_those_of_bun(void)
+{
+    js("var own = (name, object = process) => Object.getOwnPropertyDescriptor(object, name)");
+    CHECK(holds("own('title').get === own('title').get && own('title').get.call({}) === process.title && String(own('title').get).includes('[native code]')"));
+    CHECK(holds("['exitCode', 'connected'].every(name => own(name).get.call({}) === undefined && own(name).get.call() === undefined) && own('ppid').get.call() === process.ppid"));
+    js("var parent = process.ppid; var child = Object.create(process); child.title = 'child'; child.exitCode = 4; child.ppid = -1; child.connected = 1");
+    CHECK(holds("process.title === 'child' && Object.keys(child).join() === 'ppid' && child.ppid === -1 && process.ppid === parent && process.exitCode === undefined && child.exitCode === undefined"));
+    CHECK(holds("Reflect.set(process, 'connected', 1) && Reflect.set(process, '_eval', 1) && Reflect.set(process, 'title', 5) && process.title === 'child'"));
+    CHECK(holds("(function () { 'use strict'; process.connected = 1; process._eval = 1; process.title = 5; return true })()"));
+    js("Object.defineProperty(process, 'exitCode', { value: 4 })");
+    CHECK(threw("TypeError"));
+    CHECK(holds("!Reflect.defineProperty(process, 'exitCode', { get() {} }) && describe('exitCode') === 'exitCode --e get exitCode/0 set exitCode/1'"));
+    js("own('title').set.call(process, 'bun'); own('title').set.call(undefined, 'nobody')");
+    CHECK(holds("process.title === 'bun'"));
+}
+
+static void accessors_can_be_redefined(void)
+{
+    js("var own = name => Object.getOwnPropertyDescriptor(process, name); var names = Object.getOwnPropertyNames(process).join(); var set = own('debugPort').set");
+    CHECK(holds("Object.defineProperty(process, 'debugPort', { enumerable: false }) === process && describe('debugPort') === 'debugPort c-- get debugPort/0 set debugPort/1' && process.debugPort === 9229"));
+    CHECK(holds("Object.defineProperty(process, 'debugPort', { get() { return 'own' } }).debugPort === 'own' && own('debugPort').set === set"));
+    CHECK(holds("Object.defineProperty(process, 'title', { value: 'plain' }).title === 'plain' && describe('title') === 'title c-e string'"));
+    CHECK(holds("(process.ppid = 7) === 7 && describe('ppid') === 'ppid cwe number' && Object.getOwnPropertyNames(process).join() === names"));
+    CHECK(holds("Object.defineProperty(process, '_eval', own('_eval')) === process && describe('_eval') === '_eval c-e get _eval/0 set _eval/1' && delete process._eval && !('_eval' in process)"));
+}
+
 static void live_properties_ask_each_time(void)
 {
     CHECK(holds("process.exitCode === undefined && (process.exitCode = 3) && process.exitCode === 3"));
@@ -965,6 +995,9 @@ static void the_program_can_change_it(void)
 {
     argv0s = 0;
     stdin_streams = 0;
+    CHECK(holds("Object.keys(process).includes('stdin') && process.propertyIsEnumerable('stdin')"));
+    CHECK(holds("(seen => { for (const name in process) seen.push(name); return seen.includes('stdin') })([])"));
+    CHECK(noted("") && argv0s == 0 && stdin_streams == 0);
     js("process.stdin = 1; process.argv0 = 2");
     CHECK(noted("") && argv0s == 0 && stdin_streams == 0);
     CHECK(holds("process.stdin === 1 && process.argv0 === 2 && describe('stdin') === 'stdin cwe number'"));
@@ -1176,6 +1209,7 @@ static void the_main_module(void)
 
 static void the_main_module_of_a_test(void)
 {
+    CHECK(holds("describe('mainModule') === 'mainModule c-e get mainModule/0 set mainModule/1'"));
     CHECK(holds("process.mainModule.id === '/main.js' && ((Bun.main = '/other.js'), process.mainModule.id === '/other.js')"));
     js("globalThis.named = Object.getOwnPropertyNames(process).join(); process.mainModule = 5; Bun.main = '/main.js'");
     CHECK(holds("process.mainModule === 5 && describe('mainModule') === 'mainModule cwe number'"));
@@ -1391,7 +1425,8 @@ static void run_group(const char *name, void (*const *cases)(void), size_t count
 
 int main(void)
 {
-    GROUP("the object", it_is_made_once, it_has_the_properties_of_bun, functions_reach_native_code, plain_values, live_properties_ask_each_time);
+    GROUP("the object", it_is_made_once, it_has_the_properties_of_bun, functions_reach_native_code, plain_values, accessors_are_those_of_bun, live_properties_ask_each_time);
+    GROUP("accessors", define_describe, accessors_can_be_redefined);
     GROUP("changes", it_is_made_once, it_has_the_properties_of_bun, a_setter_above_it_is_found, other_emitters_stay_ordinary);
     GROUP("the report", it_is_made_once, the_report_describes_the_process);
     GROUP("places", it_is_made_once, redefined_properties_keep_their_place);

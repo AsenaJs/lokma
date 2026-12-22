@@ -919,8 +919,276 @@ static JsonStatus json_read(JSContext *ctx, const void *characters, size_t lengt
     return status;
 }
 
-/// `JSON.parse(text)` for a string of the engine. A text with a mistake goes to the parser of the engine, which
-/// finds the same mistake and words the error.
+typedef enum JsonToken {
+    JSON_TOKEN_END,
+    JSON_TOKEN_ERROR,
+    JSON_TOKEN_STRING,
+    JSON_TOKEN_VALUE,
+    JSON_TOKEN_NAME,
+    JSON_TOKEN_MARK,
+} JsonToken;
+
+/// Reads a text that has a mistake once more, only to find the words for it.
+typedef struct JsonMistake {
+    const void *characters;
+    size_t length;
+    size_t position;
+    bool is_16_bit;
+    JsonToken token;
+    size_t token_start;
+    size_t token_end;
+    const char *words;
+    size_t quoted_start;
+    size_t quoted_end;
+    const char *after;
+} JsonMistake;
+
+static uint32_t json_mistake_at(const JsonMistake *m, size_t i)
+{
+    return i >= m->length ? UINT32_MAX : m->is_16_bit ? ((const uint16_t *)m->characters)[i] : ((const uint8_t *)m->characters)[i];
+}
+
+/// The words, then the characters from `start` to `end`, then `after`.
+static void json_mistake_say(JsonMistake *m, const char *words, size_t start, size_t end, const char *after)
+{
+    m->words = words;
+    m->quoted_start = start;
+    m->quoted_end = end;
+    m->after = after;
+}
+
+static JsonToken json_mistake_in_token(JsonMistake *m, const char *words)
+{
+    json_mistake_say(m, words, 0, 0, "");
+    return JSON_TOKEN_ERROR;
+}
+
+static bool json_is_digit(uint32_t c)
+{
+    return c >= '0' && c <= '9';
+}
+
+static JsonToken json_mistake_string(JsonMistake *m)
+{
+    size_t i = m->position + 1;
+    for (;; i++) {
+        uint32_t c = json_mistake_at(m, i);
+        if (c == '"')
+            break;
+        if (c == UINT32_MAX || c < ' ')
+            return json_mistake_in_token(m, "Unterminated string");
+        if (c != '\\')
+            continue;
+        c = json_mistake_at(m, ++i);
+        if (c == UINT32_MAX)
+            return json_mistake_in_token(m, "Unterminated string");
+        if (c == 'u') {
+            if (m->length - i <= 4)
+                return json_mistake_in_token(m, "\\u must be followed by 4 hex digits");
+            for (size_t k = 1; k <= 4; k++) {
+                uint32_t digit = json_mistake_at(m, i + k);
+                if (digit > 0x7f || from_hex(digit) < 0) {
+                    json_mistake_say(m, "\"\\u", i + 1, i + 5, "\" is not a valid unicode escape");
+                    return JSON_TOKEN_ERROR;
+                }
+            }
+            i += 4;
+        } else if (c > 0x7f || !c || !strchr("\"\\/bfnrt", c)) {
+            json_mistake_say(m, "Invalid escape character ", i, i + 1, "");
+            return JSON_TOKEN_ERROR;
+        }
+    }
+    m->position = i + 1;
+    return JSON_TOKEN_STRING;
+}
+
+static JsonToken json_mistake_number(JsonMistake *m)
+{
+    size_t i = m->position;
+    if (json_mistake_at(m, i) == '-')
+        i++;
+    if (!json_is_digit(json_mistake_at(m, i)))
+        return json_mistake_in_token(m, "Invalid number");
+    if (json_mistake_at(m, i++) != '0')
+        while (json_is_digit(json_mistake_at(m, i)))
+            i++;
+    if (json_mistake_at(m, i) == '.') {
+        if (!json_is_digit(json_mistake_at(m, ++i)))
+            return json_mistake_in_token(m, "Invalid digits after decimal point");
+        while (json_is_digit(json_mistake_at(m, i)))
+            i++;
+    }
+    if ((json_mistake_at(m, i) | 0x20) == 'e') {
+        size_t exponent = i + 1;
+        uint32_t sign = json_mistake_at(m, exponent);
+        if (sign == '+' || sign == '-')
+            exponent++;
+        for (; json_is_digit(json_mistake_at(m, exponent)); exponent++)
+            i = exponent + 1;
+    }
+    m->position = i;
+    return JSON_TOKEN_VALUE;
+}
+
+static bool json_mistake_is_name(uint32_t c)
+{
+    return c <= 0x7f && lre_is_id_continue_byte(c);
+}
+
+static JsonToken json_mistake_read(JsonMistake *m)
+{
+    static const char *const words[] = { "true", "false", "null" };
+    uint32_t c = json_mistake_at(m, m->position);
+    while (c == ' ' || c == '\t' || c == '\n' || c == '\r')
+        c = json_mistake_at(m, ++m->position);
+    m->token_start = m->position;
+    if (c == UINT32_MAX)
+        return JSON_TOKEN_END;
+    if (c == '"')
+        return json_mistake_string(m);
+    if (c == '-' || json_is_digit(c))
+        return json_mistake_number(m);
+    if (c <= 0x7f && c && strchr("[]{}(),:;.=", c)) {
+        m->position++;
+        return JSON_TOKEN_MARK;
+    }
+    if (c == '\'')
+        return json_mistake_in_token(m, "Single quotes (') are not allowed in JSON");
+    if (!json_mistake_is_name(c)) {
+        json_mistake_say(m, "Unrecognized token '", m->position, m->position + 1, "'");
+        return JSON_TOKEN_ERROR;
+    }
+    for (size_t w = 0; w < countof(words); w++) {
+        size_t length = strlen(words[w]), i = 0;
+        while (i < length && json_mistake_at(m, m->position + i) == (uint8_t)words[w][i])
+            i++;
+        if (i == length) {
+            m->position += length;
+            return JSON_TOKEN_VALUE;
+        }
+    }
+    while (json_mistake_is_name(json_mistake_at(m, m->position)))
+        m->position++;
+    return JSON_TOKEN_NAME;
+}
+
+/// False if the next token itself is the mistake.
+static bool json_mistake_next(JsonMistake *m)
+{
+    m->token = json_mistake_read(m);
+    m->token_end = m->position;
+    return m->token != JSON_TOKEN_ERROR;
+}
+
+static bool json_mistake_is(const JsonMistake *m, char mark)
+{
+    return m->token == JSON_TOKEN_MARK && json_mistake_at(m, m->token_start) == (uint8_t)mark;
+}
+
+/// Goes through the text as the parser of JavaScriptCore does and stops where that one does.
+static void json_mistake_find(JSContext *ctx, JsonMistake *m)
+{
+    DynBuf open;
+    js_dbuf_init(ctx, &open);
+    json_mistake_say(m, "Unable to parse JSON string", 0, 0, "");
+    if (!json_mistake_next(m))
+        goto done;
+    for (;;) {
+        bool is_array = json_mistake_is(m, '['), is_object = json_mistake_is(m, '{');
+        if (is_array || is_object) {
+            if (dbuf_putc(&open, is_array ? ']' : '}') || !json_mistake_next(m))
+                goto done;
+            if (is_array && !json_mistake_is(m, ']'))
+                continue;
+        } else if (m->token == JSON_TOKEN_STRING || m->token == JSON_TOKEN_VALUE) {
+            if (!json_mistake_next(m))
+                goto done;
+        } else {
+            if (m->token == JSON_TOKEN_END)
+                json_mistake_say(m, "Unexpected EOF", 0, 0, "");
+            else if (m->token == JSON_TOKEN_NAME)
+                json_mistake_say(m, "Unexpected identifier \"", m->token_start, m->token_end, "\"");
+            else
+                json_mistake_say(m, "Unexpected token '", m->token_start, m->token_end, "'");
+            goto done;
+        }
+        bool is_first = is_object;
+        for (;;) {
+            if (!open.size)
+                goto done;
+            char close = open.buf[open.size - 1];
+            if (json_mistake_is(m, close)) {
+                open.size--;
+                is_first = false;
+                if (!json_mistake_next(m))
+                    goto done;
+                continue;
+            }
+            if (!is_first) {
+                if (!json_mistake_is(m, ',')) {
+                    json_mistake_say(m, close == ']' ? "Expected ']'" : "Expected '}'", 0, 0, "");
+                    goto done;
+                }
+                if (!json_mistake_next(m))
+                    goto done;
+                if (close == ']') {
+                    if (!json_mistake_is(m, ']'))
+                        break;
+                    json_mistake_say(m, "Unexpected comma at the end of array expression", 0, 0, "");
+                    goto done;
+                }
+            }
+            if (m->token != JSON_TOKEN_STRING) {
+                json_mistake_say(m, is_first ? "Expected '}'" : "Property name must be a string literal", 0, 0, "");
+                goto done;
+            }
+            if (!json_mistake_next(m))
+                goto done;
+            if (!json_mistake_is(m, ':')) {
+                json_mistake_say(m, "Expected ':' before value in object property definition", 0, 0, "");
+                goto done;
+            }
+            if (!json_mistake_next(m))
+                goto done;
+            break;
+        }
+    }
+done:
+    dbuf_free(&open);
+}
+
+/// Throws what JavaScriptCore throws for a text that is no JSON, in its words. Programs show them to their users.
+static JSValue json_throw_mistake(JSContext *ctx, const void *characters, size_t length, bool is_16_bit)
+{
+    JsonMistake mistake = { .characters = characters, .length = length, .is_16_bit = is_16_bit };
+    json_mistake_find(ctx, &mistake);
+    if (JS_HasException(ctx))
+        return JS_EXCEPTION;
+    size_t quoted = mistake.quoted_end - mistake.quoted_start;
+    StringBuffer text;
+    if (string_buffer_init2(ctx, &text, 64, is_16_bit))
+        return JS_EXCEPTION;
+    string_buffer_puts8(&text, "JSON Parse error: ");
+    string_buffer_puts8(&text, mistake.words);
+    for (size_t i = 0; i < quoted; i++)
+        string_buffer_putc16(&text, json_mistake_at(&mistake, mistake.quoted_start + i));
+    string_buffer_puts8(&text, mistake.after);
+    JSValue message = string_buffer_end(&text);
+    if (JS_IsException(message))
+        return message;
+    JSValue error = JS_MakeError2(ctx, JS_SYNTAX_ERROR, true, "");
+    if (JS_IsException(error)) {
+        JS_FreeValue(ctx, message);
+        return error;
+    }
+    if (JS_DefinePropertyValue(ctx, error, JS_ATOM_message, message, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0) {
+        JS_FreeValue(ctx, error);
+        return JS_EXCEPTION;
+    }
+    return JS_Throw(ctx, error);
+}
+
+/// `JSON.parse(text)` for a string of the engine.
 static JSValue json_parse_text(JSContext *ctx, JSValueConst text)
 {
     JSString *string = JS_VALUE_GET_STRING(text);
@@ -931,7 +1199,7 @@ static JSValue json_parse_text(JSContext *ctx, JSValueConst text)
     case JSON_THROWN:
         return JS_EXCEPTION;
     default:
-        return js_json_parse(ctx, JS_UNDEFINED, 1, &text);
+        return json_throw_mistake(ctx, strv(string), string->len, string->is_wide_char);
     }
 }
 
@@ -953,6 +1221,7 @@ JSValue json_parse_characters(JSContext *ctx, const void *characters, size_t len
         JsonStatus status = json_read(ctx, characters, length, is_16_bit, &result);
         if (status != JSON_SYNTAX)
             return status == JSON_OK ? result : JS_EXCEPTION;
+        return json_throw_mistake(ctx, characters, length, is_16_bit);
     }
     JSValue text = is_16_bit ? lk_new_utf16(ctx, characters, length) : lk_new_latin1(ctx, characters, length);
     if (JS_IsException(text))
@@ -1634,12 +1903,33 @@ done:
     return result;
 }
 
-/// With a reviver the engine does the work: it keeps the source text of every value for the third argument.
+/// With a reviver the engine does the work: it keeps the source text of every value for the third argument. If it throws
+/// and the text has a mistake, the reviver has not run.
 static JSValue json_parse_function(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
-    if (argc > 1 && JS_IsFunction(ctx, argv[1]))
-        return js_json_parse(ctx, this_value, argc, argv);
-    return json_parse(ctx, argv[0]);
+    if (argc < 2 || !JS_IsFunction(ctx, argv[1]))
+        return json_parse(ctx, argv[0]);
+    JSValue text = JS_ToString(ctx, argv[0]);
+    if (JS_IsException(text))
+        return text;
+    JSValueConst arguments[] = { text, argv[1] };
+    JSValue result = js_json_parse(ctx, this_value, countof(arguments), arguments);
+    LkStringView view;
+    if (JS_IsException(result) && lk_view(ctx, text, &view)) {
+        JSValue thrown = JS_GetException(ctx);
+        JSValue read = JS_UNDEFINED;
+        JsonStatus status = json_read(ctx, view.characters, view.length, view.is_16_bit, &read);
+        if (status == JSON_OK)
+            JS_FreeValue(ctx, read);
+        if (status == JSON_SYNTAX) {
+            JS_FreeValue(ctx, thrown);
+            json_throw_mistake(ctx, view.characters, view.length, view.is_16_bit);
+        } else {
+            JS_Throw(ctx, thrown);
+        }
+    }
+    JS_FreeValue(ctx, text);
+    return result;
 }
 
 static JSValue json_stringify_function(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)

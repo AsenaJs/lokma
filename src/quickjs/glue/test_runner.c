@@ -18,9 +18,9 @@ extern const BindgenClass bindgen_class_URL;
 extern const BindgenClass bindgen_class_URLSearchParams;
 extern const BindgenClass bindgen_class_Headers;
 
-LkValue Bun__Bindgen__URLMemberFunction__hasSameHrefAs(JSContext *ctx, LkValue self, LkValue other);
-bool Bun__Bindgen__URLSearchParamsMemberFunction__hasSamePairsAs(JSContext *ctx, LkValue self, LkValue other);
-bool Bun__Bindgen__HeadersMemberFunction__hasSameFieldsAs(JSContext *ctx, LkValue self, LkValue other);
+BINDGEN_HOST_CALL LkValue Bun__Bindgen__URLMemberFunction__hasSameHrefAs(JSContext *ctx, LkValue self, LkValue other);
+BINDGEN_HOST_CALL bool Bun__Bindgen__URLSearchParamsMemberFunction__hasSamePairsAs(JSContext *ctx, LkValue self, LkValue other);
+BINDGEN_HOST_CALL bool Bun__Bindgen__HeadersMemberFunction__hasSameFieldsAs(JSContext *ctx, LkValue self, LkValue other);
 LkValue bindgen_Jest_jsJest(JSContext *ctx, LkCallFrame *frame);
 
 bool Expect_readFlagsAndProcessPromise(LkValue instance, JSContext *ctx, uint8_t *flags, LkValue *value, uint8_t *constructor_type);
@@ -81,6 +81,8 @@ typedef struct TestRunnerAtoms {
     JSAtom is_equal_node;
     JSAtom node_type;
     JSAtom node_name;
+    /// A private name.
+    JSAtom wrapped_function;
 } TestRunnerAtoms;
 
 typedef struct TestRunnerMode {
@@ -157,6 +159,7 @@ static void test_runner_atoms_release(JSRuntime *rt, void *opaque)
     JS_FreeAtomRT(rt, atoms->is_equal_node);
     JS_FreeAtomRT(rt, atoms->node_type);
     JS_FreeAtomRT(rt, atoms->node_name);
+    JS_FreeAtomRT(rt, atoms->wrapped_function);
     *atoms = (TestRunnerAtoms){ 0 };
 }
 
@@ -173,6 +176,16 @@ static JSAtom test_runner_new_atom(JSContext *ctx, const char *name)
     return atom;
 }
 
+static JSAtom test_runner_new_private_atom(JSContext *ctx, const char *name)
+{
+    JSValue symbol = JS_NewPrivateSymbol(ctx, name);
+    JSAtom atom = JS_IsException(symbol) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, symbol);
+    if (atom == JS_ATOM_NULL)
+        abort();
+    JS_FreeValue(ctx, symbol);
+    return atom;
+}
+
 static const TestRunnerAtoms *test_runner_atoms(JSContext *ctx)
 {
     TestRunnerAtoms *atoms = lk_runtime_state(ctx->rt, LK_UNIT_TEST, &test_runner_atoms_ops);
@@ -181,6 +194,7 @@ static const TestRunnerAtoms *test_runner_atoms(JSContext *ctx)
         atoms->is_equal_node = test_runner_new_atom(ctx, "isEqualNode");
         atoms->node_type = test_runner_new_atom(ctx, "nodeType");
         atoms->node_name = test_runner_new_atom(ctx, "nodeName");
+        atoms->wrapped_function = test_runner_new_private_atom(ctx, "wrapped function");
     }
     return atoms;
 }
@@ -1559,9 +1573,19 @@ static int test_runner_compare_boxes(JSContext *ctx, JSObject *a, JSObject *b)
     return TEST_RUNNER_UNDECIDED;
 }
 
-static bool test_runner_has_same_href(JSContext *ctx, LkValue self, LkValue other)
+static bool test_runner_same_url(JSContext *ctx, LkValue a, LkValue b)
 {
-    return Bun__Bindgen__URLMemberFunction__hasSameHrefAs(ctx, self, other) != LK_FALSE;
+    return Bun__Bindgen__URLMemberFunction__hasSameHrefAs(ctx, a, b) != LK_FALSE;
+}
+
+static bool test_runner_same_pairs(JSContext *ctx, LkValue a, LkValue b)
+{
+    return Bun__Bindgen__URLSearchParamsMemberFunction__hasSamePairsAs(ctx, a, b);
+}
+
+static bool test_runner_same_fields(JSContext *ctx, LkValue a, LkValue b)
+{
+    return Bun__Bindgen__HeadersMemberFunction__hasSameFieldsAs(ctx, a, b);
 }
 
 /// Two objects of the same kind of class: what URL, URLSearchParams and Headers hold is no property.
@@ -1569,11 +1593,11 @@ static int test_runner_compare_wrappers(JSContext *ctx, const TestRunnerMode *mo
 {
     static const struct {
         const BindgenClass *type;
-        bool (*compare)(JSContext *ctx, LkValue self, LkValue other);
+        bool (*is_same)(JSContext *ctx, LkValue a, LkValue b);
     } kinds[] = {
-        { &bindgen_class_URL, test_runner_has_same_href },
-        { &bindgen_class_URLSearchParams, Bun__Bindgen__URLSearchParamsMemberFunction__hasSamePairsAs },
-        { &bindgen_class_Headers, Bun__Bindgen__HeadersMemberFunction__hasSameFieldsAs },
+        { &bindgen_class_URL, test_runner_same_url },
+        { &bindgen_class_URLSearchParams, test_runner_same_pairs },
+        { &bindgen_class_Headers, test_runner_same_fields },
     };
     for (size_t i = 0; i < countof(kinds); i++) {
         bool is_first = bindgen_is_instance(a, kinds[i].type), is_second = bindgen_is_instance(b, kinds[i].type);
@@ -1583,9 +1607,9 @@ static int test_runner_compare_wrappers(JSContext *ctx, const TestRunnerMode *mo
             continue;
         LkRuntime *runtime = lk_runtime(ctx);
         size_t mark = lk_scope_open(runtime);
-        bool is_same = kinds[i].compare(ctx, a, b);
+        int same = test_runner_unless_threw(ctx, kinds[i].is_same(ctx, a, b));
         lk_scope_close(runtime, mark);
-        return JS_HasException(ctx) ? TEST_RUNNER_THREW : is_same ? TEST_RUNNER_UNDECIDED : TEST_RUNNER_DIFFERENT;
+        return same > 0 ? TEST_RUNNER_UNDECIDED : same;
     }
     return TEST_RUNNER_UNDECIDED;
 }
@@ -2416,6 +2440,36 @@ static JSValue test_runner_new_regexp(JSContext *ctx, JSValueConst source)
 LkValue ExpectStringMatching__compile(JSContext *ctx, LkValue source)
 {
     return lk_own(ctx, test_runner_new_regexp(ctx, lk_decode(source)));
+}
+
+/// A native function that knows a function of the program: a matcher of `expect.extend()`. `new` refuses it.
+LkValue Bun__JSWrappingFunction__create(JSContext *ctx, const BunString *name, LkHostFunction *function, LkValue wrapped)
+{
+    JSValue text = lk_from_bun(ctx, name);
+    if (JS_IsException(text))
+        return LK_EMPTY;
+    JSValue wrapper = lk_new_host_function(ctx, "", 0, function, false);
+    if (JS_IsException(wrapper)) {
+        JS_FreeValue(ctx, text);
+        return LK_EMPTY;
+    }
+    if (JS_DefinePropertyValue(ctx, wrapper, JS_ATOM_name, text, JS_PROP_CONFIGURABLE) < 0
+        || JS_SetPrototype(ctx, wrapper, ctx->class_proto[JS_CLASS_OBJECT]) < 0
+        || JS_DefinePropertyValue(ctx, wrapper, test_runner_atoms(ctx)->wrapped_function, lk_dup(wrapped), 0) < 0) {
+        JS_FreeValue(ctx, wrapper);
+        return LK_EMPTY;
+    }
+    return lk_own(ctx, wrapper);
+}
+
+/// LK_EMPTY if `value` was not made by `Bun__JSWrappingFunction__create`.
+LkValue Bun__JSWrappingFunction__getWrappedFunction(LkValue value, JSContext *ctx)
+{
+    JSObject *object = test_runner_object(lk_decode(value));
+    JSValue wrapped;
+    if (!object || test_runner_peek_own(ctx, object, test_runner_atoms(ctx)->wrapped_function, &wrapped) != TEST_RUNNER_DATA)
+        return LK_EMPTY;
+    return lk_own(ctx, wrapped);
 }
 
 LkValue ExpectMatcherUtils__getSingleton(JSContext *ctx)
