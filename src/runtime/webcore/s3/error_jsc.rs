@@ -114,23 +114,38 @@ pub(crate) fn s3_error_to_js(
     path: Option<&[u8]>,
 ) -> JSValue {
     let value = global_object.create_error_instance(format_args!("{}", BStr::new(err.message)));
-    if describe_s3_error(value, global_object, err, path).is_err() {
-        global_object.clear_exception_except_termination();
+    if describe_s3_error(value, global_object, err).is_err()
+        && !global_object.clear_exception_except_termination()
+    {
+        return value;
+    }
+    let code = (!err.code.is_empty()).then_some(err.code);
+    for (name, text, enumerable) in [("code", code, false), ("path", path, true)] {
+        let Some(text) = text else { continue };
+        let defined = bun_string_jsc::create_utf8_for_js(global_object, text).is_ok_and(|text| {
+            Bun__JSObject__putNonConfigurable(
+                global_object,
+                value,
+                &EncodedSlice::latin1(name.as_bytes()),
+                text,
+                enumerable,
+            )
+        });
+        if !defined && !global_object.clear_exception_except_termination() {
+            break;
+        }
     }
     value
 }
 
-fn describe_s3_error(
-    value: JSValue,
-    global: &JSGlobalObject,
-    err: &S3Error,
-    path: Option<&[u8]>,
-) -> JsResult<()> {
+fn describe_s3_error(value: JSValue, global: &JSGlobalObject, err: &S3Error) -> JsResult<()> {
     if err.message.is_empty() {
         value.delete_property(global, "message")?;
     }
     let rare = global.bun_vm().rare_data();
-    let prototype = match rare.s3_error_prototype.get() {
+    let cached = (rare.s3_error_prototype.get())
+        .filter(|_| core::ptr::eq(rare.s3_error_prototype_global.get(), global));
+    let prototype = match cached {
         Some(prototype) => prototype,
         None => {
             let prototype = JSValue::create_empty_object(global, 0);
@@ -140,6 +155,7 @@ fn describe_s3_error(
                 global,
             )?;
             rare.s3_error_prototype.set(global, prototype);
+            rare.s3_error_prototype_global.set(global);
             prototype
         }
     };
@@ -149,18 +165,6 @@ fn describe_s3_error(
         "name",
         bun_string_jsc::create_utf8_for_js(global, b"S3Error")?,
     );
-    let code = (!err.code.is_empty()).then_some(err.code);
-    for (name, text, enumerable) in [("code", code, false), ("path", path, true)] {
-        if let Some(text) = text {
-            Bun__JSObject__putNonConfigurable(
-                global,
-                value,
-                &EncodedSlice::latin1(name.as_bytes()),
-                bun_string_jsc::create_utf8_for_js(global, text)?,
-                enumerable,
-            );
-        }
-    }
     Ok(())
 }
 
@@ -171,7 +175,7 @@ unsafe extern "C" {
         name: &EncodedSlice<'_>,
         value: JSValue,
         enumerable: bool,
-    );
+    ) -> bool;
 }
 
 /// Like `to_js` but populates the error's stack trace with async frames from

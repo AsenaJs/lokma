@@ -33,8 +33,8 @@ static void defines_properties_that_stay(void)
     LkValue object = js("({})");
     give("object", object);
     EncodedSlice code = latin1("code"), path = latin1("path");
-    Bun__JSObject__putNonConfigurable(ctx, object, &code, js("'AccessDenied'"), false);
-    Bun__JSObject__putNonConfigurable(ctx, object, &path, js("'ölü.txt'"), true);
+    CHECK(Bun__JSObject__putNonConfigurable(ctx, object, &code, js("'AccessDenied'"), false));
+    CHECK(Bun__JSObject__putNonConfigurable(ctx, object, &path, js("'ölü.txt'"), true));
     CHECK(holds("(d => d.value === 'AccessDenied' && d.writable && !d.enumerable && !d.configurable)"
                 "(Object.getOwnPropertyDescriptor(object, 'code'))"));
     CHECK(holds("(d => d.value === 'ölü.txt' && d.writable && d.enumerable && !d.configurable)"
@@ -50,6 +50,14 @@ static void takes_a_wide_name(void)
     EncodedSlice slice = { .ptr = (const unsigned char *)((uintptr_t)name | LK_SLICE_UTF16), .len = 2 };
     Bun__JSObject__putNonConfigurable(ctx, object, &slice, js("1"), true);
     CHECK(holds("object['\\u011fa'] === 1"));
+}
+
+static void says_when_the_object_does_not_take_it(void)
+{
+    LkValue object = js("new Proxy({}, { defineProperty() { throw new RangeError('no'); } })");
+    EncodedSlice code = latin1("code");
+    CHECK(!Bun__JSObject__putNonConfigurable(ctx, object, &code, js("'AccessDenied'"), false));
+    CHECK(threw("RangeError"));
 }
 
 static void calls_the_functions_of_ipc(void)
@@ -83,5 +91,6 @@ static void passes_on_what_a_function_throws(void)
 
 RUN_TESTS({ "defines properties that stay", defines_properties_that_stay },
           { "takes a wide name", takes_a_wide_name },
+          { "says when the object does not take it", says_when_the_object_does_not_take_it },
           { "calls the functions of ipc", calls_the_functions_of_ipc },
           { "passes on what a function throws", passes_on_what_a_function_throws })

@@ -1,18 +1,20 @@
 #include "../builtins.h"
 
 /// A writable own data property that cannot be deleted or redefined. The arguments are borrowed.
-void Bun__JSObject__putNonConfigurable(JSContext *ctx, LkValue object, const EncodedSlice *name, LkValue value, bool enumerable)
+/// False means that an exception is pending or the object refused.
+bool Bun__JSObject__putNonConfigurable(JSContext *ctx, LkValue object, const EncodedSlice *name, LkValue value, bool enumerable)
 {
     JSValue text = lk_from_slice(ctx, *name);
     if (JS_IsException(text))
-        return;
+        return false;
     JSAtom atom = JS_ValueToAtom(ctx, text);
     JS_FreeValue(ctx, text);
     if (atom == JS_ATOM_NULL)
-        return;
+        return false;
     int flags = JS_PROP_WRITABLE | (enumerable ? JS_PROP_ENUMERABLE : 0);
-    JS_DefinePropertyValue(ctx, lk_decode(object), atom, lk_dup(value), flags);
+    bool defined = JS_DefinePropertyValue(ctx, lk_decode(object), atom, lk_dup(value), flags) > 0;
     JS_FreeAtom(ctx, atom);
+    return defined;
 }
 
 /// Calls a function of src/js/builtins/Ipc.ts.
