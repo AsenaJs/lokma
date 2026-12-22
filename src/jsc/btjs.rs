@@ -104,12 +104,26 @@ mod tty {
 #[cfg(debug_assertions)]
 use tty::Color;
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(bun_engine_quickjs)))]
 unsafe extern "C" {
     // safe: link-time section markers — only their *addresses* are taken
     // (`&raw const … as usize`), never dereferenced; no Rust-side precondition.
     safe static jsc_llint_begin: u8;
     safe static jsc_llint_end: u8;
+}
+
+#[cfg(all(debug_assertions, not(bun_engine_quickjs)))]
+fn is_probably_llint(address: usize) -> bool {
+    // jsc_llint_begin/end are link-time symbols; `&raw const` avoids creating a reference to extern static
+    let llint_begin = (&raw const jsc_llint_begin) as usize;
+    let llint_end = (&raw const jsc_llint_end) as usize;
+    address > llint_begin && address < llint_end
+}
+
+/// quickjs-ng interprets in C, whose frames are like any other.
+#[cfg(all(debug_assertions, bun_engine_quickjs))]
+fn is_probably_llint(_address: usize) -> bool {
+    false
 }
 
 /// allocated using bun.default_allocator. when called from lldb, it is never freed.
@@ -202,10 +216,7 @@ fn print_source_at_address(
 
     let symbol_info: SymbolInfo = get_symbol_at_address(module, address);
 
-    // jsc_llint_begin/end are link-time symbols; `&raw const` avoids creating a reference to extern static
-    let llint_begin = (&raw const jsc_llint_begin) as usize;
-    let llint_end = (&raw const jsc_llint_end) as usize;
-    let probably_llint = address > llint_begin && address < llint_end;
+    let probably_llint = is_probably_llint(address);
     let mut allow_llint = true;
     if symbol_info.name.starts_with(b"__") {
         allow_llint = false; // disallow llint for __ZN3JSC11Interpreter20executeModuleProgramEPNS_14JSModuleRecordEPNS_23ModuleProgramExecutableEPNS_14JSGlobalObjectEPNS_19JSModuleEnvironmentENS_7JSValueES9_

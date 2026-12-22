@@ -115,7 +115,7 @@ impl Optional {
     }
 
     pub fn has(&self) -> bool {
-        self.get().is_some()
+        self.handle.get().is_some_and(|it| !it.is_empty())
     }
 
     pub(crate) fn is_allocated(&self) -> bool {
@@ -179,7 +179,8 @@ impl StrongCell {
     }
 }
 
-/// One occupied slot in a `Bun::StrongRootBlock`; see StrongRef.cpp.
+/// One occupied slot in a `Bun::StrongRootBlock`; see StrongRef.cpp. Under quickjs-ng, a slot of `src/quickjs/glue/strong.c`:
+/// it holds a reference, so only C reads a value out of it and clears it.
 #[repr(transparent)]
 #[derive(Clone, Copy)]
 struct Impl(NonNull<c_void>);
@@ -199,6 +200,19 @@ impl Impl {
         Bun__StrongRef__new(global, value).expect("Bun__StrongRef__new returned null")
     }
 
+    /// Only looks at the slot, whose address is valid as in [`get`](Self::get).
+    #[inline(always)]
+    fn is_empty(self) -> bool {
+        unsafe { self.slot_ptr().read() }.is_empty()
+    }
+
+    #[cfg(bun_engine_quickjs)]
+    #[inline]
+    fn get(self) -> JSValue {
+        Bun__StrongRef__get(self)
+    }
+
+    #[cfg(not(bun_engine_quickjs))]
     #[inline(always)]
     fn get(self) -> JSValue {
         // SAFETY: StrongRef.cpp guarantees that the low 48 bits address a live `WriteBarrier<Unknown>`,
@@ -212,6 +226,13 @@ impl Impl {
         unsafe { Bun__StrongRef__set(self.0, global, value) };
     }
 
+    #[cfg(bun_engine_quickjs)]
+    #[inline]
+    fn clear(self) {
+        Bun__StrongRef__clear(self);
+    }
+
+    #[cfg(not(bun_engine_quickjs))]
     #[inline(always)]
     fn clear(self) {
         // SAFETY: same slot-pointer invariant as `get`; clearing holds no
@@ -265,4 +286,8 @@ unsafe extern "C" {
     fn Bun__StrongRef__delete(this: NonNull<c_void>);
     safe fn Bun__StrongRef__new(global: &JSGlobalObject, value: JSValue) -> Option<Impl>;
     fn Bun__StrongRef__set(this: NonNull<c_void>, global: &JSGlobalObject, value: JSValue);
+    #[cfg(bun_engine_quickjs)]
+    safe fn Bun__StrongRef__get(this: Impl) -> JSValue;
+    #[cfg(bun_engine_quickjs)]
+    safe fn Bun__StrongRef__clear(this: Impl);
 }

@@ -1052,7 +1052,7 @@ private:
         }
         reinterpret_cast<HttpResponse<SSL> *>(s)->resumeReads(HttpResponseData<SSL>::READ_PAUSE_PARKED);
         /* This frame owns the buffer during the parse, because a dispatch can close or upgrade the socket, which frees the buffers of httpResponseData. */
-        WTF::Vector<char> replayed = std::exchange(httpResponseData->parkedRequestBytes, {});
+        Vector<char> replayed = std::exchange(httpResponseData->parkedRequestBytes, {});
         size_t start = std::exchange(httpResponseData->parkedRequestBytesStart, 0);
         size_t length = replayed.size() - start;
         httpResponseData->replayedRequestBytes = &replayed;

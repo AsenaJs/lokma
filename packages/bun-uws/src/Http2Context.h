@@ -347,7 +347,7 @@ public:
     bool closed = false;
     bool inSweepList = false;
 
-    WTF::Vector<std::unique_ptr<Http2Response>> streams;
+    Vector<std::unique_ptr<Http2Response>> streams;
     std::vector<Http2Response *> drainedAgain;
     /* Streams we sent RST_STREAM on; frames for them may still be in flight
      * and are ignored (§5.1 closed). Anything else on a closed id is an error. */
@@ -362,7 +362,7 @@ public:
     bool wasResetByPeer(uint32_t id) const { for (uint32_t r : resetByPeer) if (r == id) return true; return false; }
     std::vector<Http2Response *> writable;
     std::vector<Http2Response *> draining;
-    WTF::Vector<std::unique_ptr<Http2Response>> pendingFree;
+    Vector<std::unique_ptr<Http2Response>> pendingFree;
     /* Seconds of silence before onTimeout; recomputed when a stream sets a
      * timeout or retires (see Http2Response::timeoutS). */
     unsigned idleTimeoutS = 0;
@@ -883,7 +883,7 @@ private:
     static us_socket_t *onTimeout(us_socket_t *s) {
         Http2Connection::Pin conn(connection(s));
         if (conn->idleTimer.rearmIfPeerStillReads(s, conn->idleTimeoutS)) return s;
-        auto open = WTF::map(conn->streams, [](auto &stream) { return stream.get(); });
+        auto open = uWS::map(conn->streams, [](auto &stream) { return stream.get(); });
         for (Http2Response *stream : open) {
             if (!stream->dead && stream->data.onTimeout) stream->data.onTimeout(stream, stream->data.userData);
         }

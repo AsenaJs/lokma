@@ -9,7 +9,7 @@ use crate::unit::{
     Unit, append_ascii, append_decimal, code_point_at, find_escape, first_non_printable_ascii,
 };
 use crate::width::{Cluster, code_point_width, fused};
-use crate::{OutOfMemory, push};
+use crate::{OutOfMemory, check_list, push};
 
 const ESC: u32 = 0x1B;
 const BEL: u32 = 0x07;
@@ -206,6 +206,10 @@ fn parse_token<T: Unit>(input: &[T], start: usize) -> Option<(Token, usize)> {
 }
 
 const MAX_PARAMS: usize = 32;
+
+/// What a waiting sequence counts for against the limit: what it took in the C++ that this
+/// replaces, so that a limit allows the same number of them.
+const PENDING_BYTES: usize = 24;
 
 struct Params {
     values: [u32; MAX_PARAMS],
@@ -604,6 +608,8 @@ struct Emitter<'a, I: Unit, O: Unit> {
     is_included: bool,
     clusters: Clusters,
     pending: Vec<Pending>,
+    /// What the list of waiting sequences may take, in bytes.
+    limit: usize,
     snapshot: Option<Snapshot>,
     is_cut_at_end: bool,
     is_past_spec_end: bool,
@@ -687,6 +693,7 @@ impl<I: Unit, O: Unit> Emitter<'_, I, O> {
                 Token::Control => {}
             }
         } else {
+            check_list(self.pending.len(), 1, PENDING_BYTES, self.limit)?;
             push(&mut self.pending, Pending { token, start, end })?;
         }
         self.at = end;
@@ -850,6 +857,7 @@ struct Request<'a, O> {
     end: usize,
     cut_end: CutEnd,
     ascii_prefix: usize,
+    limit: usize,
 }
 
 fn emit<I: Unit, O: Unit>(input: &[I], request: &Request<'_, O>) -> Result<Sliced<O>, OutOfMemory> {
@@ -861,6 +869,7 @@ fn emit<I: Unit, O: Unit>(input: &[I], request: &Request<'_, O>) -> Result<Slice
         mut end,
         cut_end,
         ascii_prefix,
+        limit,
     } = *request;
     let is_bounded = end != usize::MAX;
     let cuts_start = start > 0;
@@ -916,6 +925,7 @@ fn emit<I: Unit, O: Unit>(input: &[I], request: &Request<'_, O>) -> Result<Slice
         is_included: false,
         clusters: Clusters::default(),
         pending: Vec::new(),
+        limit,
         snapshot: None,
         is_cut_at_end: false,
         is_past_spec_end: false,
@@ -977,7 +987,8 @@ fn emit<I: Unit, O: Unit>(input: &[I], request: &Request<'_, O>) -> Result<Slice
 /// The columns `start..end` of `input`. The indices are integers or infinities, a negative one
 /// counts from the end. `ellipsis` marks where text was cut, and `ellipsis_width` is its width.
 ///
-/// `O` has to hold the units of `I`. Fails if the result is longer than `limit`.
+/// `O` has to hold the units of `I`. Fails if the result is longer than `limit`, or if the
+/// sequences that wait for the next visible character take more than `limit` bytes.
 pub fn slice_ansi<I: Unit, O: Unit>(
     input: &[I],
     start: f64,
@@ -1061,6 +1072,7 @@ pub fn slice_ansi<I: Unit, O: Unit>(
             end,
             cut_end,
             ascii_prefix,
+            limit,
         }
     } else {
         let total = total_width(input, ascii_prefix, ambiguous_as_wide);
@@ -1079,6 +1091,7 @@ pub fn slice_ansi<I: Unit, O: Unit>(
             },
             cut_end: CutEnd::Known(bounds.cuts_end),
             ascii_prefix,
+            limit,
         }
     };
     finish(emit(input, &request)?, limit)

@@ -70,26 +70,9 @@ struct RegularExpression {
 
 }
 
-extern "C" Bun::RegularExpression* Yarr__RegularExpression__init(const BunString* pattern, uint16_t flags)
-{
-    return new Bun::RegularExpression(pattern->toWTFString(BunString::ZeroCopy), flags);
-}
 extern "C" void Yarr__RegularExpression__deinit(Bun::RegularExpression* re)
 {
     delete re;
-}
-extern "C" bool Yarr__RegularExpression__isValid(Bun::RegularExpression* re)
-{
-    return !!re->bytecode;
-}
-extern "C" int Yarr__RegularExpression__matches(Bun::RegularExpression* re, const BunString* string)
-{
-    auto input = string->toWTFString(BunString::ZeroCopy);
-    if (!re->bytecode || input.isNull())
-        return -1;
-    WTF::Vector<unsigned, 32> offsets;
-    offsets.grow(re->bytecode->m_offsetsSize);
-    return static_cast<int>(re->exec(input, 0, offsets.mutableSpan().data()));
 }
 
 // `characters` is Latin-1 if `is8Bit`, otherwise UTF-16.
@@ -110,6 +93,13 @@ extern "C" Bun::RegularExpression* Yarr__RegularExpression__compile(const void* 
 extern "C" bool Yarr__RegularExpression__exec(Bun::RegularExpression* re, const void* characters, uint32_t length, bool is8Bit, uint32_t start, uint32_t* offsets)
 {
     return re->exec(WTF::StringView(characters, length, is8Bit), start, offsets) != JSC::Yarr::offsetNoMatch;
+}
+
+extern "C" bool Yarr__RegularExpression__matches(Bun::RegularExpression* re, const void* characters, uint32_t length, bool is8Bit)
+{
+    WTF::Vector<unsigned, 32> offsets;
+    offsets.grow(re->bytecode->m_offsetsSize);
+    return re->exec(WTF::StringView(characters, length, is8Bit), 0, offsets.mutableSpan().data()) != JSC::Yarr::offsetNoMatch;
 }
 
 // The three below are for src/jsc/bindgen/reg_exp.rs.

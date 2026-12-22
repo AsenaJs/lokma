@@ -122,8 +122,6 @@ public:
 
     IsoSubspace* m_subspaceForBakeGlobalScope { nullptr };
 
-    IsoSubspace* m_subspaceForEventEmitter { nullptr };
-
     IsoSubspace* m_subspaceForJSSign { nullptr };
     IsoSubspace* m_subspaceForJSVerify { nullptr };
     IsoSubspace* m_subspaceForJSHmac { nullptr };

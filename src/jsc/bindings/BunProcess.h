@@ -4,7 +4,8 @@
 
 #include "BunBuiltinNames.h"
 #include "BunClientData.h"
-#include "JSEventEmitter.h"
+#include "GeneratedNodeProcess.h"
+#include "JSDOMWrapper.h"
 #include <array>
 #include <wtf/Deque.h>
 
@@ -54,8 +55,8 @@ extern "C" int Bun__Process__getCpuUsage(CpuUsage*);
 extern "C" int Bun__Process__getThreadCpuUsage(CpuUsage*);
 #endif
 
-class Process : public WebCore::JSEventEmitter {
-    using Base = WebCore::JSEventEmitter;
+class Process : public Bun::Bindgen::Generated::JSEventEmitter {
+    using Base = Bun::Bindgen::Generated::JSEventEmitter;
 
     LazyProperty<Process, Structure> m_cpuUsageStructure;
     LazyProperty<Process, Structure> m_resourceUsageStructure;
@@ -84,16 +85,19 @@ class Process : public WebCore::JSEventEmitter {
     void installDefaultWarningListener(JSC::VM&);
 
 public:
-    Process(JSC::Structure* structure, WebCore::JSDOMGlobalObject& globalObject, Ref<WebCore::EventEmitter>&& impl)
-        : Base(structure, globalObject, WTF::move(impl))
+    Process(JSC::VM& vm, JSC::Structure* structure)
+        : Base(vm, structure)
     {
     }
 
     DECLARE_EXPORT_INFO;
     bool m_reportOnUncaughtException = false;
 
+    WebCore::JSDOMGlobalObject* globalObject() const { return uncheckedDowncast<WebCore::JSDOMGlobalObject>(Base::globalObject()); }
+
     static void destroy(JSC::JSCell* cell)
     {
+        Base::destroy(cell);
         static_cast<Process*>(cell)->Process::~Process();
     }
 
@@ -154,8 +158,8 @@ public:
 
     static Process* create(WebCore::JSDOMGlobalObject& globalObject, JSC::Structure* structure)
     {
-        auto emitter = WebCore::EventEmitter::create(*globalObject.scriptExecutionContext());
-        Process* accessor = new (NotNull, JSC::allocateCell<Process>(globalObject.vm())) Process(structure, globalObject, WTF::move(emitter));
+        Process* accessor = new (NotNull, JSC::allocateCell<Process>(globalObject.vm())) Process(globalObject.vm(), structure);
+        accessor->initializePayload(&globalObject);
         accessor->finishCreation(globalObject.vm());
         return accessor;
     }

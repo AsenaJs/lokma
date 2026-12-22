@@ -54,6 +54,8 @@ mod http_header_name;
 pub use http_header_name::HTTPHeaderName;
 #[path = "webcore/inspect.rs"]
 mod inspect;
+#[path = "webcore/kept_values.rs"]
+pub mod kept_values;
 #[path = "webcore/MessageChannel.rs"]
 mod message_channel;
 pub use message_channel::MessageChannel;

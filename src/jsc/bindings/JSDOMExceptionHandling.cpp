@@ -89,7 +89,6 @@ static bool reportAndTakeTermination(JSGlobalObject* globalObject, JSC::Exceptio
         exception = pending;
         scope.clearException();
     }
-    // The emitter of `process` drops the one that ends a handler of 'uncaughtException', and the request stays.
     bool wasDropped = vm.hasTerminationRequest() && !vm.traps().isDeferringTermination();
     return !vm.isTerminationException(exception) && !wasDropped;
 }

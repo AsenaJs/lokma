@@ -1,0 +1,135 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -22936,6 +22936,9 @@
+     const uint8_t *line_start; /* first character of the current line */
+     const uint8_t *eol;  // most recently seen end-of-line character
+     const uint8_t *mark; // first token character, invariant: eol < mark
++    const uint8_t *col_line;
++    const uint8_t *col_ptr;
++    int col_surplus;
+ 
+     /* current function code */
+     JSFunctionDef *cur_func;
+@@ -23079,6 +23082,15 @@
+     }
+ }
+ 
++static int js_utf8_surplus(const uint8_t *p, const uint8_t *end)
++{
++    int surplus = 0;
++
++    for (; p < end; p++)
++        surplus += ((*p & 0xc0) == 0x80) - (*p >= 0xf0);
++    return surplus;
++}
++
+ int JS_PRINTF_FORMAT_ATTR(2, 3) js_parse_error(JSParseState *s, JS_PRINTF_FORMAT const char *fmt, ...)
+ {
+     JSContext *ctx = s->ctx;
+@@ -23094,7 +23106,8 @@
+     // s->col_num isn't updated while scanning tokens
+     int err_col_num = s->token.col_num;
+     if (s->token.ptr && s->token.ptr >= s->token.line_start)
+-        err_col_num = (int)(s->token.ptr - s->token.line_start) + 1;
++        err_col_num = (int)(s->token.ptr - s->token.line_start) + 1 -
++                      js_utf8_surplus(s->token.line_start, s->token.ptr);
+     build_backtrace(ctx, ctx->rt->current_exception, JS_UNDEFINED, s->filename,
+                     s->token.line_num, err_col_num, backtrace_flags);
+     return -1;
+@@ -23591,6 +23604,20 @@
+ }
+ 
+ 
++static int js_parse_column(JSParseState *s, const uint8_t *ptr)
++{
++    if (s->col_line != s->line_start || ptr < s->col_ptr) {
++        s->col_line = s->line_start;
++        s->col_ptr = s->line_start;
++        s->col_surplus = 0;
++    }
++    if (ptr > s->col_ptr) {
++        s->col_surplus += js_utf8_surplus(s->col_ptr, ptr);
++        s->col_ptr = ptr;
++    }
++    return ptr - s->line_start + 1 - s->col_surplus;
++}
++
+ static __exception int next_token(JSParseState *s)
+ {
+     const uint8_t *p, *p_next;
+@@ -23826,7 +23853,7 @@
+             if (JS_VALUE_IS_NAN(ret) ||
+                 lre_js_is_ident_next(utf8_decode(p, &p1))) {
+                 JS_FreeValue(s->ctx, ret);
+-                s->col_num = max_int(1, s->mark - s->eol);
++                s->col_num = max_int(1, js_parse_column(s, s->mark));
+                 js_parse_error(s, "invalid number literal");
+                 goto fail;
+             }
+@@ -24046,7 +24073,7 @@
+         p++;
+         break;
+     }
+-    s->token.col_num = max_int(1, s->mark - s->eol);
++    s->token.col_num = max_int(1, js_parse_column(s, s->mark));
+     s->buf_ptr = p;
+ 
+     //    dump_token(s, &s->token);
+@@ -24368,7 +24395,7 @@
+         p++;
+         break;
+     }
+-    s->token.col_num = s->mark - s->eol;
++    s->token.col_num = js_parse_column(s, s->mark);
+     s->buf_ptr = p;
+ 
+     //    dump_token(s, &s->token);
+@@ -25533,6 +25560,9 @@
+     const uint8_t *line_start;
+     const uint8_t *eol;
+     const uint8_t *mark;
++    const uint8_t *col_line;
++    const uint8_t *col_ptr;
++    int col_surplus;
+ } JSParsePos;
+ 
+ static int js_parse_get_pos(JSParseState *s, JSParsePos *sp)
+@@ -25545,6 +25575,9 @@
+     sp->line_start = s->line_start;
+     sp->eol = s->eol;
+     sp->mark = s->mark;
++    sp->col_line = s->col_line;
++    sp->col_ptr = s->col_ptr;
++    sp->col_surplus = s->col_surplus;
+     sp->got_lf = s->got_lf;
+     return 0;
+ }
+@@ -25559,6 +25592,9 @@
+     s->line_start = sp->line_start;
+     s->eol = sp->eol;
+     s->mark = sp->mark;
++    s->col_line = sp->col_line;
++    s->col_ptr = sp->col_ptr;
++    s->col_surplus = sp->col_surplus;
+     s->got_lf = sp->got_lf;
+     return next_token(s);
+ }
+@@ -27714,8 +27750,7 @@
+         {
+             JSAtom name;
+             int identifier_line_num = s->token.line_num;
+-            int identifier_col_num =
+-                (int)(s->token.ptr - s->line_start) + 1;
++            int identifier_col_num = js_parse_column(s, s->token.ptr);
+             if (s->token.u.ident.is_reserved) {
+                 return js_parse_error_reserved_identifier(s);
+             }
+@@ -38763,7 +38798,7 @@
+     s->buf_start = s->buf_ptr = (const uint8_t *)input;
+     s->buf_end = s->buf_ptr + input_len;
+     s->line_start = s->buf_ptr;
+-    s->mark = s->buf_ptr + min_int(1, input_len);
++    s->mark = s->buf_ptr;
+     s->eol = s->buf_ptr;
+     s->token.val = ' ';
+     s->token.line_num = 1;
