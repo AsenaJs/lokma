@@ -4,9 +4,9 @@
 //! about the function it was made from, is asked of the engine.
 
 use crate::bindgen::{JsLocal, JsScope};
-use crate::crypto_key::{JSCryptoKey, JSKeyObject};
 use crate::js_array_buffer::{JSArrayBuffer, JSArrayBufferView};
-use crate::webcore::EventTarget;
+use crate::webcore::{CryptoKey, EventTarget};
+use crate::webcore_types::serializable;
 use crate::{BuildMessage, JSGlobalObject, JSType, JSValue, JsResult, ResolveMessage, host_fn};
 
 unsafe extern "C" {
@@ -217,11 +217,11 @@ pub(crate) fn is_big_uint64_array(value: JsLocal<'_>) -> bool {
 }
 
 pub(crate) fn is_key_object(value: JsLocal<'_>) -> bool {
-    value.downcast::<JSKeyObject>().is_some()
+    serializable::is_key_object(value.to_js())
 }
 
 pub(crate) fn is_crypto_key(value: JsLocal<'_>) -> bool {
-    value.downcast::<JSCryptoKey>().is_some()
+    value.as_wrapper::<CryptoKey>().is_some()
 }
 
 pub(crate) fn is_event_target(value: JsLocal<'_>) -> bool {

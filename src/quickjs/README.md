@@ -109,16 +109,6 @@ Promises that native code makes have no resolving functions. While one is pendin
 - Each loop over members has a scope per item. What is needed longer is in a `MarkedList`, and the result of a read leaves through the scope of `Deserializer::run`.
 - There is no `WebAssembly`, so its attachments do not exist under `cfg(bun_engine_quickjs)`.
 
-## Plugins
-
-`glue/plugins.c` keeps what `Bun.plugin()` registers: the state of a realm, which does not exist before the first plugin. `plugins.h` is what other units call.
-
-- The loader asks `lk_plugin_load` for every module that is no builtin. The resolver asks `Bun__runOnResolvePlugins` and `Bun__resolveVirtualModule`.
-- A hook holds the compiled program of its filter, not the `RegExp` object. So `lastIndex`, `compile()` and an overwritten `exec` change nothing.
-- An `onLoad()` callback may give a promise. The import then gets a promise of ours, which asks the callbacks that are left if that one gives nothing.
-- `lk_plugins_resolve_statement` tells `onResolve()` whether an `import` statement or `import()` asks. The loader sets it around the resolver.
-- `build.module()` for a loaded name evicts the importers only in `bun test`, as in Bun.
-
 ## Tests
 
 ```sh
