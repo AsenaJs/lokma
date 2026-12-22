@@ -363,10 +363,11 @@ static JSContext *test_runner_realm_of_global(JSRuntime *rt, const JSObject *obj
 }
 
 /// The realm that a function runs in, and for another object the one of the `Object.prototype` that it inherits from.
+/// NULL also after `TEST_RUNNER_LONGEST_CHAIN` steps: a proxy can close a chain into a cycle.
 static JSContext *test_runner_realm_of(JSRuntime *rt, JSObject *object)
 {
     LkRuntime *runtime = lk_runtime_of(rt);
-    while (object) {
+    for (int steps = 0; object && steps <= TEST_RUNNER_LONGEST_CHAIN; steps++) {
         if (object->class_id == JS_CLASS_PROXY) {
             const JSProxyData *proxy = object->u.proxy_data;
             object = proxy->is_revoked ? NULL : test_runner_object(proxy->target);
@@ -415,8 +416,27 @@ static int test_runner_list_own(JSContext *ctx, JSValueConst object, int flags, 
     return 0;
 }
 
-/// Lists the names of `object` and then those of its prototypes.
-static int test_runner_list_all(JSContext *ctx, JSValueConst object, int flags, TestRunnerNames *names)
+static bool test_runner_is_array_prototype(JSRuntime *rt, const JSObject *object)
+{
+    struct list_head *el;
+    list_for_each(el, &rt->context_list)
+        if (test_runner_object(list_entry(el, JSContext, link)->class_proto[JS_CLASS_ARRAY]) == object)
+            return true;
+    return false;
+}
+
+/// Whether `object` or what it inherits from, up to a proxy, is the `Array.prototype` of a realm.
+static bool test_runner_inherits_array_prototype(JSRuntime *rt, const JSObject *object)
+{
+    for (; object && object->class_id != JS_CLASS_PROXY; object = object->shape->proto)
+        if (test_runner_is_array_prototype(rt, object))
+            return true;
+    return false;
+}
+
+/// Lists the names of `object` and then those of its prototypes. `meets_array_prototype`, if asked for, is set if an
+/// `Array.prototype` is among them, also behind a proxy.
+static int test_runner_list_chain(JSContext *ctx, JSValueConst object, int flags, TestRunnerNames *names, bool *meets_array_prototype)
 {
     JSValue current = js_dup(object);
     for (int depth = 0; JS_IsObject(current); depth++) {
@@ -425,6 +445,8 @@ static int test_runner_list_all(JSContext *ctx, JSValueConst object, int flags, 
             JS_ThrowStackOverflow(ctx);
             return -1;
         }
+        if (meets_array_prototype && test_runner_is_array_prototype(ctx->rt, JS_VALUE_GET_OBJ(current)))
+            *meets_array_prototype = true;
         if (test_runner_list_own(ctx, current, flags, names) < 0) {
             JS_FreeValue(ctx, current);
             return -1;
@@ -432,6 +454,11 @@ static int test_runner_list_all(JSContext *ctx, JSValueConst object, int flags, 
         current = JS_GetPrototypeFree(ctx, current);
     }
     return JS_IsException(current) ? -1 : 0;
+}
+
+static int test_runner_list_all(JSContext *ctx, JSValueConst object, int flags, TestRunnerNames *names)
+{
+    return test_runner_list_chain(ctx, object, flags, names, NULL);
 }
 
 /// The enumerable names of an array or a buffer that are no index.
@@ -547,14 +574,23 @@ static JSValue test_runner_function_name(JSContext *ctx, JSObject *function)
     return JS_UNDEFINED;
 }
 
+static bool test_runner_may_name_class(JSContext *ctx, JSValueConst constructor)
+{
+    return JS_IsFunction(ctx, constructor) && !test_runner_has_class(constructor, JS_CLASS_PROXY);
+}
+
 /// `JSObject::calculatedClassName`. Runs no JavaScript.
 static JSValue test_runner_class_name(JSContext *ctx, JSObject *object)
 {
     if (object->class_id == JS_CLASS_PROXY)
         return JS_NewString(ctx, "ProxyObject");
     JSValue constructor, name = JS_UNDEFINED;
-    if (test_runner_peek(ctx, object, JS_ATOM_constructor, &constructor) == TEST_RUNNER_DATA && JS_IsFunction(ctx, constructor)
-        && !test_runner_has_class(constructor, JS_CLASS_PROXY))
+    test_runner_peek_own(ctx, object, JS_ATOM_constructor, &constructor);
+    if (!test_runner_may_name_class(ctx, constructor)) {
+        JS_FreeValue(ctx, constructor);
+        test_runner_peek(ctx, object->shape->proto, JS_ATOM_constructor, &constructor);
+    }
+    if (test_runner_may_name_class(ctx, constructor))
         name = test_runner_function_name(ctx, JS_VALUE_GET_OBJ(constructor));
     JS_FreeValue(ctx, constructor);
     if (JS_IsException(name))
@@ -1343,7 +1379,8 @@ static int test_runner_error_type(JSRuntime *rt, const JSObject *error)
     return -1;
 }
 
-/// `ErrorInstance::sanitizedNameString`: of the error or of its prototype, without a getter.
+/// `ErrorInstance::sanitizedNameString`: of the error or of its prototype, without a getter. An object or undefined ends
+/// the search and counts as none.
 static JSValue test_runner_error_name(JSContext *ctx, JSObject *error)
 {
     JSObject *object = error;
@@ -1351,7 +1388,7 @@ static JSValue test_runner_error_name(JSContext *ctx, JSObject *error)
         JSValue name;
         if (test_runner_peek_own(ctx, object, JS_ATOM_name, &name) != TEST_RUNNER_DATA)
             continue;
-        if (!JS_IsObject(name))
+        if (!JS_IsObject(name) && !JS_IsUndefined(name))
             return JS_ToStringFree(ctx, name);
         JS_FreeValue(ctx, name);
         break;
@@ -1359,14 +1396,15 @@ static JSValue test_runner_error_name(JSContext *ctx, JSObject *error)
     return JS_AtomToString(ctx, JS_ATOM_Error);
 }
 
-/// `ErrorInstance::sanitizedMessageString`: the error's own, without a getter.
+/// `ErrorInstance::sanitizedMessageString`: the error's own, without a getter. Undefined, unlike an empty one, if there is
+/// none, or it is an object.
 static JSValue test_runner_error_message(JSContext *ctx, JSObject *error)
 {
     JSValue message;
     if (test_runner_peek_own(ctx, error, JS_ATOM_message, &message) == TEST_RUNNER_DATA && !JS_IsObject(message))
         return JS_ToStringFree(ctx, message);
     JS_FreeValue(ctx, message);
-    return js_empty_string(ctx->rt);
+    return JS_UNDEFINED;
 }
 
 static int test_runner_same_error_text(JSContext *ctx, JSObject *a, JSObject *b, JSValue (*read)(JSContext *, JSObject *))
@@ -1482,22 +1520,22 @@ static int test_runner_compare_typed_arrays(JSContext *ctx, const TestRunnerMode
     return has_extra ? TEST_RUNNER_UNDECIDED : true;
 }
 
-/// Whether a subclass of `String` made it.
-static bool test_runner_is_derived_string(JSRuntime *rt, const JSObject *object)
+/// Whether this is the `String.prototype` of a realm, the one object that JavaScriptCore has as `DerivedStringObjectType`.
+static bool test_runner_is_string_prototype(JSRuntime *rt, const JSObject *object)
 {
     struct list_head *el;
     list_for_each(el, &rt->context_list)
-        if (test_runner_object(list_entry(el, JSContext, link)->class_proto[JS_CLASS_STRING]) == object->shape->proto)
-            return false;
-    return true;
+        if (test_runner_object(list_entry(el, JSContext, link)->class_proto[JS_CLASS_STRING]) == object)
+            return true;
+    return false;
 }
 
 static int test_runner_compare_string_objects(JSContext *ctx, const TestRunnerMode *mode, JSObject *a, JSObject *b)
 {
-    if (test_runner_is_derived_string(ctx->rt, a))
+    if (test_runner_is_string_prototype(ctx->rt, a))
         return TEST_RUNNER_UNDECIDED;
     bool ignores_class = mode->is_strict && mode->skips_prototype;
-    if (b->class_id != JS_CLASS_STRING || (test_runner_is_derived_string(ctx->rt, b) && !ignores_class))
+    if (b->class_id != JS_CLASS_STRING || (test_runner_is_string_prototype(ctx->rt, b) && !ignores_class))
         return false;
     if (!mode->is_node && !mode->skips_prototype) {
         int same = test_runner_same_class_name(ctx, a, b);
@@ -2097,7 +2135,11 @@ static int test_runner_match_property(JSContext *ctx, TestRunnerMatching *state,
     int has = test_runner_get_if_exists(ctx, object, name, &value);
     if (has <= 0)
         return has;
-    if (test_runner_get_if_exists(ctx, pattern, name, &expected) < 0) {
+    if (JS_AtomGetKind(ctx, name) == JS_ATOM_KIND_PRIVATE)
+        test_runner_get_if_exists(ctx, pattern, name, &expected);
+    else
+        expected = JS_GetProperty(ctx, pattern, name);
+    if (JS_IsException(expected)) {
         JS_FreeValue(ctx, value);
         return TEST_RUNNER_THREW;
     }
@@ -2130,7 +2172,8 @@ static int test_runner_same_array_size(JSContext *ctx, JSValueConst object, JSVa
     return same;
 }
 
-/// `Bun__deepMatch`.
+/// `Bun__deepMatch`. In JavaScriptCore an `Array.prototype` has an enumerable private name, so a pattern that inherits from
+/// one matches only what does so too, and a proxy hides that on either side.
 static int test_runner_match_object(JSContext *ctx, TestRunnerMatching *state, JSValueConst object, JSValueConst pattern)
 {
     if (js_check_stack_overflow(ctx->rt, 0)) {
@@ -2151,11 +2194,14 @@ static int test_runner_match_object(JSContext *ctx, TestRunnerMatching *state, J
             return same;
     }
     TestRunnerNames names = { 0 };
+    bool wants_array = false;
     int matched = TEST_RUNNER_THREW;
-    if (test_runner_list_all(ctx, pattern, TEST_RUNNER_PATTERN_NAMES, &names) == 0)
+    if (test_runner_list_chain(ctx, pattern, TEST_RUNNER_PATTERN_NAMES, &names, &wants_array) == 0)
         matched = test_runner_same_array_size(ctx, object, pattern, &names);
     for (size_t i = 0; i < names.length && matched > 0; i++)
         matched = test_runner_match_property(ctx, state, object, pattern, names.items[i]);
+    if (matched > 0 && wants_array)
+        matched = test_runner_inherits_array_prototype(ctx->rt, second) && test_runner_inherits_array_prototype(ctx->rt, first);
     test_runner_names_free(ctx, &names);
     return matched;
 }
@@ -2869,12 +2915,12 @@ void SnapshotFormat__define(JSContext *ctx, LkValue object, LkValue key, LkValue
 LkValue SnapshotFormat__toRegExp(JSContext *ctx, LkValue pattern)
 {
     if (!bindgen_is_string(pattern))
-        return pattern;
+        return lk_own(ctx, lk_dup(pattern));
     LkValue regexp = lk_own(ctx, test_runner_new_regexp(ctx, lk_decode(pattern)));
     if (regexp != LK_EMPTY)
         return regexp;
     test_runner_swallow(ctx);
-    return JS_HasException(ctx) ? LK_EMPTY : pattern;
+    return JS_HasException(ctx) ? LK_EMPTY : lk_own(ctx, lk_dup(pattern));
 }
 
 /// Whether `method` is the built-in `Map.prototype.entries` for a Map, or `Set.prototype.values` for a Set.

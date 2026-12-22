@@ -389,9 +389,9 @@ static bool answer_of(const char *function, const Row *row)
     char source[2048];
     snprintf(source, sizeof(source), "%s(%s, %s)", function, row->a, row->b);
     LkValue answer = js(source);
+    CHECK(answer != LK_EMPTY);
     if (answer == LK_EMPTY) {
         printf("     %s threw\n", source);
-        holds("false");
         JS_FreeValue(ctx, JS_GetException(ctx));
     }
     return answer == LK_TRUE;
@@ -460,6 +460,8 @@ static void compares_classes_by_name(void)
         { "({ constructor: class A {} })", "({ constructor: class A {} })", "00000" },
         { "({ [Symbol.toStringTag]: 'X' })", "({ [Symbol.toStringTag]: 'X' })", "11111" },
         { "new (class A { #x = 1 })", "new (class A { #x = 2 })", "11110" },
+        { "Object.assign(new (class Foo {}), { constructor: 5 })", "({ constructor: 5 })", "10100" },
+        { "Object.assign(new (class Foo {}), { constructor: 5 })", "Object.assign(new (class Foo {}), { constructor: 5 })", "11110" },
     };
     check_rows(rows, countof(rows));
     js("var Same = class Same { constructor(x) { this.x = x } }; var Other = class Same { constructor(x) { this.x = x } }");
@@ -575,6 +577,10 @@ static void compares_other_built_ins(void)
         { "new (class S extends String {})('a')", "new (class S extends String {})('a')", "11110" },
         { "new (class S extends String {})('a')", "Object('a')", "00000" },
         { "new (class S extends String {})('a')", "new (class S extends String {})('b')", "00000" },
+        { "Object.assign(new (class S extends String {})('a'), { x: 1 })", "new (class S extends String {})('a')", "10100" },
+        { "String.prototype", "({})", "10100" },
+        { "Object('')", "String.prototype", "00000" },
+        { "String.prototype", "Object('')", "00000" },
         { "() => 1", "() => 1", "00000" },
         { "make", "toEqual", "00000" },
         { "globalThis", "globalThis", "11111" },
@@ -582,6 +588,7 @@ static void compares_other_built_ins(void)
     };
     check_rows(rows, countof(rows));
     CHECK(holds("nodeLoosePrototype(new (class S extends String {})('a'), Object('a'))"));
+    CHECK(holds("deepEquals(Object(''), String.prototype, true, true)"));
 }
 
 static void compares_errors(void)
@@ -599,6 +606,10 @@ static void compares_errors(void)
         { "Object.assign(new Error('a'), { name: 'X' })", "new Error('a')", "00000" },
         { "Object.defineProperty(new Error('a'), 'stack', { value: 'x' })", "new Error('a')", "11111" },
         { "new AggregateError([1], 'a')", "new AggregateError([2], 'a')", "11111" },
+        { "new Error", "new Error('')", "00000" },
+        { "new Error", "new Error", "11111" },
+        { "Object.defineProperty(new Error('a'), 'name', { value: undefined })", "new Error('a')", "11111" },
+        { "Object.defineProperty(new TypeError('a'), 'name', { value: undefined })", "new TypeError('a')", "00000" },
     };
     check_rows(rows, countof(rows));
     CHECK(holds("toEqual(Object.defineProperty(new Error('a'), 'stack', { value: 'x', enumerable: true }), new Error('a'))"));
@@ -750,6 +761,15 @@ static void matches_objects(void)
         "matchObject({ a: 1, b: 2 }, { a: any(Number) })[0] && !matchObject({ a: 1 }, { a: any(String) })[0] && matchObject({ a: any(Number) }, { a: 1 })[0]",
         "matchObject(new Proxy({ a: 1 }, {}), { a: 1 })[0]",
         "!matchObject(Object.assign([1], { x: 1 }), [1])[0]",
+        "!deepMatch([], {}) && !deepMatch([], { length: 0 }) && !deepMatch([1], { 0: 1 })",
+        "!deepMatch([1], (function () { return arguments })(1)) && !deepMatch([1], new Uint8Array([1]))",
+        "!deepMatch([], new Proxy([], {})) && !deepMatch(new Proxy([], {}), []) && !deepMatch(new Proxy([1], {}), new Proxy([1], {}))",
+        "!deepMatch(Object.create([]), {}) && !deepMatch(Object.create(new Proxy([], {})), [])",
+        "deepMatch([], Object.create([])) && deepMatch([1], { __proto__: Array.prototype, 0: 1 }) && deepMatch(Object.create(Array.prototype), [])",
+        "deepMatch(Object.setPrototypeOf([1], null), { 0: 1 }) && deepMatch([1], [1])",
+        "deepMatch([], Array.prototype) && deepMatch(Array.prototype, [])",
+        "!matchObject({}, [])[0] && !toEqual(new Uint8Array([1]), objectContaining([1]))",
+        "deepMatch(new Proxy({ x: 1 }, { has: () => false }), { x: 1 })",
     };
     for (size_t i = 0; i < countof(matching); i++) {
         bool is_right = holds(matching[i]);
@@ -763,6 +783,11 @@ static void matches_objects(void)
     CHECK(threw("TypeError"));
     js("deepEquals(1)");
     CHECK(threw("TypeError"));
+    JSContext *other = lk_context_create(rt, NULL);
+    give("foreign", lk_own(other, JS_NewArray(other)));
+    CHECK(holds("deepMatch([], foreign) && deepMatch(foreign, []) && !deepMatch(foreign, {})"));
+    js("foreign = undefined");
+    lk_context_destroy(other);
 }
 
 static void shows_the_matchers_in_place_of_what_they_matched(void)
@@ -820,6 +845,10 @@ static void makes_and_runs_regular_expressions(void)
     LkValue invalid = js("'(' + ''");
     CHECK(SnapshotFormat__toRegExp(ctx, invalid) == invalid && !JS_HasException(ctx));
     CHECK(SnapshotFormat__toRegExp(ctx, LK_TRUE) == LK_TRUE);
+    LkValue object = js("({})");
+    size_t held = runtime->length;
+    CHECK(SnapshotFormat__toRegExp(ctx, invalid) == invalid && runtime->length == held + 1);
+    CHECK(SnapshotFormat__toRegExp(ctx, object) == object && runtime->length == held + 2);
 }
 
 static void makes_the_modules_once(void)
@@ -873,6 +902,9 @@ static void knows_the_objects_of_a_retired_realm(void)
     JSContext *other = lk_context_create(rt, NULL);
     LkValue foreign = lk_own(other, JS_NewObject(other));
     CHECK(!Bun__JSValue__isFromRetiredTestIsolationRealm(foreign));
+    js("var loop = {}; Object.setPrototypeOf(loop, new Proxy(loop, {}))");
+    CHECK(!Bun__JSValue__isFromRetiredTestIsolationRealm(js("loop")));
+    js("loop = undefined");
     is_retired = false;
     lk_context_destroy(other);
 }
