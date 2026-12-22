@@ -15,13 +15,6 @@ use crate::socket::Listener;
 
 bun_core::define_scoped_log!(log, IPC, visible);
 
-// `jsc.VirtualMachine.Process__emitErrorEvent` — implemented in C++
-// (`BunProcess.cpp`); declared here per the same convention as
-// `node_cluster_binding.rs`.
-unsafe extern "C" {
-    safe fn Process__emitErrorEvent(global: &JSGlobalObject, value: JSValue);
-}
-
 #[derive(Copy, Clone, Eq, PartialEq)]
 pub(crate) enum FromEnum {
     SubprocessExited,
@@ -30,11 +23,11 @@ pub(crate) enum FromEnum {
 }
 
 pub(crate) fn emit_process_error_event<'a>(cx: &mut JsScope<'a>, error: JsLocal<'a>) {
-    Process__emitErrorEvent(cx.global(), error.to_js());
+    let _ = bun_jsc::process::emit_error(cx.global(), error.to_js());
 }
 
 pub(crate) fn emit_process_disconnect_event(cx: &mut JsScope<'_>) {
-    Process__emitDisconnectEvent(cx.global());
+    let _ = bun_jsc::process::emit_disconnect(cx.global());
 }
 
 fn do_send_err(
@@ -299,8 +292,7 @@ pub(crate) fn emit_handle_ipc_message<'a>(
             let vm = global_this.bun_vm();
             if get_ipc_instance(vm).is_none() {
                 // Channel already gone: a handle that finished adopting after EOF is still delivered, as in node.
-                Process__emitMessageEvent(global_this, message, handle);
-                return Ok(());
+                return bun_jsc::process::emit_message(global_this, message, handle);
             }
             IPCInstance::handle_ipc_message(&DecodedIPCMessage::Data(message), handle)?;
         }
@@ -337,14 +329,6 @@ pub(crate) fn send<'a>(
     )
 }
 
-// `JSGlobalObject` is an opaque `UnsafeCell`-backed ZST handle, so
-// `&JSGlobalObject` is ABI-identical to a non-null `JSGlobalObject*` and C++
-// mutating VM/process state through it is interior mutation invisible to Rust.
-unsafe extern "C" {
-    safe fn Process__emitMessageEvent(global: &JSGlobalObject, value: JSValue, handle: JSValue);
-    safe fn Process__emitDisconnectEvent(global: &JSGlobalObject);
-}
-
 /// Child-side IPC channel: the send queue for the inherited channel fd.
 pub(crate) struct IPCInstance {
     pub data: Attached<SendQueue>,
@@ -372,7 +356,7 @@ impl IPCInstance {
             DecodedIPCMessage::Data(data) => {
                 bun_core::scoped_log!(IPC, "Received IPC message from parent");
                 let _entered = vm.enter_event_loop_scope();
-                Process__emitMessageEvent(global_this, data, handle);
+                bun_jsc::process::emit_message(global_this, data, handle)?;
             }
             DecodedIPCMessage::Internal(data) => {
                 bun_core::scoped_log!(IPC, "Received IPC internal message from parent");
