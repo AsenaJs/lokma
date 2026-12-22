@@ -397,6 +397,11 @@ LkValue lk_builtin_module(JSContext *realm, uint32_t id)
     return lk_own(realm, loaded);
 }
 
+LkValue Bun__JSValue__call(JSContext *realm, LkValue function, LkValue this_value, size_t args_len, const LkValue *args)
+{
+    return lk_call(realm, function, this_value, (uint32_t)args_len, args);
+}
+
 static int natives_made;
 
 static LkValue create_native(JSContext *realm)
@@ -405,10 +410,13 @@ static LkValue create_native(JSContext *realm)
     return js("({ default: 'the default', named: 5 })");
 }
 
+#ifndef TEST_MODULE_CONSTRUCTOR
 static LkValue create_module_constructor(JSContext *realm)
 {
     return js("(function Module() {})");
 }
+#define TEST_MODULE_CONSTRUCTOR create_module_constructor
+#endif
 
 /// An object that keeps its own properties in another one, as `process` does.
 typedef struct Keeper {
@@ -513,7 +521,7 @@ const LkNativeModule lk_native_modules[] = {
     { "node:buffer", create_buffer },
     { "node:process", create_process },
     { "node:native", create_native },
-    { "node:module", create_module_constructor },
+    { "node:module", TEST_MODULE_CONSTRUCTOR },
 };
 const uint32_t lk_native_module_count = countof(lk_native_modules);
 
@@ -2300,6 +2308,7 @@ static void leaves_loads_unfinished_at_exit(void)
     JS_FreeValue(ctx, deliveries[0].resolve[1]);
 }
 
+#ifndef TEST_MODULE_AS_STAND_INS
 #ifndef MODULE_TEST_WITH_PLUGINS
 #ifndef TEST_MODULE_MORE_TESTS
 #define TEST_MODULE_MORE_TESTS
@@ -2369,4 +2378,5 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "loads a file URL with a query", loads_a_file_url_with_a_query },
     TEST_MODULE_MORE_TESTS
     { "leaves loads unfinished at exit", leaves_loads_unfinished_at_exit })
+#endif
 #endif

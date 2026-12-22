@@ -104,8 +104,22 @@ JSValue lk_module_require_cache(JSContext *ctx);
 /// `require.extensions`, `Module._extensions`. The caller owns the value.
 JSValue lk_module_extensions(JSContext *ctx);
 
-/// `Module.prototype`. The caller owns the value.
+/// The prototype of the module objects. `Module.prototype` of `node:module` is another object. The caller owns the value.
 JSValue lk_module_prototype(JSContext *ctx);
+
+/// A module object that no `require` made: `new Module(id)`. Its `filename` is `null` and it has no `exports`. The
+/// caller owns the value.
+JSValue lk_module_new(JSContext *ctx, JSValueConst id, JSValueConst dirname);
+
+/// The `filename` of a module object, or `JS_UNINITIALIZED` if `value` is none. The caller owns the value.
+JSValue lk_module_filename(JSContext *ctx, JSValueConst value);
+
+/// The function behind `module._compile`. The caller owns the value.
+JSValue lk_module_compile_function(JSContext *ctx);
+
+/// Gives the exports of the `node:` modules that are loaded the values that their objects have now
+/// (`Module.syncBuiltinESMExports`). False with an exception if a getter threw.
+bool lk_module_sync_builtin_exports(JSContext *ctx);
 
 /// A `require` for the file `path`: `module.createRequire`, `import.meta.require`. The caller owns the value.
 JSValue lk_module_create_require(JSContext *ctx, JSValueConst path);

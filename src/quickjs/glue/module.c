@@ -112,6 +112,7 @@ void Bun__didFetchImport(void *bun_vm, const BunString *key);
 bool Bun__waitsForOtherImports(void *bun_vm, const BunString *key);
 void Bun__holdCommonJSFile(void *bun_vm, void *file);
 bool Bun__hasPlugins(JSContext *ctx);
+LkValue Bun__JSValue__call(JSContext *ctx, LkValue function, LkValue this_value, size_t args_len, const LkValue *args);
 void JSC__JSPromise__setHandled(LkValue promise);
 BunString Bun__resolveVirtualModule(JSContext *ctx, const BunString *specifier, const BunString *importer);
 LkValue Bun__resolveSync(JSContext *ctx, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve);
@@ -710,6 +711,7 @@ static ModuleState *module_state(JSContext *ctx)
         abort();
     for (int i = 0; i < MODULE_VALUE_COUNT; i++)
         state->values[i] = JS_UNDEFINED;
+    state->values[MODULE_OVERRIDABLE_REQUIRE] = JS_UNINITIALIZED;
     state->is_ready = true;
     return state;
 }
@@ -1251,6 +1253,114 @@ static int module_fill_requested(JSContext *ctx, ModuleEntry *entry)
     return 0;
 }
 
+static JSValue module_bind_inherited(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst method);
+
+/// An export whose name is no own property of the module object. If the export is an inherited method that was bound to
+/// the object, it follows what the object inherits now. Any other export was an own property, which is gone.
+static bool module_sync_inherited(JSContext *ctx, JSValueConst object, JSAtom name, JSVarRef *variable)
+{
+    JSValue inherited = JS_GetProperty(ctx, object, name);
+    if (JS_IsException(inherited))
+        return false;
+    JSValueConst current = *variable->pvalue;
+    bool is_same = js_same_value(ctx, inherited, current);
+    const JSBoundFunction *bound = JS_GetClassID(current) == JS_CLASS_BOUND_FUNCTION ? JS_VALUE_GET_OBJ(current)->u.bound_function : NULL;
+    bool follows = bound && js_same_value(ctx, bound->this_val, object);
+    if (follows)
+        is_same = is_same || js_same_value(ctx, inherited, bound->func_obj);
+    JSValue value = JS_UNDEFINED;
+    if (!is_same && follows)
+        value = JS_IsFunction(ctx, inherited) ? module_bind_inherited(ctx, object, name, inherited) : js_dup(inherited);
+    JS_FreeValue(ctx, inherited);
+    if (JS_IsException(value))
+        return false;
+    if (!is_same)
+        set_value(ctx, variable->pvalue, value);
+    return true;
+}
+
+static bool module_sync_export(JSContext *ctx, JSValueConst object, JSAtom name, JSVarRef *variable)
+{
+    JSPropertyDescriptor property;
+    int exists = JS_GetOwnProperty(ctx, &property, object, name);
+    if (exists < 0)
+        return false;
+    if (!exists)
+        return module_sync_inherited(ctx, object, name, variable);
+    bool is_native_accessor = property.flags & JS_PROP_GETSET && JS_GetClassID(property.getter) == lk_runtime(ctx)->host_function_class;
+    js_free_desc(ctx, &property);
+    JSValue value = JS_GetProperty(ctx, object, name);
+    if (JS_IsException(value))
+        return false;
+    if (js_same_value(ctx, value, *variable->pvalue)) {
+        JS_FreeValue(ctx, value);
+        return true;
+    }
+    if (is_native_accessor && JS_IsObject(value)) {
+        JSValue again = JS_GetProperty(ctx, object, name);
+        bool is_new_each_time = !JS_IsException(again) && !JS_IsStrictEqual(ctx, value, again);
+        JS_FreeValue(ctx, again);
+        if (JS_IsException(again) || is_new_each_time) {
+            JS_FreeValue(ctx, value);
+            return !JS_IsException(again);
+        }
+    }
+    set_value(ctx, variable->pvalue, value);
+    return true;
+}
+
+static bool module_sync_entry(JSContext *ctx, ModuleEntry *entry)
+{
+    JSModuleDef *definition = entry->definition;
+    JSValue object = JS_UNDEFINED;
+    for (int i = 0; i < definition->export_entries_count; i++) {
+        if (definition->export_entries[i].export_name != JS_ATOM_default)
+            continue;
+        if (module_fill_export(ctx, entry, i) < 0)
+            return false;
+        object = js_dup(*definition->export_entries[i].u.local.var_ref->pvalue);
+        break;
+    }
+    bool succeeded = true;
+    for (int i = 0; succeeded && JS_IsObject(object) && i < definition->export_entries_count; i++) {
+        JSExportEntry *exported = &definition->export_entries[i];
+        JSVarRef *variable = exported->u.local.var_ref;
+        if (exported->export_name != JS_ATOM_default && variable && !JS_IsUninitialized(*variable->pvalue))
+            succeeded = module_sync_export(ctx, object, exported->export_name, variable);
+    }
+    JS_FreeValue(ctx, object);
+    return succeeded;
+}
+
+bool lk_module_sync_builtin_exports(JSContext *ctx)
+{
+    ModuleState *state = module_state(ctx);
+    ModuleEntry **entries = NULL;
+    int count = 0;
+    int size = 0;
+    bool succeeded = true;
+    struct list_head *el;
+    list_for_each(el, &state->entries) {
+        ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (!entry->definition || !entry->is_lazy || !entry->is_prepared)
+            continue;
+        const char *name = JS_AtomToCString(ctx, entry->key);
+        bool is_node = name && strncmp(name, "node:", 5) == 0;
+        succeeded = name != NULL;
+        JS_FreeCString(ctx, name);
+        if (succeeded && is_node && js_resize_array(ctx, (void **)&entries, sizeof(*entries), &size, count + 1))
+            succeeded = false;
+        if (!succeeded)
+            break;
+        if (is_node)
+            entries[count++] = entry;
+    }
+    for (int i = 0; succeeded && i < count; i++)
+        succeeded = module_sync_entry(ctx, entries[i]);
+    js_free(ctx, entries);
+    return succeeded;
+}
+
 static JSValue module_builtin(JSContext *ctx, uint32_t id)
 {
     if (id < lk_builtin_module_count)
@@ -1602,6 +1712,17 @@ JSValue lk_module_create_require(JSContext *ctx, JSValueConst path)
     JSValue require = module_new_require(ctx, module_state(ctx), module);
     JS_FreeValue(ctx, module);
     return require;
+}
+
+JSValue lk_module_new(JSContext *ctx, JSValueConst id, JSValueConst dirname)
+{
+    return module_object_create(ctx, id, JS_NULL, js_dup(dirname));
+}
+
+JSValue lk_module_filename(JSContext *ctx, JSValueConst value)
+{
+    LkInstance *instance = module_instance(ctx, value);
+    return instance ? js_dup(instance->slots[MODULE_SLOT_FILENAME]) : JS_UNINITIALIZED;
 }
 
 static JSValue module_wrapped(JSContext *ctx, ModuleState *state, JSValue code)
@@ -4756,9 +4877,9 @@ static LkValue module_require_host(JSContext *ctx, LkCallFrame *frame)
 {
     ModuleState *state = module_state(ctx);
     JSValueConst override = state->values[MODULE_OVERRIDABLE_REQUIRE];
-    if (JS_IsUndefined(override))
+    if (JS_IsUninitialized(override))
         return module_overridable_require_host(ctx, frame);
-    return lk_call(ctx, lk_own(ctx, js_dup(override)), frame->this_value, frame->argc, frame->argv);
+    return Bun__JSValue__call(ctx, lk_own(ctx, js_dup(override)), frame->this_value, frame->argc, frame->argv);
 }
 
 static LkValue module_resolve_host(JSContext *ctx, LkCallFrame *frame)
@@ -5551,6 +5672,15 @@ JSValue lk_module_prototype(JSContext *ctx)
     return prototype;
 }
 
+JSValue lk_module_compile_function(JSContext *ctx)
+{
+    JSValue prototype = lk_module_prototype(ctx);
+    if (JS_IsException(prototype))
+        return prototype;
+    JS_FreeValue(ctx, prototype);
+    return js_dup(module_state(ctx)->values[MODULE_COMPILE]);
+}
+
 enum {
     MODULE_REQUIRE_FIELD_CACHE,
     MODULE_REQUIRE_FIELD_EXTENSIONS,
@@ -5629,7 +5759,7 @@ LkValue createOriginalRequireFunction(JSContext *ctx)
 JSValue lk_module_overridable_require(JSContext *ctx)
 {
     ModuleState *state = module_state(ctx);
-    if (JS_IsUndefined(state->values[MODULE_OVERRIDABLE_REQUIRE])) {
+    if (JS_IsUninitialized(state->values[MODULE_OVERRIDABLE_REQUIRE])) {
         JSValue function = lk_new_host_function(ctx, "require", 1, module_overridable_require_host, false);
         if (JS_IsException(function))
             return function;
