@@ -1,8 +1,9 @@
 //! `mock()`, the two prototypes and what is on them.
 
 use bun_jsc::bindgen::{JsLocal, JsScope};
-use bun_jsc::{JSFunction, JSGlobalObject, JSHostFn, JSPromise, JSValue, JsResult};
+use bun_jsc::{JSGlobalObject, JSHostFn, JSPromise, JSValue, JsResult};
 
+use super::function;
 use super::calls::{self, ResultType, create_result};
 use super::engine::{self, ACCESSOR, DONT_DELETE, DONT_ENUM, Intrinsic, READ_ONLY};
 use super::realm::{self, List};
@@ -12,10 +13,6 @@ use crate::generated_bindgen::mock as generated;
 fn this_mock(cx: &mut JsScope<'_>, this_value: JsLocal<'_>) -> JsResult<Mock> {
     let this_value = this_value.to_js();
     Mock::of(this_value).ok_or_else(|| engine::throw_invalid_this(cx.global(), this_value))
-}
-
-fn function(global: &JSGlobalObject, name: &'static str, body: JSHostFn, length: u32) -> JSValue {
-    JSFunction::create(global, name, body, length, Default::default())
 }
 
 fn define_getter(

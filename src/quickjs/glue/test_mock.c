@@ -396,6 +396,21 @@ LkValue JSMock__getOwnPropertyStorage(JSContext *ctx, LkValue object, LkValue ke
     return storage;
 }
 
+/// A property that the object itself answers for: the length of an array, the characters and the length of a String
+/// object, `lastIndex`, the elements of a typed array. The engine reads the slot of some of them without asking for its
+/// flags, so nothing else may ever stand there.
+static bool test_mock_is_slot_of_engine(JSContext *ctx, JSObject *p, JSAtom atom)
+{
+    uint32_t index;
+    if (JS_AtomIsArrayIndex(ctx, &index, atom)) {
+        return is_typed_array(p->class_id)
+            || (p->class_id == JS_CLASS_STRING && index < js_string_obj_get_length(ctx, JS_MKPTR(JS_TAG_OBJECT, p)));
+    }
+    if (atom == JS_ATOM_length)
+        return p->class_id == JS_CLASS_ARRAY || p->class_id == JS_CLASS_STRING;
+    return atom == JS_ATOM_lastIndex && p->class_id == JS_CLASS_REGEXP;
+}
+
 /// Writes the property whatever its attributes are and whether or not the object is extensible, as `putDirect` of
 /// JavaScriptCore does.
 static void test_mock_force(JSContext *ctx, JSValueConst object, JSAtom atom, JSValueConst value, JSValueConst getter, JSValueConst setter, uint32_t attributes)
@@ -436,7 +451,7 @@ void JSMock__putOwnPropertyStorage(JSContext *ctx, LkValue object, LkValue key, 
     }
     if (is_opaque)
         test_mock_define(ctx, lk_decode(object), atom, value, getter, setter, attributes);
-    else
+    else if (!test_mock_is_slot_of_engine(ctx, test_mock_object(object), atom))
         test_mock_force(ctx, lk_decode(object), atom, value, getter, setter, attributes);
     JS_FreeAtom(ctx, atom);
 }
@@ -446,12 +461,12 @@ LkValue JSMock__createAccessor(JSContext *ctx, LkValue getter, LkValue setter)
     return test_mock_accessor_create(ctx, lk_decode(getter), lk_decode(setter));
 }
 
-bool JSMock__accessorContains(LkValue accessor, LkValue value)
+bool JSMock__accessorContains(LkValue accessor, LkValue value, bool as_getter)
 {
     if (!test_mock_is_object(accessor))
         return false;
     LkInstance *cell = lk_instance_of(lk_decode(accessor), test_mock_accessor_class());
-    return cell && (lk_peek(cell->slots[0]) == value || lk_peek(cell->slots[1]) == value);
+    return cell && (lk_peek(cell->slots[0]) == value || (!as_getter && lk_peek(cell->slots[1]) == value));
 }
 
 void JSMock__removeOwnProperty(JSContext *ctx, LkValue object, LkValue key, bool is_opaque)
@@ -645,13 +660,7 @@ bool JSMock__canRedefine(JSContext *ctx, LkValue object, LkValue key)
     JSAtom atom = test_mock_atom(ctx, key);
     if (atom == JS_ATOM_NULL)
         return false;
-    JSObject *p = test_mock_object(object);
-    uint32_t index;
-    bool can;
-    if (JS_AtomIsArrayIndex(ctx, &index, atom))
-        can = !is_typed_array(p->class_id);
-    else
-        can = !(p->class_id == JS_CLASS_ARRAY && atom == JS_ATOM_length);
+    bool can = !test_mock_is_slot_of_engine(ctx, test_mock_object(object), atom);
     JS_FreeAtom(ctx, atom);
     return can;
 }
@@ -670,12 +679,23 @@ static uint8_t test_mock_kind_of_tag(JSContext *ctx, JSValueConst value, const c
     return JS_IsFunction(ctx, value) && memmem(tag, length, "Function", strlen("Function")) ? 4 : 0;
 }
 
+static bool test_mock_is_global(JSRuntime *rt, const JSObject *p)
+{
+    struct list_head *el;
+    list_for_each(el, &rt->context_list) {
+        JSContext *realm = list_entry(el, JSContext, link);
+        if (JS_IsObject(realm->global_obj) && JS_VALUE_GET_OBJ(realm->global_obj) == p)
+            return true;
+    }
+    return false;
+}
+
 uint8_t JSMock__automockKind(JSContext *ctx, LkValue value)
 {
     if (!test_mock_is_object(value) || test_mock_state_of(value) != LK_EMPTY)
         return 0;
     JSValue object = lk_decode(value);
-    if (test_mock_object(value) == JS_VALUE_GET_OBJ(ctx->global_obj))
+    if (test_mock_is_global(ctx->rt, test_mock_object(value)))
         return 0;
     int is_array = js_is_array(ctx, object);
     if (is_array < 0)

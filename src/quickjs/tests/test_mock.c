@@ -257,11 +257,13 @@ static void stores_accessors(void)
     uint32_t attributes = 0;
     LkValue storage = JSMock__getOwnPropertyStorage(ctx, object, text("a"), &attributes);
     CHECK(attributes == TEST_MOCK_ACCESSOR);
-    CHECK(JSMock__accessorContains(storage, getter));
-    CHECK(JSMock__accessorContains(storage, setter));
-    CHECK(!JSMock__accessorContains(storage, js("(() => {})")));
-    CHECK(!JSMock__accessorContains(number(1), getter));
-    CHECK(!JSMock__accessorContains(js("[g]"), getter));
+    CHECK(JSMock__accessorContains(storage, getter, false));
+    CHECK(JSMock__accessorContains(storage, setter, false));
+    CHECK(JSMock__accessorContains(storage, getter, true));
+    CHECK(!JSMock__accessorContains(storage, setter, true));
+    CHECK(!JSMock__accessorContains(storage, js("(() => {})"), false));
+    CHECK(!JSMock__accessorContains(number(1), getter, false));
+    CHECK(!JSMock__accessorContains(js("[g]"), getter, false));
     LkValue replacement = JSMock__createAccessor(ctx, js("(() => 2)"), LK_UNDEFINED);
     JSMock__putOwnPropertyStorage(ctx, object, text("a"), replacement, TEST_MOCK_ACCESSOR, false);
     CHECK(holds("o.a === 2 && Object.getOwnPropertyDescriptor(o, 'a').set === undefined"));
@@ -453,6 +455,39 @@ static void knows_what_can_be_redefined(void)
     CHECK(JSMock__canRedefine(ctx, js("[1]"), number(0)));
     CHECK(!JSMock__canRedefine(ctx, js("[1]"), text("length")));
     CHECK(!JSMock__canRedefine(ctx, js("new Uint8Array(1)"), number(0)));
+    CHECK(!JSMock__canRedefine(ctx, js("new String('ab')"), text("length")));
+    CHECK(!JSMock__canRedefine(ctx, js("new String('ab')"), number(1)));
+    CHECK(!JSMock__canRedefine(ctx, js("/a/g"), text("lastIndex")));
+    CHECK(JSMock__canRedefine(ctx, js("Object.assign(new String('ab'), { 2: 1 })"), number(2)));
+    CHECK(JSMock__canRedefine(ctx, js("({ length: 1, lastIndex: 1 })"), text("length")));
+    CHECK(JSMock__canRedefine(ctx, js("({ length: 1, lastIndex: 1 })"), text("lastIndex")));
+}
+
+static void leaves_the_slots_of_the_engine_alone(void)
+{
+    const struct {
+        const char *source;
+        const char *key;
+        const char *check;
+    } cases[] = {
+        { "[1, 2]", "length", "o.length === 2 && o.push(3) === 3 && o.length === 3 && o.join() === '1,2,3'" },
+        { "new String('ab')", "length", "o.length === 2 && String(o) === 'ab'" },
+        { "new String('ab')", "0", "o[0] === 'a' && String(o) === 'ab'" },
+        { "/a/g", "lastIndex", "o.exec('aa') && o.lastIndex === 1 && 'aa'.replace(o, 'b') === 'bb'" },
+        { "new Uint8Array([7])", "0", "o[0] === 7 && (o[0] = 8, o[0] === 8)" },
+    };
+    LkValue accessor = JSMock__createAccessor(ctx, js("(() => 'spied')"), js("(() => {})"));
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        LkValue object = js(cases[i].source);
+        give("o", object);
+        give("k", text(cases[i].key));
+        js("globalThis.before = JSON.stringify(Object.getOwnPropertyDescriptor(o, k))");
+        JSMock__putOwnPropertyStorage(ctx, object, text(cases[i].key), accessor, TEST_MOCK_ACCESSOR, false);
+        CHECK(!JS_HasException(ctx));
+        CHECK(holds("JSON.stringify(Object.getOwnPropertyDescriptor(o, k)) === before"));
+        CHECK(holds(cases[i].check));
+    }
+    js("o = k = before = undefined");
 }
 
 static void sorts_values_to_mock(void)
@@ -485,6 +520,13 @@ static void sorts_values_to_mock(void)
     CHECK(JSMock__automockKind(ctx, JSMock__createFunction(ctx, js("({})"))) == 0);
     CHECK(JSMock__automockKind(ctx, js("(() => { const r = Proxy.revocable([], {}); r.revoke(); return r.proxy })()")) == 0);
     CHECK(threw("TypeError"));
+    JSContext *other = lk_context_create(JS_GetRuntime(ctx), NULL);
+    LkValue global = lk_own(ctx, JS_GetGlobalObject(other));
+    give("other", global);
+    CHECK(holds("delete other[Symbol.toStringTag] && Object.prototype.toString.call(other) === '[object Object]'"));
+    CHECK(JSMock__automockKind(ctx, global) == 0);
+    js("other = undefined");
+    JS_FreeContext(other);
 }
 
 static void resolves_as_promise_resolve_does(void)
@@ -559,6 +601,7 @@ RUN_TESTS({ "the realm is kept", the_realm_is_kept },
     { "reads the lazy getters of builtin modules", reads_the_lazy_getters_of_builtin_modules },
     { "replaces exports of modules", replaces_exports_of_modules },
     { "knows what can be redefined", knows_what_can_be_redefined },
+    { "leaves the slots of the engine alone", leaves_the_slots_of_the_engine_alone },
     { "sorts values to mock", sorts_values_to_mock },
     { "resolves as Promise.resolve does", resolves_as_promise_resolve_does },
     { "reads a result and leaves a rejection unhandled", reads_a_result_and_leaves_a_rejection_unhandled },

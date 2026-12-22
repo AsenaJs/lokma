@@ -378,8 +378,8 @@ impl Mock {
         if flags & SPY_OF_ACCESSOR != 0 {
             let (current, _) = engine::own_storage(global, object, key)?;
             let is_installed = current.is_some_and(|current| {
-                engine::accessor_contains(current, self.function())
-                    || self.spy_getter().is_some_and(|getter| engine::accessor_contains(current, getter))
+                engine::accessor_contains(current, self.function(), false)
+                    || self.spy_getter().is_some_and(|getter| engine::accessor_contains(current, getter, true))
             });
             if !is_installed {
                 return Ok(());

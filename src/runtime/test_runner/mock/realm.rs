@@ -211,7 +211,7 @@ pub(crate) fn did_finish_test_file(global: &JSGlobalObject) -> JsResult<()> {
             keep_first_error(global, &mut first_error, error)?;
         }
     }
-    for index in 0..preload_length {
+    for index in (0..preload_length).rev() {
         let spy = Mock(spies_of_preload.get_index(global, index)?);
         if spy.spy_target().is_some() {
             enter(global, spy, List::Spies)?;

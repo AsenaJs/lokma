@@ -99,7 +99,7 @@ unsafe extern "C" {
         is_opaque: bool,
     );
     safe fn JSMock__createAccessor(global: &JSGlobalObject, getter: JSValue, setter: JSValue) -> JSValue;
-    safe fn JSMock__accessorContains(accessor: JSValue, value: JSValue) -> bool;
+    safe fn JSMock__accessorContains(accessor: JSValue, value: JSValue, as_getter: bool) -> bool;
     safe fn JSMock__removeOwnProperty(global: &JSGlobalObject, object: JSValue, key: JSValue, is_opaque: bool);
     safe fn JSMock__setArrayLength(global: &JSGlobalObject, array: JSValue, length: u32);
     safe fn JSMock__intrinsic(global: &JSGlobalObject, which: u8) -> JSValue;
@@ -264,9 +264,9 @@ pub(super) fn create_accessor(global: &JSGlobalObject, getter: JSValue, setter: 
     jsc::from_js_host_call(global, || JSMock__createAccessor(global, getter, setter))
 }
 
-/// Whether `accessor` is an accessor cell and `value` is its getter or its setter.
-pub(super) fn accessor_contains(accessor: JSValue, value: JSValue) -> bool {
-    JSMock__accessorContains(accessor, value)
+/// Whether `accessor` is an accessor cell and `value` is its getter, or unless `as_getter` its setter.
+pub(super) fn accessor_contains(accessor: JSValue, value: JSValue, as_getter: bool) -> bool {
+    JSMock__accessorContains(accessor, value, as_getter)
 }
 
 pub(super) fn remove_own(global: &JSGlobalObject, object: JSValue, key: JSValue, is_opaque: bool) -> JsResult<()> {

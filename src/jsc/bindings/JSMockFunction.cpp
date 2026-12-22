@@ -594,11 +594,11 @@ extern "C" EncodedJSValue JSMock__createAccessor(JSGlobalObject* globalObject, E
     return JSValue::encode(GetterSetter::create(getVM(globalObject), globalObject, JSValue::decode(getter), JSValue::decode(setter)));
 }
 
-extern "C" bool JSMock__accessorContains(EncodedJSValue accessor, EncodedJSValue value)
+extern "C" bool JSMock__accessorContains(EncodedJSValue accessor, EncodedJSValue value, bool asGetter)
 {
     auto* cell = dynamicDowncast<GetterSetter>(JSValue::decode(accessor));
     JSValue wanted = JSValue::decode(value);
-    return cell && (JSValue(cell->getter()) == wanted || JSValue(cell->setter()) == wanted);
+    return cell && (JSValue(cell->getter()) == wanted || (!asGetter && JSValue(cell->setter()) == wanted));
 }
 
 extern "C" void JSMock__removeOwnProperty(JSGlobalObject* globalObject, EncodedJSValue object, EncodedJSValue key, bool isOpaque)
