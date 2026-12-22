@@ -8,8 +8,8 @@ use super::{BufferSource, InvariantLifetime, JsHeap, JsLocal, JsWrapper, NotSend
 use crate::virtual_machine::VirtualMachine;
 use crate::{
     ErrorInstance, GetterSetter, JSArray, JSArrayBuffer, JSArrayBufferView, JSAtomString, JSBigInt,
-    JSCompiledObject, JSFinalObject, JSMap, JSMapOrSetIterator, JSObject, JSSet, JSString, JSType,
-    JSValue, JSWebAssemblyModule, JSWrapperObject, JsResult, Strong,
+    JSCompiledObject, JSFinalObject, JSGlobalObject, JSMap, JSMapOrSetIterator, JSObject, JSSet,
+    JSString, JSType, JSValue, JSWrapperObject, JsResult, Strong,
 };
 
 /// A class of cells that are JS values.
@@ -50,7 +50,6 @@ classes_told_by_type! {
     JSArrayBufferView => |it| (JSType::MIN_TYPED_ARRAY.0..=JSType::MAX_TYPED_ARRAY.0).contains(&it.0),
     RegExpObject => |it| it == JSType::RegExpObject,
     ErrorInstance => |it| it == JSType::ErrorInstance,
-    JSWebAssemblyModule => |it| it == JSType::WebAssemblyModule,
 }
 
 macro_rules! inherits {
@@ -208,7 +207,22 @@ bun_opaque::opaque_handle! {
 }
 
 #[repr(transparent)]
-struct OwnedWeakImpl(NonNull<WeakImpl>);
+pub(crate) struct OwnedWeakImpl(NonNull<WeakImpl>);
+
+/// As in [`get`](Self::get), it has stayed on the thread of its heap.
+#[cfg(bun_engine_quickjs)]
+impl OwnedWeakImpl {
+    /// Aborts unless `cell` is one.
+    pub(crate) fn new(cell: JSValue) -> Self {
+        assert!(cell.is_cell());
+        unsafe { JSC__WeakImpl__allocate(cell) }
+    }
+
+    /// Empty once the cell is dead.
+    pub(crate) fn value(&self) -> JSValue {
+        unsafe { JSC__WeakImpl__get(self.0) }
+    }
+}
 
 impl OwnedWeakImpl {
     /// Empty once the cell is dead.
@@ -243,7 +257,11 @@ impl WeakRealm {
     #[inline]
     pub fn realm<'h, 'a>(&self, heap: &'h JsHeap<'a>) -> Option<&'h JsHeap<'a>> {
         // SAFETY: a `JsHeap` is a global object, and this one is alive.
-        unsafe { (self.0.get(heap).encoded() as *const JsHeap<'a>).as_ref() }
+        unsafe {
+            JSGlobalObject::ptr_from_js_value(self.0.get(heap))
+                .cast::<JsHeap<'a>>()
+                .as_ref()
+        }
     }
 }
 

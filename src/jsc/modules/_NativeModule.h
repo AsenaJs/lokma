@@ -57,11 +57,6 @@
       JSC::JSGlobalObject *lexicalGlobalObject, JSC::Identifier moduleKey,     \
       Vector<JSC::Identifier, 4> &exportNames,                                 \
       JSC::MarkedArgumentBuffer &exportValues)
-#define DEFINE_NATIVE_MODULE_NOINLINE(name)                                             \
-  void generateNativeModule_##name(                                     \
-      JSC::JSGlobalObject *lexicalGlobalObject, JSC::Identifier moduleKey,     \
-      Vector<JSC::Identifier, 4> &exportNames,                                 \
-      JSC::MarkedArgumentBuffer &exportValues)
 // For modules in BUN_FOREACH_LAZY_ESM_NATIVE_MODULE; the body usually ends in exportObjectProperties().
 #define DEFINE_LAZY_NATIVE_MODULE(name)                                        \
   inline JSC::JSObject *generateNativeModule_##name(                           \
@@ -147,6 +142,39 @@ JSC::JSObject* generateNativeModule_##enumName( \
   Vector<JSC::Identifier, 4> &exportNames, \
   JSC::MarkedArgumentBuffer &exportValues);
 BUN_FOREACH_LAZY_ESM_NATIVE_MODULE(FORWARD_DECL_LAZY_GENERATOR)
+
+inline void appendNativeModuleObject(
+    JSC::JSGlobalObject *globalObject, JSC::EncodedJSValue (*create)(JSC::JSGlobalObject *),
+    JSC::WriteBarrier<JSC::JSObject> *defaultSlot,
+    Vector<JSC::Identifier, 4> &exportNames,
+    JSC::MarkedArgumentBuffer &exportValues) {
+  auto &vm = JSC::getVM(globalObject);
+  auto scope = DECLARE_THROW_SCOPE(vm);
+  JSC::EncodedJSValue created = create(globalObject);
+  RETURN_IF_EXCEPTION(scope, void());
+  JSC::JSObject *exports = asObject(JSC::JSValue::decode(created));
+
+  JSC::PropertyNameArrayBuilder names(vm, JSC::PropertyNameMode::Strings, JSC::PrivateSymbolMode::Exclude);
+  exports->methodTable()->getOwnPropertyNames(exports, globalObject, names, JSC::DontEnumPropertiesMode::Include);
+  RETURN_IF_EXCEPTION(scope, void());
+
+  JSC::JSObject *cached = defaultSlot ? defaultSlot->get() : nullptr;
+  for (const auto &name : names) {
+    JSC::JSValue value = exports->getDirect(vm, name);
+    if (name == vm.propertyNames->defaultKeyword) {
+      if (cached)
+        value = cached;
+      else if (defaultSlot)
+        defaultSlot->set(vm, globalObject, asObject(value));
+    } else if (cached) {
+      JSC::JSValue existing = cached->getDirect(vm, name);
+      if (existing && !existing.isGetterSetter() && !existing.isCustomGetterSetter())
+        value = existing;
+    }
+    exportNames.append(name);
+    exportValues.append(value);
+  }
+}
 
 // An export declared without a value is read off its object by JSC while a module that imports it is
 // being linked (SyntheticModuleRecord::materializeLazyExport, called from

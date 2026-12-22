@@ -5,14 +5,15 @@ use core::mem::MaybeUninit;
 use crate::bindgen::{BufferSource, JsHeap, JsLocal, JsScope, Maybe};
 use crate::{JSGlobalObject, JSValue, JsResult};
 use bun_alloc::AllocError;
+#[cfg(not(bun_engine_quickjs))]
+use bun_core::WTFStringImplExt;
 use bun_core::strings::{self, CodeUnits};
 use bun_core::vec::BorrowedBuf;
 use bun_core::{
-    EncodedSlice, RacyBytes, SharedString, StringView, Utf8Bytes, WTFString, WTFStringImplExt,
-    WTFStringImplStruct,
+    EncodedSlice, RacyBytes, SharedString, StringView, Utf8Bytes, WTFString, WTFStringImplStruct,
 };
 
-bun_opaque::opaque_handle! {
+bun_opaque::tagged_handle! {
     /// Opaque JSC `JSString*` cell. Never constructed in Rust; only handled by reference.
     /// A reference keeps the cell alive only from the stack, whatever its lifetime.
     pub struct JSString;
@@ -55,7 +56,17 @@ unsafe extern "C" {
     ) -> JSValue;
 }
 
+#[cfg(bun_engine_quickjs)]
+unsafe extern "C" {
+    /// False for a rope that has not been viewed yet.
+    safe fn Lokma__JSString__flatCharacters<'a>(
+        this: &'a JSString,
+        characters: &mut EncodedSlice<'a>,
+    ) -> bool;
+}
+
 /// Where `JSC::JSString` and `JSC::JSRopeString` keep what [`JSString::latin1_characters`] reads. bindings.cpp asserts each of these beside `JSC__JSString__substringOfResolved`.
+#[cfg(not(bun_engine_quickjs))]
 mod layout {
     /// `JSString::m_fiber`: a `StringImpl*`, or the flags of a rope.
     pub(super) const FIBER: usize = 8;
@@ -108,6 +119,36 @@ impl JSString {
         JSC__JSString__length(self)
     }
 
+    /// The characters of a string that is no rope, read in place.
+    #[cfg(bun_engine_quickjs)]
+    #[inline]
+    pub(crate) fn flat_characters(&self) -> Option<EncodedSlice<'_>> {
+        let mut characters = EncodedSlice::EMPTY;
+        Lokma__JSString__flatCharacters(self, &mut characters).then_some(characters)
+    }
+
+    /// The characters of an 8-bit string that is no rope, read in place.
+    #[cfg(bun_engine_quickjs)]
+    #[inline]
+    pub fn flat_latin1_characters(&self) -> Option<&[u8]> {
+        match self.flat_characters()?.code_units() {
+            CodeUnits::U8(latin1) => Some(latin1),
+            CodeUnits::U16(_) => None,
+        }
+    }
+
+    /// The characters, read in place: nothing resolved, nothing thrown. A substring is a string of its own to quickjs-ng.
+    #[cfg(bun_engine_quickjs)]
+    #[inline]
+    pub fn latin1_characters(&self) -> Option<Latin1Characters<'_>> {
+        Some(Latin1Characters {
+            owner: self,
+            offset: 0,
+            characters: self.flat_latin1_characters()?,
+        })
+    }
+
+    #[cfg(not(bun_engine_quickjs))]
     #[inline(always)]
     unsafe fn read_at<T: Copy>(&self, offset: usize) -> T {
         // SAFETY: the caller names a field of this cell. `&JSString` covers none of its bytes,
@@ -115,6 +156,7 @@ impl JSString {
         unsafe { ((std::ptr::from_ref(self) as usize + offset) as *const T).read_unaligned() }
     }
 
+    #[cfg(not(bun_engine_quickjs))]
     #[inline]
     fn flat_impl(&self) -> Option<&WTFStringImplStruct> {
         // SAFETY: every JSString has `m_fiber`.
@@ -127,12 +169,14 @@ impl JSString {
     }
 
     /// The characters of a string that is no rope, read in place.
+    #[cfg(not(bun_engine_quickjs))]
     #[inline]
     pub(crate) fn flat_characters(&self) -> Option<EncodedSlice<'_>> {
         self.flat_impl().map(WTFStringImplExt::to_encoded_slice)
     }
 
     /// The characters of an 8-bit string that is no rope, read in place.
+    #[cfg(not(bun_engine_quickjs))]
     #[inline(always)]
     pub fn flat_latin1_characters(&self) -> Option<&[u8]> {
         let text = self.flat_impl()?;
@@ -149,6 +193,7 @@ impl JSString {
     }
 
     /// The characters, read in place: no call, nothing resolved, nothing thrown.
+    #[cfg(not(bun_engine_quickjs))]
     #[inline]
     pub fn latin1_characters(&self) -> Option<Latin1Characters<'_>> {
         // SAFETY: every JSString has `m_fiber`.
@@ -165,6 +210,7 @@ impl JSString {
 
     /// The width of a substring's characters is that of its base's storage now: a string that is used as a
     /// property key takes the storage of an equal key, of either width.
+    #[cfg(not(bun_engine_quickjs))]
     #[inline]
     fn latin1_characters_of_substring(&self, fiber: usize) -> Option<Latin1Characters<'_>> {
         if fiber & layout::IS_SUBSTRING == 0 {
@@ -307,16 +353,23 @@ impl JSString {
 }
 
 /// The `StringImpl` of a JS string.
+///
+/// A string of quickjs-ng has none, so there this owns a copy of the characters.
 pub struct ResolvedString<'h, 'a> {
     owner: JsLocal<'a, JSString>,
+    #[cfg(not(bun_engine_quickjs))]
     string: &'h WTFStringImplStruct,
+    #[cfg(bun_engine_quickjs)]
+    string: WTFString,
+    #[cfg(bun_engine_quickjs)]
+    _heap: core::marker::PhantomData<&'h ()>,
 }
 
 impl core::ops::Deref for ResolvedString<'_, '_> {
     type Target = WTFStringImplStruct;
     #[inline]
     fn deref(&self) -> &WTFStringImplStruct {
-        self.string
+        &self.string
     }
 }
 
@@ -342,9 +395,11 @@ pub struct RacyText<'t> {
 }
 
 unsafe extern "C" {
+    #[cfg(not(bun_engine_quickjs))]
     fn JSC__JSString__tryGetValueImpl<'h>(
         string: JsLocal<'_, JSString>,
     ) -> Option<&'h WTFStringImplStruct>;
+    #[cfg(not(bun_engine_quickjs))]
     safe fn JSC__JSString__resolve<'h>(
         string: JsLocal<'_, JSString>,
         heap: &'h JsHeap<'_>,
@@ -415,7 +470,39 @@ unsafe extern "C" {
 }
 
 impl<'a> JsLocal<'a, JSString> {
+    /// `None` for a rope, or if there is no memory for the copy. Nothing is thrown, and it runs no JavaScript.
+    #[cfg(bun_engine_quickjs)]
+    pub fn resolved<'h>(self, heap: &'h JsHeap<'a>) -> Option<ResolvedString<'h, 'a>> {
+        if self.to_js().is_rope() {
+            return None;
+        }
+        let string = JSC__JSValue__toStringImpl(self.as_value(), unsafe { heap.global() });
+        if string.is_none() {
+            unsafe { heap.global() }.clear_exception_except_termination();
+        }
+        Some(self.with_copy(string?))
+    }
+
+    #[cfg(bun_engine_quickjs)]
+    fn with_copy<'h>(self, string: WTFString) -> ResolvedString<'h, 'a> {
+        ResolvedString {
+            owner: self,
+            string,
+            _heap: core::marker::PhantomData,
+        }
+    }
+
+    /// It fails when there is no memory. As [`resolved`](Self::resolved), it runs no JavaScript.
+    #[cfg(bun_engine_quickjs)]
+    pub fn resolve<'h>(self, heap: &'h JsHeap<'a>) -> JsResult<ResolvedString<'h, 'a>> {
+        let string = heap.null_is_throw(|| {
+            JSC__JSValue__toStringImpl(self.as_value(), unsafe { heap.global() })
+        })?;
+        Ok(self.with_copy(string))
+    }
+
     /// `None` for a rope.
+    #[cfg(not(bun_engine_quickjs))]
     #[inline]
     pub fn resolved<'h>(self, _: &'h JsHeap<'a>) -> Option<ResolvedString<'h, 'a>> {
         // SAFETY: the result holds `self`. What `self` lets go of without JavaScript is kept while the stack has `self`.
@@ -427,12 +514,14 @@ impl<'a> JsLocal<'a, JSString> {
     }
 
     /// It fails for a rope when there is no memory.
+    #[cfg(not(bun_engine_quickjs))]
     #[inline]
     pub fn resolve<'h>(self, heap: &'h JsHeap<'a>) -> JsResult<ResolvedString<'h, 'a>> {
         self.resolved(heap)
             .map_or_else(|| self.resolve_rope(heap), Ok)
     }
 
+    #[cfg(not(bun_engine_quickjs))]
     #[cold]
     fn resolve_rope<'h>(self, heap: &'h JsHeap<'a>) -> JsResult<ResolvedString<'h, 'a>> {
         let string = heap.null_is_throw(|| JSC__JSString__resolve(self, heap))?;
@@ -478,6 +567,18 @@ impl<'a> JsLocal<'a, JSString> {
     }
 
     /// False for a rope.
+    #[cfg(bun_engine_quickjs)]
+    pub fn eq_ascii(self, _: &JsHeap<'a>, ascii: &[u8]) -> bool {
+        let this = self.to_js();
+        let characters = this.as_string().and_then(JSString::flat_characters);
+        characters.is_some_and(|it| match it.code_units() {
+            CodeUnits::U8(latin1) => latin1 == ascii,
+            CodeUnits::U16(units) => bun_core::strings::eql_comptime_utf16(units, ascii),
+        })
+    }
+
+    /// False for a rope.
+    #[cfg(not(bun_engine_quickjs))]
     pub fn eq_ascii(self, heap: &JsHeap<'a>, ascii: &[u8]) -> bool {
         self.resolved(heap).is_some_and(|it| {
             if it.is_8bit() {

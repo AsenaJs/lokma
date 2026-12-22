@@ -247,12 +247,6 @@ extern "C" fn Bun__NODE_NO_WARNINGS() -> bool {
     env_var::NODE_NO_WARNINGS.get() == Some(b"1")
 }
 
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn Bun__isatty(fd: i32) -> bool {
-    bun_sys::isatty(bun_sys::Fd::from_crt(fd))
-}
-
 /// `--redirect-warnings=<path>` value; `Dead` when unset.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn Bun__Node__getRedirectWarnings() -> bun_core::String {

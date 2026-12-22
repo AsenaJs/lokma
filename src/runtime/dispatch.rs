@@ -726,6 +726,7 @@ pub(crate) fn tick_queue_with_count(
     let global_vm = global.vm();
 
     while let Some(task) = el.next_task() {
+        let _scope = bun_jsc::ValueScope::open();
         // Incremented before dispatch so the count includes every task,
         // including the one that takes the HotReloadTask early return.
         *counter += 1;
