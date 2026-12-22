@@ -4,6 +4,9 @@
 #include "helpers.h"
 #include "napi.h"
 #include <JavaScriptCore/AOTHost.h>
+#if ENABLE(AOT)
+#include <JavaScriptCore/AOTPropertyWalk.h>
+#endif
 #include <JavaScriptCore/BigIntObject.h>
 #include <JavaScriptCore/BooleanObject.h>
 #include <JavaScriptCore/IteratorOperations.h>
@@ -307,6 +310,61 @@ extern "C" void JSC__JSObject__putHiddenGetter(JSObject* object, JSGlobalObject*
     auto identifier = Identifier::fromString(vm, Zig::toStringView(name).toString());
     auto* function = JSFunction::create(vm, globalObject, 0, makeString("get "_s, identifier.string()), getter, ImplementationVisibility::Public);
     object->putDirectAccessor(globalObject, identifier, GetterSetter::create(vm, globalObject, function, nullptr), PropertyAttribute::DontEnum | PropertyAttribute::Accessor);
+}
+
+extern "C" void JSC__JSObject__putHiddenAccessor(JSObject* object, JSGlobalObject* globalObject, const EncodedSlice& name, NativeFunction getter, NativeFunction setter)
+{
+    VM& vm = globalObject->vm();
+    auto identifier = Identifier::fromString(vm, Zig::toStringView(name).toString());
+    auto* get = JSFunction::create(vm, globalObject, 0, makeString("get "_s, identifier.string()), getter, ImplementationVisibility::Public);
+    auto* set = JSFunction::create(vm, globalObject, 1, makeString("set "_s, identifier.string()), setter, ImplementationVisibility::Public);
+    object->putDirectAccessor(globalObject, identifier, GetterSetter::create(vm, globalObject, get, set), PropertyAttribute::DontEnum | PropertyAttribute::Accessor);
+}
+
+extern "C" void JSC__JSObject__putClassPrototype(JSObject* constructor, JSGlobalObject* globalObject, JSObject* prototype)
+{
+    VM& vm = globalObject->vm();
+    constructor->putDirect(vm, vm.propertyNames->prototype, prototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
+    prototype->putDirect(vm, vm.propertyNames->constructor, constructor, PropertyAttribute::DontEnum | 0);
+}
+
+extern "C" bool JSC__JSObject__mayBePrototype(JSObject* object)
+{
+    return object->structure()->mayBePrototype();
+}
+
+extern "C" bool JSC__JSObject__assignOwnValue(JSObject* object, JSGlobalObject* globalObject, const EncodedSlice& name, EncodedJSValue value)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto identifier = Identifier::fromString(vm, Zig::toStringView(name).toString());
+    if (object->type() == JSC::FinalObjectType || JSC::AOT::PropertyWalk::isCompiledObject(object)) [[likely]] {
+        putDirectOrThrow(globalObject, object, identifier, JSValue::decode(value), 0);
+    } else {
+        object->createDataProperty(globalObject, identifier, JSValue::decode(value), true);
+    }
+    RETURN_IF_EXCEPTION(scope, false);
+    return true;
+}
+
+extern "C" int64_t JSC__JSValue__toBigInt64(EncodedJSValue value, JSGlobalObject* globalObject)
+{
+    return JSValue::decode(value).toBigInt64(globalObject);
+}
+
+extern "C" void Bun__Dirent__putKind(JSObject* object, JSGlobalObject* globalObject, EncodedJSValue kind)
+{
+    VM& vm = globalObject->vm();
+    object->putDirect(vm, Bun::builtinNames(vm).dataPrivateName(), JSValue::decode(kind), 0);
+}
+
+extern "C" EncodedJSValue Bun__Dirent__getKind(JSObject* object, JSGlobalObject* globalObject)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSValue kind = object->get(globalObject, Bun::builtinNames(vm).dataPrivateName());
+    RETURN_IF_EXCEPTION(scope, {});
+    return JSValue::encode(kind);
 }
 
 extern "C" JSObject* JSC__createIteratorResultObject(JSGlobalObject* globalObject, EncodedJSValue value, bool isDone)

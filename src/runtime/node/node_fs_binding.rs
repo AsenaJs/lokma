@@ -243,11 +243,11 @@ impl Drop for Binding {
 
 impl Binding {
     pub(crate) fn get_dirent(&self, cx: &mut JsScope<'_>) -> JSValue {
-        crate::node::Dirent::get_constructor(cx.global())
+        crate::node::Dirent::get_constructor(cx)
     }
 
     pub(crate) fn get_stats(&self, cx: &mut JsScope<'_>) -> JSValue {
-        crate::node::StatsSmall::get_constructor(cx.global())
+        crate::node::StatsSmall::get_constructor(cx)
     }
 
     // ── Hand-written bindings for ops outside `NodeFSFunctionEnum` ────────

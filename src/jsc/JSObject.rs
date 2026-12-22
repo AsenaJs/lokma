@@ -2,11 +2,12 @@ use core::ffi::c_uint;
 
 use crate::bindgen::{
     Callable, Collection, DirectValue, Fillable, Fresh, JsHeap, JsHidden, JsLocal, JsScope, Maybe,
-    OrdinaryElements,
+    OrEmpty, OrdinaryElements,
 };
+use crate::js_function::CreateJSFunctionOptions;
 use crate::{
-    BuiltinName, GetterSetter, JSAtomString, JSCell, JSGlobalObject, JSHostFn, JSString, JSValue,
-    JsResult,
+    BuiltinName, GetterSetter, JSAtomString, JSCell, JSFunction, JSGlobalObject, JSHostFn,
+    JSString, JSValue, JsResult,
 };
 use bun_alloc::{AllocError, WTFStringImplStruct};
 use bun_core::ffi::FfiSlice;
@@ -330,6 +331,34 @@ unsafe extern "C" {
         name: &EncodedSlice<'_>,
         getter: JSHostFn,
     );
+    safe fn JSC__JSObject__putHiddenAccessor(
+        object: JsLocal<'_, JSObject>,
+        heap: &JsHeap<'_>,
+        name: &EncodedSlice<'_>,
+        getter: JSHostFn,
+        setter: JSHostFn,
+    );
+    safe fn JSC__JSObject__putClassPrototype(
+        constructor: JSValue,
+        heap: &JsHeap<'_>,
+        prototype: JsLocal<'_, JSObject>,
+    );
+    safe fn JSC__JSObject__mayBePrototype(object: JsLocal<'_, JSObject>) -> bool;
+    safe fn JSC__JSObject__assignOwnValue(
+        object: JsLocal<'_, JSObject>,
+        global: &JSGlobalObject,
+        name: &EncodedSlice<'_>,
+        value: JsLocal<'_>,
+    ) -> bool;
+    safe fn Bun__Dirent__putKind(
+        object: JsLocal<'_, JSObject>,
+        heap: &JsHeap<'_>,
+        kind: JsLocal<'_>,
+    );
+    safe fn Bun__Dirent__getKind<'a>(
+        object: JsLocal<'a, JSObject>,
+        global: &JSGlobalObject,
+    ) -> OrEmpty<JsLocal<'a>>;
     safe fn JSC__createIteratorResultObject<'a>(
         heap: &JsHeap<'a>,
         value: JsLocal<'a>,
@@ -779,6 +808,29 @@ impl<'a> JsHeap<'a> {
         prototype
     }
 
+    /// A native function that `new` calls `construct` for, and `prototype` as its `prototype`.
+    ///
+    /// The global object is only used to make a function and to put a property on the new one, which runs no JavaScript.
+    pub fn create_constructor(
+        &self,
+        name: &'static str,
+        length: u32,
+        call: JSHostFn,
+        construct: JSHostFn,
+        prototype: JsLocal<'a, JSObject>,
+    ) -> JsLocal<'a, JSObject> {
+        let options = CreateJSFunctionOptions {
+            constructor: Some(construct),
+            ..Default::default()
+        };
+        let global = unsafe { self.global() };
+        let constructor = JSFunction::create(global, name, call, length, options);
+        JSC__JSObject__putClassPrototype(constructor, self, prototype);
+        JsLocal::new(self, constructor)
+            .downcast()
+            .expect("a function is an object")
+    }
+
     /// `{ value, done }`. It is done without a value.
     #[inline]
     pub fn create_iterator_result(&self, value: Option<JsLocal<'a>>) -> JsLocal<'a, JSObject> {
@@ -790,6 +842,49 @@ impl<'a> JsHeap<'a> {
     #[inline]
     pub fn create_pair(&self, [first, second]: [JsLocal<'a>; 2]) -> JsResult<JsLocal<'a>> {
         self.empty_is_throw(|| JSC__constructArrayPair(self, first, second))
+    }
+}
+
+impl<'a> JsLocal<'a, JSObject> {
+    /// That of `class { get name() {} set name(value) {} }`.
+    pub fn put_hidden_accessor(
+        self,
+        heap: &JsHeap<'a>,
+        name: &'static str,
+        getter: JSHostFn,
+        setter: JSHostFn,
+    ) {
+        let name = EncodedSlice::latin1(name.as_bytes());
+        JSC__JSObject__putHiddenAccessor(self, heap, &name, getter, setter);
+    }
+
+    /// False only if nothing has had it as its prototype.
+    pub fn may_be_prototype(self) -> bool {
+        JSC__JSObject__mayBePrototype(self)
+    }
+
+    /// An own data property, written without regard to a setter or, for a plain object, to what is there.
+    pub fn assign_own_value(
+        self,
+        cx: &mut JsScope<'a>,
+        name: &'static str,
+        value: JsLocal<'a>,
+    ) -> JsResult<()> {
+        let (global, name) = (cx.global(), EncodedSlice::latin1(name.as_bytes()));
+        crate::call_false_is_throw(global, || {
+            JSC__JSObject__assignOwnValue(self, global, &name, value)
+        })
+    }
+
+    /// What `isFile()` and the other tests of a `Dirent` look at. Script cannot name it.
+    pub fn put_dirent_kind(self, heap: &JsHeap<'a>, kind: JsLocal<'a>) {
+        Bun__Dirent__putKind(self, heap, kind);
+    }
+
+    /// From `self` or from its prototype chain. `undefined` if there is none.
+    pub fn dirent_kind(self, cx: &mut JsScope<'a>) -> JsResult<JsLocal<'a>> {
+        let global = cx.global();
+        crate::call_null_is_throw(global, || Bun__Dirent__getKind(self, global).get())
     }
 }
 
