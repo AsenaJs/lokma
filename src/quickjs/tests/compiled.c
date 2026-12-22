@@ -291,6 +291,11 @@ static void compares_the_text_however_it_is_stored(void)
     CHECK(fits(&narrow, lk_new_utf16(ctx, units, countof(units))));
     CHECK(!fits(&narrow, one_character_for_each_byte("1 + 2")));
     CHECK(!fits(&narrow, one_character_for_each_byte("1 + 1 ")));
+    Made shortened = { narrow.bytes, sizeof(CompiledHeader) - 1, narrow.name };
+    CHECK(!fits(&shortened, one_character_for_each_byte("1 + 1")));
+    ((CompiledHeader *)narrow.bytes)->magic ^= 1;
+    CHECK(!fits(&narrow, one_character_for_each_byte("1 + 1")));
+    CHECK(lk_compiled_fits(ctx, narrow.bytes, narrow.length, NULL, true));
     free(narrow.bytes);
 
     Made wide = make("/app/wide.js", "'\xc3\xa9 \xe2\x82\xac'", false);

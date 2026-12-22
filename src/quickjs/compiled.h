@@ -22,9 +22,10 @@ JSModuleDef *lk_compiled_module(JSContext *ctx, const uint8_t *bytes, size_t len
 JSValue lk_compiled_script(JSContext *ctx, const uint8_t *bytes, size_t length, JSValueConst name);
 
 /// Whether these bytes are to be run, and not `text`, the source of their file. Without a text (NULL) always. With one,
-/// bytes of another engine give way to it, and with `compares_text` so do bytes that were made from another text. The
-/// text is compared as it is and, if it has 8-bit characters, also read as UTF-8: a `.js` file next to its bytecode is
-/// loaded with one character for each byte. The text is only read with `compares_text`.
+/// damaged bytes and bytes of another engine, JavaScriptCore too, give way to it, and with `compares_text` so do bytes
+/// that were made from another text. The text is compared as it is and, if it has 8-bit characters, also read as UTF-8:
+/// a `.js` file next to its bytecode is loaded with one character for each byte. The text is only read with
+/// `compares_text`.
 bool lk_compiled_fits(JSContext *ctx, const uint8_t *bytes, size_t length, const BunString *text, bool compares_text);
 
 /// Gives `bytecode`, and every function inside of it, the file name `to` in place of `from`.

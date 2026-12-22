@@ -235,12 +235,12 @@ static bool compiled_open(JSContext *ctx, const uint8_t *bytes, size_t length, u
 bool lk_compiled_fits(JSContext *ctx, const uint8_t *bytes, size_t length, const BunString *text, bool compares_text)
 {
     CompiledHeader header;
-    if (!text || length < sizeof(header))
+    if (!text)
         return true;
+    if (length < sizeof(header))
+        return false;
     memcpy(&header, bytes, sizeof(header));
-    if (header.magic != COMPILED_MAGIC)
-        return true;
-    return header.engine == compiled_engine() && (!compares_text || compiled_made_from(ctx, header.source, text));
+    return header.magic == COMPILED_MAGIC && header.engine == compiled_engine() && (!compares_text || compiled_made_from(ctx, header.source, text));
 }
 
 void lk_compiled_rename(JSContext *ctx, JSFunctionBytecode *bytecode, JSAtom from, JSAtom to)
