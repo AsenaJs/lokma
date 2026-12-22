@@ -752,6 +752,7 @@ pub(crate) const MS_BETWEEN_SIGNAL_CHECKS: i64 = 1000;
 /// [`auto_tick`] that waits for I/O no longer than `longest_wait_ms`.
 pub(crate) fn auto_tick_within(vm: &VirtualMachine, longest_wait_ms: Option<i64>) {
     debug_assert!(vm.event_loop().is_at_top_level());
+    let _scope = bun_jsc::ValueScope::open();
     let el = vm.event_loop();
     let loop_ = el.uws_loop();
 
@@ -874,6 +875,7 @@ fn run_pending_test_step(global: &JSGlobalObject) {
 /// hang shutdown.
 fn auto_tick_active(vm: &VirtualMachine) {
     debug_assert!(vm.event_loop().is_at_top_level());
+    let _scope = bun_jsc::ValueScope::open();
     let el = vm.event_loop();
     let loop_ = el.uws_loop();
 

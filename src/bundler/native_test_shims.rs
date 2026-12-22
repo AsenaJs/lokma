@@ -49,7 +49,6 @@ not_called_by_tests! {
     __bun_dispatch__DevServerHandle__Bake__finish_async_bundle
     __bun_dispatch__DevServerHandle__Bake__barrel_needed_exports
     __bun_dispatch__DevServerHandle__Bake__asset_hash
-    URL__getFileURLString
     JSBundlerPlugin__hasOnBeforeParsePlugins
     JSBundlerPlugin__freezeFilters
     JSBundlerPlugin__callOnBeforeParsePlugins
@@ -78,29 +77,6 @@ extern "C" fn Bun__JSC__operationMathPow(base: f64, exponent: f64) -> f64 {
         return f64::NAN;
     }
     base.powf(exponent)
-}
-
-// No text is a URL here: whoever asks goes on as behind a text that does not parse.
-#[unsafe(no_mangle)]
-#[linkage = "weak"]
-extern "C" fn URL__getHref(_text: &bun_core::String, _exclude_fragment: bool) -> bun_core::String {
-    bun_core::String::DEAD
-}
-
-#[unsafe(no_mangle)]
-#[linkage = "weak"]
-extern "C" fn URL__getHrefJoin(
-    _base: &bun_core::String,
-    _relative: &bun_core::String,
-    _exclude_fragment: bool,
-) -> bun_core::String {
-    bun_core::String::DEAD
-}
-
-#[unsafe(no_mangle)]
-#[linkage = "weak"]
-extern "C" fn URL__pathFromFileURL(_url: &bun_core::String) -> bun_core::String {
-    bun_core::String::DEAD
 }
 
 const SIZE_OF_LOOP: usize = 64 * 1024;

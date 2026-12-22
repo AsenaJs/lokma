@@ -107,6 +107,7 @@ bun_sourcemap.workspace = true
 bun_sourcemap_jsc.workspace = true
 bun_standalone_graph.workspace = true
 bun_bunfig.workspace = true
+bun_text.workspace = true
 bun_sys.workspace = true
 bun_sys_jsc.workspace = true
 bun_tcc_sys.workspace = true
@@ -128,11 +129,13 @@ bun_zip.workspace = true
 bun_zlib.workspace = true
 bun_zstd.workspace = true
 bun_global_allocator.workspace = true
-bun_icu.workspace = true
-bun_icu_data.workspace = true
 bun_install_jsc.workspace = true
 bun_patch_jsc.workspace = true
 bun_css_jsc.workspace = true
+
+[target.'cfg(not(bun_engine_quickjs))'.dependencies]
+bun_icu.workspace = true
+bun_icu_data.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 bun_iocp.workspace = true

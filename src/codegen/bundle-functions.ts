@@ -335,19 +335,19 @@ $$capture_start$$(${fn.async ? "async " : ""}function(${fn.params.join(",")}) {$
 `;
 }
 
-function finishFunction(basename: string, fn: ParsedBuiltin, output: string): BundledBuiltin {
-  assertNoDestructuredGlobalThis(output, `${basename}.ts (${fn.name})`);
+/** What a debug build has at the start of the function for `$debug` and `$assert`. */
+function debuggingHelpers(fn: ParsedBuiltin, output: string): string {
   const usesDebug = output.includes("$debug_log");
   const usesAssert = output.includes("$assert");
+  return (usesDebug ? createLogClientJS("BUILTINS", fn.name) : "") + (usesAssert ? createAssertClientJS(fn.name) : "");
+}
+
+function finishFunction(basename: string, fn: ParsedBuiltin, output: string): BundledBuiltin {
+  assertNoDestructuredGlobalThis(output, `${basename}.ts (${fn.name})`);
   const captured = output.match(/\$\$capture_start\$\$([\s\S]+)\.\$\$capture_end\$\$/)![1];
   const finalReplacement =
     captured
-      .replace(
-        /function\s*\(.*?\)\s*{/,
-        '$&"use strict";' +
-          (usesDebug ? createLogClientJS("BUILTINS", fn.name) : "") +
-          (usesAssert ? createAssertClientJS(fn.name) : ""),
-      )
+      .replace(/function\s*\(.*?\)\s*{/, '$&"use strict";' + debuggingHelpers(fn, output))
       .replace(/^\((async )?function\(/, "($1function (")
       .replace(/__intrinsic__/g, "@")
       .replace(/__no_intrinsic__/g, "") + "\n";
@@ -382,8 +382,12 @@ interface BundleBuiltinFunctionsArgs extends MacroOptions, Target {
   requireTransformer: RequireTransformer;
 }
 
-export async function bundleBuiltinFunctions(args: BundleBuiltinFunctionsArgs) {
-  const parsed = Array.from(builtinFunctionFiles(SRC_DIR).values(), filename => {
+/** The functions of each file with what the bundler made of them. */
+async function bundleFunctionTexts(
+  args: BundleBuiltinFunctionsArgs,
+  { aheadOfTime, minifyWhitespace }: { aheadOfTime: boolean; minifyWhitespace: boolean },
+) {
+  const parsed = Array.from(builtinFunctionFiles(SRC_DIR, { aheadOfTime }).values(), filename => {
     try {
       return { basename: path.basename(filename, ".ts"), ...parseFile(filename, args, args.requireTransformer) };
     } catch (thrown) {
@@ -401,13 +405,47 @@ export async function bundleBuiltinFunctions(args: BundleBuiltinFunctionsArgs) {
   }
   const bundled = await bundleEach(SRC_DIR, texts, {
     define: definesFor(args),
-    minify: { syntax: true, whitespace: false, keepNames: true },
+    minify: { syntax: true, whitespace: minifyWhitespace, keepNames: true },
   });
-  const files = parsed.map(({ basename, functions, internal }) => ({
+  return parsed.map(({ basename, functions, internal }) => ({
+    basename,
+    internal,
+    functions: functions.map(fn => ({ fn, output: bundled.get(nameOf(basename, fn))! })),
+  }));
+}
+
+/** The functions for quickjs-ng in the order of their ids: bundled, and still in the dialect of src/js. */
+export async function functionsForQuickjs(args: BundleBuiltinFunctionsArgs) {
+  const files = await bundleFunctionTexts(args, { aheadOfTime: false, minifyWhitespace: !args.debug });
+  const functions = files.flatMap(({ basename, functions }) =>
+    functions
+      .map(({ fn, output }) => {
+        assertNoDestructuredGlobalThis(output, `${basename}.ts (${fn.name})`);
+        const { getter, overriddenName, ConstructAbility } = fn.directives;
+        return {
+          file: `${basename}.ts`,
+          name: fn.name,
+          output,
+          prelude: debuggingHelpers(fn, output),
+          shape: {
+            name: getter ? `get ${fn.name}` : (overriddenName ?? fn.name),
+            isConstructor: ConstructAbility === "CanConstruct",
+          },
+        };
+      })
+      .sort((a, b) => (a.name < b.name ? -1 : 1)),
+  );
+  const named = files.map(file => ({ ...file, functions: file.functions.map(({ fn }) => fn) }));
+  return { functions, types: typesOf(named) };
+}
+
+export async function bundleBuiltinFunctions(args: BundleBuiltinFunctionsArgs) {
+  const texts = await bundleFunctionTexts(args, { aheadOfTime: true, minifyWhitespace: false });
+  const files = texts.map(({ basename, functions, internal }) => ({
     basename,
     internal,
     functions: functions
-      .map(fn => finishFunction(basename, fn, bundled.get(nameOf(basename, fn))!))
+      .map(({ fn, output }) => finishFunction(basename, fn, output))
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
   }));
 
@@ -865,7 +903,19 @@ JSBuiltinInternalFunctions::JSBuiltinInternalFunctions(JSC::VM& vm) : m_vm(vm)
     privateNames = [...definedBuiltinNames, ...additionalPrivateNames];
   }
 
-  // Generate TS types
+  return {
+    /** What the data of InternalModuleRegistryConstants.bin starts with. */
+    combinedSourceCode,
+    /** Every private name that BunBuiltinNames registers. */
+    privateNames,
+    cpp: bundledCPP,
+    header: bundledHeader,
+    additionalPrivateNamesHeader,
+    types: typesOf(files),
+  };
+}
+
+function typesOf(files: { basename: string; internal: boolean; functions: { name: string }[] }[]): string {
   let dts = `${GENERATED_BY}
     // Do not edit by hand.
     type RemoveThis<F> = F extends (this: infer T, ...args: infer A) => infer R ? (...args: A) => R : F;
@@ -880,16 +930,5 @@ JSBuiltinInternalFunctions::JSBuiltinInternalFunctions(JSC::VM& vm) : m_vm(vm)
     }
   }
 
-  dts += getJS2NativeDTS();
-
-  return {
-    /** What the data of InternalModuleRegistryConstants.bin starts with. */
-    combinedSourceCode,
-    /** Every private name that BunBuiltinNames registers. */
-    privateNames,
-    cpp: bundledCPP,
-    header: bundledHeader,
-    additionalPrivateNamesHeader,
-    types: dts,
-  };
+  return dts + getJS2NativeDTS();
 }

@@ -467,6 +467,7 @@ dependencies = [
  "bun_pod",
  "bun_simdutf_sys",
  "bun_sort",
+ "bun_text",
  "bun_windows_sys",
  "bun_wyhash",
  "const_format",
@@ -1743,6 +1744,7 @@ dependencies = [
  "bun_sys_jsc",
  "bun_tcc_sys",
  "bun_test_schedule",
+ "bun_text",
  "bun_text_diff",
  "bun_threading",
  "bun_trim",
@@ -2153,6 +2155,13 @@ name = "bun_test_schedule"
 version = "0.0.0"
 
 [[package]]
+name = "bun_text"
+version = "0.0.0"
+dependencies = [
+ "bun_highway",
+]
+
+[[package]]
 name = "bun_text_diff"
 version = "0.0.0"
 dependencies = [
@@ -2200,6 +2209,7 @@ dependencies = [
  "bun_collections",
  "bun_core",
  "bun_paths",
+ "bun_sema_standalone",
  "bun_wyhash",
  "thiserror",
 ]
