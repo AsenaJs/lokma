@@ -168,9 +168,10 @@ impl<'a> Buffer<'a> {
         JSC__JSArrayBuffer__isShared(self)
     }
 
+    /// quickjs-ng has no WebAssembly.
     #[inline]
     pub fn is_wasm_memory(self) -> bool {
-        JSC__JSArrayBuffer__isWasmMemory(self)
+        cfg!(not(bun_engine_quickjs)) && JSC__JSArrayBuffer__isWasmMemory(self)
     }
 
     pub fn try_copy(self, heap: &JsHeap<'a>) -> Option<Self> {

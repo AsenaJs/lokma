@@ -52,6 +52,7 @@ typedef enum LkUnit {
     LK_UNIT_NODEVM,
     LK_UNIT_FFI,
     LK_UNIT_BUILTINS,
+    LK_UNIT_STRUCTURED_CLONE,
     LK_UNIT_COUNT,
 } LkUnit;
 
@@ -307,6 +308,13 @@ JSValue lk_new_host_function(JSContext *ctx, const char *name, int length, LkHos
 LkValue lk_call(JSContext *ctx, LkValue function, LkValue this_value, uint32_t argc, const LkValue *argv);
 LkValue lk_construct(JSContext *ctx, LkValue function, uint32_t argc, const LkValue *argv);
 
+/// Memory of a `SharedArrayBuffer`: zeroed, reference counted, freed by whichever thread drops the last reference.
+/// The engine calls retain on every pointer that becomes a shared buffer, also through `JS_NewArrayBuffer`,
+/// so such a pointer has to come from here.
+void *lk_shared_alloc(size_t size);
+void lk_shared_retain(void *bytes);
+void lk_shared_release(void *bytes);
+
 const LkClass *lk_class_register(JSRuntime *rt, const char *name, uint32_t slots, LkFinalizeNative *finalize);
 JSValue lk_instance_create(JSContext *ctx, const LkClass *class_info, JSValueConst prototype, void *native);
 LkInstance *lk_instance_of(JSValueConst v, const LkClass *class_info);
@@ -315,6 +323,13 @@ void lk_instance_set_slot(LkRuntime *runtime, LkInstance *instance, uint32_t ind
 
 JSValue lk_new_latin1(JSContext *ctx, const uint8_t *characters, size_t length);
 JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length);
+/// Decodes UTF-8 into UTF-16 units, with U+FFFD for what is not valid.
+///
+/// Without `units` it returns how many units the bytes give and ignores `capacity`. With `units` it
+/// writes exactly `capacity` units and returns `capacity`: it stops before the end of the block, never
+/// writes half of a surrogate pair, and fills what is left with U+FFFD. The bytes can be shared memory
+/// that changes after they were counted, so pass the count the block was allocated for.
+size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units, size_t capacity);
 JSValue lk_new_utf8(JSContext *ctx, const char *bytes, size_t length);
 bool lk_view(JSContext *ctx, JSValueConst v, LkStringView *view);
 

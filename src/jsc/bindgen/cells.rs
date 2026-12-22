@@ -9,7 +9,7 @@ use crate::virtual_machine::VirtualMachine;
 use crate::{
     ErrorInstance, GetterSetter, JSArray, JSArrayBuffer, JSArrayBufferView, JSAtomString, JSBigInt,
     JSCompiledObject, JSFinalObject, JSGlobalObject, JSMap, JSMapOrSetIterator, JSObject, JSSet,
-    JSString, JSType, JSValue, JSWebAssemblyModule, JSWrapperObject, JsResult, Strong,
+    JSString, JSType, JSValue, JSWrapperObject, JsResult, Strong,
 };
 
 /// A class of cells that are JS values.
@@ -50,7 +50,6 @@ classes_told_by_type! {
     JSArrayBufferView => |it| (JSType::MIN_TYPED_ARRAY.0..=JSType::MAX_TYPED_ARRAY.0).contains(&it.0),
     RegExpObject => |it| it == JSType::RegExpObject,
     ErrorInstance => |it| it == JSType::ErrorInstance,
-    JSWebAssemblyModule => |it| it == JSType::WebAssemblyModule,
 }
 
 macro_rules! inherits {

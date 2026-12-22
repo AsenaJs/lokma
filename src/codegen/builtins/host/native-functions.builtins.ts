@@ -50,7 +50,7 @@ const functionsWithUndeclaredMembers = [
 
 const functionsBelowOtherObjects = ["%ModuleRequire%.resolve", "%ModuleRequirePrototype%.resolve", "Bun.$", "Bun.sql"];
 
-// src/jsc/modules/NodeUtilTypesModule.cpp. Each looks at the type or the C++ class of a cell, isAsyncFunction also at what lies above a function.
+// src/jsc/node_util_types.rs. Each looks at the type or the C++ class of a cell, isAsyncFunction also at what lies above a function.
 const typeTestsOfNode = [
   "isAnyArrayBuffer",
   "isArgumentsObject",
