@@ -352,7 +352,7 @@ fn queue_next_tick(cx: &mut JsScope<'_>, operands: &[JSValue]) -> JsResult<()> {
     if !function.is_callable() {
         return Err(global.throw_type_error(format_args!("{FAILURE}")));
     }
-    function.call_for_running_script(global, JSValue::UNDEFINED, operands)?;
+    function.call_for_running_script(global, function, operands)?;
     Ok(())
 }
 
@@ -814,7 +814,7 @@ fn handle_uncaught_exception_in_realm(
     let state = state(&cx.heap);
     let capture = js::uncaught_exception_capture_callback(state, &cx.heap);
     if let Some(capture) = capture.and_then(JsLocal::as_callable) {
-        let result = capture.call(cx, JsLocal::UNDEFINED, &values);
+        let result = capture.call(cx, capture, &values);
         if let Err(error) = result {
             let error = error.into_js_error(cx.global());
             let global = cx.global();
@@ -1017,7 +1017,7 @@ fn call_what_runs_when_process_exits(
     let Some(function) = js::runs_when_process_exits(state(&cx.heap), &cx.heap) else {
         return Ok(None);
     };
-    let Err(error) = function.call(cx, JsLocal::UNDEFINED, &[]) else {
+    let Err(error) = function.call(cx, function, &[]) else {
         return Ok(None);
     };
     let error = error.into_js_error(cx.global());
@@ -1157,7 +1157,7 @@ pub(crate) fn unref<'a>(cx: &mut JsScope<'a>, target: JsLocal<'a>) -> JsResult<(
 }
 
 /// `target[name]` of an object, or `None` where it has no such property: one that is there and `undefined` is `Some`.
-fn member_if_present(
+pub fn member_if_present(
     global: &JSGlobalObject,
     target: JSValue,
     name: &'static [u8],

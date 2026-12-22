@@ -191,9 +191,9 @@ pub(crate) fn kill<'a>(
         .filter(|function| function.is_callable())
         .ok_or_else(|| global.throw_type_error(format_args!("process._kill is not a function")))?;
     let arguments = [number, signal].map(JSValue::js_number_from_int32);
-    let this = global.to_js_value();
+    let global_this = JSValue::ZERO;
     let errno = really_kill
-        .call_for_running_script(global, this, &arguments)?
+        .call_for_running_script(global, global_this, &arguments)?
         .coerce_to_i32(global)?;
     if errno != 0 {
         return Err(throw_system_error(global, "kill", errno).into());

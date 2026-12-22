@@ -3,7 +3,7 @@
 use core::ffi::{c_char, c_int};
 
 use bun_core::EncodedSlice;
-use bun_jsc::{EncodedSliceJsc as _, ErrorCode, JSGlobalObject, JSValue, JsError};
+use bun_jsc::{EncodedSliceJsc as _, ErrorCode, JSGlobalObject, JSValue, JsError, JsResult};
 
 /// An `Error` with the name `SystemError`, and with `syscall` and `errno` as properties.
 fn create_system_error(
@@ -82,6 +82,21 @@ fn kind_of(name: &str) -> &'static str {
 
 /// "The argument '`name`' `reason`. Received .."
 #[cold]
+pub(crate) fn invalid_arg_value(
+    global: &JSGlobalObject,
+    code: ErrorCode,
+    name: &str,
+    value: JSValue,
+    reason: &str,
+) -> JsResult<JSValue> {
+    let received = JSGlobalObject::inspect_for_error_message(global, value)?;
+    let kind = kind_of(name);
+    let message = format_args!("The {kind} '{name}' {reason}. Received {received}");
+    Ok(global.err(code, message).to_js())
+}
+
+/// Throws what [`invalid_arg_value`] makes.
+#[cold]
 pub(crate) fn throw_invalid_arg_value(
     global: &JSGlobalObject,
     code: ErrorCode,
@@ -89,17 +104,10 @@ pub(crate) fn throw_invalid_arg_value(
     value: JSValue,
     reason: &str,
 ) -> JsError {
-    let received = match JSGlobalObject::inspect_for_error_message(global, value) {
-        Ok(received) => received,
-        Err(error) => return error,
-    };
-    let kind = kind_of(name);
-    global
-        .err(
-            code,
-            format_args!("The {kind} '{name}' {reason}. Received {received}"),
-        )
-        .throw()
+    match invalid_arg_value(global, code, name, value, reason) {
+        Ok(error) => global.throw_value(error),
+        Err(error) => error,
+    }
 }
 
 /// "The "`name`" argument must be `expected`. Received .."

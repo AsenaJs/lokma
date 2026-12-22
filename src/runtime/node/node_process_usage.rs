@@ -3,11 +3,11 @@
 use core::ffi::c_int;
 
 use bun_jsc::bindgen::{self, JsLocal, JsScope};
+use bun_jsc::process::member_if_present;
 use bun_jsc::{ErrorCode, JSGlobalObject, JSValue, JsResult, MAX_SAFE_INTEGER, RangeErrorOptions};
 
 use super::process_errors::{
-    throw_invalid_arg_type, throw_invalid_arg_value, throw_system_error,
-    throw_system_error_with_message,
+    invalid_arg_value, throw_invalid_arg_type, throw_system_error, throw_system_error_with_message,
 };
 
 /// A failure of a call that measures: its name, and its error number.
@@ -154,8 +154,8 @@ fn cpu_usage_of_thread() -> Result<[f64; 2], Failure> {
 
 /// The own or inherited `user` and `system` of a former result.
 fn read_previous_usage(global: &JSGlobalObject, previous: JSValue) -> JsResult<[JSValue; 2]> {
-    let user = previous.get(global, b"user")?;
-    let system = previous.get(global, b"system")?;
+    let user = member_if_present(global, previous, b"user")?;
+    let system = member_if_present(global, previous, b"system")?;
     Ok([user, system].map(|it| it.unwrap_or(JSValue::UNDEFINED)))
 }
 
@@ -177,13 +177,9 @@ fn check_range_of_usage(
         return Ok(());
     }
     let code = ErrorCode::INVALID_ARG_VALUE_RangeError;
-    Err(throw_invalid_arg_value(
-        global,
-        code,
-        name,
-        value,
-        "is invalid",
-    ))
+    let error = invalid_arg_value(global, code, name, value, "is invalid")?;
+    error.put_non_enumerable(global, "cause", JSValue::UNDEFINED);
+    Err(global.throw_value(error))
 }
 
 fn usage_since<'a>(cx: &mut JsScope<'a>, usage: [f64; 2], previous: [f64; 2]) -> JsLocal<'a> {
