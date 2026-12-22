@@ -1294,6 +1294,12 @@ static void module_map_delete(JSContext *ctx, JSValueConst map, JSValueConst key
     JS_FreeValue(ctx, js_map_delete(ctx, map, 1, &key, 0));
 }
 
+static bool module_map_has(JSContext *ctx, JSValueConst map, JSValueConst key)
+{
+    JSValue has = js_map_has(ctx, map, 1, &key, 0);
+    return !JS_IsException(has) && JS_VALUE_GET_BOOL(has);
+}
+
 static uint32_t module_map_size(JSValueConst map)
 {
     JSMapState *state = JS_GetOpaque(map, JS_CLASS_MAP);
@@ -2972,6 +2978,10 @@ void lk_module_evict_with_importers(JSContext *ctx, JSValueConst key)
 {
     ModuleState *state = module_state(ctx);
     module_map_delete(ctx, module_require_map(ctx, state), key);
+    if (!isBunTest) {
+        lk_module_evict(ctx, key);
+        return;
+    }
     JSAtom atom = JS_ValueToAtom(ctx, key);
     ModuleEntry **gone = js_malloc(ctx, sizeof(*gone) * (state->entry_count + 1));
     int count = 0;
@@ -2985,6 +2995,8 @@ void lk_module_evict_with_importers(JSContext *ctx, JSValueConst key)
                 if (!module_entry_imports(entry, gone[i]) || entry->definition->status != JS_MODULE_STATUS_EVALUATED)
                     continue;
                 JSValue name = JS_AtomToString(ctx, entry->key);
+                if (JS_IsException(name))
+                    goto done;
                 module_map_delete(ctx, module_require_map(ctx, state), name);
                 JS_FreeValue(ctx, name);
                 module_entry_evict(ctx, state, entry);
@@ -2992,6 +3004,7 @@ void lk_module_evict_with_importers(JSContext *ctx, JSValueConst key)
             }
         }
     }
+done:
     js_free(ctx, gone);
     JS_FreeAtom(ctx, atom);
 }
@@ -3006,9 +3019,7 @@ bool lk_module_is_loaded(JSContext *ctx, JSValueConst key)
     JS_FreeAtom(ctx, atom);
     if (is_loaded)
         return true;
-    JSValue module = module_map_get(ctx, module_require_map(ctx, state), key);
-    JS_FreeValue(ctx, module);
-    return JS_IsObject(module);
+    return module_map_has(ctx, module_require_map(ctx, state), key);
 }
 
 uint32_t lk_module_path_length(JSContext *ctx, JSValueConst key)

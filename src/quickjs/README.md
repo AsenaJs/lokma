@@ -117,6 +117,7 @@ Promises that native code makes have no resolving functions. While one is pendin
 - A hook holds the compiled program of its filter, not the `RegExp` object. So `lastIndex`, `compile()` and an overwritten `exec` change nothing.
 - An `onLoad()` callback may give a promise. The import then gets a promise of ours, which asks the callbacks that are left if that one gives nothing.
 - `lk_plugins_resolve_statement` tells `onResolve()` whether an `import` statement or `import()` asks. The loader sets it around the resolver.
+- `build.module()` for a loaded name evicts the importers only in `bun test`, as in Bun.
 
 ## Tests
 

@@ -529,6 +529,44 @@ static void a_failing_on_resolve_throws(void)
     end();
 }
 
+static bool fails_to_ask_for_lack_of_memory(const BunString *importer, const BunString *resolve_dir)
+{
+    BunString path = text("a");
+    BunString namespace = text("file");
+    size_t mark = lk_scope_open(runtime);
+    JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + 64 * 1024);
+    LkValue answer = Bun__runOnResolvePlugins(ctx, NULL, &path, importer, &namespace, resolve_dir, 0);
+    JS_SetMemoryLimit(rt, 0);
+    bool result = answer == LK_EMPTY && threw("InternalError") && holds("thrown.message === 'out of memory' && log.length === 0");
+    lk_scope_close(runtime, mark);
+    return result;
+}
+
+static void asks_nobody_with_half_a_request(void)
+{
+    begin();
+    CHECK(plugin("build.onResolve({ filter: /a/ }, () => { log.push('asked') })"));
+    size_t length = 512 * 1024;
+    char *characters = malloc(length);
+    memset(characters, 'x', length);
+    const BunString huge = { .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const unsigned char *)characters, length } };
+    const BunString small = text("/app");
+    CHECK(fails_to_ask_for_lack_of_memory(&huge, &small));
+    CHECK(fails_to_ask_for_lack_of_memory(&small, &huge));
+    free(characters);
+    end();
+}
+
+static void lets_go_of_a_request_that_was_passed_on(void)
+{
+    begin();
+    CHECK(plugin("build.onResolve({ filter: /a/ }, args => { globalThis.first = new WeakRef(args) })"
+                 ".onResolve({ filter: /a/ }, () => { globalThis.gone = first.deref() === undefined; return { path: 'b' } })"));
+    CHECK(resolve("", "a", "", 0) != LK_EMPTY && holds("answer.path === 'b' && gone"));
+    js("delete globalThis.first; delete globalThis.gone");
+    end();
+}
+
 static void plugins_that_are_left_do_not_keep_the_engine(void)
 {
     begin();
@@ -559,4 +597,6 @@ RUN_TESTS(
     { "asks onResolve", asks_on_resolve },
     { "a request of a callback is its own", a_request_of_a_callback_is_its_own },
     { "a failing onResolve throws", a_failing_on_resolve_throws },
+    { "asks nobody with half a request", asks_nobody_with_half_a_request },
+    { "lets go of a request that was passed on", lets_go_of_a_request_that_was_passed_on },
     { "plugins that are left do not keep the engine", plugins_that_are_left_do_not_keep_the_engine })

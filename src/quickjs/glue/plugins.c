@@ -442,10 +442,15 @@ static bool plugins_read_target(JSContext *ctx, JSValueConst plugin)
     return false;
 }
 
+/// Takes `value` over. False with an exception, also when `value` is one.
+static bool plugins_define(JSContext *ctx, JSValueConst object, const char *name, JSValue value, int flags)
+{
+    return !JS_IsException(value) && JS_DefinePropertyValueStr(ctx, object, name, value, flags) >= 0;
+}
+
 static bool plugins_define_function(JSContext *ctx, JSValueConst object, const char *name, LkHostFunction *function)
 {
-    JSValue made = lk_new_host_function(ctx, name, 1, function, false);
-    return !JS_IsException(made) && JS_DefinePropertyValueStr(ctx, object, name, made, JS_PROP_ENUMERABLE | JS_PROP_WRITABLE) >= 0;
+    return plugins_define(ctx, object, name, lk_new_host_function(ctx, name, 1, function, false), JS_PROP_ENUMERABLE | JS_PROP_WRITABLE);
 }
 
 static LkValue plugins_builder(JSContext *ctx)
@@ -454,7 +459,7 @@ static LkValue plugins_builder(JSContext *ctx)
     if (builder == LK_EMPTY)
         return LK_EMPTY;
     JSValueConst object = lk_decode(builder);
-    bool is_whole = JS_DefinePropertyValueStr(ctx, object, "target", JS_NewString(ctx, "bun"), JS_PROP_C_W_E) >= 0
+    bool is_whole = plugins_define(ctx, object, "target", JS_NewString(ctx, "bun"), JS_PROP_C_W_E)
         && plugins_define_function(ctx, object, "onLoad", plugins_on_load)
         && plugins_define_function(ctx, object, "onResolve", plugins_on_resolve)
         && plugins_define_function(ctx, object, "module", plugins_module);
@@ -551,7 +556,7 @@ static JSValue plugins_wait(JSContext *ctx, JSValueConst promise, const PluginsQ
 static JSValue plugins_call_on_load(JSContext *ctx, JSValueConst callback, JSValueConst path)
 {
     JSValue arguments = JS_NewObject(ctx);
-    if (JS_IsException(arguments) || JS_DefinePropertyValueStr(ctx, arguments, "path", js_dup(path), JS_PROP_C_W_E) < 0) {
+    if (JS_IsException(arguments) || !plugins_define(ctx, arguments, "path", js_dup(path), JS_PROP_C_W_E)) {
         JS_FreeValue(ctx, arguments);
         return JS_EXCEPTION;
     }
@@ -881,11 +886,11 @@ static LkValue plugins_request_object(JSContext *ctx, const PluginsState *state,
         JS_FreeValue(ctx, folder);
         folder = JS_UNDEFINED;
     }
-    bool is_whole = JS_DefinePropertyValueStr(ctx, target, "path", lk_from_bun(ctx, request->path), JS_PROP_C_W_E) >= 0
-        && JS_DefinePropertyValueStr(ctx, target, "importer", lk_from_bun(ctx, request->importer), JS_PROP_C_W_E) >= 0
-        && JS_DefinePropertyValueStr(ctx, target, "namespace", lk_from_bun(ctx, request->importer_namespace), JS_PROP_C_W_E) >= 0
-        && JS_DefinePropertyValueStr(ctx, target, "resolveDir", js_dup(folder), JS_PROP_C_W_E) >= 0
-        && JS_DefinePropertyValueStr(ctx, target, "kind", JS_NewString(ctx, plugins_kind(state, request->asker)), JS_PROP_C_W_E) >= 0;
+    bool is_whole = plugins_define(ctx, target, "path", lk_from_bun(ctx, request->path), JS_PROP_C_W_E)
+        && plugins_define(ctx, target, "importer", lk_from_bun(ctx, request->importer), JS_PROP_C_W_E)
+        && plugins_define(ctx, target, "namespace", lk_from_bun(ctx, request->importer_namespace), JS_PROP_C_W_E)
+        && plugins_define(ctx, target, "resolveDir", js_dup(folder), JS_PROP_C_W_E)
+        && plugins_define(ctx, target, "kind", JS_NewString(ctx, plugins_kind(state, request->asker)), JS_PROP_C_W_E);
     JS_FreeValue(ctx, folder);
     return is_whole ? object : LK_EMPTY;
 }
@@ -939,8 +944,11 @@ LkValue Bun__runOnResolvePlugins(JSContext *ctx, const BunString *namespace, con
     if (is_read && plugins_find(ctx, plugins_group(&state->on_resolve, &view), &text, &callbacks, &count)) {
         const PluginsRequest request = { path, importer, importer_namespace, resolve_dir, asker };
         answer = LK_UNDEFINED;
-        for (int i = 0; i < count && answer == LK_UNDEFINED; i++)
-            answer = plugins_call_on_resolve(ctx, state, callbacks[i], &request);
+        for (int i = 0; i < count && answer == LK_UNDEFINED; i++) {
+            size_t item = lk_scope_open(runtime);
+            answer = lk_scope_escape(runtime, item, plugins_call_on_resolve(ctx, state, callbacks[i], &request));
+            lk_scope_close(runtime, runtime->length);
+        }
     }
     plugins_callbacks_free(ctx, callbacks, count);
     answer = lk_scope_escape(runtime, mark, answer);

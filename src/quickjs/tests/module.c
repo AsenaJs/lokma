@@ -803,9 +803,17 @@ static bool is_loaded(const char *name)
     return result;
 }
 
+static void evict_with_importers(const char *name)
+{
+    JSValue key = JS_NewString(ctx, name);
+    lk_module_evict_with_importers(ctx, key);
+    JS_FreeValue(ctx, key);
+}
+
 static void evicts_the_importers_too(void)
 {
     reset();
+    isBunTest = true;
     file("/app/leaf.js", ESM, "log.push('leaf'); export const v = log.length");
     file("/app/other.js", ESM, "log.push('other')");
     file("/app/middle.js", ESM, "export * from './leaf.js'; import './other.js'");
@@ -833,6 +841,28 @@ static void evicts_the_importers_too(void)
     CHECK(!is_loaded("/app/plain.cjs"));
     load("/app/main.js");
     CHECK(holds("ns !== old && ns.v === 3 && old.v === 1 && log.join() === 'leaf,other,leaf'"));
+    js("old = undefined");
+}
+
+static void keeps_the_importers_outside_of_a_test(void)
+{
+    reset();
+    file("/app/leaf.js", ESM, "log.push('leaf'); export const v = log.length");
+    file("/app/middle.js", ESM, "log.push('middle'); export * from './leaf.js'");
+    file("/app/main.js", ESM, "log.push('main'); export { v } from './middle.js'");
+    file("/app/plain.cjs", CJS, "exports.a = 1");
+    load("/app/main.js");
+    CHECK(holds("ns.v === 1 && log.join() === 'leaf,middle,main'"));
+    js("old = ns");
+    load("/app/plain.cjs");
+    evict_with_importers("/app/leaf.js");
+    evict_with_importers("/app/plain.cjs");
+    CHECK(!is_loaded("/app/leaf.js") && !is_loaded("/app/plain.cjs"));
+    CHECK(is_loaded("/app/middle.js") && is_loaded("/app/main.js"));
+    load("/app/main.js");
+    CHECK(holds("ns === old && log.join() === 'leaf,middle,main'"));
+    load("/app/leaf.js");
+    CHECK(holds("ns.v === 4 && old.v === 1 && log.join() === 'leaf,middle,main,leaf'"));
     js("old = undefined");
 }
 
@@ -1159,6 +1189,11 @@ static void has_a_cache(void)
     CHECK(holds("cache = require.cache, cache === require.cache"));
     CHECK(holds("Object.keys(cache).join() === '/app/a.cjs,/app/e.js'"));
     CHECK(holds("cache['/app/a.cjs'].exports === first && '/app/e.js' in cache && !('/zz' in cache) && cache.zz === undefined"));
+    CHECK(!is_loaded("/zz"));
+    js("cache['/zz'] = false");
+    CHECK(is_loaded("/zz"));
+    CHECK(holds("delete cache['/zz']"));
+    CHECK(!is_loaded("/zz"));
     CHECK(holds("cache['/app/e.js'].exports === ns && cache['/app/e.js'].loaded"));
     CHECK(holds("Object.getPrototypeOf(cache) === null && typeof cache.toString === 'function'"));
     CHECK(holds("JSON.stringify(Object.getOwnPropertyDescriptor(cache, '/app/a.cjs')) === '{\"writable\":false,\"enumerable\":true,\"configurable\":true}'"));
@@ -1761,6 +1796,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "an evicted module keeps its import.meta", an_evicted_module_keeps_its_import_meta },
     { "imports CommonJS", imports_commonjs },
     { "evicts the importers too", evicts_the_importers_too },
+    { "keeps the importers outside of a test", keeps_the_importers_outside_of_a_test },
     { "an import that throws is not run again", an_import_that_throws_is_not_run_again },
     { "holds CommonJS files back", holds_commonjs_files_back },
     { "requires ES modules", requires_es_modules },
