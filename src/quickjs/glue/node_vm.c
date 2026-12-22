@@ -45,6 +45,7 @@ enum {
     NODE_VM_CODE_CALLBACK,
     NODE_VM_CODE_OWNER,
     NODE_VM_CODE_TEXT,
+    NODE_VM_CODE_MODULE,
     NODE_VM_CODE_SLOTS,
 };
 
@@ -93,8 +94,11 @@ typedef struct NodeVmRuntime {
     bool is_ready;
     JSClassID context_class;
     JSClassID global_class;
+    JSClassID definition_class;
     const LkClass *script_class;
     const LkClass *code_class;
+    const LkClass *module_class;
+    uint32_t last_module;
     JSAtom context_mark;
     JSAtom import_mark;
     NodeVmRun *innermost;
@@ -114,6 +118,9 @@ typedef struct NodeVmRealm {
     JSValue importer;
     JSValue script_constructor;
     JSValue script_prototype;
+    JSValue module_constructor;
+    JSValue module_prototype;
+    JSValue waiting;
     JSValue dont_contextify;
     JSValue use_default_loader;
     JSValue context_object;
@@ -172,6 +179,9 @@ static const LkStateOps node_vm_runtime_ops = { .size = sizeof(NodeVmRuntime), .
     X(importer)                 \
     X(script_constructor)       \
     X(script_prototype)         \
+    X(module_constructor)       \
+    X(module_prototype)         \
+    X(waiting)                  \
     X(dont_contextify)          \
     X(use_default_loader)       \
     X(context_object)
@@ -255,6 +265,81 @@ static void node_vm_global_mark(JSRuntime *rt, JSValueConst object, JS_MarkFunc 
     JS_MarkValue(rt, global->real, mark);
 }
 
+enum {
+    NODE_VM_UNLINKED,
+    NODE_VM_LINKING,
+    NODE_VM_LINKED,
+    NODE_VM_EVALUATING,
+    NODE_VM_EVALUATED,
+    NODE_VM_ERRORED,
+};
+
+enum {
+    NODE_VM_MODULE_IDENTIFIER,
+    NODE_VM_MODULE_CONTEXT,
+    NODE_VM_MODULE_WRAPPER,
+    NODE_VM_MODULE_CODE,
+    NODE_VM_MODULE_DEFINITION,
+    NODE_VM_MODULE_REQUESTS,
+    NODE_VM_MODULE_DEPENDENCIES,
+    NODE_VM_MODULE_NAMESPACE,
+    NODE_VM_MODULE_RESULT,
+    NODE_VM_MODULE_ERROR,
+    NODE_VM_MODULE_CACHED_DATA,
+    NODE_VM_MODULE_INITIALIZE_META,
+    NODE_VM_MODULE_STEPS,
+    NODE_VM_MODULE_ASYNC_CONTEXT,
+    NODE_VM_MODULE_SLOTS,
+};
+
+typedef struct NodeVmModule {
+    uint8_t status;
+    bool is_synthetic;
+    bool is_link_called;
+    bool uses_meta;
+    bool is_visited;
+    int line_offset;
+    int column_offset;
+} NodeVmModule;
+
+typedef struct NodeVmDefinition {
+    JSModuleDef *definition;
+    bool has_meta;
+} NodeVmDefinition;
+
+/// The engine keeps the modules of a realm until the realm ends. Those of `vm.Module` belong to an object instead, which goes
+/// when no code and no importer of the module is left.
+static void node_vm_definition_free(JSRuntime *rt, JSModuleDef *definition)
+{
+    JSContext shell = { .rt = rt };
+    js_free_module_def(&shell, definition);
+}
+
+/// The place of its `import.meta` goes with the definition.
+static void node_vm_definition_finalizer(JSRuntime *rt, JSValueConst object)
+{
+    NodeVmDefinition *owner = JS_GetOpaque(object, JS_GetClassID(object));
+    if (!owner)
+        return;
+    struct list_head *el;
+    if (owner->has_meta) {
+        list_for_each(el, &rt->context_list) {
+            JSModuleDef *place = js_find_loaded_module_by_name(list_entry(el, JSContext, link), owner->definition->module_name);
+            if (place)
+                node_vm_definition_free(rt, place);
+        }
+    }
+    node_vm_definition_free(rt, owner->definition);
+    js_free_rt(rt, owner);
+}
+
+static void node_vm_definition_mark(JSRuntime *rt, JSValueConst object, JS_MarkFunc *mark)
+{
+    NodeVmDefinition *owner = JS_GetOpaque(object, JS_GetClassID(object));
+    if (owner)
+        js_mark_module_def(rt, owner->definition, mark);
+}
+
 static void node_vm_free_script(void *native)
 {
     NodeVmScript *script = native;
@@ -281,8 +366,14 @@ static NodeVmRuntime *node_vm_runtime(JSRuntime *rt)
         .gc_mark = node_vm_global_mark,
         .exotic = (JSClassExoticMethods *)&node_vm_global_methods,
     });
+    lk_register_internal_class(runtime, &state->definition_class, &(JSClassDef){
+        .class_name = "ModuleDefinition",
+        .finalizer = node_vm_definition_finalizer,
+        .gc_mark = node_vm_definition_mark,
+    });
     state->script_class = lk_class_register(rt, "Script", NODE_VM_SCRIPT_SLOTS, node_vm_free_script);
     state->code_class = lk_class_register(rt, "Code", NODE_VM_CODE_SLOTS, free);
+    state->module_class = lk_class_register(rt, "NodeVMModule", NODE_VM_MODULE_SLOTS, free);
     state->is_ready = true;
     return state;
 }
@@ -1068,11 +1159,49 @@ enum {
     NODE_VM_PREFER_NAMESPACE,
 };
 
+/// Whether an object is a `vm.Module`: its constructor in vm.ts gives it its native module as a property of its own.
+static bool node_vm_is_module(JSContext *ctx, JSValueConst value)
+{
+    LkClass const *module_class = node_vm_runtime(ctx->rt)->module_class;
+    while (JS_GetClassID(value) == JS_CLASS_PROXY)
+        value = ((JSProxyData *)JS_GetOpaque(value, JS_CLASS_PROXY))->target;
+    if (!JS_IsObject(value))
+        return false;
+    JSObject *object = JS_VALUE_GET_OBJ(value);
+    JSShapeProperty *shape = get_shape_prop(object->shape);
+    for (int i = 0; i < object->shape->prop_count; i++) {
+        if (shape[i].atom == JS_ATOM_NULL || (shape[i].flags & JS_PROP_TMASK) || !JS_IsObject(object->prop[i].u.value))
+            continue;
+        LkInstance *module = lk_instance_of(object->prop[i].u.value, module_class);
+        if (module && lk_peek(module->slots[NODE_VM_MODULE_WRAPPER]) == lk_peek(value))
+            return true;
+    }
+    return false;
+}
+
+static JSValue node_vm_import_module(JSContext *ctx, JSValueConst module)
+{
+    JSValue status = JS_GetPropertyStr(ctx, module, "status");
+    if (JS_IsException(status))
+        return status;
+    const char *text = JS_IsString(status) ? JS_ToCString(ctx, status) : NULL;
+    JS_FreeValue(ctx, status);
+    bool is_errored = text && !strcmp(text, "errored");
+    bool is_unlinked = text && (!strcmp(text, "unlinked") || !strcmp(text, "linking"));
+    JS_FreeCString(ctx, text);
+    if (is_unlinked)
+        return JS_Throw(ctx, lk_error_with_code(ctx, "ERR_VM_MODULE_STATUS", "Module status must not be unlinked or linking"));
+    JSValue result = JS_GetPropertyStr(ctx, module, is_errored ? "error" : "namespace");
+    return is_errored && !JS_IsException(result) ? JS_Throw(ctx, result) : result;
+}
+
 /// Which namespace the settled result of `importModuleDynamically` stands for.
 static JSValue node_vm_finish_import(JSContext *ctx, JSValueConst result, int others)
 {
     if (JS_GetClassID(result) == JS_CLASS_MODULE_NS)
         return js_dup(result);
+    if (node_vm_is_module(ctx, result))
+        return node_vm_import_module(ctx, result);
     if (JS_IsObject(result) && others == NODE_VM_PREFER_NAMESPACE) {
         JSValue namespace = JS_GetPropertyStr(ctx, result, "namespace");
         if (!JS_IsUndefined(namespace) && !JS_IsNull(namespace))
@@ -1186,7 +1315,10 @@ static void node_vm_dynamic_import(JSContext *ctx, const char *referrer, const c
         JSValue result = JS_Call(ctx, callback, JS_UNDEFINED, countof(arguments), vc(arguments));
         for (size_t i = 0; i < countof(arguments); i++)
             JS_FreeValue(ctx, arguments[i]);
-        outcome = node_vm_wait_for_import(ctx, result, JS_IsPromise(result) ? NODE_VM_USE_OTHERS : NODE_VM_PREFER_NAMESPACE, resolve, reject);
+        int others = JS_IsPromise(result) ? NODE_VM_USE_OTHERS : NODE_VM_PREFER_NAMESPACE;
+        if (code && node_vm_is_module(ctx, code->slots[NODE_VM_CODE_OWNER]))
+            others = NODE_VM_REJECT_OTHERS;
+        outcome = node_vm_wait_for_import(ctx, result, others, resolve, reject);
     }
     if (JS_IsException(outcome))
         node_vm_settle(ctx, resolve, reject, outcome);
@@ -1613,16 +1745,21 @@ static void node_vm_throw_buffer(JSContext *ctx, JSValueConst value)
         JS_FreeValue(ctx, list);
 }
 
+static bool node_vm_check_cached_data(JSContext *ctx, JSValueConst data)
+{
+    JSClassID class_id = JS_GetClassID(data);
+    if (is_typed_array(class_id) || class_id == JS_CLASS_DATAVIEW || class_id == JS_CLASS_ARRAY_BUFFER || class_id == JS_CLASS_SHARED_ARRAY_BUFFER)
+        return true;
+    node_vm_throw_buffer(ctx, data);
+    return false;
+}
+
 static bool node_vm_read_cache_options(JSContext *ctx, JSValueConst object, NodeVmOptions *options)
 {
     if (!node_vm_read_flag(ctx, object, "produceCachedData", "options.produceCachedData", &options->produces_cached_data)
         || !node_vm_read(ctx, object, "cachedData", &options->cached_data))
         return false;
-    JSClassID class_id = JS_GetClassID(options->cached_data);
-    if (JS_IsUndefined(options->cached_data) || is_typed_array(class_id) || class_id == JS_CLASS_DATAVIEW || class_id == JS_CLASS_ARRAY_BUFFER || class_id == JS_CLASS_SHARED_ARRAY_BUFFER)
-        return true;
-    node_vm_throw_buffer(ctx, options->cached_data);
-    return false;
+    return JS_IsUndefined(options->cached_data) || node_vm_check_cached_data(ctx, options->cached_data);
 }
 
 static bool node_vm_read_importer(JSContext *ctx, JSValueConst object, JSValue *importer, bool is_checked)
@@ -2444,6 +2581,908 @@ static LkValue node_vm_compile_function(JSContext *ctx, LkCallFrame *frame)
     return function != LK_EMPTY && node_vm_cache_function(ctx, function, &options, &wrapped) ? function : LK_EMPTY;
 }
 
+/// Modules of a graph, each once.
+typedef struct NodeVmGraph {
+    LkInstance **modules;
+    size_t length;
+    size_t capacity;
+} NodeVmGraph;
+
+/// Takes the definition out of the list of the realm.
+static JSValue node_vm_own_definition(JSContext *ctx, JSModuleDef *definition)
+{
+    list_del(&definition->link);
+    init_list_head(&definition->link);
+    NodeVmDefinition *owner = js_mallocz(ctx, sizeof(*owner));
+    JSValue object = owner ? JS_NewObjectProtoClass(ctx, JS_NULL, node_vm_runtime(ctx->rt)->definition_class) : JS_EXCEPTION;
+    if (JS_IsException(object)) {
+        js_free(ctx, owner);
+        node_vm_definition_free(ctx->rt, definition);
+        return object;
+    }
+    owner->definition = definition;
+    JS_SetOpaque(object, owner);
+    return object;
+}
+
+static LkInstance *node_vm_module_of(JSRuntime *rt, JSValueConst value)
+{
+    return JS_IsObject(value) ? lk_instance_of(value, node_vm_runtime(rt)->module_class) : NULL;
+}
+
+static NodeVmModule *node_vm_module(LkInstance *instance)
+{
+    return instance->native;
+}
+
+static NodeVmDefinition *node_vm_definition_owner(LkInstance *instance)
+{
+    JSValueConst owner = instance->slots[NODE_VM_MODULE_DEFINITION];
+    return JS_GetOpaque(owner, JS_GetClassID(owner));
+}
+
+static JSModuleDef *node_vm_definition(LkInstance *instance)
+{
+    return node_vm_definition_owner(instance)->definition;
+}
+
+static void node_vm_module_put(JSContext *ctx, LkInstance *instance, int slot, JSValue value)
+{
+    lk_instance_set_slot(lk_runtime(ctx), instance, slot, value);
+}
+
+/// The realm of the context that a module was made for, or that of the caller.
+static JSContext *node_vm_module_realm(JSContext *ctx, LkInstance *instance)
+{
+    JSContext *realm = node_vm_context_of(ctx->rt, instance->slots[NODE_VM_MODULE_CONTEXT]);
+    return realm ? realm : ctx;
+}
+
+static uint32_t node_vm_list_length(JSValueConst list)
+{
+    return JS_IsObject(list) ? JS_VALUE_GET_OBJ(list)->u.array.count : 0;
+}
+
+/// The name of a module in the engine: unique, because `import.meta` is found by it. What follows `\x01` is not shown.
+static JSAtom node_vm_module_name(JSContext *ctx, JSValueConst identifier, LkStringView url)
+{
+    char mark[24];
+    snprintf(mark, sizeof(mark), "\x01" "0%u", ++node_vm_runtime(ctx->rt)->last_module);
+    JSValue name = url.length ? JS_NewStringLen(ctx, url.characters, url.length) : js_dup(identifier);
+    name = JS_ConcatString(ctx, name, JS_NewString(ctx, mark));
+    JSAtom atom = JS_IsException(name) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, name);
+    JS_FreeValue(ctx, name);
+    return atom;
+}
+
+/// Compiles a source text module without looking for what it imports.
+static JSModuleDef *node_vm_parse_module(JSContext *ctx, const char *input, size_t length, JSAtom name, int line)
+{
+    JSParseState parser, *s = &parser;
+    const char *filename = JS_AtomToCString(ctx, name);
+    if (!filename)
+        return NULL;
+    js_parse_init(ctx, s, input, length, filename, line);
+    skip_shebang(&s->buf_ptr, s->buf_end);
+    JSModuleDef *definition = js_new_module_def(ctx, JS_DupAtom(ctx, name));
+    JSFunctionDef *function = definition ? js_new_function_def(ctx, NULL, true, false, filename, line, 1) : NULL;
+    bool is_compiled = false;
+    if (function) {
+        s->cur_func = function;
+        s->is_module = true;
+        function->eval_type = JS_EVAL_TYPE_MODULE;
+        function->has_this_binding = true;
+        function->arguments_allowed = true;
+        function->is_strict_mode = true;
+        function->func_name = JS_DupAtom(ctx, JS_ATOM__eval_);
+        function->module = definition;
+        function->in_function_body = true;
+        function->func_kind = JS_FUNC_ASYNC;
+        push_scope(s);
+        function->body_scope = function->scope_level;
+        if (js_parse_program(s) || !node_vm_reserve(s, function)) {
+            free_token(s, &s->token);
+            js_free_function_def(ctx, function);
+        } else {
+            definition->has_tla = function->has_await;
+            definition->func_obj = js_create_function(ctx, function);
+            is_compiled = !JS_IsException(definition->func_obj);
+            if (!is_compiled)
+                definition->func_obj = JS_UNDEFINED;
+        }
+    }
+    JS_FreeCString(ctx, filename);
+    if (is_compiled) {
+        definition->resolved = true;
+        return definition;
+    }
+    if (definition)
+        js_free_module_def(ctx, definition);
+    return NULL;
+}
+
+/// Makes a new definition from the text of a module. A link that failed leaves the old one half filled.
+static bool node_vm_module_compile(JSContext *ctx, LkInstance *instance)
+{
+    NodeVmModule *module = node_vm_module(instance);
+    JSContext *realm = node_vm_module_realm(ctx, instance);
+    JSValueConst holder = instance->slots[NODE_VM_MODULE_CODE];
+    LkInstance *code = lk_instance_of(holder, node_vm_runtime(ctx->rt)->code_class);
+    NodeVmCode *place = code->native;
+    size_t length;
+    const char *bytes = JS_ToCStringLen(ctx, &length, code->slots[NODE_VM_CODE_TEXT]);
+    if (!bytes)
+        return false;
+    NodeVmOptions options = { .line_offset = module->line_offset, .column_offset = module->column_offset };
+    place->line_offset = node_vm_first_line(&options, length);
+    place->padding = node_vm_padding(&options);
+    char *input = js_malloc(ctx, place->padding + length + 1);
+    JSAtom name = input ? node_vm_module_name(ctx, instance->slots[NODE_VM_MODULE_IDENTIFIER], node_vm_directive(bytes, length, "sourceURL=")) : JS_ATOM_NULL;
+    JSValue owner = JS_EXCEPTION;
+    if (name != JS_ATOM_NULL) {
+        memset(input, ' ', place->padding);
+        memcpy(input + place->padding, bytes, length + 1);
+        JSModuleDef *definition = node_vm_parse_module(realm, input, place->padding + length, name, place->line_offset + 1);
+        if (definition) {
+            node_vm_adopt(realm, JS_VALUE_GET_PTR(definition->func_obj), holder);
+            owner = node_vm_own_definition(realm, definition);
+        }
+    }
+    module->uses_meta = strstr(bytes, "meta") != NULL;
+    JS_FreeAtom(ctx, name);
+    js_free(ctx, input);
+    JS_FreeCString(ctx, bytes);
+    if (JS_IsException(owner))
+        return false;
+    node_vm_module_put(ctx, instance, NODE_VM_MODULE_DEFINITION, owner);
+    return true;
+}
+
+static JSFunctionBytecode *node_vm_module_bytecode(const JSModuleDef *definition)
+{
+    if (JS_VALUE_GET_TAG(definition->func_obj) == JS_TAG_FUNCTION_BYTECODE)
+        return JS_VALUE_GET_PTR(definition->func_obj);
+    return JS_GetFunctionBytecode(definition->func_obj);
+}
+
+/// Fills in `import.meta` before the module runs. The engine looks for it by the name of the module in the list of the realm,
+/// so there is a module of that name there that has nothing else.
+static bool node_vm_initialize_meta(JSContext *ctx, LkInstance *instance)
+{
+    NodeVmModule *module = node_vm_module(instance);
+    if (module->is_synthetic || !module->uses_meta)
+        return true;
+    JSContext *realm = node_vm_module_realm(ctx, instance);
+    NodeVmDefinition *owner = node_vm_definition_owner(instance);
+    JSModuleDef *place = owner->has_meta ? NULL : js_new_module_def(realm, JS_DupAtom(realm, owner->definition->module_name));
+    if (!place)
+        return owner->has_meta;
+    place->resolved = true;
+    owner->has_meta = true;
+    JSValueConst initialize = instance->slots[NODE_VM_MODULE_INITIALIZE_META];
+    if (!JS_IsFunction(ctx, initialize))
+        return true;
+    JSValue meta = JS_GetImportMeta(realm, place);
+    if (JS_IsException(meta))
+        return false;
+    JSValueConst arguments[] = { meta, instance->slots[NODE_VM_MODULE_WRAPPER] };
+    JSValue result = JS_Call(realm, initialize, JS_UNDEFINED, countof(arguments), arguments);
+    JS_FreeValue(ctx, meta);
+    JS_FreeValue(ctx, result);
+    return !JS_IsException(result);
+}
+
+static bool node_vm_graph_add(NodeVmGraph *graph, LkInstance *instance)
+{
+    NodeVmModule *module = node_vm_module(instance);
+    if (module->is_visited)
+        return true;
+    if (graph->length == graph->capacity) {
+        size_t capacity = graph->capacity ? graph->capacity * 2 : 16;
+        LkInstance **modules = realloc(graph->modules, capacity * sizeof(*modules));
+        if (!modules)
+            return false;
+        graph->modules = modules;
+        graph->capacity = capacity;
+    }
+    module->is_visited = true;
+    graph->modules[graph->length++] = instance;
+    return true;
+}
+
+static void node_vm_graph_free(NodeVmGraph *graph)
+{
+    free(graph->modules);
+    *graph = (NodeVmGraph){ 0 };
+}
+
+/// The module and all that it reaches through the modules it was linked with. No recursion: an import chain can be long.
+static bool node_vm_graph_walk(JSContext *ctx, LkInstance *root, NodeVmGraph *graph)
+{
+    *graph = (NodeVmGraph){ 0 };
+    bool has_memory = node_vm_graph_add(graph, root);
+    for (size_t i = 0; has_memory && i < graph->length; i++) {
+        JSValueConst list = graph->modules[i]->slots[NODE_VM_MODULE_DEPENDENCIES];
+        uint32_t length = node_vm_list_length(list);
+        for (uint32_t j = 0; has_memory && j < length; j++)
+            has_memory = node_vm_graph_add(graph, node_vm_module_of(ctx->rt, JS_VALUE_GET_OBJ(list)->u.array.u.values[j]));
+    }
+    for (size_t i = 0; i < graph->length; i++)
+        node_vm_module(graph->modules[i])->is_visited = false;
+    if (!has_memory) {
+        node_vm_graph_free(graph);
+        JS_ThrowOutOfMemory(ctx);
+    }
+    return has_memory;
+}
+
+/// Takes over what the engine knows of a module that has begun to run. One with a top-level await ends later.
+static void node_vm_reconcile(JSContext *ctx, LkInstance *instance)
+{
+    NodeVmModule *module = node_vm_module(instance);
+    JSModuleDef *definition = node_vm_definition(instance);
+    if (module->status != NODE_VM_EVALUATING || definition->status != JS_MODULE_STATUS_EVALUATED)
+        return;
+    module->status = definition->eval_has_exception ? NODE_VM_ERRORED : NODE_VM_EVALUATED;
+    if (definition->eval_has_exception)
+        node_vm_module_put(ctx, instance, NODE_VM_MODULE_ERROR, js_dup(definition->eval_exception));
+}
+
+static LkValue node_vm_throw_status(JSContext *ctx, const char *message)
+{
+    JS_Throw(ctx, lk_error_with_code(ctx, "ERR_VM_MODULE_STATUS", message));
+    return LK_EMPTY;
+}
+
+/// Points the requests of a module at the definitions that its modules have now. False with an exception if one is missing.
+static bool node_vm_module_wire(JSContext *ctx, LkInstance *instance)
+{
+    JSModuleDef *definition = node_vm_definition(instance);
+    JSValueConst list = instance->slots[NODE_VM_MODULE_DEPENDENCIES];
+    uint32_t length = node_vm_list_length(list);
+    if (definition->status != JS_MODULE_STATUS_UNLINKED)
+        return true;
+    for (int i = 0; i < definition->req_module_entries_count; i++) {
+        JSReqModuleEntry *request = &definition->req_module_entries[i];
+        if (i < length) {
+            request->module = node_vm_definition(node_vm_module_of(ctx->rt, JS_VALUE_GET_OBJ(list)->u.array.u.values[i]));
+            continue;
+        }
+        const char *specifier = JS_AtomToCString(ctx, request->module_name);
+        if (specifier) {
+            size_t size = strlen(specifier) + 40;
+            char *message = js_malloc(ctx, size);
+            if (message) {
+                snprintf(message, size, "request for '%s' is not in cache", specifier);
+                JS_Throw(ctx, lk_error_with_code(ctx, "ERR_VM_MODULE_LINK_FAILURE", message));
+            }
+            js_free(ctx, message);
+        }
+        JS_FreeCString(ctx, specifier);
+        return false;
+    }
+    return true;
+}
+
+/// Keeps a module as long as its namespace: one that is exported again as a namespace is made at the first read.
+static bool node_vm_keep_with_namespace(JSContext *ctx, LkInstance *instance)
+{
+    NodeVmRuntime *state = node_vm_runtime(ctx->rt);
+    JSValueConst namespace = node_vm_definition(instance)->module_ns;
+    JSAtom mark = node_vm_mark(ctx, &state->import_mark, "vmCode");
+    if (!JS_IsObject(namespace) || !JS_IsUndefined(node_vm_attached(namespace, mark)))
+        return true;
+    return node_vm_attach(ctx, namespace, mark, lk_instance_wrapper(instance));
+}
+
+static bool node_vm_make_exported_namespaces(JSContext *ctx, LkInstance *instance)
+{
+    JSContext *realm = node_vm_module_realm(ctx, instance);
+    JSModuleDef *definition = node_vm_definition(instance);
+    JSValueConst list = instance->slots[NODE_VM_MODULE_DEPENDENCIES];
+    for (int i = 0; i < definition->export_entries_count; i++) {
+        JSExportEntry *entry = &definition->export_entries[i];
+        if (entry->export_type != JS_EXPORT_TYPE_INDIRECT || entry->local_name != JS_ATOM__star_)
+            continue;
+        LkInstance *source = node_vm_module_of(ctx->rt, JS_VALUE_GET_OBJ(list)->u.array.u.values[entry->u.req_module_idx]);
+        JSValue namespace = JS_GetModuleNamespace(realm, node_vm_definition(source));
+        JS_FreeValue(ctx, namespace);
+        if (JS_IsException(namespace) || !node_vm_keep_with_namespace(ctx, source))
+            return false;
+    }
+    return node_vm_keep_with_namespace(ctx, instance);
+}
+
+/// Links a graph whose modules all know what they import. On failure those that did not link start over with a new definition,
+/// so that they can be linked with other modules.
+static bool node_vm_link_graph(JSContext *ctx, LkInstance *root)
+{
+    JSContext *realm = node_vm_module_realm(ctx, root);
+    NodeVmGraph graph;
+    if (!node_vm_graph_walk(ctx, root, &graph))
+        return false;
+    bool is_linked = true;
+    for (size_t i = 0; is_linked && i < graph.length; i++)
+        is_linked = node_vm_module_wire(ctx, graph.modules[i]);
+    bool has_begun = is_linked;
+    for (size_t i = 0; is_linked && i < graph.length; i++) {
+        JSModuleDef *definition = node_vm_definition(graph.modules[i]);
+        if (!definition->func_created && !definition->init_func)
+            is_linked = js_create_module_bytecode_function(realm, definition) >= 0;
+        definition->func_created |= is_linked;
+    }
+    is_linked = is_linked && js_link_module(realm, node_vm_definition(root)) >= 0;
+    for (size_t i = 0; is_linked && i < graph.length; i++) {
+        NodeVmModule *module = node_vm_module(graph.modules[i]);
+        if (module->status == NODE_VM_UNLINKED && node_vm_definition(graph.modules[i])->status >= JS_MODULE_STATUS_LINKED)
+            module->status = NODE_VM_LINKED;
+        is_linked = node_vm_make_exported_namespaces(ctx, graph.modules[i]);
+    }
+    if (!is_linked && has_begun && !JSC__JSGlobalObject__hasPendingTerminationException(ctx)) {
+        JSValue error = JS_GetException(ctx);
+        for (size_t i = 0; i < graph.length; i++)
+            if (node_vm_definition(graph.modules[i])->status == JS_MODULE_STATUS_UNLINKED && !node_vm_module_compile(ctx, graph.modules[i]))
+                JSGlobalObject__clearExceptionExceptTermination(ctx);
+        JS_Throw(ctx, error);
+    }
+    node_vm_graph_free(&graph);
+    return is_linked;
+}
+
+/// Runs the steps of a synthetic module.
+static int node_vm_run_steps(JSContext *ctx, JSModuleDef *definition)
+{
+    LkInstance *instance = node_vm_module_of(ctx->rt, definition->private_value);
+    JSRuntime *rt = ctx->rt;
+    JSValue previous = JS_GetAsyncContext(rt);
+    JS_SetAsyncContext(rt, js_dup(instance->slots[NODE_VM_MODULE_ASYNC_CONTEXT]));
+    JSValue result = JS_Call(ctx, instance->slots[NODE_VM_MODULE_STEPS], instance->slots[NODE_VM_MODULE_WRAPPER], 0, NULL);
+    JS_SetAsyncContext(rt, previous);
+    JS_FreeValue(ctx, result);
+    return JS_IsException(result) ? -1 : 0;
+}
+
+/// Lets go of a module that ended after its `evaluate()` returned.
+static JSValue node_vm_module_settled(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    LkInstance *instance = node_vm_module_of(ctx->rt, data[0]);
+    NodeVmRealm *realm = node_vm_realm(node_vm_module_realm(ctx, instance));
+    node_vm_reconcile(ctx, instance);
+    JS_FreeValue(ctx, js_map_delete(ctx, realm->waiting, 1, data, MAGIC_SET));
+    return JS_UNDEFINED;
+}
+
+/// The engine only knows the definition of a module that waits, so the realm keeps the module until it ends.
+static bool node_vm_keep_while_waiting(JSContext *ctx, LkInstance *instance, JSValueConst promise)
+{
+    JSContext *owner = node_vm_module_realm(ctx, instance);
+    NodeVmRealm *realm = node_vm_realm(owner);
+    if (JS_IsUndefined(realm->waiting)) {
+        realm->waiting = js_map_constructor(owner, JS_UNDEFINED, 0, NULL, MAGIC_SET);
+        if (JS_IsException(realm->waiting)) {
+            realm->waiting = JS_UNDEFINED;
+            return false;
+        }
+    }
+    JSValue wrapper = lk_instance_wrapper(instance);
+    JSValue added = js_map_set(owner, realm->waiting, 1, vc(&wrapper), MAGIC_SET);
+    JSValue handler = JS_NewCFunctionData(owner, node_vm_module_settled, 1, 0, 1, vc(&wrapper));
+    JSValueConst handlers[] = { handler, handler };
+    JSValueConst nowhere[] = { JS_UNDEFINED, JS_UNDEFINED };
+    bool was_handled = JS_VALUE_GET_OBJ(promise)->u.promise_data->is_handled;
+    bool waits = !JS_IsException(added) && !JS_IsException(handler) && perform_promise_then(owner, promise, handlers, nowhere) >= 0;
+    JS_VALUE_GET_OBJ(promise)->u.promise_data->is_handled = was_handled;
+    JS_FreeValue(ctx, added);
+    JS_FreeValue(ctx, handler);
+    JS_FreeValue(ctx, wrapper);
+    return waits;
+}
+
+typedef struct NodeVmSuspended {
+    JSModuleDef *definition;
+    JSModuleDef *cycle_root;
+} NodeVmSuspended;
+
+/// Evaluates a linked graph and gives the promise of its root. A module of it that is running already, further down on the
+/// stack, counts as done for the engine meanwhile.
+static JSValue node_vm_evaluate_graph(JSContext *ctx, LkInstance *root)
+{
+    JSContext *realm = node_vm_module_realm(ctx, root);
+    NodeVmGraph graph;
+    if (!node_vm_graph_walk(ctx, root, &graph))
+        return JS_EXCEPTION;
+    NodeVmSuspended *suspended = js_malloc(ctx, sizeof(*suspended) * graph.length);
+    size_t suspended_length = 0;
+    bool is_ready = suspended != NULL;
+    for (size_t i = 0; is_ready && i < graph.length; i++) {
+        NodeVmModule *module = node_vm_module(graph.modules[i]);
+        JSModuleDef *definition = node_vm_definition(graph.modules[i]);
+        if (definition->status == JS_MODULE_STATUS_EVALUATING) {
+            suspended[suspended_length++] = (NodeVmSuspended){ definition, definition->cycle_root };
+        } else if (module->status == NODE_VM_LINKED) {
+            module->status = NODE_VM_EVALUATING;
+            is_ready = node_vm_initialize_meta(ctx, graph.modules[i]);
+        }
+    }
+    JSValue promise = JS_EXCEPTION;
+    if (is_ready) {
+        for (size_t i = 0; i < suspended_length; i++) {
+            suspended[i].definition->status = JS_MODULE_STATUS_EVALUATED;
+            suspended[i].definition->cycle_root = suspended[i].definition;
+        }
+        promise = js_evaluate_module(realm, node_vm_definition(root));
+        for (size_t i = 0; i < suspended_length; i++) {
+            suspended[i].definition->status = JS_MODULE_STATUS_EVALUATING;
+            suspended[i].definition->cycle_root = suspended[i].cycle_root;
+        }
+    }
+    for (size_t i = 0; i < graph.length; i++) {
+        NodeVmModule *module = node_vm_module(graph.modules[i]);
+        if (module->status == NODE_VM_EVALUATING && node_vm_definition(graph.modules[i])->status == JS_MODULE_STATUS_LINKED)
+            module->status = NODE_VM_LINKED;
+        node_vm_reconcile(ctx, graph.modules[i]);
+    }
+    js_free(ctx, suspended);
+    node_vm_graph_free(&graph);
+    return promise;
+}
+
+/// The promise of a context with its own queue would run what the caller hangs on it in that queue, so a settled one is
+/// replaced by one of the caller.
+static JSValue node_vm_promise_for_caller(JSContext *ctx, JSValue promise)
+{
+    JSPromiseStateEnum state = JS_PromiseState(ctx, promise);
+    if (state == JS_PROMISE_PENDING)
+        return promise;
+    JSValue result = JS_PromiseResult(ctx, promise);
+    js_promise_set_handled(ctx, promise);
+    JS_FreeValue(ctx, promise);
+    JSValue copy = JS_NewSettledPromise(ctx, state == JS_PROMISE_REJECTED, result);
+    JS_FreeValue(ctx, result);
+    return copy;
+}
+
+static LkValue node_vm_module_fail(JSContext *ctx, LkInstance *instance)
+{
+    if (JSC__JSGlobalObject__hasPendingTerminationException(ctx))
+        return LK_EMPTY;
+    JSValue error = JS_GetException(ctx);
+    node_vm_module(instance)->status = NODE_VM_ERRORED;
+    node_vm_module_put(ctx, instance, NODE_VM_MODULE_ERROR, js_dup(error));
+    JS_Throw(ctx, error);
+    return LK_EMPTY;
+}
+
+static LkValue node_vm_module_evaluate(JSContext *ctx, LkInstance *instance, const NodeVmOptions *options)
+{
+    NodeVmModule *module = node_vm_module(instance);
+    JSContext *realm = node_vm_module_realm(ctx, instance);
+    bool has_own_queue = node_vm_realm(realm)->has_own_queue;
+    node_vm_reconcile(ctx, instance);
+    if (module->status == NODE_VM_ERRORED) {
+        JS_Throw(ctx, js_dup(instance->slots[NODE_VM_MODULE_ERROR]));
+        return LK_EMPTY;
+    }
+    if (module->status != NODE_VM_LINKED && module->status != NODE_VM_EVALUATED)
+        return node_vm_throw_status(ctx, "Module must be linked, evaluated or errored before evaluating");
+    bool is_again = module->status == NODE_VM_EVALUATED;
+    if (is_again && !has_own_queue)
+        return lk_own(ctx, js_dup(instance->slots[NODE_VM_MODULE_RESULT]));
+    node_vm_hook(realm);
+    NodeVmRun run;
+    node_vm_run_begin(ctx->rt, &run, options);
+    LkValue result = is_again ? LK_UNDEFINED : node_vm_returned(ctx, node_vm_evaluate_graph(ctx, instance));
+    if (result != LK_EMPTY && has_own_queue) {
+        node_vm_run_own_jobs(realm);
+        if (JS_HasException(ctx))
+            result = LK_EMPTY;
+    }
+    if (node_vm_run_finish(realm, &run))
+        result = LK_EMPTY;
+    if (result == LK_EMPTY)
+        return node_vm_module_fail(ctx, instance);
+    if (is_again)
+        return lk_own(ctx, js_dup(instance->slots[NODE_VM_MODULE_RESULT]));
+    node_vm_reconcile(ctx, instance);
+    JSValueConst promise = lk_decode(result);
+    if (module->status == NODE_VM_ERRORED) {
+        js_promise_set_handled(ctx, promise);
+        JS_Throw(ctx, js_dup(instance->slots[NODE_VM_MODULE_ERROR]));
+        return LK_EMPTY;
+    }
+    if (module->status == NODE_VM_EVALUATING && !node_vm_keep_while_waiting(ctx, instance, promise))
+        return LK_EMPTY;
+    if (has_own_queue)
+        result = node_vm_returned(ctx, node_vm_promise_for_caller(ctx, lk_dup(result)));
+    if (result != LK_EMPTY)
+        node_vm_module_put(ctx, instance, NODE_VM_MODULE_RESULT, lk_dup(result));
+    return result;
+}
+
+static LkInstance *node_vm_this_module(JSContext *ctx, const LkCallFrame *frame, const char *message)
+{
+    LkInstance *instance = node_vm_module_of(ctx->rt, lk_decode(frame->this_value));
+    if (!instance)
+        JS_ThrowTypeError(ctx, "This function must be called on a %s", message);
+    return instance;
+}
+
+#define NODE_VM_THIS_MODULE(instance)                                                                               \
+    LkInstance *instance = node_vm_this_module(ctx, frame, "SourceTextModule or SyntheticModule");                  \
+    if (!instance)                                                                                                  \
+        return LK_EMPTY;
+
+static LkInstance *node_vm_this_source_module(JSContext *ctx, const LkCallFrame *frame, bool is_synthetic)
+{
+    const char *name = is_synthetic ? "SyntheticModule" : "SourceTextModule";
+    LkInstance *instance = node_vm_this_module(ctx, frame, name);
+    if (!instance || node_vm_module(instance)->is_synthetic == is_synthetic)
+        return instance;
+    JS_ThrowTypeError(ctx, "This function must be called on a %s", name);
+    return NULL;
+}
+
+static LkValue node_vm_module_identifier(JSContext *ctx, LkCallFrame *frame)
+{
+    NODE_VM_THIS_MODULE(instance)
+    return lk_own(ctx, js_dup(instance->slots[NODE_VM_MODULE_IDENTIFIER]));
+}
+
+static LkValue node_vm_module_status_code(JSContext *ctx, LkCallFrame *frame)
+{
+    NODE_VM_THIS_MODULE(instance)
+    node_vm_reconcile(ctx, instance);
+    return lk_peek(js_int32(node_vm_module(instance)->status));
+}
+
+static LkValue node_vm_module_status(JSContext *ctx, LkCallFrame *frame)
+{
+    static const char *const names[] = { "unlinked", "linking", "linked", "evaluating", "evaluated", "errored" };
+    NODE_VM_THIS_MODULE(instance)
+    node_vm_reconcile(ctx, instance);
+    return node_vm_text(ctx, names[node_vm_module(instance)->status]);
+}
+
+static LkValue node_vm_module_namespace(JSContext *ctx, LkCallFrame *frame)
+{
+    NODE_VM_THIS_MODULE(instance)
+    if (node_vm_definition(instance)->status < JS_MODULE_STATUS_LINKED)
+        return node_vm_throw_status(ctx, "Module status must not be unlinked or linking");
+    LkValue namespace = node_vm_returned(ctx, JS_GetModuleNamespace(node_vm_module_realm(ctx, instance), node_vm_definition(instance)));
+    return namespace != LK_EMPTY && node_vm_keep_with_namespace(ctx, instance) ? namespace : LK_EMPTY;
+}
+
+static LkValue node_vm_module_error(JSContext *ctx, LkCallFrame *frame)
+{
+    NODE_VM_THIS_MODULE(instance)
+    node_vm_reconcile(ctx, instance);
+    if (node_vm_module(instance)->status != NODE_VM_ERRORED)
+        return node_vm_throw_status(ctx, "Module status must be errored");
+    return lk_own(ctx, js_dup(instance->slots[NODE_VM_MODULE_ERROR]));
+}
+
+static LkValue node_vm_module_instantiate(JSContext *ctx, LkCallFrame *frame)
+{
+    NODE_VM_THIS_MODULE(instance)
+    NodeVmModule *module = node_vm_module(instance);
+    if (module->is_synthetic) {
+        if (module->status >= NODE_VM_LINKED)
+            return node_vm_throw_status(ctx, "Cannot reinstantiate a SyntheticModule");
+        JSContext *realm = node_vm_module_realm(ctx, instance);
+        JSModuleDef *definition = node_vm_definition(instance);
+        if (js_create_module_function(realm, definition) < 0 || js_link_module(realm, definition) < 0)
+            return LK_EMPTY;
+        module->status = NODE_VM_LINKED;
+        return LK_UNDEFINED;
+    }
+    if (!module->is_link_called) {
+        JS_Throw(ctx, lk_error_with_code(ctx, "ERR_VM_MODULE_LINK_FAILURE", "module is not linked"));
+        return LK_EMPTY;
+    }
+    return node_vm_link_graph(ctx, instance) ? LK_UNDEFINED : LK_EMPTY;
+}
+
+static LkValue node_vm_module_run(JSContext *ctx, LkCallFrame *frame)
+{
+    NodeVmOptions options;
+    node_vm_options_init(&options);
+    JSValueConst timeout = node_vm_argument(frame, 0);
+    JSValueConst breaks = node_vm_argument(frame, 1);
+    double milliseconds = 0;
+    if (JS_IsNumber(timeout))
+        JS_ToFloat64(ctx, &milliseconds, timeout);
+    options.has_timeout = milliseconds >= 1 && milliseconds <= UINT32_MAX;
+    options.timeout = options.has_timeout ? (int64_t)milliseconds : 0;
+    options.breaks_on_sigint = JS_IsBool(breaks) && JS_VALUE_GET_BOOL(breaks);
+    NODE_VM_THIS_MODULE(instance)
+    return node_vm_module_evaluate(ctx, instance, &options);
+}
+
+/// The requests of a module, in the order of the source. Two of the same specifier and attributes are one.
+static JSValue node_vm_module_new_requests(JSContext *ctx, const JSModuleDef *definition)
+{
+    JSValue list = JS_NewArray(ctx);
+    for (int i = 0; !JS_IsException(list) && i < definition->req_module_entries_count; i++) {
+        const JSReqModuleEntry *entry = &definition->req_module_entries[i];
+        JSValue request = JS_NewObject(ctx);
+        JSValue attributes = JS_NewObject(ctx);
+        bool is_made = !JS_IsException(request) && !JS_IsException(attributes)
+            && (!JS_IsObject(entry->attributes) || JS_CopyDataProperties(ctx, attributes, entry->attributes, JS_UNDEFINED, true) >= 0)
+            && node_vm_put(ctx, request, "specifier", JS_AtomToString(ctx, entry->module_name))
+            && node_vm_put(ctx, request, "attributes", js_dup(attributes))
+            && node_vm_put(ctx, request, "phase", JS_NewString(ctx, "evaluation"));
+        JS_FreeValue(ctx, attributes);
+        if (is_made)
+            is_made = JS_DefinePropertyValueUint32(ctx, list, i, request, JS_PROP_C_W_E) >= 0;
+        else
+            JS_FreeValue(ctx, request);
+        if (!is_made) {
+            JS_FreeValue(ctx, list);
+            return JS_EXCEPTION;
+        }
+    }
+    return list;
+}
+
+static LkValue node_vm_module_requests(JSContext *ctx, LkCallFrame *frame)
+{
+    NODE_VM_THIS_MODULE(instance)
+    if (JS_IsUndefined(instance->slots[NODE_VM_MODULE_REQUESTS])) {
+        JSValue list = node_vm_module_new_requests(ctx, node_vm_definition(instance));
+        if (JS_IsException(list))
+            return LK_EMPTY;
+        node_vm_module_put(ctx, instance, NODE_VM_MODULE_REQUESTS, list);
+    }
+    return lk_own(ctx, js_dup(instance->slots[NODE_VM_MODULE_REQUESTS]));
+}
+
+static LkValue node_vm_module_link(JSContext *ctx, LkCallFrame *frame)
+{
+    JSValueConst specifiers = node_vm_argument(frame, 0);
+    JSValueConst modules = node_vm_argument(frame, 1);
+    if (!JS_IsArray(specifiers) || !JS_IsArray(modules)) {
+        JS_ThrowTypeError(ctx, "Argument %s to Module.Module must be an instance of Array", JS_IsArray(specifiers) ? "2 ('moduleNatives')" : "1 ('specifiers')");
+        return LK_EMPTY;
+    }
+    LkInstance *instance = node_vm_this_source_module(ctx, frame, false);
+    if (!instance)
+        return LK_EMPTY;
+    uint32_t length, modules_length;
+    if (js_get_length32(ctx, &length, specifiers) || js_get_length32(ctx, &modules_length, modules))
+        return LK_EMPTY;
+    if (length != modules_length)
+        return node_vm_throw_value(ctx, "moduleNatives", lk_peek(modules), "must have the same length as \"specifiers\"");
+    NodeVmModule *module = node_vm_module(instance);
+    if (module->status != NODE_VM_UNLINKED)
+        return node_vm_throw_status(ctx, "Module must be unlinked before linking");
+    LkValue list = node_vm_returned(ctx, js_allocate_fast_array(ctx, length));
+    JSValue *items = list != LK_EMPTY && length ? JS_VALUE_GET_OBJ(lk_decode(list))->u.array.u.values : NULL;
+    for (uint32_t i = 0; list != LK_EMPTY && i < length; i++) {
+        LkValue specifier = node_vm_returned(ctx, JS_GetPropertyUint32(ctx, specifiers, i));
+        LkValue dependency = node_vm_returned(ctx, JS_GetPropertyUint32(ctx, modules, i));
+        if (specifier == LK_EMPTY || dependency == LK_EMPTY)
+            return LK_EMPTY;
+        if (!JS_IsString(lk_decode(specifier))) {
+            node_vm_throw_type(ctx, "specifiers", "Array<string>", lk_decode(specifier));
+            return LK_EMPTY;
+        }
+        if (!node_vm_module_of(ctx->rt, lk_decode(dependency)))
+            return node_vm_throw_with(ctx, LK_ERR_INVALID_THIS, "Module", LK_UNDEFINED, LK_UNDEFINED);
+        items[i] = lk_dup(dependency);
+    }
+    if (list == LK_EMPTY)
+        return LK_EMPTY;
+    node_vm_module_put(ctx, instance, NODE_VM_MODULE_DEPENDENCIES, lk_dup(list));
+    module->is_link_called = true;
+    return LK_UNDEFINED;
+}
+
+/// The bytecode of a module is that of its function, which `import` and `export` do not change.
+static LkValue node_vm_module_create_cached_data(JSContext *ctx, LkCallFrame *frame)
+{
+    LkInstance *instance = node_vm_this_source_module(ctx, frame, false);
+    if (!instance)
+        return LK_EMPTY;
+    if (JS_IsUndefined(instance->slots[NODE_VM_MODULE_CACHED_DATA])) {
+        LkInstance *code = lk_instance_of(instance->slots[NODE_VM_MODULE_CODE], node_vm_runtime(ctx->rt)->code_class);
+        size_t length;
+        JSFunctionBytecode *function = node_vm_module_bytecode(node_vm_definition(instance));
+        uint8_t *bytecode = node_vm_serialize(ctx, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, function), &length);
+        JSValue buffer = bytecode ? node_vm_new_cached_data(ctx, bytecode, length, code->slots[NODE_VM_CODE_TEXT]) : JS_EXCEPTION;
+        js_free(ctx, bytecode);
+        if (JS_IsException(buffer))
+            return LK_EMPTY;
+        node_vm_module_put(ctx, instance, NODE_VM_MODULE_CACHED_DATA, buffer);
+    }
+    return lk_own(ctx, js_dup(instance->slots[NODE_VM_MODULE_CACHED_DATA]));
+}
+
+static void node_vm_throw_unknown_export(JSContext *ctx, JSValueConst name)
+{
+    const char *text = JS_ToCString(ctx, name);
+    if (text)
+        JS_ThrowReferenceError(ctx, "Export '%s' is not defined in module", text);
+    JS_FreeCString(ctx, text);
+}
+
+static LkValue node_vm_module_set_export(JSContext *ctx, LkCallFrame *frame)
+{
+    LkInstance *instance = node_vm_this_source_module(ctx, frame, true);
+    if (!instance)
+        return LK_EMPTY;
+    JSValueConst name = node_vm_argument(frame, 0);
+    if (!JS_IsString(name)) {
+        node_vm_throw_type(ctx, "name", "string", name);
+        return LK_EMPTY;
+    }
+    if (node_vm_module(instance)->status < NODE_VM_LINKED)
+        return node_vm_throw_status(ctx, "SyntheticModule must be linked before exports can be set");
+    JSAtom atom = JS_ValueToAtom(ctx, name);
+    JSExportEntry *entry = atom == JS_ATOM_NULL ? NULL : find_export_entry(ctx, node_vm_definition(instance), atom);
+    if (entry)
+        set_value(ctx, entry->u.local.var_ref->pvalue, js_dup(node_vm_argument(frame, 1)));
+    else if (atom != JS_ATOM_NULL)
+        node_vm_throw_unknown_export(ctx, name);
+    JS_FreeAtom(ctx, atom);
+    return entry ? LK_UNDEFINED : LK_EMPTY;
+}
+
+static LkValue node_vm_module_has_top_level_await(JSContext *ctx, LkCallFrame *frame)
+{
+    LkInstance *instance = node_vm_this_source_module(ctx, frame, false);
+    return instance ? lk_bool(node_vm_definition(instance)->has_tla) : LK_EMPTY;
+}
+
+static LkValue node_vm_module_has_async_graph(JSContext *ctx, LkCallFrame *frame)
+{
+    NODE_VM_THIS_MODULE(instance)
+    NodeVmGraph graph;
+    if (!node_vm_graph_walk(ctx, instance, &graph))
+        return LK_EMPTY;
+    bool is_async = false;
+    for (size_t i = 0; !is_async && i < graph.length; i++)
+        is_async = node_vm_definition(graph.modules[i])->has_tla;
+    node_vm_graph_free(&graph);
+    return lk_bool(is_async);
+}
+
+static LkInstance *node_vm_new_module(JSContext *ctx, const LkCallFrame *frame, bool is_synthetic, LkValue *wrapper)
+{
+    NodeVmRuntime *state = node_vm_runtime(ctx->rt);
+    NodeVmModule *native = calloc(1, sizeof(*native));
+    *wrapper = native ? node_vm_returned(ctx, lk_instance_create(ctx, state->module_class, node_vm_realm(ctx)->module_prototype, native)) : LK_EMPTY;
+    if (*wrapper == LK_EMPTY) {
+        free(native);
+        return NULL;
+    }
+    native->is_synthetic = is_synthetic;
+    LkInstance *instance = node_vm_module_of(ctx->rt, lk_decode(*wrapper));
+    instance->slots[NODE_VM_MODULE_IDENTIFIER] = js_dup(node_vm_argument(frame, 0));
+    instance->slots[NODE_VM_MODULE_CONTEXT] = js_dup(node_vm_argument(frame, 1));
+    return instance;
+}
+
+static LkValue node_vm_new_synthetic_module(JSContext *ctx, LkCallFrame *frame)
+{
+    LkValue wrapper;
+    LkInstance *instance = node_vm_new_module(ctx, frame, true, &wrapper);
+    if (!instance)
+        return LK_EMPTY;
+    JSValueConst names = node_vm_argument(frame, 2);
+    instance->slots[NODE_VM_MODULE_STEPS] = js_dup(node_vm_argument(frame, 3));
+    instance->slots[NODE_VM_MODULE_WRAPPER] = js_dup(node_vm_argument(frame, 4));
+    instance->slots[NODE_VM_MODULE_ASYNC_CONTEXT] = JS_GetAsyncContext(ctx->rt);
+    JSContext *realm = node_vm_module_realm(ctx, instance);
+    JSAtom name = JS_ValueToAtom(ctx, node_vm_argument(frame, 0));
+    JSModuleDef *definition = name == JS_ATOM_NULL ? NULL : js_new_module_def(realm, name);
+    if (!definition)
+        return LK_EMPTY;
+    definition->init_func = node_vm_run_steps;
+    definition->resolved = true;
+    uint32_t length = 0;
+    bool is_made = !js_get_length32(ctx, &length, names);
+    for (uint32_t i = 0; is_made && i < length; i++) {
+        JSValue text = JS_GetPropertyUint32(ctx, names, i);
+        JSAtom export_name = JS_IsString(text) ? JS_ValueToAtom(ctx, text) : JS_ATOM_NULL;
+        if (!JS_IsString(text) && !JS_IsException(text))
+            JS_ThrowTypeError(ctx, "Argument 3 ('exportNames') to Module.Module must be an instance of string[]");
+        JS_FreeValue(ctx, text);
+        is_made = export_name != JS_ATOM_NULL && (find_export_entry(realm, definition, export_name) || add_export_entry2(realm, NULL, definition, JS_ATOM_NULL, export_name, JS_EXPORT_TYPE_LOCAL));
+        JS_FreeAtom(ctx, export_name);
+    }
+    definition->private_value = lk_dup(wrapper);
+    JSValue owner = node_vm_own_definition(realm, definition);
+    if (JS_IsException(owner))
+        return LK_EMPTY;
+    instance->slots[NODE_VM_MODULE_DEFINITION] = owner;
+    return is_made ? wrapper : LK_EMPTY;
+}
+
+static bool node_vm_module_offset(JSContext *ctx, JSValueConst value, const char *name, int *offset)
+{
+    double number;
+    if (!JS_IsNumber(value)) {
+        JS_ThrowTypeError(ctx, "Argument '%s' to Module.Module must be a number", name);
+        return false;
+    }
+    JS_ToFloat64(ctx, &number, value);
+    *offset = number >= INT32_MIN && number <= INT32_MAX ? (int)number : 0;
+    return true;
+}
+
+static LkValue node_vm_new_source_module(JSContext *ctx, LkCallFrame *frame)
+{
+    LkValue wrapper;
+    LkInstance *instance = node_vm_new_module(ctx, frame, false, &wrapper);
+    if (!instance)
+        return LK_EMPTY;
+    NodeVmModule *module = node_vm_module(instance);
+    JSValueConst text = node_vm_argument(frame, 2);
+    JSValueConst cached_data = node_vm_argument(frame, 5);
+    if (!node_vm_module_offset(ctx, node_vm_argument(frame, 3), "lineOffset", &module->line_offset)
+        || !node_vm_module_offset(ctx, node_vm_argument(frame, 4), "columnOffset", &module->column_offset))
+        return LK_EMPTY;
+    if (!JS_IsUndefined(cached_data) && !node_vm_check_cached_data(ctx, cached_data))
+        return LK_EMPTY;
+    instance->slots[NODE_VM_MODULE_INITIALIZE_META] = js_dup(node_vm_argument(frame, 6));
+    instance->slots[NODE_VM_MODULE_WRAPPER] = js_dup(node_vm_argument(frame, 7));
+    JSValue holder = node_vm_new_code(ctx, node_vm_argument(frame, 8), text, 0, 0);
+    if (JS_IsException(holder))
+        return LK_EMPTY;
+    instance->slots[NODE_VM_MODULE_CODE] = holder;
+    node_vm_set_owner(ctx, holder, instance->slots[NODE_VM_MODULE_WRAPPER]);
+    lk_instance_of(holder, node_vm_runtime(ctx->rt)->code_class)->slots[NODE_VM_CODE_MODULE] = lk_dup(wrapper);
+    if (!node_vm_module_compile(ctx, instance))
+        return LK_EMPTY;
+    if (!JS_IsUndefined(cached_data) && !node_vm_accepts_cached_data(ctx, cached_data, text)) {
+        JS_Throw(ctx, lk_error_with_code(ctx, "ERR_VM_MODULE_CACHED_DATA_REJECTED", "cachedData buffer was rejected"));
+        return LK_EMPTY;
+    }
+    return wrapper;
+}
+
+/// Both kinds of modules: a text makes one from a source, a list of names a synthetic one.
+static LkValue node_vm_module_construct(JSContext *ctx, LkCallFrame *frame)
+{
+    JSValueConst kind = node_vm_argument(frame, 2);
+    if (!JS_IsString(node_vm_argument(frame, 0))) {
+        JS_ThrowTypeError(ctx, "Argument 1 ('identifier') to Module.Module must be a string");
+        return LK_EMPTY;
+    }
+    if (JS_IsString(kind))
+        return node_vm_refuses_strings(ctx) ? LK_EMPTY : node_vm_new_source_module(ctx, frame);
+    if (JS_IsArray(kind))
+        return node_vm_new_synthetic_module(ctx, frame);
+    JS_ThrowTypeError(ctx, "Argument 3 ('sourceText or syntheticExportNames') to Module.Module must be a string or array");
+    return LK_EMPTY;
+}
+
+static bool node_vm_make_module_class(JSContext *ctx, NodeVmRealm *realm)
+{
+    static const NodeVmMember members[] = {
+        { "getStatusCode", 0, node_vm_module_status_code },
+        { "getStatus", 0, node_vm_module_status },
+        { "getNamespace", 0, node_vm_module_namespace },
+        { "getError", 0, node_vm_module_error },
+        { "instantiate", 0, node_vm_module_instantiate },
+        { "evaluate", 2, node_vm_module_run },
+        { "getModuleRequests", 0, node_vm_module_requests },
+        { "link", 2, node_vm_module_link },
+        { "createCachedData", 0, node_vm_module_create_cached_data },
+        { "setExport", 2, node_vm_module_set_export },
+        { "createModuleRecord", 0, node_vm_module_requests },
+        { "hasTopLevelAwait", 0, node_vm_module_has_top_level_await },
+        { "hasAsyncGraph", 0, node_vm_module_has_async_graph },
+    };
+    static const NodeVmMember getters[] = { { "identifier", 0, node_vm_module_identifier, true } };
+    realm->module_prototype = JS_NewObject(ctx);
+    realm->module_constructor = lk_new_host_function(ctx, "Module", 1, node_vm_module_construct, true);
+    return !JS_IsException(realm->module_prototype) && !JS_IsException(realm->module_constructor)
+        && node_vm_define_members(ctx, realm->module_prototype, members, countof(members), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE)
+        && node_vm_define_members(ctx, realm->module_prototype, getters, countof(getters), 0)
+        && JS_DefinePropertyValue(ctx, realm->module_constructor, JS_ATOM_prototype, js_dup(realm->module_prototype), 0) >= 0;
+}
+
 void Bun__NodeVM__setNewContextsHaveGC(bool value)
 {
     atomic_store_explicit(&node_vm_new_contexts_have_gc, value, memory_order_relaxed);
@@ -2468,7 +3507,7 @@ LkValue createNodeVMBinding(JSContext *ctx)
     if (JS_IsUndefined(realm->script_constructor)) {
         realm->dont_contextify = JS_NewSymbol(ctx, "vm_dont_contextify", false);
         realm->use_default_loader = JS_NewSymbol(ctx, "vm_use_main_context_default_loader", false);
-        if (JS_IsException(realm->dont_contextify) || JS_IsException(realm->use_default_loader) || !node_vm_make_script_class(ctx, realm))
+        if (JS_IsException(realm->dont_contextify) || JS_IsException(realm->use_default_loader) || !node_vm_make_script_class(ctx, realm) || !node_vm_make_module_class(ctx, realm))
             return LK_EMPTY;
     }
     LkValue binding = node_vm_returned(ctx, JS_NewObject(ctx));
@@ -2476,6 +3515,10 @@ LkValue createNodeVMBinding(JSContext *ctx)
         return LK_EMPTY;
     JSValueConst object = lk_decode(binding);
     bool is_made = node_vm_put(ctx, object, "Script", js_dup(realm->script_constructor))
+        && node_vm_put(ctx, object, "Module", js_dup(realm->module_constructor))
+        && node_vm_put(ctx, object, "kLinked", js_int32(NODE_VM_LINKED))
+        && node_vm_put(ctx, object, "kEvaluated", js_int32(NODE_VM_EVALUATED))
+        && node_vm_put(ctx, object, "kErrored", js_int32(NODE_VM_ERRORED))
         && node_vm_define_members(ctx, object, members, countof(members), JS_PROP_C_W_E)
         && node_vm_put(ctx, object, "DONT_CONTEXTIFY", js_dup(realm->dont_contextify))
         && node_vm_put(ctx, object, "USE_MAIN_CONTEXT_DEFAULT_LOADER", js_dup(realm->use_default_loader));

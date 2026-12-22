@@ -179,6 +179,7 @@ ReadableStream, WritableStream and TransformStream are JavaScript, `src/js/inter
 - Each function of a compiled source has one more constant, an object that no program sees: the callback for `import()`, who asks, and the source text for the arrow in the stack of an error. It lives exactly as long as code from that source. What `eval` and `new Function` compile inherits it.
 - `import()` runs in a job, so `importModuleDynamically` is called a microtask later than in Node. The promise of the import refers to the code that asks.
 - The engine does not tell the hook of a property whether it reads a name (`x`) or a property (`globalThis.x`). `node_vm_is_reading_name` looks at the instruction that runs, because only the name throws a ReferenceError.
+- A module of `vm.Module` is taken out of the list that the engine keeps for each realm, and belongs to an object. So it goes when its importers, its namespace and its code are gone. `import.meta` is found by the name of the module, which therefore ends with `\x01` and a number. `error_file_of` cuts that off.
 - A `timeout` and `breakOnSigint` replace the interrupt handler for the run and ask the one before. The engine asks after some thousand steps, never in the middle of a native wait.
 - The hooks for `import()`, `eval` and promises are set when `node:vm` is loaded.
 

@@ -726,12 +726,29 @@ static BunString error_text_for_rust(JSContext *ctx, JSValueConst v)
     return (BunString){ .tag = LK_BUN_STRING_EMPTY };
 }
 
+static uint32_t error_unit_at(const LkStringView *view, size_t i)
+{
+    return view->is_16_bit ? ((const uint16_t *)view->characters)[i] : ((const uint8_t *)view->characters)[i];
+}
+
+/// The name without what the loader and `node:vm` put behind it, `\x01` and a number, to tell two modules of one name apart.
 static JSValue error_file_of(JSContext *ctx, const ErrorFrame *frame)
 {
     JSFunctionBytecode *code = JS_GetFunctionBytecode(frame->function);
     if (!code || code->filename == JS_ATOM_NULL)
         return js_empty_string(ctx->rt);
     JSValue text = JS_AtomToString(ctx, code->filename);
+    LkStringView view;
+    if (!JS_IsException(text) && lk_view(ctx, text, &view)) {
+        size_t shown = view.length;
+        while (shown && error_unit_at(&view, shown - 1) >= '0' && error_unit_at(&view, shown - 1) <= '9')
+            shown--;
+        if (shown && shown < view.length && error_unit_at(&view, shown - 1) == 1) {
+            JSValue name = js_sub_string(ctx, JS_VALUE_GET_STRING(text), 0, shown - 1);
+            JS_FreeValue(ctx, text);
+            text = name;
+        }
+    }
     if (JS_IsException(text)) {
         error_drop_pending(ctx);
         return js_empty_string(ctx->rt);
@@ -2113,11 +2130,6 @@ LkValue Bun__wrapAbortError(JSContext *ctx, LkValue cause)
     JSValue error = error_put(ctx, options, "cause", lk_dup(cause), JS_PROP_C_W_E) ? error_abort(ctx, JS_UNDEFINED, options) : JS_EXCEPTION;
     JS_FreeValue(ctx, options);
     return lk_own(ctx, error);
-}
-
-static uint32_t error_unit_at(const LkStringView *view, size_t i)
-{
-    return view->is_16_bit ? ((const uint16_t *)view->characters)[i] : ((const uint8_t *)view->characters)[i];
 }
 
 static size_t error_find(const LkStringView *view, const char *text, size_t from, size_t to)

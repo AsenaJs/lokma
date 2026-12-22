@@ -420,6 +420,118 @@ static void imports(void)
     IS("weak.deref()", "undefined");
 }
 
+static const char module_prelude[] =
+    "var { Module, kLinked, kEvaluated, kErrored } = vm;\n"
+    "var source = (text, options = {}) => { var wrapper = { get status() { return this.native.getStatus() }, get namespace() { return this.native.getNamespace() }, get error() { return this.native.getError() } };\n"
+    "  wrapper.native = new Module(options.identifier ?? 'm.js', options.context, text, options.lineOffset ?? 0, options.columnOffset ?? 0, options.cachedData, options.meta, wrapper, options.importer);\n"
+    "  return wrapper };\n"
+    "var synthetic = (names, steps, context) => { var wrapper = { get status() { return this.native.getStatus() } }; wrapper.native = new Module('s', context, names, steps, wrapper); wrapper.native.instantiate(); return wrapper };\n"
+    "var link = (module, ...others) => { module.native.link(module.native.createModuleRecord().map(r => r.specifier), others.map(m => m.native)); return module };\n"
+    "var linked = (module, ...others) => { link(module, ...others).native.instantiate(); return module };\n";
+
+static void modules(void)
+{
+    CHECK(js(module_prelude) != LK_EMPTY);
+    IS("var a = source('export let x = 1; export function up() { x++ }'); a.status", "unlinked");
+    IS("failure(() => a.native.instantiate()).code + failure(() => a.namespace).code + failure(() => a.native.evaluate()).code", "ERR_VM_MODULE_LINK_FAILUREERR_VM_MODULE_STATUSERR_VM_MODULE_STATUS");
+    js("var b = source('import { x, up } from \"a\"; import * as all from \"a\" with { type: \"js\" }; up(); export default x + all.x; export * as again from \"a\"; export * from \"a\"')");
+    IS("text(b.native.createModuleRecord())", "[{\"specifier\":\"a\",\"attributes\":{},\"phase\":\"evaluation\"},{\"specifier\":\"a\",\"attributes\":{\"type\":\"js\"},\"phase\":\"evaluation\"}]");
+    IS("failure(() => link(b)).code", "ERR_INVALID_ARG_VALUE");
+    IS("link(b, a, a); link(a); b.native.instantiate(); a.status + b.status", "linkedlinked");
+    IS("var p = b.native.evaluate(); a.status + b.status + text([b.namespace.default, b.namespace.x, b.namespace.again.x, a.namespace.x])", "evaluatedevaluated[4,2,2,2]");
+    CHECK(holds("p instanceof Promise && b.native.evaluate() === p && Object.prototype.toString.call(b.namespace) === '[object Module]'"));
+    IS("var e = failure(() => source('export %')); e.name", "SyntaxError");
+    js("var bad = linked(source('\\nthrow new Error(\"boom\")', { identifier: 'bad.mjs', lineOffset: 4 }))");
+    IS("var e = failure(() => bad.native.evaluate()); bad.status + e.message + (failure(() => bad.native.evaluate()) === e) + (bad.error === e)", "erroredboomtruetrue");
+    CHECK(holds("e.stack.includes('bad.mjs:6') && !e.stack.includes('\\x01')"));
+    js("var needs = source('import { nothing } from \"a\"')");
+    IS("failure(() => linked(needs, a)).name + needs.status", "SyntaxErrorunlinked");
+    js("var gives = linked(source('export var nothing = 5'))");
+    IS("linked(needs, gives); needs.native.evaluate(); needs.status + gives.status", "evaluatedevaluated");
+    IS("failure(() => needs.native.link([], [])).code", "ERR_VM_MODULE_STATUS");
+    IS("var hole = source('import \"q\"'); failure(() => hole.native.link(['q'], [{}])).code", "ERR_INVALID_THIS");
+    IS("hole.native.link([], []); failure(() => hole.native.instantiate()).message", "request for 'q' is not in cache");
+    IS("failure(() => Module.prototype.getStatus.call({})).message", "This function must be called on a SourceTextModule or SyntheticModule");
+}
+
+static void module_cycles(void)
+{
+    js("var one = source('import { two } from \"two\"; export var one = 1; export var seen = () => two'), two = source('import { one } from \"one\"; export var two = 2; export var early = one')");
+    js("link(one, two); link(two, one); one.native.instantiate(); one.native.evaluate()");
+    IS("text([one.namespace.seen(), two.namespace.early ?? null, two.status])", "[2,null,\"evaluated\"]");
+    js("var self = source('import * as me from \"self\"; export var v = 1; export var keys = Object.keys(me).join()'); linked(self, self).native.evaluate()");
+    IS("self.namespace.keys", "keys,v");
+    js("var last = linked(source('export var depth = 0')); for (var i = 0; i < 300; i++) { var next = source('import { depth as d } from \"x\"; export var depth = d + 1'); link(next, last); last = next } last.native.instantiate(); last.native.evaluate()");
+    IS("last.namespace.depth", "300");
+}
+
+static void module_contexts(void)
+{
+    js("var c = createContext({ given: 7 }); var m = linked(source('export var v = given; globalThis.set = import.meta.url; export var array = []', { context: c, identifier: 'in.mjs', meta(meta, module) { meta.url = 'u:' + (module === m) } }))");
+    IS("m.native.evaluate(); text([m.namespace.v, c.set, m.namespace.array instanceof Array])", "[7,\"u:true\",false]");
+    js("var plain = linked(source('export var meta = () => import.meta')); plain.native.evaluate(); var same = linked(source('export var meta = () => import.meta', { meta(meta) { meta.mine = 1 } })); same.native.evaluate()");
+    IS("text([plain.namespace.meta(), same.namespace.meta(), plain.namespace.meta() === plain.namespace.meta()])", "[{},{\"mine\":1},true]");
+    IS("var throws = linked(source('import.meta', { meta() { throw 3 } })); failure(() => throws.native.evaluate()) + throws.status", "3errored");
+    IS("var slow = linked(source('for (;;) {}', { context: c })); failure(() => slow.native.evaluate(5)).code + slow.status", "ERR_SCRIPT_EXECUTION_TIMEOUTerrored");
+}
+
+static void synthetic_modules(void)
+{
+    js("var s = synthetic(['a', 'default'], function () { this.native.setExport('a', 5); this.ran = (this.ran ?? 0) + 1 })");
+    IS("s.status", "linked");
+    js("var user = linked(source('import d, { a } from \"s\"; export var got = [a, d]'), s)");
+    IS("user.native.evaluate(); text([user.namespace.got, s.ran, s.status])", "[[5,null],1,\"evaluated\"]");
+    IS("s.native.setExport('a', 6); s.native.getNamespace().a", "6");
+    IS("var e = failure(() => s.native.setExport('b', 6)); e.name + e.message", "ReferenceErrorExport 'b' is not defined in module");
+    IS("failure(() => s.native.link([], [])).message", "This function must be called on a SourceTextModule");
+    IS("var t = synthetic([], () => { throw 9 }); failure(() => t.native.evaluate()) + t.status", "9errored");
+    IS("var over = linked(source('import \"t\"'), t); failure(() => over.native.evaluate()) + over.status", "9errored");
+}
+
+static void waiting_modules(void)
+{
+    js("var release; var gate = new Promise(resolve => release = resolve); var tla = linked(source('export var v = await gate')); var after = linked(source('import { v } from \"tla\"; export var w = v + 1'), tla); var done = []");
+    IS("text([tla.native.hasTopLevelAwait(), after.native.hasTopLevelAwait(), after.native.hasAsyncGraph()])", "[true,false,true]");
+    js("after.native.evaluate().then(() => done.push(after.status, after.namespace.w))");
+    IS("tla.status + after.status", "evaluatingevaluating");
+    js("tla = undefined");
+    collect();
+    js("release(4)");
+    jobs();
+    IS("text(done)", "[\"evaluated\",5]");
+    js("var weak; (() => { var gone = linked(source('export var f = () => import.meta; export var r = await Promise.reject(1)')); weak = new WeakRef(gone); gone.native.evaluate().catch(e => done.push(e)) })()");
+    collect();
+    jobs();
+    js("failure(() => { throw 2 })");
+    collect();
+    IS("text(done) + weak.deref()", "[\"evaluated\",5,1]undefined");
+    js("var kept; (() => { var gone = linked(source('export var f = () => import.meta')); gone.native.evaluate(); weak = new WeakRef(gone); kept = gone.namespace.f })()");
+    jobs();
+    collect();
+    IS("typeof kept() + typeof weak.deref()", "objectobject");
+    js("kept = undefined");
+    jobs();
+    collect();
+    IS("weak.deref()", "undefined");
+}
+
+static void module_imports_and_cache(void)
+{
+    js("var out = []; var target = linked(source('export var here = 1')); target.native.evaluate()");
+    js("var m = linked(source('export var got = import(\"t\")', { importer: (specifier, owner) => { out.push(specifier, owner === m); return target } })); m.native.evaluate(); m.namespace.got.then(ns => out.push(ns === target.namespace))");
+    js("var n = linked(source('export var got = import(\"t\")', { importer: () => ({ no: 'module' }) })); n.native.evaluate(); n.namespace.got.catch(e => out.push(e.code))");
+    js("runInThisContext('import(\"t\")', { importModuleDynamically: async () => target }).then(ns => out.push(ns.here))");
+    js("runInThisContext('import(\"t\")', { importModuleDynamically: () => bad }).catch(e => out.push(e.message))");
+    js("runInThisContext('import(\"t\")', { importModuleDynamically: () => hole }).catch(e => out.push(e.code))");
+    jobs();
+    IS("text(out.sort())", "[1,\"ERR_VM_MODULE_NOT_MODULE\",\"ERR_VM_MODULE_STATUS\",\"boom\",\"t\",true,true]");
+    js("var d = source('export var q = 1').native.createCachedData()");
+    CHECK(holds("source('export var q = 1', { cachedData: d }).status === 'unlinked'"));
+    IS("failure(() => source('export var q = 2', { cachedData: d })).code", "ERR_VM_MODULE_CACHED_DATA_REJECTED");
+    js("var c = createContext({ order: [] }, { microtaskMode: 'afterEvaluate' }); var own = linked(source('Promise.resolve().then(() => order.push(1)); order.push(0)', { context: c })); var p = own.native.evaluate()");
+    IS("text(c.order) + (p instanceof Promise)", "[0,1]true");
+}
+
 static void garbage(void)
 {
     Bun__NodeVM__setNewContextsHaveGC(true);
@@ -434,4 +546,5 @@ static void garbage(void)
 
 RUN_TESTS({ "setup", setup }, { "names", names }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "time limits", time_limits }, { "own queue", own_queue },
-    { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "garbage", garbage })
+    { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },
+    { "module contexts", module_contexts }, { "synthetic modules", synthetic_modules }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "garbage", garbage })
