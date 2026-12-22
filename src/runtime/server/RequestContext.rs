@@ -6,7 +6,7 @@ use bun_collections::HiveSlot;
 use bun_core::String as BunString;
 use bun_http_types::Method::Method;
 use bun_jsc::bindgen::{JsLocal, JsScope};
-use bun_jsc::{JsCell, JsClass as _, WrapperGuard};
+use bun_jsc::{JsCell, JsClass as _, UnrootedValue, WrapperGuard};
 use bun_ptr::{
     AliasableBox, AnyRefCounted, CellExt as _, OptionCellExt as _, RefPtr, VecCellExt as _,
 };
@@ -154,7 +154,7 @@ pub(crate) struct RequestContext<const SSL_ENABLED: bool, const MUX: bool> {
     /// reaction keeps the cell alive, and the cell's destructor clears this
     /// field before the value can dangle. `on_abort` reclaims the ref through
     /// it so an aborted request is torn down without waiting for GC.
-    promise_cell: Cell<JSValue>,
+    promise_cell: UnrootedValue,
     // TODO: support builtin compression
 }
 
@@ -819,7 +819,7 @@ impl<const SSL_ENABLED: bool, const MUX: bool> RequestContext<SSL_ENABLED, MUX> 
     /// must stop pointing at the dying cell now. A plain field write, safe
     /// during sweep.
     pub(crate) fn promise_cell_collected(&self) {
-        self.promise_cell.set(JSValue::ZERO);
+        self.promise_cell.clear_collected();
     }
 
     /// Once the response is detached or ended, the promise this context
@@ -829,7 +829,7 @@ impl<const SSL_ENABLED: bool, const MUX: bool> RequestContext<SSL_ENABLED, MUX> 
     /// and no-op. A no-op when no claim is outstanding (the common case on
     /// paths reached from a settle reaction, which already cleared the field).
     pub(crate) fn reclaim_promise_cell(&self) {
-        let cell = self.promise_cell.replace(JSValue::ZERO);
+        let cell = self.promise_cell.take();
         if cell.is_empty() {
             return;
         }
@@ -1277,7 +1277,7 @@ impl<const SSL_ENABLED: bool, const MUX: bool> RequestContext<SSL_ENABLED, MUX> 
             response_buf_owned: Cell::new(Vec::new()),
             deferred_request: Cell::new(None),
             deferred_error: Cell::new(None),
-            promise_cell: Cell::new(JSValue::ZERO),
+            promise_cell: UnrootedValue::new(JSValue::ZERO),
         });
 
         ctx_log!("create<d> ({:p})<r>", this.as_ptr());
