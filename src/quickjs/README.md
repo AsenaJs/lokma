@@ -9,7 +9,7 @@
 | `glue/<unit>.c` | The C functions that Rust calls, one file per unit. `strong.c` is the example |
 | `bindgen.h` | What the generated bindings call, on top of `lokma.h`. `glue/bindgen.c` implements it |
 | `tests/<unit>.c` | The tests of a unit, on `harness.h` |
-| `lokma.c`, `units.h` | One translation unit out of all of the above |
+| `lokma.c` | One translation unit out of all of the above. It includes `units.h`, which the build writes from the files in `glue/` |
 
 ## Values
 
