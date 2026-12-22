@@ -1,4 +1,5 @@
-//! <https://url.spec.whatwg.org/#host-parsing>
+//! <https://url.spec.whatwg.org/#host-parsing>, with the results of `WTF::URLParser`.
+//! Derived from WebKit's `URLParser.cpp`, Copyright (C) 2016-2024 Apple Inc. (BSD-2-Clause, LICENSE.md).
 
 use std::io::Write as _;
 

@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { isQuickjsOnly } from "../../scripts/build/js-modules.ts";
 import { cap, readdirRecursive, resolveSyncOrNull } from "./helpers.ts";
 
 export function idToEnumName(id: string) {
@@ -10,9 +11,6 @@ export function idToEnumName(id: string) {
     .map(x => (["jsc", "ffi", "vm", "tls", "os", "ws", "fs", "dns"].includes(x) ? x.toUpperCase() : cap(x)))
     .join("");
 }
-
-/** The modules that stand in for C++ on JavaScriptCore: only a build with quickjs-ng has them. */
-export const isQuickjsOnly = (module: string) => module.startsWith("internal/webstreams/");
 
 /** With JavaScriptCore the modules that only compiled programs have get an id, with quickjs-ng those of `isQuickjsOnly`. */
 export function createInternalModuleRegistry(basedir: string, { isQuickjs = false } = {}) {
