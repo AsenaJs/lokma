@@ -399,6 +399,10 @@ LkValue lk_builtin_module(JSContext *realm, uint32_t id)
     char name[32];
     snprintf(name, sizeof(name), "builtin%u", id);
     JSValue loaded = JS_GetPropertyStr(realm, realm->global_obj, name);
+    if (JS_IsUndefined(loaded) && id >= lk_builtin_module_count) {
+        loaded = lk_dup(lk_native_modules[id - lk_builtin_module_count].create(realm));
+        JS_SetPropertyStr(realm, realm->global_obj, name, js_dup(loaded));
+    }
     if (JS_IsUndefined(loaded)) {
         const char *text = lk_builtin_modules[id].text;
         JSValue compiled = JS_Eval(realm, text, strlen(text), name, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
