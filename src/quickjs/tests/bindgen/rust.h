@@ -791,12 +791,14 @@ RUST(readNativePromiseContext, void *context)
 }
 
 const size_t Bun__Bindgen__TestToken__structSize = sizeof(TestToken);
-static _Thread_local LkValue object_of_last_token;
+static _Thread_local LkValue object_of_last_token, last_token_died_as;
 
 /// The first word of the cell is the object that it was.
 void Bun__Bindgen__TestTokenClass__finalize(void *payload)
 {
-    object_of_last_token = *(LkValue *)(void *)((char *)payload - bindgen_class_TestToken.payload_offset);
+    char *cell = (char *)payload - bindgen_class_TestToken.payload_offset;
+    object_of_last_token = *(LkValue *)(void *)cell;
+    last_token_died_as = ((const LkInstance *)(const void *)(cell - offsetof(LkInstance, wrapper)))->died_as;
 }
 LkValue Bun__Bindgen__TestTokenPrototypeGetter__id(JSContext *realm, LkValue self) { return rust_number(PAYLOAD(TestToken, self)->id); }
 RUST(makeToken, uint32_t id) { return CREATE(TestToken, LK_EMPTY, { id }); }

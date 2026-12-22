@@ -77,10 +77,14 @@ function splitRow(table: string, line: string) {
   return { key, value, names: list.split("|"), length, intrinsic, unreadable };
 }
 
-/** The C name of a function: `Bun::Bindgen::Generated::Blob::jsSlice` is `bindgen_Blob_jsSlice`, as bindgen-emit-c.ts has it. */
+/**
+ * The C name of a function, as bindgen-emit-c.ts has it: `Bun::Bindgen::Generated::Blob::jsSlice` is `bindgen_Blob_jsSlice`.
+ * The getter of a constructor, `get<Name>Constructor`, has no namespace.
+ */
 function cNameOf(name: string): string {
   const [, namespace, member] = /^&?Bun::Bindgen::Generated::(\w+)::(\w+)$/.exec(name) ?? [];
-  return namespace ? `bindgen_${namespace}_${member}` : name.replace(/^&?(?:\w+::)*/, "");
+  if (!namespace) return name.replace(/^&?(?:\w+::)*/, "");
+  return /^get\w+Constructor$/.test(member!) ? member! : `bindgen_${namespace}_${member}`;
 }
 
 /** The same row as a property that unit `vm` makes at the first read (`lk_lazy_define`). */

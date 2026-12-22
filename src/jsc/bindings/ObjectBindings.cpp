@@ -231,6 +231,27 @@ extern "C" PropertyNameArray* JSC__JSObject__ownKeys(JSObject* object, JSGlobalO
     return found.releaseData().leakRef();
 }
 
+extern "C" PropertyNameArray* JSC__JSObject__ownEnumerableKeys(JSObject* object, JSGlobalObject* globalObject, bool onlyNonIndex)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    PropertyNameArrayBuilder found(vm, PropertyNameMode::StringsAndSymbols, PrivateSymbolMode::Exclude);
+    if (onlyNonIndex)
+        object->getOwnNonIndexPropertyNames(globalObject, found, DontEnumPropertiesMode::Exclude);
+    else
+        object->methodTable()->getOwnPropertyNames(object, globalObject, found, DontEnumPropertiesMode::Exclude);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    return found.releaseData().leakRef();
+}
+
+extern "C" EncodedJSValue JSC__JSObject__getByIdentifier(JSObject* object, JSGlobalObject* globalObject, const Identifier& name)
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    JSValue value = object->get(globalObject, name);
+    RETURN_IF_EXCEPTION(scope, {});
+    return JSValue::encode(value);
+}
+
 static bool findOwnEnumerable(JSObject* object, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
 {
     return object->methodTable()->getOwnPropertySlot(object, globalObject, name, slot) && !(slot.attributes() & PropertyAttribute::DontEnum);

@@ -7,10 +7,7 @@ bool JSBuffer__isBuffer(JSContext *ctx, LkValue value);
 uint8_t Blob__sharedView(LkValue value, const uint8_t **data, size_t *length);
 void Blob__ref(void *blob);
 void Blob__deref(void *blob);
-struct BufferNative;
 void JSC__ArrayBuffer__deref(struct BufferNative *buffer);
-/// The native buffer behind an ArrayBuffer, with a reference that is the caller's: a unit `buffer` export.
-struct BufferNative *lk_array_buffer_ref(JSContext *ctx, LkValue array_buffer);
 /// The function of src/js/builtins with that name: a unit `builtins` export.
 LkValue lk_builtin_function(JSContext *ctx, const char *name);
 LkValue lk_private_symbol(JSRuntime *rt, unsigned name);
@@ -2036,6 +2033,8 @@ static JSContext *bindgen_function_realm(JSContext *ctx, LkValue function)
 {
     if (bindgen_has_class(function, lk_runtime(ctx)->host_function_class))
         return ((LkHostFunctionData *)bindgen_object(function)->u.opaque)->realm;
+    if (bindgen_has_class(function, bindgen_runtime_state(ctx->rt)->live_constructor_class))
+        return ((BindgenLiveConstructor *)bindgen_object(function)->u.opaque)->realm;
     return JS_GetFunctionRealm(ctx, lk_decode(function));
 }
 

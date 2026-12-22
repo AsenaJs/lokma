@@ -1,5 +1,5 @@
-use crate::JSValue;
 use crate::bindgen::{JsCellClass, JsHeap, JsLocal, Maybe};
+use crate::{JSType, JSValue};
 
 bun_opaque::opaque_handle! {
     pub struct JSWebAssemblyModule;
@@ -42,6 +42,14 @@ unsafe extern "C" {
     ) -> Maybe<'a, JSWebAssemblyMemory>;
     safe fn JSC__SharedArrayBufferContents__byteLength(memory: &RawSharedWasmMemory) -> usize;
     fn JSC__SharedArrayBufferContents__deref(memory: *mut RawSharedWasmMemory);
+}
+
+/// The type of the cell tells it, as for the classes in `bindgen/cells.rs`.
+unsafe impl JsCellClass for JSWebAssemblyModule {
+    #[inline]
+    fn is_instance(value: JSValue) -> bool {
+        value.js_type() == JSType::WebAssemblyModule
+    }
 }
 
 // SAFETY: C++ asks the class of the cell.

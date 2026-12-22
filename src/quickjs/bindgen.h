@@ -442,4 +442,9 @@ LkValue bindgen_create_function(JSContext *ctx, const char *name, int length, Lk
 /// An object with those functions, or `call` with them.
 LkValue bindgen_create_namespace(JSContext *ctx, const BindgenProperty *functions, uint32_t count, const char *name, const BindgenProperty *call);
 
+struct BufferNative;
+/// The native buffer behind an ArrayBuffer, with a reference that is the caller's: a unit `buffer` export.
+/// It shares the bytes with JavaScript and holds the ArrayBuffer.
+struct BufferNative *lk_array_buffer_ref(JSContext *ctx, LkValue array_buffer);
+
 #endif

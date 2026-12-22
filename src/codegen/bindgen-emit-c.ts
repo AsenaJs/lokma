@@ -855,8 +855,6 @@ const hostFunctionSymbol = (fn: FunctionDefinition) =>
 /** What makes the object of a namespace, and what gives the constructor of a class: `LkValue f(JSContext *)`. */
 export const namespaceCreator = (namespace: NamespaceDefinition) =>
   `bindgen_${namespace.functions[0].origin!.namespace}_${namespaceCreatorName(namespace)}`;
-export const constructorGetter = (type: ClassType) =>
-  `bindgen_${type.origin!.namespace}_${constructorGetterName(type)}`;
 
 const hostFunctionPrototype = (name: string) => `LkValue ${name}(JSContext *ctx, LkCallFrame *frame)`;
 
@@ -1590,7 +1588,7 @@ bool ${symbolName(type, "hasOriginalIterator")}(LkValue object)
   }${
     type.construct
       ? `
-LkValue ${constructorGetter(type)}(JSContext *ctx)
+LkValue ${constructorGetterName(type)}(JSContext *ctx)
 {
     return bindgen_constructor(ctx, &${self});
 }
@@ -1741,7 +1739,7 @@ ${classes.map(type => `extern const BindgenClass ${classVariable(type)};\n`).joi
       "",
     )}${file.namespaces.map(namespace => `LkValue ${namespaceCreator(namespace)}(JSContext *ctx);\n`).join("")}${classes
     .filter(type => type.construct)
-    .map(type => `LkValue ${constructorGetter(type)}(JSContext *ctx);\n`)
+    .map(type => `LkValue ${constructorGetterName(type)}(JSContext *ctx);\n`)
     .join("")}${classes.map(memberFunctionPrototypes).join("")}${file.natives.map(nativePrototypes).join("")}
 #endif
 `;
@@ -1782,6 +1780,8 @@ ${usesPrivateNames ? `#include "builtins.h"\n` : ""}${[...headers].map(header =>
 }
 
 export function cTables(tables: Tables): string {
+  const names = tables.classes.map(constructorGetterName);
+  assert(new Set(names).size === names.length, "two classes have one name, which their constructor getter in C has");
   const array = (type: string, name: string, items: readonly string[]) =>
     `${type} ${name}[] = {\n${(items.length > 0 ? items : ["0"]).map(item => `    ${item},\n`).join("")}};\n`;
   return `${banner(null)}${includes}

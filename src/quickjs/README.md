@@ -37,6 +37,7 @@ There is one engine instance per thread. Its end closes every scope that is stil
 `src/codegen/bindgen.ts --engine=quickjs` writes `Generated<Namespace>.c` and `.h` for each `*.bind.ts`, and `GeneratedBindings+Tables.c` for all of them. The Rust that it writes is the one for JavaScriptCore, but for how a method finds its struct (`bindgen::address_in_object`). The C sees `lokma.h`, `bindgen.h` and the names of the private symbols in `builtins.h`, and is compiled apart from the engine.
 
 - A function of a schema is `bindgen_<Namespace>_js<Name>`, or its `export` name. `js2native_bindgen_<file>_<name>` is what `$bindgen` gives.
+- The constructor of a class is `get<Name>Constructor`, the name that `glue/vm.c` calls. Every `static` name starts with `bindgen_<Namespace>_`, so all generated files can be one translation unit.
 - An instance is one block: the `LkInstance`, the internal fields, then the struct, or the pointer to it for a `refCounted` class. The generated Rust counts its offsets from `Bun__Bindgen__cellMemory`. The first word there is the handle of the object, and stays when the object is gone.
 - Where JavaScriptCore passes a `Structure*`, the prototype is passed. `LK_EMPTY` is the one of the class.
 - The ids of the classes are a block in each engine instance, taken at the first use, so an index means the same class in every thread.
@@ -44,6 +45,7 @@ There is one engine instance per thread. Its end closes every scope that is stil
 - `ignoresAssignment` shows a setter in the property descriptor. The engine has no accessor without a setter that takes an assignment in silence.
 
 `src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table.
+
 ## Bun's own modules
 
 `src/js` is written for a parser that only JavaScriptCore has. `bundle-modules.ts --engine=quickjs` turns it into plain JavaScript and writes two files into the codegen directory: `lokma_builtin_texts.c` (the texts) and `lokma_builtin_natives.c` (what `$bindgen`, `$cpp`, `$newCppFunction` and the native modules name). They are compiled on their own, with `src/quickjs` as an include directory. `builtins.h` declares both, `glue/builtins.c` loads them. The generator needs no file of WebKit. It reads its lists from `builtins.h`:
@@ -60,6 +62,7 @@ A name that is in none of them stops the generator. What `src/js` reads from `$n
 - The numbers of `$makeErrorWithCode` are those of `ErrorCode.ts`, those of `$inherits` the order of `js_classes.ts`. `lk_native_module_<name>` and the symbols of `lokma_builtin_natives.c` return `LK_EMPTY` with an exception pending when they fail.
 - A Proxy hides private names from its traps, as in JavaScriptCore. `glue/builtins.c` replaces the methods of the class for that, the engine is not patched.
 - A function of `src/js` prints `[native code]`. A class, an async function and a generator print their text, because `util.inspect` looks at how it begins.
+
 ## What Rust does
 
 `bun_jsc` calls C for almost everything. Where it reads JavaScriptCore's memory itself, `cfg(bun_engine_quickjs)` has another form of the same function.
@@ -86,6 +89,16 @@ Generated Rust finds the native part and the fields of an object by their offset
 - `Bun__Bindgen__cellMemory(object)` returns a block that belongs to the object. What is at `offset` in the cell is at `offset` in the block: the payload, or the pointer of a `refCounted` class. The first word is the handle of the object. It stays there when the object dies, because a finalizer compares it.
 - `Bun__Bindgen__internalField(object, offset)` returns the field, held by the scope, or `LK_EMPTY`. `Bun__Bindgen__setInternalField` with `LK_EMPTY` clears it.
 - The handle and the block have different addresses. Generated Rust that adds an offset to `this` has to go through `bindgen::address_in_object`.
+
+## Errors
+
+`glue/error.c` has them. `lk_error_install` prepares every realm before the first script runs in it.
+
+- The engine hands every new error and every throw to `error_on_backtrace`. It keeps the functions and positions. `stack`, `line`, `column` and `sourceURL` are own properties that are computed when one of them is read, as with JavaScriptCore.
+- An exception that Rust takes is a cell, as `JSC::Exception` is: the thrown value and the frames of the throw. A program must never see the cell. `lk_exception_value` gives the value, and gives any other value back as it is.
+- The termination is one error object that `catch` and `finally` do not see. `JSC__VM__notifyNeedTermination` may be called on any thread. The interrupt handler of the engine belongs to it: who needs the handler for a while puts the previous one back.
+- C code makes an error with a code through `lk_error_with_code`.
+
 ## Jobs, rejections and async context
 
 `glue/promise.c` owns them, `glue/promise.h` is what other units call.
@@ -102,6 +115,15 @@ Generated Rust finds the native part and the fields of an object by their offset
 
 Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
 
+## Structured clone
+
+`src/jsc/webcore/structured_clone/` is the same code for both engines: it writes the same bytes and asks the engine through the functions of the units.
+
+- `markAsUncloneable` and `markAsUntransferable` add a property under a private symbol to the object itself (`glue/structured_clone.c`). It is not enumerable, so the shape says that the object is not plain and the quick copies leave it alone. The property goes in without `JS_DefineProperty`: a proxy would see it, a frozen object would refuse it.
+- A string is told from others by its handle. The characters that Rust gets are a copy whose address the next string can have.
+- Each loop over members has a scope per item. What is needed longer is in a `MarkedList`, and the result of a read leaves through the scope of `Deserializer::run`.
+- There is no `WebAssembly`, so its attachments do not exist under `cfg(bun_engine_quickjs)`.
+
 ## Tests
 
 ```sh
@@ -112,6 +134,7 @@ src/quickjs/tests/run.sh <unit>           # address and undefined behaviour, the
 A test with a folder `tests/<unit>/` has it on the include path. Its `prepare.ts` runs first and writes files to include.
 
 `tests/bindgen.c` runs `test/internal/bindgen.test.ts` as it is, on the generated C and on `src/jsc/bindgen_test.rs` written in C. `tests/bindgen/not-applicable.ts` lists the cases that need more than the engine.
+
 ```sh
 bun src/quickjs/tests/builtins/run.ts     # compiles every module of src/js, runs some of them, compares with the stock bun
 ```
@@ -125,3 +148,5 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0001-async-context.patch` | `AsyncLocalStorage`: promise reactions and jobs carry the context of the moment they were made |
 | `0002-exotic-global.patch` | `node:vm`: a global object that asks the sandbox first |
 | `0003-stripped-source.patch` | A class or function whose source was stripped prints as `class A { [bytecode] }`, not as native code. AsenaJS and other libraries take `[native code]` for a built-in. Bytecode read with `JS_READ_OBJ_BUILTIN` keeps printing as native code, for the engine's and Bun's own modules |
+| `0004-host-backtrace.patch` | The host gets the frames of an error and of a throw, without a limit of 64. Properties that the host makes when they are read first, and that may run JavaScript. An interrupt handler may throw its own error |
+| `0005-columns.patch` | Columns count UTF-16 units from 1, as source maps do. They counted bytes, and from 0 on the first line of a file |

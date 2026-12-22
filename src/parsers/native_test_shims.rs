@@ -1,13 +1,6 @@
 //! Native symbols normally provided by Bun's C++ side, shimmed for this crate's
 //! `cargo test` / `cargo bench` binaries. Never compiled into the real build.
 
-#[unsafe(no_mangle)]
-extern "C" fn Bun__StackCheck__getMaxStack() -> *mut core::ffi::c_void {
-    let probe: u8 = 0;
-    let approx_sp = (&raw const probe) as usize;
-    (approx_sp.saturating_sub(512 * 1024)) as *mut core::ffi::c_void
-}
-
 #[bun_core::define_linked(bun_alloc)]
 fn __bun_crash_handler_out_of_memory() -> ! {
     panic!("out of memory");

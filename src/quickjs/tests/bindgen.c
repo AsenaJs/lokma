@@ -258,6 +258,7 @@ static void rust_reaches_the_cell(void)
     lk_scope_close(runtime, mark);
     lk_settle(runtime, runtime->length);
     CHECK(object_of_last_token == token);
+    CHECK(last_token_died_as == token);
 }
 
 static void a_field_holds_its_value(void)
@@ -344,6 +345,19 @@ static void a_live_property_is_like_one_of_bun(void)
     lk_scope_close(runtime, mark);
 }
 
+static void a_live_constructor_has_a_realm(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    JSContext *other = lk_context_create(rt, NULL);
+    give("Bare", lk_own(ctx, bindgen_new_live_constructor(other, &bindgen_class_Blob)));
+    give("Blob", bindgen_constructor(ctx, &bindgen_class_Blob));
+    give("ofOther", bindgen_prototype(other, &bindgen_class_Blob));
+    CHECK(holds("Object.getPrototypeOf(Reflect.construct(Blob, [new Uint8Array(1)], Bare)) === ofOther"));
+    js("Bare = ofOther = undefined");
+    lk_scope_close(runtime, mark);
+    lk_context_destroy(other);
+}
+
 static int interrupt(JSContext *realm, void *stops)
 {
     return *(bool *)stops;
@@ -411,6 +425,7 @@ static int run_shard(int index)
         { "when a script has to stop", when_a_script_has_to_stop },
         { "a property table in C", a_property_table_in_c },
         { "a live property is like one of Bun", a_live_property_is_like_one_of_bun },
+        { "a live constructor has a realm", a_live_constructor_has_a_realm },
         { "every thread has the classes", every_thread_has_the_classes },
     };
     int failed = run_tests(tests, index == 0 ? countof(tests) : 1, (void *)0x1234567890ull);
