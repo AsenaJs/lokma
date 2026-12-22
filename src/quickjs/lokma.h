@@ -106,6 +106,7 @@ struct LkInstance {
     const LkClass *class_info;
     LkInstance *next_dead;
     LkValue wrapper;
+    LkValue died_as;
     JSValue slots[];
 };
 

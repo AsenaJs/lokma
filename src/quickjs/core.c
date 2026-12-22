@@ -276,6 +276,7 @@ static void lk_instance_finalizer(JSRuntime *rt, JSValueConst v)
     if (!instance)
         return;
     LkRuntime *runtime = lk_runtime_of(rt);
+    instance->died_as = instance->wrapper;
     instance->wrapper = LK_EMPTY;
     for (uint32_t i = 0; i < instance->class_info->slots; i++)
         JS_FreeValueRT(rt, instance->slots[i]);

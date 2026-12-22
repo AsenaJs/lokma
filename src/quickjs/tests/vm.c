@@ -1,0 +1,1174 @@
+#include "harness.h"
+#include "../glue/strong.c"
+#include "../glue/vm.c"
+
+#include <pthread.h>
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+typedef struct DomContext {
+    JSContext *realm;
+    uint32_t identifier;
+    int references;
+    bool is_terminating;
+    bool is_stopped;
+} DomContext;
+
+static _Atomic int dom_contexts;
+static _Atomic uint32_t next_identifier = 100;
+static _Thread_local JSContext *default_global;
+static _Thread_local char calls[1024];
+static _Thread_local LkValue seen[8];
+static _Thread_local int makings;
+
+bool isBunTest;
+const char *Bun__userAgent = "Bun/1.2.3";
+
+static void note(const char *format, ...)
+{
+    va_list arguments;
+    size_t length = strlen(calls);
+    va_start(arguments, format);
+    vsnprintf(calls + length, sizeof(calls) - length, format, arguments);
+    va_end(arguments);
+}
+
+static bool noted(const char *expected)
+{
+    bool is_same = !strcmp(calls, expected);
+    if (!is_same)
+        printf("     noted: %s\n", calls);
+    calls[0] = 0;
+    return is_same;
+}
+
+static const char *text_of(JSContext *ctx, LkValue value)
+{
+    static _Thread_local char text[256];
+    const char *characters = JS_ToCString(ctx, lk_decode(value));
+    snprintf(text, sizeof(text), "%s", characters ? characters : "?");
+    JS_FreeCString(ctx, characters);
+    return text;
+}
+
+void *Bun__getVM(void)
+{
+    return (void *)0x1234567890ull;
+}
+
+void Bun__setDefaultGlobalObject(JSContext *ctx)
+{
+    default_global = ctx;
+}
+
+void Bun__StackCheck__initialize(void)
+{
+}
+
+void *Bun__StackCheck__getMaxStack(void)
+{
+    pthread_attr_t attributes;
+    void *lowest = NULL;
+    size_t size;
+    pthread_getattr_np(pthread_self(), &attributes);
+    pthread_attr_getstack(&attributes, &lowest, &size);
+    pthread_attr_destroy(&attributes);
+    return lowest;
+}
+
+void Bun__reportError(JSContext *ctx, LkValue error)
+{
+    note("report(%s)", text_of(ctx, error));
+}
+
+size_t Bun__gc(void *bun_vm, bool sync)
+{
+    note("gc(%d,%d)", bun_vm == Bun__getVM(), sync);
+    return 0;
+}
+
+void Bun__throwInvalidArgType(JSContext *ctx, LkValue value, const char *name, const char *expected)
+{
+    JS_ThrowTypeError(ctx, "The \"%s\" argument must be of type %s", name, expected);
+}
+
+void Bun__Bindgen__DomContextNative__ref(const void *context)
+{
+    ((DomContext *)context)->references++;
+}
+
+void Bun__Bindgen__DomContextNative__deref(const void *context)
+{
+    DomContext *dom = (DomContext *)context;
+    if (--dom->references)
+        return;
+    dom_contexts--;
+    free(dom);
+}
+
+const void *Bun__Bindgen__DomContextNative__createForRealm(JSContext *ctx, uint32_t identifier)
+{
+    DomContext *dom = calloc(1, sizeof(*dom));
+    *dom = (DomContext){ .realm = ctx, .identifier = identifier, .references = 1 };
+    dom_contexts++;
+    return dom;
+}
+
+uint32_t Bun__Bindgen__DomContextNative__giveUpIdentifier(const void *context)
+{
+    DomContext *dom = (DomContext *)context;
+    uint32_t identifier = dom->identifier;
+    dom->identifier = next_identifier++;
+    return identifier;
+}
+
+void Bun__Bindgen__DomContextNative__markTerminating(const void *context)
+{
+    ((DomContext *)context)->is_terminating = true;
+}
+
+void Bun__Bindgen__DomContextNative__prepareForDestruction(JSContext *ctx, const void *context)
+{
+    ((DomContext *)context)->is_stopped = ((DomContext *)context)->realm == ctx;
+}
+
+void Bun__Bindgen__DomContextNative__globalObjectDestroyed(const void *context)
+{
+    ((DomContext *)context)->realm = NULL;
+}
+
+static _Thread_local LkValue *handler;
+
+LkValue Bun__Bindgen__GlobalScopeMemberFunction__onmessage(JSContext *ctx)
+{
+    return handler ? Bun__StrongRef__get(handler) : LK_NULL;
+}
+
+LkValue Bun__Bindgen__GlobalScopeMemberFunction__setOnmessage(JSContext *ctx, LkValue value)
+{
+    if (handler)
+        Bun__StrongRef__delete(handler);
+    handler = JS_IsFunction(ctx, lk_decode(value)) ? Bun__StrongRef__new(ctx, value) : NULL;
+    return LK_UNDEFINED;
+}
+
+LkValue Bun__Bindgen__GlobalScopeMemberFunction__onerror(JSContext *ctx)
+{
+    return LK_NULL;
+}
+
+LkValue Bun__Bindgen__GlobalScopeMemberFunction__setOnerror(JSContext *ctx, LkValue value)
+{
+    JS_ThrowTypeError(ctx, "no onerror");
+    return LK_EMPTY;
+}
+
+static LkValue make_object(JSContext *ctx, const char *kind)
+{
+    makings++;
+    JSValue object = JS_NewObject(ctx);
+    if (JS_IsException(object))
+        return LK_EMPTY;
+    LkValue made = lk_own(ctx, object);
+    JS_DefinePropertyValueStr(ctx, object, "kind", JS_NewString(ctx, kind), JS_PROP_C_W_E);
+    return made;
+}
+
+LkValue Bun__Bindgen__PerformanceMemberFunction__createForRealm(JSContext *ctx)
+{
+    return make_object(ctx, "performance");
+}
+
+LkValue Bun__Bindgen__DOMExceptionMemberFunction__createWithCode(JSContext *ctx, uint8_t code, LkValue message)
+{
+    LkValue error = make_object(ctx, "DOMException");
+    if (error != LK_EMPTY)
+        JS_DefinePropertyValueStr(ctx, lk_decode(error), "name", JS_NewString(ctx, code == 3 ? "InvalidCharacterError" : "?"), JS_PROP_C_W_E);
+    return error;
+}
+
+void Bun__ConsoleObject__messageWithTypeAndLevel(uint32_t type, uint32_t level, JSContext *ctx, const LkValue *values, size_t count)
+{
+    note("message(%u,%u", type, level);
+    for (size_t i = 0; i < count && i < 4; i++)
+        note(",%s", text_of(ctx, values[i]));
+    note(count > 4 ? ",%zu)" : ")", count);
+}
+
+static const char *label_of(const BunString *label)
+{
+    static _Thread_local char text[64];
+    EncodedSlice slice = label->impl.encoded;
+    if (label->tag == LK_BUN_STRING_IMPL)
+        slice = (EncodedSlice){ label->impl.wtf->characters, label->impl.wtf->length };
+    snprintf(text, sizeof(text), "%.*s", label->tag == LK_BUN_STRING_EMPTY ? 0 : (int)slice.len, slice.ptr);
+    return text;
+}
+
+void Bun__ConsoleObject__count(JSContext *ctx, const BunString *label)
+{
+    note("count(%s)", label_of(label));
+}
+
+void Bun__ConsoleObject__countReset(JSContext *ctx, const BunString *label)
+{
+    note("countReset(%s)", label_of(label));
+}
+
+void Bun__ConsoleObject__time(const BunString *label)
+{
+    note("time(%s)", label_of(label));
+}
+
+void Bun__ConsoleObject__timeLog(JSContext *ctx, const BunString *label, const LkValue *values, size_t count)
+{
+    note("timeLog(%s,%zu", label_of(label), count);
+    note(count ? ",%s)" : ")", count ? text_of(ctx, values[0]) : "");
+}
+
+void Bun__ConsoleObject__timeEnd(JSContext *ctx, const BunString *label)
+{
+    note("timeEnd(%s)", label_of(label));
+}
+
+void Bun__ConsoleObject__takeHeapSnapshot(JSContext *ctx)
+{
+    note("snapshot()");
+}
+
+static bool replaces_console;
+
+bool publishConsoleCall(JSContext *ctx, uint32_t *type, uint32_t level, const LkValue *values, size_t count, LkValue *printed, size_t *printed_count)
+{
+    if (count && values[0] == LK_NULL) {
+        JS_ThrowTypeError(ctx, "a subscriber failed");
+        return false;
+    }
+    if (!replaces_console)
+        return false;
+    *type = VM_MESSAGE_LOG;
+    printed[0] = LK_TRUE;
+    *printed_count = 1;
+    return true;
+}
+
+void JSC__VM__notifyNeedTermination(JSRuntime *rt)
+{
+    note("terminate()");
+}
+
+JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message)
+{
+    JSValue error = JS_NewError(ctx);
+    if (JS_IsException(error))
+        return error;
+    JS_DefinePropertyValueStr(ctx, error, "code", JS_NewString(ctx, code), JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(ctx, error, "message", JS_NewString(ctx, message), JS_PROP_C_W_E);
+    return error;
+}
+
+void lk_error_install(JSContext *ctx)
+{
+    note("error;");
+}
+
+void lk_promise_install(JSRuntime *rt)
+{
+    note("promise;");
+}
+
+void lk_report_rejections(JSContext *ctx)
+{
+    note("report rejections;");
+}
+
+size_t lk_hold_rejections(JSRuntime *rt)
+{
+    return 7;
+}
+
+void lk_release_rejections(JSRuntime *rt, size_t mark)
+{
+    note("release %zu;", mark);
+}
+
+bool lk_run_jobs(JSRuntime *rt)
+{
+    JSContext *job;
+    while (JS_ExecutePendingJob(rt, &job) != 0)
+        ;
+    return true;
+}
+
+void lk_discard_jobs(JSContext *ctx)
+{
+    vm_drop_jobs_of(ctx->rt, ctx);
+}
+
+static JSValue run_microtask(JSContext *ctx, int argc, JSValueConst *argv)
+{
+    return JS_Call(ctx, argv[0], JS_UNDEFINED, 0, NULL);
+}
+
+void lk_queue_microtask(JSContext *ctx, LkValue function, uint32_t argc, const LkValue *argv)
+{
+    JSValue job = lk_decode(function);
+    JS_EnqueueJob(ctx, run_microtask, 1, vc(&job));
+}
+
+bool lk_script_is_running(JSRuntime *rt)
+{
+    return rt->current_stack_frame;
+}
+
+void lk_module_install(JSContext *ctx)
+{
+    note("module;");
+}
+
+static bool clearing_fails;
+
+void lk_module_clear(JSContext *ctx)
+{
+    note("clear modules;");
+    if (clearing_fails)
+        JS_ThrowTypeError(ctx, "no");
+}
+
+typedef struct Natives {
+    JSValue object;
+} Natives;
+
+static void natives_mark(JSRuntime *rt, void *state, JS_MarkFunc *mark)
+{
+    JS_MarkValue(rt, ((Natives *)state)->object, mark);
+}
+
+static void natives_release(JSRuntime *rt, void *state)
+{
+    JSValue object = ((Natives *)state)->object;
+    ((Natives *)state)->object = JS_UNDEFINED;
+    JS_FreeValueRT(rt, object);
+}
+
+static const LkStateOps natives_ops = { .size = sizeof(Natives), .mark = natives_mark, .release = natives_release };
+
+static Natives *natives(JSContext *ctx)
+{
+    return lk_state(ctx, LK_UNIT_MISC, &natives_ops);
+}
+
+bool lk_builtins_init(JSContext *ctx)
+{
+    natives(ctx)->object = JS_NewObjectProto(ctx, JS_NULL);
+    return true;
+}
+
+LkValue lk_builtins_natives(JSContext *ctx)
+{
+    return lk_peek(natives(ctx)->object);
+}
+
+static const char *const modules[] = { "node:fs", "bun:sqlite", "internal:util/inspect", "internal:process/pre_execution", "node:worker_threads" };
+static _Thread_local bool modules_fail;
+
+int32_t lk_builtin_module_id(const char *name, size_t length)
+{
+    for (size_t i = 0; i < countof(modules); i++)
+        if (strlen(modules[i]) == length && !memcmp(modules[i], name, length))
+            return i;
+    return -1;
+}
+
+LkValue lk_builtin_module(JSContext *ctx, uint32_t id)
+{
+    note("load(%s)", modules[id]);
+    if (modules_fail) {
+        JS_ThrowTypeError(ctx, "the module failed");
+        return LK_EMPTY;
+    }
+    LkValue exports = make_object(ctx, modules[id]);
+    if (exports != LK_EMPTY && id == 2)
+        JS_DefinePropertyValueStr(ctx, lk_decode(exports), "inspect", JS_Eval(ctx, "(function inspect(){})", 22, "inspect", JS_EVAL_TYPE_GLOBAL), JS_PROP_C_W_E);
+    return exports;
+}
+
+LkValue lk_builtin_function(JSContext *ctx, const char *name)
+{
+    static const struct {
+        const char *name;
+        const char *text;
+    } functions[] = {
+        { "write", "(function(){return 'written'})" },
+        { "asyncIterator", "(function asyncIterator(){})" },
+        { "createConsoleConstructor", "(function(console){const self=this;return function Console(){return self===console}})" },
+        { "stylizeWithNoColor", "(function plain(text){return text})" },
+        { "getStylizeWithColor", "(function(inspect){return function colored(){return inspect.name}})" },
+    };
+    for (size_t i = 0; i < countof(functions); i++)
+        if (!strcmp(functions[i].name, name))
+            return lk_own(ctx, JS_Eval(ctx, functions[i].text, strlen(functions[i].text), name, JS_EVAL_TYPE_GLOBAL));
+    JS_ThrowInternalError(ctx, "no function %s", name);
+    return LK_EMPTY;
+}
+
+void lk_plugins_clear(JSContext *ctx)
+{
+    note("clear plugins;");
+}
+
+void lk_napi_move_environments(JSContext *to, JSContext *from)
+{
+    note("napi;");
+}
+
+void lk_process_share_env(JSContext *to, JSContext *from)
+{
+    note("env;");
+}
+
+static const void *graph_context;
+
+const void *lk_module_graph_context(JSContext *ctx)
+{
+    return graph_context;
+}
+
+static LkValue inspect_function_of_buffer;
+
+bool lk_buffer_is_inspect_function(LkValue value)
+{
+    return value == inspect_function_of_buffer;
+}
+
+LkValue createBunObject(JSContext *ctx)
+{
+    return make_object(ctx, "Bun");
+}
+
+static _Thread_local bool process_fails;
+
+LkValue createProcessObject(JSContext *ctx)
+{
+    if (process_fails) {
+        JS_ThrowTypeError(ctx, "no process");
+        return LK_EMPTY;
+    }
+    JSValue nested = JS_Eval(ctx, "'process' in globalThis && typeof process", 41, "process", JS_EVAL_TYPE_GLOBAL);
+    seen[0] = lk_own(ctx, nested);
+    LkValue process = make_object(ctx, "process");
+    if (process != LK_EMPTY)
+        JS_DefinePropertyValueStr(ctx, lk_decode(process), "stdout", JS_NewString(ctx, "the stdout"), JS_PROP_C_W_E);
+    return process;
+}
+
+LkValue CryptoObject__create(JSContext *ctx)
+{
+    makings++;
+    return lk_own(ctx, JS_Eval(ctx, "new (class Crypto { kind = 'crypto' })", 38, "crypto", JS_EVAL_TYPE_GLOBAL));
+}
+
+LkValue createSubtleCrypto(JSContext *ctx)
+{
+    return make_object(ctx, "subtle");
+}
+
+LkValue createJSDOMFileConstructor(JSContext *ctx)
+{
+    return make_object(ctx, "File");
+}
+
+static LkValue make_class(JSContext *ctx, const char *name)
+{
+    char source[256];
+    makings++;
+    int length = snprintf(source, sizeof(source), "(JSON.classes || (JSON.classes = {})).%s || (JSON.classes.%s = class %s {})", name, name, name);
+    return lk_own(ctx, JS_Eval(ctx, source, length, name, JS_EVAL_TYPE_GLOBAL));
+}
+
+#define F(name, length, function)                               \
+    LkValue function(JSContext *ctx, LkCallFrame *frame)        \
+    {                                                           \
+        return lk_own(ctx, JS_NewString(ctx, "called " #name)); \
+    }
+#define S(name, length, function)
+#define V(name, flags, create)          \
+    LkValue create(JSContext *ctx)      \
+    {                                   \
+        return make_object(ctx, #name); \
+    }
+#define A(name, flags, create)
+#define O(name, flags, object)
+#define C(name, flags)                             \
+    LkValue get##name##Constructor(JSContext *ctx) \
+    {                                              \
+        return make_class(ctx, #name);             \
+    }
+VM_GLOBALS(F, S, V, A, O, C)
+#undef F
+#undef S
+#undef V
+#undef A
+#undef O
+#undef C
+
+static void the_realm_was_set_up_in_order(void)
+{
+    CHECK(noted("promise;error;module;"));
+    CHECK(default_global == ctx);
+    CHECK(JSC__JSGlobalObject__bunVM(ctx) == Bun__getVM() && JSC__JSGlobalObject__vm(ctx) == rt);
+    const DomContext *dom = Bun__Bindgen__DomContextNative__ofRealm(ctx);
+    CHECK(dom->identifier == 1 && dom->realm == ctx);
+    CHECK(Bun__Bindgen__DomContextNative__current(ctx) == dom);
+    graph_context = &graph_context;
+    CHECK(Bun__Bindgen__DomContextNative__current(ctx) == &graph_context);
+    graph_context = NULL;
+    CHECK(!lk_realm_is_for_eval(ctx) && !Bun__Bindgen__DomContextNative__isRealmRetired(ctx));
+}
+
+static void globals_are_made_at_the_first_read(void)
+{
+    CHECK(makings == 0);
+    CHECK(holds("'Blob' in globalThis && !('Blub' in globalThis)"));
+    CHECK(makings == 0);
+    CHECK(holds("typeof Blob === 'function' && Blob.name === 'Blob' && Blob === globalThis.Blob"));
+    CHECK(makings == 1);
+    CHECK(holds("Bun.kind === 'Bun' && Bun === globalThis.Bun && global === globalThis"));
+    CHECK(makings == 2);
+    CHECK(holds("typeof Missing === 'undefined'"));
+    js("Missing");
+    CHECK(threw("ReferenceError"));
+    CHECK(holds("BuildError === BuildMessage && ResolveError === ResolveMessage"));
+    CHECK(holds("Object.create(globalThis).Event === Event"));
+}
+
+static void globals_have_the_attributes_of_bun(void)
+{
+    js("function shape(name, object = globalThis) { const d = Object.getOwnPropertyDescriptor(object, name);"
+       " return d && ('value' in d ? (d.writable ? 'W' : '-') : 'A') + (d.enumerable ? 'E' : '-') + (d.configurable ? 'C' : '-') }");
+    CHECK(holds("shape('fetch') === 'WEC' && shape('URL') === 'W-C' && shape('Bun') === '-E-' && shape('console') === 'W-C'"));
+    CHECK(holds("shape('self') === 'AEC' && shape('onmessage') === 'WEC' && shape('Nothing') === undefined"));
+    CHECK(holds("alert.name === 'alert' && alert.length === 1 && structuredClone.length === 2 && alert() === 'called alert'"));
+    js("new alert()");
+    CHECK(threw("TypeError"));
+    CHECK(holds("Object.prototype.toString.call(globalThis) === '[object Object]' && typeof InternalError === 'undefined'"));
+    CHECK(holds("Object.getOwnPropertySymbols(globalThis).length === 0"));
+}
+
+static void names_keep_their_order(void)
+{
+    CHECK(holds("(keys => ['self', 'addEventListener', 'alert', 'atob', 'fetch', 'process', 'Blob', 'Worker'].every((key, i, all) => !i || keys.indexOf(all[i - 1]) < keys.indexOf(key)))(Object.keys(globalThis))"));
+    CHECK(holds("(names => names.indexOf('Worker') > names.indexOf('fetch') && names.at(-1) === 'onerror' && names.at(-3) === 'console')(Object.getOwnPropertyNames(globalThis))"));
+    CHECK(holds("(keys => !keys.includes('URL') && !keys.includes('console') && keys.includes('Worker') && new Set(keys).size === keys.length)(Object.keys(globalThis))"));
+    CHECK(holds("(() => { let count = 0; for (const key in globalThis) count += key === 'process'; return count === 1 })()"));
+    CHECK(holds("(copy => copy.Worker === Worker && copy.Blob === Blob)({ ...globalThis })"));
+}
+
+static void globals_are_replaced(void)
+{
+    int before = makings;
+    js("globalThis.WebSocket = 5");
+    CHECK(holds("WebSocket === 5 && shape('WebSocket') === 'WEC'"));
+    js("URLPattern = 6");
+    CHECK(holds("URLPattern === 6"));
+    js("Object.defineProperty(globalThis, 'FormData', { value: 7 })");
+    CHECK(holds("FormData === 7 && shape('FormData') === 'WEC'"));
+    js("Object.defineProperty(globalThis, 'Headers', { get() { return 8 }, configurable: true })");
+    CHECK(holds("Headers === 8 && shape('Headers') === 'AEC'"));
+    js("var MessagePort = 9; function MessageEvent() {}");
+    CHECK(holds("MessagePort === 9 && MessageEvent.name === 'MessageEvent'"));
+    CHECK(holds("delete globalThis.CustomEvent && !('CustomEvent' in globalThis) && typeof CustomEvent === 'undefined'"));
+    js("CustomEvent = 1");
+    CHECK(holds("CustomEvent === 1 && delete globalThis.CustomEvent && !('CustomEvent' in globalThis)"));
+    CHECK(makings == before);
+    js("Object.defineProperty(globalThis, 'CloseEvent', { enumerable: false })");
+    CHECK(holds("CloseEvent.name === 'CloseEvent' && shape('CloseEvent') === 'W-C'"));
+    js("'use strict'; Bun = 1");
+    CHECK(threw("TypeError"));
+    js("Object.defineProperty(globalThis, 'Bun', { value: 1 })");
+    CHECK(threw("TypeError"));
+    CHECK(holds("!Reflect.set(globalThis, 'Bun', 1) && !Reflect.deleteProperty(globalThis, 'Bun') && Bun.kind === 'Bun'"));
+    CHECK(holds("(child => { child.ErrorEvent = 3; return child.ErrorEvent === 3 && ErrorEvent.name === 'ErrorEvent' })(Object.create(globalThis))"));
+    CHECK(holds("Reflect.set(globalThis, 'ErrorEvent', 4, shape) && shape.ErrorEvent === 4 && !Reflect.set(globalThis, 'ErrorEvent', 4, 1)"));
+    js("globalThis.fresh = 1; undeclared = 2");
+    CHECK(holds("fresh === 1 && undeclared === 2 && shape('fresh') === 'WEC'"));
+    js("'use strict'; neverDeclared = 1");
+    CHECK(threw("ReferenceError"));
+}
+
+static void a_global_that_fails_is_tried_again(void)
+{
+    process_fails = true;
+    js("process");
+    CHECK(threw("TypeError"));
+    process_fails = false;
+    CHECK(holds("process.kind === 'process'"));
+    give("nested", seen[0]);
+    CHECK(holds("nested === 'undefined'"));
+}
+
+static void handlers_of_the_scope_are_live(void)
+{
+    CHECK(holds("onmessage === null && 'onmessage' in globalThis"));
+    js("onmessage = function hello() {}");
+    CHECK(holds("onmessage.name === 'hello' && Object.getOwnPropertyDescriptor(globalThis, 'onmessage').value === onmessage"));
+    js("Object.defineProperty(globalThis, 'onmessage', { value: 5 })");
+    CHECK(holds("onmessage === null"));
+    js("onerror = 1");
+    CHECK(threw("TypeError"));
+    CHECK(holds("delete globalThis.onerror && !('onerror' in globalThis)"));
+    js("Object.defineProperty(globalThis, 'onmessage', { enumerable: false })");
+    CHECK(holds("onmessage === null && shape('onmessage') === 'W-C'"));
+}
+
+static void self_is_an_accessor(void)
+{
+    CHECK(holds("self === globalThis && Object.getOwnPropertyDescriptor(globalThis, 'self').get.call(1) === globalThis"));
+    js("self = 5");
+    CHECK(holds("self === 5 && shape('self') === 'WEC'"));
+}
+
+static LkValue define_one_more(JSContext *ctx)
+{
+    return lk_own(ctx, JS_Eval(ctx, "lazy.more = 1; lazy.second = 'set'; delete lazy.third; 'made'", 61, "more", JS_EVAL_TYPE_GLOBAL));
+}
+
+static void making_a_property_may_change_the_object(void)
+{
+    static const LkLazyProperty properties[] = {
+        { "first", LK_LAZY_VALUE, VM_CALLABLE, 0, .value = define_one_more },
+        { "second", LK_LAZY_TEXT, VM_CALLABLE, 0, .text = "unused" },
+        { "third", LK_LAZY_TEXT, VM_CALLABLE, 0, .text = "unused" },
+        { "fourth", LK_LAZY_TEXT, 0, 0, .text = "last" },
+    };
+    LkValue lazy = js("globalThis.lazy = { own: 0, second: 'before' }");
+    CHECK(lk_lazy_define(ctx, lk_decode(lazy), properties, countof(properties)) == 0);
+    js("var names = Object.keys(lazy).join()");
+    CHECK(holds("names === 'own,first,second' || names"));
+    CHECK(holds("lazy.first === 'made' && lazy.second === 'set' && lazy.more === 1 && !('third' in lazy) && lazy.fourth === 'last'"));
+    CHECK(holds("Object.isFrozen(Object.freeze(lazy)) && lazy.more === 1 && shape('first', lazy) === '-E-'"));
+    js("lazy = Object.preventExtensions({}); 0");
+    JSValue sealed = JS_GetPropertyStr(ctx, ctx->global_obj, "lazy");
+    CHECK(lk_lazy_define(ctx, sealed, properties + 1, 1) == 0);
+    JS_FreeValue(ctx, sealed);
+    js("'use strict'; lazy.another = 1");
+    CHECK(threw("TypeError"));
+    CHECK(holds("lazy.second === 'unused' && Object.keys(lazy).join() === 'second'"));
+    js("lazy = { __proto__: null }; 0");
+    JSValue orphan = JS_GetPropertyStr(ctx, ctx->global_obj, "lazy");
+    CHECK(lk_lazy_define(ctx, orphan, properties + 1, 1) == 0);
+    JS_FreeValue(ctx, orphan);
+    CHECK(holds("(lazy.another = 1, lazy.another === 1 && lazy.second === 'unused' && lazy.nothing === undefined)"));
+    js("delete globalThis.lazy; delete globalThis.names");
+}
+
+static void natives_do_not_see_what_the_program_does(void)
+{
+    give("$natives", lk_builtins_natives(ctx));
+    js("globalThis.structuredClone = 1");
+    CHECK(holds("typeof $natives.structuredClone === 'function' && $natives.Blob === Blob && $natives.Bun === Bun"));
+    CHECK(holds("$natives.WebSocket.name === 'WebSocket' && $natives.nothing === undefined && !('console' in $natives)"));
+    CHECK(holds("shape('Blob', $natives) === '-E-' && Object.getPrototypeOf($natives) === null"));
+    js("delete globalThis.$natives; delete globalThis.structuredClone");
+}
+
+static void base64(void)
+{
+    CHECK(holds("btoa('a') === 'YQ==' && btoa('ab') === 'YWI=' && btoa('abc') === 'YWJj' && btoa('') === '' && btoa(null) === 'bnVsbA=='"));
+    CHECK(holds("btoa('\\xff') === '/w==' && btoa('\\u0131\\xff'.slice(1)) === '/w=='"));
+    CHECK(holds("btoa('x'.repeat(9000) + 'y'.repeat(9000)).length === 24000"));
+    CHECK(holds("atob('YQ==') === 'a' && atob('YQ') === 'a' && atob(' YQ = = ') === 'a' && atob('YR==') === 'a' && atob('') === ''"));
+    CHECK(holds("atob('/+8=') === '\\xff\\xef' && atob('ab c d') === 'i\\xb7\\x1d' && atob('\\u0131YQ'.slice(1)) === 'a'"));
+    CHECK(holds("['Y', 'YQ=', 'YQ===', 'Y=Q=', '=', '==', 'YWJj=', '\\u0100', '\\xe9'].every(text => { try { atob(text) } catch (error) { return error.name === 'InvalidCharacterError' } })"));
+    js("btoa('\\u0131')");
+    CHECK(threw("InvalidCharacterError"));
+    js("btoa()");
+    CHECK(threw("TypeError"));
+    js("atob()");
+    CHECK(threw("TypeError"));
+    js("atob(Symbol())");
+    CHECK(threw("TypeError"));
+    js("btoa({ toString() { throw new RangeError } })");
+    CHECK(threw("RangeError"));
+}
+
+static void microtasks_and_errors(void)
+{
+    js("var ran = 0; queueMicrotask(() => ran++)");
+    CHECK(holds("ran === 0"));
+    JSC__VM__drainMicrotasks(rt);
+    CHECK(holds("ran === 1 && delete globalThis.ran || true"));
+    js("queueMicrotask(1)");
+    CHECK(threw("TypeError"));
+    js("queueMicrotask()");
+    CHECK(threw("TypeError"));
+    js("reportError()");
+    js("reportError(5)");
+    CHECK(noted("report(5)"));
+    JSC__JSGlobalObject__handleRejectedPromises(ctx);
+    Bun__releaseRejectedPromises(ctx, Bun__holdRejectedPromises(ctx));
+    CHECK(noted("report rejections;release 7;"));
+}
+
+static void navigator_describes_the_machine(void)
+{
+    CHECK(holds("navigator.userAgent === 'Bun/1.2.3' && navigator.platform === 'Linux x86_64' && navigator.hardwareConcurrency > 0"));
+    CHECK(WTF__numberOfProcessorCores() <= sysconf(_SC_NPROCESSORS_ONLN));
+    CHECK(holds("Object.keys(navigator).join() === 'userAgent,platform,hardwareConcurrency' && String(navigator) === '[object Navigator]'"));
+    CHECK(holds("Object.getOwnPropertyDescriptor(navigator, 'platform').get.name === 'get platform' && Object.getPrototypeOf(navigator) === Object.prototype"));
+}
+
+static void crypto_checks_its_receiver(void)
+{
+    CHECK(holds("crypto.kind === 'crypto' && crypto.subtle.kind === 'subtle' && crypto.subtle === crypto.subtle"));
+    js("crypto.subtle = 5");
+    CHECK(holds("crypto.subtle.kind === 'subtle' && shape('subtle', Object.getPrototypeOf(crypto)) === 'AE-'"));
+    CHECK(holds("(d => d.get.name === 'get subtle' && d.set.name === 'set subtle' && d.set.length === 1)(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(crypto), 'subtle'))"));
+    CHECK(holds("(() => { try { Object.getPrototypeOf(crypto).subtle } catch (error) { return error.code === 'ERR_INVALID_THIS' } })()"));
+}
+
+static void objects_of_the_realm_outlive_their_names(void)
+{
+    js("var before = performance; performance = 1");
+    give("found", Zig__GlobalObject__performanceObject(ctx));
+    CHECK(holds("found === before && found.kind === 'performance'"));
+    js("delete globalThis.before; delete globalThis.found");
+}
+
+static void console_calls(void)
+{
+    calls[0] = 0;
+    js("console.log('a', 1); console.warn(); console.error('e'); console.debug(2); console.info(3)");
+    CHECK(noted("message(0,0,a,1)message(0,1)message(0,2,e)message(0,3,2)message(0,4,3)"));
+    js("console.dir(1, 2); console.dirxml(1); console.trace(1); console.group('g'); console.groupCollapsed(); console.groupEnd(); console.clear(1)");
+    CHECK(noted("message(1,0,1,2)message(2,0,1)message(4,0,1)message(5,0,g)message(6,0)message(7,0)message(8,0)"));
+    js("console.assert(); console.assert(1, 'no'); console.assert(0, 'yes', 2)");
+    CHECK(noted("message(9,2)message(9,2,yes,2)"));
+    js("console.table(); console.table(1); console.table([1], ['a']); console.table([1], undefined)");
+    CHECK(noted("message(3,0,1)message(3,0,1,a)message(3,0,1,undefined)"));
+    js("console.table([], null)");
+    CHECK(threw("TypeError"));
+    js("console.table([], {})");
+    CHECK(threw("TypeError"));
+    js("console.count(); console.count(null); console.countReset('x'); console.time(); console.timeLog(); console.timeLog('t', 5, 6); console.timeEnd('')");
+    CHECK(noted("count(default)count(null)countReset(x)time(default)timeLog(default,0)timeLog(t,2,5)timeEnd()"));
+    js("console.count(Symbol())");
+    CHECK(threw("TypeError"));
+    js("console.timeLog({ toString() { throw new RangeError } })");
+    CHECK(threw("RangeError"));
+    js("console.takeHeapSnapshot('x'); console.profile(); console.profileEnd('x'); console.record(1); console.timeStamp()");
+    CHECK(noted("snapshot()"));
+    js("console.profile(Symbol())");
+    CHECK(threw("TypeError"));
+    js("console.log(...Array(400).keys())");
+    CHECK(noted("message(0,0,0,1,2,3,255)"));
+    js("console.log(null)");
+    CHECK(threw("TypeError"));
+    replaces_console = true;
+    js("console.dirxml('taken')");
+    CHECK(noted("message(0,0,true)"));
+    replaces_console = false;
+}
+
+static void console_is_an_object(void)
+{
+    CHECK(holds("Object.keys(console).join() === 'debug,error,log,info,warn,clear,dir,dirxml,table,trace,assert,count,countReset,profile,profileEnd,time,timeLog,timeEnd,timeStamp,takeHeapSnapshot,group,groupCollapsed,groupEnd,record,recordEnd,screenshot,write,Console' || Object.keys(console).join()"));
+    CHECK(holds("String(console) === '[object console]' && shape(Symbol.toStringTag, console) === '--C' && shape('_stdout', console) === 'W-C'"));
+    CHECK(holds("console._stdout === 'the stdout' && console._stderr === undefined && console.write() === 'written'"));
+    CHECK(holds("console.Console() && console.Console === console.Console && console[Symbol.asyncIterator].name === 'asyncIterator'"));
+    CHECK(holds("console.log.name === 'log' && console.log.length === 0 && Reflect.ownKeys(console).slice(-2).every(key => typeof key === 'symbol')"));
+}
+
+static void custom_inspect_functions(void)
+{
+    LkValue function = js("(function (depth, options, inspect) { return [this, depth, options, inspect] })");
+    LkValue receiver = js("'receiver'");
+    calls[0] = 0;
+    give("result", JSC__JSValue__callCustomInspectFunction(ctx, function, receiver, 2, 5, false));
+    CHECK(noted("load(internal:util/inspect)"));
+    CHECK(holds("result[0] == 'receiver' && result[1] === 2 && result[3].name === 'inspect' && result[2].stylize('x') === 'x'"));
+    CHECK(holds("Object.keys(result[2]).join() === 'stylize,depth,colors' && result[2].depth === 5 && result[2].colors === false"));
+    give("result", JSC__JSValue__callCustomInspectFunction(ctx, function, receiver, 2, 5, true));
+    CHECK(holds("result[2].stylize() === 'inspect' && result[2].stylize.name === 'colored' && result[2].colors === true"));
+    CHECK(noted(""));
+    inspect_function_of_buffer = function;
+    give("result", JSC__JSValue__callCustomInspectFunction(ctx, function, receiver, 2, 5, true));
+    CHECK(holds("result[3] === undefined && Object.keys(result[2]).length === 0"));
+    inspect_function_of_buffer = LK_EMPTY;
+    CHECK(JSC__JSValue__callCustomInspectFunction(ctx, js("(() => { throw new RangeError })"), receiver, 0, 0, false) == LK_EMPTY);
+    CHECK(threw("RangeError"));
+    js("delete globalThis.result");
+}
+
+static void modules_become_globals_on_request(void)
+{
+    calls[0] = 0;
+    js("globalThis.fs = 'before'");
+    Bun__ExposeNodeModuleGlobals(ctx);
+    CHECK(noted(""));
+    CHECK(holds("fs.kind === 'node:fs' && sqlite.kind === 'bun:sqlite' && shape('fs') === 'WEC'"));
+    CHECK(noted("load(node:fs)load(bun:sqlite)"));
+    js("fs = 1");
+    CHECK(holds("fs === 1"));
+    js("zlib");
+    CHECK(threw("InternalError"));
+    JSC__JSGlobalObject__addGc(ctx);
+    js("gc()");
+    CHECK(noted("gc(1,1)"));
+    CHECK(holds("shape('gc') === 'W-C'"));
+    Bun__preExecutionBootstrap(ctx);
+    Bun__loadNodeWorkerThreadsModule(ctx);
+    CHECK(noted("load(internal:process/pre_execution)load(node:worker_threads)"));
+    modules_fail = true;
+    Bun__preExecutionBootstrap(ctx);
+    CHECK(noted("load(internal:process/pre_execution)report(TypeError: the module failed)"));
+    Bun__loadNodeWorkerThreadsModule(ctx);
+    CHECK(threw("TypeError"));
+    modules_fail = false;
+}
+
+static LkValue is_entered(JSContext *ctx, LkCallFrame *frame)
+{
+    return lk_bool(JSC__VM__isEntered(ctx->rt) && !JSC__VM__shrinkFootprintNow(ctx->rt));
+}
+
+static void the_engine_knows_whether_script_runs(void)
+{
+    CHECK(!JSC__VM__isEntered(rt) && !JSC__VM__executionForbidden(rt));
+    give("isEntered", lk_own(ctx, lk_new_host_function(ctx, "isEntered", 0, is_entered, false)));
+    CHECK(holds("isEntered()"));
+    js("delete globalThis.isEntered; var ran = false; Promise.resolve().then(() => ran = true)");
+    JSC__VM__getAPILock(rt);
+    JSC__VM__getAPILock(rt);
+    JSC__VM__releaseAPILock(rt);
+    CHECK(holds("!ran"));
+    JSC__VM__releaseAPILock(rt);
+    CHECK(holds("ran"));
+}
+
+static void make_cycle(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    js("(() => { const made = {}; made.itself = made; globalThis.weak = new WeakRef(made) })()");
+    lk_scope_close(runtime, mark);
+}
+
+static void memory_is_collected(void)
+{
+    make_cycle();
+    size_t size = JSC__VM__runGC(rt, true);
+    CHECK(holds("weak.deref() === undefined"));
+    CHECK(size > 0 && JSC__VM__heapSize(rt) >= size && JSC__VM__heapCapacity(rt) >= size);
+    make_cycle();
+    JSC__VM__collectAsync(rt, true);
+    CHECK(holds("weak.deref() === undefined"));
+    make_cycle();
+    JSC__VM__collectAsyncIdle(rt);
+    CHECK(holds("weak.deref() === undefined"));
+    make_cycle();
+    JSC__VM__shrinkFootprint(rt);
+    CHECK(holds("weak.deref() === undefined"));
+    JSC__VM__releaseWeakRefs(rt);
+}
+
+static void native_memory_counts(void)
+{
+    JSC__VM__runGC(rt, true);
+    CHECK(JSC__VM__extraMemorySize(rt) == 0);
+    size_t threshold = JS_GetGCThreshold(rt);
+    size_t size = JSC__VM__heapSize(rt);
+    JSC__VM__reportExtraMemory(rt, 1000);
+    JSC__VM__reportExtraMemoryAllocated(rt, LK_UNDEFINED, 24);
+    CHECK(JSC__VM__extraMemorySize(rt) == 1024 && JSC__VM__heapSize(rt) == size + 1024 && JSC__VM__blockBytesAllocated(rt) == size + 1024);
+    CHECK(JS_GetGCThreshold(rt) == threshold - 1024);
+    make_cycle();
+    JSC__VM__reportExtraMemory(rt, 64u << 20);
+    CHECK(holds("weak.deref() === undefined"));
+    CHECK(JSC__VM__extraMemorySize(rt) == 0 && vm_runtime(rt)->patience == 1);
+    JSC__VM__reportExtraMemory(rt, VM_CYCLE_MINIMUM + 1000);
+    CHECK(JSC__VM__extraMemorySize(rt) > 0);
+    JSC__VM__reportExtraMemory(rt, SIZE_MAX);
+    CHECK(JSC__VM__extraMemorySize(rt) == 0 && vm_runtime(rt)->patience == 2);
+}
+
+static void the_pool_gives_its_memory_back(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    for (int i = 0; i < 5000; i++)
+        lk_own(ctx, JS_NewObject(ctx));
+    lk_scope_close(runtime, mark);
+    CHECK(runtime->capacity >= 5000);
+    CHECK(JSC__VM__shrinkFootprintNow(rt) && runtime->capacity == 256);
+    CHECK(holds("[1, 2, 3].map(x => ({ x })).length === 3"));
+}
+
+static bool asked_while_dead;
+static LkValue its_handle;
+
+static LkValue drops_it(JSContext *ctx, LkCallFrame *frame)
+{
+    js("held = undefined");
+    asked_while_dead = JSC__JSValue__isLiveCell(its_handle);
+    return LK_UNDEFINED;
+}
+
+static void a_dead_object_is_not_live(void)
+{
+    const LkClass *thing = lk_class_register(rt, "Thing", 0, NULL);
+    size_t mark = lk_scope_open(runtime);
+    JSValue instance = lk_instance_create(ctx, thing, JS_NULL, NULL);
+    its_handle = lk_peek(instance);
+    give("held", lk_own(ctx, instance));
+    give("dropsIt", lk_own(ctx, lk_new_host_function(ctx, "dropsIt", 0, drops_it, false)));
+    CHECK(JSC__JSValue__isLiveCell(its_handle) && !JSC__JSValue__isLiveCell(LK_TRUE) && !JSC__JSValue__isLiveCell(js("1.5")));
+    lk_scope_close(runtime, mark);
+    asked_while_dead = true;
+    js("dropsIt()");
+    CHECK(!asked_while_dead);
+    js("delete globalThis.held; delete globalThis.dropsIt");
+}
+
+static void buffers_that_can_shrink(void)
+{
+    CHECK(!JSC__JSValue__canBeFreedWhilePinned(js("new ArrayBuffer(8)")) && !JSC__JSValue__canBeFreedWhilePinned(js("({})")));
+    CHECK(JSC__JSValue__canBeFreedWhilePinned(js("new ArrayBuffer(8, { maxByteLength: 16 })")));
+    CHECK(JSC__JSValue__canBeFreedWhilePinned(js("new Uint8Array(new ArrayBuffer(8, { maxByteLength: 16 }))")));
+    CHECK(JSC__JSValue__canBeFreedWhilePinned(js("new DataView(new ArrayBuffer(8, { maxByteLength: 16 }))")));
+    CHECK(!JSC__JSValue__canBeFreedWhilePinned(js("new SharedArrayBuffer(8)")));
+    CHECK(!JSC__JSValue__canBeFreedWhilePinned(LK_TRUE) && !JSC__JSValue__canBeFreedWhilePinned(js("'text'")));
+}
+
+static void realms_are_found(void)
+{
+    LkValue global = js("globalThis");
+    CHECK(Zig__GlobalObject__fromValue(global) == ctx && !Zig__GlobalObject__fromValue(js("({})")) && !Zig__GlobalObject__fromValue(LK_NULL));
+    CHECK(Zig__GlobalObject__fromReceiver(ctx, LK_UNDEFINED) == ctx && Zig__GlobalObject__fromReceiver(ctx, global) == ctx);
+    CHECK(!Zig__GlobalObject__fromReceiver(ctx, LK_TRUE));
+    CHECK(Zig__GlobalObject__globalScope(ctx) == LK_EMPTY);
+    LkValue scope = js("({ scope: true })");
+    Zig__GlobalObject__setGlobalScope(ctx, scope);
+    JSContext *other = lk_context_create(rt, NULL);
+    CHECK(Zig__GlobalObject__globalScope(other) == scope && lk_realm_default(other) == ctx);
+    CHECK(!Zig__GlobalObject__fromValue(lk_peek(other->global_obj)) && !Zig__GlobalObject__fromReceiver(other, LK_UNDEFINED));
+    CHECK(Bun__Bindgen__DomContextNative__ofRealm(other) == Bun__Bindgen__DomContextNative__ofRealm(ctx));
+    Zig__GlobalObject__setGlobalScope(ctx, js("({})"));
+    CHECK(Zig__GlobalObject__globalScope(ctx) != scope);
+    lk_context_destroy(other);
+    double now = JSC__JSGlobalObject__jsDateNow(ctx);
+    give("now", lk_own(ctx, JS_NewFloat64(ctx, now)));
+    CHECK(holds("Date.now() - now < 60000 && Date.now() >= now && Number.isInteger(now)"));
+}
+
+static void reloading_forgets_modules(void)
+{
+    calls[0] = 0;
+    make_cycle();
+    JSC__JSGlobalObject__reload(ctx);
+    JSC__JSGlobalObject__reload(ctx);
+    CHECK(noted("clear modules;clear modules;"));
+    CHECK(holds("weak.deref() === undefined"));
+    clearing_fails = true;
+    JSC__JSGlobalObject__reload(ctx);
+    CHECK(threw("TypeError"));
+    clearing_fails = false;
+    calls[0] = 0;
+}
+
+static void each_test_file_gets_a_realm(void)
+{
+    const DomContext *dom = Bun__Bindgen__DomContextNative__ofRealm(ctx);
+    size_t mark = lk_scope_open(runtime);
+    js("var leftover = 1; var ran = 0; Promise.resolve().then(() => ran++)");
+    JSContext *derived = lk_context_create(rt, NULL);
+    JSContext *unrelated = lk_context_create(rt, NULL);
+    lk_realm_derive(derived, ctx);
+    Zig__GlobalObject__stopActiveDOMObjectsForTestIsolation(ctx);
+    CHECK(dom->is_stopped);
+    Zig__GlobalObject__retireForTestIsolation(ctx);
+    CHECK(lk_realm_is_retired(ctx) && lk_realm_is_retired(derived) && !lk_realm_is_retired(unrelated));
+    lk_run_jobs(rt);
+    CHECK(holds("ran === 0"));
+    lk_context_destroy(derived);
+    lk_context_destroy(unrelated);
+    lk_scope_close(runtime, mark);
+    JSContext *old = ctx;
+    calls[0] = 0;
+    ctx = Zig__GlobalObject__createForTestIsolation(old);
+    CHECK(noted("error;module;napi;env;clear plugins;clear modules;"));
+    CHECK(ctx != old && default_global == ctx && !lk_realm_is_retired(ctx));
+    const DomContext *next = Bun__Bindgen__DomContextNative__ofRealm(ctx);
+    CHECK(next->identifier == 1 && next->realm == ctx);
+    collect();
+    CHECK(dom_contexts == 1);
+    CHECK(holds("typeof leftover === 'undefined' && Bun.kind === 'Bun'"));
+}
+
+static void the_realm_shuts_down(void)
+{
+    const DomContext *dom = Bun__Bindgen__DomContextNative__ofRealm(ctx);
+    calls[0] = 0;
+    js("var ran = 0; Promise.resolve().then(() => ran++)");
+    Zig__GlobalObject__prepareForDestruction(ctx);
+    CHECK(dom->is_terminating && dom->is_stopped && !JS_IsJobPending(rt));
+    clearing_fails = true;
+    Zig__GlobalObject__forbidExecution(ctx);
+    clearing_fails = false;
+    CHECK(noted("clear modules;terminate()"));
+    CHECK(JSC__VM__executionForbidden(rt) && !JS_HasException(ctx));
+}
+
+static void start(int32_t context_id, bool mini_mode, bool eval_mode)
+{
+    ctx = Zig__GlobalObject__create(context_id, mini_mode, eval_mode, 0);
+    rt = ctx->rt;
+    runtime = lk_runtime_of(rt);
+}
+
+static _Atomic int natives_finalized;
+
+static void count_native(void *native)
+{
+    natives_finalized++;
+}
+
+static LkValue exits(JSContext *ctx, LkCallFrame *frame)
+{
+    Zig__GlobalObject__destructOnExit(ctx);
+    pthread_exit(NULL);
+}
+
+static void *a_worker(void *argument)
+{
+    start(7, true, true);
+    CHECK(((const DomContext *)Bun__Bindgen__DomContextNative__ofRealm(ctx))->identifier == 7);
+    CHECK(!lk_realm_is_for_eval(ctx) && vm_runtime(rt)->allowance == VM_CYCLE_MINIMUM_SMALL);
+    size_t mark = lk_scope_open(runtime);
+    js("globalThis.itself = globalThis; onmessage = () => itself; var deepest = 0; (function deeper() { deepest++; deeper() })()");
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    CHECK(holds("deepest > 1000"));
+    CHECK(rt->stack_size > 60u << 20 && rt->stack_size < 64u << 20);
+    CHECK(holds("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1) === 'timed-out'"));
+    js("onmessage = null");
+    lk_scope_close(runtime, mark);
+    WebWorker__teardownJSCVM(ctx);
+    return NULL;
+}
+
+static void *an_evaluation(void *argument)
+{
+    start(1, false, true);
+    CHECK(lk_realm_is_for_eval(ctx));
+    calls[0] = 0;
+    size_t mark = lk_scope_open(runtime);
+    give("exits", lk_own(ctx, lk_new_host_function(ctx, "exits", 0, exits, false)));
+    const LkClass *thing = lk_class_register(rt, "Thing", 1, count_native);
+    JSValue instance = lk_instance_create(ctx, thing, JS_NULL, NULL);
+    lk_instance_set_slot(runtime, lk_instance_of(instance, thing), 0, js_dup(instance));
+    give("held", lk_own(ctx, instance));
+    js("(function outer(mine) { onmessage = outer; exits(mine); return mine })(held)");
+    lk_scope_close(runtime, mark);
+    CHECK(!"process.exit() came back");
+    return NULL;
+}
+
+static void run_on_a_thread(void *(*body)(void *))
+{
+    pthread_attr_t attributes;
+    pthread_t thread;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 64u << 20);
+    CHECK(pthread_create(&thread, &attributes, body, NULL) == 0);
+    pthread_join(thread, NULL);
+    pthread_attr_destroy(&attributes);
+}
+
+static int invalid;
+
+static void note_invalid(VmText entry)
+{
+    invalid += entry.length;
+}
+
+static void options_come_from_the_environment(void)
+{
+    static const char *const none[] = { "PATH=/bin", "BUN_JSC_useJIT=0", "BUN_JSC_useGC=false", "BUN_JSC_maxPerThreadStackUsage=1048576" };
+    JSCInitialize(none, countof(none), note_invalid, false, false, false, false, false, false);
+    CHECK(invalid == 0 && vm_option_keeps_garbage && vm_option_stack_usage == 1048576);
+    start(1, false, false);
+    CHECK(rt->stack_size == 1048576);
+    size_t mark = lk_scope_open(runtime);
+    make_cycle();
+    JSC__VM__runGC(rt, true);
+#ifndef FORCE_GC_AT_MALLOC
+    CHECK(holds("weak.deref() !== undefined"));
+#endif
+    lk_scope_close(runtime, mark);
+    WebWorker__teardownJSCVM(ctx);
+    static const char *const wrong[] = { "BUN_JSC_useGC=maybe", "BUN_JSC_maxPerThreadStackUsage=1x", "BUN_JSC_maxPerThreadStackUsage=-1" };
+    JSCInitialize(wrong, countof(wrong), note_invalid, false, false, false, false, false, false);
+    CHECK(invalid == strlen(wrong[0]) + strlen(wrong[1]) + strlen(wrong[2]));
+    static const char *const usual[] = { "BUN_JSC_useGC=1", "BUN_JSC_maxPerThreadStackUsage=0" };
+    JSCInitialize(usual, countof(usual), note_invalid, false, false, false, false, false, false);
+    CHECK(!vm_option_keeps_garbage && vm_option_stack_usage == 0);
+}
+
+static const LkTest tests[] = {
+    { "the realm was set up in order", the_realm_was_set_up_in_order },
+    { "globals are made at the first read", globals_are_made_at_the_first_read },
+    { "globals have the attributes of Bun", globals_have_the_attributes_of_bun },
+    { "a global that fails is tried again", a_global_that_fails_is_tried_again },
+    { "globals are replaced", globals_are_replaced },
+    { "names keep their order", names_keep_their_order },
+    { "handlers of the scope are live", handlers_of_the_scope_are_live },
+    { "self is an accessor", self_is_an_accessor },
+    { "making a property may change the object", making_a_property_may_change_the_object },
+    { "natives do not see what the program does", natives_do_not_see_what_the_program_does },
+    { "base64", base64 },
+    { "microtasks and errors", microtasks_and_errors },
+    { "navigator describes the machine", navigator_describes_the_machine },
+    { "crypto checks its receiver", crypto_checks_its_receiver },
+    { "objects of the realm outlive their names", objects_of_the_realm_outlive_their_names },
+    { "console calls", console_calls },
+    { "console is an object", console_is_an_object },
+    { "custom inspect functions", custom_inspect_functions },
+    { "modules become globals on request", modules_become_globals_on_request },
+    { "the engine knows whether script runs", the_engine_knows_whether_script_runs },
+    { "memory is collected", memory_is_collected },
+    { "native memory counts", native_memory_counts },
+    { "the pool gives its memory back", the_pool_gives_its_memory_back },
+    { "a dead object is not live", a_dead_object_is_not_live },
+    { "buffers that can shrink", buffers_that_can_shrink },
+    { "realms are found", realms_are_found },
+    { "reloading forgets modules", reloading_forgets_modules },
+    { "each test file gets a realm", each_test_file_gets_a_realm },
+    { "the realm shuts down", the_realm_shuts_down },
+};
+
+int main(void)
+{
+    start(1, false, false);
+    for (size_t i = 0; i < countof(tests); i++) {
+        int before = failures;
+        size_t mark = lk_scope_open(runtime);
+        tests[i].run();
+        if (JS_HasException(ctx)) {
+            printf("FAIL %s left an exception pending\n", tests[i].name);
+            failures++;
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        }
+        lk_scope_close(runtime, mark);
+        printf("%s %s\n", failures == before ? "ok  " : "FAIL", tests[i].name);
+    }
+    Zig__GlobalObject__destructOnExit(ctx);
+    CHECK(dom_contexts == 0 && !lk_thread_runtime);
+    options_come_from_the_environment();
+    run_on_a_thread(a_worker);
+    CHECK(dom_contexts == 0);
+    run_on_a_thread(an_evaluation);
+    CHECK(dom_contexts == 0 && natives_finalized == 1);
+    printf("%d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}
