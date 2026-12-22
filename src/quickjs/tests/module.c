@@ -1,0 +1,1526 @@
+#include "harness.h"
+#include "../glue/module.c"
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+bool isBunTest;
+
+typedef enum FileKind {
+    ESM,
+    CJS,
+    CJS_IGNORES_MARKER,
+    JSON,
+    EXPORTS_OBJECT,
+    DEFAULT_OBJECT,
+    TEXT,
+    BROKEN,
+} FileKind;
+
+typedef struct File {
+    const char *path;
+    FileKind kind;
+    const char *text;
+    bool is_async;
+    bool is_missing;
+    int loads;
+} File;
+
+static File files[64];
+static int file_count;
+
+static void file(const char *path, FileKind kind, const char *text)
+{
+    for (int i = 0; i < file_count; i++) {
+        if (strcmp(files[i].path, path) == 0) {
+            files[i] = (File){ .path = path, .kind = kind, .text = text };
+            return;
+        }
+    }
+    files[file_count++] = (File){ .path = path, .kind = kind, .text = text };
+}
+
+static File *find_file(const char *path)
+{
+    size_t length = strcspn(path, "?");
+    for (int i = 0; i < file_count; i++)
+        if (!files[i].is_missing && strlen(files[i].path) == length && memcmp(files[i].path, path, length) == 0)
+            return &files[i];
+    return NULL;
+}
+
+static void file_async(const char *path, FileKind kind, const char *text)
+{
+    file(path, kind, text);
+    find_file(path)->is_async = true;
+}
+
+static BunString bun(const char *text)
+{
+    return (BunString){ .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const unsigned char *)((uintptr_t)text | LK_SLICE_UTF8), strlen(text) } };
+}
+
+static BunString owned(const char *text)
+{
+    JSValue value = JS_NewString(ctx, text);
+    BunString string = lk_to_bun(ctx, value);
+    JS_FreeValue(ctx, value);
+    return string;
+}
+
+static void read_text(const BunString *string, char *out, size_t size)
+{
+    JSValue value = lk_from_bun(ctx, string);
+    const char *text = JS_ToCString(ctx, value);
+    snprintf(out, size, "%s", text);
+    JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, value);
+}
+
+static LkValue error_with(const char *code, const char *message)
+{
+    JSValue error = JS_MakeError2(ctx, JS_PLAIN_ERROR, false, message);
+    JS_SetPropertyStr(ctx, error, "code", JS_NewString(ctx, code));
+    return lk_own(ctx, error);
+}
+
+JSValue lk_error_with_code(JSContext *realm, const char *code, const char *message)
+{
+    JSValue error = JS_MakeError2(realm, JS_TYPE_ERROR, true, message);
+    JS_SetPropertyStr(realm, error, "code", JS_NewString(realm, code));
+    return error;
+}
+
+BunString Bun__ErrorCode__determineSpecificType(JSContext *realm, LkValue value)
+{
+    JSValue type = js_dup(lk_decode(value));
+    const char *text = JS_ToCString(realm, type);
+    BunString string = owned(text);
+    JS_FreeCString(realm, text);
+    JS_FreeValue(realm, type);
+    return string;
+}
+
+static bool resolve_path(const char *specifier, const char *from, char *out, size_t size, char *query, size_t query_size)
+{
+    char path[512];
+    const char *search = strchr(specifier, '?');
+    snprintf(query, query_size, "%s", search ? search : "");
+    snprintf(path, sizeof(path), "%.*s", (int)(search ? search - specifier : (int)strlen(specifier)), specifier);
+    if (strcmp(path, "fs") == 0 || strcmp(path, "lazy") == 0 || strcmp(path, "native") == 0) {
+        snprintf(out, size, "node:%s", path);
+        return true;
+    }
+    if (strncmp(path, "node:", 5) == 0 || strncmp(path, "bun:", 4) == 0) {
+        snprintf(out, size, "%s", path);
+        return true;
+    }
+    if (strncmp(path, "./", 2) == 0) {
+        const char *slash = strrchr(from, '/');
+        snprintf(out, size, "%.*s/%s", slash ? (int)(slash - from) : 0, from, path + 2);
+    } else {
+        snprintf(out, size, "%s", path);
+    }
+    return find_file(out) != NULL || strstr(out, ".node") != NULL;
+}
+
+static char imported_by[4096];
+
+void Zig__GlobalObject__resolve(ModuleStringResult *result, JSContext *realm, const BunString *specifier, const BunString *referrer, BunString *query)
+{
+    char name[512], from[512], path[1100], search[512];
+    read_text(specifier, name, sizeof(name));
+    read_text(referrer, from, sizeof(from));
+    result->success = resolve_path(name, from, path, sizeof(path), search, sizeof(search));
+    if (result->success) {
+        result->result.value = owned(path);
+        *query = owned(search);
+    } else {
+        result->result.error = error_with("ERR_MODULE_NOT_FOUND", "Cannot find module");
+    }
+}
+
+static LkValue resolve_sync(LkValue specifier, LkValue from)
+{
+    JSValue text = JS_ToString(ctx, lk_decode(specifier));
+    JSValue base = JS_ToString(ctx, lk_decode(from));
+    const char *name = JS_ToCString(ctx, text);
+    const char *folder = JS_ToCString(ctx, base);
+    char path[1100], search[512];
+    bool found = resolve_path(name, folder, path, sizeof(path), search, sizeof(search));
+    strcat(path, search);
+    JS_FreeCString(ctx, name);
+    JS_FreeCString(ctx, folder);
+    JS_FreeValue(ctx, text);
+    JS_FreeValue(ctx, base);
+    return found ? lk_own(ctx, JS_NewString(ctx, path)) : error_with("MODULE_NOT_FOUND", "Cannot find module");
+}
+
+LkValue Bun__resolveSync(JSContext *realm, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve)
+{
+    return resolve_sync(specifier, from);
+}
+
+LkValue Bun__resolveSyncWithPaths(JSContext *realm, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve, const BunString *paths, size_t length)
+{
+    char folder[512];
+    read_text(&paths[length - 1], folder, sizeof(folder));
+    strcat(folder, "/x");
+    return resolve_sync(specifier, lk_own(ctx, JS_NewString(ctx, folder)));
+}
+
+bool Bun__resolveWithOnResolve(ModuleStringResult *result, JSContext *realm, const BunString *specifier, const BunString *from, BunString *query)
+{
+    return false;
+}
+
+void Bun__importMetaResolve(ModuleStringResult *result, JSContext *realm, const BunString *specifier, const BunString *from, BunString *query)
+{
+    Zig__GlobalObject__resolve(result, realm, specifier, from, query);
+}
+
+LkValue Resolver__nodeModulePathsJSValue(const BunString *path, JSContext *realm, bool use_dirname)
+{
+    JSValue text = lk_from_bun(realm, path);
+    JSValue array = js_create_array(realm, 1, vc(&text));
+    JS_FreeValue(realm, text);
+    return lk_own(realm, array);
+}
+
+bool ModuleLoader__isBuiltin(const char *name, size_t length)
+{
+    static const char *const names[] = { "fs", "node:fs", "node:native", "bun:test" };
+    for (size_t i = 0; i < countof(names); i++)
+        if (strlen(names[i]) == length && memcmp(names[i], name, length) == 0)
+            return true;
+    return false;
+}
+
+static char extension_log[512];
+
+void NodeModuleModule__onRequireExtensionModify(JSContext *realm, const BunString *extension, uint8_t loader, LkValue value)
+{
+    char name[64];
+    read_text(extension, name, sizeof(name));
+    snprintf(extension_log + strlen(extension_log), sizeof(extension_log) - strlen(extension_log), "%s=%d;", name, loader);
+    give(strcmp(name, ".foo") == 0 ? "fooExtension" : "otherExtension", value);
+}
+
+void NodeModuleModule__onRequireExtensionModifyNonFunction(JSContext *realm, const BunString *extension)
+{
+    char name[64];
+    read_text(extension, name, sizeof(name));
+    snprintf(extension_log + strlen(extension_log), sizeof(extension_log) - strlen(extension_log), "%s!;", name);
+}
+
+static const char *main_path = "/app/main.js";
+
+LkValue BunObject_getter_main(JSContext *realm)
+{
+    return lk_own(realm, JS_NewString(realm, main_path));
+}
+
+bool Bun__isMainThreadVM(void)
+{
+    return true;
+}
+
+static const char *eval_entry;
+static int noted_commonjs;
+
+bool Bun__VM__specifierIsEvalEntryPoint(void *bun_vm, LkValue specifier)
+{
+    const char *name = JS_ToCString(ctx, lk_decode(specifier));
+    bool is_entry = eval_entry && strcmp(name, eval_entry) == 0;
+    JS_FreeCString(ctx, name);
+    return is_entry;
+}
+
+void Bun__VM__setEntryPointEvalResultCJS(void *bun_vm, LkValue result)
+{
+    give("evalResult", result);
+}
+
+void Bun__VM__noteCommonJSEvaluation(void *bun_vm, LkValue filename)
+{
+    noted_commonjs++;
+}
+
+static bool entry_started;
+static int cluster_channels;
+
+bool Bun__VM__entryEvaluationStarted(void *bun_vm)
+{
+    return entry_started;
+}
+
+BunString Bun__VM__entryRootKey(void *bun_vm)
+{
+    return bun("/entry/root.js");
+}
+
+void Bun__VM__noteEntryEvaluationStarted(void *bun_vm)
+{
+    entry_started = true;
+}
+
+void lk_process_open_cluster_channel(JSContext *realm)
+{
+    cluster_channels++;
+}
+
+void Bun__remapStackFramePositions(void *bun_vm, ModuleStackFrame *frames, size_t length)
+{
+    frames[0].line_zero_based += 100;
+}
+
+static uint8_t code_generation;
+
+uint8_t Bun__codeGenerationFromStrings(void)
+{
+    return code_generation;
+}
+
+bool Bun__isCodeGenerationDisallowedByTrimming(void)
+{
+    return false;
+}
+
+bool Bun__getEnvValue(JSContext *realm, const EncodedSlice *name, EncodedSlice *value)
+{
+    return false;
+}
+
+JSValue lk_process_env(JSContext *realm)
+{
+    JSValue process = JS_GetPropertyStr(realm, realm->global_obj, "process");
+    JSValue env = JS_GetPropertyStr(realm, process, "env");
+    JS_FreeValue(realm, process);
+    return env;
+}
+
+JSValue lk_test_module(JSContext *realm, JSValueConst filename)
+{
+    JSValue module = JS_NewObject(realm);
+    JS_SetPropertyStr(realm, module, "for", js_dup(filename));
+    return module;
+}
+
+LkValue lk_private_symbol(JSRuntime *engine, LkPrivateName name)
+{
+    JSValue symbol = JS_NewSymbol(ctx, "lokma.private.traceRequire", true);
+    give("traceRequire", lk_own(ctx, symbol));
+    return js("traceRequire");
+}
+
+const LkBuiltin lk_builtin_modules[] = {
+    { "node:fs", 0, 0, "(function(){ log.push('fs'); return { readFile: function readFile() { return 'read' }, constants: { O: 1 } } })" },
+    { "node:lazy", 1, 0, "(function(){ return { get eager() { log.push('eager'); return 1 }, get later() { log.push('later'); return 2 }, get bad() { throw new Error('bad') } } })" },
+    { "internal:html", 2, 0, "(function(){ return function() { log.push('html'); return new Promise(done => { finishHtml = done }) } })" },
+    { "internal:bake", 3, 0, "(function(){ return function() { throw new Error('bake') } })" },
+};
+const uint32_t lk_builtin_module_count = countof(lk_builtin_modules);
+
+int32_t lk_builtin_module_id(const char *name, size_t length)
+{
+    for (uint32_t i = 0; i < lk_builtin_module_count; i++)
+        if (strlen(lk_builtin_modules[i].name) == length && memcmp(lk_builtin_modules[i].name, name, length) == 0)
+            return i;
+    return -1;
+}
+
+LkValue lk_builtin_module(JSContext *realm, uint32_t id)
+{
+    char name[32];
+    snprintf(name, sizeof(name), "builtin%u", id);
+    JSValue loaded = JS_GetPropertyStr(realm, realm->global_obj, name);
+    if (JS_IsUndefined(loaded)) {
+        const char *text = lk_builtin_modules[id].text;
+        JSValue function = JS_Eval(realm, text, strlen(text), name, JS_EVAL_TYPE_GLOBAL);
+        loaded = JS_Call(realm, function, JS_UNDEFINED, 0, NULL);
+        JS_FreeValue(realm, function);
+        JS_SetPropertyStr(realm, realm->global_obj, name, js_dup(loaded));
+    }
+    return lk_own(realm, loaded);
+}
+
+static int natives_made;
+
+static LkValue create_native(JSContext *realm)
+{
+    natives_made++;
+    return js("({ default: 'the default', named: 5 })");
+}
+
+static LkValue create_module_constructor(JSContext *realm)
+{
+    return js("(function Module() {})");
+}
+
+const LkNativeModule lk_native_modules[] = {
+    { "node:native", create_native },
+    { "node:module", create_module_constructor },
+};
+const uint32_t lk_native_module_count = countof(lk_native_modules);
+
+bool Bun__fetchBuiltinModule(void *bun_vm, JSContext *realm, const BunString *specifier, bool is_commonjs_require, ModuleSourceResult *result)
+{
+    char name[512];
+    read_text(specifier, name, sizeof(name));
+    int32_t id = lk_builtin_module_id(name, strlen(name));
+    for (uint32_t i = 0; i < lk_native_module_count; i++)
+        if (strcmp(lk_native_modules[i].name, name) == 0)
+            id = lk_builtin_module_count + i;
+    if (id < 0)
+        return false;
+    *result = (ModuleSourceResult){ .success = true, .result.value.tag = MODULE_TAG_BUILTIN | id };
+    return true;
+}
+
+static void fill_result(const char *path, const char *type, ModuleSourceResult *result)
+{
+    File *found = find_file(path);
+    if (!found) {
+        *result = (ModuleSourceResult){ .result.error = error_with("ENOENT", "No such file") };
+        return;
+    }
+    found->loads++;
+    *result = (ModuleSourceResult){ .success = true };
+    ModuleResolvedSource *value = &result->result.value;
+    FileKind kind = type && strcmp(type, "text") == 0 ? TEXT : found->kind;
+    char clean[512];
+    snprintf(clean, sizeof(clean), "%.*s", (int)strcspn(path, "?"), path);
+    value->source_url = owned(clean);
+    if (kind == CJS || kind == CJS_IGNORES_MARKER) {
+        char wrapped[4096];
+        snprintf(wrapped, sizeof(wrapped), "(function(exports, require, module, __filename, __dirname) {// @bun @bun-cjs\n%s\n})\n", found->text);
+        value->source_code = owned(wrapped);
+        value->is_commonjs_module = true;
+        value->tag = kind == CJS_IGNORES_MARKER ? MODULE_TAG_IGNORES_MARKER : 0;
+    } else if (kind == JSON) {
+        value->source_code = owned(found->text);
+        value->tag = MODULE_TAG_JSON;
+    } else if (kind == EXPORTS_OBJECT || kind == DEFAULT_OBJECT) {
+        value->jsvalue_for_export = js(found->text);
+        value->tag = kind == EXPORTS_OBJECT ? MODULE_TAG_EXPORTS_OBJECT : MODULE_TAG_EXPORT_DEFAULT_OBJECT;
+    } else if (kind == TEXT) {
+        value->jsvalue_for_export = lk_own(ctx, JS_NewString(ctx, found->text));
+        value->tag = MODULE_TAG_EXPORT_DEFAULT_ONLY;
+    } else if (kind == BROKEN) {
+        module_result_free(result);
+        *result = (ModuleSourceResult){ .result.error = error_with("BUILD", found->text) };
+    } else {
+        value->source_code = owned(found->text);
+    }
+}
+
+typedef struct Delivery {
+    char path[512];
+    JSValue promise;
+    JSValue resolve[2];
+} Delivery;
+
+static Delivery deliveries[32];
+static int delivery_count;
+
+void *Bun__transpileFile(void *bun_vm, JSContext *realm, const BunString *specifier, const BunString *referrer, const BunString *type, ModuleSourceResult *result, bool allow_promise, bool is_commonjs_require, uint8_t force_loader, LkValue module_loader)
+{
+    char path[512], kind[64] = "";
+    read_text(specifier, path, sizeof(path));
+    if (type)
+        read_text(type, kind, sizeof(kind));
+    if (is_commonjs_require && strstr(path, ".foo")) {
+        *result = (ModuleSourceResult){ .success = true, .result.value = { .tag = MODULE_TAG_CUSTOM_EXTENSION, .cjs_custom_extension = js("fooExtension") } };
+        return NULL;
+    }
+    File *found = find_file(path);
+    if (found && found->is_async && allow_promise) {
+        Delivery *delivery = &deliveries[delivery_count++];
+        snprintf(delivery->path, sizeof(delivery->path), "%s", path);
+        delivery->promise = JS_NewPromiseCapability(ctx, delivery->resolve);
+        return JS_VALUE_GET_PTR(delivery->promise);
+    }
+    fill_result(path, type ? kind : NULL, result);
+    return NULL;
+}
+
+static void deliver(int index)
+{
+    Delivery delivery = deliveries[index];
+    memmove(&deliveries[index], &deliveries[index + 1], sizeof(Delivery) * (--delivery_count - index));
+    ModuleSourceResult result = { 0 };
+    fill_result(delivery.path, NULL, &result);
+    BunString path = bun(delivery.path);
+    BunString referrer = bun("undefined");
+    Bun__onFulfillAsyncModule(ctx, lk_peek(delivery.promise), LK_EMPTY, &result, &path, &referrer);
+    module_result_free(&result);
+    JS_FreeValue(ctx, delivery.promise);
+    JS_FreeValue(ctx, delivery.resolve[0]);
+    JS_FreeValue(ctx, delivery.resolve[1]);
+    jobs();
+}
+
+bool Bun__transpileVirtualModule(JSContext *realm, const BunString *specifier, const BunString *referrer, const EncodedSlice *source, uint8_t loader, ModuleSourceResult *result)
+{
+    JSValue text = lk_from_slice(ctx, *source);
+    *result = (ModuleSourceResult){ .success = true };
+    result->result.value.source_code = lk_to_bun(ctx, text);
+    if (loader == MODULE_LOADER_JSON)
+        result->result.value.tag = MODULE_TAG_JSON;
+    JS_FreeValue(ctx, text);
+    return true;
+}
+
+uint8_t Bun__getDefaultLoader(JSContext *realm, const BunString *specifier, const BunString *type)
+{
+    return MODULE_LOADER_JS;
+}
+
+void ResolvedSource__freeBytecode(uint8_t *bytecode)
+{
+    free(bytecode);
+}
+
+void zig__ModuleInfoDeserialized__deinit(void *module_info)
+{
+    free(module_info);
+}
+
+static int fetches_open;
+
+void Bun__willFetch(void *bun_vm, uint32_t graph, const BunString *importer)
+{
+    fetches_open++;
+}
+
+void Bun__didFetch(void *bun_vm)
+{
+    fetches_open--;
+}
+
+void Bun__willImport(void *bun_vm, uint32_t graph, const BunString *key, const BunString *importer)
+{
+    char name[512], from[512];
+    read_text(key, name, sizeof(name));
+    read_text(importer, from, sizeof(from));
+    snprintf(imported_by + strlen(imported_by), sizeof(imported_by) - strlen(imported_by), "%s<%s;", name, from);
+}
+
+void Bun__didFetchImport(void *bun_vm, const BunString *key)
+{
+}
+
+static bool holds_files;
+static ModuleHeldFile *held[8];
+static int held_count;
+
+bool Bun__waitsForOtherImports(void *bun_vm, const BunString *key)
+{
+    return holds_files;
+}
+
+void Bun__holdCommonJSFile(void *bun_vm, void *file)
+{
+    held[held_count++] = file;
+}
+
+static bool has_plugins;
+
+bool Bun__hasPlugins(JSContext *realm)
+{
+    return has_plugins;
+}
+
+BunString Bun__resolveVirtualModule(JSContext *realm, const BunString *specifier, const BunString *importer)
+{
+    char name[512];
+    read_text(specifier, name, sizeof(name));
+    return strncmp(name, "virtual:", 8) == 0 ? owned(name) : (BunString){ .tag = LK_BUN_STRING_DEAD };
+}
+
+JSValue lk_plugin_load(JSContext *realm, const BunString *key, const BunString *type, bool is_import, bool *is_mock)
+{
+    give("pluginKey", lk_own(ctx, lk_from_bun(ctx, key)));
+    *is_mock = js("!!globalThis.mocks && pluginKey in mocks") == LK_TRUE;
+    LkValue answer = js("globalThis.mocks && pluginKey in mocks ? mocks[pluginKey]() : globalThis.plugin ? plugin(pluginKey) : undefined");
+    if (answer == LK_UNDEFINED)
+        return JS_UNINITIALIZED;
+    return lk_dup(answer);
+}
+
+typedef struct FakeUrl {
+    LkStringImpl *path;
+    LkStringImpl *query;
+} FakeUrl;
+
+static BunString impl_string(LkStringImpl *impl)
+{
+    lk_impl_ref(impl);
+    return (BunString){ .tag = LK_BUN_STRING_IMPL, .impl.wtf = impl };
+}
+
+bool URL__fromString(void *storage, const BunString *text, const void *base)
+{
+    char href[512];
+    read_text(text, href, sizeof(href));
+    if (strncmp(href, "file:///", 8) != 0)
+        return false;
+    size_t length = strcspn(href + 7, "?");
+    FakeUrl url = { lk_impl_create(href + 7, length, false), lk_impl_create(href + 7 + length, strlen(href + 7 + length), false) };
+    memcpy(storage, &url, sizeof(url));
+    return true;
+}
+
+void URL__deinit(void *storage)
+{
+    FakeUrl *url = storage;
+    lk_impl_deref(url->path);
+    lk_impl_deref(url->query);
+}
+
+BunString URL__fileSystemPath(const void *storage)
+{
+    return impl_string(((const FakeUrl *)storage)->path);
+}
+
+EncodedSlice URL__queryWithLeadingQuestionMark(const void *storage)
+{
+    LkStringImpl *query = ((const FakeUrl *)storage)->query;
+    return (EncodedSlice){ query->characters, query->length };
+}
+
+void URL__setQuery(void *storage, const EncodedSlice *query)
+{
+    FakeUrl *url = storage;
+    char text[256];
+    snprintf(text, sizeof(text), "?%.*s", (int)query->len, (const char *)((uintptr_t)query->ptr & LK_SLICE_POINTER));
+    lk_impl_deref(url->query);
+    url->query = lk_impl_create(text, strlen(text), false);
+}
+
+BunString URL__href(const void *storage)
+{
+    const FakeUrl *url = storage;
+    char href[600];
+    snprintf(href, sizeof(href), "file://%.*s%.*s", (int)url->path->length, (const char *)url->path->characters, (int)url->query->length, (const char *)url->query->characters);
+    return owned(href);
+}
+
+BunString URL__getFileURLString(const BunString *path)
+{
+    char text[512], href[600];
+    read_text(path, text, sizeof(text));
+    snprintf(href, sizeof(href), "file://%s%s", text[0] == '/' ? "" : "/", text);
+    return owned(href);
+}
+
+BunString URL__pathFromFileURL(const BunString *url)
+{
+    char href[512];
+    read_text(url, href, sizeof(href));
+    href[7 + strcspn(href + 7, "?")] = 0;
+    return owned(href + 7);
+}
+
+BunString URL__getHrefJoin(const BunString *base, const BunString *relative, bool exclude_fragment)
+{
+    char from[512], to[512], href[1100];
+    read_text(base, from, sizeof(from));
+    read_text(relative, to, sizeof(to));
+    if (to[0] == '/')
+        snprintf(href, sizeof(href), "file://%s", to);
+    else
+        snprintf(href, sizeof(href), "%.*s/%s", (int)(strrchr(from, '/') - from), from, to + 2);
+    return owned(href);
+}
+
+static void reset(void)
+{
+    lk_module_install(ctx);
+    lk_module_clear(ctx);
+    file_count = 0;
+    imported_by[0] = 0;
+    extension_log[0] = 0;
+    has_plugins = holds_files = isBunTest = false;
+    held_count = 0;
+    main_path = "/app/main.js";
+    js("globalThis.log = []; globalThis.process = { env: { A: 'a' }, dlopen(module, file) { module.exports = { addon: file } } };"
+       "globalThis.ns = globalThis.error = globalThis.mocks = globalThis.plugin = undefined;"
+       "globalThis.keep = promise => { ns = error = undefined; promise.then(value => { ns = value }, reason => { error = reason }) }");
+}
+
+static void start(const char *specifier)
+{
+    BunString name = bun(specifier);
+    give("loading", JSModuleLoader__import(ctx, &name));
+    js("keep(loading); loading = undefined");
+}
+
+static void load(const char *specifier)
+{
+    start(specifier);
+    jobs();
+}
+
+static void require_from(const char *path)
+{
+    JSValue name = JS_NewString(ctx, path);
+    give("require", lk_own(ctx, lk_module_create_require(ctx, name)));
+    JS_FreeValue(ctx, name);
+}
+
+static void loads_a_graph(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import { b } from './b.js'; import d, * as all from './c.js'; log.push('main'); export const sum = b + d + all.c; export { b as again } from './b.js'; export * from './c.js'");
+    file("/app/b.js", ESM, "log.push('b'); export const b = 1");
+    file("/app/c.js", ESM, "import './b.js'; log.push('c'); export const c = 10; export default 100");
+    load("/app/main.js");
+    CHECK(holds("ns.sum === 111 && ns.again === 1 && ns.c === 10 && !('default' in ns)"));
+    CHECK(holds("log.join() === 'b,c,main'"));
+    CHECK(find_file("/app/b.js")->loads == 1);
+    CHECK(strstr(imported_by, "/app/c.js</app/main.js;") != NULL);
+    CHECK(fetches_open == 0);
+    load("/app/main.js");
+    CHECK(holds("log.length === 3 && ns.sum === 111"));
+}
+
+static void nothing_runs_before_the_jobs(void)
+{
+    reset();
+    file("/app/main.js", ESM, "log.push('ran')");
+    start("/app/main.js");
+    CHECK(holds("log.length === 0"));
+    jobs();
+    CHECK(holds("log.length === 1"));
+}
+
+static void waits_for_the_transpiler(void)
+{
+    reset();
+    file_async("/app/main.js", ESM, "import { b } from './b.js'; import { c } from './c.js'; export const sum = b + c; log.push('main')");
+    file_async("/app/b.js", ESM, "log.push('b'); export const b = 1");
+    file_async("/app/c.js", ESM, "import { b } from './b.js'; log.push('c'); export const c = b + 1");
+    load("/app/main.js");
+    CHECK(delivery_count == 1);
+    deliver(0);
+    CHECK(delivery_count == 2 && holds("ns === undefined"));
+    BunString key = bun("/app/c.js");
+    give("second", JSC__JSModuleLoader__loadAndEvaluateModule(ctx, &key));
+    jobs();
+    CHECK(delivery_count == 2);
+    deliver(1);
+    CHECK(holds("log.length === 0"));
+    collect();
+    deliver(0);
+    CHECK(holds("ns.sum === 3 && log.join() === 'b,c,main'"));
+    js("second = undefined");
+}
+
+static void an_evicted_module_still_arrives(void)
+{
+    reset();
+    file_async("/app/main.js", ESM, "export const v = import.meta.path");
+    load("/app/main.js");
+    JSValue key = JS_NewString(ctx, "/app/main.js");
+    CHECK(lk_module_evict(ctx, key));
+    CHECK(!lk_module_evict(ctx, key));
+    JS_FreeValue(ctx, key);
+    deliver(0);
+    CHECK(holds("ns.v === '/app/main.js'"));
+}
+
+static void reports_what_fails(void)
+{
+    reset();
+    file("/app/broken.js", BROKEN, "a parse error");
+    file("/app/uses.js", ESM, "import './broken.js'; log.push('no')");
+    file("/app/missing.js", ESM, "import './nothing.js'");
+    file("/app/throws.js", ESM, "log.push('throws'); throw new Error('boom')");
+    file("/app/above.js", ESM, "import './throws.js'; log.push('no')");
+    load("/app/uses.js");
+    CHECK(holds("error.message === 'a parse error' && log.length === 0"));
+    file("/app/broken.js", ESM, "log.push('repaired')");
+    load("/app/uses.js");
+    CHECK(holds("error === undefined && log.join() === 'repaired,no'"));
+    load("/app/missing.js");
+    CHECK(holds("error.code === 'ERR_MODULE_NOT_FOUND'"));
+    js("log = []");
+    load("/app/above.js");
+    CHECK(holds("error.message === 'boom' && (first = error, true)"));
+    load("/app/throws.js");
+    CHECK(holds("error === first && log.join() === 'throws'"));
+    js("first = undefined");
+    CHECK(JSModuleLoader__import(ctx, &(BunString){ .tag = LK_BUN_STRING_STATIC, .impl.encoded = { (const unsigned char *)"./zzz", 5 } }) == LK_EMPTY);
+    CHECK(threw("Error"));
+    load("/app/x.node");
+    CHECK(holds("error instanceof TypeError && /Node-API/.test(error.message)"));
+}
+
+static void names_the_export_that_is_missing(void)
+{
+    reset();
+    file("/app/a.js", ESM, "export const a = 1");
+    file("/app/a2.js", ESM, "export const a = 2");
+    file("/app/one.js", ESM, "import { nope } from './a.js'");
+    file("/app/two.js", ESM, "import d from './a.js'");
+    file("/app/three.js", ESM, "export { nope } from './a.js'");
+    file("/app/four.js", ESM, "export * from './a.js'; export * from './a2.js'");
+    file("/app/five.js", ESM, "import { a } from './four.js'");
+    load("/app/one.js");
+    CHECK(holds("error instanceof SyntaxError && error.message === \"Export named 'nope' not found in module '/app/a.js'.\""));
+    load("/app/two.js");
+    CHECK(holds("error.message === \"Missing 'default' export in module '/app/a.js'.\""));
+    load("/app/three.js");
+    CHECK(holds("error.message === \"Export named 'nope' not found in module '/app/a.js'.\""));
+    load("/app/five.js");
+    CHECK(holds("/ambiguous/.test(error.message)"));
+    load("/app/one.js");
+    CHECK(holds("error instanceof SyntaxError"));
+}
+
+static void imports_in_a_circle(void)
+{
+    reset();
+    file("/app/a.js", ESM, "import { b } from './b.js'; export function a() { return 'a' + b }; log.push('a')");
+    file("/app/b.js", ESM, "import { a } from './a.js'; export const b = 'b'; export const late = () => a(); log.push('b')");
+    load("/app/a.js");
+    CHECK(holds("ns.a() === 'ab' && log.join() === 'b,a'"));
+    load("/app/b.js");
+    CHECK(holds("ns.late() === 'ab'"));
+}
+
+static void imports_dynamically(void)
+{
+    reset();
+    file("/app/main.js", ESM, "export const get = () => import('./b.js'); export const text = () => import('./b.js', { with: { type: 'text' } }); export const bad = () => import('./zzz.js')");
+    file_async("/app/b.js", ESM, "export const b = 1");
+    load("/app/main.js");
+    js("main = ns; keep(main.get())");
+    jobs();
+    CHECK(delivery_count == 1);
+    deliver(0);
+    CHECK(holds("ns.b === 1"));
+    find_file("/app/b.js")->is_async = false;
+    js("keep(main.text())");
+    jobs();
+    CHECK(holds("ns.default === 'export const b = 1' && Object.keys(ns).join() === 'default'"));
+    js("keep(main.bad())");
+    jobs();
+    CHECK(holds("error.code === 'ERR_MODULE_NOT_FOUND'"));
+    js("keep(main.get().then(value => Promise.all([value, main.get()])))");
+    jobs();
+    CHECK(holds("ns[0] === ns[1]"));
+    js("main = undefined");
+}
+
+static void awaits_at_the_top_level(void)
+{
+    reset();
+    js("globalThis.gate = new Promise(open => { openGate = open })");
+    file("/app/main.js", ESM, "import { v } from './waits.js'; export const seen = v; log.push('main')");
+    file("/app/waits.js", ESM, "log.push('before');\n\nexport const v = await gate; log.push('after')");
+    load("/app/main.js");
+    CHECK(holds("log.join() === 'before' && ns === undefined"));
+    js("openGate(7)");
+    jobs();
+    CHECK(holds("ns.seen === 7 && log.join() === 'before,after,main'"));
+}
+
+static int suspended_count;
+static int suspended_line;
+
+static void note_suspended(void *context, const BunString *url, int32_t line, int32_t column)
+{
+    char name[128];
+    read_text(url, name, sizeof(name));
+    CHECK(strcmp(name, "/app/waits.js") == 0 && context == &suspended_count);
+    suspended_count++;
+    suspended_line = line;
+}
+
+static void lists_what_never_ends(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import './waits.js'; await 1");
+    file("/app/waits.js", ESM, "let a = 1;\n\nawait gate");
+    js("gate = new Promise(() => {})");
+    load("/app/main.js");
+    Bun__forEachSuspendedTopLevelAwait(ctx, &suspended_count, note_suspended);
+    CHECK(suspended_count == 1 && suspended_line == 103);
+    reset();
+    file("/app/main.js", ESM, "import './waits.js'; await 1");
+    file("/app/waits.js", ESM, "await new Promise(() => {})");
+    load("/app/main.js");
+    Bun__forEachSuspendedTopLevelAwait(ctx, &suspended_count, note_suspended);
+    CHECK(suspended_count == 2 && suspended_line == 0);
+}
+
+static void makes_modules_of_data(void)
+{
+    reset();
+    file("/app/a.json", JSON, "{ \"a\": 1, \"default\": 5, \"b\": { \"c\": 2 } }");
+    file("/app/list.json", JSON, "[1, 2]");
+    file("/app/bad.json", JSON, "{ nope");
+    file("/app/a.toml", EXPORTS_OBJECT, "({ key: 'k' })");
+    file("/app/a.wasm", DEFAULT_OBJECT, "({ inside: 1 })");
+    file("/app/a.txt", TEXT, "text");
+    file("/app/main.js", ESM, "import json, { a } from './a.json'; import list from './list.json'; import { key } from './a.toml'; import text from './a.txt'; import raw from './a.json' with { type: 'text' }; import wasm from './a.wasm'; export { json, a, list, key, text, raw, wasm }");
+    load("/app/main.js");
+    CHECK(holds("ns.a === 1 && ns.json.default === 5 && ns.json.b.c === 2 && ns.list[1] === 2 && ns.key === 'k' && ns.text === 'text' && ns.raw[0] === '{' && ns.wasm.inside === 1"));
+    load("/app/list.json");
+    CHECK(holds("ns.__esModule === true"));
+    load("/app/bad.json");
+    CHECK(holds("error instanceof SyntaxError"));
+}
+
+static void loads_builtins(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import fs, { readFile } from 'fs'; import named, { named as five } from 'node:native'; export const out = [fs.readFile === readFile, readFile(), named, five]");
+    load("/app/main.js");
+    CHECK(holds("ns.out.join() === 'true,read,the default,5'"));
+    require_from("/app/x.js");
+    CHECK(holds("require('fs') === require('node:fs') && require('native').named === 5"));
+    CHECK(natives_made == 1);
+    CHECK(holds("!Object.keys(require.cache).some(key => key.startsWith('node:'))"));
+}
+
+static void reads_lazy_exports_when_they_are_asked_for(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import { eager } from 'lazy'; export { eager }");
+    file("/app/more.js", ESM, "export { later } from 'lazy'");
+    file("/app/all.js", ESM, "import * as all from 'lazy'; export const names = Object.keys(all).join(); export const bad = all.bad; export const d = all.default");
+    load("/app/main.js");
+    CHECK(holds("ns.eager === 1 && log.join() === 'eager'"));
+    load("/app/more.js");
+    CHECK(holds("ns.later === 2 && log.join() === 'eager,later'"));
+    load("/app/all.js");
+    CHECK(holds("ns.names === 'bad,default,eager,later' && ns.bad === undefined && ns.d === builtin1"));
+}
+
+static void runs_a_builtin_as_the_program(void)
+{
+    reset();
+    give("entry", Bun__loadBuiltinEntryPoint(ctx, 0));
+    js("keep(entry)");
+    CHECK(holds("log.join() === 'html'"));
+    js("finishHtml(3)");
+    jobs();
+    CHECK(holds("ns === 3"));
+    give("entry", Bun__loadBuiltinEntryPoint(ctx, 1));
+    js("keep(entry)");
+    jobs();
+    CHECK(holds("error.message === 'bake'"));
+}
+
+static void requires(void)
+{
+    reset();
+    file("/app/a.cjs", CJS, "log.push(module.id, module.filename, module.path, __filename, __dirname, arguments.length, module.loaded, module.parent && module.parent.filename, this === module); exports.a = 1; exports.self = module");
+    file("/app/b.cjs", CJS, "exports.first = require('./a.cjs'); exports.second = require('./a.cjs'); exports.children = module.children");
+    require_from("/app/x.js");
+    js("b = require('./b.cjs')");
+    CHECK(holds("b.first === b.second && b.children.length === 1 && b.children[0] === b.first.self"));
+    CHECK(holds("log.join() === '/app/a.cjs,/app/a.cjs,/app,/app/a.cjs,/app,5,true,/app/b.cjs,true'"));
+    CHECK(holds("Object.keys(b.first.self).join() === 'exports,require,self' || Object.keys(b.first.self).join() === 'exports,require'"));
+    CHECK(holds("require('./missing.cjs') === 1") == false);
+    js("b = undefined");
+}
+
+static void requires_in_a_circle(void)
+{
+    reset();
+    file("/app/a.cjs", CJS, "exports.a = 1; const b = require('./b.cjs'); exports.b = b.seen");
+    file("/app/b.cjs", CJS, "const a = require('./a.cjs'); exports.seen = [a.a, a.b]");
+    require_from("/app/x.js");
+    CHECK(holds("JSON.stringify(require('./a.cjs')) === '{\"a\":1,\"b\":[1,null]}'"));
+}
+
+static void a_file_that_throws_runs_again(void)
+{
+    reset();
+    file("/app/a.cjs", CJS, "log.push('run'); if (log.length < 2) throw new Error('once'); exports.ok = true");
+    require_from("/app/x.js");
+    js("require('./a.cjs')");
+    CHECK(threw("Error"));
+    CHECK(holds("!('/app/a.cjs' in require.cache)"));
+    CHECK(holds("require('./a.cjs').ok && log.length === 2"));
+    file("/app/syntax.cjs", CJS, "let let = 1");
+    js("require('./syntax.cjs')");
+    CHECK(threw("SyntaxError"));
+}
+
+static void checks_what_require_gets(void)
+{
+    reset();
+    file("/lib/x.cjs", CJS, "module.exports = 'lib'");
+    require_from("/app/x.js");
+    js("caught = f => { try { return f() } catch (e) { return [e.code, e.message].join('|') } }");
+    CHECK(holds("caught(() => require(3)) === 'ERR_INVALID_ARG_TYPE|The \"id\" argument must be of type string. Received 3'"));
+    CHECK(holds("caught(() => require.resolve()) === 'ERR_INVALID_ARG_TYPE|The \"request\" argument must be of type string. Received undefined'"));
+    CHECK(holds("caught(() => require('./none')).startsWith('MODULE_NOT_FOUND')"));
+    CHECK(holds("caught(() => require.resolve('./x.cjs', { paths: 3 })).startsWith('ERR_INVALID_ARG_VALUE')"));
+    CHECK(holds("caught(() => require.resolve('./x.cjs', { paths: [3] })) === 'ERR_INVALID_ARG_TYPE|The \"paths[0]\" argument must be of type string. Received 3'"));
+    CHECK(holds("require.resolve('./x.cjs', { paths: ['/lib'] }) === '/lib/x.cjs'"));
+    CHECK(holds("require.resolve('fs', { paths: [3] }) === 'node:fs'"));
+    CHECK(holds("require.resolve.paths('fs') === null && require.resolve.paths('./x')[0] === '/app' && require.resolve.paths('x')[0] === '/app/x.js'"));
+    CHECK(holds("caught(() => require.resolve.paths(1)).startsWith('ERR_INVALID_ARG_TYPE')"));
+    CHECK(holds("require.length === 1 && require.name === 'bound require' && Object.keys(require).join() === 'resolve' && typeof require === 'function'"));
+    CHECK(holds("Object.prototype.toString.call(Object.getPrototypeOf(require.resolve)) === '[object resolve]'"));
+    CHECK(holds("require('bun:test').for === '/app/x.js'"));
+    js("caught = undefined");
+}
+
+static void has_the_fields_of_a_module(void)
+{
+    reset();
+    file("/app/a.cjs", CJS, "exports.m = module");
+    require_from("/app/x.js");
+    js("m = require('./a.cjs').m; proto = Object.getPrototypeOf(m)");
+    CHECK(holds("Object.keys(proto).join() === 'filename,id,loaded,path,paths'"));
+    CHECK(holds("Object.getOwnPropertyNames(proto).join() === '_compile,children,filename,id,loaded,parent,path,paths'"));
+    CHECK(holds("Object.getOwnPropertyDescriptor(proto, 'id').get.call({}) === undefined"));
+    CHECK(holds("m.id = 5, m.id === '5'"));
+    CHECK(holds("m.loaded = 0, m.loaded === false"));
+    CHECK(holds("m.paths[0] === '/app/a.cjs' && m.paths === m.paths && (m.paths = 1, m.paths === 1)"));
+    CHECK(holds("m.parent.filename === '/app/x.js' && (m.parent = undefined, m.parent === undefined)"));
+    CHECK(holds("m.parent = m, m.parent === m"));
+    CHECK(holds("m.children = 'x', m.children === 'x'"));
+    CHECK(holds("m._compile('exports.zz = [arguments.length, __filename, __dirname]', '/q/w.js') === undefined && m.exports.zz.join() === '5,/q/w.js,/q'"));
+    CHECK(holds("m.filename = '/z', m.filename === '/z' && (m.path = '/y', m.path === '/y')"));
+    js("m = proto = undefined");
+}
+
+static void children_that_a_program_holds_stay_a_list(void)
+{
+    reset();
+    file("/app/a.cjs", CJS, "const list = module.children; require('./b.cjs'); require('./c.cjs'); require('./b.cjs'); exports.same = list === module.children; exports.count = list.length");
+    file("/app/b.cjs", CJS, "");
+    file("/app/c.cjs", CJS, "");
+    require_from("/app/x.js");
+    CHECK(holds("a = require('./a.cjs'), a.same && a.count === 2"));
+    js("a = undefined");
+}
+
+static void has_a_cache(void)
+{
+    reset();
+    file("/app/a.cjs", CJS, "exports.n = log.push('a')");
+    file("/app/e.js", ESM, "log.push('e'); export const e = 1");
+    require_from("/app/x.js");
+    js("first = require('./a.cjs')");
+    load("/app/e.js");
+    CHECK(holds("cache = require.cache, cache === require.cache"));
+    CHECK(holds("Object.keys(cache).join() === '/app/a.cjs,/app/e.js'"));
+    CHECK(holds("cache['/app/a.cjs'].exports === first && '/app/e.js' in cache && !('/zz' in cache) && cache.zz === undefined"));
+    CHECK(holds("cache['/app/e.js'].exports === ns && cache['/app/e.js'].loaded"));
+    CHECK(holds("Object.getPrototypeOf(cache) === null && typeof cache.toString === 'function'"));
+    CHECK(holds("JSON.stringify(Object.getOwnPropertyDescriptor(cache, '/app/a.cjs')) === '{\"writable\":false,\"enumerable\":true,\"configurable\":true}'"));
+    CHECK(holds("Object.keys(cache[Symbol.for('nodejs.util.inspect.custom')]()).length === 2"));
+    CHECK(holds("delete cache['/app/a.cjs'] && require('./a.cjs') !== first && log.length === 3"));
+    CHECK(holds("delete cache['/app/e.js'] && !('/app/e.js' in cache)"));
+    js("old = ns");
+    load("/app/e.js");
+    CHECK(holds("old !== ns && log.length === 4"));
+    js("cache['/app/a.cjs'] = { exports: 'fake' }");
+    CHECK(holds("require('./a.cjs') === 'fake'"));
+    js("cache['fs'] = { exports: 'mine' }");
+    CHECK(holds("require('fs') === 'mine' && require('node:fs') !== 'mine'"));
+    js("first = cache = old = undefined");
+}
+
+static void an_evicted_module_keeps_its_import_meta(void)
+{
+    reset();
+    file("/app/e.js", ESM, "export const meta = () => import.meta; export const here = () => new Error().stack; export const again = () => import('./e.js')");
+    load("/app/e.js");
+    js("old = ns, before = old.meta()");
+    JSValue key = JS_NewString(ctx, "/app/e.js");
+    lk_module_evict(ctx, key);
+    JS_FreeValue(ctx, key);
+    CHECK(holds("old.meta() === before && before.path === '/app/e.js'"));
+    CHECK(holds("/e\\.js\\x01\\d+:/.test(old.here())"));
+    js("keep(old.again())");
+    jobs();
+    CHECK(holds("ns !== old && ns.meta() !== before && ns.meta().path === '/app/e.js' && old.meta() === before && /e\\.js:/.test(ns.here())"));
+    CHECK(lk_module_key_length("/a\x01""12", 5) == 2 && lk_module_key_length("/a12", 4) == 4 && lk_module_key_length("", 0) == 0);
+    js("old = before = undefined");
+}
+
+static void imports_commonjs(void)
+{
+    reset();
+    file("/app/plain.cjs", CJS, "log.push('plain', module.id, module.parent); exports.a = 1; exports.default = 3");
+    file("/app/marked.cjs", CJS, "exports.__esModule = true; exports.a = 1; exports.default = 'D'; Object.defineProperty(exports, 'g', { enumerable: true, get() { throw 1 } }); Object.defineProperty(exports, 'hidden', { value: 3 })");
+    file("/app/ignored.cjs", CJS_IGNORES_MARKER, "exports.__esModule = true; exports.default = 'D'");
+    file("/app/fn.cjs", CJS, "module.exports = function foo() {}; module.exports.x = 1; module.exports.default = 9");
+    file("/app/list.cjs", CJS, "module.exports = [1, 2]");
+    file("/app/null.cjs", CJS, "module.exports = null");
+    file("/app/main.js", ESM, "import d, { a } from './plain.cjs'; log.push('main'); export { d, a }");
+    load("/app/main.js");
+    CHECK(holds("ns.a === 1 && ns.d.default === 3 && log.join() === 'plain,.,,main'"));
+    CHECK(noted_commonjs == 1);
+    load("/app/marked.cjs");
+    CHECK(holds("Object.keys(ns).join() === 'a,default,g' && ns.default === 'D' && ns.g === undefined"));
+    load("/app/ignored.cjs");
+    CHECK(holds("Object.keys(ns).join() === '__esModule,default' && ns.default.default === 'D'"));
+    load("/app/fn.cjs");
+    CHECK(holds("Object.keys(ns).join() === 'default,length,name,prototype,x' && ns.default.name === 'foo'"));
+    load("/app/list.cjs");
+    CHECK(holds("Object.keys(ns).join() === '0,1,default,length'"));
+    load("/app/null.cjs");
+    CHECK(holds("ns.default === null"));
+    require_from("/app/x.js");
+    CHECK(holds("require('./null.cjs') === null && require.cache['/app/fn.cjs'].id === '/app/fn.cjs'"));
+}
+
+static void an_import_that_throws_is_not_run_again(void)
+{
+    reset();
+    file("/app/bad.cjs", CJS, "log.push('bad'); throw new Error('cjs boom')");
+    load("/app/bad.cjs");
+    CHECK(holds("error.message === 'cjs boom'"));
+    load("/app/bad.cjs");
+    CHECK(holds("error.message === 'cjs boom' && log.length === 1"));
+    require_from("/app/x.js");
+    js("require('./bad.cjs')");
+    CHECK(threw("Error"));
+    CHECK(holds("log.length === 1 && Object.keys(require.cache).length === 0"));
+}
+
+static void holds_commonjs_files_back(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import './one.cjs'; import './two.cjs'; import './three.cjs'");
+    file("/app/one.cjs", CJS, "log.push('one'); require('./two.cjs'); try { require('./three.cjs') } catch {}");
+    file("/app/two.cjs", CJS, "log.push('two')");
+    file("/app/three.cjs", CJS, "log.push('three'); throw 1");
+    holds_files = true;
+    load("/app/main.js");
+    CHECK(held_count == 3 && holds("log.length === 0"));
+    for (int i = 0; i < 3; i++) {
+        Bun__HeldCommonJSFile__handToLoader(held[i]);
+        Bun__HeldCommonJSFile__destroy(held[i]);
+        jobs();
+    }
+    CHECK(holds("log.join() === 'one,two,three' && error === undefined && ns !== undefined"));
+    load("/app/two.cjs?again");
+    CHECK(held_count == 4);
+    Bun__HeldCommonJSFile__destroy(held[3]);
+}
+
+static void requires_es_modules(void)
+{
+    reset();
+    file("/app/e.js", ESM, "import { b } from './b.js'; log.push('e'); export const e = b; export default 'd'");
+    file("/app/b.js", ESM, "export const b = 2");
+    file("/app/named.js", ESM, "const out = { m: 1 }; export { out as 'module.exports' }");
+    file("/app/throws.js", ESM, "throw new Error('from esm')");
+    file("/app/data.json", JSON, "{ \"q\": 1 }");
+    require_from("/app/x.js");
+    CHECK(holds("ns = require('./e.js'), ns.e === 2 && ns.default === 'd' && ns.__esModule === true && Object.keys(ns).join() === 'default,e'"));
+    js("kept = ns");
+    load("/app/e.js");
+    CHECK(holds("ns === kept && require('./e.js') === ns && log.length === 1"));
+    CHECK(holds("require('./named.js').m === 1"));
+    CHECK(holds("require('./data.json').q === 1 && require('./data.json') === require('./data.json')"));
+    js("require('./throws.js')");
+    CHECK(threw("Error"));
+    js("kept = undefined");
+    jobs();
+}
+
+static void refuses_a_module_that_waits(void)
+{
+    reset();
+    file("/app/waits.js", ESM, "log.push('waits'); await 1; export const w = 1");
+    require_from("/app/x.js");
+    js("require('./waits.js')");
+    CHECK(threw("TypeError"));
+    CHECK(holds("thrown.code === 'ERR_REQUIRE_ASYNC_MODULE' && thrown.message === 'require() async module \"/app/waits.js\" is unsupported. use \"await import()\" instead.'"));
+    jobs();
+    CHECK(holds("require('./waits.js').w === 1 && log.length === 1"));
+}
+
+static void requires_inside_of_a_running_graph(void)
+{
+    reset();
+    file("/app/outer.js", ESM, "export const v = 1; import { f } from './o.cjs'; import './shared.js'; export const got = f(); log.push('outer')");
+    file("/app/o.cjs", CJS, "exports.f = () => [require('./outer.js').v, require('./inner.js').sum]");
+    file("/app/inner.js", ESM, "import { v } from './outer.js'; import { s } from './shared.js'; export const sum = v + s; log.push('inner')");
+    file("/app/shared.js", ESM, "export const s = 10; log.push('shared')");
+    load("/app/outer.js");
+    CHECK(holds("ns.got.join() === '1,11' && log.join() === 'shared,inner,outer'"));
+    load("/app/inner.js");
+    CHECK(holds("ns.sum === 11 && log.length === 3"));
+}
+
+static void a_file_that_runs_cannot_be_imported_by_what_it_requires(void)
+{
+    reset();
+    file("/app/a.cjs", CJS, "exports.x = 1; try { require('./e.js') } catch (e) { exports.code = e.code }; exports.y = 2");
+    file("/app/e.js", ESM, "import a from './a.cjs'; export const seen = a");
+    require_from("/app/x.js");
+    CHECK(holds("require('./a.cjs').code === 'ERR_REQUIRE_ASYNC_MODULE'"));
+    load("/app/e.js");
+    CHECK(holds("ns.seen.y === 2"));
+}
+
+static void require_overtakes_an_import(void)
+{
+    reset();
+    file_async("/app/main.js", ESM, "log.push('main'); export const m = 1");
+    file_async("/app/late.cjs", CJS, "log.push('late'); exports.l = 1");
+    load("/app/main.js");
+    require_from("/app/x.js");
+    CHECK(holds("require('./main.js').m === 1"));
+    jobs();
+    CHECK(holds("ns.m === 1"));
+    deliver(0);
+    CHECK(holds("log.join() === 'main'"));
+    load("/app/late.cjs");
+    CHECK(holds("require('./late.cjs').l === 1"));
+    deliver(0);
+    CHECK(holds("ns.l === 1 && ns.default === require('./late.cjs') && log.join() === 'main,late'"));
+}
+
+static void has_extensions(void)
+{
+    reset();
+    file("/app/a.foo", CJS, "");
+    file("/app/a.js", CJS, "exports.js = 1");
+    file("/app/e.js", ESM, "export const e = 1");
+    require_from("/app/x.js");
+    CHECK(holds("ext = require.extensions, Object.keys(ext).join() === '.js,.json,.node,.ts,.cts,.mjs,.mts' && Object.getPrototypeOf(ext) === null"));
+    CHECK(holds("ext['.js'] === ext['.mjs'] && ext['.ts'] !== ext['.js'] && ext['.js'].name === '' && ext['.js'].length === 2"));
+    js("ext['.foo'] = (module, file) => { module.exports = 'foo:' + file }; ext['.bar'] = ext['.ts']; ext['.baz'] = 5; ext.qux = 1; delete ext['.baz']; delete ext['.none']");
+    CHECK(strcmp(extension_log, ".foo=254;.bar=3;.baz!;.baz!;.none!;") == 0);
+    CHECK(holds("require('./a.foo') === 'foo:/app/a.foo'"));
+    js("file = { exports: {} }; ext['.js'](file, '/app/a.js')");
+    CHECK(threw("TypeError"));
+    js("Module = Object.getPrototypeOf(require.cache['/app/a.foo']); target = require.cache['/app/a.foo']; target.loaded = false; target.exports = {}; ext['.js'](target, '/app/a.js')");
+    CHECK(holds("target.exports.js === 1"));
+    js("target.loaded = false; target._compile = function (text, file) { this.exports = [text.trim(), file] }; ext['.js'](target, '/app/a.js')");
+    CHECK(holds("target.exports.join() === 'exports.js = 1,/app/a.js'"));
+    js("ext['.js'](target, '/app/e.js')");
+    CHECK(holds("target.exports.e === 1"));
+    js("ext['.js'](target, 'a\\0b')");
+    CHECK(threw("TypeError"));
+    CHECK(holds("require('./x.node').addon === '/app/x.node'"));
+    js("ext = file = Module = target = undefined");
+}
+
+static void lets_a_program_replace_parts(void)
+{
+    reset();
+    file("/app/a.cjs", CJS, "exports.a = [typeof before, __filename]");
+    file("/app/b.cjs", CJS, "exports.b = 1");
+    require_from("/app/x.js");
+    lk_module_set_wrapper(ctx, lk_decode(js("'(function(exports,require,module,__filename,__dirname){const before = 1;'")), lk_decode(js("'\\n})'")));
+    CHECK(holds("require('./a.cjs').a.join() === 'number,/app/a.cjs'"));
+    lk_module_set_wrapper(ctx, lk_decode(js("'(function(exports,require,module,__filename,__dirname){'")), lk_decode(js("'})'")));
+    lk_module_set_resolve_filename(ctx, lk_decode(js("(function (id, parent, isMain, options) { resolving = [id, parent.filename, isMain, this.name]; return id === 'x' ? 'fs' : '/app/b.cjs' })")));
+    CHECK(holds("require('whatever').b === 1 && resolving.join() === 'whatever,/app/x.js,false,Module'"));
+    CHECK(holds("require('x') === require('x') && require('x').readFile !== undefined"));
+    CHECK(holds("require.resolve('x') === 'fs'"));
+    lk_module_set_resolve_filename(ctx, JS_UNDEFINED);
+    LkValue original = lk_own(ctx, lk_module_overridable_require(ctx));
+    give("original", original);
+    lk_module_set_overridable_require(ctx, lk_decode(js("(function (id) { return id === 'mine' ? this.filename : original.call(this, id) })")));
+    CHECK(holds("require('mine') === '/app/x.js' && require('./b.cjs').b === 1"));
+    lk_module_set_overridable_require(ctx, lk_decode(original));
+    give("map", lk_own(ctx, lk_module_require_map(ctx)));
+    lk_private_symbol(rt, LK_PRIVATE_traceRequire);
+    js("map[traceRequire] = function trace(parent, id, options) { log.push('trace ' + id); return original.call(parent, id, options, trace) }");
+    lk_module_set_overridable_require(ctx, lk_decode(original));
+    js("map[traceRequire] = function trace(parent, id) { log.push('trace ' + id); return 'traced' }");
+    CHECK(holds("require('./b.cjs') === 'traced' && log.join() === 'trace ./b.cjs'"));
+    js("delete map[traceRequire]; map = original = resolving = traceRequire = undefined");
+}
+
+static void has_import_meta(void)
+{
+    reset();
+    main_path = "/app/src/main.js";
+    file("/app/src/main.js", ESM, "export const meta = import.meta; export const same = import.meta === import.meta");
+    file("/app/src/b.js", ESM, "export const b = 1");
+    load("/app/src/main.js?x=1");
+    CHECK(holds("meta = ns.meta, ns.same"));
+    CHECK(holds("[meta.dir, meta.dirname, meta.file, meta.filename, meta.path, meta.url, meta.main].join() === '/app/src,/app/src,main.js,/app/src/main.js,/app/src/main.js,file:///app/src/main.js?x=1,true'"));
+    CHECK(holds("Reflect.ownKeys(meta).length === 0 && 'dir' in meta && meta.hot === undefined && meta.env === process.env && String(meta) === '[object ImportMeta]'"));
+    CHECK(holds("meta.require('./b.js').b === 1 && meta.require === meta.require"));
+    CHECK(holds("meta.require = 3, typeof meta.require === 'function' && (meta.require = () => 4, meta.require() === 4)"));
+    CHECK(holds("meta.resolve('./zz.js') === 'file:///app/src/zz.js' && meta.resolve('/q') === 'file:///q' && meta.resolve('node:zork') === 'node:zork' && meta.resolve('fs') === 'node:fs'"));
+    CHECK(holds("meta.resolve('./x.js', '/z/y.js') === 'file:///z/x.js'"));
+    CHECK(holds("meta.resolveSync('./b.js') === '/app/src/b.js' && meta.resolveSync('./b.js', '/app/src/zz') === '/app/src/b.js'"));
+    CHECK(holds("meta.resolveSync('./b.js', { paths: ['/app/src/q'] }) === '/app/src/b.js' && meta.resolveSync.length === 0"));
+    js("meta.resolveSync()");
+    CHECK(threw("TypeError"));
+    js("meta.resolveSync.call(undefined, 'fs')");
+    CHECK(threw("TypeError"));
+    js("meta.resolve.call({}, './x')");
+    CHECK(threw("TypeError"));
+    js("meta.resolve('nowhere')");
+    CHECK(threw("Error"));
+    js("meta = undefined");
+}
+
+static void shows_the_environment_of_a_test(void)
+{
+    reset();
+    file("/app/main.js", ESM, "export const env = import.meta.env");
+    isBunTest = true;
+    load("/app/main.js");
+    CHECK(holds("env = ns.env, env !== process.env && env.A === 'a' && env.MODE === 'test' && env.DEV === true && env.PROD === false && env.SSR === true && env.BASE_URL === '/'"));
+    CHECK(holds("Object.keys(env).join() === 'A,BASE_URL,MODE,DEV,PROD,SSR'"));
+    CHECK(holds("env.B = 2, process.env.B === 2 && delete env.B && !('B' in process.env)"));
+    CHECK(holds("env.PROD = true, process.env.PROD === '1' && env.PROD === true && (env.PROD = 0, env.PROD === false)"));
+    CHECK(holds("process.env = { C: 'c' }, env.C === 'c' && env.A === undefined"));
+    js("env = undefined");
+}
+
+static void asks_plugins(void)
+{
+    reset();
+    has_plugins = true;
+    file("/app/declined.js", ESM, "export const from = 'disk'");
+    js("answers = { 'virtual:js': () => ({ contents: 'export const v = 1', loader: 'js' }),"
+       " 'virtual:object': () => ({ exports: { a: 1, b: 2 }, loader: 'object' }),"
+       " 'virtual:json': () => ({ contents: new TextLike('{\"j\":1}'), loader: 'json' }),"
+       " 'virtual:later': () => new Promise(done => { answerLater = done }),"
+       " 'virtual:rejects': () => Promise.reject(new Error('refused')),"
+       " 'virtual:loader': () => ({ contents: '', loader: 'zork' }),"
+       " 'virtual:empty': () => ({ loader: 'js' }),"
+       " 'virtual:noexports': () => ({ loader: 'object' }),"
+       " '/app/declined.js': () => Promise.resolve(undefined) };"
+       "TextLike = function (text) { return Uint8Array.from(text, c => c.charCodeAt(0)) }; plugin = key => answers[key]?.()");
+    load("virtual:js");
+    CHECK(holds("ns.v === 1"));
+    load("virtual:object");
+    CHECK(holds("ns.a === 1 && ns.b === 2 && !('default' in ns)"));
+    load("virtual:json");
+    CHECK(holds("ns.j === 1"));
+    load("virtual:later");
+    CHECK(holds("ns === undefined"));
+    js("answerLater({ contents: 'export default 8', loader: 'ts' })");
+    jobs();
+    CHECK(holds("ns.default === 8"));
+    load("virtual:rejects");
+    CHECK(holds("error.message === 'refused'"));
+    load("virtual:loader");
+    CHECK(holds("/^Expected loader to be one of/.test(error.message)"));
+    load("virtual:empty");
+    CHECK(holds("/^Expected \"contents\"/.test(error.message)"));
+    load("virtual:noexports");
+    CHECK(holds("error instanceof TypeError"));
+    load("/app/declined.js");
+    CHECK(holds("ns.from === 'disk'"));
+    lk_module_clear(ctx);
+    require_from("/app/x.js");
+    CHECK(holds("require('virtual:js').v === 1 && require('virtual:object').a === 1 && require('virtual:json').j === 1"));
+    js("require('virtual:later')");
+    CHECK(threw("TypeError"));
+    isBunTest = true;
+    js("mocks = { 'node:fs': () => ({ readFile: 'mocked' }) }; answerLater = undefined");
+    file("/app/main.js", ESM, "import { readFile } from 'fs'; export { readFile }");
+    load("/app/main.js");
+    CHECK(holds("ns.readFile === 'mocked'"));
+    js("answers = TextLike = plugin = mocks = undefined");
+    jobs();
+}
+
+static void runs_text_from_the_command_line(void)
+{
+    reset();
+    eval_entry = "/app/[eval]";
+    file("/app/[eval]", CJS, "");
+    BunString key = bun("/app/[eval]");
+    ModuleState *state = module_state(ctx);
+    JSAtom atom = JS_NewAtom(ctx, "/app/[eval]");
+    ModuleEntry *entry = module_entry_get(ctx, state, atom, JS_ATOM_empty_string);
+    JS_FreeAtom(ctx, atom);
+    ModuleSourceResult result = { .success = true };
+    result.result.value.source_code = owned("typeof arguments + __filename + module.id + (require.main === undefined) + typeof exports");
+    result.result.value.is_commonjs_module = true;
+    module_entry_accept(ctx, state, entry, &result, false, false);
+    give("loading", JSC__JSModuleLoader__loadAndEvaluateModule(ctx, &key));
+    js("keep(loading); loading = undefined");
+    jobs();
+    CHECK(holds("evalResult === 'undefined/app/[eval].falseobject' || evalResult === 'undefined/app/[eval].trueobject'"));
+    CHECK(holds("error === undefined && module.id === '.' && __dirname === '/app'"));
+    eval_entry = NULL;
+    js("delete globalThis.module; delete globalThis.exports; delete globalThis.__filename; delete globalThis.__dirname; evalResult = undefined");
+}
+
+static void refuses_code_from_strings(void)
+{
+    reset();
+    code_generation = 1;
+    JSValue refused = JS_Eval(ctx, "eval('1')", 9, "test.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(JS_IsException(refused));
+    CHECK(threw("EvalError"));
+    js("Function('return 1')");
+    CHECK(threw("EvalError"));
+    file("/app/a.js", ESM, "export const a = 1");
+    load("/app/a.js");
+    CHECK(holds("ns.a === 1"));
+    code_generation = 2;
+    CHECK(!lk_module_set_wrapper(ctx, lk_decode(js("'a'")), lk_decode(js("'b'"))));
+    CHECK(threw("EvalError"));
+    code_generation = 0;
+    CHECK(holds("eval('1') === 1"));
+}
+
+static void notes_that_the_entry_runs(void)
+{
+    reset();
+    file("/entry/other.js", ESM, "");
+    file("/entry/root.js", ESM, "import './other.js'");
+    load("/entry/other.js");
+    Bun__noteEntryEvaluation(ctx);
+    CHECK(!entry_started && cluster_channels == 0);
+    load("/entry/root.js");
+    CHECK(entry_started && cluster_channels == 1);
+}
+
+static LkValue call_host(LkHostFunction *function, const char *arguments)
+{
+    LkValue list = js(arguments);
+    LkValue values[8];
+    int64_t length = 0;
+    JS_GetLength(ctx, lk_decode(list), &length);
+    for (int64_t i = 0; i < length; i++)
+        values[i] = lk_own(ctx, JS_GetPropertyInt64(ctx, lk_decode(list), i));
+    LkCallFrame frame = { .ctx = ctx, .this_value = LK_UNDEFINED, .new_target = LK_UNDEFINED, .argc = length, .argv = values };
+    return function(ctx, &frame);
+}
+
+static void gives_functions_to_the_builtins(void)
+{
+    reset();
+    file("/app/a.cjs", CJS, "exports.a = 1");
+    file("/app/t.cjs", CJS, "throw new Error('t')");
+    file("/app/e.js", ESM, "export const e = 1");
+    give("made", call_host(jsFunctionCreateCommonJSModule, "['/app/a.cjs', {}, false, undefined]"));
+    CHECK(holds("made.id === '/app/a.cjs' && made.path === '/app' && made.loaded === false && made.parent === undefined"));
+    CHECK(call_host(jsFunctionRequireCommonJS, "['/app/a.cjs', made, '/app/x.js', 1, undefined]") == js("made") && holds("made.exports.a === 1"));
+    CHECK(call_host(jsFunctionRequireCommonJS, "['/app/e.js', made, '/app/x.js', 1, undefined]") == js("-1"));
+    CHECK(call_host(jsFunctionRequireCommonJS, "['/app/t.cjs', (made.loaded = false, made), '/app/x.js', 1, undefined]") == LK_EMPTY && threw("Error"));
+    CHECK(call_host(jsFunctionEvaluateCommonJSModule, "[made, made]") == LK_NULL && holds("made.children[0] === made"));
+    CHECK(call_host(jsFunctionEvaluateCommonJSModule, "[1, made]") == LK_UNDEFINED);
+    CHECK(call_host(functionEsmRegistryHasEvaluated, "['/app/e.js']") == LK_FALSE);
+    CHECK(call_host(functionEsmNamespaceForCjs, "['/app/e.js']") == LK_UNDEFINED);
+    CHECK(call_host(functionEsmRegistryDelete, "['/app/e.js']") == LK_FALSE);
+    give("space", call_host(functionEsmLoadSync, "['/app/e.js']"));
+    CHECK(holds("space.e === 1") && call_host(functionEsmNamespaceForCjs, "['/app/e.js']") == js("space"));
+    CHECK(call_host(functionEsmRegistryHasEvaluated, "['/app/e.js']") == LK_TRUE);
+    give("keys", call_host(functionEsmRegistryEvaluatedKeys, "[]"));
+    CHECK(holds("keys.join() === '/app/e.js'"));
+    CHECK(call_host(functionEsmRegistryDelete, "['/app/e.js']") == LK_TRUE);
+    CHECK(call_host(functionEsmRegistryHasEvaluated, "['/app/e.js']") == LK_FALSE);
+    give("made", call_host(jsFunctionRequireNativeModule, "['node:fs']"));
+    CHECK(holds("made.readFile() === 'read'"));
+    CHECK(call_host(jsFunctionRequireNativeModule, "['nope']") == LK_EMPTY && threw("Error"));
+    give("made", call_host(functionImportMeta__resolveSyncPrivate, "['./e.js', '/app/x.js', false, true]"));
+    CHECK(holds("made === '/app/e.js'"));
+    js("made = space = keys = undefined");
+}
+
+static void reads_text_in_every_encoding(void)
+{
+    reset();
+    file("/app/\xc3\xa9.js", ESM, "export const e = '\xc3\xa9', u = '\xf0\x9f\x98\x80'; export { e as '\xe4\xbd\xa0' }");
+    file("/app/main.js", CJS, "module.exports = '\xe4\xbd\xa0' + require('./\xc3\xa9.js').u + __filename");
+    load("/app/\xc3\xa9.js");
+    CHECK(holds("ns.e === '\\u00e9' && ns.u === '\\u{1f600}' && ns['\\u4f60'] === '\\u00e9'"));
+    require_from("/app/x.js");
+    CHECK(holds("require('./main.js') === '\\u4f60\\u{1f600}/app/main.js'"));
+}
+
+static void deletes_from_the_registry_for_rust(void)
+{
+    reset();
+    file("/app/a.js", ESM, "log.push('a')");
+    load("/app/a.js");
+    JSC__JSGlobalObject__deleteModuleRegistryEntry(ctx, &(EncodedSlice){ (const unsigned char *)"/app/a.js", 9 });
+    load("/app/a.js");
+    CHECK(holds("log.length === 2"));
+    file("/app/then.js", ESM, "export const then = () => log.push('then')");
+    BunString key = bun("/app/then.js");
+    give("loading", JSC__JSModuleLoader__loadAndEvaluateModule(ctx, &key));
+    js("keep(loading.then(value => [value])); loading = undefined");
+    jobs();
+    CHECK(holds("ns[0] === undefined && log.length === 2"));
+    CHECK(JSC__JSModuleLoader__resolveAndLoadAndEvaluateModule(ctx, &(BunString){ .tag = LK_BUN_STRING_STATIC, .impl.encoded = { (const unsigned char *)"./b", 3 } }) == LK_EMPTY);
+    CHECK(threw("Error"));
+}
+
+static void loads_a_file_url_with_a_query(void)
+{
+    reset();
+    file("/app/a.cjs", CJS, "exports.f = __filename; exports.d = __dirname");
+    load("file:///app/a.cjs?v=1/2");
+    CHECK(holds("ns.f === '/app/a.cjs?v=1/2' || ns.f === '/app/a.cjs'"));
+    CHECK(holds("ns.d === '/app'"));
+}
+
+static void leaves_loads_unfinished_at_exit(void)
+{
+    reset();
+    file_async("/app/never.js", ESM, "export const n = 1");
+    file("/app/main.js", ESM, "import './never.js'; await new Promise(() => {})");
+    load("/app/main.js");
+    CHECK(delivery_count == 1);
+    delivery_count--;
+    JS_FreeValue(ctx, deliveries[0].promise);
+    JS_FreeValue(ctx, deliveries[0].resolve[0]);
+    JS_FreeValue(ctx, deliveries[0].resolve[1]);
+}
+
+RUN_TESTS({ "loads a graph", loads_a_graph },
+    { "nothing runs before the jobs", nothing_runs_before_the_jobs },
+    { "waits for the transpiler", waits_for_the_transpiler },
+    { "an evicted module still arrives", an_evicted_module_still_arrives },
+    { "reports what fails", reports_what_fails },
+    { "names the export that is missing", names_the_export_that_is_missing },
+    { "imports in a circle", imports_in_a_circle },
+    { "imports dynamically", imports_dynamically },
+    { "awaits at the top level", awaits_at_the_top_level },
+    { "lists what never ends", lists_what_never_ends },
+    { "makes modules of data", makes_modules_of_data },
+    { "loads builtins", loads_builtins },
+    { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
+    { "runs a builtin as the program", runs_a_builtin_as_the_program },
+    { "requires", requires },
+    { "requires in a circle", requires_in_a_circle },
+    { "a file that throws runs again", a_file_that_throws_runs_again },
+    { "checks what require gets", checks_what_require_gets },
+    { "has the fields of a module", has_the_fields_of_a_module },
+    { "children that a program holds stay a list", children_that_a_program_holds_stay_a_list },
+    { "has a cache", has_a_cache },
+    { "an evicted module keeps its import.meta", an_evicted_module_keeps_its_import_meta },
+    { "imports CommonJS", imports_commonjs },
+    { "an import that throws is not run again", an_import_that_throws_is_not_run_again },
+    { "holds CommonJS files back", holds_commonjs_files_back },
+    { "requires ES modules", requires_es_modules },
+    { "refuses a module that waits", refuses_a_module_that_waits },
+    { "requires inside of a running graph", requires_inside_of_a_running_graph },
+    { "a file that runs cannot be imported by what it requires", a_file_that_runs_cannot_be_imported_by_what_it_requires },
+    { "require overtakes an import", require_overtakes_an_import },
+    { "has extensions", has_extensions },
+    { "lets a program replace parts", lets_a_program_replace_parts },
+    { "has import.meta", has_import_meta },
+    { "shows the environment of a test", shows_the_environment_of_a_test },
+    { "asks plugins", asks_plugins },
+    { "runs text from the command line", runs_text_from_the_command_line },
+    { "refuses code from strings", refuses_code_from_strings },
+    { "notes that the entry runs", notes_that_the_entry_runs },
+    { "gives functions to the builtins", gives_functions_to_the_builtins },
+    { "reads text in every encoding", reads_text_in_every_encoding },
+    { "deletes from the registry for Rust", deletes_from_the_registry_for_rust },
+    { "loads a file URL with a query", loads_a_file_url_with_a_query },
+    { "leaves loads unfinished at exit", leaves_loads_unfinished_at_exit })
