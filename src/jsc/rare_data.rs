@@ -4,7 +4,6 @@ use core::marker::PhantomData;
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use crate::JSGlobalObject;
 use crate::JsCell;
 use crate::bindgen::JsHeap;
 use crate::diagnostics_channel::DiagnosticsHooks;
