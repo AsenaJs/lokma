@@ -255,6 +255,22 @@ static void positions_are_those_of_the_original_file(void)
         "message,line,column,sourceURL,stack 102 2 1000 /src/original.ts message,line,column,sourceURL,stack,originalLine,originalColumn w-c");
 }
 
+static void remaps_a_place_for_other_units(void)
+{
+    BunString url = text_of("/mapped.js");
+    int32_t line = 3;
+    int32_t column = 1;
+    lk_error_remap_position(ctx, &url, &line, &column);
+    CHECK(line == 103 && column == 1001);
+    CHECK(takes(url, "/src/original.ts"));
+    url = text_of("/plain.js");
+    line = 3;
+    column = 1;
+    lk_error_remap_position(ctx, &url, &line, &column);
+    CHECK(line == 3 && column == 1);
+    CHECK(takes(url, "/plain.js"));
+}
+
 static void captures_a_stack_for_any_object(void)
 {
     IS("(() => { const o = { name: 'N', message: 'M' }; const r = Error.captureStackTrace(o); return [r, head(o), flags(o, 'stack'), names(o)].join(' ') })()", " Error w-c name,message,stack");
@@ -1184,6 +1200,7 @@ RUN_TESTS(
     { "columns count from one on every line", columns_count_from_one_on_every_line },
     { "frames are named as in Node", frames_are_named_as_in_node },
     { "positions are those of the original file", positions_are_those_of_the_original_file },
+    { "remaps a place for other units", remaps_a_place_for_other_units },
     { "captures a stack for any object", captures_a_stack_for_any_object },
     { "appends the frames of one error to another", appends_the_frames_of_one_error_to_another },
     { "calls prepareStackTrace when the stack is read", calls_prepare_stack_trace_when_the_stack_is_read },

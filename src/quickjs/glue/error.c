@@ -792,6 +792,20 @@ static ErrorZigFrame error_zig_frame_empty(void)
     };
 }
 
+/// Changes a place in the code that runs to the one in the program's own files, for other units. Line and column count
+/// from 1. The caller owns `source_url` before and after: it is replaced when the source map names another file.
+void lk_error_remap_position(JSContext *ctx, BunString *source_url, int32_t *line, int32_t *column)
+{
+    ErrorZigFrame frame = error_zig_frame_empty();
+    frame.source_url = *source_url;
+    frame.position.line = *line - 1;
+    frame.position.column = *column - 1;
+    Bun__remapStackFramePositions(lk_context(ctx)->bun_vm, &frame, 1);
+    *source_url = frame.source_url;
+    *line = frame.position.line + 1;
+    *column = frame.position.column + 1;
+}
+
 /// Where the frames are in the program's own files. Null with an exception pending if there is no memory for it.
 static ErrorSites *error_sites_create(JSContext *ctx, const ErrorTrace *trace)
 {

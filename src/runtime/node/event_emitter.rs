@@ -600,14 +600,6 @@ impl EventEmitter {
         Ok(JsLocal::number(f64::from(max)))
     }
 
-    pub(crate) fn has_listeners(&self, name: &[u8]) -> bool {
-        self.position(EventKey::Ascii(name)).is_some()
-    }
-
-    pub(crate) fn count_listeners(&self, name: &[u8]) -> u32 {
-        self.count(EventKey::Ascii(name))
-    }
-
     pub(crate) fn install_listener<'a>(
         &self,
         this: Emitter<'a>,
@@ -621,39 +613,6 @@ impl EventEmitter {
         self.add(this, cx, EventKey::Ascii(name), callback, false, false)?;
         js::set_receiver(this, &cx.heap, this.as_value().as_value());
         Ok(())
-    }
-
-    pub(crate) fn emit_none<'a>(
-        &self,
-        this: Emitter<'a>,
-        cx: &mut JsScope<'a>,
-        name: &'a [u8],
-    ) -> Result<'a, JsLocal<'a>> {
-        let fired = self.fire(this, cx, EventKey::Ascii(name), &[])?;
-        Ok(JsLocal::boolean(fired))
-    }
-
-    pub(crate) fn emit_one<'a>(
-        &self,
-        this: Emitter<'a>,
-        cx: &mut JsScope<'a>,
-        name: &'a [u8],
-        value: JsLocal<'a>,
-    ) -> Result<'a, JsLocal<'a>> {
-        let fired = self.fire(this, cx, EventKey::Ascii(name), &[value])?;
-        Ok(JsLocal::boolean(fired))
-    }
-
-    pub(crate) fn emit_two<'a>(
-        &self,
-        this: Emitter<'a>,
-        cx: &mut JsScope<'a>,
-        name: &'a [u8],
-        first: JsLocal<'a>,
-        second: JsLocal<'a>,
-    ) -> Result<'a, JsLocal<'a>> {
-        let fired = self.fire(this, cx, EventKey::Ascii(name), &[first, second])?;
-        Ok(JsLocal::boolean(fired))
     }
 }
 
