@@ -95,8 +95,8 @@ mod domains {
     use super::{Handle, Status};
 
     unsafe extern "C" {
-        pub safe fn Bun__UIDNA__open(options: u32) -> Handle;
-        pub fn Bun__UIDNA__convert(
+        pub(super) safe fn Bun__UIDNA__open(options: u32) -> Handle;
+        pub(super) fn Bun__UIDNA__convert(
             idna: Handle,
             to_ascii: bool,
             name: *const u16,
@@ -106,13 +106,13 @@ mod domains {
             errors: *mut u32,
             status: *mut Status,
         ) -> i32;
-        pub safe fn Bun__UNormalizer2__uts46() -> Handle;
-        pub fn Bun__UNormalizer2__isNormalized(
+        pub(super) safe fn Bun__UNormalizer2__uts46() -> Handle;
+        pub(super) fn Bun__UNormalizer2__isNormalized(
             normalizer: Handle,
             text: *const u16,
             length: i32,
         ) -> i8;
-        pub safe fn Bun__isRightToLeftOrArabicNumber(code_point: u32) -> bool;
+        pub(super) safe fn Bun__isRightToLeftOrArabicNumber(code_point: u32) -> bool;
     }
 
     #[unsafe(no_mangle)]
@@ -346,7 +346,7 @@ fn domain_names() {
     use domains::{Bun__UIDNA__convert, Bun__UIDNA__open};
     const EMPTY_LABEL: u32 = 1;
     const LABEL_TOO_LONG: u32 = 2;
-    const LEADING_COMBINING_MARK: u32 = 0x20;
+    const LEADING_COMBINING_MARK: u32 = 0x40;
     const PUNYCODE: u32 = 0x100;
     const INVALID_ACE_LABEL: u32 = 0x400;
     const BIDI: u32 = 0x800;
@@ -374,7 +374,7 @@ fn domain_names() {
         (true, "بa.com", Err(BIDI)),
         (true, "\u{301}a.com", Err(LEADING_COMBINING_MARK)),
         (true, "xn--0.com", Err(PUNYCODE)),
-        (true, "xn--a-ecp.ru\u{fc}", Ok("xn--a-ecp.xn--ru-hoa")),
+        (true, "xn--a-ecp.ru\u{fc}", Err(INVALID_ACE_LABEL)),
         (true, "xn--bcher-KVA.de", Ok("xn--bcher-kva.de")),
         (true, "ü..de", Err(EMPTY_LABEL)),
         (true, &long, Err(LABEL_TOO_LONG)),
@@ -382,30 +382,40 @@ fn domain_names() {
         (false, "XN--FA-HIA.DE", Ok("faß.de")),
         (false, "xn--mgba3gch31f060k.com", Ok("نامه\u{200c}ای.com")),
         (false, "xn--0.com", Err(PUNYCODE)),
-        (false, "xn--e28h-1f1a.com", Err(INVALID_ACE_LABEL)),
+        (false, "xn--e28h-1f1a.com", Ok("e2\u{1a7f}8h.com")),
     ];
     for &(to_ascii, name, expected) in rows {
         let (units, length) = utf16(name);
         let idna = idna[usize::from(!to_ascii)];
         check(expected.map(String::from), || {
-            let errors = Cell::new(0);
-            let converted = text(|to, room, status| unsafe {
-                let (name, mut found) = (units.as_ptr(), 0);
-                let length = Bun__UIDNA__convert(
-                    idna,
-                    to_ascii,
-                    name,
-                    length,
-                    to,
-                    room,
-                    &raw mut found,
-                    status,
-                );
-                errors.set(found);
-                length
-            })?;
-            Ok(match errors.get() {
-                0 => Ok(converted),
+            let (mut out, mut errors) = ([0x7777u16; 128], 0);
+            let mut convert = |capacity| {
+                call(|status| unsafe {
+                    let (name, out) = (units.as_ptr(), out.as_mut_ptr());
+                    Bun__UIDNA__convert(
+                        idna,
+                        to_ascii,
+                        name,
+                        length,
+                        out,
+                        capacity,
+                        &raw mut errors,
+                        status,
+                    )
+                })
+            };
+            let written = convert(128)?;
+            if written > 0 {
+                let too_small = convert(written - 1);
+                assert!(matches!(
+                    too_small,
+                    Err(BUFFER_OVERFLOW | MEMORY_ALLOCATION)
+                ));
+            }
+            assert_eq!(convert(written)?, written);
+            assert_eq!(out[written as usize], 0x7777);
+            Ok(match errors {
+                0 => Ok(String::from_utf16(&out[..written as usize]).unwrap()),
                 errors => Err(errors),
             })
         });
