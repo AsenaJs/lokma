@@ -624,6 +624,10 @@ void JSC__VM__notifyNeedTermination(JSRuntime *rt)
 {
 }
 
+void lk_module_forget_file_context(JSContext *ctx)
+{
+}
+
 void Bun__handleRejectedPromise(JSContext *ctx, LkValue promise, LkValue owner)
 {
 }
