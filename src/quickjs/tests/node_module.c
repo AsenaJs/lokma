@@ -272,6 +272,16 @@ static void runs_the_main_file(void)
     js("original = result = runMainPromise = undefined");
 }
 
+static void syncs_a_builtin_that_no_importer_has_initialized(void)
+{
+    open_module();
+    file("/app/patch.cjs", CJS, "require('node:fs').readFile = () => 'patched'; require('node:module').syncBuiltinESMExports()");
+    file("/app/main.js", ESM, "import { readFile } from 'node:fs'; import './patch.cjs'; export const read = () => readFile()");
+    load("/app/main.js");
+    CHECK(holds("ns.read() === 'patched'"));
+    js("require('node:fs').readFile = () => 'read'; require('node:module').syncBuiltinESMExports()");
+}
+
 static void syncs_the_exports_of_builtins(void)
 {
     open_module();
@@ -356,6 +366,7 @@ RUN_TESTS({ "lists the members in order", lists_the_members_in_order },
     { "lets a program replace require", lets_a_program_replace_require },
     { "changes the wrapper", changes_the_wrapper },
     { "runs the main file", runs_the_main_file },
+    { "syncs a builtin that no importer has initialized", syncs_a_builtin_that_no_importer_has_initialized },
     { "syncs the exports of builtins", syncs_the_exports_of_builtins },
     { "syncs from the default export", syncs_from_the_default_export },
     { "leaves the exports of a primitive default", leaves_the_exports_of_a_primitive_default },

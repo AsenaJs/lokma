@@ -1336,6 +1336,27 @@ static bool module_sync_entry(JSContext *ctx, ModuleEntry *entry)
     return succeeded;
 }
 
+/// The same for a module that no importer has initialized yet: it keeps the values in an array until then.
+static bool module_sync_captured(JSContext *ctx, ModuleEntry *entry)
+{
+    JSModuleDef *definition = entry->definition;
+    int count = definition->export_entries_count;
+    JSValue object = JS_GetPropertyUint32(ctx, definition->private_value, count);
+    bool succeeded = !JS_IsException(object);
+    for (int i = 0; succeeded && JS_IsObject(object) && i < count; i++) {
+        JSAtom name = definition->export_entries[i].export_name;
+        int exists = name == JS_ATOM_default ? 0 : JS_GetOwnProperty(ctx, NULL, object, name);
+        if (exists <= 0) {
+            succeeded = !exists;
+            continue;
+        }
+        JSValue value = JS_GetProperty(ctx, object, name);
+        succeeded = !JS_IsException(value) && JS_SetPropertyUint32(ctx, definition->private_value, i, value) >= 0;
+    }
+    JS_FreeValue(ctx, object);
+    return succeeded;
+}
+
 bool lk_module_sync_builtin_exports(JSContext *ctx)
 {
     ModuleState *state = module_state(ctx);
@@ -1346,7 +1367,7 @@ bool lk_module_sync_builtin_exports(JSContext *ctx)
     struct list_head *el;
     list_for_each(el, &state->entries) {
         ModuleEntry *entry = list_entry(el, ModuleEntry, link);
-        if (!entry->definition || !entry->is_lazy || !entry->is_prepared)
+        if (!entry->definition || !entry->is_lazy)
             continue;
         const char *name = JS_AtomToCString(ctx, entry->key);
         bool is_node = name && strncmp(name, "node:", 5) == 0;
@@ -1360,7 +1381,7 @@ bool lk_module_sync_builtin_exports(JSContext *ctx)
             entries[count++] = entry;
     }
     for (int i = 0; succeeded && i < count; i++)
-        succeeded = module_sync_entry(ctx, entries[i]);
+        succeeded = entries[i]->is_prepared ? module_sync_entry(ctx, entries[i]) : module_sync_captured(ctx, entries[i]);
     js_free(ctx, entries);
     return succeeded;
 }
