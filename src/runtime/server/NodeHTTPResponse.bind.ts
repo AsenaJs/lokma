@@ -129,7 +129,7 @@ export const NodeHTTPServerSocket = b.class({
     /** With `(socket, head)` when the connection has left HTTP behind the body of an Upgrade request: it is open then. */
     onclose: { getter: b.any, setter: { capability: "js" }, passThis: true },
     closed: socketFlag,
-    response: { getter: b.any, passThis: true },
+    response: { getter: b.any, passThis: true, invalidThis: "undefined" },
     duplex: { getter: b.any, setter: { capability: "js" }, passThis: true },
     close: { ...onSocket, rustName: "do_close" },
     leaveHttpAfterBody: onSocket,

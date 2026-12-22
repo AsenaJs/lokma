@@ -319,7 +319,10 @@ impl<'a> NodeHttpConnection<'a> {
 
     /// Ends the connection's time as HTTP and hands its socket to `next`, which gives it its next owner at once.
     /// The socket data of the connection is gone. C++ calls `next` once, through `call`, which reads it out of the context.
-    pub fn leave_http<F>(self, rest_of_read_taken: bool, next: F)
+    ///
+    /// SAFETY: no copy of this connection is used from the moment `next` runs: every one of them points at the
+    /// destructed socket data.
+    pub unsafe fn leave_http<F>(self, rest_of_read_taken: bool, next: F)
     where
         F: FnOnce(UnownedSocket<'_>, Leftovers<'_>),
     {

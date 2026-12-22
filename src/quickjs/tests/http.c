@@ -159,6 +159,10 @@ static void refuses_header_texts(void)
     CHECK(NodeHTTPServer__latin1TextsOf(js("new Proxy(['a', 'b'], {})"), texts, 4) == -1);
     CHECK(NodeHTTPServer__latin1TextsOf(LK_UNDEFINED, texts, 4) == -1);
     CHECK(NodeHTTPServer__latin1TextsOf(js("'ab'"), texts, 4) == -1);
+    LkValue longer = js("globalThis.longer = ['a', 'b', 'c', 'd', '\\u011f', 'f']");
+    CHECK(NodeHTTPServer__latin1TextsOf(longer, texts, 4) == 6);
+    HttpBytes enough[6];
+    CHECK(NodeHTTPServer__latin1TextsOf(longer, enough, 6) == -1);
 }
 
 static void copies_accessors(void)

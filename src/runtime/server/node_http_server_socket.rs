@@ -461,6 +461,9 @@ impl NodeHTTPServerSocket {
     }
 
     /// Hands the connection to the handle for good, for the request of the current response. False if it is closed or ending.
+    ///
+    /// SAFETY: `socket`, which every later connection of this socket comes from, is cleared before the connection
+    /// leaves HTTP, and the copy that leaves is not used again.
     fn leave_http_now(&self, rest_of_read_taken: bool) -> bool {
         if self.open_connection().is_none() || self.handle.get().is_none() {
             return false;
@@ -482,9 +485,11 @@ impl NodeHTTPServerSocket {
             return false;
         };
         self.socket.set(None);
-        connection.leave_http(rest_of_read_taken, |socket, leftovers| {
-            handle.leave_http(socket, leftovers, response_bytes_written);
-        });
+        unsafe {
+            connection.leave_http(rest_of_read_taken, |socket, leftovers| {
+                handle.leave_http(socket, leftovers, response_bytes_written);
+            });
+        }
         self.detach();
         true
     }

@@ -57,7 +57,7 @@ export const ConnectionsList = b.class({
   rustPath: "crate::node::node_http_parser::ConnectionsList",
   types: [table.exactType("$Bindgen.ConnectionsList")],
   configurable: true,
-  construct: { passStructure: true, capability: "heap" },
+  construct: { passStructure: true, capability: "heap", length: 2 },
   call: {},
   /** `Map`s whose keys are parsers, in the order that they were listed in. */
   internalFields: { allConnections: map, activeConnections: map },

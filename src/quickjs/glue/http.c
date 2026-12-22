@@ -114,14 +114,23 @@ typedef struct HttpStrings {
     JSValue request_modes[HTTP_COUNT(http_request_modes)];
 } HttpStrings;
 
-static void http_strings_release(JSRuntime *rt, void *state)
+static void http_release_strings(JSRuntime *rt, JSValue *strings, size_t count)
 {
-    JSValue *strings = state;
-    for (size_t i = 0; i < sizeof(HttpStrings) / sizeof(JSValue); i++) {
+    for (size_t i = 0; i < count; i++) {
         JSValue string = strings[i];
         strings[i] = JS_UNDEFINED;
         JS_FreeValueRT(rt, string);
     }
+}
+
+static void http_strings_release(JSRuntime *rt, void *state)
+{
+    HttpStrings *strings = state;
+    http_release_strings(rt, strings->methods, HTTP_COUNT(strings->methods));
+    http_release_strings(rt, strings->common, HTTP_COUNT(strings->common));
+    http_release_strings(rt, strings->cache_modes, HTTP_COUNT(strings->cache_modes));
+    http_release_strings(rt, strings->redirects, HTTP_COUNT(strings->redirects));
+    http_release_strings(rt, strings->request_modes, HTTP_COUNT(strings->request_modes));
 }
 
 static const LkStateOps http_strings_ops = {

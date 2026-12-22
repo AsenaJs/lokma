@@ -238,8 +238,9 @@ impl<'a> HeaderTexts<'a> {
             return Some(Self::Few(few, len));
         }
         let mut many = vec![FfiSlice::new(b""); len];
-        unsafe { NodeHTTPServer__latin1TextsOf(headers, many.as_mut_ptr(), many.len()) };
-        Some(Self::Many(many))
+        let filled =
+            unsafe { NodeHTTPServer__latin1TextsOf(headers, many.as_mut_ptr(), many.len()) };
+        (usize::try_from(filled) == Ok(len)).then_some(Self::Many(many))
     }
 
     /// Can run script, but not after it has read the texts in place.
