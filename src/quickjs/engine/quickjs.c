@@ -876,7 +876,7 @@ typedef struct JSFunctionBytecode {
     uint8_t arguments_allowed : 1;
     uint8_t backtrace_barrier : 1; /* stop backtrace on this function */
     uint8_t read_only_bytecode : 1; // byte_code_buf points into caller's buffer
-    /* XXX: 4 bits available */
+    uint8_t is_builtin : 1;
     uint8_t *byte_code_buf; /* (self pointer) */
     int byte_code_len;
     JSAtom func_name;
@@ -9431,7 +9431,8 @@ static JSValue js_bytecode_eval(JSContext *ctx, const uint8_t *bytecode,
     JSValue obj, fun, result;
     int i;
 
-    obj = JS_ReadObject(ctx, bytecode, len, JS_READ_OBJ_BYTECODE);
+    obj = JS_ReadObject(ctx, bytecode, len,
+                        JS_READ_OBJ_BYTECODE | JS_READ_OBJ_BUILTIN);
     if (JS_IsException(obj))
         return JS_EXCEPTION;
     fun = JS_EvalFunction(ctx, obj);
@@ -40052,6 +40053,7 @@ typedef struct BCReaderState {
     bool allow_bytecode;
     bool allow_reference;
     bool is_rom_data;
+    bool is_builtin;
     /* object references */
     JSObject **objects;
     int objects_count;
@@ -40449,6 +40451,7 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
     bc.backtrace_barrier = bc_get_flags(v16, &idx, 1);
     has_debug_info = bc_get_flags(v16, &idx, 1);
     bc.read_only_bytecode = s->is_rom_data;
+    bc.is_builtin = s->is_builtin;
     if (bc_get_u8(s, &v8))
         goto fail;
     bc.is_strict_mode = (v8 > 0);
@@ -41324,6 +41327,7 @@ JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
     s->allow_sab = ((flags & JS_READ_OBJ_SAB) != 0);
     s->allow_reference = ((flags & JS_READ_OBJ_REFERENCE) != 0);
     s->is_rom_data = s->allow_bytecode && (flags & JS_READ_OBJ_ROM_DATA);
+    s->is_builtin = ((flags & JS_READ_OBJ_BUILTIN) != 0);
     if (s->allow_bytecode)
         s->first_atom = JS_ATOM_END;
     else
@@ -43437,6 +43441,8 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
 {
     JSObject *p;
     JSFunctionKindEnum func_kind = JS_FUNC_NORMAL;
+    const char *suff = "() {\n    [native code]\n}";
+    JSValue name = JS_UNDEFINED;
 
     if (check_function(ctx, this_val))
         return JS_EXCEPTION;
@@ -43445,12 +43451,29 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
     if (js_class_has_bytecode(p->class_id)) {
         JSFunctionBytecode *b = p->u.func.function_bytecode;
         /* `b->source` must be pure ASCII or UTF-8 encoded */
-        if (b->source)
+        JSProperty *pr;
+        JSShapeProperty *prs;
+        if (b->source && !b->is_builtin)
             return JS_NewStringLen(ctx, b->source, b->source_len);
+        prs = find_own_property(&pr, p, JS_ATOM_name);
+        if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
+            JS_IsString(pr->u.value))
+            name = js_dup(pr->u.value);
+        else
+            name = js_empty_string(ctx->rt);
+        if (!b->is_builtin) {
+            if (b->super_allowed && p->is_constructor) {
+                bool is_anonymous = JS_VALUE_GET_TAG(name) == JS_TAG_STRING &&
+                                    JS_VALUE_GET_STRING(name)->len == 0;
+                suff = is_anonymous ? "{ [bytecode] }" : " { [bytecode] }";
+                return JS_ConcatString3(ctx, "class ", name, suff);
+            }
+            func_kind = b->func_kind;
+            suff = "() { [bytecode] }";
+        }
     }
     {
-        JSValue name;
-        const char *pref, *suff;
+        const char *pref;
 
         switch(func_kind) {
         default:
@@ -43467,12 +43490,10 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
             pref = "async function *";
             break;
         }
-        suff = "() {\n    [native code]\n}";
         // A proxy is callable even after it is revoked, so don't read
         // "name" through it: that throws for a revoked proxy and calls
         // the get trap otherwise.
-        name = JS_UNDEFINED;
-        if (p->class_id != JS_CLASS_PROXY)
+        if (JS_IsUndefined(name) && p->class_id != JS_CLASS_PROXY)
             name = JS_GetProperty(ctx, this_val, JS_ATOM_name);
         if (JS_IsUndefined(name))
             name = js_empty_string(ctx->rt);

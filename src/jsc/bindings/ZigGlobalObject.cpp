@@ -78,6 +78,7 @@
 #include "GeneratedCrypto.h"
 #include "GeneratedHtmlRewriter.h"
 #include "GeneratedPrompt.h"
+#include "GeneratedTextObject.h"
 #include "GeneratedResolveMessage.h"
 #include "GeneratedResponse.h"
 #include "GeneratedTextDecoder.h"
@@ -124,7 +125,6 @@
 #include "JSDOMOperation.h"
 #include "GeneratedDOMURL.h"
 #include "JSEnvironmentVariableMap.h"
-#include "JSEventEmitter.h"
 #include "GeneratedFetchHeaders.h"
 #include "JSFFIFunction.h"
 #include "JSFFICString.h"
@@ -177,7 +177,6 @@
 #include "webcrypto/JSSubtleCrypto.h"
 #include "ZigSourceProvider.h"
 #include "UtilInspect.h"
-#include "Base64Helpers.h"
 #include "wtf/text/OrdinalNumber.h"
 #include "ErrorCode.h"
 #include "v8/shim/GlobalInternals.h"
@@ -2109,31 +2108,6 @@ JSC_DEFINE_HOST_FUNCTION(functionBTOA,
             static_cast<uint8_t>(WebCore::BufferEncodingType::base64)));
 }
 
-JSC_DEFINE_HOST_FUNCTION(functionATOB,
-    (JSC::JSGlobalObject * globalObject, JSC::CallFrame* callFrame))
-{
-    auto& vm = JSC::getVM(globalObject);
-    auto throwScope = DECLARE_THROW_SCOPE(globalObject->vm());
-
-    if (callFrame->argumentCount() == 0) {
-        JSC::throwTypeError(globalObject, throwScope, "atob requires 1 argument (a string)"_s);
-        return {};
-    }
-
-    WTF::String encodedString = callFrame->uncheckedArgument(0).toWTFString(globalObject);
-    RETURN_IF_EXCEPTION(throwScope, JSC::JSValue::encode(JSC::JSValue {}));
-
-    auto result = Bun::Base64::atob(encodedString);
-    if (result.hasException()) {
-        auto exception = createDOMException(*globalObject, result.releaseException());
-        RETURN_IF_EXCEPTION(throwScope, {});
-        throwException(globalObject, throwScope, exception);
-        return {};
-    }
-
-    RELEASE_AND_RETURN(throwScope, JSValue::encode(jsString(vm, result.releaseReturnValue())));
-}
-
 JSC_DEFINE_HOST_FUNCTION(functionReportError,
     (JSC::JSGlobalObject * globalObject, JSC::CallFrame* callFrame))
 {
@@ -3298,7 +3272,7 @@ void GlobalObject::finishCreation(VM& vm)
             auto* globalObject = defaultGlobalObject(init.owner);
 
             auto* process = Bun::Process::create(
-                *globalObject, Bun::Process::createStructure(init.vm, init.owner, WebCore::JSEventEmitter::prototype(init.vm, *globalObject)));
+                *globalObject, Bun::Process::createStructure(init.vm, init.owner, Bun::Bindgen::prototypeForClass<Bun::Bindgen::Generated::JSEventEmitter>(globalObject)));
 
             init.set(process);
             // The global object adds its `process` at the first read of the name. A program may come to the object without it: import process from "node:process".

@@ -2,6 +2,7 @@
 #include "napi.h"
 
 #include "BunProcess.h"
+#include "JSDOMOperation.h"
 #include "GeneratedGlobalScope.h"
 #include "BunCompiledModules.h"
 #include "BunSignalActions.h"
@@ -62,7 +63,6 @@
 #include <JavaScriptCore/VMTrapsInlines.h>
 #include "wtf-bindings.h"
 #include "EventLoopTask.h"
-#include "JSEventListener.h"
 #include <JavaScriptCore/StructureCache.h>
 
 #include "ProcessBindingTTYWrap.h"
@@ -808,12 +808,20 @@ JSC_DEFINE_HOST_FUNCTION_WITH_ATTRIBUTES(Process_functionDlopen, __attribute__((
     return JSValue::encode(resultValue);
 }
 
-static void onDidChangeListeners(EventEmitter& eventEmitter, const Identifier& eventName, bool isAdded)
+void Bun::Bindgen::Generated::JSEventEmitter::didChangeListeners(JSC::JSGlobalObject* globalObject, JSC::JSValue name, bool isAdded)
 {
-    if (eventName.isSymbol())
-        return;
-    BunString event = Bun::toString(eventName.string());
-    Bun__Process__didChangeListeners(defaultGlobalObject(eventEmitter.scriptExecutionContext()->globalObject()), &event, isAdded);
+    auto scope = DECLARE_THROW_SCOPE(JSC::getVM(globalObject));
+    auto eventName = asString(name)->value(globalObject);
+    RETURN_IF_EXCEPTION(scope, );
+    BunString event = Bun::toString(eventName);
+    scope.release();
+    Bun__Process__didChangeListeners(defaultGlobalObject(uncheckedDowncast<Bun::Process>(this)->globalObject()), &event, isAdded);
+}
+
+void Bun::Bindgen::Generated::JSEventEmitter::defineAsEventsOf(JSC::JSGlobalObject* globalObject, JSC::JSValue target)
+{
+    auto& vm = JSC::getVM(globalObject);
+    Bun::defineOwnDataProperty(globalObject, asObject(target), WebCore::builtinNames(vm)._eventsPublicName(), this, 0);
 }
 
 extern "C" bool Bun__AOT__isRecordingOrder();
@@ -1050,10 +1058,9 @@ void Process::installDefaultWarningListener(JSC::VM& vm)
     JSValue onWarning = JSValue::decode(Bun__Process__createDefaultWarningListener(globalObject));
     if (!onWarning)
         return;
-    wrapped().addListener(builtinNames(vm).warningPublicName(), WebCore::JSEventListener::create(*asObject(onWarning), *this, globalObject->world()), false, false);
-    // The listener map holds the function weakly and is only marked through this object.
-    vm.writeBarrier(this, onWarning);
-    wrapped().setThisObject(this);
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    installListener(globalObject, asBytes("warning"_s.span8()), onWarning);
+    scope.assertNoException();
 }
 
 static JSValue constructRawDebug(VM& vm, JSObject* processObject)
@@ -3543,9 +3550,8 @@ void Process::finishCreation(JSC::VM& vm)
 {
     Base::finishCreation(vm);
 
-    Bun__Process__didCreate(globalObject(), JSValue::encode(WebCore::JSEventEmitter::prototype(vm, *defaultGlobalObject(globalObject()))));
+    Bun__Process__didCreate(globalObject(), JSValue::encode(getPrototypeDirect()));
     installDefaultWarningListener(vm);
-    wrapped().onDidChangeListener = &onDidChangeListeners;
 
     m_bindingUV.initLater([](const JSC::LazyProperty<Process, JSC::JSObject>::Initializer& init) {
         init.set(Bun::ProcessBindingUV::create(init.vm, init.owner->globalObject()));

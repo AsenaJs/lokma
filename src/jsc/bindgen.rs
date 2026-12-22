@@ -476,6 +476,12 @@ impl<'a> JsHeap<'a> {
     pub fn memory_allocation_failed(&self) -> Error<'a> {
         Error::unthrown(self.global_object().create_memory_allocation_failed_error())
     }
+
+    /// What [`JSGlobalObject::throw_out_of_memory`] throws.
+    #[cold]
+    pub fn out_of_memory(&self) -> Error<'a> {
+        Error::unthrown(self.global_object().create_out_of_memory_error())
+    }
 }
 
 /// For [`JsHeap::create_object`].
@@ -928,6 +934,11 @@ impl<'a> JsLocal<'a, JSObject> {
 }
 
 impl<'a> JsLocal<'a> {
+    #[inline]
+    pub fn as_object(self) -> Option<JsLocal<'a, JSObject>> {
+        self.0.is_object().then(|| JsLocal::from_raw(self.0))
+    }
+
     /// A string, not a `String` object.
     #[inline(always)]
     pub fn as_string(self) -> Option<JsLocal<'a, JSString>> {

@@ -4,7 +4,8 @@
 
 #include "BunBuiltinNames.h"
 #include "BunClientData.h"
-#include "JSEventEmitter.h"
+#include "GeneratedNodeProcess.h"
+#include "JSDOMWrapper.h"
 
 #if OS(WINDOWS)
 #include <uv/version.h>
@@ -27,8 +28,8 @@ inline constexpr char reportedLibuvVersion[] = STRINGIZE_VALUE_OF(UV_VERSION_MAJ
 inline constexpr char reportedLibuvVersion[] = "1.48.0";
 #endif
 
-class Process : public WebCore::JSEventEmitter {
-    using Base = WebCore::JSEventEmitter;
+class Process : public Bun::Bindgen::Generated::JSEventEmitter {
+    using Base = Bun::Bindgen::Generated::JSEventEmitter;
 
     LazyProperty<Process, JSObject> m_bindingUV;
     LazyProperty<Process, JSObject> m_bindingNatives;
@@ -36,15 +37,18 @@ class Process : public WebCore::JSEventEmitter {
     void installDefaultWarningListener(JSC::VM&);
 
 public:
-    Process(JSC::Structure* structure, WebCore::JSDOMGlobalObject& globalObject, Ref<WebCore::EventEmitter>&& impl)
-        : Base(structure, globalObject, WTF::move(impl))
+    Process(JSC::VM& vm, JSC::Structure* structure)
+        : Base(vm, structure)
     {
     }
 
     DECLARE_EXPORT_INFO;
 
+    WebCore::JSDOMGlobalObject* globalObject() const { return uncheckedDowncast<WebCore::JSDOMGlobalObject>(Base::globalObject()); }
+
     static void destroy(JSC::JSCell* cell)
     {
+        Base::destroy(cell);
         static_cast<Process*>(cell)->Process::~Process();
     }
 
@@ -69,8 +73,8 @@ public:
 
     static Process* create(WebCore::JSDOMGlobalObject& globalObject, JSC::Structure* structure)
     {
-        auto emitter = WebCore::EventEmitter::create(*globalObject.scriptExecutionContext());
-        Process* accessor = new (NotNull, JSC::allocateCell<Process>(globalObject.vm())) Process(structure, globalObject, WTF::move(emitter));
+        Process* accessor = new (NotNull, JSC::allocateCell<Process>(globalObject.vm())) Process(globalObject.vm(), structure);
+        accessor->initializePayload(&globalObject);
         accessor->finishCreation(globalObject.vm());
         return accessor;
     }

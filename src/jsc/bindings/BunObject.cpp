@@ -65,6 +65,7 @@
 #include "GeneratedParsedShellScript.h"
 #include "GeneratedPasswordObject.h"
 #include "GeneratedS3Client.h"
+#include "GeneratedTextObject.h"
 #include "GeneratedSemverObject.h"
 #include "GeneratedSink.h"
 #include "GeneratedTOMLObject.h"
@@ -88,15 +89,6 @@
 #endif
 
 extern "C" size_t Bun__Feature__heap_snapshot;
-
-#include "sliceAnsi.h"
-#include "escapeHTML.h"
-
-namespace Bun {
-JSC_DECLARE_HOST_FUNCTION(jsFunctionBunStripANSI);
-JSC_DECLARE_HOST_FUNCTION(jsFunctionBunWrapAnsi);
-JSC_DECLARE_HOST_FUNCTION(jsFunctionBunStringWidth);
-}
 
 using namespace JSC;
 using namespace WebCore;
@@ -965,7 +957,7 @@ JSC_DEFINE_HOST_FUNCTION(functionGenerateHeapSnapshot, (JSC::JSGlobalObject * gl
     dns                                            constructDNSObject                                                  ReadOnly|DontDelete|PropertyCallback
     enableANSIColors                               BunObject_lazyPropCb_wrap_enableANSIColors                          DontDelete|PropertyCallback
     env                                            constructEnvObject                                                  ReadOnly|DontDelete|PropertyCallback
-    escapeHTML                                     jsFunctionBunEscapeHTML                                             DontDelete|Function 2
+    escapeHTML                                     Bun::Bindgen::Generated::TextObject::jsEscapeHTML                   DontDelete|Function 2
     fetch                                          constructBunFetchObject                                             ReadOnly|DontDelete|PropertyCallback
     file                                           Bun::Bindgen::Generated::Blob::jsFile                               DontDelete|Function 1
     fileURLToPath                                  Bun::Bindgen::Generated::DOMURL::jsFileURLToPath                    DontDelete|Function 1
@@ -1012,7 +1004,7 @@ JSC_DEFINE_HOST_FUNCTION(functionGenerateHeapSnapshot, (JSC::JSGlobalObject * gl
     serve                                          Bun::Bindgen::Generated::BunObject::jsServe                         DontDelete|Function 1
     sha                                            Bun::Bindgen::Generated::CryptoHasher::jsSha                        DontDelete|Function 1
     shrink                                         Bun::Bindgen::Generated::BunObject::jsShrink                        DontDelete|Function 0
-    sliceAnsi                                      jsFunctionBunSliceAnsi                                              DontDelete|Function 5
+    sliceAnsi                                      Bun::Bindgen::Generated::TextObject::jsSliceAnsi                    DontDelete|Function 5
     sleep                                          functionBunSleep                                                    DontDelete|Function 1
     sleepSync                                      Bun::Bindgen::Generated::BunObject::jsSleepSync                     DontDelete|Function 1
     spawn                                          Bun::Bindgen::Generated::JsBunSpawnBindings::jsSpawn                DontDelete|Function 1
@@ -1020,9 +1012,9 @@ JSC_DEFINE_HOST_FUNCTION(functionGenerateHeapSnapshot, (JSC::JSGlobalObject * gl
     stderr                                         BunObject_lazyPropCb_wrap_stderr                                    DontDelete|PropertyCallback
     stdin                                          BunObject_lazyPropCb_wrap_stdin                                     DontDelete|PropertyCallback
     stdout                                         BunObject_lazyPropCb_wrap_stdout                                    DontDelete|PropertyCallback
-    stringWidth                                    jsFunctionBunStringWidth                                            DontDelete|Function 2
-    stripANSI                                      jsFunctionBunStripANSI                                              DontDelete|Function 1
-    wrapAnsi                                       jsFunctionBunWrapAnsi                                               DontDelete|Function 3
+    stringWidth                                    Bun::Bindgen::Generated::TextObject::jsStringWidth                  DontDelete|Function 2
+    stripANSI                                      Bun::Bindgen::Generated::TextObject::jsStripANSI                    DontDelete|Function 1
+    wrapAnsi                                       Bun::Bindgen::Generated::TextObject::jsWrapAnsi                     DontDelete|Function 3
     Terminal                                       Bun::Bindgen::Generated::Terminal::getTerminalConstructor           DontDelete|PropertyCallback
     unsafe                                         Bun::Bindgen::Generated::UnsafeObject::createUnsafe                 DontDelete|PropertyCallback
     version                                        constructBunVersion                                                 ReadOnly|DontDelete|PropertyCallback
