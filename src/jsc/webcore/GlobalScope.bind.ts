@@ -1,4 +1,5 @@
 import * as b from "../../codegen/bindgen-lib.ts";
+import { ProcessState } from "../Process.bind.ts";
 import { Event } from "./Event.bind.ts";
 import { EventTarget, OptionsToAdd, OptionsToRemove } from "./EventTarget.bind.ts";
 import { MessagePort } from "./MessagePort.bind.ts";
@@ -15,6 +16,7 @@ export const GlobalScope = b.class({
   internalFields: {
     eventTarget: b.instance(() => EventTarget),
     environmentData: b.any,
+    processState: b.instance(() => ProcessState),
     entryEvaluatedHook: b.object,
     stdioPorts: b.object,
     parentPort: b.instance(() => MessagePort),
