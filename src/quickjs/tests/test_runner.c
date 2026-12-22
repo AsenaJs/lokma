@@ -468,6 +468,7 @@ static void compares_classes_by_name(void)
     CHECK(holds("node(new Same(1), new Same(1)) && !node(new Same(1), new Other(1)) && nodeLoosePrototype(new Same(1), new Other(1))"));
     CHECK(holds("node({ constructor: 1 }, { constructor: 1 }) && !node({ constructor: 1 }, Object.create(null, { constructor: { value: 1, enumerable: true } }))"));
     CHECK(holds("!node({ constructor: Map, a: 1 }, { a: 1 })"));
+    CHECK(holds("node(Object.defineProperty({}, 'constructor', { configurable: true, get() { delete this.constructor; return function X() {} } }), {})"));
     js("Same.prototype.listed = 1");
     CHECK(holds("toEqual(new Same(1), new Other(1))"));
     CHECK(holds("!toEqual(Object.defineProperty(new Same(1), 'y', { get: () => 1, enumerable: true }), Object.defineProperty(new Other(1), 'y', { get: () => 1, enumerable: true }))"));
@@ -922,7 +923,10 @@ static void reacts_to_promises(void)
     give("chained", ExpectDeferred__then(ctx, js("first"), js("n => { log.push(n); return n + 1 }")));
     jobs();
     CHECK(holds("log.length === 3 && log[0][0] === 1 && log[0][1] === deferred && log.some(l => l[0] === 2 && l[1] === deferred && l.length === 2) && log.includes(1)"));
-    CHECK(holds("chained instanceof Promise && chained.constructor === Promise"));
+    CHECK(holds("chained instanceof Promise && chained.constructor === Promise && chained !== first"));
+    LkValue chained = js("chained");
+    CHECK(JS_PromiseState(ctx, lk_decode(chained)) == JS_PROMISE_FULFILLED);
+    CHECK(lk_own(ctx, JS_PromiseResult(ctx, lk_decode(chained))) == lk_peek(js_int32(2)));
 }
 
 static void takes_only_a_deferred_matcher(void)
@@ -932,8 +936,8 @@ static void takes_only_a_deferred_matcher(void)
     CHECK(ExpectDeferred__takeThrown(ctx) == LK_EMPTY);
     CHECK(threw("SyntaxError"));
     js("throw 1");
-    CHECK(ExpectDeferred__takeThrown(ctx) == LK_EMPTY);
-    JS_FreeValue(ctx, JS_GetException(ctx));
+    CHECK(ExpectDeferred__takeThrown(ctx) == LK_EMPTY && JS_HasException(ctx));
+    CHECK(lk_own(ctx, JS_GetException(ctx)) == lk_peek(js_int32(1)));
     js("var thrownMatcher = make('ExpectDeferred', 0); throw thrownMatcher");
     CHECK(ExpectDeferred__takeThrown(ctx) == js("thrownMatcher"));
     CHECK(!JS_HasException(ctx));

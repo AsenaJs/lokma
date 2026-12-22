@@ -1686,15 +1686,21 @@ static bool test_runner_is_well_known_constructor(JSValueConst v)
         || (function.constructor_magic == js_error_constructor && magic == JS_PLAIN_ERROR);
 }
 
-/// The rule of Node for constructors and prototypes.
+/// The rule of Node for constructors and prototypes. Who has the constructor is asked before a getter can change it, and of a
+/// proxy after its trap for `get` ran.
 static int test_runner_same_origin(JSContext *ctx, JSValueConst a, JSValueConst b)
 {
+    bool is_proxy = test_runner_has_class(a, JS_CLASS_PROXY);
+    int has_own = is_proxy ? false : test_runner_has_own(ctx, a, JS_ATOM_constructor);
+    if (has_own < 0)
+        return TEST_RUNNER_THREW;
     JSValue constructor = JS_GetProperty(ctx, a, JS_ATOM_constructor);
     if (JS_IsException(constructor))
         return TEST_RUNNER_THREW;
     int is_shared = test_runner_is_well_known_constructor(constructor);
     if (!is_shared && !JS_IsUndefined(constructor)) {
-        int has_own = test_runner_has_own(ctx, a, JS_ATOM_constructor);
+        if (is_proxy)
+            has_own = test_runner_has_own(ctx, a, JS_ATOM_constructor);
         is_shared = has_own < 0 ? TEST_RUNNER_THREW : !has_own;
     }
     if (is_shared < 0) {
@@ -2635,7 +2641,7 @@ static uint8_t test_runner_kind_by_prototype(JSContext *ctx, LkValue object)
             return TEST_RUNNER_KIND_OBJECT;
         }
         current = JS_GetPrototypeFree(ctx, current);
-        if (js_strict_eq(ctx, current, ctx->class_proto[JS_CLASS_ERROR])) {
+        if (JS_IsObject(current) && js_strict_eq(ctx, current, ctx->class_proto[JS_CLASS_ERROR])) {
             JS_FreeValue(ctx, current);
             return TEST_RUNNER_KIND_ERROR;
         }
