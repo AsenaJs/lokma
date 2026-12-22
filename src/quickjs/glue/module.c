@@ -85,7 +85,7 @@ _Static_assert(sizeof(ModuleSourceResult) == 144, "the layout of ErrorableResolv
 _Static_assert(sizeof(ModuleStringResult) == 32, "the layout of ErrorableString in src/jsc/Errorable.rs");
 
 typedef struct ModuleUrl {
-    uint64_t storage[5];
+    uint64_t storage[6];
 } ModuleUrl;
 
 extern bool isBunTest;
