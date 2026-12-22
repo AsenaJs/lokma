@@ -243,6 +243,8 @@ typedef enum ModuleValue {
 
 typedef struct ModuleState {
     bool is_ready;
+    bool has_mock_modules;
+    uint32_t factories;
     struct list_head entries;
     struct list_head evicted;
     struct list_head arrivals;
@@ -733,20 +735,25 @@ static ModuleEntry *module_entry_new(JSContext *ctx, JSAtom key, JSAtom type)
     return entry;
 }
 
+/// Makes an entry the one that its key and type lead to.
+static void module_entry_index(ModuleState *state, ModuleEntry *entry)
+{
+    if (state->entry_count >= state->table_size)
+        module_table_grow(state);
+    entry->hash_next = state->table[entry->key & (state->table_size - 1)];
+    state->table[entry->key & (state->table_size - 1)] = entry;
+    state->entry_count++;
+    list_add_tail(&entry->link, &state->entries);
+}
+
 static ModuleEntry *module_entry_get(JSContext *ctx, ModuleState *state, JSAtom key, JSAtom type)
 {
     ModuleEntry *entry = module_entry_find(state, key, type);
     if (entry)
         return entry;
     entry = module_entry_new(ctx, key, type);
-    if (!entry)
-        return NULL;
-    if (state->entry_count >= state->table_size)
-        module_table_grow(state);
-    entry->hash_next = state->table[key & (state->table_size - 1)];
-    state->table[key & (state->table_size - 1)] = entry;
-    state->entry_count++;
-    list_add_tail(&entry->link, &state->entries);
+    if (entry)
+        module_entry_index(state, entry);
     return entry;
 }
 
@@ -2235,6 +2242,7 @@ static void module_entry_answered(JSContext *ctx, ModuleState *state, ModuleEntr
     succeeded = succeeded && module_entry_set_object(ctx, entry, answer.object);
     JS_FreeValue(ctx, answer.object);
     entry->is_mock = succeeded && is_mock;
+    state->has_mock_modules |= entry->is_mock;
     if (succeeded)
         entry->status = MODULE_READY;
     else
@@ -2530,6 +2538,8 @@ static bool module_entry_waits_for_caller(JSContext *ctx, const ModuleEntry *ent
 /// which no other finds: it is linked to the original, the first one to what the factory returns.
 static ModuleEntry *module_entry_for_caller(JSContext *ctx, ModuleState *state, ModuleEntry *entry)
 {
+    if (!state->factories)
+        return entry;
     JSValue context = JS_GetAsyncContext(ctx->rt);
     bool is_outside_of_factories = !JS_IsObject(context);
     JS_FreeValue(ctx, context);
@@ -2967,7 +2977,7 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
     if (load && succeeded && load->root->is_lazy)
         succeeded = module_fill_all(ctx, load->root) >= 0;
     ModuleDetours detours = { 0 };
-    for (int i = 0; load && succeeded && i < load->visited_count; i++)
+    for (int i = 0; load && state->has_mock_modules && succeeded && i < load->visited_count; i++)
         if (!load->visited[i]->definition->init_func && load->visited[i]->definition->status == JS_MODULE_STATUS_UNLINKED)
             succeeded = module_detour_left_out(ctx, state, &detours, load->visited[i]->definition);
     if (succeeded && js_link_module(ctx, definition) < 0) {
@@ -3471,6 +3481,25 @@ bool lk_module_read_export(JSContext *ctx, JSModuleDef *definition, JSAtom name,
     }
     *value = js_dup(*variable->pvalue);
     return true;
+}
+
+void lk_module_count_factory(JSContext *ctx, int change)
+{
+    module_state(ctx)->factories += change;
+}
+
+void lk_module_restore(JSContext *ctx, JSModuleDef *definition)
+{
+    ModuleState *state = module_state(ctx);
+    ModuleEntry *entry = module_entry_of_definition(state, definition);
+    if (!entry || !entry->is_evicted)
+        return;
+    ModuleEntry *successor;
+    while ((successor = module_entry_find(state, entry->key, entry->type)))
+        module_entry_evict(ctx, state, successor);
+    list_del(&entry->link);
+    entry->is_evicted = false;
+    module_entry_index(state, entry);
 }
 
 bool lk_module_is_mock(JSContext *ctx, JSModuleDef *definition)

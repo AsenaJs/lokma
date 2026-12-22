@@ -61,6 +61,13 @@ bool lk_module_read_export(JSContext *ctx, JSModuleDef *definition, JSAtom name,
 /// Writes to the variable behind an export, which every importer reads. Takes `value` over. False if there is none.
 bool lk_module_write_export(JSContext *ctx, JSModuleDef *definition, JSAtom name, JSValue value);
 
+/// Puts a module that was evicted back under its key, in the place of one that has been made since.
+void lk_module_restore(JSContext *ctx, JSModuleDef *definition);
+
+/// `change` is 1 when a factory of a mock begins to run and -1 when it ends. Only while one runs does an import look for
+/// a module that waits for the factory that asks for it.
+void lk_module_count_factory(JSContext *ctx, int change);
+
 /// Whether the module was made from what a mock has returned.
 bool lk_module_is_mock(JSContext *ctx, JSModuleDef *definition);
 
