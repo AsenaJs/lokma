@@ -135,6 +135,7 @@ members = [
   "src/router",
   "src/shell_parser",
   "src/tcc_sys",
+  "src/time_zone",
   "src/uws_sys",
   "src/lsquic_sys",
   "src/zstd",
@@ -526,6 +527,7 @@ bun_shell_parser = { path = "src/shell_parser" }
 bun_spawn = { path = "src/spawn" }
 bun_spawn_sys = { path = "src/spawn_sys" }
 bun_tcc_sys = { path = "src/tcc_sys" }
+bun_time_zone = { path = "src/time_zone" }
 bun_uws_sys = { path = "src/uws_sys" }
 bun_lsquic_sys = { path = "src/lsquic_sys" }
 bun_global_allocator = { path = "src/global_allocator" }

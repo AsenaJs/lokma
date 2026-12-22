@@ -136,6 +136,7 @@ ReadableStream, WritableStream and TransformStream are JavaScript, `src/js/inter
 | `direct`, `iterable`                  | `type: "direct"`, and the direct stream that a body makes of an async iterable                   |
 | `consumers`                           | `text()`, `json()`, `bytes()`, `blob()` and `Bun.readableStreamTo*`                              |
 | `sink`                                | The pump from a stream into a sink of Rust, and direct streams that write to one                 |
+| `codec`                               | CompressionStream, DecompressionStream, TextEncoderStream, TextDecoderStream                     |
 | `entry`                               | The functions that `glue/streams_bun.c` calls                                                    |
 
 - A public object has an internal part, and the algorithms know only internal parts: `readableBrand.of(value)` gives it, `stream.facade` is the way back and makes the public object at the first use. A stream that no program sees has none.
@@ -150,6 +151,7 @@ Bun's layer is `glue/streams_bun.c` and the modules from `native` on.
 - `stream.native` is the source of Rust, `stream.lazySource` the same object until it is started. While it is unstarted, `text()` and the others call the source itself: no reader, no chunk, no controller.
 - `stream.taker` tells who has a stream for good: a body that was consumed, or a `Readable` of node:stream.
 - A sink of Rust has its pump or its direct source in the field `source`. `onReady` and `onClose` go there.
+- A chunk of a compressor can take many steps, each with no more output than the highWaterMark. Its write stays pending until the reader, or the sink of Rust that takes the output directly, has asked for the last one. Chunks over 128 KB run on another thread.
 - `STREAMS_BUN_FIELD` counts the fields of a generated class as `internalFields` in the `.bind.ts` lists them.
 
 `bun src/quickjs/tests/streams/run.ts` runs the web platform tests of `test/js/third_party/wpt-streams` in the engine, compares what a program sees of the classes, the consumers and the direct streams with the bun that runs the script, and runs the tests of `tests/streams/own`. The sources and sinks of Rust are objects of JavaScript there (`tests/streams/native.h`).
@@ -192,6 +194,19 @@ The engine writes to an ordinary property without asking the class of the object
 - `lk_plugins_resolve_statement` tells `onResolve()` whether an `import` statement or `import()` asks. The loader sets it around the resolver.
 - `build.module()` for a loaded name evicts the importers only in `bun test`, as in Bun.
 
+## Contexts of node:vm
+
+`glue/node_vm.c` is the native side of src/js/node/vm.ts. A context is a realm of its own.
+
+- The global of a context is an object in front of the engine's own one. It asks the object that the program contextified first, then the built-ins, then its prototypes. A store goes to both, as in Bun: what was assigned stays readable after the program deletes it from its object. `vm.constants.DONT_CONTEXTIFY` has an ordinary global without this object.
+- The contextified object refers to its context through a property under a private symbol, so both go together. A `WeakMap` would keep them: the engine's one holds its values strongly.
+- A script is compiled once. In another context it runs from the same bytecode, written and read again, because a function belongs to one realm.
+- Each function of a compiled source has one more constant, an object that no program sees: the callback for `import()`, who asks, and the source text for the arrow in the stack of an error. It lives exactly as long as code from that source. What `eval` and `new Function` compile inherits it.
+- `import()` runs in a job, so `importModuleDynamically` is called a microtask later than in Node. The promise of the import refers to the code that asks.
+- The engine does not tell the hook of a property whether it reads a name (`x`) or a property (`globalThis.x`). `node_vm_is_reading_name` looks at the instruction that runs, because only the name throws a ReferenceError.
+- A module of `vm.Module` is taken out of the list that the engine keeps for each realm, and belongs to an object. So it goes when its importers, its namespace and its code are gone. `import.meta` is found by the name of the module, which therefore ends with `\x01` and a number. `error_file_of` cuts that off.
+- A `timeout` and `breakOnSigint` replace the interrupt handler for the run and ask the one before. The engine asks after some thousand steps, never in the middle of a native wait.
+- The hooks for `import()`, `eval` and promises are set when `node:vm` is loaded.
 ## Module mocks
 
 `glue/module_mock.c` has `mock.module()`, and the functions of `vi` and `jest` that mock modules. A mock is registered with the virtual modules of `glue/plugins.c`, under the key that the loader has for the module.
@@ -245,3 +260,5 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0012-nan-index.patch` | `NaN` is a numeric index of a typed array, so it never reaches the prototype. Strict code that assigns to such a name in a `with` whose binding is gone gets its `ReferenceError` |
 | `0013-string-length.patch` | A text that would get longer than 2^30 − 1 characters is a `RangeError: Out of memory`, as in JavaScriptCore. For `a + b` it was an error that `catch` does not see |
 | `0014-immutable-prototype.patch` | An object can refuse another prototype, as `EventTarget.prototype` does (`immutablePrototype` of a schema). The rule was tied to the `Object.prototype` of the realm that runs, now that of every realm keeps its own. The message is the one of JavaScriptCore |
+| `0015-for-await-close.patch` | A `for await` loop whose body throws waits for `return()` of the iterator before the error goes on, so `finally` of an async generator has run by then. The result of the call was dropped, and if it rejected, that was reported as unhandled. An iterator whose `next()` failed is not closed. One without `Symbol.asyncIterator` is closed when a value of it rejects |
+| `0016-refused-writes.patch` | A refused assignment, definition or deletion has the message of JavaScriptCore: `Attempted to assign to readonly property.` Programs and Node's tests compare it |

@@ -81,7 +81,6 @@ LkValue lk_builtin_module(JSContext *ctx, uint32_t id);
 LkValue lk_builtin_function(JSContext *ctx, const char *name);
 
 void lk_plugins_clear(JSContext *ctx);
-void lk_napi_move_environments(JSContext *to, JSContext *from);
 void lk_process_share_env(JSContext *to, JSContext *from);
 const void *lk_module_graph_context(JSContext *ctx);
 bool lk_buffer_is_inspect_function(LkValue value);
@@ -2146,11 +2145,12 @@ JSContext *Zig__GlobalObject__create(int32_t context_id, bool mini_mode, bool ev
     return vm_create_realm(rt, context_id == VM_CONTEXT_OF_MACROS || context_id > 1 ? context_id : 1);
 }
 
+/// The realm of the next test file of `bun test --isolate`, in place of `old`. Addons outlive a realm: when unit `napi`
+/// can load one, it has to hand its environments on to the new realm here, before `old` is destroyed.
 JSContext *Zig__GlobalObject__createForTestIsolation(JSContext *old)
 {
     uint32_t identifier = Bun__Bindgen__DomContextNative__giveUpIdentifier(vm_realm(old)->dom_context);
     JSContext *ctx = vm_create_realm(old->rt, identifier);
-    lk_napi_move_environments(ctx, old);
     lk_process_share_env(ctx, old);
     lk_plugins_clear(old);
     lk_module_clear(old);

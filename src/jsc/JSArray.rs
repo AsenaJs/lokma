@@ -2,7 +2,7 @@ use bun_core::RacyBytes;
 use bun_core::ffi::FfiSlice;
 
 use crate::bindgen::{Fresh, JsHeap, JsLocal, Maybe};
-use crate::{JSArrayIterator, JSGlobalObject, JSType, JSValue, JsResult};
+use crate::{JSGlobalObject, JSType, JSValue, JsResult};
 
 bun_opaque::opaque_handle! {
     /// Opaque FFI handle for `JSC::JSArray`. Always used behind a reference/pointer.
@@ -28,10 +28,6 @@ impl JSArray {
             }
             js_type => Ok(js_type.is_array()),
         }
-    }
-
-    pub(crate) fn iterator<'a>(&self, global: &'a JSGlobalObject) -> JsResult<JSArrayIterator<'a>> {
-        JSValue::from_cell(self).array_iterator(global)
     }
 }
 

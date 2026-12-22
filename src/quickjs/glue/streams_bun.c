@@ -28,6 +28,12 @@ void Bun__FileReader__resume(void *source);
 void Bun__ByteStream__onReaderLockChanged(void *source, bool is_locked);
 void Bun__ByteStream__setNextPullLimit(void *source, size_t limit);
 size_t Bun__ByteBlobLoader__remaining(void *source);
+void *CompressionStreamCoder__create(uint8_t format, bool is_decoder, size_t high_water_mark, bool has_level, int32_t level);
+void CompressionStreamCoder__destroy(void *coder);
+LkValue CompressionStreamCoder__transform(void *coder, JSContext *ctx, const uint8_t *input, size_t length, bool is_last, bool *more);
+LkValue CompressionStreamCoder__transformInto(void *coder, JSContext *ctx, const uint8_t *input, size_t length, bool is_last, const void *sink, bool *more);
+void CompressionStreamCoder__transformAsync(void *coder, JSContext *ctx, LkValue cell, LkValue chunk, const uint8_t *input, size_t length, bool is_last);
+LkValue CompressionStreamCoder__takeOutput(JSContext *ctx, void *owner);
 
 /// What bindgen makes of ReadableStream.bind.ts and Sink.bind.ts.
 #if defined(_WIN32) && defined(__x86_64__)
@@ -38,6 +44,7 @@ size_t Bun__ByteBlobLoader__remaining(void *source);
 void *Bun__Bindgen__BlobInternalReadableStreamSource__fromJS(LkValue value);
 void *Bun__Bindgen__FileInternalReadableStreamSource__fromJS(LkValue value);
 void *Bun__Bindgen__BytesInternalReadableStreamSource__fromJS(LkValue value);
+void *Bun__Bindgen__ReadableSinkController__fromJS(LkValue value);
 LkValue Bun__Bindgen__internalField(LkValue object, uint32_t offset);
 void Bun__Bindgen__setInternalField(JSContext *ctx, LkValue object, uint32_t offset, LkValue value);
 JSContext *Bun__Bindgen__globalObjectOf(LkValue object);
@@ -129,6 +136,7 @@ typedef enum StreamsBunName {
     X(assignToStream)          \
     X(sinkClosed)              \
     X(sinkReady)               \
+    X(codecDelivered)          \
     X(toText)                  \
     X(toArray)                 \
     X(toArrayBuffer)           \
@@ -156,6 +164,7 @@ typedef struct StreamsBunRealm {
 
 typedef struct StreamsBunRuntime {
     StreamsBunRealm *realms;
+    const LkClass *coder_class;
     JSAtom names[STREAMS_BUN_NAME_COUNT];
 } StreamsBunRuntime;
 
@@ -1368,3 +1377,153 @@ void Bun__Bindgen__ReadableSinkControllerMemberFunction__setFailReason(LkValue s
     if (streams_bun_sink_field(self, STREAMS_BUN_FAIL_REASON) == LK_EMPTY)
         streams_bun_set_sink_field(self, STREAMS_BUN_FAIL_REASON, reason);
 }
+
+/// An object around a coder of Rust. Without one while a step runs on another thread, and once it is released. The slot has
+/// the codec of codec.ts while such a step runs.
+static const LkClass *streams_bun_coder_class(JSRuntime *rt)
+{
+    StreamsBunRuntime *state = streams_bun_runtime(rt);
+    if (!state->coder_class)
+        state->coder_class = lk_class_register(rt, "CompressionStreamCoder", 1, CompressionStreamCoder__destroy);
+    return state->coder_class;
+}
+
+static LkInstance *streams_bun_coder_of(JSContext *ctx, LkValue value)
+{
+    LkInstance *coder = streams_bun_object(value) ? lk_instance_of(lk_decode(value), streams_bun_coder_class(ctx->rt)) : NULL;
+    if (!coder || !coder->native) {
+        JS_ThrowTypeError(ctx, "the coder is not there");
+        return NULL;
+    }
+    return coder;
+}
+
+static LkValue streams_bun_create_coder(JSContext *ctx, LkCallFrame *frame)
+{
+    int32_t format, level = 0;
+    double mark;
+    bool has_level = frame->argv[3] != LK_UNDEFINED;
+    if (JS_ToInt32(ctx, &format, lk_decode(frame->argv[0])) || JS_ToFloat64(ctx, &mark, lk_decode(frame->argv[2]))
+        || (has_level && JS_ToInt32(ctx, &level, lk_decode(frame->argv[3]))))
+        return LK_EMPTY;
+    size_t high_water_mark = mark >= (double)SIZE_MAX ? SIZE_MAX : (size_t)mark;
+    void *native = CompressionStreamCoder__create(format, frame->argv[1] == LK_TRUE, high_water_mark, has_level, level);
+    if (!native)
+        return LK_UNDEFINED;
+    JSValue coder = lk_instance_create(ctx, streams_bun_coder_class(ctx->rt), JS_NULL, native);
+    if (JS_IsException(coder))
+        CompressionStreamCoder__destroy(native);
+    return lk_own(ctx, coder);
+}
+
+static LkValue streams_bun_codec_step(JSContext *ctx, LkCallFrame *frame)
+{
+    LkInstance *coder = streams_bun_coder_of(ctx, frame->argv[0]);
+    if (!coder)
+        return LK_EMPTY;
+    const uint8_t *bytes;
+    size_t length;
+    bool more = false;
+    bool is_last = frame->argv[2] == LK_TRUE;
+    void *sink = Bun__Bindgen__ReadableSinkController__fromJS(frame->argv[3]);
+    streams_bun_bytes_of(frame->argv[1], &bytes, &length);
+    LkValue output = sink
+        ? CompressionStreamCoder__transformInto(coder->native, ctx, bytes, length, is_last, sink, &more)
+        : CompressionStreamCoder__transform(coder->native, ctx, bytes, length, is_last, &more);
+    if (output == LK_EMPTY || JS_SetPropertyUint32(ctx, lk_decode(frame->argv[4]), 0, js_bool(more)) < 0)
+        return LK_EMPTY;
+    return output;
+}
+
+static LkValue streams_bun_codec_step_off_thread(JSContext *ctx, LkCallFrame *frame)
+{
+    LkInstance *coder = streams_bun_coder_of(ctx, frame->argv[0]);
+    if (!coder)
+        return LK_EMPTY;
+    const uint8_t *bytes;
+    size_t length;
+    streams_bun_bytes_of(frame->argv[2], &bytes, &length);
+    void *native = coder->native;
+    coder->native = NULL;
+    lk_instance_set_slot(lk_runtime(ctx), coder, 0, lk_dup(frame->argv[1]));
+    CompressionStreamCoder__transformAsync(native, ctx, frame->argv[0], frame->argv[2], bytes, length, frame->argv[3] == LK_TRUE);
+    return LK_UNDEFINED;
+}
+
+/// The end of a step on another thread. `cell` is the object around the coder, which gets `native` back. `owner` has the
+/// `length` bytes of output, `error` is LK_EMPTY if there is none.
+void Bun__CompressionStream__deliverAsync(JSContext *ctx, LkValue cell, void *native, const uint8_t *output, size_t length, void *owner, bool more, LkValue error)
+{
+    LkInstance *coder = lk_instance_of(lk_decode(cell), streams_bun_coder_class(ctx->rt));
+    coder->native = native;
+    LkValue codec = lk_own(ctx, js_dup(coder->slots[0]));
+    lk_instance_set_slot(lk_runtime(ctx), coder, 0, JS_UNDEFINED);
+    LkValue bytes = LK_UNDEFINED;
+    bool has_failed = error != LK_EMPTY;
+    if (!has_failed && length) {
+        bytes = CompressionStreamCoder__takeOutput(ctx, owner);
+        if (bytes == LK_EMPTY) {
+            JSValue thrown = JS_GetException(ctx);
+            if (JS_IsUncatchableError(thrown)) {
+                JS_Throw(ctx, thrown);
+                Bun__VM__takeTerminationOutsideScript(ctx);
+                return;
+            }
+            error = lk_own(ctx, thrown);
+            has_failed = true;
+            bytes = LK_UNDEFINED;
+        }
+    }
+    LkValue arguments[] = { codec, bytes, lk_bool(more), lk_bool(has_failed), streams_bun_or_undefined(error) };
+    if (streams_bun_call(ctx, STREAMS_BUN_ENTRY_codecDelivered, countof(arguments), arguments) == LK_EMPTY) {
+        streams_bun_forget_exception(ctx);
+        Bun__VM__takeTerminationOutsideScript(ctx);
+    }
+}
+
+static LkValue streams_bun_codec_release(JSContext *ctx, LkCallFrame *frame)
+{
+    LkInstance *coder = streams_bun_coder_of(ctx, frame->argv[0]);
+    if (!coder)
+        return LK_EMPTY;
+    void *native = coder->native;
+    coder->native = NULL;
+    CompressionStreamCoder__destroy(native);
+    return LK_UNDEFINED;
+}
+
+static LkValue streams_bun_without_open_pair(JSContext *ctx, LkCallFrame *frame)
+{
+    LkStringView text;
+    if (!lk_view(ctx, lk_decode(frame->argv[0]), &text))
+        return LK_EMPTY;
+    const uint16_t *units = text.characters;
+    if (!text.is_16_bit || !text.length || !is_hi_surrogate(units[text.length - 1]))
+        return frame->argv[0];
+    return lk_own(ctx, lk_new_utf16(ctx, units, text.length - 1));
+}
+
+/// `CodecBinding` of codec.ts.
+LkValue createCodecBinding(JSContext *ctx)
+{
+    static const StreamsBunMethod methods[] = {
+        { "createCoder", 4, streams_bun_create_coder },
+        { "step", 5, streams_bun_codec_step },
+        { "stepOffThread", 4, streams_bun_codec_step_off_thread },
+        { "release", 1, streams_bun_codec_release },
+        { "withoutOpenPair", 1, streams_bun_without_open_pair },
+    };
+    return streams_bun_create_binding(ctx, methods, countof(methods));
+}
+
+/// The constructors for the table of `globalThis`.
+#define STREAMS_BUN_CONSTRUCTOR(name)                                       \
+    LkValue get##name##Constructor(JSContext *ctx)                          \
+    {                                                                       \
+        return lk_streams_export(ctx, "internal:webstreams/codec", #name);  \
+    }
+STREAMS_BUN_CONSTRUCTOR(CompressionStream)
+STREAMS_BUN_CONSTRUCTOR(DecompressionStream)
+STREAMS_BUN_CONSTRUCTOR(TextEncoderStream)
+STREAMS_BUN_CONSTRUCTOR(TextDecoderStream)
+#undef STREAMS_BUN_CONSTRUCTOR
