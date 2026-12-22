@@ -816,6 +816,9 @@ pub(crate) fn check_before(
     entry_points: &[EntryPoint],
     before_read: Option<BeforeRead>,
 ) -> bool {
+    if IS_LEFT_OUT {
+        exit_without_checker();
+    }
     let cwd = working_directory();
     // `--loader`, `--conditions`
     let loaders = loaders_from_transform_options(args.loaders.as_ref(), bun_ast::Target::Bun);
@@ -1171,6 +1174,9 @@ pub(crate) fn check_project_before(
     before_read: Option<BeforeRead>,
 ) -> bool {
     bun_removable_features::removable_definition!(Check, check_project_before);
+    if IS_LEFT_OUT {
+        exit_without_checker();
+    }
     let provided = Provided {
         before_read,
         content_mappers: content_mappers_of_command(command_runs_external_code()),
@@ -1184,9 +1190,6 @@ pub(crate) fn check_project_before(
 #[inline(never)]
 fn check_and_report(args: &TransformOptions, paths: &Paths, provided: Provided) -> bool {
     bun_removable_features::removable_definition!(Check, check_and_report);
-    if IS_LEFT_OUT {
-        exit_without_checker();
-    }
     let cwd = working_directory();
     let then = |report| report;
     let report = run(

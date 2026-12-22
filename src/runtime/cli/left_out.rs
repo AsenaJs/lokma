@@ -19,8 +19,9 @@ pub(crate) mod lint_command {
     pub(crate) struct LintCommand;
 
     impl LintCommand {
-        pub(crate) fn has_flag(_flag: &[u8]) -> bool {
-            false
+        /// Whether `flag` is one of `bun lint` that means something else to `bun`: `-ptsconfig.json` is its `--print`.
+        pub(crate) fn has_flag(flag: &[u8]) -> bool {
+            matches!(flag, [b'-', b'p', _, ..])
         }
 
         pub(crate) fn exec(_ctx: &mut ContextData, _args: &[&ZStr]) -> ! {
@@ -35,8 +36,10 @@ pub(crate) mod format_command {
     pub(crate) struct FormatCommand;
 
     impl FormatCommand {
-        pub(crate) fn has_flag(_flag: &[u8]) -> bool {
-            false
+        /// Whether `flag` is one of `bun fmt` that means something else to `bun`: its `--loader` and `--origin` take the
+        /// next argument.
+        pub(crate) fn has_flag(flag: &[u8]) -> bool {
+            matches!(flag, b"-l" | b"-u")
         }
 
         pub(crate) fn exec(_ctx: &mut ContextData, _args: &[&ZStr]) -> ! {
