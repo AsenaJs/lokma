@@ -255,7 +255,11 @@ void Body__finishBlobOfStream(JSContext *ctx, LkValue blob, LkValue content_type
     X(readableStreamToJSON, jsFunctionReadableStreamToJSON(ctx, frame))                                                      \
     X(readableStreamToBlob, jsFunctionReadableStreamToBlob(ctx, frame))                                                      \
     X(readableStreamToFormData, jsFunctionReadableStreamToFormData(ctx, frame))                                              \
-    X(transferToNative, jsFunctionTransferToNativeReadableStream(ctx, frame))
+    X(transferToNative, jsFunctionTransferToNativeReadableStream(ctx, frame))                                                \
+    X(runCoderJob, lk_bool(native_run_coder_job(ctx)))                                                                       \
+    X(coderCount, lk_peek(js_int32(native_coders)))                                                                          \
+    X(lastLevel, lk_peek(js_int32(native_last_level)))                                                                       \
+    X(refuseCoders, (native_refuses_coders = a == LK_TRUE, LK_UNDEFINED))
 
 static LkValue after(JSContext *ctx, int done)
 {
@@ -478,6 +482,10 @@ static void report_uncaught(void)
     }
 #define STREAM_CLASSES(X)              \
     X(ByteLengthQueuingStrategy)       \
+    X(CompressionStream)               \
+    X(DecompressionStream)             \
+    X(TextEncoderStream)               \
+    X(TextDecoderStream)               \
     X(CountQueuingStrategy)            \
     X(ReadableByteStreamController)    \
     X(ReadableStream)                  \

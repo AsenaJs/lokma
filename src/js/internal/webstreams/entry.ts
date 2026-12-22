@@ -3,7 +3,7 @@
  * them. The questions that Rust asks often (is it disturbed, is it locked, whose source is it) never get here: C reads the
  * fields of the stream.
  */
-const { native, markAsHandled } = require("internal/webstreams/shared") as typeof import("./shared").default;
+const { native, markAsHandled, wrongType } = require("internal/webstreams/shared") as typeof import("./shared").default;
 const {
   readableBrand,
   nothingToRead,
@@ -30,19 +30,12 @@ const createEmpty = (): Readable => createStream(nothingToRead, undefined);
 /** For a value that Rust knows to be a stream. */
 const internalOf = (value: unknown): Readable => readableBrand.of(value)!;
 
-function notAStream(value: unknown): Error {
-  const error = $ERR_INVALID_ARG_TYPE("stream", "ReadableStream", value);
-  const start = 'The "stream" argument must be ';
-  error.message = `${start}of type${error.message.slice(start.length + "an instance of".length)}`;
-  return error;
-}
-
 /** A consumer that takes what a program gives it. */
 const consumer =
   <Name extends keyof Consumers>(name: Name) =>
   (value: unknown, contentType: unknown): unknown => {
     const stream = readableBrand.of(value);
-    if (stream === undefined) throw notAStream(value);
+    if (stream === undefined) throw wrongType("stream", "ReadableStream", value);
     const consumers = require("internal/webstreams/consumers") as Consumers;
     return (consumers[name] as (stream: Readable, contentType: unknown) => unknown)(stream, contentType);
   };
@@ -124,6 +117,8 @@ export default {
   assignToStream: (sink: object, stream: unknown): unknown => sinks().assignToStream(sink, stream),
   sinkClosed: (...args: Parameters<ReturnType<typeof sinks>["sinkClosed"]>): void => sinks().sinkClosed(...args),
   sinkReady: (source: unknown, stream: unknown): void => sinks().sinkReady(source, stream),
+  codecDelivered: (...args: Parameters<typeof import("./codec").default.delivered>): void =>
+    (require("internal/webstreams/codec") as typeof import("./codec").default).delivered(...args),
   toText: consumer("toText"),
   toArray: consumer("toArray"),
   toArrayBuffer: consumer("toArrayBuffer"),
