@@ -22,7 +22,12 @@ export const S3File = b.class({
   lockedMembers: ["prototype"],
   proto: {
     /** `presign(undefined)` signs with the `acl` and `storageClass` of the store, `presign()` without. */
-    presign: { ...member, rustName: "s3_presign", args: { options: b.any.ifPassed } },
+    presign: {
+      ...member,
+      rustName: "s3_presign",
+      args: { options: b.any.ifPassed },
+      returns: b.any.returning("string"),
+    },
     stat: { ...member, rustName: "s3_stat", returns: b.any.returning("Promise") },
     bucket: {
       getter: b.any.returning("string", "undefined"),
