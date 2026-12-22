@@ -365,6 +365,11 @@ static void a_test_file_has_its_graph(void)
     start("/app/test.mjs");
     jobs();
     CHECK(holds("runs === 2"));
+    main_path = "/app/first.mjs";
+    file("/app/first.mjs", ESM, "export const main = import.meta.main");
+    start("/app/first.mjs");
+    jobs();
+    CHECK(holds("ns.main === true"));
     start("/app/test.mjs");
     jobs();
     CHECK(holds("runs === 2"));

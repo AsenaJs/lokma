@@ -1612,6 +1612,13 @@ static JSContext *module_caller_ctx(JSContext *ctx)
     return graph ? graph : module_file_ctx(ctx);
 }
 
+/// Whether the main module is that of the graph: not under `bun test --isolate=modules`, where the graph of a test file
+/// runs the program's.
+static bool module_has_own_main(JSContext *ctx, const ModuleState *state)
+{
+    return state->graph && module_classes(JS_GetRuntime(ctx))->file_realm != ctx;
+}
+
 static JSValueConst module_require_map(JSContext *ctx, ModuleState *state)
 {
     if (JS_IsUndefined(state->values[MODULE_REQUIRE_MAP])) {
@@ -5131,7 +5138,7 @@ static JSValue module_throw_disposed(JSContext *ctx)
 static LkValue module_main_path(JSContext *ctx)
 {
     ModuleState *state = module_state(ctx);
-    return state->graph ? lk_own(ctx, js_dup(state->values[MODULE_GRAPH_MAIN])) : BunObject_getter_main(ctx);
+    return module_has_own_main(ctx, state) ? lk_own(ctx, js_dup(state->values[MODULE_GRAPH_MAIN])) : BunObject_getter_main(ctx);
 }
 
 static JSValue module_require(JSContext *ctx, ModuleState *state, JSValueConst parent, JSValueConst specifier, JSValueConst options)
@@ -6212,7 +6219,7 @@ static JSValue module_get_meta_field(JSContext *ctx, JSValueConst this_value, in
     } else if (instance && field == MODULE_META_FIELD_MAIN) {
         value = JS_FALSE;
         ModuleState *state = module_state(ctx);
-        if (state->graph) {
+        if (module_has_own_main(ctx, state)) {
             value = js_bool(JS_IsStrictEqual(ctx, instance->slots[MODULE_META_KEY], state->values[MODULE_GRAPH_MAIN]));
         } else if (Bun__isMainThreadVM()) {
             LkValue main = BunObject_getter_main(ctx);
