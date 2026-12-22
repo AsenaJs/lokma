@@ -272,6 +272,18 @@ void Bun__VM__setEntryPointEvalResultCJS(void *bun_vm, LkValue result)
     give("evalResult", result);
 }
 
+static bool is_for_eval;
+
+bool lk_realm_is_for_eval(JSContext *realm)
+{
+    return is_for_eval;
+}
+
+void Bun__VM__setEntryPointEvalResultESM(void *bun_vm, LkValue result)
+{
+    give("evalResult", result);
+}
+
 void Bun__VM__noteCommonJSEvaluation(void *bun_vm, LkValue filename)
 {
     noted_commonjs++;
@@ -1714,6 +1726,42 @@ static void runs_text_from_the_command_line(void)
     js("delete globalThis.module; delete globalThis.exports; delete globalThis.__filename; delete globalThis.__dirname; evalResult = undefined");
 }
 
+static void keeps_the_value_of_the_last_statement(void)
+{
+    static const struct {
+        const char *text;
+        const char *expected;
+    } programs[] = {
+        { "import { two } from '/app/two.js'; two + 1", "evalResult === 3" },
+        { "for (let i = 0; i < 4; i++) i * 2", "evalResult === 6" },
+        { "if (true) { 'yes' } let after = 1;", "evalResult === 'yes'" },
+        { "const nothing = 1", "evalResult === undefined" },
+        { "await 1; 'late'", "evalResult === 'late'" },
+        { "Promise.resolve(5)", "evalResult instanceof Promise" },
+        { "await 1; Promise.resolve(5)", "evalResult instanceof Promise" },
+        { "await 1; throw new Error('late')", "evalResult === 'none' && error.message === 'late'" },
+        { "'lost'; throw new Error('at once')", "evalResult === 'none' && error.message === 'at once'" },
+    };
+    is_for_eval = true;
+    for (size_t i = 0; i < countof(programs); i++) {
+        reset();
+        js("evalResult = 'none'");
+        eval_entry = main_path = "/app/[eval]";
+        file("/app/two.js", ESM, "export const two = 2; 'not this'");
+        file("/app/[eval]", ESM, programs[i].text);
+        load("/app/[eval]");
+        CHECK(holds(programs[i].expected));
+    }
+    is_for_eval = false;
+    reset();
+    js("evalResult = 'none'");
+    file("/app/[eval]", ESM, "1");
+    load("/app/[eval]");
+    CHECK(holds("evalResult === 'none'"));
+    eval_entry = NULL;
+    js("evalResult = undefined");
+}
+
 static void refuses_code_from_strings(void)
 {
     reset();
@@ -1905,6 +1953,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "shows the environment of a test", shows_the_environment_of_a_test },
     { "asks plugins", asks_plugins },
     { "runs text from the command line", runs_text_from_the_command_line },
+    { "keeps the value of the last statement", keeps_the_value_of_the_last_statement },
     { "refuses code from strings", refuses_code_from_strings },
     { "notes that the entry runs", notes_that_the_entry_runs },
     { "gives functions to the builtins", gives_functions_to_the_builtins },

@@ -67,6 +67,7 @@ LK_JS_CALL void Bun__ConsoleObject__takeHeapSnapshot(JSContext *ctx);
 void JSC__VM__notifyNeedTermination(JSRuntime *rt);
 JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message);
 void lk_error_install(JSContext *ctx);
+void lk_atomics_install(JSRuntime *rt);
 
 bool json_install(JSContext *ctx);
 
@@ -2180,6 +2181,7 @@ JSContext *Zig__GlobalObject__create(int32_t context_id, bool mini_mode, bool ev
     vm_measure_stack(rt);
     JS_SetCanBlock(rt, true);
     lk_promise_install(rt);
+    lk_atomics_install(rt);
     return vm_create_realm(rt, context_id == VM_CONTEXT_OF_MACROS || context_id > 1 ? context_id : 1);
 }
 

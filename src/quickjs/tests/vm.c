@@ -285,6 +285,10 @@ JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message
     return error;
 }
 
+void lk_atomics_install(JSRuntime *runtime)
+{
+}
+
 void lk_error_install(JSContext *ctx)
 {
     note("error;");

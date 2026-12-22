@@ -1535,11 +1535,7 @@ impl VirtualMachine {
         {
             return true;
         }
-        #[cfg(not(bun_engine_quickjs))]
-        let is_waiting = crate::cpp::Bun__hasDeferredWorkNotKeepingEventLoopAlive(self.global());
-        #[cfg(bun_engine_quickjs)]
-        let is_waiting = false;
-        is_waiting
+        crate::cpp::Bun__hasDeferredWorkNotKeepingEventLoopAlive(self.global())
     }
 
     /// Handles that wake the loop from their own thread: a `Worker`, `fs.watch()`, a napi threadsafe function, the bundle of

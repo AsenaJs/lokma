@@ -59,6 +59,7 @@ typedef enum LkUnit {
     LK_UNIT_PLUGINS,
     LK_UNIT_HTTP,
     LK_UNIT_PROCESS_ENV,
+    LK_UNIT_ATOMICS,
     LK_UNIT_COUNT,
 } LkUnit;
 

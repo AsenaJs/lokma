@@ -1,6 +1,7 @@
 #include "../builtins.h"
 #include "../module.h"
 #include "../plugins.h"
+#include "../realm.h"
 
 #ifdef _WIN32
 #define MODULE_SEPARATOR '\\'
@@ -126,6 +127,7 @@ void lk_drop_async_context_at_event_loop(JSContext *ctx);
 bool Bun__isMainThreadVM(void);
 bool Bun__VM__specifierIsEvalEntryPoint(void *bun_vm, LkValue specifier);
 void Bun__VM__setEntryPointEvalResultCJS(void *bun_vm, LkValue result);
+void Bun__VM__setEntryPointEvalResultESM(void *bun_vm, LkValue result);
 void Bun__VM__noteCommonJSEvaluation(void *bun_vm, LkValue filename);
 bool Bun__VM__entryEvaluationStarted(void *bun_vm);
 BunString Bun__VM__entryRootKey(void *bun_vm);
@@ -178,6 +180,8 @@ struct ModuleEntry {
     bool threw_in_require;
     bool can_retry;
     bool has_failed;
+    /// `bun -p` prints the value of its last statement.
+    bool keeps_completion;
     JSModuleDef *definition;
     ModuleEntry **dependencies;
     ModuleSource source;
@@ -833,12 +837,12 @@ static JSModuleDef *module_load_placeholder(JSContext *ctx, const char *name, vo
     return module_placeholder(ctx, module_state(ctx));
 }
 
-JSModuleDef *lk_module_compile(JSContext *ctx, const char *text, size_t length, const char *name)
+static JSModuleDef *module_compile(JSContext *ctx, const char *text, size_t length, const char *name, int flags)
 {
     JSModuleDef *placeholder = module_placeholder(ctx, module_state(ctx));
     if (!placeholder)
         return NULL;
-    JSValue compiled = JS_Eval(ctx, text, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    JSValue compiled = JS_Eval(ctx, text, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY | flags);
     if (JS_IsException(compiled))
         return NULL;
     JSModuleDef *definition = JS_VALUE_GET_PTR(compiled);
@@ -846,6 +850,11 @@ JSModuleDef *lk_module_compile(JSContext *ctx, const char *text, size_t length, 
     list_del(&definition->link);
     list_add(&definition->link, &placeholder->link);
     return definition;
+}
+
+JSModuleDef *lk_module_compile(JSContext *ctx, const char *text, size_t length, const char *name)
+{
+    return module_compile(ctx, text, length, name, 0);
 }
 
 typedef struct ModuleExports {
@@ -1726,7 +1735,9 @@ static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSourc
     const char *text = JS_IsException(code) ? NULL : JS_ToCStringLen(ctx, &length, code);
     JS_FreeValue(ctx, code);
     const char *name = text ? JS_AtomToCString(ctx, entry->key) : NULL;
-    JSModuleDef *definition = name ? lk_module_compile(ctx, text, length, name) : NULL;
+    if (name && lk_realm_is_for_eval(ctx))
+        entry->keeps_completion = Bun__VM__specifierIsEvalEntryPoint(lk_context(ctx)->bun_vm, lk_own(ctx, JS_NewString(ctx, name)));
+    JSModuleDef *definition = name ? module_compile(ctx, text, length, name, entry->keeps_completion ? JS_EVAL_FLAG_COMPLETION : 0) : NULL;
     JS_FreeCString(ctx, name);
     JS_FreeCString(ctx, text);
     if (!definition)
@@ -2702,6 +2713,39 @@ void Bun__noteEntryEvaluation(JSContext *ctx)
     module_note_entry_evaluation(ctx, NULL);
 }
 
+static JSValue module_on_completion(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    JSModuleDef *definition = JS_VALUE_GET_PTR(data[0]);
+    Bun__VM__setEntryPointEvalResultESM(lk_context(ctx)->bun_vm, lk_own(ctx, js_dup(definition->completion)));
+    return JS_UNDEFINED;
+}
+
+/// Hands on the value that `bun -p` prints, now or once the `await`s of the program are over. Whoever waits for `promise`
+/// still finds out whether somebody handles it.
+static bool module_report_completion(JSContext *ctx, const ModuleLoad *load, JSValueConst promise)
+{
+    ModuleEntry *entry = NULL;
+    for (int i = 0; i < load->visited_count && !entry; i++)
+        entry = load->visited[i]->keeps_completion ? load->visited[i] : NULL;
+    if (!entry)
+        return true;
+    JSValue definition = JS_NewModuleValue(ctx, entry->definition);
+    bool succeeded = true;
+    if (JS_PromiseState(ctx, promise) == JS_PROMISE_PENDING) {
+        JSPromiseData *data = JS_GetOpaque(promise, JS_CLASS_PROMISE);
+        bool is_handled = data->is_handled;
+        JSValue handlers[2] = { JS_NewCFunctionData(ctx, module_on_completion, 0, 0, 1, vc(&definition)), JS_UNDEFINED };
+        JSValueConst nobody[2] = { JS_UNDEFINED, JS_UNDEFINED };
+        succeeded = !JS_IsException(handlers[0]) && perform_promise_then(ctx, promise, vc(handlers), nobody) >= 0;
+        data->is_handled = is_handled;
+        JS_FreeValue(ctx, handlers[0]);
+    } else if (JS_PromiseState(ctx, promise) == JS_PROMISE_FULFILLED) {
+        module_on_completion(ctx, JS_UNDEFINED, 0, NULL, 0, vc(&definition));
+    }
+    JS_FreeValue(ctx, definition);
+    return succeeded;
+}
+
 static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition, ModuleLoad *load)
 {
     ModuleState *state = module_state(ctx);
@@ -2735,6 +2779,10 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
             module_note_entry_evaluation(ctx, load->root);
         state->running++;
         promise = js_evaluate_module(ctx, definition);
+        if (load && !JS_IsException(promise) && !module_report_completion(ctx, load, promise)) {
+            JS_FreeValue(ctx, promise);
+            promise = JS_EXCEPTION;
+        }
         state->running--;
         if (is_import)
             module_leave_file(ctx, state, previous);
