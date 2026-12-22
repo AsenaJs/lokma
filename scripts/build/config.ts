@@ -891,7 +891,7 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
   // with ld64.lld doing the Mach-O link. See the cross block further down.
   const darwinCross = darwin && host.os !== "darwin";
 
-  const engine = partial.engine ?? "jsc";
+  const engine = partial.engine ?? "quickjs";
   if (engine !== "jsc" && engine !== "quickjs") {
     throw new BuildError(`Unknown engine: ${engine}`, { hint: "Use jsc or quickjs" });
   }

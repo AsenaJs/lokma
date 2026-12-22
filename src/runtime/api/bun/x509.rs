@@ -48,7 +48,7 @@ pub(crate) fn to_js(cert: &X509, global: &JSGlobalObject) -> JsResult<JSValue> {
     object.put(global, "serialNumber", undefined_if_empty(global, &serial)?);
     let der = cert.to_der().ok_or_else(|| failed(global))?;
     object.put(global, "raw", ArrayBuffer::create_buffer(global, &der)?);
-    object.put(global, "ca", JSValue::from(cert.is_authority()));
+    object.put(global, "ca", JSValue::from(certificate::is_authority(cert)));
     ERR_clear_error();
     Ok(object)
 }
@@ -96,10 +96,7 @@ fn strings(global: &JSGlobalObject, values: &[Vec<u8>]) -> JsResult<JSValue> {
 }
 
 /// A subject or an issuer: an object without prototype, with an array for a repeated attribute.
-fn name_object(global: &JSGlobalObject, name: Option<&X509_NAME>) -> JsResult<JSValue> {
-    let Some(name) = name else {
-        return Ok(JSValue::UNDEFINED);
-    };
+fn name_object(global: &JSGlobalObject, name: &X509_NAME) -> JsResult<JSValue> {
     let object = JSValue::create_empty_object_with_null_prototype(global);
     for (key, values) in certificate::name_attributes(name) {
         let value = match values.as_slice() {

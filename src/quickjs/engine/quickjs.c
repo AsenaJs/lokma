@@ -391,6 +391,7 @@ struct JSRuntime {
     void *clock_opaque;
 
     JSHostBacktraceFunc *host_backtrace;
+    JSCFunction *atomics_wait_async;
 
     JSPromiseHook *promise_hook;
     void *promise_hook_opaque;
@@ -1081,6 +1082,7 @@ struct JSModuleDef {
        eval_exception */
     bool eval_has_exception;
     JSValue eval_exception;
+    JSValue completion;
     JSValue meta_obj; /* for import.meta */
     JSValue private_value; /* private value for C modules */
 };
@@ -8540,6 +8542,11 @@ static const char *get_func_name(JSContext *ctx, JSValueConst func)
     if (JS_VALUE_GET_TAG(val) != JS_TAG_STRING)
         return NULL;
     return JS_ToCString(ctx, val);
+}
+
+void JS_SetAtomicsWaitAsync(JSRuntime *rt, JSCFunction *func)
+{
+    rt->atomics_wait_async = func;
 }
 
 void JS_SetHostBacktrace(JSRuntime *rt, JSHostBacktraceFunc *func)
@@ -23212,6 +23219,7 @@ typedef struct JSParseState {
     /* current function code */
     JSFunctionDef *cur_func;
     bool is_module; /* parsing a module */
+    bool keeps_completion;
     bool allow_html_comments;
 } JSParseState;
 
@@ -29724,10 +29732,23 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
                 goto var_error;
             }
             int using_method_idx = -1;
+            int using_value_idx = -1;
+            bool is_module_using = tok == TOK_USING && fd->is_eval &&
+                fd->eval_type == JS_EVAL_TYPE_MODULE &&
+                fd->scope_level == fd->body_scope;
             if (next_token(s))
                 goto var_error;
-            if (js_define_var(s, name, tok))
+            if (js_define_var(s, name, is_module_using ? TOK_CONST : tok))
                 goto var_error;
+            if (is_module_using) {
+                using_value_idx = add_scope_var(ctx, fd,
+                                                JS_ATOM__using_dispose_,
+                                                JS_VAR_USING);
+                if (using_value_idx < 0)
+                    goto var_error;
+                fd->vars[using_value_idx].is_lexical = 1;
+                fd->vars[using_value_idx].is_const = 1;
+            }
             if (tok == TOK_USING) {
                 /* Allocate a paired hidden local for the cached dispose
                    method. Must be allocated immediately after the value
@@ -29799,6 +29820,11 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
                         // variables have the same name
                         emit_op(s, OP_put_loc);
                         emit_u16(s, using_method_idx);
+                        if (using_value_idx >= 0) {
+                            emit_op(s, OP_dup);
+                            emit_op(s, OP_put_loc);
+                            emit_u16(s, using_value_idx);
+                        }
                     }
 
                     init = (tok == TOK_CONST || tok == TOK_LET || tok == TOK_USING);
@@ -31200,6 +31226,7 @@ static JSModuleDef *js_new_module_def(JSContext *ctx, JSAtom name)
     m->module_ns = JS_UNDEFINED;
     m->func_obj = JS_UNDEFINED;
     m->eval_exception = JS_UNDEFINED;
+    m->completion = JS_UNDEFINED;
     m->meta_obj = JS_UNDEFINED;
     m->promise = JS_UNDEFINED;
     m->resolving_funcs[0] = JS_UNDEFINED;
@@ -31231,6 +31258,7 @@ static void js_mark_module_def(JSRuntime *rt, JSModuleDef *m,
     JS_MarkValue(rt, m->module_ns, mark_func);
     JS_MarkValue(rt, m->func_obj, mark_func);
     JS_MarkValue(rt, m->eval_exception, mark_func);
+    JS_MarkValue(rt, m->completion, mark_func);
     JS_MarkValue(rt, m->meta_obj, mark_func);
     JS_MarkValue(rt, m->promise, mark_func);
     JS_MarkValue(rt, m->resolving_funcs[0], mark_func);
@@ -31273,6 +31301,7 @@ static void js_free_module_def(JSContext *ctx, JSModuleDef *m)
     JS_FreeValue(ctx, m->module_ns);
     JS_FreeValue(ctx, m->func_obj);
     JS_FreeValue(ctx, m->eval_exception);
+    JS_FreeValue(ctx, m->completion);
     JS_FreeValue(ctx, m->meta_obj);
     JS_FreeValue(ctx, m->promise);
     JS_FreeValue(ctx, m->resolving_funcs[0]);
@@ -33156,6 +33185,15 @@ static JSValue js_async_module_execution_rejected(JSContext *ctx, JSValueConst t
     return JS_UNDEFINED;
 }
 
+static void js_set_module_completion(JSContext *ctx, JSModuleDef *m,
+                                     JSValueConst result)
+{
+    if (JS_IsObject(result)) {
+        JS_FreeValue(ctx, m->completion);
+        m->completion = JS_GetProperty(ctx, result, JS_ATOM_value);
+    }
+}
+
 static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst this_val,
                                                    int argc, JSValueConst *argv, int magic,
                                                    JSValueConst *func_data)
@@ -33172,6 +33210,7 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
     assert(!module->eval_has_exception);
     assert(module->async_evaluation);
     module->async_evaluation = false;
+    js_set_module_completion(ctx, module, argc > 0 ? argv[0] : JS_UNDEFINED);
     js_set_module_evaluated(ctx, module);
 
     exec_list->tab = NULL;
@@ -33247,6 +33286,9 @@ static int js_execute_sync_module(JSContext *ctx, JSModuleDef *m,
             goto fail;
         state = JS_PromiseState(ctx, promise);
         if (state == JS_PROMISE_FULFILLED) {
+            JSValue result = JS_PromiseResult(ctx, promise);
+            js_set_module_completion(ctx, m, result);
+            JS_FreeValue(ctx, result);
             JS_FreeValue(ctx, promise);
         } else if (state == JS_PROMISE_REJECTED) {
             *pvalue = JS_PromiseResult(ctx, promise);
@@ -39072,7 +39114,7 @@ static __exception int js_parse_program(JSParseState *s)
         (fd->eval_type == JS_EVAL_TYPE_MODULE) ||
         !fd->is_strict_mode;
 
-    if (!s->is_module) {
+    if (!s->is_module || s->keeps_completion) {
         /* hidden variable for the return value */
         fd->eval_ret_idx = idx = add_var(s->ctx, fd, JS_ATOM__ret_);
         if (idx < 0)
@@ -39106,13 +39148,13 @@ static __exception int js_parse_program(JSParseState *s)
             emit_op(s, OP_using_dispose_end);
         }
 
-        if (!s->is_module) {
+        if (fd->eval_ret_idx >= 0) {
             if (fd->func_kind == JS_FUNC_ASYNC) {
-                emit_op(s, OP_object);
-                emit_op(s, OP_dup);
+                emit_op(s, OP_special_object);
+                emit_u8(s, OP_SPECIAL_OBJECT_NULL_PROTO);
                 emit_op(s, OP_get_loc);
                 emit_u16(s, fd->eval_ret_idx);
-                emit_op(s, OP_put_field);
+                emit_op(s, OP_define_field);
                 emit_atom(s, JS_ATOM_value);
             } else {
                 emit_op(s, OP_get_loc);
@@ -39131,13 +39173,13 @@ static __exception int js_parse_program(JSParseState *s)
 
         emit_label(s, label_end);
     } else {
-        if (!s->is_module) {
+        if (fd->eval_ret_idx >= 0) {
             if (fd->func_kind == JS_FUNC_ASYNC) {
-                emit_op(s, OP_object);
-                emit_op(s, OP_dup);
+                emit_op(s, OP_special_object);
+                emit_u8(s, OP_SPECIAL_OBJECT_NULL_PROTO);
                 emit_op(s, OP_get_loc);
                 emit_u16(s, fd->eval_ret_idx);
-                emit_op(s, OP_put_field);
+                emit_op(s, OP_define_field);
                 emit_atom(s, JS_ATOM_value);
             } else {
                 emit_op(s, OP_get_loc);
@@ -39288,6 +39330,7 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
         fd->func_kind = JS_FUNC_ASYNC;
     }
     s->is_module = (m != NULL);
+    s->keeps_completion = (flags & JS_EVAL_FLAG_COMPLETION) != 0;
     s->allow_html_comments = !s->is_module;
 
     push_scope(s); /* body scope */
@@ -64266,6 +64309,7 @@ typedef struct JSAtomicsWaiter {
     bool linked;
     js_cond_t cond;
     int32_t *ptr;
+    void (*wake)(struct JSAtomicsWaiter *waiter);
 } JSAtomicsWaiter;
 
 static js_once_t js_atomics_once = JS_ONCE_INIT;
@@ -64357,6 +64401,7 @@ static JSValue js_atomics_wait(JSContext *ctx,
 
     waiter = &waiter_s;
     waiter->ptr = ptr;
+    waiter->wake = NULL;
     js_cond_init(&waiter->cond);
     waiter->linked = true;
     list_add_tail(&waiter->link, &js_atomics_waiter_list);
@@ -64376,6 +64421,15 @@ static JSValue js_atomics_wait(JSContext *ctx,
     } else {
         return JS_AtomToString(ctx, JS_ATOM_ok);
     }
+}
+
+static JSValue js_atomics_waitAsync(JSContext *ctx,
+                                    JSValueConst this_obj,
+                                    int argc, JSValueConst *argv)
+{
+    if (!ctx->rt->atomics_wait_async)
+        return JS_ThrowTypeError(ctx, "Atomics.waitAsync is not supported");
+    return ctx->rt->atomics_wait_async(ctx, this_obj, argc, argv);
 }
 
 static JSValue js_atomics_notify(JSContext *ctx,
@@ -64425,9 +64479,12 @@ static JSValue js_atomics_notify(JSContext *ctx,
                     break;
             }
         }
-        list_for_each(el, &waiter_list) {
+        list_for_each_safe(el, el1, &waiter_list) {
             waiter = list_entry(el, JSAtomicsWaiter, link);
-            js_cond_signal(&waiter->cond);
+            if (waiter->wake)
+                waiter->wake(waiter);
+            else
+                js_cond_signal(&waiter->cond);
         }
         js_mutex_unlock(&js_atomics_mutex);
     }
@@ -64447,6 +64504,7 @@ static const JSCFunctionListEntry js_atomics_funcs[] = {
     JS_CFUNC_DEF(&builtin[JS_ATOM_isLockFree], 1, js_atomics_isLockFree ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_pause], 0, js_atomics_pause ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_wait], 4, js_atomics_wait ),
+    JS_CFUNC_DEF("waitAsync", 4, js_atomics_waitAsync ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_notify], 3, js_atomics_notify ),
     JS_PROP_STRING_DEF(&builtin[JS_ATOM_Symbol_toStringTag], "Atomics", JS_PROP_CONFIGURABLE ),
 };

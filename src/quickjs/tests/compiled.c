@@ -11,7 +11,8 @@
     { "refuses bytes of the other kind", refuses_bytes_of_the_other_kind }, \
     { "names a CommonJS file as it is loaded", names_a_commonjs_file_as_it_is_loaded }, \
     { "runs the text in place of bytes that do not fit", runs_the_text_in_place_of_bytes_that_do_not_fit }, \
-    { "compares the text however it is stored", compares_the_text_however_it_is_stored },
+    { "compares the text however it is stored", compares_the_text_however_it_is_stored }, \
+    { "keeps the named groups of a pattern", keeps_the_named_groups_of_a_pattern },
 
 static void everything_runs_from_bytecode(void);
 static void keeps_the_attributes_of_an_import(void);
@@ -25,6 +26,7 @@ static void refuses_bytes_of_the_other_kind(void);
 static void names_a_commonjs_file_as_it_is_loaded(void);
 static void runs_the_text_in_place_of_bytes_that_do_not_fit(void);
 static void compares_the_text_however_it_is_stored(void);
+static void keeps_the_named_groups_of_a_pattern(void);
 
 #include "module.c"
 
@@ -83,6 +85,14 @@ static void keeps_names_places_and_lines(void)
     Made made = make("/app/place.js", "(function outer() {\n  return [new Error('here').stack, outer.name, outer.length];\n})", false);
     give("compiledFunction", run(&made));
     CHECK(holds("(() => { const [stack, name, length] = compiledFunction(); return stack.includes('outer') && stack.includes('/app/place.js:2:') && name === 'outer' && length === 0 })()"));
+    free(made.bytes);
+}
+
+static void keeps_the_named_groups_of_a_pattern(void)
+{
+    Made made = make("/app/pattern.js", "/(?<year>\\d{4})-(?<month>\\d\\d)|(?<day>x)/.exec('on 2026-12').groups", false);
+    give("compiledGroups", run(&made));
+    CHECK(holds("JSON.stringify(compiledGroups) === '{\"year\":\"2026\",\"month\":\"12\"}' && 'day' in compiledGroups && compiledGroups.day === undefined"));
     free(made.bytes);
 }
 

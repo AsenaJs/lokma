@@ -165,6 +165,8 @@ void *lk_runtime_state(JSRuntime *rt, LkUnit unit, const LkStateOps *ops)
 typedef struct LkHostFunctionData {
     LkHostFunction *function;
     JSContext *realm;
+    void *data;
+    bool carries_data;
 } LkHostFunctionData;
 
 static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValueConst callee, JSValueConst this_val, int argc, JSValueConst *argv, int flags)
@@ -196,6 +198,10 @@ static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValu
     runtime->depth--;
     if (arguments != inline_arguments)
         js_free(realm, arguments);
+    if (unlikely(realm->interrupt_counter <= 0) && __js_poll_interrupts(realm)) {
+        JS_FreeValue(realm, result);
+        return JS_EXCEPTION;
+    }
     return result;
 }
 
@@ -233,6 +239,8 @@ JSValue lk_new_host_function(JSContext *ctx, const char *name, int length, LkHos
     }
     data->function = function;
     data->realm = JS_DupContext(ctx);
+    data->data = NULL;
+    data->carries_data = false;
     JS_SetOpaque(object, data);
     JSValue text = JS_NewString(ctx, name);
     if (JS_IsException(text) || JS_DefinePropertyValue(ctx, object, JS_ATOM_length, JS_NewInt32(ctx, length), JS_PROP_CONFIGURABLE) < 0) {

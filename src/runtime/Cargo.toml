@@ -122,6 +122,7 @@ bun_webp.workspace = true
 bun_websocket.workspace = true
 bun_which.workspace = true
 bun_hash.workspace = true
+bun_icu.workspace = true
 bun_wyhash.workspace = true
 bun_zip.workspace = true
 bun_zlib.workspace = true
@@ -137,7 +138,6 @@ bun_lint.workspace = true
 bun_lint_driver.workspace = true
 
 [target.'cfg(not(bun_engine_quickjs))'.dependencies]
-bun_icu.workspace = true
 bun_icu_data.workspace = true
 
 [target.'cfg(windows)'.dependencies]

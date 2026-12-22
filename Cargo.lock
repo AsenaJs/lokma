@@ -296,6 +296,7 @@ dependencies = [
 name = "bun_boringssl_sys"
 version = "0.0.0"
 dependencies = [
+ "bun_alloc",
  "bun_core",
  "bun_opaque",
 ]
@@ -520,6 +521,25 @@ dependencies = [
  "bstr",
  "bun_alloc",
  "bun_core",
+ "thiserror",
+]
+
+[[package]]
+name = "bun_crypto"
+version = "0.0.0"
+dependencies = [
+ "bstr",
+ "bun_alloc",
+ "bun_base64",
+ "bun_boringssl",
+ "bun_boringssl_sys",
+ "bun_core",
+ "bun_ptr",
+ "bun_simdutf_sys",
+ "bun_sort",
+ "enumset",
+ "hashbrown 0.15.5",
+ "strum",
  "thiserror",
 ]
 
@@ -848,6 +868,7 @@ dependencies = [
  "bun_sema_standalone",
  "bun_sys",
  "bun_wyhash",
+ "bun_zstd_decoder",
  "libc",
 ]
 
