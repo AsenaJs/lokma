@@ -420,6 +420,19 @@ static void a_cycle_behind_a_native_object_goes_away_at_exit(void)
     CHECK(*held != LK_EMPTY);
 }
 
+static void the_object_prototype_of_another_realm_stays(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    JSContext *other = lk_context_create(rt, NULL);
+    give("foreign", lk_peek(other->class_proto[JS_CLASS_OBJECT]));
+    CHECK(holds("!Reflect.setPrototypeOf(foreign, {}) && !Reflect.setPrototypeOf(Object.prototype, {}) && Reflect.setPrototypeOf(foreign, null)"));
+    CHECK(js("Object.setPrototypeOf(foreign, {})") == LK_EMPTY && threw("TypeError"));
+    CHECK(holds("Reflect.setPrototypeOf(Object.create(foreign), {})"));
+    js("delete globalThis.foreign; delete globalThis.thrown; delete globalThis.expected");
+    lk_context_destroy(other);
+    lk_scope_close(runtime, mark);
+}
+
 static void *second_runtime(void *unused)
 {
     JSRuntime *other_rt = lk_runtime_create(NULL);
@@ -472,4 +485,5 @@ RUN_TESTS({ "numbers keep their bits", numbers_keep_their_bits },
     { "an engine with waiting jobs and an error goes away", an_engine_with_waiting_jobs_and_an_error_goes_away },
     { "an engine with open scopes goes away", an_engine_with_open_scopes_goes_away },
     { "a cycle behind a native object goes away at exit", a_cycle_behind_a_native_object_goes_away_at_exit },
+    { "the object prototype of another realm stays", the_object_prototype_of_another_realm_stays },
     { "every thread has its own engine", every_thread_has_its_own_engine })
