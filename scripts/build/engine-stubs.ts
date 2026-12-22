@@ -85,7 +85,9 @@ function generate(args: string[]): void {
   const symbols = missing.map(({ symbol }) => symbol);
   const statics = staticsDeclaredIn(readFileSync(rustSources!, "utf8").split("\n").filter(Boolean), symbols);
   if (statics.length > 0) {
-    throw new BuildError(`variables have no definition, and a stub can only stand in for a function: ${statics.join(", ")}`);
+    throw new BuildError(
+      `variables have no definition, and a stub can only stand in for a function: ${statics.join(", ")}`,
+    );
   }
   writeIfChanged(source!, stubSource(symbols));
   writeIfChanged(report!, missing.map(({ symbol, referencedBy }) => `${symbol}\t${referencedBy}\n`).join(""));

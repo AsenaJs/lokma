@@ -482,6 +482,25 @@ export function strippedExpectations(cfg: Config): (Omit<BinaryExpectations, "el
   return { ...expect, elf: { type, execStack, rwxLoad, relro, bindNow, tlsSegment } };
 }
 
+const symbolsOfWebKit = [
+  ...["3JSC", "3WTF", "7WebCore", "7bmalloc"].map(name => `*${name}*`),
+  ...[
+    "bmalloc_",
+    "pas_",
+    "icudt",
+    "u_",
+    "ubidi_",
+    "ubrk_",
+    "ucal_",
+    "ucol_",
+    "udat_",
+    "uidna_",
+    "uloc_",
+    "unorm2_",
+  ].map(prefix => `${prefix}*`),
+  "_ZN*6icu_*",
+];
+
 export function binaryExpectations(cfg: Config): BinaryExpectations {
   const format = binaryFormat(cfg);
   const src = (f: string) => join(cfg.cwd, "src", f);
@@ -511,7 +530,8 @@ export function binaryExpectations(cfg: Config): BinaryExpectations {
     ...(cfg.abi === "android" ? ["liblog.so"] : []),
   ];
   const staticInitializers = cfg.asan ? undefined : runtimeInitializers(cfg);
-  const forbiddenSymbols = testOnlySymbols(cfg)?.concat(inlinedSymbols(cfg));
+  const forbiddenSymbols =
+    cfg.engine === "quickjs" ? symbolsOfWebKit : testOnlySymbols(cfg)?.concat(inlinedSymbols(cfg));
 
   switch (format) {
     case "elf": {
