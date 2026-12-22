@@ -202,7 +202,7 @@ void Bun__Process__queueNextTick1(JSContext *ctx, LkValue function, LkValue argu
     signal_call("nextTick", 2, (LkValue[]){ function, argument });
 }
 
-LkValue bindgen_Sink_getArrayBufferSinkConstructor(JSContext *ctx)
+LkValue getArrayBufferSinkConstructor(JSContext *ctx)
 {
     return standin_value(ctx, "ArrayBufferSink");
 }

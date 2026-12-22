@@ -114,6 +114,16 @@
     X(bindgen_Dns_jsPrefetch)                         \
     X(bindgen_Dns_jsGetCacheStats)
 
+/// The functions of streams_bun.c.
+#define BUN_OBJECT_STREAM_FUNCTIONS(X)        \
+    X(jsFunctionReadableStreamToArray)        \
+    X(jsFunctionReadableStreamToArrayBuffer)  \
+    X(jsFunctionReadableStreamToBytes)        \
+    X(jsFunctionReadableStreamToBlob)         \
+    X(jsFunctionReadableStreamToFormData)     \
+    X(jsFunctionReadableStreamToJSON)         \
+    X(jsFunctionReadableStreamToText)
+
 /// The getters that src/runtime/api/BunObject.rs exports, by the name in `BunObject_lazyPropCb_<name>`.
 #define BUN_OBJECT_RUST_GETTERS(X) \
     X(FFI)                         \
@@ -138,6 +148,7 @@ BUN_OBJECT_GENERATED_VALUES(BUN_OBJECT_DECLARE_VALUE)
 
 #define BUN_OBJECT_DECLARE_FUNCTION(name) LkValue name(JSContext *ctx, LkCallFrame *frame);
 BUN_OBJECT_GENERATED_FUNCTIONS(BUN_OBJECT_DECLARE_FUNCTION)
+BUN_OBJECT_STREAM_FUNCTIONS(BUN_OBJECT_DECLARE_FUNCTION)
 #undef BUN_OBJECT_DECLARE_FUNCTION
 
 #define BUN_OBJECT_DECLARE_GETTER(name)                                              \
@@ -595,6 +606,13 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_VALUE("peek", BUN_OBJECT_DONT_DELETE, bun_object_peek),
     BUN_FUNCTION("randomUUIDv7", BUN_OBJECT_DONT_DELETE, 2, bindgen_Crypto_jsRandomUUIDv7),
     BUN_FUNCTION("randomUUIDv5", BUN_OBJECT_DONT_DELETE, 3, bindgen_Crypto_jsRandomUUIDv5),
+    BUN_FUNCTION("readableStreamToArray", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToArray),
+    BUN_FUNCTION("readableStreamToArrayBuffer", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToArrayBuffer),
+    BUN_FUNCTION("readableStreamToBytes", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToBytes),
+    BUN_FUNCTION("readableStreamToBlob", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToBlob),
+    BUN_FUNCTION("readableStreamToFormData", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToFormData),
+    BUN_FUNCTION("readableStreamToJSON", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToJSON),
+    BUN_FUNCTION("readableStreamToText", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToText),
     BUN_FUNCTION("registerMacro", BUN_OBJECT_HIDDEN, 1, bindgen_BunObjectInternals_jsRegisterMacro),
     BUN_FUNCTION("resolve", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsResolve),
     BUN_FUNCTION("resolveSync", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsResolveSync),

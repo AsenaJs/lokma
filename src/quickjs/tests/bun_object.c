@@ -71,6 +71,7 @@ BUN_OBJECT_GENERATED_VALUES(STAND_IN_VALUE)
         return text(context, #name);                      \
     }
 BUN_OBJECT_GENERATED_FUNCTIONS(STAND_IN_FUNCTION)
+BUN_OBJECT_STREAM_FUNCTIONS(STAND_IN_FUNCTION)
 
 #define STAND_IN_GETTER(name)                                                \
     LkValue LK_JS_CALL BunObject_lazyPropCb_##name(JSContext *context, LkValue object) \
@@ -162,8 +163,7 @@ static void install(void)
 }
 
 /// The table of src/jsc/bindings/BunObject.cpp as Bun shows it (`e`numerable, `c`onfigurable, `w`ritable), without
-/// what no unit provides: ModuleGraph, JSONL, deepEquals, deepMatch, generateHeapSnapshot, plugin, the
-/// readableStreamTo functions, WebView and secrets.
+/// what no unit provides: ModuleGraph, JSONL, deepEquals, deepMatch, generateHeapSnapshot, plugin, WebView and secrets.
 static void test_properties_order_and_attributes(void)
 {
     install();
@@ -181,7 +181,9 @@ static void test_properties_order_and_attributes(void)
                 "'gzipSync e-w', 'hash e-w', 'indexOfLine e-w', 'inflateSync e-w', 'inspect e-w', 'isMainThread e--',"
                 "'isStandaloneExecutable e--', 'jest --w', 'listen e-w', 'udpSocket e-w', 'main e-w', 'mmap e-w',"
                 "'nanoseconds e-w', 'openInEditor e-w', 'origin ---', 'version_with_sha ---', 'password e-w',"
-                "'pathToFileURL e-w', 'peek e-w', 'randomUUIDv7 e-w', 'randomUUIDv5 e-w', 'registerMacro --w', 'resolve e-w',"
+                "'pathToFileURL e-w', 'peek e-w', 'randomUUIDv7 e-w', 'randomUUIDv5 e-w',"
+                "'readableStreamToArray e-w', 'readableStreamToArrayBuffer e-w', 'readableStreamToBytes e-w', 'readableStreamToBlob e-w',"
+                "'readableStreamToFormData e-w', 'readableStreamToJSON e-w', 'readableStreamToText e-w', 'registerMacro --w', 'resolve e-w',"
                 "'resolveSync e-w', 'revision e--', 'semver e--', 'sql e-w', 'postgres e-w', 'SQL e-w', 'serve e-w', 'sha e-w',"
                 "'shrink e-w', 'sliceAnsi e-w', 'sleep e-w', 'sleepSync e-w', 'spawn e-w', 'spawnSync e-w', 'stderr e-w',"
                 "'stdin e-w', 'stdout e-w', 'stringWidth e-w', 'stripANSI e-w', 'wrapAnsi e-w', 'Terminal e-w', 'unsafe e-w',"

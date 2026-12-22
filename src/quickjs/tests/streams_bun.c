@@ -59,7 +59,7 @@ void Body__finishBlobOfStream(JSContext *asked, LkValue blob, LkValue content_ty
     js("if (type === 'refuse') throw new TypeError('no type'); undefined");
 }
 
-LkValue bindgen_Sink_getArrayBufferSinkConstructor(JSContext *asked)
+LkValue getArrayBufferSinkConstructor(JSContext *asked)
 {
     return js("if (globalThis.noSink) throw new TypeError('no sink'); (class ArrayBufferSink {})");
 }
@@ -101,6 +101,7 @@ static void remembers_the_brand(void)
     for (size_t i = 0; i < countof(others); i++)
         CHECK(!ReadableStream__is(js(others[i])));
     CHECK(!ReadableStream__is(LK_EMPTY));
+    CHECK(Bun__Bindgen__isReadableStream(js("stream")) && !Bun__Bindgen__isReadableStream(js("({})")));
 }
 
 static void answers_about_streams(void)

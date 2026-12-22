@@ -48,7 +48,7 @@ void *Bun__Bindgen__ReadableSinkController__fromJS(LkValue value);
 LkValue Bun__Bindgen__internalField(LkValue object, uint32_t offset);
 void Bun__Bindgen__setInternalField(JSContext *ctx, LkValue object, uint32_t offset, LkValue value);
 JSContext *Bun__Bindgen__globalObjectOf(LkValue object);
-LkValue bindgen_Sink_getArrayBufferSinkConstructor(JSContext *ctx);
+LkValue getArrayBufferSinkConstructor(JSContext *ctx);
 LkValue bindgen_ReadableSinkController_close(JSContext *ctx, LkValue sink, LkValue error);
 LkValue bindgen_ReadableSinkController_end(JSContext *ctx, LkValue sink);
 LkValue bindgen_ReadableSinkController_write(JSContext *ctx, LkValue sink, LkValue chunk);
@@ -460,6 +460,12 @@ bool ReadableStream__tee(LkValue stream, JSContext *ctx, LkValue *first, LkValue
 }
 
 bool ReadableStream__is(LkValue value)
+{
+    return streams_bun_internal(value) != NULL;
+}
+
+/// What a generated function asks about a result that is declared as a ReadableStream.
+bool Bun__Bindgen__isReadableStream(LkValue value)
 {
     return streams_bun_internal(value) != NULL;
 }
@@ -1125,7 +1131,7 @@ static LkValue streams_bun_finish_body_blob(JSContext *ctx, LkCallFrame *frame)
 
 static LkValue streams_bun_create_array_buffer_sink(JSContext *ctx, LkCallFrame *frame)
 {
-    LkValue constructor = bindgen_Sink_getArrayBufferSinkConstructor(ctx);
+    LkValue constructor = getArrayBufferSinkConstructor(ctx);
     return constructor == LK_EMPTY ? LK_EMPTY : lk_construct(ctx, constructor, 0, NULL);
 }
 
