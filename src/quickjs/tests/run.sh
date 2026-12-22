@@ -13,6 +13,7 @@ if [ "${1:-}" = --quick ]; then
 fi
 [ $# -gt 0 ] || set -- $(cd "$here" && ls *.c | sed 's/\.c$//')
 common="-std=gnu17 -D_GNU_SOURCE -funsigned-char"
+sources=$here/../..
 fast="-O0 -g1 -fsanitize=address"
 asan="-O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=undefined"
 stress="-O1 -g1 -fsanitize=address -DFORCE_GC_AT_MALLOC"
@@ -31,6 +32,8 @@ within() {
   fi
 }
 
+bun "$sources/codegen/generate-node-errors.ts" --codegen-path="$out/codegen" --types-path="$out/codegen"
+
 prepare() {
   mode=$1
   eval "flags=\$$mode"
@@ -48,7 +51,7 @@ unit() {
   eval "flags=\$$mode"
   lane=glue-$mode
   [ "$mode" = fast ] && lane=free
-  if within "$lane" clang $flags $common -Wall -Wno-unused-function -Wno-sign-compare -Wno-missing-braces "$here/$name.c" \
+  if within "$lane" clang $flags $common -I"$out/codegen" -Wall -Wno-unused-function -Wno-sign-compare -Wno-missing-braces "$here/$name.c" \
     "$library/$mode-libregexp.o" "$library/$mode-libunicode.o" "$library/$mode-dtoa.o" -lm -lpthread -o "$out/$name-$mode" > "$out/$name-$mode.out" 2>&1 \
     && within free timeout 60 "$out/$name-$mode" >> "$out/$name-$mode.out" 2>&1; then
     echo "ok    $name ($mode): $(tail -1 "$out/$name-$mode.out")"
