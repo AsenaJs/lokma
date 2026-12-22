@@ -63,11 +63,13 @@ static void nan_is_an_index_of_a_typed_array(void)
     CHECK(holds("bytes['-\\u0416\\u0416'] === undefined && bytes['-N\\u0416'] === undefined && !('-\\u0416\\u0416' in bytes)"));
     CHECK(holds("({ NaN: 2 })[NaN] === 2 && parent.NaN === 'inherited'"));
     CHECK(holds("['NaN', 'Infinity'].every(name => {"
-                "  const scope = Object.defineProperty(Object.create(bytes), name, { value: 1, configurable: true });"
+                "  const scope = () => Object.defineProperty(Object.create(bytes), name, { value: 1, configurable: true });"
                 "  const assign = strict => new Function('scope', `with (scope) { (function () { ${strict}; ${name} = (delete scope.${name}, 0) })() }`);"
-                "  try { assign('\"use strict\"')(scope); return false } catch (error) { if (error.name !== 'ReferenceError') throw error }"
-                "  assign('')(scope);"
-                "  return !Object.hasOwn(scope, name);"
+                "  try { assign('\"use strict\"')(scope()); return false } catch (error) { if (error.name !== 'ReferenceError') throw error }"
+                "  const sloppy = scope();"
+                "  const bound = Object.hasOwn(sloppy, name);"
+                "  assign('')(sloppy);"
+                "  return bound && !Object.hasOwn(sloppy, name);"
                 "})"));
     js("delete parent.NaN; delete parent.NaNa; delete globalThis.parent; delete globalThis.bytes");
 }
