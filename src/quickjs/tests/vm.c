@@ -490,6 +490,11 @@ void lk_process_share_env(JSContext *to, JSContext *from)
     note("env;");
 }
 
+void lk_napi_move_environments(JSContext *to, JSContext *from)
+{
+    note("addons;");
+}
+
 static const void *graph_context;
 
 const void *lk_module_graph_context(JSContext *ctx)
@@ -1378,7 +1383,7 @@ static void each_test_file_gets_a_realm(void)
     JSContext *old = ctx;
     calls[0] = 0;
     ctx = Zig__GlobalObject__createForTestIsolation(old);
-    CHECK(noted("json;error;module;env;clear plugins;clear modules;"));
+    CHECK(noted("json;error;module;env;clear plugins;clear modules;addons;"));
     CHECK(ctx != old && default_global == ctx && !lk_realm_is_retired(ctx));
     JSC__VM__releaseWeakRefs(rt);
     const DomContext *next = Bun__Bindgen__DomContextNative__ofRealm(ctx);
