@@ -287,7 +287,6 @@ static void vm_realm_release(JSRuntime *rt, void *opaque)
     VmRealm *realm = opaque;
     if (!realm->ctx)
         return;
-    lk_drop_jobs_of(rt, realm->ctx);
     JSValue scope = realm->global_scope;
     realm->global_scope = JS_UNDEFINED;
     JS_FreeValueRT(rt, scope);
