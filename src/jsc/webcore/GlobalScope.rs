@@ -19,6 +19,7 @@ use crate::{JSObject, Stopped, WeakDomContext};
 #[derive(Default)]
 pub struct GlobalScope {
     has_entry_settled: Cell<bool>,
+    has_warned_of_uv_errname: Cell<bool>,
 }
 
 /// A function that an adapter of `bun:sql` hands to native code when it loads in a realm.
@@ -42,6 +43,10 @@ pub enum NativeObject {
     DirentConstructor,
     StatFsPrototype,
     BigIntStatFsPrototype,
+    ProcessBindingUv,
+    ProcessBindingNatives,
+    ProcessBindingBuffer,
+    ProcessBindingFs,
 }
 
 /// What the objects have that native code makes many of.
@@ -54,7 +59,7 @@ pub enum NativeShape {
     Dirent,
 }
 
-const NATIVE_OBJECTS: u32 = NativeObject::BigIntStatFsPrototype as u32 + 1;
+const NATIVE_OBJECTS: u32 = NativeObject::ProcessBindingFs as u32 + 1;
 const NATIVE_SHAPES: u32 = NativeShape::Dirent as u32 + 1;
 
 type Object<'a> = JsWrapper<'a, GlobalScope>;
@@ -177,6 +182,12 @@ impl GlobalScope {
 
     pub fn set_native_shape<'a>(heap: &JsHeap<'a>, which: NativeShape, shape: Shape<'a>) {
         Self::native_shapes(heap).set(heap, which as u32, shape);
+    }
+
+    /// True the first time a realm asks.
+    pub fn warns_of_uv_errname_once(heap: &JsHeap<'_>) -> bool {
+        let this = Self::of(heap);
+        !this.payload_guard().has_warned_of_uv_errname.replace(true)
     }
 
     // ── Bun.serve() ──

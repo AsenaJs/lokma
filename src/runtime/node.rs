@@ -48,6 +48,8 @@ pub(crate) mod fs_events;
 mod fs_class;
 #[path = "node/node_dirent.rs"]
 pub(crate) mod node_dirent;
+#[path = "node/process_binding.rs"]
+pub(crate) mod process_binding;
 
 #[path = "node/Stat.rs"]
 pub(crate) mod stat;

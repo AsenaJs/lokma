@@ -201,9 +201,7 @@
 #include "JSPrivateKeyObject.h"
 #include "JSS3File.h"
 #include "S3Error.h"
-#include "ProcessBindingBuffer.h"
 #include "NodeValidator.h"
-#include "ProcessBindingFs.h"
 #include "ProcessBindingHTTPParser.h"
 #include "node/NodeTimers.h"
 #include "JSConnectionsList.h"
@@ -577,6 +575,7 @@ static void setDefaultGlobalObject(JSC::VM& vm, Zig::GlobalObject* globalObject)
 }
 
 // Declare the native functions for LazyProperty initializers
+extern "C" JSC::EncodedJSValue Bun__ProcessBinding__create(JSC::JSGlobalObject*, uint8_t);
 extern "C" JSC::EncodedJSValue BunObject__createBunStdin(JSC::JSGlobalObject*);
 extern "C" JSC::EncodedJSValue BunObject__createBunStderr(JSC::JSGlobalObject*);
 extern "C" JSC::EncodedJSValue BunObject__createBunStdout(JSC::JSGlobalObject*);
@@ -3122,10 +3121,7 @@ void GlobalObject::finishCreation(VM& vm)
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_processBindingBuffer), [](const LazyProperty<JSGlobalObject, JSObject>::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(ProcessBinding, Abort, void)
-             init.set(
-                 ProcessBindingBuffer::create(
-                     init.vm,
-                     ProcessBindingBuffer::createStructure(init.vm, init.owner)));
+             init.set(JSC::JSValue::decode(Bun__ProcessBinding__create(init.owner, 2)).getObject());
              BUN_END_REMOVABLE_ENTRY_POINT
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_processBindingConstants), [](const LazyProperty<JSGlobalObject, JSObject>::Initializer& init) {
@@ -3136,10 +3132,7 @@ void GlobalObject::finishCreation(VM& vm)
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_processBindingFs), [](const LazyProperty<JSGlobalObject, JSObject>::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(ProcessBinding, Abort, void)
-             init.set(
-                 ProcessBindingFs::create(
-                     init.vm,
-                     ProcessBindingFs::createStructure(init.vm, init.owner)));
+             init.set(JSC::JSValue::decode(Bun__ProcessBinding__create(init.owner, 3)).getObject());
              BUN_END_REMOVABLE_ENTRY_POINT
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_processBindingHTTPParser), [](const LazyProperty<JSGlobalObject, JSObject>::Initializer& init) {

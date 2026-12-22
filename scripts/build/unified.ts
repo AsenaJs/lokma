@@ -102,17 +102,11 @@ const noUnify: readonly string[] = [
   "src/jsc/bindings/webcrypto/CryptoAlgorithmRSA_PSS.cpp",
   "src/jsc/bindings/webcrypto/SubtleCrypto.cpp",
 
-  // Redefines ~80 errno/EAI_* macros (the EAI_* ones unconditionally, the
-  // rest via `#if !defined`) and uses them to build a switch. The defines
-  // leak forward; an earlier sibling pulling <netdb.h>/<errno.h> changes
-  // which conditional branches fire.
-  "src/jsc/bindings/ProcessBindingUV.cpp",
-
   // Uses `#ifdef S_IFBLK` / `#ifdef S_IFSOCK` etc. to decide which constants
-  // to expose in `fs.constants` — Node.js omits these on Windows. When
-  // bundled after NodeFSStatBinding.cpp (which `#define`s them for its own
-  // S_IS*() helpers on Windows), the ifdefs fire and the constants leak into
-  // `fs.constants`, breaking Node.js parity and test/js/node/fs/fs.test.ts.
+  // to expose in `fs.constants` — Node.js omits these on Windows. A sibling in
+  // the same bundle that `#define`s them makes the ifdefs fire and the
+  // constants leak into `fs.constants`, breaking Node.js parity and
+  // test/js/node/fs/fs.test.ts.
   "src/jsc/bindings/ProcessBindingConstants.cpp",
 
   // Defines extern "C" replacements for platform symbols (environ, the glibc
