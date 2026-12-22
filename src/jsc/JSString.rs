@@ -470,17 +470,17 @@ unsafe extern "C" {
 }
 
 impl<'a> JsLocal<'a, JSString> {
-    /// `None` for a rope. To copy the characters of a string runs no JavaScript.
+    /// `None` for a rope, or if there is no memory for the copy. Nothing is thrown, and it runs no JavaScript.
     #[cfg(bun_engine_quickjs)]
     pub fn resolved<'h>(self, heap: &'h JsHeap<'a>) -> Option<ResolvedString<'h, 'a>> {
         if self.to_js().is_rope() {
             return None;
         }
-        Some(
-            self.with_copy(JSC__JSValue__toStringImpl(self.as_value(), unsafe {
-                heap.global()
-            })?),
-        )
+        let string = JSC__JSValue__toStringImpl(self.as_value(), unsafe { heap.global() });
+        if string.is_none() {
+            unsafe { heap.global() }.clear_exception_except_termination();
+        }
+        Some(self.with_copy(string?))
     }
 
     #[cfg(bun_engine_quickjs)]
@@ -492,10 +492,9 @@ impl<'a> JsLocal<'a, JSString> {
         }
     }
 
-    /// As [`resolved`](Self::resolved), this runs no JavaScript.
+    /// It fails when there is no memory. As [`resolved`](Self::resolved), it runs no JavaScript.
     #[cfg(bun_engine_quickjs)]
-    #[cold]
-    fn resolve_rope<'h>(self, heap: &'h JsHeap<'a>) -> JsResult<ResolvedString<'h, 'a>> {
+    pub fn resolve<'h>(self, heap: &'h JsHeap<'a>) -> JsResult<ResolvedString<'h, 'a>> {
         let string = heap.null_is_throw(|| {
             JSC__JSValue__toStringImpl(self.as_value(), unsafe { heap.global() })
         })?;
@@ -515,6 +514,7 @@ impl<'a> JsLocal<'a, JSString> {
     }
 
     /// It fails for a rope when there is no memory.
+    #[cfg(not(bun_engine_quickjs))]
     #[inline]
     pub fn resolve<'h>(self, heap: &'h JsHeap<'a>) -> JsResult<ResolvedString<'h, 'a>> {
         self.resolved(heap)

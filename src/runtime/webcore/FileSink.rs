@@ -1366,9 +1366,7 @@ impl FileSink {
     fn detach_js_controller(&self, global_this: &JSGlobalObject) {
         if let streams::SourceHandle::JSController(controller) = self.source.get() {
             self.source.set(streams::SourceHandle::None);
-            if let Some(controller) = controller.get() {
-                crate::dispatch::fold(ReadableSinkController::detach(controller, global_this));
-            }
+            crate::dispatch::fold(controller.detach(global_this));
         }
     }
 }

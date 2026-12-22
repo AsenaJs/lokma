@@ -21,7 +21,7 @@ use crate::generated_bindgen::sink::{
 use crate::webcore::blob::Any as AnyBlob;
 use crate::webcore::blob::write_file::WriteFileWaitFromLockedValueTask;
 use crate::webcore::body::{Value as BodyValue, ValueError, WriteFileThen};
-use crate::webcore::sink::{AnyControlledSink, ReadableSinkController};
+use crate::webcore::sink::AnyControlledSink;
 use crate::webcore::{AutoFlusher, ByteListPool};
 
 // (`Log`: the name without it is the type's.)
@@ -673,9 +673,7 @@ impl SourceHandle {
     pub(crate) fn detach(self, global: &JSGlobalObject) {
         match self {
             SourceHandle::JSController(controller) => {
-                if let Some(controller) = controller.get() {
-                    crate::dispatch::fold(ReadableSinkController::detach(controller, global));
-                }
+                crate::dispatch::fold(controller.detach(global));
             }
             SourceHandle::ByteStream(bs) => bs.unpipe_without_deref(),
             SourceHandle::FileReader(fr) => fr.unpipe_without_deref(),
@@ -801,9 +799,7 @@ impl SourceHandle {
         controller: super::sink::UnrootedController,
         reason: JSValue,
     ) {
-        if let Some(controller) = controller.get() {
-            crate::dispatch::fold(ReadableSinkController::on_close(controller, global, reason));
-        }
+        crate::dispatch::fold(controller.on_close(global, reason));
     }
 
     pub fn ready(self, _amount: Option<BlobSizeType>, _offset: Option<BlobSizeType>) {

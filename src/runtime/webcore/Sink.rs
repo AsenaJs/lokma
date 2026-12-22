@@ -524,6 +524,18 @@ impl UnrootedController {
         Some(self.0)
     }
 
+    /// See [`ReadableSinkController::detach`].
+    #[inline]
+    pub(crate) fn detach(self, global: &JSGlobalObject) -> JsResult<()> {
+        ReadableSinkController::detach(self.0, global)
+    }
+
+    /// See [`ReadableSinkController::on_close`].
+    #[inline]
+    pub(crate) fn on_close(self, global: &JSGlobalObject, reason: JSValue) -> JsResult<()> {
+        ReadableSinkController::on_close(self.0, global, reason)
+    }
+
     #[inline]
     fn is(self, controller: &ReadableSinkController) -> bool {
         self.0 == controller.this_value()
@@ -544,6 +556,25 @@ impl UnrootedController {
     pub(crate) fn get(self) -> Option<JSValue> {
         let controller = self.0.wrapper.get();
         (!controller.is_empty()).then_some(controller)
+    }
+
+    /// See [`ReadableSinkController::detach`]. After the end of the JS object there is no script left to tell, but the
+    /// finalizer is still to come, and the caller can free the sink before that.
+    pub(crate) fn detach(self, global: &JSGlobalObject) -> JsResult<()> {
+        if let Some(controller) = self.get() {
+            return ReadableSinkController::detach(controller, global);
+        }
+        self.0.take_sink();
+        Ok(())
+    }
+
+    /// See [`ReadableSinkController::on_close`]. After the end of the JS object, the finalizer sees to the sink.
+    pub(crate) fn on_close(self, global: &JSGlobalObject, reason: JSValue) -> JsResult<()> {
+        if let Some(controller) = self.get() {
+            return ReadableSinkController::on_close(controller, global, reason);
+        }
+        self.0.destination_closed.set(true);
+        Ok(())
     }
 
     #[inline]
