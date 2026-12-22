@@ -1,4 +1,5 @@
 /** ReadableStream, its default controller and its default reader. */
+import type { Codec } from "./transform";
 import type { Brand, Linked, QueueWithSizes, Strategy } from "./shared";
 
 const {
@@ -133,6 +134,11 @@ class Readable {
   asyncContext: any = currentAsyncContext();
   /** What `closedPromiseOf` gave out. */
   closedPromise: Promise<void> | undefined = undefined;
+  /** Only the readable side of a stream with a native codec that makes bytes has it. */
+  declare codec: Codec | undefined;
+  static {
+    defineMember(this.prototype, "codec", undefined);
+  }
   #facade: object | undefined;
 
   constructor(facade?: object) {

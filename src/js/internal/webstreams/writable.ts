@@ -1,4 +1,5 @@
 /** WritableStream, its default controller and its default writer. */
+import type { Codec } from "./transform";
 import type { Brand, Linked, QueueWithSizes, Strategy } from "./shared";
 
 const {
@@ -23,6 +24,7 @@ const {
   defineInterface,
   throwCalledWithoutNew,
   throwIllegalConstructor,
+  defineMember,
 } = require("internal/webstreams/shared") as typeof import("./shared").default;
 
 const { react } = native;
@@ -66,6 +68,11 @@ class Writable {
   hasBackpressure = false;
   /** What `closedPromiseOf` gave out. */
   closedPromise: Promise<void> | undefined = undefined;
+  /** Only the writable side of a stream with a native codec has it. */
+  declare codec: Codec | undefined;
+  static {
+    defineMember(this.prototype, "codec", undefined);
+  }
   #facade: object | undefined;
 
   constructor(facade?: object) {
@@ -177,6 +184,7 @@ function startErroring(stream: Writable, reason: unknown): void {
   stream.state = "erroring";
   stream.storedError = reason;
   stream.writer?.rejectReady(reason);
+  if (stream.inFlightWriteRequest !== undefined) stream.codec?.abandon();
   const isBusy = stream.inFlightWriteRequest !== undefined || stream.inFlightCloseRequest !== undefined;
   if (!isBusy && stream.controller.isStarted) finishErroring(stream);
 }

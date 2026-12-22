@@ -136,6 +136,7 @@ ReadableStream, WritableStream and TransformStream are JavaScript, `src/js/inter
 | `direct`, `iterable`                  | `type: "direct"`, and the direct stream that a body makes of an async iterable                   |
 | `consumers`                           | `text()`, `json()`, `bytes()`, `blob()` and `Bun.readableStreamTo*`                              |
 | `sink`                                | The pump from a stream into a sink of Rust, and direct streams that write to one                 |
+| `codec`                               | CompressionStream, DecompressionStream, TextEncoderStream, TextDecoderStream                     |
 | `entry`                               | The functions that `glue/streams_bun.c` calls                                                    |
 
 - A public object has an internal part, and the algorithms know only internal parts: `readableBrand.of(value)` gives it, `stream.facade` is the way back and makes the public object at the first use. A stream that no program sees has none.
@@ -150,6 +151,7 @@ Bun's layer is `glue/streams_bun.c` and the modules from `native` on.
 - `stream.native` is the source of Rust, `stream.lazySource` the same object until it is started. While it is unstarted, `text()` and the others call the source itself: no reader, no chunk, no controller.
 - `stream.taker` tells who has a stream for good: a body that was consumed, or a `Readable` of node:stream.
 - A sink of Rust has its pump or its direct source in the field `source`. `onReady` and `onClose` go there.
+- A chunk of a compressor can take many steps, each with no more output than the highWaterMark. Its write stays pending until the reader, or the sink of Rust that takes the output directly, has asked for the last one. Chunks over 128 KB run on another thread.
 - `STREAMS_BUN_FIELD` counts the fields of a generated class as `internalFields` in the `.bind.ts` lists them.
 
 `bun src/quickjs/tests/streams/run.ts` runs the web platform tests of `test/js/third_party/wpt-streams` in the engine, compares what a program sees of the classes, the consumers and the direct streams with the bun that runs the script, and runs the tests of `tests/streams/own`. The sources and sinks of Rust are objects of JavaScript there (`tests/streams/native.h`).
@@ -245,4 +247,6 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0012-nan-index.patch` | `NaN` is a numeric index of a typed array, so it never reaches the prototype. Strict code that assigns to such a name in a `with` whose binding is gone gets its `ReferenceError` |
 | `0013-string-length.patch` | A text that would get longer than 2^30 − 1 characters is a `RangeError: Out of memory`, as in JavaScriptCore. For `a + b` it was an error that `catch` does not see |
 | `0014-immutable-prototype.patch` | An object can refuse another prototype, as `EventTarget.prototype` does (`immutablePrototype` of a schema). The rule was tied to the `Object.prototype` of the realm that runs, now that of every realm keeps its own. The message is the one of JavaScriptCore |
-| `0016-error-texts.patch` | Errors of the engine say what they say in Bun: `Cannot convert a symbol to a string`, `Attempted to assign to readonly property.`, `Array.prototype.map callback must be a function`. Bun's tests and other programs compare them. Texts that quote the source (`evaluating 'a.b'`) are still those of quickjs-ng |
+| `0015-for-await-close.patch` | A `for await` loop whose body throws waits for `return()` of the iterator before the error goes on, so `finally` of an async generator has run by then. The result of the call was dropped, and if it rejected, that was reported as unhandled. An iterator whose `next()` failed is not closed. One without `Symbol.asyncIterator` is closed when a value of it rejects |
+| `0016-refused-writes.patch` | A refused assignment, definition or deletion has the message of JavaScriptCore: `Attempted to assign to readonly property.` Programs and Node's tests compare it |
+| `0017-error-texts.patch` | Errors of the engine say what they say in Bun: `Cannot convert a symbol to a string`, `Attempted to assign to readonly property.`, `Array.prototype.map callback must be a function`. Bun's tests and other programs compare them. Texts that quote the source (`evaluating 'a.b'`) are still those of quickjs-ng |

@@ -877,3 +877,28 @@ Object(1n) + 1	TypeError: Invalid mix of BigInt and other type in addition.
 Array(3).join(Symbol())	TypeError: Cannot convert a symbol to a string
 ({ [Symbol.toPrimitive]: 1 }) * 1	TypeError: Symbol.toPrimitive is not a function, undefined, or null
 ({ [Symbol.toPrimitive]: {} }) + 1	TypeError: Symbol.toPrimitive is not a function, undefined, or null
+Object.defineProperty(new Uint8Array(1), 2147483648, { value: 1 })	TypeError: Attempting to store out-of-bounds property on a typed array at index: 2147483648
+Object.defineProperty(new Uint8Array(1), 4294967296, { value: 1 })	TypeError: Attempting to store out-of-bounds property on a typed array at index: 4294967296
+Object.defineProperty(new Uint8Array(1), 1e16, { value: 1 })	TypeError: Attempting to store out-of-bounds property on a typed array at index: 10000000000000000
+Object.defineProperty(new Uint8Array(1), 1e20, { value: 1 })	TypeError: Attempting to store canonical numeric string property on a typed array
+Object.defineProperty(Object.freeze([1, , 3]), 1, { value: 1 })	TypeError: Attempting to define property on object that is not extensible.
+Object.defineProperty(Object.freeze([1]), 5, { value: 1 })	TypeError: Attempting to define numeric property on array with non-writable length property.
+Object.defineProperty(Object.freeze([1]), 3000000000, { value: 1 })	TypeError: Attempting to define numeric property on array with non-writable length property.
+Object.defineProperty(Object.defineProperty([1], 'length', { writable: false }), 1, { value: 1, writable: true, enumerable: true, configurable: true })	TypeError: Attempting to define numeric property on array with non-writable length property.
+Reflect.defineProperty(Object.freeze([]), 0, { value: 1 })	no error
+Object.defineProperty(Object.defineProperty({}, 'a', { get() {}, set(v) {} }), 'a', { get() {}, set(v) {} })	TypeError: Attempting to change the setter of an unconfigurable property.
+new Uint8Array(1).set(new BigInt64Array(5), 9)	RangeError: Range consisting of offset and length are out of bounds
+new Uint8Array(0).set(new BigInt64Array(1))	RangeError: Range consisting of offset and length are out of bounds
+Object.getOwnPropertyDescriptor(new Proxy(Object.defineProperty({}, 'a', { value: 1, writable: true }), { getOwnPropertyDescriptor() { return { value: 1, configurable: false, writable: false } } }), 'a')	TypeError: Result from 'getOwnPropertyDescriptor' can't be non-configurable and non-writable when the target's property is writable
+Uint8Array.fromHex('\u00e9')	SyntaxError: Uint8Array.fromHex requires a string of even length
+Uint8Array.fromHex('\u00e90')	SyntaxError: Uint8Array.prototype.fromHex requires a string containing only "0123456789abcdefABCDEF"
+new Uint8Array(0).setFromHex('\u00e9')	SyntaxError: Uint8Array.prototype.setFromHex requires a string of even length
+new Uint8Array(1).setFromHex('\u00e90')	SyntaxError: Uint8Array.prototype.setFromHex requires a string containing only "0123456789abcdefABCDEF"
+(() => { const name = Reflect.construct.name; delete Reflect.construct.name; try { Reflect.construct(Object, 1) } finally { Object.defineProperty(Reflect.construct, 'name', { value: name, configurable: true }) } })()	TypeError: Reflect.construct requires the second argument be an object
+Object.defineProperty(new Proxy(Object.defineProperty({}, 'a', { value: 1, writable: true }), { defineProperty() { return true } }), 'a', { configurable: true })	TypeError: Proxy's 'defineProperty' trap did not define a property on its target that is compatible with the trap's input descriptor
+Object.defineProperty(new Proxy(Object.defineProperty({}, 'a', { value: 1, writable: true }), { defineProperty() { return true } }), 'a', { value: 2 })	no error
+Object.defineProperty(new Proxy(Object.defineProperty({}, 'a', { value: 1, writable: true }), { defineProperty() { return true } }), 'a', { writable: true })	no error
+Object.defineProperty(new Proxy(Object.defineProperty({}, 'a', { value: 1, writable: true }), { defineProperty() { return true } }), 'a', { writable: false })	TypeError: Proxy's 'defineProperty' trap returned true for a non-writable input descriptor when the target's property is non-configurable and writable
+Object.defineProperty(new String('abc'), 0, { value: 'a', configurable: true })	TypeError: Attempting to change configurable attribute of unconfigurable property.
+Object.defineProperty(new String('abc'), 0, { value: 'a', writable: true })	TypeError: Attempting to change writable attribute of unconfigurable property.
+Object.defineProperty(new String('abc'), 0, { value: 'a', enumerable: false })	TypeError: Attempting to change enumerable attribute of unconfigurable property.
