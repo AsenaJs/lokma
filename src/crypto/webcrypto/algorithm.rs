@@ -202,7 +202,6 @@ impl Algorithm {
             .find(|it| it.name().as_bytes().eq_ignore_ascii_case(name));
         match algorithm.and_then(|it| Some((it, it.dictionary_type(operation)?))) {
             Some(registered) => Ok(registered),
-            // WebKit's message. Node does not know the name.
             None if matches!(operation, EncryptOrDecrypt | GenerateKey | ImportKey)
                 && name.eq_ignore_ascii_case(b"RSAES-PKCS1-v1_5") =>
             {
@@ -555,7 +554,6 @@ impl NormalizedAlgorithm {
                     }
                 }
             }
-            // Node takes a length that is not a multiple of 8, here and below.
             Params::HmacKeyGen { length, .. } => match length {
                 Some(0) => Err(OperationError.with_message("HmacKeyGenParams.length cannot be 0")),
                 Some(length) if length % 8 != 0 => Err(Error::operation_failed()),

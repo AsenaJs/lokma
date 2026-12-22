@@ -232,7 +232,6 @@ pub struct GENERAL_NAME {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// OPENSSL_STACK low-level ABI
 // ═══════════════════════════════════════════════════════════════════════════
 
 pub(crate) type OPENSSL_sk_free_func = Option<unsafe extern "C" fn(*mut c_void)>;
@@ -325,10 +324,10 @@ impl OwnedX509 {
         Self(cert.into())
     }
 
+    /// SAFETY: BoringSSL reads at most `len` bytes of `der`, and parses a copy.
     pub fn from_der<'a>(der: impl Into<bun_core::RacyBytes<'a>>) -> Option<Self> {
         let der = der.into();
         let len = c_long::try_from(der.len()).ok()?;
-        // SAFETY: BoringSSL reads at most `len` bytes of `der`, and parses a copy.
         unsafe { d2i_X509(core::ptr::null_mut(), &mut der.as_ptr(), len) }
     }
 }
@@ -402,8 +401,8 @@ impl GeneralNames {
         core::ptr::NonNull::new(raw.cast::<struct_stack_st_GENERAL_NAME>()).map(Self)
     }
 
+    /// SAFETY: that is the contract of `from_raw`, and the stack is freed with `self`.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = GeneralName<'_>> {
-        // SAFETY: that is the contract of `from_raw`, and the stack is freed with `self`.
         unsafe { sk_iter(self.0.as_ptr().cast()) }.map(GENERAL_NAME::value)
     }
 }
@@ -552,8 +551,8 @@ impl core::ops::Deref for OpensslBytes {
 }
 
 impl core::ops::DerefMut for OpensslBytes {
+    /// SAFETY: as in `deref`, and nothing else has the pointer.
     fn deref_mut(&mut self) -> &mut [u8] {
-        // SAFETY: as in `deref`, and nothing else has the pointer.
         unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
     }
 }
@@ -582,7 +581,6 @@ impl Iterator for CommonNames<'_> {
             return None;
         }
         // SAFETY: the subject and its entries are owned by the certificate
-        // borrowed for `'a`; every accessor is guarded against null returns.
         unsafe {
             loop {
                 let entry_idx = X509_NAME_get_index_by_NID(self.subject, NID_commonName, self.last);
@@ -693,10 +691,13 @@ unsafe extern "C" {
 }
 
 /// SAFETY: `stack` owns its elements, which are `T`s, for `'a`. None is null, as in any stack that BoringSSL has parsed.
+
+///
+
+/// Inside: forwarded, and every index is in bounds.
 pub(crate) unsafe fn sk_iter<'a, T: 'a>(
     stack: *const OPENSSL_STACK,
 ) -> impl ExactSizeIterator<Item = &'a T> {
-    // SAFETY: forwarded, and every index is in bounds.
     (0..unsafe { sk_num(stack) }).map(move |index| unsafe { &*sk_value(stack, index).cast() })
 }
 
@@ -922,7 +923,6 @@ pub(crate) type SSL_verify_cb = Option<extern "C" fn(c_int, &X509_STORE_CTX) -> 
 pub type pem_password_cb = unsafe extern "C" fn(*mut c_char, c_int, c_int, *mut c_void) -> c_int;
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Extern functions — SSL / BIO / ERR / HMAC / RSA
 // ═══════════════════════════════════════════════════════════════════════════
 
 unsafe extern "C" {

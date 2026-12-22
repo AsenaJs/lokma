@@ -166,15 +166,14 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
+/// SAFETY: it writes as many as it is told at most.
 pub fn builtin_curve_nids() -> impl Iterator<Item = c_int> {
-    // SAFETY: it writes as many as it is told at most.
     let count = unsafe { EC_get_builtin_curves(null_mut(), 0) };
     let empty = EC_builtin_curve {
         nid: 0,
         comment: null(),
     };
     let mut curves = vec![empty; count];
-    // SAFETY: as above.
     unsafe { EC_get_builtin_curves(curves.as_mut_ptr(), count) };
     curves.into_iter().map(|curve| curve.nid)
 }
@@ -200,15 +199,15 @@ impl EC_GROUP {
         EC_GROUP_get0_order(self)
     }
 
+    /// SAFETY: nothing else has the point. BoringSSL reads `bytes.len()` bytes at most.
     pub fn decode_point(&self, bytes: RacyBytes<'_>) -> Option<OwnedEcPoint> {
-        // SAFETY: nothing else has the point. BoringSSL reads `bytes.len()` bytes at most.
         EC_POINT_new(self).filter(|point| unsafe {
             EC_POINT_oct2point(self, point, bytes.as_ptr(), bytes.len(), null_mut()) == 1
         })
     }
 
+    /// SAFETY: given null, it reports the length it needs. Otherwise it writes at most `len` bytes.
     pub fn encode_point(&self, point: &EC_POINT, form: PointConversionForm) -> Option<Vec<u8>> {
-        // SAFETY: given null, it reports the length it needs. Otherwise it writes at most `len` bytes.
         let encoded = unsafe {
             output::query_len_and_fill(|out, len| {
                 *len = EC_POINT_point2oct(self, point, form, out, *len, null_mut());
@@ -218,15 +217,15 @@ impl EC_GROUP {
         encoded.map(SensitiveBytes::into_vec_without_zeroing)
     }
 
+    /// SAFETY: nothing else has the numbers.
     pub fn affine_coordinates(&self, point: &EC_POINT) -> Option<(OwnedBignum, OwnedBignum)> {
         let (x, y) = (OwnedBignum::zero()?, OwnedBignum::zero()?);
-        // SAFETY: nothing else has the numbers.
         let ok = unsafe { EC_POINT_get_affine_coordinates(self, point, &x, &y, null_mut()) };
         (ok == 1).then_some((x, y))
     }
 
+    /// SAFETY: nothing else has the point.
     pub fn mul_generator(&self, n: &BIGNUM) -> Option<OwnedEcPoint> {
-        // SAFETY: nothing else has the point.
         EC_POINT_new(self)
             .filter(|point| unsafe { EC_POINT_mul(self, point, n, None, None, null_mut()) == 1 })
     }
@@ -237,29 +236,29 @@ impl OwnedEcKey {
         EC_KEY_new_by_curve_name(nid)
     }
 
+    /// SAFETY: nothing borrows what it replaces.
     pub fn generate_key(&mut self) -> bool {
-        // SAFETY: nothing borrows what it replaces.
         unsafe { EC_KEY_generate_key(self) == 1 }
     }
 
+    /// SAFETY: nothing borrows what it replaces, and it copies the point.
     pub fn set_public_key(&mut self, point: &EC_POINT) -> bool {
-        // SAFETY: nothing borrows what it replaces, and it copies the point.
         unsafe { EC_KEY_set_public_key(self, point) == 1 }
     }
 
+    /// SAFETY: nothing borrows what it replaces, and it copies the numbers.
     pub fn set_public_key_affine_coordinates(&mut self, x: &BIGNUM, y: &BIGNUM) -> bool {
-        // SAFETY: nothing borrows what it replaces, and it copies the numbers.
         unsafe { EC_KEY_set_public_key_affine_coordinates(self, x, y) == 1 }
     }
 
+    /// SAFETY: nothing borrows what it replaces, and it copies the number.
     pub fn set_private_key(&mut self, scalar: &BIGNUM) -> bool {
-        // SAFETY: nothing borrows what it replaces, and it copies the number.
         unsafe { EC_KEY_set_private_key(self, scalar) == 1 }
     }
 
     /// Forgets how the key was encoded when it was parsed: without the public key, or with a compressed one.
+    /// SAFETY: nothing else has the key.
     pub fn include_uncompressed_public_key(&mut self) {
-        // SAFETY: nothing else has the key.
         unsafe {
             EC_KEY_set_enc_flags(self, EC_KEY_get_enc_flags(self) & !EC_PKEY_NO_PUBKEY);
             EC_KEY_set_conv_form(self, PointConversionForm::Uncompressed);
@@ -289,8 +288,8 @@ impl EC_KEY {
     }
 
     /// ECDH
+    /// SAFETY: it writes at most `capacity` bytes.
     pub fn compute_key(&self, peer: &EC_POINT) -> Option<SensitiveBytes> {
-        // SAFETY: it writes at most `capacity` bytes.
         unsafe {
             output::alloc_and_fill(self.group().field_bytes(), |out, capacity| {
                 let written = ECDH_compute_key(out.cast(), capacity, peer, self, null());
@@ -299,8 +298,8 @@ impl EC_KEY {
         }
     }
 
+    /// SAFETY: each pointer is valid for the length next to it.
     pub fn sign_p1363(&self, digest: &[u8]) -> Option<Vec<u8>> {
-        // SAFETY: each pointer is valid for the length next to it.
         let signature = unsafe {
             output::alloc_and_fill(ECDSA_size_p1363(self), |out, capacity| {
                 let mut len = 0;
@@ -312,9 +311,9 @@ impl EC_KEY {
         signature.map(SensitiveBytes::into_vec_without_zeroing)
     }
 
+    /// SAFETY: each pointer is valid for the length next to it.
     pub fn verify_p1363(&self, signature: &[u8], digest: &[u8]) -> bool {
         let (sig, sig_len) = (signature.as_ptr(), signature.len());
-        // SAFETY: each pointer is valid for the length next to it.
         unsafe { ECDSA_verify_p1363(digest.as_ptr(), digest.len(), sig, sig_len, self) == 1 }
     }
 
@@ -322,23 +321,23 @@ impl EC_KEY {
         write_to_new_bio(self, i2d_ECPrivateKey_bio)
     }
 
+    /// SAFETY: it takes its arguments like `PEM_write_bio_PrivateKey`.
     pub fn to_sec1_pem(&self, encryption: Option<&KeyEncryption>) -> Option<BioBytes> {
-        // SAFETY: it takes its arguments like `PEM_write_bio_PrivateKey`.
         unsafe { write_private_key(self, encryption, PEM_write_bio_ECPrivateKey) }
     }
 }
 
 impl OwnedEcdsaSig {
+    /// SAFETY: nothing else has the signature, which takes them over.
     pub fn new(r: OwnedBignum, s: OwnedBignum) -> Option<Self> {
         let sig = ECDSA_SIG_new()?;
-        // SAFETY: nothing else has the signature, which takes them over.
         let ok = transfer_ownership([r, s], |[r, s]| unsafe { ECDSA_SIG_set0(&sig, r, s) });
         ok.then_some(sig)
     }
 
+    /// SAFETY: BoringSSL reads `len` bytes at most.
     pub fn from_der(der: &[u8]) -> Option<Self> {
         let len = c_long::try_from(der.len()).ok()?;
-        // SAFETY: BoringSSL reads `len` bytes at most.
         unsafe { d2i_ECDSA_SIG(null_mut(), &mut der.as_ptr(), len) }
     }
 }
@@ -352,9 +351,9 @@ impl ECDSA_SIG {
         ECDSA_SIG_get0_s(self)
     }
 
+    /// SAFETY: it allocates `len` bytes, or leaves `der` as it is.
     pub fn to_der(&self) -> Option<OpensslBytes> {
         let (mut der, mut len) = (null_mut(), 0);
-        // SAFETY: it allocates `len` bytes, or leaves `der` as it is.
         unsafe {
             ECDSA_SIG_to_bytes(&mut der, &mut len, self);
             OpensslBytes::from_raw(der, len)

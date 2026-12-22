@@ -38,7 +38,6 @@ impl KeyPairParams {
                 if !keygen.set_rsa_keygen_bits(modulus_bits) {
                     return None;
                 }
-                // `RSA_F4` is BoringSSL's default.
                 if exponent != RSA_F4
                     && !keygen.set_rsa_keygen_pubexp(OwnedBignum::from_u64(exponent.into())?)
                 {

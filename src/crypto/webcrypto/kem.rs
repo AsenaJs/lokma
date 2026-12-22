@@ -20,6 +20,7 @@ pub fn encapsulate(
         .ok_or_else(|| Error::operation_failed_with(Cause::OperationFailed("Encapsulation failed")))
 }
 
+/// One spare byte keeps overlong input invalid after truncation.
 pub fn decapsulate(
     algorithm: Algorithm,
     key: &CryptoKey,
@@ -30,7 +31,6 @@ pub fn decapsulate(
     key.check_usage("decapsulationKey", usage)?;
     let key = key.require_private(PRIVATE_KEY_REQUIRED)?;
     let _clear = ClearErrorOnReturn::new();
-    // One spare byte keeps overlong input invalid after truncation.
     let mut copy = [0; MLKEM1024_CIPHERTEXT_BYTES + 1];
     ciphertext.copy_to(&mut copy);
     let ciphertext = copy.get(..ciphertext.len()).unwrap_or(&copy);

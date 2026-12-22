@@ -301,9 +301,9 @@ impl BufferBytesGuard<'_, '_> {
         self.bytes
     }
 
+    /// SAFETY: as in `with_bytes`.
     #[inline]
     pub fn as_slice(&self) -> &[u8] {
-        // SAFETY: as in `with_bytes`.
         unsafe { bun_core::ffi::slice(self.bytes.as_ptr(), self.bytes.len()) }
     }
 }
@@ -341,10 +341,10 @@ impl<'a> JsLocal<'a, BufferSource> {
         f(self.bytes_guard(heap).as_racy_bytes())
     }
 
+    /// SAFETY: as in `with_bytes`, and the result holds `self`. Another thread can only add to the memory.
     #[inline]
     pub fn bytes_guard<'h>(self, _: &'h JsHeap<'a>) -> BufferBytesGuard<'h, 'a> {
         let mut bytes = RacyBytes::from(&[][..]);
-        // SAFETY: as in `with_bytes`, and the result holds `self`. Another thread can only add to the memory.
         unsafe { JSC__BufferSource__contents(self, &mut bytes) };
         BufferBytesGuard { owner: self, bytes }
     }
@@ -479,6 +479,9 @@ impl<'a> JsHeap<'a> {
     }
 
     /// As [`create_non_moving_buffer`](Self::create_non_moving_buffer), of what `fill` writes. `None` if it returns `false`.
+    /// The cell comes last: the next call reuses what a collection frees here before the allocator purges
+    /// it.
+    /// SAFETY: it has `capacity` bytes, and JavaScript only gets it if all are written.
     #[inline]
     pub fn create_non_moving_buffer_with(
         &self,
@@ -490,7 +493,6 @@ impl<'a> JsHeap<'a> {
             return fill_succeeded.then(|| self.create_buffer(&[])).transpose();
         }
         let mut start = core::ptr::null_mut();
-        // SAFETY: it has `capacity` bytes, and JavaScript only gets it if all are written.
         let (backing_store, bytes) = unsafe {
             let backing_store = JSC__ArrayBuffer__tryCreateUninitialized(capacity, &mut start);
             let backing_store = backing_store.ok_or(AllocError)?;
@@ -500,7 +502,6 @@ impl<'a> JsHeap<'a> {
         let mut bytes = BorrowedBuf::from(bytes);
         let fill_succeeded = fill(bytes.unfilled());
         let result = if fill_succeeded && bytes.len() == capacity {
-            // The cell comes last: the next call reuses what a collection frees here before the allocator purges it.
             match self.empty_is_throw(|| JSBuffer__createWithArrayBuffer(self, &backing_store)) {
                 Ok(buffer) => return Ok(Some(buffer)),
                 Err(error) => Err(error.into()),

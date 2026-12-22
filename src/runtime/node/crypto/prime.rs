@@ -54,7 +54,6 @@ struct CheckPrimeJob {
 impl CheckPrimeJob {
     fn parse_candidate<'a>(cx: &mut JsScope<'a>, value: JsLocal<'a>) -> Result<'a, OwnedBignum> {
         let _clear = ClearErrorOnReturn::new();
-        // https://github.com/nodejs/node/blob/4ff6e3fafbbba8684f61be8f51d4a9445f9d321b/src/crypto/crypto_random.cc#L200
         (bignum_from_js(cx, value, &"candidate")?)
             .ok_or_else(|| take_crypto_error_or(cx, "BignumPointer"))
     }

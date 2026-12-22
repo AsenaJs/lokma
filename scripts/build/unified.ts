@@ -75,7 +75,6 @@ const noUnify: readonly string[] = [
   "src/jsc/bindings/BunSignalActions.cpp",
   "src/jsc/bindings/RemovedFeature.cpp",
 
-  // Only assertions: standalone, so that it moves no other file into another bundle.
   "src/boringssl_sys/boringssl_assertions.cpp",
 
   // Uses `#ifdef S_IFBLK` / `#ifdef S_IFSOCK` etc. to decide which constants

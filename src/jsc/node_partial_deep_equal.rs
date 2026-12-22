@@ -178,7 +178,10 @@ impl<'a, 'cx> Walk<'a, 'cx> {
         ) {
             (None, None) => {}
             (Some(actual_key), Some(expected_key)) => {
-                if !actual_key.payload_guard().equals(expected_key.as_value()) {
+                if !actual_key
+                    .payload_guard()
+                    .equals(expected_key.as_value().as_value())
+                {
                     return Ok(false);
                 }
                 return self.guarded(actual, expected, Self::object_subset);

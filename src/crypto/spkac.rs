@@ -5,12 +5,12 @@ use bun_boringssl_sys::{
 };
 use bun_core::RacyBytes;
 
+/// OpenSSL ignores trailing whitespace, BoringSSL rejects it.
 fn with_spkac<T>(
     mut base64: RacyBytes<'_>,
     read: impl FnOnce(&NETSCAPE_SPKI) -> Option<T>,
 ) -> Option<T> {
     let _clear = ClearErrorOnReturn::new();
-    // OpenSSL ignores trailing whitespace, BoringSSL rejects it.
     while let Some(b' ' | b'\n' | b'\r' | b'\t') = base64.last() {
         base64 = base64.split_at(base64.len() - 1)?.0;
     }

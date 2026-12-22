@@ -106,8 +106,6 @@ impl GlobalScope {
         })
     }
 
-    // ── node:crypto ──
-
     /// Once for each realm.
     #[cold]
     pub fn emit_crypto_deprecation_warning(

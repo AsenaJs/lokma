@@ -252,7 +252,6 @@ export const crypto = b.namespace({
   getHashes: { ...nameList, rustPath: "crate::node::crypto::hash::get_hashes" },
   oneShotDigest: [
     { ...oneShotDigest(b.string.local), rustPath: "crate::node::crypto::hash::one_shot_digest_string" },
-    // Not in Node: an ArrayBuffer or a Blob.
     {
       ...oneShotDigest(b.bytes({ from: ["buffer", "blob"] })),
       rustPath: "crate::node::crypto::hash::one_shot_digest_bytes",

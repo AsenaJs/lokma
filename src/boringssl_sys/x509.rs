@@ -120,8 +120,8 @@ unsafe extern "C" {
 }
 
 impl X509_NAME {
+    /// SAFETY: the name owns its entries.
     pub fn entries(&self) -> impl Iterator<Item = &X509_NAME_ENTRY> {
-        // SAFETY: the name owns its entries.
         (0..X509_NAME_entry_count(self))
             .filter_map(|index| unsafe { X509_NAME_get_entry(self, index).as_ref() })
     }
@@ -136,8 +136,8 @@ impl X509_NAME_ENTRY {
         X509_NAME_ENTRY_get_object(self)
     }
 
+    /// SAFETY: the entry owns the string.
     pub fn value_to_utf8(&self) -> Option<OpensslBytes> {
-        // SAFETY: the entry owns the string.
         unsafe { &*X509_NAME_ENTRY_get_data(self) }.to_utf8()
     }
 }
@@ -156,8 +156,9 @@ pub enum GeneralName<'a> {
 }
 
 impl GENERAL_NAME {
+    /// SAFETY: only BoringSSL makes one, by parsing it. The type tells the member, which is not null and
+    /// which the name owns.
     pub(crate) fn value(&self) -> GeneralName<'_> {
-        // SAFETY: only BoringSSL makes one, by parsing it. The type tells the member, which is not null and which the name owns.
         unsafe {
             match self.name_type {
                 GEN_OTHERNAME => GeneralName::OtherName,
@@ -168,7 +169,6 @@ impl GENERAL_NAME {
                 GEN_URI => GeneralName::Uri((*self.d.uniformResourceIdentifier).as_bytes()),
                 GEN_IPADD => GeneralName::Ip((*self.d.iPAddress).as_bytes()),
                 GEN_RID => GeneralName::RegisteredId(&*self.d.registeredID),
-                // `GEN_EDIPARTY`
                 _ => GeneralName::EdiParty,
             }
         }
@@ -177,16 +177,16 @@ impl GENERAL_NAME {
 
 impl AUTHORITY_INFO_ACCESS {
     /// Methods and locations.
+    /// SAFETY: it is a stack that owns such elements.
     pub fn iter(&self) -> impl Iterator<Item = (&ASN1_OBJECT, GeneralName<'_>)> {
-        // SAFETY: it is a stack that owns such elements.
         unsafe { sk_iter::<ACCESS_DESCRIPTION<'_>>(self.as_mut_ptr().cast()) }
             .map(|description| (description.method, description.location.value()))
     }
 }
 
 impl EXTENDED_KEY_USAGE {
+    /// SAFETY: it is a stack that owns such elements.
     pub fn iter(&self) -> impl Iterator<Item = &ASN1_OBJECT> {
-        // SAFETY: it is a stack that owns such elements.
         unsafe { sk_iter(self.as_mut_ptr().cast()) }
     }
 }
@@ -196,16 +196,16 @@ const EMPTY_PASSPHRASE: Option<&[u8]> = Some(b"");
 
 impl OwnedX509 {
     /// Takes `TRUSTED CERTIFICATE` too, as Node's `X509Certificate` does.
+    /// SAFETY: it takes its arguments like `PEM_read_bio_PrivateKey`.
     pub fn from_pem(pem: RacyBytes<'_>) -> Option<Self> {
-        // SAFETY: it takes its arguments like `PEM_read_bio_PrivateKey`.
         unsafe { read_with_passphrase(pem, EMPTY_PASSPHRASE, PEM_read_bio_X509_AUX) }
     }
 
     /// Ends at the first failure, which is left in the error queue.
+    /// SAFETY: it reads from `bio`, and keeps nothing.
     pub fn iter_from_pem(pems: RacyBytes<'_>) -> Option<impl Iterator<Item = Self>> {
         let bio = MemBio::new(pems)?;
         Some(core::iter::from_fn(move || {
-            // SAFETY: it reads from `bio`, and keeps nothing.
             with_passphrase(EMPTY_PASSPHRASE, |cb, userdata| unsafe {
                 PEM_read_bio_X509(bio.as_ptr(), null_mut(), cb, userdata)
             })
@@ -237,8 +237,8 @@ impl X509 {
         write_to_new_bio(self, PEM_write_bio_X509)
     }
 
+    /// SAFETY: it is a member of the certificate.
     pub fn subject_name(&self) -> &X509_NAME {
-        // SAFETY: it is a member of the certificate.
         unsafe { &*X509_get_subject_name(self) }
     }
 
@@ -254,8 +254,8 @@ impl X509 {
         X509_get0_notAfter(self)
     }
 
+    /// SAFETY: the number is a member of the certificate.
     pub fn serial_number(&self) -> Option<OwnedBignum> {
-        // SAFETY: the number is a member of the certificate.
         unsafe { ASN1_INTEGER_to_BN(X509_get0_serialNumber(self), null_mut()) }
     }
 
@@ -263,9 +263,9 @@ impl X509 {
         X509_get0_pubkey(self)
     }
 
+    /// SAFETY: both are members of the certificate.
     pub fn signature_algorithm(&self) -> &ASN1_OBJECT {
         let (mut algorithm, mut object) = (null(), null());
-        // SAFETY: both are members of the certificate.
         unsafe {
             X509_get0_signature(null_mut(), &raw mut algorithm, self);
             X509_ALGOR_get0(&raw mut object, null_mut(), null_mut(), algorithm);
@@ -273,14 +273,14 @@ impl X509 {
         }
     }
 
+    /// SAFETY: it writes a digest and its length, or neither.
     pub fn digest(&self, md: &EVP_MD) -> Option<DigestBytes> {
-        // SAFETY: it writes a digest and its length, or neither.
         unsafe { DigestBytes::try_new_with(|out, len| X509_digest(self, md, out, len) == 1) }
     }
 
     /// The first, if there are several.
+    /// SAFETY: the certificate owns its extensions. There is none at a negative index.
     pub fn info_access(&self) -> Option<OwnedAuthorityInfoAccess> {
-        // SAFETY: the certificate owns its extensions. There is none at a negative index.
         let access = unsafe {
             let extension = X509_get_ext(self, X509_get_ext_by_NID(self, NID_info_access, -1));
             X509V3_EXT_d2i(NonNull::new(extension)?.as_ptr())
@@ -289,8 +289,8 @@ impl X509 {
     }
 
     /// `None` if there are several.
+    /// SAFETY: neither output is asked for.
     pub fn extended_key_usage(&self) -> Option<OwnedExtendedKeyUsage> {
-        // SAFETY: neither output is asked for.
         let usage = unsafe { X509_get_ext_d2i(self, NID_ext_key_usage, null_mut(), null_mut()) };
         NonNull::new(usage.cast()).map(OwnedExtendedKeyUsage)
     }
@@ -316,33 +316,34 @@ impl X509 {
         X509_verify(self, key) == 1
     }
 
+    /// SAFETY: BoringSSL reads `email.len()` bytes at most.
     pub fn check_email(&self, email: &[u8], flags: c_uint) -> CheckMatch {
-        // SAFETY: BoringSSL reads `email.len()` bytes at most.
         let result = unsafe { X509_check_email(self, email.as_ptr().cast(), email.len(), flags) };
         CheckMatch::from_return_value(result)
     }
 
+    /// SAFETY: BoringSSL reads `octets.len()` bytes at most.
     pub fn check_ip(&self, octets: &[u8]) -> CheckMatch {
-        // SAFETY: BoringSSL reads `octets.len()` bytes at most.
         CheckMatch::from_return_value(unsafe {
             X509_check_ip(self, octets.as_ptr(), octets.len(), 0)
         })
     }
 
     /// The length of [`to_der`](Self::to_der).
+    /// SAFETY: given null, it only measures.
     pub fn der_len(&self) -> usize {
-        // SAFETY: given null, it only measures.
         usize::try_from(unsafe { i2d_X509(self, null_mut()) }).unwrap_or(0)
     }
 }
 
 impl OwnedNetscapeSpki {
+    /// A length of 0 stands for `strlen`.
+    /// SAFETY: BoringSSL reads `base64.len()` bytes at most, whatever they are, and parses what it has
+    /// decoded.
     pub fn from_base64(base64: RacyBytes<'_>) -> Option<Self> {
-        // A length of 0 stands for `strlen`.
         if base64.is_empty() {
             return None;
         }
-        // SAFETY: BoringSSL reads `base64.len()` bytes at most, whatever they are, and parses what it has decoded.
         unsafe { NETSCAPE_SPKI_b64_decode(base64.as_ptr().cast(), base64.len() as ossl_ssize_t) }
     }
 }
@@ -356,8 +357,8 @@ impl NETSCAPE_SPKI {
         NETSCAPE_SPKI_verify(self, key) == 1
     }
 
+    /// SAFETY: it owns what `spkac` points to.
     pub fn challenge_to_utf8(&self) -> Option<OpensslBytes> {
-        // SAFETY: it owns what `spkac` points to.
         unsafe { &*(*self.spkac).challenge }.to_utf8()
     }
 }

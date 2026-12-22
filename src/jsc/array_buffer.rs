@@ -298,6 +298,7 @@ impl ArrayBuffer {
 
     /// Ownership of `bytes` transfers to JSC either way: above
     /// `MAX_ARRAY_BUFFER_SIZE` the C++ side frees them and throws a RangeError.
+    /// Leak checks are off on the thread of the macro VM, but another thread can have allocated this.
     pub fn from_default_allocator(
         global: &JSGlobalObject,
         typed_array_type: JSType,
@@ -314,7 +315,6 @@ impl ArrayBuffer {
         } else {
             bytes.leak()
         };
-        // Leak checks are off on the thread of the macro VM, but another thread can have allocated this.
         if bun_core::env::ENABLE_ASAN && global.bun_vm().runs_macros() {
             bun_core::asan::ignore_object(bytes.as_ptr().cast());
         }

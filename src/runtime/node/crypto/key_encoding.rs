@@ -151,7 +151,6 @@ fn parse_key_format_and_type<'a>(
             encoding_type.map(|encoding_type| match key_format {
                 KeyFormatName::Pem => KeyEncoding::DerOrPem(DerOrPem::Pem, encoding_type),
                 KeyFormatName::Der => KeyEncoding::DerOrPem(DerOrPem::Der, encoding_type),
-                // The type of a JWK is validated, then ignored.
                 _ => KeyEncoding::Jwk,
             })
         }
@@ -200,6 +199,7 @@ impl<'a> EncryptionOptions<'a> {
     }
 }
 
+/// Only reachable if a `format` getter changed its value since the caller read it.
 pub(super) fn parse_input_key_encoding<'a>(
     cx: &mut JsScope<'a>,
     options: JsLocal<'a>,
@@ -222,7 +222,6 @@ pub(super) fn parse_input_key_encoding<'a>(
         KeyEncoding::DerOrPem(DerOrPem::Der, encoding_type) => {
             Ok((KeyInputFormat::Der(encoding_type), passphrase))
         }
-        // Only reachable if a `format` getter changed its value since the caller read it.
         _ => Err(encoding_incompatible_with_key_type(&cx.heap)),
     }
 }
@@ -238,6 +237,7 @@ pub(super) fn parse_public_key_encoding<'a>(
     parse_key_format_and_type(cx, options, context, Some(KeyType::Public), prefix)
 }
 
+/// Node ignores the cipher. Bun throws, since a JWK cannot be encrypted.
 pub(super) fn parse_private_key_encoding<'a>(
     cx: &mut JsScope<'a>,
     options: JsLocal<'a>,
@@ -263,7 +263,6 @@ pub(super) fn parse_private_key_encoding<'a>(
     let unencryptable_type = match encoding {
         KeyEncoding::DerOrPem(DerOrPem::Der, PkEncodingType::Pkcs1) => Some("pkcs1"),
         KeyEncoding::DerOrPem(DerOrPem::Der, PkEncodingType::Sec1) => Some("sec1"),
-        // Node ignores the cipher. Bun throws, since a JWK cannot be encrypted.
         KeyEncoding::Jwk => Some("jwk"),
         _ => None,
     };

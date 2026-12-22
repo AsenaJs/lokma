@@ -821,13 +821,13 @@ pub fn secure_zero(bytes: &mut [u8]) {
 }
 
 /// [`secure_zero`] for memory that can be uninitialized.
+/// An empty slice has a dangling pointer, which makes `memset` slow.
+/// SAFETY: any bytes make a `MaybeUninit`.
 #[inline]
 pub fn secure_zero_uninit<T>(buf: &mut [MaybeUninit<T>]) {
-    // An empty slice has a dangling pointer, which makes `memset` slow.
     if buf.is_empty() {
         return;
     }
-    // SAFETY: any bytes make a `MaybeUninit`.
     unsafe { buf.as_mut_ptr().write_bytes(0, buf.len()) };
     core::hint::black_box(buf.as_mut_ptr());
     core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);

@@ -37,7 +37,6 @@ pub struct ErrorDetails {
 pub fn error_code_prefix(packed_error: u32) -> Vec<u8> {
     match ERR_lib_symbol_name(packed_error).map(|it| it.to_cstr().to_bytes()) {
         Some(b"SSL") => b"ERR_SSL_".to_vec(),
-        // The rest of Node's `OSSL_ERROR_CODES_MAP`.
         Some(
             library @ (b"SYS" | b"BN" | b"RSA" | b"DH" | b"EVP" | b"BUF" | b"OBJ" | b"PEM" | b"DSA"
             | b"X509" | b"ASN1" | b"CONF" | b"CRYPTO" | b"EC" | b"BIO" | b"PKCS7"

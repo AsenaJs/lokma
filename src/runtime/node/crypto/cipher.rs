@@ -125,7 +125,6 @@ impl Cipher {
         iv: JsLocal<'a>,
         options: JsLocal<'a>,
     ) -> Result<'a, Self> {
-        // Only validated: BoringSSL lacks these ciphers.
         const CTS_MODES: [&str; 3] = ["CS1", "CS2", "CS3"];
         const XTS_STANDARDS: [&str; 2] = ["GB", "IEEE"];
         /// `GCM_IV_MAX_SIZE` of OpenSSL. BoringSSL has no limit.
@@ -161,14 +160,12 @@ impl Cipher {
         check_size_int32(heap, iv_bytes.len(), "iv is too big")?;
         let cipher = cipher_by_name(heap, name)?;
 
-        // For a cipher that wants an IV and ignores it.
         let zero_iv = [0; EVP_MAX_IV_LENGTH];
         let iv = if iv_bytes.is_empty() && cipher::expected_iv_length(cipher) == 0 {
             RacyBytes::from(&zero_iv[..cipher.iv_length()])
         } else {
             iv_bytes.as_racy_bytes()
         };
-        // The other modes reject such a length too.
         let ctx = if iv.len() > MAX_GCM_IV_LENGTH {
             Err(CipherInitError::InvalidIvLength)
         } else {
@@ -180,7 +177,6 @@ impl Cipher {
         let unsupported_option = |suffix| {
             heap.error_with_code_around(ErrorCode::CRYPTO_UNSUPPORTED_OPERATION, "", name, suffix)
         };
-        // In the order of Node's checks.
         match ctx {
             Err(CipherInitError::InvalidIvLength) => {
                 let message = format_args!("Invalid initialization vector");
@@ -260,12 +256,10 @@ impl Cipher {
         let heap = &cx.heap;
         let _clear = ClearErrorOnReturn::new();
         let Some(mut ctx) = self.ctx.take() else {
-            // Node makes this check in C++, where the message has no operation name.
             let code = ErrorCode::CRYPTO_INVALID_STATE;
             return Err(heap.error_with_code(code, format_args!("Invalid state")));
         };
         self.estimated_size.store(0, Ordering::Relaxed);
-        // The last block, and one that was held back.
         let mut blocks = [MaybeUninit::uninit(); 2 * EVP_MAX_BLOCK_LENGTH];
         let mut output = BorrowedBuf::from(&mut blocks[..]);
         let mut ok = ctx.finish(output.unfilled());
@@ -355,7 +349,6 @@ impl Cipher {
         options: JsLocal<'a>,
     ) -> Result<'a, ()> {
         let encoding = get_string_option(cx, options, "encoding")?;
-        // Only validated: it is for CCM.
         get_uint_option(cx, options, "plaintextLength")?;
         let aad =
             get_array_buffer_or_view(cx, aad, &"aadbuf", encoding)?.throw_if_detached(&cx.heap)?;
@@ -434,6 +427,7 @@ struct RsaCipherOptions<'a> {
 }
 
 impl<'a> RsaCipherOptions<'a> {
+    /// `coerce_f64` throws for a BigInt, and `coerce_to_i32` would accept one.
     fn from_js(cx: &mut JsScope<'a>, key: JsLocal<'a, JSObject>) -> Result<'a, Self> {
         let padding = key.get_named(cx, "padding")?;
         let oaep_hash = key.get_named(cx, "oaepHash")?;
@@ -452,9 +446,7 @@ impl<'a> RsaCipherOptions<'a> {
                 encoding,
             )?)
         };
-        // `key.padding || defaultPadding`
         let padding = if padding.to_boolean() {
-            // `coerce_f64` throws for a BigInt, and `coerce_to_i32` would accept one.
             let number = JSValue::js_number(padding.to_js().coerce_f64(cx.global())?);
             Some(number.coerce_to_i32(cx.global())?)
         } else {
@@ -486,6 +478,7 @@ fn oaep_digest_by_name<'a>(
     }
 }
 
+/// OpenSSL ignores the options of OAEP for another padding, and BoringSSL fails.
 fn run_rsa_cipher<'a>(
     cx: &mut JsScope<'a>,
     operation: PkeyOperation,
@@ -524,7 +517,6 @@ fn run_rsa_cipher<'a>(
         check_size_int32(heap, buffer.len(), "buffer is too long")?;
         let mut label = StringOrBufferSource::to_byte_source_or_empty(options.oaep_label, heap)?;
         check_size_int32(heap, label.len(), "oaepLabel is too big")?;
-        // OpenSSL ignores the options of OAEP for another padding, and BoringSSL fails.
         if supports_oaep && padding != RSA_PKCS1_OAEP_PADDING {
             (oaep_md, mgf1_md, label) = (None, None, ByteSource::EMPTY);
         }

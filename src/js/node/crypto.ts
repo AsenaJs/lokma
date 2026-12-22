@@ -247,7 +247,6 @@ crypto_exports.hash = function hash(algorithm, input, options) {
     if (!$isObject(input)) {
       throw $ERR_INVALID_ARG_TYPE("input", ["Buffer", "TypedArray", "DataView", "string"], input);
     }
-    // Not in Node: a String object.
     if (isStringObject(input)) input = StringPrototypeValueOf.$call(input);
   }
   if (options === undefined) {
@@ -647,7 +646,6 @@ crypto_exports.createECDH = function createECDH(curve: string) {
 };
 
 {
-  // https://github.com/nodejs/node/blob/4ff6e3fafbbba8684f61be8f51d4a9445f9d321b/lib/internal/crypto/cipher.js#L105-L119
   function getDecoder(decoder: Decoder | null, encoding: string) {
     const normalizedEncoding = normalizeEncoding(encoding);
     decoder ||= new StringDecoder(encoding);

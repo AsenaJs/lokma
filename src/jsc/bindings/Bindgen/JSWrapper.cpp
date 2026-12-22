@@ -153,7 +153,6 @@ extern "C" void Bun__Bindgen__notifyInitialized(JSC::JSGlobalObject* globalObjec
     vm.heap.reportExtraMemoryAllocated(cell, extraMemorySize);
 }
 
-// reifyAllStaticProperties() would give each instance a structure of its own.
 extern "C" void Bun__Bindgen__defineOwnAccessors(JSC::JSGlobalObject* globalObject, JSC::JSObject* object)
 {
     auto& vm = JSC::getVM(globalObject);

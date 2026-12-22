@@ -196,6 +196,11 @@ JSC::JSUint8Array* createBuffer(JSC::JSGlobalObject* lexicalGlobalObject, const 
     return createBuffer(lexicalGlobalObject, data.data(), data.size());
 }
 
+extern "C" EncodedJSValue JSBuffer__createWithArrayBuffer(JSGlobalObject* globalObject, ArrayBuffer& backingStore)
+{
+    return JSValue::encode(createBuffer(globalObject, Ref { backingStore }));
+}
+
 JSC::JSUint8Array* createEmptyBuffer(JSC::JSGlobalObject* lexicalGlobalObject)
 {
     return createUninitializedBuffer(lexicalGlobalObject, 0);

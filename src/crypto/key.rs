@@ -257,6 +257,8 @@ pub enum ParseKeyError {
     Openssl(#[from] OpensslError),
 }
 
+/// `d2i_PrivateKey_bio` counts the elements, and mistakes a key without its optional `publicKey` for
+/// RSA.
 pub fn parse_private(
     data: &[u8],
     format: KeyInputFormat,
@@ -274,7 +276,6 @@ pub fn parse_private(
             OwnedEvpPkey::from_encrypted_pkcs8_der(data.into(), passphrase)
         }
         KeyInputFormat::Der(PkEncodingType::Pkcs8) => OwnedEvpPkey::from_pkcs8_der(data.into()),
-        // `d2i_PrivateKey_bio` counts the elements, and mistakes a key without its optional `publicKey` for RSA.
         KeyInputFormat::Der(PkEncodingType::Sec1) => OwnedEvpPkey::from_ec_private_key_der(data)
             .or_else(|| {
                 ERR_clear_error();
@@ -316,6 +317,7 @@ fn parse_public_pem(pem: RacyBytes<'_>) -> Option<OwnedEvpPkey> {
     })
 }
 
+/// Not a private key either, so report the public key's error.
 pub fn parse_public_or_private(
     data: &[u8],
     format: KeyInputFormat,
@@ -329,7 +331,6 @@ pub fn parse_public_or_private(
             }
             let public_key_error = CryptoErrorStore::capture_keeping_primary();
             return match parse_private(data, format, passphrase) {
-                // Not a private key either, so report the public key's error.
                 Err(ParseKeyError::Openssl(error))
                     if error
                         .errors

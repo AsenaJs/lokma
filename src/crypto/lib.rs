@@ -1,7 +1,8 @@
 //! What `node:crypto` and the Web Crypto API compute, without JavaScript.
+//!
+//! Keys and certificates come from anywhere and a panic aborts the process, so nothing here may panic.
 #![feature(core_io_borrowed_buf)]
 #![forbid(unsafe_code)]
-// Keys and certificates come from anywhere and a panic aborts the process.
 #![deny(
     clippy::indexing_slicing,
     clippy::unwrap_used,
