@@ -1,4 +1,5 @@
 #include "../realm.h"
+#include "promise.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -67,14 +68,7 @@ void JSC__VM__notifyNeedTermination(JSRuntime *rt);
 JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message);
 void lk_error_install(JSContext *ctx);
 
-void lk_promise_install(JSRuntime *rt);
-void lk_report_rejections(JSContext *ctx);
-size_t lk_hold_rejections(JSRuntime *rt);
-void lk_release_rejections(JSRuntime *rt, size_t mark);
-bool lk_run_jobs(JSRuntime *rt);
-void lk_discard_jobs(JSContext *ctx);
-void lk_queue_microtask(JSContext *ctx, LkValue function, uint32_t argc, const LkValue *argv);
-bool lk_script_is_running(JSRuntime *rt);
+bool json_install(JSContext *ctx);
 
 void lk_module_install(JSContext *ctx);
 void lk_module_clear(JSContext *ctx);
@@ -2064,7 +2058,7 @@ static JSContext *vm_create_realm(JSRuntime *rt, uint32_t identifier)
     realm->dom_context = Bun__Bindgen__DomContextNative__createForRealm(ctx, identifier);
     if (!vm_runtime(rt)->realm)
         vm_runtime(rt)->realm = ctx;
-    if (!vm_remove_engine_globals(ctx) || !vm_keep_weak_ref_targets(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx))
+    if (!json_install(ctx) || !vm_remove_engine_globals(ctx) || !vm_keep_weak_ref_targets(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx))
         vm_give_up(ctx, "set up the JavaScript global object");
     lk_error_install(ctx);
     lk_module_install(ctx);

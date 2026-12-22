@@ -289,6 +289,12 @@ void lk_error_install(JSContext *ctx)
     note("error;");
 }
 
+bool json_install(JSContext *ctx)
+{
+    note("json;");
+    return true;
+}
+
 void lk_promise_install(JSRuntime *rt)
 {
     note("promise;");
@@ -531,7 +537,7 @@ VM_GLOBALS(F, S, V, A, O, C)
 
 static void the_realm_was_set_up_in_order(void)
 {
-    CHECK(noted("promise;error;module;"));
+    CHECK(noted("promise;json;error;module;"));
     CHECK(default_global == ctx);
     CHECK(JSC__JSGlobalObject__bunVM(ctx) == Bun__getVM() && JSC__JSGlobalObject__vm(ctx) == rt);
     const DomContext *dom = Bun__Bindgen__DomContextNative__ofRealm(ctx);
@@ -1074,7 +1080,7 @@ static void each_test_file_gets_a_realm(void)
     JSContext *old = ctx;
     calls[0] = 0;
     ctx = Zig__GlobalObject__createForTestIsolation(old);
-    CHECK(noted("error;module;napi;env;clear plugins;clear modules;"));
+    CHECK(noted("json;error;module;napi;env;clear plugins;clear modules;"));
     CHECK(ctx != old && default_global == ctx && !lk_realm_is_retired(ctx));
     JSC__VM__releaseWeakRefs(rt);
     const DomContext *next = Bun__Bindgen__DomContextNative__ofRealm(ctx);
