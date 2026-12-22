@@ -34,7 +34,7 @@
 
 import { existsSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import type { Abi, Arch, Config, OS } from "./config.ts";
+import { isSmallDebugBuild, type Abi, type Arch, type Config, type OS } from "./config.ts";
 import { assert } from "./error.ts";
 import { computeCpuTargetFlags, rustLtoInLink, usesBranchProtection, usesIcuOfLinuxSystem } from "./flags.ts";
 import type { Graph } from "./graph.ts";
@@ -325,6 +325,7 @@ export function cargoBuildInvocation(cfg: Config): CargoInvocation {
   //          `-Zsanitizer=address` so OOB/UAF inside Vec/String/HashMap are
   //          visible instead of stopping at the std boundary.
   args.push(cargoBuildStdArg);
+  if (isSmallDebugBuild(cfg)) args.push("--config", 'profile.dev.package."*".debug=false');
   if (cfg.release && !cfg.asan) {
     // Cargo's default build-std feature set is `panic-unwind,backtrace,default`.
     // `backtrace` links std's symbolizer (gimli, addr2line, miniz_oxide,
@@ -406,6 +407,7 @@ export function cargoBuildInvocation(cfg: Config): CargoInvocation {
   // loses some at-exit allocations it previously found (bun-info, bun-audit,
   // issue 30205), turning benign at-exit state into reported leaks.
   if (!cfg.asan) rustflags.push("-Zshare-generics=y");
+  if (isSmallDebugBuild(cfg)) rustflags.push("-Zunstable-options", "-Csymbol-mangling-version=legacy");
   rustflags.push(...rustCpuTargetFlags(cfg));
   // `bun_core::build_options::ENABLE_ASAN = cfg!(bun_asan)` — must agree with
   // the C++ `ASAN_ENABLED` macro so Global::exit() picks the same libc exit
@@ -669,6 +671,7 @@ export function cargoBuildInvocation(cfg: Config): CargoInvocation {
   if (cfg.rustIncremental) {
     env.CARGO_PROFILE_RELEASE_INCREMENTAL = "true";
   }
+  if (cfg.engine === "quickjs" && cfg.debug) env.CARGO_PROFILE_DEV_INCREMENTAL = String(cfg.rustIncremental);
   if (cfg.assertions) {
     // Turn `debug_assert!()` / `#[cfg(debug_assertions)]` on in the release
     // cargo profile. `cfg.assertions` defaults to `debug || asan`
@@ -679,6 +682,10 @@ export function cargoBuildInvocation(cfg: Config): CargoInvocation {
     // `debug_assert!` sites compile to nothing under ASAN. The `dev` profile
     // (debug builds) already defaults it on, so this is a no-op there.
     env.CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS = "true";
+  }
+  if (isSmallDebugBuild(cfg)) {
+    env.CARGO_PROFILE_DEV_DEBUG = cfg.debugInfo === "none" ? "false" : "line-tables-only";
+    env.CARGO_PROFILE_DEV_SPLIT_DEBUGINFO = "off";
   }
   if (rustflags.length > 0) env.CARGO_ENCODED_RUSTFLAGS = rustflags.join("\x1f");
 
