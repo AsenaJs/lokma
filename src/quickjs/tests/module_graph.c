@@ -171,6 +171,13 @@ static void each_graph_has_its_modules(void)
     js("globalThis.first = loaded; load(a, '/app/main.mjs')");
     jobs();
     CHECK(holds("loads === 2 && loaded.dep.add() === 1 && first.dep.count === 0 && loaded.array() instanceof Array && loaded.main === true"));
+    file("/app/q.mjs", ESM, "export const main = import.meta.main");
+    js("globalThis.q = make(); load(q, '/app/q.mjs?x')");
+    jobs();
+    CHECK(holds("loaded.main === true"));
+    js("load(q, '/app/q.mjs')");
+    jobs();
+    CHECK(holds("loaded.main === false"));
     js("load(a, '/app/dep.mjs')");
     jobs();
     CHECK(holds("loaded.count === 1 && loads === 2"));

@@ -6211,8 +6211,11 @@ static JSValue module_get_meta_field(JSContext *ctx, JSValueConst this_value, in
         value = module_meta_env(ctx);
     } else if (instance && field == MODULE_META_FIELD_MAIN) {
         value = JS_FALSE;
-        if (Bun__isMainThreadVM()) {
-            LkValue main = module_main_path(ctx);
+        ModuleState *state = module_state(ctx);
+        if (state->graph) {
+            value = js_bool(JS_IsStrictEqual(ctx, instance->slots[MODULE_META_KEY], state->values[MODULE_GRAPH_MAIN]));
+        } else if (Bun__isMainThreadVM()) {
+            LkValue main = BunObject_getter_main(ctx);
             JSValue path = main == LK_EMPTY ? JS_EXCEPTION : module_meta_text(ctx, instance, MODULE_META_PATH);
             value = JS_IsException(path) ? path : js_bool(JS_IsStrictEqual(ctx, path, lk_decode(main)));
             JS_FreeValue(ctx, path);
