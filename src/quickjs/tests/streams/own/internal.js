@@ -314,6 +314,47 @@
     check(grown < 20_000, `${name}: 200 rounds leave ${grown} bytes`);
   }
 
+  for (const stream of [ReadableStream, WritableStream, TransformStream, CountQueuingStrategy]) {
+    const hook = stream.prototype[Symbol.for("nodejs.util.inspect.custom")];
+    const thrown = await failure(() => new hook());
+    check(thrown instanceof TypeError, `${stream.name}: the inspection is no constructor, ${thrown}`);
+    same(
+      [hook.name, hook.length, Object.getOwnPropertyNames(hook)],
+      ["anonymous", 2, ["length", "name"]],
+      `${stream.name}: the inspection`,
+    );
+  }
+
+  const shy = function shy() {};
+  shy[Symbol.for("nodejs.util.inspect.custom")] = () => {
+    throw new Error("a function is not asked how it looks");
+  };
+  for (const [value, text] of [
+    [shy, "[Function: shy]"],
+    [{ a: { b: { c: { d: 1 } } } }, "{ a: { b: { c: { d: 1 } } } }"],
+  ]) {
+    const thrown = await failure(() => ReadableStream.from(value));
+    same(
+      [thrown?.code, thrown?.message],
+      ["ERR_ARG_NOT_ITERABLE", `${text} must be iterable`],
+      "from() of what is not iterable",
+    );
+  }
+
+  {
+    const events = [];
+    const piped = new ReadableStream().pipeTo(new WritableStream(), {
+      signal: AbortSignal.abort("r"),
+      preventAbort: true,
+      preventCancel: true,
+    });
+    piped.catch(reason => events.push(reason));
+    let chain = Promise.resolve();
+    for (let i = 0; i < 8; i++) chain = chain.then(() => void events.push(i));
+    await chain;
+    same(events, [0, "r", 1, 2, 3, 4, 5, 6, 7], "pipeTo() with nothing to abort ends at once");
+  }
+
   const uncaught = takeUncaughtErrors();
   check(uncaught.length === 0, `nobody handled ${uncaught.map(String)}`);
   print(`${checks} checks`);

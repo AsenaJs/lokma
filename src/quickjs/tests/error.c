@@ -255,6 +255,22 @@ static void positions_are_those_of_the_original_file(void)
         "message,line,column,sourceURL,stack 102 2 1000 /src/original.ts message,line,column,sourceURL,stack,originalLine,originalColumn w-c");
 }
 
+static void remaps_a_place_for_other_units(void)
+{
+    BunString url = text_of("/mapped.js");
+    int32_t line = 3;
+    int32_t column = 1;
+    lk_error_remap_position(ctx, &url, &line, &column);
+    CHECK(line == 103 && column == 1001);
+    CHECK(takes(url, "/src/original.ts"));
+    url = text_of("/plain.js");
+    line = 3;
+    column = 1;
+    lk_error_remap_position(ctx, &url, &line, &column);
+    CHECK(line == 3 && column == 1);
+    CHECK(takes(url, "/plain.js"));
+}
+
 static void captures_a_stack_for_any_object(void)
 {
     IS("(() => { const o = { name: 'N', message: 'M' }; const r = Error.captureStackTrace(o); return [r, head(o), flags(o, 'stack'), names(o)].join(' ') })()", " Error w-c name,message,stack");
@@ -712,6 +728,15 @@ static void every_code_has_its_class(void)
     IS("[made, made.code].join()", "Error: own,OWN_CODE");
 }
 
+static bool in_message(const char *value, const char *expected)
+{
+    JSValue text = lk_error_inspected(ctx, js(value));
+    if (JS_IsException(text))
+        return false;
+    give("in_message", lk_own(ctx, text));
+    return js_is("in_message", expected);
+}
+
 static bool describes(const char *value, const char *expected)
 {
     return takes(Bun__ErrorCode__determineSpecificType(ctx, js(value)), expected);
@@ -745,6 +770,23 @@ static void describes_values_as_node_does(void)
 static void make_error(const char *code, int number)
 {
     give(code, LK_NUMBER | (uint32_t)number);
+}
+
+static void inspects_a_value_for_a_message(void)
+{
+    CHECK(in_message("(function named() {})", "[Function: named]") && in_message("(() => {})", "[Function (anonymous)]"));
+    CHECK(in_message("(function throws() {})", "[Function: throws]"));
+    js("var custom = Symbol.for('nodejs.util.inspect.custom'); var asked = 0;"
+       "var shy = function shy() {}; shy[custom] = () => { asked++; throw new RangeError('asked') };");
+    CHECK(in_message("shy", "[Function: shy]"));
+    CHECK(holds("asked === 0"));
+    CHECK(in_message("'it\\'s'", "it's") && in_message("'\\u0142'", "\u0142"));
+    CHECK(in_message("Symbol('s')", "Symbol(s)") && in_message("Symbol()", "symbol"));
+    CHECK(in_message("5", "5") && in_message("-0", "0") && in_message("null", "null") && in_message("true", "true"));
+    CHECK(in_message("({ a: 1 })", "{\"a\":1}"));
+    JSValue text = lk_error_inspected(ctx, js("({ toJSON() { throw new RangeError('inspection') } })"));
+    CHECK(JS_IsException(text));
+    CHECK(threw("RangeError"));
 }
 
 static void writes_the_messages_of_node(void)
@@ -1184,6 +1226,7 @@ RUN_TESTS(
     { "columns count from one on every line", columns_count_from_one_on_every_line },
     { "frames are named as in Node", frames_are_named_as_in_node },
     { "positions are those of the original file", positions_are_those_of_the_original_file },
+    { "remaps a place for other units", remaps_a_place_for_other_units },
     { "captures a stack for any object", captures_a_stack_for_any_object },
     { "appends the frames of one error to another", appends_the_frames_of_one_error_to_another },
     { "calls prepareStackTrace when the stack is read", calls_prepare_stack_trace_when_the_stack_is_read },
@@ -1201,6 +1244,7 @@ RUN_TESTS(
     { "an object gets the text of JavaScriptCore", an_object_gets_the_text_of_javascriptcore },
     { "every code has its class", every_code_has_its_class },
     { "describes values as Node does", describes_values_as_node_does },
+    { "inspects a value for a message", inspects_a_value_for_a_message },
     { "writes the messages of Node", writes_the_messages_of_node },
     { "makes abort errors", makes_abort_errors },
     { "describes an error for Rust", describes_an_error_for_rust },

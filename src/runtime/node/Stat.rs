@@ -1,9 +1,12 @@
 //! Stats and BigIntStats classes from node:fs
 
-use bun_core::Timespec;
-use bun_jsc::bindgen::JsScope;
-use bun_jsc::{JSGlobalObject, JSValue, JsResult};
+use bun_core::{EncodedSlice, RacyBytes, Timespec};
+use bun_jsc::bindgen::{JsLocal, JsScope};
+use bun_jsc::webcore::{NativeObject, NativeShape};
+use bun_jsc::{JSGlobalObject, JSObject, JSValue, JsResult, MarkedValues, to_js_host_call};
 
+use super::fs_class::{self, Class, Constructor};
+use crate::generated_bindgen::stat as generated;
 use crate::generated_bindgen::stat::Ino;
 
 // `bun.sys.PosixStat` — uv-shaped stat struct. Re-exported from `bun_sys` now
@@ -50,61 +53,25 @@ impl<const BIG: bool> StatType<BIG> {
     }
 
     pub(crate) fn to_js(&self, global: &JSGlobalObject) -> JsResult<JSValue> {
-        Self::stat_to_js(&self.value, global)
+        JsScope::of(global, |cx| {
+            MarkedValues::scope(|values| {
+                Self::push_fields(cx, &self.value, values)?;
+                Ok(create_record(cx, BIG, values)?.to_js())
+            })
+        })
     }
 
-    pub(crate) fn get_constructor(global: &JSGlobalObject) -> JSValue {
-        if BIG {
-            Bun__JSBigIntStatsObjectConstructor(global)
-        } else {
-            Bun__JSStatsObjectConstructor(global)
-        }
+    pub(crate) fn get_constructor(cx: &mut JsScope<'_>) -> JSValue {
+        class(BIG).constructor(cx).to_js()
     }
 
-    fn stat_to_js(stat_: &PosixStat, global: &JSGlobalObject) -> JsResult<JSValue> {
-        let a_time = stat_.atime();
-        let m_time = stat_.mtime();
-        let c_time = stat_.ctime();
-        let b_time = Self::get_birthtime(stat_);
-
-        if BIG {
-            let (a_sec, a_nsec) = Self::timespec_parts(a_time);
-            let (m_sec, m_nsec) = Self::timespec_parts(m_time);
-            let (c_sec, c_nsec) = Self::timespec_parts(c_time);
-            let (b_sec, b_nsec) = Self::timespec_parts(b_time);
-
-            return bun_jsc::from_js_host_call(global, || {
-                Bun__createJSBigIntStatsObject(
-                    global,
-                    stat_.dev,
-                    stat_.ino,
-                    stat_.mode,
-                    stat_.nlink,
-                    stat_.uid,
-                    stat_.gid,
-                    stat_.rdev,
-                    stat_.size,
-                    stat_.blksize,
-                    stat_.blocks,
-                    a_sec,
-                    a_nsec,
-                    m_sec,
-                    m_nsec,
-                    c_sec,
-                    c_nsec,
-                    b_sec,
-                    b_nsec,
-                )
-            });
-        }
-
-        let atime_ms: f64 = Self::to_time_ms_f64(a_time);
-        let mtime_ms: f64 = Self::to_time_ms_f64(m_time);
-        let ctime_ms: f64 = Self::to_time_ms_f64(c_time);
-        let birthtime_ms: f64 = Self::to_time_ms_f64(b_time);
-
-        Ok(Bun__createJSStatsObject(
-            global,
+    /// In the order of [`NAMES`].
+    fn push_fields<'a>(
+        cx: &mut JsScope<'a>,
+        stat_: &PosixStat,
+        values: MarkedValues<'_, 'a>,
+    ) -> JsResult<()> {
+        let counts = [
             stat_.dev,
             stat_.ino,
             stat_.mode,
@@ -115,57 +82,369 @@ impl<const BIG: bool> StatType<BIG> {
             stat_.size,
             stat_.blksize,
             stat_.blocks,
-            atime_ms,
-            mtime_ms,
-            ctime_ms,
-            birthtime_ms,
-        ))
+        ];
+        let times = [
+            stat_.atime(),
+            stat_.mtime(),
+            stat_.ctime(),
+            Self::get_birthtime(stat_),
+        ];
+
+        if !BIG {
+            for count in counts {
+                fs_class::push(values, JsLocal::number(count as f64));
+            }
+            for time in times {
+                fs_class::push(values, JsLocal::number(Self::to_time_ms_f64(time)));
+            }
+            return Ok(());
+        }
+
+        for count in counts {
+            fs_class::push(values, big_int(cx, i128::from(count as i64))?);
+        }
+        let nanoseconds = times.map(|time| {
+            let (sec, nsec) = Self::timespec_parts(time);
+            i128::from(sec) * 1_000_000_000 + i128::from(nsec)
+        });
+        for time in nanoseconds {
+            fs_class::push(values, big_int(cx, time / 1_000_000)?);
+        }
+        for time in nanoseconds {
+            fs_class::push(values, big_int(cx, time)?);
+        }
+        Ok(())
     }
 }
 
-unsafe extern "C" {
-    safe fn Bun__JSBigIntStatsObjectConstructor(global: &JSGlobalObject) -> JSValue;
-    safe fn Bun__JSStatsObjectConstructor(global: &JSGlobalObject) -> JSValue;
+/// The fields of a `BigIntStats`. A `Stats` has the first [`SMALL_FIELDS`] of them.
+const NAMES: [&str; 18] = [
+    "dev",
+    "ino",
+    "mode",
+    "nlink",
+    "uid",
+    "gid",
+    "rdev",
+    "size",
+    "blksize",
+    "blocks",
+    "atimeMs",
+    "mtimeMs",
+    "ctimeMs",
+    "birthtimeMs",
+    "atimeNs",
+    "mtimeNs",
+    "ctimeNs",
+    "birthtimeNs",
+];
+const SMALL_FIELDS: usize = 14;
+/// Where in [`NAMES`] the times in milliseconds start.
+const FIRST_TIME: usize = 10;
+/// Where in [`NAMES`] each argument of the constructors goes, in the order of the arguments.
+const OPERAND_SLOTS: [usize; SMALL_FIELDS] = [0, 2, 3, 4, 5, 6, 8, 1, 7, 9, 10, 11, 12, 13];
 
-    safe fn Bun__createJSStatsObject(
-        global: &JSGlobalObject,
-        dev: u64,
-        ino: u64,
-        mode: u64,
-        nlink: u64,
-        uid: u64,
-        gid: u64,
-        rdev: u64,
-        size: u64,
-        blksize: u64,
-        blocks: u64,
-        atime_ms: f64,
-        mtime_ms: f64,
-        ctime_ms: f64,
-        birthtime_ms: f64,
-    ) -> JSValue;
+static STATS: Class = Class {
+    tag: "Stats",
+    prototype: NativeObject::StatsPrototype,
+    constructor: Some(Constructor {
+        slot: NativeObject::StatsConstructor,
+        name: "Stats",
+        length: 0,
+        call: generated::Bun__Stats__call,
+        construct: generated::Bun__Stats__construct,
+    }),
+    methods: &[
+        ("isBlockDevice", generated::Bun__Stats__isBlockDevice),
+        (
+            "isCharacterDevice",
+            generated::Bun__Stats__isCharacterDevice,
+        ),
+        ("isDirectory", generated::Bun__Stats__isDirectory),
+        ("isFIFO", generated::Bun__Stats__isFIFO),
+        ("isFile", generated::Bun__Stats__isFile),
+        ("isSocket", generated::Bun__Stats__isSocket),
+        ("isSymbolicLink", generated::Bun__Stats__isSymbolicLink),
+    ],
+    date_accessors: Some(false),
+};
 
-    safe fn Bun__createJSBigIntStatsObject(
-        global: &JSGlobalObject,
-        dev: u64,
-        ino: u64,
-        mode: u64,
-        nlink: u64,
-        uid: u64,
-        gid: u64,
-        rdev: u64,
-        size: u64,
-        blksize: u64,
-        blocks: u64,
-        atime_sec: i64,
-        atime_nsec: i64,
-        mtime_sec: i64,
-        mtime_nsec: i64,
-        ctime_sec: i64,
-        ctime_nsec: i64,
-        birthtime_sec: i64,
-        birthtime_nsec: i64,
-    ) -> JSValue;
+static BIG_INT_STATS: Class = Class {
+    tag: "BigIntStats",
+    prototype: NativeObject::BigIntStatsPrototype,
+    constructor: Some(Constructor {
+        slot: NativeObject::BigIntStatsConstructor,
+        name: "BigIntStats",
+        length: 0,
+        call: generated::Bun__BigIntStats__call,
+        construct: generated::Bun__BigIntStats__construct,
+    }),
+    methods: &[
+        ("isBlockDevice", generated::Bun__BigIntStats__isBlockDevice),
+        (
+            "isCharacterDevice",
+            generated::Bun__BigIntStats__isCharacterDevice,
+        ),
+        ("isDirectory", generated::Bun__BigIntStats__isDirectory),
+        ("isFIFO", generated::Bun__BigIntStats__isFIFO),
+        ("isFile", generated::Bun__BigIntStats__isFile),
+        ("isSocket", generated::Bun__BigIntStats__isSocket),
+        (
+            "isSymbolicLink",
+            generated::Bun__BigIntStats__isSymbolicLink,
+        ),
+    ],
+    date_accessors: Some(true),
+};
+
+fn class(big: bool) -> &'static Class {
+    if big { &BIG_INT_STATS } else { &STATS }
+}
+
+/// `values` are those of the first names of [`NAMES`].
+fn create_record<'a>(
+    cx: &mut JsScope<'a>,
+    big: bool,
+    values: MarkedValues<'_, 'a>,
+) -> JsResult<JsLocal<'a, JSObject>> {
+    let (shape, count) = if big {
+        (NativeShape::BigIntStats, NAMES.len())
+    } else {
+        (NativeShape::Stats, SMALL_FIELDS)
+    };
+    class(big).create_instance(cx, shape, &NAMES[..count], values)
+}
+
+fn big_int<'a>(cx: &mut JsScope<'a>, value: i128) -> JsResult<JsLocal<'a>> {
+    let global = cx.global();
+    if let Ok(value) = i64::try_from(value) {
+        let value = JSValue::from_int64_no_truncate(global, value)?;
+        return Ok(JsLocal::new(&cx.heap, value));
+    }
+    let digits = value.unsigned_abs().to_ne_bytes();
+    match cx
+        .heap
+        .try_create_big_int(value < 0, RacyBytes::from(&digits[..]))
+    {
+        Some(value) => Ok(value.as_value()),
+        None => Err(cx.global().throw_out_of_memory()),
+    }
+}
+
+/// What `new Stats(…)` and `Stats(…)` make. A `prototype` is that of a subclass, which gets the fields in the
+/// order of the arguments.
+fn from_arguments<'a>(
+    cx: &mut JsScope<'a>,
+    big: bool,
+    arguments: &'a [JsLocal<'a>],
+    prototype: Option<JsLocal<'a, JSObject>>,
+) -> JsResult<JSValue> {
+    let argument = |index: usize| arguments.get(index).copied().unwrap_or(JsLocal::UNDEFINED);
+    let mut fields = [JsLocal::UNDEFINED; NAMES.len()];
+    for (index, &slot) in OPERAND_SLOTS.iter().enumerate() {
+        let value = argument(index);
+        fields[slot] = if big && slot >= FIRST_TIME {
+            JsLocal::number(value.to_big_int64(cx)? as f64 / 1_000_000.0)
+        } else {
+            value
+        };
+    }
+    let mut count = SMALL_FIELDS;
+    if big {
+        for field in &mut fields[SMALL_FIELDS..] {
+            *field = argument(FIRST_TIME + (count - SMALL_FIELDS));
+            count += 1;
+        }
+    }
+
+    let Some(prototype) = prototype else {
+        return MarkedValues::scope(|values| {
+            for &field in &fields[..count] {
+                fs_class::push(values, field);
+            }
+            Ok(create_record(cx, big, values)?.to_js())
+        });
+    };
+    let heap = &cx.heap;
+    let object = heap.create_object_with_prototype(prototype);
+    for slot in OPERAND_SLOTS.into_iter().chain(SMALL_FIELDS..count) {
+        let name = EncodedSlice::latin1(NAMES[slot].as_bytes());
+        object.upcast().put(heap, name, fields[slot])?;
+    }
+    Ok(object.as_seen().to_js())
+}
+
+fn construct<'a>(
+    cx: &mut JsScope<'a>,
+    big: bool,
+    new_target: JsLocal<'a>,
+    arguments: &'a [JsLocal<'a>],
+) -> JsResult<JSValue> {
+    let prototype = class(big).prototype_for(cx, new_target)?;
+    from_arguments(cx, big, arguments, prototype)
+}
+
+pub(crate) fn stats_call<'a>(
+    cx: &mut JsScope<'a>,
+    arguments: &'a [JsLocal<'a>],
+) -> JsResult<JSValue> {
+    from_arguments(cx, false, arguments, None)
+}
+
+pub(crate) fn stats_construct<'a>(
+    cx: &mut JsScope<'a>,
+    new_target: JsLocal<'a>,
+    arguments: &'a [JsLocal<'a>],
+) -> JsResult<JSValue> {
+    construct(cx, false, new_target, arguments)
+}
+
+pub(crate) fn big_int_stats_call<'a>(
+    cx: &mut JsScope<'a>,
+    arguments: &'a [JsLocal<'a>],
+) -> JsResult<JSValue> {
+    from_arguments(cx, true, arguments, None)
+}
+
+pub(crate) fn big_int_stats_construct<'a>(
+    cx: &mut JsScope<'a>,
+    new_target: JsLocal<'a>,
+    arguments: &'a [JsLocal<'a>],
+) -> JsResult<JSValue> {
+    construct(cx, true, new_target, arguments)
+}
+
+const FILE_TYPE: u32 = 0o170000;
+const BLOCK_DEVICE: u32 = 0o060000;
+const CHARACTER_DEVICE: u32 = 0o020000;
+const DIRECTORY: u32 = 0o040000;
+const FIFO: u32 = 0o010000;
+const REGULAR_FILE: u32 = 0o100000;
+const SOCKET: u32 = 0o140000;
+const SYMBOLIC_LINK: u32 = 0o120000;
+
+/// `mode` of whatever object `this` is, or `undefined` if it is none.
+fn is_file_type<'a>(
+    cx: &mut JsScope<'a>,
+    this_value: JsLocal<'a>,
+    big: bool,
+    file_type: u32,
+) -> JsResult<JSValue> {
+    let Some(object) = this_value.receiver_object() else {
+        return Ok(JSValue::UNDEFINED);
+    };
+    let mode = object.get_named(cx, "mode")?;
+    let mode = if big {
+        mode.to_big_int64(cx)? as u32
+    } else {
+        bun_ast::known_value::to_int32(mode.to_js().to_number(cx.global())?) as u32
+    };
+    Ok(JSValue::js_boolean(mode & FILE_TYPE == file_type))
+}
+
+macro_rules! file_type_tests {
+    ($($small:ident $big:ident $file_type:ident,)*) => {$(
+        pub(crate) fn $small<'a>(
+            cx: &mut JsScope<'a>,
+            this_value: JsLocal<'a>,
+        ) -> JsResult<JSValue> {
+            is_file_type(cx, this_value, false, $file_type)
+        }
+
+        pub(crate) fn $big<'a>(
+            cx: &mut JsScope<'a>,
+            this_value: JsLocal<'a>,
+        ) -> JsResult<JSValue> {
+            is_file_type(cx, this_value, true, $file_type)
+        }
+    )*};
+}
+
+file_type_tests! {
+    stats_is_block_device big_int_stats_is_block_device BLOCK_DEVICE,
+    stats_is_character_device big_int_stats_is_character_device CHARACTER_DEVICE,
+    stats_is_directory big_int_stats_is_directory DIRECTORY,
+    stats_is_fifo big_int_stats_is_fifo FIFO,
+    stats_is_file big_int_stats_is_file REGULAR_FILE,
+    stats_is_socket big_int_stats_is_socket SOCKET,
+    stats_is_symbolic_link big_int_stats_is_symbolic_link SYMBOLIC_LINK,
+}
+
+/// Makes a `Date` of `this[milliseconds]` and puts it on `this` as `name`, so that the getter is not asked again.
+/// A prototype gets no such property: its instances would read it.
+fn date_of<'a>(
+    cx: &mut JsScope<'a>,
+    this_value: JsLocal<'a>,
+    big: bool,
+    name: &'static str,
+    milliseconds: &'static str,
+) -> JsResult<JSValue> {
+    let Some(object) = this_value.receiver_object() else {
+        return Ok(JSValue::UNDEFINED);
+    };
+    let value = object.get_named(cx, milliseconds)?;
+    let time = if big {
+        value.to_big_int64(cx)? as f64
+    } else {
+        value.to_js().to_number(cx.global())?
+    };
+    let date = cx.heap.create_date(time).to_js();
+    if !object.may_be_prototype() {
+        object.to_js().put(cx.global(), name, date);
+    }
+    Ok(date)
+}
+
+fn set_date<'a>(
+    cx: &mut JsScope<'a>,
+    this_value: JsLocal<'a>,
+    name: &'static str,
+    value: JsLocal<'a>,
+) -> JsResult<JSValue> {
+    let Some(object) = this_value.receiver_object() else {
+        return Ok(JSValue::FALSE);
+    };
+    object.assign_own_value(cx, name, value)?;
+    Ok(JSValue::TRUE)
+}
+
+/// The dates, in the order of their numbers in [`Bun__Stats__getDate`] and in that of their times in [`NAMES`].
+const DATE_NAMES: [&str; 4] = ["atime", "mtime", "ctime", "birthtime"];
+
+/// The getter of the date with the number `date`, for `ObjectBindings.cpp` and `glue/node-fs.c`. Empty if it threw.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn Bun__Stats__getDate(
+    global: &JSGlobalObject,
+    this_value: JSValue,
+    date: u8,
+    big: bool,
+) -> JSValue {
+    let date = usize::from(date);
+    to_js_host_call(global, || {
+        JsScope::of(global, |cx| {
+            let this_value = JsLocal::new(&cx.heap, this_value);
+            let (name, milliseconds) = (DATE_NAMES[date], NAMES[FIRST_TIME + date]);
+            date_of(cx, this_value, big, name, milliseconds)
+        })
+    })
+}
+
+/// The setter of the date with the number `date`, for the same two. `false` if `this` is no object, empty if it threw.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn Bun__Stats__setDate(
+    global: &JSGlobalObject,
+    this_value: JSValue,
+    value: JSValue,
+    date: u8,
+) -> JSValue {
+    let name = DATE_NAMES[usize::from(date)];
+    to_js_host_call(global, || {
+        JsScope::of(global, |cx| {
+            let this_value = JsLocal::new(&cx.heap, this_value);
+            let value = JsLocal::new(&cx.heap, value);
+            set_date(cx, this_value, name, value)
+        })
+    })
 }
 
 pub(crate) type StatsSmall = StatType<false>;

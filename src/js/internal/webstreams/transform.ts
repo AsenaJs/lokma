@@ -13,6 +13,7 @@ const {
   toStrategy,
   highWaterMarkOf,
   createBrand,
+  defineMember,
   defineInterface,
   throwCalledWithoutNew,
   throwIllegalConstructor,
@@ -302,7 +303,7 @@ class TransformSource implements SourceAlgorithms {
   readonly #stream: Transform;
   declare readonly linksAnotherStream: false;
   static {
-    (this.prototype as any).linksAnotherStream = false;
+    defineMember(this.prototype, "linksAnotherStream", false);
   }
 
   constructor(stream: Transform) {

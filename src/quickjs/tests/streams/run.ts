@@ -3,7 +3,8 @@
  *
  * - `wpt`: the web platform tests of test/js/third_party/wpt-streams, as they are
  * - the files of `cases`: what they print is compared with the bun that runs this script
- * - the files of `own`: they check by themselves
+ * - the files of `own`: they check by themselves. A file of the same name in `preludes` runs before the classes of the
+ *   streams are made
  *
  *     . /home/libir/Desktop/lokma/tools/env.sh; bun src/quickjs/tests/streams/run.ts [--debug] [--fast] [part of a name…]
  *
@@ -12,6 +13,7 @@
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -95,6 +97,17 @@ const sha = (...texts: (string | Uint8Array)[]) => {
   return hasher.digest("hex").slice(0, 32);
 };
 
+/** A folder that stays, in which only this user can put objects to link. */
+function objectFolder(): string {
+  const folder = join(tmpdir(), "streams-objects");
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const found = lstatSync(folder);
+  if (!found.isDirectory() || found.uid !== process.getuid!() || found.mode & 0o022) {
+    throw new Error(`${folder} has to be a directory of this user that nobody else can write to`);
+  }
+  return folder;
+}
+
 /** Compiles into a folder that stays. The engine takes a minute on a busy machine and rarely changes. */
 async function compile(): Promise<string> {
   const engine = ["libregexp.c", "libunicode.c", "dtoa.c"].map(file => join(quickjs, "engine", file));
@@ -105,8 +118,7 @@ async function compile(): Promise<string> {
   ];
   const mode = flags.includes("--fast") ? ["-O2"] : ["-O0", "-g1", "-fsanitize=address"];
   const common = ["-std=gnu17", "-D_GNU_SOURCE", "-funsigned-char", "-w", ...mode];
-  const cache = join(tmpdir(), "streams-objects");
-  mkdirSync(cache, { recursive: true });
+  const cache = objectFolder();
   const included = [".", "engine", "glue", "tests", "tests/streams"].flatMap(folder =>
     readdirSync(join(quickjs, folder))
       .filter(file => /\.[ch]$/.test(file))
@@ -184,7 +196,16 @@ const report = (isGood: boolean, name: string, text: string) => {
 try {
   await generate();
   const program = await compile();
-  const inQuickjs = (file: string) => run("run", [program, at("standins.js"), join(here, "world.js"), file]);
+  const inQuickjs = (file: string) => {
+    const prelude = join(here, "preludes", basename(file));
+    let world = join(here, "world.js");
+    if (existsSync(prelude)) {
+      const together = at(`world-${basename(file)}`);
+      writeFileSync(together, readFileSync(world, "utf8") + readFileSync(prelude, "utf8"));
+      world = together;
+    }
+    return run("run", [program, at("standins.js"), world, file]);
+  };
 
   const compareCase = async (file: string) => {
     const [expected, { status, stdout, stderr }] = await Promise.all([
@@ -196,17 +217,18 @@ try {
     report(isGood, relative(here, file), `${expected.split("\n").length - 1} lines, ${different.length} differ`);
     if (!isGood) console.log(`${different.slice(0, 40).join("\n")}\n${stderr.slice(0, 3000)}`);
   };
-  const runOwn = async (name: string, file: string) => {
+  const runOwn = async (name: string, file: string, ending: RegExp) => {
     const { status, stdout, stderr } = await inQuickjs(file);
-    const summary = stdout.trim().split("\n").at(-1)!;
-    const isGood = status === 0 && !stdout.includes("FAIL") && /^\d+ (checks|files)/.test(summary);
-    report(isGood, name, summary);
+    const last = stdout.trim().split("\n").at(-1)!;
+    const isEnded = ending.test(last);
+    const isGood = status === 0 && !stdout.includes("FAIL") && isEnded;
+    report(isGood, name, isEnded ? last : `did not come to its end ${last}`);
     if (!isGood) console.log(`${stdout.slice(0, 20_000)}${stderr.slice(0, 4000)}`);
   };
   await Promise.all([
     ...filesOf("cases").map(compareCase),
-    ...filesOf("own").map(file => runOwn(relative(here, file), file)),
-    ...(await bundleWpt()).map(({ name, file }) => runOwn(name, file)),
+    ...filesOf("own").map(file => runOwn(relative(here, file), file, /^\d+ checks$/)),
+    ...(await bundleWpt()).map(({ name, file }) => runOwn(name, file, /^\d+ files, \d+ subtests pass, /)),
   ]);
 } catch (error) {
   console.error((error as Error).message);

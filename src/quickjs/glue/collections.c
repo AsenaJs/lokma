@@ -830,6 +830,12 @@ LkValue JSC__JSCellButterfly__tryCreate(JSContext *ctx, uint32_t count)
     return lk_own(ctx, slots);
 }
 
+bool lk_is_cell_butterfly(LkValue value)
+{
+    return lk_is_heap(value) && (value & LK_KIND_MASK) == LK_KIND_OBJECT
+        && collections_object(value)->class_id == collections_state(lk_thread_runtime->rt)->slots_class;
+}
+
 uint32_t JSC__JSCellButterfly__length(LkValue slots)
 {
     return ((CollectionsSlots *)collections_object(slots)->u.opaque)->length;

@@ -817,9 +817,7 @@ impl JSGlobalObject {
         code: JSValue,
         ctor: JSValue,
     ) -> JsResult<()> {
-        crate::from_js_host_call_generic(self, || {
-            Bun__Process__emitWarning(self, warning, type_, code, ctor)
-        })
+        crate::process::emit_warning_of_values(self, [warning, type_, code, ctor])
     }
 
     pub(crate) fn queue_microtask_job(&self, function: JSValue, first: JSValue, second: JSValue) {
@@ -1433,13 +1431,6 @@ unsafe extern "C" {
 
     safe fn Bun__Process__getEnvObjectIfCreated(global_object: &JSGlobalObject) -> JSValue;
     safe fn Bun__wrapAbortError(global: &JSGlobalObject, cause: JSValue) -> JSValue;
-    safe fn Bun__Process__emitWarning(
-        global_object: &JSGlobalObject,
-        warning: JSValue,
-        type_: JSValue,
-        code: JSValue,
-        ctor: JSValue,
-    );
 
     safe fn JSC__JSGlobalObject__queueMicrotaskJob(
         this: &JSGlobalObject,
@@ -1523,7 +1514,6 @@ unsafe extern "C" {
     safe fn JSC__describeLimitOfHeap() -> BunString;
     safe fn JSC__createErrorForLimitOfHeap<'a>(heap: &JsHeap<'a>) -> JsLocal<'a>;
     safe fn Bun__createCodeGenerationFromStringsError<'a>(heap: &JsHeap<'a>) -> JsLocal<'a>;
-    safe fn Bun__Process__emitWorkerEvent(global: &JSGlobalObject, worker: JsLocal<'_>);
     safe fn Bun__loadNodeWorkerThreadsModule(global: &JSGlobalObject);
 }
 
@@ -1577,8 +1567,7 @@ impl<'a> JsHeap<'a> {
 impl<'a> JsScope<'a> {
     /// `process.emit("worker", worker)`, on the next tick.
     pub(crate) fn emit_worker_event(&mut self, worker: JsLocal<'a>) -> JsResult<()> {
-        let global = self.global();
-        crate::call_check_slow(global, || Bun__Process__emitWorkerEvent(global, worker))
+        crate::process::emit_worker_event(self, worker)
     }
 
     /// `require("node:worker_threads")`

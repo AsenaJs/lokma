@@ -1,7 +1,7 @@
 /** ReadableStreamDefaultTee and ReadableByteStreamTee. */
 import type { ReadableController, ReadRequest, SourceAlgorithms } from "./readable";
 
-const { native, noop, cloneAsUint8Array, ViewFacts } =
+const { native, noop, cloneAsUint8Array, ViewFacts, defineMember } =
   require("internal/webstreams/shared") as typeof import("./shared").default;
 const { Readable, createStream, acquireReader, cancelStream, cancelStreamLater } =
   require("internal/webstreams/readable") as typeof import("./readable").default;
@@ -60,14 +60,14 @@ abstract class Tee<C extends ReadableController & { close(): void }> {
   }
 
   /** The source has failed, or a chunk could not be given to both branches. */
-  fail(reason: unknown): void {
-    this.controller1?.error(reason);
-    this.controller2?.error(reason);
+  fail(reason: unknown, isSecondFirst = false): void {
+    (isSecondFirst ? this.controller2 : this.controller1)?.error(reason);
+    (isSecondFirst ? this.controller1 : this.controller2)?.error(reason);
   }
 
   /** The chunk is lost for one branch: both end with the error, and the source is cancelled. */
-  abort(error: unknown): void {
-    this.fail(error);
+  abort(error: unknown, isSecondFirst = false): void {
+    this.fail(error, isSecondFirst);
     $resolvePromise(this.cancelPromise, cancelStream(this.stream, error));
   }
 
@@ -107,7 +107,7 @@ class Branch implements SourceAlgorithms {
   readonly #isSecond: boolean;
   declare readonly linksAnotherStream: true;
   static {
-    (this.prototype as any).linksAnotherStream = true;
+    defineMember(this.prototype, "linksAnotherStream", true);
   }
 
   constructor(tee: Tee<any>, isSecond: boolean) {
@@ -205,7 +205,10 @@ class ByteTee extends Tee<Bytes> {
     this.didRead();
   }
 
-  /** The chunk lies in the buffer that the reader of one branch gave. The other branch gets a copy. */
+  /**
+   * The chunk lies in the buffer that the reader of one branch gave. The other branch gets a copy. If that fails, the
+   * branch of this reader is errored first.
+   */
   deliverInto(chunk: ArrayBufferView, isForSecond: boolean): void {
     this.readsAgainFor1 = false;
     this.readsAgainFor2 = false;
@@ -215,7 +218,7 @@ class ByteTee extends Tee<Bytes> {
       try {
         clone = cloneAsUint8Array(chunk);
       } catch (error) {
-        this.abort(error);
+        this.abort(error, isForSecond);
         return;
       }
     }
@@ -224,7 +227,7 @@ class ByteTee extends Tee<Bytes> {
       try {
         other?.enqueue(new ViewFacts(clone));
       } catch (error) {
-        this.abort(error);
+        this.abort(error, isForSecond);
         return;
       }
     }

@@ -93,13 +93,6 @@ impl Taskable for PosixSignalTask {
     }
 }
 
-unsafe extern "C" {
-    /// Returns whether any JS `process.on(<signal>)` listener actually ran.
-    safe fn Bun__onSignalForJS(number: i32, global_object: &JSGlobalObject) -> bool;
-    #[cfg(unix)]
-    safe fn Bun__installWatchModeSignalHandler(number: i32);
-}
-
 /// Nonzero only for `bun run --watch` (RunCommand): the `--watch-kill-signal`
 /// PLATFORM number (default SIGTERM) whose JS handlers are emitted before an
 /// execve reload. Never set for `--hot`, the dev server, or `bun test --watch`.
@@ -109,7 +102,7 @@ static WATCH_MODE_KILL_SIGNAL: AtomicU8 = AtomicU8::new(0);
 const SIGINT_NUMBER: u8 = 2;
 
 #[cfg(unix)]
-fn is_uncatchable_signal(number: i32) -> bool {
+pub(crate) fn is_uncatchable_signal(number: i32) -> bool {
     number == libc::SIGKILL || number == libc::SIGSTOP
 }
 #[cfg(not(unix))]
@@ -155,10 +148,9 @@ static WATCH_KILL_SIGNAL_LISTENERS: AtomicU32 = AtomicU32::new(0);
 /// node's watcher does from its own process).
 static WATCH_SIGINT_LISTENERS: AtomicU32 = AtomicU32::new(0);
 
-/// C++ `onDidChangeListeners` reports every `process.on(<signal>)` listener
+/// `process` reports every `process.on(<signal>)` listener
 /// count change here (main-thread VM only, platform signal numbers).
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn Bun__onSignalListenerCountChanged(number: i32, count: i32) {
+pub(crate) fn listener_count_changed(number: i32, count: i32) {
     let watch_signal = i32::from(WATCH_MODE_KILL_SIGNAL.load(Ordering::Relaxed));
     if watch_signal == 0 {
         return;
@@ -186,7 +178,8 @@ pub fn watch_kill_signal_has_listeners() -> bool {
 #[cfg(unix)]
 pub fn enable_watch_mode_signals(kill_signal: bun_core::SignalCode) {
     WATCH_MODE_KILL_SIGNAL.store(kill_signal as u8, Ordering::Relaxed);
-    Bun__installWatchModeSignalHandler(libc::SIGINT);
+    ensure_signal_handler();
+    crate::process_signals::posix::install_for_watch_mode(libc::SIGINT);
 }
 
 /// Windows has no sigaction to install; only record the signal so the
@@ -220,7 +213,7 @@ pub(crate) fn emit_watch_kill_signal_before_reload(global_object: &JSGlobalObjec
     // and the grace-timer thread treats this flag as "JS thread is doing watch-reload work" for
     // its deadline extension. execve replaces the image, so nothing needs to clear it.
     IS_EMITTING_WATCH_KILL_SIGNAL.store(true, Ordering::Relaxed);
-    let _ = Bun__onSignalForJS(i32::from(sig), global_object);
+    let _ = crate::process::on_signal(global_object, i32::from(sig));
 }
 
 #[cfg(unix)]
@@ -245,7 +238,7 @@ extern "C" fn Bun__willSendSignalToSelf(number: i32) {
 
 impl PosixSignalTask {
     pub fn run_from_js_thread(number: u8, global_object: &JSGlobalObject) {
-        let fired = Bun__onSignalForJS(i32::from(number), global_object);
+        let fired = crate::process::on_signal(global_object, i32::from(number));
         #[cfg(unix)]
         if END_SIGNALS.contains(&i32::from(number)) {
             UNSEEN_SIGNALS.fetch_and(!(1 << number), Ordering::SeqCst);
@@ -263,6 +256,10 @@ impl PosixSignalTask {
 
 #[unsafe(no_mangle)]
 extern "C" fn Bun__ensureSignalHandler() {
+    ensure_signal_handler();
+}
+
+pub(crate) fn ensure_signal_handler() {
     if let Some(vm) = VirtualMachine::get_main_thread_vm() {
         // SAFETY: `vm` and its event loop are process-lifetime. A Worker can be the caller:
         // only this slot is reached.

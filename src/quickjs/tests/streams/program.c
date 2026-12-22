@@ -83,6 +83,10 @@ static void print_error(const char *what)
 static JSValue call_global(const char *name, int argc, JSValueConst *argv)
 {
     JSValue function = JS_GetPropertyStr(ctx, ctx->global_obj, name);
+    if (JS_IsException(function)) {
+        print_error(name);
+        return JS_EXCEPTION;
+    }
     JSValue result = JS_Call(ctx, function, JS_UNDEFINED, argc, argv);
     JS_FreeValue(ctx, function);
     if (JS_IsException(result))
@@ -303,6 +307,12 @@ static JSValue rust_functions(JSContext *ctx)
     return object;
 }
 
+JSValue lk_error_inspected(JSContext *asked, LkValue value)
+{
+    LkValue text = signal_call("inspectValue", 1, &value);
+    return text == LK_EMPTY ? JS_EXCEPTION : lk_dup(text);
+}
+
 static JSValue load(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     size_t length;
@@ -401,6 +411,20 @@ static void run_waiting(void)
     }
 }
 
+/// What `onUncaughtError` collected and no test has taken.
+static void report_uncaught(void)
+{
+    JSValue errors = call_global("takeUncaughtErrors", 0, NULL);
+    int64_t count = 0;
+    if (!JS_IsException(errors) && JS_GetLength(ctx, errors, &count))
+        print_error("takeUncaughtErrors");
+    for (int64_t i = 0; i < count; i++) {
+        JS_Throw(ctx, JS_GetPropertyInt64(ctx, errors, i));
+        print_error("nobody took");
+    }
+    JS_FreeValue(ctx, errors);
+}
+
 #define G(name, function) JS_SetPropertyStr(ctx, ctx->global_obj, name, JS_NewCFunction(ctx, function, name, 1))
 #define X(name) \
     static JSValue define_##name(void) { return lk_dup(get##name##Constructor(ctx)); }
@@ -453,6 +477,7 @@ int main(int argc, char **argv)
     for (int i = 3; i < argc && !failures; i++) {
         JS_FreeValue(ctx, run_file(argv[i]));
         run_waiting();
+        report_uncaught();
     }
     JS_FreeValue(ctx, standins);
     lk_scope_close(runtime, mark);

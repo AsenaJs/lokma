@@ -24,6 +24,7 @@ const {
   toStrategy,
   highWaterMarkOf,
   createBrand,
+  defineMember,
   defineInterface,
   throwCalledWithoutNew,
   throwIllegalConstructor,
@@ -190,7 +191,7 @@ class ScriptSource implements SourceAlgorithms {
 
   declare linksAnotherStream: boolean;
   static {
-    this.prototype.linksAnotherStream = false;
+    defineMember(this.prototype, "linksAnotherStream", false);
   }
 
   pull(controller: ReadableController): Promise<unknown> | undefined {
@@ -404,7 +405,7 @@ class Reader {
 class DefaultReader extends Reader {
   declare readonly isBYOB: false;
   static {
-    (this.prototype as any).isBYOB = false;
+    defineMember(this.prototype, "isBYOB", false);
   }
 
   constructor(stream: Readable) {
@@ -511,7 +512,7 @@ class DefaultController implements ReadableController, QueueWithSizes {
   #facade: object | undefined;
 
   static {
-    (this.prototype as any).isByteController = false;
+    defineMember(this.prototype, "isByteController", false);
   }
 
   constructor(stream: Readable, algorithms: SourceAlgorithms, highWaterMark: number, size: Strategy["size"]) {
@@ -824,8 +825,12 @@ function defineNodeState(name: string, get: (stream: Readable) => boolean): void
       return get(stream);
     },
   }.get;
-  defineProperty(getter, "name", { value: "get ", configurable: true });
-  defineProperty(readableStreamPrototype, Symbol.for(`nodejs.stream.${name}`), { get: getter, configurable: true });
+  defineProperty(getter, "name", { __proto__: null, value: "get ", configurable: true });
+  defineProperty(readableStreamPrototype, Symbol.for(`nodejs.stream.${name}`), {
+    __proto__: null,
+    get: getter,
+    configurable: true,
+  });
 }
 
 const readableStreamPrototype = {
@@ -929,6 +934,7 @@ const readableStreamPrototype = {
 };
 
 defineProperty(readableStreamPrototype, Symbol.asyncIterator, {
+  __proto__: null,
   value: readableStreamPrototype.values,
   writable: true,
   configurable: true,
@@ -948,12 +954,13 @@ defineInterface(ReadableStream, readableStreamPrototype, value => {
   );
 });
 
-ReadableStream.from = {
+const { from } = {
   from(asyncIterable: unknown): object {
     const { createFromIterable } = require("internal/webstreams/iterate") as typeof import("./iterate").default;
     return createFromIterable(asyncIterable).facade;
   },
-}.from;
+};
+defineMember(ReadableStream, "from", from);
 
 function ReadableStreamDefaultReader(this: object, stream: unknown) {
   if (new.target === undefined) throwCalledWithoutNew("ReadableStreamDefaultReader");

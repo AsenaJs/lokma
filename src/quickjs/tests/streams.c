@@ -8,6 +8,13 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 
 static const char *loaded;
 
+JSValue lk_error_inspected(JSContext *asked, LkValue value)
+{
+    give("asked", value);
+    LkValue text = js("if (asked === 'refuse') throw new TypeError('no'); 'inspected ' + typeof asked");
+    return text == LK_EMPTY ? JS_EXCEPTION : lk_dup(text);
+}
+
 int32_t lk_builtin_module_id(const char *name, size_t length)
 {
     loaded = name;
@@ -85,7 +92,7 @@ static void binds(void)
     give("binding", binding);
     CHECK(holds("Object.getPrototypeOf(binding) === null"));
     CHECK(holds("Object.keys(binding).join() === 'react,defer,isPlainPromise,isStackLow,createAbortController,abort,"
-                "signalOf,isAbortSignal,isAborted,abortReason,addAbortAlgorithm,removeAbortAlgorithm'"));
+                "signalOf,isAbortSignal,isAborted,abortReason,addAbortAlgorithm,removeAbortAlgorithm,inspectValue'"));
     js("var seen = []; var note = name => value => void seen.push(name + value);");
 }
 
@@ -162,6 +169,13 @@ static void aborts(void)
     CHECK(threw("TypeError"));
 }
 
+static void inspects(void)
+{
+    CHECK(holds("binding.inspectValue(1) === 'inspected number' && binding.inspectValue() === 'inspected undefined'"));
+    js("binding.inspectValue('refuse')");
+    CHECK(threw("TypeError"));
+}
+
 static void gives_exports(void)
 {
     js("var exports = () => ({ ReadableStream: 'R', ReadableStreamBYOBReader: 'B', WritableStream: 'W', TransformStream: 'T',"
@@ -205,4 +219,5 @@ RUN_TESTS(
     { "knows plain promises", knows_plain_promises },
     { "measures the stack", measures_the_stack },
     { "aborts", aborts },
+    { "inspects", inspects },
     { "gives exports", gives_exports })

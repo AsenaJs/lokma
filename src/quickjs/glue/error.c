@@ -792,6 +792,20 @@ static ErrorZigFrame error_zig_frame_empty(void)
     };
 }
 
+/// Changes a place in the code that runs to the one in the program's own files, for other units. Line and column count
+/// from 1. The caller owns `source_url` before and after: it is replaced when the source map names another file.
+void lk_error_remap_position(JSContext *ctx, BunString *source_url, int32_t *line, int32_t *column)
+{
+    ErrorZigFrame frame = error_zig_frame_empty();
+    frame.source_url = *source_url;
+    frame.position.line = *line - 1;
+    frame.position.column = *column - 1;
+    Bun__remapStackFramePositions(lk_context(ctx)->bun_vm, &frame, 1);
+    *source_url = frame.source_url;
+    *line = frame.position.line + 1;
+    *column = frame.position.column + 1;
+}
+
 /// Where the frames are in the program's own files. Null with an exception pending if there is no memory for it.
 static ErrorSites *error_sites_create(JSContext *ctx, const ErrorTrace *trace)
 {
@@ -2212,6 +2226,21 @@ static bool error_append_inspected(StringBuffer *text, LkValue value, bool quote
         return false;
     string_buffer_concat_value_free(text, string);
     return true;
+}
+
+/// `value` as `Bun::JSValueToStringSafe` writes it into a message, a string without quotes: a function by its name,
+/// an object by what util.inspect gives in one line. JS_EXCEPTION: an exception is pending.
+JSValue lk_error_inspected(JSContext *ctx, LkValue value)
+{
+    if (JS_IsNumber(lk_decode(value)))
+        return JS_ToString(ctx, lk_decode(value));
+    StringBuffer text;
+    string_buffer_init(ctx, &text, 32);
+    if (!error_append_inspected(&text, value, false)) {
+        string_buffer_free(&text);
+        return JS_EXCEPTION;
+    }
+    return string_buffer_end(&text);
 }
 
 static bool error_append_string_type(StringBuffer *text, LkValue value)
