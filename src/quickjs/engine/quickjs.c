@@ -10816,13 +10816,7 @@ static int delete_property(JSContext *ctx, JSObject *p, JSAtom atom)
     return true;
 }
 
-void JS_SetIgnoresAssignment(JSContext *ctx, JSValueConst getter)
-{
-    if (JS_IsObject(getter))
-        JS_VALUE_GET_OBJ(getter)->ignores_assignment = true;
-}
-
-static int call_setter(JSContext *ctx, JSObject *getter, JSObject *setter,
+static int call_setter(JSContext *ctx, JSObject *setter,
                        JSValueConst this_obj, JSValue val, int flags)
 {
     JSValue ret, func;
@@ -10838,8 +10832,6 @@ static int call_setter(JSContext *ctx, JSObject *getter, JSObject *setter,
         return true;
     } else {
         JS_FreeValue(ctx, val);
-        if (getter && getter->ignores_assignment)
-            return false;
         if ((flags & JS_PROP_THROW) ||
             ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
             JS_ThrowTypeError(ctx, "no setter for property");
@@ -10847,6 +10839,22 @@ static int call_setter(JSContext *ctx, JSObject *getter, JSObject *setter,
         }
         return false;
     }
+}
+
+void JS_SetIgnoresAssignment(JSContext *ctx, JSValueConst getter)
+{
+    if (JS_IsObject(getter))
+        JS_VALUE_GET_OBJ(getter)->ignores_assignment = true;
+}
+
+static int set_accessor(JSContext *ctx, JSObject *getter, JSObject *setter,
+                        JSValueConst this_obj, JSValue val, int flags)
+{
+    if (!setter && getter && getter->ignores_assignment) {
+        JS_FreeValue(ctx, val);
+        return false;
+    }
+    return call_setter(ctx, setter, this_obj, val, flags);
 }
 
 /* set the array length and remove the array elements if necessary. */
@@ -11093,7 +11101,7 @@ retry:
             assert(prop == JS_ATOM_length);
             return set_array_length(ctx, p, val, flags);
         } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
-            return call_setter(ctx, pr->u.getset.getter, pr->u.getset.setter, this_obj, val, flags);
+            return set_accessor(ctx, pr->u.getset.getter, pr->u.getset.setter, this_obj, val, flags);
         } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) {
             /* JS_PROP_WRITABLE is always true for variable
                references, but they are write protected in module name
@@ -11189,7 +11197,7 @@ retry:
                                     setter = NULL;
                                 else
                                     setter = JS_VALUE_GET_OBJ(desc.setter);
-                                ret = call_setter(ctx, getter, setter, this_obj, val, flags);
+                                ret = set_accessor(ctx, getter, setter, this_obj, val, flags);
                                 JS_FreeValue(ctx, desc.getter);
                                 JS_FreeValue(ctx, desc.setter);
                                 return ret;
@@ -11221,7 +11229,7 @@ retry:
         prs = find_own_property(&pr, p1, prop);
         if (prs) {
             if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
-                return call_setter(ctx, pr->u.getset.getter, pr->u.getset.setter, this_obj, val, flags);
+                return set_accessor(ctx, pr->u.getset.getter, pr->u.getset.setter, this_obj, val, flags);
             } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
                 /* Instantiate property and retry (potentially useless) */
                 if (JS_AutoInitProperty(ctx, p1, prop, pr, prs))
