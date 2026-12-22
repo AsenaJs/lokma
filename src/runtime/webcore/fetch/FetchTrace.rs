@@ -7,6 +7,8 @@ use std::borrow::Cow;
 use bun_core::String as BunString;
 use bun_http::request_trace::{Event, Hop, RequestTrace};
 use bun_http::{AsyncHTTP, Headers, Protocol};
+use bun_jsc::bindgen::{JsHeap, JsLocal};
+use bun_jsc::diagnostics_channel::{self, DiagnosticsHook};
 use bun_jsc::{
     ArrayBuffer, JSGlobalObject, JSUint8Array, JSValue, JsResult, StringJsc as _, Strong,
     StrongOptional, Weak, bun_string_jsc,
@@ -48,8 +50,7 @@ struct TracedFailure {
 /// What a [`FetchTrace`] is made from, while the channels have subscribers.
 #[inline]
 pub(crate) fn hook(global: &JSGlobalObject) -> Option<JSValue> {
-    let hook = bun_jsc::cpp::Bun__requestDiagnosticsHook(global);
-    (!hook.is_empty()).then_some(hook)
+    diagnostics_channel::hook(global, DiagnosticsHook::Request)
 }
 
 impl FetchTrace {
@@ -80,8 +81,11 @@ impl FetchTrace {
     }
 
     pub(crate) fn capture_stores(&mut self, global: &JSGlobalObject) {
-        let stores = bun_jsc::cpp::Bun__currentAsyncLocalStores(global);
-        if stores.is_object() {
+        let stores = JsHeap::from_global(global).async_local_stores();
+        if let Some(stores) = stores
+            .map(JsLocal::to_js)
+            .filter(|stores| stores.is_object())
+        {
             self.stores = Weak::create_passive(stores, global);
             self.root_stores(global);
         }
