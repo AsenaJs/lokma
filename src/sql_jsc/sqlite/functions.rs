@@ -47,7 +47,7 @@ impl Function {
 
     fn call(&self, callback: JSValue, arguments: &[JSValue]) -> JsResult<JSValue> {
         let _busy = Flag::set(&self.connection().in_callback, true);
-        callback.call(&self.global, JSValue::UNDEFINED, arguments)
+        callback.call_for_running_script(&self.global, JSValue::UNDEFINED, arguments)
     }
 
     /// Calls `callback` with `first`, if there is one, and then the SQL arguments.
@@ -357,8 +357,7 @@ fn call_hook(
         roots.append(rowid);
         let schema = text_to_js(global, schema)?;
         roots.append(schema);
-        let _busy = Flag::set(&database.connection.in_callback, true);
-        hook.call(global, wrapper, &[wrapper, table, rowid, schema])
+        hook.call_for_running_script(global, wrapper, &[wrapper, table, rowid, schema])
             .map(drop)
     })
 }
@@ -380,6 +379,7 @@ unsafe extern "C" fn on_update(
         return;
     }
     let (schema, table) = unsafe { (c_bytes(schema), c_bytes(table)) };
+    let _busy = Flag::set(&database.connection.in_callback, true);
     if call_hook(database, operation, schema, table, rowid).is_err() {
         report_exception(global);
     }

@@ -126,8 +126,6 @@ const classesWithConstructor = [
   "%Response%",
   "%S3Client%",
   "%S3Stat%",
-  "%SQLDatabase%",
-  "%SQLStatement%",
   "%SecureContext%",
   "%ServerWebSocket%",
   "%SocketAddress%",

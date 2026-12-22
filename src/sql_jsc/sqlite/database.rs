@@ -141,45 +141,18 @@ fn open_handle(
     Ok(db)
 }
 
-/// `value` as `util.inspect` quotes a string.
-fn quoted(value: &str) -> String {
-    let quote = if value.contains('\'') { '"' } else { '\'' };
-    let mut out = String::from(quote);
-    for c in value.chars() {
-        match c {
-            '\u{8}' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\u{c}' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            '\\' => out.push_str("\\\\"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if c < ' ' || ('\u{7f}'..='\u{9f}').contains(&c) => {
-                use core::fmt::Write;
-                let _ = write!(out, "\\x{:02x}", u32::from(c));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push(quote);
-    out
-}
-
 /// For a string that SQLite or `dlopen` reads up to its first NUL: its UTF-8 with that NUL. Throws when that is not
 /// the whole string.
 fn c_string(global: &JSGlobalObject, argument: &str, value: JSValue) -> JsResult<Vec<u8>> {
     let string = value.to_bun_string(global)?;
     let utf8 = string.to_utf8();
     if has_nul(&utf8) {
+        let received = JSGlobalObject::inspect_for_error_message(global, value)?;
         return Err(global
             .err(
                 ErrorCode::INVALID_ARG_VALUE,
                 format_args!(
-                    "The argument '{argument}' must be a string without null bytes. Received {}",
-                    quoted(&utf8.to_str_lossy())
+                    "The argument '{argument}' must be a string without null bytes. Received {received}"
                 ),
             )
             .throw());
@@ -426,7 +399,7 @@ pub(crate) fn open<'a>(
         if !flags.is_number() {
             return Err(global.throw(format_args!("Expected number")));
         }
-        open_flags = flags.coerce::<i32>(global)?;
+        open_flags = flags.coerce_to_i32(global)?;
     }
 
     let mut db = Opening(core::ptr::null_mut());
@@ -458,7 +431,7 @@ pub(crate) fn deserialize<'a>(
     let global = cx.global();
     let flags = ffi::DESERIALIZE_FREEONCLOSE
         | ffi::DESERIALIZE_RESIZEABLE
-        | deserialize_flags.to_js().coerce::<i32>(global)? as u32;
+        | deserialize_flags.to_js().coerce_to_i32(global)? as u32;
 
     let view = serialized
         .to_js()
@@ -756,7 +729,7 @@ pub(crate) fn prepare<'a>(
     let mut flags = ffi::PREPARE_PERSISTENT;
     let prepare_flags = prepare_flags.to_js();
     if prepare_flags.is_number() {
-        let requested = prepare_flags.coerce::<i32>(global)?;
+        let requested = prepare_flags.coerce_to_i32(global)?;
         flags = match u32::try_from(requested) {
             Ok(requested) if requested <= ffi::PREPARE_ALL_FLAGS => requested,
             _ => {
@@ -825,7 +798,7 @@ pub(crate) fn file_control<'a>(
     if !op.is_number() {
         return Err(global.throw(format_args!("Expected number")));
     }
-    let op = op.coerce::<i32>(global)?;
+    let op = op.coerce_to_i32(global)?;
     let db = database.connection.handle();
     if db.is_null() {
         return Ok(JSValue::UNDEFINED);
@@ -844,7 +817,7 @@ pub(crate) fn file_control<'a>(
     let argument = argument.to_js();
     let mut view = None;
     if argument.is_number() {
-        let value = argument.coerce::<i32>(global)?;
+        let value = argument.coerce_to_i32(global)?;
         unsafe { scratch_pointer.cast::<i64>().write(i64::from(value)) };
     } else if let Some(buffer) = argument
         .as_array_buffer(global)

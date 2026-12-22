@@ -209,25 +209,23 @@ impl Statement {
         global: &JSGlobalObject,
         transform: Option<JSValue>,
         name: &[u8],
-    ) -> JsResult<(Vec<u8>, ColumnKey)> {
+    ) -> JsResult<(Vec<u16>, ColumnKey)> {
         let name = name.to_str_lossy();
-        let (text, key) = match transform {
-            None => {
-                let text = name.as_bytes().to_vec();
-                let key = bun_core::String::create_atom_if_possible(&text);
-                (text, key)
-            }
+        let key = match transform {
+            None => bun_core::String::create_atom_if_possible(name.as_bytes()),
             Some(transform) => {
                 let _busy = Flag::set(&self.connection.in_callback, true);
                 let argument = text_to_js(global, name.as_bytes())?;
-                let key = transform.call(global, JSValue::UNDEFINED, &[argument])?;
-                let key = key.to_bun_string(global)?;
-                (key.to_utf8().to_vec(), key)
+                let key =
+                    transform.call_for_running_script(global, JSValue::UNDEFINED, &[argument])?;
+                key.to_bun_string(global)?
             }
         };
-        Ok(match array_index(&text) {
-            Some(index) => (text, ColumnKey::Index(index)),
-            None => (text, ColumnKey::Name(key)),
+        let units = (0..key.length()).map(|i| key.char_at(i)).collect();
+        let index = array_index(&key.to_utf8());
+        Ok(match index {
+            Some(index) => (units, ColumnKey::Index(index)),
+            None => (units, ColumnKey::Name(key)),
         })
     }
 
@@ -256,14 +254,14 @@ impl Statement {
 
         let transform = js::column_name_transform_get_cached(this_value);
         let mut columns: Vec<(ColumnKey, c_int)> = Vec::new();
-        let mut positions: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+        let mut positions: BTreeMap<Vec<u16>, usize> = BTreeMap::new();
         for i in 0..count {
             let name = unsafe { column_name(statement, i) };
-            let (text, key) = self.column_key(global, transform, name)?;
-            match positions.get(&text) {
+            let (units, key) = self.column_key(global, transform, name)?;
+            match positions.get(&units) {
                 Some(&position) => columns[position].1 = i,
                 None => {
-                    positions.insert(text, columns.len());
+                    positions.insert(units, columns.len());
                     columns.push((key, i));
                 }
             }
@@ -416,7 +414,16 @@ impl Statement {
         if row.is_null() {
             return Ok(row);
         }
-        reset(cx.global(), statement)?;
+        let global = cx.global();
+        let status = unsafe { ffi::sqlite3_reset(statement) };
+        if global.has_exception() {
+            return Err(JsError::Thrown);
+        }
+        if status != ffi::OK {
+            return Err(throw_error_of(global, unsafe {
+                ffi::sqlite3_db_handle(statement)
+            }));
+        }
         Ok(row)
     }
 
@@ -498,9 +505,8 @@ impl Statement {
         cx: &mut JsScope<'a>,
         bindings: JsLocal<'a>,
     ) -> JsResult<JSValue> {
-        let safe_integers = self.safe_integers.get();
         self.collect_arrays(cx, bindings.to_js(), |global, source| {
-            to_js(global, source, safe_integers)
+            to_js(global, source, self.safe_integers.get())
         })
     }
 

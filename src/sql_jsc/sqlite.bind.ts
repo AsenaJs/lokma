@@ -4,7 +4,6 @@ const js = { capability: "js", throws: true } as const;
 
 export const SQLDatabase = b.class({
   rustPath: "crate::sqlite::database::Database",
-  construct: "illegal",
   estimatedSize: true,
   internalFields: ["callbacks", "insertHook", "updateHook", "deleteHook", "wrapper"],
 });
@@ -13,7 +12,6 @@ const bindings = { ...js, args: { bindings: b.any }, returns: b.any, length: 1 }
 
 export const SQLStatement = b.class({
   rustPath: "crate::sqlite::statement::Statement",
-  construct: "illegal",
   estimatedSize: true,
   configurable: true,
   internalFields: ["database", "userPrototype", "columnNameTransform"],

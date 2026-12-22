@@ -5,6 +5,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use bstr::ByteSlice;
+use bun_core::WTFString;
+use bun_jsc::StringJsc;
+use bun_jsc::bindgen::{JsLocal, JsScope};
 use bun_sql::shared::array_index;
 
 use crate::jsc::{JSGlobalObject, JSType, JSValue, JsError, JsResult};
@@ -185,8 +188,8 @@ impl Binder<'_> {
         })
     }
 
-    /// The own property `name` of `target`, or `index` when `name` is `None`. Of a proxy, the value is what its `get`
-    /// trap says.
+    /// The own property `name` of `target`, or `index` when `name` is `None`. A named property of a proxy is looked
+    /// up with one `getOwnPropertyDescriptor`, and its value is what one `get` says.
     fn own_property(
         &self,
         db: *mut ffi::sqlite3,
@@ -195,13 +198,14 @@ impl Binder<'_> {
         index: u32,
     ) -> JsResult<Option<JSValue>> {
         let value = match name {
-            Some(name) => match target.get_own(self.global, name)? {
-                Some(_) if target.js_type() == JSType::ProxyObject => {
-                    let value = target.get(self.global, &*name.to_utf8())?;
-                    Some(value.unwrap_or(JSValue::UNDEFINED))
+            Some(name) if target.js_type() == JSType::ProxyObject => {
+                if target.has_own_property_value(self.global, name.to_js(self.global)?)? {
+                    Some(self.get_by_name(target, name)?)
+                } else {
+                    None
                 }
-                value => value,
-            },
+            }
+            Some(name) => target.get_own(self.global, name)?,
             None => {
                 let value = target.get_direct_index(self.global, index)?;
                 (!value.is_empty()).then_some(value)
@@ -209,6 +213,18 @@ impl Binder<'_> {
         };
         self.check_still_alive(db)?;
         Ok(value)
+    }
+
+    /// `object[name]`, for an `object` that is one.
+    fn get_by_name(&self, object: JSValue, name: &bun_core::String) -> JsResult<JSValue> {
+        let name = WTFString::try_from_string(name.clone())
+            .map_err(|_| self.global.throw_out_of_memory())?;
+        JsScope::of(self.global, |cx| {
+            let Some(object) = JsLocal::new(&cx.heap, object).as_object() else {
+                return Ok(JSValue::UNDEFINED);
+            };
+            object.get_by_impl(cx, &name).map(JsLocal::to_js)
+        })
     }
 
     fn bind_named(&self, db: *mut ffi::sqlite3, target: JSValue) -> JsResult<()> {

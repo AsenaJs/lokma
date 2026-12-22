@@ -18,7 +18,7 @@ use crate::sqlite::ffi;
 
 thread_local! {
     static SCRIPT_IS_FORBIDDEN: Cell<bool> = const { Cell::new(false) };
-    static OPEN_CONNECTIONS: RefCell<Vec<Weak<Connection>>> = const { RefCell::new(Vec::new()) };
+    static OPEN_CONNECTIONS: RefCell<BTreeMap<u64, Weak<Connection>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 /// JavaScript cannot run while the collector sweeps or the process exits, and what a callback reads can be gone. While
@@ -135,8 +135,9 @@ impl Connection {
             statements: RefCell::new(BTreeMap::new()),
             orphans: RefCell::new(Vec::new()),
         });
-        OPEN_CONNECTIONS
-            .with_borrow_mut(|connections| connections.push(Rc::downgrade(&connection)));
+        OPEN_CONNECTIONS.with_borrow_mut(|connections| {
+            connections.insert(connection.handle_number, Rc::downgrade(&connection))
+        });
         connection
     }
 
@@ -267,7 +268,7 @@ impl Connection {
 
     fn open_connections() -> Vec<Rc<Connection>> {
         OPEN_CONNECTIONS
-            .with_borrow(|connections| connections.iter().filter_map(Weak::upgrade).collect())
+            .with_borrow(|connections| connections.values().filter_map(Weak::upgrade).collect())
     }
 }
 
@@ -278,9 +279,7 @@ impl Drop for Connection {
         }
         self.release(false);
         let _ = OPEN_CONNECTIONS.try_with(|connections| {
-            connections
-                .borrow_mut()
-                .retain(|connection| connection.strong_count() > 0);
+            connections.borrow_mut().remove(&self.handle_number);
         });
     }
 }
