@@ -1,0 +1,20 @@
+[package]
+name = "bun_temporal"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+bun_core.workspace = true
+bun_jsc.workspace = true
+bun_paths.workspace = true
+bun_sys.workspace = true
+bun_threading.workspace = true
+bun_time_zone.workspace = true
+temporal_rs.workspace = true
+timezone_provider.workspace = true

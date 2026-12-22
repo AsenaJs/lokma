@@ -670,6 +670,16 @@ JSContext *lk_node_vm_create_shadow(JSContext *from)
     return NULL;
 }
 
+LkValue lk_temporal_object(JSContext *ctx)
+{
+    return LK_UNDEFINED;
+}
+
+bool lk_temporal_define_date(JSContext *ctx)
+{
+    return true;
+}
+
 LkValue lk_shadow_realm_constructor(JSContext *ctx)
 {
     return lk_own(ctx, JS_NewObject(ctx));

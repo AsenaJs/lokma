@@ -532,6 +532,16 @@ LkValue createJSDOMFileConstructor(JSContext *ctx)
     return make_object(ctx, "File");
 }
 
+LkValue lk_temporal_object(JSContext *ctx)
+{
+    return LK_UNDEFINED;
+}
+
+bool lk_temporal_define_date(JSContext *ctx)
+{
+    return true;
+}
+
 LkValue lk_shadow_realm_constructor(JSContext *ctx)
 {
     return make_object(ctx, "ShadowRealm");

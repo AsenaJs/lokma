@@ -1620,6 +1620,9 @@ static bool test_runner_is_opaque(const JSObject *object)
     return object->class_id == JS_CLASS_WEAKMAP || object->class_id == JS_CLASS_WEAKSET || object->class_id == JS_CLASS_PROMISE;
 }
 
+/// Rust, in `src/temporal/hooks.rs`.
+int Bun__Temporal__deepEquals(LkValue one, LkValue two);
+
 /// What the class of `a` says about the two. Undecided: compare the properties.
 static int test_runner_compare_by_class(JSContext *ctx, const TestRunnerMode *mode, TestRunnerPairs *stack, JSObject *a, JSObject *b)
 {
@@ -1666,6 +1669,10 @@ static int test_runner_compare_by_class(JSContext *ctx, const TestRunnerMode *mo
         } else if (test_runner_is_function(ctx, a)) {
             result = false;
         } else {
+            int temporal = a->class_id < JS_CLASS_INIT_COUNT && b->class_id < JS_CLASS_INIT_COUNT ? -1
+                : Bun__Temporal__deepEquals(lk_peek(test_runner_value(a)), lk_peek(test_runner_value(b)));
+            if (temporal >= 0)
+                return temporal ? TEST_RUNNER_EQUAL : TEST_RUNNER_DIFFERENT;
             const BindgenClass *type = test_runner_class_of(test_runner_value(a)), *other = test_runner_class_of(test_runner_value(b));
             JSContext *realm = type ? NULL : test_runner_realm_of_global(ctx->rt, a);
             if (realm && lk_realm_default(realm) == realm)

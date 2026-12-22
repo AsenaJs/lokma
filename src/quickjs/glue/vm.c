@@ -223,6 +223,7 @@ static const LkLazyProperty vm_globals[] = { VM_GLOBALS(F, F, V, V, O, C) };
 
 #define L(name, setter) { #name, LK_LAZY_LIVE, VM_CALLABLE, 0, .live = { Bun__Bindgen__GlobalScopeMemberFunction__##name, Bun__Bindgen__GlobalScopeMemberFunction__##setter } }
 static const LkLazyProperty vm_more_globals[] = {
+    { "Temporal", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = lk_temporal_object },
     { "ShadowRealm", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = lk_shadow_realm_constructor },
     { "console", LK_LAZY_OBJECT, VM_HIDDEN, 0, .object = LK_REALM_CONSOLE },
     L(onmessage, setOnmessage),
@@ -2177,7 +2178,8 @@ static bool vm_define_globals(JSContext *ctx)
     JSValue setter = lk_new_host_function(ctx, "set", 0, vm_set_self, false);
     return !JS_IsException(vm_define_accessor(ctx, global, "self", getter, setter, JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE))
         && lk_lazy_define(ctx, global, vm_globals, countof(vm_globals)) >= 0
-        && lk_lazy_define(ctx, global, vm_more_globals, countof(vm_more_globals)) >= 0;
+        && lk_lazy_define(ctx, global, vm_more_globals, countof(vm_more_globals)) >= 0
+        && lk_temporal_define_date(ctx);
 }
 
 /// Without the default realm there is no program, so a failure ends the process. Any other realm is NULL then, with the

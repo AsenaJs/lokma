@@ -148,13 +148,6 @@ static void sets_a_prototype_without_asking(void)
     js("delete globalThis.object; delete globalThis.proto; delete globalThis.first; delete globalThis.second");
 }
 
-static void has_no_temporal_objects(void)
-{
-    CHECK(Bun__JSValue__temporalType(js("new Date()")) == 0);
-    CHECK(Bun__JSValue__temporalType(js("5")) == 0);
-    CHECK(holds("typeof Temporal === 'undefined'"));
-}
-
 static void tells_the_kind_of_a_wrapper(void)
 {
     CHECK(Bun__JSValue__isBigIntObject(js("Object(1n)")));
@@ -568,7 +561,6 @@ static void ends_a_program_that_needs_removed_code(void)
 
 RUN_TESTS({ "reads what a function is bound to", reads_what_a_function_is_bound_to },
     { "sets a prototype without asking", sets_a_prototype_without_asking },
-    { "has no Temporal objects", has_no_temporal_objects },
     { "tells the kind of a wrapper", tells_the_kind_of_a_wrapper },
     { "tells the kind of a function", tells_the_kind_of_a_function },
     { "knows the prototypes of every realm", knows_the_prototypes_of_every_realm },
