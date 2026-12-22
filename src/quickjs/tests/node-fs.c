@@ -43,6 +43,9 @@ static void links_a_constructor_and_its_prototype(void)
     LkValue prototype = js("globalThis.proto = { isFile() {} }");
     JSC__JSObject__putClassPrototype(constructor, ctx, prototype);
     CHECK(holds("Made.prototype === proto && proto.constructor === Made"));
+    CHECK(holds("delete proto.constructor"));
+    CHECK(JSC__JSObject__mayBePrototype(prototype));
+    JSC__JSObject__putClassPrototype(js("Made = Object.create(Function.prototype)"), ctx, prototype);
     js("globalThis.p = Object.getOwnPropertyDescriptor(Made, 'prototype')");
     CHECK(holds("!p.writable && !p.enumerable && !p.configurable"));
     js("globalThis.c = Object.getOwnPropertyDescriptor(proto, 'constructor')");

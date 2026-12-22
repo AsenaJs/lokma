@@ -326,6 +326,7 @@ extern "C" void JSC__JSObject__putClassPrototype(JSObject* constructor, JSGlobal
     VM& vm = globalObject->vm();
     constructor->putDirect(vm, vm.propertyNames->prototype, prototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
     prototype->putDirect(vm, vm.propertyNames->constructor, constructor, PropertyAttribute::DontEnum | 0);
+    prototype->didBecomePrototype(vm);
 }
 
 extern "C" bool JSC__JSObject__mayBePrototype(JSObject* object)

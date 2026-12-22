@@ -85,6 +85,7 @@ void JSC__JSObject__putClassPrototype(LkValue constructor, JSContext *ctx, LkVal
     if (JS_DefinePropertyValue(ctx, lk_decode(constructor), JS_ATOM_prototype, lk_dup(prototype), 0) < 0
         || JS_DefinePropertyValue(ctx, lk_decode(prototype), JS_ATOM_constructor, lk_dup(constructor), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
         abort();
+    JS_VALUE_GET_OBJ(lk_decode(prototype))->is_prototype = 1;
 }
 
 bool JSC__JSObject__mayBePrototype(LkValue object)

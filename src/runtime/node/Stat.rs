@@ -365,11 +365,6 @@ const REGULAR_FILE: u32 = 0o100000;
 const SOCKET: u32 = 0o140000;
 const SYMBOLIC_LINK: u32 = 0o120000;
 
-/// ECMAScript's `ToUint32`.
-fn to_uint32(number: f64) -> u32 {
-    (number % 4_294_967_296.0) as i64 as u32
-}
-
 /// `mode` of whatever object `this` is, or `undefined` if it is none.
 fn is_file_type<'a>(
     cx: &mut JsScope<'a>,
@@ -384,7 +379,7 @@ fn is_file_type<'a>(
     let mode = if big {
         mode.to_big_int64(cx)? as u32
     } else {
-        to_uint32(mode.to_js().to_number(cx.global())?)
+        bun_ast::known_value::to_int32(mode.to_js().to_number(cx.global())?) as u32
     };
     Ok(JSValue::js_boolean(mode & FILE_TYPE == file_type))
 }
