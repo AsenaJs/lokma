@@ -489,6 +489,17 @@ static void arrays_and_properties(void)
     CHECK(JSC__JSValue__upsertBunStringArray(headers, ctx, &index, js("2")) == LK_UNDEFINED);
     CHECK(holds("headers[7].join() === '1,2'"));
 
+    BunString trapped = slice("x", 1, 0);
+    LkValue proxy = js("globalThis.behind = { x: 'own' }; new Proxy(behind, { get() { throw new Error('get') } })");
+    CHECK(JSC__JSValue__upsertBunStringArray(proxy, ctx, &trapped, js("'next'")) == LK_UNDEFINED);
+    CHECK(holds("behind.x.join() === 'own,next'"));
+    LkValue getter = js("globalThis.computed = { get x() { return this === computed ? 'got' : 'wrong' } }");
+    CHECK(JSC__JSValue__upsertBunStringArray(getter, ctx, &trapped, js("'more'")) == LK_UNDEFINED);
+    CHECK(holds("computed.x.join() === 'got,more'"));
+    LkValue setter_only = js("globalThis.blind = { set x(v) {} }");
+    CHECK(JSC__JSValue__upsertBunStringArray(setter_only, ctx, &trapped, js("'seen'")) == LK_UNDEFINED);
+    CHECK(holds("blind.x.length === 2 && blind.x[0] === undefined && blind.x[1] === 'seen'"));
+
     CHECK(JSC__JSValue__upsertBunStringArray(js("5"), ctx, &name, LK_TRUE) == LK_EMPTY);
     CHECK(threw("TypeError"));
     BunString thrower = slice("x", 1, 0);
@@ -557,6 +568,35 @@ static void views_borrow_the_characters(void)
     CHECK(made != LK_EMPTY && held == made && out.impl.encoded.len == 3);
     CHECK(JSC__JSValue__toJSStringView(js("Symbol()"), ctx, &out, &held) == LK_EMPTY);
     CHECK(threw("TypeError"));
+}
+
+static LkValue borrowed_from(const char *source, JSValue *slot)
+{
+    size_t mark = lk_scope_open(runtime);
+    LkValue string = js(source);
+    *slot = lk_dup(string);
+    lk_scope_close(runtime, mark);
+    return string;
+}
+
+static void a_view_owns_its_characters(void)
+{
+    const char *sources[] = { "'slot'.repeat(2000)", "'s'.repeat(9000) + 't'.repeat(9000)" };
+    for (size_t i = 0; i < 2; i++) {
+        JSValue slot;
+        LkValue owner = LK_EMPTY;
+        BunString view = JSC__JSString__view(borrowed_from(sources[i], &slot), ctx, &owner);
+        JS_FreeValue(ctx, slot);
+        collect();
+        CHECK(((const char *)string_slice_characters(view.impl.encoded))[view.impl.encoded.len - 1] == "tt"[i]);
+        BunString out;
+        LkValue held = LK_EMPTY;
+        LkValue string = borrowed_from(sources[i], &slot);
+        CHECK(JSC__JSValue__toJSStringView(string, ctx, &out, &held) != LK_EMPTY);
+        JS_FreeValue(ctx, slot);
+        collect();
+        CHECK(((const char *)string_slice_characters(out.impl.encoded))[out.impl.encoded.len - 1] == "tt"[i]);
+    }
 }
 
 static void atoms_of_js_strings(void)
@@ -876,6 +916,7 @@ RUN_TESTS(
     { "arrays and properties", arrays_and_properties },
     { "values become js strings", values_become_js_strings },
     { "views borrow the characters", views_borrow_the_characters },
+    { "a view owns its characters", a_view_owns_its_characters },
     { "atoms of js strings", atoms_of_js_strings },
     { "identifiers", identifiers },
     { "js strings are built", js_strings_are_built },

@@ -426,25 +426,22 @@ static JSContext *string_any_context(void)
     return list_entry(lk_thread_runtime->rt->context_list.next, JSContext, link);
 }
 
-static bool string_pin(LkStringImpl *impl)
+static void string_pin(LkStringImpl *impl)
 {
     if (string_is_static(impl))
-        return true;
+        return;
     JSContext *ctx = string_any_context();
     JSRuntime *rt = JS_GetRuntime(ctx);
     JSValue pin = lk_instance_create(ctx, string_state(rt)->pin_class, JS_NULL, impl);
-    if (JS_IsException(pin)) {
-        lk_impl_deref(impl);
-        return false;
-    }
+    if (JS_IsException(pin))
+        abort();
     lk_own(ctx, pin);
-    return true;
 }
 
-static bool string_pin_atom(LkStringImpl *atom)
+static void string_pin_atom(LkStringImpl *atom)
 {
     if (string_is_static(atom))
-        return true;
+        return;
     LkRuntime *runtime = lk_thread_runtime;
     StringImplOwner *owner = (StringImplOwner *)atom;
     size_t at = owner->owner.pinned_at;
@@ -452,11 +449,11 @@ static bool string_pin_atom(LkStringImpl *atom)
         LkInstance *pin = lk_instance_of(lk_decode(runtime->pool[at]), string_state(runtime->rt)->pin_class);
         if (pin && pin->native == atom) {
             lk_impl_deref(atom);
-            return true;
+            return;
         }
     }
     owner->owner.pinned_at = runtime->length;
-    return string_pin(atom);
+    string_pin(atom);
 }
 
 static JSString *string_flat(JSValueConst value)
@@ -493,9 +490,9 @@ static JSString *string_resolve(JSContext *ctx, LkValue string)
     return string_flat(value);
 }
 
-static LkValue string_handle(JSString *string)
+static LkValue string_owned_handle(JSContext *ctx, JSString *string)
 {
-    return lk_peek(JS_MKPTR(JS_TAG_STRING, string));
+    return lk_own(ctx, js_dup(JS_MKPTR(JS_TAG_STRING, string)));
 }
 
 static BunString string_bun_borrowing(JSString *string)
@@ -958,8 +955,8 @@ LkStringImpl *JSC__JSString__tryGetValueImpl(LkValue string)
     if (!flat)
         return NULL;
     LkStringImpl *impl = string_copy_view(string_view_of_engine(flat));
-    if (!impl || !string_pin(impl))
-        return NULL;
+    if (impl)
+        string_pin(impl);
     return impl;
 }
 
@@ -977,8 +974,9 @@ uintptr_t JSC__JSString__addressOfAtom(LkValue string)
 {
     JSString *flat = string_resolve(string_any_context(), string);
     LkStringImpl *atom = flat ? string_atomize(string_view_of_engine(flat)) : NULL;
-    if (!atom || !string_pin_atom(atom))
+    if (!atom)
         abort();
+    string_pin_atom(atom);
     return (uintptr_t)atom;
 }
 
@@ -1088,7 +1086,7 @@ BunString JSC__JSString__view(LkValue string, JSContext *ctx, LkValue *owner)
     JSString *flat = string_resolve(ctx, string);
     if (!flat)
         return string_bun_tag(LK_BUN_STRING_EMPTY);
-    *owner = string_handle(flat);
+    *owner = string_owned_handle(ctx, flat);
     return string_bun_borrowing(flat);
 }
 
@@ -1173,8 +1171,10 @@ LkValue JSC__JSString__createAtom(JSContext *ctx, const EncodedSlice *text)
 {
     LkStringImpl *atom = JSC__Identifier__create(ctx, text);
     LkValue result = string_handle_of_impl(ctx, atom);
-    if (!string_pin_atom(atom))
-        return LK_EMPTY;
+    if (result == LK_EMPTY)
+        lk_impl_deref(atom);
+    else
+        string_pin_atom(atom);
     return result;
 }
 
@@ -1205,8 +1205,11 @@ LkValue JSC__JSString__substringOfResolved(LkValue string, JSContext *ctx, uint3
 void JSC__JSString__substringsOfResolved(LkValue string, JSContext *ctx, const uint32_t (*ranges)[2], size_t count,
     LkValue *substrings)
 {
-    for (size_t i = 0; i < count; i++)
+    for (size_t i = 0; i < count; i++) {
         substrings[i] = JSC__JSString__substringOfResolved(string, ctx, ranges[i][0], ranges[i][1]);
+        if (substrings[i] == LK_EMPTY)
+            return;
+    }
 }
 
 LkValue JSC__JSString__tryCreateUninitializedLatin1(JSContext *ctx, uint32_t length, uint8_t **characters)
@@ -1245,11 +1248,11 @@ LkValue JSC__JSValue__toAtomString(LkValue value, JSContext *ctx)
     if (string == LK_EMPTY)
         return LK_EMPTY;
     LkStringImpl *atom = string_atomize(string_view_of_engine(string_flat(lk_decode(string))));
-    if (!atom || !string_pin_atom(atom)) {
-        if (!JS_HasException(ctx))
-            JS_ThrowOutOfMemory(ctx);
+    if (!atom) {
+        JS_ThrowOutOfMemory(ctx);
         return LK_EMPTY;
     }
+    string_pin_atom(atom);
     return string;
 }
 
@@ -1292,7 +1295,7 @@ LkValue JSC__JSValue__toJSStringView(LkValue value, JSContext *ctx, BunString *v
     if (!flat)
         return LK_EMPTY;
     *view = string_bun_borrowing(flat);
-    *owner = string_handle(flat);
+    *owner = string_owned_handle(ctx, flat);
     return string;
 }
 
@@ -1329,12 +1332,22 @@ void JSC__JSValue__putBunString(LkValue target, JSContext *ctx, const BunString 
 
 static int string_upsert(JSContext *ctx, JSValueConst target, JSAtom key, LkValue value)
 {
-    int exists = JS_GetOwnProperty(ctx, NULL, target, key);
+    JSPropertyDescriptor own;
+    int exists = JS_GetOwnProperty(ctx, &own, target, key);
     if (exists < 0)
         return -1;
     if (!exists)
         return JS_DefinePropertyValue(ctx, target, key, lk_dup(value), JS_PROP_C_W_E);
-    JSValue existing = JS_GetProperty(ctx, target, key);
+    JSValue existing;
+    if (!(own.flags & JS_PROP_GETSET))
+        existing = js_dup(own.value);
+    else if (JS_IsUndefined(own.getter))
+        existing = JS_UNDEFINED;
+    else
+        existing = JS_Call(ctx, own.getter, target, 0, NULL);
+    JS_FreeValue(ctx, own.value);
+    JS_FreeValue(ctx, own.getter);
+    JS_FreeValue(ctx, own.setter);
     if (JS_IsException(existing))
         return -1;
     if (JS_IsArray(existing)) {
