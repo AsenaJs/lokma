@@ -481,6 +481,12 @@ impl<'a> JsHeap<'a> {
     pub fn memory_allocation_failed(&self) -> Error<'a> {
         Error::unthrown(self.global_object().create_memory_allocation_failed_error())
     }
+
+    /// What [`JSGlobalObject::throw_out_of_memory`] throws.
+    #[cold]
+    pub fn out_of_memory(&self) -> Error<'a> {
+        Error::unthrown(self.global_object().create_out_of_memory_error())
+    }
 }
 
 /// For [`JsHeap::create_object`].

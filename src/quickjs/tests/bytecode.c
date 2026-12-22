@@ -1,0 +1,92 @@
+#include "harness.h"
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+static LkValue through_bytecode(const char *source, int strip, int read)
+{
+    JSValue code = JS_Eval(ctx, source, strlen(source), "/app/main.js", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(code))
+        return LK_EMPTY;
+    size_t size;
+    uint8_t *bytes = JS_WriteObject(ctx, &size, code, JS_WRITE_OBJ_BYTECODE | strip);
+    JS_FreeValue(ctx, code);
+    if (!bytes)
+        return LK_EMPTY;
+    JSValue function = JS_ReadObject(ctx, bytes, size, JS_READ_OBJ_BYTECODE | read);
+    js_free(ctx, bytes);
+    return lk_own(ctx, JS_EvalFunction(ctx, function));
+}
+
+static const char *const source =
+    "globalThis.made = {"
+    "  named: class Named { field = 1; static name() {} },"
+    "  derived: class Derived extends Array {},"
+    "  anonymous: [class {}][0],"
+    "  plain: function plain(a, b) { return a + b },"
+    "  getter: class Getter { static get name() { throw new Error('the getter ran') } },"
+    "  arrow: () => 1,"
+    "  generator: function* generator() {},"
+    "  async: async function later() {},"
+    "  method: { method() { return super.toString } }.method,"
+    "  arrowInConstructor: new (class { constructor() { this.arrow = () => super.toString } })().arrow,"
+    "}; undefined";
+
+static void a_stripped_class_does_not_look_native(void)
+{
+    static const int modes[] = { JS_WRITE_OBJ_STRIP_SOURCE, JS_WRITE_OBJ_STRIP_DEBUG };
+    for (int i = 0; i < 2; i++) {
+        CHECK(through_bytecode(source, modes[i], 0) == LK_UNDEFINED);
+        CHECK(holds("Object.values(made).every(f => !Function.prototype.toString.call(f).includes('[native code]'))"));
+        CHECK(holds("Function.prototype.toString.call(made.named) === 'class { [bytecode] }'"));
+        CHECK(holds("String(made.derived) === 'class Derived { [bytecode] }'"));
+        CHECK(holds("String(made.anonymous) === 'class { [bytecode] }'"));
+        CHECK(holds("String(made.getter) === 'class { [bytecode] }'"));
+        CHECK(holds("Object.defineProperty(made.derived, 'name', { value: 'Long'.repeat(5000) + 'Name'.repeat(5000) });"
+                    "String(made.derived) === 'class ' + made.derived.name + ' { [bytecode] }'"));
+        CHECK(holds("String(made.plain) === 'function plain() { [bytecode] }'"));
+        CHECK(holds("String(made.arrow) === 'function arrow() { [bytecode] }'"));
+        CHECK(holds("String(made.generator) === 'function *generator() { [bytecode] }'"));
+        CHECK(holds("String(made.async) === 'async function later() { [bytecode] }'"));
+        CHECK(holds("String(made.method) === 'function method() { [bytecode] }'"));
+        CHECK(holds("String(made.arrowInConstructor).startsWith('function ')"));
+        CHECK(holds("new made.named().field === 1 && new made.derived(3).length === 3 && made.plain(1, 2) === 3"));
+    }
+    js("delete globalThis.made");
+}
+
+static void source_that_is_there_is_printed(void)
+{
+    CHECK(through_bytecode(source, 0, 0) == LK_UNDEFINED);
+    CHECK(holds("Function.prototype.toString.call(made.named) === 'class Named { field = 1; static name() {} }'"));
+    CHECK(holds("String(made.plain) === 'function plain(a, b) { return a + b }'"));
+    js("delete globalThis.made");
+}
+
+static void a_builtin_looks_native_in_every_mode(void)
+{
+    static const int modes[] = { 0, JS_WRITE_OBJ_STRIP_SOURCE, JS_WRITE_OBJ_STRIP_DEBUG };
+    for (int i = 0; i < 3; i++) {
+        CHECK(through_bytecode(source, modes[i], JS_READ_OBJ_BUILTIN) == LK_UNDEFINED);
+        CHECK(holds("String(made.plain) === 'function plain() {\\n    [native code]\\n}'"));
+        CHECK(holds("String(made.async) === 'function later() {\\n    [native code]\\n}'"));
+        CHECK(holds("String(made.getter) === 'function () {\\n    [native code]\\n}'"));
+        CHECK(holds("made.plain(1, 2) === 3"));
+    }
+    js("delete globalThis.made");
+}
+
+static void a_native_function_still_looks_native(void)
+{
+    CHECK(holds("String(Array.fromAsync) === 'function fromAsync() {\\n    [native code]\\n}'"));
+    CHECK(holds("String(Array.prototype.map).includes('[native code]') && String(Map).includes('[native code]')"));
+    CHECK(holds("String((() => {}).bind()).includes('[native code]')"));
+    CHECK(holds("String(new Proxy(class A {}, {})).includes('[native code]')"));
+}
+
+RUN_TESTS({ "a stripped class does not look native", a_stripped_class_does_not_look_native },
+    { "source that is there is printed", source_that_is_there_is_printed },
+    { "a builtin looks native in every mode", a_builtin_looks_native_in_every_mode },
+    { "a native function still looks native", a_native_function_still_looks_native })
