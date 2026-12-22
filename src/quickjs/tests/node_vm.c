@@ -241,6 +241,8 @@ static void descriptors(void)
     js("var c = createContext(Object.freeze({ a: 1 }))");
     IS("text([runInContext('a = 2; a', c), runInContext('b = 2; typeof b', c)])", "[1,\"undefined\"]");
     IS("failure(() => runInContext('\"use strict\"; a = 2', c)).name", "TypeError");
+    IS("runInContext('var q = 2; typeof q', c)", "undefined");
+    IS("runInContext('var gone = 1; function f() {} delete gone && delete f && typeof gone + typeof f', createContext({}))", "undefinedundefined");
     js("var o = createContext({})");
     IS("runInContext('Object.defineProperty(globalThis, \"x\", { value: 1, configurable: true }); JSON.stringify(Object.getOwnPropertyDescriptor(globalThis, \"x\"))', o)",
         "{\"value\":1,\"writable\":false,\"enumerable\":false,\"configurable\":true}");
@@ -291,6 +293,8 @@ static void errors_of_scripts(void)
     CHECK(holds("top(failure(() => runInContext('null.x', c, { filename: 'y.js', displayErrors: false })), 1).startsWith('TypeError')"));
     IS("top(failure(() => runInThisContext('function foo(){\\n  null.x }\\nfoo()', { filename: 'z.js' })), 1)", "z.js:2");
     CHECK(holds("top(failure(() => runInContext('throw new Error(1)\\n//# sourceURL=hey.js', c, { filename: 'y.js' })), 9).includes('hey.js:1')"));
+    IS("top(failure(() => runInContext('throw new Error(1)\\n//# sourceURL=hey.js', c, { filename: 'y.js' })), 2)", "y.js:1|throw new Error(1)");
+    CHECK(holds("!top(failure(() => runInContext('eval(\"\\\\nnull.x\")', c, { filename: 'y.js' })), 2).includes('eval')"));
     IS("failure(() => runInContext('throw 1', c))", "1");
     CHECK(holds("var e = failure(() => runInContext('null.x', c, 'a.js')); var before = e.stack; c.e = e; failure(() => runInContext('throw e', c, 'b.js')) === e && e.stack === before"));
     CHECK(holds("failure(() => runInContext('null.x', c)) instanceof TypeError === false && failure(() => runInContext('%', c)) instanceof SyntaxError"));

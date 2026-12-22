@@ -45,6 +45,7 @@ enum {
     NODE_VM_CODE_CALLBACK,
     NODE_VM_CODE_OWNER,
     NODE_VM_CODE_TEXT,
+    NODE_VM_CODE_FILENAME,
     NODE_VM_CODE_MODULE,
     NODE_VM_CODE_SLOTS,
 };
@@ -774,7 +775,7 @@ static int node_vm_global_set(JSContext *ctx, JSValueConst object, JSAtom name, 
     return node_vm_store_real(ctx, object, name, value, receiver, flags);
 }
 
-static int node_vm_global_define(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags)
+static int node_vm_define_both(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags)
 {
     NodeVmGlobal *global = node_vm_global_of(ctx->rt, object);
     if (!node_vm_forwards(ctx, name))
@@ -796,6 +797,17 @@ static int node_vm_global_define(JSContext *ctx, JSValueConst object, JSAtom nam
     if (defined <= 0 || (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) || (declared && !is_built_in))
         return defined;
     return JS_DefineProperty(ctx, global->real, name, value, getter, setter, flags);
+}
+
+/// The engine defines the variables and functions that a script declares from the script itself, `Object.defineProperty` is a
+/// native function. As in Node, a declaration can be deleted again, and an object that refuses it says nothing.
+static int node_vm_global_define(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags)
+{
+    JSStackFrame *frame = ctx->rt->current_stack_frame;
+    if (!frame || !JS_GetFunctionBytecode(frame->cur_func))
+        return node_vm_define_both(ctx, object, name, value, getter, setter, flags);
+    int defined = node_vm_define_both(ctx, object, name, value, getter, setter, (flags & ~JS_PROP_THROW) | JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE);
+    return defined < 0 ? -1 : true;
 }
 
 static int node_vm_global_delete(JSContext *ctx, JSValueConst object, JSAtom name)
@@ -1587,6 +1599,13 @@ static void node_vm_decorate(JSContext *ctx, JSValueConst error, JSValueConst ur
     JS_FreeAtom(ctx, decorated);
 }
 
+/// What `eval` and `new Function` compile belongs to the code that calls them, but its lines are not in the text of that.
+static bool node_vm_is_eval(JSContext *ctx, const JSFunctionBytecode *function)
+{
+    char buffer[ATOM_GET_STR_BUF_SIZE];
+    return function && !strcmp(JS_AtomGetStr(ctx, buffer, sizeof(buffer), function->filename), "<input>");
+}
+
 /// Decorates the error that a script threw, with the place of the throw. It stays pending.
 static void node_vm_decorate_pending(JSContext *ctx)
 {
@@ -1597,9 +1616,9 @@ static void node_vm_decorate_pending(JSContext *ctx)
     int line, column;
     if (JS_IsError(error) && lk_error_throw_site(ctx, error, &thrower, &line, &column)) {
         JSFunctionBytecode *function = JS_GetFunctionBytecode(thrower);
-        LkInstance *code = node_vm_code_of(ctx->rt, function);
-        JSValue url = function ? JS_AtomToString(ctx, function->filename) : JS_NewString(ctx, "[native code]");
-        if (JS_IsEmptyString(url) || (code && !JS_IsException(url) && function->filename == JS_ATOM_NULL)) {
+        LkInstance *code = node_vm_is_eval(ctx, function) ? NULL : node_vm_code_of(ctx->rt, function);
+        JSValue url = code ? js_dup(code->slots[NODE_VM_CODE_FILENAME]) : function ? JS_AtomToString(ctx, function->filename) : JS_NewString(ctx, "[native code]");
+        if (JS_IsEmptyString(url)) {
             JS_FreeValue(ctx, url);
             url = JS_NewString(ctx, NODE_VM_DEFAULT_FILENAME);
         }
@@ -1955,7 +1974,7 @@ static int node_vm_first_line(const NodeVmOptions *options, size_t length)
     return options->line_offset < most ? options->line_offset : (int)most;
 }
 
-static JSValue node_vm_new_code(JSContext *ctx, JSValueConst importer, JSValueConst text, int line_offset, int padding)
+static JSValue node_vm_new_code(JSContext *ctx, JSValueConst importer, JSValueConst text, JSValueConst filename, int line_offset, int padding)
 {
     NodeVmCode *native = malloc(sizeof(*native));
     if (!native)
@@ -1969,6 +1988,7 @@ static JSValue node_vm_new_code(JSContext *ctx, JSValueConst importer, JSValueCo
     LkInstance *code = lk_instance_of(holder, node_vm_runtime(ctx->rt)->code_class);
     code->slots[NODE_VM_CODE_CALLBACK] = js_dup(importer);
     code->slots[NODE_VM_CODE_TEXT] = js_dup(text);
+    code->slots[NODE_VM_CODE_FILENAME] = js_dup(filename);
     return holder;
 }
 
@@ -2125,7 +2145,7 @@ static JSValue node_vm_compile_script(JSContext *ctx, JSValueConst text, JSValue
         memset(padded, ' ', padding);
         memcpy(padded + padding, bytes, length + 1);
     }
-    *holder = node_vm_new_code(ctx, options->importer, text, first_line, padding);
+    *holder = node_vm_new_code(ctx, options->importer, text, filename, first_line, padding);
     if (JS_IsException(*holder))
         goto done;
     NodeVmFailure failure = { 0 };
@@ -2473,7 +2493,7 @@ static LkValue node_vm_compile_wrapped(JSContext *ctx, const NodeVmOptions *opti
     size_t body_start = node_vm_bytes_of_units(bytes, length, wrapped->body);
     size_t function_start = node_vm_bytes_of_units(bytes, length, wrapped->start);
     size_t function_end = node_vm_bytes_of_units(bytes, length, wrapped->end);
-    JSValue holder = node_vm_new_code(ctx, options->importer, body, first_line, 0);
+    JSValue holder = node_vm_new_code(ctx, options->importer, body, options->filename, first_line, 0);
     NodeVmFailure failure = { 0 };
     JSValue program = JS_IsException(holder) ? holder : node_vm_compile(target, bytes, length, name, first_line, JS_EVAL_TYPE_GLOBAL, -1, holder, &failure);
     if (!JS_IsException(program)) {
@@ -3426,7 +3446,7 @@ static LkValue node_vm_new_source_module(JSContext *ctx, LkCallFrame *frame)
         return LK_EMPTY;
     instance->slots[NODE_VM_MODULE_INITIALIZE_META] = js_dup(node_vm_argument(frame, 6));
     instance->slots[NODE_VM_MODULE_WRAPPER] = js_dup(node_vm_argument(frame, 7));
-    JSValue holder = node_vm_new_code(ctx, node_vm_argument(frame, 8), text, 0, 0);
+    JSValue holder = node_vm_new_code(ctx, node_vm_argument(frame, 8), text, node_vm_argument(frame, 0), 0, 0);
     if (JS_IsException(holder))
         return LK_EMPTY;
     instance->slots[NODE_VM_MODULE_CODE] = holder;
