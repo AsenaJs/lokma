@@ -2664,7 +2664,7 @@ pub(crate) mod __gated_printer {
 
         /// Not for Bun, whose stack traces would change: JavaScriptCore reports an error at the end of
         /// an identifier, which can be where the next token is.
-        fn maps_every_token(&self) -> bool {
+        pub(crate) fn maps_every_token(&self) -> bool {
             self.options.full_source_map && self.dialect != Dialect::BunJs
         }
 
@@ -2706,6 +2706,7 @@ pub(crate) mod __gated_printer {
             if let Some(loc) = open_paren_loc {
                 self.add_source_mapping(loc);
             }
+            let call = self.take_call_counter();
             self.print(b"(");
 
             for (i, arg) in args.iter().enumerate() {
@@ -2727,8 +2728,8 @@ pub(crate) mod __gated_printer {
                 }
             }
 
-            if self.counts() {
-                self.print_call_counter(!args.is_empty());
+            if let Some(counter) = call {
+                self.print_call_counter(counter, !args.is_empty());
             }
             self.print(b")");
         }
@@ -4088,7 +4089,9 @@ pub(crate) mod __gated_printer {
 
                     let is_indirect = is_unbound_eval || self.must_drop_this(e.kind, &target);
                     let chain = (self.counts() && e.optional_chain.is_some()).then(|| self.enter_chain());
-                    self.enter_chain_target(&target);
+                    if chain.is_some() {
+                        self.enter_chain_target(&target);
+                    }
                     self.print_callee(target, false, is_indirect, target_flags);
 
                     if e.optional_chain == Some(js_ast::OptionalChain::Start) {
@@ -4298,7 +4301,9 @@ pub(crate) mod __gated_printer {
                         flags -= ExprFlag::ENDS_OPTIONAL_CHAIN;
                     }
 
-                    self.enter_chain_target(&e.target);
+                    if chain.is_some() {
+                        self.enter_chain_target(&e.target);
+                    }
                     self.print_expr(
                         e.target,
                         Level::Postfix,
@@ -4380,7 +4385,9 @@ pub(crate) mod __gated_printer {
                     }
 
                     let chain = (self.counts() && e.optional_chain.is_some()).then(|| self.enter_chain());
-                    self.enter_chain_target(&e.target);
+                    if chain.is_some() {
+                        self.enter_chain_target(&e.target);
+                    }
                     self.print_expr(
                         e.target,
                         Level::Postfix,
@@ -5833,7 +5840,7 @@ pub(crate) mod __gated_printer {
 
             if let Some(initial) = &item.initializer {
                 if item.value.is_none() {
-                    self.set_value_start(start);
+                    self.set_value_start(start, item.key);
                 }
                 self.print_property_initializer(&item, *initial);
             }
@@ -5860,8 +5867,10 @@ pub(crate) mod __gated_printer {
             self.print_space();
             self.print(b"=");
             self.print_space();
-            let start = self.take_value_start();
-            self.print_counted_expr(initial, Level::Comma, ExprFlag::none(), start);
+            match self.take_value_start() {
+                Some((start, key)) => self.print_counted_field_value(initial, start, key),
+                None => self.print_counted_expr(initial, Level::Comma, ExprFlag::none(), None),
+            }
         }
 
         pub(crate) fn print_binding(&mut self, binding: Binding, tlm: TopLevelAndIsExport) {

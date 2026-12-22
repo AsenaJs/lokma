@@ -6,11 +6,10 @@
 //! short circuit skips, and each value that is only computed when it is needed. Of the ranges that hold a place, the
 //! smallest says how often it ran.
 //!
-//! The counters of all files are one array of the process. Each realm has it as the global [`COUNTERS_NAME`], and the
-//! printed code adds to it: `__lokmaCoverage[7]++`.
+//! The counters of all files are one array of the process, which `bun_sourcemap_jsc` holds. Each realm has it as the
+//! global [`COUNTERS_NAME`], and the printed code adds to it: `__lokmaCoverage[7]++`.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::OnceLock;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use bun_ast::StmtData;
 use bun_ast::{Expr, ExprData, G, S, Stmt, op as Op};
@@ -22,48 +21,15 @@ use bun_ast::op::Level;
 
 /// The global that the printed code counts in.
 pub const COUNTERS_NAME: &str = "__lokmaCoverage";
-/// Counters beyond these are not kept: a typed array ignores a write past its end.
-const COUNTERS: usize = 1 << 22;
+/// How many counters there are. Those beyond are not kept: a typed array ignores a write past its end.
+pub const COUNTERS: usize = 1 << 22;
 /// The digits of the last counter. Each is printed as wide, so that printings of one text have the same offsets.
 const COUNTER_WIDTH: usize = 7;
 /// A parameter that the printer adds to a generator, so that a call is counted before the body runs.
 const CALL_PARAMETER: &[u8] = b"__lokmaCall";
 
 static NEXT_COUNTER: AtomicU32 = AtomicU32::new(0);
-static IS_ENABLED: AtomicBool = AtomicBool::new(false);
 static FILES: Guarded<Vec<InstrumentedFile>> = Guarded::new(Vec::new());
-
-#[unsafe(no_mangle)]
-extern "C" fn Bun__enableCoverageCounters() {
-    IS_ENABLED.store(true, Ordering::Relaxed);
-}
-
-/// The counters for a realm to see them. Null where coverage is off.
-#[unsafe(no_mangle)]
-extern "C" fn Bun__coverageCounters(length: &mut usize) -> *mut u32 {
-    if !IS_ENABLED.load(Ordering::Relaxed) {
-        return core::ptr::null_mut();
-    }
-    let counters = counters();
-    *length = counters.len();
-    counters.as_ptr().cast::<u32>().cast_mut()
-}
-
-/// The counters, made at the first use.
-pub fn counters() -> &'static [AtomicU32] {
-    static ARRAY: OnceLock<Box<[AtomicU32]>> = OnceLock::new();
-    ARRAY.get_or_init(|| {
-        let zeroes: Box<[u32]> = vec![0u32; COUNTERS].into_boxed_slice();
-        zeroes.into_iter().map(AtomicU32::new).collect()
-    })
-}
-
-/// How often `counter` was added to.
-pub fn count_of(counter: u32) -> u32 {
-    counters()
-        .get(counter as usize)
-        .map_or(0, |count| count.load(Ordering::Relaxed))
-}
 
 /// Bytes `[start, end)` of the output, which ran as often as `counter` says.
 #[derive(Clone, Copy)]
@@ -102,8 +68,8 @@ pub(crate) struct Counting {
     function: u32,
     /// Where the function that is printed next starts, if that is before its parameters.
     function_start: Option<usize>,
-    /// Where the class field whose value is printed next starts.
-    value_start: Option<usize>,
+    /// Where the class field whose value is printed next starts, and its key.
+    value_start: Option<(usize, Expr)>,
     /// The counter that the next block counts in at its start.
     body: Option<u32>,
     /// The counter that the next parameter list counts a call in.
@@ -233,6 +199,46 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
         self.print(b";");
     }
 
+    /// The value of a class field, counted from the field's key. The functions in it are only known of once it has run.
+    /// A function or class that gets its name from the key keeps it as `{["key"]: value}["key"]`.
+    pub(crate) fn print_counted_field_value(&mut self, value: Expr, start: usize, key: Expr) {
+        let keeps_name = is_function_or_class(&value);
+        if keeps_name && !matches!(key.data, ExprData::EString(_) | ExprData::EPrivateIdentifier(_)) {
+            return self.print_expr(value, Level::Comma, ExprFlag::none());
+        }
+        let counter = self.new_counter();
+        let outer = core::mem::replace(&mut self.counting().function, counter);
+        self.print_after_count(counter);
+        if keeps_name {
+            self.print(b"{[");
+            self.print_key_literal(key);
+            self.print(b"]:");
+            self.print_space();
+        }
+        self.print_expr(value, Level::Comma, ExprFlag::none());
+        if keeps_name {
+            self.print(b"}[");
+            self.print_key_literal(key);
+            self.print(b"]");
+        }
+        self.print(b")");
+        self.add_counted(start, counter);
+        self.counting().function = outer;
+    }
+
+    fn print_key_literal(&mut self, key: Expr) {
+        match &key.data {
+            ExprData::EString(string) => {
+                self.print_string_literal_e_string(&string.flattened(self.bump), false);
+            }
+            ExprData::EPrivateIdentifier(private) => {
+                let name = self.name_for_symbol(private.ref_);
+                self.print_string_literal_utf8(name, false);
+            }
+            _ => {}
+        }
+    }
+
     /// `(counter++, expr)`, counted from `start`, or from the parenthesis.
     pub(crate) fn print_counted_expr(
         &mut self,
@@ -255,13 +261,13 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
         self.add_counted(start, counter);
     }
 
-    pub(crate) fn take_value_start(&mut self) -> Option<usize> {
+    pub(crate) fn take_value_start(&mut self) -> Option<(usize, Expr)> {
         self.counting.as_mut()?.value_start.take()
     }
 
-    pub(crate) fn set_value_start(&mut self, start: usize) {
+    pub(crate) fn set_value_start(&mut self, start: usize, key: Option<Expr>) {
         if let Some(counting) = &mut self.counting {
-            counting.value_start = Some(start);
+            counting.value_start = key.map(|key| (start, key));
         }
     }
 
@@ -325,11 +331,13 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
         self.counting().call = Some(function.counter);
     }
 
+    /// At the `(` of a parameter list, so that a function in a default value does not take it.
+    pub(crate) fn take_call_counter(&mut self) -> Option<u32> {
+        self.counting.as_mut()?.call.take()
+    }
+
     /// Before the `)` of a parameter list.
-    pub(crate) fn print_call_counter(&mut self, has_parameters: bool) -> bool {
-        let Some(counter) = self.counting.as_mut().and_then(|it| it.call.take()) else {
-            return false;
-        };
+    pub(crate) fn print_call_counter(&mut self, counter: u32, has_parameters: bool) {
         if has_parameters {
             self.print(b",");
             self.print_space();
@@ -339,7 +347,6 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
         self.print(b"]:");
         self.print(CALL_PARAMETER);
         self.print(b"}");
-        true
     }
 
     pub(crate) fn leave_function(&mut self, function: Option<OuterFunction>) {

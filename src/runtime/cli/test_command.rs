@@ -2306,7 +2306,6 @@ impl CommandLineReporter {
     /// This process's coverage, one `Report` per instrumented file, sorted by
     /// path, with `coveragePathIgnorePatterns` applied.
     pub(crate) fn for_each_coverage_report(
-        vm: &VirtualMachine,
         opts: &CodeCoverageOptions,
         mut each: impl FnMut(CodeCoverageReport<'_>),
     ) {
@@ -2350,7 +2349,7 @@ impl CommandLineReporter {
             return true;
         }
         let mut reports: Vec<CodeCoverageReport<'static>> = Vec::new();
-        Self::for_each_coverage_report(vm, opts, |report| reports.push(report.into_owned()));
+        Self::for_each_coverage_report(opts, |report| reports.push(report.into_owned()));
         if let Err(err) = print_coverage_reports(opts, &reports) {
             Output::err(err, "Failed to write lcov.info", ());
             return false;

@@ -1,11 +1,13 @@
 use bun_sort::SortByNumber;
 use core::cell::RefCell;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering as AtomicOrdering};
+use std::sync::OnceLock;
 use std::borrow::Cow;
 
 use bun_collections::VecExt;
 use bun_collections::bit_set::DynamicBitSet;
 use bun_core::{self, Utf8Bytes};
-use bun_js_printer::coverage::{CountedBytes, InstrumentedFile, count_of, take_instrumented_files};
+use bun_js_printer::coverage::{COUNTERS, CountedBytes, InstrumentedFile, take_instrumented_files};
 use bun_jsc::{JSGlobalObject, JSValue, bun_string_jsc};
 use bun_sourcemap::{InternalSourceMap, Ordinal, ParsedSourceMap};
 
@@ -508,6 +510,37 @@ pub mod lcov {
     }
 }
 
+static IS_COUNTING: AtomicBool = AtomicBool::new(false);
+
+/// The counters of the code that the printer has added them to, made at the first use. All zero bytes is an
+/// `AtomicU32`, and pages that nothing counts in are never touched.
+fn counters() -> &'static [AtomicU32] {
+    static ARRAY: OnceLock<Box<[AtomicU32]>> = OnceLock::new();
+    ARRAY.get_or_init(|| unsafe { Box::<[AtomicU32]>::new_zeroed_slice(COUNTERS).assume_init() })
+}
+
+fn count_of(counter: u32) -> u32 {
+    counters()
+        .get(counter as usize)
+        .map_or(0, |count| count.load(AtomicOrdering::Relaxed))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn Bun__enableCoverageCounters() {
+    IS_COUNTING.store(true, AtomicOrdering::Relaxed);
+}
+
+/// The counters for a realm to see them. Null where coverage is off.
+#[unsafe(no_mangle)]
+extern "C" fn Bun__coverageCounters(length: &mut usize) -> *mut u32 {
+    if !IS_COUNTING.load(AtomicOrdering::Relaxed) {
+        return core::ptr::null_mut();
+    }
+    let counters = counters();
+    *length = counters.len();
+    counters.as_ptr().cast::<u32>().cast_mut()
+}
+
 /// The ranges of one printing of a file, in code units of its output.
 struct Load {
     blocks: Vec<CountedBytes>,
@@ -819,7 +852,7 @@ impl ByteRangeMapping {
         (blocks, known)
     }
 
-    pub(crate) fn generate_report_from_blocks(
+    fn generate_report_from_blocks(
         &self,
         blocks: &[CountedRange],
         function_blocks: &[CountedRange],
@@ -1081,6 +1114,7 @@ impl ByteRangeMapping {
         }
     }
 
+    /// Another text replaces the entry of its path: the line table and the saved source map describe one text.
     fn add_instrumented_file(file: InstrumentedFile) {
         let before = units_before(&file.code);
         let in_units = |it: CountedBytes| CountedBytes {
@@ -1099,7 +1133,6 @@ impl ByteRangeMapping {
         let text = bun_core::String::clone_utf8(&file.code);
         MAP.with_borrow_mut(|map| {
             let hash = bun_wyhash::hash(source_url.slice());
-            // Another text replaces the entry: the line table and the saved source map describe one text.
             if let Some(existing) = map.get_mut(&hash)
                 && (existing.loads.last()).is_some_and(|last| last.is_of_the_same_text(&load))
             {

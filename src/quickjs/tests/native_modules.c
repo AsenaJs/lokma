@@ -1,6 +1,11 @@
 #include "harness.h"
 #include "../glue/native_modules.c"
 
+LkValue ByteRangeMapping__findExecutedLines(JSContext *context, const BunString *source_url, bool ignore_source_map)
+{
+    return LK_NULL;
+}
+
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
     free(impl);
@@ -245,8 +250,8 @@ static void nothing_was_compiled_ahead_of_time(void)
 static void gives_what_the_engine_can_answer(void)
 {
     give("jsc", lk_native_module_BunJSC(ctx));
-    CHECK(holds("Object.keys(jsc).length === 36 && Object.entries(jsc).every(([name, f]) => f.name === name && f.length === 1)"));
-    CHECK(holds("Object.keys(jsc).join(' ') === 'bytecodeOrderStats callerSourceOrigin jscDescribe jscDescribeArray drainMicrotasks edenGC fullGC gcAndSweep getRandomSeed heapSize heapStats startSamplingProfiler samplingProfilerStackTraces noInline isRope memoryUsage noFTL noOSRExitFuzzing numberOfDFGCompiles optimizeNextInvocation releaseWeakRefs reoptimizationRetryCount setRandomSeed startRemoteDebugger totalCompileTime getProtectedObjects generateHeapSnapshotForDebugging profile setTimeZone serialize deserialize estimateShallowMemoryUsageOf percentAvailableMemoryInUse describe describeArray setTimezone'"));
+    CHECK(holds("Object.keys(jsc).length === 37 && Object.entries(jsc).every(([name, f]) => f.name === name && f.length === 1)"));
+    CHECK(holds("Object.keys(jsc).join(' ') === 'bytecodeOrderStats callerSourceOrigin jscDescribe jscDescribeArray drainMicrotasks edenGC fullGC gcAndSweep getRandomSeed heapSize heapStats startSamplingProfiler samplingProfilerStackTraces noInline isRope memoryUsage noFTL noOSRExitFuzzing numberOfDFGCompiles optimizeNextInvocation releaseWeakRefs reoptimizationRetryCount setRandomSeed startRemoteDebugger totalCompileTime getProtectedObjects generateHeapSnapshotForDebugging profile setTimeZone serialize deserialize estimateShallowMemoryUsageOf percentAvailableMemoryInUse describe describeArray setTimezone codeCoverageForFile'"));
     CHECK(holds("jsc.serialize() === 'serialized' && jsc.deserialize() === 'deserialized' && jsc.generateHeapSnapshotForDebugging() === 'snapshot'"));
     CHECK(holds("jsc.percentAvailableMemoryInUse() === null && jsc.heapSize() === 100"));
     CHECK(holds("jsc.gcAndSweep() === 101 && jsc.fullGC() === 102 && jsc.edenGC() === 103"));
