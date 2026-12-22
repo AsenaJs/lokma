@@ -26,7 +26,7 @@ const FOLDER: &[u8] = if cfg!(target_vendor = "apple") {
 const SYSTEM_ZONE: &[u8] = b"/etc/localtime";
 
 /// Other spellings of all files, and files that name no zone.
-const NOT_ZONES: [&[u8]; 4] = [b"posix", b"right", b"posixrules", b"localtime"];
+const NOT_ZONES: [&[u8]; 5] = [b"posix", b"right", b"posixrules", b"localtime", b"factory"];
 /// These work without files too.
 const UTC_NAMES: [&[u8]; 6] = [b"utc", b"z", b"gmt", b"etc/utc", b"etc/gmt", b"zulu"];
 
