@@ -750,6 +750,7 @@ static void accessors_show_their_functions(void)
     CHECK(vm_holder(rt, lk_decode(lazy))->slots[0].state == VM_SLOT_WAITING);
     JSAtom volume = JS_NewAtom(ctx, "volume");
     JSAtom level = JS_NewAtom(ctx, "level");
+    JSAtom fixed = JS_NewAtom(ctx, "fixed");
     CHECK(lk_lazy_is_accessor(ctx, lk_decode(lazy), volume) && !lk_lazy_is_accessor(ctx, lk_decode(lazy), level));
     CHECK(!lk_lazy_is_accessor(ctx, lk_decode(js("({ volume: 1 })")), volume));
     CHECK(vm_holder(rt, lk_decode(lazy))->slots[0].state == VM_SLOT_WAITING);
@@ -757,6 +758,11 @@ static void accessors_show_their_functions(void)
     CHECK(holds("own('volume').get === own('volume').get && own('volume').get.name === 'get volume' && own('volume').set.name === 'set volume'"));
     CHECK(holds("own('volume').get.length === 0 && own('volume').set.length === 1 && !('value' in own('volume')) && !('writable' in own('volume'))"));
     CHECK(holds("shape('volume', lazy) === 'AEC' && shape('fixed', lazy) === 'AE-' && shape('constant', lazy) === 'A-C' && own('constant').set === undefined"));
+    js("var names = Object.getOwnPropertyNames(lazy).join(); var defines = descriptor => Reflect.defineProperty(lazy, 'fixed', descriptor)");
+    CHECK(holds("[{}, { enumerable: true }, { configurable: false }, own('fixed')].every(descriptor => defines(descriptor))"));
+    CHECK(holds("[{ enumerable: false }, { configurable: true }, { value: 1 }, { value: undefined }, { writable: false }, { writable: true }, { get() {} }, { get: undefined }, { set: undefined }].every(descriptor => !defines(descriptor))"));
+    CHECK(holds("Object.getOwnPropertyNames(lazy).join() === names && shape('fixed', lazy) === 'AE-'"));
+    CHECK(lk_lazy_is_accessor(ctx, lk_decode(lazy), fixed));
     CHECK(holds("own('volume').get.call({ level: 9 }) === 9 && (child => { child.volume = 5; return child.level === 5 && !Object.hasOwn(child, 'volume') && lazy.level === 2 })(Object.create(lazy))"));
     js("lazy.level = null; lazy.volume");
     CHECK(threw("TypeError"));
@@ -772,6 +778,7 @@ static void accessors_show_their_functions(void)
     CHECK(lk_lazy_define(ctx, lk_decode(lazy), properties, 1) == 0 && holds("lazy.volume === 3 && delete lazy.volume && !('volume' in lazy)"));
     JS_FreeAtom(ctx, volume);
     JS_FreeAtom(ctx, level);
+    JS_FreeAtom(ctx, fixed);
     js("delete globalThis.lazy");
 }
 

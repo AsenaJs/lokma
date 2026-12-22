@@ -322,7 +322,6 @@ typedef enum VmSlotState {
     VM_SLOT_LIVE,
 } VmSlotState;
 
-/// Of an accessor, whose `flags` have JS_PROP_GETSET, `value` is the getter.
 /// An accessor has JS_PROP_GETSET in `flags` and its getter in `value`. Both functions are `undefined` until it is
 /// VM_SLOT_MADE.
 typedef struct VmSlot {
@@ -653,6 +652,19 @@ static int vm_slot_settle_accessor(JSContext *ctx, VmHolder *holder, JSValueCons
     return 1;
 }
 
+/// A definition over an accessor that cannot be configured never moves it, whether the definition is taken or refused.
+static int vm_slot_define_fixed_accessor(JSContext *ctx, VmHolder *holder, VmSlot *slot, JSValueConst getter, JSValueConst setter, int flags)
+{
+    bool is_same = !(flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE)) && ((slot->flags ^ flags) & vm_asked_attributes(flags)) == 0;
+    if (is_same && (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))) {
+        if (!vm_slot_make_accessor(holder, slot))
+            return -1;
+        is_same = (!(flags & JS_PROP_HAS_GET) || js_same_value(ctx, getter, slot->value))
+            && (!(flags & JS_PROP_HAS_SET) || js_same_value(ctx, setter, slot->setter));
+    }
+    return is_same ? true : JS_ThrowTypeErrorOrFalse(ctx, flags, "property is not configurable");
+}
+
 /// Turns a slot into an ordinary property of the object.
 static int vm_slot_settle(JSContext *ctx, VmHolder *holder, JSValueConst object, VmSlot *slot, int flags)
 {
@@ -682,6 +694,8 @@ static int vm_lazy_define(JSContext *ctx, JSValueConst object, JSAtom name, JSVa
     VmHolder *holder = vm_holder(ctx->rt, object);
     VmSlot *slot = vm_slot(holder, name);
     if (slot) {
+        if ((slot->flags & (JS_PROP_GETSET | JS_PROP_CONFIGURABLE)) == JS_PROP_GETSET)
+            return vm_slot_define_fixed_accessor(ctx, holder, slot, getter, setter, flags);
         bool only_value = (flags & JS_PROP_HAS_VALUE) && vm_keeps_attributes(slot->flags, flags);
         if (only_value && slot->state == VM_SLOT_LIVE)
             return vm_live_set(holder->realm, slot->property, value);
