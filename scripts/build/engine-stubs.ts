@@ -1,11 +1,13 @@
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { assert, BuildError } from "./error.ts";
 import { writeIfChanged } from "./fs.ts";
 import { quote } from "./shell.ts";
 
 export const missingFunctionsFile = "missing-functions.tsv";
+const declarationsFile = "engine-declarations.json";
 
 interface Missing {
   symbol: string;
@@ -58,9 +60,14 @@ export function stubSource(symbols: readonly string[]): string {
   ].join("\n");
 }
 
+export interface Unit {
+  source: string;
+  object: string;
+}
+
 export interface Compilation {
   command: string;
-  units: string[];
+  units: Unit[];
 }
 
 export interface StubInputs {
@@ -99,45 +106,77 @@ function run(
   });
 }
 
-async function findVariables({ rust, compilations }: StubInputs, symbols: readonly string[]): Promise<string[]> {
-  if (symbols.length === 0) return [];
-  const wanted = new Set(symbols);
-  const found = new Set<string>();
-  const add = (names: string[]) => names.filter(name => wanted.has(name)).forEach(name => found.add(name));
-  for (const path of rust) add(staticsOfRust(readFileSync(path, "utf8")));
+interface Declaration {
+  stamp: string;
+  variables: string[];
+}
+
+function readDeclarations(file: string): Record<string, Declaration> {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function hashOf(...parts: string[]): string {
+  return createHash("sha256").update(parts.join("\0")).digest("hex");
+}
+
+async function variablesOfUnits(compilations: Compilation[], cacheFile: string): Promise<string[]> {
+  const known = readDeclarations(cacheFile);
+  const declarations: Record<string, Declaration> = {};
+  const script = readFileSync(import.meta.filename, "utf8");
   const windows = process.platform === "win32";
-  const waiting = compilations.flatMap(({ command, units }) =>
-    units.map(unit => `${command} -w -g0 -S -emit-llvm -Xclang -disable-llvm-passes -o - ${quote(unit, windows)}`),
-  );
+  const waiting = compilations.flatMap(({ command, units }) => {
+    const compilation = hashOf(script, command);
+    return units.flatMap(({ source, object }) => {
+      const { mtimeNs, size } = statSync(object, { bigint: true });
+      const stamp = hashOf(compilation, source, `${mtimeNs}:${size}`);
+      if (known[object]?.stamp === stamp) {
+        declarations[object] = known[object];
+        return [];
+      }
+      const ask = `${command} -w -g0 -S -emit-llvm -Xclang -disable-llvm-passes -o - ${quote(source, windows)}`;
+      return [{ object, stamp, ask }];
+    });
+  });
   const work = async () => {
-    for (let command = waiting.pop(); command !== undefined; command = waiting.pop()) {
-      const { status, out, err } = await run(command, [], true);
+    for (let unit = waiting.pop(); unit !== undefined; unit = waiting.pop()) {
+      const { status, out, err } = await run(unit.ask, [], true);
       if (status !== 0) throw new BuildError(`could not read what a unit declares:\n${err}`);
-      add(variablesOfModule(out));
+      declarations[unit.object] = { stamp: unit.stamp, variables: variablesOfModule(out) };
     }
   };
   await Promise.all(Array.from({ length: 4 }, work));
-  return [...found].sort();
+  writeIfChanged(cacheFile, JSON.stringify(declarations));
+  return Object.values(declarations).flatMap(({ variables }) => variables);
 }
 
 async function generate(args: string[]): Promise<void> {
   const separator = args.indexOf("--");
-  const [source, report, probe, inputs] = args.slice(0, separator);
+  const [source, report, inputs] = args.slice(0, separator);
   const [linker, ...linkArgs] = args.slice(separator + 1);
-  assert(separator === 4 && linker !== undefined, usage);
-  const linked = spawnSync(linker, [...linkArgs, "-o", probe!], { encoding: "utf8", maxBuffer: 1 << 28 });
-  rmSync(probe!, { force: true });
-  if (linked.error) throw new BuildError(`could not run ${linker}`, { cause: linked.error });
+  assert(separator === 3 && linker !== undefined, usage);
+  const { rust, compilations }: StubInputs = JSON.parse(readFileSync(inputs!, "utf8"));
+  const link = run(linker, [...linkArgs, "-o", "/dev/null"], false).catch(cause => {
+    throw new BuildError(`could not run ${linker}`, { cause });
+  });
+  const declared = variablesOfUnits(compilations, resolve(dirname(report!), declarationsFile));
+  await Promise.allSettled([link, declared]);
+  const linked = await link;
+  const declaredByUnits = await declared;
   if (linked.status !== 0) {
-    const errors = linked.stderr.split("\n").filter(line => /error|undefined version|duplicate/.test(line));
+    const errors = linked.err.split("\n").filter(line => /error|undefined version|duplicate/.test(line));
     throw new BuildError(`the link that looks for missing functions failed:\n${errors.slice(0, 40).join("\n")}`);
   }
-  const missing = parseUndefinedSymbols(linked.stderr);
+  const missing = parseUndefinedSymbols(linked.err);
   const symbols = missing.map(({ symbol }) => symbol);
-  const variables = await findVariables(JSON.parse(readFileSync(inputs!, "utf8")), symbols);
-  if (variables.length > 0) {
+  const variables = new Set([...declaredByUnits, ...rust.flatMap(path => staticsOfRust(readFileSync(path, "utf8")))]);
+  const refused = symbols.filter(symbol => variables.has(symbol));
+  if (refused.length > 0) {
     throw new BuildError(
-      `variables have no definition, and a stub can only stand in for a function: ${variables.join(", ")}`,
+      `variables have no definition, and a stub can only stand in for a function: ${refused.join(", ")}`,
     );
   }
   writeIfChanged(source!, stubSource(symbols));

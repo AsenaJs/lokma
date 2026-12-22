@@ -1123,7 +1123,7 @@ static size_t vm_stack_reserve(size_t room)
 }
 
 /// Lets JavaScript use the stack of this thread up to what native code needs when it is called from the deepest frame.
-static void vm_measure_stack(JSRuntime *rt)
+void lk_measure_stack(JSRuntime *rt)
 {
     Bun__StackCheck__initialize();
     uintptr_t end = (uintptr_t)Bun__StackCheck__getMaxStack();
@@ -1139,7 +1139,7 @@ static void vm_measure_stack(JSRuntime *rt)
 void JSC__VM__getAPILock(JSRuntime *rt)
 {
     vm_runtime(rt)->locks++;
-    vm_measure_stack(rt);
+    lk_measure_stack(rt);
 }
 
 void JSC__VM__releaseAPILock(JSRuntime *rt)
@@ -2182,7 +2182,7 @@ JSContext *Zig__GlobalObject__create(int32_t context_id, bool mini_mode, bool ev
     vm->is_small = mini_mode;
     vm->is_for_eval = eval_mode && context_id != VM_CONTEXT_OF_MACROS && context_id <= 1;
     vm_begin_cycle(rt, vm);
-    vm_measure_stack(rt);
+    lk_measure_stack(rt);
     JS_SetCanBlock(rt, true);
     lk_promise_install(rt);
     return vm_create_realm(rt, context_id == VM_CONTEXT_OF_MACROS || context_id > 1 ? context_id : 1);
