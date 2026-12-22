@@ -855,7 +855,9 @@ pub(crate) fn handle_unhandled_rejection(
     JsScope::of(global, |cx| {
         in_context_of_realm(cx, |cx| {
             let values = [reason, promise].map(|it| JsLocal::new(&cx.heap, it));
-            let is_heard = has_listener(cx, "unhandledRejection").unwrap_or(true);
+            let Ok(is_heard) = has_listener(cx, "unhandledRejection") else {
+                return true;
+            };
             if is_heard {
                 let _ = emit(cx, "unhandledRejection", &values);
             }
@@ -886,7 +888,9 @@ pub(crate) fn emit_handled_promise(global: &JSGlobalObject, promise: JSValue) ->
     }
     JsScope::of(global, |cx| {
         let promise = JsLocal::new(&cx.heap, promise);
-        let is_heard = has_listener(cx, "rejectionHandled").unwrap_or(true);
+        let Ok(is_heard) = has_listener(cx, "rejectionHandled") else {
+            return true;
+        };
         if is_heard {
             let _ = emit(cx, "rejectionHandled", &[promise]);
         }
@@ -1152,12 +1156,28 @@ pub(crate) fn unref<'a>(cx: &mut JsScope<'a>, target: JsLocal<'a>) -> JsResult<(
     call_member(cx, target, b"nodejs.unref", b"unref")
 }
 
+/// `target[name]` of an object, or `None` where it has no such property: one that is there and `undefined` is `Some`.
+fn member_if_present(
+    global: &JSGlobalObject,
+    target: JSValue,
+    name: &'static [u8],
+) -> JsResult<Option<JSValue>> {
+    let name = EncodedSlice::latin1(name);
+    if !target.has_property_value(global, name.to_js(global))? {
+        return Ok(None);
+    }
+    crate::call_zero_is_throw(global, || {
+        Bun__Process__readMember(global, target, &name, false)
+    })
+    .map(Some)
+}
+
 /// `process.stdin`, which it resumes
 pub(crate) fn open_stdin<'a>(cx: &mut JsScope<'a>) -> JsResult<JsLocal<'a>> {
     let cx = cx.default_realm();
     let process = process_object(&cx.heap).to_js();
     let global = cx.global();
-    let Some(stdin) = process.get(global, b"stdin")? else {
+    let Some(stdin) = member_if_present(global, process, b"stdin")? else {
         return Ok(JsLocal::UNDEFINED);
     };
     if !stdin.is_object() {
