@@ -1,10 +1,9 @@
-//! `bun compile` and `--aot` in a build without the ahead-of-time compiler (`--code-tools=off`): they say so and fail.
+//! What needs the ahead-of-time compiler, in a build without it (`--code-tools=off`): it says so and fails.
 
+use super::named_entry_points::NamedBy;
 use super::printing::exit_with_failure;
 use super::{CompileCommand, CompileFailure, CompileOutcome, CompileProduct, RequestOrigin};
 use crate::cli::command::{Context, ContextData};
-
-pub(crate) const DEFAULT_LIBRARY_OUTDIR: &[u8] = b"dist";
 
 fn exit_without_compiler(ctx: &ContextData, origin: RequestOrigin) -> ! {
     let target = &ctx.bundler_options.compile_target;
@@ -15,10 +14,14 @@ impl CompileCommand {
     pub(crate) fn exec(ctx: Context<'_>) -> Result<(), crate::Error> {
         exit_without_compiler(ctx, RequestOrigin::BuildFlag)
     }
+}
 
-    pub(crate) fn exec_command(ctx: Context<'_>) -> Result<(), crate::Error> {
-        exit_without_compiler(ctx, RequestOrigin::CompileCommand)
-    }
+pub(super) fn run(
+    ctx: Context<'_>,
+    origin: RequestOrigin,
+    _named_by: NamedBy,
+) -> Result<(), crate::Error> {
+    exit_without_compiler(ctx, origin)
 }
 
 pub(crate) fn compile_from_context(

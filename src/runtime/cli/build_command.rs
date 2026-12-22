@@ -954,7 +954,6 @@ impl BuildCommand {
                     }
                 }
 
-                #[cfg(not(bun_no_code_tools))]
                 if ctx.bundler_options.keeps_entry_points {
                     let is_entry_point = |file: &&options::OutputFile| {
                         file.output_kind == options::OutputKind::EntryPoint

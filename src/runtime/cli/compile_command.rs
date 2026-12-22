@@ -4,11 +4,12 @@ mod build;
 mod command;
 #[cfg(not(bun_no_code_tools))]
 mod configuration;
-#[cfg(not(bun_no_code_tools))]
 mod entry_points;
 mod failure;
+mod kept_entry_points;
 #[cfg(not(bun_no_code_tools))]
 mod library;
+mod named_entry_points;
 #[cfg_attr(bun_no_code_tools, allow(dead_code))]
 mod printing;
 #[cfg(not(bun_no_code_tools))]
@@ -35,6 +36,7 @@ use bun_options_types::WindowsOptions;
 use bun_options_types::aot_options::AotOptions;
 #[cfg(not(bun_no_code_tools))]
 use bun_options_types::compile_target::CompileTarget;
+use bun_options_types::schema::api;
 use bun_standalone_graph::StandaloneModuleGraph::{CompileError, ExecutableDetails};
 #[cfg(not(bun_no_code_tools))]
 use bun_standalone_graph::StandaloneModuleGraph::{Flags, RuntimeOptions};
@@ -42,18 +44,20 @@ use bun_standalone_graph::StandaloneModuleGraph::{Flags, RuntimeOptions};
 use bun_sys::Fd;
 use bun_trim::TrimError;
 
+use self::named_entry_points::NamedBy;
+use crate::cli::build_command::{BuildCommand, has_only_html_entry_points};
+use crate::cli::command::Context;
+
 #[cfg(not(bun_no_code_tools))]
-pub(crate) use self::build::{check_entry_points_are_kept, compile_to_executable};
+pub(crate) use self::build::compile_to_executable;
 pub(crate) use self::command::compile_from_context;
-#[cfg(bun_no_code_tools)]
-pub(crate) use self::command::DEFAULT_LIBRARY_OUTDIR;
-#[cfg(not(bun_no_code_tools))]
-pub(crate) use self::configuration::DEFAULT_LIBRARY_OUTDIR;
+pub(crate) use self::kept_entry_points::check_entry_points_are_kept;
 #[cfg(not(bun_no_code_tools))]
 pub(crate) use self::library::{
     TypedOutputs, add_declaration_files, add_package_files, add_typed_files,
     check_names_of_entry_points, configure_library,
 };
+pub(crate) use self::named_entry_points::DEFAULT_LIBRARY_OUTDIR;
 pub(crate) use self::printing::{
     exit_with_failure, print_error_and_notes, print_failure, print_log, write_trimmed_size,
 };
@@ -63,6 +67,27 @@ pub(crate) use self::stored_strings::print_stored_strings_and_exit;
 pub(crate) use self::trimming::{plan_trimming, trim_settings_of};
 
 pub(crate) struct CompileCommand;
+
+impl CompileCommand {
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn exec_command(ctx: Context<'_>) -> Result<(), crate::Error> {
+        let named_by = NamedBy::of(&ctx.bundler_options.outfile);
+        named_entry_points::use_installed_executable(ctx);
+        if ctx.bundler_options.aot.is_none() || ctx.args.target == Some(api::Target::Browser) {
+            named_entry_points::use_default_entry_point(ctx);
+            if ctx.bundler_options.aot.is_none()
+                || has_only_html_entry_points(&ctx.args.entry_points)
+            {
+                ctx.bundler_options.aot = None;
+                ctx.bundler_options.keeps_entry_points = true;
+                named_entry_points::load_script_as_code(ctx);
+                return BuildCommand::exec(ctx, None);
+            }
+        }
+        command::run(ctx, RequestOrigin::CompileCommand, named_by)
+    }
+}
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(crate) enum RequestOrigin {
