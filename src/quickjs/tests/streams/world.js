@@ -228,6 +228,19 @@
     #lower = 0x80;
     #upper = 0xbf;
     #isFirst = true;
+    #fatal;
+    #ignoreBOM;
+    constructor(label = "utf-8", { fatal = false, ignoreBOM = false } = {}) {
+      if (!/^(utf-?8|unicode-1-1-utf-8)$/i.test(`${label}`.trim())) {
+        const error = new RangeError(`Unsupported encoding label "${label}"`);
+        throw Object.assign(error, { code: "ERR_ENCODING_NOT_SUPPORTED" });
+      }
+      this.#fatal = fatal;
+      this.#ignoreBOM = ignoreBOM;
+    }
+    get encoding() {
+      return "utf-8";
+    }
     #reset() {
       this.#needed = this.#seen = this.#codePoint = 0;
       this.#lower = 0x80;
@@ -242,8 +255,13 @@
             : new Uint8Array(input);
       let text = "";
       const emit = codePoint => {
-        if (!this.#isFirst || codePoint !== 0xfeff) text += String.fromCodePoint(codePoint);
+        if (!this.#isFirst || this.#ignoreBOM || codePoint !== 0xfeff) text += String.fromCodePoint(codePoint);
         this.#isFirst = false;
+      };
+      const replace = () => {
+        if (!this.#fatal) return emit(0xfffd);
+        const error = new TypeError("The encoded data was not valid for encoding utf-8");
+        throw Object.assign(error, { code: "ERR_ENCODING_INVALID_ENCODED_DATA" });
       };
       for (let i = 0; i < bytes.length; i++) {
         const byte = bytes[i];
@@ -258,10 +276,10 @@
             if (byte === 0xf0) this.#lower = 0x90;
             if (byte === 0xf4) this.#upper = 0x8f;
             [this.#needed, this.#codePoint] = [3, byte & 7];
-          } else emit(0xfffd);
+          } else replace();
         } else if (byte < this.#lower || byte > this.#upper) {
           this.#reset();
-          emit(0xfffd);
+          replace();
           i--;
         } else {
           [this.#lower, this.#upper] = [0x80, 0xbf];
@@ -274,7 +292,7 @@
         }
       }
       if (!stream) {
-        if (this.#needed > 0) emit(0xfffd);
+        if (this.#needed > 0) replace();
         this.#reset();
         this.#isFirst = true;
       }

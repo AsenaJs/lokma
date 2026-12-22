@@ -136,6 +136,7 @@ ReadableStream, WritableStream and TransformStream are JavaScript, `src/js/inter
 | `direct`, `iterable`                  | `type: "direct"`, and the direct stream that a body makes of an async iterable                   |
 | `consumers`                           | `text()`, `json()`, `bytes()`, `blob()` and `Bun.readableStreamTo*`                              |
 | `sink`                                | The pump from a stream into a sink of Rust, and direct streams that write to one                 |
+| `codec`                               | CompressionStream, DecompressionStream, TextEncoderStream, TextDecoderStream                     |
 | `entry`                               | The functions that `glue/streams_bun.c` calls                                                    |
 
 - A public object has an internal part, and the algorithms know only internal parts: `readableBrand.of(value)` gives it, `stream.facade` is the way back and makes the public object at the first use. A stream that no program sees has none.
@@ -150,6 +151,7 @@ Bun's layer is `glue/streams_bun.c` and the modules from `native` on.
 - `stream.native` is the source of Rust, `stream.lazySource` the same object until it is started. While it is unstarted, `text()` and the others call the source itself: no reader, no chunk, no controller.
 - `stream.taker` tells who has a stream for good: a body that was consumed, or a `Readable` of node:stream.
 - A sink of Rust has its pump or its direct source in the field `source`. `onReady` and `onClose` go there.
+- A chunk of a compressor can take many steps, each with no more output than the highWaterMark. Its write stays pending until the reader, or the sink of Rust that takes the output directly, has asked for the last one. Chunks over 128 KB run on another thread.
 - `STREAMS_BUN_FIELD` counts the fields of a generated class as `internalFields` in the `.bind.ts` lists them.
 
 `bun src/quickjs/tests/streams/run.ts` runs the web platform tests of `test/js/third_party/wpt-streams` in the engine, compares what a program sees of the classes, the consumers and the direct streams with the bun that runs the script, and runs the tests of `tests/streams/own`. The sources and sinks of Rust are objects of JavaScript there (`tests/streams/native.h`).
