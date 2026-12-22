@@ -683,10 +683,13 @@ pub(crate) fn describe_without_side_effects(
     }
     if value.is_symbol() {
         let description = value.get_description(global);
-        return crate::bun_string_jsc::create_utf8_for_js(
-            global,
-            format!("Symbol({})", &*description).as_bytes(),
-        );
+        let parts = [
+            EncodedSlice::latin1(b"Symbol("),
+            description.to_encoded_slice(),
+            EncodedSlice::latin1(b")"),
+        ];
+        let text = bun_core::WTFString::try_concat(parts)?;
+        return BunString::from_wtf(text).into_js(global);
     }
     if value.is_string_literal() {
         return Ok(value);

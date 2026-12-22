@@ -140,22 +140,16 @@ fn parse_mask(text: &[u8]) -> Option<u32> {
 }
 
 /// The mask that there was. Without `mask` it stays.
-///
-/// `umask` takes and gives a number.
 fn exchange_umask(mask: Option<u32>) -> u32 {
-    #[cfg(unix)]
-    unsafe {
-        let previous = libc::umask(mask.unwrap_or(0) as libc::mode_t);
-        if mask.is_none() {
-            libc::umask(previous);
-        }
-        u32::from(previous)
-    }
     #[cfg(windows)]
-    match mask {
-        Some(mask) => bun_sys::umask(mask),
-        None => bun_sys::windows::current_umask(),
+    if mask.is_none() {
+        return bun_sys::windows::current_umask();
     }
+    let previous = bun_sys::umask(mask.unwrap_or(0));
+    if mask.is_none() {
+        bun_sys::umask(previous);
+    }
+    previous
 }
 
 pub(crate) fn umask<'a>(cx: &mut JsScope<'a>, mask: JsLocal<'a>) -> JsResult<u32> {

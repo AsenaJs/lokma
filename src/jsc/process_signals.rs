@@ -111,7 +111,7 @@ pub(crate) fn set_has_listener(number: i32, value: bool) -> bool {
 /// The system lets nobody handle them.
 pub(crate) fn can_be_handled(number: i32) -> bool {
     #[cfg(unix)]
-    return number != libc::SIGKILL && number != libc::SIGSTOP;
+    return !crate::posix_signal_handle::is_uncatchable_signal(number);
     #[cfg(windows)]
     return number_of(b"SIGKILL") != Some(number);
 }

@@ -102,7 +102,7 @@ static WATCH_MODE_KILL_SIGNAL: AtomicU8 = AtomicU8::new(0);
 const SIGINT_NUMBER: u8 = 2;
 
 #[cfg(unix)]
-fn is_uncatchable_signal(number: i32) -> bool {
+pub(crate) fn is_uncatchable_signal(number: i32) -> bool {
     number == libc::SIGKILL || number == libc::SIGSTOP
 }
 #[cfg(not(unix))]
