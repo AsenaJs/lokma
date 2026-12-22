@@ -138,7 +138,7 @@ extern "C" bool Bun__loadSQLite(BunString* error)
 
 extern "C" bool Bun__setCustomSQLite(const char* path, BunString* error)
 {
-    static char* selectedSQLitePath = nullptr;
+    static const char* selectedSQLitePath = nullptr;
     WTF::Locker locker { sqlite3_handle_lock };
     if (sqlite3_handle) {
         if (!selectedSQLitePath || strcmp(selectedSQLitePath, path)) {
@@ -147,10 +147,8 @@ extern "C" bool Bun__setCustomSQLite(const char* path, BunString* error)
         }
         return true;
     }
-    char* replacedPath = selectedSQLitePath;
     selectedSQLitePath = strdup(path);
     sqlite3_lib_path = selectedSQLitePath;
-    free(replacedPath);
     WTF::String message;
     if (lazyLoadSQLiteUnlocked(&message) == -1) {
         *error = Bun::toStringRef(message).leak();
