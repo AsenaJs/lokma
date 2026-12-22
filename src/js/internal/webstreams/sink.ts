@@ -4,6 +4,7 @@
  * this controller, any other is read by a pump that writes to it.
  */
 import type { ReadableController, ReadManyResult, ReadRequest } from "./readable";
+import type { Codec } from "./transform";
 
 /** Never seen by a script before it is the controller of a direct stream. */
 export type NativeSink = object;
@@ -213,6 +214,8 @@ class SinkPump implements ReadRequest {
   #isClosed = false;
   #hasFailed = false;
   #waitsForSink = false;
+  /** The codec behind the stream writes to the sink itself. The pump still writes what was in the queue. */
+  #codec: Codec | undefined = undefined;
 
   constructor(stream: Readable, reader: DefaultReader, sink: NativeSink, result: Promise<unknown>) {
     this.#stream = stream;
@@ -223,6 +226,16 @@ class SinkPump implements ReadRequest {
   }
 
   begin(): void {
+    const { codec, controller } = this.#stream!;
+    if (
+      codec !== undefined &&
+      !codec.hasSink &&
+      controller?.algorithms !== nothingToRead &&
+      !native.isDetached(this.#sink)
+    ) {
+      codec.attachSink(this.#sink, native.write);
+      this.#codec = codec;
+    }
     this.#guard(() => {
       const batch = this.#reader!.readMany();
       if (!$isPromise(batch)) {
@@ -238,6 +251,13 @@ class SinkPump implements ReadRequest {
         error => this.failUnlessFailed(error),
       );
     });
+  }
+
+  /** Before the sink ends, so that the codec finds none. */
+  #detachCodec(): void {
+    const codec = this.#codec;
+    this.#codec = undefined;
+    codec?.detachSink();
   }
 
   /** An error of the stream or of the sink ends the pump. */
@@ -328,6 +348,7 @@ class SinkPump implements ReadRequest {
 
   #finish(): void {
     this.#isClosed = true;
+    this.#detachCodec();
     const result = native.end(this.#sink);
     this.#letGo();
     $resolvePromise(this.result, result);
@@ -339,6 +360,7 @@ class SinkPump implements ReadRequest {
     this.#reader = undefined;
     if (reader !== undefined) reader.pipeOperation = undefined;
     if (reader?.stream !== undefined) reader.release();
+    this.#detachCodec();
     this.#waiting = undefined;
     this.#waitsForSink = false;
     const stream = this.#stream;
@@ -366,18 +388,26 @@ class SinkPump implements ReadRequest {
     this.#guard(() => {
       const wasClosed = this.#hasFailed || this.#isClosed;
       this.#isClosed = true;
+      this.#detachCodec();
       native.end(this.#sink);
       if (!wasClosed && stream !== undefined && stream.state !== "closed") {
         markAsHandled(cancelStream(stream, reason));
       }
-      this.sinkReady();
+      this.#goOnIfWaiting();
     });
   }
 
   sinkReady(): void {
+    this.#guard(() => {
+      this.#codec?.sinkReady();
+      this.#goOnIfWaiting();
+    });
+  }
+
+  #goOnIfWaiting(): void {
     if (!this.#waitsForSink) return;
     this.#waitsForSink = false;
-    this.#guard(() => this.#goOnWithWaiting());
+    this.#goOnWithWaiting();
   }
 }
 

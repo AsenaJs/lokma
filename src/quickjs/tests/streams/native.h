@@ -198,3 +198,149 @@ JSValue json_parse(JSContext *ctx, JSValueConst value)
 {
     return js_json_parse(ctx, JS_UNDEFINED, 1, &value);
 }
+
+/// A coder that changes nothing. It gives out no more than its mark at a time, and fails at a byte 0xff.
+typedef struct NativeCoder {
+    uint8_t *bytes;
+    size_t length;
+    size_t mark;
+    bool is_decoder;
+} NativeCoder;
+
+typedef struct NativeCoderJob {
+    struct NativeCoderJob *next;
+    NativeCoder *coder;
+    LkValue cell;
+    uint8_t *input;
+    size_t length;
+} NativeCoderJob;
+
+static int native_coders;
+static bool native_refuses_coders;
+static int32_t native_last_level;
+static NativeCoderJob *native_jobs;
+
+void *CompressionStreamCoder__create(uint8_t format, bool is_decoder, size_t high_water_mark, bool has_level, int32_t level)
+{
+    native_last_level = has_level ? level : -1;
+    if (native_refuses_coders)
+        return NULL;
+    NativeCoder *coder = calloc(1, sizeof(NativeCoder));
+    coder->mark = high_water_mark ? high_water_mark : 1;
+    coder->is_decoder = is_decoder;
+    native_coders++;
+    return coder;
+}
+
+void CompressionStreamCoder__destroy(void *opaque)
+{
+    NativeCoder *coder = opaque;
+    if (!coder)
+        return;
+    native_coders--;
+    free(coder->bytes);
+    free(coder);
+}
+
+/// The output starts at `*output` and is the caller's. Returns false for input that is refused.
+static bool native_step(NativeCoder *coder, const uint8_t *input, size_t length, uint8_t **output, size_t *size, bool *more)
+{
+    if (length && memchr(input, 0xff, length))
+        return false;
+    coder->bytes = realloc(coder->bytes, coder->length + length + 1);
+    if (length)
+        memcpy(coder->bytes + coder->length, input, length);
+    coder->length += length;
+    *size = coder->length < coder->mark ? coder->length : coder->mark;
+    *output = malloc(*size + 1);
+    memcpy(*output, coder->bytes, *size);
+    coder->length -= *size;
+    memmove(coder->bytes, coder->bytes + *size, coder->length);
+    *more = coder->length > 0;
+    return true;
+}
+
+static LkValue native_uint8_array(JSContext *ctx, const uint8_t *bytes, size_t size)
+{
+    JSValue buffer = JS_NewArrayBufferCopy(ctx, bytes, size);
+    JSValue view = JS_NewTypedArray(ctx, 1, vc(&buffer), JS_TYPED_ARRAY_UINT8);
+    JS_FreeValue(ctx, buffer);
+    return lk_own(ctx, view);
+}
+
+LkValue CompressionStreamCoder__transform(void *coder, JSContext *ctx, const uint8_t *input, size_t length, bool is_last, bool *more)
+{
+    uint8_t *output;
+    size_t size;
+    if (!native_step(coder, input, length, &output, &size, more))
+        return JS_ThrowTypeError(ctx, "bad data"), LK_EMPTY;
+    LkValue view = native_uint8_array(ctx, output, size);
+    free(output);
+    return view;
+}
+
+LkValue CompressionStreamCoder__transformInto(void *coder, JSContext *ctx, const uint8_t *input, size_t length, bool is_last, const void *sink, bool *more)
+{
+    LkValue view = CompressionStreamCoder__transform(coder, ctx, input, length, is_last, more);
+    size_t size;
+    if (view == LK_EMPTY || (JSC__JSArrayBufferView__bytes(view, &size), !size))
+        return view == LK_EMPTY ? LK_EMPTY : LK_UNDEFINED;
+    return bindgen_ReadableSinkController_write(ctx, native_object((void *)sink), view);
+}
+
+void CompressionStreamCoder__transformAsync(void *coder, JSContext *ctx, LkValue cell, LkValue chunk, const uint8_t *input, size_t length, bool is_last)
+{
+    NativeCoderJob *job = calloc(1, sizeof(NativeCoderJob));
+    job->coder = coder;
+    job->cell = lk_peek(lk_dup(cell));
+    job->input = malloc(length + 1);
+    job->length = length;
+    if (length)
+        memcpy(job->input, input, length);
+    NativeCoderJob **last = &native_jobs;
+    while (*last)
+        last = &(*last)->next;
+    *last = job;
+}
+
+typedef struct NativeOutput {
+    uint8_t *bytes;
+    size_t size;
+    bool is_taken;
+} NativeOutput;
+
+LkValue CompressionStreamCoder__takeOutput(JSContext *ctx, void *owner)
+{
+    NativeOutput *output = owner;
+    output->is_taken = true;
+    if (output->size == 666)
+        return JS_ThrowRangeError(ctx, "Out of memory"), LK_EMPTY;
+    return native_uint8_array(ctx, output->bytes, output->size);
+}
+
+/// Ends the first step that runs on another thread. Returns whether there was one.
+static bool native_run_coder_job(JSContext *ctx)
+{
+    NativeCoderJob *job = native_jobs;
+    if (!job)
+        return false;
+    native_jobs = job->next;
+    NativeOutput output = { 0 };
+    bool more = false;
+    LkValue error = LK_EMPTY;
+    if (!native_step(job->coder, job->input, job->length, &output.bytes, &output.size, &more)) {
+        JS_ThrowTypeError(ctx, "bad data");
+        error = lk_own(ctx, JS_GetException(ctx));
+    }
+    Bun__CompressionStream__deliverAsync(ctx, job->cell, job->coder, output.bytes, output.size, &output, more, error);
+    JS_FreeValue(ctx, lk_decode(job->cell));
+    free(output.bytes);
+    free(job->input);
+    free(job);
+    return true;
+}
+
+void *Bun__Bindgen__ReadableSinkController__fromJS(LkValue value)
+{
+    return native_payload(value, "sink");
+}
