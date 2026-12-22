@@ -36,6 +36,12 @@ impl JSMap {
         crate::cpp::JSC__JSMap__get(self, global, key)
     }
 
+    /// As the JS `Map.prototype.has` method.
+    #[track_caller]
+    pub fn has(&self, global: &JSGlobalObject, key: JSValue) -> JsResult<bool> {
+        crate::cpp::JSC__JSMap__has(self, global, key)
+    }
+
     /// Attempt to remove a key from this JS Map object.
     #[track_caller]
     pub fn remove(&self, global: &JSGlobalObject, key: JSValue) -> JsResult<bool> {
