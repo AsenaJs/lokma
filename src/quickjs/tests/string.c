@@ -12,6 +12,14 @@ LkValue Bun__createErrorWithCode(JSContext *context, uint16_t code, const BunStr
     return lk_own(context, error);
 }
 
+static int parsed;
+
+JSValue json_parse(JSContext *context, JSValueConst value)
+{
+    parsed++;
+    return js_json_parse(context, JS_UNDEFINED, 1, &value);
+}
+
 static bool threw_code(uint16_t code)
 {
     if (!JS_HasException(ctx))
@@ -438,7 +446,9 @@ static void error_codes_match_the_table(void)
 static void json_is_parsed(void)
 {
     BunString object = latin1("{\"a\":[1,\"\\u0107\"]}");
+    parsed = 0;
     text_of("made", BunString__toJSON(ctx, &object));
+    CHECK(parsed == 1);
     CHECK(holds("made.a[0] === 1 && made.a[1] === '\\u0107'"));
     drop(object);
     BunString wide = BunString__fromBytes((const uint8_t *)"\"\xc5\xbc\"", 4);

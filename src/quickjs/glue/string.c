@@ -6,6 +6,7 @@ void mi_free(void *pointer);
 #endif
 
 LkValue Bun__createErrorWithCode(JSContext *ctx, uint16_t code, const BunString *message);
+JSValue json_parse(JSContext *ctx, JSValueConst value);
 
 #define STRING_CODE_MEMORY_ALLOCATION_FAILED 142
 #define STRING_CODE_TOO_LONG 224
@@ -565,7 +566,7 @@ LkValue BunString__toJSON(JSContext *ctx, const BunString *string)
     JSValue text = string_new_from_bun(ctx, string);
     if (JS_IsException(text))
         return LK_EMPTY;
-    JSValue result = js_json_parse(ctx, JS_UNDEFINED, 1, vc(&text));
+    JSValue result = json_parse(ctx, text);
     JS_FreeValue(ctx, text);
     return lk_own(ctx, result);
 }
