@@ -1746,16 +1746,12 @@ fn thread_id() -> u64 {
 }
 
 // ─── StackCheck ────────────────────────────────────────────────────────────
-// Thin FFI wrapper; configure_thread() is all output.rs needs.
+// Over `bun_stack`; configure_thread() is all output.rs needs.
 #[derive(Clone, Copy)]
 pub struct StackCheck {
     cached_stack_end: usize,
 }
 unsafe extern "C" {
-    /// No preconditions; initializes thread-local stack bookkeeping.
-    safe fn Bun__StackCheck__initialize();
-    /// No preconditions; returns the cached stack-bound pointer for this thread.
-    safe fn Bun__StackCheck__getMaxStack() -> *mut core::ffi::c_void;
     /// Bun C++ shim over `QueryPerformanceCounter` (c-bindings.cpp). Infallible
     /// on Windows XP+; out-params are `&mut i64` so pointer validity is typed.
     #[cfg(windows)]
@@ -1774,17 +1770,17 @@ impl Default for StackCheck {
 impl StackCheck {
     #[inline]
     pub fn configure_thread() {
-        Bun__StackCheck__initialize()
+        bun_stack::initialize()
     }
     #[inline]
     pub fn init() -> Self {
         Self {
-            cached_stack_end: Bun__StackCheck__getMaxStack() as usize,
+            cached_stack_end: bun_stack::end(),
         }
     }
     #[inline]
     pub fn update(&mut self) {
-        self.cached_stack_end = Bun__StackCheck__getMaxStack() as usize;
+        self.cached_stack_end = bun_stack::end();
     }
     /// Stack reserved for the work a frame does before the next check. One
     /// `WTF::StringBuilder` growth reallocates through libpas, a ~35 frame
