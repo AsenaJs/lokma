@@ -453,15 +453,18 @@ LkValue lk_shadow_realm_constructor(JSContext *ctx)
     LanguageRuntime *state = language_runtime(ctx->rt);
     JSValue prototype = JS_NewObject(ctx);
     JSValue constructor = JS_NewCFunction2(ctx, (JSCFunction *)(void (*)(void))language_shadow_realm, "ShadowRealm", 0, JS_CFUNC_constructor_or_func, 0);
-    if (JS_IsException(prototype) || JS_IsException(constructor)
+    JSValue tag = JS_NewString(ctx, "ShadowRealm");
+    if (JS_IsException(prototype) || JS_IsException(constructor) || JS_IsException(tag)
         || language_define_method(ctx, prototype, "evaluate", 1, language_evaluate) < 0
         || language_define_method(ctx, prototype, "importValue", 2, language_import_value) < 0
         || JS_SetConstructor(ctx, constructor, prototype) < 0
-        || JS_DefinePropertyValue(ctx, prototype, JS_ATOM_Symbol_toStringTag, JS_NewString(ctx, "ShadowRealm"), JS_PROP_CONFIGURABLE) < 0) {
+        || JS_DefinePropertyValue(ctx, prototype, JS_ATOM_Symbol_toStringTag, js_dup(tag), JS_PROP_CONFIGURABLE) < 0) {
+        JS_FreeValue(ctx, tag);
         JS_FreeValue(ctx, prototype);
         JS_FreeValue(ctx, constructor);
         return LK_EMPTY;
     }
+    JS_FreeValue(ctx, tag);
     JS_SetClassProto(ctx, state->shadow_realm_class, prototype);
     return lk_own(ctx, constructor);
 }

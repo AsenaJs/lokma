@@ -306,10 +306,14 @@ void lk_error_install(JSContext *ctx)
     note("error;");
 }
 
+static bool json_fails;
+
 bool json_install(JSContext *ctx)
 {
     note("json;");
-    return true;
+    if (json_fails)
+        JS_ThrowTypeError(ctx, "no JSON");
+    return !json_fails;
 }
 
 void lk_promise_install(JSRuntime *rt)
@@ -1330,8 +1334,15 @@ static void a_shadow_realm_is_a_realm_of_its_own(void)
     JSValue own = JS_Eval(shadow, "typeof Bun === 'object' && typeof Blob === 'function' && global === globalThis", 74, "shadow.js", JS_EVAL_TYPE_GLOBAL);
     CHECK(JS_IsBool(own) && JS_VALUE_GET_BOOL(own));
     JS_FreeValue(shadow, own);
+    JSContext *context = lk_context_create(rt, NULL);
+    lk_realm_derive(context, shadow);
+    CHECK(vm_realm(context)->derived_from == vm_realm(ctx)->serial);
+    lk_context_destroy(context);
+    json_fails = true;
+    CHECK(!lk_realm_create_shadow(ctx) && threw("TypeError"));
+    json_fails = false;
+    CHECK(rt->dynamic_import == import_nothing && default_global == ctx && vm_runtime(rt)->realm == ctx);
     calls[0] = 0;
-    lk_realm_derive(shadow, ctx);
     JSContext *plain = lk_context_create(rt, lk_context(ctx)->bun_vm);
     CHECK(!lk_realm_create_shadow(plain) && noted("shadow of a context;") && threw("TypeError"));
     lk_context_destroy(plain);

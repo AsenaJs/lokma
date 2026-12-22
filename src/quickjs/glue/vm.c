@@ -1261,7 +1261,8 @@ bool lk_realm_is_retired(JSContext *ctx)
 
 void lk_realm_derive(JSContext *derived, JSContext *from)
 {
-    vm_realm(derived)->derived_from = vm_realm(lk_realm_default(from))->serial;
+    const VmRealm *maker = vm_realm(lk_realm_default(from));
+    vm_realm(derived)->derived_from = maker->derived_from ? maker->derived_from : maker->serial;
 }
 
 bool lk_realm_is_for_eval(JSContext *ctx)
@@ -2168,9 +2169,13 @@ static bool vm_define_globals(JSContext *ctx)
         && lk_lazy_define(ctx, global, vm_more_globals, countof(vm_more_globals)) >= 0;
 }
 
+/// Without the default realm there is no program, so a failure ends the process. Any other realm is NULL then, with the
+/// exception pending if there is one.
 static JSContext *vm_create_realm(JSRuntime *rt, uint32_t identifier, bool is_default)
 {
     JSContext *ctx = lk_context_create(rt, lk_runtime_of(rt)->bun_vm);
+    if (!ctx && !is_default)
+        return NULL;
     if (!ctx)
         vm_give_up(NULL, "allocate JavaScript global object. Did your computer run out of memory?");
     LkRuntime *runtime = lk_runtime_of(rt);
@@ -2180,8 +2185,13 @@ static JSContext *vm_create_realm(JSRuntime *rt, uint32_t identifier, bool is_de
     realm->dom_context = Bun__Bindgen__DomContextNative__createForRealm(ctx, identifier);
     if (!vm_runtime(rt)->realm)
         vm_runtime(rt)->realm = ctx;
-    if (!json_install(ctx) || !vm_remove_engine_globals(ctx) || !vm_keep_weak_ref_targets(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx))
-        vm_give_up(ctx, "set up the JavaScript global object");
+    if (!json_install(ctx) || !vm_remove_engine_globals(ctx) || !vm_keep_weak_ref_targets(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx)) {
+        if (is_default)
+            vm_give_up(ctx, "set up the JavaScript global object");
+        lk_scope_close(runtime, mark);
+        lk_context_destroy(ctx);
+        return NULL;
+    }
     lk_error_install(ctx);
     lk_module_install(ctx);
     if (is_default) {
@@ -2250,8 +2260,10 @@ JSContext *lk_realm_create_shadow(JSContext *from)
     VmHooks hooks = vm_hooks_save(rt);
     JSContext *ctx = vm_create_realm(rt, Bun__Bindgen__DomContextNative__generateIdentifier(), false);
     vm_hooks_restore(rt, &hooks);
-    uint32_t parent = vm_realm(from)->derived_from;
-    vm_realm(ctx)->derived_from = parent ? parent : vm_realm(from)->serial;
+    if (ctx)
+        lk_realm_derive(ctx, from);
+    else if (!JS_HasException(from))
+        JS_ThrowOutOfMemory(from);
     return ctx;
 }
 

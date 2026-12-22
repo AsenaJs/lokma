@@ -50,6 +50,9 @@ static void follows_the_string_methods(void)
     CHECK(holds("'aaa'.matchAll(/(a)/g).next() && RegExp.leftContext === '' && RegExp.rightContext === 'aa'"));
     CHECK(holds("(() => { const seen = []; 'xyz'.replace(/(x)|(y)|(z)/g, () => { seen.push(RegExp.lastMatch + RegExp.leftContext); /other/.test('other'); return '' }); return seen.join() })() === 'x,yx,zxy'"));
     CHECK(holds("(() => { const seen = []; 'ab'.replace(/(a)|(b)/g, () => { const re = /(a)|(b)/g; seen.push(RegExp.lastMatch); return '' }); return seen.join() })() === 'a,b'"));
+    CHECK(holds("(() => { const own = /a/g; own.test('ab'); let left = 1; own.exec = () => left-- ? Object.assign(['b'], { index: 1 }) : null;"
+                " let seen; 'ab'.replace(own, () => { seen = RegExp.lastMatch; return '' }); return seen })() === 'a'"));
+    CHECK(holds("(() => { const seen = []; 'ab'.replace(/(?<one>a)|(b)/dg, () => { seen.push(RegExp.lastMatch); return '' }); return seen.join() })() === 'a,b'"));
 }
 
 static void input_and_multiline_can_be_assigned(void)

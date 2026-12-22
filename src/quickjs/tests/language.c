@@ -124,7 +124,7 @@ static void wrapped_functions_let_only_primitives_and_functions_through(void)
     CHECK(holds("realm.evaluate('f => f(y => y * 2)')(g => g(21)) === 42"));
     CHECK(holds("realm.evaluate('f => Object.getPrototypeOf(f) === Function.prototype && !(\"own\" in f)')(Object.assign(() => 1, { own: 1 }))"));
     CHECK(holds("realm.evaluate('f => `${f.name}${f.length}${Reflect.ownKeys(f)}`')(function abc(a, b, c) {}) === 'abc3length,name'"));
-    CHECK(holds("realm.evaluate('function f() { \"use strict\"; return typeof this } f').call(5) === 'undefined' || realm.evaluate('function f() { \"use strict\"; return typeof this } f').call(5) === 'number'"));
+    CHECK(holds("realm.evaluate('function f() { \"use strict\"; return this } f').call(5) === 5"));
     CHECK(holds("realm.evaluate('(function f(a) {}).bind(null)').name === 'bound f'"));
     js("globalThis.lengthOf = source => realm.evaluate(`const f = (a, b, c) => 0; Object.defineProperty(f, 'length', { value: ${source} }); f`).length");
     CHECK(holds("lengthOf('-5') === 0 && lengthOf('2.9') === 2 && lengthOf('Infinity') === Infinity && lengthOf('-Infinity') === 0 && lengthOf('NaN') === 0 && lengthOf('\"3\"') === 0"));

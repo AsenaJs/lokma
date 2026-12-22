@@ -51867,6 +51867,24 @@ static int js_is_standard_regexp(JSContext *ctx, JSValueConst rx)
     return res;
 }
 
+/// Whether `exec` of this object is the one of the engine, seen without running a getter or a trap. Only then are the
+/// results of a replacement real matches.
+static bool js_regexp_has_own_matches(JSContext *ctx, JSValueConst rx)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(rx);
+    JSObject *proto = p->shape->proto;
+    JSProperty *pr;
+    JSShapeProperty *prs;
+
+    if (!proto || !js_same_value(ctx, JS_MKPTR(JS_TAG_OBJECT, proto), ctx->class_proto[JS_CLASS_REGEXP]))
+        return false;
+    if (find_own_property1(p, JS_ATOM_exec))
+        return false;
+    prs = find_own_property(&pr, proto, JS_ATOM_exec);
+    return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
+        JS_IsCFunction(ctx, pr->u.value, js_regexp_exec, 0);
+}
+
 static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
                                         int argc, JSValueConst *argv)
 {
@@ -51959,7 +51977,8 @@ static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
     }
     if (functionalReplace && is_global) {
         JSRegExp *re = js_get_regexp(ctx, rx, false);
-        if (re && JS_VALUE_GET_TAG(ctx->legacy_bytecode) == JS_TAG_STRING &&
+        if (re && js_regexp_has_own_matches(ctx, rx) &&
+            JS_VALUE_GET_TAG(ctx->legacy_bytecode) == JS_TAG_STRING &&
             JS_VALUE_GET_STRING(ctx->legacy_bytecode) == re->bytecode &&
             JS_VALUE_GET_STRING(ctx->legacy_input) == sp) {
             pattern = js_dup(ctx->legacy_bytecode);

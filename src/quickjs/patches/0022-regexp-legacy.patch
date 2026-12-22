@@ -78,7 +78,31 @@
          last_index = end;
          if (next_src_pos < start) {
              if (string_buffer_concat(b, str, next_src_pos, start))
-@@ -51837,7 +51873,7 @@
+@@ -51831,13 +51867,31 @@
+     return res;
+ }
+ 
++/// Whether `exec` of this object is the one of the engine, seen without running a getter or a trap. Only then are the
++/// results of a replacement real matches.
++static bool js_regexp_has_own_matches(JSContext *ctx, JSValueConst rx)
++{
++    JSObject *p = JS_VALUE_GET_OBJ(rx);
++    JSObject *proto = p->shape->proto;
++    JSProperty *pr;
++    JSShapeProperty *prs;
++
++    if (!proto || !js_same_value(ctx, JS_MKPTR(JS_TAG_OBJECT, proto), ctx->class_proto[JS_CLASS_REGEXP]))
++        return false;
++    if (find_own_property1(p, JS_ATOM_exec))
++        return false;
++    prs = find_own_property(&pr, proto, JS_ATOM_exec);
++    return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
++        JS_IsCFunction(ctx, pr->u.value, js_regexp_exec, 0);
++}
++
+ static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
+                                         int argc, JSValueConst *argv)
+ {
      // [Symbol.replace](str, rep)
      JSValueConst rx = this_val, rep = argv[1];
      JSValueConst args[6];
@@ -87,7 +111,7 @@
      JSString *p, *sp, *rp;
      StringBuffer b_s, *b = &b_s;
      ValueBuffer v_b, *results = &v_b;
-@@ -51857,6 +51893,7 @@
+@@ -51857,6 +51911,7 @@
      flags = JS_UNDEFINED;
      rep_str = JS_UNDEFINED;
      namedCaptures = JS_UNDEFINED;
@@ -95,13 +119,14 @@
  
      str = JS_ToString(ctx, argv[0]);
      if (JS_IsException(str))
-@@ -51920,6 +51957,14 @@
+@@ -51920,6 +51975,15 @@
                  goto exception;
          }
      }
 +    if (functionalReplace && is_global) {
 +        JSRegExp *re = js_get_regexp(ctx, rx, false);
-+        if (re && JS_VALUE_GET_TAG(ctx->legacy_bytecode) == JS_TAG_STRING &&
++        if (re && js_regexp_has_own_matches(ctx, rx) &&
++            JS_VALUE_GET_TAG(ctx->legacy_bytecode) == JS_TAG_STRING &&
 +            JS_VALUE_GET_STRING(ctx->legacy_bytecode) == re->bytecode &&
 +            JS_VALUE_GET_STRING(ctx->legacy_input) == sp) {
 +            pattern = js_dup(ctx->legacy_bytecode);
@@ -110,7 +135,7 @@
      nextSourcePosition = 0;
      for(j = 0; j < results->len; j++) {
          JSValue result;
-@@ -51974,6 +52019,8 @@
+@@ -51974,6 +52038,8 @@
              }
              args[0] = JS_UNDEFINED;
              args[1] = tab;
@@ -119,7 +144,7 @@
              JS_FreeValue(ctx, rep_str);
              rep_str = JS_ToStringFree(ctx, js_function_apply(ctx, rep, 2, args, 0));
          } else {
-@@ -52019,6 +52066,7 @@
+@@ -52019,6 +52085,7 @@
      JS_FreeValue(ctx, tab);
      JS_FreeValue(ctx, rep_str);
      JS_FreeValue(ctx, namedCaptures);
@@ -127,7 +152,7 @@
      JS_FreeValue(ctx, str);
      return res;
  }
-@@ -52213,9 +52261,120 @@
+@@ -52213,9 +52280,120 @@
      return A;
  }
  
