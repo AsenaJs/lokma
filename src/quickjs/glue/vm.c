@@ -849,6 +849,14 @@ static VmRealm *vm_realm(JSContext *ctx)
     return realm;
 }
 
+/// Whether `name` is a lazy property of `object` whose value exists, so that a read of it runs nothing.
+bool lk_lazy_is_made(JSContext *ctx, JSValueConst object, JSAtom name)
+{
+    VmHolder *holder = vm_holder(ctx->rt, object);
+    VmSlot *slot = holder ? vm_slot(holder, name) : NULL;
+    return slot && slot->state == VM_SLOT_MADE;
+}
+
 int lk_lazy_define(JSContext *ctx, JSValueConst object, const LkLazyProperty *properties, uint32_t count)
 {
     JSObject *target = JS_VALUE_GET_OBJ(object);
