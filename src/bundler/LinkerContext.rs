@@ -1086,7 +1086,9 @@ impl<'l> LinkerOptions<'l> {
         use crate::options::CompileTargetBuiltins;
         Self {
             generate_bytecode_cache: options.bytecode
-                || (cfg!(bun_engine_quickjs) && options.compile_mode.is_executable()),
+                || (cfg!(bun_engine_quickjs)
+                    && options.compile_mode.is_executable()
+                    && matches!(options.output_format, Format::Esm | Format::Cjs)),
             generate_internal_module_bytecode: cfg!(not(bun_engine_quickjs))
                 && options.bytecode
                 && !matches!(options.compile_target_builtins, CompileTargetBuiltins::None),

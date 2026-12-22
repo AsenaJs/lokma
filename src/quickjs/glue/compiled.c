@@ -8,11 +8,17 @@ enum {
     COMPILED_SCRIPT = 2,
 };
 
+typedef struct CompiledText {
+    uint32_t length;
+    uint32_t hash;
+} CompiledText;
+
 typedef struct CompiledHeader {
     uint32_t magic;
     uint32_t engine;
     uint32_t kind;
     uint32_t attributes_length;
+    CompiledText source;
 } CompiledHeader;
 
 static uint32_t compiled_hash(uint32_t hash, const void *bytes, size_t length)
@@ -34,6 +40,43 @@ static uint32_t compiled_engine(void)
     return compiled_hash(hash, js_atom_init, sizeof(js_atom_init));
 }
 
+/// Of the code units, so that 8-bit and 16-bit storage of one text give the same.
+static bool compiled_measure(JSContext *ctx, JSValueConst text, CompiledText *measured)
+{
+    LkStringView view;
+    if (!lk_view(ctx, text, &view))
+        return false;
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; i < view.length; i++) {
+        uint32_t unit = view.is_16_bit ? ((const uint16_t *)view.characters)[i] : ((const uint8_t *)view.characters)[i];
+        hash = (hash ^ unit) * 16777619u;
+    }
+    *measured = (CompiledText){ view.length, hash };
+    return true;
+}
+
+static bool compiled_is_text(JSContext *ctx, JSValueConst text, CompiledText expected)
+{
+    CompiledText measured;
+    return compiled_measure(ctx, text, &measured) && measured.length == expected.length && measured.hash == expected.hash;
+}
+
+static bool compiled_made_from(JSContext *ctx, CompiledText source, const BunString *text)
+{
+    JSValue value = lk_from_bun(ctx, text);
+    bool matches = compiled_is_text(ctx, value, source);
+    LkStringView view;
+    if (!matches && lk_view(ctx, value, &view) && !view.is_16_bit) {
+        JSValue decoded = JS_NewStringLen(ctx, view.characters, view.length);
+        matches = compiled_is_text(ctx, decoded, source);
+        JS_FreeValue(ctx, decoded);
+    }
+    JS_FreeValue(ctx, value);
+    if (!matches && JS_HasException(ctx))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    return matches;
+}
+
 static char *compiled_normalize(JSContext *ctx, const char *base, const char *name, void *opaque)
 {
     return js_strdup(ctx, COMPILED_REQUEST);
@@ -49,17 +92,19 @@ static JSModuleDef *compiled_load(JSContext *ctx, const char *name, void *opaque
     return JS_NewCModule(ctx, name, compiled_initialize_request);
 }
 
-/// The attributes of all imports as an array, by the position of the request. `undefined` if there are none.
+/// The attributes of all imports as an array, by the position of the request, `undefined` for one without. It has no
+/// holes, so nothing is read from `Array.prototype` later. `undefined` if no import has attributes.
 static JSValue compiled_attributes(JSContext *ctx, const JSModuleDef *definition)
 {
-    JSValue list = JS_UNDEFINED;
-    for (int i = 0; i < definition->req_module_entries_count; i++) {
-        JSValueConst attributes = definition->req_module_entries[i].attributes;
-        if (!JS_IsObject(attributes))
-            continue;
-        if (JS_IsUndefined(list))
-            list = JS_NewArray(ctx);
-        if (JS_IsException(list) || JS_SetPropertyUint32(ctx, list, i, js_dup(attributes)) < 0) {
+    int count = definition->req_module_entries_count;
+    int first = 0;
+    while (first < count && !JS_IsObject(definition->req_module_entries[first].attributes))
+        first++;
+    if (first == count)
+        return JS_UNDEFINED;
+    JSValue list = JS_NewArray(ctx);
+    for (int i = 0; !JS_IsException(list) && i < count; i++) {
+        if (JS_DefinePropertyValueUint32(ctx, list, i, js_dup(definition->req_module_entries[i].attributes), JS_PROP_C_W_E) < 0) {
             JS_FreeValue(ctx, list);
             return JS_EXCEPTION;
         }
@@ -67,13 +112,13 @@ static JSValue compiled_attributes(JSContext *ctx, const JSModuleDef *definition
     return list;
 }
 
-static uint8_t *compiled_join(uint32_t kind, const uint8_t *attributes, size_t attributes_length, const uint8_t *code, size_t length, size_t *size)
+static uint8_t *compiled_join(uint32_t kind, CompiledText source, const uint8_t *attributes, size_t attributes_length, const uint8_t *code, size_t length, size_t *size)
 {
     *size = sizeof(CompiledHeader) + attributes_length + length;
     uint8_t *bytes = malloc(*size);
     if (!bytes)
         abort();
-    CompiledHeader header = { COMPILED_MAGIC, compiled_engine(), kind, attributes_length };
+    CompiledHeader header = { COMPILED_MAGIC, compiled_engine(), kind, attributes_length, source };
     memcpy(bytes, &header, sizeof(header));
     if (attributes_length)
         memcpy(bytes + sizeof(header), attributes, attributes_length);
@@ -81,7 +126,7 @@ static uint8_t *compiled_join(uint32_t kind, const uint8_t *attributes, size_t a
     return bytes;
 }
 
-static uint8_t *compiled_write(JSContext *ctx, JSValueConst code, uint32_t kind, size_t *size)
+static uint8_t *compiled_write(JSContext *ctx, JSValueConst code, uint32_t kind, CompiledText source, size_t *size)
 {
     size_t attributes_length = 0;
     uint8_t *attributes = NULL;
@@ -98,7 +143,7 @@ static uint8_t *compiled_write(JSContext *ctx, JSValueConst code, uint32_t kind,
     }
     size_t length;
     uint8_t *written = JS_WriteObject(ctx, &length, code, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_STRIP_SOURCE);
-    uint8_t *bytes = written ? compiled_join(kind, attributes, attributes_length, written, length, size) : NULL;
+    uint8_t *bytes = written ? compiled_join(kind, source, attributes, attributes_length, written, length, size) : NULL;
     js_free(ctx, written);
     js_free(ctx, attributes);
     return bytes;
@@ -116,16 +161,17 @@ static uint8_t *compiled_make(const BunString *url, const BunString *source, uin
     if (!ctx)
         abort();
     JSValue text = lk_from_bun(ctx, source);
-    JSValue file = lk_from_bun(ctx, url);
+    JSValue file = JS_IsException(text) ? JS_EXCEPTION : lk_from_bun(ctx, url);
     size_t length;
-    const char *code = JS_ToCStringLen(ctx, &length, text);
-    const char *name = JS_ToCString(ctx, file);
+    const char *code = JS_IsException(file) ? NULL : JS_ToCStringLen(ctx, &length, text);
+    const char *name = code ? JS_ToCString(ctx, file) : NULL;
+    CompiledText measured;
     uint8_t *bytes = NULL;
-    if (code && name) {
+    if (name && compiled_measure(ctx, text, &measured)) {
         int type = kind == COMPILED_MODULE ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
         JSValue compiled = JS_Eval(ctx, code, length, name, type | JS_EVAL_FLAG_COMPILE_ONLY);
         if (!JS_IsException(compiled))
-            bytes = compiled_write(ctx, compiled, kind, size);
+            bytes = compiled_write(ctx, compiled, kind, measured, size);
         JS_FreeValue(ctx, compiled);
     }
     JS_FreeCString(ctx, name);
@@ -150,18 +196,25 @@ static bool compiled_give(uint8_t *made, size_t size, uint8_t **bytes, size_t *l
 bool generateCachedModuleByteCodeFromSourceCode(const BunString *url, const BunString *source, uint32_t depth, bool optimize, uint8_t **bytes, size_t *length, void **handle, void *external_strings)
 {
     size_t size = 0;
-    return compiled_give(compiled_make(url, source, COMPILED_MODULE, &size), size, bytes, length, handle);
+    uint8_t *made = compiled_make(url, source, COMPILED_MODULE, &size);
+    return compiled_give(made, size, bytes, length, handle);
 }
 
 bool generateCachedCommonJSProgramByteCodeFromSourceCode(const BunString *url, const BunString *source, uint32_t depth, bool optimize, uint8_t **bytes, size_t *length, void **handle, void *external_strings)
 {
     size_t size = 0;
-    return compiled_give(compiled_make(url, source, COMPILED_SCRIPT, &size), size, bytes, length, handle);
+    uint8_t *made = compiled_make(url, source, COMPILED_SCRIPT, &size);
+    return compiled_give(made, size, bytes, length, handle);
 }
 
 void CachedBytecode__deref(void *handle)
 {
     free(handle);
+}
+
+static void compiled_throw_damaged(JSContext *ctx)
+{
+    JS_ThrowSyntaxError(ctx, "The bytecode of this program is damaged");
 }
 
 static bool compiled_open(JSContext *ctx, const uint8_t *bytes, size_t length, uint32_t kind, CompiledHeader *header)
@@ -175,8 +228,30 @@ static bool compiled_open(JSContext *ctx, const uint8_t *bytes, size_t length, u
         if (header->magic == COMPILED_MAGIC && header->kind == kind && header->attributes_length <= length - sizeof(*header))
             return true;
     }
-    JS_ThrowSyntaxError(ctx, "The bytecode of this program is damaged");
+    compiled_throw_damaged(ctx);
     return false;
+}
+
+bool lk_compiled_fits(JSContext *ctx, const uint8_t *bytes, size_t length, const BunString *text, bool compares_text)
+{
+    CompiledHeader header;
+    if (!text || length < sizeof(header))
+        return true;
+    memcpy(&header, bytes, sizeof(header));
+    if (header.magic != COMPILED_MAGIC)
+        return true;
+    return header.engine == compiled_engine() && (!compares_text || compiled_made_from(ctx, header.source, text));
+}
+
+void lk_compiled_rename(JSContext *ctx, JSFunctionBytecode *bytecode, JSAtom from, JSAtom to)
+{
+    if (bytecode->filename != from)
+        return;
+    JS_FreeAtom(ctx, bytecode->filename);
+    bytecode->filename = JS_DupAtom(ctx, to);
+    for (int i = 0; i < bytecode->cpool_count; i++)
+        if (JS_VALUE_GET_TAG(bytecode->cpool[i]) == JS_TAG_FUNCTION_BYTECODE)
+            lk_compiled_rename(ctx, JS_VALUE_GET_PTR(bytecode->cpool[i]), from, to);
 }
 
 static bool compiled_restore_attributes(JSContext *ctx, JSModuleDef *definition, const uint8_t *bytes, size_t length)
@@ -189,8 +264,8 @@ static bool compiled_restore_attributes(JSContext *ctx, JSModuleDef *definition,
     bool succeeded = true;
     for (int i = 0; succeeded && i < definition->req_module_entries_count; i++) {
         JSValue attributes = JS_GetPropertyUint32(ctx, list, i);
-        succeeded = !JS_IsException(attributes);
-        if (JS_IsObject(attributes))
+        succeeded = !JS_IsException(attributes) && (!JS_IsObject(attributes) || JS_SetPrototype(ctx, attributes, JS_NULL) >= 0);
+        if (succeeded && JS_IsObject(attributes))
             set_value(ctx, &definition->req_module_entries[i].attributes, attributes);
         else
             JS_FreeValue(ctx, attributes);
@@ -209,6 +284,11 @@ JSModuleDef *lk_compiled_module(JSContext *ctx, const uint8_t *bytes, size_t len
     JSValue read = JS_ReadObject(ctx, code, bytes + length - code, JS_READ_OBJ_BYTECODE);
     if (JS_IsException(read))
         return NULL;
+    if (JS_VALUE_GET_TAG(read) != JS_TAG_MODULE) {
+        JS_FreeValue(ctx, read);
+        compiled_throw_damaged(ctx);
+        return NULL;
+    }
     JSModuleDef *definition = JS_VALUE_GET_PTR(read);
     if (compiled_restore_attributes(ctx, definition, attributes, header.attributes_length)) {
         definition->resolved = true;
@@ -220,11 +300,30 @@ JSModuleDef *lk_compiled_module(JSContext *ctx, const uint8_t *bytes, size_t len
     return NULL;
 }
 
-JSValue lk_compiled_script(JSContext *ctx, const uint8_t *bytes, size_t length)
+JSValue lk_compiled_script(JSContext *ctx, const uint8_t *bytes, size_t length, JSValueConst name)
 {
     CompiledHeader header;
     if (!compiled_open(ctx, bytes, length, COMPILED_SCRIPT, &header))
         return JS_EXCEPTION;
     JSValue read = JS_ReadObject(ctx, bytes + sizeof(header), length - sizeof(header), JS_READ_OBJ_BYTECODE);
-    return JS_IsException(read) ? read : JS_EvalFunction(ctx, read);
+    if (JS_IsException(read))
+        return read;
+    if (JS_VALUE_GET_TAG(read) != JS_TAG_FUNCTION_BYTECODE) {
+        if (JS_VALUE_GET_TAG(read) == JS_TAG_MODULE)
+            js_free_module_def(ctx, JS_VALUE_GET_PTR(read));
+        JS_FreeValue(ctx, read);
+        compiled_throw_damaged(ctx);
+        return JS_EXCEPTION;
+    }
+    JSAtom renamed = JS_ValueToAtom(ctx, name);
+    if (renamed == JS_ATOM_NULL) {
+        JS_FreeValue(ctx, read);
+        return JS_EXCEPTION;
+    }
+    JSFunctionBytecode *script = JS_VALUE_GET_PTR(read);
+    JSAtom compiled_as = JS_DupAtom(ctx, script->filename);
+    lk_compiled_rename(ctx, script, compiled_as, renamed);
+    JS_FreeAtom(ctx, compiled_as);
+    JS_FreeAtom(ctx, renamed);
+    return JS_EvalFunction(ctx, read);
 }

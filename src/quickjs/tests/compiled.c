@@ -6,7 +6,12 @@
     { "holds no source text", holds_no_source_text }, \
     { "refuses the bytes of another engine", refuses_the_bytes_of_another_engine }, \
     { "says no to a syntax error", says_no_to_a_syntax_error }, \
-    { "reads wide text", reads_wide_text },
+    { "reads wide text", reads_wide_text },                         \
+    { "reads no attributes from a prototype", reads_no_attributes_from_a_prototype }, \
+    { "refuses bytes of the other kind", refuses_bytes_of_the_other_kind }, \
+    { "names a CommonJS file as it is loaded", names_a_commonjs_file_as_it_is_loaded }, \
+    { "runs the text in place of bytes that do not fit", runs_the_text_in_place_of_bytes_that_do_not_fit }, \
+    { "compares the text however it is stored", compares_the_text_however_it_is_stored },
 
 static void everything_runs_from_bytecode(void);
 static void keeps_the_attributes_of_an_import(void);
@@ -15,29 +20,39 @@ static void holds_no_source_text(void);
 static void refuses_the_bytes_of_another_engine(void);
 static void says_no_to_a_syntax_error(void);
 static void reads_wide_text(void);
+static void reads_no_attributes_from_a_prototype(void);
+static void refuses_bytes_of_the_other_kind(void);
+static void names_a_commonjs_file_as_it_is_loaded(void);
+static void runs_the_text_in_place_of_bytes_that_do_not_fit(void);
+static void compares_the_text_however_it_is_stored(void);
 
 #include "module.c"
 
 typedef struct Made {
     uint8_t *bytes;
     size_t length;
+    const char *name;
 } Made;
 
 static Made make(const char *name, const char *text, bool is_module)
 {
     BunString url = bun(name);
     BunString source = owned(text);
-    Made made = { 0 };
+    Made made = { .name = name };
     void *handle = NULL;
     bool succeeded = (is_module ? generateCachedModuleByteCodeFromSourceCode : generateCachedCommonJSProgramByteCodeFromSourceCode)(&url, &source, UINT32_MAX, false, &made.bytes, &made.length, &handle, NULL);
     CHECK(succeeded == (made.bytes != NULL) && handle == made.bytes);
+    CHECK(!made.bytes || made.length > sizeof(CompiledHeader));
     module_string_free(&source);
     return made;
 }
 
 static LkValue run(const Made *made)
 {
-    return lk_own(ctx, lk_compiled_script(ctx, made->bytes, made->length));
+    JSValue name = JS_NewString(ctx, made->name);
+    LkValue result = lk_own(ctx, lk_compiled_script(ctx, made->bytes, made->length, name));
+    JS_FreeValue(ctx, name);
+    return result;
 }
 
 static void everything_runs_from_bytecode(void)
@@ -108,4 +123,180 @@ static void reads_wide_text(void)
     give("compiledText", run(&made));
     CHECK(holds("compiledText === 'caf\\u00e9 \\u20ac \\u{1f600}'"));
     free(made.bytes);
+}
+
+static void reads_no_attributes_from_a_prototype(void)
+{
+    reset();
+    file("/compiled/data.js", ESM, "import text from './text.js' with { type: 'text' }; import plain from './plain.js'; globalThis.compiledTypes = [text, typeof plain]");
+    file("/compiled/text.js", ESM, "export default function () {}");
+    file("/compiled/plain.js", ESM, "export default function () {}");
+    js("Array.prototype[1] = { type: 'text' }");
+    load("/compiled/data.js");
+    js("delete Array.prototype[1]");
+    CHECK(holds("compiledTypes[0] === 'export default function () {}' && compiledTypes[1] === 'function'"));
+
+    reset();
+    file("/compiled/other.js", ESM, "import plain from './untyped.js' with { other: 'yes' }; globalThis.compiledOther = typeof plain");
+    file("/compiled/untyped.js", ESM, "export default function () {}");
+    js("Object.prototype.type = 'text'");
+    load("/compiled/other.js");
+    js("delete Object.prototype.type");
+    CHECK(holds("compiledOther === 'function'"));
+}
+
+static int definitions(void)
+{
+    int count = 0;
+    struct list_head *el;
+    list_for_each(el, &ctx->loaded_modules)
+        count++;
+    return count;
+}
+
+static void refuses_bytes_of_the_other_kind(void)
+{
+    reset();
+    Made script = make("/app/kind.js", "1 + 1", false);
+    Made module = make("/app/kind.js", "export default 1", true);
+    int before = definitions();
+
+    ((CompiledHeader *)script.bytes)->kind = COMPILED_MODULE;
+    CHECK(lk_compiled_module(ctx, script.bytes, script.length) == NULL && threw("SyntaxError"));
+    CHECK(holds("thrown.message === 'The bytecode of this program is damaged'"));
+
+    ((CompiledHeader *)module.bytes)->kind = COMPILED_SCRIPT;
+    CHECK(run(&module) == LK_EMPTY && threw("SyntaxError"));
+    CHECK(holds("thrown.message === 'The bytecode of this program is damaged'"));
+    CHECK(definitions() == before);
+
+    free(script.bytes);
+    free(module.bytes);
+}
+
+static void names_a_commonjs_file_as_it_is_loaded(void)
+{
+    reset();
+    keeps_no_text = true;
+    file("/app/lib/main.js", CJS, "function nested() { return new Error('here').stack }\nexports.nested = nested();\nexports.top = new Error('here').stack;\nexports.load = () => import('./neighbour.js');");
+    file("/app/lib/neighbour.js", ESM, "export const here = 'next to it'");
+    require_from("/app/lib/x.js");
+    CHECK(holds("(() => { globalThis.main = require('./main.js'); return main.top.includes('/app/lib/main.js:') && main.nested.split('\\n')[0].includes('/app/lib/main.js:') })()"));
+    CHECK(holds("!main.top.includes('elsewhere') && !main.nested.includes('elsewhere')"));
+    js("keep(main.load())");
+    jobs();
+    CHECK(holds("error === undefined && ns.here === 'next to it'"));
+    keeps_no_text = false;
+}
+
+static void make_for_another_engine(ModuleResolvedSource *value)
+{
+    ((CompiledHeader *)value->bytecode.bytes)->engine ^= 1;
+}
+
+static uint8_t *lent_bytecode;
+
+static void lend_bytecode(ModuleResolvedSource *value)
+{
+    value->bytecode.owned = false;
+    lent_bytecode = value->bytecode.bytes;
+}
+
+static void load_both(const char *esm, const char *commonjs)
+{
+    reset();
+    file("/app/esm.js", ESM, esm);
+    file("/app/common.js", CJS, commonjs);
+    load("/app/esm.js");
+    require_from("/app/x.js");
+}
+
+static void runs_the_text_in_place_of_bytes_that_do_not_fit(void)
+{
+    const char *esm = "globalThis.ranModule = ['new \xc3\xa9', String(() => 'text')]; export {}";
+    const char *commonjs = "exports.ran = ['new \xc3\xa9', String(() => 'text')];";
+    const char *both_new = "ranModule[0] === 'new \\u00e9' && require('./common.js').ran[0] === 'new \\u00e9'";
+    int before = given_as_bytecode;
+    keeps_every_text = true;
+
+    load_both(esm, commonjs);
+    CHECK(holds(both_new));
+    CHECK(holds("ranModule[1].includes('[bytecode]') || ranModule[1] === \"() => 'text'\""));
+
+    changes_bytecode = make_for_another_engine;
+    load_both(esm, commonjs);
+    CHECK(holds("error === undefined"));
+    CHECK(holds(both_new));
+    changes_bytecode = NULL;
+
+    compiled_from = "globalThis.ranModule = ['old']; export {}";
+    reset();
+    file("/app/esm.js", ESM, esm);
+    load("/app/esm.js");
+    CHECK(holds("ranModule[0] === 'new \\u00e9'"));
+    compiled_from = "(function (exports) { exports.ran = ['old'] })";
+    file("/app/common.js", CJS, commonjs);
+    require_from("/app/x.js");
+    CHECK(holds("require('./common.js').ran[0] === 'new \\u00e9'"));
+
+    changes_bytecode = lend_bytecode;
+    compiled_from = "globalThis.ranModule = ['old']; export {}";
+    reset();
+    file("/app/esm.js", ESM, esm);
+    load("/app/esm.js");
+    CHECK(holds("ranModule[0] === 'old'"));
+    free(lent_bytecode);
+    compiled_from = "(function (exports) { exports.ran = ['old'] })";
+    file("/app/common.js", CJS, commonjs);
+    require_from("/app/x.js");
+    CHECK(holds("require('./common.js').ran[0] === 'old'"));
+    free(lent_bytecode);
+    changes_bytecode = NULL;
+    compiled_from = NULL;
+    keeps_every_text = false;
+    CHECK(given_as_bytecode == before + 8);
+
+    keeps_no_text = true;
+    changes_bytecode = make_for_another_engine;
+    reset();
+    file("/app/esm.js", ESM, esm);
+    load("/app/esm.js");
+    CHECK(holds("error.message === 'This program was compiled for another version of the JavaScript engine'"));
+    file("/app/common.js", CJS, commonjs);
+    require_from("/app/x.js");
+    CHECK(holds("(() => { try { require('./common.js') } catch (e) { return e.message.includes('another version') } })()"));
+    changes_bytecode = NULL;
+    keeps_no_text = false;
+}
+
+static bool fits(const Made *made, JSValue text)
+{
+    BunString string = lk_to_bun(ctx, text);
+    JS_FreeValue(ctx, text);
+    bool result = lk_compiled_fits(ctx, made->bytes, made->length, &string, true);
+    module_string_free(&string);
+    return result;
+}
+
+static JSValue one_character_for_each_byte(const char *text)
+{
+    return lk_new_latin1(ctx, (const uint8_t *)text, strlen(text));
+}
+
+static void compares_the_text_however_it_is_stored(void)
+{
+    static const uint16_t units[] = { '1', ' ', '+', ' ', '1' };
+    Made narrow = make("/app/narrow.js", "1 + 1", false);
+    CHECK(fits(&narrow, one_character_for_each_byte("1 + 1")));
+    CHECK(fits(&narrow, lk_new_utf16(ctx, units, countof(units))));
+    CHECK(!fits(&narrow, one_character_for_each_byte("1 + 2")));
+    CHECK(!fits(&narrow, one_character_for_each_byte("1 + 1 ")));
+    free(narrow.bytes);
+
+    Made wide = make("/app/wide.js", "'\xc3\xa9 \xe2\x82\xac'", false);
+    CHECK(fits(&wide, JS_NewString(ctx, "'\xc3\xa9 \xe2\x82\xac'")));
+    CHECK(fits(&wide, one_character_for_each_byte("'\xc3\xa9 \xe2\x82\xac'")));
+    CHECK(!fits(&wide, one_character_for_each_byte("'\xc3\xa8 \xe2\x82\xac'")));
+    CHECK(!JS_HasException(ctx));
+    free(wide.bytes);
 }

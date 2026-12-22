@@ -419,6 +419,12 @@ static int given_as_bytecode;
 
 static bool keeps_no_text;
 
+static bool keeps_every_text;
+
+static const char *compiled_from;
+
+static void (*changes_bytecode)(ModuleResolvedSource *value);
+
 /// A CommonJS file keeps its text too: `module._compile` and a changed `Module.wrapper` ask for it.
 static void give_bytecode(ModuleSourceResult *result)
 {
@@ -427,14 +433,19 @@ static void give_bytecode(ModuleSourceResult *result)
         return;
     BunString url = bun("/compiled/elsewhere.js");
     void *handle;
+    BunString older = compiled_from ? owned(compiled_from) : (BunString){ .tag = LK_BUN_STRING_DEAD };
+    const BunString *text = compiled_from ? &older : &value->source_code;
     bool made = value->is_commonjs_module
-        ? generateCachedCommonJSProgramByteCodeFromSourceCode(&url, &value->source_code, UINT32_MAX, false, &value->bytecode.bytes, &value->bytecode.length, &handle, NULL)
-        : generateCachedModuleByteCodeFromSourceCode(&url, &value->source_code, UINT32_MAX, false, &value->bytecode.bytes, &value->bytecode.length, &handle, NULL);
+        ? generateCachedCommonJSProgramByteCodeFromSourceCode(&url, text, UINT32_MAX, false, &value->bytecode.bytes, &value->bytecode.length, &handle, NULL)
+        : generateCachedModuleByteCodeFromSourceCode(&url, text, UINT32_MAX, false, &value->bytecode.bytes, &value->bytecode.length, &handle, NULL);
+    module_string_free(&older);
     if (!made)
         return;
     given_as_bytecode++;
     value->bytecode.owned = true;
-    if (!value->is_commonjs_module || keeps_no_text)
+    if (changes_bytecode)
+        changes_bytecode(value);
+    if (keeps_no_text || (!value->is_commonjs_module && !keeps_every_text))
         module_string_free(&value->source_code);
 }
 #endif
