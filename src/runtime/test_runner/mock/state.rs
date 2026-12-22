@@ -154,7 +154,7 @@ impl Mock {
         let realm = realm::of(global)?;
         let state = MockState { traits: Cell::new(if is_vitest { VITEST } else { 0 }), ..MockState::default() };
         let mock = Mock(state.to_js(global));
-        mock.set_name_field(global, Some(string(global, "mockedFunction")?));
+        mock.set_name_field(global, Some(global.common_strings().mocked_function()));
         let function = engine::create_function(global, mock.0)?;
         mock.set_function_field(global, Some(function));
         if realm::preload_may_be_running(realm) && crate::test_runner::module_mock::JSMock__isInPreload(global) {

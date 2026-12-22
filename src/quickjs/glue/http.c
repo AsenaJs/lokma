@@ -82,6 +82,10 @@ static const HttpText http_common_strings[] = {
     HTTP_TEXT("unix"),
     HTTP_TEXT("verbose"),
     HTTP_TEXT("basic"),
+    HTTP_TEXT("mockedFunction"),
+    HTTP_TEXT("return"),
+    HTTP_TEXT("throw"),
+    HTTP_TEXT("incomplete"),
 };
 
 static const HttpText http_cache_modes[] = {

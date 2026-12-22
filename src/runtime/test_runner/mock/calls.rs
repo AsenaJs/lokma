@@ -23,27 +23,27 @@ pub(super) enum ResultType {
 }
 
 impl ResultType {
-    pub(super) fn name(self) -> &'static str {
+    pub(super) fn text(self, global: &JSGlobalObject) -> JSValue {
+        let texts = global.common_strings();
         match self {
-            ResultType::Return => "return",
-            ResultType::Throw => "throw",
-            ResultType::Incomplete => "incomplete",
+            ResultType::Return => texts.mock_result_return(),
+            ResultType::Throw => texts.mock_result_throw(),
+            ResultType::Incomplete => texts.mock_result_incomplete(),
         }
     }
 }
 
 /// An entry of `mock.results` or of `mock.settledResults`.
-pub(super) fn create_result(global: &JSGlobalObject, kind: &'static str, value: JSValue) -> JsResult<JSValue> {
+pub(super) fn create_result(global: &JSGlobalObject, kind: JSValue, value: JSValue) -> JSValue {
     let result = JSValue::create_empty_object(global, 2);
-    result.put(global, b"type", string(global, kind)?);
+    result.put(global, b"type", kind);
     result.put(global, b"value", value);
-    Ok(result)
+    result
 }
 
-fn complete_result(global: &JSGlobalObject, result: JSValue, kind: ResultType, value: JSValue) -> JsResult<()> {
-    result.put(global, b"type", string(global, kind.name())?);
+fn complete_result(global: &JSGlobalObject, result: JSValue, kind: ResultType, value: JSValue) {
+    result.put(global, b"type", kind.text(global));
     result.put(global, b"value", value);
-    Ok(())
 }
 
 /// The other kinds cannot throw and cannot observe their own "incomplete" result, so their final result is
@@ -195,7 +195,7 @@ fn record_outcome(
 ) -> JsResult<JSValue> {
     match body() {
         Ok((returned, recorded)) => {
-            complete_result(global, result, ResultType::Return, recorded)?;
+            complete_result(global, result, ResultType::Return, recorded);
             Ok(returned)
         }
         Err(JsError::Terminated) => Err(JsError::Terminated),
@@ -203,7 +203,7 @@ fn record_outcome(
             let exception = global.take_exception(error);
             if !exception.is_termination_exception() {
                 let thrown = exception.to_error().unwrap_or(JSValue::UNDEFINED);
-                complete_result(global, result, ResultType::Throw, thrown)?;
+                complete_result(global, result, ResultType::Throw, thrown);
             }
             Err(global.throw_value(exception))
         }
@@ -228,7 +228,7 @@ pub(super) fn call(global: &JSGlobalObject, mock: Mock, this_value: JSValue, arg
     }
 
     let kind = if pending.is_some() { ResultType::Incomplete } else { ResultType::Return };
-    let result = create_result(global, kind.name(), returned)?;
+    let result = create_result(global, kind.text(global), returned);
     let invocation = Invocation {
         arguments: recorded_arguments,
         this_value,
@@ -284,7 +284,7 @@ pub(super) fn construct(
         None => create_from_new_target(global, new_target)?,
     };
 
-    let result = create_result(global, ResultType::Incomplete.name(), JSValue::UNDEFINED)?;
+    let result = create_result(global, ResultType::Incomplete.text(global), JSValue::UNDEFINED);
     let invocation = Invocation {
         arguments: recorded_arguments,
         this_value,

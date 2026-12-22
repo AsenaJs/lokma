@@ -483,23 +483,24 @@ fn settled(global: &JSGlobalObject, result: JSValue) -> JsResult<JSValue> {
         if !kind.is_string_literal() {
             return Ok(false);
         }
-        kind.is_strict_equal(string(global, wanted.name())?, global)
+        kind.is_strict_equal(wanted.text(global), global)
     };
+    let incomplete = || create_result(global, ResultType::Incomplete.text(global), JSValue::UNDEFINED);
+    let fulfilled = |value| Ok(create_result(global, string(global, "fulfilled")?, value));
+    let rejected = |value| Ok(create_result(global, string(global, "rejected")?, value));
     if did(ResultType::Throw)? {
-        return create_result(global, "rejected", value);
+        return rejected(value);
     }
     if !did(ResultType::Return)? {
-        return create_result(global, ResultType::Incomplete.name(), JSValue::UNDEFINED);
+        return Ok(incomplete());
     }
     let Some(promise) = value.as_any_promise() else {
-        return create_result(global, "fulfilled", value);
+        return fulfilled(value);
     };
     match promise.status() {
-        bun_jsc::PromiseStatus::Pending => {
-            create_result(global, ResultType::Incomplete.name(), JSValue::UNDEFINED)
-        }
-        bun_jsc::PromiseStatus::Fulfilled => create_result(global, "fulfilled", engine::promise_result(global, value)),
-        bun_jsc::PromiseStatus::Rejected => create_result(global, "rejected", engine::promise_result(global, value)),
+        bun_jsc::PromiseStatus::Pending => Ok(incomplete()),
+        bun_jsc::PromiseStatus::Fulfilled => fulfilled(engine::promise_result(global, value)),
+        bun_jsc::PromiseStatus::Rejected => rejected(engine::promise_result(global, value)),
     }
 }
 
