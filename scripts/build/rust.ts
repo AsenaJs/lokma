@@ -452,12 +452,12 @@ export function cargoBuildInvocation(cfg: Config): CargoInvocation {
   // of reading them from `BUN_CODEGEN_DIR` at runtime. Mirrors Zig
   // `BunBuildOptions.shouldEmbedCode() = optimize != .Debug or codegen_embed`.
   // Debug builds skip it for faster iteration (and the dir always exists
-  // locally); anything else needs it for the binary to be portable across
+  // locally), except with quickjs-ng; anything else needs it for the binary to be portable across
   // machines — without it `bun_runtime::bake`/`bun_resolver::node_fallbacks`
   // panic with `Failed to load '<build-machine-path>/codegen/...'` when a CI
   // test runner runs an artifact built on a different agent.
   rustflags.push("--check-cfg=cfg(bun_codegen_embed)");
-  if (!cfg.debug) {
+  if (!cfg.debug || cfg.engine === "quickjs") {
     rustflags.push("--cfg=bun_codegen_embed");
   }
   // `socket_fault_injection`: usockets bsd_* fault-injection hooks compiled
