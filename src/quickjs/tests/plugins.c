@@ -35,6 +35,43 @@ uint32_t lk_module_path_length(JSContext *realm, JSValueConst key)
     return path_length;
 }
 
+/// A mock of these tests is an object with `mocked`.
+bool lk_module_mock_is(JSContext *realm, JSValueConst value)
+{
+    give("maybe", lk_peek(value));
+    bool is_mock = holds("typeof maybe === 'object' && maybe !== null && 'mocked' in maybe");
+    js("delete globalThis.maybe");
+    return is_mock;
+}
+
+JSValue lk_module_mock_answer(JSContext *realm, JSValueConst mock, bool is_import)
+{
+    return JS_GetPropertyStr(realm, mock, is_import ? "mocked" : "required");
+}
+
+JSValue lk_module_mock_original_builtin(JSContext *realm, JSValueConst key)
+{
+    give("asked", lk_peek(key));
+    LkValue answer = js("asked === 'node:fs?actual' ? { original: true } : undefined");
+    js("delete globalThis.asked");
+    return answer == LK_UNDEFINED ? JS_UNINITIALIZED : lk_dup(answer);
+}
+
+JSValue lk_module_mock_join(JSContext *realm, JSValueConst from, JSValueConst specifier)
+{
+    give("specifier", lk_peek(specifier));
+    LkValue path = js("specifier.replace('./', '/app/')");
+    js("delete globalThis.specifier");
+    return lk_dup(path);
+}
+
+static int mocks_cleared;
+
+void lk_module_mock_clear(JSContext *realm)
+{
+    mocks_cleared++;
+}
+
 /// The rule of src/jsc/ModuleLoader.rs, for the 8-bit keys of these tests.
 int32_t Bun__onLoadNamespaceLength(const BunString *key)
 {
@@ -428,6 +465,37 @@ static void finds_virtual_modules_by_name(void)
     end();
 }
 
+static bool load_mock(const char *key, bool is_import)
+{
+    BunString name = text(key);
+    bool is_mock = false;
+    JSValue answer = lk_plugin_load(ctx, &name, NULL, is_import, &is_mock);
+    give("answer", JS_IsUninitialized(answer) ? LK_UNDEFINED : lk_own(ctx, answer));
+    return is_mock;
+}
+
+static void leaves_mocks_to_their_unit(void)
+{
+    begin();
+    CHECK(JS_IsUndefined(lk_plugins_virtual_modules(ctx, false)));
+    CHECK(plugin("build.onLoad({ filter: /\\.ts$/ }, ({ path }) => ({ contents: path }))"));
+    give("modules", lk_own(ctx, lk_plugins_virtual_modules(ctx, true)));
+    js("modules['/app/a.ts'] = { mocked: { a: 1 }, required: { a: 2 } }; delete globalThis.modules");
+    CHECK(load_mock("/app/a.ts", true) && holds("answer.a === 1"));
+    CHECK(load_mock("/app/a.ts", false) && holds("answer.a === 2"));
+    CHECK(!load_mock("/app/a.ts?actual", true) && holds("answer.contents === '/app/a.ts'"));
+    CHECK(!load_mock("/app/a.ts?x&actual&actual", true) && holds("answer === undefined"));
+    CHECK(load_mock("node:fs?actual", true) && holds("answer.original"));
+    CHECK(resolves("/app/a.ts?query", "/app/a.ts") && resolves("/app/a.ts?actual", NULL));
+    CHECK(resolves("./a.ts", NULL));
+    lk_plugins_look_up_relative_names(ctx);
+    CHECK(resolves("./a.ts", "/app/a.ts") && resolves("./b.ts", NULL) && resolves("a.ts", NULL));
+    int before = mocks_cleared;
+    js("Bun.plugin.clearAll()");
+    CHECK(mocks_cleared == before + 1 && resolves("/app/a.ts", NULL));
+    end();
+}
+
 static bool spells(const char *path, const char *expected)
 {
     give("path", lk_own(ctx, JS_NewString(ctx, path)));
@@ -593,6 +661,7 @@ RUN_TESTS(
     { "what was asked survives clearAll", what_was_asked_survives_clear_all },
     { "runs virtual modules", runs_virtual_modules },
     { "finds virtual modules by name", finds_virtual_modules_by_name },
+    { "leaves mocks to their unit", leaves_mocks_to_their_unit },
     { "spells paths as Windows does", spells_paths_as_windows_does },
     { "asks onResolve", asks_on_resolve },
     { "a request of a callback is its own", a_request_of_a_callback_is_its_own },

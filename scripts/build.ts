@@ -466,6 +466,7 @@ const configFlags: { [K in keyof Required<PartialConfig>]: ConfigFlagKind<NonNul
   executeOnlyStart: "boolean",
   socketFaultInjection: "boolean",
   codeGenerationFromStrings: "boolean",
+  codeTools: "boolean",
   webAssembly: "boolean",
   shadowRealm: "boolean",
   ffi: "boolean",

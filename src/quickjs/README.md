@@ -132,13 +132,28 @@ ReadableStream, WritableStream and TransformStream are JavaScript, `src/js/inter
 | `writable`, `transform`, `strategies` | The other classes                                                                                |
 | `text`                                | `textStream()` of a body                                                                         |
 | `node`                                | `$webStreamClosedPromise`, `$webStreamControllerError`                                           |
+| `native`                              | Streams over the sources of Rust: a Blob, a file or a pipe, the bytes of a body                  |
+| `direct`, `iterable`                  | `type: "direct"`, and the direct stream that a body makes of an async iterable                   |
+| `consumers`                           | `text()`, `json()`, `bytes()`, `blob()` and `Bun.readableStreamTo*`                              |
+| `sink`                                | The pump from a stream into a sink of Rust, and direct streams that write to one                 |
+| `entry`                               | The functions that `glue/streams_bun.c` calls                                                    |
 
 - A public object has an internal part, and the algorithms know only internal parts: `readableBrand.of(value)` gives it, `stream.facade` is the way back and makes the public object at the first use. A stream that no program sees has none.
 - A controller calls an object with `pull` and `cancel` (`SourceAlgorithms`), `write`, `close` and `abort` (`SinkAlgorithms`) or `transform`, `flush` and `cancel` (`TransformAlgorithms`). A new kind of source is a new class with these methods, `createStream` makes a stream of it.
-- A stream that starts at its first use has a `lazySource`. `isLockedWithoutReader` is the lock of native code that reads without a reader. `bodyFacts` are those of Rust.
+- A stream that starts at its first use has a `lazySource`. `isLockedWithoutReader` is the lock of native code that reads without a reader. `bodyFacts` are those of Rust. A stream that fails drops it: the consumers of a direct stream that failed before anyone read it reject with its error, the stock bun leaves them pending.
 - `lk_streams_export(ctx, "internal:webstreams/readable", "readableBrand")` gives C what a module exports.
 
-`bun src/quickjs/tests/streams/run.ts` runs the web platform tests of `test/js/third_party/wpt-streams` in the engine, compares what a program sees of the classes with the bun that runs the script, and runs the tests of `tests/streams/own`.
+Bun's layer is `glue/streams_bun.c` and the modules from `native` on.
+
+- Rust asks often whether a value is a stream, is disturbed or locked, and which source it has. C answers by reading the fields of the internal part, no script runs and nothing can throw. It finds the internal part by the private name that `readable.ts` hands over when it is loaded, and the fields by their names: `STREAMS_BUN_NAMES` has to follow a change in `Readable`.
+- What changes a stream is a call of `entry.ts`.
+- `stream.native` is the source of Rust, `stream.lazySource` the same object until it is started. While it is unstarted, `text()` and the others call the source itself: no reader, no chunk, no controller.
+- `stream.taker` tells who has a stream for good: a body that was consumed, or a `Readable` of node:stream.
+- A sink of Rust has its pump or its direct source in the field `source`. `onReady` and `onClose` go there.
+- `STREAMS_BUN_FIELD` counts the fields of a generated class as `internalFields` in the `.bind.ts` lists them.
+
+`bun src/quickjs/tests/streams/run.ts` runs the web platform tests of `test/js/third_party/wpt-streams` in the engine, compares what a program sees of the classes, the consumers and the direct streams with the bun that runs the script, and runs the tests of `tests/streams/own`. The sources and sinks of Rust are objects of JavaScript there (`tests/streams/native.h`).
+
 ## Plugins of the bundler
 
 `glue/bundler_plugin.c` is the native side of src/js/builtins/BundlerPlugin.ts, for `Bun.build()`, `Bun.serve()` and Bake.
@@ -176,6 +191,24 @@ The engine writes to an ordinary property without asking the class of the object
 - An `onLoad()` callback may give a promise. The import then gets a promise of ours, which asks the callbacks that are left if that one gives nothing.
 - `lk_plugins_resolve_statement` tells `onResolve()` whether an `import` statement or `import()` asks. The loader sets it around the resolver.
 - `build.module()` for a loaded name evicts the importers only in `bun test`, as in Bun.
+
+## Module mocks
+
+`glue/module_mock.c` has `mock.module()`, and the functions of `vi` and `jest` that mock modules. A mock is registered with the virtual modules of `glue/plugins.c`, under the key that the loader has for the module.
+
+- A module that is not loaded is made from what the factory returns. A name that the factory left out is `undefined` for the importer, not an error, also through `export *` and `export { name } from`. The mock and its namespace do not get the name: while the importer is linked, its request points at a second module that only has the names that were left out.
+- A module that is loaded is patched in place: the variables behind its exports get new values, `module.exports` is replaced. The mock keeps what it has overwritten. A name that a real module does not export cannot be added.
+- Under `bun test` an `export * as name` gets one variable that every importer shares, set when its module is linked: that is what a mock can write to. Otherwise the engine gives each importer a variable of its own.
+- A module whose body waits at a top-level await is patched at once and again when the body has ended, which assigns over the patch. `mock.module()` returns a promise for that.
+- The `module.exports` of a CommonJS module that stands for a mock, a file in `__mocks__` or the original, is what `require()` gets, as it is.
+- A hoisted factory that fails because it reads a variable of its file without a value gets a note about hoisting in the message.
+- A module that was made from a mock takes the names of a later mock: new ones are added to it and to its namespace, and those that the later mock lacks become `undefined`. Their keys stay in `Object.keys`.
+- `require()` of a Jest mock reads no getter. The view that an import gets of it, with the value itself as `default`, is made when the first import or patch needs it. That `default` is a key of the namespace.
+- The original of a mocked module has the key with `?actual` behind it. A factory that imports or requires its own module gets that one, in `bun test` and outside of it: it runs in an async context that says which mock it belongs to. What it has imported and links to the original for that reason goes when it ends. A module that already waits for the factory is loaded a second time for it. Outside of `bun test` a `require()` of a builtin is not mocked and so not redirected.
+- The end of a mock keeps the `require.cache` entry of a CommonJS module: the file does not run again.
+- A test file that replaces or removes the mock of a preload writes into the module that the preload's mock has made. At the end of the file that module is put back under its key with what the preload's mock exports, so that what the preload has loaded follows the mocks of later files as well.
+- After a test file, `JSMock__undoModuleMocksOfTestFile` ends its mocks and forgets what has imported them. What is still loading goes as soon as it has loaded. A factory that has not settled is given up: its module and what waits for it go at once, and their promises stay pending.
+- `tests/module_mock.c` runs the real loader, plugins and mocks together, on the files of `tests/module.c`.
 
 ## Tests
 
