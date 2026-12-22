@@ -2033,7 +2033,26 @@ pub static STRING_ALLOCATION_LIMIT: AtomicUsize = AtomicUsize::new(u32::MAX as u
 
 /// Mirror of `WTF::StringImpl::MaxLength` (`INT32_MAX`), which C++ enforces
 /// with `RELEASE_ASSERT` in the `StringImplShape` constructors.
+#[cfg(not(bun_engine_quickjs))]
 pub const WTF_STRING_MAX_LENGTH: usize = i32::MAX as usize;
+
+/// Mirror of `JS_STRING_LEN_MAX`: quickjs-ng keeps the length in 30 bits.
+#[cfg(bun_engine_quickjs)]
+pub const WTF_STRING_MAX_LENGTH: usize = (1 << 30) - 1;
+
+#[cfg(test)]
+mod max_length_tests {
+    use super::{String, Tag, WTF_STRING_MAX_LENGTH};
+
+    #[test]
+    fn a_text_above_the_limit_is_dead() {
+        let limit = if cfg!(bun_engine_quickjs) { 1_073_741_823 } else { 2_147_483_647 };
+        assert_eq!(WTF_STRING_MAX_LENGTH, limit);
+        assert_eq!(String::max_length(), limit);
+        let text = String::create_external_globally_allocated_latin1(vec![0; limit + 1]);
+        assert!(text.tag == Tag::Dead);
+    }
+}
 
 // ──────────────────────────────────────────────────────────────────────────
 // move-in: printer (MOVE_DOWN ← `bun_js_printer`)

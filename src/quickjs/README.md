@@ -195,3 +195,4 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0003-stripped-source.patch` | A class or function whose source was stripped prints as `class A { [bytecode] }`, not as native code. AsenaJS and other libraries take `[native code]` for a built-in. Bytecode read with `JS_READ_OBJ_BUILTIN` keeps printing as native code, for the engine's and Bun's own modules |
 | `0004-host-backtrace.patch` | The host gets the frames of an error and of a throw, without a limit of 64. Properties that the host makes when they are read first, and that may run JavaScript. An interrupt handler may throw its own error |
 | `0005-columns.patch` | Columns count UTF-16 units from 1, as source maps do. They counted bytes, and from 0 on the first line of a file |
+| `0013-string-length.patch` | A text that would get longer than 2^30 − 1 characters is a `RangeError: Out of memory`, as in JavaScriptCore. For `a + b` it was an error that `catch` does not see |

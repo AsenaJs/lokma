@@ -11,7 +11,6 @@ JSValue json_parse(JSContext *ctx, JSValueConst value);
 #define STRING_CODE_MEMORY_ALLOCATION_FAILED 142
 #define STRING_CODE_TOO_LONG 224
 
-#define STRING_MAX_LENGTH ((size_t)INT32_MAX)
 #define STRING_NEVER_ATOM (1u << 6)
 #define STRING_SHARE_MINIMUM 256
 
@@ -135,7 +134,7 @@ static LkStringImpl *string_copy_view(LkStringView view)
 {
     if (!view.length)
         return string_empty();
-    if (view.length > STRING_MAX_LENGTH)
+    if (view.length > JS_STRING_LEN_MAX)
         return NULL;
     return lk_impl_create(view.characters, view.length, view.is_16_bit);
 }
@@ -198,7 +197,7 @@ static LkStringImpl *string_atomize(LkStringView view)
 {
     if (!view.length)
         return string_empty();
-    if (view.length > STRING_MAX_LENGTH)
+    if (view.length > JS_STRING_LEN_MAX)
         return NULL;
     if ((string_atoms.count + 1) * 4 > string_atoms.capacity * 3 && !string_atom_grow())
         return NULL;
@@ -290,7 +289,7 @@ static BunString string_bun_new(const void *characters, size_t length, bool is_1
 {
     if (!length)
         return string_bun_tag(LK_BUN_STRING_EMPTY);
-    if (length > STRING_MAX_LENGTH)
+    if (length > JS_STRING_LEN_MAX)
         return string_bun_tag(LK_BUN_STRING_DEAD);
     LkStringImpl *impl = lk_impl_create(characters, length, is_16_bit);
     return impl ? string_bun_impl(impl) : string_bun_tag(LK_BUN_STRING_OUT_OF_MEMORY);
@@ -348,7 +347,7 @@ static JSValue string_throw_code(JSContext *ctx, uint16_t code, const char *text
 
 static JSValue string_throw_too_long(JSContext *ctx)
 {
-    return string_throw_code(ctx, STRING_CODE_TOO_LONG, "Cannot create a string longer than 2147483647 characters");
+    return string_throw_code(ctx, STRING_CODE_TOO_LONG, "Cannot create a string longer than 1073741823 characters");
 }
 
 static JSValue string_new_value(JSContext *ctx, LkStringView view)
@@ -679,14 +678,14 @@ LkStringImpl *WTFStringImpl__empty(void)
 
 LkStringImpl *WTFStringImpl__tryCreateUninitialized8(size_t length)
 {
-    if (!length || length > STRING_MAX_LENGTH)
+    if (!length || length > JS_STRING_LEN_MAX)
         return length ? NULL : string_empty();
     return lk_impl_create(NULL, length, false);
 }
 
 LkStringImpl *WTFStringImpl__tryCreateUninitialized16(size_t length)
 {
-    if (!length || length > STRING_MAX_LENGTH)
+    if (!length || length > JS_STRING_LEN_MAX)
         return length ? NULL : string_empty();
     return lk_impl_create(NULL, length, true);
 }
