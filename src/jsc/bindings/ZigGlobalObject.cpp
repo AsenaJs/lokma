@@ -137,7 +137,6 @@
 #include "streams/JSReadableStreamDefaultReader.h"
 #include "JSReactElement.h"
 #include "BunMarkdownMeta.h"
-#include "JSSQLStatement.h"
 #include "sqlite/NodeSqlite.h"
 #include "JSStringDecoder.h"
 #include "ModuleGraph.h"
@@ -2896,16 +2895,6 @@ void GlobalObject::finishCreation(VM& vm)
         { OBJECT_OFFSETOF(GlobalObject, m_JSMarkdownLinkMetaStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(Markdown, Abort, void)
              init.set(Bun::MarkdownMeta::createLinkMetaStructure(init.vm, init.owner));
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSSQLStatementStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(Sqlite, Abort, void)
-             init.set(WebCore::createJSSQLStatementStructure(init.owner));
-             BUN_END_REMOVABLE_ENTRY_POINT
-         } },
-        { OBJECT_OFFSETOF(GlobalObject, m_JSSQLDatabaseStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {
-             BUN_BEGIN_REMOVABLE_ENTRY_POINT(Sqlite, Abort, void)
-             init.set(WebCore::createJSSQLDatabaseStructure(init.owner));
              BUN_END_REMOVABLE_ENTRY_POINT
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_memoryFootprintStructure), [](const LazyProperty<JSGlobalObject, Structure>::Initializer& init) {

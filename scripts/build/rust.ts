@@ -411,6 +411,8 @@ export function cargoBuildInvocation(cfg: Config): CargoInvocation {
   // the C++ `ASAN_ENABLED` macro so Global::exit() picks the same libc exit
   // path (`exit` vs `quick_exit`) that c-bindings.cpp registered Bun__onExit on.
   rustflags.push("--check-cfg=cfg(bun_asan)");
+  rustflags.push("--check-cfg=cfg(bun_dlopen_sqlite)");
+  if (!cfg.staticSqlite) rustflags.push("--cfg=bun_dlopen_sqlite");
   if (cfg.asan) {
     // Match the C/C++ side's instrumentation so cross-language stack traces
     // and shadow-memory bookkeeping agree. Nightly-only flag; the pinned

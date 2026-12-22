@@ -352,7 +352,7 @@ impl DomContext {
     }
 
     /// The graph with which a database that is being opened is closed, or 0.
-    pub(crate) fn owner_of_sqlite_database(heap: &JsHeap<'_>) -> u32 {
+    pub fn owner_of_sqlite_database(heap: &JsHeap<'_>) -> u32 {
         let context = Self::current(heap);
         if !context.is_for_module_graph() {
             return 0;

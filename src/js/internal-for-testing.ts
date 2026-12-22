@@ -87,7 +87,7 @@ export const highwayStringsForTesting: (
   byte?: number,
 ) => number = $newCppFunction("highway_strings_testing.cpp", "Bun__highwayStringsForTesting", 3);
 
-export const SQL = $cpp("JSSQLStatement.cpp", "createJSSQLStatementConstructor");
+export const SQL = [$bindgen("sqlite.bind.ts", "SQL"), [0, 0]];
 export const setSQLiteColumnNameTransform = (
   statement: InstanceType<$BunModules["bun:sqlite"]["Statement"]>,
   transform: ((name: string) => string) | null | undefined,
