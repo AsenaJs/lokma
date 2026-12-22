@@ -293,6 +293,117 @@ fn wrap_fails_past_the_limit() {
     assert!(wrap_ansi(&text, 1, options, LIMIT).unwrap().unwrap().len() > 64 * 1000);
 }
 
+const SMALL_LIMIT: usize = 64 * 1024;
+
+fn wrapped_len<T: Unit>(text: &[T], columns: usize, options: WrapOptions) -> Option<usize> {
+    match wrap_ansi(text, columns, options, SMALL_LIMIT) {
+        Ok(found) => Some(found.map_or(text.len(), |units| units.len())),
+        Err(OutOfMemory) => None,
+    }
+}
+
+fn options(hard: bool, word_wrap: bool) -> WrapOptions {
+    WrapOptions {
+        hard,
+        word_wrap,
+        trim: true,
+        ambiguous_is_narrow: true,
+    }
+}
+
+#[test]
+fn the_list_of_rows_is_bounded() {
+    let words = |count| "a ".repeat(count).into_bytes();
+    let wide_words = |count| utf16(&"\u{3042} ".repeat(count));
+    let soft = options(false, true);
+    assert_eq!(wrapped_len(&words(2048), 1, soft), Some(4095));
+    assert_eq!(wrapped_len(&words(2049), 1, soft), None);
+    assert_eq!(wrapped_len(&wide_words(2048), 2, soft), Some(4095));
+    assert_eq!(wrapped_len(&wide_words(2049), 2, soft), None);
+    assert_eq!(wrapped_len(&words(3000), 1, options(false, false)), None);
+    assert_eq!(
+        wrapped_len(&b"bb ".repeat(1500), 1, options(true, true)),
+        None
+    );
+    assert_eq!(
+        wrapped_len(&b"a".repeat(3000), 1, options(true, true)),
+        None
+    );
+    assert_eq!(
+        wrapped_len(&b"a".repeat(3000), 1, options(false, false)),
+        None
+    );
+    assert_eq!(wrapped_len(&words(2048).repeat(2), 4096, soft), Some(8191));
+    let lines = b"a a\n".repeat(3000);
+    assert_eq!(wrapped_len(&lines, 1, soft), Some(12000));
+}
+
+#[test]
+fn one_row_is_bounded() {
+    let soft = options(false, true);
+    assert_eq!(wrapped_len(&b"a".repeat(65536), 70000, soft), Some(65536));
+    assert_eq!(wrapped_len(&b"a".repeat(65537), 70000, soft), None);
+    let wide = |count| utf16(&"\u{3042}".repeat(count));
+    assert_eq!(wrapped_len(&wide(32768), 70000, soft), Some(32768));
+    assert_eq!(wrapped_len(&wide(32769), 70000, soft), None);
+
+    let hard = options(true, true);
+    let escapes = utf16(&format!("{}{}", "\x1b[31m".repeat(6600), "a".repeat(11)));
+    assert_eq!(wrapped_len(&escapes, 10, hard), None);
+
+    let folded = |row: usize| utf16(&format!("{}\x1b[39m", "a".repeat(2 * row)));
+    assert_eq!(wrapped_len(&folded(32763), 32763, hard), Some(65532));
+    assert_eq!(wrapped_len(&folded(32764), 32764, hard), None);
+}
+
+fn slice_len<T: Unit>(text: &[T], end: f64) -> Option<usize> {
+    match slice_ansi::<T, T>(text, 0.0, end, &[], 0, false, SMALL_LIMIT) {
+        Ok(Sliced::Text(units)) => Some(units.len()),
+        Ok(_) => Some(text.len()),
+        Err(OutOfMemory) => None,
+    }
+}
+
+#[test]
+fn the_list_of_waiting_sequences_is_bounded() {
+    let around = |first: &str, sequence: &str, count, last: &str| {
+        format!("{first}{}{last}", sequence.repeat(count))
+    };
+    let link = "\x1b]8;;http://example.com\x07";
+    for (sequence, first, end) in [("\x1b[m", "a", 2.0), ("\x1b[m", "\u{3042}", 3.0)] {
+        let text = |count| utf16(&around(first, sequence, count, "b"));
+        assert_eq!(slice_len(&text(2730), end), Some(8192));
+        assert_eq!(slice_len(&text(2731), end), None);
+    }
+    let lone_terminators = |count| {
+        let mut text = b"a".to_vec();
+        text.extend(std::iter::repeat_n(0x9C, count));
+        text.push(b'b');
+        text
+    };
+    assert_eq!(slice_len(&lone_terminators(2730), 2.0), Some(2732));
+    assert_eq!(slice_len(&lone_terminators(2731), 2.0), None);
+
+    let text = |count| around("a", link, count, "b").into_bytes();
+    assert_eq!(slice_len(&text(2730), 2.0), Some(65528));
+    assert_eq!(slice_len(&text(2731), 2.0), None);
+    assert_eq!(
+        slice_len(around("a", "\x1b[m", 2731, "").as_bytes(), 2.0),
+        None
+    );
+
+    let runs = around("a", "\x1b[m", 2000, "").repeat(3);
+    assert!(slice_len(runs.as_bytes(), 4.0).is_some());
+    let before = around("a", "\x1b[m", 10000, "bcd");
+    assert!(
+        matches!(
+            slice_ansi::<u8, u8>(before.as_bytes(), 2.0, 4.0, &[], 0, false, SMALL_LIMIT),
+            Ok(Sliced::Text(_))
+        ),
+        "sequences before the range do not wait"
+    );
+}
+
 fn sliced<I: Unit, O: Unit>(
     text: &[I],
     start: f64,
