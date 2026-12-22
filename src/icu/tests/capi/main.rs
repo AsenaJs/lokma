@@ -90,6 +90,37 @@ declare! {
     ures_open(*const c_char, *const c_char, *mut Status) -> Handle;
 }
 
+/// What `bun_core` calls. The marks come from the JavaScript engine.
+mod domains {
+    use super::{Handle, Status};
+
+    unsafe extern "C" {
+        pub safe fn Bun__UIDNA__open(options: u32) -> Handle;
+        pub fn Bun__UIDNA__convert(
+            idna: Handle,
+            to_ascii: bool,
+            name: *const u16,
+            length: i32,
+            out: *mut u16,
+            capacity: i32,
+            errors: *mut u32,
+            status: *mut Status,
+        ) -> i32;
+        pub safe fn Bun__UNormalizer2__uts46() -> Handle;
+        pub fn Bun__UNormalizer2__isNormalized(
+            normalizer: Handle,
+            text: *const u16,
+            length: i32,
+        ) -> i8;
+        pub safe fn Bun__isRightToLeftOrArabicNumber(code_point: u32) -> bool;
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn Bun__isMark(code_point: u32) -> bool {
+        matches!(code_point, 0x300..=0x36f | 0x93c | 0x941 | 0x94d)
+    }
+}
+
 thread_local! {
     /// How many allocations are granted, and how many are refused after them.
     static GRANTS: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
@@ -307,6 +338,114 @@ fn normalization() {
             ])
         });
     }
+}
+
+/// The names are what the stock Bun answers, or the errors of `uidna.h`.
+#[test]
+fn domain_names() {
+    use domains::{Bun__UIDNA__convert, Bun__UIDNA__open};
+    const EMPTY_LABEL: u32 = 1;
+    const LABEL_TOO_LONG: u32 = 2;
+    const LEADING_COMBINING_MARK: u32 = 0x20;
+    const PUNYCODE: u32 = 0x100;
+    const INVALID_ACE_LABEL: u32 = 0x400;
+    const BIDI: u32 = 0x800;
+    const CONTEXTJ: u32 = 0x1000;
+    let idna = [Bun__UIDNA__open(0x4 | 0x8 | 0x10), Bun__UIDNA__open(0x20)];
+    let long = "ß".repeat(64);
+    let rows: &[(bool, &str, std::result::Result<&str, u32>)] = &[
+        (true, "bücher.de", Ok("xn--bcher-kva.de")),
+        (true, "BÜCHER.de", Ok("xn--bcher-kva.de")),
+        (true, "bu\u{308}cher.de", Ok("xn--bcher-kva.de")),
+        (true, "faß.de", Ok("xn--fa-hia.de")),
+        (true, "例え.jp", Ok("xn--r8jz45g.jp")),
+        (true, "اختبار.com", Ok("xn--mgbachtv.com")),
+        (true, "אב1.com", Ok("xn--1-zhcd.com")),
+        (true, "x\u{300}.com", Ok("xn--x-vbb.com")),
+        (true, "ＥＸＡＭＰＬＥ.com", Ok("example.com")),
+        (true, "İ.com", Ok("xn--i-9bb.com")),
+        (true, "نامه\u{200c}ای.com", Ok("xn--mgba3gch31f060k.com")),
+        (true, "क\u{94d}\u{200d}ष.com", Ok("xn--11b2ezcw70k.com")),
+        (true, "ab\u{ad}.com", Ok("ab.com")),
+        (true, "𝒳.org", Ok("x.org")),
+        (true, "a。b", Ok("a.b")),
+        (true, "a\u{200c}b.com", Err(CONTEXTJ)),
+        (true, "1אב.com", Err(BIDI)),
+        (true, "بa.com", Err(BIDI)),
+        (true, "\u{301}a.com", Err(LEADING_COMBINING_MARK)),
+        (true, "xn--0.com", Err(PUNYCODE)),
+        (true, "xn--a-ecp.ru\u{fc}", Ok("xn--a-ecp.xn--ru-hoa")),
+        (true, "xn--bcher-KVA.de", Ok("xn--bcher-kva.de")),
+        (true, "ü..de", Err(EMPTY_LABEL)),
+        (true, &long, Err(LABEL_TOO_LONG)),
+        (false, "xn--bcher-kva.de", Ok("bücher.de")),
+        (false, "XN--FA-HIA.DE", Ok("faß.de")),
+        (false, "xn--mgba3gch31f060k.com", Ok("نامه\u{200c}ای.com")),
+        (false, "xn--0.com", Err(PUNYCODE)),
+        (false, "xn--e28h-1f1a.com", Err(INVALID_ACE_LABEL)),
+    ];
+    for &(to_ascii, name, expected) in rows {
+        let (units, length) = utf16(name);
+        let idna = idna[usize::from(!to_ascii)];
+        check(expected.map(String::from), || {
+            let errors = Cell::new(0);
+            let converted = text(|to, room, status| unsafe {
+                let (name, mut found) = (units.as_ptr(), 0);
+                let length = Bun__UIDNA__convert(
+                    idna,
+                    to_ascii,
+                    name,
+                    length,
+                    to,
+                    room,
+                    &raw mut found,
+                    status,
+                );
+                errors.set(found);
+                length
+            })?;
+            Ok(match errors.get() {
+                0 => Ok(converted),
+                errors => Err(errors),
+            })
+        });
+    }
+}
+
+#[test]
+fn what_the_mapping_of_domain_names_leaves() {
+    use domains::{Bun__UNormalizer2__isNormalized, Bun__UNormalizer2__uts46};
+    for (name, expected) in [
+        ("bücher", 1),
+        ("BÜCHER", 0),
+        ("u\u{308}", 0),
+        ("", 1),
+        ("ß", 1),
+    ] {
+        let (units, length) = utf16(name);
+        let result = unsafe {
+            Bun__UNormalizer2__isNormalized(Bun__UNormalizer2__uts46(), units.as_ptr(), length)
+        };
+        assert_eq!(result, expected, "{name}");
+    }
+}
+
+#[test]
+fn directions() {
+    for (c, expected) in [
+        ('a', false),
+        ('1', false),
+        ('א', true),
+        ('ب', true),
+        ('٣', true),
+    ] {
+        assert_eq!(
+            domains::Bun__isRightToLeftOrArabicNumber(c.into()),
+            expected,
+            "{c}"
+        );
+    }
+    assert!(!domains::Bun__isRightToLeftOrArabicNumber(u32::MAX));
 }
 
 #[test]

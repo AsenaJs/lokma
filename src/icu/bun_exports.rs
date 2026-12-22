@@ -1,4 +1,5 @@
-//! The functions that `bun_core` calls: `string/immutable/icu_idna.rs` and `icu_properties.rs` there.
+//! The functions that `bun_core` calls: `string/immutable/icu_idna.rs` and `icu_properties.rs` there. They pass the promises
+//! of their caller on to ICU's functions. The status and the info that those write are local variables.
 
 use crate::common::normalizer2::get_uts46_instance;
 use crate::common::ubidi_props::ubidi_get_class;
@@ -56,7 +57,6 @@ unsafe extern "C" {
 #[unsafe(no_mangle)]
 extern "C" fn Bun__UIDNA__open(options: u32) -> *mut c_void {
     let mut status = 0;
-    // SAFETY: the status is a local variable.
     let idna = unsafe { uidna_open_uts46(options, &mut status) };
     if status <= 0 { idna } else { null_mut() }
 }
@@ -89,7 +89,6 @@ unsafe extern "C" fn Bun__UIDNA__convert(
     } else {
         uidna_name_to_unicode
     };
-    // SAFETY: the caller's promises are those of ICU's functions, and the rest are local variables.
     let written = unsafe { convert(idna, name, length, out, capacity, &mut info, status) };
     *errors = info.errors;
     written
@@ -112,7 +111,6 @@ unsafe extern "C" fn Bun__UNormalizer2__isNormalized(
     length: i32,
 ) -> i8 {
     let mut status = 0;
-    // SAFETY: the caller's promises are those of ICU's function.
     let is_normalized = unsafe { unorm2_is_normalized(normalizer, text, length, &mut status) };
     if status <= 0 { is_normalized } else { -1 }
 }

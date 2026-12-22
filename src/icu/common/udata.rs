@@ -174,7 +174,7 @@ pub(crate) fn decompress_compiled_in(
     format: &[u8; 4],
     format_version: u8,
 ) -> Result<&'static [u8], UErrorCode> {
-    UDataInfo::split_item(decompress_frame(frame)?)
+    UDataInfo::split_item(decompress_frame(frame).map_err(memory::set_oom)?)
         .filter(|(info, _)| {
             info.matches_platform()
                 && &info.data_format == format

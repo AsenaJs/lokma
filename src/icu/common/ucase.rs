@@ -19,8 +19,7 @@ struct Tables {
 
 impl Tables {
     fn open() -> Option<Self> {
-        let ucase =
-            decompress_compiled_in(compiled_in_frame!("ucase.icu.zst"), b"cASE", 4).ok()?;
+        let ucase = decompress_compiled_in(compiled_in_frame!("ucase.icu.zst"), b"cASE", 4).ok()?;
         let indexes = U32s::of(ucase.get(..UCASE_IX_TOP * 4)?);
         let trie_size = indexes.at(UCASE_IX_TRIE_SIZE) as usize;
         Some(Self {
