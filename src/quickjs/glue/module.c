@@ -4206,10 +4206,11 @@ BunString Bun__evictUnfinishedModules(JSContext *ctx)
             entry->waiting[i]->is_abandoned = true;
         module_entry_evict(ctx, state, entry);
     }
-    if (JS_IsException(notes)) {
+    lk_module_mock_evict_loaded(ctx);
+    if (JS_HasException(ctx))
         JS_FreeValue(ctx, JS_GetException(ctx));
+    if (JS_IsException(notes))
         return (BunString){ .tag = LK_BUN_STRING_EMPTY };
-    }
     BunString result = lk_to_bun(ctx, notes);
     JS_FreeValue(ctx, notes);
     return result;

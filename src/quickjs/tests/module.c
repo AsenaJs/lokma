@@ -724,6 +724,10 @@ JSValue lk_module_mock_redirect(JSContext *realm, JSValue key, JSValueConst impo
 {
     return key;
 }
+
+void lk_module_mock_evict_loaded(JSContext *realm)
+{
+}
 #endif
 
 typedef struct FakeUrl {
