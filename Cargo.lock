@@ -1402,6 +1402,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bun_node_buffer"
+version = "0.0.0"
+
+[[package]]
 name = "bun_node_path"
 version = "0.0.0"
 dependencies = [
@@ -1716,6 +1720,7 @@ dependencies = [
  "bun_lint_driver",
  "bun_lsquic_sys",
  "bun_md",
+ "bun_node_buffer",
  "bun_node_path",
  "bun_opaque",
  "bun_options_types",

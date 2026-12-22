@@ -284,27 +284,6 @@ JSC_DEFINE_HOST_FUNCTION(functionConcatTypedArrays, (JSGlobalObject * globalObje
 
 JSC_DECLARE_HOST_FUNCTION(functionConcatTypedArrays);
 
-static JSValue constructBunVersion(VM& vm, JSObject*)
-{
-    return JSC::jsString(vm, makeString(ASCIILiteral::fromLiteralUnsafe(Bun__version + 1)));
-}
-
-static JSValue constructBunRevision(VM& vm, JSObject*)
-{
-    return JSC::jsString(vm, makeString(ASCIILiteral::fromLiteralUnsafe(Bun__version_sha)));
-}
-
-static JSValue constructBunVersionWithSha(VM& vm, JSObject*)
-{
-    return JSC::jsString(vm, makeString(ASCIILiteral::fromLiteralUnsafe(Bun__version_with_sha)));
-}
-
-static JSValue constructIsMainThread(VM& vm, JSObject*)
-{
-    // A ShadowRealm's global has its own ScriptExecutionContext, so ask the thread's default global.
-    return jsBoolean(defaultGlobalObject(vm)->scriptExecutionContext()->isMainThread());
-}
-
 static JSValue constructPluginObject(VM& vm, JSObject* bunObject)
 {
     auto* globalObject = bunObject->globalObject();
@@ -722,30 +701,6 @@ static JSValue constructBunPeekObject(VM& vm, JSObject* bunObject)
 extern "C" uint64_t Bun__readOriginTimer(void*);
 extern "C" double Bun__readOriginTimerStart(void*);
 
-JSC_DEFINE_HOST_FUNCTION(functionBunSleep,
-    (JSC::JSGlobalObject * globalObject, JSC::CallFrame* callFrame))
-{
-    auto& vm = JSC::getVM(globalObject);
-
-    JSC::JSValue millisecondsValue = callFrame->argument(0);
-
-    if (millisecondsValue.inherits<JSC::DateInstance>()) {
-        auto now = MonotonicTime::now();
-        double milliseconds = uncheckedDowncast<JSC::DateInstance>(millisecondsValue)->internalNumber() - now.approximate<WTF::WallTime>().secondsSinceEpoch().milliseconds();
-        millisecondsValue = JSC::jsNumber(milliseconds > 0 ? std::ceil(milliseconds) : 0);
-    }
-
-    if (!millisecondsValue.isNumber()) {
-        auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
-        JSC::throwTypeError(globalObject, scope, "Bun.sleep() expects a number of milliseconds or a Date"_s);
-        return {};
-    }
-
-    JSC::JSPromise* promise = JSC::JSPromise::create(vm, globalObject->promiseStructure());
-    Bun__Timer__sleep(globalObject, JSValue::encode(promise), JSC::JSValue::encode(millisecondsValue));
-    return JSC::JSValue::encode(promise);
-}
-
 JSC_DEFINE_HOST_FUNCTION(functionBunDeepEquals, (JSGlobalObject * globalObject, JSC::CallFrame* callFrame))
 {
     auto* global = reinterpret_cast<GlobalObject*>(globalObject);
@@ -969,7 +924,7 @@ JSC_DEFINE_HOST_FUNCTION(functionGenerateHeapSnapshot, (JSC::JSGlobalObject * gl
     indexOfLine                                    Bun::Bindgen::Generated::BunObject::jsIndexOfLine                   DontDelete|Function 1
     inflateSync                                    Bun::Bindgen::Generated::BunObject::jsInflateSync                   DontDelete|Function 1
     inspect                                        BunObject_lazyPropCb_wrap_inspect                                   DontDelete|PropertyCallback
-    isMainThread                                   constructIsMainThread                                               ReadOnly|DontDelete|PropertyCallback
+    isMainThread                                   BunObject_lazyPropCb_wrap_isMainThread                              ReadOnly|DontDelete|PropertyCallback
     isStandaloneExecutable                         BunObject_lazyPropCb_wrap_isStandaloneExecutable                    ReadOnly|DontDelete|PropertyCallback
     jest                                           Bun::Bindgen::Generated::Jest::jsJest                               DontEnum|DontDelete|Function 1
     listen                                         Bun::Bindgen::Generated::Listener::jsListen                         DontDelete|Function 1
@@ -979,7 +934,7 @@ JSC_DEFINE_HOST_FUNCTION(functionGenerateHeapSnapshot, (JSC::JSGlobalObject * gl
     nanoseconds                                    functionBunNanoseconds                                              DontDelete|Function 0
     openInEditor                                   Bun::Bindgen::Generated::BunObject::jsOpenInEditor                  DontDelete|Function 1
     origin                                         BunObject_lazyPropCb_wrap_origin                                    DontEnum|ReadOnly|DontDelete|PropertyCallback
-    version_with_sha                               constructBunVersionWithSha                                          DontEnum|ReadOnly|DontDelete|PropertyCallback
+    version_with_sha                               BunObject_lazyPropCb_wrap_version_with_sha                          DontEnum|ReadOnly|DontDelete|PropertyCallback
     password                                       Bun::Bindgen::Generated::PasswordObject::createPassword             DontDelete|PropertyCallback
     pathToFileURL                                  Bun::Bindgen::Generated::DOMURL::jsPathToFileURL                    DontDelete|Function 1
     peek                                           constructBunPeekObject                                              DontDelete|PropertyCallback
@@ -996,7 +951,7 @@ JSC_DEFINE_HOST_FUNCTION(functionGenerateHeapSnapshot, (JSC::JSGlobalObject * gl
     registerMacro                                  Bun::Bindgen::Generated::BunObjectInternals::jsRegisterMacro        DontEnum|DontDelete|Function 1
     resolve                                        Bun::Bindgen::Generated::BunObject::jsResolve                       DontDelete|Function 1
     resolveSync                                    Bun::Bindgen::Generated::BunObject::jsResolveSync                   DontDelete|Function 1
-    revision                                       constructBunRevision                                                ReadOnly|DontDelete|PropertyCallback
+    revision                                       BunObject_lazyPropCb_wrap_revision                                  ReadOnly|DontDelete|PropertyCallback
     semver                                         Bun::Bindgen::Generated::SemverObject::createSemver                 ReadOnly|DontDelete|PropertyCallback
     sql                                            defaultBunSQLObject                                                 DontDelete|PropertyCallback
     postgres                                       defaultBunSQLObject                                                 DontDelete|PropertyCallback
@@ -1005,7 +960,7 @@ JSC_DEFINE_HOST_FUNCTION(functionGenerateHeapSnapshot, (JSC::JSGlobalObject * gl
     sha                                            Bun::Bindgen::Generated::CryptoHasher::jsSha                        DontDelete|Function 1
     shrink                                         Bun::Bindgen::Generated::BunObject::jsShrink                        DontDelete|Function 0
     sliceAnsi                                      Bun::Bindgen::Generated::TextObject::jsSliceAnsi                    DontDelete|Function 5
-    sleep                                          functionBunSleep                                                    DontDelete|Function 1
+    sleep                                          Bun::Bindgen::Generated::BunObject::jsSleep                         DontDelete|Function 1
     sleepSync                                      Bun::Bindgen::Generated::BunObject::jsSleepSync                     DontDelete|Function 1
     spawn                                          Bun::Bindgen::Generated::JsBunSpawnBindings::jsSpawn                DontDelete|Function 1
     spawnSync                                      Bun::Bindgen::Generated::JsBunSpawnBindings::jsSpawnSync            DontDelete|Function 1
@@ -1017,7 +972,7 @@ JSC_DEFINE_HOST_FUNCTION(functionGenerateHeapSnapshot, (JSC::JSGlobalObject * gl
     wrapAnsi                                       Bun::Bindgen::Generated::TextObject::jsWrapAnsi                     DontDelete|Function 3
     Terminal                                       Bun::Bindgen::Generated::Terminal::getTerminalConstructor           DontDelete|PropertyCallback
     unsafe                                         Bun::Bindgen::Generated::UnsafeObject::createUnsafe                 DontDelete|PropertyCallback
-    version                                        constructBunVersion                                                 ReadOnly|DontDelete|PropertyCallback
+    version                                        BunObject_lazyPropCb_wrap_version                                   ReadOnly|DontDelete|PropertyCallback
     WebView                                        constructWebViewObject                                              ReadOnly|DontDelete|PropertyCallback
     which                                          Bun::Bindgen::Generated::BunObject::jsWhich                         DontDelete|Function 1
     RedisClient                                    Bun::Bindgen::Generated::Valkey::getRedisClientConstructor          DontDelete|PropertyCallback

@@ -152,7 +152,7 @@ DEFINE_NATIVE_MODULE(NodeBuffer)
 
     put(JSC::Identifier::fromString(vm, "Buffer"_s), globalObject->JSBufferConstructor());
 
-    auto* slowBuffer = JSC::JSFunction::create(vm, globalObject, 0, "SlowBuffer"_s, WebCore::constructSlowBuffer, ImplementationVisibility::Public, NoIntrinsic, WebCore::constructSlowBuffer);
+    auto* slowBuffer = JSC::JSFunction::create(vm, globalObject, 0, "SlowBuffer"_s, constructSlowBuffer, ImplementationVisibility::Public, NoIntrinsic, constructSlowBuffer);
     slowBuffer->putDirect(vm, vm.propertyNames->prototype, globalObject->JSBufferPrototype(), JSC::PropertyAttribute::ReadOnly | JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::DontDelete);
     put(JSC::Identifier::fromString(vm, "SlowBuffer"_s), slowBuffer);
     auto blobIdent = JSC::Identifier::fromString(vm, "Blob"_s);
