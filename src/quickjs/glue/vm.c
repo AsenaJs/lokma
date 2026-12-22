@@ -245,7 +245,6 @@ typedef struct VmRuntime {
     size_t extra;
     size_t threshold;
     JSValue kept_targets;
-    const void *listing;
 } VmRuntime;
 
 typedef struct VmRealm {
@@ -505,21 +504,14 @@ static int vm_slot_read(JSContext *ctx, VmHolder *holder, JSValueConst object, V
     return 1;
 }
 
-/// The engine counts the names of an object, asks for the lazy ones, asks for the descriptor of each to read its flags,
-/// and copies the names. Whatever runs in between must not change the object. So no value is made as long as the list
-/// that `vm_lazy_names` gave to the engine exists.
-static bool vm_is_listing(JSRuntime *rt)
+/// For who lists an object: its names and flags, without making a value.
+static int vm_lazy_flags(JSContext *ctx, int *flags, JSValueConst object, JSAtom name)
 {
-    return ((VmRuntime *)lk_runtime_state(rt, LK_UNIT_VM, &vm_runtime_ops))->listing;
-}
-
-static void vm_free_block(void *opaque, void *block)
-{
-    LkRuntime *runtime = lk_thread_runtime;
-    VmRuntime *vm = runtime ? runtime->states[LK_UNIT_VM].state : NULL;
-    if (vm && block && vm->listing == block)
-        vm->listing = NULL;
-    def_malloc_funcs.js_free(opaque, block);
+    VmSlot *slot = vm_slot(vm_holder(ctx->rt, object), name);
+    if (!slot)
+        return false;
+    *flags = slot->flags;
+    return true;
 }
 
 static int vm_lazy_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSValueConst object, JSAtom name)
@@ -531,12 +523,10 @@ static int vm_lazy_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSV
     if (!descriptor)
         return true;
     int flags = slot->flags;
-    JSValue value = JS_UNDEFINED;
-    if (!vm_is_listing(ctx->rt)) {
-        int found = vm_slot_read(ctx, holder, object, slot, &value);
-        if (found <= 0)
-            return found;
-    }
+    JSValue value;
+    int found = vm_slot_read(ctx, holder, object, slot, &value);
+    if (found <= 0)
+        return found;
     descriptor->flags = flags;
     descriptor->value = value;
     descriptor->getter = JS_UNDEFINED;
@@ -547,11 +537,9 @@ static int vm_lazy_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSV
 static int vm_lazy_names(JSContext *ctx, JSPropertyEnum **names, uint32_t *length, JSValueConst object)
 {
     VmHolder *holder = vm_holder(ctx->rt, object);
-    size_t size = sizeof(JSPropertyEnum) * holder->count;
-    JSPropertyEnum *list = js_mallocz(ctx, size > JS_ARENA_MAX_SMALL_SIZE ? size : JS_ARENA_MAX_SMALL_SIZE + 1);
+    JSPropertyEnum *list = js_mallocz(ctx, sizeof(JSPropertyEnum) * max_int(holder->count, 1));
     if (!list)
         return -1;
-    ((VmRuntime *)lk_runtime_state(ctx->rt, LK_UNIT_VM, &vm_runtime_ops))->listing = container_of(list, JSMallocBlockHeader, user_data);
     uint32_t count = 0;
     for (uint32_t i = 0; i < holder->count; i++)
         if (holder->slots[i].state != VM_SLOT_GONE)
@@ -729,6 +717,7 @@ static void vm_holder_mark(JSRuntime *rt, JSValueConst object, JS_MarkFunc *mark
 
 static const JSClassExoticMethods vm_lazy_methods = {
     .get_own_property = vm_lazy_get_own,
+    .get_own_property_flags = vm_lazy_flags,
     .get_own_property_names = vm_lazy_names,
     .delete_property = vm_lazy_delete,
     .define_own_property = vm_lazy_define,
@@ -757,8 +746,6 @@ static VmRuntime *vm_runtime(JSRuntime *rt)
         return vm;
     vm->ready = true;
     vm->kept_targets = JS_UNDEFINED;
-    assert(rt->mf.js_free == def_malloc_funcs.js_free);
-    rt->mf.js_free = vm_free_block;
     lk_register_internal_class(lk_runtime_of(rt), &vm->holder_class, &(JSClassDef){
         .class_name = "Object",
         .finalizer = vm_holder_finalizer,
