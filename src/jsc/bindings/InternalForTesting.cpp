@@ -13,7 +13,6 @@
 #include "webcore/streams/StreamQueue.h"
 #include "webcore/streams/WebStreamsInternals.h"
 #include <JavaScriptCore/MicrotaskQueue.h>
-#include "node/JSNodeHTTPServerSocket.h"
 #include <bun-usockets/src/internal/internal.h>
 #include <bun-uws/src/AsyncSocketData.h>
 #include <wtf/Deque.h>
@@ -730,13 +729,4 @@ JSC_DEFINE_HOST_FUNCTION(jsFunction_spawnThreadsForTesting, (JSC::JSGlobalObject
 #endif
 }
 
-}
-
-// For setSocketOptions(): the sockets that C++ classes own. Null for anything else, and for one that isn't connected.
-extern "C" us_socket_t* Bun__usSocketForTesting(JSC::EncodedJSValue encodedValue)
-{
-    JSC::JSValue value = JSC::JSValue::decode(encodedValue);
-    if (auto* socket = dynamicDowncast<Bun::JSNodeHTTPServerSocket>(value))
-        return socket->socket;
-    return nullptr;
 }

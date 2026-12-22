@@ -143,6 +143,8 @@ impl<'a> InternalSocket<'a> {
 /// `InternalSocket::UwsHttp`: a write queues behind the HTTP response in uWS's buffer, and the FIN and the close wait for that buffer.
 mod uws_http {
     use super::us_socket_t;
+    use crate::node_http::NodeHttpConnection;
+
     unsafe extern "C" {
         fn Bun__NodeHTTPServerSocket__write(
             s: &us_socket_t,
@@ -157,10 +159,10 @@ mod uws_http {
             ssl: bool,
             paused: bool,
         );
-        pub(super) safe fn Bun__NodeHTTPServerSocket__hasUnsentBytes(
-            s: &us_socket_t,
-            ssl: bool,
-        ) -> bool;
+    }
+    /// `s` is the socket of an `InternalSocket::UwsHttp`.
+    pub(super) fn has_unsent_bytes(s: &us_socket_t, ssl: bool) -> bool {
+        !unsafe { NodeHttpConnection::new(ssl, s) }.has_fully_drained()
     }
     pub(super) fn write(s: &us_socket_t, ssl: bool, data: &[u8]) -> i32 {
         let taken = data.len().min(i32::MAX as usize);
@@ -281,7 +283,7 @@ impl<'a, const IS_SSL: bool> NewSocketHandler<'a, IS_SSL> {
     /// Returns true if bytes that `write` already counted as written still wait in user space for the kernel: TLS records, or all that uWS buffers for a node:http connection.
     pub fn ssl_spill_pending(&self) -> bool {
         if let InternalSocket::UwsHttp(s) = self.socket {
-            return uws_http::Bun__NodeHTTPServerSocket__hasUnsentBytes(s, IS_SSL);
+            return uws_http::has_unsent_bytes(s, IS_SSL);
         }
         self.ssl_spill_len() > 0
     }

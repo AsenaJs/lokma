@@ -2,6 +2,7 @@ import * as b from "../../codegen/bindgen-lib.ts";
 import { socketOptions } from "../../codegen/builtins/host/socket-options.ts";
 import * as table from "../../codegen/builtins/lib.ts";
 import { SecureContext } from "../api/bun/SecureContext.bind.ts";
+import { NodeHTTPServerSocket } from "../server/NodeHTTPResponse.bind.ts";
 import { ServerWebSocket } from "../server/server.bind.ts";
 import { WebSocket } from "../webcore/WebSocket.bind.ts";
 
@@ -183,12 +184,12 @@ export const getBytesRead = b.fn({ args: { socket: SocketHandle }, returns: b.f6
 
 // `bun:internal-for-testing`
 export const createSocketPair = b.fn({ ...js, returns: b.array(b.i32) });
-/** `other` is the native handle of a node:http server socket. */
 export const AnySocket = b.union({
   tcp: TCPSocket,
   tls: TLSSocket,
   serverWebSocket: ServerWebSocket,
   webSocket: WebSocket,
+  nodeHttp: NodeHTTPServerSocket,
   other: b.any,
 });
 export const setSocketOptions = b.fn({ ...js, args: { socket: AnySocket, option: b.i32, size: b.i32 } });

@@ -1,6 +1,6 @@
 const { isIPv4 } = require("internal/net/isIP");
 
-const { drainMicrotasks } = $cpp("NodeHTTP.cpp", "createNodeHTTPInternalBinding") as { drainMicrotasks: () => void };
+const drainMicrotasks = $bindgen("hw_exports.bind.ts", "drainMicrotasks");
 
 const abortedSymbol = Symbol("aborted");
 const eofInProgress = Symbol("eofInProgress");
