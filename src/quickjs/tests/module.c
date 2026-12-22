@@ -7,6 +7,11 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
     free(impl);
 }
 
+JSValue json_parse(JSContext *context, JSValueConst text)
+{
+    return js_json_parse(context, JS_UNDEFINED, 1, &text);
+}
+
 bool isBunTest;
 
 void lk_measure_stack(JSRuntime *engine)

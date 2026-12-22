@@ -12,6 +12,8 @@
 #define MODULE_PACKAGES "/node_modules/"
 #endif
 
+JSValue json_parse(JSContext *ctx, JSValueConst text);
+
 #define MODULE_PLACEHOLDER "\x01"
 /// `DiagnosticsHook::ModuleRequire` and `ModuleImport` of src/jsc/diagnostics_channel.rs.
 #define MODULE_HOOK_REQUIRE 5
@@ -2211,10 +2213,7 @@ void Bun__HeldCommonJSFile__handToLoader(ModuleHeldFile *file)
 static JSValue module_parse_json(JSContext *ctx, const BunString *source)
 {
     JSValue text = lk_from_bun(ctx, source);
-    size_t length;
-    const char *bytes = JS_IsException(text) ? NULL : JS_ToCStringLen(ctx, &length, text);
-    JSValue value = bytes ? JS_ParseJSON(ctx, bytes, length, "<input>") : JS_EXCEPTION;
-    JS_FreeCString(ctx, bytes);
+    JSValue value = JS_IsException(text) ? JS_EXCEPTION : json_parse(ctx, text);
     JS_FreeValue(ctx, text);
     return value;
 }
