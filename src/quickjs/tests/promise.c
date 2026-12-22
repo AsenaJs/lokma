@@ -320,6 +320,16 @@ static LkValue returns_opaque(void *opaque, JSContext *realm)
     return *(LkValue *)opaque;
 }
 
+static LkValue borrows_a_slot(void *opaque, JSContext *realm)
+{
+    JSValue global = JS_GetGlobalObject(realm);
+    JSValue slot = JS_GetPropertyStr(realm, global, "slot");
+    LkValue borrowed = lk_peek(slot);
+    JS_FreeValue(realm, slot);
+    JS_FreeValue(realm, global);
+    return borrowed;
+}
+
 static LkValue throws_opaque(void *opaque, JSContext *realm)
 {
     JS_Throw(realm, lk_dup(*(LkValue *)opaque));
@@ -333,6 +343,12 @@ static LkValue terminates(void *opaque, JSContext *realm)
 
 static void wraps_a_native_call(void)
 {
+    size_t mark = lk_scope_open(runtime);
+    js("globalThis.slot = Promise.resolve('from a slot')");
+    lk_scope_close(runtime, mark);
+    LkValue owned = JSC__JSPromise__wrap(ctx, NULL, borrows_a_slot);
+    js("slot = undefined");
+    CHECK(JSC__JSPromise__status(owned) == 1);
     LkValue value = js("'plain'");
     LkValue promise = JSC__JSPromise__wrap(ctx, &value, returns_opaque);
     CHECK(JSC__JSPromise__status(promise) == 1 && JSC__JSPromise__result(promise, rt) == value);
@@ -386,6 +402,16 @@ static void a_failed_allocation_rejects(void)
         JS_FreeValue(ctx, JS_GetException(ctx));
     JSC__JSPromise__setHandled(promise);
     lk_report_rejections(ctx);
+
+    LkValue target = JSC__JSPromise__create(ctx);
+    LkValue source = js("new Promise(() => {})");
+    JS_SetMemoryLimit(rt, 1);
+    JSC__JSPromise__pipeFrom(target, ctx, source);
+    JS_SetMemoryLimit(rt, -1);
+    CHECK(JS_HasException(ctx));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    JSC__JSPromise__resolve(target, ctx, js("'afterwards'"));
+    CHECK(JSC__JSPromise__status(target) == 1);
 }
 
 static LkValue handler_context;
@@ -525,6 +551,21 @@ static void reading_a_derived_rejection_handles_it(void)
     CHECK(noted("handled:direct"));
 }
 
+static void reads_the_next_one(void)
+{
+    during_rejection = NULL;
+    CHECK(JSC__JSPromise__result(js("next"), rt) != LK_EMPTY);
+}
+
+static void a_report_can_read_the_next_rejection(void)
+{
+    js("Promise.reject('now'); globalThis.next = Promise.resolve().then(() => { throw 'next' })");
+    drain();
+    during_rejection = reads_the_next_one;
+    lk_report_rejections(ctx);
+    CHECK(noted("unhandled:now/undefined/null"));
+}
+
 static LkValue ignores(JSContext *realm, LkCallFrame *frame)
 {
     return LK_UNDEFINED;
@@ -648,9 +689,10 @@ static void jobs_that_throw_do_not_stop_the_drain(void)
     js("within('A', () => queueMicrotask(() => { throw new Error('first') }));"
        "queueMicrotask((...rest) => note(rest.join('+')), 1, 2);"
        "queueMicrotask(5); queueMicrotask(undefined);"
+       "queueMicrotask((...rest) => note(rest.join('')), 1, 2, 3, 4, 5, 6, 7, 8, 9);"
        "within('D', () => queueMicrotask(() => note(getContext())));");
     CHECK(drain() == 0);
-    CHECK(noted("uncaught:first/undefined 1+2 D"));
+    CHECK(noted("uncaught:first/undefined 1+2 123456789 D"));
     JSC__JSGlobalObject__queueMicrotaskJob(ctx, js("(...rest) => note(`${rest.length}:${rest}`)"), LK_EMPTY, js("3"));
     CHECK(Bun__hasJobsForCheckpoint(ctx));
     drain();
@@ -731,6 +773,12 @@ static void a_stopped_vm_runs_nothing(void)
     forbidden = false;
     CHECK(!Bun__hasJobsForCheckpoint(ctx));
     int before = taken_terminations;
+    js("queueMicrotask(() => note('waits'))");
+    terminate(ctx, NULL);
+    CHECK(!lk_run_jobs(rt) && JS_IsJobPending(rt));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    CHECK(lk_run_jobs(rt));
+    CHECK(noted("waits"));
     js("queueMicrotask(() => terminate()); queueMicrotask(() => note('next'))");
     CHECK(drain() == 1);
     CHECK(noted(""));
@@ -946,6 +994,7 @@ RUN_TESTS({ "set up", set_up },
     { "destroys what nobody took", destroys_what_nobody_took },
     { "reports rejections after the drain", reports_rejections_after_the_drain },
     { "reading a derived rejection handles it", reading_a_derived_rejection_handles_it },
+    { "a report can read the next rejection", a_report_can_read_the_next_rejection },
     { "another realm can go away", another_realm_can_go_away },
     { "a handled promise is not reported", a_handled_promise_is_not_reported },
     { "a report can reject and throw", a_report_can_reject_and_throw },
