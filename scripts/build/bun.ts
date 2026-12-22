@@ -20,7 +20,7 @@ import { cc, cxx, engineStubs, link, pch, type LinkOpts, type PrecompiledHeader 
 import { bunExeName, shouldStrip, type Config } from "./config.ts";
 import { generateDepVersionsHeader } from "./depVersionsHeader.ts";
 import { allDeps } from "./deps/index.ts";
-import { flagsOfGeneratedC } from "./deps/quickjs.ts";
+import { flagsOfGeneratedC, unitsOfEngine } from "./deps/quickjs.ts";
 import { lolhtml } from "./deps/lolhtml.ts";
 import { rustArgon2 } from "./deps/rust-argon2.ts";
 import { aotEngineSources } from "./deps/aot-sources.ts";
@@ -417,13 +417,17 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
     validations: [...depChecks, ...postLinkChecks(cfg, exeName)],
   };
   if (cfg.engine === "quickjs") {
-    const stubs = engineStubs(n, cfg, linkObjects, linkOptions, [
-      ...sources.rust.filter(path => path.endsWith(".rs")),
-      ...sources.engineFreeCxx,
-      ...sources.c,
-      ...sources.quickjsGlue,
-      ...codegen.cSources,
-    ]);
+    const compiler = quote(cfg.cc, cfg.host.os === "windows");
+    const stubs = engineStubs(n, cfg, linkObjects, linkOptions, {
+      rust: sources.rust.filter(path => path.endsWith(".rs")),
+      cxx: [...sources.engineFreeCxx, ...sources.c],
+      c: [
+        {
+          command: [compiler, ...flagsOfGeneratedC(cfg)].join(" "),
+          units: [...unitsOfEngine(cfg), ...codegen.cSources],
+        },
+      ],
+    });
     linkObjects.push(cc(n, cfg, stubs, { flags: computeDepFlags(cfg).cflags }));
   }
   const exe = link(n, cfg, exeName, linkObjects, linkOptions);

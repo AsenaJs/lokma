@@ -1,13 +1,18 @@
 import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Config } from "../config.ts";
-import { groupCompileFlags, type Dependency } from "../source.ts";
+import { depBuildDir, groupCompileFlags, type Dependency } from "../source.ts";
 
 const directory = "src/quickjs";
 
 export function flagsOfGeneratedC(cfg: Config): string[] {
-  const includes = [".", cfg.codegenDir];
-  return groupCompileFlags(cfg, resolve(cfg.cwd, directory), { includes, cflags: ["-funsigned-char"] }).c;
+  const includes = [".", cfg.codegenDir, depBuildDir(cfg, "quickjs")];
+  return groupCompileFlags(cfg, resolve(cfg.cwd, directory), { includes, cflags: ["-funsigned-char", "-D_GNU_SOURCE"] })
+    .c;
+}
+
+export function unitsOfEngine(cfg: Config): string[] {
+  return ["lokma.c", "regexp.c"].map(name => resolve(cfg.cwd, directory, name));
 }
 
 function includesOfUnits(cfg: Config): string {

@@ -469,6 +469,7 @@ fn check_request(request: &CompileRequest<'_, '_>) -> Result<Target, CompileFail
 struct Template {
     identity: [u8; 16],
     description: RuntimeDescription,
+    #[cfg_attr(bun_engine_quickjs, expect(dead_code))]
     stamp_of_builtin_modules: u32,
 }
 

@@ -742,7 +742,7 @@ function emitJsModules(ctx: Ctx): void {
   o.generatedTypes.push(...types);
   o.rustInputs.push(...rust);
   o.cppSources.push(...cpp);
-  o.cSources.push(...c);
+  if (isQuickjs) o.cSources.push(...c);
   o.cppHeaders.push(...headers);
 }
 
@@ -827,7 +827,7 @@ export function emitBindgen(ctx: Ctx): void {
 
   o.generatedTypes.push(types);
   o.rustInputs.push(...rust);
-  o.cSources.push(...c);
+  if (isQuickjs) o.cSources.push(...c);
   o.cppSources.push(...cpp);
   o.cppHeaders.push(...headers);
 }

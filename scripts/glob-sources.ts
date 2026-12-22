@@ -127,9 +127,6 @@ const patterns = {
       "packages/bun-usockets/src/crypto/*.cpp",
     ],
   },
-  quickjsGlue: {
-    paths: ["src/quickjs/*.{c,h}", "src/quickjs/glue/*.c"],
-  },
   engineFreeCxx: {
     paths: [
       "src/jsc/bindings/CPUFeatures.cpp",
