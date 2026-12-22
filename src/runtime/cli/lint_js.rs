@@ -191,12 +191,17 @@ fn ask_and_keep(kind: u32, details: &[u8]) -> Option<LintSpan> {
 /// Answers the program's queries, for src/jsc/bindings/LintHost.h, without a copy. `details` are bytes, so a kind can
 /// take raw numbers. Every answer is kept until the call is over, so this is for tables, not for one small query per
 /// node. Returns null if no file is being linted.
-// HOST_EXPORT(Bun__Lint__ask, c)
-pub(crate) fn ask(
+///
+/// # Safety
+/// `details_len` bytes lie at `details`, or none do and `details` may be anything.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn Bun__Lint__ask(
     _global: &JSGlobalObject,
     kind: u32,
-    details: &[u8],
-) -> crate::cli::lint_js::LintSpan {
+    details: *const u8,
+    details_len: usize,
+) -> LintSpan {
+    let details = unsafe { bun_core::ffi::slice(details, details_len) };
     ask_and_keep(kind, details).unwrap_or(LintSpan {
         ptr: core::ptr::null(),
         len: 0,

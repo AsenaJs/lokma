@@ -388,6 +388,16 @@ bool lk_builtins_init(JSContext *ctx)
     return true;
 }
 
+JSValue lk_module_require_map(JSContext *ctx)
+{
+    return JS_NewString(ctx, "require map");
+}
+
+LkValue ProcessBindingConstants__create(JSContext *ctx)
+{
+    return lk_own(ctx, JS_NewString(ctx, "constants"));
+}
+
 LkValue lk_builtins_natives(JSContext *ctx)
 {
     return lk_peek(natives(ctx)->object);
@@ -771,6 +781,31 @@ static void making_a_property_may_change_the_object(void)
     js("delete globalThis.lazy; delete globalThis.names");
 }
 
+static bool is_made(LkValue object, const char *name)
+{
+    JSAtom atom = JS_NewAtom(ctx, name);
+    bool made = lk_lazy_is_made(ctx, lk_decode(object), atom);
+    JS_FreeAtom(ctx, atom);
+    return made;
+}
+
+static void tells_whether_a_value_is_made(void)
+{
+    static const LkLazyProperty properties[] = {
+        { "text", LK_LAZY_TEXT, VM_CALLABLE, 0, .text = "made" },
+        { "live", LK_LAZY_LIVE, VM_CALLABLE, 0, .live = { read_live_value, write_live_value } },
+    };
+    LkValue told = js("globalThis.told = { own: 1 }");
+    CHECK(!is_made(told, "own"));
+    CHECK(lk_lazy_define(ctx, lk_decode(told), properties, countof(properties)) == 0);
+    CHECK(!is_made(told, "text") && !is_made(told, "live") && !is_made(told, "own") && !is_made(told, "none"));
+    js("told.text; told.live");
+    CHECK(is_made(told, "text") && !is_made(told, "live"));
+    js("delete told.text");
+    CHECK(!is_made(told, "text"));
+    js("delete globalThis.told");
+}
+
 static LkValue remove_what_is_listed(JSContext *ctx)
 {
     static const char source[] = "for (const name of ['a', 'b', 'c']) delete lazy[name]; lazy.d = 1; 'made'";
@@ -875,6 +910,8 @@ static void natives_do_not_see_what_the_program_does(void)
     CHECK(holds("typeof $natives.structuredClone === 'function' && $natives.Blob === Blob && $natives.Bun === Bun"));
     CHECK(holds("$natives.WebSocket.name === 'WebSocket' && $natives.nothing === undefined && !('console' in $natives)"));
     CHECK(holds("shape('Blob', $natives) === '-E-' && Object.getPrototypeOf($natives) === null"));
+    CHECK(holds("$natives.requireMap === 'require map' && $natives.processBindingConstants === 'constants'"));
+    CHECK(holds("typeof requireMap === 'undefined' && typeof processBindingConstants === 'undefined'"));
     js("delete globalThis.$natives; delete globalThis.structuredClone");
 }
 
@@ -1371,6 +1408,7 @@ static const LkTest tests[] = {
     { "self is an accessor", self_is_an_accessor },
     { "a live property stays live", a_live_property_stays_live },
     { "making a property may change the object", making_a_property_may_change_the_object },
+    { "tells whether a value is made", tells_whether_a_value_is_made },
     { "accessors show their functions", accessors_show_their_functions },
     { "a value can be made while names are listed", a_value_can_be_made_while_names_are_listed },
     { "natives do not see what the program does", natives_do_not_see_what_the_program_does },

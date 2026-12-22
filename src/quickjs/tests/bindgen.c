@@ -129,7 +129,6 @@ static void put_function(JSValue object, const char *name, LkHostFunction *funct
 static void set_up(void)
 {
     JS_SetSharedArrayBufferFunctions(rt, &(JSSharedArrayBufferFunctions){ shared_alloc, shared_free, shared_dup, NULL });
-    invalid_arg_value_code = error_code_named("ERR_INVALID_ARG_VALUE");
     promise_context_class = lk_class_register(rt, "NativePromiseContext", 0, promise_context_finalize);
     JSAtom description = JS_NewAtom(ctx, "kResistStopPropagation");
     private_symbols[LK_PRIVATE_kResistStopPropagation] = JS_NewSymbolFromAtom(ctx, description, JS_ATOM_TYPE_PRIVATE);
@@ -151,6 +150,8 @@ static void set_up(void)
     put_function(native, "extraMemory", native_extra_memory);
     put_function(native, "instances", native_instances);
     put_function(native, "eventBubbles", native_event_bubbles);
+    put_function(native, "stop", native_stop);
+    put(native, "later", lk_dup(js2native_bindgen_Blob_later(ctx)));
     JSValue classes = JS_NewObject(ctx);
     for (uint32_t i = 0; i < bindgen_tables.class_count; i++) {
         const BindgenClass *type = bindgen_tables.classes[i];
@@ -441,11 +442,11 @@ int main(void)
         if (children[i] == 0)
             return run_shard(i);
     }
-    int failed = 0;
+    int failed = run_shard(0);
     for (int i = 1; i < SHARDS; i++) {
         int status;
         if (waitpid(children[i], &status, 0) < 0 || status != 0)
             failed = 1;
     }
-    return run_shard(0) || failed;
+    return failed;
 }
