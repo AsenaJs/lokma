@@ -37,7 +37,7 @@ extern "C" bool NodeHTTPServer__bytesOfChunk(EncodedJSValue encodedChunk, const 
 }
 
 /// The length of `array`, whose texts are in `texts` if there is room for them. -1 if it is no array, or holds anything but resolved Latin-1 strings.
-extern "C" int64_t NodeHTTPServer__latin1TextsOf(EncodedJSValue array, std::span<const Latin1Character>* texts, size_t capacity)
+extern "C" int64_t NodeHTTPServer__latin1TextsOf(EncodedJSValue array, FfiSlice<Latin1Character>* texts, size_t capacity)
 {
     auto* values = dynamicDowncast<JSC::JSArray>(JSValue::decode(array));
     if (!values)
@@ -52,11 +52,12 @@ extern "C" int64_t NodeHTTPServer__latin1TextsOf(EncodedJSValue array, std::span
         const WTF::StringImpl* impl = asString(value)->tryGetValueImpl();
         if (!impl || !impl->is8Bit())
             return -1;
-        texts[i] = impl->span8();
+        auto characters = impl->span8();
+        texts[i].ptr = characters.data();
+        texts[i].len = characters.size();
     }
     return length;
 }
-static_assert(sizeof(std::span<const Latin1Character>) == 2 * sizeof(size_t));
 
 /// Defines the first three accessors of `from` on `to`.
 extern "C" void NodeHTTPServer__copyAccessors(JSC::JSGlobalObject* globalObject, EncodedJSValue encodedTo, EncodedJSValue encodedFrom)

@@ -795,8 +795,6 @@ __attribute__((callback (corker, ctx)))
     });
   }
 
-  void uws_node_http_cork(uws_http1_res_r res) { asyncSocket(res->socket)->cork(); }
-
   bool uws_node_http_has_sent_body(uws_http1_res_r res)
   {
     return withNodeHttp(res, [](auto, auto *, auto *data) { return data->offset != 0; });

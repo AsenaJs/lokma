@@ -146,6 +146,24 @@ fn fields_that_frame_the_body() {
 }
 
 #[test]
+fn a_head_of_its_own() {
+    let date = DateLine::new(AT);
+    let all = AutoFields::DATE
+        | AutoFields::KEEP_ALIVE
+        | AutoFields::KEEP_ALIVE_TIMEOUT
+        | AutoFields::CHUNKED;
+    let fields: &[&[u8]] = &[b"Set-Cookie", b"a=1", b"X-Name", b"caf\xe9"];
+    for (texts, auto) in [(fields, all), (&[], AutoFields::empty())] {
+        let texts = texts.iter().copied();
+        let mut head = ResponseHead::new(b"200 OK", texts, auto, 5, &date);
+        let mut room = vec![MaybeUninit::<u8>::uninit(); head.len()];
+        let mut out = BorrowedBuf::from(&mut room[..]);
+        head.write_to(out.unfilled());
+        assert_eq!(show(&head.to_vec()), show(out.filled()));
+    }
+}
+
+#[test]
 fn date_line() {
     let text = |second| write_date(&DateLine::new(second));
     assert_eq!(text(AT), r"Date: Sun, 06 Nov 1994 08:49:37 GMT\r\n");

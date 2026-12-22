@@ -158,6 +158,14 @@ impl<'a, T: Texts<'a>> ResponseHead<'a, T> {
         self.each_piece(|piece| out.append(piece));
     }
 
+    /// What [`write_to`](Self::write_to) writes, on its own.
+    pub fn to_vec(&mut self) -> Vec<u8> {
+        let len = self.len();
+        let mut rendered = Vec::with_capacity(len);
+        bun_core::vec::append_with(&mut rendered, len, |out| self.write_to(out));
+        rendered
+    }
+
     /// Whether a field of the program says how long the body is.
     pub fn has_content_length(&self) -> bool {
         self.has_content_length

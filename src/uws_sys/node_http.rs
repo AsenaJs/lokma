@@ -396,9 +396,11 @@ impl<'a> NodeHttpConnection<'a> {
     }
 
     /// Writes `head` ahead of a body that uWS frames.
+    ///
+    /// SAFETY: the socket that is corked is open: the one caller asks `is_closed` first.
     pub fn write_head<'t>(self, head: &mut ResponseHead<'t, impl Texts<'t>>) {
         if !c::uws_res_is_corked(&self.0) && self.buffered_amount() == 0 {
-            c::uws_node_http_cork(&self.0);
+            unsafe { c::uws_socket_cork(self.socket()) };
         }
         if let Some(room) = self.reserve_in_cork_buffer(head.len()) {
             self.add_state(state_of(head));
@@ -438,10 +440,7 @@ pub enum BodyPart {
 
 /// For a response that waits for the connection.
 pub fn render_head<'t>(head: &mut ResponseHead<'t, impl Texts<'t>>) -> (Vec<u8>, State) {
-    let mut rendered = Vec::new();
-    let len = head.len();
-    bun_core::vec::append_with(&mut rendered, len, |out| head.write_to(out));
-    (rendered, state_of(head))
+    (head.to_vec(), state_of(head))
 }
 
 /// What `HttpResponseData::state` gains with `head`. `ServerResponse` decides `Date` and `Connection`, so uWS adds none.
@@ -530,7 +529,8 @@ mod c {
             headers_timeout_ms: u64,
             request_timeout_ms: u64,
         ) -> bool;
-        pub(super) safe fn uws_node_http_cork(res: &Http1Response);
+        /// SAFETY: `socket` is open, or the caller uncorks it before uSockets frees it.
+        pub(super) fn uws_socket_cork(socket: &us_socket_t);
         pub(super) safe fn uws_node_http_has_sent_body(res: &Http1Response) -> bool;
         pub(super) safe fn uws_node_http_reserve_in_cork_buffer(
             res: &Http1Response,
