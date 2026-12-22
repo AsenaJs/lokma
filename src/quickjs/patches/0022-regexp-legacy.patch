@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -590,6 +590,11 @@
+@@ -591,6 +591,11 @@
      JSValue function_ctor;
      JSValue array_ctor;
      JSValue regexp_ctor;
@@ -12,7 +12,7 @@
      JSValue promise_ctor;
      JSValue native_error_proto[JS_NATIVE_ERROR_COUNT];
      JSValue error_ctor;
-@@ -3091,6 +3096,9 @@
+@@ -3093,6 +3098,9 @@
      ctx->iterator_ctor = JS_NULL;
      ctx->iterator_ctor_getset = JS_NULL;
      ctx->regexp_ctor = JS_NULL;
@@ -22,7 +22,7 @@
      ctx->promise_ctor = JS_NULL;
      ctx->error_ctor = JS_NULL;
      ctx->error_back_trace = JS_UNDEFINED;
-@@ -3323,6 +3331,9 @@
+@@ -3325,6 +3333,9 @@
      JS_FreeValue(ctx, ctx->promise_ctor);
      JS_FreeValue(ctx, ctx->array_ctor);
      JS_FreeValue(ctx, ctx->regexp_ctor);
@@ -32,7 +32,7 @@
      JS_FreeValue(ctx, ctx->function_ctor);
      JS_FreeValue(ctx, ctx->function_proto);
  
-@@ -51106,6 +51117,28 @@
+@@ -51149,6 +51160,28 @@
      return ret;
  }
  
@@ -61,7 +61,7 @@
  static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
                                int argc, JSValueConst *argv)
  {
-@@ -51192,6 +51225,8 @@
+@@ -51235,6 +51268,8 @@
                                 js_int32((capture[1] - str_buf) >> shift)) < 0)
                  goto fail;
          }
@@ -70,7 +70,7 @@
          group_name_ptr = lre_get_groupnames(re_bytecode);
          if (group_name_ptr) {
              groups = JS_NewObjectProto(ctx, JS_NULL);
-@@ -51404,6 +51439,7 @@
+@@ -51447,6 +51482,7 @@
          }
          start = (capture[0] - str_buf) >> shift;
          end = (capture[1] - str_buf) >> shift;
@@ -78,7 +78,7 @@
          last_index = end;
          if (next_src_pos < start) {
              if (string_buffer_concat(b, str, next_src_pos, start))
-@@ -51794,7 +51830,7 @@
+@@ -51837,7 +51873,7 @@
      // [Symbol.replace](str, rep)
      JSValueConst rx = this_val, rep = argv[1];
      JSValueConst args[6];
@@ -87,7 +87,7 @@
      JSString *p, *sp, *rp;
      StringBuffer b_s, *b = &b_s;
      ValueBuffer v_b, *results = &v_b;
-@@ -51814,6 +51850,7 @@
+@@ -51857,6 +51893,7 @@
      flags = JS_UNDEFINED;
      rep_str = JS_UNDEFINED;
      namedCaptures = JS_UNDEFINED;
@@ -95,7 +95,7 @@
  
      str = JS_ToString(ctx, argv[0]);
      if (JS_IsException(str))
-@@ -51877,6 +51914,14 @@
+@@ -51920,6 +51957,14 @@
                  goto exception;
          }
      }
@@ -110,7 +110,7 @@
      nextSourcePosition = 0;
      for(j = 0; j < results->len; j++) {
          JSValue result;
-@@ -51931,6 +51976,8 @@
+@@ -51974,6 +52019,8 @@
              }
              args[0] = JS_UNDEFINED;
              args[1] = tab;
@@ -119,7 +119,7 @@
              JS_FreeValue(ctx, rep_str);
              rep_str = JS_ToStringFree(ctx, js_function_apply(ctx, rep, 2, args, 0));
          } else {
-@@ -51976,6 +52023,7 @@
+@@ -52019,6 +52066,7 @@
      JS_FreeValue(ctx, tab);
      JS_FreeValue(ctx, rep_str);
      JS_FreeValue(ctx, namedCaptures);
@@ -127,7 +127,7 @@
      JS_FreeValue(ctx, str);
      return res;
  }
-@@ -52170,9 +52218,120 @@
+@@ -52213,9 +52261,120 @@
      return A;
  }
  
