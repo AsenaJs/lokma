@@ -138,7 +138,7 @@ export const bindingsChangingNothing: Readonly<Record<string, Binding>> = {
     taken: [0],
     refused: [],
   },
-  "native:NewCppFunction:stringWidth.cpp:jsFunctionBunStringWidth": {
+  "native:Bindgen:TextObject.bind.ts:stringWidth": {
     functions: 1,
     sets: 342,
     returned: 340,

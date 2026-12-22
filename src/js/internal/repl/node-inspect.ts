@@ -5,7 +5,7 @@
 // first access (REPL output / completion rendering).
 
 const stripANSI = Bun.stripANSI;
-const nativeStringWidth: (str: string) => number = $newCppFunction("stringWidth.cpp", "jsFunctionBunStringWidth", 1);
+const nativeStringWidth: (str: string) => number = $bindgen("TextObject.bind.ts", "stringWidth");
 const StringPrototypeNormalize = String.prototype.normalize;
 
 // Same wrapper internal/util/inspect exports: strip ANSI (opt-out via second
