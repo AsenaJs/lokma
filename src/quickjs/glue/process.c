@@ -278,6 +278,14 @@ static ProcessRealm *process_realm_of(JSRuntime *rt, JSValueConst object)
     return NULL;
 }
 
+/// The object that has the own properties of `object`, which is `object` itself unless it is a `process`. A look at how
+/// one is defined there, and a list of their names, make no value.
+JSValueConst lk_process_properties(JSContext *ctx, JSValueConst object)
+{
+    ProcessRealm *realm = process_realm_of(ctx->rt, object);
+    return realm ? realm->properties : object;
+}
+
 static void process_settle(ProcessRealm *realm, JSAtom name)
 {
     for (int i = 0; i < PROCESS_SETTLED_COUNT; i++)

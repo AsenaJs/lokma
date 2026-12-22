@@ -177,11 +177,13 @@ static void transcodes_as_bun(void)
        "    return error.code === 'U_INVALID_CHAR_FOUND' && error.errno === 10 && error.message === 'Unable to transcode Buffer [U_INVALID_CHAR_FOUND]' && Object.keys(error).join() === 'code,errno' ? '!' : error }"
        "})).join(' ')");
     for (size_t i = 0; i < countof(transcoded); i++) {
+        size_t mark = lk_scope_open(runtime);
         give("source", lk_own(ctx, JS_NewString(ctx, transcoded[i][0])));
         give("wanted", lk_own(ctx, JS_NewString(ctx, transcoded[i][1])));
         js("globalThis.bytes = source.match(/../g).map(pair => parseInt(pair, 16))");
         CHECK(holds("all(() => new Uint8Array(bytes)) === wanted"));
         CHECK(holds("all(() => { const shared = new Uint8Array(new SharedArrayBuffer(bytes.length)); shared.set(bytes); return shared }) === wanted"));
+        lk_scope_close(runtime, mark);
     }
 }
 

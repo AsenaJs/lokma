@@ -1061,6 +1061,30 @@ static void the_global_process_is_read_as_in_bun(void)
     js("Object.defineProperty(globalThis, 'process', declared)");
 }
 
+static bool value_is_made(JSValueConst properties, const char *name)
+{
+    JSAtom atom = JS_NewAtom(ctx, name);
+    bool made = lk_lazy_is_made(ctx, properties, atom);
+    JS_FreeAtom(ctx, atom);
+    return made;
+}
+
+static void its_properties_are_listed_without_being_made(void)
+{
+    JSValueConst process = lk_decode(Bun__Process__object(ctx));
+    JSValueConst properties = lk_process_properties(ctx, process);
+    CHECK(JS_VALUE_GET_PTR(properties) != JS_VALUE_GET_PTR(process));
+    JSPropertyEnum *names;
+    uint32_t count;
+    CHECK(JS_GetOwnPropertyNames(ctx, &names, &count, properties, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0 && count > 10);
+    JS_FreePropertyEnum(ctx, names, count);
+    CHECK(!value_is_made(properties, "stdin") && !value_is_made(properties, "argv") && noted(""));
+    CHECK(holds("process.argv.length >= 0"));
+    CHECK(value_is_made(properties, "argv") && !value_is_made(properties, "stdin"));
+    CHECK(JS_VALUE_GET_PTR(lk_process_properties(ctx, properties)) == JS_VALUE_GET_PTR(properties));
+    calls[0] = 0;
+}
+
 static void a_stream_that_fails_is_undefined(void)
 {
     js("globalThis.streamsFail = true");
@@ -1398,6 +1422,7 @@ int main(void)
     GROUP("listeners", it_is_made_once, listeners_are_told_to_native_code, it_inherits_from_the_emitter_of_node);
     GROUP("streams", it_is_made_once, streams_are_made_at_the_first_read, warnings_are_written);
     GROUP("streams that fail", it_is_made_once, a_stream_that_fails_is_undefined);
+    GROUP("listed", it_is_made_once, its_properties_are_listed_without_being_made);
     GROUP("the global process", it_is_made_once, the_global_process_is_read_as_in_bun);
     GROUP("modules", it_is_made_once, ticks_go_to_the_queue_of_the_thread, built_in_modules, bindings, the_main_module, arguments_are_made_anew);
     GROUP("what Rust calls", it_is_made_once, members_and_equality, memory_is_counted, handlers_run_in_the_realm, signals_go_to_the_kernel);

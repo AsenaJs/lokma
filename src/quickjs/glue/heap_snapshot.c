@@ -268,8 +268,9 @@ static bool heap_snapshot_describe(JSContext *ctx, const HeapSnapshot *heap, JSV
     heap_snapshot_push(&edge_types, JS_NewString(ctx, "Internal"));
     HeapSnapshotList *lists[] = { &nodes, &classes, &edges, &edge_types, &edge_names, &roots, &labels };
     static const char *const names[] = { "nodes", "nodeClassNames", "edges", "edgeTypes", "edgeNames", "roots", "labels" };
-    bool succeeded = JS_DefinePropertyValueStr(ctx, snapshot, "version", js_int32(3), JS_PROP_C_W_E) >= 0
-        && JS_DefinePropertyValueStr(ctx, snapshot, "type", JS_NewString(ctx, "GCDebugging"), JS_PROP_C_W_E) >= 0;
+    bool succeeded = JS_DefinePropertyValueStr(ctx, snapshot, "version", js_int32(3), JS_PROP_C_W_E) >= 0;
+    JSValue type = succeeded ? JS_NewString(ctx, "GCDebugging") : JS_EXCEPTION;
+    succeeded = !JS_IsException(type) && JS_DefinePropertyValueStr(ctx, snapshot, "type", type, JS_PROP_C_W_E) >= 0;
     for (size_t i = 0; i < countof(lists); i++)
         succeeded = heap_snapshot_put(ctx, snapshot, names[i], lists[i]) && succeeded;
     return succeeded;
