@@ -1,0 +1,85 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1468,6 +1468,7 @@
+ static void free_property(JSRuntime *rt, JSProperty *pr, int prop_flags);
+ static int JS_ToBigInt64Free(JSContext *ctx, int64_t *pres, JSValue val);
+ static JSValue JS_ThrowStackOverflow(JSContext *ctx);
++static JSValue JS_ThrowStringTooLong(JSContext *ctx);
+ static JSValue JS_ThrowTypeErrorRevokedProxy(JSContext *ctx);
+ static JSValue js_proxy_getPrototypeOf(JSContext *ctx, JSValueConst obj);
+ static int js_proxy_setPrototypeOf(JSContext *ctx, JSValueConst obj,
+@@ -4794,7 +4795,7 @@
+         return -1;
+ 
+     if (new_len > JS_STRING_LEN_MAX) {
+-        JS_ThrowRangeError(s->ctx, "invalid string length");
++        JS_ThrowStringTooLong(s->ctx);
+         return string_buffer_set_error(s);
+     }
+     new_size = min_int(max_int(new_len, s->size * 3 / 2), JS_STRING_LEN_MAX);
+@@ -5095,7 +5096,7 @@
+     /* Compute string kind and length: 7-bit, 8-bit, 16-bit, 16-bit UTF-16 */
+     kind = utf8_scan(buf, buf_len, &len);
+     if (unlikely(len > JS_STRING_LEN_MAX))
+-        return JS_ThrowRangeError(ctx, "invalid string length");
++        return JS_ThrowStringTooLong(ctx);
+ 
+     switch (kind) {
+     case UTF8_PLAIN_ASCII:
+@@ -5132,7 +5133,7 @@
+     if (unlikely(!len))
+         return js_empty_string(ctx->rt);
+     if (unlikely(len > JS_STRING_LEN_MAX))
+-        return JS_ThrowRangeError(ctx, "invalid string length");
++        return JS_ThrowStringTooLong(ctx);
+ 
+     str = js_alloc_string(ctx, len, 1);
+     if (unlikely(!str))
+@@ -5598,7 +5599,7 @@
+         depth = max_int(depth, r2->depth);
+     }
+     if (len > JS_STRING_LEN_MAX) {
+-        JS_ThrowInternalError(ctx, "string too long");
++        JS_ThrowStringTooLong(ctx);
+         goto fail;
+     }
+     r = js_malloc(ctx, sizeof(*r));
+@@ -5786,7 +5787,7 @@
+ 
+     len = p1->len + p2->len;
+     if (len > JS_STRING_LEN_MAX)
+-        return JS_ThrowRangeError(ctx, "invalid string length");
++        return JS_ThrowStringTooLong(ctx);
+     is_wide_char = p1->is_wide_char | p2->is_wide_char;
+     p = js_alloc_string(ctx, len, is_wide_char);
+     if (!p)
+@@ -9032,6 +9033,11 @@
+     return JS_EXCEPTION;
+ }
+ 
++static JSValue JS_ThrowStringTooLong(JSContext *ctx)
++{
++    return JS_ThrowRangeError(ctx, "Out of memory");
++}
++
+ static JSValue JS_ThrowStackOverflow(JSContext *ctx)
+ {
+     return JS_ThrowRangeError(ctx, "Maximum call stack size exceeded");
+@@ -48903,7 +48909,7 @@
+         }
+     }
+     if (n > JS_STRING_LEN_MAX) {
+-        JS_ThrowRangeError(ctx, "invalid string length");
++        JS_ThrowStringTooLong(ctx);
+         goto fail3;
+     }
+     if (string_buffer_init(ctx, b, n))
+@@ -48973,7 +48979,7 @@
+     if (len == 0 || val == 1)
+         return str;
+     if (val * len > JS_STRING_LEN_MAX) {
+-        JS_ThrowRangeError(ctx, "string too long");
++        JS_ThrowStringTooLong(ctx);
+         goto fail;
+     }
+     n = val;
