@@ -35,10 +35,7 @@ impl CronTz {
         let Some(name) = options.and_then(|options| options.tz) else {
             return Ok(CronTz::Local);
         };
-        // `Bun__resolveTimeZoneID` reads the bytes as Latin-1.
-        if name.is_ascii()
-            && let Some(id) = JSGlobalObject::resolve_time_zone_id(name)
-        {
+        if let Some(id) = JSGlobalObject::resolve_time_zone_id(name) {
             return Ok(CronTz::Named(id));
         }
         Err(global.throw_invalid_arguments(format_args!(

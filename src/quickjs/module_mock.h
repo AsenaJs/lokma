@@ -27,6 +27,10 @@ JSValue lk_module_mock_original_builtin(JSContext *ctx, JSValueConst key);
 /// `JS_UNDEFINED` if it is none.
 JSValue lk_module_mock_join(JSContext *ctx, JSValueConst from, JSValueConst specifier);
 
+/// Evicts the modules that got the mocks of a test file and were still loading when it ended, now that they have loaded or
+/// were evicted.
+void lk_module_mock_evict_loaded(JSContext *ctx);
+
 /// Lets go of the mocks that wait to be put back. `Bun.plugin.clearAll()` forgets them with the other plugins.
 void lk_module_mock_clear(JSContext *ctx);
 
