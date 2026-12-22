@@ -64,6 +64,21 @@ static void tells_what_was_called(void)
     CHECK(!JS_HasException(ctx));
 }
 
+static LkValue trace_here(JSContext *context, LkCallFrame *frame)
+{
+    CHECK(context == ctx && frame->argc == 0);
+    CHECK(!publish(DIAGNOSTICS_MESSAGE_TRACE, DIAGNOSTICS_LEVEL_LOG, "[7]"));
+    return LK_UNDEFINED;
+}
+
+static void trace_tells_which_function_was_called(void)
+{
+    hook = js("(function (...all) { globalThis.heard = all; })");
+    give("traceHere", lk_own(ctx, lk_new_host_function(ctx, "traceHere", 0, trace_here, false)));
+    CHECK(holds("(function caller() { traceHere(); })(), heard.length === 3 && heard[2] === traceHere"));
+    CHECK(!JS_HasException(ctx));
+}
+
 static void prints_what_a_subscriber_made(void)
 {
     hook = js("(function (values, method) { values.push(method ?? 'x'); return values; })");
@@ -84,6 +99,16 @@ static void prints_what_a_subscriber_made(void)
     CHECK(publish(DIAGNOSTICS_MESSAGE_LOG, DIAGNOSTICS_LEVEL_LOG, "[1]") && printed_count == DIAGNOSTICS_PRINTED_LIMIT);
 }
 
+static void reads_the_length_before_every_element(void)
+{
+    hook = js("(function () { return Object.defineProperty(['a', 'b', 'c'], 0, { get() { this.length = 1; return 'a'; } }); })");
+    CHECK(publish(DIAGNOSTICS_MESSAGE_LOG, DIAGNOSTICS_LEVEL_LOG, "[1]") && printed_count == 1);
+    hook = js("(function () { return Object.defineProperty(['a', 'b', 'c'], 0, { get() { this.push('d'); return 'a'; } }); })");
+    CHECK(publish(DIAGNOSTICS_MESSAGE_LOG, DIAGNOSTICS_LEVEL_LOG, "[1]") && printed_count == 4);
+    give("pushed", printed[3]);
+    CHECK(holds("pushed === 'd'"));
+}
+
 static void a_subscriber_fails(void)
 {
     hook = js("(function () { throw new TypeError('no'); })");
@@ -97,5 +122,7 @@ static void a_subscriber_fails(void)
 RUN_TESTS(
     { "without subscribers", without_subscribers },
     { "tells what was called", tells_what_was_called },
+    { "trace tells which function was called", trace_tells_which_function_was_called },
     { "prints what a subscriber made", prints_what_a_subscriber_made },
+    { "reads the length before every element", reads_the_length_before_every_element },
     { "a subscriber fails", a_subscriber_fails })

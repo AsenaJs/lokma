@@ -97,14 +97,15 @@ bool publishConsoleCall(JSContext *ctx, uint32_t *type, uint32_t level, const Lk
     if (JS_IsException(changed) || JS_IsUndefined(changed))
         return false;
 
-    int64_t length;
-    if (JS_GetLength(ctx, changed, &length) < 0) {
-        JS_FreeValue(ctx, changed);
-        return false;
-    }
     size_t taken = 0;
-    for (; taken < length && taken < DIAGNOSTICS_PRINTED_LIMIT; taken++) {
-        JSValue value = JS_GetPropertyUint32(ctx, changed, taken);
+    for (; taken < DIAGNOSTICS_PRINTED_LIMIT; taken++) {
+        int64_t length;
+        JSValue value = JS_EXCEPTION;
+        if (JS_GetLength(ctx, changed, &length) == 0) {
+            if ((int64_t)taken >= length)
+                break;
+            value = JS_GetPropertyUint32(ctx, changed, taken);
+        }
         if (JS_IsException(value)) {
             JS_FreeValue(ctx, changed);
             return false;
