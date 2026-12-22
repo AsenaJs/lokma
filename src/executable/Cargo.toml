@@ -10,8 +10,10 @@ bench = false
 doctest = false
 
 [dependencies]
-bun_aot = { workspace = true, features = ["linked_names", "linked_archive"] }
 bun_runtime = { path = "../runtime" }
+
+[target.'cfg(not(bun_engine_quickjs))'.dependencies]
+bun_aot = { workspace = true, features = ["linked_names", "linked_archive"] }
 
 [lints]
 workspace = true
