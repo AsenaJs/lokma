@@ -217,6 +217,84 @@ static void the_state_of_a_realm_lives_as_long_as_the_realm(void)
     CHECK(states_destroyed == 1);
 }
 
+static void a_waiting_job_keeps_its_realm(void)
+{
+    states_destroyed = 0;
+    size_t mark = lk_scope_open(runtime);
+    js("globalThis.settled = []; new Promise(resolve => { globalThis.resolve = resolve }).then(value => settled.push(value))");
+    JSContext *other = lk_context_create(rt, NULL);
+    lk_state(other, LK_UNIT_MISC, &core_test_state_ops);
+    JSValue global = JS_GetGlobalObject(other);
+    JS_SetPropertyStr(other, global, "resolve", lk_dup(js("resolve")));
+    JS_FreeValue(other, global);
+    const char *source = "resolve(5)";
+    JS_FreeValue(other, JS_Eval(other, source, strlen(source), "other.js", JS_EVAL_TYPE_GLOBAL));
+    lk_context_destroy(other);
+    lk_scope_close(runtime, mark);
+    collect();
+    CHECK(JS_IsJobPending(rt) && states_destroyed == 0);
+    CHECK(JS_GetPendingJobContext(rt) == other);
+    jobs();
+    CHECK(holds("settled.join() === '5'"));
+    collect();
+    CHECK(states_destroyed == 1);
+    js("delete globalThis.settled; delete globalThis.resolve");
+}
+
+static JSValue adds_to_a_count(JSContext *job_ctx, int argc, JSValueConst *argv)
+{
+    states_destroyed += JS_VALUE_GET_INT(argv[0]);
+    return JS_UNDEFINED;
+}
+
+static void a_job_can_be_the_last_to_hold_a_realm(void)
+{
+    JSContext *other = JS_NewContextRaw(rt);
+    JSValueConst one = JS_MKVAL(JS_TAG_INT, 1);
+    states_destroyed = 0;
+    CHECK(JS_EnqueueJob(other, adds_to_a_count, 1, &one) == 0);
+    JS_FreeContext(other);
+    collect();
+    JSContext *ran = other;
+    CHECK(JS_ExecutePendingJob(rt, &ran) == 1 && states_destroyed == 1);
+    JS_RunGC(rt);
+    other = JS_NewContextRaw(rt);
+    JS_EnqueueJob(other, adds_to_a_count, 1, &one);
+    JS_FreeContext(other);
+    lk_drop_jobs(rt);
+    CHECK(!JS_IsJobPending(rt) && states_destroyed == 1);
+}
+
+static void a_dying_realm_gets_no_cleanup_job(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    js("globalThis.cleaned = 0; globalThis.cleanup = () => { cleaned++ }; undefined");
+    JSContext *other = lk_context_create(rt, NULL);
+    JSValue global = JS_GetGlobalObject(other);
+    JS_SetPropertyStr(other, global, "cleanup", lk_dup(js("cleanup")));
+    JS_FreeValue(other, global);
+    const char *source = "var target = {}; var registry = new FinalizationRegistry(cleanup); registry.register(target, 1); undefined";
+    JS_FreeValue(other, JS_Eval(other, source, strlen(source), "other.js", JS_EVAL_TYPE_GLOBAL));
+    lk_context_destroy(other);
+    lk_scope_close(runtime, mark);
+    collect();
+    CHECK(!JS_IsJobPending(rt));
+    jobs();
+    CHECK(holds("cleaned === 0"));
+    js("delete globalThis.cleaned; delete globalThis.cleanup");
+}
+
+static void an_engine_without_our_layer_frees_the_realms_of_its_jobs(void)
+{
+    JSRuntime *plain = JS_NewRuntime();
+    JSContext *plain_ctx = JS_NewContext(plain);
+    const char *source = "Promise.resolve(1).then(value => value)";
+    JS_FreeValue(plain_ctx, JS_Eval(plain_ctx, source, strlen(source), "plain.js", JS_EVAL_TYPE_GLOBAL));
+    CHECK(JS_IsJobPending(plain));
+    JS_FreeContext(plain_ctx);
+    JS_FreeRuntime(plain);
+}
+
 static bool succeeds_on_a_thread(void *(*body)(void *))
 {
     pthread_t thread;
@@ -321,6 +399,10 @@ RUN_TESTS({ "numbers keep their bits", numbers_keep_their_bits },
     { "strings cross in both encodings", strings_cross_in_both_encodings },
     { "viewing a rope keeps its count", viewing_a_rope_keeps_its_count },
     { "the state of a realm lives as long as the realm", the_state_of_a_realm_lives_as_long_as_the_realm },
+    { "a waiting job keeps its realm", a_waiting_job_keeps_its_realm },
+    { "a job can be the last to hold a realm", a_job_can_be_the_last_to_hold_a_realm },
+    { "a dying realm gets no cleanup job", a_dying_realm_gets_no_cleanup_job },
+    { "an engine without our layer frees the realms of its jobs", an_engine_without_our_layer_frees_the_realms_of_its_jobs },
     { "an engine with waiting jobs and an error goes away", an_engine_with_waiting_jobs_and_an_error_goes_away },
     { "an engine with open scopes goes away", an_engine_with_open_scopes_goes_away },
     { "a cycle behind a native object goes away at exit", a_cycle_behind_a_native_object_goes_away_at_exit },
