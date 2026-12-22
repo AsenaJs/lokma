@@ -195,7 +195,7 @@ pub(crate) mod engine {
 }
 
 /// `Buffer::kMaxLength`, what `validateNumber` allows as a size.
-const MAX_LENGTH: f64 = 4_294_967_296.0;
+const MAX_LENGTH: f64 = i32::MAX as f64;
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 #[derive(Clone, Copy)]
