@@ -1112,6 +1112,17 @@ bool JSC__JSValue__isLiveCell(LkValue value)
     return true;
 }
 
+/// There is no WebAssembly on quickjs-ng, so no buffer is a view of a `WebAssembly.Memory`.
+bool JSC__JSValue__isNonSharedWasmMemory(LkValue value)
+{
+    return false;
+}
+
+LkValue JSC__JSValue__findWasmMemory(LkValue value, size_t *out_offset)
+{
+    return LK_EMPTY;
+}
+
 bool JSC__JSValue__canBeFreedWhilePinned(LkValue value)
 {
     if (!lk_is_heap(value) || (value & LK_KIND_MASK) != LK_KIND_OBJECT)
