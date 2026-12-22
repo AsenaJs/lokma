@@ -923,11 +923,7 @@ unsafe extern "C" fn Bun__V__validateOneOf(
 
 impl<'a> JsScope<'a> {
     /// `validateArray()` of Node's lib/internal/validators.js.
-    pub(crate) fn validate_array(
-        &mut self,
-        value: JsLocal<'a>,
-        name: &'static CStr,
-    ) -> JsResult<()> {
+    pub fn validate_array(&mut self, value: JsLocal<'a>, name: &'static CStr) -> JsResult<()> {
         let realm = self.default_realm();
         array_of_at_least(
             realm,
@@ -938,11 +934,7 @@ impl<'a> JsScope<'a> {
     }
 
     /// `validateObject()` of the same.
-    pub(crate) fn validate_object(
-        &mut self,
-        value: JsLocal<'a>,
-        name: &'static CStr,
-    ) -> JsResult<()> {
+    pub fn validate_object(&mut self, value: JsLocal<'a>, name: &'static CStr) -> JsResult<()> {
         let global = self.default_realm().global();
         plain_object(global, value.to_js(), Name::Literal(name.to_bytes()))
     }

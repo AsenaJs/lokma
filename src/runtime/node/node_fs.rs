@@ -4421,13 +4421,15 @@ pub(crate) mod ret {
         pub(crate) fn to_js(self, global_object: &JSGlobalObject) -> JsResult<JSValue> {
             match self {
                 Readdir::WithFileTypes(items) => {
-                    let array = JSValue::create_empty_array(global_object, items.len())?;
-                    let mut previous_jsstring: *mut bun_jsc::JSString = core::ptr::null_mut();
-                    for (i, item) in items.into_vec().into_iter().enumerate() {
-                        let res = item.into_js(global_object, Some(&mut previous_jsstring))?;
-                        array.put_index(global_object, i as u32, res)?;
-                    }
-                    Ok(array)
+                    bun_jsc::bindgen::JsScope::of(global_object, |cx| {
+                        let array = JSValue::create_empty_array(cx.global(), items.len())?;
+                        let mut previous_path = None;
+                        for (i, item) in items.into_vec().into_iter().enumerate() {
+                            let entry = item.into_js(cx, &mut previous_path)?;
+                            array.put_index(cx.global(), i as u32, entry)?;
+                        }
+                        Ok(array)
+                    })
                 }
                 Readdir::Buffers(items) => {
                     // Node returns `Buffer[]` for `{ encoding: "buffer" }`, not `Uint8Array[]`.
