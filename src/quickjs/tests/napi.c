@@ -492,7 +492,6 @@ static void finalizes_a_module_of_the_experimental_version_at_once(void)
     give("experimentalPath", lk_own(ctx, JS_NewString(ctx, NAPI_TEST_EXPERIMENTAL)));
     CHECK(program("(globalThis.experimental = load(experimentalPath)) && typeof experimental.made === 'function'"));
     CHECK(program("(() => { experimental.external(); return true })()"));
-    CHECK(program("experimental.counts().finalized === 0"));
     for (int i = 0; i < 3; i++) {
         collect();
         size_t mark = lk_scope_open(runtime);

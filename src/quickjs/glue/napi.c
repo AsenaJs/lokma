@@ -153,13 +153,6 @@ typedef struct NapiScope {
     bool has_escaped;
 } NapiScope;
 
-typedef struct NapiDead {
-    napi_env env;
-    napi_finalize callback;
-    void *data;
-    void *hint;
-} NapiDead;
-
 typedef struct NapiState {
     bool is_ready;
     struct list_head envs;
@@ -168,11 +161,6 @@ typedef struct NapiState {
     size_t scope_capacity;
     const LkClass *external_class;
     const LkClass *notice_class;
-    const LkClass *collection_class;
-    NapiWatch collection;
-    NapiDead *dead;
-    size_t dead_count;
-    size_t dead_capacity;
     JSClassID function_class;
     JSAtom type_tag_key;
     napi_module *pending_modules;
@@ -403,7 +391,6 @@ static void napi_function_finalizer(JSRuntime *rt, JSValueConst value)
 
 static void napi_external_finalize(void *native);
 static void napi_notice_finalize(void *native);
-static void napi_collection_finalize(void *native);
 static JSValue napi_function_call(JSContext *ctx, JSValueConst callee, JSValueConst this_value, int argc, JSValueConst *argv, int flags);
 
 static NapiState *napi_state_with_classes(JSRuntime *rt)
@@ -412,7 +399,6 @@ static NapiState *napi_state_with_classes(JSRuntime *rt)
     if (!state->external_class) {
         state->external_class = lk_class_register(rt, "NapiExternal", 0, napi_external_finalize);
         state->notice_class = lk_class_register(rt, "NapiNotice", 0, napi_notice_finalize);
-        state->collection_class = lk_class_register(rt, "NapiCollection", 0, napi_collection_finalize);
         JS_NewClassID(rt, &state->function_class);
         JSClassDef definition = { .class_name = "Function", .finalizer = napi_function_finalizer, .call = napi_function_call };
         if (JS_NewClass(rt, state->function_class, &definition) < 0)
@@ -575,6 +561,17 @@ static void napi_env_finalize_in_collection(napi_env env, napi_finalize callback
     napi_env_deref(env);
 }
 
+/// A finalizer whose object is gone: at once for a module of the experimental version, on the event loop for the others.
+static void napi_env_finalize_dead(napi_env env, napi_finalize callback, void *data, void *hint)
+{
+    if (!callback || env->is_dead)
+        return;
+    if (env->module.nm_version == NAPI_VERSION_EXPERIMENTAL)
+        napi_env_finalize_in_collection(env, callback, data, hint);
+    else
+        Bun__napi_enqueue_finalizer(env, callback, data, hint);
+}
+
 static void napi_watch_stop(LkRuntime *runtime, NapiWatch *watch)
 {
     if (watch->notice) {
@@ -585,15 +582,16 @@ static void napi_watch_stop(LkRuntime *runtime, NapiWatch *watch)
         map_delete_record(runtime->rt, &watch->map, watch->record);
 }
 
-static void napi_watch_start(JSContext *ctx, NapiWatch *watch, JSValueConst target, const LkClass *class_info, void *native)
+static void napi_watch_start(JSContext *ctx, NapiWatch *watch, JSValueConst target, void *native)
 {
     JSRuntime *rt = ctx->rt;
+    NapiState *state = napi_state_with_classes(rt);
     JSMapRecord *record = js_mallocz_rt(rt, sizeof(*record));
     JSWeakRefRecord *reference = js_malloc_rt(rt, sizeof(*reference));
-    JSValue notice = lk_instance_create(ctx, class_info, JS_NULL, native);
+    JSValue notice = lk_instance_create(ctx, state->notice_class, JS_NULL, native);
     if (!record || !reference || JS_IsException(notice))
         abort();
-    watch->notice = lk_instance_of(notice, class_info);
+    watch->notice = lk_instance_of(notice, state->notice_class);
     watch->map.is_weak = true;
     watch->map.hash_table = &watch->record;
     watch->map.hash_size = 1;
@@ -618,85 +616,6 @@ static bool napi_watch_is_alive(const JSRuntime *rt, const NapiWatch *watch)
     if (JS_REF_COUNT(pointer) == 0)
         return false;
     return !(JS_VALUE_GET_TAG(watch->record->key) == JS_TAG_OBJECT && rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_GC_MARK(pointer));
-}
-
-/// Lets the finalizers of the experimental version that wait run at the next collection: two objects that only refer
-/// to each other are gone when the collector has run, and not before.
-static void napi_collection_await(JSContext *ctx)
-{
-    NapiState *state = napi_state_with_classes(ctx->rt);
-    if (state->collection.record)
-        return;
-    JSValue first = JS_NewObject(ctx);
-    JSValue second = JS_NewObject(ctx);
-    if (JS_IsException(first) || JS_IsException(second))
-        abort();
-    napi_watch_start(ctx, &state->collection, first, state->collection_class, state);
-    JS_SetPropertyStr(ctx, first, "other", JS_DupValue(ctx, second));
-    JS_SetPropertyStr(ctx, second, "other", first);
-    JS_FreeValue(ctx, second);
-}
-
-/// A finalizer whose object is gone: at the next collection for a module of the experimental version, on the event
-/// loop for the others.
-static void napi_env_finalize_dead(napi_env env, napi_finalize callback, void *data, void *hint)
-{
-    if (!callback || env->is_dead)
-        return;
-    if (env->module.nm_version != NAPI_VERSION_EXPERIMENTAL) {
-        Bun__napi_enqueue_finalizer(env, callback, data, hint);
-        return;
-    }
-    NapiState *state = napi_state_of(env->runtime->rt);
-    if (state->dead_count == state->dead_capacity) {
-        size_t capacity = state->dead_capacity ? state->dead_capacity * 2 : 8;
-        NapiDead *dead = realloc(state->dead, capacity * sizeof(*dead));
-        if (!dead)
-            abort();
-        state->dead = dead;
-        state->dead_capacity = capacity;
-    }
-    state->dead[state->dead_count++] = (NapiDead){ env, callback, data, hint };
-    env->ref_count++;
-    napi_collection_await(env->ctx);
-}
-
-/// Runs what waits for a collection, of one environment or of all with NULL.
-static void napi_collection_run(NapiState *state, napi_env only)
-{
-    for (size_t i = 0; i < state->dead_count;) {
-        NapiDead dead = state->dead[i];
-        if (only && dead.env != only) {
-            i++;
-            continue;
-        }
-        memmove(state->dead + i, state->dead + i + 1, (--state->dead_count - i) * sizeof(*state->dead));
-        napi_env_finalize_in_collection(dead.env, dead.callback, dead.data, dead.hint);
-        napi_env_deref(dead.env);
-    }
-    struct list_head *el;
-    list_for_each(el, &state->envs) {
-        napi_env env = list_entry(el, struct NapiEnv, link);
-        if ((only && env != only) || env->module.nm_version != NAPI_VERSION_EXPERIMENTAL)
-            continue;
-        while (!list_empty(&env->pending_finalizers)) {
-            NapiRef *ref = list_entry(env->pending_finalizers.next, NapiRef, pending);
-            list_del(&ref->pending);
-            init_list_head(&ref->pending);
-            napi_finalize callback = ref->callback;
-            ref->callback = NULL;
-            napi_env_finalize_in_collection(env, callback, ref->data, ref->hint);
-        }
-    }
-}
-
-static void napi_collection_finalize(void *native)
-{
-    NapiState *state = native;
-    if (!state)
-        return;
-    state->collection.notice = NULL;
-    napi_collection_run(state, NULL);
 }
 
 static void napi_notice_finalize(void *native)
@@ -839,13 +758,16 @@ static void napi_ref_collected(NapiRef *ref)
     }
     if (!ref->callback || env->is_dead)
         return;
-    bool is_experimental = env->module.nm_version == NAPI_VERSION_EXPERIMENTAL;
+    if (env->module.nm_version == NAPI_VERSION_EXPERIMENTAL) {
+        napi_finalize callback = ref->callback;
+        ref->callback = NULL;
+        napi_env_finalize_in_collection(env, callback, ref->data, ref->hint);
+        return;
+    }
     bool was_empty = list_empty(&env->pending_finalizers);
     if (ref->pending.next == &ref->pending)
         list_add_tail(&ref->pending, &env->pending_finalizers);
-    if (is_experimental)
-        napi_collection_await(env->ctx);
-    else if (was_empty)
+    if (was_empty)
         Bun__napi_enqueue_finalizer(env, napi_drain_one_ref_finalizer, env, NULL);
 }
 
@@ -983,12 +905,6 @@ static void napi_state_release(JSRuntime *rt, void *opaque)
     free(state->scopes);
     state->scopes = NULL;
     state->scope_capacity = 0;
-    napi_watch_stop(lk_runtime_of(rt), &state->collection);
-    while (state->dead_count)
-        napi_env_deref(state->dead[--state->dead_count].env);
-    free(state->dead);
-    state->dead = NULL;
-    state->dead_capacity = 0;
     while (!list_empty(&state->envs))
         napi_env_release(list_entry(state->envs.next, struct NapiEnv, link));
     free(state->pending_modules);
@@ -1165,7 +1081,6 @@ void NapiEnv__runFinalizers(void *opaque)
         return;
     env->is_finishing_finalizers = true;
     napi_discard_exception(env->ctx);
-    napi_collection_run(napi_state_of(env->runtime->rt), env);
     while (!list_empty(&env->bound)) {
         NapiBound *bound = list_entry(env->bound.prev, NapiBound, link);
         napi_finalize function = bound->function;
@@ -2743,7 +2658,7 @@ napi_status napi_wrap(napi_env env, napi_value js_object, void *native_object, n
     napi_bound_add(env, &ref->bound, napi_wrap_cleanup, native_object, ref);
     napi_hidden_set(ctx, object, napi_private_key(ctx, LK_PRIVATE_napiWrappedContents),
         JS_NewFloat64(ctx, (double)(uintptr_t)ref));
-    napi_watch_start(ctx, &ref->watch, object, napi_state_with_classes(ctx->rt)->notice_class, ref);
+    napi_watch_start(ctx, &ref->watch, object, ref);
     if (result)
         *result = (napi_ref)ref;
     NAPI_OK(env);
@@ -2792,7 +2707,7 @@ napi_status napi_create_reference(napi_env env, napi_value value, uint32_t count
     if (count > 0)
         napi_ref_hold(ref);
     if (can_be_weak && is_valid_weakref_target(v)) {
-        napi_watch_start(env->ctx, &ref->watch, v, napi_state_with_classes(env->ctx->rt)->notice_class, ref);
+        napi_watch_start(env->ctx, &ref->watch, v, ref);
     } else if (can_be_weak) {
         ref->is_eternal = true;
         napi_ref_hold(ref);
@@ -2869,7 +2784,7 @@ napi_status napi_add_finalizer(napi_env env, napi_value js_object, void *native_
     ref->callback = callback;
     ref->hint = hint;
     ref->data = native_object;
-    napi_watch_start(env->ctx, &ref->watch, object, napi_state_with_classes(env->ctx->rt)->notice_class, ref);
+    napi_watch_start(env->ctx, &ref->watch, object, ref);
     if (result)
         *result = (napi_ref)ref;
     NAPI_OK(env);
@@ -3114,7 +3029,7 @@ static void napi_finalize_with(napi_env env, JSValueConst object, napi_finalize 
     ref->callback = callback;
     ref->data = data;
     ref->hint = hint;
-    napi_watch_start(env->ctx, &ref->watch, object, napi_state_with_classes(env->ctx->rt)->notice_class, ref);
+    napi_watch_start(env->ctx, &ref->watch, object, ref);
 }
 
 /// Node gives a detached buffer for no memory, and runs the finalizer when the view is gone.
