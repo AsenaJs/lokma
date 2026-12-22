@@ -35,7 +35,7 @@ const {
   PromiseRequest,
 } = require("internal/webstreams/readable") as typeof import("./readable").default;
 const {
-  native: { concatenate, textOf },
+  native: { concatenate, textOf, fulfill },
   DirectController,
   TextSink,
   ArraySink,
@@ -48,6 +48,13 @@ const { react, defer } = streams;
 type Readable = InstanceType<typeof import("./readable").default.Readable>;
 type DefaultReader = InstanceType<typeof import("./readable").default.DefaultReader>;
 type DirectSource = InstanceType<typeof import("./direct").default.DirectSource>;
+
+/** A promise that has `value` itself, whatever `then` it has: Bun fulfills there. */
+function fulfilledWith<T>(value: T): Promise<T> {
+  const promise = $newPromise<T>();
+  fulfill(promise, value);
+  return promise;
+}
 
 /** Nothing: the stream can be read. A stream that a body consumed is locked too, but it was used. */
 function errorIfUnusable(stream: Readable): Error | undefined {
@@ -154,7 +161,7 @@ class ArrayPump implements ReadRequest {
   }
 
   end(): void {
-    $resolvePromise(this.result, this.#chunks);
+    fulfill(this.result, this.#chunks);
     if (this.#reader.stream !== undefined) this.#reader.release();
   }
 
@@ -191,7 +198,8 @@ function collect(stream: Readable): Promise<unknown[]> {
     startLazySource(stream);
     const reader = acquireReader(stream);
     if (stream.controller instanceof DirectController) {
-      return resolvedWith(collectMany(reader, [], reader.readMany()));
+      const chunks = collectMany(reader, [], reader.readMany());
+      return $isPromise(chunks) ? chunks : fulfilledWith(chunks);
     }
     const pump = new ArrayPump(reader);
     pump.run();
@@ -205,7 +213,7 @@ function collect(stream: Readable): Promise<unknown[]> {
 function convertResult<T, U>(promise: Promise<T>, convert: (value: T) => U): Promise<U> {
   if ($peekPromiseStatus(promise) !== 1) return chain(promise, convert as (value: unknown) => unknown);
   try {
-    return resolvedWith(convert($peekPromiseSettledValue(promise) as T));
+    return fulfilledWith(convert($peekPromiseSettledValue(promise) as T));
   } catch (error) {
     return rejectedWith(error);
   }
@@ -329,7 +337,7 @@ class OneShotSink {
       return;
     }
     if (!this.#isInPull) this.#unlockAndClose();
-    $resolvePromise(this.#result, bytes);
+    fulfill(this.#result, bytes);
   }
 }
 
@@ -405,7 +413,11 @@ const blobOf = (stream: Readable): Promise<unknown> => {
 };
 
 const toFormData = (stream: Readable, contentType: unknown): Promise<FormData> =>
-  chain(blobOf(stream), blob => (FormData as any).from(blob, contentType));
+  chain(blobOf(stream), blob => {
+    const { from } = FormData as any;
+    if (!$isCallable(from)) $throwTypeError("FormData.from is not a function");
+    return from.$call(FormData, blob, contentType);
+  });
 
 /** `blob()` of a Request or a Response. */
 const toBodyBlob = (stream: Readable, contentType: unknown): Promise<Blob> =>

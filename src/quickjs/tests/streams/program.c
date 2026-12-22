@@ -197,12 +197,12 @@ LkValue Bun__Bindgen__AbortControllerMemberFunction__signal(JSContext *ctx, LkVa
     return signal_call("signal", 1, &controller);
 }
 
-void Bun__Process__queueNextTick1(JSContext *ctx, LkValue function, LkValue argument)
+void Bun__Process__queueNextTick2(JSContext *ctx, LkValue function, LkValue first, LkValue second)
 {
-    signal_call("nextTick", 2, (LkValue[]){ function, argument });
+    signal_call("nextTick", 2, (LkValue[]){ function, first });
 }
 
-LkValue bindgen_Sink_getArrayBufferSinkConstructor(JSContext *ctx)
+LkValue getArrayBufferSinkConstructor(JSContext *ctx)
 {
     return standin_value(ctx, "ArrayBufferSink");
 }
@@ -269,9 +269,16 @@ static LkValue succeeded(bool is_good)
 
 static LkValue array_of(JSContext *ctx, LkValue first, LkValue second)
 {
+    if (first == LK_EMPTY || second == LK_EMPTY)
+        return LK_EMPTY;
     JSValue array = JS_NewArray(ctx);
-    JS_SetPropertyUint32(ctx, array, 0, lk_dup(first));
-    JS_SetPropertyUint32(ctx, array, 1, lk_dup(second));
+    if (JS_IsException(array))
+        return LK_EMPTY;
+    if (JS_DefinePropertyValueUint32(ctx, array, 0, lk_dup(first), JS_PROP_C_W_E) < 0
+        || JS_DefinePropertyValueUint32(ctx, array, 1, lk_dup(second), JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, array);
+        return LK_EMPTY;
+    }
     return lk_own(ctx, array);
 }
 
@@ -361,6 +368,32 @@ static JSValue memory_used(JSContext *ctx, JSValueConst this_value, int argc, JS
     JS_RunGC(ctx->rt);
     JS_ComputeMemoryUsage(ctx->rt, &usage);
     return JS_NewInt64(ctx, usage.malloc_size);
+}
+
+/// 0: no limit.
+static JSValue set_text_limit(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    int64_t length;
+    if (JS_ToInt64(ctx, &length, argv[0]))
+        return JS_EXCEPTION;
+    Bun__stringSyntheticAllocationLimit = length ? (size_t)length : SIZE_MAX;
+    return JS_UNDEFINED;
+}
+
+/// `withMemory(room, function)`: calls it while the heap may grow by that many bytes, and returns what it throws. No
+/// script can catch the error of a full heap.
+static JSValue with_memory(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    int64_t room;
+    if (JS_ToInt64(ctx, &room, argv[0]))
+        return JS_EXCEPTION;
+    JS_SetMemoryLimit(ctx->rt, ctx->rt->malloc_state.malloc_size + room);
+    JSValue result = JS_Call(ctx, argv[1], JS_UNDEFINED, 0, NULL);
+    JS_SetMemoryLimit(ctx->rt, 0);
+    if (JS_IsException(result))
+        return JS_GetException(ctx);
+    JS_FreeValue(ctx, result);
+    return JS_UNDEFINED;
 }
 
 static JSValue get_async_context(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -475,6 +508,8 @@ int main(int argc, char **argv)
     G("print", print);
     G("collectGarbage", collect_garbage);
     G("memoryUsed", memory_used);
+    G("setTextLimit", set_text_limit);
+    G("withMemory", with_memory);
     G("getAsyncContext", get_async_context);
     G("setAsyncContext", set_async_context);
     G("closedPromiseFunction", closed_promise);

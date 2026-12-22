@@ -408,6 +408,106 @@
     }
   }
 
+  {
+    const bytes = length => new Uint8Array(length).fill(33);
+    const textOf = async (chunks, afterwards = () => {}) => {
+      const refused = [];
+      const stream = new ReadableStream({
+        type: "direct",
+        pull(controller) {
+          for (const [index, chunk] of chunks.entries()) {
+            try {
+              controller.write(chunk);
+            } catch (error) {
+              refused.push(`${index} ${error.name}`);
+            }
+          }
+          afterwards();
+          controller.end();
+        },
+      });
+      try {
+        return [await stream.text(), ...refused];
+      } catch (error) {
+        return [`rejected ${error.name}`, ...refused];
+      }
+    };
+    setTextLimit(8);
+    same(await textOf(["abcd", bytes(0), "efgh", "i"]), ["abcdefgh", "3 RangeError"], "too many strings in a row");
+    same(await textOf(["abcd", "efghi", "efgh"]), ["abcdefgh", "1 RangeError"], "a refused write does not count");
+    same(await textOf(["abcdefgh", bytes(1), "abcdefgh"]), ["rejected RangeError"], "too long in all");
+    same(await textOf(["abcdefg", bytes(100)]), ["rejected RangeError"], "a write of bytes is not refused");
+    const gone = bytes(9);
+    same(await textOf([gone], () => gone.buffer.transfer()), ["rejected RangeError"], "bytes count when written");
+    const late = new ReadableStream({
+      type: "direct",
+      async pull(controller) {
+        await turn();
+        controller.write("abcde");
+        controller.write(bytes(5));
+        controller.end();
+      },
+    });
+    same((await failure(() => late.text()))?.name, "RangeError", "too long at an end that comes later");
+    setTextLimit(0);
+  }
+
+  {
+    const big = new Uint8Array(1 << 20);
+    const small = new Uint8Array(1000).fill(7);
+    let controller;
+    const stream = new ReadableStream({
+      type: "direct",
+      pull(it) {
+        controller = it;
+        it.write("a");
+        return new Promise(() => {});
+      },
+    });
+    const reader = stream.getReader();
+    same((await reader.read()).value.length, 1, "a chunk before the memory is full");
+    controller.write("b");
+    const refused = withMemory(1 << 16, () => controller.write(big));
+    check(refused !== undefined, "a write that finds no memory throws");
+    const error = await failure(() => controller.write(small));
+    const value = error === undefined ? (await reader.read()).value : undefined;
+    same(
+      [error?.message, value?.length, value?.[0], value?.[1000]],
+      [undefined, 1001, 98, 7],
+      "and leaves the buffer as it was",
+    );
+  }
+
+  {
+    const FormData = natives.FormData;
+    const { from } = FormData;
+    const formData = () => {
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue("a=1");
+          controller.close();
+        },
+      });
+      return Bun.readableStreamToFormData(stream, "text/x");
+    };
+    let reads = 0;
+    Object.defineProperty(FormData, "from", { get: () => (reads++, 1), configurable: true });
+    const error = await failure(formData);
+    same(
+      [error?.name, error?.message, reads],
+      ["TypeError", "FormData.from is not a function", 1],
+      "a FormData.from that cannot be called",
+    );
+    Object.defineProperty(FormData, "from", {
+      value(blob, type) {
+        return [this === FormData, blob.size, type];
+      },
+      configurable: true,
+    });
+    same(await formData(), [true, 3, "text/x"], "FormData.from is called on the constructor");
+    Object.defineProperty(FormData, "from", { value: from, configurable: true });
+  }
+
   const uncaught = takeUncaughtErrors();
   check(uncaught.length === 0, `nobody handled ${uncaught.map(String)}`);
   print(`${checks} checks`);

@@ -4,6 +4,7 @@
 (async () => {
   const lines = [];
   const shown = value => {
+    if (ArrayBuffer.isView(value) && value.buffer.detached) return "detached";
     if (value instanceof Uint8Array) return `Uint8Array(${value.join()})`;
     if (value instanceof ArrayBuffer) return `ArrayBuffer(${new Uint8Array(value).join()})`;
     if (Array.isArray(value)) return `[${value.map(shown).join(", ")}]`;
@@ -54,6 +55,11 @@
   };
 
   const bytes = (...values) => new Uint8Array(values);
+  const detached = () => {
+    const view = bytes(1, 2);
+    view.buffer.transfer();
+    return view;
+  };
   const chunkLists = {
     nothing: [],
     "an empty string": [""],
@@ -74,6 +80,11 @@
     "broken bytes": [bytes(0xff, 65, 0xe2, 0x82), bytes(66)],
     mixed: ["a", bytes(98).buffer, new DataView(bytes(0, 99).buffer, 1), new Uint16Array([0x6564])],
     "an empty chunk between": ["a", bytes(), "", "b"],
+    "an empty buffer in a pair": ["\ud83d", bytes(), "\ude00"],
+    "empty buffers in a pair": ["\ud83d", bytes(), new ArrayBuffer(0), "\ude00"],
+    "a detached buffer in a pair": ["\ud83d", detached(), "\ude00"],
+    "an empty buffer in a pair before bytes": ["\ud83d", bytes(), "\ude00", bytes(33)],
+    "an empty buffer after a lone surrogate": ["\ud83d", bytes()],
     json: ['{"a":', "[1,2]}"],
     "bytes of json": [bytes(91, 49), bytes(93)],
     "a mark before json": ["\ufeff[1]"],
@@ -82,10 +93,12 @@
     for (const [consumer, run] of Object.entries(consumers)) {
       const all = [of([...chunks]), of([...chunks], true), pulled([...chunks])];
       const results = [];
-      for (const stream of all) results.push(await outcome(() => run(stream)));
+      for (const stream of all) {
+        const result = await outcome(() => run(stream));
+        results.push(consumer === "json" && result.includes("SyntaxError") ? "SyntaxError" : result);
+      }
       const isSame = results.every(result => result === results[0]);
-      const isJSONError = consumer === "json" && results[0].includes("SyntaxError");
-      log(name, consumer, isJSONError ? "SyntaxError" : isSame ? results[0] : results.join(" | "));
+      log(name, consumer, isSame ? results[0] : results.join(" | "));
     }
   }
 
@@ -147,6 +160,45 @@
     log(consumer, "of from()", await outcome(() => run(ReadableStream.from(["1", "2"]))));
     log(consumer, "of a transform", await outcome(() => run(of(["1", "2"]).pipeThrough(new TransformStream()))));
   }
+
+  const direct = chunks =>
+    new ReadableStream({
+      type: "direct",
+      pull(controller) {
+        for (const chunk of chunks) controller.write(chunk);
+        controller.end();
+      },
+    });
+  const started = chunks => {
+    const stream = direct(chunks);
+    stream.getReader().releaseLock();
+    return stream;
+  };
+  const withThen = async (name, prototype, cases) => {
+    for (const [consumer, chunks] of cases) {
+      const streams = [of(chunks), of(chunks, true), pulled([...chunks]), direct(chunks), started(chunks)];
+      prototype.then = function (resolve) {
+        resolve(null);
+      };
+      for (const stream of streams) log("a thenable", name, consumer, await outcome(() => consumers[consumer](stream)));
+      delete prototype.then;
+    }
+  };
+  await withThen("array", Array.prototype, [
+    ["text", ["a", "b"]],
+    ["json", ["[1,", "2]"]],
+    ["array", ["a"]],
+    ["arrayBuffer", [bytes(1)]],
+    ["bytes", [bytes(2)]],
+    ["blob", ["a"]],
+  ]);
+  await withThen("buffer", ArrayBuffer.prototype, [["arrayBuffer", [bytes(1)]]]);
+  await withThen("view", Uint8Array.prototype, [["bytes", [bytes(2)]]]);
+
+  Object.defineProperty(Array.prototype, 0, { set() {}, configurable: true });
+  const swallowed = await outcome(() => of(["a", "b", bytes(99)]).text());
+  delete Array.prototype[0];
+  log("a setter on arrays", swallowed);
 
   const pulls = [];
   const counted = new ReadableStream(

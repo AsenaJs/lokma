@@ -148,7 +148,7 @@ Bun's layer is `glue/streams_bun.c` and the modules from `native` on.
 - `STREAMS_BUN_FIELD` counts the fields of a generated class as `internalFields` in the `.bind.ts` lists them.
 
 `bun src/quickjs/tests/streams/run.ts` runs the web platform tests of `test/js/third_party/wpt-streams` in the engine, compares what a program sees of the classes, the consumers and the direct streams with the bun that runs the script, and runs the tests of `tests/streams/own`. The sources and sinks of Rust are objects of JavaScript there (`tests/streams/native.h`).
-`bun src/quickjs/tests/streams/run.ts` runs the web platform tests of `test/js/third_party/wpt-streams` in the engine, compares what a program sees of the classes with the bun that runs the script, and runs the tests of `tests/streams/own`.
+
 ## Plugins of the bundler
 
 `glue/bundler_plugin.c` is the native side of src/js/builtins/BundlerPlugin.ts, for `Bun.build()`, `Bun.serve()` and Bake.

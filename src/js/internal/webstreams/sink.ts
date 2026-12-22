@@ -219,6 +219,7 @@ class SinkPump implements ReadRequest {
     this.#reader = reader;
     this.#sink = sink;
     this.result = result;
+    reader.pipeOperation = this;
   }
 
   begin(): void {
@@ -305,7 +306,7 @@ class SinkPump implements ReadRequest {
       if (!isFull) continue;
       const rest: unknown[] = [];
       while (++i < chunks.length) $arrayPush(rest, chunks[i]);
-      this.#waiting = rest;
+      this.#waiting = rest.length > 0 ? rest : undefined;
       this.#waitsForSink = true;
       return false;
     }
@@ -321,7 +322,8 @@ class SinkPump implements ReadRequest {
     const waiting = this.#waiting;
     this.#waiting = undefined;
     if (this.#isClosed) this.#finish();
-    else if (waiting === undefined || this.#write(waiting)) this.#goOn();
+    else if (waiting === undefined) this.#reader!.read(this);
+    else if (this.#write(waiting)) this.#goOn();
   }
 
   #finish(): void {
@@ -335,6 +337,7 @@ class SinkPump implements ReadRequest {
   #letGo(): void {
     const reader = this.#reader;
     this.#reader = undefined;
+    if (reader !== undefined) reader.pipeOperation = undefined;
     if (reader?.stream !== undefined) reader.release();
     this.#waiting = undefined;
     this.#waitsForSink = false;
@@ -350,6 +353,7 @@ class SinkPump implements ReadRequest {
     this.#hasFailed = true;
     const reader = this.#reader;
     this.#reader = undefined;
+    if (reader !== undefined) reader.pipeOperation = undefined;
     const wasClosed = this.#isClosed;
     this.#isClosed = true;
     $rejectPromise(this.result, error);

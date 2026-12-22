@@ -166,7 +166,9 @@
   const bytesOf = chunk => {
     if (typeof chunk === "string")
       return Uint8Array.from(unescape(encodeURIComponent(chunk.toWellFormed())), c => c.charCodeAt());
-    if (ArrayBuffer.isView(chunk)) return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    if (ArrayBuffer.isView(chunk)) {
+      return chunk.buffer.detached ? new Uint8Array(0) : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    }
     if (chunk instanceof ArrayBuffer) return new Uint8Array(chunk);
     throw Object.assign(new TypeError("write() expects a string, ArrayBufferView, or ArrayBuffer"), {
       code: chunk == null ? "ERR_STREAM_NULL_VALUES" : "ERR_INVALID_ARG_TYPE",
@@ -183,8 +185,8 @@
   };
   natives.Blob = globalThis.Blob = class Blob {
     #bytes;
-    constructor(parts = []) {
-      this.#bytes = joined(parts.map(part => (part instanceof Blob ? part.#bytes : bytesOf(part)).slice()));
+    constructor(parts) {
+      this.#bytes = joined((parts ?? []).map(part => (part instanceof Blob ? part.#bytes : bytesOf(part)).slice()));
     }
     get size() {
       return this.#bytes.length;

@@ -403,6 +403,8 @@ class Reader {
 
 /** The internal part of a ReadableStreamDefaultReader. */
 class DefaultReader extends Reader {
+  /** The pump of `sink.ts` that reads with this reader. While its sink is full nothing else holds it. */
+  pipeOperation: object | undefined = undefined;
   declare readonly isBYOB: false;
   static {
     defineMember(this.prototype, "isBYOB", false);
