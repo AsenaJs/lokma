@@ -4,10 +4,10 @@ use bun_core::fmt::PushFmt as _;
 use crate::cli::test_command::ReportersConfig;
 use bun_collections::ArrayHashMap;
 use bun_core::Output;
+use bun_core::js_number::{parse_float, parse_int};
 use bun_core::scoped::ScopedCell as _;
 use bun_jsc::bindgen::{JsLocal, JsScope};
 use bun_jsc::bun_string_jsc;
-use bun_lint::utils::eslint_utils::js_number::{parse_float, parse_int};
 use bun_jsc::virtual_machine::VirtualMachine;
 use bun_options_types::context::{RESETS_BEFORE_EACH_TEST, TestEnvironment};
 use bun_jsc::{

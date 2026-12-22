@@ -232,6 +232,8 @@ export interface Config {
    * build.ts would then take that flag for its own.)
    */
   codeGenerationFromStrings: boolean;
+  /** Default true, false with quickjs-ng. Off leaves `bun lint`, `bun fmt` and `bun check` out of the build, `--check` and `--dts` too: whoever asks for them is told so. The crates of the first two are not compiled. */
+  codeTools: boolean;
   /**
    * Default true. Off builds a Bun with no `WebAssembly` global: the engine's `useWasm` option is
    * false whatever `BUN_JSC_useWasm` says, and WebKit is built with ENABLE_WEBASSEMBLY=0, which
@@ -492,6 +494,7 @@ export interface PartialConfig {
   executeOnlyStart?: boolean;
   socketFaultInjection?: boolean;
   codeGenerationFromStrings?: boolean;
+  codeTools?: boolean;
   webAssembly?: boolean;
   shadowRealm?: boolean;
   ffi?: boolean;
@@ -1571,6 +1574,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     executeOnlyStart,
     socketFaultInjection,
     codeGenerationFromStrings: partial.codeGenerationFromStrings ?? true,
+    codeTools: partial.codeTools ?? engine === "jsc",
     webAssembly: partial.webAssembly ?? engine === "jsc",
     shadowRealm: partial.shadowRealm ?? engine === "jsc",
     ffi: partial.ffi ?? true,
@@ -1966,6 +1970,7 @@ export function formatConfig(cfg: Config, exe: string): string {
     features.push(`socket-fault-injection:${cfg.socketFaultInjection ? "on" : "off"}`);
   }
   if (!cfg.codeGenerationFromStrings) features.push("code-generation-from-strings:off");
+  if (!cfg.codeTools) features.push("code-tools:off");
   if (cfg.engine === "jsc" && !cfg.webAssembly) features.push("webassembly:off");
   if (cfg.engine === "jsc" && !cfg.shadowRealm) features.push("shadow-realm:off");
   if (!cfg.ffi) features.push("ffi:off");
