@@ -108,7 +108,7 @@ export default b.declarations(
   marked("IsCalledWithoutStartupLoads", ["Buffer.prototype.inspect"]),
   // What registers a test, a suite or a hook answers undefined, and a modifier answers another function of the kind: ScopeFunctions.bind.ts, BunTest.bind.ts, jest.bind.ts.
   // expect() answers an Expect. A matcher answers undefined, a promise of it, or an object of one of the runner's classes: expect.bind.ts.
-  // spyOn() and mock() answer a mock function: JSMockFunction in JSMockFunction.cpp. What lies below mock is not marked: mock.module() goes to the loader.
+  // spyOn() and mock() answer a mock function: test_runner/mock.rs. What lies below mock is not marked: mock.module() goes to the loader.
   // structuredClone() answers a copy of the class that the original is of, so the original has shown that class.
   // What os answers is numbers, strings, and ordinary objects and arrays of them: node_os.rs.
   // The object of node:fs has the methods that node_fs_binding.bind.ts lists. parseArgs() hands back strings and what it was handed.

@@ -57,7 +57,6 @@
  *
  * - EventEmitter: Dynamic event listener references
  * - SQLStatement: Prepared statements with dynamic bindings
- * - JSMockFunction: Test mocking with dynamic behavior
  * - Various WebCore types we inherit
  *
  * Relevant WebKit files for reference:
