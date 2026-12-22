@@ -43,7 +43,8 @@ static LkValue testing_raw_address(JSContext *ctx, LkCallFrame *frame)
     return lk_is_heap(value) ? lk_own(ctx, JS_NewBigUint64(ctx, value)) : LK_UNDEFINED;
 }
 
-/// Whether an object with those bits is alive. Reads only the list of the objects, never the address itself.
+/// Whether an object with those bits is alive. Reads only the list of the objects, never the address itself. The engine has no
+/// list of strings, symbols and BigInts: false for those. It frees an object at once, so a new one can have the same address.
 static LkValue testing_is_live(JSContext *ctx, LkCallFrame *frame)
 {
     int64_t bits;
@@ -104,7 +105,8 @@ static LkValue testing_callback(JSContext *ctx, LkCallFrame *frame)
     return lk_call(ctx, testing_argument(frame, 0), LK_UNDEFINED, 0, NULL);
 }
 
-/// Functions and an accessor that do nothing, to measure how long a call takes.
+/// Functions and an accessor that do nothing, to measure how long a call takes. In JavaScriptCore the accessor is a native one,
+/// which `Object.getOwnPropertyDescriptor` shows as a property with the value `undefined`.
 LkValue createNoOpForTesting(JSContext *ctx)
 {
     static const TestingFunction functions[] = {
@@ -140,7 +142,9 @@ LkValue createNativeFrameForTesting(JSContext *ctx)
 
 static LkValue testing_source_type(JSContext *ctx, LkCallFrame *frame)
 {
-    return LK_NULL;
+    JSValue key = JS_ToString(ctx, lk_decode(testing_argument(frame, 0)));
+    JS_FreeValue(ctx, key);
+    return JS_IsException(key) ? LK_EMPTY : LK_NULL;
 }
 
 /// `bun test --isolate` keeps the parsed files of JavaScriptCore for the next realm. There is no such cache for this engine, so

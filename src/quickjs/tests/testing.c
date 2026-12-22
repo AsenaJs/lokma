@@ -42,7 +42,11 @@ static void does_nothing(void)
     js("frame()");
     CHECK(threw("TypeError") && holds("thrown.message === 'nativeFrameForTesting needs a function to call'"));
     give("sourceType", createIsolatedModuleCacheSourceTypeForTesting(ctx));
-    CHECK(holds("sourceType('/a.ts') === null"));
+    CHECK(holds("sourceType('/a.ts') === null && sourceType() === null"));
+    js("sourceType(Symbol('a'))");
+    CHECK(threw("TypeError"));
+    js("sourceType({ toString() { throw new RangeError('asked') } })");
+    CHECK(threw("RangeError") && holds("thrown.message === 'asked'"));
     CHECK(jsFunction_isASANEnabled(ctx, NULL) == LK_TRUE);
 }
 
