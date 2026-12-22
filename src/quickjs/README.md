@@ -37,6 +37,21 @@ There is one engine instance per thread. Its end closes every scope that is stil
 - An exception that Rust takes is a cell, as `JSC::Exception` is: the thrown value and the frames of the throw. A program must never see the cell. `lk_exception_value` gives the value, and gives any other value back as it is.
 - The termination is one error object that `catch` and `finally` do not see. `JSC__VM__notifyNeedTermination` may be called on any thread. The interrupt handler of the engine belongs to it: who needs the handler for a while puts the previous one back.
 - C code makes an error with a code through `lk_error_with_code`.
+## Jobs, rejections and async context
+
+`glue/promise.c` owns them, `glue/promise.h` is what other units call.
+
+- `lk_promise_install` connects the rejection tracker. Whoever makes the runtime calls it once, before any script.
+- `lk_run_jobs` empties the job queue. An error that escapes a job is reported and the next job runs. It returns `false` when an exception is still pending, which is the termination. `lk_run_jobs_function` is the same for JavaScript: the `drain` argument of `initializeNextTickQueue`.
+- `JSC__JSGlobalObject__drainMicrotasks` is a whole checkpoint: scheduled ticks, jobs, and the ticks that the jobs scheduled.
+- `lk_next_tick_queue` gives the marker object of `process.nextTick`, an instance with three slots: scheduled (0 or 1), the queue, the function that runs it.
+- `$asyncContext` is not an object here: its field 0 is `JS_GetAsyncContext` and `JS_SetAsyncContext`. The engine always tracks it, so nothing has to be switched on.
+- A callback that is stored for later goes through `AsyncContextFrame__withAsyncContextIfNeeded` and is called with `lk_call_with_async_context`. The wrapper itself is not callable.
+- Rejections wait in a queue until `lk_report_rejections`. `lk_hold_rejections` and `lk_release_rejections` set them aside and put them back.
+- `lk_drop_async_context_at_event_loop` belongs at the end of each native entry that ran script without a checkpoint.
+- `LkModuleGraphHooks` are for `Bun.ModuleGraph`. While nobody sets them there is no graph, and every answer is that of a program without one.
+
+Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
 
 ## Tests
 

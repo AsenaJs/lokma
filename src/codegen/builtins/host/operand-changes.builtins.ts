@@ -66,7 +66,7 @@ const methodTakingObjects = (path: b.BuiltinPath, taken: readonly number[]) => {
 const resultsOfBindingsChangingNothing: Readonly<Record<b.BuiltinPath, b.TableType>> = {
   "native:NewCppFunction:NodeTLS.cpp:loadExtraCACertificates": b.undefined,
   "native:NewCppFunction:NodeTLS.cpp:parseCACertificates": b.instance("Array").holding({ element: b.string }).fresh,
-  "native:NewCppFunction:stringWidth.cpp:jsFunctionBunStringWidth": b.f64,
+  "native:Bindgen:TextObject.bind.ts:stringWidth": b.f64,
 };
 const bindingTakingObjects = (path: b.BuiltinPath, taken: readonly number[]) => {
   const returns = resultsOfBindingsChangingNothing[path];

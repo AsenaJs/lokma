@@ -120,6 +120,8 @@ fn decode_lenient_fallback(mut destination: BorrowedCursor<'_, u8>, source: &[u8
 pub enum DecodeAllocError {
     #[error("DecodingFailed")]
     DecodingFailed,
+    #[error("OutOfMemory")]
+    OutOfMemory,
 }
 
 pub fn decode_alloc(input: &[u8]) -> Result<Vec<u8>, DecodeAllocError> {
@@ -133,7 +135,9 @@ pub fn decode_alloc(input: &[u8]) -> Result<Vec<u8>, DecodeAllocError> {
 /// https://infra.spec.whatwg.org/#forgiving-base64-decode, without [`decode`]'s lenient fallback.
 pub fn decode_forgiving_alloc(input: &[u8]) -> Result<Vec<u8>, DecodeAllocError> {
     let len = decode_lenient_len(input.len());
-    let mut dest = Vec::with_capacity(len);
+    let mut dest = Vec::new();
+    dest.try_reserve_exact(len)
+        .map_err(|_| DecodeAllocError::OutOfMemory)?;
     let result = append_with(&mut dest, len, |spare| {
         simdutf::base64::decode(input, spare, Alphabet::Standard)
     });
