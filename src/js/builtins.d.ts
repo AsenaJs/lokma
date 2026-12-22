@@ -1,7 +1,7 @@
-/// <reference types="../../build/types/generated.d.ts" />
-/// <reference types="../../build/types/ErrorCode.d.ts" />
-/// <reference types="../../build/types/WebCoreJSBuiltins.d.ts" />
-/// <reference types="../../build/types/Bindgen.d.ts" />
+/// <reference types="../../build/types-quickjs/generated.d.ts" />
+/// <reference types="../../build/types-quickjs/ErrorCode.d.ts" />
+/// <reference types="../../build/types-quickjs/WebCoreJSBuiltins.d.ts" />
+/// <reference types="../../build/types-quickjs/Bindgen.d.ts" />
 
 // Typedefs for JSC intrinsics. Instead of @, we use $
 type TODO = any;
