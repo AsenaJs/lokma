@@ -116,7 +116,7 @@ Generated Rust finds the native part and the fields of an object by their offset
 - A callback that is stored for later goes through `AsyncContextFrame__withAsyncContextIfNeeded` and is called with `lk_call_with_async_context`. The wrapper itself is not callable.
 - Rejections wait in a queue until `lk_report_rejections`. `lk_hold_rejections` and `lk_release_rejections` set them aside and put them back.
 - `lk_drop_async_context_at_event_loop` belongs at the end of each native entry that ran script without a checkpoint.
-- `LkModuleGraphHooks` are for `Bun.ModuleGraph`. While nobody sets them there is no graph, and every answer is that of a program without one.
+- `LkModuleGraphHooks` are for `Bun.ModuleGraph`. While nobody sets them there is no graph, and every answer is that of a program without one. `of_context` answers which graph an async context is inside of and which frame entered it, or `LK_EMPTY` when there is none, and `glue/module_graph.c` asks it for the built-in modules.
 
 Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
 
@@ -208,3 +208,4 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0010-duplicate-group-names.patch` | Two groups with one name are a `SyntaxError` unless they are in different alternatives of the same disjunction. A `\|` anywhere between them was enough. A pattern with named groups may have more than 255 alternatives |
 | `0011-local-time.patch` | Local time around a change of the clock: an hour that comes twice means the first one, an hour that is skipped is counted with the offset before the change. The offset was looked up as if local time were UTC |
 | `0012-nan-index.patch` | `NaN` is a numeric index of a typed array, so it never reaches the prototype. Strict code that assigns to such a name in a `with` whose binding is gone gets its `ReferenceError` |
+| `0008-job-context.patch` | A job holds a reference to its context. The queue kept a bare pointer, and a realm that was dropped while a job of it waited (`node:vm`, `bun test --isolate`) was used after it was freed. A `FinalizationRegistry` holds its realm too, and one that dies together with its realm queues no callback |

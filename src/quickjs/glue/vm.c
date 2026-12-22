@@ -287,7 +287,6 @@ static void vm_realm_release(JSRuntime *rt, void *opaque)
     VmRealm *realm = opaque;
     if (!realm->ctx)
         return;
-    lk_drop_jobs_of(rt, realm->ctx);
     JSValue scope = realm->global_scope;
     realm->global_scope = JS_UNDEFINED;
     JS_FreeValueRT(rt, scope);
@@ -1123,6 +1122,17 @@ bool JSC__JSValue__isLiveCell(LkValue value)
         if (dead->died_as == value)
             return false;
     return true;
+}
+
+/// There is no WebAssembly on quickjs-ng, so no buffer is a view of a `WebAssembly.Memory`.
+bool JSC__JSValue__isNonSharedWasmMemory(LkValue value)
+{
+    return false;
+}
+
+LkValue JSC__JSValue__findWasmMemory(LkValue value, size_t *out_offset)
+{
+    return LK_EMPTY;
 }
 
 bool JSC__JSValue__canBeFreedWhilePinned(LkValue value)
