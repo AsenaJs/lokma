@@ -1152,6 +1152,12 @@ bool JSC__VM__executionForbidden(JSRuntime *rt)
     return vm_runtime(rt)->forbids_execution;
 }
 
+/// The script of this thread has been stopped for good: a termination has reached its outermost caller.
+void lk_forbid_execution(JSRuntime *rt)
+{
+    vm_runtime(rt)->forbids_execution = true;
+}
+
 bool JSC__VM__isEntered(JSRuntime *rt)
 {
     return lk_script_is_running(rt);
