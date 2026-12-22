@@ -4,7 +4,7 @@ use crate::bindgen::{JsHeap, JsLocal, Maybe};
 use crate::{JSGlobalObject, JSValue, JsResult};
 use bun_core::{RacyBytes, String as BunString};
 
-bun_opaque::opaque_handle! {
+bun_opaque::tagged_handle! {
     /// Opaque JSC BigInt cell. Always used behind a reference (`&JSBigInt`).
     /// A reference keeps the cell alive only from the stack, whatever its lifetime.
     pub struct JSBigInt;

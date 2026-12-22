@@ -19,6 +19,8 @@ use crate::{
 
 #[path = "bindgen/cells.rs"]
 mod cells;
+#[cfg(bun_engine_quickjs)]
+pub(crate) use cells::OwnedWeakImpl;
 pub use cells::{
     Collection, DirectValue, Fillable, Fresh, FreshIfFillable, HiddenSlots, Inherits, JsCellClass,
     JsHandle, JsHidden, OrdinaryElements, Slots, WeakObject, WeakRealm, WeakValue, WeakWrapper,
@@ -178,9 +180,12 @@ impl<'a> JsHeap<'a> {
             short[count] = convert(self, item)?.0;
         }
         let array = JSValue::create_empty_array(global, short.len() + items.size_hint().0)?;
-        let rest = items.map(|item| convert(self, item).map(|value| value.0));
-        for (index, value) in short.into_iter().map(Ok).chain(rest).enumerate() {
-            array.put_index(global, index as u32, value?)?;
+        for (index, value) in (0..).zip(short) {
+            array.put_index(global, index, value)?;
+        }
+        for (index, item) in (short.len() as u32..).zip(items) {
+            let _scope = crate::ValueScope::open();
+            array.put_index(global, index, convert(self, item)?.0)?;
         }
         Ok(JsLocal::from_raw(array))
     }
@@ -1414,9 +1419,24 @@ pub unsafe trait JsPayload: Sized + 'static {
     /// # Safety
     /// `self` was given to [`into_js`](Self::into_js).
     #[inline]
+    #[cfg(not(bun_engine_quickjs))]
     unsafe fn wrapper_value(&self) -> JSValue {
         // SAFETY: the payload is at this offset in its cell.
         JSValue::from_cell(unsafe { core::ptr::from_ref(self).byte_sub(Self::PAYLOAD_OFFSET) })
+    }
+
+    /// The JS object that owns `self`. In `Drop` the object is gone: compare it by identity only.
+    ///
+    /// # Safety
+    /// `self` was given to [`into_js`](Self::into_js).
+    #[cfg(bun_engine_quickjs)]
+    #[inline]
+    unsafe fn wrapper_value(&self) -> JSValue {
+        unsafe {
+            *core::ptr::from_ref(self)
+                .byte_sub(Self::PAYLOAD_OFFSET)
+                .cast()
+        }
     }
 }
 
@@ -1514,8 +1534,55 @@ pub unsafe fn constructor_for_class(global: &JSGlobalObject, class_index: u32) -
     unsafe { extern_types::Bun__Bindgen__constructorForClass(global, class_index) }
 }
 
+/// The address in `object` of what generated code finds `offset` bytes behind the start of the JavaScriptCore cell, unless
+/// that is an internal field: the payload, or the ref that the object holds.
+///
+/// quickjs-ng has no cells that native code can add to. There an object of a generated class owns a block of memory with
+/// the same offsets, whose first word is the handle of the object and stays when that dies. See `Bun__Bindgen__cellMemory`
+/// in `src/quickjs/README.md`.
+///
+/// # Safety
+/// `object` is the JS object of a generated class that has something at `offset`.
+#[doc(hidden)]
+#[inline(always)]
+pub unsafe fn address_in_object(object: NonNull<c_void>, offset: usize) -> NonNull<c_void> {
+    #[cfg(not(bun_engine_quickjs))]
+    return unsafe { object.byte_add(offset) };
+    #[cfg(bun_engine_quickjs)]
+    unsafe {
+        extern_types::Bun__Bindgen__cellMemory(JSValue::from_cell(object.as_ptr())).byte_add(offset)
+    }
+}
+
 /// # Safety
 /// `this_value` is the JS object of a generated class that has an internal field at `offset`.
+#[cfg(bun_engine_quickjs)]
+#[doc(hidden)]
+#[inline]
+pub unsafe fn internal_field_at(this_value: JSValue, offset: usize) -> Option<JSValue> {
+    let value = unsafe { extern_types::Bun__Bindgen__internalField(this_value, offset as u32) };
+    (!value.is_empty()).then_some(value)
+}
+
+/// # Safety
+/// As [`internal_field_at`].
+#[cfg(bun_engine_quickjs)]
+#[doc(hidden)]
+#[inline]
+pub unsafe fn clear_internal_field_at(this_value: JSValue, offset: usize) {
+    unsafe {
+        set_internal_field_at(
+            this_value,
+            VirtualMachine::get().global(),
+            offset,
+            JSValue::ZERO,
+        )
+    }
+}
+
+/// # Safety
+/// `this_value` is the JS object of a generated class that has an internal field at `offset`.
+#[cfg(not(bun_engine_quickjs))]
 #[doc(hidden)]
 #[inline(always)]
 pub unsafe fn internal_field_at(this_value: JSValue, offset: usize) -> Option<JSValue> {
@@ -1551,6 +1618,7 @@ pub unsafe fn set_internal_field_at(
 
 /// # Safety
 /// As [`internal_field_at`].
+#[cfg(not(bun_engine_quickjs))]
 #[doc(hidden)]
 #[inline]
 pub unsafe fn clear_internal_field_at(this_value: JSValue, offset: usize) {
@@ -1605,7 +1673,7 @@ impl<'a, T> JsWrapper<'a, T> {
     #[doc(hidden)]
     pub unsafe fn wrapped_at(self, offset: usize) -> &'a T {
         // SAFETY: forwarded. The object holds a ref.
-        unsafe { self.0.byte_add(offset).cast::<&'a T>().read() }
+        unsafe { address_in_object(self.0, offset).cast::<&'a T>().read() }
     }
 
     /// SAFETY: the object has the pointer of the ref that it holds at `offset`, and no member takes `&mut U`.
@@ -1613,7 +1681,10 @@ impl<'a, T> JsWrapper<'a, T> {
     #[inline]
     pub unsafe fn guard_wrapped_at<U>(self, offset: usize) -> WrapperGuard<'a, U> {
         // SAFETY: forwarded.
-        unsafe { WrapperGuard::from_parts(self.to_js(), self.0.byte_add(offset).cast().read()) }
+        unsafe {
+            let native = address_in_object(self.0, offset).cast().read();
+            WrapperGuard::from_parts(self.to_js(), native)
+        }
     }
 
     #[inline(always)]
@@ -1716,7 +1787,7 @@ impl<'a, T: JsPayload> JsWrapper<'a, T> {
     #[inline(always)]
     pub fn payload_ptr(self) -> NonNull<T> {
         // SAFETY: generated offset inside the cell.
-        unsafe { self.0.byte_add(T::PAYLOAD_OFFSET).cast() }
+        unsafe { address_in_object(self.0, T::PAYLOAD_OFFSET).cast() }
     }
 }
 
@@ -1784,7 +1855,10 @@ impl<T: JsPayload> StrongWrapper<T> {
         // SAFETY: `to_js` checked that the root holds. No borrow is used after a later teardown:
         // `global_exit` does not return, and the caller of `exit_and_free` vouches for it. `new`
         // checked that the payload is only ever shared.
-        unsafe { &*(self.to_js().encoded() as *const T).byte_add(T::PAYLOAD_OFFSET) }
+        unsafe {
+            let object = NonNull::new_unchecked(self.to_js().encoded() as *mut c_void);
+            address_in_object(object, T::PAYLOAD_OFFSET).cast().as_ref()
+        }
     }
 
     /// The global object of the wrapper's class. In a `ShadowRealm` it is not the VM's.
@@ -1915,6 +1989,7 @@ pub mod to_js {
         let (at_least, at_most) = entries.size_hint();
         let record = JSValue::create_empty_object(global, at_most.unwrap_or(at_least));
         for (key, value) in entries {
+            let _scope = crate::ValueScope::open();
             let (key, value) = (key.as_ref(), convert(heap, value)?);
             // SAFETY: `record` is the object made above, and the key is read before this returns.
             crate::call_false_is_throw(global, || unsafe {

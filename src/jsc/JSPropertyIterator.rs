@@ -2,7 +2,7 @@ use core::cell::Cell;
 use core::ptr::NonNull;
 
 use crate::host_fn::from_js_host_call_generic;
-use crate::{JSGlobalObject, JSObject, JSValue, JsResult};
+use crate::{JSGlobalObject, JSObject, JSValue, JsResult, ValueScope};
 
 /// Runtime flag set passed to [`JSPropertyIterator::init`].
 ///
@@ -81,6 +81,8 @@ pub struct JSPropertyIterator<'a> {
     pub(crate) global_object: &'a JSGlobalObject,
     object: &'a JSObject,
     options: JSPropertyIteratorOptions,
+    /// Outer: whether a property has a scope of its own.
+    item_scope: Cell<Option<Option<ValueScope>>>,
 }
 
 impl<'a> JSPropertyIterator<'a> {
@@ -129,7 +131,25 @@ impl<'a> JSPropertyIterator<'a> {
             global_object,
             object,
             options,
+            item_scope: Cell::new(None),
         })
+    }
+
+    /// A value, and what the body of the loop makes of it, goes away when the next one is asked for. Only for a loop that takes
+    /// no [`JSValue`] out but in what holds it: an object, a `Strong`, a `HeldValue`.
+    #[must_use]
+    pub fn with_item_scopes(self) -> Self {
+        self.item_scope.set(Some(None));
+        self
+    }
+
+    /// Closes the scope of the last item, and opens one for the next.
+    #[inline]
+    fn change_item_scope(&self, has_next: bool) {
+        if let Some(last) = self.item_scope.take() {
+            drop(last);
+            self.item_scope.set(Some(has_next.then(ValueScope::open)));
+        }
     }
 
     /// The name borrows the C++ iterator's storage (no ref) and is valid until
@@ -138,6 +158,7 @@ impl<'a> JSPropertyIterator<'a> {
     pub fn next(&self) -> JsResult<Option<(bun_core::StringView<'_>, JSValue)>> {
         loop {
             let i: usize = self.iter_i.get() as usize;
+            self.change_item_scope(i < self.len);
             if i >= self.len {
                 self.i.set(self.iter_i.get());
                 return Ok(None);

@@ -1,4 +1,4 @@
-use crate::{JSGlobalObject, JSValue, JsError};
+use crate::{JSGlobalObject, JSValue, JsError, ValueScope};
 
 // All JSC__VM__* shims take only a `JSC::VM*` (and at most a
 // `JSGlobalObject*` / `JSC::Exception*` / scalar). `VM` and `JSGlobalObject`
@@ -51,7 +51,10 @@ impl VM {
     /// See `JSLock.h` in WebKit for more detail on how the API lock prevents races.
     pub fn get_api_lock(&self) -> Lock<'_> {
         JSC__VM__getAPILock(self);
-        Lock { vm: self }
+        Lock {
+            vm: self,
+            scope: Some(ValueScope::open()),
+        }
     }
 
     pub fn report_extra_memory(&self, size: usize) {
@@ -165,12 +168,16 @@ impl VM {
 }
 
 /// RAII JSLockHolder returned by [`VM::get_api_lock`]. Released on `Drop`.
+///
+/// What runs under it can make values before it enters the event loop, so it is a [`ValueScope`] too.
 pub struct Lock<'a> {
     vm: &'a VM,
+    scope: Option<ValueScope>,
 }
 
 impl Drop for Lock<'_> {
     fn drop(&mut self) {
+        self.scope = None;
         JSC__VM__releaseAPILock(self.vm)
     }
 }
