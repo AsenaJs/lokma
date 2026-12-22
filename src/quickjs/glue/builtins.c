@@ -490,6 +490,13 @@ static JSValue builtins_call(JSContext *ctx, JSValueConst this_value, int argc, 
     return result;
 }
 
+static JSValue builtins_callIfPresent(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    if (JS_IsUndefined(argv[0]) || JS_IsNull(argv[0]))
+        return JS_UNDEFINED;
+    return builtins_call(ctx, this_value, argc, argv);
+}
+
 static JSValue builtins_arrayPush(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     return js_array_push(ctx, argv[0], 1, argv + 1, 0);
@@ -743,12 +750,8 @@ static bool builtins_remove_prototype(JSContext *ctx, JSValueConst function)
         && JS_DeleteProperty(ctx, function, JS_ATOM_prototype, JS_PROP_THROW) >= 0;
 }
 
-/// `$toClass(fn, name, base)` gives a function what `class name extends base {}` has.
-static JSValue builtins_toClass(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+static JSValue builtins_make_class(JSContext *ctx, JSValueConst target, JSValueConst name, JSValueConst base)
 {
-    JSValueConst target = argv[0], base = argv[2];
-    if (!JS_IsObject(target))
-        return JS_ThrowTypeErrorNotAnObject(ctx);
     JSValue inherited = JS_UNDEFINED;
     if (JS_IsObject(base)) {
         int found = JS_HasProperty(ctx, base, JS_ATOM_prototype);
@@ -764,8 +767,10 @@ static JSValue builtins_toClass(JSContext *ctx, JSValueConst this_value, int arg
     }
     JSValue prototype = JS_IsObject(inherited) ? JS_NewObjectProto(ctx, inherited) : JS_NewObject(ctx);
     JS_FreeValue(ctx, inherited);
-    if (JS_IsException(prototype))
-        return prototype;
+    if (JS_IsException(prototype) || builtins_class_of(target) == JS_CLASS_PROXY) {
+        JS_FreeValue(ctx, prototype);
+        return JS_IsException(prototype) ? JS_EXCEPTION : JS_UNDEFINED;
+    }
     const int hidden = JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE | JS_PROP_THROW;
     if (JS_DefinePropertyValue(ctx, prototype, JS_ATOM_constructor, js_dup(target), hidden) < 0
         || JS_SetPrototypeInternal(ctx, target, base, true) < 0 || !builtins_unlock_prototype(ctx, JS_VALUE_GET_OBJ(target))) {
@@ -773,9 +778,21 @@ static JSValue builtins_toClass(JSContext *ctx, JSValueConst this_value, int arg
         return JS_EXCEPTION;
     }
     if (JS_DefinePropertyValue(ctx, target, JS_ATOM_prototype, prototype, hidden) < 0
-        || JS_DefinePropertyValue(ctx, target, JS_ATOM_name, js_dup(argv[1]), hidden) < 0)
+        || JS_DefinePropertyValue(ctx, target, JS_ATOM_name, js_dup(name), hidden) < 0)
         return JS_EXCEPTION;
     return JS_UNDEFINED;
+}
+
+/// `$toClass(fn, name, base)` gives a function what `class name extends base {}` has. With JavaScriptCore the
+/// properties go onto the object itself: a Proxy has them where nobody can read them, and no trap runs.
+static JSValue builtins_toClass(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JSValue target = JS_ToObject(ctx, argv[0]);
+    if (JS_IsException(target))
+        return target;
+    JSValue result = builtins_make_class(ctx, target, argv[1], argv[2]);
+    JS_FreeValue(ctx, target);
+    return result;
 }
 
 /// `fn.prototype = value`
@@ -859,6 +876,7 @@ static const BuiltinsOperation builtins_operations[LK_ENGINE_BINDING_COUNT] = {
     OPERATION(assignPrototype, 2),
     OPERATION(builtin, 1),
     OPERATION(call, 2),
+    OPERATION(callIfPresent, 2),
     OPERATION(createUninitializedArrayBuffer, 1),
     OPERATION(definePrototype, 2),
     OPERATION(getByIdDirect, 2),

@@ -96,6 +96,7 @@
     X(asyncContext)                                      \
     X(builtin)                                           \
     X(call)                                              \
+    X(callIfPresent)                                     \
     X(createUninitializedArrayBuffer)                    \
     X(definePrototype)                                   \
     X(getByIdDirect)                                     \

@@ -118,6 +118,8 @@ try {
   const program = await compile();
   console.log((await must([program], "run")).trim());
   const cases = readdirSync(join(here, "cases")).map(file => basename(file, ".js"));
+  const unknown = wanted.filter(name => !cases.includes(name));
+  if (unknown.length > 0) throw new Error(`there is no case ${unknown.join(", ")}: ${cases.sort().join(", ")}`);
   const chosen = cases.filter(name => wanted.length === 0 || wanted.includes(name)).sort();
   const results = await Promise.all(chosen.map(name => compare(program, name)));
   isFine = results.every(Boolean);

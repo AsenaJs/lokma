@@ -1,6 +1,6 @@
 #include "harness.h"
-#include "../glue/builtins.c"
 #include "builtins/promise.h"
+#include "../glue/builtins.c"
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -235,6 +235,10 @@ static void calls(void)
     js("$apply(sum, 1, 5)");
     CHECK(threw("TypeError"));
     CHECK(holds("!$call(function here() { return new Error().stack }).includes('call (native)')"));
+    CHECK(holds("$callIfPresent(null, 1) === undefined && $callIfPresent() === undefined && $callIfPresent(sum, 1, 2) === '1,2,,1'"));
+    CHECK(holds("$callIfPresent(new Proxy(sum, {}), 1, 2) === '1,2,,1'"));
+    js("$callIfPresent(0, 1)");
+    CHECK(threw("TypeError"));
     js("sum[$$call] = 1");
     CHECK(holds("$call(sum, 1) === '1,,,0'"));
 }
@@ -325,6 +329,10 @@ static void settles_promises(void)
     js("log.sort()");
     CHECK(holds("log.slice(0, 6).join() === '0:1,1!2,2:3,3:4,4!7,5:9'"));
     CHECK(holds("log.length === 7 && log[6].startsWith('6!TypeError')"));
+    js("log = []; twice = $newPromise(); watch('twice', twice);"
+       "once(twice, { get then() { failOnce(twice, 'late'); return done => done('first') } })");
+    jobs();
+    CHECK(holds("log.join() === 'twice:first'"));
     js("$resolvePromise({}, 1)");
     CHECK(threw("TypeError"));
     js("$rejectPromise()");
@@ -368,6 +376,11 @@ static void makes_classes(void)
     CHECK(holds("method.prototype instanceof Base"));
     js("$toClass(Alone, 'Alone', { __proto__: null })");
     CHECK(threw("TypeError"));
+    CHECK(holds("$toClass(42, 'N') === undefined"));
+    js("$toClass(null, 'N')");
+    CHECK(threw("TypeError"));
+    js("behind = function behind() {}; trapped = new Proxy(behind, new Proxy({}, { get() { throw new RangeError } }))");
+    CHECK(holds("$toClass(trapped, 'Trapped', Base) === undefined && behind.name === 'behind'"));
 }
 
 static void assigns_a_prototype(void)

@@ -54,7 +54,8 @@ if (![undefined, "jsc", "quickjs"].includes(options.engine)) {
   fail(new BuildError(`--engine=${options.engine} is neither jsc nor quickjs`));
 }
 const isQuickjs = options.engine === "quickjs";
-if (!isQuickjs && !options.webkitVersion) fail(new BuildError("--webkit-version=<text> is missing"));
+const webkitVersion = options.webkitVersion ?? "";
+if (!isQuickjs && webkitVersion === "") fail(new BuildError("--webkit-version=<text> is missing"));
 
 /** The generator of the guards is a file of WebKit, which a build with quickjs-ng does not have. */
 const guards = isQuickjs
@@ -353,7 +354,7 @@ async function addTextsForJavaScriptCore() {
       depsOffset,
       blobDataOffset,
       data.length,
-      engineStamp(options.webkitVersion, functions.privateNames),
+      engineStamp(webkitVersion, functions.privateNames),
       0,
     ].forEach((v, i) => blob.writeUInt32LE(v >>> 0, 8 + i * 4));
     records.forEach((v, i) => blob.writeUInt32LE(v, modulesOffset + i * 4));

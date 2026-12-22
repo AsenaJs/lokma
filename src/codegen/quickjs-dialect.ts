@@ -246,6 +246,22 @@ class Rewriter {
     );
   }
 
+  /** `fn?.$call(self, value)`. The helper gets the arguments in any case, so reading them must do nothing. */
+  #optionalCall(node: ts.CallExpression, callee: ts.PropertyAccessExpression, name: string): string {
+    const isSimple = node.arguments.every(
+      argument =>
+        ts.isIdentifier(argument) || ts.isLiteralExpression(argument) || argument.kind === ts.SyntaxKind.ThisKeyword,
+    );
+    const { parent } = node;
+    const goesOn =
+      (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent) || ts.isCallExpression(parent)) &&
+      parent.expression === node;
+    if (name !== "call" || !callee.questionDotToken || !isSimple || goesOn) {
+      this.#fail(node.getStart(this.#file), "of the optional calls only fn?.$call(self, value) has a form for quickjs");
+    }
+    return `${this.#binding("callIfPresent")}(${[callee.expression, ...node.arguments].map(this.textOf).join(",")})`;
+  }
+
   #call(node: ts.CallExpression): string | undefined {
     const { expression: callee } = node;
     if (this.#definesPrototype(node)) {
@@ -254,11 +270,8 @@ class Rewriter {
     }
     if (ts.isPropertyAccessExpression(callee)) {
       const name = intrinsicName(callee.name);
-      const isPlainCall =
-        (name === "call" || name === "apply") &&
-        callee.expression.kind !== ts.SyntaxKind.SuperKeyword &&
-        !(node.flags & ts.NodeFlags.OptionalChain);
-      if (!isPlainCall) return undefined;
+      if (name !== "call" && name !== "apply") return undefined;
+      if (node.flags & ts.NodeFlags.OptionalChain) return this.#optionalCall(node, callee, name);
       return `${this.#binding(name)}(${[callee.expression, ...node.arguments].map(this.textOf).join(",")})`;
     }
     const name = intrinsicName(callee);

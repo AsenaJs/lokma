@@ -1,6 +1,6 @@
 #include "../harness.h"
-#include "../../glue/builtins.c"
 #include "promise.h"
+#include "../../glue/builtins.c"
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
