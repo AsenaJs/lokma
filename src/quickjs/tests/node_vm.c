@@ -282,7 +282,7 @@ static void realms(void)
 static void errors_of_scripts(void)
 {
     js("var c = createContext({})");
-    IS("top(failure(() => new Script('var a = 1;\\nvar b = %;', { filename: 'x.js' })), 5)", "x.js:2|var b = %;|        ^||SyntaxError: unexpected token in expression: '%'");
+    IS("top(failure(() => new Script('var a = 1;\\nvar b = %;', { filename: 'x.js' })), 5)", "x.js:2|var b = %;|        ^||SyntaxError: Unexpected token '%'");
     IS("top(failure(() => new Script('var a = 1;\\nvar b = %;', { filename: 'x.js', lineOffset: 10, columnOffset: 5 })), 3)", "x.js:12|var b = %;|        ^");
     IS("top(failure(() => new Script('  %', { columnOffset: 5 })), 3)", "evalmachine.<anonymous>:1|  %|  ^");
     IS("top(failure(() => new Script('1;\\n%', { lineOffset: -5 })), 3)", "evalmachine.<anonymous>:-3|%|^");
