@@ -1,4 +1,5 @@
 #include "../builtins.h"
+#include "../compiled.h"
 #include "../module.h"
 #include "../plugins.h"
 
@@ -155,9 +156,16 @@ typedef enum ModuleStatus {
     MODULE_FAILED,
 } ModuleStatus;
 
+typedef struct ModuleBytecode {
+    uint8_t *bytes;
+    size_t length;
+    bool owned;
+} ModuleBytecode;
+
 typedef struct ModuleSource {
     BunString code;
     BunString url;
+    ModuleBytecode bytecode;
     bool is_commonjs;
     bool ignores_marker;
 } ModuleSource;
@@ -500,8 +508,16 @@ static JSValue module_throw_invalid_type(JSContext *ctx, const char *name, JSVal
     return result;
 }
 
+static void module_bytecode_free(ModuleBytecode *bytecode)
+{
+    if (bytecode->owned && bytecode->bytes)
+        ResolvedSource__freeBytecode(bytecode->bytes);
+    *bytecode = (ModuleBytecode){ 0 };
+}
+
 static void module_source_free(ModuleSource *source)
 {
+    module_bytecode_free(&source->bytecode);
     module_string_free(&source->code);
     module_string_free(&source->url);
 }
@@ -523,9 +539,12 @@ static void module_result_free(ModuleSourceResult *result)
 
 static ModuleSource module_source_take(ModuleResolvedSource *value)
 {
+    ModuleBytecode bytecode = { value->bytecode.bytes, value->bytecode.length, value->bytecode.owned };
+    value->bytecode.bytes = NULL;
     return (ModuleSource){
         .code = module_string_move(&value->source_code),
         .url = module_string_move(&value->source_url),
+        .bytecode = bytecode,
         .is_commonjs = value->is_commonjs_module,
         .ignores_marker = value->tag == MODULE_TAG_IGNORES_MARKER,
     };
@@ -762,6 +781,15 @@ static void module_rename_functions(JSContext *ctx, JSFunctionBytecode *bytecode
             module_rename_functions(ctx, JS_VALUE_GET_PTR(bytecode->cpool[i]), from, to);
 }
 
+static void module_rename_to(JSContext *ctx, JSModuleDef *definition, JSAtom renamed)
+{
+    JSFunctionBytecode *bytecode = module_bytecode(definition);
+    if (bytecode)
+        module_rename_functions(ctx, bytecode, definition->module_name, renamed);
+    JS_FreeAtom(ctx, definition->module_name);
+    definition->module_name = renamed;
+}
+
 static void module_rename(JSContext *ctx, ModuleState *state, JSModuleDef *definition)
 {
     JSValue name = JS_AtomToString(ctx, definition->module_name);
@@ -774,11 +802,7 @@ static void module_rename(JSContext *ctx, ModuleState *state, JSModuleDef *defin
         JS_FreeValue(ctx, JS_GetException(ctx));
         return;
     }
-    JSFunctionBytecode *bytecode = module_bytecode(definition);
-    if (bytecode)
-        module_rename_functions(ctx, bytecode, definition->module_name, renamed);
-    JS_FreeAtom(ctx, definition->module_name);
-    definition->module_name = renamed;
+    module_rename_to(ctx, definition, renamed);
 }
 
 static void module_entry_evict(JSContext *ctx, ModuleState *state, ModuleEntry *entry)
@@ -848,6 +872,20 @@ JSModuleDef *lk_module_compile(JSContext *ctx, const char *text, size_t length, 
     JS_FreeValue(ctx, compiled);
     list_del(&definition->link);
     list_add(&definition->link, &placeholder->link);
+    return definition;
+}
+
+/// The same for the bytecode of a module. It takes the name `key`, whatever it was compiled as.
+static JSModuleDef *module_read_bytecode(JSContext *ctx, const ModuleBytecode *bytecode, JSAtom key)
+{
+    JSModuleDef *placeholder = module_placeholder(ctx, module_state(ctx));
+    JSModuleDef *definition = placeholder ? lk_compiled_module(ctx, bytecode->bytes, bytecode->length) : NULL;
+    if (!definition)
+        return NULL;
+    list_del(&definition->link);
+    list_add(&definition->link, &placeholder->link);
+    if (definition->module_name != key)
+        module_rename_to(ctx, definition, JS_DupAtom(ctx, key));
     return definition;
 }
 
@@ -1729,7 +1767,8 @@ static bool module_call_wrapper(JSContext *ctx, JSValueConst module, JSValueCons
     return !JS_IsException(result);
 }
 
-static bool module_object_evaluate(JSContext *ctx, ModuleState *state, JSValueConst module, JSValueConst code, JSValueConst name, JSValueConst filename, JSValueConst dirname)
+/// Runs `bytecode` if there is any, else `code`.
+static bool module_object_evaluate(JSContext *ctx, ModuleState *state, JSValueConst module, JSValueConst code, const ModuleBytecode *bytecode, JSValueConst name, JSValueConst filename, JSValueConst dirname)
 {
     void *bun_vm = lk_context(ctx)->bun_vm;
     ModuleObject *native = module_native(module_instance(ctx, module));
@@ -1737,7 +1776,11 @@ static bool module_object_evaluate(JSContext *ctx, ModuleState *state, JSValueCo
     if (JS_IsString(module_instance(ctx, module)->slots[MODULE_SLOT_ID]) && lk_view(ctx, module_instance(ctx, module)->slots[MODULE_SLOT_ID], &id) && module_is_text(&id, "."))
         Bun__VM__noteCommonJSEvaluation(bun_vm, lk_peek(filename));
     bool is_eval_entry = Bun__VM__specifierIsEvalEntryPoint(bun_vm, lk_peek(filename));
-    JSValue function = is_eval_entry ? JS_UNDEFINED : module_evaluate_text(ctx, code, name);
+    JSValue function = JS_UNDEFINED;
+    if (bytecode && bytecode->bytes)
+        function = lk_compiled_script(ctx, bytecode->bytes, bytecode->length);
+    else if (!is_eval_entry)
+        function = module_evaluate_text(ctx, code, name);
     if (JS_IsException(function))
         return false;
     if (!is_eval_entry && !JS_IsFunction(ctx, function)) {
@@ -1766,7 +1809,11 @@ static bool module_object_run(JSContext *ctx, ModuleState *state, JSValueConst m
     native->ignores_marker = source->ignores_marker;
     if (native->has_evaluated)
         return true;
-    JSValue code = module_wrapped(ctx, state, lk_from_bun(ctx, &source->code));
+    ModuleBytecode bytecode = source->bytecode;
+    source->bytecode = (ModuleBytecode){ 0 };
+    if (!JS_IsUndefined(state->values[MODULE_WRAPPER_BEFORE]))
+        module_bytecode_free(&bytecode);
+    JSValue code = bytecode.bytes ? JS_UNDEFINED : module_wrapped(ctx, state, lk_from_bun(ctx, &source->code));
     JSValue filename = js_dup(instance->slots[MODULE_SLOT_FILENAME]);
     JSValue url = module_string_is_empty(&source->url) ? js_dup(filename) : lk_from_bun(ctx, &source->url);
     bool succeeded = !JS_IsException(code) && !JS_IsException(url);
@@ -1785,9 +1832,10 @@ static bool module_object_run(JSContext *ctx, ModuleState *state, JSValueConst m
     if (succeeded) {
         JSValue dirname = js_dup(instance->slots[MODULE_SLOT_DIRNAME]);
         module_source_free(source);
-        succeeded = module_object_evaluate(ctx, state, module, code, url, filename, dirname);
+        succeeded = module_object_evaluate(ctx, state, module, code, &bytecode, url, filename, dirname);
         JS_FreeValue(ctx, dirname);
     }
+    module_bytecode_free(&bytecode);
     JS_FreeValue(ctx, url);
     JS_FreeValue(ctx, filename);
     JS_FreeValue(ctx, code);
@@ -1921,7 +1969,7 @@ static void module_entry_wake(JSContext *ctx, ModuleState *state, ModuleEntry *e
     js_free(ctx, waiting);
 }
 
-static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSource *source)
+static JSModuleDef *module_compile_text(JSContext *ctx, ModuleEntry *entry, ModuleSource *source)
 {
     JSValue code = lk_from_bun(ctx, &source->code);
     module_source_free(source);
@@ -1932,6 +1980,18 @@ static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSourc
     JSModuleDef *definition = name ? lk_module_compile(ctx, text, length, name) : NULL;
     JS_FreeCString(ctx, name);
     JS_FreeCString(ctx, text);
+    return definition;
+}
+
+static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSource *source)
+{
+    JSModuleDef *definition;
+    if (source->bytecode.bytes) {
+        definition = module_read_bytecode(ctx, &source->bytecode, entry->key);
+        module_source_free(source);
+    } else {
+        definition = module_compile_text(ctx, entry, source);
+    }
     if (!definition)
         return false;
     entry->dependencies = js_mallocz(ctx, sizeof(*entry->dependencies) * (definition->req_module_entries_count + 1));
@@ -4130,7 +4190,7 @@ static LkValue module_compile_host(JSContext *ctx, LkCallFrame *frame)
     else
         code = JS_ConcatString(ctx, JS_ConcatString(ctx, js_dup(state->values[MODULE_WRAPPER_BEFORE]), text), js_dup(state->values[MODULE_WRAPPER_AFTER]));
     JSValue dirname = JS_IsException(code) ? code : module_node_dirname(ctx, module_argument(frame, 1));
-    bool succeeded = !JS_IsException(dirname) && module_object_evaluate(ctx, state, module, code, filename, filename, dirname);
+    bool succeeded = !JS_IsException(dirname) && module_object_evaluate(ctx, state, module, code, NULL, filename, filename, dirname);
     if (!JS_IsException(dirname))
         JS_FreeValue(ctx, dirname);
     if (!JS_IsException(code))

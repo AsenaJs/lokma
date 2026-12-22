@@ -1,4 +1,5 @@
 #include "harness.h"
+#include "../glue/compiled.c"
 #include "../glue/module.c"
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
@@ -7,6 +8,11 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 }
 
 bool isBunTest;
+
+void lk_measure_stack(JSRuntime *engine)
+{
+    JS_UpdateStackTop(engine);
+}
 
 typedef enum FileKind {
     ESM,
@@ -437,6 +443,31 @@ bool Bun__fetchBuiltinModule(void *bun_vm, JSContext *realm, const BunString *sp
     return true;
 }
 
+#ifdef TEST_MODULE_FROM_BYTECODE
+static int given_as_bytecode;
+
+static bool keeps_no_text;
+
+/// A CommonJS file keeps its text too: `module._compile` and a changed `Module.wrapper` ask for it.
+static void give_bytecode(ModuleSourceResult *result)
+{
+    ModuleResolvedSource *value = &result->result.value;
+    if (!result->success || (value->tag && value->tag != MODULE_TAG_IGNORES_MARKER))
+        return;
+    BunString url = bun("/compiled/elsewhere.js");
+    void *handle;
+    bool made = value->is_commonjs_module
+        ? generateCachedCommonJSProgramByteCodeFromSourceCode(&url, &value->source_code, UINT32_MAX, false, &value->bytecode.bytes, &value->bytecode.length, &handle, NULL)
+        : generateCachedModuleByteCodeFromSourceCode(&url, &value->source_code, UINT32_MAX, false, &value->bytecode.bytes, &value->bytecode.length, &handle, NULL);
+    if (!made)
+        return;
+    given_as_bytecode++;
+    value->bytecode.owned = true;
+    if (!value->is_commonjs_module || keeps_no_text)
+        module_string_free(&value->source_code);
+}
+#endif
+
 static void fill_result(const char *path, const char *type, ModuleSourceResult *result)
 {
     File *found = find_file(path);
@@ -475,6 +506,9 @@ static void fill_result(const char *path, const char *type, ModuleSourceResult *
     } else {
         value->source_code = owned(found->text);
     }
+#ifdef TEST_MODULE_FROM_BYTECODE
+    give_bytecode(result);
+#endif
 }
 
 typedef struct Delivery {
@@ -2029,5 +2063,6 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "deletes from the registry for Rust", deletes_from_the_registry_for_rust },
     { "tells plugins which import is a statement", tells_plugins_which_import_is_a_statement },
     { "loads a file URL with a query", loads_a_file_url_with_a_query },
+    TEST_MODULE_MORE_TESTS
     { "leaves loads unfinished at exit", leaves_loads_unfinished_at_exit })
 #endif
