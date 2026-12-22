@@ -28,6 +28,7 @@ bun_core_macros.workspace = true
 bun_output_tags.workspace = true
 # merged from bun_string:
 bun_highway.workspace = true
+bun_text.workspace = true
 bun_wyhash.workspace = true
 thiserror.workspace = true
 

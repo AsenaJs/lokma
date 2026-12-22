@@ -404,7 +404,8 @@ macro_rules! not_asked_by_the_front_end {
 }
 
 not_asked_by_the_front_end! {
-    "URL__getFileURLString"
+    "Bun__UIDNA__open"
+    "Bun__UIDNA__convert"
 }
 
 #[cfg(test)]
