@@ -634,6 +634,27 @@ static void error_set_trace(JSContext *ctx, JSValueConst error, JSValue holder, 
         error_define_lazily(ctx, error, "stack");
 }
 
+static uint32_t error_unit_at(const LkStringView *view, size_t i)
+{
+    return view->is_16_bit ? ((const uint16_t *)view->characters)[i] : ((const uint8_t *)view->characters)[i];
+}
+
+/// A file name without what the loader and `node:vm` put behind it, `\x01` and a number, to tell two modules of one name apart.
+static JSValue error_shown_file(JSContext *ctx, JSValue text)
+{
+    LkStringView view;
+    if (JS_IsException(text) || !lk_view(ctx, text, &view))
+        return text;
+    size_t shown = view.length;
+    while (shown && error_unit_at(&view, shown - 1) >= '0' && error_unit_at(&view, shown - 1) <= '9')
+        shown--;
+    if (!shown || shown == view.length || error_unit_at(&view, shown - 1) != 1)
+        return text;
+    JSValue name = js_sub_string(ctx, JS_VALUE_GET_STRING(text), 0, shown - 1);
+    JS_FreeValue(ctx, text);
+    return name;
+}
+
 static void error_give_stack(JSContext *ctx, JSValueConst error, const char *file, int line, int column, bool skip_first)
 {
     JSObject *object = JS_VALUE_GET_OBJ(error);
@@ -651,7 +672,7 @@ static void error_give_stack(JSContext *ctx, JSValueConst error, const char *fil
         return;
     ErrorTrace *trace = error_trace_of(ctx->rt, holder);
     if (file) {
-        JSValue text = JS_NewString(ctx, file);
+        JSValue text = error_shown_file(ctx, JS_NewString(ctx, file));
         if (JS_IsException(text)) {
             error_drop_pending(ctx);
         } else {
@@ -742,29 +763,12 @@ static BunString error_text_for_rust(JSContext *ctx, JSValueConst v)
     return (BunString){ .tag = LK_BUN_STRING_EMPTY };
 }
 
-static uint32_t error_unit_at(const LkStringView *view, size_t i)
-{
-    return view->is_16_bit ? ((const uint16_t *)view->characters)[i] : ((const uint8_t *)view->characters)[i];
-}
-
-/// The name without what the loader and `node:vm` put behind it, `\x01` and a number, to tell two modules of one name apart.
 static JSValue error_file_of(JSContext *ctx, const ErrorFrame *frame)
 {
     JSFunctionBytecode *code = JS_GetFunctionBytecode(frame->function);
     if (!code || code->filename == JS_ATOM_NULL)
         return js_empty_string(ctx->rt);
-    JSValue text = JS_AtomToString(ctx, code->filename);
-    LkStringView view;
-    if (!JS_IsException(text) && lk_view(ctx, text, &view)) {
-        size_t shown = view.length;
-        while (shown && error_unit_at(&view, shown - 1) >= '0' && error_unit_at(&view, shown - 1) <= '9')
-            shown--;
-        if (shown && shown < view.length && error_unit_at(&view, shown - 1) == 1) {
-            JSValue name = js_sub_string(ctx, JS_VALUE_GET_STRING(text), 0, shown - 1);
-            JS_FreeValue(ctx, text);
-            text = name;
-        }
-    }
+    JSValue text = error_shown_file(ctx, JS_AtomToString(ctx, code->filename));
     if (JS_IsException(text)) {
         error_drop_pending(ctx);
         return js_empty_string(ctx->rt);

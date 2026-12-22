@@ -341,6 +341,7 @@ static void time_limits(void)
     js("var c = createContext({ vm, sleep, interrupt, runInNewContext })");
     IS("var e = failure(() => runInContext('for (;;) {}', c, { timeout: 5 })); e.code + ' ' + e.message", "ERR_SCRIPT_EXECUTION_TIMEOUT Script execution timed out after 5ms");
     IS("failure(() => runInThisContext('try { for (;;) {} } catch { 1 } finally { 2 }', { timeout: 5 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    IS("text([failure(() => runInContext('for (;;) {}', c, { timeout: 5 })) instanceof Error, failure(() => runInContext('1', c, { timeout: 'x' })) instanceof TypeError])", "[true,true]");
     IS("runInContext('1 + 1', c, { timeout: 5000 })", "2");
     IS("runInContext('let r; try { runInNewContext(\"for (;;) {}\", {}, { timeout: 5 }) } catch (e) { r = e.code } r', c, { timeout: 50000 })", "ERR_SCRIPT_EXECUTION_TIMEOUT");
     IS("failure(() => runInContext('runInNewContext(\"for (;;) {}\", {}, { timeout: 50000 })', c, { timeout: 5 })).message", "Script execution timed out after 5ms");
@@ -479,6 +480,26 @@ static void module_contexts(void)
     IS("var slow = linked(source('for (;;) {}', { context: c })); failure(() => slow.native.evaluate(5)).code + slow.status", "ERR_SCRIPT_EXECUTION_TIMEOUTerrored");
 }
 
+static void count_unhandled(JSContext *context, JSValueConst promise, JSValueConst reason, bool is_handled, void *opaque)
+{
+    *(int *)opaque += is_handled ? -1 : 1;
+}
+
+static void module_meta(void)
+{
+    js("var asked = 0, meta = value => { asked++; value.mine = 1 }");
+    js("linked(source('const meta = 1; // import.meta', { meta })).native.evaluate()");
+    IS("asked", "0");
+    IS("var zero = linked(source('var a = \"\\0\"; export var f = () => () => import.meta.mine', { meta })); zero.native.evaluate(); zero.namespace.f()() + '' + asked", "11");
+    CHECK(holds("var e = failure(() => source('\\nlet a = ;', { identifier: 'cut.mjs', lineOffset: 3 })); e.stack.includes('cut.mjs:5') && !e.stack.includes('\\x01')"));
+    IS("runInThisContext('#!/bin/x\\n5', { columnOffset: 3 })", "5");
+    int unhandled = 0;
+    JS_SetHostPromiseRejectionTracker(rt, count_unhandled, &unhandled);
+    js("var late = linked(source('for (;;) {}')); failure(() => late.native.evaluate(5))");
+    CHECK(!unhandled);
+    JS_SetHostPromiseRejectionTracker(rt, NULL, NULL);
+}
+
 static void synthetic_modules(void)
 {
     js("var s = synthetic(['a', 'default'], function () { this.native.setExport('a', 5); this.ran = (this.ran ?? 0) + 1 })");
@@ -551,4 +572,4 @@ static void garbage(void)
 RUN_TESTS({ "setup", setup }, { "names", names }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "time limits", time_limits }, { "own queue", own_queue },
     { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },
-    { "module contexts", module_contexts }, { "synthetic modules", synthetic_modules }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "garbage", garbage })
+    { "module contexts", module_contexts }, { "module meta", module_meta }, { "synthetic modules", synthetic_modules }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "garbage", garbage })

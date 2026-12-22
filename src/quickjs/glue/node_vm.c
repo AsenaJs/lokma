@@ -1959,9 +1959,11 @@ static LkValue node_vm_is_context(JSContext *ctx, LkCallFrame *frame)
     return lk_bool(node_vm_context_of(ctx->rt, object));
 }
 
-/// Spaces before the first line, for the column where a source starts.
-static int node_vm_padding(const NodeVmOptions *options)
+/// Spaces before the first line, for the column where a source starts. A line `#!` has no code, and has to stay in front.
+static int node_vm_padding(const NodeVmOptions *options, const char *source)
 {
+    if (source[0] == '#' && source[1] == '!')
+        return 0;
     return max_int(0, min_int(options->column_offset, NODE_VM_MAX_COLUMN_OFFSET));
 }
 
@@ -2131,7 +2133,7 @@ static JSValue node_vm_compile_script(JSContext *ctx, JSValueConst text, JSValue
     size_t length, name_length;
     const char *bytes = JS_ToCStringLen(ctx, &length, text);
     const char *name = bytes ? JS_ToCStringLen(ctx, &name_length, filename) : NULL;
-    int padding = node_vm_padding(options);
+    int padding = bytes ? node_vm_padding(options, bytes) : 0;
     int first_line = node_vm_first_line(options, length);
     char *padded = NULL;
     JSValue program = JS_EXCEPTION;
@@ -2225,7 +2227,7 @@ static LkValue node_vm_script_run(JSContext *ctx, JSContext *target, LkInstance 
 {
     NodeVmOptions options;
     node_vm_options_init(&options);
-    if (!node_vm_read_run_options(target, options_argument, &options))
+    if (!node_vm_read_run_options(ctx, options_argument, &options))
         return LK_EMPTY;
     node_vm_hook(target);
     NodeVmRun run;
@@ -2237,7 +2239,7 @@ static LkValue node_vm_script_run(JSContext *ctx, JSContext *target, LkInstance 
         if (JS_HasException(target))
             result = LK_EMPTY;
     }
-    if (node_vm_run_finish(target, &run))
+    if (node_vm_run_finish(ctx, &run))
         result = LK_EMPTY;
     else if (result == LK_EMPTY && options.displays_errors)
         node_vm_decorate_pending(target);
@@ -2721,6 +2723,19 @@ static JSModuleDef *node_vm_parse_module(JSContext *ctx, const char *input, size
     return NULL;
 }
 
+/// Whether a module or a function in it reads `import.meta`.
+static bool node_vm_reads_meta(const JSFunctionBytecode *function)
+{
+    const uint8_t *code = function->byte_code_buf;
+    for (int at = 0; at < function->byte_code_len; at += short_opcode_info(code[at]).size)
+        if (code[at] == OP_special_object && code[at + 1] == OP_SPECIAL_OBJECT_IMPORT_META)
+            return true;
+    for (int i = 0; i < function->cpool_count; i++)
+        if (JS_VALUE_GET_TAG(function->cpool[i]) == JS_TAG_FUNCTION_BYTECODE && node_vm_reads_meta(JS_VALUE_GET_PTR(function->cpool[i])))
+            return true;
+    return false;
+}
+
 /// Makes a new definition from the text of a module. A link that failed leaves the old one half filled.
 static bool node_vm_module_compile(JSContext *ctx, LkInstance *instance)
 {
@@ -2735,7 +2750,7 @@ static bool node_vm_module_compile(JSContext *ctx, LkInstance *instance)
         return false;
     NodeVmOptions options = { .line_offset = module->line_offset, .column_offset = module->column_offset };
     place->line_offset = node_vm_first_line(&options, length);
-    place->padding = node_vm_padding(&options);
+    place->padding = node_vm_padding(&options, bytes);
     char *input = js_malloc(ctx, place->padding + length + 1);
     JSAtom name = input ? node_vm_module_name(ctx, instance->slots[NODE_VM_MODULE_IDENTIFIER], node_vm_directive(bytes, length, "sourceURL=")) : JS_ATOM_NULL;
     JSValue owner = JS_EXCEPTION;
@@ -2744,11 +2759,12 @@ static bool node_vm_module_compile(JSContext *ctx, LkInstance *instance)
         memcpy(input + place->padding, bytes, length + 1);
         JSModuleDef *definition = node_vm_parse_module(realm, input, place->padding + length, name, place->line_offset + 1);
         if (definition) {
-            node_vm_adopt(realm, JS_VALUE_GET_PTR(definition->func_obj), holder);
+            JSFunctionBytecode *function = JS_VALUE_GET_PTR(definition->func_obj);
+            node_vm_adopt(realm, function, holder);
+            module->uses_meta = node_vm_reads_meta(function);
             owner = node_vm_own_definition(realm, definition);
         }
     }
-    module->uses_meta = strstr(bytes, "meta") != NULL;
     JS_FreeAtom(ctx, name);
     js_free(ctx, input);
     JS_FreeCString(ctx, bytes);
@@ -3097,10 +3113,14 @@ static LkValue node_vm_module_evaluate(JSContext *ctx, LkInstance *instance, con
         if (JS_HasException(ctx))
             result = LK_EMPTY;
     }
-    if (node_vm_run_finish(realm, &run))
+    if (node_vm_run_finish(ctx, &run))
         result = LK_EMPTY;
-    if (result == LK_EMPTY)
+    if (result == LK_EMPTY) {
+        JSValueConst abandoned = node_vm_definition(instance)->promise;
+        if (JS_IsPromise(abandoned))
+            js_promise_set_handled(ctx, abandoned);
         return node_vm_module_fail(ctx, instance);
+    }
     if (is_again)
         return lk_own(ctx, js_dup(instance->slots[NODE_VM_MODULE_RESULT]));
     node_vm_reconcile(ctx, instance);
