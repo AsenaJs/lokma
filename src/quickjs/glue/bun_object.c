@@ -9,6 +9,10 @@
 /// `globalThis.Bun` on quickjs-ng: the properties of the table in src/jsc/bindings/BunObject.cpp, in its order and with
 /// its attributes, each made when it is first read.
 
+LkValue functionBunDeepEquals(JSContext *ctx, LkCallFrame *frame);
+LkValue functionBunDeepMatch(JSContext *ctx, LkCallFrame *frame);
+LkValue lk_plugin_function(JSContext *ctx);
+
 /// The properties whose value the generated bindings make: a constructor or an object of functions.
 #define BUN_OBJECT_GENERATED_VALUES(X)                                \
     X(getArchiveConstructor)                                          \
@@ -579,6 +583,8 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_RUST("cron", BUN_OBJECT_DONT_DELETE, cron),
     BUN_RUST("cwd", BUN_OBJECT_HIDDEN, cwd),
     BUN_FUNCTION("color", BUN_OBJECT_DONT_DELETE, 2, bindgen_ColorJs_jsColor),
+    BUN_FUNCTION("deepEquals", BUN_OBJECT_DONT_DELETE, 2, functionBunDeepEquals),
+    BUN_FUNCTION("deepMatch", BUN_OBJECT_DONT_DELETE, 2, functionBunDeepMatch),
     BUN_FUNCTION("deflateSync", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsDeflateSync),
     BUN_VALUE("diff", BUN_OBJECT_DONT_DELETE, bindgen_DiffObject_createDiff),
     BUN_VALUE("dns", BUN_OBJECT_READ_ONLY, bun_object_dns),
@@ -609,6 +615,7 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_VALUE("password", BUN_OBJECT_DONT_DELETE, bindgen_PasswordObject_createPassword),
     BUN_FUNCTION("pathToFileURL", BUN_OBJECT_DONT_DELETE, 1, bindgen_DOMURL_jsPathToFileURL),
     BUN_VALUE("peek", BUN_OBJECT_DONT_DELETE, bun_object_peek),
+    BUN_VALUE("plugin", BUN_OBJECT_READ_ONLY, lk_plugin_function),
     BUN_FUNCTION("randomUUIDv7", BUN_OBJECT_DONT_DELETE, 2, bindgen_Crypto_jsRandomUUIDv7),
     BUN_FUNCTION("randomUUIDv5", BUN_OBJECT_DONT_DELETE, 3, bindgen_Crypto_jsRandomUUIDv5),
     BUN_FUNCTION("readableStreamToArray", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToArray),

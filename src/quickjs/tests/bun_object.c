@@ -125,6 +125,21 @@ LkValue Bun__Process__environment(JSContext *context)
     return object_from(context, "environment");
 }
 
+LkValue functionBunDeepEquals(JSContext *context, LkCallFrame *frame)
+{
+    return text(context, "deepEquals");
+}
+
+LkValue functionBunDeepMatch(JSContext *context, LkCallFrame *frame)
+{
+    return text(context, "deepMatch");
+}
+
+LkValue lk_plugin_function(JSContext *context)
+{
+    return object_from(context, "plugin");
+}
+
 LkValue lk_builtin_function(JSContext *context, const char *name)
 {
     if (!strcmp(name, "createBunShellTemplateFunction"))
@@ -170,7 +185,7 @@ static void install(void)
 }
 
 /// The table of src/jsc/bindings/BunObject.cpp as Bun shows it (`e`numerable, `c`onfigurable, `w`ritable), without
-/// what no unit provides: ModuleGraph, JSONL, deepEquals, deepMatch, generateHeapSnapshot, plugin, WebView and secrets.
+/// what no unit provides: ModuleGraph, JSONL, generateHeapSnapshot, WebView and secrets.
 static void test_properties_order_and_attributes(void)
 {
     install();
@@ -183,12 +198,12 @@ static void test_properties_order_and_attributes(void)
                 "'SHA224 e-w', 'SHA256 e-w', 'SHA384 e-w', 'SHA512 e-w', 'SHA512_256 e-w', 'JSONC e-w', 'JSON5 e-w',"
                 "'markdown e-w', 'TOML e-w', 'XML e-w', 'YAML e-w', 'Transpiler e-w', 'embeddedFiles e-w', 'S3Client e-w',"
                 "'s3 e-w', 'CSRF e-w', 'allocUnsafe e-w', 'argv e-w', 'build e-w', 'concatArrayBuffers e-w', 'connect e-w',"
-                "'cron e-w', 'cwd --w', 'color e-w', 'deflateSync e-w', 'diff e-w', 'dns e--', 'enableANSIColors e-w',"
+                "'cron e-w', 'cwd --w', 'color e-w', 'deepEquals e-w', 'deepMatch e-w', 'deflateSync e-w', 'diff e-w', 'dns e--', 'enableANSIColors e-w',"
                 "'env e--', 'escapeHTML e-w', 'fetch e--', 'file e-w', 'fileURLToPath e-w', 'gc e-w', 'gunzipSync e-w',"
                 "'gzipSync e-w', 'hash e-w', 'indexOfLine e-w', 'inflateSync e-w', 'inspect e-w', 'isMainThread e--',"
                 "'isStandaloneExecutable e--', 'jest --w', 'listen e-w', 'udpSocket e-w', 'main e--', 'mmap e-w',"
                 "'nanoseconds e-w', 'openInEditor e-w', 'origin ---', 'version_with_sha ---', 'password e-w',"
-                "'pathToFileURL e-w', 'peek e-w', 'randomUUIDv7 e-w', 'randomUUIDv5 e-w',"
+                "'pathToFileURL e-w', 'peek e-w', 'plugin e--', 'randomUUIDv7 e-w', 'randomUUIDv5 e-w',"
                 "'readableStreamToArray e-w', 'readableStreamToArrayBuffer e-w', 'readableStreamToBytes e-w', 'readableStreamToBlob e-w',"
                 "'readableStreamToFormData e-w', 'readableStreamToJSON e-w', 'readableStreamToText e-w', 'registerMacro --w', 'resolve e-w',"
                 "'resolveSync e-w', 'revision e--', 'semver e--', 'sql e-w', 'postgres e-w', 'SQL e-w', 'serve e-w', 'sha e-w',"
@@ -197,6 +212,8 @@ static void test_properties_order_and_attributes(void)
                 "'version e--', 'which e-w', 'RedisClient e-w', 'redis e-w', 'write e-w', 'zstdCompressSync e-w',"
                 "'zstdDecompressSync e-w', 'zstdCompress e-w', 'zstdDecompress e-w', 'Symbol(Symbol.toStringTag) -c-'"
                 "].join(', ')"));
+    CHECK(holds("Bun.deepEquals() === 'deepEquals' && Bun.deepMatch() === 'deepMatch' && Bun.deepEquals.length === 2 && Bun.deepMatch.length === 2"));
+    CHECK(holds("Bun.plugin === Bun.plugin && Bun.plugin.from === Bun.env.from.replace('environment', 'plugin')"));
     CHECK(holds("Object.prototype.toString.call(Bun) === '[object Bun]' && Object.getPrototypeOf(Bun) === Object.prototype"));
 }
 
