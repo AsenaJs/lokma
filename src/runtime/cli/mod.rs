@@ -1538,12 +1538,14 @@ pub(crate) mod command {
     #[cold]
     #[inline(never)]
     fn exec_test(uninit: UninitContext<'_>) -> CmdResult {
+        #[cfg(not(bun_engine_quickjs))]
         unsafe extern "C" {
             safe fn Bun__zeroStackForTestCommand();
         }
 
         let ctx = init(Tag::TestCommand, uninit)?;
         // `init` leaves freed pointers in slots that `exec` never writes and every GC scans.
+        #[cfg(not(bun_engine_quickjs))]
         Bun__zeroStackForTestCommand();
         // A tail call would put its frame above what was zeroed.
         core::hint::black_box(super::test_command::TestCommand::exec(ctx))
