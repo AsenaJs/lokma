@@ -628,6 +628,32 @@ static void a_native_error_has_the_stack_of_its_caller(void)
     js("native = undefined");
 }
 
+static LkValue reads_the_call_stack(JSContext *context, LkCallFrame *frame)
+{
+    return lk_own(context, lk_error_call_stack(context));
+}
+
+static void the_call_stack_is_that_of_the_callers(void)
+{
+    give_function("frames", reads_the_call_stack);
+    IS("(function caller() { return frames() })().replace(/:\\d+/g, '')", "\n    at caller (test.js)\n    at test.js");
+    IS("(() => { let calls = 0; Error.prepareStackTrace = () => { calls++; return 'mine' }; Error.stackTraceLimit = 0;"
+       " const text = (function caller() { return frames() })().replace(/:\\d+/g, '');"
+       " Error.prepareStackTrace = undefined; Error.stackTraceLimit = 10; return calls + text })()",
+        "0\n    at caller (test.js)\n    at <anonymous> (test.js)\n    at test.js");
+    IS("(function deep(n) { return n ? deep(n - 1) + '' : frames() })(30).split('at deep (').length - 1", "31");
+    js("globalThis.seen = undefined;"
+       "let release; const released = new Promise(resolve => { release = resolve });"
+       "async function first() { await released }"
+       "async function second(promise) { await promise }"
+       "async function third() { await null; seen = frames() }"
+       "second(first()).then(release); third().then(release)");
+    jobs();
+    IS("seen.replace(/:\\d+/g, '').startsWith('\\n    at third (test.js)\\n    at async first (test.js)\\n    at async second (test.js)')", "true");
+    IS("seen.split('\\n').length < 12", "true");
+    js("frames = undefined");
+}
+
 static void makes_system_errors(void)
 {
     BunString empty = { .tag = LK_BUN_STRING_EMPTY };
@@ -1356,6 +1382,7 @@ RUN_TESTS(
     { "reports what a callback throws", reports_what_a_callback_throws },
     { "makes errors for Rust", makes_errors_for_rust },
     { "a native error has the stack of its caller", a_native_error_has_the_stack_of_its_caller },
+    { "the call stack is that of the callers", the_call_stack_is_that_of_the_callers },
     { "makes system errors", makes_system_errors },
     { "makes an error from its parts", makes_an_error_from_its_parts },
     { "an object gets the text of JavaScriptCore", an_object_gets_the_text_of_javascriptcore },

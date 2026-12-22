@@ -1464,6 +1464,7 @@ function classSource(type: ClassType, elements: ElementFunctions): string {
     ...(type.webIDL ? ["BINDGEN_WEB_IDL"] : []),
     ...(type.construct ? ["BINDGEN_HAS_CONSTRUCTOR"] : []),
     ...(type.forBind ? ["BINDGEN_FOR_BIND"] : []),
+    ...(type.immutablePrototype ? ["BINDGEN_IMMUTABLE_PROTOTYPE"] : []),
   ];
   const prototypeBase =
     type.forBind || type.callInstance ? "FUNCTION" : (type.prototypeBase?.toUpperCase() ?? "OBJECT");
