@@ -36,7 +36,8 @@ fn lib_short_name(lib: u32) -> &'static str {
         26 => "ECDSA_",
         27 => "ECDH_",
         28 => "HMAC_",
-        33 => "USER_",
+        33 => "CMS_",
+        34 => "USER_",
         _ => "",
     }
 }
@@ -48,6 +49,16 @@ fn non_empty(string: CStrRef<'_>) -> Option<&[u8]> {
 /// `err_code` was popped off the error queue. The entries behind it belong to the same failure,
 /// so they are dropped here instead of surfacing in a later, unrelated error.
 pub(crate) fn err_to_js(global: &JSGlobalObject, err_code: u32) -> JSValue {
+    error_of(global, err_code, false)
+}
+
+/// [`err_to_js`] with the `code` that `node:crypto` gives: the reason in upper case and its spaces
+/// as underscores, for the reasons that are no macro names, such as the name of a library.
+pub(crate) fn crypto_err_to_js(global: &JSGlobalObject, err_code: u32) -> JSValue {
+    error_of(global, err_code, true)
+}
+
+fn error_of(global: &JSGlobalObject, err_code: u32, as_node_crypto: bool) -> JSValue {
     boring::ERR_clear_error();
 
     // The message is the raw ERR_error_string output
@@ -98,7 +109,14 @@ pub(crate) fn err_to_js(global: &JSGlobalObject, err_code: u32) -> JSValue {
         code.extend_from_slice(b"ERR_");
         code.extend_from_slice(prefix.as_bytes());
         code.extend_from_slice(lib.as_bytes());
-        code.extend_from_slice(reason);
+        if as_node_crypto {
+            code.extend(reason.iter().map(|&c| match c {
+                b' ' => b'_',
+                c => c.to_ascii_uppercase(),
+            }));
+        } else {
+            code.extend_from_slice(reason);
+        }
         err.put(global, b"code", EncodedSlice::latin1(&code).to_js(global));
     }
 

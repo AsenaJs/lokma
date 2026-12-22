@@ -382,6 +382,9 @@ static JSStackFrame *error_awaiting_frame(JSValueConst promise)
 typedef struct ErrorWalk {
     JSStackFrame *frame;
     JSStackFrame *outermost_async;
+    JSStackFrame *seen;
+    size_t since_seen;
+    size_t span;
     bool is_async;
 } ErrorWalk;
 
@@ -396,10 +399,23 @@ static bool error_is_async_frame(JSStackFrame *frame)
     return JS_IsObject(frame->cur_func) && js_is_async_function_frame(frame);
 }
 
+/// Promises that wait for each other make a chain of async callers without an end. It is cut soon after a frame comes again.
+static void error_walk_cut_cycle(ErrorWalk *walk)
+{
+    if (walk->frame == walk->seen) {
+        walk->frame = NULL;
+    } else if (++walk->since_seen > walk->span) {
+        walk->seen = walk->frame;
+        walk->span = walk->span * 2 + 1;
+        walk->since_seen = 0;
+    }
+}
+
 static void error_walk_next(ErrorWalk *walk)
 {
     if (walk->is_async) {
         walk->frame = error_is_async_frame(walk->frame) ? error_async_caller(walk->frame) : NULL;
+        error_walk_cut_cycle(walk);
         return;
     }
     if (error_is_async_frame(walk->frame))
@@ -1135,6 +1151,26 @@ static JSValue error_compute_stack(JSContext *ctx, JSValueConst target, const Er
     }
     error_sites_free(ctx, sites);
     return result;
+}
+
+/// The frames of the functions that called the native function which is running, without that function, as the text of
+/// `stack` has them below its header. Neither `Error.stackTraceLimit` nor `Error.prepareStackTrace` counts.
+JSValue lk_error_call_stack(JSContext *ctx)
+{
+    JSValue holder = error_trace_create(ctx, error_walk_here(ctx, true), INT32_MAX);
+    if (JS_IsException(holder))
+        return holder;
+    const ErrorTrace *trace = error_trace_of(ctx->rt, holder);
+    ErrorSites *sites = error_sites_create(ctx, trace);
+    JSValue text = JS_EXCEPTION;
+    if (sites) {
+        JSValue header = js_empty_string(ctx->rt);
+        text = error_format(ctx, header, trace, sites, false);
+        JS_FreeValue(ctx, header);
+        error_sites_free(ctx, sites);
+    }
+    JS_FreeValue(ctx, holder);
+    return text;
 }
 
 /// Runs when one of `stack`, `line`, `column` and `sourceURL` is needed for the first time.
@@ -2241,6 +2277,21 @@ static bool error_append_inspected(StringBuffer *text, LkValue value, bool quote
         return false;
     string_buffer_concat_value_free(text, string);
     return true;
+}
+
+/// `value` as `Bun::JSValueToStringSafe` writes it into a message, a string without quotes: a function by its name,
+/// an object by what util.inspect gives in one line. JS_EXCEPTION: an exception is pending.
+JSValue lk_error_inspected(JSContext *ctx, LkValue value)
+{
+    if (JS_IsNumber(lk_decode(value)))
+        return JS_ToString(ctx, lk_decode(value));
+    StringBuffer text;
+    string_buffer_init(ctx, &text, 32);
+    if (!error_append_inspected(&text, value, false)) {
+        string_buffer_free(&text);
+        return JS_EXCEPTION;
+    }
+    return string_buffer_end(&text);
 }
 
 static bool error_append_string_type(StringBuffer *text, LkValue value)

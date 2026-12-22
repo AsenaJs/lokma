@@ -596,6 +596,14 @@ static bool vm_keeps_attributes(int slot_flags, int flags)
     return !(flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) && ((slot_flags ^ flags) & vm_asked_attributes(flags)) == 0;
 }
 
+/// Whether the change is one that a property which is not configurable does not allow.
+static bool vm_is_refused_when_fixed(int slot_flags, int flags)
+{
+    return (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))
+        || ((flags & JS_PROP_HAS_CONFIGURABLE) && (flags & JS_PROP_CONFIGURABLE))
+        || ((flags & JS_PROP_HAS_ENUMERABLE) && ((slot_flags ^ flags) & JS_PROP_ENUMERABLE));
+}
+
 /// Turns a slot into an ordinary property of the object.
 static int vm_slot_settle(JSContext *ctx, VmHolder *holder, JSValueConst object, VmSlot *slot, int flags)
 {
@@ -630,7 +638,12 @@ static int vm_lazy_define(JSContext *ctx, JSValueConst object, JSAtom name, JSVa
             vm_slot_replace(ctx, slot, js_dup(value));
             return true;
         }
-        if (slot->state == VM_SLOT_MAKING && (slot->flags & JS_PROP_CONFIGURABLE) && !(flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_GET | JS_PROP_HAS_SET))) {
+        bool is_live = slot->state == VM_SLOT_LIVE;
+        if (is_live && !(slot->flags & JS_PROP_CONFIGURABLE) && vm_is_refused_when_fixed(slot->flags, flags))
+            return JS_ThrowTypeErrorOrFalse(ctx, flags, "property is not configurable");
+        bool stays = is_live ? !(flags & JS_PROP_HAS_WRITABLE) || (flags & JS_PROP_WRITABLE)
+                             : slot->state == VM_SLOT_MAKING && (slot->flags & JS_PROP_CONFIGURABLE);
+        if (stays && !(flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_GET | JS_PROP_HAS_SET))) {
             int asked = vm_asked_attributes(flags);
             slot->flags = (slot->flags & ~asked) | (flags & asked);
             return true;
