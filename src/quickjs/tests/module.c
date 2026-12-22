@@ -131,6 +131,10 @@ static bool resolve_path(const char *specifier, const char *from, char *out, siz
     const char *search = strchr(specifier, '?');
     snprintf(query, query_size, "%s", search ? search : "");
     snprintf(path, sizeof(path), "%.*s", (int)(search ? search - specifier : (int)strlen(specifier)), specifier);
+    if (strcmp(path, "bun") == 0) {
+        snprintf(out, size, "%s", path);
+        return true;
+    }
     if (strcmp(path, "fs") == 0 || strcmp(path, "lazy") == 0 || strcmp(path, "native") == 0) {
         snprintf(out, size, "node:%s", path);
         return true;
@@ -220,7 +224,7 @@ LkValue Resolver__nodeModulePathsJSValue(const BunString *path, JSContext *realm
 
 bool ModuleLoader__isBuiltin(const char *name, size_t length)
 {
-    static const char *const names[] = { "fs", "node:fs", "node:native", "bun:test" };
+    static const char *const names[] = { "fs", "node:fs", "node:native", "node:process", "node:buffer", "bun", "bun:test" };
     for (size_t i = 0; i < countof(names); i++)
         if (strlen(names[i]) == length && memcmp(names[i], name, length) == 0)
             return true;
@@ -374,7 +378,12 @@ LkValue lk_builtin_module(JSContext *realm, uint32_t id)
     JSValue loaded = JS_GetPropertyStr(realm, realm->global_obj, name);
     if (JS_IsUndefined(loaded)) {
         const char *text = lk_builtin_modules[id].text;
-        JSValue function = JS_Eval(realm, text, strlen(text), name, JS_EVAL_TYPE_GLOBAL);
+        JSValue compiled = JS_Eval(realm, text, strlen(text), name, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+        size_t size;
+        uint8_t *bytes = JS_WriteObject(realm, &size, compiled, JS_WRITE_OBJ_BYTECODE);
+        JS_FreeValue(realm, compiled);
+        JSValue function = JS_EvalFunction(realm, JS_ReadObject(realm, bytes, size, JS_READ_OBJ_BYTECODE | JS_READ_OBJ_BUILTIN));
+        js_free(realm, bytes);
         loaded = JS_Call(realm, function, JS_UNDEFINED, 0, NULL);
         JS_FreeValue(realm, function);
         JS_SetPropertyStr(realm, realm->global_obj, name, js_dup(loaded));
@@ -395,7 +404,108 @@ static LkValue create_module_constructor(JSContext *realm)
     return js("(function Module() {})");
 }
 
+/// An object that keeps its own properties in another one, as `process` does.
+typedef struct Keeper {
+    JSValue kept;
+    bool is_process;
+} Keeper;
+
+static JSClassID keeper_class;
+
+static Keeper *keeper_of(JSValueConst object)
+{
+    return JS_GetOpaque(object, keeper_class);
+}
+
+static int keeper_get_own(JSContext *realm, JSPropertyDescriptor *descriptor, JSValueConst object, JSAtom name)
+{
+    return JS_GetOwnProperty(realm, descriptor, keeper_of(object)->kept, name);
+}
+
+static int keeper_names(JSContext *realm, JSPropertyEnum **names, uint32_t *count, JSValueConst object)
+{
+    return JS_GetOwnPropertyNames(realm, names, count, keeper_of(object)->kept, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK);
+}
+
+static int keeper_define(JSContext *realm, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags)
+{
+    return JS_DefineProperty(realm, keeper_of(object)->kept, name, value, getter, setter, flags);
+}
+
+static int keeper_delete(JSContext *realm, JSValueConst object, JSAtom name)
+{
+    return JS_DeleteProperty(realm, keeper_of(object)->kept, name, 0);
+}
+
+static void keeper_finalizer(JSRuntime *engine, JSValueConst object)
+{
+    Keeper *keeper = keeper_of(object);
+    JS_FreeValueRT(engine, keeper->kept);
+    free(keeper);
+}
+
+static void keeper_mark(JSRuntime *engine, JSValueConst object, JS_MarkFunc *mark)
+{
+    JS_MarkValue(engine, keeper_of(object)->kept, mark);
+}
+
+static LkValue create_keeper(JSContext *realm, const char *prototype, const char *properties, bool is_process)
+{
+    static JSClassExoticMethods methods = {
+        .get_own_property = keeper_get_own,
+        .get_own_property_names = keeper_names,
+        .define_own_property = keeper_define,
+        .delete_property = keeper_delete,
+    };
+    if (!keeper_class) {
+        JS_NewClassID(rt, &keeper_class);
+        JS_NewClass(rt, keeper_class, &(JSClassDef){ .class_name = "Object", .finalizer = keeper_finalizer, .gc_mark = keeper_mark, .exotic = &methods });
+    }
+    LkValue kept = js(properties);
+    JSValue object = JS_NewObjectProtoClass(realm, lk_decode(js(prototype)), keeper_class);
+    Keeper *keeper = malloc(sizeof(*keeper));
+    *keeper = (Keeper){ js_dup(lk_decode(kept)), is_process };
+    JS_SetOpaque(object, keeper);
+    return lk_own(realm, object);
+}
+
+JSValueConst lk_process_properties(JSContext *realm, JSValueConst object)
+{
+    Keeper *keeper = keeper_of(object);
+    return keeper && keeper->is_process ? keeper->kept : object;
+}
+
+bool lk_lazy_is_made(JSContext *realm, JSValueConst object, JSAtom name)
+{
+    const char *text = JS_AtomToCString(realm, name);
+    bool is_made = strcmp(text, "made") == 0;
+    JS_FreeCString(realm, text);
+    return is_made;
+}
+
+static LkValue create_process(JSContext *realm)
+{
+    LkValue process = create_keeper(realm, "({ on(name) { return [this, name] }, shared: 7, __proto__: { emit() { return this } } })",
+        "Object.create(null, { pid: { value: 1, enumerable: true }, hidden: { value: 2 }, own: { value() { return this }, enumerable: true } })", true);
+    give("made_process", process);
+    return process;
+}
+
+static LkValue create_bun(JSContext *realm)
+{
+    return create_keeper(realm, "Object.prototype", "({ made: 'made before', waiting: 'made late' })", false);
+}
+
+static LkValue create_buffer(JSContext *realm)
+{
+    return js("(() => { let max = 50; return { get INSPECT_MAX_BYTES() { log.push('max'); return max }, set INSPECT_MAX_BYTES(value) { max = value },"
+              " get other() { log.push('other'); return 'read with the module' }, isAscii: function isAscii() {} } })()");
+}
+
 const LkNativeModule lk_native_modules[] = {
+    { "bun", create_bun },
+    { "node:buffer", create_buffer },
+    { "node:process", create_process },
     { "node:native", create_native },
     { "node:module", create_module_constructor },
 };
@@ -610,6 +720,11 @@ static BunString impl_string(LkStringImpl *impl)
 {
     lk_impl_ref(impl);
     return (BunString){ .tag = LK_BUN_STRING_IMPL, .impl.wtf = impl };
+}
+
+void JSC__JSPromise__setHandled(LkValue promise)
+{
+    ((JSPromiseData *)JS_GetOpaque(lk_decode(promise), JS_CLASS_PROMISE))->is_handled = true;
 }
 
 bool URL__fromString(void *storage, const BunString *text, const void *base)
@@ -873,6 +988,11 @@ static void keeps_the_importers_outside_of_a_test(void)
     js("old = undefined");
 }
 
+static bool is_handled(LkValue promise)
+{
+    return ((JSPromiseData *)JS_GetOpaque(lk_decode(promise), JS_CLASS_PROMISE))->is_handled;
+}
+
 static void reports_what_fails(void)
 {
     reset();
@@ -893,6 +1013,14 @@ static void reports_what_fails(void)
     CHECK(holds("error.message === 'boom' && (first = error, true)"));
     load("/app/throws.js");
     CHECK(holds("error === first && log.join() === 'throws'"));
+    BunString throws = bun("/app/throws.js");
+    LkValue entry_point = JSC__JSModuleLoader__loadAndEvaluateModule(ctx, &throws);
+    CHECK(is_handled(entry_point));
+    entry_point = JSC__JSModuleLoader__resolveAndLoadAndEvaluateModule(ctx, &throws);
+    CHECK(is_handled(entry_point));
+    LkValue imported = JSModuleLoader__import(ctx, &throws);
+    CHECK(!is_handled(imported));
+    jobs();
     js("first = undefined");
     CHECK(JSModuleLoader__import(ctx, &(BunString){ .tag = LK_BUN_STRING_STATIC, .impl.encoded = { (const unsigned char *)"./zzz", 5 } }) == LK_EMPTY);
     CHECK(threw("Error"));
@@ -1048,6 +1176,275 @@ static void loads_builtins(void)
     CHECK(holds("require('fs') === require('node:fs') && require('native').named === 5"));
     CHECK(natives_made == 1);
     CHECK(holds("!Object.keys(require.cache).some(key => key.startsWith('node:'))"));
+}
+
+static void process_exports_what_it_inherits(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import * as all from 'node:process'; import process, { on, emit, own, pid, shared } from 'node:process'; export { all, process, on, emit, own, pid, shared }");
+    load("/app/main.js");
+    CHECK(holds("ns.process === made_process && Object.keys(ns.all).join() === 'default,emit,on,own,pid,shared'"));
+    CHECK(holds("ns.on('exit')[0] === made_process && ns.on('exit')[1] === 'exit' && ns.emit() === made_process"));
+    CHECK(holds("ns.on !== made_process.on && ns.on.length === 1 && ns.own === made_process.own && ns.pid === 1 && ns.shared === 7"));
+    require_from("/app/x.js");
+    CHECK(holds("require('node:process') === made_process"));
+}
+
+static void an_export_of_a_native_module_is_read_with_the_module(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import b, * as all from 'node:buffer'; export { b, all }; export const start = log.join()");
+    load("/app/main.js");
+    CHECK(holds("ns.start === 'max,other' && log.join() === 'max,other'"));
+    CHECK(holds("(ns.b.INSPECT_MAX_BYTES = 7, ns.all.INSPECT_MAX_BYTES === 50 && ns.b.INSPECT_MAX_BYTES === 7)"));
+    CHECK(holds("ns.all.other === 'read with the module' && log.join() === 'max,other,max'"));
+    CHECK(holds("(was => (ns.b.isAscii = null, ns.all.isAscii === was && (ns.b.isAscii = was, true)))(ns.b.isAscii)"));
+    reset();
+    file("/app/later.js", ESM, "export const load = () => import('node:buffer')");
+    require_from("/app/x.js");
+    CHECK(holds("(require('node:buffer').INSPECT_MAX_BYTES = 7, log.length === 0)"));
+    load("/app/later.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    CHECK(holds("log.join() === 'max,other' && (require('node:buffer').INSPECT_MAX_BYTES = 9, loaded.INSPECT_MAX_BYTES === 7)"));
+    CHECK(holds("loaded.default.INSPECT_MAX_BYTES === 9"));
+}
+
+static void a_method_is_captured_with_the_module(void)
+{
+    reset();
+    require_from("/app/x.js");
+    js("globalThis.proto = Object.getPrototypeOf(require('node:process')); proto.alias = proto.on");
+    file("/app/main.js", ESM, "import f, * as fs from 'node:fs'; import p, * as ps from 'node:process'; export { f, fs, p, ps }");
+    load("/app/main.js");
+    CHECK(holds("globalThis.read = ns.f.readFile; globalThis.on = ns.p.on; ns.f.readFile = null; ns.p.on = null; ns.fs.readFile === read"));
+    CHECK(holds("typeof ns.ps.on === 'function' && ns.ps.on !== on && ns.ps.on.name === 'bound on' && ns.ps.on.length === 1"));
+    CHECK(holds("ns.ps.on('x')[0] === made_process && ns.ps.alias.name === 'bound alias'"));
+    js("ns.f.readFile = read; delete ns.p.on; delete proto.alias");
+}
+
+static int exit_code;
+
+static LkValue get_exit_code(JSContext *realm, LkCallFrame *frame)
+{
+    return lk_own(realm, js_int32(exit_code));
+}
+
+static JSValue set_exit_code(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JS_ToInt32(realm, &exit_code, argv[0]);
+    return JS_UNDEFINED;
+}
+
+static JSValue get_title(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    return JS_GetPropertyStr(realm, realm->global_obj, "title");
+}
+
+static void a_value_that_bun_makes_waits(void)
+{
+    static const JSCFunctionListEntry late[] = { JS_CFUNC_DEF2("late", 0, get_title, JS_PROP_C_W_E) };
+    reset();
+    require_from("/app/x.js");
+    exit_code = 0;
+    give("getExitCode", lk_own(ctx, lk_new_host_function(ctx, "exitCode", 0, get_exit_code, false)));
+    give("setExitCode", lk_own(ctx, JS_NewCFunction(ctx, set_exit_code, "exitCode", 1)));
+    give("getTitle", lk_own(ctx, JS_NewCFunction(ctx, get_title, "title", 0)));
+    js("globalThis.title = 'first'; globalThis.ran = 0; globalThis.accessed = require('node:process');"
+       "Object.defineProperty(accessed, 'exitCode', { get: getExitCode, set: setExitCode, enumerable: true, configurable: true });"
+       "Object.defineProperty(accessed, 'title', { get: getTitle, enumerable: true, configurable: true });"
+       "Object.defineProperty(accessed, 'bound', { get: function () { ran++; return 'bound' }.bind(null), enumerable: true, configurable: true })");
+    JS_SetPropertyFunctionList(ctx, keeper_of(lk_decode(js("made_process")))->kept, late, countof(late));
+    file("/app/main.js", ESM, "import p, * as ps from 'node:process'; import b, * as bs from 'bun'; export { p, ps, b, bs }");
+    load("/app/main.js");
+    CHECK(holds("ran === 1 && ns.ps.bound === 'bound' && ran === 1"));
+    CHECK(holds("ns.p.exitCode = 3, ns.ps.exitCode === 3 && (ns.p.exitCode = 0, ns.ps.exitCode === 3)"));
+    CHECK(holds("(title = 'second', ns.ps.title === 'second')"));
+    CHECK(holds("Object.defineProperty(ns.p, 'late', { value: 5 }), ns.ps.late === 5"));
+    CHECK(holds("Object.defineProperty(ns.b, 'made', { value: 'after' }); Object.defineProperty(ns.b, 'waiting', { value: 'after' }); ns.bs.made === 'made before' && ns.bs.waiting === 'after' && ns.bs.default === ns.b"));
+    js("['exitCode', 'title', 'bound', 'late'].forEach(name => delete require('node:process')[name])");
+}
+
+static void default_of_an_object_is_the_object(void)
+{
+    reset();
+    require_from("/app/x.js");
+    js("require('node:process').default = 42; require('node:process').mine = 1; require('node:fs').default = 5");
+    file("/app/main.js", ESM, "import * as ps from 'node:process'; import * as fs from 'node:fs'; export { ps, fs }");
+    load("/app/main.js");
+    CHECK(holds("ns.ps.default === made_process && ns.ps.mine === 1 && ns.fs.default === 5"));
+    js("delete require('node:process').default; delete require('node:process').mine; delete require('node:fs').default");
+}
+
+static void define_getters(const char *body)
+{
+    char source[1024];
+    snprintf(source, sizeof(source),
+        "globalThis.ran = 0; for (const name of ['node:process', 'node:fs']) Object.defineProperty(require(name), 'seen', { enumerable: true, configurable: true, get() { %s } })", body);
+    js(source);
+}
+
+static void delete_getters(void)
+{
+    js("for (const name of ['node:process', 'node:fs']) delete require(name).seen");
+}
+
+static void a_getter_of_the_program_runs_with_the_module(void)
+{
+    static const char *const names[] = { "node:process", "node:fs" };
+    for (int i = 0; i < countof(names); i++) {
+        reset();
+        require_from("/app/x.js");
+        define_getters("ran++; return 'seen'");
+        give("name", lk_own(ctx, JS_NewString(ctx, names[i])));
+        file("/app/main.js", ESM, "export const load = name => import(name)");
+        load("/app/main.js");
+        js("ns.load(name).then(all => { globalThis.loaded = all })");
+        jobs();
+        CHECK(holds("ran === 1 && loaded.seen === 'seen' && ran === 1"));
+        reset();
+        require_from("/app/x.js");
+        define_getters("ran++; throw new Error('from the getter')");
+        give("name", lk_own(ctx, JS_NewString(ctx, names[i])));
+        file("/app/main.js", ESM, "export const load = name => import(name)");
+        load("/app/main.js");
+        js("ns.load(name).then(() => { globalThis.failure = undefined }, error => { globalThis.failure = error })");
+        jobs();
+        CHECK(holds("failure.message === 'from the getter' && ran === 1"));
+        delete_getters();
+    }
+}
+
+static void an_inherited_getter_that_adds_an_own_property(void)
+{
+    reset();
+    require_from("/app/x.js");
+    js("globalThis.proto = Object.getPrototypeOf(require('node:process'));"
+       "Object.defineProperty(proto, 'later', { enumerable: true, configurable: true, get() {"
+       "  Object.defineProperty(require('node:process'), 'later', { value: 'own now', enumerable: true, configurable: true });"
+       "  return function later() { return this } } })");
+    file("/app/main.js", ESM, "import * as ps from 'node:process'; export { ps }");
+    load("/app/main.js");
+    CHECK(holds("typeof ns.ps.later === 'function' && ns.ps.later() === made_process && ns.ps.later.name === 'bound later'"));
+    js("delete proto.later; delete require('node:process').later");
+}
+
+static JSValue run_the_jobs(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    jobs();
+    return JS_UNDEFINED;
+}
+
+static void a_getter_loads_its_own_module_again(void)
+{
+    give("drain", lk_own(ctx, JS_NewCFunction(ctx, run_the_jobs, "drain", 0)));
+    static const char *const names[] = { "node:process", "node:fs" };
+    for (int i = 0; i < countof(names); i++) {
+        reset();
+        require_from("/app/x.js");
+        give("name", lk_own(ctx, JS_NewString(ctx, names[i])));
+        define_getters("ran++; if (ran === 1) import(name).then(all => { globalThis.inner = all }); return ran");
+        file("/app/main.js", ESM, "export const load = name => import(name)");
+        load("/app/main.js");
+        js("ns.load(name).then(all => { globalThis.loaded = all })");
+        jobs();
+        CHECK(holds("ran === 1 && inner === loaded && loaded.seen === 1"));
+
+        reset();
+        require_from("/app/x.js");
+        give("name", lk_own(ctx, JS_NewString(ctx, names[i])));
+        define_getters("if (++ran < 4) { import(name).then(all => { globalThis.inner = all }); drain() } return ran");
+        file("/app/main.js", ESM, "export const load = name => import(name)");
+        load("/app/main.js");
+        js("globalThis.inner = globalThis.loaded = undefined; ns.load(name).then(all => { globalThis.loaded = all })");
+        jobs();
+        CHECK(holds("ran === 1 && inner === loaded && loaded.seen === 1"));
+
+        reset();
+        require_from("/app/x.js");
+        give("name", lk_own(ctx, JS_NewString(ctx, names[i])));
+        define_getters("ran++; return require(name)");
+        file("/app/main.js", ESM, "export const load = name => import(name)");
+        load("/app/main.js");
+        js("ns.load(name).then(all => { globalThis.loaded = all })");
+        jobs();
+        CHECK(holds("ran === 1 && loaded.seen === require(name)"));
+
+        static const char *const then[] = { "", "throw new Error('after the inner load')" };
+        for (int j = 0; j < countof(then); j++) {
+            char body[256];
+            reset();
+            require_from("/app/x.js");
+            give("name", lk_own(ctx, JS_NewString(ctx, names[i])));
+            file("/app/esm.js", ESM, i ? "import * as all from 'node:fs'; import { seen as named } from 'node:fs'; export const seen = [named, all.seen]"
+                                      : "import * as all from 'node:process'; import { seen as named } from 'node:process'; export const seen = [named, all.seen]");
+            snprintf(body, sizeof(body), "const mine = ++ran; if (mine === 1) { globalThis.inside = require('/app/esm.js').seen; %s } return mine", then[j]);
+            define_getters(body);
+            file("/app/main.js", ESM, "export const load = name => import(name)");
+            load("/app/main.js");
+            js("globalThis.inside = globalThis.loaded = undefined; ns.load(name).then(all => { globalThis.loaded = all })");
+            jobs();
+            CHECK(holds("ran === 2 && inside.join() === '2,2' && loaded.seen === 2"));
+        }
+        delete_getters();
+    }
+}
+
+static void a_prototype_chain_of_process_without_an_end(void)
+{
+    reset();
+    require_from("/app/x.js");
+    js("globalThis.proto = Object.getPrototypeOf(require('node:process')); globalThis.traps = 0;"
+       "const endless = new Proxy({}, { getPrototypeOf() { traps++; return endless } }); Object.setPrototypeOf(require('node:process'), endless)");
+    file("/app/main.js", ESM, "import * as all from 'node:process'; export { all }");
+    load("/app/main.js");
+    CHECK(holds("error instanceof RangeError && error.message === 'Maximum call stack size exceeded' && traps === 40000"));
+    js("Object.setPrototypeOf(require('node:process'), proto)");
+}
+
+static void a_prototype_of_process_that_throws(void)
+{
+    reset();
+    require_from("/app/x.js");
+    js("globalThis.proto = Object.getPrototypeOf(require('node:process')); globalThis.after = 0; let asked_keys = false;"
+       "Object.setPrototypeOf(require('node:process'), new Proxy({}, { ownKeys() { asked_keys = true; throw new Error('no keys') },"
+       " getPrototypeOf() { if (asked_keys) { after++; throw new Error('not this one') } return null } }))");
+    file("/app/main.js", ESM, "import * as all from 'node:process'; export { all }");
+    load("/app/main.js");
+    CHECK(holds("error.message === 'no keys' && after === 0"));
+    js("Object.setPrototypeOf(require('node:process'), proto)");
+}
+
+static void a_namespace_reads_an_export_when_it_is_asked_for_it(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import * as all from 'lazy'; import { eager } from 'lazy'; export { all, eager }; export const has = 'later' in all, names = Object.keys(all).join(), start = log.join(); export const read = () => all.later");
+    file("/app/again.js", ESM, "export * as inner from 'lazy'; export const load = () => import('lazy')");
+    load("/app/main.js");
+    CHECK(holds("ns.has && ns.names === 'bad,default,eager,later' && ns.start === 'eager' && log.join() === 'eager'"));
+    CHECK(holds("ns.read() === 2 && ns.read() === 2 && log.join() === 'eager,later'"));
+    CHECK(holds("(({ value, writable, enumerable, configurable }) => value === 2 && writable && enumerable && !configurable)(Object.getOwnPropertyDescriptor(ns.all, 'later'))"));
+    CHECK(holds("ns.all.eager === 1 && ns.all.bad === undefined && ns.all.default === builtin1 && log.join() === 'eager,later'"));
+    CHECK(holds("['later', 'none'].every(name => !Reflect.set(ns.all, name, 5) && Object.isFrozen(ns.all) === false) && ns.all.later === 2"));
+    js("globalThis.first = ns.all");
+    load("/app/again.js");
+    CHECK(holds("ns.inner === first"));
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    CHECK(holds("loaded === first"));
+    collect();
+    CHECK(holds("({ ...first }).later === 2"));
+}
+
+static void a_namespace_that_nobody_reads_reads_nothing(void)
+{
+    reset();
+    file("/app/main.js", ESM, "export const load = () => import('lazy')");
+    load("/app/main.js");
+    js("ns.load().then(all => { globalThis.loaded = all })");
+    jobs();
+    CHECK(holds("log.length === 0 && Reflect.ownKeys(loaded).length === 5 && log.length === 0"));
+    CHECK(holds("Reflect.set(loaded, 'later', 5) === false && Reflect.deleteProperty(loaded, 'later') === false && loaded.later === 2"));
 }
 
 static void reads_lazy_exports_when_they_are_asked_for(void)
@@ -1856,6 +2253,18 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "lists what never ends", lists_what_never_ends },
     { "makes modules of data", makes_modules_of_data },
     { "loads builtins", loads_builtins },
+    { "process exports what it inherits", process_exports_what_it_inherits },
+    { "an export of a native module is read with the module", an_export_of_a_native_module_is_read_with_the_module },
+    { "a method is captured with the module", a_method_is_captured_with_the_module },
+    { "a value that Bun makes waits", a_value_that_bun_makes_waits },
+    { "default of an object is the object", default_of_an_object_is_the_object },
+    { "a getter of the program runs with the module", a_getter_of_the_program_runs_with_the_module },
+    { "an inherited getter that adds an own property", an_inherited_getter_that_adds_an_own_property },
+    { "a getter loads its own module again", a_getter_loads_its_own_module_again },
+    { "a prototype chain of process without an end", a_prototype_chain_of_process_without_an_end },
+    { "a prototype of process that throws", a_prototype_of_process_that_throws },
+    { "a namespace reads an export when it is asked for it", a_namespace_reads_an_export_when_it_is_asked_for_it },
+    { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
     { "runs a builtin as the program", runs_a_builtin_as_the_program },
     { "requires", requires },
