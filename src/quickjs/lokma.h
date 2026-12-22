@@ -81,6 +81,7 @@ typedef struct LkRuntime {
     JSClassID host_function_class;
     JSClassID realm_class;
     LkInstance *dead;
+    LkInstance *ending;
     LkClass *classes;
     LkStateSlot states[LK_UNIT_COUNT];
 } LkRuntime;

@@ -248,6 +248,7 @@ typedef struct VmRuntime {
     size_t allowance;
     size_t extra;
     size_t threshold;
+    JSValue kept_targets;
 } VmRuntime;
 
 typedef struct VmRealm {
@@ -262,7 +263,21 @@ typedef struct VmRealm {
     JSValue objects[LK_REALM_OBJECT_COUNT];
 } VmRealm;
 
-static const LkStateOps vm_runtime_ops = { .size = sizeof(VmRuntime) };
+static void vm_let_go_of_targets(JSRuntime *rt, VmRuntime *vm)
+{
+    JSValue targets = vm->kept_targets;
+    vm->kept_targets = JS_UNDEFINED;
+    JS_FreeValueRT(rt, targets);
+}
+
+static void vm_runtime_release(JSRuntime *rt, void *opaque)
+{
+    VmRuntime *vm = opaque;
+    if (vm->ready)
+        vm_let_go_of_targets(rt, vm);
+}
+
+static const LkStateOps vm_runtime_ops = { .size = sizeof(VmRuntime), .release = vm_runtime_release };
 
 static void vm_drop_jobs_of(JSRuntime *rt, const JSContext *ctx)
 {
@@ -580,12 +595,16 @@ static int vm_live_set(JSContext *ctx, const LkLazyProperty *property, JSValueCo
     return result == LK_EMPTY && JS_HasException(ctx) ? -1 : 1;
 }
 
-static bool vm_keeps_attributes(int slot_flags, int flags)
+static int vm_asked_attributes(int flags)
 {
-    int asked = ((flags & JS_PROP_HAS_CONFIGURABLE) ? JS_PROP_CONFIGURABLE : 0)
+    return ((flags & JS_PROP_HAS_CONFIGURABLE) ? JS_PROP_CONFIGURABLE : 0)
         | ((flags & JS_PROP_HAS_WRITABLE) ? JS_PROP_WRITABLE : 0)
         | ((flags & JS_PROP_HAS_ENUMERABLE) ? JS_PROP_ENUMERABLE : 0);
-    return !(flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) && ((slot_flags ^ flags) & asked) == 0;
+}
+
+static bool vm_keeps_attributes(int slot_flags, int flags)
+{
+    return !(flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) && ((slot_flags ^ flags) & vm_asked_attributes(flags)) == 0;
 }
 
 /// Turns a slot into an ordinary property of the object.
@@ -622,8 +641,16 @@ static int vm_lazy_define(JSContext *ctx, JSValueConst object, JSAtom name, JSVa
             vm_slot_replace(ctx, slot, js_dup(value));
             return true;
         }
-        if (vm_slot_settle(ctx, holder, object, slot, flags) < 0)
+        if (slot->state == VM_SLOT_MAKING && (slot->flags & JS_PROP_CONFIGURABLE) && !(flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_GET | JS_PROP_HAS_SET))) {
+            int asked = vm_asked_attributes(flags);
+            slot->flags = (slot->flags & ~asked) | (flags & asked);
+            return true;
+        }
+        int settled = vm_slot_settle(ctx, holder, object, slot, flags);
+        if (settled < 0)
             return -1;
+        if (!settled)
+            return JS_ThrowTypeErrorOrFalse(ctx, flags, "property is not configurable");
     } else if (holder->making && !(flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))) {
         if (!JS_VALUE_GET_OBJ(object)->extensible)
             return JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
@@ -736,6 +763,7 @@ static VmRuntime *vm_runtime(JSRuntime *rt)
     if (vm->ready)
         return vm;
     vm->ready = true;
+    vm->kept_targets = JS_UNDEFINED;
     lk_register_internal_class(lk_runtime_of(rt), &vm->holder_class, &(JSClassDef){
         .class_name = "Object",
         .finalizer = vm_holder_finalizer,
@@ -766,7 +794,10 @@ int lk_lazy_define(JSContext *ctx, JSValueConst object, const LkLazyProperty *pr
     if (target->class_id != vm->holder_class) {
         assert(target->class_id == JS_CLASS_OBJECT && !target->is_exotic);
         VmHolder *made = js_mallocz(ctx, sizeof(*made));
-        if (!made || vm_holder_reserve(ctx, made, count) < 0) {
+        if (!made)
+            return -1;
+        if (vm_holder_reserve(ctx, made, count) < 0) {
+            js_free(ctx, made->slots);
             js_free(ctx, made);
             return -1;
         }
@@ -784,9 +815,14 @@ int lk_lazy_define(JSContext *ctx, JSValueConst object, const LkLazyProperty *pr
         if (name == JS_ATOM_NULL)
             return -1;
         VmSlot *previous = vm_slot(holder, name);
+        int deleted = true;
         if (previous)
             vm_slot_remove(ctx, previous);
-        else if (delete_property(ctx, target, name) < 0) {
+        else
+            deleted = delete_property(ctx, target, name);
+        if (deleted <= 0) {
+            if (!deleted)
+                JS_ThrowTypeErrorAtom(ctx, "property '%s' is not configurable", name);
             JS_FreeAtom(ctx, name);
             return -1;
         }
@@ -882,8 +918,11 @@ size_t JSC__VM__heapCapacity(JSRuntime *rt)
     return capacity;
 }
 
+void JSC__VM__releaseWeakRefs(JSRuntime *rt);
+
 size_t JSC__VM__runGC(JSRuntime *rt, bool sync)
 {
+    JSC__VM__releaseWeakRefs(rt);
     vm_collect(rt);
     return vm_used(rt);
 }
@@ -932,10 +971,68 @@ void JSC__VM__shrinkFootprint(JSRuntime *rt)
     vm_shrink_pool(lk_runtime_of(rt));
 }
 
-/// JavaScriptCore keeps the target of each `WeakRef` that was read until the turn ends, and lets go of them here. This
-/// engine has no such list: a target lives as long as something refers to it.
+/// The end of a turn: nothing but its other references keeps the target of a `WeakRef` from here on.
 void JSC__VM__releaseWeakRefs(JSRuntime *rt)
 {
+    LkRuntime *runtime = lk_runtime_of(rt);
+    size_t mark = lk_scope_open(runtime);
+    vm_let_go_of_targets(rt, vm_runtime(rt));
+    lk_scope_close(runtime, mark);
+}
+
+/// A target that a program has given to a `WeakRef` or read from one stays until the turn ends. The engine leaves that to
+/// its host.
+static bool vm_keep_target(JSContext *ctx, JSValueConst target)
+{
+    VmRuntime *vm = vm_runtime(ctx->rt);
+    if (JS_IsUndefined(vm->kept_targets)) {
+        JSValue targets = js_map_constructor(ctx, JS_UNDEFINED, 0, NULL, MAGIC_SET);
+        if (JS_IsException(targets))
+            return false;
+        if (JS_SetPrototype(ctx, targets, JS_NULL) < 0) {
+            JS_FreeValue(ctx, targets);
+            return false;
+        }
+        vm->kept_targets = targets;
+    }
+    JSValue added = js_map_set(ctx, vm->kept_targets, 1, &target, MAGIC_SET);
+    JS_FreeValue(ctx, added);
+    return !JS_IsException(added);
+}
+
+static JSValue vm_weak_ref_constructor(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv)
+{
+    JSValue reference = js_weakref_constructor(ctx, new_target, argc, argv);
+    if (JS_IsException(reference) || vm_keep_target(ctx, argv[0]))
+        return reference;
+    JS_FreeValue(ctx, reference);
+    return JS_EXCEPTION;
+}
+
+static JSValue vm_weak_ref_deref(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JSValue target = js_weakref_deref(ctx, this_value, argc, argv);
+    if (JS_IsException(target) || JS_IsUndefined(target) || vm_keep_target(ctx, target))
+        return target;
+    JS_FreeValue(ctx, target);
+    return JS_EXCEPTION;
+}
+
+static bool vm_replace_engine_function(JSContext *ctx, JSValueConst holder, JSAtom name, JSCFunction *function)
+{
+    JSValue object = JS_GetProperty(ctx, holder, name);
+    if (JS_IsException(object))
+        return false;
+    assert(JS_VALUE_GET_OBJ(object)->class_id == JS_CLASS_C_FUNCTION);
+    JS_VALUE_GET_OBJ(object)->u.cfunc.c_function.generic = function;
+    JS_FreeValue(ctx, object);
+    return true;
+}
+
+static bool vm_keep_weak_ref_targets(JSContext *ctx)
+{
+    return vm_replace_engine_function(ctx, ctx->global_obj, JS_ATOM_WeakRef, vm_weak_ref_constructor)
+        && vm_replace_engine_function(ctx, ctx->class_proto[JS_CLASS_WEAK_REF], JS_ATOM_deref, vm_weak_ref_deref);
 }
 
 static size_t vm_stack_reserve(size_t room)
@@ -1020,11 +1117,14 @@ double JSC__JSGlobalObject__jsDateNow(JSContext *ctx)
     return date_now(ctx);
 }
 
-/// False for an object that is dead while its native part still waits for its end. Another object can have its address by
+/// False for an object that is dead while its native part still waits for its end or is at it. Another object can have its address by
 /// then: it is not mistaken for the dead one.
 bool JSC__JSValue__isLiveCell(LkValue value)
 {
     if (!lk_is_heap(value))
+        return false;
+    const LkInstance *ending = lk_thread_runtime->ending;
+    if (ending && ending->died_as == value)
         return false;
     for (LkInstance *dead = lk_thread_runtime->dead; dead; dead = dead->next_dead)
         if (dead->died_as == value)
@@ -1271,7 +1371,8 @@ static bool vm_read_line(const char *path, const char *prefix, char *line, size_
     while (!found && fgets(line, size, file))
         found = !strncmp(line, prefix, strlen(prefix));
     fclose(file);
-    line[strcspn(line, "\n")] = 0;
+    if (found)
+        line[strcspn(line, "\n")] = 0;
     return found;
 }
 
@@ -1355,7 +1456,8 @@ static LkValue vm_navigator_hardware_concurrency(JSContext *ctx, LkCallFrame *fr
 
 static int vm_define_tag(JSContext *ctx, JSValueConst object, const char *tag)
 {
-    return JS_DefinePropertyValue(ctx, object, JS_ATOM_Symbol_toStringTag, JS_NewString(ctx, tag), JS_PROP_CONFIGURABLE);
+    JSValue text = JS_NewString(ctx, tag);
+    return JS_IsException(text) ? -1 : JS_DefinePropertyValue(ctx, object, JS_ATOM_Symbol_toStringTag, text, JS_PROP_CONFIGURABLE);
 }
 
 static JSValue vm_create_navigator(JSContext *ctx)
@@ -1934,8 +2036,11 @@ static _Noreturn void vm_give_up(JSContext *ctx, const char *what)
 {
     fprintf(stderr, "Failed to %s.\n", what);
     if (ctx && JS_HasException(ctx)) {
-        const char *text = JS_ToCString(ctx, JS_GetException(ctx));
+        JSValue error = JS_GetException(ctx);
+        const char *text = JS_ToCString(ctx, error);
         fprintf(stderr, "%s\n", text ? text : "out of memory");
+        JS_FreeCString(ctx, text);
+        JS_FreeValue(ctx, error);
     }
     abort();
 }
@@ -1988,7 +2093,7 @@ static JSContext *vm_create_realm(JSRuntime *rt, uint32_t identifier)
     realm->dom_context = Bun__Bindgen__DomContextNative__createForRealm(ctx, identifier);
     if (!vm_runtime(rt)->realm)
         vm_runtime(rt)->realm = ctx;
-    if (!vm_remove_engine_globals(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx))
+    if (!vm_remove_engine_globals(ctx) || !vm_keep_weak_ref_targets(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx))
         vm_give_up(ctx, "set up the JavaScript global object");
     lk_error_install(ctx);
     lk_module_install(ctx);

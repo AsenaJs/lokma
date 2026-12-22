@@ -54,7 +54,9 @@ static void lk_settle(LkRuntime *runtime, size_t mark)
     while (runtime->dead) {
         LkInstance *instance = runtime->dead;
         runtime->dead = instance->next_dead;
+        runtime->ending = instance;
         lk_instance_destroy(runtime, instance);
+        runtime->ending = NULL;
         lk_pool_drain(runtime, mark);
     }
     runtime->settling = false;

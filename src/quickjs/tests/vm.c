@@ -70,6 +70,10 @@ void Bun__StackCheck__initialize(void)
 
 void *Bun__StackCheck__getMaxStack(void)
 {
+#ifdef __APPLE__
+    pthread_t self = pthread_self();
+    return (char *)pthread_get_stackaddr_np(self) - pthread_get_stacksize_np(self);
+#else
     pthread_attr_t attributes;
     void *lowest = NULL;
     size_t size;
@@ -77,6 +81,7 @@ void *Bun__StackCheck__getMaxStack(void)
     pthread_attr_getstack(&attributes, &lowest, &size);
     pthread_attr_destroy(&attributes);
     return lowest;
+#endif
 }
 
 void Bun__reportError(JSContext *ctx, LkValue error)
@@ -173,7 +178,9 @@ static LkValue make_object(JSContext *ctx, const char *kind)
     if (JS_IsException(object))
         return LK_EMPTY;
     LkValue made = lk_own(ctx, object);
-    JS_DefinePropertyValueStr(ctx, object, "kind", JS_NewString(ctx, kind), JS_PROP_C_W_E);
+    JSValue text = JS_NewString(ctx, kind);
+    if (JS_IsException(text) || JS_DefinePropertyValueStr(ctx, object, "kind", text, JS_PROP_C_W_E) < 0)
+        return LK_EMPTY;
     return made;
 }
 
@@ -636,6 +643,16 @@ static LkValue define_one_more(JSContext *ctx)
     return lk_own(ctx, JS_Eval(ctx, "lazy.more = 1; lazy.second = 'set'; delete lazy.third; 'made'", 61, "more", JS_EVAL_TYPE_GLOBAL));
 }
 
+static LkValue hide_what_is_made(JSContext *ctx)
+{
+    return lk_own(ctx, JS_Eval(ctx, "Object.defineProperty(lazy, 'hidden', { enumerable: false }); 'made'", strlen("Object.defineProperty(lazy, 'hidden', { enumerable: false }); 'made'"), "hide", JS_EVAL_TYPE_GLOBAL));
+}
+
+static LkValue replace_what_is_fixed(JSContext *ctx)
+{
+    return lk_own(ctx, JS_Eval(ctx, "Reflect.defineProperty(lazy, 'fixed', { value: 1 })", 51, "fix", JS_EVAL_TYPE_GLOBAL));
+}
+
 static void making_a_property_may_change_the_object(void)
 {
     static const LkLazyProperty properties[] = {
@@ -662,6 +679,22 @@ static void making_a_property_may_change_the_object(void)
     CHECK(lk_lazy_define(ctx, orphan, properties + 1, 1) == 0);
     JS_FreeValue(ctx, orphan);
     CHECK(holds("(lazy.another = 1, lazy.another === 1 && lazy.second === 'unused' && lazy.nothing === undefined)"));
+    js("lazy = Object.defineProperty({}, 'second', { value: 1 }); 0");
+    JSValue fixed = JS_GetPropertyStr(ctx, ctx->global_obj, "lazy");
+    CHECK(lk_lazy_define(ctx, fixed, properties + 1, 1) < 0);
+    CHECK(threw("TypeError"));
+    JS_FreeValue(ctx, fixed);
+    CHECK(holds("Object.getOwnPropertyNames(lazy).join() === 'second' && lazy.second === 1"));
+    js("lazy = {}; 0");
+    JSValue changed = JS_GetPropertyStr(ctx, ctx->global_obj, "lazy");
+    static const LkLazyProperty changing[] = {
+        { "hidden", LK_LAZY_VALUE, VM_CALLABLE, 0, .value = hide_what_is_made },
+        { "fixed", LK_LAZY_VALUE, 0, 0, .value = replace_what_is_fixed },
+    };
+    CHECK(lk_lazy_define(ctx, changed, changing, 2) == 0);
+    JS_FreeValue(ctx, changed);
+    CHECK(holds("lazy.hidden === 'made' && shape('hidden', lazy) === 'W-C' && Object.getOwnPropertyNames(lazy).join() === 'hidden,fixed'"));
+    CHECK(holds("lazy.fixed === false && shape('fixed', lazy) === '---' && delete lazy.hidden && !('hidden' in lazy)"));
     js("delete globalThis.lazy; delete globalThis.names");
 }
 
@@ -700,7 +733,7 @@ static void microtasks_and_errors(void)
     js("var ran = 0; queueMicrotask(() => ran++)");
     CHECK(holds("ran === 0"));
     JSC__VM__drainMicrotasks(rt);
-    CHECK(holds("ran === 1 && delete globalThis.ran || true"));
+    CHECK(holds("ran === 1"));
     js("queueMicrotask(1)");
     CHECK(threw("TypeError"));
     js("queueMicrotask()");
@@ -715,7 +748,18 @@ static void microtasks_and_errors(void)
 
 static void navigator_describes_the_machine(void)
 {
-    CHECK(holds("navigator.userAgent === 'Bun/1.2.3' && navigator.platform === 'Linux x86_64' && navigator.hardwareConcurrency > 0"));
+    CHECK(holds("navigator.userAgent === 'Bun/1.2.3' && navigator.hardwareConcurrency > 0"));
+#if defined(__APPLE__)
+    const char *platform = "MacIntel";
+#elif defined(__FreeBSD__) && defined(__aarch64__)
+    const char *platform = "FreeBSD arm64";
+#elif defined(__FreeBSD__)
+    const char *platform = "FreeBSD amd64";
+#else
+    const char *platform = "Linux x86_64";
+#endif
+    give("platform", lk_own(ctx, JS_NewString(ctx, platform)));
+    CHECK(holds("navigator.platform === platform"));
     CHECK(WTF__numberOfProcessorCores() <= sysconf(_SC_NPROCESSORS_ONLN));
     CHECK(holds("Object.keys(navigator).join() === 'userAgent,platform,hardwareConcurrency' && String(navigator) === '[object Navigator]'"));
     CHECK(holds("Object.getOwnPropertyDescriptor(navigator, 'platform').get.name === 'get platform' && Object.getPrototypeOf(navigator) === Object.prototype"));
@@ -854,6 +898,32 @@ static void make_cycle(void)
     size_t mark = lk_scope_open(runtime);
     js("(() => { const made = {}; made.itself = made; globalThis.weak = new WeakRef(made) })()");
     lk_scope_close(runtime, mark);
+    JSC__VM__releaseWeakRefs(rt);
+}
+
+static void a_target_stays_until_the_turn_ends(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    js("weak = new WeakRef({}); 0");
+    lk_scope_close(runtime, mark);
+    CHECK(holds("typeof weak.deref() === 'object' && weak.deref() === weak.deref()"));
+    JSC__VM__releaseWeakRefs(rt);
+    CHECK(holds("weak.deref() === undefined"));
+    mark = lk_scope_open(runtime);
+    js("var target = {}; weak = new WeakRef(target); 0");
+    lk_scope_close(runtime, mark);
+    JSC__VM__releaseWeakRefs(rt);
+    js("weak.deref(); target = undefined; 0");
+    CHECK(holds("weak.deref() !== undefined"));
+    JSC__VM__runGC(rt, true);
+    CHECK(holds("weak.deref() === undefined"));
+    CHECK(holds("WeakRef.name === 'WeakRef' && WeakRef.length === 1 && WeakRef.prototype.deref.name === 'deref'"));
+    js("new WeakRef(1)");
+    CHECK(threw("TypeError"));
+    js("WeakRef({})");
+    CHECK(threw("TypeError"));
+    js("WeakRef.prototype.deref.call({})");
+    CHECK(threw("TypeError"));
 }
 
 static void memory_is_collected(void)
@@ -871,7 +941,6 @@ static void memory_is_collected(void)
     make_cycle();
     JSC__VM__shrinkFootprint(rt);
     CHECK(holds("weak.deref() === undefined"));
-    JSC__VM__releaseWeakRefs(rt);
 }
 
 static void native_memory_counts(void)
@@ -906,7 +975,13 @@ static void the_pool_gives_its_memory_back(void)
 }
 
 static bool asked_while_dead;
+static bool asked_while_ending;
 static LkValue its_handle;
+
+static void asks_at_its_end(void *native)
+{
+    asked_while_ending = JSC__JSValue__isLiveCell(its_handle);
+}
 
 static LkValue drops_it(JSContext *ctx, LkCallFrame *frame)
 {
@@ -917,7 +992,7 @@ static LkValue drops_it(JSContext *ctx, LkCallFrame *frame)
 
 static void a_dead_object_is_not_live(void)
 {
-    const LkClass *thing = lk_class_register(rt, "Thing", 0, NULL);
+    const LkClass *thing = lk_class_register(rt, "Thing", 0, asks_at_its_end);
     size_t mark = lk_scope_open(runtime);
     JSValue instance = lk_instance_create(ctx, thing, JS_NULL, NULL);
     its_handle = lk_peek(instance);
@@ -925,9 +1000,9 @@ static void a_dead_object_is_not_live(void)
     give("dropsIt", lk_own(ctx, lk_new_host_function(ctx, "dropsIt", 0, drops_it, false)));
     CHECK(JSC__JSValue__isLiveCell(its_handle) && !JSC__JSValue__isLiveCell(LK_TRUE) && !JSC__JSValue__isLiveCell(js("1.5")));
     lk_scope_close(runtime, mark);
-    asked_while_dead = true;
+    asked_while_dead = asked_while_ending = true;
     js("dropsIt()");
-    CHECK(!asked_while_dead);
+    CHECK(!asked_while_dead && !asked_while_ending);
     js("delete globalThis.held; delete globalThis.dropsIt");
 }
 
@@ -999,6 +1074,7 @@ static void each_test_file_gets_a_realm(void)
     ctx = Zig__GlobalObject__createForTestIsolation(old);
     CHECK(noted("error;module;napi;env;clear plugins;clear modules;"));
     CHECK(ctx != old && default_global == ctx && !lk_realm_is_retired(ctx));
+    JSC__VM__releaseWeakRefs(rt);
     const DomContext *next = Bun__Bindgen__DomContextNative__ofRealm(ctx);
     CHECK(next->identifier == 1 && next->realm == ctx);
     collect();
@@ -1080,8 +1156,10 @@ static void run_on_a_thread(void *(*body)(void *))
     pthread_t thread;
     pthread_attr_init(&attributes);
     pthread_attr_setstacksize(&attributes, 64u << 20);
-    CHECK(pthread_create(&thread, &attributes, body, NULL) == 0);
-    pthread_join(thread, NULL);
+    int created = pthread_create(&thread, &attributes, body, NULL);
+    CHECK(created == 0);
+    if (!created)
+        CHECK(pthread_join(thread, NULL) == 0);
     pthread_attr_destroy(&attributes);
 }
 
@@ -1136,6 +1214,7 @@ static const LkTest tests[] = {
     { "custom inspect functions", custom_inspect_functions },
     { "modules become globals on request", modules_become_globals_on_request },
     { "the engine knows whether script runs", the_engine_knows_whether_script_runs },
+    { "a target stays until the turn ends", a_target_stays_until_the_turn_ends },
     { "memory is collected", memory_is_collected },
     { "native memory counts", native_memory_counts },
     { "the pool gives its memory back", the_pool_gives_its_memory_back },
