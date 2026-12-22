@@ -1,5 +1,7 @@
 #include <math.h>
 
+#include "promise.h"
+
 typedef struct ValueSlice {
     const LkValue *ptr;
     size_t len;
@@ -16,7 +18,7 @@ extern const char *const Bun__Bindgen__memberNames[];
 extern const char *const Bun__Bindgen__enumerationValues[];
 extern size_t Bun__stringSyntheticAllocationLimit;
 
-bool JSC__VM__executionForbidden(JSRuntime *rt);
+bool Bun__JSValue__isAsyncContextFrame(LkValue value);
 LkValue JSC__JSFinalObject__createBlank(JSContext *ctx, LkValue shape);
 uint32_t JSC__JSFinalObject__inlineSize(LkValue object);
 void JSC__JSFinalObject__setInlineSlot(LkValue object, JSContext *ctx, uint32_t index, LkValue value);
@@ -620,21 +622,19 @@ static void value_throw_not_a_function(JSContext *ctx, JSValueConst value)
 
 LkValue Bun__JSValue__call(JSContext *ctx, LkValue function, LkValue this_value, size_t args_len, const LkValue *args)
 {
-    if (JSC__VM__executionForbidden(JS_GetRuntime(ctx)))
-        return JS_HasException(ctx) ? LK_EMPTY : LK_UNDEFINED;
-    if (!JS_IsFunction(ctx, lk_decode(function))) {
-        value_throw_not_a_function(ctx, lk_decode(function));
-        return LK_EMPTY;
-    }
     if (args_len > JS_MAX_LOCAL_VARS) {
         JS_ThrowRangeError(ctx, "too many arguments");
         return LK_EMPTY;
     }
-    if (this_value)
-        return lk_call(ctx, function, this_value, (uint32_t)args_len, args);
+    bool callable = Bun__JSValue__isAsyncContextFrame(function) || JS_IsFunction(ctx, lk_decode(function));
     JSValue global = JS_GetGlobalObject(ctx);
-    LkValue result = lk_call(ctx, function, lk_peek(global), (uint32_t)args_len, args);
+    LkValue receiver = this_value ? this_value : lk_peek(global);
+    LkValue result = lk_call_with_async_context(ctx, callable ? function : lk_peek(global), receiver, (uint32_t)args_len, args);
     JS_FreeValue(ctx, global);
+    if (!callable && result == LK_EMPTY) {
+        value_drop_exception(ctx);
+        value_throw_not_a_function(ctx, lk_decode(function));
+    }
     return result;
 }
 

@@ -10,11 +10,20 @@ const char *const Bun__Bindgen__memberNames[] = { "first", "second", "th\xc3\xaf
 const char *const Bun__Bindgen__enumerationValues[] = { "utf-8", "\xc5\x9f", "12" };
 size_t Bun__stringSyntheticAllocationLimit = SIZE_MAX;
 
-static bool execution_forbidden;
+static bool script_is_stopped;
+static LkValue context_frame;
+static LkValue wrapped_callback;
 
-bool JSC__VM__executionForbidden(JSRuntime *unused)
+bool Bun__JSValue__isAsyncContextFrame(LkValue value)
 {
-    return execution_forbidden;
+    return context_frame && value == context_frame;
+}
+
+LkValue lk_call_with_async_context(JSContext *context, LkValue function, LkValue this_value, uint32_t argc, const LkValue *argv)
+{
+    if (!lk_is_heap(function) || script_is_stopped)
+        return LK_UNDEFINED;
+    return lk_call(context, function == context_frame ? wrapped_callback : function, this_value, argc, argv);
 }
 
 static uint32_t shape_inline_size;
@@ -304,11 +313,19 @@ static void calls(void)
     CHECK(Bun__JSValue__call(ctx, js("new (class Thing {})()"), LK_UNDEFINED, 0, NULL) == LK_EMPTY);
     CHECK(message_is("TypeError", "Thing is not a function"));
 
-    execution_forbidden = true;
+    context_frame = js("({})");
+    wrapped_callback = js("(function (x) { return [this === self, x] })");
+    give("got", Bun__JSValue__call(ctx, context_frame, js("self"), 1, arguments));
+    CHECK(holds("got[0] === true && got[1] === 1"));
+    context_frame = LK_EMPTY;
+
+    script_is_stopped = true;
     js("globalThis.ran = false");
     CHECK(Bun__JSValue__call(ctx, js("(() => { ran = true })"), LK_UNDEFINED, 0, NULL) == LK_UNDEFINED);
-    execution_forbidden = false;
-    CHECK(holds("ran === false"));
+    CHECK(Bun__JSValue__call(ctx, js("5"), LK_UNDEFINED, 0, NULL) == LK_UNDEFINED);
+    CHECK(Bun__JSValue__call(ctx, js("({})"), LK_UNDEFINED, 0, NULL) == LK_UNDEFINED);
+    script_is_stopped = false;
+    CHECK(holds("ran === false") && !JS_HasException(ctx));
 
     ValueSlice slice = { arguments, 2 };
     give("got", JSC__JSObject__call(function, ctx, js("self"), &slice));
