@@ -2,7 +2,7 @@
 //! parser: this crate's command line tool and `bun_sema`'s tests. They use plain loops instead of SIMD.
 //! Never part of the real build.
 
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_char, c_int};
 
 // ───────────────────────────── highway ─────────────────────────────
 
