@@ -254,6 +254,16 @@ describe("what the classes of node:crypto use", () => {
     expect(Object.prototype.toString.call(new TestTriangle(1))).toBe("[object TestShape]");
   });
 
+  it("inheritsToStringTag leaves the prototype changeable", () => {
+    const base = Object.getPrototypeOf(TestTriangle.prototype);
+    try {
+      expect(Reflect.setPrototypeOf(TestTriangle.prototype, {})).toBe(true);
+    } finally {
+      Object.setPrototypeOf(TestTriangle.prototype, base);
+    }
+    expect(new TestTriangle(1).describe()).toBe("3 sides");
+  });
+
   it('a getter with invalidThis: "throwAsNode"', () => {
     const get = getterOf(TestTriangle.prototype, "side");
     for (const receiver of [makeShape(3), makeSquare(3), {}, undefined, 1, TestTriangle.prototype])
