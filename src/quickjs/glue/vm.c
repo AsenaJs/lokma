@@ -2271,12 +2271,21 @@ void JSC__JSGlobalObject__reload(JSContext *ctx)
         vm_collect(ctx->rt);
 }
 
-void Zig__GlobalObject__prepareForDestruction(JSContext *ctx)
+static void vm_prepare_for_destruction(JSContext *ctx)
 {
     const void *dom_context = vm_realm(ctx)->dom_context;
     lk_discard_jobs(ctx);
     Bun__Bindgen__DomContextNative__markTerminating(dom_context);
     Bun__Bindgen__DomContextNative__prepareForDestruction(ctx, dom_context);
+}
+
+/// The lasting realm stops with the default one, while the event loop still waits for what the two close.
+void Zig__GlobalObject__prepareForDestruction(JSContext *ctx)
+{
+    JSContext *lasting = vm_runtime(ctx->rt)->lasting_realm;
+    vm_prepare_for_destruction(ctx);
+    if (lasting)
+        vm_prepare_for_destruction(lasting);
 }
 
 void Zig__GlobalObject__forbidExecution(JSContext *ctx)
@@ -2364,7 +2373,6 @@ static void vm_destroy(JSContext *ctx)
     runtime->settling = false;
     if (lasting) {
         Bun__Bindgen__DomContextNative__ref(lasting_dom_context);
-        Zig__GlobalObject__prepareForDestruction(lasting);
         lk_context_destroy(lasting);
     }
     lk_context_destroy(ctx);

@@ -42,6 +42,7 @@ BunString BunString__threadIsolatedCopy(const BunString *string);
 void BunString__makeThreadShareable(BunString *string);
 void Bun__MemoryPressure__emit(JSContext *ctx, int32_t level);
 bool Bun__MemoryPressure__isInstalled(JSContext *ctx);
+bool lk_heap_snapshot_is_kept(JSRuntime *rt);
 
 typedef struct TestingFunction {
     const char *name;
@@ -421,7 +422,7 @@ LkValue jsFunction_arrayBufferViewHasBuffer(JSContext *ctx, LkCallFrame *frame)
     JSValue value = lk_decode(testing_argument(frame, 0));
     JSObject *object = JS_IsObject(value) ? JS_VALUE_GET_OBJ(value) : NULL;
     if (object && (object->class_id == JS_CLASS_DATAVIEW || is_typed_array(object->class_id)))
-        return LK_TRUE;
+        return lk_bool(object->u.typed_array->buffer != NULL);
     JS_ThrowTypeError(ctx, "expected an ArrayBufferView");
     return LK_EMPTY;
 }
@@ -476,10 +477,11 @@ LkValue jsFunction_BunString_makeThreadShareableRefCountDelta(JSContext *ctx, Lk
 /// Fires `process.on("memoryPressure")` without pressure of the operating system.
 LkValue jsFunction_emitMemoryPressure(JSContext *ctx, LkCallFrame *frame)
 {
-    const char *level = JS_ToCString(ctx, lk_decode(testing_argument(frame, 0)));
+    size_t length;
+    const char *level = JS_ToCStringLen(ctx, &length, lk_decode(testing_argument(frame, 0)));
     if (!level)
         return LK_EMPTY;
-    bool is_warning = !strcmp(level, "warning");
+    bool is_warning = length == strlen("warning") && !memcmp(level, "warning", length);
     JS_FreeCString(ctx, level);
     Bun__MemoryPressure__emit(ctx, is_warning ? 2 : 4);
     return JS_HasException(ctx) ? LK_EMPTY : LK_UNDEFINED;
@@ -490,10 +492,10 @@ LkValue jsFunction_isMemoryPressureWatcherInstalled(JSContext *ctx, LkCallFrame 
     return lk_bool(Bun__MemoryPressure__isInstalled(ctx));
 }
 
-/// glue/heap_snapshot.c frees a snapshot as soon as its text is made, so the program never finds one that is kept.
+/// Whether a snapshot outlived the call that took it.
 LkValue jsFunction_heapProfilerHasSnapshot(JSContext *ctx, LkCallFrame *frame)
 {
-    return LK_FALSE;
+    return lk_bool(lk_heap_snapshot_is_kept(ctx->rt));
 }
 
 /// The names of the native frames of the calling thread, a line each.
@@ -518,13 +520,7 @@ LkValue jsFunction_nativeStackTrace(JSContext *ctx, LkCallFrame *frame)
 
 LkValue jsInternalModulesCompiledFromSource(JSContext *ctx, LkCallFrame *frame)
 {
-    return lk_own(ctx, JS_NewUint32(ctx, lk_builtin_modules_compiled(ctx->rt)));
-}
-
-/// A build with this engine keeps no built-in module as bytecode: each is compiled from its text.
-LkValue jsInternalModulesLoadedFromBytecode(JSContext *ctx, LkCallFrame *frame)
-{
-    return lk_own(ctx, JS_NewUint32(ctx, 0));
+    return lk_own(ctx, JS_NewUint32(ctx, lk_builtin_modules_compiled()));
 }
 
 static void *testing_thread_entry(void *arg)

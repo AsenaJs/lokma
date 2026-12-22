@@ -1318,10 +1318,13 @@ static void one_realm_lasts_through_the_test_files(void)
 static void the_realm_shuts_down(void)
 {
     const DomContext *dom = Bun__Bindgen__DomContextNative__ofRealm(ctx);
+    const DomContext *lasting = vm_realm(lk_realm_lasting(ctx))->dom_context;
+    CHECK(!lasting->is_terminating && !lasting->is_stopped);
     calls[0] = 0;
     js("var ran = 0; Promise.resolve().then(() => ran++)");
     Zig__GlobalObject__prepareForDestruction(ctx);
     CHECK(dom->is_terminating && dom->is_stopped && !JS_IsJobPending(rt));
+    CHECK(lasting->is_terminating && lasting->is_stopped);
     clearing_fails = true;
     Zig__GlobalObject__forbidExecution(ctx);
     clearing_fails = false;

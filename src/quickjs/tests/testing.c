@@ -151,9 +151,16 @@ bool lk_lazy_has_waiting(JSContext *context, JSValueConst object)
     return result;
 }
 
-uint32_t lk_builtin_modules_compiled(JSRuntime *runtime)
+uint32_t lk_builtin_modules_compiled(void)
 {
     return 5;
+}
+
+static bool is_snapshot_kept;
+
+bool lk_heap_snapshot_is_kept(JSRuntime *runtime)
+{
+    return is_snapshot_kept;
 }
 
 static void offer(const char *name, LkHostFunction *function)
@@ -349,16 +356,19 @@ static void answers_for_the_process(void)
     offer("snapshot", jsFunction_heapProfilerHasSnapshot);
     offer("stack", jsFunction_nativeStackTrace);
     offer("compiled", jsInternalModulesCompiledFromSource);
-    offer("loaded", jsInternalModulesLoadedFromBytecode);
     CHECK(holds("emit('warning') === undefined && emit('critical') === undefined"));
     CHECK(emitted == 24);
     js("emit(Symbol())");
     CHECK(threw("TypeError") && emitted == 24);
+    CHECK(holds("emit('warning\\0extra') === undefined") && emitted == 244);
     CHECK(holds("!watched()"));
     is_watched = true;
-    CHECK(holds("watched() && snapshot() === false && compiled() === 5 && loaded() === 0"));
+    CHECK(holds("watched() && snapshot() === false && compiled() === 5"));
+    is_snapshot_kept = true;
+    CHECK(holds("snapshot() === true"));
+    is_snapshot_kept = false;
     CHECK(holds("typeof stack() === 'string' && stack().split('\\n').length > 2"));
-    js("emit = watched = snapshot = stack = compiled = loaded = undefined");
+    js("emit = watched = snapshot = stack = compiled = undefined");
 }
 
 static void starts_threads(void)
