@@ -489,7 +489,7 @@ export default b.declarations(
   extendAll(["StringWidth"], "Bun.stringWidth", ...nativeBindings("Bindgen", "TextObject.bind.ts", "stringWidth")),
 
   extendAll(s3RequestFeatures, "Bun.s3", "Bun.S3Client"),
-  extendAll(["S3Client"], "%S3Stat%"),
+  extendAll(["S3Client"], "%S3Stat%", "%S3File%"),
 
   extendAll(tlsSocketFeatures, ...nativeBindings("Bindgen", "SecureContext.bind.ts", "SecureContext")),
   extendAll(["TlsSockets", "X509"], "%TLSSocket%"),
