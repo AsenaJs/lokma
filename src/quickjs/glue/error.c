@@ -2279,6 +2279,21 @@ static bool error_append_inspected(StringBuffer *text, LkValue value, bool quote
     return true;
 }
 
+/// `value` as `Bun::JSValueToStringSafe` writes it into a message, a string without quotes: a function by its name,
+/// an object by what util.inspect gives in one line. JS_EXCEPTION: an exception is pending.
+JSValue lk_error_inspected(JSContext *ctx, LkValue value)
+{
+    if (JS_IsNumber(lk_decode(value)))
+        return JS_ToString(ctx, lk_decode(value));
+    StringBuffer text;
+    string_buffer_init(ctx, &text, 32);
+    if (!error_append_inspected(&text, value, false)) {
+        string_buffer_free(&text);
+        return JS_EXCEPTION;
+    }
+    return string_buffer_end(&text);
+}
+
 static bool error_append_string_type(StringBuffer *text, LkValue value)
 {
     LkStringView view;

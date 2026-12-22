@@ -209,11 +209,11 @@ export default b.declarations(
   extendAll(["WebCrypto"], ...nativeBindings("Cpp", "node_crypto_binding.cpp", "createNodeCryptoBinding")),
   extendAll(
     ["Bodies", "Headers", "FormData", "WebStreams"],
-    ...nativeBindings("Cpp", "NodeFetch.cpp", "createNodeFetchInternalBinding"),
+    ...nativeBindings("Bindgen", "fetch_bindings.bind.ts", "nodeFetch"),
   ),
   extendAll(
     ["Bodies", "Headers", "FormData", "WebStreams", "Url", ...abortSignalFeatures, "WebSocket", "HttpClient"],
-    ...nativeBindings("Cpp", "Undici.cpp", "createUndiciInternalBinding"),
+    ...nativeBindings("Bindgen", "fetch_bindings.bind.ts", "undici"),
   ),
 
   extendAll(
