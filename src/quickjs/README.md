@@ -100,6 +100,14 @@ Generated Rust finds the native part and the fields of an object by their offset
 
 Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
 
+## Plugins of the bundler
+
+`glue/bundler_plugin.c` is the native side of src/js/builtins/BundlerPlugin.ts, for `Bun.build()`, `Bun.serve()` and Bake.
+
+- The bundle threads run the filters. A filter is compiled again by `regexp.c`, without anything of the engine, and the lists are not changed any more after `JSBundlerPlugin__freezeFilters`, so there is no lock. These functions must not touch a reference count.
+- A request gets a number and is answered once: by the plugin, with the error that it threw, or as cancelled.
+- `lk_napi_external_value` of the unit napi reads the pointers of `onBeforeParse`.
+
 ## Structured clone
 
 `src/jsc/webcore/structured_clone/` is the same code for both engines: it writes the same bytes and asks the engine through the functions of the units.

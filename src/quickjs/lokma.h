@@ -48,6 +48,7 @@ typedef enum LkUnit {
     LK_UNIT_CRYPTO,
     LK_UNIT_DATA,
     LK_UNIT_MISC,
+    LK_UNIT_BUNDLER_PLUGIN,
     LK_UNIT_NAPI,
     LK_UNIT_NODEVM,
     LK_UNIT_FFI,
