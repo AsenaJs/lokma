@@ -16,7 +16,7 @@ pub mod shared {
     #[path = "StackReader.rs"]
     pub(crate) mod stack_reader;
 
-    pub use column_identifier::ColumnIdentifier;
+    pub use column_identifier::{ColumnIdentifier, array_index};
     pub use connection_flags::ConnectionFlags;
     pub use sql_query_result_mode::SQLQueryResultMode;
     pub use ssl_mode::SSLMode;

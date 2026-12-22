@@ -33,15 +33,13 @@ interface DatabaseOptions {
   strict?: boolean;
 }
 
-const { 0: SQL, 1: internalFieldTuple }: { 0: CppSQL; 1: $Node.SQLChangesTuple } = $cpp(
-  "JSSQLStatement.cpp",
-  "createJSSQLStatementConstructor",
-);
+const SQL: NativeSQL = $bindgen("sqlite.bind.ts", "SQL");
+const changesTuple: $Node.SQLChangesTuple = [0, 0];
 
 function createChangesObject(): Changes {
   return {
-    changes: $getInternalField(internalFieldTuple, 0),
-    lastInsertRowid: $getInternalField(internalFieldTuple, 1),
+    changes: changesTuple[0],
+    lastInsertRowid: changesTuple[1],
   };
 }
 
@@ -117,9 +115,9 @@ const constants = {
   SQLITE_FCNTL_RESET_CACHE: 42,
 };
 
-// What JSSQLStatement.cpp defines.
-type CppSQLStatement<Row> = $Node.SQLStatement<Row>;
-type CppSQL = $Node.SQLStatementConstructor;
+// What src/sql_jsc/sqlite.bind.ts declares.
+type NativeSQLStatement<Row> = $Node.SQLStatement<Row>;
+type NativeSQL = $Node.SQLStatementConstructor;
 type UserFunction = (...args: any[]) => unknown;
 
 interface TransactionFunction<A extends any[], T> {
@@ -170,7 +168,7 @@ interface TransactionController {
 let controllers: WeakMap<Database, TransactionController> | undefined;
 
 class Statement<ReturnType = unknown, ParamsType extends SQLQueryBindings[] = any[]> {
-  constructor(raw: CppSQLStatement<ReturnType>) {
+  constructor(raw: NativeSQLStatement<ReturnType>) {
     this.#raw = raw;
 
     switch (raw.paramsCount) {
@@ -195,7 +193,7 @@ class Statement<ReturnType = unknown, ParamsType extends SQLQueryBindings[] = an
     }
   }
 
-  #raw: CppSQLStatement<ReturnType>;
+  #raw: NativeSQLStatement<ReturnType>;
 
   get: (...params: ParamsType) => ReturnType | null;
   all: (...params: ParamsType) => ReturnType[];
@@ -249,7 +247,7 @@ class Statement<ReturnType = unknown, ParamsType extends SQLQueryBindings[] = an
   }
 
   #runNoArgs() {
-    this.#raw.run(internalFieldTuple);
+    this.#raw.run(changesTuple);
 
     return createChangesObject();
   }
@@ -272,7 +270,7 @@ class Statement<ReturnType = unknown, ParamsType extends SQLQueryBindings[] = an
     return this;
   }
 
-  // The native methods take the array of arguments: SQLiteBinder::bind decides what they are.
+  // The native methods take the array of arguments: Binder::bind in src/sql_jsc/sqlite/bind.rs decides what they are.
   #get(...args: ParamsType) {
     return this.#raw.get(args);
   }
@@ -301,7 +299,7 @@ class Statement<ReturnType = unknown, ParamsType extends SQLQueryBindings[] = an
   }
 
   #run(...args: ParamsType) {
-    this.#raw.run(internalFieldTuple, args);
+    this.#raw.run(changesTuple, args);
     return createChangesObject();
   }
 
@@ -501,7 +499,7 @@ class Database implements SqliteTypes.Database {
   }
 
   run(query, ...params) {
-    SQL.run(this.#handle, this.#internalFlags, internalFieldTuple, query, params);
+    SQL.run(this.#handle, this.#internalFlags, changesTuple, query, params);
     return createChangesObject();
   }
 

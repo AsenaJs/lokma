@@ -531,8 +531,6 @@ export const tablesReadByNobody: readonly string[] = [
   "JSNodeSqliteSessionPrototypeTableValues", // sqlite/NodeSqlite.cpp
   "JSNodeSqliteTagStorePrototypeTableValues", // sqlite/NodeSqlite.cpp
   "JSReadableStreamAsyncIteratorPrototypeTableValues", // webcore/streams/JSReadableStreamAsyncIterator.cpp
-  "JSSQLStatementConstructorTableValues", // sqlite/JSSQLStatement.cpp
-  "JSSQLStatementPrototypeTableValues", // sqlite/JSSQLStatement.cpp
   "JSStatementSyncIteratorPrototypeTableValues", // sqlite/NodeSqlite.cpp
   "JSStatementSyncPrototypeTableValues", // sqlite/NodeSqlite.cpp
   "JSWasmStreamingCompilerPrototypeTableValues", // webcore/JSWasmStreamingCompiler.cpp
