@@ -104,10 +104,10 @@ struct LkClass {
 
 struct LkInstance {
     void *native;
+    LkValue died_as;
+    LkValue wrapper;
     const LkClass *class_info;
     LkInstance *next_dead;
-    LkValue wrapper;
-    LkValue died_as;
     JSValue slots[];
 };
 
