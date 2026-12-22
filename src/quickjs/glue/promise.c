@@ -409,6 +409,13 @@ void JSC__JSPromise__resolve(LkValue promise, JSContext *ctx, LkValue value)
     promise_resolve(ctx, promise, value);
 }
 
+/// Without looking for a `then` in `value`.
+void JSC__JSPromise__fulfill(LkValue promise, JSContext *ctx, LkValue value)
+{
+    if (promise_claim(promise))
+        promise_settle(ctx, promise, value, false);
+}
+
 void JSC__JSPromise__reject(LkValue promise, JSContext *ctx, LkValue reason)
 {
     promise_reject(ctx, promise, reason);

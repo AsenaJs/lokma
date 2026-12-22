@@ -332,7 +332,8 @@ pub fn import_key(
         (KeyData::KeyObject(key), KeyClass::Rsa | KeyClass::Ec | KeyClass::Okp(_))
             if key.asymmetric_key_type() == Some(AsymmetricKeyType::Dh) =>
         {
-            return Err(Error::operation_failed());
+            const MESSAGE: &str = "The operation failed for an operation-specific reason.";
+            return Err(ErrorKind::OperationError.with_message(MESSAGE));
         }
         _ => {}
     }

@@ -60,8 +60,10 @@ impl SecretKeyGenJob {
             Some(SecretKeyType::Aes) => match length.to_js().get_number() {
                 Some(bits @ (128.0 | 192.0 | 256.0)) => bits as usize,
                 _ => {
-                    let reason = "must be one of: 128, 192, 256";
-                    return Err(cx.invalid_arg_value_with_reason(&LENGTH_OPTION, length, &reason));
+                    let message = format_args!(
+                        "The property '{LENGTH_OPTION}' must be one of: 128, 192, 256"
+                    );
+                    return Err((cx.heap).error_with_code(ErrorCode::INVALID_ARG_VALUE, message));
                 }
             },
             None => return Err(unsupported_type(cx, r#type)),
@@ -338,12 +340,15 @@ impl KeyPairGenJob {
             )?,
         };
         let parse_params = find_one_of(&cx.heap, r#type.as_value(), &PARSERS)?;
+        let is_curve_448 =
+            r#type.with_first_characters(&cx.heap, |it| matches!(it, b"ed448" | b"x448"))?;
         let params = match (parse_params, key_type) {
             (Some(parse_params), _) => {
                 let options = cx.validate_object(options, &"options")?;
                 parse_params(cx, options)?
             }
             (None, Some(key_type)) => KeyPairParams::Named(key_type),
+            (None, None) if is_curve_448 => KeyPairParams::Unsupported,
             (None, None) => return Err(unsupported_type(cx, r#type)),
         };
         Ok(Self { params, encodings })

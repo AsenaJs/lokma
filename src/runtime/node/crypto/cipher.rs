@@ -394,7 +394,7 @@ pub(crate) fn get_cipher_info<'a>(
     };
     let heap = &cx.heap;
     let _clear = ClearErrorOnReturn::new();
-    let default_iv_length = cipher::expected_iv_length(cipher) as u32;
+    let default_iv_length = cipher.iv_length() as u32;
     let iv_length = iv_length.unwrap_or(default_iv_length);
     if key_length.is_some_and(|it| !cipher.supports_key_length(it as usize))
         || (iv_length != default_iv_length && cipher.mode() != EVP_CIPH_GCM_MODE)

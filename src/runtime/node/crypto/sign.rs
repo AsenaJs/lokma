@@ -6,10 +6,10 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use bun_boringssl_sys::{ClearErrorOnReturn, DigestCtx, EVP_MD, EVP_PKEY, OwnedEvpPkey};
 use bun_core::SensitiveBytes;
+use bun_crypto::CryptoErrorStore;
 use bun_crypto::sign::{
     self, MAX_CONTEXT_STRING_LENGTH, MessageSignOptions, RsaSignOptions, SignDigestError, SignMode,
 };
-use bun_crypto::{CryptoErrorStore, digest};
 use bun_jsc::bindgen::{BufferSource, Error, JsHeap, JsLocal, JsScope, Result};
 use bun_jsc::{ErrorCode, JSArrayBufferView, JSObject, JsCell};
 
@@ -142,16 +142,10 @@ impl core::ops::Deref for Verify {
 
 impl SignBase {
     fn new<'a>(heap: &JsHeap<'a>, algorithm: Text<'a>) -> Result<'a, Self> {
-        match algorithm.with_first_characters(heap, digest::by_name)? {
-            Some(md) => Ok(Self {
-                ctx: JsCell::new(Some(DigestCtx::new(md))),
-                estimated_size: AtomicUsize::new(DigestCtx::ESTIMATED_SIZE),
-            }),
-            None => {
-                let message = format_args!("Invalid digest");
-                Err(heap.error_with_code(ErrorCode::CRYPTO_INVALID_DIGEST, message))
-            }
-        }
+        Ok(Self {
+            ctx: JsCell::new(Some(DigestCtx::new(digest_by_name(heap, algorithm)?))),
+            estimated_size: AtomicUsize::new(DigestCtx::ESTIMATED_SIZE),
+        })
     }
 
     pub(crate) fn estimated_size(&self) -> usize {

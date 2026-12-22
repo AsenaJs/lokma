@@ -71,15 +71,9 @@ pub(super) fn import_jwk<'a>(
     ];
     let kty = jwk.get_named(cx, "kty")?;
     let Some(import) = find_one_of(&cx.heap, kty, &IMPORTERS)? else {
-        return Err(match kty.as_string() {
-            Some(kty) => cx.heap.error_with_code_around(
-                ErrorCode::CRYPTO_INVALID_JWK,
-                "",
-                kty,
-                " is not a supported JWK key type",
-            ),
-            None => invalid_jwk(&cx.heap, "Invalid JWK format"),
-        });
+        cx.validate_string(kty, &"key.kty")?;
+        let reason = "must be one of: 'RSA', 'EC', 'OKP', 'AKP'";
+        return Err(cx.invalid_arg_value_with_reason(&"key.kty", kty, &reason));
     };
     match import(cx, jwk)? {
         KeyObjectData::Private(key) => Ok(key),
@@ -278,6 +272,6 @@ pub(super) fn import_raw<'a>(
         (None, Some(it)) => it.import_raw_private_or_seed(data),
         (None, None) => None,
     };
-    let message = format_args!("Invalid key data");
+    let message = format_args!("The argument 'key' Invalid key data. Received undefined");
     key.ok_or_else(|| heap.error_with_code(ErrorCode::INVALID_ARG_VALUE, message))
 }
