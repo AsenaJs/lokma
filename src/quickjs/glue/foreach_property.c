@@ -1,0 +1,579 @@
+#include "../lokma.h"
+
+/// Which properties of an object `console.log`, `Bun.inspect` and the snapshots of `bun:test` show, in which order, and
+/// what they show of an accessor.
+///
+/// The output has to be that of JavaScriptCore, where two walks exist. The quick one takes an ordinary object without
+/// accessors and indices as it was built: a symbol stands between the strings that were added before and after it. The
+/// other one lists indices, strings and symbols, and reads each property through the object. They also differ in what
+/// they do with `Symbol.toStringTag` and `__esModule`, and in where a chain of prototypes ends.
+
+typedef void ForeachPropertyEach(JSContext *ctx, void *context, const EncodedSlice *key, LkValue value, bool is_symbol, bool is_private_symbol);
+
+LkValue Lokma__GetterSetter__create(JSContext *ctx, LkValue getter, LkValue setter);
+bool JSGlobalObject__clearExceptionExceptTermination(JSContext *ctx);
+
+#define FOREACH_PROPERTY_PROTOTYPES 5
+
+typedef struct ForeachPropertyAtoms {
+    JSAtom *atoms;
+    uint32_t length;
+    uint32_t capacity;
+} ForeachPropertyAtoms;
+
+typedef struct ForeachPropertyWalk {
+    JSContext *ctx;
+    JSValueConst object;
+    void *context;
+    ForeachPropertyEach *each;
+    bool skips_indices;
+    bool calls_own_getters;
+    JSAtom es_module;
+    ForeachPropertyAtoms visited;
+    uint32_t *slots;
+    uint32_t slot_count;
+} ForeachPropertyWalk;
+
+typedef struct ForeachPropertyFound {
+    JSAtom atom;
+    JSValue value;
+    bool is_read_later;
+} ForeachPropertyFound;
+
+typedef struct ForeachPropertyName {
+    JSAtom atom;
+    JSValue text;
+    LkStringView view;
+    uint32_t index;
+} ForeachPropertyName;
+
+static void *foreach_property_grow(void *memory, size_t count, size_t size)
+{
+    void *grown = realloc(memory, count * size);
+    if (!grown)
+        abort();
+    return grown;
+}
+
+static void foreach_property_atoms_add(JSContext *ctx, ForeachPropertyAtoms *list, JSAtom atom)
+{
+    if (list->length == list->capacity) {
+        list->capacity = list->capacity ? list->capacity * 2 : 16;
+        list->atoms = foreach_property_grow(list->atoms, list->capacity, sizeof(*list->atoms));
+    }
+    list->atoms[list->length++] = JS_DupAtom(ctx, atom);
+}
+
+static void foreach_property_atoms_free(JSContext *ctx, ForeachPropertyAtoms *list)
+{
+    for (uint32_t i = 0; i < list->length; i++)
+        JS_FreeAtom(ctx, list->atoms[i]);
+    free(list->atoms);
+    *list = (ForeachPropertyAtoms){ 0 };
+}
+
+static uint32_t foreach_property_slot(const ForeachPropertyWalk *walk, JSAtom atom)
+{
+    uint32_t at = (atom * 0x9e3779b1u) & (walk->slot_count - 1);
+    while (walk->slots[at] && walk->visited.atoms[walk->slots[at] - 1] != atom)
+        at = (at + 1) & (walk->slot_count - 1);
+    return at;
+}
+
+/// True for a name that no property before had.
+static bool foreach_property_visit(ForeachPropertyWalk *walk, JSAtom atom)
+{
+    if (2 * (walk->visited.length + 1) > walk->slot_count) {
+        walk->slot_count = walk->slot_count ? walk->slot_count * 2 : 32;
+        walk->slots = foreach_property_grow(walk->slots, walk->slot_count, sizeof(*walk->slots));
+        memset(walk->slots, 0, walk->slot_count * sizeof(*walk->slots));
+        for (uint32_t i = 0; i < walk->visited.length; i++)
+            walk->slots[foreach_property_slot(walk, walk->visited.atoms[i])] = i + 1;
+    }
+    uint32_t at = foreach_property_slot(walk, atom);
+    if (walk->slots[at])
+        return false;
+    foreach_property_atoms_add(walk->ctx, &walk->visited, atom);
+    walk->slots[at] = walk->visited.length;
+    return true;
+}
+
+static bool foreach_property_is_index(JSContext *ctx, JSAtom atom)
+{
+    uint32_t index;
+    return JS_AtomIsArrayIndex(ctx, &index, atom);
+}
+
+static JSContext *foreach_property_realm_of_global(JSRuntime *rt, JSValueConst object)
+{
+    struct list_head *link;
+    list_for_each(link, &rt->context_list) {
+        JSContext *realm = list_entry(link, JSContext, link);
+        if (JS_VALUE_GET_TAG(realm->global_obj) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(realm->global_obj) == JS_VALUE_GET_OBJ(object))
+            return realm;
+    }
+    return NULL;
+}
+
+/// `Object.prototype` and `Function.prototype` of any realm, and the global object of another one.
+static bool foreach_property_ends_walk(JSContext *ctx, JSValueConst prototype)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(prototype);
+    struct list_head *link;
+    list_for_each(link, &ctx->rt->context_list) {
+        JSContext *realm = list_entry(link, JSContext, link);
+        JSValueConst ends[] = { realm->class_proto[JS_CLASS_OBJECT], realm->function_proto };
+        for (size_t i = 0; i < countof(ends); i++)
+            if (JS_VALUE_GET_TAG(ends[i]) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(ends[i]) == p)
+                return true;
+    }
+    JSContext *realm = foreach_property_realm_of_global(ctx->rt, prototype);
+    return realm && realm != ctx;
+}
+
+/// If JavaScriptCore keeps all properties of such an object in its structure, and none of them is an accessor or has an
+/// index for a name.
+static bool foreach_property_is_quick(JSContext *ctx, JSValueConst object)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(object);
+    if (p->is_exotic || p->fast_array || JS_IsFunction(ctx, object))
+        return false;
+    switch (p->class_id) {
+    case JS_CLASS_ARRAY:
+    case JS_CLASS_ERROR:
+    case JS_CLASS_STRING:
+    case JS_CLASS_ARGUMENTS:
+    case JS_CLASS_MAPPED_ARGUMENTS:
+    case JS_CLASS_MODULE_NS:
+    case JS_CLASS_REGEXP:
+    case JS_CLASS_PROXY:
+        return false;
+    }
+    if (foreach_property_realm_of_global(ctx->rt, object))
+        return false;
+    JSShapeProperty *prs = get_shape_prop(p->shape);
+    for (uint32_t i = 0; i < p->shape->prop_count; i++, prs++) {
+        if (prs->atom == JS_ATOM_NULL)
+            continue;
+        if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET || prs->atom == JS_ATOM___proto__ || foreach_property_is_index(ctx, prs->atom))
+            return false;
+    }
+    return true;
+}
+
+static bool foreach_property_is_bare(JSValueConst object)
+{
+    JSShape *sh = JS_VALUE_GET_OBJ(object)->shape;
+    JSShapeProperty *prs = get_shape_prop(sh);
+    for (uint32_t i = 0; i < sh->prop_count; i++)
+        if (prs[i].atom != JS_ATOM_NULL)
+            return false;
+    return true;
+}
+
+/// Looks up the chain for `atom`, as a read does, without calling a getter. A proxy answers through its `get` trap, and
+/// then the property is one with a value. 1 if it is there, 0 if not, -1 with an exception pending.
+static int foreach_property_find(JSContext *ctx, JSValueConst object, JSAtom atom, JSPropertyDescriptor *found)
+{
+    JSValue holder = js_dup(object);
+    int result;
+    for (;;) {
+        JSObject *p = JS_VALUE_GET_OBJ(holder);
+        if (p->class_id == JS_CLASS_PROXY) {
+            JSValue value = JS_GetPropertyInternal(ctx, holder, atom, object, false);
+            *found = (JSPropertyDescriptor){ .flags = JS_PROP_C_W_E, .value = value, .getter = JS_UNDEFINED, .setter = JS_UNDEFINED };
+            result = JS_IsException(value) ? -1 : 1;
+            break;
+        }
+        result = JS_GetOwnPropertyInternal(ctx, found, p, atom);
+        if (result || !p->shape->proto)
+            break;
+        JSValue prototype = js_dup(JS_MKPTR(JS_TAG_OBJECT, p->shape->proto));
+        JS_FreeValue(ctx, holder);
+        holder = prototype;
+    }
+    JS_FreeValue(ctx, holder);
+    return result;
+}
+
+/// What is shown for a property that was found. A getter of a native class counts as a value: JavaScriptCore calls it
+/// a custom accessor and reads it. Of other accessors the pair of functions is shown, unless `calls_getter`.
+/// `JS_EXCEPTION`: the termination is pending.
+static JSValue foreach_property_value(JSContext *ctx, JSValueConst object, const JSPropertyDescriptor *found, bool calls_getter)
+{
+    if (!(found->flags & JS_PROP_GETSET))
+        return js_dup(found->value);
+    JSClassID class_id;
+    bool is_native = JS_GetAnyOpaque(found->getter, &class_id) && class_id == lk_runtime(ctx)->host_function_class;
+    if (is_native || calls_getter) {
+        if (JS_IsUndefined(found->getter))
+            return JS_UNDEFINED;
+        JSValue value = JS_Call(ctx, found->getter, object, 0, NULL);
+        if (!JS_IsException(value))
+            return value;
+        if (!JSGlobalObject__clearExceptionExceptTermination(ctx))
+            return JS_EXCEPTION;
+        if (is_native)
+            return JS_UNDEFINED;
+    }
+    LkValue accessor = Lokma__GetterSetter__create(ctx, JS_IsUndefined(found->getter) ? LK_EMPTY : lk_peek(found->getter),
+        JS_IsUndefined(found->setter) ? LK_EMPTY : lk_peek(found->setter));
+    return accessor == LK_EMPTY ? JS_EXCEPTION : lk_dup(accessor);
+}
+
+static EncodedSlice foreach_property_slice(const LkStringView *view)
+{
+    return (EncodedSlice){
+        (const unsigned char *)((uintptr_t)view->characters | (view->is_16_bit ? LK_SLICE_UTF16 : 0)),
+        view->length,
+    };
+}
+
+/// Takes `value`. False if an exception is pending afterwards.
+static bool foreach_property_give(JSContext *ctx, JSAtom atom, JSValue value, void *context, ForeachPropertyEach *each)
+{
+    LkValue shown = lk_own(ctx, value);
+    JSValue text = JS_AtomToString(ctx, atom);
+    LkStringView view;
+    if (!JS_IsException(text) && lk_view(ctx, text, &view)) {
+        EncodedSlice key = foreach_property_slice(&view);
+        each(ctx, context, &key, shown, JS_AtomGetKind(ctx, atom) == JS_ATOM_KIND_SYMBOL, false);
+    }
+    JS_FreeValue(ctx, text);
+    return !JS_HasException(ctx);
+}
+
+/// The names of the own properties: indices, strings, symbols. Without indices an array costs nothing per element.
+static bool foreach_property_list(JSContext *ctx, ForeachPropertyAtoms *list, JSValueConst object, bool only_enumerable, bool skips_indices)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(object);
+    if (skips_indices && (p->fast_array || p->class_id == JS_CLASS_ARRAY || p->class_id == JS_CLASS_STRING || is_typed_array(p->class_id))) {
+        for (int kind = JS_ATOM_KIND_STRING; kind <= JS_ATOM_KIND_SYMBOL; kind++) {
+            JSShapeProperty *prs = get_shape_prop(p->shape);
+            for (uint32_t i = 0; i < p->shape->prop_count; i++, prs++) {
+                if (prs->atom == JS_ATOM_NULL || JS_AtomGetKind(ctx, prs->atom) != kind || foreach_property_is_index(ctx, prs->atom))
+                    continue;
+                if (!only_enumerable || (prs->flags & JS_PROP_ENUMERABLE))
+                    foreach_property_atoms_add(ctx, list, prs->atom);
+            }
+        }
+        return true;
+    }
+    JSPropertyEnum *found;
+    uint32_t length;
+    if (JS_GetOwnPropertyNames(ctx, &found, &length, object, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK | (only_enumerable ? JS_GPN_ENUM_ONLY : 0)) < 0)
+        return false;
+    for (uint32_t i = 0; i < length; i++)
+        if (!skips_indices || !foreach_property_is_index(ctx, found[i].atom))
+            foreach_property_atoms_add(ctx, list, found[i].atom);
+    JS_FreePropertyEnum(ctx, found, length);
+    return true;
+}
+
+/// Gives the properties of one ordinary object. Reads all of them first, because `each` can run code that changes the
+/// object. `has_hits` says if there was any, a private one counts too. False if an exception is pending.
+static bool foreach_property_walk_quickly(ForeachPropertyWalk *walk, JSValueConst holder, bool *has_hits)
+{
+    JSContext *ctx = walk->ctx;
+    LkRuntime *runtime = lk_runtime(ctx);
+    JSObject *p = JS_VALUE_GET_OBJ(holder);
+    bool is_own = p == JS_VALUE_GET_OBJ(walk->object);
+    uint32_t count = p->shape->prop_count, length = 0;
+    ForeachPropertyFound *found = foreach_property_grow(NULL, count + 1, sizeof(*found));
+    JSShapeProperty *prs = get_shape_prop(p->shape);
+    for (uint32_t i = 0; i < count; i++, prs++) {
+        JSAtom atom = prs->atom;
+        if (atom == JS_ATOM_NULL)
+            continue;
+        if (JS_AtomGetKind(ctx, atom) == JS_ATOM_KIND_PRIVATE) {
+            *has_hits = true;
+            continue;
+        }
+        if (atom == JS_ATOM_constructor || atom == JS_ATOM_Symbol_toStringTag || (!is_own && atom == walk->es_module))
+            continue;
+        if (!foreach_property_visit(walk, atom) || (is_own && !(prs->flags & JS_PROP_ENUMERABLE)))
+            continue;
+        bool is_read_later = !is_own || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL;
+        found[length++] = (ForeachPropertyFound){
+            .atom = JS_DupAtom(ctx, atom),
+            .value = is_read_later ? JS_UNDEFINED : js_dup(p->prop[i].u.value),
+            .is_read_later = is_read_later,
+        };
+    }
+    bool goes_on = true;
+    for (uint32_t i = 0; i < length; i++) {
+        size_t mark = lk_scope_open(runtime);
+        bool is_there = true;
+        if (goes_on && found[i].is_read_later) {
+            JSPropertyDescriptor property;
+            int result = foreach_property_find(ctx, holder, found[i].atom, &property);
+            is_there = result > 0;
+            if (is_there) {
+                found[i].value = foreach_property_value(ctx, holder, &property, true);
+                js_free_desc(ctx, &property);
+                goes_on = !JS_IsException(found[i].value);
+            } else if (result < 0) {
+                goes_on = JSGlobalObject__clearExceptionExceptTermination(ctx);
+            }
+        }
+        if (goes_on && is_there) {
+            *has_hits = true;
+            goes_on = foreach_property_give(ctx, found[i].atom, found[i].value, walk->context, walk->each);
+        } else {
+            JS_FreeValue(ctx, found[i].value);
+        }
+        JS_FreeAtom(ctx, found[i].atom);
+        lk_scope_close(runtime, mark);
+    }
+    free(found);
+    return goes_on;
+}
+
+/// One property of the walk that reads everything through the object. False if an exception is pending.
+static bool foreach_property_show(ForeachPropertyWalk *walk, JSAtom atom, bool is_own)
+{
+    JSContext *ctx = walk->ctx;
+    if (atom == JS_ATOM_constructor || (walk->skips_indices && atom == JS_ATOM_length))
+        return true;
+    JSPropertyDescriptor property;
+    int result = foreach_property_find(ctx, walk->object, atom, &property);
+    if (result < 0)
+        return JSGlobalObject__clearExceptionExceptTermination(ctx);
+    if (!result)
+        return true;
+    bool is_enumerable = property.flags & JS_PROP_ENUMERABLE;
+    bool is_shown = is_enumerable || (atom != JS_ATOM___proto__ && atom != JS_ATOM_Symbol_toStringTag && atom != walk->es_module);
+    is_shown = is_shown && foreach_property_visit(walk, atom) && (is_enumerable || !is_own);
+    bool goes_on = true;
+    if (is_shown) {
+        JSValue value = foreach_property_value(ctx, walk->object, &property, walk->calls_own_getters && is_own);
+        goes_on = !JS_IsException(value) && foreach_property_give(ctx, atom, value, walk->context, walk->each);
+    }
+    js_free_desc(ctx, &property);
+    return goes_on;
+}
+
+/// From `holder` up the chain. Takes `holder`.
+static void foreach_property_walk_slowly(ForeachPropertyWalk *walk, JSValue holder, uint32_t prototypes)
+{
+    JSContext *ctx = walk->ctx;
+    LkRuntime *runtime = lk_runtime(ctx);
+    JSObject *object = JS_VALUE_GET_OBJ(walk->object);
+    JSContext *realm = foreach_property_realm_of_global(ctx->rt, walk->object);
+    bool is_other_global = realm && realm != ctx;
+    while (JS_IsObject(holder)) {
+        bool is_own = JS_VALUE_GET_OBJ(holder) == object;
+        if ((!is_own && foreach_property_ends_walk(ctx, holder)) || prototypes++ >= FOREACH_PROPERTY_PROTOTYPES)
+            break;
+        ForeachPropertyAtoms names = { 0 };
+        bool goes_on = foreach_property_list(ctx, &names, holder, is_other_global, walk->skips_indices);
+        for (uint32_t i = 0; goes_on && i < names.length; i++) {
+            size_t mark = lk_scope_open(runtime);
+            goes_on = foreach_property_show(walk, names.atoms[i], is_own);
+            lk_scope_close(runtime, mark);
+        }
+        foreach_property_atoms_free(ctx, &names);
+        if (!goes_on || walk->skips_indices || is_other_global || JS_IsFunction(ctx, holder)
+            || JS_VALUE_GET_OBJ(holder) == JS_VALUE_GET_OBJ(ctx->global_obj))
+            break;
+        JSValue prototype = JS_GetPrototype(ctx, holder);
+        JS_FreeValue(ctx, holder);
+        holder = prototype;
+    }
+    JS_FreeValue(ctx, holder);
+}
+
+static void foreach_property_walk_chain(ForeachPropertyWalk *walk)
+{
+    JSContext *ctx = walk->ctx;
+    JSValue holder = js_dup(walk->object);
+    uint32_t prototypes = 0;
+    bool is_quick = !walk->skips_indices && foreach_property_is_quick(ctx, holder);
+    if (is_quick && foreach_property_is_bare(holder)) {
+        is_quick = false;
+        JSValue prototype = JS_GetPrototype(ctx, holder);
+        if (!JS_IsNull(prototype)) {
+            JS_FreeValue(ctx, holder);
+            if (JS_IsException(prototype))
+                return;
+            holder = prototype;
+            is_quick = foreach_property_is_quick(ctx, holder);
+            prototypes = 1;
+        }
+    }
+    while (is_quick) {
+        bool has_hits = false;
+        bool goes_on = foreach_property_walk_quickly(walk, holder, &has_hits);
+        if (goes_on && !has_hits)
+            break;
+        JSValue prototype = goes_on && prototypes++ < FOREACH_PROPERTY_PROTOTYPES ? JS_GetPrototype(ctx, holder) : JS_NULL;
+        JS_FreeValue(ctx, holder);
+        holder = prototype;
+        if (!JS_IsObject(holder))
+            return;
+        if (foreach_property_ends_walk(ctx, holder)) {
+            JS_FreeValue(ctx, holder);
+            return;
+        }
+        is_quick = foreach_property_is_quick(ctx, holder);
+    }
+    foreach_property_walk_slowly(walk, holder, prototypes);
+}
+
+static void foreach_property_run(JSContext *ctx, LkValue value, void *context, ForeachPropertyEach *each, bool skips_indices, bool calls_own_getters)
+{
+    JSValueConst object = lk_decode(value);
+    if (!JS_IsObject(object))
+        return;
+    if (js_check_stack_overflow(ctx->rt, 0)) {
+        JS_ThrowStackOverflow(ctx);
+        return;
+    }
+    ForeachPropertyWalk walk = {
+        .ctx = ctx,
+        .object = object,
+        .context = context,
+        .each = each,
+        .skips_indices = skips_indices,
+        .calls_own_getters = calls_own_getters,
+        .es_module = JS_NewAtom(ctx, "__esModule"),
+    };
+    if (walk.es_module != JS_ATOM_NULL)
+        foreach_property_walk_chain(&walk);
+    JS_FreeAtom(ctx, walk.es_module);
+    foreach_property_atoms_free(ctx, &walk.visited);
+    free(walk.slots);
+}
+
+void JSC__JSValue__forEachProperty(LkValue value, JSContext *ctx, void *context, ForeachPropertyEach *each)
+{
+    foreach_property_run(ctx, value, context, each, false, false);
+}
+
+void JSC__JSValue__forEachPropertyNonIndexed(LkValue value, JSContext *ctx, void *context, ForeachPropertyEach *each)
+{
+    foreach_property_run(ctx, value, context, each, true, false);
+}
+
+void JSC__JSValue__forEachPropertyCallingOwnGetters(LkValue value, JSContext *ctx, void *context, ForeachPropertyEach *each)
+{
+    foreach_property_run(ctx, value, context, each, false, true);
+}
+
+/// A unit of UTF-16 so that comparing units compares code points: surrogates after everything else.
+static uint32_t foreach_property_rank(const LkStringView *view, size_t i)
+{
+    uint32_t unit = view->is_16_bit ? ((const uint16_t *)view->characters)[i] : ((const uint8_t *)view->characters)[i];
+    return unit >= 0xd800 && unit < 0xe000 ? unit + 0x10000 : unit;
+}
+
+static int foreach_property_compare(const void *left, const void *right)
+{
+    const ForeachPropertyName *a = left, *b = right;
+    size_t shared = a->view.length < b->view.length ? a->view.length : b->view.length;
+    for (size_t i = 0; i < shared; i++) {
+        uint32_t x = foreach_property_rank(&a->view, i), y = foreach_property_rank(&b->view, i);
+        if (x != y)
+            return x < y ? -1 : 1;
+    }
+    if (a->view.length != b->view.length)
+        return a->view.length < b->view.length ? -1 : 1;
+    return a->index < b->index ? -1 : 1;
+}
+
+/// Properties that JavaScriptCore answers from the class of an object and not from its structure.
+static bool foreach_property_is_of_class(JSContext *ctx, JSValueConst object, JSAtom atom)
+{
+    const JSObject *p = JS_VALUE_GET_OBJ(object);
+    switch (p->class_id) {
+    case JS_CLASS_PROXY:
+    case JS_CLASS_MODULE_NS:
+        return true;
+    case JS_CLASS_ARRAY:
+        return atom == JS_ATOM_length;
+    case JS_CLASS_STRING:
+        return atom == JS_ATOM_length || foreach_property_is_index(ctx, atom);
+    case JS_CLASS_REGEXP:
+        return atom == JS_ATOM_lastIndex;
+    case JS_CLASS_ARGUMENTS:
+    case JS_CLASS_MAPPED_ARGUMENTS:
+        return atom == JS_ATOM_length || atom == JS_ATOM_callee || atom == JS_ATOM_Symbol_iterator;
+    case JS_CLASS_ERROR:
+        return atom == JS_ATOM_stack;
+    }
+    if (is_typed_array(p->class_id))
+        return foreach_property_is_index(ctx, atom);
+    return JS_IsFunction(ctx, object) && (atom == JS_ATOM_length || atom == JS_ATOM_name || atom == JS_ATOM_prototype);
+}
+
+/// Own properties, sorted by the code points of their names. `with_hidden` adds those that are not enumerable, and
+/// leaves out what only the class of the object knows: older versions of `bun:test` printed that.
+static void foreach_property_run_sorted(JSContext *ctx, LkValue value, void *context, ForeachPropertyEach *each, bool calls_getters, bool with_hidden)
+{
+    JSValueConst object = lk_decode(value);
+    if (!JS_IsObject(object))
+        return;
+    LkRuntime *runtime = lk_runtime(ctx);
+    ForeachPropertyAtoms list = { 0 };
+    if (!foreach_property_list(ctx, &list, object, !with_hidden, false))
+        return;
+    ForeachPropertyName *names = foreach_property_grow(NULL, list.length + 1, sizeof(*names));
+    uint32_t length = 0;
+    bool goes_on = true;
+    for (uint32_t i = 0; goes_on && i < list.length; i++) {
+        JSAtom atom = list.atoms[i];
+        if (atom == JS_ATOM_constructor || (with_hidden && foreach_property_is_of_class(ctx, object, atom)))
+            continue;
+        ForeachPropertyName *name = &names[length];
+        *name = (ForeachPropertyName){ .atom = atom, .text = JS_AtomToString(ctx, atom), .index = i };
+        goes_on = !JS_IsException(name->text) && lk_view(ctx, name->text, &name->view);
+        length++;
+    }
+    if (goes_on)
+        qsort(names, length, sizeof(*names), foreach_property_compare);
+    for (uint32_t i = 0; i < length; i++) {
+        size_t mark = lk_scope_open(runtime);
+        JSAtom atom = names[i].atom;
+        JSPropertyDescriptor property;
+        int found = goes_on ? foreach_property_find(ctx, object, atom, &property) : 0;
+        if (found < 0)
+            goes_on = JSGlobalObject__clearExceptionExceptTermination(ctx);
+        if (found > 0) {
+            if ((property.flags & JS_PROP_ENUMERABLE) || (atom != JS_ATOM___proto__ && atom != JS_ATOM_Symbol_toStringTag)) {
+                JSValue shown = foreach_property_value(ctx, object, &property, calls_getters);
+                goes_on = !JS_IsException(shown) && foreach_property_give(ctx, atom, shown, context, each);
+            }
+            js_free_desc(ctx, &property);
+        }
+        lk_scope_close(runtime, mark);
+        JS_FreeValue(ctx, names[i].text);
+    }
+    free(names);
+    foreach_property_atoms_free(ctx, &list);
+}
+
+void JSC__JSValue__forEachPropertyOrdered(LkValue value, JSContext *ctx, void *context, ForeachPropertyEach *each)
+{
+    foreach_property_run_sorted(ctx, value, context, each, false, false);
+}
+
+/// True if `JSC__JSValue__forEachPropertyOrderedWithNonEnumerable` is sure to visit the same properties.
+bool JSC__JSValue__forEachPropertyOrderedCallingGetters(LkValue value, JSContext *ctx, void *context, ForeachPropertyEach *each)
+{
+    JSValueConst object = lk_decode(value);
+    bool has_only_visible_values = JS_IsObject(object) && foreach_property_is_quick(ctx, object);
+    if (has_only_visible_values) {
+        JSShape *sh = JS_VALUE_GET_OBJ(object)->shape;
+        JSShapeProperty *prs = get_shape_prop(sh);
+        for (uint32_t i = 0; i < sh->prop_count; i++)
+            if (prs[i].atom != JS_ATOM_NULL && !(prs[i].flags & JS_PROP_ENUMERABLE))
+                has_only_visible_values = false;
+    }
+    foreach_property_run_sorted(ctx, value, context, each, true, false);
+    return has_only_visible_values;
+}
+
+void JSC__JSValue__forEachPropertyOrderedWithNonEnumerable(LkValue value, JSContext *ctx, void *context, ForeachPropertyEach *each)
+{
+    foreach_property_run_sorted(ctx, value, context, each, false, true);
+}
