@@ -131,7 +131,8 @@ static void iterates_own_properties(void)
     CHECK(string_is(&name, "5"));
     CHECK(matches("value === 1", Bun__JSPropertyIterator__getNameAndValue(iterator, ctx, object, &name, 1)));
     CHECK(string_is(&name, "b"));
-    CHECK(Bun__JSPropertyIterator__getNameAndValue(iterator, ctx, object, &name, 2) == text("two") || string_is(&name, "a"));
+    CHECK(matches("value === 'two'", Bun__JSPropertyIterator__getNameAndValue(iterator, ctx, object, &name, 2)));
+    CHECK(string_is(&name, "a"));
     Bun__JSPropertyIterator__getName(iterator, &name, 3);
     CHECK(name.tag == LK_BUN_STRING_IMPL && test_impl_is(name.impl.wtf, wide, 3, true));
     CHECK(atomic_load(&name.impl.wtf->hash_and_flags) & LK_IMPL_ATOM);
@@ -431,7 +432,8 @@ static void reads_own_properties(void)
     CHECK(JSC__JSValue__hasOwnPropertyValue(object, ctx, text("own")));
     CHECK(!JSC__JSValue__hasOwnPropertyValue(object, ctx, text("far")));
     CHECK(JSC__JSValue__hasOwnPropertyValue(js("[1, 2]"), ctx, number(1)));
-    CHECK(JSC__JSValue__hasOwnPropertyValue(js("globalThis.sym = Symbol(); ({ [sym]: 1 })"), ctx, js("sym")));
+    LkValue keyed = js("globalThis.sym = Symbol(); ({ [sym]: 1 })");
+    CHECK(JSC__JSValue__hasOwnPropertyValue(keyed, ctx, js("sym")));
     CHECK(!JSC__JSValue__hasOwnPropertyValue(object, ctx, js("({ toString() { throw new EvalError('key') } })")));
     CHECK(threw("EvalError"));
 }
@@ -527,6 +529,17 @@ static void writes_to_new_objects(void)
     LkValue proxy = js("new Proxy({}, { defineProperty() { throw new EvalError('no') } })");
     CHECK(!JSC__JSObject__putDirectMayBeIndex(proxy, ctx, &name, number(1)));
     CHECK(threw("EvalError"));
+}
+
+static void replaces_what_a_property_was(void)
+{
+    EncodedSlice own = latin1("own"), length = latin1("length");
+    LkValue fixed = js("globalThis.fixed = Object.defineProperty({}, 'own', { get() { return 'getter' }, set(v) {} }); fixed");
+    CHECK(JSC__JSObject__putDirectMayBeIndex(fixed, ctx, &own, number(7)));
+    CHECK(holds("fixed.own === 7 && Object.getOwnPropertyDescriptor(fixed, 'own').writable"));
+    LkValue list = js("globalThis.list = Object.preventExtensions([1, 2]); list");
+    JSC__JSValue__put(list, ctx, &length, js("({ valueOf() { list.added = 1; return 1 } })"));
+    CHECK(holds("!('added' in list) && !Object.isExtensible(list)"));
 }
 
 static void sets_properties_as_code_does(void)
@@ -637,8 +650,11 @@ static void measures_length(void)
         { "Symbol()", INFINITY },
         { "10n ** 30n", INFINITY },
     };
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        size_t mark = lk_scope_open(runtime);
         CHECK(JSC__JSValue__getLengthIfPropertyExistsInternal(js(cases[i].source), ctx) == cases[i].length);
+        lk_scope_close(runtime, mark);
+    }
     CHECK(JSC__JSValue__getLengthIfPropertyExistsInternal(number(5), ctx) == 0);
     CHECK(JSC__JSValue__getLengthIfPropertyExistsInternal(LK_UNDEFINED, ctx) == 0);
     CHECK(JSC__JSValue__getLengthIfPropertyExistsInternal(js("({ get length() { throw new EvalError('no') } })"), ctx) == 0);
@@ -681,6 +697,16 @@ static void a_structure_stays_as_it_was(void)
     uint32_t id = JSC__JSFinalObject__structureID(object);
     CHECK(JSC__Structure__slotCount(structure) == 2 && JSC__Structure__inlineCapacity(structure) == 2);
     CHECK(JSC__JSFinalObject__structureID(js("({ first: 'a', second: 'b' })")) == id);
+    CHECK(JSC__JSFinalObject__structureID(js("({ second: 'b', first: 'a' })")) != id);
+    for (int i = 0; i < 100; i++) {
+        size_t mark = lk_scope_open(runtime);
+        char source[64];
+        snprintf(source, sizeof(source), "globalThis.kept%d = { k%d: 1 }", i, i);
+        js(source);
+        snprintf(source, sizeof(source), "kept%d", i);
+        CHECK(JSC__JSFinalObject__structureID(js(source)) != id);
+        lk_scope_close(runtime, mark);
+    }
     js("object.first = 10");
     CHECK(JSC__JSFinalObject__structureID(object) == id);
     js("object.third = 3");
@@ -796,7 +822,7 @@ static void copies_objects(void)
     CHECK(JSC__JSFinalObject__tryCopySlots(js("({ y: 1, x: 2 })"), ctx, plain) == LK_EMPTY);
     CHECK(JSC__JSFinalObject__tryCopySlots(js("({ x: 1 })"), ctx, plain) == LK_EMPTY);
     CHECK(JSC__JSFinalObject__tryCopySlots(js("({ x: 1, get y() { return 1 } })"), ctx, plain) == LK_EMPTY);
-    CHECK(matches("Object.keys(value).join() === 'a'", JSC__JSObject__tryCopyEnumerableProperties(js("Object.defineProperty({ a: 1, [Symbol()]: 2 }, 'h', { value: 3 })"), ctx)));
+    CHECK(matches("Reflect.ownKeys(value).length === 1 && Reflect.ownKeys(value)[0] === 'a'", JSC__JSObject__tryCopyEnumerableProperties(js("Object.defineProperty({ a: 1, [Symbol()]: 2 }, 'h', { value: 3 })"), ctx)));
     CHECK(JSC__JSObject__tryCopyEnumerableProperties(js("({ get a() { return 1 } })"), ctx) == LK_EMPTY);
     CHECK(JSC__JSObject__tryCopyEnumerableProperties(js("({ 0: 1 })"), ctx) == LK_EMPTY);
     CHECK(JSC__JSObject__tryCopyEnumerableProperties(js("[1]"), ctx) == LK_EMPTY);
@@ -814,8 +840,11 @@ static void remembers_the_shape_of_request_headers(void)
     CHECK(shape != LK_EMPTY && JSC__Structure__slotCount(shape) == 2);
     CHECK(matches("Object.keys(value).join() === 'host,accept'", JSC__JSFinalObject__createBlank(ctx, shape)));
     CHECK(JSC__Structure__forRequestHeaders(ctx, &others) == LK_EMPTY);
-    for (int i = 0; i < 6; i++)
+    for (int i = 0; i < 6; i++) {
+        size_t mark = lk_scope_open(runtime);
         JSC__Structure__rememberForRequestHeaders(ctx, &others, js("({ host: 'h' })"));
+        lk_scope_close(runtime, mark);
+    }
     JSC__Structure__rememberForRequestHeaders(ctx, &names, object);
     CHECK(JSC__Structure__forRequestHeaders(ctx, &names) != LK_EMPTY);
     js("Object.prototype.accept = 1");
@@ -858,6 +887,7 @@ int main(void)
         { "asks for the prototype and the iterator", asks_for_the_prototype_and_the_iterator },
         { "writes properties", writes_properties },
         { "writes to new objects", writes_to_new_objects },
+        { "replaces what a property was", replaces_what_a_property_was },
         { "sets properties as code does", sets_properties_as_code_does },
         { "puts native functions", puts_native_functions },
         { "lists keys and values", lists_keys_and_values },

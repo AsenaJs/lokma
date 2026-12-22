@@ -78,7 +78,15 @@ typedef struct PropertyName {
     LkStringImpl *impl;
 } PropertyName;
 
+typedef struct PropertyStructure {
+    const JSShape *shape;
+    uint32_t id;
+} PropertyStructure;
+
 typedef struct PropertyCache {
+    PropertyStructure *structures;
+    uint32_t structure_capacity;
+    uint32_t structure_count;
     PropertyName *slots;
     uint32_t capacity;
     uint32_t count;
@@ -155,6 +163,10 @@ static void property_cache_clear(JSRuntime *rt, void *opaque)
     cache->slots = NULL;
     cache->capacity = 0;
     cache->count = 0;
+    free(cache->structures);
+    cache->structures = NULL;
+    cache->structure_capacity = 0;
+    cache->structure_count = 0;
     for (int i = 0; i < PROPERTY_BUILTIN_COUNT; i++) {
         if (cache->builtins[i])
             JS_FreeAtomRT(rt, cache->builtins[i]);
@@ -440,17 +452,25 @@ static int property_put_direct(JSContext *ctx, JSValueConst object, JSAtom atom,
     JSObject *p = JS_VALUE_GET_OBJ(object);
     JSProperty *pr;
     JSShapeProperty *prs = find_own_property(&pr, p, atom);
-    if (prs && !(prs->flags & (JS_PROP_TMASK | JS_PROP_LENGTH))) {
-        if (js_update_property_flags(ctx, p, &prs, flags))
-            return -1;
-        set_value(ctx, &pr->u.value, js_dup(value));
-        return 0;
+    if (prs && !(prs->flags & JS_PROP_LENGTH)) {
+        int kind = prs->flags & JS_PROP_TMASK;
+        if (!kind || kind == JS_PROP_GETSET) {
+            if (js_update_property_flags(ctx, p, &prs, flags))
+                return -1;
+            JSProperty old = *pr;
+            pr->u.value = js_dup(value);
+            free_property(ctx->rt, &old, kind);
+            return 0;
+        }
     }
     bool extensible = p->extensible;
-    p->extensible = true;
+    bool creates = !prs && !is_typed_array(p->class_id) && p->class_id != JS_CLASS_PROXY;
+    if (creates)
+        p->extensible = true;
     int defined = JS_DefineProperty(ctx, object, atom, value, JS_UNDEFINED, JS_UNDEFINED,
         flags | JS_PROP_HAS_VALUE | JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_WRITABLE | JS_PROP_HAS_ENUMERABLE);
-    p->extensible = extensible;
+    if (creates)
+        p->extensible = extensible;
     return defined < 0 ? -1 : 0;
 }
 
@@ -1258,7 +1278,12 @@ LkValue JSC__JSValue__getIfPropertyExistsFromPath(LkValue value, JSContext *ctx,
     JSValue route = lk_decode(path);
     LkStringView view;
     if (lk_view(ctx, route, &view)) {
+        size_t size = view.length * (view.is_16_bit ? 2 : 1);
+        void *characters = property_alloc(size);
+        memcpy(characters, view.characters, size);
+        view.characters = characters;
         property_walk_string_path(ctx, &current, &view);
+        free(characters);
     } else {
         int is_array = js_is_array(ctx, route);
         if (is_array > 0) {
@@ -1316,9 +1341,34 @@ LkValue JSC__JSFinalObject__structure(LkValue object)
     return property_template(property_context(), property_object(object)->shape);
 }
 
+static uint32_t property_structure_place(const PropertyStructure *structures, uint32_t capacity, const JSShape *sh)
+{
+    uint32_t i = property_hash((uint32_t)((uintptr_t)sh >> 3), capacity);
+    while (structures[i].shape && structures[i].shape != sh)
+        i = (i + 1) & (capacity - 1);
+    return i;
+}
+
+/// An identifier per address of a shape, so that two shapes that are alive never share one. The
+/// multiplier is odd: it loses nothing and spreads the bits that Rust picks a cache line by.
 uint32_t JSC__JSFinalObject__structureID(LkValue object)
 {
-    return (uint32_t)((uintptr_t)property_object(object)->shape >> 3);
+    const JSShape *sh = property_object(object)->shape;
+    PropertyCache *cache = property_cache(lk_thread_runtime->rt);
+    if (2 * (cache->structure_count + 1) > cache->structure_capacity) {
+        uint32_t capacity = cache->structure_capacity ? cache->structure_capacity * 2 : 64;
+        PropertyStructure *structures = property_alloc(sizeof(*structures) * capacity);
+        for (uint32_t i = 0; i < cache->structure_capacity; i++)
+            if (cache->structures[i].shape)
+                structures[property_structure_place(structures, capacity, cache->structures[i].shape)] = cache->structures[i];
+        free(cache->structures);
+        cache->structures = structures;
+        cache->structure_capacity = capacity;
+    }
+    PropertyStructure *entry = &cache->structures[property_structure_place(cache->structures, cache->structure_capacity, sh)];
+    if (!entry->shape)
+        *entry = (PropertyStructure){ sh, ++cache->structure_count * 0x9E3779B1u };
+    return entry->id;
 }
 
 size_t JSC__JSFinalObject__slotCount(LkValue object)
