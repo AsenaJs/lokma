@@ -383,9 +383,9 @@ static void mistakes_have_the_words_of_bun(void)
         "  ['(', 'Unexpected token \\'(\\''],\n"
         "  ['[[1,2],{\"a\":[}]}', 'Unexpected token \\'}\\''],\n"
         "]");
-    CHECK(holds("mistakes.map(([text, words]) => { try { JSON.parse(text) } catch (error) {"
+    CHECK(holds("mistakes.map(([text, words]) => { try { JSON.parse(text); return text + ' is accepted' } catch (error) {"
                 "  return error instanceof SyntaxError && error.message === 'JSON Parse error: ' + words ? '' : text + ': ' + error.message } }).join('') === ''"));
-    CHECK(holds("mistakes.every(([text, words]) => { try { JSON.parse(text, () => { throw 1 }) } catch (error) { return error.message === 'JSON Parse error: ' + words } })"));
+    CHECK(holds("mistakes.every(([text, words]) => { try { JSON.parse(text, () => { throw 1 }) } catch (error) { return error instanceof SyntaxError && error.message === 'JSON Parse error: ' + words } })"));
     CHECK(holds("(() => { try { JSON.parse('[1]', () => { throw new SyntaxError('mine') }) } catch (error) { return error.message === 'mine' } })()"));
     CHECK(holds("(() => { let count = 0; try { JSON.parse({ toString() { count++; return '{' } }, () => 1) } catch { return count === 1 } })()"));
     CHECK(holds("(() => { try { JSON.parse('x'.repeat(1000)) } catch (error) { return error.message.length === 1000 + 'JSON Parse error: Unexpected identifier \"\"'.length } })()"));
