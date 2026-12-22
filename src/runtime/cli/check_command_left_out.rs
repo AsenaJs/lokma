@@ -36,8 +36,6 @@ pub(crate) fn is_allowed_to_run_code(_args: &[&ZStr], _passed_on: usize) -> bool
     false
 }
 
-pub(crate) fn set_command_runs_external_code(_runs_external_code: bool) {}
-
 pub(crate) fn command_runs_external_code() -> bool {
     false
 }

@@ -38,6 +38,7 @@ use crate::api::js_bundler::js_bundler::{
 use crate::api::output_file_jsc::OutputFileJsc as _;
 #[cfg(not(bun_no_code_tools))]
 use crate::cli::compile_command::BundlerInputs;
+#[cfg(not(bun_no_code_tools))]
 use crate::cli::content_mapper_process::KillSwitch;
 use crate::node::fs::{self as node_fs, NodeFS, args as fs_args};
 use crate::node::types::{FileSystemFlags, PathLike, PathOrFileDescriptor, StringOrBuffer};
@@ -892,7 +893,7 @@ bun_jsc::jsc_abi_extern! {
 // ─── On the bundle thread ────────────────────────────────────────────────────
 
 /// Stops the content mappers of the build of `completion`, which the bundle thread runs.
-#[cfg_attr(bun_no_code_tools, allow(dead_code))]
+#[cfg(not(bun_no_code_tools))]
 pub(crate) fn kill_switch_of(completion: dispatch::CompletionHandle<'_>) -> KillSwitch {
     bundle_thread::content_mappers(completion.cancelled)
 }

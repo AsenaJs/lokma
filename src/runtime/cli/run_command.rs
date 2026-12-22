@@ -2659,6 +2659,7 @@ impl RunCommand {
                     bun_core::argv().as_slice().get(1..).unwrap_or_default(),
                     0,
                 );
+                #[cfg(not(bun_no_code_tools))]
                 crate::cli::check_command::set_command_runs_external_code(ctx.runs_external_code);
             }
             if no_clear_screen {

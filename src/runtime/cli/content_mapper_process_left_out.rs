@@ -2,14 +2,6 @@
 
 use bun_io::IoEvent;
 
-/// Stops the programs of a type check. There are none.
-#[derive(Clone, Default)]
-pub(crate) struct KillSwitch;
-
-impl KillSwitch {
-    pub(crate) fn stop(&self) {}
-}
-
 /// A running program. The type has no values.
 pub(crate) enum Child {}
 
