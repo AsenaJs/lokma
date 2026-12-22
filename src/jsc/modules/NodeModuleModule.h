@@ -23,14 +23,7 @@ void addNodeModuleConstructorProperties(JSC::VM &vm, Zig::GlobalObject *globalOb
 
 extern "C" JSC::EncodedJSValue Resolver__nodeModulePathsJSValue(const BunString* specifier, JSC::JSGlobalObject*, bool use_dirname);
 extern "C" bool ModuleLoader__isBuiltin(const char* data, size_t len);
-
-struct PathResolveModule {
-  JSArray* paths = nullptr;
-  JSString* filename = nullptr;
-  /// Derive `paths` from `filename` if needed
-  bool pathsArrayLazy = false;
-};
-JSC::JSValue resolveLookupPaths(JSC::JSGlobalObject* globalObject, String request, PathResolveModule parent);
+extern "C" JSC::EncodedJSValue Bun__NodeModule__requireResolvePaths(JSC::JSGlobalObject*, JSC::EncodedJSValue request, JSC::EncodedJSValue filename);
 
 }
 

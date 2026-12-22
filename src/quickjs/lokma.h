@@ -60,6 +60,7 @@ typedef enum LkUnit {
     LK_UNIT_HTTP,
     LK_UNIT_HEAP_SNAPSHOT,
     LK_UNIT_PROCESS_ENV,
+    LK_UNIT_NODE_MODULE,
     LK_UNIT_COUNT,
 } LkUnit;
 

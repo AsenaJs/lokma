@@ -382,6 +382,11 @@ LkValue lk_builtin_module(JSContext *realm, uint32_t id)
     return lk_own(realm, loaded);
 }
 
+LkValue Bun__JSValue__call(JSContext *realm, LkValue function, LkValue this_value, size_t args_len, const LkValue *args)
+{
+    return lk_call(realm, function, this_value, (uint32_t)args_len, args);
+}
+
 static int natives_made;
 
 static LkValue create_native(JSContext *realm)
@@ -390,10 +395,13 @@ static LkValue create_native(JSContext *realm)
     return js("({ default: 'the default', named: 5 })");
 }
 
+#ifndef TEST_MODULE_CONSTRUCTOR
 static LkValue create_module_constructor(JSContext *realm)
 {
     return js("(function Module() {})");
 }
+#define TEST_MODULE_CONSTRUCTOR create_module_constructor
+#endif
 
 static LkValue create_process(JSContext *realm)
 {
@@ -411,7 +419,7 @@ const LkNativeModule lk_native_modules[] = {
     { "node:buffer", create_buffer },
     { "node:process", create_process },
     { "node:native", create_native },
-    { "node:module", create_module_constructor },
+    { "node:module", TEST_MODULE_CONSTRUCTOR },
 };
 const uint32_t lk_native_module_count = countof(lk_native_modules);
 
@@ -1963,6 +1971,7 @@ static void leaves_loads_unfinished_at_exit(void)
     JS_FreeValue(ctx, deliveries[0].resolve[1]);
 }
 
+#ifndef TEST_MODULE_AS_STAND_INS
 RUN_TESTS({ "loads a graph", loads_a_graph },
     { "nothing runs before the jobs", nothing_runs_before_the_jobs },
     { "waits for the transpiler", waits_for_the_transpiler },
@@ -2021,3 +2030,4 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "tells plugins which import is a statement", tells_plugins_which_import_is_a_statement },
     { "loads a file URL with a query", loads_a_file_url_with_a_query },
     { "leaves loads unfinished at exit", leaves_loads_unfinished_at_exit })
+#endif
