@@ -99,6 +99,7 @@ static void holds_no_source_text(void)
 static void refuses_the_bytes_of_another_engine(void)
 {
     Made made = make("/app/other.js", "1 + 1", false);
+    Bun__destroyBytecodeCacheVM();
     CHECK(run(&made) == js("2"));
     ((CompiledHeader *)made.bytes)->engine ^= 1;
     CHECK(run(&made) == LK_EMPTY && threw("SyntaxError"));

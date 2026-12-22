@@ -212,6 +212,12 @@ void CachedBytecode__deref(void *handle)
     free(handle);
 }
 
+/// Rust calls it when a thread that has made bytecode is done. `compiled_make` frees its engine instance before it
+/// returns, so a thread keeps none that could be freed here.
+void Bun__destroyBytecodeCacheVM(void)
+{
+}
+
 static void compiled_throw_damaged(JSContext *ctx)
 {
     JS_ThrowSyntaxError(ctx, "The bytecode of this program is damaged");
