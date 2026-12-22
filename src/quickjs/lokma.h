@@ -90,6 +90,7 @@ typedef struct LkContext {
     JSContext *ctx;
     LkRuntime *runtime;
     void *bun_vm;
+    bool is_retired;
     LkStateSlot states[LK_UNIT_COUNT];
 } LkContext;
 

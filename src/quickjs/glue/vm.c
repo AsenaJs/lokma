@@ -242,13 +242,13 @@ typedef struct VmRuntime {
     size_t extra;
     size_t threshold;
     JSValue kept_targets;
+    const void *listing;
 } VmRuntime;
 
 typedef struct VmRealm {
     JSContext *ctx;
     const void *dom_context;
     bool is_bun;
-    bool is_retired;
     uint32_t serial;
     uint32_t derived_from;
     uint32_t reloads;
@@ -272,26 +272,6 @@ static void vm_runtime_release(JSRuntime *rt, void *opaque)
 
 static const LkStateOps vm_runtime_ops = { .size = sizeof(VmRuntime), .release = vm_runtime_release };
 
-static void vm_drop_jobs_of(JSRuntime *rt, const JSContext *ctx)
-{
-    struct list_head dropped, *el, *next;
-    init_list_head(&dropped);
-    list_for_each_safe(el, next, &rt->job_list) {
-        if (list_entry(el, JSJobEntry, link)->ctx != ctx)
-            continue;
-        list_del(el);
-        list_add_tail(el, &dropped);
-    }
-    while (!list_empty(&dropped)) {
-        JSJobEntry *job = list_entry(dropped.next, JSJobEntry, link);
-        list_del(&job->link);
-        for (int i = 0; i < job->argc; i++)
-            JS_FreeValueRT(rt, job->argv[i]);
-        JS_FreeValueRT(rt, job->async_context);
-        js_free_rt(rt, job);
-    }
-}
-
 static void vm_realm_mark(JSRuntime *rt, void *opaque, JS_MarkFunc *mark)
 {
     VmRealm *realm = opaque;
@@ -307,7 +287,7 @@ static void vm_realm_release(JSRuntime *rt, void *opaque)
     VmRealm *realm = opaque;
     if (!realm->ctx)
         return;
-    vm_drop_jobs_of(rt, realm->ctx);
+    lk_drop_jobs_of(rt, realm->ctx);
     JSValue scope = realm->global_scope;
     realm->global_scope = JS_UNDEFINED;
     JS_FreeValueRT(rt, scope);
@@ -350,13 +330,11 @@ typedef struct VmSlot {
     JSValue value;
 } VmSlot;
 
-/// The lazy properties of an object, which has the class `holder_class` for them. Reading one never changes the shape
-/// of the object: the engine lists the names of an object while it asks for the flags of its lazy properties.
+/// The lazy properties of an object, which has the class `holder_class` for them.
 typedef struct VmHolder {
     JSContext *realm;
     VmSlot *slots;
     uint32_t count;
-    uint32_t making;
     uint16_t *index;
     uint32_t index_bits;
 } VmHolder;
@@ -506,9 +484,7 @@ static int vm_slot_read(JSContext *ctx, VmHolder *holder, JSValueConst object, V
     }
     if (slot->state == VM_SLOT_WAITING) {
         slot->state = VM_SLOT_MAKING;
-        holder->making++;
         JSValue made = vm_make(holder->realm, object, slot->property);
-        holder->making--;
         slot = &holder->slots[position];
         bool is_wanted = slot->state == VM_SLOT_MAKING;
         if (JS_IsException(made)) {
@@ -527,6 +503,23 @@ static int vm_slot_read(JSContext *ctx, VmHolder *holder, JSValueConst object, V
     return 1;
 }
 
+/// The engine counts the names of an object, asks for the lazy ones, asks for the descriptor of each to read its flags,
+/// and copies the names. Whatever runs in between must not change the object. So no value is made as long as the list
+/// that `vm_lazy_names` gave to the engine exists.
+static bool vm_is_listing(JSRuntime *rt)
+{
+    return ((VmRuntime *)lk_runtime_state(rt, LK_UNIT_VM, &vm_runtime_ops))->listing;
+}
+
+static void vm_free_block(void *opaque, void *block)
+{
+    LkRuntime *runtime = lk_thread_runtime;
+    VmRuntime *vm = runtime ? runtime->states[LK_UNIT_VM].state : NULL;
+    if (vm && block && vm->listing == block)
+        vm->listing = NULL;
+    def_malloc_funcs.js_free(opaque, block);
+}
+
 static int vm_lazy_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSValueConst object, JSAtom name)
 {
     VmHolder *holder = vm_holder(ctx->rt, object);
@@ -536,10 +529,12 @@ static int vm_lazy_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSV
     if (!descriptor)
         return true;
     int flags = slot->flags;
-    JSValue value;
-    int found = vm_slot_read(ctx, holder, object, slot, &value);
-    if (found <= 0)
-        return found;
+    JSValue value = JS_UNDEFINED;
+    if (!vm_is_listing(ctx->rt)) {
+        int found = vm_slot_read(ctx, holder, object, slot, &value);
+        if (found <= 0)
+            return found;
+    }
     descriptor->flags = flags;
     descriptor->value = value;
     descriptor->getter = JS_UNDEFINED;
@@ -550,9 +545,11 @@ static int vm_lazy_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSV
 static int vm_lazy_names(JSContext *ctx, JSPropertyEnum **names, uint32_t *length, JSValueConst object)
 {
     VmHolder *holder = vm_holder(ctx->rt, object);
-    JSPropertyEnum *list = js_mallocz(ctx, sizeof(*list) * (holder->count + 1));
+    size_t size = sizeof(JSPropertyEnum) * holder->count;
+    JSPropertyEnum *list = js_mallocz(ctx, size > JS_ARENA_MAX_SMALL_SIZE ? size : JS_ARENA_MAX_SMALL_SIZE + 1);
     if (!list)
         return -1;
+    ((VmRuntime *)lk_runtime_state(ctx->rt, LK_UNIT_VM, &vm_runtime_ops))->listing = container_of(list, JSMallocBlockHeader, user_data);
     uint32_t count = 0;
     for (uint32_t i = 0; i < holder->count; i++)
         if (holder->slots[i].state != VM_SLOT_GONE)
@@ -644,18 +641,6 @@ static int vm_lazy_define(JSContext *ctx, JSValueConst object, JSAtom name, JSVa
             return -1;
         if (!settled)
             return JS_ThrowTypeErrorOrFalse(ctx, flags, "property is not configurable");
-    } else if (holder->making && !(flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))) {
-        if (!JS_VALUE_GET_OBJ(object)->extensible)
-            return JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
-        if (vm_holder_reserve(ctx, holder, 1) < 0)
-            return -1;
-        vm_holder_append(holder, (VmSlot){
-            .name = JS_DupAtom(ctx, name),
-            .state = VM_SLOT_MADE,
-            .flags = flags & JS_PROP_C_W_E,
-            .value = flags & JS_PROP_HAS_VALUE ? js_dup(value) : JS_UNDEFINED,
-        });
-        return true;
     }
     return JS_DefineProperty(ctx, object, name, value, getter, setter, flags | JS_PROP_NO_EXOTIC);
 }
@@ -692,12 +677,12 @@ static int vm_lazy_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValue
         JS_FreeValue(ctx, next);
         return result;
     }
-    if (slot->state == VM_SLOT_LIVE)
-        return vm_live_set(holder->realm, slot->property, value);
     if (!(slot->flags & JS_PROP_WRITABLE))
         return JS_ThrowTypeErrorReadOnly(ctx, flags, name);
     if (JS_VALUE_GET_TAG(receiver) != JS_TAG_OBJECT || JS_VALUE_GET_PTR(receiver) != JS_VALUE_GET_PTR(object))
         return vm_set_on_receiver(ctx, receiver, name, value, flags);
+    if (slot->state == VM_SLOT_LIVE)
+        return vm_live_set(holder->realm, slot->property, value);
     vm_slot_replace(ctx, slot, js_dup(value));
     return true;
 }
@@ -757,6 +742,8 @@ static VmRuntime *vm_runtime(JSRuntime *rt)
         return vm;
     vm->ready = true;
     vm->kept_targets = JS_UNDEFINED;
+    assert(rt->mf.js_free == def_malloc_funcs.js_free);
+    rt->mf.js_free = vm_free_block;
     lk_register_internal_class(lk_runtime_of(rt), &vm->holder_class, &(JSClassDef){
         .class_name = "Object",
         .finalizer = vm_holder_finalizer,
@@ -1145,7 +1132,7 @@ JSContext *lk_realm_default(JSContext *ctx)
 
 bool lk_realm_is_retired(JSContext *ctx)
 {
-    return vm_realm(ctx)->is_retired;
+    return lk_context(ctx)->is_retired;
 }
 
 void lk_realm_derive(JSContext *derived, JSContext *from)
@@ -1512,8 +1499,6 @@ static LkValue vm_console_result(JSContext *ctx)
 
 static LkValue vm_console_message(JSContext *ctx, uint32_t type, uint32_t level, const LkValue *values, size_t count)
 {
-    if (count > VM_CONSOLE_ARGUMENTS)
-        count = VM_CONSOLE_ARGUMENTS;
     if (type == VM_MESSAGE_TABLE && count >= 2 && values[1] != LK_UNDEFINED) {
         JSValue properties = lk_decode(values[1]);
         if (!JS_IsObject(properties) || JS_VALUE_GET_OBJ(properties)->class_id != JS_CLASS_ARRAY) {
@@ -1530,6 +1515,8 @@ static LkValue vm_console_message(JSContext *ctx, uint32_t type, uint32_t level,
         values = printed;
         count = printed_count;
     }
+    if (count > VM_CONSOLE_ARGUMENTS)
+        count = VM_CONSOLE_ARGUMENTS;
     Bun__ConsoleObject__messageWithTypeAndLevel(type, level, ctx, values, count);
     return vm_console_result(ctx);
 }
@@ -2033,7 +2020,8 @@ static bool vm_define_natives(JSContext *ctx)
 #undef O
 #undef C
     };
-    return lk_lazy_define(ctx, lk_decode(lk_builtins_natives(ctx)), natives, countof(natives)) >= 0;
+    LkValue object = lk_builtins_natives(ctx);
+    return object != LK_EMPTY && lk_lazy_define(ctx, lk_decode(object), natives, countof(natives)) >= 0;
 }
 
 static bool vm_define_globals(JSContext *ctx)
@@ -2097,8 +2085,8 @@ JSContext *Zig__GlobalObject__createForTestIsolation(JSContext *old)
 
 static void vm_retire(JSContext *ctx)
 {
-    vm_realm(ctx)->is_retired = true;
-    vm_drop_jobs_of(ctx->rt, ctx);
+    lk_context(ctx)->is_retired = true;
+    lk_drop_jobs_of(ctx->rt, ctx);
 }
 
 void Zig__GlobalObject__retireDerivedRealmsForTestIsolation(JSContext *ctx)

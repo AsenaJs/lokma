@@ -499,16 +499,34 @@ JSRuntime *lk_runtime_create(void *bun_vm)
     return runtime->rt;
 }
 
+static void lk_drop_job(JSRuntime *rt, JSJobEntry *job)
+{
+    list_del(&job->link);
+    for (int i = 0; i < job->argc; i++)
+        JS_FreeValueRT(rt, job->argv[i]);
+    JS_FreeValueRT(rt, job->async_context);
+    js_free_rt(rt, job);
+}
+
+/// Drops the jobs of one realm, or of all of them without `ctx`.
+static void lk_drop_jobs_of(JSRuntime *rt, const JSContext *ctx)
+{
+    struct list_head dropped, *el, *next;
+    init_list_head(&dropped);
+    list_for_each_safe(el, next, &rt->job_list) {
+        if (ctx && list_entry(el, JSJobEntry, link)->ctx != ctx)
+            continue;
+        list_del(el);
+        list_add_tail(el, &dropped);
+    }
+    while (!list_empty(&dropped))
+        lk_drop_job(rt, list_entry(dropped.next, JSJobEntry, link));
+}
+
 static void lk_drop_jobs(JSRuntime *rt)
 {
-    while (!list_empty(&rt->job_list)) {
-        JSJobEntry *job = list_entry(rt->job_list.next, JSJobEntry, link);
-        list_del(&job->link);
-        for (int i = 0; i < job->argc; i++)
-            JS_FreeValueRT(rt, job->argv[i]);
-        JS_FreeValueRT(rt, job->async_context);
-        js_free_rt(rt, job);
-    }
+    while (!list_empty(&rt->job_list))
+        lk_drop_jobs_of(rt, NULL);
 }
 
 static void lk_drop_engine_roots(JSRuntime *rt)
