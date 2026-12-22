@@ -1156,6 +1156,7 @@ struct JSObject {
     uint8_t is_uncatchable_error : 1; /* if true, error is not catchable */
     uint8_t tmp_mark : 1; /* used in JS_WriteObjectRec() */
     uint8_t is_HTMLDDA : 1; /* specific annex B IsHtmlDDA behavior */
+    uint8_t has_immutable_prototype : 1;
     uint16_t class_id; /* see JS_CLASS_x */
     /* byte offsets: 16/24 */
     JSShape *shape; /* prototype and property names + flag */
@@ -4306,12 +4307,13 @@ static JSValue JS_AtomIsNumericIndex1(JSContext *ctx, JSAtom atom)
             if (c == '0' && len == 2)
                 goto minus_zero;
         }
-        /* XXX: should test NaN, but the tests do not check it */
         if (!is_num(c)) {
             /* XXX: String should be normalized, therefore 8-bit only */
             const uint16_t nfinity16[7] = { 'n', 'f', 'i', 'n', 'i', 't', 'y' };
+            const uint16_t nan16[3] = { 'N', 'a', 'N' };
             if (!(c =='I' && (r_end - r) == 8 &&
-                  !memcmp(r + 1, nfinity16, sizeof(nfinity16))))
+                  !memcmp(r + 1, nfinity16, sizeof(nfinity16))) &&
+                !((r_end - r) == 3 && !memcmp(r, nan16, sizeof(nan16))))
                 return JS_UNDEFINED;
         }
     } else {
@@ -4332,7 +4334,8 @@ static JSValue JS_AtomIsNumericIndex1(JSContext *ctx, JSAtom atom)
         }
         if (!is_num(c)) {
             if (!(c =='I' && (r_end - r) == 8 &&
-                  !memcmp(r + 1, "nfinity", 7)))
+                  !memcmp(r + 1, "nfinity", 7)) &&
+                !((r_end - r) == 3 && !memcmp(r, "NaN", 3)))
                 return JS_UNDEFINED;
         }
     }
@@ -6522,6 +6525,7 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
     p->is_uncatchable_error = 0;
     p->tmp_mark = 0;
     p->is_HTMLDDA = 0;
+    p->has_immutable_prototype = 0;
     p->is_prototype = 0;
     p->first_weak_ref = NULL;
     p->u.opaque = NULL;
@@ -9177,9 +9181,9 @@ static int JS_SetPrototypeInternal(JSContext *ctx, JSValueConst obj,
     sh = p->shape;
     if (sh->proto == proto)
         return true;
-    if (p == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT])) {
+    if (p->has_immutable_prototype) {
         if (throw_flag) {
-            JS_ThrowTypeError(ctx, "immutable prototype object 'Object.prototype' cannot have its prototype set");
+            JS_ThrowTypeError(ctx, "Cannot set prototype of immutable prototype object");
             return -1;
         }
         return false;
@@ -10275,6 +10279,9 @@ retry:
         } else {
             const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
             if (em && em->get_own_property) {
+                if (flags_only && em->get_own_property_flags)
+                    return em->get_own_property_flags(ctx, pflags,
+                                                      JS_MKPTR(JS_TAG_OBJECT, p), prop);
                 if (flags_only) {
                     // not worth optimizing, proxy traps are slow anyway
                     JSPropertyDescriptor d;
@@ -11114,6 +11121,10 @@ retry:
                         if (ret < 0)
                             goto fail;
                     typed_array_oob:
+                        if (flags & JS_PROP_NO_ADD) {
+                            JS_ThrowReferenceErrorNotDefined(ctx, prop);
+                            goto fail;
+                        }
                         // [[Set]] (10.4.5.5): evaluate the value only if the
                         // receiver |p| is the typed array |p1|; |p| is NULL if
                         // the receiver is a primitive
@@ -58429,6 +58440,22 @@ static double time_clip(double t) {
         return NAN;
 }
 
+static double utc_from_local_time(JSRuntime *rt, double local)
+{
+    int before, after;
+    double first, second;
+
+    if (!(local >= -8.7e15 && local <= 8.7e15))
+        return NAN;
+    before = getTimezoneOffset(rt, local - 86400000);
+    after = getTimezoneOffset(rt, local + 86400000);
+    first = local + before * 60000.0;
+    if (before == after || getTimezoneOffset(rt, first) == before)
+        return first;
+    second = local + after * 60000.0;
+    return getTimezoneOffset(rt, second) == after ? second : first;
+}
+
 /* The spec mandates the use of 'double' and it specifies the order
    of the operations */
 static double set_date_fields(JSContext *ctx, double fields[minimum_length(7)],
@@ -58484,10 +58511,8 @@ static double set_date_fields(JSContext *ctx, double fields[minimum_length(7)],
         goto out;
 
     /* adjust for local time and clip */
-    if (is_local) {
-        int64_t ti = tv < INT64_MIN ? INT64_MIN : tv >= 0x1p63 ? INT64_MAX : (int64_t)tv;
-        tv += getTimezoneOffset(ctx->rt, ti) * 60000;
-    }
+    if (is_local)
+        tv = utc_from_local_time(ctx->rt, tv);
     d = time_clip(tv);
 out:
     JS_X87_FPCW_RESTORE(fpcw);
@@ -59727,6 +59752,7 @@ static int JS_AddIntrinsicBasicObjects(JSContext *ctx)
                                     countof(js_object_proto_funcs) + 1);
     if (JS_IsException(ctx->class_proto[JS_CLASS_OBJECT]))
         return -1;
+    JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT])->has_immutable_prototype = true;
 
     /* 2 more properties: caller and arguments */
     ctx->function_proto = JS_NewCFunction3(ctx, js_function_proto, "", 0,

@@ -776,7 +776,7 @@ impl BigInt {
 // Children are `PropertyJSON` rows / inline `JsonValue`s in the document's `JsonTape`.
 
 /// A JSON value inside an `ObjectJSON` / `ArrayJSON`. The layout is read
-/// from C++ (`JSONRowsToJS.cpp`).
+/// from C (`src/quickjs/glue/json_rows.c`).
 #[derive(Clone, Copy)]
 #[repr(C, u32)]
 pub enum JsonValue {
@@ -859,7 +859,7 @@ pub struct PropertyJSON {
 }
 
 const _: () = assert!(core::mem::size_of::<PropertyJSON>() == 32);
-// Read from C++ (JSONRowsToJS.cpp), which asserts the same offsets.
+// Read from C (src/quickjs/glue/json_rows.c), which asserts the same layout.
 const _: () = assert!(core::mem::offset_of!(PropertyJSON, key) == 0);
 const _: () = assert!(core::mem::offset_of!(PropertyJSON, key_loc) == 12);
 const _: () = assert!(core::mem::offset_of!(PropertyJSON, value) == 16);

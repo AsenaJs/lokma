@@ -722,6 +722,11 @@ static BunString impl_string(LkStringImpl *impl)
     return (BunString){ .tag = LK_BUN_STRING_IMPL, .impl.wtf = impl };
 }
 
+void JSC__JSPromise__setHandled(LkValue promise)
+{
+    ((JSPromiseData *)JS_GetOpaque(lk_decode(promise), JS_CLASS_PROMISE))->is_handled = true;
+}
+
 bool URL__fromString(void *storage, const BunString *text, const void *base)
 {
     char href[512];
@@ -983,6 +988,11 @@ static void keeps_the_importers_outside_of_a_test(void)
     js("old = undefined");
 }
 
+static bool is_handled(LkValue promise)
+{
+    return ((JSPromiseData *)JS_GetOpaque(lk_decode(promise), JS_CLASS_PROMISE))->is_handled;
+}
+
 static void reports_what_fails(void)
 {
     reset();
@@ -1003,6 +1013,14 @@ static void reports_what_fails(void)
     CHECK(holds("error.message === 'boom' && (first = error, true)"));
     load("/app/throws.js");
     CHECK(holds("error === first && log.join() === 'throws'"));
+    BunString throws = bun("/app/throws.js");
+    LkValue entry_point = JSC__JSModuleLoader__loadAndEvaluateModule(ctx, &throws);
+    CHECK(is_handled(entry_point));
+    entry_point = JSC__JSModuleLoader__resolveAndLoadAndEvaluateModule(ctx, &throws);
+    CHECK(is_handled(entry_point));
+    LkValue imported = JSModuleLoader__import(ctx, &throws);
+    CHECK(!is_handled(imported));
+    jobs();
     js("first = undefined");
     CHECK(JSModuleLoader__import(ctx, &(BunString){ .tag = LK_BUN_STRING_STATIC, .impl.encoded = { (const unsigned char *)"./zzz", 5 } }) == LK_EMPTY);
     CHECK(threw("Error"));

@@ -1,0 +1,81 @@
+#include "harness.h"
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+static void prepare(void)
+{
+    setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1);
+    tzset();
+    js("globalThis.compiles = (pattern, flags) => {"
+       "  try { new RegExp(pattern, flags); return true } catch (error) { if (error.name !== 'SyntaxError') throw error; return false }"
+       "};"
+       "globalThis.show = date => [date.getMonth() + 1, date.getDate(), date.getHours(), date.getMinutes(), date.getTime() / 60000].join();"
+       "undefined");
+}
+
+static void rules_of_a_class_end_with_the_class(void)
+{
+    CHECK(holds("/a-b/v.exec('xa-b').index === 1 && new RegExp('a-b', 'vi').test('A-B')"));
+    CHECK(holds("['a&&b', 'a/b', '::', 'a--b', '-', '~~', '(?<=-)b'].every(text => compiles(text, 'v'))"));
+    CHECK(holds("new RegExp('a&&b', 'v').test('a&&b') && new RegExp('(?<=-)b', 'v').test('-b')"));
+    CHECK(holds("['[a-]', '[-a]', '[^-]', '[(]', '[&&]', '[a|b]', 'a]b', 'a}b', 'a{b', 'a\\\\-b'].every(text => !compiles(text, 'v'))"));
+    CHECK(holds("/[\\-]/v.test('-') && !/[a--b]/v.test('b') && !/[a&&b]/v.test('a')"));
+}
+
+static void groups_that_take_part_together_have_different_names(void)
+{
+    CHECK(holds("['(?<a>x)(?<a>y)', '(?<a>x)(?:b|c)(?<a>y)', '(?:(?<a>x)|b)(?<a>z)', '(?:(?<a>x)|(?<a>y))(?<a>z)', '(?<a>x(?<a>y))',"
+                " '(?<a>x(?:q|(?<a>y)))', '(?<a>(?:q|w)|(?<a>y))', '(?=(?<a>x)|c)(?<a>z)', '(?<!(?<a>x)|c)(?<a>z)', '(x)|(?<a>y)(z|w)(?<a>k)',"
+                " '(?:(?<a>x)|(?<b>y))(?:(?<b>z)|c)'].every(text => !compiles(text, '') && !compiles(text, 'v'))"));
+    CHECK(holds("['(?<a>x)|(?<a>y)', '(?:(?<a>x)|(?<a>y))|(?<a>z)', '(?:b|c)(?<a>x)|(?:d|(?<a>y))',"
+                " '(?:(?<a>x)|(?<b>y)|(?<a>k)(?:1|2))|(?:(?<b>z)|(?<a>c))'].every(text => compiles(text, '') && compiles(text, 'v'))"));
+    CHECK(holds("const twice = /(?:(?<a>x)|(?<a>y))\\k<a>(q)(?<b>r)/.exec('yyqr'); twice.groups.a === 'y' && twice.groups.b === 'r' && twice[3] === 'q'"));
+    CHECK(holds("'zyx'.replace(/(?<a>x)|(?<a>y)/g, '[$<a>]') === 'z[y][x]'"));
+    CHECK(holds("new RegExp('(?<a>x)' + '|b'.repeat(300) + '|(?<a>y)').exec('y').groups.a === 'y'"));
+}
+
+static void local_time_is_right_around_a_change(void)
+{
+    CHECK(holds("show(new Date(2024, 2, 31, 1, 30)) === '3,31,1,30,28530750'"));
+    CHECK(holds("show(new Date(2024, 2, 31, 2, 30)) === '3,31,3,30,28530810'"));
+    CHECK(holds("show(new Date(2024, 2, 31, 3, 30)) === '3,31,3,30,28530810'"));
+    CHECK(holds("show(new Date(2024, 9, 27, 2, 30)) === '10,27,2,30,28833150'"));
+    CHECK(holds("show(new Date(2024, 9, 27, 3, 0)) === '10,27,3,0,28833240'"));
+    CHECK(holds("var date = new Date(2024, 2, 31, 12); date.setHours(0); show(date) === '3,31,0,0,28530660'"));
+    CHECK(holds("date.setHours(3); show(date) === '3,31,3,0,28530780'"));
+    CHECK(holds("date = new Date(2024, 9, 27, 12); date.setHours(1); show(date) === '10,27,1,0,28833060'"));
+    CHECK(holds("date = new Date(Date.UTC(2024, 9, 27, 1, 30)); date.setMinutes(31); show(date) === '10,27,2,31,28833151'"));
+    CHECK(holds("Date.parse('2024-03-31T03:30:00') === 28530810 * 60000 && Date.parse('2024-10-27T02:30:00') === 28833150 * 60000"));
+    CHECK(holds("Number.isNaN(new Date(1e9, 0).getTime()) && Number.isNaN(new Date(275760, 8, 14).getTime())"));
+    js("delete globalThis.date");
+}
+
+static void nan_is_an_index_of_a_typed_array(void)
+{
+    js("globalThis.parent = Object.getPrototypeOf(Uint8Array.prototype); parent.NaN = 'inherited'; parent.NaNa = 'inherited'; globalThis.bytes = new Uint8Array(1)");
+    CHECK(holds("bytes.NaN === undefined && !('NaN' in bytes) && bytes[NaN] === undefined && bytes.NaNa === 'inherited'"));
+    CHECK(holds("bytes.NaN = 1; Reflect.set(bytes, 'NaN', 1) && Object.keys(bytes).join() === '0' && delete bytes.NaN"));
+    CHECK(holds("!Reflect.defineProperty(bytes, 'NaN', { value: 1 }) && !Object.hasOwn(bytes, 'NaN')"));
+    CHECK(holds("bytes['-NaN'] = 1; Object.keys(bytes).join() === '0,-NaN'"));
+    CHECK(holds("bytes['-\\u0416\\u0416'] === undefined && bytes['-N\\u0416'] === undefined && !('-\\u0416\\u0416' in bytes)"));
+    CHECK(holds("({ NaN: 2 })[NaN] === 2 && parent.NaN === 'inherited'"));
+    CHECK(holds("['NaN', 'Infinity'].every(name => {"
+                "  const scope = () => Object.defineProperty(Object.create(bytes), name, { value: 1, configurable: true });"
+                "  const assign = strict => new Function('scope', `with (scope) { (function () { ${strict}; ${name} = (delete scope.${name}, 0) })() }`);"
+                "  try { assign('\"use strict\"')(scope()); return false } catch (error) { if (error.name !== 'ReferenceError') throw error }"
+                "  const sloppy = scope();"
+                "  const bound = Object.hasOwn(sloppy, name);"
+                "  assign('')(sloppy);"
+                "  return bound && !Object.hasOwn(sloppy, name);"
+                "})"));
+    js("delete parent.NaN; delete parent.NaNa; delete globalThis.parent; delete globalThis.bytes");
+}
+
+RUN_TESTS({ "prepare", prepare },
+    { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
+    { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
+    { "local time is right around a change", local_time_is_right_around_a_change },
+    { "nan is an index of a typed array", nan_is_an_index_of_a_typed_array })
