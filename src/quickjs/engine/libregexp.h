@@ -48,7 +48,7 @@ extern "C" {
 #define LRE_RET_BYTECODE_ERROR (-3)
 
 /* trailer length after the group name including the trailing '\0' */
-#define LRE_GROUP_NAME_TRAILER_LEN 2
+#define LRE_GROUP_NAME_TRAILER_LEN 1
 
 uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
                      const char *buf, size_t buf_len, int re_flags,

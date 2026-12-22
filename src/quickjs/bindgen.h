@@ -171,6 +171,8 @@ enum {
     BINDGEN_HAS_CONSTRUCTOR = 1 << 2,
     /// A receiver is a function that is bound to an instance.
     BINDGEN_FOR_BIND = 1 << 3,
+    /// The prototype of the prototype cannot be changed.
+    BINDGEN_IMMUTABLE_PROTOTYPE = 1 << 4,
 };
 
 enum {
@@ -229,7 +231,7 @@ typedef struct BindgenTables {
     const BindgenClass *const *classes;
     uint32_t class_count;
     uint32_t member_name_count;
-    /// Places in src/jsc/bindings/ErrorCode.ts.
+    /// Numbers of `LkErrorCode` in ErrorCode.generated.h. A row of ErrorCode.ts with several classes has one for each.
     uint16_t invalid_arg_type;
     uint16_t out_of_range;
     uint16_t missing_args;

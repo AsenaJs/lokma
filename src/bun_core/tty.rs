@@ -51,8 +51,40 @@ impl State {
 
     #[inline]
     pub fn set_mode(&mut self, fd: c_int, mode: Mode, when: SetAttrWhen) -> c_int {
-        Bun__ttySetMode(fd, mode, self, (when == SetAttrWhen::Drain) as c_int)
+        self.set_mode_number(fd, mode as c_int, when)
     }
+
+    /// As [`set_mode`](Self::set_mode), with the mode as the number that `process.binding("tty_wrap")` is given.
+    ///
+    /// `self` is as large as the state that `Bun__ttySetMode` copies in and out.
+    #[inline]
+    pub fn set_mode_number(&mut self, fd: c_int, mode: c_int, when: SetAttrWhen) -> c_int {
+        let state = core::ptr::from_mut(self).cast::<u8>();
+        unsafe { Bun__ttySetMode(fd, mode, state, (when == SetAttrWhen::Drain) as c_int) }
+    }
+}
+
+/// How many bytes [`set_mode_of_bytes`] needs.
+pub fn state_size() -> usize {
+    Bun__ttyStateSize()
+}
+
+/// [`State::set_mode_number`] on a state that is kept as bytes, of any alignment, which start zeroed.
+/// `None` if there are fewer than [`state_size`] of them, so `Bun__ttySetMode` stays inside the slice.
+pub fn set_mode_of_bytes(
+    fd: c_int,
+    mode: c_int,
+    state: &mut [u8],
+    when: SetAttrWhen,
+) -> Option<c_int> {
+    (state.len() >= state_size()).then(|| unsafe {
+        Bun__ttySetMode(
+            fd,
+            mode,
+            state.as_mut_ptr(),
+            (when == SetAttrWhen::Drain) as c_int,
+        )
+    })
 }
 
 /// RAII guard: sets `fd` to [`Mode::Raw`] on construction and restores
@@ -81,5 +113,6 @@ impl Drop for RawModeGuard {
 }
 
 unsafe extern "C" {
-    safe fn Bun__ttySetMode(fd: c_int, mode: Mode, state: &mut State, drain: c_int) -> c_int;
+    fn Bun__ttySetMode(fd: c_int, mode: c_int, state: *mut u8, drain: c_int) -> c_int;
+    safe fn Bun__ttyStateSize() -> usize;
 }
