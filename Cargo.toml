@@ -60,6 +60,7 @@ members = [
   "src/clap_macros",
   "src/crash_handler",
   "src/cron",
+  "src/crypto",
   "src/csrf",
   "src/css_jsc",
   "src/dns",
