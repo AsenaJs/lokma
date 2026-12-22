@@ -1537,7 +1537,7 @@ static void a_prototype_chain_of_process_without_an_end(void)
        "const endless = new Proxy({}, { getPrototypeOf() { traps++; return endless } }); Object.setPrototypeOf(require('node:process'), endless)");
     file("/app/main.js", ESM, "import * as all from 'node:process'; export { all }");
     load("/app/main.js");
-    CHECK(holds("error instanceof RangeError && error.message === 'Maximum call stack size exceeded' && traps === 40000"));
+    CHECK(holds("error instanceof RangeError && error.message === 'Maximum call stack size exceeded.' && traps === 40000"));
     js("Object.setPrototypeOf(require('node:process'), proto)");
 }
 

@@ -103,7 +103,7 @@ enum {
 
 #define ERROR_DEFAULT_LIMIT 10
 #define ERROR_THROW_LIMIT 100
-#define ERROR_STACK_OVERFLOW_TEXT "Maximum call stack size exceeded"
+#define ERROR_STACK_OVERFLOW_TEXT "Maximum call stack size exceeded."
 #define ERROR_TOO_LONG_TEXT "The error message exceeds the maximum string length"
 #define ERROR_ABORT_TEXT "The operation was aborted"
 
@@ -1760,7 +1760,7 @@ static JSValue error_out_of_memory(JSContext *ctx)
 
 static JSValue error_stack_overflow(JSContext *ctx)
 {
-    return error_of_resource(ctx, ERROR_STACK_OVERFLOW_TEXT ".", ERROR_TYPE_STACK_OVERFLOW);
+    return error_of_resource(ctx, ERROR_STACK_OVERFLOW_TEXT, ERROR_TYPE_STACK_OVERFLOW);
 }
 
 /// The caller throws or rejects with the result, so a text that is too long is replaced.
