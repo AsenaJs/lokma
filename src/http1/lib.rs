@@ -17,7 +17,9 @@ mod error;
 pub mod message;
 pub mod request;
 mod response;
+mod response_head;
 
 pub use chunked::ChunkedDecoder;
 pub use error::{Error, Result};
 pub use response::{HeadOptions, Response, ResponseParser};
+pub use response_head::{AutoFields, BodyFraming, DateLine, ResponseHead, Texts};

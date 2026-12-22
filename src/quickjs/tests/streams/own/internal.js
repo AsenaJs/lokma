@@ -355,6 +355,59 @@
     same(events, [0, "r", 1, 2, 3, 4, 5, 6, 7], "pipeTo() with nothing to abort ends at once");
   }
 
+  for (const type of [undefined, "bytes"]) {
+    const reader = new ReadableStream({
+      type,
+      start(controller) {
+        controller.enqueue(new Uint8Array([1]));
+        controller.enqueue(new Uint8Array([2]));
+      },
+    }).getReader();
+    await turn();
+    let reached = 0;
+    Object.defineProperty(Array.prototype, 0, { set: () => void reached++, configurable: true });
+    const { value } = reader.readMany();
+    delete Array.prototype[0];
+    same(
+      [reached, value.length, value[0]?.[0], value[1]?.[0]],
+      [0, 2, 1, 2],
+      `readMany() of a ${type ?? "default"} stream reaches no setter of the program`,
+    );
+  }
+
+  {
+    let calls = "";
+    const source = new ReadableStream({ cancel: reason => void (calls += `cancel ${reason};`) });
+    const destination = new WritableStream({ abort: reason => void (calls += `abort ${reason};`) });
+    const controller = new AbortController();
+    const piped = source.pipeTo(destination, { signal: controller.signal });
+    await turn();
+    let ended = "not at all";
+    Object.defineProperty(Array.prototype, 0, {
+      set() {
+        throw new Error("a setter of the program was reached");
+      },
+      configurable: true,
+    });
+    controller.abort("stop");
+    piped.then(
+      () => (ended = "fulfilled"),
+      reason => (ended = reason),
+    );
+    for (let i = 0; i < 20; i++) await null;
+    delete Array.prototype[0];
+    same([ended, calls], ["stop", "abort stop;cancel stop;"], "an aborted pipe ends with a setter on arrays");
+  }
+
+  {
+    const values = [new ReadableStream(), new WritableStream(), new TransformStream(), {}];
+    for (const [index, name] of ["readable", "writable", "transform"].entries()) {
+      const brand = load(`internal:webstreams/${name}`)[`${name}Brand`];
+      const known = values.map(value => brand?.of(value) !== undefined);
+      same(known, values.map((_, i) => i === index), `the brand that $inherits of native code asks for, ${name}`);
+    }
+  }
+
   const uncaught = takeUncaughtErrors();
   check(uncaught.length === 0, `nobody handled ${uncaught.map(String)}`);
   print(`${checks} checks`);

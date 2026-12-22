@@ -449,4 +449,11 @@ defineInterface(TransformStreamDefaultController, controllerPrototype, value => 
   return controller && { stream: controller.stream.facade };
 });
 
-export default { TransformStream, TransformStreamDefaultController, Transform, TransformController, identity };
+export default {
+  TransformStream,
+  TransformStreamDefaultController,
+  Transform,
+  TransformController,
+  transformBrand,
+  identity,
+};

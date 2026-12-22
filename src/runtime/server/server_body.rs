@@ -12,6 +12,7 @@ use crate::generated_bindgen::server_body::{
     BunServe__onRejectPlugins, BunServe__onResolvePlugins,
 };
 use crate::node::types::PathLikeExt as _;
+use crate::server::NodeHTTPServerSocket;
 use crate::socket::listener::Connections;
 use crate::webcore::BlobExt;
 use crate::webcore::body::Value as BodyValue;
@@ -46,6 +47,7 @@ use bun_url::URL;
 use bun_uws::{self as uws, WebSocketUpgradeContext};
 use bun_uws_sys as uws_sys;
 use bun_uws_sys::app::WebSocketUpgrade;
+use bun_uws_sys::node_http::NodeHttpConnection;
 use bun_uws_sys::router::{Router, clear_routes, with_router};
 use bun_wyhash::hash;
 
@@ -988,19 +990,10 @@ impl<const SSL: bool> NewServer<SSL> {
             return Ok(());
         }
         {
-            let is_ssl = SSL;
             let global = self.global();
-            let node_socket = jsc::from_js_host_call(&global, || {
-                Bun__getOrCreateNodeHTTPServerSocket(
-                    is_ssl,
-                    socket.as_mut_ptr().cast::<c_void>(),
-                    &global,
-                    self.node_socket_config_ptr(),
-                )
-            })?;
-            if node_socket.is_undefined_or_null() {
+            let Some(node_socket) = self.node_socket_of(socket) else {
                 return Ok(());
-            }
+            };
 
             let error_code_value = JSValue::js_number(error_code as f64);
             let raw_packet_value = ArrayBuffer::create_buffer(&global, raw_packet)?;
@@ -1015,21 +1008,22 @@ impl<const SSL: bool> NewServer<SSL> {
     }
 
     /// node:http: makes the connection's socket handle at TCP accept. node:net's `open` handler emits 'connection'.
-    fn on_accept(&self, socket: *mut c_void) -> JsResult<()> {
+    fn on_accept(&self, socket: &uws::us_socket_t) -> JsResult<()> {
         if self.js_value_for_dispatch().is_none() {
             return Ok(());
         }
-        let global = self.global();
-        let _scope = global.bun_vm().enter_event_loop_scope();
-        jsc::from_js_host_call(&global, || {
-            Bun__getOrCreateNodeHTTPServerSocket(
-                SSL,
-                socket,
-                &global,
-                self.node_socket_config_ptr(),
-            )
-        })?;
+        let _scope = self.global().bun_vm().enter_event_loop_scope();
+        self.node_socket_of(socket);
         Ok(())
+    }
+
+    /// `socket` is a connection that uWS accepted for this server and still owns.
+    fn node_socket_of(&self, socket: &uws::us_socket_t) -> Option<JSValue> {
+        NodeHTTPServerSocket::get_or_create(
+            &self.global(),
+            unsafe { NodeHttpConnection::new(SSL, socket) },
+            &self.node_socket_config,
+        )
     }
 }
 
@@ -2299,7 +2293,7 @@ impl<const SSL: bool> NewServer<SSL> {
             let filter = |this: &Self, socket: *mut uws_sys::us_socket_t, event| {
                 // `2` is the accept, before a TLS handshake. Plain TCP waits for `1`: uWS counts the connection as idle from there, so a listener's `server.close()` closes it.
                 if event == if SSL { 2 } else { 1 } {
-                    crate::dispatch::fold(this.on_accept(socket.cast::<c_void>()));
+                    crate::dispatch::fold(this.on_accept(unsafe { &*socket }));
                 }
             };
             // SAFETY: the app is a field of the server, which is dropped as described in `set_routes`. Only this
@@ -2318,40 +2312,6 @@ impl<const SSL: bool> NewServer<SSL> {
         Ok(())
     }
 
-    /// Read while a connection's handle is made, and not kept. Null before `set_node_socket_handlers`.
-    fn node_socket_config_ptr(&self) -> *const c_void {
-        self.node_socket_config
-            .get()
-            .as_deref()
-            .map_or(core::ptr::null(), |config| {
-                core::ptr::from_ref(config).cast()
-            })
-    }
-
     // `js_gc_route_list_set` lives on the unbounded
     // `impl NewServer` in mod.rs; do not redefine them here.
-}
-
-// ─── Externs ─────────────────────────────────────────────────────────────────
-// C++-implemented (bindings/BunServer.cpp). Declared here (not `bun_jsc`)
-// because the signatures name `bun_runtime` types (`NodeHTTPResponse`,
-// `uws::Request`) — moving them down would create a forward dependency.
-// Pointee types lack #[repr(C)] but are only passed by pointer.
-#[allow(improper_ctypes)]
-unsafe extern "C" {
-    // NodeHTTPServer__onRequest_{http,https} live in `mod.rs::ffi` (sole user
-    // is `on_node_http_request`); duplicate decls here caused
-    // clashing_extern_declarations.
-
-    // `&JSGlobalObject` encodes non-null/aligned; `socket` is the opaque live
-    // `uws::Socket*` handed to `on_client_error_callback` /
-    // `on_accept` by the uws dispatcher. Returns the
-    // JSNodeHTTPServerSocket already attached to the raw socket, creating one
-    // if the connection has not produced a parsed request yet.
-    safe fn Bun__getOrCreateNodeHTTPServerSocket(
-        is_ssl: bool,
-        socket: *mut c_void,
-        global: &JSGlobalObject,
-        socket_handlers: *const c_void,
-    ) -> JSValue;
 }

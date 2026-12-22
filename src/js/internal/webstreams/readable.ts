@@ -628,7 +628,7 @@ class DefaultController implements ReadableController, QueueWithSizes {
 
   drainInto(chunks: unknown[]): number {
     const { queue, queueTotalSize: size } = this;
-    while (queue.length > 0) $arrayPush(chunks, queue.shift().value);
+    while (queue.length > 0) $putByValDirect(chunks, chunks.length, queue.shift().value);
     resetQueue(this);
     afterDrain(this, size);
     return size;

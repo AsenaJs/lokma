@@ -827,6 +827,11 @@ PropertyNames *JSC__JSObject__ownEnumerableNames(LkValue object, JSContext *ctx,
     return property_names(ctx, object, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY, skips_indices);
 }
 
+PropertyNames *JSC__JSObject__ownEnumerableKeys(LkValue object, JSContext *ctx, bool only_non_index)
+{
+    return property_names(ctx, object, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK | JS_GPN_ENUM_ONLY, only_non_index);
+}
+
 PropertySlice JSC__PropertyNameArray__names(const PropertyNames *names)
 {
     return (PropertySlice){ names->names, names->length };
@@ -873,6 +878,14 @@ LkValue JSC__JSObject__getOwnDataByBuiltinName(LkValue object, JSContext *ctx, u
     LkValue result = descriptor.flags & JS_PROP_GETSET ? LK_EMPTY : lk_own(ctx, js_dup(descriptor.value));
     js_free_desc(ctx, &descriptor);
     return result;
+}
+
+LkValue JSC__JSObject__getByIdentifier(LkValue object, JSContext *ctx, LkStringImpl *const *name)
+{
+    JSAtom atom = property_atom_of_impl(ctx, *name);
+    if (atom == JS_ATOM_NULL)
+        return LK_EMPTY;
+    return property_get_and_free(ctx, object, atom);
 }
 
 LkValue JSC__JSObject__getDirectByIdentifier(LkValue object, JSContext *ctx, LkStringImpl *const *name)

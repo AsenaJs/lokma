@@ -66,13 +66,24 @@ void Bun__NativePromiseContext__destroy(void *native, uint8_t tag)
     abort();
 }
 
+static void drop_exception(void)
+{
+    JS_FreeValue(ctx, JS_GetException(ctx));
+}
+
 static void print_error(const char *what)
 {
     JSValue error = JS_GetException(ctx);
     const char *text = JS_ToCString(ctx, error);
+    if (!text)
+        drop_exception();
     JSValue stack = JS_IsObject(error) ? JS_GetPropertyStr(ctx, error, "stack") : JS_UNDEFINED;
-    const char *trace = JS_ToCString(ctx, stack);
-    fprintf(stderr, "%s: %s\n%s\n", what, text ? text : "?", trace ? trace : "");
+    if (JS_IsException(stack))
+        drop_exception();
+    const char *trace = JS_IsException(stack) ? NULL : JS_ToCString(ctx, stack);
+    if (!trace && !JS_IsException(stack))
+        drop_exception();
+    fprintf(stderr, "%s: %s\n%s\n", what, text ? text : "(the error has no text)", trace ? trace : "(no stack)");
     JS_FreeCString(ctx, trace);
     JS_FreeCString(ctx, text);
     JS_FreeValue(ctx, stack);
@@ -426,8 +437,12 @@ static void report_uncaught(void)
 }
 
 #define G(name, function) JS_SetPropertyStr(ctx, ctx->global_obj, name, JS_NewCFunction(ctx, function, name, 1))
-#define X(name) \
-    static JSValue define_##name(void) { return lk_dup(get##name##Constructor(ctx)); }
+#define X(name)                                                    \
+    static JSValue define_##name(void)                             \
+    {                                                              \
+        LkValue constructor = get##name##Constructor(ctx);         \
+        return constructor == LK_EMPTY ? JS_EXCEPTION : lk_dup(constructor); \
+    }
 #define STREAM_CLASSES(X)              \
     X(ByteLengthQueuingStrategy)       \
     X(CountQueuingStrategy)            \
@@ -469,9 +484,13 @@ int main(int argc, char **argv)
     standins = run_file(argv[1]);
     JS_SetPropertyStr(ctx, ctx->global_obj, "standins", js_dup(standins));
     JS_FreeValue(ctx, run_file(argv[2]));
-#define X(name)                                                                                               \
-    if (JS_DefinePropertyValueStr(ctx, ctx->global_obj, #name, define_##name(), JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE) < 0) \
-        print_error(#name);
+#define X(name)                                                                                                    \
+    if (!failures) {                                                                                               \
+        JSValue constructor = define_##name();                                                                     \
+        if (JS_IsException(constructor)                                                                            \
+            || JS_DefinePropertyValueStr(ctx, ctx->global_obj, #name, constructor, JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE) < 0) \
+            print_error(#name);                                                                                    \
+    }
     STREAM_CLASSES(X)
 #undef X
     for (int i = 3; i < argc && !failures; i++) {

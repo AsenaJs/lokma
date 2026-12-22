@@ -171,7 +171,14 @@ impl<const SSL: bool> App<SSL> {
     }
 
     pub fn set_using_custom_expect_handler(&self, value: bool) {
-        c::NodeHTTP_setUsingCustomExpectHandler(&self.as_any(), value)
+        c::uws_app_set_using_custom_expect_handler(&self.as_any(), value)
+    }
+
+    /// Makes the app one of a `node:http` server.
+    ///
+    /// SAFETY: a first call comes before the app listens. The socket data of every connection is of the type that `hooks` are for.
+    pub unsafe fn enable_node_http(&self, hooks: &'static crate::node_http::NodeHttpSocketHooks) {
+        unsafe { c::uws_app_enable_node_http(&self.as_any(), hooks) }
     }
 
     /// With `own_client_auth`, a connection that names `hostname_pattern` adds `ctx`'s verify mode to the app's.
@@ -458,7 +465,11 @@ mod c {
             max_request_body_size: u64,
         );
         pub(super) safe fn uws_app_set_max_headers_count(app: &AnyApp<'_>, max_headers_count: u32);
-        pub(super) safe fn NodeHTTP_setUsingCustomExpectHandler(app: &AnyApp<'_>, value: bool);
+        pub(super) safe fn uws_app_set_using_custom_expect_handler(app: &AnyApp<'_>, value: bool);
+        pub(super) fn uws_app_enable_node_http(
+            app: &AnyApp<'_>,
+            hooks: &'static crate::node_http::NodeHttpSocketHooks,
+        );
         pub(super) safe fn uws_app_route(
             app: &AnyRouter<'_>,
             kind: RouteKind,

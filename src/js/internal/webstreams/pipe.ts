@@ -21,8 +21,8 @@ export interface PipeOptions {
 
 /** Between "shutdown" and "finalize". */
 interface Shutdown {
-  /** Nothing: there is no action to wait for. */
-  readonly action: (() => Promise<unknown>) | undefined;
+  /** Nothing: there is no action to wait for. An action that gives nothing ends the pipe by itself. */
+  readonly action: (() => Promise<unknown> | void) | undefined;
   /** Whether the pipe fails with `error`, which can be `undefined`. */
   readonly hasError: boolean;
   readonly error: unknown;
@@ -126,31 +126,30 @@ class Pipe {
     this.#shutDown(action, true, reason);
   }
 
-  /** Starts both, then waits for both. The first error ends the pipe. */
-  #abortBoth(reason: unknown): Promise<unknown> {
+  /**
+   * Starts both, then waits for both: the last one that succeeds ends the pipe with `reason`, the first one that fails
+   * ends it with its own error.
+   */
+  #abortBoth(reason: unknown): void {
     const { preventAbort, preventCancel } = this.#options;
-    const result = $newPromise();
-    const actions: Promise<unknown>[] = [];
+    const { destination, source } = this;
+    let aborted: Promise<unknown> | undefined;
+    let cancelled: Promise<unknown> | undefined;
     if (!preventAbort) {
-      const { destination } = this;
-      $arrayPush(
-        actions,
-        destination.state === "writable" ? abortStream(destination, reason) : resolvedWith(undefined),
-      );
+      aborted = destination.state === "writable" ? abortStream(destination, reason) : resolvedWith(undefined);
     }
     if (!preventCancel) {
-      const { source } = this;
-      $arrayPush(actions, source.state === "readable" ? cancelStream(source, reason) : resolvedWith(undefined));
+      cancelled = source.state === "readable" ? cancelStream(source, reason) : resolvedWith(undefined);
     }
-    let left = actions.length;
+    let left = +!preventAbort + +!preventCancel;
     const didEnd = () => {
-      if (--left === 0) $resolvePromise(result, undefined);
+      if (--left === 0) this.#finish(true, reason);
     };
     const didFail = (error: unknown) => {
-      if (isPending(result)) $rejectPromise(result, error);
+      if (!this.#isFinished) this.#finish(true, error);
     };
-    for (let i = 0; i < actions.length; i++) react(actions[i]!, didEnd, didFail);
-    return result;
+    if (aborted !== undefined) react(aborted, didEnd, didFail);
+    if (cancelled !== undefined) react(cancelled, didEnd, didFail);
   }
 
   /** "Shutdown", and "shutdown with an action". Only the first counts. */
@@ -187,8 +186,10 @@ class Pipe {
       this.#finish(hasError, error);
       return;
     }
+    const pending = action();
+    if (pending === undefined) return;
     react(
-      action(),
+      pending,
       () => this.#finish(hasError, error),
       failure => this.#finish(true, failure),
     );

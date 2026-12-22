@@ -38,7 +38,7 @@ use bun_uws::{self as uws, SocketOwner, SocketOwnerRef, SocketWithOwner, TlsRole
 use bun_uws_sys::udp::SocketBuffer;
 
 /// The `recv()` failure or `SO_ERROR` that uSockets closed the socket with (`> 2`, see `on_close`).
-fn read_error_from_close_code(code: c_int) -> sys::Error {
+pub(crate) fn read_error_from_close_code(code: c_int) -> sys::Error {
     let errno = uws::SocketGroup::errno(code);
     // libuv reports WSAECONNABORTED as ECONNRESET on the read path (uv__process_tcp_read_req).
     #[cfg(windows)]
@@ -90,15 +90,6 @@ fn send_errno(send_error: c_int) -> sys::SystemErrno {
         return sys::SystemErrno::ECONNRESET;
     }
     uws::SocketGroup::errno(send_error).unwrap_or(sys::SystemErrno::ECONNRESET)
-}
-
-/// `read_error_from_close_code` for C++: the `closeError` getter of `JSNodeHTTPServerSocket`.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn Bun__socketReadErrorFromCloseCode(
-    global: &JSGlobalObject,
-    code: c_int,
-) -> JSValue {
-    <sys::Error as jsc::SysErrorJsc>::to_js(&read_error_from_close_code(code), global)
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -3595,7 +3586,7 @@ bitflags::bitflags! {
         const SENDING_QUEUE        = 1 << 17;
         /// node:net's `fdIsWriteOnly`: `do_connect` gives the descriptor to an `FdPipe`, not to uSockets.
         const WRITE_ONLY_FD        = 1 << 18;
-        /// C++ points at this socket for a node:http connection, or for the `ws` WebSocket made of it, until `Bun__NodeHTTPSocket__onClose`. The ext of the `us_socket_t` is uWS's.
+        /// A `SocketHandleRef` points at this socket for a node:http connection, or for the `ws` WebSocket made of it, until `SocketHandleRef::on_close`. The ext of the `us_socket_t` is uWS's.
         const HELD_BY_SERVER       = 1 << 19;
         /// TCP_NODELAY is known to be on, so asking for it again costs no syscall. node:net asks for each connection of an http.Server, and the accept has set it.
         const NO_DELAY = 1 << 30;
@@ -3945,12 +3936,6 @@ pub(crate) fn create_socket_pair(cx: &mut JsScope<'_>) -> JsResult<[c_int; 2]> {
     }
 }
 
-unsafe extern "C" {
-    /// The socket of a `WebSocket` or of a node:http server socket's native handle. Null for
-    /// anything else, and for one that isn't connected.
-    safe fn Bun__usSocketForTesting(value: JSValue) -> *mut uws::us_socket_t;
-}
-
 /// `setSocketOptions(socket, 1 | 2, size)` of `bun:internal-for-testing`: SO_SNDBUF (1) or
 /// SO_RCVBUF (2).
 pub(crate) fn set_socket_options(
@@ -3966,9 +3951,8 @@ pub(crate) fn set_socket_options(
         AnySocket::Tls(socket) => socket.socket.get().socket.get().map(as_ptr),
         AnySocket::ServerWebSocket(websocket) => websocket.us_socket(),
         AnySocket::WebSocket(websocket) => websocket.us_socket(),
-        AnySocket::Other(other) => {
-            NonNull::new(Bun__usSocketForTesting(other.to_js())).map(NonNull::as_ptr)
-        }
+        AnySocket::NodeHttp(socket) => socket.us_socket(),
+        AnySocket::Other(_) => None,
     };
     let Some(socket) = socket else {
         return Err(global.throw(format_args!("Expected a connected socket")));
