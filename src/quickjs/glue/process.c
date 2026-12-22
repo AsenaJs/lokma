@@ -94,6 +94,9 @@ size_t Bun__ramSize(void);
 extern const char *Bun__version;
 extern const char *Bun__version_sha;
 extern const char *Bun__githubURL;
+extern const char *Bun__reported_node_version;
+extern const char *Bun__reported_node_abi_version;
+extern const char *Bun__reported_node_v8_version;
 const char *Bun__sqlite3_version(void);
 const char *Bun__typescript_version(void);
 extern int32_t bun_stdio_tty[3];
@@ -536,7 +539,7 @@ static LkValue process_versions(JSContext *ctx)
     char node_api[8];
     snprintf(node_api, sizeof(node_api), "%d", PROCESS_NODE_API_VERSION);
     const ProcessField fields[] = {
-        PROCESS_TEXT("node", REPORTED_NODEJS_VERSION),
+        PROCESS_TEXT("node", Bun__reported_node_version),
         PROCESS_TEXT("bun", Bun__version + 1),
 #ifdef BUN_VERSION_BORINGSSL
         PROCESS_TEXT("boringssl", BUN_VERSION_BORINGSSL),
@@ -556,19 +559,20 @@ static LkValue process_versions(JSContext *ctx)
         PROCESS_TEXT("ares", "1.34.9"),
         PROCESS_TEXT("usockets", Bun__version_sha),
         PROCESS_TEXT("zstd", "1.5.7"),
-        PROCESS_TEXT("v8", REPORTED_NODEJS_V8_VERSION),
+        PROCESS_TEXT("v8", Bun__reported_node_v8_version),
         PROCESS_TEXT("uv", process_libuv_version),
         PROCESS_TEXT("napi", node_api),
         PROCESS_TEXT("sqlite", Bun__sqlite3_version()),
         PROCESS_TEXT("typescript", Bun__typescript_version()),
-        PROCESS_TEXT("modules", PROCESS_STRINGIFY(REPORTED_NODEJS_ABI_VERSION)),
+        PROCESS_TEXT("modules", Bun__reported_node_abi_version),
     };
     return lk_own(ctx, process_object_of(ctx, fields, countof(fields)));
 }
 
 static LkValue process_release(JSContext *ctx)
 {
-    static const char headers[] = "https://nodejs.org/download/release/v" REPORTED_NODEJS_VERSION "/node-v" REPORTED_NODEJS_VERSION "-headers.tar.gz";
+    char headers[128];
+    snprintf(headers, sizeof(headers), "https://nodejs.org/download/release/v%s/node-v%s-headers.tar.gz", Bun__reported_node_version, Bun__reported_node_version);
     const ProcessField fields[] = {
         PROCESS_TEXT("name", "node"),
         PROCESS_TEXT("sourceUrl", Bun__githubURL),
@@ -604,12 +608,12 @@ static LkValue process_features(JSContext *ctx)
 /// node-gyp hands `variables` to gyp, which fails on a variable that it lacks.
 static LkValue process_config(JSContext *ctx)
 {
-    static const ProcessField variables[] = {
+    const ProcessField variables[] = {
         PROCESS_NUMBER("v8_enable_i18n_support", 1),
         PROCESS_BOOLEAN("enable_lto", false),
         PROCESS_BOOLEAN("enable_thin_lto", false),
         PROCESS_TEXT("lto_jobs", ""),
-        PROCESS_NUMBER("node_module_version", REPORTED_NODEJS_ABI_VERSION),
+        PROCESS_NUMBER("node_module_version", atoi(Bun__reported_node_abi_version)),
         PROCESS_NUMBER("napi_build_version", PROCESS_NODE_API_VERSION),
         PROCESS_EMPTY_ARRAY("node_builtin_shareable_builtins"),
         PROCESS_TEXT("node_byteorder", "little"),
@@ -882,7 +886,7 @@ static JSValue process_report_header(JSContext *ctx)
         PROCESS_TEXT("cwd", directory),
     };
     const ProcessField second[] = {
-        PROCESS_TEXT("nodejsVersion", REPORTED_NODEJS_VERSION),
+        PROCESS_TEXT("nodejsVersion", Bun__reported_node_version),
         PROCESS_NUMBER("wordSize", 64),
         PROCESS_TEXT("arch", process_arch),
         PROCESS_TEXT("platform", process_platform),
@@ -1209,7 +1213,9 @@ static LkValue process_pid(JSContext *ctx)
 
 static LkValue process_version(JSContext *ctx)
 {
-    return process_text(ctx, "v" REPORTED_NODEJS_VERSION);
+    char version[32];
+    snprintf(version, sizeof(version), "v%s", Bun__reported_node_version);
+    return process_text(ctx, version);
 }
 
 static LkValue process_revision(JSContext *ctx)
@@ -1468,12 +1474,12 @@ static LkValue process_binding_named(JSContext *ctx, const char *name)
         return process_require(ctx, process_text(ctx, "node:util/types"));
     for (size_t i = 0; i < countof(process_missing_bindings); i++) {
         if (!strcmp(name, process_missing_bindings[i])) {
-            JS_ThrowPlainError(ctx, "process.binding(\"%s\") is not implemented in Bun. If that breaks something, please file an issue and include a reproducible code sample.", name);
+            JS_ThrowPlainError(ctx, "process.binding(\"%s" "\") is not implemented in Bun. If that breaks something, please file an issue and include a reproducible code sample.", name);
             return LK_EMPTY;
         }
     }
     if (!strcmp(name, "stream_wrap"))
-        JS_ThrowPlainError(ctx, "process.binding(\"stream_wrap\") is not implemented in Bun. Track the status & thumbs up the issue: https://github.com/oven-sh/bun/issues/4957");
+        JS_ThrowPlainError(ctx, "process.binding(\"stream_wrap" "\") is not implemented in Bun. Track the status & thumbs up the issue: https://github.com/oven-sh/bun/issues/" "4957");
     else
         JS_ThrowPlainError(ctx, "No such module: %s", name);
     return LK_EMPTY;

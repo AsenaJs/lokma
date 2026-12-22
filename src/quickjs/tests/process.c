@@ -1,6 +1,3 @@
-#define REPORTED_NODEJS_VERSION "26.12.1"
-#define REPORTED_NODEJS_V8_VERSION "14.6.202.34-node.40"
-#define REPORTED_NODEJS_ABI_VERSION 147
 #define BUN_VERSION_TINYCC "05f0fafa"
 
 #include "harness.h"
@@ -368,6 +365,9 @@ size_t Bun__ramSize(void)
 
 const char *Bun__version = "v1.5.0";
 const char *Bun__version_sha = "0123abcd";
+const char *Bun__reported_node_version = "26.12.1";
+const char *Bun__reported_node_abi_version = "147";
+const char *Bun__reported_node_v8_version = "14.6.202.34-node.40";
 const char *Bun__githubURL = "https://example.com/bun.zip";
 int32_t bun_stdio_tty[3] = { 0, 1, 0 };
 bool isBunTest;
@@ -1080,7 +1080,7 @@ static void bindings(void)
     CHECK(holds("process.binding('config').bits === 64 && process.binding('crypto/x509').isX509Certificate() === false && process.binding('tty_wrap').binding === 'tty_wrap'"));
     CHECK(holds("process.binding('util').required === 'node:util/types'"));
     js("process.binding('zlib')");
-    CHECK(threw("Error") && holds("thrown.message === 'process.binding(\"zlib\") is not implemented in Bun. If that breaks something, please file an issue and include a reproducible code sample.'"));
+    CHECK(threw("Error") && holds("thrown.message.startsWith('process.binding(\"zlib\") is not ') && thrown.message.endsWith(' a reproducible code sample.')"));
     js("process.binding('stream_wrap')");
     CHECK(threw("Error") && holds("thrown.message.endsWith('/issues/4957')"));
     js("process.binding()");

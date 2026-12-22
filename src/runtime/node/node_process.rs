@@ -159,6 +159,11 @@ const VERSION_Z: &str = const_format::concatcp!("v", Global::package_json_versio
 const VERSION_WITH_SHA_Z: &str =
     const_format::concatcp!("v", Global::package_json_version_with_sha, "\0");
 const VERSION_SHA_Z: &str = const_format::concatcp!(Environment::GIT_SHA, "\0");
+const NODE_VERSION_Z: &str = const_format::concatcp!(Environment::REPORTED_NODEJS_VERSION, "\0");
+const NODE_ABI_VERSION_Z: &str =
+    const_format::concatcp!(Environment::REPORTED_NODEJS_ABI_VERSION, "\0");
+const NODE_V8_VERSION_Z: &str =
+    const_format::concatcp!(Environment::REPORTED_NODEJS_V8_VERSION, "\0");
 
 // Each is a `const char*` to C++: a reference to an array is one pointer wide.
 #[unsafe(no_mangle)]
@@ -168,6 +173,15 @@ static Bun__version_with_sha: &[u8; VERSION_WITH_SHA_Z.len()] =
     VERSION_WITH_SHA_Z.as_bytes().as_array().unwrap();
 #[unsafe(no_mangle)]
 static Bun__version_sha: &[u8; VERSION_SHA_Z.len()] = VERSION_SHA_Z.as_bytes().as_array().unwrap();
+#[unsafe(no_mangle)]
+static Bun__reported_node_version: &[u8; NODE_VERSION_Z.len()] =
+    NODE_VERSION_Z.as_bytes().as_array().unwrap();
+#[unsafe(no_mangle)]
+static Bun__reported_node_abi_version: &[u8; NODE_ABI_VERSION_Z.len()] =
+    NODE_ABI_VERSION_Z.as_bytes().as_array().unwrap();
+#[unsafe(no_mangle)]
+static Bun__reported_node_v8_version: &[u8; NODE_V8_VERSION_Z.len()] =
+    NODE_V8_VERSION_Z.as_bytes().as_array().unwrap();
 
 mod _impl {
     use bun_core::env_var;

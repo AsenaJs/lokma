@@ -39,9 +39,6 @@ export const quickjs: Dependency = {
     headers: { "units.h": includesOfUnits(cfg) },
     defines: {
       _GNU_SOURCE: true,
-      REPORTED_NODEJS_VERSION: cfg.nodejsVersion,
-      REPORTED_NODEJS_ABI_VERSION: Number(cfg.nodejsAbiVersion),
-      REPORTED_NODEJS_V8_VERSION: cfg.nodejsV8Version,
       ...versionsOfDependencies(cfg),
       ...(cfg.debug ? { BUN_DEBUG: 1 } : {}),
       ...(cfg.windows ? { WIN32_LEAN_AND_MEAN: true, _WIN32_WINNT: 0x0601 } : {}),
