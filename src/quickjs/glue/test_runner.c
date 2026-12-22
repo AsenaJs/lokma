@@ -517,7 +517,8 @@ static JSValue test_runner_declared_class_name(JSContext *ctx, const JSFunctionB
     return lk_new_utf8(ctx, code->source + start, end - start);
 }
 
-/// The name that a function shows in an inspector: `displayName`, or the one that it was declared with. Undefined without one.
+/// The name that a function shows in an inspector: `displayName`, or the one that it was declared with. A static member `name`,
+/// which is enumerable, is not that. Undefined without one.
 static JSValue test_runner_function_name(JSContext *ctx, JSObject *function)
 {
     JSValue name = JS_UNDEFINED;
@@ -535,6 +536,10 @@ static JSValue test_runner_function_name(JSContext *ctx, JSObject *function)
     name = test_runner_declared_class_name(ctx, code);
     if (!JS_IsUndefined(name))
         return name;
+    JSProperty *property;
+    const JSShapeProperty *shape = find_own_property(&property, function, JS_ATOM_name);
+    if (!shape || (shape->flags & JS_PROP_ENUMERABLE))
+        return JS_UNDEFINED;
     test_runner_peek_own(ctx, function, JS_ATOM_name, &name);
     if (test_runner_is_text(name))
         return name;
