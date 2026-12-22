@@ -332,7 +332,7 @@ extern "C" int32_t open_as_nonblocking_tty(int32_t fd, int32_t mode)
 #if !OS(WINDOWS)
 extern "C" int Bun__callWithoutThreadSuspension(int (*function)(void*), void* context)
 {
-#if OS(LINUX)
+#if OS(LINUX) && !defined(LOKMA_QUICKJS)
     WTF::ThreadSuspendLocker suspendLocker;
 #endif
     return function(context);
