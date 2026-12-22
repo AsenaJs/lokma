@@ -54,6 +54,11 @@ BunString URL__getFileURLString(const BunString *path)
     return result;
 }
 
+LkValue lk_heap_snapshot(JSContext *realm, LkCallFrame *frame)
+{
+    return js("'snapshot'");
+}
+
 static int collections, weak_refs_released;
 static JSContext *drained;
 static bool draining_stops;
@@ -185,8 +190,8 @@ static void nothing_was_compiled_ahead_of_time(void)
 static void gives_what_the_engine_can_answer(void)
 {
     give("jsc", lk_native_module_BunJSC(ctx));
-    CHECK(holds("Object.keys(jsc).length === 14 && Object.entries(jsc).every(([name, f]) => f.name === name && f.length === 1)"));
-    CHECK(holds("jsc.serialize() === 'serialized' && jsc.deserialize() === 'deserialized'"));
+    CHECK(holds("Object.keys(jsc).length === 15 && Object.entries(jsc).every(([name, f]) => f.name === name && f.length === 1)"));
+    CHECK(holds("jsc.serialize() === 'serialized' && jsc.deserialize() === 'deserialized' && jsc.generateHeapSnapshotForDebugging() === 'snapshot'"));
     CHECK(holds("jsc.percentAvailableMemoryInUse() === null && jsc.heapSize() === 100"));
     CHECK(holds("jsc.gcAndSweep() === 101 && jsc.fullGC() === 102 && jsc.edenGC() === 103"));
     CHECK(holds("jsc.releaseWeakRefs() === undefined") && weak_refs_released == 1);

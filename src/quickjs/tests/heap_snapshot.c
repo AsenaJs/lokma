@@ -1,0 +1,114 @@
+#include "harness.h"
+#include "../glue/heap_snapshot.c"
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+static LkValue strong;
+static size_t strong_count;
+
+LkValue *lk_strong_values(JSRuntime *engine, size_t *count)
+{
+    LkValue *values = malloc(2 * sizeof(LkValue));
+    values[0] = strong;
+    values[1] = LK_TRUE;
+    *count = strong_count;
+    return values;
+}
+
+size_t JSC__VM__runGC(JSRuntime *engine, bool sync)
+{
+    JS_RunGC(engine);
+    return 0;
+}
+
+static const char *const reader =
+    "globalThis.read = () => {"
+    "  const s = globalThis.shot = snapshot(), className = new Map, label = new Map, out = new Map, from = new Map, reason = new Map;"
+    "  for (let i = 0; i < s.nodes.length; i += 7) className.set(s.nodes[i], s.nodeClassNames[s.nodes[i + 2]]), label.set(s.nodes[i], s.labels[s.nodes[i + 4]]);"
+    "  for (let i = 0; i < s.edges.length; i += 4) out.has(s.edges[i]) ? out.get(s.edges[i]).push(s.edges[i + 1]) : out.set(s.edges[i], [s.edges[i + 1]]);"
+    "  for (let i = 0; i < s.roots.length; i += 3) reason.set(s.roots[i], s.labels[s.roots[i + 1]]);"
+    "  const queue = [...reason.keys()], reached = new Set(queue);"
+    "  for (const id of queue) for (const next of out.get(id) ?? []) if (!reached.has(next)) reached.add(next), queue.push(next);"
+    "  const of = name => [...className].filter(([, n]) => n === name).map(([id]) => id);"
+    "  return { className, label, out, reason, reached, of };"
+    "}";
+
+static void install(void)
+{
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "snapshot", lk_new_host_function(ctx, "snapshot", 1, lk_heap_snapshot, false));
+    JS_FreeValue(ctx, global);
+    js(reader);
+}
+
+static void has_the_form_of_javascriptcore(void)
+{
+    install();
+    js("globalThis.heap = read()");
+    CHECK(holds("Object.keys(shot).join() === 'version,type,nodes,nodeClassNames,edges,edgeTypes,edgeNames,roots,labels'"));
+    CHECK(holds("shot.version === 3 && shot.type === 'GCDebugging' && shot.edgeTypes.join() === 'Internal'"));
+    CHECK(holds("shot.nodes.length % 7 === 0 && shot.edges.length % 4 === 0 && shot.roots.length % 3 === 0"));
+    CHECK(holds("shot.nodes.slice(0, 7).join() === '0,0,0,0,0,0x0,0x0' && heap.className.get(0) === '<root>'"));
+    CHECK(holds("heap.className.size === shot.nodes.length / 7 && heap.of('Shape').length > 10"));
+    CHECK(holds("shot.nodes.filter((v, i) => i % 7 === 2 && v === shot.nodeClassNames.indexOf('Context')).length === 1"));
+    CHECK(holds("[...heap.className.values(), ...heap.label.values()].every(text => typeof text === 'string')"));
+    CHECK(holds("heap.out.get(0).length === heap.reason.size && heap.out.get(0).every(id => heap.reason.has(id))"));
+    CHECK(holds("shot.nodes.every((value, i) => i < 7 || i % 7 !== 1 || value > 0) && shot.nodes.every((value, i) => i % 7 < 5 || BigInt(value) >= 0n)"));
+    CHECK(holds("shot.nodeClassNames.indexOf('Function') === shot.nodes[shot.nodes.findIndex((v, i) => i % 7 === 0 && heap.className.get(v) === 'Function') + 2]"));
+}
+
+static void follows_what_holds_a_cell(void)
+{
+    js("globalThis.held = { inner: new Map([[1, new WeakMap]]) }; globalThis.heap = read(); 0");
+    CHECK(holds("heap.of('WeakMap').length === 1 && heap.of('Map').some(map => heap.out.get(map)?.includes(heap.of('WeakMap')[0]))"));
+    CHECK(holds("heap.reached.size === heap.className.size - 1 && !heap.reason.has(heap.of('WeakMap')[0])"));
+    js("held = undefined; globalThis.heap = read(); 0");
+    CHECK(holds("heap.of('WeakMap').length === 0"));
+}
+
+static void tells_the_roots_apart(void)
+{
+    strong = js("new WeakSet");
+    CHECK(strong != LK_EMPTY);
+    strong_count = 2;
+    js("globalThis.heap = read()");
+    CHECK(holds("heap.of('WeakSet').length === 1 && heap.reason.get(heap.of('WeakSet')[0]) === 'StrongHandles'"));
+    strong_count = 0;
+    js("heap = undefined; globalThis.heap = read()");
+    CHECK(holds("heap.reason.get(heap.of('WeakSet')[0]) === 'NativeReferences'"));
+    js("heap = undefined");
+}
+
+static void names_functions_without_running_anything(void)
+{
+    js("globalThis.ran = 0; globalThis.f = function namedByMe() {}; globalThis.g = class { static get name() { ran++ } }; globalThis.heap = read()");
+    CHECK(holds("[...heap.label.values()].includes('namedByMe') && ran === 0"));
+}
+
+static void finalize_nothing(void *native)
+{
+}
+
+static void gives_the_native_object(void)
+{
+    static int native;
+    const LkClass *known = lk_class_register(rt, "Native", 0, finalize_nothing);
+    JSValue instance = lk_instance_create(ctx, known, JS_NULL, &native);
+    give("instance", lk_own(ctx, instance));
+    char text[32];
+    snprintf(text, sizeof(text), "0x%" PRIxPTR, (uintptr_t)&native);
+    give("native", lk_own(ctx, JS_NewString(ctx, text)));
+    snprintf(text, sizeof(text), "0x%" PRIxPTR, (uintptr_t)JS_VALUE_GET_PTR(instance));
+    give("cell", lk_own(ctx, JS_NewString(ctx, text)));
+    js("globalThis.heap = read(); globalThis.at = shot.nodes.indexOf(native)");
+    CHECK(holds("at % 7 === 6 && shot.nodes[at - 1] === cell && heap.of('Native')[0] === shot.nodes[at - 6]"));
+}
+
+RUN_TESTS({ "has the form of JavaScriptCore", has_the_form_of_javascriptcore },
+    { "follows what holds a cell", follows_what_holds_a_cell },
+    { "tells the roots apart", tells_the_roots_apart },
+    { "names functions without running anything", names_functions_without_running_anything },
+    { "gives the native object", gives_the_native_object })

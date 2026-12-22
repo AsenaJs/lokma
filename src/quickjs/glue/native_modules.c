@@ -14,6 +14,7 @@ size_t JSC__VM__extraMemorySize(JSRuntime *rt);
 size_t JSC__VM__runGC(JSRuntime *rt, bool sync);
 void JSC__VM__releaseWeakRefs(JSRuntime *rt);
 uint8_t JSC__JSGlobalObject__drainMicrotasks(JSContext *ctx);
+LkValue lk_heap_snapshot(JSContext *ctx, LkCallFrame *frame);
 LkValue *lk_strong_values(JSRuntime *rt, size_t *count);
 int getRSS(size_t *rss);
 int getPeakRSS(size_t *peak);
@@ -387,6 +388,7 @@ LkValue lk_native_module_BunJSC(JSContext *ctx)
         { "memoryUsage", native_modules_memory_usage },
         { "releaseWeakRefs", native_modules_release_weak_refs },
         { "getProtectedObjects", native_modules_protected_objects },
+        { "generateHeapSnapshotForDebugging", lk_heap_snapshot },
         { "serialize", bindgen_StructuredClone_jsSerialize },
         { "deserialize", bindgen_StructuredClone_jsDeserialize },
         { "percentAvailableMemoryInUse", native_modules_percent_available_memory_in_use },

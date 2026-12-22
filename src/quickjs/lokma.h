@@ -55,6 +55,7 @@ typedef enum LkUnit {
     LK_UNIT_NODE_FS,
     LK_UNIT_NODE_BUFFER,
     LK_UNIT_STRUCTURED_CLONE,
+    LK_UNIT_HEAP_SNAPSHOT,
     LK_UNIT_COUNT,
 } LkUnit;
 
