@@ -1529,10 +1529,17 @@ impl VirtualMachine {
             return true;
         }
         let timers = (runtime_hooks().timers_left)();
-        timers.armed
+        if timers.armed
             || self.has_handles(timers.holds_loop_ref, refs)
             || self.has_handles_off_the_loop()
-            || crate::cpp::Bun__hasDeferredWorkNotKeepingEventLoopAlive(self.global())
+        {
+            return true;
+        }
+        #[cfg(not(bun_engine_quickjs))]
+        let is_waiting = crate::cpp::Bun__hasDeferredWorkNotKeepingEventLoopAlive(self.global());
+        #[cfg(bun_engine_quickjs)]
+        let is_waiting = false;
+        is_waiting
     }
 
     /// Handles that wake the loop from their own thread: a `Worker`, `fs.watch()`, a napi threadsafe function, the bundle of

@@ -8241,9 +8241,10 @@ fn __bun_sys_tty_winsize(fd: Fd) -> Option<bun_core::Winsize> {
     let mut ws: libc::winsize = bun_core::ffi::zeroed();
     // SAFETY: TIOCGWINSZ writes exactly `sizeof(winsize)` into the stack-local
     // `ws`; `fd` is a plain int (bad fd → ENOTTY/EBADF, never UB).
-    let rc = unsafe { libc::ioctl(fd.native(), libc::TIOCGWINSZ, &raw mut ws) };
-    if rc != 0 {
-        return None;
+    while unsafe { libc::ioctl(fd.native(), libc::TIOCGWINSZ, &raw mut ws) } != 0 {
+        if last_errno() != libc::EINTR {
+            return None;
+        }
     }
     Some(bun_core::Winsize {
         row: ws.ws_row,

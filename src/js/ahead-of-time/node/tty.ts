@@ -1,5 +1,5 @@
 // What the compiler reads in place of src/js/node/tty.ts, which `bun run` evaluates. The two do the same.
-// Written against that file with the SHA-256 339e01857508388db1480bc1a8971d37749dfb33055b001e967b660853e6880b.
+// Written against that file with the SHA-256 af4798442ca3f4c21bae67b988442609079d2eed904c645aa63fa76cab177fe6.
 // When that file changes, bring the change here and write the new hash: test/internal/second-texts-of-modules.test.ts.
 // Hardcoded module "node:tty"
 
@@ -18,7 +18,7 @@ const {
   /** Fills `size` with [columns, rows]. */
   getWindowSize(fd: number | null, size: number[]): boolean;
   rawModeStateSize: number;
-} = $cpp("ProcessBindingTTYWrap.cpp", "createBunTTYFunctions");
+} = $bindgen("NodeTTY.bind.ts", "createBunTTYFunctions");
 
 const { validateInteger } = require("internal/validators");
 

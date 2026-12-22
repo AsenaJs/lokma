@@ -298,6 +298,13 @@ static int process_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSV
     return found;
 }
 
+/// Makes no value, so nothing is settled either.
+static int process_get_own_flags(JSContext *ctx, int *flags, JSValueConst object, JSAtom name)
+{
+    ProcessRealm *realm = process_realm_of(ctx->rt, object);
+    return realm ? JS_GetOwnPropertyFlagsInternal(ctx, flags, JS_VALUE_GET_OBJ(realm->properties), name) : false;
+}
+
 enum { PROCESS_INDICES, PROCESS_STRINGS, PROCESS_OTHERS, PROCESS_KINDS };
 
 static int process_kind_of_name(JSContext *ctx, JSAtom name)
@@ -402,7 +409,7 @@ static int process_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValue
         next = js_dup(realm->properties);
         JSProperty *property;
         JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(next), name);
-        bool has_accessor = shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_GETSET;
+        bool has_accessor = shape ? (shape->flags & JS_PROP_TMASK) == JS_PROP_GETSET : lk_lazy_is_accessor(ctx, next, name);
         bool is_receiver = JS_IsObject(receiver) && JS_VALUE_GET_PTR(receiver) == JS_VALUE_GET_PTR(object);
         if (is_receiver && !has_accessor) {
             process_settle(realm, name);
@@ -423,6 +430,7 @@ static int process_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValue
 /// what the engine does without them.
 static const JSClassExoticMethods process_methods = {
     .get_own_property = process_get_own,
+    .get_own_property_flags = process_get_own_flags,
     .get_own_property_names = process_names,
     .delete_property = process_delete,
     .define_own_property = process_define,
@@ -1275,53 +1283,52 @@ static LkValue process_main_module(JSContext *ctx)
     return module == LK_EMPTY ? process_report(ctx) : module;
 }
 
-/// Puts an ordinary property in the place of a live one.
-static LkValue process_replace(JSContext *ctx, const char *name, LkValue value)
+/// The receiver of an accessor gets an ordinary property of that name.
+static LkValue process_replace(JSContext *ctx, LkCallFrame *frame, const char *name)
 {
-    ProcessRealm *realm = process_realm(ctx);
-    JSAtom atom = JS_NewAtom(ctx, name);
-    if (atom == JS_ATOM_NULL)
-        return LK_EMPTY;
-    bool is_replaced = JS_DeleteProperty(ctx, realm->properties, atom, 0) >= 0
-        && JS_DefinePropertyValue(ctx, realm->properties, atom, lk_dup(value), JS_PROP_C_W_E) >= 0;
-    JS_FreeAtom(ctx, atom);
-    return is_replaced ? LK_UNDEFINED : LK_EMPTY;
+    JSValueConst receiver = lk_decode(frame->this_value);
+    if (!JS_IsObject(receiver))
+        return LK_UNDEFINED;
+    LkValue value = frame->argc ? frame->argv[0] : LK_UNDEFINED;
+    return JS_DefinePropertyValueStr(ctx, receiver, name, lk_dup(value), JS_PROP_C_W_E | JS_PROP_THROW) < 0 ? LK_EMPTY : LK_UNDEFINED;
 }
 
-LK_JS_CALL static LkValue process_set_main_module(JSContext *ctx, LkValue value)
+static LkValue process_set_main_module(JSContext *ctx, LkCallFrame *frame)
 {
-    return process_replace(ctx, "mainModule", value);
+    return process_replace(ctx, frame, "mainModule");
 }
 
-LK_JS_CALL static LkValue process_get_main_module(JSContext *ctx)
+static LkValue process_get_main_module(JSContext *ctx, LkCallFrame *frame)
 {
     return process_find_main_module(ctx);
 }
 
-LK_JS_CALL static LkValue process_get_eval(JSContext *ctx)
+static LkValue process_get_eval(JSContext *ctx, LkCallFrame *frame)
 {
     return Bun__Process__getEval(ctx);
 }
 
-/// Of a property that an assignment leaves as it is.
-LK_JS_CALL static LkValue process_ignore_assignment(JSContext *ctx, LkValue value)
+/// `process.connected` and `process.exitCode` are those of a `process`, and nothing for another receiver.
+static bool process_is_receiver(JSContext *ctx, LkCallFrame *frame)
 {
-    return LK_UNDEFINED;
+    JSValueConst receiver = lk_decode(frame->this_value);
+    return JS_IsObject(receiver) && process_realm_of(ctx->rt, receiver);
 }
 
-LK_JS_CALL static LkValue process_get_connected(JSContext *ctx)
+static LkValue process_get_connected(JSContext *ctx, LkCallFrame *frame)
 {
-    return lk_bool(Bun__GlobalObject__connectedIPC(ctx));
+    return process_is_receiver(ctx, frame) ? lk_bool(Bun__GlobalObject__connectedIPC(ctx)) : LK_UNDEFINED;
 }
 
-LK_JS_CALL static LkValue process_get_exit_code(JSContext *ctx)
+static LkValue process_get_exit_code(JSContext *ctx, LkCallFrame *frame)
 {
-    return Bun__Process__getExitCode(ctx);
+    return process_is_receiver(ctx, frame) ? Bun__Process__getExitCode(ctx) : LK_UNDEFINED;
 }
 
-LK_JS_CALL static LkValue process_set_exit_code(JSContext *ctx, LkValue code)
+static LkValue process_set_exit_code(JSContext *ctx, LkCallFrame *frame)
 {
-    Bun__Process__setExitCode(ctx, code);
+    if (process_is_receiver(ctx, frame))
+        Bun__Process__setExitCode(ctx, frame->argc ? frame->argv[0] : LK_UNDEFINED);
     return JS_HasException(ctx) ? LK_EMPTY : LK_UNDEFINED;
 }
 
@@ -1330,7 +1337,7 @@ int32_t Bun__Process__getParentId(void);
 #endif
 
 /// Asked each time: the parent can end before this process does.
-LK_JS_CALL static LkValue process_get_ppid(JSContext *ctx)
+static LkValue process_get_ppid(JSContext *ctx, LkCallFrame *frame)
 {
 #ifdef _WIN32
     return LK_NUMBER | (uint32_t)Bun__Process__getParentId();
@@ -1339,23 +1346,23 @@ LK_JS_CALL static LkValue process_get_ppid(JSContext *ctx)
 #endif
 }
 
-LK_JS_CALL static LkValue process_set_ppid(JSContext *ctx, LkValue value)
+static LkValue process_set_ppid(JSContext *ctx, LkCallFrame *frame)
 {
-    return process_replace(ctx, "ppid", value);
+    return process_replace(ctx, frame, "ppid");
 }
 
 /// One for all threads: it is an option of the process.
 static _Atomic uint16_t process_debug_port = 9229;
 
-LK_JS_CALL static LkValue process_get_debug_port(JSContext *ctx)
+static LkValue process_get_debug_port(JSContext *ctx, LkCallFrame *frame)
 {
     return LK_NUMBER | atomic_load_explicit(&process_debug_port, memory_order_relaxed);
 }
 
-LK_JS_CALL static LkValue process_set_debug_port(JSContext *ctx, LkValue value)
+static LkValue process_set_debug_port(JSContext *ctx, LkCallFrame *frame)
 {
     double port;
-    if (JS_ToFloat64(ctx, &port, lk_decode(value)))
+    if (JS_ToFloat64(ctx, &port, lk_decode(frame->argc ? frame->argv[0] : LK_UNDEFINED)))
         return LK_EMPTY;
     if (!isfinite(port))
         port = 0;
@@ -1379,7 +1386,7 @@ static void process_string_free(const BunString *string)
         lk_impl_deref(string->impl.wtf);
 }
 
-LK_JS_CALL static LkValue process_get_title(JSContext *ctx)
+static LkValue process_get_title(JSContext *ctx, LkCallFrame *frame)
 {
     BunString title = Bun__Process__getTitle(ctx);
     LkValue text = lk_own(ctx, lk_from_bun(ctx, &title));
@@ -1387,9 +1394,10 @@ LK_JS_CALL static LkValue process_get_title(JSContext *ctx)
     return text;
 }
 
-LK_JS_CALL static LkValue process_set_title(JSContext *ctx, LkValue value)
+static LkValue process_set_title(JSContext *ctx, LkCallFrame *frame)
 {
-    if (!JS_IsString(lk_decode(value)))
+    LkValue value = frame->argc ? frame->argv[0] : LK_UNDEFINED;
+    if (!JS_IsString(lk_decode(value)) || !JS_IsObject(lk_decode(frame->this_value)))
         return LK_UNDEFINED;
     BunString title = lk_to_bun(ctx, lk_decode(value));
     if (JS_HasException(ctx))
@@ -1586,11 +1594,11 @@ enum {
 #define PROCESS_VALUE(key, make) { key, LK_LAZY_VALUE, PROCESS_ANY, 0, .value = make }
 #define PROCESS_BUILTIN(key, export) { key, LK_LAZY_BUILTIN_FUNCTION, PROCESS_ANY, 0, .text = export }
 #define PROCESS_STRING(key, value) { key, LK_LAZY_TEXT, PROCESS_ANY, 0, .text = value }
-#define PROCESS_LIVE(key, flags, getter, setter) { key, LK_LAZY_LIVE, flags, 0, .live = { getter, setter } }
+#define PROCESS_ACCESSOR(key, flags, getter, setter) { key, LK_LAZY_ACCESSOR, flags, 0, .accessor = { getter, setter } }
 
 /// The table `processObjectTable` of src/jsc/bindings/BunProcess.cpp, in its order.
 static const LkLazyProperty process_table[] = {
-    PROCESS_LIVE("_eval", PROCESS_ANY, process_get_eval, process_ignore_assignment),
+    PROCESS_ACCESSOR("_eval", PROCESS_ANY, process_get_eval, process_do_nothing),
     PROCESS_FUNCTION("_getActiveHandles", 0, process_return_empty_array),
     PROCESS_FUNCTION("_getActiveRequests", 0, process_return_empty_array),
     PROCESS_NATIVE("_kill", 2, ReallyKill),
@@ -1612,12 +1620,12 @@ static const LkLazyProperty process_table[] = {
     PROCESS_VALUE("channel", process_channel),
     PROCESS_NATIVE("chdir", 1, Chdir),
     PROCESS_VALUE("config", process_config),
-    PROCESS_LIVE("connected", PROCESS_ANY, process_get_connected, process_ignore_assignment),
+    PROCESS_ACCESSOR("connected", PROCESS_ANY, process_get_connected, process_do_nothing),
     PROCESS_NATIVE("constrainedMemory", 0, ConstrainedMemory),
     PROCESS_NATIVE("cpuUsage", 1, CpuUsage),
     PROCESS_NATIVE("threadCpuUsage", 1, ThreadCpuUsage),
     PROCESS_NATIVE("cwd", 1, Cwd),
-    PROCESS_LIVE("debugPort", PROCESS_ANY, process_get_debug_port, process_set_debug_port),
+    PROCESS_ACCESSOR("debugPort", PROCESS_ANY, process_get_debug_port, process_set_debug_port),
     PROCESS_VALUE("disconnect", process_disconnect),
     PROCESS_FUNCTION("dlopen", 1, Process_functionDlopen),
     PROCESS_FUNCTION("emitWarning", 1, bindgen_Process_jsEmitWarning),
@@ -1626,7 +1634,7 @@ static const LkLazyProperty process_table[] = {
     PROCESS_VALUE("execPath", Bun__Process__getExecPath),
     PROCESS_NATIVE("execve", 3, Execve),
     PROCESS_FUNCTION("exit", 1, bindgen_Process_jsExit),
-    PROCESS_LIVE("exitCode", JS_PROP_WRITABLE | JS_PROP_ENUMERABLE, process_get_exit_code, process_set_exit_code),
+    PROCESS_ACCESSOR("exitCode", JS_PROP_ENUMERABLE, process_get_exit_code, process_set_exit_code),
     PROCESS_FUNCTION("_fatalException", 1, bindgen_Process_jsFatalException),
     PROCESS_VALUE("features", process_features),
     PROCESS_FUNCTION("getActiveResourcesInfo", 0, process_return_empty_array),
@@ -1642,7 +1650,7 @@ static const LkLazyProperty process_table[] = {
     PROCESS_FUNCTION("openStdin", 0, bindgen_Process_jsOpenStdin),
     PROCESS_VALUE("pid", process_pid),
     PROCESS_STRING("platform", process_platform),
-    PROCESS_LIVE("ppid", PROCESS_ANY, process_get_ppid, process_set_ppid),
+    PROCESS_ACCESSOR("ppid", PROCESS_ANY, process_get_ppid, process_set_ppid),
     PROCESS_FUNCTION("reallyExit", 1, bindgen_Process_jsReallyExit),
     PROCESS_FUNCTION("ref", 1, bindgen_Process_jsRef),
     PROCESS_VALUE("release", process_release),
@@ -1655,7 +1663,7 @@ static const LkLazyProperty process_table[] = {
     PROCESS_VALUE("stderr", process_stderr),
     PROCESS_VALUE("stdin", process_stdin),
     PROCESS_VALUE("stdout", process_stdout),
-    PROCESS_LIVE("title", PROCESS_ANY, process_get_title, process_set_title),
+    PROCESS_ACCESSOR("title", PROCESS_ANY, process_get_title, process_set_title),
     PROCESS_NATIVE("umask", 1, Umask),
     PROCESS_FUNCTION("unref", 1, bindgen_Process_jsUnref),
     PROCESS_NATIVE("uptime", 1, Uptime),
@@ -1682,7 +1690,7 @@ static const LkLazyProperty process_tag_and_state[] = {
 };
 
 /// `bun test` runs many main modules with one `process`.
-static const LkLazyProperty process_main_module_of_test = PROCESS_LIVE("mainModule", PROCESS_ANY, process_get_main_module, process_set_main_module);
+static const LkLazyProperty process_main_module_of_test = PROCESS_ACCESSOR("mainModule", PROCESS_ANY, process_get_main_module, process_set_main_module);
 
 /// What Node has only on its main thread.
 static const LkLazyProperty process_of_main_thread[] = {
