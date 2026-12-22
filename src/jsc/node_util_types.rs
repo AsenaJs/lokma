@@ -76,7 +76,7 @@ pub(crate) fn is_symbol_object(value: JsLocal<'_>) -> bool {
 }
 
 /// `ResolveMessage` and `BuildMessage` do not extend `Error` and count as one all the same
-/// (https://github.com/oven-sh/bun/issues/11780).
+/// (issue 11780 of oven-sh/bun).
 pub(crate) fn is_native_error(value: JsLocal<'_>) -> bool {
     let value = value.to_js();
     value.js_type() == JSType::ErrorInstance
