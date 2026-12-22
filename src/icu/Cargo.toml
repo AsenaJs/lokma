@@ -18,6 +18,7 @@ bun_icu_macros.workspace = true
 bun_paths.workspace = true
 bun_sys.workspace = true
 bun_wyhash.workspace = true
+bun_zstd_decoder.workspace = true
 libc.workspace = true
 
 [dev-dependencies]

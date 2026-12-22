@@ -1,9 +1,13 @@
-//! The linked package of data. Its length is not known and `--trim` removes pages from it, so no slice covers more than one item.
+//! The linked package of data. With quickjs-ng there is none: what is needed is compiled in (`compiled_in_frame!`), and
+//! everything else is missing unless `ICU_DATA` names it. The rest of this is about JavaScriptCore's package. Its length is not known and `--trim` removes pages from it, so no slice covers more than one item.
 
+#[cfg(not(bun_engine_quickjs))]
 use crate::common::memory::set_oom;
 use std::cmp::Ordering;
+#[cfg(not(bun_engine_quickjs))]
 use std::ffi::c_void;
 
+#[cfg(not(bun_engine_quickjs))]
 unsafe extern "C" {
     /// A `DataHeader`, `uint32_t count`, `{ uint32_t nameOffset, dataOffset; }[count]` from `count` on, the sorted names, the items. The tests fill theirs in.
     static mut icudt79_dat: u8;
@@ -17,17 +21,21 @@ unsafe extern "C" {
     ) -> *const c_void;
 }
 
+#[cfg(not(bun_engine_quickjs))]
 /// `DataHeader { uint16_t headerSize; uint8_t magic1, magic2; UDataInfo info; }`
 type DataHeader = [u8; 24];
 
+#[cfg(not(bun_engine_quickjs))]
 /// SAFETY: The `N` bytes at `data` are readable.
 unsafe fn bytes_at<const N: usize>(data: *const u8) -> [u8; N] {
     // SAFETY: an array of bytes needs no alignment.
     unsafe { data.cast::<[u8; N]>().read() }
 }
 
+#[cfg(not(bun_engine_quickjs))]
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 
+#[cfg(not(bun_engine_quickjs))]
 /// Returns the address of an item, and the distance to the next one or -1.
 fn locate(name: &[u8]) -> Option<(*const u8, i32)> {
     let package = &raw const icudt79_dat;
@@ -51,6 +59,7 @@ fn locate(name: &[u8]) -> Option<(*const u8, i32)> {
     }
 }
 
+#[cfg(not(bun_engine_quickjs))]
 /// Returns whether `--trim` removed the item. Returns `None` if it is missing.
 pub(crate) fn is_removed(name: &[u8]) -> Option<bool> {
     let (item, _) = locate(name)?;
@@ -58,6 +67,7 @@ pub(crate) fn is_removed(name: &[u8]) -> Option<bool> {
     Some(unsafe { bytes_at::<13>(item) } == *b"BUNICUREMOVED")
 }
 
+#[cfg(not(bun_engine_quickjs))]
 /// Returns the item with its header. Returns `None` if it is missing, or if allocation fails.
 pub(crate) fn find(name: &[u8]) -> Option<&'static [u8]> {
     let (item, mut length) = locate(name)?;
@@ -78,6 +88,7 @@ pub(crate) fn find(name: &[u8]) -> Option<&'static [u8]> {
     }
 }
 
+#[cfg(not(bun_engine_quickjs))]
 /// Returns an item of a package in a file, or what it decompresses to.
 pub(crate) fn decompress(item: &'static [u8]) -> &'static [u8] {
     match i32::try_from(item.len()) {
@@ -91,8 +102,27 @@ pub(crate) fn decompress(item: &'static [u8]) -> &'static [u8] {
     }
 }
 
+/// No package is linked.
+#[cfg(bun_engine_quickjs)]
+pub(crate) fn is_removed(_name: &[u8]) -> Option<bool> {
+    None
+}
+
+/// No package is linked.
+#[cfg(bun_engine_quickjs)]
+pub(crate) fn find(_name: &[u8]) -> Option<&'static [u8]> {
+    None
+}
+
+/// Returns an item of a package in a file, or what it decompresses to.
+#[cfg(bun_engine_quickjs)]
+pub(crate) fn decompress(item: &'static [u8]) -> &'static [u8] {
+    crate::common::udata::decompress_frame(item).unwrap_or(item)
+}
+
 pub(crate) const RBBI_DATA_FORMAT: u8 = 7;
 
+#[cfg(not(bun_engine_quickjs))]
 /// Returns the size of collation data after the header: the last index, or the size of the indexes if it has no parts.
 fn collation_data_size(index: impl Fn(usize) -> usize) -> usize {
     const IX_REORDER_CODES_OFFSET: usize = 5;
@@ -105,6 +135,7 @@ fn collation_data_size(index: impl Fn(usize) -> usize) -> usize {
     }
 }
 
+#[cfg(not(bun_engine_quickjs))]
 /// Returns the length that the item states, or 0 if the format is not known. The linked data have no `unames.icu`.
 /// SAFETY: `item` is an item of the package.
 unsafe fn stated_length(item: *const u8) -> usize {

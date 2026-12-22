@@ -417,7 +417,12 @@ impl Normalizer2Impl {
         let data = udata::open_choice(None, b"nrm", name, |info| {
             &info.data_format == b"Nrm2" && info.format_version[0] == 5
         })?;
-        let (in_bytes, mut indexes) = (data.memory, [0; IX_COUNT]);
+        Self::from_bytes(data.memory)
+    }
+
+    /// `in_bytes` are those after the header.
+    pub(crate) fn from_bytes(in_bytes: &'static [u8]) -> Result<Self, UErrorCode> {
+        let mut indexes = [0; IX_COUNT];
         indexes
             .iter_mut()
             .zip(U32s::of(in_bytes).iter())
