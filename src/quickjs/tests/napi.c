@@ -438,9 +438,13 @@ static void runs_a_module_that_registers_itself(void)
     CHECK(program("load(registeredPath).isGivenTheModule === true"));
     CHECK(atomic_load(&Bun__napi_module_register_count) == registrations + 1);
     CHECK(program("load(registeredPath).isGivenTheModule === true"));
+    CHECK(atomic_load(&Bun__napi_module_register_count) == registrations + 2);
     CHECK(program("(() => { const module = { exports: { old: 1 } }; dlopen(module, registeredPath);"
                   " return module.exports.isGivenTheModule && module.exports.old === undefined })()"));
     CHECK(program("(() => { let stored = {}; dlopen({ get exports() { return stored } }, registeredPath); return true })()"));
+    CHECK(program("(() => { const log = []; const stores = exports => { log.length = 0;"
+                  " dlopen({ get exports() { return exports }, set exports(value) { log.push(value) } }, addonPath); return log.length };"
+                  " return stores(5) === 1 && log[0] === 5 && stores('text') === 0 && stores({}) === 0 })()"));
     CHECK(program("(() => { const module = { exports: {} }; dlopen(module, 'file://' + registeredPath);"
                   " return module.exports.isGivenTheModule })()"));
 }

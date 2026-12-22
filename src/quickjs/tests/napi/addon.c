@@ -285,8 +285,10 @@ static napi_value throwError(napi_env env, napi_callback_info info)
         CALL(napi_throw(env, value));
         napi_value ignored;
         napi_status after = napi_get_property_names(env, value, &ignored);
-        if (after != napi_pending_exception)
-            fprintf(stderr, "status %d after a throw\n", after);
+        if (after != napi_pending_exception) {
+            CALL(napi_get_and_clear_last_exception(env, &ignored));
+            CALL(napi_throw_error(env, NULL, "another status after a throw"));
+        }
     }
     return undefined(env);
 }
@@ -340,7 +342,9 @@ static napi_value lastError(napi_env env, napi_callback_info info)
     napi_status status = napi_get_value_double(env, argv[0], &ignored);
     const napi_extended_error_info *error = NULL;
     CALL(napi_get_last_error_info(env, &error));
-    napi_value items[] = { number(env, status), number(env, error->error_code), text(env, error->error_message ? error->error_message : "") };
+    napi_status code = error->error_code;
+    const char *message = error->error_message ? error->error_message : "";
+    napi_value items[] = { number(env, status), number(env, code), text(env, message) };
     return list(env, 3, items);
 }
 

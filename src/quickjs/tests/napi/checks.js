@@ -9,6 +9,7 @@ function checks(addon) {
   const show = value => {
     if (typeof value === "bigint") return value + "n";
     if (typeof value === "symbol") return String(value);
+    if (typeof value === "number") return Object.is(value, -0) ? "-0" : String(value);
     if (typeof value === "function") return "function " + value.name;
     if (value === undefined) return "undefined";
     if (Array.isArray(value)) return "[" + value.map(show).join(",") + "]";
@@ -77,6 +78,9 @@ function checks(addon) {
   child[key] = 3;
   Object.defineProperty(child, "hidden", { value: 4 });
   check("names", addon.propertyNames(child), ["1", "own", "inherited"]);
+  const endless = new Proxy({ own: 1 }, { getPrototypeOf: () => endless });
+  check("names of an endless chain", thrown(() => addon.propertyNames(endless)).split(":")[0], "RangeError");
+  check("all names of an endless chain", thrown(() => addon.allPropertyNames(endless, 0, 1, 1)).split(":")[0], "RangeError");
   check("all own names", addon.allPropertyNames(child, 1, 0, 1), ["1", "own", "hidden", key]);
   check("own strings as numbers", addon.allPropertyNames(child, 1, 16, 0), [1, "own", "hidden"]);
   check("own symbols", addon.allPropertyNames(child, 1, 8, 0), [key]);
@@ -145,7 +149,7 @@ function checks(addon) {
   check("object", typeof addon.coerce("s", 3)[1], "object");
   check("object of null", addon.coerce(null, 3)[0], 2);
 
-  check("last error", addon.lastError("x"), [6, 0, "A number was expected"]);
+  check("last error", addon.lastError("x"), [6, 6, "A number was expected"]);
   check("no error", addon.lastError(1), [0, 0, ""]);
 
   check("function", [addon.echo.name, addon.plain.name, typeof addon.plain.prototype], ["echo", "plain", "object"]);
@@ -205,7 +209,7 @@ function checks(addon) {
   addon.refUnref(primitive);
   check("string let go", [addon.refValue(primitive), addon.refRef(primitive)], ["gone", 0]);
   const registered = addon.makeRef(Symbol.for("kept"), 0);
-  check("reference to a registered symbol", addon.refValue(registered), Symbol.for("kept"));
+  check("reference to a registered symbol", addon.refValue(registered) === Symbol.for("kept"), true);
   addon.deleteRef(primitive);
   addon.deleteRef(registered);
 
@@ -232,6 +236,13 @@ function checks(addon) {
   const nothing = addon.externalBuffer(true);
   check("external buffer of nothing", [Buffer.isBuffer(nothing), nothing.length], [true, 0]);
   check("external array buffer", new Uint8Array(addon.externalArrayBuffer())[0], 101);
+  const letters = moved => Array.from(new Uint8Array(moved), code => String.fromCharCode(code || 46)).join("");
+  const move = (...sizes) => letters(sizes.reduce((from, size) => from.transfer(size), addon.externalArrayBuffer()));
+  check("transfer", [move(undefined), move(12), move(3), move(0)], ["external", "external....", "ext", ""]);
+  check("transfer again", [move(undefined, 20, 5), move(3, 5, 5), move(0, 2)], ["exter", "ext..", ".."]);
+  const left = addon.externalArrayBuffer();
+  left.transfer(4);
+  check("transferred", [left.detached, left.byteLength], [true, 0]);
   check("buffer from", addon.bufferFrom(buffer, 1, 3)[0], 2);
   check("buffer out of range", thrown(() => addon.bufferFrom(buffer, 8, 1)).startsWith("RangeError"), true);
   check("kinds of a view", addon.kinds(view), [true, true, false]);

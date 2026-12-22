@@ -141,7 +141,6 @@ struct NapiEnv {
     bool functions_are_torn_down;
     _Atomic(uint32_t) work_on_thread_pool;
     bool is_completing_for_stopped_context;
-    bool is_finishing_finalizers;
     bool is_in_collection;
     bool is_dead;
 };
@@ -1079,7 +1078,6 @@ void NapiEnv__runFinalizers(void *opaque)
     napi_env env = opaque;
     if (!env->ctx)
         return;
-    env->is_finishing_finalizers = true;
     napi_discard_exception(env->ctx);
     while (!list_empty(&env->bound)) {
         NapiBound *bound = list_entry(env->bound.prev, NapiBound, link);
@@ -1094,7 +1092,6 @@ void NapiEnv__runFinalizers(void *opaque)
     env->instance_finalizer = NULL;
     env->instance_data = NULL;
     napi_discard_exception(env->ctx);
-    env->is_finishing_finalizers = false;
 }
 
 void Bun__napi_cleanup_env_cpp(void *opaque)
@@ -1192,8 +1189,12 @@ static JSValue napi_function_new(napi_env env, JSValue name, napi_callback callb
     env->ref_count++;
     JS_SetOpaque(object, function);
     JS_SetConstructorBit(ctx, object, true);
-    if (JS_DefinePropertyValue(ctx, object, JS_ATOM_length, JS_NewInt32(ctx, 0), JS_PROP_CONFIGURABLE) < 0
-        || JS_DefinePropertyValue(ctx, object, JS_ATOM_name, name, JS_PROP_CONFIGURABLE) < 0) {
+    if (JS_DefinePropertyValue(ctx, object, JS_ATOM_length, JS_NewInt32(ctx, 0), JS_PROP_CONFIGURABLE) < 0) {
+        JS_FreeValue(ctx, name);
+        JS_FreeValue(ctx, object);
+        return JS_EXCEPTION;
+    }
+    if (JS_DefinePropertyValue(ctx, object, JS_ATOM_name, name, JS_PROP_CONFIGURABLE) < 0) {
         JS_FreeValue(ctx, object);
         return JS_EXCEPTION;
     }
@@ -1441,7 +1442,11 @@ napi_status napi_define_class(napi_env env, const char *name, size_t length, nap
         JSValueConst target = properties[i].attributes & napi_static ? function : prototype;
         status = napi_define_property(env, target, &properties[i]);
     }
-    if (JS_HasException(ctx) || !napi_function_adopt(ctx, function, prototype)) {
+    if (JS_HasException(ctx)) {
+        JS_FreeValue(ctx, prototype);
+        return napi_set_last_error(env, napi_pending_exception);
+    }
+    if (!napi_function_adopt(ctx, function, prototype)) {
         if (!JS_HasException(ctx))
             JS_ThrowOutOfMemory(ctx);
         return napi_set_last_error(env, napi_pending_exception);
@@ -2042,12 +2047,22 @@ static void napi_keys_add(JSContext *ctx, NapiKeys *keys, JSAtom atom)
     keys->table[slot] = ++keys->length;
 }
 
+/// How many prototypes a walk follows before it throws, as in JavaScriptCore: the traps of a proxy can make a chain
+/// that never ends.
+enum {
+    NAPI_LONGEST_CHAIN = 40000,
+};
+
 /// Collects the own names of `object` and, with `prototypes`, of its chain.
 static bool napi_keys_collect(JSContext *ctx, NapiKeys *keys, JSValueConst object, int flags, bool prototypes)
 {
     JSValue current = JS_DupValue(ctx, object);
-    while (JS_IsObject(current)) {
+    for (int depth = 0; JS_IsObject(current); depth++) {
         LkValue held = lk_own(ctx, current);
+        if (depth > NAPI_LONGEST_CHAIN) {
+            JS_ThrowStackOverflow(ctx);
+            return false;
+        }
         JSPropertyEnum *names;
         uint32_t count;
         if (JS_GetOwnPropertyNames(ctx, &names, &count, lk_decode(held), flags) < 0)
@@ -2070,7 +2085,11 @@ static int napi_key_passes(JSContext *ctx, JSValueConst object, bool prototypes,
     LkValue owner = lk_own(ctx, JS_DupValue(ctx, object));
     JSPropertyDescriptor descriptor;
     int found;
-    for (;;) {
+    for (int depth = 0;; depth++) {
+        if (depth > NAPI_LONGEST_CHAIN) {
+            JS_ThrowStackOverflow(ctx);
+            return -1;
+        }
         found = JS_GetOwnProperty(ctx, &descriptor, lk_decode(owner), key);
         if (found || !prototypes)
             break;
@@ -2124,7 +2143,9 @@ static napi_status napi_list_keys(napi_env env, JSValueConst object, int flags, 
     }
     uint32_t length = 0;
     for (size_t i = 0; i < keys.length && !failed; i++) {
+        size_t mark = lk_scope_open(env->runtime);
         int passes = filter ? napi_key_passes(ctx, object, prototypes, keys.keys[i], filter) : 1;
+        lk_scope_close(env->runtime, mark);
         failed = passes < 0;
         if (passes <= 0)
             continue;
@@ -3456,6 +3477,8 @@ static bool napi_libraries_replay(NapiState *state, void *handle)
     for (NapiLibrary *library = napi_libraries; library; library = library->next) {
         if (library->handle == handle) {
             napi_pending_add(state, &library->module);
+            if (library->module.nm_register_func)
+                atomic_fetch_add(&Bun__napi_module_register_count, 1);
             found = true;
         }
     }
@@ -3620,7 +3643,8 @@ static LkValue napi_load_exported_module(JSContext *ctx, void *library, const ch
         if (plugin && !napi_keep_library(ctx, env, lk_decode(result), library))
             return LK_EMPTY;
     }
-    if (!JS_IsSameValue(ctx, lk_decode(result), exports) && !napi_set_exports(ctx, object, lk_decode(result)))
+    bool is_kept = lk_is_heap(result) && JS_IsSameValue(ctx, lk_decode(result), exports);
+    if (!is_kept && !napi_set_exports(ctx, object, lk_decode(result)))
         return LK_EMPTY;
     return result;
 }
@@ -3629,17 +3653,16 @@ static LkValue napi_load_exported_module(JSContext *ctx, void *library, const ch
 /// written from it, empty otherwise.
 static void *napi_open_library(JSContext *ctx, const char *path, const BunString *embedded, bool from_embedded)
 {
-    void *action = CrashHandler__beginDlOpenAction(path);
     void *library = dlopen(path, RTLD_LAZY);
     if (!library && from_embedded) {
         BunString written = { .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const unsigned char *)((uintptr_t)path | LK_SLICE_UTF8), strlen(path) } };
         if (Bun__loadLibrariesBesideAddon(embedded, &written))
             library = dlopen(path, RTLD_LAZY);
     }
-    CrashHandler__endDlOpenAction(action);
     return library;
 }
 
+/// A crash report names the addon until this returns, because its functions run after `dlopen`.
 static LkValue napi_load(JSContext *ctx, const char *path, const BunString *embedded, bool from_embedded, JSValueConst object,
     JSValueConst exports)
 {
@@ -3653,6 +3676,7 @@ static LkValue napi_load(JSContext *ctx, const char *path, const BunString *embe
     state->register_calls = 0;
     atomic_fetch_add(&Bun__process_dlopen_count, 1);
     LkValue result = LK_EMPTY;
+    void *action = CrashHandler__beginDlOpenAction(path);
     void *library = napi_open_library(ctx, path, embedded, from_embedded);
     if (!library) {
         const char *reason = dlerror();
@@ -3687,6 +3711,7 @@ static LkValue napi_load(JSContext *ctx, const char *path, const BunString *embe
     } else {
         result = napi_load_exported_module(ctx, library, path, object, exports);
     }
+    CrashHandler__endDlOpenAction(action);
     free(state->pending_modules);
     state->pending_modules = outer_modules;
     state->pending_count = outer_count;
