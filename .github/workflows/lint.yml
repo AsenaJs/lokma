@@ -52,7 +52,7 @@ jobs:
           AOT_SCHEMA: ${{ github.workspace }}/vendor/WebKit/Source/JavaScriptCore/aot/ir/AOTSchema.def
         run: bun test ./test/internal/aot-schema-generator.test.ts
       - name: Typecheck the built-in modules
-        # The code generators write the types src/js/builtins.d.ts references (build/types) and the enums the dev
+        # The code generators write the types src/js/builtins.d.ts references (build/types-quickjs) and the enums the dev
         # server's sources import (src/runtime/bake/generated.ts). A module with a second text in src/js/ahead-of-time is
         # checked as the compiler reads it.
         run: |

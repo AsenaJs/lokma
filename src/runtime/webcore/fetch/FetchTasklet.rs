@@ -1145,7 +1145,7 @@ impl FetchTasklet {
         if certificate_info.cert.is_empty() {
             return Err(None);
         }
-        let x509 = OwnedX509::from_der(&certificate_info.cert).ok_or(None)?;
+        let x509 = OwnedX509::from_der(&*certificate_info.cert).ok_or(None)?;
         let global_object = self.global_this;
         let js_cert = X509::to_js(&x509, &global_object)
             .map_err(|e| Some(global_object.take_exception(e)))?;
