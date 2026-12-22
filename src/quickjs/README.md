@@ -207,6 +207,13 @@ The engine writes to an ordinary property without asking the class of the object
 - A module of `vm.Module` is taken out of the list that the engine keeps for each realm, and belongs to an object. So it goes when its importers, its namespace and its code are gone. `import.meta` is found by the name of the module, which therefore ends with `\x01` and a number. `error_file_of` cuts that off.
 - A `timeout` and `breakOnSigint` replace the interrupt handler for the run and ask the one before. The engine asks after some thousand steps, never in the middle of a native wait.
 - The hooks for `import()`, `eval` and promises are set when `node:vm` is loaded.
+## `ShadowRealm`
+
+`glue/language.c`. The realm of a `ShadowRealm` is a realm of Bun with all of its globals (`lk_realm_create_shadow`, `glue/vm.c`), or a context of `node:vm` when a context makes it, with the same rule for code from strings and no callback for `import()`. Making one while the program runs leaves the hooks of the engine as they are.
+
+- `evaluate` is an indirect `eval` there. A relative `import()` in that code, and `importValue`, start from the folder of the entry point, as in Bun.
+- A wrapped function is a callable of its own class. Primitives pass as they are and functions are wrapped again, everything else is a `TypeError`. What the other side throws arrives as a `TypeError` with its text, never as the value.
+
 ## Module mocks
 
 `glue/module_mock.c` has `mock.module()`, and the functions of `vi` and `jest` that mock modules. A mock is registered with the virtual modules of `glue/plugins.c`, under the key that the loader has for the module.
@@ -263,6 +270,7 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0017-ignored-assignment.patch` | Assigning to an accessor without a setter can do nothing, in strict mode either: `JS_SetIgnoresAssignment`. JavaScriptCore has such accessors, and `Cookie` and `MIMEType` use them. Inside the engine the property is an accessor that is writable. Defining it again ends that if it is configurable, as in JavaScriptCore, but so does `Object.seal()`, which there does not |
 | `0015-for-await-close.patch` | A `for await` loop whose body throws waits for `return()` of the iterator before the error goes on, so `finally` of an async generator has run by then. The result of the call was dropped, and if it rejected, that was reported as unhandled. An iterator whose `next()` failed is not closed. One without `Symbol.asyncIterator` is closed when a value of it rejects |
 | `0016-refused-writes.patch` | A refused assignment, definition or deletion has the message of JavaScriptCore: `Attempted to assign to readonly property.` Programs and Node's tests compare it |
+| `0020-regexp-legacy.patch` | `RegExp.$1` to `$9`, `lastMatch`, `lastParen`, `leftContext`, `rightContext`, `input` and `multiline`, per realm, as in Bun. A match keeps only the text, the pattern and where it began. The captures are found again when a property is read |
 | `0017-error-texts.patch` | Errors of the engine say what they say in Bun: `Cannot convert a symbol to a string`, `Attempted to assign to readonly property.`, `Array.prototype.map callback must be a function`. Bun's tests and other programs compare them. Texts that quote the source (`evaluating 'a.b'`) are still those of quickjs-ng |
 | `0018-module-completion.patch` | A module that is compiled with `JS_EVAL_FLAG_COMPLETION` keeps the value of its last statement, as a script does. `bun -p` prints it |
 | `0019-atomics-wait-async.patch` | `Atomics.waitAsync` asks the host (`JS_SetAtomicsWaitAsync`), and `Atomics.notify` can wake a waiter that is no blocked thread. `glue/atomics.c` does the rest |

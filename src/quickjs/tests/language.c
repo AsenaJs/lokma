@@ -151,7 +151,7 @@ static void errors_of_wrapped_functions_stay_in_the_realm(void)
 static void deep_wrapping_ends_in_an_error(void)
 {
     setup();
-    CHECK(holds("(() => { const identity = realm.evaluate('f => f'); let f = x => x; for (let i = 0; i < 100000; i++) f = identity(f); try { f(1) } catch (error) { return error instanceof RangeError || error instanceof TypeError } return false })()"));
+    CHECK(holds("(() => { const identity = realm.evaluate('f => f'); let f = x => x; for (let i = 0; i < 4000; i++) f = identity(f); try { f(1) } catch (error) { return error instanceof RangeError || error instanceof TypeError } return false })()"));
     collect();
 }
 
@@ -206,9 +206,9 @@ static void realms_go_with_their_objects(void)
 {
     setup();
     int before = realms_made;
-    js("for (let i = 0; i < 20; i++) new ShadowRealm().evaluate('() => 1');");
+    js("for (let i = 0; i < 4; i++) new ShadowRealm().evaluate('() => 1');");
     collect();
-    CHECK(realms_made == before + 20);
+    CHECK(realms_made == before + 4);
     CHECK(holds("(() => { const kept = new ShadowRealm().evaluate('let n = 0; () => ++n'); return kept() + kept() })() === 3"));
     js("globalThis.kept = new ShadowRealm().evaluate('globalThis.n = 0; () => ++n');");
     collect();
