@@ -289,7 +289,7 @@ static void errors_of_scripts(void)
     IS("top(failure(() => new Script('\\u015f\\ud83d\\ude00 = %')), 1)", "evalmachine.<anonymous>:1");
     IS("top(failure(() => runInContext('\\n\\n\\tthrow new Error(\"q\")', c, { filename: 'y.js' })), 2)", "y.js:3|\tthrow new Error(\"q\")");
     IS("top(failure(() => runInContext('null.x', c, { filename: 'y.js', lineOffset: 3, columnOffset: 7 })), 2)", "y.js:4|null.x");
-    IS("top(failure(() => runInContext('null.x', c, { filename: 'y.js', lineOffset: 3, columnOffset: 7 })), 6)", "y.js:4|null.x|^||TypeError: cannot read property 'x' of null|    at y.js:4:8");
+    IS("top(failure(() => runInContext('null.x', c, { filename: 'y.js', lineOffset: 3, columnOffset: 7 })), 6)", "y.js:4|null.x|    ^||TypeError: cannot read property 'x' of null|    at y.js:4:12");
     CHECK(holds("top(failure(() => runInContext('null.x', c, { filename: 'y.js', displayErrors: false })), 1).startsWith('TypeError')"));
     IS("top(failure(() => runInThisContext('function foo(){\\n  null.x }\\nfoo()', { filename: 'z.js' })), 1)", "z.js:2");
     CHECK(holds("top(failure(() => runInContext('throw new Error(1)\\n//# sourceURL=hey.js', c, { filename: 'y.js' })), 9).includes('hey.js:1')"));
