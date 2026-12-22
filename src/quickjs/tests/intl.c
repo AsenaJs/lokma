@@ -61,6 +61,42 @@ static void normalizes_each_form(void)
     NORMALIZES(NFD, u"\xd834\xdd5e", u"\xd834\xdd57\xd834\xdd65");
 }
 
+static void composes_syllables_with_trailing_consonants_only(void)
+{
+    NORMALIZES(NFC, u"\xac00\x11a7", u"\xac00\x11a7");
+    NORMALIZES(NFKC, u"\x1100\x1161\x11a7", u"\xac00\x11a7");
+    NORMALIZES(NFC, u"\xac00\x11a8", u"\xac01");
+    NORMALIZES(NFC, u"\xac00\x11c2", u"\xac1b");
+    NORMALIZES(NFC, u"\xac00\x11c3", u"\xac00\x11c3");
+    CHECK(holds("'\\uac00\\u11a7'.normalize() === '\\uac00\\u11a7'"));
+}
+
+/// Counts what is allocated, and refuses memory after `grants` allocations.
+struct rationed {
+    int grants;
+    int live;
+};
+
+static void *rationed_realloc(void *opaque, void *memory, size_t size)
+{
+    struct rationed *rationed = opaque;
+    if (size && rationed->grants-- <= 0)
+        return NULL;
+    rationed->live += (size != 0) - (memory != NULL);
+    return intl_realloc(NULL, memory, size);
+}
+
+static void keeps_nothing_when_memory_is_refused(void)
+{
+    static const uint32_t text[] = { 0xfc, 0xfc, 0xfc };
+    for (int grants = 0; grants < 2; grants++) {
+        struct rationed rationed = { grants, 0 };
+        uint32_t *normalized;
+        CHECK(unicode_normalize(&normalized, text, countof(text), UNICODE_NFD, &rationed, rationed_realloc) == -1);
+        CHECK(!normalized && rationed.live == 0);
+    }
+}
+
 static void keeps_unpaired_surrogates(void)
 {
     static const uint16_t text[] = { 0xd800, 'u', 0x308, 0xdc00, 0xd834, 0 };
@@ -82,5 +118,7 @@ RUN_TESTS(
     { "knows marks", knows_marks },
     { "counts what the regular expressions count", agrees_with_the_engine },
     { "normalizes each form", normalizes_each_form },
+    { "composes syllables with trailing consonants only", composes_syllables_with_trailing_consonants_only },
+    { "keeps nothing when memory is refused", keeps_nothing_when_memory_is_refused },
     { "keeps unpaired surrogates", keeps_unpaired_surrogates },
     { "says how much room it needs", says_how_much_room_it_needs })

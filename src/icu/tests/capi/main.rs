@@ -388,8 +388,8 @@ fn domain_names() {
         let (units, length) = utf16(name);
         let idna = idna[usize::from(!to_ascii)];
         check(expected.map(String::from), || {
-            let (mut out, mut errors) = ([0x7777u16; 128], 0);
-            let mut convert = |capacity| {
+            let convert = |capacity| {
+                let (mut out, mut errors) = ([0x7777u16; 128], 0);
                 call(|status| unsafe {
                     let (name, out) = (units.as_ptr(), out.as_mut_ptr());
                     Bun__UIDNA__convert(
@@ -403,8 +403,9 @@ fn domain_names() {
                         status,
                     )
                 })
+                .map(|written| (written, out, errors))
             };
-            let written = convert(128)?;
+            let (written, out, errors) = convert(128)?;
             if written > 0 {
                 let too_small = convert(written - 1);
                 assert!(matches!(
@@ -412,7 +413,7 @@ fn domain_names() {
                     Err(BUFFER_OVERFLOW | MEMORY_ALLOCATION)
                 ));
             }
-            assert_eq!(convert(written)?, written);
+            assert_eq!(convert(written)?, (written, out, errors));
             assert_eq!(out[written as usize], 0x7777);
             Ok(match errors {
                 0 => Ok(String::from_utf16(&out[..written as usize]).unwrap()),
