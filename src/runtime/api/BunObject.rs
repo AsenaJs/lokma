@@ -707,7 +707,11 @@ pub(crate) fn sleep<'a>(cx: &mut JsScope<'a>, duration: JsLocal<'a>) -> JsResult
     let milliseconds = if duration.is_date() {
         let now = bun_core::time::nano_timestamp() as f64 / 1_000_000.0;
         let remaining = duration.get_unix_timestamp() - now;
-        if remaining > 0.0 { remaining.ceil() } else { 0.0 }
+        if remaining > 0.0 {
+            remaining.ceil()
+        } else {
+            0.0
+        }
     } else if duration.is_number() {
         duration.as_number()
     } else {
