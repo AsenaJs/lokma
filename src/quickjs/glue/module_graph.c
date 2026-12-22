@@ -30,6 +30,7 @@ void Bun__Bindgen__DomContextNative__deref(const void *context);
 uint32_t Bun__Bindgen__DomContextNative__identifier(const void *context);
 bool Bun__Bindgen__DomContextNative__isStopped(const void *context);
 __attribute__((weak)) void Bun__closeSQLiteDatabasesOfGraphContext(uint32_t graph_context);
+__attribute__((weak)) void Bun__closeNodeSqliteDatabasesOfGraphContext(uint32_t graph_context);
 void Bun__Process__clearCachedCwd(JSContext *ctx);
 void Bun__reportError(JSContext *ctx, LkValue error);
 void Bun__throwInvalidArgType(JSContext *ctx, LkValue value, const char *name, const char *expected);
@@ -807,11 +808,13 @@ void Bun__Bindgen__DomContextNative__clearRequireCacheOfModuleGraph(JSContext *c
         lk_module_clear(native->ctx);
 }
 
-/// Nothing opens a database while `bun:sqlite` is not there.
+/// `bun:sqlite` and `node:sqlite` each close their own. While one of them is not there, nothing opens its databases.
 void Bun__Bindgen__DomContextNative__closeDatabasesOfModuleGraph(uint32_t identifier)
 {
     if (Bun__closeSQLiteDatabasesOfGraphContext)
         Bun__closeSQLiteDatabasesOfGraphContext(identifier);
+    if (Bun__closeNodeSqliteDatabasesOfGraphContext)
+        Bun__closeNodeSqliteDatabasesOfGraphContext(identifier);
 }
 
 /// The graph for the test file that is about to run. Gives the identifier of the context that its callbacks run in.

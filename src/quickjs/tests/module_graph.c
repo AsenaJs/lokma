@@ -19,6 +19,7 @@ static uint32_t first;
 static const LkModuleGraphHooks *set_hooks;
 static bool script_is_running;
 static int plugins_cleared, mocks_cleared, cwd_forgotten;
+static uint32_t sqlite_closed, node_sqlite_closed;
 
 void lk_promise_set_module_graph_hooks(JSRuntime *of_runtime, const LkModuleGraphHooks *hooks)
 {
@@ -53,6 +54,16 @@ void lk_module_mock_clear(JSContext *realm)
 LkValue lk_exception_value(LkValue value)
 {
     return value;
+}
+
+void Bun__closeSQLiteDatabasesOfGraphContext(uint32_t graph_context)
+{
+    sqlite_closed = graph_context;
+}
+
+void Bun__closeNodeSqliteDatabasesOfGraphContext(uint32_t graph_context)
+{
+    node_sqlite_closed = graph_context;
 }
 
 void Bun__Process__clearCachedCwd(JSContext *realm)
@@ -343,6 +354,8 @@ static void errors_go_to_the_handler(void)
 static void a_disposed_graph_loads_nothing(void)
 {
     graphs();
+    Bun__Bindgen__DomContextNative__closeDatabasesOfModuleGraph(7);
+    CHECK(sqlite_closed == 7 && node_sqlite_closed == 7);
     file("/app/d.mjs", ESM, "export const dyn = () => import('./dep.mjs')");
     file("/app/r.cjs", CJS, "exports.req = () => require('./c.cjs')");
     file("/app/dep.mjs", ESM, "export default 1");
