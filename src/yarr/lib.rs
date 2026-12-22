@@ -1,5 +1,6 @@
-//! JavaScriptCore's regular expressions for crates below `bun_jsc`: Yarr's bytecode interpreter, which runs without a
-//! VM and on any thread. The C++ side is src/jsc/bindings/RegularExpression.cpp.
+//! The engine's regular expressions for crates below `bun_jsc`, without a VM and on any thread. The other side is
+//! src/jsc/bindings/RegularExpression.cpp on JavaScriptCore (Yarr's bytecode interpreter) and src/quickjs/regexp.c
+//! on quickjs-ng (libregexp).
 
 use core::ffi::c_void;
 use core::ptr::{NonNull, null_mut};
@@ -62,7 +63,7 @@ impl Text<'_> {
     }
 }
 
-/// Why Yarr refuses a pattern. Mirrors `Refusal` in src/jsc/bindings/RegularExpression.cpp.
+/// Why the engine refuses a pattern. Mirrors `Refusal` in src/jsc/bindings/RegularExpression.cpp.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Error {
     /// The pattern, a quantifier, the number of groups, or what a match would have to remember.
@@ -89,13 +90,25 @@ unsafe extern "C" {
         start: u32,
         offsets: *mut u32,
     ) -> bool;
+    fn Yarr__RegularExpression__matches(
+        this: *mut RegularExpression,
+        characters: *const c_void,
+        length: u32,
+        is_8_bit: bool,
+    ) -> bool;
     fn Yarr__RegularExpression__deinit(this: *mut RegularExpression);
-    safe fn Yarr__RegularExpression__init(
-        pattern: &BunString,
-        flags: Flags,
-    ) -> OwnedRegularExpression;
-    safe fn Yarr__RegularExpression__isValid(this: &RegularExpression) -> bool;
-    safe fn Yarr__RegularExpression__matches(this: &RegularExpression, string: &BunString) -> i32;
+}
+
+/// Calls `read` with the characters of `string`, transcoded if they are UTF-8.
+fn with_text<R>(string: &BunString, read: impl FnOnce(Text<'_>) -> R) -> Option<R> {
+    if string.is_utf16() {
+        Some(read(Text::Utf16(string.utf16())))
+    } else if string.is_utf8() {
+        let units = bun_core::strings::to_utf16_alloc_for_real(string.byte_slice(), false).ok()?;
+        Some(read(Text::Utf16(&units)))
+    } else {
+        Some(read(Text::Latin1(string.latin1())))
+    }
 }
 
 bun_core::declare_linked! {
@@ -113,16 +126,26 @@ bun_opaque::owned_handle! {
 
 impl RegularExpression {
     /// `None` if the pattern is not valid.
-    #[inline]
     pub fn init(pattern: &BunString, flags: Flags) -> Option<OwnedRegularExpression> {
-        let regex = Yarr__RegularExpression__init(pattern, flags);
-        Yarr__RegularExpression__isValid(&regex).then_some(regex)
+        with_text(pattern, |text| {
+            OwnedRegularExpression::new(text, flags as u16).ok()
+        })
+        .flatten()
+        .map(|(regex, _)| regex)
     }
 
-    /// Simple boolean matcher
-    #[inline]
+    /// Simple boolean matcher. The C++ or C object is handed to the other side mutably: an instance is
+    /// not `Sync`, so nobody else uses it.
     pub fn matches(&self, str: &BunString) -> bool {
-        Yarr__RegularExpression__matches(self, str) >= 0
+        with_text(str, |text| {
+            let Some((characters, length, is_8_bit)) = text.parts() else {
+                return false;
+            };
+            unsafe {
+                Yarr__RegularExpression__matches(self.as_mut_ptr(), characters, length, is_8_bit)
+            }
+        })
+        .unwrap_or(false)
     }
 }
 

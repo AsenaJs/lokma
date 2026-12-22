@@ -1,0 +1,265 @@
+#include "harness.h"
+#include "../glue/services.c"
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+static BunString ascii(const char *text)
+{
+    return (BunString){ .tag = LK_BUN_STRING_SLICE, .impl.encoded = { .ptr = (const unsigned char *)text, .len = strlen(text) } };
+}
+
+static EncodedSlice latin1(const char *text)
+{
+    return (EncodedSlice){ .ptr = (const unsigned char *)text, .len = strlen(text) };
+}
+
+static EncodedSlice utf8(const char *text)
+{
+    return (EncodedSlice){ .ptr = (const unsigned char *)((uintptr_t)text | LK_SLICE_UTF8), .len = strlen(text) };
+}
+
+static EncodedSlice utf16(const uint16_t *text, size_t length)
+{
+    return (EncodedSlice){ .ptr = (const unsigned char *)((uintptr_t)text | LK_SLICE_UTF16), .len = length };
+}
+
+enum { IGNORE_CASE = 4, STICKY = 128 };
+
+static LkValue make(const char *pattern, uint8_t flags)
+{
+    BunString string = ascii(pattern);
+    return JSC__RegExp__create(ctx, &string, flags);
+}
+
+static void creates_and_tests(void)
+{
+    LkValue re = make("b+", 0);
+    CHECK(re != LK_EMPTY);
+    give("made", re);
+    CHECK(holds("made instanceof RegExp && made.source === 'b+' && made.flags === ''"));
+    EncodedSlice input = latin1("abbbc");
+    CHECK(JSC__RegExp__test(re, ctx, &input));
+    input = latin1("xyz");
+    CHECK(!JSC__RegExp__test(re, ctx, &input));
+    input = latin1("");
+    CHECK(!JSC__RegExp__test(re, ctx, &input));
+    static const uint16_t wide[] = { 0x3b1, 'b' };
+    input = utf16(wide, 2);
+    CHECK(JSC__RegExp__test(re, ctx, &input));
+    input = utf8("\xce\xb1" "b");
+    CHECK(JSC__RegExp__test(re, ctx, &input));
+    re = make("B", IGNORE_CASE);
+    give("made", re);
+    CHECK(holds("made.flags === 'i'"));
+    input = latin1("abc");
+    CHECK(JSC__RegExp__test(re, ctx, &input));
+    re = make("b", STICKY);
+    CHECK(!JSC__RegExp__test(re, ctx, &input));
+}
+
+static void refuses_a_pattern_that_is_not_valid(void)
+{
+    CHECK(make("(", 0) == LK_EMPTY);
+    CHECK(make("a", 32 | 64) == LK_EMPTY);
+    CHECK(!JS_HasException(ctx));
+}
+
+static void gives_the_groups(void)
+{
+    LkValue re = make("(b)(x)?(?<n>c)", 0);
+    EncodedSlice input = latin1("abc");
+    uint32_t count = 0;
+    const int32_t *groups = JSC__RegExp__exec(re, ctx, &input, &count);
+    CHECK(groups && count == 3);
+    CHECK(groups && groups[0] == 1 && groups[1] == 2 && groups[2] == -1 && groups[4] == 2 && groups[5] == 3);
+    static const uint16_t wide[] = { 0x3b1, 'b', 'c' };
+    input = utf16(wide, 3);
+    groups = JSC__RegExp__exec(re, ctx, &input, &count);
+    CHECK(groups && groups[0] == 1 && groups[5] == 3);
+    input = utf8("\xf0\x9f\x98\x80" "bc");
+    groups = JSC__RegExp__exec(re, ctx, &input, &count);
+    CHECK(groups && groups[0] == 2 && groups[5] == 4);
+    input = latin1("zzz");
+    CHECK(!JSC__RegExp__exec(re, ctx, &input, &count));
+    re = make("z", 0);
+    CHECK(JSC__RegExp__exec(re, ctx, &input, &count) != NULL);
+    CHECK(count == 0);
+}
+
+static void zone(const char *name)
+{
+    setenv("TZ", name, 1);
+    tzset();
+}
+
+static double parsed(const char *text)
+{
+    return WTF__parseDate((const uint8_t *)text, strlen(text));
+}
+
+static double parsed_as_utc(const char *text)
+{
+    return Bun__parseDateTimeString((const uint8_t *)text, strlen(text));
+}
+
+static void reads_dates(void)
+{
+    zone("America/New_York");
+    CHECK(parsed("Wed, 21 Oct 2015 07:28:00 GMT") == 1445412480000.0);
+    CHECK(parsed("Wednesday, 21-Oct-15 07:28:00 GMT") == 1445412480000.0);
+    CHECK(parsed("Sun Nov  6 08:49:37 1994") == 784129777000.0);
+    CHECK(parsed("Wed, 09-Jun-2021 10:18:14 GMT") == 1623233894000.0);
+    CHECK(parsed("2015-10-21T07:28:00.000Z") == 1445412480000.0);
+    CHECK(parsed("2015-10-21T07:28:00+03:00") == 1445401680000.0);
+    CHECK(parsed("2015-10-21T07:28:00") == 1445426880000.0);
+    CHECK(parsed("2015-10-21") == 1445385600000.0);
+    CHECK(parsed("December 17, 1995 03:24:00") == 819188640000.0);
+    CHECK(parsed("12/17/1995") == 819176400000.0);
+    CHECK(parsed("Tue Mar 01 2022 10:00:00 GMT+0000") == 1646128800000.0);
+    CHECK(parsed("Sun, 10 Mar 2024 03:00:00") == 1710054000000.0);
+    CHECK(parsed_as_utc("2015-10-21T07:28:00") == 1445412480000.0);
+    CHECK(parsed_as_utc("2015-10-21T07:28:00+03:00") == 1445401680000.0);
+    static const char *const none[] = { "", "abc", "2015-13-01", "2015-10-21T25:00:00Z", "2015-10-21T24:00:01Z" };
+    for (size_t i = 0; i < sizeof(none) / sizeof(none[0]); i++) {
+        CHECK(isnan(parsed(none[i])));
+        CHECK(isnan(parsed_as_utc(none[i])));
+    }
+    char spaces[300];
+    memset(spaces, ' ', sizeof(spaces));
+    CHECK(isnan(WTF__parseDate((const uint8_t *)spaces, sizeof(spaces))));
+}
+
+static void reads_a_date_as_date_parse_does(void)
+{
+    zone("America/New_York");
+    BunString text = ascii("Wed, 21 Oct 2015 07:28:00 GMT");
+    CHECK(Bun__parseDate(ctx, &text) == 1445412480000.0);
+    static const uint16_t wide[] = { '2', '0', '1', '5', '-', '1', '0', '-', '2', '1' };
+    text = (BunString){ .tag = LK_BUN_STRING_SLICE, .impl.encoded = { .ptr = (const unsigned char *)((uintptr_t)wide | LK_SLICE_UTF16), .len = 10 } };
+    CHECK(Bun__parseDate(ctx, &text) == 1445385600000.0);
+    text = ascii("never");
+    CHECK(isnan(Bun__parseDate(ctx, &text)));
+    text = (BunString){ .tag = LK_BUN_STRING_EMPTY };
+    CHECK(isnan(Bun__parseDate(ctx, &text)));
+}
+
+static double local_ms(int year, int month, int day, int hour, int minute)
+{
+    return Bun__gregorianDateTimeToMS(ctx, year, month, day, hour, minute, 0, 0, true);
+}
+
+static void turns_fields_into_time(void)
+{
+    zone("America/New_York");
+    CHECK(Bun__gregorianDateTimeToMS(ctx, 2024, 1, 1, 0, 0, 0, 0, false) == 1704067200000.0);
+    CHECK(Bun__gregorianDateTimeToMS(ctx, 2024, 13, 1, 0, 0, 0, 7, false) == 1735689600007.0);
+    CHECK(local_ms(2024, 1, 1, 0, 0) == 1704085200000.0);
+    CHECK(local_ms(2024, 7, 15, 12, 30) == 1721061000000.0);
+    CHECK(local_ms(1969, 12, 31, 23, 59) == 17940000.0);
+    CHECK(local_ms(2024, 3, 10, 1, 59) == 1710053940000.0);
+    CHECK(local_ms(2024, 3, 10, 2, 30) == 1710055800000.0);
+    CHECK(local_ms(2024, 3, 10, 3, 0) == 1710054000000.0);
+    CHECK(local_ms(2024, 3, 10, 3, 30) == 1710055800000.0);
+    CHECK(local_ms(2024, 3, 10, 5, 0) == 1710061200000.0);
+    CHECK(local_ms(2024, 11, 3, 0, 30) == 1730608200000.0);
+    CHECK(local_ms(2024, 11, 3, 1, 30) == 1730611800000.0);
+    CHECK(local_ms(2024, 11, 3, 2, 30) == 1730619000000.0);
+    CHECK(isnan(local_ms(400000, 1, 1, 0, 0)));
+    zone("UTC");
+    CHECK(local_ms(2024, 7, 15, 12, 30) == 1721046600000.0);
+}
+
+static int got[7];
+
+static void fields_of(double ms, bool local)
+{
+    Bun__msToGregorianDateTime(ctx, ms, local, &got[0], &got[1], &got[2], &got[3], &got[4], &got[5], &got[6]);
+}
+
+static bool are(int year, int month, int day, int hour, int minute, int second, int weekday)
+{
+    int expected[7] = { year, month, day, hour, minute, second, weekday };
+    return !memcmp(got, expected, sizeof(got));
+}
+
+static void turns_time_into_fields(void)
+{
+    zone("America/New_York");
+    fields_of(0, true);
+    CHECK(are(1969, 12, 31, 19, 0, 0, 3));
+    fields_of(0, false);
+    CHECK(are(1970, 1, 1, 0, 0, 0, 4));
+    fields_of(1700000000123.0, true);
+    CHECK(are(2023, 11, 14, 17, 13, 20, 2));
+    fields_of(-1, false);
+    CHECK(are(1969, 12, 31, 23, 59, 59, 3));
+    fields_of(NAN, false);
+    CHECK(are(1970, 1, 1, 0, 0, 0, 4));
+    CHECK(!JS_HasException(ctx));
+}
+
+static LkStringImpl *pattern_of(LkValue object, BunString *string)
+{
+    *string = JSC__RegExpObject__pattern(object);
+    return string->tag == LK_BUN_STRING_IMPL ? string->impl.wtf : NULL;
+}
+
+static void reads_a_regexp_object(void)
+{
+    LkValue object = js("const source = /a\\/b/gimsuyd; source.lastIndex = 3; source");
+    BunString string;
+    LkStringImpl *impl = pattern_of(object, &string);
+    CHECK(impl && impl->length == 4 && !memcmp(impl->characters, "a\\/b", 4));
+    lk_impl_deref(impl);
+    uint8_t letters[16];
+    size_t count = JSC__RegExpObject__flags(object, letters);
+    CHECK(count == 7 && !memcmp(letters, "dgimsuy", 7));
+    CHECK(JSC__RegExpObject__flags(js("/(?:)/v"), letters) == 1 && letters[0] == 'v');
+    impl = pattern_of(js("/\\u03b1|é/"), &string);
+    CHECK(impl && impl->length == 8);
+    lk_impl_deref(impl);
+    impl = pattern_of(js("new RegExp('\\u03b1')"), &string);
+    CHECK(impl && impl->length == 1 && *(const uint16_t *)impl->characters == 0x3b1);
+    lk_impl_deref(impl);
+    pattern_of(js("new RegExp('')"), &string);
+    CHECK(string.tag == LK_BUN_STRING_EMPTY);
+}
+
+static void copies_a_regexp_object(void)
+{
+    LkValue object = js("const original = /a(b)/gi; original.lastIndex = 5; original.extra = 1; original");
+    LkValue copy = JSC__RegExpObject__copy(object, ctx);
+    give("copy", copy);
+    CHECK(holds("copy !== original && copy.source === 'a(b)' && copy.flags === 'gi' && copy.lastIndex === 0 && !('extra' in copy)"));
+    CHECK(holds("Object.getPrototypeOf(copy) === RegExp.prototype && copy.exec('xAB')[1] === 'B'"));
+}
+
+static void makes_a_regexp_object_from_strings(void)
+{
+    LkValue made = JSC__RegExpObject__tryCreate(ctx, js("'a+'"), js("'g'"));
+    give("made", made);
+    CHECK(holds("made instanceof RegExp && made.source === 'a+' && made.flags === 'g'"));
+    made = JSC__RegExpObject__tryCreate(ctx, js("'x'.repeat(9000) + 'y'.repeat(9000)"), js("'i'"));
+    give("made", made);
+    CHECK(holds("made.source.length === 18000 && made.test('X'.repeat(9000) + 'Y'.repeat(9000))"));
+    CHECK(JSC__RegExpObject__tryCreate(ctx, js("'('"), js("''")) == LK_EMPTY);
+    CHECK(JSC__RegExpObject__tryCreate(ctx, js("'a'"), js("'gg'")) == LK_EMPTY);
+    CHECK(JSC__RegExpObject__tryCreate(ctx, js("'a'"), js("'q'")) == LK_EMPTY);
+    CHECK(!JS_HasException(ctx));
+    js("made = undefined");
+}
+
+RUN_TESTS(
+    { "creates and tests", creates_and_tests },
+    { "refuses a pattern that is not valid", refuses_a_pattern_that_is_not_valid },
+    { "gives the groups", gives_the_groups },
+    { "reads a RegExp object", reads_a_regexp_object },
+    { "copies a RegExp object", copies_a_regexp_object },
+    { "makes a RegExp object from strings", makes_a_regexp_object_from_strings },
+    { "reads dates", reads_dates },
+    { "reads a date as Date.parse does", reads_a_date_as_date_parse_does },
+    { "turns fields into time", turns_fields_into_time },
+    { "turns time into fields", turns_time_into_fields })
