@@ -252,8 +252,8 @@ impl SecureContext {
         let d = ctx_opts.digest();
         let key = u64::from_le_bytes(bytes_at(&d, 0));
 
-        let cached = cpp::Bun__SecureContextCache__get(global, key);
-        if !cached.is_empty() {
+        let rare = global.bun_vm().rare_data();
+        if let Some(cached) = rare.cached_secure_context(global, key) {
             if let Some(existing) = Self::from_js(&cached) {
                 // 64-bit key collision is ~2⁻⁶⁴ but a false hit hands the wrong
                 // cert to a connection. Full-digest compare is 32 bytes; cheap.
@@ -264,7 +264,7 @@ impl SecureContext {
         }
 
         let value = Self::create_with_digest(global, &ctx_opts, d)?.to_js(global);
-        cpp::Bun__SecureContextCache__set(global, key, value);
+        rare.cache_secure_context(global, key, value);
         Ok(value)
     }
 
@@ -480,18 +480,3 @@ const SESSION_NAME_MAX: usize = 32;
 
 use bun_uws::TlsRole;
 use bun_uws_sys::socket_context::c;
-
-mod cpp {
-    use super::*;
-    unsafe extern "C" {
-        pub(super) safe fn Bun__SecureContextCache__get(
-            global: &JSGlobalObject,
-            key: u64,
-        ) -> JSValue;
-        pub(super) safe fn Bun__SecureContextCache__set(
-            global: &JSGlobalObject,
-            key: u64,
-            value: JSValue,
-        );
-    }
-}

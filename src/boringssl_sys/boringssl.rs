@@ -251,7 +251,7 @@ pub(crate) type OPENSSL_sk_cmp_func =
 
 /// `struct stack_st` / `OPENSSL_STACK`.
 #[repr(C)]
-struct OPENSSL_STACK {
+pub(crate) struct OPENSSL_STACK {
     pub num: usize,
     pub data: *mut *mut c_void,
     pub sorted: c_int,
@@ -450,7 +450,7 @@ impl GeneralNames {
         }
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &GENERAL_NAME> {
+    pub fn iter(&self) -> impl Iterator<Item = &GENERAL_NAME> {
         (0..self.len()).filter_map(|i| self.get(i))
     }
 }
@@ -761,8 +761,8 @@ unsafe extern "C" fn call_general_name_free(_: OPENSSL_sk_free_func, ptr: *mut c
 }
 
 unsafe extern "C" {
-    fn sk_num(sk: *const OPENSSL_STACK) -> usize;
-    fn sk_value(sk: *const OPENSSL_STACK, i: usize) -> *mut c_void;
+    pub(crate) fn sk_num(sk: *const OPENSSL_STACK) -> usize;
+    pub(crate) fn sk_value(sk: *const OPENSSL_STACK, i: usize) -> *mut c_void;
     /// `None` past the end.
     #[link_name = "OPENSSL_sk_value"]
     pub safe fn sk_X509_value(sk: &struct_stack_st_X509, i: usize) -> Option<&X509>;

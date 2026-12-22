@@ -89,8 +89,11 @@ mod transfer_list;
 #[path = "webcore/URLSearchParams.rs"]
 mod url_search_params;
 pub use url_search_params::{URLSearchParams, URLSearchParamsIterator};
+#[path = "webcore/original_classes.rs"]
+mod original_classes;
 #[path = "webcore/webidl.rs"]
 pub mod webidl;
+pub use original_classes::OriginalClasses;
 #[path = "webcore/Worker.rs"]
 mod worker;
 pub use worker::{Worker, WorkerRef};

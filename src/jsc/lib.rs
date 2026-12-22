@@ -53,6 +53,7 @@ pub mod common_abort_reason;
 pub mod crypto_key;
 #[path = "CustomGetterSetter.rs"]
 mod custom_getter_setter;
+pub mod diagnostics_channel;
 #[path = "ErrorCode.rs"]
 pub mod error_code;
 #[path = "ErrorInstance.rs"]

@@ -104,3 +104,8 @@ JSC::JSObject* createJSDOMFileConstructor(JSC::VM& vm, JSC::JSGlobalObject* glob
 }
 
 }
+
+extern "C" JSC::EncodedJSValue Bun__JSDOMFile__constructor(JSC::JSGlobalObject* globalObject)
+{
+    return JSValue::encode(defaultGlobalObject(globalObject)->JSDOMFileConstructor());
+}

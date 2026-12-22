@@ -12,45 +12,6 @@ namespace Bun {
 
 using namespace JSC;
 
-static std::optional<DiagnosticsHook> hookOfName(StringView name)
-{
-    static constexpr std::pair<ASCIILiteral, DiagnosticsHook> hooks[] = {
-        { "console.log"_s, DiagnosticsHook::ConsoleLog },
-        { "console.info"_s, DiagnosticsHook::ConsoleInfo },
-        { "console.debug"_s, DiagnosticsHook::ConsoleDebug },
-        { "console.warn"_s, DiagnosticsHook::ConsoleWarn },
-        { "console.error"_s, DiagnosticsHook::ConsoleError },
-        { "module.require"_s, DiagnosticsHook::ModuleRequire },
-        { "module.import"_s, DiagnosticsHook::ModuleImport },
-        { "process.execve"_s, DiagnosticsHook::ProcessExecve },
-        { "sqlite.db.query"_s, DiagnosticsHook::SqliteQuery },
-        { "undici:request"_s, DiagnosticsHook::Request },
-        { "undici:websocket"_s, DiagnosticsHook::WebSocket },
-    };
-    static_assert(std::size(hooks) == static_cast<size_t>(DiagnosticsHook::Count));
-    for (auto& [text, hook] : hooks) {
-        if (name == text)
-            return hook;
-    }
-    return std::nullopt;
-}
-
-JSC_DEFINE_HOST_FUNCTION(jsSetDiagnosticsHook, (JSGlobalObject * lexicalGlobalObject, CallFrame* callFrame))
-{
-    auto* globalObject = defaultGlobalObject(lexicalGlobalObject);
-    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
-    String name = callFrame->argument(0).getString(globalObject);
-    RETURN_IF_EXCEPTION(scope, {});
-
-    // Compiled code counts on the methods of the global console to run no code but that of their operands.
-    if (globalObject->vm().hasCompiledCode() && name.startsWith("console."_s))
-        return JSValue::encode(jsUndefined());
-
-    if (auto hook = hookOfName(name))
-        globalObject->setDiagnosticsHook(*hook, callFrame->argument(1).getObject());
-    return JSValue::encode(jsUndefined());
-}
-
 JSC_DEFINE_HOST_FUNCTION(jsObservePromise, (JSGlobalObject * globalObject, CallFrame* callFrame))
 {
     auto& vm = getVM(globalObject);
@@ -174,26 +135,9 @@ bool publishConsoleCall(Zig::GlobalObject* globalObject, MessageType& type, Mess
     return true;
 }
 
-extern "C" [[ZIG_EXPORT(nothrow)]] JSC::EncodedJSValue Bun__consoleLogDiagnosticsHook(JSC::JSGlobalObject* globalObject)
+extern "C" bool Bun__VM__hasCompiledCode(JSC::JSGlobalObject* globalObject)
 {
-    return JSValue::encode(defaultGlobalObject(globalObject)->diagnosticsHook(DiagnosticsHook::ConsoleLog));
-}
-
-extern "C" [[ZIG_EXPORT(nothrow)]] JSC::EncodedJSValue Bun__requestDiagnosticsHook(JSC::JSGlobalObject* globalObject)
-{
-    return JSValue::encode(defaultGlobalObject(globalObject)->diagnosticsHook(DiagnosticsHook::Request));
-}
-
-extern "C" [[ZIG_EXPORT(nothrow)]] JSC::EncodedJSValue Bun__webSocketDiagnosticsHook(JSC::JSGlobalObject* globalObject)
-{
-    return JSValue::encode(defaultGlobalObject(globalObject)->diagnosticsHook(DiagnosticsHook::WebSocket));
-}
-
-// Holding on to it does not keep a Bun.ModuleGraph alive.
-extern "C" [[ZIG_EXPORT(nothrow)]] JSC::EncodedJSValue Bun__currentAsyncLocalStores(JSC::JSGlobalObject* lexicalGlobalObject)
-{
-    auto* globalObject = defaultGlobalObject(lexicalGlobalObject);
-    return JSValue::encode(asyncContextWithoutModuleGraphs(globalObject, globalObject->m_asyncContextData.get()->getInternalField(0)));
+    return globalObject->vm().hasCompiledCode();
 }
 
 // Returns the map, a new one if `maybeMap` is none.

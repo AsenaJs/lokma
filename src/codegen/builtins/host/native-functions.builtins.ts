@@ -19,14 +19,6 @@ const testsKindOfCell = {
   implementation: b.hostCall,
 } satisfies b.FunctionField;
 
-const listsCertificates = {
-  returns: newArrayOf(b.string),
-  capability: "heap",
-  throws: true,
-  reads: externalState,
-  implementation: b.hostCall,
-} satisfies b.FunctionField;
-
 // Until the program has made a Bun.ModuleGraph they answer at once.
 const looksForModuleGraph = (returns: b.TableType, uses: readonly b.UseSpec[]) =>
   ({
@@ -371,26 +363,4 @@ export default b.declarations(
     uses: { filename: converted },
     implementation: b.hostCall,
   }),
-  b.static(cpp("NodeTLS.cpp", "getBundledRootCertificates"), listsCertificates),
-  b.static(cpp("NodeTLS.cpp", "getExtraCACertificates"), listsCertificates),
-  b.static(cpp("NodeTLS.cpp", "getOpenSSLDefaultCertificates"), listsCertificates),
-  b.static(cpp("NodeTLS.cpp", "getSystemCACertificates"), listsCertificates),
-  // The value under the name that fits best, of a Map that is walked without its iterator.
-  b.static(cpp("NodeTLS.cpp", "selectServerName"), [
-    {
-      args: { names: b.instance("Map"), servername: b.any.optional },
-      returns: b.union(b.slot("names", "value"), b.undefined),
-      capability: "heap",
-      throws: true,
-      uses: { names: [b.readsContents()], servername: b.inspected },
-      implementation: b.hostCall,
-    },
-    {
-      args: { names: b.any.optional, servername: b.any.optional },
-      returns: b.undefined,
-      capability: "none",
-      uses: { names: b.inspected, servername: b.inspected },
-      implementation: b.hostCall,
-    },
-  ]),
 );

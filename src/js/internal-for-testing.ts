@@ -19,8 +19,11 @@ export const canonicalizeIP = $bindgen("answer_jsc.bind.ts", "canonicalizeIP");
 // a DER SubjectPublicKeyInfo. With the two dates (seconds since the epoch), only server certificates issued after the
 // first or expiring after the second are refused.
 export const addBlockedSPKIForTesting: (hash: ArrayBufferView, lastNotBefore?: number, lastNotAfter?: number) => void =
-  $newCppFunction("NodeTLS.cpp", "addBlockedSPKIForTesting", 1);
-export const clearBlockedSPKIsForTesting: () => void = $newCppFunction("NodeTLS.cpp", "clearBlockedSPKIsForTesting", 0);
+  $bindgen("node_tls_certificates.bind.ts", "addBlockedSPKIForTesting");
+export const clearBlockedSPKIsForTesting: () => void = $bindgen(
+  "node_tls_certificates.bind.ts",
+  "clearBlockedSPKIsForTesting",
+);
 
 /** Lays the one function that runs when the process exits, in front of the listeners of 'exit'. */
 export const runWhenProcessExits: (run: () => void) => void = $newCppFunction(
@@ -31,11 +34,13 @@ export const runWhenProcessExits: (run: () => void) => void = $newCppFunction(
 
 // This thread's BoringSSL error queue. An API that returns with entries on it makes the next unrelated failure that
 // reads the queue report them. `put` adds BN_R_BITS_TOO_SMALL; `take` empties it and returns its entries, oldest first.
-export const putBoringSSLErrorForTesting: () => void = $newCppFunction("NodeTLS.cpp", "putBoringSSLErrorForTesting", 0);
-export const takeBoringSSLErrorQueueForTesting: () => string[] = $newCppFunction(
-  "NodeTLS.cpp",
+export const putBoringSSLErrorForTesting: () => void = $bindgen(
+  "node_tls_certificates.bind.ts",
+  "putBoringSSLErrorForTesting",
+);
+export const takeBoringSSLErrorQueueForTesting: () => string[] = $bindgen(
+  "node_tls_certificates.bind.ts",
   "takeBoringSSLErrorQueueForTesting",
-  0,
 );
 
 // Runtime-dispatched SIMD xxHash3 kernel (src/jsc/bindings/xxhash3.cpp), driven

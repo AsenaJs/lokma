@@ -42,21 +42,21 @@ const {
   kVerifyError,
 } = require("internal/net/symbols");
 
-const getBundledRootCertificates = $newCppFunction("NodeTLS.cpp", "getBundledRootCertificates", 1);
-const getExtraCACertificates = $newCppFunction("NodeTLS.cpp", "getExtraCACertificates", 1);
+const getBundledRootCertificates = $bindgen("node_tls_certificates.bind.ts", "getBundledRootCertificates");
+const getExtraCACertificates = $bindgen("node_tls_certificates.bind.ts", "getExtraCACertificates");
 // Node warns at the first secure context; the once-per-process native load is what prints it.
-const maybeWarnAboutExtraCACerts = $newCppFunction("NodeTLS.cpp", "loadExtraCACertificates", 0);
-const getSystemCACertificates = $newCppFunction("NodeTLS.cpp", "getSystemCACertificates", 1);
-const getOpenSSLDefaultCertificates = $newCppFunction("NodeTLS.cpp", "getOpenSSLDefaultCertificates", 0);
+const maybeWarnAboutExtraCACerts = $bindgen("node_tls_certificates.bind.ts", "loadExtraCACertificates");
+const getSystemCACertificates = $bindgen("node_tls_certificates.bind.ts", "getSystemCACertificates");
+const getOpenSSLDefaultCertificates = $bindgen("node_tls_certificates.bind.ts", "getOpenSSLDefaultCertificates");
 const canonicalizeIP = $bindgen("answer_jsc.bind.ts", "canonicalizeIP");
-const parseCACertificates = $newCppFunction("NodeTLS.cpp", "parseCACertificates", 1);
+const parseCACertificates = $bindgen("node_tls_certificates.bind.ts", "parseCACertificates");
 
 const getTLSDefaultCiphers = $bindgen("rare_data.bind.ts", "getTLSDefaultCiphers");
 const setTLSDefaultCiphers = $bindgen("rare_data.bind.ts", "setTLSDefaultCiphers");
 const getTLSDefaultCA = $bindgen("node_tls_binding.bind.ts", "getDefaultCA");
 const setTLSDefaultCA = $bindgen("node_tls_binding.bind.ts", "setDefaultCA");
 const getDefaultCACertificateTypes = $bindgen("node_tls_binding.bind.ts", "getDefaultCACertificateTypes");
-const selectServerName = $newCppFunction("NodeTLS.cpp", "selectServerName", 2);
+const selectServerName = $bindgen("node_tls_certificates.bind.ts", "selectServerName");
 let _VALID_CIPHERS_SET: Set<string> | undefined;
 function getValidCiphersSet() {
   if (!_VALID_CIPHERS_SET) {

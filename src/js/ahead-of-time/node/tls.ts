@@ -163,21 +163,22 @@ declare global {
   }
 }
 
-const getBundledRootCertificates: () => string[] = $newCppFunction("NodeTLS.cpp", "getBundledRootCertificates", 1);
-const getExtraCACertificates: () => string[] = $newCppFunction("NodeTLS.cpp", "getExtraCACertificates", 1);
+const getBundledRootCertificates: () => string[] = $bindgen(
+  "node_tls_certificates.bind.ts",
+  "getBundledRootCertificates",
+);
+const getExtraCACertificates: () => string[] = $bindgen("node_tls_certificates.bind.ts", "getExtraCACertificates");
 // Node warns at the first secure context; the once-per-process native load is what prints it.
-const maybeWarnAboutExtraCACerts: () => void = $newCppFunction("NodeTLS.cpp", "loadExtraCACertificates", 0);
-const getSystemCACertificates: () => string[] = $newCppFunction("NodeTLS.cpp", "getSystemCACertificates", 1);
-const getOpenSSLDefaultCertificates: () => string[] = $newCppFunction(
-  "NodeTLS.cpp",
+const maybeWarnAboutExtraCACerts: () => void = $bindgen("node_tls_certificates.bind.ts", "loadExtraCACertificates");
+const getSystemCACertificates: () => string[] = $bindgen("node_tls_certificates.bind.ts", "getSystemCACertificates");
+const getOpenSSLDefaultCertificates: () => string[] = $bindgen(
+  "node_tls_certificates.bind.ts",
   "getOpenSSLDefaultCertificates",
-  0,
 );
 const canonicalizeIP: (ip: string) => string | undefined = $bindgen("answer_jsc.bind.ts", "canonicalizeIP");
-const parseCACertificates: (certs: CACertInput[]) => string[] = $newCppFunction(
-  "NodeTLS.cpp",
+const parseCACertificates: (certs: CACertInput[]) => string[] = $bindgen(
+  "node_tls_certificates.bind.ts",
   "parseCACertificates",
-  1,
 );
 
 const getTLSDefaultCiphers: () => string = $bindgen("rare_data.bind.ts", "getTLSDefaultCiphers");
@@ -188,7 +189,7 @@ const getDefaultCACertificateTypes = $bindgen("node_tls_binding.bind.ts", "getDe
 const selectServerName: (
   contexts: Map<string, $Node.SecureContext>,
   servername: string,
-) => $Node.SecureContext | undefined = $newCppFunction("NodeTLS.cpp", "selectServerName", 2);
+) => $Node.SecureContext | undefined = $bindgen("node_tls_certificates.bind.ts", "selectServerName");
 let _VALID_CIPHERS_SET: Set<string> | undefined;
 function getValidCiphersSet() {
   if (!_VALID_CIPHERS_SET) {
