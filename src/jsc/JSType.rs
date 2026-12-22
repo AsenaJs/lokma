@@ -835,7 +835,7 @@ impl JSType {
     }
 
     #[inline]
-    pub(crate) fn is_arguments(self) -> bool {
+    pub fn is_arguments(self) -> bool {
         matches!(
             self,
             JSType::DirectArguments | JSType::ClonedArguments | JSType::ScopedArguments

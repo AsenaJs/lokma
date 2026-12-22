@@ -27,7 +27,7 @@
 // Forward-declare the opaque SQLite handle types so this header does not
 // pull the (large) sqlite3 amalgamation header into every translation unit
 // that includes it — notably ZigGlobalObject.cpp and InternalModuleRegistry.cpp,
-// which on macOS also see the system sqlite3.h via JSSQLStatement.h.
+// which on macOS also see the system sqlite3.h via lazy_sqlite3.h.
 // NodeSqlite.cpp includes sqlite3_local.h directly for the full API.
 extern "C" {
 struct sqlite3;
@@ -392,7 +392,7 @@ public:
     std::optional<WTF::HashMap<WTF::String, WTF::String>> m_bareNamedParams;
 
     // Structure-caching fast path for result rows (mirrors bun:sqlite's
-    // JSSQLStatement). For queries whose column list fits in a final
+    // src/sql_jsc/sqlite/statement.rs). For queries whose column list fits in a final
     // object's inline storage, we precompute one null-prototype Structure
     // with a slot per distinct column name and then fill each row via
     // putDirectOffset instead of running the generic put machinery per
@@ -419,7 +419,7 @@ private:
     // sqlite3_stmt native heap footprint reported to JSC's GC so
     // preparing many statements applies memory pressure. Sampled once
     // at creation via SQLITE_STMTSTATUS_MEMUSED (mirrors bun:sqlite's
-    // JSSQLStatement).
+    // src/sql_jsc/sqlite/statement.rs).
     size_t m_extraMemorySize = 0;
     SqliteColumnNames m_rowColumnNames;
     // Reset-generation m_rowStructure was last checked against m_rowColumnNames in.

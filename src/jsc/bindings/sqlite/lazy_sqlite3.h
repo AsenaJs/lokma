@@ -120,7 +120,7 @@ typedef int (*lazy_sqlite3changeset_apply_type)(sqlite3*, int nChangeset, void* 
     int (*xFilter)(void* pCtx, const char* zTab), int (*xConflict)(void* pCtx, int eConflict, sqlite3_changeset_iter* p), void* pCtx);
 
 // C++17 inline variables: the pointers, handle, and lock are shared across
-// every TU that includes this header (JSSQLStatement.cpp + NodeSqlite.cpp),
+// every TU that includes this header (every user of NodeSqlite.cpp and the Rust of bun:sqlite),
 // so bun:sqlite's Database.setCustomSQLite() also affects node:sqlite and
 // exactly one dlopen happens per process.
 inline lazy_sqlite3_bind_blob_type lazy_sqlite3_bind_blob;
