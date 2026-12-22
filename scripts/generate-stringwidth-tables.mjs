@@ -1,55 +1,70 @@
-// Generates src/jsc/bindings/stringWidthTables.h: the fused 3-stage
-// codepoint classification table used by stringWidth.cpp.
+// Generates src/text/tables.rs: the fused 3-stage codepoint classification
+// table used by the bun_text crate.
 //
-// Each codepoint maps to one packed byte:
-//   bits 0-4  grapheme break class (GraphemeBreakClass ordinal, see stringWidth.cpp)
+// Each codepoint maps to one packed value:
+//   bits 0-4  grapheme break class (the class ordinals of src/text/grapheme.rs)
 //   bits 5-6  width class: 0 = zero-width, 1 = narrow, 2 = wide, 3 = East Asian Ambiguous
 //   bit  7    Emoji property (with the isEmojiPresentation() early-outs baked in)
 //
 // The width and emoji bits are derived from the Unicode Character Database
 // at UNICODE_VERSION (EastAsianWidth.txt, DerivedGeneralCategory.txt,
 // emoji-data.txt) plus the zero-width rules in isZeroWidth(). The grapheme
-// break class bits are carried over from the previous header (originally
-// uucode-derived), so this script needs an existing stringWidthTables.h to
-// bootstrap from.
+// break class bits are carried over from the previous
+// table (originally uucode-derived), so this script needs an existing
+// tables.rs to bootstrap from.
 //
-// Usage: bun scripts/generate-stringwidth-tables.mjs [--ucd <dir>]
-//        Rewrites src/jsc/bindings/stringWidthTables.h in place. Downloads
-//        the UCD files from unicode.org unless --ucd points at a directory
-//        holding EastAsianWidth.txt, DerivedGeneralCategory.txt and
-//        emoji-data.txt for UNICODE_VERSION.
+// Usage: bun scripts/generate-stringwidth-tables.mjs [--ucd <dir>] [--node-ucd <dir>]
+//        Rewrites src/text/tables.rs in place. Downloads the UCD files from
+//        unicode.org unless the options point at directories holding
+//        EastAsianWidth.txt, DerivedGeneralCategory.txt and emoji-data.txt
+//        for the two versions.
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const UNICODE_VERSION = "17.0.0";
-const UCD_BASE = `https://www.unicode.org/Public/${UNICODE_VERSION}/ucd`;
+const NODE_UNICODE_VERSION = "18.0.0";
 
-const headerPath = join(dirname(fileURLToPath(import.meta.url)), "../src/jsc/bindings/stringWidthTables.h");
-const header = readFileSync(headerPath, "utf8");
+const tablePath = join(dirname(fileURLToPath(import.meta.url)), "../src/text/tables.rs");
+const previous = readFileSync(tablePath, "utf8");
 
 // ---------------------------------------------------------------------------
 // Load Unicode data
 // ---------------------------------------------------------------------------
 
 const args = process.argv.slice(2);
-const ucdDirIndex = args.indexOf("--ucd");
-if (ucdDirIndex !== -1 && !args[ucdDirIndex + 1]) throw new Error("--ucd needs a directory argument");
-const ucdDir = ucdDirIndex !== -1 ? args[ucdDirIndex + 1] : null;
+function directoryOption(name) {
+  const index = args.indexOf(name);
+  if (index === -1) return null;
+  if (!args[index + 1]) throw new Error(`${name} needs a directory argument`);
+  return args[index + 1];
+}
 
-async function loadUCD(remotePath) {
+async function loadUCD(version, directory, remotePath) {
   const name = remotePath.split("/").pop();
-  if (ucdDir) return readFileSync(join(ucdDir, name), "utf8");
-  const url = `${UCD_BASE}/${remotePath}`;
+  if (directory) return readFileSync(join(directory, name), "utf8");
+  const url = `https://www.unicode.org/Public/${version}/ucd/${remotePath}`;
   const response = await fetch(url);
   if (!response.ok) throw new Error(`GET ${url} failed: ${response.status} ${response.statusText}`);
   return await response.text();
 }
 
-const eastAsianWidthText = await loadUCD("EastAsianWidth.txt");
-const generalCategoryText = await loadUCD("extracted/DerivedGeneralCategory.txt");
-const emojiDataText = await loadUCD("emoji/emoji-data.txt");
+const loadAll = (version, directory) =>
+  Promise.all(
+    ["EastAsianWidth.txt", "extracted/DerivedGeneralCategory.txt", "emoji/emoji-data.txt"].map(path =>
+      loadUCD(version, directory, path),
+    ),
+  );
+
+const [eastAsianWidthText, generalCategoryText, emojiDataText] = await loadAll(
+  UNICODE_VERSION,
+  directoryOption("--ucd"),
+);
+const [nodeEastAsianWidthText, nodeGeneralCategoryText, nodeEmojiDataText] = await loadAll(
+  NODE_UNICODE_VERSION,
+  directoryOption("--node-ucd"),
+);
 
 // Parse `LO(..HI) ; VALUE # comment` lines whose VALUE is accepted by `wanted`.
 function parseUCDRanges(text, wanted) {
@@ -85,19 +100,19 @@ const emojiRanges = parseUCDRanges(emojiDataText, property => property === "Emoj
 // ---------------------------------------------------------------------------
 
 function parseArray(name) {
-  const m = header.match(new RegExp(`${name}\\[[0-9]*\\] = \\{([\\s\\S]*?)\\n\\};`));
-  if (!m) throw new Error(`could not find ${name} in stringWidthTables.h (needed to bootstrap the grapheme classes)`);
+  const m = previous.match(new RegExp(`static ${name}: \\[u(?:8|16); [0-9]+\\] = \\[([\\s\\S]*?)\\n\\];`));
+  if (!m) throw new Error(`could not find ${name} in tables.rs (needed to bootstrap the grapheme classes)`);
   return m[1]
     .split(/[,\s]+/)
     .filter(tok => /^\d+$/.test(tok))
     .map(Number);
 }
 
-const stage1 = parseArray("kGraphemeBreakStage1");
-const stage2 = parseArray("kGraphemeBreakStage2");
-const stage3 = parseArray("kGraphemeBreakStage3");
+const stage1 = parseArray("STAGE1");
+const stage2 = parseArray("STAGE2");
+const stage3 = parseArray("STAGE3");
 
-// Existing stage3 holds fused bytes; the grapheme class is always the low 5 bits.
+// Existing stage3 holds fused values; the grapheme class is always the low 5 bits.
 const classOf = cp => {
   const high = cp >> 8;
   const low = cp & 0xff;
@@ -190,7 +205,45 @@ function isEmoji(cp) {
   return inRanges(cp, emojiRanges);
 }
 
-const packed = cp => classOf(cp) | (widthClass(cp) << 5) | (isEmoji(cp) ? 0x80 : 0);
+const nodeFullWidthRanges = parseUCDRanges(nodeEastAsianWidthText, type => type === "W" || type === "F");
+const nodeAmbiguousRanges = parseUCDRanges(nodeEastAsianWidthText, type => type === "A");
+const nodeNeutralRanges = parseUCDRanges(nodeEastAsianWidthText, type => type === "N");
+const nodeNarrowRanges = parseUCDRanges(nodeEastAsianWidthText, type => type === "Na" || type === "H");
+const nodeZeroCategoryRanges = parseUCDRanges(
+  nodeGeneralCategoryText,
+  gc => gc === "Cc" || gc === "Cf" || gc === "Me" || gc === "Mn",
+);
+const nodeEmojiPresentationRanges = parseUCDRanges(nodeEmojiDataText, property => property === "Emoji_Presentation");
+const nodeEmojiModifierRanges = parseUCDRanges(nodeEmojiDataText, property => property === "Emoji_Modifier");
+
+if (
+  !inRanges(0x4e00, nodeFullWidthRanges) ||
+  !inRanges(0x300, nodeZeroCategoryRanges) ||
+  !inRanges(0x1f600, nodeEmojiPresentationRanges)
+)
+  throw new Error("UCD parse sanity check failed");
+
+function nodeWidth(cp) {
+  if (inRanges(cp, nodeFullWidthRanges)) return 2;
+  const ambiguous = inRanges(cp, nodeAmbiguousRanges);
+  const neutral = ambiguous || inRanges(cp, nodeNeutralRanges) || !inRanges(cp, nodeNarrowRanges);
+  if (neutral && inRanges(cp, nodeEmojiPresentationRanges)) return 2;
+  if (cp !== 0xad && (inRanges(cp, nodeZeroCategoryRanges) || inRanges(cp, nodeEmojiModifierRanges))) return 0;
+  return 1;
+}
+
+/**
+ * Above the bits of the header, bits 8-9 hold the column width of the codepoint alone, as node
+ * computes it for `perCodePoint`, and bit 10 is East Asian Ambiguous, which
+ * `ambiguousIsNarrow: false` makes wide there. Both come from the same files as the rest, at
+ * NODE_UNICODE_VERSION: the version of the ICU data in src/icu.
+ */
+const packed = cp =>
+  classOf(cp) |
+  (widthClass(cp) << 5) |
+  (isEmoji(cp) ? 0x80 : 0) |
+  (nodeWidth(cp) << 8) |
+  (inRanges(cp, nodeAmbiguousRanges) ? 0x400 : 0);
 
 // ---------------------------------------------------------------------------
 // Rebuild the 3-stage table over the packed values
@@ -248,49 +301,29 @@ function formatArray(values, perLine) {
   return lines.join("\n");
 }
 
-const output = `// clang-format off
-// Generated by scripts/generate-stringwidth-tables.mjs from the Unicode
-// ${UNICODE_VERSION} Character Database. Do not edit manually; regenerate with
-//   bun scripts/generate-stringwidth-tables.mjs
-//
-// 3-stage lookup of the packed per-codepoint classification used by
-// stringWidth.cpp: stage1[cp >> 8] + (cp & 0xFF) indexes stage2, which
-// indexes stage3. Each stage3 byte packs:
-//   bits 0-4  GraphemeBreakClass ordinal (grapheme break property + Indic
-//             Conjunct Break, uucode-derived)
-//   bits 5-6  width class: 0 zero-width, 1 narrow, 2 wide (East Asian Width
-//             W/F), 3 East Asian Ambiguous
-//   bit  7    the Unicode Emoji property, with the isEmojiPresentation()
-//             early-outs (< U+203C, [U+2C00, U+1F000), VS15/VS16/ZWJ) baked in
-// Zero-width: C0/C1 controls, soft hyphen, every Mn/Me mark, conjoining Hangul
-// jungseong/jongseong (U+1160-U+11FF, U+D7B0-U+D7FF), invisible format
-// characters (bidi controls, ZWSP/ZWJ/ZWNJ, U+2060-206F, tags, BOM),
-// surrogates and the Indic vowel-sign heuristic; see isZeroWidth() in the
-// generator.
-#pragma once
+const output = `//! Generated by \`scripts/generate-stringwidth-tables.mjs\` from the Unicode Character Database ${UNICODE_VERSION}
+//! (and ${NODE_UNICODE_VERSION} for bits 8-10). Do not edit: run \`bun scripts/generate-stringwidth-tables.mjs\`.
+//!
+//! \`STAGE1[cp >> 8] + (cp & 0xFF)\` indexes \`STAGE2\`, which indexes \`STAGE3\`. The bits of a \`STAGE3\` value
+//! are listed in the generator.
 
-#include <cstdint>
-
-namespace Bun {
-namespace StringWidthTables {
-
-static constexpr uint16_t kGraphemeBreakStage1[${newStage1.length}] = {
+#[rustfmt::skip]
+pub(crate) static STAGE1: [u16; ${newStage1.length}] = [
 ${formatArray(newStage1, 24)}
-};
+];
 
-static constexpr uint8_t kGraphemeBreakStage2[${newStage2.length}] = {
+#[rustfmt::skip]
+pub(crate) static STAGE2: [u8; ${newStage2.length}] = [
 ${formatArray(newStage2, 32)}
-};
+];
 
-static constexpr uint8_t kGraphemeBreakStage3[${newStage3.length}] = {
+#[rustfmt::skip]
+pub(crate) static STAGE3: [u16; ${newStage3.length}] = [
 ${formatArray(newStage3, 24)}
-};
-
-} // namespace StringWidthTables
-} // namespace Bun
+];
 `;
 
-writeFileSync(headerPath, output);
+writeFileSync(tablePath, output);
 
 console.log(
   `Unicode ${UNICODE_VERSION}: stage1: ${newStage1.length} entries, stage2: ${newStage2.length} entries, ` +
