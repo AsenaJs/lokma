@@ -4262,24 +4262,41 @@ static int module_line_of_await(JSContext *ctx, JSModuleDef *definition)
     return 0;
 }
 
-void Bun__forEachSuspendedTopLevelAwait(JSContext *ctx, void *context, void (*callback)(void *context, const BunString *url, int32_t line, int32_t column))
+static bool module_entry_is_settled(ModuleEntry *entry)
 {
-    ModuleState *state = module_state(ctx);
+    if (entry->status == MODULE_FAILED)
+        return true;
+    if (entry->status != MODULE_READY)
+        return false;
+    return entry->definition->init_func || entry->definition->status == JS_MODULE_STATUS_EVALUATED;
+}
+
+/// The modules that wait on an `await` of their own, not on one that they import, in the order they came to it. The caller
+/// frees the list.
+static ModuleEntry **module_awaiting(JSContext *ctx, ModuleState *state, int *count)
+{
     ModuleEntry **awaiting = NULL;
-    int count = 0;
     int size = 0;
     struct list_head *el;
+    *count = 0;
     list_for_each(el, &state->entries) {
         ModuleEntry *entry = list_entry(el, ModuleEntry, link);
         JSModuleDef *definition = entry->definition;
         if (!definition || definition->status != JS_MODULE_STATUS_EVALUATING_ASYNC || !definition->has_tla || definition->pending_async_dependencies)
             continue;
-        if (js_resize_array(ctx, (void **)&awaiting, sizeof(*awaiting), &size, count + 1))
+        if (js_resize_array(ctx, (void **)&awaiting, sizeof(*awaiting), &size, *count + 1))
             abort();
-        awaiting[count++] = entry;
+        awaiting[(*count)++] = entry;
     }
-    if (count)
-        qsort(awaiting, count, sizeof(*awaiting), module_compare_awaiting);
+    if (*count)
+        qsort(awaiting, *count, sizeof(*awaiting), module_compare_awaiting);
+    return awaiting;
+}
+
+void Bun__forEachSuspendedTopLevelAwait(JSContext *ctx, void *context, void (*callback)(void *context, const BunString *url, int32_t line, int32_t column))
+{
+    int count;
+    ModuleEntry **awaiting = module_awaiting(ctx, module_state(ctx), &count);
     for (int i = 0; i < count; i++) {
         BunString url = module_string_of_atom(ctx, awaiting[i]->key);
         int32_t line = module_line_of_await(ctx, awaiting[i]->definition);
@@ -4290,6 +4307,88 @@ void Bun__forEachSuspendedTopLevelAwait(JSContext *ctx, void *context, void (*ca
         module_string_free(&url);
     }
     js_free(ctx, awaiting);
+}
+
+static int module_compare_keys(const void *a, const void *b, void *opaque)
+{
+    JSContext *ctx = opaque;
+    JSValue first = JS_AtomToString(ctx, (*(ModuleEntry *const *)a)->key);
+    JSValue second = JS_AtomToString(ctx, (*(ModuleEntry *const *)b)->key);
+    int order = JS_IsString(first) && JS_IsString(second) ? js_string_compare(JS_VALUE_GET_STRING(first), JS_VALUE_GET_STRING(second)) : 0;
+    JS_FreeValue(ctx, first);
+    JS_FreeValue(ctx, second);
+    return order;
+}
+
+/// The modules whose source never came. The caller frees the list.
+static ModuleEntry **module_fetching(JSContext *ctx, ModuleState *state, int *count)
+{
+    ModuleEntry **fetching = NULL;
+    int size = 0;
+    struct list_head *el;
+    *count = 0;
+    list_for_each(el, &state->entries) {
+        ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (entry->status != MODULE_FETCHING || entry->has_arrived)
+            continue;
+        if (js_resize_array(ctx, (void **)&fetching, sizeof(*fetching), &size, *count + 1))
+            abort();
+        fetching[(*count)++] = entry;
+    }
+    if (*count)
+        rqsort(fetching, *count, sizeof(*fetching), module_compare_keys, ctx);
+    return fetching;
+}
+
+static JSValue module_add_notes(JSContext *ctx, JSValue notes, ModuleEntry **entries, int count, const char *text)
+{
+    for (int i = 0; i < count; i++) {
+        JSValue key = JS_AtomToString(ctx, entries[i]->key);
+        JSValue quoted = JS_IsException(key) ? JS_EXCEPTION : JS_JSONStringify(ctx, key, JS_UNDEFINED, JS_UNDEFINED);
+        JS_FreeValue(ctx, key);
+        notes = JS_ConcatString(ctx, notes, JS_ConcatString(ctx, JS_NewString(ctx, text), quoted));
+    }
+    return notes;
+}
+
+/// Evicts every module that has not finished loading, so that the next importer loads it again, and gives up the loads
+/// that wait for it. Returns lines that begin with "\nnote: " and name the modules that the others were stuck on.
+BunString Bun__evictUnfinishedModules(JSContext *ctx)
+{
+    enum { MOST_NOTES = 5 };
+    ModuleState *state = module_state(ctx);
+    int awaiting_count, fetching_count;
+    ModuleEntry **awaiting = module_awaiting(ctx, state, &awaiting_count);
+    ModuleEntry **fetching = module_fetching(ctx, state, &fetching_count);
+    int first = min_int(awaiting_count, MOST_NOTES);
+    int second = min_int(fetching_count, MOST_NOTES - first);
+    JSValue notes = module_add_notes(ctx, JS_NewString(ctx, ""), awaiting, first, "\nnote: unsettled top-level await in ");
+    notes = module_add_notes(ctx, notes, fetching, second, "\nnote: an onLoad() plugin or a mock.module() factory never settled for ");
+    int left = awaiting_count + fetching_count - first - second;
+    if (left) {
+        char more[48];
+        snprintf(more, sizeof(more), "\nnote: and %d more", left);
+        notes = JS_ConcatString(ctx, notes, JS_NewString(ctx, more));
+    }
+    js_free(ctx, awaiting);
+    js_free(ctx, fetching);
+    struct list_head *el, *next;
+    list_for_each_safe(el, next, &state->entries) {
+        ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (module_entry_is_settled(entry))
+            continue;
+        for (int i = 0; i < entry->waiting_count; i++)
+            entry->waiting[i]->is_abandoned = true;
+        module_entry_evict(ctx, state, entry);
+    }
+    lk_module_mock_evict_loaded(ctx);
+    if (JS_HasException(ctx))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    if (JS_IsException(notes))
+        return (BunString){ .tag = LK_BUN_STRING_EMPTY };
+    BunString result = lk_to_bun(ctx, notes);
+    JS_FreeValue(ctx, notes);
+    return result;
 }
 
 static JSValueConst module_argument(const LkCallFrame *frame, uint32_t index)
@@ -5093,15 +5192,6 @@ LkValue functionEsmNamespaceForCjs(JSContext *ctx, LkCallFrame *frame)
 LkValue functionEsmRegistryHasEvaluated(JSContext *ctx, LkCallFrame *frame)
 {
     return lk_bool(module_evaluated_entry(ctx, module_argument(frame, 0)));
-}
-
-static bool module_entry_is_settled(ModuleEntry *entry)
-{
-    if (entry->status == MODULE_FAILED)
-        return true;
-    if (entry->status != MODULE_READY)
-        return false;
-    return entry->definition->init_func || entry->definition->status == JS_MODULE_STATUS_EVALUATED;
 }
 
 static bool module_delete_settled(JSContext *ctx, JSValueConst name)

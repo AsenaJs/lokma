@@ -491,6 +491,25 @@ static void waits_for_modules_that_are_still_loading(void)
     end();
 }
 
+static void what_never_ends_is_evicted_once(void)
+{
+    begin();
+    JSMock__didBeginTestFile(ctx);
+    file("/app/slow.js", ESM, "import { name } from './leaf.js'; await globalThis.gate; export const taken = name");
+    js("globalThis.gate = new Promise(() => {})");
+    CHECK(run("mockModule('./leaf.js', () => ({ name: 'mock' })); import('./slow.js')"));
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    CHECK(JSMock__hasModulesToEvict(ctx));
+    BunString notes = Bun__evictUnfinishedModules(ctx);
+    module_string_free(&notes);
+    js("globalThis.gate = undefined");
+    load("/app/slow.js");
+    CHECK(holds("error === undefined && ns.taken === 'leaf'"));
+    CHECK(!JSMock__hasModulesToEvict(ctx) && is_loaded("/app/slow.js"));
+    js("delete globalThis.gate");
+    end();
+}
+
 static void a_factory_that_never_settles_is_given_up(void)
 {
     for (int replaced = 0; replaced < 2; replaced++) {
@@ -958,6 +977,7 @@ RUN_TESTS(
     { "a circle is reported", a_circle_is_reported },
     { "mocks end with the test file", mocks_end_with_the_test_file },
     { "waits for modules that are still loading", waits_for_modules_that_are_still_loading },
+    { "what never ends is evicted once", what_never_ends_is_evicted_once },
     { "a factory that never settles is given up", a_factory_that_never_settles_is_given_up },
     { "what never runs does not count as loading", what_never_runs_does_not_count_as_loading },
     { "what was given the original goes with its factory", what_was_given_the_original_goes_with_its_factory },
