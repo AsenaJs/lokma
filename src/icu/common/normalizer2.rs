@@ -4,6 +4,7 @@ use crate::common::memory::try_concat;
 use crate::common::normalizer2impl::{NFC, Normalizer2Impl};
 use crate::common::sink::BufferAccess;
 use crate::common::slice_ext::SliceExt;
+use crate::common::udata::{compiled_in_frame, decompress_compiled_in};
 use crate::common::umutex::OnceBox;
 use crate::common::utypes::UErrorCode;
 use UNormalization2Mode::{Compose, Decompose};
@@ -98,10 +99,13 @@ struct Loaded(
 );
 
 impl Loaded {
-    fn get(&'static self, name: &[u8]) -> Result<&'static [Normalizer2; 2], UErrorCode> {
+    fn get(
+        &'static self,
+        load: fn() -> Result<Normalizer2Impl, UErrorCode>,
+    ) -> Result<&'static [Normalizer2; 2], UErrorCode> {
         self.1.get_or_try_init(|| {
             self.0
-                .get_or_init_caching_err(|| Normalizer2Impl::load(name))
+                .get_or_init_caching_err(load)
                 .map(|impl_| [Compose, Decompose].map(|mode| Normalizer2::new(impl_, mode)))
         })
     }
@@ -119,12 +123,16 @@ pub(crate) fn get_nfd_instance() -> &'static Normalizer2 {
     &INSTANCE
 }
 
+fn load_nfkc() -> Result<Normalizer2Impl, UErrorCode> {
+    Normalizer2Impl::load(b"nfkc")
+}
+
 pub(crate) fn get_nfkc_instance() -> Result<&'static Normalizer2, UErrorCode> {
-    NFKC.get(b"nfkc").map(|[nfkc, _]| nfkc)
+    NFKC.get(load_nfkc).map(|[nfkc, _]| nfkc)
 }
 
 pub(crate) fn get_nfkd_instance() -> Result<&'static Normalizer2, UErrorCode> {
-    NFKC.get(b"nfkc").map(|[_, nfkd]| nfkd)
+    NFKC.get(load_nfkc).map(|[_, nfkd]| nfkd)
 }
 
 pub(crate) fn get_nfkc_impl() -> Result<&'static Normalizer2Impl, UErrorCode> {
@@ -136,8 +144,12 @@ pub(crate) fn get_nfkc_cf_impl() -> Result<&'static Normalizer2Impl, UErrorCode>
     NFKC_CF.get_or_init_caching_err(|| Normalizer2Impl::load(b"nfkc_cf"))
 }
 
-/// The mapping table of UTS #46 combined with NFC.
+/// The mapping table of UTS #46 combined with NFC. It is compiled in, so that domain names need no package of data.
 pub(crate) fn get_uts46_instance() -> Result<&'static Normalizer2, UErrorCode> {
+    fn load() -> Result<Normalizer2Impl, UErrorCode> {
+        decompress_compiled_in(compiled_in_frame!("uts46.nrm.zst"), b"Nrm2", 5)
+            .and_then(Normalizer2Impl::from_bytes)
+    }
     static UTS46: Loaded = Loaded(OnceBox::new(), OnceBox::new());
-    UTS46.get(b"uts46").map(|[uts46, _]| uts46)
+    UTS46.get(load).map(|[uts46, _]| uts46)
 }
