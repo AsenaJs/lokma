@@ -287,7 +287,6 @@ static void vm_realm_release(JSRuntime *rt, void *opaque)
     VmRealm *realm = opaque;
     if (!realm->ctx)
         return;
-    lk_drop_jobs_of(rt, realm->ctx);
     JSValue scope = realm->global_scope;
     realm->global_scope = JS_UNDEFINED;
     JS_FreeValueRT(rt, scope);
@@ -634,6 +633,14 @@ static bool vm_keeps_attributes(int slot_flags, int flags)
     return !(flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) && ((slot_flags ^ flags) & vm_asked_attributes(flags)) == 0;
 }
 
+/// Whether the change is one that a property which is not configurable does not allow.
+static bool vm_is_refused_when_fixed(int slot_flags, int flags)
+{
+    return (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))
+        || ((flags & JS_PROP_HAS_CONFIGURABLE) && (flags & JS_PROP_CONFIGURABLE))
+        || ((flags & JS_PROP_HAS_ENUMERABLE) && ((slot_flags ^ flags) & JS_PROP_ENUMERABLE));
+}
+
 static JSObject *vm_function_or_null(JSValueConst function)
 {
     return JS_IsUndefined(function) ? NULL : JS_VALUE_GET_OBJ(js_dup(function));
@@ -703,7 +710,12 @@ static int vm_lazy_define(JSContext *ctx, JSValueConst object, JSAtom name, JSVa
             vm_slot_replace(ctx, slot, js_dup(value));
             return true;
         }
-        if (slot->state == VM_SLOT_MAKING && (slot->flags & JS_PROP_CONFIGURABLE) && !(flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_GET | JS_PROP_HAS_SET))) {
+        bool is_live = slot->state == VM_SLOT_LIVE;
+        if (is_live && !(slot->flags & JS_PROP_CONFIGURABLE) && vm_is_refused_when_fixed(slot->flags, flags))
+            return JS_ThrowTypeErrorOrFalse(ctx, flags, "property is not configurable");
+        bool stays = is_live ? !(flags & JS_PROP_HAS_WRITABLE) || (flags & JS_PROP_WRITABLE)
+                             : slot->state == VM_SLOT_MAKING && (slot->flags & JS_PROP_CONFIGURABLE);
+        if (stays && !(flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_GET | JS_PROP_HAS_SET))) {
             int asked = vm_asked_attributes(flags);
             slot->flags = (slot->flags & ~asked) | (flags & asked);
             return true;
@@ -1198,6 +1210,17 @@ bool JSC__JSValue__isLiveCell(LkValue value)
         if (dead->died_as == value)
             return false;
     return true;
+}
+
+/// There is no WebAssembly on quickjs-ng, so no buffer is a view of a `WebAssembly.Memory`.
+bool JSC__JSValue__isNonSharedWasmMemory(LkValue value)
+{
+    return false;
+}
+
+LkValue JSC__JSValue__findWasmMemory(LkValue value, size_t *out_offset)
+{
+    return LK_EMPTY;
 }
 
 bool JSC__JSValue__canBeFreedWhilePinned(LkValue value)

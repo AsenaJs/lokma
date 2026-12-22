@@ -312,8 +312,9 @@ export interface Config {
   /** Generated code output, e.g. buildDir/codegen/. */
   codegenDir: string;
   /**
-   * The type declarations generated for src/js (`src/js/builtins.d.ts` references them): `build/types/`. They are made
-   * from source alone, so every profile writes the same files to the one place, like `vendor/`.
+   * The type declarations generated for src/js (`src/js/builtins.d.ts` references them): `build/types/`, or
+   * `build/types-quickjs/` with quickjs-ng. They are made from source alone, so every profile with the same engine
+   * writes the same files to the one place, like `vendor/`.
    */
   typesDir: string;
   /**
@@ -944,7 +945,7 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
         : resolve(cwd, partial.buildDir)
       : resolve(cwd, "build", defaultBuildDirName);
   const codegenDir = resolve(buildDir, "codegen");
-  const typesDir = resolve(cwd, "build", "types");
+  const typesDir = resolve(cwd, "build", engine === "quickjs" ? "types-quickjs" : "types");
   // Local builds share one cache across checkouts and profiles so
   // ccache/tarballs/webkit reuse one another's work. CI stays per-build so
   // runners remain hermetic and `rm -rf build/` is a full reset — unless

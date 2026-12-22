@@ -654,6 +654,63 @@ static void self_is_an_accessor(void)
     CHECK(holds("self === 5 && shape('self') === 'WEC'"));
 }
 
+static int live_value;
+
+LK_JS_CALL static LkValue read_live_value(JSContext *ctx)
+{
+    return LK_NUMBER | (uint32_t)live_value;
+}
+
+LK_JS_CALL static LkValue write_live_value(JSContext *ctx, LkValue value)
+{
+    JS_ToInt32(ctx, &live_value, lk_decode(value));
+    return LK_UNDEFINED;
+}
+
+static void a_live_property_stays_live(void)
+{
+    static const LkLazyProperty properties[] = {
+        { "fixed", LK_LAZY_LIVE, JS_PROP_WRITABLE | JS_PROP_ENUMERABLE, 0, .live = { read_live_value, write_live_value } },
+        { "loose", LK_LAZY_LIVE, VM_CALLABLE, 0, .live = { read_live_value, write_live_value } },
+    };
+    static const char *const refused[] = {
+        "{ enumerable: false }",
+        "{ enumerable: false, value: 9 }",
+        "{ configurable: true }",
+        "{ get() { return 9 } }",
+        "{ set(value) {} }",
+    };
+    CHECK(lk_lazy_define(ctx, lk_decode(js("globalThis.kept = {}")), properties, countof(properties)) == 0);
+    for (size_t i = 0; i < countof(refused); i++) {
+        char source[128];
+        snprintf(source, sizeof(source), "Object.defineProperty(kept, 'fixed', %s)", refused[i]);
+        js(source);
+        CHECK(threw("TypeError"));
+        snprintf(source, sizeof(source), "!Reflect.defineProperty(kept, 'fixed', %s)", refused[i]);
+        CHECK(holds(source));
+        live_value = 0;
+        js("kept.fixed = 1");
+        CHECK(live_value == 1);
+    }
+    js("Object.defineProperty(kept, 'fixed', { enumerable: true, configurable: false })");
+    js("kept.fixed = 2");
+    CHECK(live_value == 2 && holds("shape('fixed', kept) === 'WE-'"));
+    js("Object.defineProperty(kept, 'loose', { enumerable: false })");
+    js("kept.loose = 3");
+    CHECK(live_value == 3 && holds("Object.keys(kept).join() === 'fixed' && shape('loose', kept) === 'W-C'"));
+    js("Object.seal(kept)");
+    CHECK(holds("Object.isSealed(kept) && shape('fixed', kept) === 'WE-' && shape('loose', kept) === 'W--'"));
+    js("kept.fixed = 4");
+    CHECK(live_value == 4);
+    js("kept.loose = 5");
+    CHECK(live_value == 5);
+    js("Object.freeze(kept)");
+    CHECK(holds("Object.isFrozen(kept) && kept.fixed === 5 && kept.loose === 5"));
+    js("'use strict'; kept.fixed = 6");
+    CHECK(threw("TypeError") && live_value == 5);
+    js("delete globalThis.kept");
+}
+
 static LkValue define_one_more(JSContext *ctx)
 {
     return lk_own(ctx, JS_Eval(ctx, "lazy.more = 1; lazy.second = 'set'; delete lazy.third; 'made'", 61, "more", JS_EVAL_TYPE_GLOBAL));
@@ -1115,6 +1172,9 @@ static void a_dead_object_is_not_live(void)
 
 static void buffers_that_can_shrink(void)
 {
+    size_t offset = 7;
+    CHECK(!JSC__JSValue__isNonSharedWasmMemory(js("new ArrayBuffer(8)")) && !JSC__JSValue__isNonSharedWasmMemory(LK_EMPTY));
+    CHECK(JSC__JSValue__findWasmMemory(js("new Uint8Array(8)"), &offset) == LK_EMPTY && offset == 7);
     CHECK(!JSC__JSValue__canBeFreedWhilePinned(js("new ArrayBuffer(8)")) && !JSC__JSValue__canBeFreedWhilePinned(js("({})")));
     CHECK(JSC__JSValue__canBeFreedWhilePinned(js("new ArrayBuffer(8, { maxByteLength: 16 })")));
     CHECK(JSC__JSValue__canBeFreedWhilePinned(js("new Uint8Array(new ArrayBuffer(8, { maxByteLength: 16 }))")));
@@ -1308,6 +1368,7 @@ static const LkTest tests[] = {
     { "names keep their order", names_keep_their_order },
     { "handlers of the scope are live", handlers_of_the_scope_are_live },
     { "self is an accessor", self_is_an_accessor },
+    { "a live property stays live", a_live_property_stays_live },
     { "making a property may change the object", making_a_property_may_change_the_object },
     { "accessors show their functions", accessors_show_their_functions },
     { "a value can be made while names are listed", a_value_can_be_made_while_names_are_listed },
