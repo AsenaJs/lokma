@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 bun_sort.workspace = true
+bun_number.workspace = true
+bun_stack.workspace = true
 itoa.workspace = true
 bun_opaque.workspace = true
 bun_pod = { workspace = true, features = ["alloc"] }
