@@ -237,6 +237,7 @@ static void gives_what_the_engine_can_answer(void)
 {
     give("jsc", lk_native_module_BunJSC(ctx));
     CHECK(holds("Object.keys(jsc).length === 32 && Object.entries(jsc).every(([name, f]) => f.name === name && f.length === 1)"));
+    CHECK(holds("Object.keys(jsc).join(' ') === 'bytecodeOrderStats callerSourceOrigin jscDescribe jscDescribeArray drainMicrotasks edenGC fullGC gcAndSweep getRandomSeed heapSize heapStats noInline isRope memoryUsage noFTL noOSRExitFuzzing numberOfDFGCompiles optimizeNextInvocation releaseWeakRefs reoptimizationRetryCount setRandomSeed totalCompileTime getProtectedObjects generateHeapSnapshotForDebugging setTimeZone serialize deserialize estimateShallowMemoryUsageOf percentAvailableMemoryInUse describe describeArray setTimezone'"));
     CHECK(holds("jsc.serialize() === 'serialized' && jsc.deserialize() === 'deserialized' && jsc.generateHeapSnapshotForDebugging() === 'snapshot'"));
     CHECK(holds("jsc.percentAvailableMemoryInUse() === null && jsc.heapSize() === 100"));
     CHECK(holds("jsc.gcAndSweep() === 101 && jsc.fullGC() === 102 && jsc.edenGC() === 103"));
@@ -381,7 +382,7 @@ static void seeds_math_random(void)
     CHECK(holds("const seed = jsc.getRandomSeed(); Number.isInteger(seed) && seed >= 0 && seed < 2 ** 32 && jsc.getRandomSeed() === seed"));
     CHECK(holds("jsc.setRandomSeed(jsc.getRandomSeed()) === undefined"));
     CHECK(holds("globalThis.draw = seed => { jsc.setRandomSeed(seed); return [Math.random(), Math.random(), Math.random()].join() }; draw(7) === draw(7)"));
-    CHECK(holds("draw(7) !== draw(8) && draw(0) === draw() && new Set(draw(0).split()).size === 1"));
+    CHECK(holds("draw(7) !== draw(8) && draw(0) === draw() && new Set(draw(0).split(',')).size === 3"));
     CHECK(holds("jsc.setRandomSeed(5); Math.random(); jsc.getRandomSeed() === 5"));
     CHECK(holds("[[-1, 4294967295], [2 ** 32 + 7, 7], ['12', 12], [1.9, 1], [undefined, 0]].every(([given, kept]) => (jsc.setRandomSeed(given), jsc.getRandomSeed() === kept))"));
     CHECK(js("jsc.setRandomSeed(1n)") == LK_EMPTY);
@@ -402,6 +403,10 @@ static void sets_the_time_zone(void)
     }
     CHECK(js("jsc.setTimeZone('Nope/Zone')") == LK_EMPTY);
     CHECK(threw("TypeError") && holds("thrown.message === 'Invalid timezone: \"Nope/Zone\"'"));
+    CHECK(js("jsc.setTimeZone('Nope\\0Zone')") == LK_EMPTY);
+    CHECK(threw("TypeError") && holds("thrown.message === 'Invalid timezone: \"Nope\\0Zone\"'"));
+    CHECK(js("jsc.setTimeZone(half + '\\u0161')") == LK_EMPTY);
+    CHECK(threw("TypeError") && holds("thrown.message === `Invalid timezone: \"${half}\\u0161\"`"));
 }
 
 static void tells_a_rope_until_it_is_read(void)

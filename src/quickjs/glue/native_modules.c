@@ -669,6 +669,24 @@ static LkValue native_modules_set_random_seed(JSContext *ctx, LkCallFrame *frame
     return LK_UNDEFINED;
 }
 
+/// The message has the whole name, whatever its length and also with a NUL in it.
+static JSValue native_modules_refuse_time_zone(JSContext *ctx, JSValueConst name)
+{
+    JSValue message = JS_ConcatString3(ctx, "Invalid timezone: \"", js_dup(name), "\"");
+    if (JS_IsException(message))
+        return JS_EXCEPTION;
+    JSValue error = JS_MakeError2(ctx, JS_TYPE_ERROR, true, "");
+    if (JS_IsException(error)) {
+        JS_FreeValue(ctx, message);
+        return JS_EXCEPTION;
+    }
+    if (JS_DefinePropertyValue(ctx, error, JS_ATOM_message, message, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0) {
+        JS_FreeValue(ctx, error);
+        return JS_EXCEPTION;
+    }
+    return JS_Throw(ctx, error);
+}
+
 /// Returns the name of the zone as it was given: there is no table of the other names of a zone here, as ICU has one.
 static LkValue native_modules_set_time_zone(JSContext *ctx, LkCallFrame *frame)
 {
@@ -682,7 +700,7 @@ static LkValue native_modules_set_time_zone(JSContext *ctx, LkCallFrame *frame)
     EncodedSlice zone = { (const unsigned char *)((uintptr_t)name | LK_SLICE_UTF8), length };
     JSValue result;
     if (!JSGlobalObject__setTimeZone(ctx, &zone))
-        result = JS_ThrowTypeError(ctx, "Invalid timezone: \"%s\"", name);
+        result = native_modules_refuse_time_zone(ctx, value);
     else if (!strcmp(name, "UTC") || !strcmp(name, "GMT"))
         result = JS_NewString(ctx, *name == 'U' ? "Etc/UTC" : "Etc/GMT");
     else
@@ -691,44 +709,44 @@ static LkValue native_modules_set_time_zone(JSContext *ctx, LkCallFrame *frame)
     return lk_own(ctx, result);
 }
 
-/// What quickjs-ng can answer. A missing name is `undefined` to `require` and a `SyntaxError` to `import`.
+/// What quickjs-ng can answer, in the order of Bun. A missing name is `undefined` to `require` and a `SyntaxError` to `import`.
 LkValue lk_native_module_BunJSC(JSContext *ctx)
 {
     static const struct {
         const char *name;
         LkHostFunction *function;
     } functions[] = {
+        { "bytecodeOrderStats", native_modules_bytecode_order_stats },
         { "callerSourceOrigin", native_modules_caller_source_origin },
+        { "jscDescribe", native_modules_describe },
+        { "jscDescribeArray", native_modules_describe_array },
         { "drainMicrotasks", native_modules_drain_microtasks },
         { "edenGC", native_modules_collect },
         { "fullGC", native_modules_collect },
         { "gcAndSweep", native_modules_collect },
+        { "getRandomSeed", native_modules_get_random_seed },
         { "heapSize", native_modules_heap_size },
         { "heapStats", native_modules_heap_stats },
+        { "noInline", native_modules_leave_the_compiler },
         { "isRope", native_modules_is_rope },
         { "memoryUsage", native_modules_memory_usage },
-        { "releaseWeakRefs", native_modules_release_weak_refs },
-        { "getProtectedObjects", native_modules_protected_objects },
-        { "generateHeapSnapshotForDebugging", lk_heap_snapshot },
-        { "serialize", bindgen_StructuredClone_jsSerialize },
-        { "deserialize", bindgen_StructuredClone_jsDeserialize },
-        { "percentAvailableMemoryInUse", native_modules_percent_available_memory_in_use },
-        { "noInline", native_modules_leave_the_compiler },
         { "noFTL", native_modules_leave_the_compiler },
         { "noOSRExitFuzzing", native_modules_leave_the_compiler },
-        { "optimizeNextInvocation", native_modules_leave_the_compiler },
         { "numberOfDFGCompiles", native_modules_number_of_dfg_compiles },
+        { "optimizeNextInvocation", native_modules_leave_the_compiler },
+        { "releaseWeakRefs", native_modules_release_weak_refs },
         { "reoptimizationRetryCount", native_modules_reoptimization_retry_count },
-        { "totalCompileTime", native_modules_total_compile_time },
-        { "bytecodeOrderStats", native_modules_bytecode_order_stats },
-        { "describe", native_modules_describe },
-        { "jscDescribe", native_modules_describe },
-        { "describeArray", native_modules_describe_array },
-        { "jscDescribeArray", native_modules_describe_array },
-        { "estimateShallowMemoryUsageOf", native_modules_estimate_shallow_memory_usage },
-        { "getRandomSeed", native_modules_get_random_seed },
         { "setRandomSeed", native_modules_set_random_seed },
+        { "totalCompileTime", native_modules_total_compile_time },
+        { "getProtectedObjects", native_modules_protected_objects },
+        { "generateHeapSnapshotForDebugging", lk_heap_snapshot },
         { "setTimeZone", native_modules_set_time_zone },
+        { "serialize", bindgen_StructuredClone_jsSerialize },
+        { "deserialize", bindgen_StructuredClone_jsDeserialize },
+        { "estimateShallowMemoryUsageOf", native_modules_estimate_shallow_memory_usage },
+        { "percentAvailableMemoryInUse", native_modules_percent_available_memory_in_use },
+        { "describe", native_modules_describe },
+        { "describeArray", native_modules_describe_array },
         { "setTimezone", native_modules_set_time_zone },
     };
     LkValue exports = lk_own(ctx, JS_NewObject(ctx));
