@@ -16,9 +16,9 @@ use core::ptr::NonNull;
 use bun_jsc::bindgen::{Callable, JsHeap, JsLocal};
 use bun_jsc::webcore::GlobalScope;
 pub use bun_jsc::{
-    ErrorBuilder, ErrorCode, ExternColumnIdentifier, GlobalRef, JSArrayIterator, JSGlobalObject,
-    JSObject, JSType, JSValue, JsCell, JsError, JsRef, JsResult, MarkedArgumentBuffer, StringJsc,
-    Strong, StrongOptional, bun_string_jsc,
+    ErrorBuilder, ErrorCode, GlobalRef, JSArrayIterator, JSGlobalObject, JSObject, JSType, JSValue,
+    JsCell, JsError, JsRef, JsResult, MarkedArgumentBuffer, StringJsc, Strong, StrongOptional,
+    bun_string_jsc,
 };
 
 pub use bun_jsc::IntegerRange;
@@ -41,7 +41,7 @@ pub(crate) fn js_error_to_mysql(e: JsError) -> bun_sql::mysql::protocol::any_mys
     }
 }
 
-/// `SQLErrorClass` in SQLError.cpp.
+/// `error_class` of `Bun__SQLError__create` in src/quickjs/glue/sql.c.
 #[repr(u8)]
 #[derive(Clone, Copy)]
 pub(crate) enum SQLErrorClass {

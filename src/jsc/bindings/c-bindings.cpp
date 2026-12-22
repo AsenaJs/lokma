@@ -355,13 +355,6 @@ extern "C" [[ZIG_EXPORT(nothrow)]] size_t Bun__ramSize()
 #endif
 }
 
-#if defined(LOKMA_QUICKJS)
-extern "C" void* Bun__FFI__replaceSignalFunction(void* function)
-{
-    return function;
-}
-#endif
-
 extern "C" int ffi_vprintf(const char* fmt, va_list ap)
 {
     int ret = vfprintf(stderr, fmt, ap);

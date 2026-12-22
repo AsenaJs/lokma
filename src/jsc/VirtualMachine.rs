@@ -4098,7 +4098,7 @@ impl VirtualMachine {
             return true;
         }
         let held = u32::from(self.event_loop().holds_forever_poll.get());
-        self.has_work_left_besides(held) || crate::cpp::Bun__FFI__hasThreadsafeCallbacks()
+        self.has_work_left_besides(held) || crate::event_loop::Bun__FFI__hasThreadsafeCallbacks()
     }
 
     /// Performs a hot reload: evaluates the entry point again, once the load before it has settled or can't settle anymore.
@@ -5831,7 +5831,10 @@ impl VirtualMachine {
             f.source_url.eq_ascii(b"bun:wrap") || f.function_name.eq_ascii(b"::bunternal::")
         }
         fn is_unknown_source(url: &bun_core::String) -> bool {
-            url.is_empty() || url.eq_ascii(b"[unknown]") || url.starts_with_ascii(b"[source:")
+            url.is_empty()
+                || url.eq_ascii(b"[unknown]")
+                || url.eq_ascii(b"native")
+                || url.starts_with_ascii(b"[source:")
         }
 
         if self.hide_bun_stackframes.get() {

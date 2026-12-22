@@ -136,6 +136,7 @@ typedef struct ErrorRuntime {
     bool has_termination_request;
     bool is_capturing;
     bool is_preparing;
+    JSAtom call_site_data;
     char description[256];
 } ErrorRuntime;
 
@@ -157,6 +158,8 @@ static void error_runtime_release(JSRuntime *rt, void *opaque)
     JS_FreeValueRT(rt, state->termination_cell);
     state->termination = JS_UNDEFINED;
     state->termination_cell = JS_UNDEFINED;
+    JS_FreeAtomRT(rt, state->call_site_data);
+    state->call_site_data = JS_ATOM_NULL;
 }
 
 static const LkStateOps error_runtime_ops = {
@@ -427,10 +430,19 @@ static void error_walk_next(ErrorWalk *walk)
     }
 }
 
+/// `Function.prototype.call`, `apply`, `Reflect.apply` and `Reflect.construct`, which have no frame in the stack of the stock Bun.
+static bool error_only_forwards(JSValueConst function)
+{
+    const JSObject *object = JS_VALUE_GET_OBJ(function);
+    return object->class_id == JS_CLASS_C_FUNCTION
+        && (object->u.cfunc.c_function.generic == js_function_call || object->u.cfunc.c_function.generic == js_reflect_apply
+            || object->u.cfunc.c_function.generic == js_reflect_construct || object->u.cfunc.c_function.generic_magic == js_function_apply);
+}
+
 /// The engine's own closures have no name and are nothing that a program called.
 static bool error_is_shown(JSStackFrame *frame)
 {
-    if (!JS_IsObject(frame->cur_func))
+    if (!JS_IsObject(frame->cur_func) || error_only_forwards(frame->cur_func))
         return false;
     return JS_GetFunctionBytecode(frame->cur_func) || error_has_text(error_own_data(JS_VALUE_GET_OBJ(frame->cur_func), JS_ATOM_name));
 }
@@ -653,6 +665,17 @@ static JSValue error_shown_file(JSContext *ctx, JSValue text)
     JSValue name = js_sub_string(ctx, JS_VALUE_GET_STRING(text), 0, shown - 1);
     JS_FreeValue(ctx, text);
     return name;
+}
+
+/// For an error of native code that shows none of the frames it was made under. The first read makes `stack`.
+void lk_error_give_empty_stack(JSContext *ctx, JSValueConst error)
+{
+    JSValue holder = error_trace_create(ctx, (ErrorWalk){ 0 }, 0);
+    if (JS_IsException(holder)) {
+        error_drop_pending(ctx);
+        return;
+    }
+    error_set_trace(ctx, error, holder, true);
 }
 
 static void error_give_stack(JSContext *ctx, JSValueConst error, const char *file, int line, int column, bool skip_first)
@@ -1066,6 +1089,154 @@ static JSValue error_describe_header(JSContext *ctx, JSValueConst error)
     return JS_ConcatString3(ctx, "<error: ", description, ">");
 }
 
+/// What a call site keeps beside the engine's `JSCallSiteData`, under a private symbol: the `ErrorFrame` code type and
+/// its flags, and above them a number for the file.
+enum {
+    ERROR_SITE_CODE_TYPE = 15,
+    ERROR_SITE_ASYNC = 1 << 4,
+    ERROR_SITE_POSITION = 1 << 5,
+    ERROR_SITE_HOST = 1 << 6,
+    ERROR_SITE_SLOPPY_CALL = 1 << 7,
+    ERROR_SITE_SCRIPT_SHIFT = 8,
+};
+
+/// The methods of a call site, in the order in which its prototype has them.
+#define ERROR_SITE_METHODS(M) \
+    M(getThis) M(getTypeName) M(getFunction) M(getFunctionName) M(getMethodName) M(getFileName) M(getLineNumber) \
+    M(getColumnNumber) M(getScriptId) M(getEvalOrigin) M(getScriptNameOrSourceURL) M(isToplevel) M(isEval) M(isNative) \
+    M(isConstructor) M(isAsync) M(isPromiseAll) M(getPromiseIndex) M(toString) M(toJSON)
+
+#define ERROR_SITE_ID(name) ERROR_SITE_##name,
+#define ERROR_SITE_NAME(name) #name,
+
+enum { ERROR_SITE_METHODS(ERROR_SITE_ID) ERROR_SITE_METHOD_COUNT };
+
+static const char *const error_site_method_names[] = { ERROR_SITE_METHODS(ERROR_SITE_NAME) };
+
+static const JSCallSiteData *error_call_site_read(JSContext *ctx, JSValueConst value, int64_t *extra)
+{
+    const JSCallSiteData *data = JS_GetOpaque(value, JS_CLASS_CALL_SITE);
+    *extra = 0;
+    if (!data)
+        return NULL;
+    JSValue kept = JS_GetProperty(ctx, value, error_runtime(ctx->rt)->call_site_data);
+    if (JS_IsException(kept) || JS_ToInt64(ctx, extra, kept))
+        error_drop_pending(ctx);
+    JS_FreeValue(ctx, kept);
+    return data;
+}
+
+static void error_append_call_site(StringBuffer *text, const JSCallSiteData *data, int64_t extra)
+{
+    ErrorFrame frame = {
+        .code_type = extra & ERROR_SITE_CODE_TYPE,
+        .has_position = extra & ERROR_SITE_POSITION,
+        .is_constructor = data->constructor,
+        .is_host = extra & ERROR_SITE_HOST,
+    };
+    ErrorSite site = { .name = data->func_name, .url = data->filename, .line = data->line_num, .column = data->col_num };
+    error_append_frame(text, &frame, &site, true);
+}
+
+static JSValue error_call_site_json(JSContext *ctx, const JSCallSiteData *data, int64_t extra)
+{
+    JSValue object = JS_NewObject(ctx);
+    if (JS_IsException(object))
+        return object;
+    bool has_position = extra & ERROR_SITE_POSITION;
+    if (JS_DefinePropertyValueStr(ctx, object, "sourceURL", js_dup(data->filename), JS_PROP_C_W_E) < 0
+        || JS_DefinePropertyValueStr(ctx, object, "lineNumber", js_int32(has_position ? data->line_num : 0), JS_PROP_C_W_E) < 0
+        || JS_DefinePropertyValueStr(ctx, object, "columnNumber", js_int32(has_position ? data->col_num : 0), JS_PROP_C_W_E) < 0
+        || JS_DefinePropertyValueStr(ctx, object, "functionName", js_dup(data->func_name), JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, object);
+        return JS_EXCEPTION;
+    }
+    return object;
+}
+
+static JSValue error_call_site_method(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int method)
+{
+    if (method == ERROR_SITE_getEvalOrigin)
+        return JS_UNDEFINED;
+    int64_t extra;
+    const JSCallSiteData *data = error_call_site_read(ctx, this_value, &extra);
+    if (!data)
+        return JS_ThrowTypeError(ctx, "CallSite operation called on non-CallSite object");
+    switch (method) {
+    case ERROR_SITE_getTypeName:
+        return JS_NewString(ctx, "undefined");
+    case ERROR_SITE_getFunction:
+        return js_dup(data->func);
+    case ERROR_SITE_getFunctionName:
+    case ERROR_SITE_getMethodName:
+        return js_dup(data->func_name);
+    case ERROR_SITE_getFileName:
+    case ERROR_SITE_getScriptNameOrSourceURL:
+        return js_dup(data->filename);
+    case ERROR_SITE_getLineNumber:
+        return js_int32(data->line_num);
+    case ERROR_SITE_getColumnNumber:
+        return js_int32(data->col_num);
+    case ERROR_SITE_getScriptId:
+        return js_int64(extra >> ERROR_SITE_SCRIPT_SHIFT);
+    case ERROR_SITE_isToplevel:
+        return js_bool(!(extra & ERROR_SITE_SLOPPY_CALL));
+    case ERROR_SITE_isEval:
+        return js_bool((extra & ERROR_SITE_CODE_TYPE) == ERROR_CODE_EVAL);
+    case ERROR_SITE_isNative:
+        return js_bool(data->native);
+    case ERROR_SITE_isConstructor:
+        return js_bool(data->constructor);
+    case ERROR_SITE_isAsync:
+        return js_bool(extra & ERROR_SITE_ASYNC);
+    case ERROR_SITE_isPromiseAll:
+        return JS_FALSE;
+    case ERROR_SITE_getPromiseIndex:
+        return JS_NULL;
+    case ERROR_SITE_toString: {
+        StringBuffer text;
+        string_buffer_init(ctx, &text, 128);
+        error_append_call_site(&text, data, extra);
+        return string_buffer_end(&text);
+    }
+    case ERROR_SITE_toJSON:
+        return error_call_site_json(ctx, data, extra);
+    default:
+        return JS_UNDEFINED;
+    }
+}
+
+/// The engine's prototype has a part of the methods. It gets all of them in place of those.
+static int error_install_call_site_methods(JSContext *ctx)
+{
+    ErrorRuntime *state = error_runtime(ctx->rt);
+    if (state->call_site_data == JS_ATOM_NULL) {
+        JSValue symbol = JS_NewPrivateSymbol(ctx, "call site data");
+        if (JS_IsException(symbol))
+            return -1;
+        state->call_site_data = JS_ValueToAtom(ctx, symbol);
+        JS_FreeValue(ctx, symbol);
+        if (state->call_site_data == JS_ATOM_NULL)
+            return -1;
+    }
+    JSValueConst prototype = ctx->class_proto[JS_CLASS_CALL_SITE];
+    for (int i = 0; i < ERROR_SITE_METHOD_COUNT; i++) {
+        JSAtom atom = JS_NewAtom(ctx, error_site_method_names[i]);
+        int deleted = atom == JS_ATOM_NULL ? -1 : JS_DeleteProperty(ctx, prototype, atom, 0);
+        JS_FreeAtom(ctx, atom);
+        if (deleted < 0)
+            return -1;
+    }
+    for (int i = 0; i < ERROR_SITE_METHOD_COUNT; i++) {
+        const char *name = error_site_method_names[i];
+        JSValue method = JS_NewCFunctionMagic(ctx, error_call_site_method, name, 0, JS_CFUNC_generic_magic, i);
+        int flags = JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE | (i == ERROR_SITE_toJSON ? JS_PROP_ENUMERABLE : 0);
+        if (JS_IsException(method) || JS_DefinePropertyValueStr(ctx, prototype, name, method, flags) < 0)
+            return -1;
+    }
+    return 0;
+}
+
 /// The functions of strict code, and those that called it, are not handed out.
 static JSValue error_call_sites(JSContext *ctx, const ErrorTrace *trace, const ErrorSites *sites)
 {
@@ -1088,7 +1259,19 @@ static JSValue error_call_sites(JSContext *ctx, const ErrorTrace *trace, const E
             .line_num = max_int(site->line, 1),
             .col_num = max_int(site->column, 1),
         };
+        bool is_function = frame->code_type == ERROR_CODE_FUNCTION || frame->code_type == ERROR_CODE_CONSTRUCTOR;
+        int64_t extra = (int64_t)(code ? code->filename : JS_ATOM_NULL) << ERROR_SITE_SCRIPT_SHIFT
+            | frame->code_type
+            | (frame->is_async ? ERROR_SITE_ASYNC : 0)
+            | (frame->has_position ? ERROR_SITE_POSITION : 0)
+            | (frame->is_host ? ERROR_SITE_HOST : 0)
+            | (is_function && !is_strict ? ERROR_SITE_SLOPPY_CALL : 0);
         JSValue call_site = JS_IsException(data.filename) ? JS_EXCEPTION : js_new_callsite(ctx, &data);
+        if (!JS_IsException(call_site)
+            && JS_DefinePropertyValue(ctx, call_site, error_runtime(ctx->rt)->call_site_data, js_int64(extra), 0) < 0) {
+            JS_FreeValue(ctx, call_site);
+            call_site = JS_EXCEPTION;
+        }
         if (JS_IsException(call_site)) {
             JS_FreeValue(ctx, data.filename);
             JS_FreeValue(ctx, data.func);
@@ -1324,15 +1507,10 @@ static JSValue error_default_prepare(JSContext *ctx, JSValueConst this_value, in
     for (int64_t i = 0; i < length && !text.error_status; i++) {
         string_buffer_puts8(&text, "\n    at ");
         JSValue item = JS_GetPropertyInt64(ctx, argv[1], i);
-        JSCallSiteData *data = JS_GetOpaque(item, JS_CLASS_CALL_SITE);
+        int64_t extra;
+        const JSCallSiteData *data = error_call_site_read(ctx, item, &extra);
         if (data) {
-            ErrorFrame frame = {
-                .code_type = data->native ? ERROR_CODE_NONE : JS_IsUndefined(data->func) && !error_has_text(data->func_name) ? ERROR_CODE_GLOBAL : ERROR_CODE_FUNCTION,
-                .has_position = !data->native,
-                .is_constructor = data->constructor,
-            };
-            ErrorSite site = { .name = data->func_name, .url = data->filename, .line = data->line_num, .column = data->col_num };
-            error_append_frame(&text, &frame, &site, true);
+            error_append_call_site(&text, data, extra);
         } else if (JS_IsException(item)) {
             string_buffer_set_error(&text);
         } else {
@@ -1375,6 +1553,7 @@ void lk_error_install(JSContext *ctx)
         || JS_DefinePropertyValue(ctx, constructor, JS_ATOM_stackTraceLimit, js_int32(ERROR_DEFAULT_LIMIT), JS_PROP_C_W_E) < 0
         || error_define_function(ctx, constructor, "captureStackTrace", error_capture_stack_trace, "captureStackTrace", 2) < 0
         || error_define_function(ctx, constructor, "appendStackTrace", error_append_stack_trace, "appendStackTrace", 2) < 0
+        || error_install_call_site_methods(ctx) < 0
         || JS_DeleteProperty(ctx, ctx->class_proto[JS_CLASS_ERROR], JS_ATOM_stack, 0) < 0)
         abort();
 }
