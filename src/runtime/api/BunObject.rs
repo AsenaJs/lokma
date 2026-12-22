@@ -57,7 +57,7 @@ pub(crate) fn get_public_path_with_asset_prefix(
 use bun_jsc::HostReturn as _;
 use std::io::Write as _;
 
-use bun_core::Output;
+use bun_core::{Environment, Global, Output};
 use bun_jsc::{
     self as jsc, ArrayBuffer, ConsoleObject, ErrorCode, JSArray, JSFunction, JSGlobalObject,
     JSObject, JSPromise, JSString, JSValue, JsResult,
@@ -139,11 +139,15 @@ pub(crate) mod bun_object {
         BunObject_lazyPropCb_cwd => super::get_cwd,
         BunObject_lazyPropCb_embeddedFiles => super::get_embedded_files,
         BunObject_lazyPropCb_enableANSIColors => super::enable_ansi_colors,
+        BunObject_lazyPropCb_isMainThread => super::get_is_main_thread,
         BunObject_lazyPropCb_isStandaloneExecutable => super::get_is_standalone_executable,
         BunObject_lazyPropCb_inspect => super::get_inspect,
         BunObject_lazyPropCb_origin => super::get_origin,
+        BunObject_lazyPropCb_revision => super::get_revision,
         BunObject_lazyPropCb_s3 => super::get_s3_default_client,
         BunObject_lazyPropCb_valkey => super::get_valkey_default_client,
+        BunObject_lazyPropCb_version => super::get_version,
+        BunObject_lazyPropCb_version_with_sha => super::get_version_with_sha,
     }
     // --- Lazy property callbacks ---
 
@@ -170,6 +174,26 @@ pub(crate) mod bun_object {
     // `super::{get_main, set_main}` below (SYSV_ABI on win-x64 — matches the
     // `extern "C" SYSV_ABI` decl in BunObject.cpp:1103).
     // --- Getters / Setters ---
+}
+
+/// `Bun.version`
+fn get_version(global: &JSGlobalObject, _: &JSObject) -> JsResult<JSValue> {
+    BunString::static_(Global::package_json_version).to_js(global)
+}
+
+/// `Bun.revision`
+fn get_revision(global: &JSGlobalObject, _: &JSObject) -> JsResult<JSValue> {
+    BunString::static_(Environment::GIT_SHA).to_js(global)
+}
+
+/// `Bun.version_with_sha`
+fn get_version_with_sha(global: &JSGlobalObject, _: &JSObject) -> JsResult<JSValue> {
+    const WITH_SHA: &str = const_format::concatcp!("v", Global::package_json_version_with_sha);
+    BunString::static_(WITH_SHA).to_js(global)
+}
+
+fn get_is_main_thread(global: &JSGlobalObject, _: &JSObject) -> JSValue {
+    JSValue::from(global.bun_vm().is_main_thread())
 }
 
 fn get_cron_object(global_this: &JSGlobalObject, obj: &JSObject) -> JSValue {
@@ -675,6 +699,30 @@ pub(crate) fn open_in_editor<'a>(
 
         Ok(())
     })
+}
+
+pub(crate) fn sleep<'a>(cx: &mut JsScope<'a>, duration: JsLocal<'a>) -> JsResult<JSValue> {
+    let duration = duration.to_js();
+    let global = cx.global();
+    let milliseconds = if duration.is_date() {
+        let now = bun_core::time::nano_timestamp() as f64 / 1_000_000.0;
+        let remaining = duration.get_unix_timestamp() - now;
+        if remaining > 0.0 { remaining.ceil() } else { 0.0 }
+    } else if duration.is_number() {
+        duration.as_number()
+    } else {
+        return Err(global.throw_type_error(format_args!(
+            "Bun.sleep() expects a number of milliseconds or a Date"
+        )));
+    };
+    let promise = JSPromise::create(global).to_js();
+    let context = global.bun_vm().context_of_caller();
+    crate::timer::All::sleep(
+        &global.js_thread(context),
+        promise,
+        JSValue::js_number(milliseconds),
+    )?;
+    Ok(promise)
 }
 
 pub(crate) fn sleep_sync<'a>(heap: &JsHeap<'a>, milliseconds: f64) -> bindgen::Result<'a, ()> {

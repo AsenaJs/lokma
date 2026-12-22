@@ -1446,7 +1446,7 @@ impl VirtualMachine {
         })
     }
 
-    pub(crate) fn is_main_thread(&self) -> bool {
+    pub fn is_main_thread(&self) -> bool {
         self.worker.get().is_none()
     }
 

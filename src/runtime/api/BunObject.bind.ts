@@ -167,6 +167,9 @@ export const shellEscape = b.fn({
 
 export const shrink = b.fn({ capability: "js" });
 
+/** A promise that resolves after that many milliseconds, or at the time of a `Date`. */
+export const sleep = b.fn({ args: { duration: b.any }, returns: b.any, capability: "js", throws: true });
+
 export const sleepSync = b.fn({
   args: { milliseconds: b.f64 },
   capability: "heap",
