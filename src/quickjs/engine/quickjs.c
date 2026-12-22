@@ -390,6 +390,8 @@ struct JSRuntime {
     JSTimezoneOffsetFunc *timezone_offset;  // NULL: ask the operating system
     void *clock_opaque;
 
+    JSHostBacktraceFunc *host_backtrace;
+
     JSPromiseHook *promise_hook;
     void *promise_hook_opaque;
     // for smuggling the parent promise from js_promise_then
@@ -546,7 +548,10 @@ typedef enum {
     JS_AUTOINIT_ID_MODULE_NS,
     JS_AUTOINIT_ID_PROP,
     JS_AUTOINIT_ID_BYTECODE,
+    JS_AUTOINIT_ID_HOST,
 } JSAutoInitIDEnum;
+
+typedef int JSHostAutoInitFunc(JSContext *ctx, JSValueConst obj, JSAtom atom);
 
 enum {
     JS_BUILTIN_ARRAY_FROMASYNC = 1,
@@ -7062,12 +7067,12 @@ JSValue JS_NewCFunctionData(JSContext *ctx, JSCFunctionData *func,
 
 static JSContext *js_autoinit_get_realm(JSProperty *pr)
 {
-    return (JSContext *)(pr->u.init.realm_and_id & ~3);
+    return (JSContext *)(pr->u.init.realm_and_id & ~7);
 }
 
 static JSAutoInitIDEnum js_autoinit_get_id(JSProperty *pr)
 {
-    return pr->u.init.realm_and_id & 3;
+    return pr->u.init.realm_and_id & 7;
 }
 
 static void js_autoinit_free(JSRuntime *rt, JSProperty *pr)
@@ -8529,6 +8534,11 @@ static const char *get_func_name(JSContext *ctx, JSValueConst func)
     return JS_ToCString(ctx, val);
 }
 
+void JS_SetHostBacktrace(JSRuntime *rt, JSHostBacktraceFunc *func)
+{
+    rt->host_backtrace = func;
+}
+
 /* Note: it is important that no exception is returned by this function */
 static bool can_add_backtrace(JSValueConst obj)
 {
@@ -8635,6 +8645,11 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
     rt = ctx->rt;
     if (rt->in_build_stack_trace)
         return;
+    if (rt->host_backtrace) {
+        rt->host_backtrace(ctx, error_val, filename, line_num, col_num,
+                           backtrace_flags & JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL);
+        return;
+    }
     rt->in_build_stack_trace = true;
     error_obj = js_dup(error_val);
 
@@ -9096,6 +9111,8 @@ static JSValue JS_ThrowTypeErrorInvalidClass(JSContext *ctx, int class_id)
 
 static void JS_ThrowInterrupted(JSContext *ctx)
 {
+    if (JS_HasException(ctx))
+        return;
     JS_ThrowInternalError(ctx, "interrupted");
     JS_SetUncatchableError(ctx, ctx->rt->current_exception);
 }
@@ -9543,6 +9560,20 @@ static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
         return -1;
 
     realm = js_autoinit_get_realm(pr);
+    if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_HOST) {
+        JSHostAutoInitFunc *init = (JSHostAutoInitFunc *)pr->u.init.opaque;
+        JSValue obj = js_dup(JS_MKPTR(JS_TAG_OBJECT, p));
+        int ret;
+
+        JS_DupContext(realm);
+        js_autoinit_free(ctx->rt, pr);
+        prs->flags &= ~JS_PROP_TMASK;
+        pr->u.value = JS_UNDEFINED;
+        ret = init(realm, obj, prop);
+        JS_FreeContext(realm);
+        JS_FreeValue(ctx, obj);
+        return ret;
+    }
     func = js_autoinit_func_table[js_autoinit_get_id(pr)];
     /* 'func' shall not modify the object properties 'pr' */
     val = func(realm, p, prop, pr->u.init.opaque);
@@ -11953,8 +11984,8 @@ static int JS_DefineAutoInitProperty(JSContext *ctx, JSValueConst this_obj,
     if (unlikely(!pr))
         return -1;
     pr->u.init.realm_and_id = (uintptr_t)JS_DupContext(ctx);
-    assert((pr->u.init.realm_and_id & 3) == 0);
-    assert(id <= 3);
+    assert((pr->u.init.realm_and_id & 7) == 0);
+    assert(id <= 7);
     pr->u.init.realm_and_id |= id;
     pr->u.init.opaque = opaque;
     return true;
@@ -21362,7 +21393,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         }
     }
  exception:
-    if (needs_backtrace(rt->current_exception)
+    if (rt->host_backtrace || needs_backtrace(rt->current_exception)
     || JS_IsUndefined(ctx->error_back_trace)) {
         sf->cur_pc = pc;
         build_backtrace(ctx, rt->current_exception, JS_UNDEFINED,
@@ -38730,8 +38761,8 @@ static void js_parse_init(JSContext *ctx, JSParseState *s,
     s->buf_start = s->buf_ptr = (const uint8_t *)input;
     s->buf_end = s->buf_ptr + input_len;
     s->line_start = s->buf_ptr;
-    s->mark = s->buf_ptr + min_int(1, input_len);
-    s->eol = s->buf_ptr;
+    s->mark = s->buf_ptr;
+    s->eol = s->buf_ptr - 1;
     s->token.val = ' ';
     s->token.line_num = 1;
     s->token.col_num = 1;

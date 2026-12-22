@@ -321,4 +321,8 @@ JSValue lk_from_slice(JSContext *ctx, EncodedSlice slice);
 JSValue lk_from_bun(JSContext *ctx, const BunString *string);
 BunString lk_to_bun(JSContext *ctx, JSValueConst v);
 
+void lk_error_install(JSContext *ctx);
+JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message);
+LkValue lk_exception_value(LkValue v);
+
 #endif

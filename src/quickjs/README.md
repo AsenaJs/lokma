@@ -29,6 +29,15 @@ There is one engine instance per thread. Its end closes every scope that is stil
 
 `JSGlobalObject*` is a `JSContext *`, `VM*` is a `JSRuntime *`. Pointers to typed cells carry the bits of the handle.
 
+## Errors
+
+`glue/error.c` has them. `lk_error_install` prepares every realm before the first script runs in it.
+
+- The engine hands every new error and every throw to `error_on_backtrace`. It keeps the functions and positions. `stack`, `line`, `column` and `sourceURL` are own properties that are computed when one of them is read, as with JavaScriptCore.
+- An exception that Rust takes is a cell, as `JSC::Exception` is: the thrown value and the frames of the throw. A program must never see the cell. `lk_exception_value` gives the value, and gives any other value back as it is.
+- The termination is one error object that `catch` and `finally` do not see. `JSC__VM__notifyNeedTermination` may be called on any thread. The interrupt handler of the engine belongs to it: who needs the handler for a while puts the previous one back.
+- C code makes an error with a code through `lk_error_with_code`.
+
 ## Tests
 
 ```sh
@@ -45,3 +54,5 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0001-async-context.patch` | `AsyncLocalStorage`: promise reactions and jobs carry the context of the moment they were made |
 | `0002-exotic-global.patch` | `node:vm`: a global object that asks the sandbox first |
 | `0003-stripped-source.patch` | A class or function whose source was stripped prints as `class A { [bytecode] }`, not as native code. AsenaJS and other libraries take `[native code]` for a built-in. Bytecode read with `JS_READ_OBJ_BUILTIN` keeps printing as native code, for the engine's and Bun's own modules |
+| `0004-host-backtrace.patch` | The host gets the frames of an error and of a throw, without a limit of 64. Properties that the host makes when they are read first, and that may run JavaScript. An interrupt handler may throw its own error |
+| `0005-first-line-columns.patch` | Columns count from 1 on the first line of a file too |
