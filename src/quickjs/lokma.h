@@ -315,6 +315,13 @@ void lk_instance_set_slot(LkRuntime *runtime, LkInstance *instance, uint32_t ind
 
 JSValue lk_new_latin1(JSContext *ctx, const uint8_t *characters, size_t length);
 JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length);
+/// Decodes UTF-8 into UTF-16 units, with U+FFFD for what is not valid.
+///
+/// Without `units` it returns how many units the bytes give and ignores `capacity`. With `units` it
+/// writes exactly `capacity` units and returns `capacity`: it stops before the end of the block, never
+/// writes half of a surrogate pair, and fills what is left with U+FFFD. The bytes can be shared memory
+/// that changes after they were counted, so pass the count the block was allocated for.
+size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units, size_t capacity);
 JSValue lk_new_utf8(JSContext *ctx, const char *bytes, size_t length);
 bool lk_view(JSContext *ctx, JSValueConst v, LkStringView *view);
 
