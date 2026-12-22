@@ -462,11 +462,13 @@ dependencies = [
  "bun_dispatch",
  "bun_hash",
  "bun_highway",
+ "bun_number",
  "bun_opaque",
  "bun_output_tags",
  "bun_pod",
  "bun_simdutf_sys",
  "bun_sort",
+ "bun_stack",
  "bun_text",
  "bun_windows_sys",
  "bun_wyhash",
@@ -1410,6 +1412,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bun_number"
+version = "0.0.0"
+
+[[package]]
 name = "bun_opaque"
 version = "0.0.0"
 
@@ -1872,6 +1878,7 @@ dependencies = [
  "bun_sema_baselines",
  "bun_sema_driver",
  "bun_sema_parser",
+ "bun_stack",
  "bun_sys",
  "bun_threading",
  "bun_zstd",
@@ -2055,6 +2062,13 @@ dependencies = [
  "bun_sql",
  "bun_uws",
  "scopeguard",
+]
+
+[[package]]
+name = "bun_stack"
+version = "0.0.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

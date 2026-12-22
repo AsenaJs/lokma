@@ -215,11 +215,6 @@ extern "C" int Bun__ttySetMode(int fd, int mode, void* rawState, int drain)
 }
 #endif
 
-extern "C" double WTF__parseDouble(const Latin1Character* string, size_t length, size_t* position)
-{
-    return WTF::parseDouble({ string, length }, *position);
-}
-
 extern "C" size_t WTF__base64URLEncode(const char* __restrict inputDataBuffer, size_t inputDataBufferSize,
     char* __restrict destinationDataBuffer,
     size_t destinationDataBufferSize)
@@ -291,21 +286,6 @@ size_t toISOString(JSC::VM& vm, double date, char in[64])
         return 0;
 
     return charactersWritten;
-}
-
-static thread_local WTF::StackBounds stackBoundsForCurrentThread = WTF::StackBounds::emptyBounds();
-
-extern "C" [[ZIG_EXPORT(nothrow)]] void Bun__StackCheck__initialize()
-{
-    // A thread's bounds are fixed. On Windows they are the reserved range, and the stack grows inside it.
-    if (!stackBoundsForCurrentThread.isEmpty())
-        return;
-    stackBoundsForCurrentThread = WTF::StackBounds::currentThreadStackBoundsForEmbedder();
-}
-
-extern "C" [[ZIG_EXPORT(nothrow)]] __attribute__((__always_inline__)) void* Bun__StackCheck__getMaxStack()
-{
-    return stackBoundsForCurrentThread.end();
 }
 
 extern "C" void WTF__DumpStackTrace(void** stack, size_t stack_count)

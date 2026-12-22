@@ -610,7 +610,9 @@ function emitStringMaps(ctx: Ctx): void {
 
 function emitErrorCode(ctx: Ctx): void {
   const { cfg, o } = ctx;
-  const headers = [resolve(cfg.codegenDir, "ErrorCode+List.h"), resolve(cfg.codegenDir, "ErrorCode+Data.h")];
+  const headers = ["ErrorCode+List.h", "ErrorCode+Data.h", "ErrorCode.generated.h"].map(name =>
+    resolve(cfg.codegenDir, name),
+  );
   const rust = resolve(cfg.codegenDir, "ErrorCode.generated.rs");
   const types = resolve(cfg.typesDir, "ErrorCode.d.ts");
 

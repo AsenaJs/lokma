@@ -36,6 +36,12 @@ impl JSMap {
         crate::cpp::JSC__JSMap__get(self, global, key)
     }
 
+    /// As the JS `Map.prototype.has` method.
+    #[track_caller]
+    pub fn has(&self, global: &JSGlobalObject, key: JSValue) -> JsResult<bool> {
+        crate::cpp::JSC__JSMap__has(self, global, key)
+    }
+
     /// Attempt to remove a key from this JS Map object.
     #[track_caller]
     pub fn remove(&self, global: &JSGlobalObject, key: JSValue) -> JsResult<bool> {
@@ -84,6 +90,7 @@ struct RawUpcoming<'a> {
 }
 
 unsafe extern "C" {
+    safe fn JSC__JSSet__size(set: JsLocal<'_, JSSet>) -> u32;
     safe fn JSC__JSSet__create<'h, 'a>(heap: &'h JsHeap<'a>) -> JsLocal<'a, Fresh<'h, JSSet>>;
     fn JSC__JSMap__addAll(
         map: JsLocal<'_, Fresh<'_, JSMap>>,
@@ -212,6 +219,11 @@ impl<'a> JsLocal<'a, JSMap> {
 }
 
 impl<'a> JsLocal<'a, JSSet> {
+    #[inline]
+    pub fn size(self) -> u32 {
+        JSC__JSSet__size(self)
+    }
+
     /// As for a `Map`.
     #[inline]
     pub fn try_copy<'h>(self, heap: &'h JsHeap<'a>) -> Option<JsLocal<'a, Fresh<'h, JSSet>>> {
