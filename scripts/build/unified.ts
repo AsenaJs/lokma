@@ -170,13 +170,8 @@ const noUnify: readonly string[] = [
 /**
  * Directories whose every .cpp compiles standalone (repo-root-relative,
  * posix-style, no trailing slash). Same semantics as `noUnify`, per-directory.
- * The streams entry exists because its sibling TUs repeat file-local static
- * helper names; it can be lifted once those are deduplicated.
  */
 const noUnifyDirs: readonly string[] = [
-  // One WHATWG spec algorithm group per TU, each with file-local static
-  // helpers written assuming TU isolation; a unified bundle collides them.
-  "src/jsc/bindings/webcore/streams",
   // Compiled without the PCH.
   "packages/bun-usockets/src",
 ];

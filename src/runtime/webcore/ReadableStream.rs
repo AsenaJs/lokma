@@ -144,7 +144,19 @@ unsafe extern "C" {
     safe fn ReadableStream__markConsumedAsBody(stream: JSValue, global: &JSGlobalObject);
     safe fn ReadableStream__closeConsumedAsBody(stream: JSValue, global: &JSGlobalObject);
     safe fn ReadableStream__tryLockNative(stream: JSValue, global: &JSGlobalObject) -> bool;
-    /// BunStreamSource.cpp: queue the adapter's close on the microtask queue.
+    safe fn ReadableStream__cancel(stream: JSValue, global: &JSGlobalObject);
+    safe fn ReadableStream__cancelWithReason(
+        stream: JSValue,
+        global: &JSGlobalObject,
+        reason: JSValue,
+    );
+    safe fn ReadableStream__error(stream: JSValue, global: &JSGlobalObject, reason: JSValue);
+    safe fn Bun__NativeStreamSource__endLockedStream(
+        handle: JSValue,
+        global: &JSGlobalObject,
+        reason: JSValue,
+    );
+    /// Queue the adapter's close on the microtask queue.
     safe fn Bun__NativeStreamSourceAdapter__onClose(global: &JSGlobalObject, adapter: JSValue);
     safe fn ZigGlobalObject__createNativeReadableStream(
         global: &JSGlobalObject,
@@ -325,7 +337,9 @@ impl ReadableStream {
     /// Cancel the stream (an `AbortError` reason) and mark its native source done. The source's own
     /// cancel failure is the cancel promise's (handled) rejection; `Err` is anything thrown synchronously.
     pub(crate) fn cancel(&self, global_this: &JSGlobalObject) -> JsResult<()> {
-        let result = bun_jsc::cpp::ReadableStream__cancel(self.value, global_this);
+        let result = bun_jsc::call_check_slow(global_this, || {
+            ReadableStream__cancel(self.value, global_this)
+        });
         self.done();
         result
     }
@@ -339,8 +353,9 @@ impl ReadableStream {
         global_this: &JSGlobalObject,
         reason: JSValue,
     ) -> JsResult<()> {
-        let result =
-            bun_jsc::cpp::ReadableStream__cancelWithReason(self.value, global_this, reason);
+        let result = bun_jsc::call_check_slow(global_this, || {
+            ReadableStream__cancelWithReason(self.value, global_this, reason)
+        });
         self.done();
         result
     }
@@ -352,7 +367,9 @@ impl ReadableStream {
 
     /// Like [`Self::cancel`] but pending reads reject with `reason` instead of resolving `{done: true}`.
     pub(crate) fn error(&self, global_this: &JSGlobalObject, reason: JSValue) -> JsResult<()> {
-        let result = bun_jsc::cpp::ReadableStream__error(self.value, global_this, reason);
+        let result = bun_jsc::call_check_slow(global_this, || {
+            ReadableStream__error(self.value, global_this, reason)
+        });
         match self.source().get() {
             Source::Bytes(bytes) => bytes.error_native_consumer(reason),
             Source::File(file) => file.error_native_consumer(reason),
@@ -1129,11 +1146,9 @@ impl<C: SourceContext> NewSource<C> {
         };
         let global_this = &*self.global_this();
         let reason = err.map_or(JSValue::ZERO, |err| err.to_js(global_this));
-        crate::dispatch::fold(bun_jsc::cpp::Bun__NativeStreamSource__endLockedStream(
-            this_jsvalue,
-            global_this,
-            reason,
-        ));
+        crate::dispatch::fold(bun_jsc::call_check_slow(global_this, || {
+            Bun__NativeStreamSource__endLockedStream(this_jsvalue, global_this, reason)
+        }));
     }
 
     fn upgrade_wrapper(&self) {
