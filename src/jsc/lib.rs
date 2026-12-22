@@ -89,6 +89,7 @@ pub mod sizes;
 #[path = "SourceProvider.rs"]
 pub mod source_provider;
 mod unsettled_top_level_await;
+#[cfg(not(bun_engine_quickjs))]
 #[path = "WebAssembly.rs"]
 pub mod web_assembly;
 #[path = "WTF.rs"]
@@ -398,6 +399,7 @@ pub use self::marked_list::{MarkedList, MarkedValues};
 pub use self::regular_expression::RegularExpression;
 pub use self::script_execution_status::ScriptExecutionStatus;
 pub use self::source_provider::SourceProvider;
+#[cfg(not(bun_engine_quickjs))]
 pub use self::web_assembly::{JSWebAssemblyMemory, JSWebAssemblyModule};
 pub use self::zig_stack_frame_code::ZigStackFrameCode;
 pub use self::zig_stack_frame_position::ZigStackFramePosition;
@@ -427,14 +429,20 @@ pub(crate) mod fmt_jsc;
 pub mod http_server_agent;
 #[path = "JSSecrets.rs"]
 pub mod js_secrets;
+mod node_constants;
 #[path = "NodeModuleModule.rs"]
 pub mod node_module_module;
+mod node_native_modules;
+mod node_partial_deep_equal;
+mod node_tty;
+mod node_util_types;
 #[path = "PosixSignalHandle.rs"]
 pub mod posix_signal_handle;
 #[path = "resolve_path_jsc.rs"]
 pub mod resolve_path_jsc;
 #[path = "resolver_jsc.rs"]
 pub mod resolver_jsc;
+mod typed_elements;
 #[path = "virtual_machine_exports.rs"]
 pub mod virtual_machine_exports;
 

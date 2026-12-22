@@ -187,7 +187,10 @@ static JSValue lk_host_function_call(JSContext *ctx, JSValueConst callee, JSValu
         .argv = arguments,
     };
     size_t mark = lk_scope_open(runtime);
+    JSStackFrame stack_frame = { .prev_frame = ctx->rt->current_stack_frame, .cur_func = unsafe_unconst(callee), .is_constructor = constructing };
+    ctx->rt->current_stack_frame = &stack_frame;
     LkValue returned = data->function(frame.ctx, &frame);
+    ctx->rt->current_stack_frame = stack_frame.prev_frame;
     JSValue result = returned == LK_EMPTY && !JS_HasException(ctx) ? JS_UNDEFINED : lk_dup(returned);
     lk_pool_drain(runtime, mark);
     lk_settle(runtime, mark);
@@ -375,9 +378,77 @@ JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length)
     return JS_MKPTR(JS_TAG_STRING, string);
 }
 
+size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units, size_t capacity)
+{
+    size_t count = 0;
+    size_t at = 0;
+    while (at < length) {
+        uint32_t point = bytes[at++];
+        if (point >= 0x80) {
+            int needed = 0;
+            uint8_t low = 0x80;
+            uint8_t high = 0xbf;
+            if (point >= 0xc2 && point <= 0xdf) {
+                needed = 1;
+                point &= 0x1f;
+            } else if (point >= 0xe0 && point <= 0xef) {
+                needed = 2;
+                low = point == 0xe0 ? 0xa0 : 0x80;
+                high = point == 0xed ? 0x9f : 0xbf;
+                point &= 0x0f;
+            } else if (point >= 0xf0 && point <= 0xf4) {
+                needed = 3;
+                low = point == 0xf0 ? 0x90 : 0x80;
+                high = point == 0xf4 ? 0x8f : 0xbf;
+                point &= 0x07;
+            } else {
+                point = 0xfffd;
+            }
+            for (; needed; needed--) {
+                if (at == length || bytes[at] < low || bytes[at] > high) {
+                    point = 0xfffd;
+                    break;
+                }
+                point = point << 6 | (bytes[at++] & 0x3f);
+                low = 0x80;
+                high = 0xbf;
+            }
+        }
+        size_t width = point > 0xffff ? 2 : 1;
+        if (units) {
+            if (width > capacity - count)
+                break;
+            if (width == 2) {
+                units[count] = get_hi_surrogate(point);
+                units[count + 1] = get_lo_surrogate(point);
+            } else {
+                units[count] = point;
+            }
+        }
+        count += width;
+    }
+    if (units) {
+        while (count < capacity)
+            units[count++] = 0xfffd;
+    }
+    return count;
+}
+
 JSValue lk_new_utf8(JSContext *ctx, const char *bytes, size_t length)
 {
-    return JS_NewStringLen(ctx, bytes, length);
+    size_t ascii = 0;
+    while (ascii < length && !(bytes[ascii] & 0x80))
+        ascii++;
+    if (ascii == length)
+        return length ? lk_new_latin1(ctx, (const uint8_t *)bytes, length) : js_empty_string(ctx->rt);
+    size_t count = lk_utf8_decode((const uint8_t *)bytes, length, NULL, 0);
+    uint16_t *units = js_malloc(ctx, count * 2);
+    if (!units)
+        return JS_EXCEPTION;
+    lk_utf8_decode((const uint8_t *)bytes, length, units, count);
+    JSValue string = lk_new_utf16(ctx, units, count);
+    js_free(ctx, units);
+    return string;
 }
 
 bool lk_view(JSContext *ctx, JSValueConst v, LkStringView *view)
@@ -474,6 +545,54 @@ static void lk_register_internal_class(LkRuntime *runtime, JSClassID *id, const 
         abort();
 }
 
+typedef struct LkSharedHeader {
+    _Alignas(16) _Atomic(size_t) ref_count;
+} LkSharedHeader;
+
+void *lk_shared_alloc(size_t size)
+{
+    if (size > SIZE_MAX - sizeof(LkSharedHeader))
+        return NULL;
+    LkSharedHeader *header = calloc(1, sizeof(*header) + size);
+    if (!header)
+        return NULL;
+    atomic_init(&header->ref_count, 1);
+    return header + 1;
+}
+
+void lk_shared_retain(void *bytes)
+{
+    LkSharedHeader *header = (LkSharedHeader *)bytes - 1;
+    atomic_fetch_add_explicit(&header->ref_count, 1, memory_order_relaxed);
+}
+
+void lk_shared_release(void *bytes)
+{
+    LkSharedHeader *header = (LkSharedHeader *)bytes - 1;
+    if (atomic_fetch_sub_explicit(&header->ref_count, 1, memory_order_acq_rel) == 1)
+        free(header);
+}
+
+static void *lk_engine_shared_alloc(void *opaque, size_t size)
+{
+    void *bytes = lk_shared_alloc(size);
+    if (!bytes) {
+        JSRuntime *rt = opaque;
+        JS_ThrowRangeError(list_entry(rt->context_list.next, JSContext, link), "Out of memory");
+    }
+    return bytes;
+}
+
+static void lk_engine_shared_retain(void *opaque, void *bytes)
+{
+    lk_shared_retain(bytes);
+}
+
+static void lk_engine_shared_release(void *opaque, void *bytes)
+{
+    lk_shared_release(bytes);
+}
+
 JSRuntime *lk_runtime_create(void *bun_vm)
 {
     if (lk_thread_runtime)
@@ -486,6 +605,12 @@ JSRuntime *lk_runtime_create(void *bun_vm)
         abort();
     runtime->bun_vm = bun_vm;
     JS_SetRuntimeOpaque(runtime->rt, runtime);
+    JS_SetSharedArrayBufferFunctions(runtime->rt, &(JSSharedArrayBufferFunctions){
+        .sab_alloc = lk_engine_shared_alloc,
+        .sab_free = lk_engine_shared_release,
+        .sab_dup = lk_engine_shared_retain,
+        .sab_opaque = runtime->rt,
+    });
     lk_thread_runtime = runtime;
     lk_register_internal_class(runtime, &runtime->host_function_class, &(JSClassDef){
         .class_name = "Function",

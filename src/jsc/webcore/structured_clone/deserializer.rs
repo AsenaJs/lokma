@@ -22,7 +22,7 @@ use crate::webcore::DOMException;
 use crate::webcore_types::serializable;
 use crate::{
     JSArray, JSArrayBuffer, JSBigInt, JSFinalObject, JSMap, JSSet, JSString, JSValue, JsResult,
-    MarkedList, MarkedValues,
+    MarkedList, MarkedValues, ValueScope,
 };
 
 /// What comes with the bytes of a `Message`.
@@ -561,8 +561,10 @@ enum Attempts {
 }
 
 impl<'h, 'a, 'i> Deserializer<'_, 'h, 'a, 'i> {
+    /// A container goes out of the loops below while only `objects` holds it. The scope around this one gets it here.
     #[inline]
     fn run(&mut self) -> Result<JsLocal<'a>> {
+        let scope = ValueScope::open();
         let result = match self.value(Attempts::One) {
             Err(Failure::Suspended) => self.resume(),
             result => result,
@@ -571,7 +573,7 @@ impl<'h, 'a, 'i> Deserializer<'_, 'h, 'a, 'i> {
             let array = self.made(number).fresh::<JSArray>().unwrap();
             array.lengthen_with_holes(self.heap, length);
         }
-        Ok(result)
+        Ok(JsLocal::new(self.heap, scope.close_with(result.to_js())))
     }
 
     #[cold]
@@ -585,6 +587,7 @@ impl<'h, 'a, 'i> Deserializer<'_, 'h, 'a, 'i> {
             };
             in_order = self.scratch.frames.len();
             self.suspend_at_depth = self.depth + MAX_NESTED_CALLS;
+            let _scope = ValueScope::open();
             result = self.members(frame, result.ok());
         }
         result
@@ -846,6 +849,7 @@ impl<'h, 'a, 'i> Deserializer<'_, 'h, 'a, 'i> {
                 && self.peek_pooled_name(input)
                     == Some(self.scratch.name_lists.names[left.start as usize])
             {
+                let _scope = ValueScope::open();
                 left.start += 1;
                 self.skip_pooled_name(&mut input);
                 if let Some(value) = input.try_immediate() {
@@ -913,6 +917,7 @@ impl<'h, 'a, 'i> Deserializer<'_, 'h, 'a, 'i> {
     fn properties(&mut self, number: u32, mut pending: Pending) -> Result<JsLocal<'a>> {
         let mut input = self.input;
         while let Some(name) = self.name_in(&mut input)? {
+            let _scope = ValueScope::open();
             if !pending.is_none() {
                 self.scratch.names.push(name);
             }
@@ -1215,6 +1220,7 @@ impl<'h, 'a, 'i> Deserializer<'_, 'h, 'a, 'i> {
     ) -> Result<JsLocal<'a>> {
         let (slots, mut input) = (InlineSlots::of_fresh(object), self.input);
         for slot in first..self.scratch.new_shapes[shape as usize].count {
+            let _scope = ValueScope::open();
             match self.value_in(&mut input, Attempts::None) {
                 Ok(value) => slots.set(self.heap, slot, value),
                 Err(Failure::Absent) => self.delete_slot(object, shape, slot)?,
@@ -1310,6 +1316,7 @@ impl<'h, 'a, 'i> Deserializer<'_, 'h, 'a, 'i> {
     fn elements(&mut self, array: NewArray<'h, 'a>, number: u32) -> Result<JsLocal<'a>> {
         let mut steps = 0u32;
         loop {
+            let _scope = ValueScope::open();
             let index = self.input.u32()?;
             if index >= NON_INDEX_PROPERTIES {
                 if index == TERMINATOR {
@@ -1356,6 +1363,7 @@ impl<'h, 'a, 'i> Deserializer<'_, 'h, 'a, 'i> {
     ) -> Result<JsLocal<'a>> {
         let mut input = self.input;
         for index in first..array.as_seen().length() {
+            let _scope = ValueScope::open();
             poll(self.heap, index)?;
             match self.value_in(&mut input, Attempts::None) {
                 Ok(value) => array.put_element(self.heap, index, value)?,
@@ -1413,6 +1421,7 @@ impl<'h, 'a, 'i> Deserializer<'_, 'h, 'a, 'i> {
                 }
             }
             self.input = input;
+            let _scope = ValueScope::open();
             match self.value(Attempts::One) {
                 Ok(value) => values.try_push(value)?,
                 Err(stop) => {
@@ -1789,9 +1798,11 @@ impl<'h, 'a, 'i> Deserializer<'_, 'h, 'a, 'i> {
     fn attached_value(&mut self) -> Result<JsLocal<'a>> {
         let (heap, index) = (self.heap, self.input.u32()? as usize);
         let pooled = match self.envelope()?.attached.all().get(index) {
+            #[cfg(not(bun_engine_quickjs))]
             Some(Attachment::Module(module)) => {
                 return Ok(module.to_js(heap).as_value());
             }
+            #[cfg(not(bun_engine_quickjs))]
             Some(Attachment::Memory(memory)) => {
                 let memory = heap.try_create_shared_wasm_memory(memory.as_ref());
                 return memory.map(JsLocal::as_value).ok_or(Failure::Invalid);
