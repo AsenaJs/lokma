@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { assert, BuildError } from "./error.ts";
 import { writeIfChanged } from "./fs.ts";
+import { quote } from "./shell.ts";
 
 export const missingFunctionsFile = "missing-functions.tsv";
 
@@ -57,55 +58,71 @@ export function stubSource(symbols: readonly string[]): string {
   ].join("\n");
 }
 
-const declarationsOfVariables = {
-  rust: [
+export interface Compilation {
+  command: string;
+  units: string[];
+}
+
+export interface StubInputs {
+  rust: string[];
+  compilations: Compilation[];
+}
+
+export function staticsOfRust(text: string): string[] {
+  const patterns = [
     /\bstatic\s+(?:mut\s+)?([A-Za-z_]\w*)\s*:/g,
     /#\[(?:unsafe\()?link_name\s*=\s*"([^"]+)"\)?\]\s*(?:pub(?:\([^)]*\))?\s+)?(?:safe\s+|unsafe\s+)?static\b/g,
-  ],
-  c: [/^\s*extern\s+(?:"C"\s+)?[^(){};=]*?\b([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*;/gm],
-};
-
-export function variablesDeclaredIn(text: string, language: keyof typeof declarationsOfVariables): string[] {
-  return declarationsOfVariables[language].flatMap(pattern => [...text.matchAll(pattern)].map(([, name]) => name!));
+  ];
+  return patterns.flatMap(pattern => [...text.matchAll(pattern)].map(([, name]) => name!));
 }
 
-export function namesInC(text: string): { used: Set<string>; called: Set<string> } {
-  const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/.*|"(?:\\.|[^"\\\n])*"/g, " ");
-  const used = new Set<string>();
-  const called = new Set<string>();
-  for (const [, name, call] of code.matchAll(/\b([A-Za-z_]\w*)\b(\s*\()?/g)) {
-    used.add(name!);
-    if (call !== undefined) called.add(name!);
-  }
-  return { used, called };
+export function variablesOfModule(assembly: string): string[] {
+  const external = /^@(?:"([^"]+)"|([\w.$]+)) = (?:external|extern_weak)\b/gm;
+  return [...assembly.matchAll(external)].map(([, quoted, plain]) => quoted?.replace(/^\\01/, "") ?? plain!);
 }
 
-export function findVariables(
-  sources: Iterable<{ text: string; language: "rust" | "c" }>,
-  symbols: readonly string[],
-): string[] {
-  const variables = new Set<string>();
-  const usedInC = new Set<string>();
-  const functionsInC = new Set<string>();
-  for (const { text, language } of sources) {
-    for (const name of variablesDeclaredIn(text, language)) variables.add(name);
-    if (language === "rust") continue;
-    const { used, called } = namesInC(text);
-    for (const name of used) usedInC.add(name);
-    for (const name of called) functionsInC.add(name);
-  }
-  return symbols.filter(name => variables.has(name) || (usedInC.has(name) && !functionsInC.has(name))).sort();
+function run(
+  command: string,
+  args: string[],
+  shell: boolean,
+): Promise<{ status: number | null; out: string; err: string }> {
+  return new Promise((done, failed) => {
+    const child = spawn(command, args, { shell, stdio: ["ignore", "pipe", "pipe"] });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    child.stdout.on("data", chunk => out.push(chunk));
+    child.stderr.on("data", chunk => err.push(chunk));
+    child.on("error", failed);
+    child.on("close", status =>
+      done({ status, out: Buffer.concat(out).toString(), err: Buffer.concat(err).toString() }),
+    );
+  });
 }
 
-function* readSources(list: string): Generator<{ text: string; language: "rust" | "c" }> {
-  for (const path of readFileSync(list, "utf8").split("\n").filter(Boolean)) {
-    yield { text: readFileSync(path, "utf8"), language: path.endsWith(".rs") ? "rust" : "c" };
-  }
+async function findVariables({ rust, compilations }: StubInputs, symbols: readonly string[]): Promise<string[]> {
+  if (symbols.length === 0) return [];
+  const wanted = new Set(symbols);
+  const found = new Set<string>();
+  const add = (names: string[]) => names.filter(name => wanted.has(name)).forEach(name => found.add(name));
+  for (const path of rust) add(staticsOfRust(readFileSync(path, "utf8")));
+  const windows = process.platform === "win32";
+  const waiting = compilations.flatMap(({ command, units }) =>
+    units.map(unit => `${command} -w -g0 -S -emit-llvm -Xclang -disable-llvm-passes -o - ${quote(unit, windows)}`),
+  );
+  const work = async () => {
+    for (let command = waiting.pop(); command !== undefined; command = waiting.pop()) {
+      const { status, out, err } = await run(command, [], true);
+      if (status !== 0) throw new BuildError(`could not read what a unit declares:\n${err}`);
+      add(variablesOfModule(out));
+    }
+  };
+  await Promise.all(Array.from({ length: 4 }, work));
+  return [...found].sort();
 }
 
-function generate(args: string[]): void {
+async function generate(args: string[]): Promise<void> {
   const separator = args.indexOf("--");
-  const [source, report, probe, sources] = args.slice(0, separator);
+  const [source, report, probe, inputs] = args.slice(0, separator);
   const [linker, ...linkArgs] = args.slice(separator + 1);
   assert(separator === 4 && linker !== undefined, usage);
   const linked = spawnSync(linker, [...linkArgs, "-o", probe!], { encoding: "utf8", maxBuffer: 1 << 28 });
@@ -117,7 +134,7 @@ function generate(args: string[]): void {
   }
   const missing = parseUndefinedSymbols(linked.stderr);
   const symbols = missing.map(({ symbol }) => symbol);
-  const variables = findVariables(readSources(sources!), symbols);
+  const variables = await findVariables(JSON.parse(readFileSync(inputs!, "utf8")), symbols);
   if (variables.length > 0) {
     throw new BuildError(
       `variables have no definition, and a stub can only stand in for a function: ${variables.join(", ")}`,
@@ -196,7 +213,7 @@ function list(args: string[]): void {
 if (import.meta.main) {
   try {
     const [command, ...args] = process.argv.slice(2);
-    if (command === "generate") generate(args);
+    if (command === "generate") await generate(args);
     else if (command === "count") console.log(readMissing(args).length);
     else if (command === "list") list(args);
     else throw new BuildError(usage);
