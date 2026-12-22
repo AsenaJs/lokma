@@ -111,11 +111,11 @@ struct LkClass {
 };
 
 struct LkInstance {
+    LkValue died_as;
     void *native;
+    LkValue wrapper;
     const LkClass *class_info;
     LkInstance *next_dead;
-    LkValue wrapper;
-    LkValue died_as;
     JSValue slots[];
 };
 
