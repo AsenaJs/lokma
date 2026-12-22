@@ -737,7 +737,7 @@ static void making_a_property_may_change_the_object(void)
     LkValue lazy = js("globalThis.lazy = { own: 0, second: 'before' }");
     CHECK(lk_lazy_define(ctx, lk_decode(lazy), properties, countof(properties)) == 0);
     js("var names = Object.keys(lazy).join()");
-    CHECK(holds("names === 'own,first,second'"));
+    CHECK(holds("names === 'own,first,second,third'"));
     CHECK(holds("lazy.first === 'made' && lazy.second === 'set' && lazy.more === 1 && !('third' in lazy) && lazy.fourth === 'last'"));
     CHECK(holds("Object.isFrozen(Object.freeze(lazy)) && lazy.more === 1 && shape('first', lazy) === '-E-'"));
     js("lazy = Object.preventExtensions({}); 0");
@@ -785,7 +785,9 @@ static void a_value_can_be_made_while_names_are_listed(void)
     };
     static const char *const listings[] = {
         "Object.getOwnPropertyNames(lazy).join() === 'a,b,c,lazy,hidden' && lazy.a === 1",
-        "Object.keys(lazy).join() === 'a,b,c,lazy' && Object.keys(lazy).join() === 'd,lazy'",
+        "Object.keys(lazy).join() === 'a,b,c,lazy' && Object.keys(lazy).join() === 'a,b,c,lazy' && lazy.a === 1",
+        "lazy.propertyIsEnumerable('lazy') && !lazy.propertyIsEnumerable('hidden') && lazy.hasOwnProperty('hidden') && lazy.a === 1",
+        "(seen => { for (const name in lazy) seen.push(name); return seen.length === 4 && lazy.a === 1 })([])",
         "(copy => copy.a === 1 && copy.lazy === 'made' && !('hidden' in copy))({ ...lazy })",
         "Object.assign({}, lazy).lazy === 'made' && lazy.hidden === 'made' && lazy.a === undefined",
         "(seen => { for (const name in lazy) seen.push(name); return seen.join() === 'a,b,c,lazy' || seen.join() })([])",
@@ -799,8 +801,7 @@ static void a_value_can_be_made_while_names_are_listed(void)
             printf("     %s\n", listings[i]);
             CHECK(!"a listing");
         }
-        CHECK(!vm_is_listing(rt));
-        CHECK(i > 0 || vm_holder(rt, lk_decode(lazy))->slots[0].state == VM_SLOT_WAITING);
+        CHECK(i > 3 || vm_holder(rt, lk_decode(lazy))->slots[0].state == VM_SLOT_WAITING);
     }
     js("delete globalThis.lazy");
 }

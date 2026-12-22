@@ -298,6 +298,13 @@ static int process_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSV
     return found;
 }
 
+/// Makes no value, so nothing is settled either.
+static int process_get_own_flags(JSContext *ctx, int *flags, JSValueConst object, JSAtom name)
+{
+    ProcessRealm *realm = process_realm_of(ctx->rt, object);
+    return realm ? JS_GetOwnPropertyFlagsInternal(ctx, flags, JS_VALUE_GET_OBJ(realm->properties), name) : false;
+}
+
 enum { PROCESS_INDICES, PROCESS_STRINGS, PROCESS_OTHERS, PROCESS_KINDS };
 
 static int process_kind_of_name(JSContext *ctx, JSAtom name)
@@ -423,6 +430,7 @@ static int process_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValue
 /// what the engine does without them.
 static const JSClassExoticMethods process_methods = {
     .get_own_property = process_get_own,
+    .get_own_property_flags = process_get_own_flags,
     .get_own_property_names = process_names,
     .delete_property = process_delete,
     .define_own_property = process_define,

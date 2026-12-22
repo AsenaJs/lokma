@@ -965,6 +965,9 @@ static void the_program_can_change_it(void)
 {
     argv0s = 0;
     stdin_streams = 0;
+    CHECK(holds("Object.keys(process).includes('stdin') && process.propertyIsEnumerable('stdin')"));
+    CHECK(holds("(seen => { for (const name in process) seen.push(name); return seen.includes('stdin') })([])"));
+    CHECK(noted("") && argv0s == 0 && stdin_streams == 0);
     js("process.stdin = 1; process.argv0 = 2");
     CHECK(noted("") && argv0s == 0 && stdin_streams == 0);
     CHECK(holds("process.stdin === 1 && process.argv0 === 2 && describe('stdin') === 'stdin cwe number'"));

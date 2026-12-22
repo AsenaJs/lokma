@@ -10272,6 +10272,9 @@ retry:
         } else {
             const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
             if (em && em->get_own_property) {
+                if (flags_only && em->get_own_property_flags)
+                    return em->get_own_property_flags(ctx, pflags,
+                                                      JS_MKPTR(JS_TAG_OBJECT, p), prop);
                 if (flags_only) {
                     // not worth optimizing, proxy traps are slow anyway
                     JSPropertyDescriptor d;
