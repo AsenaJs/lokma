@@ -23,6 +23,8 @@ void Lokma__Scope__closeAndFinalize(size_t mark)
 LkValue Lokma__Scope__closeWith(size_t mark, LkValue result)
 {
     LkRuntime *runtime = lk_thread_runtime;
+    if (!runtime)
+        return result;
     JSValue kept = lk_dup(result);
     lk_scope_close(runtime, mark);
     return lk_own_runtime(runtime, kept);

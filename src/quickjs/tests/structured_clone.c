@@ -117,11 +117,13 @@ static void every_kind_of_object_is_marked(void)
     int64_t count = 0;
     CHECK(js_get_length64(ctx, &count, lk_decode(all)) == 0 && count == 19);
     for (uint32_t i = 0; i < count; i++) {
+        size_t mark = lk_scope_open(runtime);
         LkValue object = lk_own(ctx, JS_GetPropertyUint32(ctx, lk_decode(all), i));
         CHECK(!JSC__JSObject__isMarkedAsUncloneable(object, ctx));
         JSC__JSObject__markAsUncloneable(object, ctx);
         CHECK(JSC__JSObject__isMarkedAsUncloneable(object, ctx));
         CHECK(!JSC__JSObject__isMarkedAsUntransferable(object, ctx));
+        lk_scope_close(runtime, mark);
     }
     CHECK(holds("all[0].concat(4).join() === '1,2,3,4' && all[0].length === 3 && (all[0].push(9), all[0][3] === 9)"));
     CHECK(holds("all[1].get(1) === 2 && all[2].has(1) && all[3].length === 4 && all[4].byteLength === 4 && all[8]() === 1 && all[9].x === 1"));

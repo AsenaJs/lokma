@@ -579,7 +579,7 @@ impl UnrootedController {
 
     #[inline]
     fn is(self, controller: &ReadableSinkController) -> bool {
-        core::ptr::eq(self.0.get(), controller)
+        core::ptr::eq(self.0.as_const_ptr(), controller)
     }
 }
 

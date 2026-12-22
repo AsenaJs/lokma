@@ -1082,6 +1082,7 @@ impl EventLoop {
 
         let mut exception_thrown = false;
         for task in to_run_now.drain(..) {
+            let _scope = jsc::ValueScope::open();
             exception_thrown = __bun_run_immediate_task(task, virtual_machine);
         }
 
@@ -1304,6 +1305,7 @@ impl EventLoop {
     }
 
     pub fn tick_possibly_forever(&self) {
+        let _scope = jsc::ValueScope::open();
         let loop_ = self.uws_loop();
         let vm = self.vm_ref();
 

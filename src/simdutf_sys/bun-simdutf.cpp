@@ -1,4 +1,8 @@
+#if defined(LOKMA_QUICKJS)
+#include <simdutf.h>
+#else
 #include "wtf/SIMDUTF.h"
+#endif
 #include "ConvertUTF8.h"
 #include <algorithm>
 #include <cstring>

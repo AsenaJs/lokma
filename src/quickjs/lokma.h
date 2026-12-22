@@ -51,6 +51,7 @@ typedef enum LkUnit {
     LK_UNIT_NAPI,
     LK_UNIT_NODEVM,
     LK_UNIT_FFI,
+    LK_UNIT_BUILTINS,
     LK_UNIT_STRUCTURED_CLONE,
     LK_UNIT_COUNT,
 } LkUnit;
@@ -82,6 +83,7 @@ typedef struct LkRuntime {
     JSClassID host_function_class;
     JSClassID realm_class;
     LkInstance *dead;
+    LkInstance *ending;
     LkClass *classes;
     LkStateSlot states[LK_UNIT_COUNT];
 } LkRuntime;
@@ -90,6 +92,7 @@ typedef struct LkContext {
     JSContext *ctx;
     LkRuntime *runtime;
     void *bun_vm;
+    bool is_retired;
     LkStateSlot states[LK_UNIT_COUNT];
 } LkContext;
 
@@ -107,6 +110,7 @@ struct LkInstance {
     const LkClass *class_info;
     LkInstance *next_dead;
     LkValue wrapper;
+    LkValue died_as;
     JSValue slots[];
 };
 

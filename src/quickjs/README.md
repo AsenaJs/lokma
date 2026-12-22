@@ -6,9 +6,11 @@
 | `patches/` | What we changed in the engine, one file per reason |
 | `lokma.h` | The contract between the engine and everything above it |
 | `core.c` | Its implementation: handles, pool, scopes, classes, finalizers, strings |
+| `builtins.h` | The table of the modules and functions of `src/js`, and the names that they share with native code |
+| `realm.h` | What the realm offers to other units (`glue/vm.c`): the objects it makes once, and properties that are made at the first read |
 | `glue/<unit>.c` | The C functions that Rust calls, one file per unit. `strong.c` is the example |
 | `tests/<unit>.c` | The tests of a unit, on `harness.h` |
-| `lokma.c`, `units.h` | One translation unit out of all of the above |
+| `lokma.c` | One translation unit out of all of the above. It includes `units.h`, which the build writes from the files in `glue/` |
 
 ## Values
 
@@ -29,21 +31,23 @@ There is one engine instance per thread. Its end closes every scope that is stil
 
 `JSGlobalObject*` is a `JSContext *`, `VM*` is a `JSRuntime *`. Pointers to typed cells carry the bits of the handle.
 
-## Jobs, rejections and async context
+## Bun's own modules
 
-`glue/promise.c` owns them, `glue/promise.h` is what other units call.
+`src/js` is written for a parser that only JavaScriptCore has. `bundle-modules.ts --engine=quickjs` turns it into plain JavaScript and writes two files into the codegen directory: `lokma_builtin_texts.c` (the texts) and `lokma_builtin_natives.c` (what `$bindgen`, `$cpp`, `$newCppFunction` and the native modules name). They are compiled on their own, with `src/quickjs` as an include directory. `builtins.h` declares both, `glue/builtins.c` loads them. The generator needs no file of WebKit. It reads its lists from `builtins.h`:
 
-- `lk_promise_install` connects the rejection tracker. Whoever makes the runtime calls it once, before any script.
-- `lk_run_jobs` empties the job queue. An error that escapes a job is reported and the next job runs. It returns `false` when an exception is still pending, which is the termination. `lk_run_jobs_function` is the same for JavaScript: the `drain` argument of `initializeNextTickQueue`.
-- `JSC__JSGlobalObject__drainMicrotasks` is a whole checkpoint: scheduled ticks, jobs, and the ticks that the jobs scheduled.
-- `lk_next_tick_queue` gives the marker object of `process.nextTick`, an instance with three slots: scheduled (0 or 1), the queue, the function that runs it.
-- `$asyncContext` is not an object here: its field 0 is `JS_GetAsyncContext` and `JS_SetAsyncContext`. The engine always tracks it, so nothing has to be switched on.
-- A callback that is stored for later goes through `AsyncContextFrame__withAsyncContextIfNeeded` and is called with `lk_call_with_async_context`. The wrapper itself is not callable.
-- Rejections wait in a queue until `lk_report_rejections`. `lk_hold_rejections` and `lk_release_rejections` set them aside and put them back.
-- `lk_drop_async_context_at_event_loop` belongs at the end of each native entry that ran script without a checkpoint.
-- `LkModuleGraphHooks` are for `Bun.ModuleGraph`. While nobody sets them there is no graph, and every answer is that of a program without one.
+| List                 | Who defines the values                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------- |
+| `LK_PRIVATE_NAMES`   | `object.$name`. One private symbol per runtime, `lk_private_symbol` gives it to native code |
+| `LK_ENGINE_BINDINGS` | `glue/builtins.c`                                                                           |
+| `LK_HOST_BINDINGS`   | Other units, under the C name in the list                                                   |
 
-Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
+A name that is in none of them stops the generator. What `src/js` reads from `$natives` (`Blob`, `Buffer`, `ReadableStream`, `requireMap`, `processBindingConstants`, `setTimeout` …) the units define on the object of `lk_builtins_natives`, lazily where that saves work at startup.
+
+- `lk_builtins_init` runs right after `lk_context_create`, before any script: it keeps the methods that a program may replace later.
+- The numbers of `$makeErrorWithCode` are those of `ErrorCode.ts`, those of `$inherits` the order of `js_classes.ts`. `lk_native_module_<name>` and the symbols of `lokma_builtin_natives.c` return `LK_EMPTY` with an exception pending when they fail.
+- A Proxy hides private names from its traps, as in JavaScriptCore. `glue/builtins.c` replaces the methods of the class for that, the engine is not patched.
+- A function of `src/js` prints `[native code]`. A class, an async function and a generator print their text, because `util.inspect` looks at how it begins.
+
 ## What Rust does
 
 `bun_jsc` calls C for almost everything. Where it reads JavaScriptCore's memory itself, `cfg(bun_engine_quickjs)` has another form of the same function.
@@ -52,7 +56,7 @@ Promises that native code makes have no resolving functions. While one is pendin
 |---|---|
 | `JSValue::is_cell` | From `0x1000` up to the first number. A small BigInt, which has no pointer, counts: to JavaScriptCore every BigInt is a cell, and callers take what is no cell for a number, a boolean, `null` or `undefined` |
 | `JSValue::js_type` | String, symbol and BigInt from the bits, the rest from `Bun__JSValue__jsType` |
-| `ValueScope` | A scope of the pool. `EventLoop::enter` opens one and the exit closes it, the outermost exit also runs the waiting finalizers. The API lock is one, and so is an item of a long loop (`with_item_scopes()` of the two iterators) |
+| `ValueScope` | A scope of the pool. `EventLoop::enter` opens one and the exit closes it, the outermost exit also runs the waiting finalizers. The API lock is one, so are a turn of the event loop, each task, timer and immediate, whose dispatcher reads values before it enters, and an item of a long loop (`with_item_scopes()` of the two iterators) |
 | `EventLoopEnterGuard::exit_with` | Takes a value out of the scope of the event loop |
 | `HeldValue` | A field on the stack that holds a reference. `WrapperGuard`, `JSArrayIterator` and `ContextScope` use it |
 | `UnrootedValue` | A field that does not keep its value alive. It holds a weak handle: an object is gone at once, its finalizer runs later, and in between the field has to read as empty. `JsRef` uses it |
@@ -71,6 +75,22 @@ Generated Rust finds the native part and the fields of an object by their offset
 - `Bun__Bindgen__internalField(object, offset)` returns the field, held by the scope, or `LK_EMPTY`. `Bun__Bindgen__setInternalField` with `LK_EMPTY` clears it.
 - The handle and the block have different addresses. Generated Rust that adds an offset to `this` has to go through `bindgen::address_in_object`.
 
+## Jobs, rejections and async context
+
+`glue/promise.c` owns them, `glue/promise.h` is what other units call.
+
+- `lk_promise_install` connects the rejection tracker. Whoever makes the runtime calls it once, before any script.
+- `lk_run_jobs` empties the job queue. An error that escapes a job is reported and the next job runs. It returns `false` when an exception is still pending, which is the termination. `lk_run_jobs_function` is the same for JavaScript: the `drain` argument of `initializeNextTickQueue`.
+- `JSC__JSGlobalObject__drainMicrotasks` is a whole checkpoint: scheduled ticks, jobs, and the ticks that the jobs scheduled.
+- `lk_next_tick_queue` gives the marker object of `process.nextTick`, an instance with three slots: scheduled (0 or 1), the queue, the function that runs it.
+- `$asyncContext` is not an object here: its field 0 is `JS_GetAsyncContext` and `JS_SetAsyncContext`. The engine always tracks it, so nothing has to be switched on.
+- A callback that is stored for later goes through `AsyncContextFrame__withAsyncContextIfNeeded` and is called with `lk_call_with_async_context`. The wrapper itself is not callable.
+- Rejections wait in a queue until `lk_report_rejections`. `lk_hold_rejections` and `lk_release_rejections` set them aside and put them back.
+- `lk_drop_async_context_at_event_loop` belongs at the end of each native entry that ran script without a checkpoint.
+- `LkModuleGraphHooks` are for `Bun.ModuleGraph`. While nobody sets them there is no graph, and every answer is that of a program without one.
+
+Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
+
 ## Structured clone
 
 `src/jsc/webcore/structured_clone/` is the same code for both engines: it writes the same bytes and asks the engine through the functions of the units.
@@ -85,6 +105,10 @@ Generated Rust finds the native part and the fields of an object by their offset
 ```sh
 src/quickjs/tests/run.sh --quick <unit>   # address sanitizer, 2 seconds
 src/quickjs/tests/run.sh <unit>           # address and undefined behaviour, then a collection at every allocation
+```
+
+```sh
+bun src/quickjs/tests/builtins/run.ts     # compiles every module of src/js, runs some of them, compares with the stock bun
 ```
 
 ## Changing the engine
