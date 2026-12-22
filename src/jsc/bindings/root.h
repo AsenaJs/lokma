@@ -3,6 +3,10 @@
 #ifndef BUN__ROOT__H
 #define BUN__ROOT__H
 
+#if defined(LOKMA_QUICKJS)
+#include "engine_free.h"
+#else
+
 // pick an arbitrary #define to test
 #ifdef ENABLE_3D_TRANSFORMS
 #error "root.h must be included before any other WebCore or JavaScriptCore headers"
@@ -116,4 +120,5 @@ void putDirectNamed(JSC::VM&, JSC::JSObject*, WTF::ASCIILiteral name, JSC::JSVal
 // Borrowed for the call only. cppbind.ts emits a safe fn, so every argument value must be accepted.
 #define ZIG_NONNULL
 
+#endif
 #endif

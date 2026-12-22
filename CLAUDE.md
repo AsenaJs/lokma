@@ -13,6 +13,8 @@ This tree is Bun on its way from WebKit to quickjs-ng. The goal is a very small 
 
   `// SAFETY:` is a comment too: the reason goes into the doc comment of the function around the `unsafe` block.
 - **Memory.** The machine goes down when it runs out. Compilers, tests and `cargo` run only through `/home/libir/Desktop/lokma/tools/limited` or the scripts that use it. Do not start a full build (`bun bd`, `bun run build`, `ninja`, `cargo build`): one integration tree does that. `/tmp` is memory, large files go to `$TMPDIR` of `tools/env.sh`.
+- **Bun's test suite does not run on this computer** (`bun test test/…`, `bun run test/js/node/test/…`), with the stock Bun either: `test/js/node/process/process-execve.test.ts` took the whole machine down. It runs in a virtual machine, the coordinator does that. Tests of a unit (`src/quickjs/tests/run.sh`, `cargo test`) are fine.
+- **A binary that contains quickjs-ng** is started only as `limited run <binary> …`: 2 GB and 60 seconds, then it is stopped.
 - **Pull requests** go to `AsenaJs/lokma`, base `lokma`, from a branch `port/<unit>`. Nothing is pushed to or opened at `oven-sh/bun`. Every pull request is reviewed by kerpeten.
 - Porting a unit: follow `/home/libir/Desktop/lokma/docs/GUIDE.md`. The engine side and its value contract: `src/quickjs/README.md`.
 - The history of Bun is not in this branch. It is under the remote `bun`: `git log bun/main -- <path>`.

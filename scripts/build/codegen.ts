@@ -373,6 +373,9 @@ function cxxSourcesFile({ n, cfg, sources }: Ctx): string {
 /** What a script needs to guard what `--trim` can remove. Without an engine nothing compiles the C++ it generates. */
 function guards({ cfg, engine }: Ctx) {
   if (engine === undefined) return { inputs: [], options: {} };
+  if (cfg.engine === "quickjs") {
+    return { inputs: engine.schemaInputs, options: { engineDirectory: engine.directory } };
+  }
   const builtinUses = builtinUsesJson(cfg);
   return { inputs: [builtinUses], options: { engineDirectory: engine.directory, builtinUses } };
 }

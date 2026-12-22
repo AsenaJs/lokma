@@ -26,7 +26,11 @@
 #include <string_view>
 #include <utility>
 
+#if defined(LOKMA_QUICKJS)
+#include "engine_free.h"
+#else
 #include <wtf/Assertions.h>
+#endif
 
 #include "PeerString.h"
 // clang-format off

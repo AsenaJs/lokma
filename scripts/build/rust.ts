@@ -477,6 +477,7 @@ export function cargoBuildInvocation(cfg: Config): CargoInvocation {
   if (!cfg.codeGenerationFromStrings) {
     rustflags.push("--cfg=bun_disallow_code_generation_from_strings");
   }
+  if (cfg.engine === "quickjs") rustflags.push("--check-cfg=cfg(bun_engine_quickjs)", "--cfg=bun_engine_quickjs");
   // `bun_system_icu`: `bun_icu` is empty.
   rustflags.push("--check-cfg=cfg(bun_system_icu)");
   if (usesIcuOfLinuxSystem(cfg)) {
