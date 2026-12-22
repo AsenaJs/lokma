@@ -486,11 +486,7 @@ export default b.declarations(
   extendAll(["Image", ...s3RequestFeatures], "Bun.Image", "Blob.prototype.image"),
   extendAll(["Cookie"], "Bun.Cookie", "Bun.CookieMap", "%BunRequest%.prototype.cookies"),
   extendAll(["Glob"], "Bun.Glob"),
-  extendAll(
-    ["StringWidth"],
-    "Bun.stringWidth",
-    ...nativeBindings("NewCppFunction", "stringWidth.cpp", "jsFunctionBunStringWidth"),
-  ),
+  extendAll(["StringWidth"], "Bun.stringWidth", ...nativeBindings("Bindgen", "TextObject.bind.ts", "stringWidth")),
 
   extendAll(s3RequestFeatures, "Bun.s3", "Bun.S3Client"),
   extendAll(["S3Client"], "%S3Stat%"),

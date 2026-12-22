@@ -1463,6 +1463,7 @@ impl PostgresSQLConnection {
         let Some(head) = self.pipeline.get().executed()? else {
             return reader.skip_message();
         };
+        let _scope = bun_jsc::ValueScope::open();
         let turn = head.turn();
         // SAFETY: the queue owns refs on `request` and `statement` until user code runs, which is after their last use.
         let (request, statement) = unsafe { (&*head.request.as_ptr(), &*head.statement.as_ptr()) };

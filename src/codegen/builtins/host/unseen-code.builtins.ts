@@ -284,11 +284,11 @@ const nativeFiles = [
   "NodeTLS.cpp",
   "NodeUtilTypesModule.cpp",
   "NodeV8.cpp",
-  "NodeValidator.cpp",
   "Path.cpp",
   "ProcessBindingTTYWrap.cpp",
   "StructuredClone.bind.ts",
   "TestEnvironment.cpp",
+  "TextObject.bind.ts",
   "Undici.cpp",
   "UtilInspect.cpp",
   "WebSocket.bind.ts",
@@ -298,7 +298,6 @@ const nativeFiles = [
   "highway_strings_testing.cpp",
   "node_crypto_binding.cpp",
   "streams/BunStreamConsumers.cpp",
-  "stringWidth.cpp",
   "xxhash3_testing.cpp",
 ];
 

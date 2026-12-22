@@ -108,6 +108,7 @@ fn array_to_js(
     let array = JSValue::create_empty_array(global, items.len()).map_err(js_err)?;
     let _guard = array.protected();
     for (j, expr) in items.iter().enumerate() {
+        let _scope = bun_jsc::ValueScope::open();
         array
             .put_index(
                 global,
@@ -138,6 +139,7 @@ fn object_to_js(
         else {
             return Err(ToJSError::CannotConvertArgumentTypeToJS);
         };
+        let _scope = bun_jsc::ValueScope::open();
         let key = data_to_js_with_check(&key.data, global, stack_check)?;
         let value = data_to_js_with_check(&value.data, global, stack_check)?;
         JSValue::put_to_property_key(obj, global, key, value).map_err(js_err)?;

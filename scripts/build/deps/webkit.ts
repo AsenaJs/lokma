@@ -205,25 +205,36 @@ export function webkitAotFile(cfg: Config, name: WebKitAotFile): string {
 
 const engineDeclarations = "AOTBuiltinEngineDeclarations.json";
 
+export function prebuiltEngineSources(directory: string): EngineSources {
+  const schema = join(directory, "ir", "AOTSchema.def");
+  const schemaGenerator = join(directory, "ir", "generator", "index.ts");
+  const builtinsGeneratedDirectory = join(directory, "builtins", "generated");
+  return {
+    directory,
+    schema,
+    schemaGenerator,
+    builtinsGeneratedDirectory,
+    javaScriptCore: undefined,
+    schemaInputs: [schema, schemaGenerator],
+    schemaGeneratedDirectory: undefined,
+    schemaOutputs: [],
+    builtinTableInputs: [
+      join(builtinsGeneratedDirectory, engineDeclarations),
+      join(directory, "builtins", "generator", "engine.ts"),
+    ],
+    builtinTableOutputs: [],
+    builtinsLeftOut: [],
+  };
+}
+
 /** What Bun's code generators read and write in the engine (../aot.ts). With the prebuilt, one file stands for each folder: the fetch edge extracts all of the tarball. */
 export function webkitEngineSources(cfg: Config): EngineSources {
+  if (cfg.webkit === "prebuilt") return prebuiltEngineSources(webkitAotFile(cfg, "directory"));
   const schema = webkitAotFile(cfg, "AOTSchema.def");
   const schemaGenerator = webkitAotFile(cfg, "schema-generator");
   const builtinsGeneratedDirectory = webkitAotFile(cfg, "builtins-generated");
   const builtinsGenerator = join(webkitAotFile(cfg, "directory"), "builtins", "generator");
   const common = { directory: webkitAotFile(cfg, "directory"), schema, schemaGenerator, builtinsGeneratedDirectory };
-  if (cfg.webkit === "prebuilt") {
-    return {
-      ...common,
-      javaScriptCore: undefined,
-      schemaInputs: [schema, schemaGenerator],
-      schemaGeneratedDirectory: undefined,
-      schemaOutputs: [],
-      builtinTableInputs: [join(builtinsGeneratedDirectory, engineDeclarations), join(builtinsGenerator, "engine.ts")],
-      builtinTableOutputs: [],
-      builtinsLeftOut: [],
-    };
-  }
   const wk = webkitLayout(cfg);
   const lists = checkoutLists(wk).jsc;
   return {
@@ -2222,6 +2233,7 @@ export function jscPrograms(cfg: Config): JSCProgram[] {
 export const webkit: Dependency = {
   name: "WebKit",
   versionMacro: "WEBKIT",
+  enabled: cfg => cfg.engine === "jsc",
 
   source: cfg => {
     if (cfg.webkit === "prebuilt") {
