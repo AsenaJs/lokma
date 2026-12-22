@@ -43,8 +43,9 @@ typedef enum ModuleMockStage {
 /// The values of a mock.
 ///
 /// - `FACTORY`: a function, the path of a file in `__mocks__`, or `undefined` to mock what the original exports.
-/// - `RESULT`: what `require()` gets, once settled. `EXPORTS`: the object whose properties an import gets, `undefined`
-///   while that is to be a view of `RESULT` that nobody has asked for.
+/// - `RESULT`: what `require()` is answered with, once settled: what the factory has returned, or a CommonJS module object
+///   whose `exports` it gets as they are. `EXPORTS`: the object whose properties an import gets, `undefined` while that is
+///   to be a view of what `require()` gets and nobody has asked for it.
 /// - `PENDING`: the promise that settles after the factory, while that is running and asynchronous.
 /// - `ORIGINALS`: what the patch of a loaded ES module has overwritten, by name. The object itself stands for a variable
 ///   whose declaration had not run.
@@ -74,6 +75,7 @@ typedef struct ModuleMock {
     bool spies;
     bool is_of_preload;
     bool has_pending_patch;
+    bool is_commonjs_result;
     uint32_t patch_order;
     JSModuleDef *patched;
     JSModuleDef *made;
@@ -710,13 +712,16 @@ static LkValue module_mock_call_factory(JSContext *ctx, LkInstance *instance)
 
 static bool module_mock_is_called_by(JSContext *ctx, LkValue factory_of)
 {
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
     LkValue frame = lk_own(ctx, JS_GetAsyncContext(ctx->rt));
-    while (JS_IsObject(lk_decode(frame))) {
-        if (lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(frame), "storage")) == factory_of)
-            return true;
-        frame = lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(frame), "prev"));
+    bool is_called = false;
+    while (!is_called && JS_IsObject(lk_decode(frame))) {
+        is_called = lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(frame), "storage")) == factory_of;
+        frame = lk_scope_escape(runtime, mark, is_called ? LK_UNDEFINED : lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(frame), "prev")));
     }
-    return false;
+    lk_scope_close(runtime, mark);
+    return is_called;
 }
 
 JSValue lk_module_mock_redirect(JSContext *ctx, JSValue key, JSValueConst importer)
@@ -808,14 +813,21 @@ static void module_mock_evict_given(JSContext *ctx, LkInstance *instance)
     JS_Throw(ctx, error);
 }
 
+/// What `require()` of a settled mock gives.
+static LkValue module_mock_required(JSContext *ctx, LkInstance *instance)
+{
+    LkValue result = lk_own(ctx, js_dup(instance->slots[MODULE_MOCK_RESULT]));
+    return module_mock_of(instance)->is_commonjs_result ? lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(result), "exports")) : result;
+}
+
 /// The object whose properties an import of a settled mock gets. A view of what `require()` gets is made when it is first
 /// needed: that reads every getter.
 static LkValue module_mock_exports(JSContext *ctx, LkInstance *instance)
 {
     if (JS_IsUndefined(instance->slots[MODULE_MOCK_EXPORTS])) {
         LkValue wrapper = lk_own(ctx, lk_instance_wrapper(instance));
-        LkValue result = lk_own(ctx, js_dup(instance->slots[MODULE_MOCK_RESULT]));
-        LkValue view = wrapper == LK_EMPTY ? LK_EMPTY : module_mock_view_of_commonjs(ctx, result);
+        LkValue result = module_mock_required(ctx, instance);
+        LkValue view = wrapper == LK_EMPTY || result == LK_EMPTY ? LK_EMPTY : module_mock_view_of_commonjs(ctx, result);
         if (view == LK_EMPTY)
             return LK_EMPTY;
         if (JS_IsUndefined(instance->slots[MODULE_MOCK_EXPORTS]))
@@ -824,22 +836,29 @@ static LkValue module_mock_exports(JSContext *ctx, LkInstance *instance)
     return lk_own(ctx, js_dup(instance->slots[MODULE_MOCK_EXPORTS]));
 }
 
-/// Takes what the factory has returned. With `as_view` an import gets a view of it, as of `module.exports`. False with an
-/// exception.
-static bool module_mock_settle(JSContext *ctx, LkInstance *instance, LkValue result, bool as_view)
+/// Takes what the factory has returned, or with `is_commonjs` a `module.exports` that `require()` gets as it is and an
+/// import gets a view of. False with an exception.
+static bool module_mock_settle(JSContext *ctx, LkInstance *instance, LkValue result, bool is_commonjs)
 {
     ModuleMock *mock = module_mock_of(instance);
-    if (!as_view && !JS_IsObject(lk_decode(result))) {
+    bool as_view = is_commonjs;
+    if (!is_commonjs && !JS_IsObject(lk_decode(result))) {
         module_mock_refuse(ctx, "mock(module, fn) requires a function that returns an object");
         return false;
     }
-    if (!as_view && module_mock_is_of_jest(mock)) {
+    if (!is_commonjs && module_mock_is_of_jest(mock)) {
         int has_default = JS_HasProperty(ctx, lk_decode(result), JS_ATOM_default);
         LkValue marker = has_default ? LK_TRUE : lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(result), "__esModule"));
         if (has_default < 0 || marker == LK_EMPTY)
             return false;
         as_view = !JS_ToBool(ctx, lk_decode(marker));
     }
+    if (is_commonjs) {
+        result = lk_own(ctx, lk_module_commonjs_object(ctx, instance->slots[MODULE_MOCK_SPECIFIER], lk_decode(result)));
+        if (result == LK_EMPTY)
+            return false;
+    }
+    mock->is_commonjs_result = is_commonjs;
     module_mock_set_stage(ctx, mock, MODULE_MOCK_SETTLED);
     module_mock_set(ctx, instance, MODULE_MOCK_PENDING, JS_UNDEFINED);
     module_mock_set(ctx, instance, MODULE_MOCK_RESULT, lk_dup(result));
@@ -873,6 +892,40 @@ static bool module_mock_settle_with_promised(JSContext *ctx, LkInstance *instanc
     if (!JS_IsString(factory))
         return module_mock_settle_with_original(ctx, instance, is_commonjs ? commonjs : value, is_commonjs);
     return module_mock_settle(ctx, instance, is_commonjs ? commonjs : value, is_commonjs);
+}
+
+#define MODULE_MOCK_HOISTING_NOTE "\nnote: vi.mock() and jest.mock() are hoisted above the file's imports and top-level variables, so a factory can't use them. Declare what it needs with vi.hoisted()."
+
+/// Whether an error says that a variable was read before it has a value.
+static bool module_mock_is_of_unready_variable(JSContext *ctx, JSValueConst error)
+{
+    JSValue name = JS_IsError(error) ? JS_GetPropertyStr(ctx, error, "name") : JS_UNDEFINED;
+    JSValue message = JS_IsError(error) ? JS_GetPropertyStr(ctx, error, "message") : JS_UNDEFINED;
+    LkStringView name_view, message_view;
+    bool is_unready = lk_view(ctx, name, &name_view) && lk_view(ctx, message, &message_view)
+        && module_mock_has_prefix(&name_view, "ReferenceError") && module_mock_contains(&message_view, "not initialized");
+    JS_FreeValue(ctx, name);
+    JS_FreeValue(ctx, message);
+    return is_unready;
+}
+
+/// Says why a hoisted factory that has read a variable of the file without a value fails. The exception stays pending.
+static void module_mock_add_hoisting_note(JSContext *ctx, const ModuleMock *mock)
+{
+    if (!module_mock_is_hoisted(mock) || !JS_HasException(ctx) || JS_IsUncatchableError(ctx->rt->current_exception))
+        return;
+    JSValue error = JS_GetException(ctx);
+    JSPropertyDescriptor property;
+    if (module_mock_is_of_unready_variable(ctx, error) && JS_GetOwnProperty(ctx, &property, error, JS_ATOM_message) > 0) {
+        LkStringView view;
+        if (!(property.flags & JS_PROP_GETSET) && JS_IsString(property.value) && lk_view(ctx, property.value, &view) && !module_mock_contains(&view, MODULE_MOCK_HOISTING_NOTE)) {
+            JSValue message = JS_ConcatString(ctx, js_dup(property.value), JS_NewString(ctx, MODULE_MOCK_HOISTING_NOTE));
+            if (!JS_IsException(message))
+                JS_DefinePropertyValue(ctx, error, JS_ATOM_message, message, JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
+        }
+        js_free_desc(ctx, &property);
+    }
+    JS_Throw(ctx, error);
 }
 
 static void module_mock_reset(JSContext *ctx, LkInstance *instance)
@@ -929,8 +982,10 @@ static JSValue module_mock_factory_settled(JSContext *ctx, JSValueConst this_val
     if (is_rejected)
         JS_Throw(ctx, js_dup(argv[0]));
     bool is_settled = !is_rejected && module_mock_settle_with_promised(ctx, instance, lk_own(ctx, js_dup(argv[0])));
-    if (!is_settled)
+    if (!is_settled) {
+        module_mock_add_hoisting_note(ctx, module_mock_of(instance));
         module_mock_reset(ctx, instance);
+    }
     JSValue result = JS_UNDEFINED;
     if (is_settled)
         fulfill_or_reject_promise(ctx, data[1], JS_UNDEFINED, false);
@@ -1005,6 +1060,7 @@ static LkValue module_mock_run(JSContext *ctx, LkInstance *instance, bool is_syn
     }
     if (is_settled)
         return LK_UNDEFINED;
+    module_mock_add_hoisting_note(ctx, mock);
     module_mock_reset(ctx, instance);
     return LK_EMPTY;
 }
@@ -1149,9 +1205,10 @@ static bool module_mock_patch(JSContext *ctx, LkInstance *instance)
             return false;
     }
     LkValue module = module_mock_loaded_commonjs(ctx, specifier);
-    if (module == LK_EMPTY)
-        return false;
-    return !JS_IsObject(lk_decode(module)) || JS_SetPropertyStr(ctx, lk_decode(module), "exports", js_dup(instance->slots[MODULE_MOCK_RESULT])) >= 0;
+    if (module == LK_EMPTY || !JS_IsObject(lk_decode(module)))
+        return module != LK_EMPTY;
+    LkValue required = module_mock_required(ctx, instance);
+    return required != LK_EMPTY && JS_SetPropertyStr(ctx, lk_decode(module), "exports", lk_dup(required)) >= 0;
 }
 
 static bool module_mock_restore_exports(JSContext *ctx, LkInstance *instance)
@@ -1216,49 +1273,114 @@ static bool module_mock_displace(JSContext *ctx, LkInstance *instance)
     return module_mock_note(ctx, MODULE_MOCK_DISPLACED, instance->slots[MODULE_MOCK_SPECIFIER], lk_instance_wrapper(instance));
 }
 
-/// `data`: the mock, and the promise that `mock.module()` has returned. Patches what was loaded, now that the factory of
-/// the mock, or the body of the module, has ended. A mock that was replaced or removed meanwhile does nothing.
+/// Patches what was loaded, now that what `mock.module()` had to wait for has ended, and settles the promise that it has
+/// returned. A mock that was replaced or removed meanwhile does nothing. With `has_failed` the exception is pending.
+static JSValue module_mock_finish_patch(JSContext *ctx, LkInstance *instance, JSValueConst promise, bool has_failed)
+{
+    module_mock_of(instance)->has_pending_patch = false;
+    bool is_current = module_mock_registered_like(ctx, instance) == instance;
+    if (!is_current || (!has_failed && module_mock_patch(ctx, instance))) {
+        fulfill_or_reject_promise(ctx, promise, JS_UNDEFINED, false);
+        return JS_UNDEFINED;
+    }
+    JSValue error = JS_GetException(ctx);
+    if (module_mock_registered_like(ctx, instance) == instance)
+        module_mock_end(ctx, instance);
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_Throw(ctx, error);
+    return module_mock_reject_with_pending(ctx, promise) ? JS_UNDEFINED : JS_EXCEPTION;
+}
+
+/// `data`: the mock, and the promise that `mock.module()` has returned. The factory has settled.
 static JSValue module_mock_patch_settled(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int is_rejected, JSValueConst *data)
 {
     LkRuntime *runtime = lk_runtime(ctx);
     size_t mark = lk_scope_open(runtime);
     LkInstance *instance = module_mock_instance(ctx, data[0]);
-    module_mock_of(instance)->has_pending_patch = false;
-    JSValue result = JS_UNDEFINED;
-    bool is_current = module_mock_registered_like(ctx, instance) == instance;
-    if (is_current && is_rejected)
+    if (is_rejected && module_mock_registered_like(ctx, instance) == instance)
         JS_Throw(ctx, js_dup(argv[0]));
-    bool is_patched = !is_current || (!is_rejected && module_mock_patch(ctx, instance));
-    if (is_patched) {
-        fulfill_or_reject_promise(ctx, data[1], JS_UNDEFINED, false);
+    JSValue result = module_mock_finish_patch(ctx, instance, data[1], is_rejected);
+    lk_scope_close(runtime, mark);
+    return result;
+}
+
+/// A variable whose declaration had not run when the mock was put over it has been assigned since: that value is what
+/// the end of the mock puts back.
+static bool module_mock_note_declared(JSContext *ctx, LkInstance *instance)
+{
+    JSModuleDef *patched = module_mock_of(instance)->patched;
+    JSValueConst originals = instance->slots[MODULE_MOCK_ORIGINALS];
+    if (!patched || !JS_IsObject(originals))
+        return true;
+    JSPropertyEnum *names;
+    uint32_t count;
+    if (JS_GetOwnPropertyNames(ctx, &names, &count, originals, JS_GPN_STRING_MASK) < 0)
+        return false;
+    bool succeeded = true;
+    for (uint32_t i = 0; i < count && succeeded; i++) {
+        JSValue saved = JS_GetProperty(ctx, originals, names[i].atom);
+        JSValue current;
+        if (js_same_value(ctx, saved, originals) && lk_module_read_export(ctx, patched, names[i].atom, &current) && !JS_IsUninitialized(current))
+            succeeded = JS_DefinePropertyValue(ctx, originals, names[i].atom, current, JS_PROP_C_W_E) >= 0;
+        JS_FreeValue(ctx, saved);
+    }
+    JS_FreePropertyEnum(ctx, names, count);
+    return succeeded && !JS_HasException(ctx);
+}
+
+/// `data`: the mock, the promise that `mock.module()` has returned, and the promise of the factory or `undefined`. The
+/// body of the module has ended after the mock was made: what it has assigned goes under the patch again.
+static JSValue module_mock_body_settled(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int is_rejected, JSValueConst *data)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkInstance *instance = module_mock_instance(ctx, data[0]);
+    JSValue result = JS_UNDEFINED;
+    if (is_rejected) {
+        module_mock_of(instance)->has_pending_patch = false;
+        fulfill_or_reject_promise(ctx, data[1], argv[0], true);
     } else {
-        JSValue error = JS_GetException(ctx);
-        if (module_mock_registered_like(ctx, instance) == instance)
-            module_mock_end(ctx, instance);
-        JS_FreeValue(ctx, JS_GetException(ctx));
-        JS_Throw(ctx, error);
-        if (!module_mock_reject_with_pending(ctx, data[1]))
+        bool is_noted = module_mock_registered_like(ctx, instance) != instance || module_mock_note_declared(ctx, instance);
+        if (!is_noted || !JS_IsPromise(data[2]))
+            result = module_mock_finish_patch(ctx, instance, data[1], !is_noted);
+        else if (!module_mock_then(ctx, data[2], module_mock_patch_settled, data[0], data[1]))
             result = JS_EXCEPTION;
     }
     lk_scope_close(runtime, mark);
     return result;
 }
 
-/// Runs the body of a module that is linked and has yet to run: it would assign over the patch. False with an exception.
-static bool module_mock_run_body(JSContext *ctx, JSValueConst specifier)
+static bool module_mock_then_body(JSContext *ctx, JSValueConst body, JSValueConst mock, JSValueConst promise, JSValueConst factory)
+{
+    JSValueConst data[] = { mock, promise, factory };
+    JSValue handlers[] = {
+        JS_NewCFunctionData(ctx, module_mock_body_settled, 1, 0, countof(data), data),
+        JS_NewCFunctionData(ctx, module_mock_body_settled, 1, 1, countof(data), data),
+    };
+    JSValueConst nobody[] = { JS_UNDEFINED, JS_UNDEFINED };
+    bool is_waiting = !JS_IsException(handlers[0]) && !JS_IsException(handlers[1]) && perform_promise_then(ctx, body, vc(handlers), nobody) >= 0;
+    JS_FreeValue(ctx, handlers[0]);
+    JS_FreeValue(ctx, handlers[1]);
+    return is_waiting;
+}
+
+/// Runs the body of a module that is linked and has yet to run: it would assign over the patch. Gives the promise of the
+/// body while that waits at a top-level await, otherwise `LK_UNDEFINED`. `LK_EMPTY` with an exception.
+static LkValue module_mock_run_body(JSContext *ctx, JSValueConst specifier)
 {
     bool is_stale;
     JSModuleDef *definition = lk_module_linked(ctx, specifier, &is_stale);
     if (!definition || !lk_module_has_to_run(definition))
-        return true;
+        return LK_UNDEFINED;
     LkValue running = lk_own(ctx, lk_module_run(ctx, definition));
     if (running == LK_EMPTY)
-        return false;
+        return LK_EMPTY;
     js_promise_set_handled(ctx, lk_decode(running));
-    if (JS_PromiseState(ctx, lk_decode(running)) != JS_PROMISE_REJECTED)
-        return true;
+    JSPromiseStateEnum outcome = JS_PromiseState(ctx, lk_decode(running));
+    if (outcome != JS_PROMISE_REJECTED)
+        return outcome == JS_PROMISE_PENDING ? running : LK_UNDEFINED;
     JS_Throw(ctx, JS_PromiseResult(ctx, lk_decode(running)));
-    return false;
+    return LK_EMPTY;
 }
 
 /// Whether a hoisted factory failed because it reads a variable of the file that has no value yet. As in Vitest and
@@ -1268,13 +1390,7 @@ static bool module_mock_ran_too_early(JSContext *ctx, const ModuleMock *mock)
     if (!module_mock_is_hoisted(mock) || !JS_HasException(ctx) || JS_IsUncatchableError(ctx->rt->current_exception))
         return false;
     JSValue error = JS_GetException(ctx);
-    JSValue name = JS_IsError(error) ? JS_GetPropertyStr(ctx, error, "name") : JS_UNDEFINED;
-    JSValue message = JS_IsError(error) ? JS_GetPropertyStr(ctx, error, "message") : JS_UNDEFINED;
-    LkStringView name_view, message_view;
-    bool is_too_early = lk_view(ctx, name, &name_view) && lk_view(ctx, message, &message_view)
-        && module_mock_has_prefix(&name_view, "ReferenceError") && module_mock_contains(&message_view, "not initialized");
-    JS_FreeValue(ctx, name);
-    JS_FreeValue(ctx, message);
+    bool is_too_early = module_mock_is_of_unready_variable(ctx, error);
     if (is_too_early)
         JS_FreeValue(ctx, error);
     else
@@ -1303,12 +1419,13 @@ static bool module_mock_begin_patch(JSContext *ctx, LkInstance *instance, LkInst
     return !JS_HasException(ctx);
 }
 
-/// Puts a mock in place. Gives a promise if it patches what is loaded only later, otherwise `LK_UNDEFINED`.
+/// Puts a mock in place. Gives a promise if it patches what is loaded now or again later, otherwise `LK_UNDEFINED`.
 static LkValue module_mock_install(JSContext *ctx, LkInstance *instance)
 {
     ModuleMock *mock = module_mock_of(instance);
     JSValueConst specifier = instance->slots[MODULE_MOCK_SPECIFIER];
-    if (!module_mock_run_body(ctx, specifier))
+    LkValue body = module_mock_run_body(ctx, specifier);
+    if (body == LK_EMPTY)
         return LK_EMPTY;
     LkInstance *previous = module_mock_registered(ctx, specifier);
     bool is_stale;
@@ -1330,6 +1447,7 @@ static LkValue module_mock_install(JSContext *ctx, LkInstance *instance)
             mock->patched = NULL;
             previous = NULL;
             pending = LK_UNDEFINED;
+            body = LK_UNDEFINED;
             is_stale = true;
         }
         if (module_mock_registered(ctx, specifier) != previous)
@@ -1347,12 +1465,20 @@ static LkValue module_mock_install(JSContext *ctx, LkInstance *instance)
         lk_module_evict_graph(ctx, specifier, false, false, module_mock_table(ctx, MODULE_MOCK_WAITING));
     if (JS_HasException(ctx))
         return LK_EMPTY;
-    if (pending == LK_UNDEFINED)
+    if (pending == LK_UNDEFINED && body == LK_UNDEFINED)
         return LK_UNDEFINED;
     LkValue patched = lk_own(ctx, module_mock_new_promise(ctx));
     LkValue wrapper = lk_own(ctx, lk_instance_wrapper(instance));
-    if (patched == LK_EMPTY || !module_mock_then(ctx, lk_decode(pending), module_mock_patch_settled, lk_decode(wrapper), lk_decode(patched)))
+    if (patched == LK_EMPTY)
         return LK_EMPTY;
+    if (body != LK_UNDEFINED) {
+        if (pending != LK_UNDEFINED)
+            js_promise_set_handled(ctx, lk_decode(pending));
+        if (!module_mock_then_body(ctx, lk_decode(body), lk_decode(wrapper), lk_decode(patched), lk_decode(pending)))
+            return LK_EMPTY;
+    } else if (!module_mock_then(ctx, lk_decode(pending), module_mock_patch_settled, lk_decode(wrapper), lk_decode(patched))) {
+        return LK_EMPTY;
+    }
     mock->has_pending_patch = true;
     return patched;
 }

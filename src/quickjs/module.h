@@ -61,6 +61,10 @@ bool lk_module_read_export(JSContext *ctx, JSModuleDef *definition, JSAtom name,
 /// Writes to the variable behind an export, which every importer reads. Takes `value` over. False if there is none.
 bool lk_module_write_export(JSContext *ctx, JSModuleDef *definition, JSAtom name, JSValue value);
 
+/// A CommonJS module object for `key` with these exports, which `require()` of a mock gives as they are. The caller owns
+/// the value.
+JSValue lk_module_commonjs_object(JSContext *ctx, JSValueConst key, JSValueConst exports);
+
 /// Puts a module that was evicted back under its key, in the place of one that has been made since.
 void lk_module_restore(JSContext *ctx, JSModuleDef *definition);
 

@@ -50,6 +50,7 @@ LkValue Bun__Mock__mockObject(JSContext *realm, LkValue exports, bool spy, bool 
     LkValue mocked = js("((exports, spy) => {"
                         "  const mock = value => typeof value === 'function' ? (...args) => ['mocked', spy ? value(...args) : undefined].join() : value;"
                         "  if (typeof exports === 'function') return mock(exports);"
+                        "  if (Object(exports) !== exports) return exports;"
                         "  const object = Object.create(null);"
                         "  for (const name of Object.keys(exports)) object[name] = mock(exports[name]);"
                         "  return object;"
@@ -274,7 +275,8 @@ static void mocks_the_exports_without_a_factory(void)
     CHECK(holds("inner === 'manual'"));
     CHECK(run("jest.mock('pack'); globalThis.inner = (await import('pack')).a + ',' + jest.requireMock('pack').a"));
     CHECK(holds("inner === 'manual package,manual package'"));
-    CHECK(run("globalThis.inner = [(await vi.importMock('./again.js')).call(), jest.createMockFromModule('./plain.cjs').f()].join()"));
+    file("/app/own.js", ESM, "export const call = () => 'own'");
+    CHECK(run("globalThis.inner = [(await vi.importMock('./own.js')).call(), jest.createMockFromModule('./plain.cjs').f()].join()"));
     CHECK(holds("inner === 'mocked,,mocked,'"));
     file("/app/not_node_modules/thing.js", ESM, "export const which = 'real'");
     file("/app/not_node_modules/__mocks__/thing.js", ESM, "export const which = 'manual'");
@@ -457,6 +459,7 @@ static void waits_for_modules_that_are_still_loading(void)
 static void a_factory_that_never_settles_is_given_up(void)
 {
     for (int replaced = 0; replaced < 2; replaced++) {
+        size_t round = lk_scope_open(lk_runtime(ctx));
         begin();
         JSMock__didBeginTestFile(ctx);
         file("/app/part.js", ESM, "export const part = 'original'");
@@ -471,6 +474,7 @@ static void a_factory_that_never_settles_is_given_up(void)
         load("/app/top.js");
         CHECK(holds("error === undefined && ns !== undefined && ns.top === 'original'"));
         end();
+        lk_scope_close(lk_runtime(ctx), round);
     }
 }
 
@@ -600,6 +604,7 @@ static bool marks_each_mock(JSContext *realm, LkInstance *instance, void *opaque
     size_t mark = lk_scope_open(runtime);
     lk_scope_close(runtime, mark);
     marks[marks[0] == SIZE_MAX ? 0 : 1] = mark;
+    marks[2]++;
     return true;
 }
 
@@ -607,9 +612,9 @@ static void a_visit_of_the_mocks_keeps_nothing(void)
 {
     begin();
     CHECK(run("mockModule('one', () => ({})); mockModule('two', () => ({})); mockModule('three', () => ({}))"));
-    size_t marks[2] = { SIZE_MAX, SIZE_MAX };
+    size_t marks[3] = { SIZE_MAX, SIZE_MAX, 0 };
     CHECK(module_mock_each(ctx, marks_each_mock, marks));
-    CHECK(marks[0] == marks[1]);
+    CHECK(marks[0] == marks[1] && marks[2] == 3);
     end();
 }
 
@@ -625,6 +630,7 @@ static void what_a_preload_loaded_gets_its_mock_back(void)
         "vi.mock('of-preload', () => ({ a: later })); const later = 'test'; await import('of-preload')",
     };
     for (size_t i = 0; i < countof(changes); i++) {
+        size_t round = lk_scope_open(lk_runtime(ctx));
         begin();
         is_in_preload = true;
         CHECK(run("mockModule('of-preload', () => ({ a: 'preload' })); mockModule('./leaf.js', () => ({ name: 'pre' }))"));
@@ -643,6 +649,7 @@ static void what_a_preload_loaded_gets_its_mock_back(void)
         JSMock__undoModuleMocksOfTestFile(ctx, true);
         CHECK(holds("user.read() === 'preload pre'"));
         end();
+        lk_scope_close(lk_runtime(ctx), round);
     }
 }
 
@@ -663,6 +670,197 @@ static void the_loader_looks_for_mocks_only_where_there_are_some(void)
     CHECK(modules->factories == 2);
     JSMock__undoModuleMocksOfTestFile(ctx, true);
     CHECK(!modules->factories);
+    end();
+}
+
+static void a_namespace_export_can_be_mocked(void)
+{
+    begin();
+    file("/app/impl.js", ESM, "import { api } from './barrel.js'; export const x = 'impl'; export const own = () => api.x");
+    file("/app/barrel.js", ESM, "export * as api from './impl.js'");
+    file("/app/one.js", ESM, "import { api } from './barrel.js'; export const read = () => api.x");
+    file("/app/two.js", ESM, "import { api } from './barrel.js'; export const read = () => api.x");
+    file("/app/starred.js", ESM, "import * as barrel from './barrel.js'; export const read = () => barrel.api.x");
+    file("/app/second.js", ESM, "export { api } from './barrel.js'");
+    file("/app/through.js", ESM, "import { api } from './second.js'; export const read = () => api.x");
+    CHECK(run("const names = ['one', 'two', 'starred', 'through', 'impl']; const loaded = await Promise.all(names.map(name => import('./' + name + '.js')));"
+              "globalThis.inner = () => loaded.map(module => (module.read ?? module.own)()).join();"
+              "globalThis.returned = (await import('./barrel.js')).api === await import('./impl.js')"));
+    CHECK(holds("returned && inner() === 'impl,impl,impl,impl,impl'"));
+    CHECK(run("mockModule('./barrel.js', () => ({ api: { x: 'mock' } }))"));
+    CHECK(holds("inner() === 'mock,mock,mock,mock,mock'"));
+    CHECK(run("globalThis.returned = (await import('./second.js')).api.x; vi.unmock('./barrel.js')"));
+    CHECK(holds("returned === 'mock' && inner() === 'impl,impl,impl,impl,impl'"));
+    file("/app/real.js", ESM, "export const x = 'real'");
+    file("/app/other.js", ESM, "export const y = 'y'");
+    file("/app/linked.js", ESM, "export * as other from './other.js'");
+    file("/app/fails.js", ESM, "export * as other from './other.js'; export { absent } from './real.js'");
+    file("/app/importer.js", ESM, "import { absent } from './real.js'; import { other } from './linked.js'");
+    for (int i = 0; i < 2; i++) {
+        load("/app/fails.js");
+        CHECK(holds("error.name === 'SyntaxError' && error.message.includes('absent')"));
+        load("/app/importer.js");
+        CHECK(holds("error.name === 'SyntaxError' && error.message.includes('absent')"));
+    }
+    file("/app/takes_other.js", ESM, "import { other } from './linked.js'; export const read = () => other.y");
+    CHECK(run("const takes = await import('./takes_other.js'); log.push(takes.read()); mockModule('./linked.js', () => ({ other: { y: 'mock' } })); log.push(takes.read())"));
+    CHECK(holds("log.join() === 'y,mock'"));
+    end();
+}
+
+static void a_factory_gets_the_original_outside_of_bun_test(void)
+{
+    begin();
+    isBunTest = false;
+    require_from("/app/x.js");
+    js("globalThis.requireFrom = require");
+    file("/app/part.js", ESM, "export const part = 'original'");
+    file("/app/whole.js", ESM, "import { part } from './part.js'; export const whole = part");
+    CHECK(run("mockModule('./leaf.js', async () => ({ name: 'not ' + (await import('./leaf.js')).name })); globalThis.inner = [(await import('./leaf.js')).name, (await import('./again.js')).name].join()"));
+    CHECK(holds("inner === 'not leaf,not leaf'"));
+    CHECK(run("mockModule('./part.js', () => ({ part: 'not ' + requireFrom('./part.js').part })); globalThis.inner = [(await import('./part.js')).part, (await import('./whole.js')).whole].join()"));
+    CHECK(holds("inner === 'not original,not original'"));
+    CHECK(run("const fs = await import('node:fs'); await mockModule('node:fs', async () => { await 0; const real = requireFrom('node:fs').readFile(); return { readFile: () => real + '!' } }); globalThis.inner = fs.readFile()"));
+    CHECK(holds("inner === 'read!'"));
+    js("delete globalThis.requireFrom");
+    end();
+}
+
+static void a_body_that_waits_is_patched_when_it_has_run(void)
+{
+    begin();
+    file("/app/slow.js", ESM, "export let v = 'start'; export function f() { return 'f' } await new Promise(resolve => { globalThis.resolve = resolve }); v = 'body'; export const late = 'late'");
+    file("/app/mocks.js", ESM, "globalThis.returned = mockModule('./slow.js', () => ({ v: 'mock', f: () => 'mf', late: 'ml' }))");
+    file("/app/takes.js", ESM, "import './mocks.js'; import { v, f, late } from './slow.js'; export const read = () => [v, f(), late].join()");
+    load("/app/takes.js");
+    CHECK(holds("returned instanceof Promise") && JSMock__hasPendingModulePatches(ctx));
+    js("resolve()");
+    jobs();
+    js("user = ns");
+    CHECK(holds("user.read() === 'mock,mf,ml'") && !JSMock__hasPendingModulePatches(ctx));
+    CHECK(run("await returned; vi.unmock('./slow.js')"));
+    CHECK(holds("user.read() === 'start,f,late'"));
+
+    file("/app/bad.js", ESM, "export let v = 1; await new Promise(resolve => { globalThis.resolve = resolve }); throw new Error('broke')");
+    file("/app/mocks_bad.js", ESM, "mockModule('./bad.js', () => ({ v: 2 })).catch(error => { globalThis.inner = error.message })");
+    file("/app/takes_bad.js", ESM, "import './mocks_bad.js'; import { v } from './bad.js'");
+    load("/app/takes_bad.js");
+    js("resolve()");
+    jobs();
+    CHECK(holds("inner === 'broke'") && !JSMock__hasPendingModulePatches(ctx));
+
+    for (int removed = 0; removed < 2; removed++) {
+        char text[256];
+        const char *names[2][2] = { { "/app/replaced.js", "/app/takes_replaced.js" }, { "/app/removed.js", "/app/takes_removed.js" } };
+        file(names[removed][0], ESM, "export let v = 'start'; await new Promise(resolve => { globalThis.resolve = resolve }); v = 'body'");
+        file(names[removed][1], ESM, removed ? "import './mocks_removed.js'; export { v } from './removed.js'" : "import './mocks_replaced.js'; export { v } from './replaced.js'");
+        snprintf(text, sizeof(text), "globalThis.returned = mockModule('%s', () => ({ v: 'first' }))", names[removed][0]);
+        file(removed ? "/app/mocks_removed.js" : "/app/mocks_replaced.js", ESM, text);
+        load(names[removed][1]);
+        CHECK(run(removed ? "vi.unmock('./removed.js')" : "globalThis.inner = mockModule('./replaced.js', () => ({ v: 'second' }))"));
+        js("resolve(); keep(returned.then(() => 'done'))");
+        jobs();
+        CHECK(holds("ns === 'done'") && !JSMock__hasPendingModulePatches(ctx));
+        load(names[removed][1]);
+        CHECK(holds(removed ? "ns.v === 'body'" : "inner === undefined && ns.v === 'body'"));
+    }
+
+    for (int factory_first = 0; factory_first < 2; factory_first++) {
+        const char *path = factory_first ? "/app/both_b.js" : "/app/both_a.js";
+        file(path, ESM, "export let v = 'start'; await new Promise(resolve => { globalThis.resolve = resolve }); v = 'body'");
+        file(factory_first ? "/app/mocks_b.js" : "/app/mocks_a.js", ESM, factory_first ? "globalThis.returned = mockModule('./both_b.js', async () => { await new Promise(resolve => { globalThis.release = resolve }); return { v: 'mock' } })" : "globalThis.returned = mockModule('./both_a.js', async () => { await new Promise(resolve => { globalThis.release = resolve }); return { v: 'mock' } })");
+        file(factory_first ? "/app/takes_b.js" : "/app/takes_a.js", ESM, factory_first ? "import './mocks_b.js'; import { v } from './both_b.js'; export const read = () => v" : "import './mocks_a.js'; import { v } from './both_a.js'; export const read = () => v");
+        load(factory_first ? "/app/takes_b.js" : "/app/takes_a.js");
+        js(factory_first ? "release()" : "resolve()");
+        jobs();
+        CHECK(JSMock__hasPendingModulePatches(ctx));
+        js(factory_first ? "resolve()" : "release()");
+        jobs();
+        load(factory_first ? "/app/takes_b.js" : "/app/takes_a.js");
+        CHECK(holds("ns.read() === 'mock'") && !JSMock__hasPendingModulePatches(ctx));
+    }
+    js("delete globalThis.release");
+    end();
+}
+
+static void a_commonjs_mock_is_required_as_it_is(void)
+{
+    begin();
+    require_from("/app/x.js");
+    js("globalThis.requireFrom = require");
+    file("/app/num.cjs", CJS, "module.exports = 7");
+    file("/app/__mocks__/num.cjs", CJS, "module.exports = 42");
+    file("/app/marked.cjs", CJS, "module.exports = 7");
+    file("/app/__mocks__/marked.cjs", CJS, "exports.__esModule = true; exports.default = 5");
+    file("/app/seven.cjs", CJS, "module.exports = 7");
+    file("/app/loaded.cjs", CJS, "module.exports = 7");
+    file("/app/__mocks__/loaded.cjs", CJS, "module.exports = 42");
+    CHECK(run("jest.mock('./num.cjs'); jest.mock('./marked.cjs'); jest.mock('./seven.cjs'); log.push(requireFrom('./num.cjs'), (await import('./num.cjs')).default, JSON.stringify(requireFrom('./marked.cjs')), requireFrom('./seven.cjs'))"));
+    CHECK(holds("log.join() === '42,42,{\"__esModule\":true,\"default\":5},7'"));
+    CHECK(run("log.length = 0; log.push(requireFrom('./loaded.cjs')); jest.mock('./loaded.cjs'); for (let i = 0; i < 20; i++) await 0; log.push(requireFrom('./loaded.cjs'))"));
+    CHECK(holds("log.join() === '7,42'"));
+    js("delete globalThis.requireFrom");
+    end();
+}
+
+static void a_hoisted_factory_that_reads_too_early_says_why(void)
+{
+    begin();
+    CHECK(run("const ends = []; vi.mock('early', () => ({ a: later })); await import('early').catch(error => ends.push(error));"
+              "vi.mock('early-async', async () => { await 0; return { a: later } }); await import('early-async').catch(error => ends.push(error));"
+              "let stored; vi.mock('early-kept', () => { try { later } catch (error) { stored = stored || error } throw stored });"
+              "await import('early-kept').catch(() => {}); await import('early-kept').catch(error => ends.push(error));"
+              "mockModule('not-hoisted', () => ({ a: later })); await import('not-hoisted').catch(error => ends.push(error));"
+              "globalThis.inner = ends.map(error => error.name + ':' + (error.message.split('\\nnote: vi.mock() and jest.mock() are hoisted above').length - 1) + ':' + Object.getOwnPropertyDescriptor(error, 'message').enumerable).join();"
+              "const later = 1"));
+    CHECK(holds("inner === 'ReferenceError:1:false,ReferenceError:1:false,ReferenceError:1:false,ReferenceError:0:false'"));
+    end();
+}
+
+static JSValue evicts(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JSValue waiting = JS_NewObject(realm);
+    lk_module_evict_graph(realm, argv[0], false, false, waiting);
+    return waiting;
+}
+
+static void only_a_load_that_has_a_module_keeps_it(void)
+{
+    begin();
+    JSMock__didBeginTestFile(ctx);
+    file("/app/broken.js", BROKEN, "bad");
+    file("/app/uses.js", ESM, "import { name } from './leaf.js'; import './broken.js'; export const taken = name");
+    load("/app/uses.js");
+    CHECK(holds("error !== undefined"));
+    file_async("/app/unrelated.js", ESM, "export const u = 1");
+    start("/app/unrelated.js");
+    jobs();
+    CHECK(run("mockModule('./leaf.js', () => ({ name: 'mock' }))"));
+    CHECK(!JSMock__hasModulesToEvict(ctx));
+    file("/app/bad.js", ESM, "throw new Error('bad')");
+    file("/app/linked.js", ESM, "export const linked = 1");
+    file("/app/first.js", ESM, "import './bad.js'; import './linked.js'");
+    load("/app/first.js");
+    file_async("/app/awaited.js", ESM, "export const a = 1");
+    file("/app/second.js", ESM, "import './linked.js'; import './awaited.js'");
+    start("/app/second.js");
+    jobs();
+    give("evict", lk_own(ctx, JS_NewCFunction(ctx, evicts, "evict", 1)));
+    CHECK(holds("Object.keys(evict('/app/linked.js')).join() === '/app/linked.js'"));
+    js("delete globalThis.evict");
+    deliver(0);
+    deliver(0);
+    end();
+}
+
+static void a_running_commonjs_file_stays_in_the_cache(void)
+{
+    begin();
+    give("evict", lk_own(ctx, JS_NewCFunction(ctx, evicts, "evict", 1)));
+    file("/app/circle.cjs", CJS, "log.push('runs'); exports.a = 1; if (!globalThis.evicted) { globalThis.evicted = evict('/app/circle.cjs'); log.push(require('./circle.cjs').a) }");
+    load("/app/circle.cjs");
+    CHECK(holds("log.join() === 'runs,1' && Object.keys(evicted).join() === '/app/circle.cjs'"));
+    js("delete globalThis.evict; delete globalThis.evicted");
     end();
 }
 
@@ -734,6 +932,13 @@ RUN_TESTS(
     { "a visit of the mocks keeps nothing", a_visit_of_the_mocks_keeps_nothing },
     { "what a preload loaded gets its mock back", what_a_preload_loaded_gets_its_mock_back },
     { "the loader looks for mocks only where there are some", the_loader_looks_for_mocks_only_where_there_are_some },
+    { "a namespace export can be mocked", a_namespace_export_can_be_mocked },
+    { "a factory gets the original outside of bun test", a_factory_gets_the_original_outside_of_bun_test },
+    { "a body that waits is patched when it has run", a_body_that_waits_is_patched_when_it_has_run },
+    { "a CommonJS mock is required as it is", a_commonjs_mock_is_required_as_it_is },
+    { "a hoisted factory that reads too early says why", a_hoisted_factory_that_reads_too_early_says_why },
+    { "only a load that has a module keeps it", only_a_load_that_has_a_module_keeps_it },
+    { "a running CommonJS file stays in the cache", a_running_commonjs_file_stays_in_the_cache },
     { "isolated files keep their mocks", isolated_files_keep_their_mocks },
     { "patches a module that has yet to run", patches_a_module_that_has_yet_to_run },
     { "mocks that are left do not keep the engine", mocks_that_are_left_do_not_keep_the_engine })
