@@ -164,6 +164,9 @@ ReadableStream, WritableStream and TransformStream are JavaScript, `src/js/inter
 - Each loop over members has a scope per item. What is needed longer is in a `MarkedList`, and the result of a read leaves through the scope of `Deserializer::run`.
 - There is no `WebAssembly`, so its attachments do not exist under `cfg(bun_engine_quickjs)`.
 
+## `process.env`
+
+The engine writes to an ordinary property without asking the class of the object, and every value of `process.env` has to become a string. So `glue/process_env.c` has a class with exotic methods, and the variables are on a second object that script never gets. With `SHARE_ENV` they are in a `SharedEnvStore` that threads share. The object switches to it in place: what holds `process.env` or `Bun.env` already sees the shared variables too.
 ## Plugins
 
 `glue/plugins.c` keeps what `Bun.plugin()` registers: the state of a realm, which does not exist before the first plugin. `plugins.h` is what other units call.
