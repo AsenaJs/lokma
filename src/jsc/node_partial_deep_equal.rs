@@ -21,7 +21,7 @@ use crate::{
 };
 
 unsafe extern "C" {
-    safe fn Bun__JSValue__isArray(global: &JSGlobalObject, value: JSValue) -> bool;
+    safe fn SnapshotFormat__isArray(global: &JSGlobalObject, value: JSValue) -> bool;
     safe fn Bun__JSValue__objectPrototypeToString(
         global: &JSGlobalObject,
         value: JSValue,
@@ -271,9 +271,9 @@ impl<'a, 'cx> Walk<'a, 'cx> {
 
         let global = self.cx.global();
         let actual_is_array =
-            host_fn::from_js_host_call_generic(global, || Bun__JSValue__isArray(global, a))?;
+            host_fn::from_js_host_call_generic(global, || SnapshotFormat__isArray(global, a))?;
         let expected_is_array =
-            host_fn::from_js_host_call_generic(global, || Bun__JSValue__isArray(global, b))?;
+            host_fn::from_js_host_call_generic(global, || SnapshotFormat__isArray(global, b))?;
         if actual_is_array != expected_is_array {
             return Ok(false);
         }
@@ -305,7 +305,9 @@ impl<'a, 'cx> Walk<'a, 'cx> {
         if had_actual || had_expected {
             return Ok(had_actual && had_expected);
         }
+        bun_core::handle_oom(self.actual_seen.try_reserve(1));
         self.actual_seen.push(actual.address());
+        bun_core::handle_oom(self.expected_seen.try_reserve(1));
         self.expected_seen.push(expected.address());
         let result = compare(self, actual, expected);
         self.actual_seen.pop();
@@ -574,6 +576,7 @@ impl<'a, 'cx> Walk<'a, 'cx> {
                         while let Some((key, Some(value))) = actual_entries.next(&self.cx.heap) {
                             entries.push(key);
                             entries.push(value);
+                            bun_core::handle_oom(used.try_reserve(1));
                             used.push(false);
                         }
                     }
@@ -619,6 +622,7 @@ impl<'a, 'cx> Walk<'a, 'cx> {
             let actual_items = actual_set.keys(&self.cx.heap);
             while let Some((item, _)) = actual_items.next(&self.cx.heap) {
                 items.push(item);
+                bun_core::handle_oom(used.try_reserve(1));
                 used.push(false);
             }
             let expected_items = expected_set.keys(&self.cx.heap);

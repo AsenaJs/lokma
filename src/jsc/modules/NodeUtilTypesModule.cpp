@@ -140,14 +140,6 @@ extern "C" EncodedJSValue Bun__JSValue__boxedPrimitiveValue(EncodedJSValue encod
     return JSValue::encode(uncheckedDowncast<JSWrapperObject>(value.asCell())->internalValue());
 }
 
-extern "C" bool Bun__JSValue__isArray(JSGlobalObject* globalObject, EncodedJSValue encodedValue)
-{
-    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
-    bool result = JSC::isArray(globalObject, JSValue::decode(encodedValue));
-    RETURN_IF_EXCEPTION(scope, false);
-    return result;
-}
-
 extern "C" EncodedJSValue Bun__JSValue__objectPrototypeToString(JSGlobalObject* globalObject, EncodedJSValue encodedValue)
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
