@@ -219,9 +219,9 @@ fn close_sink<T: ControlledSink>(
 }
 
 /// `SourceHandle::JSController` does not root the controller, so once it detaches the source must not fire. A sink that was assigned to another stream since holds the newer controller.
-fn controller_detached<T: ControlledSink>(sink: &T, controller: JSValue) {
+fn controller_detached<T: ControlledSink>(sink: &T, controller: &ReadableSinkController) {
     let source = sink.source();
-    if matches!(source.get(), SourceHandle::JSController(held) if held == controller) {
+    if matches!(source.get(), SourceHandle::JSController(held) if held.is(controller)) {
         source.set(SourceHandle::None);
     }
     sink.controller_detached();
@@ -496,6 +496,60 @@ pub(crate) struct ReadableSinkController {
     is_detached: Cell<bool>,
     /// The destination went away (peer abort, write error) before the source closed the controller.
     destination_closed: Cell<bool>,
+    /// For an [`UnrootedController`].
+    #[cfg(bun_engine_quickjs)]
+    wrapper: bun_jsc::UnrootedValue,
+}
+
+/// The [`ReadableSinkController`] that a sink has as its source. The sink does not root it: the finalizer of the controller
+/// takes it out of the sink ([`controller_detached`]).
+///
+/// Under quickjs-ng the JS object is gone some time before its finalizer runs. This holds the Rust struct, which lives
+/// until then and knows whether its JS object does.
+#[derive(Copy, Clone)]
+pub struct UnrootedController(
+    #[cfg(not(bun_engine_quickjs))] JSValue,
+    #[cfg(bun_engine_quickjs)] bun_ptr::BackRef<ReadableSinkController>,
+);
+
+#[cfg(not(bun_engine_quickjs))]
+impl UnrootedController {
+    #[inline]
+    fn new(controller: JSValue) -> Self {
+        Self(controller)
+    }
+
+    #[inline]
+    pub(crate) fn get(self) -> Option<JSValue> {
+        Some(self.0)
+    }
+
+    #[inline]
+    fn is(self, controller: &ReadableSinkController) -> bool {
+        self.0 == controller.this_value()
+    }
+}
+
+#[cfg(bun_engine_quickjs)]
+impl UnrootedController {
+    fn new(controller: JSValue) -> Self {
+        let this = controller
+            .as_class_ref::<ReadableSinkController>()
+            .expect("a ReadableSinkController");
+        this.wrapper.set(controller);
+        Self(bun_ptr::BackRef::new(&*this))
+    }
+
+    /// `None` between the end of the JS object and its finalizer.
+    pub(crate) fn get(self) -> Option<JSValue> {
+        let controller = self.0.wrapper.get();
+        (!controller.is_empty()).then_some(controller)
+    }
+
+    #[inline]
+    fn is(self, controller: &ReadableSinkController) -> bool {
+        core::ptr::eq(self.0.get(), controller)
+    }
 }
 
 impl ReadableSinkController {
@@ -508,6 +562,8 @@ impl ReadableSinkController {
             sink: T::to_any_sink(sink),
             is_detached: Cell::new(false),
             destination_closed: Cell::new(false),
+            #[cfg(bun_engine_quickjs)]
+            wrapper: bun_jsc::UnrootedValue::new(JSValue::ZERO),
         }
         .to_js(global)
     }
@@ -522,7 +578,9 @@ impl ReadableSinkController {
         controller: JSValue,
         source: &Cell<SourceHandle>,
     ) -> JSValue {
-        source.set(SourceHandle::JSController(controller));
+        source.set(SourceHandle::JSController(UnrootedController::new(
+            controller,
+        )));
         let result = js::assign_to_stream(controller, global, stream);
         // Setup threw, so nothing will close the controller: detach it while the sink is live.
         if result.to_error().is_some() {
@@ -642,7 +700,7 @@ impl ReadableSinkController {
 
     fn detach_from(&self, sink: AttachedSink<'_>) {
         self.is_detached.set(true);
-        let controller = self.this_value();
+        let controller = self;
         match sink {
             AttachedSink::FileSink(sink) => controller_detached(sink, controller),
             AttachedSink::RewriterPipe(sink) => {

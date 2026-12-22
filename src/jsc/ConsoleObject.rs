@@ -824,7 +824,8 @@ impl<'a> TablePrinter<'a> {
                         skip_empty_name: false,
                         include_value: true,
                     },
-                )?;
+                )?
+                .with_item_scopes();
 
                 while let Some((col_key, value)) = cols_iter.next()? {
                     // find or create the column for the property
@@ -988,7 +989,8 @@ impl<'a> TablePrinter<'a> {
                         skip_empty_name: false,
                         include_value: true,
                     },
-                )?;
+                )?
+                .with_item_scopes();
 
                 while let Some((row_key, value)) = rows_iter.next()? {
                     let key = RowKey::str(&row_key);

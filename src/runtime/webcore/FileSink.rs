@@ -1364,9 +1364,11 @@ impl FileSink {
 
     /// The pump is over: a controller whose `onClose` could not run must not outlive this sink attached.
     fn detach_js_controller(&self, global_this: &JSGlobalObject) {
-        if let streams::SourceHandle::JSController(cell) = self.source.get() {
+        if let streams::SourceHandle::JSController(controller) = self.source.get() {
             self.source.set(streams::SourceHandle::None);
-            crate::dispatch::fold(ReadableSinkController::detach(cell, global_this));
+            if let Some(controller) = controller.get() {
+                crate::dispatch::fold(ReadableSinkController::detach(controller, global_this));
+            }
         }
     }
 }

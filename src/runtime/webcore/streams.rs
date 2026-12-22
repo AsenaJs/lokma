@@ -639,7 +639,7 @@ pub enum SourceHandle {
     #[default]
     None,
     /// The C++ controller cell of a JS-stream pump (`ReadableSinkController::assign_to_stream`).
-    JSController(JSValue),
+    JSController(super::sink::UnrootedController),
     ByteStream(BackRef<crate::webcore::byte_stream::Source>),
     FileReader(BackRef<crate::webcore::file_reader::Source>),
     Subprocess(BackRef<crate::api::bun::subprocess::Subprocess>),
@@ -672,8 +672,10 @@ impl SourceHandle {
     /// Disconnect the upstream source: JSController → detach; ByteStream → clear its SinkHandle.
     pub(crate) fn detach(self, global: &JSGlobalObject) {
         match self {
-            SourceHandle::JSController(value) => {
-                crate::dispatch::fold(ReadableSinkController::detach(value, global));
+            SourceHandle::JSController(controller) => {
+                if let Some(controller) = controller.get() {
+                    crate::dispatch::fold(ReadableSinkController::detach(controller, global));
+                }
             }
             SourceHandle::ByteStream(bs) => bs.unpipe_without_deref(),
             SourceHandle::FileReader(fr) => fr.unpipe_without_deref(),
@@ -794,8 +796,14 @@ impl SourceHandle {
         }
     }
 
-    fn close_js_controller(global: &JSGlobalObject, cpp: JSValue, reason: JSValue) {
-        crate::dispatch::fold(ReadableSinkController::on_close(cpp, global, reason));
+    fn close_js_controller(
+        global: &JSGlobalObject,
+        controller: super::sink::UnrootedController,
+        reason: JSValue,
+    ) {
+        if let Some(controller) = controller.get() {
+            crate::dispatch::fold(ReadableSinkController::on_close(controller, global, reason));
+        }
     }
 
     pub fn ready(self, _amount: Option<BlobSizeType>, _offset: Option<BlobSizeType>) {
@@ -806,7 +814,9 @@ impl SourceHandle {
                 if global.has_exception() {
                     return;
                 }
-                crate::dispatch::fold(js::on_ready(cpp, global));
+                if let Some(controller) = cpp.get() {
+                    crate::dispatch::fold(js::on_ready(controller, global));
+                }
             }
             SourceHandle::ByteStream(p) => p.resume(),
             SourceHandle::FileReader(p) => p.pull_into_sink(),
