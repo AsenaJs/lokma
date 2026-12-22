@@ -401,7 +401,7 @@ static JSValueConst value_peek_data(JSContext *ctx, JSObject *p, JSAtom name)
 
 static JSValue value_without_bound_prefix(JSContext *ctx, JSValueConst name)
 {
-    static const char prefix[] = "bound ";
+    const char prefix[] = "bound ";
     const int prefix_length = sizeof(prefix) - 1;
     JSValue flat = JS_VALUE_GET_TAG(name) == JS_TAG_STRING_ROPE ? js_linearize_string_rope(ctx, name) : js_dup(name);
     if (JS_IsException(flat))
@@ -597,10 +597,9 @@ LkValue Bun__JSValue__bind(LkValue function, JSContext *ctx, LkValue bind_this, 
 
 static void value_throw_not_a_function(JSContext *ctx, JSValueConst value)
 {
-    const char *quote = "";
+    bool quoted = JS_IsString(value);
     JSValue text;
-    if (JS_IsString(value)) {
-        quote = "\"";
+    if (quoted) {
         text = js_dup(value);
     } else if (JS_IsObject(value)) {
         text = value_calculated_class_name(ctx, JS_VALUE_GET_OBJ(value));
@@ -610,12 +609,13 @@ static void value_throw_not_a_function(JSContext *ctx, JSValueConst value)
     }
     if (JS_IsException(text))
         return;
-    const char *described = JS_ToCString(ctx, text);
-    JS_FreeValue(ctx, text);
-    if (!described)
+    JSValue message = JS_ConcatString3(ctx, quoted ? "\"" : "", text, quoted ? "\" is not a function" : " is not a function");
+    if (JS_IsException(message))
         return;
-    JS_ThrowTypeError(ctx, "%s%s%s is not a function", quote, described, quote);
-    JS_FreeCString(ctx, described);
+    JS_ThrowTypeError(ctx, "is not a function");
+    JSValue error = JS_GetException(ctx);
+    JS_DefinePropertyValue(ctx, error, JS_ATOM_message, message, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+    JS_Throw(ctx, error);
 }
 
 LkValue Bun__JSValue__call(JSContext *ctx, LkValue function, LkValue this_value, size_t args_len, const LkValue *args)

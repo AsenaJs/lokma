@@ -52,6 +52,10 @@ void JSC__JSFinalObject__setSlot(LkValue object, JSContext *context, int32_t slo
     set_named_slot(object, context, shape_inline_size + slot - 64, value);
 }
 
+#define FOR_EACH_IN_A_SCOPE(index, count)                                     \
+    for (size_t index = 0, mark; index < (count) && (mark = lk_scope_open(runtime), true); \
+         lk_scope_close(runtime, mark), index++)
+
 static EncodedSlice latin1(const char *text)
 {
     return (EncodedSlice){ (const unsigned char *)text, strlen(text) };
@@ -85,7 +89,13 @@ static bool is_text(BunString string, const char *expected)
     } else {
         return false;
     }
+    if (JS_IsException(text))
+        return false;
     const char *got = JS_ToCString(ctx, text);
+    if (!got) {
+        JS_FreeValue(ctx, text);
+        return false;
+    }
     bool equal = !strcmp(got, expected);
     if (!equal)
         printf("     got: %s, expected: %s\n", got, expected);
@@ -154,7 +164,7 @@ static void bindgen_fills_records_and_copies_strings(void)
 {
     LkValue record = js("globalThis.record = {}");
     const char *keys[] = { "a", "0", "__proto__", "\xc5\x9f", "" };
-    for (int i = 0; i < 5; i++)
+    FOR_EACH_IN_A_SCOPE(i, 5)
         CHECK(Bun__Bindgen__putRecordEntry(ctx, record, (const uint8_t *)keys[i], strlen(keys[i]), js("1")));
     CHECK(Bun__Bindgen__putRecordEntry(ctx, record, (const uint8_t *)"a", 1, js("2")));
     CHECK(holds("Object.keys(record).join('|') === '0|a|__proto__|\\u015f|' && record.a === 2 && Object.getPrototypeOf(record) === Object.prototype"));
@@ -202,7 +212,7 @@ static void raises_to_a_power_as_the_engine_does(void)
     CHECK(isnan(Bun__JSC__operationMathPow(-1, -INFINITY)));
     CHECK(isnan(Bun__JSC__operationMathPow(2, NAN)));
     const double bases[] = { 1.1, -3.7, 0.1 };
-    for (int i = 0; i < 3; i++) {
+    FOR_EACH_IN_A_SCOPE(i, 3) {
         give("base", lk_own(ctx, JS_NewFloat64(ctx, bases[i])));
         give("power", lk_own(ctx, JS_NewFloat64(ctx, Bun__JSC__operationMathPow(bases[i], 37))));
         CHECK(holds("{ let e = 37; power === base ** e }"));
@@ -278,6 +288,11 @@ static void calls(void)
     CHECK(message_is("TypeError", "5 is not a function"));
     CHECK(Bun__JSValue__call(ctx, js("'\\u015f'"), LK_UNDEFINED, 0, NULL) == LK_EMPTY);
     CHECK(message_is("TypeError", "\"\xc5\x9f\" is not a function"));
+    CHECK(Bun__JSValue__call(ctx, js("'a\\u0000b'"), LK_UNDEFINED, 0, NULL) == LK_EMPTY);
+    JSValue error = JS_GetException(ctx);
+    give("thrown", lk_peek(error));
+    JS_FreeValue(ctx, error);
+    CHECK(holds("thrown instanceof TypeError && thrown.message === '\"a\\u0000b\" is not a function' && typeof thrown.stack === 'string'"));
     CHECK(Bun__JSValue__call(ctx, LK_UNDEFINED, LK_UNDEFINED, 0, NULL) == LK_EMPTY);
     CHECK(message_is("TypeError", "undefined is not a function"));
     CHECK(Bun__JSValue__call(ctx, js("Symbol('s')"), LK_UNDEFINED, 0, NULL) == LK_EMPTY);
@@ -410,7 +425,8 @@ static void compares_big_integers(void)
     CHECK(JSC__JSBigInt__orderDouble(js("2n ** 2000n"), INFINITY) == -1);
     CHECK(JSC__JSBigInt__orderDouble(js("-(2n ** 2000n)"), -INFINITY) == 1);
     CHECK(JSC__JSBigInt__orderDouble(js("2n ** 2000n"), 1e300) == 1);
-    for (int shift = 0; shift < 140; shift += 7) {
+    FOR_EACH_IN_A_SCOPE(step, 20) {
+        int shift = (int)step * 7;
         char source[64];
         snprintf(source, sizeof(source), "(0x1fffffffffffffn << %dn)", shift);
         CHECK(JSC__JSBigInt__orderDouble(js(source), ldexp((double)0x1fffffffffffffull, shift)) == 0);
@@ -493,12 +509,12 @@ static void makes_big_integers(void)
 
     const char *texts[] = { "123456789012345678901234567890", "-42", "0x1f", "  7  ", "", "\xa0" "8" };
     const char *expected[] = { "big === 123456789012345678901234567890n", "big === -42n", "big === 31n", "big === 7n", "big === 0n", "big === 8n" };
-    for (int i = 0; i < 6; i++) {
+    FOR_EACH_IN_A_SCOPE(i, 6) {
         give("big", JSC__JSValue__bigIntFromLatin1(ctx, (const uint8_t *)texts[i], strlen(texts[i])));
         CHECK(holds(expected[i]));
     }
     const char *invalid[] = { "1.5", "1e3", "12n", "abc", "-0x1", "1 2", "Infinity", "\xff" };
-    for (int i = 0; i < 8; i++) {
+    FOR_EACH_IN_A_SCOPE(i, 8) {
         CHECK(JSC__JSValue__bigIntFromLatin1(ctx, (const uint8_t *)invalid[i], strlen(invalid[i])) == LK_EMPTY);
         CHECK(!JS_HasException(ctx));
     }
@@ -593,8 +609,11 @@ static void iterates(void)
     JSC__JSObject__forEachWithIteratorMethod(items, ctx, method, &with, see);
     CHECK(with.count == 2 && !strcmp(with.text, "4;5;"));
     Seen bad = { 0 };
-    JSC__JSObject__forEachWithIteratorMethod(js("({})"), ctx, js("(() => { throw new SyntaxError() })"), &bad, see);
-    CHECK(bad.pool == 0);
+    LkValue object = js("({})");
+    LkValue throws = js("(() => { throw new SyntaxError() })");
+    size_t length = runtime->length;
+    JSC__JSObject__forEachWithIteratorMethod(object, ctx, throws, &bad, see);
+    CHECK(runtime->length == length);
     CHECK(bad.count == 0 && threw("SyntaxError"));
 
     CHECK(JSC__JSValue__isIterable(js("[]"), ctx));
@@ -706,9 +725,9 @@ static void converts(void)
 
     const char *truthy[] = { "1", "-1.5", "'a'", "'a' + '\\u015f'.repeat(9000)", "1n", "2n ** 64n", "({})", "Symbol()", "true", "Infinity" };
     const char *falsy[] = { "0", "-0", "NaN", "''", "0n", "null", "undefined", "false" };
-    for (int i = 0; i < 10; i++)
+    FOR_EACH_IN_A_SCOPE(i, 10)
         CHECK(JSC__JSValue__toBoolean(js(truthy[i])));
-    for (int i = 0; i < 8; i++)
+    FOR_EACH_IN_A_SCOPE(i, 8)
         CHECK(!JSC__JSValue__toBoolean(js(falsy[i])));
 
     give("got", JSC__JSValue__toObject(js("'\\u015f'"), ctx));
@@ -741,7 +760,7 @@ static void unwraps(void)
 
     const char *wrappers[] = { "new String('a')", "new Number(1)", "new Boolean(true)", "Object(1n)", "Object(Symbol.iterator)" };
     const char *values[] = { "got === 'a'", "got === 1", "got === true", "got === 1n", "got === Symbol.iterator" };
-    for (int i = 0; i < 5; i++) {
+    FOR_EACH_IN_A_SCOPE(i, 5) {
         LkValue wrapper = js(wrappers[i]);
         CHECK(JSC__JSWrapperObject__isInstance(wrapper));
         give("got", JSC__JSWrapperObject__internalValue(wrapper));
@@ -756,7 +775,7 @@ static void unwraps(void)
 static void makes_empty_objects(void)
 {
     size_t capacities[] = { 0, 1, 3, 1000 };
-    for (int i = 0; i < 4; i++) {
+    FOR_EACH_IN_A_SCOPE(i, 4) {
         give("made", JSC__JSValue__createEmptyObject(ctx, capacities[i]));
         CHECK(holds("Object.getPrototypeOf(made) === Object.prototype && Object.keys(made).length === 0"));
         CHECK(holds("for (let i = 0; i < 100; i++) made['k' + i] = i; made.k99 === 99"));
@@ -785,7 +804,7 @@ static void handles_dates(void)
     CHECK(isnan(JSC__JSValue__getUnixTimestamp(JSC__JSValue__dateInstanceFromNumber(ctx, 1e300))));
 
     const char *dates[] = { "new Date(0)", "new Date(1234567890123)", "new Date(-1)", "new Date(8.64e15)", "new Date(-8.64e15)", "new Date(Date.UTC(10000, 0, 1))", "new Date(-62198755200000)", "new Date(-62198755200001)" };
-    for (int i = 0; i < 8; i++) {
+    FOR_EACH_IN_A_SCOPE(i, 8) {
         char buffer[64];
         int length = JSC__JSValue__toISOString(js(dates[i]), ctx, buffer);
         CHECK(length > 0);
@@ -832,7 +851,7 @@ static void handles_symbols(void)
 static void tells_the_type_of(void)
 {
     const char *sources[] = { "1", "1.5", "'s'", "'s' + 'x'.repeat(9000)", "true", "undefined", "null", "({})", "[]", "(() => 1)", "Math.max", "(class {})", "1n", "2n ** 70n", "Symbol()", "new Proxy(function () {}, {})" };
-    for (int i = 0; i < 16; i++) {
+    FOR_EACH_IN_A_SCOPE(i, 16) {
         give("type", JSC__jsTypeStringForValue(ctx, js(sources[i])));
         give("value", js(sources[i]));
         CHECK(holds("type === typeof value"));
@@ -843,9 +862,9 @@ static void tests_numbers(void)
 {
     const char *any[] = { "0", "-5", "2 ** 50", "-(2 ** 51)", "4294967296", "0.5 + 0.5" };
     const char *not_any[] = { "-0", "0.5", "2 ** 51", "NaN", "Infinity", "'1'", "1n", "null", "({})" };
-    for (int i = 0; i < 6; i++)
+    FOR_EACH_IN_A_SCOPE(i, 6)
         CHECK(JSC__JSValue__isAnyInt(js(any[i])));
-    for (int i = 0; i < 9; i++)
+    FOR_EACH_IN_A_SCOPE(i, 9)
         CHECK(!JSC__JSValue__isAnyInt(js(not_any[i])));
     CHECK(JSC__JSValue__isUInt32AsAnyInt(js("0")));
     CHECK(JSC__JSValue__isUInt32AsAnyInt(js("4294967295")));
@@ -935,7 +954,7 @@ static void reads_prototypes(void)
     CHECK(holds("got === Array.prototype"));
     const char *primitives[] = { "1", "'s'", "true", "1n", "2n ** 70n", "Symbol()" };
     const char *expected[] = { "got === Number.prototype", "got === String.prototype", "got === Boolean.prototype", "got === BigInt.prototype", "got === BigInt.prototype", "got === Symbol.prototype" };
-    for (int i = 0; i < 6; i++) {
+    FOR_EACH_IN_A_SCOPE(i, 6) {
         give("got", JSC__JSValue__getPrototype(js(primitives[i]), ctx));
         CHECK(holds(expected[i]));
     }
@@ -1093,7 +1112,7 @@ static void numbers_the_types(void)
         { "new Map()", 90 }, { "new Set()", 91 }, { "new WeakMap()", 92 }, { "new WeakSet()", 93 },
         { "new String()", 100 }, { "String.prototype", 101 }, { "new WeakRef({})", 34 },
     };
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    FOR_EACH_IN_A_SCOPE(i, sizeof(cases) / sizeof(cases[0])) {
         int type = Bun__JSValue__jsType(js(cases[i].source));
         CHECK(type == cases[i].type);
         if (type != cases[i].type)
@@ -1136,15 +1155,31 @@ static void makes_host_functions(void)
     CHECK(holds("new h().built === 0 && h() === 'called' && Object.keys(h).length === 0 && Object.getOwnPropertySymbols(h).length === 0"));
 }
 
+static void watch(LkValue value)
+{
+    give("watched", value);
+    js("weak.push(new WeakRef(watched)); watched = undefined");
+}
+
 static void a_callback_that_is_dropped_leaves_nothing(void)
 {
+    js("globalThis.weak = []");
     size_t mark = lk_scope_open(runtime);
     BunString name = borrowed(latin1("temporary"));
-    JSFunction__createFromZig(ctx, &name, shout, 0, 0, 0, build);
-    Lokma__GetterSetter__create(ctx, js("(function () {})"), js("(function () {})"));
+    LkValue function = JSFunction__createFromZig(ctx, &name, shout, 0, 0, 0, build);
+    LkValue getter = js("(function () {})");
+    LkValue setter = js("(function () {})");
+    LkValue accessor = Lokma__GetterSetter__create(ctx, getter, setter);
+    CHECK(function != LK_EMPTY && accessor != LK_EMPTY);
+    watch(function);
+    watch(getter);
+    watch(setter);
+    watch(accessor);
+    collect();
+    CHECK(holds("weak.length === 4 && weak.every((it) => it.deref() !== undefined)"));
     lk_scope_close(runtime, mark);
     collect();
-    CHECK(!JS_HasException(ctx));
+    CHECK(holds("weak.every((it) => it.deref() === undefined)"));
 }
 
 RUN_TESTS({ "bindgen makes arrays and objects", bindgen_makes_arrays_and_objects },
