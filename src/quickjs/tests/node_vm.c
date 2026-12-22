@@ -386,6 +386,14 @@ static void functions(void)
     IS("failure(() => compileFunction('1', [], { parsingContext: {} })).message", "The \"options.parsingContext\" property must be an instance of Context. Received an instance of Object");
     IS("failure(() => compileFunction('1', [], { contextExtensions: [1] })).message", "The \"options.contextExtensions[0]\" property must be of type object. Received type number (1)");
     IS("compileFunction('return \"\\u015f\\ud83d\\ude00\"', ['\\u0131'])()", "\xc5\x9f\xf0\x9f\x98\x80");
+    js("var reads = 0, changing = ['x']; Object.defineProperty(changing, 0, { get() { return 'ab'[reads++] } })");
+    IS("compileFunction('return typeof a + typeof b', changing)(1)", "numberundefined");
+    IS("var params = ['a']; compileFunction('return typeof a + typeof b', params, { get filename() { params[0] = 'b'; return 'f' } })(1)", "numberundefined");
+    IS("failure(() => compileFunction('', Object.assign([], { length: 2 ** 30 }))).code", "ERR_INVALID_ARG_TYPE");
+    js("var first, survivor, fresh = [0]; Object.defineProperty(fresh, 0, { get() { const made = {}; if (!first) first = new WeakRef(made); return made } })");
+    js("compileFunction('', [], { contextExtensions: fresh, get importModuleDynamically() { collect(); survivor = first.deref() } })");
+    CHECK(holds("first !== undefined && survivor === undefined"));
+    IS("failure(() => compileFunction('1', [], { contextExtensions: [{}, 'x'.repeat(2)] })).code", "ERR_INVALID_ARG_TYPE");
 }
 
 static void cached_data(void)
@@ -399,6 +407,15 @@ static void cached_data(void)
     IS("text([new Script('1\\n//# sourceMappingURL=a.map').sourceMapURL, new Script('\"//# sourceMappingURL=b.map\"').sourceMapURL])", "[\"a.map\",null]");
     js("var f = compileFunction('return 1', [], { produceCachedData: true })");
     CHECK(holds("f.cachedDataProduced && compileFunction('return 1', [], { cachedData: f.cachedData }).cachedDataRejected === false && compileFunction('return 2', [], { cachedData: f.cachedData }).cachedDataRejected"));
+    CHECK(holds("new Script('(function () {\\nreturn 1\\n})', { cachedData: f.cachedData }).cachedDataRejected"));
+    js("var kept = new Script('1+1').createCachedData()");
+    CHECK(holds("new Script('1+1', { cachedData: kept, get importModuleDynamically() { kept.fill(0) } }).cachedDataRejected === false && kept[0] === 0 && kept[20] === 0"));
+    js("var held = compileFunction('return 1', [], { produceCachedData: true }).cachedData");
+    CHECK(holds("compileFunction('return 1', [], { cachedData: held, get parsingContext() { held.fill(0) } }).cachedDataRejected === false && held[20] === 0"));
+    CHECK(holds("var moved = new Script('1').createCachedData(); moved.buffer.transfer(); new Script('1', { cachedData: moved }).cachedDataRejected"));
+    js("var both = new Script('1+1', { cachedData: new Script('1+1').createCachedData(), produceCachedData: true }), alone = new Script('1+1', { produceCachedData: true })");
+    IS("text([both.cachedDataProduced, both.cachedData instanceof Uint8Array, both.cachedDataProduced])", "[false,true,true]");
+    IS("text([alone.cachedDataProduced, alone.cachedData instanceof Uint8Array, alone.cachedDataProduced])", "[true,true,true]");
 }
 
 static void imports(void)
@@ -423,6 +440,11 @@ static void imports(void)
     jobs();
     collect();
     IS("weak.deref()", "undefined");
+    js("var then = Object.getOwnPropertyDescriptor(Promise.prototype, 'then')");
+    js("runInThisContext('import(\"z\")', { importModuleDynamically() { const made = Promise.resolve({ k: 1 }); Object.defineProperty(Promise.prototype, 'then', { get() { throw 'replaced' }, configurable: true }); return made } }).then(...keep('then'))");
+    jobs();
+    js("Object.defineProperty(Promise.prototype, 'then', then)");
+    IS("out.then", "replaced");
 }
 
 static const char module_prelude[] =
@@ -463,7 +485,7 @@ static void module_cycles(void)
 {
     js("var one = source('import { two } from \"two\"; export var one = 1; export var seen = () => two'), two = source('import { one } from \"one\"; export var two = 2; export var early = one')");
     js("link(one, two); link(two, one); one.native.instantiate(); one.native.evaluate()");
-    IS("text([one.namespace.seen(), two.namespace.early ?? null, two.status])", "[2,null,\"evaluated\"]");
+    IS("text([one.namespace.seen(), two.namespace.early === undefined, two.status])", "[2,true,\"evaluated\"]");
     js("var self = source('import * as me from \"self\"; export var v = 1; export var keys = Object.keys(me).join()'); linked(self, self).native.evaluate()");
     IS("self.namespace.keys", "keys,v");
     js("var last = linked(source('export var depth = 0')); for (var i = 0; i < 300; i++) { var next = source('import { depth as d } from \"x\"; export var depth = d + 1'); link(next, last); last = next } last.native.instantiate(); last.native.evaluate()");
@@ -478,6 +500,15 @@ static void module_contexts(void)
     IS("text([plain.namespace.meta(), same.namespace.meta(), plain.namespace.meta() === plain.namespace.meta()])", "[{},{\"mine\":1},true]");
     IS("var throws = linked(source('import.meta', { meta() { throw 3 } })); failure(() => throws.native.evaluate()) + throws.status", "3errored");
     IS("var slow = linked(source('for (;;) {}', { context: c })); failure(() => slow.native.evaluate(5)).code + slow.status", "ERR_SCRIPT_EXECUTION_TIMEOUTerrored");
+    js("var dep = linked(source('export var url = import.meta.url', { meta() { throw 3 } })), before = linked(source('globalThis.ranBefore = true'))");
+    js("var root = linked(source('import \"before\"; import { url } from \"dep\"; globalThis.ranRoot = true'), before, dep)");
+    IS("text([failure(() => root.native.evaluate()), root.status, dep.status, before.status])", "[3,\"errored\",\"errored\",\"linked\"]");
+    IS("text([failure(() => dep.native.evaluate()), failure(() => root.native.evaluate())])", "[3,3]");
+    js("var other = linked(source('import \"before\"; import \"dep\"; globalThis.ranOther = true'), before, dep)");
+    IS("text([failure(() => other.native.evaluate()), other.status, before.status])", "[3,\"errored\",\"linked\"]");
+    IS("typeof ranBefore + typeof ranRoot + typeof ranOther", "undefinedundefinedundefined");
+    js("var names = runInContext('Object.getOwnPropertyNames(globalThis)', createContext({ zz: 1, Array: 2 }))");
+    CHECK(holds("names[0] === 'zz' && names[1] === 'Array' && names.indexOf('Array', 2) === -1 && names.includes('Math')"));
 }
 
 static void count_unhandled(JSContext *context, JSValueConst promise, JSValueConst reason, bool is_handled, void *opaque)
@@ -505,7 +536,7 @@ static void synthetic_modules(void)
     js("var s = synthetic(['a', 'default'], function () { this.native.setExport('a', 5); this.ran = (this.ran ?? 0) + 1 })");
     IS("s.status", "linked");
     js("var user = linked(source('import d, { a } from \"s\"; export var got = [a, d]'), s)");
-    IS("user.native.evaluate(); text([user.namespace.got, s.ran, s.status])", "[[5,null],1,\"evaluated\"]");
+    IS("user.native.evaluate(); text([user.namespace.got[0], user.namespace.got[1] === undefined, s.ran, s.status])", "[5,true,1,\"evaluated\"]");
     IS("s.native.setExport('a', 6); s.native.getNamespace().a", "6");
     IS("var e = failure(() => s.native.setExport('b', 6)); e.name + e.message", "ReferenceErrorExport 'b' is not defined in module");
     IS("failure(() => s.native.link([], [])).message", "This function must be called on a SourceTextModule");
@@ -553,6 +584,10 @@ static void module_imports_and_cache(void)
     js("var d = source('export var q = 1').native.createCachedData()");
     CHECK(holds("source('export var q = 1', { cachedData: d }).status === 'unlinked'"));
     IS("failure(() => source('export var q = 2', { cachedData: d })).code", "ERR_VM_MODULE_CACHED_DATA_REJECTED");
+    js("var ofScript = new Script('1').createCachedData(), ofModule = source('1').native.createCachedData()");
+    IS("failure(() => source('1', { cachedData: ofScript })).code", "ERR_VM_MODULE_CACHED_DATA_REJECTED");
+    CHECK(holds("new Script('1', { cachedData: ofModule }).cachedDataRejected"));
+    CHECK(holds("new Script('1', { cachedData: ofScript }).cachedDataRejected === false && source('1', { cachedData: ofModule }).status === 'unlinked'"));
     js("var c = createContext({ order: [] }, { microtaskMode: 'afterEvaluate' }); var own = linked(source('Promise.resolve().then(() => order.push(1)); order.push(0)', { context: c })); var p = own.native.evaluate()");
     IS("text(c.order) + (p instanceof Promise)", "[0,1]true");
 }
