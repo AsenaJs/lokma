@@ -2,6 +2,8 @@
 //! nothing of an engine. The entry points for a JS value (`href_from_js`) are in `bun_jsc`.
 
 mod code_points;
+#[cfg(bun_engine_quickjs)]
+mod exports;
 mod host;
 mod parser;
 mod record;

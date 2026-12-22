@@ -473,8 +473,15 @@ LkValue Bun__ProcessBinding__create(JSContext *ctx, uint8_t binding)
     return make_binding(ctx, names[binding]);
 }
 
+static bool constants_fail;
+
 LkValue ProcessBindingConstants__create(JSContext *ctx)
 {
+    if (constants_fail) {
+        constants_fail = false;
+        JS_ThrowRangeError(ctx, "no constants");
+        return LK_EMPTY;
+    }
     return make_binding(ctx, "constants");
 }
 
@@ -1127,6 +1134,8 @@ static void built_in_modules(void)
 static void bindings(void)
 {
     bindings_made = 0;
+    give("natives", lk_builtins_natives(ctx));
+    CHECK(holds("process.binding('constants') === natives.processBindingConstants && process.binding('constants') === natives.processBindingConstants"));
     CHECK(holds("['uv', 'natives', 'buffer', 'fs', 'constants', 'http_parser'].every(name => process.binding(name).binding === name && process.binding(name) === process.binding(name))"));
     CHECK(bindings_made == 6);
     CHECK(holds("process.binding('config').bits === 64 && process.binding('crypto/x509').isX509Certificate() === false && process.binding('tty_wrap').binding === 'tty_wrap'"));
@@ -1316,6 +1325,15 @@ static void it_can_be_frozen(void)
     CHECK(holds("!Reflect.set(process, 'version', 1) && process.version === 'v26.12.1' && !Reflect.defineProperty(process, 'fresh', { value: 1 })"));
 }
 
+static void constants_that_throw_are_read_again(void)
+{
+    give("natives", lk_builtins_natives(ctx));
+    constants_fail = true;
+    js("process.binding('constants')");
+    CHECK(threw("RangeError") && !constants_fail);
+    CHECK(holds("process.binding('constants').binding === 'constants' && process.binding('constants') === natives.processBindingConstants"));
+}
+
 static void it_can_fail_to_be_made(void)
 {
     emitter_fails = true;
@@ -1400,6 +1418,7 @@ int main(void)
     GROUP("streams that fail", it_is_made_once, a_stream_that_fails_is_undefined);
     GROUP("the global process", it_is_made_once, the_global_process_is_read_as_in_bun);
     GROUP("modules", it_is_made_once, ticks_go_to_the_queue_of_the_thread, built_in_modules, bindings, the_main_module, arguments_are_made_anew);
+    GROUP("constants that fail", it_is_made_once, constants_that_throw_are_read_again);
     GROUP("what Rust calls", it_is_made_once, members_and_equality, memory_is_counted, handlers_run_in_the_realm, signals_go_to_the_kernel);
     GROUP("replaced before it is read", it_is_made_once, define_describe, the_program_can_change_it);
     GROUP("frozen", it_can_be_frozen);

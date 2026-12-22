@@ -494,7 +494,9 @@ unsafe extern "C" {
         owner: JSValue,
     ) -> bool;
 
+    #[cfg(not(bun_engine_quickjs))]
     safe fn Bun__closeAllSQLiteDatabasesForTermination(global: &JSGlobalObject);
+    #[cfg(not(bun_engine_quickjs))]
     safe fn Bun__closeAllNodeSqliteDatabasesForTermination(global: &JSGlobalObject);
     safe fn Bun__WebView__closeAllForTermination();
     safe fn Zig__GlobalObject__prepareForDestruction(global: &JSGlobalObject);
@@ -2032,6 +2034,7 @@ impl VirtualMachine {
         // self.event_loop().tick();
 
         if !self.should_destruct_main_thread_on_exit() {
+            #[cfg(not(bun_engine_quickjs))]
             self.close_sqlite_databases_for_exit();
             bun_core::Global::exit(u32::from(self.exit_handler.exit_code.get()))
         }
@@ -2072,6 +2075,7 @@ impl VirtualMachine {
     /// worker still running when the main thread exits without joining it owns
     /// live objects on another thread; its WAL is recovered on next open, as
     /// after any abrupt exit (and as in Node).
+    #[cfg(not(bun_engine_quickjs))]
     fn close_sqlite_databases_for_exit(&self) {
         bun_removable_features::call_removable!(
             Sqlite,
@@ -2153,6 +2157,7 @@ impl VirtualMachine {
         crate::web_worker::join_child_workers(&self.child_workers.take());
         // Children have closed their own; now this VM's sqlite connections
         // checkpoint and close, before finalizers could.
+        #[cfg(not(bun_engine_quickjs))]
         self.close_sqlite_databases_for_exit();
         // The one place the invariant is enforced: nothing below runs until
         // everything that left this thread (pool jobs, fetches, C++

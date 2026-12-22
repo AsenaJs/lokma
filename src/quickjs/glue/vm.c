@@ -73,6 +73,8 @@ bool json_install(JSContext *ctx);
 void lk_module_install(JSContext *ctx);
 void lk_module_clear(JSContext *ctx);
 
+JSValue lk_module_require_map(JSContext *ctx);
+
 bool lk_builtins_init(JSContext *ctx);
 LkValue lk_builtins_natives(JSContext *ctx);
 int32_t lk_builtin_module_id(const char *name, size_t length);
@@ -89,12 +91,13 @@ bool publishConsoleCall(JSContext *ctx, uint32_t *type, uint32_t level, const Lk
 
 LkValue createBunObject(JSContext *ctx);
 LkValue createProcessObject(JSContext *ctx);
+LkValue ProcessBindingConstants__create(JSContext *ctx);
 LkValue CryptoObject__create(JSContext *ctx);
 LkValue createSubtleCrypto(JSContext *ctx);
 LkValue createJSDOMFileConstructor(JSContext *ctx);
 
 /// The table of `globalThis`: what ZigGlobalObject.lut.txt lists, in its order. Each entry names the function of another
-/// unit by the last part of its name in C++. `$natives` has the same entries.
+/// unit by the last part of its name in C++. `$natives` has the same entries, and what only the built-in modules read.
 ///
 /// `F(name, length, function)` is a function, `S(name, length, function)` one of this file, `V(name, flags, create)` a
 /// value, `A(name, flags, create)` one that another entry or this file declares, `O(name, flags, object)` an object of
@@ -2030,6 +2033,11 @@ static bool vm_remove_engine_globals(JSContext *ctx)
     return removed;
 }
 
+static LkValue vm_require_map(JSContext *ctx)
+{
+    return lk_own(ctx, lk_module_require_map(ctx));
+}
+
 static bool vm_define_natives(JSContext *ctx)
 {
     static const LkLazyProperty natives[] = {
@@ -2038,6 +2046,8 @@ static bool vm_define_natives(JSContext *ctx)
 #define O(name, flags, which) { #name, LK_LAZY_OBJECT, JS_PROP_ENUMERABLE, 0, .object = which },
 #define C(name, flags) V(name, flags, get##name##Constructor)
         VM_GLOBALS(F, F, V, V, O, C)
+        V(processBindingConstants, 0, ProcessBindingConstants__create)
+        V(requireMap, 0, vm_require_map)
 #undef F
 #undef V
 #undef O
