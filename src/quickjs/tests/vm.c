@@ -388,6 +388,16 @@ bool lk_builtins_init(JSContext *ctx)
     return true;
 }
 
+JSValue lk_module_require_map(JSContext *ctx)
+{
+    return JS_NewString(ctx, "require map");
+}
+
+LkValue lk_process_binding_constants(JSContext *ctx)
+{
+    return lk_own(ctx, JS_NewString(ctx, "constants"));
+}
+
 LkValue lk_builtins_natives(JSContext *ctx)
 {
     return lk_peek(natives(ctx)->object);
@@ -755,6 +765,8 @@ static void natives_do_not_see_what_the_program_does(void)
     CHECK(holds("typeof $natives.structuredClone === 'function' && $natives.Blob === Blob && $natives.Bun === Bun"));
     CHECK(holds("$natives.WebSocket.name === 'WebSocket' && $natives.nothing === undefined && !('console' in $natives)"));
     CHECK(holds("shape('Blob', $natives) === '-E-' && Object.getPrototypeOf($natives) === null"));
+    CHECK(holds("$natives.requireMap === 'require map' && $natives.processBindingConstants === 'constants'"));
+    CHECK(holds("typeof requireMap === 'undefined' && typeof processBindingConstants === 'undefined'"));
     js("delete globalThis.$natives; delete globalThis.structuredClone");
 }
 
