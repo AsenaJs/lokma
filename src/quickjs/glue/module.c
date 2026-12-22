@@ -1163,6 +1163,7 @@ typedef enum ModuleSlot {
 
 typedef struct ModuleObject {
     ModuleSource pending;
+    bool has_pending;
     bool has_evaluated;
     bool is_running;
     bool ignores_marker;
@@ -1596,12 +1597,18 @@ static bool module_object_run(JSContext *ctx, ModuleState *state, JSValueConst m
 static bool module_object_load(JSContext *ctx, ModuleState *state, JSValueConst module)
 {
     ModuleObject *native = module_native(module_instance(ctx, module));
-    if (native->has_evaluated || module_string_is_empty(&native->pending.code))
+    if (native->has_evaluated || !native->has_pending)
         return true;
     ModuleSource source = native->pending;
     native->pending = (ModuleSource){ 0 };
+    native->has_pending = false;
     bool succeeded = module_object_run(ctx, state, module, &source);
     module_source_free(&source);
+    if (!succeeded) {
+        JSValue error = JS_GetException(ctx);
+        module_map_delete(ctx, module_require_map(ctx, state), module_instance(ctx, module)->slots[MODULE_SLOT_FILENAME]);
+        JS_Throw(ctx, error);
+    }
     return succeeded;
 }
 
@@ -1614,6 +1621,7 @@ static bool module_object_run_for_import(JSContext *ctx, ModuleState *state, JSV
         return module_object_run(ctx, state, module, source);
     module_source_free(&native->pending);
     native->pending = *source;
+    native->has_pending = true;
     *source = (ModuleSource){ 0 };
     JSValue filename = js_dup(instance->slots[MODULE_SLOT_FILENAME]);
     JSValueConst arguments[] = { module, filename };
@@ -2533,7 +2541,8 @@ static void module_load_fail(JSContext *ctx, ModuleLoad *load)
 
 static bool module_load_expand(JSContext *ctx, ModuleState *state, ModuleLoad *load, ModuleEntry *entry)
 {
-    if (!module_load_visit(ctx, load, entry))
+    bool is_linked = !entry->definition->init_func && entry->definition->status >= JS_MODULE_STATUS_LINKED;
+    if (is_linked || !module_load_visit(ctx, load, entry))
         return true;
     int count = entry->definition->req_module_entries_count;
     for (int i = 0; i < count; i++)
@@ -2560,13 +2569,10 @@ static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *
         if (entry->status == MODULE_NEW || (load->is_synchronous && entry->status == MODULE_FETCHING))
             module_entry_fetch(ctx, state, entry, step.importer ? step.importer->key : JS_ATOM_NULL, load->is_synchronous);
         if (load->is_synchronous && entry->status == MODULE_RUNNING && JS_IsObject(entry->module)) {
-            if (module_entry_set_commonjs(ctx, entry, entry->module))
-                entry->status = MODULE_READY;
-            else
+            if ((!entry->definition && !module_entry_set_commonjs(ctx, entry, entry->module)) || !module_load_expand(ctx, state, load, entry))
                 module_load_fail(ctx, load);
+            continue;
         }
-        if (load->is_done)
-            break;
         if (entry->status == MODULE_READY) {
             if (entry->waiting_count)
                 module_entry_wake(ctx, state, entry);
@@ -3805,15 +3811,9 @@ LkValue jsFunctionEvaluateCommonJSModule(JSContext *ctx, LkCallFrame *frame)
 {
     if (!module_instance(ctx, module_argument(frame, 0)))
         return LK_UNDEFINED;
-    ModuleState *state = module_state(ctx);
-    LkInstance *instance = module_instance(ctx, module_argument(frame, 0));
-    if (!module_list_child(ctx, module_argument(frame, 1), module_argument(frame, 0)))
-        return LK_EMPTY;
-    if (module_object_load(ctx, state, module_argument(frame, 0)))
-        return LK_NULL;
-    JSValue error = JS_GetException(ctx);
-    module_map_delete(ctx, module_require_map(ctx, state), instance->slots[MODULE_SLOT_FILENAME]);
-    return module_returned(ctx, JS_Throw(ctx, error));
+    bool is_loaded = module_list_child(ctx, module_argument(frame, 1), module_argument(frame, 0))
+        && module_object_load(ctx, module_state(ctx), module_argument(frame, 0));
+    return is_loaded ? LK_NULL : LK_EMPTY;
 }
 
 LkValue jsFunctionRequireCommonJS(JSContext *ctx, LkCallFrame *frame)

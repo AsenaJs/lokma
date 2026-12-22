@@ -12,6 +12,7 @@ typedef enum FileKind {
     ESM,
     CJS,
     CJS_IGNORES_MARKER,
+    BARE_CJS,
     JSON,
     EXPORTS_OBJECT,
     DEFAULT_OBJECT,
@@ -422,6 +423,9 @@ static void fill_result(const char *path, const char *type, ModuleSourceResult *
         value->source_code = owned(wrapped);
         value->is_commonjs_module = true;
         value->tag = kind == CJS_IGNORES_MARKER ? MODULE_TAG_IGNORES_MARKER : 0;
+    } else if (kind == BARE_CJS) {
+        value->source_code = owned(found->text);
+        value->is_commonjs_module = true;
     } else if (kind == JSON) {
         value->source_code = owned(found->text);
         value->tag = MODULE_TAG_JSON;
@@ -1267,6 +1271,12 @@ static void a_file_that_runs_shows_what_it_has_so_far(void)
     load("/app/self.cjs");
     CHECK(holds("Object.keys(ns).join() === 'default,value' && ns.default.late === 1 && log.join() === '1,,s'"));
     js("required = undefined");
+    file("/app/fails.cjs", CJS, "exports.x = 1; require('./uses.js'); throw new Error('after')");
+    file("/app/uses.js", ESM, "import { x } from './fails.cjs'; log.push('uses ' + x); export const seen = x");
+    load("/app/fails.cjs");
+    CHECK(holds("error.message === 'after' && ns === undefined && log.at(-1) === 'uses 1'"));
+    load("/app/uses.js");
+    CHECK(holds("ns.seen === 1"));
 }
 
 static void set_context(const char *source)
@@ -1318,14 +1328,22 @@ static void traces_the_files_of_an_import(void)
     lk_module_set_evaluation_hook(ctx, lk_decode(hook));
     file("/app/a.cjs", CJS, "log.push('a'); exports.a = 1");
     file("/app/bad.cjs", CJS, "throw new Error('bad')");
+    file("/app/empty.cjs", BARE_CJS, "");
+    require_from("/app/x.js");
     load("/app/a.cjs");
     CHECK(holds("ns.a === 1 && log.join() === 'start /app/a.cjs false,a,end'"));
     load("/app/bad.cjs");
     CHECK(holds("error.message === 'bad' && log.length === 5"));
     require_from("/app/x.js");
+    load("/app/empty.cjs");
+    CHECK(holds("error instanceof TypeError && /function wrapper/.test(error.message)"));
     CHECK(holds("!('/app/bad.cjs' in require.cache) && require('./a.cjs') === require.cache['/app/a.cjs'].exports"));
+    js("outcomes = []; attempt = id => { try { require(id); outcomes.push('ran') } catch (e) { outcomes.push(e.message) } }");
+    lk_module_set_evaluation_hook(ctx, lk_decode(js("(module, id) => { attempt(id); attempt(id) }")));
+    load("/app/bad.cjs?again");
+    CHECK(holds("outcomes.join() === 'bad,bad'"));
     lk_module_set_evaluation_hook(ctx, JS_UNDEFINED);
-    js("evaluate = undefined");
+    js("evaluate = outcomes = attempt = undefined");
 }
 
 static void require_overtakes_an_import(void)
