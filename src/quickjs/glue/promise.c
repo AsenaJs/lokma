@@ -850,6 +850,37 @@ void lk_promise_set_module_graph_hooks(JSRuntime *rt, const LkModuleGraphHooks *
     promise_state(rt)->graphs = hooks;
 }
 
+/// Whether the error belongs to a `Bun.ModuleGraph` whose `onError` took it. The graph is that of the context in which the
+/// error was thrown. Without the hooks nobody has made a graph, as in C++, which asks `hasModuleGraphs()` first.
+bool Bun__ModuleGraph__handleUncaughtException(JSContext *ctx, LkValue error)
+{
+    const LkModuleGraphHooks *graphs = promise_state(ctx->rt)->graphs;
+    return graphs && graphs->handle_uncaught_exception(ctx, error);
+}
+
+bool Bun__ModuleGraph__handleUnhandledRejection(JSContext *ctx, LkValue reason, LkValue owner)
+{
+    const LkModuleGraphHooks *graphs = promise_state(ctx->rt)->graphs;
+    return graphs && graphs->handle_unhandled_rejection(ctx, reason, owner);
+}
+
+LkValue Bun__ModuleGraph__rejecting(JSContext *ctx)
+{
+    const LkModuleGraphHooks *graphs = promise_state(ctx->rt)->graphs;
+    return graphs ? graphs->rejecting(ctx) : LK_NULL;
+}
+
+/// Gives the context to restore, or nothing when no graph was entered.
+LkValue Bun__ModuleGraph__leaveEnteredContexts(JSContext *ctx)
+{
+    const LkModuleGraphHooks *graphs = promise_state(ctx->rt)->graphs;
+    LkValue entered = graphs ? graphs->context_at_event_loop(ctx) : LK_UNDEFINED;
+    if (entered == LK_UNDEFINED)
+        return LK_EMPTY;
+    Bun__AsyncContext__leave(ctx, LK_UNDEFINED);
+    return entered;
+}
+
 const LkModuleGraphHooks *lk_promise_module_graph_hooks(JSRuntime *rt)
 {
     return promise_state(rt)->graphs;
