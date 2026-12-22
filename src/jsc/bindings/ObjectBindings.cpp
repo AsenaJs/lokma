@@ -256,6 +256,11 @@ extern "C" EncodedJSValue JSC__JSObject__getByIdentifier(JSObject* object, JSGlo
     return JSValue::encode(value);
 }
 
+extern "C" void Bun__JSObject__defineHiddenConstant(JSGlobalObject* globalObject, EncodedJSValue encodedObject, const EncodedSlice* name, EncodedJSValue encodedValue)
+{
+    asObject(JSValue::decode(encodedObject))->putDirect(globalObject->vm(), Zig::toIdentifier(*name, globalObject), JSValue::decode(encodedValue), static_cast<unsigned>(PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly | PropertyAttribute::DontDelete));
+}
+
 static bool findOwnEnumerable(JSObject* object, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
 {
     return object->methodTable()->getOwnPropertySlot(object, globalObject, name, slot) && !(slot.attributes() & PropertyAttribute::DontEnum);
