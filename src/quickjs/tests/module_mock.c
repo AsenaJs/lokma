@@ -390,6 +390,26 @@ static void what_a_factory_loads_does_not_keep_the_original(void)
     end();
 }
 
+static void a_factory_gets_the_original_when_files_arrive_later(void)
+{
+    begin();
+    file_async("/app/part.js", ESM, "export const part = 'original'");
+    file_async("/app/whole.js", ESM, "import { part } from './part.js'; log.push('whole'); export const whole = part");
+    CHECK(run("let calls = 0; mockModule('./part.js', async () => { const { whole } = await import('./whole.js'); if (!calls++) throw new Error('once'); return { part: 'not ' + whole } });"
+              "globalThis.returned = import('./part.js').catch(error => error.message)"));
+    while (delivery_count)
+        deliver(0);
+    js("keep(returned)");
+    jobs();
+    CHECK(holds("ns === 'once' && log.join() === 'whole'"));
+    start("/app/whole.js");
+    jobs();
+    while (delivery_count)
+        deliver(0);
+    CHECK(holds("ns?.whole === 'not original'"));
+    end();
+}
+
 static void a_circle_is_reported(void)
 {
     begin();
@@ -918,6 +938,7 @@ RUN_TESTS(
     { "mocks builtins", mocks_builtins },
     { "a factory gets the original of its own module", a_factory_gets_the_original_of_its_own_module },
     { "what a factory loads does not keep the original", what_a_factory_loads_does_not_keep_the_original },
+    { "a factory gets the original when files arrive later", a_factory_gets_the_original_when_files_arrive_later },
     { "a circle is reported", a_circle_is_reported },
     { "mocks end with the test file", mocks_end_with_the_test_file },
     { "waits for modules that are still loading", waits_for_modules_that_are_still_loading },

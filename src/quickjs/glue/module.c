@@ -202,6 +202,8 @@ typedef struct ModuleStep {
     bool is_wakeup;
 } ModuleStep;
 
+/// `context` is the async context that the load was asked in, while a factory of a mock runs. What is imported is resolved
+/// in it, also when a file arrives later: it says which factory gets the original.
 struct ModuleLoad {
     struct list_head link;
     struct list_head ready;
@@ -223,6 +225,7 @@ struct ModuleLoad {
     uint32_t set_size;
     JSValue resolve[2];
     JSValue error;
+    JSValue context;
 };
 
 typedef enum ModuleValue {
@@ -559,6 +562,7 @@ static void module_load_release(JSRuntime *rt, ModuleLoad *load)
     JS_FreeValueRT(rt, load->resolve[0]);
     JS_FreeValueRT(rt, load->resolve[1]);
     JS_FreeValueRT(rt, load->error);
+    JS_FreeValueRT(rt, load->context);
     js_free_rt(rt, load->stack);
     js_free_rt(rt, load->visited);
     js_free_rt(rt, load->set);
@@ -585,6 +589,7 @@ static void module_state_mark(JSRuntime *rt, void *opaque, JS_MarkFunc *mark)
         JS_MarkValue(rt, load->resolve[0], mark);
         JS_MarkValue(rt, load->resolve[1], mark);
         JS_MarkValue(rt, load->error, mark);
+        JS_MarkValue(rt, load->context, mark);
     }
     for (int i = 0; i < MODULE_VALUE_COUNT; i++)
         JS_MarkValue(rt, state->values[i], mark);
@@ -620,6 +625,7 @@ static void module_state_release(JSRuntime *rt, void *opaque)
         module_value_clear(rt, &load->resolve[0]);
         module_value_clear(rt, &load->resolve[1]);
         module_value_clear(rt, &load->error);
+        module_value_clear(rt, &load->context);
     }
     for (int i = 0; i < MODULE_VALUE_COUNT; i++)
         module_value_clear(rt, &state->values[i]);
@@ -2664,7 +2670,7 @@ static bool module_load_expand(JSContext *ctx, ModuleState *state, ModuleLoad *l
 
 static JSValue module_finish_job(JSContext *ctx, int argc, JSValueConst *argv);
 
-static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *load)
+static void module_load_take_steps(JSContext *ctx, ModuleState *state, ModuleLoad *load)
 {
     while (!load->is_done && load->stack_count) {
         ModuleStep step = load->stack[--load->stack_count];
@@ -2708,6 +2714,20 @@ static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *
     list_add_tail(&load->ready, &state->ready_loads);
     if (JS_EnqueueJob(ctx, module_finish_job, 0, NULL) < 0)
         abort();
+}
+
+static void module_load_advance(JSContext *ctx, ModuleState *state, ModuleLoad *load)
+{
+    if (JS_IsUndefined(load->context)) {
+        module_load_take_steps(ctx, state, load);
+        return;
+    }
+    JSValue previous = JS_GetAsyncContext(ctx->rt);
+    JS_SetAsyncContext(ctx->rt, js_dup(load->context));
+    load->references++;
+    module_load_take_steps(ctx, state, load);
+    module_load_release(ctx->rt, load);
+    JS_SetAsyncContext(ctx->rt, previous);
 }
 
 static JSValue module_describe_link_error(JSContext *ctx, JSModuleDef *definition)
@@ -3155,6 +3175,7 @@ static ModuleLoad *module_load_create(JSContext *ctx, ModuleState *state, Module
     load->root = root;
     load->is_synchronous = is_synchronous;
     load->resolve[0] = load->resolve[1] = load->error = JS_UNDEFINED;
+    load->context = state->factories ? JS_GetAsyncContext(ctx->rt) : JS_UNDEFINED;
     list_add_tail(&load->link, &state->loads);
     if (module_load_push(ctx, load, root, NULL, false))
         return load;
