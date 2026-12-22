@@ -596,16 +596,23 @@ static void pins_keep_the_memory(void)
     CHECK(out.ptr[1] == 2);
     JSC__JSValue__unpinArrayBuffer(view);
 
-    view = js("globalThis.pinned = new Uint8Array([4, 5]); pinned");
+    releases = 0;
+    uint8_t *moved = malloc(2);
+    memcpy(moved, "\4\5", 2);
+    view = Bun__makeTypedArrayWithBytesNoCopy(ctx, 2, moved, 2, count_release, NULL);
+    give("pinned", view);
     JSC__JSValue__asArrayBuffer(view, ctx, &out);
     CHECK(JSC__JSValue__pinArrayBuffer(view));
     js("globalThis.destination = pinned.buffer.transfer()");
-    CHECK(JSC__JSValue__pinArrayBuffer(js("destination")));
+    LkValue destination = js("destination");
+    CHECK(JSC__JSValue__pinArrayBuffer(destination));
     js("destination = destination.transfer(64), destination = undefined");
     collect();
-    CHECK(out.ptr[1] == 5);
+    CHECK(releases == 0 && out.ptr[1] == 5);
     JSC__JSValue__unpinArrayBuffer(view);
-    CHECK(out.ptr[1] == 5);
+    CHECK(releases == 0 && out.ptr[1] == 5);
+    JSC__JSValue__unpinArrayBuffer(destination);
+    CHECK(releases == 1);
     CHECK(JSC__JSValue__asArrayBuffer(view, ctx, &out) && !out.ptr);
     CHECK(!JSC__JSValue__pinArrayBuffer(view));
     JSC__JSValue__unpinArrayBuffer(view);
@@ -753,6 +760,34 @@ static void json_without_the_memory_for_it(void)
     CHECK(fails_for_lack_of_memory((EncodedSlice){ (const unsigned char *)((uintptr_t)wide | LK_SLICE_UTF16), length }));
     free(narrow);
     free(wide);
+}
+
+static void many_pins_at_once(void)
+{
+    enum { count = 3000 };
+    static LkValue values[count];
+    give("held", js("Array.from({ length: 3000 }, () => new Uint8Array(1))"));
+    for (int i = 0; i < count; i++) {
+        char source[32];
+        snprintf(source, sizeof(source), "held[%d]", i);
+        values[i] = js(source);
+        CHECK(JSC__JSValue__pinArrayBuffer(values[i]));
+    }
+    BufferState *state = buffer_state(rt);
+    size_t before = state->pin_count;
+    CHECK(before >= count);
+    for (int i = 0; i < count; i += 3)
+        JSC__JSValue__unpinArrayBuffer(values[i]);
+    CHECK(state->pin_count == before - 1000);
+    bool all_found = true;
+    for (int i = 0; i < count; i++)
+        all_found &= (buffer_find_pin(state, values[i]) != NULL) == (i % 3 != 0);
+    CHECK(all_found);
+    for (int i = count; i-- > 0;)
+        if (i % 3)
+            JSC__JSValue__unpinArrayBuffer(values[i]);
+    CHECK(state->pin_count == before - count);
+    forget("held");
 }
 
 static void extents_and_borrows(void)
@@ -957,8 +992,12 @@ static void default_allocator_bytes_are_freed(void)
 
 static void shared_memfd(void)
 {
-    int fd = memfd_create("lokma", 0);
-    CHECK(fd >= 0 && write(fd, "0123456789", 10) == 10);
+    FILE *file = tmpfile();
+    CHECK(file != NULL);
+    if (!file)
+        return;
+    int fd = fileno(file);
+    CHECK(write(fd, "0123456789", 10) == 10);
     give("bytes", ArrayBuffer__fromSharedMemfd(fd, ctx, 2, 3, 10, uint8_type));
     CHECK(holds("bytes instanceof Uint8Array && String.fromCharCode(...bytes) === '234'"));
     give("whole", ArrayBuffer__fromSharedMemfd(fd, ctx, 0, 10, 10, 50));
@@ -968,7 +1007,7 @@ static void shared_memfd(void)
     CHECK(ArrayBuffer__fromSharedMemfd(-1, ctx, 0, 1, 1, uint8_type) == LK_EMPTY);
     CHECK(ArrayBuffer__fromSharedMemfd(fd, ctx, 0, (size_t)INT32_MAX + 1, 10, uint8_type) == LK_EMPTY);
     CHECK(!JS_HasException(ctx));
-    close(fd);
+    fclose(file);
     forget("bytes");
     forget("whole");
 }
@@ -1155,6 +1194,7 @@ RUN_TESTS({ "element sizes", element_sizes },
     { "a pin retains only what it saw", a_pin_retains_only_what_it_saw },
     { "shared memory that cannot be allocated", shared_memory_that_cannot_be_allocated },
     { "JSON without the memory for it", json_without_the_memory_for_it },
+    { "many pins at once", many_pins_at_once },
     { "extents and borrows", extents_and_borrows },
     { "arrays for Rust", arrays_for_rust },
     { "memory without a copy", memory_without_a_copy },

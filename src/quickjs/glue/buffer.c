@@ -90,7 +90,7 @@ typedef struct BufferMapping {
 
 typedef struct BufferState {
     BufferPin *pins;
-    size_t pin_length;
+    size_t pin_count;
     size_t pin_capacity;
     struct list_head guards;
     struct list_head natives;
@@ -380,7 +380,7 @@ static void buffer_state_release(JSRuntime *rt, void *opaque)
 {
     BufferState *state = opaque;
     state->released = true;
-    for (size_t i = 0; i < state->pin_length; i++) {
+    for (size_t i = 0; i < state->pin_capacity; i++) {
         LkValue held = state->pins[i].value;
         state->pins[i].value = LK_EMPTY;
         JS_FreeValueRT(rt, lk_decode(held));
@@ -933,12 +933,58 @@ static JSObject *buffer_underlying(LkValue value)
     return view ? view->u.typed_array->buffer : buffer_array_buffer_of(value);
 }
 
+static size_t buffer_pin_home(LkValue value, size_t capacity)
+{
+    return (size_t)(((value >> 3) * 0x9e3779b97f4a7c15ull) >> 32) & (capacity - 1);
+}
+
+static BufferPin *buffer_pin_slot(BufferPin *pins, size_t capacity, LkValue value)
+{
+    size_t i = buffer_pin_home(value, capacity);
+    while (pins[i].value != LK_EMPTY && pins[i].value != value)
+        i = (i + 1) & (capacity - 1);
+    return &pins[i];
+}
+
 static BufferPin *buffer_find_pin(BufferState *state, LkValue value)
 {
-    for (size_t i = state->pin_length; i-- > 0;)
-        if (state->pins[i].value == value)
-            return &state->pins[i];
-    return NULL;
+    if (!state->pin_count)
+        return NULL;
+    BufferPin *pin = buffer_pin_slot(state->pins, state->pin_capacity, value);
+    return pin->value == value ? pin : NULL;
+}
+
+static BufferPin *buffer_add_pin(BufferState *state, LkValue value)
+{
+    if (state->pin_count * 2 >= state->pin_capacity) {
+        size_t capacity = state->pin_capacity ? state->pin_capacity * 2 : 16;
+        BufferPin *pins = buffer_allocate(capacity * sizeof(*pins));
+        for (size_t i = 0; i < state->pin_capacity; i++)
+            if (state->pins[i].value != LK_EMPTY)
+                *buffer_pin_slot(pins, capacity, state->pins[i].value) = state->pins[i];
+        free(state->pins);
+        state->pins = pins;
+        state->pin_capacity = capacity;
+    }
+    BufferPin *pin = buffer_pin_slot(state->pins, state->pin_capacity, value);
+    pin->value = value;
+    state->pin_count++;
+    return pin;
+}
+
+static void buffer_remove_pin(BufferState *state, BufferPin *pin)
+{
+    size_t mask = state->pin_capacity - 1;
+    size_t hole = pin - state->pins;
+    for (size_t i = (hole + 1) & mask; state->pins[i].value != LK_EMPTY; i = (i + 1) & mask) {
+        size_t home = buffer_pin_home(state->pins[i].value, state->pin_capacity);
+        if (((i - home) & mask) >= ((i - hole) & mask)) {
+            state->pins[hole] = state->pins[i];
+            hole = i;
+        }
+    }
+    state->pins[hole] = (BufferPin){ 0 };
+    state->pin_count--;
 }
 
 static BufferGuard *buffer_guard_install(BufferState *state, JSArrayBuffer *storage)
@@ -965,15 +1011,9 @@ bool JSC__JSValue__pinArrayBuffer(LkValue value)
     BufferState *state = buffer_state(lk_thread_runtime->rt);
     BufferPin *pin = buffer_find_pin(state, value);
     if (!pin) {
-        if (state->pin_length == state->pin_capacity) {
-            state->pin_capacity = state->pin_capacity ? state->pin_capacity * 2 : 16;
-            state->pins = realloc(state->pins, state->pin_capacity * sizeof(*state->pins));
-            if (!state->pins)
-                abort();
-        }
-        pin = &state->pins[state->pin_length++];
         BufferGuard *guard = storage->shared ? NULL : buffer_guard_install(state, storage);
-        *pin = (BufferPin){ lk_peek(lk_dup(value)), guard, 0 };
+        pin = buffer_add_pin(state, lk_peek(lk_dup(value)));
+        pin->guard = guard;
     }
     pin->count++;
     if (pin->guard) {
@@ -1001,7 +1041,7 @@ void JSC__JSValue__unpinArrayBuffer(LkValue value)
             buffer_guard_free(guard);
     }
     if (!--pin->count) {
-        *pin = state->pins[--state->pin_length];
+        buffer_remove_pin(state, pin);
         lk_release(runtime, value);
     }
 }
@@ -1291,45 +1331,61 @@ LkValue EncodedSlice__external(const EncodedSlice *slice, JSContext *ctx, void *
     return lk_own(ctx, string);
 }
 
-static JSValue buffer_parse_json(JSContext *ctx, const char *text, size_t length)
+static char *buffer_utf8_of(JSContext *ctx, EncodedSlice slice, size_t limit, size_t *length, bool *too_long)
 {
-    return JS_ParseJSON(ctx, text, length, "<input>");
+    uintptr_t bits = (uintptr_t)slice.ptr;
+    const uint8_t *characters = (const uint8_t *)(bits & LK_SLICE_POINTER);
+    const uint16_t *wide = (const uint16_t *)characters;
+    size_t available = characters ? slice.len : 0;
+    uint16_t *decoded = NULL;
+    size_t units = available;
+    bool valid = false;
+    *too_long = false;
+    if (bits & LK_SLICE_UTF8)
+        units = buffer_decode_utf8(characters, available, NULL, &valid);
+    if (units > limit) {
+        *too_long = true;
+        return NULL;
+    }
+    size_t size = available;
+    if (bits & LK_SLICE_UTF16) {
+        size = utf8_encode_buf16(NULL, 0, wide, available);
+    } else if (!(bits & LK_SLICE_UTF8)) {
+        size = utf8_encode_buf8(NULL, 0, characters, available);
+    } else if (!valid) {
+        decoded = js_malloc_rt(JS_GetRuntime(ctx), units * sizeof(*decoded));
+        if (!decoded)
+            return NULL;
+        buffer_decode_utf8(characters, available, decoded, &valid);
+        wide = decoded;
+        size = utf8_encode_buf16(NULL, 0, wide, units);
+        valid = false;
+    }
+    char *text = js_malloc_rt(JS_GetRuntime(ctx), size + 1);
+    if (text) {
+        if (bits & LK_SLICE_UTF16 || decoded)
+            utf8_encode_buf16(text, size + 1, wide, units);
+        else if (!valid)
+            utf8_encode_buf8(text, size + 1, characters, available);
+        else if (size)
+            memcpy(text, characters, size);
+        text[size] = 0;
+        *length = size;
+    }
+    js_free(ctx, decoded);
+    return text;
 }
 
 LkValue EncodedSlice__toJSONObject(const EncodedSlice *slice, JSContext *ctx)
 {
-    uintptr_t bits = (uintptr_t)slice->ptr;
-    const uint8_t *characters = (const uint8_t *)(bits & LK_SLICE_POINTER);
-    size_t limit = buffer_string_limit();
-    bool direct = slice->len && characters && slice->len <= limit && !(bits & LK_SLICE_UTF16);
-    if (direct) {
-        if (bits & LK_SLICE_UTF8)
-            buffer_decode_utf8(characters, slice->len, NULL, &direct);
-        else
-            direct = buffer_is_ascii(characters, slice->len);
-    }
-    if (direct) {
-        char *text = js_malloc_rt(JS_GetRuntime(ctx), slice->len + 1);
-        if (!text)
-            return lk_own(ctx, buffer_throw_allocation_failed(ctx));
-        memcpy(text, characters, slice->len);
-        text[slice->len] = 0;
-        JSValue result = buffer_parse_json(ctx, text, slice->len);
-        js_free(ctx, text);
-        return lk_own(ctx, result);
-    }
+    size_t length;
     bool too_long;
-    JSValue string = buffer_string_of(ctx, *slice, limit, &too_long);
+    char *text = buffer_utf8_of(ctx, *slice, buffer_string_limit(), &length, &too_long);
     if (too_long)
         return lk_own(ctx, buffer_throw_coded(ctx, false, "ERR_STRING_TOO_LONG", "Cannot parse a JSON string longer than 2147483647 characters"));
-    size_t length = 0;
-    const char *text = JS_IsException(string) ? NULL : JS_ToCStringLen(ctx, &length, string);
-    JS_FreeValue(ctx, string);
-    if (!text) {
-        JS_FreeValue(ctx, JS_GetException(ctx));
+    if (!text)
         return lk_own(ctx, buffer_throw_allocation_failed(ctx));
-    }
-    JSValue result = buffer_parse_json(ctx, text, length);
-    JS_FreeCString(ctx, text);
+    JSValue result = JS_ParseJSON(ctx, text, length, "<input>");
+    js_free(ctx, text);
     return lk_own(ctx, result);
 }
