@@ -202,12 +202,22 @@ static LkValue setJSLevel(JSContext *realm, LkCallFrame *frame)
     return LK_UNDEFINED;
 }
 
+static LkValue bindgen_Table_jsWidth(JSContext *realm, LkCallFrame *frame)
+{
+    return frame->this_value;
+}
+
+static LkValue bindgen_Table_setJSWidth(JSContext *realm, LkCallFrame *frame)
+{
+    return LK_UNDEFINED;
+}
+
 #include "table.h"
 
 static void a_property_table_in_c(void)
 {
     const LkLazyProperty *row = everyKindOfRow;
-    CHECK(countof(everyKindOfRow) == 6);
+    CHECK(countof(everyKindOfRow) == 7);
     CHECK(row[0].kind == LK_LAZY_FUNCTION && row[0].function == bindgen_BindgenTest_jsIncrement && row[0].length == 1);
     CHECK(row[0].flags == (JS_PROP_WRITABLE | JS_PROP_ENUMERABLE));
     CHECK(row[1].kind == LK_LAZY_BUILTIN_FUNCTION && !strcmp(row[1].text, "builtin") && row[1].flags == JS_PROP_C_W_E);
@@ -217,6 +227,7 @@ static void a_property_table_in_c(void)
     CHECK(row[4].kind == LK_LAZY_ACCESSOR && row[4].accessor.get == jsLevel && row[4].accessor.set == setJSLevel);
     CHECK((row[4].flags & (JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE)) == JS_PROP_ENUMERABLE);
     CHECK(row[5].kind == LK_LAZY_ACCESSOR && row[5].accessor.get == jsLevel && !row[5].accessor.set);
+    CHECK(row[6].kind == LK_LAZY_ACCESSOR && row[6].accessor.get == bindgen_Table_jsWidth && row[6].accessor.set == bindgen_Table_setJSWidth);
 }
 
 static LkValue make_token(JSContext *realm, uint32_t id)

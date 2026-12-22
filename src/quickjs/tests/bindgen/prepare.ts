@@ -61,6 +61,7 @@ const table = `@begin everyKindOfRow
   seven       7                                                                ReadOnly|DontDelete|ConstantInteger
   level       jsLevel                                                          DontDelete|CustomAccessor
   depth       jsLevel                                                          ReadOnly|CustomAccessor
+  width       Bun::Bindgen::Generated::Table::jsWidth                          DontDelete|CustomAccessor
 @end`;
 writeFileSync(path.join(output, "table.h"), createHashTables(table, process.platform, "quickjs"));
 

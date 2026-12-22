@@ -124,9 +124,8 @@ function readLazyRow(table: string, line: string): Row {
   }
   if (has("PropertyCallback")) return row("VALUE", `.value = ${cNameOf(value)}`);
   if (has("CustomAccessor")) {
-    const getter = cNameOf(value);
-    const setter = has("ReadOnly") ? "NULL" : setterOf(table, getter);
-    return row("ACCESSOR", `.accessor = { ${getter}, ${setter} }`);
+    const setter = has("ReadOnly") ? "NULL" : cNameOf(setterOf(table, value));
+    return row("ACCESSOR", `.accessor = { ${cNameOf(value)}, ${setter} }`);
   }
   throw new BuildError(`${table}: ${key} is what only a GlobalObject in C++ has`);
 }
