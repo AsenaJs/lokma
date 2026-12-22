@@ -948,6 +948,12 @@ static void no_error_belongs_to_a_graph_that_nobody_made(void)
     js("setContext(undefined)");
 }
 
+static LkValue graph_of_context(JSContext *realm, LkValue async_context, LkValue *entered_with)
+{
+    give("candidate", async_context);
+    return holds("candidate === 'of a graph'") ? async_context : LK_EMPTY;
+}
+
 static void asks_the_module_graph(void)
 {
     static const LkModuleGraphHooks hooks = {
@@ -959,6 +965,7 @@ static void asks_the_module_graph(void)
         .entered = graph_entered,
         .handle_uncaught_exception = graph_takes_exception,
         .handle_unhandled_rejection = graph_takes_rejection,
+        .of_context = graph_of_context,
     };
     lk_promise_set_module_graph_hooks(rt, &hooks);
     CHECK(Bun__ModuleGraph__handleUncaughtException(ctx, LK_TRUE) && !Bun__ModuleGraph__handleUncaughtException(ctx, LK_NULL));
@@ -993,7 +1000,14 @@ static void asks_the_module_graph(void)
     CHECK(noted("unhandled:mine/stores/owner"));
     lk_drop_async_context_at_event_loop(ctx);
     CHECK(holds("getContext() === 'loop'"));
+    js("globalThis.kept = onUncaught; onUncaught = () => note('uncaught in ' + getContext()); setContext('of a graph')");
+    lk_queue_microtask(ctx, js("(() => { throw 1 })"), 0, NULL);
+    js("setContext('another')");
+    lk_queue_microtask(ctx, js("(() => { throw 2 })"), 0, NULL);
     js("setContext(undefined)");
+    lk_run_jobs(rt);
+    CHECK(noted("uncaught in of a graph uncaught in undefined"));
+    js("onUncaught = kept");
     graph = LK_EMPTY;
     lk_promise_set_module_graph_hooks(rt, NULL);
 }

@@ -743,6 +743,8 @@ JSContext *lk_context_create(JSRuntime *rt, void *bun_vm)
     return ctx;
 }
 
+/// The engine notes per context whether `Array.prototype` and `Object.prototype` have no indexed properties, and only in
+/// the context that adds one. With shared prototypes neither context can rely on that from here on.
 static JSContext *lk_context_copy(JSContext *host, JSValueConst scope)
 {
     JSRuntime *rt = host->rt;
@@ -763,7 +765,7 @@ static JSContext *lk_context_copy(JSContext *host, JSValueConst scope)
         ctx->class_proto[i] = js_dup(host->class_proto[i]);
     for (int i = 0; i < JS_NATIVE_ERROR_COUNT; i++)
         ctx->native_error_proto[i] = js_dup(host->native_error_proto[i]);
-    ctx->std_array_prototype = host->std_array_prototype;
+    host->std_array_prototype = ctx->std_array_prototype = false;
     ctx->array_shape = host->array_shape ? js_dup_shape(host->array_shape) : NULL;
     ctx->arguments_shape = host->arguments_shape ? js_dup_shape(host->arguments_shape) : NULL;
     ctx->mapped_arguments_shape = host->mapped_arguments_shape ? js_dup_shape(host->mapped_arguments_shape) : NULL;
@@ -780,7 +782,6 @@ static JSContext *lk_context_copy(JSContext *host, JSValueConst scope)
     ctx->error_stack_trace_limit = js_dup(host->error_stack_trace_limit);
     ctx->iterator_ctor = js_dup(host->iterator_ctor);
     ctx->iterator_ctor_getset = js_dup(host->iterator_ctor_getset);
-    ctx->iterator_proto = js_dup(host->iterator_proto);
     ctx->async_iterator_proto = js_dup(host->async_iterator_proto);
     ctx->array_proto_values = js_dup(host->array_proto_values);
     ctx->throw_type_error = js_dup(host->throw_type_error);

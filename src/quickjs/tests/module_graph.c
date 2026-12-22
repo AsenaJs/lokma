@@ -50,6 +50,11 @@ void lk_module_mock_clear(JSContext *realm)
     mocks_cleared++;
 }
 
+LkValue lk_exception_value(LkValue value)
+{
+    return value;
+}
+
 void Bun__reportError(JSContext *realm, LkValue error)
 {
     give("reportedError", error);
@@ -172,6 +177,10 @@ static void each_graph_has_its_modules(void)
     start("/app/dep.mjs");
     jobs();
     CHECK(holds("ns.count === 0 && loads === 3"));
+    file("/app/top.mjs", ESM, "export default ModuleGraph.current");
+    js("load(a, '/app/top.mjs')");
+    jobs();
+    CHECK(holds("loaded.default === a"));
     js("load(a, '/app/nothing.mjs')");
     jobs();
     CHECK(holds("failed !== undefined && loaded === undefined"));
@@ -192,6 +201,16 @@ static void globals_are_variables_of_the_graph(void)
     jobs();
     CHECK(holds("loaded.default.seen.join() === 'three,string'"));
     js("make({ globals: Object.defineProperty({}, 'hidden', { value: 1, enumerable: false }) }).run(() => 1)");
+}
+
+static void shared_prototypes_stay_observed(void)
+{
+    graphs();
+    file("/app/proto.cjs", CJS, "Object.defineProperty(Array.prototype, 0, { set(value) { globalThis.hit = value }, get() { return 'from the graph' }, configurable: true })");
+    js("globalThis.hit = 0; load(make(), '/app/proto.cjs')");
+    jobs();
+    CHECK(holds("(list => (list.push(7), hit === 7 && list[0] === 'from the graph'))([])"));
+    CHECK(holds("delete Array.prototype[0]"));
 }
 
 static void run_enters_the_graph(void)
@@ -337,6 +356,7 @@ RUN_TESTS({ "has the shape of a class", has_the_shape_of_a_class },
     { "checks its arguments", checks_its_arguments },
     { "each graph has its modules", each_graph_has_its_modules },
     { "globals are variables of the graph", globals_are_variables_of_the_graph },
+    { "shared prototypes stay observed", shared_prototypes_stay_observed },
     { "run enters the graph", run_enters_the_graph },
     { "what native code enters stays for a checkpoint", what_native_code_enters_stays_for_a_checkpoint },
     { "frames of graphs are left out", frames_of_graphs_are_left_out },

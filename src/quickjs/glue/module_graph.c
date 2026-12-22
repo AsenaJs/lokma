@@ -324,9 +324,9 @@ static void module_graph_leave(JSContext *ctx, JSValue previous)
 static JSValue module_graph_enter_own(JSContext *ctx)
 {
     JSValue graph = js_dup(module_graph_state_of(ctx)->self);
-    JSValue previous = module_graph_enter(ctx, graph);
+    JSValue previous = module_graph_make_current(ctx, graph);
     JS_FreeValue(ctx, graph);
-    return previous;
+    return JS_IsException(previous) ? JS_UNINITIALIZED : previous;
 }
 
 /// A graph that was given no `onError` is part of the program of the graph whose script made it.
@@ -348,7 +348,7 @@ static bool module_graph_deliver(JSContext *ctx, JSValueConst graph, LkValue err
     JSValue on_error = js_dup(native->on_error);
     JSValue maker = js_dup(native->maker);
     JSValue previous = module_graph_make_current(realm, maker);
-    JSValue arguments[] = { js_dup(lk_decode(error)), JS_NewString(realm, kind) };
+    JSValue arguments[] = { js_dup(lk_decode(lk_exception_value(error))), JS_NewString(realm, kind) };
     JSValue result = JS_Call(realm, on_error, JS_UNDEFINED, 2, vc(arguments));
     if (JS_IsException(result) && !JS_IsUncatchableError(JS_GetRuntime(realm)->current_exception)) {
         LkRuntime *runtime = lk_runtime(realm);
@@ -657,7 +657,7 @@ static JSValue module_graph_dispose_host(JSContext *ctx, JSValueConst this_value
     return JS_HasException(ctx) ? JS_EXCEPTION : JS_UNDEFINED;
 }
 
-static JSValue module_graph_current_getter(JSContext *ctx, JSValueConst this_value)
+static JSValue module_graph_current_getter(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     return js_dup(module_graph_current(ctx, NULL));
 }
@@ -715,9 +715,16 @@ static const JSCFunctionListEntry module_graph_prototype_properties[] = {
     JS_CFUNC_DEF2("run", 1, module_graph_run, JS_PROP_C_W_E),
 };
 
-static const JSCFunctionListEntry module_graph_constructor_properties[] = {
-    JS_CGETSET_DEF2("current", module_graph_current_getter, NULL, JS_PROP_CONFIGURABLE),
-};
+static bool module_graph_define_current(JSContext *ctx, JSValueConst constructor)
+{
+    JSValue getter = JS_NewCFunction(ctx, module_graph_current_getter, "current", 0);
+    if (JS_IsException(getter))
+        return false;
+    JSAtom name = JS_NewAtom(ctx, "current");
+    bool is_defined = JS_DefinePropertyGetSet(ctx, constructor, name, getter, JS_UNDEFINED, JS_PROP_CONFIGURABLE) >= 0;
+    JS_FreeAtom(ctx, name);
+    return is_defined;
+}
 
 static bool module_graph_define_class(JSContext *ctx, ModuleGraphRealm *realm)
 {
@@ -725,7 +732,7 @@ static bool module_graph_define_class(JSContext *ctx, ModuleGraphRealm *realm)
     JSValue constructor = JS_NewCFunction2(ctx, (JSCFunction *)module_graph_construct, "ModuleGraph", 1, JS_CFUNC_constructor_or_func, 0);
     bool is_made = !JS_IsException(prototype) && !JS_IsException(constructor)
         && JS_SetPropertyFunctionList(ctx, prototype, module_graph_prototype_properties, countof(module_graph_prototype_properties)) >= 0
-        && JS_SetPropertyFunctionList(ctx, constructor, module_graph_constructor_properties, countof(module_graph_constructor_properties)) >= 0
+        && module_graph_define_current(ctx, constructor)
         && JS_DefinePropertyValueStr(ctx, prototype, "constructor", js_dup(constructor), JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE) >= 0
         && JS_DefinePropertyValueStr(ctx, constructor, "prototype", js_dup(prototype), 0) >= 0;
     JSValue dispose = is_made ? JS_GetPropertyStr(ctx, prototype, "dispose") : JS_EXCEPTION;

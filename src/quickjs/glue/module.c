@@ -1948,6 +1948,11 @@ static JSValue module_enter_file(JSContext *ctx, ModuleState *state)
     JSValue left = state->values[MODULE_FILE_CONTEXT];
     state->values[MODULE_FILE_CONTEXT] = JS_UNDEFINED;
     JS_SetAsyncContext(ctx->rt, left);
+    if (state->enter_graph) {
+        JSValue outer = state->enter_graph(ctx);
+        if (!JS_IsUninitialized(outer))
+            JS_FreeValue(ctx, outer);
+    }
     return previous;
 }
 
