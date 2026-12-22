@@ -830,6 +830,12 @@ LkValue JSC__JSCellButterfly__tryCreate(JSContext *ctx, uint32_t count)
     return lk_own(ctx, slots);
 }
 
+bool lk_is_cell_butterfly(LkValue value)
+{
+    return lk_is_heap(value) && (value & LK_KIND_MASK) == LK_KIND_OBJECT
+        && collections_object(value)->class_id == collections_state(lk_thread_runtime->rt)->slots_class;
+}
+
 uint32_t JSC__JSCellButterfly__length(LkValue slots)
 {
     return ((CollectionsSlots *)collections_object(slots)->u.opaque)->length;
@@ -885,6 +891,13 @@ void JSC__JSMap__set(LkValue map, JSContext *ctx, LkValue key, LkValue value)
     collections_set(ctx, map, key, value);
 }
 
+bool JSC__JSMap__has(LkValue map, JSContext *ctx, LkValue key)
+{
+    JSValueConst argument = lk_decode(key);
+    JSValue found = js_map_has(ctx, lk_decode(map), 1, &argument, 0);
+    return !JS_IsException(found) && JS_VALUE_GET_BOOL(found);
+}
+
 bool JSC__JSMap__remove(LkValue map, JSContext *ctx, LkValue key)
 {
     JSValueConst argument = lk_decode(key);
@@ -900,6 +913,11 @@ void JSC__JSMap__clear(LkValue map, JSContext *ctx)
 uint32_t JSC__JSMap__size(LkValue map)
 {
     return collections_object(map)->u.map_state->record_count;
+}
+
+uint32_t JSC__JSSet__size(LkValue set)
+{
+    return collections_object(set)->u.map_state->record_count;
 }
 
 bool JSC__JSMap__addAll(LkValue map, JSContext *ctx, const CollectionsValues *entries)

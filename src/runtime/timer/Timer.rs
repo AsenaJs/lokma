@@ -327,16 +327,6 @@ pub(crate) fn fake_set_immediate_export(
     ))
 }
 
-// HOST_EXPORT(Bun__Timer__sleep, c)
-pub(crate) fn sleep_export(
-    global: &JSGlobalObject,
-    promise: JSValue,
-    countdown: JSValue,
-) -> JsResult<JSValue> {
-    let context = global.bun_vm().context_of_caller();
-    All::sleep(&global.js_thread(context), promise, countdown)
-}
-
 // HOST_EXPORT(Bun__Timer__setTimeout, c)
 pub(crate) fn set_timeout_export(
     global: &JSGlobalObject,
@@ -470,7 +460,6 @@ pub(crate) fn fake_timers_run_step_export(global: &JSGlobalObject, id: u32) {
     })
 }
 
-// HOST_EXPORT(Bun__readHRTime, c)
 pub(crate) fn read_hrtime_export(vm: &VirtualMachine) -> u64 {
     let fake = crate::jsc_hooks::timer_all_of(vm).fake_timers.hrtime();
     fake.unwrap_or_else(|| vm.origin_timer.elapsed().as_nanos() as u64)

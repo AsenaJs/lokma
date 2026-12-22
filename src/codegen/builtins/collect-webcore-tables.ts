@@ -522,11 +522,8 @@ function findSymbolsOfOtherTables(bunRoot: string, written: readonly SourcedDecl
 export const tablesReadByNobody: readonly string[] = [
   "ImportMetaObjectBakePrototypeValues", // ImportMetaObject.cpp
   "ImportMetaObjectPrototypeValues", // ImportMetaObject.cpp
-  "JSBigIntStatsPrototypeTableValues", // NodeFSStatBinding.cpp
   "JSBundlerPluginHashTable", // JSBundlerPlugin.cpp
-  "JSConnectionsListPrototypeTableValues", // node/http/JSConnectionsListPrototype.cpp
   "JSDatabaseSyncPrototypeTableValues", // sqlite/NodeSqlite.cpp
-  "JSDirentPrototypeTableValues", // NodeDirent.cpp
   "JSHashPrototypeTableValues", // node/crypto/JSHash.cpp
   "JSHmacPrototypeTableValues", // node/crypto/JSHmac.cpp
   "JSModuleGraphPrototypeTableValues", // ModuleGraph.cpp
@@ -537,7 +534,6 @@ export const tablesReadByNobody: readonly string[] = [
   "JSSQLStatementPrototypeTableValues", // sqlite/JSSQLStatement.cpp
   "JSStatementSyncIteratorPrototypeTableValues", // sqlite/NodeSqlite.cpp
   "JSStatementSyncPrototypeTableValues", // sqlite/NodeSqlite.cpp
-  "JSStatsPrototypeTableValues", // NodeFSStatBinding.cpp
   "JSWasmStreamingCompilerPrototypeTableValues", // webcore/JSWasmStreamingCompiler.cpp
   "JSX509CertificatePrototypeTableValues", // JSX509CertificatePrototype.cpp
   "NodeVMModulePrototypeTableValues", // NodeVMModule.cpp

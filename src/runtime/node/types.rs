@@ -1575,59 +1575,6 @@ pub(crate) struct Dirent {
 
 pub(crate) type DirentKind = bun_sys::FileKind;
 
-// Externs stay in this crate per PORTING.md §FFI: "If your file has externs
-// and isn't already *_sys, leave them in place".
-// `&JSGlobalObject` / `&mut bun_core::String` are ABI-identical to non-null
-// pointers; `Option<&mut *mut JSString>` uses the niche-optimization layout
-// (`*mut *mut JSString`), so the validity proof lives in the type signature.
-unsafe extern "C" {
-    safe fn Bun__JSDirentObjectConstructor(global: &JSGlobalObject) -> JSValue;
-    safe fn Bun__Dirent__toJS(
-        global: &JSGlobalObject,
-        kind: i32,
-        name: bun_core::String,
-        path: bun_core::String,
-        cached_previous_path_jsvalue: Option<&mut *mut jsc::JSString>,
-    ) -> JSValue;
-}
-
-impl Dirent {
-    pub(crate) fn get_constructor(global: &JSGlobalObject) -> JSValue {
-        Bun__JSDirentObjectConstructor(global)
-    }
-
-    pub(crate) fn into_js(
-        self,
-        global_object: &JSGlobalObject,
-        cached_previous_path_jsvalue: Option<&mut *mut jsc::JSString>,
-    ) -> JsResult<JSValue> {
-        use bun_errno::uv::{
-            UV_DIRENT_BLOCK, UV_DIRENT_CHAR, UV_DIRENT_DIR, UV_DIRENT_FIFO, UV_DIRENT_FILE,
-            UV_DIRENT_LINK, UV_DIRENT_SOCKET, UV_DIRENT_UNKNOWN,
-        };
-        let kind_int: i32 = match self.kind {
-            DirentKind::File => UV_DIRENT_FILE,
-            DirentKind::BlockDevice => UV_DIRENT_BLOCK,
-            DirentKind::CharacterDevice => UV_DIRENT_CHAR,
-            DirentKind::Directory => UV_DIRENT_DIR,
-            // event_port is deliberate there.
-            DirentKind::EventPort | DirentKind::NamedPipe => UV_DIRENT_FIFO,
-            DirentKind::UnixDomainSocket => UV_DIRENT_SOCKET,
-            DirentKind::SymLink => UV_DIRENT_LINK,
-            DirentKind::Whiteout | DirentKind::Door | DirentKind::Unknown => UV_DIRENT_UNKNOWN,
-        };
-        bun_jsc::from_js_host_call(global_object, || {
-            Bun__Dirent__toJS(
-                global_object,
-                kind_int,
-                self.name,
-                self.path,
-                cached_previous_path_jsvalue,
-            )
-        })
-    }
-}
-
 // ──────────────────────────────────────────────────────────────────────────
 
 pub(crate) enum PathOrBlob {

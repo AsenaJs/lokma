@@ -170,6 +170,12 @@ extern "C" JSC::EncodedJSValue AsyncContextFrame__callbackOf(JSC::EncodedJSValue
     return stored;
 }
 
+extern "C" JSC::EncodedJSValue AsyncContextFrame__contextOf(JSC::EncodedJSValue stored)
+{
+    auto* wrapper = dynamicDowncast<AsyncContextFrame>(JSValue::decode(stored));
+    return JSValue::encode(wrapper ? wrapper->context.get() : jsUndefined());
+}
+
 extern "C" bool AsyncContextFrame__isOfStoppedGraph(JSGlobalObject* globalObject, JSC::EncodedJSValue stored)
 {
     auto* wrapper = dynamicDowncast<AsyncContextFrame>(JSValue::decode(stored));

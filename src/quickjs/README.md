@@ -100,6 +100,22 @@ Generated Rust finds the native part and the fields of an object by their offset
 
 Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
 
+## Plugins of the bundler
+
+`glue/bundler_plugin.c` is the native side of src/js/builtins/BundlerPlugin.ts, for `Bun.build()`, `Bun.serve()` and Bake.
+
+- The bundle threads run the filters. A filter is compiled again by `regexp.c`, without anything of the engine, and the lists are not changed any more after `JSBundlerPlugin__freezeFilters`, so there is no lock. These functions must not touch a reference count.
+- A request gets a number and is answered once: by the plugin, with the error that it threw, or as cancelled.
+- `lk_napi_external_value` of the unit napi reads the pointers of `onBeforeParse`.
+
+## Equality, matchers and snapshots
+
+`glue/test_runner.c` has what `bun:test` asks of the engine: deep equality, `toMatchObject`, the built-in matchers, the walk over the properties of a snapshot. `Bun.deepEquals`, `Bun.deepMatch` and `assert.deepStrictEqual` are the same comparison with other rules, so `functionBunDeepEquals`, `functionBunDeepMatch`, `JSC__JSValue__strictDeepEquals` and `Bun__deepEqualsNodeStrict` are there too.
+
+- An answer below zero means that an exception is pending. A comparison that threw is never "different".
+- Two objects whose shapes list only data properties are compared by those alone. As soon as one has an accessor, an index or a property that is made late, the enumerable names of the prototypes count as well. This is what JavaScriptCore does, and tests depend on it.
+- The values that are compared are collected first, because comparing runs code of the program.
+- `lk_mock_is_state` (unit `test-mock`) and `lk_crypto_keys_equal` (unit `crypto-key`) are asked about objects whose content is no property.
 ## Structured clone
 
 `src/jsc/webcore/structured_clone/` is the same code for both engines: it writes the same bytes and asks the engine through the functions of the units.
@@ -108,6 +124,16 @@ Promises that native code makes have no resolving functions. While one is pendin
 - A string is told from others by its handle. The characters that Rust gets are a copy whose address the next string can have.
 - Each loop over members has a scope per item. What is needed longer is in a `MarkedList`, and the result of a read leaves through the scope of `Deserializer::run`.
 - There is no `WebAssembly`, so its attachments do not exist under `cfg(bun_engine_quickjs)`.
+
+## Plugins
+
+`glue/plugins.c` keeps what `Bun.plugin()` registers: the state of a realm, which does not exist before the first plugin. `plugins.h` is what other units call.
+
+- The loader asks `lk_plugin_load` for every module that is no builtin. The resolver asks `Bun__runOnResolvePlugins` and `Bun__resolveVirtualModule`.
+- A hook holds the compiled program of its filter, not the `RegExp` object. So `lastIndex`, `compile()` and an overwritten `exec` change nothing.
+- An `onLoad()` callback may give a promise. The import then gets a promise of ours, which asks the callbacks that are left if that one gives nothing.
+- `lk_plugins_resolve_statement` tells `onResolve()` whether an `import` statement or `import()` asks. The loader sets it around the resolver.
+- `build.module()` for a loaded name evicts the importers only in `bun test`, as in Bun.
 
 ## Tests
 

@@ -97,6 +97,9 @@ pub(crate) use server_web_socket::ServerWebSocket;
 pub(crate) mod node_http_response;
 pub(crate) use node_http_response::NodeHTTPResponse;
 
+pub(crate) mod node_http_server_socket;
+pub(crate) use node_http_server_socket::NodeHTTPServerSocket;
+
 #[path = "RequestContext.rs"]
 pub(crate) mod request_context;
 pub(crate) use request_context::RequestContext as NewRequestContext;
@@ -241,13 +244,6 @@ pub(crate) struct NewServer<const SSL: bool> {
     // `Deref` while keeping the struct `'static` (process-lifetime VM).
     pub(crate) vm: bun_ptr::BackRef<jsc::VirtualMachine>,
     global_this: jsc::GlobalRef,
-    /// Packed tagged-pointer wire-format `AnyServer` for this
-    /// server (`u49` heap addr | `u15` variant tag), computed once in
-    /// [`Self::init`]. The C++ `node:http` request path needs it on every
-    /// request to reconstruct `AnyServer`; it's a pure function of the (stable)
-    /// heap address and the const variant tag, so cache it rather than
-    /// recompute `AnyServer::from(self).to_packed()` in the per-request prologue.
-    pub(crate) any_server_packed: usize,
     /// Lazily-filled cache of the interned JS method-name string per HTTP
     /// method token. The `node:http` request prologue reads this so each request
     /// after the first for a given method skips the FFI hop into
@@ -701,7 +697,7 @@ impl<const SSL: bool> NewServer<SSL> {
     }
 
     /// Invoke the JS-side
-    /// `node:http` request handler (`NodeHTTPServer__onRequest_{http,https}`),
+    /// `node:http` request handler (`NodeHTTPServerSocket::dispatch_request`),
     /// then drive the returned promise / [`NodeHTTPResponse`] through the
     /// completion / abort / error paths.
     pub(crate) fn on_node_http_request(
@@ -748,33 +744,18 @@ impl<const SSL: bool> NewServer<SSL> {
             None => JSValue::UNDEFINED,
         };
         let callback = self.config.get().on_node_http_request;
-        // C++ forwards `any_server` to `NodeHTTPResponse::create`, which
-        // unpacks it via `any_server_from_packed` (bits 49..64 = variant tag);
-        // a raw `*mut Self` would zero those bits and trip the dispatch
-        // `unreachable!`, so the packed tagged-pointer wire format is needed.
-        // Computed once in `init()` (stable heap address) — just load it.
-        let any_server_packed = self.any_server_packed;
-
         let mut node_http_response = None;
-
-        let on_request_ffi = if SSL {
-            ffi::NodeHTTPServer__onRequest_https
-        } else {
-            ffi::NodeHTTPServer__onRequest_http
-        };
-        // SAFETY: `resp` belongs to this node:http server, and `on_request_ffi` matches its `SSL` flag.
-        // `callback` is an object: `set_routes` only routes here when `on_node_http_request` is set.
-        let result: JSValue = bun_jsc::host_fn::from_js_host_call(global, || unsafe {
-            on_request_ffi(
-                any_server_packed,
-                global,
-                callback,
-                method_string,
-                req,
-                std::ptr::from_ref(resp).cast_mut().cast(),
-                &mut node_http_response,
-            )
-        })
+        let response: uws::AnyResponse<'_> = resp.into();
+        let connection = unsafe { response.as_node_http() }.expect("node:http has no HTTP/2");
+        let result: JSValue = NodeHTTPServerSocket::dispatch_request(
+            global,
+            self.as_any_server(),
+            callback,
+            method_string,
+            req,
+            connection,
+            &mut node_http_response,
+        )
         .unwrap_or_else(|err| global.take_exception(err));
 
         let Some(nhr) = node_http_response else {
@@ -1292,13 +1273,12 @@ impl<const SSL: bool> NewServer<SSL> {
     ) -> JsResult<bun_ptr::AliasableBox<Self>> {
         let base_url = config.base_url_string_for_joining(None);
 
-        let mut owner = bun_ptr::AliasableBox::new(Self {
+        let owner = bun_ptr::AliasableBox::new(Self {
             ref_count: bun_ptr::RefCount::init(),
             open_ref: Cell::new(None),
             development: config.development,
             global_this: global.into(),
             // Set below, once the server has its final (stable) heap address.
-            any_server_packed: 0,
             method_name_cache: [const { core::cell::Cell::new(JSValue::ZERO) }; N_HTTP_METHODS],
             config: JsCell::new(core::mem::take(config)),
             base_url_string_for_joining: JsCell::new(base_url),
@@ -1330,12 +1310,6 @@ impl<const SSL: bool> NewServer<SSL> {
             ws_package_handler: OnceCell::new(),
             _pin: core::marker::PhantomPinned,
         });
-
-        // The packed `AnyServer` is a pure function of the (now-stable) heap
-        // address and the const variant tag; cache it so the per-request
-        // `node:http` prologue is a plain field load instead of a tag match +
-        // `TaggedPtr::init`.
-        owner.any_server_packed = AnyServer::from(owner.as_ptr().cast_const()).to_packed() as usize;
 
         // The bake options (`root`, and the arena the transpilers live in) are in
         // `owner.config.bake` for the server's lifetime. Initialise
@@ -1711,7 +1685,7 @@ impl<const SSL: bool> NewServer<SSL> {
         if self.config.get().is_node_http_server {
             // SAFETY: `is_node_http_server` never changes, so the first call happens before the app listens, and
             // `attach_http2` attaches no HTTP/2 app to a node:http server.
-            unsafe { ffi::NodeHTTP_assignOnNodeJSCompat(SSL, h1_app.as_ptr()) };
+            unsafe { h1_app.enable_node_http(uws_sys::node_http::hooks::<NodeHTTPServerSocket>()) };
         }
 
         route_list_value
@@ -2271,44 +2245,6 @@ impl Drop for RequestPools {
     }
 }
 
-// ─── FFI ─────────────────────────────────────────────────────────────────────
-mod ffi {
-    use super::*;
-    // `node_response_ptr` is an out-param: C++ writes back the
-    // Rust-allocated pointer (via `NodeHTTPResponse__createForJS`) without ever
-    // dereferencing the struct itself. The ctypes lint fires because the struct
-    // has Rust-layout fields (Vec, Cell, …); irrelevant for an opaque handle.
-    #[allow(improper_ctypes)]
-    unsafe extern "C" {
-        pub(super) fn NodeHTTP_assignOnNodeJSCompat(ssl: bool, app: *mut c_void);
-
-        /// `src/jsc/bindings/NodeHTTP.cpp` — constructs the JS
-        /// `IncomingMessage`/`ServerResponse` pair, allocates a
-        /// [`NodeHTTPResponse`] (returned via `node_response_ptr` with one ref
-        /// taken), and invokes `callback(req, res)`. The plain-HTTP and HTTPS
-        /// monomorphizations differ only in the `Response<SSL>` opaque type.
-        pub(super) fn NodeHTTPServer__onRequest_http(
-            any_server: usize,
-            global: &jsc::JSGlobalObject,
-            callback: jsc::JSValue,
-            method_string: jsc::JSValue,
-            request: &uws_sys::Request,
-            response: *mut c_void, // *uws.NewApp(false).Response
-            node_response_ptr: &mut Option<bun_ptr::RefPtr<NodeHTTPResponse>>,
-        ) -> jsc::JSValue;
-
-        pub(super) fn NodeHTTPServer__onRequest_https(
-            any_server: usize,
-            global: &jsc::JSGlobalObject,
-            callback: jsc::JSValue,
-            method_string: jsc::JSValue,
-            request: &uws_sys::Request,
-            response: *mut c_void, // *uws.NewApp(true).Response
-            node_response_ptr: &mut Option<bun_ptr::RefPtr<NodeHTTPResponse>>,
-        ) -> jsc::JSValue;
-    }
-}
-
 /// Servers with the same options share a context, unless it reads files. `None` leaves BoringSSL's error queued for `throw_ssl_error_if_necessary`.
 fn create_ssl_ctx(
     options: &uws_sys::BunSocketContextOptions,
@@ -2437,20 +2373,6 @@ impl AnyServer {
             tag,
             ptr: server.cast::<()>().cast_mut(),
         }
-    }
-
-    /// Re-pack into the tagged-pointer wire format
-    /// (`u49` ptr | `u15` tag) for the C++ FFI boundary. Inverse of
-    /// [`NodeHTTPResponse::any_server_from_packed`]. Tag values are
-    /// `1024 - index` in declaration order
-    /// (HTTP, HTTPS).
-    pub(crate) fn to_packed(self) -> u64 {
-        let tag: u16 = match self.tag {
-            AnyServerTag::HTTPServer => 1024,
-            AnyServerTag::HTTPSServer => 1023,
-        };
-        // `TaggedPtr::to()` bit-casts the full packed word through `*mut c_void`.
-        bun_ptr::TaggedPtr::init(self.ptr, tag).to() as u64
     }
 
     /// Shared borrow of the process-static VM. Routes through

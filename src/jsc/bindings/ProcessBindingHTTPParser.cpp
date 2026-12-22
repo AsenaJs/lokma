@@ -1,5 +1,6 @@
 #include "ProcessBindingHTTPParser.h"
 #include "ZigGlobalObject.h"
+#include "GeneratedNodeHttpParser.h"
 
 extern "C" SYSV_ABI JSC::EncodedJSValue Bun__HTTPParser__createMethods(JSC::JSGlobalObject*);
 extern "C" SYSV_ABI JSC::EncodedJSValue Bun__HTTPParser__createAllMethods(JSC::JSGlobalObject*);
@@ -25,9 +26,7 @@ static constexpr auto ProcessBindingHTTPParser_HTTPParser = createInRust<Bun__HT
 
 static JSValue ProcessBindingHTTPParser_ConnectionsList(VM& vm, JSObject* binding)
 {
-    auto* lexicalGlobalObject = binding->globalObject();
-    auto* globalObject = defaultGlobalObject(lexicalGlobalObject);
-    return globalObject->m_JSConnectionsListClassStructure.constructor(lexicalGlobalObject);
+    return Bindgen::constructorForClass<Bindgen::Generated::JSConnectionsList>(defaultGlobalObject(binding->globalObject()));
 }
 
 /* Source for ProcessBindingHTTPParser.lut.h
