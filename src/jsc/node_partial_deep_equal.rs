@@ -3,9 +3,11 @@
 //!
 //! <https://github.com/nodejs/node/blob/main/lib/internal/util/comparisons.js>
 
+use std::borrow::Cow;
+
 use bun_core::{StackCheck, String as BunString};
 
-use crate::bindgen::{JsHeap, JsLocal, JsScope, JsWrapper, RegExpObject};
+use crate::bindgen::{BufferSource, JsLocal, JsScope, JsWrapper, RegExpObject};
 use crate::crypto_key::{JSCryptoKey, JSKeyObject};
 use crate::js_array_buffer::{JSArrayBuffer, JSArrayBufferView};
 use crate::js_map::{JSMap, JSSet};
@@ -14,7 +16,8 @@ use crate::node_util_types::boxed_primitive_value;
 use crate::typed_elements::{ElementKind, contains_in_order};
 use crate::webcore::DOMURL;
 use crate::{
-    JSGlobalObject, JSObject, JSType, JSValue, JsResult, MarkedValues, StringJsc, host_fn,
+    ArrayBuffer, JSGlobalObject, JSObject, JSType, JSValue, JsResult, MarkedValues, StringJsc,
+    host_fn,
 };
 
 unsafe extern "C" {
@@ -57,10 +60,6 @@ fn is_zero(value: JSValue) -> bool {
     value.is_number() && value.as_number() == 0.0
 }
 
-fn is_view(kind: JSType) -> bool {
-    (JSType::MIN_TYPED_ARRAY.0..=JSType::MAX_TYPED_ARRAY.0).contains(&kind.0)
-}
-
 fn is_weak_or_promise(kind: JSType) -> bool {
     matches!(kind, JSType::WeakSet | JSType::WeakMap | JSType::JSPromise)
 }
@@ -84,11 +83,6 @@ fn is_detached(value: JsLocal<'_>) -> bool {
         || value
             .downcast::<JSArrayBuffer>()
             .is_some_and(|buffer| buffer.is_detached())
-}
-
-fn count_entries<'a>(set: JsLocal<'a, JSSet>, heap: &JsHeap<'a>) -> usize {
-    let entries = set.keys(heap);
-    core::iter::from_fn(|| entries.next(heap)).count()
 }
 
 /// Whether `Object.is` finds `key` among `values`.
@@ -144,7 +138,9 @@ impl<'a, 'cx> Walk<'a, 'cx> {
             return self.guarded(actual, expected, Self::map_subset_and_properties);
         }
 
-        if is_view(actual_type) || is_view(expected_type) {
+        if actual.downcast::<JSArrayBufferView>().is_some()
+            || expected.downcast::<JSArrayBufferView>().is_some()
+        {
             if actual_type != expected_type || !self.buffer_contents(actual, expected)? {
                 return Ok(false);
             }
@@ -222,8 +218,7 @@ impl<'a, 'cx> Walk<'a, 'cx> {
         if let (Some(actual_set), Some(expected_set)) =
             (actual.downcast::<JSSet>(), expected.downcast::<JSSet>())
         {
-            if count_entries(expected_set, &self.cx.heap) > count_entries(actual_set, &self.cx.heap)
-            {
+            if expected_set.size() > actual_set.size() {
                 return Ok(false);
             }
             return self.guarded(actual, expected, Self::set_subset_and_properties);
@@ -342,17 +337,37 @@ impl<'a, 'cx> Walk<'a, 'cx> {
         if kind != expected.to_js().js_type() {
             return Ok(false);
         }
+        let (actual_value, expected_value) = (actual, expected);
         let (Some(actual), Some(expected)) = (
             actual.to_js().as_array_buffer(global),
             expected.to_js().as_array_buffer(global),
         ) else {
             return Ok(false);
         };
+        let actual_bytes = self.bytes(actual_value, &actual);
+        let expected_bytes = self.bytes(expected_value, &expected);
         Ok(contains_in_order(
-            actual.byte_slice(),
-            expected.byte_slice(),
+            &actual_bytes,
+            &expected_bytes,
             element_kind(kind),
         ))
+    }
+
+    /// The bytes of `value`, which `buffer` describes. Another thread can write to shared memory
+    /// meanwhile, so that is copied first.
+    fn bytes<'b>(&mut self, value: JsLocal<'a>, buffer: &'b ArrayBuffer) -> Cow<'b, [u8]> {
+        if !buffer.shared {
+            return Cow::Borrowed(buffer.byte_slice());
+        }
+        let source = value
+            .downcast::<JSArrayBufferView>()
+            .map(|view| view.upcast::<BufferSource>())
+            .or_else(|| value.downcast::<JSArrayBuffer>().map(|it| it.upcast()));
+        source.map_or(Cow::Borrowed(&[]), |source| {
+            Cow::Owned(source.with_racy_bytes(&self.cx.heap, |bytes| {
+                bun_core::handle_oom(bytes.try_to_vec())
+            }))
+        })
     }
 
     fn key_objects_equal(&mut self, actual: JsLocal<'a>, expected: JsLocal<'a>) -> JsResult<bool> {

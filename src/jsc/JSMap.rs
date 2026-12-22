@@ -90,6 +90,7 @@ struct RawUpcoming<'a> {
 }
 
 unsafe extern "C" {
+    safe fn JSC__JSSet__size(set: JsLocal<'_, JSSet>) -> u32;
     safe fn JSC__JSSet__create<'h, 'a>(heap: &'h JsHeap<'a>) -> JsLocal<'a, Fresh<'h, JSSet>>;
     fn JSC__JSMap__addAll(
         map: JsLocal<'_, Fresh<'_, JSMap>>,
@@ -218,6 +219,11 @@ impl<'a> JsLocal<'a, JSMap> {
 }
 
 impl<'a> JsLocal<'a, JSSet> {
+    #[inline]
+    pub fn size(self) -> u32 {
+        JSC__JSSet__size(self)
+    }
+
     /// As for a `Map`.
     #[inline]
     pub fn try_copy<'h>(self, heap: &'h JsHeap<'a>) -> Option<JsLocal<'a, Fresh<'h, JSSet>>> {

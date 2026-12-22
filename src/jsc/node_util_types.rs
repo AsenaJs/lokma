@@ -5,7 +5,7 @@
 
 use crate::bindgen::{JsLocal, JsScope};
 use crate::crypto_key::{JSCryptoKey, JSKeyObject};
-use crate::js_array_buffer::JSArrayBuffer;
+use crate::js_array_buffer::{JSArrayBuffer, JSArrayBufferView};
 use crate::webcore::EventTarget;
 use crate::{BuildMessage, JSGlobalObject, JSType, JSValue, JsResult, ResolveMessage, host_fn};
 
@@ -40,11 +40,6 @@ fn has_type(value: JsLocal<'_>, kind: JSType) -> bool {
     value.to_js().js_type() == kind
 }
 
-#[inline]
-fn has_type_between(value: JsLocal<'_>, first: JSType, last: JSType) -> bool {
-    (first.0..=last.0).contains(&value.to_js().js_type().0)
-}
-
 pub(crate) fn is_external(value: JsLocal<'_>) -> bool {
     Bun__JSValue__isNapiExternal(value.to_js())
 }
@@ -54,10 +49,7 @@ pub(crate) fn is_date(value: JsLocal<'_>) -> bool {
 }
 
 pub(crate) fn is_arguments_object(value: JsLocal<'_>) -> bool {
-    matches!(
-        value.to_js().js_type(),
-        JSType::DirectArguments | JSType::ScopedArguments | JSType::ClonedArguments
-    )
+    value.to_js().js_type().is_arguments()
 }
 
 pub(crate) fn is_big_int_object(value: JsLocal<'_>) -> bool {
@@ -169,11 +161,11 @@ pub(crate) fn is_boxed_primitive(value: JsLocal<'_>) -> bool {
 }
 
 pub(crate) fn is_array_buffer_view(value: JsLocal<'_>) -> bool {
-    has_type_between(value, JSType::MIN_TYPED_ARRAY, JSType::MAX_TYPED_ARRAY)
+    value.downcast::<JSArrayBufferView>().is_some()
 }
 
 pub(crate) fn is_typed_array(value: JsLocal<'_>) -> bool {
-    has_type_between(value, JSType::Int8Array, JSType::BigUint64Array)
+    (JSType::Int8Array.0..=JSType::BigUint64Array.0).contains(&value.to_js().js_type().0)
 }
 
 pub(crate) fn is_uint8_array(value: JsLocal<'_>) -> bool {
