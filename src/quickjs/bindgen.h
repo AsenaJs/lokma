@@ -173,6 +173,8 @@ enum {
     BINDGEN_FOR_BIND = 1 << 3,
     /// The prototype has no `Symbol.toStringTag` of its own.
     BINDGEN_INHERITS_TO_STRING_TAG = 1 << 4,
+    /// The prototype of the prototype cannot be changed.
+    BINDGEN_IMMUTABLE_PROTOTYPE = 1 << 5,
 };
 
 enum {
