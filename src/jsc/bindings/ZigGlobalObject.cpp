@@ -124,7 +124,6 @@
 #include "JSDOMOperation.h"
 #include "GeneratedDOMURL.h"
 #include "JSEnvironmentVariableMap.h"
-#include "JSEventEmitter.h"
 #include "GeneratedFetchHeaders.h"
 #include "JSFFIFunction.h"
 #include "JSFFICString.h"
@@ -3298,7 +3297,7 @@ void GlobalObject::finishCreation(VM& vm)
             auto* globalObject = defaultGlobalObject(init.owner);
 
             auto* process = Bun::Process::create(
-                *globalObject, Bun::Process::createStructure(init.vm, init.owner, WebCore::JSEventEmitter::prototype(init.vm, *globalObject)));
+                *globalObject, Bun::Process::createStructure(init.vm, init.owner, Bun::Bindgen::prototypeForClass<Bun::Bindgen::Generated::JSEventEmitter>(globalObject)));
 
             init.set(process);
             // The global object adds its `process` at the first read of the name. A program may come to the object without it: import process from "node:process".

@@ -2,6 +2,7 @@
 #include "napi.h"
 
 #include "BunProcess.h"
+#include "JSDOMOperation.h"
 #include "GeneratedGlobalScope.h"
 #include "BunCompiledModules.h"
 #include "BunSignalActions.h"
@@ -62,7 +63,6 @@
 #include <JavaScriptCore/VMTrapsInlines.h>
 #include "wtf-bindings.h"
 #include "EventLoopTask.h"
-#include "JSEventListener.h"
 #include <JavaScriptCore/StructureCache.h>
 
 #include "ProcessBindingTTYWrap.h"
@@ -372,12 +372,13 @@ static bool runWhatRunsWhenProcessExits(JSC::JSGlobalObject* globalObject, Proce
     return !thrown || scope.tryClearException();
 }
 
+static std::span<const uint8_t> bytesOfName(ASCIILiteral name) { return asBytes(name.span8()); }
+
 static void dispatchExitInternal(JSC::JSGlobalObject* globalObject, Process* process, int exitCode)
 {
     if (process->m_isExiting)
         return;
     process->m_isExiting = true;
-    auto& emitter = process->wrapped();
     auto& vm = JSC::getVM(globalObject);
 
     if (vm.hasTerminationRequest() || vm.hasExceptionsAfterHandlingTraps())
@@ -388,11 +389,11 @@ static void dispatchExitInternal(JSC::JSGlobalObject* globalObject, Process* pro
         return;
 
     putDirectNamed(vm, process, "_exiting"_s, jsBoolean(true));
-    auto event = Identifier::fromString(vm, "exit"_s);
-    if (emitter.hasEventListeners(event)) {
-        MarkedArgumentBuffer arguments;
-        arguments.append(jsNumber(exitCode));
-        emitter.emit(event, arguments);
+    auto event = bytesOfName("exit"_s);
+    if (process->hasListeners(event)) {
+        auto emitScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+        process->emitOne(globalObject, event, jsNumber(exitCode));
+        (void)emitScope.exception();
     }
 
     // A handler of 'uncaughtException' may exit: the listeners of 'exit' have run by now.
@@ -903,12 +904,10 @@ extern "C" void Process__dispatchOnBeforeExit(Zig::GlobalObject* globalObject, u
     auto& vm = JSC::getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto* process = globalObject->processObject();
-    MarkedArgumentBuffer arguments;
-    arguments.append(jsNumber(exitCode));
     Bun__VirtualMachine__exitDuringUncaughtException(bunVM(vm));
-    auto fired = process->wrapped().emit(Identifier::fromString(vm, "beforeExit"_s), arguments);
+    auto fired = process->emitOne(globalObject, bytesOfName("beforeExit"_s), jsNumber(exitCode));
     RETURN_IF_EXCEPTION(scope, );
-    if (fired) {
+    if (fired.isTrue()) {
         // The ticks and the microtasks of the listeners run now, with or without a tick queue (node: MakeCallback).
         globalObject->drainMicrotasks();
         RETURN_IF_EXCEPTION(scope, );
@@ -1348,20 +1347,20 @@ extern "C" bool Bun__onSignalForJS(int signalNumber, Zig::GlobalObject* globalOb
         return false;
 
     // Node has one watcher per name, so emit the event under every name that has a listener.
-    Vector<Identifier, 2> eventNames;
+    Vector<String, 2> eventNames;
     for (const String& signalName : entry->value) {
-        Identifier eventName = Identifier::fromString(vm, signalName);
-        if (process->wrapped().hasEventListeners(eventName))
-            eventNames.append(eventName);
+        if (process->hasListeners(asBytes(signalName.latin1().span())))
+            eventNames.append(signalName);
     }
 
     AsyncContextScope inContextOfFirstListener(globalObject, process->asyncContextOfSignal(signalNumber));
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     bool fired = false;
-    for (const Identifier& eventName : eventNames) {
-        MarkedArgumentBuffer args;
-        args.append(jsString(vm, eventName.string()));
-        args.append(jsNumber(signalNumber));
-        fired |= process->wrapped().emitForBindings(eventName, args);
+    for (const String& eventName : eventNames) {
+        JSValue called = process->emitTwo(globalObject, asBytes(eventName.latin1().span()), jsString(vm, eventName), jsNumber(signalNumber));
+        if (scope.exception()) [[unlikely]]
+            return fired;
+        fired |= called.isTrue();
     }
     return fired;
 }
@@ -1373,7 +1372,6 @@ extern "C" int Bun__handleUncaughtException(JSC::JSGlobalObject* lexicalGlobalOb
     // The exception can come from a node:vm context, which doesn't have its own process object.
     auto* globalObject = defaultGlobalObject(lexicalGlobalObject);
     auto* process = globalObject->processObject();
-    auto& wrapped = process->wrapped();
     auto& vm = JSC::getVM(globalObject);
     if (vm.hasPendingTerminationException()) [[unlikely]]
         return true;
@@ -1406,14 +1404,14 @@ extern "C" int Bun__handleUncaughtException(JSC::JSGlobalObject* lexicalGlobalOb
         args.append(jsString(vm, String("uncaughtException"_s)));
     }
 
-    auto uncaughtExceptionMonitor = Identifier::fromString(JSC::getVM(globalObject), "uncaughtExceptionMonitor"_s);
-    if (wrapped.listenerCount(uncaughtExceptionMonitor) > 0) {
+    auto uncaughtExceptionMonitor = bytesOfName("uncaughtExceptionMonitor"_s);
+    if (process->hasListeners(uncaughtExceptionMonitor)) {
         auto monitorScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        wrapped.emit(uncaughtExceptionMonitor, args);
+        process->emitTwo(globalObject, uncaughtExceptionMonitor, exception, args.at(1));
         RETURN_IF_EXCEPTION(monitorScope, true);
     }
 
-    auto uncaughtExceptionIdent = Identifier::fromString(JSC::getVM(globalObject), "uncaughtException"_s);
+    auto uncaughtExceptionName = bytesOfName("uncaughtException"_s);
 
     // if there is an uncaughtExceptionCaptureCallback, call it and consider the exception handled
     auto capture = process->getUncaughtExceptionCaptureCallback();
@@ -1428,9 +1426,9 @@ extern "C" int Bun__handleUncaughtException(JSC::JSGlobalObject* lexicalGlobalOb
             Bun__logUnhandledException(JSValue::encode(JSValue(ex)));
             Bun__Process__exit(globalObject, 1);
         }
-    } else if (wrapped.listenerCount(uncaughtExceptionIdent) > 0) {
+    } else if (process->hasListeners(uncaughtExceptionName)) {
         auto emitScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        wrapped.emit(uncaughtExceptionIdent, args);
+        process->emitTwo(globalObject, uncaughtExceptionName, exception, args.at(1));
         RETURN_IF_EXCEPTION(emitScope, true);
     } else {
         return false;
@@ -1537,13 +1535,11 @@ extern "C" int Bun__handleUnhandledRejection(JSC::JSGlobalObject* lexicalGlobalO
     // As in Bun__handleUncaughtException.
     Bun::ErrorHandlerContextScope inRealmsContext(globalObject, nullptr);
 
-    auto eventType = Identifier::fromString(vm, "unhandledRejection"_s);
-    auto& wrapped = process->wrapped();
-    if (wrapped.listenerCount(eventType) > 0) {
-        MarkedArgumentBuffer args;
-        args.append(reason);
-        args.append(promise);
-        wrapped.emit(eventType, args);
+    auto eventType = bytesOfName("unhandledRejection"_s);
+    if (process->hasListeners(eventType)) {
+        auto emitScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+        process->emitTwo(globalObject, eventType, reason, promise);
+        (void)emitScope.exception();
         return true;
     }
 
@@ -1563,7 +1559,7 @@ extern "C" bool Bun__emitHandledPromiseEvent(JSC::JSGlobalObject* lexicalGlobalO
     auto* globalObject = uncheckedDowncast<Zig::GlobalObject>(lexicalGlobalObject);
     auto* process = globalObject->processObject();
 
-    auto eventType = Identifier::fromString(vm, "rejectionHandled"_s);
+    auto eventType = bytesOfName("rejectionHandled"_s);
 
     if (Bun__VM__allowRejectionHandledWarning(globalObject->bunVM())) {
         Process::emitWarning(globalObject, jsString(vm, String("Promise rejection was handled asynchronously"_s)), jsString(vm, String("PromiseRejectionHandledWarning"_s)), jsUndefined(), jsUndefined());
@@ -1571,11 +1567,8 @@ extern "C" bool Bun__emitHandledPromiseEvent(JSC::JSGlobalObject* lexicalGlobalO
         if (vm.hasPendingTerminationException()) [[unlikely]]
             return true;
     }
-    auto& wrapped = process->wrapped();
-    if (wrapped.listenerCount(eventType) > 0) {
-        MarkedArgumentBuffer args;
-        args.append(promise);
-        wrapped.emit(eventType, args);
+    if (process->hasListeners(eventType)) {
+        process->emitOne(globalObject, eventType, promise);
         RETURN_IF_EXCEPTION(scope, true);
         return true;
     }
@@ -1655,30 +1648,35 @@ extern "C" void Bun__MemoryPressure__install(JSC::JSGlobalObject* global);
 extern "C" void Bun__MemoryPressure__uninstall(JSC::JSGlobalObject* global);
 
 // The OS handler is per signal number, so count the listeners under every name for that number.
-static int listenerCountForSignal(EventEmitter& eventEmitter, const Identifier& eventName, int signalNumber)
+static int listenerCountOf(Process& process, const String& eventName)
 {
-    int listenerCount = eventEmitter.listenerCount(eventName);
+    return process.countListeners(asBytes(eventName.latin1().span()));
+}
+
+static int listenerCountForSignal(Process& process, const String& eventName, int signalNumber)
+{
+    int listenerCount = listenerCountOf(process, eventName);
     // On platforms without SIGINFO, "SIGINFO" maps to 255, which isn't in the map.
     auto names = signalNumberToNamesMap->find(signalNumber);
     if (names == signalNumberToNamesMap->end())
         return listenerCount;
     for (const String& signalName : names->value) {
-        if (signalName != eventName.string())
-            listenerCount += eventEmitter.listenerCount(Identifier::fromString(eventEmitter.scriptExecutionContext()->globalObject()->vm(), signalName));
+        if (signalName != eventName)
+            listenerCount += listenerCountOf(process, signalName);
     }
     return listenerCount;
 }
 
-static void onDidChangeListeners(EventEmitter& eventEmitter, const Identifier& eventName, bool isAdded)
+static void onDidChangeListeners(Process& process, const String& eventName, bool isAdded)
 {
     if (Bun__isMainThreadVM()) {
         if (eventName == "memoryPressure") {
-            auto* global = eventEmitter.scriptExecutionContext()->globalObject();
+            auto* global = process.globalObject();
             if (isAdded) {
-                if (eventEmitter.listenerCount(eventName) == 1) {
+                if (listenerCountOf(process, eventName) == 1) {
                     Bun__MemoryPressure__install(global);
                 }
-            } else if (eventEmitter.listenerCount(eventName) == 0) {
+            } else if (listenerCountOf(process, eventName) == 0) {
                 Bun__MemoryPressure__uninstall(global);
             }
             return;
@@ -1686,10 +1684,9 @@ static void onDidChangeListeners(EventEmitter& eventEmitter, const Identifier& e
 
         // IPC handlers
         if (eventName == "message" || eventName == "disconnect") {
-            auto* global = uncheckedDowncast<GlobalObject>(eventEmitter.scriptExecutionContext()->globalObject());
-            auto& vm = JSC::getVM(global);
-            auto messageListenerCount = eventEmitter.listenerCount(vm.propertyNames->message);
-            auto disconnectListenerCount = eventEmitter.listenerCount(Identifier::fromString(vm, "disconnect"_s));
+            auto* global = process.globalObject();
+            auto messageListenerCount = static_cast<int>(process.countListeners(bytesOfName("message"_s)));
+            auto disconnectListenerCount = static_cast<int>(process.countListeners(bytesOfName("disconnect"_s)));
             if (disconnectListenerCount >= 1 && Bun__shouldIgnoreOneDisconnectEventListener(global)) {
                 disconnectListenerCount--;
             }
@@ -1718,14 +1715,14 @@ static void onDidChangeListeners(EventEmitter& eventEmitter, const Identifier& e
             signalsWithListeners = new HashSet<int>();
         }
 
-        if (auto signalNumber = signalNameToNumberMap->get(eventName.string())) {
-            int listenerCount = listenerCountForSignal(eventEmitter, eventName, signalNumber);
+        if (auto signalNumber = signalNameToNumberMap->get(eventName)) {
+            int listenerCount = listenerCountForSignal(process, eventName, signalNumber);
             // Mirror the count for the watcher thread's --watch-kill-signal check.
             Bun__onSignalListenerCountChanged(signalNumber, listenerCount);
 #if OS(LINUX)
             // SIGKILL and SIGSTOP cannot be handled, and JSC needs its own signal handler to
             // suspend and resume the JS thread which we must not override.
-            if (signalNumber != SIGKILL && signalNumber != SIGSTOP && signalNumber != g_wtfConfig.sigThreadSuspendResume && !(eventEmitter.scriptExecutionContext()->globalObject()->vm().hasCompiledCode() && signalNumber == SIGTRAP && Bun__AOT__isRecordingOrder())) {
+            if (signalNumber != SIGKILL && signalNumber != SIGSTOP && signalNumber != g_wtfConfig.sigThreadSuspendResume && !(process.globalObject()->vm().hasCompiledCode() && signalNumber == SIGTRAP && Bun__AOT__isRecordingOrder())) {
 #elif OS(DARWIN) || OS(FREEBSD)
             // these signals cannot be handled
             if (signalNumber != SIGKILL && signalNumber != SIGSTOP) {
@@ -1738,7 +1735,7 @@ static void onDidChangeListeners(EventEmitter& eventEmitter, const Identifier& e
 
                 if (isAdded) {
                     if (signalsWithListeners->add(signalNumber).isNewEntry) {
-                        auto* globalObject = defaultGlobalObject(eventEmitter.scriptExecutionContext()->globalObject());
+                        auto* globalObject = defaultGlobalObject(process.globalObject());
                         JSValue asyncContext = Bun::asyncContextWithoutModuleGraphs(globalObject, globalObject->m_asyncContextData.get()->getInternalField(0));
                         globalObject->processObject()->setAsyncContextOfSignal(globalObject->vm(), signalNumber, asyncContext);
                         Bun__ensureSignalHandler();
@@ -1750,7 +1747,7 @@ static void onDidChangeListeners(EventEmitter& eventEmitter, const Identifier& e
                     }
                 } else {
                     if (listenerCount == 0 && signalsWithListeners->remove(signalNumber)) {
-                        auto* globalObject = defaultGlobalObject(eventEmitter.scriptExecutionContext()->globalObject());
+                        auto* globalObject = defaultGlobalObject(process.globalObject());
                         globalObject->processObject()->setAsyncContextOfSignal(globalObject->vm(), signalNumber, jsUndefined());
                         // The watch-mode sticky signal keeps its OS handler installed; only the
                         // handler teardown is skipped. The set entry is still removed — it is the
@@ -1766,6 +1763,21 @@ static void onDidChangeListeners(EventEmitter& eventEmitter, const Identifier& e
             }
         }
     }
+}
+
+void Bun::Bindgen::Generated::JSEventEmitter::didChangeListeners(JSC::JSGlobalObject* globalObject, JSC::JSValue name, bool isAdded)
+{
+    auto scope = DECLARE_THROW_SCOPE(JSC::getVM(globalObject));
+    auto eventName = asString(name)->value(globalObject);
+    RETURN_IF_EXCEPTION(scope, );
+    onDidChangeListeners(*uncheckedDowncast<Process>(this), eventName, isAdded);
+    RETURN_IF_EXCEPTION(scope, );
+}
+
+void Bun::Bindgen::Generated::JSEventEmitter::defineAsEventsOf(JSC::JSGlobalObject* globalObject, JSC::JSValue target)
+{
+    auto& vm = JSC::getVM(globalObject);
+    Bun::defineOwnDataProperty(globalObject, asObject(target), WebCore::builtinNames(vm)._eventsPublicName(), this, 0);
 }
 
 Process::~Process()
@@ -1998,10 +2010,9 @@ void Process::installDefaultWarningListener(JSC::VM& vm)
         return;
     auto* globalObject = defaultGlobalObject(this->globalObject());
     auto* onWarning = JSFunction::create(vm, globalObject, 1, "onWarning"_s, Process_functionDefaultOnWarning, ImplementationVisibility::Public);
-    wrapped().addListener(builtinNames(vm).warningPublicName(), WebCore::JSEventListener::create(*onWarning, *this, globalObject->world()), false, false);
-    // The listener map holds the function weakly and is only marked through this object.
-    vm.writeBarrier(this, onWarning);
-    wrapped().setThisObject(this);
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    installListener(globalObject, bytesOfName("warning"_s), onWarning);
+    scope.assertNoException();
 }
 
 // Node's doEmitWarning: process.emit('warning', warning). The default print is a real
@@ -2014,10 +2025,7 @@ JSC_DEFINE_HOST_FUNCTION(jsFunction_emitWarning, (JSC::JSGlobalObject * lexicalG
     auto* process = globalObject->processObject();
     auto value = callFrame->argument(0);
 
-    auto ident = builtinNames(vm).warningPublicName();
-    JSC::MarkedArgumentBuffer args;
-    args.append(value);
-    process->wrapped().emit(ident, args);
+    process->emitOne(globalObject, bytesOfName("warning"_s), value);
     RETURN_IF_EXCEPTION(scope, {});
     return JSValue::encode(jsUndefined());
 }
@@ -6178,13 +6186,12 @@ extern "C" void Process__emitMessageEvent(Zig::GlobalObject* global, EncodedJSVa
     auto& vm = JSC::getVM(global);
 
     JSValue message = JSValue::decode(value);
-    auto ident = isInternalIpcMessage(vm, message) ? WebCore::builtinNames(vm).internalMessagePublicName() : vm.propertyNames->message;
+    auto event = isInternalIpcMessage(vm, message) ? bytesOfName("internalMessage"_s) : bytesOfName("message"_s);
 
-    if (process->wrapped().hasEventListeners(ident)) {
-        JSC::MarkedArgumentBuffer args;
-        args.append(message);
-        args.append(JSValue::decode(handle));
-        process->wrapped().emit(ident, args);
+    if (process->hasListeners(event)) {
+        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+        process->emitTwo(global, event, message, JSValue::decode(handle));
+        (void)scope.exception();
     }
 }
 
@@ -6194,10 +6201,11 @@ extern "C" void Process__emitDisconnectEvent(Zig::GlobalObject* global)
     if (process->holdDisconnect())
         return;
     auto& vm = JSC::getVM(global);
-    auto ident = Identifier::fromString(vm, "disconnect"_s);
-    if (process->wrapped().hasEventListeners(ident)) {
-        JSC::MarkedArgumentBuffer args;
-        process->wrapped().emit(ident, args);
+    auto event = bytesOfName("disconnect"_s);
+    if (process->hasListeners(event)) {
+        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+        process->emitNone(global, event);
+        (void)scope.exception();
     }
 }
 
@@ -6233,7 +6241,7 @@ void Process::releaseChannelEvents()
 {
     if (!m_holdsChannelEvents) [[likely]]
         return;
-    wrapped().scriptExecutionContext()->postTask([](ScriptExecutionContext& context) {
+    defaultGlobalObject(globalObject())->scriptExecutionContext()->postTask([](ScriptExecutionContext& context) {
         auto* global = defaultGlobalObject(context.globalObject());
         auto* process = global->processObject();
         if (process->m_heldChannelMessages.isEmpty()) {
@@ -6257,12 +6265,12 @@ extern "C" void Process__emitMemoryPressureEvent(Zig::GlobalObject* global, int 
 {
     auto* process = global->processObject();
     auto& vm = JSC::getVM(global);
-    auto ident = Identifier::fromString(vm, "memoryPressure"_s);
-    if (process->wrapped().hasEventListeners(ident)) {
-        JSC::MarkedArgumentBuffer args;
+    auto event = bytesOfName("memoryPressure"_s);
+    if (process->hasListeners(event)) {
+        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         // Level values match NOTE_MEMORYSTATUS_PRESSURE_WARN (2) / _CRITICAL (4).
-        args.append(jsString(vm, level == 2 ? String("warning"_s) : String("critical"_s)));
-        process->wrapped().emit(ident, args);
+        process->emitOne(global, event, jsString(vm, level == 2 ? String("warning"_s) : String("critical"_s)));
+        (void)scope.exception();
     }
 }
 
@@ -6270,10 +6278,11 @@ extern "C" void Process__emitErrorEvent(Zig::GlobalObject* global, EncodedJSValu
 {
     auto* process = global->processObject();
     auto& vm = JSC::getVM(global);
-    if (process->wrapped().hasEventListeners(vm.propertyNames->error)) {
-        JSC::MarkedArgumentBuffer args;
-        args.append(JSValue::decode(value));
-        process->wrapped().emit(vm.propertyNames->error, args);
+    auto event = bytesOfName("error"_s);
+    if (process->hasListeners(event)) {
+        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+        process->emitOne(global, event, JSValue::decode(value));
+        (void)scope.exception();
     }
 }
 
@@ -6377,9 +6386,7 @@ void Process::finishCreation(JSC::VM& vm)
 {
     Base::finishCreation(vm);
 
-    // Before the hook below: onDidChangeListeners loads the signal tables on any add.
     installDefaultWarningListener(vm);
-    wrapped().onDidChangeListener = &onDidChangeListeners;
 
     m_cpuUsageStructure.initLater([](const JSC::LazyProperty<Process, JSC::Structure>::Initializer& init) {
         init.set(constructCPUUsageStructure(init.vm, init.owner->globalObject()));

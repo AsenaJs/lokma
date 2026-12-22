@@ -802,7 +802,7 @@ A property of `proto` is one of these.
 | `{ getter: T, cache: true \| "field", .. }`   | an accessor that returns an [internal field](#internalfields)                              |
 | `{ internalField: "field", setter }`          | an accessor that reads the field, and with `setter` stores any value, without calling Rust |
 | `{ builtin: true, length }`                   | the export of that name in `src/js/builtins/<class name>.ts`, without the `@@` of a symbol |
-| `{ constant: 3 }`                             | a read-only integer, like a WebIDL `const`                                                 |
+| `{ constant: 3 }`                             | a read-only integer, like a WebIDL `const`; with `writable: true` it can be assigned       |
 | `[{ rustName, args, .. }, ..]`                | a native function with [overloads](#overloads)                                             |
 | `{ sameAs: "entries" }`                       | the function object that another property holds; it comes after the other properties       |
 
