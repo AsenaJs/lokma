@@ -370,7 +370,7 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
       }),
     );
   }
-  for (const source of codegen.cSources) {
+  for (const source of codegen.cSources ?? []) {
     cObjects.push(cc(n, cfg, source, { flags: flagsOfGeneratedC(cfg), orderOnlyInputs: [headersReady] }));
   }
   if (codegen.builtinSourcesArchive !== undefined) {
@@ -417,16 +417,25 @@ export function emitBun(n: Graph, cfg: Config, sources: Sources): BunOutput {
     validations: [...depChecks, ...postLinkChecks(cfg, exeName)],
   };
   if (cfg.engine === "quickjs") {
-    const compiler = quote(cfg.cc, cfg.host.os === "windows");
+    const compiled = [
+      ...[...unitsOfEngine(cfg), ...(codegen.cSources ?? [])].map(unit => ({
+        unit,
+        compiler: cfg.cc,
+        flags: flagsOfGeneratedC(cfg),
+      })),
+      ...cSources.map(unit => ({ unit, compiler: cfg.cc, flags: cFlagsFull })),
+      ...cxxSources.map(unit => ({
+        unit,
+        compiler: cfg.cxx,
+        flags: [...cxxFlagsFull, ...extraFlagsFor(cfg, relative(cfg.cwd, unit))],
+      })),
+    ];
+    const compilations = Map.groupBy(compiled, ({ compiler, flags }) =>
+      [quote(compiler, cfg.host.os === "windows"), ...flags].join(" "),
+    );
     const stubs = engineStubs(n, cfg, linkObjects, linkOptions, {
       rust: sources.rust.filter(path => path.endsWith(".rs")),
-      cxx: [...sources.engineFreeCxx, ...sources.c],
-      c: [
-        {
-          command: [compiler, ...flagsOfGeneratedC(cfg)].join(" "),
-          units: [...unitsOfEngine(cfg), ...codegen.cSources],
-        },
-      ],
+      compilations: [...compilations].map(([command, of]) => ({ command, units: of.map(({ unit }) => unit) })),
     });
     linkObjects.push(cc(n, cfg, stubs, { flags: computeDepFlags(cfg).cflags }));
   }

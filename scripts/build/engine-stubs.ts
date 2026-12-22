@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { assert, BuildError } from "./error.ts";
 import { writeIfChanged } from "./fs.ts";
+import { quote } from "./shell.ts";
 
 export const missingFunctionsFile = "missing-functions.tsv";
 
@@ -64,8 +65,7 @@ export interface Compilation {
 
 export interface StubInputs {
   rust: string[];
-  cxx: string[];
-  c: Compilation[];
+  compilations: Compilation[];
 }
 
 export function staticsOfRust(text: string): string[] {
@@ -76,14 +76,9 @@ export function staticsOfRust(text: string): string[] {
   return patterns.flatMap(pattern => [...text.matchAll(pattern)].map(([, name]) => name!));
 }
 
-export function variablesOfCxx(text: string): string[] {
-  const declared = /^\s*extern\s+(?:"C"\s+)?[^(){};=]*?\b([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*;/gm;
-  return [...text.matchAll(declared)].map(([, name]) => name!);
-}
-
 export function variablesOfModule(assembly: string): string[] {
   const external = /^@(?:"([^"]+)"|([\w.$]+)) = (?:external|extern_weak)\b/gm;
-  return [...assembly.matchAll(external)].map(([, quoted, plain]) => quoted ?? plain!);
+  return [...assembly.matchAll(external)].map(([, quoted, plain]) => quoted?.replace(/^\\01/, "") ?? plain!);
 }
 
 function run(
@@ -104,14 +99,15 @@ function run(
   });
 }
 
-async function findVariables({ rust, cxx, c }: StubInputs, symbols: readonly string[]): Promise<string[]> {
+async function findVariables({ rust, compilations }: StubInputs, symbols: readonly string[]): Promise<string[]> {
+  if (symbols.length === 0) return [];
   const wanted = new Set(symbols);
   const found = new Set<string>();
   const add = (names: string[]) => names.filter(name => wanted.has(name)).forEach(name => found.add(name));
   for (const path of rust) add(staticsOfRust(readFileSync(path, "utf8")));
-  for (const path of cxx) add(variablesOfCxx(readFileSync(path, "utf8")));
-  const waiting = c.flatMap(({ command, units }) =>
-    units.map(unit => `${command} -w -g0 -S -emit-llvm -Xclang -disable-llvm-passes -o - ${unit}`),
+  const windows = process.platform === "win32";
+  const waiting = compilations.flatMap(({ command, units }) =>
+    units.map(unit => `${command} -w -g0 -S -emit-llvm -Xclang -disable-llvm-passes -o - ${quote(unit, windows)}`),
   );
   const work = async () => {
     for (let command = waiting.pop(); command !== undefined; command = waiting.pop()) {

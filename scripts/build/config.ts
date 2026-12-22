@@ -312,8 +312,9 @@ export interface Config {
   /** Generated code output, e.g. buildDir/codegen/. */
   codegenDir: string;
   /**
-   * The type declarations generated for src/js (`src/js/builtins.d.ts` references them): `build/types/`. They are made
-   * from source alone, so every profile writes the same files to the one place, like `vendor/`.
+   * The type declarations generated for src/js (`src/js/builtins.d.ts` references them): `build/types/`, or
+   * `build/types-quickjs/` with quickjs-ng. They are made from source alone, so every profile with the same engine
+   * writes the same files to the one place, like `vendor/`.
    */
   typesDir: string;
   /**

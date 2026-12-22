@@ -146,7 +146,7 @@ export interface CodegenOutputs {
   /**
    * The generated TypeScript a typecheck needs: phony target `generated-types`. The type declarations
    * `src/js/builtins.d.ts` references, in cfg.typesDir, and `src/runtime/bake/generated.ts`. Made from
-   * source alone, so every profile's graph declares the same files (like a dep's `vendor/<name>/.ref`).
+   * source alone, so every profile's graph for one engine declares the same files (like a dep's `vendor/<name>/.ref`).
    */
   generatedTypes: string[];
 
@@ -170,11 +170,12 @@ export interface CodegenOutputs {
    */
   cppHeaders: string[];
 
-  cSources: string[];
+  /** Generated .c files, which only a build with quickjs-ng has. Compiled alongside handwritten C in bun.ts. */
+  cSources?: string[];
 
   /**
-   * ALL cpp-relevant codegen outputs — the union of cppHeaders and
-   * cppSources. cxx compilation order-depends on THIS (not `all`): cxx
+   * ALL cpp-relevant codegen outputs — the union of cppHeaders,
+   * cppSources and cSources. cxx compilation order-depends on THIS (not `all`): cxx
    * doesn't need bake.*.js, runtime.out.js, or any other rust-side embedded
    * outputs: those are inputs of the Rust crates, not of any C++ object.
    */
@@ -220,7 +221,6 @@ export function emitCodegen(n: Graph, cfg: CodegenFields, sources: Sources, engi
     cppSources: [],
     builtinTableSources: [],
     cppHeaders: [],
-    cSources: [],
     cppAll: [],
     internalModulesAsm: resolve(cfg.codegenDir, "InternalModuleRegistryConstants.S"),
     internalModulesBin: resolve(cfg.codegenDir, "InternalModuleRegistryConstants.bin"),
@@ -267,7 +267,7 @@ export function emitCodegen(n: Graph, cfg: CodegenFields, sources: Sources, engi
   n.phony("generated-types", o.generatedTypes);
 
   // Assemble cppAll — the cxx-relevant subset. See field docstring.
-  o.cppAll = [...new Set([...o.cppHeaders, ...o.cppSources, ...o.cSources])];
+  o.cppAll = [...new Set([...o.cppHeaders, ...o.cppSources, ...(o.cSources ?? [])])];
 
   return o;
 }
@@ -742,7 +742,7 @@ function emitJsModules(ctx: Ctx): void {
   o.generatedTypes.push(...types);
   o.rustInputs.push(...rust);
   o.cppSources.push(...cpp);
-  if (isQuickjs) o.cSources.push(...c);
+  if (isQuickjs) (o.cSources ??= []).push(...c);
   o.cppHeaders.push(...headers);
 }
 
@@ -827,7 +827,7 @@ export function emitBindgen(ctx: Ctx): void {
 
   o.generatedTypes.push(types);
   o.rustInputs.push(...rust);
-  if (isQuickjs) o.cSources.push(...c);
+  if (isQuickjs) (o.cSources ??= []).push(...c);
   o.cppSources.push(...cpp);
   o.cppHeaders.push(...headers);
 }
