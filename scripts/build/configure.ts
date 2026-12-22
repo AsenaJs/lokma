@@ -207,8 +207,9 @@ function tracer(): (label: string) => void {
  * configure() for `mode: "codegen"`: a graph of the code generators alone, whose default target is `codegen`.
  * Looks for bun and the root install's esbuild, and for no compiler, linker, cmake or cargo; writes no
  * `.cargo/config.toml` and fetches no SDK or sysroot. It has a build directory of its own (`build/debug-codegen`);
- * the type declarations go to `cfg.typesDir`, which every build directory shares. The steps that read the engine's
- * files (aot.ts: the IR schema, the table of built-ins, the archive of Bun's own sources) are not in this graph.
+ * the type declarations go to `cfg.typesDir`, which every build directory for the same engine shares. The steps
+ * that read the engine's files (aot.ts: the IR schema, the table of built-ins, the archive of Bun's own sources) are
+ * not in this graph.
  */
 export function configureCodegen(cfg: CodegenConfig): Graph {
   const mark = tracer();
