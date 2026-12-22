@@ -18,8 +18,8 @@ const out = mkdtempSync(join(tmpdir(), "builtins-"));
 const at = (...parts: string[]) => join(out, ...parts);
 const limited = Bun.which("limited");
 
-async function run(command: string[]) {
-  const program = Bun.spawn(limited ? [limited, "free", ...command] : command, {
+async function run(command: string[], slot = "free") {
+  const program = Bun.spawn(limited ? [limited, slot, ...command] : command, {
     cwd: root,
     env: { ...process.env, NO_COLOR: "1" },
     stdout: "pipe",
@@ -34,8 +34,8 @@ async function run(command: string[]) {
   return { status, stdout, stderr };
 }
 
-async function must(command: string[]): Promise<string> {
-  const { status, stdout, stderr } = await run(command);
+async function must(command: string[], slot?: string): Promise<string> {
+  const { status, stdout, stderr } = await run(command, slot);
   if (status !== 0) throw new Error(`${command.join(" ")} ended with ${status}\n${stdout}${stderr}`);
   return stdout;
 }
@@ -102,7 +102,7 @@ async function compare(program: string, name: string): Promise<boolean> {
   const file = join(here, "cases", `${name}.js`);
   const [expected, { status, stdout, stderr }] = await Promise.all([
     must([process.execPath, join(here, "stock.js"), out, file]),
-    run([program, at("standins.js"), file]),
+    run([program, at("standins.js"), file], "run"),
   ]);
   const different = differences(expected, stdout);
   const isFine = status === 0 && different.length === 0;
@@ -116,7 +116,7 @@ let isFine = true;
 try {
   await generate();
   const program = await compile();
-  console.log((await must([program])).trim());
+  console.log((await must([program], "run")).trim());
   const cases = readdirSync(join(here, "cases")).map(file => basename(file, ".js"));
   const chosen = cases.filter(name => wanted.length === 0 || wanted.includes(name)).sort();
   const results = await Promise.all(chosen.map(name => compare(program, name)));

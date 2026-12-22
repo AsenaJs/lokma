@@ -220,7 +220,7 @@
       /^[\x00-\xff]*$/.test(value) ? value.split(/(?<=\n)/) : undefined,
     jsFunctionIsMapIterator: isMapIterator,
     jsFunctionIsSetIterator: isSetIterator,
-    jsFunctionBunStringWidth: text => [...text].length,
+    js2native_bindgen_TextObject_stringWidth: text => [...text].length,
     jsFunctionGetOwnNonIndexProperties: (value, filter) =>
       Reflect.ownKeys(value).filter(
         key => !isIndex(key) && (filter !== 2 || Object.prototype.propertyIsEnumerable.call(value, key)),
