@@ -108,7 +108,7 @@ LkValue createJSDOMFileConstructor(JSContext *ctx);
 #define VM_GLOBALS(F, S, V, A, O, C)                                           \
     F(addEventListener, 2, jsAddEventListener)                                 \
     F(alert, 1, jsAlert)                                                       \
-    S(atob, 1, vm_atob)                                                        \
+    F(atob, 1, jsAtob)                                                         \
     S(btoa, 1, vm_btoa)                                                        \
     F(clearImmediate, 1, functionClearImmediate)                               \
     F(clearInterval, 1, functionClearInterval)                                 \
@@ -192,7 +192,6 @@ LkValue createJSDOMFileConstructor(JSContext *ctx);
     C(WritableStreamDefaultController, VM_HIDDEN)                              \
     C(WritableStreamDefaultWriter, VM_HIDDEN)
 
-static LkValue vm_atob(JSContext *ctx, LkCallFrame *frame);
 static LkValue vm_btoa(JSContext *ctx, LkCallFrame *frame);
 static LkValue vm_queue_microtask(JSContext *ctx, LkCallFrame *frame);
 static LkValue vm_report_error(JSContext *ctx, LkCallFrame *frame);
@@ -1278,7 +1277,7 @@ static LkValue vm_throw_invalid_character(JSContext *ctx)
     return LK_EMPTY;
 }
 
-/// The argument of `atob` and `btoa` as Latin-1. `*copy` is what the caller frees. `*is_wide`: a character does not fit.
+/// The argument of `btoa` as Latin-1. `*copy` is what the caller frees. `*is_wide`: a character does not fit.
 static bool vm_binary_text(JSContext *ctx, LkValue argument, LkStringView *view, uint8_t **copy, bool *is_wide)
 {
     *copy = NULL;
@@ -1331,34 +1330,6 @@ static LkValue vm_btoa(JSContext *ctx, LkCallFrame *frame)
     }
     js_free(ctx, copy);
     return encoded ? lk_own(ctx, JS_MKPTR(JS_TAG_STRING, encoded)) : LK_EMPTY;
-}
-
-static LkValue vm_atob(JSContext *ctx, LkCallFrame *frame)
-{
-    if (!frame->argc) {
-        JS_ThrowTypeError(ctx, "atob requires 1 argument (a string)");
-        return LK_EMPTY;
-    }
-    LkStringView view;
-    uint8_t *copy;
-    bool is_wide;
-    if (!vm_binary_text(ctx, frame->argv[0], &view, &copy, &is_wide))
-        return LK_EMPTY;
-    if (is_wide) {
-        js_free(ctx, copy);
-        return vm_throw_invalid_character(ctx);
-    }
-    uint8_t *decoded = js_malloc(ctx, view.length / 4 * 3 + 3);
-    if (!decoded) {
-        js_free(ctx, copy);
-        return LK_EMPTY;
-    }
-    int is_invalid = 0;
-    size_t length = b64_decode(view.characters, view.length, decoded, &is_invalid);
-    LkValue result = is_invalid ? vm_throw_invalid_character(ctx) : lk_own(ctx, lk_new_latin1(ctx, decoded, length));
-    js_free(ctx, decoded);
-    js_free(ctx, copy);
-    return result;
 }
 
 #ifdef __linux__
