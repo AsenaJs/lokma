@@ -25,7 +25,7 @@ The engine counts references, Rust does not. In between stands the pool:
 
 State that lives longer than a call belongs to the realm (`lk_state`) or to the engine instance (`lk_runtime_state`). Its `mark` shows the collector the values it holds, `release` lets go of them, `destroy` frees its memory. The state of a realm lives as long as anything of that realm can still be called.
 
-There is one engine instance per thread. Rust reads the slot of a `Strong` directly under JavaScriptCore and clears it by writing into it. Here it calls `Bun__StrongRef__get` and `Bun__StrongRef__clear`, because the pool and the reference count have to know.
+There is one engine instance per thread. Its end closes every scope that is still open. Rust reads the slot of a `Strong` directly under JavaScriptCore and clears it by writing into it. Here it calls `Bun__StrongRef__get` and `Bun__StrongRef__clear`, because the pool and the reference count have to know.
 
 `JSGlobalObject*` is a `JSContext *`, `VM*` is a `JSRuntime *`. Pointers to typed cells carry the bits of the handle.
 

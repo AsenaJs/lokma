@@ -231,6 +231,28 @@ static void *leaves_work_behind(void *unused)
     return (void *)(uintptr_t)(good && lk_runtime_destroy(other_rt) == 0);
 }
 
+static void *leaves_scopes_open(void *unused)
+{
+    JSRuntime *other_rt = lk_runtime_create(NULL);
+    LkRuntime *other = lk_runtime_of(other_rt);
+    JSContext *other_ctx = lk_context_create(other_rt, NULL);
+    const LkClass *thing = lk_class_register(other_rt, "Thing", 0, NULL);
+    lk_scope_open(other);
+    lk_scope_open(other);
+    lk_own(other_ctx, lk_instance_create(other_ctx, thing, other_ctx->class_proto[JS_CLASS_OBJECT], NULL));
+    lk_context_destroy(other_ctx);
+    return (void *)(uintptr_t)(lk_runtime_destroy(other_rt) == 0);
+}
+
+static void an_engine_with_open_scopes_goes_away(void)
+{
+    pthread_t thread;
+    void *good = NULL;
+    CHECK(pthread_create(&thread, NULL, leaves_scopes_open, NULL) == 0);
+    pthread_join(thread, &good);
+    CHECK(good);
+}
+
 static void an_engine_with_waiting_jobs_and_an_error_goes_away(void)
 {
     pthread_t thread;
@@ -300,5 +322,6 @@ RUN_TESTS({ "numbers keep their bits", numbers_keep_their_bits },
     { "viewing a rope keeps its count", viewing_a_rope_keeps_its_count },
     { "the state of a realm lives as long as the realm", the_state_of_a_realm_lives_as_long_as_the_realm },
     { "an engine with waiting jobs and an error goes away", an_engine_with_waiting_jobs_and_an_error_goes_away },
+    { "an engine with open scopes goes away", an_engine_with_open_scopes_goes_away },
     { "a cycle behind a native object goes away at exit", a_cycle_behind_a_native_object_goes_away_at_exit },
     { "every thread has its own engine", every_thread_has_its_own_engine })

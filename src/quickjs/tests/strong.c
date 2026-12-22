@@ -67,6 +67,34 @@ static void protects(void)
     Bun__JSValue__unprotect(LK_TRUE);
 }
 
+static void protects_many_values_in_any_order(void)
+{
+    enum { COUNT = 2000 };
+    static LkValue values[COUNT];
+    js("globalThis.refs = []");
+    size_t mark = lk_scope_open(runtime);
+    for (int i = 0; i < COUNT; i++) {
+        values[i] = js("(() => { const made = {}; refs.push(new WeakRef(made)); return made })()");
+        Bun__JSValue__protect(values[i]);
+        if (i % 3 == 0)
+            Bun__JSValue__protect(values[i]);
+    }
+    lk_scope_close(runtime, mark);
+    CHECK(holds("refs.every(ref => ref.deref() !== undefined)"));
+    mark = lk_scope_open(runtime);
+    for (int i = 0; i < COUNT; i++)
+        Bun__JSValue__unprotect(values[i * 7 % COUNT]);
+    lk_scope_close(runtime, mark);
+    CHECK(holds("refs.every((ref, i) => (ref.deref() !== undefined) === (i % 3 === 0))"));
+    mark = lk_scope_open(runtime);
+    for (int i = COUNT; i-- > 0;)
+        if (i % 3 == 0)
+            Bun__JSValue__unprotect(values[i]);
+    lk_scope_close(runtime, mark);
+    CHECK(holds("refs.every(ref => ref.deref() === undefined)"));
+    js("delete globalThis.refs");
+}
+
 static void an_empty_handle_holds_nothing(void)
 {
     size_t mark = lk_scope_open(runtime);
@@ -112,6 +140,7 @@ RUN_TESTS({ "keeps its value", keeps_its_value },
     { "a value that was read outlives the handle", a_value_that_was_read_outlives_the_handle },
     { "lets go of its value", lets_go_of_its_value },
     { "protects", protects },
+    { "protects many values in any order", protects_many_values_in_any_order },
     { "an empty handle holds nothing", an_empty_handle_holds_nothing },
     { "holds numbers and strings", holds_numbers_and_strings },
     { "handles that nobody deletes do not keep the engine", handles_that_nobody_deletes_do_not_keep_the_engine })

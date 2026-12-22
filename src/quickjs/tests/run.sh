@@ -1,9 +1,8 @@
 #!/bin/sh
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-hub=${LOKMA:-$(dirname "$(dirname "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)")")}
-if [ -x "$hub/tools/limited" ]; then
-  cache=$hub/.cache/glue
+if [ -n "${LOKMA:-}" ]; then
+  cache=$LOKMA/.cache/glue
 else
   cache=${XDG_CACHE_HOME:-$HOME/.cache}/lokma/glue
 fi
@@ -25,8 +24,8 @@ trap 'rm -rf "$out"' EXIT
 within() {
   slot=$1
   shift
-  if [ -x "$hub/tools/limited" ]; then
-    "$hub/tools/limited" "$slot" "$@"
+  if [ -n "${LOKMA:-}" ]; then
+    "$LOKMA/tools/limited" "$slot" "$@"
   else
     "$@"
   fi
