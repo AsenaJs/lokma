@@ -1819,6 +1819,7 @@ LkValue Bun__CreateFFIFunctionWithDataValue(JSContext *ctx, const EncodedSlice *
     }
     LkHostFunctionData *slot = JS_GetOpaque(function, lk_runtime(ctx)->host_function_class);
     slot->data = data;
+    slot->carries_data = true;
     return lk_own(ctx, function);
 }
 
@@ -1829,9 +1830,10 @@ void *Bun__FFIFunction_getDataPtr(LkValue function)
     return slot ? slot->data : NULL;
 }
 
+/// Does nothing for a value that is no function of `Bun__CreateFFIFunctionWithDataValue`.
 void Bun__FFIFunction_setDataPtr(LkValue function, void *data)
 {
     LkHostFunctionData *slot = JS_GetOpaque(lk_decode(function), lk_thread_runtime->host_function_class);
-    if (slot)
+    if (slot && slot->carries_data)
         slot->data = data;
 }

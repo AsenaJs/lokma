@@ -2003,6 +2003,12 @@ static void publishes_the_import_call(void)
     load("/app/gone.js");
     jobs();
     CHECK(holds("log.join() === 'start file:///app/gone.js ./no.js,failed,caught'"));
+    js("log.length = 0");
+    file("/app/thenable.js", ESM, "export function then(resolve) { let reads = 0; resolve({ v: 'once', get then() { if (reads++) throw new Error('read again') } }) }");
+    file("/app/once.js", ESM, "import('./thenable.js').then(m => log.push('caller ' + m.v), e => log.push(e.message))");
+    load("/app/once.js");
+    jobs();
+    CHECK(holds("log.join() === 'start file:///app/once.js ./thenable.js,loaded once,caller once'"));
     diagnostics_hooks[6] = js("() => { throw new RangeError('hook') }");
     js("log.length = 0");
     file("/app/thrown.js", ESM, "import('./i.js').catch(e => log.push(e.message))");

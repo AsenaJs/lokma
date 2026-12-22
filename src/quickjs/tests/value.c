@@ -1231,10 +1231,15 @@ static void keeps_a_pointer_in_a_function_of_rust(void)
     EncodedSlice name = utf8("kept");
     give("named", Bun__CreateFFIFunctionWithDataValue(ctx, &name, 0, shout, NULL));
     CHECK(holds("named.name === 'kept'") && !Bun__FFIFunction_getDataPtr(js("named")));
-    const char *others[] = { "1", "({})", "(function () {})", "Math.max" };
+    BunString plain = borrowed(latin1("plain"));
+    give("plain", JSFunction__createFromZig(ctx, &plain, shout, 0, 0, 0, NULL));
+    const char *others[] = { "1", "({})", "(function () {})", "Math.max", "plain" };
     for (size_t i = 0; i < countof(others); i++) {
-        Bun__FFIFunction_setDataPtr(js(others[i]), &first);
-        CHECK(!Bun__FFIFunction_getDataPtr(js(others[i])));
+        size_t mark = lk_scope_open(lk_runtime(ctx));
+        LkValue other = js(others[i]);
+        Bun__FFIFunction_setDataPtr(other, &first);
+        CHECK(!Bun__FFIFunction_getDataPtr(other));
+        lk_scope_close(lk_runtime(ctx), mark);
     }
 }
 

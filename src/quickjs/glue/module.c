@@ -3679,6 +3679,13 @@ static JSValue module_trace_import(JSContext *ctx, LkValue hook, JSValueConst re
     return finish;
 }
 
+/// Settles the promise of an `import()` as the promise that the hook observes was settled, without a second look at `then`.
+static JSValue module_import_settled(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int is_rejected, JSValueConst *data)
+{
+    fulfill_or_reject_promise(ctx, data[0], argv[0], is_rejected);
+    return JS_UNDEFINED;
+}
+
 static void module_dynamic_import(JSContext *ctx, const char *basename, const char *filename, JSValue token, JSValueConst attributes, void *opaque)
 {
     LkRuntime *runtime = lk_runtime(ctx);
@@ -3727,10 +3734,19 @@ static void module_dynamic_import(JSContext *ctx, const char *basename, const ch
     }
     if (!is_loading)
         JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&error)));
-    if (!JS_IsUndefined(callers[0]) && !module_react(ctx, observed, callers)) {
-        JSValue failure = JS_GetException(ctx);
-        JS_FreeValue(ctx, JS_Call(ctx, callers[1], JS_UNDEFINED, 1, vc(&failure)));
-        JS_FreeValue(ctx, failure);
+    if (!JS_IsUndefined(callers[0])) {
+        JSValue *promise = &JS_VALUE_GET_OBJ(callers[0])->u.promise_function_data->promise;
+        JSValue handlers[] = {
+            JS_NewCFunctionData(ctx, module_import_settled, 1, 0, 1, vc(promise)),
+            JS_NewCFunctionData(ctx, module_import_settled, 1, 1, 1, vc(promise)),
+        };
+        if (!module_react(ctx, observed, handlers)) {
+            JSValue failure = JS_GetException(ctx);
+            JS_FreeValue(ctx, JS_Call(ctx, callers[1], JS_UNDEFINED, 1, vc(&failure)));
+            JS_FreeValue(ctx, failure);
+        }
+        JS_FreeValue(ctx, handlers[0]);
+        JS_FreeValue(ctx, handlers[1]);
     }
     JS_FreeValue(ctx, callers[0]);
     JS_FreeValue(ctx, callers[1]);
