@@ -67,6 +67,12 @@ static void counts_every_snapshot(void)
     size_t before = Bun__Feature__heap_snapshot;
     js("read(); 0");
     CHECK(Bun__Feature__heap_snapshot == before + 1);
+    CHECK(!lk_heap_snapshot_is_kept(rt));
+    HeapSnapshot heap;
+    heap_snapshot_walk(rt, &heap);
+    CHECK(lk_heap_snapshot_is_kept(rt));
+    heap_snapshot_free(rt, &heap);
+    CHECK(!lk_heap_snapshot_is_kept(rt));
 }
 
 static void follows_what_holds_a_cell(void)

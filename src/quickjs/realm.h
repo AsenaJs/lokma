@@ -94,4 +94,10 @@ int lk_lazy_define(JSContext *ctx, JSValueConst object, const LkLazyProperty *pr
 /// Whether `object`, which has lazy properties, has a LK_LAZY_ACCESSOR of that name. Makes nothing.
 bool lk_lazy_is_accessor(JSContext *ctx, JSValueConst object, JSAtom name);
 
+/// The realm that `bun test --isolate` does not replace, made at the first call. It has the globals of Bun.
+JSContext *lk_realm_lasting(JSContext *ctx);
+
+/// Whether `object` has a lazy property that a listing of it shows and whose value was not made yet. Makes nothing.
+bool lk_lazy_has_waiting(JSContext *ctx, JSValueConst object);
+
 #endif

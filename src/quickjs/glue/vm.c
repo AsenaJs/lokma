@@ -237,6 +237,7 @@ typedef struct VmRuntime {
     bool is_small;
     JSClassID holder_class;
     JSContext *realm;
+    JSContext *lasting_realm;
     uint32_t locks;
     uint32_t last_serial;
     uint32_t patience;
@@ -855,6 +856,15 @@ bool lk_lazy_is_made(JSContext *ctx, JSValueConst object, JSAtom name)
     VmHolder *holder = vm_holder(ctx->rt, object);
     VmSlot *slot = holder ? vm_slot(holder, name) : NULL;
     return slot && slot->state == VM_SLOT_MADE;
+}
+
+bool lk_lazy_has_waiting(JSContext *ctx, JSValueConst object)
+{
+    VmHolder *holder = vm_holder(ctx->rt, object);
+    for (uint32_t i = 0; holder && i < holder->count; i++)
+        if (holder->slots[i].state == VM_SLOT_WAITING && (holder->slots[i].flags & JS_PROP_ENUMERABLE))
+            return true;
+    return false;
 }
 
 int lk_lazy_define(JSContext *ctx, JSValueConst object, const LkLazyProperty *properties, uint32_t count)
@@ -2181,6 +2191,20 @@ static JSContext *vm_create_realm(JSRuntime *rt, uint32_t identifier)
     return ctx;
 }
 
+/// A second realm with the globals of Bun does not become the default one: what is loaded into it is not a test file's,
+/// and lives as long as the runtime, through `bun test --isolate`.
+JSContext *lk_realm_lasting(JSContext *ctx)
+{
+    VmRuntime *vm = vm_runtime(ctx->rt);
+    if (!vm->lasting_realm) {
+        JSContext *current = vm->realm;
+        vm->lasting_realm = vm_create_realm(ctx->rt, VM_CONTEXT_OF_MACROS);
+        vm->realm = current;
+        Bun__setDefaultGlobalObject(current);
+    }
+    return vm->lasting_realm;
+}
+
 JSContext *Zig__GlobalObject__create(int32_t context_id, bool mini_mode, bool eval_mode, uint8_t worker_kind)
 {
     JSRuntime *rt = lk_runtime_create(Bun__getVM());
@@ -2247,12 +2271,21 @@ void JSC__JSGlobalObject__reload(JSContext *ctx)
         vm_collect(ctx->rt);
 }
 
-void Zig__GlobalObject__prepareForDestruction(JSContext *ctx)
+static void vm_prepare_for_destruction(JSContext *ctx)
 {
     const void *dom_context = vm_realm(ctx)->dom_context;
     lk_discard_jobs(ctx);
     Bun__Bindgen__DomContextNative__markTerminating(dom_context);
     Bun__Bindgen__DomContextNative__prepareForDestruction(ctx, dom_context);
+}
+
+/// The lasting realm stops with the default one, while the event loop still waits for what the two close.
+void Zig__GlobalObject__prepareForDestruction(JSContext *ctx)
+{
+    JSContext *lasting = vm_runtime(ctx->rt)->lasting_realm;
+    vm_prepare_for_destruction(ctx);
+    if (lasting)
+        vm_prepare_for_destruction(lasting);
 }
 
 void Zig__GlobalObject__forbidExecution(JSContext *ctx)
@@ -2334,12 +2367,20 @@ static void vm_destroy(JSContext *ctx)
     JSRuntime *rt = ctx->rt;
     LkRuntime *runtime = lk_runtime_of(rt);
     const void *dom_context = vm_realm(ctx)->dom_context;
+    JSContext *lasting = vm_runtime(rt)->lasting_realm;
+    const void *lasting_dom_context = lasting ? vm_realm(lasting)->dom_context : NULL;
     Bun__Bindgen__DomContextNative__ref(dom_context);
     runtime->settling = false;
+    if (lasting) {
+        Bun__Bindgen__DomContextNative__ref(lasting_dom_context);
+        lk_context_destroy(lasting);
+    }
     lk_context_destroy(ctx);
     if (rt->current_stack_frame)
         vm_finalize_below_frames(runtime);
     lk_runtime_destroy(rt);
+    if (lasting)
+        Bun__Bindgen__DomContextNative__deref(lasting_dom_context);
     Bun__Bindgen__DomContextNative__deref(dom_context);
 }
 
