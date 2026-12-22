@@ -213,7 +213,7 @@ void Bun__JSValue__freeze(JSContext *ctx, LkValue object)
     JS_FreezeObject(ctx, lk_decode(object));
 }
 
-void Bun__JSObject__defineNonConfigurable(JSContext *ctx, LkValue object, const EncodedSlice *name, LkValue value)
+static void misc_define_constant(JSContext *ctx, LkValue object, const EncodedSlice *name, LkValue value, int flags)
 {
     JSValue text = lk_from_slice(ctx, *name);
     if (JS_IsException(text))
@@ -222,8 +222,19 @@ void Bun__JSObject__defineNonConfigurable(JSContext *ctx, LkValue object, const 
     JS_FreeValue(ctx, text);
     if (atom == JS_ATOM_NULL)
         return;
-    JS_DefinePropertyValue(ctx, lk_decode(object), atom, lk_dup(value), JS_PROP_WRITABLE | JS_PROP_ENUMERABLE);
+    JS_DefinePropertyValue(ctx, lk_decode(object), atom, lk_dup(value), flags);
     JS_FreeAtom(ctx, atom);
+}
+
+void Bun__JSObject__defineNonConfigurable(JSContext *ctx, LkValue object, const EncodedSlice *name, LkValue value)
+{
+    misc_define_constant(ctx, object, name, value, JS_PROP_WRITABLE | JS_PROP_ENUMERABLE);
+}
+
+/// Not writable, not enumerable and not configurable.
+void Bun__JSObject__defineHiddenConstant(JSContext *ctx, LkValue object, const EncodedSlice *name, LkValue value)
+{
+    misc_define_constant(ctx, object, name, value, 0);
 }
 
 /// The order of src/jsc/bindings/js_classes.ts.
