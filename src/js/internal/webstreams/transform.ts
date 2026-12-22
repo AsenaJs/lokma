@@ -9,6 +9,7 @@ const {
   rejectedWith,
   chain,
   callbackMember,
+  callStart,
   toStrategy,
   highWaterMarkOf,
   createBrand,
@@ -386,7 +387,7 @@ function TransformStream(
     readableHighWaterMark,
     forReadable.size,
   );
-  $resolvePromise(started, converted?.start?.$call(converted.object, controller.facade));
+  $resolvePromise(started, callStart(converted, controller));
 }
 
 function toTransform(value: unknown): Transform {

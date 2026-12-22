@@ -16,6 +16,7 @@ const {
   dequeueValue,
   resetQueue,
   callbackMember,
+  callStart,
   toStrategy,
   highWaterMarkOf,
   createBrand,
@@ -585,7 +586,7 @@ function WritableStream(this: object, underlyingSink: any = undefined, strategy:
   const highWaterMark = highWaterMarkOf(converted, 1);
   const algorithms = sink === undefined ? nowhereToWrite : new ScriptSink(sink);
   const controller = new WritableController(new Writable(this), algorithms, highWaterMark, converted.size);
-  const started = sink?.start?.$call(sink.object, controller.facade);
+  const started = callStart(sink, controller);
   reactToStart(started, controllerStarted, failedToStart, controller);
 }
 

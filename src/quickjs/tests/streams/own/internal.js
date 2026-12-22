@@ -196,8 +196,18 @@
   }
 
   {
-    const { AsyncLocalStorage } = load("node:async_hooks");
-    const storage = new AsyncLocalStorage();
+    const storage = {
+      getStore: getAsyncContext,
+      run(store, callback) {
+        const before = getAsyncContext();
+        setAsyncContext(store);
+        try {
+          return callback();
+        } finally {
+          setAsyncContext(before);
+        }
+      },
+    };
     const seen = [];
     const stream = storage.run(
       "made",

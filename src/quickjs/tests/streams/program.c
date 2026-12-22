@@ -199,6 +199,17 @@ static JSValue memory_used(JSContext *ctx, JSValueConst this_value, int argc, JS
     return JS_NewInt64(ctx, usage.malloc_size);
 }
 
+static JSValue get_async_context(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    return JS_GetAsyncContext(ctx->rt);
+}
+
+static JSValue set_async_context(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JS_SetAsyncContext(ctx->rt, js_dup(argv[0]));
+    return JS_UNDEFINED;
+}
+
 static JSValue closed_promise(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     return builtins_host_function(ctx, LK_BINDING_webStreamClosedPromise);
@@ -282,6 +293,8 @@ int main(int argc, char **argv)
     G("print", print);
     G("collectGarbage", collect_garbage);
     G("memoryUsed", memory_used);
+    G("getAsyncContext", get_async_context);
+    G("setAsyncContext", set_async_context);
     G("closedPromiseFunction", closed_promise);
     G("controllerErrorFunction", controller_error);
     JS_SetPropertyStr(ctx, ctx->global_obj, "natives", lk_dup(lk_builtins_natives(ctx)));

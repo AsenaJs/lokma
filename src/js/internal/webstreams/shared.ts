@@ -338,6 +338,15 @@ function callbackMember(dictionary: any, name: string, owner: string): Function 
   return value;
 }
 
+/** Calls `start` of what a program gave to a constructor, if it has one. */
+function callStart(
+  given: { readonly object: unknown; readonly start: Function | undefined } | undefined,
+  controller: { readonly facade: object },
+): unknown {
+  if (given === undefined || given.start === undefined) return undefined;
+  return given.start.$call(given.object, controller.facade);
+}
+
 export interface Strategy {
   readonly highWaterMark: number | undefined;
   readonly size: ((chunk: unknown) => unknown) | undefined;
@@ -474,6 +483,7 @@ export default {
   uint8Kind: viewKinds.Uint8Array!,
   toUnsignedLongLong,
   callbackMember,
+  callStart,
   toStrategy,
   highWaterMarkOf,
   createBrand,

@@ -20,6 +20,7 @@ const {
   resetQueue,
   toUnsignedLongLong,
   callbackMember,
+  callStart,
   toStrategy,
   highWaterMarkOf,
   createBrand,
@@ -690,7 +691,7 @@ function ReadableStream(this: object, underlyingSource: any = undefined, strateg
     const highWaterMark = highWaterMarkOf(converted, 1);
     controller = new DefaultController(stream, algorithmsOf(stream, source), highWaterMark, converted.size);
   }
-  const started = source?.start?.$call(source.object, controller.facade);
+  const started = callStart(source, controller);
   reactToStart(started, controllerStarted, controllerFailed, controller);
 }
 
