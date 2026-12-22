@@ -145,6 +145,7 @@ Tables: `cpuTargetFlags` (`-march`/`-mcpu`/`-mtune`), `globalFlags` (bun + all d
 
 - `deps/quickjs.ts` compiles `src/quickjs/lokma.c`, one translation unit with the engine, and `regexp.c`, and writes the `units.h` that it includes from the files in `src/quickjs/glue/`.
 - C and C++ see `LOKMA_QUICKJS`. `root.h` then stands for `engine_free.h`: the platform macros and the assertions, no JavaScriptCore and no WTF. Compiled are the files that `engineFreeCxx` in `scripts/glob-sources.ts` names. The generated C++ is not; the generated C (`bundle-modules.ts --engine=quickjs`, `bindgen.ts --engine=quickjs`) is, each file as a unit of its own. There is no precompiled header.
+- A debug build compiles Rust without incremental caches, which are large and seldom used again. `--rust-incremental=on` brings them back.
 - Rust sees `cfg(bun_engine_quickjs)`. `bun_aot`, `bun_icu` and `bun_icu_data` are not in the crate graph.
 - `deps/simdutf.ts` is the simdutf that WebKit has inside of it, in the same version.
 - The one thing that comes from WebKit is `bun-webkit-aot-sources.tar.gz` (`deps/aot-sources.ts`): the generator of `aot_schema_interface.rs`, which `bun_aot_interface` includes.

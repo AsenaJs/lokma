@@ -98,9 +98,11 @@ static void finds_modules(void)
 
 static void loads_a_module_once(void)
 {
+    uint32_t before = lk_builtin_modules_compiled();
     give("first", lk_builtin_module(ctx, id_of("node:first")));
     CHECK(holds("first.second.answer.answer === 42"));
     CHECK(loads == 1);
+    CHECK(lk_builtin_modules_compiled() == before + 2);
     CHECK(lk_builtin_module(ctx, id_of("node:first")) == js("first"));
     CHECK(lk_builtin_module(ctx, id_of("internal:second")) == js("first.second"));
     CHECK(loads == 1);
@@ -126,10 +128,12 @@ static void reports_a_module_that_fails(void)
     CHECK(threw("TypeError"));
     CHECK(holds("thrown.message === 'no such luck'"));
     CHECK(holds("thrown.stack.includes('node:gone') && !thrown.stack.includes('throwTypeError')"));
+    uint32_t before = lk_builtin_modules_compiled();
     CHECK(lk_builtin_module(ctx, id_of("node:gone")) == LK_EMPTY);
     CHECK(threw("TypeError"));
     CHECK(lk_builtin_module(ctx, id_of("node:broken")) == LK_EMPTY);
     CHECK(threw("SyntaxError"));
+    CHECK(lk_builtin_modules_compiled() == before + 1);
     CHECK(lk_builtin_module(ctx, 1000) == LK_EMPTY);
     CHECK(threw("InternalError"));
     js("$lazy(2)");

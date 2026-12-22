@@ -60,6 +60,11 @@ uint8_t Bun__codeGenerationFromStrings(void)
     return strings_mode;
 }
 
+bool collation_install(JSContext *ctx)
+{
+    return true;
+}
+
 bool json_install(JSContext *context)
 {
     return true;

@@ -12,7 +12,7 @@
  */
 
 import { join } from "node:path";
-import { bunExeName, linksWithLld, type Config } from "./config.ts";
+import { bunExeName, isSmallDebugBuild, linksWithLld, type Config } from "./config.ts";
 import { overridesDarwinAllocator, replacedOperatorNewSymbols } from "./darwin-allocator.ts";
 import { quote, slash } from "./shell.ts";
 import { loadFeatures } from "./trim/features.ts";
@@ -1547,7 +1547,7 @@ export const linkerFlags: Flag[] = [
   },
   {
     flag: "-Wl,--gdb-index",
-    when: c => c.linux && c.debugInfo !== "none",
+    when: c => c.linux && c.debugInfo !== "none" && !isSmallDebugBuild(c),
     desc: "Fast gdb loading",
   },
   {

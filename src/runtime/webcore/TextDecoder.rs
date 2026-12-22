@@ -1,13 +1,10 @@
 use crate::generated_bindgen::text_decoder::{TextDecodeOptions, TextDecoderOptions};
 use crate::webcore::EncodingLabel;
-use crate::webcore::jsc::{self as jsc, JSGlobalObject, JSString, JSValue};
+use crate::webcore::jsc::{self as jsc, JSString};
 use bun_core::strings;
-use bun_jsc::HostReturn as _;
-use bun_jsc::bindgen::{self, JsHeap, JsLocal, JsScope};
+use bun_jsc::bindgen::{self, JsHeap, JsLocal};
 use core::mem::MaybeUninit;
 use std::collections::TryReserveError;
-
-use jsc::StringJsc as _;
 
 use strings::{u16_is_lead, u16_is_trail};
 const UNICODE_REPLACEMENT_U16: u16 = strings::UNICODE_REPLACEMENT as u16;
@@ -486,11 +483,6 @@ impl TextDecoder {
     }
 }
 
-// ─── extern "C" surface (JSTextDecoderStream.cpp) ─────────────────────────
-// The TextDecoderStream cell owns its decoder directly as a `void*` (no JS
-// `TextDecoder` wrapper cell, no `decode` prototype lookup, no per-chunk
-// `{stream: true}` options object) and drives it through these.
-
 /// Whether the next `decode()` without `{stream: true}` decodes its bytes as UTF-8 from the start of a new
 /// stream, so that it keeps no state for later calls.
 #[unsafe(no_mangle)]
@@ -502,96 +494,4 @@ pub(crate) extern "C" fn TextDecoder__startsUTF8(
     removes_byte_order_mark.write(!decoder.ignore_bom);
     replaces_invalid_bytes.write(!decoder.fatal);
     matches!(decoder.encoding, EncodingLabel::Utf8) && !decoder.do_not_flush
-}
-
-/// Validates `label` (WebIDL DOMString coercion — may run user JS) and
-/// returns a fresh decoder configured for the matching encoding. Returns null
-/// with an exception pending on `global` on a bad label.
-///
-/// For the overwhelmingly common `utf-8` + non-fatal case the C++ side uses
-/// the inline `StreamingUTF8DecodeState` instead of this decoder, so no
-/// `TextDecoder` is allocated: `*out_utf8_fast_path` is set and null is
-/// returned with no exception.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn TextDecoder__createForStream(
-    global: &JSGlobalObject,
-    label: JSValue,
-    fatal: bool,
-    ignore_bom: bool,
-    out_utf8_fast_path: &mut MaybeUninit<bool>,
-    out_encoding: &mut MaybeUninit<EncodingLabel>,
-) -> Option<Box<TextDecoder>> {
-    out_utf8_fast_path.write(false);
-    let encoding = if label.is_undefined() {
-        EncodingLabel::Utf8
-    } else {
-        let converted = match bun_core::String::from_js(label, global) {
-            Ok(s) => s,
-            Err(_) => return None,
-        };
-        let str = converted.to_utf8();
-        match EncodingLabel::which(str.slice()) {
-            Some(l) if l != EncodingLabel::Replacement => l,
-            _ => {
-                let _ = global
-                    .err(
-                        jsc::ErrorCode::ERR_ENCODING_NOT_SUPPORTED,
-                        format_args!(
-                            "Unsupported encoding label \"{}\"",
-                            bstr::BStr::new(str.slice())
-                        ),
-                    )
-                    .throw();
-                return None;
-            }
-        }
-    };
-    out_encoding.write(encoding);
-    if matches!(encoding, EncodingLabel::Utf8) && !fatal {
-        out_utf8_fast_path.write(true);
-        return None;
-    }
-    Some(Box::new(TextDecoder {
-        fatal,
-        ignore_bom,
-        encoding,
-        ..TextDecoder::default()
-    }))
-}
-
-/// `TextDecoderStream.prototype.encoding`.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn TextDecoder__encodingToJS(
-    heap: &JsHeap<'_>,
-    encoding: EncodingLabel,
-) -> JSValue {
-    encoding.to_js(heap).to_js()
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn TextDecoder__destroyForStream(this: Option<Box<TextDecoder>>) {
-    drop(this);
-}
-
-/// The TextDecoderStream transform/flush step. `stream = true` for a mid-
-/// stream chunk, `false` for the final flush. Returns a JSString on success, or `JSValue::zero` with
-/// the exception pending on `global`.
-/// SAFETY: only the transform or flush algorithm of the stream that owns `this` calls it.
-// HOST_EXPORT(TextDecoder__decodeForStream, c)
-pub(crate) unsafe fn decode_for_stream(
-    this: *mut crate::webcore::TextDecoder,
-    global: &JSGlobalObject,
-    input: &[u8],
-    stream: bool,
-) -> JSValue {
-    // SAFETY: the stream's transform or flush algorithm called this with no `JsScope` borrowed, and holds the cell of `this`.
-    unsafe {
-        JsScope::with(global.as_mut_ptr(), |cx| {
-            (*this)
-                .decode_chunk(&cx.heap, input, stream)
-                .map(JsLocal::to_js)
-                .map_err(|error| error.into_js_error(global))
-        })
-    }
-    .or_pending_exception()
 }

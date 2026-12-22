@@ -306,6 +306,11 @@ void lk_error_install(JSContext *ctx)
     note("error;");
 }
 
+bool collation_install(JSContext *ctx)
+{
+    return true;
+}
+
 static bool json_fails;
 
 bool json_install(JSContext *ctx)
@@ -824,6 +829,15 @@ static void tells_whether_a_value_is_made(void)
     js("delete told.text");
     CHECK(!is_made(told, "text"));
     js("delete globalThis.told");
+    LkValue waiting = js("globalThis.waiting = {}");
+    CHECK(!lk_lazy_has_waiting(ctx, lk_decode(waiting)));
+    CHECK(lk_lazy_define(ctx, lk_decode(waiting), properties, 1) == 0);
+    CHECK(lk_lazy_has_waiting(ctx, lk_decode(waiting)));
+    js("Object.keys(waiting)");
+    CHECK(lk_lazy_has_waiting(ctx, lk_decode(waiting)));
+    js("({ ...waiting })");
+    CHECK(!lk_lazy_has_waiting(ctx, lk_decode(waiting)));
+    js("delete globalThis.waiting");
 }
 
 static LkValue remove_what_is_listed(JSContext *ctx)
@@ -1353,13 +1367,34 @@ static void a_shadow_realm_is_a_realm_of_its_own(void)
     JS_SetDynamicImportFunc(rt, NULL, NULL);
 }
 
+static void one_realm_lasts_through_the_test_files(void)
+{
+    JSContext *first = ctx;
+    JS_SetDynamicImportFunc(rt, import_nothing, NULL);
+    JSContext *lasting = lk_realm_lasting(ctx);
+    CHECK(rt->dynamic_import == import_nothing);
+    JS_SetDynamicImportFunc(rt, NULL, NULL);
+    CHECK(lasting != ctx && default_global == ctx && vm_runtime(rt)->realm == ctx && lk_realm_lasting(ctx) == lasting);
+    CHECK(lk_realm_default(lasting) == lasting && dom_contexts == 2);
+    ctx = Zig__GlobalObject__createForTestIsolation(first);
+    Zig__GlobalObject__retireForTestIsolation(ctx);
+    CHECK(lk_realm_lasting(ctx) == lasting && !lk_realm_is_retired(lasting) && default_global == ctx);
+    lk_context(ctx)->is_retired = false;
+    collect();
+    CHECK(dom_contexts == 2);
+    calls[0] = 0;
+}
+
 static void the_realm_shuts_down(void)
 {
     const DomContext *dom = Bun__Bindgen__DomContextNative__ofRealm(ctx);
+    const DomContext *lasting = vm_realm(lk_realm_lasting(ctx))->dom_context;
+    CHECK(!lasting->is_terminating && !lasting->is_stopped);
     calls[0] = 0;
     js("var ran = 0; Promise.resolve().then(() => ran++)");
     Zig__GlobalObject__prepareForDestruction(ctx);
     CHECK(dom->is_terminating && dom->is_stopped && !JS_IsJobPending(rt));
+    CHECK(lasting->is_terminating && lasting->is_stopped);
     clearing_fails = true;
     Zig__GlobalObject__forbidExecution(ctx);
     clearing_fails = false;
@@ -1498,6 +1533,7 @@ static const LkTest tests[] = {
     { "a shadow realm is a realm of its own", a_shadow_realm_is_a_realm_of_its_own },
     { "reloading forgets modules", reloading_forgets_modules },
     { "each test file gets a realm", each_test_file_gets_a_realm },
+    { "one realm lasts through the test files", one_realm_lasts_through_the_test_files },
     { "the realm shuts down", the_realm_shuts_down },
 };
 

@@ -288,7 +288,7 @@ export function getJS2NativeDTS() {
         .filter(x => x.endsWith(".cpp") || x.endsWith(".c"))
         .map(x => JSON.stringify(basename(x)))
         .join("|"),
-    // resolveNativeFileId matches any path suffix of a source file, e.g. "streams/BunStreamConsumers.cpp".
+    // resolveNativeFileId matches any path suffix of a source file, e.g. "glue/streams_bun.c".
     "declare type NativeFilenameCPP = NativeBasenameCPP | `${string}/${NativeBasenameCPP}`",
     "",
   ].join("\n");

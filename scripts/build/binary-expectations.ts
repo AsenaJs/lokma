@@ -17,7 +17,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { linksWithLld, type Config } from "./config.ts";
+import { isSmallDebugBuild, linksWithLld, type Config } from "./config.ts";
 import {
   overridesDarwinAllocator,
   replacedLibcAllocationSymbols,
@@ -234,6 +234,8 @@ function runtimeInitializers(cfg: Config): string[] {
   const musl = cfg.linux && cfg.abi === "musl";
   const android = cfg.linux && cfg.abi === "android";
 
+  const std = isSmallDebugBuild(cfg) ? "_ZN3std" : "_R*3std";
+
   const initializers: string[] = [];
   if (gnu || musl) {
     // crtbegin.o (GCC's crt objects).
@@ -245,7 +247,7 @@ function runtimeInitializers(cfg: Config): string[] {
   }
   if (gnu) {
     // Rust std captures argv from .init_array on glibc only.
-    initializers.push("_R*3std3sys4args4unix3imp15ARGV_INIT_ARRAY*");
+    initializers.push(`${std}3sys4args4unix3imp15ARGV_INIT_ARRAY*`);
     // libstdc++ is linked statically on glibc and brings its own
     // iostream/locale/error-category tables (which ones depends on the
     // libstdc++ version; the sysroot's gcc-13 has all seven).
@@ -261,7 +263,7 @@ function runtimeInitializers(cfg: Config): string[] {
   }
   if (cfg.arm64 && (cfg.linux || cfg.freebsd)) {
     // Rust std's aarch64 outline-atomics (LSE) probe.
-    initializers.push("_R*3std3sys18configure_builtins13RUST_LSE_INIT*");
+    initializers.push(`${std}3sys18configure_builtins13RUST_LSE_INIT*`);
   }
   if (cfg.arm64 && android) {
     // compiler-rt's outline-atomics probe and bionic's cpu-feature init.

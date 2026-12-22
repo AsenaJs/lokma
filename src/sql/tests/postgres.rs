@@ -611,3 +611,34 @@ mod requests {
         assert_eq!(ready(&mut pipeline), None);
     }
 }
+
+#[test]
+fn property_names_that_are_array_indexes() {
+    use bun_sql::shared::array_index;
+
+    for (name, index) in [
+        (&b"0"[..], 0),
+        (b"1", 1),
+        (b"10", 10),
+        (b"4294967294", 4_294_967_294),
+    ] {
+        assert_eq!(array_index(name), Some(index));
+    }
+    for name in [
+        &b""[..],
+        b"00",
+        b"01",
+        b"-1",
+        b"+1",
+        b"1a",
+        b"a",
+        b" 1",
+        b"1 ",
+        b"1.0",
+        b"4294967295",
+        b"4294967296",
+        b"99999999999999999999",
+    ] {
+        assert_eq!(array_index(name), None, "{}", String::from_utf8_lossy(name));
+    }
+}

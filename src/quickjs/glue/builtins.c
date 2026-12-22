@@ -11,6 +11,9 @@ typedef struct BuiltinsRuntime {
     JSClassExoticMethods proxy;
 } BuiltinsRuntime;
 
+/// Of the process: the runtimes of its workers count here too.
+static _Atomic(uint32_t) builtins_modules_compiled;
+
 typedef struct BuiltinsContext {
     bool started;
     bool ready;
@@ -970,11 +973,13 @@ LkValue lk_async_context_is_always_tracked(JSContext *ctx, LkCallFrame *frame)
     return LK_UNDEFINED;
 }
 
-static JSValue builtins_evaluate(JSContext *ctx, const LkBuiltin *builtin, const char *file)
+static JSValue builtins_evaluate(JSContext *ctx, const LkBuiltin *builtin, const char *file, bool is_module)
 {
     JSValue code = JS_Eval(ctx, builtin->text, builtin->length, file, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(code))
         return code;
+    if (is_module)
+        atomic_fetch_add_explicit(&builtins_modules_compiled, 1, memory_order_relaxed);
     builtins_drop_source(ctx, code);
     JSValue wrapper = JS_EvalFunction(ctx, code);
     if (JS_IsException(wrapper))
@@ -1001,7 +1006,7 @@ static JSValue builtins_function(JSContext *ctx, uint32_t id)
         return JS_ThrowInternalError(ctx, "there is no built-in function %u", id);
     JSValue *slot = &builtins_context(ctx)->functions[id];
     if (JS_IsUninitialized(*slot)) {
-        JSValue made = builtins_evaluate(ctx, &lk_builtin_functions[id], "native");
+        JSValue made = builtins_evaluate(ctx, &lk_builtin_functions[id], "native", false);
         if (JS_IsException(made))
             return made;
         *slot = made;
@@ -1016,7 +1021,7 @@ static JSValue builtins_module(JSContext *ctx, uint32_t id)
         return JS_ThrowInternalError(ctx, "there is no built-in module %u", id);
     if (JS_IsUninitialized(state->modules[id])) {
         JSValue made = id < lk_builtin_module_count
-            ? builtins_evaluate(ctx, &lk_builtin_modules[id], lk_builtin_modules[id].name)
+            ? builtins_evaluate(ctx, &lk_builtin_modules[id], lk_builtin_modules[id].name, true)
             : builtins_make(ctx, lk_native_modules[id - lk_builtin_module_count].create);
         if (JS_IsException(made))
             return made;
@@ -1025,6 +1030,11 @@ static JSValue builtins_module(JSContext *ctx, uint32_t id)
         JS_FreeValue(ctx, before);
     }
     return js_dup(state->modules[id]);
+}
+
+uint32_t lk_builtin_modules_compiled(void)
+{
+    return atomic_load_explicit(&builtins_modules_compiled, memory_order_relaxed);
 }
 
 LkValue lk_builtin_module(JSContext *ctx, uint32_t id)
