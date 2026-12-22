@@ -188,8 +188,9 @@ if (isDebug && !locksEnvironment) {
 }
 
 export function bunExe() {
-  if (isWindows) return process.execPath.replaceAll("\\", "/");
-  return process.execPath;
+  const executable = process.env.LOKMA_EXE ?? process.execPath;
+  if (isWindows) return executable.replaceAll("\\", "/");
+  return executable;
 }
 
 /**
