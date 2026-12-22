@@ -2057,18 +2057,6 @@ static bool module_entry_has_run_as_commonjs(JSContext *ctx, ModuleState *state,
 static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSource *source)
 {
     JSModuleDef *definition;
-    if (module_entry_has_run_as_commonjs(ctx, module_state(ctx), entry)) {
-        ModuleExports none = { 0 };
-        module_source_free(source);
-        return module_entry_synthesize(ctx, entry, &none, JS_UNDEFINED);
-    }
-    JSValue filename = module_filename_of_entry(ctx, entry);
-    if (JS_IsException(filename))
-        return false;
-    BunString path = lk_to_bun(ctx, filename);
-    JS_FreeValue(ctx, filename);
-    Bun__storeWaitingSourceMap(lk_context(ctx)->bun_vm, &path);
-    module_string_free(&path);
     entry->keeps_completion = lk_realm_is_for_eval(ctx) && Bun__VM__specifierIsEvalEntryPoint(lk_context(ctx)->bun_vm, lk_own(ctx, JS_AtomToString(ctx, entry->key)));
     if (source->bytecode.bytes && !entry->keeps_completion) {
         definition = module_read_bytecode(ctx, &source->bytecode, entry->key);
@@ -2078,6 +2066,18 @@ static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSourc
     }
     if (!definition)
         return false;
+    if (!definition->export_entries_count && !definition->star_export_entries_count && module_entry_has_run_as_commonjs(ctx, module_state(ctx), entry)) {
+        ModuleExports none = { 0 };
+        js_free_module_def(ctx, definition);
+        return module_entry_synthesize(ctx, entry, &none, JS_UNDEFINED);
+    }
+    JSValue filename = module_filename_of_entry(ctx, entry);
+    if (JS_IsException(filename))
+        return false;
+    BunString path = lk_to_bun(ctx, filename);
+    JS_FreeValue(ctx, filename);
+    Bun__storeWaitingSourceMap(lk_context(ctx)->bun_vm, &path);
+    module_string_free(&path);
     entry->dependencies = js_mallocz(ctx, sizeof(*entry->dependencies) * (definition->req_module_entries_count + 1));
     if (!entry->dependencies)
         return false;

@@ -1670,6 +1670,12 @@ static void a_required_file_without_exports_does_not_run_again_for_an_import(voi
     file("/app/x.cjs-or-esm", ESM, "log.push('as an ES module')");
     load("/app/x.cjs-or-esm");
     CHECK(holds("log.join() === 'as an ES module'"));
+    reset();
+    file("/app/x.cjs-or-esm", ESM, "log.push('as an ES module'); export const value = 2");
+    require_from("/app/y.js");
+    js("require('./x.cjs-or-esm')");
+    load("/app/x.cjs-or-esm");
+    CHECK(holds("ns.value === 2 && log.join() === 'as CommonJS,as an ES module'"));
 }
 
 static void requires(void)
