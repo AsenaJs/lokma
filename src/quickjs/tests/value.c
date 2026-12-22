@@ -1218,6 +1218,26 @@ static void makes_host_functions(void)
     CHECK(holds("new h().built === 0 && h() === 'called' && Object.keys(h).length === 0 && Object.getOwnPropertySymbols(h).length === 0"));
 }
 
+static void keeps_a_pointer_in_a_function_of_rust(void)
+{
+    int first = 1, second = 2;
+    give("carried", Bun__CreateFFIFunctionWithDataValue(ctx, NULL, 1, shout, &first));
+    CHECK(holds("carried() === 'called' && carried.name === '' && carried.length === 1"));
+    CHECK(Bun__FFIFunction_getDataPtr(js("carried")) == &first);
+    Bun__FFIFunction_setDataPtr(js("carried"), &second);
+    CHECK(Bun__FFIFunction_getDataPtr(js("carried")) == &second);
+    Bun__FFIFunction_setDataPtr(js("carried"), NULL);
+    CHECK(!Bun__FFIFunction_getDataPtr(js("carried")));
+    EncodedSlice name = utf8("kept");
+    give("named", Bun__CreateFFIFunctionWithDataValue(ctx, &name, 0, shout, NULL));
+    CHECK(holds("named.name === 'kept'") && !Bun__FFIFunction_getDataPtr(js("named")));
+    const char *others[] = { "1", "({})", "(function () {})", "Math.max" };
+    for (size_t i = 0; i < countof(others); i++) {
+        Bun__FFIFunction_setDataPtr(js(others[i]), &first);
+        CHECK(!Bun__FFIFunction_getDataPtr(js(others[i])));
+    }
+}
+
 static void watch(LkValue value)
 {
     give("watched", value);
@@ -1296,4 +1316,5 @@ RUN_TESTS({ "tells the type of a generated class", tells_the_type_of_a_generated
     { "names classes", names_classes },
     { "numbers the types", numbers_the_types },
     { "makes host functions", makes_host_functions },
+    { "keeps a pointer in a function of Rust", keeps_a_pointer_in_a_function_of_rust },
     { "a callback that is dropped leaves nothing", a_callback_that_is_dropped_leaves_nothing })
