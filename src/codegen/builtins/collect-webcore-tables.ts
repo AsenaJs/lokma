@@ -529,7 +529,6 @@ export const tablesReadByNobody: readonly string[] = [
   "JSDirentPrototypeTableValues", // NodeDirent.cpp
   "JSHashPrototypeTableValues", // node/crypto/JSHash.cpp
   "JSHmacPrototypeTableValues", // node/crypto/JSHmac.cpp
-  "JSMockFunctionPrototypeTableValues", // JSMockFunction.cpp
   "JSModuleGraphPrototypeTableValues", // ModuleGraph.cpp
   "JSNodeSqliteSessionPrototypeTableValues", // sqlite/NodeSqlite.cpp
   "JSNodeSqliteTagStorePrototypeTableValues", // sqlite/NodeSqlite.cpp

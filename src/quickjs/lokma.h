@@ -51,6 +51,7 @@ typedef enum LkUnit {
     LK_UNIT_NAPI,
     LK_UNIT_NODEVM,
     LK_UNIT_FFI,
+    LK_UNIT_MOCK,
     LK_UNIT_COUNT,
 } LkUnit;
 

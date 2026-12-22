@@ -3885,6 +3885,7 @@ static void giveLoadedModuleBackToPreloadModuleMock(Zig::GlobalObject* globalObj
 }
 
 extern "C" bool JSMock__isInPreload(Zig::GlobalObject*);
+extern "C" void Bun__Mock__forgetDynamicImports(Zig::GlobalObject*);
 
 __attribute__((minsize)) static void moveLoadedModule(Zig::GlobalObject* globalObject, const String& from, const String& to)
 {
@@ -8283,7 +8284,7 @@ __attribute__((minsize)) static JSC::EncodedJSValue resetModules(JSC::JSGlobalOb
     }
 #endif
     // As in Vitest, vi.dynamicImportSettled() doesn't wait for what was being loaded before.
-    globalObject->mockModule.dynamicImports.clear();
+    Bun__Mock__forgetDynamicImports(globalObject);
 
     // Replace the mocks instead of resetting them, because modules already linked to one keep reading from it.
     if (auto* virtualModules = callFactoriesAgain ? globalObject->onLoadPlugins.virtualModules.get() : nullptr) {

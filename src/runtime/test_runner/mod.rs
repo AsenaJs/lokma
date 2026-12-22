@@ -25,6 +25,7 @@ cfg_jsc! {
     #[path = "Execution.rs"]      pub(crate) mod execution;
     pub(crate) mod expect;
     #[path = "jest.rs"]           pub(crate) mod jest;
+    pub(crate) mod mock;
     #[path = "module_mock.rs"]    mod module_mock;
     #[path = "Order.rs"]          pub(crate) mod order;
     #[path = "pretty_format.rs"]  pub(crate) mod pretty_format;

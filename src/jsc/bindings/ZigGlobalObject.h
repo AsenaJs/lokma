@@ -75,7 +75,6 @@ namespace Bun {
 class JSCommonJSExtensions;
 class InternalModuleRegistry;
 class JSMockModule;
-class JSMockFunction;
 }
 
 namespace WebCore {
