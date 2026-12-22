@@ -563,30 +563,4 @@ export default b.declarations(
 
   b.construction("%Blob%", blobConstruction),
   declareMethods("Blob", membersOfBlob),
-
-  // What Bun.file makes of an "s3://" path, and an S3Client of a key.
-  b.class("%S3File%", {
-    extends: "Blob",
-    instanceCppClass: b.cppClass("Bun::JSS3File", "JSS3File.h"),
-    prototypeCppExpression:
-      "globalObject->m_JSS3FileStructure.getInitializedOnMainThread(globalObject)->storedPrototypeObject()",
-    instanceStructureCppExpression: "globalObject->m_JSS3FileStructure.getConcurrently()",
-    hasConstructor: false,
-    lockedMembers: ["prototype"],
-    types: [b.viewType("bun.S3File")],
-    proto: {
-      presign: b.otherwise,
-      stat: b.otherwise,
-      bucket: {
-        this: b.any,
-        getter: b.union(b.string, b.undefined),
-        capability: "heap",
-        throws: true,
-        uses: { this: b.inspected },
-        reads: externalState,
-        implementation: b.generic,
-      },
-      "@@toStringTag": b.property(b.enumeration(["S3File"])),
-    },
-  }),
 );
