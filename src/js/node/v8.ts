@@ -16,18 +16,22 @@ interface GCEvent {
   externalAfter: number;
 }
 
-const {
-  isStringOneByteRepresentation,
-  startGCProfiler,
-  stopGCProfiler,
-  discardGCProfiler,
-}: {
-  isStringOneByteRepresentation(content: string): boolean;
+const isStringOneByteRepresentation: (content: string) => boolean = $bindgen(
+  "NodeV8.bind.ts",
+  "isStringOneByteRepresentation",
+);
+
+interface GCProfilerBinding {
   /** The session's id. */
   startGCProfiler(): number;
   stopGCProfiler(session: number): GCEvent[];
   discardGCProfiler(session: number): void;
-} = $cpp("NodeV8.cpp", "Bun::createNodeV8Binding");
+}
+let gcProfilerBinding: GCProfilerBinding | undefined;
+/** Made at the first use: the module also loads with an engine that cannot observe collections. */
+function gcProfiler(): GCProfilerBinding {
+  return (gcProfilerBinding ??= $cpp("NodeV8.cpp", "Bun::createNodeV8Binding"));
+}
 
 const setNewContextsHaveGC = $newCppFunction("NodeVM.cpp", "jsFunctionSetNewContextsHaveGC", 1);
 
@@ -129,9 +133,10 @@ class GCProfiler {
   start() {
     if (this[kGCProfilerSession] !== null) return;
     this[kGCProfilerStartTime] = DateNow();
-    const id = startGCProfiler();
+    const binding = gcProfiler();
+    const id = binding.startGCProfiler();
     this[kGCProfilerSession] = id;
-    (gcProfilerRegistry ??= new FinalizationRegistry(discardGCProfiler)).register(this, id, this);
+    (gcProfilerRegistry ??= new FinalizationRegistry(binding.discardGCProfiler)).register(this, id, this);
   }
 
   stop() {
@@ -140,7 +145,7 @@ class GCProfiler {
     this[kGCProfilerSession] = null;
     gcProfilerRegistry!.unregister(this);
 
-    const events = stopGCProfiler(session);
+    const events = gcProfiler().stopGCProfiler(session);
     const statistics = [];
     for (let i = 0; i < events.length; i++) {
       const event = events[i];

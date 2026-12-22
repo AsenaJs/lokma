@@ -1426,7 +1426,7 @@ LkValue EncodedSlice__toJSONObject(const EncodedSlice *slice, JSContext *ctx)
     bool too_long;
     char *text = buffer_utf8_of(ctx, *slice, buffer_string_limit(), &length, &too_long);
     if (too_long)
-        return lk_own(ctx, buffer_throw_coded(ctx, false, "ERR_STRING_TOO_LONG", "Cannot parse a JSON string longer than 2147483647 characters"));
+        return lk_own(ctx, buffer_throw_coded(ctx, false, "ERR_STRING_TOO_LONG", "Cannot parse a JSON string longer than 1073741823 characters"));
     if (!text)
         return lk_own(ctx, buffer_throw_allocation_failed(ctx));
     JSValue result = JS_ParseJSON(ctx, text, length, "<input>");

@@ -924,6 +924,8 @@ static void base64(void)
     CHECK(holds("btoa('a') === 'YQ==' && btoa('ab') === 'YWI=' && btoa('abc') === 'YWJj' && btoa('') === '' && btoa(null) === 'bnVsbA=='"));
     CHECK(holds("btoa('\\xff') === '/w==' && btoa('\\u0131\\xff'.slice(1)) === '/w=='"));
     CHECK(holds("btoa('x'.repeat(9000) + 'y'.repeat(9000)).length === 24000"));
+    CHECK(holds("(() => { try { btoa('x'.repeat(805306368)) } catch (error) { return error.code === 'ERR_STRING_TOO_LONG'"
+                " && error.message === 'Cannot create a string longer than 1073741823 characters' } return false })()"));
     js("btoa('\\u0131')");
     CHECK(threw("InvalidCharacterError"));
     js("btoa()");

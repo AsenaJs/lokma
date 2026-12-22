@@ -9,6 +9,7 @@ use crate::timer::{
     TimerHeap, call_catching, discard_js_timer,
 };
 use crate::generated_bindgen::fake_timers as generated;
+use crate::test_runner::mock;
 use bun_core::{Timespec, TimespecMockMode};
 use bun_jsc::bindgen::{self, JsHeap, JsLocal, JsScope};
 use bun_jsc::{
@@ -17,13 +18,6 @@ use bun_jsc::{
 };
 use bun_jsc::virtual_machine::ErrorOrigin;
 use bun_ptr::CellExt as _;
-
-// JSMock C++ bindings (fake timers are only used by bun:test, so these stay local).
-unsafe extern "C" {
-    safe fn JSMock__setOverridenDateNow(global: &JSGlobalObject, value: f64);
-    safe fn JSMock__getCurrentUnixTimeMs() -> f64;
-    safe fn JSMock__isRestoredSpy(value: JSValue) -> bool;
-}
 
 unsafe extern "C" {
     safe fn Bun__FakeTimers__createOriginals(global: &JSGlobalObject) -> JSValue;
@@ -546,16 +540,14 @@ impl Default for FakeTimers {
 /// The `run_step` id reserved for `TickMode::NextAsync`. No [`AsyncDrive`] gets it.
 const AUTO_STEP: u32 = 0;
 
-/// `jest.setSystemTime` (C++ `JSMock__jsSetSystemTime`) writes
-/// `globalObject->overridenDateNow` directly; rebase `date_now_offset` here so
+/// `jest.setSystemTime` overrides what `Date.now()` answers; rebase `date_now_offset` here so
 /// the next `advanceTimersByTime` recomputes `Date.now` from the set time
 /// instead of the stale activation-time offset. `performance.now()` does not
 /// move, so `performance.timeOrigin` follows the rebased offset. While fake
 /// timers are inactive it only records `from_preload`. A NaN `ms` is the "clear override" sentinel:
 /// `Date.now()` is real again until the next tick, so the mocked wall clock
 /// and `performance.timeOrigin` go back to real as well.
-#[unsafe(no_mangle)]
-extern "C" fn Bun__FakeTimers__setSystemTime(global: &JSGlobalObject, ms: f64) {
+pub(crate) fn set_system_time(global: &JSGlobalObject, ms: f64) {
     let this = &timer_all().fake_timers;
     let vm = global.bun_vm();
     if !this.active.get() {
@@ -570,7 +562,7 @@ extern "C" fn Bun__FakeTimers__setSystemTime(global: &JSGlobalObject, ms: f64) {
     this.date_now_offset.set(ms - this.now().ms() as f64);
     this.publish_clock(global);
     if !this.faked.get().contains(Api::Date) {
-        JSMock__setOverridenDateNow(global, f64::NAN);
+        mock::set_overriden_date_now(global, f64::NAN);
     }
 }
 
@@ -678,7 +670,7 @@ impl FakeTimers {
             bun_core::mock_time::set_wall_ms(self.date_now());
         }
         if faked.contains(Api::Date) {
-            JSMock__setOverridenDateNow(global, self.date_now());
+            mock::set_overriden_date_now(global, self.date_now());
         }
         if faked.contains(Api::Performance) {
             let vm = global.bun_vm();
@@ -694,7 +686,7 @@ impl FakeTimers {
         bun_core::mock_time::clear_wall();
         // NaN is JSGlobalObject::overridenDateNow's "no override" sentinel; a
         // real -1 would pin Date.now() at 1969-12-31T23:59:59.999Z.
-        JSMock__setOverridenDateNow(global, f64::NAN);
+        mock::set_overriden_date_now(global, f64::NAN);
         let vm = global.bun_vm();
         vm.overridden_performance_now.set(None);
         vm.overridden_time_origin.set(None);
@@ -732,11 +724,13 @@ impl FakeTimers {
     }
 
     /// `global` won't run JS again (`--isolate` swap, VM teardown). `cancel_all_timeout_objects` drains the heap afterwards.
+    /// The time of `setSystemTime()` belongs to the engine instance, so without a reset the next realm would start with it.
     pub(crate) fn forget_realm(&self, global: &JSGlobalObject) {
         // `mock_time` is process-wide, so an exiting Worker must not clear another thread's mock.
         if self.active.get() {
             self.forget_installation(global);
         }
+        mock::set_overriden_date_now(global, f64::NAN);
         self.replaced.take();
         self.originals.clear();
         self.ticks.take();
@@ -789,7 +783,7 @@ impl FakeTimers {
         this.forget_installation(global);
         let (mut uninstalled, drives) = (this.replaced.take(), this.drives.take());
         for replaced in &uninstalled {
-            if replaced.api == Api::SetTimeout {
+            if cfg!(not(bun_engine_quickjs)) && replaced.api == Api::SetTimeout {
                 Bun__FakeTimers__markBuiltinForCompiledCode(global, replaced.original.get(), false);
             }
             // @testing-library/dom detects fake timers by `setTimeout.clock`, and a test can put this fake back later.
@@ -817,7 +811,7 @@ impl FakeTimers {
         }
         for Replaced { api, original, .. } in uninstalled {
             // Restored while the clock was faked, it has already put back what it replaced.
-            if matches!(api, Api::Date | Api::Performance) && JSMock__isRestoredSpy(original.get())
+            if matches!(api, Api::Date | Api::Performance) && mock::is_restored_spy(original.get())
             {
                 continue;
             }
@@ -843,7 +837,7 @@ impl FakeTimers {
         } in &replaced
         {
             api.put(global, fake.get());
-            if *api == Api::SetTimeout {
+            if cfg!(not(bun_engine_quickjs)) && *api == Api::SetTimeout {
                 Bun__FakeTimers__markBuiltinForCompiledCode(global, original.get(), true);
             }
         }
@@ -1431,7 +1425,7 @@ fn error_if_reading_globals(global: &JSGlobalObject) -> JsResult<()> {
 
 /// `this_value` is a scope object, not `undefined`, when the function is called by a bare name.
 fn chainable_this(global: &JSGlobalObject, this_value: JsLocal<'_>) -> JSValue {
-    bun_jsc::cpp::JSMock__strictThis(global, this_value.to_js())
+    mock::strict_this(global, this_value.to_js())
 }
 
 fn throw_what_it_threw(global: &JSGlobalObject, ran: Result<JSValue, Stop>) -> JsResult<()> {
@@ -1515,7 +1509,7 @@ fn use_fake_timers(
         }
         Flavor::Jest => options
             .now
-            .unwrap_or_else(JSMock__getCurrentUnixTimeMs),
+            .unwrap_or_else(mock::current_unix_time_ms),
     };
     error_if_reading_globals(global)?;
     let ended = FakeTimers::install(global, &options, date_now)?;
@@ -1806,7 +1800,7 @@ pub(crate) fn get_mocked_system_time(heap: &JsHeap<'_>) -> Option<f64> {
 }
 
 pub(crate) fn get_real_system_time() -> f64 {
-    JSMock__getCurrentUnixTimeMs().floor()
+    mock::current_unix_time_ms().floor()
 }
 
 const FAKE_TIMERS_FNS: &[(&str, u32, JSHostFn)] = &[

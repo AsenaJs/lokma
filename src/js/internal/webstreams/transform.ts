@@ -35,6 +35,22 @@ export interface TransformAlgorithms {
   cancel(reason: unknown): Promise<unknown>;
 }
 
+/** A native codec behind a transform stream. One chunk can take it many steps. */
+export interface Codec {
+  /** The rest of a chunk waits until the one who reads asks for it with `resume`. */
+  readonly isPending: boolean;
+  resume(): void;
+  /** Nobody takes the rest of the chunk. */
+  abandon(): void;
+  /** No chunk comes any more. */
+  release(): void;
+  /** A native sink can take the output without the readable side. */
+  readonly hasSink: boolean;
+  attachSink(sink: object, write: (sink: object, chunk: unknown) => unknown): void;
+  detachSink(): void;
+  sinkReady(): void;
+}
+
 /** Without a transformer, and for a transformer without `transform`: the chunk goes on as it is. */
 function passOn(chunk: unknown, controller: TransformController): Promise<unknown> {
   try {
@@ -99,6 +115,11 @@ class Transform {
   readonly writable: Writable;
   readonly controller: TransformController;
   hasBackpressure = false;
+  /** Only a stream with a native codec has it. */
+  declare codec: Codec | undefined;
+  static {
+    defineMember(this.prototype, "codec", undefined);
+  }
   #backpressureChange: Promise<void> | undefined = undefined;
 
   /** InitializeTransformStream and SetUpTransformStreamDefaultController. Both sides wait for `started`. */
@@ -185,6 +206,7 @@ class TransformController {
 
   /** TransformStreamDefaultControllerClearAlgorithms */
   clearAlgorithms(): void {
+    this.stream.codec?.release();
     this.algorithms = identity;
   }
 
@@ -311,15 +333,21 @@ class TransformSource implements SourceAlgorithms {
   }
 
   /** TransformStreamDefaultSourcePullAlgorithm */
-  pull(): Promise<unknown> {
-    this.#stream.setBackpressure(false);
-    return this.#stream.backpressureChange;
+  pull(): Promise<unknown> | undefined {
+    const stream = this.#stream;
+    stream.setBackpressure(false);
+    if (stream.codec?.isPending) {
+      stream.codec.resume();
+      if (stream.hasBackpressure) return undefined;
+    }
+    return stream.backpressureChange;
   }
 
   /** TransformStreamDefaultSourceCancelAlgorithm */
   cancel(reason: unknown): Promise<unknown> {
     const stream = this.#stream;
     const { controller, writable } = stream;
+    stream.codec?.abandon();
     const errorWritable = (error: unknown) => {
       writable.controller.errorIfNeeded(error);
       stream.unblockWrite();

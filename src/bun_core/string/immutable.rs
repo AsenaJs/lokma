@@ -47,6 +47,9 @@ pub use icu_collation::{locale_compare, locale_compare_numeric_base};
 pub use icu_normalize::{NormalizationForm, normalize};
 pub use icu_properties::{is_id_continue, is_id_start};
 pub(crate) use icu_properties::{is_mark, is_right_to_left_or_arabic_number};
+#[path = "immutable/natural_compare.rs"]
+mod natural_compare_impl;
+pub use natural_compare_impl::natural_compare;
 #[path = "immutable/utf16_offsets.rs"]
 mod utf16_offsets;
 pub use utf16_offsets::Utf16OffsetTable;

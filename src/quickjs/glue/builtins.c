@@ -497,8 +497,16 @@ static JSValue builtins_callIfPresent(JSContext *ctx, JSValueConst this_value, i
     return builtins_call(ctx, this_value, argc, argv);
 }
 
+/// Appends an own element, as `$arrayPush` of JavaScriptCore does: an accessor on the prototype is not asked.
 static JSValue builtins_arrayPush(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
+    JSObject *array = JS_IsObject(argv[0]) ? JS_VALUE_GET_OBJ(argv[0]) : NULL;
+    if (array && array->class_id == JS_CLASS_ARRAY && array->fast_array && array->extensible
+        && JS_VALUE_GET_TAG(array->prop[0].u.value) == JS_TAG_INT && (uint32_t)JS_VALUE_GET_INT(array->prop[0].u.value) == array->u.array.count) {
+        if (add_fast_array_element(ctx, array, js_dup(argv[1]), JS_PROP_THROW) < 0)
+            return JS_EXCEPTION;
+        return js_uint32(array->u.array.count);
+    }
     return js_array_push(ctx, argv[0], 1, argv + 1, 0);
 }
 

@@ -363,7 +363,7 @@ void lk_instance_set_slot(LkRuntime *runtime, LkInstance *instance, uint32_t ind
 JSValue lk_new_latin1(JSContext *ctx, const uint8_t *characters, size_t length)
 {
     if (length > JS_STRING_LEN_MAX)
-        return JS_ThrowRangeError(ctx, "string too long");
+        return JS_ThrowStringTooLong(ctx);
     if (!length)
         return js_empty_string(ctx->rt);
     return js_new_string8_len(ctx, (const char *)characters, length);
@@ -372,7 +372,7 @@ JSValue lk_new_latin1(JSContext *ctx, const uint8_t *characters, size_t length)
 JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length)
 {
     if (length > JS_STRING_LEN_MAX)
-        return JS_ThrowRangeError(ctx, "string too long");
+        return JS_ThrowStringTooLong(ctx);
     uint16_t bits = 0;
     for (size_t i = 0; i < length; i++)
         bits |= characters[i];

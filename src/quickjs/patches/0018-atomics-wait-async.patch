@@ -8,7 +8,7 @@
  
      JSPromiseHook *promise_hook;
      void *promise_hook_opaque;
-@@ -8542,6 +8543,11 @@
+@@ -8543,6 +8544,11 @@
      return JS_ToCString(ctx, val);
  }
  
@@ -20,7 +20,7 @@
  void JS_SetHostBacktrace(JSRuntime *rt, JSHostBacktraceFunc *func)
  {
      rt->host_backtrace = func;
-@@ -63735,6 +63741,7 @@
+@@ -63844,6 +63850,7 @@
      bool linked;
      js_cond_t cond;
      int32_t *ptr;
@@ -28,7 +28,7 @@
  } JSAtomicsWaiter;
  
  static js_once_t js_atomics_once = JS_ONCE_INIT;
-@@ -63826,6 +63833,7 @@
+@@ -63935,6 +63942,7 @@
  
      waiter = &waiter_s;
      waiter->ptr = ptr;
@@ -36,7 +36,7 @@
      js_cond_init(&waiter->cond);
      waiter->linked = true;
      list_add_tail(&waiter->link, &js_atomics_waiter_list);
-@@ -63847,6 +63855,15 @@
+@@ -63956,6 +63964,15 @@
      }
  }
  
@@ -52,7 +52,7 @@
  static JSValue js_atomics_notify(JSContext *ctx,
                                   JSValueConst this_obj,
                                   int argc, JSValueConst *argv)
-@@ -63894,9 +63911,12 @@
+@@ -64003,9 +64020,12 @@
                      break;
              }
          }
@@ -67,7 +67,7 @@
          }
          js_mutex_unlock(&js_atomics_mutex);
      }
-@@ -63916,6 +63936,7 @@
+@@ -64025,6 +64045,7 @@
      JS_CFUNC_DEF(&builtin[JS_ATOM_isLockFree], 1, js_atomics_isLockFree ),
      JS_CFUNC_DEF(&builtin[JS_ATOM_pause], 0, js_atomics_pause ),
      JS_CFUNC_DEF(&builtin[JS_ATOM_wait], 4, js_atomics_wait ),

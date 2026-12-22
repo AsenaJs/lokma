@@ -46,12 +46,12 @@ static void names_methods(void)
 
 static void names_common_strings(void)
 {
-    CHECK(HTTP_COUNT(http_common_strings) == 34);
+    CHECK(HTTP_COUNT(http_common_strings) == 38);
     check_strings(Bun__CommonStringsForRust__toJS,
         "['IPv4', 'IPv6', '127.0.0.1', '::', 'ipv4', 'ipv6', 'default', 'error', 'include', 'buffer', 'arraybuffer',"
         " 'uint8array', 'unknown', 'h2', 'http/1.1', 'utf-8', 'abandoned', 'acknowledged', 'lost', 'base64', 'write',"
         " 'compress', 'decompress', 'keepalive', 'maxRedirects', 'protocol', 'proxy', 's3', 'session', 'timeout', 'tls',"
-        " 'unix', 'verbose', 'basic']");
+        " 'unix', 'verbose', 'basic', 'mockedFunction', 'return', 'throw', 'incomplete']");
 }
 
 static void names_fetch_enumerations(void)
