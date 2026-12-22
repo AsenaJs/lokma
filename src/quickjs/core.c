@@ -545,6 +545,54 @@ static void lk_register_internal_class(LkRuntime *runtime, JSClassID *id, const 
         abort();
 }
 
+typedef struct LkSharedHeader {
+    _Alignas(16) _Atomic(size_t) ref_count;
+} LkSharedHeader;
+
+void *lk_shared_alloc(size_t size)
+{
+    if (size > SIZE_MAX - sizeof(LkSharedHeader))
+        return NULL;
+    LkSharedHeader *header = calloc(1, sizeof(*header) + size);
+    if (!header)
+        return NULL;
+    atomic_init(&header->ref_count, 1);
+    return header + 1;
+}
+
+void lk_shared_retain(void *bytes)
+{
+    LkSharedHeader *header = (LkSharedHeader *)bytes - 1;
+    atomic_fetch_add_explicit(&header->ref_count, 1, memory_order_relaxed);
+}
+
+void lk_shared_release(void *bytes)
+{
+    LkSharedHeader *header = (LkSharedHeader *)bytes - 1;
+    if (atomic_fetch_sub_explicit(&header->ref_count, 1, memory_order_acq_rel) == 1)
+        free(header);
+}
+
+static void *lk_engine_shared_alloc(void *opaque, size_t size)
+{
+    void *bytes = lk_shared_alloc(size);
+    if (!bytes) {
+        JSRuntime *rt = opaque;
+        JS_ThrowRangeError(list_entry(rt->context_list.next, JSContext, link), "Out of memory");
+    }
+    return bytes;
+}
+
+static void lk_engine_shared_retain(void *opaque, void *bytes)
+{
+    lk_shared_retain(bytes);
+}
+
+static void lk_engine_shared_release(void *opaque, void *bytes)
+{
+    lk_shared_release(bytes);
+}
+
 JSRuntime *lk_runtime_create(void *bun_vm)
 {
     if (lk_thread_runtime)
@@ -557,6 +605,12 @@ JSRuntime *lk_runtime_create(void *bun_vm)
         abort();
     runtime->bun_vm = bun_vm;
     JS_SetRuntimeOpaque(runtime->rt, runtime);
+    JS_SetSharedArrayBufferFunctions(runtime->rt, &(JSSharedArrayBufferFunctions){
+        .sab_alloc = lk_engine_shared_alloc,
+        .sab_free = lk_engine_shared_release,
+        .sab_dup = lk_engine_shared_retain,
+        .sab_opaque = runtime->rt,
+    });
     lk_thread_runtime = runtime;
     lk_register_internal_class(runtime, &runtime->host_function_class, &(JSClassDef){
         .class_name = "Function",

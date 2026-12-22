@@ -307,6 +307,13 @@ JSValue lk_new_host_function(JSContext *ctx, const char *name, int length, LkHos
 LkValue lk_call(JSContext *ctx, LkValue function, LkValue this_value, uint32_t argc, const LkValue *argv);
 LkValue lk_construct(JSContext *ctx, LkValue function, uint32_t argc, const LkValue *argv);
 
+/// Memory of a `SharedArrayBuffer`: zeroed, reference counted, freed by whichever thread drops the last reference.
+/// The engine calls retain on every pointer that becomes a shared buffer, also through `JS_NewArrayBuffer`,
+/// so such a pointer has to come from here.
+void *lk_shared_alloc(size_t size);
+void lk_shared_retain(void *bytes);
+void lk_shared_release(void *bytes);
+
 const LkClass *lk_class_register(JSRuntime *rt, const char *name, uint32_t slots, LkFinalizeNative *finalize);
 JSValue lk_instance_create(JSContext *ctx, const LkClass *class_info, JSValueConst prototype, void *native);
 LkInstance *lk_instance_of(JSValueConst v, const LkClass *class_info);
