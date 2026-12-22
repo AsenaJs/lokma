@@ -121,7 +121,8 @@ impl<'a> View<'a> {
         length_of(self.text)
     }
 
-    /// Behind the `/.` that keeps a path with two slashes at its start from being a host.
+    /// Behind the `/.` that keeps a path with two slashes at its start from being a host. As WebKit, it takes the start of
+    /// `foo:/.a` for one too.
     pub(super) fn path_start(self) -> usize {
         let start = self.offsets.port_end();
         let has_dot = start == self.offsets.scheme_end as usize + 1

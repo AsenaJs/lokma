@@ -467,3 +467,15 @@ fn dots_behind_dots() {
     let slice = slice_of(CodeUnits::U8(b"abc"), 2, 9);
     assert_eq!(text(slice), "");
 }
+
+#[test]
+fn deviations_of_webkit_from_the_standard() {
+    let base = Url::new("foo:a").unwrap();
+    let url = Url::read(latin1("#x"), Some(&base), TrailingControls::Strip).unwrap();
+    assert_eq!(url.href(), "foo:a#x");
+    assert!(!url.offsets.has_opaque_path);
+    assert!(Url::new("foo:a#x").unwrap().offsets.has_opaque_path);
+
+    assert_eq!(text(Url::new("foo:/.foo").unwrap().view().path()), "foo");
+    assert_eq!(text(Url::new("foo:/..a").unwrap().view().path()), ".a");
+}

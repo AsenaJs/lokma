@@ -111,10 +111,9 @@ impl Serialized {
 
 /// What is no UTF-8 becomes U+FFFD.
 fn with_code_units<R>(utf8: &[u8], read: impl FnOnce(CodeUnits<'_>) -> R) -> R {
-    match strings::to_utf16_alloc(utf8, false) {
-        Ok(None) => read(CodeUnits::U8(utf8)),
-        Ok(Some(utf16)) => read(CodeUnits::U16(&utf16)),
-        Err(_) => bun_alloc::out_of_memory(),
+    match strings::to_utf16_alloc(utf8, false).unwrap_or_oom() {
+        None => read(CodeUnits::U8(utf8)),
+        Some(utf16) => read(CodeUnits::U16(&utf16)),
     }
 }
 
@@ -328,8 +327,7 @@ impl Parsed {
         input: impl FnOnce() -> WTFString,
     ) -> Self {
         let base = base.filter(|base| base.is_valid()).map(URL::view);
-        let parsed = parser::parse(text, base, trailing, domain_to_ascii)
-            .filter(|(href, _)| href.len() <= String::max_length());
+        let parsed = parser::parse(text, base, trailing, domain_to_ascii);
         let Some((href, offsets)) = parsed else {
             return Self(URL {
                 string: input(),

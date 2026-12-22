@@ -1,6 +1,7 @@
 //! The percent-encode sets and the forbidden code points of the URL Standard, and percent-encoding.
 
-use bun_core::strings::CodeUnits;
+use bun_core::fmt::hex_byte_upper;
+use bun_core::strings::{self, CodeUnits};
 
 /// <https://url.spec.whatwg.org/#c0-control-percent-encode-set>
 pub(super) const CONTROL: u16 = 1 << 0;
@@ -138,14 +139,9 @@ impl Unit for u8 {
 impl Unit for u16 {
     #[inline]
     fn first_code_point(units: &[Self]) -> (u32, usize) {
-        let lead = u32::from(units[0]);
-        match units.get(1) {
-            Some(&trail @ 0xdc00..=0xdfff) if (0xd800..0xdc00).contains(&lead) => {
-                let low = u32::from(trail) - 0xdc00;
-                (0x10000 + ((lead - 0xd800) << 10) + low, 2)
-            }
-            _ => (lead, 1),
-        }
+        let pair =
+            (units.get(1)).and_then(|&trail| strings::decode_surrogate_pair(units[0], trail));
+        pair.map_or((units[0].into(), 1), |code_point| (code_point, 2))
     }
     #[inline]
     fn append_ascii(units: &[Self], out: &mut Vec<u8>) {
@@ -187,17 +183,12 @@ pub(super) fn for_each_code_point(text: CodeUnits<'_>, mut each: impl FnMut(u32)
     }
 }
 
-fn push_percent_encoded(out: &mut Vec<u8>, byte: u8) {
-    const DIGITS: [u8; 16] = *b"0123456789ABCDEF";
-    let digit = |nibble: u8| DIGITS[usize::from(nibble & 0xf)];
-    out.extend_from_slice(&[b'%', digit(byte >> 4), digit(byte)]);
-}
-
 /// <https://url.spec.whatwg.org/#utf-8-percent-encode>. An unpaired surrogate becomes U+FFFD.
 pub(super) fn push_utf8_percent_encoded(out: &mut Vec<u8>, code_point: u32) {
     let character = char::from_u32(code_point).unwrap_or(char::REPLACEMENT_CHARACTER);
     for &byte in character.encode_utf8(&mut [0; 4]).as_bytes() {
-        push_percent_encoded(out, byte);
+        out.push(b'%');
+        out.extend_from_slice(&hex_byte_upper(byte));
     }
 }
 

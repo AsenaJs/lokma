@@ -163,9 +163,16 @@ impl<'i, T: Unit> Parser<'i, T> {
         } else {
             parser.parse()?;
         }
+        parser.check_length()?;
         parser.keep_path_from_being_a_host();
+        parser.check_length()?;
         parser.url.is_valid = true;
         Some((parser.out, parser.url))
+    }
+
+    /// `None` if the result is longer than a string can be. Up to there every offset is exact.
+    fn check_length(&self) -> Option<()> {
+        (self.out.len() <= bun_core::String::max_length()).then_some(())
     }
 
     pub(super) fn position(&self) -> u32 {
@@ -187,6 +194,8 @@ impl<'i, T: Unit> Parser<'i, T> {
         Some(())
     }
 
+    /// As WebKit, it does not say that an opaque path has been copied, so `#x` against `foo:a` gives a URL whose path can be
+    /// set. `new URL()` of the result knows better.
     fn copy_base(&mut self, base: View<'_>, until: Part) {
         let from = base.offsets;
         let length = match until {
