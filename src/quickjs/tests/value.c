@@ -34,10 +34,14 @@ uint32_t JSC__JSFinalObject__inlineSize(LkValue unused)
 static void set_named_slot(LkValue object, JSContext *context, uint32_t index, LkValue value)
 {
     JSValue name = JS_GetPropertyUint32(context, lk_decode(shape_of_the_object), index);
+    if (JS_IsException(name))
+        return;
     JSAtom atom = JS_ValueToAtom(context, name);
-    JS_SetProperty(context, lk_decode(object), atom, lk_dup(value));
-    JS_FreeAtom(context, atom);
     JS_FreeValue(context, name);
+    if (!atom)
+        return;
+    CHECK(JS_SetProperty(context, lk_decode(object), atom, lk_dup(value)) >= 0);
+    JS_FreeAtom(context, atom);
 }
 
 void JSC__JSFinalObject__setInlineSlot(LkValue object, JSContext *context, uint32_t index, LkValue value)
@@ -488,6 +492,9 @@ static void makes_big_integers(void)
     CHECK(holds("big === -(2n ** 128n - 1n)"));
     size_t most = (1024 * 1024) / 64;
     uint64_t *huge = calloc(most + 4, sizeof(uint64_t));
+    CHECK(huge != NULL);
+    if (!huge)
+        return;
     huge[most - 1] = 1;
     ValueBytes largest = { (const uint8_t *)huge, (most + 4) * sizeof(uint64_t) };
     LkValue made = JSC__JSBigInt__tryCreateFromDigits(ctx, true, &largest);
@@ -547,14 +554,18 @@ static void see(JSRuntime *unused, JSContext *context, void *opaque, LkValue val
     Seen *seen = opaque;
     seen->count++;
     CHECK(runtime->length <= seen->pool + 1);
-    JSValue copy = lk_dup(value);
-    JSValue string = JS_ToString(context, copy);
+    JSValue string = JS_ToString(context, lk_decode(value));
+    if (JS_IsException(string))
+        return;
     const char *text = JS_ToCString(context, string);
+    if (!text) {
+        JS_FreeValue(context, string);
+        return;
+    }
     size_t used = strlen(seen->text);
     snprintf(seen->text + used, sizeof(seen->text) - used, "%s;", text);
     JS_FreeCString(context, text);
     JS_FreeValue(context, string);
-    JS_FreeValue(context, copy);
     js("({ made: 'in the callback' })");
     if (seen->count == seen->throw_at)
         JS_ThrowRangeError(context, "stop");
@@ -1134,7 +1145,12 @@ static LkValue build(JSContext *context, LkCallFrame *frame)
 {
     CHECK(frame->new_target != LK_UNDEFINED);
     JSValue made = JS_NewObject(context);
-    JS_SetPropertyStr(context, made, "built", JS_NewInt32(context, frame->argc));
+    if (JS_IsException(made))
+        return LK_EMPTY;
+    if (JS_SetPropertyStr(context, made, "built", JS_NewInt32(context, frame->argc)) < 0) {
+        JS_FreeValue(context, made);
+        return LK_EMPTY;
+    }
     return lk_own(context, made);
 }
 
