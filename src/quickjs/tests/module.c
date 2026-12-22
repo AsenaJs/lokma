@@ -150,11 +150,16 @@ static bool resolve_path(const char *specifier, const char *from, char *out, siz
 
 static char imported_by[4096];
 
+static bool resolves_statement;
+static char statements[256];
+
 void Zig__GlobalObject__resolve(ModuleStringResult *result, JSContext *realm, const BunString *specifier, const BunString *referrer, BunString *query)
 {
     char name[512], from[512], path[1100], search[512];
     read_text(specifier, name, sizeof(name));
     read_text(referrer, from, sizeof(from));
+    if (resolves_statement)
+        snprintf(statements + strlen(statements), sizeof(statements) - strlen(statements), "%s ", name);
     result->success = resolve_path(name, from, path, sizeof(path), search, sizeof(search));
     if (result->success) {
         result->result.value = owned(path);
@@ -572,6 +577,13 @@ BunString Bun__resolveVirtualModule(JSContext *realm, const BunString *specifier
     return strncmp(name, "virtual:", 8) == 0 ? owned(name) : (BunString){ .tag = LK_BUN_STRING_DEAD };
 }
 
+bool lk_plugins_resolve_statement(JSContext *realm, bool is_statement)
+{
+    bool previous = resolves_statement;
+    resolves_statement = is_statement;
+    return previous;
+}
+
 JSValue lk_plugin_load(JSContext *realm, const BunString *key, const BunString *type, bool is_import, bool *is_mock)
 {
     give("pluginKey", lk_own(ctx, lk_from_bun(ctx, key)));
@@ -781,6 +793,47 @@ static void an_evicted_module_still_arrives(void)
     JS_FreeValue(ctx, key);
     deliver(0);
     CHECK(holds("ns.v === '/app/main.js'"));
+}
+
+static bool is_loaded(const char *name)
+{
+    JSValue key = JS_NewString(ctx, name);
+    bool result = lk_module_is_loaded(ctx, key);
+    JS_FreeValue(ctx, key);
+    return result;
+}
+
+static void evicts_the_importers_too(void)
+{
+    reset();
+    file("/app/leaf.js", ESM, "log.push('leaf'); export const v = log.length");
+    file("/app/other.js", ESM, "log.push('other')");
+    file("/app/middle.js", ESM, "export * from './leaf.js'; import './other.js'");
+    file("/app/main.js", ESM, "export { v } from './middle.js'");
+    file("/app/waits.js", ESM, "import './leaf.js'; await new Promise(() => {})");
+    file("/app/plain.cjs", CJS, "exports.a = 1");
+    CHECK(!is_loaded("/app/main.js"));
+    load("/app/main.js");
+    CHECK(holds("ns.v === 1 && log.join() === 'leaf,other'"));
+    js("old = ns");
+    load("/app/plain.cjs");
+    js("delete globalThis.error");
+    start("/app/waits.js");
+    jobs();
+    CHECK(is_loaded("/app/main.js") && is_loaded("/app/middle.js") && is_loaded("/app/plain.cjs") && is_loaded("/app/waits.js"));
+    JSValue key = JS_NewString(ctx, "/app/leaf.js");
+    lk_module_evict_with_importers(ctx, key);
+    lk_module_evict_with_importers(ctx, key);
+    JS_FreeValue(ctx, key);
+    CHECK(!is_loaded("/app/main.js") && !is_loaded("/app/middle.js") && !is_loaded("/app/leaf.js"));
+    CHECK(is_loaded("/app/other.js") && is_loaded("/app/waits.js"));
+    key = JS_NewString(ctx, "/app/plain.cjs");
+    lk_module_evict_with_importers(ctx, key);
+    JS_FreeValue(ctx, key);
+    CHECK(!is_loaded("/app/plain.cjs"));
+    load("/app/main.js");
+    CHECK(holds("ns !== old && ns.v === 3 && old.v === 1 && log.join() === 'leaf,other,leaf'"));
+    js("old = undefined");
 }
 
 static void reports_what_fails(void)
@@ -1639,14 +1692,35 @@ static void deletes_from_the_registry_for_rust(void)
     CHECK(threw("Error"));
 }
 
+static void tells_plugins_which_import_is_a_statement(void)
+{
+    reset();
+    file("/app/leaf.js", ESM, "");
+    file("/app/lazy.js", ESM, "");
+    file("/app/main.js", ESM, "import './leaf.js'; await import('./lazy.js'); import.meta.resolveSync('./leaf.js')");
+    statements[0] = 0;
+    load("/app/main.js");
+    CHECK(holds("error === undefined") && strcmp(statements, "./leaf.js ") == 0 && !resolves_statement);
+}
+
+static uint32_t path_length_of(const char *name)
+{
+    JSValue key = JS_NewString(ctx, name);
+    uint32_t length = lk_module_path_length(ctx, key);
+    JS_FreeValue(ctx, key);
+    return length;
+}
+
 static void loads_a_file_url_with_a_query(void)
 {
     reset();
     file("/app/a.cjs", CJS, "exports.f = __filename; exports.d = __dirname");
     load("file:///app/a.cjs?v=1/2");
     CHECK(holds("ns.f === '/app/a.cjs' && ns.d === '/app'"));
+    CHECK(path_length_of("/app/a.cjs?v=1/2") == strlen("/app/a.cjs"));
     load("/app/a.cjs?w=1/2");
     CHECK(holds("ns.f === '/app/a.cjs?w=1/2' && ns.d === '/app'"));
+    CHECK(path_length_of("/app/a.cjs?w=1/2") == 0 && path_length_of("/app/b.js") == 0);
 }
 
 static void leaves_loads_unfinished_at_exit(void)
@@ -1686,6 +1760,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "has a cache", has_a_cache },
     { "an evicted module keeps its import.meta", an_evicted_module_keeps_its_import_meta },
     { "imports CommonJS", imports_commonjs },
+    { "evicts the importers too", evicts_the_importers_too },
     { "an import that throws is not run again", an_import_that_throws_is_not_run_again },
     { "holds CommonJS files back", holds_commonjs_files_back },
     { "requires ES modules", requires_es_modules },
@@ -1706,5 +1781,6 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "gives functions to the builtins", gives_functions_to_the_builtins },
     { "reads text in every encoding", reads_text_in_every_encoding },
     { "deletes from the registry for Rust", deletes_from_the_registry_for_rust },
+    { "tells plugins which import is a statement", tells_plugins_which_import_is_a_statement },
     { "loads a file URL with a query", loads_a_file_url_with_a_query },
     { "leaves loads unfinished at exit", leaves_loads_unfinished_at_exit })
