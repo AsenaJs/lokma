@@ -678,6 +678,8 @@ static void a_fake_clock_moves_the_date(void)
     CHECK(holds("Date.now() === 86400000 && new Date().toISOString() === '1970-01-02T00:00:00.000Z' && fakes.dateNow() === 86400000"));
     JSMock__setOverridenDateNow(ctx, -1500);
     CHECK(holds("Date.now() === -1500"));
+    JSMock__setOverridenDateNow(ctx, -1500.5);
+    CHECK(holds("new Date().getTime() === -1500"));
     JSMock__setOverridenDateNow(ctx, 8.64e15);
     CHECK(holds("new Date().getUTCFullYear() === 2262"));
     JSMock__setOverridenDateNow(ctx, NAN);
@@ -688,6 +690,13 @@ static void a_fake_clock_moves_the_date(void)
     origin_timer_reads = 0;
     give("performance", Bun__FakeTimers__createPerformance(ctx, js("fakes"), 99.5));
     CHECK(holds("performance.original === fakes && performance.now() === 12.5 && performance.timeOrigin === 99.5"));
+}
+
+static void loads_the_modules_and_keeps_no_value(void)
+{
+    size_t length = lk_thread_runtime->length;
+    Bun__FakeTimers__loadNodeTimers(ctx);
+    CHECK(lk_thread_runtime->length == length && !JS_HasException(ctx));
 }
 
 static void replaces_properties_and_remembers_them(void)
@@ -701,6 +710,15 @@ static void replaces_properties_and_remembers_them(void)
     Bun__FakeTimers__putDirect(ctx, js("owner"), &missing, js("5"));
     Bun__FakeTimers__putDirect(ctx, js("owner"), &accessor, js("6"));
     CHECK(holds("owner.hidden === 3 && Object.keys(owner).join() === 'accessor,plain,missing' && owner.plain === 4 && owner.missing === 5 && owner.accessor === 6"));
+    js("Object.defineProperty(owner, 'locked', { value: 7, enumerable: true })");
+    BunString locked = named("locked");
+    Bun__FakeTimers__putDirect(ctx, js("owner"), &locked, js("8"));
+    CHECK(holds("JSON.stringify(Object.getOwnPropertyDescriptor(owner, 'locked')) === '{\"value\":8,\"writable\":false,\"enumerable\":true,\"configurable\":false}'"));
+    js("var traps = 0; owner = new Proxy({ plain: 1 }, new Proxy({}, { get() { traps++ } }))");
+    CHECK(Bun__FakeTimers__getDirect(ctx, js("owner"), &plain) == LK_EMPTY);
+    Bun__FakeTimers__putDirect(ctx, js("owner"), &plain, js("2"));
+    CHECK(holds("traps === 0 && owner.plain === 1"));
+    js("owner = {}");
     LkValue originals = Bun__FakeTimers__createOriginals(ctx);
     Bun__FakeTimers__setOriginal(ctx, originals, js("fakes.setTimeout"), js("owner"));
     CHECK(Bun__FakeTimers__originalOf(originals, js("fakes.setTimeout")) == js("owner"));
@@ -739,4 +757,5 @@ RUN_TESTS(
     { "makes fakes", makes_fakes },
     { "a fake is real once it is removed", a_fake_is_real_once_it_is_removed },
     { "a fake clock moves the date", a_fake_clock_moves_the_date },
+    { "loads the modules and keeps no value", loads_the_modules_and_keeps_no_value },
     { "replaces properties and remembers them", replaces_properties_and_remembers_them }, )

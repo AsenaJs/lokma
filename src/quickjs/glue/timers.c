@@ -516,9 +516,17 @@ static JSAtom timers_atom(JSContext *ctx, const BunString *name)
     return atom;
 }
 
-/// The property that `owner` has itself. Runs no getter: LK_EMPTY for an accessor, which is never a fake, as for none.
+/// A proxy has no properties of its own. Asking it for one would run its traps.
+static bool timers_is_proxy(LkValue owner)
+{
+    return JS_VALUE_GET_OBJ(lk_decode(owner))->class_id == JS_CLASS_PROXY;
+}
+
+/// The property that `owner` has itself. Runs no JavaScript: LK_EMPTY for an accessor, which is never a fake, as for none.
 LkValue Bun__FakeTimers__getDirect(JSContext *ctx, LkValue owner, const BunString *name)
 {
+    if (timers_is_proxy(owner))
+        return LK_EMPTY;
     JSAtom atom = timers_atom(ctx, name);
     if (atom == JS_ATOM_NULL)
         return LK_EMPTY;
@@ -535,9 +543,12 @@ LkValue Bun__FakeTimers__getDirect(JSContext *ctx, LkValue owner, const BunStrin
     return value;
 }
 
-/// Replaces the property and keeps its attributes: `Date.now` is not enumerable. Works on one that is read-only.
+/// Replaces the property and keeps its attributes: `Date.now` is not enumerable. Works on a value that is read-only and cannot be
+/// configured. Runs no JavaScript.
 void Bun__FakeTimers__putDirect(JSContext *ctx, LkValue owner, const BunString *name, LkValue value)
 {
+    if (timers_is_proxy(owner))
+        return;
     JSAtom atom = timers_atom(ctx, name);
     if (atom == JS_ATOM_NULL)
         return;
@@ -547,7 +558,11 @@ void Bun__FakeTimers__putDirect(JSContext *ctx, LkValue owner, const BunString *
         flags = found.flags & JS_PROP_GETSET ? JS_PROP_WRITABLE | (found.flags & (JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE)) : found.flags & JS_PROP_C_W_E;
         js_free_desc(ctx, &found);
     }
-    if (JS_DefinePropertyValue(ctx, lk_decode(owner), atom, lk_dup(value), flags) < 0)
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(lk_decode(owner)), atom);
+    if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL)
+        set_value(ctx, &property->u.value, lk_dup(value));
+    else if (JS_DefinePropertyValue(ctx, lk_decode(owner), atom, lk_dup(value), flags) < 0)
         JS_FreeValue(ctx, JS_GetException(ctx));
     JS_FreeAtom(ctx, atom);
 }
@@ -559,7 +574,10 @@ void Bun__FakeTimers__loadNodeTimers(JSContext *ctx)
     static const char *const names[] = { "node:timers", "node:timers/promises" };
     for (size_t i = 0; i < countof(names); i++) {
         int32_t id = lk_builtin_module_id(names[i], strlen(names[i]));
-        if (id >= 0 && lk_builtin_module(ctx, id) == LK_EMPTY)
+        size_t scope = lk_scope_open(lk_runtime(ctx));
+        bool threw = id >= 0 && lk_builtin_module(ctx, id) == LK_EMPTY;
+        lk_scope_close(lk_runtime(ctx), scope);
+        if (threw)
             return;
     }
 }
@@ -615,7 +633,7 @@ static TimersClock *timers_clock(void)
 static int64_t timers_read_clock(void *opaque)
 {
     static const double most = 9223372036854.0;
-    double milliseconds = floor(timers_clock()->milliseconds);
+    double milliseconds = trunc(timers_clock()->milliseconds);
     if (milliseconds > most)
         milliseconds = most;
     if (milliseconds < -most)
