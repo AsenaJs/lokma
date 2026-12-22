@@ -1120,13 +1120,20 @@ pub fn append_null_mapping(
     j.push_owned(mapping.into_boxed_slice());
 }
 
+const SOURCE_MAPPING_URL_NEEDLE: &[u8] = b"\n//# sourceMappingURL=";
+
+/// The last `//# sourceMappingURL=` comment that follows a newline, from that newline to the end of the comment's line.
+pub fn find_source_mapping_url_comment(source: &[u8]) -> Option<&[u8]> {
+    let start = bun_core::strings::last_index_of(source, SOURCE_MAPPING_URL_NEEDLE)?;
+    let url = start + SOURCE_MAPPING_URL_NEEDLE.len();
+    let end = bun_core::strings::index_of_char_pos(source, b'\n', url).unwrap_or(source.len());
+    Some(&source[start..end])
+}
+
 /// Always returns UTF-8.
 fn find_source_mapping_url_u8(source: &[u8]) -> Option<bun_core::Utf8Bytes<'_>> {
-    const NEEDLE: &[u8] = b"\n//# sourceMappingURL=";
-    let found = bun_core::strings::last_index_of(source, NEEDLE)?;
-    let start = found + NEEDLE.len();
-    let end = bun_core::strings::index_of_char_pos(source, b'\n', start).unwrap_or(source.len());
-    let url = bun_core::strings::trim_right(&source[start..end], b" \r");
+    let comment = find_source_mapping_url_comment(source)?;
+    let url = bun_core::strings::trim_right(&comment[SOURCE_MAPPING_URL_NEEDLE.len()..], b" \r");
     Some(bun_core::Utf8Bytes::Borrowed(url))
 }
 
