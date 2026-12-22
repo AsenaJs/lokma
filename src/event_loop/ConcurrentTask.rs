@@ -79,6 +79,7 @@ pub mod task_tag {
         DomContext,
         H2HeldInput,              // bun_runtime::api::H2FrameParser
         HandledPromise,
+        HeldChannelEvent,
         HotReloadTask,
         HTMLRewriterBackgroundPull,
         JSBundleCompletionTask,

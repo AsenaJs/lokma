@@ -179,6 +179,11 @@ extern "C" [[ZIG_EXPORT(nothrow)]] JSC::EncodedJSValue Bun__consoleLogDiagnostic
     return JSValue::encode(defaultGlobalObject(globalObject)->diagnosticsHook(DiagnosticsHook::ConsoleLog));
 }
 
+extern "C" JSObject* Bun__DiagnosticsHook__processExecve(JSC::JSGlobalObject* globalObject)
+{
+    return defaultGlobalObject(globalObject)->diagnosticsHook(DiagnosticsHook::ProcessExecve);
+}
+
 extern "C" [[ZIG_EXPORT(nothrow)]] JSC::EncodedJSValue Bun__requestDiagnosticsHook(JSC::JSGlobalObject* globalObject)
 {
     return JSValue::encode(defaultGlobalObject(globalObject)->diagnosticsHook(DiagnosticsHook::Request));

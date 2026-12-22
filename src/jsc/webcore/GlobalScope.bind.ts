@@ -1,9 +1,12 @@
 import * as b from "../../codegen/bindgen-lib.ts";
+import { ProcessState } from "../Process.bind.ts";
 import { Event } from "./Event.bind.ts";
 import { EventTarget, OptionsToAdd, OptionsToRemove } from "./EventTarget.bind.ts";
 import { MessagePort } from "./MessagePort.bind.ts";
 
 export default b.module({ rustPath: "crate::webcore::global_scope" });
+
+const slots = (rust: string) => b.cell("JSC::JSCellButterfly", "JavaScriptCore/JSCellButterfly.h", rust);
 
 const ofRealm = { static: true, capability: "heap" } as const;
 
@@ -13,6 +16,7 @@ export const GlobalScope = b.class({
   internalFields: {
     eventTarget: b.instance(() => EventTarget),
     environmentData: b.any,
+    processState: b.instance(() => ProcessState),
     entryEvaluatedHook: b.object,
     stdioPorts: b.object,
     parentPort: b.instance(() => MessagePort),
@@ -22,6 +26,8 @@ export const GlobalScope = b.class({
     postgresArrayLiteral: b.object,
     mysqlResolveQuery: b.object,
     mysqlRejectQuery: b.object,
+    nativeObjects: slots("bindgen::JsHidden<'a, bindgen::Slots<crate::JSObject>>"),
+    nativeShapes: slots("bindgen::JsHidden<'a, bindgen::HiddenSlots<crate::js_final_object::PlainObjectStructure>>"),
   },
   proto: {},
   calledFromCpp: {
