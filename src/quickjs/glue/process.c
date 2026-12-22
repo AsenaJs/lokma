@@ -163,6 +163,7 @@ extern const uint32_t lk_builtin_module_count;
 JSValue lk_module_require_map(JSContext *ctx);
 JSValue lk_module_create_require(JSContext *ctx, JSValueConst path);
 JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message);
+JSValue lk_error_call_stack(JSContext *ctx);
 JSValue lk_process_env(JSContext *ctx);
 
 size_t JSC__VM__heapSize(JSRuntime *rt);
@@ -193,10 +194,15 @@ typedef enum ProcessBinding {
 /// `process` is an instance of the native `EventEmitter`, and an object has one class. So its own properties are those of
 /// `properties`, an object with lazy properties that script never gets: the methods of `process_methods` pass every
 /// question on to it.
+///
+/// `initial` is what `properties` had when it was made, in order. A name keeps its place until the program deletes it,
+/// whatever becomes of the property.
 typedef struct ProcessRealm {
     struct list_head link;
     JSValue process;
     JSValue properties;
+    JSPropertyEnum *initial;
+    uint32_t initial_count;
     JSValue bindings[PROCESS_BINDING_COUNT];
     JSAtom settling_names[PROCESS_SETTLED_COUNT];
     bool settled[PROCESS_SETTLED_COUNT];
@@ -242,6 +248,9 @@ static void process_realm_release(JSRuntime *rt, void *opaque)
         JS_FreeValueRT(rt, old.bindings[i]);
     for (int i = 0; i < PROCESS_SETTLED_COUNT; i++)
         JS_FreeAtomRT(rt, old.settling_names[i]);
+    for (uint32_t i = 0; i < old.initial_count; i++)
+        JS_FreeAtomRT(rt, old.initial[i].atom);
+    js_free_rt(rt, old.initial);
 }
 
 static const LkStateOps process_realm_ops = {
@@ -289,7 +298,19 @@ static int process_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSV
     return found;
 }
 
-/// The lazy properties come first, as if they had all been there from the start. The engine puts them last.
+enum { PROCESS_INDICES, PROCESS_STRINGS, PROCESS_OTHERS, PROCESS_KINDS };
+
+static int process_kind_of_name(JSContext *ctx, JSAtom name)
+{
+    uint32_t index;
+    return JS_AtomGetKind(ctx, name) != JS_ATOM_KIND_STRING ? PROCESS_OTHERS
+        : JS_AtomIsArrayIndex(ctx, &index, name)            ? PROCESS_INDICES
+                                                            : PROCESS_STRINGS;
+}
+
+/// The names that were there from the start come first, in their places of then, as if their properties had all been
+/// ordinary ones from the start. The engine puts lazy properties last, and one that stops being lazy at the end of the
+/// ordinary ones.
 static int process_names(JSContext *ctx, JSPropertyEnum **names, uint32_t *length, JSValueConst object)
 {
     *names = NULL;
@@ -297,11 +318,6 @@ static int process_names(JSContext *ctx, JSPropertyEnum **names, uint32_t *lengt
     ProcessRealm *realm = process_realm_of(ctx->rt, object);
     if (!realm)
         return 0;
-    JSObject *properties = JS_VALUE_GET_OBJ(realm->properties);
-    uint32_t ordinary = 0;
-    JSShapeProperty *shape = get_shape_prop(properties->shape);
-    for (int i = 0; i < properties->shape->prop_count; i++)
-        ordinary += shape[i].atom != JS_ATOM_NULL;
     JSPropertyEnum *found;
     uint32_t count;
     if (JS_GetOwnPropertyNames(ctx, &found, &count, realm->properties, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK | JS_GPN_PRIVATE_MASK) < 0)
@@ -312,16 +328,24 @@ static int process_names(JSContext *ctx, JSPropertyEnum **names, uint32_t *lengt
         return -1;
     }
     uint32_t filled = 0;
-    enum { INDICES, STRINGS, OTHERS, PASSES };
-    for (int pass = 0; pass < PASSES; pass++) {
+    for (int pass = 0; pass < PROCESS_KINDS; pass++) {
+        for (uint32_t k = 0; k < realm->initial_count; k++) {
+            JSAtom name = realm->initial[k].atom;
+            if (name == JS_ATOM_NULL || process_kind_of_name(ctx, name) != pass)
+                continue;
+            for (uint32_t i = 0; i < count; i++) {
+                if (found[i].atom == name) {
+                    sorted[filled++] = found[i];
+                    found[i].atom = JS_ATOM_NULL;
+                    break;
+                }
+            }
+        }
         for (uint32_t i = 0; i < count; i++) {
-            JSPropertyEnum *entry = &found[(i + ordinary) % count];
-            uint32_t index;
-            int kind = JS_AtomGetKind(ctx, entry->atom) != JS_ATOM_KIND_STRING ? OTHERS
-                : JS_AtomIsArrayIndex(ctx, &index, entry->atom)              ? INDICES
-                                                                             : STRINGS;
-            if (kind == pass)
-                sorted[filled++] = *entry;
+            if (found[i].atom != JS_ATOM_NULL && process_kind_of_name(ctx, found[i].atom) == pass) {
+                sorted[filled++] = found[i];
+                found[i].atom = JS_ATOM_NULL;
+            }
         }
     }
     js_free(ctx, found);
@@ -336,7 +360,14 @@ static int process_delete(JSContext *ctx, JSValueConst object, JSAtom name)
     if (!realm)
         return true;
     process_settle(realm, name);
-    return JS_DeleteProperty(ctx, realm->properties, name, 0);
+    int deleted = JS_DeleteProperty(ctx, realm->properties, name, 0);
+    for (uint32_t i = 0; deleted > 0 && i < realm->initial_count; i++) {
+        if (realm->initial[i].atom == name) {
+            JS_FreeAtom(ctx, name);
+            realm->initial[i].atom = JS_ATOM_NULL;
+        }
+    }
+    return deleted;
 }
 
 static int process_define(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags)
@@ -953,30 +984,25 @@ static JSValue process_report_heap(JSContext *ctx)
     return JS_EXCEPTION;
 }
 
-/// The lines of `new Error().stack` that name a frame, without the first: it is `getReport` itself.
+/// The lines of `lk_error_call_stack` that name a frame: the callers of `getReport`.
 static JSValue process_report_frames(JSContext *ctx)
 {
     JSValue frames = JS_NewArray(ctx);
     if (JS_IsException(frames))
         return frames;
-    JSValue error = JS_MakeError2(ctx, JS_PLAIN_ERROR, true, "JavaScript Callstack");
-    JSValue stack = JS_IsException(error) ? error : JS_GetPropertyStr(ctx, error, "stack");
-    if (!JS_IsException(error))
-        JS_FreeValue(ctx, error);
+    JSValue stack = lk_error_call_stack(ctx);
     const char *text = JS_IsException(stack) ? NULL : JS_ToCString(ctx, stack);
     JS_FreeValue(ctx, stack);
     bool is_complete = text;
     uint32_t count = 0;
-    bool is_first = true;
     for (const char *line = text; is_complete && line && *line;) {
         size_t length = strcspn(line, "\n");
         size_t indent = strspn(line, " \t");
         bool names_frame = indent < length && !strncmp(line + indent, "at ", 3);
-        if (names_frame && !is_first) {
+        if (names_frame) {
             JSValue frame = lk_new_utf8(ctx, line + indent, length - indent);
             is_complete = !JS_IsException(frame) && JS_DefinePropertyValueUint32(ctx, frames, count++, frame, JS_PROP_C_W_E) >= 0;
         }
-        is_first = is_first && !names_frame;
         line += length;
         line += *line == '\n';
     }
@@ -1448,7 +1474,24 @@ static const char *const process_missing_bindings[] = {
     "process_wrap", "signal_wrap", "spawn_sync", "tcp_wrap", "tls_wrap", "udp_wrap", "url", "v8", "zlib",
 };
 
-static LkValue process_binding_named(JSContext *ctx, const char *name)
+/// `JS_ThrowPlainError` cuts a message after 255 bytes and at a NUL.
+static LkValue process_throw_unknown_binding(JSContext *ctx, JSValueConst name)
+{
+    JSValue message = JS_ConcatString3(ctx, "No such module: ", js_dup(name), "");
+    JSValue error = JS_IsException(message) ? JS_EXCEPTION : JS_NewError(ctx);
+    if (JS_IsException(error)) {
+        JS_FreeValue(ctx, message);
+        return LK_EMPTY;
+    }
+    if (JS_DefinePropertyValue(ctx, error, JS_ATOM_message, message, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
+        JS_FreeValue(ctx, error);
+    else
+        JS_Throw(ctx, error);
+    return LK_EMPTY;
+}
+
+/// `name` is `key` in UTF-8, and has no NUL.
+static LkValue process_binding_named(JSContext *ctx, const char *name, JSValueConst key)
 {
     static const struct {
         const char *name;
@@ -1478,11 +1521,11 @@ static LkValue process_binding_named(JSContext *ctx, const char *name)
             return LK_EMPTY;
         }
     }
-    if (!strcmp(name, "stream_wrap"))
+    if (!strcmp(name, "stream_wrap")) {
         JS_ThrowPlainError(ctx, "process.binding(\"stream_wrap" "\") is not implemented in Bun. Track the status & thumbs up the issue: https://github.com/oven-sh/bun/issues/" "4957");
-    else
-        JS_ThrowPlainError(ctx, "No such module: %s", name);
-    return LK_EMPTY;
+        return LK_EMPTY;
+    }
+    return process_throw_unknown_binding(ctx, key);
 }
 
 /// Whether the function that called native code is one of src/js.
@@ -1510,11 +1553,14 @@ static LkValue process_binding(JSContext *ctx, LkCallFrame *frame)
         if (JS_HasException(ctx))
             return LK_EMPTY;
     }
-    const char *name = JS_ToCString(ctx, lk_decode(frame->argc ? frame->argv[0] : LK_UNDEFINED));
-    if (!name)
-        return LK_EMPTY;
-    LkValue binding = process_binding_named(ctx, name);
+    JSValue key = JS_ToString(ctx, lk_decode(frame->argc ? frame->argv[0] : LK_UNDEFINED));
+    size_t length = 0;
+    const char *name = JS_IsException(key) ? NULL : JS_ToCStringLen(ctx, &length, key);
+    LkValue binding = LK_EMPTY;
+    if (name)
+        binding = strlen(name) == length ? process_binding_named(ctx, name, key) : process_throw_unknown_binding(ctx, key);
     JS_FreeCString(ctx, name);
+    JS_FreeValue(ctx, key);
     return binding;
 }
 
@@ -1690,11 +1736,20 @@ LkValue createProcessObject(JSContext *ctx)
     JSValue properties = process_create_properties(ctx);
     if (JS_IsException(properties))
         return LK_EMPTY;
-    LkValue process = bindgen_create(ctx, &bindgen_class_EventEmitter, LK_EMPTY, NULL);
+    JSPropertyEnum *initial;
+    uint32_t initial_count;
+    LkValue process = JS_GetOwnPropertyNames(ctx, &initial, &initial_count, properties, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK | JS_GPN_PRIVATE_MASK) < 0
+        ? LK_EMPTY
+        : bindgen_create(ctx, &bindgen_class_EventEmitter, LK_EMPTY, NULL);
+    if (process == LK_EMPTY) {
+        JS_FreePropertyEnum(ctx, initial, initial_count);
+        JS_FreeValue(ctx, properties);
+        return LK_EMPTY;
+    }
     Bun__Bindgen__EventEmitter__initializePayload(ctx, bindgen_payload(process, &bindgen_class_EventEmitter));
     ProcessRealm *realm = lk_state(ctx, LK_UNIT_PROCESS, &process_realm_ops);
     assert(!realm->link.next);
-    *realm = (ProcessRealm){ .process = lk_dup(process), .properties = properties };
+    *realm = (ProcessRealm){ .process = lk_dup(process), .properties = properties, .initial = initial, .initial_count = initial_count };
     for (int i = 0; i < PROCESS_BINDING_COUNT; i++)
         realm->bindings[i] = JS_UNDEFINED;
     for (int i = 0; i < PROCESS_SETTLED_COUNT; i++)
@@ -1925,26 +1980,45 @@ LkValue jsFunctionMakeProcessInheritFrom(JSContext *ctx, LkCallFrame *frame)
 }
 
 /// Whether the argument is what the program finds at `process.stdout` or `process.stderr`. `undefined` if one of the two
-/// is still to be made: that is not done to answer.
+/// is still to be made: that is not done to answer. `globalThis.process` is read once, and again for the second stream
+/// only if the first was read in a way that can run code of the program.
 LkValue jsFunctionIsStandardOutputStream(JSContext *ctx, LkCallFrame *frame)
 {
     JSValueConst asked = lk_decode(frame->argc ? frame->argv[0] : LK_UNDEFINED);
     static const char *const names[] = { [PROCESS_SETTLED_STDOUT] = "stdout", [PROCESS_SETTLED_STDERR] = "stderr" };
     bool is_unmade = false;
+    LkValue holder = LK_EMPTY;
     for (size_t i = 0; i < countof(names); i++) {
-        JSAtom process_name = JS_NewAtom(ctx, "process");
-        LkValue holder = lk_own(ctx, JS_GetPropertyInternal(ctx, ctx->global_obj, process_name, ctx->global_obj, true));
-        JS_FreeAtom(ctx, process_name);
-        if (holder == LK_EMPTY)
-            return LK_EMPTY;
+        if (holder == LK_EMPTY) {
+            JSAtom process_name = JS_NewAtom(ctx, "process");
+            holder = lk_own(ctx, JS_GetPropertyInternal(ctx, ctx->global_obj, process_name, ctx->global_obj, true));
+            JS_FreeAtom(ctx, process_name);
+            if (holder == LK_EMPTY)
+                return LK_EMPTY;
+        }
         ProcessRealm *realm = JS_IsObject(lk_decode(holder)) ? process_realm_of(ctx->rt, lk_decode(holder)) : NULL;
         if (realm && !realm->settled[i]) {
             is_unmade = true;
             continue;
         }
-        LkValue held = lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(holder), names[i]));
-        if (held == LK_EMPTY)
+        LkValue held = LK_EMPTY;
+        JSPropertyDescriptor own;
+        int found = realm ? JS_GetOwnProperty(ctx, &own, lk_decode(holder), realm->settling_names[i]) : false;
+        if (found < 0)
             return LK_EMPTY;
+        if (found) {
+            if (!(own.flags & JS_PROP_GETSET))
+                held = lk_own(ctx, js_dup(own.value));
+            JS_FreeValue(ctx, own.value);
+            JS_FreeValue(ctx, own.getter);
+            JS_FreeValue(ctx, own.setter);
+        }
+        if (held == LK_EMPTY) {
+            held = lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(holder), names[i]));
+            if (held == LK_EMPTY)
+                return LK_EMPTY;
+            holder = LK_EMPTY;
+        }
         if (JS_IsStrictEqual(ctx, lk_decode(held), asked))
             return LK_TRUE;
     }
@@ -1972,12 +2046,6 @@ bool Bun__mayReportOwnCrash(int number)
 
 void Bun__reportOwnCrash(int number, siginfo_t *info, void *context)
 {
-}
-
-/// No collector suspends threads.
-int Bun__callWithoutThreadSuspension(int (*function)(void *context), void *context)
-{
-    return function(context);
 }
 
 #endif

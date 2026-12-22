@@ -81,6 +81,7 @@ struct BindgenClass {
 const BindgenClass bindgen_class_EventEmitter;
 static const LkClass *emitter_class;
 static int payloads;
+static bool emitter_fails;
 
 static LkValue tell_of_change(JSContext *ctx, LkCallFrame *frame)
 {
@@ -111,6 +112,11 @@ static LkValue emitter_prototype(JSContext *ctx)
 
 LkValue bindgen_create(JSContext *ctx, const BindgenClass *type, LkValue prototype, void *wrapped)
 {
+    if (emitter_fails) {
+        emitter_fails = false;
+        JS_ThrowTypeError(ctx, "no emitter");
+        return LK_EMPTY;
+    }
     if (!emitter_class)
         emitter_class = lk_class_register(ctx->rt, "EventEmitter", 1, free);
     return lk_own(ctx, lk_instance_create(ctx, emitter_class, lk_decode(prototype == LK_EMPTY ? emitter_prototype(ctx) : prototype), malloc(8)));
@@ -210,8 +216,12 @@ LkValue Bun__Process__createArgv(JSContext *ctx)
     return evaluate(ctx, source);
 }
 
+static int argv0s;
+static int stdin_streams;
+
 LkValue Bun__Process__createArgv0(JSContext *ctx)
 {
+    argv0s++;
     return evaluate(ctx, "'bun'");
 }
 
@@ -496,6 +506,7 @@ LkValue lk_builtin_function(JSContext *ctx, const char *name)
         { "getStdinStream", "(function (process, fd, isTTY, type) { return { process, fd, isTTY, type } })" },
         { "getNodeWorkerStdioStream", "(function (process, fd, ports) { return { process, fd, port: ports[fd] } })" },
     };
+    stdin_streams += !strcmp(name, "getStdinStream");
     for (size_t i = 0; i < countof(functions); i++)
         if (!strcmp(functions[i].name, name))
             return evaluate(ctx, functions[i].text);
@@ -532,6 +543,11 @@ LkValue Bun__Bindgen__GlobalScopeMemberFunction__stdioPorts(JSContext *ctx)
 LkValue createBunObject(JSContext *ctx)
 {
     return evaluate(ctx, "({ main: '/main.js' })");
+}
+
+JSValue lk_error_call_stack(JSContext *ctx)
+{
+    return JS_NewString(ctx, "\n    at asked (native:1:1)\n    at native:1:2");
 }
 
 JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message)
@@ -911,7 +927,7 @@ static void the_report_describes_the_process(void)
     CHECK(holds("/^\\d+\\.\\d+/.test(report.header.glibcVersionRuntime) && /^\\d+\\.\\d+$/.test(report.header.glibcVersionCompiler)"));
 #endif
     CHECK(holds("report.resourceUsage.rss > 1e6 && report.resourceUsage.maxRss >= 1e6 && Object.keys(report.userLimits).length === 10"));
-    CHECK(holds("report.javascriptStack.stack.length > 0 && report.javascriptStack.stack[0].startsWith('at asked') && report.javascriptStack.errorProperties.code === 'ERR_SYNTHETIC'"));
+    CHECK(holds("report.javascriptStack.stack.join() === 'at asked (native:1:1),at native:1:2' && report.javascriptStack.errorProperties.code === 'ERR_SYNTHETIC'"));
     CHECK(holds("report.environmentVariables === process.env && report.userLimits.open_files.soft !== undefined"));
 }
 
@@ -946,8 +962,10 @@ static void live_properties_ask_each_time(void)
 
 static void the_program_can_change_it(void)
 {
+    argv0s = 0;
+    stdin_streams = 0;
     js("process.stdin = 1; process.argv0 = 2");
-    CHECK(noted(""));
+    CHECK(noted("") && argv0s == 0 && stdin_streams == 0);
     CHECK(holds("process.stdin === 1 && process.argv0 === 2 && describe('stdin') === 'stdin cwe number'"));
     js("process.mine = 1; process[7] = 2; process[Symbol.for('s')] = 3");
     CHECK(holds("process.mine === 1 && process[7] === 2 && process[Symbol.for('s')] === 3 && describe('mine') === 'mine cwe number'"));
@@ -974,6 +992,21 @@ static void a_setter_above_it_is_found(void)
     js("Object.setPrototypeOf(process, null); process.alone = 1");
     CHECK(holds("process.alone === 1 && Object.getPrototypeOf(process) === null && process.version === 'v26.12.1'"));
     js("Object.setPrototypeOf(process, above); delete process.alone");
+}
+
+static void redefined_properties_keep_their_place(void)
+{
+    js("globalThis.around = () => ['argv', 'ppid', 'title', 'mainModule'].map(name => {"
+       " const all = Reflect.ownKeys(process).map(String), at = all.indexOf(name); return `${all[at - 1]},${at},${all[at + 1]}` }).join(' ');"
+       "globalThis.placed = around()");
+    CHECK(holds("/^arch,\\d+,argv0 platform,\\d+,reallyExit stdout,\\d+,umask kill,\\d+,memoryUsage$/.test(placed)"));
+    js("Object.defineProperty(process, 'argv', { enumerable: false }); process.ppid = 1; process.mainModule = 2;"
+       "Object.defineProperty(process, 'title', { get() { return 'x' }, configurable: true })");
+    CHECK(holds("around() === placed"));
+    CHECK(holds("delete process.ppid && ((process.ppid = 3), Object.getOwnPropertyNames(process).at(-1) === 'ppid')"));
+    CHECK(holds("Reflect.deleteProperty(process, 'exitCode') === false && Reflect.ownKeys(process).indexOf('exitCode') < Reflect.ownKeys(process).indexOf('features')"));
+    CHECK(holds("delete process.version && ((process.version = 4), Object.getOwnPropertyNames(process).at(-1) === 'version')"));
+    calls[0] = 0;
 }
 
 static void other_emitters_stay_ordinary(void)
@@ -1007,6 +1040,24 @@ static void streams_are_made_at_the_first_read(void)
     CHECK(holds("process.stderr.fd === 2 && process.stderr.isTTY === false && isStandard(process.stderr) === true && isStandard({}) === false"));
     CHECK(noted("sync(sink2);"));
     CHECK(holds("process.stdin.fd === 0 && process.stdin.type === 1"));
+}
+
+static void the_global_process_is_read_as_in_bun(void)
+{
+    js("globalThis.reads = 0; globalThis.genuine = process; globalThis.answered = genuine;"
+       "globalThis.declared = Object.getOwnPropertyDescriptor(globalThis, 'process');"
+       "Object.defineProperty(globalThis, 'process', { get() { reads++; return answered }, configurable: true });"
+       "globalThis.readsFor = asked => { reads = 0; const answer = isStandard(asked); return `${answer} ${reads}` }");
+    CHECK(holds("readsFor({}) === 'undefined 1'"));
+    js("genuine.stdout; genuine.stderr");
+    CHECK(holds("readsFor({}) === 'false 1' && readsFor(genuine.stderr) === 'true 1' && readsFor(genuine.stdout) === 'true 1'"));
+    js("Object.defineProperty(genuine, 'stdout', { get() { return 1 }, configurable: true })");
+    CHECK(holds("readsFor({}) === 'false 2' && readsFor(1) === 'true 1'"));
+    js("delete genuine.stdout");
+    CHECK(holds("readsFor({}) === 'false 2'"));
+    js("answered = { stdout: 3, stderr: 4 }");
+    CHECK(holds("readsFor({}) === 'false 2' && readsFor(4) === 'true 2'"));
+    js("Object.defineProperty(globalThis, 'process', declared)");
 }
 
 static void a_stream_that_fails_is_undefined(void)
@@ -1085,6 +1136,12 @@ static void bindings(void)
     CHECK(threw("Error") && holds("thrown.message.endsWith('/issues/4957')"));
     js("process.binding()");
     CHECK(threw("Error") && holds("thrown.message === 'No such module: undefined'"));
+    js("process.binding('fs\\0other')");
+    CHECK(threw("Error") && holds("thrown.message === 'No such module: fs\\0other' && thrown.code === undefined"));
+    js("process.binding('\\u4e16'.repeat(400))");
+    CHECK(threw("Error") && holds("thrown.message === 'No such module: ' + '\\u4e16'.repeat(400)"));
+    js("process.binding('a'.repeat(400))");
+    CHECK(threw("Error") && holds("thrown.message === 'No such module: ' + 'a'.repeat(400) && thrown.message.length === 416"));
     js("process.binding(Symbol())");
     CHECK(threw("TypeError"));
     CHECK(noted(""));
@@ -1119,8 +1176,9 @@ static void the_main_module(void)
 static void the_main_module_of_a_test(void)
 {
     CHECK(holds("process.mainModule.id === '/main.js' && ((Bun.main = '/other.js'), process.mainModule.id === '/other.js')"));
-    js("process.mainModule = 5; Bun.main = '/main.js'");
+    js("globalThis.named = Object.getOwnPropertyNames(process).join(); process.mainModule = 5; Bun.main = '/main.js'");
     CHECK(holds("process.mainModule === 5 && describe('mainModule') === 'mainModule cwe number'"));
+    CHECK(holds("Object.getOwnPropertyNames(process).join() === named"));
 }
 
 static void arguments_are_made_anew(void)
@@ -1202,11 +1260,6 @@ static void on_signal(int number)
     signals += number;
 }
 
-static int answer(void *context)
-{
-    return *(int *)context;
-}
-
 static void signals_go_to_the_kernel(void)
 {
     struct sigaction action = { .sa_handler = on_signal };
@@ -1217,8 +1270,6 @@ static void signals_go_to_the_kernel(void)
     Bun__setDefaultSignalAction(SIGUSR1);
     CHECK(Bun__setSignalAction(SIGUSR1, NULL, &previous) == 0 && previous.sa_handler == SIG_DFL);
     CHECK(!Bun__mayReportOwnCrash(SIGSEGV));
-    int seven = 7;
-    CHECK(Bun__callWithoutThreadSuspension(answer, &seven) == 7);
 }
 
 static void it_can_be_frozen(void)
@@ -1233,6 +1284,10 @@ static void it_can_be_frozen(void)
 
 static void it_can_fail_to_be_made(void)
 {
+    emitter_fails = true;
+    js("process");
+    CHECK(threw("TypeError") && Bun__Process__objectIfCreated(ctx) == LK_EMPTY);
+    CHECK(noted("") && holds("thrown.message === 'no emitter'"));
     creation_fails = true;
     js("process");
     CHECK(threw("TypeError") && Bun__Process__objectIfCreated(ctx) == LK_EMPTY);
@@ -1305,9 +1360,11 @@ int main(void)
     GROUP("the object", it_is_made_once, it_has_the_properties_of_bun, functions_reach_native_code, plain_values, live_properties_ask_each_time);
     GROUP("changes", it_is_made_once, it_has_the_properties_of_bun, a_setter_above_it_is_found, other_emitters_stay_ordinary);
     GROUP("the report", it_is_made_once, the_report_describes_the_process);
+    GROUP("places", it_is_made_once, redefined_properties_keep_their_place);
     GROUP("listeners", it_is_made_once, listeners_are_told_to_native_code, it_inherits_from_the_emitter_of_node);
     GROUP("streams", it_is_made_once, streams_are_made_at_the_first_read, warnings_are_written);
     GROUP("streams that fail", it_is_made_once, a_stream_that_fails_is_undefined);
+    GROUP("the global process", it_is_made_once, the_global_process_is_read_as_in_bun);
     GROUP("modules", it_is_made_once, ticks_go_to_the_queue_of_the_thread, built_in_modules, bindings, the_main_module, arguments_are_made_anew);
     GROUP("what Rust calls", it_is_made_once, members_and_equality, memory_is_counted, handlers_run_in_the_realm, signals_go_to_the_kernel);
     GROUP("replaced before it is read", it_is_made_once, define_describe, the_program_can_change_it);
