@@ -147,7 +147,6 @@ LkValue createJSDOMFileConstructor(JSContext *ctx);
     C(CloseEvent, VM_CALLABLE)                                                 \
     C(CompressionStream, VM_CALLABLE)                                          \
     C(CountQueuingStrategy, VM_HIDDEN)                                         \
-    C(CryptoKey, VM_CALLABLE)                                                  \
     C(CustomEvent, VM_CALLABLE)                                                \
     C(DecompressionStream, VM_CALLABLE)                                        \
     C(DOMException, VM_CALLABLE)                                               \
@@ -174,7 +173,6 @@ LkValue createJSDOMFileConstructor(JSContext *ctx);
     C(ReadableStreamBYOBRequest, VM_HIDDEN)                                    \
     C(ReadableStreamDefaultController, VM_HIDDEN)                              \
     C(ReadableStreamDefaultReader, VM_HIDDEN)                                  \
-    C(SubtleCrypto, VM_CALLABLE)                                               \
     C(TextDecoderStream, VM_CALLABLE)                                          \
     C(TextEncoder, VM_CALLABLE)                                                \
     C(TextEncoderStream, VM_CALLABLE)                                          \
