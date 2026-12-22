@@ -116,7 +116,7 @@ Generated Rust finds the native part and the fields of an object by their offset
 - A callback that is stored for later goes through `AsyncContextFrame__withAsyncContextIfNeeded` and is called with `lk_call_with_async_context`. The wrapper itself is not callable.
 - Rejections wait in a queue until `lk_report_rejections`. `lk_hold_rejections` and `lk_release_rejections` set them aside and put them back.
 - `lk_drop_async_context_at_event_loop` belongs at the end of each native entry that ran script without a checkpoint.
-- `LkModuleGraphHooks` are for `Bun.ModuleGraph`. While nobody sets them there is no graph, and every answer is that of a program without one.
+- `LkModuleGraphHooks` are for `Bun.ModuleGraph`. While nobody sets them there is no graph, and every answer is that of a program without one. `of_context` answers which graph an async context is inside of and which frame entered it, or `LK_EMPTY` when there is none, and `glue/module_graph.c` asks it for the built-in modules.
 
 Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
 
