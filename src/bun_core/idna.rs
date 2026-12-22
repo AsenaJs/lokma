@@ -80,6 +80,17 @@ pub fn to_ascii(mut name: WTFString, mode: Mode) -> Result<WTFString, Error> {
     Ok(ascii)
 }
 
+/// The name that `out` has room for, as the URL parser of WebKit converts one that is not ASCII. `None` if it is not
+/// valid, empty, or longer than `out`.
+pub fn domain_to_ascii<'o>(name: &[u16], out: &'o mut [u16]) -> Option<&'o [u16]> {
+    match convert_name(Form::Ascii, name, out) {
+        Outcome::Written { length, errors } if length > 0 && errors & !IGNORED_ERRORS == 0 => {
+            out.get(..length)
+        }
+        _ => None,
+    }
+}
+
 /// `None` if `name` does not convert.
 pub fn utf8_to_ascii(name: &[u8]) -> Option<Vec<u8>> {
     let ascii = to_ascii(WTFString::try_from_utf8(name).ok()?, Mode::Default).ok()?;

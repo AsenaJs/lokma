@@ -45,3 +45,4 @@ A change is one patch in `patches/`, made against the original files, with a tes
 |---|---|
 | `0001-async-context.patch` | `AsyncLocalStorage`: promise reactions and jobs carry the context of the moment they were made |
 | `0002-exotic-global.patch` | `node:vm`: a global object that asks the sandbox first |
+| `0003-stripped-source.patch` | A class or function whose source was stripped prints as `class A { [bytecode] }`, not as native code. AsenaJS and other libraries take `[native code]` for a built-in. Bytecode read with `JS_READ_OBJ_BUILTIN` keeps printing as native code, for the engine's and Bun's own modules |
