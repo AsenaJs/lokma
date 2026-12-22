@@ -1,4 +1,5 @@
 #include "harness.h"
+#include "../glue/compiled.c"
 #include "../glue/module.c"
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
@@ -7,6 +8,11 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 }
 
 bool isBunTest;
+
+void lk_measure_stack(JSRuntime *engine)
+{
+    JS_UpdateStackTop(engine);
+}
 
 typedef enum FileKind {
     ESM,
@@ -525,6 +531,42 @@ bool Bun__fetchBuiltinModule(void *bun_vm, JSContext *realm, const BunString *sp
     return true;
 }
 
+#ifdef TEST_MODULE_FROM_BYTECODE
+static int given_as_bytecode;
+
+static bool keeps_no_text;
+
+static bool keeps_every_text;
+
+static const char *compiled_from;
+
+static void (*changes_bytecode)(ModuleResolvedSource *value);
+
+/// A CommonJS file keeps its text too: `module._compile` and a changed `Module.wrapper` ask for it.
+static void give_bytecode(ModuleSourceResult *result)
+{
+    ModuleResolvedSource *value = &result->result.value;
+    if (!result->success || (value->tag && value->tag != MODULE_TAG_IGNORES_MARKER))
+        return;
+    BunString url = bun("/compiled/elsewhere.js");
+    void *handle;
+    BunString older = compiled_from ? owned(compiled_from) : (BunString){ .tag = LK_BUN_STRING_DEAD };
+    const BunString *text = compiled_from ? &older : &value->source_code;
+    bool made = value->is_commonjs_module
+        ? generateCachedCommonJSProgramByteCodeFromSourceCode(&url, text, UINT32_MAX, false, &value->bytecode.bytes, &value->bytecode.length, &handle, NULL)
+        : generateCachedModuleByteCodeFromSourceCode(&url, text, UINT32_MAX, false, &value->bytecode.bytes, &value->bytecode.length, &handle, NULL);
+    module_string_free(&older);
+    if (!made)
+        return;
+    given_as_bytecode++;
+    value->bytecode.owned = true;
+    if (changes_bytecode)
+        changes_bytecode(value);
+    if (keeps_no_text || (!value->is_commonjs_module && !keeps_every_text))
+        module_string_free(&value->source_code);
+}
+#endif
+
 static void fill_result(const char *path, const char *type, ModuleSourceResult *result)
 {
     File *found = find_file(path);
@@ -563,6 +605,9 @@ static void fill_result(const char *path, const char *type, ModuleSourceResult *
     } else {
         value->source_code = owned(found->text);
     }
+#ifdef TEST_MODULE_FROM_BYTECODE
+    give_bytecode(result);
+#endif
 }
 
 typedef struct Delivery {
@@ -2256,6 +2301,9 @@ static void leaves_loads_unfinished_at_exit(void)
 }
 
 #ifndef MODULE_TEST_WITH_PLUGINS
+#ifndef TEST_MODULE_MORE_TESTS
+#define TEST_MODULE_MORE_TESTS
+#endif
 RUN_TESTS({ "loads a graph", loads_a_graph },
     { "nothing runs before the jobs", nothing_runs_before_the_jobs },
     { "waits for the transpiler", waits_for_the_transpiler },
@@ -2319,5 +2367,6 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "deletes from the registry for Rust", deletes_from_the_registry_for_rust },
     { "tells plugins which import is a statement", tells_plugins_which_import_is_a_statement },
     { "loads a file URL with a query", loads_a_file_url_with_a_query },
+    TEST_MODULE_MORE_TESTS
     { "leaves loads unfinished at exit", leaves_loads_unfinished_at_exit })
 #endif
