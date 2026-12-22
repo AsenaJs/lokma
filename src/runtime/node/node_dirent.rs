@@ -41,7 +41,7 @@ static DIRENT: Class = Class {
         ("isSocket", generated::Bun__Dirent__isSocket),
         ("isSymbolicLink", generated::Bun__Dirent__isSymbolicLink),
     ],
-    accessors: &[],
+    date_accessors: None,
 };
 
 impl Dirent {

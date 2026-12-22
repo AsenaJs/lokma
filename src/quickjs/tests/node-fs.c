@@ -11,30 +11,45 @@ static EncodedSlice slice(const char *text)
     return (EncodedSlice) { .ptr = (const unsigned char *)text, .len = strlen(text) };
 }
 
-static LkValue getter(JSContext *ctx, LkCallFrame *frame)
+LkValue Bun__Stats__getDate(JSContext *ctx, LkValue this_value, uint8_t date, bool big)
 {
-    return lk_own(ctx, JS_NewString(ctx, "got"));
+    if (this_value == LK_NULL)
+        return lk_own(ctx, JS_ThrowRangeError(ctx, "no date"));
+    return lk_own(ctx, JS_NewInt32(ctx, date + (big ? 10 : 0)));
 }
 
-static LkValue setter(JSContext *ctx, LkCallFrame *frame)
+LkValue Bun__Stats__setDate(JSContext *ctx, LkValue this_value, LkValue value, uint8_t date)
 {
-    give("assigned", frame->argc ? frame->argv[0] : LK_UNDEFINED);
-    return LK_UNDEFINED;
+    if (this_value == LK_NULL)
+        return lk_own(ctx, JS_ThrowRangeError(ctx, "no date"));
+    give("receiver", this_value);
+    give("assigned", value);
+    give("date", lk_own(ctx, JS_NewInt32(ctx, date)));
+    return LK_TRUE;
 }
 
-static void puts_a_hidden_accessor(void)
+static void puts_the_date_accessors(void)
 {
-    LkValue object = js("globalThis.object = {}");
-    EncodedSlice name = slice("atime");
-    JSC__JSObject__putHiddenAccessor(object, ctx, &name, getter, setter);
-    js("globalThis.d = Object.getOwnPropertyDescriptor(object, 'atime')");
-    CHECK(holds("d.get.name === 'get atime' && d.set.name === 'set atime'"));
-    CHECK(holds("d.get.length === 0 && d.set.length === 1"));
-    CHECK(holds("d.configurable && !d.enumerable && Object.keys(object).length === 0"));
-    CHECK(holds("object.atime === 'got'"));
-    CHECK(holds("(object.atime = 7, assigned === 7)"));
+    LkValue small = js("globalThis.small = { isFile() {} }");
+    LkValue big = js("globalThis.big = {}");
+    Bun__Stats__putDateAccessors(small, ctx, false);
+    Bun__Stats__putDateAccessors(big, ctx, true);
+    js("globalThis.names = ['atime', 'mtime', 'ctime', 'birthtime']");
+    CHECK(holds("Object.keys(small).join() === ['isFile', ...names].join()"));
+    CHECK(holds("Object.keys(big).join() === names.join()"));
+    CHECK(holds("[small, big].every(o => names.every(n => { const d = Object.getOwnPropertyDescriptor(o, n);"
+                " return d.enumerable && d.configurable && d.get.name === 'get ' + n && d.set.name === 'set ' + n"
+                " && d.get.length === 0 && d.set.length === 1 }))"));
+    CHECK(holds("names.map(n => small[n]).join() === '0,1,2,3'"));
+    CHECK(holds("names.map(n => big[n]).join() === '10,11,12,13'"));
+    CHECK(holds("names.every((n, i) => (small[n] = n, assigned === n && date === i && receiver === small))"));
+    CHECK(holds("(big.ctime = 7, assigned === 7 && date === 2 && receiver === big)"));
+    js("globalThis.d = Object.getOwnPropertyDescriptor(small, 'mtime')");
+    CHECK(holds("d.set.call(big) === undefined && assigned === undefined && date === 1"));
     CHECK(holds("(() => { try { new d.get(); return false } catch (e) { return e instanceof TypeError } })()"));
-    js("object = d = assigned = undefined");
+    CHECK(holds("(() => { try { d.get.call(null); return false } catch (e) { return e.name === 'RangeError' } })()"));
+    CHECK(holds("(() => { try { d.set.call(null, 1); return false } catch (e) { return e.name === 'RangeError' } })()"));
+    js("small = big = names = d = assigned = receiver = date = undefined");
 }
 
 static void links_a_constructor_and_its_prototype(void)
@@ -161,7 +176,7 @@ static void keeps_the_kind_of_an_entry_out_of_sight(void)
 }
 
 RUN_TESTS(
-    { "puts a hidden accessor", puts_a_hidden_accessor },
+    { "puts the date accessors", puts_the_date_accessors },
     { "links a constructor and its prototype", links_a_constructor_and_its_prototype },
     { "knows what may be a prototype", knows_what_may_be_a_prototype },
     { "assigns an own value", assigns_an_own_value },

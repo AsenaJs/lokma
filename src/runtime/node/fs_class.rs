@@ -13,8 +13,8 @@ pub(crate) struct Class {
     pub prototype: NativeObject,
     pub constructor: Option<Constructor>,
     pub methods: &'static [(&'static str, JSHostFn)],
-    /// Name, getter and setter.
-    pub accessors: &'static [(&'static str, JSHostFn, JSHostFn)],
+    /// The date accessors of a `Stats` (`false`) or of a `BigIntStats` (`true`).
+    pub date_accessors: Option<bool>,
 }
 
 pub(crate) struct Constructor {
@@ -54,8 +54,8 @@ impl Class {
             let function = JSFunction::create(realm.global(), name, method, 0, Default::default());
             prototype.to_js().put(realm.global(), name, function);
         }
-        for &(name, getter, setter) in self.accessors {
-            prototype.put_hidden_accessor(&realm.heap, name, getter, setter);
+        if let Some(big) = self.date_accessors {
+            prototype.put_stats_date_accessors(&realm.heap, big);
         }
         if let Some(constructor) = &self.constructor {
             let function = realm.heap.create_constructor(

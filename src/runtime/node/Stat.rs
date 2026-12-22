@@ -3,7 +3,7 @@
 use bun_core::{EncodedSlice, RacyBytes, Timespec};
 use bun_jsc::bindgen::{JsLocal, JsScope};
 use bun_jsc::webcore::{NativeObject, NativeShape};
-use bun_jsc::{JSGlobalObject, JSObject, JSValue, JsResult, MarkedValues};
+use bun_jsc::{JSGlobalObject, JSObject, JSValue, JsResult, MarkedValues, to_js_host_call};
 
 use super::fs_class::{self, Class, Constructor};
 use crate::generated_bindgen::stat as generated;
@@ -166,28 +166,7 @@ static STATS: Class = Class {
         ("isSocket", generated::Bun__Stats__isSocket),
         ("isSymbolicLink", generated::Bun__Stats__isSymbolicLink),
     ],
-    accessors: &[
-        (
-            "atime",
-            generated::Bun__Stats__atime,
-            generated::Bun__Stats__setAtime,
-        ),
-        (
-            "mtime",
-            generated::Bun__Stats__mtime,
-            generated::Bun__Stats__setMtime,
-        ),
-        (
-            "ctime",
-            generated::Bun__Stats__ctime,
-            generated::Bun__Stats__setCtime,
-        ),
-        (
-            "birthtime",
-            generated::Bun__Stats__birthtime,
-            generated::Bun__Stats__setBirthtime,
-        ),
-    ],
+    date_accessors: Some(false),
 };
 
 static BIG_INT_STATS: Class = Class {
@@ -215,28 +194,7 @@ static BIG_INT_STATS: Class = Class {
             generated::Bun__BigIntStats__isSymbolicLink,
         ),
     ],
-    accessors: &[
-        (
-            "atime",
-            generated::Bun__BigIntStats__atime,
-            generated::Bun__Stats__setAtime,
-        ),
-        (
-            "mtime",
-            generated::Bun__BigIntStats__mtime,
-            generated::Bun__Stats__setMtime,
-        ),
-        (
-            "ctime",
-            generated::Bun__BigIntStats__ctime,
-            generated::Bun__Stats__setCtime,
-        ),
-        (
-            "birthtime",
-            generated::Bun__BigIntStats__birthtime,
-            generated::Bun__Stats__setBirthtime,
-        ),
-    ],
+    date_accessors: Some(true),
 };
 
 fn class(big: bool) -> &'static Class {
@@ -443,43 +401,50 @@ fn set_date<'a>(
     name: &'static str,
     value: JsLocal<'a>,
 ) -> JsResult<JSValue> {
-    if let Some(object) = this_value.receiver_object() {
-        object.assign_own_value(cx, name, value)?;
-    }
-    Ok(JSValue::UNDEFINED)
+    let Some(object) = this_value.receiver_object() else {
+        return Ok(JSValue::FALSE);
+    };
+    object.assign_own_value(cx, name, value)?;
+    Ok(JSValue::TRUE)
 }
 
-macro_rules! date_accessors {
-    ($($small:ident $big:ident $set:ident $name:literal,)*) => {$(
-        pub(crate) fn $small<'a>(
-            cx: &mut JsScope<'a>,
-            this_value: JsLocal<'a>,
-        ) -> JsResult<JSValue> {
-            date_of(cx, this_value, false, $name, concat!($name, "Ms"))
-        }
+/// The dates, in the order of their numbers in [`Bun__Stats__getDate`] and in that of their times in [`NAMES`].
+const DATE_NAMES: [&str; 4] = ["atime", "mtime", "ctime", "birthtime"];
 
-        pub(crate) fn $big<'a>(
-            cx: &mut JsScope<'a>,
-            this_value: JsLocal<'a>,
-        ) -> JsResult<JSValue> {
-            date_of(cx, this_value, true, $name, concat!($name, "Ms"))
-        }
-
-        pub(crate) fn $set<'a>(
-            cx: &mut JsScope<'a>,
-            this_value: JsLocal<'a>,
-            value: JsLocal<'a>,
-        ) -> JsResult<JSValue> {
-            set_date(cx, this_value, $name, value)
-        }
-    )*};
+/// The getter of the date with the number `date`, for `ObjectBindings.cpp` and `glue/node-fs.c`. Empty if it threw.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn Bun__Stats__getDate(
+    global: &JSGlobalObject,
+    this_value: JSValue,
+    date: u8,
+    big: bool,
+) -> JSValue {
+    let date = usize::from(date);
+    to_js_host_call(global, || {
+        JsScope::of(global, |cx| {
+            let this_value = JsLocal::new(&cx.heap, this_value);
+            let (name, milliseconds) = (DATE_NAMES[date], NAMES[FIRST_TIME + date]);
+            date_of(cx, this_value, big, name, milliseconds)
+        })
+    })
 }
 
-date_accessors! {
-    stats_atime big_int_stats_atime stats_set_atime "atime",
-    stats_mtime big_int_stats_mtime stats_set_mtime "mtime",
-    stats_ctime big_int_stats_ctime stats_set_ctime "ctime",
-    stats_birthtime big_int_stats_birthtime stats_set_birthtime "birthtime",
+/// The setter of the date with the number `date`, for the same two. `false` if `this` is no object, empty if it threw.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn Bun__Stats__setDate(
+    global: &JSGlobalObject,
+    this_value: JSValue,
+    value: JSValue,
+    date: u8,
+) -> JSValue {
+    let name = DATE_NAMES[usize::from(date)];
+    to_js_host_call(global, || {
+        JsScope::of(global, |cx| {
+            let this_value = JsLocal::new(&cx.heap, this_value);
+            let value = JsLocal::new(&cx.heap, value);
+            set_date(cx, this_value, name, value)
+        })
+    })
 }
 
 pub(crate) type StatsSmall = StatType<false>;

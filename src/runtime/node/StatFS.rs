@@ -93,7 +93,7 @@ static STAT_FS: Class = Class {
     prototype: NativeObject::StatFsPrototype,
     constructor: None,
     methods: &[],
-    accessors: &[],
+    date_accessors: None,
 };
 
 static BIG_INT_STAT_FS: Class = Class {
@@ -101,7 +101,7 @@ static BIG_INT_STAT_FS: Class = Class {
     prototype: NativeObject::BigIntStatFsPrototype,
     constructor: None,
     methods: &[],
-    accessors: &[],
+    date_accessors: None,
 };
 
 /// `fields` are in the order of [`NAMES`].

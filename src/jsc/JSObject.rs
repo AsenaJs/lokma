@@ -331,12 +331,10 @@ unsafe extern "C" {
         name: &EncodedSlice<'_>,
         getter: JSHostFn,
     );
-    safe fn JSC__JSObject__putHiddenAccessor(
-        object: JsLocal<'_, JSObject>,
+    safe fn Bun__Stats__putDateAccessors(
+        prototype: JsLocal<'_, JSObject>,
         heap: &JsHeap<'_>,
-        name: &EncodedSlice<'_>,
-        getter: JSHostFn,
-        setter: JSHostFn,
+        big: bool,
     );
     safe fn JSC__JSObject__putClassPrototype(
         constructor: JSValue,
@@ -863,16 +861,10 @@ impl<'a> JsLocal<'a> {
 }
 
 impl<'a> JsLocal<'a, JSObject> {
-    /// That of `class { get name() {} set name(value) {} }`.
-    pub fn put_hidden_accessor(
-        self,
-        heap: &JsHeap<'a>,
-        name: &'static str,
-        getter: JSHostFn,
-        setter: JSHostFn,
-    ) {
-        let name = EncodedSlice::latin1(name.as_bytes());
-        JSC__JSObject__putHiddenAccessor(self, heap, &name, getter, setter);
+    /// `atime`, `mtime`, `ctime` and `birthtime` of `Stats.prototype`, or with `big` of `BigIntStats.prototype`:
+    /// enumerable accessors. With JavaScriptCore they are custom ones, whose value `console.log` shows.
+    pub fn put_stats_date_accessors(self, heap: &JsHeap<'a>, big: bool) {
+        Bun__Stats__putDateAccessors(self, heap, big);
     }
 
     /// False only if nothing has had it as its prototype.

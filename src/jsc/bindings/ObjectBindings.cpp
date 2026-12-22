@@ -9,6 +9,7 @@
 #endif
 #include <JavaScriptCore/BigIntObject.h>
 #include <JavaScriptCore/BooleanObject.h>
+#include <JavaScriptCore/CustomGetterSetter.h>
 #include <JavaScriptCore/IteratorOperations.h>
 #include <JavaScriptCore/JSCInlines.h>
 #include <JavaScriptCore/JSONCacheInlines.h>
@@ -312,13 +313,50 @@ extern "C" void JSC__JSObject__putHiddenGetter(JSObject* object, JSGlobalObject*
     object->putDirectAccessor(globalObject, identifier, GetterSetter::create(vm, globalObject, function, nullptr), PropertyAttribute::DontEnum | PropertyAttribute::Accessor);
 }
 
-extern "C" void JSC__JSObject__putHiddenAccessor(JSObject* object, JSGlobalObject* globalObject, const EncodedSlice& name, NativeFunction getter, NativeFunction setter)
+extern "C" EncodedJSValue Bun__Stats__getDate(JSGlobalObject* globalObject, EncodedJSValue thisValue, uint8_t date, bool isBigInt);
+extern "C" EncodedJSValue Bun__Stats__setDate(JSGlobalObject* globalObject, EncodedJSValue thisValue, EncodedJSValue value, uint8_t date);
+
+template<uint8_t date, bool isBigInt>
+static JSC_DEFINE_CUSTOM_GETTER(statsDateGetter, (JSGlobalObject * globalObject, EncodedJSValue thisValue, PropertyName))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    EncodedJSValue result = Bun__Stats__getDate(globalObject, thisValue, date, isBigInt);
+    RETURN_IF_EXCEPTION(scope, {});
+    return result;
+}
+
+template<uint8_t date>
+static JSC_DEFINE_CUSTOM_SETTER(statsDateSetter, (JSGlobalObject * globalObject, EncodedJSValue thisValue, EncodedJSValue value, PropertyName))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    EncodedJSValue assigned = Bun__Stats__setDate(globalObject, thisValue, value, date);
+    RETURN_IF_EXCEPTION(scope, false);
+    return JSValue::decode(assigned).isTrue();
+}
+
+template<uint8_t date, bool isBigInt>
+static void putStatsDateAccessor(VM& vm, JSObject* prototype, ASCIILiteral name)
+{
+    auto* accessor = CustomGetterSetter::create(vm, statsDateGetter<date, isBigInt>, statsDateSetter<date>);
+    prototype->putDirectCustomAccessor(vm, Identifier::fromString(vm, name), accessor, PropertyAttribute::CustomAccessor | 0);
+}
+
+template<bool isBigInt>
+static void putStatsDateAccessors(VM& vm, JSObject* prototype)
+{
+    putStatsDateAccessor<0, isBigInt>(vm, prototype, "atime"_s);
+    putStatsDateAccessor<1, isBigInt>(vm, prototype, "mtime"_s);
+    putStatsDateAccessor<2, isBigInt>(vm, prototype, "ctime"_s);
+    putStatsDateAccessor<3, isBigInt>(vm, prototype, "birthtime"_s);
+}
+
+extern "C" void Bun__Stats__putDateAccessors(JSObject* prototype, JSGlobalObject* globalObject, bool isBigInt)
 {
     VM& vm = globalObject->vm();
-    auto identifier = Identifier::fromString(vm, Zig::toStringView(name).toString());
-    auto* get = JSFunction::create(vm, globalObject, 0, makeString("get "_s, identifier.string()), getter, ImplementationVisibility::Public);
-    auto* set = JSFunction::create(vm, globalObject, 1, makeString("set "_s, identifier.string()), setter, ImplementationVisibility::Public);
-    object->putDirectAccessor(globalObject, identifier, GetterSetter::create(vm, globalObject, get, set), PropertyAttribute::DontEnum | PropertyAttribute::Accessor);
+    if (isBigInt)
+        putStatsDateAccessors<true>(vm, prototype);
+    else
+        putStatsDateAccessors<false>(vm, prototype);
 }
 
 extern "C" void JSC__JSObject__putClassPrototype(JSObject* constructor, JSGlobalObject* globalObject, JSObject* prototype)

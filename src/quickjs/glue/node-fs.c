@@ -58,6 +58,48 @@ static int node_fs_put_direct(JSContext *ctx, JSValueConst object, JSAtom atom, 
     return JS_DefinePropertyValue(ctx, object, atom, JS_DupValue(ctx, value), JS_PROP_C_W_E | JS_PROP_THROW);
 }
 
+LkValue Bun__Stats__getDate(JSContext *ctx, LkValue this_value, uint8_t date, bool big);
+LkValue Bun__Stats__setDate(JSContext *ctx, LkValue this_value, LkValue value, uint8_t date);
+
+static LkValue node_fs_set_date(JSContext *ctx, LkCallFrame *frame, uint8_t date)
+{
+    LkValue value = frame->argc ? frame->argv[0] : LK_UNDEFINED;
+    return Bun__Stats__setDate(ctx, frame->this_value, value, date) == LK_EMPTY ? LK_EMPTY : LK_UNDEFINED;
+}
+
+#define NODE_FS_DATE_ACCESSOR(date)                                             \
+    static LkValue node_fs_get_date_##date(JSContext *ctx, LkCallFrame *frame)  \
+    {                                                                           \
+        return Bun__Stats__getDate(ctx, frame->this_value, date, false);        \
+    }                                                                           \
+    static LkValue node_fs_get_big_date_##date(JSContext *ctx, LkCallFrame *frame) \
+    {                                                                           \
+        return Bun__Stats__getDate(ctx, frame->this_value, date, true);         \
+    }                                                                           \
+    static LkValue node_fs_set_date_##date(JSContext *ctx, LkCallFrame *frame)  \
+    {                                                                           \
+        return node_fs_set_date(ctx, frame, date);                              \
+    }
+
+NODE_FS_DATE_ACCESSOR(0)
+NODE_FS_DATE_ACCESSOR(1)
+NODE_FS_DATE_ACCESSOR(2)
+NODE_FS_DATE_ACCESSOR(3)
+
+typedef struct NodeFsDateAccessor {
+    const char *name;
+    LkHostFunction *get;
+    LkHostFunction *get_big;
+    LkHostFunction *set;
+} NodeFsDateAccessor;
+
+static const NodeFsDateAccessor node_fs_date_accessors[] = {
+    { "atime", node_fs_get_date_0, node_fs_get_big_date_0, node_fs_set_date_0 },
+    { "mtime", node_fs_get_date_1, node_fs_get_big_date_1, node_fs_set_date_1 },
+    { "ctime", node_fs_get_date_2, node_fs_get_big_date_2, node_fs_set_date_2 },
+    { "birthtime", node_fs_get_date_3, node_fs_get_big_date_3, node_fs_set_date_3 },
+};
+
 static JSValue node_fs_accessor(JSContext *ctx, const char *kind, const char *name, int length, LkHostFunction *function)
 {
     char text[64];
@@ -65,19 +107,18 @@ static JSValue node_fs_accessor(JSContext *ctx, const char *kind, const char *na
     return lk_new_host_function(ctx, text, length, function, false);
 }
 
-void JSC__JSObject__putHiddenAccessor(LkValue object, JSContext *ctx, const EncodedSlice *name, LkHostFunction *getter, LkHostFunction *setter)
+void Bun__Stats__putDateAccessors(LkValue prototype, JSContext *ctx, bool big)
 {
-    JSAtom atom = node_fs_atom(ctx, name);
-    const char *text = atom == JS_ATOM_NULL ? NULL : JS_AtomToCString(ctx, atom);
-    if (!text)
-        abort();
-    JSValue get = node_fs_accessor(ctx, "get", text, 0, getter);
-    JSValue set = node_fs_accessor(ctx, "set", text, 1, setter);
-    if (JS_IsException(get) || JS_IsException(set)
-        || JS_DefinePropertyGetSet(ctx, lk_decode(object), atom, get, set, JS_PROP_CONFIGURABLE) < 0)
-        abort();
-    JS_FreeCString(ctx, text);
-    JS_FreeAtom(ctx, atom);
+    for (size_t i = 0; i < sizeof(node_fs_date_accessors) / sizeof(node_fs_date_accessors[0]); i++) {
+        const NodeFsDateAccessor *date = &node_fs_date_accessors[i];
+        JSAtom atom = JS_NewAtom(ctx, date->name);
+        JSValue get = node_fs_accessor(ctx, "get", date->name, 0, big ? date->get_big : date->get);
+        JSValue set = node_fs_accessor(ctx, "set", date->name, 1, date->set);
+        if (atom == JS_ATOM_NULL || JS_IsException(get) || JS_IsException(set)
+            || JS_DefinePropertyGetSet(ctx, lk_decode(prototype), atom, get, set, JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE) < 0)
+            abort();
+        JS_FreeAtom(ctx, atom);
+    }
 }
 
 void JSC__JSObject__putClassPrototype(LkValue constructor, JSContext *ctx, LkValue prototype)
