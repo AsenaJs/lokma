@@ -36,6 +36,7 @@ bool lk_is_cell_butterfly(LkValue value);
 
 LkValue Bun__JSValue__call(JSContext *ctx, LkValue function, LkValue this_value, size_t argc, const LkValue *argv);
 LkValue JSGlobalObject__tryTakeException(JSContext *ctx);
+void JSGlobalObject__throwOutOfMemoryError(JSContext *ctx);
 
 static LkValue timers_refuse(JSContext *ctx, const char *message)
 {
@@ -55,7 +56,7 @@ static LkValue timers_arguments(JSContext *ctx, const LkCallFrame *frame, uint32
         return frame->argv[first];
     LkValue list = JSC__JSCellButterfly__tryCreate(ctx, frame->argc - first);
     if (list == LK_EMPTY) {
-        JS_ThrowOutOfMemory(ctx);
+        JSGlobalObject__throwOutOfMemoryError(ctx);
         return LK_EMPTY;
     }
     for (uint32_t i = first; i < frame->argc; i++)

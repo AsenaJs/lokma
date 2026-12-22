@@ -296,6 +296,22 @@ static void throws_when_the_argument_list_cannot_be_made(void)
     CHECK(JS_HasException(ctx));
     JS_FreeValue(ctx, JS_GetException(ctx));
     CHECK(holds("lastKind === undefined"));
+
+    LkValue many[4098];
+    many[0] = argv[0];
+    for (size_t i = 1; i < countof(many); i++)
+        many[i] = argv[1];
+    frame.argc = countof(many);
+    frame.argv = many;
+    collect();
+    JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + 32 * 1024);
+    result = timers_set_timeout(ctx, &frame);
+    JS_SetMemoryLimit(rt, limit);
+    CHECK(result == LK_EMPTY && JS_HasException(ctx));
+    CHECK(!JS_IsUncatchableError(rt->current_exception));
+    give("thrownError", lk_own(ctx, JS_GetException(ctx)));
+    CHECK(holds("thrownError.constructor === RangeError && thrownError.message === 'Out of memory'"));
+    CHECK(holds("lastKind === undefined"));
 }
 
 static void clears(void)
