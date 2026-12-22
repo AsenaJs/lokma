@@ -355,14 +355,14 @@ extern "C" int64_t JSC__JSValue__toBigInt64(EncodedJSValue value, JSGlobalObject
 extern "C" void Bun__Dirent__putKind(JSObject* object, JSGlobalObject* globalObject, EncodedJSValue kind)
 {
     VM& vm = globalObject->vm();
-    object->putDirect(vm, Bun::builtinNames(vm).dataPrivateName(), JSValue::decode(kind), 0);
+    object->putDirect(vm, WebCore::builtinNames(vm).dataPrivateName(), JSValue::decode(kind), 0);
 }
 
 extern "C" EncodedJSValue Bun__Dirent__getKind(JSObject* object, JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    JSValue kind = object->get(globalObject, Bun::builtinNames(vm).dataPrivateName());
+    JSValue kind = object->get(globalObject, WebCore::builtinNames(vm).dataPrivateName());
     RETURN_IF_EXCEPTION(scope, {});
     return JSValue::encode(kind);
 }
