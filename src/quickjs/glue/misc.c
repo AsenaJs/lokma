@@ -100,6 +100,26 @@ bool Bun__JSValue__isNapiExternal(LkValue value)
     return false;
 }
 
+/// `bun test --isolate` hands the environments of the loaded addons on to the next realm. No addon can be loaded on quickjs yet.
+/// The unit that brings Node-API takes this function over.
+void lk_napi_move_environments(JSContext *to, JSContext *from)
+{
+}
+
+/// A KeyObject and a CryptoKey can only be made by the units crypto-key and webcrypto-core, which are not on quickjs yet. The
+/// first of them takes this function over: false if one of the two is a key and the other is not one that equals it.
+bool lk_crypto_keys_equal(LkValue a, LkValue b)
+{
+    return true;
+}
+
+/// Only a `JSCallback` of bun:ffi can be called from another thread, and there is none on quickjs yet. The unit that brings it
+/// takes this function over.
+bool Bun__FFI__hasThreadsafeCallbacks(void)
+{
+    return false;
+}
+
 bool Bun__JSValue__isBigIntObject(LkValue value)
 {
     return misc_has_class(value, JS_CLASS_BIG_INT);

@@ -781,7 +781,7 @@ impl FakeTimers {
         this.forget_installation(global);
         let (mut uninstalled, drives) = (this.replaced.take(), this.drives.take());
         for replaced in &uninstalled {
-            if replaced.api == Api::SetTimeout {
+            if cfg!(not(bun_engine_quickjs)) && replaced.api == Api::SetTimeout {
                 Bun__FakeTimers__markBuiltinForCompiledCode(global, replaced.original.get(), false);
             }
             // @testing-library/dom detects fake timers by `setTimeout.clock`, and a test can put this fake back later.
@@ -835,7 +835,7 @@ impl FakeTimers {
         } in &replaced
         {
             api.put(global, fake.get());
-            if *api == Api::SetTimeout {
+            if cfg!(not(bun_engine_quickjs)) && *api == Api::SetTimeout {
                 Bun__FakeTimers__markBuiltinForCompiledCode(global, original.get(), true);
             }
         }

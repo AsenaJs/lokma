@@ -1,0 +1,33 @@
+#ifndef LOKMA_MODULE_MOCK_H
+#define LOKMA_MODULE_MOCK_H
+
+#include "lokma.h"
+
+/// What other units use of `glue/module_mock.c`: `mock.module()`, `vi.mock()`, `jest.mock()` and their relatives.
+
+/// Whether a value that is registered as a virtual module is a mock, not the function of a `build.module()`.
+bool lk_module_mock_is(JSContext *ctx, JSValueConst value);
+
+/// What a mock answers to an import, or to a `require()`, as `lk_plugin_load` gives it. The caller owns the value.
+JSValue lk_module_mock_answer(JSContext *ctx, JSValueConst mock, bool is_import);
+
+/// What `require()` of a builtin gets from its mock, `JS_UNINITIALIZED` if it has none. The caller owns the value.
+JSValue lk_module_mock_require(JSContext *ctx, JSValueConst name);
+
+/// The key that the loader takes in place of `key`, which it has just resolved: a factory that imports or requires the
+/// module it mocks gets the original. `importer` is the module whose `import` statement asks, `undefined` for `import()` and
+/// `require()`: it is forgotten when the factory ends. Takes `key` over, the caller owns the result.
+JSValue lk_module_mock_redirect(JSContext *ctx, JSValue key, JSValueConst importer);
+
+/// The exports of a builtin that is imported as the original of its mock. `JS_UNINITIALIZED` if `key` is no such key. The
+/// caller owns the value.
+JSValue lk_module_mock_original_builtin(JSContext *ctx, JSValueConst key);
+
+/// The path, with its query, that `./` or `../` in `specifier` means from the file `from`. The caller owns the value.
+/// `JS_UNDEFINED` if it is none.
+JSValue lk_module_mock_join(JSContext *ctx, JSValueConst from, JSValueConst specifier);
+
+/// Lets go of the mocks that wait to be put back. `Bun.plugin.clearAll()` forgets them with the other plugins.
+void lk_module_mock_clear(JSContext *ctx);
+
+#endif

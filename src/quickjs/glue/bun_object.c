@@ -1,3 +1,4 @@
+#include "../plugins.h"
 #include "../realm.h"
 
 #ifdef _WIN32
