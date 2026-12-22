@@ -625,6 +625,21 @@ static napi_value externalArrayBuffer(napi_env env, napi_callback_info info)
     return result;
 }
 
+static napi_value noBytes(napi_env env, napi_callback_info info)
+{
+    napi_value result;
+    CALL(napi_create_external_arraybuffer(env, NULL, 0, count_external, NULL, &result));
+    return result;
+}
+
+static napi_value tooManyWords(napi_env env, napi_callback_info info)
+{
+    uint64_t words[1] = { 0 };
+    napi_value result;
+    CALL(napi_create_bigint_words(env, 0, INT32_MAX, words, &result));
+    return result;
+}
+
 static napi_value bufferFrom(napi_env env, napi_callback_info info)
 {
     ARGS(3);
@@ -861,6 +876,8 @@ NAPI_MODULE_INIT()
         FUNCTION(copyBuffer),
         FUNCTION(externalBuffer),
         FUNCTION(externalArrayBuffer),
+        FUNCTION(noBytes),
+        FUNCTION(tooManyWords),
         FUNCTION(bufferFrom),
         FUNCTION(kinds),
         FUNCTION(detach),

@@ -33,6 +33,7 @@ size_t Bun__encoding__writeUTF16(const uint16_t *input, size_t length, uint8_t *
 size_t Bun__encoding__byteLengthLatin1AsUTF8(const uint8_t *input, size_t length);
 size_t Bun__encoding__byteLengthUTF16AsUTF8(const uint16_t *input, size_t length);
 
+uint8_t Bun__codeGenerationFromStrings(void);
 bool Bun__VM__allowAddons(void *bun_vm);
 BunString Bun__resolveEmbeddedNodeFile(const BunString *path);
 bool Bun__loadLibrariesBesideAddon(const BunString *name, const BunString *written_path);
@@ -54,6 +55,11 @@ enum {
     NAPI_ENCODING_UTF8 = 0,
     NAPI_ENCODING_UTF16LE = 2,
     NAPI_ENCODING_LATIN1 = 3,
+};
+
+/// `CodeGenerationFromStrings::Strict` of `bun_core`: no way to run a string, not through native code either.
+enum {
+    NAPI_STRINGS_NEVER_RUN = 2,
 };
 
 /// The version of a module that names none, and the one of `bun:ffi`.
@@ -147,6 +153,13 @@ typedef struct NapiScope {
     bool has_escaped;
 } NapiScope;
 
+typedef struct NapiDead {
+    napi_env env;
+    napi_finalize callback;
+    void *data;
+    void *hint;
+} NapiDead;
+
 typedef struct NapiState {
     bool is_ready;
     struct list_head envs;
@@ -155,6 +168,11 @@ typedef struct NapiState {
     size_t scope_capacity;
     const LkClass *external_class;
     const LkClass *notice_class;
+    const LkClass *collection_class;
+    NapiWatch collection;
+    NapiDead *dead;
+    size_t dead_count;
+    size_t dead_capacity;
     JSClassID function_class;
     JSAtom type_tag_key;
     napi_module *pending_modules;
@@ -214,6 +232,7 @@ static pthread_mutex_t napi_libraries_lock = PTHREAD_MUTEX_INITIALIZER;
 static NapiLibrary *napi_libraries;
 
 static void napi_env_deref(napi_env env);
+static void napi_env_finalize_in_collection(napi_env env, napi_finalize callback, void *data, void *hint);
 static void napi_ref_delete(NapiRef *ref);
 static void napi_ref_collected(NapiRef *ref);
 
@@ -384,6 +403,7 @@ static void napi_function_finalizer(JSRuntime *rt, JSValueConst value)
 
 static void napi_external_finalize(void *native);
 static void napi_notice_finalize(void *native);
+static void napi_collection_finalize(void *native);
 static JSValue napi_function_call(JSContext *ctx, JSValueConst callee, JSValueConst this_value, int argc, JSValueConst *argv, int flags);
 
 static NapiState *napi_state_with_classes(JSRuntime *rt)
@@ -392,6 +412,7 @@ static NapiState *napi_state_with_classes(JSRuntime *rt)
     if (!state->external_class) {
         state->external_class = lk_class_register(rt, "NapiExternal", 0, napi_external_finalize);
         state->notice_class = lk_class_register(rt, "NapiNotice", 0, napi_notice_finalize);
+        state->collection_class = lk_class_register(rt, "NapiCollection", 0, napi_collection_finalize);
         JS_NewClassID(rt, &state->function_class);
         JSClassDef definition = { .class_name = "Function", .finalizer = napi_function_finalizer, .call = napi_function_call };
         if (JS_NewClass(rt, state->function_class, &definition) < 0)
@@ -554,17 +575,6 @@ static void napi_env_finalize_in_collection(napi_env env, napi_finalize callback
     napi_env_deref(env);
 }
 
-/// A finalizer whose object is gone: at once for a module of the experimental version, on the event loop for the others.
-static void napi_env_finalize_dead(napi_env env, napi_finalize callback, void *data, void *hint)
-{
-    if (!callback || env->is_dead)
-        return;
-    if (env->module.nm_version == NAPI_VERSION_EXPERIMENTAL)
-        napi_env_finalize_in_collection(env, callback, data, hint);
-    else
-        Bun__napi_enqueue_finalizer(env, callback, data, hint);
-}
-
 static void napi_watch_stop(LkRuntime *runtime, NapiWatch *watch)
 {
     if (watch->notice) {
@@ -575,16 +585,15 @@ static void napi_watch_stop(LkRuntime *runtime, NapiWatch *watch)
         map_delete_record(runtime->rt, &watch->map, watch->record);
 }
 
-static void napi_watch_start(JSContext *ctx, NapiWatch *watch, JSValueConst target, void *native)
+static void napi_watch_start(JSContext *ctx, NapiWatch *watch, JSValueConst target, const LkClass *class_info, void *native)
 {
     JSRuntime *rt = ctx->rt;
-    NapiState *state = napi_state_with_classes(rt);
     JSMapRecord *record = js_mallocz_rt(rt, sizeof(*record));
     JSWeakRefRecord *reference = js_malloc_rt(rt, sizeof(*reference));
-    JSValue notice = lk_instance_create(ctx, state->notice_class, JS_NULL, native);
+    JSValue notice = lk_instance_create(ctx, class_info, JS_NULL, native);
     if (!record || !reference || JS_IsException(notice))
         abort();
-    watch->notice = lk_instance_of(notice, state->notice_class);
+    watch->notice = lk_instance_of(notice, class_info);
     watch->map.is_weak = true;
     watch->map.hash_table = &watch->record;
     watch->map.hash_size = 1;
@@ -609,6 +618,85 @@ static bool napi_watch_is_alive(const JSRuntime *rt, const NapiWatch *watch)
     if (JS_REF_COUNT(pointer) == 0)
         return false;
     return !(JS_VALUE_GET_TAG(watch->record->key) == JS_TAG_OBJECT && rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_GC_MARK(pointer));
+}
+
+/// Lets the finalizers of the experimental version that wait run at the next collection: two objects that only refer
+/// to each other are gone when the collector has run, and not before.
+static void napi_collection_await(JSContext *ctx)
+{
+    NapiState *state = napi_state_with_classes(ctx->rt);
+    if (state->collection.record)
+        return;
+    JSValue first = JS_NewObject(ctx);
+    JSValue second = JS_NewObject(ctx);
+    if (JS_IsException(first) || JS_IsException(second))
+        abort();
+    napi_watch_start(ctx, &state->collection, first, state->collection_class, state);
+    JS_SetPropertyStr(ctx, first, "other", JS_DupValue(ctx, second));
+    JS_SetPropertyStr(ctx, second, "other", first);
+    JS_FreeValue(ctx, second);
+}
+
+/// A finalizer whose object is gone: at the next collection for a module of the experimental version, on the event
+/// loop for the others.
+static void napi_env_finalize_dead(napi_env env, napi_finalize callback, void *data, void *hint)
+{
+    if (!callback || env->is_dead)
+        return;
+    if (env->module.nm_version != NAPI_VERSION_EXPERIMENTAL) {
+        Bun__napi_enqueue_finalizer(env, callback, data, hint);
+        return;
+    }
+    NapiState *state = napi_state_of(env->runtime->rt);
+    if (state->dead_count == state->dead_capacity) {
+        size_t capacity = state->dead_capacity ? state->dead_capacity * 2 : 8;
+        NapiDead *dead = realloc(state->dead, capacity * sizeof(*dead));
+        if (!dead)
+            abort();
+        state->dead = dead;
+        state->dead_capacity = capacity;
+    }
+    state->dead[state->dead_count++] = (NapiDead){ env, callback, data, hint };
+    env->ref_count++;
+    napi_collection_await(env->ctx);
+}
+
+/// Runs what waits for a collection, of one environment or of all with NULL.
+static void napi_collection_run(NapiState *state, napi_env only)
+{
+    for (size_t i = 0; i < state->dead_count;) {
+        NapiDead dead = state->dead[i];
+        if (only && dead.env != only) {
+            i++;
+            continue;
+        }
+        memmove(state->dead + i, state->dead + i + 1, (--state->dead_count - i) * sizeof(*state->dead));
+        napi_env_finalize_in_collection(dead.env, dead.callback, dead.data, dead.hint);
+        napi_env_deref(dead.env);
+    }
+    struct list_head *el;
+    list_for_each(el, &state->envs) {
+        napi_env env = list_entry(el, struct NapiEnv, link);
+        if ((only && env != only) || env->module.nm_version != NAPI_VERSION_EXPERIMENTAL)
+            continue;
+        while (!list_empty(&env->pending_finalizers)) {
+            NapiRef *ref = list_entry(env->pending_finalizers.next, NapiRef, pending);
+            list_del(&ref->pending);
+            init_list_head(&ref->pending);
+            napi_finalize callback = ref->callback;
+            ref->callback = NULL;
+            napi_env_finalize_in_collection(env, callback, ref->data, ref->hint);
+        }
+    }
+}
+
+static void napi_collection_finalize(void *native)
+{
+    NapiState *state = native;
+    if (!state)
+        return;
+    state->collection.notice = NULL;
+    napi_collection_run(state, NULL);
 }
 
 static void napi_notice_finalize(void *native)
@@ -751,16 +839,13 @@ static void napi_ref_collected(NapiRef *ref)
     }
     if (!ref->callback || env->is_dead)
         return;
-    if (env->module.nm_version == NAPI_VERSION_EXPERIMENTAL) {
-        napi_finalize callback = ref->callback;
-        ref->callback = NULL;
-        napi_env_finalize_in_collection(env, callback, ref->data, ref->hint);
-        return;
-    }
+    bool is_experimental = env->module.nm_version == NAPI_VERSION_EXPERIMENTAL;
     bool was_empty = list_empty(&env->pending_finalizers);
     if (ref->pending.next == &ref->pending)
         list_add_tail(&ref->pending, &env->pending_finalizers);
-    if (was_empty)
+    if (is_experimental)
+        napi_collection_await(env->ctx);
+    else if (was_empty)
         Bun__napi_enqueue_finalizer(env, napi_drain_one_ref_finalizer, env, NULL);
 }
 
@@ -898,6 +983,12 @@ static void napi_state_release(JSRuntime *rt, void *opaque)
     free(state->scopes);
     state->scopes = NULL;
     state->scope_capacity = 0;
+    napi_watch_stop(lk_runtime_of(rt), &state->collection);
+    while (state->dead_count)
+        napi_env_deref(state->dead[--state->dead_count].env);
+    free(state->dead);
+    state->dead = NULL;
+    state->dead_capacity = 0;
     while (!list_empty(&state->envs))
         napi_env_release(list_entry(state->envs.next, struct NapiEnv, link));
     free(state->pending_modules);
@@ -1074,6 +1165,7 @@ void NapiEnv__runFinalizers(void *opaque)
         return;
     env->is_finishing_finalizers = true;
     napi_discard_exception(env->ctx);
+    napi_collection_run(napi_state_of(env->runtime->rt), env);
     while (!list_empty(&env->bound)) {
         NapiBound *bound = list_entry(env->bound.prev, NapiBound, link);
         napi_finalize function = bound->function;
@@ -1986,7 +2078,6 @@ napi_status napi_delete_element(napi_env env, napi_value target, uint32_t index,
 /// The names of an object and its prototypes, each once, in an open table that the atoms of `keys` index.
 typedef struct NapiKeys {
     JSAtom *keys;
-    JSObject **owners;
     size_t length;
     size_t capacity;
     uint32_t *table;
@@ -1998,7 +2089,6 @@ static void napi_keys_destroy(JSContext *ctx, NapiKeys *keys)
     for (size_t i = 0; i < keys->length; i++)
         JS_FreeAtom(ctx, keys->keys[i]);
     free(keys->keys);
-    free(keys->owners);
     free(keys->table);
 }
 
@@ -2010,7 +2100,7 @@ static size_t napi_keys_slot(const NapiKeys *keys, JSAtom atom)
     return slot;
 }
 
-static void napi_keys_add(JSContext *ctx, NapiKeys *keys, JSAtom atom, JSValueConst owner)
+static void napi_keys_add(JSContext *ctx, NapiKeys *keys, JSAtom atom)
 {
     if ((keys->length + 1) * 2 > keys->table_size) {
         size_t size = keys->table_size ? keys->table_size * 2 : 64;
@@ -2028,20 +2118,16 @@ static void napi_keys_add(JSContext *ctx, NapiKeys *keys, JSAtom atom, JSValueCo
     if (keys->length == keys->capacity) {
         size_t capacity = keys->capacity ? keys->capacity * 2 : 32;
         JSAtom *atoms = realloc(keys->keys, capacity * sizeof(*atoms));
-        JSObject **owners = realloc(keys->owners, capacity * sizeof(*owners));
-        if (!atoms || !owners)
+        if (!atoms)
             abort();
         keys->keys = atoms;
-        keys->owners = owners;
         keys->capacity = capacity;
     }
     keys->keys[keys->length] = JS_DupAtom(ctx, atom);
-    keys->owners[keys->length] = JS_VALUE_GET_OBJ(owner);
     keys->table[slot] = ++keys->length;
 }
 
-/// Collects the own names of `object` and, with `prototypes`, of its chain. The values of the chain stay in the scope,
-/// so the owners live as long as it does.
+/// Collects the own names of `object` and, with `prototypes`, of its chain.
 static bool napi_keys_collect(JSContext *ctx, NapiKeys *keys, JSValueConst object, int flags, bool prototypes)
 {
     JSValue current = JS_DupValue(ctx, object);
@@ -2052,7 +2138,7 @@ static bool napi_keys_collect(JSContext *ctx, NapiKeys *keys, JSValueConst objec
         if (JS_GetOwnPropertyNames(ctx, &names, &count, lk_decode(held), flags) < 0)
             return false;
         for (uint32_t i = 0; i < count; i++)
-            napi_keys_add(ctx, keys, names[i].atom, lk_decode(held));
+            napi_keys_add(ctx, keys, names[i].atom);
         JS_FreePropertyEnum(ctx, names, count);
         if (!prototypes)
             return true;
@@ -2061,13 +2147,25 @@ static bool napi_keys_collect(JSContext *ctx, NapiKeys *keys, JSValueConst objec
     return !JS_IsException(current);
 }
 
-/// Whether the descriptor of `key` passes the `filter`. V8 never filters the keys of a proxy and the indices of a string
+/// Whether the descriptor of `key` passes the `filter`: -1 when asking for it throws. With `prototypes` the chain of
+/// `object` is climbed again, up to what has the key. V8 never filters the keys of a proxy and the indices of a string
 /// for being writable or configurable.
-static int napi_key_passes(JSContext *ctx, JSObject *owner, JSAtom key, napi_key_filter filter)
+static int napi_key_passes(JSContext *ctx, JSValueConst object, bool prototypes, JSAtom key, napi_key_filter filter)
 {
-    JSValue object = JS_MKPTR(JS_TAG_OBJECT, owner);
+    LkValue owner = lk_own(ctx, JS_DupValue(ctx, object));
     JSPropertyDescriptor descriptor;
-    int found = JS_GetOwnProperty(ctx, &descriptor, object, key);
+    int found;
+    for (;;) {
+        found = JS_GetOwnProperty(ctx, &descriptor, lk_decode(owner), key);
+        if (found || !prototypes)
+            break;
+        LkValue prototype = lk_own(ctx, JS_GetPrototype(ctx, lk_decode(owner)));
+        if (prototype == LK_EMPTY)
+            return -1;
+        if (!JS_IsObject(lk_decode(prototype)))
+            break;
+        owner = prototype;
+    }
     if (found < 0)
         return -1;
     if (!found)
@@ -2075,10 +2173,11 @@ static int napi_key_passes(JSContext *ctx, JSObject *owner, JSAtom key, napi_key
     JS_FreeValue(ctx, descriptor.getter);
     JS_FreeValue(ctx, descriptor.setter);
     JS_FreeValue(ctx, descriptor.value);
+    const JSObject *holder = JS_VALUE_GET_OBJ(lk_decode(owner));
     uint32_t index;
-    bool is_exempt = owner->class_id == JS_CLASS_PROXY
-        || (owner->class_id == JS_CLASS_STRING && JS_AtomIsArrayIndex(ctx, &index, key)
-            && JS_IsString(owner->u.object_data) && index < JS_VALUE_GET_STRING(owner->u.object_data)->len);
+    bool is_exempt = holder->class_id == JS_CLASS_PROXY
+        || (holder->class_id == JS_CLASS_STRING && JS_AtomIsArrayIndex(ctx, &index, key)
+            && JS_IsString(holder->u.object_data) && index < JS_VALUE_GET_STRING(holder->u.object_data)->len);
     bool include = true;
     if (filter & napi_key_enumerable)
         include = descriptor.flags & JS_PROP_ENUMERABLE;
@@ -2110,7 +2209,7 @@ static napi_status napi_list_keys(napi_env env, JSValueConst object, int flags, 
     }
     uint32_t length = 0;
     for (size_t i = 0; i < keys.length && !failed; i++) {
-        int passes = filter ? napi_key_passes(ctx, keys.owners[i], keys.keys[i], filter) : 1;
+        int passes = filter ? napi_key_passes(ctx, object, prototypes, keys.keys[i], filter) : 1;
         failed = passes < 0;
         if (passes <= 0)
             continue;
@@ -2514,7 +2613,7 @@ napi_status napi_create_bigint_words(napi_env env, int sign_bit, size_t word_cou
     NAPI_REQUIRE(env, word_count <= INT_MAX, napi_invalid_arg);
     JSContext *ctx = env->ctx;
     if (word_count > (1 << 20) / 64) {
-        JS_ThrowOutOfMemory(ctx);
+        JS_ThrowRangeError(ctx, "Out of memory");
         return napi_set_last_error(env, napi_pending_exception);
     }
     while (word_count > 0 && words[word_count - 1] == 0)
@@ -2644,7 +2743,7 @@ napi_status napi_wrap(napi_env env, napi_value js_object, void *native_object, n
     napi_bound_add(env, &ref->bound, napi_wrap_cleanup, native_object, ref);
     napi_hidden_set(ctx, object, napi_private_key(ctx, LK_PRIVATE_napiWrappedContents),
         JS_NewFloat64(ctx, (double)(uintptr_t)ref));
-    napi_watch_start(ctx, &ref->watch, object, ref);
+    napi_watch_start(ctx, &ref->watch, object, napi_state_with_classes(ctx->rt)->notice_class, ref);
     if (result)
         *result = (napi_ref)ref;
     NAPI_OK(env);
@@ -2693,7 +2792,7 @@ napi_status napi_create_reference(napi_env env, napi_value value, uint32_t count
     if (count > 0)
         napi_ref_hold(ref);
     if (can_be_weak && is_valid_weakref_target(v)) {
-        napi_watch_start(env->ctx, &ref->watch, v, ref);
+        napi_watch_start(env->ctx, &ref->watch, v, napi_state_with_classes(env->ctx->rt)->notice_class, ref);
     } else if (can_be_weak) {
         ref->is_eternal = true;
         napi_ref_hold(ref);
@@ -2770,7 +2869,7 @@ napi_status napi_add_finalizer(napi_env env, napi_value js_object, void *native_
     ref->callback = callback;
     ref->hint = hint;
     ref->data = native_object;
-    napi_watch_start(env->ctx, &ref->watch, object, ref);
+    napi_watch_start(env->ctx, &ref->watch, object, napi_state_with_classes(env->ctx->rt)->notice_class, ref);
     if (result)
         *result = (napi_ref)ref;
     NAPI_OK(env);
@@ -2880,14 +2979,13 @@ static void *napi_bytes_realloc(JSRuntime *rt, void *opaque, void *pointer, size
 static JSValue napi_external_array_buffer(napi_env env, void *data, size_t length, napi_finalize callback, void *hint,
     NapiBytes **armed)
 {
-    static uint8_t empty;
     JSContext *ctx = env->ctx;
     NapiBytes *bytes = calloc(1, sizeof(*bytes));
     if (!bytes)
         return JS_ThrowOutOfMemory(ctx);
     *bytes = (NapiBytes){ .env = env, .callback = callback, .data = data, .hint = hint, .length = length };
     env->ref_count++;
-    JSValue buffer = JS_NewArrayBuffer(ctx, data ? data : &empty, length, 0, napi_bytes_realloc, bytes, false);
+    JSValue buffer = JS_NewArrayBuffer(ctx, data, length, 0, napi_bytes_realloc, bytes, false);
     if (JS_IsException(buffer)) {
         napi_bytes_free(bytes);
         return buffer;
@@ -2977,7 +3075,7 @@ static napi_status napi_create_node_buffer(napi_env env, size_t length, const vo
     NAPI_CHECK_ARG(env, result);
     JSContext *ctx = env->ctx;
     if (length > INT32_MAX) {
-        JS_ThrowOutOfMemory(ctx);
+        JS_ThrowRangeError(ctx, "Out of memory");
         return napi_set_last_error(env, napi_generic_failure);
     }
     uint8_t *bytes;
@@ -3006,6 +3104,19 @@ napi_status napi_create_buffer_copy(napi_env env, size_t length, const void *sou
     return napi_create_node_buffer(env, length, source, data, result);
 }
 
+/// Runs a finalizer when `object` is gone, for memory that nothing of the engine refers to.
+static void napi_finalize_with(napi_env env, JSValueConst object, napi_finalize callback, void *data, void *hint)
+{
+    if (!callback)
+        return;
+    NapiRef *ref = napi_ref_new(env, object, 0);
+    ref->is_owned_by_runtime = true;
+    ref->callback = callback;
+    ref->data = data;
+    ref->hint = hint;
+    napi_watch_start(env->ctx, &ref->watch, object, napi_state_with_classes(env->ctx->rt)->notice_class, ref);
+}
+
 /// Node gives a detached buffer for no memory, and runs the finalizer when the view is gone.
 static napi_status napi_create_empty_external_buffer(napi_env env, void *data, napi_finalize callback, void *hint,
     napi_value *result)
@@ -3020,14 +3131,7 @@ static napi_status napi_create_empty_external_buffer(napi_env env, void *data, n
     }
     JS_FreeValue(ctx, buffer);
     NAPI_REQUIRE(env, !JS_IsException(view), napi_generic_failure);
-    if (callback) {
-        NapiRef *ref = napi_ref_new(env, view, 0);
-        ref->is_owned_by_runtime = true;
-        ref->callback = callback;
-        ref->data = data;
-        ref->hint = hint;
-        napi_watch_start(ctx, &ref->watch, view, ref);
-    }
+    napi_finalize_with(env, view, callback, data, hint);
     *result = napi_hand(env, view);
     NAPI_OK(env);
 }
@@ -3062,11 +3166,20 @@ napi_status napi_create_external_arraybuffer(napi_env env, void *data, size_t le
     NAPI_CHECK_ARG(env, result);
     NAPI_REQUIRE(env, !napi_is_too_large(env, length), napi_generic_failure);
     JSContext *ctx = env->ctx;
-    NapiBytes *bytes;
-    JSValue buffer = napi_external_array_buffer(env, data, length, callback, hint, &bytes);
-    NAPI_REQUIRE(env, !JS_IsException(buffer), napi_generic_failure);
-    JSC__JSObject__markAsUntransferable(lk_peek(buffer), ctx);
-    napi_bytes_arm(bytes);
+    JSValue buffer;
+    if (data) {
+        NapiBytes *bytes;
+        buffer = napi_external_array_buffer(env, data, length, callback, hint, &bytes);
+        NAPI_REQUIRE(env, !JS_IsException(buffer), napi_generic_failure);
+        JSC__JSObject__markAsUntransferable(lk_peek(buffer), ctx);
+        napi_bytes_arm(bytes);
+    } else {
+        buffer = JS_NewArrayBuffer(ctx, NULL, 0, 0, NULL, NULL, false);
+        NAPI_REQUIRE(env, !JS_IsException(buffer), napi_generic_failure);
+        JSC__JSObject__markAsUntransferable(lk_peek(buffer), ctx);
+        JS_DetachArrayBuffer(ctx, buffer);
+        napi_finalize_with(env, buffer, callback, data, hint);
+    }
     *result = napi_hand(env, buffer);
     NAPI_OK(env);
 }
@@ -3250,6 +3363,12 @@ napi_status napi_run_script(napi_env env, napi_value script, napi_value *result)
     NAPI_CHECK_ARG(env, result);
     NAPI_REQUIRE(env, JS_IsString(napi_get(script)), napi_string_expected);
     JSContext *ctx = env->ctx;
+    if (Bun__codeGenerationFromStrings() == NAPI_STRINGS_NEVER_RUN) {
+        JSValue error = napi_new_error(ctx, JS_EVAL_ERROR, JS_NewString(ctx, "Code generation from strings disallowed for this context"));
+        if (!JS_IsException(error))
+            JS_Throw(ctx, error);
+        return napi_set_last_error(env, napi_generic_failure);
+    }
     size_t length;
     const char *source = JS_ToCStringLen(ctx, &length, napi_get(script));
     NAPI_REQUIRE(env, source, napi_generic_failure);
@@ -3444,9 +3563,15 @@ static LkValue napi_fail_type(JSContext *ctx, const char *message)
     return LK_EMPTY;
 }
 
+/// Stores `module.exports` as sloppy code does: a module that only has a getter keeps what it has.
 static bool napi_set_exports(JSContext *ctx, JSValueConst module, JSValueConst exports)
 {
-    return JS_SetPropertyStr(ctx, unsafe_unconst(module), "exports", JS_DupValue(ctx, exports)) >= 0;
+    JSAtom atom = JS_NewAtom(ctx, "exports");
+    if (atom == JS_ATOM_NULL)
+        return false;
+    napi_put(ctx, module, atom, exports);
+    JS_FreeAtom(ctx, atom);
+    return !JS_HasException(ctx);
 }
 
 /// Keeps the handle of the library where `onBeforeParse` of the bundler finds it.

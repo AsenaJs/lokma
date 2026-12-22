@@ -83,6 +83,18 @@ function checks(addon) {
   check("enumerable", addon.allPropertyNames(child, 1, 2, 1), ["1", "own", key]);
   check("writable", addon.allPropertyNames(child, 1, 1, 1), ["1", "own", key]);
   check("inherited names", addon.allPropertyNames(child, 0, 2 | 16, 1), ["1", "own", "inherited"]);
+  let walks = 0;
+  const trap = new Proxy(
+    { behind: 1 },
+    {
+      getPrototypeOf(target) {
+        if (++walks > 1) throw new Error("second walk");
+        return Reflect.getPrototypeOf(target);
+      },
+    },
+  );
+  const walked = thrown(() => addon.allPropertyNames(Object.create(trap), 0, 2, 1));
+  check("a walk that throws", [walked.split(":")[0], walks], ["Error", 2]);
 
   check("call", addon.call((a, b) => a + b, null, 1, 2), [0, false, 3, undefined]);
   const failing = addon.call(() => {
@@ -228,6 +240,8 @@ function checks(addon) {
   check("detach", [addon.detach(buffer), buffer.byteLength, view.length], [0, 0, 0]);
   check("detached", addon.kinds(buffer), [false, false, true]);
   check("detach a view", addon.detach(view), 19);
+  const none = addon.noBytes();
+  check("external array buffer of nothing", [none.byteLength, addon.kinds(none)[2]], [0, true]);
 
   check("big int", addon.bigInt(5n), [5n, true, 5n, true]);
   check("negative big int", addon.bigInt(-1n), [-1n, true, 18446744073709551615n, false]);
@@ -236,6 +250,7 @@ function checks(addon) {
   check("over unsigned", addon.bigInt(2n ** 64n + 3n), [3n, false, 3n, false]);
   check("smallest signed", addon.bigInt(-(2n ** 63n)).slice(0, 2), [-(2n ** 63n), true]);
   check("no big int", addon.bigInt(5), 17);
+  check("too many words", thrown(() => addon.tooManyWords()), "RangeError: Out of memory");
   const large = -(2n ** 130n + 2n ** 64n + 7n);
   check("words", addon.bigWords(large, 8), [3, 1, 3, large]);
   check("too few words", addon.bigWords(large, 2), [3, 1, 3, -(2n ** 64n + 7n)]);

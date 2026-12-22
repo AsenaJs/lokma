@@ -16,6 +16,7 @@ static napi_env environments[64];
 static size_t environment_count;
 static bool script_is_allowed = true;
 static bool addons_are_allowed = true;
+static uint8_t code_generation;
 static size_t reported_memory;
 static int reported_errors;
 static int untransferable;
@@ -187,6 +188,11 @@ size_t Bun__encoding__byteLengthUTF16AsUTF8(const uint16_t *input, size_t length
     for (size_t at = 0; at < length;)
         size += put_utf8(next_point(input, length, &at), scratch, sizeof(scratch));
     return size;
+}
+
+uint8_t Bun__codeGenerationFromStrings(void)
+{
+    return code_generation;
 }
 
 bool Bun__VM__allowAddons(void *bun_vm)
@@ -434,6 +440,7 @@ static void runs_a_module_that_registers_itself(void)
     CHECK(program("load(registeredPath).isGivenTheModule === true"));
     CHECK(program("(() => { const module = { exports: { old: 1 } }; dlopen(module, registeredPath);"
                   " return module.exports.isGivenTheModule && module.exports.old === undefined })()"));
+    CHECK(program("(() => { let stored = {}; dlopen({ get exports() { return stored } }, registeredPath); return true })()"));
     CHECK(program("(() => { const module = { exports: {} }; dlopen(module, 'file://' + registeredPath);"
                   " return module.exports.isGivenTheModule })()"));
 }
@@ -485,6 +492,7 @@ static void finalizes_a_module_of_the_experimental_version_at_once(void)
     give("experimentalPath", lk_own(ctx, JS_NewString(ctx, NAPI_TEST_EXPERIMENTAL)));
     CHECK(program("(globalThis.experimental = load(experimentalPath)) && typeof experimental.made === 'function'"));
     CHECK(program("(() => { experimental.external(); return true })()"));
+    CHECK(program("experimental.counts().finalized === 0"));
     for (int i = 0; i < 3; i++) {
         collect();
         size_t mark = lk_scope_open(runtime);
@@ -501,6 +509,14 @@ static void finalizes_a_module_of_the_experimental_version_at_once(void)
                   " return outside instanceof SharedArrayBuffer && inside instanceof SharedArrayBuffer && count === 111"
                   " && new Uint8Array(outside).join() === '1,2,3,4' && inside.byteLength === 2 })()"));
     CHECK(reported_errors == 0);
+}
+
+static void runs_no_string_at_the_strict_level(void)
+{
+    code_generation = NAPI_STRINGS_NEVER_RUN;
+    CHECK(program("(() => { const [status, , error] = addon.runScript('globalThis.ran = 1');"
+                  " return status === 9 && error.name === 'EvalError' && globalThis.ran === undefined })()"));
+    code_generation = 0;
 }
 
 static void takes_environments_to_the_next_realm(void)
@@ -544,5 +560,6 @@ RUN_TESTS(
     { "refuses what is no addon", refuses_what_is_no_addon },
     { "refuses script in a stopping VM", refuses_script_in_a_stopping_vm },
     { "finalizes a module of the experimental version at once", finalizes_a_module_of_the_experimental_version_at_once },
+    { "runs no string at the strict level", runs_no_string_at_the_strict_level },
     { "takes environments to the next realm", takes_environments_to_the_next_realm },
     { "runs hooks and finalizers at the end", runs_hooks_and_finalizers_at_the_end })
