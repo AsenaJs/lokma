@@ -691,11 +691,4 @@ extern "C" bool JSC__JSWrapperObject__isInstance(EncodedJSValue encodedValue)
 
 extern "C" EncodedJSValue JSC__JSWrapperObject__internalValue(JSWrapperObject* object) { return JSValue::encode(object->internalValue()); }
 
-extern "C" bool Bun__JSObject__putNonConfigurable(JSGlobalObject* globalObject, EncodedJSValue object, const EncodedSlice* name, EncodedJSValue value, bool enumerable)
-{
-    unsigned attributes = static_cast<unsigned>(PropertyAttribute::DontDelete) | (enumerable ? 0 : static_cast<unsigned>(PropertyAttribute::DontEnum));
-    asObject(JSValue::decode(object))->putDirect(globalObject->vm(), Zig::toIdentifier(*name, globalObject), JSValue::decode(value), attributes);
-    return true;
-}
-
 }
