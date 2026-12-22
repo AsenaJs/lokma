@@ -1,0 +1,39 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -29724,10 +29724,23 @@
+                 goto var_error;
+             }
+             int using_method_idx = -1;
++            int using_value_idx = -1;
++            bool is_module_using = tok == TOK_USING && fd->is_eval &&
++                fd->eval_type == JS_EVAL_TYPE_MODULE &&
++                fd->scope_level == fd->body_scope;
+             if (next_token(s))
+                 goto var_error;
+-            if (js_define_var(s, name, tok))
++            if (js_define_var(s, name, is_module_using ? TOK_CONST : tok))
+                 goto var_error;
++            if (is_module_using) {
++                using_value_idx = add_scope_var(ctx, fd,
++                                                JS_ATOM__using_dispose_,
++                                                JS_VAR_USING);
++                if (using_value_idx < 0)
++                    goto var_error;
++                fd->vars[using_value_idx].is_lexical = 1;
++                fd->vars[using_value_idx].is_const = 1;
++            }
+             if (tok == TOK_USING) {
+                 /* Allocate a paired hidden local for the cached dispose
+                    method. Must be allocated immediately after the value
+@@ -29799,6 +29812,11 @@
+                         // variables have the same name
+                         emit_op(s, OP_put_loc);
+                         emit_u16(s, using_method_idx);
++                        if (using_value_idx >= 0) {
++                            emit_op(s, OP_dup);
++                            emit_op(s, OP_put_loc);
++                            emit_u16(s, using_value_idx);
++                        }
+                     }
+ 
+                     init = (tok == TOK_CONST || tok == TOK_LET || tok == TOK_USING);
