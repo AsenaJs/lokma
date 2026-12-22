@@ -1,6 +1,6 @@
 use core::ffi::c_void;
 
-use bun_jsc::bindgen::{JsLocal, JsScope};
+use bun_jsc::bindgen::{self, JsHeap, JsLocal, JsScope};
 use bun_jsc::bun_string_jsc;
 use bun_jsc::{self as jsc, ArrayBuffer, JSFunction, JSGlobalObject, JSObject, JSValue, JsResult};
 
@@ -19,21 +19,9 @@ fn deallocator_from_addr(addr: usize) -> jsc::JSTypedArrayBytesDeallocator {
     unsafe { core::mem::transmute::<usize, jsc::JSTypedArrayBytesDeallocator>(addr) }
 }
 
-// ── Put helpers from ZigGeneratedCode.cpp; each installs a host fn over its `*__slowpath` export ──
+// ── Put helper from ZigGeneratedCode.cpp; it installs a host fn over its `*__slowpath` export ──
 unsafe extern "C" {
     safe fn FFI__ptr__put(global: &JSGlobalObject, object: &JSObject);
-    safe fn Reader__u8__put(global: &JSGlobalObject, object: &JSObject);
-    safe fn Reader__u16__put(global: &JSGlobalObject, object: &JSObject);
-    safe fn Reader__u32__put(global: &JSGlobalObject, object: &JSObject);
-    safe fn Reader__ptr__put(global: &JSGlobalObject, object: &JSObject);
-    safe fn Reader__i8__put(global: &JSGlobalObject, object: &JSObject);
-    safe fn Reader__i16__put(global: &JSGlobalObject, object: &JSObject);
-    safe fn Reader__i32__put(global: &JSGlobalObject, object: &JSObject);
-    safe fn Reader__i64__put(global: &JSGlobalObject, object: &JSObject);
-    safe fn Reader__u64__put(global: &JSGlobalObject, object: &JSObject);
-    safe fn Reader__intptr__put(global: &JSGlobalObject, object: &JSObject);
-    safe fn Reader__f32__put(global: &JSGlobalObject, object: &JSObject);
-    safe fn Reader__f64__put(global: &JSGlobalObject, object: &JSObject);
 }
 
 fn new_cstring(
@@ -102,67 +90,67 @@ pub(crate) fn to_js(global_object: &JSGlobalObject) -> JSValue {
 pub(crate) mod reader {
     use super::*;
 
-    const PUT_FNS: [extern "C" fn(&JSGlobalObject, &JSObject); 12] = [
-        Reader__u8__put,
-        Reader__u16__put,
-        Reader__u32__put,
-        Reader__ptr__put,
-        Reader__i8__put,
-        Reader__i16__put,
-        Reader__i32__put,
-        Reader__i64__put,
-        Reader__u64__put,
-        Reader__intptr__put,
-        Reader__f32__put,
-        Reader__f64__put,
+    const READERS: [(&str, jsc::JSHostFn); 12] = [
+        ("u8", ffi_object::Bun__FFIObject__readU8),
+        ("u16", ffi_object::Bun__FFIObject__readU16),
+        ("u32", ffi_object::Bun__FFIObject__readU32),
+        ("ptr", ffi_object::Bun__FFIObject__readPtr),
+        ("i8", ffi_object::Bun__FFIObject__readI8),
+        ("i16", ffi_object::Bun__FFIObject__readI16),
+        ("i32", ffi_object::Bun__FFIObject__readI32),
+        ("i64", ffi_object::Bun__FFIObject__readI64),
+        ("u64", ffi_object::Bun__FFIObject__readU64),
+        ("intptr", ffi_object::Bun__FFIObject__readIntptr),
+        ("f32", ffi_object::Bun__FFIObject__readF32),
+        ("f64", ffi_object::Bun__FFIObject__readF64),
     ];
 
+    /// `Bun.FFI.read`
     pub(crate) fn to_js(global_this: &JSGlobalObject) -> JSValue {
-        let object = JSObject::create_empty(global_this, PUT_FNS.len());
-        for put in PUT_FNS {
-            put(global_this, object);
+        let object = JSObject::create_empty(global_this, READERS.len()).to_js();
+        for &(name, func) in &READERS {
+            object.put(
+                global_this,
+                name.as_bytes(),
+                JSFunction::create(global_this, name, func, 2, Default::default()),
+            );
         }
-        object.to_js()
+        object
     }
 
-    // ── slow-path (type-checked) readers ──────────────────────────────────────
-
+    /// The address that `read.*(ptr, byteOffset)` reads.
     #[inline(always)]
-    fn addr_from_args(global_object: &JSGlobalObject, arguments: &[JSValue]) -> JsResult<usize> {
-        let base = if let [first, ..] = *arguments
-            && first.is_number()
-        {
+    fn address<'a>(
+        heap: &JsHeap<'a>,
+        ptr: JsLocal<'a>,
+        byte_offset: JsLocal<'a>,
+    ) -> bindgen::Result<'a, usize> {
+        let (first, offset) = (ptr.to_js(), byte_offset.to_js());
+        let mut addr = if first.is_number() {
             first.as_ptr_address()
-        } else if let [first, ..] = *arguments
-            && first.is_big_int()
-            && first.is_big_int_in_uint64_range(1, usize::MAX as u64)
-        {
+        } else if first.is_big_int() && first.is_big_int_in_uint64_range(1, usize::MAX as u64) {
             first.to_uint64_no_truncate() as usize
         } else {
-            return Err(global_object.throw_invalid_arguments(format_args!("Expected a pointer")));
+            return Err(heap.invalid_arguments(format_args!("Expected a pointer")));
         };
-        let mut addr = base;
-        if let Some(off_value) = arguments.get(1) {
-            if let Some(number) = off_value.get_number() {
-                if !number.is_finite() {
-                    return Err(global_object.throw_invalid_arguments(format_args!(
-                        "byteOffset must be a finite number"
-                    )));
-                }
-                let off = off_value.to_int64();
-                if off < 0 {
-                    addr = addr
-                        .saturating_sub(usize::try_from(off.unsigned_abs()).unwrap_or(usize::MAX));
-                } else {
-                    addr = addr.saturating_add(usize::try_from(off).unwrap_or(usize::MAX));
-                }
-            } else if !off_value.is_empty_or_undefined_or_null() {
-                return Err(global_object
-                    .throw_invalid_arguments(format_args!("Expected number for byteOffset")));
+        if let Some(number) = offset.get_number() {
+            if !number.is_finite() {
+                return Err(
+                    heap.invalid_arguments(format_args!("byteOffset must be a finite number"))
+                );
             }
+            let off = offset.to_int64();
+            if off < 0 {
+                addr =
+                    addr.saturating_sub(usize::try_from(off.unsigned_abs()).unwrap_or(usize::MAX));
+            } else {
+                addr = addr.saturating_add(usize::try_from(off).unwrap_or(usize::MAX));
+            }
+        } else if !offset.is_empty_or_undefined_or_null() {
+            return Err(heap.invalid_arguments(format_args!("Expected number for byteOffset")));
         }
         if addr == 0 {
-            return Err(global_object.throw_invalid_arguments(format_args!(
+            return Err(heap.invalid_arguments(format_args!(
                 "ptr cannot be zero, that would segfault Bun :("
             )));
         }
@@ -171,8 +159,7 @@ pub(crate) mod reader {
 
     /// Read a `T` from a user-supplied raw address (unaligned).
     ///
-    /// Single audited primitive for all `bun:ffi` `read.*` host functions
-    /// (slow-path and DOMJIT fast-path alike).
+    /// Single audited primitive for all `bun:ffi` `read.*` host functions.
     ///
     /// # Safety
     /// `addr` must point to `size_of::<T>()` readable bytes. The address is
@@ -180,133 +167,57 @@ pub(crate) mod reader {
     /// `bun:ffi` contract (an unaligned read of `T` at `addr`).
     #[inline(always)]
     unsafe fn read_unaligned_at<T: Copy>(addr: usize) -> T {
-        // SAFETY: precondition delegated to caller (see fn-level Safety doc).
         unsafe { (addr as *const T).read_unaligned() }
     }
 
-    pub(crate) fn u8(
-        global_object: &JSGlobalObject,
-        _: JSValue,
-        arguments: &[JSValue],
-    ) -> JsResult<JSValue> {
-        let addr = addr_from_args(global_object, arguments)?;
-        // SAFETY: see `read_unaligned_at`.
-        let value = unsafe { read_unaligned_at::<u8>(addr) };
-        Ok(JSValue::js_number(value as f64))
+    /// The readers whose result is a number. Each passes the address that JavaScript gave to
+    /// [`read_unaligned_at`], whose contract is that of `bun:ffi`.
+    macro_rules! number_readers {
+        ($($name:ident: $type:ty),* $(,)?) => {$(
+            pub(crate) fn $name<'a>(
+                heap: &JsHeap<'a>,
+                ptr: JsLocal<'a>,
+                byte_offset: JsLocal<'a>,
+            ) -> bindgen::Result<'a, f64> {
+                let addr = address(heap, ptr, byte_offset)?;
+                let value = unsafe { read_unaligned_at::<$type>(addr) };
+                Ok(value as f64)
+            }
+        )*};
     }
-    pub(crate) fn u16(
-        global_object: &JSGlobalObject,
-        _: JSValue,
-        arguments: &[JSValue],
-    ) -> JsResult<JSValue> {
-        let addr = addr_from_args(global_object, arguments)?;
-        // SAFETY: see `read_unaligned_at`.
-        let value = unsafe { read_unaligned_at::<u16>(addr) };
-        Ok(JSValue::js_number(value as f64))
-    }
-    pub(crate) fn u32(
-        global_object: &JSGlobalObject,
-        _: JSValue,
-        arguments: &[JSValue],
-    ) -> JsResult<JSValue> {
-        let addr = addr_from_args(global_object, arguments)?;
-        // SAFETY: see `read_unaligned_at`.
-        let value = unsafe { read_unaligned_at::<u32>(addr) };
-        Ok(JSValue::js_number(value as f64))
-    }
-    pub(crate) fn ptr(
-        global_object: &JSGlobalObject,
-        _: JSValue,
-        arguments: &[JSValue],
-    ) -> JsResult<JSValue> {
-        let addr = addr_from_args(global_object, arguments)?;
-        // SAFETY: see `read_unaligned_at`.
+
+    number_readers!(u8: u8, u16: u16, u32: u32, i8: i8, i16: i16, i32: i32, intptr: i64, f32: f32, f64: f64);
+
+    /// The pointer stored at the address, as a number. Reads by the contract of [`read_unaligned_at`].
+    pub(crate) fn ptr<'a>(
+        heap: &JsHeap<'a>,
+        ptr: JsLocal<'a>,
+        byte_offset: JsLocal<'a>,
+    ) -> bindgen::Result<'a, f64> {
+        let addr = address(heap, ptr, byte_offset)?;
         let value = unsafe { read_unaligned_at::<u64>(addr) };
-        Ok(JSValue::js_number(value as f64))
+        Ok(value as f64)
     }
-    pub(crate) fn i8(
-        global_object: &JSGlobalObject,
-        _: JSValue,
-        arguments: &[JSValue],
-    ) -> JsResult<JSValue> {
-        let addr = addr_from_args(global_object, arguments)?;
-        // SAFETY: see `read_unaligned_at`.
-        let value = unsafe { read_unaligned_at::<i8>(addr) };
-        Ok(JSValue::js_number(value as f64))
+
+    /// Reads by the contract of [`read_unaligned_at`].
+    pub(crate) fn u64<'a>(
+        heap: &JsHeap<'a>,
+        ptr: JsLocal<'a>,
+        byte_offset: JsLocal<'a>,
+    ) -> bindgen::Result<'a, u64> {
+        let addr = address(heap, ptr, byte_offset)?;
+        Ok(unsafe { read_unaligned_at::<u64>(addr) })
     }
-    pub(crate) fn i16(
-        global_object: &JSGlobalObject,
-        _: JSValue,
-        arguments: &[JSValue],
-    ) -> JsResult<JSValue> {
-        let addr = addr_from_args(global_object, arguments)?;
-        // SAFETY: see `read_unaligned_at`.
-        let value = unsafe { read_unaligned_at::<i16>(addr) };
-        Ok(JSValue::js_number(value as f64))
-    }
-    pub(crate) fn i32(
-        global_object: &JSGlobalObject,
-        _: JSValue,
-        arguments: &[JSValue],
-    ) -> JsResult<JSValue> {
-        let addr = addr_from_args(global_object, arguments)?;
-        // SAFETY: see `read_unaligned_at`.
-        let value = unsafe { read_unaligned_at::<i32>(addr) };
-        Ok(JSValue::js_number(value as f64))
-    }
-    pub(crate) fn intptr(
-        global_object: &JSGlobalObject,
-        _: JSValue,
-        arguments: &[JSValue],
-    ) -> JsResult<JSValue> {
-        let addr = addr_from_args(global_object, arguments)?;
-        // SAFETY: see `read_unaligned_at`.
+
+    /// Reads by the contract of [`read_unaligned_at`].
+    pub(crate) fn i64<'a>(
+        cx: &mut JsScope<'a>,
+        ptr: JsLocal<'a>,
+        byte_offset: JsLocal<'a>,
+    ) -> bindgen::Result<'a, JSValue> {
+        let addr = address(&cx.heap, ptr, byte_offset)?;
         let value = unsafe { read_unaligned_at::<i64>(addr) };
-        Ok(JSValue::js_number(value as f64))
-    }
-    pub(crate) fn f32(
-        global_object: &JSGlobalObject,
-        _: JSValue,
-        arguments: &[JSValue],
-    ) -> JsResult<JSValue> {
-        let addr = addr_from_args(global_object, arguments)?;
-        // SAFETY: see `read_unaligned_at`.
-        let value = unsafe { read_unaligned_at::<f32>(addr) };
-        // The bytes at `addr` are arbitrary; a crafted NaN payload must not
-        // reach the NaN-boxed encoding (see `JSValue::purify_nan`).
-        Ok(JSValue::js_number(JSValue::purify_nan(value as f64)))
-    }
-    pub(crate) fn f64(
-        global_object: &JSGlobalObject,
-        _: JSValue,
-        arguments: &[JSValue],
-    ) -> JsResult<JSValue> {
-        let addr = addr_from_args(global_object, arguments)?;
-        // SAFETY: see `read_unaligned_at`.
-        let value = unsafe { read_unaligned_at::<f64>(addr) };
-        // The bytes at `addr` are arbitrary; a crafted NaN payload must not
-        // reach the NaN-boxed encoding (see `JSValue::purify_nan`).
-        Ok(JSValue::js_number(JSValue::purify_nan(value)))
-    }
-    pub(crate) fn i64(
-        global_object: &JSGlobalObject,
-        _: JSValue,
-        arguments: &[JSValue],
-    ) -> JsResult<JSValue> {
-        let addr = addr_from_args(global_object, arguments)?;
-        // SAFETY: see `read_unaligned_at`.
-        let value = unsafe { read_unaligned_at::<i64>(addr) };
-        JSValue::from_int64_no_truncate(global_object, value)
-    }
-    pub(crate) fn u64(
-        global_object: &JSGlobalObject,
-        _: JSValue,
-        arguments: &[JSValue],
-    ) -> JsResult<JSValue> {
-        let addr = addr_from_args(global_object, arguments)?;
-        // SAFETY: see `read_unaligned_at`.
-        let value = unsafe { read_unaligned_at::<u64>(addr) };
-        JSValue::from_uint64_no_truncate(global_object, value)
+        Ok(JSValue::from_int64_no_truncate(cx.global(), value)?)
     }
 }
 

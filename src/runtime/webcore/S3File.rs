@@ -1,3 +1,4 @@
+use crate::generated_bindgen::s3_file::js_S3File;
 use crate::node::{PathLike, PathOrBlob};
 use crate::webcore::blob::store::{S3Ext as _, Store, StoreExt as _};
 use crate::webcore::blob::{self, Blob, BlobExt, RefCountedBlob};
@@ -6,8 +7,9 @@ use crate::webcore::s3::client::error_jsc::s3_error_to_js_with_async_stack;
 use crate::webcore::s3_client::S3CredentialsExt as _;
 use bun_core::strings;
 use bun_http::Method;
+use bun_jsc::bindgen::{self, JsHeap, JsLocal, JsScope};
 use bun_jsc::bun_string_jsc;
-use bun_jsc::{JSGlobalObject, JSValue, JsClass as _, JsError, JsResult};
+use bun_jsc::{JSGlobalObject, JSValue, JsClass as _, JsError, JsResult, WrapperGuard};
 use bun_ptr::RefPtr;
 
 // Local front for `bun_core::pretty_fmt!` that accepts a runtime / const-
@@ -467,14 +469,6 @@ fn get_bucket_name(this: &Blob) -> Option<&[u8]> {
     Some(bucket)
 }
 
-// Exported as `JSS3File__*` (see the `exports` block below).
-fn get_bucket(this: &Blob, global: &JSGlobalObject) -> JsResult<JSValue> {
-    if let Some(name) = get_bucket_name(this) {
-        return bun_string_jsc::create_utf8_for_js(global, name);
-    }
-    Ok(JSValue::UNDEFINED)
-}
-
 pub(crate) fn construct_internal_js(
     global: &JSGlobalObject,
     path: PathLike<'static>,
@@ -487,52 +481,58 @@ pub(crate) fn to_js_unchecked(
     global: &JSGlobalObject,
     this: bun_ptr::RefPtr<RefCountedBlob>,
 ) -> JSValue {
-    BUN__createJSS3FileUnsafely(global, this)
+    js_S3File::to_js(this, global)
 }
 
-// Symbols exported with C linkage and JSC calling convention.
-// JSS3File__presign     -> raw shim wrapping get_presign_url_from (method-with-context)
-// JSS3File__bucket      -> get_bucket
-// JSS3File__stat        -> raw shim wrapping S3BlobStatTask::stat (method-with-context)
-
-pub(crate) mod exports {
-    use super::*;
-
-    /// Getter (JSC calling convention; takes `*Blob, *JSGlobalObject`,
-    /// returns JSValue).
-    #[unsafe(no_mangle)]
-    #[bun_jsc::host_call]
-    fn JSS3File__bucket(this: &RefCountedBlob, global: &JSGlobalObject) -> JSValue {
-        bun_jsc::to_js_host_call(global, || super::get_bucket(this, global))
-    }
-
-    /// `options` is empty when it was not passed.
-    #[unsafe(no_mangle)]
-    #[bun_jsc::host_call]
-    fn JSS3File__presign(
-        this: &RefCountedBlob,
-        global: &JSGlobalObject,
-        options: JSValue,
-    ) -> JSValue {
-        bun_jsc::to_js_host_call(global, || {
-            super::get_presign_url_from(this, global, (!options.is_empty()).then_some(options))
-        })
-    }
-
-    #[unsafe(no_mangle)]
-    #[bun_jsc::host_call]
-    fn JSS3File__stat(this: &RefCountedBlob, global: &JSGlobalObject) -> JSValue {
-        bun_jsc::to_js_host_call(global, || {
-            S3BlobStatTask::stat(&global.js_thread_of_caller(), this)
-        })
-    }
+/// The `Blob` of the receiver of a method of `S3File.prototype`.
+fn s3_file_this<'a, 'v>(
+    heap: &JsHeap<'a>,
+    this_value: &'v JSValue,
+) -> bindgen::Result<'a, WrapperGuard<'v, RefCountedBlob>> {
+    js_S3File::from_js(this_value).ok_or_else(|| {
+        heap.error_with_code(
+            bun_jsc::ErrorCode::INVALID_THIS,
+            format_args!("Expected a S3File instance"),
+        )
+    })
 }
 
-// C++ side defines `SYSV_ABI EncodedJSValue` (JSS3File.cpp).
-bun_jsc::jsc_abi_extern! {
-    #[allow(improper_ctypes)]
-    safe fn BUN__createJSS3FileUnsafely(
-        global: &JSGlobalObject,
-        blob: bun_ptr::RefPtr<RefCountedBlob>,
-    ) -> JSValue;
+/// The methods of `S3File.prototype`. The class adds no fields to `Blob`, so they are methods of it.
+pub(crate) trait S3FileMembers {
+    fn s3_presign<'a>(
+        this_value: JsLocal<'a>,
+        cx: &mut JsScope<'a>,
+        options: Option<JsLocal<'a>>,
+    ) -> bindgen::Result<'a, JSValue>;
+    fn s3_stat<'a>(this_value: JsLocal<'a>, cx: &mut JsScope<'a>) -> bindgen::Result<'a, JSValue>;
+    fn get_bucket<'a>(&self, heap: &JsHeap<'a>) -> bindgen::Result<'a, JSValue>;
+}
+
+impl S3FileMembers for RefCountedBlob {
+    fn s3_presign<'a>(
+        this_value: JsLocal<'a>,
+        cx: &mut JsScope<'a>,
+        options: Option<JsLocal<'a>>,
+    ) -> bindgen::Result<'a, JSValue> {
+        let this_value = this_value.to_js();
+        let this = s3_file_this(&cx.heap, &this_value)?;
+        Ok(get_presign_url_from(
+            &this,
+            cx.global(),
+            options.map(JsLocal::to_js),
+        )?)
+    }
+
+    fn s3_stat<'a>(this_value: JsLocal<'a>, cx: &mut JsScope<'a>) -> bindgen::Result<'a, JSValue> {
+        let this_value = this_value.to_js();
+        let this = s3_file_this(&cx.heap, &this_value)?;
+        Ok(S3BlobStatTask::stat(&cx.js_thread(), &this)?)
+    }
+
+    fn get_bucket<'a>(&self, heap: &JsHeap<'a>) -> bindgen::Result<'a, JSValue> {
+        match get_bucket_name(self) {
+            Some(name) => Ok(heap.create_utf8_string(name)?.to_js()),
+            None => Ok(JSValue::UNDEFINED),
+        }
+    }
 }
