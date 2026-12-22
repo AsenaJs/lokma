@@ -9,6 +9,7 @@ typedef struct BuiltinsRuntime {
     const LkClass *tuple;
     const JSClassExoticMethods *proxy_before;
     JSClassExoticMethods proxy;
+    uint32_t modules_compiled;
 } BuiltinsRuntime;
 
 typedef struct BuiltinsContext {
@@ -1020,11 +1021,18 @@ static JSValue builtins_module(JSContext *ctx, uint32_t id)
             : builtins_make(ctx, lk_native_modules[id - lk_builtin_module_count].create);
         if (JS_IsException(made))
             return made;
+        if (id < lk_builtin_module_count)
+            builtins_runtime(ctx->rt)->modules_compiled++;
         JSValue before = state->modules[id];
         state->modules[id] = made;
         JS_FreeValue(ctx, before);
     }
     return js_dup(state->modules[id]);
+}
+
+uint32_t lk_builtin_modules_compiled(JSRuntime *rt)
+{
+    return builtins_runtime(rt)->modules_compiled;
 }
 
 LkValue lk_builtin_module(JSContext *ctx, uint32_t id)

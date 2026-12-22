@@ -287,17 +287,14 @@ const nativeFiles = [
   "NodeV8.cpp",
   "Path.cpp",
   "StructuredClone.bind.ts",
-  "TestEnvironment.cpp",
   "TextObject.bind.ts",
   "UtilInspect.cpp",
   "WebSocket.bind.ts",
   "ZigSourceProvider.cpp",
   "bindgen_test.bind.ts",
   "declared_results_testing.bind.ts",
-  "highway_strings_testing.cpp",
   "node_crypto_binding.cpp",
   "streams/BunStreamConsumers.cpp",
-  "xxhash3_testing.cpp",
 ];
 
 export default b.declarations(

@@ -1,18 +1,18 @@
 // Remembers the own properties of objects that outlive a test file, and puts back what the file changed.
 
 const shapesOf: (objects: object[]) => unknown[] = $newCppFunction(
-  "TestEnvironment.cpp",
+  "glue/test_runner.c",
   "jsFunctionShapesOfObjects",
   1,
 );
 const indexesOfChanged: (objects: object[], shapes: unknown[]) => number[] = $newCppFunction(
-  "TestEnvironment.cpp",
+  "glue/test_runner.c",
   "jsFunctionIndexesOfChangedObjects",
   2,
 );
 // Also deletes a property that isn't configurable.
 const deleteOwnProperty: (object: object, key: PropertyKey) => boolean = $newCppFunction(
-  "TestEnvironment.cpp",
+  "glue/test_runner.c",
   "jsFunctionDeleteOwnProperty",
   2,
 );

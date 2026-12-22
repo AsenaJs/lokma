@@ -42,7 +42,7 @@ export const takeBoringSSLErrorQueueForTesting: () => string[] = $bindgen(
 // Runtime-dispatched SIMD xxHash3 kernel (src/jsc/bindings/xxhash3.cpp), driven
 // directly so tests can exercise the Highway path independent of Bun.hash.
 export const xxHash3ForTesting: (view: ArrayBufferView, seed?: number | bigint) => bigint = $newCppFunction(
-  "xxhash3_testing.cpp",
+  "glue/testing.c",
   "Bun__xxhash3_64_forTesting",
   2,
 );
@@ -85,7 +85,7 @@ export const highwayStringsForTesting: (
   haystack: Uint8Array,
   arg: number | Uint8Array,
   byte?: number,
-) => number = $newCppFunction("highway_strings_testing.cpp", "Bun__highwayStringsForTesting", 3);
+) => number = $newCppFunction("glue/testing.c", "Bun__highwayStringsForTesting", 3);
 
 export const SQL = $cpp("JSSQLStatement.cpp", "createJSSQLStatementConstructor");
 export const setSQLiteColumnNameTransform = (
