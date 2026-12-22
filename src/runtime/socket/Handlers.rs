@@ -357,10 +357,9 @@ impl Handlers {
         let callbacks = Self::validate_callbacks(global_object, generated)?;
         let wrapped = Self::wrap_with_context(global_object, &callbacks);
 
-        // Everything fallible is done; the cell is infallible, so a constructed
-        // `Handlers` is always fully initialized.
+        let cell = JSSocketHandlers::create(global_object, &wrapped)?;
         Ok(Rc::new(Handlers {
-            cell: JSSocketHandlers::create(global_object, &wrapped),
+            cell,
             binary_type: Cell::new(binary_type_from_generated(generated.binary_type)),
             // SAFETY: `bun_vm()` never returns null for a Bun-owned global; the
             // VM outlives every `Handlers` (process-lifetime singleton).
@@ -375,7 +374,7 @@ impl Handlers {
 
     /// Validates the user-supplied callbacks without constructing or storing
     /// anything. Callbacks the user did not provide come back as
-    /// `JSValue::ZERO`. Array order matches `Bun::JSSocketHandlers::Field`.
+    /// `JSValue::ZERO`. Array order matches the fields of [`JSSocketHandlers`].
     fn validate_callbacks(
         global_object: &JSGlobalObject,
         generated: &SocketHandler<'_>,

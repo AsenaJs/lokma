@@ -150,6 +150,9 @@ pub(crate) mod node_http_parser;
 #[path = "node/MIMEType.rs"]
 pub(crate) mod mime_type;
 
+#[path = "node/node_tls_certificates.rs"]
+pub(crate) mod node_tls_certificates;
+
 #[path = "node/node_url_binding.rs"]
 pub(crate) mod node_url_binding;
 
