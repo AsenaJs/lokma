@@ -1,0 +1,38 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -58388,6 +58388,22 @@
+         return NAN;
+ }
+ 
++static double utc_from_local_time(JSRuntime *rt, double local)
++{
++    int before, after;
++    double first, second;
++
++    if (!(local >= -8.7e15 && local <= 8.7e15))
++        return NAN;
++    before = getTimezoneOffset(rt, local - 86400000);
++    after = getTimezoneOffset(rt, local + 86400000);
++    first = local + before * 60000.0;
++    if (before == after || getTimezoneOffset(rt, first) == before)
++        return first;
++    second = local + after * 60000.0;
++    return getTimezoneOffset(rt, second) == after ? second : first;
++}
++
+ /* The spec mandates the use of 'double' and it specifies the order
+    of the operations */
+ static double set_date_fields(JSContext *ctx, double fields[minimum_length(7)],
+@@ -58443,10 +58459,8 @@
+         goto out;
+ 
+     /* adjust for local time and clip */
+-    if (is_local) {
+-        int64_t ti = tv < INT64_MIN ? INT64_MIN : tv >= 0x1p63 ? INT64_MAX : (int64_t)tv;
+-        tv += getTimezoneOffset(ctx->rt, ti) * 60000;
+-    }
++    if (is_local)
++        tv = utc_from_local_time(ctx->rt, tv);
+     d = time_clip(tv);
+ out:
+     JS_X87_FPCW_RESTORE(fpcw);

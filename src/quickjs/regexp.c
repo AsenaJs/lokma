@@ -208,7 +208,6 @@ static uint8_t regexp_refusal(const char *message)
         "stack overflow",
         "too many captures",
         "too many imbricated quantifiers",
-        "too many named groups",
         "too many ranges",
     };
     for (size_t i = 0; i < sizeof(too_large) / sizeof(too_large[0]); i++) {
