@@ -1,5 +1,6 @@
 #include <math.h>
 
+#include "../bindgen.h"
 #include "promise.h"
 
 typedef struct ValueSlice {
@@ -81,6 +82,9 @@ enum {
     VALUE_TYPE_WEAK_SET = 93,
     VALUE_TYPE_STRING_OBJECT = 100,
     VALUE_TYPE_DERIVED_STRING_OBJECT = 101,
+    VALUE_TYPE_DOM_WRAPPER = 238,
+    VALUE_TYPE_EVENT = 239,
+    VALUE_TYPE_AS_JSON = 241,
 };
 
 enum {
@@ -1598,6 +1602,20 @@ static uint8_t value_function_type(const JSObject *p)
     return p->class_id == JS_CLASS_C_FUNCTION && p->is_constructor ? VALUE_TYPE_INTERNAL_FUNCTION : VALUE_TYPE_JS_FUNCTION;
 }
 
+static uint8_t value_bindgen_type(const BindgenClass *type)
+{
+    switch (type->type) {
+    case BINDGEN_TYPE_DOM_WRAPPER:
+        return VALUE_TYPE_DOM_WRAPPER;
+    case BINDGEN_TYPE_EVENT:
+        return VALUE_TYPE_EVENT;
+    case BINDGEN_TYPE_AS_JSON:
+        return VALUE_TYPE_AS_JSON;
+    default:
+        return VALUE_TYPE_OBJECT;
+    }
+}
+
 static uint8_t value_object_type(JSRuntime *rt, JSObject *p)
 {
     switch (p->class_id) {
@@ -1699,6 +1717,9 @@ static uint8_t value_object_type(JSRuntime *rt, JSObject *p)
     ValueState *state = value_state(rt);
     if (state->getter_setter && p->class_id == state->getter_setter->id)
         return VALUE_TYPE_GETTER_SETTER;
+    const BindgenClass *type = bindgen_class_of(lk_peek(JS_MKPTR(JS_TAG_OBJECT, p)));
+    if (type)
+        return value_bindgen_type(type);
     if (value_is_callable_object(rt, p))
         return value_function_type(p);
     return VALUE_TYPE_OBJECT;
