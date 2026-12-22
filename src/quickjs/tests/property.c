@@ -314,6 +314,47 @@ static void lists_names(void)
     CHECK(threw("RangeError"));
 }
 
+static void lists_enumerable_keys_of_both_kinds_and_reads_them(void)
+{
+    LkValue object = js("globalThis.sym = Symbol('mine'); globalThis.ran = 0;"
+                        "globalThis.object = Object.create({ inherited: 'far' });"
+                        "Object.assign(object, { b: 1, 3: 2, '\\u011f': 'wide', [sym]: 4 });"
+                        "Object.defineProperty(object, 'got', { get() { ran++; return 'got' }, enumerable: true });"
+                        "Object.defineProperty(object, 'hidden', { value: 5 }); object");
+    PropertyNames *names = JSC__JSObject__ownEnumerableKeys(object, ctx, false);
+    PropertySlice slice = JSC__PropertyNameArray__identifiers(names);
+    LkStringImpl *const *all = slice.ptr;
+    CHECK(slice.len == 5 && name_is(all[0], "3") && name_is(all[1], "b") && name_is(all[3], "got") && name_is(all[4], "mine"));
+    CHECK(holds("ran === 0"));
+    CHECK(matches("value === 2", JSC__JSObject__getByIdentifier(object, ctx, &all[0])));
+    CHECK(matches("value === 'wide'", JSC__JSObject__getByIdentifier(object, ctx, &all[2])));
+    CHECK(matches("value === 'got'", JSC__JSObject__getByIdentifier(object, ctx, &all[3])));
+    CHECK(matches("value === 4", JSC__JSObject__getByIdentifier(object, ctx, &all[4])));
+    CHECK(holds("ran === 1"));
+    JSC__PropertyNameArray__deref(names);
+    LkStringImpl *inherited = identifier("inherited"), *absent = identifier("absent");
+    CHECK(matches("value === 'far'", JSC__JSObject__getByIdentifier(object, ctx, &inherited)));
+    CHECK(JSC__JSObject__getByIdentifier(object, ctx, &absent) == LK_UNDEFINED);
+    CHECK(JSC__JSObject__getByIdentifier(js("({ get absent() { throw new RangeError } })"), ctx, &absent) == LK_EMPTY);
+    CHECK(threw("RangeError"));
+    lk_impl_deref(inherited);
+    lk_impl_deref(absent);
+    names = JSC__JSObject__ownEnumerableKeys(object, ctx, true);
+    all = JSC__PropertyNameArray__names(names).ptr;
+    CHECK(JSC__PropertyNameArray__names(names).len == 4 && name_is(all[0], "b"));
+    JSC__PropertyNameArray__deref(names);
+    LkValue array = js("Object.assign([1, 2], { extra: 3, [Symbol('tail')]: 4 })");
+    names = JSC__JSObject__ownEnumerableKeys(array, ctx, true);
+    all = JSC__PropertyNameArray__names(names).ptr;
+    CHECK(JSC__PropertyNameArray__names(names).len == 2 && name_is(all[0], "extra") && name_is(all[1], "tail"));
+    JSC__PropertyNameArray__deref(names);
+    names = JSC__JSObject__ownEnumerableKeys(array, ctx, false);
+    CHECK(JSC__PropertyNameArray__names(names).len == 4);
+    JSC__PropertyNameArray__deref(names);
+    CHECK(JSC__JSObject__ownEnumerableKeys(js("new Proxy({}, { ownKeys() { throw new RangeError('no') } })"), ctx, false) == NULL);
+    CHECK(threw("RangeError"));
+}
+
 static void forgets_names_that_nobody_holds(void)
 {
     LkStringImpl *kept = identifier("name0");
@@ -964,7 +1005,8 @@ int main(void)
         { "iterates without running code", iterates_without_running_code },
         { "iterates a throwing getter", iterates_a_throwing_getter },
         { "lists names", lists_names },
-        { "forgets names that nobody holds", forgets_names_that_nobody_holds },
+        { "lists enumerable keys of both kinds and reads them", lists_enumerable_keys_of_both_kinds_and_reads_them },
+    { "forgets names that nobody holds", forgets_names_that_nobody_holds },
         { "reads properties", reads_properties },
         { "reads builtin names", reads_builtin_names },
         { "reads unless the object prototype was polluted", reads_unless_the_object_prototype_was_polluted },

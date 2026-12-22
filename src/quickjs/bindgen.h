@@ -407,7 +407,7 @@ const BindgenClass *bindgen_class_of(LkValue v);
 bool bindgen_is_instance(LkValue v, const BindgenClass *type);
 /// The struct of an instance, NULL if `v` is none. It does not move, and lives until it is finalized.
 void *bindgen_payload(LkValue v, const BindgenClass *type);
-/// The same, NULL also for an instance with another prototype or with a property that a new one lacks.
+/// The same, NULL also for an instance with another prototype, with a property that a new one lacks, or that takes no new ones.
 void *bindgen_direct_payload(LkValue v, const BindgenClass *type);
 /// LK_EMPTY if the field is empty.
 LkValue bindgen_field(LkValue instance, uint32_t offset);

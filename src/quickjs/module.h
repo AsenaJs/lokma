@@ -19,6 +19,17 @@ void lk_module_clear(JSContext *ctx);
 /// Forgets one ES module, whatever the `type` it was imported with. False if there is none.
 bool lk_module_evict(JSContext *ctx, JSValueConst key);
 
+/// Forgets the module `key`, as an ES module and as a CommonJS one. In `bun test` it also forgets every ES module that
+/// imports it and has run, as Bun does: those keep the old one otherwise. One that is still loading stays.
+void lk_module_evict_with_importers(JSContext *ctx, JSValueConst key);
+
+/// Whether a module is known under `key`, as an ES module, which may still be loading, or as a CommonJS one.
+bool lk_module_is_loaded(JSContext *ctx, JSValueConst key);
+
+/// Length of the path in the key of a module that was imported by a `file:` URL with a query, 0 for any other. The
+/// engine loads one module for each query, plugins and CommonJS go by the path.
+uint32_t lk_module_path_length(JSContext *ctx, JSValueConst key);
+
 /// Length of the key in the name that the engine has for a module or for the file of a function.
 size_t lk_module_key_length(const char *name, size_t length);
 
@@ -68,14 +79,6 @@ JSModuleDef *lk_module_compile(JSContext *ctx, const char *text, size_t length, 
 /// Links and evaluates a compiled module whose requests are filled in. Gives the promise of the evaluation. Works inside
 /// of the evaluation of another module, which `JS_EvalFunction` does not.
 JSValue lk_module_run(JSContext *ctx, JSModuleDef *module);
-
-/// What an `onLoad` plugin, a virtual module or a module mock answers for `key`. The caller owns the value. `type` is
-/// NULL without a `type` attribute.
-///
-/// `JS_UNINITIALIZED`: nobody answers. A promise: the answer comes later, `undefined` in it says that nobody
-/// answers after all. Otherwise an object with `contents` and `loader`, or `exports` with the loader `object`. With
-/// `*is_mock` the answer is the object of exports itself. Unit `plugins`.
-JSValue lk_plugin_load(JSContext *ctx, const BunString *key, const BunString *type, bool is_import, bool *is_mock);
 
 /// An error of Node with its class, `code` and `message`. The caller owns the value. Unit `error`.
 JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message);
