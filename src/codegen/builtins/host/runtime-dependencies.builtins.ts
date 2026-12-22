@@ -826,7 +826,7 @@ const nativeCalls = [
         calls: environmentObjectMade(listedWithValues),
       },
       // vi.stubEnv stores into the object. Whoever sees it has read one of the names above.
-      { file: inBindings("ViUtils.cpp"), caller: "processEnv", onBehalfOf: ["process.env"] },
+      { file: inBindings("JSMockFunction.cpp"), caller: "processEnv", onBehalfOf: ["process.env"] },
     ],
   }),
 ];

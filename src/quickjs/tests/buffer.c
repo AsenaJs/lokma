@@ -1230,7 +1230,7 @@ static void json_from_slices(void)
     slice = latin1("1234", 4);
     CHECK(EncodedSlice__toJSONObject(&slice, ctx) == LK_EMPTY);
     CHECK(threw("Error"));
-    CHECK(holds("thrown.code === 'ERR_STRING_TOO_LONG' && thrown.message === 'Cannot parse a JSON string longer than 2147483647 characters'"));
+    CHECK(holds("thrown.code === 'ERR_STRING_TOO_LONG' && thrown.message === 'Cannot parse a JSON string longer than 1073741823 characters'"));
     slice = utf8("\"\xc3\xa9\"", 4);
     give("value", EncodedSlice__toJSONObject(&slice, ctx));
     CHECK(holds("value === '\\xe9'"));

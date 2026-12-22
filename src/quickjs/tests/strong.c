@@ -83,6 +83,31 @@ static void protects(void)
     Bun__JSValue__unprotect(LK_TRUE);
 }
 
+static void lists_what_it_keeps(void)
+{
+    size_t before, count;
+    free(lk_strong_values(rt, &before));
+    LkValue object = js("({})"), text = js("'a text'");
+    LkValue *first = Bun__StrongRef__new(ctx, object), *second = Bun__StrongRef__new(ctx, LK_TRUE);
+    Bun__JSValue__protect(text);
+    Bun__JSValue__protect(text);
+    LkValue *values = lk_strong_values(rt, &count);
+    CHECK(count == before + 2);
+    size_t objects = 0, texts = 0;
+    for (size_t i = 0; i < count; i++) {
+        objects += values[i] == object;
+        texts += values[i] == text;
+    }
+    CHECK(objects == 1 && texts == 1);
+    free(values);
+    Bun__JSValue__unprotect(text);
+    Bun__JSValue__unprotect(text);
+    Bun__StrongRef__delete(first);
+    Bun__StrongRef__delete(second);
+    free(lk_strong_values(rt, &count));
+    CHECK(count == before);
+}
+
 static void protects_many_values_in_any_order(void)
 {
     enum { COUNT = 2000 };
@@ -599,6 +624,7 @@ RUN_TESTS({ "keeps its value", keeps_its_value },
     { "a value that was read outlives the handle", a_value_that_was_read_outlives_the_handle },
     { "lets go of its value", lets_go_of_its_value },
     { "protects", protects },
+    { "lists what it keeps", lists_what_it_keeps },
     { "protects many values in any order", protects_many_values_in_any_order },
     { "an empty handle holds nothing", an_empty_handle_holds_nothing },
     { "holds numbers and strings", holds_numbers_and_strings },

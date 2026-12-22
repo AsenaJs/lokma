@@ -637,7 +637,10 @@ impl<'l, 'a> LinkerContext<'l, 'a> {
         } else {
             crate::options::Loader::Js
         };
-        chunk.content.is_javascript() && loader.is_javascript_like()
+        chunk.content.is_javascript()
+            && loader.is_javascript_like()
+            && (cfg!(not(bun_engine_quickjs))
+                || self.chunk_side(chunk) == crate::options::Side::Server)
     }
 
     #[inline(never)]
@@ -1082,8 +1085,12 @@ impl<'l> LinkerOptions<'l> {
     fn new(options: &'l BundleOptions<'_>) -> Self {
         use crate::options::CompileTargetBuiltins;
         Self {
-            generate_bytecode_cache: options.bytecode,
-            generate_internal_module_bytecode: options.bytecode
+            generate_bytecode_cache: options.bytecode
+                || (cfg!(bun_engine_quickjs)
+                    && options.compile_mode.is_executable()
+                    && matches!(options.output_format, Format::Esm | Format::Cjs)),
+            generate_internal_module_bytecode: cfg!(not(bun_engine_quickjs))
+                && options.bytecode
                 && !matches!(options.compile_target_builtins, CompileTargetBuiltins::None),
             target_builtins: match &options.compile_target_builtins {
                 CompileTargetBuiltins::Target(section) => Some(section),
@@ -1146,8 +1153,11 @@ impl<'l> LinkerOptions<'l> {
     /// ESM bytecode in a `--compile` build: JSC does not parse the chunk, so
     /// its `JSModuleRecord` is built from a `ModuleInfo` the linker records
     /// while printing (see `post_process_js_chunk`).
+    ///
+    /// The bytecode of quickjs-ng holds the imports and exports of a module, so there it is never made.
     pub(crate) fn generates_module_info(&self) -> bool {
-        self.generate_bytecode_cache
+        cfg!(not(bun_engine_quickjs))
+            && self.generate_bytecode_cache
             && self.output_format == Format::Esm
             && self.compile_mode.is_executable()
     }

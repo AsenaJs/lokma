@@ -504,7 +504,6 @@ export const tablesReadByNobody: readonly string[] = [
   "ImportMetaObjectPrototypeValues", // ImportMetaObject.cpp
   "JSBundlerPluginHashTable", // JSBundlerPlugin.cpp
   "JSDatabaseSyncPrototypeTableValues", // sqlite/NodeSqlite.cpp
-  "JSMockFunctionPrototypeTableValues", // JSMockFunction.cpp
   "JSModuleGraphPrototypeTableValues", // ModuleGraph.cpp
   "JSNodeSqliteSessionPrototypeTableValues", // sqlite/NodeSqlite.cpp
   "JSNodeSqliteTagStorePrototypeTableValues", // sqlite/NodeSqlite.cpp

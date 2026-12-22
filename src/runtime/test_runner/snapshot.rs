@@ -6,7 +6,7 @@ use bun_core::output as bun_output;
 use bun_core::printer as js_printer;
 use bun_core::{ZStr, strings};
 use bun_js_parser::{self as js_parser, lexer as js_lexer};
-use bun_lint::utils::text::natural_compare;
+use bun_core::strings::natural_compare;
 use bun_jsc::virtual_machine::VirtualMachine;
 use bun_sys::{self};
 

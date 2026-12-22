@@ -121,10 +121,12 @@ impl JSGlobalObject {
     }
 
     pub fn create_string_too_long_error(&self) -> JSValue {
-        const _: () = assert!(bun_core::string::WTF_STRING_MAX_LENGTH == 2147483647);
         self.err(
             crate::ErrorCode::STRING_TOO_LONG,
-            format_args!("Cannot create a string longer than 2147483647 characters"),
+            format_args!(
+                "Cannot create a string longer than {} characters",
+                bun_core::string::WTF_STRING_MAX_LENGTH
+            ),
         )
         .to_js()
     }

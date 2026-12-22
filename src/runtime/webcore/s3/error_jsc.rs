@@ -2,9 +2,10 @@
 //! stay in `s3_signing/`; the `*JSGlobalObject`-taking variants live here.
 
 use bstr::BStr;
-use bun_core::{String as BunString, StringView};
+use bun_core::EncodedSlice;
+use bun_jsc::bun_string_jsc;
 use bun_jsc::virtual_machine::VirtualMachine;
-use bun_jsc::{ErrorCode, JSGlobalObject, JSPromise, JSValue, JsError};
+use bun_jsc::{ErrorCode, JSGlobalObject, JSPromise, JSValue, JsError, JsResult};
 use bun_s3_signing::Error as SignError;
 use bun_s3_signing::error::{
     self as s3_error, ErrorCodeAndMessage, get_sign_error_code_and_message, get_sign_error_message,
@@ -105,43 +106,76 @@ pub(crate) fn throw_sign_error(err: SignError, global_this: &JSGlobalObject) -> 
     }
 }
 
-#[repr(C)]
-struct JSS3Error<'a> {
-    code: BunString,
-    message: BunString,
-    path: StringView<'a>,
-}
-
-impl<'a> JSS3Error<'a> {
-    fn init(code: &[u8], message: &[u8], path: Option<&'a [u8]>) -> Self {
-        Self {
-            // lets make sure we can reuse code and message and keep it service independent
-            code: BunString::create_atom_if_possible(code),
-            message: BunString::create_atom_if_possible(message),
-            path: path.map_or(StringView::EMPTY, StringView::from_bytes),
-        }
-    }
-
-    fn to_error_instance(self, global: &JSGlobalObject) -> JSValue {
-        S3Error__toErrorInstance(&self, global)
-    }
-}
-
-// C++ side defines `SYSV_ABI JSC::EncodedJSValue` (S3Error.cpp).
-bun_jsc::jsc_abi_extern! {
-    // C++ copies the three `BunString` fields out and does not write through
-    // `this`, so `&JSS3Error` (readonly) is sound.
-    safe fn S3Error__toErrorInstance(this: &JSS3Error<'_>, global: &JSGlobalObject) -> JSValue;
-}
-
+/// A real `Error` whose prototype is one object of the realm that inherits from `Error.prototype`. It has
+/// `name: "S3Error"`, `code` and, if there is one, `path`. `code` and `path` cannot be deleted.
 pub(crate) fn s3_error_to_js(
     err: &S3Error,
     global_object: &JSGlobalObject,
     path: Option<&[u8]>,
 ) -> JSValue {
-    let value = JSS3Error::init(err.code, err.message, path).to_error_instance(global_object);
-    debug_assert!(!global_object.has_exception());
+    let value = global_object.create_error_instance(format_args!("{}", BStr::new(err.message)));
+    if describe_s3_error(value, global_object, err).is_err()
+        && !global_object.clear_exception_except_termination()
+    {
+        return value;
+    }
+    let code = (!err.code.is_empty()).then_some(err.code);
+    for (name, text, enumerable) in [("code", code, false), ("path", path, true)] {
+        let Some(text) = text else { continue };
+        let defined = bun_string_jsc::create_utf8_for_js(global_object, text).is_ok_and(|text| {
+            Bun__JSObject__putNonConfigurable(
+                global_object,
+                value,
+                &EncodedSlice::latin1(name.as_bytes()),
+                text,
+                enumerable,
+            )
+        });
+        if !defined && !global_object.clear_exception_except_termination() {
+            break;
+        }
+    }
     value
+}
+
+fn describe_s3_error(value: JSValue, global: &JSGlobalObject, err: &S3Error) -> JsResult<()> {
+    if err.message.is_empty() {
+        value.delete_property(global, "message")?;
+    }
+    let rare = global.bun_vm().rare_data();
+    let cached = (rare.s3_error_prototype.get())
+        .filter(|_| core::ptr::eq(rare.s3_error_prototype_global.get(), global));
+    let prototype = match cached {
+        Some(prototype) => prototype,
+        None => {
+            let prototype = JSValue::create_empty_object(global, 0);
+            bun_jsc::cpp::Bun__JSValue__setPrototypeDirect(
+                prototype,
+                value.get_prototype(global)?,
+                global,
+            )?;
+            rare.s3_error_prototype.set(global, prototype);
+            rare.s3_error_prototype_global.set(global);
+            prototype
+        }
+    };
+    bun_jsc::cpp::Bun__JSValue__setPrototypeDirect(value, prototype, global)?;
+    value.put_non_enumerable(
+        global,
+        "name",
+        bun_string_jsc::create_utf8_for_js(global, b"S3Error")?,
+    );
+    Ok(())
+}
+
+unsafe extern "C" {
+    safe fn Bun__JSObject__putNonConfigurable(
+        global: &JSGlobalObject,
+        object: JSValue,
+        name: &EncodedSlice<'_>,
+        value: JSValue,
+        enumerable: bool,
+    ) -> bool;
 }
 
 /// Like `to_js` but populates the error's stack trace with async frames from

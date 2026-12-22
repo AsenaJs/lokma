@@ -42,8 +42,9 @@ pub struct StoredStrings {
     pub report: Vec<u8>,
 }
 
+/// quickjs-ng has none, so there everything behind this question is left out of the executable.
 pub fn has_compiler() -> bool {
-    Bun__AOT__hasCompiler()
+    cfg!(not(bun_engine_quickjs)) && Bun__AOT__hasCompiler()
 }
 
 /// The strings that the compiled images in `file`, a finished executable, store.

@@ -438,6 +438,7 @@ mod node_native_modules;
 mod node_partial_deep_equal;
 mod node_tty;
 mod node_util_types;
+mod node_v8;
 #[path = "PosixSignalHandle.rs"]
 pub mod posix_signal_handle;
 #[path = "resolve_path_jsc.rs"]
