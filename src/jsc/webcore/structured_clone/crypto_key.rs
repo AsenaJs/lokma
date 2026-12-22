@@ -72,7 +72,7 @@ const USAGE_TAGS: [(u8, KeyUsage); 12] = [
     (11, KeyUsage::DecapsulateBits),
 ];
 
-// Algorithms and hashes share the numbers.
+/// Algorithms and hashes share the numbers.
 const ALGORITHM_TAGS: [(u8, Algorithm); 21] = [
     (1, Algorithm::RsassaPkcs1V15),
     (2, Algorithm::RsaPss),
@@ -179,7 +179,6 @@ fn write_key_data(writer: &mut Writer, key: &webcrypto::CryptoKey) -> Option<()>
     }
     match algorithm {
         Algorithm::X25519 => writer.slice(&[CURVE_X25519, key_type as u8]),
-        // No type byte: the reader infers it from the usages.
         Algorithm::Ed25519 => writer.u8(CURVE_ED25519),
         _ => writer.u8(key_type as u8),
     }
@@ -233,7 +232,6 @@ fn copy_counted(input: &mut Reader<'_>) -> Result<SensitiveBytes> {
 
 fn read_curve(input: &mut Reader<'_>) -> Result<NamedCurve> {
     const MAX_CURVE_NAME_LENGTH: usize = "P-256".len();
-    // One more, so that a longer name matches none.
     let max_units = MAX_CURVE_NAME_LENGTH + 1;
     let text = input.inline_text()?;
     let name: Vec<u16> = match text.encoding {
@@ -302,7 +300,6 @@ pub(super) fn read_crypto_key(record: RacyBytes<'_>) -> Result<webcrypto::Crypto
         KeyClassTag::Okp => {
             let key_type = match (input.u8()?, algorithm) {
                 (CURVE_X25519, Algorithm::X25519) => read_asymmetric_type(input)?,
-                // A private key always has this usage, and a public key never.
                 (CURVE_ED25519, Algorithm::Ed25519) if usages.contains(KeyUsage::Sign) => Private,
                 (CURVE_ED25519, Algorithm::Ed25519) => Public,
                 _ => return Err(Failure::Invalid),
@@ -317,7 +314,6 @@ pub(super) fn read_crypto_key(record: RacyBytes<'_>) -> Result<webcrypto::Crypto
         }
         KeyClassTag::Rsa => {
             let has_hash = input.u32()? != 0;
-            // Only an RSAES-PKCS1-v1_5 key has none, and nothing can create one.
             if !has_hash {
                 return Err(Failure::Invalid);
             }

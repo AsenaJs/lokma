@@ -4,7 +4,7 @@ const js = { capability: "js", throws: true } as const;
 const brandCheck = { invalidThis: "throwAsNode" } as const;
 const cached = { cache: true, passThis: true, capability: "heap", throws: true, ...brandCheck } as const;
 
-// For their cached strings.
+/** This one and those that follow are here for their cached strings. */
 export const KeyTypeName = b.enumeration(["public", "private", "secret"]);
 const toJS = { toJS: true } as const;
 export const KeyUsageName = b.enumeration(

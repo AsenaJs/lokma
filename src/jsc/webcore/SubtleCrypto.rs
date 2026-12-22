@@ -50,6 +50,7 @@ impl From<GeneratedKey> for OperationOutput {
 }
 
 impl OperationOutput {
+    /// An error of the import has no `cause`: why the parser failed depends on the bytes, which are secret.
     fn bytes_or_imported_key(
         bytes: SensitiveBytes,
         import_operation: Option<ImportKeyOperation>,
@@ -61,7 +62,6 @@ impl OperationOutput {
             }
             Some(import_operation) => {
                 let key = import_operation.import_bytes(bytes[..].into());
-                // Why the parser failed depends on the bytes, which are secret.
                 Self::Key(key.map_err(|error| webcrypto::Error {
                     cause: None,
                     ..error
@@ -359,6 +359,7 @@ impl SubtleCrypto {
         Ok(job.schedule(cx))
     }
 
+    /// The promise settles in a task of its own, however short the input is.
     pub(crate) fn digest<'a>(
         &self,
         cx: &mut JsScope<'a>,
@@ -376,7 +377,6 @@ impl SubtleCrypto {
                 .then(|| OperationOutput::compute_digest(hash, data)))
         });
         let job = match digest.map_err(|error| webcrypto_error(cx, error))? {
-            // It settles in a task of its own, however short the input is.
             Some(digest) => SubtleCryptoJob::Done(Ok(digest)),
             None => SubtleCryptoJob::Digest(hash, copy_bytes(&cx.heap, data)?),
         };
@@ -508,6 +508,7 @@ impl SubtleCrypto {
         Ok(fulfilled_promise_unless_stopped(cx, exported))
     }
 
+    /// The note in step 13 of <https://w3c.github.io/webcrypto/#SubtleCrypto-method-wrapKey> is why a JWK is padded.
     pub(crate) fn wrap_key<'a>(
         &self,
         cx: &mut JsScope<'a>,
@@ -526,7 +527,6 @@ impl SubtleCrypto {
         {
             ExportedKey::Bytes(bytes) => bytes,
             ExportedKey::Jwk(members) => {
-                // The note in step 13 of https://w3c.github.io/webcrypto/#SubtleCrypto-method-wrapKey
                 let block_size = match algorithm.identifier {
                     Algorithm::AesKw => AES_KEY_WRAP_BLOCK_SIZE,
                     _ => 1,

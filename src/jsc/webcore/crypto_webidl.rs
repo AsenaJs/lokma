@@ -456,7 +456,6 @@ impl<'a> ValueToConvert<'a, '_> {
                 None => false,
                 Some(primes) => {
                     primes.for_each_element(cx, &mut |cx, prime| {
-                        // A sparse array ends at its first hole.
                         if prime.value.is_undefined() {
                             return Err(prime.make_exception(&cx.heap, NOT_A_DICTIONARY));
                         }
@@ -482,6 +481,7 @@ impl<'a> ValueToConvert<'a, '_> {
 }
 
 /// https://w3c.github.io/webcrypto/#concept-parse-a-jwk
+/// The error of a text that does not parse is ours: the parser's own message would quote key material.
 pub(super) fn parse_jwk<'a>(cx: &mut JsScope<'a>, utf8: &[u8]) -> Result<'a, JsonWebKey> {
     const INVALID_WRAPPED_JWK: &str = "Invalid wrapped JWK key";
     fn parse<'a>(cx: &mut JsScope<'a>, utf8: &[u8]) -> Result<'a, JsonWebKey> {
@@ -493,7 +493,6 @@ pub(super) fn parse_jwk<'a>(cx: &mut JsScope<'a>, utf8: &[u8]) -> Result<'a, Jso
         let json = bun_core::StringView::from_bytes(bun_core::strings::without_utf8_bom(utf8));
         let value = json.to_js_by_parse_json(cx.global());
         let value = value.map(|it| JsLocal::new(&cx.heap, it));
-        // The parser's own message would quote key material.
         let Some(value) = ok_unless_terminated(cx, value.map_err(Error::from))? else {
             return Err(cx.heap.syntax_error(format_args!("Failed to parse JSON")));
         };
@@ -543,7 +542,6 @@ impl From<MemberName> for JwkMemberName {
 
 impl<'a> JsHeap<'a> {
     pub fn create_jwk(&self, members: &jwk::Members<'_>) -> Result<'a, JsLocal<'a>> {
-        // No less, for the structure of `{}`.
         let object = self.create_object_with_room_for(members.len().max(DEFAULT_INLINE_CAPACITY));
         for (name, value) in members {
             let value = match value {
@@ -611,8 +609,7 @@ impl<'a> ArgumentReader<'a> {
     }
 }
 
-// https://w3c.github.io/webcrypto/#algorithm-normalization
-
+/// <https://w3c.github.io/webcrypto/#algorithm-normalization>
 struct AlgorithmDictionary<'a> {
     value: ValueToConvert<'a, 'static>,
     dictionary_type: DictionaryType,

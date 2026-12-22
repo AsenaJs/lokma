@@ -492,11 +492,6 @@ LkValue CryptoObject__create(JSContext *ctx)
     return lk_own(ctx, JS_Eval(ctx, "new (class Crypto { kind = 'crypto' })", 38, "crypto", JS_EVAL_TYPE_GLOBAL));
 }
 
-LkValue createSubtleCrypto(JSContext *ctx)
-{
-    return make_object(ctx, "subtle");
-}
-
 LkValue createJSDOMFileConstructor(JSContext *ctx)
 {
     return make_object(ctx, "File");
@@ -810,13 +805,10 @@ static void navigator_describes_the_machine(void)
     CHECK(holds("Object.getOwnPropertyDescriptor(navigator, 'platform').get.name === 'get platform' && Object.getPrototypeOf(navigator) === Object.prototype"));
 }
 
-static void crypto_checks_its_receiver(void)
+static void crypto_is_what_rust_makes(void)
 {
-    CHECK(holds("crypto.kind === 'crypto' && crypto.subtle.kind === 'subtle' && crypto.subtle === crypto.subtle"));
-    js("crypto.subtle = 5");
-    CHECK(holds("crypto.subtle.kind === 'subtle' && shape('subtle', Object.getPrototypeOf(crypto)) === 'AE-'"));
-    CHECK(holds("(d => d.get.name === 'get subtle' && d.set.name === 'set subtle' && d.set.length === 1)(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(crypto), 'subtle'))"));
-    CHECK(holds("(() => { try { Object.getPrototypeOf(crypto).subtle } catch (error) { return error.code === 'ERR_INVALID_THIS' } })()"));
+    CHECK(holds("crypto.kind === 'crypto' && crypto === crypto"));
+    CHECK(holds("Reflect.ownKeys(Object.getPrototypeOf(crypto)).join() === 'constructor'"));
 }
 
 static void objects_of_the_realm_outlive_their_names(void)
@@ -1252,7 +1244,7 @@ static const LkTest tests[] = {
     { "base64", base64 },
     { "microtasks and errors", microtasks_and_errors },
     { "navigator describes the machine", navigator_describes_the_machine },
-    { "crypto checks its receiver", crypto_checks_its_receiver },
+    { "crypto is what Rust makes", crypto_is_what_rust_makes },
     { "objects of the realm outlive their names", objects_of_the_realm_outlive_their_names },
     { "console calls", console_calls },
     { "console is an object", console_is_an_object },
