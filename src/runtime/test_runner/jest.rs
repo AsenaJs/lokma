@@ -23,7 +23,8 @@ use super::pretty_format::{self, JestPrettyFormat};
 use super::scope_functions::{create_bound, Mode as ScopeKind, ScopeFunctions};
 use super::snapshot::Snapshots;
 use super::timers::fake_timers;
-use super::{vi_utils, vi_wait};
+use super::{mock, vi_utils, vi_wait};
+use crate::generated_bindgen::mock as mock_bindings;
 use bun_test::js_fns::{GenericHookTag, create_hook};
 use bun_test::{BaseScopeCfg, Flavor, RefDataValue, ScopeMode};
 
@@ -418,14 +419,14 @@ pub(crate) mod Jest {
     }
 
     fn create_mock_objects(global_object: &JSGlobalObject, module: JSValue) {
-        let set_system_time = jsc::JSFunction::create(global_object, "setSystemTime", JSMock__jsSetSystemTime, 0, Default::default());
+        let set_system_time = jsc::JSFunction::create(global_object, "setSystemTime", mock_bindings::JSMock__jsSetSystemTime, 0, Default::default());
         module.put(global_object, b"setSystemTime", set_system_time);
 
-        let mock_fn = jsc::JSFunction::create(global_object, "fn", JSMock__jsMockFn, 1, Default::default());
-        let spy_on = jsc::JSFunction::create(global_object, "spyOn", JSMock__jsSpyOn, 2, Default::default());
-        let restore_all_mocks = jsc::JSFunction::create(global_object, "restoreAllMocks", JSMock__jsRestoreAllMocks, 2, Default::default());
-        let clear_all_mocks = jsc::JSFunction::create(global_object, "clearAllMocks", JSMock__jsClearAllMocks, 2, Default::default());
-        let reset_all_mocks = jsc::JSFunction::create(global_object, "resetAllMocks", JSMock__jsResetAllMocks, 2, Default::default());
+        let mock_fn = jsc::JSFunction::create(global_object, "fn", mock_bindings::JSMock__jsMockFn, 1, Default::default());
+        let spy_on = jsc::JSFunction::create(global_object, "spyOn", mock_bindings::JSMock__jsSpyOn, 2, Default::default());
+        let restore_all_mocks = jsc::JSFunction::create(global_object, "restoreAllMocks", mock_bindings::JSMock__jsRestoreAllMocks, 2, Default::default());
+        let clear_all_mocks = jsc::JSFunction::create(global_object, "clearAllMocks", mock_bindings::JSMock__jsClearAllMocks, 2, Default::default());
+        let reset_all_mocks = jsc::JSFunction::create(global_object, "resetAllMocks", mock_bindings::JSMock__jsResetAllMocks, 2, Default::default());
         let mock_module_fn = jsc::JSFunction::create(global_object, "module", JSMock__jsModuleMock, 2, Default::default());
         module.put(global_object, b"mock", mock_fn);
         mock_fn.put(global_object, b"module", mock_module_fn);
@@ -440,7 +441,7 @@ pub(crate) mod Jest {
         jest.put(global_object, b"clearAllMocks", clear_all_mocks);
         jest.put(global_object, b"resetAllMocks", reset_all_mocks);
         jest.put(global_object, b"setSystemTime", set_system_time);
-        jest.put(global_object, b"now", jsc::JSFunction::create(global_object, "now", JSMock__jsNow, 0, Default::default()));
+        jest.put(global_object, b"now", jsc::JSFunction::create(global_object, "now", mock_bindings::JSMock__jsNow, 0, Default::default()));
         jest.put(global_object, b"setTimeout", jsc::JSFunction::create(global_object, "setTimeout", Bun__Jest__setDefaultTimeout, 1, Default::default()));
 
         module.put(global_object, b"jest", jest);
@@ -458,27 +459,20 @@ pub(crate) mod Jest {
         module.put(global_object, b"vi", vi);
 
         fake_timers::put_timers_fns(global_object, jest, vi);
+        mock::put_vi_globals(global_object, vi);
         vi_utils::put_fns(global_object, jest, vi);
         vi_wait::put_fns(global_object, jest, vi);
         JSMock__putModuleMockFunctions(global_object, mock_fn, jest, vi);
-        JSMock__putMockFunctionUtilities(global_object, mock_fn, jest, vi);
+        mock::put_utilities(global_object, jest, vi);
     }
 
     unsafe extern "C" {
         pub(crate) safe fn Bun__Jest__testModuleObject(global: &JSGlobalObject) -> JSValue;
         pub(crate) safe fn Bun__Jest__vitestModuleObject(global: &JSGlobalObject) -> JSValue;
         safe fn JSMock__putModuleMockFunctions(global: &JSGlobalObject, mock_fn: JSValue, jest: JSValue, vi: JSValue);
-        safe fn JSMock__putMockFunctionUtilities(global: &JSGlobalObject, mock_fn: JSValue, jest: JSValue, vi: JSValue);
     }
     bun_jsc::jsc_abi_extern! {
-        pub(crate) fn JSMock__jsMockFn(global: *mut JSGlobalObject, frame: *mut CallFrame) -> JSValue;
         pub(crate) fn JSMock__jsModuleMock(global: *mut JSGlobalObject, frame: *mut CallFrame) -> JSValue;
-        pub(crate) fn JSMock__jsNow(global: *mut JSGlobalObject, frame: *mut CallFrame) -> JSValue;
-        pub(crate) fn JSMock__jsSetSystemTime(global: *mut JSGlobalObject, frame: *mut CallFrame) -> JSValue;
-        pub(crate) fn JSMock__jsRestoreAllMocks(global: *mut JSGlobalObject, frame: *mut CallFrame) -> JSValue;
-        pub(crate) fn JSMock__jsClearAllMocks(global: *mut JSGlobalObject, frame: *mut CallFrame) -> JSValue;
-        pub(crate) fn JSMock__jsResetAllMocks(global: *mut JSGlobalObject, frame: *mut CallFrame) -> JSValue;
-        pub(crate) fn JSMock__jsSpyOn(global: *mut JSGlobalObject, frame: *mut CallFrame) -> JSValue;
     }
 }
 
