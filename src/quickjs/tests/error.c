@@ -259,14 +259,24 @@ static void a_call_is_where_its_name_is(void)
         { "same(1);box.none[same(1)]", "1:17" },
         { "1+box.none.deeper", "1:11" },
         { "same(box.none.deeper)+1", "1:14" },
+        { "fail\n(1)", "1:1" },
+        { "  fail\n  (same(1))", "1:3" },
+        { "fail /* gap */ (1)", "1:1" },
+        { "f\\u0061il(1)", "1:1" },
+        { "  box.fail`a\n b`", "1:7" },
+        { "  box.fail`a\n ${same(1)}`", "1:7" },
+        { "  (fail)`a\n b`", "1:9" },
+        { "x = 1, fail\n  `a`", "1:8" },
+        { "new box\n .fail(same(1))", "2:3" },
     };
     js("globalThis.fail = (0, eval)('(function fail() { throw new Error(1) })\\n//# sourceURL=fail.js'); globalThis.same = x => x;"
-       "globalThis.box = { fail, 'über': fail };"
+       "globalThis.box = { fail, 'über': fail }; globalThis.x = 0;"
        "globalThis.place = source => { try { (0, eval)(source) } catch (e) { return e.stack.split('\\n').map(l => /<input>:(\\d+:\\d+)/.exec(l)?.[1]).filter(Boolean).at(-1) } }");
     for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
         give("source", lk_own(ctx, JS_NewString(ctx, calls[i].source)));
         IS("place(source)", calls[i].place);
     }
+    IS("(() => { try { (0, eval)('class A { #m = fail; go() { this.#m(same(1)) } } new A().go()') } catch (e) { return /at go \\(<input>:(\\d+:\\d+)/.exec(e.stack)?.[1] } })()", "1:34");
 }
 
 static void frames_are_named_as_in_node(void)

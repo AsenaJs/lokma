@@ -22924,6 +22924,7 @@ typedef struct JSParseState {
     JSContext *ctx;
     int last_line_num;  /* line number of last token */
     int last_col_num;   /* column number of last token */
+    int last_token_val;
     int line_num;       /* line number of current offset */
     int col_num;        /* column number of current offset */
     const char *filename;
@@ -23618,23 +23619,6 @@ static int js_parse_column(JSParseState *s, const uint8_t *ptr)
     return ptr - s->line_start + 1 - s->col_surplus;
 }
 
-static int js_callee_column(JSParseState *s)
-{
-    const uint8_t *end = s->token.ptr;
-    const uint8_t *start;
-
-    while (end > s->line_start && (end[-1] == ' ' || end[-1] == '\t'))
-        end--;
-    start = end;
-    while (start > s->line_start && (start[-1] >= 0x80 || start[-1] == '#' ||
-                                     lre_is_id_continue_byte(start[-1])))
-        start--;
-    if (start == end)
-        return s->token.col_num;
-    return s->token.col_num - (int)(s->token.ptr - start) +
-           js_utf8_surplus(start, s->token.ptr);
-}
-
 static __exception int next_token(JSParseState *s)
 {
     const uint8_t *p, *p_next;
@@ -23653,6 +23637,7 @@ static __exception int next_token(JSParseState *s)
     s->got_lf = false;
     s->last_line_num = s->token.line_num;
     s->last_col_num = s->token.col_num;
+    s->last_token_val = s->token.val;
  redo:
     s->token.line_num = s->line_num;
     s->token.col_num = s->col_num;
@@ -24090,7 +24075,12 @@ static __exception int next_token(JSParseState *s)
         p++;
         break;
     }
-    s->token.col_num = max_int(1, js_parse_column(s, s->token.ptr < s->line_start ? s->mark : s->token.ptr));
+    if (s->token.ptr < s->line_start)
+        s->token.col_num = s->token.ptr - s->token.line_start + 1 -
+                           js_utf8_surplus(s->token.line_start, s->token.ptr);
+    else
+        s->token.col_num = js_parse_column(s, s->token.ptr);
+    s->token.col_num = max_int(1, s->token.col_num);
     s->buf_ptr = p;
 
     //    dump_token(s, &s->token);
@@ -25452,6 +25442,15 @@ static bool token_is_ident(int tok)
              tok <= TOK_LAST_KEYWORD));
 }
 
+static void js_callee_pos(JSParseState *s, int *line_num, int *col_num)
+{
+    if (token_is_ident(s->last_token_val) ||
+        s->last_token_val == TOK_PRIVATE_NAME) {
+        *line_num = s->last_line_num;
+        *col_num = s->last_col_num;
+    }
+}
+
 /* if the property is an expression, name = JS_ATOM_NULL */
 static int __exception js_parse_property_name(JSParseState *s,
                                               JSAtom *pname,
@@ -25570,6 +25569,7 @@ static int __exception js_parse_property_name(JSParseState *s,
 typedef struct JSParsePos {
     int last_line_num;
     int last_col_num;
+    int last_token_val;
     int line_num;
     int col_num;
     bool got_lf;
@@ -25586,6 +25586,7 @@ static int js_parse_get_pos(JSParseState *s, JSParsePos *sp)
 {
     sp->last_line_num = s->last_line_num;
     sp->last_col_num = s->last_col_num;
+    sp->last_token_val = s->last_token_val;
     sp->line_num = s->token.line_num;
     sp->col_num = s->token.col_num;
     sp->ptr = s->token.ptr;
@@ -25613,7 +25614,10 @@ static __exception int js_parse_seek_token(JSParseState *s, const JSParsePos *sp
     s->col_ptr = sp->col_ptr;
     s->col_surplus = sp->col_surplus;
     s->got_lf = sp->got_lf;
-    return next_token(s);
+    if (next_token(s))
+        return -1;
+    s->last_token_val = sp->last_token_val;
+    return 0;
 }
 
 /* return true if a regexp literal is allowed after this token */
@@ -27969,7 +27973,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 return js_parse_error(s, "template literal cannot appear in an optional chain");
             }
             call_type = FUNC_CALL_TEMPLATE;
-            col_num = js_callee_column(s);
+            js_callee_pos(s, &line_num, &col_num);
             goto parse_func_call2;
         } else if (s->token.val == '(' && accept_lparen) {
             int opcode, arg_count, drop_count;
@@ -27977,7 +27981,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             /* function call */
         parse_func_call:
             if (!has_optional_chain)
-                col_num = js_callee_column(s);
+                js_callee_pos(s, &line_num, &col_num);
             if (next_token(s))
                 return -1;
 
