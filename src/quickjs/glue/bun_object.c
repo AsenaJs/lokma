@@ -398,7 +398,7 @@ static bool bun_object_elements_read(JSContext *ctx, JSValueConst array, BunObje
     if (JS_GetLength(ctx, array, &length) < 0)
         return false;
     if (length > 1 << 28) {
-        JS_ThrowOutOfMemory(ctx);
+        JS_ThrowRangeError(ctx, "Out of memory");
         return false;
     }
     for (int64_t i = 0; i < length; i++) {

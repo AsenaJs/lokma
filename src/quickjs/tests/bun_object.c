@@ -368,7 +368,7 @@ static void test_concat_array_buffers(void)
                 "  { get() { held.transfer(); return a; } }))) === detached"));
     CHECK(holds("failure(() => c(Object.defineProperty([a, 0], 1, { get() { throw new SyntaxError('from the getter'); } })))"
                 " === 'SyntaxError - from the getter'"));
-    CHECK(holds("var huge = []; huge.length = 2 ** 31; failure(() => c(huge)).startsWith('InternalError')"));
+    CHECK(holds("var huge = []; huge.length = 2 ** 31; failure(() => c(huge)) === 'RangeError - Out of memory'"));
 }
 
 static void test_has_property_value(void)
