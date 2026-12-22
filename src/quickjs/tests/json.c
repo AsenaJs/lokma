@@ -200,6 +200,19 @@ static void fails_cleanly_without_memory(void)
     CHECK(failed > 3);
 }
 
+static void keeps_only_the_last_value_of_a_key(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    JSValue text = JS_ToString(ctx, lk_decode(js("'{' + '\"a\":[],\"b\":{\"c\":[1]},'.repeat(100000) + '\"d\":1}'")));
+    JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + 2000000);
+    JSValue result = json_parse(ctx, text);
+    JS_SetMemoryLimit(rt, 0);
+    JS_FreeValue(ctx, text);
+    give("last", lk_own(ctx, result));
+    CHECK(holds("engine.stringify(last) === '{\"a\":[],\"b\":{\"c\":[1]},\"d\":1}'"));
+#endif
+}
+
 static void hands_a_reviver_to_the_engine(void)
 {
     CHECK(holds("(() => { const run = json => { const log = [];"
@@ -333,6 +346,7 @@ RUN_TESTS({ "prepare", prepare },
     { "gives objects that work on", gives_objects_that_work_on },
     { "leaves the collector as it was", leaves_the_collector_as_it_was },
     { "fails cleanly without memory", fails_cleanly_without_memory },
+    { "keeps only the last value of a key", keeps_only_the_last_value_of_a_key },
     { "hands a reviver to the engine", hands_a_reviver_to_the_engine },
     { "reads text of Rust", reads_text_of_rust },
     { "writes as the engine does", writes_as_the_engine_does },

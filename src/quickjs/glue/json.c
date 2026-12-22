@@ -3,6 +3,7 @@
 #define JSON_TEXTS 64
 #define JSON_SHORT_TEXT 16
 #define JSON_NUMBER_TEXT 128
+#define JSON_MANY_KEYS 1024
 
 #define JSON_BYTES(b) (0x0101010101010101ull * (b))
 #define JSON_UNITS(u) (0x0001000100010001ull * (u))
@@ -173,6 +174,7 @@ typedef enum JsonStatus {
 typedef struct JsonFrame {
     size_t base;
     size_t atom_base;
+    size_t key_limit;
     JSShape *expected;
     JSAtom site;
     bool is_array;
@@ -247,6 +249,7 @@ static inline bool json_push_frame(JsonParser *s, JSAtom site, bool is_array)
     s->frames[s->frame_count++] = (JsonFrame){
         .base = s->value_count,
         .atom_base = s->atom_count,
+        .key_limit = JSON_MANY_KEYS,
         .expected = expected ? js_dup_shape(expected) : NULL,
         .site = site,
         .is_array = is_array,
@@ -417,6 +420,21 @@ static no_inline bool json_leave_expected(JsonParser *s, JsonFrame *frame)
         pushed = json_push_atom(s, JS_DupAtom(s->ctx, get_shape_prop(expected)[i].atom));
     js_free_shape(s->rt, expected);
     return pushed;
+}
+
+/// Lets go of the values that a later one with the same key replaced, so that a long object does not keep them all
+/// until it ends. The next time is when the object has twice as many keys.
+static no_inline bool json_drop_replaced(JsonParser *s, JsonFrame *frame)
+{
+    size_t count = s->value_count - frame->base;
+    JSShape *shape = json_shape_for(s, s->atoms + frame->atom_base, s->values + frame->base, &count);
+    if (!shape)
+        return false;
+    js_free_shape(s->rt, shape);
+    s->value_count = frame->base + count;
+    s->atom_count = frame->atom_base + count;
+    frame->key_limit = max_int64(JSON_MANY_KEYS, count * 2);
+    return true;
 }
 
 static JSValue json_close_object(JsonParser *s)
@@ -753,6 +771,8 @@ JSON_TEMPLATE JsonStatus json_member(JsonParser *s, const uint8_t **pp, const ui
         if (!json_leave_expected(s, frame))
             return JSON_THROWN;
     }
+    if (s->value_count - frame->base >= frame->key_limit && !json_drop_replaced(s, frame))
+        return JSON_THROWN;
     const uint8_t *start = p;
     p = json_scan(p, end, wide);
     if (p == end)
@@ -1026,13 +1046,13 @@ static inline bool json_put_text(JsonWriter *w, const char *text, size_t length)
 
 static bool json_put_escape(JsonWriter *w, uint32_t c)
 {
-    static const char digits[] = "0123456789abcdef";
-    static const char letters[] = "btn\0fr";
+    static const char json_digits[] = "0123456789abcdef";
+    static const char json_letters[] = "btn\0fr";
     if (c == '"' || c == '\\')
         return json_put_text(w, (char[]){ '\\', c }, 2);
-    if (c >= '\b' && c <= '\r' && letters[c - '\b'])
-        return json_put_text(w, (char[]){ '\\', letters[c - '\b'] }, 2);
-    return json_put_text(w, (char[]){ '\\', 'u', digits[c >> 12], digits[c >> 8 & 15], digits[c >> 4 & 15], digits[c & 15] }, 6);
+    if (c >= '\b' && c <= '\r' && json_letters[c - '\b'])
+        return json_put_text(w, (char[]){ '\\', json_letters[c - '\b'] }, 2);
+    return json_put_text(w, (char[]){ '\\', 'u', json_digits[c >> 12], json_digits[c >> 8 & 15], json_digits[c >> 4 & 15], json_digits[c & 15] }, 6);
 }
 
 /// The usual string: 8 bits into a buffer of 8 bits. Characters are stored first and checked afterwards, there is
