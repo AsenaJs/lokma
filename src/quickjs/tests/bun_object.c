@@ -304,8 +304,8 @@ static void test_peek_sql_and_main(void)
     CHECK(holds("(d => d.enumerable && !d.writable && !d.configurable)(Object.getOwnPropertyDescriptor(Bun.peek, 'status'))"));
     CHECK(holds("Bun.sql === Bun.postgres && Bun.sql === sqlModule.default && Bun.SQL === sqlModule.SQL"));
     sql_is_missing = true;
-    CHECK(bun_object_sql(ctx) == LK_EMPTY && threw("InternalError"));
-    CHECK(bun_object_sql_constructor(ctx) == LK_EMPTY && threw("InternalError"));
+    CHECK(bun_object_sql(ctx) == LK_EMPTY && threw("Error"));
+    CHECK(bun_object_sql_constructor(ctx) == LK_EMPTY && threw("Error"));
     sql_is_missing = false;
 
     CHECK(holds("Bun.main === '/entry.js'"));

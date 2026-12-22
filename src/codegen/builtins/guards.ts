@@ -51,14 +51,6 @@ export class Guards {
     return this.#textsByNativeSymbol.get(symbol) ?? null;
   }
 
-  ofClassMember(className: string, side: ClassSide, name: string | null): Guard | null {
-    return this.ofPath(textOfClassMember(className, side, name, this));
-  }
-
-  ofStaticTableEntry(holderText: string, key: string): Guard | null {
-    return this.ofPath(textOfStaticTableEntry(holderText, key));
-  }
-
   #add(entry: BuiltinEntry): void {
     const feature = guardFeatureOf(entry);
     const guard = feature === undefined ? null : { feature, builtin: entry.id };

@@ -167,12 +167,17 @@ impl<'a> JsLocal<'a, JSArray> {
     }
 
     /// `f` is `Send` so that it has nothing to change the array with.
+    ///
+    /// Under quickjs-ng always `None`: the elements of its arrays take 16 bytes each.
     #[inline]
     pub fn with_elements<R>(
         self,
         _: &JsHeap<'a>,
         f: impl FnOnce(Elements<'_>) -> R + Send,
     ) -> Option<R> {
+        if cfg!(bun_engine_quickjs) {
+            return None;
+        }
         let mut elements = FfiSlice::new(&[]);
         // SAFETY: they are not read once `f` has returned, and the array is alive until then.
         let result = f(match unsafe { JSC__JSArray__vector(self, &mut elements) } {

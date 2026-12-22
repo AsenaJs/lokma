@@ -1659,7 +1659,7 @@ declare function require(id: string): any;
 
 // Native classes that the `node:` modules receive and create. The members are read off the native sources.
 declare namespace $Node {
-  // `node:util/types`: src/jsc/modules/NodeUtilTypesModule.cpp
+  // `node:util/types`: src/jsc/node_util_types.rs
   interface UtilTypes {
     isExternal(value: unknown): boolean;
     isDate(value: unknown): value is Date;

@@ -1,5 +1,6 @@
 //! ABI-compatible with `JSC::EncodedJSValue` — `#[repr(transparent)]` over the
-//! encoded 64-bit JSC value. `PhantomData<*const ()>` makes the type
+//! encoded 64-bit JSC value. Under quickjs-ng it is an `LkValue` (`src/quickjs/lokma.h`), which has the same bits for all
+//! but heap values: such a one is the pointer of the engine with its kind in the low three bits. `PhantomData<*const ()>` makes the type
 //! `!Send + !Sync` (PORTING.md §JSC types): JSValues are GC-cell pointers and
 //! must never cross threads.
 //!
@@ -38,6 +39,57 @@ const _: () = assert!(
     core::mem::size_of::<JSValue>() == core::mem::size_of::<i64>(),
     "JSValue must be 64 bits (EncodedJSValue ABI)"
 );
+
+/// The part of `src/quickjs/lokma.h` that differs from JavaScriptCore's encoding, under the same names without `LK_`.
+#[cfg(bun_engine_quickjs)]
+mod quickjs_bits {
+    pub(super) const SMALLEST_POINTER: usize = 0x1000;
+    pub(super) const BIGINT32: usize = 1 << 48;
+    pub(super) const KIND_MASK: usize = 7;
+    pub(super) const KIND_STRING: usize = 1;
+    pub(super) const KIND_ROPE: usize = 2;
+    pub(super) const KIND_SYMBOL: usize = 3;
+    pub(super) const KIND_BIGINT: usize = 4;
+}
+
+#[cfg(bun_engine_quickjs)]
+const _: () = {
+    const fn is_cell(bits: usize) -> bool {
+        JSValue::from_encoded(bits).is_cell()
+    }
+    const fn has_type(bits: usize, expected: JSType) -> bool {
+        matches!(JSValue::from_encoded(bits).quickjs_primitive_type(), Some(it) if it.0 == expected.0)
+    }
+    assert!(
+        !is_cell(0)
+            && !is_cell(JSValue::UNDEFINED.0)
+            && !is_cell(JSValue::PROPERTY_DOES_NOT_EXIST.0)
+    );
+    assert!(!is_cell(JSValue::NULL.0) && !is_cell(JSValue::TRUE.0) && !is_cell(JSValue::FALSE.0));
+    assert!(!is_cell(DOUBLE_ENCODE_OFFSET as usize) && !is_cell(0xfffe_0000_0000_0001));
+    assert!(is_cell(0x7f12_3456_7888) && is_cell(0x7f12_3456_7889));
+    assert!(
+        JSValue::from_encoded(0x7f12_3456_7888)
+            .quickjs_primitive_type()
+            .is_none()
+    );
+    assert!(
+        has_type(0x7f12_3456_7889, JSType::String) && has_type(0x7f12_3456_788a, JSType::String)
+    );
+    assert!(
+        has_type(0x7f12_3456_788b, JSType::Symbol)
+            && has_type(0x7f12_3456_788c, JSType::HeapBigInt)
+    );
+    assert!(
+        has_type(0x0001_0000_0000_0000, JSType::HeapBigInt)
+            && has_type(0x0001_0000_ffff_ffff, JSType::HeapBigInt)
+    );
+    assert!(has_type(JSValue::UNDEFINED.0, JSType::Cell));
+    assert!(
+        JSValue::from_encoded(0x7f12_3456_788a).is_rope()
+            && !JSValue::from_encoded(0x0001_0000_0000_0002).is_rope()
+    );
+};
 
 // ──────────────────────────────────────────────────────────────────────────
 // Tag constants.
@@ -212,6 +264,17 @@ impl JSValue {
     pub fn is_boolean(self) -> bool {
         self.0 == Self::TRUE.0 || self.0 == Self::FALSE.0
     }
+    /// A heap value of the engine, or any BigInt.
+    ///
+    /// quickjs-ng keeps a small BigInt in the value itself, from `1 << 48` on. It is a cell here as every BigInt is one to
+    /// JavaScriptCore: whoever asks goes on to [`js_type`](Self::js_type), and takes what is no cell for a number, a boolean,
+    /// `null` or `undefined`.
+    #[cfg(bun_engine_quickjs)]
+    #[inline]
+    pub const fn is_cell(self) -> bool {
+        self.0 >= quickjs_bits::SMALLEST_POINTER && self.0 < DOUBLE_ENCODE_OFFSET as usize
+    }
+    #[cfg(not(bun_engine_quickjs))]
     #[inline]
     pub fn is_cell(self) -> bool {
         // NotCellMask = NumberTag | OtherTag (0xfffe_0000_0000_0000 | 0x2).
@@ -401,6 +464,7 @@ impl JSValue {
     /// cross-language LTO is disabled — config.ts:631). Through an FFI shim the
     /// call cannot inline into Rust callers and shows up as a separate symbol;
     /// the real body is just `movzbl 0x5(%rdi),%eax` after the cell check.
+    #[cfg(not(bun_engine_quickjs))]
     #[inline]
     pub fn js_type(self) -> JSType {
         if self.is_cell() {
@@ -415,6 +479,47 @@ impl JSValue {
             // C++ returns 0 (`CellType`) for non-cells.
             JSType::Cell
         }
+    }
+
+    /// The number that JavaScriptCore would have in the cell. The bits tell it for all but objects, whose class the engine
+    /// is asked for.
+    #[cfg(bun_engine_quickjs)]
+    #[inline]
+    pub fn js_type(self) -> JSType {
+        unsafe extern "C" {
+            safe fn Bun__JSValue__jsType(this: JSValue) -> JSType;
+        }
+        match self.quickjs_primitive_type() {
+            Some(primitive) => primitive,
+            None => Bun__JSValue__jsType(self),
+        }
+    }
+
+    /// `None` for an object.
+    #[cfg(bun_engine_quickjs)]
+    #[inline]
+    const fn quickjs_primitive_type(self) -> Option<JSType> {
+        if !self.is_cell() {
+            return Some(JSType::Cell);
+        }
+        if self.0 >= quickjs_bits::BIGINT32 {
+            return Some(JSType::HeapBigInt);
+        }
+        match self.0 & quickjs_bits::KIND_MASK {
+            quickjs_bits::KIND_STRING | quickjs_bits::KIND_ROPE => Some(JSType::String),
+            quickjs_bits::KIND_SYMBOL => Some(JSType::Symbol),
+            quickjs_bits::KIND_BIGINT => Some(JSType::HeapBigInt),
+            _ => None,
+        }
+    }
+
+    /// Of a string: its characters are still in pieces.
+    #[cfg(bun_engine_quickjs)]
+    #[inline]
+    pub(crate) const fn is_rope(self) -> bool {
+        self.is_cell()
+            && self.0 < quickjs_bits::BIGINT32
+            && self.0 & quickjs_bits::KIND_MASK == quickjs_bits::KIND_ROPE
     }
 
     /// `jsTypeLoose()` — `js_type` but maps non-cell numbers
@@ -529,6 +634,7 @@ impl JSValue {
     /// truncated to `u32` — `JSArray` indices are 32-bit and
     /// `create_empty_array` would already have thrown for `len > u32::MAX`,
     /// so the cast is a no-op for every reachable caller.
+    /// Each item has a [`ValueScope`](crate::ValueScope): `f` hands no other value out.
     #[track_caller]
     pub fn create_array_from_iter<I, T, F>(
         global: &JSGlobalObject,
@@ -541,6 +647,7 @@ impl JSValue {
     {
         let array = Self::create_empty_array(global, iter.len())?;
         for (i, item) in iter.enumerate() {
+            let _scope = crate::ValueScope::open();
             array.put_index(global, i as u32, f(item)?)?;
         }
         Ok(array)

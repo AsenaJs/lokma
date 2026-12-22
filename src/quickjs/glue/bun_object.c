@@ -281,7 +281,7 @@ static LkValue bun_object_sql_export(JSContext *ctx, const char *name)
 {
     int32_t id = lk_builtin_module_id("bun:sql", 7);
     if (id < 0) {
-        JS_ThrowInternalError(ctx, "there is no built-in module bun:sql");
+        JS_ThrowPlainError(ctx, "there is no built-in module bun:sql");
         return LK_EMPTY;
     }
     LkValue exports = lk_builtin_module(ctx, id);

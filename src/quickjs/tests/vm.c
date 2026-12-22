@@ -264,6 +264,7 @@ bool publishConsoleCall(JSContext *ctx, uint32_t *type, uint32_t level, const Lk
     if (!replaces_console)
         return false;
     *type = VM_MESSAGE_LOG;
+    note("published %zu;", count);
     printed[0] = LK_TRUE;
     *printed_count = 1;
     return true;
@@ -325,7 +326,7 @@ bool lk_run_jobs(JSRuntime *rt)
 
 void lk_discard_jobs(JSContext *ctx)
 {
-    vm_drop_jobs_of(ctx->rt, ctx);
+    lk_drop_jobs_of(ctx->rt, ctx);
 }
 
 static JSValue run_microtask(JSContext *ctx, int argc, JSValueConst *argv)
@@ -635,6 +636,8 @@ static void handlers_of_the_scope_are_live(void)
     CHECK(holds("onmessage === null && 'onmessage' in globalThis"));
     js("onmessage = function hello() {}");
     CHECK(holds("onmessage.name === 'hello' && Object.getOwnPropertyDescriptor(globalThis, 'onmessage').value === onmessage"));
+    CHECK(holds("(child => { child.onmessage = 1; return child.onmessage === 1 && Object.hasOwn(child, 'onmessage') && onmessage.name === 'hello' })(Object.create(globalThis))"));
+    CHECK(holds("(other => Reflect.set(globalThis, 'onmessage', 2, other) && other.onmessage === 2 && onmessage.name === 'hello')({})"));
     js("Object.defineProperty(globalThis, 'onmessage', { value: 5 })");
     CHECK(holds("onmessage === null"));
     js("onerror = 1");
@@ -677,7 +680,7 @@ static void making_a_property_may_change_the_object(void)
     LkValue lazy = js("globalThis.lazy = { own: 0, second: 'before' }");
     CHECK(lk_lazy_define(ctx, lk_decode(lazy), properties, countof(properties)) == 0);
     js("var names = Object.keys(lazy).join()");
-    CHECK(holds("names === 'own,first,second' || names"));
+    CHECK(holds("names === 'own,first,second'"));
     CHECK(holds("lazy.first === 'made' && lazy.second === 'set' && lazy.more === 1 && !('third' in lazy) && lazy.fourth === 'last'"));
     CHECK(holds("Object.isFrozen(Object.freeze(lazy)) && lazy.more === 1 && shape('first', lazy) === '-E-'"));
     js("lazy = Object.preventExtensions({}); 0");
@@ -709,6 +712,40 @@ static void making_a_property_may_change_the_object(void)
     CHECK(holds("lazy.hidden === 'made' && shape('hidden', lazy) === 'W-C' && Object.getOwnPropertyNames(lazy).join() === 'hidden,fixed'"));
     CHECK(holds("lazy.fixed === false && shape('fixed', lazy) === '---' && delete lazy.hidden && !('hidden' in lazy)"));
     js("delete globalThis.lazy; delete globalThis.names");
+}
+
+static LkValue remove_what_is_listed(JSContext *ctx)
+{
+    static const char source[] = "for (const name of ['a', 'b', 'c']) delete lazy[name]; lazy.d = 1; 'made'";
+    return lk_own(ctx, JS_Eval(ctx, source, strlen(source), "remove", JS_EVAL_TYPE_GLOBAL));
+}
+
+static void a_value_can_be_made_while_names_are_listed(void)
+{
+    static const LkLazyProperty properties[] = {
+        { "lazy", LK_LAZY_VALUE, VM_CALLABLE, 0, .value = remove_what_is_listed },
+        { "hidden", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = remove_what_is_listed },
+    };
+    static const char *const listings[] = {
+        "Object.getOwnPropertyNames(lazy).join() === 'a,b,c,lazy,hidden' && lazy.a === 1",
+        "Object.keys(lazy).join() === 'a,b,c,lazy' && Object.keys(lazy).join() === 'd,lazy'",
+        "(copy => copy.a === 1 && copy.lazy === 'made' && !('hidden' in copy))({ ...lazy })",
+        "Object.assign({}, lazy).lazy === 'made' && lazy.hidden === 'made' && lazy.a === undefined",
+        "(seen => { for (const name in lazy) seen.push(name); return seen.join() === 'a,b,c,lazy' || seen.join() })([])",
+        "JSON.stringify(lazy).includes('\"lazy\":\"made\"')",
+        "Object.entries(lazy).length > 1 && Reflect.ownKeys(lazy).join() === 'd,lazy,hidden'",
+    };
+    for (size_t i = 0; i < countof(listings); i++) {
+        LkValue lazy = js("globalThis.lazy = { a: 1, b: 2, c: 3 }");
+        CHECK(lk_lazy_define(ctx, lk_decode(lazy), properties, countof(properties)) == 0);
+        if (!holds(listings[i])) {
+            printf("     %s\n", listings[i]);
+            CHECK(!"a listing");
+        }
+        CHECK(!vm_is_listing(rt));
+        CHECK(i > 0 || vm_holder(rt, lk_decode(lazy))->slots[0].state == VM_SLOT_WAITING);
+    }
+    js("delete globalThis.lazy");
 }
 
 static void natives_do_not_see_what_the_program_does(void)
@@ -820,8 +857,8 @@ static void console_calls(void)
     js("console.log(null)");
     CHECK(threw("TypeError"));
     replaces_console = true;
-    js("console.dirxml('taken')");
-    CHECK(noted("message(0,0,true)"));
+    js("console.dirxml(...Array(400).keys())");
+    CHECK(noted("published 400;message(0,0,true)"));
     replaces_console = false;
 }
 
@@ -1165,9 +1202,8 @@ static void run_on_a_thread(void *(*body)(void *))
     pthread_attr_init(&attributes);
     pthread_attr_setstacksize(&attributes, 64u << 20);
     int created = pthread_create(&thread, &attributes, body, NULL);
-    CHECK(created == 0);
-    if (!created)
-        CHECK(pthread_join(thread, NULL) == 0);
+    int joined = created ? created : pthread_join(thread, NULL);
+    CHECK(created == 0 && joined == 0);
     pthread_attr_destroy(&attributes);
 }
 
@@ -1211,6 +1247,7 @@ static const LkTest tests[] = {
     { "handlers of the scope are live", handlers_of_the_scope_are_live },
     { "self is an accessor", self_is_an_accessor },
     { "making a property may change the object", making_a_property_may_change_the_object },
+    { "a value can be made while names are listed", a_value_can_be_made_while_names_are_listed },
     { "natives do not see what the program does", natives_do_not_see_what_the_program_does },
     { "base64", base64 },
     { "microtasks and errors", microtasks_and_errors },

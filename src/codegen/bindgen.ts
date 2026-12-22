@@ -3,7 +3,7 @@
 
 import assert from "node:assert";
 import path from "node:path";
-import { cHeader, cSource, cTables } from "./bindgen-emit-c.ts";
+import { readBuiltinUses } from "../../scripts/build/trim/builtin-uses.ts";
 import {
   analyze,
   cppClasses,
@@ -12,22 +12,14 @@ import {
   cppSource,
   cppTables,
   dts,
-  type Engine,
   rustForCrate,
   type SchemaFile,
 } from "./bindgen-emit.ts";
 import { loadSchemaFile, sortTypes } from "./bindgen-load.ts";
-import type { Guards } from "./builtins/guards.ts";
+import { Guards } from "./builtins/guards.ts";
 import { readOptions, writeOutputs, type Outputs } from "./generator.ts";
 
-const {
-  sources,
-  typesOnly,
-  codegenPath,
-  typesPath,
-  builtinUses,
-  engine: givenEngine,
-} = readOptions({
+const { sources, typesOnly, codegenPath, typesPath, builtinUses } = readOptions({
   /** `<crate>=<a.bind.ts>` */
   sources: "list",
   /** `<b.bind.ts>` */
@@ -37,18 +29,9 @@ const {
   /** engine-directory.ts reads it. */
   engineDirectory: "path?",
   builtinUses: "path?",
-  /** `jsc`, which is the default, or `quickjs`. */
-  engine: "text?",
 });
-assert([undefined, "jsc", "quickjs"].includes(givenEngine), `--engine=${givenEngine} is neither jsc nor quickjs`);
-const engine: Engine = givenEngine === "quickjs" ? "quickjs" : "jsc";
-
-/** Without the table of built-ins nothing is guarded, and nothing compiles the C++. The modules it takes come with the sources of WebKit. */
-async function readGuards(): Promise<Guards> {
-  const { Guards } = await import("./builtins/guards.ts");
-  const { readBuiltinUses } = await import("../../scripts/build/trim/builtin-uses.ts");
-  return new Guards(builtinUses ? readBuiltinUses(builtinUses) : { entries: [] });
-}
+/** Without the table of built-ins nothing is guarded, and nothing compiles the C++. */
+const guards = new Guards(builtinUses ? readBuiltinUses(builtinUses) : { entries: [] });
 
 const allFiles: SchemaFile[] = [];
 for (const source of sources.sort()) allFiles.push(await loadSchemaFile(source));
@@ -73,35 +56,23 @@ for (const file of files) {
 const tables = analyze(files);
 
 /** What a schema is found to get wrong only as text is made of it. */
-function emit<T>(file: SchemaFile, text: (file: SchemaFile) => T): T {
+function emit<T>(file: SchemaFile, text: (file: SchemaFile, guards: Guards) => T): T {
   try {
-    return text(file);
+    return text(file, guards);
   } catch (error) {
     throw new Error(`${file.origin.stem}.bind.ts: ${(error as Error).message}`, { cause: error });
   }
 }
 const outputs: Outputs = new Map();
-if (engine === "quickjs") {
-  for (const file of files) {
-    outputs.set(path.join(codegenPath, `Generated${file.origin.namespace}.h`), emit(file, cHeader));
-    outputs.set(path.join(codegenPath, `Generated${file.origin.namespace}.c`), emit(file, cSource));
-  }
-  outputs.set(path.join(codegenPath, "GeneratedBindings+Tables.c"), cTables(tables));
-} else {
-  const guards = await readGuards();
-  for (const file of files) {
-    outputs.set(path.join(codegenPath, `Generated${file.origin.namespace}.h`), emit(file, cppHeader));
-    outputs.set(
-      path.join(codegenPath, `Generated${file.origin.namespace}.cpp`),
-      emit(file, file => cppSource(file, guards)),
-    );
-  }
-  outputs.set(path.join(codegenPath, "GeneratedBindings+Tables.h"), cppTables(tables));
-  outputs.set(path.join(codegenPath, "GeneratedBindings+Counts.h"), cppCounts(tables));
-  outputs.set(path.join(codegenPath, "GeneratedBindings+Classes.h"), cppClasses(tables));
+for (const file of files) {
+  outputs.set(path.join(codegenPath, `Generated${file.origin.namespace}.h`), emit(file, cppHeader));
+  outputs.set(path.join(codegenPath, `Generated${file.origin.namespace}.cpp`), emit(file, cppSource));
 }
+outputs.set(path.join(codegenPath, "GeneratedBindings+Tables.h"), cppTables(tables));
+outputs.set(path.join(codegenPath, "GeneratedBindings+Counts.h"), cppCounts(tables));
+outputs.set(path.join(codegenPath, "GeneratedBindings+Classes.h"), cppClasses(tables));
 for (const [crate, crateFiles] of Map.groupBy(files, file => file.origin.crate)) {
-  outputs.set(path.join(codegenPath, `generated_bindgen_${crate}.rs`), rustForCrate(crateFiles, engine));
+  outputs.set(path.join(codegenPath, `generated_bindgen_${crate}.rs`), rustForCrate(crateFiles));
 }
 outputs.set(path.join(typesPath, "Bindgen.d.ts"), dts(allFiles));
 writeOutputs(outputs);

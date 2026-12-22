@@ -28,8 +28,8 @@ use crate::runtime_transpiler_cache::RuntimeTranspilerCache;
 use crate::saved_source_map::SavedSourceMap;
 use crate::webcore::DomContext;
 use crate::{
-    self as jsc, Exception, JSGlobalObject, JSInternalPromise, JSValue, JsCell, JsResult,
-    ResolvedSource, VM, ZigException,
+    self as jsc, Exception, HeldValue, JSGlobalObject, JSInternalPromise, JSValue, JsCell,
+    JsResult, ResolvedSource, VM, ZigException,
 };
 
 pub use crate::process_auto_killer as ProcessAutoKiller;
@@ -1122,12 +1122,12 @@ impl VirtualMachine {
         let mut scope = ContextScope {
             vm: self,
             context,
-            previous: JSValue::ZERO,
-            entered: self.global.get().cast_const(),
+            previous: HeldValue::empty(),
+            entered: HeldValue::empty(),
             previous_entered: self.entered_context.replace(Some(context)),
         };
         if context == self.root_context.id() {
-            scope.previous = self.leave_module_graphs();
+            scope.restore_later(self.leave_module_graphs(), || self.global().to_js_value());
             return scope;
         }
         let entered = (self.graph_contexts.get().get(&context))
@@ -1136,13 +1136,13 @@ impl VirtualMachine {
             .and_then(|it| it.make_current(JsHeap::from_global(self.global())));
         match entered {
             Some(entered) => {
-                scope.previous = entered.previous.map_or(JSValue::ZERO, JsLocal::to_js);
-                scope.entered = entered.realm.to_js().encoded() as *const JSGlobalObject;
+                let previous = entered.previous.map_or(JSValue::ZERO, JsLocal::to_js);
+                scope.restore_later(previous, || entered.realm.to_js());
             }
             None => {
                 scope.context = self.dead_context.id();
                 self.entered_context.set(Some(scope.context));
-                scope.previous = self.leave_module_graphs();
+                scope.restore_later(self.leave_module_graphs(), || self.global().to_js_value());
             }
         }
         scope
@@ -1160,13 +1160,16 @@ impl VirtualMachine {
 
     /// With no script on the stack: while the guard lives nothing is entered, as at the top of the event loop.
     pub(crate) fn leave_entered_contexts(&self) -> ContextScope<'_> {
-        ContextScope {
+        let previous = Bun__ModuleGraph__leaveEnteredContexts(self.global());
+        let scope = ContextScope {
             vm: self,
             context: self.root_context.id(),
-            previous: Bun__ModuleGraph__leaveEnteredContexts(self.global()),
-            entered: self.global.get().cast_const(),
+            previous: HeldValue::empty(),
+            entered: HeldValue::empty(),
             previous_entered: self.entered_context.take(),
-        }
+        };
+        scope.restore_later(previous, || self.global().to_js_value());
+        scope
     }
 
     /// Whether the running script may name by number (a timer id) something `owner`'s script
@@ -7195,15 +7198,21 @@ pub struct ContextScope<'a> {
     vm: &'a VirtualMachine,
     /// The context entered: the dead one's, for a context that is gone.
     context: crate::ContextId,
-    /// The async context to restore; empty when entering changed nothing. (On the stack: kept
-    /// alive by the conservative scan.)
-    previous: JSValue,
-    /// The realm `previous` is restored in: the one that was entered. (On the stack, as `previous`.)
-    entered: *const JSGlobalObject,
+    /// The async context to restore; empty when entering changed nothing.
+    previous: HeldValue,
+    /// The global object of the realm `previous` is restored in: the one that was entered.
+    entered: HeldValue,
     previous_entered: Option<crate::ContextId>,
 }
 
 impl<'a> ContextScope<'a> {
+    fn restore_later(&self, previous: JSValue, realm: impl FnOnce() -> JSValue) {
+        if !previous.is_empty() {
+            self.previous.set(previous);
+            self.entered.set(realm());
+        }
+    }
+
     /// The context this scope entered (the dead one, once that graph's is freed): what native code
     /// that has no `CallFrame` passes to whatever it creates.
     pub fn context(&self) -> &'a crate::ScriptExecutionContext {
@@ -7211,13 +7220,16 @@ impl<'a> ContextScope<'a> {
     }
 }
 
+/// `entered` keeps the global object alive until here. Under quickjs-ng its realm can still be gone.
 impl Drop for ContextScope<'_> {
     fn drop(&mut self) {
         self.vm.entered_context.set(self.previous_entered);
-        if !self.previous.is_empty() {
-            // SAFETY: the realm entered above; it is reachable from this frame until here.
-            let realm = JsHeap::from_global(unsafe { &*self.entered });
-            cpp_DomContext::leave_module_graph(realm, JsLocal::new(realm, self.previous));
+        if !self.previous.is_empty()
+            && let Some(realm) =
+                unsafe { JSGlobalObject::ptr_from_js_value(self.entered.peek()).as_ref() }
+        {
+            let realm = JsHeap::from_global(realm);
+            cpp_DomContext::leave_module_graph(realm, JsLocal::new(realm, self.previous.peek()));
         }
     }
 }
