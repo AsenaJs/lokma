@@ -29,6 +29,13 @@
 //! * `[usize; 0]` → zero-sized, and pointer-aligned so that LLVM can remove checks of a pointer's low tag bits.
 #![no_std]
 
+#[doc(hidden)]
+#[cfg(not(bun_engine_quickjs))]
+pub type TaggedAlignment = usize;
+#[doc(hidden)]
+#[cfg(bun_engine_quickjs)]
+pub type TaggedAlignment = u8;
+
 /// Declare one or more opaque FFI handle types. See the [crate] docs for the
 /// auto-trait / ABI rationale.
 ///
@@ -44,11 +51,14 @@
 /// A `&Foo` implies a live object, so this crate has no safe way to create one from a raw pointer.
 #[macro_export]
 macro_rules! opaque_handle {
-    ($( $(#[$m:meta])* $v:vis struct $name:ident; )+) => {$(
+    ($( $(#[$m:meta])* $v:vis struct $name:ident; )+) => {
+        $crate::opaque_handle! { @aligned as usize, $( $(#[$m])* $v struct $name; )+ }
+    };
+    (@aligned as $alignment:ty, $( $(#[$m:meta])* $v:vis struct $name:ident; )+) => {$(
         $(#[$m])*
         #[repr(C)]
         $v struct $name {
-            _p: ::core::cell::UnsafeCell<[usize; 0]>,
+            _p: ::core::cell::UnsafeCell<[$alignment; 0]>,
             _m: ::core::marker::PhantomData<(*mut u8, ::core::marker::PhantomPinned)>,
         }
         impl $name {
@@ -67,6 +77,15 @@ macro_rules! opaque_handle {
             }
         }
     )+};
+}
+
+/// [`opaque_handle!`] for a JS string or BigInt. Under `cfg(bun_engine_quickjs)` the low bits of its address say what kind of
+/// value it is, so that a reference to it is not aligned.
+#[macro_export]
+macro_rules! tagged_handle {
+    ($($handle:tt)+) => {
+        $crate::opaque_handle! { @aligned as $crate::TaggedAlignment, $($handle)+ }
+    };
 }
 
 /// The owner of a handle, which `$free` releases on drop. `Option<$name>` is a nullable `$handle *`.

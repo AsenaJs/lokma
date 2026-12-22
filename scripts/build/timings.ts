@@ -560,6 +560,7 @@ const ruleLane: Record<RuleName, Lane> = {
   copy_exe: "link and checks",
   dsymutil: "link and checks",
   duplicate_symbols: "link and checks",
+  engine_stubs: "link and checks",
   link: "link and checks",
   link_trimmable: "link and checks",
   shim_verify: "link and checks",

@@ -33,7 +33,7 @@ pub fn check(
     ssl: Option<&mut SSL>,
     hostname: &[u8],
 ) -> Result<(), JSValue> {
-    let _entered = VirtualMachine::get().enter_event_loop_scope();
+    let entered = VirtualMachine::get().enter_event_loop_scope();
     let reason = match verdict(global, callback, ssl, hostname) {
         Ok(None) => return Ok(()),
         Ok(Some(reason)) => reason,
@@ -41,7 +41,7 @@ pub fn check(
     };
     // TLS 1.3 has not sent the client certificate yet.
     socket.release_held_flight();
-    Err(reason)
+    Err(entered.exit_with(reason))
 }
 
 /// `None` approves.

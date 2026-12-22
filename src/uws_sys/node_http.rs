@@ -374,9 +374,10 @@ impl<'a> NodeHttpConnection<'a> {
         let Some(room) = self.reserve_in_cork_buffer(len) else {
             return false;
         };
+        state |= State::HTTP_WROTE_CONTENT_LENGTH_HEADER | State::HTTP_FRAMING_DECIDED;
         self.change_state(
             State::HTTP_BODY_MASK,
-            state | State::HTTP_WROTE_CONTENT_LENGTH_HEADER | State::HTTP_FRAMING_DECIDED,
+            state.difference(State::HTTP_BODY_MASK),
         );
         let mut out = BorrowedBuf::from(room);
         head.write_to(out.unfilled());

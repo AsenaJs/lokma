@@ -11,9 +11,9 @@ use bun_core::{scoped_log, strings};
 use bun_http::Method as HttpMethod;
 use bun_http1::request::{Field, parse_trailers};
 use bun_http1::{AutoFields, DateLine, ResponseHead, Texts};
-use bun_jsc::JsCell;
 use bun_jsc::bindgen::{Callable, JsLocal, JsScope, JsWrapper, StringOrJsBytes};
 use bun_jsc::virtual_machine::ErrorOrigin;
+use bun_jsc::{JsCell, UnrootedValue};
 use bun_ptr::{AsCtxPtr, OptionCellExt as _, RefPtr};
 use bun_uws as uws;
 use bun_uws_sys as uws_sys;
@@ -94,7 +94,7 @@ pub(crate) struct NodeHTTPResponse {
     /// parse would otherwise overwrite it before this request's JS reads it.
     pub(crate) request_trailers: Cell<Vec<u8>>,
     /// The JS wrapper. The server socket roots it for as long as `get_this_value()` returns it.
-    this_value: Cell<JSValue>,
+    this_value: UnrootedValue,
     /// node:http: this request's header section captured at dispatch as
     /// [u32 nameLen][u32 valueLen][name][value]... so req.rawHeaders /
     /// req.headers materialize lazily instead of paying 2N JSStrings + a
@@ -2824,7 +2824,7 @@ impl NodeHTTPResponse {
             pending_ref: Cell::new(None),
             promise: Cell::new(None),
             request_trailers: Cell::new(Vec::new()),
-            this_value: Cell::new(JSValue::ZERO),
+            this_value: UnrootedValue::new(JSValue::ZERO),
             raw_request_headers: Cell::new(raw_request_headers),
             bytes_written: Cell::new(0),
             pending_pinned_write_len: Cell::new(0),

@@ -11,13 +11,16 @@
  */
 
 import type { Dependency } from "../source.ts";
+import { aotSources } from "./aot-sources.ts";
 import { boringssl } from "./boringssl.ts";
 import { highway } from "./highway.ts";
 import { lolhtml } from "./lolhtml.ts";
 import { lsqpack } from "./lsqpack.ts";
 import { lsquic } from "./lsquic.ts";
 import { nodejsHeaders } from "./nodejs-headers.ts";
+import { quickjs } from "./quickjs.ts";
 import { rustArgon2 } from "./rust-argon2.ts";
+import { simdutf } from "./simdutf.ts";
 import { sqlite } from "./sqlite.ts";
 import { tinycc } from "./tinycc.ts";
 import { webkit } from "./webkit.ts";
@@ -30,6 +33,7 @@ import { webkit } from "./webkit.ts";
 export const allDeps: readonly Dependency[] = [
   // Header-only first — no link order concerns.
   nodejsHeaders,
+  aotSources,
 
   highway,
   lolhtml,
@@ -42,10 +46,26 @@ export const allDeps: readonly Dependency[] = [
   // a DirectBuild dep its .o files go straight on the link line so static
   // link order doesn't apply.
   lsquic,
+  simdutf,
+  quickjs,
   // WebKit LAST in link order — WTF/JSC provide symbols that everything
   // above might reference (via JavaScriptCore types in headers).
   webkit,
 ];
 
 // Re-export individuals for direct import when needed.
-export { boringssl, highway, lolhtml, lsqpack, lsquic, nodejsHeaders, rustArgon2, sqlite, tinycc, webkit };
+export {
+  aotSources,
+  boringssl,
+  highway,
+  lolhtml,
+  lsqpack,
+  lsquic,
+  nodejsHeaders,
+  quickjs,
+  rustArgon2,
+  simdutf,
+  sqlite,
+  tinycc,
+  webkit,
+};

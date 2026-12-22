@@ -285,7 +285,6 @@ const nativeFiles = [
   "NodeTLS.cpp",
   "NodeUtilTypesModule.cpp",
   "NodeV8.cpp",
-  "NodeValidator.cpp",
   "Path.cpp",
   "ProcessBindingTTYWrap.cpp",
   "StructuredClone.bind.ts",

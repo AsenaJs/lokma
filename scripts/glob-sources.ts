@@ -125,6 +125,32 @@ const patterns = {
       "packages/bun-usockets/src/*.cpp",
       "packages/bun-usockets/src/crypto/*.cpp",
     ],
+    exclude: ["src/jsc/bindings/stack_bounds.cpp"],
+  },
+  quickjsGlue: {
+    paths: ["src/quickjs/*.{c,h}", "src/quickjs/glue/*.c"],
+  },
+  engineFreeCxx: {
+    paths: [
+      "src/jsc/bindings/CPUFeatures.cpp",
+      "src/jsc/bindings/MimallocOverrideDarwin.cpp",
+      "src/jsc/bindings/OsBinding.cpp",
+      "src/jsc/bindings/bun-spawn.cpp",
+      "src/jsc/bindings/c-bindings.cpp",
+      "src/jsc/bindings/highway_*.cpp",
+      "src/jsc/bindings/image_*.cpp",
+      "src/jsc/bindings/linux_perf_tracing.cpp",
+      "src/jsc/bindings/process_startup.cpp",
+      "src/jsc/bindings/spawn.cpp",
+      "src/jsc/bindings/stack_bounds.cpp",
+      "src/jsc/bindings/workaround-missing-symbols.cpp",
+      "src/jsc/bindings/xxhash3.cpp",
+      "src/simdutf_sys/*.cpp",
+      "src/uws_sys/*.cpp",
+      "packages/bun-usockets/src/*.cpp",
+      "packages/bun-usockets/src/crypto/*.cpp",
+    ],
+    exclude: ["src/jsc/bindings/highway_strings_testing.cpp"],
   },
   /** the native tests of the AoT compiler that ask bun's table of built-ins: compiled like `cxx`, linked into testaot alone */
   aotNativeTests: {

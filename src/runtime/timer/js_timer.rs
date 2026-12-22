@@ -2,7 +2,9 @@
 
 use bun_jsc::Debugger::{self, AsyncCallType::DOMTimer};
 use bun_jsc::virtual_machine::VirtualMachine;
-use bun_jsc::{JSGlobalObject, JSValue, JsThread, ScriptExecutionStatus, ScriptTimer, Strong};
+use bun_jsc::{
+    HeldValue, JSGlobalObject, JSValue, JsThread, ScriptExecutionStatus, ScriptTimer, Strong,
+};
 
 use crate::jsc_hooks::timer_all_of;
 
@@ -113,14 +115,24 @@ pub(super) fn call(
     this: JSValue,
     callback: JSValue,
     arguments: Option<JSValue>,
-    thrown: Option<&mut JSValue>,
+    thrown: Option<&HeldValue>,
 ) -> bool {
     let global = vm.global();
     let arguments = arguments.unwrap_or(JSValue::UNDEFINED);
     if vm.is_inspector_enabled() {
         Debugger::will_dispatch_async_call(global, DOMTimer, id);
     }
-    let threw = Bun__JSTimeout__call(global, this, callback, arguments, thrown);
+    let mut exception = JSValue::ZERO;
+    let threw = Bun__JSTimeout__call(
+        global,
+        this,
+        callback,
+        arguments,
+        thrown.is_some().then_some(&mut exception),
+    );
+    if let Some(thrown) = thrown {
+        thrown.set(exception);
+    }
     if vm.is_inspector_enabled() {
         Debugger::did_dispatch_async_call(global, DOMTimer, id);
     }

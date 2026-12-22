@@ -349,6 +349,8 @@ JSValue lk_new_latin1(JSContext *ctx, const uint8_t *characters, size_t length)
 {
     if (length > JS_STRING_LEN_MAX)
         return JS_ThrowRangeError(ctx, "string too long");
+    if (!length)
+        return js_empty_string(ctx->rt);
     return js_new_string8_len(ctx, (const char *)characters, length);
 }
 

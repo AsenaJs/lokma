@@ -10,6 +10,7 @@ interface Kinds {
   path: string;
   "path?": string | undefined;
   text: string;
+  "text?": string | undefined;
   /** Separated by commas. */
   list: string[];
   "list?": string[];
@@ -56,7 +57,7 @@ export function readOptions<const T extends Record<string, keyof Kinds>>(spec: T
     if (kind === "paths") read[key] = parsed.positionals.map(path => resolve(path));
     else if (kind === "flag") read[key] = value !== undefined;
     else if (kind.startsWith("list")) read[key] = (value ?? "").split(",").filter(item => item !== "");
-    else read[key] = kind === "text" || !value ? value : resolve(value);
+    else read[key] = kind.startsWith("text") || !value ? value : resolve(value);
   }
   return read as { [K in keyof T]: Kinds[T[K]] };
 }

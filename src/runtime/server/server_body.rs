@@ -638,10 +638,11 @@ impl ServePlugins {
         let bunfig_folder_bunstr = bun_string_jsc::create_utf8_for_js(global, bunfig_folder)?;
 
         let result = {
-            let _entered = global.bun_vm().enter_event_loop_scope();
-            jsc::host_fn::from_js_host_call(global, || {
+            let entered = global.bun_vm().enter_event_loop_scope();
+            let result = jsc::host_fn::from_js_host_call(global, || {
                 plugin.load_and_resolve_plugins_for_serve(plugin_js_array, bunfig_folder_bunstr)
-            })?
+            })?;
+            entered.exit_with(result)
         };
         if let ServePluginsState::Pending { plugin: slot, .. } = &mut *self.state.borrow_mut() {
             *slot = Some(plugin);

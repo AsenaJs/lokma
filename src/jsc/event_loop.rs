@@ -16,6 +16,8 @@ use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU64, Ordering};
 
 use bun_core::scoped::{ScopedCell as _, ScopedFlag as _};
 use bun_io as Async;
+#[cfg(bun_engine_quickjs)]
+use bun_ptr::CellExt as _;
 use bun_ptr::VecCellExt as _;
 use bun_uws as uws;
 
@@ -98,6 +100,9 @@ pub struct EventLoop {
     uws_loop: &'static uws::Loop,
 
     entered_event_loop_count: Cell<isize>,
+    /// One of each `enter` that has not been left, the last one last.
+    #[cfg(bun_engine_quickjs)]
+    entered_value_scopes: Cell<Vec<jsc::ValueScope>>,
     /// How many times `tasks` was drained. One uws loop iteration drains it several times, so a
     /// `fetch` can start and finish within one iteration. Atomic because a Worker may read it.
     task_drains: AtomicU64,
@@ -139,6 +144,8 @@ impl EventLoop {
             deferred_tasks: DeferredTaskQueue::DeferredTaskQueue::default(),
             uws_loop,
             entered_event_loop_count: Cell::new(0),
+            #[cfg(bun_engine_quickjs)]
+            entered_value_scopes: Cell::default(),
             task_drains: AtomicU64::new(0),
             concurrent_ref: AtomicI32::new(0),
             awaited_exits: Cell::new(0),
@@ -309,6 +316,16 @@ pub struct EventLoopEnterGuard<'a> {
     loop_: &'a EventLoop,
 }
 
+impl EventLoopEnterGuard<'_> {
+    /// Exits, and returns `value` for the frame outside.
+    #[inline]
+    pub fn exit_with(self, value: JSValue) -> JSValue {
+        let value = jsc::HeldValue::new(value);
+        drop(self);
+        value.get()
+    }
+}
+
 impl Drop for EventLoopEnterGuard<'_> {
     #[inline]
     fn drop(&mut self) {
@@ -321,6 +338,16 @@ impl Drop for EventLoopEnterGuard<'_> {
 #[must_use = "dropping immediately exits the event loop scope"]
 pub struct EventLoopEnterNoCheckpointGuard<'a> {
     loop_: &'a EventLoop,
+}
+
+impl EventLoopEnterNoCheckpointGuard<'_> {
+    /// Exits, and returns `value` for the frame outside.
+    #[inline]
+    pub fn exit_with(self, value: JSValue) -> JSValue {
+        let value = jsc::HeldValue::new(value);
+        drop(self);
+        value.get()
+    }
 }
 
 impl Drop for EventLoopEnterNoCheckpointGuard<'_> {
@@ -362,8 +389,14 @@ impl EventLoop {
     /// afterwards (so that promises run). We must only do that once per task in the
     /// event loop. To make that work, we count enter/exit calls and once that
     /// counter reaches 0, we drain the microtasks.
+    ///
+    /// Each pair is a [`ValueScope`](jsc::ValueScope) too, which the exit closes. What JavaScript returned to the frame
+    /// between them goes out through `exit_with` of the guard.
     #[inline]
     pub fn enter(&self) {
+        #[cfg(bun_engine_quickjs)]
+        self.entered_value_scopes
+            .with_taken(|scopes| scopes.push(jsc::ValueScope::open()));
         let count = self.entered_event_loop_count.get();
         bun_core::scoped_log!(EventLoop, "enter() = {}", count);
         self.entered_event_loop_count.set(count + 1);
@@ -384,6 +417,22 @@ impl EventLoop {
         }
 
         self.entered_event_loop_count.update(|count| count - 1);
+        self.close_value_scope();
+    }
+
+    /// The last thing of an exit: finalizers run at the outermost one, which can enter again.
+    #[inline(always)]
+    fn close_value_scope(&self) {
+        #[cfg(bun_engine_quickjs)]
+        {
+            let (scope, is_outermost) = self
+                .entered_value_scopes
+                .with_taken(|scopes| (scopes.pop(), scopes.is_empty()));
+            match scope {
+                Some(scope) if is_outermost => scope.close_and_finalize(),
+                scope => drop(scope),
+            }
+        }
     }
 
     /// `enter()` now, `exit()` on drop.
@@ -400,6 +449,7 @@ impl EventLoop {
         let count = self.entered_event_loop_count.get() - 1;
         bun_core::scoped_log!(EventLoop, "exit_without_checkpoint() = {}", count);
         self.entered_event_loop_count.set(count);
+        self.close_value_scope();
     }
 
     /// `enter()` now, [`exit_without_checkpoint`](Self::exit_without_checkpoint)
@@ -441,6 +491,7 @@ impl EventLoop {
         // decremented.
         if result.is_ok() {
             self.entered_event_loop_count.update(|count| count - 1);
+            self.close_value_scope();
         }
         result
     }
@@ -623,9 +674,9 @@ impl EventLoop {
         let EnterJs::Entered(_context) = Self::enter_js(context, global_object) else {
             return JSValue::ZERO;
         };
-        let _entered = self.enter_scope();
+        let entered = self.enter_scope();
         match callback.call(global_object, this_value, arguments) {
-            Ok(v) => v,
+            Ok(v) => entered.exit_with(v),
             Err(err) => {
                 let _ = crate::task::report_error_or_terminate(global_object, err);
                 JSValue::ZERO
@@ -1031,6 +1082,7 @@ impl EventLoop {
 
         let mut exception_thrown = false;
         for task in to_run_now.drain(..) {
+            let _scope = jsc::ValueScope::open();
             exception_thrown = __bun_run_immediate_task(task, virtual_machine);
         }
 
@@ -1225,8 +1277,10 @@ impl EventLoop {
             return Err(crate::JsError::Thrown);
         };
         let result = {
-            let _entered = self.enter_scope_without_checkpoint();
-            callback.call(global_object, this_value, arguments)
+            let entered = self.enter_scope_without_checkpoint();
+            callback
+                .call(global_object, this_value, arguments)
+                .map(|value| entered.exit_with(value))
         };
         after_call();
         let result = result?;
@@ -1251,6 +1305,7 @@ impl EventLoop {
     }
 
     pub fn tick_possibly_forever(&self) {
+        let _scope = jsc::ValueScope::open();
         let loop_ = self.uws_loop();
         let vm = self.vm_ref();
 
