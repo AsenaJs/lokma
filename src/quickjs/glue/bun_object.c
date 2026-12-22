@@ -1,3 +1,4 @@
+#include "../plugins.h"
 #include "../realm.h"
 
 #ifdef _WIN32
@@ -593,6 +594,7 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_VALUE("password", BUN_OBJECT_DONT_DELETE, bindgen_PasswordObject_createPassword),
     BUN_FUNCTION("pathToFileURL", BUN_OBJECT_DONT_DELETE, 1, bindgen_DOMURL_jsPathToFileURL),
     BUN_VALUE("peek", BUN_OBJECT_DONT_DELETE, bun_object_peek),
+    BUN_VALUE("plugin", BUN_OBJECT_READ_ONLY, lk_plugin_function),
     BUN_FUNCTION("randomUUIDv7", BUN_OBJECT_DONT_DELETE, 2, bindgen_Crypto_jsRandomUUIDv7),
     BUN_FUNCTION("randomUUIDv5", BUN_OBJECT_DONT_DELETE, 3, bindgen_Crypto_jsRandomUUIDv5),
     BUN_FUNCTION("registerMacro", BUN_OBJECT_HIDDEN, 1, bindgen_BunObjectInternals_jsRegisterMacro),

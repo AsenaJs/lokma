@@ -135,6 +135,16 @@ Promises that native code makes have no resolving functions. While one is pendin
 - `lk_plugins_resolve_statement` tells `onResolve()` whether an `import` statement or `import()` asks. The loader sets it around the resolver.
 - `build.module()` for a loaded name evicts the importers only in `bun test`, as in Bun.
 
+## Module mocks
+
+`glue/module_mock.c` has `mock.module()`, and the functions of `vi` and `jest` that mock modules. A mock is registered with the virtual modules of `glue/plugins.c`, under the key that the loader has for the module.
+
+- A module that is not loaded is made from what the factory returns. A name that the factory left out is `undefined` for the importer, not an error.
+- A module that is loaded is patched in place: the variables behind its exports get new values, `module.exports` is replaced. The mock keeps what it has overwritten. A name that the module does not export cannot be added.
+- The original of a mocked module has the key with `?actual` behind it. A factory that imports or requires its own module gets that one: it runs in an async context that says which mock it belongs to.
+- After a test file, `JSMock__undoModuleMocksOfTestFile` ends its mocks and forgets what has imported them. What is still loading goes as soon as it has loaded.
+- `tests/module_mock.c` runs the real loader, plugins and mocks together, on the files of `tests/module.c`.
+
 ## Tests
 
 ```sh

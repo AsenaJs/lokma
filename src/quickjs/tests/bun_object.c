@@ -10,6 +10,11 @@ void Bun__FetchResponse_finalize(void *context)
 {
 }
 
+LkValue lk_plugin_function(JSContext *context)
+{
+    return lk_own(context, lk_new_host_function(context, "plugin", 1, NULL, false));
+}
+
 static const LkLazyProperty *defined;
 static uint32_t defined_count;
 static bool sql_is_missing;
@@ -162,7 +167,7 @@ static void install(void)
 }
 
 /// The table of src/jsc/bindings/BunObject.cpp as Bun shows it (`e`numerable, `c`onfigurable, `w`ritable), without
-/// what no unit provides: ModuleGraph, JSONL, deepEquals, deepMatch, generateHeapSnapshot, plugin, the
+/// what no unit provides: ModuleGraph, JSONL, deepEquals, deepMatch, generateHeapSnapshot, the
 /// readableStreamTo functions, WebView and secrets.
 static void test_properties_order_and_attributes(void)
 {
@@ -181,7 +186,7 @@ static void test_properties_order_and_attributes(void)
                 "'gzipSync e-w', 'hash e-w', 'indexOfLine e-w', 'inflateSync e-w', 'inspect e-w', 'isMainThread e--',"
                 "'isStandaloneExecutable e--', 'jest --w', 'listen e-w', 'udpSocket e-w', 'main e-w', 'mmap e-w',"
                 "'nanoseconds e-w', 'openInEditor e-w', 'origin ---', 'version_with_sha ---', 'password e-w',"
-                "'pathToFileURL e-w', 'peek e-w', 'randomUUIDv7 e-w', 'randomUUIDv5 e-w', 'registerMacro --w', 'resolve e-w',"
+                "'pathToFileURL e-w', 'peek e-w', 'plugin e--', 'randomUUIDv7 e-w', 'randomUUIDv5 e-w', 'registerMacro --w', 'resolve e-w',"
                 "'resolveSync e-w', 'revision e--', 'semver e--', 'sql e-w', 'postgres e-w', 'SQL e-w', 'serve e-w', 'sha e-w',"
                 "'shrink e-w', 'sliceAnsi e-w', 'sleep e-w', 'sleepSync e-w', 'spawn e-w', 'spawnSync e-w', 'stderr e-w',"
                 "'stdin e-w', 'stdout e-w', 'stringWidth e-w', 'stripANSI e-w', 'wrapAnsi e-w', 'Terminal e-w', 'unsafe e-w',"
