@@ -74,7 +74,7 @@ const BASE = path.join(import.meta.dirname, "../js");
 process.chdir(path.join(BASE, "../.."));
 
 const { moduleList, nativeModuleEnumToId, nativeModuleEnums, requireTransformer, nativeStartIndex } =
-  createInternalModuleRegistry(BASE, { aheadOfTime: !isQuickjs });
+  createInternalModuleRegistry(BASE, { isQuickjs });
 const jsModules = moduleList.slice(0, nativeStartIndex);
 
 const transpiler = new Bun.Transpiler({ loader: "tsx" });

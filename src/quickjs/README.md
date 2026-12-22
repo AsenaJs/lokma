@@ -115,6 +115,25 @@ Generated Rust finds the native part and the fields of an object by their offset
 
 Promises that native code makes have no resolving functions. While one is pending, `true` in its result field says that it was resolved with something that has not settled yet. Read the result only with `JSC__JSPromise__result`, which gives `LK_EMPTY` for a pending promise.
 
+## Web streams
+
+ReadableStream, WritableStream and TransformStream are JavaScript, `src/js/internal/webstreams`. A build with JavaScriptCore leaves these modules out, its streams are C++. `glue/streams.c` has what JavaScript cannot do and what native code asks.
+
+| Module                                | Content                                                                                          |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `shared`                              | Promises, buffers, queues, dictionaries, `createBrand` and `defineInterface`                     |
+| `readable`                            | The stream, the default controller and the default reader. Loads the others when they are needed |
+| `bytes`, `tee`, `pipe`, `iterate`     | Byte streams and BYOB, `tee()`, `pipeTo()`, `for await` and `ReadableStream.from()`              |
+| `writable`, `transform`, `strategies` | The other classes                                                                                |
+| `text`                                | `textStream()` of a body                                                                         |
+| `node`                                | `$webStreamClosedPromise`, `$webStreamControllerError`                                           |
+
+- A public object has an internal part, and the algorithms know only internal parts: `readableBrand.of(value)` gives it, `stream.facade` is the way back and makes the public object at the first use. A stream that no program sees has none.
+- A controller calls an object with `pull` and `cancel` (`SourceAlgorithms`), `write`, `close` and `abort` (`SinkAlgorithms`) or `transform`, `flush` and `cancel` (`TransformAlgorithms`). A new kind of source is a new class with these methods, `createStream` makes a stream of it.
+- A stream that starts at its first use has a `lazySource`. `isLockedWithoutReader` is the lock of native code that reads without a reader. `bodyFacts` are those of Rust.
+- `lk_streams_export(ctx, "internal:webstreams/readable", "readableBrand")` gives C what a module exports.
+
+`bun src/quickjs/tests/streams/run.ts` runs the web platform tests of `test/js/third_party/wpt-streams` in the engine, compares what a program sees of the classes with the bun that runs the script, and runs the tests of `tests/streams/own`.
 ## Plugins of the bundler
 
 `glue/bundler_plugin.c` is the native side of src/js/builtins/BundlerPlugin.ts, for `Bun.build()`, `Bun.serve()` and Bake.

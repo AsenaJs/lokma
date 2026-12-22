@@ -273,9 +273,8 @@ impl WebSocket {
             js::set_handlers(this, heap, handlers.table);
         }
         // Without those of a `Bun.ModuleGraph`: it is the collection of the graph that closes this.
-        let stores = bun_jsc::cpp::Bun__currentAsyncLocalStores(cx.global());
-        if !stores.is_undefined() {
-            js::set_async_context(this, &cx.heap, JsLocal::new(&cx.heap, stores));
+        if let Some(stores) = cx.heap.async_local_stores() {
+            js::set_async_context(this, &cx.heap, stores);
         }
         this
     }
