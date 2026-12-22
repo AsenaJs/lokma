@@ -68,7 +68,7 @@ LkValue bindgen_Sink_getArrayBufferSinkConstructor(JSContext *asked)
 LkValue lk_streams_export(JSContext *asked, const char *module, const char *name)
 {
     loads++;
-    CHECK(!strcmp(module, "internal:webstreams/entry"));
+    CHECK(!strcmp(module, "internal:webstreams/entry") || !strcmp(module, "internal:webstreams/codec"));
     give("entryName", lk_own(asked, JS_NewString(asked, name)));
     return js("if (globalThis.brokenEntry) throw new SyntaxError('broken module'); entry(entryName)");
 }
@@ -242,6 +242,16 @@ static void calls_the_entry(void)
     frame.argc = 0;
     jsFunctionReadableStreamToText(ctx, &frame);
     CHECK(holds("seen.splice(0).join() === 'toText,,'"));
+
+    LkValue (*constructors[])(JSContext *asked) = {
+        getCompressionStreamConstructor, getDecompressionStreamConstructor, getTextEncoderStreamConstructor, getTextDecoderStreamConstructor,
+    };
+    const char *names[] = { "CompressionStream", "DecompressionStream", "TextEncoderStream", "TextDecoderStream" };
+    for (size_t i = 0; i < countof(constructors); i++) {
+        CHECK(constructors[i](ctx) != LK_EMPTY);
+        give("asked", lk_own(ctx, JS_NewString(ctx, names[i])));
+        CHECK(holds("entryName === asked"));
+    }
 
     int before = loads;
     ReadableStream__empty(ctx);
@@ -439,6 +449,52 @@ static void binds_sinks(void)
     CHECK(holds("sinks.failReason(sink) === 'first'"));
 }
 
+static void binds_codecs(void)
+{
+    give("codecs", createCodecBinding(ctx));
+    CHECK(holds("Object.keys(codecs).join() === 'createCoder,step,stepOffThread,release,withoutOpenPair'"));
+    js("var coder = codecs.createCoder(2, false, 3, 7); var more = [false];");
+    CHECK(native_coders == 1 && native_last_level == 7);
+    CHECK(holds("Object.getPrototypeOf(coder) === null"));
+    CHECK(holds("codecs.step(coder, u8(1, 2, 3, 4), false, undefined, more).join() === '1,2,3' && more[0] === true"));
+    CHECK(holds("codecs.step(coder, undefined, false, undefined, more).join() === '4' && more[0] === false"));
+    js("codecs.step(coder, u8(255), false, undefined, more)");
+    CHECK(threw("TypeError") && holds("thrown.message === 'bad data'"));
+    CHECK(holds("var into = { kind: 'sink', doWrite: view => 'wrote ' + view }; codecs.step(coder, u8(5).buffer, true, into, more) === 'wrote 5'"));
+    CHECK(holds("codecs.step(coder, undefined, true, into, more) === undefined"));
+    js("codecs.release(coder)");
+    CHECK(!JS_HasException(ctx) && native_coders == 0);
+    const char *released[] = { "codecs.release(coder)", "codecs.step(coder, u8(1), false, undefined, more)", "codecs.stepOffThread(coder, {}, u8(1), false)", "codecs.release({})" };
+    for (size_t i = 0; i < countof(released); i++) {
+        js(released[i]);
+        CHECK(threw("TypeError"));
+    }
+    js("codecs.createCoder(0, true, Infinity, undefined)");
+    CHECK(native_last_level == -1);
+    js("codecs.createCoder(Symbol(), true, 1, undefined)");
+    CHECK(threw("TypeError"));
+    native_refuses_coders = true;
+    CHECK(js("codecs.createCoder(0, true, 1, undefined)") == LK_UNDEFINED);
+    native_refuses_coders = false;
+
+    js("seen = []; var codec = {}; coder = codecs.createCoder(0, false, 700, undefined); codecs.stepOffThread(coder, codec, u8(1, 2), false)");
+    js("codecs.step(coder, u8(1), false, undefined, more)");
+    CHECK(threw("TypeError"));
+    CHECK(native_run_coder_job(ctx));
+    CHECK(holds("var [name, ...told] = seen.pop(); name === 'codecDelivered' && told[0] === codec && told[1].join() === '1,2' && told[2] === false && told[3] === false && told[4] === undefined"));
+    js("codecs.stepOffThread(coder, codec, undefined, true)");
+    CHECK(native_run_coder_job(ctx) && holds("told = seen.pop(); told[2] === undefined && told[4] === false"));
+    js("codecs.stepOffThread(coder, codec, u8(255), false)");
+    CHECK(native_run_coder_job(ctx) && holds("told = seen.pop(); told[2] === undefined && told[4] === true && told[5].message === 'bad data'"));
+    js("codecs.stepOffThread(coder, codec, new Uint8Array(666), false)");
+    CHECK(native_run_coder_job(ctx) && holds("told = seen.pop(); told[2] === undefined && told[4] === true && told[5].message === 'Out of memory'"));
+    js("codecs.release(coder)");
+    CHECK(!native_run_coder_job(ctx) && !JS_HasException(ctx));
+
+    CHECK(holds("['', 'a', '\\xe4', '\\u20ac', '\\ud83d\\ude00', '\\ude00'].every(text => codecs.withoutOpenPair(text) === text)"));
+    CHECK(holds("codecs.withoutOpenPair('\\ud83d') === '' && codecs.withoutOpenPair('a\\ud83d') === 'a' && codecs.withoutOpenPair('\\ude00\\ud83d') === '\\ude00'"));
+}
+
 static void keeps_the_pipe(void)
 {
     LkValue sink = js("sink = { kind: 'sink', isDetached: false }");
@@ -558,6 +614,7 @@ RUN_TESTS(
     { "writes chunks", writes_chunks },
     { "binds consumers", binds_consumers },
     { "binds sinks", binds_sinks },
+    { "binds codecs", binds_codecs },
     { "keeps the pipe", keeps_the_pipe },
     { "tells the source of a sink", tells_the_source_of_a_sink },
     { "passes on errors", passes_on_errors })

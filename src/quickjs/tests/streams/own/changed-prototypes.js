@@ -18,6 +18,7 @@
     "sink",
     "iterable",
     "entry",
+    "codec",
   ];
   const loaded = Object.fromEntries(modules.map(name => [name, load(`internal:webstreams/${name}`)]));
   const { reached, restore } = changedPrototypes;
