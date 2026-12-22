@@ -42,6 +42,9 @@ bool lk_realm_is_retired(JSContext *ctx);
 /// The caller owns the reference. NULL with an exception.
 JSContext *lk_realm_create_shadow(JSContext *from);
 
+/// Whether `ctx` is the realm that a thread runs its program in: not one of a `ShadowRealm` or of `node:vm`.
+bool lk_realm_is_main(JSContext *ctx);
+
 /// Unit `language`. `globalThis.ShadowRealm` of this realm.
 LkValue lk_shadow_realm_constructor(JSContext *ctx);
 

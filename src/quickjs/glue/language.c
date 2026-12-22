@@ -109,7 +109,8 @@ static JSValue language_replace_exception(JSContext *ctx, const char *message)
 }
 
 /// The pending exception is a value of another realm. It must not reach `ctx`, which gets a `TypeError` with its text.
-/// `evaluate` takes the `message` of any object, a wrapped function only that of an error, and only a primitive one.
+/// `evaluate` takes the `message` of any object, a wrapped function only that of an error, and only a primitive one. To a
+/// wrapped function a symbol and an empty text say nothing.
 static JSValue language_throw_across(JSContext *ctx, bool is_of_evaluate)
 {
     JSValue thrown = JS_GetException(ctx);
@@ -119,8 +120,10 @@ static JSValue language_throw_across(JSContext *ctx, bool is_of_evaluate)
     JSValue message = JS_UNDEFINED;
     bool is_found = false;
     if (!JS_IsObject(thrown)) {
-        message = js_dup(thrown);
-        is_found = true;
+        if (is_of_evaluate || !JS_IsSymbol(thrown)) {
+            message = js_dup(thrown);
+            is_found = true;
+        }
     } else if (!JS_IsProxy(thrown) && (is_of_evaluate || JS_IsError(thrown))) {
         JSPropertyDescriptor descriptor;
         int has_message = JS_GetOwnProperty(ctx, &descriptor, thrown, JS_ATOM_message);
@@ -135,6 +138,10 @@ static JSValue language_throw_across(JSContext *ctx, bool is_of_evaluate)
         }
     }
     JS_FreeValue(ctx, thrown);
+    if (is_found && !is_of_evaluate && JS_IsString(message) && !JS_VALUE_GET_STRING(message)->len) {
+        JS_FreeValue(ctx, message);
+        is_found = false;
+    }
     if (!is_found)
         return JS_ThrowTypeError(ctx, "%s", fallback);
     JSValue text = JS_ToString(ctx, message);
@@ -285,9 +292,11 @@ static JSValue language_call(JSContext *ctx, JSValueConst callee, JSValueConst t
     abort();
 }
 
-/// Compiles code of the realm of a `ShadowRealm`, as an indirect `eval` there. It has the name of the script that `bun -e`
-/// would have next to the entry point, which is what a relative `import()` in it starts from.
-static JSValue language_compile(JSContext *ctx, JSContext *realm, const char *source, size_t length)
+/// Compiles code of the realm of a `ShadowRealm`, as an indirect `eval` there. A relative `import()` in it starts from the
+/// folder of the entry point. Code of the program has the name that `bun -e` gives to its text there, so that no source
+/// map of a file is applied to its positions. The function behind `importValue` has the name of the entry point itself,
+/// which a failed import tells.
+static JSValue language_compile(JSContext *ctx, JSContext *realm, const char *source, size_t length, bool is_of_program)
 {
     LkRuntime *runtime = lk_runtime(ctx);
     size_t mark = lk_scope_open(runtime);
@@ -297,15 +306,20 @@ static JSValue language_compile(JSContext *ctx, JSContext *realm, const char *so
     if (!path)
         JS_FreeValue(ctx, JS_GetException(ctx));
     const char *slash = path ? strrchr(path, '/') : NULL;
-    size_t directory = slash ? (size_t)(slash - path) + 1 : 0;
-    char *name = js_malloc(ctx, directory + sizeof("[eval]"));
+    size_t kept = slash ? (size_t)(slash - path) + 1 : 0;
+    const char *file = "[eval]";
+    if (!is_of_program && slash && slash[1]) {
+        kept = strlen(path);
+        file = "";
+    }
+    char *name = js_malloc(ctx, kept + strlen(file) + 1);
     if (!name) {
         JS_FreeCString(ctx, path);
         return JS_EXCEPTION;
     }
-    if (directory)
-        memcpy(name, path, directory);
-    memcpy(name + directory, "[eval]", sizeof("[eval]"));
+    if (kept)
+        memcpy(name, path, kept);
+    strcpy(name + kept, file);
     JS_FreeCString(ctx, path);
     JSValue program = JS_EvalInternal(realm, realm->global_obj, source, length, name, 1, JS_EVAL_TYPE_INDIRECT | JS_EVAL_FLAG_COMPILE_ONLY, -1);
     js_free(ctx, name);
@@ -344,7 +358,7 @@ static JSValue language_evaluate(JSContext *ctx, JSValueConst this_value, int ar
     const char *source = JS_ToCStringLen(ctx, &length, argv[0]);
     if (!source)
         return JS_EXCEPTION;
-    JSValue program = language_compile(ctx, realm, source, length);
+    JSValue program = language_compile(ctx, realm, source, length, true);
     JS_FreeCString(ctx, source);
     if (JS_IsException(program)) {
         JSValueConst thrown = ctx->rt->current_exception;
@@ -363,7 +377,7 @@ static JSValue language_evaluate(JSContext *ctx, JSValueConst this_value, int ar
 static JSValue language_import(JSContext *ctx, JSContext *realm, JSValueConst specifier)
 {
     static const char source[] = "(specifier) => import(specifier)";
-    JSValue program = language_compile(ctx, realm, source, sizeof(source) - 1);
+    JSValue program = language_compile(ctx, realm, source, sizeof(source) - 1, false);
     if (JS_IsException(program))
         return program;
     JSValue importer = JS_EvalFunction(realm, program);

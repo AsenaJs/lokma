@@ -143,7 +143,8 @@ static void errors_of_wrapped_functions_stay_in_the_realm(void)
     CHECK(holds("ofCall('new Error(\"o\")') === 'TypeError: o' && ofCall('1') === 'TypeError: 1' && ofCall(\"'é☃'\") === 'TypeError: é☃' && ofCall('new AggregateError([], \"agg\")') === 'TypeError: agg'"));
     CHECK(holds("['({ message: \"m\" })', 'new Error()', 'new Proxy(new Error(\"px\"), {})', '(e => (e.message = {}, e))(new Error(\"x\"))', 'Error.prototype', '({})']"
                 ".every(source => ofCall(source) === 'TypeError: Type error')"));
-    CHECK(holds("ofCall('Symbol()').startsWith('TypeError: ')"));
+    CHECK(holds("ofCall('Symbol()') === 'TypeError: Type error' && ofCall(\"''\") === 'TypeError: Type error' && ofCall('new Error(\"\")') === 'TypeError: Type error'"));
+    CHECK(holds("ofCall('(e => (e.message = 0, e))(new Error())') === 'TypeError: 0'"));
     CHECK(holds("realm.evaluate('f => { try { f() } catch (e) { return `${e instanceof TypeError} ${e.message}` } }')(() => { throw new Error('out') }) === 'true out'"));
     CHECK(holds("realm.evaluate('f => { try { f() } catch (e) { return `${e instanceof TypeError} ${e.message}` } }')(() => ({})) === 'true value passing between realms must be callable or primitive'"));
 }

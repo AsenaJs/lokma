@@ -660,6 +660,21 @@ const void *Bun__Bindgen__DomContextNative__createForRealm(JSContext *ctx, uint3
     return &dom_context;
 }
 
+uint32_t Bun__Bindgen__DomContextNative__generateIdentifier(void)
+{
+    return 2;
+}
+
+JSContext *lk_node_vm_create_shadow(JSContext *from)
+{
+    return NULL;
+}
+
+LkValue lk_shadow_realm_constructor(JSContext *ctx)
+{
+    return lk_own(ctx, JS_NewObject(ctx));
+}
+
 uint32_t Bun__Bindgen__DomContextNative__identifier(const void *context)
 {
     CHECK(context == &dom_context);
@@ -1175,6 +1190,9 @@ static void ticks_go_to_the_queue_of_the_thread(void)
     JSContext *derived = lk_context_create(rt, the_vm);
     CHECK(Bun__Process__nextTickQueue(derived) == LK_EMPTY && Bun__Process__object(derived) == js("process"));
     lk_context_destroy(derived);
+    JSContext *shadow = lk_realm_create_shadow(ctx);
+    CHECK(shadow && !lk_realm_is_main(shadow) && lk_realm_is_main(ctx) && Bun__Process__nextTickQueue(shadow) == LK_EMPTY);
+    lk_context_destroy(shadow);
 }
 
 static void built_in_modules(void)

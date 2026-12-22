@@ -1248,6 +1248,12 @@ JSContext *lk_realm_default(JSContext *ctx)
     return vm_realm(ctx)->is_bun ? ctx : vm_runtime(ctx->rt)->realm;
 }
 
+bool lk_realm_is_main(JSContext *ctx)
+{
+    const VmRealm *realm = vm_realm(ctx);
+    return realm->is_bun && !realm->derived_from;
+}
+
 bool lk_realm_is_retired(JSContext *ctx)
 {
     return lk_context(ctx)->is_retired;
