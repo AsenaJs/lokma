@@ -2910,7 +2910,11 @@ static JSValue module_require_esm(JSContext *ctx, ModuleState *state, JSAtom key
 static JSValue module_trace_import(JSContext *ctx, LkValue hook, JSValueConst referrer, JSValueConst specifier)
 {
     LkStringView view;
-    JSValue parent = lk_view(ctx, referrer, &view) && module_is_absolute(&view) ? module_meta_url(ctx, referrer) : JS_UNDEFINED;
+    if (!lk_view(ctx, referrer, &view))
+        return JS_EXCEPTION;
+    bool is_builtin = !view.length || module_is_text(&view, "native") || module_has_prefix(&view, "builtin://")
+        || module_has_prefix(&view, "node:") || module_has_prefix(&view, "bun:") || module_has_prefix(&view, "internal:");
+    JSValue parent = is_builtin ? JS_UNDEFINED : module_meta_url(ctx, referrer);
     if (JS_IsException(parent))
         return parent;
     JSValueConst arguments[] = { parent, specifier };
@@ -2946,14 +2950,17 @@ static void module_dynamic_import(JSContext *ctx, const char *basename, const ch
         error = JS_GetException(ctx);
     if (!entry)
         JS_FreeValue(ctx, resolve);
-    if (!is_loading)
-        JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&error)));
     if (JS_IsFunction(ctx, finish)) {
         JSValue done = JS_Call(ctx, finish, JS_UNDEFINED, 1, vc(&promise));
-        if (JS_IsException(done))
-            JS_FreeValue(ctx, JS_GetException(ctx));
+        if (JS_IsException(done)) {
+            JSValue thrown = JS_GetException(ctx);
+            JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&thrown)));
+            JS_FreeValue(ctx, thrown);
+        }
         JS_FreeValue(ctx, done);
     }
+    if (!is_loading)
+        JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&error)));
     JS_FreeValue(ctx, finish);
     JS_FreeValue(ctx, promise);
     JS_FreeValue(ctx, reject);

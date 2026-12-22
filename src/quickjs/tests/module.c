@@ -1469,6 +1469,28 @@ static void publishes_the_import_call(void)
     load("/app/thrown.js");
     jobs();
     CHECK(holds("log.join() === 'hook'"));
+    diagnostics_hooks[6] = js("parent => { log.push(String(parent)); return () => {} }");
+    has_plugins = true;
+    js("answers = { 'virtual:js': () => ({ contents: \"import('/app/i.js')\", loader: 'js' }) }; plugin = key => answers[key]?.(); log.length = 0");
+    load("virtual:js");
+    CHECK(holds("log.join() === 'file:///virtual:js'"));
+    has_plugins = false;
+    js("answers = plugin = undefined; log.length = 0");
+    static const char *const names[] = { "/app/main.js?x=1", "ns:foo", "rel.js", "", "native", "builtin://node/fs", "node:fs", "bun:sql", "internal:html" };
+    for (size_t i = 0; i < countof(names); i++) {
+        const char *text = "import('/app/i.js')";
+        JSValue done = JS_Eval(ctx, text, strlen(text), names[i], JS_EVAL_TYPE_GLOBAL);
+        CHECK(!JS_IsException(done));
+        JS_FreeValue(ctx, done);
+        jobs();
+    }
+    CHECK(holds("log.join() === 'file:///app/main.js?x=1,file:///ns:foo,file:///rel.js,undefined,undefined,undefined,undefined,undefined,undefined'"));
+    diagnostics_hooks[6] = js("() => () => { throw new RangeError('finish') }");
+    js("log.length = 0");
+    file("/app/finished.js", ESM, "const note = e => log.push(e.name + ' ' + e.message); import('./i.js').then(() => log.push('loaded'), note); import('./missing.js').then(() => log.push('loaded'), note)");
+    load("/app/finished.js");
+    jobs();
+    CHECK(holds("log.join() === 'RangeError finish,RangeError finish'"));
     diagnostics_hooks[6] = LK_EMPTY;
     js("imported = seen = undefined; log.length = 0");
 }
