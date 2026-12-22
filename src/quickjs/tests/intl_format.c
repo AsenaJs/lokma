@@ -166,6 +166,7 @@ static void names_the_time_zone(void)
     CHECK(holds("new Date(0).toString().endsWith(' (Türkiye Standard Time)') && new Date(0).toTimeString().endsWith(' (Türkiye Standard Time)')"));
     CHECK(holds("new Date(-1).toString().endsWith(' (Before)') && Date().endsWith(' (Türkiye Standard Time)')"));
     CHECK(holds("String(new Date(NaN)) === 'Invalid Date' && !new Date(0).toDateString().includes('(') && !new Date(0).toUTCString().includes('(')"));
+    CHECK(holds("[0, -1000, 1e12, 253402300000000].every(ms => Date.parse(new Date(ms).toString()) === ms && new Date(new Date(ms).toString()).getTime() === ms)"));
 }
 
 static void arrays_pass_the_arguments_on(void)
