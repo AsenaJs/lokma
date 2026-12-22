@@ -68,6 +68,8 @@ members = [
   "src/executable",
   "src/exe_format",
   "src/sort",
+  "src/stack",
+  "src/number",
   "src/trim",
   "src/trim/removable_features",
   "src/highway",
@@ -457,6 +459,8 @@ bun_dotenv = { path = "src/dotenv" }
 bun_event_loop = { path = "src/event_loop" }
 bun_exe_format = { path = "src/exe_format" }
 bun_sort = { path = "src/sort" }
+bun_stack = { path = "src/stack" }
+bun_number = { path = "src/number" }
 bun_trim = { path = "src/trim" }
 bun_removable_features = { path = "src/trim/removable_features" }
 bun_highway = { path = "src/highway" }

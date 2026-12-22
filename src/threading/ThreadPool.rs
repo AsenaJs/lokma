@@ -199,12 +199,11 @@ impl AtomicSync {
 
 pub struct ThreadPool {
     /// When `true` (default), each worker calls
-    /// [`Output::Source::configure_named_thread`] on startup, which initializes
-    /// the WTF `StackBounds` thread-local via `Bun__StackCheck__initialize`.
+    /// [`Output::Source::configure_named_thread`] on startup, which reads the
+    /// thread's stack bounds for `StackCheck`.
     /// Pools whose tasks never recurse through `StackCheck` (e.g. the package
     /// manager's network/extract pool, the HTTP client) should clear this so
-    /// their workers use the `_no_js` variant and avoid faulting in the
-    /// otherwise-cold WTF/JSC `.text` pages on paths like `bun install`.
+    /// their workers use the `_no_js` variant.
     ///
     /// Left as a public field (not in [`Config`]) so existing
     /// `Config { max_threads, stack_size }` literals keep compiling; callers
@@ -1398,11 +1397,9 @@ impl Thread {
                 bun_core::zstr!("Bun Pool")
             };
             // Pools whose tasks never consult `StackCheck` (install, HTTP) opt
-            // out via `needs_stack_bounds = false` so we don't pull in
-            // `Bun__StackCheck__initialize` → `WTF::StackBounds` and fault the
-            // JSC `.text` pages on the `bun install` cold path. Bundler/parser
-            // pools leave it `true` (the parser's recursion guard reads the
-            // WTF stack-end this initializes).
+            // out via `needs_stack_bounds = false`. Bundler/parser pools leave
+            // it `true` (the parser's recursion guard reads the stack end this
+            // initializes).
             if thread_pool.get().needs_stack_bounds {
                 Output::Source::configure_named_thread(named);
             } else {

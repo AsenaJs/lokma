@@ -959,20 +959,6 @@ unsafe extern "C" fn Bun__visibleWidthExcludeANSI_utf8IndexAtWidth(
 // ───────────────────────────── the rest ─────────────────────────────
 
 #[unsafe(no_mangle)]
-extern "C" fn Bun__StackCheck__getMaxStack() -> *mut c_void {
-    STACK_LIMIT.with(|limit| core::ptr::without_provenance_mut(limit.get()))
-}
-
-thread_local! {
-    static STACK_LIMIT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-}
-
-/// A pool thread calls this when it starts, near the top of its stack.
-#[unsafe(no_mangle)]
-extern "C" fn Bun__StackCheck__initialize() {
-    set_stack_size(bun_threading::thread_pool::DEFAULT_THREAD_STACK_SIZE as usize - (256 << 10));
-}
-#[unsafe(no_mangle)]
 extern "C" fn WTF__numberOfProcessorCores() -> c_int {
     std::thread::available_parallelism().map_or(4, |n| n.get() as c_int)
 }
@@ -981,10 +967,9 @@ extern "C" fn Bun__ramSize() -> usize {
     8 << 30
 }
 
-/// Sets the current thread's approximate remaining stack. Without this call, recursion is unbounded.
+/// Sets the current thread's approximate remaining stack.
 pub fn set_stack_size(remaining: usize) {
-    let probe = 0u8;
-    STACK_LIMIT.with(|limit| limit.set((&raw const probe).addr().saturating_sub(remaining)));
+    bun_stack::limit_to(remaining);
 }
 
 #[unsafe(no_mangle)]
@@ -1093,119 +1078,4 @@ extern "C" fn highway_deflate_end_of_run(_: *const u8, at: usize) -> usize {
 #[linkage = "weak"]
 extern "C" fn highway_deflate_write() -> usize {
     usize::MAX
-}
-
-/// Returns the mantissa digits of `text`, starting at the first nonzero digit.
-fn mantissa_digits(text: &[u8]) -> impl Iterator<Item = u8> {
-    let end = bun_core::strings::index_of_char_usize(text, b'e').unwrap_or(text.len());
-    let digits = text[..end].iter().copied().filter(u8::is_ascii_digit);
-    digits.skip_while(|&digit| digit == b'0')
-}
-
-/// ECMA-262 `Number::toString` picks, of two shortest forms equally close to `number`, the one whose
-/// last digit is even. `text` is `number` as Rust formats it, and Rust picks the upper one.
-fn round_tie_to_even(text: &mut [u8], number: f64) {
-    use std::io::Write;
-    let end = bun_core::strings::index_of_char_usize(text, b'e').unwrap_or(text.len());
-    let Some(last) = end.checked_sub(1) else {
-        return;
-    };
-    if !text[last].is_ascii_digit() || text[last].is_multiple_of(2) {
-        return;
-    }
-    text[last] -= 1;
-    let written = core::str::from_utf8(text).ok();
-    let lower: Option<f64> = written.and_then(|s| s.parse().ok());
-    // In a tie, the exact value, which has at most 767 digits, is the lower form followed by a 5.
-    let mut exact: Vec<u8> = Vec::new();
-    if lower == Some(number) {
-        let _ = write!(exact, "{number:.766e}");
-    }
-    let is_tie = {
-        let mut rest = mantissa_digits(&exact);
-        let mut halfway = mantissa_digits(text).chain(*b"5");
-        halfway.all(|digit| rest.next() == Some(digit)) && rest.all(|digit| digit == b'0')
-    };
-    if !is_tie {
-        text[last] += 1;
-    }
-}
-
-/// Writes `String(number)` the way `WTF::numberToString` does.
-#[unsafe(no_mangle)]
-extern "C" fn WTF__dtoa(buf: &mut [u8; 124], number: f64) -> usize {
-    use std::io::Write;
-    let mut text = Vec::new();
-    if number.is_nan() {
-        text.extend_from_slice(b"NaN");
-    } else if number.is_infinite() {
-        text.extend_from_slice(if number > 0.0 {
-            b"Infinity"
-        } else {
-            b"-Infinity"
-        });
-    } else if number == 0.0 {
-        text.push(b'0');
-    } else if number.abs() >= 1e21 || number.abs() < 1e-6 {
-        let _ = write!(text, "{number:e}");
-        round_tie_to_even(&mut text, number);
-        if let Some(e) = bun_core::strings::index_of_char_usize(&text, b'e')
-            && text.get(e + 1) != Some(&b'-')
-        {
-            text.insert(e + 1, b'+');
-        }
-    } else {
-        let _ = write!(text, "{number}");
-        round_tie_to_even(&mut text, number);
-    }
-    buf[..text.len()].copy_from_slice(&text);
-    text.len()
-}
-
-/// Parses the longest prefix of `p` that is a decimal number, like `WTF::parseDouble`.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn WTF__parseDouble(p: *const u8, len: usize, counted: *mut usize) -> f64 {
-    // SAFETY: the caller passes a slice, as a pointer and a length.
-    let text = unsafe { bytes(p, len) };
-    let mut end = 0;
-    let digits = |from: usize| {
-        from + text[from..]
-            .iter()
-            .take_while(|c| c.is_ascii_digit())
-            .count()
-    };
-    if matches!(text.first(), Some(b'+' | b'-')) {
-        end = 1;
-    }
-    let int_end = digits(end);
-    let mut has_digits = int_end > end;
-    end = int_end;
-    if text.get(end) == Some(&b'.') {
-        let fraction_end = digits(end + 1);
-        if fraction_end > end + 1 || has_digits {
-            has_digits |= fraction_end > end + 1;
-            end = fraction_end;
-        }
-    }
-    if !has_digits {
-        // SAFETY: the caller passes a valid pointer for the count.
-        unsafe { *counted = 0 };
-        return 0.0;
-    }
-    if matches!(text.get(end), Some(b'e' | b'E')) {
-        let mut at = end + 1;
-        if matches!(text.get(at), Some(b'+' | b'-')) {
-            at += 1;
-        }
-        let exponent_end = digits(at.min(text.len()));
-        if exponent_end > at {
-            end = exponent_end;
-        }
-    }
-    // SAFETY: the caller passes a valid pointer for the count.
-    unsafe { *counted = end };
-    core::str::from_utf8(&text[..end])
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0.0)
 }
