@@ -347,13 +347,13 @@ fn one_row_is_bounded() {
     assert_eq!(wrapped_len(&wide(32768), 70000, soft), Some(32768));
     assert_eq!(wrapped_len(&wide(32769), 70000, soft), None);
 
-    let mut escapes = b"\x1b[31m".repeat(14000);
-    escapes.extend_from_slice(&[b'a'; 11]);
-    assert_eq!(wrapped_len(&escapes, 10, options(true, true)), None);
+    let hard = options(true, true);
+    let escapes = utf16(&format!("{}{}", "\x1b[31m".repeat(6600), "a".repeat(11)));
+    assert_eq!(wrapped_len(&escapes, 10, hard), None);
 
-    let mut folded = b"a".repeat(2 * 65534);
-    folded.extend_from_slice(b"\x1b[39m");
-    assert_eq!(wrapped_len(&folded, 65534, options(true, true)), None);
+    let folded = |row: usize| utf16(&format!("{}\x1b[39m", "a".repeat(2 * row)));
+    assert_eq!(wrapped_len(&folded(32763), 32763, hard), Some(65532));
+    assert_eq!(wrapped_len(&folded(32764), 32764, hard), None);
 }
 
 fn slice_len<T: Unit>(text: &[T], end: f64) -> Option<usize> {
