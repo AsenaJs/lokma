@@ -370,9 +370,72 @@ JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length)
     return JS_MKPTR(JS_TAG_STRING, string);
 }
 
+size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units)
+{
+    size_t count = 0;
+    size_t at = 0;
+    while (at < length) {
+        uint32_t point = bytes[at++];
+        if (point >= 0x80) {
+            int needed = 0;
+            uint8_t low = 0x80;
+            uint8_t high = 0xbf;
+            if (point >= 0xc2 && point <= 0xdf) {
+                needed = 1;
+                point &= 0x1f;
+            } else if (point >= 0xe0 && point <= 0xef) {
+                needed = 2;
+                low = point == 0xe0 ? 0xa0 : 0x80;
+                high = point == 0xed ? 0x9f : 0xbf;
+                point &= 0x0f;
+            } else if (point >= 0xf0 && point <= 0xf4) {
+                needed = 3;
+                low = point == 0xf0 ? 0x90 : 0x80;
+                high = point == 0xf4 ? 0x8f : 0xbf;
+                point &= 0x07;
+            } else {
+                point = 0xfffd;
+            }
+            for (; needed; needed--) {
+                if (at == length || bytes[at] < low || bytes[at] > high) {
+                    point = 0xfffd;
+                    break;
+                }
+                point = point << 6 | (bytes[at++] & 0x3f);
+                low = 0x80;
+                high = 0xbf;
+            }
+        }
+        if (point > 0xffff) {
+            if (units) {
+                units[count] = get_hi_surrogate(point);
+                units[count + 1] = get_lo_surrogate(point);
+            }
+            count += 2;
+        } else {
+            if (units)
+                units[count] = point;
+            count++;
+        }
+    }
+    return count;
+}
+
 JSValue lk_new_utf8(JSContext *ctx, const char *bytes, size_t length)
 {
-    return JS_NewStringLen(ctx, bytes, length);
+    size_t ascii = 0;
+    while (ascii < length && !(bytes[ascii] & 0x80))
+        ascii++;
+    if (ascii == length)
+        return length ? lk_new_latin1(ctx, (const uint8_t *)bytes, length) : js_empty_string(ctx->rt);
+    size_t count = lk_utf8_decode((const uint8_t *)bytes, length, NULL);
+    uint16_t *units = js_malloc(ctx, count * 2);
+    if (!units)
+        return JS_EXCEPTION;
+    lk_utf8_decode((const uint8_t *)bytes, length, units);
+    JSValue string = lk_new_utf16(ctx, units, count);
+    js_free(ctx, units);
+    return string;
 }
 
 bool lk_view(JSContext *ctx, JSValueConst v, LkStringView *view)

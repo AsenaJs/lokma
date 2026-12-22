@@ -311,6 +311,7 @@ void lk_instance_set_slot(LkRuntime *runtime, LkInstance *instance, uint32_t ind
 
 JSValue lk_new_latin1(JSContext *ctx, const uint8_t *characters, size_t length);
 JSValue lk_new_utf16(JSContext *ctx, const uint16_t *characters, size_t length);
+size_t lk_utf8_decode(const uint8_t *bytes, size_t length, uint16_t *units);
 JSValue lk_new_utf8(JSContext *ctx, const char *bytes, size_t length);
 bool lk_view(JSContext *ctx, JSValueConst v, LkStringView *view);
 
