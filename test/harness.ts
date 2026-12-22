@@ -13,7 +13,7 @@ import { execSync } from "child_process";
 import { readdir, writeFile } from "fs/promises";
 import fs, { closeSync, openSync } from "node:fs";
 import os from "node:os";
-import { delimiter, dirname, isAbsolute, join, sep } from "path";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "path";
 import { locksEnvironment } from "./aot/hardened";
 import { ownTemporaryFolder } from "./aot/harness/temporary-folders";
 import { temporaryFolderThatInstalls } from "./aot/harness/without-installing-packages";
@@ -187,9 +187,13 @@ if (isDebug && !locksEnvironment) {
   bunEnv.BUN_DEBUG_NO_DUMP = "1";
 }
 
+/** The binary under test, when a stock Bun drives the tests. */
+const lokmaExe = process.env.LOKMA_EXE ? resolve(process.env.LOKMA_EXE) : undefined;
+
 export function bunExe() {
-  if (isWindows) return process.execPath.replaceAll("\\", "/");
-  return process.execPath;
+  const executable = lokmaExe ?? process.execPath;
+  if (isWindows) return executable.replaceAll("\\", "/");
+  return executable;
 }
 
 /**
