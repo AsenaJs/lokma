@@ -393,7 +393,7 @@ JSValue lk_module_require_map(JSContext *ctx)
     return JS_NewString(ctx, "require map");
 }
 
-LkValue lk_process_binding_constants(JSContext *ctx)
+LkValue ProcessBindingConstants__create(JSContext *ctx)
 {
     return lk_own(ctx, JS_NewString(ctx, "constants"));
 }

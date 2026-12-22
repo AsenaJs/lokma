@@ -91,7 +91,7 @@ bool publishConsoleCall(JSContext *ctx, uint32_t *type, uint32_t level, const Lk
 
 LkValue createBunObject(JSContext *ctx);
 LkValue createProcessObject(JSContext *ctx);
-LkValue lk_process_binding_constants(JSContext *ctx);
+LkValue ProcessBindingConstants__create(JSContext *ctx);
 LkValue CryptoObject__create(JSContext *ctx);
 LkValue createSubtleCrypto(JSContext *ctx);
 LkValue createJSDOMFileConstructor(JSContext *ctx);
@@ -2023,7 +2023,7 @@ static bool vm_define_natives(JSContext *ctx)
 #define O(name, flags, which) { #name, LK_LAZY_OBJECT, JS_PROP_ENUMERABLE, 0, .object = which },
 #define C(name, flags) V(name, flags, get##name##Constructor)
         VM_GLOBALS(F, F, V, V, O, C)
-        V(processBindingConstants, 0, lk_process_binding_constants)
+        V(processBindingConstants, 0, ProcessBindingConstants__create)
         V(requireMap, 0, vm_require_map)
 #undef F
 #undef V

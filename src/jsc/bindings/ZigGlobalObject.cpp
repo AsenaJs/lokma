@@ -164,7 +164,6 @@
 #include "napi.h"
 #include "NodeDiagnosticsChannel.h"
 #include "NodeVM.h"
-#include "ProcessBindingConstants.h"
 #include "ProcessBindingTTYWrap.h"
 #include "streams/BunStreamConsumers.h"
 #include "streams/WebStreamsInternals.h"
@@ -570,6 +569,7 @@ static void setDefaultGlobalObject(JSC::VM& vm, Zig::GlobalObject* globalObject)
 
 // Declare the native functions for LazyProperty initializers
 extern "C" JSC::EncodedJSValue Bun__ProcessBinding__create(JSC::JSGlobalObject*, uint8_t);
+extern "C" JSC::EncodedJSValue ProcessBindingConstants__create(JSC::JSGlobalObject*);
 extern "C" JSC::EncodedJSValue BunObject__createBunStdin(JSC::JSGlobalObject*);
 extern "C" JSC::EncodedJSValue BunObject__createBunStderr(JSC::JSGlobalObject*);
 extern "C" JSC::EncodedJSValue BunObject__createBunStdout(JSC::JSGlobalObject*);
@@ -3111,10 +3111,7 @@ void GlobalObject::finishCreation(VM& vm)
              BUN_END_REMOVABLE_ENTRY_POINT
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_processBindingConstants), [](const LazyProperty<JSGlobalObject, JSObject>::Initializer& init) {
-             init.set(
-                 ProcessBindingConstants::create(
-                     init.vm,
-                     ProcessBindingConstants::createStructure(init.vm, init.owner)));
+             init.set(JSC::JSValue::decode(ProcessBindingConstants__create(init.owner)).getObject());
          } },
         { OBJECT_OFFSETOF(GlobalObject, m_processBindingFs), [](const LazyProperty<JSGlobalObject, JSObject>::Initializer& init) {
              BUN_BEGIN_REMOVABLE_ENTRY_POINT(ProcessBinding, Abort, void)
