@@ -100,13 +100,14 @@ Generated Rust finds the native part and the fields of an object by their offset
 
 - The engine hands every new error and every throw to `error_on_backtrace`. It keeps the functions and positions. `stack`, `line`, `column` and `sourceURL` are own properties that are computed when one of them is read, as with JavaScriptCore.
 - An exception that Rust takes is a cell, as `JSC::Exception` is: the thrown value and the frames of the throw. A program must never see the cell. `lk_exception_value` gives the value, and gives any other value back as it is.
-- The termination is one error object that `catch` and `finally` do not see. `JSC__VM__notifyNeedTermination` may be called on any thread. The interrupt handler of the engine belongs to it: who needs the handler for a while puts the previous one back.
+- The termination is one error object that `catch` and `finally` do not see. `JSC__VM__notifyNeedTermination` may be called on any thread. When the script itself asks through a native function (`process.exit()` in a worker), it ends as soon as that function returns. The interrupt handler of the engine belongs to it: who needs the handler for a while puts the previous one back.
 - C code makes an error with a code through `lk_error_with_code`.
 
 ## Jobs, rejections and async context
 
 `glue/promise.c` owns them, `glue/promise.h` is what other units call.
 
+- `Atomics.waitAsync` (`glue/atomics.c`): the wait stays with the runtime that asked. The thread that notifies posts it to the event loop of that runtime with `Bun__queueJSCDeferredWorkTaskConcurrently`, and promises are settled only there. A wait does not keep the event loop alive.
 - `lk_promise_install` connects the rejection tracker. Whoever makes the runtime calls it once, before any script.
 - `lk_run_jobs` empties the job queue. An error that escapes a job is reported and the next job runs. It returns `false` when an exception is still pending, which is the termination. `lk_run_jobs_function` is the same for JavaScript: the `drain` argument of `initializeNextTickQueue`.
 - `JSC__JSGlobalObject__drainMicrotasks` is a whole checkpoint: scheduled ticks, jobs, and the ticks that the jobs scheduled.
@@ -241,7 +242,7 @@ bun src/quickjs/tests/builtins/run.ts     # compiles every module of src/js, run
 
 ## Changing the engine
 
-A change is one patch in `patches/`, made against the original files, with a test that fails without it. `engine/` is always the original plus all patches in order.
+A change is one patch in `patches/`, made against the original files, with a test that fails without it. `engine/` is always the original plus all patches in order. A patch adds nothing to `quickjs-atom.h`: the bytecode of `Iterator.zip` and the other functions that come compiled refers to atoms by number. A function of a table can have a plain string for its name.
 
 | Patch | Why |
 |---|---|
@@ -263,3 +264,5 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0015-for-await-close.patch` | A `for await` loop whose body throws waits for `return()` of the iterator before the error goes on, so `finally` of an async generator has run by then. The result of the call was dropped, and if it rejected, that was reported as unhandled. An iterator whose `next()` failed is not closed. One without `Symbol.asyncIterator` is closed when a value of it rejects |
 | `0016-refused-writes.patch` | A refused assignment, definition or deletion has the message of JavaScriptCore: `Attempted to assign to readonly property.` Programs and Node's tests compare it |
 | `0017-error-texts.patch` | Errors of the engine say what they say in Bun: `Cannot convert a symbol to a string`, `Attempted to assign to readonly property.`, `Array.prototype.map callback must be a function`. Bun's tests and other programs compare them. Texts that quote the source (`evaluating 'a.b'`) are still those of quickjs-ng |
+| `0018-module-completion.patch` | A module that is compiled with `JS_EVAL_FLAG_COMPLETION` keeps the value of its last statement, as a script does. `bun -p` prints it |
+| `0019-atomics-wait-async.patch` | `Atomics.waitAsync` asks the host (`JS_SetAtomicsWaitAsync`), and `Atomics.notify` can wake a waiter that is no blocked thread. `glue/atomics.c` does the rest |

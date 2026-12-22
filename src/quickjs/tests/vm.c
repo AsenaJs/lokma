@@ -285,6 +285,10 @@ JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message
     return error;
 }
 
+void lk_atomics_install(JSRuntime *runtime)
+{
+}
+
 void lk_error_install(JSContext *ctx)
 {
     note("error;");
@@ -1081,6 +1085,9 @@ static LkValue is_entered(JSContext *ctx, LkCallFrame *frame)
 static void the_engine_knows_whether_script_runs(void)
 {
     CHECK(!JSC__VM__isEntered(rt) && !JSC__VM__executionForbidden(rt));
+    lk_forbid_execution(rt);
+    CHECK(JSC__VM__executionForbidden(rt));
+    vm_runtime(rt)->forbids_execution = false;
     give("isEntered", lk_own(ctx, lk_new_host_function(ctx, "isEntered", 0, is_entered, false)));
     CHECK(holds("isEntered()"));
     js("delete globalThis.isEntered; var ran = false; Promise.resolve().then(() => ran = true)");

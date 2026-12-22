@@ -67,6 +67,7 @@ LK_JS_CALL void Bun__ConsoleObject__takeHeapSnapshot(JSContext *ctx);
 void JSC__VM__notifyNeedTermination(JSRuntime *rt);
 JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message);
 void lk_error_install(JSContext *ctx);
+void lk_atomics_install(JSRuntime *rt);
 
 bool json_install(JSContext *ctx);
 
@@ -1154,6 +1155,12 @@ void JSC__VM__drainMicrotasks(JSRuntime *rt)
     lk_run_jobs(rt);
 }
 
+/// No script of this thread runs from now on.
+void lk_forbid_execution(JSRuntime *rt)
+{
+    vm_runtime(rt)->forbids_execution = true;
+}
+
 bool JSC__VM__executionForbidden(JSRuntime *rt)
 {
     return vm_runtime(rt)->forbids_execution;
@@ -2184,6 +2191,7 @@ JSContext *Zig__GlobalObject__create(int32_t context_id, bool mini_mode, bool ev
     lk_measure_stack(rt);
     JS_SetCanBlock(rt, true);
     lk_promise_install(rt);
+    lk_atomics_install(rt);
     return vm_create_realm(rt, context_id == VM_CONTEXT_OF_MACROS || context_id > 1 ? context_id : 1);
 }
 
@@ -2253,7 +2261,7 @@ void Zig__GlobalObject__forbidExecution(JSContext *ctx)
     lk_module_clear(ctx);
     if (JS_HasException(ctx))
         JS_FreeValue(ctx, JS_GetException(ctx));
-    vm_runtime(ctx->rt)->forbids_execution = true;
+    lk_forbid_execution(ctx->rt);
     JSC__VM__notifyNeedTermination(ctx->rt);
 }
 

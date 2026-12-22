@@ -1585,10 +1585,16 @@ LkValue JSC__VM__terminationException(JSRuntime *rt)
     return lk_own_runtime(lk_runtime_of(rt), js_dup(error_runtime(rt)->termination_cell));
 }
 
-/// Other threads call this one.
+/// Other threads call this one. A script that asks for its own end does not get to its next statement: with the counters
+/// at zero, `lk_call_native` looks for an interrupt when the function that asked returns.
 void JSC__VM__notifyNeedTermination(JSRuntime *rt)
 {
     atomic_store_explicit(&error_runtime(rt)->trap, true, memory_order_release);
+    if (!lk_thread_runtime || lk_thread_runtime->rt != rt)
+        return;
+    struct list_head *element;
+    list_for_each(element, &rt->context_list)
+        list_entry(element, JSContext, link)->interrupt_counter = 0;
 }
 
 void JSC__JSGlobalObject__throwTerminationException(JSContext *ctx)

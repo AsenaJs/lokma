@@ -746,6 +746,10 @@ bool publishConsoleCall(JSContext *ctx, uint32_t *type, uint32_t level, const Lk
     return false;
 }
 
+void lk_atomics_install(JSRuntime *runtime)
+{
+}
+
 void lk_error_install(JSContext *ctx)
 {
 }

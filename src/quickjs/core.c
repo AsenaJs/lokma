@@ -198,6 +198,10 @@ static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValu
     runtime->depth--;
     if (arguments != inline_arguments)
         js_free(realm, arguments);
+    if (unlikely(realm->interrupt_counter <= 0) && __js_poll_interrupts(realm)) {
+        JS_FreeValue(realm, result);
+        return JS_EXCEPTION;
+    }
     return result;
 }
 
