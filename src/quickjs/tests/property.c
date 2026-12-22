@@ -994,6 +994,29 @@ static void has_no_compiled_objects(void)
     CHECK(!JS_HasException(ctx));
 }
 
+static void lists_names_that_are_no_index(void)
+{
+    give("nonIndex", lk_own(ctx, lk_new_host_function(ctx, "getOwnNonIndexProperties", 2, jsFunctionGetOwnNonIndexProperties, false)));
+    js("globalThis.all = 0; globalThis.onlyEnumerable = 2; globalThis.skipStrings = 8; globalThis.skipSymbols = 16; globalThis.mark = Symbol('mark')");
+    js("globalThis.list = Object.assign([1, 2, 3], { a: 1, [mark]: 2 })");
+    CHECK(holds("nonIndex(list, onlyEnumerable).length === 2 && nonIndex(list, onlyEnumerable)[0] === 'a' && nonIndex(list, onlyEnumerable)[1] === mark"));
+    CHECK(holds("nonIndex(list, all)[0] === 'length' && nonIndex(list, all).length === 3"));
+    CHECK(holds("nonIndex(list, onlyEnumerable | skipSymbols).join() === 'a'"));
+    CHECK(holds("nonIndex(list, skipStrings).length === 1 && nonIndex(list, skipStrings)[0] === mark"));
+    CHECK(holds("nonIndex(list, skipStrings | skipSymbols).length === 0"));
+    CHECK(holds("nonIndex(Object.assign(new Uint8Array(4), { b: 1 }), onlyEnumerable).join() === 'b'"));
+    CHECK(holds("nonIndex({ 7: 1, c: 1, '08': 1, '-1': 1 }, onlyEnumerable).join() === 'c,08,-1'"));
+    CHECK(holds("nonIndex('text', onlyEnumerable).length === 0 && nonIndex('text', all).join() === 'length'"));
+    CHECK(holds("nonIndex(new Proxy([5], { ownKeys: () => ['0', 'length', 'd'], getOwnPropertyDescriptor: (t, k) => k === 'length' ? Reflect.getOwnPropertyDescriptor(t, k)"
+                " : { value: 1, enumerable: true, configurable: true } }), onlyEnumerable).join() === 'd'"));
+    js("nonIndex(null, all)");
+    CHECK(threw("TypeError"));
+    js("nonIndex(new Proxy({}, { ownKeys() { throw new RangeError('keys') } }), all)");
+    CHECK(threw("RangeError"));
+    js("nonIndex({}, { valueOf() { throw new RangeError('filter') } })");
+    CHECK(threw("RangeError"));
+}
+
 int main(void)
 {
     atexit(test_no_atom_is_left);
@@ -1005,6 +1028,7 @@ int main(void)
         { "iterates without running code", iterates_without_running_code },
         { "iterates a throwing getter", iterates_a_throwing_getter },
         { "lists names", lists_names },
+        { "lists names that are no index", lists_names_that_are_no_index },
         { "lists enumerable keys of both kinds and reads them", lists_enumerable_keys_of_both_kinds_and_reads_them },
     { "forgets names that nobody holds", forgets_names_that_nobody_holds },
         { "reads properties", reads_properties },

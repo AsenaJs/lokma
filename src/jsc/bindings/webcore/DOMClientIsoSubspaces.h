@@ -41,11 +41,9 @@ public:
     GCClient::IsoSubspace* m_clientSubspaceForNodeVMSyntheticModule { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSCommonJSModule { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSCommonJSExtensions { nullptr };
-    GCClient::IsoSubspace* m_clientSubspaceForJSMockImplementation { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSModuleMock { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSMockFunction { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForAsyncContextFrame { nullptr };
-    GCClient::IsoSubspace* m_clientSubspaceForMockWithImplementationCleanupData { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForProcessObject { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForInternalModuleRegistry { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForErrorCodeCache { nullptr };
@@ -55,7 +53,6 @@ public:
     GCClient::IsoSubspace* m_clientSubspaceForJSDiffieHellman { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSDiffieHellmanGroup { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForJSECDH { nullptr };
-    GCClient::IsoSubspace* m_clientSubspaceForTTYWrapObject { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForHandleScopeImpl { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForStrongRootBlock { nullptr };
     GCClient::IsoSubspace* m_clientSubspaceForNapiTypeTag { nullptr };

@@ -13,6 +13,12 @@ LkValue lk_builtin_function(JSContext *ctx, const char *name);
 LkValue lk_private_symbol(JSRuntime *rt, unsigned name);
 /// `ctx`, or the realm that has the classes of Bun if `ctx` is one that `node:vm` made: a unit `vm` export.
 JSContext *lk_realm_default(JSContext *ctx);
+/// A pending promise: a unit `promise` export.
+LkValue JSC__JSPromise__create(JSContext *ctx);
+/// The context of the script that runs, a `WebCore::DomContext` in Rust: a unit `vm` export.
+const void *Bun__Bindgen__DomContextNative__current(JSContext *ctx);
+bool Bun__Bindgen__DomContextNative__isStopped(const void *context);
+bool Bun__Bindgen__DomContextNative__isJSExecutionForbidden(const void *context);
 
 #if defined(USE_BUN_MIMALLOC) && USE_BUN_MIMALLOC
 void *mi_realloc(void *memory, size_t size);
@@ -1529,6 +1535,17 @@ LkValue bindgen_reject_if_thrown(JSContext *ctx, LkValue result)
     return lk_own(ctx, promise);
 }
 
+LkValue bindgen_reject_unless_stopped(JSContext *ctx, LkValue result)
+{
+    if (!JS_HasException(ctx) || JS_IsUncatchableError(ctx->rt->current_exception))
+        return result;
+    const void *context = Bun__Bindgen__DomContextNative__current(ctx);
+    if (!context || !(Bun__Bindgen__DomContextNative__isStopped(context) || Bun__Bindgen__DomContextNative__isJSExecutionForbidden(context)))
+        return bindgen_reject_if_thrown(ctx, result);
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    return JSC__JSPromise__create(ctx);
+}
+
 const BindgenClass *bindgen_class_of(LkValue v)
 {
     JSObject *object = bindgen_object(v);
@@ -1999,7 +2016,8 @@ static bool bindgen_fill_prototype(JSContext *ctx, const BindgenClass *type, JSV
     if (type->prototype_base == BINDGEN_BASE_ERROR && !is_web_idl
         && !bindgen_define_text(ctx, prototype, JS_ATOM_name, type->name, JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE))
         return false;
-    if (!bindgen_define_text(ctx, prototype, JS_ATOM_Symbol_toStringTag, type->class_name, JS_PROP_CONFIGURABLE))
+    if (!(type->flags & BINDGEN_INHERITS_TO_STRING_TAG)
+        && !bindgen_define_text(ctx, prototype, JS_ATOM_Symbol_toStringTag, type->class_name, JS_PROP_CONFIGURABLE))
         return false;
     return is_web_idl || !has_constructor || bindgen_define_constructor_property(ctx, prototype, constructor);
 }
@@ -2019,6 +2037,8 @@ static BindgenRealmClass *bindgen_realm_class(JSContext *realm, const BindgenCla
     made->prototype = JS_NewObjectProto(realm, bindgen_prototype_base(realm, type));
     if (JS_IsException(made->prototype))
         abort();
+    if (type->flags & BINDGEN_IMMUTABLE_PROTOTYPE)
+        JS_VALUE_GET_OBJ(made->prototype)->has_immutable_prototype = true;
     if (type->flags & BINDGEN_HAS_CONSTRUCTOR) {
         made->constructor = bindgen_new_constructor(realm, type, made->prototype);
         if (JS_IsException(made->constructor))

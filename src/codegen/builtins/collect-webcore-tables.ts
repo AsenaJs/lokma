@@ -526,7 +526,6 @@ export const tablesReadByNobody: readonly string[] = [
   "JSDatabaseSyncPrototypeTableValues", // sqlite/NodeSqlite.cpp
   "JSHashPrototypeTableValues", // node/crypto/JSHash.cpp
   "JSHmacPrototypeTableValues", // node/crypto/JSHmac.cpp
-  "JSMockFunctionPrototypeTableValues", // JSMockFunction.cpp
   "JSModuleGraphPrototypeTableValues", // ModuleGraph.cpp
   "JSNodeSqliteSessionPrototypeTableValues", // sqlite/NodeSqlite.cpp
   "JSNodeSqliteTagStorePrototypeTableValues", // sqlite/NodeSqlite.cpp
@@ -540,7 +539,6 @@ export const tablesReadByNobody: readonly string[] = [
   "NodeVMModulePrototypeTableValues", // NodeVMModule.cpp
   "RequireFunctionPrototypeValues", // JSCommonJSModule.cpp
   "RequireResolveFunctionPrototypeValues", // JSCommonJSModule.cpp
-  "TTYWrapPrototypeValues", // ProcessBindingTTYWrap.cpp
 ];
 
 function checkEveryTableIsRead(

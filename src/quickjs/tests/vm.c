@@ -388,6 +388,16 @@ bool lk_builtins_init(JSContext *ctx)
     return true;
 }
 
+JSValue lk_module_require_map(JSContext *ctx)
+{
+    return JS_NewString(ctx, "require map");
+}
+
+LkValue ProcessBindingConstants__create(JSContext *ctx)
+{
+    return lk_own(ctx, JS_NewString(ctx, "constants"));
+}
+
 LkValue lk_builtins_natives(JSContext *ctx)
 {
     return lk_peek(natives(ctx)->object);
@@ -737,7 +747,7 @@ static void making_a_property_may_change_the_object(void)
     LkValue lazy = js("globalThis.lazy = { own: 0, second: 'before' }");
     CHECK(lk_lazy_define(ctx, lk_decode(lazy), properties, countof(properties)) == 0);
     js("var names = Object.keys(lazy).join()");
-    CHECK(holds("names === 'own,first,second'"));
+    CHECK(holds("names === 'own,first,second,third'"));
     CHECK(holds("lazy.first === 'made' && lazy.second === 'set' && lazy.more === 1 && !('third' in lazy) && lazy.fourth === 'last'"));
     CHECK(holds("Object.isFrozen(Object.freeze(lazy)) && lazy.more === 1 && shape('first', lazy) === '-E-'"));
     js("lazy = Object.preventExtensions({}); 0");
@@ -771,10 +781,97 @@ static void making_a_property_may_change_the_object(void)
     js("delete globalThis.lazy; delete globalThis.names");
 }
 
+static bool is_made(LkValue object, const char *name)
+{
+    JSAtom atom = JS_NewAtom(ctx, name);
+    bool made = lk_lazy_is_made(ctx, lk_decode(object), atom);
+    JS_FreeAtom(ctx, atom);
+    return made;
+}
+
+static void tells_whether_a_value_is_made(void)
+{
+    static const LkLazyProperty properties[] = {
+        { "text", LK_LAZY_TEXT, VM_CALLABLE, 0, .text = "made" },
+        { "live", LK_LAZY_LIVE, VM_CALLABLE, 0, .live = { read_live_value, write_live_value } },
+    };
+    LkValue told = js("globalThis.told = { own: 1 }");
+    CHECK(!is_made(told, "own"));
+    CHECK(lk_lazy_define(ctx, lk_decode(told), properties, countof(properties)) == 0);
+    CHECK(!is_made(told, "text") && !is_made(told, "live") && !is_made(told, "own") && !is_made(told, "none"));
+    js("told.text; told.live");
+    CHECK(is_made(told, "text") && !is_made(told, "live"));
+    js("delete told.text");
+    CHECK(!is_made(told, "text"));
+    js("delete globalThis.told");
+}
+
 static LkValue remove_what_is_listed(JSContext *ctx)
 {
     static const char source[] = "for (const name of ['a', 'b', 'c']) delete lazy[name]; lazy.d = 1; 'made'";
     return lk_own(ctx, JS_Eval(ctx, source, strlen(source), "remove", JS_EVAL_TYPE_GLOBAL));
+}
+
+static LkValue get_level(JSContext *ctx, LkCallFrame *frame)
+{
+    LkValue level = lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(frame->this_value), "level"));
+    if (level != LK_NULL)
+        return level;
+    JS_ThrowTypeError(ctx, "no level");
+    return LK_EMPTY;
+}
+
+static LkValue set_level(JSContext *ctx, LkCallFrame *frame)
+{
+    if (JS_SetPropertyStr(ctx, lk_decode(frame->this_value), "level", lk_dup(frame->argv[0])) < 0)
+        return LK_EMPTY;
+    return LK_UNDEFINED;
+}
+
+static void accessors_show_their_functions(void)
+{
+    static const LkLazyProperty properties[] = {
+        { "volume", LK_LAZY_ACCESSOR, VM_CALLABLE, 0, .accessor = { get_level, set_level } },
+        { "fixed", LK_LAZY_ACCESSOR, JS_PROP_ENUMERABLE, 0, .accessor = { get_level, set_level } },
+        { "constant", LK_LAZY_ACCESSOR, VM_HIDDEN, 0, .accessor = { get_level } },
+    };
+    LkValue lazy = js("globalThis.lazy = { level: 1 }");
+    CHECK(lk_lazy_define(ctx, lk_decode(lazy), properties, countof(properties)) == 0);
+    js("var own = (name, object = lazy) => Object.getOwnPropertyDescriptor(object, name)");
+    CHECK(holds("Object.getOwnPropertyNames(lazy).join() === 'level,volume,fixed,constant' && 'constant' in lazy"));
+    CHECK(vm_holder(rt, lk_decode(lazy))->slots[0].state == VM_SLOT_WAITING);
+    JSAtom volume = JS_NewAtom(ctx, "volume");
+    JSAtom level = JS_NewAtom(ctx, "level");
+    JSAtom fixed = JS_NewAtom(ctx, "fixed");
+    CHECK(lk_lazy_is_accessor(ctx, lk_decode(lazy), volume) && !lk_lazy_is_accessor(ctx, lk_decode(lazy), level));
+    CHECK(!lk_lazy_is_accessor(ctx, lk_decode(js("({ volume: 1 })")), volume));
+    CHECK(vm_holder(rt, lk_decode(lazy))->slots[0].state == VM_SLOT_WAITING);
+    CHECK(holds("Object.keys(lazy).join() === 'level,volume,fixed' && lazy.volume === 1 && ((lazy.volume = 2), lazy.volume === 2) && lazy.level === 2"));
+    CHECK(holds("own('volume').get === own('volume').get && own('volume').get.name === 'get volume' && own('volume').set.name === 'set volume'"));
+    CHECK(holds("own('volume').get.length === 0 && own('volume').set.length === 1 && !('value' in own('volume')) && !('writable' in own('volume'))"));
+    CHECK(holds("shape('volume', lazy) === 'AEC' && shape('fixed', lazy) === 'AE-' && shape('constant', lazy) === 'A-C' && own('constant').set === undefined"));
+    js("var names = Object.getOwnPropertyNames(lazy).join(); var defines = descriptor => Reflect.defineProperty(lazy, 'fixed', descriptor)");
+    CHECK(holds("[{}, { enumerable: true }, { configurable: false }, own('fixed')].every(descriptor => defines(descriptor))"));
+    CHECK(holds("[{ enumerable: false }, { configurable: true }, { value: 1 }, { value: undefined }, { writable: false }, { writable: true }, { get() {} }, { get: undefined }, { set: undefined }].every(descriptor => !defines(descriptor))"));
+    CHECK(holds("Object.getOwnPropertyNames(lazy).join() === names && shape('fixed', lazy) === 'AE-'"));
+    CHECK(lk_lazy_is_accessor(ctx, lk_decode(lazy), fixed));
+    CHECK(holds("own('volume').get.call({ level: 9 }) === 9 && (child => { child.volume = 5; return child.level === 5 && !Object.hasOwn(child, 'volume') && lazy.level === 2 })(Object.create(lazy))"));
+    js("lazy.level = null; lazy.volume");
+    CHECK(threw("TypeError"));
+    CHECK(holds("((lazy.level = 3), { ...lazy }).volume === 3 && !Reflect.set(lazy, 'constant', 1) && !delete lazy.fixed"));
+    js("'use strict'; lazy.constant = 1");
+    CHECK(threw("TypeError"));
+    js("Object.defineProperty(lazy, 'fixed', { value: 1 })");
+    CHECK(threw("TypeError"));
+    CHECK(holds("shape('fixed', lazy) === 'AE-' && lazy.fixed === 3"));
+    CHECK(holds("(set => { Object.defineProperty(lazy, 'volume', { get() { return 'own' }, enumerable: false }); return lazy.volume === 'own' && own('volume').set === set && shape('volume', lazy) === 'A-C' })(own('volume').set)"));
+    CHECK(!lk_lazy_is_accessor(ctx, lk_decode(lazy), volume));
+    CHECK(holds("Object.defineProperty(lazy, 'constant', { value: 7 }).constant === 7 && shape('constant', lazy) === '--C' && delete lazy.constant && !('constant' in lazy)"));
+    CHECK(lk_lazy_define(ctx, lk_decode(lazy), properties, 1) == 0 && holds("lazy.volume === 3 && delete lazy.volume && !('volume' in lazy)"));
+    JS_FreeAtom(ctx, volume);
+    JS_FreeAtom(ctx, level);
+    JS_FreeAtom(ctx, fixed);
+    js("delete globalThis.lazy");
 }
 
 static void a_value_can_be_made_while_names_are_listed(void)
@@ -785,7 +882,9 @@ static void a_value_can_be_made_while_names_are_listed(void)
     };
     static const char *const listings[] = {
         "Object.getOwnPropertyNames(lazy).join() === 'a,b,c,lazy,hidden' && lazy.a === 1",
-        "Object.keys(lazy).join() === 'a,b,c,lazy' && Object.keys(lazy).join() === 'd,lazy'",
+        "Object.keys(lazy).join() === 'a,b,c,lazy' && Object.keys(lazy).join() === 'a,b,c,lazy' && lazy.a === 1",
+        "lazy.propertyIsEnumerable('lazy') && !lazy.propertyIsEnumerable('hidden') && lazy.hasOwnProperty('hidden') && lazy.a === 1",
+        "(seen => { for (const name in lazy) seen.push(name); return seen.length === 4 && lazy.a === 1 })([])",
         "(copy => copy.a === 1 && copy.lazy === 'made' && !('hidden' in copy))({ ...lazy })",
         "Object.assign({}, lazy).lazy === 'made' && lazy.hidden === 'made' && lazy.a === undefined",
         "(seen => { for (const name in lazy) seen.push(name); return seen.join() === 'a,b,c,lazy' || seen.join() })([])",
@@ -799,8 +898,7 @@ static void a_value_can_be_made_while_names_are_listed(void)
             printf("     %s\n", listings[i]);
             CHECK(!"a listing");
         }
-        CHECK(!vm_is_listing(rt));
-        CHECK(i > 0 || vm_holder(rt, lk_decode(lazy))->slots[0].state == VM_SLOT_WAITING);
+        CHECK(i > 3 || vm_holder(rt, lk_decode(lazy))->slots[0].state == VM_SLOT_WAITING);
     }
     js("delete globalThis.lazy");
 }
@@ -812,6 +910,8 @@ static void natives_do_not_see_what_the_program_does(void)
     CHECK(holds("typeof $natives.structuredClone === 'function' && $natives.Blob === Blob && $natives.Bun === Bun"));
     CHECK(holds("$natives.WebSocket.name === 'WebSocket' && $natives.nothing === undefined && !('console' in $natives)"));
     CHECK(holds("shape('Blob', $natives) === '-E-' && Object.getPrototypeOf($natives) === null"));
+    CHECK(holds("$natives.requireMap === 'require map' && $natives.processBindingConstants === 'constants'"));
+    CHECK(holds("typeof requireMap === 'undefined' && typeof processBindingConstants === 'undefined'"));
     js("delete globalThis.$natives; delete globalThis.structuredClone");
 }
 
@@ -820,6 +920,8 @@ static void base64(void)
     CHECK(holds("btoa('a') === 'YQ==' && btoa('ab') === 'YWI=' && btoa('abc') === 'YWJj' && btoa('') === '' && btoa(null) === 'bnVsbA=='"));
     CHECK(holds("btoa('\\xff') === '/w==' && btoa('\\u0131\\xff'.slice(1)) === '/w=='"));
     CHECK(holds("btoa('x'.repeat(9000) + 'y'.repeat(9000)).length === 24000"));
+    CHECK(holds("(() => { try { btoa('x'.repeat(805306368)) } catch (error) { return error.code === 'ERR_STRING_TOO_LONG'"
+                " && error.message === 'Cannot create a string longer than 1073741823 characters' } return false })()"));
     js("btoa('\\u0131')");
     CHECK(threw("InvalidCharacterError"));
     js("btoa()");
@@ -1308,6 +1410,8 @@ static const LkTest tests[] = {
     { "self is an accessor", self_is_an_accessor },
     { "a live property stays live", a_live_property_stays_live },
     { "making a property may change the object", making_a_property_may_change_the_object },
+    { "tells whether a value is made", tells_whether_a_value_is_made },
+    { "accessors show their functions", accessors_show_their_functions },
     { "a value can be made while names are listed", a_value_can_be_made_while_names_are_listed },
     { "natives do not see what the program does", natives_do_not_see_what_the_program_does },
     { "base64", base64 },

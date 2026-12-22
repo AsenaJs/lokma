@@ -828,7 +828,7 @@ const nativeCalls = [
         calls: environmentObjectMade(listedWithValues),
       },
       // vi.stubEnv stores into the object. Whoever sees it has read one of the names above.
-      { file: inBindings("ViUtils.cpp"), caller: "processEnv", onBehalfOf: ["process.env"] },
+      { file: inBindings("JSMockFunction.cpp"), caller: "processEnv", onBehalfOf: ["process.env"] },
     ],
   }),
 ];
@@ -873,7 +873,7 @@ export default b.declarations(
       callsFunctions: whenAskedForMore.flatMap(when => functions.map(called => ({ ...called, when }))),
     }),
   ),
-  // getWindowSize of the functions that node:tty has from ProcessBindingTTYWrap.cpp: what native-bindings.builtins.ts says of it.
+  // getWindowSize of the functions that node:tty has from node_tty.rs: what native-bindings.builtins.ts says of it.
   b.hostFunction(readsWindowSizeCell, "BunProcess.cpp", "Process_functionInternalGetWindowSize", {
     args: { fd: b.any, size: b.any },
     returns: b.bool,

@@ -8,7 +8,6 @@ import assert from "node:assert";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createHashTables } from "../../../codegen/create-hash-table.ts";
-import errors from "../../../jsc/bindings/ErrorCode.ts";
 
 const output = path.resolve(process.argv[2]!);
 const root = path.resolve(import.meta.dir, "../../../..");
@@ -44,15 +43,19 @@ const generator = Bun.spawnSync({
 });
 if (generator.exitCode !== 0) process.exit(1);
 
+const thunks = readFileSync(path.join(output, "generated_bindgen_test.rs"), "utf8");
+const assertThunkCalls = (thunk: string, callee: string) => {
+  const [body = ""] = thunks.match(new RegExp(`^( *)pub fn ${thunk}\\(.*\\n[\\s\\S]*?^\\1\\}`, "m")) ?? [];
+  assert(body.includes(`${callee}(`), `the Rust thunk ${thunk} does not call ${callee}`);
+};
+assertThunkCalls("Bun__Bindgen__KeyClass__call", "<crate::blob::Key>::doubled");
+assertThunkCalls("Bun__Bindgen__TestTriangleClass__construct", "<crate::bindgen_test::TestShape>::triangle");
+
 const internals = readFileSync(path.join(root, "src/js/internal-for-testing.ts"), "utf8");
 const bindings = [...internals.matchAll(/(\w+): \$bindgen\(\s*"bindgen_test\.bind\.ts",\s*"(\w+)",?\s*\)/g)];
 writeFileSync(
   path.join(output, "bindings.h"),
   bindings.map(([, name, member]) => `BINDING(${name}, js2native_bindgen_bindgen_test_${member})\n`).join(""),
-);
-writeFileSync(
-  path.join(output, "codes.h"),
-  errors.map(([code, type, name]) => `CODE("${code}", "${type.name}", "${name ?? type.name}")\n`).join(""),
 );
 
 const table = `@begin everyKindOfRow
@@ -60,10 +63,11 @@ const table = `@begin everyKindOfRow
   builtin     JSBuiltin                                                        Function|Builtin 0
   Counter     Bun::Bindgen::Generated::BindgenTest::getTestCounterConstructor  DontEnum|PropertyCallback
   seven       7                                                                ReadOnly|DontDelete|ConstantInteger
+  level       jsLevel                                                          DontDelete|CustomAccessor
+  depth       jsLevel                                                          ReadOnly|CustomAccessor
+  width       Bun::Bindgen::Generated::Table::jsWidth                          DontDelete|CustomAccessor
 @end`;
 writeFileSync(path.join(output, "table.h"), createHashTables(table, process.platform, "quickjs"));
-const accessor = "@begin anAccessor\n  level  jsLevel  CustomAccessor\n@end";
-assert.throws(() => createHashTables(accessor, process.platform, "quickjs"), /level is an accessor, which no lazy property makes/);
 
 /** The functions of Rust that the C of `web` calls, but for those that web.h has. */
 const written = readFileSync(path.join(import.meta.dir, "web.h"), "utf8");

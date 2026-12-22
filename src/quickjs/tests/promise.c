@@ -10,8 +10,16 @@ static bool stopped;
 static bool forbidden;
 static int retained_handles;
 static int taken_terminations;
+static int forgotten_files;
+static bool ticks_waited;
 static int handle;
 static void (*during_rejection)(void);
+
+void lk_module_forget_file_context(JSContext *asked)
+{
+    forgotten_files++;
+    ticks_waited = promise_has_ticks(asked);
+}
 
 const void *Bun__VmHandle__retain(void *bun_vm)
 {
@@ -756,6 +764,19 @@ static void a_checkpoint_under_script_keeps_the_context(void)
     CHECK(noted("J"));
 }
 
+static void a_checkpoint_forgets_the_context_of_the_last_file(void)
+{
+    int before = forgotten_files;
+    js("nextTick(() => { checkpoint(); note('tick') }); queueMicrotask(() => { checkpoint(); note('job') })");
+    CHECK(forgotten_files == before);
+    drain();
+    CHECK(forgotten_files == before + 1 && ticks_waited);
+    CHECK(noted("job tick"));
+    CHECK(holds("checkpoint() === 0") && forgotten_files == before + 1);
+    lk_drop_async_context_at_event_loop(ctx);
+    CHECK(forgotten_files == before + 1);
+}
+
 static void a_stopped_vm_runs_nothing(void)
 {
     js("queueMicrotask(() => note('ran'))");
@@ -906,6 +927,27 @@ static void graph_entered(JSContext *realm, LkValue async_context)
     entered_contexts++;
 }
 
+static bool graph_takes_exception(JSContext *realm, LkValue error)
+{
+    return error == LK_TRUE;
+}
+
+static bool graph_takes_rejection(JSContext *realm, LkValue reason, LkValue owner)
+{
+    return reason == LK_TRUE && owner == LK_FALSE;
+}
+
+static void no_error_belongs_to_a_graph_that_nobody_made(void)
+{
+    CHECK(!Bun__ModuleGraph__handleUncaughtException(ctx, LK_TRUE));
+    CHECK(!Bun__ModuleGraph__handleUnhandledRejection(ctx, LK_TRUE, LK_FALSE));
+    CHECK(Bun__ModuleGraph__rejecting(ctx) == LK_NULL);
+    js("setContext('kept')");
+    CHECK(Bun__ModuleGraph__leaveEnteredContexts(ctx) == LK_EMPTY && !JS_HasException(ctx));
+    CHECK(holds("getContext() === 'kept'"));
+    js("setContext(undefined)");
+}
+
 static void asks_the_module_graph(void)
 {
     static const LkModuleGraphHooks hooks = {
@@ -915,8 +957,18 @@ static void asks_the_module_graph(void)
         .context_at_event_loop = graph_at_event_loop,
         .is_stopped = graph_stopped,
         .entered = graph_entered,
+        .handle_uncaught_exception = graph_takes_exception,
+        .handle_unhandled_rejection = graph_takes_rejection,
     };
     lk_promise_set_module_graph_hooks(rt, &hooks);
+    CHECK(Bun__ModuleGraph__handleUncaughtException(ctx, LK_TRUE) && !Bun__ModuleGraph__handleUncaughtException(ctx, LK_NULL));
+    CHECK(Bun__ModuleGraph__handleUnhandledRejection(ctx, LK_TRUE, LK_FALSE) && !Bun__ModuleGraph__handleUnhandledRejection(ctx, LK_TRUE, LK_NULL));
+    give("owner", Bun__ModuleGraph__rejecting(ctx));
+    CHECK(holds("owner === 'owner'"));
+    js("setContext('inside')");
+    give("entered", Bun__ModuleGraph__leaveEnteredContexts(ctx));
+    CHECK(holds("entered === 'loop' && getContext() === undefined") && entered_contexts == 1);
+    entered_contexts = 0;
     LkValue callback = js("(() => { note(getContext()); return 1 })");
     CHECK(AsyncContextFrame__withGraphContextIfNeeded(ctx, callback) == callback);
     graph = js("'graph'");
@@ -1032,11 +1084,13 @@ RUN_TESTS({ "set up", set_up },
     { "ticks of a new queue run after the job", ticks_of_a_new_queue_run_after_the_job },
     { "a checkpoint waits for an exception", a_checkpoint_waits_for_an_exception },
     { "a checkpoint under script keeps the context", a_checkpoint_under_script_keeps_the_context },
+    { "a checkpoint forgets the context of the last file", a_checkpoint_forgets_the_context_of_the_last_file },
     { "a stopped vm runs nothing", a_stopped_vm_runs_nothing },
     { "frames carry the context", frames_carry_the_context },
     { "an unwrapped callback is owned", an_unwrapped_callback_is_owned },
     { "enters and leaves", enters_and_leaves },
     { "await keeps the context", await_keeps_the_context },
     { "asks the module graph", asks_the_module_graph },
+    { "no error belongs to a graph that nobody made", no_error_belongs_to_a_graph_that_nobody_made },
     { "runs and deletes tasks", runs_and_deletes_tasks },
     { "what is left at exit is let go", what_is_left_at_exit_is_let_go })

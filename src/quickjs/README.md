@@ -49,7 +49,7 @@ A property whose maker throws is reported and `undefined` from then on, as with 
 - UTF-8 and copied bytes for an argument live in the pool, until the call returns.
 - `ignoresAssignment` shows a setter in the property descriptor. The engine has no accessor without a setter that takes an assignment in silence.
 
-`src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table. It refuses a table with a row that no lazy property makes, such as a constructor or a `CustomAccessor`: 5 of the 10 tables convert.
+`src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table. It refuses a table with a row that no lazy property makes, such as a constructor: 5 of the 7 tables convert.
 
 ## Bun's own modules
 
@@ -132,13 +132,30 @@ ReadableStream, WritableStream and TransformStream are JavaScript, `src/js/inter
 | `writable`, `transform`, `strategies` | The other classes                                                                                |
 | `text`                                | `textStream()` of a body                                                                         |
 | `node`                                | `$webStreamClosedPromise`, `$webStreamControllerError`                                           |
+| `native`                              | Streams over the sources of Rust: a Blob, a file or a pipe, the bytes of a body                  |
+| `direct`, `iterable`                  | `type: "direct"`, and the direct stream that a body makes of an async iterable                   |
+| `consumers`                           | `text()`, `json()`, `bytes()`, `blob()` and `Bun.readableStreamTo*`                              |
+| `sink`                                | The pump from a stream into a sink of Rust, and direct streams that write to one                 |
+| `codec`                               | CompressionStream, DecompressionStream, TextEncoderStream, TextDecoderStream                     |
+| `entry`                               | The functions that `glue/streams_bun.c` calls                                                    |
 
 - A public object has an internal part, and the algorithms know only internal parts: `readableBrand.of(value)` gives it, `stream.facade` is the way back and makes the public object at the first use. A stream that no program sees has none.
 - A controller calls an object with `pull` and `cancel` (`SourceAlgorithms`), `write`, `close` and `abort` (`SinkAlgorithms`) or `transform`, `flush` and `cancel` (`TransformAlgorithms`). A new kind of source is a new class with these methods, `createStream` makes a stream of it.
-- A stream that starts at its first use has a `lazySource`. `isLockedWithoutReader` is the lock of native code that reads without a reader. `bodyFacts` are those of Rust.
+- A stream that starts at its first use has a `lazySource`. `isLockedWithoutReader` is the lock of native code that reads without a reader. `bodyFacts` are those of Rust. A stream that fails drops it: the consumers of a direct stream that failed before anyone read it reject with its error, the stock bun leaves them pending.
 - `lk_streams_export(ctx, "internal:webstreams/readable", "readableBrand")` gives C what a module exports.
 
-`bun src/quickjs/tests/streams/run.ts` runs the web platform tests of `test/js/third_party/wpt-streams` in the engine, compares what a program sees of the classes with the bun that runs the script, and runs the tests of `tests/streams/own`.
+Bun's layer is `glue/streams_bun.c` and the modules from `native` on.
+
+- Rust asks often whether a value is a stream, is disturbed or locked, and which source it has. C answers by reading the fields of the internal part, no script runs and nothing can throw. It finds the internal part by the private name that `readable.ts` hands over when it is loaded, and the fields by their names: `STREAMS_BUN_NAMES` has to follow a change in `Readable`.
+- What changes a stream is a call of `entry.ts`.
+- `stream.native` is the source of Rust, `stream.lazySource` the same object until it is started. While it is unstarted, `text()` and the others call the source itself: no reader, no chunk, no controller.
+- `stream.taker` tells who has a stream for good: a body that was consumed, or a `Readable` of node:stream.
+- A sink of Rust has its pump or its direct source in the field `source`. `onReady` and `onClose` go there.
+- A chunk of a compressor can take many steps, each with no more output than the highWaterMark. Its write stays pending until the reader, or the sink of Rust that takes the output directly, has asked for the last one. Chunks over 128 KB run on another thread.
+- `STREAMS_BUN_FIELD` counts the fields of a generated class as `internalFields` in the `.bind.ts` lists them.
+
+`bun src/quickjs/tests/streams/run.ts` runs the web platform tests of `test/js/third_party/wpt-streams` in the engine, compares what a program sees of the classes, the consumers and the direct streams with the bun that runs the script, and runs the tests of `tests/streams/own`. The sources and sinks of Rust are objects of JavaScript there (`tests/streams/native.h`).
+
 ## Plugins of the bundler
 
 `glue/bundler_plugin.c` is the native side of src/js/builtins/BundlerPlugin.ts, for `Bun.build()`, `Bun.serve()` and Bake.
@@ -190,6 +207,23 @@ The engine writes to an ordinary property without asking the class of the object
 - A module of `vm.Module` is taken out of the list that the engine keeps for each realm, and belongs to an object. So it goes when its importers, its namespace and its code are gone. `import.meta` is found by the name of the module, which therefore ends with `\x01` and a number. `error_file_of` cuts that off.
 - A `timeout` and `breakOnSigint` replace the interrupt handler for the run and ask the one before. The engine asks after some thousand steps, never in the middle of a native wait.
 - The hooks for `import()`, `eval` and promises are set when `node:vm` is loaded.
+## Module mocks
+
+`glue/module_mock.c` has `mock.module()`, and the functions of `vi` and `jest` that mock modules. A mock is registered with the virtual modules of `glue/plugins.c`, under the key that the loader has for the module.
+
+- A module that is not loaded is made from what the factory returns. A name that the factory left out is `undefined` for the importer, not an error, also through `export *` and `export { name } from`. The mock and its namespace do not get the name: while the importer is linked, its request points at a second module that only has the names that were left out.
+- A module that is loaded is patched in place: the variables behind its exports get new values, `module.exports` is replaced. The mock keeps what it has overwritten. A name that a real module does not export cannot be added.
+- Under `bun test` an `export * as name` gets one variable that every importer shares, set when its module is linked: that is what a mock can write to. Otherwise the engine gives each importer a variable of its own.
+- A module whose body waits at a top-level await is patched at once and again when the body has ended, which assigns over the patch. `mock.module()` returns a promise for that.
+- The `module.exports` of a CommonJS module that stands for a mock, a file in `__mocks__` or the original, is what `require()` gets, as it is.
+- A hoisted factory that fails because it reads a variable of its file without a value gets a note about hoisting in the message.
+- A module that was made from a mock takes the names of a later mock: new ones are added to it and to its namespace, and those that the later mock lacks become `undefined`. Their keys stay in `Object.keys`.
+- `require()` of a Jest mock reads no getter. The view that an import gets of it, with the value itself as `default`, is made when the first import or patch needs it. That `default` is a key of the namespace.
+- The original of a mocked module has the key with `?actual` behind it. A factory that imports or requires its own module gets that one, in `bun test` and outside of it: it runs in an async context that says which mock it belongs to. What it has imported and links to the original for that reason goes when it ends. A module that already waits for the factory is loaded a second time for it. Outside of `bun test` a `require()` of a builtin is not mocked and so not redirected.
+- The end of a mock keeps the `require.cache` entry of a CommonJS module: the file does not run again.
+- A test file that replaces or removes the mock of a preload writes into the module that the preload's mock has made. At the end of the file that module is put back under its key with what the preload's mock exports, so that what the preload has loaded follows the mocks of later files as well.
+- After a test file, `JSMock__undoModuleMocksOfTestFile` ends its mocks and forgets what has imported them. What is still loading goes as soon as it has loaded. A factory that has not settled is given up: its module and what waits for it go at once, and their promises stay pending.
+- `tests/module_mock.c` runs the real loader, plugins and mocks together, on the files of `tests/module.c`.
 
 ## Tests
 
@@ -218,4 +252,13 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0004-host-backtrace.patch` | The host gets the frames of an error and of a throw, without a limit of 64. Properties that the host makes when they are read first, and that may run JavaScript. An interrupt handler may throw its own error |
 | `0005-columns.patch` | Columns count UTF-16 units from 1, as source maps do. They counted bytes, and from 0 on the first line of a file |
 | `0006-call-positions.patch` | A call has the position of the name it calls, also when its arguments contain calls: `f(g(x))` was reported at `g`. A read of a property has a position of its own. A token has the column where it starts, which was that of an earlier one if no space stood between them. Bytecode with positions grows by 5 %, without them it stays the same |
+| `0007-own-property-flags.patch` | An exotic object can say if a property is enumerable without giving its value. `Object.keys(process)` opened standard input |
 | `0008-job-context.patch` | A job holds a reference to its context. The queue kept a bare pointer, and a realm that was dropped while a job of it waited (`node:vm`, `bun test --isolate`) was used after it was freed. A `FinalizationRegistry` holds its realm too, and one that dies together with its realm queues no callback |
+| `0009-class-characters.patch` | `/a-b/v` compiles. The characters that the `v` flag forbids in a class were forbidden outside of one too |
+| `0010-duplicate-group-names.patch` | Two groups with one name are a `SyntaxError` unless they are in different alternatives of the same disjunction. A `\|` anywhere between them was enough. A pattern with named groups may have more than 255 alternatives |
+| `0011-local-time.patch` | Local time around a change of the clock: an hour that comes twice means the first one, an hour that is skipped is counted with the offset before the change. The offset was looked up as if local time were UTC |
+| `0012-nan-index.patch` | `NaN` is a numeric index of a typed array, so it never reaches the prototype. Strict code that assigns to such a name in a `with` whose binding is gone gets its `ReferenceError` |
+| `0013-string-length.patch` | A text that would get longer than 2^30 − 1 characters is a `RangeError: Out of memory`, as in JavaScriptCore. For `a + b` it was an error that `catch` does not see |
+| `0014-immutable-prototype.patch` | An object can refuse another prototype, as `EventTarget.prototype` does (`immutablePrototype` of a schema). The rule was tied to the `Object.prototype` of the realm that runs, now that of every realm keeps its own. The message is the one of JavaScriptCore |
+| `0015-for-await-close.patch` | A `for await` loop whose body throws waits for `return()` of the iterator before the error goes on, so `finally` of an async generator has run by then. The result of the call was dropped, and if it rejected, that was reported as unhandled. An iterator whose `next()` failed is not closed. One without `Symbol.asyncIterator` is closed when a value of it rejects |
+| `0016-refused-writes.patch` | A refused assignment, definition or deletion has the message of JavaScriptCore: `Attempted to assign to readonly property.` Programs and Node's tests compare it |

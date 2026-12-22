@@ -42,18 +42,15 @@ public:
     IsoSubspace* m_subspaceForNodeVMSyntheticModule { nullptr };
     IsoSubspace* m_subspaceForJSCommonJSModule { nullptr };
     IsoSubspace* m_subspaceForJSCommonJSExtensions { nullptr };
-    IsoSubspace* m_subspaceForJSMockImplementation { nullptr };
     IsoSubspace* m_subspaceForJSModuleMock { nullptr };
     IsoSubspace* m_subspaceForJSMockFunction { nullptr };
     IsoSubspace* m_subspaceForAsyncContextFrame { nullptr };
-    IsoSubspace* m_subspaceForMockWithImplementationCleanupData { nullptr };
     IsoSubspace* m_subspaceForProcessObject { nullptr };
     IsoSubspace* m_subspaceForInternalModuleRegistry { nullptr };
     IsoSubspace* m_subspaceForErrorCodeCache { nullptr };
     IsoSubspace* m_subspaceForBunInspectorConnection { nullptr };
     IsoSubspace* m_subspaceForJSNextTickQueue { nullptr };
     IsoSubspace* m_subspaceForJSModuleGraph { nullptr };
-    IsoSubspace* m_subspaceForTTYWrapObject { nullptr };
     IsoSubspace* m_subspaceForHandleScopeImpl { nullptr };
     IsoSubspace* m_subspaceForStrongRootBlock { nullptr };
     IsoSubspace* m_subspaceForNapiTypeTag { nullptr };

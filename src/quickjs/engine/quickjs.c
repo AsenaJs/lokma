@@ -1156,6 +1156,7 @@ struct JSObject {
     uint8_t is_uncatchable_error : 1; /* if true, error is not catchable */
     uint8_t tmp_mark : 1; /* used in JS_WriteObjectRec() */
     uint8_t is_HTMLDDA : 1; /* specific annex B IsHtmlDDA behavior */
+    uint8_t has_immutable_prototype : 1;
     uint16_t class_id; /* see JS_CLASS_x */
     /* byte offsets: 16/24 */
     JSShape *shape; /* prototype and property names + flag */
@@ -1468,6 +1469,7 @@ static JSProperty *add_property(JSContext *ctx,
 static void free_property(JSRuntime *rt, JSProperty *pr, int prop_flags);
 static int JS_ToBigInt64Free(JSContext *ctx, int64_t *pres, JSValue val);
 static JSValue JS_ThrowStackOverflow(JSContext *ctx);
+static JSValue JS_ThrowStringTooLong(JSContext *ctx);
 static JSValue JS_ThrowTypeErrorRevokedProxy(JSContext *ctx);
 static JSValue js_proxy_getPrototypeOf(JSContext *ctx, JSValueConst obj);
 static int js_proxy_setPrototypeOf(JSContext *ctx, JSValueConst obj,
@@ -4306,12 +4308,13 @@ static JSValue JS_AtomIsNumericIndex1(JSContext *ctx, JSAtom atom)
             if (c == '0' && len == 2)
                 goto minus_zero;
         }
-        /* XXX: should test NaN, but the tests do not check it */
         if (!is_num(c)) {
             /* XXX: String should be normalized, therefore 8-bit only */
             const uint16_t nfinity16[7] = { 'n', 'f', 'i', 'n', 'i', 't', 'y' };
+            const uint16_t nan16[3] = { 'N', 'a', 'N' };
             if (!(c =='I' && (r_end - r) == 8 &&
-                  !memcmp(r + 1, nfinity16, sizeof(nfinity16))))
+                  !memcmp(r + 1, nfinity16, sizeof(nfinity16))) &&
+                !((r_end - r) == 3 && !memcmp(r, nan16, sizeof(nan16))))
                 return JS_UNDEFINED;
         }
     } else {
@@ -4332,7 +4335,8 @@ static JSValue JS_AtomIsNumericIndex1(JSContext *ctx, JSAtom atom)
         }
         if (!is_num(c)) {
             if (!(c =='I' && (r_end - r) == 8 &&
-                  !memcmp(r + 1, "nfinity", 7)))
+                  !memcmp(r + 1, "nfinity", 7)) &&
+                !((r_end - r) == 3 && !memcmp(r, "NaN", 3)))
                 return JS_UNDEFINED;
         }
     }
@@ -4797,7 +4801,7 @@ static no_inline int string_buffer_realloc(StringBuffer *s, int new_len, int c)
         return -1;
 
     if (new_len > JS_STRING_LEN_MAX) {
-        JS_ThrowRangeError(s->ctx, "invalid string length");
+        JS_ThrowStringTooLong(s->ctx);
         return string_buffer_set_error(s);
     }
     new_size = min_int(max_int(new_len, s->size * 3 / 2), JS_STRING_LEN_MAX);
@@ -5098,7 +5102,7 @@ JSValue JS_NewStringLen(JSContext *ctx, const char *buf, size_t buf_len)
     /* Compute string kind and length: 7-bit, 8-bit, 16-bit, 16-bit UTF-16 */
     kind = utf8_scan(buf, buf_len, &len);
     if (unlikely(len > JS_STRING_LEN_MAX))
-        return JS_ThrowRangeError(ctx, "invalid string length");
+        return JS_ThrowStringTooLong(ctx);
 
     switch (kind) {
     case UTF8_PLAIN_ASCII:
@@ -5135,7 +5139,7 @@ JSValue JS_NewStringUTF16(JSContext *ctx, const uint16_t *buf, size_t len)
     if (unlikely(!len))
         return js_empty_string(ctx->rt);
     if (unlikely(len > JS_STRING_LEN_MAX))
-        return JS_ThrowRangeError(ctx, "invalid string length");
+        return JS_ThrowStringTooLong(ctx);
 
     str = js_alloc_string(ctx, len, 1);
     if (unlikely(!str))
@@ -5601,7 +5605,7 @@ static JSValue js_new_string_rope(JSContext *ctx, JSValue op1, JSValue op2)
         depth = max_int(depth, r2->depth);
     }
     if (len > JS_STRING_LEN_MAX) {
-        JS_ThrowInternalError(ctx, "string too long");
+        JS_ThrowStringTooLong(ctx);
         goto fail;
     }
     r = js_malloc(ctx, sizeof(*r));
@@ -5789,7 +5793,7 @@ static JSValue JS_ConcatString1(JSContext *ctx, JSString *p1, JSString *p2)
 
     len = p1->len + p2->len;
     if (len > JS_STRING_LEN_MAX)
-        return JS_ThrowRangeError(ctx, "invalid string length");
+        return JS_ThrowStringTooLong(ctx);
     is_wide_char = p1->is_wide_char | p2->is_wide_char;
     p = js_alloc_string(ctx, len, is_wide_char);
     if (!p)
@@ -6522,6 +6526,7 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
     p->is_uncatchable_error = 0;
     p->tmp_mark = 0;
     p->is_HTMLDDA = 0;
+    p->has_immutable_prototype = 0;
     p->is_prototype = 0;
     p->first_weak_ref = NULL;
     p->u.opaque = NULL;
@@ -9017,7 +9022,7 @@ static int JS_ThrowTypeErrorReadOnly(JSContext *ctx, int flags, JSAtom atom)
 {
     if ((flags & JS_PROP_THROW) ||
         ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
-        JS_ThrowTypeErrorAtom(ctx, "'%s' is read-only", atom);
+        JS_ThrowTypeError(ctx, "Attempted to assign to readonly property.");
         return -1;
     } else {
         return false;
@@ -9033,6 +9038,11 @@ JSValue JS_ThrowOutOfMemory(JSContext *ctx)
         rt->in_out_of_memory = false;
     }
     return JS_EXCEPTION;
+}
+
+static JSValue JS_ThrowStringTooLong(JSContext *ctx)
+{
+    return JS_ThrowRangeError(ctx, "Out of memory");
 }
 
 static JSValue JS_ThrowStackOverflow(JSContext *ctx)
@@ -9177,9 +9187,9 @@ static int JS_SetPrototypeInternal(JSContext *ctx, JSValueConst obj,
     sh = p->shape;
     if (sh->proto == proto)
         return true;
-    if (p == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT])) {
+    if (p->has_immutable_prototype) {
         if (throw_flag) {
-            JS_ThrowTypeError(ctx, "immutable prototype object 'Object.prototype' cannot have its prototype set");
+            JS_ThrowTypeError(ctx, "Cannot set prototype of immutable prototype object");
             return -1;
         }
         return false;
@@ -10275,6 +10285,9 @@ retry:
         } else {
             const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
             if (em && em->get_own_property) {
+                if (flags_only && em->get_own_property_flags)
+                    return em->get_own_property_flags(ctx, pflags,
+                                                      JS_MKPTR(JS_TAG_OBJECT, p), prop);
                 if (flags_only) {
                     // not worth optimizing, proxy traps are slow anyway
                     JSPropertyDescriptor d;
@@ -10825,7 +10838,7 @@ static int call_setter(JSContext *ctx, JSObject *setter,
         JS_FreeValue(ctx, val);
         if ((flags & JS_PROP_THROW) ||
             ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
-            JS_ThrowTypeError(ctx, "no setter for property");
+            JS_ThrowTypeError(ctx, "Attempted to assign to readonly property.");
             return -1;
         }
         return false;
@@ -10918,7 +10931,7 @@ static int set_array_length(JSContext *ctx, JSObject *p, JSValue val,
         }
         set_value(ctx, &p->prop[0].u.value, js_uint32(cur_len));
         if (unlikely(cur_len > len)) {
-            return JS_ThrowTypeErrorOrFalse(ctx, flags, "not configurable");
+            return JS_ThrowTypeErrorOrFalse(ctx, flags, "Unable to delete property.");
         }
     }
     return true;
@@ -11114,6 +11127,10 @@ retry:
                         if (ret < 0)
                             goto fail;
                     typed_array_oob:
+                        if (flags & JS_PROP_NO_ADD) {
+                            JS_ThrowReferenceErrorNotDefined(ctx, prop);
+                            goto fail;
+                        }
                         // [[Set]] (10.4.5.5): evaluate the value only if the
                         // receiver |p| is the typed array |p1|; |p| is NULL if
                         // the receiver is a primitive
@@ -11217,13 +11234,16 @@ retry:
     }
 
     if (unlikely(!p)) {
-        ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "not an object");
+        ret = JS_ThrowTypeErrorReadOnly(ctx, flags, prop);
         goto done;
     }
 
     if (p == JS_VALUE_GET_OBJ(obj)) {
         if (unlikely(!p->extensible)) {
-            ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
+            uint32_t idx;
+            if (p->class_id == JS_CLASS_ARRAY && JS_AtomIsArrayIndex(ctx, &idx, prop))
+                goto read_only_prop;
+            ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to define property on object that is not extensible.");
             goto done;
         }
         if (p->is_exotic) {
@@ -11267,7 +11287,7 @@ retry:
                                 JS_PROP_HAS_VALUE);
     } else {
         if (unlikely(!p->extensible)) {
-            ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
+            ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to define property on object that is not extensible.");
             goto done;
         }
     generic_create_prop:
@@ -11587,7 +11607,7 @@ static int JS_CreateProperty(JSContext *ctx, JSObject *p,
 
     if (!p->extensible) {
     not_extensible:
-        return JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
+        return JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to define property on object that is not extensible.");
     }
 
     if (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) {
@@ -11650,6 +11670,21 @@ static bool check_define_prop_flags(int prop_flags, int flags)
         }
     }
     return true;
+}
+
+/// What a definition would change of a property that is not configurable. The getter and the setter are compared by the caller.
+static const char *js_refused_definition(int prop_flags, int flags)
+{
+    bool is_accessor = (prop_flags & JS_PROP_TMASK) == JS_PROP_GETSET;
+    if ((flags & JS_PROP_HAS_CONFIGURABLE) && (flags & JS_PROP_CONFIGURABLE))
+        return "Attempting to change configurable attribute of unconfigurable property.";
+    if ((flags & JS_PROP_HAS_ENUMERABLE) && ((flags ^ prop_flags) & JS_PROP_ENUMERABLE))
+        return "Attempting to change enumerable attribute of unconfigurable property.";
+    if (is_accessor ? flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE) : flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))
+        return "Attempting to change access mechanism for an unconfigurable property.";
+    if ((flags & JS_PROP_HAS_WRITABLE) && (flags & JS_PROP_WRITABLE))
+        return "Attempting to change writable attribute of unconfigurable property.";
+    return "Attempting to change value of a readonly property.";
 }
 
 /* ensure that the shape can be safely modified */
@@ -11735,7 +11770,7 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
         /* property already exists */
         if (!check_define_prop_flags(prs->flags, flags)) {
         not_configurable:
-            return JS_ThrowTypeErrorOrFalse(ctx, flags, "property is not configurable");
+            return JS_ThrowTypeErrorOrFalse(ctx, flags, "%s", js_refused_definition(prs->flags, flags));
         }
 
         if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
@@ -11777,13 +11812,13 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
                     pr->u.getset.setter = NULL;
                 } else {
                     if (!(prs->flags & JS_PROP_CONFIGURABLE)) {
-                        if ((flags & JS_PROP_HAS_GET) &&
-                            new_getter != pr->u.getset.getter) {
-                            goto not_configurable;
-                        }
                         if ((flags & JS_PROP_HAS_SET) &&
                             new_setter != pr->u.getset.setter) {
-                            goto not_configurable;
+                            return JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to change the setter of an unconfigurable property.");
+                        }
+                        if ((flags & JS_PROP_HAS_GET) &&
+                            new_getter != pr->u.getset.getter) {
+                            return JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to change the getter of an unconfigurable property.");
                         }
                     }
                 }
@@ -12426,7 +12461,7 @@ int JS_DeleteProperty(JSContext *ctx, JSValueConst obj, JSAtom prop, int flags)
         return res;
     if ((flags & JS_PROP_THROW) ||
         ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
-        JS_ThrowTypeError(ctx, "could not delete property");
+        JS_ThrowTypeError(ctx, "Unable to delete property.");
         return -1;
     }
     return false;
@@ -29187,6 +29222,48 @@ static void emit_iterator_close(JSParseState *s, bool is_async,
     emit_op(s, OP_drop);
 }
 
+/// The end of a `for await` loop whose body threw: calls `return` of the iterator, waits for it and throws the error on,
+/// whatever became of the call. `var_open` is false while `next` is called: an iterator that failed is not closed.
+/// iter_obj next error ->
+static void emit_async_iterator_close_on_throw(JSParseState *s, int var_open)
+{
+    int label_not_open, label_failed, label_no_return, label_called, label_throw;
+
+    emit_op(s, OP_nip);
+    emit_op(s, OP_swap);
+    emit_op(s, OP_get_loc);
+    emit_u16(s, var_open);
+    label_not_open = emit_goto(s, OP_if_false, -1);
+    emit_op(s, OP_put_loc);
+    emit_u16(s, var_open);
+    label_failed = emit_goto(s, OP_catch, -1);
+    emit_op(s, OP_get_loc);
+    emit_u16(s, var_open);
+    emit_op(s, OP_get_field2);
+    emit_atom(s, JS_ATOM_return);
+    emit_op(s, OP_dup);
+    emit_op(s, OP_is_undefined_or_null);
+    label_no_return = emit_goto(s, OP_if_true, -1);
+    emit_op(s, OP_call_method);
+    emit_u16(s, 0);
+    emit_op(s, OP_await);
+    label_called = emit_goto(s, OP_goto, -1);
+    emit_label(s, label_no_return);
+    emit_op(s, OP_drop);
+    emit_label(s, label_called);
+    emit_op(s, OP_drop);
+    emit_op(s, OP_drop);
+    label_throw = emit_goto(s, OP_goto, -1);
+    emit_label(s, label_failed);
+    emit_label(s, label_not_open);
+    emit_op(s, OP_drop);
+    emit_label(s, label_throw);
+    emit_op(s, OP_undefined);
+    emit_op(s, OP_put_loc);
+    emit_u16(s, var_open);
+    emit_op(s, OP_throw);
+}
+
 static __exception int emit_break(JSParseState *s, JSAtom name, int is_cont)
 {
     BlockEnv *top;
@@ -29623,6 +29700,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
     bool has_initializer, is_for_of, has_destructuring;
     int tok, tok1, opcode, scope, block_scope_level;
     int label_next, label_expr, label_cont, label_body, label_break;
+    int label_throw = -1, label_end, var_open = -1;
     int pos_next, pos_expr;
     BlockEnv break_entry;
 
@@ -29821,10 +29899,16 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
         break_entry.has_iterator = true;
         break_entry.is_async_iterator = is_async;
         break_entry.drop_count += 2;
-        if (is_async)
+        if (is_async) {
+            var_open = add_var(ctx, fd, JS_ATOM__ret_);
+            if (var_open < 0)
+                return -1;
             emit_op(s, OP_for_await_of_start);
-        else
+            emit_op(s, OP_drop);
+            label_throw = emit_goto(s, OP_catch, -1);
+        } else {
             emit_op(s, OP_for_of_start);
+        }
         /* on stack: enum_rec */
     } else {
         emit_op(s, OP_for_in_start);
@@ -29902,6 +29986,9 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
     emit_label(s, label_cont);
     if (is_for_of) {
         if (is_async) {
+            emit_op(s, OP_push_false);
+            emit_op(s, OP_put_loc);
+            emit_u16(s, var_open);
             /* call the next method */
             /* stack: iter_obj next catch_offset */
             emit_op(s, OP_dup3);
@@ -29912,6 +29999,9 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
             emit_op(s, OP_await);
             /* unwrap the value and done values */
             emit_op(s, OP_iterator_get_value_done);
+            emit_op(s, OP_push_true);
+            emit_op(s, OP_put_loc);
+            emit_u16(s, var_open);
         } else {
             emit_op(s, OP_for_of_next);
             emit_u8(s, 0);
@@ -29929,6 +30019,12 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
         /* close and drop enum_rec */
         emit_source_loc_at(s, source_line_num, source_col_num);
         emit_iterator_close(s, is_async, false);
+        if (is_async) {
+            label_end = emit_goto(s, OP_goto, -1);
+            emit_label(s, label_throw);
+            emit_async_iterator_close_on_throw(s, var_open);
+            emit_label(s, label_end);
+        }
     } else {
         emit_op(s, OP_drop);
     }
@@ -47793,7 +47889,7 @@ static int js_string_define_own_property(JSContext *ctx,
                 goto fail;
             if (string_get(p1, idx) != string_get(p2, 0)) {
             fail:
-                return JS_ThrowTypeErrorOrFalse(ctx, flags, "property is not configurable");
+                return JS_ThrowTypeErrorOrFalse(ctx, flags, "%s", js_refused_definition(JS_PROP_ENUMERABLE, flags));
             }
         }
         return true;
@@ -48944,7 +49040,7 @@ static JSValue js_string_pad(JSContext *ctx, JSValueConst this_val,
         }
     }
     if (n > JS_STRING_LEN_MAX) {
-        JS_ThrowRangeError(ctx, "invalid string length");
+        JS_ThrowStringTooLong(ctx);
         goto fail3;
     }
     if (string_buffer_init(ctx, b, n))
@@ -49014,7 +49110,7 @@ static JSValue js_string_repeat(JSContext *ctx, JSValueConst this_val,
     if (len == 0 || val == 1)
         return str;
     if (val * len > JS_STRING_LEN_MAX) {
-        JS_ThrowRangeError(ctx, "string too long");
+        JS_ThrowStringTooLong(ctx);
         goto fail;
     }
     n = val;
@@ -57755,6 +57851,16 @@ static JSValue JS_CreateAsyncFromSyncIterator(JSContext *ctx,
     return async_iter;
 }
 
+/// A value of the iterator in `func_data` was rejected: closes the iterator and rejects with the same reason.
+static JSValue js_async_from_sync_iterator_close(JSContext *ctx, JSValueConst this_val,
+                                                 int argc, JSValueConst *argv,
+                                                 int magic, JSValueConst *func_data)
+{
+    JS_Throw(ctx, js_dup(argv[0]));
+    JS_IteratorClose(ctx, func_data[0], true);
+    return JS_EXCEPTION;
+}
+
 static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst this_val,
                                                 int argc, JSValueConst *argv,
                                                 int magic)
@@ -57825,12 +57931,15 @@ static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst thi
     }
     {
         JSValue value_wrapper_promise, resolve_reject[2];
+        bool closes = !done && magic != GEN_MAGIC_RETURN;
         int res;
 
         value_wrapper_promise = js_promise_resolve(ctx, ctx->promise_ctor,
                                                    1, vc(&value), 0);
         if (JS_IsException(value_wrapper_promise)) {
             JS_FreeValue(ctx, value);
+            if (closes)
+                JS_IteratorClose(ctx, s->sync_iter, true);
             goto reject;
         }
 
@@ -57840,13 +57949,24 @@ static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst thi
             JS_FreeValue(ctx, value_wrapper_promise);
             goto fail;
         }
-        JS_FreeValue(ctx, value);
         resolve_reject[1] = JS_UNDEFINED;
+        if (closes) {
+            resolve_reject[1] =
+                JS_NewCFunctionData(ctx, js_async_from_sync_iterator_close,
+                                    1, 0, 1, vc(&s->sync_iter));
+            if (JS_IsException(resolve_reject[1])) {
+                JS_FreeValue(ctx, resolve_reject[0]);
+                JS_FreeValue(ctx, value_wrapper_promise);
+                goto fail;
+            }
+        }
+        JS_FreeValue(ctx, value);
 
         res = perform_promise_then(ctx, value_wrapper_promise,
                                    vc(resolve_reject),
                                    vc(resolving_funcs));
         JS_FreeValue(ctx, resolve_reject[0]);
+        JS_FreeValue(ctx, resolve_reject[1]);
         JS_FreeValue(ctx, value_wrapper_promise);
         JS_FreeValue(ctx, resolving_funcs[0]);
         JS_FreeValue(ctx, resolving_funcs[1]);
@@ -58429,6 +58549,22 @@ static double time_clip(double t) {
         return NAN;
 }
 
+static double utc_from_local_time(JSRuntime *rt, double local)
+{
+    int before, after;
+    double first, second;
+
+    if (!(local >= -8.7e15 && local <= 8.7e15))
+        return NAN;
+    before = getTimezoneOffset(rt, local - 86400000);
+    after = getTimezoneOffset(rt, local + 86400000);
+    first = local + before * 60000.0;
+    if (before == after || getTimezoneOffset(rt, first) == before)
+        return first;
+    second = local + after * 60000.0;
+    return getTimezoneOffset(rt, second) == after ? second : first;
+}
+
 /* The spec mandates the use of 'double' and it specifies the order
    of the operations */
 static double set_date_fields(JSContext *ctx, double fields[minimum_length(7)],
@@ -58484,10 +58620,8 @@ static double set_date_fields(JSContext *ctx, double fields[minimum_length(7)],
         goto out;
 
     /* adjust for local time and clip */
-    if (is_local) {
-        int64_t ti = tv < INT64_MIN ? INT64_MIN : tv >= 0x1p63 ? INT64_MAX : (int64_t)tv;
-        tv += getTimezoneOffset(ctx->rt, ti) * 60000;
-    }
+    if (is_local)
+        tv = utc_from_local_time(ctx->rt, tv);
     d = time_clip(tv);
 out:
     JS_X87_FPCW_RESTORE(fpcw);
@@ -59727,6 +59861,7 @@ static int JS_AddIntrinsicBasicObjects(JSContext *ctx)
                                     countof(js_object_proto_funcs) + 1);
     if (JS_IsException(ctx->class_proto[JS_CLASS_OBJECT]))
         return -1;
+    JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT])->has_immutable_prototype = true;
 
     /* 2 more properties: caller and arguments */
     ctx->function_proto = JS_NewCFunction3(ctx, js_function_proto, "", 0,

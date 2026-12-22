@@ -1,3 +1,4 @@
+#include "../plugins.h"
 #include "../realm.h"
 
 #ifdef _WIN32
@@ -114,6 +115,18 @@
     X(bindgen_Dns_jsPrefetch)                         \
     X(bindgen_Dns_jsGetCacheStats)
 
+/// The functions of glue/test_runner.c and glue/streams_bun.c.
+#define BUN_OBJECT_GLUE_FUNCTIONS(X)              \
+    X(functionBunDeepEquals)                      \
+    X(functionBunDeepMatch)                       \
+    X(jsFunctionReadableStreamToArray)            \
+    X(jsFunctionReadableStreamToArrayBuffer)      \
+    X(jsFunctionReadableStreamToBytes)            \
+    X(jsFunctionReadableStreamToBlob)             \
+    X(jsFunctionReadableStreamToFormData)         \
+    X(jsFunctionReadableStreamToJSON)             \
+    X(jsFunctionReadableStreamToText)
+
 /// The getters that src/runtime/api/BunObject.rs exports, by the name in `BunObject_lazyPropCb_<name>`.
 #define BUN_OBJECT_RUST_GETTERS(X) \
     X(FFI)                         \
@@ -138,6 +151,7 @@ BUN_OBJECT_GENERATED_VALUES(BUN_OBJECT_DECLARE_VALUE)
 
 #define BUN_OBJECT_DECLARE_FUNCTION(name) LkValue name(JSContext *ctx, LkCallFrame *frame);
 BUN_OBJECT_GENERATED_FUNCTIONS(BUN_OBJECT_DECLARE_FUNCTION)
+BUN_OBJECT_GLUE_FUNCTIONS(BUN_OBJECT_DECLARE_FUNCTION)
 #undef BUN_OBJECT_DECLARE_FUNCTION
 
 #define BUN_OBJECT_DECLARE_GETTER(name)                                              \
@@ -331,9 +345,14 @@ static LkValue bun_object_stdout(JSContext *ctx)
     return BunObject__createBunStdout(ctx);
 }
 
-static LkValue LK_JS_CALL bun_object_set_main(JSContext *ctx, LkValue value)
+static LkValue bun_object_get_main(JSContext *ctx, LkCallFrame *frame)
 {
-    return BunObject_setter_main(ctx, value) ? LK_UNDEFINED : LK_EMPTY;
+    return BunObject_getter_main(ctx);
+}
+
+static LkValue bun_object_set_main(JSContext *ctx, LkCallFrame *frame)
+{
+    return BunObject_setter_main(ctx, frame->argc ? frame->argv[0] : LK_UNDEFINED) ? LK_UNDEFINED : LK_EMPTY;
 }
 
 static LkValue bun_object_nanoseconds(JSContext *ctx, LkCallFrame *frame)
@@ -563,6 +582,8 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_RUST("cron", BUN_OBJECT_DONT_DELETE, cron),
     BUN_RUST("cwd", BUN_OBJECT_HIDDEN, cwd),
     BUN_FUNCTION("color", BUN_OBJECT_DONT_DELETE, 2, bindgen_ColorJs_jsColor),
+    BUN_FUNCTION("deepEquals", BUN_OBJECT_DONT_DELETE, 2, functionBunDeepEquals),
+    BUN_FUNCTION("deepMatch", BUN_OBJECT_DONT_DELETE, 2, functionBunDeepMatch),
     BUN_FUNCTION("deflateSync", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsDeflateSync),
     BUN_VALUE("diff", BUN_OBJECT_DONT_DELETE, bindgen_DiffObject_createDiff),
     BUN_VALUE("dns", BUN_OBJECT_READ_ONLY, bun_object_dns),
@@ -584,7 +605,7 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_FUNCTION("jest", BUN_OBJECT_HIDDEN, 1, bindgen_Jest_jsJest),
     BUN_FUNCTION("listen", BUN_OBJECT_DONT_DELETE, 1, bindgen_Listener_jsListen),
     BUN_FUNCTION("udpSocket", BUN_OBJECT_DONT_DELETE, 1, bindgen_UdpSocket_jsUdpSocket),
-    { "main", LK_LAZY_LIVE, BUN_OBJECT_DONT_DELETE, 0, .live = { BunObject_getter_main, bun_object_set_main } },
+    { "main", LK_LAZY_ACCESSOR, BUN_OBJECT_DONT_DELETE, 0, .accessor = { bun_object_get_main, bun_object_set_main } },
     BUN_FUNCTION("mmap", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsMmap),
     BUN_FUNCTION("nanoseconds", BUN_OBJECT_DONT_DELETE, 0, bun_object_nanoseconds),
     BUN_FUNCTION("openInEditor", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsOpenInEditor),
@@ -593,8 +614,16 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_VALUE("password", BUN_OBJECT_DONT_DELETE, bindgen_PasswordObject_createPassword),
     BUN_FUNCTION("pathToFileURL", BUN_OBJECT_DONT_DELETE, 1, bindgen_DOMURL_jsPathToFileURL),
     BUN_VALUE("peek", BUN_OBJECT_DONT_DELETE, bun_object_peek),
+    BUN_VALUE("plugin", BUN_OBJECT_READ_ONLY, lk_plugin_function),
     BUN_FUNCTION("randomUUIDv7", BUN_OBJECT_DONT_DELETE, 2, bindgen_Crypto_jsRandomUUIDv7),
     BUN_FUNCTION("randomUUIDv5", BUN_OBJECT_DONT_DELETE, 3, bindgen_Crypto_jsRandomUUIDv5),
+    BUN_FUNCTION("readableStreamToArray", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToArray),
+    BUN_FUNCTION("readableStreamToArrayBuffer", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToArrayBuffer),
+    BUN_FUNCTION("readableStreamToBytes", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToBytes),
+    BUN_FUNCTION("readableStreamToBlob", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToBlob),
+    BUN_FUNCTION("readableStreamToFormData", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToFormData),
+    BUN_FUNCTION("readableStreamToJSON", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToJSON),
+    BUN_FUNCTION("readableStreamToText", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToText),
     BUN_FUNCTION("registerMacro", BUN_OBJECT_HIDDEN, 1, bindgen_BunObjectInternals_jsRegisterMacro),
     BUN_FUNCTION("resolve", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsResolve),
     BUN_FUNCTION("resolveSync", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsResolveSync),
