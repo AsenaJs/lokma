@@ -1,5 +1,6 @@
 #include "../builtins.h"
 #include "../module.h"
+#include "../plugins.h"
 
 #ifdef _WIN32
 #define MODULE_SEPARATOR '\\'
@@ -1360,6 +1361,12 @@ static void module_map_delete(JSContext *ctx, JSValueConst map, JSValueConst key
     JS_FreeValue(ctx, js_map_delete(ctx, map, 1, &key, 0));
 }
 
+static bool module_map_has(JSContext *ctx, JSValueConst map, JSValueConst key)
+{
+    JSValue has = js_map_has(ctx, map, 1, &key, 0);
+    return !JS_IsException(has) && JS_VALUE_GET_BOOL(has);
+}
+
 static uint32_t module_map_size(JSValueConst map)
 {
     JSMapState *state = JS_GetOpaque(map, JS_CLASS_MAP);
@@ -2485,7 +2492,9 @@ static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom refe
         BunString path = lk_to_bun(ctx, text);
         BunString found_query = { 0 };
         ModuleStringResult result = { 0 };
+        bool resolves_statement = lk_plugins_resolve_statement(ctx, is_statement);
         Zig__GlobalObject__resolve(&result, ctx, &path, &importer, &found_query);
+        lk_plugins_resolve_statement(ctx, resolves_statement);
         module_string_free(&path);
         if (JS_HasException(ctx))
             resolved = JS_EXCEPTION;
@@ -3031,6 +3040,72 @@ bool lk_module_evict(JSContext *ctx, JSValueConst key)
     bool found = atom != JS_ATOM_NULL && module_evict_atom(ctx, module_state(ctx), atom);
     JS_FreeAtom(ctx, atom);
     return found;
+}
+
+static bool module_entry_imports(const ModuleEntry *entry, const ModuleEntry *imported)
+{
+    if (!entry->definition || !entry->dependencies)
+        return false;
+    for (int i = 0; i < entry->definition->req_module_entries_count; i++)
+        if (entry->dependencies[i] == imported)
+            return true;
+    return false;
+}
+
+void lk_module_evict_with_importers(JSContext *ctx, JSValueConst key)
+{
+    ModuleState *state = module_state(ctx);
+    module_map_delete(ctx, module_require_map(ctx, state), key);
+    if (!isBunTest) {
+        lk_module_evict(ctx, key);
+        return;
+    }
+    JSAtom atom = JS_ValueToAtom(ctx, key);
+    ModuleEntry **gone = js_malloc(ctx, sizeof(*gone) * (state->entry_count + 1));
+    int count = 0;
+    if (atom != JS_ATOM_NULL && gone) {
+        for (ModuleEntry *entry; (entry = module_entry_of_key(state, atom)); gone[count++] = entry)
+            module_entry_evict(ctx, state, entry);
+        for (int i = 0; i < count; i++) {
+            struct list_head *el, *next;
+            list_for_each_safe(el, next, &state->entries) {
+                ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+                if (!module_entry_imports(entry, gone[i]) || entry->definition->status != JS_MODULE_STATUS_EVALUATED)
+                    continue;
+                JSValue name = JS_AtomToString(ctx, entry->key);
+                if (JS_IsException(name))
+                    goto done;
+                module_map_delete(ctx, module_require_map(ctx, state), name);
+                JS_FreeValue(ctx, name);
+                module_entry_evict(ctx, state, entry);
+                gone[count++] = entry;
+            }
+        }
+    }
+done:
+    js_free(ctx, gone);
+    JS_FreeAtom(ctx, atom);
+}
+
+bool lk_module_is_loaded(JSContext *ctx, JSValueConst key)
+{
+    ModuleState *state = module_state(ctx);
+    JSAtom atom = JS_ValueToAtom(ctx, key);
+    if (atom == JS_ATOM_NULL)
+        return false;
+    bool is_loaded = module_entry_of_key(state, atom);
+    JS_FreeAtom(ctx, atom);
+    if (is_loaded)
+        return true;
+    return module_map_has(ctx, module_require_map(ctx, state), key);
+}
+
+uint32_t lk_module_path_length(JSContext *ctx, JSValueConst key)
+{
+    JSAtom atom = JS_ValueToAtom(ctx, key);
+    const ModuleEntry *entry = atom == JS_ATOM_NULL ? NULL : module_entry_of_key(module_state(ctx), atom);
+    JS_FreeAtom(ctx, atom);
+    return entry ? entry->path_length : 0;
 }
 
 void JSC__JSGlobalObject__deleteModuleRegistryEntry(JSContext *ctx, const EncodedSlice *name)

@@ -476,8 +476,6 @@ public:
     V(public, LazyClassStructure, m_JSPublicKeyObjectClassStructure)                                         \
     V(public, LazyClassStructure, m_JSPrivateKeyObjectClassStructure)                                        \
                                                                                                              \
-    V(public, LazyClassStructure, m_JSConnectionsListClassStructure)                                         \
-                                                                                                             \
     V(private, LazyPropertyOfGlobalObject<Structure>, m_jsonlParseResultStructure)                           \
     V(private, LazyPropertyOfGlobalObject<Structure>, m_pendingVirtualModuleResultStructure)                 \
     V(private, LazyPropertyOfGlobalObject<Structure>, m_JSSocketHandlersStructure)                           \
@@ -540,7 +538,6 @@ public:
     V(public, LazyPropertyOfGlobalObject<JSObject>, m_bunStderr)                                             \
     V(public, LazyPropertyOfGlobalObject<JSObject>, m_bunStdout)                                             \
                                                                                                              \
-    V(public, LazyPropertyOfGlobalObject<Structure>, m_JSNodeHTTPServerSocketStructure)                      \
     V(public, LazyPropertyOfGlobalObject<Symbol>, m_nodeVMDontContextify)                                    \
     V(public, LazyPropertyOfGlobalObject<Symbol>, m_nodeVMUseMainContextDefaultLoader)                       \
     V(public, LazyPropertyOfGlobalObject<JSFunction>, m_ipcSerializeFunction)                                \

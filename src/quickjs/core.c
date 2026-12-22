@@ -167,19 +167,18 @@ typedef struct LkHostFunctionData {
     JSContext *realm;
 } LkHostFunctionData;
 
-static JSValue lk_host_function_call(JSContext *ctx, JSValueConst callee, JSValueConst this_val, int argc, JSValueConst *argv, int flags)
+static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValueConst callee, JSValueConst this_val, int argc, JSValueConst *argv, int flags)
 {
-    LkRuntime *runtime = lk_runtime(ctx);
-    LkHostFunctionData *data = JS_GetOpaque(callee, runtime->host_function_class);
+    LkRuntime *runtime = lk_runtime(realm);
     LkValue inline_arguments[8];
-    LkValue *arguments = argc <= 8 ? inline_arguments : js_malloc(ctx, sizeof(LkValue) * argc);
+    LkValue *arguments = argc <= 8 ? inline_arguments : js_malloc(realm, sizeof(LkValue) * argc);
     if (!arguments)
         return JS_EXCEPTION;
     for (int i = 0; i < argc; i++)
         arguments[i] = lk_peek(argv[i]);
     bool constructing = flags & JS_CALL_FLAG_CONSTRUCTOR;
     LkCallFrame frame = {
-        .ctx = data->realm,
+        .ctx = realm,
         .callee = lk_peek(callee),
         .this_value = constructing ? LK_UNDEFINED : lk_peek(this_val),
         .new_target = constructing ? lk_peek(this_val) : LK_UNDEFINED,
@@ -187,17 +186,23 @@ static JSValue lk_host_function_call(JSContext *ctx, JSValueConst callee, JSValu
         .argv = arguments,
     };
     size_t mark = lk_scope_open(runtime);
-    JSStackFrame stack_frame = { .prev_frame = ctx->rt->current_stack_frame, .cur_func = unsafe_unconst(callee), .is_constructor = constructing };
-    ctx->rt->current_stack_frame = &stack_frame;
-    LkValue returned = data->function(frame.ctx, &frame);
-    ctx->rt->current_stack_frame = stack_frame.prev_frame;
-    JSValue result = returned == LK_EMPTY && !JS_HasException(ctx) ? JS_UNDEFINED : lk_dup(returned);
+    JSStackFrame stack_frame = { .prev_frame = realm->rt->current_stack_frame, .cur_func = unsafe_unconst(callee), .is_constructor = constructing };
+    realm->rt->current_stack_frame = &stack_frame;
+    LkValue returned = function(realm, &frame);
+    realm->rt->current_stack_frame = stack_frame.prev_frame;
+    JSValue result = returned == LK_EMPTY && !JS_HasException(realm) ? JS_UNDEFINED : lk_dup(returned);
     lk_pool_drain(runtime, mark);
     lk_settle(runtime, mark);
     runtime->depth--;
     if (arguments != inline_arguments)
-        js_free(ctx, arguments);
+        js_free(realm, arguments);
     return result;
+}
+
+static JSValue lk_host_function_call(JSContext *ctx, JSValueConst callee, JSValueConst this_val, int argc, JSValueConst *argv, int flags)
+{
+    LkHostFunctionData *data = JS_GetOpaque(callee, lk_runtime(ctx)->host_function_class);
+    return lk_call_native(data->realm, data->function, callee, this_val, argc, argv, flags);
 }
 
 static void lk_host_function_finalizer(JSRuntime *rt, JSValueConst v)

@@ -1,3 +1,5 @@
+#include "../bindgen.h"
+
 #ifndef _WIN32
 #include <sys/mman.h>
 #endif
@@ -857,11 +859,21 @@ BufferNative *JSC__ArrayBuffer__createUndetachable(JSContext *ctx, size_t length
     return native;
 }
 
+BufferNative *lk_array_buffer_ref(JSContext *ctx, LkValue array_buffer)
+{
+    BufferNative *native = buffer_allocate(sizeof(*native));
+    *native = (BufferNative){ .ref_count = 1, .runtime = lk_runtime(ctx), .wrapper = lk_peek(lk_dup(array_buffer)) };
+    list_add_tail(&native->link, &buffer_state(JS_GetRuntime(ctx))->natives);
+    return native;
+}
+
 LkValue JSC__ArrayBuffer__toJS(BufferNative *native, JSContext *ctx)
 {
     JSArrayBuffer *existing = buffer_storage(native->wrapper);
-    if (existing && !existing->detached)
+    if (existing && (!native->block || !existing->detached))
         return lk_own(ctx, lk_dup(native->wrapper));
+    if (!native->block)
+        return lk_own(ctx, buffer_new_engine(ctx, 0, NULL, false, NULL));
     BufferBlock *block = native->block;
     atomic_fetch_add_explicit(&block->ref_count, 1, memory_order_relaxed);
     BufferBacking *backing = buffer_backing_new(block->bytes, block->length, buffer_release_block, block);
@@ -886,18 +898,33 @@ void JSC__ArrayBuffer__deref(BufferNative *native)
     if (native->runtime && native->wrapper != LK_EMPTY)
         lk_release(native->runtime, native->wrapper);
     list_del(&native->link);
-    buffer_release_block_ref(native->block);
+    if (native->block)
+        buffer_release_block_ref(native->block);
     free(native);
 }
 
 void JSC__ArrayBuffer__asBunArrayBuffer(BufferNative *native, BufferDescription *out)
 {
-    *out = (BufferDescription){
-        .ptr = (char *)native->block->bytes,
-        .len = native->block->length,
-        .byte_len = native->block->length,
-        .cell_type = BUFFER_TYPE_ARRAY_BUFFER,
-    };
+    *out = (BufferDescription){ .cell_type = BUFFER_TYPE_ARRAY_BUFFER };
+    const uint8_t *bytes = buffer_empty_byte;
+    size_t length = 0;
+    if (native->block) {
+        bytes = native->block->bytes;
+        length = native->block->length;
+    } else {
+        JSArrayBuffer *storage = buffer_storage(native->wrapper);
+        if (storage) {
+            out->shared = storage->shared;
+            out->resizable = array_buffer_is_resizable(storage);
+            if (!storage->detached) {
+                bytes = storage->data;
+                length = storage->byte_length;
+            }
+        }
+    }
+    out->ptr = (char *)bytes;
+    out->len = length;
+    out->byte_len = length;
 }
 
 bool JSC__JSValue__asArrayBuffer(LkValue value, JSContext *ctx, BufferDescription *out)

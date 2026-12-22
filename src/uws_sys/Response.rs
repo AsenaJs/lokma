@@ -88,7 +88,8 @@ pub struct Response<const SSL: bool>(AsyncSocket);
 
 /// Layout-compatible with `uws_http1_res_t` in libuwsockets.cpp: the `SSL` flag and the socket of the response.
 #[repr(C)]
-pub(crate) struct Http1Response<'a>(bool, &'a us_socket_t);
+#[derive(Clone, Copy)]
+pub(crate) struct Http1Response<'a>(pub(crate) bool, pub(crate) &'a us_socket_t);
 
 impl<const SSL: bool> Response<SSL> {
     pub(crate) fn as_http1(&self) -> Http1Response<'_> {
@@ -576,6 +577,18 @@ impl<'a> AnyResponse<'a> {
         any_dispatch!(self, |r| std::ptr::from_ref(r).cast_mut().cast())
     }
 
+    /// `None` for HTTP/2 and HTTP/3.
+    ///
+    /// SAFETY: the response is of a `node:http` server.
+    pub unsafe fn as_node_http(self) -> Option<crate::node_http::NodeHttpConnection<'a>> {
+        let (ssl, socket) = match self {
+            AnyResponse::SSL(Response(socket)) => (true, socket),
+            AnyResponse::TCP(Response(socket)) => (false, socket),
+            AnyResponse::H3(_) | AnyResponse::H2(_) => return None,
+        };
+        Some(unsafe { crate::node_http::NodeHttpConnection::new(ssl, socket) })
+    }
+
     pub fn get_remote_socket_info(self) -> Option<SocketAddress> {
         any_dispatch!(self, |r| r.get_remote_socket_info())
     }
@@ -904,6 +917,17 @@ impl<'a> From<&'a H3Response> for AnyResponse<'a> {
         AnyResponse::H3(r)
     }
 }
+impl<'a> From<Http1Response<'a>> for AnyResponse<'a> {
+    /// A [`Response`] is transparent over its socket.
+    fn from(Http1Response(ssl, socket): Http1Response<'a>) -> Self {
+        let response = core::ptr::from_ref(socket);
+        if ssl {
+            AnyResponse::SSL(unsafe { &*response.cast() })
+        } else {
+            AnyResponse::TCP(unsafe { &*response.cast() })
+        }
+    }
+}
 impl<'a> From<&'a H2Response> for AnyResponse<'a> {
     #[inline]
     fn from(r: &'a H2Response) -> Self {
@@ -923,16 +947,33 @@ bitflags::bitflags! {
     #[repr(transparent)]
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub struct State: u32 {
-        const HTTP_STATUS_CALLED            = 1;
-        const HTTP_WRITE_CALLED             = 2;
-        const HTTP_END_CALLED               = 4;
-        const HTTP_RESPONSE_PENDING         = 8;
-        const HTTP_CONNECTION_CLOSE         = 16;
-        const HTTP_REQUEST_BODY_TOO_LARGE   = 128;
-        const HTTP_BODY_MASK                = 3 << 9;
-        const HTTP_NODE_RECEIVED_FIN        = 1 << 15;
-        const HTTP_NODE_CLOSE_AFTER_MESSAGE = 1 << 20;
-        const HTTP_WROTE_CONNECTION_HEADER  = 1 << 27;
+        const HTTP_STATUS_CALLED                  = 1;
+        const HTTP_WRITE_CALLED                   = 2;
+        const HTTP_END_CALLED                     = 4;
+        const HTTP_RESPONSE_PENDING               = 8;
+        const HTTP_CONNECTION_CLOSE               = 16;
+        const HTTP_WROTE_CONTENT_LENGTH_HEADER    = 32;
+        const HTTP_WROTE_DATE_HEADER              = 64;
+        const HTTP_REQUEST_BODY_TOO_LARGE         = 128;
+        const HTTP_ANCIENT_REQUEST                = 1 << 8;
+        const HTTP_BODY_CHUNKED                   = 1 << 9;
+        const HTTP_BODY_UNTIL_CLOSE               = 2 << 9;
+        const HTTP_BODY_MASK                      = 3 << 9;
+        const HTTP_NODE_PARSER_DETACHED           = 1 << 11;
+        const HTTP_NODE_PARSING_STOPPED           = 1 << 12;
+        const HTTP_FRAMING_DECIDED                = 1 << 13;
+        const HTTP_NODE_LEAVE_AFTER_BODY          = 1 << 14;
+        const HTTP_NODE_RECEIVED_FIN              = 1 << 15;
+        const HTTP_NODE_HAS_RESPONSE_TRAILERS     = 1 << 16;
+        const HTTP_NODE_NOTIFY_READ_PARSED        = 1 << 19;
+        const HTTP_NODE_CLOSE_AFTER_MESSAGE       = 1 << 20;
+        const HTTP_NODE_CLOSE_AFTER_DRAIN         = 1 << 21;
+        const HTTP_NODE_PEER_ENDED                = 1 << 22;
+        const HTTP_NODE_HALF_CLOSED               = 1 << 23;
+        const HTTP_NODE_RAW_READS                 = 1 << 25;
+        const HTTP_NODE_SHUTDOWN_AFTER_DRAIN      = 1 << 26;
+        const HTTP_WROTE_CONNECTION_HEADER        = 1 << 27;
+        const HTTP_WROTE_TRANSFER_ENCODING_HEADER = 1 << 28;
     }
 }
 
@@ -995,29 +1036,29 @@ pub enum WriteResult {
     Backpressure(usize),
 }
 
-mod c {
+pub(crate) mod c {
     use super::*;
 
     unsafe extern "C" {
         pub(super) safe fn uws_res_mark_fixed_length_file_body(res: &Http1Response);
-        pub(super) safe fn uws_res_state(res: &Http1Response) -> State;
+        pub(crate) safe fn uws_res_state(res: &Http1Response) -> State;
         pub(super) safe fn uws_res_get_parser(res: &Http1Response) -> *mut c_void;
         pub(super) safe fn uws_res_is_connect_request(res: &Http1Response) -> bool;
-        pub(super) safe fn uws_res_uncork(res: &Http1Response);
+        pub(crate) safe fn uws_res_uncork(res: &Http1Response);
         pub(super) safe fn uws_res_send_corked(res: &Http1Response);
         pub(super) safe fn uws_res_send_when_complete(res: &Http1Response);
-        pub(super) safe fn uws_res_close_after_message_if_parsing(
+        pub(crate) safe fn uws_res_close_after_message_if_parsing(
             res: &Http1Response,
             drop_corked: bool,
         ) -> bool;
         pub(super) safe fn uws_res_clear_handlers_of(res: &Http1Response, user_data: *mut c_void);
         pub(super) safe fn uws_res_end(res: &Http1Response, data: &UsIoVec, close_connection: bool);
         pub(super) safe fn uws_res_flush_headers(res: &Http1Response, flush_immediately: bool);
-        pub(super) safe fn uws_res_is_corked(res: &Http1Response) -> bool;
+        pub(crate) safe fn uws_res_is_corked(res: &Http1Response) -> bool;
         pub(super) safe fn uws_res_pause(res: &Http1Response);
         pub(super) safe fn uws_res_resume(res: &Http1Response);
         pub(super) safe fn uws_res_is_paused(res: &Http1Response) -> bool;
-        pub(super) safe fn uws_res_write_informational(res: &Http1Response, data: &UsIoVec);
+        pub(crate) safe fn uws_res_write_informational(res: &Http1Response, data: &UsIoVec);
         pub(super) safe fn uws_res_write_status(res: &Http1Response, status: &UsIoVec);
         pub(super) safe fn uws_res_write_header(
             res: &Http1Response,
@@ -1036,10 +1077,10 @@ mod c {
             close_connection: bool,
         );
         pub(super) safe fn uws_res_timeout(res: &Http1Response, timeout: u8);
-        pub(super) safe fn uws_res_reset_timeout(res: &Http1Response);
+        pub(crate) safe fn uws_res_reset_timeout(res: &Http1Response);
         pub(super) safe fn uws_res_close_if_done_and_marked(res: &Http1Response);
-        pub(super) safe fn uws_res_get_buffered_amount(res: &Http1Response) -> u64;
-        pub(super) safe fn uws_res_has_fully_drained(res: &Http1Response) -> bool;
+        pub(crate) safe fn uws_res_get_buffered_amount(res: &Http1Response) -> u64;
+        pub(crate) safe fn uws_res_has_fully_drained(res: &Http1Response) -> bool;
         pub(super) safe fn uws_res_write(
             res: &Http1Response,
             data: &UsIoVec,
