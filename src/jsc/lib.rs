@@ -1267,6 +1267,7 @@ pub use self::array_buffer::JSTypedArrayBytesDeallocator;
 // ──────────────────────────────────────────────────────────────────────────
 #[path = "node_path.rs"]
 pub mod node_path;
+pub(crate) mod node_validators;
 #[path = "webcore_types.rs"]
 pub mod webcore_types;
 

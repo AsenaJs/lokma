@@ -24,6 +24,7 @@ export type Abi = "gnu" | "musl" | "android";
 export type BuildType = "Debug" | "Release" | "RelWithDebInfo" | "MinSizeRel";
 /** `full` builds bun. `codegen` runs the code generators and nothing else; it resolves a {@link CodegenConfig}, not a {@link Config}. */
 export type Mode = "full" | "codegen";
+export type Engine = "jsc" | "quickjs";
 export type WebKitMode = "prebuilt" | "local";
 /** The package manager for the package.json files the build installs. */
 export type PackageManager = "bun" | "npm";
@@ -285,6 +286,7 @@ export interface Config {
   buildkite: boolean;
 
   // ─── Dependency modes ───
+  engine: Engine;
   webkit: WebKitMode;
   /**
    * Deps built from a local checkout instead of the pinned tarball, keyed by
@@ -502,6 +504,7 @@ export interface PartialConfig {
   linkerMap?: boolean;
   ci?: boolean;
   buildkite?: boolean;
+  engine?: Engine;
   webkit?: WebKitMode;
   /**
    * `name=path[,name=path...]` — build these deps from a local checkout
@@ -879,6 +882,11 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
   // with ld64.lld doing the Mach-O link. See the cross block further down.
   const darwinCross = darwin && host.os !== "darwin";
 
+  const engine = partial.engine ?? "jsc";
+  if (engine !== "jsc" && engine !== "quickjs") {
+    throw new BuildError(`Unknown engine: ${engine}`, { hint: "Use jsc or quickjs" });
+  }
+
   // ─── Build type ───
   const buildType = partial.buildType ?? "Debug";
   const debug = buildType === "Debug";
@@ -925,7 +933,10 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
   // mode=codegen gets a directory of its own: it does not wait for a build of build/debug, or make it run again.
   const codegenSuffix = partial.mode === "codegen" ? "-codegen" : "";
   const defaultBuildDirName =
-    computeBuildDirName({ debug, release, asan, assertions }) + crossWindowsSuffix + codegenSuffix;
+    computeBuildDirName({ debug, release, asan, assertions }) +
+    (engine === "quickjs" ? "-quickjs" : "") +
+    crossWindowsSuffix +
+    codegenSuffix;
   const buildDir =
     partial.buildDir !== undefined
       ? isAbsolute(partial.buildDir)
@@ -969,6 +980,7 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
   const webkitVersion = partial.webkitVersion ?? versionDefaults.webkitVersion;
 
   return {
+    engine,
     bun: js.bun,
     npm: packageManager === "npm" ? js.npm : undefined,
     jsRuntime: js.jsRuntime,
@@ -1009,6 +1021,7 @@ function resolveBase(partial: PartialConfig, host: Host, os: OS, arch: Arch, js:
  */
 export type CodegenFields = Pick<
   Config,
+  | "engine"
   | "host"
   | "os"
   | "abi"
@@ -1088,6 +1101,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     npm,
     jsRuntime,
     esbuild,
+    engine,
   } = resolveBase(partial, host, os, arch, toolchain);
 
   const unix = linux || darwin || freebsd;
@@ -1239,12 +1253,21 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     "executeOnlyStart=" + executeOnlyStart + " with hardened=" + hardened + " requires webkit=local",
     { hint: "The -hardened WebKit prebuilts are compiled without it, the others with it" },
   );
-  const jit = partial.jit ?? true;
+  if (engine === "quickjs") {
+    assert(linux || freebsd, "engine=quickjs requires os=linux or os=freebsd", {
+      hint: "The stubs for missing functions are found with options of lld for ELF",
+    });
+    assert(webkit === "prebuilt", "engine=quickjs links no WebKit: it can't be combined with webkit=local");
+    for (const option of ["jit", "webAssembly", "shadowRealm", "trimmable", "hardened", "fuzzilli"] as const) {
+      assert(!(partial[option] ?? false), `engine=quickjs can't be combined with ${option}=true`);
+    }
+  }
+  const jit = partial.jit ?? engine === "jsc";
   assert(
-    jit || webkit === "local",
+    jit || webkit === "local" || engine === "quickjs",
     "jit=false requires webkit=local: there is no prebuilt WebKit without the JIT tiers",
   );
-  assert(jit || (linux && x64), "jit=false requires os=linux and arch=x64");
+  assert(jit || engine === "quickjs" || (linux && x64), "jit=false requires os=linux and arch=x64");
   assert(jit || !(partial.trimmable ?? false), "jit=false can't be combined with trimmable=true");
   assert(
     !hardened ||
@@ -1254,7 +1277,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     { hint: "Those are the -hardened WebKit prebuilts there are (oven-sh/WebKit's .github/scripts/lanes.mjs)" },
   );
   assert(
-    (partial.webAssembly ?? true) || webkit === "local" || (hardened && lto),
+    engine === "quickjs" || (partial.webAssembly ?? true) || webkit === "local" || (hardened && lto),
     "webAssembly=false requires hardened=true and lto=true, or webkit=local",
     { hint: "That is the one WebKit prebuilt without WebAssembly (oven-sh/WebKit's .github/scripts/lanes.mjs)" },
   );
@@ -1545,8 +1568,8 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     executeOnlyStart,
     socketFaultInjection,
     codeGenerationFromStrings: partial.codeGenerationFromStrings ?? true,
-    webAssembly: partial.webAssembly ?? true,
-    shadowRealm: partial.shadowRealm ?? true,
+    webAssembly: partial.webAssembly ?? engine === "jsc",
+    shadowRealm: partial.shadowRealm ?? engine === "jsc",
     ffi: partial.ffi ?? true,
     unifiedSources: partial.unifiedSources ?? true,
     archiveDeps: partial.archiveDeps ?? false,
@@ -1559,6 +1582,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     fuzzilliCompilerOnly: partial.fuzzilliCompilerOnly ?? false,
     ci,
     buildkite,
+    engine,
     webkit,
     localDeps,
     packageManager,
@@ -1910,9 +1934,10 @@ export function formatConfig(cfg: Config, exe: string): string {
     `  ${label("revision")} ${cfg.revision === "unknown" ? "unknown" : cfg.revision.slice(0, 10)}${cfg.debug && !cfg.ci ? " (pinned; rm <build dir>/git-revision to refresh)" : ""}`,
   ];
   const features: string[] = [];
+  if (cfg.engine !== "jsc") features.push(`engine:${cfg.engine}`);
   if (cfg.lto) features.push("lto");
   if (cfg.trimmable) features.push("trimmable");
-  if (!cfg.jit) features.push("no-jit");
+  if (cfg.engine === "jsc" && !cfg.jit) features.push("no-jit");
   if (cfg.relr) features.push("relr");
   if (cfg.pgoGenerate) features.push("pgo-gen");
   if (cfg.pgoUse) features.push("pgo-use");
@@ -1938,8 +1963,8 @@ export function formatConfig(cfg: Config, exe: string): string {
     features.push(`socket-fault-injection:${cfg.socketFaultInjection ? "on" : "off"}`);
   }
   if (!cfg.codeGenerationFromStrings) features.push("code-generation-from-strings:off");
-  if (!cfg.webAssembly) features.push("webassembly:off");
-  if (!cfg.shadowRealm) features.push("shadow-realm:off");
+  if (cfg.engine === "jsc" && !cfg.webAssembly) features.push("webassembly:off");
+  if (cfg.engine === "jsc" && !cfg.shadowRealm) features.push("shadow-realm:off");
   if (!cfg.ffi) features.push("ffi:off");
   if (!cfg.canary) features.push("canary:off");
   // Non-default modes — show so you notice when a build is unusual.

@@ -1425,7 +1425,7 @@ export const linkerFlags: Flag[] = [
     // BunSignalActions.cpp: __wrap_abort puts the crash handler back, so that a
     // failed assertion is reported under a listener for SIGABRT.
     flag: "-Wl,--wrap=abort",
-    when: c => (c.linux || c.freebsd) && !c.asan,
+    when: c => (c.linux || c.freebsd) && !c.asan && c.engine !== "quickjs",
     desc: "Report abort() in a compiled program whatever handles SIGABRT",
   },
   {
@@ -1654,6 +1654,11 @@ export const linkerFlags: Flag[] = [
     desc: "Export list + version script",
   },
   {
+    flag: "-Wl,--undefined-version",
+    when: c => (c.linux || c.freebsd) && c.engine === "quickjs",
+    desc: "The version script names functions for native addons that have no counterpart on quickjs-ng yet",
+  },
+  {
     flag: c => `-Wl,--version-script=${libcFunctionsScriptPath(c)}`,
     when: definesLibcFunctions,
     desc: "Export the functions of libc that the executable defines, without a version",
@@ -1833,8 +1838,10 @@ export function versionScriptPath(cfg: Pick<Config, "cwd" | "freebsd">): string 
 }
 
 /** Whether BunSignalActions.cpp defines functions of libc: on glibc and musl. A sanitizer's run time defines them itself. */
-export function definesLibcFunctions(cfg: Pick<Config, "linux" | "abi" | "asan">): boolean {
-  return cfg.linux && cfg.abi !== "android" && !cfg.asan;
+export function definesLibcFunctions(
+  cfg: Pick<Config, "linux" | "abi" | "asan"> & Partial<Pick<Config, "engine">>,
+): boolean {
+  return cfg.linux && cfg.abi !== "android" && !cfg.asan && cfg.engine !== "quickjs";
 }
 
 /** A second, anonymous version script: the names in it are exported without a version. */
