@@ -107,13 +107,6 @@ bool lk_crypto_keys_equal(LkValue a, LkValue b)
     return true;
 }
 
-/// Only a `JSCallback` of bun:ffi can be called from another thread, and there is none on quickjs yet. The unit that brings it
-/// takes this function over.
-bool Bun__FFI__hasThreadsafeCallbacks(void)
-{
-    return false;
-}
-
 bool Bun__JSValue__isBigIntObject(LkValue value)
 {
     return misc_has_class(value, JS_CLASS_BIG_INT);
