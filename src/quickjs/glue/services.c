@@ -276,7 +276,8 @@ static bool services_zone_name(EncodedSlice slice, char name[SERVICES_ZONE_LONGE
 }
 
 #if !defined(_WIN32)
-/// Whether the C library knows the zone. It takes a name that it does not know for UTC and says nothing.
+/// Whether the C library knows the zone. It takes a name that it does not know for UTC and says nothing. With `TZDIR` it looks
+/// nowhere else.
 static bool services_zone_exists(const char *name)
 {
     static const char *const without_file[] = { "UTC", "GMT", "Z", "Etc/UTC", "Etc/GMT", "Etc/UCT", "Etc/Zulu", "Etc/Greenwich" };
@@ -285,10 +286,10 @@ static bool services_zone_exists(const char *name)
         if (!strcmp(name, without_file[i]))
             return true;
     const char *given = getenv("TZDIR");
-    for (size_t i = 0; i <= countof(folders); i++) {
-        const char *folder = i ? folders[i - 1] : given;
+    bool is_given = given && *given;
+    for (size_t i = 0; i < (is_given ? 1 : countof(folders)); i++) {
         char path[512], magic[4];
-        if (!folder || snprintf(path, sizeof(path), "%s/%s", folder, name) >= (int)sizeof(path))
+        if (snprintf(path, sizeof(path), "%s/%s", is_given ? given : folders[i], name) >= (int)sizeof(path))
             continue;
         FILE *file = fopen(path, "rb");
         if (!file)
@@ -322,12 +323,9 @@ bool JSGlobalObject__setTimeZone(JSContext *ctx, const EncodedSlice *time_zone)
         is_known = true;
     }
     const char *wanted = time_zone->len ? name : at_start;
-    if (wanted)
-        setenv("TZ", wanted, 1);
-    else
-        unsetenv("TZ");
+    bool is_changed = !(wanted ? setenv("TZ", wanted, 1) : unsetenv("TZ"));
     tzset();
     pthread_mutex_unlock(&lock);
-    return true;
+    return is_changed;
 #endif
 }
