@@ -398,7 +398,7 @@ static LkValue create_module_constructor(JSContext *realm)
 static LkValue create_process(JSContext *realm)
 {
     return js("globalThis.made_process = Object.create({ on(name) { return [this, name] }, shared: 7, __proto__: { emit() { return this } } },"
-              " { pid: { value: 1, enumerable: true }, hidden: { value: 2 }, own: { value() { return this }, enumerable: true } })");
+              " { pid: { value: 1, enumerable: true, configurable: true }, hidden: { value: 2 }, own: { value() { return this }, enumerable: true } })");
 }
 
 static LkValue create_buffer(JSContext *realm)
@@ -1139,6 +1139,14 @@ static void a_namespace_reads_an_export_when_it_is_asked_for_it(void)
     CHECK(holds("loaded === first"));
     collect();
     CHECK(holds("({ ...first }).later === 2"));
+}
+
+static void a_namespace_has_plain_values_at_once(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import * as all from 'node:process'; export { all }");
+    load("/app/main.js");
+    CHECK(holds("delete made_process.pid && ns.all.pid === 1"));
 }
 
 static void a_namespace_that_nobody_reads_reads_nothing(void)
@@ -1963,6 +1971,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a prototype chain of process without an end", a_prototype_chain_of_process_without_an_end },
     { "a prototype of process that throws", a_prototype_of_process_that_throws },
     { "a namespace reads an export when it is asked for it", a_namespace_reads_an_export_when_it_is_asked_for_it },
+    { "a namespace has plain values at once", a_namespace_has_plain_values_at_once },
     { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
     { "runs a builtin as the program", runs_a_builtin_as_the_program },

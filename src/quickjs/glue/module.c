@@ -1109,11 +1109,23 @@ static int module_namespace_read(JSContext *ctx, JSValueConst namespace, JSAtom 
     return module_fill_export(ctx, entry, index);
 }
 
-/// The namespace of a lazy module, whose exports are not read before somebody asks for them: `import * as process from
-/// 'node:process'` does not open `stdin`.
+/// Whether the module object holds the value of the export itself, so that reading it runs nothing.
+static bool module_export_is_plain(const ModuleEntry *entry, JSAtom name)
+{
+    JSObject *source = JS_VALUE_GET_OBJ(entry->definition->private_value);
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, source, name);
+    return shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && !source->is_exotic;
+}
+
+/// The namespace of a lazy module. An export that a getter or an initializer makes is not read before somebody asks for
+/// it: `import * as process from 'node:process'` does not open `stdin`. The others have their value at once.
 static JSValue module_lazy_namespace(JSContext *ctx, ModuleEntry *entry)
 {
     bool is_new = JS_IsUndefined(entry->definition->module_ns);
+    for (int i = 0; is_new && i < entry->definition->export_entries_count; i++)
+        if (module_export_is_plain(entry, entry->definition->export_entries[i].export_name) && module_fill_export(ctx, entry, i) < 0)
+            return JS_EXCEPTION;
     JSValue namespace = JS_GetModuleNamespace(ctx, entry->definition);
     if (JS_IsException(namespace) || !is_new)
         return namespace;
