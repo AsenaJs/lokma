@@ -93,6 +93,7 @@ impl ChangedPaths {
     }
 }
 
+#[cfg(not(bun_engine_quickjs))]
 unsafe extern "C" {
     safe fn BunDebugger__willHotReload();
 }
@@ -215,6 +216,7 @@ impl HotReloader {
         let handle = (self.reload_handle.as_ref()).expect("set for a reloader that posts");
         PENDING_RELOADS.fetch_add(1, Ordering::Relaxed);
 
+        #[cfg(not(bun_engine_quickjs))]
         BunDebugger__willHotReload();
         let _ = handle.post::<HotReloadTask>(Box::new(HotReloadTask));
 

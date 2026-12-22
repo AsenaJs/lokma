@@ -152,9 +152,9 @@ LkValue Process_functionDlopen(JSContext *ctx, LkCallFrame *frame);
 LkValue jsIsX509Certificate(JSContext *ctx, LkCallFrame *frame);
 
 LkValue Bun__ProcessBinding__create(JSContext *ctx, uint8_t binding);
-LkValue ProcessBindingConstants__create(JSContext *ctx);
 LkValue ProcessBindingHTTPParser__create(JSContext *ctx);
 LkValue createNodeTTYWrapObject(JSContext *ctx);
+LkValue lk_builtins_natives(JSContext *ctx);
 
 int32_t lk_builtin_module_id(const char *name, size_t length);
 LkValue lk_builtin_module(JSContext *ctx, uint32_t id);
@@ -298,6 +298,13 @@ static int process_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSV
     return found;
 }
 
+/// Makes no value, so nothing is settled either.
+static int process_get_own_flags(JSContext *ctx, int *flags, JSValueConst object, JSAtom name)
+{
+    ProcessRealm *realm = process_realm_of(ctx->rt, object);
+    return realm ? JS_GetOwnPropertyFlagsInternal(ctx, flags, JS_VALUE_GET_OBJ(realm->properties), name) : false;
+}
+
 enum { PROCESS_INDICES, PROCESS_STRINGS, PROCESS_OTHERS, PROCESS_KINDS };
 
 static int process_kind_of_name(JSContext *ctx, JSAtom name)
@@ -423,6 +430,7 @@ static int process_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValue
 /// what the engine does without them.
 static const JSClassExoticMethods process_methods = {
     .get_own_property = process_get_own,
+    .get_own_property_flags = process_get_own_flags,
     .get_own_property_names = process_names,
     .delete_property = process_delete,
     .define_own_property = process_define,
@@ -1436,9 +1444,10 @@ static LkValue process_binding_object(JSContext *ctx, ProcessBinding binding)
     ProcessRealm *realm = process_realm(ctx);
     if (!JS_IsUndefined(realm->bindings[binding]))
         return lk_own(ctx, js_dup(realm->bindings[binding]));
-    LkValue made = binding == PROCESS_BINDING_CONSTANTS ? ProcessBindingConstants__create(ctx)
-        : binding == PROCESS_BINDING_HTTP_PARSER        ? ProcessBindingHTTPParser__create(ctx)
-                                                        : Bun__ProcessBinding__create(ctx, binding);
+    LkValue made = binding == PROCESS_BINDING_CONSTANTS
+        ? lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(lk_builtins_natives(ctx)), "processBindingConstants"))
+        : binding == PROCESS_BINDING_HTTP_PARSER ? ProcessBindingHTTPParser__create(ctx)
+                                                 : Bun__ProcessBinding__create(ctx, binding);
     if (made == LK_EMPTY || !JS_IsUndefined(realm->bindings[binding]))
         return made;
     realm->bindings[binding] = lk_dup(made);

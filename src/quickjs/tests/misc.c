@@ -309,6 +309,9 @@ static void defines_a_property_that_stays(void)
     EncodedSlice index = slice("4");
     Bun__JSObject__defineNonConfigurable(ctx, object, &index, js("5"));
     CHECK(holds("object[4] === 5"));
+    EncodedSlice hidden = slice("TTY");
+    Bun__JSObject__defineHiddenConstant(ctx, object, &hidden, js("7"));
+    CHECK(holds("var h = Object.getOwnPropertyDescriptor(object, 'TTY'); h.value === 7 && !h.writable && !h.enumerable && !h.configurable"));
     CHECK(!JS_HasException(ctx));
     js("delete globalThis.object");
 }

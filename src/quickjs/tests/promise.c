@@ -10,8 +10,16 @@ static bool stopped;
 static bool forbidden;
 static int retained_handles;
 static int taken_terminations;
+static int forgotten_files;
+static bool ticks_waited;
 static int handle;
 static void (*during_rejection)(void);
+
+void lk_module_forget_file_context(JSContext *asked)
+{
+    forgotten_files++;
+    ticks_waited = promise_has_ticks(asked);
+}
 
 const void *Bun__VmHandle__retain(void *bun_vm)
 {
@@ -756,6 +764,19 @@ static void a_checkpoint_under_script_keeps_the_context(void)
     CHECK(noted("J"));
 }
 
+static void a_checkpoint_forgets_the_context_of_the_last_file(void)
+{
+    int before = forgotten_files;
+    js("nextTick(() => { checkpoint(); note('tick') }); queueMicrotask(() => { checkpoint(); note('job') })");
+    CHECK(forgotten_files == before);
+    drain();
+    CHECK(forgotten_files == before + 1 && ticks_waited);
+    CHECK(noted("job tick"));
+    CHECK(holds("checkpoint() === 0") && forgotten_files == before + 1);
+    lk_drop_async_context_at_event_loop(ctx);
+    CHECK(forgotten_files == before + 1);
+}
+
 static void a_stopped_vm_runs_nothing(void)
 {
     js("queueMicrotask(() => note('ran'))");
@@ -1032,6 +1053,7 @@ RUN_TESTS({ "set up", set_up },
     { "ticks of a new queue run after the job", ticks_of_a_new_queue_run_after_the_job },
     { "a checkpoint waits for an exception", a_checkpoint_waits_for_an_exception },
     { "a checkpoint under script keeps the context", a_checkpoint_under_script_keeps_the_context },
+    { "a checkpoint forgets the context of the last file", a_checkpoint_forgets_the_context_of_the_last_file },
     { "a stopped vm runs nothing", a_stopped_vm_runs_nothing },
     { "frames carry the context", frames_carry_the_context },
     { "an unwrapped callback is owned", an_unwrapped_callback_is_owned },
