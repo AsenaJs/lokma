@@ -232,6 +232,28 @@ The engine writes to an ordinary property without asking the class of the object
 - After a test file, `JSMock__undoModuleMocksOfTestFile` ends its mocks and forgets what has imported them. What is still loading goes as soon as it has loaded. A factory that has not settled is given up: its module and what waits for it go at once, and their promises stay pending.
 - `tests/module_mock.c` runs the real loader, plugins and mocks together, on the files of `tests/module.c`.
 
+## Node-API
+
+`glue/napi.c` has the functions of Node-API that are not written in Rust (`src/runtime/napi/napi_body.rs`: most
+string and number makers, handle scopes, async work, thread-safe functions), `process.dlopen` and
+`napi_module_register`.
+
+- A `napi_value` is the handle of the value. A handle scope of Node-API is a scope of the pool.
+- A strong `napi_ref` is a reference of the engine. A weak one is a record in the engine's list of weak references,
+  whose value is a notice: when the target is gone, the notice is queued like any dead instance. So no finalizer
+  runs in the middle of a collection, and one of a module of a numbered version runs as a task of the event loop.
+  Only a module of the experimental version has its finalizer run straight from the queue.
+- What `napi_wrap`, `napi_type_tag_object` and the loader add to an object is a property under a private symbol,
+  added without asking the object.
+- An environment is created for each load and lives in the state of the engine instance, not of a realm.
+  `bun test --isolate` moves it to the next realm.
+- An external buffer is an `ArrayBuffer` whose reallocate function belongs to the unit: its free is the death of
+  the contents, a transfer to another length copies them into memory of the engine.
+- The engine has no strings and no shared memory over bytes of somebody else: `node_api_create_external_string_*`
+  and `node_api_create_external_sharedarraybuffer` copy and give the addon its bytes back at once.
+- `tests/napi` has the addons of the unit test. `checks.js` also runs with the stock bun, which is where its
+  expected values come from: `bun checks.js <addon.node>`.
+
 ## Tests
 
 ```sh
