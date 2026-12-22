@@ -1,0 +1,99 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -9021,7 +9021,7 @@
+ {
+     if ((flags & JS_PROP_THROW) ||
+         ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
+-        JS_ThrowTypeErrorAtom(ctx, "'%s' is read-only", atom);
++        JS_ThrowTypeError(ctx, "Attempted to assign to readonly property.");
+         return -1;
+     } else {
+         return false;
+@@ -10832,7 +10832,7 @@
+         JS_FreeValue(ctx, val);
+         if ((flags & JS_PROP_THROW) ||
+             ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
+-            JS_ThrowTypeError(ctx, "no setter for property");
++            JS_ThrowTypeError(ctx, "Attempted to assign to readonly property.");
+             return -1;
+         }
+         return false;
+@@ -11228,13 +11228,15 @@
+     }
+ 
+     if (unlikely(!p)) {
+-        ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "not an object");
++        ret = JS_ThrowTypeErrorReadOnly(ctx, flags, prop);
+         goto done;
+     }
+ 
+     if (p == JS_VALUE_GET_OBJ(obj)) {
+         if (unlikely(!p->extensible)) {
+-            ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
++            if (p->class_id == JS_CLASS_ARRAY && __JS_AtomIsTaggedInt(prop))
++                goto read_only_prop;
++            ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to define property on object that is not extensible.");
+             goto done;
+         }
+         if (p->is_exotic) {
+@@ -11278,7 +11280,7 @@
+                                 JS_PROP_HAS_VALUE);
+     } else {
+         if (unlikely(!p->extensible)) {
+-            ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
++            ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to define property on object that is not extensible.");
+             goto done;
+         }
+     generic_create_prop:
+@@ -11598,7 +11600,7 @@
+ 
+     if (!p->extensible) {
+     not_extensible:
+-        return JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
++        return JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to define property on object that is not extensible.");
+     }
+ 
+     if (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) {
+@@ -11663,6 +11665,24 @@
+     return true;
+ }
+ 
++/// What a definition would change of a property that is not configurable.
++static const char *js_refused_definition(int prop_flags, int flags)
++{
++    bool is_accessor = (prop_flags & JS_PROP_TMASK) == JS_PROP_GETSET;
++    if ((flags & JS_PROP_HAS_CONFIGURABLE) && (flags & JS_PROP_CONFIGURABLE))
++        return "Attempting to change configurable attribute of unconfigurable property.";
++    if ((flags & JS_PROP_HAS_ENUMERABLE) && ((flags ^ prop_flags) & JS_PROP_ENUMERABLE))
++        return "Attempting to change enumerable attribute of unconfigurable property.";
++    if (is_accessor ? flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE) : flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))
++        return "Attempting to change access mechanism for an unconfigurable property.";
++    if (is_accessor)
++        return flags & JS_PROP_HAS_SET ? "Attempting to change the setter of an unconfigurable property."
++                                       : "Attempting to change the getter of an unconfigurable property.";
++    if ((flags & JS_PROP_HAS_WRITABLE) && (flags & JS_PROP_WRITABLE))
++        return "Attempting to change writable attribute of unconfigurable property.";
++    return "Attempting to change value of a readonly property.";
++}
++
+ /* ensure that the shape can be safely modified */
+ static int js_shape_prepare_update(JSContext *ctx, JSObject *p,
+                                    JSShapeProperty **pprs)
+@@ -11746,7 +11766,7 @@
+         /* property already exists */
+         if (!check_define_prop_flags(prs->flags, flags)) {
+         not_configurable:
+-            return JS_ThrowTypeErrorOrFalse(ctx, flags, "property is not configurable");
++            return JS_ThrowTypeErrorOrFalse(ctx, flags, "%s", js_refused_definition(prs->flags, flags));
+         }
+ 
+         if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
+@@ -12437,7 +12457,7 @@
+         return res;
+     if ((flags & JS_PROP_THROW) ||
+         ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
+-        JS_ThrowTypeError(ctx, "could not delete property");
++        JS_ThrowTypeError(ctx, "Unable to delete property.");
+         return -1;
+     }
+     return false;

@@ -9021,7 +9021,7 @@ static int JS_ThrowTypeErrorReadOnly(JSContext *ctx, int flags, JSAtom atom)
 {
     if ((flags & JS_PROP_THROW) ||
         ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
-        JS_ThrowTypeErrorAtom(ctx, "'%s' is read-only", atom);
+        JS_ThrowTypeError(ctx, "Attempted to assign to readonly property.");
         return -1;
     } else {
         return false;
@@ -10832,7 +10832,7 @@ static int call_setter(JSContext *ctx, JSObject *setter,
         JS_FreeValue(ctx, val);
         if ((flags & JS_PROP_THROW) ||
             ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
-            JS_ThrowTypeError(ctx, "no setter for property");
+            JS_ThrowTypeError(ctx, "Attempted to assign to readonly property.");
             return -1;
         }
         return false;
@@ -11228,13 +11228,15 @@ retry:
     }
 
     if (unlikely(!p)) {
-        ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "not an object");
+        ret = JS_ThrowTypeErrorReadOnly(ctx, flags, prop);
         goto done;
     }
 
     if (p == JS_VALUE_GET_OBJ(obj)) {
         if (unlikely(!p->extensible)) {
-            ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
+            if (p->class_id == JS_CLASS_ARRAY && __JS_AtomIsTaggedInt(prop))
+                goto read_only_prop;
+            ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to define property on object that is not extensible.");
             goto done;
         }
         if (p->is_exotic) {
@@ -11278,7 +11280,7 @@ retry:
                                 JS_PROP_HAS_VALUE);
     } else {
         if (unlikely(!p->extensible)) {
-            ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
+            ret = JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to define property on object that is not extensible.");
             goto done;
         }
     generic_create_prop:
@@ -11598,7 +11600,7 @@ static int JS_CreateProperty(JSContext *ctx, JSObject *p,
 
     if (!p->extensible) {
     not_extensible:
-        return JS_ThrowTypeErrorOrFalse(ctx, flags, "object is not extensible");
+        return JS_ThrowTypeErrorOrFalse(ctx, flags, "Attempting to define property on object that is not extensible.");
     }
 
     if (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) {
@@ -11661,6 +11663,24 @@ static bool check_define_prop_flags(int prop_flags, int flags)
         }
     }
     return true;
+}
+
+/// What a definition would change of a property that is not configurable.
+static const char *js_refused_definition(int prop_flags, int flags)
+{
+    bool is_accessor = (prop_flags & JS_PROP_TMASK) == JS_PROP_GETSET;
+    if ((flags & JS_PROP_HAS_CONFIGURABLE) && (flags & JS_PROP_CONFIGURABLE))
+        return "Attempting to change configurable attribute of unconfigurable property.";
+    if ((flags & JS_PROP_HAS_ENUMERABLE) && ((flags ^ prop_flags) & JS_PROP_ENUMERABLE))
+        return "Attempting to change enumerable attribute of unconfigurable property.";
+    if (is_accessor ? flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE) : flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))
+        return "Attempting to change access mechanism for an unconfigurable property.";
+    if (is_accessor)
+        return flags & JS_PROP_HAS_SET ? "Attempting to change the setter of an unconfigurable property."
+                                       : "Attempting to change the getter of an unconfigurable property.";
+    if ((flags & JS_PROP_HAS_WRITABLE) && (flags & JS_PROP_WRITABLE))
+        return "Attempting to change writable attribute of unconfigurable property.";
+    return "Attempting to change value of a readonly property.";
 }
 
 /* ensure that the shape can be safely modified */
@@ -11746,7 +11766,7 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
         /* property already exists */
         if (!check_define_prop_flags(prs->flags, flags)) {
         not_configurable:
-            return JS_ThrowTypeErrorOrFalse(ctx, flags, "property is not configurable");
+            return JS_ThrowTypeErrorOrFalse(ctx, flags, "%s", js_refused_definition(prs->flags, flags));
         }
 
         if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
@@ -12437,7 +12457,7 @@ int JS_DeleteProperty(JSContext *ctx, JSValueConst obj, JSAtom prop, int flags)
         return res;
     if ((flags & JS_PROP_THROW) ||
         ((flags & JS_PROP_THROW_STRICT) && is_strict_mode(ctx))) {
-        JS_ThrowTypeError(ctx, "could not delete property");
+        JS_ThrowTypeError(ctx, "Unable to delete property.");
         return -1;
     }
     return false;
@@ -29198,6 +29218,48 @@ static void emit_iterator_close(JSParseState *s, bool is_async,
     emit_op(s, OP_drop);
 }
 
+/// The end of a `for await` loop whose body threw: calls `return` of the iterator, waits for it and throws the error on,
+/// whatever became of the call. `var_open` is false while `next` is called: an iterator that failed is not closed.
+/// iter_obj next error ->
+static void emit_async_iterator_close_on_throw(JSParseState *s, int var_open)
+{
+    int label_not_open, label_failed, label_no_return, label_called, label_throw;
+
+    emit_op(s, OP_nip);
+    emit_op(s, OP_swap);
+    emit_op(s, OP_get_loc);
+    emit_u16(s, var_open);
+    label_not_open = emit_goto(s, OP_if_false, -1);
+    emit_op(s, OP_put_loc);
+    emit_u16(s, var_open);
+    label_failed = emit_goto(s, OP_catch, -1);
+    emit_op(s, OP_get_loc);
+    emit_u16(s, var_open);
+    emit_op(s, OP_get_field2);
+    emit_atom(s, JS_ATOM_return);
+    emit_op(s, OP_dup);
+    emit_op(s, OP_is_undefined_or_null);
+    label_no_return = emit_goto(s, OP_if_true, -1);
+    emit_op(s, OP_call_method);
+    emit_u16(s, 0);
+    emit_op(s, OP_await);
+    label_called = emit_goto(s, OP_goto, -1);
+    emit_label(s, label_no_return);
+    emit_op(s, OP_drop);
+    emit_label(s, label_called);
+    emit_op(s, OP_drop);
+    emit_op(s, OP_drop);
+    label_throw = emit_goto(s, OP_goto, -1);
+    emit_label(s, label_failed);
+    emit_label(s, label_not_open);
+    emit_op(s, OP_drop);
+    emit_label(s, label_throw);
+    emit_op(s, OP_undefined);
+    emit_op(s, OP_put_loc);
+    emit_u16(s, var_open);
+    emit_op(s, OP_throw);
+}
+
 static __exception int emit_break(JSParseState *s, JSAtom name, int is_cont)
 {
     BlockEnv *top;
@@ -29634,6 +29696,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
     bool has_initializer, is_for_of, has_destructuring;
     int tok, tok1, opcode, scope, block_scope_level;
     int label_next, label_expr, label_cont, label_body, label_break;
+    int label_throw = -1, label_end, var_open = -1;
     int pos_next, pos_expr;
     BlockEnv break_entry;
 
@@ -29832,10 +29895,16 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
         break_entry.has_iterator = true;
         break_entry.is_async_iterator = is_async;
         break_entry.drop_count += 2;
-        if (is_async)
+        if (is_async) {
+            var_open = add_var(ctx, fd, JS_ATOM__ret_);
+            if (var_open < 0)
+                return -1;
             emit_op(s, OP_for_await_of_start);
-        else
+            emit_op(s, OP_drop);
+            label_throw = emit_goto(s, OP_catch, -1);
+        } else {
             emit_op(s, OP_for_of_start);
+        }
         /* on stack: enum_rec */
     } else {
         emit_op(s, OP_for_in_start);
@@ -29913,6 +29982,9 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
     emit_label(s, label_cont);
     if (is_for_of) {
         if (is_async) {
+            emit_op(s, OP_push_false);
+            emit_op(s, OP_put_loc);
+            emit_u16(s, var_open);
             /* call the next method */
             /* stack: iter_obj next catch_offset */
             emit_op(s, OP_dup3);
@@ -29923,6 +29995,9 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
             emit_op(s, OP_await);
             /* unwrap the value and done values */
             emit_op(s, OP_iterator_get_value_done);
+            emit_op(s, OP_push_true);
+            emit_op(s, OP_put_loc);
+            emit_u16(s, var_open);
         } else {
             emit_op(s, OP_for_of_next);
             emit_u8(s, 0);
@@ -29940,6 +30015,12 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
         /* close and drop enum_rec */
         emit_source_loc_at(s, source_line_num, source_col_num);
         emit_iterator_close(s, is_async, false);
+        if (is_async) {
+            label_end = emit_goto(s, OP_goto, -1);
+            emit_label(s, label_throw);
+            emit_async_iterator_close_on_throw(s, var_open);
+            emit_label(s, label_end);
+        }
     } else {
         emit_op(s, OP_drop);
     }
@@ -57766,6 +57847,16 @@ static JSValue JS_CreateAsyncFromSyncIterator(JSContext *ctx,
     return async_iter;
 }
 
+/// A value of the iterator in `func_data` was rejected: closes the iterator and rejects with the same reason.
+static JSValue js_async_from_sync_iterator_close(JSContext *ctx, JSValueConst this_val,
+                                                 int argc, JSValueConst *argv,
+                                                 int magic, JSValueConst *func_data)
+{
+    JS_Throw(ctx, js_dup(argv[0]));
+    JS_IteratorClose(ctx, func_data[0], true);
+    return JS_EXCEPTION;
+}
+
 static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst this_val,
                                                 int argc, JSValueConst *argv,
                                                 int magic)
@@ -57836,12 +57927,15 @@ static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst thi
     }
     {
         JSValue value_wrapper_promise, resolve_reject[2];
+        bool closes = !done && magic != GEN_MAGIC_RETURN;
         int res;
 
         value_wrapper_promise = js_promise_resolve(ctx, ctx->promise_ctor,
                                                    1, vc(&value), 0);
         if (JS_IsException(value_wrapper_promise)) {
             JS_FreeValue(ctx, value);
+            if (closes)
+                JS_IteratorClose(ctx, s->sync_iter, true);
             goto reject;
         }
 
@@ -57851,13 +57945,24 @@ static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst thi
             JS_FreeValue(ctx, value_wrapper_promise);
             goto fail;
         }
-        JS_FreeValue(ctx, value);
         resolve_reject[1] = JS_UNDEFINED;
+        if (closes) {
+            resolve_reject[1] =
+                JS_NewCFunctionData(ctx, js_async_from_sync_iterator_close,
+                                    1, 0, 1, vc(&s->sync_iter));
+            if (JS_IsException(resolve_reject[1])) {
+                JS_FreeValue(ctx, resolve_reject[0]);
+                JS_FreeValue(ctx, value_wrapper_promise);
+                goto fail;
+            }
+        }
+        JS_FreeValue(ctx, value);
 
         res = perform_promise_then(ctx, value_wrapper_promise,
                                    vc(resolve_reject),
                                    vc(resolving_funcs));
         JS_FreeValue(ctx, resolve_reject[0]);
+        JS_FreeValue(ctx, resolve_reject[1]);
         JS_FreeValue(ctx, value_wrapper_promise);
         JS_FreeValue(ctx, resolving_funcs[0]);
         JS_FreeValue(ctx, resolving_funcs[1]);
