@@ -162,10 +162,10 @@ async function generate(args: string[]): Promise<void> {
   const link = run(linker, [...linkArgs, "-o", "/dev/null"], false).catch(cause => {
     throw new BuildError(`could not run ${linker}`, { cause });
   });
-  const [linked, declaredByUnits] = await Promise.all([
-    link,
-    variablesOfUnits(compilations, resolve(dirname(report!), declarationsFile)),
-  ]);
+  const declared = variablesOfUnits(compilations, resolve(dirname(report!), declarationsFile));
+  await Promise.allSettled([link, declared]);
+  const linked = await link;
+  const declaredByUnits = await declared;
   if (linked.status !== 0) {
     const errors = linked.err.split("\n").filter(line => /error|undefined version|duplicate/.test(line));
     throw new BuildError(`the link that looks for missing functions failed:\n${errors.slice(0, 40).join("\n")}`);
