@@ -248,25 +248,7 @@ impl JSGlobalObject {
     }
 
     pub fn ms_to_gregorian_date_time_in_zone(&self, ms: f64, tz_id: u32) -> GregorianDateTime {
-        crate::mark_binding();
-        let mut dt = GregorianDateTime::default();
-        // SAFETY: FFI — &self is a valid JSGlobalObject*; out-param pointers are to live
-        // stack locals (`dt` fields) and remain valid for the duration of the call.
-        unsafe {
-            crate::cpp::raw::Bun__msToGregorianDateTimeInZone(
-                self.as_ptr(),
-                ms,
-                tz_id,
-                &raw mut dt.year,
-                &raw mut dt.month,
-                &raw mut dt.day,
-                &raw mut dt.hour,
-                &raw mut dt.minute,
-                &raw mut dt.second,
-                &raw mut dt.weekday,
-            );
-        }
-        dt
+        crate::time_zone::date_time_of_ms(ms, tz_id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -281,15 +263,8 @@ impl JSGlobalObject {
         millisecond: i32,
         tz_id: u32,
     ) -> f64 {
-        crate::mark_binding();
-        crate::cpp::Bun__gregorianDateTimeToMSInZone(
-            self,
-            year,
-            month,
-            day,
-            hour,
-            minute,
-            second,
+        crate::time_zone::ms_of_date_time(
+            [year, month, day, hour, minute, second],
             millisecond,
             tz_id,
         )
@@ -298,24 +273,22 @@ impl JSGlobalObject {
     /// Resolve an IANA time-zone name to a `TimeZoneID` suitable for
     /// `*_in_zone`. Returns `None` if the name is not recognised.
     pub fn resolve_time_zone_id(name: &[u8]) -> Option<u32> {
-        crate::mark_binding();
-        let id = crate::cpp::Bun__resolveTimeZoneID(name);
-        if id == u32::MAX { None } else { Some(id) }
+        crate::time_zone::resolve(name)
     }
 
     /// The `TimeZoneID` that `Date` goes by.
     pub fn local_time_zone_id(&self) -> u32 {
-        crate::cpp::Bun__localTimeZoneID(self)
+        crate::time_zone::id_of_process()
     }
 
     /// The same on any thread, and without a cache.
     pub fn process_time_zone_id() -> u32 {
-        crate::cpp::Bun__processTimeZoneID()
+        crate::time_zone::id_of_process()
     }
 
     /// On any thread.
     pub fn utc_offset_seconds_in_zone(ms: i64, tz_id: u32) -> i64 {
-        crate::cpp::Bun__utcOffsetNanosecondsInZone(ms, tz_id) / 1_000_000_000
+        crate::time_zone::offset_seconds(ms, tz_id)
     }
 
     pub fn throw_todo(&self, msg: &[u8]) -> JsError {

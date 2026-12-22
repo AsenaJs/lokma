@@ -89,7 +89,6 @@ pub mod script_execution_status;
 pub mod sizes;
 #[path = "SourceProvider.rs"]
 pub mod source_provider;
-#[cfg(bun_engine_quickjs)]
 mod time_zone;
 mod unsettled_top_level_await;
 #[cfg(not(bun_engine_quickjs))]

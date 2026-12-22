@@ -1,10 +1,8 @@
-//! Time zones by name for SQL and `Bun.cron`, from the zone files of the system. JavaScriptCore has its own.
+//! Time zones by name for SQL and `Bun.cron`, from the zone files of the system.
 //!
 //! A `TimeZoneID` counts the zones in the order in which they were asked for. The zones stay for as long as the process
 //! runs. `Date` does not come here: it asks the C library, which goes by `TZ`. The zone of the process is the one that the
 //! C library would take.
-
-use core::ffi::c_int;
 
 use bun_core::strings;
 use bun_paths::Path;
@@ -12,7 +10,7 @@ use bun_sys::{Fd, File};
 use bun_threading::RwLock;
 use bun_time_zone::{Date, Zone, is_name, weekday_of_day};
 
-use crate::JSGlobalObject;
+use crate::GregorianDateTime;
 
 const DAY: i64 = 24 * 60 * 60;
 /// `Date` knows no time further from 1970, in milliseconds.
@@ -120,73 +118,41 @@ fn of_process() -> Option<&'static Known> {
     known.or_else(|| find(b"utc"))
 }
 
-/// `name` and `length` are those of a slice of Rust.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn Bun__resolveTimeZoneID(name: *const u8, length: usize) -> u32 {
-    let name = unsafe { core::slice::from_raw_parts(name, length) };
-    let known = if name.is_empty() || name.starts_with(b"/") {
-        None
-    } else {
-        find(name)
-    };
-    known.map_or(u32::MAX, |known| known.id)
+pub(crate) fn resolve(name: &[u8]) -> Option<u32> {
+    if name.is_empty() || name.starts_with(b"/") {
+        return None;
+    }
+    find(name).map(|known| known.id)
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn Bun__localTimeZoneID(_: &JSGlobalObject) -> u32 {
-    Bun__processTimeZoneID()
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn Bun__processTimeZoneID() -> u32 {
+pub(crate) fn id_of_process() -> u32 {
     of_process().map_or(0, |known| known.id)
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn Bun__utcOffsetNanosecondsInZone(ms: i64, id: u32) -> i64 {
-    i64::from(zone(id).offset_at(ms.div_euclid(1000))) * 1_000_000_000
+pub(crate) fn offset_seconds(ms: i64, id: u32) -> i64 {
+    i64::from(zone(id).offset_at(ms.div_euclid(1000)))
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn Bun__msToGregorianDateTimeInZone(
-    _: &JSGlobalObject,
-    ms: f64,
-    id: u32,
-    year: &mut c_int,
-    month: &mut c_int,
-    day: &mut c_int,
-    hour: &mut c_int,
-    minute: &mut c_int,
-    second: &mut c_int,
-    weekday: &mut c_int,
-) {
+pub(crate) fn date_time_of_ms(ms: f64, id: u32) -> GregorianDateTime {
     let time = (ms as i64).clamp(-LAST, LAST).div_euclid(1000);
     let local = time + i64::from(zone(id).offset_at(time));
     let (days, rest) = (local.div_euclid(DAY), local.rem_euclid(DAY));
     let date = Date::of_day(days);
-    *year = date.year as c_int;
-    *month = date.month as c_int;
-    *day = date.day as c_int;
-    *hour = (rest / 3600) as c_int;
-    *minute = (rest / 60 % 60) as c_int;
-    *second = (rest % 60) as c_int;
-    *weekday = weekday_of_day(days) as c_int;
+    GregorianDateTime {
+        year: date.year as i32,
+        month: date.month as i32,
+        day: date.day as i32,
+        hour: (rest / 3600) as i32,
+        minute: (rest / 60 % 60) as i32,
+        second: (rest % 60) as i32,
+        weekday: weekday_of_day(days) as i32,
+    }
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn Bun__gregorianDateTimeToMSInZone(
-    _: &JSGlobalObject,
-    year: c_int,
-    month: c_int,
-    day: c_int,
-    hour: c_int,
-    minute: c_int,
-    second: c_int,
-    millisecond: c_int,
-    id: u32,
-) -> f64 {
-    let [year, month, day, hour, minute, second] =
-        [year, month, day, hour, minute, second].map(i64::from);
+/// `fields` are the year, the month from 1, the day, the hour, the minute and the second. NaN for a time that `Date` does
+/// not know.
+pub(crate) fn ms_of_date_time(fields: [i32; 6], millisecond: i32, id: u32) -> f64 {
+    let [year, month, day, hour, minute, second] = fields.map(i64::from);
     let days = Date { year, month, day }.days();
     let local = days * DAY + hour * 3600 + minute * 60 + second;
     let ms = zone(id).time_of_local(local) * 1000 + i64::from(millisecond);
