@@ -44,6 +44,13 @@ pub(crate) mod crypto;
 pub(crate) mod fs_events;
 
 // Sibling modules node_fs.rs imports by `super::` path.
+#[path = "node/fs_class.rs"]
+mod fs_class;
+#[path = "node/node_dirent.rs"]
+pub(crate) mod node_dirent;
+#[path = "node/process_binding.rs"]
+pub(crate) mod process_binding;
+
 #[path = "node/Stat.rs"]
 pub(crate) mod stat;
 pub(crate) use stat::StatsSmall;

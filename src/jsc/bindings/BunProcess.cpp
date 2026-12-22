@@ -110,8 +110,6 @@ extern "C" uint32_t Bun__setUmask(uint32_t);
 #define umask Bun__setUmask
 #endif
 #include "JSNextTickQueue.h"
-#include "ProcessBindingUV.h"
-#include "ProcessBindingNatives.h"
 
 #if OS(LINUX)
 #include <features.h>
@@ -159,6 +157,7 @@ extern "C" uint32_t Bun__setUmask(uint32_t);
 extern "C" bool isBunTest;
 extern "C" bool Bun__Node__ProcessNoDeprecation;
 extern "C" bool Bun__Node__ProcessNoWarnings;
+extern "C" JSC::EncodedJSValue Bun__ProcessBinding__create(JSC::JSGlobalObject*, uint8_t);
 extern "C" bool Bun__Node__ProcessTraceWarnings;
 extern "C" bool Bun__Node__ProcessTraceDeprecation;
 extern "C" bool Bun__Node__ProcessPendingDeprecation;
@@ -6401,10 +6400,10 @@ void Process::finishCreation(JSC::VM& vm)
     });
 
     m_bindingUV.initLater([](const JSC::LazyProperty<Process, JSC::JSObject>::Initializer& init) {
-        init.set(Bun::ProcessBindingUV::create(init.vm, init.owner->globalObject()));
+        init.set(JSC::JSValue::decode(Bun__ProcessBinding__create(init.owner->globalObject(), 0)).getObject());
     });
     m_bindingNatives.initLater([](const JSC::LazyProperty<Process, JSC::JSObject>::Initializer& init) {
-        init.set(Bun::ProcessBindingNatives::create(init.vm, ProcessBindingNatives::createStructure(init.vm, init.owner->globalObject())));
+        init.set(JSC::JSValue::decode(Bun__ProcessBinding__create(init.owner->globalObject(), 1)).getObject());
     });
     m_emitHelperFunction.initLater([](const JSC::LazyProperty<Process, JSFunction>::Initializer& init) {
         init.set(JSFunction::create(init.vm, init.owner->globalObject(), 2, "emit"_s, Process_functionEmitHelper, ImplementationVisibility::Private));

@@ -665,7 +665,7 @@ const nativeCalls = [
         caller: "maybeEmitEnvNonstringDeprecation",
         onBehalfOf: environmentObjects,
       },
-      { file: inBindings("ProcessBindingUV.cpp"), caller: "jsErrname", onBehalfOf: ["process.binding"] },
+      { file: "src/runtime/node/process_binding.rs", caller: "uv_errname", onBehalfOf: ["process.binding"] },
       {
         file: inBindings("node/crypto/JSKeyObjectConstructor.cpp"),
         caller: "jsKeyObjectConstructor_from",

@@ -840,10 +840,7 @@ function emitObjectLuts(ctx: Ctx): void {
     "bindings/ZigGlobalObject.lut.txt",
     "bindings/JSBuffer.cpp",
     "bindings/BunProcess.cpp",
-    "bindings/ProcessBindingBuffer.cpp",
     "bindings/ProcessBindingConstants.cpp",
-    "bindings/ProcessBindingFs.cpp",
-    "bindings/ProcessBindingNatives.cpp",
     "bindings/ProcessBindingHTTPParser.cpp",
     "modules/NodeModuleModule.cpp",
   ]) {
