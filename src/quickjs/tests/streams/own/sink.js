@@ -126,6 +126,32 @@
     rust.sinkReady(sink);
   }
   {
+    const sink = createSink([1, -1]);
+    const result = rust.assignToStream(sink, of("a", "b"));
+    same(await now(result), "pending", "a sink that is full at the last chunk");
+    rust.sinkReady(sink);
+    same(sink.calls, ["start 0", "write a", "write b"], "onReady reads again before the sink ends");
+    same(await outcome(result), "ended", "and ends it then");
+    same(sink.calls.at(-1), "end", "with end()");
+  }
+  {
+    const started = () => {
+      const sink = createSink([-1]);
+      const stream = of("a", "b", "c");
+      return { stream, result: rust.assignToStream(sink, stream), sink: new WeakRef(sink), calls: sink.calls };
+    };
+    const { stream, result, sink, calls } = started();
+    await turn();
+    collectGarbage();
+    const kept = sink.deref();
+    check(kept !== undefined && stream.locked, "the stream keeps the pump and its sink while the sink is full");
+    if (kept !== undefined) {
+      rust.sinkReady(kept);
+      same(await outcome(result), "ended", "a pump that only the stream holds goes on");
+      same(calls, ["start 0", "write a", "write b", "write c", "end"], "with the rest");
+    }
+  }
+  {
     let settle;
     const sink = createSink([() => new Promise(resolve => (settle = resolve)), () => Promise.resolve(1)]);
     const result = rust.assignToStream(sink, of("a", "b"));
@@ -224,6 +250,14 @@
 
   const direct = (source, strategy) => new ReadableStream({ type: "direct", ...source }, strategy);
   {
+    let pulls = 0;
+    const stream = direct({ pull: () => void pulls++ });
+    const sink = createSink();
+    rust.errorStream(stream, new RangeError("aborted"));
+    same(await outcome(rust.assignToStream(sink, stream)), "failed aborted", "a direct stream that failed before");
+    same([pulls, sink.calls], [0, ["close aborted"]], "it does not pull and the sink hears of the error");
+  }
+  {
     const sink = createSink();
     const stream = direct({
       pull(controller) {
@@ -296,8 +330,9 @@
   }
   {
     const written = [];
+    let release;
     const sink = createSink([1, -1]);
-    sink.flush = waits => (written.push(`flush ${waits}`), Promise.resolve());
+    sink.flush = waits => (written.push(`flush ${waits}`), new Promise(resolve => (release = resolve)));
     const result = rust.assignToStream(
       sink,
       rust.tagged(async function* () {
@@ -306,6 +341,9 @@
         yield "c";
       })[1],
     );
+    same(await now(result), "pending", "a generator waits for a sink that is full");
+    same(sink.calls, ["start 64", "write a", "write b"], "and writes nothing meanwhile");
+    release?.();
     await outcome(result);
     same(sink.calls, ["start 64", "write a", "write b", "write c", "end"], "a generator writes to the sink");
     same(written, ["flush true"], "and waits when it is full");

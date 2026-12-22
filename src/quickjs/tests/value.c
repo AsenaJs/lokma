@@ -1,6 +1,13 @@
 #include "harness.h"
 #include "../glue/value.c"
 
+static LkValue exception_cell;
+
+bool JSC__JSValue__isException(LkValue value, JSRuntime *asked)
+{
+    return value == exception_cell;
+}
+
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
     free(impl);
@@ -9,6 +16,21 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 const char *const Bun__Bindgen__memberNames[] = { "first", "second", "th\xc3\xafrd", "7", "__proto__" };
 const char *const Bun__Bindgen__enumerationValues[] = { "utf-8", "\xc5\x9f", "12" };
 size_t Bun__stringSyntheticAllocationLimit = SIZE_MAX;
+
+static LkValue generated_instance;
+static BindgenClass generated_class;
+
+const BindgenClass *bindgen_class_of(LkValue value)
+{
+    return generated_instance && value == generated_instance ? &generated_class : NULL;
+}
+
+static LkValue process_env;
+
+bool lk_is_process_env(LkValue value)
+{
+    return process_env && value == process_env;
+}
 
 static bool script_is_stopped;
 static LkValue context_frame;
@@ -664,6 +686,9 @@ static void tells_about_objects(void)
     CHECK(!JSC__JSObject__isOrdinaryData(js("[]"), ctx));
     CHECK(!JSC__JSObject__isOrdinaryData(js("new Error()"), ctx));
     CHECK(!JSC__JSObject__isOrdinaryData(js("globalThis"), ctx));
+    process_env = js("[]");
+    CHECK(JSC__JSObject__isOrdinaryData(process_env, ctx));
+    process_env = LK_EMPTY;
 
     CHECK(!JSC__JSObject__mayHaveEnumerableNames(js("[1, 2, 3]")));
     CHECK(!JSC__JSObject__mayHaveEnumerableNames(js("[1, , 3]")));
@@ -1147,6 +1172,11 @@ static void numbers_the_types(void)
             printf("     %s is %d\n", cases[i].source, type);
     }
     CHECK(Bun__JSValue__jsType(LK_EMPTY) == 0);
+    LkValue cell = lk_own(ctx, lk_instance_create(ctx, lk_class_register(rt, "Exception", 0, NULL), JS_NULL, NULL));
+    CHECK(Bun__JSValue__jsType(cell) != 0);
+    exception_cell = cell;
+    CHECK(Bun__JSValue__jsType(cell) == 0);
+    exception_cell = LK_EMPTY;
 }
 
 static LkValue shout(JSContext *context, LkCallFrame *frame)
@@ -1215,7 +1245,26 @@ static void a_callback_that_is_dropped_leaves_nothing(void)
     CHECK(holds("weak.every((it) => it.deref() === undefined)"));
 }
 
-RUN_TESTS({ "bindgen makes arrays and objects", bindgen_makes_arrays_and_objects },
+static void tells_the_type_of_a_generated_class(void)
+{
+    generated_instance = js("globalThis.instance = new WeakRef({})");
+    generated_class.type = BINDGEN_TYPE_DOM_WRAPPER;
+    CHECK(Bun__JSValue__jsType(generated_instance) == 0xee);
+    generated_class.type = BINDGEN_TYPE_EVENT;
+    CHECK(Bun__JSValue__jsType(generated_instance) == 0xef);
+    generated_class.type = BINDGEN_TYPE_AS_JSON;
+    CHECK(Bun__JSValue__jsType(generated_instance) == 0xf1);
+    generated_class.type = BINDGEN_TYPE_OBJECT;
+    CHECK(Bun__JSValue__jsType(generated_instance) == 34);
+    generated_instance = js("globalThis.callable = () => 1");
+    generated_class.type = BINDGEN_TYPE_DOM_WRAPPER;
+    CHECK(Bun__JSValue__jsType(generated_instance) == 0xee);
+    generated_instance = LK_EMPTY;
+    CHECK(Bun__JSValue__jsType(js("callable")) == 37);
+}
+
+RUN_TESTS({ "tells the type of a generated class", tells_the_type_of_a_generated_class },
+    { "bindgen makes arrays and objects", bindgen_makes_arrays_and_objects },
     { "bindgen fills records and copies strings", bindgen_fills_records_and_copies_strings },
     { "names a bound function", names_a_bound_function },
     { "raises to a power as the engine does", raises_to_a_power_as_the_engine_does },

@@ -44,10 +44,11 @@ bool Bun__VM__takeTerminationOutsideScript(JSContext *asked)
     return false;
 }
 
-void Bun__Process__queueNextTick1(JSContext *asked, LkValue function, LkValue argument)
+void Bun__Process__queueNextTick2(JSContext *asked, LkValue function, LkValue first, LkValue second)
 {
+    CHECK(second == LK_UNDEFINED);
     give("ticked", function);
-    give("tickArgument", argument);
+    give("tickArgument", first);
     js("if (tickArgument === 'refuse') throw new RangeError('no tick'); undefined");
 }
 
@@ -338,7 +339,7 @@ static void binds_sources(void)
 static void joins_chunks(void)
 {
     give("chunks", createChunkBinding(ctx));
-    CHECK(holds("Object.keys(chunks).join() === 'concatenate,textOf,utf8LengthOf,writeInto,byteLengthOf,checkTextLength,isAsyncGeneratorFunction,nextTick'"));
+    CHECK(holds("Object.keys(chunks).join() === 'concatenate,textOf,utf8LengthOf,writeInto,byteLengthOf,checkTextLength,isAsyncGeneratorFunction,nextTick,fulfill'"));
     js("var bytesOf = list => [...new Uint8Array(chunks.concatenate(list))].join(); var u8 = (...all) => new Uint8Array(all);");
     CHECK(holds("chunks.concatenate([]) instanceof ArrayBuffer && bytesOf([]) === ''"));
     CHECK(holds("bytesOf(['a\\xe4', '\\u20ac', u8(1, 2).subarray(1), u8(3).buffer, new DataView(u8(4, 5).buffer, 1), '']) === '97,195,164,226,130,172,2,3,5'"));
@@ -358,12 +359,37 @@ static void joins_chunks(void)
     CHECK(holds("chunks.textOf([u8(0xef, 0xbb, 0xbf, 65)]) === 'A' && chunks.textOf([u8(0xef), u8(0xbb, 0xbf, 65)]) === 'A'"));
     CHECK(holds("chunks.textOf(['\\ufeff', u8(65)]) === 'A' && chunks.textOf([u8(65), '\\ufeff']) === 'A\\ufeff'"));
     CHECK(holds("chunks.textOf([rope]) === rope && chunks.textOf([rope, rope]) === rope + rope && chunks.textOf([gone, 'a']) === 'a'"));
-    const char *wrong[] = { "[5]", "['a', 5]", "[u8(1), null]", "[{}]" };
+    CHECK(holds("chunks.textOf(['\\ud83d', u8(), '\\ude00']) === '\\ud83d\\ude00'"));
+    CHECK(holds("chunks.textOf(['\\ud83d', goneBuffer, gone, new DataView(u8().buffer), '\\ude00']) === '\\ud83d\\ude00'"));
+    CHECK(holds("chunks.textOf(['\\ud83d', u8(), '\\ude00', u8(33)]) === '\\ud83d\\ude00!'"));
+    CHECK(holds("chunks.textOf([u8(33), '\\ud83d', u8(), '\\ude00']) === '!\\ud83d\\ude00'"));
+    CHECK(holds("chunks.textOf(['\\ud83d', u8()]) === '\\ud83d' && chunks.textOf([u8(), '\\ufeffa', u8()]) === 'a' && chunks.textOf([u8(), u8()]) === ''"));
+    const char *wrong[] = { "[5]", "['a', 5]", "[u8(1), null]", "[{}]", "[u8(), 5]", "['a', u8(), {}]" };
     for (size_t i = 0; i < countof(wrong); i++) {
         give("wrong", js(wrong[i]));
         js("chunks.textOf(wrong)");
         CHECK(threw("TypeError") && holds("thrown.message === 'Expected text, ArrayBuffer or ArrayBufferView'"));
     }
+
+    js("Object.defineProperty(Array.prototype, 0, { set() {}, configurable: true }); var joined = chunks.textOf(['a', 'b', u8(99)]); delete Array.prototype[0]");
+    CHECK(holds("joined === 'abc'"));
+
+    const char *no_arrays[] = {
+        "undefined", "null", "1", "'ab'", "({})", "({ length: 1, 0: 'a' })", "var sparse = []; sparse[9] = 'a'; sparse", "new Proxy(['a'], {})",
+    };
+    const char *takers[] = { "chunks.textOf(other)", "chunks.concatenate(other)" };
+    for (size_t i = 0; i < countof(no_arrays); i++) {
+        give("other", js(no_arrays[i]));
+        for (size_t j = 0; j < countof(takers); j++) {
+            js(takers[j]);
+            CHECK(threw("TypeError") && holds("thrown.message === 'Expected an array of chunks'"));
+        }
+    }
+
+    js("var got; var thenable = { then(resolve) { resolve('looked') } }; var target = new Promise(() => {});"
+       "target.then(value => { got = value === thenable }); chunks.fulfill(target, thenable)");
+    jobs();
+    CHECK(holds("got === true"));
 
     Bun__stringSyntheticAllocationLimit = 4;
     CHECK(holds("chunks.textOf(['ab', 'cd']) === 'abcd' && chunks.textOf([u8(65, 66, 67, 68)]) === 'ABCD'"));
@@ -382,6 +408,45 @@ static void joins_chunks(void)
     CHECK(!JS_HasException(ctx));
     js("chunks.checkTextLength(2 ** 30)");
     CHECK(threw("RangeError"));
+}
+
+/// Gives `function` one more byte of the heap at a time, until it has all it needs.
+static void runs_out_of_memory(LkHostFunction *function, const char *make)
+{
+    int failed = 0, made = 0;
+    for (size_t room = 0; made < 3 && room < 1 << 20; room += 500) {
+        size_t mark = lk_scope_open(runtime);
+        LkValue list = js(make);
+        LkCallFrame frame = { .ctx = ctx, .callee = LK_UNDEFINED, .this_value = LK_UNDEFINED, .new_target = LK_UNDEFINED, .argc = 1, .argv = &list };
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + room);
+        LkValue result = function(ctx, &frame);
+        JS_SetMemoryLimit(rt, 0);
+        if (result == LK_EMPTY) {
+            failed++;
+            CHECK(JS_HasException(ctx));
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        } else {
+            made++;
+            CHECK(!JS_HasException(ctx));
+            give("made", result);
+            CHECK(holds("String(typeof made === 'string' ? made : new Uint8Array(made)) === expected"));
+        }
+        lk_scope_close(runtime, mark);
+    }
+    CHECK(failed && made == 3);
+}
+
+static void keeps_to_its_memory(void)
+{
+    js("var long = (a, b, count) => a.repeat(count) + b.repeat(count);"
+       "var strings = () => [long('x', '\\u20ac', 9000), long('y', 'z', 1000), long('v', 'w', 4000)];"
+       "var mixed = () => [...strings(), u8(33), long('a', 'b', 3000)];");
+    js("var expected = String(chunks.textOf(strings()))");
+    runs_out_of_memory(streams_bun_text_of, "strings()");
+    js("expected = String(chunks.textOf(mixed()))");
+    runs_out_of_memory(streams_bun_text_of, "mixed()");
+    js("expected = String(new Uint8Array(chunks.concatenate(mixed())))");
+    runs_out_of_memory(streams_bun_concatenate, "mixed()");
 }
 
 static void writes_chunks(void)
@@ -562,7 +627,7 @@ static void passes_on_errors(void)
     js("brokenEntry = false; var throwing = () => { throw new RangeError('in the entry') }; var entry = () => throwing;"
        "var stamp = function (object) { return object };"
        "var Branded = class extends stamp { #internal; constructor(object, internal) { super(object); this.#internal = internal } };"
-       "var stream = {}; new Branded(stream, { state: 'readable', bodyFacts: 3 })");
+       "var stream = {}; new Branded(stream, { state: 'readable', bodyFacts: 3, isDisturbed: false, taker: 0 })");
     LkValue sample[] = { js("stream") };
     LkCallFrame frame = { .ctx = ctx, .callee = LK_UNDEFINED, .this_value = LK_UNDEFINED, .new_target = LK_UNDEFINED, .argc = 1, .argv = sample };
     CHECK(!ReadableStream__is(sample[0]));
@@ -578,8 +643,10 @@ static void passes_on_errors(void)
     CHECK(threw("RangeError"));
     CHECK(!ReadableStream__tee(stream, ctx, &first, &second));
     CHECK(threw("RangeError"));
+    CHECK(!ReadableStream__isDisturbed(stream, ctx) && !ReadableStream__isLocked(stream, ctx));
     ReadableStream__closeConsumedAsBody(stream, ctx);
     CHECK(!JS_HasException(ctx));
+    CHECK(ReadableStream__isDisturbed(stream, ctx) && ReadableStream__isLocked(stream, ctx));
     Bun__NativeStreamSourceAdapter__onClose(ctx, LK_UNDEFINED);
     CHECK(!JS_HasException(ctx));
     LkValue possible = js("(async function* () {})");
@@ -612,6 +679,7 @@ RUN_TESTS(
     { "hands sources to node streams", hands_sources_to_node_streams },
     { "binds sources", binds_sources },
     { "joins chunks", joins_chunks },
+    { "keeps to its memory", keeps_to_its_memory },
     { "writes chunks", writes_chunks },
     { "binds consumers", binds_consumers },
     { "binds sinks", binds_sinks },

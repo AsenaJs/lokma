@@ -65,7 +65,7 @@
 #include "EventLoopTask.h"
 #include <JavaScriptCore/StructureCache.h>
 
-#include "ProcessBindingTTYWrap.h"
+#include "GeneratedNodeTTY.h"
 #include "wtf/Threading.h"
 #include "wtf/text/ASCIILiteral.h"
 #include "wtf/text/StringToIntegerConversion.h"
@@ -156,6 +156,7 @@ extern "C" bool isBunTest;
 extern "C" bool Bun__Node__ProcessNoDeprecation;
 extern "C" bool Bun__Node__ProcessNoWarnings;
 extern "C" JSC::EncodedJSValue Bun__ProcessBinding__create(JSC::JSGlobalObject*, uint8_t);
+extern "C" JSC::EncodedJSValue createNodeTTYWrapObject(JSC::JSGlobalObject*);
 extern "C" bool Bun__Node__ProcessTraceWarnings;
 extern "C" bool Bun__Node__ProcessTraceDeprecation;
 extern "C" bool Bun__Node__ProcessPendingDeprecation;
@@ -1927,7 +1928,7 @@ static JSObject* lightStandardStreamsOf(JSC::JSGlobalObject* globalObject, JSC::
     }
     args.append(JSFunction::create(vm, globalObject, 0, ""_s, Process_functionNeedsWholeOutputStream, JSC::ImplementationVisibility::Private));
     args.append(JSFunction::create(vm, globalObject, 2, ""_s, Process_functionWriteToStandardSink, JSC::ImplementationVisibility::Private));
-    args.append(JSFunction::create(vm, globalObject, 2, ""_s, Bun::Process_functionInternalGetWindowSize, JSC::ImplementationVisibility::Private));
+    args.append(JSFunction::create(vm, globalObject, 2, ""_s, Process_functionInternalGetWindowSize, JSC::ImplementationVisibility::Private));
     JSValue made = JSC::profiledCall(globalObject, ProfilingReason::API, makeStreams, JSC::getCallData(makeStreams), globalObject->globalThis(), args);
     RETURN_IF_EXCEPTION(scope, nullptr);
     JSC::JSArray* kept = JSC::constructEmptyArray(globalObject, nullptr, 3);
@@ -2229,7 +2230,7 @@ JSC_DEFINE_HOST_FUNCTION(Process_functionGetOfBareStream, (JSC::JSGlobalObject *
         JSC::MarkedArgumentBuffer args;
         args.append(jsNumber(fd));
         args.append(size);
-        JSFunction* getWindowSize = JSFunction::create(vm, globalObject, 2, ""_s, Bun::Process_functionInternalGetWindowSize, JSC::ImplementationVisibility::Private);
+        JSFunction* getWindowSize = JSFunction::create(vm, globalObject, 2, ""_s, Process_functionInternalGetWindowSize, JSC::ImplementationVisibility::Private);
         JSValue isKnown = JSC::profiledCall(globalObject, ProfilingReason::API, getWindowSize, JSC::getCallData(getWindowSize), jsUndefined(), args);
         RETURN_IF_EXCEPTION(scope, {});
         if (!isKnown.isTrue())
@@ -2985,7 +2986,7 @@ JSC_DEFINE_HOST_FUNCTION(Process_functionBinding, (JSGlobalObject * jsGlobalObje
     if (moduleName == "stream_wrap"_s) PROCESS_BINDING_NOT_IMPLEMENTED_ISSUE("stream_wrap", "4957");
     if (moduleName == "tcp_wrap"_s) PROCESS_BINDING_NOT_IMPLEMENTED("tcp_wrap");
     if (moduleName == "tls_wrap"_s) PROCESS_BINDING_NOT_IMPLEMENTED("tls_wrap");
-    if (moduleName == "tty_wrap"_s) return JSValue::encode(Bun::createNodeTTYWrapObject(globalObject));
+    if (moduleName == "tty_wrap"_s) RELEASE_AND_RETURN(throwScope, createNodeTTYWrapObject(globalObject));
     if (moduleName == "udp_wrap"_s) PROCESS_BINDING_NOT_IMPLEMENTED("udp_wrap");
     if (moduleName == "url"_s) PROCESS_BINDING_NOT_IMPLEMENTED("url");
     if (moduleName == "util"_s) RELEASE_AND_RETURN(throwScope, JSValue::encode(processBindingUtil(globalObject, vm)));

@@ -266,6 +266,21 @@ static void reads_and_defines_own_properties(void)
     js("delete Object.prototype.trap; Object.defineProperty(own, 'fails', { get() { throw new RangeError } }); $getByIdDirect(own, 'fails')");
     CHECK(threw("RangeError"));
     CHECK(holds("$arrayPush(list, 3) === 3 && list.join() === '1,2,3'"));
+    CHECK(holds("Object.defineProperty(Array.prototype, 1, { set() { throw new RangeError('asked') }, configurable: true }),"
+                "$arrayPush(list = [1], 2) === 2 && Object.hasOwn(list, 1) && list.join() === '1,2'"));
+    js("delete Array.prototype[1]");
+    CHECK(holds("var sparse = []; sparse.length = 3; $arrayPush(sparse, 'x') === 4 && sparse[3] === 'x'"));
+    CHECK(holds("var like = { length: 1 }; $arrayPush(like, 'y') === 2 && like[1] === 'y'"));
+    const char *closed[] = {
+        "Object.freeze([1])",
+        "Object.preventExtensions([1])",
+        "Object.defineProperty([1], 'length', { writable: false })",
+    };
+    for (size_t i = 0; i < countof(closed); i++) {
+        give("list", js(closed[i]));
+        js("$arrayPush(list, 2)");
+        CHECK(threw("TypeError") && holds("list.length === 1 && !(1 in list)"));
+    }
 }
 
 static void has_internal_fields(void)

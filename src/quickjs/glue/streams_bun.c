@@ -22,7 +22,7 @@ size_t Bun__encoding__byteLengthLatin1AsUTF8(const uint8_t *text, size_t length)
 size_t Bun__encoding__byteLengthUTF16AsUTF8(const uint16_t *text, size_t length);
 size_t Bun__encoding__writeLatin1(const uint8_t *text, size_t length, uint8_t *to, size_t capacity, uint8_t encoding);
 size_t Bun__encoding__writeUTF16(const uint16_t *text, size_t length, uint8_t *to, size_t capacity, uint8_t encoding);
-void Bun__Process__queueNextTick1(JSContext *ctx, LkValue function, LkValue argument);
+void Bun__Process__queueNextTick2(JSContext *ctx, LkValue function, LkValue first, LkValue second);
 void Body__finishBlobOfStream(JSContext *ctx, LkValue blob, LkValue content_type, uint8_t facts);
 void Bun__FileReader__resume(void *source);
 void Bun__ByteStream__onReaderLockChanged(void *source, bool is_locked);
@@ -435,6 +435,8 @@ int32_t ReadableStreamTag__tagged(JSContext *ctx, LkValue *possible, void **sour
         return streams_bun_tag(internal, source);
     if (!streams_bun_is_async_generator_function(value)) {
         JSValue method = JS_GetProperty(ctx, lk_decode(value), JS_ATOM_Symbol_asyncIterator);
+        if (JS_IsException(method))
+            return STREAMS_BUN_NO_STREAM;
         bool is_iterable = JS_IsFunction(ctx, method);
         JS_FreeValue(ctx, method);
         if (!is_iterable)
@@ -545,8 +547,10 @@ static void streams_bun_forget_exception(JSContext *ctx)
         JSGlobalObject__tryTakeException(ctx);
 }
 
+/// The stream is marked first: Rust has its bytes, whatever becomes of the call.
 void ReadableStream__closeConsumedAsBody(LkValue stream, JSContext *ctx)
 {
+    ReadableStream__markConsumedAsBody(stream, ctx);
     if (streams_bun_internal(stream) && streams_bun_call(ctx, STREAMS_BUN_ENTRY_closeConsumed, 1, &stream) == LK_EMPTY)
         streams_bun_forget_exception(ctx);
 }
@@ -836,7 +840,8 @@ typedef struct StreamsBunChunk {
     bool is_text;
 } StreamsBunChunk;
 
-/// Returns false for a value that is no chunk. `*failed`: with an exception pending. `length` is that in UTF-8.
+/// Returns false for a value that is no chunk. `*failed`: with an exception pending. The `length` of a string is not set,
+/// `streams_bun_measure` does that. Its characters live as long as the scope.
 static bool streams_bun_read_chunk(JSContext *ctx, LkValue value, StreamsBunChunk *chunk, bool *failed)
 {
     *failed = false;
@@ -847,14 +852,29 @@ static bool streams_bun_read_chunk(JSContext *ctx, LkValue value, StreamsBunChun
         *failed = true;
         return false;
     }
-    const LkStringView *text = &chunk->text;
-    if (!text->length)
-        chunk->length = 0;
-    else if (text->is_16_bit)
-        chunk->length = Bun__encoding__byteLengthUTF16AsUTF8(text->characters, text->length);
-    else
-        chunk->length = Bun__encoding__byteLengthLatin1AsUTF8(text->characters, text->length);
     return true;
+}
+
+static size_t streams_bun_utf8_length(const LkStringView *text)
+{
+    if (!text->length)
+        return 0;
+    return text->is_16_bit
+        ? Bun__encoding__byteLengthUTF16AsUTF8(text->characters, text->length)
+        : Bun__encoding__byteLengthLatin1AsUTF8(text->characters, text->length);
+}
+
+/// How long the chunks are together as UTF-8. Sets the `length` of the strings.
+static size_t streams_bun_measure(StreamsBunChunk *chunks, uint32_t count)
+{
+    size_t total = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        StreamsBunChunk *chunk = &chunks[i];
+        if (chunk->is_text)
+            chunk->length = streams_bun_utf8_length(&chunk->text);
+        total += chunk->length;
+    }
+    return total;
 }
 
 static void streams_bun_write_chunk(const StreamsBunChunk *chunk, uint8_t *to)
@@ -870,63 +890,65 @@ static void streams_bun_write_chunk(const StreamsBunChunk *chunk, uint8_t *to)
         Bun__encoding__writeLatin1(text->characters, text->length, to, chunk->length, STREAMS_BUN_UTF8);
 }
 
-/// The elements of an array that only modules of src/js have seen. A chunk is read twice, and nothing runs in between.
-static uint32_t streams_bun_elements(LkValue chunks, JSValue **elements)
+/// The elements of an array of chunks. Returns false with an exception pending for any other value: a `then` of the
+/// program can choose what a consumer gets.
+static bool streams_bun_elements(JSContext *ctx, LkValue chunks, JSValue **elements, uint32_t *count)
 {
-    JSObject *array = JS_VALUE_GET_OBJ(lk_decode(chunks));
-    assert(array->class_id == JS_CLASS_ARRAY && array->fast_array);
-    *elements = array->u.array.u.values;
-    return array->u.array.count;
-}
-
-/// How long the chunks are together as UTF-8. Returns false with an exception pending: `refusal` is for a value that is no chunk.
-static bool streams_bun_measure(JSContext *ctx, LkValue chunks, const char *refusal, size_t *total)
-{
-    JSValue *elements;
-    uint32_t count = streams_bun_elements(chunks, &elements);
-    *total = 0;
-    for (uint32_t i = 0; i < count; i++) {
-        StreamsBunChunk chunk;
-        bool failed;
-        if (!streams_bun_read_chunk(ctx, lk_peek(elements[i]), &chunk, &failed)) {
-            if (!failed)
-                JS_ThrowTypeError(ctx, "%s", refusal);
-            return false;
-        }
-        *total += chunk.length;
+    JSObject *array = streams_bun_object(chunks);
+    if (!array || array->class_id != JS_CLASS_ARRAY || !array->fast_array
+        || JS_VALUE_GET_TAG(array->prop[0].u.value) != JS_TAG_INT || (uint32_t)JS_VALUE_GET_INT(array->prop[0].u.value) != array->u.array.count) {
+        JS_ThrowTypeError(ctx, "Expected an array of chunks");
+        return false;
     }
+    *elements = array->u.array.u.values;
+    *count = array->u.array.count;
     return true;
 }
 
-/// Shared memory can be written meanwhile, but its length only grows: `total` bounds what is copied.
-static void streams_bun_write_all(JSContext *ctx, LkValue chunks, uint8_t *to, size_t total)
+/// Reads every chunk once, so that nothing can fail between measuring and copying them. The caller frees the result with
+/// `js_free_rt`. NULL with an exception pending: `refusal` is for a value that is no chunk.
+static StreamsBunChunk *streams_bun_read_chunks(JSContext *ctx, const JSValue *elements, uint32_t count, const char *refusal)
 {
-    JSValue *elements;
-    uint32_t count = streams_bun_elements(chunks, &elements);
-    for (uint32_t i = 0; i < count; i++) {
-        StreamsBunChunk chunk;
-        bool failed;
-        streams_bun_read_chunk(ctx, lk_peek(elements[i]), &chunk, &failed);
-        if (chunk.length > total)
-            chunk.length = total;
-        streams_bun_write_chunk(&chunk, to);
-        to += chunk.length;
-        total -= chunk.length;
+    StreamsBunChunk *chunks = js_malloc_rt(ctx->rt, (count ? count : 1) * sizeof(*chunks));
+    if (!chunks) {
+        JSGlobalObject__throwOutOfMemoryError(ctx);
+        return NULL;
     }
-    if (total)
-        memset(to, 0, total);
+    for (uint32_t i = 0; i < count; i++) {
+        bool failed;
+        if (!streams_bun_read_chunk(ctx, lk_peek(elements[i]), &chunks[i], &failed)) {
+            if (!failed)
+                JS_ThrowTypeError(ctx, "%s", refusal);
+            js_free_rt(ctx->rt, chunks);
+            return NULL;
+        }
+    }
+    return chunks;
+}
+
+/// `to` has room for what `streams_bun_measure` said. Shared memory can be written meanwhile, its length stays valid.
+static void streams_bun_write_all(const StreamsBunChunk *chunks, uint32_t count, uint8_t *to)
+{
+    for (uint32_t i = 0; i < count; i++) {
+        streams_bun_write_chunk(&chunks[i], to);
+        to += chunks[i].length;
+    }
 }
 
 static LkValue streams_bun_concatenate(JSContext *ctx, LkCallFrame *frame)
 {
-    size_t total;
-    if (!streams_bun_measure(ctx, frame->argv[0], "Expected an ArrayBuffer, ArrayBufferView, or string chunk", &total))
+    JSValue *elements;
+    uint32_t count;
+    if (!streams_bun_elements(ctx, frame->argv[0], &elements, &count))
+        return LK_EMPTY;
+    StreamsBunChunk *chunks = streams_bun_read_chunks(ctx, elements, count, "Expected an ArrayBuffer, ArrayBufferView, or string chunk");
+    if (!chunks)
         return LK_EMPTY;
     uint8_t *memory;
-    JSValue buffer = streams_bun_new_buffer(ctx, total, &memory);
-    if (JS_IsException(buffer))
-        return LK_EMPTY;
-    streams_bun_write_all(ctx, frame->argv[0], memory, total);
+    JSValue buffer = streams_bun_new_buffer(ctx, streams_bun_measure(chunks, count), &memory);
+    if (!JS_IsException(buffer))
+        streams_bun_write_all(chunks, count, memory);
+    js_free_rt(ctx->rt, chunks);
     return lk_own(ctx, buffer);
 }
 
@@ -945,21 +967,16 @@ static bool streams_bun_check_text_length(JSContext *ctx, double length)
 }
 
 /// Joins strings without a way through UTF-8, so that a pair of surrogates in two chunks becomes one character.
-static JSValue streams_bun_join(JSContext *ctx, JSValue *strings, uint32_t count)
+static JSValue streams_bun_join(JSContext *ctx, const StreamsBunChunk *strings, uint32_t count)
 {
     size_t length = 0;
     bool is_16_bit = false;
-    LkStringView text;
     for (uint32_t i = 0; i < count; i++) {
-        if (!lk_view(ctx, strings[i], &text))
-            return JS_EXCEPTION;
-        length += text.length;
-        is_16_bit = is_16_bit || text.is_16_bit;
+        length += strings[i].text.length;
+        is_16_bit = is_16_bit || strings[i].text.is_16_bit;
     }
     if (!streams_bun_check_text_length(ctx, length))
         return JS_EXCEPTION;
-    if (count == 1)
-        return js_dup(strings[0]);
     if (!length)
         return js_empty_string(ctx->rt);
     uint8_t *joined = js_malloc_rt(ctx->rt, length << is_16_bit);
@@ -969,26 +986,25 @@ static JSValue streams_bun_join(JSContext *ctx, JSValue *strings, uint32_t count
     }
     size_t at = 0;
     for (uint32_t i = 0; i < count; i++) {
-        lk_view(ctx, strings[i], &text);
-        if (text.is_16_bit == is_16_bit)
-            memcpy(joined + (at << is_16_bit), text.characters, text.length << is_16_bit);
+        const LkStringView *text = &strings[i].text;
+        if (text->is_16_bit == is_16_bit)
+            memcpy(joined + (at << is_16_bit), text->characters, text->length << is_16_bit);
         else
-            for (size_t j = 0; j < text.length; j++)
-                ((uint16_t *)joined)[at + j] = ((const uint8_t *)text.characters)[j];
-        at += text.length;
+            for (size_t j = 0; j < text->length; j++)
+                ((uint16_t *)joined)[at + j] = ((const uint8_t *)text->characters)[j];
+        at += text->length;
     }
     JSValue result = is_16_bit ? lk_new_utf16(ctx, (uint16_t *)joined, length) : lk_new_latin1(ctx, joined, length);
     js_free_rt(ctx->rt, joined);
     return result;
 }
 
-/// `text` without a byte order mark at its start. Takes over the reference.
-static JSValue streams_bun_without_mark(JSContext *ctx, JSValue text)
+/// `text`, whose characters are `view`, without a byte order mark at its start. Takes over the reference.
+static JSValue streams_bun_without_mark(JSContext *ctx, JSValue text, const LkStringView *view)
 {
-    LkStringView view;
-    if (JS_IsException(text) || !lk_view(ctx, text, &view) || !view.is_16_bit || !view.length || *(const uint16_t *)view.characters != 0xfeff)
+    if (!view->is_16_bit || !view->length || *(const uint16_t *)view->characters != 0xfeff)
         return text;
-    JSValue rest = lk_new_utf16(ctx, (const uint16_t *)view.characters + 1, view.length - 1);
+    JSValue rest = lk_new_utf16(ctx, (const uint16_t *)view->characters + 1, view->length - 1);
     JS_FreeValue(ctx, text);
     return rest;
 }
@@ -1002,56 +1018,70 @@ static JSValue streams_bun_decode(JSContext *ctx, const uint8_t *bytes, size_t l
     return length ? lk_new_utf8(ctx, (const char *)bytes, length) : js_empty_string(ctx->rt);
 }
 
-/// The chunks with one string in place of those that follow each other.
-static LkValue streams_bun_with_joined_strings(JSContext *ctx, LkValue chunks)
+/// The text of chunks of which no buffer is empty. Strings that follow each other are joined before they become UTF-8.
+/// It writes over `chunks`.
+static JSValue streams_bun_text_of_chunks(JSContext *ctx, StreamsBunChunk *chunks, uint32_t count)
 {
-    JSValue *elements;
-    uint32_t count = streams_bun_elements(chunks, &elements);
-    JSValue result = JS_NewArray(ctx);
-    uint32_t length = 0;
-    for (uint32_t i = 0, next; i < count && !JS_IsException(result); i = next) {
-        next = i + 1;
-        while (JS_IsString(elements[i]) && next < count && JS_IsString(elements[next]))
-            next++;
-        JSValue piece = JS_IsString(elements[i]) ? streams_bun_join(ctx, elements + i, next - i) : js_dup(elements[i]);
-        if (JS_IsException(piece) || JS_SetPropertyUint32(ctx, result, length++, piece) < 0) {
-            JS_FreeValue(ctx, result);
-            result = JS_EXCEPTION;
-        }
-    }
-    return lk_own(ctx, result);
-}
-
-static LkValue streams_bun_text_of(JSContext *ctx, LkCallFrame *frame)
-{
-    LkValue chunks = frame->argv[0];
-    JSValue *elements;
-    uint32_t count = streams_bun_elements(chunks, &elements);
     uint32_t strings = 0;
-    while (strings < count && JS_IsString(elements[strings]))
+    while (strings < count && chunks[strings].is_text)
         strings++;
-    if (strings == count)
-        return lk_own(ctx, streams_bun_without_mark(ctx, streams_bun_join(ctx, elements, count)));
-    if (strings || count > 1) {
-        chunks = streams_bun_with_joined_strings(ctx, chunks);
-        if (chunks == LK_EMPTY)
-            return LK_EMPTY;
+    if (strings == count) {
+        JSValue joined = streams_bun_join(ctx, chunks, count);
+        LkStringView view;
+        return !JS_IsException(joined) && lk_view(ctx, joined, &view) ? streams_bun_without_mark(ctx, joined, &view) : joined;
     }
-    size_t length;
-    if (!streams_bun_measure(ctx, chunks, "Expected text, ArrayBuffer or ArrayBufferView", &length) || !streams_bun_check_text_length(ctx, length))
-        return LK_EMPTY;
-    const uint8_t *only;
-    streams_bun_elements(chunks, &elements);
-    if (count == 1 && streams_bun_bytes_of(lk_peek(elements[0]), &only, &length))
-        return lk_own(ctx, streams_bun_decode(ctx, only, length));
+    uint32_t kept = 0;
+    for (uint32_t i = 0, next; i < count; i = next) {
+        next = i + 1;
+        while (chunks[i].is_text && next < count && chunks[next].is_text)
+            next++;
+        if (next - i == 1) {
+            chunks[kept++] = chunks[i];
+            continue;
+        }
+        JSValue joined = streams_bun_join(ctx, chunks + i, next - i);
+        bool failed;
+        if (JS_IsException(joined) || !streams_bun_read_chunk(ctx, lk_own(ctx, joined), &chunks[kept++], &failed))
+            return JS_EXCEPTION;
+    }
+    size_t length = streams_bun_measure(chunks, kept);
+    if (!streams_bun_check_text_length(ctx, length))
+        return JS_EXCEPTION;
+    if (kept == 1)
+        return streams_bun_decode(ctx, chunks[0].bytes, length);
     uint8_t *bytes = js_malloc_rt(ctx->rt, length ? length : 1);
     if (!bytes) {
         JSGlobalObject__throwOutOfMemoryError(ctx);
-        return LK_EMPTY;
+        return JS_EXCEPTION;
     }
-    streams_bun_write_all(ctx, chunks, bytes, length);
+    streams_bun_write_all(chunks, kept, bytes);
     JSValue text = streams_bun_decode(ctx, bytes, length);
     js_free_rt(ctx->rt, bytes);
+    return text;
+}
+
+/// Buffers without bytes, detached ones too, do not keep two strings apart.
+static LkValue streams_bun_text_of(JSContext *ctx, LkCallFrame *frame)
+{
+    JSValue *elements;
+    uint32_t count;
+    if (!streams_bun_elements(ctx, frame->argv[0], &elements, &count))
+        return LK_EMPTY;
+    if (count == 1 && JS_IsString(elements[0])) {
+        LkStringView view;
+        if (!lk_view(ctx, elements[0], &view) || !streams_bun_check_text_length(ctx, view.length))
+            return LK_EMPTY;
+        return lk_own(ctx, streams_bun_without_mark(ctx, js_dup(elements[0]), &view));
+    }
+    StreamsBunChunk *chunks = streams_bun_read_chunks(ctx, elements, count, "Expected text, ArrayBuffer or ArrayBufferView");
+    if (!chunks)
+        return LK_EMPTY;
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < count; i++)
+        if (chunks[i].is_text || chunks[i].length)
+            chunks[kept++] = chunks[i];
+    JSValue text = streams_bun_text_of_chunks(ctx, chunks, kept);
+    js_free_rt(ctx->rt, chunks);
     return lk_own(ctx, text);
 }
 
@@ -1061,7 +1091,7 @@ static LkValue streams_bun_utf8_length_of(JSContext *ctx, LkCallFrame *frame)
     bool failed;
     if (!streams_bun_read_chunk(ctx, frame->argv[0], &chunk, &failed))
         return LK_EMPTY;
-    return lk_peek(js_int64(chunk.length));
+    return lk_peek(js_int64(streams_bun_measure(&chunk, 1)));
 }
 
 static LkValue streams_bun_write_into(JSContext *ctx, LkCallFrame *frame)
@@ -1074,6 +1104,7 @@ static LkValue streams_bun_write_into(JSContext *ctx, LkCallFrame *frame)
     if (JS_ToInt64(ctx, &offset, lk_decode(frame->argv[1])) || !streams_bun_read_chunk(ctx, frame->argv[2], &chunk, &failed))
         return LK_EMPTY;
     streams_bun_bytes_of(frame->argv[0], &buffer, &capacity);
+    streams_bun_measure(&chunk, 1);
     if (offset < 0 || (size_t)offset > capacity || chunk.length > capacity - offset)
         return JS_ThrowRangeError(ctx, "there is no room for the chunk"), LK_EMPTY;
     streams_bun_write_chunk(&chunk, (uint8_t *)buffer + offset);
@@ -1093,9 +1124,16 @@ static LkValue streams_bun_tells_async_generator_function(JSContext *ctx, LkCall
     return lk_bool(streams_bun_is_async_generator_function(streams_bun_argument(frame, 0)));
 }
 
+/// Gives a pending promise its value without a look at a `then` of it.
+static LkValue streams_bun_fulfill(JSContext *ctx, LkCallFrame *frame)
+{
+    fulfill_or_reject_promise(ctx, lk_decode(frame->argv[0]), lk_decode(frame->argv[1]), false);
+    return LK_UNDEFINED;
+}
+
 static LkValue streams_bun_next_tick(JSContext *ctx, LkCallFrame *frame)
 {
-    Bun__Process__queueNextTick1(ctx, frame->argv[0], frame->argv[1]);
+    Bun__Process__queueNextTick2(ctx, frame->argv[0], frame->argv[1], LK_UNDEFINED);
     return JS_HasException(ctx) ? LK_EMPTY : LK_UNDEFINED;
 }
 
@@ -1111,6 +1149,7 @@ LkValue createChunkBinding(JSContext *ctx)
         { "checkTextLength", 1, streams_bun_check_text_length_of },
         { "isAsyncGeneratorFunction", 1, streams_bun_tells_async_generator_function },
         { "nextTick", 2, streams_bun_next_tick },
+        { "fulfill", 2, streams_bun_fulfill },
     };
     return streams_bun_create_binding(ctx, methods, countof(methods));
 }

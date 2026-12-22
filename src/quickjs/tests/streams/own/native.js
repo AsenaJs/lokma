@@ -19,6 +19,13 @@
       return error;
     }
   };
+  const outcome = async what => {
+    try {
+      return await what();
+    } catch (error) {
+      return `failed ${error?.message}`;
+    }
+  };
   const turn = () => new Promise(resolve => setTimeout(resolve));
   const textOf = bytes => new TextDecoder().decode(bytes);
   const bytesOf = text => Uint8Array.from(text, character => character.charCodeAt());
@@ -378,6 +385,20 @@
     same([blob.type, blob.facts, await blob.text()], ["text/plain", 5, "ab"], "the Blob of a body");
     const form = await rust.readableStreamToFormData(new Blob(["x"]) && rust.fromDecodedText("x"), "boundary");
     same([await form.blob.text(), form.contentType], ["x", "boundary"], "the FormData of a body");
+  }
+  {
+    const { close } = load("internal:webstreams/entry");
+    const closed = () => {
+      const stream = rust.createNative(createSource("bytes", ["a"]));
+      close(stream);
+      return stream;
+    };
+    const text = closed();
+    same(await outcome(() => text.text()), "", "text() of a closed native stream that nothing has started");
+    check(!text.locked, "it is not locked afterwards");
+    const bytes = closed();
+    same(await outcome(async () => (await bytes.bytes()).length), 0, "bytes() of one");
+    check(!bytes.locked, "nor after bytes()");
   }
   {
     const round = async () => {

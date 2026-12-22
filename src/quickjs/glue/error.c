@@ -382,6 +382,9 @@ static JSStackFrame *error_awaiting_frame(JSValueConst promise)
 typedef struct ErrorWalk {
     JSStackFrame *frame;
     JSStackFrame *outermost_async;
+    JSStackFrame *seen;
+    size_t since_seen;
+    size_t span;
     bool is_async;
 } ErrorWalk;
 
@@ -396,10 +399,23 @@ static bool error_is_async_frame(JSStackFrame *frame)
     return JS_IsObject(frame->cur_func) && js_is_async_function_frame(frame);
 }
 
+/// Promises that wait for each other make a chain of async callers without an end. It is cut soon after a frame comes again.
+static void error_walk_cut_cycle(ErrorWalk *walk)
+{
+    if (walk->frame == walk->seen) {
+        walk->frame = NULL;
+    } else if (++walk->since_seen > walk->span) {
+        walk->seen = walk->frame;
+        walk->span = walk->span * 2 + 1;
+        walk->since_seen = 0;
+    }
+}
+
 static void error_walk_next(ErrorWalk *walk)
 {
     if (walk->is_async) {
         walk->frame = error_is_async_frame(walk->frame) ? error_async_caller(walk->frame) : NULL;
+        error_walk_cut_cycle(walk);
         return;
     }
     if (error_is_async_frame(walk->frame))
@@ -1137,6 +1153,26 @@ static JSValue error_compute_stack(JSContext *ctx, JSValueConst target, const Er
     return result;
 }
 
+/// The frames of the functions that called the native function which is running, without that function, as the text of
+/// `stack` has them below its header. Neither `Error.stackTraceLimit` nor `Error.prepareStackTrace` counts.
+JSValue lk_error_call_stack(JSContext *ctx)
+{
+    JSValue holder = error_trace_create(ctx, error_walk_here(ctx, true), INT32_MAX);
+    if (JS_IsException(holder))
+        return holder;
+    const ErrorTrace *trace = error_trace_of(ctx->rt, holder);
+    ErrorSites *sites = error_sites_create(ctx, trace);
+    JSValue text = JS_EXCEPTION;
+    if (sites) {
+        JSValue header = js_empty_string(ctx->rt);
+        text = error_format(ctx, header, trace, sites, false);
+        JS_FreeValue(ctx, header);
+        error_sites_free(ctx, sites);
+    }
+    JS_FreeValue(ctx, holder);
+    return text;
+}
+
 /// Runs when one of `stack`, `line`, `column` and `sourceURL` is needed for the first time.
 static int error_materialize(JSContext *ctx, JSValueConst error, JSAtom atom)
 {
@@ -1426,11 +1462,24 @@ LkValue TopExceptionScope__pureException(JSContext **scope)
     return error_pending_cell(*scope);
 }
 
+/// A request to stop that has come from another thread becomes the pending exception here.
+static void error_take_trap(JSContext *ctx)
+{
+    if (!JS_HasException(ctx) && atomic_exchange_explicit(&error_runtime(ctx->rt)->trap, false, memory_order_acq_rel))
+        JSC__JSGlobalObject__throwTerminationException(ctx);
+}
+
 LkValue TopExceptionScope__exceptionIncludingTraps(JSContext **scope)
 {
-    if (!JS_HasException(*scope) && atomic_exchange_explicit(&error_runtime((*scope)->rt)->trap, false, memory_order_acq_rel))
-        JSC__JSGlobalObject__throwTerminationException(*scope);
+    error_take_trap(*scope);
     return error_pending_cell(*scope);
+}
+
+/// What a release build asks after a call into the engine, in place of a `TopExceptionScope`.
+bool Bun__RETURN_IF_EXCEPTION(JSContext *ctx)
+{
+    error_take_trap(ctx);
+    return JS_HasException(ctx);
 }
 
 bool TopExceptionScope__takeTerminationOutsideScript(JSContext **scope)

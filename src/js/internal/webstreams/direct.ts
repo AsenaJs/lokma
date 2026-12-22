@@ -22,6 +22,8 @@ export interface ChunkBinding {
   isAsyncGeneratorFunction(value: object): boolean;
   /** `process.nextTick`, whatever the program has made of it. */
   nextTick(callback: (value: any) => void, value: unknown): void;
+  /** Fulfills a pending promise with `value` itself. A `then` of it is not looked at. */
+  fulfill(promise: Promise<any>, value: unknown): void;
 }
 
 const native = $cpp("glue/streams_bun.c", "createChunkBinding") as ChunkBinding;
@@ -48,7 +50,7 @@ const { react } = streams;
 const { bind } = Function.prototype;
 const { transferToFixedLength } = ArrayBuffer.prototype;
 const { create } = Object;
-const { min, max } = Math;
+const { min, max, floor } = Math;
 
 type Readable = InstanceType<typeof Readable>;
 
@@ -134,7 +136,7 @@ class ByteSink implements DirectSink {
   constructor(highWaterMark: number | undefined) {
     this.#highWaterMark =
       highWaterMark !== undefined && highWaterMark > 0
-        ? min(max(Math.floor(highWaterMark), 1), maxHighWaterMark)
+        ? min(max(floor(highWaterMark), 1), maxHighWaterMark)
         : defaultHighWaterMark;
   }
 
@@ -167,11 +169,13 @@ class ByteSink implements DirectSink {
   #reserve(length: number): void {
     const buffer = this.#buffer;
     if (buffer === undefined) {
-      this.#capacity = max(length, 64, min(this.#capacity, this.#highWaterMark));
-      this.#buffer = $createUninitializedArrayBuffer(this.#capacity);
+      const capacity = max(length, 64, min(this.#capacity, this.#highWaterMark));
+      this.#buffer = $createUninitializedArrayBuffer(capacity);
+      this.#capacity = capacity;
     } else if (length > this.#capacity) {
-      this.#capacity = max(length, min(this.#capacity * 2, maxBufferSize));
-      this.#buffer = transferToFixedLength.$call(buffer, this.#capacity);
+      const capacity = max(length, min(this.#capacity * 2, maxBufferSize));
+      this.#buffer = transferToFixedLength.$call(buffer, capacity);
+      this.#capacity = capacity;
     }
   }
 
@@ -228,19 +232,26 @@ abstract class CollectingSink implements DirectSink {
 }
 
 class TextSink extends CollectingSink {
+  /** Code units of strings and bytes of buffers, counted when they are written. */
   #length = 0;
+  /** The code units of the strings since the last buffer that had bytes. `write()` throws if they are too many. */
+  #textLength = 0;
 
   write(chunk: unknown): number {
-    const length = typeof chunk === "string" ? chunk.length : native.byteLengthOf(chunk);
+    const isText = typeof chunk === "string";
+    const length = isText ? chunk.length : native.byteLengthOf(chunk);
     if (length < 0) $throwTypeError("Expected text, ArrayBuffer or ArrayBufferView");
     if (length > 0) {
-      native.checkTextLength((this.#length += length));
+      if (isText) native.checkTextLength(this.#textLength + length);
       $arrayPush(this.chunks!, chunk);
+      this.#textLength = isText ? this.#textLength + length : 0;
+      this.#length += length;
     }
     return length;
   }
 
   protected resultOf(chunks: unknown[]): string {
+    native.checkTextLength(this.#length);
     return native.textOf(chunks);
   }
 }

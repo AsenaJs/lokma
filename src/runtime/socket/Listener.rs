@@ -13,7 +13,7 @@ use bun_jsc::bindgen::{JsHeap, JsLocal, JsPayload as _, JsScope, JsWrapper};
 use bun_jsc::rare_data::HotKey;
 use bun_jsc::strong::Optional as Strong;
 use bun_jsc::virtual_machine::VirtualMachine;
-use bun_jsc::{self as jsc, JSGlobalObject, JSValue, JsCell, JsRef, JsResult};
+use bun_jsc::{self as jsc, JSGlobalObject, JSObject, JSValue, JsCell, JsRef, JsResult};
 use bun_ptr::RefPtr;
 use bun_sys::{self, Fd};
 use bun_uws as uws;
@@ -23,11 +23,11 @@ use bun_uws_sys as uws_sys;
 use crate::api::SSLContextCache::SSLContextCache;
 use crate::api::bun_secure_context::SecureContext;
 use crate::generated_bindgen::listener::{TLSListener, js_Listener as js};
-use crate::socket::SSLConfig;
 use crate::socket::uws_jsc::{ListenApi, ListenTarget, throw_listen_error};
 use crate::socket::{
     Handlers, NewSocket, SocketConfig, SocketFlags, SocketMode, TCPSocket, TLSSocket,
 };
+use crate::socket::{SSLConfig, SocketAddress};
 
 #[cfg(windows)]
 use crate::socket::WindowsNamedPipe;
@@ -815,18 +815,17 @@ impl Listener {
         }
     }
 
-    pub(crate) fn getsockname(&self, cx: &mut JsScope<'_>, out: JsLocal<'_>) -> JsResult<()> {
+    pub(crate) fn getsockname<'a>(&self, cx: &mut JsScope<'a>, out: JsLocal<'a>) -> JsResult<()> {
         let global = cx.global();
         let ListenerType::Uws(socket_ref) = self.listener.get() else {
             return Ok(());
         };
 
-        let out = out.to_js();
-        if !out.is_object() {
+        let Some(out) = out.downcast::<JSObject>() else {
             return Err(global.throw_invalid_arguments(format_args!(
                 "getsockname() expects an object to fill in"
             )));
-        }
+        };
 
         let mut buf = [0u8; 64];
         let address_bytes = socket_ref.get_local_address(&mut buf).ok();
@@ -840,8 +839,7 @@ impl Listener {
             None => JSValue::UNDEFINED,
         };
 
-        bun_jsc::cpp::JSSocketAddressDTO__assign(global, out, address_js, port_js, is_ipv6)?;
-        Ok(())
+        SocketAddress::assign_dto(cx, out, address_js, port_js, is_ipv6)
     }
 }
 

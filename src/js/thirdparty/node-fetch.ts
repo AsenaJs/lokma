@@ -1,5 +1,5 @@
 // Users may override the global fetch implementation, so we need to ensure these are the originals.
-const bindings = $cpp("NodeFetch.cpp", "createNodeFetchInternalBinding");
+const bindings = $bindgen("fetch_bindings.bind.ts", "nodeFetch")();
 // undici-types declares these members as class properties; at runtime they are prototype accessors and
 // methods, which the subclasses below override and reach through `super`.
 interface WebResponseMembers {

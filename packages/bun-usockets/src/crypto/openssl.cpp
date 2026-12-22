@@ -3647,6 +3647,15 @@ static int sni_cb(SSL *ssl, int *al, void *arg) {
   return SSL_TLSEXT_ERR_OK;
 }
 
+size_t us_sni_select(const char *const *patterns, size_t count, const char *servername) {
+  sni_node<size_t> tree;
+  for (size_t i = 0; i < count; i++) {
+    tree.add(patterns[i], i + 1);
+  }
+  const size_t *selected = tree.find(servername);
+  return selected ? *selected : 0;
+}
+
 void us_listen_socket_add_server_name(struct us_listen_socket_t *ls,
                                       const char *hostname_pattern,
                                       SSL_CTX *ctx, int own_client_auth) {

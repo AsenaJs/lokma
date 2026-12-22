@@ -100,6 +100,20 @@ bool Bun__JSValue__isNapiExternal(LkValue value)
     return false;
 }
 
+/// A KeyObject and a CryptoKey can only be made by the units crypto-key and webcrypto-core, which are not on quickjs yet. The
+/// first of them takes this function over: false if one of the two is a key and the other is not one that equals it.
+bool lk_crypto_keys_equal(LkValue a, LkValue b)
+{
+    return true;
+}
+
+/// Only a `JSCallback` of bun:ffi can be called from another thread, and there is none on quickjs yet. The unit that brings it
+/// takes this function over.
+bool Bun__FFI__hasThreadsafeCallbacks(void)
+{
+    return false;
+}
+
 bool Bun__JSValue__isBigIntObject(LkValue value)
 {
     return misc_has_class(value, JS_CLASS_BIG_INT);
@@ -213,7 +227,7 @@ void Bun__JSValue__freeze(JSContext *ctx, LkValue object)
     JS_FreezeObject(ctx, lk_decode(object));
 }
 
-void Bun__JSObject__defineNonConfigurable(JSContext *ctx, LkValue object, const EncodedSlice *name, LkValue value)
+static void misc_define_constant(JSContext *ctx, LkValue object, const EncodedSlice *name, LkValue value, int flags)
 {
     JSValue text = lk_from_slice(ctx, *name);
     if (JS_IsException(text))
@@ -222,8 +236,19 @@ void Bun__JSObject__defineNonConfigurable(JSContext *ctx, LkValue object, const 
     JS_FreeValue(ctx, text);
     if (atom == JS_ATOM_NULL)
         return;
-    JS_DefinePropertyValue(ctx, lk_decode(object), atom, lk_dup(value), JS_PROP_WRITABLE | JS_PROP_ENUMERABLE);
+    JS_DefinePropertyValue(ctx, lk_decode(object), atom, lk_dup(value), flags);
     JS_FreeAtom(ctx, atom);
+}
+
+void Bun__JSObject__defineNonConfigurable(JSContext *ctx, LkValue object, const EncodedSlice *name, LkValue value)
+{
+    misc_define_constant(ctx, object, name, value, JS_PROP_WRITABLE | JS_PROP_ENUMERABLE);
+}
+
+/// Not writable, not enumerable and not configurable.
+void Bun__JSObject__defineHiddenConstant(JSContext *ctx, LkValue object, const EncodedSlice *name, LkValue value)
+{
+    misc_define_constant(ctx, object, name, value, 0);
 }
 
 /// The order of src/jsc/bindings/js_classes.ts.
@@ -391,7 +416,8 @@ size_t Bun__ttyStateSize(void)
     return sizeof(MiscTtyState);
 }
 
-/// Port of `uv_tty_set_mode` of libuv. `raw_state` points at `Bun__ttyStateSize()` zeroed bytes of any
+/// Port of `uv_tty_set_mode` of libuv, Copyright Joyent, Inc. and other Node contributors (MIT, LICENSE.md).
+/// `raw_state` points at `Bun__ttyStateSize()` zeroed bytes of any
 /// alignment. `mode` is 0 for normal, 1 for raw, 2 for io. `drain` must be 0 for the master of a pseudo
 /// terminal, where waiting for the output to drain deadlocks. Returns 0 or the `errno`.
 int Bun__ttySetMode(int fd, int mode, void *raw_state, int drain)

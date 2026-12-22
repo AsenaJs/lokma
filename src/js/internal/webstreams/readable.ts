@@ -287,10 +287,11 @@ function errorRequests(reader: Reader, reason: unknown): void {
   while (requests.length > 0) requests.shift().error(reason);
 }
 
-/** ReadableStreamError */
+/** ReadableStreamError. A source that has not started yet is dropped: no method of it is called. */
 function failStream(stream: Readable, reason: unknown): void {
   stream.state = "errored";
   stream.storedError = reason;
+  stream.lazySource = undefined;
   forgetSource(stream);
   if (stream.closedPromise !== undefined) rejectAsHandled(stream.closedPromise, reason);
   const { reader } = stream;
@@ -409,6 +410,8 @@ class Reader {
 
 /** The internal part of a ReadableStreamDefaultReader. */
 class DefaultReader extends Reader {
+  /** The pump of `sink.ts` that reads with this reader. While its sink is full nothing else holds it. */
+  pipeOperation: object | undefined = undefined;
   declare readonly isBYOB: false;
   static {
     defineMember(this.prototype, "isBYOB", false);

@@ -127,7 +127,9 @@ LkValue bindgen_ReadableSinkController_write(JSContext *ctx, LkValue sink, LkVal
 bool Bun__Bindgen__ReadableSinkControllerMemberFunction__isDetached(JSContext *ctx, LkValue sink)
 {
     JSValue is = JS_GetPropertyStr(ctx, lk_decode(sink), "isDetached");
-    return JS_VALUE_GET_TAG(is) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(is);
+    bool is_detached = JS_VALUE_GET_TAG(is) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(is);
+    JS_FreeValue(ctx, is);
+    return is_detached;
 }
 
 LkValue Bun__Bindgen__ReadableSinkControllerMemberFunction__closeWithError(JSContext *ctx, LkValue sink, LkValue error)

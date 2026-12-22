@@ -8,11 +8,7 @@ const { builtinChannels, reportUncaughtException } = require("internal/shared");
 const observePromise: (value: unknown, then: Traced, onFulfilled: Reaction, onRejected: Reaction) => boolean =
   $newCppFunction("NodeDiagnosticsChannel.cpp", "jsObservePromise", 4);
 /** Hands native code the function to publish through. See DiagnosticsHook.h. */
-const setHook: (name: string, hook: Function | undefined) => void = $newCppFunction(
-  "NodeDiagnosticsChannel.cpp",
-  "jsSetDiagnosticsHook",
-  2,
-);
+const setHook: (name: string, hook: Function | undefined) => void = $bindgen("diagnostics_channel.bind.ts", "setHook");
 
 const ArrayPrototypeAt = Array.prototype.at;
 const ArrayPrototypeIndexOf = Array.prototype.indexOf;

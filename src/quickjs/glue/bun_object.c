@@ -1,3 +1,4 @@
+#include "../plugins.h"
 #include "../realm.h"
 
 #ifdef _WIN32
@@ -11,39 +12,39 @@
 
 /// The properties whose value the generated bindings make: a constructor or an object of functions.
 #define BUN_OBJECT_GENERATED_VALUES(X)                                \
-    X(bindgen_Archive_getArchiveConstructor)                          \
-    X(bindgen_Sink_getArrayBufferSinkConstructor)                     \
-    X(bindgen_Cookie_getCookieConstructor)                            \
-    X(bindgen_Cookie_getCookieMapConstructor)                         \
-    X(bindgen_CryptoHasher_getCryptoHasherConstructor)                \
-    X(bindgen_FetchSession_getFetchSessionConstructor)                \
-    X(bindgen_FilesystemRouter_getFileSystemRouterConstructor)        \
-    X(bindgen_Glob_getGlobConstructor)                                \
-    X(bindgen_Image_getImageConstructor)                              \
-    X(bindgen_CryptoHasher_getMD4Constructor)                         \
-    X(bindgen_CryptoHasher_getMD5Constructor)                         \
-    X(bindgen_CryptoHasher_getSHA1Constructor)                        \
-    X(bindgen_CryptoHasher_getSHA224Constructor)                      \
-    X(bindgen_CryptoHasher_getSHA256Constructor)                      \
-    X(bindgen_CryptoHasher_getSHA384Constructor)                      \
-    X(bindgen_CryptoHasher_getSHA512Constructor)                      \
-    X(bindgen_CryptoHasher_getSHA512_256Constructor)                  \
+    X(getArchiveConstructor)                                          \
+    X(getArrayBufferSinkConstructor)                                  \
+    X(getCookieConstructor)                                           \
+    X(getCookieMapConstructor)                                        \
+    X(getCryptoHasherConstructor)                                     \
+    X(getFetchSessionConstructor)                                     \
+    X(getFileSystemRouterConstructor)                                 \
+    X(getGlobConstructor)                                             \
+    X(getImageConstructor)                                            \
+    X(getMD4Constructor)                                              \
+    X(getMD5Constructor)                                              \
+    X(getSHA1Constructor)                                             \
+    X(getSHA224Constructor)                                           \
+    X(getSHA256Constructor)                                           \
+    X(getSHA384Constructor)                                           \
+    X(getSHA512Constructor)                                           \
+    X(getSHA512_256Constructor)                                       \
     X(bindgen_JSONCObject_createJSONC)                                \
     X(bindgen_JSON5Object_createJSON5)                                \
     X(bindgen_MarkdownObject_createMarkdown)                          \
     X(bindgen_TOMLObject_createTOML)                                  \
     X(bindgen_XMLObject_createXML)                                    \
     X(bindgen_YAMLObject_createYAML)                                  \
-    X(bindgen_Transpiler_getTranspilerConstructor)                    \
-    X(bindgen_S3Client_getS3ClientConstructor)                        \
+    X(getTranspilerConstructor)                                       \
+    X(getS3ClientConstructor)                                         \
     X(bindgen_CsrfJsc_createCSRF)                                     \
     X(bindgen_DiffObject_createDiff)                                  \
     X(bindgen_HashObject_createHash)                                  \
     X(bindgen_PasswordObject_createPassword)                          \
     X(bindgen_SemverObject_createSemver)                              \
-    X(bindgen_Terminal_getTerminalConstructor)                        \
+    X(getTerminalConstructor)                                         \
     X(bindgen_UnsafeObject_createUnsafe)                              \
-    X(bindgen_Valkey_getRedisClientConstructor)
+    X(getRedisClientConstructor)
 
 /// The functions that the generated bindings define.
 #define BUN_OBJECT_GENERATED_FUNCTIONS(X)             \
@@ -114,14 +115,16 @@
     X(bindgen_Dns_jsPrefetch)                         \
     X(bindgen_Dns_jsGetCacheStats)
 
-/// The functions of streams_bun.c.
-#define BUN_OBJECT_STREAM_FUNCTIONS(X)        \
-    X(jsFunctionReadableStreamToArray)        \
-    X(jsFunctionReadableStreamToArrayBuffer)  \
-    X(jsFunctionReadableStreamToBytes)        \
-    X(jsFunctionReadableStreamToBlob)         \
-    X(jsFunctionReadableStreamToFormData)     \
-    X(jsFunctionReadableStreamToJSON)         \
+/// The functions of glue/test_runner.c and glue/streams_bun.c.
+#define BUN_OBJECT_GLUE_FUNCTIONS(X)              \
+    X(functionBunDeepEquals)                      \
+    X(functionBunDeepMatch)                       \
+    X(jsFunctionReadableStreamToArray)            \
+    X(jsFunctionReadableStreamToArrayBuffer)      \
+    X(jsFunctionReadableStreamToBytes)            \
+    X(jsFunctionReadableStreamToBlob)             \
+    X(jsFunctionReadableStreamToFormData)         \
+    X(jsFunctionReadableStreamToJSON)             \
     X(jsFunctionReadableStreamToText)
 
 /// The getters that src/runtime/api/BunObject.rs exports, by the name in `BunObject_lazyPropCb_<name>`.
@@ -148,7 +151,7 @@ BUN_OBJECT_GENERATED_VALUES(BUN_OBJECT_DECLARE_VALUE)
 
 #define BUN_OBJECT_DECLARE_FUNCTION(name) LkValue name(JSContext *ctx, LkCallFrame *frame);
 BUN_OBJECT_GENERATED_FUNCTIONS(BUN_OBJECT_DECLARE_FUNCTION)
-BUN_OBJECT_STREAM_FUNCTIONS(BUN_OBJECT_DECLARE_FUNCTION)
+BUN_OBJECT_GLUE_FUNCTIONS(BUN_OBJECT_DECLARE_FUNCTION)
 #undef BUN_OBJECT_DECLARE_FUNCTION
 
 #define BUN_OBJECT_DECLARE_GETTER(name)                                              \
@@ -342,9 +345,14 @@ static LkValue bun_object_stdout(JSContext *ctx)
     return BunObject__createBunStdout(ctx);
 }
 
-static LkValue LK_JS_CALL bun_object_set_main(JSContext *ctx, LkValue value)
+static LkValue bun_object_get_main(JSContext *ctx, LkCallFrame *frame)
 {
-    return BunObject_setter_main(ctx, value) ? LK_UNDEFINED : LK_EMPTY;
+    return BunObject_getter_main(ctx);
+}
+
+static LkValue bun_object_set_main(JSContext *ctx, LkCallFrame *frame)
+{
+    return BunObject_setter_main(ctx, frame->argc ? frame->argv[0] : LK_UNDEFINED) ? LK_UNDEFINED : LK_EMPTY;
 }
 
 static LkValue bun_object_nanoseconds(JSContext *ctx, LkCallFrame *frame)
@@ -537,33 +545,33 @@ bool JSC__JSValue__hasPropertyValue(LkValue value, JSContext *ctx, LkValue key)
 
 static const LkLazyProperty bun_object_table[] = {
     BUN_VALUE("$", BUN_OBJECT_DONT_DELETE, bun_object_shell),
-    BUN_VALUE("Archive", BUN_OBJECT_DONT_DELETE, bindgen_Archive_getArchiveConstructor),
-    BUN_VALUE("ArrayBufferSink", BUN_OBJECT_DONT_DELETE, bindgen_Sink_getArrayBufferSinkConstructor),
-    BUN_VALUE("Cookie", BUN_OBJECT_READ_ONLY, bindgen_Cookie_getCookieConstructor),
-    BUN_VALUE("CookieMap", BUN_OBJECT_READ_ONLY, bindgen_Cookie_getCookieMapConstructor),
-    BUN_VALUE("CryptoHasher", BUN_OBJECT_DONT_DELETE, bindgen_CryptoHasher_getCryptoHasherConstructor),
+    BUN_VALUE("Archive", BUN_OBJECT_DONT_DELETE, getArchiveConstructor),
+    BUN_VALUE("ArrayBufferSink", BUN_OBJECT_DONT_DELETE, getArrayBufferSinkConstructor),
+    BUN_VALUE("Cookie", BUN_OBJECT_READ_ONLY, getCookieConstructor),
+    BUN_VALUE("CookieMap", BUN_OBJECT_READ_ONLY, getCookieMapConstructor),
+    BUN_VALUE("CryptoHasher", BUN_OBJECT_DONT_DELETE, getCryptoHasherConstructor),
     BUN_RUST("FFI", BUN_OBJECT_DONT_DELETE, FFI),
-    BUN_VALUE("FetchSession", BUN_OBJECT_DONT_DELETE, bindgen_FetchSession_getFetchSessionConstructor),
-    BUN_VALUE("FileSystemRouter", BUN_OBJECT_DONT_DELETE, bindgen_FilesystemRouter_getFileSystemRouterConstructor),
-    BUN_VALUE("Glob", BUN_OBJECT_DONT_DELETE, bindgen_Glob_getGlobConstructor),
-    BUN_VALUE("Image", BUN_OBJECT_DONT_DELETE, bindgen_Image_getImageConstructor),
-    BUN_VALUE("MD4", BUN_OBJECT_DONT_DELETE, bindgen_CryptoHasher_getMD4Constructor),
-    BUN_VALUE("MD5", BUN_OBJECT_DONT_DELETE, bindgen_CryptoHasher_getMD5Constructor),
-    BUN_VALUE("SHA1", BUN_OBJECT_DONT_DELETE, bindgen_CryptoHasher_getSHA1Constructor),
-    BUN_VALUE("SHA224", BUN_OBJECT_DONT_DELETE, bindgen_CryptoHasher_getSHA224Constructor),
-    BUN_VALUE("SHA256", BUN_OBJECT_DONT_DELETE, bindgen_CryptoHasher_getSHA256Constructor),
-    BUN_VALUE("SHA384", BUN_OBJECT_DONT_DELETE, bindgen_CryptoHasher_getSHA384Constructor),
-    BUN_VALUE("SHA512", BUN_OBJECT_DONT_DELETE, bindgen_CryptoHasher_getSHA512Constructor),
-    BUN_VALUE("SHA512_256", BUN_OBJECT_DONT_DELETE, bindgen_CryptoHasher_getSHA512_256Constructor),
+    BUN_VALUE("FetchSession", BUN_OBJECT_DONT_DELETE, getFetchSessionConstructor),
+    BUN_VALUE("FileSystemRouter", BUN_OBJECT_DONT_DELETE, getFileSystemRouterConstructor),
+    BUN_VALUE("Glob", BUN_OBJECT_DONT_DELETE, getGlobConstructor),
+    BUN_VALUE("Image", BUN_OBJECT_DONT_DELETE, getImageConstructor),
+    BUN_VALUE("MD4", BUN_OBJECT_DONT_DELETE, getMD4Constructor),
+    BUN_VALUE("MD5", BUN_OBJECT_DONT_DELETE, getMD5Constructor),
+    BUN_VALUE("SHA1", BUN_OBJECT_DONT_DELETE, getSHA1Constructor),
+    BUN_VALUE("SHA224", BUN_OBJECT_DONT_DELETE, getSHA224Constructor),
+    BUN_VALUE("SHA256", BUN_OBJECT_DONT_DELETE, getSHA256Constructor),
+    BUN_VALUE("SHA384", BUN_OBJECT_DONT_DELETE, getSHA384Constructor),
+    BUN_VALUE("SHA512", BUN_OBJECT_DONT_DELETE, getSHA512Constructor),
+    BUN_VALUE("SHA512_256", BUN_OBJECT_DONT_DELETE, getSHA512_256Constructor),
     BUN_VALUE("JSONC", BUN_OBJECT_DONT_DELETE, bindgen_JSONCObject_createJSONC),
     BUN_VALUE("JSON5", BUN_OBJECT_DONT_DELETE, bindgen_JSON5Object_createJSON5),
     BUN_VALUE("markdown", BUN_OBJECT_DONT_DELETE, bindgen_MarkdownObject_createMarkdown),
     BUN_VALUE("TOML", BUN_OBJECT_DONT_DELETE, bindgen_TOMLObject_createTOML),
     BUN_VALUE("XML", BUN_OBJECT_DONT_DELETE, bindgen_XMLObject_createXML),
     BUN_VALUE("YAML", BUN_OBJECT_DONT_DELETE, bindgen_YAMLObject_createYAML),
-    BUN_VALUE("Transpiler", BUN_OBJECT_DONT_DELETE, bindgen_Transpiler_getTranspilerConstructor),
+    BUN_VALUE("Transpiler", BUN_OBJECT_DONT_DELETE, getTranspilerConstructor),
     BUN_RUST("embeddedFiles", BUN_OBJECT_DONT_DELETE, embeddedFiles),
-    BUN_VALUE("S3Client", BUN_OBJECT_DONT_DELETE, bindgen_S3Client_getS3ClientConstructor),
+    BUN_VALUE("S3Client", BUN_OBJECT_DONT_DELETE, getS3ClientConstructor),
     BUN_RUST("s3", BUN_OBJECT_DONT_DELETE, s3),
     BUN_VALUE("CSRF", BUN_OBJECT_DONT_DELETE, bindgen_CsrfJsc_createCSRF),
     BUN_FUNCTION("allocUnsafe", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsAllocUnsafe),
@@ -574,6 +582,8 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_RUST("cron", BUN_OBJECT_DONT_DELETE, cron),
     BUN_RUST("cwd", BUN_OBJECT_HIDDEN, cwd),
     BUN_FUNCTION("color", BUN_OBJECT_DONT_DELETE, 2, bindgen_ColorJs_jsColor),
+    BUN_FUNCTION("deepEquals", BUN_OBJECT_DONT_DELETE, 2, functionBunDeepEquals),
+    BUN_FUNCTION("deepMatch", BUN_OBJECT_DONT_DELETE, 2, functionBunDeepMatch),
     BUN_FUNCTION("deflateSync", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsDeflateSync),
     BUN_VALUE("diff", BUN_OBJECT_DONT_DELETE, bindgen_DiffObject_createDiff),
     BUN_VALUE("dns", BUN_OBJECT_READ_ONLY, bun_object_dns),
@@ -595,7 +605,7 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_FUNCTION("jest", BUN_OBJECT_HIDDEN, 1, bindgen_Jest_jsJest),
     BUN_FUNCTION("listen", BUN_OBJECT_DONT_DELETE, 1, bindgen_Listener_jsListen),
     BUN_FUNCTION("udpSocket", BUN_OBJECT_DONT_DELETE, 1, bindgen_UdpSocket_jsUdpSocket),
-    { "main", LK_LAZY_LIVE, BUN_OBJECT_DONT_DELETE, 0, .live = { BunObject_getter_main, bun_object_set_main } },
+    { "main", LK_LAZY_ACCESSOR, BUN_OBJECT_DONT_DELETE, 0, .accessor = { bun_object_get_main, bun_object_set_main } },
     BUN_FUNCTION("mmap", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsMmap),
     BUN_FUNCTION("nanoseconds", BUN_OBJECT_DONT_DELETE, 0, bun_object_nanoseconds),
     BUN_FUNCTION("openInEditor", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsOpenInEditor),
@@ -604,6 +614,7 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_VALUE("password", BUN_OBJECT_DONT_DELETE, bindgen_PasswordObject_createPassword),
     BUN_FUNCTION("pathToFileURL", BUN_OBJECT_DONT_DELETE, 1, bindgen_DOMURL_jsPathToFileURL),
     BUN_VALUE("peek", BUN_OBJECT_DONT_DELETE, bun_object_peek),
+    BUN_VALUE("plugin", BUN_OBJECT_READ_ONLY, lk_plugin_function),
     BUN_FUNCTION("randomUUIDv7", BUN_OBJECT_DONT_DELETE, 2, bindgen_Crypto_jsRandomUUIDv7),
     BUN_FUNCTION("randomUUIDv5", BUN_OBJECT_DONT_DELETE, 3, bindgen_Crypto_jsRandomUUIDv5),
     BUN_FUNCTION("readableStreamToArray", BUN_OBJECT_DONT_DELETE, 1, jsFunctionReadableStreamToArray),
@@ -635,11 +646,11 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_FUNCTION("stringWidth", BUN_OBJECT_DONT_DELETE, 2, bindgen_TextObject_jsStringWidth),
     BUN_FUNCTION("stripANSI", BUN_OBJECT_DONT_DELETE, 1, bindgen_TextObject_jsStripANSI),
     BUN_FUNCTION("wrapAnsi", BUN_OBJECT_DONT_DELETE, 3, bindgen_TextObject_jsWrapAnsi),
-    BUN_VALUE("Terminal", BUN_OBJECT_DONT_DELETE, bindgen_Terminal_getTerminalConstructor),
+    BUN_VALUE("Terminal", BUN_OBJECT_DONT_DELETE, getTerminalConstructor),
     BUN_VALUE("unsafe", BUN_OBJECT_DONT_DELETE, bindgen_UnsafeObject_createUnsafe),
     BUN_RUST("version", BUN_OBJECT_READ_ONLY, version),
     BUN_FUNCTION("which", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsWhich),
-    BUN_VALUE("RedisClient", BUN_OBJECT_DONT_DELETE, bindgen_Valkey_getRedisClientConstructor),
+    BUN_VALUE("RedisClient", BUN_OBJECT_DONT_DELETE, getRedisClientConstructor),
     BUN_RUST("redis", BUN_OBJECT_DONT_DELETE, valkey),
     BUN_FUNCTION("write", BUN_OBJECT_DONT_DELETE, 1, bindgen_Blob_jsWrite),
     BUN_FUNCTION("zstdCompressSync", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsZstdCompressSync),

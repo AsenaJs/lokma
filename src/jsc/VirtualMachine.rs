@@ -46,6 +46,13 @@ static has_bun_garbage_collector_flag_enabled: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 #[unsafe(no_mangle)]
 pub static isBunTest: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Whether this thread is a `Worker` of `node:worker_threads`.
+#[unsafe(no_mangle)]
+extern "C" fn Bun__VM__isNodeWorker() -> bool {
+    let worker = VirtualMachine::get().worker_ref();
+    worker.is_some_and(|it| it.options.kind == crate::web_worker::WorkerKind::Node)
+}
 #[unsafe(no_mangle)]
 pub(crate) static Bun__defaultRemainingRunsUntilSkipReleaseAccess: core::sync::atomic::AtomicI32 =
     core::sync::atomic::AtomicI32::new(10);
@@ -1520,10 +1527,17 @@ impl VirtualMachine {
             return true;
         }
         let timers = (runtime_hooks().timers_left)();
-        timers.armed
+        if timers.armed
             || self.has_handles(timers.holds_loop_ref, refs)
             || self.has_handles_off_the_loop()
-            || crate::cpp::Bun__hasDeferredWorkNotKeepingEventLoopAlive(self.global())
+        {
+            return true;
+        }
+        #[cfg(not(bun_engine_quickjs))]
+        let is_waiting = crate::cpp::Bun__hasDeferredWorkNotKeepingEventLoopAlive(self.global());
+        #[cfg(bun_engine_quickjs)]
+        let is_waiting = false;
+        is_waiting
     }
 
     /// Handles that wake the loop from their own thread: a `Worker`, `fs.watch()`, a napi threadsafe function, the bundle of
@@ -5275,6 +5289,7 @@ impl VirtualMachine {
             // node:quic events into the dead realm.
             if !shares_global {
                 rare.node_quic_callbacks.clear();
+                rare.diagnostics_hooks.clear();
                 // The next file's `node:tls` starts from the stock defaults, so native clients must too.
                 let had_ca = rare.tls_default_ca.take().is_some();
                 let had_ciphers = rare.tls_default_ciphers.take().is_some();
