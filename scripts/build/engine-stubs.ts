@@ -69,14 +69,38 @@ export function variablesDeclaredIn(text: string, language: keyof typeof declara
   return declarationsOfVariables[language].flatMap(pattern => [...text.matchAll(pattern)].map(([, name]) => name!));
 }
 
-function findVariables(sources: readonly string[], symbols: readonly string[]): string[] {
-  const wanted = new Set(symbols);
-  const found = new Set<string>();
-  for (const source of sources) {
-    const names = variablesDeclaredIn(readFileSync(source, "utf8"), source.endsWith(".rs") ? "rust" : "c");
-    for (const name of names) if (wanted.has(name)) found.add(name);
+export function namesInC(text: string): { used: Set<string>; called: Set<string> } {
+  const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/.*|"(?:\\.|[^"\\\n])*"/g, " ");
+  const used = new Set<string>();
+  const called = new Set<string>();
+  for (const [, name, call] of code.matchAll(/\b([A-Za-z_]\w*)\b(\s*\()?/g)) {
+    used.add(name!);
+    if (call !== undefined) called.add(name!);
   }
-  return [...found].sort();
+  return { used, called };
+}
+
+export function findVariables(
+  sources: Iterable<{ text: string; language: "rust" | "c" }>,
+  symbols: readonly string[],
+): string[] {
+  const variables = new Set<string>();
+  const usedInC = new Set<string>();
+  const functionsInC = new Set<string>();
+  for (const { text, language } of sources) {
+    for (const name of variablesDeclaredIn(text, language)) variables.add(name);
+    if (language === "rust") continue;
+    const { used, called } = namesInC(text);
+    for (const name of used) usedInC.add(name);
+    for (const name of called) functionsInC.add(name);
+  }
+  return symbols.filter(name => variables.has(name) || (usedInC.has(name) && !functionsInC.has(name))).sort();
+}
+
+function* readSources(list: string): Generator<{ text: string; language: "rust" | "c" }> {
+  for (const path of readFileSync(list, "utf8").split("\n").filter(Boolean)) {
+    yield { text: readFileSync(path, "utf8"), language: path.endsWith(".rs") ? "rust" : "c" };
+  }
 }
 
 function generate(args: string[]): void {
@@ -93,7 +117,7 @@ function generate(args: string[]): void {
   }
   const missing = parseUndefinedSymbols(linked.stderr);
   const symbols = missing.map(({ symbol }) => symbol);
-  const variables = findVariables(readFileSync(sources!, "utf8").split("\n").filter(Boolean), symbols);
+  const variables = findVariables(readSources(sources!), symbols);
   if (variables.length > 0) {
     throw new BuildError(
       `variables have no definition, and a stub can only stand in for a function: ${variables.join(", ")}`,

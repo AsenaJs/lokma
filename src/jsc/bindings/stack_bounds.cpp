@@ -65,11 +65,13 @@ static void* findEndOfStack()
     bool isFound = findStack(end, size);
 #if OS(LINUX)
     if (getpid() == static_cast<pid_t>(syscall(SYS_gettid))) {
-        uintptr_t top = isFound ? end + size : reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+        uintptr_t here = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+        if (!isFound)
+            return reinterpret_cast<void*>(here - limitOfMainStack(here) / 2);
+        uintptr_t top = end + size;
         size_t limit = limitOfMainStack(top);
 #if defined(__GLIBC__)
-        if (isFound)
-            limit = std::min(limit, size);
+        limit = std::min(limit, size);
 #endif
         size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
         return reinterpret_cast<void*>(top - (limit > page ? limit - page : limit));
