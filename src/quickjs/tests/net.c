@@ -131,23 +131,37 @@ static void fills_a_weak_map(void)
     collect();
 }
 
+static JSValue active_context(JSContext *asked, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    return lk_dup(entered);
+}
+
 static void calls_in_the_given_context(void)
 {
     enters = leaves = 0;
-    entered = LK_UNDEFINED;
-    js("var calls = []; var record = function (...args) { calls.push([this === undefined, ...args]); return args.length; };");
+    give("active", lk_own(ctx, JS_NewCFunction(ctx, active_context, "active", 0)));
+    js("var calls = [], during = []; var earlier = { earlier: 1 }; var stores = { store: 1 };"
+       "var record = function (...args) { during.push(active()); calls.push([this === undefined, ...args]); return args.length; };");
+    LkValue earlier = js("earlier");
+    LkValue stores = js("stores");
     LkValue arguments[2] = { js("'a'"), js("2") };
-    LkValue stores = js("({ store: 1 })");
+    entered = earlier;
     CHECK(Bun__callInAsyncLocalStores(ctx, js("record"), stores, arguments, 2) == js("2"));
-    CHECK(enters == 1 && leaves == 1 && entered == LK_UNDEFINED);
+    CHECK(holds("during.length === 1 && during[0] === stores"));
+    CHECK(enters == 1 && leaves == 1 && entered == earlier);
     CHECK(Bun__callInAsyncLocalStores(ctx, js("record"), LK_UNDEFINED, NULL, 0) == js("0"));
+    CHECK(holds("during.length === 2 && during[1] === earlier"));
+    CHECK(entered == earlier);
     CHECK(Bun__callInAsyncLocalStores(ctx, js("record"), LK_NULL, NULL, 0) == js("0"));
-    CHECK(enters == 1 && leaves == 1);
+    CHECK(holds("during.length === 3 && during[2] === earlier"));
+    CHECK(enters == 1 && leaves == 1 && entered == earlier);
     CHECK(holds("calls.length === 3 && calls[0][1] === 'a' && calls[0][2] === 2"));
-    CHECK(Bun__callInAsyncLocalStores(ctx, js("(function () { throw new RangeError('x'); })"), stores, NULL, 0) == LK_EMPTY);
+    CHECK(Bun__callInAsyncLocalStores(ctx, js("(function () { during.push(active()); throw new RangeError('x'); })"), stores, NULL, 0) == LK_EMPTY);
     CHECK(threw("RangeError"));
-    CHECK(enters == 2 && leaves == 2);
+    CHECK(holds("during.length === 4 && during[3] === stores"));
+    CHECK(enters == 2 && leaves == 2 && entered == earlier);
     CHECK(!Bun__VM__hasCompiledCode(ctx));
+    entered = LK_UNDEFINED;
 }
 
 RUN_TESTS(

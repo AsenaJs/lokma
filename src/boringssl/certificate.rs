@@ -2,6 +2,7 @@
 //! `node:tls` shows it.
 
 use bun_boringssl_sys as boring;
+use bun_collections::StringArrayHashMap;
 
 /// Whether a name can stand in a list of names as it is. `utf8` says that bytes above ASCII
 /// are part of the text.
@@ -166,10 +167,14 @@ pub fn info_access_entries(text: &[u8]) -> Vec<(&[u8], &[u8])> {
 }
 
 /// Gathers the values of each key, keys in the order in which they first appear.
-pub fn group_by_key<K: PartialEq, V>(pairs: impl IntoIterator<Item = (K, V)>) -> Vec<(K, Vec<V>)> {
+pub fn group_by_key<K: AsRef<[u8]>, V>(
+    pairs: impl IntoIterator<Item = (K, V)>,
+) -> Vec<(K, Vec<V>)> {
+    let mut seen = StringArrayHashMap::<()>::new();
     let mut groups: Vec<(K, Vec<V>)> = Vec::new();
     for (key, value) in pairs {
-        match groups.iter_mut().find(|group| group.0 == key) {
+        let index = seen.get_or_put(key.as_ref()).index;
+        match groups.get_mut(index) {
             Some(group) => group.1.push(value),
             None => groups.push((key, vec![value])),
         }
@@ -387,6 +392,18 @@ mod tests {
             group_by_key([("OU", 1), ("CN", 2), ("OU", 3)]),
             [("OU", vec![1, 3]), ("CN", vec![2])]
         );
+    }
+
+    #[test]
+    fn many_keys_are_grouped_in_order() {
+        let keys: Vec<String> = (0..4000).map(|number| format!("1.2.{number}")).collect();
+        let pairs = (0..2).flat_map(|round| {
+            (keys.iter().enumerate()).map(move |(number, key)| (key.as_str(), (number, round)))
+        });
+        let expected: Vec<_> = (keys.iter().enumerate())
+            .map(|(number, key)| (key.as_str(), vec![(number, 0), (number, 1)]))
+            .collect();
+        assert_eq!(group_by_key(pairs), expected);
     }
 
     #[test]
