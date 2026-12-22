@@ -2968,6 +2968,23 @@ LkValue jsFunctionMakeErrorWithCode(JSContext *ctx, LkCallFrame *frame)
     return lk_own(ctx, error);
 }
 
+/// Node's ERR_INVALID_ARG_TYPE: `The "name" argument must be of type expected. Received ..`.
+void Bun__throwInvalidArgType(JSContext *ctx, LkValue value, const char *name, const char *expected)
+{
+    LkValue arguments[] = {
+        lk_peek(js_int32(LK_ERR_INVALID_ARG_TYPE)),
+        lk_own(ctx, JS_NewString(ctx, name)),
+        lk_own(ctx, JS_NewString(ctx, expected)),
+        value,
+    };
+    if (arguments[1] == LK_EMPTY || arguments[2] == LK_EMPTY)
+        return;
+    LkCallFrame frame = { .ctx = ctx, .callee = LK_UNDEFINED, .this_value = LK_UNDEFINED, .new_target = LK_UNDEFINED, .argc = 4, .argv = arguments };
+    LkValue error = jsFunctionMakeErrorWithCode(ctx, &frame);
+    if (error != LK_EMPTY)
+        JS_Throw(ctx, lk_dup(error));
+}
+
 LkValue jsFunctionMakeAbortError(JSContext *ctx, LkCallFrame *frame)
 {
     LkValue options = error_argument(frame, 1);
