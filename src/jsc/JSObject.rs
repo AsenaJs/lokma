@@ -7,7 +7,7 @@ use crate::bindgen::{
 use crate::js_function::CreateJSFunctionOptions;
 use crate::{
     BuiltinName, GetterSetter, JSAtomString, JSCell, JSFunction, JSGlobalObject, JSHostFn,
-    JSString, JSValue, JsResult,
+    JSString, JSType, JSValue, JsResult,
 };
 use bun_alloc::{AllocError, WTFStringImplStruct};
 use bun_core::ffi::FfiSlice;
@@ -842,6 +842,23 @@ impl<'a> JsHeap<'a> {
     #[inline]
     pub fn create_pair(&self, [first, second]: [JsLocal<'a>; 2]) -> JsResult<JsLocal<'a>> {
         self.empty_is_throw(|| JSC__constructArrayPair(self, first, second))
+    }
+}
+
+impl<'a> JsLocal<'a> {
+    /// `this` as a strict function sees it, if that is an object. A call through a binding that a closure captures
+    /// can pass the scope itself, which is no receiver.
+    pub fn receiver_object(self) -> Option<JsLocal<'a, JSObject>> {
+        let object = self.downcast::<JSObject>()?;
+        let is_scope = matches!(
+            object.to_js().js_type(),
+            JSType::GlobalLexicalEnvironment
+                | JSType::LexicalEnvironment
+                | JSType::ModuleEnvironment
+                | JSType::StrictEvalActivation
+                | JSType::WithScope
+        );
+        (!is_scope).then_some(object)
     }
 }
 

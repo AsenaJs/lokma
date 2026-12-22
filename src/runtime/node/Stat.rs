@@ -370,14 +370,14 @@ fn to_uint32(number: f64) -> u32 {
     (number % 4_294_967_296.0) as i64 as u32
 }
 
-/// `mode` of whatever `this` is, or `undefined` if it is no object.
+/// `mode` of whatever object `this` is, or `undefined` if it is none.
 fn is_file_type<'a>(
     cx: &mut JsScope<'a>,
     this_value: JsLocal<'a>,
     big: bool,
     file_type: u32,
 ) -> JsResult<JSValue> {
-    let Some(object) = this_value.downcast::<JSObject>() else {
+    let Some(object) = this_value.receiver_object() else {
         return Ok(JSValue::UNDEFINED);
     };
     let mode = object.get_named(cx, "mode")?;
@@ -426,7 +426,7 @@ fn date_of<'a>(
     name: &'static str,
     milliseconds: &'static str,
 ) -> JsResult<JSValue> {
-    let Some(object) = this_value.downcast::<JSObject>() else {
+    let Some(object) = this_value.receiver_object() else {
         return Ok(JSValue::UNDEFINED);
     };
     let value = object.get_named(cx, milliseconds)?;
@@ -448,7 +448,7 @@ fn set_date<'a>(
     name: &'static str,
     value: JsLocal<'a>,
 ) -> JsResult<JSValue> {
-    if let Some(object) = this_value.downcast::<JSObject>() {
+    if let Some(object) = this_value.receiver_object() {
         object.assign_own_value(cx, name, value)?;
     }
     Ok(JSValue::UNDEFINED)
