@@ -1,3 +1,5 @@
+#include <pthread.h>
+
 static const char services_flag_letters[] = "dgimsuvy";
 
 static const int services_lre_flags[] = {
@@ -246,4 +248,86 @@ void Bun__msToGregorianDateTime(JSContext *ctx, double ms, bool local, int *year
     *minute = (int)fields[4];
     *second = (int)fields[5];
     *weekday = (int)fields[7];
+}
+
+#define SERVICES_ZONE_LONGEST 64
+
+/// The name of a zone as text: letters, digits and a few signs, in parts that `/` separates. False for anything else, so that
+/// it never leads out of the folder of the zones.
+static bool services_zone_name(EncodedSlice slice, char name[SERVICES_ZONE_LONGEST])
+{
+    uintptr_t bits = (uintptr_t)slice.ptr;
+    const uint8_t *text = (const uint8_t *)(bits & LK_SLICE_POINTER);
+    const uint16_t *wide = bits & LK_SLICE_UTF16 ? (const uint16_t *)text : NULL;
+    if (!slice.len || slice.len >= SERVICES_ZONE_LONGEST)
+        return false;
+    bool starts_part = true;
+    for (size_t i = 0; i < slice.len; i++) {
+        unsigned unit = wide ? wide[i] : text[i];
+        bool is_letter = (unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z');
+        bool is_other = (unit >= '0' && unit <= '9') || unit == '_' || unit == '-' || unit == '+';
+        if (starts_part ? !is_letter : !is_letter && !is_other && unit != '/')
+            return false;
+        starts_part = unit == '/';
+        name[i] = (char)unit;
+    }
+    name[slice.len] = 0;
+    return !starts_part;
+}
+
+#if !defined(_WIN32)
+/// Whether the C library knows the zone. It takes a name that it does not know for UTC and says nothing.
+static bool services_zone_exists(const char *name)
+{
+    static const char *const without_file[] = { "UTC", "GMT", "Z", "Etc/UTC", "Etc/GMT", "Etc/UCT", "Etc/Zulu", "Etc/Greenwich" };
+    static const char *const folders[] = { "/usr/share/zoneinfo", "/usr/share/lib/zoneinfo", "/etc/zoneinfo", "/var/db/timezone/zoneinfo" };
+    for (size_t i = 0; i < countof(without_file); i++)
+        if (!strcmp(name, without_file[i]))
+            return true;
+    const char *given = getenv("TZDIR");
+    for (size_t i = 0; i <= countof(folders); i++) {
+        const char *folder = i ? folders[i - 1] : given;
+        char path[512], magic[4];
+        if (!folder || snprintf(path, sizeof(path), "%s/%s", folder, name) >= (int)sizeof(path))
+            continue;
+        FILE *file = fopen(path, "rb");
+        if (!file)
+            continue;
+        bool is_zone = fread(magic, 1, sizeof(magic), file) == sizeof(magic) && !memcmp(magic, "TZif", sizeof(magic));
+        fclose(file);
+        if (is_zone)
+            return true;
+    }
+    return false;
+}
+#endif
+
+/// The time zone of the whole process, as in WTF: the engine asks the C library, which reads `TZ`. An empty name goes back to
+/// the zone that the process was started with. False for a name that nobody knows, and then nothing changes.
+bool JSGlobalObject__setTimeZone(JSContext *ctx, const EncodedSlice *time_zone)
+{
+#if defined(_WIN32)
+    return false;
+#else
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static bool is_known;
+    static char *at_start;
+    char name[SERVICES_ZONE_LONGEST] = "";
+    if (time_zone->len && (!services_zone_name(*time_zone, name) || !services_zone_exists(name)))
+        return false;
+    pthread_mutex_lock(&lock);
+    if (!is_known) {
+        const char *given = getenv("TZ");
+        at_start = given ? strdup(given) : NULL;
+        is_known = true;
+    }
+    const char *wanted = time_zone->len ? name : at_start;
+    if (wanted)
+        setenv("TZ", wanted, 1);
+    else
+        unsetenv("TZ");
+    tzset();
+    pthread_mutex_unlock(&lock);
+    return true;
+#endif
 }
