@@ -541,7 +541,7 @@ class ByteController implements PullingController {
     const { queue, queueTotalSize: size } = this;
     while (queue.length > 0) {
       const { buffer, byteOffset, byteLength } = queue.shift();
-      $arrayPush(chunks, new Uint8Array(buffer, byteOffset, byteLength));
+      $putByValDirect(chunks, chunks.length, new Uint8Array(buffer, byteOffset, byteLength));
     }
     resetQueue(this);
     afterDrain(this, size);

@@ -150,9 +150,11 @@ function withIncludes(file: string): string {
   return [...includes, source].join("\n;\n");
 }
 
+const wptTests = () => [...new Bun.Glob("streams/**/*.any.js").scanSync(wpt)];
+
 /** One program for each folder of tests, so that they run side by side. */
 async function bundleWpt(): Promise<{ name: string; file: string }[]> {
-  const files = [...new Bun.Glob("streams/**/*.any.js").scanSync(wpt)].filter(isWanted).sort();
+  const files = wptTests().filter(isWanted).sort();
   if (files.length === 0) return [];
   const built = await Bun.build({ entrypoints: [join(here, "wpt.ts")], target: "browser", format: "iife" });
   const runner = await built.outputs[0]!.text();
@@ -180,10 +182,11 @@ function differences(expected: string, actual: string): string[] {
     .map(i => `  line ${i + 1}\n    bun     ${left[i] ?? "(nothing)"}\n    quickjs ${right[i] ?? "(nothing)"}`);
 }
 
+const testsOf = (folder: string) => readdirSync(join(here, folder)).map(file => `${folder}/${file}`);
 const filesOf = (folder: string) =>
-  readdirSync(join(here, folder))
-    .map(file => join(here, folder, file))
-    .filter(isWanted);
+  testsOf(folder)
+    .filter(isWanted)
+    .map(test => join(here, test));
 
 let isFine = true;
 const report = (isGood: boolean, name: string, text: string) => {
@@ -192,6 +195,9 @@ const report = (isGood: boolean, name: string, text: string) => {
 };
 
 try {
+  const tests = [...testsOf("cases"), ...testsOf("own"), ...wptTests()];
+  const unmatched = wanted.filter(part => !tests.some(test => test.includes(part)));
+  if (unmatched.length > 0) throw new Error(`FAIL  no test matches ${unmatched.join(", ")}`);
   await generate();
   const program = await compile();
   const inQuickjs = (file: string) => {

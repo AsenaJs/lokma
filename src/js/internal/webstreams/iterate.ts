@@ -6,7 +6,7 @@ const { native, resolvedWith, rejectedWith, isPending, chain, createBrand, defin
   require("internal/webstreams/shared") as typeof import("./shared").default;
 const { createStream } = require("internal/webstreams/readable") as typeof import("./readable").default;
 
-const { defer } = native;
+const { react, defer } = native;
 const { create, getPrototypeOf } = Object;
 
 type DefaultReader = InstanceType<typeof import("./readable").default.DefaultReader>;
@@ -136,9 +136,10 @@ function createAsyncIterator(reader: DefaultReader, preventCancel: boolean): obj
 }
 
 export interface IteratorLike {
+  /** What the source of a stream adopts as a promise. */
   next(): unknown;
-  /** Nothing: the iterator has no `return`. */
-  return(reason: unknown): unknown;
+  /** A promise of what `return` gave. Nothing: the iterator has no `return`. */
+  return(reason: unknown): Promise<unknown> | undefined;
 }
 
 /** An iterator record of an async iterator. */
@@ -151,11 +152,13 @@ class AsyncIteratorRecord implements IteratorLike {
     this.#next = iterator.next;
   }
 
-  next(): unknown {
-    return callMethod(this.#next, this.#iterator);
+  /** IteratorNext */
+  next(): object {
+    if (!$isCallable(this.#next)) $throwTypeError("Type error");
+    return iteratorResult(this.#next.$call(this.#iterator));
   }
 
-  return(reason: unknown): unknown {
+  return(reason: unknown): Promise<unknown> | undefined {
     const method = this.#iterator.return;
     if (method == null) return undefined;
     if (!$isCallable(method)) $throwTypeError("The async iterator's return property must be callable");
@@ -163,12 +166,18 @@ class AsyncIteratorRecord implements IteratorLike {
   }
 }
 
-function callMethod(method: any, self: unknown): unknown {
-  if (!$isCallable(method)) $throwTypeError("The iterator's next property must be callable");
-  return method.$call(self);
+function iteratorResult(result: unknown): object {
+  if (!$isObject(result)) $throwTypeError("Iterator result interface is not an object.");
+  return result as object;
 }
 
-/** CreateAsyncFromSyncIterator: an iterator that gives the values of a sync one once they are resolved. */
+const notCallable = "Iterator method is not callable.";
+
+/**
+ * CreateAsyncFromSyncIterator. `next` and `return` of a sync iterator go through what the methods of
+ * %AsyncFromSyncIteratorPrototype% do: they never throw, they give a promise of their own, and there is a `return`
+ * whether the sync iterator has one or not.
+ */
 class SyncIteratorRecord implements IteratorLike {
   readonly #iterator: any;
   readonly #next: any;
@@ -178,32 +187,52 @@ class SyncIteratorRecord implements IteratorLike {
     this.#next = iterator.next;
   }
 
-  next(): unknown {
-    return this.#continue(callMethod(this.#next, this.#iterator), true);
+  next(): Promise<unknown> {
+    const promise = $newPromise();
+    try {
+      if (!$isCallable(this.#next)) $throwTypeError(notCallable);
+      this.#continue(promise, iteratorResult(this.#next.$call(this.#iterator)), true);
+    } catch (error) {
+      $rejectPromise(promise, error);
+    }
+    return promise;
   }
 
-  return(reason: unknown): unknown {
-    const method = this.#iterator.return;
-    if (method == null) return undefined;
-    if (!$isCallable(method)) $throwTypeError("The iterator's return property must be callable");
-    return this.#continue(method.$call(this.#iterator, reason), false);
+  return(reason: unknown): Promise<unknown> {
+    const promise = $newPromise();
+    try {
+      const method = this.#iterator.return;
+      if (method == null) {
+        $resolvePromise(promise, { value: reason, done: true });
+      } else {
+        if (!$isCallable(method)) $throwTypeError(notCallable);
+        this.#continue(promise, iteratorResult(method.$call(this.#iterator, reason)), false);
+      }
+    } catch (error) {
+      $rejectPromise(promise, error);
+    }
+    return resolvedWith(promise);
   }
 
   /** AsyncFromSyncIteratorContinuation */
-  #continue(result: any, closesOnRejection: boolean): Promise<unknown> {
-    if (!$isObject(result)) $throwTypeError("Iterator result is not an object");
-    const done = !!(result as any).done;
-    const { value } = result as any;
+  #continue(promise: Promise<unknown>, result: any, closesOnRejection: boolean): void {
+    const done = !!result.done;
+    const { value } = result;
     const closes = closesOnRejection && !done;
-    return chain(
-      resolvedWith(value),
-      value => ({ value, done }),
-      closes
-        ? reason => {
-            this.#close();
-            throw reason;
-          }
-        : undefined,
+    let wrapper: Promise<unknown>;
+    try {
+      wrapper = $Promise.$resolve.$call($Promise, value);
+    } catch (error) {
+      if (closes) this.#close();
+      throw error;
+    }
+    react(
+      wrapper,
+      value => $resolvePromise(promise, { value, done }),
+      reason => {
+        if (closes) this.#close();
+        $rejectPromise(promise, reason);
+      },
     );
   }
 
@@ -266,7 +295,7 @@ class IteratorSource implements SourceAlgorithms {
     try {
       const returned = this.#iterator.return(reason);
       if (returned === undefined) return resolvedWith(undefined);
-      return chain(returned as Promise<unknown>, result => {
+      return chain(returned, result => {
         if (!$isObject(result)) {
           $throwTypeError("The promise returned by the async iterator's return() method must fulfill with an object");
         }
