@@ -551,6 +551,28 @@ static void another_thread_stops_a_loop(void)
     TopExceptionScope__destruct(&scope_storage);
 }
 
+static LkValue asks_for_the_end(JSContext *context, LkCallFrame *frame)
+{
+    JSC__VM__notifyNeedTermination(JS_GetRuntime(context));
+    if (!frame->argc)
+        return LK_TRUE;
+    JS_Throw(context, lk_dup(frame->argv[0]));
+    return LK_EMPTY;
+}
+
+static void a_script_ends_where_it_asks_to(void)
+{
+    give_function("end", asks_for_the_end);
+    js("globalThis.seen = ''");
+    CHECK(js("try { end(); seen += 'on' } catch { seen += 'catch' } finally { seen += 'finally' }") == LK_EMPTY);
+    CHECK(JSC__JSGlobalObject__hasPendingTerminationException(ctx));
+    CHECK(Bun__VM__takeTerminationOutsideScript(ctx) && forbidden());
+    CHECK(js("try { end(1) } catch { seen += 'catch' }; seen += 'on'") == LK_EMPTY);
+    CHECK(Bun__VM__takeTerminationOutsideScript(ctx) && forbidden());
+    IS("seen", "");
+    CHECK(js("seen + 'again'") != LK_EMPTY);
+}
+
 static void reports_what_a_callback_throws(void)
 {
     bool is_stopped = false;
@@ -1405,6 +1427,7 @@ RUN_TESTS(
     { "scopes see what is pending", scopes_see_what_is_pending },
     { "says whether a call has thrown", says_whether_a_call_has_thrown },
     { "a termination cannot be caught", a_termination_cannot_be_caught },
+    { "a script ends where it asks to", a_script_ends_where_it_asks_to },
     { "another thread stops a loop", another_thread_stops_a_loop },
     { "reports what a callback throws", reports_what_a_callback_throws },
     { "makes errors for Rust", makes_errors_for_rust },
