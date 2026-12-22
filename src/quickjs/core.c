@@ -475,6 +475,8 @@ typedef struct LkSharedHeader {
 
 void *lk_shared_alloc(size_t size)
 {
+    if (size > SIZE_MAX - sizeof(LkSharedHeader))
+        return NULL;
     LkSharedHeader *header = calloc(1, sizeof(*header) + size);
     if (!header)
         return NULL;
@@ -497,7 +499,12 @@ void lk_shared_release(void *bytes)
 
 static void *lk_engine_shared_alloc(void *opaque, size_t size)
 {
-    return lk_shared_alloc(size);
+    void *bytes = lk_shared_alloc(size);
+    if (!bytes) {
+        JSRuntime *rt = opaque;
+        JS_ThrowRangeError(list_entry(rt->context_list.next, JSContext, link), "Out of memory");
+    }
+    return bytes;
 }
 
 static void lk_engine_shared_retain(void *opaque, void *bytes)
@@ -526,6 +533,7 @@ JSRuntime *lk_runtime_create(void *bun_vm)
         .sab_alloc = lk_engine_shared_alloc,
         .sab_free = lk_engine_shared_release,
         .sab_dup = lk_engine_shared_retain,
+        .sab_opaque = runtime->rt,
     });
     lk_thread_runtime = runtime;
     lk_register_internal_class(runtime, &runtime->host_function_class, &(JSClassDef){

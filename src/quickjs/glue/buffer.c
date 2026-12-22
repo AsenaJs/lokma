@@ -59,6 +59,7 @@ typedef struct BufferGuard {
     size_t size;
     size_t pins;
     bool orphaned;
+    bool lent;
     BufferRetired *retired;
 } BufferGuard;
 
@@ -147,8 +148,17 @@ static JSValue buffer_throw_coded(JSContext *ctx, bool range, const char *code, 
     JSValue error = range ? JS_NewRangeError(ctx, "%s", message) : JS_NewPlainError(ctx, "%s", message);
     if (JS_IsException(error))
         return error;
-    JS_DefinePropertyValueStr(ctx, error, "code", JS_NewString(ctx, code), JS_PROP_C_W_E);
+    JSValue name = JS_NewString(ctx, code);
+    if (JS_IsException(name) || JS_DefinePropertyValueStr(ctx, error, "code", name, JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, error);
+        return JS_EXCEPTION;
+    }
     return JS_Throw(ctx, error);
+}
+
+static JSValue buffer_throw_allocation_failed(JSContext *ctx)
+{
+    return buffer_throw_coded(ctx, true, "ERR_MEMORY_ALLOCATION_FAILED", "Failed to allocate memory");
 }
 
 static JSObject *buffer_object(LkValue value)
@@ -347,7 +357,8 @@ static void *buffer_guard_realloc(JSRuntime *rt, void *opaque, void *bytes, size
         buffer_guard_free(guard);
         return NULL;
     }
-    if (!guard->pins && guard->realloc_func) {
+    bool lent = guard->pins && guard->lent;
+    if (!lent && guard->realloc_func) {
         void *moved = guard->realloc_func(rt, guard->opaque, bytes, size);
         if (moved)
             guard->size = size;
@@ -356,8 +367,9 @@ static void *buffer_guard_realloc(JSRuntime *rt, void *opaque, void *bytes, size
     BufferBacking *backing = buffer_backing_copy(bytes, guard->size, size);
     if (!backing)
         return NULL;
-    if (guard->pins)
+    if (lent)
         buffer_guard_retire(guard, bytes);
+    guard->lent = false;
     guard->realloc_func = buffer_backing_realloc;
     guard->opaque = backing;
     guard->size = size;
@@ -966,8 +978,10 @@ bool JSC__JSValue__pinArrayBuffer(LkValue value)
         *pin = (BufferPin){ lk_peek(lk_dup(value)), guard, 0 };
     }
     pin->count++;
-    if (pin->guard)
+    if (pin->guard) {
         pin->guard->pins++;
+        pin->guard->lent = true;
+    }
     return true;
 }
 
@@ -1223,7 +1237,7 @@ static JSValue buffer_string_of(JSContext *ctx, EncodedSlice slice, size_t limit
     }
     uint16_t *units = js_malloc_rt(JS_GetRuntime(ctx), slice.len * sizeof(*units));
     if (!units)
-        return buffer_throw_coded(ctx, true, "ERR_MEMORY_ALLOCATION_FAILED", "Failed to allocate memory");
+        return buffer_throw_allocation_failed(ctx);
     bool valid;
     size_t length = buffer_decode_utf8(characters, slice.len, units, &valid);
     JSValue string = JS_EXCEPTION;
@@ -1299,7 +1313,7 @@ LkValue EncodedSlice__toJSONObject(const EncodedSlice *slice, JSContext *ctx)
     if (direct) {
         char *text = js_malloc_rt(JS_GetRuntime(ctx), slice->len + 1);
         if (!text)
-            return lk_own(ctx, buffer_throw_coded(ctx, true, "ERR_MEMORY_ALLOCATION_FAILED", "Failed to allocate memory"));
+            return lk_own(ctx, buffer_throw_allocation_failed(ctx));
         memcpy(text, characters, slice->len);
         text[slice->len] = 0;
         JSValue result = buffer_parse_json(ctx, text, slice->len);
@@ -1310,13 +1324,13 @@ LkValue EncodedSlice__toJSONObject(const EncodedSlice *slice, JSContext *ctx)
     JSValue string = buffer_string_of(ctx, *slice, limit, &too_long);
     if (too_long)
         return lk_own(ctx, buffer_throw_coded(ctx, false, "ERR_STRING_TOO_LONG", "Cannot parse a JSON string longer than 2147483647 characters"));
-    if (JS_IsException(string))
-        return LK_EMPTY;
-    size_t length;
-    const char *text = JS_ToCStringLen(ctx, &length, string);
+    size_t length = 0;
+    const char *text = JS_IsException(string) ? NULL : JS_ToCStringLen(ctx, &length, string);
     JS_FreeValue(ctx, string);
-    if (!text)
-        return LK_EMPTY;
+    if (!text) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return lk_own(ctx, buffer_throw_allocation_failed(ctx));
+    }
     JSValue result = buffer_parse_json(ctx, text, length);
     JS_FreeCString(ctx, text);
     return lk_own(ctx, result);

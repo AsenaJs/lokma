@@ -670,6 +670,70 @@ static void pins_outlive_the_value(void)
     }
 }
 
+static size_t retired_by(LkValue buffer)
+{
+    BufferGuard *guard = buffer_guard_of(buffer_storage(buffer));
+    size_t count = 0;
+    for (BufferRetired *retired = guard ? guard->retired : NULL; retired; retired = retired->next)
+        count++;
+    return count;
+}
+
+static void a_pin_retains_only_what_it_saw(void)
+{
+    LkValue buffer = js("globalThis.rab = new ArrayBuffer(4096, { maxByteLength: 8192 }); rab");
+    BufferSpan first;
+    CHECK(JSC__JSValue__pinArrayBuffer(buffer));
+    JSC__BufferSource__contents(buffer, &first);
+    ((uint8_t *)first.ptr)[0] = 1;
+    js("for (let i = 0; i < 100; i++) rab.resize(i % 2 ? 4096 : 8192)");
+    CHECK(retired_by(buffer) == 1);
+    CHECK(first.ptr[0] == 1);
+    CHECK(JSC__JSValue__pinArrayBuffer(buffer));
+    BufferSpan second;
+    JSC__BufferSource__contents(buffer, &second);
+    js("for (let i = 0; i < 100; i++) rab.resize(i % 2 ? 4096 : 8192)");
+    CHECK(retired_by(buffer) == 2);
+    CHECK(first.ptr[0] == 1 && second.ptr[0] == 1);
+    JSC__JSValue__unpinArrayBuffer(buffer);
+    JSC__JSValue__unpinArrayBuffer(buffer);
+    CHECK(retired_by(buffer) == 0);
+    CHECK(holds("new Uint8Array(rab)[0] === 1"));
+    forget("rab");
+}
+
+static void shared_memory_that_cannot_be_allocated(void)
+{
+    CHECK(lk_shared_alloc(SIZE_MAX) == NULL);
+    CHECK(lk_engine_shared_alloc(rt, SIZE_MAX) == NULL);
+    CHECK(threw("RangeError"));
+    CHECK(holds("thrown.message === 'Out of memory'"));
+}
+
+static bool fails_for_lack_of_memory(EncodedSlice slice)
+{
+    JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + 32 * 1024);
+    LkValue result = EncodedSlice__toJSONObject(&slice, ctx);
+    JS_SetMemoryLimit(rt, 0);
+    return result == LK_EMPTY && threw("RangeError") && holds("thrown.code === 'ERR_MEMORY_ALLOCATION_FAILED'");
+}
+
+static void json_without_the_memory_for_it(void)
+{
+    size_t length = 256 * 1024;
+    uint8_t *narrow = malloc(length);
+    memset(narrow, 0xe9, length);
+    narrow[0] = narrow[length - 1] = '"';
+    CHECK(fails_for_lack_of_memory((EncodedSlice){ narrow, length }));
+    uint16_t *wide = malloc(length * sizeof(*wide));
+    for (size_t i = 0; i < length; i++)
+        wide[i] = 0x4e2d;
+    wide[0] = wide[length - 1] = '"';
+    CHECK(fails_for_lack_of_memory((EncodedSlice){ (const unsigned char *)((uintptr_t)wide | LK_SLICE_UTF16), length }));
+    free(narrow);
+    free(wide);
+}
+
 static void extents_and_borrows(void)
 {
     uint8_t *bytes;
@@ -1070,6 +1134,9 @@ RUN_TESTS({ "element sizes", element_sizes },
     { "pins keep the memory", pins_keep_the_memory },
     { "pins of resizable and shared buffers", pins_of_resizable_and_shared },
     { "pins outlive the value", pins_outlive_the_value },
+    { "a pin retains only what it saw", a_pin_retains_only_what_it_saw },
+    { "shared memory that cannot be allocated", shared_memory_that_cannot_be_allocated },
+    { "JSON without the memory for it", json_without_the_memory_for_it },
     { "extents and borrows", extents_and_borrows },
     { "arrays for Rust", arrays_for_rust },
     { "memory without a copy", memory_without_a_copy },
