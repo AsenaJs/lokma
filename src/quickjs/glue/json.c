@@ -201,6 +201,7 @@ typedef struct JsonParser {
     JSValue inline_values[32];
     JSAtom inline_atoms[32];
     JsonFrame inline_frames[16];
+    const uint8_t *rest;
 } JsonParser;
 
 static no_inline bool json_grow(JSContext *ctx, void **list, void *inline_list, size_t *capacity, size_t item)
@@ -272,6 +273,7 @@ static void json_parser_init(JsonParser *s, JSContext *ctx)
     s->frame_capacity = countof(s->inline_frames);
     s->scratch = NULL;
     s->scratch_capacity = 0;
+    s->rest = NULL;
     memset(s->sites, 0, sizeof(s->sites));
     memset(s->keys, 0, sizeof(s->keys));
     memset(s->texts, 0, sizeof(s->texts));
@@ -469,10 +471,10 @@ static JSValue json_close_object(JsonParser *s)
     return JS_NewObjectFromShape(s->ctx, shape, JS_CLASS_OBJECT, (JSProperty *)(s->values + frame->base));
 }
 
-static JSValue json_close_array(JsonParser *s)
+/// The values of the stack from `base` on, as an array.
+static JSValue json_array_from(JsonParser *s, size_t base)
 {
-    JsonFrame *frame = &s->frames[--s->frame_count];
-    size_t count = s->value_count - frame->base;
+    size_t count = s->value_count - base;
     JSValue array = JS_NewArray(s->ctx);
     if (JS_IsException(array) || count == 0)
         return array;
@@ -481,14 +483,19 @@ static JSValue json_close_array(JsonParser *s)
         JS_FreeValue(s->ctx, array);
         return JS_EXCEPTION;
     }
-    memcpy(values, s->values + frame->base, count * sizeof(JSValue));
-    s->value_count = frame->base;
+    memcpy(values, s->values + base, count * sizeof(JSValue));
+    s->value_count = base;
     JSObject *object = JS_VALUE_GET_OBJ(array);
     object->u.array.u.values = values;
     object->u.array.u1.size = count;
     object->u.array.count = count;
     object->prop[0].u.value = js_int32(count);
     return array;
+}
+
+static JSValue json_close_array(JsonParser *s)
+{
+    return json_array_from(s, s->frames[--s->frame_count].base);
 }
 
 #define JSON_TEMPLATE static inline __attribute__((always_inline))
@@ -678,8 +685,13 @@ JSON_TEMPLATE JsonStatus json_number(JsonParser *s, const uint8_t **pp, const ui
         p += unit;
     }
     size_t count = (p - first) / unit;
-    if (count == 0 || (count > 1 && json_unit(first, wide) == '0'))
+    if (count == 0)
         return JSON_SYNTAX;
+    if (count > 1 && json_unit(first, wide) == '0') {
+        *pp = first + unit;
+        *result = negative ? js_number(-0.0) : js_int32(0);
+        return JSON_OK;
+    }
     int64_t exponent = 0;
     if (p < end && json_unit(p, wide) == '.') {
         const uint8_t *fraction = p += unit;
@@ -693,6 +705,7 @@ JSON_TEMPLATE JsonStatus json_number(JsonParser *s, const uint8_t **pp, const ui
         count -= exponent;
     }
     if (p < end && (json_unit(p, wide) | 0x20) == 'e') {
+        const uint8_t *mark = p;
         p += unit;
         bool down = p < end && json_unit(p, wide) == '-';
         if (down || (p < end && json_unit(p, wide) == '+'))
@@ -705,8 +718,9 @@ JSON_TEMPLATE JsonStatus json_number(JsonParser *s, const uint8_t **pp, const ui
             p += unit;
         }
         if (p == power_start)
-            return JSON_SYNTAX;
-        exponent += down ? -power : power;
+            p = mark;
+        else
+            exponent += down ? -power : power;
     }
     *pp = p;
     double number;
@@ -866,8 +880,10 @@ finished:
     if (JS_IsException(v) || !json_push_value(s, v))
         return JSON_THROWN;
     p = json_skip_space(p, end, wide);
-    if (s->frame_count == 0)
+    if (s->frame_count == 0) {
+        s->rest = p;
         return p == end ? JSON_OK : JSON_SYNTAX;
+    }
     if (p == end)
         return JSON_SYNTAX;
     JsonFrame *frame = &s->frames[s->frame_count - 1];
@@ -941,6 +957,7 @@ typedef struct JsonMistake {
     size_t quoted_start;
     size_t quoted_end;
     const char *after;
+    bool cut_off;
 } JsonMistake;
 
 static uint32_t json_mistake_at(const JsonMistake *m, size_t i)
@@ -975,13 +992,17 @@ static JsonToken json_mistake_string(JsonMistake *m)
         uint32_t c = json_mistake_at(m, i);
         if (c == '"')
             break;
-        if (c == UINT32_MAX || c < ' ')
+        if (c == UINT32_MAX || c < ' ') {
+            m->cut_off = c == UINT32_MAX;
             return json_mistake_in_token(m, "Unterminated string");
+        }
         if (c != '\\')
             continue;
         c = json_mistake_at(m, ++i);
-        if (c == UINT32_MAX)
+        if (c == UINT32_MAX) {
+            m->cut_off = true;
             return json_mistake_in_token(m, "Unterminated string");
+        }
         if (c == 'u') {
             if (m->length - i <= 4)
                 return json_mistake_in_token(m, "\\u must be followed by 4 hex digits");
@@ -1007,14 +1028,18 @@ static JsonToken json_mistake_number(JsonMistake *m)
     size_t i = m->position;
     if (json_mistake_at(m, i) == '-')
         i++;
-    if (!json_is_digit(json_mistake_at(m, i)))
+    if (!json_is_digit(json_mistake_at(m, i))) {
+        m->cut_off = i >= m->length;
         return json_mistake_in_token(m, "Invalid number");
+    }
     if (json_mistake_at(m, i++) != '0')
         while (json_is_digit(json_mistake_at(m, i)))
             i++;
     if (json_mistake_at(m, i) == '.') {
-        if (!json_is_digit(json_mistake_at(m, ++i)))
+        if (!json_is_digit(json_mistake_at(m, ++i))) {
+            m->cut_off = i >= m->length;
             return json_mistake_in_token(m, "Invalid digits after decimal point");
+        }
         while (json_is_digit(json_mistake_at(m, i)))
             i++;
     }
@@ -1254,6 +1279,224 @@ JSValue json_parse_slice(JSContext *ctx, EncodedSlice slice)
         }
     }
     return json_parse_characters(ctx, characters, slice.len, false);
+}
+
+/// What `Bun.JSONL` read of a text: whether it came to its end or to a mistake, and where its last value ends.
+typedef struct JsonLines {
+    size_t read;
+    bool done;
+    bool failed;
+} JsonLines;
+
+/// Whether a text that is no value ends where more of it could still make one of it, as JavaScriptCore tells it: it stops
+/// at its end, or at its last token. -1 with an exception.
+static int json_is_cut_off(JSContext *ctx, const void *characters, size_t length, bool is_16_bit)
+{
+    JsonMistake mistake = { .characters = characters, .length = length, .is_16_bit = is_16_bit };
+    json_mistake_find(ctx, &mistake);
+    if (JS_HasException(ctx))
+        return -1;
+    if (mistake.token == JSON_TOKEN_ERROR)
+        return mistake.cut_off;
+    return mistake.token == JSON_TOKEN_END || mistake.token_end == length;
+}
+
+static bool json_has_newline(const uint8_t *p, const uint8_t *end, bool wide)
+{
+    while (p < end && json_unit(p, wide) != '\n')
+        p += 1 + wide;
+    return p < end;
+}
+
+/// Reads values, each on a line of its own, onto the stack of the parser. False with an exception.
+static bool json_read_lines(JsonParser *s, const uint8_t *text, size_t length, bool wide, JsonLines *lines)
+{
+    const size_t unit = 1 + wide;
+    const uint8_t *end = text + length * unit, *read = text;
+    size_t count = 0;
+    *lines = (JsonLines){ 0 };
+    for (;;) {
+        const uint8_t *next = json_skip_space(read, end, wide);
+        if (next == end) {
+            lines->done = true;
+            break;
+        }
+        if (count && !json_has_newline(read, next, wide)) {
+            lines->failed = true;
+            break;
+        }
+        size_t left = (end - next) / unit;
+        s->rest = NULL;
+        JsonStatus status = wide ? json_document16(s, next, left) : json_document8(s, next, left);
+        if (status == JSON_THROWN)
+            return false;
+        if (status == JSON_SYNTAX && !s->rest) {
+            int cut_off = json_is_cut_off(s->ctx, next, left, wide);
+            if (cut_off < 0)
+                return false;
+            lines->failed = !cut_off;
+            break;
+        }
+        count++;
+        for (read = s->rest; json_skip_space(read - unit, read, wide) == read;)
+            read -= unit;
+    }
+    while (s->value_count > count)
+        JS_FreeValue(s->ctx, s->values[--s->value_count]);
+    lines->read = (read - text) / unit;
+    return true;
+}
+
+static JSValue json_lines_values(JSContext *ctx, const void *characters, size_t length, bool is_16_bit, JsonLines *lines)
+{
+    JsonParser parser;
+    json_parser_init(&parser, ctx);
+    size_t threshold = ctx->rt->malloc_gc_threshold;
+    ctx->rt->malloc_gc_threshold = SIZE_MAX;
+    JSValue values = json_read_lines(&parser, characters, length, is_16_bit, lines) ? json_array_from(&parser, 0) : JS_EXCEPTION;
+    ctx->rt->malloc_gc_threshold = threshold;
+    json_parser_free(&parser);
+    return values;
+}
+
+/// The argument `index` of `parseChunk` as a place in a text of `length`. Only a number that is not negative counts.
+static size_t json_lines_offset(int argc, JSValueConst *argv, int index, size_t length, size_t otherwise)
+{
+    if (index >= argc || !JS_IsNumber(argv[index]))
+        return otherwise;
+    double number = JS_VALUE_GET_TAG(argv[index]) == JS_TAG_INT ? JS_VALUE_GET_INT(argv[index]) : JS_VALUE_GET_FLOAT64(argv[index]);
+    if (!(number >= 0))
+        return otherwise;
+    return number < length ? (size_t)number : length;
+}
+
+/// The bytes of a typed array, UTF-8. They are copied: the file or the thread behind them can change them while they are
+/// read. `read` counts bytes of the UTF-8 that the values were read from, so U+FFFD for a wrong byte counts three.
+static JSValue json_lines_of_bytes(JSContext *ctx, JSObject *object, int argc, JSValueConst *argv, bool is_chunk, JsonLines *lines)
+{
+    JSTypedArray *view = object->u.typed_array;
+    JSArrayBuffer *buffer = view->buffer->u.array_buffer;
+    if (buffer->detached)
+        return JS_ThrowTypeError(ctx, "ArrayBuffer is detached");
+    size_t length = typed_array_is_oob(object) ? 0 : (size_t)object->u.array.count << typed_array_size_log2(object->class_id);
+    size_t end = is_chunk ? json_lines_offset(argc, argv, 2, length, length) : length;
+    size_t start = is_chunk ? json_lines_offset(argc, argv, 1, length, 0) : 0;
+    if (start > end)
+        start = end;
+    size_t size = end - start;
+    uint8_t *bytes = js_malloc(ctx, size + 1);
+    if (!bytes)
+        return JS_EXCEPTION;
+    if (size)
+        memcpy(bytes, buffer->data + view->offset + start, size);
+    size_t mark = !start && size >= 3 && !memcmp(bytes, "\xEF\xBB\xBF", 3) ? 3 : 0;
+    const uint8_t *text = bytes + mark;
+    size -= mark;
+    size_t ascii = 0;
+    while (ascii < size && text[ascii] < 0x80)
+        ascii++;
+    JSValue values = JS_EXCEPTION;
+    if (ascii == size) {
+        values = json_lines_values(ctx, text, size, false, lines);
+    } else {
+        size_t count = lk_utf8_decode(text, size, NULL, 0);
+        uint16_t *units = js_malloc(ctx, count * sizeof(*units));
+        if (units) {
+            lk_utf8_decode(text, size, units, count);
+            values = json_lines_values(ctx, units, count, true, lines);
+            size_t read = 0;
+            for (size_t i = 0; i < (JS_IsException(values) ? 0 : lines->read); i++)
+                read += units[i] < 0x80 ? 1 : units[i] < 0x800 || is_surrogate(units[i]) ? 2 : 3;
+            lines->read = read;
+            js_free(ctx, units);
+        }
+    }
+    lines->read += start + mark;
+    js_free(ctx, bytes);
+    return values;
+}
+
+static JSValue json_lines_of_text(JSContext *ctx, JSValueConst value, int argc, JSValueConst *argv, bool is_chunk, JsonLines *lines)
+{
+    JSValue text = JS_ToString(ctx, value);
+    LkStringView view;
+    if (JS_IsException(text) || !lk_view(ctx, text, &view)) {
+        JS_FreeValue(ctx, text);
+        return JS_EXCEPTION;
+    }
+    size_t end = is_chunk ? json_lines_offset(argc, argv, 2, view.length, view.length) : view.length;
+    size_t start = is_chunk ? json_lines_offset(argc, argv, 1, view.length, 0) : 0;
+    if (start > end)
+        start = end;
+    const uint8_t *characters = (const uint8_t *)view.characters + (start << view.is_16_bit);
+    JSValue values = json_lines_values(ctx, characters, end - start, view.is_16_bit, lines);
+    lines->read += start;
+    JS_FreeValue(ctx, text);
+    return values;
+}
+
+/// The error that `parseChunk` gives back without throwing it.
+static JSValue json_lines_error(JSContext *ctx)
+{
+    JS_ThrowSyntaxError(ctx, "Failed to parse JSONL");
+    return JS_GetException(ctx);
+}
+
+/// `Bun.JSONL.parse` and `Bun.JSONL.parseChunk`.
+static JSValue json_lines_call(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int is_chunk)
+{
+    if (JS_IsUndefined(argv[0]) || JS_IsNull(argv[0]))
+        return JS_ThrowTypeError(ctx, "%s requires a string argument", is_chunk ? "JSONL.parseChunk" : "JSONL.parse");
+    JsonLines lines = { 0 };
+    JSValue values = JS_IsObject(argv[0]) && is_typed_array(JS_VALUE_GET_OBJ(argv[0])->class_id)
+        ? json_lines_of_bytes(ctx, JS_VALUE_GET_OBJ(argv[0]), argc, argv, is_chunk, &lines)
+        : json_lines_of_text(ctx, argv[0], argc, argv, is_chunk, &lines);
+    if (JS_IsException(values))
+        return values;
+    if (!is_chunk) {
+        if (!lines.failed || JS_VALUE_GET_OBJ(values)->u.array.count)
+            return values;
+        JS_FreeValue(ctx, values);
+        return JS_ThrowSyntaxError(ctx, "Failed to parse JSONL");
+    }
+    JSValue error = lines.failed ? json_lines_error(ctx) : JS_NULL;
+    JSValue result = JS_NewObject(ctx);
+    if (JS_IsException(result)) {
+        JS_FreeValue(ctx, values);
+        JS_FreeValue(ctx, error);
+        return result;
+    }
+    if (JS_DefinePropertyValueStr(ctx, result, "values", values, JS_PROP_C_W_E) < 0
+        || JS_DefinePropertyValueStr(ctx, result, "read", js_int64(lines.read), JS_PROP_C_W_E) < 0
+        || JS_DefinePropertyValueStr(ctx, result, "done", js_bool(lines.done), JS_PROP_C_W_E) < 0
+        || JS_DefinePropertyValueStr(ctx, result, "error", error, JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, result);
+        return JS_EXCEPTION;
+    }
+    return result;
+}
+
+/// The object `Bun.JSONL`.
+LkValue lk_jsonl_object(JSContext *ctx)
+{
+    static const char *const names[] = { "parse", "parseChunk" };
+    JSValue object = JS_NewObject(ctx);
+    if (JS_IsException(object))
+        return LK_EMPTY;
+    for (int i = 0; i < 2; i++) {
+        JSValue method = JS_NewCFunctionMagic(ctx, json_lines_call, names[i], 1, JS_CFUNC_generic_magic, i);
+        if (JS_IsException(method)
+            || JS_DefinePropertyValueStr(ctx, object, names[i], method, JS_PROP_WRITABLE | JS_PROP_ENUMERABLE) < 0) {
+            JS_FreeValue(ctx, object);
+            return LK_EMPTY;
+        }
+    }
+    JSValue tag = JS_NewString(ctx, "JSONL");
+    if (JS_IsException(tag) || JS_DefinePropertyValue(ctx, object, JS_ATOM_Symbol_toStringTag, tag, JS_PROP_CONFIGURABLE) < 0) {
+        JS_FreeValue(ctx, object);
+        return LK_EMPTY;
+    }
+    return lk_own(ctx, object);
 }
 
 typedef struct JsonParent {

@@ -394,6 +394,70 @@ static void mistakes_have_the_words_of_bun(void)
     js("delete globalThis.mistakes");
 }
 
+static bool js_is(const char *expression, const char *expected)
+{
+    LkValue result = js(expression);
+    if (result == LK_EMPTY) {
+        JSValue error = JS_GetException(ctx);
+        const char *text = JS_ToCString(ctx, error);
+        printf("     threw: %s\n", text ? text : "?");
+        JS_FreeCString(ctx, text);
+        JS_FreeValue(ctx, error);
+        return false;
+    }
+    const char *text = JS_ToCString(ctx, lk_decode(result));
+    bool is_same = text && !strcmp(text, expected);
+    if (!is_same)
+        printf("     is: %s\n", text ? text : "?");
+    JS_FreeCString(ctx, text);
+    return is_same;
+}
+
+#define IS(expression, expected) CHECK(js_is(expression, expected))
+
+static void reads_lines(void)
+{
+    give("JSONL", lk_jsonl_object(ctx));
+    IS("Object.prototype.toString.call(JSONL) + Reflect.ownKeys(JSONL).length + Object.keys(JSONL).join() + JSONL.parse.length + JSONL.parseChunk.name",
+        "[object JSONL]3parse,parseChunk1parseChunk");
+    js("globalThis.bytes = text => { const out = []; for (const c of text) { const p = c.codePointAt(0); if (p < 0x80) out.push(p); else if (p < 0x800) out.push(0xc0 | p >> 6, 0x80 | p & 63); else if (p < 0x10000) out.push(0xe0 | p >> 12, 0x80 | p >> 6 & 63, 0x80 | p & 63); else out.push(0xf0 | p >> 18, 0x80 | p >> 12 & 63, 0x80 | p >> 6 & 63, 0x80 | p & 63) } return new Uint8Array(out) }");
+    js("globalThis.chunk = (input, ...offsets) => { const r = JSONL.parseChunk(input, ...offsets); return JSON.stringify(r.values) + r.read + (r.done ? 'D' : r.error ? r.error.name[0] : 'M') }");
+    js("globalThis.both = text => { const a = chunk(text), b = chunk(bytes(text)); return a === b ? a : a + ' but ' + b }");
+    IS("both('')", "[]0D");
+    IS("both('  \\n\\n')", "[]0D");
+    IS("both('1\\n{\"a\":[2]}\\n\"c\"\\n')", "[1,{\"a\":[2]},\"c\"]15D");
+    IS("both('  {\"a\":1}  \\r\\n')", "[{\"a\":1}]9D");
+    IS("both('[\\n1,\\n2\\n]\\n3')", "[[1,2],3]10D");
+    IS("['1 2', '1\\t2', '1\\r2', '{}{}', '1,2', '01', 'truefalse', '1//'].map(t => both(t).at(-1)).join('')", "SSSSSSSS");
+    IS("['1e', '1e+', '1.5e', '-0x'].map(both).join(' ')", "[1]1S [1]1S [1.5]3S [0]2S");
+    IS("['tru', 'trux', 'x', '-', '1.', '[1.', '[1e', '[1,', '[1,]', '{\"a\" 1', '{\"a\":1,}', '{', '[\\\"a', '\\\"\\\\', '\\\"\\\\u1234', '[1 2', '}', '.', '$'].filter(t => both(t) !== '[]0M').join()", "");
+    IS("['tru\\n', 'x ', '[1,] ', '[1,]\\n', '{\"a\" 1\\n', '-x', '1.}', '[1e]', '[1 2]', '@', \"'a'\", '.5', '+1', '2.e3', '\\\"\\\\q', '\\\"\\\\u12', '\\\"a\\n', '\\f1', '\\ufeff1'].filter(t => chunk(t) !== '[]0S').join()", "");
+    IS("both('[1]\\n]')", "[[1]]3M");
+    IS("both('[1]\\n]\\n')", "[[1]]3S");
+    IS("both('1\\n{\"a\":')", "[1]1M");
+    IS("chunk('1\\n2\\n3\\n', 2) + chunk('1\\n2\\n3\\n', 0, 3) + chunk('1\\n2\\n', 4, 2) + chunk('1\\n2', '2') + chunk('1\\n2\\n', NaN, -1)", "[2,3]5D[1,2]3D[]2D[1,2]3D[1,2]3D");
+    IS("chunk(bytes('1\\n2\\n3\\n'), 1.5, 3.9) + chunk(bytes('1\\n2\\n'), Infinity, -1)", "[2]3D[]4D");
+    IS("chunk('{\"é\":\"🎉\"}\\n\"漢\"')", "[{\"é\":\"🎉\"},\"漢\"]14D");
+    IS("chunk(bytes('{\"é\":\"🎉\"}\\n\"漢\"'))", "[{\"é\":\"🎉\"},\"漢\"]19D");
+    IS("chunk(new Uint8Array([0x22, 0xff, 0x22]))", "[\"\ufffd\"]5D");
+    IS("chunk(bytes('\\ufeff1\\n2')) + chunk(bytes('x\\ufeff1'), 1)", "[1,2]6D[]1S");
+    IS("chunk(new Uint16Array(new Uint8Array([49, 10, 50, 32]).buffer)) + chunk(123) + chunk({ toString: () => '[1]' })", "[1,2]3D[123]3D[[1]]3D");
+    IS("chunk(new DataView(new ArrayBuffer(1))) + chunk(new ArrayBuffer(1))", "[]0S[]0S");
+    IS("JSON.stringify(JSONL.parse('1\\n2\\nx\\n4')) + JSON.stringify(JSONL.parse('{')) + JSON.stringify(JSONL.parse(bytes('\"é')))", "[1,2][][]");
+    CHECK(js("JSONL.parse(bytes('é\\n'))") == LK_EMPTY);
+    CHECK(threw("SyntaxError"));
+    CHECK(js("JSONL.parse('x\\n1')") == LK_EMPTY);
+    CHECK(threw("SyntaxError"));
+    IS("['parse', 'parseChunk'].map(k => [undefined, null, Symbol()].map(v => { try { JSONL[k](v) } catch (e) { return e.name } }).join()).join()", "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError");
+    IS("(() => { const a = new Uint8Array(2); a.buffer.transfer(); try { JSONL.parse(a) } catch (e) { return e.message } })()", "ArrayBuffer is detached");
+    IS("['01', '-012', '00'].map(both).join(' ') + JSONL.parseChunk('[01').error", "[0]1S [0]2S [0]1Snull");
+    IS("Object.keys(JSONL.parseChunk('1')).join() + JSONL.parseChunk('1').error", "values,read,done,errornull");
+    IS("JSON.stringify(JSONL.parse('{\"a\":1,\"b\":2}\\n'.repeat(3) + '{\"b\":1,\"b\":2,\"0\":3,\"__proto__\":4}'))",
+        "[{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"0\":3,\"b\":2,\"__proto__\":4}]");
+    IS("JSONL.parse('[\"0123456789012345678901234567890123456789\",{\"é\":[]}]\\n'.repeat(2000)).length", "2000");
+    IS("(() => { const d = 50000, r = JSONL.parseChunk('['.repeat(d) + ']'.repeat(d) + ']'); return r.values.length + ',' + r.read + ',' + r.error.name })()", "1,100000,SyntaxError");
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "replaces the functions of the realm", replaces_the_functions_of_the_realm },
     { "parses as the engine does", parses_as_the_engine_does },
@@ -408,4 +472,5 @@ RUN_TESTS({ "prepare", prepare },
     { "reads text of Rust", reads_text_of_rust },
     { "writes as the engine does", writes_as_the_engine_does },
     { "writes numbers as the engine does", writes_numbers_as_the_engine_does },
-    { "writes every character", writes_every_character })
+    { "writes every character", writes_every_character },
+    { "reads lines", reads_lines })
