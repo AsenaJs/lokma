@@ -2968,21 +2968,27 @@ LkValue jsFunctionMakeErrorWithCode(JSContext *ctx, LkCallFrame *frame)
     return lk_own(ctx, error);
 }
 
+/// Node's ERR_INVALID_ARG_TYPE: `expected` is a type as Node names it.
+void Bun__throwInvalidArgType(JSContext *ctx, LkValue value, const char *name, const char *expected)
+{
+    LkValue arguments[] = { LK_UNDEFINED, lk_own(ctx, JS_NewString(ctx, name)), lk_own(ctx, JS_NewString(ctx, expected)), value };
+    LkCallFrame call = { .ctx = ctx, .argc = 4, .argv = arguments };
+    StringBuffer text;
+    string_buffer_init(ctx, &text, 64);
+    if (!error_write_invalid_type(&text, ctx, &call)) {
+        string_buffer_free(&text);
+        return;
+    }
+    JSValue error = error_coded(ctx, LK_ERR_INVALID_ARG_TYPE, string_buffer_end(&text));
+    if (!JS_IsException(error))
+        JS_Throw(ctx, error);
+}
+
 LkValue jsFunctionMakeAbortError(JSContext *ctx, LkCallFrame *frame)
 {
     LkValue options = error_argument(frame, 1);
     if (lk_is_heap(options) && !JS_IsObject(lk_decode(options))) {
-        LkValue arguments[] = { LK_UNDEFINED, lk_own(ctx, JS_NewString(ctx, "options")), lk_own(ctx, JS_NewString(ctx, "object")), options };
-        LkCallFrame call = { .ctx = ctx, .argc = 4, .argv = arguments };
-        StringBuffer text;
-        string_buffer_init(ctx, &text, 64);
-        if (!error_write_invalid_type(&text, ctx, &call)) {
-            string_buffer_free(&text);
-            return LK_EMPTY;
-        }
-        JSValue error = error_coded(ctx, LK_ERR_INVALID_ARG_TYPE, string_buffer_end(&text));
-        if (!JS_IsException(error))
-            JS_Throw(ctx, error);
+        Bun__throwInvalidArgType(ctx, options, "options", "object");
         return LK_EMPTY;
     }
     return lk_own(ctx, error_abort(ctx, lk_decode(error_argument(frame, 0)), lk_decode(options)));

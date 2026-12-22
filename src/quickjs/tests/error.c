@@ -1359,8 +1359,20 @@ static void errors_hold_nothing_back(void)
     js("for (const k of Object.keys(globalThis)) globalThis[k] = undefined");
 }
 
+static void throws_for_an_argument_of_the_wrong_type(void)
+{
+    Bun__throwInvalidArgType(ctx, js("5"), "callback", "function");
+    give("thrown", lk_own(ctx, JS_GetException(ctx)));
+    IS("[thrown.name, thrown.code, thrown.message].join('|')",
+        "TypeError|ERR_INVALID_ARG_TYPE|The \"callback\" argument must be of type function. Received type number (5)");
+    Bun__throwInvalidArgType(ctx, js("null"), "options", "object");
+    give("thrown", lk_own(ctx, JS_GetException(ctx)));
+    IS("thrown.message", "The \"options\" argument must be of type object. Received null");
+}
+
 RUN_TESTS(
     { "installs", installs },
+    { "throws for an argument of the wrong type", throws_for_an_argument_of_the_wrong_type },
     { "errors have the properties of JavaScriptCore", errors_have_the_properties_of_javascriptcore },
     { "the header is made when the stack is read", the_header_is_made_when_the_stack_is_read },
     { "the limit is read when an error is made", the_limit_is_read_when_an_error_is_made },

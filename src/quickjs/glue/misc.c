@@ -556,3 +556,9 @@ __attribute__((noreturn)) void Bun__abortForRemovedFeature(uint16_t feature)
     misc_write_error_text("\n");
     _exit(70);
 }
+
+/// quickjs-ng has no profiler, and nothing here samples a program yet.
+LkValue jsFunction_isCPUProfilerRunning(JSContext *ctx, LkCallFrame *frame)
+{
+    return LK_FALSE;
+}
