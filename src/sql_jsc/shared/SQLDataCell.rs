@@ -1,6 +1,6 @@
 //! The values of one row, as the decoders leave them, and the row that JavaScript gets.
 
-use crate::jsc::{JSGlobalObject, JSValue, JsError, JsResult, MarkedArgumentBuffer};
+use crate::jsc::{JSGlobalObject, JSValue, JsResult};
 use crate::shared::CachedStructure;
 use bun_collections::StringHashMap;
 use bun_jsc::{BinaryType, StringJsc};
@@ -189,12 +189,7 @@ impl SQLDataCell {
                     text.to_js_by_parse_json(global)?
                 }
             }
-            Value::Array(cells) => MarkedArgumentBuffer::new(|values| {
-                for cell in cells.iter_mut() {
-                    values.append(cell.to_js(global)?);
-                }
-                values.construct_array(global)
-            })?,
+            Value::Array(cells) => SQLDataCell::array_of(global, cells)?,
             Value::Numbers(values) => JSValue::create_array_from_slice(global, values)?,
             Value::Int32Array(bytes) => BinaryType::Int32Array.to_js(bytes, global)?,
             Value::Float32Array(bytes) => BinaryType::Float32Array.to_js(bytes, global)?,
@@ -211,6 +206,7 @@ impl SQLDataCell {
         let object = JSValue::create_empty_object(global, names.len());
         let mut names = names.iter();
         for cell in cells {
+            let _scope = bun_jsc::ValueScope::open();
             match cell.column {
                 Column::Named => {
                     let value = cell.to_js(global)?;
@@ -228,12 +224,8 @@ impl SQLDataCell {
         Ok(object)
     }
 
-    fn row_array(global: &JSGlobalObject, cells: &mut [SQLDataCell]) -> JsResult<JSValue> {
-        let row = JSValue::create_empty_array(global, cells.len())?;
-        for (index, cell) in (0..).zip(cells) {
-            row.put_index(global, index, cell.to_js(global)?)?;
-        }
-        Ok(row)
+    fn array_of(global: &JSGlobalObject, cells: &mut [SQLDataCell]) -> JsResult<JSValue> {
+        JSValue::create_array_from_iter(global, cells.iter_mut(), |cell| cell.to_js(global))
     }
 
     /// The row of `shape`, appended to `array`. Without an array there is a new one, with the row alone, which is
@@ -246,12 +238,10 @@ impl SQLDataCell {
     ) -> JsResult<JSValue> {
         let row = match shape {
             RowShape::Object(cached) => SQLDataCell::row_object(global, cells, cached.names())?,
-            RowShape::Values | RowShape::Raw => SQLDataCell::row_array(global, cells)?,
+            RowShape::Values | RowShape::Raw => SQLDataCell::array_of(global, cells)?,
         };
         if array.is_array() {
-            let length = array.get_length(global)?;
-            let index = u32::try_from(length).map_err(|_| JsError::OutOfMemory)?;
-            array.put_index(global, index, row)?;
+            array.push(global, row)?;
             return Ok(array);
         }
         let array = JSValue::create_empty_array(global, 1)?;

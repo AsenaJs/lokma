@@ -45,7 +45,8 @@ LkValue Bun__SQLError__create(JSContext *ctx, uint8_t error_class, const uint8_t
         return LK_EMPTY;
     }
     lk_error_give_empty_stack(ctx, error);
-    if (JS_DefinePropertyValueStr(ctx, error, "name", JS_NewString(ctx, name), JS_PROP_C_W_E) < 0) {
+    JSValue shown_name = JS_NewString(ctx, name);
+    if (JS_IsException(shown_name) || JS_DefinePropertyValueStr(ctx, error, "name", shown_name, JS_PROP_C_W_E) < 0) {
         JS_FreeValue(ctx, error);
         return LK_EMPTY;
     }
