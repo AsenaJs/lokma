@@ -49,7 +49,7 @@ A property whose maker throws is reported and `undefined` from then on, as with 
 - UTF-8 and copied bytes for an argument live in the pool, until the call returns.
 - `ignoresAssignment` shows a setter in the property descriptor. The engine has no accessor without a setter that takes an assignment in silence.
 
-`src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table. It refuses a table with a row that no lazy property makes, such as a constructor or a `CustomAccessor`: 5 of the 10 tables convert.
+`src/codegen/create-hash-table.ts --engine=quickjs` makes an array of `LkLazyProperty` out of a `@begin` table. It refuses a table with a row that no lazy property makes, such as a constructor: 5 of the 7 tables convert.
 
 ## Bun's own modules
 
@@ -206,3 +206,4 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0006-call-positions.patch` | A call has the position of the name it calls, also when its arguments contain calls: `f(g(x))` was reported at `g`. A read of a property has a position of its own. A token has the column where it starts, which was that of an earlier one if no space stood between them. Bytecode with positions grows by 5 %, without them it stays the same |
 | `0007-own-property-flags.patch` | An exotic object can say if a property is enumerable without giving its value. `Object.keys(process)` opened standard input |
 | `0008-job-context.patch` | A job holds a reference to its context. The queue kept a bare pointer, and a realm that was dropped while a job of it waited (`node:vm`, `bun test --isolate`) was used after it was freed. A `FinalizationRegistry` holds its realm too, and one that dies together with its realm queues no callback |
+| `0014-immutable-prototype.patch` | An object can refuse another prototype, as `EventTarget.prototype` does (`immutablePrototype` of a schema). The rule was tied to the `Object.prototype` of the realm that runs, now that of every realm keeps its own. The message is the one of JavaScriptCore |
