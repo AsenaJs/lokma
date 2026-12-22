@@ -1381,6 +1381,7 @@ JS_EXTERN uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst o
 #define JS_READ_OBJ_ROM_DATA  (1 << 1) /* run bytecode from 'buf' if possible, keep it alive */
 #define JS_READ_OBJ_SAB       (1 << 2) /* allow SharedArrayBuffer */
 #define JS_READ_OBJ_REFERENCE (1 << 3) /* allow object references */
+#define JS_READ_OBJ_BUILTIN   (1 << 4)
 // IMPORTANT: don't pass untrusted input to JS_ReadObject or JS_ReadObject2
 JS_EXTERN JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len, int flags);
 JS_EXTERN JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,

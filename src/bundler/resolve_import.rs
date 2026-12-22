@@ -140,14 +140,11 @@ pub(crate) fn split_file_url(specifier: &[u8]) -> Option<(Vec<u8>, &[u8])> {
     if !specifier.starts_with(b"file://") {
         return None;
     }
-    let path = bun_url::path_from_file_url(&bun_core::StringView::borrow_utf8(specifier));
-    if path.is_dead() || path.is_empty() {
-        return None;
-    }
+    let path = bun_url::path_from_file_url_utf8(specifier).filter(|path| !path.is_empty())?;
     let end = strings::index_of_char_usize(specifier, b'#').unwrap_or(specifier.len());
     let url = &specifier[..end];
     let query = strings::index_of_char_usize(url, b'?').map_or(&b""[..], |start| &url[start..]);
-    Some((path.to_owned_slice(), query))
+    Some((path, query))
 }
 
 pub(crate) fn split_suffix(specifier: &[u8]) -> Option<(&[u8], &[u8])> {
