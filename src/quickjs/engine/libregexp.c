@@ -1079,7 +1079,7 @@ static int get_class_atom(REParseState *s, REStringList *cr,
     case '\\':
         p++;
         if (p >= s->buf_end)
-            goto unexpected_end;
+            return re_parse_error(s, "\\ at end of pattern");
         c = *p++;
         switch(c) {
         case 'd':
@@ -1180,6 +1180,12 @@ static int get_class_atom(REParseState *s, REStringList *cr,
         default:
         default_escape:
             p--;
+            if (s->is_unicode && *p == 'u') {
+                const uint8_t *p1 = p;
+                if (lre_parse_escape(&p1, 2) < 0)
+                    return re_parse_error(s, p[1] == '{' ? "invalid Unicode code point \\u{} escape"
+                                                         : "invalid Unicode \\u escape");
+            }
             ret = lre_parse_escape(&p, s->is_unicode * 2);
             if (ret >= 0) {
                 c = ret;
@@ -1468,7 +1474,7 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
                 if (c1 >= CLASS_RANGE_BASE) {
                     if (s->is_unicode) {
                         re_string_list_free(cr1);
-                        goto invalid_class_range;
+                        goto invalid_class_bound;
                     }
                     /* Annex B: match '-' character */
                     goto class_atom;
@@ -1479,14 +1485,18 @@ static int re_parse_nested_class(REParseState *s, REStringList *cr, const uint8_
                 if (c2 >= CLASS_RANGE_BASE) {
                     re_string_list_free(cr1);
                     if (s->is_unicode) {
-                        goto invalid_class_range;
+                        goto invalid_class_bound;
                     }
                     /* Annex B: match '-' character */
                     goto class_atom;
                 }
                 p = p0;
+                if (false) {
+                invalid_class_bound:
+                    re_parse_error(s, "invalid range in character class for Unicode pattern");
+                    goto fail;
+                }
                 if (c2 < c1) {
-                invalid_class_range:
                     re_parse_error(s, "invalid class range");
                     goto fail;
                 }
@@ -1934,7 +1944,7 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
         break;
     case '{':
         if (s->is_unicode) {
-            return re_parse_error(s, "syntax error");
+            return re_parse_error(s, "nothing to repeat");
         } else if (!lre_is_digit(p[1])) {
             /* Annex B: we accept '{' not followed by digits as a
                normal atom */
@@ -2113,7 +2123,7 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
                 if (re_parse_group_name(s->u.tmp_buf, sizeof(s->u.tmp_buf),
                                         &p1)) {
                     if (s->is_unicode || re_has_named_captures(s))
-                        return re_parse_error(s, "invalid group name");
+                        return re_parse_error(s, "expecting group name");
                     else
                         goto parse_class_atom;
                 }
@@ -2213,7 +2223,7 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
     case ']':
     case '}':
         if (s->is_unicode)
-            return re_parse_error(s, "syntax error");
+            return re_parse_error(s, "unmatched ] or } bracket for Unicode pattern");
         goto parse_class_atom;
     default:
     parse_class_atom:
@@ -2274,7 +2284,7 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
                    followed by digits as a normal atom */
                 if (!lre_is_digit(p[1])) {
                     if (s->is_unicode)
-                        goto invalid_quant_count;
+                        return re_parse_error(s, "incomplete {} quantifier for Unicode pattern");
                     break;
                 }
                 p++;
@@ -2297,8 +2307,9 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
                     p = p1;
                     break;
                 }
-                if (re_parse_expect(s, &p, '}'))
-                    return -1;
+                if (*p != '}')
+                    return re_parse_error(s, "incomplete {} quantifier for Unicode pattern");
+                p++;
             }
         quantifier:
             greedy = true;
