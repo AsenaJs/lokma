@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { assert, BuildError } from "./error.ts";
 import { writeIfChanged } from "./fs.ts";
@@ -155,18 +155,17 @@ async function variablesOfUnits(compilations: Compilation[], cacheFile: string):
 
 async function generate(args: string[]): Promise<void> {
   const separator = args.indexOf("--");
-  const [source, report, probe, inputs] = args.slice(0, separator);
+  const [source, report, inputs] = args.slice(0, separator);
   const [linker, ...linkArgs] = args.slice(separator + 1);
-  assert(separator === 4 && linker !== undefined, usage);
+  assert(separator === 3 && linker !== undefined, usage);
   const { rust, compilations }: StubInputs = JSON.parse(readFileSync(inputs!, "utf8"));
-  const link = run(linker, [...linkArgs, "-o", probe!], false).catch(cause => {
+  const link = run(linker, [...linkArgs, "-o", "/dev/null"], false).catch(cause => {
     throw new BuildError(`could not run ${linker}`, { cause });
   });
   const [linked, declaredByUnits] = await Promise.all([
     link,
     variablesOfUnits(compilations, resolve(dirname(report!), declarationsFile)),
   ]);
-  rmSync(probe!, { force: true });
   if (linked.status !== 0) {
     const errors = linked.err.split("\n").filter(line => /error|undefined version|duplicate/.test(line));
     throw new BuildError(`the link that looks for missing functions failed:\n${errors.slice(0, 40).join("\n")}`);
