@@ -419,11 +419,11 @@ int main(void)
         if (children[i] == 0)
             return run_shard(i);
     }
-    int failed = 0;
+    int failed = run_shard(0);
     for (int i = 1; i < SHARDS; i++) {
         int status;
         if (waitpid(children[i], &status, 0) < 0 || status != 0)
             failed = 1;
     }
-    return run_shard(0) || failed;
+    return failed;
 }
