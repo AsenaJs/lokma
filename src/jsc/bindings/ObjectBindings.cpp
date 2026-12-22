@@ -247,7 +247,9 @@ extern "C" PropertyNameArray* JSC__JSObject__ownEnumerableKeys(JSObject* object,
 extern "C" EncodedJSValue JSC__JSObject__getByIdentifier(JSObject* object, JSGlobalObject* globalObject, const Identifier& name)
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
-    RELEASE_AND_RETURN(scope, JSValue::encode(object->get(globalObject, name)));
+    JSValue value = object->get(globalObject, name);
+    RETURN_IF_EXCEPTION(scope, {});
+    return JSValue::encode(value);
 }
 
 static bool findOwnEnumerable(JSObject* object, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
