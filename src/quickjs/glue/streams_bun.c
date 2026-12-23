@@ -1081,7 +1081,8 @@ static JSValue streams_bun_text_of_chunks(JSContext *ctx, StreamsBunChunk *chunk
     return text;
 }
 
-/// Buffers without bytes, detached ones too, do not keep two strings apart.
+/// `textOf(chunks, keepsEmpty)`. Buffers without bytes, detached ones too, do not keep two strings apart, unless
+/// `keepsEmpty` says that each of them had bytes when it was written.
 static LkValue streams_bun_text_of(JSContext *ctx, LkCallFrame *frame)
 {
     JSValue *elements;
@@ -1097,9 +1098,10 @@ static LkValue streams_bun_text_of(JSContext *ctx, LkCallFrame *frame)
     StreamsBunChunk *chunks = streams_bun_read_chunks(ctx, elements, count, "Expected text, ArrayBuffer or ArrayBufferView");
     if (!chunks)
         return LK_EMPTY;
+    bool keeps_empty = frame->argc > 1 && JS_ToBool(ctx, lk_decode(frame->argv[1])) > 0;
     uint32_t kept = 0;
     for (uint32_t i = 0; i < count; i++)
-        if (chunks[i].is_text || chunks[i].length)
+        if (keeps_empty || chunks[i].is_text || chunks[i].length)
             chunks[kept++] = chunks[i];
     JSValue text = streams_bun_text_of_chunks(ctx, chunks, kept);
     js_free_rt(ctx->rt, chunks);

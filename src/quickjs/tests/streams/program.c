@@ -131,8 +131,10 @@ static JSValue standin(JSContext *ctx, const char *name)
     if (!JS_IsUndefined(value))
         return value;
     JSValue missing = JS_GetPropertyStr(ctx, standins, "missing");
+    if (JS_IsException(missing))
+        return missing;
     JSValue text = JS_NewString(ctx, name);
-    value = JS_Call(ctx, missing, JS_UNDEFINED, 1, vc(&text));
+    value = JS_IsException(text) ? JS_EXCEPTION : JS_Call(ctx, missing, JS_UNDEFINED, 1, vc(&text));
     JS_FreeValue(ctx, text);
     JS_FreeValue(ctx, missing);
     return value;
@@ -140,12 +142,14 @@ static JSValue standin(JSContext *ctx, const char *name)
 
 static LkValue standin_value(JSContext *ctx, const char *name)
 {
-    return lk_own(ctx, standin(ctx, name));
+    JSValue value = standin(ctx, name);
+    return JS_IsException(value) ? LK_EMPTY : lk_own(ctx, value);
 }
 
 static LkValue standin_call(JSContext *ctx, LkCallFrame *frame, const char *name)
 {
-    return lk_call(ctx, lk_own(ctx, standin(ctx, name)), frame->this_value, frame->argc, frame->argv);
+    LkValue function = standin_value(ctx, name);
+    return function == LK_EMPTY ? LK_EMPTY : lk_call(ctx, function, frame->this_value, frame->argc, frame->argv);
 }
 
 #define VALUE(symbol) \
@@ -158,7 +162,8 @@ static LkValue standin_call(JSContext *ctx, LkCallFrame *frame, const char *name
 /// What bindgen makes of the classes in EventTarget.bind.ts, on the AbortSignal of world.js.
 static LkValue signal_call(const char *name, uint32_t argc, const LkValue *argv)
 {
-    return lk_call(ctx, lk_own(ctx, standin(ctx, name)), LK_UNDEFINED, argc, argv);
+    LkValue function = standin_value(ctx, name);
+    return function == LK_EMPTY ? LK_EMPTY : lk_call(ctx, function, LK_UNDEFINED, argc, argv);
 }
 
 void *Bun__Bindgen__AbortSignal__fromJS(LkValue value)
@@ -539,8 +544,10 @@ int main(int argc, char **argv)
     JS_SetPropertyStr(ctx, ctx->global_obj, "rust", rust_functions(ctx));
     JS_SetPropertyStr(ctx, ctx->global_obj, "natives", lk_dup(lk_builtins_natives(ctx)));
     standins = run_file(argv[1]);
-    JS_SetPropertyStr(ctx, ctx->global_obj, "standins", js_dup(standins));
-    JS_FreeValue(ctx, run_file(argv[2]));
+    if (!JS_IsException(standins)) {
+        JS_SetPropertyStr(ctx, ctx->global_obj, "standins", js_dup(standins));
+        JS_FreeValue(ctx, run_file(argv[2]));
+    }
 #define X(name)                                                                                                    \
     if (!failures) {                                                                                               \
         JSValue constructor = define_##name();                                                                     \

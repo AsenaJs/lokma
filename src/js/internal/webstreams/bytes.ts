@@ -22,6 +22,8 @@ const {
   defineInterface,
   throwCalledWithoutNew,
   throwIllegalConstructor,
+  constructorOf,
+  createFrom,
 } = require("internal/webstreams/shared") as typeof import("./shared").default;
 const {
   Readable,
@@ -47,7 +49,8 @@ type Readable = InstanceType<typeof Readable>;
 type Facts = InstanceType<typeof ViewFacts>;
 type Queue<T extends Linked> = InstanceType<typeof Queue<T>>;
 
-const { create } = Object;
+const { create, getOwnPropertyDescriptor } = Object;
+const byteLengthOfSharedBuffer = getOwnPropertyDescriptor(SharedArrayBuffer.prototype, "byteLength")!.get!;
 
 /** An entry of the queue: a part of a buffer that belongs to the stream alone. */
 class ByteChunk implements Linked {
@@ -557,7 +560,8 @@ function viewOf({ buffer, byteOffset, bytesFilled, kind }: PullInto): ArrayBuffe
 }
 
 /** Of a buffer that a program chose. A SharedArrayBuffer has no length that fits. */
-const byteLengthOfAny = (buffer: ArrayBuffer): number => (isSharedBuffer(buffer) ? -1 : byteLengthOfBuffer(buffer));
+const byteLengthOfAny = (buffer: ArrayBuffer): number =>
+  isSharedBuffer(buffer) ? byteLengthOfSharedBuffer.$call(buffer) : byteLengthOfBuffer(buffer);
 
 const emptyChunk = () => $ERR_INVALID_STATE_TypeError("chunk ArrayBuffer is zero-length or detached");
 
@@ -669,14 +673,19 @@ defineInterface(ReadableStreamBYOBRequest, byobRequestPrototype, value => {
   return request && { view: request.view ?? null, controller: request.controller?.facade };
 });
 
-function ReadableStreamBYOBReader(this: object, stream: unknown) {
-  if (new.target === undefined) throwCalledWithoutNew("ReadableStreamBYOBReader");
+const ReadableStreamBYOBReader = constructorOf(function ReadableStreamBYOBReader(
+  this: Function | undefined,
+  stream: unknown,
+) {
+  if (this === undefined) throwCalledWithoutNew("ReadableStreamBYOBReader");
   const readable = readableBrand.of(stream);
   if (readable === undefined) {
     $throwTypeError("ReadableStreamBYOBReader constructor requires a ReadableStream as its first argument");
   }
-  byobReaderBrand.attach(this, new BYOBReader(readable));
-}
+  const object = createFrom(this, byobReaderPrototype);
+  byobReaderBrand.attach(object, new BYOBReader(readable));
+  return object;
+});
 
 function createBYOBReader(stream: Readable): object {
   const reader = new BYOBReader(stream);

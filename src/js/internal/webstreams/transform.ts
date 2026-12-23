@@ -17,6 +17,8 @@ const {
   defineInterface,
   throwCalledWithoutNew,
   throwIllegalConstructor,
+  constructorOf,
+  createFrom,
 } = require("internal/webstreams/shared") as typeof import("./shared").default;
 const readables = require("internal/webstreams/readable") as typeof import("./readable").default;
 const writables = require("internal/webstreams/writable") as typeof import("./writable").default;
@@ -393,25 +395,26 @@ function toTransformer(transformer: any): Transformer {
   return { object: transformer, cancel, flush, start, transform };
 }
 
-function TransformStream(
-  this: object,
+const TransformStream = constructorOf(function TransformStream(
+  this: Function | undefined,
   transformer: any = undefined,
   writableStrategy: any = undefined,
   readableStrategy: any = undefined,
 ) {
-  if (new.target === undefined) throwCalledWithoutNew("TransformStream");
+  if (this === undefined) throwCalledWithoutNew("TransformStream");
   if (transformer !== undefined && !$isObject(transformer)) {
     $throwTypeError("TransformStream constructor takes an object as first argument");
   }
   const notAnObject = "The queuing strategy must be an object";
   const forWritable = toStrategy(writableStrategy, notAnObject);
   const forReadable = toStrategy(readableStrategy, notAnObject);
+  const object = createFrom(this, transformStreamPrototype);
   const converted = transformer === undefined ? undefined : toTransformer(transformer);
   const readableHighWaterMark = highWaterMarkOf(forReadable, 0);
   const writableHighWaterMark = highWaterMarkOf(forWritable, 1);
   const started = $newPromise();
   const stream = new Transform(
-    this,
+    object,
     converted === undefined ? identity : new ScriptTransformer(converted),
     started,
     writableHighWaterMark,
@@ -419,9 +422,10 @@ function TransformStream(
     readableHighWaterMark,
     forReadable.size,
   );
-  interfaceBrand.attach(this, stream);
+  interfaceBrand.attach(object, stream);
   $resolvePromise(started, callStart(converted, stream.controller));
-}
+  return object;
+});
 
 function toTransform(value: unknown): Transform {
   const stream = interfaceBrand.of(value);

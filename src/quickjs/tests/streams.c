@@ -91,9 +91,30 @@ static void binds(void)
     CHECK(binding != LK_EMPTY);
     give("binding", binding);
     CHECK(holds("Object.getPrototypeOf(binding) === null"));
-    CHECK(holds("Object.keys(binding).join() === 'react,defer,isPlainPromise,isStackLow,createAbortController,abort,"
+    CHECK(holds("Object.keys(binding).join() === 'react,defer,isPlainPromise,isStackLow,constructorOf,bind,createAbortController,abort,"
                 "signalOf,isAbortSignal,isAborted,abortReason,addAbortAlgorithm,removeAbortAlgorithm,inspectValue'"));
     js("var seen = []; var note = name => value => void seen.push(name + value);");
+}
+
+static void constructs(void)
+{
+    js("var made = binding.constructorOf(function Thing(a, b) { 'use strict'; return { target: this, a, b, count: arguments.length }; });");
+    CHECK(holds("made.name === 'Thing' && made.length === 2 && String(made).includes('[native code]')"));
+    CHECK(holds("Reflect.ownKeys(made).join() === 'length,name'"));
+    CHECK(holds("new made(1).target === made && new made(1).count === 1"));
+    CHECK(holds("made.call({}, 1).target === undefined"));
+    CHECK(holds("Reflect.construct(made, [], Object).target === Object"));
+    js("var failing = binding.constructorOf(function Failing() { throw new RangeError('no'); });"
+       "var caught; try { new failing(); } catch (error) { caught = error; }");
+    CHECK(holds("caught instanceof RangeError"));
+}
+
+static void binds_functions(void)
+{
+    js("var saved = Function.prototype.bind; Function.prototype.bind = () => { throw new Error('of the program'); };"
+       "var bound = binding.bind.call(function add(a, b) { return this.base + a + b; }, { base: 1 }, 2);"
+       "Function.prototype.bind = saved;");
+    CHECK(holds("bound(3) === 6 && bound.name === 'bound add' && bound.length === 1"));
 }
 
 static void reacts(void)
@@ -220,4 +241,6 @@ RUN_TESTS(
     { "measures the stack", measures_the_stack },
     { "aborts", aborts },
     { "inspects", inspects },
-    { "gives exports", gives_exports })
+    { "gives exports", gives_exports },
+    { "makes constructors", constructs },
+    { "binds functions", binds_functions })

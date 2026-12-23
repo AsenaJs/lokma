@@ -130,6 +130,30 @@ static LkValue streams_inspect_value(JSContext *ctx, LkCallFrame *frame)
     return JS_IsException(text) ? LK_EMPTY : lk_own(ctx, text);
 }
 
+static JSValue streams_construct(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    JSValueConst new_target = ctx->rt->current_stack_frame->is_constructor ? this_value : JS_UNDEFINED;
+    return JS_Call(ctx, data[0], new_target, argc, argv);
+}
+
+/// `constructorOf(body)`: a constructor with the name and the length of `body`, which gets `new.target` as `this`.
+static JSValue streams_constructor_of(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    int32_t length = 0;
+    JSValue name_value = JS_GetPropertyStr(ctx, argv[0], "name");
+    JSValue length_value = JS_GetPropertyStr(ctx, argv[0], "length");
+    const char *name = JS_ToCString(ctx, name_value);
+    JSValue constructor = JS_EXCEPTION;
+    if (name && !JS_ToInt32(ctx, &length, length_value))
+        constructor = JS_NewCFunctionData2(ctx, streams_construct, name, length, 0, 1, argv);
+    if (!JS_IsException(constructor))
+        JS_SetConstructorBit(ctx, constructor, true);
+    JS_FreeCString(ctx, name);
+    JS_FreeValue(ctx, name_value);
+    JS_FreeValue(ctx, length_value);
+    return constructor;
+}
+
 static bool streams_define(JSContext *ctx, JSValueConst object, const char *name, JSValue value)
 {
     return !JS_IsException(value) && JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E) >= 0;
@@ -159,7 +183,9 @@ LkValue createWebStreamsBinding(JSContext *ctx)
         && streams_define(ctx, binding, "react", JS_NewCFunctionData(ctx, streams_react, 3, 0, 1, vc(&rethrow)))
         && streams_define(ctx, binding, "defer", JS_NewCFunction(ctx, streams_defer, "defer", 3))
         && streams_define(ctx, binding, "isPlainPromise", JS_NewCFunction(ctx, streams_is_plain_promise, "isPlainPromise", 1))
-        && streams_define(ctx, binding, "isStackLow", JS_NewCFunction(ctx, streams_is_stack_low, "isStackLow", 0));
+        && streams_define(ctx, binding, "isStackLow", JS_NewCFunction(ctx, streams_is_stack_low, "isStackLow", 0))
+        && streams_define(ctx, binding, "constructorOf", JS_NewCFunction(ctx, streams_constructor_of, "constructorOf", 1))
+        && streams_define(ctx, binding, "bind", JS_NewCFunction(ctx, js_function_bind, "bind", 1));
     for (size_t i = 0; is_made && i < countof(host_functions); i++) {
         JSValue function = lk_new_host_function(ctx, host_functions[i].name, host_functions[i].length, host_functions[i].function, false);
         is_made = streams_define(ctx, binding, host_functions[i].name, function);
