@@ -438,9 +438,9 @@ void Callbacks(const FunctionCallbackInfo<Value>& info) {
   info.GetReturnValue().Set(Array::New(isolate, results, 3));
 }
 
-}  // namespace wide
+}
 
-NODE_MODULE_INIT(/* exports, module, context */) {
+NODE_MODULE_INIT() {
   using namespace wide;
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
   const struct {
