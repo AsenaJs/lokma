@@ -941,12 +941,15 @@ static void a_rope_of_digits_meets_a_bigint(void)
     CHECK(holds("!(word() < 1n) && !(word() > 1n) && !(word() <= 1n) && !(word() >= 1n) && !(1n < word()) && !(1n >= word()) && word() != 1n && !(1n == word())"));
 }
 
-/// The engine has a limit for the size of a BigInt. A text with more digits throws where it is compared.
+/// The engine has a limit for the size of a BigInt. A text just below it, that the parser refuses by its estimate, throws where it is
+/// compared. A text beyond every BigInt is ordered by its sign.
 static void too_many_digits_for_a_bigint_can_be_caught(void)
 {
-    CHECK(holds("const nines = '9'.repeat(400000), one = (nines + '1').split('').join(''); [() => nines + '1', () => one].every(make =>"
+    CHECK(holds("const nines = '9'.repeat(312000), one = (nines + '1').split('').join(''); [() => nines + '1', () => one].every(make =>"
                 " [() => make() < 1n, () => make() > 1n, () => make() <= 1n, () => make() >= 1n, () => 1n < make(), () => 1n > make(), () => make() == 1n, () => make() != 1n, () => 1n == make()].every(compare => {"
                 " try { compare() } catch (error) { return error instanceof RangeError } return false }))"));
+    CHECK(holds("(() => { const nines = '9'.repeat(400000), one = (nines + '1').split('').join(''); return [() => nines + '1', () => one].every(make =>"
+                " [make() < 1n, make() > 1n, make() <= 1n, make() >= 1n, 1n < make(), 1n > make(), make() == 1n, make() != 1n, 1n == make()].map(Number).join('') === '010110010') })()"));
 }
 
 static uint32_t pieces_of(JSValueConst v, const void *wanted, bool *found)

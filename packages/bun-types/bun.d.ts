@@ -4189,6 +4189,15 @@ declare module "bun" {
   }
 
   interface CompileBuildOptions {
+    /**
+     * Compress the executable. It unpacks itself each time it starts, which costs time at every
+     * start. Linux x64 only.
+     *
+     * Equivalent CLI flag: `--pack`
+     *
+     * @default false
+     */
+    pack?: boolean;
     target?: Bun.Build.CompileTarget;
     execArgv?: string[];
     /**

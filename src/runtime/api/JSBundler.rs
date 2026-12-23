@@ -264,6 +264,7 @@ pub(crate) mod js_bundler {
         pub(crate) assets: Vec<Box<[u8]>>,
         pub(crate) autoload_dotenv: bool,
         pub(crate) autoload_bunfig: bool,
+        pub(crate) pack: bool,
         pub(crate) autoload_tsconfig: bool,
         pub(crate) autoload_package_json: bool,
         /// `compile.jitPolicy`: the tier-up threshold scale the executable starts with (1 = normal JIT policy).
@@ -311,6 +312,7 @@ pub(crate) mod js_bundler {
                 assets: Vec::new(),
                 autoload_dotenv: true,
                 autoload_bunfig: true,
+                pack: false,
                 autoload_tsconfig: false,
                 autoload_package_json: false,
                 jit_policy: 1.0,
@@ -886,6 +888,7 @@ pub(crate) mod js_bundler {
             }
 
             let raw = RawCompileFlags::from_js(global_this, object)?;
+            this.pack = crate::cli::lokma_compile::read_pack(global_this, object, &this.compile_target, raw.aot)?;
             prepend_code_generation_flag(global_this, object, &mut this.exec_argv)?;
 
             // `false` is "no order file", as in `compile: { bytecodeOrder: haveProfile && path }`.
@@ -2081,6 +2084,11 @@ pub(crate) mod js_bundler {
                 if has_all_html && this.compile.as_ref().is_some_and(|c| !c.assets.is_empty()) {
                     return Err(global_this.throw_invalid_arguments(format_args!(
                         "Cannot use compile.assets with target 'browser' for standalone HTML"
+                    )));
+                }
+                if has_all_html && this.compile.as_ref().is_some_and(|c| c.pack) {
+                    return Err(global_this.throw_invalid_arguments(format_args!(
+                        "Cannot use compile.pack with target 'browser' for standalone HTML"
                     )));
                 }
             }

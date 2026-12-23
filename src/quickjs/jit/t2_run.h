@@ -942,7 +942,7 @@ static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *s
                             sp[1] = JS_FALSE;
                             return 0;
                         }
-                    } else if (it->kind == JS_ITERATOR_KIND_KEY_AND_VALUE) {
+                    } else if (it->kind == JS_ITERATOR_KIND_KEY_AND_VALUE && next->u.cfunc.realm == ctx) {
                         if (it->idx < list->u.array.count && it->idx < len) {
                             uint32_t idx = it->idx++;
                             JSValue pair[2] = { js_int32(idx), js_dup(list->u.array.u.values[idx]) };

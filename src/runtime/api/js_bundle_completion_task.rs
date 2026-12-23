@@ -539,6 +539,7 @@ impl JSBundleCompletionTask {
         if !compile_options.autoload_package_json {
             flags |= StandaloneFlags::DISABLE_AUTOLOAD_PACKAGE_JSON;
         }
+        flags |= crate::cli::lokma_compile::packed_flags(compile_options.pack);
 
         let trim_plan = match bundle_trimming::plan_bundle_trimming(
             compile_options,
@@ -599,6 +600,14 @@ impl JSBundleCompletionTask {
                 &compile_options.trim,
             ),
         );
+
+        if compile_options.pack
+            && matches!(result, CompileResult::Success)
+            && let Err(why) =
+                crate::cli::lokma_compile::pack_file(root_dir.fd, outfile_for_executable)
+        {
+            return CompileResult::fail_fmt(format_args!("compile.pack failed: {}", bstr::BStr::new(&why)));
+        }
 
         if matches!(result, CompileResult::Success) {
             let entry = &mut output_files[entry_point_index];

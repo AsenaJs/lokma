@@ -93,6 +93,7 @@ async function names(number: number) {
 
 const EXPECTED: Record<string, RegExp> = {
   "corners.js": /^nothing wrong in the corners\n$/,
+  "loops.js": /^nothing wrong in the loops\n$/,
   "calls.js": /^every call is right\n$/,
   "sizes.js": /^every size is right\n$/,
   "conditions.js": /^every condition is right\n$/,
