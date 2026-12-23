@@ -1,0 +1,122 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -426,6 +426,8 @@
+     void *dynamic_import_opaque;
+     JSImportCallFunc *import_call;
+     void *import_call_opaque;
++    JSImportMetaFunc *import_meta;
++    void *import_meta_opaque;
+     /* timestamp for internal use in module evaluation */
+     int64_t module_async_evaluation_next_timestamp;
+ 
+@@ -1081,6 +1083,7 @@
+     JSValue func_obj; /* only used for JS modules */
+     JSModuleInitFunc *init_func; /* only used for C modules */
+     bool has_tla; /* true if func_obj contains await */
++    bool has_import_meta;
+     bool resolved;
+     bool func_created;
+     JSModuleStatus status : 8;
+@@ -28965,6 +28968,14 @@
+     emit_label(s, label_next);
+ }
+ 
++static void js_note_import_meta(JSFunctionDef *fd)
++{
++    while (fd->parent)
++        fd = fd->parent;
++    if (fd->module)
++        fd->module->has_import_meta = true;
++}
++
+ /* allowed parse_flags: PF_POSTFIX_CALL */
+ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+ {
+@@ -29236,6 +29247,7 @@
+                 return js_parse_error(s, "import.meta is only valid inside modules.");
+             if (next_token(s))
+                 return -1;
++            js_note_import_meta(s->cur_func);
+             emit_op(s, OP_special_object);
+             emit_u8(s, OP_SPECIAL_OBJECT_IMPORT_META);
+         } else {
+@@ -32604,6 +32616,12 @@
+     rt->import_call_opaque = opaque;
+ }
+ 
++void JS_SetImportMetaFunc(JSRuntime *rt, JSImportMetaFunc *func, void *opaque)
++{
++    rt->import_meta = func;
++    rt->import_meta_opaque = opaque;
++}
++
+ void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
+                                 JSModuleNormalizeFunc2 *module_normalize)
+ {
+@@ -33850,8 +33868,17 @@
+ 
+ static JSValue js_import_meta(JSContext *ctx)
+ {
++    JSRuntime *rt = ctx->rt;
+     JSAtom filename;
+     JSModuleDef *m;
++    JSValue meta;
++
++    if (rt->import_meta) {
++        meta = rt->import_meta(ctx, rt->current_stack_frame->cur_func,
++                               false, rt->import_meta_opaque);
++        if (!JS_IsUndefined(meta))
++            return meta;
++    }
+ 
+     filename = JS_GetScriptOrModuleName(ctx, 0);
+     if (filename == JS_ATOM_NULL)
+@@ -34365,6 +34392,20 @@
+     return JS_UNDEFINED;
+ }
+ 
++static __exception int js_make_import_meta(JSContext *ctx, JSModuleDef *m)
++{
++    JSRuntime *rt = ctx->rt;
++    JSValue meta;
++
++    if (!rt->import_meta || !m->has_import_meta)
++        return 0;
++    meta = rt->import_meta(ctx, m->func_obj, true, rt->import_meta_opaque);
++    if (JS_IsException(meta))
++        return -1;
++    JS_FreeValue(ctx, meta);
++    return 0;
++}
++
+ static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
+ {
+     JSValue promise, m_obj;
+@@ -34502,6 +34543,11 @@
+         }
+     }
+ 
++    if (js_make_import_meta(ctx, m)) {
++        *pvalue = JS_GetException(ctx);
++        return -1;
++    }
++
+     if (m->pending_async_dependencies > 0) {
+         assert(!m->async_evaluation);
+         m->async_evaluation = true;
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1355,6 +1355,13 @@
+ JS_EXTERN void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
+                                           JSModuleNormalizeFunc2 *module_normalize);
+ 
++/// Gives `import.meta` for the code of `function`, a new reference, or undefined for the object that the engine makes. It is asked at each
++/// `import.meta`, and once with `is_before_body` right before the body of a module that contains one runs, after its dependencies. An exception
++/// then fails the module. A module that was read from bytecode is not known to contain one, so only its reads are asked for.
++typedef JSValue JSImportMetaFunc(JSContext *ctx, JSValueConst function,
++                                 bool is_before_body, void *opaque);
++JS_EXTERN void JS_SetImportMetaFunc(JSRuntime *rt, JSImportMetaFunc *func,
++                                    void *opaque);
+ /// Goes before `JS_SetDynamicImportFunc`.
+ JS_EXTERN void JS_SetImportCallFunc(JSRuntime *rt, JSImportCallFunc *func,
+                                     void *opaque);

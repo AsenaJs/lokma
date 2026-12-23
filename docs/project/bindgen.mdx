@@ -346,9 +346,10 @@ and not with `.ifPassed`.
 As results, `b.string.utf8` is anything that is `AsRef<[u8]>`, `b.array(T)` anything that
 is `IntoIterator`, and `b.array(b.string)` anything that is `AsRef<[bun_core::String]>`: one call makes the array. `b.bufferSource` as a result is what
 `heap.create_uninitialized_uint8_array(length)`, `heap.create_uint8_array(bytes)`,
-`heap.create_buffer(bytes)`, `heap.create_uint8_array_from_box(bytes)` or
-`heap.create_buffer_from_box(bytes)` made. The last two take over the allocation, and the two
-before them copy. `b.jsArray` as a result is what `heap.create_array(items, to_js::u8)` or
+`heap.create_buffer(bytes)`, `heap.create_non_moving_buffer(bytes)` or one of `heap.create_*_from_box(bytes)` and
+`heap.create_*_from_vec(bytes)` made. Those take over the allocation, and the three before them copy. The bytes of a
+non-moving buffer stay where they are, so `fill(0)` clears a secret. `heap.create_non_moving_buffer_with(capacity, fill)`
+writes them in place. `b.jsArray` as a result is what `heap.create_array(items, to_js::u8)` or
 `heap.create_array_of(marked_argument_buffer, range)` made.
 
 These are results only:
@@ -433,6 +434,7 @@ To return a string:
   returns the empty string for more characters than a string can hold.
 - `heap.try_create_latin1_string(characters)` returns an error in both cases, for as many characters as JavaScript cares
   to pass. Its error isn't thrown, so a `mutates: true` method can call it.
+  `heap.try_create_latin1_string_with(length, fill)` writes them in place.
 
 `b.string.local` is also a result. `b.string.allowStringObject.local` takes a `String` object too: the `String` objects
 among the arguments are converted first, in the order of the arguments, and the types are checked after that.

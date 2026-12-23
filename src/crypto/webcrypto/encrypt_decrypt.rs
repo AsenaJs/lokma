@@ -175,6 +175,12 @@ impl CipherOperation {
     ) -> Result<Self> {
         check_data_length(data_len)?;
         normalized.validate()?;
+        if let (CipherDirection::Decrypt, Algorithm::AesGcm, Params::Aead { tag_length, .. }) =
+            (direction, normalized.identifier, &normalized.params)
+            && data_len < usize::from(tag_length.unwrap_or(DEFAULT_TAG_LENGTH) / 8)
+        {
+            return Err(Error::operation_failed());
+        }
         if let Params::RsaOaep { .. } = normalized.params {
             match direction {
                 CipherDirection::Encrypt => key.require_public(INVALID_FOR_KEY)?,

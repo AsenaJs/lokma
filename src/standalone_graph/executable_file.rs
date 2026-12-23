@@ -454,9 +454,9 @@ pub(crate) fn write_elf(
 ) -> Result<ElfWritten, ElfWriteError> {
     use ElfWriteError::{Elf, Template};
     let file = bun_sys::File::borrow(&file);
+    let _ = reserve_payload_segments(&mut template);
     if payload.image_range().is_some() {
         log_part_outside_stages("behind the engine: the template");
-        let _ = reserve_payload_segments(&mut template);
     }
     let mut elf = ElfFile::over(template).map_err(Template)?;
     elf.normalize_interpreter();

@@ -909,6 +909,19 @@ static bool inspects(const char *value, const char *expected)
     return takes(Bun__ErrorCode__inspectForErrorMessage(ctx, js(value)), expected);
 }
 
+static bool describes_range(const char *value, const char *expected)
+{
+    return takes(Bun__ErrorCode__inspectForOutOfRangeMessage(ctx, js(value)), expected);
+}
+
+static void describes_what_is_out_of_range(void)
+{
+    CHECK(describes_range("4294967296", "4294967296") && describes_range("4294967297", "4_294_967_297"));
+    CHECK(describes_range("-123456789012", "-123_456_789_012") && describes_range("1.5", "1.5") && describes_range("NaN", "NaN"));
+    CHECK(describes_range("4294967296n", "4294967296n") && describes_range("4294967297n", "4_294_967_297n"));
+    CHECK(describes_range("'text'", "text") && describes_range("-0", "-0"));
+}
+
 static void describes_values_as_node_does(void)
 {
     CHECK(describes("null", "null") && describes("undefined", "undefined"));
@@ -1509,6 +1522,7 @@ RUN_TESTS(
     { "makes an error from its parts", makes_an_error_from_its_parts },
     { "an object gets the text of JavaScriptCore", an_object_gets_the_text_of_javascriptcore },
     { "every code has its class", every_code_has_its_class },
+    { "describes values as Node does", describes_what_is_out_of_range },
     { "describes values as Node does", describes_values_as_node_does },
     { "inspects a value for a message", inspects_a_value_for_a_message },
     { "writes the messages of Node", writes_the_messages_of_node },

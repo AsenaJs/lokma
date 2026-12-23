@@ -4,15 +4,13 @@
 #![warn(unused_must_use)]
 pub mod certificate;
 
-use core::ffi::{c_int, c_void};
-use core::mem::MaybeUninit;
+use core::ffi::c_void;
 use core::net::IpAddr;
 use core::ptr;
 use std::borrow::Cow;
 use std::cell::Cell;
 
 pub use bun_boringssl_sys as boring;
-use bun_core::ffi::FfiSlice;
 use bun_core::ip_address::IpText;
 use bun_core::{CStrRef, strings};
 
@@ -558,30 +556,6 @@ pub fn check_x509_host(
         }
     }
     boring::CheckMatch::NoMatch
-}
-
-/// [`check_x509_host`] for `ncrypto`. Returns 1 for a match, 0 for none and -2 for an invalid `host`. `out_peer`
-/// receives the name of the certificate that matched.
-#[unsafe(no_mangle)]
-extern "C" fn Bun__X509__checkHost(
-    x509: Option<&boring::X509>,
-    host: FfiSlice<'_>,
-    flags: u32,
-    out_peer: Option<&mut MaybeUninit<bun_core::String>>,
-) -> c_int {
-    let Some(x509) = x509 else {
-        return 0;
-    };
-    match check_x509_host(x509, host.as_slice(), flags) {
-        boring::CheckMatch::Match(name) => {
-            if let Some(out_peer) = out_peer {
-                out_peer.write(bun_core::String::clone_utf8(&name));
-            }
-            1
-        }
-        boring::CheckMatch::NoMatch | boring::CheckMatch::OperationFailed => 0,
-        boring::CheckMatch::InvalidName => -2,
-    }
 }
 
 /// Certificate name bytes (IA5 / Latin-1) for error messages.

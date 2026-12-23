@@ -29,27 +29,31 @@ fn to_js(g: &JSGlobalObject, instant: temporal_rs::Instant) -> JSValue {
     Instant::new(instant).to_js(g)
 }
 
-fn at(g: &JSGlobalObject, nanoseconds: i128) -> JsResult<temporal_rs::Instant> {
+fn at(g: &JSGlobalObject, nanoseconds: i128, class: &str) -> JsResult<temporal_rs::Instant> {
     temporal_rs::Instant::try_new(nanoseconds).or_else(|_| {
         Err(range_error(
             g,
             format_args!(
-                "{nanoseconds} epoch nanoseconds is outside of the supported range for Temporal.Instant"
+                "{nanoseconds} epoch nanoseconds is outside of the supported range for Temporal.{class}"
             ),
         ))
     })
 }
 
 /// `ToBigInt` and the range of an instant.
-fn from_big_int(g: &JSGlobalObject, value: JSValue) -> JsResult<temporal_rs::Instant> {
+pub(crate) fn from_big_int(
+    g: &JSGlobalObject,
+    value: JSValue,
+    class: &str,
+) -> JsResult<temporal_rs::Instant> {
     let value = convert::to_big_int(g, value)?;
     let digits = convert::text(g, value)?;
     match core::str::from_utf8(&digits).ok().and_then(|digits| digits.parse::<i128>().ok()) {
-        Some(nanoseconds) => at(g, nanoseconds),
+        Some(nanoseconds) => at(g, nanoseconds, class),
         None => Err(range_error(
             g,
             format_args!(
-                "{} epoch nanoseconds is outside of the supported range for Temporal.Instant",
+                "{} epoch nanoseconds is outside of the supported range for Temporal.{class}",
                 convert::lossy(&digits)
             ),
         )),
@@ -85,7 +89,7 @@ impl Instant {
         new_target: JsNewTarget<'a, Self>,
         epoch_nanoseconds: JsLocal<'a>,
     ) -> JsResult<JSValue> {
-        let instant = from_big_int(cx.global(), epoch_nanoseconds.to_js())?;
+        let instant = from_big_int(cx.global(), epoch_nanoseconds.to_js(), "Instant")?;
         let structure = new_target.structure(cx)?;
         Ok(structure.create(&cx.heap, Instant::new(instant)).to_js())
     }
@@ -112,7 +116,7 @@ impl Instant {
                 ),
             ));
         }
-        let instant = at(g, (number as i128).saturating_mul(1_000_000))?;
+        let instant = at(g, (number as i128).saturating_mul(1_000_000), "Instant")?;
         Ok(to_js(g, instant))
     }
 
@@ -121,7 +125,7 @@ impl Instant {
         epoch_nanoseconds: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let instant = from_big_int(g, epoch_nanoseconds.to_js())?;
+        let instant = from_big_int(g, epoch_nanoseconds.to_js(), "Instant")?;
         Ok(to_js(g, instant))
     }
 
@@ -218,6 +222,18 @@ impl Instant {
         let instant = Self::this(g, this, "equals")?.get();
         let other = from::instant(g, other.to_js())?;
         Ok(JSValue::js_boolean(instant.as_i128() == other.as_i128()))
+    }
+
+    pub(crate) fn to_zoned_date_time_iso<'a>(
+        this: JsLocal<'a>,
+        cx: &mut JsScope<'a>,
+        time_zone: JsLocal<'a>,
+    ) -> JsResult<JSValue> {
+        let g = cx.global();
+        let instant = Self::this(g, this, "toZonedDateTimeISO")?.get();
+        let time_zone = convert::time_zone(g, time_zone.to_js())?;
+        let zoned = lib(g, instant.to_zoned_date_time_iso_with_provider(time_zone, &Zones))?;
+        Ok(crate::zoned_date_time::ZonedDateTime::new(zoned).to_js(g))
     }
 
     pub(crate) fn to_string<'a>(

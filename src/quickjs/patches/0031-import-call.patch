@@ -1,0 +1,79 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -422,6 +422,8 @@
+     void *module_loader_opaque;
+     JSDynamicImportFunc *dynamic_import;
+     void *dynamic_import_opaque;
++    JSImportCallFunc *import_call;
++    void *import_call_opaque;
+     /* timestamp for internal use in module evaluation */
+     int64_t module_async_evaluation_next_timestamp;
+ 
+@@ -32592,6 +32594,12 @@
+     rt->dynamic_import_opaque = opaque;
+ }
+ 
++void JS_SetImportCallFunc(JSRuntime *rt, JSImportCallFunc *func, void *opaque)
++{
++    rt->import_call = func;
++    rt->import_call_opaque = opaque;
++}
++
+ void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
+                                 JSModuleNormalizeFunc2 *module_normalize)
+ {
+@@ -34092,6 +34100,15 @@
+     args[3] = specifier_str;
+     args[4] = attributes;
+ 
++    if (ctx->rt->import_call) {
++        if (ctx->rt->import_call(ctx, ctx->rt->current_stack_frame->cur_func,
++                                 basename_val, specifier_str, attributes,
++                                 vc(resolving_funcs),
++                                 ctx->rt->import_call_opaque) < 0)
++            goto exception;
++        goto done;
++    }
++
+     /* cannot run JS_LoadModuleInternal synchronously because it would
+        cause an unexpected recursion in js_evaluate_module() */
+     JS_EnqueueJob(ctx, js_dynamic_import_job, 5, vc(args));
+@@ -34104,6 +34121,11 @@
+     return promise;
+  exception:
+     JS_FreeValue(ctx, attributes_obj);
++    if (JS_IsUncatchableError(ctx->rt->current_exception)) {
++        JS_FreeValue(ctx, promise);
++        promise = JS_EXCEPTION;
++        goto done;
++    }
+     err = JS_GetException(ctx);
+     ret = JS_Call(ctx, resolving_funcs[1], JS_UNDEFINED, 1, vc(&err));
+     JS_FreeValue(ctx, ret);
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1313,6 +1313,14 @@
+                                  const char *filename, JSValue token,
+                                  JSValueConst attributes, void *opaque);
+ 
++/// Takes an `import()` over while the call runs. `function` is the code that asks, `basename` its file name or null, `specifier` a string and
++/// `attributes` an object or undefined. The host settles the promise with `resolving_funcs`, now or later. Everything is borrowed. Less than 0
++/// is an exception, which rejects the promise. A module cannot be loaded during the call, only in a job.
++typedef int JSImportCallFunc(JSContext *ctx, JSValueConst function,
++                             JSValueConst basename, JSValueConst specifier,
++                             JSValueConst attributes,
++                             JSValueConst *resolving_funcs, void *opaque);
++
+ /* module loader with import attributes support */
+ typedef JSModuleDef *JSModuleLoaderFunc2(JSContext *ctx,
+                                          const char *module_name, void *opaque,
+@@ -1342,6 +1350,9 @@
+ JS_EXTERN void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
+                                           JSModuleNormalizeFunc2 *module_normalize);
+ 
++/// Goes before `JS_SetDynamicImportFunc`.
++JS_EXTERN void JS_SetImportCallFunc(JSRuntime *rt, JSImportCallFunc *func,
++                                    void *opaque);
+ // pass promise=JS_EXCEPTION and exception=<something> if an exception
+ // occurred during module loading; pass exception=JS_UNDEFINED otherwise
+ JS_EXTERN int JS_FinishDynamicImport(JSContext *ctx, JSValue token,

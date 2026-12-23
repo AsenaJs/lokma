@@ -5,10 +5,11 @@ use core::fmt::{Arguments, Write as _};
 use bun_jsc::{JSGlobalObject, JSValue, JsError, JsResult};
 use temporal_rs::error::ErrorKind;
 use temporal_rs::options::{
-    DifferenceSettings, DisplayCalendar, Overflow, RoundingIncrement, RoundingMode, Unit,
+    DifferenceSettings, Disambiguation, DisplayCalendar, OffsetDisambiguation, Overflow,
+    RoundingIncrement, RoundingMode, Unit,
 };
 use temporal_rs::parsers::Precision;
-use temporal_rs::{Calendar, TemporalError, TimeZone};
+use temporal_rs::{Calendar, TemporalError, TimeZone, UtcOffset};
 
 use crate::provider::Zones;
 
@@ -52,11 +53,30 @@ pub(crate) fn lib<T>(g: &JSGlobalObject, result: Result<T, TemporalError>) -> Js
             "Month out of range." | "day value is not in a valid range." => {
                 "date time is out of range of ECMAScript representation"
             }
-            "Month does not match monthCode." => "month does not match monthCode",
+            "Month does not match monthCode." | "Inconsistent month/monthCode." => {
+                "month does not match monthCode"
+            }
+            "Month out of range" => "month is out of range for this calendar year",
+            "Month code not in calendar." => "monthCode is not valid for this calendar",
+            "Day out of range" => "Day is out of range for the given month in this calendar",
+            "Inconsistent year." => "year is inconsistent with era and eraYear",
+            "Exceeded valid range." => "YearMonth is not within representable range",
             "MonthCode was not valid for the current calendar." => {
                 "month must be 1-12 for iso8601 calendar"
             }
             "Unknown era." => "era is not valid for this calendar",
+            "Offsets could not be determined without disambiguation" => {
+                "offset does not agree with timezone for the given date/time"
+            }
+            "Rejecting ambiguous time zones." => {
+                "ambiguous instant: use a 'disambiguation' option to resolve"
+            }
+            "Calendar must be the same for operations involving two calendared types." => {
+                "cannot compute difference between ZonedDateTimes with different calendars"
+            }
+            "Timezones must be the same if unit is a day unit." => {
+                "cannot compute day-or-larger difference between ZonedDateTimes with different time zones"
+            }
             "" => "date time is out of range of ECMAScript representation",
             message => message,
         };
@@ -391,6 +411,15 @@ pub(crate) fn calendar_slot(value: JSValue) -> Option<Calendar> {
     if let Some(date_time) = value.as_class_ref::<crate::plain_date_time::PlainDateTime>() {
         return Some(date_time.0.calendar().clone());
     }
+    if let Some(zoned) = value.as_class_ref::<crate::zoned_date_time::ZonedDateTime>() {
+        return Some(zoned.0.calendar().clone());
+    }
+    if let Some(year_month) = value.as_class_ref::<crate::plain_year_month::PlainYearMonth>() {
+        return Some(year_month.0.calendar().clone());
+    }
+    if let Some(month_day) = value.as_class_ref::<crate::plain_month_day::PlainMonthDay>() {
+        return Some(month_day.0.calendar().clone());
+    }
     None
 }
 
@@ -466,6 +495,9 @@ pub(crate) fn calendar_of(g: &JSGlobalObject, item: JSValue) -> JsResult<Calenda
 
 /// `ToTemporalTimeZoneIdentifier`.
 pub(crate) fn time_zone(g: &JSGlobalObject, value: JSValue) -> JsResult<TimeZone> {
+    if let Some(zoned) = value.as_class_ref::<crate::zoned_date_time::ZonedDateTime>() {
+        return Ok(*zoned.0.time_zone());
+    }
     if !value.is_string() {
         return Err(type_error(
             g,
@@ -482,6 +514,59 @@ pub(crate) fn time_zone(g: &JSGlobalObject, value: JSValue) -> JsResult<TimeZone
                 format_args!("'{}' is not a valid time zone identifier", lossy(&id)),
             )
         })
+}
+
+/// `GetTemporalDisambiguationOption`.
+pub(crate) fn disambiguation_option(
+    g: &JSGlobalObject,
+    options: Option<JSValue>,
+) -> JsResult<Disambiguation> {
+    match string_option(g, options, "disambiguation")?.as_deref() {
+        None | Some(b"compatible") => Ok(Disambiguation::Compatible),
+        Some(b"earlier") => Ok(Disambiguation::Earlier),
+        Some(b"later") => Ok(Disambiguation::Later),
+        Some(b"reject") => Ok(Disambiguation::Reject),
+        Some(_) => Err(range_error(
+            g,
+            format_args!(
+                "disambiguation must be one of \"compatible\", \"earlier\", \"later\", or \"reject\""
+            ),
+        )),
+    }
+}
+
+/// `GetTemporalOffsetOption`.
+pub(crate) fn offset_option(
+    g: &JSGlobalObject,
+    options: Option<JSValue>,
+    fallback: OffsetDisambiguation,
+) -> JsResult<OffsetDisambiguation> {
+    match string_option(g, options, "offset")?.as_deref() {
+        None => Ok(fallback),
+        Some(b"use") => Ok(OffsetDisambiguation::Use),
+        Some(b"prefer") => Ok(OffsetDisambiguation::Prefer),
+        Some(b"ignore") => Ok(OffsetDisambiguation::Ignore),
+        Some(b"reject") => Ok(OffsetDisambiguation::Reject),
+        Some(_) => Err(range_error(
+            g,
+            format_args!("offset must be one of \"use\", \"prefer\", \"ignore\", or \"reject\""),
+        )),
+    }
+}
+
+/// `ToOffsetString`.
+pub(crate) fn offset_string(g: &JSGlobalObject, value: JSValue) -> JsResult<UtcOffset> {
+    let value = to_primitive_string(g, value)?;
+    if !value.is_string() {
+        return Err(type_error(g, format_args!("offset must be a string")));
+    }
+    let given = text(g, value)?;
+    UtcOffset::from_utf8(&given).or_else(|_| {
+        Err(range_error(
+            g,
+            format_args!("'{}' is not a valid UTC offset string", lossy(&given)),
+        ))
+    })
 }
 
 /// The value of a BigInt of JavaScript with these decimal digits.
@@ -597,14 +682,22 @@ pub(crate) fn rounding_options(
 
 /// What `with` takes: an object with fields, which is no object of `Temporal` and names no calendar and no zone.
 pub(crate) fn partial_object(g: &JSGlobalObject, value: JSValue, class: &str) -> JsResult<()> {
-    let refused = || {
-        type_error(
-            g,
-            format_args!(
-                "First argument to Temporal.{class}.prototype.with must be a partial Temporal object"
-            ),
-        )
-    };
+    partial_object_or(
+        g,
+        value,
+        format_args!(
+            "First argument to Temporal.{class}.prototype.with must be a partial Temporal object"
+        ),
+    )
+}
+
+/// [`partial_object`] with the message of the caller.
+pub(crate) fn partial_object_or(
+    g: &JSGlobalObject,
+    value: JSValue,
+    message: Arguments<'_>,
+) -> JsResult<()> {
+    let refused = || type_error(g, message);
     if !value.is_object()
         || calendar_slot(value).is_some()
         || value.as_class_ref::<crate::plain_time::PlainTime>().is_some()
