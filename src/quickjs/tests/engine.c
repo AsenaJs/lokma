@@ -211,6 +211,9 @@ static void errors_have_the_positions_of_bun(void)
         { "let o = { set x(v) { null.x } }; ({ a: o.x, b: o.y } = { a: 1 })", "26 42" },
         { "'use strict'; ({\\n  a: 1n +\\n    1 })", "2:6" },
         { "new\\n  Map(5)", "2:3" },
+        { "let n = 0, o = { [Symbol.iterator]() { return { next() { if (n++) null.x; return {} } } } }, p = { q: 0 }; (function () { for (const x of o) for (let i = 0; i < 1; i++, p.q++) { if (i) return } })()", "71 136 197" },
+        { "'use strict'; const o = Object.freeze({ a: 0 }); o.a ||= 3", "54" },
+        { "'use strict'; const o = Object.freeze({ a: 1 }), c = { d: 1 }; o.a &&= c.d", "68" },
         { "let { a } =\\n  null; function f({ a }) {\\n  return a } f()", "3:14" },
     };
     js("globalThis.columns = program => { try { (0, eval)(program) } catch (error) {"

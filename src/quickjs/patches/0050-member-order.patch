@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -50054,24 +50054,24 @@
+@@ -50069,24 +50069,24 @@
  };
  
  static const JSCFunctionListEntry js_iterator_proto_funcs[] = {
@@ -36,7 +36,7 @@
  };
  
  static const JSCFunctionListEntry js_iterator_helper_proto_funcs[] = {
-@@ -57169,12 +57169,12 @@
+@@ -57184,12 +57184,12 @@
  }
  
  static const JSCFunctionListEntry js_symbol_proto_funcs[] = {
@@ -50,7 +50,7 @@
  };
  
  static JSValue js_symbol_for(JSContext *ctx, JSValueConst this_val,
-@@ -62796,8 +62796,15 @@
+@@ -62811,8 +62811,15 @@
      JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_asIntN], 2, js_bigint_asUintN, 1 ),
  };
  

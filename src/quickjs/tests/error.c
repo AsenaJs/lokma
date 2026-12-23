@@ -1087,6 +1087,7 @@ static void an_error_of_a_class_begins_where_new_is(void)
     IS("top((function made() { try { new Bad(5) } catch (e) { return e } })())", "Map native,new Bad unknown:1:28,made test.js");
     IS("top((function made() { try { (class Plain {})() } catch (e) { return e } })())", "Plain unknown:1:11,made test.js");
     IS("top((function made() { return new Error('a') })())", "made test.js");
+    IS("top((() => { function Old() { this.e = new Error('o') } Old.prototype = Error.prototype; return (function made() { return new Old().e })() })())", "new Old test.js,made test.js,<anonymous> test.js");
     js("for (const name of ['Implicit', 'Explicit', 'Last', 'Typed', 'Bad', 'Holder', 'Sub', 'Inner', 'top']) delete globalThis[name]");
 }
 

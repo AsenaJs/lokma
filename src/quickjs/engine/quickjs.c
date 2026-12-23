@@ -30809,6 +30809,7 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
         put_lvalue(s, opcode, scope, name, label, PUT_LVALUE_KEEP_TOP, false);
     } else if (op >= TOK_LAND_ASSIGN && op <= TOK_DOUBLE_QUESTION_MARK_ASSIGN) {
         int label, label1, depth_lvalue, label2;
+        JSSourceLoc op_loc = js_token_loc(s);
 
         if (next_token(s))
             return -1;
@@ -30849,6 +30850,8 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
             abort();
         }
 
+        if (js_is_member_lvalue(opcode))
+            emit_source_loc_again(s, op_loc);
         emit_source_range(s, start_ptr, s->last_ptr);
         /* XXX: we disable the OP_put_ref_value optimization by not
            using put_lvalue() otherwise depth_lvalue is not correct */
@@ -32254,6 +32257,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 memset(bc->buf + pos_cont, OP_nop, chunk_size);
                 /* increment part ends with a goto */
                 s->cur_func->last_opcode_pos = bc->size - 5;
+                s->cur_func->last_source_loc = (JSSourceLoc){ 0 };
                 /* relocate labels */
                 for (i = label_cont; i < s->cur_func->label_count; i++) {
                     LabelSlot *ls = &s->cur_func->label_slots[i];

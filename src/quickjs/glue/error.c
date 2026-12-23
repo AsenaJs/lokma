@@ -723,7 +723,8 @@ static ErrorWalk error_walk_of_new(JSContext *ctx, const JSObject *error, bool s
         || function->u.cfunc.magic >= 0)
         return start;
     for (ErrorWalk walk = start; walk.frame && !walk.is_async; error_walk_next(&walk)) {
-        if (!walk.frame->is_constructor || !JS_IsObject(walk.frame->cur_func))
+        const JSFunctionBytecode *code = JS_GetFunctionBytecode(walk.frame->cur_func);
+        if (!walk.frame->is_constructor || !code || !code->is_derived_class_constructor)
             continue;
         JSValueConst prototype = error_own_data(JS_VALUE_GET_OBJ(walk.frame->cur_func), JS_ATOM_prototype);
         if (!JS_IsObject(prototype) || JS_VALUE_GET_OBJ(prototype) != error->shape->proto)
