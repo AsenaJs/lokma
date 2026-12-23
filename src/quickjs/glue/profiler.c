@@ -800,7 +800,7 @@ static void profiler_cell_edges(ProfilerGraph *graph, JSGCObjectHeader *cell)
         if (variable->is_detached) {
             JSAtom name = graph->nodes[graph->from].variable;
             uint32_t label = name == JS_ATOM_NULL ? profiler_intern(&graph->strings, "value") : profiler_intern_atom(rt, &graph->strings, "", name, "");
-            profiler_value_edge(graph, PROFILER_EDGE_CONTEXT, label, *variable->pvalue);
+            profiler_value_edge(graph, PROFILER_EDGE_CONTEXT, label, variable->value);
         }
         break;
     }

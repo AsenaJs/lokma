@@ -8111,7 +8111,7 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
             JSVarRef *var_ref = (JSVarRef *)gp;
             if (var_ref->is_detached) {
                 /* the var_ref owns its value */
-                JS_MarkValue(rt, *var_ref->pvalue, mark_func);
+                JS_MarkValue(rt, var_ref->value, mark_func);
             } else {
                 // the coroutine marks the value
                 assert(var_ref->is_coro);
@@ -9813,6 +9813,21 @@ static JSValue JS_ThrowReferenceErrorUninitialized2(JSContext *ctx,
     return JS_ThrowReferenceErrorUninitialized(ctx, atom);
 }
 
+static const JSValue js_live_binding = JS_UNINITIALIZED;
+
+static bool js_is_live_binding(const JSVarRef *var_ref)
+{
+    return var_ref->pvalue == &js_live_binding;
+}
+
+/// A variable without a value. A live binding holds a function that is called for each read.
+static no_inline JSValue js_read_uninitialized(JSContext *ctx, JSVarRef *var_ref, JSAtom name)
+{
+    if (js_is_live_binding(var_ref))
+        return JS_CallFree(ctx, js_dup(var_ref->value), JS_UNDEFINED, 0, NULL);
+    return JS_ThrowReferenceErrorUninitialized(ctx, name);
+}
+
 static JSValue JS_ThrowTypeErrorInvalidClass(JSContext *ctx, int class_id)
 {
     JSRuntime *rt = ctx->rt;
@@ -10481,7 +10496,7 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
                 } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) {
                     JSValue val = *pr->u.var_ref->pvalue;
                     if (unlikely(JS_IsUninitialized(val)))
-                        return JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
+                        return js_read_uninitialized(ctx, pr->u.var_ref, prs->atom);
                     return js_dup(val);
                 } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
                     /* Instantiate property and retry */
@@ -10873,7 +10888,7 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
                 if (unlikely((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) &&
                     (flags & (JS_GPN_SET_ENUM | JS_GPN_ENUM_ONLY))) {
                     JSVarRef *var_ref = p->prop[i].u.var_ref;
-                    if (unlikely(JS_IsUninitialized(*var_ref->pvalue))) {
+                    if (unlikely(JS_IsUninitialized(*var_ref->pvalue)) && !js_is_live_binding(var_ref)) {
                         JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
                         return -1;
                     }
@@ -11068,8 +11083,8 @@ retry:
                 } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) {
                     JSValue val = *pr->u.var_ref->pvalue;
                     if (unlikely(JS_IsUninitialized(val))) {
-                        JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
-                        return -1;
+                        desc->value = js_read_uninitialized(ctx, pr->u.var_ref, prs->atom);
+                        return JS_IsException(desc->value) ? -1 : true;
                     }
                     desc->value = js_dup(val);
                 } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
@@ -11089,7 +11104,7 @@ retry:
             }
             /* for consistency, send the exception even if desc is NULL */
             if (unlikely((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF)) {
-                if (unlikely(JS_IsUninitialized(*pr->u.var_ref->pvalue))) {
+                if (unlikely(JS_IsUninitialized(*pr->u.var_ref->pvalue)) && !js_is_live_binding(pr->u.var_ref)) {
                     JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
                     return -1;
                 }
@@ -12769,6 +12784,16 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
                     }
                 }
                 if ((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) {
+                    if (p->class_id == JS_CLASS_MODULE_NS && (flags & (JS_PROP_HAS_WRITABLE | JS_PROP_WRITABLE)) == JS_PROP_HAS_WRITABLE)
+                        return JS_ThrowTypeErrorOrFalse(ctx, flags, "Cannot change module namespace object's binding to non-writable attribute");
+                    if ((flags & JS_PROP_HAS_VALUE) && js_is_live_binding(pr->u.var_ref)) {
+                        JSValue current = js_read_uninitialized(ctx, pr->u.var_ref, prop);
+                        if (JS_IsException(current))
+                            return -1;
+                        bool is_same = js_same_value(ctx, val, current);
+                        JS_FreeValue(ctx, current);
+                        return is_same ? true : JS_ThrowTypeErrorOrFalse(ctx, flags, "Cannot replace module namespace object's binding's value");
+                    }
                     if (flags & JS_PROP_HAS_VALUE) {
                         if (p->class_id == JS_CLASS_MODULE_NS) {
                             /* JS_PROP_WRITABLE is always true for variable
@@ -20884,10 +20909,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 pc += 2;
                 val = *var_refs[idx]->pvalue;
                 if (unlikely(JS_IsUninitialized(val))) {
-                    JS_ThrowReferenceErrorUninitialized2(ctx, b, idx, true);
-                    goto exception;
+                    sf->cur_pc = pc;
+                    sp[0] = js_read_uninitialized(ctx, var_refs[idx], b->closure_var[idx].var_name);
+                    if (JS_IsException(sp[0]))
+                        goto exception;
+                } else {
+                    sp[0] = js_dup(val);
                 }
-                sp[0] = js_dup(val);
                 sp++;
             }
             BREAK;

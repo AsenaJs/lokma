@@ -1,6 +1,7 @@
 #include "harness.h"
 #include "../glue/compiled.c"
 #include "../glue/module.c"
+#include "../glue/module_live.c"
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -848,14 +849,19 @@ bool lk_module_mock_is_uncalled_factory(JSContext *realm, JSValueConst key)
     return false;
 }
 
-JSValue lk_module_mock_result(JSContext *realm, JSValueConst key)
-{
-    return JS_UNDEFINED;
-}
-
-bool lk_module_mock_hides_default(JSContext *realm, JSValueConst key)
+bool lk_module_mock_is(JSContext *realm, JSValueConst value)
 {
     return false;
+}
+
+JSValue lk_module_mock_exports(JSContext *realm, JSValueConst mock)
+{
+    return js_dup(mock);
+}
+
+JSValue lk_module_mock_left_out(JSContext *realm, JSValueConst mock, JSValueConst exports, JSAtom name, bool is_direct)
+{
+    return JS_UNINITIALIZED;
 }
 
 JSValue lk_module_mock_redirect(JSContext *realm, JSValue key, JSValueConst importer)
