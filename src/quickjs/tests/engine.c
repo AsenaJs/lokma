@@ -714,6 +714,147 @@ static void a_typed_sort_compares_the_values_that_were_there(void)
     CHECK(holds("(a => { try { a.sort(() => { throw 1 }) } catch (error) { return error === 1 && String(a) === '3,1,2' } })(new Uint8Array([3, 1, 2]))"));
 }
 
+static int polls, stop_at;
+
+static int count_polls(JSContext *realm, void *opaque)
+{
+    return ++polls == stop_at;
+}
+
+static bool replaces_plainly(const char *text, const char *expression, const char *by)
+{
+    JSValue result = js_regexp_replace_plain(ctx, lk_decode(js(text)), lk_decode(js(expression)), lk_decode(js(by)));
+    bool taken = !JS_IsUninitialized(result);
+    JS_FreeValue(ctx, result);
+    return taken;
+}
+
+static void replace_leaves_out_only_what_nobody_sees(void)
+{
+    CHECK(holds("'warm'.replace(/x/g, 'y') === 'warm' && 'warm'.replace(/x/g, 'y') === 'warm'"));
+    CHECK(replaces_plainly("'bench'", "/\"/g", "'\"\"'") && replaces_plainly("'a\"b'", "/\"/g", "'\"\"'") && replaces_plainly("'\u20ac'", "/a/gu", "''"));
+    CHECK(!replaces_plainly("'bench'", "/b/", "'c'") && !replaces_plainly("'bench'", "/b/gy", "'c'") && !replaces_plainly("'bench'", "/b/g", "'$&'"));
+    CHECK(!replaces_plainly("'bench'", "Object.freeze(/b/g)", "'c'") && !replaces_plainly("'bench'", "Object.assign(/b/g, { exec: null })", "'c'") && !replaces_plainly("'bench'", "new (class extends RegExp {})('b', 'g')", "'c'"));
+    CHECK(holds("var rx = /\"/g; rx.lastIndex = 3; 'bench'.replace(rx, '') === 'bench' && rx.lastIndex === 0"));
+    CHECK(holds("rx.lastIndex = 3; '\"a\"b'.replace(rx, '\"\"') === '\"\"a\"\"b' && rx.lastIndex === 0"));
+    CHECK(holds("'abc'.replace(/x*/g, '-') === '-a-b-c-' && 'axxb'.replace(/x*/g, '-') === '-a--b-' && ''.replace(/x*/g, '-') === '-' && 'abc'.replace(/$/g, '!') === 'abc!'"));
+    CHECK(holds("'\\ud83d\\ude00a'.replace(/x*/gu, '-') === '-\\ud83d\\ude00-a-' && '\\ud83d\\ude00a'.replace(/x*/g, '-') === '-\\ud83d-\\ude00-a-' && '\\ud83d\\ude00a'.replace(/x*/gv, '-') === '-\\ud83d\\ude00-a-'"));
+    CHECK(holds("'\\u20ac,a,b'.replace(/,/g, ';') === '\\u20ac;a;b' && 'a,b'.replace(/,/g, '\\u20ac') === 'a\\u20acb' && '\\u015f\\u00e9'.replace(/\\u00e9/g, '') === '\\u015f'"));
+    CHECK(holds("var called = 0; 'abc'.replace(/x/g, () => called++) === 'abc' && called === 0 && 'abc'.replace(/b/g, m => m + m) === 'abbc'"));
+    CHECK(holds("'aXbX'.replace(/(x)|(b)/gi, '.') === 'a...' && RegExp.lastMatch === 'X' && RegExp.leftContext === 'aXb' && RegExp.$1 === 'X'"));
+    CHECK(holds("/q/.exec('pqr'); 'abc'.replace(/x/g, '') === 'abc' && RegExp.lastMatch === 'q'"));
+    CHECK(holds("'aab'.replace(/(?<=a)a|b/g, '') === 'a' && 'abab'.replace(/a(?=b)/g, 'c') === 'cbcb' && 'a.b.c'.replace(/\\./g, '') === 'abc'"));
+    CHECK(holds("(() => { try { 'abc'.replace(Object.freeze(/x/g), '') } catch (error) { return error.name === 'TypeError' } })()"));
+    CHECK(holds("(() => { const seen = []; const r = 'abc'.replace({ toString() { seen.push('search'); return 'b' }, [Symbol.replace]: undefined }, { toString() { seen.push('by'); return 'x' } }); return r === 'axc' && seen.join() === 'search,by' })()"));
+
+    CHECK(holds("var method = RegExp.prototype.exec, used = method; RegExp.prototype.exec = function (text) { called++; return used.call(this, text) }; 'abab'.replace(/a/g, '') === 'bb' && called === 3"));
+    CHECK(holds("RegExp.prototype.exec = used; 'abab'.replace(/a/g, '') === 'bb' && called === 3"));
+    CHECK(replaces_plainly("'bench'", "/b/g", "'c'"));
+    static const char *const getters[] = { "flags", "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky" };
+    for (size_t i = 0; i < countof(getters); i++) {
+        give("getter", lk_own(ctx, JS_NewString(ctx, getters[i])));
+        CHECK(holds("called = 0; var own = Object.getOwnPropertyDescriptor(RegExp.prototype, getter); Object.defineProperty(RegExp.prototype, getter, { configurable: true, get() { called++; return own.get.call(this) } });"
+                    " 'abab'.replace(/a/g, '') === 'bb' && called === 1"));
+        CHECK(holds("Object.defineProperty(RegExp.prototype, getter, own); 'abab'.replace(/a/g, '') === 'bb' && called === 1"));
+    }
+    CHECK(holds("used = RegExp.prototype[Symbol.replace]; RegExp.prototype[Symbol.replace] = () => 'mine'; 'abab'.replace(/a/g, '') === 'mine'"));
+    CHECK(holds("RegExp.prototype[Symbol.replace] = used; 'abab'.replace(/a/g, '') === 'bb'"));
+    CHECK(holds("Object.defineProperty(RegExp.prototype, 'exec', { configurable: true, get() { called++; return used2 } }); var used2 = /x/.constructor.prototype.test; called = 0; try { 'abab'.replace(/a/g, '') } catch {} called > 0"));
+    js("delete RegExp.prototype.exec");
+    CHECK(holds("called = 0; 'abab'.replace(/a/g, '') === 'bb'"));
+    js("Object.defineProperty(RegExp.prototype, 'exec', { value: method, writable: true, enumerable: false, configurable: true })");
+    ctx->regexp_looks = 0;
+    CHECK(replaces_plainly("'bench'", "/b/g", "'c'") && ctx->regexp_looks == 1);
+    js("delete globalThis.method");
+    js("delete globalThis.rx; delete globalThis.used; delete globalThis.used2; delete globalThis.own; delete globalThis.getter; delete globalThis.called");
+}
+
+/// The usual way must not come after an expression has run: it would run twice, and a request to stop would be lost.
+static void replace_runs_an_expression_once(void)
+{
+    LkValue text = js("'a'.repeat(22) + 'b'"), slow = js("/^(a|a)*$|b/g"), by = js("'c'");
+    CHECK(js_regexp_is_untouched(ctx, JS_VALUE_GET_OBJ(lk_decode(slow))));
+    JS_SetInterruptHandler(rt, count_polls, NULL);
+    ctx->interrupt_counter = 1000000;
+    stop_at = -1;
+    polls = 0;
+    JSValue found = js_regexp_exec(ctx, lk_decode(slow), 1, vc((JSValue[]){ lk_decode(text) }));
+    int once = polls;
+    JS_FreeValue(ctx, found);
+    CHECK(JS_IsObject(found) && once > 10);
+    JS_SetPropertyStr(ctx, lk_decode(slow), "lastIndex", js_int32(0));
+    polls = 0;
+    JSValue replaced = js_string_replace(ctx, lk_decode(text), 2, vc((JSValue[]){ lk_decode(slow), lk_decode(by) }), 0);
+    CHECK(JS_IsString(replaced) && polls >= once && polls <= once + 2);
+    JS_FreeValue(ctx, replaced);
+
+    for (stop_at = 1; stop_at < once; stop_at += once / 5) {
+        polls = 0;
+        CHECK(JS_IsException(js_string_replace(ctx, lk_decode(text), 2, vc((JSValue[]){ lk_decode(slow), lk_decode(by) }), 0)));
+        CHECK(polls == stop_at);
+        JSValue error = JS_GetException(ctx);
+        CHECK(JS_IsUncatchableError(error));
+        JS_FreeValue(ctx, error);
+    }
+    JS_SetInterruptHandler(rt, NULL, NULL);
+}
+
+/// A stop is asked for between two matches, however short they are, and nothing goes on after the result has failed.
+static void replace_can_be_stopped_between_matches(void)
+{
+    LkValue text = js("'a'.repeat(200000)"), by = js("'b'");
+    static const char *const expressions[] = { "/a/g", "/x*/g", "/(?=a)/gu" };
+    JS_SetInterruptHandler(rt, count_polls, NULL);
+    for (size_t i = 0; i < countof(expressions); i++) {
+        LkValue rx = js(expressions[i]);
+        CHECK(js_regexp_is_untouched(ctx, JS_VALUE_GET_OBJ(lk_decode(rx))));
+        for (stop_at = -1; stop_at < 4; stop_at += 3) {
+            polls = 0;
+            ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+            JSValue replaced = js_string_replace(ctx, lk_decode(text), 2, vc((JSValue[]){ lk_decode(rx), lk_decode(by) }), 0);
+            if (stop_at < 0) {
+                CHECK(JS_IsString(replaced) && polls >= 19);
+            } else {
+                CHECK(JS_IsException(replaced) && polls == stop_at && ctx->legacy_start < 50000);
+                JS_FreeValue(ctx, JS_GetException(ctx));
+            }
+            JS_FreeValue(ctx, replaced);
+        }
+    }
+    JS_SetInterruptHandler(rt, NULL, NULL);
+
+    LkValue rx = js("/a/g"), long_by = js("'b'.repeat(500)");
+    JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + 3000000);
+    JSValue replaced = js_string_replace(ctx, lk_decode(text), 2, vc((JSValue[]){ lk_decode(rx), lk_decode(long_by) }), 0);
+    JS_SetMemoryLimit(rt, 0);
+    CHECK(JS_IsException(replaced) && ctx->legacy_start < 10000);
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    CHECK(JS_VALUE_GET_INT(JS_VALUE_GET_OBJ(lk_decode(rx))->prop[0].u.value) == 0);
+}
+
+static LkValue from(JSContext *realm, const char *source)
+{
+    return lk_own(ctx, JS_Eval(realm, source, strlen(source), "other.js", JS_EVAL_TYPE_GLOBAL));
+}
+
+/// A function of the engine that belongs to another realm notes its matches there.
+static void replace_knows_the_realm_of_a_function(void)
+{
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    CHECK(replaces_plainly("'aXb'", "/X/g", "'-'"));
+    give("There", from(other, "RegExp"));
+    CHECK(holds("var mine = RegExp.prototype.exec; /first/.exec('first'); RegExp.prototype.exec = There.prototype.exec; 'aXb'.replace(/X/g, '-') === 'a-b' && RegExp.lastMatch === 'first' && There.lastMatch === 'X'"));
+    CHECK(!replaces_plainly("'aXb'", "/X/g", "'-'"));
+    CHECK(holds("RegExp.prototype.exec = mine; mine = RegExp.prototype[Symbol.replace]; RegExp.prototype[Symbol.replace] = There.prototype[Symbol.replace]; 'aXb'.replace(/X/g, '-') === 'a-b'"));
+    CHECK(!replaces_plainly("'aXb'", "/X/g", "'-'"));
+    CHECK(holds("RegExp.prototype[Symbol.replace] = mine; mine = Object.getOwnPropertyDescriptor(RegExp.prototype, 'flags'); Object.defineProperty(RegExp.prototype, 'flags', Object.getOwnPropertyDescriptor(There.prototype, 'flags')); 'aXb'.replace(/X/g, '-') === 'a-b'"));
+    CHECK(!replaces_plainly("'aXb'", "/X/g", "'-'"));
+    CHECK(holds("Object.defineProperty(RegExp.prototype, 'flags', mine); true"));
+    CHECK(replaces_plainly("'aXb'", "/X/g", "'-'") && !replaces_plainly("'aXb'", "new There('X', 'g')", "'-'"));
+    js("delete globalThis.mine; delete globalThis.There");
+    lk_context_destroy(other);
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -748,4 +889,8 @@ RUN_TESTS({ "prepare", prepare },
     { "instanceof follows a long chain of bound functions", instanceof_follows_a_long_chain_of_bound_functions },
     { "a string gives its characters to a copy of properties", a_string_gives_its_characters_to_a_copy_of_properties },
     { "a sort writes back what it has read", a_sort_writes_back_what_it_has_read },
-    { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there })
+    { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there },
+    { "replace leaves out only what nobody sees", replace_leaves_out_only_what_nobody_sees },
+    { "replace runs an expression once", replace_runs_an_expression_once },
+    { "replace can be stopped between matches", replace_can_be_stopped_between_matches },
+    { "replace knows the realm of a function", replace_knows_the_realm_of_a_function })
