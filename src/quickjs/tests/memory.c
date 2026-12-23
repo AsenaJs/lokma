@@ -10,7 +10,7 @@ _Static_assert(!JS_ARENA_LARGE_BLOCKS_ONLY, "this unit asks for the small blocks
 
 static JSBlockCache *cache_of(size_t size)
 {
-    return &rt->arena_state.cache[arena_get_size_index(((size + 7) & ~(size_t)7) + sizeof(JSMallocBlockHeader))];
+    return &rt->arena_state.cache[arena_size_indexes[(size + sizeof(JSMallocBlockHeader) + 7) / 8]];
 }
 
 static void *freed_block(size_t size)
@@ -74,6 +74,15 @@ static void a_block_that_grows_takes_a_freed_one(void)
     CHECK(js_realloc_rt(rt, large, 0) == NULL);
 }
 
+/// Every size gets the smallest block that is large enough.
+static void a_size_has_its_block(void)
+{
+    for (size_t size = 1; size <= JS_ARENA_MAX_SMALL_SIZE - sizeof(JSMallocBlockHeader); size++) {
+        int index = (int)(cache_of(size) - rt->arena_state.cache);
+        CHECK(arena_block_sizes[index] >= size + sizeof(JSMallocBlockHeader) && (index == 0 || arena_block_sizes[index - 1] < size + sizeof(JSMallocBlockHeader)));
+    }
+}
+
 static void a_list_has_an_end(void)
 {
     enum { COUNT = 600 };
@@ -99,6 +108,96 @@ static void a_list_has_an_end(void)
         CHECK(cache->count == 0 && !cache->head);
         CHECK(rt->malloc_state.malloc_count == count && rt->malloc_state.malloc_size == used);
     }
+}
+
+static int bits_of(const JSArena *arena)
+{
+    int bits = 0;
+    for (int i = 0; i < arena->n_blocks; i++)
+        bits += arena->free_bits[i / 64] >> i % 64 & 1;
+    return bits;
+}
+
+/// What the head of every arena says about its blocks, and whether it stands in the right lists.
+static bool arenas_are_right(void)
+{
+    for (int size = 0; size < JS_ARENA_BLOCK_SIZE_COUNT; size++) {
+        struct list_head *el;
+        int with_room = 0, listed = 0;
+        list_for_each(el, &rt->arena_state.arena_list[size]) {
+            JSArena *arena = list_entry(el, JSArena, link);
+            if (arena->block_size_idx != size || arena->n_used_blocks == 0 || bits_of(arena) != arena->n_blocks - arena->n_used_blocks)
+                return false;
+            for (int i = 0; i < arena->n_blocks; i++)
+                if (arena_get_block(arena, i)->u.block_idx != i || arena_get_block(arena, i)->block_size_idx != size)
+                    return false;
+            with_room += arena->n_used_blocks < arena->n_blocks;
+        }
+        list_for_each(el, &rt->arena_state.free_arena_list[size])
+            listed++;
+        if (listed != with_room)
+            return false;
+    }
+    return true;
+}
+
+static int arenas_of(int size)
+{
+    struct list_head *el;
+    int count = 0;
+    list_for_each(el, &rt->arena_state.arena_list[size])
+        count++;
+    return count;
+}
+
+static void an_empty_list_takes_a_batch(void)
+{
+    static const size_t sizes[] = { 8, 16, 48, 72, 104, 248, 504 };
+    for (size_t k = 0; k < countof(sizes); k++) {
+        js_flush_block_caches(rt);
+        JSBlockCache *cache = cache_of(sizes[k]);
+        int size = cache - rt->arena_state.cache;
+        size_t count = rt->malloc_state.malloc_count, used = rt->malloc_state.malloc_size;
+        void *block = js_malloc_rt(rt, sizes[k]);
+        CHECK(block && cache->count < JS_ARENA_BATCH && rt->malloc_state.malloc_count == count + 1);
+        uint32_t held = 0;
+        for (void *next = cache->head; next; next = *(void **)next) {
+            CHECK(next != block && js_malloc_usable_size_rt(rt, next) == js_malloc_usable_size_rt(rt, block));
+            held++;
+        }
+        CHECK(held == cache->count && arenas_are_right());
+        static void *blocks[2000];
+        for (size_t i = 0; i < countof(blocks); i++) {
+            blocks[i] = js_malloc_rt(rt, sizes[k]);
+            memset(blocks[i], (int)i, sizes[k]);
+        }
+        CHECK(arenas_are_right() && arenas_of(size) >= (int)(countof(blocks) / arena_block_counts[size]));
+        for (size_t i = 0; i < countof(blocks); i++)
+            CHECK(is_all(blocks[i], (uint8_t)i, sizes[k]));
+        for (size_t i = 0; i < countof(blocks); i += 2)
+            js_free_rt(rt, blocks[i]);
+        CHECK(arenas_are_right());
+        for (size_t i = 1; i < countof(blocks); i += 2)
+            js_free_rt(rt, blocks[i]);
+        js_free_rt(rt, block);
+        js_flush_block_caches(rt);
+        CHECK(arenas_are_right());
+        CHECK(rt->malloc_state.malloc_count == count && rt->malloc_state.malloc_size == used);
+    }
+}
+
+static void a_batch_respects_the_limit(void)
+{
+    js_flush_block_caches(rt);
+    size_t limit = rt->malloc_state.malloc_limit, count = rt->malloc_state.malloc_count;
+    rt->malloc_state.malloc_limit = rt->malloc_state.malloc_size + 1;
+    CHECK(js_malloc_rt(rt, 72) == NULL && js_mallocz_rt(rt, 200) == NULL);
+    CHECK(cache_of(72)->count == 0 && !cache_of(72)->head && rt->malloc_state.malloc_count == count);
+    rt->malloc_state.malloc_limit = limit;
+    void *block = js_malloc_rt(rt, 72);
+    CHECK(block);
+    js_free_rt(rt, block);
+    CHECK(arenas_are_right());
 }
 
 static int freed_count;
@@ -136,6 +235,9 @@ static void scripts_that_grow_and_shrink(void)
 RUN_TESTS(
     { "zeroed memory comes from the list of freed blocks", zeroed_memory_comes_from_the_list },
     { "a block that grows takes a freed one and becomes one", a_block_that_grows_takes_a_freed_one },
+    { "a size has its block", a_size_has_its_block },
     { "a list has an end, in bytes and in blocks", a_list_has_an_end },
+    { "an empty list takes a batch", an_empty_list_takes_a_batch },
+    { "a batch respects the limit", a_batch_respects_the_limit },
     { "the free hook hears of a block that moves", the_free_hook_hears_of_a_block_that_moves },
     { "scripts that grow and shrink", scripts_that_grow_and_shrink })

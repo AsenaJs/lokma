@@ -291,7 +291,6 @@ typedef struct JSMallocState {
 typedef struct JSMallocBlockHeader {
     union {
         uint16_t block_idx;   /* JS_ARENA_FREE_NIL => large or zero-size block */
-        uint16_t free_next;   /* next free block index while on a free list */
     } u;
     uint8_t  block_size_idx;
     uint8_t  gc_obj_type : 4; /* JSGCObjectTypeEnum for GC objects */
@@ -302,14 +301,15 @@ typedef struct JSMallocBlockHeader {
     _Alignas(JS_ARENA_ALIGN) uint8_t user_data[];
 } JSMallocBlockHeader;
 
+/// The blocks come behind the bitmap (arena_blocks_at). The bit of a block is set while it is neither in use nor in a JSBlockCache,
+/// so `n_used_blocks` is the number of those that are not set. A block keeps its number for as long as the arena lives.
 typedef struct JSArena {
     struct list_head free_link;   /* in free_arena_list[idx] while not full */
     struct list_head link;        /* in arena_list[idx] for the whole lifetime */
     uint8_t  block_size_idx;
     uint16_t n_used_blocks;
     uint16_t n_blocks;
-    uint16_t first_free_block;    /* JS_ARENA_FREE_NIL if none */
-    _Alignas(JS_ARENA_ALIGN) uint8_t blocks[];
+    uint64_t free_bits[];
 } JSArena;
 
 /// Blocks that were freed a moment ago, the last one first. To their arena they are still in use.
@@ -1965,25 +1965,29 @@ static size_t js_malloc_usable_size_unknown(const void *ptr)
 }
 
 /* max overhead for size >= 64: 12.5% */
-static const uint16_t arena_block_sizes[JS_ARENA_BLOCK_SIZE_COUNT] = {
-    16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128,
-    144, 160, 176, 192, 208, 224, 240, 256,
-    288, 320, 352, 384, 416, 448, 480, 512,
-};
+#define ARENA_BLOCK_SIZES(X) \
+    X(16) X(24) X(32) X(40) X(48) X(56) X(64) X(72) X(80) X(88) X(96) X(104) X(112) X(120) X(128) \
+    X(144) X(160) X(176) X(192) X(208) X(224) X(240) X(256) \
+    X(288) X(320) X(352) X(384) X(416) X(448) X(480) X(512)
 
-static int arena_get_size_index(size_t size)
-{
-    if (size <= 16)
-        return 0;
-    else if (size <= 128)
-        return (size + 7) / 8 - 2;
-    else if (size <= 256)
-        return (size + 15) / 16 + 6;
-    else if (size <= 512)
-        return (size + 31) / 32 + 14;
-    else
-        return JS_ARENA_BLOCK_SIZE_COUNT;
-}
+#define ARENA_ROOM(words, size) ((JS_ARENA_SIZE - sizeof(JSArena) - (words) * sizeof(uint64_t)) / (size))
+#define ARENA_WORDS(size) (ARENA_ROOM(1, size) <= 64 ? 1 : ARENA_ROOM(2, size) <= 128 ? 2 : ARENA_ROOM(3, size) <= 192 ? 3 : 4)
+#define ARENA_BLOCKS(size) ARENA_ROOM(ARENA_WORDS(size), size)
+
+#define X(size) size,
+static const uint16_t arena_block_sizes[JS_ARENA_BLOCK_SIZE_COUNT] = { ARENA_BLOCK_SIZES(X) };
+#undef X
+
+/// Where the first block of an arena stands, and how many there are, for each size.
+#define X(size) sizeof(JSArena) + ARENA_WORDS(size) * sizeof(uint64_t),
+static const uint8_t arena_blocks_at[JS_ARENA_BLOCK_SIZE_COUNT] = { ARENA_BLOCK_SIZES(X) };
+#undef X
+#define X(size) ARENA_BLOCKS(size),
+static const uint8_t arena_block_counts[JS_ARENA_BLOCK_SIZE_COUNT] = { ARENA_BLOCK_SIZES(X) };
+#undef X
+#define X(size) _Static_assert(ARENA_BLOCKS(size) <= 64 * ARENA_WORDS(size) && ARENA_BLOCKS(size) <= UINT8_MAX, "every block has a bit");
+ARENA_BLOCK_SIZES(X)
+#undef X
 
 static inline JSMallocBlockHeader *arena_zero_block(JSRuntime *rt)
 {
@@ -2002,39 +2006,43 @@ static void js_arena_init(JSRuntime *rt)
     }
 }
 
-static inline void *arena_get_block(JSArena *ar, unsigned int idx,
-                                    unsigned int block_size)
+static inline JSMallocBlockHeader *arena_get_block(JSArena *ar, unsigned int idx)
 {
-    return ar->blocks + (size_t)idx * block_size;
+    return (JSMallocBlockHeader *)((uint8_t *)ar + arena_blocks_at[ar->block_size_idx] + (size_t)idx * arena_block_sizes[ar->block_size_idx]);
 }
 
 static no_inline JSArena *arena_new(JSRuntime *rt, int block_size_idx)
 {
     JSMallocBlockHeader *b;
     JSArena *ar;
-    int n_blocks, block_size, i;
+    int n_blocks = arena_block_counts[block_size_idx], i;
 
-    block_size = arena_block_sizes[block_size_idx];
-    n_blocks = (JS_ARENA_SIZE - sizeof(JSArena)) / block_size;
     ar = rt->mf.js_malloc(rt->malloc_state.opaque,
-                          sizeof(JSArena) + (size_t)n_blocks * block_size);
+                          arena_blocks_at[block_size_idx] + (size_t)n_blocks * arena_block_sizes[block_size_idx]);
     if (!ar)
         return NULL;
     ar->block_size_idx = block_size_idx;
     ar->n_blocks = n_blocks;
     ar->n_used_blocks = 0;
-    ar->first_free_block = 0;
-    for (i = 0; i < n_blocks - 1; i++) {
-        b = arena_get_block(ar, i, block_size);
-        b->u.free_next = i + 1;
+    for (i = 0; i < n_blocks; i += 64)
+        ar->free_bits[i / 64] = n_blocks - i >= 64 ? UINT64_MAX : ((uint64_t)1 << (n_blocks - i)) - 1;
+    for (i = 0; i < n_blocks; i++) {
+        b = arena_get_block(ar, i);
+        b->u.block_idx = i;
         b->block_size_idx = block_size_idx;
     }
-    b = arena_get_block(ar, n_blocks - 1, block_size);
-    b->u.free_next = JS_ARENA_FREE_NIL;
-    b->block_size_idx = block_size_idx;
     list_add(&ar->link, &rt->arena_state.arena_list[block_size_idx]);
     list_add(&ar->free_link, &rt->arena_state.free_arena_list[block_size_idx]);
     return ar;
+}
+
+/// An arena with at least one free block. NULL without memory.
+static inline JSArena *arena_with_room(JSRuntime *rt, int block_size_idx)
+{
+    struct list_head *head = &rt->arena_state.free_arena_list[block_size_idx];
+    if (unlikely(list_empty(head)))
+        return arena_new(rt, block_size_idx);
+    return list_entry(head->next, JSArena, free_link);
 }
 
 static no_inline void *arena_malloc_large(JSRuntime *rt, size_t size)
@@ -2061,42 +2069,28 @@ static no_inline void *arena_calloc_large(JSRuntime *rt, size_t size)
     return b->user_data;
 }
 
+/// A block of its own. The small sizes come from js_malloc_batch().
 static void *js_arena_malloc(JSRuntime *rt, size_t size)
 {
-    size_t total_size;
-
     if (unlikely(size == 0))
         return arena_zero_block(rt)->user_data;
-    total_size = ((size + JS_ARENA_ALIGN - 1) & ~(size_t)(JS_ARENA_ALIGN - 1)) +
-        sizeof(JSMallocBlockHeader);
-    if (!JS_ARENA_LARGE_BLOCKS_ONLY && total_size <= JS_ARENA_MAX_SMALL_SIZE) {
-        int block_size_idx;
-        unsigned int block_idx, block_size;
-        JSMallocBlockHeader *b;
-        JSArena *ar;
-        struct list_head *el, *head;
+    return arena_malloc_large(rt, size);
+}
 
-        block_size_idx = arena_get_size_index(total_size);
-        block_size = arena_block_sizes[block_size_idx];
-        head = &rt->arena_state.free_arena_list[block_size_idx];
-        el = head->next;
-        if (unlikely(el == head)) {
-            ar = arena_new(rt, block_size_idx);
-            if (!ar)
-                return NULL;
-        } else {
-            ar = list_entry(el, JSArena, free_link);
-        }
-        block_idx = ar->first_free_block;
-        b = arena_get_block(ar, block_idx, block_size);
-        ar->first_free_block = b->u.free_next;
-        b->u.block_idx = block_idx;
-        ar->n_used_blocks++;
-        if (unlikely(ar->n_used_blocks == ar->n_blocks))
-            list_del(&ar->free_link);
-        return b->user_data;
-    } else {
-        return arena_malloc_large(rt, size);
+static inline void arena_give_back(JSRuntime *rt, JSMallocBlockHeader *b)
+{
+    unsigned int block_idx = b->u.block_idx, block_size_idx = b->block_size_idx, used;
+    JSArena *ar = (JSArena *)((uint8_t *)b - (size_t)arena_block_sizes[block_size_idx] * block_idx - arena_blocks_at[block_size_idx]);
+
+    assert(!(ar->free_bits[block_idx / 64] >> block_idx % 64 & 1));
+    ar->free_bits[block_idx / 64] |= (uint64_t)1 << block_idx % 64;
+    used = ar->n_used_blocks--;
+    if (unlikely(used == ar->n_blocks))
+        list_add(&ar->free_link, &rt->arena_state.free_arena_list[block_size_idx]);
+    if (unlikely(used == 1)) {
+        list_del(&ar->link);
+        list_del(&ar->free_link);
+        rt->mf.js_free(rt->malloc_state.opaque, ar);
     }
 }
 
@@ -2115,23 +2109,7 @@ static void js_arena_free(JSRuntime *rt, void *ptr)
             rt->mf.js_free(rt->malloc_state.opaque, b);
         }
     } else {
-        unsigned int block_idx = b->u.block_idx;
-        unsigned int block_size_idx = b->block_size_idx;
-        unsigned int block_size = arena_block_sizes[block_size_idx];
-        JSArena *ar = (JSArena *)((uint8_t *)b -
-                                  (size_t)block_size * block_idx -
-                                  sizeof(JSArena));
-        b->u.free_next = ar->first_free_block;
-        ar->first_free_block = block_idx;
-        if (unlikely(ar->n_used_blocks == ar->n_blocks))
-            list_add(&ar->free_link,
-                     &rt->arena_state.free_arena_list[block_size_idx]);
-        ar->n_used_blocks--;
-        if (unlikely(ar->n_used_blocks == 0)) {
-            list_del(&ar->link);
-            list_del(&ar->free_link);
-            rt->mf.js_free(rt->malloc_state.opaque, ar);
-        }
+        arena_give_back(rt, b);
     }
 }
 
@@ -2175,17 +2153,7 @@ static void *js_arena_realloc(JSRuntime *rt, void *ptr, size_t size)
 
 static void *js_arena_calloc(JSRuntime *rt, size_t count, size_t size)
 {
-    size_t n = count * size; /* overflow already checked by js_calloc_rt */
-    size_t total_size = ((n + JS_ARENA_ALIGN - 1) & ~(size_t)(JS_ARENA_ALIGN - 1)) +
-        sizeof(JSMallocBlockHeader);
-    if (!JS_ARENA_LARGE_BLOCKS_ONLY && total_size <= JS_ARENA_MAX_SMALL_SIZE) {
-        // arena memory is reused, zero it
-        void *ptr = js_arena_malloc(rt, n);
-        if (unlikely(!ptr))
-            return NULL;
-        return memset(ptr, 0, n);
-    }
-    return arena_calloc_large(rt, n);
+    return arena_calloc_large(rt, count * size); /* overflow already checked by js_calloc_rt */
 }
 
 // normally a no-op, empty arenas are freed eagerly
@@ -2269,6 +2237,46 @@ static no_inline void *js_malloc_slow(JSRuntime *rt, size_t size)
     return ptr;
 }
 
+#define JS_ARENA_BATCH 16
+
+/// A block for a size whose list is empty, and up to 15 more into the list. Nothing is read from a block that nobody has used for long.
+static no_inline void *js_malloc_batch(JSRuntime *rt, int block_size_idx)
+{
+    JSMallocState *s = &rt->malloc_state;
+    JSBlockCache *cache = &rt->arena_state.cache[block_size_idx];
+    size_t block_size = arena_block_sizes[block_size_idx], size = block_size - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
+    void *ptr, *head = NULL;
+    uint8_t *blocks;
+    uint64_t bits, *word;
+    JSArena *ar;
+    int left;
+
+    assert(!cache->head && cache->count == 0);
+    if (unlikely(s->malloc_size + size > s->malloc_limit - 1))
+        return NULL;
+    ar = arena_with_room(rt, block_size_idx);
+    if (unlikely(!ar))
+        return NULL;
+    left = min_int(JS_ARENA_BATCH, ar->n_blocks - ar->n_used_blocks);
+    ar->n_used_blocks += left;
+    if (unlikely(ar->n_used_blocks == ar->n_blocks))
+        list_del(&ar->free_link);
+    cache->count = left - 1;
+    blocks = arena_get_block(ar, 0)->user_data;
+    for (word = ar->free_bits; left > 0; word++, blocks += 64 * block_size) {
+        for (bits = *word; bits && left > 0; bits &= bits - 1, left--) {
+            ptr = blocks + ctz64(bits) * block_size;
+            *(void **)ptr = head;
+            head = ptr;
+        }
+        *word = bits;
+    }
+    cache->head = *(void **)head;
+    s->malloc_count++;
+    s->malloc_size += size;
+    return head;
+}
+
 void *js_malloc_rt(JSRuntime *rt, size_t size)
 {
     size_t steps = (size + sizeof(JSMallocBlockHeader) + 7) / 8;
@@ -2284,6 +2292,8 @@ void *js_malloc_rt(JSRuntime *rt, size_t size)
             rt->malloc_state.malloc_size += arena_block_sizes[index] - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
             return ptr;
         }
+        if (likely(size != 0))
+            return js_malloc_batch(rt, index);
     }
     return js_malloc_slow(rt, size);
 }
@@ -2301,6 +2311,15 @@ static no_inline void js_free_slow(JSRuntime *rt, void *ptr)
     s->malloc_count--;
     s->malloc_size -= free_size;
     js_arena_free(rt, ptr);
+}
+
+static no_inline void js_free_to_arena(JSRuntime *rt, void *ptr)
+{
+    JSMallocBlockHeader *b = container_of(ptr, JSMallocBlockHeader, user_data);
+
+    rt->malloc_state.malloc_count--;
+    rt->malloc_state.malloc_size -= arena_block_sizes[b->block_size_idx] - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
+    arena_give_back(rt, b);
 }
 
 void js_free_rt(JSRuntime *rt, void *ptr)
@@ -2324,6 +2343,8 @@ void js_free_rt(JSRuntime *rt, void *ptr)
             rt->malloc_state.malloc_size -= arena_block_sizes[index] - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
             return;
         }
+        js_free_to_arena(rt, ptr);
+        return;
     }
     js_free_slow(rt, ptr);
 }
