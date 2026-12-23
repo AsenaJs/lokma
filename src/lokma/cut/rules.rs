@@ -3,6 +3,7 @@
 
 use crate::compact::TEXT_IN_ROW;
 use crate::tables::Stream;
+use crate::words::Parts;
 use crate::{Error, Tables};
 
 /// The bits of a section, as `SectionFlag` in `scripts/build/lokma/cut-rules.ts` has them.
@@ -573,8 +574,13 @@ impl Rules {
         };
         let mut used: Vec<&[u8]> = words.into_iter().collect();
         used.sort_unstable();
+        let parts = Parts::of(&used);
         for (number, word) in self.words.iter().enumerate() {
-            if used.binary_search(&&word[..]).is_ok() {
+            let is_made = || {
+                word.strip_prefix(b"w:")
+                    .is_some_and(|name| parts.can_make(name))
+            };
+            if used.binary_search(&&word[..]).is_ok() || is_made() {
                 marker.learn(number, None);
             }
         }
@@ -747,7 +753,7 @@ pub(crate) mod tests {
             "x:read",
             "x:write",
             "x:node:fs:*",
-            "w:use",
+            "w:useBoth",
         ] {
             out.text(word);
         }
@@ -816,6 +822,18 @@ pub(crate) mod tests {
         assert_eq!(kept(&[]).0, [0, 4, 5, 6, 7]);
         assert_eq!(kept(&["g:fetch"]).0, [0, 1, 4, 5, 6, 7]);
         assert_eq!(kept(&["g:unknown"]).0, [0, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn the_name_of_a_member_can_be_put_together() {
+        let with = kept(&["w:useBoth"]);
+        assert!(!with.1.is_empty());
+        for parts in [&["w:useB*"][..], &["w:use*", "w:*Both"]] {
+            assert_eq!(kept(parts), with, "{parts:?}");
+        }
+        for parts in [&["w:use*"][..], &["w:*Both"], &["x:useB*"]] {
+            assert!(kept(parts).1.is_empty(), "{parts:?}");
+        }
     }
 
     #[test]
