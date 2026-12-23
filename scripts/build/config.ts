@@ -1555,7 +1555,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     lto,
     jit,
     trimmable:
-      (partial.trimmable ?? false) &&
+      (partial.trimmable ?? (engine === "quickjs" && rustLto)) &&
       release &&
       !asan &&
       !valgrind &&

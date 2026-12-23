@@ -74,6 +74,8 @@ export interface Arguments {
   demangler: string | undefined;
   /** The minimum sizes in `src/trim/features` were measured with JavaScriptCore. */
   withoutMinimums?: true | undefined;
+  /** Nothing says which parts of the runtime a built-in module uses, so no guard is checked for a user. */
+  withoutDeclaredUses?: true | undefined;
   command: string[];
 }
 
@@ -84,9 +86,10 @@ export const builtinModulesHeaderBytes = 48;
 
 const usage =
   "usage: link.ts <work directory> <features.json> <builtin-uses.json> " +
-  "[--demangler=<llvm-cxxfilt>] [--without-minimums] -- <link command>";
+  "[--demangler=<llvm-cxxfilt>] [--without-minimums] [--without-declared-uses] -- <link command>";
 const demanglerOption = "--demangler=";
 const withoutMinimumsOption = "--without-minimums";
+const withoutDeclaredUsesOption = "--without-declared-uses";
 const responseFileArgument = /^((?:\/clang:)?-Wl,)?@(.*)$/;
 const rangeCountMargin = 1.25;
 const maxListedOutputs = 8;
@@ -121,9 +124,11 @@ export function parseArguments(argv: string[]): Arguments {
   const positional: string[] = [];
   let demangler: string | undefined;
   let withoutMinimums: true | undefined;
+  let withoutDeclaredUses: true | undefined;
   for (const word of argv.slice(2, separator)) {
     if (!word.startsWith("--")) positional.push(word);
     else if (word === withoutMinimumsOption) withoutMinimums = true;
+    else if (word === withoutDeclaredUsesOption) withoutDeclaredUses = true;
     else if (word.startsWith(demanglerOption) && word.length > demanglerOption.length) {
       demangler = word.slice(demanglerOption.length);
     } else throw new BuildError(`unknown option ${word}\n${usage}`);
@@ -131,7 +136,7 @@ export function parseArguments(argv: string[]): Arguments {
   const command = argv.slice(separator + 1);
   if (positional.length !== 3 || command.length === 0) throw new BuildError(usage);
   const [work, featuresPath, builtinUsesPath] = positional as [string, string, string];
-  return { work, featuresPath, builtinUsesPath, demangler, withoutMinimums, command };
+  return { work, featuresPath, builtinUsesPath, demangler, withoutMinimums, withoutDeclaredUses, command };
 }
 
 interface ResponseFileLine {
@@ -262,6 +267,7 @@ export interface LinkSession {
   model: FeatureModel;
   uses: BuiltinUses;
   demangler: string | undefined;
+  withoutDeclaredUses?: true | undefined;
   reviewDirectory: string;
   stopwatch: Stopwatch;
 }
@@ -340,7 +346,7 @@ function analyze(link: Link, session: LinkSession): Analysis {
     entryPoints: entries.entryPoints,
     partition: byFeatures,
   };
-  ensureNoFailures(checkDeclaredUses(declared), partitionedByFeatures);
+  if (!session.withoutDeclaredUses) ensureNoFailures(checkDeclaredUses(declared), partitionedByFeatures);
   const functions = findBuiltinFunctions(tables, recorded.entryPoints.filter(isOfFunction), entries.entryPoints);
   const result = cutFunctions(byFeatures, input, functions);
   stopwatch.lap("partition");
@@ -731,6 +737,7 @@ function main(): void {
       model,
       uses,
       demangler,
+      withoutDeclaredUses: arguments_.withoutDeclaredUses,
       reviewDirectory,
       stopwatch,
     };

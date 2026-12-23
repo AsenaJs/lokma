@@ -226,7 +226,7 @@ export function registerCompileRules(n: Graph, cfg: Config): void {
   });
   if (cfg.trimmable) {
     assert(cfg.cxxfilt !== undefined, "a trimmable link needs llvm-cxxfilt");
-    const trimmableLinkCommand = `${cfg.jsRuntime} ${q(trimScript(cfg, "link.ts"))} $out.trim-work ${q(removableFeaturesJson(cfg))} ${q(builtinUsesJson(cfg))} ${q(`--demangler=${cfg.cxxfilt}`)}${cfg.engine === "quickjs" ? " --without-minimums" : ""} -- ${linkCommand}`;
+    const trimmableLinkCommand = `${cfg.jsRuntime} ${q(trimScript(cfg, "link.ts"))} $out.trim-work ${q(removableFeaturesJson(cfg))} ${q(builtinUsesJson(cfg))} ${q(`--demangler=${cfg.cxxfilt}`)}${cfg.engine === "quickjs" ? " --without-minimums --without-declared-uses" : ""} -- ${linkCommand}`;
     n.rule("link_trimmable", {
       command: trimmableLinkCommand,
       description: "link $out (trimmable)",
