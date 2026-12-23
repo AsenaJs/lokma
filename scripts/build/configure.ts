@@ -172,10 +172,16 @@ function ccacheEnv(cfg: Config): Record<string, string> {
 
 /** Expand profile → PartialConfig. Overrides win. */
 function partialOf(input: ConfigureInput): PartialConfig {
-  const partial = { ...getProfile(input.profile), ...input.overrides };
-  const releaseOfQuickjs = input.profile === "release" && (partial.engine ?? "quickjs") === "quickjs";
-  if (releaseOfQuickjs && partial.rustLto !== false) partial.trimmable ??= true;
-  return partial;
+  return { ...getProfile(input.profile), ...input.overrides };
+}
+
+/**
+ * Whether a build that does not say so links a runtime that `--trim` can work on: the release profile with quickjs-ng.
+ * A partial LLVM install without the demangler of that link gets the plain link.
+ */
+function isTrimmableByDefault(profile: string, partial: PartialConfig, toolchain: Toolchain): boolean {
+  const releaseOfQuickjs = profile === "release" && (partial.engine ?? "quickjs") === "quickjs";
+  return releaseOfQuickjs && partial.rustLto !== false && toolchain.cxxfilt !== undefined;
 }
 
 /** The mode an input asks for. `codegen` is configured by configureCodegen(), `full` by configure(). */
@@ -191,7 +197,8 @@ export function modeOf(input: ConfigureInput): Mode {
 export function configOf(input: ConfigureInput): { cfg: Config; toolchain: Toolchain } {
   const partial = partialOf(input);
   const toolchain = resolveToolchain(partial.os, partial.packageManager);
-  return { cfg: resolveConfig(partial, toolchain), toolchain };
+  const trimmable = partial.trimmable ?? isTrimmableByDefault(input.profile, partial, toolchain);
+  return { cfg: resolveConfig({ ...partial, trimmable }, toolchain), toolchain };
 }
 
 /** configOf() for `mode: "codegen"`: looks for the JavaScript tools only. */
