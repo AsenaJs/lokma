@@ -5,13 +5,24 @@
 <h1 align="center">Lokma</h1>
 
 <p align="center">
-  <b>Bun without WebKit.</b><br>
-  Very small, single-file executables from JavaScript and TypeScript projects.
+  <b>A much smaller Bun, for the places where every megabyte counts.</b><br>
+  Bun without WebKit: very small, single-file executables from JavaScript and TypeScript projects.
 </p>
 
 _Lokma_ is Turkish for a bite, and for the little ball of fried dough above.
 
 > **Status, 23 December 2026: in development, no release yet.** The runtime is on the new engine: 93 % of the 165,305 cases of Bun's test suite pass, and 98 % of those that the stock Bun passes on the same machine. Applications written with [AsenaJS](https://github.com/AsenaJs) run, also as one file. Making that file small has begun.
+
+## Why Lokma
+
+**Lokma does not want to replace Bun.** Where memory and disk space are plentiful, [Bun](https://bun.com) is the better choice: its engine is much faster.
+
+But there are places where resources are worth more than speed: a small server that many programs share, a container that is moved and started again and again, a command-line tool that people download. We want to use Bun there as well. That is why we make a much smaller one.
+
+Two rules follow from this:
+
+- **As close to Bun as possible.** What Bun does, Lokma does too, and the same program should do the same on both.
+- **Only the engine sets limits.** What quickjs-ng, the engine inside Lokma, cannot do is left out, `WebAssembly` for example. [That list](#what-it-will-not-have) is short. Everything else that is still missing is open work.
 
 ## The goal
 
@@ -26,9 +37,11 @@ Bun can already make such a file, but it carries WebKit's JavaScript engine: in 
 
 All sizes but the goals are measured, on Linux x64, those of Bun with Bun 1.5.0. The engine was measured on its own at `-O2`. `--sealed` is a promise: the program neither loads code from disk nor builds code from text. In return the parts that it does not reach stay out.
 
+Memory counts as much as the file. The AsenaJS server of [our benchmark](https://github.com/AsenaJs/benchmark) takes 36 to 48 MiB under load on Lokma and 74 to 98 MiB on Bun. The price is speed: it answers 84 % as many requests a second as on Bun with plain text, and 12 % where an ORM runs a lot of JavaScript for each of them. Measured on 23 December 2026, one server on one logical processor, Lokma still without its JIT.
+
 ## What it will have
 
-Everything that the engine does not prevent.
+Everything that Bun has and the engine does not prevent.
 
 |                       |                                                                                                                                               | Today                                                                                     |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
@@ -40,6 +53,7 @@ Everything that the engine does not prevent.
 | **Web APIs**          | `Request`, `Response`, `URL`, streams, WebCrypto, `structuredClone`                                                                           | Run                                                                                       |
 | **Tools**             | Package manager, test runner, bundler, linter, formatter, type checker                                                                        | Run. Linter, formatter and type checker need a build with `--code-tools=on`               |
 | **Small executables** | The program as bytecode, together with only those parts of the runtime that it uses                                                           | The program is bytecode, and `--sealed` cuts what it does not use. Smaller parts are next |
+| **A JIT**             | Functions that run often become machine code while the program runs. On by default, about 94 KB in each program                               | Written for Linux x64. Comes in when Bun's tests pass with it as well as without it       |
 | **Native addons**     | N-API, `bun:ffi`                                                                                                                              | N-API and `bun:ffi` run, V8's C++ API is open                                             |
 | **`Intl`**            | Dates, numbers and sorting for every language                                                                                                 | English is in, the tables of other languages are open                                     |
 
@@ -47,14 +61,14 @@ Everything that the engine does not prevent.
 
 These limits come from the engine. They are the known facts of the project: accepted, and not bugs.
 
-|                            |                                                                                                                                                                                                                                                                                                          |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **A JIT**                  | Code is interpreted. Work for the processor takes longer than in Bun: about 2 times as long for sorting, up to 70 times for tight loops over typed arrays, in our measurements. A program that mostly waits for network and disk does little of this work. A JIT may be tried once everything else works |
-| **Machine code**           | The ahead-of-time compiler of Bun belongs to its engine. Lokma uses bytecode                                                                                                                                                                                                                             |
-| **`WebAssembly`**          | The engine has none                                                                                                                                                                                                                                                                                      |
-| **Step-by-step debugging** | No `--inspect` and no breakpoints. CPU profiles and memory numbers will be there                                                                                                                                                                                                                         |
-| **Very large data**        | A `Buffer` or `ArrayBuffer` holds at most 2^31 − 1 bytes, one less than 2 GiB (`RangeError: invalid array buffer length`), a string at most 2^30 − 1 characters (`string too long`)                                                                                                                      |
-| **Tail calls**             | Very deep tail recursion fills the stack                                                                                                                                                                                                                                                                 |
+|                              |                                                                                                                                                                                                                                                                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`WebAssembly`**            | The engine has none, so there is nothing to connect                                                                                                                                                                                                                                                                 |
+| **Bun's peak speed**         | Bun's engine compiles hot code in several stages, the JIT of Lokma has one. Work for the processor takes longer than in Bun: about 2 times as long for sorting, 40 times and more for tight loops over typed arrays, in our measurements. A program that mostly waits for network and disk does little of this work |
+| **Machine code in the file** | Bun's ahead-of-time compiler is part of its engine. `compile` works in Lokma too, but it puts bytecode into the file, which is much smaller. The JIT makes the machine code while the program runs                                                                                                                  |
+| **Step-by-step debugging**   | No `--inspect` and no breakpoints. CPU profiles and heap snapshots work                                                                                                                                                                                                                                             |
+| **Very large data**          | A `Buffer` or `ArrayBuffer` holds at most 2^31 − 1 bytes, one less than 2 GiB, a string at most 2^30 − 1 characters. Anything larger throws a `RangeError`                                                                                                                                                          |
+| **Tail calls**               | Very deep tail recursion fills the stack                                                                                                                                                                                                                                                                            |
 
 If you need one of these, use [Bun](https://bun.com).
 
