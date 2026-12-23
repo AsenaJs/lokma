@@ -445,6 +445,13 @@ impl Rules {
         Some(&self.names[index].1)
     }
 
+    /// Whether a section releases a value. A cut leaves something in its place that does nothing.
+    pub fn is_release(&self, section: usize) -> bool {
+        self.flags
+            .get(section)
+            .is_some_and(|flags| flags & flag::RELEASE != 0)
+    }
+
     /// The references and edges of the rules, turned around.
     pub fn backwards(&self, tables: &Tables) -> Backwards {
         let mut pairs = Vec::new();
@@ -505,14 +512,6 @@ impl Rules {
             let row = tables.sections[builtin.table].address + self.row_of(tables, builtin) as u64;
             (row + TEXT_IN_ROW as u64 == address).then_some((builtin.node, &builtin.name[..]))
         })
-    }
-
-    /// Whether a section stands in the table of functions that built-in modules load by number (`$lazy(3)`).
-    pub fn is_native(&self, tables: &Tables, natives: usize, section: usize) -> bool {
-        tables
-            .references_of(natives)
-            .iter()
-            .any(|reference| reference.target as usize == section)
     }
 
     /// Follows the rules from what every program has and from the words that this one uses.
@@ -797,6 +796,20 @@ mod tests {
         assert_eq!(rules.name_of(2), None);
         let kept = rules.keep(&tables, [&b"g:fetch"[..], b"i:fs"]);
         assert!(kept.lives[14] && !kept.lives[13]);
+    }
+
+    #[test]
+    fn what_is_left_out_misses_the_first_word_on_the_way_to_it() {
+        let (tables, bytes) = rules();
+        let rules = Rules::decode(&bytes, 8).unwrap();
+        let backwards = rules.backwards(&tables);
+        let nothing = rules.keep(&tables, []);
+        let missing = |kept, node| rules.missing(&backwards, kept, node);
+        assert_eq!(missing(&nothing, 1), Missing::Words(vec![b"g:fetch"]));
+        assert_eq!(missing(&nothing, 2), Missing::Words(vec![b"g:fetch"]));
+        assert_eq!(missing(&nothing, 3), Missing::Reference);
+        let fetch = rules.keep(&tables, [&b"g:fetch"[..]]);
+        assert_eq!(missing(&fetch, 2), Missing::Guard(vec![b"x:read"]));
     }
 
     #[test]

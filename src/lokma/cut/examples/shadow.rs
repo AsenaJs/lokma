@@ -4,13 +4,16 @@
 //! may be folders: then every file in the first gives one in the second, and the runtime is read once.
 //!
 //! `shadow table <runtime> <symbols> <words folder> <reports folder> [<baseline folder>]`: one line for each call from
-//! code that stays to a function that would be gone, with what it misses, in how many programs, and the first of them.
+//! code that stays to a function that would be gone, with what it misses, whose JavaScript ran at the time (the program,
+//! a built-in module, or none), in how many programs, and the first of them.
 //! A report has the name of its words. `<symbols>` is what `nm -C` prints for the runtime before its symbols were taken
 //! out. Calls that a report of `<baseline folder>` has too are left out: they belong to the test runner.
 //!
+//! `not released` in front of what is missing: a value would stay in memory, and the program goes on.
+//!
 //! Two sorts of calls are only counted:
 //!
-//! - A built-in module makes a native function while it loads. The whole module does it, one that was cut does not.
+//! - A built-in module asked while it loads. The whole module prepares what a module that was cut has no use for.
 //! - A function that would be gone ends with a jump to another one. The return address is still that of its own caller.
 
 #![allow(
@@ -109,15 +112,72 @@ impl Symbols {
         let after = self.0.partition_point(|(start, _)| *start <= address);
         after.checked_sub(1).map_or("?", |index| &self.0[index].1)
     }
+}
 
-    fn address_of(&self, name: &str) -> u64 {
-        let found = self.0.iter().find(|(_, other)| other == name);
-        found.unwrap_or_else(|| panic!("no symbol {name}")).0
+/// Where the call stands, and what it calls. The first use of a built-in module has no place.
+type Call = (u64, u64);
+
+struct Line<'a> {
+    kind: &'a str,
+    to: u64,
+    from: u64,
+    asker: Asker<'a>,
+}
+
+/// Whose JavaScript ran.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asker<'a> {
+    Nobody,
+    Program,
+    /// A function of a built-in module.
+    Module(&'a str),
+    /// A built-in module while it loads.
+    Load,
+}
+
+impl<'a> Asker<'a> {
+    fn read(text: &'a str) -> Self {
+        match text.split_once('|') {
+            None => Self::Nobody,
+            Some((file, _))
+                if file.starts_with('/') || file.is_empty() || file.starts_with('[') =>
+            {
+                Self::Program
+            }
+            Some((_, "")) => Self::Load,
+            Some(_) => Self::Module(text),
+        }
+    }
+
+    fn name(self) -> &'a str {
+        match self {
+            Self::Nobody => "nobody",
+            Self::Program => "program",
+            Self::Module(name) => name,
+            Self::Load => "load",
+        }
     }
 }
 
-/// A line of a report that counts: where the call stands, and what it calls. A built-in module has no caller.
-type Call = (u64, u64);
+fn lines_of(report: &str) -> impl Iterator<Item = Line<'_>> {
+    report.lines().map(|line| {
+        let mut parts = line.split(' ');
+        let kind = parts.next().unwrap_or("");
+        let mut number = || {
+            parts
+                .next()
+                .and_then(|part| u64::from_str_radix(part, 16).ok())
+                .unwrap_or(0)
+        };
+        let (to, from) = (number(), number());
+        Line {
+            kind,
+            to,
+            from,
+            asker: Asker::read(parts.next().unwrap_or("")),
+        }
+    })
+}
 
 #[derive(Default)]
 struct Counts {
@@ -132,20 +192,6 @@ struct Counts {
     of_baseline: usize,
 }
 
-fn calls_of(report: &str) -> impl Iterator<Item = (&str, u64, u64)> {
-    report.lines().map(|line| {
-        let mut parts = line.split(' ');
-        let kind = parts.next().unwrap_or("");
-        let mut number = || {
-            parts
-                .next()
-                .and_then(|part| u64::from_str_radix(part, 16).ok())
-                .unwrap_or(0)
-        };
-        (kind, number(), number())
-    })
-}
-
 fn print_table(
     runtime: &str,
     symbols: &str,
@@ -156,11 +202,6 @@ fn print_table(
     let (_, tables, rules) = open(runtime);
     let symbols = Symbols::read(symbols);
     let backwards = rules.backwards(&tables);
-    let natives = tables
-        .section_at(symbols.address_of("lk_natives"))
-        .expect("lk_natives");
-    let makes_natives = symbols.address_of("builtins_make");
-    let section_of = |address: u64| tables.section_at(address);
     let refers = |from: usize, to: usize| {
         tables
             .references_of(from)
@@ -170,15 +211,13 @@ fn print_table(
 
     let mut of_baseline: HashSet<Call> = HashSet::new();
     for report in baseline.map(files_in).unwrap_or_default() {
-        of_baseline.extend(
-            calls_of(&read(report))
-                .filter(|call| matches!(call.0, "call" | "builtin"))
-                .map(|(_, to, from)| (from, to)),
-        );
+        let report = read(report);
+        let lines = lines_of(&report).filter(|line| matches!(line.kind, "call" | "builtin"));
+        of_baseline.extend(lines.map(|line| (line.from, line.to)));
     }
 
     let mut counts = Counts::default();
-    let mut rows: BTreeMap<(String, String, String), Vec<String>> = BTreeMap::new();
+    let mut rows: BTreeMap<[String; 4], Vec<String>> = BTreeMap::new();
     for file in files_in(words) {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
         counts.programs += 1;
@@ -196,41 +235,46 @@ fn print_table(
         counts.with_own_children += usize::from(children > 0);
         let mut found = Vec::new();
         let mut before: Vec<(u64, usize)> = Vec::new();
-        for (kind, to, from) in calls_of(&report) {
-            match kind {
-                "unwatched" => *counts.unwatched.entry(to).or_default() += 1,
-                "builtin" if of_baseline.contains(&(from, to)) => counts.of_baseline += 1,
-                "builtin" => found.push((
-                    from,
-                    to,
-                    rules.builtin_at(&tables, to).map(|(node, _)| node),
-                )),
+        for Line {
+            kind,
+            to,
+            from,
+            asker,
+        } in lines_of(&report)
+        {
+            let node = match kind {
+                "unwatched" => {
+                    *counts.unwatched.entry(to).or_default() += 1;
+                    continue;
+                }
+                "builtin" => rules.builtin_at(&tables, to).map(|(node, _)| node),
                 "call" => {
-                    let target = section_of(to).expect("a call to nothing");
+                    let target = tables.section_at(to).expect("a call to nothing");
                     let is_jump = before
                         .iter()
                         .any(|&(caller, gone)| caller == from && refers(gone, target));
                     before.push((from, target));
-                    let is_load = rules.is_native(&tables, natives, target)
-                        && symbols.at(from) == symbols.at(makes_natives);
                     if is_jump {
                         counts.jumps += 1;
-                    } else if is_load {
-                        counts.loads += 1;
-                    } else if of_baseline.contains(&(from, to)) {
-                        counts.of_baseline += 1;
-                    } else {
-                        found.push((from, to, Some(target)));
+                        continue;
                     }
+                    Some(target)
                 }
-                _ => {}
+                _ => continue,
+            };
+            if asker == Asker::Load {
+                counts.loads += 1;
+            } else if of_baseline.contains(&(from, to)) {
+                counts.of_baseline += 1;
+            } else {
+                found.push((from, to, node, asker.name()));
             }
         }
         if found.is_empty() {
             continue;
         }
         let kept = rules.keep(&tables, words.lines().map(str::as_bytes));
-        for (from, to, node) in found {
+        for (from, to, node, asker) in found {
             let missing = node.map_or(Missing::Reference, |node| {
                 rules.missing(&backwards, &kept, node)
             });
@@ -239,21 +283,26 @@ fn print_table(
                 None => symbols.at(to).to_owned(),
             };
             let caller = if from == 0 { "" } else { symbols.at(from) };
-            let programs = rows
-                .entry((describe(&missing), part, caller.to_owned()))
-                .or_default();
+            let harmless = if node.is_some_and(|node| rules.is_release(node)) {
+                "not released, "
+            } else {
+                ""
+            };
+            let row = [
+                format!("{harmless}{}", describe(&missing)),
+                part,
+                caller.to_owned(),
+                asker.to_owned(),
+            ];
+            let programs = rows.entry(row).or_default();
             if programs.last() != Some(&name) {
                 programs.push(name.clone());
             }
         }
     }
-    println!("missing\tpart\tcalled by\tprograms\tfirst");
-    for ((missing, part, caller), programs) in &rows {
-        println!(
-            "{missing}\t{part}\t{caller}\t{}\t{}",
-            programs.len(),
-            programs[0]
-        );
+    println!("missing\tpart\tcalled by\tasked by\tprograms\tfirst");
+    for (row, programs) in &rows {
+        println!("{}\t{}\t{}", row.join("\t"), programs.len(), programs[0]);
     }
     eprintln!(
         "{} programs, {} watched, {} keep everything, {} started {} runtimes that nobody watched",
@@ -264,7 +313,7 @@ fn print_table(
         counts.own_children
     );
     eprintln!(
-        "{} lines in the table. Only counted: {} calls of the test runner, {} natives of a module that loads, {} jumps out of a part that would be gone",
+        "{} lines in the table. Only counted: {} calls of the test runner, {} of a built-in module that loads, {} jumps out of a part that would be gone",
         rows.len(),
         counts.of_baseline,
         counts.loads,

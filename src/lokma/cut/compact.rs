@@ -828,13 +828,13 @@ fn shuffle(items: &mut [usize], seed: u64) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::rules::Stubs;
 
     const BASE: u64 = 0x20_0000;
     const DATA: u64 = 0x20_1000;
-    const CODE: u64 = 0x20_4040;
+    pub(crate) const CODE: u64 = 0x20_4040;
     const WRITABLE: u64 = 0x20_8080;
 
     /// Two sections of data, two of code, and one that can be written:
@@ -843,7 +843,7 @@ mod tests {
     /// - the first function reads the first data and calls the second function, by distance,
     /// - the second function has the address of the first in four bytes, and reads the writable data by distance,
     /// - the writable data has a pointer to eight bytes in front of the second data.
-    fn runtime() -> (Vec<u8>, Tables) {
+    pub(crate) fn runtime() -> (Vec<u8>, Tables) {
         let mut file = vec![0; 0x3000];
         file[..8].copy_from_slice(b"\x7fELF\x02\x01\x01\0");
         let segments = [

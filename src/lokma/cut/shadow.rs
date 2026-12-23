@@ -9,7 +9,7 @@
 //! already ended the program. So the list has every function, and whether it stays.
 //!
 //! Data that would be gone is not watched. Code that stays keeps the data that it refers to, except where the rules take
-//! a section out of that ([`flag::EXPLICIT`]), and those only compare its address.
+//! a section out of that (`EXPLICIT` in `rules.rs`), and those only compare its address.
 //!
 //! The list has numbers of four bytes, the lowest first:
 //!
@@ -25,7 +25,6 @@
 
 use crate::compact::TEXT_IN_ROW;
 use crate::elf::{Image, SectionHeader, u32_at, u64_at};
-use crate::rules::flag;
 use crate::{Error, Kept, Reference, ReferenceKind, Rules, Tables};
 
 const MAGIC: &[u8] = b"LOKMASHD";
@@ -138,4 +137,39 @@ fn target_of(image: &Image<'_>, source: u64, reference: &Reference) -> Result<Op
 
 fn number(value: u64) -> Result<u32, Error> {
     u32::try_from(value).map_err(|_| Error::OutOfReach(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compact::tests::{CODE, runtime};
+    use crate::rules::{Stubs, flag};
+
+    #[test]
+    fn a_function_that_would_be_gone_is_watched_where_references_lead() {
+        let (file, tables) = runtime();
+        let explicit = flag::ROOT | flag::EXPLICIT;
+        let stubs = Stubs {
+            call: 2,
+            throw: 2,
+            nothing: 2,
+            data: 1,
+        };
+        let rules = Rules::of(&[explicit, 0, explicit, 0, flag::ROOT], &[], stubs);
+        let kept = rules.keep(&tables, []);
+        let list = shadow(&file, &tables, &rules, &kept).unwrap();
+        assert!(list.starts_with(b"LOKMASHD"));
+        let numbers: Vec<u32> = (8..list.len())
+            .step_by(4)
+            .map(|at| u32_at(&list, at).unwrap())
+            .collect();
+        let first = CODE as u32;
+        let second = first + 0x20;
+        let head = [VERSION, first, first + 0x40, 2, 2, 0];
+        let sections = [first * 2, second * 2 + 1];
+        assert_eq!(
+            numbers,
+            [&head[..], &sections, &[second, second + 4]].concat()
+        );
+    }
 }

@@ -17,12 +17,16 @@
 /// The report is appended to, with addresses of the runtime in hexadecimal:
 ///
 ///     watched <count>            how many functions, at the start
-///     call <function> <place of the call>
+///     call <function> <place of the call> [<file>|<name>]
 ///     unwatched <function>
-///     builtin <address of the pointer to its text>
+///     builtin <address of the pointer to its text> 0 [<file>|<name>]
 ///     child own|other            the program started another one, which nobody watches
 ///
-/// The environment of the program does not show that any of this is there. x86-64 Linux with glibc only.
+/// With `-DLOKMA_SHADOW_ENGINE='"<header>"'` (`shadow_offsets.c` makes the header) a call has the JavaScript function that
+/// runs at the time: `/app/index.ts|main` for one of the program, `node:fs|readFile` for one of a built-in module.
+///
+/// The library deletes the list when it has read it, and the environment of the program does not show that any of this is
+/// there. x86-64 Linux with glibc only.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -39,7 +43,11 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <ucontext.h>
+#include <sys/uio.h>
 #include <unistd.h>
+#ifdef LOKMA_SHADOW_ENGINE
+#include LOKMA_SHADOW_ENGINE
+#endif
 
 #define EXPORT __attribute__((visibility("default")))
 #define BREAKPOINT 0xCC
@@ -88,11 +96,17 @@ static __thread uint32_t stepped __attribute__((tls_model("initial-exec")));
 
 static SigactionFunction *real_sigaction;
 
-static void report(const char *format, unsigned first, unsigned second)
+static void report(const char *format, unsigned first, unsigned second, const char *asker)
 {
     int before = errno;
-    char line[64];
-    int length = snprintf(line, sizeof(line), format, first, second);
+    char line[512];
+    int length = snprintf(line, sizeof(line), format, first, second, asker);
+    if (length >= (int)sizeof(line)) {
+        length = sizeof(line);
+        line[length - 1] = '\n';
+    } else if (length > 1 && line[length - 2] == ' ') {
+        line[--length - 1] = '\n';
+    }
     int fd = syscall(SYS_openat, AT_FDCWD, report_path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
     if (fd >= 0) {
         syscall(SYS_write, fd, line, (size_t)length);
@@ -100,6 +114,76 @@ static void report(const char *format, unsigned first, unsigned second)
     }
     errno = before;
 }
+
+#ifdef LOKMA_SHADOW_ENGINE
+/// Reads memory of the process at an address that may be none. Gives 0 then.
+static uint64_t look(uint64_t address, size_t size)
+{
+    uint64_t value = 0;
+    struct iovec to = { &value, size };
+    struct iovec from = { (void *)(uintptr_t)address, size };
+    return syscall(SYS_process_vm_readv, own_pid, &to, 1, &from, 1, 0) == (long)size ? value : 0;
+}
+
+static bool is_context(uint64_t address)
+{
+    uint64_t link = address + CONTEXT_LINK;
+    uint64_t next = look(link, 8);
+    return next && look(look(link + 8, 8), 8) == link && look(next + 8, 8) == link;
+}
+
+/// The text of an atom of one byte a character, up to `size`, with nothing in it that ends a word of the report.
+static size_t copy_atom(uint64_t runtime, uint32_t atom, char *out, size_t size)
+{
+    if (!atom || atom >= (uint32_t)look(runtime + RUNTIME_ATOM_COUNT, 4))
+        return 0;
+    uint64_t string = look(look(runtime + RUNTIME_ATOMS, 8) + 8 * (uint64_t)atom, 8);
+    uint32_t length = (uint32_t)look(string, 4);
+    if (!string || length >> 31)
+        return 0;
+    size_t count = length < size ? length : size;
+    struct iovec to = { out, count };
+    struct iovec from = { (void *)(uintptr_t)(string + STRING_TEXT), count };
+    if (syscall(SYS_process_vm_readv, own_pid, &to, 1, &from, 1, 0) != (long)count)
+        return 0;
+    for (size_t i = 0; i < count; i++)
+        if (out[i] <= ' ' || out[i] == '|')
+            out[i] = '_';
+    return count;
+}
+
+/// Nearly every function that JavaScript can reach has the context as its first argument.
+static void find_asker(uint64_t first_argument, char *out, size_t size)
+{
+    static __thread uint64_t context __attribute__((tls_model("initial-exec")));
+    out[0] = 0;
+    if (is_context(first_argument))
+        context = first_argument;
+    if (!context || !is_context(context))
+        return;
+    uint64_t runtime = look(context + CONTEXT_RUNTIME, 8);
+    uint64_t frame = look(runtime + RUNTIME_FRAME, 8);
+    for (int depth = 0; frame && depth < 100; depth++, frame = look(frame + FRAME_BEFORE, 8)) {
+        uint64_t object = look(frame + FRAME_FUNCTION, 8);
+        uint64_t class = look(object + OBJECT_CLASS, 2);
+        if (class != CLASS_FUNCTION && class != CLASS_GENERATOR && class != CLASS_ASYNC && class != CLASS_ASYNC_GENERATOR)
+            continue;
+        uint64_t code = look(object + OBJECT_CODE, 8);
+        size_t length = copy_atom(runtime, (uint32_t)look(code + CODE_FILE, 4), out, size - 100);
+        out[length++] = '|';
+        length += copy_atom(runtime, (uint32_t)look(code + CODE_NAME, 4), out + length, 80);
+        out[length] = 0;
+        return;
+    }
+}
+#else
+static void find_asker(uint64_t first_argument, char *out, size_t size)
+{
+    (void)first_argument;
+    (void)size;
+    out[0] = 0;
+}
+#endif
 
 /// The index of the last number in `list` that is not above `value`, or -1.
 static int64_t last_not_above(const uint32_t *list, uint32_t count, uint32_t value)
@@ -220,10 +304,12 @@ static void on_trap(int number, siginfo_t *info, void *context)
         return;
     uint64_t caller = *(uint64_t *)registers[REG_RSP] - 1;
     if (!is_gone(caller) && is_new_caller(index, caller < UINT32_MAX ? (uint32_t)caller : 1)) {
-        report("call %x %x\n", entry, caller < UINT32_MAX ? (unsigned)caller : 0);
+        char asker[384];
+        find_asker((uint64_t)registers[REG_RDI], asker, sizeof(asker));
+        report("call %x %x %s\n", entry, caller < UINT32_MAX ? (unsigned)caller : 0, asker);
     } else if (atomic_fetch_add_explicit(&quiet_calls[index], 1, memory_order_relaxed) == QUIET_CALLS) {
         write_code(entry, first_bytes[index]);
-        report("unwatched %x\n", entry, 0);
+        report("unwatched %x\n", entry, 0, "");
         return;
     }
     if (!do_first_instruction(registers, entry, first_bytes[index])) {
@@ -243,7 +329,9 @@ static void on_fault(int number, siginfo_t *info, void *context)
     int64_t index = last_not_above(hidden_at, head->builtin_count, (uint32_t)(at - hidden));
     size_t size = (builtins[index].length + PAGE) / PAGE * PAGE;
     mprotect(hidden + hidden_at[index], size, PROT_READ);
-    report("builtin %x\n", builtins[index].pointer, 0);
+    char asker[384];
+    find_asker(0, asker, sizeof(asker));
+    report("builtin %x %x %s\n", builtins[index].pointer, 0, asker);
 }
 
 static bool is_ours(int number)
@@ -308,7 +396,7 @@ EXPORT int pthread_sigmask(int how, const sigset_t *set, sigset_t *before)
 static void note_child(const char *path)
 {
     if (head)
-        report(path && !strcmp(path, own_path) ? "child own\n" : "child other\n", 0, 0);
+        report(path && !strcmp(path, own_path) ? "child own\n" : "child other\n", 0, 0, "");
 }
 
 EXPORT int execve(const char *path, char *const arguments[], char *const environment[])
@@ -378,6 +466,7 @@ __attribute__((constructor)) static void start(void)
         fail("the list cannot be read");
     const Head *read = mmap(NULL, status.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
+    unlink(list);
     if (read == MAP_FAILED || (size_t)status.st_size < sizeof(Head) || memcmp(read->magic, "LOKMASHD", 8) || read->version != 1)
         fail("the list is none of this version");
     if (sizeof(Head) + 4 * ((size_t)read->section_count + read->entry_count + 2 * (size_t)read->builtin_count) != (size_t)status.st_size)
@@ -411,5 +500,5 @@ __attribute__((constructor)) static void start(void)
         first_bytes[i] = *entry;
         *entry = BREAKPOINT;
     }
-    report("watched %u\n", head->entry_count, 0);
+    report("watched %u\n", head->entry_count, 0, "");
 }
