@@ -115,8 +115,12 @@ const objectOf: Record<string, string> = {
   vm_console_functions: "p:console.",
   vm_globals: "g:",
   vm_more_globals: "g:",
+  "lk_intl_define.intl": "g:",
   "vm_define_natives.natives": "g:",
 };
+
+const engineFunctionLists =
+  /^(intl_format_(number|bigint|date|string)_functions|lk_temporal_define_date\.temporal_date_functions)$/;
 
 const glue = /(^|\/)lokma(\.c)?\.o$/;
 /** They only ask whether a value has a class. No value has one that nothing makes. */
@@ -138,6 +142,7 @@ const identifiers = /[A-Za-z_$][A-Za-z0-9_$]*/g;
 function shapeOf(label: string, size: number): TableShape | undefined {
   const prefix = objectOf[label];
   if (label === "vm_console_functions") return { kind: "functions", stride: 16, prefix: prefix! };
+  if (engineFunctionLists.test(label)) return { kind: "functions", stride: 32, prefix: "w:" };
   if (prefix !== undefined) return { kind: "properties", stride: 32, prefix };
   if (label === "vm_module_globals") return { kind: "repl", stride: 32, prefix: "" };
   if (/^bindgen_.*_(prototype|constructor|functions|own|properties)$/.test(label) && size % 32 === 0)
