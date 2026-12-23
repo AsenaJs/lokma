@@ -629,13 +629,17 @@ fn printer_of_warnings<'a>(cx: &mut JsScope<'a>) -> bindgen::Result<'a, JsLocal<
             global: *mut JSGlobalObject,
             frame: *mut crate::CallFrame,
         ) -> JSValue;
+        safe fn lk_process_writes_warnings_itself() -> bool;
     }
     if let Some(printer) = js::on_warning(state(&cx.heap), &cx.heap) {
         return Ok(printer);
     }
     let process = process_object(&cx.heap);
     let global = cx.global();
-    let path = path_of_redirected_warnings(global)?;
+    let mut path = path_of_redirected_warnings(global)?;
+    if path.is_undefined() && lk_process_writes_warnings_itself() {
+        path = JSValue::TRUE;
+    }
     let disabled = crate::call_zero_is_throw(global, || Bun__Node__getDisabledWarnings(global))?;
     let write = create_private_function(global, "", Bun__Process__writeWarning, 2);
     let create = Bun__Process__internalFunction(&cx.heap, InternalFunction::CreateOnWarning);

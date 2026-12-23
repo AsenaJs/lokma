@@ -1942,12 +1942,38 @@ void lk_process_open_cluster_channel(JSContext *ctx)
     Bun__Process__openChannelOfClusterWorker(ctx);
 }
 
+static bool process_has_stream_of_errors;
+
+/// Says that `process.stderr` is there. A cut leaves this function out together with the stream, and what stands in its
+/// place does nothing (`scripts/build/lokma/cut-rules.ts`).
+__attribute__((noinline)) void lk_stream_of_errors_use(void)
+{
+    process_has_stream_of_errors = true;
+}
+
+/// Whether a warning goes to the file of errors itself, because a cut has left out `process.stderr`.
+bool lk_process_writes_warnings_itself(void)
+{
+    lk_stream_of_errors_use();
+    return !process_has_stream_of_errors;
+}
+
 /// Appends its first argument to the file that the second names. Without one, or if that fails, it goes to
-/// `process.stderr.write`.
+/// `process.stderr.write`. `true` is the file of errors.
 LkValue Bun__Process__writeWarning(JSContext *ctx, LkCallFrame *frame)
 {
     LkValue text = frame->argc ? frame->argv[0] : LK_UNDEFINED;
     JSValueConst file = frame->argc > 1 ? lk_decode(frame->argv[1]) : JS_UNDEFINED;
+    if (JS_IsBool(file) && JS_VALUE_GET_BOOL(file)) {
+        size_t length;
+        const char *bytes = JS_ToCStringLen(ctx, &length, lk_decode(text));
+        if (!bytes)
+            return LK_EMPTY;
+        fwrite(bytes, 1, length, stderr);
+        fflush(stderr);
+        JS_FreeCString(ctx, bytes);
+        return LK_UNDEFINED;
+    }
     if (JS_IsString(file)) {
         size_t path_length;
         const char *path = JS_ToCStringLen(ctx, &path_length, file);
