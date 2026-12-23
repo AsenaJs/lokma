@@ -3,6 +3,11 @@
 #error "the code of clang 23 is called by a compiler that may pass arguments in other registers"
 #endif
 #define T2_SAME(expression, value) _Static_assert((expression) == (value), "the engine has changed: run src/quickjs/jit/stencils.ts")
+T2_SAME(T2_FLAGS_AT, 16);
+T2_SAME(T2_IS_PROTOTYPE, 1);
+T2_SAME(T2_IS_EXTENSIBLE, 2);
+T2_SAME(T2_IS_HTMLDDA, 256);
+T2_SAME(T2_LENGTH, 2147483647);
 T2_SAME(sizeof(JSValue), 16);
 T2_SAME(offsetof(JSValue, u), 0);
 T2_SAME(offsetof(JSValue, tag), 8);

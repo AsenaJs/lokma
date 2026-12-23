@@ -1213,6 +1213,7 @@ static void t2_made(JSContext *ctx, JSFunctionBytecode *b)
 /// there. LOKMA_JIT_LOG names a file that gets one line for each translated function. Read once for all threads.
 static void t2_read_switches_once(void)
 {
+    t2_check_flags();
     const char *calls = getenv("LOKMA_JIT"), *log = getenv("LOKMA_JIT_LOG");
     if (log)
         t2_log = fopen(log, "a");

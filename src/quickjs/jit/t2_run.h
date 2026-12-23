@@ -2,6 +2,31 @@
 /// instruction that has no operation of its own.
 
 
+#include "t2_layout.h"
+
+#if defined(__OPTIMIZE__) && defined(NDEBUG)
+/// Nobody defines this function. A call that is left after the optimizer has seen the flags stops the compiler.
+__attribute__((error("a flag that the machine code reads has moved: change its mask in t2_layout.h and run src/quickjs/jit/stencils.ts"))) void t2_flag_has_moved(void);
+#else
+#define t2_flag_has_moved() abort()
+#endif
+
+/// Sets each flag alone in an empty object or text and compares what is there with its mask. In an optimized build the compiler knows
+/// all answers and nothing is left of it, in any other build it runs once before the first runtime.
+static inline __attribute__((always_inline)) void t2_check_flags(void)
+{
+#define T2_CHECK_FLAG(type, word, at, mask, ...) do { \
+        union { type whole; word words[sizeof(type) / sizeof(word)]; } alone = { .words = { 0 } }; \
+        alone.whole.__VA_ARGS__; \
+        if (alone.words[(at) / sizeof(word)] != (mask)) t2_flag_has_moved(); \
+    } while (0)
+    T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_PROTOTYPE, is_prototype = 1);
+    T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_EXTENSIBLE, extensible = 1);
+    T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_HTMLDDA, is_HTMLDDA = 1);
+    T2_CHECK_FLAG(JSString, uint32_t, 0, T2_LENGTH, len = T2_LENGTH);
+#undef T2_CHECK_FLAG
+}
+
 #define T2_X_LAZY_SHIFT 10
 #define T2_X_LAZY_BITS 18
 #define T2_X_OWNS_A (1u << 28)

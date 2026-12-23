@@ -310,7 +310,7 @@ The code is made of ready pieces, the stencils. Each operation is written once i
 
 **Memory.** The code of a thread lies in a region of 32 MB and is never writable while it can be executed. In the code there are only numbers of 32 bits and distances, so the region can lie anywhere. It is looked for close to the engine, where a call reaches the functions of the engine (2 GB on x64, 128 MB on arm64). Where nothing is free there, the region begins with a table of jumps, and the calls go through it. A single function does not give its place back, only the last one of a thread does. A program that makes functions with `new Function` for hours fills the region, and then new functions stay with the interpreter. So do functions of more than 60,000 bytes of bytecode.
 
-**When the engine changes.** The machine code has offsets of structures and numbers of instructions in it. `t2_layout.h` lists them, and a build stops with "the engine has changed" when one is another. Then, and after every change of `t2_ops.h`:
+**When the engine changes.** The machine code has offsets of structures and numbers of instructions in it. `t2_layout.h` lists them, and a build stops with "the engine has changed" when one is another. Flags are bit fields, so it has masks for those, and an optimized build stops with "a flag that the machine code reads has moved"; any other build stops at its start. Then, and after every change of `t2_ops.h`:
 
 ```sh
 bun src/quickjs/jit/stencils.ts           # writes t2_list.h and all t2_stencils_*.h, needs clang 23, opt, and the C headers that Zig has

@@ -1,7 +1,22 @@
 /// What the machine code of t2_stencils.h knows about the engine: where fields lie, and numbers that are part of it. stencils.ts writes the
 /// value of each line into t2_stencils.h, and an engine that says otherwise does not compile. An operation of t2_ops.h that uses more of the
 /// engine needs a line more.
+/// Flags are bit fields, and `offsetof` says nothing about those. So the operations read them with these masks, and t2_check_flags() asks
+/// the compiler whether the engine still has them there. Those of an object lie in the 16 bits before its class, the length of a text
+/// in the first 32 bits. An operation that reads one more flag needs a mask here and a line there.
+#ifndef T2_MASKS
+#define T2_MASKS
+#define T2_FLAGS_AT (offsetof(JSObject, class_id) - sizeof(uint16_t))
+#define T2_FLAGS_OF(object) (*(const uint16_t *)((const char *)(object) + T2_FLAGS_AT))
+#define T2_IS_PROTOTYPE 0x0001
+#define T2_IS_EXTENSIBLE 0x0002
+#define T2_IS_HTMLDDA 0x0100
+#define T2_LENGTH_OF(text) (*(const uint32_t *)(text) & T2_LENGTH)
+#define T2_LENGTH 0x7fffffff
+#endif
+
 #define T2_LAYOUT(X) \
+    X(T2_FLAGS_AT) X(T2_IS_PROTOTYPE) X(T2_IS_EXTENSIBLE) X(T2_IS_HTMLDDA) X(T2_LENGTH) \
     X(sizeof(JSValue)) \
     X(offsetof(JSValue, u)) \
     X(offsetof(JSValue, tag)) \

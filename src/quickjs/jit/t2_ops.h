@@ -188,7 +188,7 @@ T2_COMPARE(seq, OP_strict_eq, ==)
     T2_OP(is_##name) { bool r = CONDITION; if (OWNED_A) FREE(SA); SD = js_bool(r); NEXT; } \
     T2_OP(isnt_##name) { bool r = CONDITION; if (OWNED_A) FREE(SA); SD = js_bool(!r); NEXT; }
 
-T2_TEST(true, (likely((unsigned)T2_TAG(SA) <= JS_TAG_UNDEFINED) ? T2_INT(SA) != 0 : likely(T2_TAG(SA) == JS_TAG_OBJECT) ? !JS_VALUE_GET_OBJ(SA)->is_HTMLDDA : T2_TAG(SA) == JS_TAG_STRING ? JS_VALUE_GET_STRING(SA)->len != 0 : FAR(t2_truth)(ctx, SA)))
+T2_TEST(true, (likely((unsigned)T2_TAG(SA) <= JS_TAG_UNDEFINED) ? T2_INT(SA) != 0 : likely(T2_TAG(SA) == JS_TAG_OBJECT) ? !(T2_FLAGS_OF(JS_VALUE_GET_OBJ(SA)) & T2_IS_HTMLDDA) : T2_TAG(SA) == JS_TAG_STRING ? T2_LENGTH_OF(JS_VALUE_GET_STRING(SA)) != 0 : FAR(t2_truth)(ctx, SA)))
 T2_TEST(nullish, (T2_TAG(SA) == JS_TAG_UNDEFINED || T2_TAG(SA) == JS_TAG_NULL))
 T2_TEST(tag, (T2_TAG(SA) == B))
 T2_TEST(text, (T2_TAG(SA) == JS_TAG_STRING ? (JS_VALUE_GET_PTR(SA) == PTR || FAR(t2_same_text)(JS_VALUE_GET_PTR(SA), PTR)) : T2_TAG(SA) == JS_TAG_STRING_ROPE && FAR(js_strict_eq)(ctx, SA, JS_MKPTR(JS_TAG_STRING, PTR))))
@@ -285,7 +285,7 @@ T2_OP(set) {
                 if (OWNED_A) FREE(SA);
                 NEXT;
             }
-            if (likely(p->extensible && !p->is_prototype && next->prop_size == old->prop_size)) {
+            if (likely((T2_FLAGS_OF(p) & (T2_IS_EXTENSIBLE | T2_IS_PROTOTYPE)) == T2_IS_EXTENSIBLE && next->prop_size == old->prop_size)) {
                 p->prop[next->prop_count - 1].u.value = SB;
                 JS_REF_COUNT_INC(next);
                 p->shape = next;
@@ -303,7 +303,7 @@ T2_OP(define) {
     if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(SA);
         JSShape *old = p->shape;
-        if (likely(old == ic->way.shape) && likely(p->extensible && !p->is_prototype)) {
+        if (likely(old == ic->way.shape) && likely((T2_FLAGS_OF(p) & (T2_IS_EXTENSIBLE | T2_IS_PROTOTYPE)) == T2_IS_EXTENSIBLE)) {
             JSShape *next = ic->way.next_shape;
             if (likely(next->prop_size == old->prop_size)) {
                 p->prop[next->prop_count - 1].u.value = SB;
