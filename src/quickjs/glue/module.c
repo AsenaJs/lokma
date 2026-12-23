@@ -5126,6 +5126,7 @@ static bool module_add_to_namespace(JSContext *ctx, JSModuleDef *definition, JSA
 
 bool lk_module_hide_export(JSContext *ctx, JSModuleDef *definition, JSAtom name)
 {
+    ctx = module_file_ctx(ctx);
     ModuleEntry *entry = module_entry_of_definition(module_state(ctx), definition);
     JSValue made = entry ? module_lazy_namespace(ctx, entry) : JS_UNDEFINED;
     if (!JS_IsObject(made))
@@ -5141,6 +5142,7 @@ bool lk_module_hide_export(JSContext *ctx, JSModuleDef *definition, JSAtom name)
 
 bool lk_module_list_default(JSContext *ctx, JSModuleDef *definition, bool is_listed)
 {
+    ctx = module_file_ctx(ctx);
     ModuleEntry *entry = module_entry_of_definition(module_state(ctx), definition);
     if (!entry)
         return true;
@@ -5150,6 +5152,7 @@ bool lk_module_list_default(JSContext *ctx, JSModuleDef *definition, bool is_lis
 
 bool lk_module_add_export(JSContext *ctx, JSModuleDef *definition, JSAtom name)
 {
+    ctx = module_file_ctx(ctx);
     const JSExportEntry *known = find_export_entry(ctx, definition, name);
     if (known)
         return known->export_type != JS_EXPORT_TYPE_LOCAL || module_add_to_namespace(ctx, definition, name, known->u.local.var_ref);
