@@ -335,7 +335,10 @@ impl Transport {
             // SAFETY: the group is never freed.
             unsafe { group.init(event_loop, Some(vtable), core::ptr::null_mut()) }
         });
-        let target = uws::ConnectTarget::Fd { fd, ipc: false };
+        let target = uws::ConnectTarget::Fd {
+            fd: fd.native(),
+            ipc: false,
+        };
         // SAFETY: only `PipeSocket` is this group's handler, and it reads no ext.
         let socket = unsafe {
             group.connect_with_ext::<usize, false>(uws::SocketKind::Dynamic, None, target, 0, 0)

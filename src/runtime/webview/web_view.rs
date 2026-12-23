@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
-use bun_jsc::bindgen::{JsHeap, JsLocal, JsNewTarget, JsScope, JsWrapper};
+use bun_jsc::bindgen::{self, JsHeap, JsLocal, JsNewTarget, JsScope, JsWrapper};
 use bun_jsc::virtual_machine::VirtualMachine;
 use bun_jsc::webcore::event_target::{EventTarget, Overrides};
 use bun_jsc::{
@@ -1264,14 +1264,12 @@ impl WebView {
         Ok(JsLocal::new(&cx.heap, JSValue::UNDEFINED))
     }
 
-    pub(crate) fn get_url<'a>(&self, heap: &JsHeap<'a>) -> JsResult<JsLocal<'a>> {
-        let value = bun_core::String::clone_utf8(&self.url.borrow()).to_js(heap.global_object())?;
-        Ok(JsLocal::new(heap, value))
+    pub(crate) fn get_url<'a>(&self, heap: &JsHeap<'a>) -> bindgen::Result<'a, JsLocal<'a>> {
+        Ok(heap.create_utf8_string(&self.url.borrow())?.upcast())
     }
 
-    pub(crate) fn get_title<'a>(&self, heap: &JsHeap<'a>) -> JsResult<JsLocal<'a>> {
-        let value = bun_core::String::clone_utf8(&self.title.borrow()).to_js(heap.global_object())?;
-        Ok(JsLocal::new(heap, value))
+    pub(crate) fn get_title<'a>(&self, heap: &JsHeap<'a>) -> bindgen::Result<'a, JsLocal<'a>> {
+        Ok(heap.create_utf8_string(&self.title.borrow())?.upcast())
     }
 
     pub(crate) fn get_loading<'a>(&self, heap: &JsHeap<'a>) -> JsResult<JsLocal<'a>> {
@@ -1290,10 +1288,10 @@ impl WebView {
     pub(crate) fn set_on_navigated<'a>(
         &self,
         this_value: Object<'a>,
-        heap: &JsHeap<'a>,
+        cx: &mut JsScope<'a>,
         value: JsLocal<'a>,
     ) -> JsResult<()> {
-        let global = heap.global_object();
+        let global = cx.global();
         js::on_navigated_set_cached(this_value.to_js(), global, callback(global, value.to_js())?);
         Ok(())
     }
@@ -1311,10 +1309,10 @@ impl WebView {
     pub(crate) fn set_on_navigation_failed<'a>(
         &self,
         this_value: Object<'a>,
-        heap: &JsHeap<'a>,
+        cx: &mut JsScope<'a>,
         value: JsLocal<'a>,
     ) -> JsResult<()> {
-        let global = heap.global_object();
+        let global = cx.global();
         let value = callback(global, value.to_js())?;
         js::on_navigation_failed_set_cached(this_value.to_js(), global, value);
         Ok(())

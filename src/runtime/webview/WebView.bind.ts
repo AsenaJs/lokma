@@ -4,7 +4,13 @@ import { EventTarget } from "../../jsc/webcore/EventTarget.bind.ts";
 /** A method of an open view. Its body checks `this`, for the error that Bun throws. */
 const method = { returns: b.any, capability: "js", throws: true, invalidThis: "accept" } as const;
 const state = { getter: b.any, capability: "heap", throws: true, invalidThis: "undefined" } as const;
-const eventHandler = { getter: b.any, capability: "heap", throws: true, passThis: true, setter: true } as const;
+const eventHandler = {
+  getter: b.any,
+  capability: "heap",
+  throws: true,
+  passThis: true,
+  setter: { capability: "js" },
+} as const;
 const close = { ...method, rustName: "close" } as const;
 
 export const WebView = b.class({
