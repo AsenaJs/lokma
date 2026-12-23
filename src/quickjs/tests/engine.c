@@ -1752,6 +1752,14 @@ static void a_regexp_is_text_as_in_bun(void)
     CHECK(holds("[0x2028, 0x2029, 10, 13].every(code => { const c = String.fromCharCode(code); return new RegExp(new RegExp('^\\\\' + c + '$').source).test(c) })"));
 }
 
+static void a_name_after_a_name_is_found(void)
+{
+    CHECK(holds("/\\k<n>(?<m>(?<n>a))/.exec('a').groups.n === 'a' && /(?:\\k<n>x)?(?<m>(?<n>a))\\2/.exec('aa')[2] === 'a'"));
+    CHECK(holds("(() => { const found = /(?<m>(?<n>a)(b))\\k<n>(c)/.exec('abac'); return found.length === 5 && found.groups.n === 'a' && found[3] === 'b' && found[4] === 'c' })()"));
+    CHECK(holds("(() => { try { new RegExp('\\\\k<n>(?<m>(?<o>a))'); return false } catch (error) { return error instanceof SyntaxError } })()"));
+    CHECK(holds("Array.from({ [Symbol.iterator]: null, length: 2, 0: 'a', 1: 'b' }).join() === 'a,b'"));
+}
+
 static void numbers_are_those_of_bun(void)
 {
     CHECK(holds("String(2 ** 172) === '5.986310706507379e+51' && String(2 ** -662) === '5.225680706521042e-200' && String(-(2 ** 305)) === '-6.518515124270356e+91' && String(2 ** -791) === '7.678447687145631e-239'"));
@@ -1827,6 +1835,7 @@ RUN_TESTS({ "prepare", prepare },
     { "a constant is not there before its line", a_constant_is_not_there_before_its_line },
     { "patterns and fields are parsed as in Bun", patterns_and_fields_are_parsed_as_in_bun },
     { "a regexp is text as in Bun", a_regexp_is_text_as_in_bun },
+    { "a name after a name is found", a_name_after_a_name_is_found },
     { "numbers are those of Bun", numbers_are_those_of_bun },
     { "a length that cannot be written is not read", a_length_that_cannot_be_written_is_not_read },
     { "a join inside itself gives an empty text", a_join_inside_itself_gives_an_empty_text },
