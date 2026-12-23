@@ -87,6 +87,47 @@ static void a_kept_shape_is_not_changed(void)
     collect();
 }
 
+static void a_freed_block_is_used_again(void)
+{
+    if (JS_ARENA_LARGE_BLOCKS_ONLY)
+        return;
+    js_flush_block_caches(rt);
+    size_t used = rt->malloc_state.malloc_size, blocks = rt->malloc_state.malloc_count;
+    for (size_t size = 1; size <= JS_ARENA_MAX_SMALL_SIZE - sizeof(JSMallocBlockHeader); size++) {
+        uint8_t *first = js_malloc_rt(rt, size), *second = js_malloc_rt(rt, size);
+        JSBlockCache *cache = &rt->arena_state.cache[container_of(first, JSMallocBlockHeader, user_data)->block_size_idx];
+        size_t usable = js_malloc_usable_size_rt(rt, first);
+        uint32_t before = cache->count;
+        js_free_rt(rt, first);
+        js_free_rt(rt, second);
+        if (usable < size || cache->count != before + 2 || cache->head != second || js_malloc_rt(rt, size) != second || js_malloc_rt(rt, size) != first
+            || cache->count != before || js_malloc_usable_size_rt(rt, first) != usable) {
+            CHECK(!"a block of this size comes back");
+            printf("     %zu bytes\n", size);
+        }
+        memset(first, 0xff, size);
+        memset(second, 0xff, size);
+        js_free_rt(rt, first);
+        js_free_rt(rt, second);
+    }
+    CHECK(rt->malloc_state.malloc_size == used && rt->malloc_state.malloc_count == blocks);
+
+    void *many[3 * JS_BLOCK_CACHE_MAX];
+    for (size_t i = 0; i < countof(many); i++)
+        many[i] = js_malloc_rt(rt, 100);
+    for (size_t i = 0; i < countof(many); i++)
+        js_free_rt(rt, many[i]);
+    int full = 0;
+    for (int i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++)
+        full += rt->arena_state.cache[i].count == JS_BLOCK_CACHE_MAX;
+    CHECK(full == 1 && rt->malloc_state.malloc_size == used && rt->malloc_state.malloc_count == blocks);
+    js_flush_block_caches(rt);
+    for (int i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++)
+        CHECK(!rt->arena_state.cache[i].count && !rt->arena_state.cache[i].head);
+    CHECK(rt->malloc_state.malloc_size == used && rt->malloc_state.malloc_count == blocks);
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "a shape that comes again stays", a_shape_that_comes_again_stays },
-    { "a kept shape is not changed", a_kept_shape_is_not_changed })
+    { "a kept shape is not changed", a_kept_shape_is_not_changed },
+    { "a freed block is used again", a_freed_block_is_used_again })
