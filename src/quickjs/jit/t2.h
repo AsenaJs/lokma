@@ -78,7 +78,7 @@ typedef struct T2FrameHead {
     uint32_t arg_count;
     bool is_strict_mode;
     bool is_constructor;
-    uint8_t none[6];
+    int32_t held;
 } T2FrameHead;
 
 /// `at` is the distance from the start of the code in bytes.

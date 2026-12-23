@@ -1191,7 +1191,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     uint32_t refs_at = (b->arg_count + b->var_count + b->stack_size + T2_ROOM) * sizeof(JSValue);
     *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= T2_SMALL_FRAME,
         .held = b->arg_count + b->var_count, .var_at = b->arg_count * sizeof(JSValue), .refs_at = refs_at, .frame_bytes = refs_at + b->var_ref_count * sizeof(JSVarRef *),
-        .head = { .var_ref_count = b->var_ref_count, .arg_count = b->arg_count, .is_strict_mode = b->is_strict_mode } };
+        .head = { .var_ref_count = b->var_ref_count, .arg_count = b->arg_count, .is_strict_mode = b->is_strict_mode, .held = (b->arg_count + b->var_count) | (b->var_ref_count > JS_FEW_VAR_REFS ? INT32_MIN : 0) } };
     code->entries = js_malloc_rt(rt, sizeof(T2Entry) * (entries + 1));
     if (!code->entries) {
         js_free_rt(rt, code);

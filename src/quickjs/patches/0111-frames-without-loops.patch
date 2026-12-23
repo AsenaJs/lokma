@@ -1,0 +1,84 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -514,30 +514,40 @@
+     JSValue *var_buf; /* variables */
+     struct JSVarRef **var_refs; /* references to arguments or local variables */
+     uint8_t *cur_pc; /* only used in bytecode functions : PC of the
+                         instruction after the call */
+     uint16_t var_ref_count; /* number of var refs */
+     uint32_t arg_count;
+     bool is_strict_mode;
+     bool is_constructor; /* true if invoked as a constructor (new) */
++    /// In a frame of machine code: how many arguments and variables it lets go of at its end. The sign says that it has a table `var_refs`
++    /// of its own.
++    int32_t t2_held;
+     /* only used in generators. Current stack pointer value. NULL if
+        the function is running. */
+     JSValue *cur_sp;
+     // GC object that owns the frame of a generator or async function, else NULL
+     struct JSGCObjectHeader *cur_gc_obj;
+     struct JSVarRef **closure_refs;
+     JSValueConst t2_this;
+     JSValueConst t2_new_target;
+     JSValueConst *t2_argv;
+     JSContext *t2_caller;
+     int t2_argc;
+     uint8_t t2_status;
+ } JSStackFrame;
+ 
++#ifdef LOKMA_JIT
++/// `var_refs` of every frame of machine code that has given no variable to a function yet. get_var_ref() is the only place that puts something
++/// into such a table, and gives the frame one of its own first.
++enum { JS_FEW_VAR_REFS = 64 };
++static struct JSVarRef *const js_no_var_refs[JS_FEW_VAR_REFS];
++#endif
++
+ typedef enum {
+     JS_GC_OBJ_TYPE_JS_OBJECT,
+     JS_GC_OBJ_TYPE_FUNCTION_BYTECODE,
+     JS_GC_OBJ_TYPE_SHAPE,
+     JS_GC_OBJ_TYPE_VAR_REF,
+     JS_GC_OBJ_TYPE_ASYNC_FUNCTION,
+     JS_GC_OBJ_TYPE_JS_CONTEXT,
+ } JSGCObjectTypeEnum;
+@@ -1657,16 +1667,19 @@
+ static bool typed_array_is_immutable(JSObject *p);
+ static bool typed_array_is_oob(JSObject *p);
+ static uint32_t typed_array_length(JSObject *p);
+ static int typed_array_init(JSContext *ctx, JSValue obj, JSValue buffer,
+                             uint64_t offset, uint64_t len, bool track_rab);
+ static JSValue JS_ThrowTypeErrorDetachedArrayBuffer(JSContext *ctx);
+ static JSValue JS_ThrowTypeErrorImmutableArrayBuffer(JSContext *ctx);
+ static JSValue JS_ThrowTypeErrorArrayBufferOOB(JSContext *ctx);
++#ifdef LOKMA_JIT
++static void t2_own_var_refs(JSStackFrame *sf, JSFunctionBytecode *b);
++#endif
+ static JSVarRef *get_var_ref(JSContext *ctx, JSStackFrame *sf, int var_idx,
+                              bool is_arg);
+ static JSVarRef *js_create_var_ref(JSContext *ctx, bool is_gc_object);
+ static JSValue js_call_generator_function(JSContext *ctx, JSValueConst func_obj,
+                                           JSValueConst this_obj,
+                                           int argc, JSValueConst *argv,
+                                           int flags);
+ static void js_async_function_resolve_finalizer(JSRuntime *rt,
+@@ -19734,16 +19747,20 @@
+         if (!var_ref)
+             return NULL;
+         JS_REF_COUNT(var_ref) = 1;
+         var_ref->is_detached = false;
+         var_ref->is_lexical = false;
+         var_ref->is_const = false;
+         var_ref->var_ref_idx = var_ref_idx;
+         var_ref->stack_frame = sf;
++#ifdef LOKMA_JIT
++        if (sf->var_refs == (JSVarRef **)js_no_var_refs)
++            t2_own_var_refs(sf, b);
++#endif
+         sf->var_refs[var_ref_idx] = var_ref;
+         var_ref->pvalue = pvalue;
+         // keep the coroutine alive while a closure references its local
+         var_ref->is_coro = (sf->cur_gc_obj != NULL);
+         if (sf->cur_gc_obj) {
+             JS_REF_COUNT_INC(sf->cur_gc_obj);
+             add_gc_object(ctx->rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
+         }
