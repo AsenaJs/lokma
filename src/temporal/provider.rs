@@ -2,6 +2,7 @@
 //! into the library, the history of a zone is read from `/usr/share/zoneinfo` when it is first asked for.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 
 use bun_paths::Path;
 use bun_sys::{Fd, File};
@@ -27,6 +28,16 @@ struct Loaded {
 }
 
 static LOADED: RwLock<Vec<&'static Loaded>> = RwLock::new(Vec::new());
+
+thread_local! {
+    static WAS_SKIPPED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the local time that this thread asked about last is one that its zone skips. The library has one error
+/// for that and for a time that occurs twice.
+pub(crate) fn was_last_local_time_skipped() -> bool {
+    WAS_SKIPPED.get()
+}
 
 const UNKNOWN: TimeZoneProviderError = TimeZoneProviderError::Range("Unknown time zone identifier");
 
@@ -102,7 +113,9 @@ impl TimeZoneProvider for Zones {
             ns: EpochNanoseconds(nanoseconds - i128::from(offset) * SECOND),
             offset: UtcOffsetSeconds(i64::from(offset)),
         };
-        Ok(match zone.offsets_of_local(seconds) {
+        let offsets = zone.offsets_of_local(seconds);
+        WAS_SKIPPED.set(offsets == [None, None]);
+        Ok(match offsets {
             [Some(first), Some(second)] => CandidateEpochNanoseconds::Two([at(first), at(second)]),
             [Some(only), None] | [None, Some(only)] => CandidateEpochNanoseconds::One(at(only)),
             [None, None] => {

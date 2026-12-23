@@ -68,6 +68,9 @@ pub(crate) fn lib<T>(g: &JSGlobalObject, result: Result<T, TemporalError>) -> Js
             "Offsets could not be determined without disambiguation" => {
                 "offset does not agree with timezone for the given date/time"
             }
+            "Rejecting ambiguous time zones." if crate::provider::was_last_local_time_skipped() => {
+                "nonexistent instant: local time does not exist in this time zone (DST gap)"
+            }
             "Rejecting ambiguous time zones." => {
                 "ambiguous instant: use a 'disambiguation' option to resolve"
             }
