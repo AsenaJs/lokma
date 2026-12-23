@@ -15,8 +15,8 @@
 //! `bun lint` work runs on that pool.
 //!
 //! The program is `bun_lint::js_plugin::program()`: the body of a function that receives the native functions of
-//! src/jsc/bindings/Lint*.cpp and returns the function that [`ThreadVm::call`] calls. Those native functions query Rust
-//! through [`ask`].
+//! src/quickjs/glue/lint_plugins.c and returns the function that [`ThreadVm::call`] calls. Those native functions query
+//! Rust through [`Bun__Lint__ask`].
 
 use core::cell::{Cell, RefCell};
 use core::ptr::NonNull;
@@ -51,19 +51,15 @@ pub(crate) struct LintVm {
     call: Cell<Option<NonNull<Call<'static, 'static>>>>,
     /// The answers to [`ask`] during this call.
     answers: RefCell<KeptAnswers>,
-    /// See [`Bun__Lint__collectBetweenFiles`]
-    allocated: Cell<u64>,
 }
 
-/// Answers that native code has spans into. Each is written once, and its bytes don't move until the call is over:
+/// Answers that native code gets spans into. Each is written once, and its bytes don't move until the call is over:
 /// pushing to `all` moves the `Vec`s, not what they point to.
 #[derive(Default)]
 struct KeptAnswers {
     all: Vec<Vec<u8>>,
     /// Maps a kind that was queried without details to its answer's index in `all`.
     plain: Vec<(u32, usize)>,
-    /// Native code was given a span.
-    has_lent_span: bool,
 }
 
 thread_local! {
@@ -87,42 +83,21 @@ fn buffer_for(request: u32) -> Vec<u8> {
     }
 }
 
-fn collect_between_files() {
-    if !VirtualMachine::is_loaded() {
-        return;
-    }
-    let Some(state) = crate::jsc_hooks::lint_vm().get() else {
-        return;
-    };
-    let vm = VirtualMachine::get();
-    vm.run_with_api_lock(|| {
-        let allocated = &state.allocated;
-        allocated.set(Bun__Lint__collectBetweenFiles(vm.global(), allocated.get()));
-    });
-}
-
 /// Clears `LintVm::call` when the call is over.
-struct CallGuard<'v>(&'v LintVm, &'v JSGlobalObject);
+struct CallGuard<'v>(&'v LintVm);
 
 impl Drop for CallGuard<'_> {
     fn drop(&mut self) {
         self.0.call.set(None);
         let answers = core::mem::take(&mut *self.0.answers.borrow_mut());
-        // The program does this itself, unless it was cut short.
-        if answers.has_lent_span {
-            Bun__Lint__endFile(self.1);
-        }
         let largest = answers.all.into_iter().max_by_key(Vec::capacity);
         keep_spare(largest.unwrap_or_default());
     }
 }
 
 unsafe extern "C" {
-    /// src/jsc/bindings/LintNodes.cpp
+    /// src/quickjs/glue/lint_plugins.c
     safe fn Bun__Lint__nodeFunctions(global: &JSGlobalObject) -> JSValue;
-    /// src/jsc/bindings/LintHost.cpp. Drops every span that native code holds.
-    safe fn Bun__Lint__endFile(global: &JSGlobalObject);
-    safe fn Bun__Lint__collectBetweenFiles(global: &JSGlobalObject, allocated_before: u64) -> u64;
 }
 
 /// Converts the thrown value to text. It can be any value, and the conversion runs plugin code, which can throw again.
@@ -163,7 +138,6 @@ fn ask_and_keep(kind: u32, details: &[u8]) -> Option<LintSpan> {
     // SAFETY: it points to the stack of `ThreadVm::call`, which is below this frame and clears the pointer before it
     // returns. `serve` runs no JavaScript, so this is the only reference.
     let call = unsafe { call.as_mut() };
-    state.answers.borrow_mut().has_lent_span = true;
     if kind == 0 {
         return Some(LintSpan::of(call.content));
     }
@@ -176,8 +150,6 @@ fn ask_and_keep(kind: u32, details: &[u8]) -> Option<LintSpan> {
     }
     let mut answer = buffer_for(kind);
     (call.serve)(kind, details, &mut answer);
-    // The allocator aligns every block to at least 8 bytes, which native code relies on to read numbers in place.
-    debug_assert!(answer.is_empty() || answer.as_ptr().addr().is_multiple_of(8));
     let span = LintSpan::of(&answer);
     let mut answers = state.answers.borrow_mut();
     if details.is_empty() {
@@ -188,7 +160,7 @@ fn ask_and_keep(kind: u32, details: &[u8]) -> Option<LintSpan> {
     Some(span)
 }
 
-/// Answers the program's queries, for src/jsc/bindings/LintHost.h, without a copy. `details` are bytes, so a kind can
+/// Answers the program's queries, for src/quickjs/glue/lint_plugins.c. `details` are bytes, so a kind can
 /// take raw numbers. Every answer is kept until the call is over, so this is for tables, not for one small query per
 /// node. Returns null if no file is being linted.
 ///
@@ -211,6 +183,7 @@ pub(crate) unsafe extern "C" fn Bun__Lint__ask(
 /// Runs the program in this thread's new VM.
 fn start_program(vm: &VirtualMachine) -> Result<LintVm, Vec<u8>> {
     let global = vm.global();
+    crate::defer_require::enable(vm);
     // Strict, so that a plugin's function can't reach the program's functions through `caller`.
     let mut source = b"(function (native) {\n\
         \"use strict\";\n\
@@ -236,7 +209,6 @@ fn start_program(vm: &VirtualMachine) -> Result<LintVm, Vec<u8>> {
                 handle: Strong::create(handle, global),
                 call: Cell::new(None),
                 answers: RefCell::default(),
-                allocated: Cell::new(0),
             })
         }
         Err(error) => Err(message_of(global, global.take_exception(error))),
@@ -308,13 +280,15 @@ impl Vm for ThreadVm {
             let state = program_of(vm)?;
             let mut call = Call { content, serve };
             state.call.set(Some(NonNull::from(&mut call).cast()));
-            let _call_guard = CallGuard(state, global);
+            let _call_guard = CallGuard(state);
             let kind = JSValue::js_number_from_int32(kind as i32);
-            let result = {
+            let held = {
                 let _scope = vm.enter_event_loop_scope();
-                (state.handle.get().call(global, JSValue::UNDEFINED, &[kind]))
-                    .map_err(|error| message_of(global, global.take_exception(error)))?
+                let called = (state.handle.get().call(global, JSValue::UNDEFINED, &[kind]))
+                    .map_err(|error| message_of(global, global.take_exception(error)))?;
+                Strong::create(called, global)
             };
+            let result = held.get();
             let mut returned = result;
             if let Some(promise) = result.as_any_promise() {
                 // Like `wait_for_promise`, but gives up on a promise that nothing can settle anymore. Node.js exits in
@@ -1131,7 +1105,6 @@ impl Crew {
             }
         }
         call.line.say(Said::Returned(returned, SPARE.take()));
-        collect_between_files();
     }
 
     /// [`Engine::with_vm_here`] on the thread of a helper.
@@ -1182,7 +1155,6 @@ impl Crew {
         if !is_outermost {
             return;
         }
-        collect_between_files();
         let mut state = crew.state.lock();
         state.all[at].activity = Activity::Working;
         Crew::note_file(crew, &mut state, at, size);

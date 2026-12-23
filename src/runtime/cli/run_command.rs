@@ -1348,6 +1348,13 @@ impl Run<'_> {
 
         Self::add_conditional_globals(global, ctx);
 
+        #[cfg(not(bun_no_code_tools))]
+        if ctx.runtime_options.eval.reads_configuration {
+            bun_removable_features::removable_body_behind_value!(Tools, {
+                crate::defer_require::enable(vm);
+            });
+        }
+
         // ── redis preconnect (must run under the API lock) ─────────────────
         'do_redis_preconnect: {
             if !ctx.runtime_options.redis_preconnect {
