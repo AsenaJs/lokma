@@ -60,4 +60,4 @@ Code that reaches a removed part anyway, such as a string passed to `eval`, gets
 bun build --compile --sealed --keep=node:http,Bun.SQL ./server.ts
 ```
 
-`--keep` requires `--compile`. It takes a list with commas and can be repeated. A value is a name as the program writes it: a module (`node:http`), a global (`WebSocket`) or a property of `Bun` (`Bun.SQL`). The build treats it as if the program used it. A module that doesn't exist, or a property that `Bun` doesn't have, ends the build with an error. For a name that is never left out, the build prints a line that says that it changes nothing.
+`--keep` requires `--compile`. It takes a list with commas and can be repeated. A value is a name as the program writes it: a module (`node:http`), a global (`WebSocket`) or a property of `Bun` (`Bun.SQL`). The build treats it as if the program used it. A module that doesn't exist, or a property that `Bun` doesn't have, ends the build with an error. For another name that the build doesn't know, it prints a line that says that it changes nothing.
