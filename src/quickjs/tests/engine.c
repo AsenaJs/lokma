@@ -137,6 +137,12 @@ static void a_look_ahead_leaves_no_error_behind(void)
     CHECK(!JS_HasException(ctx));
 }
 
+static void an_instance_has_a_field_named_prototype(void)
+{
+    CHECK(holds("new class { prototype = 1 }().prototype === 1 && new class { 'prototype' = 2 }().prototype === 2"));
+    CHECK(holds("['static prototype', 'constructor', 'static constructor', `'constructor'`].every(field => { try { eval(`(class { ${field} })`); return false } catch (error) { return error instanceof SyntaxError } })"));
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -144,4 +150,5 @@ RUN_TESTS({ "prepare", prepare },
     { "nan is an index of a typed array", nan_is_an_index_of_a_typed_array },
     { "a module is linked again", a_module_is_linked_again },
     { "a var does not hide a binding of the module", a_var_does_not_hide_a_binding_of_the_module },
-    { "a look ahead leaves no error behind", a_look_ahead_leaves_no_error_behind })
+    { "a look ahead leaves no error behind", a_look_ahead_leaves_no_error_behind },
+    { "an instance has a field named prototype", an_instance_has_a_field_named_prototype })
