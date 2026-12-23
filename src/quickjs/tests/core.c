@@ -466,6 +466,38 @@ static void every_thread_has_its_own_engine(void)
     CHECK(lk_thread_runtime == runtime);
 }
 
+static int iterators_of_arrays(void)
+{
+    int count = 0;
+    struct list_head *at;
+    list_for_each(at, &rt->gc_obj_list) {
+        JSGCObjectHeader *header = list_entry(at, JSGCObjectHeader, link);
+        if (JS_GC_TYPE(header) == JS_GC_OBJ_TYPE_JS_OBJECT && ((JSObject *)header)->class_id == JS_CLASS_ARRAY_ITERATOR)
+            count++;
+    }
+    return count;
+}
+
+static LkValue count_iterators(JSContext *realm, LkCallFrame *frame)
+{
+    (void)realm;
+    (void)frame;
+    return lk_peek(JS_NewInt32(ctx, iterators_of_arrays()));
+}
+
+static void a_loop_over_an_array_makes_no_iterator(void)
+{
+    give("iterators", lk_own(ctx, lk_new_host_function(ctx, "iterators", 0, count_iterators, false)));
+    CHECK(ctx->std_array_iterator);
+    CHECK(holds("(() => { for (const k of new Map([[1, 2]]).keys()) k; for (const v of (function* () { yield 1; })()) v; for (const v of new Set([1])) v;"
+                " return Object.getPrototypeOf(Object.getPrototypeOf([].values()))[Symbol.iterator].call(5) === 5; })()"));
+    CHECK(ctx->std_array_iterator);
+    CHECK(holds("(() => { for (const x of [1, 2]) if (iterators() !== 0) return false; return true; })()"));
+    CHECK(holds("(() => { for (const x of [1, 2].values()) if (iterators() !== 1) return false; return true; })()"));
+    CHECK(holds("(() => { delete Object.getPrototypeOf(Object.getPrototypeOf([].values()))[Symbol.iterator]; for (const x of [1]) if (iterators() !== 1) return false; return true; })()"));
+    CHECK(!ctx->std_array_iterator);
+}
+
 RUN_TESTS({ "numbers keep their bits", numbers_keep_their_bits },
     { "a value lives as long as its scope", a_value_lives_as_long_as_its_scope },
     { "an escaped value outlives the inner scope", an_escaped_value_outlives_the_inner_scope },
@@ -486,4 +518,5 @@ RUN_TESTS({ "numbers keep their bits", numbers_keep_their_bits },
     { "an engine with open scopes goes away", an_engine_with_open_scopes_goes_away },
     { "a cycle behind a native object goes away at exit", a_cycle_behind_a_native_object_goes_away_at_exit },
     { "the object prototype of another realm stays", the_object_prototype_of_another_realm_stays },
-    { "every thread has its own engine", every_thread_has_its_own_engine })
+    { "every thread has its own engine", every_thread_has_its_own_engine },
+    { "a loop over an array makes no iterator", a_loop_over_an_array_makes_no_iterator })

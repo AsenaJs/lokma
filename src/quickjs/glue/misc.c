@@ -58,8 +58,11 @@ void Bun__JSValue__setPrototypeDirect(LkValue value, LkValue prototype, JSContex
     if (shape->proto)
         JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, shape->proto));
     shape->proto = proto;
-    if (object->is_prototype && object == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]))
-        ctx->std_array_prototype = false;
+    if (object->is_prototype) {
+        js_check_std_array_iterator(ctx, object, JS_ATOM_NULL);
+        if (object == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]))
+            ctx->std_array_prototype = false;
+    }
 }
 
 static JSObject *misc_object(LkValue value)
