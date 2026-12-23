@@ -130,7 +130,7 @@ static void t2_fill(uint8_t *start, const uint32_t *at, const T2Stencil *stencil
 }
 
 /// `words` still have the numbers of the operations, and in jumps the distance in words. The caches are in the region already.
-/// The first page may hold code that is running: if it cannot be made executable again, nothing can go on.
+/// The first page may hold code that is running: if that cannot be made executable again, nothing can go on.
 static bool t2_assemble(T2Builder *t, T2Code *code, const uint64_t *words)
 {
     T2Region *region = &t2_region;
@@ -181,8 +181,12 @@ static bool t2_assemble(T2Builder *t, T2Code *code, const uint64_t *words)
         }
         t2_fill(start, at + i, t2_stencil_of(word), word, where);
     }
-    if (mprotect(region->start + from, to - from, PROT_READ | PROT_EXEC) != 0)
-        abort();
+    if (mprotect(region->start + from, to - from, PROT_READ | PROT_EXEC) != 0) {
+        if (from != region->code_used)
+            abort();
+        js_free_rt(t->ctx->rt, at);
+        return false;
+    }
     region->code_used = (region->code_used + size + 15) & ~(size_t)15;
     region->live++;
     code->start = (const char *)start;
