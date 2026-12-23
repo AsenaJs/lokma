@@ -249,7 +249,6 @@ const generatedFilesReadBy: Record<string, string[] | "all"> = {
   bun_js_parser_jsc: ["generated_bindgen_bun_js_parser_jsc.rs"],
   bun_jsc: [
     "ErrorCode.generated.rs",
-    "cpp.rs",
     "generated_bindgen_bun_jsc.rs",
     "generated_builtin_module_key_index.rs",
     "generated_resolved_source_tag.rs",

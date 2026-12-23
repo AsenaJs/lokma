@@ -50,28 +50,10 @@ import { slash } from "./shell.ts";
 const noUnify: readonly string[] = [
   // Heavy single-file TUs that already saturate a core. Bundling them with
   // siblings would serialize work that should run in parallel.
-  "src/jsc/bindings/ZigGlobalObject.cpp",
-  "src/jsc/bindings/BunObject.cpp",
-  "src/jsc/bindings/bindings.cpp",
-  "src/jsc/bindings/BunProcess.cpp",
-  "src/jsc/bindings/JSBuffer.cpp",
-  "src/jsc/bindings/napi.cpp",
   "packages/bun-usockets/src/crypto/openssl.cpp",
 
   // Defines malloc and operator new; nothing else belongs in that translation unit.
   "src/jsc/bindings/MimallocOverrideDarwin.cpp",
-
-  // No longer heavy; kept standalone so webcore bundle composition stays put.
-  "src/jsc/bindings/webcore/JSWasmStreamingCompiler.cpp",
-
-  // The ahead-of-time compiler's files: standalone, so that they move no other file into another bundle.
-  "src/jsc/bindings/BunAOTCompile.cpp",
-  "src/jsc/bindings/BunAOTRuntime.cpp",
-  "src/jsc/bindings/BunCompiledEntryPoint.cpp",
-  "src/jsc/bindings/BunCompiledModules.cpp",
-  "src/jsc/bindings/BunCompilers.cpp",
-  "src/jsc/bindings/BunSignalActions.cpp",
-  "src/jsc/bindings/RemovedFeature.cpp",
 
   "src/boringssl_sys/boringssl_assertions.cpp",
 

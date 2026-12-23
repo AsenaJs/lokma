@@ -102,24 +102,14 @@ const patterns = {
       "rust-toolchain.toml",
     ],
   },
-  /** all `*.cpp` compiled into bun (bindings, webcore, v8 shim, usockets) */
+  /** all `*.cpp` compiled into bun (bindings, usockets) */
   cxx: {
     paths: [
       "src/io/*.cpp",
-      "src/jsc/modules/*.cpp",
       "src/jsc/bindings/*.cpp",
-      "src/jsc/bindings/Bindgen/*.cpp",
-      "src/jsc/bindings/webcore/*.cpp",
-      "src/jsc/bindings/sqlite/*.cpp",
-      "src/jsc/bindings/node/*.cpp",
-      "src/jsc/bindings/v8/*.cpp",
-      "src/jsc/bindings/v8/shim/*.cpp",
-      "src/runtime/webview/*.cpp",
-      "src/runtime/bake/*.cpp",
       "src/boringssl_sys/*.cpp",
       "src/uws_sys/*.cpp",
       "src/simdutf_sys/*.cpp",
-      "src/jsc/bindings/vm/*.cpp",
       "packages/bun-usockets/src/*.cpp",
       "packages/bun-usockets/src/crypto/*.cpp",
     ],

@@ -1,8 +1,8 @@
 #include "promise.h"
 #include "../module.h"
 
-LkValue JSGlobalObject__tryTakeException(JSContext *ctx);
 void Bun__reportUnhandledError(JSContext *ctx, LkValue error);
+LkValue JSGlobalObject__tryTakeException(JSContext *ctx);
 void Bun__handleRejectedPromise(JSContext *ctx, LkValue promise, LkValue rejection_owner);
 void Bun__handleHandledPromise(JSContext *ctx, LkValue promise);
 void Bun__NativePromiseContext__destroy(void *native, uint8_t tag);
@@ -203,13 +203,11 @@ static bool promise_vm_is_stopped(JSContext *ctx)
     return !Bun__VmHandle__scriptAllowed(state->vm_handle) || JSC__VM__executionForbidden(runtime->rt);
 }
 
-/// The report is of the exception, not of the bare value: it keeps where the value was thrown.
 static void promise_report(JSContext *ctx, JSValue error)
 {
     LkRuntime *runtime = lk_runtime(ctx);
     size_t mark = lk_scope_open(runtime);
-    JS_Throw(ctx, error);
-    Bun__reportUnhandledError(ctx, JSGlobalObject__tryTakeException(ctx));
+    Bun__reportUnhandledError(ctx, lk_own(ctx, error));
     lk_scope_close(runtime, mark);
 }
 
@@ -1025,7 +1023,7 @@ static bool promise_run_job(LkRuntime *runtime, PromiseState *state)
     int result = JS_ExecutePendingJob(runtime->rt, &ran);
     state->derived_by_job = outer_derived;
     if (result < 0 && !JSC__JSGlobalObject__hasPendingTerminationException(ctx))
-        promise_report_of_job(ctx, state, JS_GetException(ctx), of_job);
+        promise_report_of_job(ctx, state, js_dup(lk_decode(JSGlobalObject__tryTakeException(ctx))), of_job);
     if (!JS_IsUninitialized(state->escaped)) {
         JSValue escaped = state->escaped;
         state->escaped = JS_UNINITIALIZED;

@@ -117,10 +117,10 @@ static void reads_dates(void)
     CHECK(parsed("Wednesday, 21-Oct-15 07:28:00 GMT") == 1445412480000.0);
     CHECK(parsed("Sun Nov  6 08:49:37 1994") == 784129777000.0);
     CHECK(parsed("Wed, 09-Jun-2021 10:18:14 GMT") == 1623233894000.0);
-    CHECK(parsed("2015-10-21T07:28:00.000Z") == 1445412480000.0);
-    CHECK(parsed("2015-10-21T07:28:00+03:00") == 1445401680000.0);
-    CHECK(parsed("2015-10-21T07:28:00") == 1445426880000.0);
-    CHECK(parsed("2015-10-21") == 1445385600000.0);
+    static const char *const not_legacy[] = { "2015-10-21T07:28:00.000Z", "2015-10-21T07:28:00", "2015-10-21", "0", "1 2", "2015" };
+    for (size_t i = 0; i < sizeof(not_legacy) / sizeof(not_legacy[0]); i++)
+        CHECK(isnan(parsed(not_legacy[i])));
+    CHECK(parsed_as_utc("2015-10-21T07:28:00.000Z") == 1445412480000.0);
     CHECK(parsed("December 17, 1995 03:24:00") == 819188640000.0);
     CHECK(parsed("12/17/1995") == 819176400000.0);
     CHECK(parsed("Tue Mar 01 2022 10:00:00 GMT+0000") == 1646128800000.0);
@@ -132,13 +132,11 @@ static void reads_dates(void)
         CHECK(isnan(parsed(none[i])));
         CHECK(isnan(parsed_as_utc(none[i])));
     }
-    CHECK(parsed("+275760-09-13T01:00:00+01:00") == 8.64e15);
-    CHECK(parsed("-271821-04-19T23:00:00-01:00") == -8.64e15);
-    CHECK(isnan(parsed("+275760-09-13T00:00:00-01:00")));
+    CHECK(parsed_as_utc("+275760-09-13T01:00:00+01:00") == 8.64e15);
+    CHECK(parsed_as_utc("-271821-04-19T23:00:00-01:00") == -8.64e15);
+    CHECK(isnan(parsed_as_utc("+275760-09-13T00:00:00-01:00")));
     CHECK(isnan(parsed_as_utc("+275760-09-13T00:00:01")));
     zone("Etc/GMT-3");
-    CHECK(parsed("+275760-09-13T03:00:00") == 8.64e15);
-    CHECK(isnan(parsed("+275760-09-13T03:00:01")));
     CHECK(local_ms(275760, 9, 13, 3, 0) == 8.64e15);
     CHECK(local_ms(275760, 9, 13, 3, 1) == 8.64e15 + 60000);
     zone("America/New_York");

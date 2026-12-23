@@ -65,9 +65,9 @@ static void call_global(const char *name, uint32_t argc, const LkValue *argv)
     CHECK(lk_call(ctx, js(name), LK_UNDEFINED, argc, argv) != LK_EMPTY);
 }
 
-LkValue JSGlobalObject__tryTakeException(JSContext *asked)
+LkValue JSGlobalObject__tryTakeException(JSContext *context)
 {
-    return lk_own(asked, JS_GetException(asked));
+    return lk_own(context, JS_GetException(context));
 }
 
 void Bun__reportUnhandledError(JSContext *asked, LkValue error)

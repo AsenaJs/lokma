@@ -133,7 +133,7 @@ static void the_prototype_is_that_of_node(void)
     CHECK(holds(
         "describe(Buffer.prototype).startsWith('asciiSlice:wec:asciiSlice/2 asciiWrite:wec:asciiWrite/3 base64Slice:wec:base64Slice/2 ')"));
     CHECK(holds("describe(Buffer.prototype).includes(' latin1Write:wec:latin1Write/3 offset:cG parent:cG readBigInt64:wec:readBigInt64/1 ')"));
-    CHECK(holds("describe(Buffer.prototype).includes(' swap64:wec:swap64/0 toJSON:wec:toJSON/1 toLocaleString:wec:toString/4 toString:wec:toString/4 ucs2Slice:wec:ucs2Slice/2 ')"));
+    CHECK(holds("describe(Buffer.prototype).includes(' swap64:wec:swap64/0 toJSON:wec toLocaleString:wec:toString/4 toString:wec:toString/4 ucs2Slice:wec:ucs2Slice/2 ')"));
     CHECK(holds("describe(Buffer.prototype).includes(' writeUIntLE:wec:writeUIntLE/3 readUintBE:wec:readUIntBE/2 ')"));
     CHECK(holds("describe(Buffer.prototype).endsWith(' writeBigUint64LE:wec:writeBigUInt64LE/3 constructor:wc:Buffer/3 "
                 "Symbol(Symbol.toStringTag):c Symbol(nodejs.util.inspect.custom):wec:inspect/2 Symbol(Symbol.species):e:Buffer/3')"));
@@ -161,6 +161,7 @@ static void the_constructor_is_that_of_node(void)
 {
     CHECK(holds("Object.getOwnPropertyNames(Buffer).join() === 'alloc,allocUnsafe,allocUnsafeSlow,byteLength,compare,concat,copyBytesFrom,from,isBuffer,isEncoding,length,name,prototype,poolSize'"));
     CHECK(holds("Buffer.name === 'Buffer' && Buffer.length === 3 && Buffer.poolSize === 8192"));
+    CHECK(holds("Buffer.from.name === '' && Buffer.isBuffer.name === '' && Buffer.prototype.toJSON.name === ''"));
     CHECK(holds("Object.keys(Buffer).join() === 'alloc,allocUnsafe,allocUnsafeSlow,byteLength,compare,concat,copyBytesFrom,from,isBuffer,isEncoding,poolSize'"));
     CHECK(holds("const p = Object.getOwnPropertyDescriptor(Buffer, 'prototype'); !p.writable && !p.enumerable && !p.configurable"));
     CHECK(holds("Buffer(1) === 'called'"));

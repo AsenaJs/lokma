@@ -126,7 +126,7 @@ bool Bun__JSValue__isGeneratorObject(LkValue value)
 
 bool Bun__JSValue__isModuleNamespaceObject(LkValue value)
 {
-    return misc_has_class(value, JS_CLASS_MODULE_NS);
+    return misc_has_class(value, JS_CLASS_MODULE_NS) || misc_has_class(value, JS_CLASS_DEFERRED_MODULE_NS);
 }
 
 /// `Error.prototype` of any realm. The prototypes of `TypeError` and the other kinds are not.

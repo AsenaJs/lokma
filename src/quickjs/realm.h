@@ -51,6 +51,11 @@ LkValue lk_temporal_object(JSContext *ctx);
 /// Unit `temporal`. Gives `Date.prototype` of this realm its `toTemporalInstant`.
 bool lk_temporal_define_date(JSContext *ctx);
 
+/// Unit `intl_object`. `globalThis.Intl` of this realm.
+LkValue lk_intl_object(JSContext *ctx);
+/// Unit `vm`. Gives the global of `ctx` its `Intl`, made at the first read. False with an exception.
+bool lk_intl_define(JSContext *ctx);
+
 /// Notes that script of `from` has made `derived`, a context of `node:vm`: it is retired together with `from`.
 void lk_realm_derive(JSContext *derived, JSContext *from);
 
@@ -68,13 +73,15 @@ typedef enum LkLazyKind {
     LK_LAZY_OBJECT,
     LK_LAZY_BUILTIN_MODULE,
     LK_LAZY_BUILTIN_FUNCTION,
+    LK_LAZY_UNNAMED_BUILTIN_FUNCTION,
     LK_LAZY_TEXT,
     LK_LAZY_LIVE,
     LK_LAZY_ACCESSOR,
 } LkLazyKind;
 
 /// A data property whose value is made at the first read. `LK_LAZY_LIVE` is one that asks `live.get` each time and
-/// gives what is assigned to `live.set`. A failing function returns LK_EMPTY with the exception pending.
+/// gives what is assigned to `live.set`. A failing function returns LK_EMPTY with the exception pending. The function of
+/// `LK_LAZY_UNNAMED_BUILTIN_FUNCTION` has the empty string as its `name`.
 ///
 /// `LK_LAZY_ACCESSOR` is a property that script sees as a getter and a setter. The two functions are made when one is
 /// needed. They are called as any other: `this_value` is the receiver, which can be another object. Without

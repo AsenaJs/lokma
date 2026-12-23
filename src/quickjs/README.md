@@ -140,6 +140,7 @@ ReadableStream, WritableStream and TransformStream are JavaScript, `src/js/inter
 | `entry`                               | The functions that `glue/streams_bun.c` calls                                                    |
 
 - A public object has an internal part, and the algorithms know only internal parts: `readableBrand.of(value)` gives it, `stream.facade` is the way back and makes the public object at the first use. A stream that no program sees has none.
+- A constructor that a program calls is `constructorOf(body)`, `glue/streams.c`: `body` gets `new.target` as `this`, converts its arguments and only then makes the object with `createFrom`, which reads `newTarget.prototype`. A body that names itself has to be a method, so that the name means the constructor.
 - A controller calls an object with `pull` and `cancel` (`SourceAlgorithms`), `write`, `close` and `abort` (`SinkAlgorithms`) or `transform`, `flush` and `cancel` (`TransformAlgorithms`). A new kind of source is a new class with these methods, `createStream` makes a stream of it.
 - A stream that starts at its first use has a `lazySource`. `isLockedWithoutReader` is the lock of native code that reads without a reader. `bodyFacts` are those of Rust. A stream that fails drops it: the consumers of a direct stream that failed before anyone read it reject with its error, the stock bun leaves them pending.
 - `lk_streams_export(ctx, "internal:webstreams/readable", "readableBrand")` gives C what a module exports.
@@ -279,6 +280,8 @@ src/quickjs/tests/run.sh <unit>           # address and undefined behaviour, the
 
 A test with a folder `tests/<unit>/` has it on the include path. Its `prepare.ts` runs first and writes files to include.
 
+With `LOKMA_REPORT_LEFT_OBJECTS` in the environment, a binary that destroys its engine says on stderr how many objects were left, also when it is none. `BUN_DESTRUCT_VM_ON_EXIT=1` makes it destroy the engine at exit. An object that is left is a reference that somebody lost.
+
 `tests/bindgen.c` runs `test/internal/bindgen.test.ts` as it is, on the generated C and on `src/jsc/bindgen_test.rs` written in C. `tests/bindgen/not-applicable.ts` lists the cases that need more than the engine.
 
 ```sh
@@ -316,6 +319,12 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0033-date-now.patch` | `JS_SetDateNow` sets the time of one realm, in milliseconds with their fraction, for `jest.setSystemTime()` |
 | `0034-link-again.patch` | A module that is linked again after a failure frees the bindings of the first try. Test: `engine.c` |
 | `0035-module-redeclaration.patch` | `let a; { var a }` is a `SyntaxError` in a module at every depth. Only the outermost block was checked. Test: `engine.c` |
+| `0036-import-phases.patch` | `import defer * as ns from` and `import.defer()`: the module is loaded and linked, and runs at the first access to an export (`JS_GetModuleNamespaceOfPhase`, `JS_EvaluateModuleOfPhase`). What it needs with a top-level `await` runs before. `import source` and `import.source()` are parsed, no module has a source object without WebAssembly. test262: `import-defer`, 114 cases. Tests: `module.c`, `node_vm.c` |
+| `0037-waiting-modules.patch` | A module that waits at a top-level `await` holds its suspended body. Only the promise held it, and with a promise that nobody holds the body was freed: the warning about an unsettled `await` had no line, and what the body held was collected. Its `await` has a position of its own, also in front of an operand without one. Test: `module.c` |
+| `0038-thrown-context.patch` | `JS_GetExceptionAsyncContext`: the async context in which the pending exception was thrown. A `finally` block, `using` and the end of an iteration throw it on with that context, `catch (e) { throw e }` with the current one, as in Bun. `Bun.ModuleGraph` finds the graph of an uncaught error with it. Test: `engine.c` |
+| `0039-profiler-hooks.patch` | `JS_SetCollectionHook`: `GCProfiler` of `node:v8` sees the collections that the engine starts by itself. `JS_SetFreeHook`: a cell at the address of a freed one gets a number of its own in the next heap snapshot. Test: `profiler.c` |
+| `0040-syntax-texts.patch` | Syntax errors say what they say in Bun: the kind of the token that does not belong there, what a declaration expected, which name is declared twice. A native function prints on one line, a bound one with the name of its target. Test: `engine.c` |
+| `0041-call-arguments.patch` | A call takes up to 655,360 arguments, about as many as in Bun, and more are a `RangeError: Maximum call stack size exceeded.` It was 65,535. Test: `engine.c` |
 | `0017-error-texts.patch` | Errors of the engine say what they say in Bun: `Cannot convert a symbol to a string`, `Attempted to assign to readonly property.`, `Array.prototype.map callback must be a function`. Bun's tests and other programs compare them. Texts that quote the source came with `0023` |
 | `0018-module-completion.patch` | A module that is compiled with `JS_EVAL_FLAG_COMPLETION` keeps the value of its last statement, as a script does. `bun -p` prints it |
 | `0019-atomics-wait-async.patch` | `Atomics.waitAsync` asks the host (`JS_SetAtomicsWaitAsync`), and `Atomics.notify` can wake a waiter that is no blocked thread. `glue/atomics.c` does the rest |

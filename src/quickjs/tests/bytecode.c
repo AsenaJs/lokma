@@ -70,9 +70,9 @@ static void a_builtin_looks_native_in_every_mode(void)
     static const int modes[] = { 0, JS_WRITE_OBJ_STRIP_SOURCE, JS_WRITE_OBJ_STRIP_DEBUG };
     for (int i = 0; i < 3; i++) {
         CHECK(through_bytecode(source, modes[i], JS_READ_OBJ_BUILTIN) == LK_UNDEFINED);
-        CHECK(holds("String(made.plain) === 'function plain() {\\n    [native code]\\n}'"));
-        CHECK(holds("String(made.async) === 'function later() {\\n    [native code]\\n}'"));
-        CHECK(holds("String(made.getter) === 'function () {\\n    [native code]\\n}'"));
+        CHECK(holds("String(made.plain) === 'function plain() { [native code] }'"));
+        CHECK(holds("String(made.async) === 'function later() { [native code] }'"));
+        CHECK(holds("String(made.getter) === 'function () { [native code] }'"));
         CHECK(holds("made.plain(1, 2) === 3"));
     }
     js("delete globalThis.made");
@@ -80,7 +80,7 @@ static void a_builtin_looks_native_in_every_mode(void)
 
 static void a_native_function_still_looks_native(void)
 {
-    CHECK(holds("String(Array.fromAsync) === 'function fromAsync() {\\n    [native code]\\n}'"));
+    CHECK(holds("String(Array.fromAsync) === 'function fromAsync() { [native code] }'"));
     CHECK(holds("String(Array.prototype.map).includes('[native code]') && String(Map).includes('[native code]')"));
     CHECK(holds("String((() => {}).bind()).includes('[native code]')"));
     CHECK(holds("String(new Proxy(class A {}, {})).includes('[native code]')"));

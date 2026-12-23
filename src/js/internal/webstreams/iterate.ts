@@ -83,6 +83,10 @@ class IteratorRequest implements ReadRequest {
     this.#promise = promise;
   }
 
+  get awaited(): Promise<unknown> {
+    return this.#promise;
+  }
+
   chunk(value: unknown): void {
     defer(resolveLater, this.#promise, { value, done: false });
   }
