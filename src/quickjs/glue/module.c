@@ -1261,14 +1261,13 @@ static JSValue module_bind_inherited(JSContext *ctx, JSValueConst object, JSAtom
 
 /// An export whose name is no own property of the module object. If the export is an inherited method that was bound to
 /// the object, it follows what the object inherits now. Any other export was an own property, which is gone.
-static bool module_sync_inherited(JSContext *ctx, JSValueConst object, JSAtom name, JSVarRef *variable)
+static bool module_sync_inherited(JSContext *ctx, JSValueConst object, JSAtom name, JSValue *current)
 {
     JSValue inherited = JS_GetProperty(ctx, object, name);
     if (JS_IsException(inherited))
         return false;
-    JSValueConst current = *variable->pvalue;
-    bool is_same = js_same_value(ctx, inherited, current);
-    const JSBoundFunction *bound = JS_GetClassID(current) == JS_CLASS_BOUND_FUNCTION ? JS_VALUE_GET_OBJ(current)->u.bound_function : NULL;
+    bool is_same = js_same_value(ctx, inherited, *current);
+    const JSBoundFunction *bound = JS_GetClassID(*current) == JS_CLASS_BOUND_FUNCTION ? JS_VALUE_GET_OBJ(*current)->u.bound_function : NULL;
     bool follows = bound && js_same_value(ctx, bound->this_val, object);
     if (follows)
         is_same = is_same || js_same_value(ctx, inherited, bound->func_obj);
@@ -1279,24 +1278,24 @@ static bool module_sync_inherited(JSContext *ctx, JSValueConst object, JSAtom na
     if (JS_IsException(value))
         return false;
     if (!is_same)
-        set_value(ctx, variable->pvalue, value);
+        set_value(ctx, current, value);
     return true;
 }
 
-static bool module_sync_export(JSContext *ctx, JSValueConst object, JSAtom name, JSVarRef *variable)
+static bool module_sync_export(JSContext *ctx, JSValueConst object, JSAtom name, JSValue *current)
 {
     JSPropertyDescriptor property;
     int exists = JS_GetOwnProperty(ctx, &property, object, name);
     if (exists < 0)
         return false;
     if (!exists)
-        return module_sync_inherited(ctx, object, name, variable);
+        return module_sync_inherited(ctx, object, name, current);
     bool is_native_accessor = property.flags & JS_PROP_GETSET && JS_GetClassID(property.getter) == lk_runtime(ctx)->host_function_class;
     js_free_desc(ctx, &property);
     JSValue value = JS_GetProperty(ctx, object, name);
     if (JS_IsException(value))
         return false;
-    if (js_same_value(ctx, value, *variable->pvalue)) {
+    if (js_same_value(ctx, value, *current)) {
         JS_FreeValue(ctx, value);
         return true;
     }
@@ -1309,10 +1308,52 @@ static bool module_sync_export(JSContext *ctx, JSValueConst object, JSAtom name,
             return !JS_IsException(again);
         }
     }
-    set_value(ctx, variable->pvalue, value);
+    set_value(ctx, current, value);
     return true;
 }
 
+/// The current value of an export: in its variable, or in the array of a module that no importer has initialized yet.
+/// Code that ran since the last call can have initialized it.
+static JSValue module_sync_read(JSContext *ctx, ModuleEntry *entry, int index)
+{
+    if (!entry->is_prepared)
+        return JS_GetPropertyUint32(ctx, entry->definition->private_value, index);
+    JSVarRef *variable = entry->definition->export_entries[index].u.local.var_ref;
+    return variable ? js_dup(*variable->pvalue) : JS_UNINITIALIZED;
+}
+
+/// Takes over `value`.
+static bool module_sync_write(JSContext *ctx, ModuleEntry *entry, int index, JSValue value)
+{
+    if (!entry->is_prepared)
+        return JS_SetPropertyUint32(ctx, entry->definition->private_value, index, value) >= 0;
+    set_value(ctx, entry->definition->export_entries[index].u.local.var_ref->pvalue, value);
+    return true;
+}
+
+/// The value of the default export, which is read now if it waits.
+static JSValue module_sync_default(JSContext *ctx, ModuleEntry *entry, int index)
+{
+    JSValue value = module_sync_read(ctx, entry, index);
+    if (!JS_IsUninitialized(value))
+        return value;
+    JSModuleDef *definition = entry->definition;
+    JSValue source = entry->is_prepared ? js_dup(definition->private_value) : JS_GetPropertyUint32(ctx, definition->private_value, definition->export_entries_count);
+    value = JS_IsException(source) ? JS_EXCEPTION : JS_GetProperty(ctx, source, JS_ATOM_default);
+    JS_FreeValue(ctx, source);
+    if (JS_IsException(value)) {
+        if (!module_swallow(ctx))
+            return JS_EXCEPTION;
+        value = JS_UNDEFINED;
+    }
+    if (!module_sync_write(ctx, entry, index, js_dup(value))) {
+        JS_FreeValue(ctx, value);
+        return JS_EXCEPTION;
+    }
+    return value;
+}
+
+/// An export that waits to be read is left to wait.
 static bool module_sync_entry(JSContext *ctx, ModuleEntry *entry)
 {
     JSModuleDef *definition = entry->definition;
@@ -1320,38 +1361,23 @@ static bool module_sync_entry(JSContext *ctx, ModuleEntry *entry)
     for (int i = 0; i < definition->export_entries_count; i++) {
         if (definition->export_entries[i].export_name != JS_ATOM_default)
             continue;
-        if (module_fill_export(ctx, entry, i) < 0)
-            return false;
-        object = js_dup(*definition->export_entries[i].u.local.var_ref->pvalue);
+        object = module_sync_default(ctx, entry, i);
         break;
     }
-    bool succeeded = true;
-    for (int i = 0; succeeded && JS_IsObject(object) && i < definition->export_entries_count; i++) {
-        JSExportEntry *exported = &definition->export_entries[i];
-        JSVarRef *variable = exported->u.local.var_ref;
-        if (exported->export_name != JS_ATOM_default && variable && !JS_IsUninitialized(*variable->pvalue))
-            succeeded = module_sync_export(ctx, object, exported->export_name, variable);
-    }
-    JS_FreeValue(ctx, object);
-    return succeeded;
-}
-
-/// The same for a module that no importer has initialized yet: it keeps the values in an array until then.
-static bool module_sync_captured(JSContext *ctx, ModuleEntry *entry)
-{
-    JSModuleDef *definition = entry->definition;
-    int count = definition->export_entries_count;
-    JSValue object = JS_GetPropertyUint32(ctx, definition->private_value, count);
     bool succeeded = !JS_IsException(object);
-    for (int i = 0; succeeded && JS_IsObject(object) && i < count; i++) {
+    for (int i = 0; succeeded && JS_IsObject(object) && i < definition->export_entries_count; i++) {
         JSAtom name = definition->export_entries[i].export_name;
-        int exists = name == JS_ATOM_default ? 0 : JS_GetOwnProperty(ctx, NULL, object, name);
-        if (exists <= 0) {
-            succeeded = !exists;
+        if (name == JS_ATOM_default)
             continue;
-        }
-        JSValue value = JS_GetProperty(ctx, object, name);
-        succeeded = !JS_IsException(value) && JS_SetPropertyUint32(ctx, definition->private_value, i, value) >= 0;
+        JSValue current = module_sync_read(ctx, entry, i);
+        if (JS_IsUninitialized(current))
+            continue;
+        JSValue next = js_dup(current);
+        succeeded = !JS_IsException(current) && module_sync_export(ctx, object, name, &next);
+        if (succeeded && !js_same_value(ctx, current, next))
+            succeeded = module_sync_write(ctx, entry, i, js_dup(next));
+        JS_FreeValue(ctx, current);
+        JS_FreeValue(ctx, next);
     }
     JS_FreeValue(ctx, object);
     return succeeded;
@@ -1381,7 +1407,7 @@ bool lk_module_sync_builtin_exports(JSContext *ctx)
             entries[count++] = entry;
     }
     for (int i = 0; succeeded && i < count; i++)
-        succeeded = entries[i]->is_prepared ? module_sync_entry(ctx, entries[i]) : module_sync_captured(ctx, entries[i]);
+        succeeded = module_sync_entry(ctx, entries[i]);
     js_free(ctx, entries);
     return succeeded;
 }
@@ -2039,21 +2065,45 @@ static JSModuleDef *module_compile_text(JSContext *ctx, ModuleEntry *entry, Modu
     return definition;
 }
 
-/// The program of `bun -p` always runs from its text: the bytecode of a compile cache does not keep the value to print.
-static JSValue module_filename_of_entry(JSContext *ctx, ModuleEntry *entry);
-
-/// The ES module text of a .cjs or .cts file, which has no exports, doesn't run if the file has run as CommonJS.
-static bool module_entry_has_run_as_commonjs(JSContext *ctx, ModuleState *state, ModuleEntry *entry)
+static JSValue module_filename_of_entry(JSContext *ctx, ModuleEntry *entry)
 {
     JSValue key = JS_AtomToString(ctx, entry->key);
-    JSValue existing = JS_IsException(key) ? JS_UNDEFINED : module_map_get(ctx, module_require_map(ctx, state), key);
+    if (!entry->path_length || JS_IsException(key))
+        return key;
+    JSValue path = module_substring(ctx, key, 0, entry->path_length);
+    JS_FreeValue(ctx, key);
+    return path;
+}
+
+/// Whether the key is one of a `.cjs` or `.cts` file that has run as CommonJS. Below zero on an error.
+static int module_entry_has_run_as_commonjs(JSContext *ctx, ModuleState *state, ModuleEntry *entry)
+{
+    JSValue key = JS_AtomToString(ctx, entry->key);
+    LkStringView view;
+    if (JS_IsException(key) || !lk_view(ctx, key, &view)) {
+        JS_FreeValue(ctx, key);
+        return -1;
+    }
+    int64_t query = module_index_of(&view, '?');
+    size_t end = query < 0 ? view.length : (size_t)query;
+    if (!module_has_suffix(&view, end, ".cjs") && !module_has_suffix(&view, end, ".cts")) {
+        JS_FreeValue(ctx, key);
+        return 0;
+    }
+    JSValueConst map = module_require_map(ctx, state);
+    JSValue existing = JS_IsException(map) ? JS_EXCEPTION : module_map_get(ctx, map, key);
+    JS_FreeValue(ctx, key);
+    if (JS_IsException(existing))
+        return -1;
     LkInstance *instance = module_instance(ctx, existing);
     bool has_run = instance && module_native(instance)->has_run_as_commonjs;
     JS_FreeValue(ctx, existing);
-    JS_FreeValue(ctx, key);
     return has_run;
 }
 
+/// The program of `bun -p` always runs from its text: the bytecode of a compile cache does not keep the value to print.
+/// The ES module text of a `.cjs` or `.cts` file that exports and imports nothing and does not await at its top level does
+/// not run if the file has run as CommonJS.
 static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSource *source)
 {
     JSModuleDef *definition;
@@ -2066,10 +2116,13 @@ static bool module_entry_compile(JSContext *ctx, ModuleEntry *entry, ModuleSourc
     }
     if (!definition)
         return false;
-    if (!definition->export_entries_count && !definition->star_export_entries_count && module_entry_has_run_as_commonjs(ctx, module_state(ctx), entry)) {
-        ModuleExports none = { 0 };
-        js_free_module_def(ctx, definition);
-        return module_entry_synthesize(ctx, entry, &none, JS_UNDEFINED);
+    if (!definition->export_entries_count && !definition->star_export_entries_count && !definition->req_module_entries_count && !definition->has_tla) {
+        int has_run = module_entry_has_run_as_commonjs(ctx, module_state(ctx), entry);
+        if (has_run) {
+            ModuleExports none = { 0 };
+            js_free_module_def(ctx, definition);
+            return has_run > 0 && module_entry_synthesize(ctx, entry, &none, JS_UNDEFINED);
+        }
     }
     JSValue filename = module_filename_of_entry(ctx, entry);
     if (JS_IsException(filename))
@@ -2119,16 +2172,6 @@ static JSValue module_create_for_import(JSContext *ctx, ModuleState *state, JSVa
         return module;
     JS_FreeValue(ctx, module);
     return JS_EXCEPTION;
-}
-
-static JSValue module_filename_of_entry(JSContext *ctx, ModuleEntry *entry)
-{
-    JSValue key = JS_AtomToString(ctx, entry->key);
-    if (!entry->path_length || JS_IsException(key))
-        return key;
-    JSValue path = module_substring(ctx, key, 0, entry->path_length);
-    JS_FreeValue(ctx, key);
-    return path;
 }
 
 static bool module_entry_run_commonjs(JSContext *ctx, ModuleState *state, ModuleEntry *entry)

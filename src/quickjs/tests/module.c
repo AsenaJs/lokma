@@ -663,7 +663,7 @@ void *Bun__transpileFile(void *bun_vm, JSContext *realm, const BunString *specif
         return NULL;
     }
     File *found = find_file(path);
-    if (is_commonjs_require && found && strstr(path, ".cjs-or-esm")) {
+    if (is_commonjs_require && found && strstr(path, ".or-esm.")) {
         *result = (ModuleSourceResult){ .success = true, .result.value = { .is_commonjs_module = true, .source_url = owned(path) } };
         result->result.value.source_code = owned("(function (exports, require, module, __filename, __dirname) {\nlog.push('as CommonJS')\n})");
         return NULL;
@@ -1660,22 +1660,41 @@ static void defines_the_scope_of_the_repl(void)
 static void a_required_file_without_exports_does_not_run_again_for_an_import(void)
 {
     reset();
-    file("/app/x.cjs-or-esm", ESM, "log.push('as an ES module')");
-    file("/app/main.js", ESM, "import * as all from './x.cjs-or-esm'; export const keys = Object.keys(all).length");
+    file("/app/x.or-esm.cjs", ESM, "log.push('as an ES module')");
+    file("/app/main.js", ESM, "import * as all from './x.or-esm.cjs'; export const keys = Object.keys(all).length");
     require_from("/app/y.js");
-    js("require('./x.cjs-or-esm')");
+    js("require('./x.or-esm.cjs')");
     load("/app/main.js");
     CHECK(holds("ns.keys === 0 && log.join() === 'as CommonJS'"));
     reset();
-    file("/app/x.cjs-or-esm", ESM, "log.push('as an ES module')");
-    load("/app/x.cjs-or-esm");
-    CHECK(holds("log.join() === 'as an ES module'"));
-    reset();
-    file("/app/x.cjs-or-esm", ESM, "log.push('as an ES module'); export const value = 2");
+    file("/app/x.or-esm.cts", ESM, "");
+    file("/app/x.or-esm.cts?query", ESM, "log.push('as an ES module')");
     require_from("/app/y.js");
-    js("require('./x.cjs-or-esm')");
-    load("/app/x.cjs-or-esm");
-    CHECK(holds("ns.value === 2 && log.join() === 'as CommonJS,as an ES module'"));
+    js("require('./x.or-esm.cts?query')");
+    load("/app/x.or-esm.cts?query");
+    CHECK(holds("log.join() === 'as CommonJS'"));
+    reset();
+    file("/app/x.or-esm.cjs", ESM, "log.push('as an ES module')");
+    load("/app/x.or-esm.cjs");
+    CHECK(holds("log.join() === 'as an ES module'"));
+    static const struct {
+        const char *path, *text;
+    } runs[] = {
+        { "/app/x.or-esm.cjs", "log.push('as an ES module'); export const value = 2" },
+        { "/app/x.or-esm.cjs", "import './dep.js'; log.push('as an ES module')" },
+        { "/app/x.or-esm.cjs", "await 0; log.push('as an ES module')" },
+        { "/app/x.or-esm.js", "log.push('as an ES module')" },
+    };
+    for (int i = 0; i < countof(runs); i++) {
+        reset();
+        file("/app/dep.js", ESM, "");
+        file(runs[i].path, ESM, runs[i].text);
+        require_from("/app/y.js");
+        give("path", lk_own(ctx, JS_NewString(ctx, runs[i].path)));
+        js("require(path)");
+        load(runs[i].path);
+        CHECK(holds("log.join() === 'as CommonJS,as an ES module'"));
+    }
 }
 
 static void requires(void)
