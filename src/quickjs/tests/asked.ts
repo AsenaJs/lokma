@@ -22,7 +22,6 @@ import { join, relative } from "node:path";
 
 const quickjs = join(import.meta.dir, "..");
 const src = join(quickjs, "..");
-/** The table has slashes, a path on Windows has not. */
 const withSlashes = (path: string) => path.replaceAll("\\", "/");
 const kinds = ["always", "named", "loads", "mentions", "given"];
 

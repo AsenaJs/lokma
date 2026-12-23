@@ -30,10 +30,6 @@ typedef struct IntlObject {
 
 _Static_assert(INTL_OBJECT_KINDS == INTL_OPTIONS_CONSTRUCTORS, "intl_options.h keeps a constructor of each kind");
 
-typedef struct IntlObjectRuntime {
-    const LkClass *classes[INTL_OBJECT_KINDS];
-} IntlObjectRuntime;
-
 size_t Bun__intlNumberParts(const IntlFormatNumber *options, const uint8_t *text, size_t length, uint8_t *out, size_t capacity);
 size_t Bun__intlDateParts(const IntlFormatDate *options, double ms, int64_t zone, uint8_t *out, size_t capacity);
 void Bun__intlResolvedDate(const IntlFormatDate *options, IntlFormatDate *out);
@@ -41,13 +37,14 @@ size_t Bun__intlZoneName(int64_t zone, uint8_t *out, size_t capacity);
 size_t Bun__intlSupported(bool currencies, uint8_t *out, size_t capacity);
 size_t Bun__intlDisplayName(uint8_t language, const uint8_t *key, size_t length, uint8_t *out, size_t capacity);
 
-static const char *const intl_object_names[] = { "Collator", "DateTimeFormat", "NumberFormat" };
+size_t Bun__intlNumberRange(const IntlFormatNumber *options, const uint8_t *start, size_t start_length, const uint8_t *end, size_t end_length, bool is_parts, uint8_t *out, size_t capacity);
+size_t Bun__intlDateRange(const IntlFormatDate *options, double start, double end, int64_t zone, bool is_parts, uint8_t *out, size_t capacity);
 
-static const LkStateOps intl_object_runtime_ops = { .size = sizeof(IntlObjectRuntime) };
+static const char *const intl_object_names[] = { "Collator", "DateTimeFormat", "NumberFormat" };
 
 static const LkClass *intl_object_class(JSContext *ctx, IntlObjectKind kind)
 {
-    IntlObjectRuntime *runtime = lk_runtime_state(JS_GetRuntime(ctx), LK_UNIT_INTL, &intl_object_runtime_ops);
+    IntlOptionsRuntime *runtime = intl_options_runtime(JS_GetRuntime(ctx));
     if (!runtime->classes[kind])
         runtime->classes[kind] = lk_class_register(JS_GetRuntime(ctx), "Object", 1, free);
     return runtime->classes[kind];
@@ -81,8 +78,9 @@ static JSValue intl_object_split(JSContext *ctx, const char *text, size_t length
     return array;
 }
 
-/// The array of `formatToParts`, from the type and the text of every part, each followed by a NUL.
-static JSValue intl_object_parts(JSContext *ctx, JSValue list)
+/// The array of `formatToParts`, from the type and the text of every part, each followed by a NUL. The parts of a range
+/// have their source after that.
+static JSValue intl_object_parts(JSContext *ctx, JSValue list, bool has_source)
 {
     size_t length;
     const char *text = JS_IsException(list) ? NULL : JS_ToCStringLen(ctx, &length, list);
@@ -94,13 +92,15 @@ static JSValue intl_object_parts(JSContext *ctx, JSValue list)
     for (const char *type = text; !JS_IsException(array) && type < text + length;) {
         const char *value = type + strlen(type) + 1;
         JSValue part = JS_NewObject(ctx);
+        const char *source = value + strlen(value) + 1;
         if (JS_IsException(part) || !intl_object_add_text(ctx, part, "type", type) || !intl_object_add_text(ctx, part, "value", value)
+            || (has_source && !intl_object_add_text(ctx, part, "source", source))
             || JS_DefinePropertyValueUint32(ctx, array, index++, js_dup(part), JS_PROP_C_W_E) < 0) {
             JS_FreeValue(ctx, array);
             array = JS_EXCEPTION;
         }
         JS_FreeValue(ctx, part);
-        type = value + strlen(value) + 1;
+        type = has_source ? source + strlen(source) + 1 : source;
     }
     JS_FreeCString(ctx, text);
     return array;
@@ -201,7 +201,7 @@ static JSValue intl_object_apply(JSContext *ctx, const IntlObject *object, IntlO
         if (!is_parts)
             return intl_format_date(ctx, &object->date.options, ms, object->date.zone);
         INTL_FORMAT_TEXT(result, Bun__intlDateParts(&object->date.options, ms, object->date.zone, out, capacity));
-        return intl_object_parts(ctx, result);
+        return intl_object_parts(ctx, result, false);
     }
     if (kind == INTL_OBJECT_NUMBER_FORMAT) {
         JSValue value = intl_object_mathematical_value(ctx, first);
@@ -215,7 +215,7 @@ static JSValue intl_object_apply(JSContext *ctx, const IntlObject *object, IntlO
             if (digits) {
                 INTL_FORMAT_TEXT(result, Bun__intlNumberParts(&object->number, (const uint8_t *)digits, length, out, capacity));
                 JS_FreeCString(ctx, digits);
-                result = intl_object_parts(ctx, result);
+                result = intl_object_parts(ctx, result, false);
             }
         }
         JS_FreeValue(ctx, value);
@@ -309,6 +309,72 @@ static LkValue intl_object_format_to_parts(JSContext *ctx, LkCallFrame *frame, I
     return intl_object_give(ctx, result);
 }
 
+/// `formatRange` of a number format, or `formatRangeToParts`.
+static JSValue intl_object_number_range(JSContext *ctx, const IntlFormatNumber *options, JSValueConst start, JSValueConst end, bool is_parts)
+{
+    JSValue values[2] = { intl_object_mathematical_value(ctx, start), JS_UNDEFINED };
+    if (!JS_IsException(values[0]))
+        values[1] = intl_object_mathematical_value(ctx, end);
+    JSValue result = JS_EXCEPTION;
+    const char *digits[2] = { 0 };
+    size_t lengths[2];
+    if (!JS_IsException(values[0]) && !JS_IsException(values[1])) {
+        digits[0] = intl_format_digits(ctx, values[0], &lengths[0]);
+        if (digits[0])
+            digits[1] = intl_format_digits(ctx, values[1], &lengths[1]);
+    }
+    if (digits[1]) {
+        if (!strcmp(digits[0], "NaN") || !strcmp(digits[1], "NaN"))
+            JS_ThrowRangeError(ctx, "Passed numbers are out of range");
+        else
+            INTL_FORMAT_TEXT(result, Bun__intlNumberRange(options, (const uint8_t *)digits[0], lengths[0], (const uint8_t *)digits[1], lengths[1], is_parts, out, capacity));
+    }
+    for (int i = 0; i < 2; i++) {
+        JS_FreeCString(ctx, digits[i]);
+        JS_FreeValue(ctx, values[i]);
+    }
+    return result;
+}
+
+/// `formatRange` of a date format, or `formatRangeToParts`. Both arguments are converted before either is checked.
+static JSValue intl_object_date_range(JSContext *ctx, const IntlObject *object, JSValueConst start, JSValueConst end, bool is_parts)
+{
+    double times[2];
+    if (JS_ToFloat64(ctx, &times[0], start) || JS_ToFloat64(ctx, &times[1], end))
+        return JS_EXCEPTION;
+    for (int i = 0; i < 2; i++) {
+        if (!(fabs(times[i]) <= 8.64e15))
+            return JS_ThrowRangeError(ctx, "Passed date is out of range");
+        times[i] = trunc(times[i]) + 0.0;
+    }
+    JSValue result;
+    INTL_FORMAT_TEXT(result, Bun__intlDateRange(&object->date.options, times[0], times[1], object->date.zone, is_parts, out, capacity));
+    return result;
+}
+
+static LkValue intl_object_range(JSContext *ctx, LkCallFrame *frame, IntlObjectKind kind, bool is_parts)
+{
+    JSValue wrapper = js_dup(lk_decode(frame->this_value));
+    LkInstance *instance = lk_instance_of(wrapper, intl_object_class(ctx, kind));
+    JSValue start = frame->argc > 0 ? lk_decode(frame->argv[0]) : JS_UNDEFINED;
+    JSValue end = frame->argc > 1 ? lk_decode(frame->argv[1]) : JS_UNDEFINED;
+    JSValue result = JS_EXCEPTION;
+    if (!instance)
+        JS_ThrowTypeError(ctx, "Intl.%s.prototype.%s called on value that's not a %s", intl_object_names[kind],
+            is_parts ? "formatRangeToParts" : "formatRange", intl_object_names[kind]);
+    else if (JS_IsUndefined(start) || JS_IsUndefined(end))
+        JS_ThrowTypeError(ctx, "%s is undefined", kind == INTL_OBJECT_DATE_TIME_FORMAT ? "startDate or endDate" : "start or end");
+    else {
+        const IntlObject *object = instance->native;
+        result = kind == INTL_OBJECT_DATE_TIME_FORMAT ? intl_object_date_range(ctx, object, start, end, is_parts)
+                                                      : intl_object_number_range(ctx, &object->number, start, end, is_parts);
+        if (is_parts && !JS_IsException(result))
+            result = intl_object_parts(ctx, result, true);
+    }
+    JS_FreeValue(ctx, wrapper);
+    return intl_object_give(ctx, result);
+}
+
 static bool intl_object_add_number(JSContext *ctx, JSValueConst object, const char *name, int number)
 {
     return intl_object_add(ctx, object, name, JS_NewInt32(ctx, number));
@@ -323,6 +389,7 @@ static bool intl_object_resolve_number(JSContext *ctx, JSValueConst out, const I
     static const char *const modes[] = { "ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfExpand", "halfTrunc", "halfEven" };
     static const char *const priorities[] = { "auto", "auto", "morePrecision", "lessPrecision" };
     static const char *const groupings[] = { NULL, "auto", "always", "min2" };
+    static const char *const unit_displays[] = { "short", "narrow", "long" };
 
     char currency[4] = { options->currency[0], options->currency[1], options->currency[2], 0 };
     bool is_done = intl_object_add_text(ctx, out, "numberingSystem", "latn")
@@ -331,6 +398,16 @@ static bool intl_object_resolve_number(JSContext *ctx, JSValueConst out, const I
         is_done = intl_object_add_text(ctx, out, "currency", currency)
             && intl_object_add_text(ctx, out, "currencyDisplay", displays[options->currency_display])
             && intl_object_add_text(ctx, out, "currencySign", options->accounting ? "accounting" : "standard");
+    if (is_done && options->style == INTL_FORMAT_STYLE_UNIT) {
+        char unit[64];
+        int length = intl_format_unit_name(options->unit, unit, sizeof(unit));
+        if (options->per_unit) {
+            memcpy(unit + length, "-per-", 5);
+            intl_format_unit_name(options->per_unit, unit + length + 5, sizeof(unit) - length - 5);
+        }
+        is_done = intl_object_add_text(ctx, out, "unit", unit)
+            && intl_object_add_text(ctx, out, "unitDisplay", unit_displays[options->unit_display]);
+    }
     is_done = is_done && intl_object_add_number(ctx, out, "minimumIntegerDigits", options->minimum_integer);
     if (is_done && options->digits != INTL_FORMAT_DIGITS_SIGNIFICANT)
         is_done = intl_object_add_number(ctx, out, "minimumFractionDigits", options->minimum_fraction)
@@ -556,6 +633,16 @@ static LkValue intl_object_construct(JSContext *ctx, LkCallFrame *frame, IntlObj
 INTL_OBJECT_METHOD(intl_object_collator, intl_object_construct, INTL_OBJECT_COLLATOR)
 INTL_OBJECT_METHOD(intl_object_collator_compare, intl_object_bound_getter, INTL_OBJECT_COLLATOR)
 INTL_OBJECT_METHOD(intl_object_collator_options, intl_object_resolved_options, INTL_OBJECT_COLLATOR)
+#define INTL_OBJECT_RANGE(name, kind, is_parts)                           \
+    static LkValue name(JSContext *ctx, LkCallFrame *frame)               \
+    {                                                                     \
+        return intl_object_range(ctx, frame, kind, is_parts);             \
+    }
+
+INTL_OBJECT_RANGE(intl_object_date_format_range, INTL_OBJECT_DATE_TIME_FORMAT, false)
+INTL_OBJECT_RANGE(intl_object_date_range_to_parts, INTL_OBJECT_DATE_TIME_FORMAT, true)
+INTL_OBJECT_RANGE(intl_object_number_format_range, INTL_OBJECT_NUMBER_FORMAT, false)
+INTL_OBJECT_RANGE(intl_object_number_range_to_parts, INTL_OBJECT_NUMBER_FORMAT, true)
 INTL_OBJECT_METHOD(intl_object_date, intl_object_construct, INTL_OBJECT_DATE_TIME_FORMAT)
 INTL_OBJECT_METHOD(intl_object_date_format, intl_object_bound_getter, INTL_OBJECT_DATE_TIME_FORMAT)
 INTL_OBJECT_METHOD(intl_object_date_to_parts, intl_object_format_to_parts, INTL_OBJECT_DATE_TIME_FORMAT)
@@ -854,12 +941,16 @@ static const IntlObjectFunction intl_object_collator_members[] = {
 
 static const IntlObjectFunction intl_object_date_members[] = {
     { "format", 0, true, intl_object_date_format },
+    { "formatRange", 2, false, intl_object_date_format_range },
+    { "formatRangeToParts", 2, false, intl_object_date_range_to_parts },
     { "formatToParts", 1, false, intl_object_date_to_parts },
     { "resolvedOptions", 0, false, intl_object_date_options },
 };
 
 static const IntlObjectFunction intl_object_number_members[] = {
     { "format", 0, true, intl_object_number_format },
+    { "formatRange", 2, false, intl_object_number_format_range },
+    { "formatRangeToParts", 2, false, intl_object_number_range_to_parts },
     { "formatToParts", 1, false, intl_object_number_to_parts },
     { "resolvedOptions", 0, false, intl_object_number_options },
 };
@@ -951,12 +1042,37 @@ static LkValue intl_object_display_name(JSContext *ctx, LkCallFrame *frame)
     return size > sizeof(name) ? LK_UNDEFINED : intl_object_give(ctx, JS_NewStringLen(ctx, (const char *)name, size));
 }
 
+/// `(locale, tag)`: keeps the tag of an `Intl.Locale` where a list of locales of every realm finds it.
+static LkValue intl_object_brand(JSContext *ctx, LkCallFrame *frame)
+{
+    IntlOptionsRuntime *runtime = intl_options_runtime(JS_GetRuntime(ctx));
+    if (frame->argc < 2 || !JS_IsObject(lk_decode(frame->argv[0])))
+        return LK_UNDEFINED;
+    return JS_DefinePropertyValue(ctx, lk_decode(frame->argv[0]), runtime->locale_tag, js_dup(lk_decode(frame->argv[1])), 0) < 0
+        ? LK_EMPTY
+        : LK_UNDEFINED;
+}
+
+/// The private name of `intl_object_brand`, made once for a runtime. False with an exception.
+static bool intl_object_make_brand(JSContext *ctx)
+{
+    IntlOptionsRuntime *runtime = intl_options_runtime(JS_GetRuntime(ctx));
+    if (runtime->locale_tag != JS_ATOM_NULL)
+        return true;
+    JSValue symbol = JS_NewPrivateSymbol(ctx, "localeTag");
+    if (JS_IsException(symbol))
+        return false;
+    runtime->locale_tag = JS_ValueToAtom(ctx, symbol);
+    JS_FreeValue(ctx, symbol);
+    return runtime->locale_tag != JS_ATOM_NULL;
+}
+
 /// Lets `src/js/internal/intl.ts` add the classes that are written in JavaScript. A context of `node:vm` has no built-in
 /// modules before this.
 static bool intl_object_define_classes(JSContext *ctx, JSValueConst intl)
 {
     static const char module_name[] = "internal:intl";
-    if (!lk_builtins_init(ctx))
+    if (!lk_builtins_init(ctx) || !intl_object_make_brand(ctx))
         return false;
     int32_t id = lk_builtin_module_id(module_name, sizeof(module_name) - 1);
     if (id < 0) {
@@ -966,18 +1082,19 @@ static bool intl_object_define_classes(JSContext *ctx, JSValueConst intl)
     LkValue module = lk_builtin_module(ctx, id);
     if (module == LK_EMPTY)
         return false;
-    JSValue arguments[] = { js_dup(intl), lk_new_host_function(ctx, "displayName", 2, intl_object_display_name, false) };
-    JSValue tag_of = JS_IsException(arguments[1])
+    JSValue arguments[] = {
+        js_dup(intl),
+        lk_new_host_function(ctx, "displayName", 2, intl_object_display_name, false),
+        lk_new_host_function(ctx, "brand", 2, intl_object_brand, false),
+    };
+    JSValue result = JS_IsException(arguments[1]) || JS_IsException(arguments[2])
         ? JS_EXCEPTION
         : JS_Call(ctx, lk_decode(module), JS_UNDEFINED, countof(arguments), vc(arguments));
-    JS_FreeValue(ctx, arguments[0]);
-    JS_FreeValue(ctx, arguments[1]);
-    if (JS_IsException(tag_of))
-        return false;
-    IntlOptionsRealm *realm = intl_options_realm(ctx);
-    JS_FreeValue(ctx, realm->locale_of);
-    realm->locale_of = tag_of;
-    return true;
+    for (size_t i = 0; i < countof(arguments); i++)
+        JS_FreeValue(ctx, arguments[i]);
+    bool is_done = !JS_IsException(result);
+    JS_FreeValue(ctx, result);
+    return is_done;
 }
 
 /// Makes the `Intl` of this realm if it is not there. False with an exception.
@@ -988,7 +1105,6 @@ static bool intl_object_make(JSContext *ctx)
         realm->object = JS_UNDEFINED;
         for (int i = 0; i < INTL_OBJECT_KINDS; i++)
             realm->constructors[i] = JS_UNDEFINED;
-        realm->locale_of = JS_UNDEFINED;
         realm->fallback = JS_NewSymbol(ctx, "IntlLegacyConstructedSymbol", false);
         if (JS_IsException(realm->fallback))
             return false;

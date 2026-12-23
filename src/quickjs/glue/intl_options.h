@@ -26,9 +26,31 @@ typedef struct IntlOptionsRealm {
     JSValue constructors[INTL_OPTIONS_CONSTRUCTORS];
     /// `%Intl%.[[FallbackSymbol]]`: where a format called without `new` on an object of its own class stays.
     JSValue fallback;
-    /// Gives the tag of an `Intl.Locale`, `undefined` for other objects.
-    JSValue locale_of;
 } IntlOptionsRealm;
+
+/// What `Intl` keeps for all realms of a runtime.
+typedef struct IntlOptionsRuntime {
+    const LkClass *classes[INTL_OPTIONS_CONSTRUCTORS];
+    /// The private name under which an `Intl.Locale` has its tag, so that each realm knows the ones of all.
+    JSAtom locale_tag;
+} IntlOptionsRuntime;
+
+static void intl_options_runtime_release(JSRuntime *rt, void *state)
+{
+    IntlOptionsRuntime *runtime = state;
+    JS_FreeAtomRT(rt, runtime->locale_tag);
+    runtime->locale_tag = JS_ATOM_NULL;
+}
+
+static const LkStateOps intl_options_runtime_ops = {
+    .size = sizeof(IntlOptionsRuntime),
+    .release = intl_options_runtime_release,
+};
+
+static IntlOptionsRuntime *intl_options_runtime(JSRuntime *rt)
+{
+    return lk_runtime_state(rt, LK_UNIT_INTL, &intl_options_runtime_ops);
+}
 
 static void intl_options_mark(JSRuntime *rt, void *state, JS_MarkFunc *mark)
 {
@@ -38,7 +60,6 @@ static void intl_options_mark(JSRuntime *rt, void *state, JS_MarkFunc *mark)
     for (int i = 0; i < INTL_OPTIONS_CONSTRUCTORS; i++)
         JS_MarkValue(rt, realm->constructors[i], mark);
     JS_MarkValue(rt, realm->fallback, mark);
-    JS_MarkValue(rt, realm->locale_of, mark);
     JS_MarkValue(rt, realm->object, mark);
 }
 
@@ -51,7 +72,6 @@ static void intl_options_release(JSRuntime *rt, void *state)
     for (int i = 0; i < INTL_OPTIONS_CONSTRUCTORS; i++)
         JS_FreeValueRT(rt, realm->constructors[i]);
     JS_FreeValueRT(rt, realm->fallback);
-    JS_FreeValueRT(rt, realm->locale_of);
     JS_FreeValueRT(rt, realm->object);
 }
 
@@ -344,13 +364,14 @@ static bool intl_options_add_tag(JSContext *ctx, JSValueConst value, IntlOptions
     return is_valid;
 }
 
-/// The tag of an `Intl.Locale` of this realm, `undefined` for another value, or an exception.
+/// The tag of an `Intl.Locale`, `undefined` for another value.
 static JSValue intl_options_locale_tag(JSContext *ctx, JSValueConst value)
 {
-    IntlOptionsRealm *realm = intl_options_realm(ctx);
-    if (!realm->is_made || !JS_IsObject(value) || JS_IsUndefined(realm->locale_of))
+    JSAtom name = intl_options_runtime(JS_GetRuntime(ctx))->locale_tag;
+    if (name == JS_ATOM_NULL || !JS_IsObject(value))
         return JS_UNDEFINED;
-    return JS_Call(ctx, realm->locale_of, JS_UNDEFINED, 1, &value);
+    JSProperty *property;
+    return find_own_property(&property, JS_VALUE_GET_OBJ(value), name) ? js_dup(property->u.value) : JS_UNDEFINED;
 }
 
 /// `CanonicalizeLocaleList`. False with an exception.
@@ -361,8 +382,6 @@ static bool intl_options_read_locales(JSContext *ctx, JSValueConst locales, Intl
     if (JS_IsString(locales))
         return intl_options_add_tag(ctx, locales, visit, opaque);
     JSValue locale = intl_options_locale_tag(ctx, locales);
-    if (JS_IsException(locale))
-        return false;
     if (!JS_IsUndefined(locale)) {
         bool is_added = intl_options_add_tag(ctx, locale, visit, opaque);
         JS_FreeValue(ctx, locale);
@@ -385,7 +404,7 @@ static bool intl_options_read_locales(JSContext *ctx, JSValueConst locales, Intl
                 is_done = false;
             } else {
                 JSValue tag = intl_options_locale_tag(ctx, value);
-                is_done = !JS_IsException(tag) && intl_options_add_tag(ctx, JS_IsUndefined(tag) ? value : tag, visit, opaque);
+                is_done = intl_options_add_tag(ctx, JS_IsUndefined(tag) ? value : tag, visit, opaque);
                 JS_FreeValue(ctx, tag);
             }
             JS_FreeValue(ctx, value);

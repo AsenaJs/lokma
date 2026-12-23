@@ -9,6 +9,9 @@ import { quote } from "./shell.ts";
 export const missingFunctionsFile = "missing-functions.tsv";
 const declarationsFile = "engine-declarations.json";
 
+/** With `true` a build fails when a function has no counterpart, instead of giving it a stub that ends the program. */
+const missingFunctionIsAnError: boolean = false;
+
 interface Missing {
   symbol: string;
   referencedBy: string;
@@ -182,6 +185,9 @@ async function generate(args: string[]): Promise<void> {
   writeIfChanged(source!, stubSource(symbols));
   writeIfChanged(report!, missing.map(({ symbol, referencedBy }) => `${symbol}\t${referencedBy}\n`).join(""));
   console.log(`${missing.length} functions have no counterpart on quickjs-ng yet`);
+  if (missingFunctionIsAnError && missing.length > 0) {
+    throw new BuildError(`functions without a counterpart, listed in ${report}: ${symbols.join(", ")}`);
+  }
 }
 
 function option(args: string[], name: string): string | undefined {

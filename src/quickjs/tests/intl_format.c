@@ -21,6 +21,8 @@ size_t Bun__intlFormatNumber(const IntlFormatNumber *o, const uint8_t *text, siz
         (int)length, text, o->style, o->currency_display, o->accounting, o->notation, o->compact_long, o->grouping, o->sign_display,
         o->rounding_mode, o->digits, o->strip_if_integer, o->minimum_integer, o->minimum_fraction, o->maximum_fraction,
         o->minimum_significant, o->maximum_significant, o->currency, o->rounding_increment);
+    size_t written = strlen(line);
+    snprintf(line + written, sizeof(line) - written, " unit=%d/%d as=%d", o->unit, o->per_unit, o->unit_display);
     return answer(line, out, capacity);
 }
 
@@ -105,7 +107,10 @@ static void refuses_number_options(void)
     CHECK(holds("failure(() => number({currency: 'US'})) === 'RangeError: currency is not a well-formed currency code'"));
     CHECK(holds("failure(() => number({unit: 'x'})) === 'RangeError: unit is not a well-formed unit identifier'"));
     CHECK(holds("failure(() => number({unit: 'mile-per-hour'})) === 'nothing'"));
-    CHECK(holds("failure(() => number({style: 'unit', unit: 'meter'})) === 'RangeError: Lokma has no unit style yet'"));
+    CHECK(holds("number({style: 'unit', unit: 'meter'}).includes('style=3') && number({style: 'unit', unit: 'meter'}).endsWith('unit=25/0 as=0')"));
+    CHECK(holds("number({style: 'unit', unit: 'fluid-ounce-per-year', unitDisplay: 'long'}).endsWith('unit=9/45 as=2') && number({style: 'unit', unit: 'acre', unitDisplay: 'narrow'}).endsWith('unit=1/0 as=1')"));
+    CHECK(holds("number({unit: 'meter', unitDisplay: 'long'}).endsWith('unit=0/0 as=0') && failure(() => number({style: 'unit'})) === 'TypeError: unit must be a string'"));
+    CHECK(holds("['meter-per-', 'per-meter', 'meter-per-second-per-day', 'mete', 'meters', ''].every(unit => failure(() => number({style: 'unit', unit})) === 'RangeError: unit is not a well-formed unit identifier')"));
     CHECK(holds("failure(() => number({minimumIntegerDigits: 0})) === 'RangeError: minimumIntegerDigits is out of range'"));
     CHECK(holds("failure(() => number({minimumFractionDigits: 3, maximumFractionDigits: 1})) === 'RangeError: Computed minimumFractionDigits is larger than maximumFractionDigits'"));
     CHECK(holds("failure(() => number({roundingIncrement: 3})).startsWith('RangeError: roundingIncrement must be one of 1, 2, 5,')"));

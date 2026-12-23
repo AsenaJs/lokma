@@ -115,34 +115,53 @@ export interface LazySource {
 
 const currentAsyncContext = () => $getInternalField($asyncContext, 0);
 
-/** The internal part of a ReadableStream. glue/streams_bun.c reads its fields by their names. */
+/**
+ * The internal part of a ReadableStream. glue/streams_bun.c reads its fields by their names. A member that the
+ * prototype has is one of the object itself only once something else is assigned to it: a stream takes memory for what
+ * happens to it.
+ */
 class Readable {
-  state: ReadableState = "readable";
-  reader: Reader | undefined = undefined;
-  controller: ReadableController | undefined = undefined;
-  storedError: unknown = undefined;
-  isDisturbed = false;
+  declare state: ReadableState;
+  declare reader: Reader | undefined;
+  declare controller: ReadableController | undefined;
+  declare storedError: unknown;
+  declare isDisturbed: boolean;
   /** Locked by native code that reads it without a reader. */
-  isLockedWithoutReader = false;
-  lazySource: LazySource | undefined = undefined;
+  declare isLockedWithoutReader: boolean;
+  declare lazySource: LazySource | undefined;
   /** The lazy source failed to start and its first user got the error. `cancel()` succeeds then. */
-  didLazyStartFail = false;
+  declare didLazyStartFail: boolean;
   /** A cancel closes the first of the waiting reads after the others, as Bun does with a direct stream. */
-  answersFirstReadLast = false;
+  declare answersFirstReadLast: boolean;
   /** For Request and Response, `BodyFacts` in Rust. Both branches of a tee get them. */
-  bodyFacts = 0;
+  declare bodyFacts: number;
   /** The native source, started or not. */
-  native: NativeSourceOfStream | undefined = undefined;
-  taker: Taker = Taker.Nobody;
+  declare native: NativeSourceOfStream | undefined;
+  declare taker: Taker;
   /** What the program gave to the constructor, as a number. A native sink that takes the stream starts with it. */
-  highWaterMark: number | undefined = undefined;
+  declare highWaterMark: number | undefined;
   /** Callbacks of the source run in the async context in which the stream was made. */
-  asyncContext: any = currentAsyncContext();
+  declare asyncContext: any;
   /** What `closedPromiseOf` gave out. */
-  closedPromise: Promise<void> | undefined = undefined;
+  declare closedPromise: Promise<void> | undefined;
   /** Only the readable side of a stream with a native codec that makes bytes has it. */
   declare codec: Codec | undefined;
   static {
+    defineMember(this.prototype, "state", "readable");
+    defineMember(this.prototype, "reader", undefined);
+    defineMember(this.prototype, "controller", undefined);
+    defineMember(this.prototype, "storedError", undefined);
+    defineMember(this.prototype, "isDisturbed", false);
+    defineMember(this.prototype, "isLockedWithoutReader", false);
+    defineMember(this.prototype, "lazySource", undefined);
+    defineMember(this.prototype, "didLazyStartFail", false);
+    defineMember(this.prototype, "answersFirstReadLast", false);
+    defineMember(this.prototype, "bodyFacts", 0);
+    defineMember(this.prototype, "native", undefined);
+    defineMember(this.prototype, "taker", Taker.Nobody);
+    defineMember(this.prototype, "highWaterMark", undefined);
+    defineMember(this.prototype, "asyncContext", undefined);
+    defineMember(this.prototype, "closedPromise", undefined);
     defineMember(this.prototype, "codec", undefined);
   }
   #facade: object | undefined;
@@ -150,6 +169,8 @@ class Readable {
   constructor(facade?: object) {
     this.#facade = facade;
     if (facade !== undefined) readableBrand.attach(facade, this);
+    const asyncContext = currentAsyncContext();
+    if (asyncContext !== undefined) this.asyncContext = asyncContext;
   }
 
   get facade(): object {
@@ -251,18 +272,18 @@ function takeAsBody(stream: Readable): void {
 
 /** ReadableStreamGetNumReadRequests. A reader that was released in the meantime has none. */
 function readRequestCount({ reader }: Readable): number {
-  return reader !== undefined && !reader.isBYOB ? reader.requests.length : 0;
+  return reader !== undefined && !reader.isBYOB ? reader.length : 0;
 }
 
 /** ReadableStreamGetNumReadIntoRequests */
 function readIntoRequestCount({ reader }: Readable): number {
-  return reader !== undefined && reader.isBYOB ? reader.requests.length : 0;
+  return reader !== undefined && reader.isBYOB ? reader.length : 0;
 }
 
 /** ReadableStreamFulfillReadRequest and ReadableStreamFulfillReadIntoRequest */
 function fulfillRequest({ reader }: Readable, isBYOB: boolean, chunk: unknown, isDone: boolean): void {
-  if (reader === undefined || reader.isBYOB !== isBYOB || reader.requests.length === 0) return;
-  const request = reader.requests.shift();
+  if (reader === undefined || reader.isBYOB !== isBYOB || reader.length === 0) return;
+  const request = reader.shift();
   if (isDone) request.close(chunk as ArrayBufferView);
   else request.chunk(chunk);
 }
@@ -278,18 +299,18 @@ function closeStream(stream: Readable): void {
   if (stream.closedPromise !== undefined) $resolvePromise(stream.closedPromise, undefined);
   const { reader } = stream;
   if (reader === undefined) return;
-  $resolvePromise(reader.closedPromise, undefined);
+  if (reader.madeClosedPromise !== undefined) $resolvePromise(reader.madeClosedPromise, undefined);
   if (!reader.isBYOB) closeRequests(reader);
 }
 
 function closeRequests(reader: Reader): void {
-  const requests = reader.requests.takeAll();
+  const requests = reader.takeAll();
   while (requests.length > 0) requests.shift().close();
 }
 
 /** ReadableStreamDefaultReaderErrorReadRequests and ReadableStreamBYOBReaderErrorReadIntoRequests */
 function errorRequests(reader: Reader, reason: unknown): void {
-  const requests = reader.requests.takeAll();
+  const requests = reader.takeAll();
   while (requests.length > 0) requests.shift().error(reason);
 }
 
@@ -302,8 +323,10 @@ function failStream(stream: Readable, reason: unknown): void {
   if (stream.closedPromise !== undefined) rejectAsHandled(stream.closedPromise, reason);
   const { reader } = stream;
   if (reader === undefined) return;
-  native.attachAsyncStack(reason, reader.requests.first?.awaited ?? reader.closedPromise);
-  rejectAsHandled(reader.closedPromise, reason);
+  const { madeClosedPromise } = reader;
+  const awaited = reader.first?.awaited ?? madeClosedPromise;
+  if (awaited !== undefined) native.attachAsyncStack(reason, awaited);
+  if (madeClosedPromise !== undefined) rejectAsHandled(madeClosedPromise, reason);
   errorRequests(reader, reason);
 }
 
@@ -323,7 +346,7 @@ function cancelStream(stream: Readable, reason: unknown): Promise<unknown> {
   }
   const { reader, controller, lazySource } = stream;
   if (stream.answersFirstReadLast && reader !== undefined && readRequestCount(stream) > 1) {
-    reader.requests.push(reader.requests.shift()!);
+    reader.push(reader.shift()!);
   }
   closeStream(stream);
   if (reader !== undefined && reader.isBYOB) closeRequests(reader);
@@ -371,32 +394,38 @@ function startLazySourceOrError(stream: Readable): void {
 
 /** The promise behind `$webStreamClosedPromise`: it settles with the stream and locks nothing. */
 function closedPromiseOf(stream: Readable): Promise<void> {
-  return (stream.closedPromise ??=
-    stream.state === "readable"
-      ? $newPromise<void>()
-      : stream.state === "closed"
-        ? resolvedWith(undefined)
-        : rejectedWithAsHandled(stream.storedError));
+  return (stream.closedPromise ??= endOf(stream));
 }
 
-/** ReadableStreamGenericReader */
-class Reader {
+/** A promise for how `stream` ends, which locks nothing. */
+function endOf(stream: Readable): Promise<void> {
+  return stream.state === "readable"
+    ? $newPromise<void>()
+    : stream.state === "closed"
+      ? resolvedWith(undefined)
+      : rejectedWithAsHandled(stream.storedError);
+}
+
+/** ReadableStreamGenericReader. It is the queue of its read requests. */
+class Reader extends Queue<ReadRequest> {
   stream: Readable | undefined;
-  closedPromise: Promise<void>;
-  readonly requests = new Queue<ReadRequest>();
   declare readonly isBYOB: boolean;
+  /** [[closedPromise]], made when it is first asked for. */
+  declare madeClosedPromise: Promise<void> | undefined;
+  static {
+    defineMember(this.prototype, "madeClosedPromise", undefined);
+  }
 
   /** ReadableStreamReaderGenericInitialize */
   constructor(stream: Readable) {
     if (isLocked(stream)) throw $ERR_INVALID_STATE_TypeError("ReadableStream is locked");
-    this.closedPromise =
-      stream.state === "readable"
-        ? $newPromise<void>()
-        : stream.state === "closed"
-          ? resolvedWith(undefined)
-          : rejectedWithAsHandled(stream.storedError);
+    super();
     this.stream = stream;
     stream.reader = this;
+  }
+
+  get closedPromise(): Promise<void> {
+    return (this.madeClosedPromise ??= endOf(this.stream!));
   }
 
   /** ReadableStreamReaderGenericCancel */
@@ -409,21 +438,23 @@ class Reader {
     const stream = this.stream!;
     const error = $ERR_INVALID_STATE_TypeError("Reader released");
     stream.native?.readerReleased(stream);
-    if (stream.state === "readable") rejectAsHandled(this.closedPromise, error);
-    else this.closedPromise = rejectedWithAsHandled(error);
+    const { madeClosedPromise } = this;
+    if (stream.state === "readable" && madeClosedPromise !== undefined) rejectAsHandled(madeClosedPromise, error);
+    else this.madeClosedPromise = rejectedWithAsHandled(error);
     stream.controller?.releaseSteps();
     stream.reader = undefined;
     this.stream = undefined;
-    if (this.requests.length > 0) errorRequests(this, $ERR_INVALID_STATE_TypeError("Releasing reader"));
+    if (this.length > 0) errorRequests(this, $ERR_INVALID_STATE_TypeError("Releasing reader"));
   }
 }
 
 /** The internal part of a ReadableStreamDefaultReader. */
 class DefaultReader extends Reader {
   /** The pump of `sink.ts` that reads with this reader. While its sink is full nothing else holds it. */
-  pipeOperation: object | undefined = undefined;
+  declare pipeOperation: object | undefined;
   declare readonly isBYOB: false;
   static {
+    defineMember(this.prototype, "pipeOperation", undefined);
     defineMember(this.prototype, "isBYOB", false);
   }
 
@@ -438,7 +469,7 @@ class DefaultReader extends Reader {
     stream.isDisturbed = true;
     if (stream.state === "closed") request.close();
     else if (stream.state === "errored") request.error(stream.storedError);
-    else if (stream.controller === undefined) this.requests.push(request);
+    else if (stream.controller === undefined) this.push(request);
     else stream.controller.pullSteps(request);
   }
 
@@ -448,7 +479,7 @@ class DefaultReader extends Reader {
     return (
       stream !== undefined &&
       stream.state === "readable" &&
-      this.requests.length === 0 &&
+      this.length === 0 &&
       stream.controller !== undefined &&
       !stream.controller.isByteController &&
       stream.controller.queueLength > 0
@@ -532,31 +563,37 @@ class ManyRequest extends PromiseRequest {
 }
 
 /** The internal part of a ReadableStreamDefaultController. */
-class DefaultController implements ReadableController, QueueWithSizes {
+class DefaultController extends Queue<any> implements ReadableController, QueueWithSizes {
   readonly stream: Readable;
   algorithms: SourceAlgorithms;
-  sizeAlgorithm: Strategy["size"];
+  declare sizeAlgorithm: Strategy["size"];
   readonly highWaterMark: number;
-  readonly queue = new Queue<any>();
-  queueTotalSize = 0;
-  isStarted = false;
-  isCloseRequested = false;
-  isPulling = false;
-  pullsAgain = false;
+  declare queueTotalSize: number;
+  declare isStarted: boolean;
+  declare isCloseRequested: boolean;
+  declare isPulling: boolean;
+  declare pullsAgain: boolean;
   declare readonly isByteController: false;
   declare readonly refusesReads: false;
   #facade: object | undefined;
 
   static {
+    defineMember(this.prototype, "sizeAlgorithm", undefined);
+    defineMember(this.prototype, "queueTotalSize", 0);
+    defineMember(this.prototype, "isStarted", false);
+    defineMember(this.prototype, "isCloseRequested", false);
+    defineMember(this.prototype, "isPulling", false);
+    defineMember(this.prototype, "pullsAgain", false);
     defineMember(this.prototype, "isByteController", false);
     defineMember(this.prototype, "refusesReads", false);
   }
 
   constructor(stream: Readable, algorithms: SourceAlgorithms, highWaterMark: number, size: Strategy["size"]) {
+    super();
     this.stream = stream;
     this.algorithms = algorithms;
     this.highWaterMark = highWaterMark;
-    this.sizeAlgorithm = size;
+    if (size !== undefined) this.sizeAlgorithm = size;
     stream.controller = this;
   }
 
@@ -570,7 +607,7 @@ class DefaultController implements ReadableController, QueueWithSizes {
   }
 
   get queueLength(): number {
-    return this.queue.length;
+    return this.length;
   }
 
   /** ReadableStreamDefaultControllerGetDesiredSize */
@@ -593,7 +630,7 @@ class DefaultController implements ReadableController, QueueWithSizes {
 
   dequeue(): unknown {
     const chunk = dequeueValue(this);
-    if (this.isCloseRequested && this.queue.length === 0) {
+    if (this.isCloseRequested && this.length === 0) {
       this.clearAlgorithms();
       closeStream(this.stream);
     } else {
@@ -603,10 +640,10 @@ class DefaultController implements ReadableController, QueueWithSizes {
   }
 
   pullSteps(request: ReadRequest): void {
-    if (this.queue.length > 0) {
+    if (this.length > 0) {
       request.chunk(this.dequeue());
     } else {
-      this.stream.reader!.requests.push(request);
+      this.stream.reader!.push(request);
       pullIfNeeded(this, true);
     }
   }
@@ -631,7 +668,7 @@ class DefaultController implements ReadableController, QueueWithSizes {
   close(): void {
     if (!this.canCloseOrEnqueue) return;
     this.isCloseRequested = true;
-    if (this.queue.length > 0) return;
+    if (this.length > 0) return;
     this.clearAlgorithms();
     closeStream(this.stream);
   }
@@ -662,8 +699,8 @@ class DefaultController implements ReadableController, QueueWithSizes {
   }
 
   drainInto(chunks: unknown[]): number {
-    const { queue, queueTotalSize: size } = this;
-    while (queue.length > 0) $putByValDirect(chunks, chunks.length, queue.shift().value);
+    const size = this.queueTotalSize;
+    while (this.length > 0) $putByValDirect(chunks, chunks.length, this.shift().value);
     resetQueue(this);
     afterDrain(this, size);
     return size;
@@ -786,7 +823,7 @@ const ReadableStream = constructorOf(function ReadableStream(
   const object = createFrom(this, readableStreamPrototype);
   const source = underlyingSource === undefined ? undefined : toUnderlyingSource(underlyingSource);
   const stream = new Readable(object);
-  stream.highWaterMark = converted.highWaterMark;
+  if (converted.highWaterMark !== undefined) stream.highWaterMark = converted.highWaterMark;
   if (source?.type === "direct") {
     const { DirectSource } = require("internal/webstreams/direct") as typeof import("./direct").default;
     const close = callbackMember(source.object, "close", "underlying source");
@@ -1068,7 +1105,7 @@ defineInterface(ReadableStreamDefaultReader, defaultReaderPrototype, value => {
   return (
     reader && {
       stream: reader.stream?.facade,
-      readRequests: reader.requests.length,
+      readRequests: reader.length,
       close: reader.closedPromise,
     }
   );

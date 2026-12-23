@@ -95,6 +95,21 @@
   hasOwnFact(algorithmsOf(new TransformStream().readable), "linksAnotherStream", false);
   hasOwnFact(loaded.text(readableBrand.of(new ReadableStream())).controller.algorithms, "linksAnotherStream", true);
 
+  const fields = ["state", "reader", "writer", "controller", "first", "last", "length", "codec", "facade", "readable"];
+  const inherited = [];
+  for (const name of fields) {
+    const set = () => void inherited.push(name);
+    Object.defineProperty(Object.prototype, name, { __proto__: null, configurable: true, get: () => undefined, set });
+  }
+  try {
+    new ReadableStream().getReader();
+    new WritableStream().getWriter();
+    new TransformStream();
+  } finally {
+    for (const name of fields) delete Object.prototype[name];
+  }
+  same(inherited, [], "no field of a new stream goes to a setter of Object.prototype");
+
   const direct = new ReadableStream({ type: "direct", pull: it => void (it.write("a"), it.close()) });
   const directReader = direct.getReader();
   for (const [name, value] of [
