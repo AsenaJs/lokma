@@ -542,10 +542,23 @@ static bool error_only_forwards(JSValueConst function)
             || object->u.cfunc.c_function.generic == js_reflect_construct || object->u.cfunc.c_function.generic_magic == js_function_apply);
 }
 
+/// Native code emits an event of `process` by a call of its `emit`. The stock Bun calls the listeners from C++ then, and
+/// their stack ends with them.
+static bool error_is_emit_of_native_code(JSStackFrame *frame)
+{
+    if (frame->prev_frame || JS_GetFunctionBytecode(frame->cur_func))
+        return false;
+    JSValueConst name = error_own_data(JS_VALUE_GET_OBJ(frame->cur_func), JS_ATOM_name);
+    if (JS_VALUE_GET_TAG(name) != JS_TAG_STRING)
+        return false;
+    const JSString *text = JS_VALUE_GET_STRING(name);
+    return !text->is_wide_char && text->len == 4 && !memcmp(str8(text), "emit", 4);
+}
+
 /// The engine's own closures have no name and are nothing that a program called.
 static bool error_is_shown(JSStackFrame *frame)
 {
-    if (!JS_IsObject(frame->cur_func) || error_only_forwards(frame->cur_func))
+    if (!JS_IsObject(frame->cur_func) || error_only_forwards(frame->cur_func) || error_is_emit_of_native_code(frame))
         return false;
     return JS_GetFunctionBytecode(frame->cur_func) || error_has_text(error_own_data(JS_VALUE_GET_OBJ(frame->cur_func), JS_ATOM_name));
 }

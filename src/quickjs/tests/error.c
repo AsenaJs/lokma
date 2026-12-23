@@ -358,6 +358,24 @@ static void captures_a_stack_for_any_object(void)
     CHECK(threw("TypeError"));
 }
 
+static LkValue calls_its_argument(JSContext *context, LkCallFrame *frame)
+{
+    return lk_own(context, JS_Call(context, lk_decode(frame->argv[0]), JS_UNDEFINED, 0, NULL));
+}
+
+static void native_code_that_emits_leaves_no_frame(void)
+{
+    JSValue emit = lk_new_host_function(ctx, "emit", 1, calls_its_argument, false);
+    JSValue listener = lk_decode(js("(function onMessage() { return new Error().stack.split('\\n').length + ' ' + new Error().stack.split('\\n')[1].trim().split(' ')[1] })"));
+    JSValue listeners = js_dup(listener);
+    JSValue result = JS_Call(ctx, emit, JS_UNDEFINED, 1, vc(&listeners));
+    give("seen", lk_own(ctx, result));
+    give("emit", lk_own(ctx, emit));
+    JS_FreeValue(ctx, listeners);
+    IS("seen", "2 onMessage");
+    IS("(() => { const stack = emit(function listener() { return new Error().stack }); return stack.includes(' emit ') })()", "true");
+}
+
 static void a_tail_call_of_strict_code_leaves_no_frame(void)
 {
     js("globalThis.named = f => { const o = {}; f(() => { Error.captureStackTrace(o); return 1 }); "
@@ -1717,6 +1735,7 @@ RUN_TESTS(
     { "remaps a place for other units", remaps_a_place_for_other_units },
     { "captures a stack for any object", captures_a_stack_for_any_object },
     { "a tail call of strict code leaves no frame", a_tail_call_of_strict_code_leaves_no_frame },
+    { "native code that emits leaves no frame", native_code_that_emits_leaves_no_frame },
     { "appends the frames of one error to another", appends_the_frames_of_one_error_to_another },
     { "calls prepareStackTrace when the stack is read", calls_prepare_stack_trace_when_the_stack_is_read },
     { "gives call sites every method of V8", gives_call_sites_every_method_of_v8 },
