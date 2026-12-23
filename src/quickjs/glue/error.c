@@ -381,7 +381,7 @@ static JSValue error_waiting_name(JSContext *ctx, JSValueConst function)
 
 static JSValueConst error_promise_of(JSValueConst resolve)
 {
-    if (JS_GetOpaque(resolve, JS_CLASS_PROMISE))
+    if (js_promise_of(resolve))
         return resolve;
     JSPromiseFunctionData *data = JS_GetOpaque(resolve, JS_CLASS_PROMISE_RESOLVE_FUNCTION);
     return data ? data->promise : JS_UNDEFINED;
@@ -406,22 +406,22 @@ static bool error_is_module_body(JSValueConst function)
 static JSStackFrame *error_awaiting_frame(JSValueConst promise)
 {
     for (int hops = 0; hops < 32; hops++) {
-        JSPromiseData *data = JS_GetOpaque(promise, JS_CLASS_PROMISE);
-        if (!data || data->promise_state != JS_PROMISE_PENDING || list_empty(&data->promise_reactions[0]))
+        JSPromiseData *data = js_promise_of(promise);
+        if (!data || data->promise_state != JS_PROMISE_PENDING || !js_promise_first(data))
             return NULL;
-        JSPromiseReactionData *reaction = list_entry(data->promise_reactions[0].next, JSPromiseReactionData, link);
-        JSValueConst next = reaction->resolving_funcs[0];
-        JSAsyncFunctionData *waiting = js_async_handler(reaction->handler);
+        const JSJobEntry *reaction = js_promise_first(data);
+        JSValueConst next = reaction->argv[0];
+        JSAsyncFunctionData *waiting = js_async_handler(reaction->argv[2]);
         if (waiting)
             return waiting->is_active && !error_is_module_body(waiting->func_state.frame.cur_func) ? &waiting->func_state.frame : NULL;
-        if (JS_VALUE_GET_TAG(reaction->handler) == JS_TAG_OBJECT) {
-            JSObject *handler = JS_VALUE_GET_OBJ(reaction->handler);
+        if (JS_VALUE_GET_TAG(reaction->argv[2]) == JS_TAG_OBJECT) {
+            JSObject *handler = JS_VALUE_GET_OBJ(reaction->argv[2]);
             if (handler->class_id == JS_CLASS_ASYNC_FUNCTION_RESOLVE) {
                 JSAsyncFunctionData *awaiting = handler->u.async_function_data;
                 return awaiting->is_active && !error_is_module_body(awaiting->func_state.frame.cur_func) ? &awaiting->func_state.frame : NULL;
             }
             if (handler->class_id == JS_CLASS_PROMISE_RESOLVE_FUNCTION)
-                next = reaction->handler;
+                next = reaction->argv[2];
             else if (handler->class_id == JS_CLASS_C_FUNCTION_DATA && handler->u.c_function_data_record->func == js_promise_all_resolve_element)
                 next = error_resolve_of_combinator(handler->u.c_function_data_record->data[3]);
         }

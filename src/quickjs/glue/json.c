@@ -966,6 +966,7 @@ typedef struct JsonMistake {
     size_t quoted_end;
     const char *after;
     bool cut_off;
+    const char *trailing;
 } JsonMistake;
 
 static uint32_t json_mistake_at(const JsonMistake *m, size_t i)
@@ -1123,7 +1124,7 @@ static void json_mistake_find(JSContext *ctx, JsonMistake *m)
 {
     DynBuf open;
     js_dbuf_init(ctx, &open);
-    json_mistake_say(m, "Unable to parse JSON string", 0, 0, "");
+    json_mistake_say(m, m->trailing ? m->trailing : "Unable to parse JSON string", 0, 0, "");
     if (!json_mistake_next(m))
         goto done;
     for (;;) {
@@ -1191,9 +1192,9 @@ done:
 }
 
 /// Throws what JavaScriptCore throws for a text that is no JSON, in its words. Programs show them to their users.
-static JSValue json_throw_mistake(JSContext *ctx, const void *characters, size_t length, bool is_16_bit)
+static JSValue json_throw_mistake_or(JSContext *ctx, const void *characters, size_t length, bool is_16_bit, const char *trailing)
 {
-    JsonMistake mistake = { .characters = characters, .length = length, .is_16_bit = is_16_bit };
+    JsonMistake mistake = { .characters = characters, .length = length, .is_16_bit = is_16_bit, .trailing = trailing };
     json_mistake_find(ctx, &mistake);
     if (JS_HasException(ctx))
         return JS_EXCEPTION;
@@ -1219,6 +1220,11 @@ static JSValue json_throw_mistake(JSContext *ctx, const void *characters, size_t
         return JS_EXCEPTION;
     }
     return JS_Throw(ctx, error);
+}
+
+static JSValue json_throw_mistake(JSContext *ctx, const void *characters, size_t length, bool is_16_bit)
+{
+    return json_throw_mistake_or(ctx, characters, length, is_16_bit, NULL);
 }
 
 /// `JSON.parse(text)` for a string of the engine.
@@ -2253,6 +2259,53 @@ static JSValue json_parse_function(JSContext *ctx, JSValueConst this_value, int 
     return result;
 }
 
+static bool json_is_space(int c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+/// Throws what the stock Bun says about a text that `JSON.rawJSON` refuses, in place of the engine's one sentence.
+static void json_refuse_raw(JSContext *ctx, JSValueConst text)
+{
+    JSString *string = JS_VALUE_GET_STRING(text);
+    JSValue thrown = JS_GetException(ctx);
+    int first = string->len ? string_get(string, 0) : 0;
+    int last = string->len ? string_get(string, string->len - 1) : 0;
+    if (!string->len) {
+        JS_ThrowSyntaxError(ctx, "JSON.rawJSON cannot accept empty string");
+    } else if (json_is_space(first)) {
+        JS_ThrowSyntaxError(ctx, "JSON.rawJSON cannot accept string starting with '%c'", first);
+    } else if (json_is_space(last)) {
+        JS_ThrowSyntaxError(ctx, "JSON.rawJSON cannot accept string ending with '%c'", last);
+    } else if (first == '{' || first == '[') {
+        JS_ThrowSyntaxError(ctx, "JSON Parse error: Could not parse value expression");
+    } else {
+        JSValue read = JS_UNDEFINED;
+        JsonStatus status = json_read(ctx, strv(string), string->len, string->is_wide_char, &read);
+        if (status == JSON_OK)
+            JS_FreeValue(ctx, read);
+        if (status != JSON_SYNTAX) {
+            JS_Throw(ctx, thrown);
+            return;
+        }
+        json_throw_mistake_or(ctx, strv(string), string->len, string->is_wide_char, "Unexpected content at end of JSON literal");
+    }
+    JS_FreeValue(ctx, thrown);
+}
+
+static JSValue json_raw_function(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JSValue text = JS_ToString(ctx, argv[0]);
+    if (JS_IsException(text))
+        return text;
+    JSValueConst arguments[] = { text };
+    JSValue result = js_json_rawJSON(ctx, this_value, countof(arguments), arguments);
+    if (JS_IsException(result))
+        json_refuse_raw(ctx, text);
+    JS_FreeValue(ctx, text);
+    return result;
+}
+
 static JSValue json_stringify_function(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     return json_stringify(ctx, argv[0], argv[1], argv[2]);
@@ -2261,7 +2314,7 @@ static JSValue json_stringify_function(JSContext *ctx, JSValueConst this_value, 
 static const JSCFunctionListEntry json_functions[] = {
     JS_CFUNC_DEF(&builtin[JS_ATOM_isRawJSON], 1, js_json_isRawJSON),
     JS_CFUNC_DEF(&builtin[JS_ATOM_parse], 2, json_parse_function),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_rawJSON], 1, js_json_rawJSON),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_rawJSON], 1, json_raw_function),
     JS_CFUNC_DEF(&builtin[JS_ATOM_stringify], 3, json_stringify_function),
     JS_PROP_STRING_DEF(&builtin[JS_ATOM_Symbol_toStringTag], "JSON", JS_PROP_CONFIGURABLE),
 };

@@ -577,7 +577,7 @@ static void reads_a_result_and_leaves_a_rejection_unhandled(void)
     LkValue rejected = js("globalThis.reason = { name: 'reason' }; Promise.reject(reason)");
     give("got", JSMock__promiseResult(ctx, rejected));
     CHECK(holds("got === reason"));
-    JSPromiseData *data = JS_GetOpaque(lk_decode(rejected), JS_CLASS_PROMISE);
+    JSPromiseData *data = js_promise_of(lk_decode(rejected));
     CHECK(!data->is_handled);
     give("got", JSMock__promiseResult(ctx, js("Promise.resolve('value')")));
     CHECK(holds("got === 'value'"));

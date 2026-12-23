@@ -1,0 +1,23 @@
+/** The entries of `PUBLISHED_AS` in bun-types.test.ts for the schemas that Lokma has beside Bun's. */
+export default {
+  "NodeTTY.bind.ts": null,
+  "NodeUtilTypes.bind.ts": null,
+  "NodeV8.bind.ts": null,
+  "Process.bind.ts": null,
+  "S3File.bind.ts": null,
+  "SubtleCrypto.bind.ts": null,
+  "Temporal.bind.ts": null,
+  "TextObject.bind.ts": "typeof globalThis & typeof Bun",
+  "diagnostics_channel.bind.ts": null,
+  "fetch_bindings.bind.ts": null,
+  "key_object.bind.ts": null,
+  "mock.bind.ts": null,
+  "node_buffer.bind.ts": null,
+  "node_dirent.bind.ts": null,
+  "node_sqlite.bind.ts": null,
+  "node_tls_certificates.bind.ts": null,
+  "process_binding.bind.ts": null,
+  "sqlite.bind.ts": null,
+  "string_decoder.bind.ts": null,
+  "x509_certificate.bind.ts": null,
+} satisfies Record<string, string | null>;

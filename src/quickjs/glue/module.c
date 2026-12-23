@@ -4010,7 +4010,7 @@ static bool module_report_completion(JSContext *ctx, const ModuleLoad *load, JSV
     JSValue definition = JS_NewModuleValue(ctx, entry->definition);
     bool succeeded = true;
     if (JS_PromiseState(ctx, promise) == JS_PROMISE_PENDING) {
-        JSPromiseData *data = JS_GetOpaque(promise, JS_CLASS_PROMISE);
+        JSPromiseData *data = js_promise_of(promise);
         bool is_handled = data->is_handled;
         JSValue handlers[2] = { JS_NewCFunctionData(ctx, module_on_completion, 0, 0, 1, vc(&definition)), JS_UNDEFINED };
         JSValueConst nobody[2] = { JS_UNDEFINED, JS_UNDEFINED };
@@ -4331,7 +4331,7 @@ static JSValue module_import_settled(JSContext *ctx, JSValueConst this_value, in
 /// rejection of that one is left as it is.
 static void module_watch_adopted(JSContext *ctx, JSValueConst promise, JSValueConst fulfill)
 {
-    JSPromiseData *program = JS_GetOpaque(promise, JS_CLASS_PROMISE);
+    JSPromiseData *program = js_promise_of(promise);
     bool was_handled = program->is_handled;
     JSValue handlers[] = { js_dup(fulfill), js_dup(fulfill) };
     bool is_waiting = program->promise_state == JS_PROMISE_PENDING && module_react(ctx, promise, handlers);

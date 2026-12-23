@@ -1,0 +1,475 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -180,7 +180,7 @@
+     JS_CLASS_GENERATOR,         /* u.generator_data */
+     JS_CLASS_DISPOSABLE_STACK,
+     JS_CLASS_PROXY,             /* u.proxy_data */
+-    JS_CLASS_PROMISE,           /* u.promise_data */
++    JS_CLASS_PROMISE,           /* u.promise */
+     JS_CLASS_PROMISE_RESOLVE_FUNCTION,  /* u.promise_function_data */
+     JS_CLASS_PROMISE_REJECT_FUNCTION,   /* u.promise_function_data */
+     JS_CLASS_ASYNC_FUNCTION,            /* u.func */
+@@ -1250,6 +1250,15 @@
+     uint32_t hash_table[]; /* prop_hash_mask + 1 elements, then prop[prop_size] */
+ };
+ 
++/// Lies in the promise itself and is complete as soon as the object exists: pending, not handled, no reactions, `undefined`.
++/// `reactions` is the address of the oldest of a ring of jobs that wait, divided by 8. Read it with js_promise_of() only.
++typedef struct JSPromiseData {
++    uint64_t promise_state : 2;
++    uint64_t is_handled : 1;
++    uint64_t reactions : 61;
++    JSValue promise_result;
++} JSPromiseData;
++
+ struct JSObject {
+     /* ref_count/gc_obj_type/mark live in the allocator block header; the object
+        body keeps only the GC list link plus the object's own flags. */
+@@ -1288,7 +1297,7 @@
+         struct JSIteratorHelperData *iterator_helper_data; /* JS_CLASS_ITERATOR_HELPER */
+         struct JSIteratorWrapData *iterator_wrap_data; /* JS_CLASS_ITERATOR_WRAP */
+         struct JSProxyData *proxy_data; /* JS_CLASS_PROXY */
+-        struct JSPromiseData *promise_data; /* JS_CLASS_PROMISE */
++        JSPromiseData promise; /* JS_CLASS_PROMISE */
+         struct JSPromiseFunctionData *promise_function_data; /* JS_CLASS_PROMISE_RESOLVE_FUNCTION, JS_CLASS_PROMISE_REJECT_FUNCTION */
+         struct JSAsyncFunctionData *async_function_data; /* JS_CLASS_ASYNC_FUNCTION_RESOLVE, JS_CLASS_ASYNC_FUNCTION_REJECT */
+         struct JSAsyncFromSyncIteratorData *async_from_sync_iterator_data; /* JS_CLASS_ASYNC_FROM_SYNC_ITERATOR */
+@@ -1347,14 +1356,6 @@
+     int col_num;
+ } JSCallSiteData;
+ 
+-typedef struct JSPromiseData {
+-    JSPromiseStateEnum promise_state;
+-    /* 0=fulfill, 1=reject, list of JSPromiseReactionData.link */
+-    struct list_head promise_reactions[2];
+-    bool is_handled;
+-    JSValue promise_result;
+-} JSPromiseData;
+-
+ typedef struct JSPromiseFunctionDataResolved {
+     int ref_count;
+     bool already_resolved;
+@@ -1365,13 +1366,6 @@
+     JSPromiseFunctionDataResolved *presolved;
+ } JSPromiseFunctionData;
+ 
+-typedef struct JSPromiseReactionData {
+-    struct list_head link; /* not used in promise_reaction_job */
+-    JSValue resolving_funcs[2];
+-    JSValue handler;
+-    JSValue async_context;
+-} JSPromiseReactionData;
+-
+ enum {
+     __JS_ATOM_NULL = JS_ATOM_NULL,
+ #define DEF(name, str) JS_ATOM_ ## name,
+@@ -6974,6 +6968,9 @@
+         p->u.regexp.pattern = NULL;
+         p->u.regexp.bytecode = NULL;
+         goto set_exotic;
++    case JS_CLASS_PROMISE:
++        p->u.promise.promise_result = JS_UNDEFINED;
++        break;
+     default:
+     set_exotic:
+         if (ctx->rt->class_array[class_id].exotic) {
+@@ -8694,7 +8691,7 @@
+         case JS_CLASS_ARRAY_ITERATOR:    /* u.array_iterator_data */
+         case JS_CLASS_STRING_ITERATOR:   /* u.array_iterator_data */
+         case JS_CLASS_PROXY:             /* u.proxy_data */
+-        case JS_CLASS_PROMISE:           /* u.promise_data */
++        case JS_CLASS_PROMISE:           /* u.promise */
+         case JS_CLASS_PROMISE_RESOLVE_FUNCTION:  /* u.promise_function_data */
+         case JS_CLASS_PROMISE_REJECT_FUNCTION:   /* u.promise_function_data */
+         case JS_CLASS_ASYNC_FUNCTION_RESOLVE:    /* u.async_function_data */
+@@ -9216,6 +9213,20 @@
+     return JS_GC_OBJ_TYPE_ASYNC_FUNCTION == JS_GC_TYPE(sf->cur_gc_obj);
+ }
+ 
++static inline JSPromiseData *js_promise_of(JSValueConst v)
++{
++    if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT || JS_VALUE_GET_OBJ(v)->class_id != JS_CLASS_PROMISE)
++        return NULL;
++    return &JS_VALUE_GET_OBJ(v)->u.promise;
++}
++
++_Static_assert(JS_PROMISE_PENDING == 0 && sizeof(JSPromiseData) <= 24, "a promise begins with zeros and is no larger than a function");
++
++static inline JSJobEntry *js_promise_first(const JSPromiseData *s)
++{
++    return (JSJobEntry *)(uintptr_t)((uint64_t)s->reactions << 3);
++}
++
+ /// The suspended async function that a promise reaction goes on with. Such a handler is no function: it is the state itself,
+ /// under the tag of the other value that no script ever sees.
+ static inline JSAsyncFunctionData *js_async_handler(JSValueConst handler)
+@@ -9229,22 +9240,20 @@
+ // async funtion in |sf|, or NULL if there is more than one awaiter
+ static JSStackFrame *js_async_caller_frame(JSStackFrame *sf)
+ {
+-    JSPromiseReactionData *rd;
++    JSJobEntry *rd;
+     JSAsyncFunctionData *s;
+-    struct list_head *head;
+     JSPromiseData *pd;
+ 
+     if (!js_is_async_function_frame(sf))
+         return NULL;
+     s = container_of(sf->cur_gc_obj, JSAsyncFunctionData, header);
+-    pd = JS_GetOpaque(s->resolving_funcs[0], JS_CLASS_PROMISE);
++    pd = js_promise_of(s->resolving_funcs[0]);
+     if (!pd || pd->promise_state != JS_PROMISE_PENDING)
+         return NULL;
+-    head = &pd->promise_reactions[0];
+-    if (list_empty(head) || head->next->next != head) // exactly one awaiter
++    rd = js_promise_first(pd);
++    if (!rd || rd->link.next != &rd->link) // exactly one awaiter
+         return NULL;
+-    rd = list_entry(head->next, JSPromiseReactionData, link);
+-    s = js_async_handler(rd->handler);
++    s = js_async_handler(rd->argv[2]);
+     if (!s || !s->is_active)
+         return NULL;
+     return &s->func_state.frame;
+@@ -60722,9 +60731,17 @@
+ 
+ /* Promise */
+ 
++static JSPromiseData *js_promise_of2(JSContext *ctx, JSValueConst v)
++{
++    JSPromiseData *s = js_promise_of(v);
++    if (unlikely(!s))
++        JS_ThrowTypeErrorInvalidClass(ctx, JS_CLASS_PROMISE);
++    return s;
++}
++
+ JSPromiseStateEnum JS_PromiseState(JSContext *ctx, JSValueConst promise)
+ {
+-    JSPromiseData *s = JS_GetOpaque(promise, JS_CLASS_PROMISE);
++    JSPromiseData *s = js_promise_of(promise);
+     if (!s)
+         return JS_PROMISE_NOT_A_PROMISE;
+     return s->promise_state;
+@@ -60732,7 +60749,7 @@
+ 
+ JSValue JS_PromiseResult(JSContext *ctx, JSValueConst promise)
+ {
+-    JSPromiseData *s = JS_GetOpaque(promise, JS_CLASS_PROMISE);
++    JSPromiseData *s = js_promise_of(promise);
+     if (!s)
+         return JS_UNDEFINED;
+     return js_dup(s->promise_result);
+@@ -60742,7 +60759,7 @@
+ static void call_promise_rejection_tracker(JSContext *ctx, JSValueConst promise,
+                                          bool is_handled)
+ {
+-    JSPromiseData *s = JS_GetOpaque(promise, JS_CLASS_PROMISE);
++    JSPromiseData *s = js_promise_of(promise);
+     JSRuntime *rt = ctx->rt;
+     if (s && s->promise_state == JS_PROMISE_REJECTED && !s->is_handled &&
+         rt->host_promise_rejection_tracker) {
+@@ -60754,7 +60771,7 @@
+ // Mark rejected promise as handled by the engine itself and let the host know that the promise is handled
+ static void js_promise_set_handled(JSContext *ctx, JSValueConst promise)
+ {
+-    JSPromiseData *s = JS_GetOpaque(promise, JS_CLASS_PROMISE);
++    JSPromiseData *s = js_promise_of(promise);
+     if (!s)
+         return;
+     call_promise_rejection_tracker(ctx, promise, true);
+@@ -60781,12 +60798,12 @@
+ static int js_create_resolving_functions(JSContext *ctx, JSValue *args,
+                                          JSValueConst promise);
+ 
+-static void promise_reaction_data_free(JSRuntime *rt,
+-                                       JSPromiseReactionData *rd)
++/// A reaction that waits is the job that it becomes: [0] and [1] resolve and reject, [2] what is called when the promise is
++/// fulfilled, [4] when it is rejected. js_promise_react() turns it into what promise_reaction_job() takes.
++static void promise_reaction_free(JSRuntime *rt, JSJobEntry *rd)
+ {
+-    JS_FreeValueRT(rt, rd->resolving_funcs[0]);
+-    JS_FreeValueRT(rt, rd->resolving_funcs[1]);
+-    JS_FreeValueRT(rt, rd->handler);
++    for (int i = 0; i < 5; i++)
++        JS_FreeValueRT(rt, rd->argv[i]);
+     JS_FreeValueRT(rt, rd->async_context);
+     js_free_rt(rt, rd);
+ }
+@@ -60839,7 +60856,7 @@
+     /* as an extension, we support undefined as value to avoid
+        creating a dummy promise in the 'await' implementation of async
+        functions */
+-    if (JS_GetOpaque(func, JS_CLASS_PROMISE)) {
++    if (js_promise_of(func)) {
+         res2 = js_promise_settle(ctx, func, res, is_reject);
+     } else if (!JS_IsUndefined(func)) {
+         res2 = JS_Call(ctx, func, JS_UNDEFINED, 1, vc(&res));
+@@ -60933,14 +60950,60 @@
+     return ctx;
+ }
+ 
++/// Turns the ring of reactions into jobs. A handler that the outcome does not need can be the last reference to a function, and its
++/// death can queue the job of a FinalizationRegistry: that job has to come after all of these, so such handlers end after the loop.
++static void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst value, bool is_reject)
++{
++    JSRuntime *rt = ctx->rt;
++    JSValue few[4], *dying = few;
++    int count = 0, room = countof(few);
++    JSJobEntry *rd = first, *next;
++
++    do {
++        JSValue unused = rd->argv[is_reject ? 2 : 4];
++        JSContext *owner;
++        next = list_entry(rd->link.next, JSJobEntry, link);
++        if (is_reject)
++            rd->argv[2] = rd->argv[4];
++        rd->argv[3] = js_bool(is_reject);
++        rd->argv[4] = js_dup(value);
++        owner = js_job_context(ctx, rd->argv[2]);
++        if (unlikely(owner->holds_jobs)) {
++            rd->ctx = owner;
++            list_add_tail(&rd->link, &owner->held_jobs);
++        } else {
++            rd->ctx = JS_DupContext(owner);
++            list_add_tail(&rd->link, &rt->job_list);
++        }
++        if (JS_VALUE_HAS_REF_COUNT(unused) && JS_REF_COUNT(JS_VALUE_GET_PTR(unused)) == 1) {
++            if (unlikely(count == room)) {
++                JSValue *more = js_malloc_rt(rt, sizeof(*more) * room * 2);
++                if (more) {
++                    memcpy(more, dying, sizeof(*more) * count);
++                    if (dying != few)
++                        js_free_rt(rt, dying);
++                    dying = more;
++                    room *= 2;
++                }
++            }
++            if (count < room) {
++                dying[count++] = unused;
++                unused = JS_UNDEFINED;
++            }
++        }
++        JS_FreeValueRT(rt, unused);
++        rd = next;
++    } while (rd != first);
++    for (int i = 0; i < count; i++)
++        JS_FreeValueRT(rt, dying[i]);
++    if (dying != few)
++        js_free_rt(rt, dying);
++}
++
+ static void fulfill_or_reject_promise(JSContext *ctx, JSValueConst promise,
+                                       JSValueConst value, bool is_reject)
+ {
+-    JSPromiseData *s = JS_GetOpaque(promise, JS_CLASS_PROMISE);
+-    struct list_head *el, *el1;
+-    JSPromiseReactionData *rd;
+-    JSValueConst args[5];
+-
++    JSPromiseData *s = js_promise_of(promise);
+     if (!s || s->promise_state != JS_PROMISE_PENDING)
+         return; /* should never happen */
+     set_value(ctx, &s->promise_result, js_dup(value));
+@@ -60958,23 +61021,10 @@
+ 
+     call_promise_rejection_tracker(ctx, promise, false);
+ 
+-    list_for_each_safe(el, el1, &s->promise_reactions[is_reject]) {
+-        rd = list_entry(el, JSPromiseReactionData, link);
+-        args[0] = rd->resolving_funcs[0];
+-        args[1] = rd->resolving_funcs[1];
+-        args[2] = rd->handler;
+-        args[3] = js_bool(is_reject);
+-        args[4] = value;
+-        js_enqueue_job(js_job_context(ctx, rd->handler), promise_reaction_job,
+-                       5, args, rd->async_context);
+-        list_del(&rd->link);
+-        promise_reaction_data_free(ctx->rt, rd);
+-    }
+-
+-    list_for_each_safe(el, el1, &s->promise_reactions[1 - is_reject]) {
+-        rd = list_entry(el, JSPromiseReactionData, link);
+-        list_del(&rd->link);
+-        promise_reaction_data_free(ctx->rt, rd);
++    JSJobEntry *first = js_promise_first(s);
++    if (first) {
++        s->reactions = 0;
++        js_promise_react(ctx, first, value, is_reject);
+     }
+ }
+ 
+@@ -61150,41 +61200,37 @@
+ 
+ static void js_promise_finalizer(JSRuntime *rt, JSValueConst val)
+ {
+-    JSPromiseData *s = JS_GetOpaque(val, JS_CLASS_PROMISE);
+-    struct list_head *el, *el1;
+-    int i;
++    JSPromiseData *s = &JS_VALUE_GET_OBJ(val)->u.promise;
++    JSJobEntry *first = js_promise_first(s);
+ 
+-    if (!s)
+-        return;
+-    for(i = 0; i < 2; i++) {
+-        list_for_each_safe(el, el1, &s->promise_reactions[i]) {
+-            JSPromiseReactionData *rd =
+-                list_entry(el, JSPromiseReactionData, link);
+-            promise_reaction_data_free(rt, rd);
++    if (unlikely(first)) {
++        JSJobEntry *rd = first;
++        s->reactions = 0;
++        for (;;) {
++            JSJobEntry *next = list_entry(rd->link.next, JSJobEntry, link);
++            promise_reaction_free(rt, rd);
++            if (next == first)
++                break;
++            rd = next;
+         }
+     }
+     JS_FreeValueRT(rt, s->promise_result);
+-    js_free_rt(rt, s);
+ }
+ 
+ static void js_promise_mark(JSRuntime *rt, JSValueConst val,
+                             JS_MarkFunc *mark_func)
+ {
+-    JSPromiseData *s = JS_GetOpaque(val, JS_CLASS_PROMISE);
+-    struct list_head *el;
+-    int i;
++    JSPromiseData *s = &JS_VALUE_GET_OBJ(val)->u.promise;
++    JSJobEntry *first = js_promise_first(s);
+ 
+-    if (!s)
+-        return;
+-    for(i = 0; i < 2; i++) {
+-        list_for_each(el, &s->promise_reactions[i]) {
+-            JSPromiseReactionData *rd =
+-                list_entry(el, JSPromiseReactionData, link);
+-            JS_MarkValue(rt, rd->resolving_funcs[0], mark_func);
+-            JS_MarkValue(rt, rd->resolving_funcs[1], mark_func);
+-            JS_MarkValue(rt, rd->handler, mark_func);
++    if (first) {
++        JSJobEntry *rd = first;
++        do {
++            for (int i = 0; i < 5; i++)
++                JS_MarkValue(rt, rd->argv[i], mark_func);
+             JS_MarkValue(rt, rd->async_context, mark_func);
+-        }
++            rd = list_entry(rd->link.next, JSJobEntry, link);
++        } while (rd != first);
+     }
+     JS_MarkValue(rt, s->promise_result, mark_func);
+ }
+@@ -61194,23 +61240,11 @@
+                                JSValue *resolving_funcs)
+ {
+     JSValue obj;
+-    JSPromiseData *s;
+     JSRuntime *rt;
+ 
+     obj = js_create_from_ctor(ctx, new_target, JS_CLASS_PROMISE);
+     if (JS_IsException(obj))
+         return JS_EXCEPTION;
+-    s = js_mallocz(ctx, sizeof(*s));
+-    if (!s) {
+-        JS_FreeValue(ctx, obj);
+-        return JS_EXCEPTION;
+-    }
+-    s->promise_state = JS_PROMISE_PENDING;
+-    s->is_handled = false;
+-    init_list_head(&s->promise_reactions[0]);
+-    init_list_head(&s->promise_reactions[1]);
+-    s->promise_result = JS_UNDEFINED;
+-    JS_SetOpaqueInternal(obj, s);
+     if (resolving_funcs && js_create_resolving_functions(ctx, resolving_funcs, obj)) {
+         JS_FreeValue(ctx, obj);
+         return JS_EXCEPTION;
+@@ -61344,7 +61378,7 @@
+     bool have_promise_hook;
+     int i, ret;
+ 
+-    if (!JS_GetOpaque2(ctx, promise, JS_CLASS_PROMISE))
++    if (!js_promise_of2(ctx, promise))
+         return JS_EXCEPTION;
+ 
+     // doesn't look up Promise.prototype.then or Symbol.species
+@@ -61377,7 +61411,7 @@
+ 
+     if (!JS_IsObject(this_val))
+         return JS_ThrowTypeError(ctx, "|this| is not an object");
+-    if (!is_reject && JS_GetOpaque(argv[0], JS_CLASS_PROMISE)) {
++    if (!is_reject && js_promise_of(argv[0])) {
+         JSValue ctor;
+         bool is_same;
+         ctor = JS_GetProperty(ctx, argv[0], JS_ATOM_constructor);
+@@ -61785,9 +61819,9 @@
+                                             JSValueConst *resolve_reject,
+                                             JSValueConst *cap_resolving_funcs)
+ {
+-    JSPromiseData *s = JS_GetOpaque(promise, JS_CLASS_PROMISE);
+-    JSPromiseReactionData *rd_array[2], *rd;
+-    int i, j;
++    JSPromiseData *s = js_promise_of(promise);
++    JSJobEntry *rd, *first;
++    int i;
+ 
+     if (s->promise_state != JS_PROMISE_PENDING) {
+         JSValueConst args[5];
+@@ -61807,28 +61841,29 @@
+         return 0;
+     }
+ 
+-    rd_array[0] = NULL;
+-    rd_array[1] = NULL;
++    rd = js_malloc(ctx, sizeof(*rd) + 5 * sizeof(JSValue));
++    if (!rd)
++        return -1;
++    rd->ctx = NULL;
++    rd->job_func = promise_reaction_job;
++    rd->async_context = js_dup(ctx->rt->async_context);
++    rd->argc = 5;
++    rd->argv[0] = js_dup(cap_resolving_funcs[0]);
++    rd->argv[1] = js_dup(cap_resolving_funcs[1]);
++    rd->argv[3] = JS_UNDEFINED;
+     for(i = 0; i < 2; i++) {
+-        JSValueConst handler;
+-        rd = js_mallocz(ctx, sizeof(*rd));
+-        if (!rd) {
+-            if (i == 1)
+-                promise_reaction_data_free(ctx->rt, rd_array[0]);
+-            return -1;
+-        }
+-        for(j = 0; j < 2; j++)
+-            rd->resolving_funcs[j] = js_dup(cap_resolving_funcs[j]);
+-        handler = resolve_reject[i];
+-        if (!JS_IsFunction(ctx, handler) && !js_async_handler(handler))
++        JSValueConst handler = resolve_reject[i];
++        if (!js_async_handler(handler) && !JS_IsFunction(ctx, handler))
+             handler = JS_UNDEFINED;
+-        rd->handler = js_dup(handler);
+-        rd->async_context = js_dup(ctx->rt->async_context);
+-        rd_array[i] = rd;
++        rd->argv[2 + 2 * i] = js_dup(handler);
++    }
++    first = js_promise_first(s);
++    if (first) {
++        list_add_tail(&rd->link, &first->link);
++    } else {
++        init_list_head(&rd->link);
++        s->reactions = (uint64_t)(uintptr_t)rd >> 3;
+     }
+-
+-    for(i = 0; i < 2; i++)
+-        list_add_tail(&rd_array[i]->link, &s->promise_reactions[i]);
+     s->is_handled = true;
+     return 0;
+ }
+@@ -61866,7 +61901,7 @@
+     JSRuntime *rt;
+     int i, ret;
+ 
+-    s = JS_GetOpaque2(ctx, this_val, JS_CLASS_PROMISE);
++    s = js_promise_of2(ctx, this_val);
+     if (!s)
+         return JS_EXCEPTION;
+ 

@@ -2626,7 +2626,7 @@ LkValue ExpectDeferred__takeThrown(JSContext *ctx)
 
 bool ExpectDeferred__isHandled(LkValue promise)
 {
-    const JSPromiseData *data = JS_GetOpaque(lk_decode(promise), JS_CLASS_PROMISE);
+    const JSPromiseData *data = js_promise_of(lk_decode(promise));
     return data->is_handled;
 }
 
