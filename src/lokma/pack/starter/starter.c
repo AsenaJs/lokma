@@ -4,19 +4,34 @@
 
 #include "unzstd.c"
 
-/// The start of a packed executable: this program, the compressed one behind it, and a trailer. It unpacks to the
-/// addresses that the program was linked for and hands over to the dynamic linker. No libc and no second file:
-/// /proc/self/exe stays the packed file, so `process.execPath` names it.
+/// The start of a packed executable: this program, the parts of the compressed one, and a trailer. It reserves the
+/// addresses that the program was linked for, decodes the parts straight into them, on several threads, and hands over to
+/// the dynamic linker. No libc and no second file: /proc/self/exe stays the packed file, so `process.execPath` names it.
 ///
-/// The trailer is four numbers of 64 bits: the size of the compressed bytes, the size of the program, zero and
-/// `PACK_MARK`. `src/lokma/pack/lib.rs` writes it.
-#define PACK_MARK 0x314b50414d4b4f4cull
+/// Between the starter and the trailer stand a number of 64 bits and that many program headers of the program, a number
+/// of 64 bits and that many `Chunk`s, and one zstd frame a chunk in the same order. The trailer is four numbers of 64
+/// bits: the size of all this, where the program starts, where its program headers lie and `PACK_MARK`.
+/// `src/lokma/pack/lib.rs` writes it.
+#define PACK_MARK 0x324b50414d4b4f4cull
 #define PACK_TRAILER 32
-#define PACK_MOST (1ull << 31)
 #define PACK_PARTS 128
+#define PACK_CHUNKS 4096
+#define PACK_MOST (1ull << 31)
 #define PACK_PAGE 4096ull
+#define PACK_THREADS 8
+#define PACK_STACK (256 * 1024)
+#define PACK_FILTERED 1
 
-enum { SYS_READ = 0, SYS_WRITE = 1, SYS_OPEN = 2, SYS_CLOSE = 3, SYS_LSEEK = 8, SYS_MMAP = 9, SYS_MPROTECT = 10, SYS_MUNMAP = 11, SYS_PREAD = 17, SYS_EXIT = 60 };
+enum { SYS_READ = 0, SYS_WRITE = 1, SYS_OPEN = 2, SYS_CLOSE = 3, SYS_LSEEK = 8, SYS_MMAP = 9, SYS_MPROTECT = 10, SYS_MUNMAP = 11, SYS_PREAD = 17, SYS_CLONE = 56, SYS_EXIT = 60, SYS_FUTEX = 202, SYS_AFFINITY = 204 };
+
+#define PACK_CLONE_VM 0x100
+#define PACK_CLONE_FS 0x200
+#define PACK_CLONE_FILES 0x400
+#define PACK_CLONE_SIGHAND 0x800
+#define PACK_CLONE_THREAD 0x10000
+#define PACK_CLONE_SYSVSEM 0x40000
+#define PACK_CLONE_PARENT_SETTID 0x100000
+#define PACK_CLONE_CHILD_CLEARTID 0x200000
 
 #define PACK_MAP_PRIVATE 0x02
 #define PACK_MAP_FIXED 0x10
@@ -67,14 +82,36 @@ static void *map(uint64_t at, size_t size, int protection, int flags, int file, 
     return (void *)result;
 }
 
+typedef unsigned char Bytes __attribute__((vector_size(16)));
+
+static inline unsigned opcodes(const uint8_t *at)
+{
+    Bytes bytes;
+    __builtin_memcpy(&bytes, at, 16);
+    __typeof__(bytes == bytes) hit = (bytes == 0xe8) | (bytes == 0xe9) | (bytes == 0x0f);
+    return __builtin_ia32_pmovmskb128((__attribute__((vector_size(16))) char)hit);
+}
+
 /// The other direction of the filter in `src/lokma/pack/lib.rs`: the target of each near call and jump is a distance
-/// again.
+/// again. Sixteen bytes at a time are asked whether one of them can begin such an instruction.
 static void distances_back(uint8_t *data, uint32_t size)
 {
-    for (uint32_t i = 0; i + 6 < size; i++) {
+    for (uint32_t i = 0; i + 6 < size;) {
+        if (i + 16 <= size) {
+            unsigned found = opcodes(data + i);
+            if (!found) {
+                i += 16;
+                continue;
+            }
+            i += __builtin_ctz(found);
+            if (i + 6 >= size)
+                break;
+        }
         uint32_t skip = data[i] == 0xe8 || data[i] == 0xe9 ? 1 : data[i] == 0x0f && (data[i + 1] & 0xf0) == 0x80 ? 2 : 0;
-        if (!skip)
+        if (!skip) {
+            i++;
             continue;
+        }
         uint32_t at = i + skip, value;
         __builtin_memcpy(&value, data + at, 4);
         value = __builtin_bswap32(value);
@@ -83,7 +120,7 @@ static void distances_back(uint8_t *data, uint32_t size)
         else if (value >= -at)
             value += size;
         __builtin_memcpy(data + at, &value, 4);
-        i = at + 3;
+        i = at + 4;
     }
 }
 
@@ -135,35 +172,135 @@ static uint64_t open_linker(const char *path, uint64_t *base)
     return (uint64_t)at + elf->e_entry;
 }
 
-/// Copies the segments of `image` to the addresses that they were linked for, and lets go of the image as it goes.
-static void place(uint8_t *image, size_t image_size, const Elf64_Phdr *part, int parts)
+typedef struct {
+    uint64_t at;
+    uint32_t plain, packed, flags, zero;
+} Chunk;
+
+/// What the threads that unpack share. `next` is the first chunk that nobody has taken, `broken` is set if one did not
+/// decode.
+typedef struct {
+    const Chunk *chunk;
+    const uint8_t *frame[PACK_CHUNKS];
+    uint32_t chunks, next;
+    int broken;
+} Work;
+
+typedef struct {
+    Work *work;
+    Unzstd *state;
+    int tid;
+} Worker;
+
+static Work work;
+
+static void unpack_chunks(Worker *worker)
 {
-    uint64_t low = ~0ull, high = 0;
+    Work *shared = worker->work;
+    for (;;) {
+        uint32_t i = __atomic_fetch_add(&shared->next, 1, __ATOMIC_RELAXED);
+        if (i >= shared->chunks)
+            return;
+        const Chunk *chunk = &shared->chunk[i];
+        uint8_t *to = (uint8_t *)chunk->at;
+        if (!unzstd(worker->state, shared->frame[i], chunk->packed, to, chunk->plain))
+            __atomic_store_n(&shared->broken, 1, __ATOMIC_RELAXED);
+        else if (chunk->flags & PACK_FILTERED)
+            distances_back(to, chunk->plain);
+    }
+}
+
+/// A thread that runs `unpack_chunks` and ends. The kernel clears `worker->tid` when it is gone.
+static long spawn(Worker *worker, uint8_t *stack_top)
+{
+    const long flags = PACK_CLONE_VM | PACK_CLONE_FS | PACK_CLONE_FILES | PACK_CLONE_SIGHAND | PACK_CLONE_THREAD | PACK_CLONE_SYSVSEM | PACK_CLONE_PARENT_SETTID | PACK_CLONE_CHILD_CLEARTID;
+    uint64_t *top = (uint64_t *)((uint64_t)stack_top & -16);
+    *--top = (uint64_t)worker;
+    *--top = (uint64_t)unpack_chunks;
+    register long r10 __asm__("r10") = (long)&worker->tid, r8 __asm__("r8") = 0;
+    long result;
+    __asm__ volatile(
+        "syscall\n"
+        "test %%rax, %%rax\n"
+        "jnz 1f\n"
+        "pop %%rax\n"
+        "pop %%rdi\n"
+        "call *%%rax\n"
+        "mov $60, %%eax\n"
+        "xor %%edi, %%edi\n"
+        "syscall\n"
+        "1:\n"
+        : "=a"(result)
+        : "a"((long)SYS_CLONE), "D"(flags), "S"(top), "d"(&worker->tid), "r"(r10), "r"(r8)
+        : "rcx", "r11", "memory");
+    return result;
+}
+
+static unsigned processors(void)
+{
+    uint64_t set[16];
+    long size = call(SYS_AFFINITY, 0, sizeof(set), (long)set, 0, 0, 0);
+    unsigned count = 0;
+    for (long i = 0; i < size / 8; i++)
+        count += __builtin_popcountll(set[i]);
+    return count ? count : 1;
+}
+
+/// Decodes all chunks, with one thread a processor and no more than there are chunks. A thread that the system refuses
+/// is work for the others.
+static void unpack_all(void)
+{
+    unsigned count = processors();
+    if (count > PACK_THREADS)
+        count = PACK_THREADS;
+    if (count > work.chunks)
+        count = work.chunks;
+    if (!count)
+        return;
+    size_t state = page_above(sizeof(Unzstd)), each = state + PACK_STACK;
+    uint8_t *room = map(0, count * each, 3, PACK_MAP_PRIVATE | PACK_MAP_ANONYMOUS, -1, 0);
+    Worker worker[PACK_THREADS];
+    for (unsigned i = 0; i < count; i++)
+        worker[i] = (Worker){ &work, (Unzstd *)(room + i * each), 0 };
+    for (unsigned i = 1; i < count; i++)
+        if (spawn(&worker[i], room + (i + 1) * each) < 0)
+            worker[i].tid = 0;
+    unpack_chunks(&worker[0]);
+    for (unsigned i = 1; i < count; i++) {
+        int tid;
+        while ((tid = __atomic_load_n(&worker[i].tid, __ATOMIC_ACQUIRE)))
+            call(SYS_FUTEX, (long)&worker[i].tid, 0, tid, 0, 0, 0);
+    }
+    call(SYS_MUNMAP, (long)room, count * each, 0, 0, 0, 0);
+}
+
+/// Reserves the addresses of the program and makes its segments writable.
+static void reserve(const Elf64_Phdr *part, int parts, uint64_t *low, uint64_t *high)
+{
+    *low = ~0ull;
+    *high = 0;
     for (int i = 0; i < parts; i++) {
         if (part[i].p_type != PT_LOAD)
             continue;
-        if (page_below(part[i].p_vaddr) < low)
-            low = page_below(part[i].p_vaddr);
-        if (page_above(part[i].p_vaddr + part[i].p_memsz) > high)
-            high = page_above(part[i].p_vaddr + part[i].p_memsz);
+        if (page_below(part[i].p_vaddr) < *low)
+            *low = page_below(part[i].p_vaddr);
+        if (page_above(part[i].p_vaddr + part[i].p_memsz) > *high)
+            *high = page_above(part[i].p_vaddr + part[i].p_memsz);
     }
-    map(low, high - low, 0, PACK_MAP_PRIVATE | PACK_MAP_ANONYMOUS | PACK_MAP_NORESERVE | PACK_MAP_FIXED_NOREPLACE, -1, 0);
-    uint64_t given_back = 0;
+    if (*low >= *high || *high - *low > PACK_MOST * 2)
+        fail("it is damaged");
+    map(*low, *high - *low, 0, PACK_MAP_PRIVATE | PACK_MAP_ANONYMOUS | PACK_MAP_NORESERVE | PACK_MAP_FIXED_NOREPLACE, -1, 0);
     for (int i = 0; i < parts; i++) {
         if (part[i].p_type != PT_LOAD)
             continue;
         uint64_t from = page_below(part[i].p_vaddr), to = page_above(part[i].p_vaddr + part[i].p_memsz);
         if (call(SYS_MPROTECT, from, to - from, 3, 0, 0, 0))
             fail("mprotect was refused");
-        if (part[i].p_offset + part[i].p_filesz > image_size)
-            fail("it is damaged");
-        memcpy((void *)part[i].p_vaddr, image + part[i].p_offset, part[i].p_filesz);
-        uint64_t used = page_below(part[i].p_offset + part[i].p_filesz);
-        if (used > given_back) {
-            call(SYS_MUNMAP, (long)(image + given_back), used - given_back, 0, 0, 0, 0);
-            given_back = used;
-        }
     }
+}
+
+static void protect(const Elf64_Phdr *part, int parts)
+{
     for (int i = 0; i < parts; i++) {
         if (part[i].p_type != PT_LOAD)
             continue;
@@ -171,8 +308,16 @@ static void place(uint8_t *image, size_t image_size, const Elf64_Phdr *part, int
         if (call(SYS_MPROTECT, from, to - from, protection_of(part[i].p_flags), 0, 0, 0))
             fail("memory that holds code cannot be made executable");
     }
-    if (page_above(image_size + 64) > given_back)
-        call(SYS_MUNMAP, (long)(image + given_back), page_above(image_size + 64) - given_back, 0, 0, 0, 0);
+}
+
+/// The next `size` bytes at `*from`, which is moved behind them.
+static const uint8_t *take(const uint8_t **from, const uint8_t *end, size_t size)
+{
+    const uint8_t *here = *from;
+    if (size > (size_t)(end - here))
+        fail("it is damaged");
+    *from += size;
+    return here;
 }
 
 __attribute__((used)) uint64_t start(long *stack)
@@ -182,36 +327,38 @@ __attribute__((used)) uint64_t start(long *stack)
         fail("/proc/self/exe cannot be opened");
     long length = call(SYS_LSEEK, file, 0, 2, 0, 0, 0);
     uint64_t trailer[4];
-    if (length < PACK_TRAILER || call(SYS_PREAD, file, (long)trailer, PACK_TRAILER, length - PACK_TRAILER, 0, 0) != PACK_TRAILER || trailer[3] != PACK_MARK || trailer[0] > (uint64_t)length - PACK_TRAILER || trailer[1] > PACK_MOST)
+    if (length < PACK_TRAILER || call(SYS_PREAD, file, (long)trailer, PACK_TRAILER, length - PACK_TRAILER, 0, 0) != PACK_TRAILER || trailer[3] != PACK_MARK || trailer[0] > (uint64_t)length - PACK_TRAILER)
         fail("it is damaged or cut off");
-    size_t packed_size = trailer[0], image_size = trailer[1];
     const uint8_t *packed_file = map(0, length, 1, PACK_MAP_PRIVATE | PACK_MAP_POPULATE, file, 0);
     call(SYS_CLOSE, file, 0, 0, 0, 0, 0);
-    uint8_t *image = map(0, image_size + 64, 3, PACK_MAP_PRIVATE | PACK_MAP_ANONYMOUS | PACK_MAP_POPULATE, -1, 0);
-    if (!unzstd(packed_file + length - PACK_TRAILER - packed_size, packed_size, image, image_size))
+    const uint8_t *end = packed_file + length - PACK_TRAILER, *from = end - trailer[0];
+    uint64_t parts, chunks, low, high, base = 0, entry = trailer[1], program_entry = trailer[1], headers = trailer[2];
+    Elf64_Phdr part[PACK_PARTS];
+    memcpy(&parts, take(&from, end, 8), 8);
+    if (parts > PACK_PARTS)
+        fail("it is damaged");
+    memcpy(part, take(&from, end, parts * sizeof(Elf64_Phdr)), parts * sizeof(Elf64_Phdr));
+    memcpy(&chunks, take(&from, end, 8), 8);
+    if (chunks > PACK_CHUNKS)
+        fail("it is damaged");
+    work.chunk = (const Chunk *)take(&from, end, chunks * sizeof(Chunk));
+    work.chunks = chunks;
+    reserve(part, parts, &low, &high);
+    for (uint64_t i = 0; i < chunks; i++) {
+        if (work.chunk[i].at < low || work.chunk[i].plain > high - low || work.chunk[i].at > high - work.chunk[i].plain)
+            fail("it is damaged");
+        work.frame[i] = take(&from, end, work.chunk[i].packed);
+    }
+    unpack_all();
+    if (work.broken)
         fail("it is damaged");
     call(SYS_MUNMAP, (long)packed_file, length, 0, 0, 0, 0);
-    distances_back(image, image_size);
-
-    const Elf64_Ehdr *elf = (const Elf64_Ehdr *)image;
-    int parts = elf->e_phnum;
-    uint64_t entry = elf->e_entry, headers_offset = elf->e_phoff, program_entry = elf->e_entry, headers = 0, base = 0;
-    Elf64_Phdr part[PACK_PARTS];
-    if (parts > PACK_PARTS || headers_offset + parts * sizeof(Elf64_Phdr) > image_size)
-        fail("it is damaged");
-    memcpy(part, image + headers_offset, parts * sizeof(Elf64_Phdr));
-    char linker[256];
-    linker[0] = 0;
-    for (int i = 0; i < parts; i++) {
-        if (part[i].p_type == PT_INTERP && part[i].p_filesz < sizeof(linker)) {
-            memcpy(linker, image + part[i].p_offset, part[i].p_filesz);
-            linker[part[i].p_filesz] = 0;
-        }
-        if (part[i].p_type == PT_LOAD && part[i].p_offset <= headers_offset && headers_offset < part[i].p_offset + part[i].p_filesz)
-            headers = part[i].p_vaddr + headers_offset - part[i].p_offset;
-    }
-    place(image, image_size, part, parts);
-    if (linker[0])
+    protect(part, parts);
+    const char *linker = 0;
+    for (uint64_t i = 0; i < parts; i++)
+        if (part[i].p_type == PT_INTERP)
+            linker = (const char *)part[i].p_vaddr;
+    if (linker)
         entry = open_linker(linker, &base);
 
     long *at = stack + 1 + *stack + 1;

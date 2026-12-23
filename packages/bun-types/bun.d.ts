@@ -4189,6 +4189,7 @@ declare module "bun" {
   }
 
   interface CompileBuildOptions {
+    pack?: boolean;
     target?: Bun.Build.CompileTarget;
     execArgv?: string[];
     /**
