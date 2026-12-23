@@ -2405,7 +2405,9 @@ LkValue jsFunction_stopPreciseCoverage(JSContext *ctx, LkCallFrame *frame)
     return LK_UNDEFINED;
 }
 
-/// The ranges of a script as `[start, end, count]`, or those of its functions as `[start, end, has_run]`.
+/// The ranges of a script as `[start, end, count]`, or those of its functions as `[start, end, has_run]`. The block of a
+/// function that is the whole script ends one before it: `node:inspector` takes a block that spans all of it for the
+/// script's own.
 static void profiler_put_counted(DynBuf *out, const JSCountedScript *script, bool functions)
 {
     bool has_one = false;
@@ -2413,7 +2415,8 @@ static void profiler_put_counted(DynBuf *out, const JSCountedScript *script, boo
         const JSCountedRange *range = &script->ranges[i];
         if (range->start >= range->end || (functions && range->kind != JS_COUNTED_FUNCTION))
             continue;
-        dbuf_printf(out, "%s[%" PRIu32 ",%" PRIu32 ",%" PRIu32 "]", has_one ? "," : "", range->start, range->end,
+        bool is_whole_script = !functions && range->kind == JS_COUNTED_FUNCTION && !range->start && range->end == script->length;
+        dbuf_printf(out, "%s[%" PRIu32 ",%" PRIu32 ",%" PRIu32 "]", has_one ? "," : "", range->start, range->end - is_whole_script,
             functions ? range->count > 0 : range->count);
         has_one = true;
     }

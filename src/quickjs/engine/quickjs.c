@@ -42855,6 +42855,7 @@ typedef enum BCTagEnum {
     BC_TAG_MAP,
     BC_TAG_SET,
     BC_TAG_SYMBOL,
+    BC_TAG_BLOCK_COUNTER,
 } BCTagEnum;
 
 #define BC_VERSION 32
@@ -42907,6 +42908,7 @@ static const char * const bc_tag_str[] = {
     "Map",
     "Set",
     "Symbol",
+    "BlockCounter",
 };
 
 static const char *bc_tag_name(uint8_t tag)
@@ -43555,7 +43557,11 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
                 ret = JS_WriteSet(s, p->u.map_state);
                 break;
             default:
-                if (is_typed_array(p->class_id)) {
+                if (p->class_id == JS_CLASS_C_FUNCTION && p->u.cfunc.c_function.generic_magic == js_run_counted_block) {
+                    bc_put_u8(s, BC_TAG_BLOCK_COUNTER);
+                    bc_put_leb128(s, p->u.cfunc.magic);
+                    ret = 0;
+                } else if (is_typed_array(p->class_id)) {
                     ret = JS_WriteTypedArray(s, obj);
                 } else {
                     JS_ThrowTypeError(s->ctx, "unsupported object class");
@@ -44926,6 +44932,20 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
             } else {
                 JSAtomStruct *p = s->ctx->rt->atom_array[atom];
                 obj = JS_NewSymbolFromAtom(s->ctx, atom, p->atom_type);
+            }
+        }
+        break;
+    case BC_TAG_BLOCK_COUNTER:
+        {
+            uint32_t script;
+            if (bc_get_leb128(s, &script))
+                return JS_EXCEPTION;
+            if (script >= (uint32_t)ctx->rt->counted_count)
+                goto invalid_tag;
+            obj = JS_NewCFunctionMagic(ctx, js_run_counted_block, "", 1, JS_CFUNC_generic_magic, script);
+            if (!JS_IsException(obj) && BC_add_object_ref(s, obj)) {
+                JS_FreeValue(ctx, obj);
+                return JS_EXCEPTION;
             }
         }
         break;

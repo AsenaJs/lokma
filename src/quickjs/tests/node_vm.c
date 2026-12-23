@@ -213,8 +213,10 @@ static bool js_is(const char *expression, const char *expected)
 
 static void scripts_are_counted_while_blocks_are(void)
 {
+    js("globalThis.c = createContext({})");
     JS_SetBlockCounting(rt, true);
     IS("runInThisContext('function counted() { return 1 } counted(); counted()', { filename: 'file:///counted-script.js' })", "1");
+    IS("runInContext('(() => 2)()', c, { filename: 'file:///counted-elsewhere.js' })", "2");
     JS_SetBlockCounting(rt, false);
     const JSCountedScript *script = NULL;
     for (int i = 0; JS_GetCountedScript(rt, i); i++)
@@ -222,6 +224,10 @@ static void scripts_are_counted_while_blocks_are(void)
             script = JS_GetCountedScript(rt, i);
     CHECK(script && script->range_count == 2);
     CHECK(script && script->range_count == 2 && script->ranges[1].kind == JS_COUNTED_FUNCTION && script->ranges[1].count == 2);
+    for (int i = 0; JS_GetCountedScript(rt, i); i++)
+        if (!strcmp(JS_GetCountedScript(rt, i)->filename, "file:///counted-elsewhere.js"))
+            script = JS_GetCountedScript(rt, i);
+    CHECK(script && script->range_count == 2 && script->ranges[1].count == 1);
 }
 
 static void names(void)
