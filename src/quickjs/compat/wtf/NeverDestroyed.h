@@ -2,7 +2,7 @@
 
 #include <new>
 
-namespace WTF {
+namespace lokma_wtf {
 
 template<typename T>
 class NeverDestroyed {
@@ -15,5 +15,7 @@ private:
 };
 
 }
+
+namespace WTF = lokma_wtf;
 
 using WTF::NeverDestroyed;

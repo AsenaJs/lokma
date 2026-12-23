@@ -10,7 +10,7 @@
 
 #include "engine_free.h"
 
-namespace WTF {
+namespace lokma_wtf {
 
 template<typename T, size_t inlineCapacity = 0>
 class Vector {
@@ -86,3 +86,5 @@ auto map(Vector<T, inlineCapacity> &source, const Mapper &mapper) {
 }
 
 }
+
+namespace WTF = lokma_wtf;

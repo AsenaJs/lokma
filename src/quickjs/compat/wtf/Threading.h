@@ -4,7 +4,7 @@
 #include <new>
 #include <unistd.h>
 
-namespace WTF {
+namespace lokma_wtf {
 
 class ThreadSuspendLocker {
 public:
@@ -19,3 +19,5 @@ inline size_t ramSize()
 }
 
 }
+
+namespace WTF = lokma_wtf;

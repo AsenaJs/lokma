@@ -2,7 +2,7 @@
 
 #include <mutex>
 
-namespace WTF {
+namespace lokma_wtf {
 
 using Lock = std::mutex;
 
@@ -18,3 +18,5 @@ private:
 };
 
 }
+
+namespace WTF = lokma_wtf;

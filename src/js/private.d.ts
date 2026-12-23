@@ -920,7 +920,7 @@ declare namespace $Node {
   /** JSSQLDatabase: what `SQLStatementConstructor.open` answers. It has no members. */
   interface SQLDatabase {}
   /** Where `run` leaves `changes` and `lastInsertRowid`. */
-  type SQLChangesTuple = InternalFieldObject<[changes: number, lastInsertRowid: number | bigint]>;
+  type SQLChangesTuple = [changes: number, lastInsertRowid: number | bigint];
   /** The arguments of the public method, as an array: SQLiteBinder::bind decides what they are. */
   type SQLBindings = unknown[];
   type SQLValue = string | bigint | number | Uint8Array | null;
