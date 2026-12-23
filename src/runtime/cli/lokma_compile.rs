@@ -77,8 +77,7 @@ fn names_to_keep(args: &bun_clap::Args<bun_clap::Help>, compiles: bool) -> Vec<B
 
 /// The values of `--keep` for a build that trims. Ends the build at one that names nothing.
 fn read_names_to_keep(trim: &TrimRequest) -> Vec<KeptName<'_>> {
-    let is_builtin =
-        |name: &[u8]| Alias::has(name, bun_ast::Target::Bun, Default::default());
+    let is_builtin = |name: &[u8]| Alias::has(name, bun_ast::Target::Bun, Default::default());
     let read = |value| {
         let kept = read_kept(value, is_builtin);
         let value = bstr::BStr::new(value);

@@ -248,8 +248,8 @@ pub fn read_kept(value: &[u8], is_builtin: impl Fn(&[u8]) -> bool) -> KeptName<'
         return KeptName::AllOfBun;
     }
     if let Some(member) = name.strip_prefix(b"Bun.") {
-        let is_listed = features_of(BUN_WITH_FEATURES, member).is_some()
-            || lists(BUN_WITHOUT_FEATURES, member);
+        let is_listed =
+            features_of(BUN_WITH_FEATURES, member).is_some() || lists(BUN_WITHOUT_FEATURES, member);
         return match is_listed {
             true => KeptName::Path(name),
             false => KeptName::NamesNothing,

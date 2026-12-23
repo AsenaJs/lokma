@@ -641,7 +641,14 @@ pub(crate) mod tests {
         let tables = Tables::of(&[".text"], &sections);
         let mut out = Writer::default();
         out.number(15).number(6);
-        for word in ["g:fetch", "i:fs", "x:read", "x:write", "x:node:fs:*", "w:use"] {
+        for word in [
+            "g:fetch",
+            "i:fs",
+            "x:read",
+            "x:write",
+            "x:node:fs:*",
+            "w:use",
+        ] {
             out.text(word);
         }
         out.0.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0]);

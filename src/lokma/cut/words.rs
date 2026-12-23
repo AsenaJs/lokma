@@ -204,7 +204,8 @@ impl Words {
     fn add_path(&mut self, path: &[u8], is_called: bool) {
         let (first, rest) = strings::split_once_char(path, b'.').unwrap_or((path, b""));
         self.add_global(first, is_called || !is_constant(rest));
-        self.runs_text |= matches!(first, b"eval" | b"Function") || (first == b"Worker" && is_called);
+        self.runs_text |=
+            matches!(first, b"eval" | b"Function") || (first == b"Worker" && is_called);
         if !rest.is_empty() && HOLDERS.contains(&first) {
             let member = strings::split_once_char(rest, b'.').map_or(rest, |(member, _)| member);
             self.add_member(first, member);
