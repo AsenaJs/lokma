@@ -15,6 +15,7 @@ size_t JSC__VM__extraMemorySize(JSRuntime *rt);
 size_t JSC__VM__runGC(JSRuntime *rt, bool sync);
 void JSC__VM__releaseWeakRefs(JSRuntime *rt);
 uint8_t JSC__JSGlobalObject__drainMicrotasks(JSContext *ctx);
+void JSC__VM__drainMicrotasks(JSRuntime *rt);
 LkValue lk_heap_snapshot(JSContext *ctx, LkCallFrame *frame);
 LkValue lk_profiler_start_sampling(JSContext *ctx, LkCallFrame *frame);
 LkValue lk_profiler_stack_traces(JSContext *ctx, LkCallFrame *frame);
@@ -134,8 +135,12 @@ static LkValue native_modules_caller_source_origin(JSContext *ctx, LkCallFrame *
     return lk_own(ctx, origin);
 }
 
+/// `drainMicrotasks()` of `bun:jsc`: the jobs run before the ticks, which come first at every other checkpoint.
 static LkValue native_modules_drain_microtasks(JSContext *ctx, LkCallFrame *frame)
 {
+    JSC__VM__drainMicrotasks(ctx->rt);
+    if (JS_HasException(ctx))
+        return LK_EMPTY;
     JSC__JSGlobalObject__drainMicrotasks(lk_realm_default(ctx));
     return JS_HasException(ctx) ? LK_EMPTY : LK_UNDEFINED;
 }
