@@ -1,6 +1,6 @@
 //! What a program uses of the runtime, in the words that `scripts/build/lokma/cut-rules.ts` describes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bun_core::strings;
 
@@ -98,6 +98,7 @@ impl Words {
             return Err(reason);
         }
         let texts = core::mem::take(&mut self.texts);
+        self.add_parts_of_names(&texts);
         self.runs_text |= self.loads_text_as_module(&texts);
         let has_read_code = self.runs_text;
         if has_read_code {
@@ -223,6 +224,16 @@ impl Words {
         }
     }
 
+    /// A program can put the name of a member together: `buffer["readUInt" + bits + "BE"]()`. Each text that can be a part
+    /// of a name counts as its beginning (`w:readUInt*`) and as its end (`w:*Hours`), as [`Parts`] reads them.
+    fn add_parts_of_names(&mut self, texts: &[Box<[u8]>]) {
+        let is_part = |text: &&Box<[u8]>| text.len() >= Parts::SHORTEST && is_of_identifier(text);
+        for text in texts.iter().filter(is_part) {
+            self.add(b"w:", &[text, &b"*"[..]].concat());
+            self.add(b"w:*", text);
+        }
+    }
+
     fn add_member(&mut self, holder: &[u8], name: &[u8]) {
         self.add(b"p:", &[holder, b".", name].concat());
     }
@@ -251,7 +262,11 @@ impl Words {
 
     fn add_path(&mut self, path: &[u8], is_called: bool) {
         let (first, rest) = strings::split_once_char(path, b'.').unwrap_or((path, b""));
-        self.add_global(first, is_called || !is_constant(rest));
+        let is_made = match rest {
+            b"" => is_called,
+            _ => !is_constant(rest),
+        };
+        self.add_global(first, is_made);
         self.runs_text |= RUN_TEXT.contains(&first) && (first != b"Worker" || is_called);
         if !rest.is_empty() && HOLDERS.contains(&first) {
             let member = strings::split_once_char(rest, b'.').map_or(rest, |(member, _)| member);
@@ -304,8 +319,47 @@ fn can_be_module(text: &[u8]) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'/'))
 }
 
+/// What a program can put the names of members together from.
+pub(crate) struct Parts<'w> {
+    beginnings: BTreeSet<&'w [u8]>,
+    ends: BTreeSet<&'w [u8]>,
+}
+
+impl<'w> Parts<'w> {
+    /// A shorter text is no part. `BE` of `readUInt16BE` is not needed either, its beginning is enough.
+    const SHORTEST: usize = 3;
+    /// `read` and `write` say enough. `get` and `set` need an end beside them, as in `"get" + unit` with a text `Hours`.
+    const ENOUGH: usize = 4;
+
+    pub(crate) fn of(words: &[&'w [u8]]) -> Self {
+        let names = || words.iter().filter_map(|word| word.strip_prefix(b"w:"));
+        Self {
+            beginnings: names().filter_map(|name| name.strip_suffix(b"*")).collect(),
+            ends: names().filter_map(|name| name.strip_prefix(b"*")).collect(),
+        }
+    }
+
+    /// Whether `name` begins with one of the texts, and ends with another one where the first is short.
+    pub(crate) fn can_make(&self, name: &[u8]) -> bool {
+        (Self::SHORTEST..name.len()).any(|at| {
+            let (beginning, rest) = name.split_at(at);
+            let ends = || {
+                (0..=rest.len().saturating_sub(Self::SHORTEST))
+                    .any(|at| self.ends.contains(&rest[at..]))
+            };
+            self.beginnings.contains(beginning) && (at >= Self::ENOUGH || ends())
+        })
+    }
+}
+
 pub(crate) fn without_node(specifier: &[u8]) -> &[u8] {
     specifier.strip_prefix(b"node:").unwrap_or(specifier)
+}
+
+/// Whether `text` can stand in a name. It can begin with a digit, as the end of one.
+fn is_of_identifier(text: &[u8]) -> bool {
+    text.iter()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$'))
 }
 
 /// The names in a text of a program. A name with a letter outside of ASCII is none of the runtime.
@@ -375,7 +429,7 @@ mod tests {
             let modules: Vec<_> = needs
                 .words
                 .iter()
-                .filter(|word| *word != b"i:module")
+                .filter(|word| *word != b"i:module" && !word.starts_with(b"w:"))
                 .collect();
             assert_eq!(modules, [&b"i:fs"[..], b"i:bun:sqlite"]);
             assert_eq!(
@@ -535,6 +589,8 @@ mod tests {
     fn a_global_counts_as_the_native_one_unless_only_its_constants_are_read() {
         let constant = [(PATH, "WebSocket"), (PATH, "WebSocket.OPEN")];
         assert_eq!(words(&constant), ["g:WebSocket"]);
+        let handed_on = [&constant[..], &[(ALL_OF, "WebSocket.OPEN")]].concat();
+        assert_eq!(words(&handed_on), ["g:WebSocket"]);
         for made in [
             (CALL, "WebSocket"),
             (ALL_OF, "WebSocket"),
@@ -584,6 +640,36 @@ mod tests {
         };
         assert!(has_native(b"WebSocket"));
         assert!(!has_native(b"createServer"));
+    }
+
+    #[test]
+    fn the_beginning_of_a_name_makes_every_name_that_begins_with_it() {
+        let made = |texts: &[&str], name: &str| {
+            let uses: Vec<_> = texts.iter().map(|&text| (TEXT, text)).collect();
+            let words = needs(&uses).words;
+            let words: Vec<_> = words.iter().map(|word| &word[..]).collect();
+            Parts::of(&words).can_make(name.as_bytes())
+        };
+        for (texts, name) in [
+            (&["readUInt", "BE"][..], "readUInt16BE"),
+            (&["read"], "readInt8"),
+            (&["toLocale"], "toLocaleDateString"),
+            (&["get", "Hours"], "getHours"),
+            (&["get", "UTC", "Hours"], "getUTCHours"),
+        ] {
+            assert!(made(texts, name), "{name} of {texts:?}");
+        }
+        for (texts, name) in [
+            (&["BE"][..], "readUInt16BE"),
+            (&["get"], "getHours"),
+            (&["Hours"], "getHours"),
+            (&["getHo", "x"], "setHours"),
+            (&["getHours"], "getHours"),
+            (&["to"], "toString"),
+            (&["read the "], "readInt8"),
+        ] {
+            assert!(!made(texts, name), "{name} of {texts:?}");
+        }
     }
 
     #[test]

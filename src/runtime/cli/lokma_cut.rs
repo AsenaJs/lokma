@@ -76,6 +76,9 @@ fn make_runtime(
                     format!("--keep={name} names nothing that can be left out")
                 })?);
             }
+            if options.compile_exec_argv.is_some() {
+                words.add(b"build:", b"options");
+            }
             let needs = words
                 .finish()
                 .map_err(|reason| format!("the program can use everything: {reason}"))?;
@@ -90,7 +93,14 @@ fn make_runtime(
                 .collect::<Result<Vec<_>, _>>()?;
             let mut new = cut(&runtime, &tables, &rules, &kept, &texts, Order::AsLinked);
             if let Ok(new) = &mut new {
-                mark_features(new, &rules, &kept).map_err(|error| error.to_string())?;
+                let knows = |wanted: &[u8]| {
+                    let brought = |(number, word): (usize, &[u8])| {
+                        *word == *wanted && kept.source_of(number).is_some()
+                    };
+                    needs.words.iter().any(|word| word[..] == *wanted)
+                        || rules.words().enumerate().any(brought)
+                };
+                mark_features(new, &rules, &kept, knows).map_err(|error| error.to_string())?;
             }
             new
         }
@@ -156,12 +166,14 @@ fn describe(words: Words) -> Vec<u8> {
 /// An entry point that `bun:main` may serve brings what the text of `bun:main` says for it
 /// (`ServerEntryPoint::generate` in `src/bundler/entry_points.rs`), because that text is no file of the program.
 fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
-    match file.input_loader {
-        bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
-            words.add(b"i:", b"bun:sqlite");
+    for loader in [file.input_loader, file.loader] {
+        match loader {
+            bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
+                words.add(b"i:", b"bun:sqlite");
+            }
+            bun_ast::Loader::Napi => words.add(b"p:", b"process.dlopen"),
+            _ => {}
         }
-        bun_ast::Loader::Napi => words.add(b"p:", b"process.dlopen"),
-        _ => {}
     }
     if file.source_map_index != u32::MAX {
         words.add(b"build:", b"sourcemap");

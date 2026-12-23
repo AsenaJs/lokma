@@ -34,7 +34,7 @@ export function takenIn(declaration: string): { id: number; member: string | und
   return id === undefined ? undefined : { id: Number(id), member };
 }
 
-/** The words that stand where a global can stand: not behind a dot, not the name of a member. */
+/** The words that stand where a global can stand: not behind a dot, not the name of a member, not a text. */
 export function globalsIn(text: string, words: string[]): Set<string> {
   const found = new Set<string>();
   for (const match of text.matchAll(/\{([^{}=]*)\}\s*=\s*\$natives\b/g))
@@ -45,7 +45,10 @@ export function globalsIn(text: string, words: string[]): Set<string> {
     if (found.has(word)) continue;
     const pattern = new RegExp(`(?<![.\\w$])${word.replaceAll("$", "\\$")}(?!\\s*:)(?![\\w$])`, "g");
     for (const match of text.matchAll(pattern))
-      if (!isNameOfMethod(text, match.index, match.index + word.length)) {
+      if (
+        !isQuoted(text, match.index, match.index + word.length) &&
+        !isNameOfMethod(text, match.index, match.index + word.length)
+      ) {
         found.add(word);
         break;
       }
@@ -85,6 +88,11 @@ function takenFromGlobalThis(text: string): Set<string> {
     found.add("*");
   }
   return found;
+}
+
+/** A name between two quotes, as in a list of the names of classes. */
+function isQuoted(text: string, start: number, end: number): boolean {
+  return /["'`]/.test(text[start - 1] ?? "") && text[start - 1] === text[end];
 }
 
 function isNameOfMethod(text: string, start: number, end: number): boolean {
@@ -139,17 +147,42 @@ const isWide = (operand: string) => /^%(?:[er](?:[abcd]x|si|di|bp|sp)|r\d+d?)$/.
 
 const argumentRegisters = new Set(["di", "si", "d", "c", "r8", "r9"]);
 
+/** Where a direct jump leads to. */
+const directTarget = (text: string) => /^j\w+\s+(0x[0-9a-f]+)$/.exec(text)?.[1];
+
+/**
+ * The jump that leads to an instruction, when it is the only way there: nothing falls into the instruction, no arm of the
+ * table starts at it, and the jump stands before it.
+ */
+function onlyWayTo(instructions: Instruction[], index: number, entries: number[]): number | undefined {
+  const { address } = instructions[index]!;
+  if (entries.includes(address) || !/^(jmpq?|retq?|ud2)\b/.test(instructions[index - 1]?.text ?? "")) return undefined;
+  const jumps = instructions.flatMap(({ text }, at) => (Number(directTarget(text)) === address ? [at] : []));
+  return jumps.length === 1 && jumps[0]! < index ? jumps[0] : undefined;
+}
+
 /**
  * Whether the register that a jump through a table is indexed with holds what was loaded, or what the function was given,
  * and nothing that was computed from it. It is followed back through the straight code before the jump, over loads,
- * extensions, copies and comparisons. Anything else that writes it, an instruction that is not known, and a place that is
- * reached from elsewhere give false.
+ * extensions, copies and comparisons, and over a conditional jump that is the only way to the code before the table: the
+ * compiler asks for a frequent tag first. Anything else that writes it, an instruction that is not known, and a place that
+ * is reached from elsewhere give false.
  */
-function isIndexUnchanged(instructions: Instruction[], jump: number, index: string, targets: Set<number>): boolean {
+function isIndexUnchanged(
+  instructions: Instruction[],
+  jump: number,
+  index: string,
+  targets: Set<number>,
+  entries: number[],
+): boolean {
   let register = registerOf(index);
   if (register === undefined) return false;
   for (let at = jump - 1; at >= 0; at--) {
-    if (targets.has(instructions[at + 1]!.address)) return false;
+    if (targets.has(instructions[at + 1]!.address)) {
+      const from = onlyWayTo(instructions, at + 1, entries);
+      if (from === undefined) return false;
+      at = from;
+    }
     const [mnemonic = "", ...rest] = instructions[at]!.text.split(/\s+/);
     if (/^(jmpq?|retq?|ud2|int3|hlt)$/.test(mnemonic)) return false;
     if (/^(?:(?:cmp|test|bt)[bwlq]?|push[wq]?|nop[wl]?|j[a-z]+|endbr64|cltq|cwtl|cbtw)$/.test(mnemonic)) continue;
@@ -210,9 +243,8 @@ export function armsIn(
     if (target < start || target >= end) break;
     entries.push(target);
   }
-  const directTarget = (text: string) => /^j\w+\s+(0x[0-9a-f]+)$/.exec(text)?.[1];
   const targets = new Set([...entries, ...instructions.flatMap(({ text }) => Number(directTarget(text) ?? []))]);
-  if (!isIndexUnchanged(instructions, jump.at, jump.index, targets)) return undefined;
+  if (!isIndexUnchanged(instructions, jump.at, jump.index, targets, entries)) return undefined;
   const reachedFrom = (first: number) => {
     const reached = new Set<number>();
     const open = [first];

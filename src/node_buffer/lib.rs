@@ -1,11 +1,9 @@
-//! The parts of `Buffer` and `StringDecoder` that are arithmetic on bytes and offsets. Nothing here
+//! The parts of `Buffer` that are arithmetic on bytes and offsets. Nothing here
 //! knows about a JavaScript engine.
 
-mod decoder;
 mod number;
 mod search;
 
-pub use decoder::{Part, Parts, StringDecoder};
 pub use number::{int_range, is_in_int_range, read_int, to_int32, to_uint32, write_int};
 pub use search::{SearchRange, search_range, search_window};
 

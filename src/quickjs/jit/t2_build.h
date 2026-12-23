@@ -37,6 +37,8 @@ typedef struct T2Value {
     int8_t tag;
     int32_t value;
     JSString *text;
+    /// Under which name a value in its place was read last, if that is known. Only a hint.
+    JSAtom name;
 } T2Value;
 
 typedef struct T2Builder {
@@ -62,6 +64,8 @@ typedef struct T2Builder {
     int depth;
     bool failed, uses_arguments, writes_arg;
     int spread;
+    /// For each definition of a literal the number of its cache and, in the last bit, whether it is the last one.
+    uint32_t *literals;
 } T2Builder;
 
 static FILE *t2_log;
@@ -320,10 +324,47 @@ static const void *t2_new_ic(T2Builder *t, JSAtom atom, const uint8_t *pc)
 {
     if (!t2_grow(t, (void **)&t->ics, &t->ic_size, t->ic_count + 1, sizeof(T2IC)))
         return NULL;
-    memset(&t->ics[t->ic_count], 0, sizeof(T2IC));
-    t->ics[t->ic_count].atom = atom;
-    t->ics[t->ic_count].pc = pc;
+    t->ics[t->ic_count] = (T2IC){ .pc = pc, .key = __JS_AtomIsTaggedInt(atom) || atom == JS_ATOM_NULL ? NULL : t->ctx->rt->atom_array[atom], .atom = atom, .patience = 1 };
     return (const void *)(uintptr_t)++t->ic_count;
+}
+
+/// Which definitions belong to the literal that begins `at`: those that follow, until something else touches its object. A spread, a
+/// method, a name in brackets or `__proto__` ends it, and so does a name that comes twice at run time, because the numbers differ then.
+/// Makes the place of the literal, the last one in the list.
+static bool t2_find_literal(T2Builder *t, int at)
+{
+    enum { MOST = 64 };
+    int depth = t->level[at], count = 0, last = 0;
+
+    if (!t->literals && !(t->literals = js_calloc_rt(t->ctx->rt, t->length, sizeof(uint32_t))))
+        return false;
+    for (int i = at + t2_size_of(t->code + at); i < t->length && t->level[i] != 0xffff && t->level[i] > depth && count < MOST; i += t2_size_of(t->code + i)) {
+        int pops, pushes;
+        t2_stack_change(t->code + i, &pops, &pushes);
+        if (t->code[i] == OP_define_field && t->level[i] == depth + 2) {
+            t->literals[i] = (t->ic_count + 1) << 1;
+            last = i;
+            count++;
+        } else if (t->level[i] - pops <= depth || t->code[i] == OP_copy_data_properties) {
+            break;
+        }
+    }
+    if (!count || !t2_new_ic(t, JS_ATOM_NULL, t->code + at))
+        return false;
+    t->ics[t->ic_count - 1].way.offset = count;
+    t->literals[last] |= 1;
+    return true;
+}
+
+/// The definition at `at` has the last place in the list. Tells it whether it belongs to a literal.
+static void t2_join_literal(T2Builder *t, int at)
+{
+    uint32_t mark = t->literals ? t->literals[at] : 0, back = t->ic_count - (mark >> 1);
+
+    if (mark && back <= UINT16_MAX && !t->failed) {
+        t->ics[t->ic_count - 1].back = back;
+        t->ics[t->ic_count - 1].ends = mark & 1;
+    }
 }
 
 static void t2_place(T2Builder *t, int index)
@@ -563,14 +604,14 @@ static void t2_return(T2Builder *t)
 static void t2_field(T2Builder *t, JSAtom atom, bool keeps, const uint8_t *cur_pc)
 {
     int at = t->depth - 1;
-    bool owns;
+    bool owns, is_number = __JS_AtomIsTaggedInt(atom);
     const void *ic = t2_new_ic(t, atom, cur_pc);
     int32_t a = t2_operand(t, at, &owns);
     if (keeps) {
-        t2_emit(t, OP_WORD(get), a, 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), ic);
+        t2_emit(t, is_number ? OP_WORD(get_number) : OP_WORD(get), a, 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), ic);
     } else {
         t->depth--;
-        t2_emit(t, atom == JS_ATOM_length ? OP_WORD(length) : owns ? OP_WORD(get_free) : OP_WORD(get), a, 0, STACK_AT(at), t2_exit_at(t, at) | (owns ? T2_X_OWNS_A : 0), ic);
+        t2_emit(t, atom == JS_ATOM_length ? OP_WORD(length) : is_number ? OP_WORD(get_number) : owns ? OP_WORD(get_free) : OP_WORD(get), a, 0, STACK_AT(at), t2_exit_at(t, at) | (owns ? T2_X_OWNS_A : 0), ic);
     }
     t2_push_placed(t);
 }
@@ -615,6 +656,18 @@ static int t2_spread_of(const T2Builder *t, int at)
     if (code[next] != OP_append || code[next + 1] != OP_drop || code[next + 2] != OP_perm3 || code[next + 3] != OP_apply || get_u16(code + next + 4) != 0)
         return -1;
     return t->starts[next + 1] || t->starts[next + 2] || t->starts[next + 3] ? -1 : next;
+}
+
+/// The operation for a call of a method with `argc` arguments. Two functions of the engine have one of their own, which asks at run time whether
+/// it is called for them.
+static uint64_t t2_method_op(const T2Builder *t, int argc)
+{
+    const T2Value *func = &t->stack[t->depth - argc - 1];
+    if (argc == 1 && func->name == JS_ATOM_getPrototypeOf)
+        return OP_WORD(prototype_of);
+    if (argc == 2 && func->name == JS_ATOM_call && func[-1].name == JS_ATOM_hasOwnProperty)
+        return OP_WORD(has_own);
+    return OP_WORD(call_method);
 }
 
 static int t2_instruction(T2Builder *t, int at)
@@ -849,8 +902,10 @@ static int t2_instruction(T2Builder *t, int at)
         break;
     }
 
-    case OP_get_field: t2_field(t, get_u32(pc + 1), false, pc + 5); break;
-    case OP_get_field2: t2_field(t, get_u32(pc + 1), true, pc + 5); break;
+    case OP_get_field: case OP_get_field2:
+        t2_field(t, get_u32(pc + 1), op == OP_get_field2, pc + 5);
+        t->stack[t->depth - 1].name = get_u32(pc + 1);
+        break;
     case OP_get_length: t2_field(t, JS_ATOM_length, false, pc + 1); break;
     case OP_put_field: {
         int object = t->depth - 2;
@@ -865,6 +920,7 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_define_field: {
         int object = t->depth - 2;
         const void *ic = t2_new_ic(t, get_u32(pc + 1), pc + 5);
+        t2_join_literal(t, pc - t->code);
         t2_place(t, object + 1);
         t2_place(t, object);
         t->depth--;
@@ -874,10 +930,9 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_get_array_el: case OP_get_array_el2: {
         int object = t->depth - 2;
         bool owns_a, owns_b, keeps = op == OP_get_array_el2;
-        const void *ic = t2_new_ic(t, JS_ATOM_NULL, pc + 1);
         int32_t a = t2_operand(t, object, &owns_a), key = t2_operand(t, object + 1, &owns_b);
         t->depth = object + keeps;
-        t2_emit(t, OP_WORD(element), a, key, STACK_AT(t->depth), t2_exit_at(t, t->depth) | (owns_a && !keeps ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0), ic);
+        t2_emit(t, OP_WORD(element), a, key, STACK_AT(t->depth), t2_exit_at(t, t->depth) | (owns_a && !keeps ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0), pc + 1);
         t2_push_placed(t);
         break;
     }
@@ -899,24 +954,28 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_in: case OP_instanceof: {
         int at = t->depth - 2;
         bool owns_a, owns_b;
-        const void *ic = t2_new_ic(t, JS_ATOM_NULL, pc + 1);
         int32_t a = t2_operand(t, at, &owns_a), b = t2_operand(t, at + 1, &owns_b);
         t->depth = at;
         t2_emit(t, op == OP_in ? OP_WORD(in) : OP_WORD(instanceof), a, b, STACK_AT(at),
-                t2_exit_at(t, at) | (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0), ic);
+                t2_exit_at(t, at) | (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0), op == OP_in ? pc + 1 : t2_new_ic(t, JS_ATOM_NULL, pc + 1));
         t2_push_placed(t);
         break;
     }
 
     case OP_call0: case OP_call1: case OP_call2: case OP_call3: t2_call_op(t, OP_WORD(call), op - OP_call0, 1, pc + 1); break;
     case OP_call: t2_call_op(t, OP_WORD(call), get_u16(pc + 1), 1, pc + 3); break;
-    case OP_call_method: t2_call_op(t, OP_WORD(call_method), get_u16(pc + 1), 2, pc + 3); break;
+    case OP_call_method: t2_call_op(t, t2_method_op(t, get_u16(pc + 1)), get_u16(pc + 1), 2, pc + 3); break;
     case OP_call_constructor: t2_call_op(t, OP_WORD(construct), get_u16(pc + 1), 2, pc + 1); break;
     case OP_tail_call: t2_call_op(t, OP_WORD(call), get_u16(pc + 1), 1, pc + 3); t2_return(t); break;
-    case OP_tail_call_method: t2_call_op(t, OP_WORD(call_method), get_u16(pc + 1), 2, pc + 3); t2_return(t); break;
+    case OP_tail_call_method: t2_call_op(t, t2_method_op(t, get_u16(pc + 1)), get_u16(pc + 1), 2, pc + 3); t2_return(t); break;
     case OP_return: t2_return(t); break;
     case OP_return_undef: t2_free_below(t, t->depth); t2_emit(t, OP_WORD(return_imm), 0, JS_TAG_UNDEFINED, 0, 0, NULL); break;
     case OP_object:
+        if (t2_find_literal(t, pc - t->code)) {
+            t2_emit(t, OP_WORD(literal), 0, 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), (const void *)(uintptr_t)t->ic_count);
+            t2_push_placed(t);
+            break;
+        }
         t2_emit(t, OP_WORD(new_object), 0, 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), NULL);
         t2_push_placed(t);
         break;
@@ -1032,7 +1091,7 @@ static int t2_instruction(T2Builder *t, int at)
         if (next < t->length && t->level[next] != 0xffff)
             t->starts[next] = 1, t->known[next] = t->now_known, t->depth = t->level[next];
         for (int i = 0; i < t->depth; i++)
-            t->stack[i].kind = T2_IN_PLACE;
+            t->stack[i] = (T2Value){ .kind = T2_IN_PLACE };
         break;
     }
     }
@@ -1041,8 +1100,8 @@ static int t2_instruction(T2Builder *t, int at)
 
 static bool t2_takes_cache(uint64_t op)
 {
-    return op == OP_WORD(get) || op == OP_WORD(get_free) || op == OP_WORD(length) || op == OP_WORD(set) || op == OP_WORD(define) || op == OP_WORD(get_var)
-        || op == OP_WORD(element) || op == OP_WORD(in) || op == OP_WORD(instanceof);
+    return op == OP_WORD(literal) || op == OP_WORD(get) || op == OP_WORD(get_free) || op == OP_WORD(length) || op == OP_WORD(set) || op == OP_WORD(define) || op == OP_WORD(get_var)
+        || op == OP_WORD(get_number) || op == OP_WORD(instanceof);
 }
 
 #ifdef T2_NATIVE
@@ -1052,8 +1111,7 @@ static bool t2_takes_cache(uint64_t op)
 static void t2_free_code(JSRuntime *rt, T2Code *code)
 {
     for (uint32_t i = 0; i < code->ic_count; i++)
-        for (int w = 0; w < T2_WAYS; w++)
-            t2_empty_way(rt, &code->ics[i].way[w]);
+        t2_empty_way(rt, &code->ics[i].way);
     list_del(&code->link);
 #ifdef T2_NATIVE
     t2_native_freed();
@@ -1078,6 +1136,8 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     if (!t2_native_enabled)
         return;
 #endif
+    if (!rt->t2_lookups && !(rt->t2_lookups = js_mallocz_rt(rt, sizeof(T2Known) * T2_LOOKUPS)))
+        return;
     t->level = js_malloc_rt(rt, sizeof(uint16_t) * n);
     t->catch_at = js_malloc_rt(rt, sizeof(int32_t) * n);
     t->starts = js_calloc_rt(rt, 1, n + 8);
@@ -1102,7 +1162,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
                 t2_place_all(t);
             t->depth = t->level[at];
             for (int i = 0; i < t->depth; i++)
-                t->stack[i].kind = T2_IN_PLACE;
+                t->stack[i] = (T2Value){ .kind = T2_IN_PLACE };
             t->now_known = t->starts[at] ? t->known[at] : 0;
             t->starts[at] = 1;
             entries++;
@@ -1180,6 +1240,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
         fflush(t2_log);
     }
 done:
+    js_free_rt(rt, t->literals);
     js_free_rt(rt, t->level);
     js_free_rt(rt, t->catch_at);
     js_free_rt(rt, t->starts);
@@ -1216,6 +1277,7 @@ static void t2_made(JSContext *ctx, JSFunctionBytecode *b)
 /// there. LOKMA_JIT_LOG names a file that gets one line for each translated function. Read once for all threads.
 static void t2_read_switches_once(void)
 {
+    t2_check_flags();
     const char *calls = getenv("LOKMA_JIT"), *log = getenv("LOKMA_JIT_LOG");
     if (log)
         t2_log = fopen(log, "a");

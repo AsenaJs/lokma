@@ -1,6 +1,11 @@
 kind	name	by
+always	g:atob
+always	g:btoa
+always	p:Bun.main
+always	p:process._kill
 always	p:process.emit
 always	p:process.listenerCount
+always	p:process.reallyExit
 always	w:cause
 always	w:code
 always	w:constructor
@@ -26,68 +31,14 @@ always	w:toString
 always	w:value
 always	w:valueOf
 always	w:wyhash
-named	g:Bun	-
-named	g:Error	-
-named	g:Node	-
-named	g:WeakSet	-
-named	g:atob	m:node:buffer
-named	g:btoa	m:node:buffer
-named	g:console	-
-named	g:process	q:env
-named	p:Bun.main	p:process.mainModule
-named	p:Bun.redis	-
-named	p:Bun.sql	-
-named	p:process._fatalException	-
-named	p:process._kill	p:process.kill
-named	p:process.argv	p:Bun.argv m:node:util
-named	p:process.dlopen	-
-named	p:process.env	q:env
-named	p:process.execArgv	m:node:util
-named	p:process.nextTick	p:process.emitWarning p:process.on p:process.once
-named	p:process.noDeprecation	-
-named	p:process.reallyExit	p:process.exit
-named	p:process.stderr	p:console._stderr
-named	p:process.stdout	p:console._stdout
-named	p:process.throwDeprecation	-
-named	w:Symbol_asyncDispose
-named	w:Symbol_asyncIterator
-named	w:Symbol_dispose
-named	w:Symbol_hasInstance
-named	w:Symbol_isConcatSpreadable
-named	w:Symbol_iterator
-named	w:Symbol_match
-named	w:Symbol_replace
-named	w:Symbol_species
-named	w:Symbol_split
-named	w:Symbol_toPrimitive
-named	w:Symbol_toStringTag
-named	w:Symbol_unscopables
-named	w:Uint8Array
-named	w:add
-named	w:configurable
-named	w:default
-named	w:enumerable
-named	w:eval
-named	w:exec
-named	w:flags
-named	w:global
-named	w:groups
-named	w:index
-named	w:join
-named	w:lastIndex
-named	w:maxByteLength
-named	w:prepareStackTrace
-named	w:prototype
-named	w:raw
-named	w:rawJSON
-named	w:reject
-named	w:resolve
-named	w:source
-named	w:toLocaleString
-named	w:unicode
-named	w:values
-named	w:with
-named	w:writable
+given	glue/bindgen.c:bindgen_property_value
+given	glue/builtins.c:builtins_global
+given	glue/module.c:Bun__loadBuiltinEntryPoint
+given	glue/module_mock.c:module_mock_builtin_id
+given	glue/module_mock.c:module_mock_original_builtin_id
+given	glue/node_buffer.c:node_buffer_install
+given	glue/streams.c:STREAMS_CONSTRUCTOR
+given	glue/vm.c:vm_make
 loads	_initPaths
 loads	buildAllowedNodeEnvironmentFlags
 loads	bun:sql
@@ -104,6 +55,8 @@ loads	getStdioWriteStream
 loads	getStylizeWithColor
 loads	getWrapperArrayProxy
 loads	initializeNextTickQueue
+loads	internal:bake
+loads	internal:html
 loads	internal:intl
 loads	internal:process/pre_execution
 loads	internal:sql/errors
@@ -151,8 +104,6 @@ loads	tagAdvancedBuffers
 loads	toJSON
 mentions	bun:ffi
 mentions	bun:sqlite
-loads	internal:bake
-loads	internal:html
 mentions	node:assert
 mentions	node:async_hooks
 mentions	node:child_process
@@ -186,11 +137,60 @@ mentions	node:v8
 mentions	node:vm
 mentions	node:wasi
 mentions	node:zlib
-given	glue/bindgen.c:bindgen_property_value
-given	glue/builtins.c:builtins_global
-given	glue/module.c:Bun__loadBuiltinEntryPoint
-given	glue/module_mock.c:module_mock_builtin_id
-given	glue/module_mock.c:module_mock_original_builtin_id
-given	glue/node_buffer.c:node_buffer_install
-given	glue/streams.c:STREAMS_CONSTRUCTOR
-given	glue/vm.c:vm_make
+named	g:Bun	-
+named	g:Error	-
+named	g:Node	-
+named	g:WeakSet	-
+named	g:console	-
+named	g:process	q:env
+named	p:Bun.redis	-
+named	p:Bun.sql	-
+named	p:process._fatalException	-
+named	p:process.argv	p:Bun.argv m:node:util
+named	p:process.dlopen	-
+named	p:process.env	q:env
+named	p:process.execArgv	m:node:util
+named	p:process.nextTick	p:process.emitWarning p:process.on p:process.once
+named	p:process.noDeprecation	-
+named	p:process.stderr	p:console._stderr
+named	p:process.stdout	p:console._stdout
+named	p:process.throwDeprecation	-
+named	w:Symbol_asyncDispose
+named	w:Symbol_asyncIterator
+named	w:Symbol_dispose
+named	w:Symbol_hasInstance
+named	w:Symbol_isConcatSpreadable
+named	w:Symbol_iterator
+named	w:Symbol_match
+named	w:Symbol_replace
+named	w:Symbol_species
+named	w:Symbol_split
+named	w:Symbol_toPrimitive
+named	w:Symbol_toStringTag
+named	w:Symbol_unscopables
+named	w:Uint8Array
+named	w:add
+named	w:configurable
+named	w:default
+named	w:enumerable
+named	w:eval
+named	w:exec
+named	w:flags
+named	w:global
+named	w:groups
+named	w:index
+named	w:join
+named	w:lastIndex
+named	w:maxByteLength
+named	w:prepareStackTrace
+named	w:prototype
+named	w:raw
+named	w:rawJSON
+named	w:reject
+named	w:resolve
+named	w:source
+named	w:toLocaleString
+named	w:unicode
+named	w:values
+named	w:with
+named	w:writable

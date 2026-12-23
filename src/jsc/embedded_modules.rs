@@ -229,6 +229,7 @@ extern "C" fn Lokma__valueThatKeeps(feature: u16) -> *const c_char {
         Some(Feature::FileResolution) => c"build:resolver",
         Some(Feature::RuntimeTranspiler | Feature::DataFileLoaders) => c"build:transpiler",
         Some(Feature::Bundler) => c"Bun.build",
+        Some(Feature::S3Client) => c"Bun.s3",
         _ => c"",
     };
     value.as_ptr()

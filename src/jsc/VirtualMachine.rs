@@ -823,7 +823,9 @@ impl ExitHandler {
         }
         let exit_code = vm.exit_handler.exit_code.get();
         let global = vm.global();
-        let _ = crate::process::dispatch_on_before_exit(global, exit_code);
+        let _ = jsc::from_js_host_call_generic(global, || {
+            crate::process::dispatch_on_before_exit(global, exit_code)
+        });
     }
 }
 

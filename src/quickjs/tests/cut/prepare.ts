@@ -34,6 +34,8 @@ takes("var ffi = globalThis.Bun.FFI;", ["Bun"]);
 takes('typeof globalThis < "u"', []);
 takes("if (value === globalThis || globalThis !== other) run()", []);
 takes("options.globalThis.fetch", [], ["fetch"]);
+takes('var known = new Set(["Intl", "Map"]);', ["Set"]);
+takes('say("in " + Intl + " it is");', ["say", "Intl"]);
 for (const text of [
   "context = globalThis;",
   "ObjectGetOwnPropertyNames(globalThis)",
@@ -127,6 +129,36 @@ for (const [before, index] of [
 ] as const)
   assert.equal(dispatcher([...before], index), undefined, `no arms after ${before.join("; ")}`);
 
+const frequentTagFirst = (changes: Record<number, string> = {}) => {
+  const lines: Record<number, string> = {
+    0x1000: "movzbl\t0x8(%rdi), %eax",
+    0x1002: "cmpl\t$0x1, %eax",
+    0x1004: "jne\t0x1010 <f+0x10>",
+    0x1006: "callq\t0x2100 <b>",
+    0x1008: "retq",
+    0x1010: "movl\t%eax, %eax",
+    0x1012: "jmpq\t*0x5000(,%rax,8)",
+    0x1020: "callq\t0x2000 <a>",
+    0x1025: "retq",
+    0x1030: "callq\t0x2200 <c>",
+    0x1035: "retq",
+    ...changes,
+  };
+  const listing = Object.entries(lines).map(([address, text]) => `  ${Number(address).toString(16)}:      \t${text}`);
+  return armsIn(listing.join("\n"), 0x1000, 0x1036, entryAt);
+};
+const known = frequentTagFirst();
+assert.ok(known, "the arms behind a tag that is asked for first");
+assert.deepEqual([known(0x1020), known(0x1030), known(0x1006)], [[0], [1], undefined]);
+for (const changes of [
+  { 0x1008: "nop" },
+  { 0x1025: "jmp\t0x1010 <f+0x10>" },
+  { 0x1002: "decl\t%eax" },
+  { 0x1004: "jmp\t0x1010 <f+0x10>" },
+  { 0x1010: "decl\t%eax" },
+])
+  assert.equal(frequentTagFirst(changes), undefined, `no arms with ${JSON.stringify(changes)}`);
+
 assert.equal(armsIn("  1000:      \tretq", 0x1000, 0x1001, entryAt), undefined);
 
 const conditions = readFileSync(join(import.meta.dir, "../../../lokma/cut/conditions.txt"), "utf8")
@@ -154,6 +186,8 @@ for (const name of [
   "lk_module_mock_original_builtin",
   "lk_module_mock_evict_loaded",
   "module_mock_evict_table",
+  "bun_runtime::cli::lokma_start::refuse_options_that_nobody_reads",
+  "bun_runtime::cli::lokma_start::is_cut",
 ])
   assert.notEqual(conditionOf(name), "never", name);
 for (const name of [
@@ -172,7 +206,7 @@ for (const name of [
   "bun_js_printer::print_json::<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>",
   "<bun_js_printer::__gated_printer::Printer<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>>::print_expr",
 ])
-  assert.equal(conditionOf(name), "p:Bun.serve", name);
+  assert.equal(conditionOf(name), "never", name);
 for (const name of [
   "bindgen_WebSocket_constructWebSocket",
   "bindgen_WebSocket_constructWebSocket.llvm.123",
@@ -180,6 +214,40 @@ for (const name of [
 ])
   assert.equal(conditionOf(name), "n:WebSocket m:ws m:undici", name);
 assert.equal(conditionOf("bindgen_WebSocket_jsWebSocketPrototypeFunction_send"), "always");
+for (const [condition, names] of [
+  [
+    "never",
+    [
+      "<bun_runtime::server::NewServer<false>>::on_bun_info_request",
+      "<bun_runtime::server::html_bundle::Route>::on_any_request",
+      "<bun_runtime::server::server_body::ServePlugins>::get_or_start_load",
+    ],
+  ],
+  [
+    "build:options",
+    [
+      "lokma_options_use",
+      "bun_runtime::cli::command::create_context_data",
+      "bun_runtime::cli::arguments::parse",
+      "<bun_clap::streaming::StreamingClap>::next",
+      "bun_runtime::cli::compile_options::reject_unknown_flags",
+      "bun_runtime::cli::compile_options::suggest",
+      "bun_runtime::cli::compile_options::exit_with_message",
+      "bun_runtime::cli::compile_command::printing::print_error_and_notes",
+      "bun_runtime::cli::apply_watch_mode_flags",
+    ],
+  ],
+  [
+    "p:Bun.s3 p:Bun.S3Client q:s3 q:S3Client",
+    [
+      "<bun_s3_signing::credentials::S3Credentials>::sign",
+      "<bun_runtime::webcore::__s3_multipart::NetworkSink>::take_step",
+      "bun_runtime::webcore::__s3_client::upload",
+    ],
+  ],
+  ["never", ["bun_runtime::cli::arguments::parse_build_command_options"]],
+] as const)
+  for (const name of names) assert.equal(conditionOf(name), condition, name);
 
 const output = process.argv[2]!;
 mkdirSync(output, { recursive: true });

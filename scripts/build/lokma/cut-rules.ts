@@ -17,7 +17,7 @@
  * | `x:node:fs:readFile`, `x:node:fs:*` | it is taken from what a built-in module exports |
  * | `i:fs`, `i:*` | the program imports the module |
  * | `m:node:fs` | the built-in module stays |
- * | `task:12`, `timer:3` | code that stays makes a task or a timer with the tag (`src/lokma/marks`) |
+ * | `task:12`, `timer:3`, `poll:5` | code that stays makes a task, a timer or a file poll with the tag (`src/lokma/marks`) |
  * | `build:sourcemap` | the program was built with it (`src/runtime/cli/lokma_cut.rs`) |
  * | `build:texts` | the built-in modules of the runtime are texts |
  * | `build:serves` | an entry point exports something that `bun:main` may serve |
@@ -40,7 +40,7 @@ export const SectionFlag = {
   Zeroed: 4,
   /** A function that it refers to and that is left out throws an error that can be caught. */
   Named: 8,
-  /** It releases a value. Where no such value can be, it has nothing to do. */
+  /** It releases a value, or says that a part is there. Where no such value or part can be, it has nothing to do. */
   Release: 16,
 } as const;
 
@@ -135,17 +135,23 @@ const glue = /(^|\/)lokma(\.c)?\.o$/;
 /** They only ask whether a value has a class. No value has one that nothing makes. */
 const asksForClass =
   /^Bun__Bindgen__\w+__(fromJS|fromJSDirect|isInstance|memoryCost|estimatedSize|finalize|visit\w*)$|^bindgen_\w+_js\w+Prototype(Function|Getter|Setter)_|^jsFunctionInherits$|^bindgen_(class_of|is_instance)/;
-const releases = /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_simdutf_use_fast$|^lk_parser_use$/;
+const releases =
+  /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_(simdutf_use_fast|options_use)$|^lk_parser_use$|::fix_dead_code_elimination$/;
 /** An executable with a program in it runs no command. */
 const start = "bun_runtime::cli::command::start";
 const commands =
   /::exec_|bun_create|bun_info|getcompletes|print_version|print_revision|HelpCommand|::which|load_program_file/;
-const dispatchers: [name: string, word: string][] = [
+const dispatchers: [name: string, word: string, onlyMarked?: boolean][] = [
   ["bun_runtime::dispatch::run_task", "task:"],
   ["bun_jsc.__bun_release_task_unrun", "task:"],
   ["bun_runtime::dispatch::fire_timer", "timer:"],
+  ["bun_io.__bun_run_io", "poll:", true],
 ];
-const marks: Record<string, string> = { lokma_made_task: "task:", lokma_made_timer: "timer:" };
+const marks: Record<string, string> = {
+  lokma_made_task: "task:",
+  lokma_made_timer: "timer:",
+  lokma_made_poll: "poll:",
+};
 
 function shapeOf(label: string, size: number): TableShape | undefined {
   const prefix = objectOf[label];
@@ -244,7 +250,7 @@ class RuleBuilder {
     this.#addAliases();
     if (!this.#hasBytecode()) this.#learn(this.#always(), "build:texts");
     this.#addStart();
-    for (const [name, prefix] of dispatchers) this.#addDispatcher(name, prefix);
+    for (const [name, prefix, onlyMarked] of dispatchers) this.#addDispatcher(name, prefix, onlyMarked);
     this.#addGuards();
     return this.#finish();
   }
@@ -647,7 +653,12 @@ class RuleBuilder {
    * read from the machine code. One that is not reached from a single arm counts always, and so do all of them where the
    * code does not have the shape that is known.
    */
-  #addDispatcher(name: string, prefix: string): void {
+  #addDispatcher(name: string, prefix: string, onlyMarked = false): void {
+    const marked = new Set(
+      this.#references.flatMap(references =>
+        references.flatMap(({ mark }) => (mark !== undefined && marks[mark.name] === prefix ? [mark.number] : [])),
+      ),
+    );
     const node = this.#functionNamed(name);
     const arms = armsOf(this.input, this.#linked, this.#graph.address[node]!, this.#graph.size[node]!);
     if (arms === undefined) {
@@ -658,7 +669,8 @@ class RuleBuilder {
     for (const { offset, target } of this.#references[node]!) {
       const tags = arms(this.#graph.address[node]! + offset);
       const before = tagsOf.get(target);
-      if (tags === undefined || before === "always") tagsOf.set(target, "always");
+      if (tags === undefined || before === "always" || (onlyMarked && tags.some(tag => !marked.has(tag))))
+        tagsOf.set(target, "always");
       else tagsOf.set(target, new Set([...(before ?? []), ...tags]));
     }
     this.#makeExplicit(node, ({ target }) => tagsOf.get(target) === "always");

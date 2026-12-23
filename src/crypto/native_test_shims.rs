@@ -97,12 +97,16 @@ fn digit_of(alphabet: &[u8; 64], byte: u8) -> Option<u32> {
     Some(alphabet.iter().position(|&it| it == byte)? as u32)
 }
 
-fn outcome(written: Option<usize>) -> SIMDUTFResult {
+/// `out_len` becomes the number of bytes that were written.
+fn outcome(written: Option<usize>, out_len: &mut usize) -> SIMDUTFResult {
     match written {
-        Some(count) => SIMDUTFResult {
-            status: Status::SUCCESS,
-            count,
-        },
+        Some(count) => {
+            *out_len = count;
+            SIMDUTFResult {
+                status: Status::SUCCESS,
+                count,
+            }
+        }
         None => SIMDUTFResult {
             status: Status::INVALID_BASE64_CHARACTER,
             count: 0,
@@ -116,20 +120,23 @@ unsafe extern "C" fn simdutf__base64_decode_from_binary(
     start: *const u8,
     len: usize,
     out: *mut u8,
-    out_len: usize,
+    out_len: &mut usize,
     is_urlsafe: c_int,
 ) -> SIMDUTFResult {
-    let (text, out) = unsafe { (input(start, len), output(out, out_len)) };
+    let (text, out) = unsafe { (input(start, len), output(out, *out_len)) };
     let alphabet = if is_urlsafe == 0 { STANDARD } else { URL_SAFE };
     let mut text: Vec<u8> = text.to_vec();
     text.retain(|byte| !byte.is_ascii_whitespace());
     let padding = text.iter().rev().take_while(|&&byte| byte == b'=').count();
     if padding > 2 || (padding > 0 && text.len() % 4 != 0) {
-        return outcome(None);
+        return outcome(None, out_len);
     }
     text.truncate(text.len() - padding);
     let digits: Option<Vec<u32>> = text.iter().map(|&it| digit_of(alphabet, it)).collect();
-    outcome(digits.and_then(|digits| pack(digits.into_iter(), out)))
+    outcome(
+        digits.and_then(|digits| pack(digits.into_iter(), out)),
+        out_len,
+    )
 }
 
 /// Both alphabets, anything else is skipped, up to the first `=`.
@@ -138,9 +145,9 @@ unsafe extern "C" fn simdutf__base64_decode_from_binary_lenient(
     start: *const u8,
     len: usize,
     out: *mut u8,
-    out_len: usize,
+    out_len: &mut usize,
 ) -> SIMDUTFResult {
-    let (text, out) = unsafe { (input(start, len), output(out, out_len)) };
+    let (text, out) = unsafe { (input(start, len), output(out, *out_len)) };
     let digits = (text.iter().take_while(|&&byte| byte != b'='))
         .filter_map(|&byte| digit_of(STANDARD, byte).or_else(|| digit_of(URL_SAFE, byte)));
     let mut written = 0;
@@ -151,13 +158,13 @@ unsafe extern "C" fn simdutf__base64_decode_from_binary_lenient(
         if pending >= 8 {
             pending -= 8;
             let Some(byte) = out.get_mut(written) else {
-                return outcome(None);
+                return outcome(None, out_len);
             };
             *byte = (bits >> pending) as u8;
             written += 1;
         }
     }
-    outcome(Some(written))
+    outcome(Some(written), out_len)
 }
 
 #[unsafe(no_mangle)]

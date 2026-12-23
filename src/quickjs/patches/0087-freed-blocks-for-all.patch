@@ -1,0 +1,158 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -276,7 +276,8 @@
+ #endif
+ #endif
+ 
+-#if defined(__SANITIZE_ADDRESS__) || defined(FORCE_GC_AT_MALLOC)
++#ifdef JS_ARENA_LARGE_BLOCKS_ONLY
++#elif defined(__SANITIZE_ADDRESS__) || defined(FORCE_GC_AT_MALLOC)
+ // one allocation per block, so ASan and GC stress tests catch use-after-free
+ #define JS_ARENA_LARGE_BLOCKS_ONLY 1
+ #else
+@@ -312,9 +313,12 @@
+ typedef struct JSBlockCache {
+     void *head;
+     uint32_t count;
++    uint32_t limit;
+ } JSBlockCache;
+ 
+-#define JS_BLOCK_CACHE_MAX 64
++/// What the blocks of one size may take together, and how many there may be of a small one.
++#define JS_BLOCK_CACHE_BYTES 16384
++#define JS_BLOCK_CACHE_MAX 256
+ 
+ typedef struct JSArenaState {
+     JSBlockCache cache[JS_ARENA_BLOCK_SIZE_COUNT];
+@@ -1921,6 +1925,7 @@
+     for (i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
+         init_list_head(&s->arena_list[i]);
+         init_list_head(&s->free_arena_list[i]);
++        s->cache[i].limit = min_int(JS_BLOCK_CACHE_BYTES / arena_block_sizes[i], JS_BLOCK_CACHE_MAX);
+     }
+ }
+ 
+@@ -2080,51 +2085,19 @@
+ 
+ static void *js_arena_realloc(JSRuntime *rt, void *ptr, size_t size)
+ {
+-    JSMallocBlockHeader *b;
++    JSMallocBlockHeader *b, *nb;
+ 
+-    /* js_realloc_rt already handles ptr == NULL and size == 0 */
++    /* js_realloc_rt already handles ptr == NULL, size == 0 and small blocks */
+     b = container_of(ptr, JSMallocBlockHeader, user_data);
+-    if (b->u.block_idx == JS_ARENA_FREE_NIL) {
+-        if (b == arena_zero_block(rt)) {
+-            return js_arena_malloc(rt, size);
+-        } else {
+-            JSMallocBlockHeader *nb;
+-            nb = rt->mf.js_realloc(rt->malloc_state.opaque, b,
+-                                   sizeof(JSMallocBlockHeader) + size);
+-            if (!nb)
+-                return NULL;
+-            nb->u.block_idx = JS_ARENA_FREE_NIL;
+-            nb->block_size_idx = 0xff;
+-            return nb->user_data;
+-        }
+-    } else {
+-        unsigned int block_size = arena_block_sizes[b->block_size_idx];
+-        size_t total_size, old_usable;
+-        void *new_ptr;
+-
+-        total_size = ((size + JS_ARENA_ALIGN - 1) & ~(size_t)(JS_ARENA_ALIGN - 1)) +
+-            sizeof(JSMallocBlockHeader);
+-        if (total_size <= block_size)
+-            return ptr; /* still fits the current size class */
+-        new_ptr = js_arena_malloc(rt, size);
+-        if (!new_ptr)
+-            return NULL;
+-        {
+-            /* carry the merged GC/refcount fields to the relocated block */
+-            JSMallocBlockHeader *nb = container_of(new_ptr, JSMallocBlockHeader, user_data);
+-            nb->gc_obj_type = b->gc_obj_type;
+-            nb->gc_age = b->gc_age;
+-            nb->gc_in_set = b->gc_in_set;
+-            nb->mark = b->mark;
+-            nb->ref_count = b->ref_count;
+-        }
+-        old_usable = block_size - sizeof(JSMallocBlockHeader);
+-        if (size > old_usable)
+-            size = old_usable;
+-        memcpy(new_ptr, ptr, size);
+-        js_arena_free(rt, ptr);
+-        return new_ptr;
+-    }
++    if (b == arena_zero_block(rt))
++        return js_arena_malloc(rt, size);
++    nb = rt->mf.js_realloc(rt->malloc_state.opaque, b,
++                           sizeof(JSMallocBlockHeader) + size);
++    if (!nb)
++        return NULL;
++    nb->u.block_idx = JS_ARENA_FREE_NIL;
++    nb->block_size_idx = 0xff;
++    return nb->user_data;
+ }
+ 
+ static void *js_arena_calloc(JSRuntime *rt, size_t count, size_t size)
+@@ -2172,6 +2145,11 @@
+         if (unlikely(count != (count * size) / size))
+             return NULL;
+ 
++    if (likely(count * size <= JS_ARENA_MAX_SMALL_SIZE - sizeof(JSMallocBlockHeader)) && !JS_ARENA_LARGE_BLOCKS_ONLY) {
++        ptr = js_malloc_rt(rt, count * size);
++        return likely(ptr) ? memset(ptr, 0, count * size) : NULL;
++    }
++
+     s = &rt->malloc_state;
+     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
+     if (unlikely(s->malloc_size + (count * size) > s->malloc_limit - 1))
+@@ -2264,7 +2242,7 @@
+     if (likely(b->u.block_idx != JS_ARENA_FREE_NIL)) {
+         int index = b->block_size_idx;
+         JSBlockCache *cache = &rt->arena_state.cache[index];
+-        if (likely(cache->count < JS_BLOCK_CACHE_MAX)) {
++        if (likely(cache->count < cache->limit)) {
+             *(void **)ptr = cache->head;
+             cache->head = ptr;
+             cache->count++;
+@@ -2292,6 +2270,30 @@
+     }
+ }
+ 
++/// The block stays where it is if the size still fits, otherwise its contents move and it is free for the next one who asks.
++static void *js_realloc_small(JSRuntime *rt, void *ptr, size_t size)
++{
++    JSMallocBlockHeader *b = container_of(ptr, JSMallocBlockHeader, user_data), *nb;
++    size_t old_usable = arena_block_sizes[b->block_size_idx] - sizeof(JSMallocBlockHeader);
++    void *new_ptr;
++
++    if (size <= old_usable)
++        return ptr;
++    new_ptr = js_malloc_rt(rt, size);
++    if (unlikely(!new_ptr))
++        return NULL;
++    /* carry the merged GC/refcount fields to the relocated block */
++    nb = container_of(new_ptr, JSMallocBlockHeader, user_data);
++    nb->gc_obj_type = b->gc_obj_type;
++    nb->gc_age = b->gc_age;
++    nb->gc_in_set = b->gc_in_set;
++    nb->mark = b->mark;
++    nb->ref_count = b->ref_count;
++    memcpy(new_ptr, ptr, old_usable);
++    js_free_rt(rt, ptr);
++    return new_ptr;
++}
++
+ void *js_realloc_rt(JSRuntime *rt, void *ptr, size_t size)
+ {
+     size_t old_size;
+@@ -2307,6 +2309,8 @@
+         js_free_rt(rt, ptr);
+         return NULL;
+     }
++    if (likely(container_of(ptr, JSMallocBlockHeader, user_data)->u.block_idx != JS_ARENA_FREE_NIL))
++        return js_realloc_small(rt, ptr, size);
+     old_size = js_arena_usable_size(rt, ptr);
+     s = &rt->malloc_state;
+     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */

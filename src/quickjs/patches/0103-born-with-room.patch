@@ -1,0 +1,193 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1241,6 +1241,17 @@
+ // JSShapeProperty.hash_next is the index of a property plus one
+ #define JS_PROP_COUNT_MAX ((1 << 26) - 1)
+ 
++/// What an empty shape knows about the objects that were born with it, see js_judge_births(): how many births are left until it is asked
++/// again, how often it was asked, and how many objects have outgrown the room before each of js_rooms.
++#define JS_ROOMS 5
++#define JS_BIRTHS 64
++#define JS_BIRTHS_NONE (JSBirths){ .left = JS_BIRTHS }
++typedef struct JSBirths {
++    uint8_t left;
++    uint8_t rounds;
++    uint8_t outgrown[JS_ROOMS];
++} JSBirths;
++
+ struct JSShape {
+     /* hash table of size hash_mask + 1 before the start of the
+        structure (see prop_hash_end()). */
+@@ -1254,13 +1265,19 @@
+     uint32_t prop_hash_mask;
+     int prop_size; /* allocated properties */
+     int prop_count; /* include deleted properties */
+-    int deleted_prop_count : 31;
++    int deleted_prop_count : 27;
++    /// The number of properties that the objects of this shape were born with room for, 0 if nobody asked for more than usual.
++    uint32_t room : 4;
+     /// Objects that answer for names which they have no property for, as a proxy does, share no shape with others.
+     uint32_t answers_names : 1;
+     JSShape *shape_hash_next; /* in JSRuntime.shape_hash[h] list */
+     JSObject *proto;
+     JSShape *next_shape;
+-    JSShape *prev_shape;
++    /// An empty shape has no way back, its births are counted there.
++    union {
++        JSShape *prev_shape;
++        JSBirths births;
++    };
+     uint32_t hash_table[]; /* prop_hash_mask + 1 elements, then prop[prop_size] */
+ };
+ 
+@@ -6352,17 +6369,16 @@
+ }
+ 
+ /// `next_shape` is the shape that the last added property led to, `prev_shape` the way back. Neither holds a reference:
+-/// a shape that is freed, moved or changed leaves both links.
++/// a shape that is freed, moved or changed leaves both links. An empty shape has no way back and counts its births there.
+ static void js_shape_leave_links(JSShape *sh)
+ {
+     if (sh->next_shape) {
+         sh->next_shape->prev_shape = NULL;
+         sh->next_shape = NULL;
+     }
+-    if (sh->prev_shape) {
++    if (sh->prop_count != 0 && sh->prev_shape)
+         sh->prev_shape->next_shape = NULL;
+-        sh->prev_shape = NULL;
+-    }
++    sh->prev_shape = NULL;
+ }
+ 
+ static void js_shape_link(JSShape *sh, JSShape *next)
+@@ -6434,6 +6450,7 @@
+     sh->prop_size = prop_size;
+     sh->prop_count = 0;
+     sh->deleted_prop_count = 0;
++    sh->room = 0;
+     sh->answers_names = 0;
+     sh->is_hashed = false;
+     sh->prop_hash_seed = rt->prop_hash_seed;
+@@ -6863,6 +6880,8 @@
+         if (sh1->hash == h &&
+             sh1->proto == sh->proto &&
+             sh1->answers_names == sh->answers_names &&
++            sh1->room == sh->room &&
++            sh1->prop_size >= sh->prop_size &&
+             sh1->prop_count == ((n = sh->prop_count) + 1)) {
+             for(i = 0; i < n; i++) {
+                 if (unlikely(get_shape_prop(sh1)[i].atom != get_shape_prop(sh)[i].atom) ||
+@@ -7062,6 +7081,61 @@
+     return JS_EXCEPTION;
+ }
+ 
++/// The steps by which the room for the properties of an object grows from JS_PROP_INITIAL_SIZE on.
++static const uint8_t js_rooms[JS_ROOMS] = { 3, 4, 6, 9, 13 };
++
++/// The empty shape for objects that are born like those of `sh`, but with other room, held for the caller. It stands in front of `sh` from
++/// now on. Without memory all stays as it is. Keeping one shape can free another that nobody holds, `sh` too.
++static JSShape *js_shape_with_room(JSContext *ctx, JSShape *sh, int room)
++{
++    JSRuntime *rt = ctx->rt;
++    JSShape *other = rt->shape_hash[get_shape_hash(sh->hash, rt->shape_hash_bits)];
++    int size = max_int(room, JS_PROP_INITIAL_SIZE);
++
++    while (other && !(other->hash == sh->hash && other->proto == sh->proto && other->answers_names == sh->answers_names &&
++                      other->prop_count == 0 && other->room == room))
++        other = other->shape_hash_next;
++    if (other) {
++        js_shape_hash_unlink(rt, other);
++        js_shape_hash_link(rt, other);
++        other->births = JS_BIRTHS_NONE;
++        return js_dup_shape(other);
++    }
++    js_dup_shape(sh);
++    other = js_new_shape2(ctx, sh->proto, size <= 4 ? 4 : size <= 8 ? 8 : 16, size);
++    if (!other) {
++        JS_FreeValue(ctx, JS_GetException(ctx));
++        return sh;
++    }
++    other->answers_names = sh->answers_names;
++    other->room = room;
++    other->births = JS_BIRTHS_NONE;
++    js_keep_shape(rt, other);
++    js_free_shape(rt, sh);
++    return other;
++}
++
++/// Asked at each 64th birth: with how much room are the next objects of a class born? With what three of four of the last ones have made
++/// for themselves, step by step, so a few odd objects change nothing. After 64 times with the same room it has to be earned anew: the
++/// next 64 objects are born without. Objects whose prototype has none itself, as `Object.prototype` of every realm, have nothing in
++/// common and get none.
++static no_inline JSShape *js_judge_births(JSContext *ctx, JSShape *sh)
++{
++    enum { ROUNDS = 64, ENOUGH = JS_BIRTHS * 3 / 4 };
++    int room = sh->room, rounds = sh->births.rounds + 1;
++
++    for (int i = 0; i < JS_ROOMS; i++)
++        if (sh->births.outgrown[i] >= ENOUGH)
++            room = js_rooms[i];
++    if (room == sh->room && rounds == ROUNDS)
++        room = rounds = 0;
++    sh->births = JS_BIRTHS_NONE;
++    sh->births.rounds = rounds;
++    if (room == sh->room || !ctx->rt->keeps_shapes || !sh->proto || !sh->proto->shape->proto)
++        return js_dup_shape(sh);
++    return js_shape_with_room(ctx, sh, room);
++}
++
+ /* WARNING: proto must be an object or JS_NULL */
+ JSValue JS_NewObjectProtoClass(JSContext *ctx, JSValueConst proto_val,
+                                JSClassID class_id)
+@@ -7074,12 +7148,16 @@
+     proto = object_or_null(proto_val);
+     sh = find_hashed_shape_proto(ctx->rt, proto, answers_names);
+     if (likely(sh)) {
+-        sh = js_dup_shape(sh);
++        if (unlikely(--sh->births.left == 0))
++            sh = js_judge_births(ctx, sh);
++        else
++            js_dup_shape(sh);
+     } else {
+         sh = js_new_shape(ctx, proto);
+         if (!sh)
+             return JS_EXCEPTION;
+         sh->answers_names = answers_names;
++        sh->births = JS_BIRTHS_NONE;
+         if (js_shape_comes_again(ctx->rt, sh->hash))
+             js_keep_shape(ctx->rt, sh);
+     }
+@@ -11566,6 +11644,23 @@
+     return ret;
+ }
+ 
++/// An object has outgrown the room for its properties and holds its new shape already. Counts the steps that it took, for
++/// js_judge_births(). Only what is born with the same room as the next one counts.
++static no_inline void js_count_growth(JSRuntime *rt, const JSObject *p, int old_size)
++{
++    const JSShape *sh = p->shape;
++    JSShape *first;
++
++    if (!sh->proto || !sh->proto->shape->proto || old_size >= js_rooms[JS_ROOMS - 1])
++        return;
++    first = find_hashed_shape_proto(rt, sh->proto, sh->answers_names);
++    if (!first || first->room != sh->room)
++        return;
++    for (int i = 0; i < JS_ROOMS; i++)
++        if (old_size < js_rooms[i] && js_rooms[i] <= sh->prop_size && first->births.outgrown[i] < UINT8_MAX)
++            first->births.outgrown[i]++;
++}
++
+ /* Note: the property value is not initialized. Return NULL if memory
+    error. */
+ static JSProperty *add_property(JSContext *ctx,
+@@ -11606,6 +11701,8 @@
+                 p->prop = new_prop;
+             }
+             p->shape = js_dup_shape(new_sh);
++            if (new_sh->prop_size > sh->prop_size)
++                js_count_growth(rt, p, sh->prop_size);
+             js_free_shape(rt, sh);
+             return &p->prop[new_sh->prop_count - 1];
+         } else {

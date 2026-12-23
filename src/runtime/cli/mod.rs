@@ -164,6 +164,7 @@ pub(crate) mod left_out;
 #[path = "link_command.rs"]
 pub(crate) mod link_command;
 pub(crate) mod lokma_cut;
+pub(crate) mod lokma_start;
 #[cfg(not(bun_no_code_tools))]
 #[path = "lint_command.rs"]
 pub(crate) mod lint_command;
@@ -1214,6 +1215,7 @@ pub(crate) mod command {
             // standalone executable silently drops `BUN_OPTIONS` flags.
             let original_argv_len = bun::argv().len();
             let bun_options_argc = bun::bun_options_argc();
+            super::lokma_start::refuse_options_that_nobody_reads(bun_options_argc);
             if !graph.compile_exec_argv.is_empty() || bun_options_argc > 0 {
                 let mut argv_list: Vec<&'static bun_core::ZStr> = bun::argv().to_vec();
                 if !graph.compile_exec_argv.is_empty() {

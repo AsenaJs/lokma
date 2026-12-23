@@ -1,8 +1,8 @@
 //! Marks for what no linker sees: which tags of the central dispatchers are ever made.
 //!
-//! `dispatch::run_task` and `dispatch::fire_timer` have an arm for every tag, so the relocations
-//! of a link say that every arm is used. A mark is an `R_X86_64_NONE` relocation against
-//! [`lokma_made_task`] or [`lokma_made_timer`], with the tag as its addend. It stands in the section
+//! `dispatch::run_task`, `dispatch::fire_timer` and `dispatch::__bun_run_io` have an arm for every tag,
+//! so the relocations of a link say that every arm is used. A mark is an `R_X86_64_NONE` relocation against
+//! [`lokma_made_task`], [`lokma_made_timer`] or [`lokma_made_poll`], with the tag as its addend. It stands in the section
 //! of the code that makes a value with the tag, adds no byte to that code, and survives inlining.
 //! Whoever cuts a program reads them: an arm is needed only if a section that stays marks its tag.
 //!
@@ -18,6 +18,10 @@ pub static lokma_made_task: u8 = 0;
 /// What the marks of [`timer_is_made`] refer to. Nothing reads it.
 #[unsafe(no_mangle)]
 pub static lokma_made_timer: u8 = 0;
+
+/// What the marks of [`poll_is_made!`] refer to. Nothing reads it.
+#[unsafe(no_mangle)]
+pub static lokma_made_poll: u8 = 0;
 
 /// `made!(table, tag)`: the relocation itself. The `unsafe` around it is for the assembler
 /// directive, which emits no instruction and touches no memory and no flag.
@@ -42,6 +46,15 @@ macro_rules! made {
 macro_rules! task_is_made {
     ($tag:expr) => {
         $crate::made!($crate::lokma_made_task, $tag)
+    };
+}
+
+/// Marks a tag of the owner of a file poll as made. `dispatch::__bun_run_io` has arms for tags that nothing marks: those
+/// stay in every program.
+#[macro_export]
+macro_rules! poll_is_made {
+    ($tag:expr) => {
+        $crate::made!($crate::lokma_made_poll, $tag)
     };
 }
 

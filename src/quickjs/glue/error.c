@@ -776,6 +776,10 @@ static void error_set_trace(JSContext *ctx, JSValueConst error, JSValue holder, 
     JS_FreeValue(ctx, previous);
     bool is_empty = !trace->count && JS_IsUndefined(trace->parsed_file);
     if (!is_empty) {
+        if (error_trace_has_position(trace)) {
+            error_define_lazily(ctx, error, "originalLine");
+            error_define_lazily(ctx, error, "originalColumn");
+        }
         error_define_lazily(ctx, error, "line");
         error_define_lazily(ctx, error, "column");
         if (error_trace_has_position(trace))
@@ -1261,6 +1265,19 @@ static JSValue error_plain_header(JSContext *ctx, JSValueConst error)
     return header;
 }
 
+/// V8 gives an error without frames its header as `stack`, `error_give_stack` gives it none. For an error that native code just
+/// made. Runs no JavaScript.
+void lk_error_ensure_stack(JSContext *ctx, JSValueConst error)
+{
+    JSObject *object = error_object(error);
+    size_t limit;
+    if (!object || error_has_own(object, JS_ATOM_stack) || !error_stack_limit(ctx, &limit))
+        return;
+    JSValue header = error_plain_header(ctx, error);
+    if (JS_IsException(header) || JS_DefinePropertyValue(ctx, error, JS_ATOM_stack, header, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
+        error_drop_pending(ctx);
+}
+
 static JSValue error_read_text(JSContext *ctx, JSValueConst object, JSAtom atom, const char *otherwise)
 {
     JSValue value = JS_GetProperty(ctx, object, atom);
@@ -1426,6 +1443,11 @@ static JSValue error_call_site_method(JSContext *ctx, JSValueConst this_value, i
     }
 }
 
+static JSValue error_call_site_constructor(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv)
+{
+    return JS_ThrowPlainError(ctx, "Not supported");
+}
+
 /// The engine's prototype has a part of the methods. It gets all of them in place of those.
 static int error_install_call_site_methods(JSContext *ctx)
 {
@@ -1454,7 +1476,14 @@ static int error_install_call_site_methods(JSContext *ctx)
         if (JS_IsException(method) || JS_DefinePropertyValueStr(ctx, prototype, name, method, flags) < 0)
             return -1;
     }
-    return 0;
+    JSValue constructor = JS_NewCFunction2(ctx, error_call_site_constructor, "CallSite", 0, JS_CFUNC_constructor_or_func, 0);
+    if (JS_IsException(constructor))
+        return -1;
+    int defined = JS_DefinePropertyValue(ctx, constructor, JS_ATOM_prototype, js_dup(prototype), 0);
+    if (defined >= 0)
+        defined = JS_DefinePropertyValue(ctx, prototype, JS_ATOM_constructor, js_dup(constructor), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+    JS_FreeValue(ctx, constructor);
+    return defined < 0 ? -1 : 0;
 }
 
 /// The functions of strict code, and those that called it, are not handed out.
@@ -1553,12 +1582,15 @@ static JSValue error_compute_stack(JSContext *ctx, JSValueConst target, const Er
             top = &sites->frames[i];
             break;
         }
+        bool is_parsed = top == &sites->parsed;
         struct { const char *name; JSValue value; } properties[] = {
+            { "originalLine", js_int32(top ? is_parsed ? top->line : top->original_line : 0) },
+            { "originalColumn", js_int32(top ? is_parsed ? top->column : top->original_column : 0) },
             { "line", js_int32(top ? top->line : 0) },
             { "column", js_int32(top ? top->column : 0) },
             { "sourceURL", top ? js_dup(top->url) : JS_UNDEFINED },
         };
-        for (int i = 0; i < 3; i++) {
+        for (size_t i = 0; i < countof(properties); i++) {
             JSAtom atom = JS_NewAtom(ctx, properties[i].name);
             if (atom != JS_ATOM_NULL && error_has_own(JS_VALUE_GET_OBJ(target), atom)) {
                 if (JS_DefinePropertyValue(ctx, target, atom, properties[i].value, ERROR_HIDDEN) < 0)
@@ -1568,10 +1600,6 @@ static JSValue error_compute_stack(JSContext *ctx, JSValueConst target, const Er
             }
             JS_FreeAtom(ctx, atom);
         }
-        if (top && top->is_remapped && top != &sites->parsed
-            && (JS_DefinePropertyValueStr(ctx, target, "originalLine", js_int32(top->original_line), ERROR_HIDDEN) < 0
-                || JS_DefinePropertyValueStr(ctx, target, "originalColumn", js_int32(top->original_column), ERROR_HIDDEN) < 0))
-            error_drop_pending(ctx);
     }
     JSValue result;
     JSValue prepare = error_prepare_function(ctx);
@@ -1612,7 +1640,46 @@ JSValue lk_error_call_stack(JSContext *ctx)
     return text;
 }
 
-/// Runs when one of `stack`, `line`, `column` and `sourceURL` is needed for the first time.
+static const char *const error_lazy_names[] = { "originalLine", "originalColumn", "line", "column", "sourceURL", "stack" };
+
+/// Whether the properties named in `atoms` are the last ones of the object and stand in that order.
+static bool error_names_are_last(JSObject *object, const JSAtom *atoms, size_t count)
+{
+    const JSShapeProperty *prs = get_shape_prop(object->shape);
+    for (int i = object->shape->prop_count - 1; i >= 0 && count; i--) {
+        if (prs[i].atom == JS_ATOM_NULL)
+            continue;
+        if (prs[i].atom != atoms[--count])
+            return false;
+    }
+    return !count;
+}
+
+/// Puts the properties that have just been made behind all others, in their order: JavaScriptCore adds them when they are first
+/// looked at, after what a constructor or a script has added before.
+static int error_move_to_end(JSContext *ctx, JSValueConst error, const JSAtom *atoms, size_t count)
+{
+    JSObject *object = JS_VALUE_GET_OBJ(error);
+    JSProperty *pr;
+    if (!object->extensible || error_names_are_last(object, atoms, count))
+        return 0;
+    for (size_t i = 0; i < count; i++) {
+        JSShapeProperty *prs = find_own_property(&pr, object, atoms[i]);
+        if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || !(prs->flags & JS_PROP_CONFIGURABLE))
+            continue;
+        int flags = prs->flags & JS_PROP_C_W_E;
+        JSValue value = js_dup(pr->u.value);
+        if (JS_DeleteProperty(ctx, error, atoms[i], 0) < 0) {
+            JS_FreeValue(ctx, value);
+            return -1;
+        }
+        if (JS_DefinePropertyValue(ctx, error, atoms[i], value, flags) < 0)
+            return -1;
+    }
+    return 0;
+}
+
+/// Runs when one of `error_lazy_names` is needed for the first time.
 static int error_materialize(JSContext *ctx, JSValueConst error, JSAtom atom)
 {
     JSObject *object = error_object(error);
@@ -1622,15 +1689,31 @@ static int error_materialize(JSContext *ctx, JSValueConst error, JSAtom atom)
     JSValue holder = object->u.object_data;
     object->u.object_data = js_int32(trace->type);
     bool has_stack = error_has_own(object, JS_ATOM_stack);
+    JSAtom made[countof(error_lazy_names)];
+    size_t count = 0;
+    for (size_t i = 0; i < countof(error_lazy_names); i++) {
+        JSAtom name = JS_NewAtom(ctx, error_lazy_names[i]);
+        JSProperty *pr;
+        JSShapeProperty *prs = find_own_property(&pr, object, name);
+        if (prs && (name == atom || (prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT))
+            made[count++] = name;
+        else
+            JS_FreeAtom(ctx, name);
+    }
     JSValue stack = error_compute_stack(ctx, error, trace, true);
     JS_FreeValue(ctx, holder);
+    int result = 0;
     if (JS_IsException(stack))
-        return -1;
-    if (!has_stack) {
+        result = -1;
+    else if (!has_stack)
         JS_FreeValue(ctx, stack);
-        return 0;
-    }
-    return JS_DefinePropertyValue(ctx, error, JS_ATOM_stack, stack, ERROR_HIDDEN) < 0 ? -1 : 0;
+    else if (JS_DefinePropertyValue(ctx, error, JS_ATOM_stack, stack, ERROR_HIDDEN) < 0)
+        result = -1;
+    if (!result)
+        result = error_move_to_end(ctx, error, made, count);
+    for (size_t i = 0; i < count; i++)
+        JS_FreeAtom(ctx, made[i]);
+    return result;
 }
 
 static JSValue error_capture_stack_trace(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
