@@ -1,5 +1,6 @@
 #include "harness.h"
 #include "../glue/bake.c"
+#include <sanitizer/asan_interface.h>
 
 static int sources_added;
 static int sources_removed;
@@ -13,6 +14,11 @@ static JSValue last_namespace;
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
     free(impl);
+}
+
+void mi_free(void *pointer)
+{
+    free(pointer);
 }
 
 static BunString slice_of(const char *text)
@@ -137,15 +143,25 @@ static void a_patch_is_a_script(void)
     int added = dev_sources_added;
     int removed = dev_sources_removed;
     static const char map[] = "{\"version\":3}";
-    result = BakeLoadServerHmrPatchWithSourceMap(ctx, owned_text("40 + 2"), (const uint8_t *)map, strlen(map));
+    uint8_t *first = (uint8_t *)strdup(map);
+    result = BakeLoadServerHmrPatchWithSourceMap(ctx, owned_text("40 + 2"), first, strlen(map));
     give("patch", result);
     CHECK(holds("patch === 42"));
     CHECK(dev_sources_added == added + 1);
     BakeSourceMapJson json = DevServerSourceProvider__getSourceMapJSON(last_provider);
     CHECK(json.length == strlen(map) && memcmp(json.ptr, map, json.length) == 0);
     CHECK(DevServerSourceProvider__getSourceSlice(last_provider).tag != LK_BUN_STRING_DEAD);
-    result = BakeLoadServerHmrPatchWithSourceMap(ctx, owned_text("1"), (const uint8_t *)map, strlen(map));
+    uint8_t *second = (uint8_t *)strdup(map);
+    result = BakeLoadServerHmrPatchWithSourceMap(ctx, owned_text("1"), second, strlen(map));
     CHECK(dev_sources_removed == removed + 1);
+    CHECK(__asan_address_is_poisoned(first));
+    result = BakeLoadServerHmrPatch(ctx, owned_text("2"));
+    CHECK(dev_sources_removed == removed + 2);
+    CHECK(__asan_address_is_poisoned(second));
+    result = BakeLoadServerHmrPatchWithSourceMap(ctx, owned_text("3"), (const uint8_t *)1, 0);
+    CHECK(DevServerSourceProvider__getSourceMapJSON(last_provider).length == 0);
+    result = BakeLoadServerHmrPatchWithSourceMap(ctx, owned_text("4"), (uint8_t *)strdup(map), strlen(map));
+    CHECK(dev_sources_removed == removed + 3);
 }
 
 static void a_module_is_read_from_its_namespace(void)
@@ -165,16 +181,19 @@ static void a_module_is_read_from_its_namespace(void)
     last_namespace = JS_UNDEFINED;
     CHECK(BakeGetDefaultExportFromModule(ctx, key) == LK_EMPTY);
     CHECK(threw("TypeError"));
-    value = BakeLoadModuleByKey(ctx, key);
-    give("value", value);
+    int references = JS_REF_COUNT(JS_VALUE_GET_STRING(lk_decode(key)));
+    size_t mark = lk_scope_open(runtime);
+    give("value", BakeLoadModuleByKey(ctx, key));
+    lk_scope_close(runtime, mark);
     CHECK(holds("value instanceof Promise"));
+    CHECK(JS_REF_COUNT(JS_VALUE_GET_STRING(lk_decode(key))) == references);
 }
 
-static JSValue resolved(const char *specifier, const char *referrer)
+static JSValue resolved(const char *specifier, const char *referrer, bool is_statement)
 {
     JSValue wanted = JS_NewString(ctx, specifier);
     JSValue from = referrer ? JS_NewString(ctx, referrer) : JS_UNDEFINED;
-    JSValue result = lk_bake_resolve(ctx, wanted, from);
+    JSValue result = lk_bake_resolve(ctx, wanted, from, is_statement);
     JS_FreeValue(ctx, wanted);
     JS_FreeValue(ctx, from);
     return result;
@@ -193,7 +212,7 @@ static bool is_text(JSValue value, const char *expected)
 
 static void only_a_production_build_has_bake_keys(void)
 {
-    CHECK(JS_IsUndefined(resolved("./b.js", "bake:/a.js")));
+    CHECK(JS_IsUndefined(resolved("./b.js", "bake:/a.js", false)));
     BunString key = slice_of("bake:/a.js");
     BunString source = { 0 };
     built_key = "bake:/a.js";
@@ -203,10 +222,13 @@ static void only_a_production_build_has_bake_keys(void)
     BakeGlobalObject__attachPerThreadData(ctx, &per_thread);
     CHECK(BakeCreateProdGlobal() == ctx);
     CHECK(BakeGlobalObject__getPerThreadData(ctx) == &per_thread);
-    CHECK(JS_IsUndefined(resolved("./b.js", "/a.js")));
-    CHECK(is_text(resolved("./b.js", "bake:/a.js"), "bake:/bake:/a.js|./b.js"));
-    CHECK(is_text(resolved("bake:/c.js", NULL), "bake:/bake:/|/c.js"));
-    CHECK(JS_IsException(resolved("package", "bake:/a.js")));
+    CHECK(JS_IsUndefined(resolved("./b.js", "/a.js", false)));
+    CHECK(is_text(resolved("./b.js", "bake:/a.js", true), "bake:/bake:/a.js|./b.js"));
+    CHECK(is_text(resolved("./b.js", "bake:/a.js", false), "bake:/bake:/a.js|./b.js"));
+    CHECK(is_text(resolved("bake:/c.js", NULL, false), "bake:/bake:/|/c.js"));
+    CHECK(is_text(resolved("bake:/c.js", "bake:/a.js", false), "bake:/bake:/|/c.js"));
+    CHECK(is_text(resolved("bake:/c.js", "bake:/a.js", true), "bake:/bake:/a.js|bake:/c.js"));
+    CHECK(JS_IsException(resolved("package", "bake:/a.js", false)));
     CHECK(threw("TypeError"));
     int added = sources_added;
     CHECK(lk_bake_fetch(ctx, &key, &source));
@@ -216,7 +238,7 @@ static void only_a_production_build_has_bake_keys(void)
     BunString other = slice_of("bake:/x/y.js");
     CHECK(!lk_bake_fetch(ctx, &other, &source));
     BunString file = owned_text("bake:/x/y.js");
-    lk_bake_file_of(ctx, &file);
+    CHECK(lk_bake_file_of(ctx, &file));
     JSValue path = lk_from_bun(ctx, &file);
     CHECK(is_text(path, "/x/y.js"));
     bake_string_release(&file);
@@ -226,12 +248,11 @@ static void only_a_production_build_has_bake_keys(void)
 static void routes_are_rendered_by_the_builtin(void)
 {
     BunString base = slice_of("out");
-    LkValue one = js("1");
-    LkValue result = BakeRenderRoutesForProdStatic(ctx, &base, one, one, one, one, one, one, one, one, one, one);
+    LkValue result = BakeRenderRoutesForProdStatic(ctx, &base, js("'server'"), js("'render'"), js("'params'"), js("'clients'"), js("'patterns'"), js("'files'"), js("'flags'"), js("'sources'"), js("'information'"), js("'styles'"));
     give("rendered", result);
     js("rendered.then(text => { globalThis.text = text; })");
     jobs();
-    CHECK(holds("text === 'out,1,1,1,1,1,1,1,1,1,1'"));
+    CHECK(holds("text === 'out,server,render,params,clients,patterns,files,flags,sources,information,styles'"));
 }
 
 int main(void)

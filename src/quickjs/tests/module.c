@@ -14,7 +14,7 @@ JSValue json_parse(JSContext *context, JSValueConst text)
 
 bool isBunTest;
 
-JSValue lk_bake_resolve(JSContext *context, JSValueConst specifier, JSValueConst referrer)
+JSValue lk_bake_resolve(JSContext *context, JSValueConst specifier, JSValueConst referrer, bool is_statement)
 {
     return JS_UNDEFINED;
 }
@@ -24,8 +24,9 @@ bool lk_bake_fetch(JSContext *context, const BunString *key, BunString *source)
     return false;
 }
 
-void lk_bake_file_of(JSContext *context, BunString *key)
+bool lk_bake_file_of(JSContext *context, BunString *key)
 {
+    return true;
 }
 
 void lk_measure_stack(JSRuntime *engine)

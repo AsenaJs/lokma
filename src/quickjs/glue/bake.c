@@ -12,6 +12,13 @@
 #define BAKE_PREFIX "bake:"
 #define BAKE_PREFIX_LENGTH 5
 
+#if __has_feature(address_sanitizer)
+#define bake_free_global free
+#else
+void mi_free(void *pointer);
+#define bake_free_global mi_free
+#endif
+
 void Bun__addBakeSourceProviderSourceMap(void *bun_vm, void *provider, const BunString *specifier);
 void Bun__removeBakeSourceProviderSourceMap(void *bun_vm, void *provider, const BunString *specifier);
 void Bun__addDevServerSourceProvider(void *bun_vm, void *provider, const BunString *specifier);
@@ -73,8 +80,19 @@ static void bake_provider_drop(BakeProvider *provider)
     list_del(&provider->link);
     bake_string_release(&provider->source);
     bake_string_release(&provider->specifier);
-    free(provider->map);
+    bake_free_global(provider->map);
     free(provider);
+}
+
+static void bake_dev_providers_drop(BakeState *state)
+{
+    struct list_head *el;
+    struct list_head *next;
+    list_for_each_safe(el, next, &state->providers) {
+        BakeProvider *provider = list_entry(el, BakeProvider, link);
+        if (provider->is_dev_server)
+            bake_provider_drop(provider);
+    }
 }
 
 static void bake_state_destroy(JSRuntime *rt, void *opaque)
@@ -103,20 +121,20 @@ static BakeState *bake_state(JSContext *ctx)
 
 /// The maps of Rust are by name and every patch of the dev server has the same one, so a new patch takes the place
 /// of the last. The key of a module of a production build is its own.
+///
+/// `map` is memory of Rust's allocator that the caller gives away. With no `map_length` it may dangle.
 static void bake_provider_add(JSContext *ctx, const BunString *specifier, const BunString *source, const uint8_t *map, size_t map_length, bool is_dev_server)
 {
+    char *owned = map_length ? (char *)map : NULL;
     BakeState *state = bake_state(ctx);
+    if (state && is_dev_server)
+        bake_dev_providers_drop(state);
     BakeProvider *provider = state ? calloc(1, sizeof(*provider)) : NULL;
-    if (!provider)
+    if (!provider) {
+        bake_free_global(owned);
         return;
-    if (map_length) {
-        provider->map = malloc(map_length);
-        if (!provider->map) {
-            free(provider);
-            return;
-        }
-        memcpy(provider->map, map, map_length);
     }
+    provider->map = owned;
     provider->map_length = map_length;
     provider->bun_vm = lk_context(ctx)->bun_vm;
     provider->source = bake_string_share(source);
@@ -126,13 +144,6 @@ static void bake_provider_add(JSContext *ctx, const BunString *specifier, const 
         Bun__addDevServerSourceProvider(provider->bun_vm, provider, &provider->specifier);
     else
         Bun__addBakeSourceProviderSourceMap(provider->bun_vm, provider, &provider->specifier);
-    struct list_head *el;
-    struct list_head *next;
-    list_for_each_safe(el, next, &state->providers) {
-        BakeProvider *other = list_entry(el, BakeProvider, link);
-        if (is_dev_server && other->is_dev_server)
-            bake_provider_drop(other);
-    }
     list_add_tail(&provider->link, &state->providers);
 }
 
@@ -190,6 +201,9 @@ LkValue BakeLoadInitialServerCode(JSContext *ctx, BunString source, bool separat
 
 LkValue BakeLoadServerHmrPatch(JSContext *ctx, BunString source)
 {
+    BakeState *state = bake_state(ctx);
+    if (state)
+        bake_dev_providers_drop(state);
     return lk_own(ctx, bake_evaluate(ctx, &source, BAKE_SERVER_PATCH));
 }
 
@@ -202,7 +216,9 @@ LkValue BakeLoadServerHmrPatchWithSourceMap(JSContext *ctx, BunString source, co
 
 LkValue BakeLoadModuleByKey(JSContext *ctx, LkValue key)
 {
-    BunString name = lk_to_bun(ctx, lk_dup(key));
+    JSValue value = lk_dup(key);
+    BunString name = lk_to_bun(ctx, value);
+    JS_FreeValue(ctx, value);
     LkValue promise = JSC__JSModuleLoader__loadAndEvaluateModule(ctx, &name);
     bake_string_release(&name);
     return promise;
@@ -302,30 +318,47 @@ static bool bake_text_has_prefix(JSContext *ctx, JSValueConst text)
     return JS_IsString(text) && lk_view(ctx, text, &view) && bake_has_prefix(&view);
 }
 
-JSValue lk_bake_resolve(JSContext *ctx, JSValueConst specifier, JSValueConst referrer)
+/// Throws what `lk_to_bun` only reports in the string.
+static bool bake_string_is_made(JSContext *ctx, const BunString *string)
+{
+    if (string->tag == LK_BUN_STRING_OUT_OF_MEMORY)
+        JS_ThrowOutOfMemory(ctx);
+    return string->tag != LK_BUN_STRING_DEAD && string->tag != LK_BUN_STRING_OUT_OF_MEMORY;
+}
+
+/// `text`, which starts with `bake:/`, without its `bake:`.
+static BunString bake_string_without_prefix(JSContext *ctx, JSValueConst text)
+{
+    BunString result = { .tag = LK_BUN_STRING_DEAD };
+    LkStringView view;
+    if (!lk_view(ctx, text, &view))
+        return result;
+    JSValue path = view.is_16_bit
+        ? lk_new_utf16(ctx, (const uint16_t *)view.characters + BAKE_PREFIX_LENGTH, view.length - BAKE_PREFIX_LENGTH)
+        : lk_new_latin1(ctx, (const uint8_t *)view.characters + BAKE_PREFIX_LENGTH, view.length - BAKE_PREFIX_LENGTH);
+    if (!JS_IsException(path))
+        result = lk_to_bun(ctx, path);
+    JS_FreeValue(ctx, path);
+    return result;
+}
+
+JSValue lk_bake_resolve(JSContext *ctx, JSValueConst specifier, JSValueConst referrer, bool is_statement)
 {
     if (!BakeGlobalObject__getPerThreadData(ctx))
         return JS_UNDEFINED;
     bool key_is_baked = bake_text_has_prefix(ctx, specifier);
-    bool referrer_is_baked = bake_text_has_prefix(ctx, referrer);
+    bool referrer_is_baked = (is_statement || !key_is_baked) && bake_text_has_prefix(ctx, referrer);
     if (!key_is_baked && !referrer_is_baked)
         return JS_UNDEFINED;
     BunString from = referrer_is_baked ? lk_to_bun(ctx, referrer) : bake_string_static(BAKE_PREFIX "/");
-    BunString wanted = lk_to_bun(ctx, specifier);
-    JSValue without = JS_UNDEFINED;
-    BunString rest = wanted;
-    if (!referrer_is_baked) {
-        LkStringView view;
-        if (lk_view(ctx, specifier, &view))
-            without = view.is_16_bit
-                ? lk_new_utf16(ctx, (const uint16_t *)view.characters + BAKE_PREFIX_LENGTH, view.length - BAKE_PREFIX_LENGTH)
-                : lk_new_latin1(ctx, (const uint8_t *)view.characters + BAKE_PREFIX_LENGTH, view.length - BAKE_PREFIX_LENGTH);
-        rest = lk_to_bun(ctx, without);
+    if (!bake_string_is_made(ctx, &from))
+        return JS_EXCEPTION;
+    BunString wanted = referrer_is_baked ? lk_to_bun(ctx, specifier) : bake_string_without_prefix(ctx, specifier);
+    if (!bake_string_is_made(ctx, &wanted)) {
+        bake_string_release(&from);
+        return JS_EXCEPTION;
     }
-    BunString resolved = BakeProdResolve(ctx, &from, &rest);
-    if (!referrer_is_baked)
-        bake_string_release(&rest);
-    JS_FreeValue(ctx, without);
+    BunString resolved = BakeProdResolve(ctx, &from, &wanted);
     bake_string_release(&wanted);
     bake_string_release(&from);
     if (JS_HasException(ctx)) {
@@ -336,7 +369,6 @@ JSValue lk_bake_resolve(JSContext *ctx, JSValueConst specifier, JSValueConst ref
     bake_string_release(&resolved);
     return key;
 }
-
 bool lk_bake_fetch(JSContext *ctx, const BunString *key, BunString *source)
 {
     void *per_thread = BakeGlobalObject__getPerThreadData(ctx);
@@ -354,19 +386,22 @@ bool lk_bake_fetch(JSContext *ctx, const BunString *key, BunString *source)
     return true;
 }
 
-void lk_bake_file_of(JSContext *ctx, BunString *key)
+bool lk_bake_file_of(JSContext *ctx, BunString *key)
 {
     if (!BakeGlobalObject__getPerThreadData(ctx))
-        return;
+        return true;
     JSValue name = lk_from_bun(ctx, key);
-    LkStringView view;
-    if (bake_text_has_prefix(ctx, name) && lk_view(ctx, name, &view)) {
-        JSValue path = view.is_16_bit
-            ? lk_new_utf16(ctx, (const uint16_t *)view.characters + BAKE_PREFIX_LENGTH, view.length - BAKE_PREFIX_LENGTH)
-            : lk_new_latin1(ctx, (const uint8_t *)view.characters + BAKE_PREFIX_LENGTH, view.length - BAKE_PREFIX_LENGTH);
-        bake_string_release(key);
-        *key = lk_to_bun(ctx, path);
-        JS_FreeValue(ctx, path);
+    if (JS_IsException(name))
+        return false;
+    bool made = true;
+    if (bake_text_has_prefix(ctx, name)) {
+        BunString path = bake_string_without_prefix(ctx, name);
+        made = bake_string_is_made(ctx, &path);
+        if (made) {
+            bake_string_release(key);
+            *key = path;
+        }
     }
     JS_FreeValue(ctx, name);
+    return made;
 }

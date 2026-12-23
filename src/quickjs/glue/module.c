@@ -2870,7 +2870,11 @@ static void module_entry_answered(JSContext *ctx, ModuleState *state, ModuleEntr
 static void module_entry_transpile(JSContext *ctx, ModuleState *state, ModuleEntry *entry, bool is_synchronous)
 {
     BunString key = module_string_of_atom(ctx, entry->key);
-    lk_bake_file_of(ctx, &key);
+    if (!lk_bake_file_of(ctx, &key)) {
+        module_string_free(&key);
+        module_entry_forget(ctx, entry);
+        return;
+    }
     BunString type = module_string_of_atom(ctx, entry->type);
     BunString referrer = module_string_static("undefined");
     ModuleSourceResult result = { 0 };
@@ -3074,7 +3078,7 @@ static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom refe
 {
     *path_length = 0;
     JSValue from_key = referrer == JS_ATOM_NULL ? JS_UNDEFINED : JS_AtomToString(ctx, referrer);
-    JSValue baked = lk_bake_resolve(ctx, specifier, from_key);
+    JSValue baked = lk_bake_resolve(ctx, specifier, from_key, is_statement);
     JS_FreeValue(ctx, from_key);
     if (!JS_IsUndefined(baked)) {
         JSAtom key = JS_IsException(baked) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, baked);
