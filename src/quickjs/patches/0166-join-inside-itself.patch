@@ -1,0 +1,43 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -49304,7 +49304,7 @@
+     return ret;
+ }
+ 
+-static JSValue js_array_join(JSContext *ctx, JSValueConst this_val,
++static JSValue js_array_join_elements(JSContext *ctx, JSValueConst this_val,
+                              int argc, JSValueConst *argv, int toLocaleString)
+ {
+     JSValue obj, sep = JS_UNDEFINED, el;
+@@ -49361,6 +49361,31 @@
+     return JS_EXCEPTION;
+ }
+ 
++/// An object that this thread is joining, and the one around it.
++typedef struct JSJoin {
++    const JSObject *object;
++    struct JSJoin *outer;
++} JSJoin;
++
++static _Thread_local JSJoin *js_joins;
++
++/// `join` and `toLocaleString` of an array. One that is met again while it is being joined gives the empty text, as in
++/// JavaScriptCore.
++static JSValue js_array_join(JSContext *ctx, JSValueConst this_val,
++                             int argc, JSValueConst *argv, int toLocaleString)
++{
++    if (JS_VALUE_GET_TAG(this_val) != JS_TAG_OBJECT)
++        return js_array_join_elements(ctx, this_val, argc, argv, toLocaleString);
++    JSJoin join = { JS_VALUE_GET_OBJ(this_val), js_joins };
++    for (const JSJoin *around = join.outer; around; around = around->outer)
++        if (around->object == join.object)
++            return js_empty_string(ctx->rt);
++    js_joins = &join;
++    JSValue result = js_array_join_elements(ctx, this_val, argc, argv, toLocaleString);
++    js_joins = join.outer;
++    return result;
++}
++
+ static JSValue js_array_pop(JSContext *ctx, JSValueConst this_val,
+                             int argc, JSValueConst *argv, int shift)
+ {

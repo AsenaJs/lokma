@@ -1,0 +1,20 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -61919,14 +61919,14 @@
+ static JSValue js_promise_withResolvers(JSContext *ctx, JSValueConst this_val,
+                                         int argc, JSValueConst *argv)
+ {
+-    static const JSAtom atoms[] = {JS_ATOM_promise, JS_ATOM_resolve, JS_ATOM_reject};
++    static const JSAtom atoms[] = {JS_ATOM_resolve, JS_ATOM_reject, JS_ATOM_promise};
+     JSValue values[3], obj, *pval;
+     int i, ret;
+ 
+     if (!JS_IsObject(this_val))
+         return JS_ThrowTypeError(ctx, "argument is not a constructor");
+-    values[0] = js_new_promise_capability(ctx, &values[1], this_val);
+-    if (JS_IsException(values[0]))
++    values[2] = js_new_promise_capability(ctx, &values[0], this_val);
++    if (JS_IsException(values[2]))
+         return JS_EXCEPTION;
+     obj = JS_NewObject(ctx);
+     if (JS_IsException(obj))
