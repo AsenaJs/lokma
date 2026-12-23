@@ -134,6 +134,15 @@ pub fn is_trimmed() -> bool {
     state().is_trimmed != 0
 }
 
+#[cfg(bun_engine_quickjs)]
+#[unsafe(no_mangle)]
+extern "C" fn Bun__RemovableFeature__isRemoved(index: u16) -> bool {
+    state()
+        .removal
+        .get(usize::from(index))
+        .is_none_or(|&byte| byte != Removal::Present as u8)
+}
+
 /// What `src/quickjs/glue/misc.c` says about a feature when a program asks for code that was removed.
 #[repr(C)]
 pub(crate) struct FeatureDescription {

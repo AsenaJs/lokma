@@ -1,7 +1,7 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 import { URL } from "../../jsc/webcore/DOMURL.bind.ts";
 
-export default b.module({ rustPath: "crate::api::cron" });
+export default b.module({ rustPath: "crate::api::cron", removable: "Cron" });
 
 const chainable = { returns: b.self, passThis: true } as const;
 

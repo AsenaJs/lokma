@@ -1,6 +1,7 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
 export const PostgresSQLConnection = b.class({
+  removable: "Sql",
   rustPath: "crate::postgres::PostgresSQLConnection",
   refCounted: true,
   finalize: true,

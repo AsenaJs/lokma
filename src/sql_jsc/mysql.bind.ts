@@ -8,12 +8,14 @@ const milliseconds = b.f64.loose;
 
 export const binding = b.namespace({
   init: {
+    removable: "Sql",
     args: { onResolveQuery: b.callable, onRejectQuery: b.callable },
     capability: "heap",
     length: 0,
     rustPath: "crate::jsc::init_mysql",
   },
   createQuery: {
+    removable: "Sql",
     ...js,
     args: {
       query: b.string.allowStringObject.owned,
@@ -28,6 +30,7 @@ export const binding = b.namespace({
   },
   /** The arguments of `NativeCreateConnection` in `src/js/internal/sql/pool.ts`. The ones that are `b.any`, except `tls`, are for Postgres. */
   createConnection: {
+    removable: "Sql",
     ...js,
     args: {
       hostname: text,

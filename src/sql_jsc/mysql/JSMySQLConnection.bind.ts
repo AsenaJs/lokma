@@ -2,6 +2,7 @@ import * as b from "../../codegen/bindgen-lib.ts";
 import * as table from "../../codegen/builtins/lib.ts";
 
 export const MySQLConnection = b.class({
+  removable: "Sql",
   rustPath: "crate::mysql::js_my_sql_connection::JSMySQLConnection",
   refCounted: true,
   thisValue: "js_value",
