@@ -301,18 +301,32 @@ static JSObject *streams_bun_internal(LkValue value)
     return NULL;
 }
 
+/// A field that nothing has assigned to is one of the prototype of the class, not of the object.
 static JSValueConst streams_bun_field(JSObject *internal, StreamsBunName name)
 {
-    JSValue *place = streams_bun_place(internal, streams_bun_runtime(lk_thread_runtime->rt)->names[name]);
-    return place ? *place : JS_UNDEFINED;
+    JSAtom atom = streams_bun_runtime(lk_thread_runtime->rt)->names[name];
+    for (JSObject *object = internal; object; object = object->shape->proto) {
+        JSValue *place = streams_bun_place(object, atom);
+        if (place)
+            return *place;
+    }
+    return JS_UNDEFINED;
 }
 
-/// `value` has no reference: a number or a boolean.
+/// `value` has no reference: a number or a boolean. A stream that is locked only in part is not safe to go on with, so
+/// the program ends if there is no memory for the field.
 static void streams_bun_set_field(JSObject *internal, StreamsBunName name, JSValue value)
 {
     JSRuntime *rt = lk_thread_runtime->rt;
-    JSValue *place = streams_bun_place(internal, streams_bun_runtime(rt)->names[name]);
-    assert(place && "Readable has no such field");
+    JSAtom atom = streams_bun_runtime(rt)->names[name];
+    JSValue *place = streams_bun_place(internal, atom);
+    if (!place) {
+        JSProperty *property = add_property(list_entry(rt->context_list.next, JSContext, link), internal, atom, JS_PROP_C_W_E);
+        if (!property)
+            abort();
+        property->u.value = value;
+        return;
+    }
     JSValue before = *place;
     *place = value;
     JS_FreeValueRT(rt, before);

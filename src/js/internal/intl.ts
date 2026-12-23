@@ -7,7 +7,7 @@ function define(object, name, value) {
   ObjectDefineProperty(object, name, { __proto__: null, value, writable: true, configurable: true });
 }
 
-function defineIntl(intl, displayName) {
+function defineIntl(intl, displayName, brand) {
   const { getCanonicalLocales, NumberFormat } = intl;
   const supported = NumberFormat.supportedLocalesOf;
   const { formatToParts, resolvedOptions } = NumberFormat.prototype;
@@ -800,15 +800,9 @@ function defineIntl(intl, displayName) {
     return tag + privateUse;
   }
 
-  let tagOf;
-
   class Locale {
     #tag;
     #fields;
-
-    static {
-      tagOf = value => (#tag in value ? value.#tag : undefined);
-    }
 
     constructor(tag, options = undefined) {
       if (typeof tag !== "string" && (tag === null || (typeof tag !== "object" && typeof tag !== "function")))
@@ -843,6 +837,7 @@ function defineIntl(intl, displayName) {
       }
       this.#tag = getCanonicalLocales(writeTag(fields))[0];
       this.#fields = parseTag(this.#tag);
+      brand(this, this.#tag);
     }
 
     #keyword(key) {
@@ -1187,8 +1182,6 @@ function defineIntl(intl, displayName) {
     delete intl[name];
     define(intl, name, value);
   }
-
-  return value => tagOf(value);
 }
 
 export default defineIntl;

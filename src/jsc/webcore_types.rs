@@ -506,6 +506,8 @@ pub mod store {
 
     use super::*;
 
+    mod borrowed_string;
+
     /// Intrusively-refcounted; always
     /// heap-allocated.
     #[derive(bun_ptr::ThreadSafeRefCounted)]
@@ -598,6 +600,9 @@ pub mod store {
     enum Storage {
         Heap(Vec<u8>),
         Static(&'static [u8]),
+        /// The characters of a string that is UTF-8 as it is, kept alive instead of a copy.
+        /// Only for a thread-isolated string, because any thread may drop a store.
+        String(bun_core::WTFString),
         #[cfg(unix)]
         Mapped(bun_sys::Mmap),
     }
@@ -651,6 +656,7 @@ pub mod store {
             match &self.storage {
                 Storage::Heap(bytes) => bytes,
                 Storage::Static(bytes) => bytes,
+                Storage::String(string) => string.latin1_slice(),
                 // SAFETY: the contract of `from_mapping`.
                 #[cfg(unix)]
                 Storage::Mapped(mapping) => unsafe { mapping.as_slice() },
@@ -661,7 +667,7 @@ pub mod store {
         pub fn as_mut_ptr(&mut self) -> Option<*mut u8> {
             match &mut self.storage {
                 Storage::Heap(bytes) => Some(bytes.as_mut_ptr()),
-                Storage::Static(_) => None,
+                Storage::Static(_) | Storage::String(_) => None,
                 #[cfg(unix)]
                 Storage::Mapped(mapping) => Some(mapping.as_ptr()),
             }
