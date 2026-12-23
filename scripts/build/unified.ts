@@ -79,7 +79,6 @@ const noUnify: readonly string[] = [
   // file in the bundle already parsed JSDOMConvertInterface.h /
   // JSDOMWrapperCache.h before the overload was visible.
   "src/jsc/bindings/webcore/JSDOMPromiseDeferred.cpp",
-  "src/jsc/bindings/sqlite/NodeSqlite.cpp",
 
   // WebKit-derived crypto algorithm impls share file-static helper names
   // (`aesAlgorithm`, `cryptEncrypt`, `ALG128`, `IVSIZE`, ...) — upstream

@@ -47,6 +47,10 @@ bool lk_realm_is_main(JSContext *ctx);
 
 /// Unit `language`. `globalThis.ShadowRealm` of this realm.
 LkValue lk_shadow_realm_constructor(JSContext *ctx);
+/// Unit `temporal`. `globalThis.Temporal` of this realm.
+LkValue lk_temporal_object(JSContext *ctx);
+/// Unit `temporal`. Gives `Date.prototype` of this realm its `toTemporalInstant`.
+bool lk_temporal_define_date(JSContext *ctx);
 
 /// Notes that script of `from` has made `derived`, a context of `node:vm`: it is retired together with `from`.
 void lk_realm_derive(JSContext *derived, JSContext *from);

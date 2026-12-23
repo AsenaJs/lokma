@@ -63,12 +63,6 @@ void Bun__JSValue__setPrototypeDirect(LkValue value, LkValue prototype, JSContex
         ctx->std_array_prototype = false;
 }
 
-/// `JSC::TemporalType` of a value. quickjs-ng has no `Temporal`, so no value is one of its objects.
-uint8_t Bun__JSValue__temporalType(LkValue value)
-{
-    return 0;
-}
-
 static JSObject *misc_object(LkValue value)
 {
     JSValueConst object = lk_decode(value);

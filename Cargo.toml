@@ -119,6 +119,7 @@ members = [
   "src/bun_alloc",
   "src/malloc",
   "src/semver_jsc",
+  "src/temporal",
   "src/standalone_graph",
   "src/uws",
   "src/wyhash",
@@ -398,6 +399,8 @@ rustc-hash = { package = "bun_hash", path = "src/hash" }
 smallvec = "1"
 itoa = "1"
 encoding_rs = "0.8.35"
+temporal_rs = { version = "1.0.0", default-features = false, features = ["float64_representable_durations"] }
+timezone_provider = { version = "1.0.0", default-features = false }
 # Vendored, not crates.io — see the `exclude = ["vendor"]` note above.
 lol_html = { path = "vendor/lolhtml" }
 bun_opaque = { path = "src/opaque" }
@@ -446,6 +449,7 @@ bun_lint_conformance = { path = "src/lint/conformance" }
 bun_node_buffer = { path = "src/node_buffer" }
 bun_secrets = { path = "src/secrets" }
 bun_semver = { path = "src/semver" }
+bun_temporal = { path = "src/temporal" }
 bun_sourcemap = { path = "src/sourcemap" }
 bun_sql = { path = "src/sql" }
 bun_sys = { path = "src/sys" }

@@ -4301,7 +4301,6 @@ export class ClassType extends NamedType {
     this.construct = options.construct ? new FunctionDefinition(constructions, {}, false, this.webIDL) : null;
     this.passStructure = constructions.some(overload => overload.passStructure);
     this.structureOnDemand = constructions.some(overload => overload.structureOnDemand);
-    assert(!this.structureOnDemand || this.webIDL, 'passStructure: "onDemand" is for a webIDL class');
     assert(
       !this.hasTwoStructs || this.passStructure || constructions.length === 0 || this.illegalConstructor,
       "construct: with extends it takes passStructure",

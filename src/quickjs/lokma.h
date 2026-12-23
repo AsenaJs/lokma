@@ -70,6 +70,7 @@ typedef enum LkUnit {
     LK_UNIT_LANGUAGE,
     LK_UNIT_MODULE_GRAPH,
     LK_UNIT_PROFILER,
+    LK_UNIT_NODE_SQLITE,
     LK_UNIT_COUNT,
 } LkUnit;
 

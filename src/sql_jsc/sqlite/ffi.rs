@@ -21,6 +21,18 @@ pub(crate) struct sqlite3_value {
 pub(crate) struct sqlite3_context {
     _opaque: [u8; 0],
 }
+#[repr(C)]
+pub(crate) struct sqlite3_backup {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+pub(crate) struct sqlite3_session {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+pub(crate) struct sqlite3_changeset_iter {
+    _opaque: [u8; 0],
+}
 
 #[repr(C)]
 pub(crate) struct sqlite3_mem_methods {
@@ -40,10 +52,35 @@ pub(crate) type ScalarFunction =
 pub(crate) type FinalFunction = Option<unsafe extern "C" fn(*mut sqlite3_context)>;
 pub(crate) type UpdateHook =
     Option<unsafe extern "C" fn(*mut c_void, c_int, *const c_char, *const c_char, i64)>;
+pub(crate) type Authorizer = Option<
+    unsafe extern "C" fn(
+        *mut c_void,
+        c_int,
+        *const c_char,
+        *const c_char,
+        *const c_char,
+        *const c_char,
+    ) -> c_int,
+>;
+pub(crate) type Trace =
+    Option<unsafe extern "C" fn(c_uint, *mut c_void, *mut c_void, *mut c_void) -> c_int>;
+pub(crate) type ExecCallback =
+    Option<unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int>;
+pub(crate) type ChangesetFilter =
+    Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int>;
+pub(crate) type ChangesetConflict =
+    Option<unsafe extern "C" fn(*mut c_void, c_int, *mut sqlite3_changeset_iter) -> c_int>;
 
 pub(crate) const OK: c_int = 0;
 pub(crate) const ERROR: c_int = 1;
+pub(crate) const ABORT: c_int = 4;
 pub(crate) const BUSY: c_int = 5;
+pub(crate) const LOCKED: c_int = 6;
+pub(crate) const NOMEM: c_int = 7;
+pub(crate) const DENY: c_int = 1;
+pub(crate) const IGNORE: c_int = 2;
+pub(crate) const CHANGESET_ABORT: c_int = 2;
+pub(crate) const TRACE_PROFILE: c_uint = 2;
 pub(crate) const ROW: c_int = 100;
 pub(crate) const DONE: c_int = 101;
 
@@ -55,11 +92,16 @@ pub(crate) const NULL: c_int = 5;
 
 pub(crate) const OPEN_READWRITE: c_int = 2;
 pub(crate) const OPEN_CREATE: c_int = 4;
+pub(crate) const OPEN_READONLY: c_int = 1;
+pub(crate) const OPEN_URI: c_int = 0x40;
 pub(crate) const PREPARE_PERSISTENT: c_uint = 1;
 pub(crate) const PREPARE_ALL_FLAGS: c_uint = 1 | 2 | 4;
 pub(crate) const DESERIALIZE_FREEONCLOSE: c_uint = 1;
 pub(crate) const DESERIALIZE_RESIZEABLE: c_uint = 2;
+pub(crate) const DBCONFIG_ENABLE_FKEY: c_int = 1002;
 pub(crate) const DBCONFIG_ENABLE_LOAD_EXTENSION: c_int = 1005;
+pub(crate) const DBCONFIG_DQS_DML: c_int = 1013;
+pub(crate) const DBCONFIG_DQS_DDL: c_int = 1014;
 pub(crate) const DBCONFIG_DEFENSIVE: c_int = 1010;
 pub(crate) const CONFIG_MULTITHREAD: c_int = 2;
 #[cfg(not(bun_asan))]
@@ -178,6 +220,27 @@ sqlite_api! {
     fn sqlite3_result_blob64 = lazy_sqlite3_result_blob64(context: *mut sqlite3_context, bytes: *const c_void, length: u64, destructor: Destructor);
     fn sqlite3_result_error = lazy_sqlite3_result_error(context: *mut sqlite3_context, message: *const c_char, length: c_int);
     fn sqlite3_libversion = lazy_sqlite3_libversion() -> *const c_char;
+    fn sqlite3_exec = lazy_sqlite3_exec(db: *mut sqlite3, sql: *const c_char, callback: ExecCallback, data: *mut c_void, message: *mut *mut c_char) -> c_int;
+    fn sqlite3_db_filename = lazy_sqlite3_db_filename(db: *mut sqlite3, name: *const c_char) -> *const c_char;
+    fn sqlite3_limit = lazy_sqlite3_limit(db: *mut sqlite3, id: c_int, value: c_int) -> c_int;
+    fn sqlite3_sleep = lazy_sqlite3_sleep(milliseconds: c_int) -> c_int;
+    fn sqlite3_set_authorizer = lazy_sqlite3_set_authorizer(db: *mut sqlite3, authorizer: Authorizer, data: *mut c_void) -> c_int;
+    fn sqlite3_trace_v2 = lazy_sqlite3_trace_v2(db: *mut sqlite3, mask: c_uint, callback: Trace, data: *mut c_void) -> c_int;
+    fn sqlite3_bind_parameter_index = lazy_sqlite3_bind_parameter_index(statement: *mut sqlite3_stmt, name: *const c_char) -> c_int;
+    fn sqlite3_column_origin_name = lazy_sqlite3_column_origin_name(statement: *mut sqlite3_stmt, column: c_int) -> *const c_char;
+    fn sqlite3_column_database_name = lazy_sqlite3_column_database_name(statement: *mut sqlite3_stmt, column: c_int) -> *const c_char;
+    fn sqlite3_column_table_name = lazy_sqlite3_column_table_name(statement: *mut sqlite3_stmt, column: c_int) -> *const c_char;
+    fn sqlite3_backup_init = lazy_sqlite3_backup_init(destination: *mut sqlite3, destination_name: *const c_char, source: *mut sqlite3, source_name: *const c_char) -> *mut sqlite3_backup;
+    fn sqlite3_backup_step = lazy_sqlite3_backup_step(backup: *mut sqlite3_backup, pages: c_int) -> c_int;
+    fn sqlite3_backup_remaining = lazy_sqlite3_backup_remaining(backup: *mut sqlite3_backup) -> c_int;
+    fn sqlite3_backup_pagecount = lazy_sqlite3_backup_pagecount(backup: *mut sqlite3_backup) -> c_int;
+    fn sqlite3_backup_finish = lazy_sqlite3_backup_finish(backup: *mut sqlite3_backup) -> c_int;
+    fn sqlite3session_create = lazy_sqlite3session_create(db: *mut sqlite3, name: *const c_char, session: *mut *mut sqlite3_session) -> c_int;
+    fn sqlite3session_attach = lazy_sqlite3session_attach(session: *mut sqlite3_session, table: *const c_char) -> c_int;
+    fn sqlite3session_changeset = lazy_sqlite3session_changeset(session: *mut sqlite3_session, size: *mut c_int, changeset: *mut *mut c_void) -> c_int;
+    fn sqlite3session_patchset = lazy_sqlite3session_patchset(session: *mut sqlite3_session, size: *mut c_int, patchset: *mut *mut c_void) -> c_int;
+    fn sqlite3session_delete = lazy_sqlite3session_delete(session: *mut sqlite3_session);
+    fn sqlite3changeset_apply = lazy_sqlite3changeset_apply(db: *mut sqlite3, size: c_int, changeset: *mut c_void, filter: ChangesetFilter, conflict: ChangesetConflict, data: *mut c_void) -> c_int;
 }
 
 macro_rules! variadic {
