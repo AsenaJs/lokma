@@ -643,8 +643,20 @@ static JSAtom t2_name_of_key(JSContext *ctx, JSValueConst key)
     return JS_ATOM_NULL;
 }
 
+/// Whether nobody has an element at `index`: an array without holes has none behind its last one. `std_array_prototype` says that no element
+/// of a prototype has a say in a write. For a read `Array.prototype`, which is an array itself, must have none at all.
+static inline bool t2_is_behind_end(JSContext *ctx, JSValueConst object, JSValueConst index)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(object), *above = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]);
+    return T2_TAG(object) == JS_TAG_OBJECT && T2_TAG(index) == JS_TAG_INT && p->class_id == JS_CLASS_ARRAY && p->fast_array
+        && T2_INT(index) >= 0 && (uint32_t)T2_INT(index) >= p->u.array.count
+        && p->shape->proto == above && ctx->std_array_prototype && above->u.array.count == 0;
+}
+
 static no_inline JSValue t2_element_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValue key, uint32_t x, const uint8_t *pc)
 {
+    if (t2_is_behind_end(ctx, object, key))
+        return JS_UNDEFINED;
     JSAtom atom = t2_name_of_key(ctx, key);
     if (T2_TAG(object) == JS_TAG_OBJECT && atom != JS_ATOM_NULL) {
         JSObject *p = JS_VALUE_GET_OBJ(object);

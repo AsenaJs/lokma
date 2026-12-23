@@ -190,5 +190,22 @@ for (const [what, turn] of [["Symbol(text)", t => Symbol(t)], ["Symbol.for(text)
     proto.next = next; check(`next of ${name} put back`, loop(make(), nothing), byHand(make(), nothing));
   }
 }
+{
+  const show = o => `${Reflect.ownKeys(o).map(k => { const d = Object.getOwnPropertyDescriptor(o, k); return `${String(k)}=${String(d.value)}${d.writable ? "w" : ""}${d.enumerable ? "e" : ""}${d.configurable ? "c" : ""}`; }).join()}${Object.isExtensible(o) ? "" : " closed"}`;
+  const into = (target, work) => { const list = [1, 2, 3]; list.constructor = { [Symbol.species]: function () { return target; } }; const how = outcome(() => (work(list), "done")); return `${how} ${show(target)}`; };
+  const slice = l => l.slice(), sized = n => new Array(n), fixed = a => Object.defineProperty(a, "length", { writable: false }); class Sub extends Array {} class Plain extends Array { static get [Symbol.species]() { return Array; } }
+  const three = "0=1wec,1=2wec,2=3wec,length=3w";
+  check("a slice into lists of all kinds", [into([], slice), into(sized(5), slice), into([9], slice), into(Object.preventExtensions([]), slice), into(Object.preventExtensions(sized(5)), slice), into(Object.freeze([9]), slice), into(Object.seal([8, 9]), slice), into(fixed([]), slice), into(new Sub(), slice), into({}, slice)].join(";"),
+    [`done ${three}`, `done ${three}`, `done ${three}`, "TypeError length=0w closed", "TypeError length=5w closed", "TypeError 0=9e,length=1 closed", "TypeError 0=8we,1=9we,length=2w closed", "TypeError length=0", `done ${three}`, "done 0=1wec,1=2wec,2=3wec,length=3wec"].join(";"));
+  check("a list with a length and fewer elements", show(Array.of.call(function () { const a = sized(5); a[0] = 7; return a; }, 1, 2)), "0=1wec,1=2wec,length=2w");
+  check("classes above Array", [new Sub(3).length, Sub.from([1, 2]).slice(1) instanceof Sub, Plain.from([1, 2]).map(x => x) instanceof Plain, sized(3) instanceof Sub, Object.getPrototypeOf(Reflect.construct(Array, [3], Sub)) === Sub.prototype].join(), "3,true,false,false,true");
+  check("lengths", [sized(0).length, sized(2 ** 31 - 1).length, sized(2 ** 31).length, outcome(() => sized(-1)), outcome(() => sized(1.5)), show(sized("3")), show(Array(2))].join(";"), "0;2147483647;2147483648;RangeError;RangeError;0=3wec,length=1w;length=2w");
+  check("splices of closed lists", [Object.freeze([1, 2]), fixed([1, 2]), Object.preventExtensions([1, 2])].map(l => outcome(() => l.splice(0, 1).join()) + show(l)).join(";"), "TypeError0=1e,1=2e,length=2 closed;TypeError0=2wec,length=2;10=2wec,length=1w closed");
+  const settle = () => { let both; new Promise((a, b) => { both = [a, b]; }); return both; }, [yes, no] = settle(), [other] = settle(); delete yes.name; yes.extra = 1; Object.freeze(no);
+  check("resolve and reject are functions of their own", [show(yes), show(no), show(other)].join(";"), "length=1c,extra=1wec;length=1,name= closed;length=1c,name=c");
+  const bound = (f, ...args) => { const b = Function.prototype.bind.call(f, null, ...args); return `${show(b)} ${Object.getPrototypeOf(b) === Object.getPrototypeOf(f)}`; };
+  check("bound functions", [bound(function add(a, b) {}, 1), bound(async (a, b) => {}), bound(Object.setPrototypeOf(function low(a) {}, { x: 1 })), bound(Object.setPrototypeOf(function none(a) {}, null)), bound(Object.defineProperty(() => {}, "length", { value: Infinity })), bound(Object.defineProperty(() => {}, "name", { value: 5 }))].join(";"),
+    "length=1c,name=bound addc true;length=2c,name=bound c true;length=1c,name=bound lowc true;length=1c,name=bound nonec true;length=Infinityc,name=bound c true;length=0c,name=bound c true");
+}
 const later = async () => { let sum = 0; for (let i = 0; i < 100; i++) sum += await i; try { await Promise.reject(new Error("no")); } catch (e) { sum += e.message.length; } return sum; };
 later().then(sum => { check("await in a loop", sum, 4952); console.log(wrong.length ? wrong.join("\n") : "nothing wrong in the corners"); });

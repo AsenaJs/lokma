@@ -13332,11 +13332,38 @@ int JS_DefinePropertyValue(JSContext *ctx, JSValueConst this_obj,
     return ret;
 }
 
+/// Whether the definition of an ordinary element at `idx` only puts it behind the last one, as when the engine fills a list that it has
+/// just made. A definition asks no prototype and no setter, so add_fast_array_element() is all that is left of it. An array that is a
+/// prototype goes the general way, and so does whatever ends in an error.
+static bool js_can_append(JSValueConst obj, int64_t idx, int flags)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(obj);
+
+    return JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT && p->class_id == JS_CLASS_ARRAY && p->fast_array && p->extensible
+        && !p->is_prototype && idx == p->u.array.count && (flags & JS_PROP_C_W_E) == JS_PROP_C_W_E
+        && JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT
+        && (idx < JS_VALUE_GET_INT(p->prop[0].u.value) || (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE));
+}
+
+/// Room for all the elements that a new list is about to get, so that it does not grow step by step. Larger ones grow as they are filled.
+static int js_reserve_elements(JSContext *ctx, JSValueConst obj, int64_t count)
+{
+    enum { MOST = 1 << 20 };
+    JSObject *p = JS_VALUE_GET_OBJ(obj);
+
+    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT || p->class_id != JS_CLASS_ARRAY || !p->fast_array || !p->extensible
+        || count > MOST || count <= p->u.array.u1.size)
+        return 0;
+    return expand_fast_array(ctx, p, count);
+}
+
 int JS_DefinePropertyValueValue(JSContext *ctx, JSValueConst this_obj,
                                 JSValue prop, JSValue val, int flags)
 {
     JSAtom atom;
     int ret;
+    if (JS_VALUE_GET_TAG(prop) == JS_TAG_INT && js_can_append(this_obj, JS_VALUE_GET_INT(prop), flags))
+        return add_fast_array_element(ctx, JS_VALUE_GET_OBJ(this_obj), val, flags);
     atom = JS_ValueToAtom(ctx, prop);
     JS_FreeValue(ctx, prop);
     if (unlikely(atom == JS_ATOM_NULL)) {
@@ -13406,6 +13433,8 @@ static int JS_DefinePropertyValueInt64Const(JSContext *ctx, JSValueConst this_ob
 {
     JSAtom atom;
     int ret;
+    if (js_can_append(this_obj, idx, flags))
+        return add_fast_array_element(ctx, JS_VALUE_GET_OBJ(this_obj), js_dup(val), flags);
     atom = JS_ValueToAtom(ctx, js_int64(idx));
     if (unlikely(atom == JS_ATOM_NULL))
         return -1;
@@ -47016,7 +47045,7 @@ static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
     if (JS_GetOwnPropertyNamesInternal(ctx, &atoms, &len, p, flags & ~JS_GPN_ENUM_ONLY))
         goto exception;
     r = JS_NewArray(ctx);
-    if (JS_IsException(r))
+    if (JS_IsException(r) || js_reserve_elements(ctx, r, len))
         goto exception;
     for(j = i = 0; i < len; i++) {
         JSAtom atom = atoms[i].atom;
@@ -47048,6 +47077,8 @@ static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
             val = JS_NewArray(ctx);
             if (JS_IsException(val))
                 goto exception;
+            if (js_reserve_elements(ctx, val, 2))
+                goto exception1;
             key = JS_AtomToValue(ctx, atom);
             if (JS_IsException(key))
                 goto exception1;
@@ -47991,10 +48022,16 @@ static __exception int js_get_length32(JSContext *ctx, uint32_t *pres,
     return JS_ToUint32Free(ctx, pres, len_val);
 }
 
+/// The length of an array is always its first property, and always a value.
 static __exception int js_get_length64(JSContext *ctx, int64_t *pres,
                                        JSValueConst obj)
 {
     JSValue len_val;
+    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(obj)->class_id == JS_CLASS_ARRAY
+        && JS_VALUE_GET_TAG(JS_VALUE_GET_OBJ(obj)->prop[0].u.value) == JS_TAG_INT) {
+        *pres = JS_VALUE_GET_INT(JS_VALUE_GET_OBJ(obj)->prop[0].u.value);
+        return 0;
+    }
     len_val = JS_GetProperty(ctx, obj, JS_ATOM_length);
     if (JS_IsException(len_val)) {
         *pres = 0;
@@ -48003,9 +48040,17 @@ static __exception int js_get_length64(JSContext *ctx, int64_t *pres,
     return JS_ToLengthFree(ctx, pres, len_val);
 }
 
+/// Where no element of an array has to go, its new length only has to be written down.
 static __exception int js_set_length64(JSContext *ctx, JSValueConst obj,
                                        int64_t len)
 {
+    JSObject *p = JS_VALUE_GET_OBJ(obj);
+
+    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT && p->class_id == JS_CLASS_ARRAY && p->fast_array && len >= p->u.array.count
+        && len <= INT32_MAX && (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE)) {
+        set_value(ctx, &p->prop[0].u.value, js_int32(len));
+        return true;
+    }
     return JS_SetProperty(ctx, obj, JS_ATOM_length, js_int64(len));
 }
 
@@ -48118,9 +48163,16 @@ static JSValue js_function_bind(JSContext *ctx, JSValueConst this_val,
     if (JS_IsException(prototype))
         return JS_EXCEPTION;
     
-    func_obj = JS_NewObjectProtoClass(ctx, prototype,
-                                 JS_CLASS_BOUND_FUNCTION);
-    
+    bool is_plain = JS_IsObject(prototype) && JS_VALUE_GET_OBJ(prototype) == JS_VALUE_GET_OBJ(ctx->function_proto);
+    if (is_plain) {
+        JSProperty props[2];
+        props[0].u.value = js_int32(0);
+        props[1].u.value = JS_UNDEFINED;
+        func_obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->function_shape), JS_CLASS_BOUND_FUNCTION, props);
+    } else {
+        func_obj = JS_NewObjectProtoClass(ctx, prototype, JS_CLASS_BOUND_FUNCTION);
+    }
+
     JS_FreeValue(ctx, prototype);
 
     if (JS_IsException(func_obj))
@@ -48174,8 +48226,10 @@ static JSValue js_function_bind(JSContext *ctx, JSValueConst this_val,
             len_val = js_int32(0);
         }
     }
-    JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_length,
-                           len_val, JS_PROP_CONFIGURABLE);
+    if (is_plain)
+        p->prop[0].u.value = len_val;
+    else
+        JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_length, len_val, JS_PROP_CONFIGURABLE);
 
     name1 = JS_GetProperty(ctx, this_val, JS_ATOM_name);
     if (JS_IsException(name1))
@@ -48187,8 +48241,10 @@ static JSValue js_function_bind(JSContext *ctx, JSValueConst this_val,
     name1 = JS_ConcatString3(ctx, "bound ", name1, "");
     if (JS_IsException(name1))
         goto exception;
-    JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name1,
-                           JS_PROP_CONFIGURABLE);
+    if (is_plain)
+        p->prop[1].u.value = name1;
+    else
+        JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name1, JS_PROP_CONFIGURABLE);
     return func_obj;
  exception:
     JS_FreeValue(ctx, func_obj);
@@ -48671,12 +48727,21 @@ static int JS_CopySubArray(JSContext *ctx,
     return -1;
 }
 
+/// `new Array(n)` of the built-in class, whose `prototype` nobody can replace, is an empty list that has its length already.
 static JSValue js_array_constructor(JSContext *ctx, JSValueConst new_target,
                                     int argc, JSValueConst *argv)
 {
     JSValue obj;
     int i;
 
+    if (argc == 1 && JS_VALUE_GET_TAG(argv[0]) == JS_TAG_INT && JS_VALUE_GET_INT(argv[0]) >= 0
+        && (JS_IsUndefined(new_target) || (JS_VALUE_GET_TAG(new_target) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(ctx->array_ctor) == JS_TAG_OBJECT
+                                           && JS_VALUE_GET_OBJ(new_target) == JS_VALUE_GET_OBJ(ctx->array_ctor)))) {
+        obj = JS_NewArray(ctx);
+        if (!JS_IsException(obj))
+            JS_VALUE_GET_OBJ(obj)->prop[0].u.value = js_dup(argv[0]);
+        return obj;
+    }
     obj = js_create_from_ctor(ctx, new_target, JS_CLASS_ARRAY);
     if (JS_IsException(obj))
         return obj;
@@ -50136,6 +50201,8 @@ static JSValue js_array_slice(JSContext *ctx, JSValueConst this_val,
     if (js_get_fast_array(ctx, obj, &arrp, &count32) &&
         js_is_fast_array(ctx, arr)) {
         /* XXX: should share code with fast array constructor */
+        if (js_reserve_elements(ctx, arr, min_int64(final, count32) - k))
+            goto exception;
         for (; k < final && k < count32; k++, n++) {
             if (JS_CreateDataPropertyUint32Const(ctx, arr, n, arrp[k], JS_PROP_THROW) < 0)
                 goto exception;
@@ -50151,7 +50218,7 @@ static JSValue js_array_slice(JSContext *ctx, JSValueConst this_val,
                 goto exception;
         }
     }
-    if (JS_SetProperty(ctx, arr, JS_ATOM_length, js_int64(n)) < 0)
+    if (js_set_length64(ctx, arr, n) < 0)
         goto exception;
 
     if (splice) {
@@ -50171,7 +50238,7 @@ static JSValue js_array_slice(JSContext *ctx, JSValueConst this_val,
             if (JS_SetPropertyInt64(ctx, obj, start + i, js_dup(argv[i + 2])) < 0)
                 goto exception;
         }
-        if (JS_SetProperty(ctx, obj, JS_ATOM_length, js_int64(new_len)) < 0)
+        if (js_set_length64(ctx, obj, new_len) < 0)
             goto exception;
     }
     JS_FreeValue(ctx, obj);
@@ -62198,8 +62265,10 @@ static int js_create_resolving_functions(JSContext *ctx,
     s->ref_count = 0;
     s->already_resolved = false; /* must be shared between the two functions */
     for(i = 0; i < 2; i++) {
-        obj = JS_NewObjectProtoClass(ctx, ctx->function_proto,
-                                     JS_CLASS_PROMISE_RESOLVE_FUNCTION + i);
+        JSProperty props[2];
+        props[0].u.value = js_int32(1);
+        props[1].u.value = JS_AtomToString(ctx, JS_ATOM_empty_string);
+        obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->function_shape), JS_CLASS_PROMISE_RESOLVE_FUNCTION + i, props);
         if (JS_IsException(obj)) {
             if (i == 0)
                 js_free(ctx, s);
@@ -62210,7 +62279,6 @@ static int js_create_resolving_functions(JSContext *ctx,
         s->ref_count++;
         js_dup(promise);
         JS_SetOpaqueInternal(obj, s);
-        js_function_set_properties(ctx, obj, JS_ATOM_empty_string, 1);
         resolving_funcs[i] = obj;
     }
     return 0;

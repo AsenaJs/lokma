@@ -310,6 +310,15 @@ for (const [births, size] of [[200, 10], [200, 2], [5000, 5], [150, 14], [4300, 
     if (i % 2000 === 1999) collect();
   }
 check("objects of all phases", kept.filter(([o, n, i, cut]) => o.later !== i || o[`p${n - 1}`] !== n - 1 || Object.keys(o).length !== n + (cut ? 0 : 1)).length, 0);
+{
+  const read = new Function("o,k", "return o[k]"), named = Object.assign([1], { "-1": "minus", 1.5: "half", 4294967295: "beyond" }), far = [1]; far[2 ** 31 - 2] = "far";
+  const seen = () => [[named, -1], [named, -0], [named, 1], [named, 1.5], [named, 4294967295], [named, 2 ** 31], [far, 2 ** 31 - 2], [[1, , 3], 1], [new Array(4), 2], [[], 0], [new (class extends Array {})(), 0], [Object.setPrototypeOf([], { 0: "own" }), 0]].map(([o, k]) => String(read(o, k))).join();
+  const nobody = "minus,1,undefined,half,beyond,undefined,far,undefined,undefined,undefined,undefined,own"; for (let i = 0; i < 60; i++) for (let k = 0; k < 4; k++) read([1], k);
+  check("an element behind the end", seen(), nobody);
+  Array.of.call(function () { return Array.prototype; }, "zero"); check("Array.prototype is filled by the engine", [read([], 0), read([], 1), read(new Array(2), 0)].join(), "zero,,zero"); Array.prototype.length = 0; check("and empty again", seen(), nobody);
+  Array.prototype[1] = "array"; check("Array.prototype has an element", seen(), "minus,1,array,half,beyond,undefined,far,array,undefined,undefined,undefined,own"); delete Array.prototype[1]; Array.prototype.length = 0;
+  Object.prototype[1] = "object"; check("Object.prototype has an element", seen(), "minus,1,object,half,beyond,undefined,far,object,undefined,undefined,undefined,own"); delete Object.prototype[1]; check("and has none any more", seen(), nobody);
+}
 let lost = 0;
 for (let n = 1010; n < 1035; n++) {
   class Grows { }
