@@ -727,6 +727,47 @@ static void a_proxy_whose_trap_throws_as_the_result(void)
     end();
 }
 
+static void a_replaced_mock_lists_what_the_new_one_has(void)
+{
+    begin();
+    CHECK(run("const keys = async name => log.push(Object.keys(await import(name)).join('+'));"
+              "jest.mock('one', () => ({ z: 1 })); await keys('one'); jest.mock('one', () => ({ default: 2 })); await keys('one'); jest.mock('one', () => ({ y: 1 })); await keys('one'); mockModule('one', () => ({ default: 3 })); await keys('one')"));
+    CHECK(holds("log.join() === 'z,default,y,default'"));
+    end();
+    begin();
+    file("/app/takes.js", ESM, "import { a } from 'two'; export const read = () => a");
+    CHECK(run("mockModule('two', () => ({ a: 1 })); const { read } = await import('./takes.js'); mockModule('two', () => ({ b: 2 })); globalThis.inner = Object.keys(await import('two')).join() + ',' + read()"));
+    CHECK(holds("inner === 'b,undefined'"));
+    end();
+    begin();
+    is_in_preload = true;
+    CHECK(run("jest.mock('three', () => ({ z: 1 })); await import('three')"));
+    is_in_preload = false;
+    JSMock__didBeginTestFile(ctx);
+    CHECK(run("jest.mock('three', () => ({ default: 2 })); globalThis.inner = Object.keys(await import('three')).join()"));
+    CHECK(holds("inner === 'default'"));
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    CHECK(run("globalThis.inner = Object.keys(await import('three')).join()"));
+    CHECK(holds("inner === 'z'"));
+    end();
+}
+
+static void a_package_that_got_the_original_stays(void)
+{
+    begin();
+    file("/app/plain.cjs", CJS, "exports.a = 1");
+    file("/app/node_modules/lib.cjs", CJS, "log.push('lib'); exports.a = require('/app/plain.cjs').a");
+    file("/app/takes.cjs", CJS, "log.push('takes'); exports.a = require('/app/plain.cjs').a");
+    require_from("/app/x.js");
+    js("globalThis.requireFrom = require");
+    CHECK(run("vi.mock('./plain.cjs', () => ({ a: 'mock' })); globalThis.inner = [requireFrom('./node_modules/lib.cjs').a, requireFrom('./takes.cjs').a].join()"));
+    CHECK(holds("inner === '1,mock'"));
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    CHECK(holds("requireFrom('./node_modules/lib.cjs').a === 1 && requireFrom('./takes.cjs').a === 1 && log.join() === 'lib,takes,takes'"));
+    js("delete globalThis.requireFrom");
+    end();
+}
+
 static void a_do_mock_of_a_preload_comes_back(void)
 {
     begin();
@@ -1315,6 +1356,8 @@ RUN_TESTS(
     { "a factory gets the original when files arrive later", a_factory_gets_the_original_when_files_arrive_later },
     { "a namespace of a builtin that nobody has read", a_namespace_of_a_builtin_that_nobody_has_read },
     { "a circle is reported", a_circle_is_reported },
+    { "a replaced mock lists what the new one has", a_replaced_mock_lists_what_the_new_one_has },
+    { "a package that got the original stays", a_package_that_got_the_original_stays },
     { "a doMock of a preload comes back", a_do_mock_of_a_preload_comes_back },
     { "a second doMock gives the original back", a_second_do_mock_gives_the_original_back },
     { "a proxy whose trap throws as the result", a_proxy_whose_trap_throws_as_the_result },

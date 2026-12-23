@@ -56,8 +56,11 @@ JSValue lk_module_leave(JSContext *ctx, JSValueConst key);
 /// Puts back what `lk_module_leave` took: the ES module, if there was one, and what it gave. Takes `required` over.
 void lk_module_rejoin(JSContext *ctx, JSValueConst key, JSModuleDef *definition, JSValue required);
 
-/// Takes a name out of the namespace of a module, if that is made already. `lk_module_add_export` puts it back.
+/// Takes a name out of the namespace of a mock. `lk_module_add_export` puts it back. False with an exception.
 bool lk_module_hide_export(JSContext *ctx, JSModuleDef *definition, JSAtom name);
+
+/// Whether the namespace of a mock lists its `default`. False with an exception.
+bool lk_module_list_default(JSContext *ctx, JSModuleDef *definition, bool is_listed);
 
 /// Whether a load is at work on the ES module `key`.
 bool lk_module_is_loading(JSContext *ctx, JSValueConst key);

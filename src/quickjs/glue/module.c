@@ -1269,14 +1269,15 @@ static void module_fill_captured(JSContext *ctx, ModuleEntry *entry)
     set_value(ctx, &definition->private_value, JS_GetPropertyUint32(ctx, definition->private_value, count));
 }
 
-static int module_hide_default(JSContext *ctx, ModuleEntry *entry)
+static int module_list_default(JSContext *ctx, ModuleEntry *entry, bool is_listed)
 {
     JSValue namespace = module_lazy_namespace(ctx, entry);
     if (JS_IsException(namespace))
         return -1;
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(namespace), JS_ATOM_default);
-    int result = shape ? js_update_property_flags(ctx, JS_VALUE_GET_OBJ(namespace), &shape, shape->flags & ~JS_PROP_ENUMERABLE) : 0;
+    int listed = is_listed ? JS_PROP_ENUMERABLE : 0;
+    int result = shape ? js_update_property_flags(ctx, JS_VALUE_GET_OBJ(namespace), &shape, (shape->flags & ~JS_PROP_ENUMERABLE) | listed) : 0;
     JS_FreeValue(ctx, namespace);
     return result;
 }
@@ -1289,7 +1290,7 @@ static int module_prepare_synthetic(JSContext *ctx, ModuleEntry *entry)
     for (int i = 0; i < entry->definition->export_entries_count; i++)
         *entry->definition->export_entries[i].u.local.var_ref->pvalue = JS_UNINITIALIZED;
     if (entry->hides_default)
-        return module_fill_all(ctx, entry) < 0 ? -1 : module_hide_default(ctx, entry);
+        return module_fill_all(ctx, entry) < 0 ? -1 : module_list_default(ctx, entry, false);
     if (!entry->is_lazy)
         return module_fill_all(ctx, entry);
     module_fill_captured(ctx, entry);
@@ -3372,8 +3373,8 @@ static bool module_load_has_visited(const ModuleLoad *load, const ModuleEntry *e
 
 /// The first module, in the order of the imports, that the load has not got: it has not visited it, and it is not linked.
 /// NULL if there is none. A factory of a mock is called when its module is the first, so the factories of a load run one
-/// at a time in the order of the imports, as in Vitest.
-static ModuleEntry *module_load_first_missing(JSContext *ctx, const ModuleLoad *load)
+/// at a time in the order of the imports, as in Vitest. False with an exception.
+static bool module_load_first_missing(JSContext *ctx, const ModuleLoad *load, ModuleEntry **found)
 {
     typedef struct ModuleLevel {
         ModuleEntry *entry;
@@ -3384,11 +3385,16 @@ static ModuleEntry *module_load_first_missing(JSContext *ctx, const ModuleLoad *
     int count = 0, size = 0;
     ModuleEntry *missing = NULL;
     ModuleEntry *entry = load->root;
+    bool succeeded = true;
     while (!missing) {
         if (entry && !module_entry_is_linked(entry)) {
             if (!module_load_has_visited(load, entry))
                 missing = entry;
-            else if (entry->walk != walk && !js_resize_array(ctx, (void **)&levels, sizeof(*levels), &size, count + 1)) {
+            else if (entry->walk != walk) {
+                if (js_resize_array(ctx, (void **)&levels, sizeof(*levels), &size, count + 1)) {
+                    succeeded = false;
+                    break;
+                }
                 entry->walk = walk;
                 levels[count++] = (ModuleLevel){ entry, 0 };
             }
@@ -3404,7 +3410,8 @@ static ModuleEntry *module_load_first_missing(JSContext *ctx, const ModuleLoad *
         }
     }
     js_free(ctx, levels);
-    return missing;
+    *found = missing;
+    return succeeded;
 }
 
 static bool module_entry_is_awaited_by(const ModuleEntry *entry, const ModuleLoad *load)
@@ -3428,7 +3435,11 @@ static bool module_load_holds(JSContext *ctx, const ModuleLoad *load, const Modu
 
 static bool module_load_take_turn(JSContext *ctx, ModuleLoad *load)
 {
-    ModuleEntry *entry = load->holds_mocks ? module_load_first_missing(ctx, load) : NULL;
+    ModuleEntry *entry = NULL;
+    if (load->holds_mocks && !module_load_first_missing(ctx, load, &entry)) {
+        module_load_fail(ctx, load);
+        return false;
+    }
     if (!entry || module_entry_is_awaited_by(entry, load))
         return false;
     if (!module_load_push(ctx, load, entry, NULL, false)) {
@@ -5115,14 +5126,26 @@ static bool module_add_to_namespace(JSContext *ctx, JSModuleDef *definition, JSA
 
 bool lk_module_hide_export(JSContext *ctx, JSModuleDef *definition, JSAtom name)
 {
-    if (JS_IsUndefined(definition->module_ns))
-        return true;
+    ModuleEntry *entry = module_entry_of_definition(module_state(ctx), definition);
+    JSValue made = entry ? module_lazy_namespace(ctx, entry) : JS_UNDEFINED;
+    if (!JS_IsObject(made))
+        return !JS_IsException(made);
+    JS_FreeValue(ctx, made);
     JSObject *namespace = JS_VALUE_GET_OBJ(definition->module_ns);
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, namespace, name);
     if (!shape)
         return true;
     return js_update_property_flags(ctx, namespace, &shape, shape->flags | JS_PROP_CONFIGURABLE) >= 0 && delete_property(ctx, namespace, name) >= 0;
+}
+
+bool lk_module_list_default(JSContext *ctx, JSModuleDef *definition, bool is_listed)
+{
+    ModuleEntry *entry = module_entry_of_definition(module_state(ctx), definition);
+    if (!entry)
+        return true;
+    entry->hides_default = !is_listed;
+    return (is_listed && JS_IsUndefined(definition->module_ns)) || module_list_default(ctx, entry, is_listed) >= 0;
 }
 
 bool lk_module_add_export(JSContext *ctx, JSModuleDef *definition, JSAtom name)

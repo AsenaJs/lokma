@@ -851,10 +851,8 @@ static void module_mock_note_requirer(JSContext *ctx, JSValueConst key, JSValueC
     lk_scope_close(runtime, mark);
 }
 
-JSValue lk_module_mock_package_import(JSContext *ctx, JSValue key, JSValueConst importer, bool is_esm)
+static JSValue module_mock_key_for_package(JSContext *ctx, JSValue key, JSValueConst importer, bool is_esm)
 {
-    if (!is_esm && !JS_IsException(key) && JS_IsString(importer))
-        module_mock_note_requirer(ctx, key, importer);
     LkStringView view;
     if (JS_IsException(key) || !JS_IsString(importer) || !lk_view(ctx, importer, &view) || !module_mock_contains(&view, "/node_modules/"))
         return key;
@@ -869,6 +867,14 @@ JSValue lk_module_mock_package_import(JSContext *ctx, JSValue key, JSValueConst 
         key = original == LK_EMPTY ? JS_EXCEPTION : lk_dup(original);
     }
     lk_scope_close(runtime, mark);
+    return key;
+}
+
+JSValue lk_module_mock_package_import(JSContext *ctx, JSValue key, JSValueConst importer, bool is_esm)
+{
+    key = module_mock_key_for_package(ctx, key, importer, is_esm);
+    if (!is_esm && !JS_IsException(key) && JS_IsString(importer))
+        module_mock_note_requirer(ctx, key, importer);
     return key;
 }
 
@@ -1348,7 +1354,7 @@ static bool module_mock_patch(JSContext *ctx, LkInstance *instance)
             lk_module_write_export(ctx, definition, names[i].atom, JS_GetProperty(ctx, lk_decode(values), names[i].atom));
         JS_FreePropertyEnum(ctx, names, count);
         if (is_mock && is_saved)
-            is_saved = module_mock_clear_left_out(ctx, instance, definition, lk_decode(values));
+            is_saved = module_mock_clear_left_out(ctx, instance, definition, lk_decode(values)) && lk_module_list_default(ctx, definition, !mock->hides_default);
         if (JS_IsObject(instance->slots[MODULE_MOCK_ORIGINALS])) {
             mock->patched = definition;
             if (!mock->patch_order)
