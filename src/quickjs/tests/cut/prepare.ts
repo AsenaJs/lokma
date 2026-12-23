@@ -88,6 +88,36 @@ for (const [before, index] of [
 ] as const)
   assert.equal(dispatcher([...before], index), undefined, `no arms after ${before.join("; ")}`);
 
+const frequentTagFirst = (changes: Record<number, string> = {}) => {
+  const lines: Record<number, string> = {
+    0x1000: "movzbl\t0x8(%rdi), %eax",
+    0x1002: "cmpl\t$0x1, %eax",
+    0x1004: "jne\t0x1010 <f+0x10>",
+    0x1006: "callq\t0x2100 <b>",
+    0x1008: "retq",
+    0x1010: "movl\t%eax, %eax",
+    0x1012: "jmpq\t*0x5000(,%rax,8)",
+    0x1020: "callq\t0x2000 <a>",
+    0x1025: "retq",
+    0x1030: "callq\t0x2200 <c>",
+    0x1035: "retq",
+    ...changes,
+  };
+  const listing = Object.entries(lines).map(([address, text]) => `  ${Number(address).toString(16)}:      \t${text}`);
+  return armsIn(listing.join("\n"), 0x1000, 0x1036, entryAt);
+};
+const known = frequentTagFirst();
+assert.ok(known, "the arms behind a tag that is asked for first");
+assert.deepEqual([known(0x1020), known(0x1030), known(0x1006)], [[0], [1], undefined]);
+for (const changes of [
+  { 0x1008: "nop" },
+  { 0x1025: "jmp\t0x1010 <f+0x10>" },
+  { 0x1002: "decl\t%eax" },
+  { 0x1004: "jmp\t0x1010 <f+0x10>" },
+  { 0x1010: "decl\t%eax" },
+])
+  assert.equal(frequentTagFirst(changes), undefined, `no arms with ${JSON.stringify(changes)}`);
+
 assert.equal(armsIn("  1000:      \tretq", 0x1000, 0x1001, entryAt), undefined);
 
 const conditions = readFileSync(join(import.meta.dir, "../../../lokma/cut/conditions.txt"), "utf8")
