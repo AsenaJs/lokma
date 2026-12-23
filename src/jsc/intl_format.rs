@@ -102,6 +102,55 @@ unsafe extern "C" fn Bun__intlDateParts(
     unsafe { give(&result, out, capacity) }
 }
 
+/// What `formatRange` writes, or with `is_parts` its parts: type, text and source of each, each followed by a NUL.
+///
+/// # Safety
+/// `start` has `start_length` bytes, `end` has `end_length`, and `out` has room for `capacity`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlNumberRange(
+    options: &NumberOptions,
+    start: *const u8,
+    start_length: usize,
+    end: *const u8,
+    end_length: usize,
+    is_parts: bool,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    let (start, end) = unsafe {
+        (
+            slice::from_raw_parts(start, start_length),
+            slice::from_raw_parts(end, end_length),
+        )
+    };
+    let range = bun_intl::number::format_range(options, start, end);
+    let result = if is_parts { range.into_list() } else { range.into_text() };
+    unsafe { give(&result, out, capacity) }
+}
+
+/// What `Bun__intlNumberRange` does, for two instants.
+///
+/// # Safety
+/// `out` has room for `capacity` bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlDateRange(
+    options: &DateOptions,
+    start: f64,
+    end: f64,
+    zone: i64,
+    is_parts: bool,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    let range = with_zone(zone, start, |first| {
+        with_zone(zone, end, |second| {
+            bun_intl::date::date_range(options, (start, first), (end, second))
+        })
+    });
+    let result = if is_parts { range.into_list() } else { range.into_text() };
+    unsafe { give(&result, out, capacity) }
+}
+
 /// The fields that `resolvedOptions` of a date format says.
 #[unsafe(no_mangle)]
 extern "C" fn Bun__intlResolvedDate(options: &DateOptions, out: &mut DateOptions) {

@@ -87,6 +87,7 @@ static int run_tests(const LkTest *tests, size_t count, void *bun_vm)
         }
         lk_scope_close(runtime, mark);
         printf("%s %s\n", failures == before ? "ok  " : "FAIL", tests[i].name);
+        fflush(stdout);
     }
     lk_context_destroy(ctx);
     int64_t left = lk_runtime_destroy(rt);

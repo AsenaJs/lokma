@@ -60,7 +60,7 @@ typedef struct T2Builder {
     uint32_t ic_count, ic_size;
     T2Value *stack;
     int depth;
-    bool failed, uses_arguments;
+    bool failed, uses_arguments, writes_arg;
 } T2Builder;
 
 static FILE *t2_log;
@@ -147,6 +147,13 @@ static bool t2_measure(T2Builder *t)
         if (t2_is_refused(code + at)) {
             js_free_rt(t->ctx->rt, work);
             return false;
+        }
+        switch (op) {
+        case OP_put_arg: case OP_set_arg:
+        case OP_put_arg0: case OP_put_arg1: case OP_put_arg2: case OP_put_arg3:
+        case OP_set_arg0: case OP_set_arg1: case OP_set_arg2: case OP_set_arg3:
+            t->writes_arg = true;
+            break;
         }
         t2_stack_change(code + at, &pops, &pushes);
         depth += pushes - pops;
@@ -857,11 +864,13 @@ static int t2_instruction(T2Builder *t, int at)
         break;
     }
     case OP_in: case OP_instanceof: {
+        int at = t->depth - 2;
+        bool owns_a, owns_b;
         const void *ic = t2_new_ic(t, JS_ATOM_NULL, pc + 1);
-        t2_place(t, t->depth - 1);
-        t2_place(t, t->depth - 2);
-        t2_emit(t, op == OP_in ? OP_WORD(in) : OP_WORD(instanceof), STACK_AT(t->depth), 0, 0, t2_exit_at(t, t->depth), ic);
-        t->depth -= 2;
+        int32_t a = t2_operand(t, at, &owns_a), b = t2_operand(t, at + 1, &owns_b);
+        t->depth = at;
+        t2_emit(t, op == OP_in ? OP_WORD(in) : OP_WORD(instanceof), a, b, STACK_AT(at),
+                t2_exit_at(t, at) | (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0), ic);
         t2_push_placed(t);
         break;
     }
@@ -1057,7 +1066,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
 #endif
     if (!code)
         goto done;
-    *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments };
+    *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= 16 };
     code->entries = js_malloc_rt(rt, sizeof(T2Entry) * (entries + 1));
     if (!code->entries) {
         js_free_rt(rt, code);

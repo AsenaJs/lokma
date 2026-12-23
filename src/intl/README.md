@@ -13,14 +13,15 @@ A language has these, `xx` being `en` or `tr`:
 | `xx-dates.zst` | A pattern for one set of fields. `date.rs` has the order: 864 for era, weekday, year, month, day, then 432 for hour cycle, hour, minute, second, day period, fraction digits |
 | `xx-names.zst` | `type;code`, a tab and the name, as `Intl.DisplayNames` says it |
 | `xx-currencies.zst` | `code;digits;symbol;narrow symbol;name of one;name of others[;plain]` |
-| `xx-words.zst` | A key, a tab and a text: symbols and patterns of numbers, words and patterns of dates, relative times, lists, durations, plural rules as regular expressions, and the letters that are ordered on their own |
+| `xx-words.zst` | A key, a tab and a text: symbols and patterns of numbers, the patterns of units, words and patterns of dates, relative times, lists, durations, plural rules as regular expressions, and the letters that are ordered on their own |
+| `xx-ranges.zst` | How `formatRange` writes two dates or times, for each set of fields and each greatest field that differs. The first line numbers the lines after it, since most repeat. `date.rs` has the order |
 | `xx-zones.zst` | `long;long in summer;short;short in summer` for the zone in the same line of `zones.zst`. English has none |
 
 For all languages: `zone-list.zst`, a zone of `Intl.supportedValuesOf("timeZone")`, and `zones.zst`, `zone;name;summer;long name;summer;short name;summer[;offset]`, sorted without regard to case. "Summer" is what the flag `isdst` of the system's zone file says, or in a line with an offset (in seconds) that the zone has this offset.
 
 ### Another language
 
-One entry of `languages` in `generate.ts` (its tag, plural rules and the letters that it orders), one of `LANGUAGES` in `tables.rs` and one of `intl_options_languages` in `intl_options.h`, then run `generate.ts`. A word that `date.rs` or `number.rs` asks for also stands in `KEYS` of `tables.rs`: a name that is not there does not compile, and a test fails for a table without a line for it. What the entry cannot express, and therefore needs code: a calendar or digits other than Gregorian and Latin, month names that differ between a date and on their own, grouping other than by thousands, a minimum grouping of its own, and a collation that is more than letters that go after or before others.
+One entry of `languages` in `generate.ts` (its tag, plural rules and the letters that it orders), one of `LANGUAGES` in `tables.rs` and one of `intl_options_languages` in `intl_options.h`, then run `generate.ts`. A word that `date.rs` or `number.rs` asks for by a constant name also stands in `KEYS` of `tables.rs`: a name that is not there does not compile, and a test fails for a table without a line for it. What the entry cannot express, and therefore needs code: a calendar or digits other than Gregorian and Latin, month names that differ between a date and on their own, grouping other than by thousands, a minimum grouping of its own, and a collation that is more than letters that go after or before others.
 
 ## Order of letters
 
@@ -31,6 +32,8 @@ One entry of `languages` in `generate.ts` (its tag, plural rules and the letters
 - Every language but English and Turkish is formatted as `en-US`. The standard lets the default language stand in for one that is not there.
 - Of the regions of Turkish only Turkey is there: `tr-CY` is formatted as `tr-TR` and resolved as `tr`.
 - A letter with a mark of a lower combining class between it and the mark that makes it a Turkish one (`o`, a dot below, a diaeresis) is not seen as that letter.
+- `formatRange` of a date format writes a second date before 1582 as its `format` does. The stock `bun` writes it in the Julian calendar there: `5/31/76 BC` where its `format` says `5/29/76 BC`.
+- `formatRange` of rare sets of fields is written otherwise: a weekday and a month without a day; in Turkish a numeric month and year, or a `2-digit` day or month next to a numeric one, before two times of one day, and fractions of a second on two days; seconds or fractions next to an hour without minutes; a day period with fractions and an offset as zone name.
 - `U+FFFF` in a text counts as the mark of `collation.rs`: `c` and `U+FFFF` is equal to `ç` in Turkish.
 - `az` has its case mapping, not its order of letters.
 - `timeZoneName` uses the zone's names of today for all years from 1970 on. ICU has the names that a zone had then: Istanbul before 2016 was `Eastern European Standard Time`.
@@ -43,9 +46,7 @@ One entry of `languages` in `generate.ts` (its tag, plural rules and the letters
 
 ## Not built
 
-These throw a `RangeError`: `style: "unit"`, numbering systems other than `latn`, calendars other than `gregory`, `timeZoneName: "shortGeneric"` and `"longGeneric"`.
-
-`formatRange` and `formatRangeToParts` are not there.
+These throw a `RangeError`: numbering systems other than `latn`, calendars other than `gregory`, `timeZoneName: "shortGeneric"` and `"longGeneric"`.
 
 ## The classes in JavaScript
 
@@ -54,5 +55,4 @@ These throw a `RangeError`: `style: "unit"`, numbering systems other than `latn`
 - Words are found by the rules of UAX #29. ICU has dictionaries for Chinese, Japanese, Thai, Lao, Khmer and Burmese: here an ideograph or a letter of these is a word of its own.
 - `Locale` knows the likely subtags of the most used languages only, and `maximize` of another one throws, as does one without a language. `getCalendars` and `getCollations` list only what there is, `getTimeZones` of a region throws.
 - `DisplayNames` has no names of language variants: `de-1901` is treated as a code without a name.
-- An `Intl.Locale` of another realm (`node:vm`) is not recognized in a list of locales.
 - `DurationFormat` does not read an ISO 8601 text.

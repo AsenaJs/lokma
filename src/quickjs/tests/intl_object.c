@@ -68,6 +68,23 @@ size_t Bun__intlDateParts(const IntlFormatDate *o, double ms, int64_t zone, uint
     return answer_bytes(line, size, out, capacity);
 }
 
+size_t Bun__intlNumberRange(const IntlFormatNumber *o, const uint8_t *start, size_t start_length, const uint8_t *end, size_t end_length, bool is_parts, uint8_t *out, size_t capacity)
+{
+    char line[512];
+    int size = is_parts
+        ? snprintf(line, sizeof(line), "integer%c%.*s%cstartRange%cinteger%c%.*s%cendRange%c", 0, (int)start_length, start, 0, 0, 0, (int)end_length, end, 0, 0)
+        : snprintf(line, sizeof(line), "%.*s..%.*s", (int)start_length, start, (int)end_length, end);
+    return answer_bytes(line, size, out, capacity);
+}
+
+size_t Bun__intlDateRange(const IntlFormatDate *o, double start, double end, int64_t zone, bool is_parts, uint8_t *out, size_t capacity)
+{
+    char line[256];
+    int size = is_parts ? snprintf(line, sizeof(line), "year%c%.0f%cshared%c", 0, start, 0, 0)
+                        : snprintf(line, sizeof(line), "%.0f..%.0f zone=%d", start, end, (int)zone);
+    return answer_bytes(line, size, out, capacity);
+}
+
 void Bun__intlResolvedDate(const IntlFormatDate *options, IntlFormatDate *out)
 {
     *out = *options;
@@ -128,7 +145,7 @@ int32_t lk_builtin_module_id(const char *name, size_t length)
 
 LkValue lk_builtin_module(JSContext *context, uint32_t id)
 {
-    return js("((intl, displayName) => { intl.Named = { of: key => displayName('en', key), in: displayName }; return value => value.isLocale; })");
+    return js("((intl, displayName, brand) => { intl.Named = { of: key => displayName('en', key), in: displayName, brand }; })");
 }
 
 static void makes_the_object(void)
@@ -209,11 +226,30 @@ static void canonicalizes_locales(void)
     CHECK(holds("Intl.NumberFormat.supportedLocalesOf('en', { localeMatcher: 'lookup' }).length === 1 && failure(() => Intl.Collator.supportedLocalesOf('en', { localeMatcher: 'x' })).startsWith('RangeError')"));
 }
 
+static void formats_ranges(void)
+{
+    CHECK(holds("Object.getOwnPropertyNames(Intl.NumberFormat.prototype).join() === 'format,formatRange,formatRangeToParts,formatToParts,resolvedOptions,constructor' && Object.getOwnPropertyNames(Intl.DateTimeFormat.prototype).join() === 'format,formatRange,formatRangeToParts,formatToParts,resolvedOptions,constructor'"));
+    CHECK(holds("var n = new Intl.NumberFormat(), d = new Intl.DateTimeFormat(); [n.formatRange, n.formatRangeToParts, d.formatRange, d.formatRangeToParts].every(f => f.length === 2)"));
+    CHECK(holds("n.formatRange(1, -0) === '1..-0' && n.formatRange(' 0x10 ', 10n ** 20n) === '16..100000000000000000000'"));
+    CHECK(holds("JSON.stringify(n.formatRangeToParts(1, 2)) === '[{\"type\":\"integer\",\"value\":\"1\",\"source\":\"startRange\"},{\"type\":\"integer\",\"value\":\"2\",\"source\":\"endRange\"}]'"));
+    CHECK(holds("[[undefined, 1], [1, undefined]].every(a => failure(() => n.formatRange(...a)) === 'TypeError: start or end is undefined' && failure(() => d.formatRangeToParts(...a)) === 'TypeError: startDate or endDate is undefined')"));
+    CHECK(holds("[[NaN, 1], [1, 'x']].every(a => failure(() => n.formatRange(...a)) === 'RangeError: Passed numbers are out of range')"));
+    CHECK(holds("[[NaN, 1], [1, 9e15]].every(a => failure(() => d.formatRange(...a)) === 'RangeError: Passed date is out of range')"));
+    CHECK(holds("d.formatRange(1.5, new Date(2)).startsWith('1..2 zone=') && d.formatRangeToParts(3, 4)[0].source === 'shared'"));
+    CHECK(holds("var read = []; var one = { valueOf() { read.push(1); return NaN; } }, two = { valueOf() { read.push(2); return 1; } }; failure(() => d.formatRange(one, two)); read.join() === '1,2'"));
+    CHECK(holds("failure(() => Intl.NumberFormat.prototype.formatRange.call({}, 1, 2)) === 'TypeError: Intl.NumberFormat.prototype.formatRange called on value that\\'s not a NumberFormat'"));
+    CHECK(holds("failure(() => Intl.DateTimeFormat.prototype.formatRangeToParts.call(n)) === 'TypeError: Intl.DateTimeFormat.prototype.formatRangeToParts called on value that\\'s not a DateTimeFormat'"));
+    CHECK(holds("failure(() => n.formatRange(Symbol(), 1)).startsWith('TypeError') && failure(() => d.formatRange(1, 2n)).startsWith('TypeError')"));
+    CHECK(holds("var o = new Intl.NumberFormat('en', { style: 'unit', unit: 'mile-per-hour', unitDisplay: 'narrow' }).resolvedOptions(); o.style === 'unit' && o.unit === 'mile-per-hour' && o.unitDisplay === 'narrow' && Object.keys(o).slice(2, 6).join() === 'style,unit,unitDisplay,minimumIntegerDigits'"));
+    CHECK(holds("new Intl.NumberFormat('en', { style: 'unit', unit: 'year' }).resolvedOptions().unit === 'year' && !('unit' in new Intl.NumberFormat('en', { unit: 'year' }).resolvedOptions())"));
+}
+
 static void asks_the_module(void)
 {
     CHECK(holds("Intl.Named.of('region;US') === 'United States' && Intl.Named.of('region;XX') === undefined"));
-    CHECK(holds("Intl.getCanonicalLocales({ isLocale: 'en-gb' }).join() === 'en-GB' && Intl.getCanonicalLocales({ length: 1, 0: 'de' }).join() === 'de'"));
-    CHECK(holds("Intl.getCanonicalLocales(['tr', { isLocale: 'en-gb', toString() { throw new Error('asked'); } }]).join() === 'tr,en-GB'"));
+    CHECK(holds("var made = { toString() { throw new Error('asked'); } }; Intl.Named.brand(made, 'en-gb'); Intl.getCanonicalLocales(made).join() === 'en-GB' && Intl.getCanonicalLocales(['tr', made]).join() === 'tr,en-GB'"));
+    CHECK(holds("Reflect.ownKeys(made).join() === 'toString' && Intl.getCanonicalLocales({ length: 1, 0: 'de' }).join() === 'de'"));
+    CHECK(holds("Intl.getCanonicalLocales(new Proxy(made, { getOwnPropertyDescriptor() { throw new Error('asked'); } })).length === 0"));
 }
 
 static void lists_supported_values(void)
@@ -231,5 +267,6 @@ RUN_TESTS(
     { "works without new", works_without_new },
     { "takes the prototype of the other realm", takes_the_prototype_of_the_other_realm },
     { "canonicalizes locales", canonicalizes_locales },
+    { "formats ranges", formats_ranges },
     { "asks the module", asks_the_module },
     { "lists supported values", lists_supported_values })
