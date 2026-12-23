@@ -176,6 +176,9 @@ typedef struct V8Isolate {
     /// `malloc` and `free` of the C library, which `new` and `delete` of an addon use.
     void *(*allocate)(size_t size);
     void (*deallocate)(void *memory);
+    /// The private symbol under which a buffer that a `v8::BackingStore` keeps is marked, and under which `Detach` leaves
+    /// the buffer that the bytes went to.
+    JSAtom store_key;
     V8Address *slots;
     V8Cell **owners;
     size_t capacity;

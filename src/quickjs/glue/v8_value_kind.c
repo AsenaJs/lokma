@@ -467,13 +467,13 @@ V8_EXPORT V8Local _ZN2v86RegExp3NewENS_5LocalINS_7ContextEEENS1_INS_6StringEEENS
     return v8_local(v8_isolate_of(ctx), result);
 }
 
-/// `v8::RegExp::GetSource() const`.
+/// `v8::RegExp::GetSource() const`: what the property `source` says of the compiled pattern.
 V8_EXPORT V8Local _ZNK2v86RegExp9GetSourceEv(V8Local this)
 {
     V8Isolate *isolate = v8_current();
     JSContext *ctx = v8_realm(isolate);
-    const JSRegExp *pattern = js_get_regexp(ctx, v8_get(this), false);
-    return pattern ? v8_local(isolate, JS_DupValue(ctx, JS_MKPTR(JS_TAG_STRING, pattern->pattern))) : NULL;
+    V8_UNGATED(ctx);
+    return v8_local(isolate, js_regexp_get_source(ctx, v8_get(this)));
 }
 
 /// `v8::RegExp::GetFlags() const`: those of the compiled pattern, whatever the property `flags` says.

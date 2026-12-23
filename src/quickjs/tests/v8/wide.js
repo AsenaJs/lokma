@@ -68,6 +68,7 @@ function wide(addon, printLine) {
   line("row", () => addon.row(Object.prototype));
   line("row without a prototype", () => addon.row(null));
   line("objects", () => addon.objects({ a: 1, 0: "zero", 2: "two", [Symbol("s")]: 1, get b() { return 2; } }));
+  line("frozen by an addon", () => { const input = { a: 1 }; addon.objects(input); return Object.isFrozen(input); });
   line("objects of a class", () => addon.objects(new (class Named { a = 1; })()));
   line("objects without own a", () => addon.objects(Object.create({ a: 1 }, { hidden: { value: 1 } })));
   line("objects that refuse", () => addon.objects(new Proxy({ a: 1 }, { has: thrower(new Error("has trap")) })));
@@ -100,6 +101,15 @@ function wide(addon, printLine) {
   line("scripts that throw", () => addon.scripts("throw new RangeError('from a script')"));
   line("values", () => addon.values({ a: [1, { b: undefined }], c: "\u015f" }));
   line("function with data", () => addon.values(1)[12]());
+  line("trap of a made proxy", () => addon.values(1)[13].named);
+  line("sources", () => [new RegExp(""), new RegExp("a/b\n"), Object.defineProperty(/a/, "source", { value: "zz" })].map(it => addon.source(it)));
+  line("stores of detached buffers", () => {
+    const input = new ArrayBuffer(4, { maxByteLength: 8 });
+    new Uint8Array(input).set([1, 2, 3, 4]);
+    const results = addon.detachWithStores(input);
+    const again = results.pop();
+    return [...results, input.byteLength, input.detached, new Uint8Array(again), again.resizable, again.maxByteLength];
+  });
   line("isolates", () => addon.isolates());
   line("callbacks", () => addon.callbacks({ tag: "t", method(...values) { return [this.tag, ...values].join(); } }));
   line("no words", () => addon.noWords());

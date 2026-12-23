@@ -906,17 +906,65 @@ static const struct {
     .deleter = v8_counted_deleter,
 };
 
-/// `v8::ArrayBuffer::GetBackingStore()`.
+/// Marks a buffer that a store keeps, so that `Detach` moves its bytes on instead of freeing them.
+static void v8_store_mark(const V8Isolate *isolate, JSContext *ctx, JSValueConst buffer)
+{
+    JSProperty *property;
+    if (isolate->store_key != JS_ATOM_NULL && !find_own_property(&property, JS_VALUE_GET_OBJ(buffer), isolate->store_key))
+        napi_hidden_set(ctx, buffer, isolate->store_key, JS_UNDEFINED);
+}
+
+/// The buffer that has the bytes of a store now: the one that it was made of, or the one that `Detach` moved them to. On
+/// the thread of the engine the store then keeps that one, so that buffers do not pile up.
+static JSValueConst v8_store_buffer(const V8Store *store)
+{
+    JSValueConst buffer = store->buffer;
+    const JSArrayBuffer *bytes = napi_array_buffer_of(buffer);
+    const V8Isolate *isolate = bytes && bytes->detached ? v8_if_ready(store->runtime) : NULL;
+    while (isolate && bytes && bytes->detached) {
+        JSValueConst next = napi_hidden_get(buffer, isolate->store_key);
+        if (!JS_IsObject(next))
+            break;
+        buffer = next;
+        bytes = napi_array_buffer_of(buffer);
+    }
+    if (isolate && lk_thread_runtime == store->runtime && JS_VALUE_GET_TAG(buffer) == JS_TAG_OBJECT
+        && JS_VALUE_GET_PTR(buffer) != JS_VALUE_GET_PTR(store->buffer)) {
+        JSValue previous = store->buffer;
+        ((V8Store *)store)->buffer = js_dup(buffer);
+        JS_FreeValueRT(lk_thread_runtime->rt, previous);
+    }
+    return buffer;
+}
+
+/// `v8::ArrayBuffer::GetBackingStore()`. A detached buffer has no bytes, also when those that it had are in a store.
 V8_EXPORT V8SharedStore *_ZN2v811ArrayBuffer15GetBackingStoreEv(V8SharedStore *result, V8Local this)
 {
     V8Counted *counted = malloc(sizeof(*counted));
     if (!counted)
         abort();
+    V8Isolate *isolate = v8_current();
+    JSContext *ctx = v8_realm(isolate);
+    V8_UNGATED(ctx);
+    JSValueConst buffer = v8_get(this);
+    const JSArrayBuffer *bytes = napi_array_buffer_of(buffer);
+    JSValue kept;
+    if (bytes && bytes->detached) {
+        kept = JS_NewArrayBuffer(ctx, NULL, 0, 0, NULL, NULL, false);
+        if (JS_IsException(kept)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            kept = JS_UNDEFINED;
+        }
+        JS_DetachArrayBuffer(ctx, kept);
+    } else {
+        v8_store_mark(isolate, ctx, buffer);
+        kept = js_dup(buffer);
+    }
     *counted = (V8Counted){
         .methods = &v8_counted_methods.destructor,
         .uses = 1,
         .weak_uses = 1,
-        .store = { .runtime = lk_thread_runtime, .buffer = lk_dup(v8_value(*this)) },
+        .store = { .runtime = lk_thread_runtime, .buffer = kept },
     };
     *result = (V8SharedStore){ .store = &counted->store, .counted = counted };
     return result;
@@ -925,7 +973,7 @@ V8_EXPORT V8SharedStore *_ZN2v811ArrayBuffer15GetBackingStoreEv(V8SharedStore *r
 /// `v8::BackingStore::Data() const`.
 V8_EXPORT void *_ZNK2v812BackingStore4DataEv(const V8Store *store)
 {
-    const JSArrayBuffer *buffer = napi_array_buffer_of(store->buffer);
+    const JSArrayBuffer *buffer = napi_array_buffer_of(v8_store_buffer(store));
     return buffer ? buffer->data : NULL;
 }
 

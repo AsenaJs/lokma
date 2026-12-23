@@ -6,6 +6,7 @@
 
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace wide {
 
@@ -377,6 +378,7 @@ void Promises(const FunctionCallbackInfo<Value>& info) {
   resolver->Resolve(context, text(isolate, "done")).FromJust();
   states += std::to_string(promise->State()) + (promise->HasHandler() ? "h" : "-");
   rejected->GetPromise()->MarkAsHandled();
+  states += rejected->GetPromise()->HasHandler() ? "h" : "-";
   rejected->Reject(context, text(isolate, "no")).FromJust();
   states += std::to_string(rejected->GetPromise()->State());
   Local<Value> results[] = {text(isolate, states.c_str()), promise->Then(context, info[0].As<Function>()).ToLocalChecked(), promise->Result(),
@@ -395,6 +397,8 @@ void Scripts(const FunctionCallbackInfo<Value>& info) {
 
 void Values(const FunctionCallbackInfo<Value>& info) {
   ARGUMENTS;
+  Local<Object> handler = Object::New(isolate);
+  Set(handler, "get", Function::New(context, [](const FunctionCallbackInfo<Value>& info) { info.GetReturnValue().Set(info[1]); }).ToLocalChecked());
   Local<Date> date = Date::New(context, 86400000).ToLocalChecked().As<Date>();
   Local<RegExp> pattern = RegExp::New(context, text(isolate, "a+"), static_cast<RegExp::Flags>(RegExp::kGlobal | RegExp::kIgnoreCase)).ToLocalChecked();
   Local<Value> results[] = {
@@ -403,7 +407,7 @@ void Values(const FunctionCallbackInfo<Value>& info) {
       NumberObject::New(isolate, 5), Number::New(isolate, NumberObject::New(isolate, 5).As<NumberObject>()->ValueOf()),
       BooleanObject::New(isolate, true), StringObject::New(isolate, text(isolate, "boxed")), SymbolObject::New(isolate, Symbol::GetIterator(isolate)),
       Function::New(context, [](const FunctionCallbackInfo<Value>& info) { info.GetReturnValue().Set(info.Data()); }, text(isolate, "data"), 3).ToLocalChecked(),
-      Proxy::New(context, Object::New(isolate), Object::New(isolate)).ToLocalChecked(),
+      Proxy::New(context, Object::New(isolate), handler).ToLocalChecked(),
   };
   info.GetReturnValue().Set(Array::New(isolate, results, 14));
 }
@@ -582,6 +586,76 @@ void Decode(const FunctionCallbackInfo<Value>& info) {
   info.GetReturnValue().Set(results);
 }
 
+void Source(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  info.GetReturnValue().Set(info[0].As<RegExp>()->GetSource());
+}
+
+void DetachWithStores(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  static uint8_t memory[4] = {9, 8, 7, 6};
+  static uint8_t nothing[1];
+  static int deleted = 0;
+  auto count = [](void*, size_t, void*) { deleted++; };
+  std::vector<Local<Value>> results;
+  auto number = [&](size_t value) { results.push_back(Integer::New(isolate, static_cast<int>(value))); };
+  auto truth = [&](bool value) { results.push_back(Boolean::New(isolate, value)); };
+  auto bytes = [&](Local<ArrayBuffer> buffer) {
+    std::string copy;
+    for (size_t i = 0; i < buffer->ByteLength(); i++) copy += std::to_string(static_cast<uint8_t*>(buffer->Data())[i]);
+    results.push_back(text(isolate, copy.c_str()));
+  };
+
+  std::shared_ptr<BackingStore> lent = ArrayBuffer::NewBackingStore(memory, sizeof memory, count, nullptr);
+  Local<ArrayBuffer> first = ArrayBuffer::New(isolate, lent);
+  first->Detach(Local<Value>()).FromJust();
+  number(lent->ByteLength());
+  truth(lent->Data() == memory);
+  number(first->ByteLength());
+  truth(first->WasDetached() && first->Data() == nullptr);
+  number(first->GetBackingStore()->ByteLength());
+  truth(first->GetBackingStore()->Data() == nullptr);
+  Local<ArrayBuffer> second = ArrayBuffer::New(isolate, lent);
+  truth(second->WasDetached() || second == first);
+  truth(second->Data() == memory);
+  bytes(second);
+  first->Detach(Local<Value>()).FromJust();
+  second->Detach(Local<Value>()).FromJust();
+  number(lent->ByteLength());
+  truth(second->WasDetached() && second->ByteLength() == 0);
+  bytes(ArrayBuffer::New(isolate, lent));
+
+  Local<ArrayBuffer> own = ArrayBuffer::New(isolate, 3);
+  memset(own->Data(), 5, 3);
+  std::shared_ptr<BackingStore> taken = own->GetBackingStore();
+  void* before = taken->Data();
+  own->Detach(Local<Value>()).FromJust();
+  number(own->ByteLength());
+  number(taken->ByteLength());
+  truth(taken->Data() == before);
+  bytes(ArrayBuffer::New(isolate, taken));
+
+  std::shared_ptr<BackingStore> made = ArrayBuffer::NewBackingStore(isolate, 2);
+  memset(made->Data(), 3, 2);
+  ArrayBuffer::New(isolate, made)->Detach(Local<Value>()).FromJust();
+  number(made->ByteLength());
+  bytes(ArrayBuffer::New(isolate, made));
+
+  std::shared_ptr<BackingStore> empty = ArrayBuffer::NewBackingStore(nothing, 0, count, nullptr);
+  Local<ArrayBuffer> none = ArrayBuffer::New(isolate, empty);
+  none->Detach(Local<Value>()).FromJust();
+  truth(none->WasDetached());
+  truth(empty->Data() == nothing);
+  number(deleted);
+
+  Local<ArrayBuffer> given = info[0].As<ArrayBuffer>();
+  std::shared_ptr<BackingStore> store = given->GetBackingStore();
+  given->Detach(Local<Value>()).FromJust();
+  number(store->ByteLength());
+  results.push_back(ArrayBuffer::New(isolate, store));
+  info.GetReturnValue().Set(Array::New(isolate, results.data(), results.size()));
+}
+
 void CallByName(const FunctionCallbackInfo<Value>& info) {
   ARGUMENTS;
   Local<Object> object = info[0].As<Object>();
@@ -614,6 +688,6 @@ NODE_MODULE_INIT() {
                    {"recorded", Recorded}, {"noWords", NoWords}, {"tooManyWords", TooManyWords}, {"wordsWhileThrown", WordsWhileThrown},
                    {"wordCount", WordCount}, {"flags", Flags}, {"proxyParts", ProxyParts}, {"attributes", Attributes}, {"keys", Keys},
                    {"messageOf", MessageOf}, {"catcherWhileThrown", CatcherWhileThrown}, {"thrownInACatcher", ThrownInACatcher}, {"storeWhileThrown", StoreWhileThrown},
-                   {"tooLargeBuffer", TooLargeBuffer}, {"decode", Decode}, {"callByName", CallByName}};
+                   {"tooLargeBuffer", TooLargeBuffer}, {"decode", Decode}, {"callByName", CallByName}, {"source", Source}, {"detachWithStores", DetachWithStores}};
   for (const auto& function : functions) NODE_SET_METHOD(exports, function.name, function.callback);
 }

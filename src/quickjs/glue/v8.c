@@ -569,6 +569,8 @@ static void v8_isolate_release(JSRuntime *rt, void *opaque)
     JS_FreeValueRT(rt, isolate->api_symbols);
     JS_FreeValueRT(rt, isolate->api_privates);
     isolate->api_symbols = isolate->api_privates = JS_UNDEFINED;
+    JS_FreeAtomRT(rt, isolate->store_key);
+    isolate->store_key = JS_ATOM_NULL;
     v8_cell_release(isolate, v8_cell_of(isolate->roots[V8_ROOT_EMPTY_STRING]));
     NapiEnv__deref(isolate->env);
 }
@@ -623,6 +625,9 @@ static V8Isolate *v8_isolate_ready(JSRuntime *rt, JSContext *ctx)
     init_list_head(&isolate->globals);
     init_list_head(&isolate->gc_callbacks);
     isolate->api_symbols = isolate->api_privates = JS_UNDEFINED;
+    JSValue store_key = JS_NewSymbolInternal(env->ctx, NULL, JS_ATOM_TYPE_PRIVATE);
+    isolate->store_key = JS_ValueToAtom(env->ctx, store_key);
+    JS_FreeValue(env->ctx, store_key);
     v8_reserve(isolate);
     isolate->top = isolate->high_water = isolate->handles.next = isolate->slots;
     isolate->handles.limit = isolate->slots + isolate->capacity;

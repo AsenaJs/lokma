@@ -54,6 +54,7 @@ static V8Lent *v8_lent_new(V8Lent content)
 /// The caller frees it with `operator delete`.
 static V8Store *v8_store_new(const V8Isolate *isolate, JSValue buffer)
 {
+    v8_store_mark(isolate, v8_realm(isolate), buffer);
     V8Store *store = isolate->allocate(sizeof(*store));
     if (!store)
         abort();
@@ -107,15 +108,15 @@ V8_EXPORT void _ZN2v812BackingStoreD1Ev(V8Store *this)
 /// `v8::BackingStore::ByteLength() const`.
 V8_EXPORT size_t _ZNK2v812BackingStore10ByteLengthEv(const V8Store *this)
 {
-    const JSArrayBuffer *buffer = napi_array_buffer_of(this->buffer);
+    const JSArrayBuffer *buffer = napi_array_buffer_of(v8_store_buffer(this));
     return buffer ? buffer->byte_length : 0;
 }
 
-/// `v8::ArrayBuffer::New(v8::Isolate*, std::shared_ptr<v8::BackingStore>)`: the buffer that the store keeps, so two calls
-/// with one store give the same object.
+/// `v8::ArrayBuffer::New(v8::Isolate*, std::shared_ptr<v8::BackingStore>)`: the buffer that has the bytes of the store,
+/// so two calls with one store give the same object while it is not detached.
 V8_EXPORT V8Local _ZN2v811ArrayBuffer3NewEPNS_7IsolateESt10shared_ptrINS_12BackingStoreEE(V8Isolate *isolate, const V8SharedStore *store)
 {
-    return v8_local(isolate, js_dup(store->store->buffer));
+    return v8_local(isolate, js_dup(v8_store_buffer(store->store)));
 }
 
 /// `v8::ArrayBuffer::ByteLength() const`.
@@ -145,10 +146,39 @@ V8_EXPORT bool _ZNK2v811ArrayBuffer12IsDetachableEv(V8Local this)
     return v8_is_class(this, JS_CLASS_ARRAY_BUFFER);
 }
 
+/// Moves the bytes of a buffer that a store keeps to a new one, which takes over the memory and whoever frees it, and
+/// leaves the new one in the old. `transfer` of the engine would not do: it frees the memory of an empty buffer at once,
+/// and copies what is pinned.
+static void v8_store_move(const V8Isolate *isolate, JSContext *ctx, JSValueConst buffer)
+{
+    JSArrayBuffer *from = napi_array_buffer_of(buffer);
+    JSProperty *property;
+    if (!from || from->detached || from->shared || from->immutable
+        || !find_own_property(&property, JS_VALUE_GET_OBJ(buffer), isolate->store_key))
+        return;
+    V8_UNGATED(ctx);
+    uint64_t most = from->max_byte_length;
+    JSValue to = js_array_buffer_constructor3(ctx, JS_UNDEFINED, from->byte_length, array_buffer_is_resizable(from) ? &most : NULL,
+        JS_CLASS_ARRAY_BUFFER, from->data, from->realloc_func, from->opaque, false);
+    if (JS_IsException(to)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return;
+    }
+    if (from->realloc_func == napi_bytes_realloc)
+        JSC__JSObject__markAsUntransferable(lk_peek(to), ctx);
+    from->realloc_func = NULL;
+    from->opaque = NULL;
+    v8_store_mark(isolate, ctx, to);
+    napi_hidden_set(ctx, buffer, isolate->store_key, to);
+}
+
 /// `v8::ArrayBuffer::Detach(v8::Local<v8::Value>)`. A key is for memory of WebAssembly.
 V8_EXPORT V8MaybeBool _ZN2v811ArrayBuffer6DetachENS_5LocalINS_5ValueEEE(V8Local this, V8Local key)
 {
-    JS_DetachArrayBuffer(v8_realm(v8_current()), v8_get(this));
+    const V8Isolate *isolate = v8_current();
+    JSContext *ctx = v8_realm(isolate);
+    v8_store_move(isolate, ctx, v8_get(this));
+    JS_DetachArrayBuffer(ctx, v8_get(this));
     return (V8MaybeBool){ true, true };
 }
 

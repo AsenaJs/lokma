@@ -387,6 +387,62 @@ static void profiles_a_program(void)
     v8_close(isolate, mark);
 }
 
+static void shortens_the_interval_for_a_second_profiler(void)
+{
+    V8Isolate *isolate = v8_current();
+    size_t mark = v8_open(isolate);
+    V8Profiler *slow = _ZN2v811CpuProfiler3NewEPNS_7IsolateENS_22CpuProfilingNamingModeENS_23CpuProfilingLoggingModeE(isolate, 0, 0);
+    V8Profiler *fast = _ZN2v811CpuProfiler3NewEPNS_7IsolateENS_22CpuProfilingNamingModeENS_23CpuProfilingLoggingModeE(isolate, 0, 0);
+    _ZN2v811CpuProfiler19SetSamplingIntervalEi(fast, 100);
+    V8Local first = v8_local(isolate, JS_NewString(ctx, "first"));
+    V8Local second = v8_local(isolate, JS_NewString(ctx, "second"));
+    const ProfilerLog *log = &profiler_state(rt)->logs[PROFILER_V8_LOG];
+    CHECK(_ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEEb(slow, first, true) == V8_PROFILE_STARTED);
+    CHECK(log->interval_ns == 1000000);
+    CHECK(_ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEEb(fast, first, true) == V8_PROFILE_STARTED);
+    CHECK(log->interval_ns == 100000);
+    CHECK(_ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEEb(slow, second, true) == V8_PROFILE_STARTED);
+    CHECK(log->interval_ns == 100000);
+    _ZN2v811CpuProfiler7DisposeEv(fast);
+    _ZN2v811CpuProfiler7DisposeEv(slow);
+    CHECK(!lk_sampler);
+    v8_close(isolate, mark);
+}
+
+static void count_deletion(void *data, size_t length, void *count)
+{
+    ++*(int *)count;
+}
+
+/// The store keeps the bytes of the addon when the buffer is detached, and they are given back once, when the last store
+/// and buffer are gone.
+static void keeps_the_bytes_of_a_detached_store(void)
+{
+    V8Isolate *isolate = v8_current();
+    size_t scope = lk_scope_open(runtime);
+    size_t mark = v8_open(isolate);
+    static uint8_t memory[4];
+    int deleted = 0;
+    V8SharedStore shared = { 0 };
+    _ZN2v811ArrayBuffer15NewBackingStoreEPvmPFvS1_mS1_ES1_(&shared.store, memory, sizeof(memory), count_deletion, &deleted);
+    int before = untransferable;
+    for (int i = 0; i < 3; i++) {
+        V8Local buffer = _ZN2v811ArrayBuffer3NewEPNS_7IsolateESt10shared_ptrINS_12BackingStoreEE(isolate, &shared);
+        _ZN2v811ArrayBuffer6DetachENS_5LocalINS_5ValueEEE(buffer, NULL);
+        CHECK(_ZNK2v812BackingStore4DataEv(shared.store) == memory);
+        CHECK(_ZNK2v812BackingStore10ByteLengthEv(shared.store) == sizeof(memory));
+    }
+    CHECK(untransferable == before + 3);
+    v8_close(isolate, mark);
+    lk_scope_close(runtime, scope);
+    collect_and_finalize();
+    CHECK(deleted == 0);
+    _ZN2v812BackingStoreD1Ev(shared.store);
+    isolate->deallocate(shared.store);
+    collect_and_finalize();
+    CHECK(deleted == 1);
+}
+
 static void run_wide(void)
 {
     evaluate("globalThis.rest = wide(load(widePath), printLine)", "prelude.js");
@@ -664,5 +720,7 @@ RUN_TESTS(
     { "tells of external strings", tells_of_external_strings },
     { "runs an interrupt from the event loop", runs_an_interrupt_from_the_event_loop },
     { "profiles a program", profiles_a_program },
+    { "shortens the interval for a second profiler", shortens_the_interval_for_a_second_profiler },
+    { "keeps the bytes of a detached store", keeps_the_bytes_of_a_detached_store },
     { "gives many slots back", gives_many_slots_back },
     { "runs the hooks at the end", runs_the_hooks_at_the_end })

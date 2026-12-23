@@ -277,8 +277,10 @@ V8_EXPORT V8ProfilingResult _ZN2v811CpuProfiler5StartENS_5LocalINS_6StringEEENS_
         return (V8ProfilingResult){ this->sessions[running].id, V8_PROFILE_RUNS_ALREADY };
     }
     this->sessions = profiler_grow(this->sessions, &this->capacity, this->count + 1, sizeof(*this->sessions));
-    if (this->isolate->running_profiles++ == 0)
-        profiler_log_start(this->isolate->runtime->rt, PROFILER_V8_LOG, this->interval_us);
+    JSRuntime *rt = this->isolate->runtime->rt;
+    if (this->isolate->running_profiles++ == 0
+        || (uint64_t)this->interval_us * 1000 < profiler_state(rt)->logs[PROFILER_V8_LOG].interval_ns)
+        profiler_log_start(rt, PROFILER_V8_LOG, this->interval_us);
     this->sessions[this->count++] = (V8Session){ ++this->last_id, name, js__hrtime_ns(), records_samples, most_samples };
     return (V8ProfilingResult){ this->last_id, V8_PROFILE_STARTED };
 }
