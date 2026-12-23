@@ -24746,6 +24746,8 @@ typedef struct BlockEnv {
     int drop_count; /* number of stack elements to drop */
     int label_finally; /* -1 if none */
     int scope_level;
+    /// The scope to which a `continue` closes. Outside of `scope_level` for a loop whose own variables are new in each turn.
+    int cont_scope_level;
     uint8_t has_iterator : 1;
     uint8_t is_async_iterator : 1;
     uint8_t is_regular_stmt : 1; // i.e. not a loop statement
@@ -32669,6 +32671,7 @@ static void push_break_entry(JSFunctionDef *fd, BlockEnv *be,
     be->drop_count = drop_count;
     be->label_finally = -1;
     be->scope_level = fd->scope_level;
+    be->cont_scope_level = fd->scope_level;
     be->has_iterator = false;
     be->is_async_iterator = false;
     be->is_regular_stmt = false;
@@ -32778,7 +32781,7 @@ static __exception int emit_break(JSParseState *s, JSAtom name, int is_cont)
         if (is_cont &&
             top->label_cont != -1 &&
             (name == JS_ATOM_NULL || top->label_name == name)) {
-            /* continue stays inside the same block */
+            close_scopes(s, scope_level, top->cont_scope_level);
             emit_goto(s, OP_goto, top->label_cont);
             return 0;
         }
@@ -33971,6 +33974,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
 
             push_break_entry(s->cur_func, &break_entry,
                              label_name, label_break, label_cont, 0);
+            break_entry.cont_scope_level = block_scope_level;
             if (s->cur_func->scopes[for_scope_level].has_using) {
                 break_entry.has_using = true;
                 break_entry.using_scope_level = for_scope_level;
@@ -34017,7 +34021,6 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             js_count_end(s, body, s->last_ptr);
 
             /* close the closures before the next iteration */
-            /* XXX: check continue case */
             close_scopes(s, s->cur_func->scope_level, block_scope_level);
 
             if (label_test != label_body && label_cont != label_test) {
