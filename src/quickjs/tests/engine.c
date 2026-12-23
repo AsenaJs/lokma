@@ -232,6 +232,45 @@ static void a_computed_key_is_converted_before_its_value(void)
     CHECK(holds("({ [1]: 'a', ['b' + 1]: 'b', [Symbol.iterator]: 'c' })[Symbol.iterator] === 'c' && ({ ['f']: () => 1 }).f.name === 'f'"));
 }
 
+static int completion_of(const char *text)
+{
+    JSValue module = JS_Eval(ctx, text, strlen(text), "print", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPLETION | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(module))
+        return -2;
+    JSModuleDef *definition = JS_VALUE_GET_PTR(module);
+    JS_FreeValue(ctx, JS_EvalFunction(ctx, module));
+    jobs();
+    int number = -3;
+    if (!JS_IsUndefined(definition->completion) && JS_ToInt32(ctx, &number, definition->completion))
+        number = -4;
+    return number;
+}
+
+static void a_default_export_is_the_completion_value(void)
+{
+    CHECK(completion_of("export default 7") == 7);
+    CHECK(completion_of("5; export default 7") == 5);
+    CHECK(completion_of("export default 7; 5") == 5);
+    CHECK(completion_of("5; export default \"s\"") == 5);
+    CHECK(completion_of("1; export default (2, 3)") == 3);
+    CHECK(completion_of("5; export default -1") == -1);
+    CHECK(completion_of("5; export default function () {}") == 5);
+    CHECK(completion_of("export default 7; var x = 2") == 7);
+}
+
+static void promise_has_the_members_of_bun(void)
+{
+    CHECK(holds("Reflect.ownKeys(Promise).filter(key => typeof key === 'string').join() === "
+        "'length,name,resolve,reject,race,all,allSettled,any,withResolvers,prototype,try'"));
+    js("var seen = [], given = [];"
+       "function Made(run) { run(value => { seen.push(JSON.stringify(value)) }, () => {}) }"
+       "Made.resolve = () => ({ then(a, b) { given.push([a, b]) } });"
+       "Promise.allSettled.call(Made, [1, 2]); given[0][0](1); given[0][1](2); given[0][0](3)");
+    CHECK(holds("seen.length === 0"));
+    CHECK(holds("given[1][1](9) === undefined && seen.join() === "
+        "'[{\"status\":\"fulfilled\",\"value\":1},{\"status\":\"rejected\",\"reason\":9}]'"));
+}
+
 static void prototypes_have_the_member_order_of_bun(void)
 {
     js("globalThis.names = object => Reflect.ownKeys(object).filter(key => typeof key === 'string' && key !== 'constructor').join()");
@@ -489,6 +528,8 @@ RUN_TESTS({ "prepare", prepare },
     { "powers have the digits of Bun", powers_have_the_digits_of_bun },
     { "errors have the positions of Bun", errors_have_the_positions_of_bun },
     { "a computed key is converted before its value", a_computed_key_is_converted_before_its_value },
+    { "a default export is the completion value", a_default_export_is_the_completion_value },
+    { "Promise has the members of Bun", promise_has_the_members_of_bun },
     { "prototypes have the member order of Bun", prototypes_have_the_member_order_of_bun },
     { "a look ahead leaves no error behind", a_look_ahead_leaves_no_error_behind },
     { "an instance has a field named prototype", an_instance_has_a_field_named_prototype },

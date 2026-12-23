@@ -1,0 +1,28 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -24030,6 +24030,7 @@
+     const uint8_t *col_ptr;
+     int col_surplus;
+     const uint8_t *new_ptr;
++    const uint8_t *assign_ptr;
+     JSSourceLoc binary_loc;
+ 
+     /* current function code */
+@@ -30081,7 +30082,8 @@
+     case '[':
+         {
+             int skip_bits;
+-            if (js_parse_skip_parens_token(s, &skip_bits, false) == '=') {
++            if (s->token.ptr == s->assign_ptr &&
++                js_parse_skip_parens_token(s, &skip_bits, false) == '=') {
+                 if (js_parse_destructuring_element(s, 0, false, false, skip_bits & SKIP_HAS_ELLIPSIS, true, false) < 0)
+                     return -1;
+             } else {
+@@ -31170,6 +31172,7 @@
+     JSAtom name;
+     const uint8_t *start_ptr = s->token.ptr;
+ 
++    s->assign_ptr = start_ptr;
+     if (s->token.val == TOK_YIELD) {
+         bool is_star = false, is_async;
+         JSSourceLoc loc;
