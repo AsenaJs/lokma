@@ -15432,6 +15432,23 @@ typedef enum JSToNumberHintEnum {
     TON_FLAG_NUMERIC,
 } JSToNumberHintEnum;
 
+/// The number that a text of one to nine decimal digits stands for.
+static bool js_short_integer(JSString *p, JSValue *result)
+{
+    uint32_t len = p->len, number = 0;
+
+    if (len == 0 || len > 9 || p->is_wide_char)
+        return false;
+    const uint8_t *digits = str8(p);
+    for (uint32_t i = 0; i < len; i++) {
+        if (!is_digit(digits[i]))
+            return false;
+        number = number * 10 + (digits[i] - '0');
+    }
+    *result = js_int32(number);
+    return true;
+}
+
 static JSValue JS_ToNumberHintFree(JSContext *ctx, JSValue val,
                                    JSToNumberHintEnum flag)
 {
@@ -15473,6 +15490,10 @@ static JSValue JS_ToNumberHintFree(JSContext *ctx, JSValue val,
             const char *p;
             size_t len;
 
+            if (tag == JS_TAG_STRING && js_short_integer(JS_VALUE_GET_STRING(val), &ret)) {
+                JS_FreeValue(ctx, val);
+                break;
+            }
             str = JS_ToCStringLen(ctx, &len, val);
             JS_FreeValue(ctx, val);
             if (!str)
@@ -49003,6 +49024,14 @@ static JSValue js_array_join(JSContext *ctx, JSValueConst this_val,
     int64_t i, n;
     int c;
 
+    if (!toLocaleString && JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT
+        && (argc < 1 || JS_IsUndefined(argv[0]) || JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING)) {
+        JSObject *array = JS_VALUE_GET_OBJ(this_val);
+        if (array->class_id == JS_CLASS_ARRAY && array->fast_array && array->u.array.count == 1
+            && JS_VALUE_GET_TAG(array->prop[0].u.value) == JS_TAG_INT && JS_VALUE_GET_INT(array->prop[0].u.value) == 1
+            && JS_VALUE_GET_TAG(array->u.array.u.values[0]) == JS_TAG_STRING)
+            return js_dup(array->u.array.u.values[0]);
+    }
     obj = JS_ToObject(ctx, this_val);
     if (js_get_length64(ctx, &n, obj))
         goto exception;
@@ -52223,6 +52252,8 @@ static int string_indexof(JSString *p1, JSString *p2, int from)
     int c, i, j, len1 = p1->len, len2 = p2->len;
     if (len2 == 0)
         return from;
+    if (len2 == 1)
+        return string_indexof_char(p1, string_get(p2, 0), from);
     for (i = from, c = string_get(p2, 0); i + len2 <= len1; i = j + 1) {
         j = string_indexof_char(p1, c, i);
         if (j < 0 || j + len2 > len1)
@@ -52320,6 +52351,17 @@ static JSValue js_string_toWellFormed(JSContext *ctx, JSValueConst this_val,
     return ret;
 }
 
+/// Two texts without a rope. Turning them into texts gives them back and runs nothing, and the caller holds both of them.
+static inline bool js_are_flat(JSValueConst a, JSValueConst b)
+{
+    return JS_VALUE_GET_TAG(a) == JS_TAG_STRING && JS_VALUE_GET_TAG(b) == JS_TAG_STRING;
+}
+
+static inline int js_place_in(int place, int len)
+{
+    return place < 0 ? 0 : min_int(place, len);
+}
+
 static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
                                  int argc, JSValueConst *argv, int lastIndexOf)
 {
@@ -52328,6 +52370,11 @@ static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
     JSString *p;
     JSString *p1;
 
+    if (!lastIndexOf && js_are_flat(this_val, argv[0]) && (argc < 2 || JS_VALUE_GET_TAG(argv[1]) == JS_TAG_INT)) {
+        p = JS_VALUE_GET_STRING(this_val);
+        pos = argc < 2 ? 0 : js_place_in(JS_VALUE_GET_INT(argv[1]), p->len);
+        return js_int32(string_indexof(p, JS_VALUE_GET_STRING(argv[0]), pos));
+    }
     str = JS_ToStringCheckObject(ctx, this_val);
     if (JS_IsException(str))
         return str;
@@ -52399,6 +52446,14 @@ static JSValue js_string_includes(JSContext *ctx, JSValueConst this_val,
     JSString *p;
     JSString *p1;
 
+    if (magic < 2 && js_are_flat(this_val, argv[0]) && (argc < 2 || JS_VALUE_GET_TAG(argv[1]) == JS_TAG_INT)) {
+        p = JS_VALUE_GET_STRING(this_val);
+        p1 = JS_VALUE_GET_STRING(argv[0]);
+        pos = argc < 2 ? 0 : js_place_in(JS_VALUE_GET_INT(argv[1]), p->len);
+        if (magic == 0)
+            return js_bool(string_indexof(p, p1, pos) >= 0);
+        return js_bool(p1->len <= p->len - pos && !string_cmp(p, p1, pos, 0, p1->len));
+    }
     str = JS_ToStringCheckObject(ctx, this_val);
     if (JS_IsException(str))
         return str;
@@ -52921,6 +52976,16 @@ static JSValue js_string_slice(JSContext *ctx, JSValueConst this_val,
     int len, start, end;
     JSString *p;
 
+    if (JS_VALUE_GET_TAG(this_val) == JS_TAG_STRING && JS_VALUE_GET_TAG(argv[0]) == JS_TAG_INT
+        && (JS_VALUE_GET_TAG(argv[1]) == JS_TAG_INT || JS_IsUndefined(argv[1]))) {
+        p = JS_VALUE_GET_STRING(this_val);
+        len = p->len;
+        start = JS_VALUE_GET_INT(argv[0]);
+        end = JS_IsUndefined(argv[1]) ? len : JS_VALUE_GET_INT(argv[1]);
+        start = js_place_in(start < 0 ? start + len : start, len);
+        end = js_place_in(end < 0 ? end + len : end, len);
+        return js_sub_string(ctx, p, start, max_int(end, start));
+    }
     str = JS_ToStringCheckObject(ctx, this_val);
     if (JS_IsException(str))
         return str;

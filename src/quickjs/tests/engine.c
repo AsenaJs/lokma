@@ -855,6 +855,35 @@ static void replace_knows_the_realm_of_a_function(void)
     lk_context_destroy(other);
 }
 
+/// The short ways for flat texts against the long ones, which a wrapped text and wrapped arguments take.
+static void flat_texts_are_searched_as_all_others(void)
+{
+    js("globalThis.same = (text, name, ...args) => { const long = args.map(a => typeof a === 'number' || typeof a === 'string' ? { [Symbol.toPrimitive]: () => a } : a);"
+       " const a = text[name](...args), b = String.prototype[name].apply(new String(text), long); if (Object.is(a, b)) return true; throw new Error([text, name, args, a, b].join('|')) };"
+       "globalThis.places = [0, 1, 3, 4, 5, 12, 13, 99, -1, -5, -13, -99, 2147483647, -2147483648, 2.7, NaN, Infinity, -Infinity, '4', undefined, null, -0]; undefined");
+    CHECK(holds("['name=a&page=3', 'name=\\u015f&page=3', '', '&'].every(t => places.every(p => ['&', '=', '', 'page', '3', 'x', '\\u015f', 'name=a&page=3 '].every(w =>"
+                " ['indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith'].every(f => same(t, f, w, p) && same(t, f, w))) && same(t, 'slice', p) && places.every(q => same(t, 'slice', p, q))))"));
+    CHECK(holds("'undefined'.indexOf() === 0 && 'undefined'.includes() && 'undefined'.slice() === 'undefined' && String.prototype.slice.call(12345, 1, 3) === '23'"));
+    CHECK(holds("(() => { try { 'a'.startsWith(/a/) } catch (error) { return error.name === 'TypeError' } })() && (() => { try { ''.indexOf.call(null, 'a') } catch (error) { return error.name === 'TypeError' } })()"));
+    CHECK(holds("(() => { let rope = 'x'.repeat(9000); rope += 'needle' + rope; return rope.indexOf('needle') === 9000 && rope.slice(9000, 9006) === 'needle' && rope.slice(1000, 15000).indexOf('needle', 10) === 8000 })()"));
+    js("delete globalThis.same; delete globalThis.places");
+}
+
+static void one_text_is_joined_to_itself(void)
+{
+    CHECK(holds("['a'].join() === 'a' && ['a'].join('-') === 'a' && ['a'].join(undefined) === 'a' && [['b']].join() === 'b' && [null].join() === '' && [,].join() === '' && [].join('x') === '' && ['a', 'b'].join('') === 'ab'"));
+    CHECK(holds("(() => { const long = ['a']; long.length = 3; return long.join('+') === 'a++' })() && (() => { const kept = ['a']; let s = kept.join(); s += 'b'; return kept[0] === 'a' && s === 'ab' })()"));
+    CHECK(holds("(() => { let seen = 0; ['a'].join({ toString() { seen++; return '' } }); return seen === 1 })() && (() => { try { ['a'].join(Symbol()) } catch (error) { return error.name === 'TypeError' } })()"));
+    CHECK(holds("(() => { const own = ['a']; Object.defineProperty(own, 0, { get: () => 'g' }); return own.join() === 'g' })() && Array.prototype.join.call({ 0: 'o', length: 1 }) === 'o' && ['a'].toLocaleString() === 'a'"));
+}
+
+static void a_few_digits_are_a_number(void)
+{
+    CHECK(holds("[['0', 0], ['7', 7], ['007', 7], ['25', 25], ['999999999', 999999999], ['1234567890', 1234567890], ['', 0], [' 5', 5], ['5 ', 5], ['-5', -5], ['+5', 5], ['-0', -0], ['1e3', 1000], ['0x10', 16], ['1.5', 1.5],"
+                " ['1_0', NaN], ['5n', NaN], ['\\u0663', NaN], ['a', NaN], ['12a', NaN], ['\\u20ac', NaN]].every(([text, number]) => Object.is(Number(text), number) && Object.is(+text, number) && Object.is(text * 1, number * 1))"));
+    CHECK(holds("(() => { let rope = '1'.repeat(9000); rope += '2'; return Number(rope) === Infinity && Number('12345'.slice(1, 3)) === 23 })()"));
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -893,4 +922,7 @@ RUN_TESTS({ "prepare", prepare },
     { "replace leaves out only what nobody sees", replace_leaves_out_only_what_nobody_sees },
     { "replace runs an expression once", replace_runs_an_expression_once },
     { "replace can be stopped between matches", replace_can_be_stopped_between_matches },
-    { "replace knows the realm of a function", replace_knows_the_realm_of_a_function })
+    { "replace knows the realm of a function", replace_knows_the_realm_of_a_function },
+    { "flat texts are searched as all others", flat_texts_are_searched_as_all_others },
+    { "one text is joined to itself", one_text_is_joined_to_itself },
+    { "a few digits are a number", a_few_digits_are_a_number })
