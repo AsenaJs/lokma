@@ -1394,8 +1394,6 @@ static bool module_mock_restore_exports(JSContext *ctx, LkInstance *instance)
     return !JS_HasException(ctx);
 }
 
-/// Ends a mock: what it has patched gets its own exports back, a module that was loaded as the mock is forgotten, and so
-/// is what imports either.
 /// Brings back what `module_mock_leave` took, unless it is linked to a module that is gone meanwhile. True if it did.
 static bool module_mock_rejoin(JSContext *ctx, LkInstance *instance)
 {
@@ -1406,6 +1404,8 @@ static bool module_mock_rejoin(JSContext *ctx, LkInstance *instance)
     return true;
 }
 
+/// Ends a mock: what it has patched gets its own exports back, a module that was loaded as the mock is forgotten, and so
+/// is what imports either.
 static bool module_mock_end(JSContext *ctx, LkInstance *instance)
 {
     JSValueConst specifier = instance->slots[MODULE_MOCK_SPECIFIER];
@@ -1628,6 +1628,22 @@ static bool module_mock_take_actual(JSContext *ctx, JSValueConst specifier)
     return was_noted;
 }
 
+static bool module_mock_is_of_package(JSContext *ctx, JSValueConst specifier)
+{
+    LkStringView view;
+    return lk_view(ctx, specifier, &view) && module_mock_contains(&view, "/node_modules/");
+}
+
+/// Whether a mock first ends the one that it replaces, so that it finds what that one has set aside: `vi.doMock()`, and
+/// `vi.mock()` of a package. Any other lets go of it, and the module is loaded again when the mock ends.
+static bool module_mock_takes_over(JSContext *ctx, const LkInstance *instance, LkInstance *previous)
+{
+    if (!previous || !module_mock_of(previous)->has_left)
+        return false;
+    ModuleMockFunction function = module_mock_of(instance)->function;
+    return function == MODULE_MOCK_VI_DO || (function == MODULE_MOCK_VI && module_mock_is_of_package(ctx, instance->slots[MODULE_MOCK_SPECIFIER]));
+}
+
 /// What a mock does with a loaded module: it patches it, sets it aside until the mock ends, or evicts it with what
 /// imports it. As in Bun, only a mock of `vi` in a test file does one of the last two, and only for what a preload has
 /// loaded, for what has to stay the original, and with `vi.doMock()`. A module that an ES module has yet to run with is
@@ -1647,9 +1663,7 @@ static ModuleMockPlan module_mock_plan(JSContext *ctx, LkInstance *instance, boo
         || !module_mock_has_loaded(ctx, specifier))
         return MODULE_MOCK_PATCHES;
     uint32_t loaded_by = lk_module_loaded_by(ctx, specifier);
-    LkStringView view;
-    bool stays_original = was_actual || (lk_view(ctx, specifier, &view) && module_mock_contains(&view, "/node_modules/"))
-        || (is_do && loaded_by == lk_module_test_file(ctx));
+    bool stays_original = was_actual || module_mock_is_of_package(ctx, specifier) || (is_do && loaded_by == lk_module_test_file(ctx));
     if (loaded_by && !stays_original && !is_do)
         return MODULE_MOCK_PATCHES;
     LkValue caller = module_mock_caller(ctx);
@@ -1683,8 +1697,8 @@ static LkValue module_mock_install(JSContext *ctx, LkInstance *instance)
 {
     ModuleMock *mock = module_mock_of(instance);
     JSValueConst specifier = instance->slots[MODULE_MOCK_SPECIFIER];
-    LkInstance *aside = module_mock_registered(ctx, specifier);
-    if (aside && module_mock_of(aside)->has_left && !module_mock_end(ctx, aside))
+    LkInstance *replaced = module_mock_registered(ctx, specifier);
+    if (module_mock_takes_over(ctx, instance, replaced) && !module_mock_end(ctx, replaced))
         return LK_EMPTY;
     bool was_actual = module_mock_take_actual(ctx, specifier);
     ModuleMockPlan plan = module_mock_plan(ctx, instance, was_actual);

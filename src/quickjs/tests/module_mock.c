@@ -887,6 +887,33 @@ static void vi_mock_sets_aside_a_package_and_what_import_actual_loaded(void)
     end();
 }
 
+static void a_mock_over_one_that_has_set_a_module_aside(void)
+{
+    static const struct {
+        const char *path, *first, *second, *expected;
+    } cases[] = {
+        { "./leaf.js", "vi.doMock", "mockModule", "leaf,two,leaf,leaf,false" },
+        { "./leaf.js", "vi.doMock", "vi.mock", "leaf,two,leaf,leaf,false" },
+        { "./leaf.js", "vi.doMock", "vi.doMock", "leaf,two,leaf,leaf,true" },
+        { "./node_modules/lib.js", "vi.mock", "vi.mock", "leaf,two,leaf,leaf,true" },
+        { "./node_modules/lib.js", "vi.mock", "mockModule", "leaf,two,leaf,leaf,false" },
+    };
+    for (size_t i = 0; i < countof(cases); i++) {
+        size_t round = lk_scope_open(lk_runtime(ctx));
+        begin();
+        file("/app/node_modules/lib.js", ESM, "export const name = 'leaf'");
+        JSMock__didBeginTestFile(ctx);
+        char source[1024];
+        snprintf(source, sizeof(source), "const real = await import('%s'); %s('%s', () => ({ name: 'one' })); %s('%s', () => ({ name: 'two' })); const during = [real.name, (await import('%s')).name]; vi.doUnmock('%s'); const again = await import('%s'); globalThis.inner = [...during, real.name, again.name, again === real].join()",
+            cases[i].path, cases[i].first, cases[i].path, cases[i].second, cases[i].path, cases[i].path, cases[i].path, cases[i].path);
+        CHECK(run(source));
+        give("expected", lk_own(ctx, JS_NewString(ctx, cases[i].expected)));
+        CHECK(holds("inner === expected"));
+        end();
+        lk_scope_close(lk_runtime(ctx), round);
+    }
+}
+
 static void a_namespace_of_a_builtin_that_nobody_has_read(void)
 {
     begin();
@@ -1461,6 +1488,7 @@ RUN_TESTS(
     { "a circle is reported", a_circle_is_reported },
     { "a replaced mock lists what the new one has", a_replaced_mock_lists_what_the_new_one_has },
     { "a package that got the original stays", a_package_that_got_the_original_stays },
+    { "a mock over one that has set a module aside", a_mock_over_one_that_has_set_a_module_aside },
     { "a doMock of a preload comes back", a_do_mock_of_a_preload_comes_back },
     { "a second doMock gives the original back", a_second_do_mock_gives_the_original_back },
     { "a proxy whose trap throws as the result", a_proxy_whose_trap_throws_as_the_result },
