@@ -125,12 +125,18 @@ static no_inline int t2_binary_slow(JSContext *ctx, JSStackFrame *sf, JSValue *f
     return 0;
 }
 
+/// A test counts here which way a call took, and how often `===` was left to C.
+#ifndef T2_TAKES
+#define T2_TAKES(way)
+#endif
+
 static no_inline int t2_compare_slow(JSContext *ctx, JSStackFrame *sf, JSValue *fp, int32_t a, int32_t b, uint32_t x, const uint8_t *pc, int opcode)
 {
     JSValue pair[2], left = AT(a), right = x & T2_X_NUMBER_B ? js_int32(b) : AT(b);
     int result;
 
     if (opcode == OP_strict_eq) {
+        T2_TAKES(COMPARED);
         if (T2_TAG(left) == T2_TAG(right) && T2_TAG(left) == JS_TAG_OBJECT)
             result = JS_VALUE_GET_PTR(left) == JS_VALUE_GET_PTR(right);
         else
@@ -1047,11 +1053,6 @@ _Static_assert(sizeof(JSValue) == sizeof(T2Pair) && offsetof(JSValue, tag) == 8 
         && offsetof(JSStackFrame, is_constructor) - offsetof(JSStackFrame, var_ref_count) == offsetof(T2FrameHead, is_constructor)
         && offsetof(JSStackFrame, cur_sp) - offsetof(JSStackFrame, var_ref_count) == sizeof(T2FrameHead), "a frame lies as T2FrameHead says");
 
-/// A test counts here which way a call took.
-#ifndef T2_TAKES
-#define T2_TAKES(way)
-#endif
-
 /// The ways into a function from machine code. On the stack of `caller` lie the object, if it is a method, the function and `argc`
 /// arguments. All of them are used up, and the result takes the place of the first. While the code of a frame runs, this frame is
 /// `current_stack_frame`: every function of the engine puts back what it finds.
@@ -1278,7 +1279,7 @@ static no_inline int t2_enter_answer(JSContext *ctx, JSStackFrame *caller, JSVal
         if (argc != 2 || !T2_ANSWERS(this_obj, T2_HAS_OWN) || T2_TAG(value) != JS_TAG_OBJECT || p->is_exotic || !t2_can_be_name(argv[1]))
             break;
         name = js_get_atom_index(rt, (JSAtomStruct *)JS_VALUE_GET_PTR(argv[1]));
-        if (t2_find_shared(ctx, p, name, JS_VALUE_GET_PTR(argv[1]), &way, true)) {
+        if (rt->atom_array[name]->len <= T2_LONGEST_NAME && t2_find_shared(ctx, p, name, JS_VALUE_GET_PTR(argv[1]), &way, true)) {
             ret = js_bool(!way.holder);
         } else {
             JSShapeProperty *prs = find_own_property1(p, name);

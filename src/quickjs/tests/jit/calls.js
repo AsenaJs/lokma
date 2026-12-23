@@ -103,6 +103,8 @@ Base.z = 1; delete Base.y; Derived.y = 2; Object.setPrototypeOf(Derived, null);
 check("own statics after changes", ["x", "y", "m", "z", kind].map(k => +own(Base, k) + "" + +own(Derived, k)).join(), "10,01,10,10,10");
 const grows = []; for (let i = 0; i < 60; i++) { own(grows, "0"); own(grows, "length"); } grows.push(1);
 check("an array that grows", [own(grows, "0"), own(grows, "length"), own([, 1], "0"), own(new String("abc"), "1")].join(), "true,true,false,true");
+const longName = "n".repeat(200), holdsLong = { [longName]: 1 }, below = Object.create(holdsLong), getsLong = { get [longName]() { return 1; } };
+check("a long name", [often(own, holdsLong, longName), often(own, below, longName), often(own, {}, longName), often(own, getsLong, longName)].join(), "true,false,false,true");
 const moved = { a: 1 }, seenFirst = often(proto, moved) === Object.prototype; Object.setPrototypeOf(moved, Base);
 check("prototype that has just changed", [seenFirst, proto(moved) === Base, own(moved, "a"), own(moved, "m")].join(), "true,true,true,false");
 Object.setPrototypeOf(moved, { a: 2 }); delete moved.a;

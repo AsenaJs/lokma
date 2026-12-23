@@ -1,5 +1,5 @@
 #ifdef LOKMA_JIT
-enum { SMALL, LARGE, ENGINE, OTHER, ANSWER, SPREAD, WAYS };
+enum { SMALL, LARGE, ENGINE, OTHER, ANSWER, SPREAD, COMPARED, WAYS };
 static unsigned taken[WAYS];
 #define T2_TAKES(way) (taken[way]++, note_stack())
 
@@ -159,7 +159,12 @@ static void each_call_takes_its_way(void)
         "const o = {}, once = n => Object.getPrototypeOf(o)",
         "const o = { a: 1 }, once = n => { if (!Object.prototype.hasOwnProperty.call(o, 'a')) throw 1; }",
         "const o = { a: 1 }, k = Symbol(), once = n => { if (Object.prototype.hasOwnProperty.call(o, k)) throw 1; }",
-        "const names = ['one', 'two', {}, Symbol()], once = n => { if (names[n % 4] === names[(n + 1) % 4]) throw 1; }",
+        "const names = ['one', 'two'], once = n => { if (names[n % 2] === names[(n + 1) % 2]) throw 1; }",
+        "const names = ['one', 'two'], once = n => { if (names[n % 2] !== names[n % 2]) throw 1; }",
+        "const list = [{}, []], once = n => { if (list[n % 2] === list[(n + 1) % 2]) throw 1; }",
+        "const marks = [Symbol(), Symbol()], once = n => { if (marks[n % 2] === marks[(n + 1) % 2]) throw 1; }",
+        "const none = [undefined, null], one = [{}], once = n => { if (none[n % 2] === one[0]) throw 1; }",
+        "const names = ['one', 'two'], same = (a, b) => a === b, once = n => { if (same(names[0], names[1])) throw 1; }",
     };
     for (size_t i = 0; i < countof(answered); i++) {
         unsigned before[WAYS];
@@ -167,8 +172,9 @@ static void each_call_takes_its_way(void)
         memcpy(before, taken, sizeof(before));
         js("run(100); undefined");
         CHECK(!JS_HasException(ctx) && taken[SMALL] >= before[SMALL] + 100);
-        CHECK(taken[ANSWER] == before[ANSWER] && taken[ENGINE] == before[ENGINE] && taken[OTHER] == before[OTHER]);
+        CHECK(taken[ANSWER] == before[ANSWER] && taken[ENGINE] == before[ENGINE] && taken[OTHER] == before[OTHER] && taken[COMPARED] == before[COMPARED]);
     }
+    CHECK(takes(COMPARED, "const of = ['one', {}], once = n => { if (of[0] === of[1]) throw 1; }") >= 100);
     CHECK(takes(ANSWER, "const o = {}, once = n => Array.isArray(o)") >= 100);
     CHECK(takes(ANSWER, "const once = n => { const l = [1]; l.push(2); l.push(3); l.push(4); }") >= 300);
     CHECK(takes(ANSWER, "const p = new Proxy({}, {}), once = n => Object.getPrototypeOf(p)") == 0);
