@@ -2289,6 +2289,36 @@ static bool vm_define_globals(JSContext *ctx)
         && vm_define_temporal_date(ctx);
 }
 
+uint32_t *Bun__coverageCounters(size_t *length);
+void Bun__enableCoverageCounters(void);
+
+/// The array that the code of `bun test --coverage` counts in, as a global of `ctx`. Nothing where coverage is off.
+bool lk_coverage_define_counters(JSContext *ctx)
+{
+    size_t length = 0;
+    uint32_t *counters = Bun__coverageCounters(&length);
+    if (!counters)
+        return true;
+    JSValue buffer = JS_NewArrayBuffer(ctx, (uint8_t *)counters, length * sizeof(*counters), 0, NULL, NULL, false);
+    if (JS_IsException(buffer))
+        return false;
+    JSValue array = JS_NewTypedArray(ctx, 1, (JSValueConst *)&buffer, JS_TYPED_ARRAY_UINT32);
+    JS_FreeValue(ctx, buffer);
+    return !JS_IsException(array) && JS_DefinePropertyValueStr(ctx, ctx->global_obj, "__lokmaCoverage", array, 0) >= 0;
+}
+
+/// Turns `bun test --coverage` on: the realms that there are and those to come get the counters.
+void JSC__VM__enableControlFlowProfiler(JSRuntime *rt)
+{
+    Bun__enableCoverageCounters();
+    struct list_head *el;
+    list_for_each(el, &rt->context_list) {
+        JSContext *ctx = list_entry(el, JSContext, link);
+        if (lk_context(ctx) && !lk_coverage_define_counters(ctx))
+            vm_give_up(ctx, "set up code coverage");
+    }
+}
+
 /// Without the default realm there is no program, so a failure ends the process. Any other realm is NULL then, with the
 /// exception pending if there is one.
 static JSContext *vm_create_realm(JSRuntime *rt, uint32_t identifier, bool is_default)
@@ -2305,7 +2335,7 @@ static JSContext *vm_create_realm(JSRuntime *rt, uint32_t identifier, bool is_de
     realm->dom_context = Bun__Bindgen__DomContextNative__createForRealm(ctx, identifier);
     if (!vm_runtime(rt)->realm)
         vm_runtime(rt)->realm = ctx;
-    if (!json_install(ctx) || !collation_install(ctx) || !vm_remove_engine_globals(ctx) || !vm_keep_weak_ref_targets(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx)) {
+    if (!json_install(ctx) || !collation_install(ctx) || !vm_remove_engine_globals(ctx) || !vm_keep_weak_ref_targets(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx) || !lk_coverage_define_counters(ctx)) {
         if (is_default)
             vm_give_up(ctx, "set up the JavaScript global object");
         lk_scope_close(runtime, mark);

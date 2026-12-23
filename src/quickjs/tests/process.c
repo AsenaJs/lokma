@@ -575,6 +575,15 @@ void Bun__FetchResponse_finalize(void *context)
 
 const char *Bun__userAgent = "Bun";
 
+uint32_t *Bun__coverageCounters(size_t *length)
+{
+    return NULL;
+}
+
+void Bun__enableCoverageCounters(void)
+{
+}
+
 void *Bun__getVM(void)
 {
     return the_vm;

@@ -719,6 +719,25 @@ static LkValue native_modules_set_time_zone(JSContext *ctx, LkCallFrame *frame)
     return lk_own(ctx, result);
 }
 
+LkValue ByteRangeMapping__findExecutedLines(JSContext *ctx, const BunString *source_url, bool ignore_source_map);
+
+/// The row that the table of `bun test --coverage` has for a file so far.
+static LkValue native_modules_code_coverage_for_file(JSContext *ctx, LkCallFrame *frame)
+{
+    BunString name = lk_to_bun(ctx, frame->argc ? lk_decode(frame->argv[0]) : JS_UNDEFINED);
+    if (name.tag == LK_BUN_STRING_DEAD)
+        return LK_EMPTY;
+    bool ignores_source_map = frame->argc > 1 && JS_ToBool(ctx, lk_decode(frame->argv[1])) > 0;
+    LkValue row = ByteRangeMapping__findExecutedLines(ctx, &name, ignores_source_map);
+    if (name.tag == LK_BUN_STRING_IMPL)
+        lk_impl_deref(name.impl.wtf);
+    if (row == LK_NULL)
+        return lk_own(ctx, JS_ThrowPlainError(ctx, "No source for file"));
+    if (row == LK_UNDEFINED)
+        return lk_own(ctx, JS_NewArray(ctx));
+    return row;
+}
+
 /// What quickjs-ng can answer, in the order of Bun. A missing name is `undefined` to `require` and a `SyntaxError` to `import`.
 LkValue lk_native_module_BunJSC(JSContext *ctx)
 {
@@ -762,6 +781,7 @@ LkValue lk_native_module_BunJSC(JSContext *ctx)
         { "describe", native_modules_describe },
         { "describeArray", native_modules_describe_array },
         { "setTimezone", native_modules_set_time_zone },
+        { "codeCoverageForFile", native_modules_code_coverage_for_file },
     };
     LkValue exports = lk_own(ctx, JS_NewObject(ctx));
     for (size_t i = 0; i < countof(functions) && exports != LK_EMPTY; i++) {

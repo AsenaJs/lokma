@@ -854,7 +854,9 @@ impl TranspilerJob {
                 .is_some_and(|d| d.set_breakpoint_on_first_line)
                 && is_main
                 && set_break_point_on_first_line(),
-            runtime_transpiler_cache: if !RuntimeTranspilerCache::is_disabled() {
+            runtime_transpiler_cache: if !transpiler.options.code_coverage
+                && !RuntimeTranspilerCache::is_disabled()
+            {
                 Some(&mut cache)
             } else {
                 None
