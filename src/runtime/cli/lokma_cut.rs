@@ -160,9 +160,6 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
     if file.source_map_index != u32::MAX {
         words.add(b"build:", b"sourcemap");
     }
-    if file.source_map_index != u32::MAX {
-        words.add(b"build:", b"sourcemap");
-    }
     if file.loader == bun_ast::Loader::Html {
         words.keep_all("it bundles an HTML page".into());
     }
