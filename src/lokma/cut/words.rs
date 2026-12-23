@@ -82,6 +82,7 @@ impl Words {
             7 => self.add_path(name, true),
             8 => {
                 self.runs_text = true;
+                self.add_global(b"Function", true);
                 self.evaluates_in_place |= name == b"eval";
             }
             _ => self.keep_all(String::from_utf8_lossy(name).into_owned()),
@@ -107,6 +108,11 @@ impl Words {
         };
         if self.runs_text && !has_read_code {
             self.add_code(&texts);
+        }
+        if (self.runs_text || self.loads_by_computed_name)
+            && texts.iter().any(|text| is_add_on(text))
+        {
+            self.add(b"p:", b"process.dlopen");
         }
         for (name, is_made) in core::mem::take(&mut self.globals) {
             self.add(b"g:", &name);
@@ -198,8 +204,12 @@ impl Words {
         self.add(b"p:", &[holder, b".", name].concat());
     }
 
-    /// `node:vm` and a Worker run text, and `node:module` gives a `require` that the reader does not know as one.
+    /// `node:vm` and a Worker run text, and `node:module` gives a `require` that the reader does not know as one. A native
+    /// add-on is loaded as `process.dlopen` loads it.
     fn add_module(&mut self, name: &[u8]) {
+        if is_add_on(name) {
+            self.add(b"p:", b"process.dlopen");
+        }
         let name = without_node(name);
         self.runs_text |= matches!(name, b"vm" | b"worker_threads");
         self.loads_by_computed_name |= name == b"module";
@@ -256,6 +266,10 @@ fn is_constant(member: &[u8]) -> bool {
 
 fn has_prefix(name: &[u8]) -> bool {
     name.starts_with(b"node:") || name.starts_with(b"bun:")
+}
+
+fn is_add_on(name: &[u8]) -> bool {
+    name.ends_with(b".node")
 }
 
 fn can_be_module(text: &[u8]) -> bool {
@@ -422,6 +436,29 @@ mod tests {
     fn each_global_is_told_once_in_an_order_that_the_uses_do_not_give() {
         let uses = [(PATH, "b"), (PATH, "a"), (CALL, "b"), (PATH, "a")];
         assert_eq!(words(&uses)[..3], ["g:a", "g:b", "n:b"]);
+    }
+
+    #[test]
+    fn text_that_runs_without_a_name_for_it_counts_as_function() {
+        for how in ["eval", "the constructor of a function"] {
+            let words = words(&[(RUNS_TEXT, how)]);
+            assert!(says(&words, "g:Function"), "{how}");
+        }
+        assert!(!says(&words(&[(PATH, "Worker")]), "g:Function"));
+    }
+
+    #[test]
+    fn the_name_of_an_add_on_loads_one() {
+        for uses in [
+            &[(MODULE, "./plugin.node")][..],
+            &[(RUNS_TEXT, "eval"), (TEXT, "./plugin.node")],
+            &[(ANY_MODULE, ""), (TEXT, "./plugin.node")],
+        ] {
+            assert!(says(&words(uses), "p:process.dlopen"), "{uses:?}");
+        }
+        for uses in [&[(MODULE, "./node.js")][..], &[(TEXT, "./plugin.node")]] {
+            assert!(!says(&words(uses), "p:process.dlopen"), "{uses:?}");
+        }
     }
 
     #[test]

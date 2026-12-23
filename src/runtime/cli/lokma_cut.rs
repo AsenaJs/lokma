@@ -10,7 +10,7 @@
 //! | `words=` and a path | none: the build ends with the words that the program uses in that file, one in a line, or behind a `!` the reason why everything stays. For a shadow run (`src/lokma/cut/shadow.rs`) |
 
 use bun_bundler::options::{OutputFile, OutputKind, Side};
-use bun_core::{Global, Output};
+use bun_core::{Global, Output, strings};
 use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
 use lokma_cut::{
@@ -145,6 +145,8 @@ fn describe(words: Words) -> Vec<u8> {
     }
 }
 
+/// An entry point that `bun:main` may serve brings what the text of `bun:main` says for it
+/// (`ServerEntryPoint::generate` in `src/bundler/entry_points.rs`), because that text is no file of the program.
 fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
     match file.input_loader {
         bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
@@ -152,6 +154,9 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
         }
         bun_ast::Loader::Napi => words.add(b"p:", b"process.dlopen"),
         _ => {}
+    }
+    if file.source_map_index != u32::MAX {
+        words.add(b"build:", b"sourcemap");
     }
     if file.loader == bun_ast::Loader::Html {
         words.keep_all("it bundles an HTML page".into());
@@ -161,6 +166,21 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
         && file.side != Some(Side::Client);
     if !is_run {
         return;
+    }
+    if file.output_kind == OutputKind::EntryPoint && may_serve(file.value.as_slice()) {
+        let served = [
+            &b"build:serves"[..],
+            b"g:Bun",
+            b"p:Bun.serve",
+            b"g:console",
+            b"p:console.debug",
+            b"g:reportError",
+            b"w:development",
+            b"w:hostname",
+            b"w:port",
+            b"w:protocol",
+        ];
+        words.keep(served.map(<[u8]>::to_vec).into());
     }
     for word in identifiers(file.value.as_slice()) {
         words.add(b"w:", word);
@@ -174,6 +194,26 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
             "{} has no bytecode to read",
             bstr::BStr::new(&file.dest_path)
         ));
+    }
+}
+
+/// Whether `bun:main` may find something to serve in an entry point: it reads the default export and `then`. The wrapper of a
+/// CommonJS bundle names `exports` once, so a second time means that something is exported.
+fn may_serve(text: &[u8]) -> bool {
+    let is_commonjs = strings::contains(&text[..text.len().min(64)], b"@bun-cjs");
+    let (mut exports, mut export, mut named) = (0_usize, false, false);
+    for word in identifiers(text) {
+        match word {
+            b"exports" => exports += 1,
+            b"export" => export = true,
+            b"default" | b"then" => named = true,
+            _ => {}
+        }
+    }
+    if is_commonjs {
+        exports > 1
+    } else {
+        export && named
     }
 }
 
