@@ -30,9 +30,15 @@
     X(offsetof(T2Way, holder)) \
     X(offsetof(T2Way, next_shape)) \
     X(offsetof(T2Way, offset)) \
-    X(offsetof(T2Way, atom)) \
+    X(sizeof(T2Known)) \
+    X(offsetof(T2Known, shape)) \
+    X(offsetof(T2Known, holder)) \
+    X(offsetof(T2Known, key)) \
+    X(offsetof(T2Known, offset)) \
+    X(offsetof(T2Known, atom)) \
+    X(T2_LOOKUPS) \
     X(offsetof(JSContext, rt)) \
-    X(offsetof(JSRuntime, atom_array)) \
+    X(offsetof(JSRuntime, t2_lookups)) \
     X(offsetof(JSShape, proto)) \
     X(offsetof(JSShape, prop_size)) \
     X(offsetof(JSShape, prop_count)) \

@@ -320,9 +320,7 @@ static const void *t2_new_ic(T2Builder *t, JSAtom atom, const uint8_t *pc)
 {
     if (!t2_grow(t, (void **)&t->ics, &t->ic_size, t->ic_count + 1, sizeof(T2IC)))
         return NULL;
-    memset(&t->ics[t->ic_count], 0, sizeof(T2IC));
-    t->ics[t->ic_count].atom = atom;
-    t->ics[t->ic_count].pc = pc;
+    t->ics[t->ic_count] = (T2IC){ .pc = pc, .key = __JS_AtomIsTaggedInt(atom) || atom == JS_ATOM_NULL ? NULL : t->ctx->rt->atom_array[atom], .atom = atom, .patience = 1 };
     return (const void *)(uintptr_t)++t->ic_count;
 }
 
@@ -563,14 +561,14 @@ static void t2_return(T2Builder *t)
 static void t2_field(T2Builder *t, JSAtom atom, bool keeps, const uint8_t *cur_pc)
 {
     int at = t->depth - 1;
-    bool owns;
+    bool owns, is_number = __JS_AtomIsTaggedInt(atom);
     const void *ic = t2_new_ic(t, atom, cur_pc);
     int32_t a = t2_operand(t, at, &owns);
     if (keeps) {
-        t2_emit(t, OP_WORD(get), a, 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), ic);
+        t2_emit(t, is_number ? OP_WORD(get_number) : OP_WORD(get), a, 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), ic);
     } else {
         t->depth--;
-        t2_emit(t, atom == JS_ATOM_length ? OP_WORD(length) : owns ? OP_WORD(get_free) : OP_WORD(get), a, 0, STACK_AT(at), t2_exit_at(t, at) | (owns ? T2_X_OWNS_A : 0), ic);
+        t2_emit(t, atom == JS_ATOM_length ? OP_WORD(length) : is_number ? OP_WORD(get_number) : owns ? OP_WORD(get_free) : OP_WORD(get), a, 0, STACK_AT(at), t2_exit_at(t, at) | (owns ? T2_X_OWNS_A : 0), ic);
     }
     t2_push_placed(t);
 }
@@ -874,10 +872,9 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_get_array_el: case OP_get_array_el2: {
         int object = t->depth - 2;
         bool owns_a, owns_b, keeps = op == OP_get_array_el2;
-        const void *ic = t2_new_ic(t, JS_ATOM_NULL, pc + 1);
         int32_t a = t2_operand(t, object, &owns_a), key = t2_operand(t, object + 1, &owns_b);
         t->depth = object + keeps;
-        t2_emit(t, OP_WORD(element), a, key, STACK_AT(t->depth), t2_exit_at(t, t->depth) | (owns_a && !keeps ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0), ic);
+        t2_emit(t, OP_WORD(element), a, key, STACK_AT(t->depth), t2_exit_at(t, t->depth) | (owns_a && !keeps ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0), pc + 1);
         t2_push_placed(t);
         break;
     }
@@ -899,11 +896,10 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_in: case OP_instanceof: {
         int at = t->depth - 2;
         bool owns_a, owns_b;
-        const void *ic = t2_new_ic(t, JS_ATOM_NULL, pc + 1);
         int32_t a = t2_operand(t, at, &owns_a), b = t2_operand(t, at + 1, &owns_b);
         t->depth = at;
         t2_emit(t, op == OP_in ? OP_WORD(in) : OP_WORD(instanceof), a, b, STACK_AT(at),
-                t2_exit_at(t, at) | (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0), ic);
+                t2_exit_at(t, at) | (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0), op == OP_in ? pc + 1 : t2_new_ic(t, JS_ATOM_NULL, pc + 1));
         t2_push_placed(t);
         break;
     }
@@ -1042,7 +1038,7 @@ static int t2_instruction(T2Builder *t, int at)
 static bool t2_takes_cache(uint64_t op)
 {
     return op == OP_WORD(get) || op == OP_WORD(get_free) || op == OP_WORD(length) || op == OP_WORD(set) || op == OP_WORD(define) || op == OP_WORD(get_var)
-        || op == OP_WORD(element) || op == OP_WORD(in) || op == OP_WORD(instanceof);
+        || op == OP_WORD(get_number) || op == OP_WORD(instanceof);
 }
 
 #ifdef T2_NATIVE
@@ -1052,8 +1048,7 @@ static bool t2_takes_cache(uint64_t op)
 static void t2_free_code(JSRuntime *rt, T2Code *code)
 {
     for (uint32_t i = 0; i < code->ic_count; i++)
-        for (int w = 0; w < T2_WAYS; w++)
-            t2_empty_way(rt, &code->ics[i].way[w]);
+        t2_empty_way(rt, &code->ics[i].way);
     list_del(&code->link);
 #ifdef T2_NATIVE
     t2_native_freed();
@@ -1078,6 +1073,8 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     if (!t2_native_enabled)
         return;
 #endif
+    if (!rt->t2_lookups && !(rt->t2_lookups = js_mallocz_rt(rt, sizeof(T2Known) * T2_LOOKUPS)))
+        return;
     t->level = js_malloc_rt(rt, sizeof(uint16_t) * n);
     t->catch_at = js_malloc_rt(rt, sizeof(int32_t) * n);
     t->starts = js_calloc_rt(rt, 1, n + 8);

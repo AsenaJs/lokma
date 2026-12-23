@@ -21,6 +21,11 @@ static const char corners[] = {
     , 0
 };
 
+static const char properties[] = {
+#embed "jit/properties.js"
+    , 0
+};
+
 /// A build that is not optimized gets fewer, so that `run.sh --quick` stays quick.
 #ifdef __OPTIMIZE__
 enum { PROGRAMS = 150 };
@@ -106,18 +111,54 @@ static void same_programs(uint32_t first)
     translate_after(1);
 }
 
-static void nothing_is_wrong_in_the_corners(void)
+static void says_with_each_setting(const char *script, const char *name, const char *right)
 {
     static const uint32_t settings[] = { NEVER, 1, 2, 7 };
     for (size_t i = 0; i < countof(settings); i++) {
-        char *seen = seen_by(settings[i], corners, "corners.js", JS_EVAL_TYPE_MODULE, 0, 0);
-        bool is_right = seen && !strcmp(seen, "nothing wrong in the corners");
+        char *seen = seen_by(settings[i], script, name, JS_EVAL_TYPE_MODULE, 0, 0);
+        bool is_right = seen && !strcmp(seen, right);
         CHECK(is_right);
         if (seen && !is_right)
             printf("     translated after %u calls:\n%s\n", settings[i], seen);
         free(seen);
     }
     translate_after(1);
+}
+
+static void nothing_is_wrong_in_the_corners(void)
+{
+    says_with_each_setting(corners, "corners.js", "nothing wrong in the corners");
+}
+
+static void nothing_is_wrong_with_the_properties(void)
+{
+    says_with_each_setting(properties, "properties.js", "nothing wrong with the properties");
+}
+
+/// The table says where a property lies. Here it is made to say something else, and only who asks it sees that. The bit for "absent"
+/// is read by the machine code alone, and `patience` counts down there alone.
+static void the_machine_code_asks_the_table(void)
+{
+    js("globalThis.kinds = [{ a: 1, b: 2 }, { c: 0, a: 1, b: 2 }]; globalThis.read = o => o.a; globalThis.pick = (o, k) => o[k]; globalThis.knows = (o, k) => k in o; undefined");
+    CHECK(holds("for (let i = 0; i < 8; i++) for (const o of kinds) { read(o); pick(o, 'a'); knows(o, 'a'); } true"));
+    JSAtom a = JS_NewAtom(ctx, "a");
+    JSShape *shape = JS_VALUE_GET_OBJ(lk_decode(js("kinds[1]")))->shape;
+    T2Known *known = t2_known(rt, shape, rt->atom_array[a]);
+    for (int i = 0; i < 8 && !t2_is_known(known, shape, rt->atom_array[a]); i++)
+        t2_look(rt, shape, rt->atom_array[a]);
+    CHECK(t2_is_known(known, shape, rt->atom_array[a]));
+    T2Code *code = JS_VALUE_GET_OBJ(lk_decode(js("read")))->u.func.function_bytecode->t2;
+    CHECK(code != NULL && code->ic_count == 1);
+    uint8_t before = code->ics[0].patience;
+    known->offset += sizeof(JSProperty);
+    CHECK(holds("read(kinds[1]) === 2 && read(kinds[0]) === 1 && pick(kinds[1], 'a') === 2"));
+    CHECK(code->ics[0].patience == before - 1);
+    known->offset -= sizeof(JSProperty);
+    known->atom |= T2_ABSENT;
+    CHECK(holds("!knows(kinds[1], 'a') && knows(kinds[0], 'a')"));
+    known->atom &= ~T2_ABSENT;
+    JS_FreeAtom(ctx, a);
+    js("delete globalThis.kinds; delete globalThis.read; delete globalThis.pick; delete globalThis.knows");
 }
 
 static void the_programs_of_every_run(void)
@@ -337,5 +378,7 @@ RUN_TESTS(
     { "without new code", without_new_code },
 #endif
     { "nothing is wrong in the corners", nothing_is_wrong_in_the_corners },
+    { "nothing is wrong with the properties", nothing_is_wrong_with_the_properties },
+    { "the machine code asks the table", the_machine_code_asks_the_table },
     { "the programs of every run", the_programs_of_every_run },
     { "programs that no run had before", programs_that_no_run_had_before })

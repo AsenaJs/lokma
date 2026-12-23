@@ -292,7 +292,7 @@ The code is made of ready pieces, the stencils. Each operation is written once i
 |---|---|
 | `t2.h` | The data: code, caches, entries |
 | `t2_ops.h` | The operations, written once |
-| `t2_run.h` | The caches of properties, calls, the slow half of the operations, the instructions that have no operation |
+| `t2_run.h` | The table of shapes and names, calls, the slow half of the operations, the instructions that have no operation |
 | `t2_build.h` | The translator from bytecode, and the switches |
 | `t2_native.h` | Copies stencils and fills them in. Its first lines say what a system and a processor have to offer |
 | `t2_target.h` | Chooses the three files of a target. The only one that asks for a system or a processor |
@@ -303,6 +303,8 @@ The code is made of ready pieces, the stencils. Each operation is written once i
 | `t2_end.h` | What `quickjs.c` includes at its end |
 | `t2_list.h`, `t2_stencils_*.h` | Written by `stencils.ts`: the list of operations, and their machine code for each target |
 | `stencils/` | What `stencils.ts` knows of object files (ELF, Mach-O, COFF) and of processors |
+
+**Properties.** A place that reads or writes a property knows one shape. For all others there is one table for each runtime (`t2_known`), which the machine code asks itself: 1,024 entries that say where a name leads to in a shape, or which shape a new property leads to. It can believe what a shape says because nobody changes a shape that somebody else holds. What depends on a prototype is thrown away when any prototype changes (`t2_forget`), everything before a full collection. A shape says nothing about values, about the class or about whether an object takes something new, so that is asked each time.
 
 **Switches.** `LOKMA_JIT=0` turns it off. `LOKMA_JIT=1` translates each function at its first call, another number after so many calls. `LOKMA_JIT_LOG=<file>` adds a line for each translated function: name, bytes of bytecode, operations, bytes of code, caches, entries, line, nanoseconds. It turns itself off where the system allows no new code (`PR_SET_MDWE`). `process.versions.jit` is `"on"` or `"off"`, and is not there in a build without it.
 
@@ -323,10 +325,10 @@ An instruction that the translator does not know is left to the interpreter. One
 - *macOS:* a program with a hardened runtime needs the entitlement `com.apple.security.cs.allow-jit`. A thread switches all of its code between writing and running, so the caches, which change while code runs, have a mapping of their own.
 - *Windows:* all pieces move the stack pointer by the same `T2_FRAME` bytes, so one entry of `RtlAddFunctionTable` is enough to walk through the code. A `JSValue` is returned and passed by reference there.
 
-**Tests.** A mistake of a JIT shows the second time something runs, after something else has changed, so tests that run each line once do not find it. `run.sh` runs every unit without the JIT and with it, each function translated at its first call. `tests/jit.c` runs the places where a cache could think too simply (`tests/jit/corners.js`), and random programs (`tests/jit/random.js`), some always the same and some new each time, with the interpreter and with three settings of the JIT. `tests/calls.c` counts which way each call takes, because a short way that nobody takes changes no result, and runs `tests/jit/calls.js`. `tests/jit/sizes.js` calls functions around the size up to which a frame is small. After a change of the JIT, with a whole Lokma:
+**Tests.** A mistake of a JIT shows the second time something runs, after something else has changed, so tests that run each line once do not find it. `run.sh` runs every unit without the JIT and with it, each function translated at its first call. `tests/jit.c` runs the places where a cache could think too simply (`tests/jit/corners.js`, `tests/jit/properties.js`), and random programs (`tests/jit/random.js`), some always the same and some new each time, with the interpreter and with three settings of the JIT. `tests/calls.c` counts which way each call takes, because a short way that nobody takes changes no result, and runs `tests/jit/calls.js`. `tests/jit/sizes.js` calls functions around the size up to which a frame is small. After a change of the JIT, with a whole Lokma:
 
 ```sh
-bun src/quickjs/tests/jit/run.ts <binary>          # 8,000 random programs, calls, corners, edges, leaks, timeouts, 120 workers
+bun src/quickjs/tests/jit/run.ts <binary>          # 8,000 random programs, calls, corners, properties, edges, leaks, timeouts, 120 workers
 bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
 ```
 ## What no linker sees
@@ -467,3 +469,4 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0088-properties-inside.patch` | The properties that the shape has room for at the birth of an object stand behind it in its own block, up to eight. `p->prop` is either that place or the beginning of a block of its own, and only `js_resize_props()` and `free_object()` give it back. A debug build stops when somebody else does. Test: `properties.c` |
 | `0089-direct-death.patch` | The first of several objects that die together is freed at once, without a detour through the list of the dead. It leaves the list of all objects before that, because a finalizer may start a collection. Test: `death.c` |
 | `0100-the-dead-wait.patch` | A collection that a finalizer starts leaves the dead that still wait for their turn alone (`gc_free_cycles`). It freed their memory and lost what they hold. Test: `death.c` |
+| `0101-one-way-one-table.patch` | A runtime has the table of shapes and names of the JIT at a place that machine code can know (`t2_lookups`). Tests: `jit.c`, `jit/properties.js` |

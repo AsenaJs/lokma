@@ -93,6 +93,7 @@
     X(loop) \
     X(get) \
     X(get_free) \
+    X(get_number) \
     X(length) \
     X(set) \
     X(define) \
