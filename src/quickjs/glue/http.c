@@ -336,20 +336,29 @@ static LkValue http_parser_constructor(JSContext *ctx)
     return Bun__HTTPParser__createConstructor(ctx);
 }
 
-/// What `process.binding('http_parser')` gives, and what the client of `node:http` has its parser from.
+/// What `process.binding('http_parser')` gives, and what the client of `node:http` has its parser from. The object has a
+/// class of its own for its name, and `lk_lazy_define` takes ordinary objects only, so the values are made at once.
 LkValue ProcessBindingHTTPParser__create(JSContext *ctx)
 {
-    static const LkLazyProperty properties[] = {
-        { "methods", LK_LAZY_VALUE, JS_PROP_C_W_E, .value = http_parser_methods },
-        { "allMethods", LK_LAZY_VALUE, JS_PROP_C_W_E, .value = http_parser_all_methods },
-        { "HTTPParser", LK_LAZY_VALUE, JS_PROP_C_W_E, .value = http_parser_constructor },
-        { "ConnectionsList", LK_LAZY_VALUE, JS_PROP_C_W_E, .value = getConnectionsListConstructor },
+    static const struct {
+        const char *name;
+        LkValue (*make)(JSContext *ctx);
+    } properties[] = {
+        { "methods", http_parser_methods },
+        { "allMethods", http_parser_all_methods },
+        { "HTTPParser", http_parser_constructor },
+        { "ConnectionsList", getConnectionsListConstructor },
     };
     HttpStrings *state = http_strings(ctx);
     if (!state->parser_binding)
         state->parser_binding = lk_class_register(JS_GetRuntime(ctx), "ProcessBindingHTTPParser", 0, NULL);
     LkValue binding = lk_own(ctx, lk_instance_create(ctx, state->parser_binding, JS_NULL, NULL));
-    if (binding == LK_EMPTY || lk_lazy_define(ctx, lk_decode(binding), properties, HTTP_COUNT(properties)) < 0)
+    if (binding == LK_EMPTY)
         return LK_EMPTY;
+    for (size_t i = 0; i < HTTP_COUNT(properties); i++) {
+        LkValue value = properties[i].make(ctx);
+        if (value == LK_EMPTY || JS_DefinePropertyValueStr(ctx, lk_decode(binding), properties[i].name, lk_dup(value), JS_PROP_C_W_E) < 0)
+            return LK_EMPTY;
+    }
     return binding;
 }

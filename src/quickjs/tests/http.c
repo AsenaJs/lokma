@@ -193,21 +193,7 @@ static void copies_nothing(void)
     CHECK(holds("Object.getOwnPropertyNames(sealed).join() === 'b,a'"));
 }
 
-static bool fails_to_define;
-
-int lk_lazy_define(JSContext *context, JSValueConst object, const LkLazyProperty *properties, uint32_t count)
-{
-    if (fails_to_define) {
-        JS_ThrowRangeError(context, "refused");
-        return -1;
-    }
-    for (uint32_t i = 0; i < count; i++) {
-        CHECK(properties[i].kind == LK_LAZY_VALUE);
-        if (JS_DefinePropertyValueStr(context, object, properties[i].name, lk_dup(properties[i].value(context)), properties[i].flags) < 0)
-            return -1;
-    }
-    return 0;
-}
+static bool fails_to_make;
 
 #define NAMED(name, text)                                   \
     LkValue name(JSContext *context)                        \
@@ -217,7 +203,11 @@ int lk_lazy_define(JSContext *context, JSValueConst object, const LkLazyProperty
 NAMED(LK_JS_CALL Bun__HTTPParser__createMethods, "some")
 NAMED(LK_JS_CALL Bun__HTTPParser__createAllMethods, "all")
 NAMED(LK_JS_CALL Bun__HTTPParser__createConstructor, "parser")
-NAMED(getConnectionsListConstructor, "list")
+
+LkValue getConnectionsListConstructor(JSContext *context)
+{
+    return lk_own(context, fails_to_make ? JS_ThrowRangeError(context, "refused") : JS_NewString(context, "list"));
+}
 
 static void offers_the_parser(void)
 {
@@ -229,9 +219,9 @@ static void offers_the_parser(void)
     CHECK(holds("name === 'ProcessBindingHTTPParser'"));
     CHECK(holds("JSON.stringify(binding) === '{\"methods\":\"some\",\"allMethods\":\"all\",\"HTTPParser\":\"parser\",\"ConnectionsList\":\"list\"}'"));
     CHECK(holds("Object.values(Object.getOwnPropertyDescriptors(binding)).every(d => d.writable && d.configurable)"));
-    fails_to_define = true;
+    fails_to_make = true;
     CHECK(ProcessBindingHTTPParser__create(ctx) == LK_EMPTY && threw("RangeError"));
-    fails_to_define = false;
+    fails_to_make = false;
 }
 
 RUN_TESTS(
