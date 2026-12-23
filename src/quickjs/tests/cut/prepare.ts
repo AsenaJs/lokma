@@ -190,21 +190,25 @@ for (const name of [
   "bun_runtime::cli::lokma_start::is_cut",
 ])
   assert.notEqual(conditionOf(name), "never", name);
+const transpiles = "build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin";
+assert.equal(
+  conditionOf("<bun_bundler::transpiler::Transpiler>::print"),
+  `build:resolver ${transpiles} p:Bun.resolve p:Bun.resolveSync p:Bun.FileSystemRouter`,
+);
 for (const name of [
-  "<bun_bundler::transpiler::Transpiler>::print",
   "<bun_js_parser::parser::Parser>::parse",
   "bun_js_printer::print_ast",
   "bun_runtime::jsc_hooks::transpile_file::<false>",
   "bun_runtime::api::js_transpiler::clone_macro_map",
-  "<bun_runtime::cli::test_command::TestCommand>::exec",
-  "Bun__preExecutionBootstrap",
-  "lk_module_mock_redirect",
-  "module_mock_install",
-])
-  assert.equal(conditionOf(name), "never", name);
-for (const name of [
   "bun_js_printer::print_json::<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>",
   "<bun_js_printer::__gated_printer::Printer<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>>::print_expr",
+])
+  assert.equal(conditionOf(name), transpiles, name);
+for (const name of ["lk_module_mock_redirect", "module_mock_install"])
+  assert.equal(conditionOf(name), "p:Bun.plugin", name);
+for (const name of [
+  "<bun_runtime::cli::test_command::TestCommand>::exec",
+  "Bun__preExecutionBootstrap",
 ])
   assert.equal(conditionOf(name), "never", name);
 for (const name of [
