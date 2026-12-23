@@ -17,6 +17,7 @@ const { writeSync } = fs;
 // `path`: as it is given, with `/` on every system: what is answered has it as a key, by which it is looked up. `argument`: what
 // some scripts take.
 const { path, marker, argument } = given;
+// src/runtime/defer_require.js. If this fails from now on, the other side runs it again without.
 if (typeof $Bun_lazy === "function") $Bun_lazy.onFirst = () => writeAll(marker);
 // A configuration sees the command line of the command, as in ESLint, Prettier and oxlint, which run it in their own process, and
 // as a plugin does here.
@@ -42,6 +43,7 @@ function finish(config, stringify = JSON.stringify) {
   const isDoctor = given.commandLine.includes("--doctor");
   // Skip cache entries that aren't files. A script can put those there to stand in for a module.
   const modules = isDoctor ? Object.keys(require.cache).filter(file => fs.existsSync(file)) : undefined;
+  // The plugin that has loaded TypeScript is going to do so again. A stand-in has no `paths`.
   const isLarge = file => /[\\/]typescript[\\/]lib[\\/]typescript\.js$/.test(file) && require.cache[file]?.paths;
   const large = Object.keys(require.cache).filter(isLarge);
   // `process.stdout` takes long to load. What the config has left in it is written after the last marker, if at all.
