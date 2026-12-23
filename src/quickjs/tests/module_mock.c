@@ -534,6 +534,11 @@ static void resets_modules(void)
     js("require('./node_modules_of_mine/own.cjs'); log.length = 0; vi.resetModules()");
     load("/app/not_node_modules.js");
     CHECK(holds("require('./node_modules_of_mine/own.cjs') && log.join() === 'own,required'"));
+    file("/app/node_modules/inlined/index.js", ESM, "log.push('inlined')");
+    load("/app/node_modules/inlined/index.js");
+    js("log.length = 0; vi.resetModules()");
+    load("/app/node_modules/inlined/index.js");
+    CHECK(holds("log.join() === 'inlined'"));
     end();
 }
 

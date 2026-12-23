@@ -106,6 +106,7 @@ typedef struct ModuleUrl {
 extern bool isBunTest;
 
 void Zig__GlobalObject__resolve(ModuleStringResult *result, JSContext *ctx, const BunString *specifier, const BunString *referrer, BunString *query);
+bool Bun__isESModuleByExtensionOrPackageType(JSContext *ctx, const BunString *path);
 void *Bun__transpileFile(void *bun_vm, JSContext *ctx, const BunString *specifier, const BunString *referrer, const BunString *type, ModuleSourceResult *result, bool allow_promise, bool is_commonjs_require, uint8_t force_loader, LkValue module_loader);
 bool Bun__transpileVirtualModule(JSContext *ctx, const BunString *specifier, const BunString *referrer, const EncodedSlice *source, uint8_t loader, ModuleSourceResult *result);
 bool Bun__fetchBuiltinModule(void *bun_vm, JSContext *ctx, const BunString *specifier, bool is_commonjs_require, ModuleSourceResult *result);
@@ -5078,6 +5079,33 @@ static bool module_atom_is_in_package(JSContext *ctx, JSAtom key)
     return is_in_package;
 }
 
+/// What Vitest externalizes, so that `vi.resetModules()` keeps it: what lies in a package, apart from an ES module that
+/// Node would read as CommonJS. That one Vitest inlines, and it is loaded again like a module of the project.
+static bool module_is_externalized(JSContext *ctx, const ModuleEntry *entry)
+{
+    if (!module_atom_is_in_package(ctx, entry->key))
+        return false;
+    if (!entry->definition || entry->definition->init_func)
+        return true;
+    JSValue name = JS_AtomToString(ctx, entry->key);
+    LkStringView view;
+    if (!lk_view(ctx, name, &view)) {
+        JS_FreeValue(ctx, name);
+        return true;
+    }
+    int64_t query = module_index_of(&view, '?');
+    if (query >= 0) {
+        JSValue path = module_substring(ctx, name, 0, query);
+        JS_FreeValue(ctx, name);
+        name = path;
+    }
+    BunString path = lk_to_bun(ctx, name);
+    bool is_esm_to_node = Bun__isESModuleByExtensionOrPackageType(ctx, &path);
+    module_string_free(&path);
+    JS_FreeValue(ctx, name);
+    return is_esm_to_node;
+}
+
 void lk_module_evict_all(JSContext *ctx, bool keeps_packages)
 {
     ctx = module_file_ctx(ctx);
@@ -5086,7 +5114,7 @@ void lk_module_evict_all(JSContext *ctx, bool keeps_packages)
     struct list_head *el, *next;
     list_for_each_safe(el, next, &state->entries) {
         ModuleEntry *entry = list_entry(el, ModuleEntry, link);
-        if (!keeps_packages || !module_atom_is_in_package(ctx, entry->key))
+        if (!keeps_packages || !module_is_externalized(ctx, entry))
             module_entry_evict(ctx, state, entry);
     }
     JSMapState *map = JS_GetOpaque(module_require_map(ctx, state), JS_CLASS_MAP);
