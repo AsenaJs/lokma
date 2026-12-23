@@ -1,6 +1,7 @@
 //! The expected texts are what the stock `bun` 1.5.0 prints for the same input.
 
 use crate::date::{DateOptions, date_parts, format_date, resolved};
+use crate::names::display_name;
 use crate::number::*;
 use crate::zone::{NAME_LONG, NAME_SHORT, ZoneAt, date_string_zone_name};
 
@@ -382,4 +383,13 @@ fn the_name_of_a_zone_next_to_what_stands_in_brackets() {
         ..DateOptions::default()
     };
     assert_eq!(date(period), "9 UTC");
+}
+
+#[test]
+fn english_names() {
+    assert_eq!(display_name(b"region;US"), Some("United States"));
+    assert_eq!(display_name(b"language;en-US"), Some("American English"));
+    assert_eq!(display_name(b"short/region;US"), Some("US"));
+    assert_eq!(display_name(b"region;QQ"), None);
+    assert_eq!(display_name(b"region"), None);
 }

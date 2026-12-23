@@ -146,6 +146,21 @@ unsafe extern "C" fn Bun__intlSupported(currencies: bool, out: *mut u8, capacity
     unsafe { give(&result, out, capacity) }
 }
 
+/// The English name under this key of `bun_intl::names`, `usize::MAX` if there is none.
+///
+/// # Safety
+/// `key` has `length` bytes and `out` has room for `capacity`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlDisplayName(
+    key: *const u8,
+    length: usize,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    let key = unsafe { slice::from_raw_parts(key, length) };
+    bun_intl::names::display_name(key).map_or(usize::MAX, |name| unsafe { give(name, out, capacity) })
+}
+
 /// The handle of the zone with this name, -1 if there is none.
 ///
 /// # Safety

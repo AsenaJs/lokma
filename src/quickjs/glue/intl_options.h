@@ -13,6 +13,55 @@ static const char intl_options_language_aliases[] =
     " rus>ru san>sa sin>si slk>sk slv>sl sme>se sot>st spa>es sqi>sq srp>sr swa>sw swe>sv tam>ta tel>te tha>th ton>to"
     " tsn>tn tuk>tk tur>tr uig>ug ukr>uk urd>ur uzb>uz vie>vi wol>wo xho>xh yid>yi yor>yo zho>zh zul>zu ";
 
+enum { INTL_OPTIONS_CONSTRUCTORS = 3 };
+
+/// What the unit `intl_object` keeps of `Intl` in a realm. It is here because a list of locales is read with it.
+typedef struct IntlOptionsRealm {
+    bool is_made;
+    JSValue object;
+    JSValue constructors[INTL_OPTIONS_CONSTRUCTORS];
+    /// `%Intl%.[[FallbackSymbol]]`: where a format called without `new` on an object of its own class stays.
+    JSValue fallback;
+    /// Gives the tag of an `Intl.Locale`, `undefined` for other objects.
+    JSValue locale_of;
+} IntlOptionsRealm;
+
+static void intl_options_mark(JSRuntime *rt, void *state, JS_MarkFunc *mark)
+{
+    IntlOptionsRealm *realm = state;
+    if (!realm->is_made)
+        return;
+    for (int i = 0; i < INTL_OPTIONS_CONSTRUCTORS; i++)
+        JS_MarkValue(rt, realm->constructors[i], mark);
+    JS_MarkValue(rt, realm->fallback, mark);
+    JS_MarkValue(rt, realm->locale_of, mark);
+    JS_MarkValue(rt, realm->object, mark);
+}
+
+static void intl_options_release(JSRuntime *rt, void *state)
+{
+    IntlOptionsRealm *realm = state;
+    if (!realm->is_made)
+        return;
+    realm->is_made = false;
+    for (int i = 0; i < INTL_OPTIONS_CONSTRUCTORS; i++)
+        JS_FreeValueRT(rt, realm->constructors[i]);
+    JS_FreeValueRT(rt, realm->fallback);
+    JS_FreeValueRT(rt, realm->locale_of);
+    JS_FreeValueRT(rt, realm->object);
+}
+
+static const LkStateOps intl_options_realm_ops = {
+    .size = sizeof(IntlOptionsRealm),
+    .mark = intl_options_mark,
+    .release = intl_options_release,
+};
+
+static IntlOptionsRealm *intl_options_realm(JSContext *ctx)
+{
+    return lk_state(ctx, LK_UNIT_INTL, &intl_options_realm_ops);
+}
+
 /// A keyword of the extension "u". Only the first of a key counts, also when its type is not known.
 typedef struct IntlOptionsKeyword {
     bool is_there;
@@ -278,6 +327,17 @@ static bool intl_options_read_locales(JSContext *ctx, JSValueConst locales, Intl
         return true;
     if (JS_IsString(locales))
         return intl_options_add_tag(ctx, locales, visit, opaque);
+    IntlOptionsRealm *realm = intl_options_realm(ctx);
+    if (realm->is_made && JS_IsObject(locales) && !JS_IsUndefined(realm->locale_of)) {
+        JSValue tag = JS_Call(ctx, realm->locale_of, JS_UNDEFINED, 1, &locales);
+        if (JS_IsException(tag))
+            return false;
+        if (!JS_IsUndefined(tag)) {
+            bool is_added = intl_options_add_tag(ctx, tag, visit, opaque);
+            JS_FreeValue(ctx, tag);
+            return is_added;
+        }
+    }
     JSValue list = JS_ToObject(ctx, locales);
     if (JS_IsException(list))
         return false;

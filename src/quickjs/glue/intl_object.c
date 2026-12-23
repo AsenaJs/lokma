@@ -1,9 +1,10 @@
-/// The global `Intl` of ECMA-402: `Collator`, `DateTimeFormat`, `NumberFormat`, `getCanonicalLocales` and
-/// `supportedValuesOf`. It is made at its first access. The options are read as `toLocale…String` and `localeCompare`
-/// read them (`intl_format.c`, `collation.c`), `src/intl` makes the texts.
+/// The global `Intl` of ECMA-402, made at its first access. `Collator`, `DateTimeFormat`, `NumberFormat`,
+/// `getCanonicalLocales` and `supportedValuesOf` are here: they read the options as `toLocale…String` and `localeCompare`
+/// do (`intl_format.c`, `collation.c`), and `src/intl` makes the texts. `src/js/internal/intl.ts` has the other classes.
 ///
 /// The language is `en-US`. `resolvedOptions` says so for every other one, and `supportedLocalesOf` keeps only English.
 
+#include "../builtins.h"
 #include "intl_options.h"
 
 typedef enum IntlObjectKind {
@@ -26,61 +27,22 @@ typedef struct IntlObject {
     };
 } IntlObject;
 
+_Static_assert(INTL_OBJECT_KINDS == INTL_OPTIONS_CONSTRUCTORS, "intl_options.h keeps a constructor of each kind");
+
 typedef struct IntlObjectRuntime {
     const LkClass *classes[INTL_OBJECT_KINDS];
 } IntlObjectRuntime;
-
-typedef struct IntlObjectRealm {
-    bool is_made;
-    JSValue object;
-    JSValue constructors[INTL_OBJECT_KINDS];
-    /// `%Intl%.[[FallbackSymbol]]`: where a format called without `new` on an object of its own class stays.
-    JSValue fallback;
-} IntlObjectRealm;
 
 size_t Bun__intlNumberParts(const IntlFormatNumber *options, const uint8_t *text, size_t length, uint8_t *out, size_t capacity);
 size_t Bun__intlDateParts(const IntlFormatDate *options, double ms, int64_t zone, uint8_t *out, size_t capacity);
 void Bun__intlResolvedDate(const IntlFormatDate *options, IntlFormatDate *out);
 size_t Bun__intlZoneName(int64_t zone, uint8_t *out, size_t capacity);
 size_t Bun__intlSupported(bool currencies, uint8_t *out, size_t capacity);
+size_t Bun__intlDisplayName(const uint8_t *key, size_t length, uint8_t *out, size_t capacity);
 
 static const char *const intl_object_names[] = { "Collator", "DateTimeFormat", "NumberFormat" };
 
-static void intl_object_mark(JSRuntime *rt, void *state, JS_MarkFunc *mark)
-{
-    IntlObjectRealm *realm = state;
-    if (!realm->is_made)
-        return;
-    for (int i = 0; i < INTL_OBJECT_KINDS; i++)
-        JS_MarkValue(rt, realm->constructors[i], mark);
-    JS_MarkValue(rt, realm->fallback, mark);
-    JS_MarkValue(rt, realm->object, mark);
-}
-
-static void intl_object_release(JSRuntime *rt, void *state)
-{
-    IntlObjectRealm *realm = state;
-    if (!realm->is_made)
-        return;
-    realm->is_made = false;
-    for (int i = 0; i < INTL_OBJECT_KINDS; i++)
-        JS_FreeValueRT(rt, realm->constructors[i]);
-    JS_FreeValueRT(rt, realm->fallback);
-    JS_FreeValueRT(rt, realm->object);
-}
-
-static const LkStateOps intl_object_realm_ops = {
-    .size = sizeof(IntlObjectRealm),
-    .mark = intl_object_mark,
-    .release = intl_object_release,
-};
-
 static const LkStateOps intl_object_runtime_ops = { .size = sizeof(IntlObjectRuntime) };
-
-static IntlObjectRealm *intl_object_realm(JSContext *ctx)
-{
-    return lk_state(ctx, LK_UNIT_INTL, &intl_object_realm_ops);
-}
 
 static const LkClass *intl_object_class(JSContext *ctx, IntlObjectKind kind)
 {
@@ -285,7 +247,7 @@ static LkInstance *intl_object_this(JSContext *ctx, LkCallFrame *frame, IntlObje
     LkInstance *instance = lk_instance_of(this_val, class_info);
     *wrapper = js_dup(this_val);
     if (!instance && kind != INTL_OBJECT_COLLATOR && JS_IsObject(this_val)) {
-        IntlObjectRealm *realm = intl_object_realm(ctx);
+        IntlOptionsRealm *realm = intl_options_realm(ctx);
         int is_instance = realm->is_made ? JS_OrdinaryIsInstanceOf(ctx, this_val, realm->constructors[kind]) : 0;
         if (is_instance) {
             JSAtom fallback = is_instance > 0 ? JS_ValueToAtom(ctx, realm->fallback) : JS_ATOM_NULL;
@@ -530,7 +492,7 @@ static bool intl_object_make(JSContext *ctx);
 /// `new Intl.X(locales, options)`. A format that is called without `new` on an object of its class stays on it.
 static LkValue intl_object_construct(JSContext *ctx, LkCallFrame *frame, IntlObjectKind kind)
 {
-    IntlObjectRealm *realm = intl_object_realm(ctx);
+    IntlOptionsRealm *realm = intl_options_realm(ctx);
     JSValue new_target = lk_decode(frame->new_target);
     bool is_new = !JS_IsUndefined(new_target);
     JSValue prototype = JS_UNDEFINED;
@@ -544,7 +506,7 @@ static LkValue intl_object_construct(JSContext *ctx, LkCallFrame *frame, IntlObj
         JSContext *home = is_new ? JS_GetFunctionRealm(ctx, new_target) : ctx;
         if (!home || !intl_object_make(home))
             return LK_EMPTY;
-        prototype = JS_GetProperty(ctx, intl_object_realm(home)->constructors[kind], JS_ATOM_prototype);
+        prototype = JS_GetProperty(ctx, intl_options_realm(home)->constructors[kind], JS_ATOM_prototype);
         if (JS_IsException(prototype))
             return LK_EMPTY;
     }
@@ -946,7 +908,7 @@ static bool intl_object_define_tag(JSContext *ctx, JSValueConst object, const ch
 static bool intl_object_define_constructor(JSContext *ctx, JSValueConst intl, IntlObjectKind kind)
 {
     const IntlObjectConstructor *entry = &intl_object_constructors[kind];
-    IntlObjectRealm *realm = intl_object_realm(ctx);
+    IntlOptionsRealm *realm = intl_options_realm(ctx);
     JSValue prototype = JS_NewObject(ctx);
     JSValue constructor = lk_new_host_function(ctx, intl_object_names[kind], 0, entry->function, true);
     JSValue supported = lk_new_host_function(ctx, "supportedLocalesOf", 1, intl_object_supported_locales_of, false);
@@ -967,14 +929,54 @@ static bool intl_object_define_constructor(JSContext *ctx, JSValueConst intl, In
     return is_done;
 }
 
+/// The English name under a key of `bun_intl::names`, `undefined` if there is none.
+static LkValue intl_object_display_name(JSContext *ctx, LkCallFrame *frame)
+{
+    size_t length;
+    const char *key = intl_options_to_utf8(ctx, frame->argc > 0 ? lk_decode(frame->argv[0]) : JS_UNDEFINED, &length);
+    if (!key)
+        return LK_EMPTY;
+    uint8_t name[256];
+    size_t size = Bun__intlDisplayName((const uint8_t *)key, length, name, sizeof(name));
+    JS_FreeCString(ctx, key);
+    return size > sizeof(name) ? LK_UNDEFINED : intl_object_give(ctx, JS_NewStringLen(ctx, (const char *)name, size));
+}
+
+/// Lets `src/js/internal/intl.ts` add the classes that are written in JavaScript.
+static bool intl_object_define_classes(JSContext *ctx, JSValueConst intl)
+{
+    static const char module_name[] = "internal:intl";
+    int32_t id = lk_builtin_module_id(module_name, sizeof(module_name) - 1);
+    if (id < 0) {
+        JS_ThrowInternalError(ctx, "there is no built-in module %s", module_name);
+        return false;
+    }
+    LkValue module = lk_builtin_module(ctx, id);
+    if (module == LK_EMPTY)
+        return false;
+    JSValue arguments[] = { js_dup(intl), lk_new_host_function(ctx, "displayName", 1, intl_object_display_name, false) };
+    JSValue tag_of = JS_IsException(arguments[1])
+        ? JS_EXCEPTION
+        : JS_Call(ctx, lk_decode(module), JS_UNDEFINED, countof(arguments), vc(arguments));
+    JS_FreeValue(ctx, arguments[0]);
+    JS_FreeValue(ctx, arguments[1]);
+    if (JS_IsException(tag_of))
+        return false;
+    IntlOptionsRealm *realm = intl_options_realm(ctx);
+    JS_FreeValue(ctx, realm->locale_of);
+    realm->locale_of = tag_of;
+    return true;
+}
+
 /// Makes the `Intl` of this realm if it is not there. False with an exception.
 static bool intl_object_make(JSContext *ctx)
 {
-    IntlObjectRealm *realm = intl_object_realm(ctx);
+    IntlOptionsRealm *realm = intl_options_realm(ctx);
     if (!realm->is_made) {
         realm->object = JS_UNDEFINED;
         for (int i = 0; i < INTL_OBJECT_KINDS; i++)
             realm->constructors[i] = JS_UNDEFINED;
+        realm->locale_of = JS_UNDEFINED;
         realm->fallback = JS_NewSymbol(ctx, "IntlLegacyConstructedSymbol", false);
         if (JS_IsException(realm->fallback))
             return false;
@@ -988,7 +990,7 @@ static bool intl_object_make(JSContext *ctx)
     bool is_done = intl_object_define_functions(ctx, intl, intl_object_functions, countof(intl_object_functions));
     for (int i = 0; is_done && i < INTL_OBJECT_KINDS; i++)
         is_done = intl_object_define_constructor(ctx, intl, i);
-    is_done = is_done && intl_object_define_tag(ctx, intl, "Intl");
+    is_done = is_done && intl_object_define_classes(ctx, intl) && intl_object_define_tag(ctx, intl, "Intl");
     if (is_done)
         realm->object = intl;
     else
@@ -999,5 +1001,5 @@ static bool intl_object_make(JSContext *ctx)
 /// `globalThis.Intl` of this realm.
 LkValue lk_intl_object(JSContext *ctx)
 {
-    return intl_object_make(ctx) ? lk_own(ctx, js_dup(intl_object_realm(ctx)->object)) : LK_EMPTY;
+    return intl_object_make(ctx) ? lk_own(ctx, js_dup(intl_options_realm(ctx)->object)) : LK_EMPTY;
 }
