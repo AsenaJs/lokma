@@ -16963,7 +16963,7 @@ static JSValue JS_StringToBigInt(JSContext *ctx, JSValue val)
 static JSValue js_text_beyond_bigint(JSContext *ctx, JSValueConst val)
 {
     size_t len, digits = 0;
-    int radix = 10, sign = 1, thousandths_of_bits = 3321;
+    int radix = 10, sign = 1, millionths_of_bits = 3321928;
     const char *str = JS_ToCStringLen(ctx, &len, val);
     if (!str)
         return JS_UNINITIALIZED;
@@ -16971,11 +16971,11 @@ static JSValue js_text_beyond_bigint(JSContext *ctx, JSValueConst val)
     if (*p == '+' || *p == '-') {
         sign = *p++ == '-' ? -1 : 1;
     } else if (p[0] == '0' && (p[1] | 32) == 'x') {
-        radix = 16, thousandths_of_bits = 4000, p += 2;
+        radix = 16, millionths_of_bits = 4000000, p += 2;
     } else if (p[0] == '0' && (p[1] | 32) == 'o') {
-        radix = 8, thousandths_of_bits = 3000, p += 2;
+        radix = 8, millionths_of_bits = 3000000, p += 2;
     } else if (p[0] == '0' && (p[1] | 32) == 'b') {
-        radix = 2, thousandths_of_bits = 1000, p += 2;
+        radix = 2, millionths_of_bits = 1000000, p += 2;
     }
     while (*p == '0')
         p++;
@@ -16986,7 +16986,7 @@ static JSValue js_text_beyond_bigint(JSContext *ctx, JSValueConst val)
     JS_FreeCString(ctx, str);
     if (!is_integer)
         return JS_NAN;
-    if (digits && (uint64_t)(digits - 1) * thousandths_of_bits / 1000 >= (uint64_t)JS_BIGINT_MAX_SIZE * JS_LIMB_BITS)
+    if (digits && (uint64_t)(digits - 1) * millionths_of_bits / 1000000 >= (uint64_t)JS_BIGINT_MAX_SIZE * JS_LIMB_BITS)
         return js_float64(sign * INFINITY);
     return JS_UNINITIALIZED;
 }

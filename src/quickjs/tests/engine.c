@@ -1265,6 +1265,7 @@ static void a_text_beyond_every_bigint_is_compared_by_its_sign(void)
     CHECK(holds("all('0x' + 'f'.repeat(300000), 1n) === '000110' && all('0b' + '1'.repeat(1100000), 1n) === '000110' && all('0o' + '7'.repeat(360000), 1n) === '000110'"));
     CHECK(holds("[big + 'x', '-0x' + 'f'.repeat(300000), big + ' 1', big + '.5'].every(text => all(text, 1n) === '000000')"));
     CHECK(holds("all('0'.repeat(400000) + '1', 1n) === '110011' && all('9'.repeat(100), 10n ** 100n - 1n) === '110011'"));
+    CHECK(holds("all('1' + '0'.repeat(315653), 1n) === '000110' && all('-' + '9'.repeat(315700), 1n) === '001001'"));
     CHECK(holds("big != 1n && !(big === 1n) && ![1n].includes(big)"));
     CHECK(holds("(() => { try { BigInt(big) } catch (e) { return e instanceof RangeError } })()"));
     js("delete globalThis.big; delete globalThis.all");
