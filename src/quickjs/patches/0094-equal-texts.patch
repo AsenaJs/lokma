@@ -1,0 +1,32 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -17531,16 +17531,16 @@
+         goto float64_compare;
+     } else {
+         if ((((tag1 == JS_TAG_BIG_INT || tag1 == JS_TAG_SHORT_BIG_INT) &&
+-              tag2 == JS_TAG_STRING) ||
++              tag_is_string(tag2)) ||
+              ((tag2 == JS_TAG_BIG_INT || tag2 == JS_TAG_SHORT_BIG_INT) &&
+-              tag1 == JS_TAG_STRING))) {
+-            if (tag1 == JS_TAG_STRING) {
++              tag_is_string(tag1)))) {
++            if (tag_is_string(tag1)) {
+                 op1 = JS_StringToBigInt(ctx, op1);
+                 if (JS_VALUE_GET_TAG(op1) != JS_TAG_BIG_INT &&
+                     JS_VALUE_GET_TAG(op1) != JS_TAG_SHORT_BIG_INT)
+                     goto invalid_bigint_string;
+             }
+-            if (tag2 == JS_TAG_STRING) {
++            if (tag_is_string(tag2)) {
+                 op2 = JS_StringToBigInt(ctx, op2);
+                 if (JS_VALUE_GET_TAG(op2) != JS_TAG_BIG_INT &&
+                     JS_VALUE_GET_TAG(op2) != JS_TAG_SHORT_BIG_INT) {
+@@ -17654,7 +17654,7 @@
+             if (res < 0)
+                 goto exception;
+         }
+-    } else if (tag1 == tag2) {
++    } else if (tag1 == tag2 || (tag_is_string(tag1) && tag_is_string(tag2))) {
+         res = js_strict_eq2(ctx, op1, op2, JS_EQ_STRICT);
+         JS_FreeValue(ctx, op1);
+         JS_FreeValue(ctx, op2);
