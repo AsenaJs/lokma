@@ -213,20 +213,14 @@ static void promise_report(JSContext *ctx, JSValue error)
 
 static JSPromiseData *promise_data(LkValue promise)
 {
-    return JS_GetOpaque(lk_decode(promise), JS_CLASS_PROMISE);
+    return js_promise_of(lk_decode(promise));
 }
 
 static LkValue promise_create(JSContext *ctx)
 {
     JSValue promise = JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_PROMISE], JS_CLASS_PROMISE);
-    JSPromiseData *data = JS_IsException(promise) ? NULL : js_mallocz(ctx, sizeof(*data));
-    if (!data)
+    if (JS_IsException(promise))
         abort();
-    data->promise_state = JS_PROMISE_PENDING;
-    data->promise_result = JS_UNDEFINED;
-    init_list_head(&data->promise_reactions[0]);
-    init_list_head(&data->promise_reactions[1]);
-    JS_SetOpaqueInternal(promise, data);
     return lk_own(ctx, promise);
 }
 
@@ -957,7 +951,7 @@ static const void *promise_derived_by(const JSJobEntry *job)
 {
     if (job->job_func != promise_reaction_job)
         return NULL;
-    if (JS_GetOpaque(job->argv[1], JS_CLASS_PROMISE))
+    if (js_promise_of(job->argv[1]))
         return JS_VALUE_GET_PTR(job->argv[1]);
     JSPromiseFunctionData *reject = JS_GetOpaque(job->argv[1], JS_CLASS_PROMISE_REJECT_FUNCTION);
     return reject ? JS_VALUE_GET_PTR(reject->promise) : NULL;

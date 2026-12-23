@@ -579,7 +579,7 @@ static size_t native_modules_object_size(const JSObject *object)
         return size + sizeof(*map) + map->record_count * sizeof(JSMapRecord) + map->hash_size * sizeof(*map->hash_table);
     }
     case JS_CLASS_PROMISE:
-        return size + sizeof(JSPromiseData);
+        return size;
     case JS_CLASS_BOUND_FUNCTION:
         return size + sizeof(JSBoundFunction) + (size_t)object->u.bound_function->argc * sizeof(JSValue);
     default:

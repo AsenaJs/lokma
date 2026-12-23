@@ -3051,9 +3051,9 @@ static bool node_vm_keep_while_waiting(JSContext *ctx, LkInstance *instance, JSV
     JSValue handler = JS_NewCFunctionData(owner, node_vm_module_settled, 1, 0, 1, vc(&wrapper));
     JSValueConst handlers[] = { handler, handler };
     JSValueConst nowhere[] = { JS_UNDEFINED, JS_UNDEFINED };
-    bool was_handled = JS_VALUE_GET_OBJ(promise)->u.promise_data->is_handled;
+    bool was_handled = JS_VALUE_GET_OBJ(promise)->u.promise.is_handled;
     bool waits = !JS_IsException(added) && !JS_IsException(handler) && perform_promise_then(owner, promise, handlers, nowhere) >= 0;
-    JS_VALUE_GET_OBJ(promise)->u.promise_data->is_handled = was_handled;
+    JS_VALUE_GET_OBJ(promise)->u.promise.is_handled = was_handled;
     JS_FreeValue(ctx, added);
     JS_FreeValue(ctx, handler);
     JS_FreeValue(ctx, wrapper);

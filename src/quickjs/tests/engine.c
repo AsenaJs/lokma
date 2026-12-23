@@ -458,20 +458,20 @@ static void an_error_keeps_its_async_context(void)
     js("delete globalThis.frame; delete globalThis.inside; delete globalThis.other");
 }
 
-static JSPromiseReactionData *reaction_of(const char *promise)
+static JSJobEntry *reaction_of(const char *promise)
 {
-    JSPromiseData *data = JS_GetOpaque(lk_decode(js(promise)), JS_CLASS_PROMISE);
-    return data && !list_empty(&data->promise_reactions[0]) ? list_entry(data->promise_reactions[0].next, JSPromiseReactionData, link) : NULL;
+    JSPromiseData *data = js_promise_of(lk_decode(js(promise)));
+    return data ? js_promise_first(data) : NULL;
 }
 
 static void a_waiting_function_needs_no_resolving_functions(void)
 {
     js("globalThis.waited = new Promise(go => { globalThis.go = go }); globalThis.result = (async () => await waited + 1)(); undefined");
-    JSPromiseReactionData *reaction = reaction_of("waited");
-    CHECK(reaction && js_async_handler(reaction->handler) && JS_IsUndefined(reaction->resolving_funcs[0]));
+    JSJobEntry *reaction = reaction_of("waited");
+    CHECK(reaction && js_async_handler(reaction->argv[2]) && JS_IsUndefined(reaction->argv[0]));
     js("globalThis.other = new Promise(() => {}); globalThis.derived = other.then(x => x); undefined");
     reaction = reaction_of("other");
-    CHECK(reaction && JS_IsStrictEqual(ctx, reaction->resolving_funcs[0], lk_decode(js("derived"))));
+    CHECK(reaction && JS_IsStrictEqual(ctx, reaction->argv[0], lk_decode(js("derived"))));
     js("go(1)");
     jobs();
     CHECK(JS_PromiseState(ctx, lk_decode(js("result"))) == JS_PROMISE_FULFILLED);
@@ -479,6 +479,55 @@ static void a_waiting_function_needs_no_resolving_functions(void)
     jobs();
     CHECK(holds("result === 2"));
     js("delete globalThis.waited; delete globalThis.go; delete globalThis.result; delete globalThis.other; delete globalThis.derived");
+}
+
+static void a_reaction_is_the_job_that_it_becomes(void)
+{
+    const size_t *blocks = &rt->malloc_state.malloc_count;
+    JSValue handler = lk_dup(js("(function () {})"));
+    JSValueConst handlers[2] = { handler, handler }, nowhere[2] = { JS_UNDEFINED, JS_UNDEFINED };
+    JS_FreeValue(ctx, js_promise_new_plain(ctx));
+    JS_FreeValue(ctx, JS_Call(ctx, handler, JS_UNDEFINED, 0, NULL));
+    collect();
+    size_t before = *blocks;
+    JSValue object = JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_PROMISE], JS_CLASS_OBJECT);
+    size_t of_object = *blocks - before;
+    before = *blocks;
+    JSValue promise = js_promise_new_plain(ctx);
+    CHECK(*blocks - before == of_object);
+    before = *blocks;
+    CHECK(perform_promise_then(ctx, promise, handlers, nowhere) == 0 && *blocks - before == 1);
+    JSJobEntry *reaction = js_promise_first(js_promise_of(promise));
+    fulfill_or_reject_promise(ctx, promise, JS_TRUE, false);
+    CHECK(*blocks - before == 1 && !js_promise_first(js_promise_of(promise)));
+    CHECK(list_entry(rt->job_list.prev, JSJobEntry, link) == reaction);
+    jobs();
+    CHECK(*blocks == before);
+    JS_FreeValue(ctx, promise);
+    JS_FreeValue(ctx, object);
+    JS_FreeValue(ctx, handler);
+}
+
+/// The death of a handler that the outcome does not need is told after all reactions of its promise.
+static void a_handler_that_dies_is_told_last(void)
+{
+    js("globalThis.told = []; globalThis.registry = new FinalizationRegistry(name => told.push(name));"
+       "(() => { const { promise, resolve } = Promise.withResolvers();"
+       "  for (let i = 0; i < 9; i++) { let handler = () => {}; registry.register(handler, 'gone' + i); promise.then(() => told.push(i), handler); handler = null }"
+       "  resolve() })();"
+       "(() => { const { promise, reject } = Promise.withResolvers();"
+       "  let handler = () => {}; registry.register(handler, 'lost'); promise.then(handler, () => told.push('a')); handler = null;"
+       "  promise.catch(() => told.push('b')); reject() })()");
+    jobs();
+    CHECK(holds("told.join() === '0,1,2,3,4,5,6,7,8,gone0,gone1,gone2,gone3,gone4,gone5,gone6,gone7,gone8,a,b,lost'"));
+    js("delete globalThis.told; delete globalThis.registry");
+}
+
+static void a_promise_is_complete_from_the_start(void)
+{
+    CHECK(holds("(() => { const all = []; for (let i = 0; i < 300; i++) { const p = new Promise(() => {}); all.push(p, p.then(() => {}), Promise.withResolvers().promise) } return all.length === 900 })()"));
+    collect();
+    CHECK(holds("(() => { try { Promise.prototype.then.call({}) } catch (e) { return e instanceof TypeError } })()"));
 }
 
 /// The expected order is that of the stock Bun.
@@ -555,6 +604,9 @@ RUN_TESTS({ "prepare", prepare },
     { "precompiled builtins can be read", precompiled_builtins_can_be_read },
     { "an error keeps its async context", an_error_keeps_its_async_context },
     { "a waiting function needs no resolving functions", a_waiting_function_needs_no_resolving_functions },
+    { "a reaction is the job that it becomes", a_reaction_is_the_job_that_it_becomes },
+    { "a handler that dies is told last", a_handler_that_dies_is_told_last },
+    { "a promise is complete from the start", a_promise_is_complete_from_the_start },
     { "promises settle in the order of Bun", promises_settle_in_the_order_of_bun },
     { "instanceof calls no function of the engine", instanceof_calls_no_function_of_the_engine },
     { "instanceof follows a long chain of bound functions", instanceof_follows_a_long_chain_of_bound_functions })
