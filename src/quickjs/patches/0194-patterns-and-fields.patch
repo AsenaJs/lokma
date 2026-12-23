@@ -26,15 +26,16 @@
          fd->scopes[scope].using_label_catch = -1;
          fd->scopes[scope].using_label_end = -1;
          emit_op(s, OP_enter_scope);
-@@ -28393,6 +28398,16 @@ static int js_parse_error_redefinition(J
+@@ -28393,6 +28398,17 @@ static int js_parse_error_redefinition(J
      return js_parse_error(s, text, JS_AtomGetStr(s->ctx, buf, sizeof(buf), name));
  }
  
-+/// Whether a pattern of the parameter list declares the name. The other parameters are in `args`.
++/// Whether a pattern of the parameter list declares the name. The other parameters are in `args`, the names of classes in
++/// default values are in scopes of their own.
 +static bool is_name_in_parameters(JSFunctionDef *fd, JSAtom name)
 +{
 +    for (int i = 0; i < fd->parameter_vars; i++) {
-+        if (fd->vars[i].var_name == name)
++        if (fd->vars[i].var_name == name && fd->vars[i].scope_level == 0)
 +            return true;
 +    }
 +    return false;
@@ -43,17 +44,17 @@
  static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
                        JSVarDefEnum var_def_type)
  {
-@@ -28422,7 +28437,8 @@ static int define_var(JSParseState *s, J
+@@ -28422,7 +28438,8 @@ static int define_var(JSParseState *s, J
                            fd->vars[idx].var_kind == JS_VAR_FUNCTION_DECL)) {
                          goto redef_lex_error;
                      }
 -                } else if (fd->vars[idx].var_kind == JS_VAR_CATCH && (fd->vars[idx].scope_level + 2) == fd->scope_level) {
 +                } else if ((fd->vars[idx].var_kind == JS_VAR_CATCH || fd->scopes[fd->vars[idx].scope_level].is_catch_pattern) &&
-+                           (fd->vars[idx].scope_level + 2) == fd->scope_level) {
++                           fd->vars[idx].scope_level == fd->scopes[fd->scopes[fd->scope_level].parent].parent) {
                      goto redef_lex_error;
                  }
              } else {
-@@ -28436,7 +28452,7 @@ static int define_var(JSParseState *s, J
+@@ -28436,7 +28453,7 @@ static int define_var(JSParseState *s, J
          if (var_def_type != JS_VAR_DEF_FUNCTION_DECL &&
              var_def_type != JS_VAR_DEF_NEW_FUNCTION_DECL &&
              fd->scope_level == fd->body_scope &&
@@ -62,7 +63,7 @@
              /* lexical variable redefines a parameter name */
              return js_parse_error_redefinition(s, name, var_def_type);
          }
-@@ -29570,7 +29586,7 @@ static __exception int js_parse_class(JS
+@@ -29570,7 +29587,7 @@ static __exception int js_parse_class(JS
                  continue;
              }
              /* allow "static" field name */
@@ -71,7 +72,7 @@
                  is_static = false;
                  name = JS_DupAtom(ctx, JS_ATOM_static);
                  prop_type = PROP_TYPE_IDENT;
-@@ -30624,7 +30640,7 @@ static int js_parse_destructuring_elemen
+@@ -30624,7 +30641,7 @@ static int js_parse_destructuring_elemen
              label_lvalue = -1;
              depth_lvalue = 0;
              if (prop_type == PROP_TYPE_IDENT) {
@@ -80,7 +81,7 @@
                      goto prop_error;
                  if ((s->token.val == '[' || s->token.val == '{')
                      &&  ((tok1 = js_parse_skip_parens_token(s, &skip_bits, false)) == ',' ||
-@@ -34288,6 +34304,7 @@ static __exception int js_parse_statemen
+@@ -34288,6 +34305,7 @@ static __exception int js_parse_statemen
                      if (!(s->token.val == TOK_IDENT && !s->token.u.ident.is_reserved)) {
                          if (s->token.val == '[' || s->token.val == '{') {
                              /* XXX: TOK_LET is not completely correct */
@@ -88,7 +89,7 @@
                              if (js_parse_destructuring_element(s, TOK_LET, false, true, -1, true, false) < 0)
                                  goto fail;
                          } else {
-@@ -37957,6 +37974,7 @@ static JSFunctionDef *js_new_function_de
+@@ -37957,6 +37975,7 @@ static JSFunctionDef *js_new_function_de
      fd->scopes[0].parent = -1;
      fd->scopes[0].has_using = 0;
      fd->scopes[0].is_await_using = 0;
@@ -96,7 +97,7 @@
      fd->scopes[0].using_label_catch = -1;
      fd->scopes[0].using_label_end = -1;
      fd->scope_level = 0;  /* 0: var/arg scope */
-@@ -42990,6 +43008,7 @@ static __exception int js_parse_function
+@@ -42990,6 +43009,7 @@ static __exception int js_parse_function
      /* in generators, yield expression is forbidden during the parsing
         of the arguments */
      fd->in_function_body = true;

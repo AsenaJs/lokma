@@ -1359,9 +1359,11 @@ static void patterns_and_fields_are_parsed_as_in_bun(void)
     CHECK(holds("['function f({ a }) { let a }', 'function f([a]) { const a = 1 }', '(({ a }) => { class a {} })', 'function f(b, { a = 1 }) { let a }', 'function f(b = 1, ...[a]) { let a }',"
                 " '({ m({ b: { a } }) { let a } })', 'function f(a = 1) { let a }', 'function f(a) { let a }'].every(text => !parses(text))"));
     CHECK(holds("['function f({ a }) { var a; { let a } }', 'function f({ a }) { function a() {} }', 'function f({ a }) { return () => { let a } }', 'function f({ a = () => { let b } }) { let b }',"
-                " 'function f({ a: b }) { let a }'].every(parses)"));
-    CHECK(holds("['try {} catch ({ a }) { let a }', 'try {} catch ([a]) { function a() {} }', 'try {} catch (a) { let a }'].every(text => !parses(text))"));
-    CHECK(holds("['try {} catch ({ a }) { { let a } }', 'try {} catch ({ a }) { for (let a of []) { let a } }', 'try {} catch { let a }'].every(parses)"));
+                " 'function f({ a: b }) { let a }', 'function f(a = class b {}) { let b }', 'function f({ a = class b {} }) { class b {} }', '(a = class b {}) => { const b = 1 }',"
+                " 'function f({ [class b {}]: a }) { let b }'].every(parses)"));
+    CHECK(holds("['try {} catch ({ a }) { let a }', 'try {} catch ([a]) { function a() {} }', 'try {} catch (a) { let a }', 'try {} catch ({ a = class {} }) { let a }',"
+                " 'try {} catch ([b = class { m() {} }, a]) { const a = 1 }', 'function f({ a = class b {} }) { let a }'].every(text => !parses(text))"));
+    CHECK(holds("['try {} catch ({ a }) { { let a } }', 'try {} catch ({ a }) { for (let a of []) { let a } }', 'try {} catch { let a }', 'try {} catch ({ a = class b {} }) { let b; { let a } }'].every(parses)"));
     CHECK(holds("Object.keys(new (class { static\n})).join() === 'static' && Object.keys(new (class { static; get\n})).join() === 'static,get' && Object.keys(class { static static }).join() === 'static'"));
     js("delete globalThis.parses");
 }
@@ -1386,7 +1388,7 @@ static void numbers_are_those_of_bun(void)
 static void a_length_that_cannot_be_written_is_not_read(void)
 {
     CHECK(holds("[Infinity, -1, 'x', 5].every(length => { const frozen = Object.freeze([1, 2]); frozen.length = length; return frozen.length === 2 && !Reflect.set(frozen, 'length', length) })"));
-    CHECK(holds("(() => { 'use strict'; try { Object.freeze([1]).length = -1 } catch (error) { return error instanceof TypeError } })()"));
+    CHECK(holds("(() => { 'use strict'; try { Object.freeze([1]).length = -1 } catch (error) { return error instanceof TypeError && error.message === 'Array length is not writable' } })()"));
     CHECK(holds("(() => { try { [].length = -1 } catch (error) { return error instanceof RangeError } })()"));
 }
 

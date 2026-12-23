@@ -12322,7 +12322,7 @@ retry:
             assert(prop == JS_ATOM_length);
             if (!(prs->flags & JS_PROP_WRITABLE)) {
                 JS_FreeValue(ctx, val);
-                return JS_ThrowTypeErrorReadOnly(ctx, flags, prop);
+                return JS_ThrowTypeErrorOrFalse(ctx, flags, "Array length is not writable");
             }
             return set_array_length(ctx, p, val, flags);
         } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
@@ -28419,11 +28419,12 @@ static int js_parse_error_redefinition(JSParseState *s, JSAtom name, JSVarDefEnu
     return js_parse_error(s, text, JS_AtomGetStr(s->ctx, buf, sizeof(buf), name));
 }
 
-/// Whether a pattern of the parameter list declares the name. The other parameters are in `args`.
+/// Whether a pattern of the parameter list declares the name. The other parameters are in `args`, the names of classes in
+/// default values are in scopes of their own.
 static bool is_name_in_parameters(JSFunctionDef *fd, JSAtom name)
 {
     for (int i = 0; i < fd->parameter_vars; i++) {
-        if (fd->vars[i].var_name == name)
+        if (fd->vars[i].var_name == name && fd->vars[i].scope_level == 0)
             return true;
     }
     return false;
@@ -28459,7 +28460,7 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
                         goto redef_lex_error;
                     }
                 } else if ((fd->vars[idx].var_kind == JS_VAR_CATCH || fd->scopes[fd->vars[idx].scope_level].is_catch_pattern) &&
-                           (fd->vars[idx].scope_level + 2) == fd->scope_level) {
+                           fd->vars[idx].scope_level == fd->scopes[fd->scopes[fd->scope_level].parent].parent) {
                     goto redef_lex_error;
                 }
             } else {
