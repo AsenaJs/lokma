@@ -1318,12 +1318,19 @@ typedef void JSDynamicImportFunc(JSContext *ctx, const char *basename,
                                  const char *filename, JSValue token,
                                  JSValueConst attributes, void *opaque);
 
+/// What an import asks for: `import`, `import defer` or `import source`.
+typedef enum JSImportPhase {
+    JS_IMPORT_PHASE_EVALUATION,
+    JS_IMPORT_PHASE_DEFER,
+    JS_IMPORT_PHASE_SOURCE,
+} JSImportPhase;
+
 /// Takes an `import()` over while the call runs. `function` is the code that asks, `basename` its file name or null, `specifier` a string and
 /// `attributes` an object or undefined. The host settles the promise with `resolving_funcs`, now or later. Everything is borrowed. Less than 0
 /// is an exception, which rejects the promise. A module cannot be loaded during the call, only in a job.
 typedef int JSImportCallFunc(JSContext *ctx, JSValueConst function,
                              JSValueConst basename, JSValueConst specifier,
-                             JSValueConst attributes,
+                             JSValueConst attributes, JSImportPhase phase,
                              JSValueConst *resolving_funcs, void *opaque);
 
 /* module loader with import attributes support */
@@ -1374,6 +1381,12 @@ JS_EXTERN int JS_FinishDynamicImport(JSContext *ctx, JSValue token,
 JS_EXTERN JSValue JS_GetImportMeta(JSContext *ctx, JSModuleDef *m);
 JS_EXTERN JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m);
 JS_EXTERN JSValue JS_GetModuleNamespace(JSContext *ctx, JSModuleDef *m);
+/// The object that an import of this phase gives. A deferred namespace runs the module when an export is asked for. No module has a source.
+JS_EXTERN JSValue JS_GetModuleNamespaceOfPhase(JSContext *ctx, JSModuleDef *m,
+                                               JSImportPhase phase);
+/// Runs what a dynamic import of a linked module has to run. Gives a promise, an exception, or undefined if there is nothing to wait for.
+JS_EXTERN JSValue JS_EvaluateModuleOfPhase(JSContext *ctx, JSModuleDef *m,
+                                           JSImportPhase phase);
 
 /* associate a JSValue to a C module */
 JS_EXTERN int JS_SetModulePrivateValue(JSContext *ctx, JSModuleDef *m, JSValue val);
