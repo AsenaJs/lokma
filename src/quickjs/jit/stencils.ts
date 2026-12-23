@@ -294,7 +294,8 @@ function stencilsOf(object: ObjectFile, names: string[]): string {
   const expressions = layoutExpressions();
   if (layout.length !== 4 * expressions.length) throw new Error("t2_layout.h was not read right");
   const { code, holes, addresses, constants } = stencils;
-  return `/// Written by stencils.ts. The machine code of the operations in t2_ops.h, x86-64, with the places that are filled in.
+  const heading = "/// Written by stencils.ts. The machine code of the operations in t2_ops.h, x86-64, with the places that are filled in.";
+  return `${heading}
 #define T2_SAME(expression, value) _Static_assert((expression) == (value), "the engine has changed: run src/quickjs/jit/stencils.ts")
 ${expressions.map((expression, i) => `T2_SAME(${expression}, ${layout.readInt32LE(4 * i)});`).join("\n")}
 static const uint8_t t2_stencil_code[${code.length}] = {
