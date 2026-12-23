@@ -120,10 +120,10 @@ fn write_overwrite(origin: RequestOrigin, outfile: &[u8], role: &[u8], out: &mut
     out.extend_from_slice(&parts.concat());
 }
 fn write_unavailable(origin: RequestOrigin, out: &mut Vec<u8>) {
-    let subject = match origin {
-        RequestOrigin::CompileCommand => "ahead-of-time compilation",
-        RequestOrigin::BuildFlag | RequestOrigin::BuildApi => origin.subject(),
+    let given: &[u8] = match origin {
+        RequestOrigin::CompileCommand | RequestOrigin::BuildFlag => b"--aot",
+        RequestOrigin::BuildApi => b"compile.aot",
     };
-    out.extend_from_slice(subject.as_bytes());
-    out.extend_from_slice(b" isn't available in this build of Bun");
+    out.extend_from_slice(b"Lokma has no ahead-of-time compiler, leave out ");
+    out.extend_from_slice(given);
 }

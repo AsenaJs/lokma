@@ -2046,9 +2046,9 @@ A full list of flags is available at <magenta>https://bun.com/docs/bundler<r>
                 pretty!(
                     "\
 <b>Usage<r>: <b><green>bun compile<r> <cyan>[flags]<r> <blue>[\\<entrypoint\\>]<r>
-  (EXPERIMENTAL) Compile TypeScript & JavaScript into a standalone executable, ahead of time.
+  Compile TypeScript & JavaScript into a standalone executable.
 
-  Short for <b>bun build --compile --aot<r>. Without an entry point, it compiles the file that \"bin\" in
+  Short for <b>bun build --compile<r>. Without an entry point, it compiles the file that \"bin\" in
   <b>package.json<r> points to, then \"module\", then \"main\", then index.ts, index.tsx, index.mts or index.js.
   The entry point can be the name of an executable of an installed package, as in <b>bun run<r>.
 
@@ -2071,13 +2071,7 @@ A full list of flags is available at <magenta>https://bun.com/docs/bundler<r>
   <d>Compile the command-line tool of an installed package<r>
   <b><green>bun compile<r> <blue>rollup<r>
 
-  <d>List the code that compiled to a slow path<r>
-  <b><green>bun compile<r> <cyan>--explain<r> <blue>./server.ts<r>
-
-  <d>Remove the Bun and Node.js APIs your code never calls<r>
-  <b><green>bun compile<r> <cyan>--trim<r> <blue>./server.ts<r>
-
-Full documentation is available at <magenta>https://bun.com/docs/compiler/aot<r>
+Full documentation is available at <magenta>https://bun.com/docs/bundler/executables<r>
 "
                 );
                 print_note_about_script(FormerScript::Compile);
