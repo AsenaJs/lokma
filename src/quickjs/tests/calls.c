@@ -1,5 +1,5 @@
 #ifdef LOKMA_JIT
-enum { SMALL, LARGE, ENGINE, OTHER, WAYS };
+enum { SMALL, LARGE, ENGINE, OTHER, ANSWER, WAYS };
 static unsigned taken[WAYS];
 #define T2_TAKES(way) (taken[way]++, note_stack())
 
@@ -113,7 +113,48 @@ static void each_call_takes_its_way(void)
     CHECK(takes(OTHER, "const once = n => Math.imul(n, 2)") == 0);
     CHECK(takes(OTHER, "const f = a => a, once = n => f(n, n)") >= 100);
     CHECK(takes(OTHER, "const f = (a => a).bind(null), once = n => f(n)") >= 100);
+    CHECK(takes(ANSWER, "const o = {}, once = n => Object.getPrototypeOf(o)") >= 100);
+    CHECK(takes(ANSWER, "const o = {}, once = n => Array.isArray(o)") >= 100);
+    CHECK(takes(ANSWER, "const o = { a: 1 }, once = n => Object.prototype.hasOwnProperty.call(o, 'a')") >= 100);
+    CHECK(takes(ANSWER, "const once = n => { const l = [1]; l.push(2); l.push(3); l.push(4); }") >= 300);
+    CHECK(takes(ANSWER, "const p = new Proxy({}, {}), once = n => Object.getPrototypeOf(p)") == 0);
     js("delete globalThis.run");
+}
+
+static JSValue says_seven(JSContext *realm, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    return js_int32(7);
+}
+
+static JSValue says_seven_with_magic(JSContext *realm, JSValueConst this_val, int argc, JSValueConst *argv, int magic)
+{
+    return js_int32(7);
+}
+
+/// vm.c puts another function into an object that the engine made. The short answer must not come from the one before.
+static void a_function_that_is_replaced(void)
+{
+    static const char *const calls_of[] = { "Object.getPrototypeOf({})", "Array.isArray([])", "[1].push(2)", "(function () {}).call({}, 'a')" };
+    static const char *const objects[] = { "Object.getPrototypeOf", "Array.isArray", "Array.prototype.push", "Function.prototype.call" };
+    translate_after(1);
+    for (size_t i = 0; i < countof(objects); i++) {
+        char source[256];
+        snprintf(source, sizeof(source), "globalThis.asks = () => { let last; for (let i = 0; i < 50; i++) last = %s; return last; }; asks(); undefined", calls_of[i]);
+        js(source);
+        JSValue object = JS_Eval(ctx, objects[i], strlen(objects[i]), "object.js", JS_EVAL_TYPE_GLOBAL);
+        JSObject *p = JS_VALUE_GET_OBJ(object);
+        JSCFunctionType before = p->u.cfunc.c_function;
+        CHECK(p->u.cfunc.t2_answer != 0);
+        if (p->u.cfunc.cproto == JS_CFUNC_generic)
+            p->u.cfunc.c_function.generic = says_seven;
+        else
+            p->u.cfunc.c_function.generic_magic = says_seven_with_magic;
+        bool is_new = holds("asks() === 7");
+        p->u.cfunc.c_function = before;
+        CHECK(is_new && holds("asks() !== 7"));
+        JS_FreeValue(ctx, object);
+    }
+    js("delete globalThis.asks");
 }
 #endif
 
@@ -121,5 +162,6 @@ RUN_TESTS(
 #ifdef LOKMA_JIT
     { "a large frame stays on the stack", a_large_frame_stays_on_the_stack },
     { "each call takes its way", each_call_takes_its_way },
+    { "a function that is replaced", a_function_that_is_replaced },
 #endif
     { "every call is right", every_call_is_right })

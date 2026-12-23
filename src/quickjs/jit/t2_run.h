@@ -1032,6 +1032,97 @@ static inline __attribute__((always_inline)) int t2_enter_c(JSContext *ctx, JSSt
 static no_inline int t2_enter_c_function(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc) { return t2_enter_c(ctx, caller, argv, argc, false); }
 static no_inline int t2_enter_c_method(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc) { return t2_enter_c(ctx, caller, argv, argc, true); }
 
+/// Functions of the engine that machine code answers itself, as long as no script can run and nothing is thrown that a script could catch: so
+/// nobody can see that the function had no frame. The number is only a hint, because an object can get another function later
+/// (vm_replace_engine_function).
+enum { T2_ASK, T2_PROTOTYPE_OF, T2_IS_ARRAY, T2_CALL, T2_PUSH };
+
+static uint8_t t2_answer_of(JSCFunction *func, int magic)
+{
+    if (func == (JSCFunction *)js_object_getPrototypeOf && !magic)
+        return T2_PROTOTYPE_OF;
+    if (func == js_array_isArray)
+        return T2_IS_ARRAY;
+    if (func == js_function_call)
+        return T2_CALL;
+    if (func == (JSCFunction *)js_array_push && !magic)
+        return T2_PUSH;
+    return T2_ASK;
+}
+
+static bool t2_is_plain_name(JSValueConst key)
+{
+    return T2_TAG(key) == JS_TAG_SYMBOL || (T2_TAG(key) == JS_TAG_STRING && JS_VALUE_GET_STRING(key)->atom_type == JS_ATOM_TYPE_STRING);
+}
+
+/// Whether `list` is an array to which a value can be added without a question to anybody, as js_array_push asks it.
+static bool t2_takes_values(JSContext *realm, JSValueConst list)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(list);
+    return T2_TAG(list) == JS_TAG_OBJECT && p->class_id == JS_CLASS_ARRAY && p->fast_array && p->extensible
+        && p->shape->proto == JS_VALUE_GET_OBJ(realm->class_proto[JS_CLASS_ARRAY]) && realm->std_array_prototype
+        && T2_TAG(p->prop[0].u.value) == JS_TAG_INT && (uint32_t)T2_INT(p->prop[0].u.value) == p->u.array.count
+        && (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE);
+}
+
+/// The answer without a frame, or the usual way.
+static no_inline int t2_enter_answer(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc)
+{
+    JSObject *f = JS_VALUE_GET_OBJ(argv[-1]), *p;
+    JSCFunction *func = f->u.cfunc.c_function.generic;
+    JSRuntime *rt = ctx->rt;
+    JSValue this_obj = argv[-2], value = argv[0], ret;
+
+    switch (f->u.cfunc.t2_answer) {
+    case T2_PROTOTYPE_OF:
+        p = JS_VALUE_GET_OBJ(value);
+        if (unlikely(func != (JSCFunction *)js_object_getPrototypeOf || argc != 1 || T2_TAG(value) != JS_TAG_OBJECT || p->class_id == JS_CLASS_PROXY))
+            break;
+        p = p->shape->proto;
+        ret = p ? js_dup(JS_MKPTR(JS_TAG_OBJECT, p)) : JS_NULL;
+        JS_FreeValueRT(rt, value);
+        goto done;
+    case T2_IS_ARRAY:
+        p = JS_VALUE_GET_OBJ(value);
+        if (unlikely(func != js_array_isArray || argc != 1 || T2_TAG(value) != JS_TAG_OBJECT || p->class_id == JS_CLASS_PROXY))
+            break;
+        ret = js_bool(p->class_id == JS_CLASS_ARRAY);
+        JS_FreeValueRT(rt, value);
+        goto done;
+    case T2_CALL: {
+        JSObject *called = JS_VALUE_GET_OBJ(this_obj);
+        JSShapeProperty *prs;
+        p = JS_VALUE_GET_OBJ(value);
+        if (func != js_function_call || argc != 2 || T2_TAG(this_obj) != JS_TAG_OBJECT || called->class_id != JS_CLASS_C_FUNCTION
+            || called->u.cfunc.c_function.generic != js_object_hasOwnProperty || T2_TAG(value) != JS_TAG_OBJECT || p->is_exotic || !t2_is_plain_name(argv[1]))
+            break;
+        prs = find_own_property1(p, js_get_atom_index(rt, (JSAtomStruct *)JS_VALUE_GET_PTR(argv[1])));
+        if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF)
+            break;
+        ret = js_bool(prs != NULL);
+        JS_FreeValueRT(rt, value);
+        JS_FreeValueRT(rt, argv[1]);
+        goto done;
+    }
+    case T2_PUSH:
+        p = JS_VALUE_GET_OBJ(this_obj);
+        if (func != (JSCFunction *)js_array_push || argc != 1 || !t2_takes_values(f->u.cfunc.realm, this_obj) || p->u.array.count >= INT32_MAX)
+            break;
+        if (p->u.array.count >= p->u.array.u1.size && unlikely(expand_fast_array(ctx, p, p->u.array.count + 1))) {
+            JS_FreeValueRT(rt, value);
+            ret = JS_EXCEPTION;
+            goto done;
+        }
+        p->u.array.u.values[p->u.array.count++] = value;
+        ret = p->prop[0].u.value = js_int32(p->u.array.count);
+        goto done;
+    }
+    return t2_enter_c_method(ctx, caller, argv, argc);
+done:
+    T2_TAKES(ANSWER);
+    return t2_leave_call(rt, argv, true, ret);
+}
+
 /// What the entry itself needs of the stack beside the places of a frame, and what a C function gets for its arguments at most.
 #define T2_ENTRY_STACK 1024
 #define T2_C_STACK 4352
@@ -1051,6 +1142,8 @@ static inline __attribute__((always_inline)) int t2_call_at(JSContext *ctx, JSSt
             }
         } else if (p->class_id == JS_CLASS_C_FUNCTION && likely(p->u.cfunc.cproto <= JS_CFUNC_generic_magic) && likely(argc >= p->u.cfunc.length) && likely(!js_check_stack_overflow(ctx->rt, T2_C_STACK))) {
             ctx->interrupt_counter--;
+            if (is_method && p->u.cfunc.t2_answer)
+                return t2_enter_answer(ctx, sf, argv, argc);
             return is_method ? t2_enter_c_method(ctx, sf, argv, argc) : t2_enter_c_function(ctx, sf, argv, argc);
         }
     }

@@ -54,6 +54,30 @@ for (let i = 0; i < 100; i++) try { thrower(i); } catch (error) { caught += erro
 check("exceptions of a called function", caught, 147);
 check("the names in a stack trace", /inner[^]*outer/.test(often(() => { const outer = () => inner(), inner = () => { throw new Error("x"); }; try { outer(); } catch (error) { return error.stack; } })), true);
 
+const proto = o => Object.getPrototypeOf(o), own = (o, k) => Object.prototype.hasOwnProperty.call(o, k), isArray = l => Array.isArray(l), push = (l, v) => l.push(v);
+let traps = 0;
+const trapped = new Proxy([], { getPrototypeOf() { traps++; return Map.prototype; }, getOwnPropertyDescriptor(t, k) { traps++; return Reflect.getOwnPropertyDescriptor(t, k); }, set(t, k, v) { traps++; t[k] = v; return true; } });
+check("prototype of a proxy", often(proto, trapped) === Map.prototype && traps, 60); traps = 0;
+check("own property of a proxy", often(own, trapped, "length") && traps, 60); traps = 0;
+check("a proxy of an array is one", often(isArray, trapped), true);
+often(push, trapped, 1); check("push asks a proxy", traps, 120);
+check("prototype of null", often(() => outcome(() => proto(null))), "TypeError");
+check("own property of undefined", often(() => outcome(() => own(undefined, "a"))), "TypeError");
+check("prototype of a number", often(proto, 5), Number.prototype);
+check("no prototype", often(proto, Object.create(null)), null);
+check("push to a frozen array", often(() => outcome(() => push(Object.freeze([1]), 2))), "TypeError");
+const fixed = [1]; Object.defineProperty(fixed, "length", { writable: false });
+check("push where the length is fixed", often(() => outcome(() => push(fixed, 2))) + fixed.length, "TypeError1");
+const holes = [1]; holes.length = 5;
+check("push behind holes", push(holes, 9) + JSON.stringify(holes), "6[1,null,null,null,null,9]");
+class List extends Array { push(...given) { return super.push(...given) * 10; } }
+check("push of a subclass", often(() => push(new List(), 1)), 10);
+check("push finds a setter", outcome(() => { let seen = 0; Object.defineProperty(Array.prototype, "0", { set(v) { seen = v; }, configurable: true }); const l = []; push(l, 4); delete Array.prototype[0]; return seen; }), 4);
+check("own properties", often(() => [own([1, 2], "0"), own([1, 2], 0), own([1, 2], 2), own("abc", "1"), own({ a: 1 }, "a"), own({ get a() { throw 1; } }, "a"), own({ b: 1 }, "a" + "b"), own({ ab: 1 }, "a" + "b"), own(globalThis, "Array")].map(Number).join("")), "110111011");
+const kept = Object.getPrototypeOf; Object.getPrototypeOf = () => "mine"; const mine = proto({}); Object.getPrototypeOf = kept;
+check("a replaced function is asked", mine + (proto({}) === Object.prototype), "minetrue");
+check("what is pushed is let go with the array", often(() => { const l = []; for (let i = 0; i < 20; i++) l.push({ i }, i); for (let i = 0; i < 20; i++) l.push({ i }); return l.length; }), 60);
+
 /** A frame of a thousand places that calls itself until the stack ends, from machine code and through a function of the engine. */
 const places = Array.from({ length: 1000 }, (_, i) => `p${i} = n + ${i}`).join(", "), end = ["RangeError", "InternalError"];
 const straight = new Function(`const f = n => { let ${places}; return f(n + 1) + p999; }; return f`)();
