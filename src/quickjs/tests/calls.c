@@ -155,9 +155,21 @@ static void each_call_takes_its_way(void)
     CHECK(takes(OTHER, "const f = a => a, once = n => f(n, n)") >= 100);
     CHECK(takes(OTHER, "const f = (a => a).bind(null), once = n => f(n)") >= 100);
     CHECK(takes(ANSWER, "const o = {}, { getPrototypeOf: of } = Object, r = { of }, once = n => r.of(o)") == 0);
-    CHECK(takes(ANSWER, "const o = {}, once = n => Object.getPrototypeOf(o)") >= 100);
+    static const char *const answered[] = {
+        "const o = {}, once = n => Object.getPrototypeOf(o)",
+        "const o = { a: 1 }, once = n => { if (!Object.prototype.hasOwnProperty.call(o, 'a')) throw 1; }",
+        "const o = { a: 1 }, k = Symbol(), once = n => { if (Object.prototype.hasOwnProperty.call(o, k)) throw 1; }",
+        "const names = ['one', 'two', {}, Symbol()], once = n => { if (names[n % 4] === names[(n + 1) % 4]) throw 1; }",
+    };
+    for (size_t i = 0; i < countof(answered); i++) {
+        unsigned before[WAYS];
+        takes(ANSWER, answered[i]);
+        memcpy(before, taken, sizeof(before));
+        js("run(100); undefined");
+        CHECK(!JS_HasException(ctx) && taken[SMALL] >= before[SMALL] + 100);
+        CHECK(taken[ANSWER] == before[ANSWER] && taken[ENGINE] == before[ENGINE] && taken[OTHER] == before[OTHER]);
+    }
     CHECK(takes(ANSWER, "const o = {}, once = n => Array.isArray(o)") >= 100);
-    CHECK(takes(ANSWER, "const o = { a: 1 }, once = n => Object.prototype.hasOwnProperty.call(o, 'a')") >= 100);
     CHECK(takes(ANSWER, "const once = n => { const l = [1]; l.push(2); l.push(3); l.push(4); }") >= 300);
     CHECK(takes(ANSWER, "const p = new Proxy({}, {}), once = n => Object.getPrototypeOf(p)") == 0);
     CHECK(takes(SPREAD, "const l = [1, 2], once = n => { const to = []; to.push(...l); to.push(...to); }") >= 200);
