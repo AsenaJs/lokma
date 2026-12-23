@@ -87,7 +87,7 @@ T2_OP(check) { if (unlikely(T2_TAG(SA) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_
 T2_OP(ref) { SD = js_dup(*sf->closure_refs[B]->pvalue); NEXT; }
 T2_OP(ref_check) {
     JSValue v = *sf->closure_refs[B]->pvalue;
-    if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_uninitialized)(ctx, sf, B, true, PTR); THROW; }
+    if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_read_uninitialized)(ctx, sf, B, &SD, PTR))) THROW; NEXT; }
     SD = js_dup(v);
     NEXT;
 }

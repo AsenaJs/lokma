@@ -1,6 +1,7 @@
 #include "../builtins.h"
 #include "../compiled.h"
 #include "../module.h"
+#include "../module_live.h"
 #include "../module_mock.h"
 #include "../plugins.h"
 #include "../realm.h"
@@ -206,12 +207,13 @@ struct ModuleEntry {
     bool can_retry;
     bool has_failed;
     bool is_mock;
-    bool hides_default;
     bool is_of_preload;
     /// `bun -p` prints the value of its last statement.
     bool keeps_completion;
     JSModuleDef *definition;
+    /// What a mock has left out, for those who export it again, and the exports of a mock for those who import it itself.
     JSModuleDef *left_out;
+    JSModuleDef *direct;
     ModuleEntry *twin;
     ModuleEntry **dependencies;
     ModuleSource source;
@@ -1274,19 +1276,6 @@ static void module_fill_captured(JSContext *ctx, ModuleEntry *entry)
     set_value(ctx, &definition->private_value, JS_GetPropertyUint32(ctx, definition->private_value, count));
 }
 
-static int module_list_default(JSContext *ctx, ModuleEntry *entry, bool is_listed)
-{
-    JSValue namespace = module_lazy_namespace(ctx, entry);
-    if (JS_IsException(namespace))
-        return -1;
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(namespace), JS_ATOM_default);
-    int listed = is_listed ? JS_PROP_ENUMERABLE : 0;
-    int result = shape ? js_update_property_flags(ctx, JS_VALUE_GET_OBJ(namespace), &shape, (shape->flags & ~JS_PROP_ENUMERABLE) | listed) : 0;
-    JS_FreeValue(ctx, namespace);
-    return result;
-}
-
 static int module_prepare_synthetic(JSContext *ctx, ModuleEntry *entry)
 {
     if (entry->is_prepared || !entry->definition->init_func)
@@ -1294,8 +1283,6 @@ static int module_prepare_synthetic(JSContext *ctx, ModuleEntry *entry)
     entry->is_prepared = true;
     for (int i = 0; i < entry->definition->export_entries_count; i++)
         *entry->definition->export_entries[i].u.local.var_ref->pvalue = JS_UNINITIALIZED;
-    if (entry->hides_default)
-        return module_fill_all(ctx, entry) < 0 ? -1 : module_list_default(ctx, entry, false);
     if (!entry->is_lazy)
         return module_fill_all(ctx, entry);
     module_fill_captured(ctx, entry);
@@ -2871,6 +2858,62 @@ static bool module_entry_set_object(JSContext *ctx, ModuleEntry *entry, JSValueC
     return succeeded;
 }
 
+static bool module_is_live(const JSModuleDef *definition)
+{
+    return definition && lk_module_live_is(definition->module_ns);
+}
+
+/// Gives the module of a mock the export `name`, unless it has it. False with an exception.
+static bool module_add_live_export(JSContext *ctx, JSModuleDef *definition, JSAtom name)
+{
+    if (find_export_entry(ctx, definition, name))
+        return true;
+    JSVarRef *variable = lk_module_live_variable(ctx, definition->module_ns, name, false);
+    JSExportEntry *exported = variable ? add_export_entry2(ctx, NULL, definition, JS_ATOM_NULL, name, JS_EXPORT_TYPE_LOCAL) : NULL;
+    if (!exported) {
+        free_var_ref(JS_GetRuntime(ctx), variable);
+        return false;
+    }
+    exported->u.local.var_ref = variable;
+    return true;
+}
+
+static bool module_add_live_exports(JSContext *ctx, JSModuleDef *definition, JSValueConst mock)
+{
+    JSValue exports = lk_module_mock_exports(ctx, mock);
+    JSPropertyEnum *names;
+    uint32_t count;
+    bool succeeded = !JS_IsException(exports) && JS_GetOwnPropertyNames(ctx, &names, &count, exports, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) >= 0;
+    JS_FreeValue(ctx, exports);
+    if (!succeeded)
+        return false;
+    for (uint32_t i = 0; i < count && succeeded; i++)
+        succeeded = module_add_live_export(ctx, definition, names[i].atom);
+    JS_FreePropertyEnum(ctx, names, count);
+    return succeeded;
+}
+
+/// Makes the module of a mock. Its variables and its namespace read what the factory has returned when they are read.
+static bool module_entry_set_mock(JSContext *ctx, ModuleEntry *entry, JSValueConst mock)
+{
+    JSModuleDef *definition = js_new_module_def(ctx, JS_DupAtom(ctx, entry->key));
+    if (!definition)
+        return false;
+    definition->init_func = module_initialize_synthetic;
+    definition->resolved = true;
+    definition->func_created = true;
+    JSValue namespace = lk_module_live_namespace(ctx, mock);
+    if (!JS_IsException(namespace))
+        definition->module_ns = namespace;
+    if (JS_IsException(namespace) || !module_add_live_exports(ctx, definition, mock)) {
+        js_free_module_def(ctx, definition);
+        return false;
+    }
+    entry->definition = definition;
+    entry->is_prepared = true;
+    return true;
+}
+
 static void module_entry_answered(JSContext *ctx, ModuleState *state, ModuleEntry *entry, JSValueConst value, bool is_mock, bool is_synchronous)
 {
     BunString key = module_string_of_atom(ctx, entry->key);
@@ -2883,15 +2926,11 @@ static void module_entry_answered(JSContext *ctx, ModuleState *state, ModuleEntr
         module_entry_accept(ctx, state, entry, &answer.result, is_synchronous, false);
         return;
     }
-    succeeded = succeeded && module_entry_set_object(ctx, entry, answer.object);
+    bool is_live = succeeded && is_mock && lk_module_mock_is(ctx, answer.object);
+    succeeded = succeeded && (is_live ? module_entry_set_mock(ctx, entry, answer.object) : module_entry_set_object(ctx, entry, answer.object));
     JS_FreeValue(ctx, answer.object);
     entry->is_mock = succeeded && is_mock;
     state->has_mock_modules |= entry->is_mock;
-    if (entry->is_mock) {
-        JSValue name = JS_AtomToString(ctx, entry->key);
-        entry->hides_default = !JS_IsException(name) && lk_module_mock_hides_default(ctx, name);
-        JS_FreeValue(ctx, name);
-    }
     if (succeeded)
         entry->status = MODULE_READY;
     else
@@ -3614,8 +3653,9 @@ static ModuleEntry *module_left_out_by(JSContext *ctx, ModuleState *state, JSMod
 }
 
 /// The variable that stands for `name` in a module of its own, `holder`, which is made if there is none. No `export *`
-/// reaches it: the module that it stands beside and its namespace do not change.
-static JSVarRef *module_variable_of(JSContext *ctx, JSModuleDef **holder, JSAtom holder_name, JSAtom name)
+/// reaches it: the module that it stands beside and its namespace do not change. With `mock`, the module of a mock, it reads
+/// from that one, as `lk_module_live_variable` tells.
+static JSVarRef *module_variable_of(JSContext *ctx, JSModuleDef **holder, JSAtom holder_name, JSAtom name, const JSModuleDef *mock, bool is_direct)
 {
     if (!*holder) {
         JSModuleDef *definition = js_new_module_def(ctx, JS_DupAtom(ctx, holder_name));
@@ -3629,7 +3669,7 @@ static JSVarRef *module_variable_of(JSContext *ctx, JSModuleDef **holder, JSAtom
     JSExportEntry *exported = find_export_entry(ctx, *holder, name);
     if (exported)
         return exported->u.local.var_ref;
-    JSVarRef *variable = js_create_module_var(ctx, false);
+    JSVarRef *variable = mock ? lk_module_live_variable(ctx, mock->module_ns, name, is_direct) : js_create_module_var(ctx, false);
     if (!variable)
         return NULL;
     exported = add_export_entry2(ctx, NULL, *holder, name, name, JS_EXPORT_TYPE_LOCAL);
@@ -3683,20 +3723,27 @@ static bool module_detour(JSContext *ctx, ModuleState *state, ModuleDetours *det
     if (name == JS_ATOM__star_)
         return true;
     JSModuleDef *from = definition->req_module_entries[request].module;
-    JSModuleDef *found_in;
-    JSExportEntry *found;
-    JSResolveResultEnum outcome = js_resolve_export(ctx, &found_in, &found, from, name);
-    if (outcome != JS_RESOLVE_RES_NOT_FOUND)
-        return outcome != JS_RESOLVE_RES_EXCEPTION;
-    ModuleSeen seen = { 0 };
-    ModuleEntry *mock = module_left_out_by(ctx, state, from, name, &seen);
-    js_free(ctx, seen.definitions);
+    ModuleEntry *mock = NULL;
+    bool is_direct = !is_export && module_is_live(from);
+    if (is_direct) {
+        mock = module_entry_of_definition(state, from);
+    } else {
+        JSModuleDef *found_in;
+        JSExportEntry *found;
+        JSResolveResultEnum outcome = js_resolve_export(ctx, &found_in, &found, from, name);
+        if (outcome != JS_RESOLVE_RES_NOT_FOUND)
+            return outcome != JS_RESOLVE_RES_EXCEPTION;
+        ModuleSeen seen = { 0 };
+        mock = module_left_out_by(ctx, state, from, name, &seen);
+        js_free(ctx, seen.definitions);
+    }
     if (!mock)
         return !JS_HasException(ctx);
-    JSVarRef *variable = module_variable_of(ctx, &mock->left_out, mock->key, name);
+    JSModuleDef **holder = is_direct ? &mock->direct : &mock->left_out;
+    JSVarRef *variable = module_variable_of(ctx, holder, mock->key, name, module_is_live(mock->definition) ? mock->definition : NULL, is_direct);
     if (!variable || js_resize_array(ctx, (void **)&detours->items, sizeof(*detours->items), &detours->size, detours->count + 1))
         return false;
-    int to = module_request_of(ctx, definition, mock->left_out, requests);
+    int to = module_request_of(ctx, definition, *holder, requests);
     if (to < 0)
         return false;
     detours->items[detours->count++] = (ModuleDetour){ definition, variable, index, request, requests, is_export, false, JS_ATOM_NULL };
@@ -3707,7 +3754,46 @@ static bool module_detour(JSContext *ctx, ModuleState *state, ModuleDetours *det
     return true;
 }
 
-/// An importer of a mock gets `undefined` for a name that the factory has left out.
+/// If two `export *` of a module give a name and one of them has it from a mock, the first one wins: the module exports the
+/// name from there on its own. False with an exception.
+static bool module_settle_ambiguous(JSContext *ctx, JSModuleDef *definition)
+{
+    if (definition->star_export_entries_count < 2)
+        return true;
+    GetExportNamesState names = { 0 };
+    bool succeeded = !get_exported_names(ctx, &names, definition, false);
+    js_free(ctx, names.modules);
+    for (int i = 0; i < names.exported_names_count && succeeded; i++) {
+        JSAtom name = names.exported_names[i].export_name;
+        JSModuleDef *found_in;
+        JSExportEntry *found;
+        JSResolveResultEnum outcome = js_resolve_export(ctx, &found_in, &found, definition, name);
+        succeeded = outcome != JS_RESOLVE_RES_EXCEPTION;
+        if (outcome != JS_RESOLVE_RES_AMBIGUOUS)
+            continue;
+        int first = -1;
+        bool is_of_mock = false;
+        for (int k = 0; k < definition->star_export_entries_count; k++) {
+            int request = definition->star_export_entries[k].req_module_idx;
+            outcome = js_resolve_export(ctx, &found_in, &found, definition->req_module_entries[request].module, name);
+            if (outcome == JS_RESOLVE_RES_NOT_FOUND || outcome == JS_RESOLVE_RES_CIRCULAR)
+                continue;
+            first = first < 0 ? request : first;
+            is_of_mock |= outcome == JS_RESOLVE_RES_AMBIGUOUS || (outcome == JS_RESOLVE_RES_FOUND && module_is_live(found_in));
+        }
+        if (!is_of_mock)
+            continue;
+        JSExportEntry *exported = add_export_entry2(ctx, NULL, definition, name, name, JS_EXPORT_TYPE_INDIRECT);
+        if (exported)
+            exported->u.req_module_idx = first;
+        succeeded = exported;
+    }
+    js_free(ctx, names.exported_names);
+    return succeeded;
+}
+
+/// Who imports a mock itself gets the variables that throw when the factory has left the name out. Who imports such a name
+/// from a module that exports it again gets `undefined`.
 static bool module_detour_left_out(JSContext *ctx, ModuleState *state, ModuleDetours *detours, JSModuleDef *definition)
 {
     int requests = definition->req_module_entries_count;
@@ -3729,7 +3815,7 @@ static bool module_detour_namespaces(JSContext *ctx, ModuleDetours *detours, JSM
         JSExportEntry *exported = &definition->export_entries[i];
         if (exported->export_type != JS_EXPORT_TYPE_INDIRECT || exported->local_name != JS_ATOM__star_)
             continue;
-        JSVarRef *variable = module_variable_of(ctx, holder, definition->module_name, exported->export_name);
+        JSVarRef *variable = module_variable_of(ctx, holder, definition->module_name, exported->export_name, NULL, false);
         if (!variable || js_resize_array(ctx, (void **)&detours->items, sizeof(*detours->items), &detours->size, detours->count + 1))
             return false;
         int to = module_request_of(ctx, definition, *holder, requests);
@@ -3906,6 +3992,9 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
     for (int i = 0; holders && succeeded && i < load->visited_count; i++)
         if (!load->visited[i]->definition->init_func && load->visited[i]->definition->status == JS_MODULE_STATUS_UNLINKED)
             succeeded = module_detour_namespaces(ctx, &detours, load->visited[i]->definition, &holders[i]);
+    for (int i = 0; load && state->has_mock_modules && succeeded && i < load->visited_count; i++)
+        if (!load->visited[i]->definition->init_func && load->visited[i]->definition->status == JS_MODULE_STATUS_UNLINKED)
+            succeeded = module_settle_ambiguous(ctx, load->visited[i]->definition);
     for (int i = 0; load && state->has_mock_modules && succeeded && i < load->visited_count; i++)
         if (!load->visited[i]->definition->init_func && load->visited[i]->definition->status == JS_MODULE_STATUS_UNLINKED)
             succeeded = module_detour_left_out(ctx, state, &detours, load->visited[i]->definition);
@@ -4826,12 +4915,13 @@ bool lk_module_has_to_run(JSModuleDef *definition)
 }
 
 /// The variable behind an export, also behind one that is exported again, with the module that holds it. NULL with an
-/// exception, or without one if the module has none by that name.
+/// exception, or without one if the module has none by that name, or one that reads from a mock.
 static JSVarRef *module_export_variable(JSContext *ctx, JSModuleDef *definition, JSAtom name, JSModuleDef **holder, JSExportEntry **exported)
 {
     if (js_resolve_export(ctx, holder, exported, definition, name) != JS_RESOLVE_RES_FOUND)
         return NULL;
-    return (*exported)->export_type == JS_EXPORT_TYPE_LOCAL ? (*exported)->u.local.var_ref : NULL;
+    JSVarRef *variable = (*exported)->export_type == JS_EXPORT_TYPE_LOCAL ? (*exported)->u.local.var_ref : NULL;
+    return variable && !js_is_live_binding(variable) ? variable : NULL;
 }
 
 bool lk_module_read_export(JSContext *ctx, JSModuleDef *definition, JSAtom name, JSValue *value)
@@ -4872,13 +4962,17 @@ static void module_entry_bring_back(JSContext *ctx, ModuleState *state, ModuleEn
     module_entry_index(state, entry);
 }
 
+static void module_let_go_of_dependents(JSContext *ctx, ModuleState *state);
+
 void lk_module_restore(JSContext *ctx, JSModuleDef *definition)
 {
     ctx = module_file_ctx(ctx);
     ModuleState *state = module_state(ctx);
     ModuleEntry *entry = module_entry_of_definition(state, definition);
-    if (entry && entry->is_evicted)
-        module_entry_bring_back(ctx, state, entry);
+    if (!entry || !entry->is_evicted)
+        return;
+    module_entry_bring_back(ctx, state, entry);
+    module_let_go_of_dependents(ctx, state);
 }
 
 /// Whether a module is linked to one that is gone and that the preloads did not load.
@@ -4973,6 +5067,45 @@ bool lk_module_has_unevaluated_importer(JSContext *ctx, JSValueConst key, JSValu
     }
     JS_FreeAtom(ctx, running);
     JS_FreeAtom(ctx, imported);
+    return found;
+}
+
+/// Marks what has yet to run and imports the module `key`, itself or through others, with `walk`. True if one of them is
+/// marked with `other`.
+static bool module_mark_unfinished_importers(ModuleState *state, JSAtom key, uint32_t walk, uint32_t other)
+{
+    for (bool goes_on = true; goes_on;) {
+        goes_on = false;
+        struct list_head *el;
+        list_for_each(el, &state->entries) {
+            ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+            const JSModuleDef *definition = entry->definition;
+            if (entry->walk == walk || !definition || definition->init_func || !entry->dependencies || definition->status >= JS_MODULE_STATUS_EVALUATED)
+                continue;
+            bool imports = false;
+            for (int i = 0; i < definition->req_module_entries_count && !imports; i++)
+                imports = entry->dependencies[i] && (entry->dependencies[i]->key == key || entry->dependencies[i]->walk == walk);
+            if (!imports)
+                continue;
+            if (entry->walk == other)
+                return true;
+            entry->walk = walk;
+            goes_on = true;
+        }
+    }
+    return false;
+}
+
+bool lk_module_have_unfinished_importer(JSContext *ctx, JSValueConst one, JSValueConst other)
+{
+    ctx = module_file_ctx(ctx);
+    ModuleState *state = module_state(ctx);
+    JSAtom keys[] = { JS_ValueToAtom(ctx, one), JS_ValueToAtom(ctx, other) };
+    uint32_t walk = ++state->walks;
+    module_mark_unfinished_importers(state, keys[0], walk, 0);
+    bool found = module_mark_unfinished_importers(state, keys[1], ++state->walks, walk);
+    JS_FreeAtom(ctx, keys[0]);
+    JS_FreeAtom(ctx, keys[1]);
     return found;
 }
 
@@ -5259,13 +5392,12 @@ static bool module_definition_re_exports(JSContext *ctx, ModuleState *state, con
 {
     if (!module_seen_add(ctx, seen, definition))
         return false;
-    const ModuleEntry *own = module_entry_of_definition(state, definition);
-    if (own && own->is_mock) {
-        JSValue name = JS_AtomToString(ctx, own->key);
-        JSValue result = JS_IsException(name) ? JS_UNDEFINED : lk_module_mock_result(ctx, name);
-        const ModuleEntry *source = JS_IsObject(result) ? module_entry_of_namespace(state, result) : NULL;
-        JS_FreeValue(ctx, result);
-        JS_FreeValue(ctx, name);
+    if (module_is_live(definition)) {
+        JSValue mock = lk_module_live_mock(ctx, definition->module_ns);
+        JSValue exports = lk_module_mock_exports(ctx, mock);
+        const ModuleEntry *source = JS_IsObject(exports) ? module_entry_of_namespace(state, exports) : NULL;
+        JS_FreeValue(ctx, exports);
+        JS_FreeValue(ctx, mock);
         return source && module_definition_re_exports(ctx, state, source->definition, key, seen);
     }
     int stars = definition->star_export_entries_count;
@@ -5296,73 +5428,16 @@ bool lk_module_re_exports(JSContext *ctx, JSValueConst namespace, JSValueConst k
 
 bool lk_module_is_mock(JSContext *ctx, JSModuleDef *definition)
 {
-    ctx = module_file_ctx(ctx);
-    const ModuleEntry *entry = module_entry_of_definition(module_state(ctx), definition);
-    return entry && entry->is_mock;
+    return module_is_live(definition);
 }
 
-/// Adds to a namespace that exists already what `js_build_module_ns` would have added.
-static bool module_add_to_namespace(JSContext *ctx, JSModuleDef *definition, JSAtom name, JSVarRef *variable)
+bool lk_module_set_mock(JSContext *ctx, JSModuleDef *definition, JSValueConst mock)
 {
-    if (JS_IsUndefined(definition->module_ns))
-        return true;
-    JSObject *namespace = JS_VALUE_GET_OBJ(definition->module_ns);
-    if (find_own_property1(namespace, name))
-        return true;
-    JSProperty *property = add_property(ctx, namespace, name, JS_PROP_ENUMERABLE | JS_PROP_WRITABLE | JS_PROP_VARREF);
-    if (!property)
+    ctx = module_file_ctx(ctx);
+    if (!module_add_live_exports(ctx, definition, mock))
         return false;
-    JS_REF_COUNT_INC(variable);
-    property->u.var_ref = variable;
+    lk_module_live_set_mock(ctx, definition->module_ns, mock);
     return true;
-}
-
-bool lk_module_hide_export(JSContext *ctx, JSModuleDef *definition, JSAtom name)
-{
-    ctx = module_file_ctx(ctx);
-    ModuleEntry *entry = module_entry_of_definition(module_state(ctx), definition);
-    JSValue made = entry ? module_lazy_namespace(ctx, entry) : JS_UNDEFINED;
-    if (!JS_IsObject(made))
-        return !JS_IsException(made);
-    JS_FreeValue(ctx, made);
-    JSObject *namespace = JS_VALUE_GET_OBJ(definition->module_ns);
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, namespace, name);
-    if (!shape)
-        return true;
-    return js_update_property_flags(ctx, namespace, &shape, shape->flags | JS_PROP_CONFIGURABLE) >= 0 && delete_property(ctx, namespace, name) >= 0;
-}
-
-bool lk_module_list_default(JSContext *ctx, JSModuleDef *definition, bool is_listed)
-{
-    ctx = module_file_ctx(ctx);
-    ModuleEntry *entry = module_entry_of_definition(module_state(ctx), definition);
-    if (!entry)
-        return true;
-    entry->hides_default = !is_listed;
-    return (is_listed && JS_IsUndefined(definition->module_ns)) || module_list_default(ctx, entry, is_listed) >= 0;
-}
-
-bool lk_module_add_export(JSContext *ctx, JSModuleDef *definition, JSAtom name)
-{
-    ctx = module_file_ctx(ctx);
-    const JSExportEntry *known = find_export_entry(ctx, definition, name);
-    if (known)
-        return known->export_type != JS_EXPORT_TYPE_LOCAL || module_add_to_namespace(ctx, definition, name, known->u.local.var_ref);
-    const ModuleEntry *entry = module_entry_of_definition(module_state(ctx), definition);
-    JSExportEntry *left_out = entry && entry->left_out ? find_export_entry(ctx, entry->left_out, name) : NULL;
-    JSVarRef *variable = left_out ? left_out->u.local.var_ref : js_create_module_var(ctx, false);
-    if (!variable)
-        return false;
-    if (left_out)
-        JS_REF_COUNT_INC(variable);
-    JSExportEntry *exported = add_export_entry2(ctx, NULL, definition, JS_ATOM_NULL, name, JS_EXPORT_TYPE_LOCAL);
-    if (!exported) {
-        free_var_ref(JS_GetRuntime(ctx), variable);
-        return false;
-    }
-    exported->u.local.var_ref = variable;
-    return module_add_to_namespace(ctx, definition, name, variable);
 }
 
 bool lk_module_write_export(JSContext *ctx, JSModuleDef *definition, JSAtom name, JSValue value)

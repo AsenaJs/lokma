@@ -1,4 +1,5 @@
 #include "../lokma.h"
+#include "../module_live.h"
 
 /// Which properties of an object `console.log`, `Bun.inspect` and the snapshots of `bun:test` show, in which order, and
 /// what they show of an accessor.
@@ -533,7 +534,7 @@ static void foreach_property_run_sorted(JSContext *ctx, LkValue value, void *con
     if (!JS_IsObject(object))
         return;
     JSClassID class_id = JS_VALUE_GET_OBJ(object)->class_id;
-    if (with_hidden && (class_id == JS_CLASS_PROXY || class_id == JS_CLASS_MODULE_NS || class_id == JS_CLASS_DEFERRED_MODULE_NS))
+    if (with_hidden && (class_id == JS_CLASS_PROXY || class_id == JS_CLASS_MODULE_NS || class_id == JS_CLASS_DEFERRED_MODULE_NS || lk_module_live_is(object)))
         return;
     bool skips_indices = with_hidden && (class_id == JS_CLASS_STRING || is_typed_array(class_id));
     LkRuntime *runtime = lk_runtime(ctx);

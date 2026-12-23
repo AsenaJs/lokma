@@ -1,5 +1,16 @@
 #include "harness.h"
 #include "../glue/test_mock.c"
+#include "../glue/module_live.c"
+
+JSValue lk_module_mock_exports(JSContext *context, JSValueConst mock)
+{
+    return js_dup(mock);
+}
+
+JSValue lk_module_mock_left_out(JSContext *context, JSValueConst mock, JSValueConst exports, JSAtom name, bool is_direct)
+{
+    return JS_UNINITIALIZED;
+}
 
 JSValue lk_node_vm_spy_target(JSContext *context, JSValueConst object, JSAtom name)
 {
@@ -441,6 +452,11 @@ static void replaces_exports_of_modules(void)
     CHECK(JSMock__isModuleNamespace(namespace));
     CHECK(!JSMock__isModuleNamespace(js("({})")));
     CHECK(!JSMock__isModuleNamespace(number(1)));
+    CHECK(JSMock__spyTarget(ctx, namespace, text("value")) == namespace);
+    LkValue exports = js("globalThis.mocked = { value: 1 }");
+    LkValue live = lk_own(ctx, lk_module_live_namespace(ctx, lk_decode(exports)));
+    CHECK(JSMock__spyTarget(ctx, live, text("value")) == exports);
+    CHECK(JSMock__spyTarget(ctx, live, text("absent")) == exports);
     uint32_t attributes = 0;
     LkValue value = LK_UNDEFINED;
     CHECK(JSMock__lookupProperty(ctx, namespace, text("value"), &attributes, &value) == (1 | 2 | 4));

@@ -24,6 +24,7 @@ extern int T2_FAR_t2_poll(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc);
 extern void T2_FAR_t2_raise(JSContext *ctx, JSStackFrame *sf, JSValue v, const uint8_t *pc);
 extern const uint64_t *T2_FAR_t2_return_from_finally(JSStackFrame *sf, JSValueConst position);
 extern bool T2_FAR_t2_same_text(JSString *a, JSString *b);
+extern int T2_FAR_t2_read_uninitialized(JSContext *ctx, JSStackFrame *sf, int index, JSValue *to, const uint8_t *pc);
 extern JSValue T2_FAR_t2_throw(JSStackFrame *sf, JSValue *fp, uint32_t x);
 extern void T2_FAR_t2_throw_uninitialized(JSContext *ctx, JSStackFrame *sf, int index, bool is_ref, const uint8_t *pc);
 extern bool T2_FAR_t2_truth(JSContext *ctx, JSValueConst v);

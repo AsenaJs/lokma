@@ -1,4 +1,5 @@
 #include "../module.h"
+#include "../module_live.h"
 #include "../realm.h"
 
 LkValue Bun__Mock__call(JSContext *ctx, LkValue state, LkValue this_value, const LkValue *arguments, size_t count);
@@ -549,7 +550,9 @@ LkValue JSMock__spyTarget(JSContext *ctx, LkValue object, LkValue key)
     JSAtom name = JS_ValueToAtom(ctx, lk_decode(key));
     if (name == JS_ATOM_NULL)
         return LK_EMPTY;
-    JSValue target = lk_node_vm_spy_target(ctx, lk_decode(object), name);
+    JSValue spied = lk_node_vm_spy_target(ctx, lk_decode(object), name);
+    JSValue target = lk_module_live_holder(ctx, spied, name);
+    JS_FreeValue(ctx, spied);
     JS_FreeAtom(ctx, name);
     return JS_IsException(target) ? LK_EMPTY : lk_own(ctx, target);
 }
