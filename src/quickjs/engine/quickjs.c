@@ -7491,6 +7491,16 @@ static int js_method_set_properties(JSContext *ctx, JSValue func_obj,
 
 static uint8_t t2_answer_of(JSCFunction *func, int magic);
 
+/// Puts another function of the same kind into an object that the engine made. Only this and JS_NewCFunction4() write a function there, so
+/// that the number behind it stays true: machine code answers some calls by that number alone.
+static void js_replace_c_function(JSValueConst object, JSCFunction *func)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(object);
+
+    p->u.cfunc.c_function.generic = func;
+    p->u.cfunc.t2_answer = t2_answer_of(func, p->u.cfunc.magic);
+}
+
 // Note: at least |length| arguments will be readable in |argv|
 static JSValue JS_NewCFunction4(JSContext *ctx, JSCFunction *func,
                                 JSAtom name, int length,
@@ -7946,6 +7956,7 @@ static void js_c_function_mark(JSRuntime *rt, JSValueConst val,
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
 
+    assert(p->u.cfunc.t2_answer == t2_answer_of(p->u.cfunc.c_function.generic, p->u.cfunc.magic));
     if (p->u.cfunc.realm)
         mark_func(rt, &p->u.cfunc.realm->header);
 }
@@ -12104,8 +12115,8 @@ static int set_array_length(JSContext *ctx, JSObject *p, JSValue val,
                     }
                 }
 
-                for(i = 0, pr = get_shape_prop(sh); i < sh->prop_count;
-                    i++, pr++) {
+                for (i = sh->prop_count - 1; i >= 0; i--) {
+                    pr = &get_shape_prop(sh)[i];
                     if (pr->atom != JS_ATOM_NULL &&
                         JS_AtomIsArrayIndex(ctx, &idx, pr->atom)) {
                         if (idx >= cur_len) {
@@ -12113,7 +12124,7 @@ static int set_array_length(JSContext *ctx, JSObject *p, JSValue val,
                             delete_property(ctx, p, pr->atom);
                             /* WARNING: the shape may have been modified */
                             sh = p->shape;
-                            pr = &get_shape_prop(sh)[i];
+                            i = min_int(i, sh->prop_count);
                         }
                     }
                 }
@@ -12801,6 +12812,8 @@ static int JS_CreateProperty(JSContext *ctx, JSObject *p,
                 plen = &p->prop[0];
                 JS_ToUint32(ctx, &len, plen->u.value);
                 if ((idx + 1) > len) {
+                    if (unlikely(!p->extensible))
+                        goto not_extensible;
                     pslen = get_shape_prop(p->shape);
                     if (unlikely(!(pslen->flags & JS_PROP_WRITABLE)))
                         return JS_ThrowTypeErrorReadOnly(ctx, flags, JS_ATOM_length);
@@ -16955,6 +16968,56 @@ static JSValue JS_StringToBigInt(JSContext *ctx, JSValue val)
     return val;
 }
 
+/// For a text that could not be read. An integer that is larger in magnitude than every `BigInt` that can exist orders and
+/// compares like the infinity of its sign. Returns that infinity, NaN for a text that is no integer, and `JS_UNINITIALIZED`
+/// for one that a `BigInt` might hold.
+static JSValue js_text_beyond_bigint(JSContext *ctx, JSValueConst val)
+{
+    size_t len, digits = 0;
+    int radix = 10, sign = 1, millionths_of_bits = 3321928;
+    const char *str = JS_ToCStringLen(ctx, &len, val);
+    if (!str)
+        return JS_UNINITIALIZED;
+    const char *p = str + skip_spaces(str);
+    if (*p == '+' || *p == '-') {
+        sign = *p++ == '-' ? -1 : 1;
+    } else if (p[0] == '0' && (p[1] | 32) == 'x') {
+        radix = 16, millionths_of_bits = 4000000, p += 2;
+    } else if (p[0] == '0' && (p[1] | 32) == 'o') {
+        radix = 8, millionths_of_bits = 3000000, p += 2;
+    } else if (p[0] == '0' && (p[1] | 32) == 'b') {
+        radix = 2, millionths_of_bits = 1000000, p += 2;
+    }
+    while (*p == '0')
+        p++;
+    for (; js_to_digit((uint8_t)*p) < radix; p++)
+        digits++;
+    p += skip_spaces(p);
+    bool is_integer = (size_t)(p - str) == len;
+    JS_FreeCString(ctx, str);
+    if (!is_integer)
+        return JS_NAN;
+    if (digits && (uint64_t)(digits - 1) * millionths_of_bits / 1000000 >= (uint64_t)JS_BIGINT_MAX_SIZE * JS_LIMB_BITS)
+        return js_float64(sign * INFINITY);
+    return JS_UNINITIALIZED;
+}
+
+/// `JS_StringToBigInt` for a comparison, which needs no `BigInt` of a text to say that it is beyond the other side.
+static JSValue js_string_to_compared_bigint(JSContext *ctx, JSValue val)
+{
+    JSValue text = js_dup(val);
+    JSValue result = JS_StringToBigInt(ctx, val);
+    if (JS_IsException(result)) {
+        JSValue beyond = js_text_beyond_bigint(ctx, text);
+        if (!JS_IsUninitialized(beyond)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            result = beyond;
+        }
+    }
+    JS_FreeValue(ctx, text);
+    return result;
+}
+
 static JSValue JS_StringToBigIntErr(JSContext *ctx, JSValue val)
 {
     val = JS_StringToBigInt(ctx, val);
@@ -17911,15 +17974,13 @@ static no_inline int js_relational_slow(JSContext *ctx, JSValue *sp,
              ((tag2 == JS_TAG_BIG_INT || tag2 == JS_TAG_SHORT_BIG_INT) &&
               tag_is_string(tag1)))) {
             if (tag_is_string(tag1)) {
-                op1 = JS_StringToBigInt(ctx, op1);
-                if (JS_VALUE_GET_TAG(op1) != JS_TAG_BIG_INT &&
-                    JS_VALUE_GET_TAG(op1) != JS_TAG_SHORT_BIG_INT)
+                op1 = js_string_to_compared_bigint(ctx, op1);
+                if (JS_IsException(op1) || JS_VALUE_IS_NAN(op1))
                     goto invalid_bigint_string;
             }
             if (tag_is_string(tag2)) {
-                op2 = JS_StringToBigInt(ctx, op2);
-                if (JS_VALUE_GET_TAG(op2) != JS_TAG_BIG_INT &&
-                    JS_VALUE_GET_TAG(op2) != JS_TAG_SHORT_BIG_INT) {
+                op2 = js_string_to_compared_bigint(ctx, op2);
+                if (JS_IsException(op2) || JS_VALUE_IS_NAN(op2)) {
                 invalid_bigint_string:
                     JS_FreeValue(ctx, op1);
                     JS_FreeValue(ctx, op2);
@@ -18045,15 +18106,13 @@ static no_inline __exception int js_eq_slow(JSContext *ctx, JSValue *sp,
         if (tag1 == JS_TAG_BIG_INT || tag1 == JS_TAG_SHORT_BIG_INT ||
             tag2 == JS_TAG_BIG_INT || tag2 == JS_TAG_SHORT_BIG_INT) {
             if (tag_is_string(tag1)) {
-                op1 = JS_StringToBigInt(ctx, op1);
-                if (JS_VALUE_GET_TAG(op1) != JS_TAG_BIG_INT &&
-                    JS_VALUE_GET_TAG(op1) != JS_TAG_SHORT_BIG_INT)
+                op1 = js_string_to_compared_bigint(ctx, op1);
+                if (JS_IsException(op1) || JS_VALUE_IS_NAN(op1))
                     goto invalid_bigint_string;
             }
             if (tag_is_string(tag2)) {
-                op2 = JS_StringToBigInt(ctx, op2);
-                if (JS_VALUE_GET_TAG(op2) != JS_TAG_BIG_INT &&
-                    JS_VALUE_GET_TAG(op2) != JS_TAG_SHORT_BIG_INT ) {
+                op2 = js_string_to_compared_bigint(ctx, op2);
+                if (JS_IsException(op2) || JS_VALUE_IS_NAN(op2)) {
                 invalid_bigint_string:
                     JS_FreeValue(ctx, op1);
                     JS_FreeValue(ctx, op2);

@@ -1,0 +1,11 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -12801,6 +12801,8 @@
+                 plen = &p->prop[0];
+                 JS_ToUint32(ctx, &len, plen->u.value);
+                 if ((idx + 1) > len) {
++                    if (unlikely(!p->extensible))
++                        goto not_extensible;
+                     pslen = get_shape_prop(p->shape);
+                     if (unlikely(!(pslen->flags & JS_PROP_WRITABLE)))
+                         return JS_ThrowTypeErrorReadOnly(ctx, flags, JS_ATOM_length);

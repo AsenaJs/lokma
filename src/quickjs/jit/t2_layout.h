@@ -62,6 +62,7 @@
     X(offsetof(JSShape, proto)) \
     X(offsetof(JSShape, prop_size)) \
     X(offsetof(JSShape, prop_count)) \
+    X(offsetof(JSObject, u.cfunc.t2_answer)) X(JS_CLASS_C_FUNCTION) X(T2_PROTOTYPE_OF) X(T2_CALL) X(T2_HAS_OWN) \
     X(offsetof(JSContext, class_proto)) \
     X(offsetof(JSString, hash_next)) \
     X(JS_CLASS_STRING) \

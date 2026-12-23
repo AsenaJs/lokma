@@ -1,5 +1,5 @@
 #ifdef LOKMA_JIT
-enum { SMALL, LARGE, ENGINE, OTHER, ANSWER, SPREAD, WAYS };
+enum { SMALL, LARGE, ENGINE, OTHER, ANSWER, SPREAD, COMPARED, WAYS };
 static unsigned taken[WAYS];
 #define T2_TAKES(way) (taken[way]++, note_stack())
 
@@ -41,6 +41,17 @@ static void translate_after(uint32_t calls)
 #endif
 }
 
+static JSContext *another;
+
+static JSValue in_another_realm(JSContext *realm, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    size_t size;
+    const char *source = JS_ToCStringLen(realm, &size, argv[0]);
+    JSValue value = JS_Eval(another, source, size, "another.js", JS_EVAL_TYPE_GLOBAL);
+    JS_FreeCString(realm, source);
+    return value;
+}
+
 static void every_call_is_right(void)
 {
 #ifdef LOKMA_JIT
@@ -53,9 +64,12 @@ static void every_call_is_right(void)
         JSContext *realm = JS_NewContext(rt);
         static const char before[] = "globalThis.seen = ''; globalThis.console = { log: text => { seen += text; } }; undefined";
         JS_FreeValue(realm, JS_Eval(realm, before, strlen(before), "before.js", JS_EVAL_TYPE_GLOBAL));
+        JSValue global = JS_GetGlobalObject(realm);
+        another = JS_NewContext(rt);
+        JS_SetPropertyStr(realm, global, "inAnotherRealm", JS_NewCFunction(realm, in_another_realm, "inAnotherRealm", 1));
         JSValue ran = JS_Eval(realm, calls, strlen(calls), "calls.js", JS_EVAL_TYPE_GLOBAL);
         jobs();
-        JSValue global = JS_GetGlobalObject(realm), seen = JS_GetPropertyStr(realm, global, "seen");
+        JSValue seen = JS_GetPropertyStr(realm, global, "seen");
         const char *text = JS_ToCString(realm, JS_IsException(ran) ? JS_GetException(realm) : seen);
         bool is_right = text && !strcmp(text, "every call is right");
         CHECK(is_right);
@@ -65,6 +79,32 @@ static void every_call_is_right(void)
         JS_FreeValue(realm, seen);
         JS_FreeValue(realm, global);
         JS_FreeValue(realm, ran);
+        JS_FreeContext(realm);
+        JS_FreeContext(another);
+    }
+    translate_after(1);
+}
+
+/// One value lies at two places of a call and nobody else holds it: it dies with the call, not at the next collection.
+static void what_only_the_call_holds_dies(void)
+{
+    static const char *const works[] = {
+        "let o; const give = () => { const last = o; o = undefined; return last; };"
+        "const once = () => { o = { getPrototypeOf: Object.getPrototypeOf }; const seen = new WeakRef(o); o.getPrototypeOf(give()); return !seen.deref(); };"
+        "for (let i = 0; i < 50; i++) once(); return once();",
+        "let last = false; const seen = new WeakRef(Object.getPrototypeOf), give = () => { const f = Object.getPrototypeOf; if (last) delete Object.getPrototypeOf; return f; };"
+        "const once = () => Object.getPrototypeOf(give()) === Function.prototype; for (let i = 0; i < 50; i++) once(); last = true; return once() && !seen.deref();",
+        "let last = false; const seen = new WeakRef(Object.prototype.hasOwnProperty), give = () => { const f = Object.prototype.hasOwnProperty; if (last) delete Object.prototype.hasOwnProperty; return f; };"
+        "const once = () => Object.prototype.hasOwnProperty.call(give(), 'name'); for (let i = 0; i < 50; i++) once(); last = true; return once() && !seen.deref();",
+    };
+    for (size_t i = 0; i < countof(works) * 2; i++) {
+        char source[1024];
+        translate_after(i % 2);
+        JSContext *realm = JS_NewContext(rt);
+        snprintf(source, sizeof(source), "(() => { 'use strict'; %s })()", works[i / 2]);
+        JSValue is_right = JS_Eval(realm, source, strlen(source), "dies.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_VALUE_GET_TAG(is_right) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(is_right));
+        JS_FreeValue(realm, is_right);
         JS_FreeContext(realm);
     }
     translate_after(1);
@@ -114,9 +154,28 @@ static void each_call_takes_its_way(void)
     CHECK(takes(OTHER, "const once = n => Math.imul(n, 2)") == 0);
     CHECK(takes(OTHER, "const f = a => a, once = n => f(n, n)") >= 100);
     CHECK(takes(OTHER, "const f = (a => a).bind(null), once = n => f(n)") >= 100);
-    CHECK(takes(ANSWER, "const o = {}, once = n => Object.getPrototypeOf(o)") >= 100);
+    CHECK(takes(ANSWER, "const o = {}, { getPrototypeOf: of } = Object, r = { of }, once = n => r.of(o)") == 0);
+    static const char *const answered[] = {
+        "const o = {}, once = n => Object.getPrototypeOf(o)",
+        "const o = { a: 1 }, once = n => { if (!Object.prototype.hasOwnProperty.call(o, 'a')) throw 1; }",
+        "const o = { a: 1 }, k = Symbol(), once = n => { if (Object.prototype.hasOwnProperty.call(o, k)) throw 1; }",
+        "const names = ['one', 'two'], once = n => { if (names[n % 2] === names[(n + 1) % 2]) throw 1; }",
+        "const names = ['one', 'two'], once = n => { if (names[n % 2] !== names[n % 2]) throw 1; }",
+        "const list = [{}, []], once = n => { if (list[n % 2] === list[(n + 1) % 2]) throw 1; }",
+        "const marks = [Symbol(), Symbol()], once = n => { if (marks[n % 2] === marks[(n + 1) % 2]) throw 1; }",
+        "const none = [undefined, null], one = [{}], once = n => { if (none[n % 2] === one[0]) throw 1; }",
+        "const names = ['one', 'two'], same = (a, b) => a === b, once = n => { if (same(names[0], names[1])) throw 1; }",
+    };
+    for (size_t i = 0; i < countof(answered); i++) {
+        unsigned before[WAYS];
+        takes(ANSWER, answered[i]);
+        memcpy(before, taken, sizeof(before));
+        js("run(100); undefined");
+        CHECK(!JS_HasException(ctx) && taken[SMALL] >= before[SMALL] + 100);
+        CHECK(taken[ANSWER] == before[ANSWER] && taken[ENGINE] == before[ENGINE] && taken[OTHER] == before[OTHER] && taken[COMPARED] == before[COMPARED]);
+    }
+    CHECK(takes(COMPARED, "const of = ['one', {}], once = n => { if (of[0] === of[1]) throw 1; }") >= 100);
     CHECK(takes(ANSWER, "const o = {}, once = n => Array.isArray(o)") >= 100);
-    CHECK(takes(ANSWER, "const o = { a: 1 }, once = n => Object.prototype.hasOwnProperty.call(o, 'a')") >= 100);
     CHECK(takes(ANSWER, "const once = n => { const l = [1]; l.push(2); l.push(3); l.push(4); }") >= 300);
     CHECK(takes(ANSWER, "const p = new Proxy({}, {}), once = n => Object.getPrototypeOf(p)") == 0);
     CHECK(takes(SPREAD, "const l = [1, 2], once = n => { const to = []; to.push(...l); to.push(...to); }") >= 200);
@@ -147,14 +206,12 @@ static void a_function_that_is_replaced(void)
         js(source);
         JSValue object = JS_Eval(ctx, objects[i], strlen(objects[i]), "object.js", JS_EVAL_TYPE_GLOBAL);
         JSObject *p = JS_VALUE_GET_OBJ(object);
-        JSCFunctionType before = p->u.cfunc.c_function;
+        JSCFunction *before = p->u.cfunc.c_function.generic;
         CHECK(p->u.cfunc.t2_answer != 0);
-        if (p->u.cfunc.cproto == JS_CFUNC_generic)
-            p->u.cfunc.c_function.generic = says_seven;
-        else
-            p->u.cfunc.c_function.generic_magic = says_seven_with_magic;
+        js_replace_c_function(object, p->u.cfunc.cproto == JS_CFUNC_generic ? says_seven : (JSCFunction *)says_seven_with_magic);
+        CHECK(p->u.cfunc.t2_answer == 0);
         bool is_new = holds("asks() === 7");
-        p->u.cfunc.c_function = before;
+        js_replace_c_function(object, before);
         CHECK(is_new && holds("asks() !== 7"));
         JS_FreeValue(ctx, object);
     }
@@ -168,4 +225,5 @@ RUN_TESTS(
     { "each call takes its way", each_call_takes_its_way },
     { "a function that is replaced", a_function_that_is_replaced },
 #endif
-    { "every call is right", every_call_is_right })
+    { "every call is right", every_call_is_right },
+    { "what only the call holds dies", what_only_the_call_holds_dies })

@@ -81,6 +81,8 @@ export interface Rules {
   builtins: BuiltinRule[];
   /** Whether the rows of the built-in modules have bytecode, and not the texts that LOKMA_BUILTIN_TEXTS=1 keeps. */
   hasBytecode: boolean;
+  /** For a removable feature (`src/trim/features/bun.def`), the functions that do its work. It is gone where none stays. */
+  features: Map<string, number[]>;
   /** What stands in the place of what is left out: `src/quickjs/glue/cut.c`. */
   stubs: { call: number; throw: number; nothing: number; data: number };
 }
@@ -156,6 +158,8 @@ const asksForClass =
   /^Bun__Bindgen__\w+__(fromJS|fromJSDirect|isInstance|memoryCost|estimatedSize|finalize|visit\w*)$|^bindgen_\w+_js\w+Prototype(Function|Getter|Setter)_|^jsFunctionInherits$|^bindgen_(class_of|is_instance)/;
 const releases =
   /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_(simdutf_use_fast|options_use|command_line_use|compression_use)$|^lk_(parser|stream_of_errors)_use$|::fix_dead_code_elimination$/;
+/** Functions that only say that a part is there. One that shares its code with another function would not be left out. */
+const saysThatPartIsThere = /^lokma_\w+_use(_fast)?$|^lk_\w+_use$/;
 /** An executable with a program in it runs no command. */
 const start = "bun_runtime::cli::command::start";
 const commands =
@@ -258,6 +262,9 @@ class RuleBuilder {
       if (graph.output[node] === ".got") this.#flags[node]! |= SectionFlag.Explicit | SectionFlag.Zeroed;
       if (this.#isCode(node) && this.#allNames[node]!.every(name => releases.test(name)))
         this.#flags[node]! |= SectionFlag.Release;
+      const own = new Set(this.#allNames[node]);
+      if (own.size > 1 && [...own].some(name => saysThatPartIsThere.test(name)))
+        this.#fail(`one function has the names ${[...own].join(", ")}: the linker found the same code`);
       if (graph.isExported[node] && !graph.isRoot[node])
         this.#when(this.#always(), ["p:process.dlopen", "p:process.*", "g:*", "i:bun:ffi", "i:*"], node);
       for (const { mark } of this.#references[node]!) {
@@ -762,6 +769,18 @@ class RuleBuilder {
       this.#names.set(node, { name, prefix: "n:" });
   }
 
+  #findFeatures(): Map<string, number[]> {
+    const features = new Map(featureFunctions.map(([name]) => [name, [] as number[]]));
+    this.#allNames.forEach((names, node) => {
+      if (!this.#isCode(node)) return;
+      for (const [feature, pattern] of featureFunctions)
+        if (names.some(name => pattern.test(name))) features.get(feature)!.push(node);
+    });
+    for (const [name, nodes] of features)
+      if (nodes.length === 0) this.#fail(`no function has the name that ${name} is known by`);
+    return features;
+  }
+
   #finish(): Rules {
     const heard = new Set([
       ...this.#conditions.flatMap(condition => condition.words),
@@ -787,6 +806,7 @@ class RuleBuilder {
         }),
       ),
       builtins: [...this.#builtins.values()],
+      features: this.#findFeatures(),
       hasBytecode: this.#hasBytecode(),
       stubs: {
         call: stub("lokma_cut_call"),
@@ -797,6 +817,19 @@ class RuleBuilder {
     };
   }
 }
+
+/**
+ * The guards of these features answer without their functions, or throw an error that can be caught, once a cut has marked
+ * them as gone (`src/lokma/cut/features.rs`).
+ */
+const featureFunctions: [name: string, pattern: RegExp][] = [
+  ["FileResolution", /^<bun_jsc::virtual_machine::VirtualMachine>::resolve_with_resolver\b/],
+  ["RuntimeTranspiler", /^bun_runtime::jsc_hooks::transpile_file::<false>/],
+  ["DataFileLoaders", /^bun_runtime::jsc_hooks::transpile_file::<true>/],
+  ["BunInfo", /^<bun_runtime::server::NewServer<.*>>::on_bun_info_request\b/],
+  ["Bundler", /^Bun__Bindgen__JSBundler__build$/],
+  ["Test", /^<bun_runtime::test_runner::pretty_format::JestPrettyFormat>::print_asymmetric_matcher\b/],
+];
 
 /** What a value is released with that lies in one of these is released with it. */
 const containers =

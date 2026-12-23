@@ -1298,7 +1298,7 @@ static bool vm_replace_engine_function(JSContext *ctx, JSValueConst holder, JSAt
     if (JS_IsException(object))
         return false;
     assert(JS_VALUE_GET_OBJ(object)->class_id == JS_CLASS_C_FUNCTION);
-    JS_VALUE_GET_OBJ(object)->u.cfunc.c_function.generic = function;
+    js_replace_c_function(object, function);
     JS_FreeValue(ctx, object);
     return true;
 }

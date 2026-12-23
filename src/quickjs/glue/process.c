@@ -1942,19 +1942,21 @@ void lk_process_open_cluster_channel(JSContext *ctx)
     Bun__Process__openChannelOfClusterWorker(ctx);
 }
 
+static _Atomic bool process_has_stream_of_errors;
+
 /// Says that `process.stderr` is there. A cut leaves this function out together with the stream, and what stands in its
-/// place does nothing (`scripts/build/lokma/cut-rules.ts`), so the answer is `volatile`: the caller has to read it.
-__attribute__((noinline)) void lk_stream_of_errors_use(volatile bool *is_there)
+/// place does nothing (`scripts/build/lokma/cut-rules.ts`). It writes to a variable of its own: the linker makes one of two
+/// functions with the same code, and a function that shares its code is not left out.
+__attribute__((noinline)) void lk_stream_of_errors_use(void)
 {
-    *is_there = true;
+    atomic_store_explicit(&process_has_stream_of_errors, true, memory_order_relaxed);
 }
 
 /// Whether a warning goes to the file of errors itself, because a cut has left out `process.stderr`.
 bool lk_process_writes_warnings_itself(void)
 {
-    volatile bool has_stream = false;
-    lk_stream_of_errors_use(&has_stream);
-    return !has_stream;
+    lk_stream_of_errors_use();
+    return !atomic_load_explicit(&process_has_stream_of_errors, memory_order_relaxed);
 }
 
 static LkValue process_write_warning(JSContext *ctx, LkCallFrame *frame, bool has_stream)

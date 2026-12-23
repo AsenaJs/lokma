@@ -125,12 +125,18 @@ static no_inline int t2_binary_slow(JSContext *ctx, JSStackFrame *sf, JSValue *f
     return 0;
 }
 
+/// A test counts here which way a call took, and how often `===` was left to C.
+#ifndef T2_TAKES
+#define T2_TAKES(way)
+#endif
+
 static no_inline int t2_compare_slow(JSContext *ctx, JSStackFrame *sf, JSValue *fp, int32_t a, int32_t b, uint32_t x, const uint8_t *pc, int opcode)
 {
     JSValue pair[2], left = AT(a), right = x & T2_X_NUMBER_B ? js_int32(b) : AT(b);
     int result;
 
     if (opcode == OP_strict_eq) {
+        T2_TAKES(COMPARED);
         if (T2_TAG(left) == T2_TAG(right) && T2_TAG(left) == JS_TAG_OBJECT)
             result = JS_VALUE_GET_PTR(left) == JS_VALUE_GET_PTR(right);
         else
@@ -1047,11 +1053,6 @@ _Static_assert(sizeof(JSValue) == sizeof(T2Pair) && offsetof(JSValue, tag) == 8 
         && offsetof(JSStackFrame, is_constructor) - offsetof(JSStackFrame, var_ref_count) == offsetof(T2FrameHead, is_constructor)
         && offsetof(JSStackFrame, cur_sp) - offsetof(JSStackFrame, var_ref_count) == sizeof(T2FrameHead), "a frame lies as T2FrameHead says");
 
-/// A test counts here which way a call took.
-#ifndef T2_TAKES
-#define T2_TAKES(way)
-#endif
-
 /// The ways into a function from machine code. On the stack of `caller` lie the object, if it is a method, the function and `argc`
 /// arguments. All of them are used up, and the result takes the place of the first. While the code of a frame runs, this frame is
 /// `current_stack_frame`: every function of the engine puts back what it finds.
@@ -1209,9 +1210,26 @@ static no_inline int t2_enter_c_function(JSContext *ctx, JSStackFrame *caller, J
 static no_inline int t2_enter_c_method(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc) { return t2_enter_c(ctx, caller, argv, argc, true); }
 
 /// Functions of the engine that machine code answers itself, as long as no script can run and nothing is thrown that a script could catch: so
-/// nobody can see that the function had no frame. The number is only a hint, because an object can get another function later
-/// (vm_replace_engine_function).
-enum { T2_ASK, T2_PROTOTYPE_OF, T2_IS_ARRAY, T2_CALL, T2_PUSH };
+/// nobody can see that the function had no frame. The number in the object always belongs to the function in it: js_replace_c_function()
+/// sets both.
+enum { T2_ASK, T2_PROTOTYPE_OF, T2_IS_ARRAY, T2_CALL, T2_PUSH, T2_HAS_OWN };
+
+/// Whether `func` is the function of the engine with this number.
+#define T2_ANSWERS(func, number) (T2_TAG(func) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(func)->class_id == JS_CLASS_C_FUNCTION && JS_VALUE_GET_OBJ(func)->u.cfunc.t2_answer == (number))
+
+/// Lets go of values that lie side by side on the stack, all of them objects or texts, if none of them dies by it. One that lies there twice and
+/// is held by nobody else dies too. Otherwise nothing has changed.
+static inline __attribute__((always_inline)) bool t2_let_go_of_all(const JSValue *at, int count)
+{
+    int i = 0;
+    for (; i < count; i++) if (unlikely(JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(at[i])) == 0)) goto back;
+    return true;
+back:
+    __asm__("" : "+r"(i));
+    #pragma clang loop unroll(disable)
+    do JS_REF_COUNT_INC(JS_VALUE_GET_PTR(at[i])); while (i--);
+    return false;
+}
 
 static uint8_t t2_answer_of(JSCFunction *func, int magic)
 {
@@ -1223,6 +1241,8 @@ static uint8_t t2_answer_of(JSCFunction *func, int magic)
         return T2_CALL;
     if (func == (JSCFunction *)js_array_push && !magic)
         return T2_PUSH;
+    if (func == js_object_hasOwnProperty)
+        return T2_HAS_OWN;
     return T2_ASK;
 }
 
@@ -1240,44 +1260,40 @@ static bool t2_takes_values(JSContext *realm, JSValueConst list)
 static no_inline int t2_enter_answer(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc)
 {
     JSObject *f = JS_VALUE_GET_OBJ(argv[-1]), *p;
-    JSCFunction *func = f->u.cfunc.c_function.generic;
     JSRuntime *rt = ctx->rt;
     JSValue this_obj = argv[-2], value = argv[0], ret;
 
+    assert(f->u.cfunc.t2_answer == t2_answer_of(f->u.cfunc.c_function.generic, f->u.cfunc.magic));
     switch (f->u.cfunc.t2_answer) {
-    case T2_PROTOTYPE_OF:
-        p = JS_VALUE_GET_OBJ(value);
-        if (unlikely(func != (JSCFunction *)js_object_getPrototypeOf || argc != 1 || T2_TAG(value) != JS_TAG_OBJECT || p->class_id == JS_CLASS_PROXY))
-            break;
-        p = p->shape->proto;
-        ret = p ? js_dup(JS_MKPTR(JS_TAG_OBJECT, p)) : JS_NULL;
-        JS_FreeValueRT(rt, value);
-        goto done;
     case T2_IS_ARRAY:
         p = JS_VALUE_GET_OBJ(value);
-        if (unlikely(func != js_array_isArray || argc != 1 || T2_TAG(value) != JS_TAG_OBJECT || p->class_id == JS_CLASS_PROXY))
+        if (unlikely(argc != 1 || T2_TAG(value) != JS_TAG_OBJECT || p->class_id == JS_CLASS_PROXY))
             break;
         ret = js_bool(p->class_id == JS_CLASS_ARRAY);
         JS_FreeValueRT(rt, value);
         goto done;
     case T2_CALL: {
-        JSObject *called = JS_VALUE_GET_OBJ(this_obj);
-        JSShapeProperty *prs;
+        T2Way way;
+        JSAtom name;
         p = JS_VALUE_GET_OBJ(value);
-        if (func != js_function_call || argc != 2 || T2_TAG(this_obj) != JS_TAG_OBJECT || called->class_id != JS_CLASS_C_FUNCTION
-            || called->u.cfunc.c_function.generic != js_object_hasOwnProperty || T2_TAG(value) != JS_TAG_OBJECT || p->is_exotic || !t2_is_plain_name(argv[1]))
+        if (argc != 2 || !T2_ANSWERS(this_obj, T2_HAS_OWN) || T2_TAG(value) != JS_TAG_OBJECT || p->is_exotic || !t2_can_be_name(argv[1]))
             break;
-        prs = find_own_property1(p, js_get_atom_index(rt, (JSAtomStruct *)JS_VALUE_GET_PTR(argv[1])));
-        if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF)
-            break;
-        ret = js_bool(prs != NULL);
+        name = js_get_atom_index(rt, (JSAtomStruct *)JS_VALUE_GET_PTR(argv[1]));
+        if (rt->atom_array[name]->len <= T2_LONGEST_NAME && t2_find_shared(ctx, p, name, JS_VALUE_GET_PTR(argv[1]), &way, true)) {
+            ret = js_bool(!way.holder);
+        } else {
+            JSShapeProperty *prs = find_own_property1(p, name);
+            if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF)
+                break;
+            ret = js_bool(prs != NULL);
+        }
         JS_FreeValueRT(rt, value);
         JS_FreeValueRT(rt, argv[1]);
         goto done;
     }
     case T2_PUSH:
         p = JS_VALUE_GET_OBJ(this_obj);
-        if (func != (JSCFunction *)js_array_push || argc != 1 || !t2_takes_values(f->u.cfunc.realm, this_obj) || p->u.array.count >= INT32_MAX)
+        if (argc != 1 || !t2_takes_values(f->u.cfunc.realm, this_obj) || p->u.array.count >= INT32_MAX)
             break;
         if (p->u.array.count >= p->u.array.u1.size && unlikely(expand_fast_array(ctx, p, p->u.array.count + 1))) {
             JS_FreeValueRT(rt, value);
