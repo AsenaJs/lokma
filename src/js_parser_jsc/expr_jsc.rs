@@ -73,7 +73,7 @@ fn data_to_js_with_check(
         ExprData::EArrayJSON(e) => array_json_to_js(e, global),
         ExprData::EString(e) => {
             if let Some(kind) = e.toml_datetime() {
-                return toml_datetime_to_js(global, e.slice8(), kind).map_err(js_err);
+                return toml_datetime_to_js(global, kind).map_err(js_err);
             }
             string_to_js(e, global)
         }
@@ -203,15 +203,16 @@ fn array_json_to_js(this: &E::ArrayJSON, global: &JSGlobalObject) -> Result<JSVa
     json_rows_to_js(root, this.tape(), global)
 }
 
-/// A TOML date/time literal as the Temporal object of its kind. `text` must
-/// be ASCII that `Temporal.*.from` accepts verbatim.
+/// A TOML date/time literal becomes the `Temporal` object of its kind. There is
+/// no `Temporal` yet, so this throws an `Error` that names the class.
 pub fn toml_datetime_to_js(
     global: &JSGlobalObject,
-    text: &[u8],
     kind: E::TomlDateTimeKind,
 ) -> bun_jsc::JsResult<JSValue> {
-    debug_assert!(text.is_ascii());
-    bun_jsc::cpp::Bun__Temporal__fromDateTimeLiteral(global, text, kind as u8)
+    Err(global.throw(format_args!(
+        "TOML dates and times become Temporal objects, and Temporal.{} is not implemented yet",
+        bstr::BStr::new(kind.temporal_class()),
+    )))
 }
 
 fn utf8_bytes_to_js(bytes: &[u8], global: &JSGlobalObject) -> Result<JSValue, ToJSError> {

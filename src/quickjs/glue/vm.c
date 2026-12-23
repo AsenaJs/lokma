@@ -76,6 +76,7 @@ void lk_module_install(JSContext *ctx);
 void lk_module_clear(JSContext *ctx);
 
 JSValue lk_module_require_map(JSContext *ctx);
+bool lk_module_define_repl_scope(JSContext *ctx, JSValueConst filename, JSValueConst dirname);
 
 bool lk_builtins_init(JSContext *ctx);
 LkValue lk_builtins_natives(JSContext *ctx);
@@ -2056,6 +2057,124 @@ void Bun__ExposeNodeModuleGlobals(JSContext *ctx)
 {
     if (lk_lazy_define(ctx, ctx->global_obj, vm_module_globals, countof(vm_module_globals)) < 0)
         JS_FreeValue(ctx, JS_GetException(ctx));
+}
+
+#define VM_REPL_PROTOTYPE_DEPTH 40000
+
+LkValue Bun__REPL__evaluate(JSContext *ctx, const unsigned char *source, size_t source_length, const unsigned char *filename, size_t filename_length, LkValue *exception)
+{
+    char *text = js_strndup(ctx, (const char *)source, source_length);
+    char *name = filename_length ? js_strndup(ctx, (const char *)filename, filename_length) : js_strdup(ctx, "[repl]");
+    JSValue result = text && name ? JS_Eval(ctx, text, source_length, name, JS_EVAL_TYPE_GLOBAL) : JS_EXCEPTION;
+    js_free(ctx, name);
+    js_free(ctx, text);
+    if (!JS_IsException(result))
+        return lk_own(ctx, result);
+    JSValue error = JS_GetException(ctx);
+    *exception = lk_own(ctx, js_dup(error));
+    if (JS_DefinePropertyValueStr(ctx, ctx->global_obj, "_error", error, JS_PROP_C_W_E) < 0)
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    return LK_UNDEFINED;
+}
+
+static bool vm_repl_completion(JSContext *ctx, JSValueConst completions, uint32_t *count, JSValueConst seen, JSAtom atom, const uint8_t *prefix, size_t prefix_length)
+{
+    if (atom == JS_ATOM_NULL || JS_AtomGetKind(ctx, atom) != JS_ATOM_KIND_STRING || JS_GetOwnProperty(ctx, NULL, seen, atom))
+        return true;
+    if (JS_DefinePropertyValue(ctx, seen, atom, JS_TRUE, 0) < 0)
+        return false;
+    size_t length;
+    const char *name = JS_AtomToCStringLen(ctx, &length, atom);
+    if (!name)
+        return false;
+    bool is_wanted = length >= prefix_length && !memcmp(name, prefix, prefix_length);
+    JS_FreeCString(ctx, name);
+    if (!is_wanted)
+        return true;
+    JSValue text = JS_AtomToString(ctx, atom);
+    return !JS_IsException(text) && JS_DefinePropertyValueUint32(ctx, completions, (*count)++, text, JS_PROP_C_W_E) >= 0;
+}
+
+static bool vm_repl_own_completions(JSContext *ctx, JSValueConst completions, uint32_t *count, JSValueConst seen, JSValueConst object, const uint8_t *prefix, size_t prefix_length)
+{
+    JSObject *native = JS_VALUE_GET_OBJ(object);
+    const JSClassExoticMethods *exotic = ctx->rt->class_array[native->class_id].exotic;
+    bool succeeded = true;
+    if (native->is_exotic && exotic && exotic->get_own_property_names) {
+        JSPropertyEnum *names = NULL;
+        uint32_t length = 0;
+        if (JS_GetOwnPropertyNames(ctx, &names, &length, object, JS_GPN_STRING_MASK) < 0)
+            return false;
+        for (uint32_t i = 0; succeeded && i < length; i++)
+            succeeded = vm_repl_completion(ctx, completions, count, seen, names[i].atom, prefix, prefix_length);
+        JS_FreePropertyEnum(ctx, names, length);
+        return succeeded;
+    }
+    for (int i = 0; succeeded && i < native->shape->prop_count; i++)
+        succeeded = vm_repl_completion(ctx, completions, count, seen, get_shape_prop(native->shape)[i].atom, prefix, prefix_length);
+    return succeeded;
+}
+
+static JSValue vm_repl_completions(JSContext *ctx, JSValueConst target, const uint8_t *prefix, size_t prefix_length)
+{
+    JSValue object = JS_IsUndefined(target) || JS_IsNull(target) || JS_IsUninitialized(target) ? js_dup(ctx->global_obj) : JS_ToObject(ctx, target);
+    if (JS_IsException(object))
+        return object;
+    JSValue seen = JS_NewObjectProto(ctx, JS_NULL);
+    JSValue completions = JS_NewArray(ctx);
+    bool succeeded = !JS_IsException(seen) && !JS_IsException(completions);
+    uint32_t count = 0;
+    for (unsigned depth = 0; succeeded && JS_IsObject(object) && depth <= VM_REPL_PROTOTYPE_DEPTH; depth++) {
+        succeeded = vm_repl_own_completions(ctx, completions, &count, seen, object, prefix, prefix_length);
+        if (!succeeded)
+            break;
+        JSValue prototype = JS_GetPrototype(ctx, object);
+        JS_FreeValue(ctx, object);
+        object = prototype;
+        succeeded = !JS_IsException(object);
+    }
+    JS_FreeValue(ctx, object);
+    JS_FreeValue(ctx, seen);
+    if (!succeeded) {
+        JS_FreeValue(ctx, completions);
+        return JS_EXCEPTION;
+    }
+    return completions;
+}
+
+LkValue Bun__REPL__getCompletions(JSContext *ctx, LkValue target, const unsigned char *prefix, size_t prefix_length)
+{
+    JSValue completions = vm_repl_completions(ctx, lk_decode(target), prefix, prefix_length);
+    if (!JS_IsException(completions))
+        return lk_own(ctx, completions);
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    return LK_UNDEFINED;
+}
+
+LkValue Bun__REPL__getProperty(JSContext *ctx, LkValue base, const unsigned char *name, size_t name_length)
+{
+    JSValueConst target = lk_decode(base);
+    if (JS_IsUndefined(target) || JS_IsNull(target) || JS_IsUninitialized(target))
+        return LK_UNDEFINED;
+    JSAtom atom = JS_NewAtomLen(ctx, (const char *)name, name_length);
+    JSValue object = atom == JS_ATOM_NULL ? JS_EXCEPTION : JS_ToObject(ctx, target);
+    JSValue value = JS_IsException(object) ? JS_EXCEPTION : JS_GetProperty(ctx, object, atom);
+    JS_FreeValue(ctx, object);
+    JS_FreeAtom(ctx, atom);
+    if (!JS_IsException(value))
+        return lk_own(ctx, value);
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    return LK_UNDEFINED;
+}
+
+void Bun__REPL__setupGlobalRequire(JSContext *ctx, const unsigned char *cwd, size_t cwd_length)
+{
+    JSValue dirname = lk_new_utf8(ctx, (const char *)cwd, cwd_length);
+    JSValue filename = JS_IsException(dirname) ? JS_EXCEPTION : JS_ConcatString(ctx, js_dup(dirname), JS_NewString(ctx, "/[repl]"));
+    if (!JS_IsException(filename))
+        lk_module_define_repl_scope(ctx, filename, dirname);
+    JS_FreeValue(ctx, filename);
+    JS_FreeValue(ctx, dirname);
 }
 
 void Bun__preExecutionBootstrap(JSContext *ctx)
