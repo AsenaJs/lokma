@@ -37,6 +37,11 @@ export function addLokmaFlags(compile: Flag[], link: Flag[]): void {
       when: c => c.unix && !!c.pgoUse,
       desc: "Profile: the same for what is compiled at the link",
     },
+    {
+      flag: "-Wl,-z,nokeep-text-section-prefix",
+      when: c => c.linux && !!c.pgoUse && c.trimmable,
+      desc: "Profile: one section of code where the executable can be cut, its rules and its runtime know `.text` alone",
+    },
   );
 }
 

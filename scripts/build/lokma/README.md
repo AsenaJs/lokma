@@ -59,5 +59,7 @@ They stand in [`../lokma.ts`](../lokma.ts).
 - The runtime ends without exit handlers, so the counters are written while it runs (`-runtime-counter-relocation`,
   `%c` in `LLVM_PROFILE_FILE`). Such a profile cannot hold values, so there is no promotion of indirect calls
   (`-disable-vp`).
+- A trimmable build keeps one section of code. With a profile Bun's flags keep `.text.hot` and `.text.unlikely` apart,
+  and both the rules for a cut and `src/lokma/cut` know `.text` alone.
 - Functions that never ran get `minsize` in C and C++. rustc has no option for it, there they get LLVM's own
   size optimizations for cold code.
