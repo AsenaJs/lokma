@@ -431,9 +431,11 @@ static void gives_call_sites_every_method_of_v8(void)
     js("globalThis.sites = make => { Error.prepareStackTrace = (e, s) => s; try { return (make ?? (() => new Error('x')))().stack } finally { Error.prepareStackTrace = undefined } }");
     IS("Object.getOwnPropertyNames(Object.getPrototypeOf(sites()[0])).join()",
         "getThis,getTypeName,getFunction,getFunctionName,getMethodName,getFileName,getLineNumber,getColumnNumber,getScriptId,getEvalOrigin,"
-        "getScriptNameOrSourceURL,isToplevel,isEval,isNative,isConstructor,isAsync,isPromiseAll,getPromiseIndex,toString,toJSON");
+        "getScriptNameOrSourceURL,isToplevel,isEval,isNative,isConstructor,isAsync,isPromiseAll,getPromiseIndex,toString,toJSON,constructor");
     IS("Object.keys(Object.getPrototypeOf(sites()[0])).join() + Object.getOwnPropertyNames(sites()[0]).length + Object.getOwnPropertySymbols(sites()[0]).length", "toJSON00");
     IS("Object.prototype.toString.call(sites()[0])", "[object CallSite]");
+    CHECK(holds("var { constructor } = sites()[0]; constructor.name === 'CallSite' && constructor.length === 0 && constructor.prototype === Object.getPrototypeOf(sites()[0])"));
+    CHECK(holds("[() => constructor(), () => new constructor()].every(run => { try { run() } catch (e) { return e.constructor === Error && e.message === 'Not supported' } })"));
     IS("(() => { const s = sites(function maker() { return new Error('x') })[0]; return [s.getThis(), s.getTypeName(), s.getMethodName(), s.getEvalOrigin(), s.getScriptNameOrSourceURL(), s.getScriptId() > 0, s.isToplevel(), s.isEval(), s.isAsync(), s.isPromiseAll(), s.getPromiseIndex()].join() })()",
         ",undefined,maker,,test.js,true,false,false,false,false,");
     IS("sites(function maker() { 'use strict'; return new Error('x') })[0].isToplevel()", "true");

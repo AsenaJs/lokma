@@ -1261,6 +1261,19 @@ static JSValue error_plain_header(JSContext *ctx, JSValueConst error)
     return header;
 }
 
+/// V8 gives an error without frames its header as `stack`, `error_give_stack` gives it none. For an error that native code just
+/// made. Runs no JavaScript.
+void lk_error_ensure_stack(JSContext *ctx, JSValueConst error)
+{
+    JSObject *object = error_object(error);
+    size_t limit;
+    if (!object || error_has_own(object, JS_ATOM_stack) || !error_stack_limit(ctx, &limit))
+        return;
+    JSValue header = error_plain_header(ctx, error);
+    if (JS_IsException(header) || JS_DefinePropertyValue(ctx, error, JS_ATOM_stack, header, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
+        error_drop_pending(ctx);
+}
+
 static JSValue error_read_text(JSContext *ctx, JSValueConst object, JSAtom atom, const char *otherwise)
 {
     JSValue value = JS_GetProperty(ctx, object, atom);
@@ -1426,6 +1439,11 @@ static JSValue error_call_site_method(JSContext *ctx, JSValueConst this_value, i
     }
 }
 
+static JSValue error_call_site_constructor(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv)
+{
+    return JS_ThrowPlainError(ctx, "Not supported");
+}
+
 /// The engine's prototype has a part of the methods. It gets all of them in place of those.
 static int error_install_call_site_methods(JSContext *ctx)
 {
@@ -1454,7 +1472,14 @@ static int error_install_call_site_methods(JSContext *ctx)
         if (JS_IsException(method) || JS_DefinePropertyValueStr(ctx, prototype, name, method, flags) < 0)
             return -1;
     }
-    return 0;
+    JSValue constructor = JS_NewCFunction2(ctx, error_call_site_constructor, "CallSite", 0, JS_CFUNC_constructor_or_func, 0);
+    if (JS_IsException(constructor))
+        return -1;
+    int defined = JS_DefinePropertyValue(ctx, constructor, JS_ATOM_prototype, js_dup(prototype), 0);
+    if (defined >= 0)
+        defined = JS_DefinePropertyValue(ctx, prototype, JS_ATOM_constructor, js_dup(constructor), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+    JS_FreeValue(ctx, constructor);
+    return defined < 0 ? -1 : 0;
 }
 
 /// The functions of strict code, and those that called it, are not handed out.
