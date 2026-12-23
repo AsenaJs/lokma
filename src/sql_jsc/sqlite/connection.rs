@@ -4,7 +4,7 @@
 //! A connection and its statements belong to the thread that opened them. A statement pointer that is not null is
 //! live: whoever finalizes one takes it out of its cell first.
 
-use core::ffi::{c_int, c_void};
+use core::ffi::{c_char, c_int, c_void};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
@@ -305,6 +305,13 @@ pub extern "C" fn Bun__initializeSQLite() {
         #[cfg(not(bun_asan))]
         memory::install();
     });
+}
+
+/// `process.versions.sqlite`: that of the library that is linked in.
+#[cfg(not(bun_dlopen_sqlite))]
+#[unsafe(no_mangle)]
+pub extern "C" fn Bun__sqlite3_version() -> *const c_char {
+    unsafe { ffi::sqlite3_libversion() }
 }
 
 /// SQLite on mimalloc, the allocator of the program.
