@@ -488,6 +488,8 @@ typedef int64_t JSClockFunc(void *opaque);
 // in milliseconds since the Unix epoch. Positive west of UTC, like
 // Date.prototype.getTimezoneOffset(): UTC+2 is -120.
 typedef int JSTimezoneOffsetFunc(void *opaque, int64_t time);
+/// Writes the name of the local time zone at `time`, at most `capacity` bytes of UTF-8, and returns their number.
+typedef size_t JSTimeZoneNameFunc(double time, char *name, size_t capacity);
 
 #define JS_RUNTIME_OPTIONS_VERSION 1
 
@@ -556,6 +558,9 @@ JS_EXTERN JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options);
 JS_EXTERN void JS_FreeRuntime(JSRuntime *rt);
 JS_EXTERN void *JS_GetRuntimeOpaque(JSRuntime *rt);
 JS_EXTERN void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque);
+/// For a host that implements the locale arguments of ECMA-402. `Date.prototype.toString` names the time zone with
+/// `time_zone_name`, and `Array.prototype.toLocaleString` passes `locales` and `options` on to the elements.
+JS_EXTERN void JS_SetLocaleSupport(JSRuntime *rt, JSTimeZoneNameFunc *time_zone_name);
 JS_EXTERN int JS_AddRuntimeFinalizer(JSRuntime *rt,
                                      JSRuntimeFinalizer *finalizer, void *arg);
 typedef void JS_MarkFunc(JSRuntime *rt, JSGCObjectHeader *gp);

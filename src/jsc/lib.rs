@@ -86,6 +86,7 @@ pub use bun_yarr as regular_expression;
 pub mod script_execution_status;
 #[path = "SourceProvider.rs"]
 pub mod source_provider;
+mod intl_format;
 mod time_zone;
 mod unsettled_top_level_await;
 #[path = "WTF.rs"]

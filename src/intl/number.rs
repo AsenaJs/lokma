@@ -1,0 +1,457 @@
+//! `FormatNumeric` of ECMA-402 for `en-US`. The number comes as the text that `ToString` makes of it, so its digits are
+//! the shortest ones that give the same double, and all of them for a `BigInt`.
+
+use crate::tables;
+use std::cmp::Ordering;
+
+pub const STYLE_DECIMAL: u8 = 0;
+pub const STYLE_PERCENT: u8 = 1;
+pub const STYLE_CURRENCY: u8 = 2;
+
+pub const CURRENCY_SYMBOL: u8 = 0;
+pub const CURRENCY_NARROW_SYMBOL: u8 = 1;
+pub const CURRENCY_CODE: u8 = 2;
+pub const CURRENCY_NAME: u8 = 3;
+
+pub const NOTATION_STANDARD: u8 = 0;
+pub const NOTATION_SCIENTIFIC: u8 = 1;
+pub const NOTATION_ENGINEERING: u8 = 2;
+pub const NOTATION_COMPACT: u8 = 3;
+
+pub const GROUPING_NEVER: u8 = 0;
+pub const GROUPING_AUTO: u8 = 1;
+pub const GROUPING_ALWAYS: u8 = 2;
+pub const GROUPING_MIN2: u8 = 3;
+
+pub const SIGN_AUTO: u8 = 0;
+pub const SIGN_NEVER: u8 = 1;
+pub const SIGN_ALWAYS: u8 = 2;
+pub const SIGN_EXCEPT_ZERO: u8 = 3;
+pub const SIGN_NEGATIVE: u8 = 4;
+
+pub const ROUND_CEIL: u8 = 0;
+pub const ROUND_FLOOR: u8 = 1;
+pub const ROUND_EXPAND: u8 = 2;
+pub const ROUND_TRUNC: u8 = 3;
+pub const ROUND_HALF_CEIL: u8 = 4;
+pub const ROUND_HALF_FLOOR: u8 = 5;
+pub const ROUND_HALF_EXPAND: u8 = 6;
+pub const ROUND_HALF_TRUNC: u8 = 7;
+pub const ROUND_HALF_EVEN: u8 = 8;
+
+pub const DIGITS_FRACTION: u8 = 0;
+pub const DIGITS_SIGNIFICANT: u8 = 1;
+pub const DIGITS_MORE_PRECISION: u8 = 2;
+pub const DIGITS_LESS_PRECISION: u8 = 3;
+
+/// What `SetNumberFormatUnitOptions` and `SetNumberFormatDigitOptions` resolve to. `intl_format.c` has the same struct.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NumberOptions {
+    pub style: u8,
+    pub currency_display: u8,
+    pub accounting: u8,
+    pub notation: u8,
+    pub compact_long: u8,
+    pub grouping: u8,
+    pub sign_display: u8,
+    pub rounding_mode: u8,
+    pub digits: u8,
+    pub strip_if_integer: u8,
+    pub minimum_integer: u8,
+    pub minimum_fraction: u8,
+    pub maximum_fraction: u8,
+    pub minimum_significant: u8,
+    pub maximum_significant: u8,
+    pub currency: [u8; 3],
+    pub rounding_increment: u16,
+}
+
+/// `0.d1 d2 … × 10^point`. No digit is zero at either end, and zero has none.
+#[derive(Clone, Default)]
+struct Decimal {
+    digits: Vec<u8>,
+    point: i64,
+}
+
+enum Value {
+    NotANumber,
+    Infinite,
+    Finite(Decimal),
+}
+
+impl Decimal {
+    fn new(mut digits: Vec<u8>, mut point: i64) -> Self {
+        let leading = digits.iter().take_while(|&&digit| digit == 0).count();
+        digits.drain(..leading);
+        point -= leading as i64;
+        while digits.last() == Some(&0) {
+            digits.pop();
+        }
+        if digits.is_empty() {
+            point = 0;
+        }
+        Self { digits, point }
+    }
+
+    fn is_zero(&self) -> bool {
+        self.digits.is_empty()
+    }
+
+    /// The power of ten of the first digit, 0 for zero.
+    fn magnitude(&self) -> i64 {
+        if self.is_zero() { 0 } else { self.point - 1 }
+    }
+
+    fn times_power_of_ten(&self, power: i64) -> Self {
+        let mut result = self.clone();
+        if !result.is_zero() {
+            result.point += power;
+        }
+        result
+    }
+
+    /// To a multiple of `increment × 10^-places`. `negative` is the sign of the number, which `ceil` and `floor` need.
+    fn round(&self, places: i64, increment: u32, mode: u8, negative: bool) -> Self {
+        let kept = self.point.saturating_add(places);
+        let count = self.digits.len() as i64;
+        if increment == 1 && kept >= count {
+            return self.clone();
+        }
+        let digit_at = |index: i64| {
+            usize::try_from(index)
+                .ok()
+                .and_then(|index| self.digits.get(index))
+                .copied()
+                .unwrap_or(0)
+        };
+        let mut quotient: Vec<u8> = (0..kept.max(0)).map(digit_at).collect();
+        let tail_first = digit_at(kept);
+        let tail_rest = kept
+            .saturating_add(1)
+            .max(0)
+            .try_into()
+            .ok()
+            .and_then(|from: usize| self.digits.get(from..))
+            .is_some_and(|rest| rest.iter().any(|&digit| digit != 0));
+        let is_exact_tail = tail_first == 0 && !tail_rest;
+        let increment = u64::from(increment);
+        let twice = quotient
+            .iter()
+            .fold(0u64, |rest, &digit| (rest * 10 + u64::from(digit)) % (2 * increment));
+        let remainder = twice % increment;
+        let against_half = match increment.checked_sub(remainder * 2) {
+            None => Ordering::Greater,
+            Some(0) if is_exact_tail => Ordering::Equal,
+            Some(0) => Ordering::Greater,
+            Some(1) => match tail_first {
+                0..=4 => Ordering::Less,
+                5 if !tail_rest => Ordering::Equal,
+                _ => Ordering::Greater,
+            },
+            Some(_) => Ordering::Less,
+        };
+        let is_even = twice < increment;
+        let is_up = !(remainder == 0 && is_exact_tail)
+            && match mode {
+                ROUND_CEIL => !negative,
+                ROUND_FLOOR => negative,
+                ROUND_EXPAND => true,
+                ROUND_TRUNC => false,
+                _ => match against_half {
+                    Ordering::Less => false,
+                    Ordering::Greater => true,
+                    Ordering::Equal => match mode {
+                        ROUND_HALF_CEIL => !negative,
+                        ROUND_HALF_FLOOR => negative,
+                        ROUND_HALF_EXPAND => true,
+                        ROUND_HALF_TRUNC => false,
+                        _ => !is_even,
+                    },
+                },
+            };
+        let mut borrow = remainder;
+        for digit in quotient.iter_mut().rev() {
+            let subtracted = borrow % 10;
+            borrow /= 10;
+            if u64::from(*digit) < subtracted {
+                *digit += 10;
+                borrow += 1;
+            }
+            *digit -= subtracted as u8;
+        }
+        if is_up {
+            let mut carry = increment;
+            for digit in quotient.iter_mut().rev() {
+                let sum = u64::from(*digit) + carry;
+                *digit = (sum % 10) as u8;
+                carry = sum / 10;
+            }
+            while carry > 0 {
+                quotient.insert(0, (carry % 10) as u8);
+                carry /= 10;
+            }
+        }
+        let point = quotient.len() as i64 - places;
+        Self::new(quotient, point)
+    }
+}
+
+/// A rounded number, with the fraction digits that are printed at least.
+struct Rounded {
+    value: Decimal,
+    minimum_fraction: i64,
+}
+
+fn round_to_fraction(value: &Decimal, options: &NumberOptions, negative: bool) -> Rounded {
+    Rounded {
+        value: value.round(
+            i64::from(options.maximum_fraction),
+            u32::from(options.rounding_increment),
+            options.rounding_mode,
+            negative,
+        ),
+        minimum_fraction: i64::from(options.minimum_fraction),
+    }
+}
+
+fn round_to_significant(value: &Decimal, options: &NumberOptions, negative: bool) -> Rounded {
+    let places = i64::from(options.maximum_significant) - 1 - value.magnitude();
+    let rounded = value.round(places, 1, options.rounding_mode, negative);
+    let point = if rounded.is_zero() { 1 } else { rounded.point };
+    Rounded {
+        minimum_fraction: (i64::from(options.minimum_significant) - point).max(0),
+        value: rounded,
+    }
+}
+
+fn round(value: &Decimal, options: &NumberOptions, negative: bool) -> Rounded {
+    match options.digits {
+        DIGITS_SIGNIFICANT => round_to_significant(value, options, negative),
+        DIGITS_MORE_PRECISION | DIGITS_LESS_PRECISION => {
+            let significant = round_to_significant(value, options, negative);
+            let fraction = round_to_fraction(value, options, negative);
+            let significant_magnitude =
+                significant.value.magnitude() - i64::from(options.maximum_significant) + 1;
+            let is_finer = significant_magnitude <= -i64::from(options.maximum_fraction);
+            if is_finer == (options.digits == DIGITS_MORE_PRECISION) {
+                significant
+            } else {
+                fraction
+            }
+        }
+        _ => round_to_fraction(value, options, negative),
+    }
+}
+
+/// The digits of a rounded number as `en-US` writes them. Returns whether it wrote a fraction.
+fn write_digits(out: &mut String, rounded: &Rounded, options: &NumberOptions) -> bool {
+    let value = &rounded.value;
+    let digit = |index: i64| {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| value.digits.get(index))
+            .map_or('0', |&digit| char::from(b'0' + digit))
+    };
+    let integer = value.point.max(0);
+    let width = integer.max(i64::from(options.minimum_integer));
+    let is_grouped = match options.grouping {
+        GROUPING_NEVER => false,
+        GROUPING_MIN2 => width >= 5,
+        _ => width >= 4,
+    };
+    for position in (0..width).rev() {
+        out.push(digit(integer - 1 - position));
+        if is_grouped && position > 0 && position % 3 == 0 {
+            out.push(',');
+        }
+    }
+    let mut fraction = (value.digits.len() as i64 - value.point).max(rounded.minimum_fraction);
+    if options.strip_if_integer != 0 && value.digits.len() as i64 <= value.point.max(0) {
+        fraction = 0;
+    }
+    if fraction > 0 {
+        out.push('.');
+        for place in 0..fraction {
+            out.push(digit(value.point + place));
+        }
+    }
+    fraction > 0
+}
+
+fn exponent_of(notation: u8, magnitude: i64) -> i64 {
+    match notation {
+        NOTATION_SCIENTIFIC => magnitude,
+        NOTATION_ENGINEERING => magnitude.div_euclid(3) * 3,
+        NOTATION_COMPACT if magnitude >= 3 => magnitude.min(12) / 3 * 3,
+        _ => 0,
+    }
+}
+
+/// What the sign and the name of a currency go by.
+#[derive(Clone, Copy)]
+struct Written {
+    is_zero: bool,
+    /// Rounded to 1, without an exponent and without a fraction.
+    is_one: bool,
+}
+
+/// The number without its sign, its symbol of a percentage or its currency.
+fn write_finite(out: &mut String, value: &Decimal, options: &NumberOptions, negative: bool) -> Written {
+    let magnitude = value.magnitude();
+    let mut exponent = exponent_of(options.notation, magnitude);
+    if options.notation != NOTATION_STANDARD {
+        let trial = round(&value.times_power_of_ten(-exponent), options, negative);
+        if !trial.value.is_zero() && trial.value.magnitude() != magnitude - exponent {
+            exponent = exponent_of(options.notation, magnitude + 1);
+        }
+    }
+    let rounded = round(&value.times_power_of_ten(-exponent), options, negative);
+    let is_zero = rounded.value.is_zero();
+    let has_fraction = write_digits(out, &rounded, options);
+    let is_one = exponent == 0
+        && !has_fraction
+        && rounded.value.digits == [1]
+        && rounded.value.point == 1;
+    match options.notation {
+        NOTATION_SCIENTIFIC | NOTATION_ENGINEERING => {
+            out.push('E');
+            out.push_str(&exponent.to_string());
+        }
+        NOTATION_COMPACT if exponent > 0 => {
+            let step = usize::try_from(exponent / 3 - 1).unwrap_or(0).min(3);
+            let is_long = options.compact_long != 0 && options.style != STYLE_CURRENCY;
+            out.push_str(if is_long {
+                [" thousand", " million", " billion", " trillion"][step]
+            } else {
+                ["K", "M", "B", "T"][step]
+            });
+        }
+        _ => {}
+    }
+    Written { is_zero, is_one }
+}
+
+/// The digits that ISO 4217 gives a currency.
+pub fn currency_digits(code: [u8; 3]) -> u8 {
+    currency(code)
+        .and_then(|line| line.split(';').nth(1))
+        .and_then(|digits| digits.parse().ok())
+        .unwrap_or(2)
+}
+
+fn currency(code: [u8; 3]) -> Option<&'static str> {
+    let lines = tables::CURRENCIES.lines();
+    lines
+        .binary_search_by(|line| line.as_bytes().get(..3).unwrap_or(&[]).cmp(&code))
+        .ok()
+        .map(|index| lines[index])
+}
+
+/// The symbol of the currency, or its name, the singular one if `is_one`.
+fn currency_text(code: [u8; 3], display: u8, is_one: bool) -> String {
+    let code_text: String = code.iter().map(|&letter| char::from(letter)).collect();
+    let Some(line) = currency(code) else {
+        return code_text;
+    };
+    let mut fields = line.split(';').skip(2);
+    let [symbol, narrow, one, other] = [(); 4].map(|()| fields.next().unwrap_or(""));
+    let symbol = if symbol.is_empty() { &code_text } else { symbol };
+    match display {
+        CURRENCY_NAME => if is_one { one } else { other }.to_string(),
+        CURRENCY_CODE => code_text.clone(),
+        CURRENCY_NARROW_SYMBOL if !narrow.is_empty() => narrow.to_string(),
+        _ => symbol.to_string(),
+    }
+}
+
+fn parse(text: &[u8]) -> (bool, Value) {
+    let (negative, text) = match text.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        _ => (false, text),
+    };
+    match text.first() {
+        Some(b'N') => return (false, Value::NotANumber),
+        Some(b'I') => return (negative, Value::Infinite),
+        _ => {}
+    }
+    let mut digits = Vec::with_capacity(text.len());
+    let mut point = None;
+    let mut exponent = 0i64;
+    let mut bytes = text.iter();
+    for &byte in bytes.by_ref() {
+        match byte {
+            b'0'..=b'9' => digits.push(byte - b'0'),
+            b'.' => point = Some(digits.len() as i64),
+            _ => break,
+        }
+    }
+    let mut sign = 1;
+    for &byte in bytes {
+        match byte {
+            b'-' => sign = -1,
+            b'0'..=b'9' => exponent = exponent.saturating_mul(10).saturating_add(i64::from(byte - b'0')),
+            _ => {}
+        }
+    }
+    let point = point.unwrap_or(digits.len() as i64);
+    (
+        negative,
+        Value::Finite(Decimal::new(digits, point.saturating_add(sign * exponent))),
+    )
+}
+
+/// `text` is `ToString` of the number, with `-0` for negative zero.
+pub fn format_number(options: &NumberOptions, text: &[u8]) -> String {
+    let (negative, value) = parse(text);
+    let mut number = String::new();
+    let neither = Written {
+        is_zero: false,
+        is_one: false,
+    };
+    let Written { is_zero, is_one } = match &value {
+        Value::NotANumber => {
+            number.push_str("NaN");
+            neither
+        }
+        Value::Infinite => {
+            number.push('∞');
+            neither
+        }
+        Value::Finite(value) => {
+            let value = if options.style == STYLE_PERCENT {
+                value.times_power_of_ten(2)
+            } else {
+                value.clone()
+            };
+            write_finite(&mut number, &value, options, negative)
+        }
+    };
+    let is_nan = matches!(value, Value::NotANumber);
+    let sign = match options.sign_display {
+        SIGN_NEVER => "",
+        SIGN_ALWAYS if !negative => "+",
+        SIGN_EXCEPT_ZERO if is_zero || is_nan => "",
+        SIGN_EXCEPT_ZERO if !negative => "+",
+        SIGN_NEGATIVE if is_zero => "",
+        _ if negative => "-",
+        _ => "",
+    };
+    if options.style == STYLE_PERCENT {
+        number.push('%');
+    }
+    if options.style == STYLE_CURRENCY {
+        let text = currency_text(options.currency, options.currency_display, is_one);
+        if options.currency_display == CURRENCY_NAME {
+            return format!("{sign}{number} {text}");
+        }
+        let needs_space = number.starts_with(|first: char| first.is_ascii_digit())
+            && text.ends_with(|last: char| last.is_alphabetic() || last == '.');
+        let space = if needs_space { "\u{a0}" } else { "" };
+        number = format!("{text}{space}{number}");
+        if options.accounting != 0 && sign == "-" {
+            return format!("({number})");
+        }
+    }
+    format!("{sign}{number}")
+}

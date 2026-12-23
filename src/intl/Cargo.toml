@@ -1,0 +1,14 @@
+[package]
+name = "bun_intl"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+bun_time_zone.workspace = true
+bun_zstd_decoder.workspace = true

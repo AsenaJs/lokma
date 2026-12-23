@@ -8,8 +8,8 @@ void mi_free(void *pointer);
 LkValue Bun__createErrorWithCode(JSContext *ctx, uint16_t code, const BunString *message);
 JSValue json_parse(JSContext *ctx, JSValueConst value);
 
-#define STRING_CODE_MEMORY_ALLOCATION_FAILED 142
-#define STRING_CODE_TOO_LONG 224
+#define STRING_CODE_MEMORY_ALLOCATION_FAILED 141
+#define STRING_CODE_TOO_LONG 223
 
 #define STRING_NEVER_ATOM (1u << 6)
 #define STRING_SHARE_MINIMUM 256
