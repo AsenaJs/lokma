@@ -1,5 +1,5 @@
 diff --git a/quickjs.c b/quickjs.c
-index 2f385afe565..2ec27aa1438 100644
+index 2f385afe565..0f12c19484c 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -460,6 +460,9 @@ struct JSRuntime {
@@ -150,7 +150,7 @@ index 2f385afe565..2ec27aa1438 100644
 +
 +static void js_count_after_statement(JSParseState *s, JSCountedList *list)
 +{
-+    if (!s->left)
++    if (!s->left || s->token.val == TOK_FUNCTION)
 +        return;
 +    s->left = false;
 +    list->left = true;
@@ -158,9 +158,9 @@ index 2f385afe565..2ec27aa1438 100644
 +        js_count_block(s, s->last_ptr, JS_COUNTED_REST);
 +}
 +
-+static void js_count_list_end(JSParseState *s, const JSCountedList *list)
++static void js_count_list_end(JSParseState *s, const JSCountedList *list, const uint8_t *end)
 +{
-+    js_count_close(s, list->first, JS_COUNTED_REST, s->token.ptr);
++    js_count_close(s, list->first, JS_COUNTED_REST, end);
 +    s->left = s->left || list->left || list->left_before;
 +}
 +
@@ -373,7 +373,7 @@ index 2f385afe565..2ec27aa1438 100644
              if (s->token.val == '}')
                  break;
          }
-+        js_count_list_end(s, &list);
++        js_count_list_end(s, &list, s->buf_ptr);
          if (has_using_be) {
              int label_catch = fd->scopes[scope_level].using_label_catch;
              int label_end = fd->scopes[scope_level].using_label_end;
@@ -404,7 +404,7 @@ index 2f385afe565..2ec27aa1438 100644
          if (next_token(s))
              goto fail;
          if (s->got_lf) {
-@@ -32593,8 +32797,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+@@ -32593,17 +32797,22 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
              else
                  mask = DECL_MASK_FUNC; /* Annex B.3.4 */
  
@@ -415,18 +415,19 @@ index 2f385afe565..2ec27aa1438 100644
  
              if (s->token.val == TOK_ELSE) {
                  label2 = emit_goto(s, OP_goto, -1);
-@@ -32602,8 +32808,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
++                const uint8_t *consequent_end = s->last_ptr;
+                 if (next_token(s))
                      goto fail;
  
                  emit_label(s, label1);
-+                range = js_count_block(s, s->token.ptr, JS_COUNTED_BLOCK);
++                range = js_count_block(s, consequent_end, JS_COUNTED_BLOCK);
                  if (js_parse_statement_or_decl(s, mask))
                      goto fail;
 +                js_count_end(s, range, s->last_ptr);
  
                  label1 = label2;
              }
-@@ -32632,8 +32840,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+@@ -32632,8 +32841,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                  goto fail;
              emit_goto(s, OP_if_false, label_break);
  
@@ -437,7 +438,7 @@ index 2f385afe565..2ec27aa1438 100644
              emit_goto(s, OP_goto, label_cont);
  
              emit_label(s, label_break);
-@@ -32660,8 +32870,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+@@ -32660,10 +32871,13 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
  
              set_eval_ret_undefined(s);
  
@@ -447,8 +448,19 @@ index 2f385afe565..2ec27aa1438 100644
 +            js_count_end(s, body, s->last_ptr);
  
              emit_label(s, label_cont);
++            int condition = js_count_block(s, s->last_ptr, JS_COUNTED_BLOCK);
              if (js_parse_expect(s, TOK_WHILE))
-@@ -32838,8 +33050,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                 goto fail;
+             if (js_parse_expr_paren(s))
+@@ -32674,6 +32888,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                     goto fail;
+             }
+             emit_goto(s, OP_if_true, label1);
++            js_count_end(s, condition, s->last_ptr);
+ 
+             emit_label(s, label_break);
+ 
+@@ -32838,8 +33053,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
  
              pos_body = s->cur_func->byte_code.size;
              emit_label(s, label_body);
@@ -459,7 +471,7 @@ index 2f385afe565..2ec27aa1438 100644
  
              /* close the closures before the next iteration */
              /* XXX: check continue case */
-@@ -32898,6 +33112,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+@@ -32898,6 +33115,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
          break;
      case TOK_BREAK:
      case TOK_CONTINUE:
@@ -467,7 +479,7 @@ index 2f385afe565..2ec27aa1438 100644
          {
              int is_cont = s->token.val - TOK_BREAK;
              int label;
-@@ -32941,8 +33156,17 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+@@ -32941,8 +33159,17 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
  
              default_label_pos = -1;
              label_case = -1;
@@ -476,7 +488,7 @@ index 2f385afe565..2ec27aa1438 100644
              while (s->token.val != '}') {
 +                if (s->token.val == TOK_CASE || s->token.val == TOK_DEFAULT) {
 +                    js_count_end(s, clause, s->last_ptr);
-+                    js_count_list_end(s, &list);
++                    js_count_list_end(s, &list, s->token.ptr);
 +                    list = js_count_list_begin(s);
 +                    clause = -1;
 +                }
@@ -485,7 +497,7 @@ index 2f385afe565..2ec27aa1438 100644
                      label1 = -1;
                      if (label_case >= 0) {
                          /* skip the case if needed */
-@@ -32965,10 +33189,12 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+@@ -32965,10 +33192,12 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                          } else {
                              label_case = emit_goto(s, OP_if_false, -1);
                              emit_label(s, label1);
@@ -498,7 +510,7 @@ index 2f385afe565..2ec27aa1438 100644
                      if (next_token(s))
                          goto fail;
                      if (js_parse_expect(s, ':'))
-@@ -32989,6 +33215,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+@@ -32989,6 +33218,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                      emit_op(s, OP_label);
                      emit_u32(s, 0);
                      default_label_pos = s->cur_func->byte_code.size - 4;
@@ -506,7 +518,7 @@ index 2f385afe565..2ec27aa1438 100644
                  } else {
                      if (label_case < 0) {
                          /* falling thru direct from switch expression */
-@@ -33024,8 +33251,11 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+@@ -33024,8 +33254,11 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                      }
                      if (js_parse_statement_or_decl(s, DECL_MASK_ALL))
                          goto fail;
@@ -514,11 +526,11 @@ index 2f385afe565..2ec27aa1438 100644
                  }
              }
 +            js_count_end(s, clause, s->last_ptr);
-+            js_count_list_end(s, &list);
++            js_count_list_end(s, &list, s->token.ptr);
              if (js_parse_expect(s, '}'))
                  goto fail;
              if (default_label_pos >= 0) {
-@@ -33080,6 +33310,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+@@ -33080,6 +33313,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
              }
  
              if (s->token.val == TOK_CATCH) {
@@ -526,7 +538,7 @@ index 2f385afe565..2ec27aa1438 100644
                  if (next_token(s))
                      goto fail;
  
-@@ -33124,8 +33355,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+@@ -33124,8 +33358,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                                   -1, -1, 1);
                  block_env.label_finally = label_finally;
  
@@ -537,7 +549,7 @@ index 2f385afe565..2ec27aa1438 100644
  
                  pop_break_entry(s->cur_func);
                  pop_scope(s);  /* catch block */
-@@ -33164,6 +33397,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+@@ -33164,6 +33400,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
              emit_label(s, label_finally);
              if (s->token.val == TOK_FINALLY) {
                  int saved_eval_ret_idx = 0; /* avoid warning */
@@ -545,7 +557,7 @@ index 2f385afe565..2ec27aa1438 100644
  
                  if (next_token(s))
                      goto fail;
-@@ -33185,8 +33419,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+@@ -33185,8 +33422,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                      set_eval_ret_undefined(s);
                  }
  
@@ -556,7 +568,7 @@ index 2f385afe565..2ec27aa1438 100644
  
                  if (s->cur_func->eval_ret_idx >= 0) {
                      emit_op(s, OP_get_loc);
-@@ -41666,8 +41902,10 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+@@ -41666,8 +41905,10 @@ static __exception int js_parse_function_decl2(JSParseState *s,
                      emit_op(s, OP_strict_eq);
                      emit_goto(s, OP_if_false, label);
                      emit_op(s, OP_drop);
@@ -567,7 +579,24 @@ index 2f385afe565..2ec27aa1438 100644
                      set_object_name(s, name);
                      emit_op(s, OP_dup);
                      emit_op(s, OP_put_arg);
-@@ -41758,6 +41996,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+@@ -41747,6 +41988,16 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+     if (next_token(s))
+         goto fail;
+ 
++    const uint8_t *counted_start = ptr;
++    if (s->counted && func_type == JS_PARSE_FUNC_CLASS_STATIC_INIT) {
++        const uint8_t *keyword = ptr;
++        while (keyword > s->buf_start && lre_is_space(keyword[-1]))
++            keyword--;
++        if (keyword - s->buf_start >= 6 && !memcmp(keyword - 6, "static", 6))
++            counted_start = keyword - 6;
++    }
++    int called = js_count_block(s, counted_start, JS_COUNTED_FUNCTION);
++
+     /* generator function: yield after the parameters are evaluated */
+     if (func_kind == JS_FUNC_GENERATOR ||
+         func_kind == JS_FUNC_ASYNC_GENERATOR)
+@@ -41758,6 +42009,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
      push_scope(s);  /* enter body scope */
      fd->body_scope = fd->scope_level;
  
@@ -575,11 +604,8 @@ index 2f385afe565..2ec27aa1438 100644
      if (s->token.val == TOK_ARROW) {
          if (next_token(s))
              goto fail;
-@@ -41766,8 +42005,11 @@ static __exception int js_parse_function_decl2(JSParseState *s,
-             if (js_parse_function_check_names(s, fd, func_name))
-                 goto fail;
+@@ -41768,6 +42020,8 @@ static __exception int js_parse_function_decl2(JSParseState *s,
  
-+            int called = js_count_block(s, ptr, JS_COUNTED_FUNCTION);
              if (js_parse_assign_expr(s))
                  goto fail;
 +            js_count_end(s, called, s->last_ptr);
@@ -587,11 +613,10 @@ index 2f385afe565..2ec27aa1438 100644
  
              if (func_kind != JS_FUNC_NORMAL)
                  emit_op(s, OP_return_async);
-@@ -41799,9 +42041,12 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+@@ -41799,9 +42053,11 @@ static __exception int js_parse_function_decl2(JSParseState *s,
          BlockEnv using_be;
          int has_using_be = 0;
  
-+        int called = js_count_block(s, ptr, JS_COUNTED_FUNCTION);
 +        JSCountedList list = js_count_list_begin(s);
          while (s->token.val != '}') {
              if (js_parse_source_element(s))
@@ -600,18 +625,18 @@ index 2f385afe565..2ec27aa1438 100644
              /* Check if a 'using' was encountered in the body scope */
              if (!has_using_be && fd->scopes[fd->body_scope].has_using) {
                  has_using_be = 1;
-@@ -41811,6 +42056,10 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+@@ -41811,6 +42067,10 @@ static __exception int js_parse_function_decl2(JSParseState *s,
              }
          }
  
-+        js_count_list_end(s, &list);
++        js_count_list_end(s, &list, s->token.ptr);
 +        s->left = outer_left;
 +        js_count_end(s, called, s->buf_ptr);
 +
          /* save the function source code */
          js_set_function_source(s, fd, ptr, s->buf_ptr);
  
-@@ -41979,7 +42228,7 @@ static __exception int js_parse_function_decl(JSParseState *s,
+@@ -41979,7 +42239,7 @@ static __exception int js_parse_function_decl(JSParseState *s,
                                     JS_PARSE_EXPORT_NONE, NULL);
  }
  
@@ -620,7 +645,7 @@ index 2f385afe565..2ec27aa1438 100644
  {
      JSFunctionDef *fd = s->cur_func;
      int idx;
-@@ -42003,9 +42252,13 @@ static __exception int js_parse_program(JSParseState *s)
+@@ -42003,9 +42263,13 @@ static __exception int js_parse_program(JSParseState *s)
              return -1;
      }
  
@@ -634,15 +659,15 @@ index 2f385afe565..2ec27aa1438 100644
          /* Check if a 'using' was encountered at the body scope level */
          if (!has_using_be && fd->scopes[fd->body_scope].has_using) {
              has_using_be = 1;
-@@ -42014,6 +42267,7 @@ static __exception int js_parse_program(JSParseState *s)
+@@ -42014,6 +42278,7 @@ static __exception int js_parse_program(JSParseState *s)
              using_be.using_scope_level = fd->body_scope;
          }
      }
-+    js_count_list_end(s, &list);
++    js_count_list_end(s, &list, s->token.ptr);
  
      if (has_using_be) {
          int label_catch = fd->scopes[fd->body_scope].using_label_catch;
-@@ -42077,6 +42331,14 @@ static __exception int js_parse_program(JSParseState *s)
+@@ -42077,6 +42342,14 @@ static __exception int js_parse_program(JSParseState *s)
      return 0;
  }
  

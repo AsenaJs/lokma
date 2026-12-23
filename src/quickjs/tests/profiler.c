@@ -257,6 +257,20 @@ static void precise_coverage(void)
     CHECK(holds("blocks.includes('0:case 1: n = 2; break;') && blocks.includes('0:case 7: n = 3;') && blocks.includes('1:default: n = 4')"));
     CHECK(holds("blocks.includes('0: catch (e) { n-- }') && blocks.includes(\"0: : 'n'\") && blocks.includes('0:break;') && blocks.includes('0:n--;')"));
     CHECK(holds("functions.includes('0:function neverCalled() { return 3; }') && functions.includes('1:() => 1')"));
+    static const char *const shapes =
+        "function after(x) {\n  if (x) {\n    return 1;\n  }\n  return 2;\n}\n"
+        "function other(x) { if (x) { x++ } else { x-- } do { x++ } while (x < 3); return g(); function g() {} }\n"
+        "function* notResumed() { yield 4; }\n"
+        "class Held { static { notResumed; } }\n"
+        "after(1); other(1); notResumed();";
+    run_file(shapes, "file:///shapes.js");
+    give("shapes", lk_own(ctx, JS_NewString(ctx, shapes)));
+    CHECK(holds("globalThis.shaped = JSON.parse(collectPreciseCoverage()).find(s => s.url === 'file:///shapes.js').blocks"
+                ".map(([start, end, count]) => count + ':' + shapes.slice(start, end)), true"));
+    CHECK(holds("shaped.includes('0:\\n  return 2;\\n') && shaped.includes('0: else { x-- }') && shaped.includes('1: while (x < 3);')"));
+    CHECK(holds("shaped.includes('1:function* notResumed() { yield 4; }') && shaped.includes('1:static { notResumed; }')"));
+    CHECK(holds("!shaped.some(range => range.startsWith('0: function g()'))"));
+    js("delete globalThis.shaped; delete globalThis.shapes");
     js("stopPreciseCoverage()");
     run_file("function uncounted() {}", "file:///uncounted.js");
     CHECK(holds("!JSON.parse(collectPreciseCoverage()).some(s => s.url === 'file:///uncounted.js')"));
