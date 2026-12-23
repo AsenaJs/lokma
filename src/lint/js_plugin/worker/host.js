@@ -1506,7 +1506,12 @@
   class SourceCode extends TokenStore {
     constructor(textOrConfig, astIfNoConfig) {
       super();
-      for (let i = 0; i < SOURCE_CODE_PROPERTIES.length; ++i) lazy(this, SOURCE_CODE_PROPERTIES[i], true);
+      for (let i = 0; i < SOURCE_CODE_PROPERTIES.length; ++i) {
+        const key = SOURCE_CODE_PROPERTIES[i];
+        if (key === "parserServices" && hasTypes()) {
+          defineProperty(this, key, { get: parserServicesOf, enumerable: true });
+        } else lazy(this, key, true);
+      }
       weakAdd(sourceCodes, this);
       preventExtensions(this);
     }
@@ -1627,7 +1632,7 @@
     getRange(node) {
       return node.range;
     }
-    markVariableAsUsed(name, refNode) {
+    markVariableAsUsed(name, refNode = undefined) {
       const program = hooks.program();
       if (refNode === undefined) refNode = program;
       requireNode(refNode);

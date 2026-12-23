@@ -1321,6 +1321,7 @@ function lint() {
     physicalLength === pathLength ? filename : nativePath(messageText(pathStart, pathStart + physicalLength), nodePath);
   text = messageText(pathStart + pathLength);
   native.beginFile(text, flags);
+  sourceCode = new SourceCode();
   const fileContext = fileSettings.freezes ? oxlintFileContext : new FileContext();
   // Only a rule that gets types can read too much from them.
   const asked = (flags & 512) !== 0 ? (typed ??= readTypes()).asked : null;

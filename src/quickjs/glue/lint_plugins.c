@@ -178,7 +178,7 @@ static JSValue lint_plugins_ask_text(JSContext *ctx, JSValueConst this_value, in
         return JS_EXCEPTION;
     if (start > end)
         start = end;
-    return JS_NewStringLen(ctx, (const char *)answer.ptr + start, end - start);
+    return lk_new_utf8(ctx, (const char *)answer.ptr + start, end - start);
 }
 
 static JSValue lint_plugins_ask_words(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
