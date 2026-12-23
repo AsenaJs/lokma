@@ -101,7 +101,14 @@ impl Program {
             for text in core::mem::take(&mut program.texts) {
                 program.add(b"i:", text.strip_prefix(b"node:").unwrap_or(&text));
                 for name in identifiers(&text) {
-                    for prefix in [&b"g:"[..], b"p:Bun.", b"p:process.", b"p:console.", b"i:"] {
+                    for prefix in [
+                        &b"g:"[..],
+                        b"n:",
+                        b"p:Bun.",
+                        b"p:process.",
+                        b"p:console.",
+                        b"i:",
+                    ] {
                         program.add(prefix, name);
                     }
                 }
@@ -133,6 +140,7 @@ impl Program {
         }
         for word in identifiers(file.value.as_slice()) {
             self.add(b"w:", word);
+            self.add(b"q:", word);
         }
         let is_read = output_files
             .get(file.bytecode_index as usize)
@@ -158,6 +166,7 @@ impl Program {
     fn add_path(&mut self, path: &[u8]) {
         let (first, rest) = strings::split_once_char(path, b'.').unwrap_or((path, b""));
         self.add(b"g:", first);
+        self.add(b"n:", first);
         self.makes_code_from_text |= matches!(first, b"eval" | b"Function");
         if !rest.is_empty() && matches!(first, b"Bun" | b"process" | b"console") {
             let member = strings::split_once_char(rest, b'.').map_or(rest, |(member, _)| member);
@@ -169,6 +178,7 @@ impl Program {
         match path {
             b"" => {
                 self.add(b"g:", b"*");
+                self.add(b"n:", b"*");
                 for holder in [&b"Bun"[..], b"process", b"console"] {
                     self.add_all_of(holder);
                 }

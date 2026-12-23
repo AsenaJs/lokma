@@ -9,11 +9,14 @@
  * | Word | Known when |
  * |---|---|
  * | `w:emit` | the program or JavaScript that stays has the word anywhere |
+ * | `q:http2` | the program itself has the word anywhere |
  * | `g:fetch`, `g:*` | it is used as a global |
+ * | `n:WebSocket`, `n:*` | the same, but in a built-in module only where it reads the native one |
  * | `p:Bun.serve`, `p:Bun.*` | it is read from `Bun`, `process` or `console` |
  * | `b:toClass` | a built-in module uses `$toClass` |
  * | `x:node:fs:readFile`, `x:node:fs:*` | it is taken from what a built-in module exports |
  * | `i:fs`, `i:*` | the program imports the module |
+ * | `m:node:fs` | the built-in module stays |
  * | `task:12`, `timer:3` | code that stays makes a task or a timer with the tag (`src/lokma/marks`) |
  */
 import { spawnSync } from "node:child_process";
@@ -397,6 +400,7 @@ class RuleBuilder {
     for (const rule of this.#builtins.values()) this.#addPieces(rule);
     for (const rule of this.#builtins.values()) {
       const { kind, name } = rule.builtin;
+      this.#learn(rule.node, "m:" + name);
       if (kind !== "module" || name.startsWith("internal:")) continue;
       const word = "i:" + name.replace(/^node:/, "");
       this.#when(this.#always(), [word, "i:*"], rule.node);
@@ -477,6 +481,7 @@ class RuleBuilder {
       if (word.startsWith("$")) this.#learn(node, "b:" + word.slice(1));
     }
     for (const word of globalsIn(text, uses.words)) this.#learn(node, "g:" + word);
+    for (const [, name] of text.matchAll(/\$natives\.([A-Za-z_$][\w$]*)/g)) this.#learn(node, "n:" + name);
     for (const path of pathsIn(text)) this.#learn(node, "p:" + path);
   }
 
@@ -590,25 +595,32 @@ class RuleBuilder {
       if (!condition || !pattern) this.#fail(`not a condition: ${line}`);
       return [{ condition, pattern: new RegExp(pattern, "m"), matches: 0 }];
     });
+    const conditionOf = (subject: string) => {
+      const guard = guards.find(({ pattern }) => pattern.test(subject));
+      if (guard !== undefined) guard.matches++;
+      return guard?.condition ?? "always";
+    };
+    const add = (node: number, conditions: string[]) => {
+      if (conditions.includes("always")) return;
+      const words = conditions.filter(condition => condition !== "never").flatMap(condition => condition.split(" "));
+      const known = new Set(words.flatMap(word => [word, ...allOf(word)]));
+      this.#guards.set(
+        node,
+        [...known].map(word => this.#word(word)),
+      );
+    };
+    for (const { node, builtin } of this.#builtins.values()) add(node, [conditionOf("mod:" + builtin.name)]);
     for (let node = 0; node < this.#graph.count; node++) {
       if (!this.#isCode(node)) continue;
       const object = this.#graph.object[node]!.replace(/^.*\/obj\//, "");
-      const found = this.#allNames[node]!.map(name => {
+      const subjects = this.#allNames[node]!.map(name => {
         const released = /^(?:core::ptr::drop_glue|core::mem::drop)::<(.*)/.exec(name)?.[1];
-        const subject = released === undefined ? `${name}\nobj:${object}` : released.replace(containers, "");
-        const guard = guards.find(({ pattern }) => pattern.test(subject));
-        if (guard !== undefined) guard.matches++;
-        return guard?.condition ?? "always";
+        return released === undefined ? `${name}\nobj:${object}` : released.replace(containers, "");
       });
-      if (found.includes("always")) continue;
-      const words = found.filter(condition => condition !== "never").flatMap(condition => condition.split(" "));
-      this.#guards.set(
-        node,
-        [...new Set(words.flatMap(word => [word, ...allOf(word)]))].map(word => this.#word(word)),
-      );
+      add(node, subjects.map(conditionOf));
     }
     for (const { pattern, matches } of guards)
-      if (matches === 0) console.log(`rules for a cut: no function fits the condition ${pattern.source.slice(0, 80)}`);
+      if (matches === 0) console.log(`rules for a cut: nothing fits the condition ${pattern.source.slice(0, 80)}`);
   }
 
   #finish(): Rules {
@@ -678,7 +690,7 @@ const containers =
 
 /** `p:Bun.*` for `p:Bun.serve`, `g:*` for `g:fetch`: a program that can read every member can read this one. */
 function allOf(word: string): string[] {
-  const path = /^(p:\w+\.|g:|i:)/.exec(word)?.[1];
+  const path = /^(p:\w+\.|g:|i:|n:)/.exec(word)?.[1];
   return path === undefined ? [] : [path + "*"];
 }
 
