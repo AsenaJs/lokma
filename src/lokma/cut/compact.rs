@@ -6,12 +6,16 @@
 
 use core::ops::Range;
 
-use crate::elf::{self, Image, ProgramHeader, SectionHeader, put, u32_at, u64_at};
+use crate::elf::{self, Image, ProgramHeader, SectionHeader, put, u16_at, u32_at, u64_at};
 use crate::rules::{Builtin, Kept, Rules, flag};
 use crate::{Error, Reference, ReferenceKind, Tables};
 
 const PAGE: u64 = 4096;
 const LINE: u64 = 64;
+/// How many bytes a new runtime may have beside twice those of the old one: more than padding between sections takes.
+const SPARE_BYTES: u64 = 64 << 20;
+const HEADER_BYTES: usize = 64;
+const RESERVED_SECTION_NUMBERS: u16 = 0xFF00;
 const DYNAMIC_INIT: u64 = 12;
 const DYNAMIC_FINI: u64 = 13;
 const DYNAMIC_ENTRY_BYTES: usize = 16;
@@ -137,11 +141,57 @@ impl Segments {
                 .filter(|_| found.next().is_none())
                 .ok_or(Error::Missing(name))
         };
-        Ok(Self {
+        let segments = Self {
             read_only: only("single read-only segment", ProgramHeader::is_read_only)?,
             code: only("single segment of code", ProgramHeader::is_code)?,
             writable: only("single writable segment", ProgramHeader::is_writable)?,
-        })
+        };
+        let Self {
+            read_only,
+            code,
+            writable,
+        } = segments;
+        let is_as_linked = read_only.offset == 0
+            && read_only.file_size == read_only.memory_size
+            && code.file_size == code.memory_size
+            && read_only.address + read_only.memory_size <= code.address
+            && code.address + code.memory_size <= writable.address;
+        if !is_as_linked {
+            return Err(Error::Damaged("the segments do not follow each other"));
+        }
+        Ok(segments)
+    }
+
+    /// Every loaded section with bytes is in a segment, `.rodata` behind the headers in the read-only one, and `.text`
+    /// in the one of code.
+    fn check_sections(
+        &self,
+        image: &Image<'_>,
+        data: &SectionHeader,
+        text: &SectionHeader,
+    ) -> Result<(), Error> {
+        let is_stray = image
+            .sections
+            .iter()
+            .filter(|section| section.is_loaded() && section.has_bytes())
+            .any(|section| {
+                !image
+                    .programs
+                    .iter()
+                    .any(|program| program.kind == elf::LOAD && program.holds(section))
+            });
+        if is_stray {
+            return Err(Error::Damaged("a section is in no segment"));
+        }
+        let headers_end = image.programs.last().map_or(HEADER_BYTES, |program| {
+            (program.at + elf::PROGRAM_HEADER_BYTES).max(HEADER_BYTES)
+        });
+        let is_data_placed = self.read_only.holds(data)
+            && data.address - self.read_only.address >= headers_end as u64;
+        if !is_data_placed || !self.code.holds(text) {
+            return Err(Error::Damaged(".rodata or .text is not in its segment"));
+        }
+        Ok(())
     }
 }
 
@@ -187,6 +237,7 @@ impl<'c> Layout<'c> {
         let text = image
             .section(b".text")
             .ok_or(Error::Missing("section .text"))?;
+        segments.check_sections(image, data, text)?;
         let mut layout = Self {
             choice,
             stubs: vec![None; tables.sections.len()],
@@ -245,6 +296,16 @@ impl<'c> Layout<'c> {
         );
         layout.code = start..end;
         layout.write_stubs(&wanted, &names)?;
+        let is_cut_off = tables.sections.iter().any(|section| {
+            let part = section.address..section.address + section.size;
+            layout.blocks.iter().any(|Block { old, .. }| {
+                let is_inside = old.start <= part.start && part.end <= old.end;
+                !is_inside && part.start < old.end && old.start < part.end
+            })
+        });
+        if is_cut_off {
+            return Err(Error::MalformedTables);
+        }
         let room = writable.address / PAGE * PAGE;
         if align_up(end, PAGE) > room {
             return Err(Error::NoRoom(end - room));
@@ -457,7 +518,13 @@ impl<'c> Layout<'c> {
     fn copy(&self, image: &Image<'_>, tables: &Tables) -> Result<Vec<u8>, Error> {
         let writable = &self.segments.writable;
         let size = self.writable_offset + writable.file_size;
-        let mut file = vec![0; size as usize];
+        let mut file = Vec::new();
+        if size > 2 * image.data.len() as u64 + SPARE_BYTES
+            || file.try_reserve_exact(size as usize).is_err()
+        {
+            return Err(Error::TooLarge(size));
+        }
+        file.resize(size as usize, 0);
         let mut copy = |from: usize, to: usize, size: u64| {
             let bytes = image
                 .data
@@ -603,14 +670,23 @@ impl<'c> Layout<'c> {
             Ok(())
         };
         for (name, entry_bytes, value_at) in [
-            (&b".dynamic"[..], DYNAMIC_ENTRY_BYTES, 8),
-            (b".dynsym", SYMBOL_BYTES, 8),
-            (b".rela.dyn", RELOCATION_BYTES, 16),
-            (b".rela.plt", RELOCATION_BYTES, 16),
+            (".dynamic", DYNAMIC_ENTRY_BYTES, 8),
+            (".dynsym", SYMBOL_BYTES, 8),
+            (".rela.dyn", RELOCATION_BYTES, 16),
+            (".rela.plt", RELOCATION_BYTES, 16),
         ] {
-            let Some(section) = image.section(name) else {
+            let Some(section) = image.section(name.as_bytes()) else {
                 continue;
             };
+            let is_moved = self.blocks.iter().any(|block| {
+                block.old.start < section.address + section.size && section.address < block.old.end
+            });
+            if !section.is_loaded() || is_moved {
+                return Err(Error::Moves(name));
+            }
+            if !section.has_bytes() {
+                return Err(Error::Damaged("a dynamic table has no bytes"));
+            }
             let start = self.offset_of(section.address);
             for (index, entry) in image
                 .bytes_of(section)?
@@ -621,7 +697,7 @@ impl<'c> Layout<'c> {
                     DYNAMIC_ENTRY_BYTES => {
                         matches!(u64_at(entry, 0)?, DYNAMIC_INIT | DYNAMIC_FINI)
                     }
-                    _ if name == b".dynsym" => {
+                    _ if name == ".dynsym" => {
                         u64_at(entry, value_at)? != 0 && entry[4] & 15 != THREAD_LOCAL
                     }
                     _ => matches!(u32_at(entry, 8)?, RELATIVE | INDIRECT_RELATIVE),
@@ -661,7 +737,11 @@ impl<'c> Layout<'c> {
                 program.file_size = self.code.end - self.code.start;
                 program.memory_size = program.file_size;
             } else if program.address >= writable.address {
-                program.offset = program.offset - writable.offset + self.writable_offset;
+                let inside = program
+                    .offset
+                    .checked_sub(writable.offset)
+                    .ok_or(Error::Damaged("a segment of data is in front of the data"))?;
+                program.offset = inside + self.writable_offset;
             } else if self
                 .blocks
                 .iter()
@@ -671,12 +751,12 @@ impl<'c> Layout<'c> {
             }
             program.write(file);
         }
-        self.write_section_headers(image, file);
-        Ok(())
+        self.write_section_headers(image, file)
     }
 
-    /// The headers of the loaded sections and of the names, which the packer of a program and debuggers read.
-    fn write_section_headers(&self, image: &Image<'_>, file: &mut Vec<u8>) {
+    /// The headers of the loaded sections and of the names, which the packer of a program and debuggers read. The
+    /// exported symbols name their sections by the number of the header.
+    fn write_section_headers(&self, image: &Image<'_>, file: &mut Vec<u8>) -> Result<(), Error> {
         let is_kept = |section: &SectionHeader| {
             section.is_loaded() && *section.name != *b".eh_frame" || section.kind == 0
         };
@@ -691,6 +771,16 @@ impl<'c> Layout<'c> {
             })
             .collect();
         let number_of = |old: u32| numbers.get(old as usize).copied().unwrap_or(0);
+        if let Some(symbols) = image.section(b".dynsym") {
+            let start = self.offset_of(symbols.address);
+            for index in 0..image.bytes_of(symbols)?.len() / SYMBOL_BYTES {
+                let at = start + index * SYMBOL_BYTES + 6;
+                let old = u16_at(file, at)?;
+                if old != 0 && old < RESERVED_SECTION_NUMBERS {
+                    put(file, at, (number_of(old.into()) as u16).to_le_bytes());
+                }
+            }
+        }
         let mut names = vec![0];
         let mut headers = Vec::new();
         for section in image.sections.iter().filter(|section| is_kept(section)) {
@@ -736,6 +826,7 @@ impl<'c> Layout<'c> {
         let count = (headers.len() / elf::SECTION_HEADER_BYTES) as u16;
         put(file, 0x3C, count.to_le_bytes());
         put(file, 0x3E, (count - 1).to_le_bytes());
+        Ok(())
     }
 
     fn move_header(&self, section: &mut SectionHeader) {
@@ -839,6 +930,7 @@ fn shuffle(items: &mut [usize], seed: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::length_of_tables;
     use crate::rules::Stubs;
 
     const BASE: u64 = 0x20_0000;
@@ -853,6 +945,14 @@ mod tests {
     /// - the second function has the address of the first in four bytes, and reads the writable data by distance,
     /// - the writable data has a pointer to eight bytes in front of the second data.
     fn runtime() -> (Vec<u8>, Tables) {
+        runtime_with(&[])
+    }
+
+    /// Name, kind, flags, address, offset and size of a section header.
+    type Header<'a> = (&'a str, u32, u64, u64, u64, u64);
+
+    /// [`runtime`] with more section headers, in front of the others.
+    fn runtime_with(extra: &[Header<'_>]) -> (Vec<u8>, Tables) {
         let mut file = vec![0; 0x3000];
         file[..8].copy_from_slice(b"\x7fELF\x02\x01\x01\0");
         let segments = [
@@ -892,15 +992,16 @@ mod tests {
 
         let mut names = vec![0];
         let mut headers = vec![0; elf::SECTION_HEADER_BYTES];
-        for (name, kind, flags, address, offset, size) in [
-            (&b".rodata"[..], 1, 2, DATA, 0x1000, 0x30),
-            (b".text", 1, 6, CODE, 0x1040, 0x40),
-            (b".data", 1, 3, WRITABLE, 0x1080, 0x10),
-            (b".comment", 1, 0, 0, 0x2000, 8),
-            (b".shstrtab", elf::STRING_TABLE, 0, 0, 0x2010, 0x40),
-        ] {
+        let others = [
+            (".rodata", 1, 2, DATA, 0x1000, 0x30),
+            (".text", 1, 6, CODE, 0x1040, 0x40),
+            (".data", 1, 3, WRITABLE, 0x1080, 0x10),
+            (".comment", 1, 0, 0, 0x2000, 8),
+            (".shstrtab", elf::STRING_TABLE, 0, 0, 0x2010, 0x80),
+        ];
+        for &(name, kind, flags, address, offset, size) in extra.iter().chain(&others) {
             let header = SectionHeader {
-                name: name.into(),
+                name: name.as_bytes().into(),
                 kind,
                 flags,
                 address,
@@ -912,14 +1013,15 @@ mod tests {
                 entry_size: 0,
             };
             header.write(names.len() as u32, &mut headers);
-            names.extend_from_slice(name);
+            names.extend_from_slice(name.as_bytes());
             names.push(0);
         }
         file[0x2010..0x2010 + names.len()].copy_from_slice(&names);
         let headers_at = file.len() as u64;
         put(&mut file, 0x28, headers_at.to_le_bytes());
-        put(&mut file, 0x3C, 6_u16.to_le_bytes());
-        put(&mut file, 0x3E, 5_u16.to_le_bytes());
+        let count = (others.len() + extra.len() + 1) as u16;
+        put(&mut file, 0x3C, count.to_le_bytes());
+        put(&mut file, 0x3E, (count - 1).to_le_bytes());
         file.extend_from_slice(&headers);
 
         let to = |offset, kind, target| Reference {
@@ -1100,6 +1202,300 @@ mod tests {
                 Some(section.offset as usize)
             );
         }
+    }
+
+    /// [`runtime`] with what the dynamic linker reads, and unwind tables in front of the code in the section headers:
+    /// symbols in the code, without a section, with an absolute value and in the writable data.
+    fn runtime_with_dynamic_tables() -> (Vec<u8>, Tables) {
+        let (mut file, tables) = runtime_with(&[
+            (".dynsym", 11, 2, BASE + 0x200, 0x200, 120),
+            (".eh_frame", 1, 2, BASE + 0x300, 0x300, 0x10),
+            (".rela.dyn", 4, 2, BASE + 0x400, 0x400, 24),
+            (".dynamic", 6, 2, BASE + 0x500, 0x500, 32),
+        ]);
+        for (index, section, value) in [
+            (1, 6_u16, CODE),
+            (2, 0xFFF1, 0),
+            (3, 0, 0),
+            (4, 7, WRITABLE),
+        ] {
+            let at = 0x200 + index * SYMBOL_BYTES;
+            put(&mut file, at + 6, section.to_le_bytes());
+            put(&mut file, at + 8, value.to_le_bytes());
+        }
+        put(&mut file, 0x400, WRITABLE.to_le_bytes());
+        put(&mut file, 0x408, u64::from(RELATIVE).to_le_bytes());
+        put(&mut file, 0x410, (CODE + 0x20).to_le_bytes());
+        put(&mut file, 0x500, DYNAMIC_INIT.to_le_bytes());
+        put(&mut file, 0x508, CODE.to_le_bytes());
+        (file, tables)
+    }
+
+    #[test]
+    fn what_the_dynamic_linker_reads_follows_the_sections() {
+        let (file, tables) = runtime_with_dynamic_tables();
+        let result = compact(&file, &tables, Order::Shuffled(1)).unwrap();
+        let image = Image::read(&result).unwrap();
+        let names: Vec<_> = image
+            .sections
+            .iter()
+            .map(|section| &*section.name)
+            .collect();
+        assert_eq!(names[5], b".text");
+        assert_eq!(names[6], b".data");
+        let symbols: Vec<_> = (0..5)
+            .map(|index| u16_at(&result, 0x200 + index * SYMBOL_BYTES + 6).unwrap())
+            .collect();
+        assert_eq!(symbols, [0, 5, 0xFFF1, 0, 6]);
+        let second = follow(&image, image.entry + 4);
+        assert_eq!(u64_at(&result, 0x200 + SYMBOL_BYTES + 8), Ok(image.entry));
+        assert_eq!(u64_at(&result, 0x410), Ok(second));
+        assert_eq!(u64_at(&result, 0x508), Ok(image.entry));
+    }
+
+    #[test]
+    fn a_dynamic_table_in_a_part_that_moves_is_an_error() {
+        for (name, size) in [
+            (".dynamic", 16),
+            (".dynsym", 24),
+            (".rela.dyn", 24),
+            (".rela.plt", 24),
+        ] {
+            let (file, tables) = runtime_with(&[(name, 1, 2, DATA, 0x1000, size)]);
+            assert_eq!(
+                compact(&file, &tables, Order::AsLinked),
+                Err(Error::Moves(name))
+            );
+        }
+    }
+
+    #[test]
+    fn a_dynamic_table_whose_header_does_not_lead_to_its_bytes_is_an_error() {
+        let (file, tables) = runtime_with_dynamic_tables();
+        let headers = 0x3000;
+        for (number, field, value) in [(1, 4, elf::NO_BITS), (3, 24, 0x600)] {
+            let mut damaged = file.clone();
+            let at = headers + number * elf::SECTION_HEADER_BYTES + field;
+            put(&mut damaged, at, value.to_le_bytes());
+            assert!(matches!(
+                compact(&damaged, &tables, Order::Shuffled(1)),
+                Err(Error::Damaged(_))
+            ));
+        }
+    }
+
+    /// The nine streams of numbers that the build writes, those of `gap` and `target` with their signs folded in.
+    fn streams_of(tables: &Tables) -> [Vec<u64>; 9] {
+        let folded = |value: i64| ((value << 1) ^ (value >> 63)).cast_unsigned();
+        let mut streams: [Vec<u64>; 9] = Default::default();
+        let [
+            names,
+            output,
+            gap,
+            size,
+            alignment,
+            count,
+            offset,
+            kind,
+            target,
+        ] = &mut streams;
+        names.push(tables.sections.len() as u64);
+        names.push(tables.outputs.len() as u64);
+        for name in &tables.outputs {
+            names.push(name.len() as u64);
+            names.extend(name.iter().map(|&byte| u64::from(byte)));
+        }
+        let mut end = 0;
+        for (index, section) in tables.sections.iter().enumerate() {
+            output.push(section.output.into());
+            gap.push(folded(section.address as i64 - end as i64));
+            end = section.address + section.size;
+            size.push(section.size);
+            alignment.push(section.alignment.trailing_zeros().into());
+            count.push(tables.references_of(index).len() as u64);
+            let mut before = 0;
+            for reference in tables.references_of(index) {
+                offset.push(u64::from(reference.offset - before));
+                before = reference.offset;
+                kind.push(reference.kind as u64);
+                target.push(folded(i64::from(reference.target) - index as i64));
+            }
+        }
+        streams
+    }
+
+    fn encode(streams: &[Vec<u64>; 9]) -> Vec<u8> {
+        fn number(mut value: u64, out: &mut Vec<u8>) {
+            while value >= 0x80 {
+                out.push(value as u8 | 0x80);
+                value >>= 7;
+            }
+            out.push(value as u8);
+        }
+        let mut lengths = Vec::new();
+        let mut parts = Vec::new();
+        number(streams.len() as u64, &mut lengths);
+        for stream in streams {
+            let start = parts.len();
+            for &value in stream {
+                number(value, &mut parts);
+            }
+            number((parts.len() - start) as u64, &mut lengths);
+        }
+        lengths.extend_from_slice(&parts);
+        lengths
+    }
+
+    const DAMAGE: [u8; 4] = [0xFF, 0x80, 0x3F, 0];
+
+    #[test]
+    fn a_damaged_runtime_gives_a_result_or_an_error() {
+        let (file, tables) = runtime_with_dynamic_tables();
+        for at in 0..file.len() {
+            for width in [1, 2, 4, 8] {
+                for byte in DAMAGE {
+                    let mut damaged = file.clone();
+                    damaged[at..file.len().min(at + width)].fill(byte);
+                    if damaged != file {
+                        let _ = compact(&damaged, &tables, Order::Shuffled(1));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn damaged_tables_give_a_result_or_an_error() {
+        let (file, tables) = runtime_with_dynamic_tables();
+        let streams = streams_of(&tables);
+        let whole = encode(&streams);
+        let decoded = Tables::decode(&whole).unwrap();
+        assert_eq!(
+            compact(&file, &decoded, Order::Shuffled(1)),
+            compact(&file, &tables, Order::Shuffled(1))
+        );
+        let try_with = |bytes: &[u8]| {
+            if let Ok(damaged) = Tables::decode(bytes) {
+                let _ = compact(&file, &damaged, Order::Shuffled(1));
+            }
+        };
+        for (stream, numbers) in streams.iter().enumerate() {
+            for index in 0..numbers.len() {
+                for value in [
+                    0,
+                    0x7F,
+                    0x80,
+                    0xFF,
+                    1 << 29,
+                    u64::from(u32::MAX),
+                    1 << 32,
+                    1 << 46,
+                    1 << 47,
+                    u64::MAX >> 1,
+                ] {
+                    let mut damaged = streams.clone();
+                    damaged[stream][index] = value;
+                    try_with(&encode(&damaged));
+                }
+            }
+        }
+        for at in 0..whole.len() {
+            for byte in DAMAGE {
+                let mut damaged = whole.clone();
+                damaged[at] = byte;
+                try_with(&damaged);
+            }
+            try_with(&whole[..at]);
+        }
+        let mut carrier = file.clone();
+        carrier.extend_from_slice(&whole);
+        let length = (whole.len() as u64).to_le_bytes();
+        carrier.extend_from_slice(&length);
+        carrier.extend_from_slice(&length);
+        carrier.extend_from_slice(&1_u64.to_le_bytes());
+        carrier.extend_from_slice(b"LOKMACUT");
+        assert_eq!(length_of_tables(&carrier), whole.len() + 32);
+        for at in carrier.len() - 32..carrier.len() {
+            for width in [1, 8] {
+                for byte in DAMAGE {
+                    let mut damaged = carrier.clone();
+                    damaged[at..carrier.len().min(at + width)].fill(byte);
+                    assert!(length_of_tables(&damaged) <= damaged.len());
+                    assert!(Tables::read(&damaged).is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn numbers_beyond_their_limits_are_refused() {
+        let (_, tables) = runtime();
+        let streams = streams_of(&tables);
+        for (stream, index, value) in [
+            (2, 0, 1 << 48),
+            (2, 1, 1),
+            (3, 0, 1 << 47),
+            (4, 0, 63),
+            (4, 0, 31),
+            (6, 5, 1 << 32),
+        ] {
+            let mut damaged = streams.clone();
+            damaged[stream][index] = value;
+            assert_eq!(
+                Tables::decode(&encode(&damaged)).err(),
+                Some(Error::MalformedTables),
+                "stream {stream}, number {index}, value {value}"
+            );
+        }
+        let mark = Reference {
+            offset: 0,
+            kind: ReferenceKind::Mark,
+            target: 0,
+        };
+        let mut marks = streams_of(&Tables::of(&[".rodata"], &[(DATA, 8, 8, 0, &[mark; 3])]));
+        marks[6].fill(u64::MAX >> 1);
+        assert_eq!(
+            Tables::decode(&encode(&marks)).err(),
+            Some(Error::MalformedTables)
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_is_refused() {
+        let (file, tables) = runtime();
+        let headers = 0x3000;
+        let with = |at: usize, value: u64| {
+            let mut damaged = file.clone();
+            put(&mut damaged, at, value.to_le_bytes());
+            compact(&damaged, &tables, Order::AsLinked)
+        };
+        for (at, value) in [
+            (64 + 8, u64::MAX),
+            (headers + 64 + 16, BASE - 0x1000),
+            (headers + 64 + 16, BASE + 0x10),
+            (headers + 2 * 64 + 48, 1 << 63),
+        ] {
+            assert!(
+                matches!(with(at, value), Err(Error::Damaged(_))),
+                "{at:#x} {value:#x}"
+            );
+        }
+        for (address, size) in [(CODE + 0x20, 0x1000), (DATA - 1, 0x10)] {
+            let across_an_end = Tables::of(&[".rodata", ".text"], &[(address, size, 1, 1, &[])]);
+            assert_eq!(
+                compact(&file, &across_an_end, Order::AsLinked),
+                Err(Error::MalformedTables)
+            );
+        }
+        let mut far = file.clone();
+        let data_far_away = (1_u64 << 40) + 0x80;
+        put(&mut far, 64 + 2 * 56 + 16, data_far_away.to_le_bytes());
+        put(&mut far, headers + 3 * 64 + 16, data_far_away.to_le_bytes());
+        let spread = Tables::of(&[".rodata"], &[(DATA, 8, 1 << 30, 0, &[])]);
+        assert!(matches!(
+            compact(&far, &spread, Order::AsLinked),
+            Err(Error::TooLarge(_))
+        ));
     }
 
     #[test]

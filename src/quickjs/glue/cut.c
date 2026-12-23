@@ -32,7 +32,8 @@ CUT_KEPT void lokma_cut_nothing(void)
 CUT_KEPT const char lokma_cut_data[16] = { 0 };
 
 /// Compiles what is left of the text of a built-in module, as the build of the runtime compiles the whole. The bytes are
-/// for `free`. NULL if the text does not compile: then `error` has the reason, cut off at `error_size`.
+/// for `free`. NULL if the text does not compile: then `error` has the reason, cut off at `error_size`. `text[length]` has
+/// to be zero, as `JS_Eval` requires.
 uint8_t *lokma_cut_compile(const char *text, size_t length, const char *file, size_t *size, char *error, size_t error_size)
 {
     JSRuntime *rt = JS_NewRuntime();

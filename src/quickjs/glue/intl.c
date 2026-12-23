@@ -1,6 +1,7 @@
 #include <stdatomic.h>
 
-/// The ranges of the General_Category M of libunicode, made at the first question. `NULL` until then.
+/// The ranges of the General_Category M of libunicode and the marks of Unicode 18, made at the first question. `NULL`
+/// until then.
 static _Atomic(CharRange *) intl_marks;
 
 static void *intl_realloc(void *opaque, void *memory, size_t size)
@@ -12,6 +13,12 @@ static void *intl_realloc(void *opaque, void *memory, size_t size)
     return realloc(memory, size);
 }
 
+/// The marks that Unicode 18 adds, which the engine's tables do not have: the first of each range and the one after it.
+static const uint32_t intl_new_marks[] = {
+    0x5c8, 0x5ca, 0xb53, 0xb55, 0x1ade, 0x1ae0, 0x1aec, 0x1af1, 0x10ecb, 0x10ed0, 0x10ef0, 0x10efa, 0x11df0, 0x11df1,
+    0x1d127, 0x1d129, 0x1d250, 0x1d253, 0x1d25b, 0x1d25d, 0x1d25f, 0x1d260, 0x1d280, 0x1d282,
+};
+
 static const CharRange *intl_load_marks(void)
 {
     CharRange *marks = malloc(sizeof(*marks));
@@ -19,7 +26,9 @@ static const CharRange *intl_load_marks(void)
         return NULL;
     cr_init(marks, NULL, intl_realloc);
     CharRange *winner = NULL;
-    if (unicode_general_category(marks, "M") == 0 && atomic_compare_exchange_strong(&intl_marks, &winner, marks))
+    if (unicode_general_category(marks, "M") == 0
+        && cr_op1(marks, intl_new_marks, countof(intl_new_marks), CR_OP_UNION) == 0
+        && atomic_compare_exchange_strong(&intl_marks, &winner, marks))
         return marks;
     cr_free(marks);
     free(marks);

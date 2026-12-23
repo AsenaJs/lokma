@@ -22,13 +22,20 @@ always	^bun_http::async_http::load_env$|^uws_(loop_flush_pending_writes|get_loop
 always	^bun_js_printer::can_print|bun_js_printer::error::|PendingConnect>::drain_resolved|^<?bun_jsc::posix_signal_handle|as bun_jsc::JsClass>::from_js|^<?bun_http::header|^createProcessObject$|^sqlite3_libversion$
 always	^(bssl::)?(RAND_|OPENSSL_|CRYPTO_|ERR_|BCM_|SHA[0-9]|HMAC|SSL_(library_init|load_error_strings)|EVP_cleanup|EVP_(sha|md[45]|Digest|blake))
 always	^(bun_resolver::(fs|fs_full|dir_info|options|data_url|esm_failure)::|<bun_resolver::(fs|fs_full|dir_info|options|data_url)::)
+always	^bun_js_printer::(write_json_string|write_pre_quoted_string_inner)::|^bun_js_parser::lexer::range_of_identifier$|^<?bun_bundler::HTMLScanner::Output(Buffer|Sink)\b
+always	^<?bun_watcher::inotify_watcher::Event(Iterator)?\b|^<bun_watcher::watcher_impl::Watcher>::get_hash$
+always	^bun_runtime::cli::test_command::handle_top_level_test_error_before_javascript_start$
+always	^lk_module_mock_(is|original_builtin|evict_loaded)$|^module_mock_(instance|class|view_of_commonjs|has|copy_exports|original_builtin_id|evict_table|take_table|state|evict_keys|table)$
+#
+# `GET /bun:info` of a server in development mode prints JSON with the printer.
+p:Bun.serve	^<?&?\[?bun_js_printer::(?!print_ast|print_with_writer|print_common_js|get_source_map_builder|analyze_transpiled_module::|coverage::)
 #
 # A sealed program loads no code from disk: without parser, bundler, package manager, debugger and command line.
-never	^<?&?\[?bun_(react_compiler|js_printer|bundler|install|install_jsc|install_types|patch|patch_jsc|js_parser|exe_format|ini|lint|format|sema|clap|tar|zip|watcher)::
-never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|run_compiled::(is|decode))
-never	^<?bun_runtime::(jsc_hooks::(transpile_|load_preloads|console_print_runtime)|bake::|test_runner::(?!timers)|api::(js_bundler|js_bundle_completion_task|js_transpiler|filesystem_router))
+never	^<?&?\[?bun_(react_compiler|js_printer|bundler|install|install_jsc|install_types|patch|patch_jsc|js_parser|exe_format|ini|lint|format|sema|clap|watcher)::
+never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|run_compiled::(is|decode)|open_full::)
+never	^<?bun_runtime::(jsc_hooks::transpile_|bake::|test_runner::(?!timers)|api::(js_bundler|js_bundle_completion_task|js_transpiler))
 never	^<?bun_resolver::(tsconfig_json|node_fallbacks)|^<bun_resolver::resolver::Resolver>::(get_package_manager|enqueue)|^bun_resolver.__bun_resolver_init_package
-never	^<bun_jsc::debugger::Debugger>::(create|start)|^<?bun_runtime::jsc_hooks::ensure_debugger|^Bun__preExecutionBootstrap$|^Bun__loadBuiltinEntryPoint$|^module_mock|^lk_module_mock
+never	^<bun_jsc::debugger::Debugger>::(create|start)|^<?bun_runtime::jsc_hooks::ensure_debugger|^Bun__loadBuiltinEntryPoint$|^module_mock|^lk_module_mock
 #
 # What only some programs use.
 p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sqlite m:node:sqlite m:bun:sql	^<?&?\[?bun_sql(_jsc|_types)?::|^sqlite3|obj:.*sqlite3\.c

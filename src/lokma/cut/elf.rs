@@ -10,6 +10,15 @@ pub(crate) const STRING_TABLE: u32 = 3;
 const EXECUTABLE: u32 = 1;
 const WRITABLE: u32 = 2;
 const IS_LOADED: u64 = 2;
+/// No address and no size of a runtime comes near this, and sums of a few of them do not overflow.
+pub(crate) const ADDRESS_LIMIT: u64 = 1 << 47;
+/// The largest alignment of a section: so small that rounding up one section after another does not overflow either.
+pub(crate) const ALIGNMENT_LIMIT: u64 = 1 << 30;
+
+/// Whether `size` bytes from `start` on end at `limit` or in front of it.
+pub(crate) fn is_within(start: u64, size: u64, limit: u64) -> bool {
+    start <= limit && size <= limit - start
+}
 
 pub(crate) fn bytes_at<const N: usize>(data: &[u8], at: usize) -> Result<[u8; N], Error> {
     let end = at.checked_add(N).ok_or(Error::NotAnExecutable)?;
@@ -93,6 +102,18 @@ impl ProgramHeader {
         self.kind == LOAD && self.flags & EXECUTABLE != 0
     }
 
+    /// Whether the bytes of `section` are a part of those that this segment has in the file, at the same place by the
+    /// address as by the offset.
+    pub(crate) fn holds(&self, section: &SectionHeader) -> bool {
+        section
+            .address
+            .checked_sub(self.address)
+            .is_some_and(|inside| {
+                is_within(inside, section.size, self.file_size)
+                    && section.offset.checked_sub(self.offset) == Some(inside)
+            })
+    }
+
     pub(crate) fn is_writable(&self) -> bool {
         self.kind == LOAD && self.flags & WRITABLE != 0
     }
@@ -114,7 +135,8 @@ impl ProgramHeader {
     }
 }
 
-/// An executable for x86-64 with its headers read.
+/// An executable for x86-64 with its headers read. The bytes of its segments and of its loaded sections are inside the
+/// file, and its addresses, sizes and alignments are below their limits.
 pub(crate) struct Image<'a> {
     pub(crate) data: &'a [u8],
     pub(crate) entry: u64,
@@ -154,7 +176,37 @@ impl<'a> Image<'a> {
             sections: Vec::new(),
         };
         image.read_sections(place(0x28)?)?;
+        image.validate()?;
         Ok(image)
+    }
+
+    fn validate(&self) -> Result<(), Error> {
+        let length = self.data.len() as u64;
+        for program in &self.programs {
+            if !is_within(program.offset, program.file_size, length) {
+                return Err(Error::Damaged("a segment is not inside the file"));
+            }
+            if !is_within(program.address, program.memory_size, ADDRESS_LIMIT) {
+                return Err(Error::Damaged("a segment has no possible address"));
+            }
+        }
+        for section in &self.sections {
+            if !is_within(section.address, section.size, ADDRESS_LIMIT)
+                || section.offset > ADDRESS_LIMIT
+            {
+                return Err(Error::Damaged("a section has no possible place"));
+            }
+            if !section.is_loaded() {
+                continue;
+            }
+            if section.alignment > ALIGNMENT_LIMIT {
+                return Err(Error::Damaged("a section has no possible alignment"));
+            }
+            if section.has_bytes() && !is_within(section.offset, section.size, length) {
+                return Err(Error::Damaged("a section is not inside the file"));
+            }
+        }
+        Ok(())
     }
 
     fn read_sections(&mut self, headers_at: usize) -> Result<(), Error> {

@@ -1,0 +1,323 @@
+/// The operations of t2.h, written once. With T2_STENCILS each operand is an unknown address that is filled in when the
+/// machine code is put together, without it an operand is read from the code.
+
+#undef S
+#undef SA
+#undef SB
+#undef SD
+#undef A
+#undef B
+#undef D
+#undef X
+#undef IC
+#undef VALUE
+#undef PTR
+#undef NO_IP
+#undef NEXT
+#undef JUMP
+#undef T2_CONTINUE
+#undef CALL_HELPER
+#undef FAR
+#undef OWNED_A
+#undef T2_OP
+
+#define S(offset) (*(JSValue *)((char *)fp + (intptr_t)(offset)))
+
+#ifdef T2_STENCILS
+#define SA (*(JSValue *)((char *)fp + (uintptr_t)T2_HOLE_A))
+#define SB (*(JSValue *)((char *)fp + (uintptr_t)T2_HOLE_B))
+#define SD (*(JSValue *)((char *)fp + (uintptr_t)T2_HOLE_D))
+#define A ((int32_t)(uint32_t)(uintptr_t)T2_HOLE_A)
+#define B ((int32_t)(uint32_t)(uintptr_t)T2_HOLE_B)
+#define D ((int32_t)(uint32_t)(uintptr_t)T2_HOLE_D)
+#define X ((uint32_t)(uintptr_t)T2_HOLE_X)
+#define IC ((T2IC *)T2_HOLE_P)
+#define VALUE ((JSValue *)T2_HOLE_P)
+#define PTR (*(void *const *)T2_HOLE_P)
+/// Machine code has no list of operations to point into. Whatever is in the register stays there.
+#define NO_IP ({ const uint64_t *none_; __asm__("" : "=r"(none_)); none_; })
+#define NEXT __attribute__((musttail)) return T2_HOLE_NEXT(NO_IP, fp, ctx, sf)
+#define JUMP __attribute__((musttail)) return T2_HOLE_JUMP(NO_IP, fp, ctx, sf)
+#define T2_CONTINUE(to) __attribute__((musttail)) return ((T2Op)(uintptr_t)(to))(NO_IP, fp, ctx, sf)
+#define CALL_HELPER T2_HOLE_CALL(ctx, sf, &SA, PTR)
+/// A function of the runtime as the stencils see it: nothing is known about it but its arguments.
+#define FAR(name) T2_FAR_##name
+#ifdef T2_STENCILS_OWNED
+#define OWNED_A 1
+#define T2_OP(name) __attribute__((used)) T2_CC JSValue t2_own_##name(T2_PARAMS)
+#else
+#define OWNED_A 0
+#define T2_OP(name) __attribute__((used)) T2_CC JSValue t2_st_##name(T2_PARAMS)
+#endif
+#else
+#define A (((const int32_t *)ip)[2])
+#define B (((const int32_t *)ip)[3])
+#define D (((const int32_t *)ip)[4])
+#define X (((const uint32_t *)ip)[5])
+#define PTR ((void *)(uintptr_t)ip[3])
+#define IC ((T2IC *)PTR)
+#define VALUE ((JSValue *)PTR)
+#define SA S(A)
+#define SB S(B)
+#define SD S(D)
+#define OWNED_A (X & T2_X_OWNS_A)
+#define NEXT __attribute__((musttail)) return ((T2Op)(uintptr_t)ip[T2_WORDS])(ip + T2_WORDS, fp, ctx, sf)
+#define JUMP do { ip = (const uint64_t *)((const char *)ip + D); __attribute__((musttail)) return ((T2Op)(uintptr_t)ip[0])(ip, fp, ctx, sf); } while (0)
+#define T2_CONTINUE(to) __attribute__((musttail)) return ((T2Op)(uintptr_t)(to)[0])((to), fp, ctx, sf)
+#define CALL_HELPER t2_helpers[B](ctx, sf, &SA, PTR)
+#define FAR(name) name
+#define T2_OP(name) static T2_CC JSValue t2_op_##name(T2_PARAMS)
+#endif
+
+#define THROW return FAR(t2_throw)(sf, fp, X)
+#define IS_REF(v) ((unsigned)T2_TAG(v) >= (unsigned)JS_TAG_FIRST)
+#define FREE(v) do { JSValue freed_ = (v); if (IS_REF(freed_) && JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(freed_)) <= 0) FAR(t2_free)(ctx, freed_); } while (0)
+
+T2_OP(dup) { SD = js_dup(SA); NEXT; }
+T2_OP(move) { SD = SA; NEXT; }
+T2_OP(int) { SD = JS_MKVAL(JS_TAG_INT, A); NEXT; }
+T2_OP(imm) { SD = JS_MKVAL(B, A); NEXT; }
+T2_OP(constant) { SD = js_dup(*VALUE); NEXT; }
+T2_OP(string) { JS_REF_COUNT_INC(PTR); SD = JS_MKPTR(JS_TAG_STRING, PTR); NEXT; }
+T2_OP(free) { FREE(SA); NEXT; }
+T2_OP(put) { JSValue old = SD; SD = SA; FREE(old); NEXT; }
+T2_OP(put_dup) { JSValue old = SD; SD = js_dup(SA); FREE(old); NEXT; }
+T2_OP(put_imm) { JSValue old = SD; SD = JS_MKVAL(B, A); FREE(old); NEXT; }
+T2_OP(check) { if (unlikely(T2_TAG(SA) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_uninitialized)(ctx, sf, B, false, PTR); THROW; } NEXT; }
+T2_OP(ref) { SD = js_dup(*sf->closure_refs[B]->pvalue); NEXT; }
+T2_OP(ref_check) {
+    JSValue v = *sf->closure_refs[B]->pvalue;
+    if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_uninitialized)(ctx, sf, B, true, PTR); THROW; }
+    SD = js_dup(v);
+    NEXT;
+}
+T2_OP(ref_put) { JSValue *at = sf->closure_refs[B]->pvalue, old = *at; *at = SA; FREE(old); NEXT; }
+T2_OP(ref_put_check) {
+    JSValue *at = sf->closure_refs[B]->pvalue, old = *at;
+    if (unlikely(T2_TAG(old) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_uninitialized)(ctx, sf, B, true, PTR); THROW; }
+    *at = SA;
+    FREE(old);
+    NEXT;
+}
+
+#define T2_NUMBER(v, to) (T2_TAG(v) == JS_TAG_FLOAT64 ? ((to) = JS_VALUE_GET_FLOAT64(v), true) : T2_TAG(v) == JS_TAG_INT ? ((to) = T2_INT(v), true) : false)
+#define BINARY_SLOW(opcode) do { if (unlikely(FAR(t2_binary_slow)(ctx, sf, fp, A, B, D, X, PTR, opcode))) THROW; NEXT; } while (0)
+
+/// In small code numbers with a fraction take the long way.
+#undef IF_FLOATS
+#if defined(T2_STENCILS) && defined(T2_SMALL)
+#define IF_FLOATS(...)
+#else
+#define IF_FLOATS(...) __VA_ARGS__
+#endif
+
+#define T2_ARITHMETIC(name, opcode, INTS, FLOATS) \
+    T2_OP(name##_ss) { \
+        if (likely((T2_TAG(SA) | T2_TAG(SB)) == 0)) { int32_t x = T2_INT(SA), y = T2_INT(SB); INTS } \
+        IF_FLOATS({ double x, y; if (T2_NUMBER(SA, x) && T2_NUMBER(SB, y)) { SD = FLOATS; NEXT; } }) \
+        BINARY_SLOW(opcode); \
+    } \
+    T2_OP(name##_si) { \
+        if (likely(T2_TAG(SA) == 0)) { int32_t x = T2_INT(SA), y = B; INTS } \
+        IF_FLOATS(if (T2_TAG(SA) == JS_TAG_FLOAT64) { double x = JS_VALUE_GET_FLOAT64(SA), y = B; SD = FLOATS; NEXT; }) \
+        BINARY_SLOW(opcode); \
+    }
+
+T2_ARITHMETIC(add, OP_add, { int32_t r; if (likely(!__builtin_add_overflow(x, y, &r))) { SD = js_int32(r); NEXT; } SD = js_float64((double)x + y); NEXT; }, js_float64(x + y))
+T2_ARITHMETIC(sub, OP_sub, { int32_t r; if (likely(!__builtin_sub_overflow(x, y, &r))) { SD = js_int32(r); NEXT; } SD = js_float64((double)x - y); NEXT; }, js_float64(x - y))
+T2_ARITHMETIC(mul, OP_mul, { int64_t r = (int64_t)x * y; if (likely((int32_t)r == r && (r != 0 || (x | y) >= 0))) { SD = js_int32(r); NEXT; } SD = js_float64(r == 0 ? -0.0 : (double)r); NEXT; }, js_float64(x * y))
+T2_ARITHMETIC(div, OP_div, { SD = js_number((double)x / (double)y); NEXT; }, js_number(x / y))
+
+#define T2_INTEGERS(name, opcode, CONDITION, RESULT) \
+    T2_OP(name##_ss) { \
+        if (likely((T2_TAG(SA) | T2_TAG(SB)) == 0)) { int32_t x = T2_INT(SA), y = T2_INT(SB); if (likely(CONDITION)) { SD = RESULT; NEXT; } } \
+        BINARY_SLOW(opcode); \
+    } \
+    T2_OP(name##_si) { \
+        if (likely(T2_TAG(SA) == 0)) { int32_t x = T2_INT(SA), y = B; if (likely(CONDITION)) { SD = RESULT; NEXT; } } \
+        BINARY_SLOW(opcode); \
+    }
+
+T2_INTEGERS(mod, OP_mod, x >= 0 && y > 0, js_int32(x % y))
+T2_INTEGERS(and, OP_and, true, js_int32(x & y))
+T2_INTEGERS(or, OP_or, true, js_int32(x | y))
+T2_INTEGERS(xor, OP_xor, true, js_int32(x ^ y))
+T2_INTEGERS(shl, OP_shl, true, js_int32((uint32_t)x << (y & 31)))
+T2_INTEGERS(sar, OP_sar, true, js_int32(x >> (y & 31)))
+T2_INTEGERS(shr, OP_shr, true, js_uint32((uint32_t)x >> (y & 31)))
+T2_OP(pow) { BINARY_SLOW(OP_pow); }
+
+/// `name` jumps if the comparison holds, `n##name` if it does not hold: with NaN these are not each other's opposite.
+#define T2_COMPARE(name, opcode, SIGN) \
+    T2_OP(j##name##_ss) { \
+        if (likely((T2_TAG(SA) | T2_TAG(SB)) == 0)) { if (T2_INT(SA) SIGN T2_INT(SB)) JUMP; NEXT; } \
+        int r = FAR(t2_compare_slow)(ctx, sf, fp, A, B, X, PTR, opcode); \
+        if (unlikely(r < 0)) THROW; if (r) JUMP; NEXT; \
+    } \
+    T2_OP(jn##name##_ss) { \
+        if (likely((T2_TAG(SA) | T2_TAG(SB)) == 0)) { if (!(T2_INT(SA) SIGN T2_INT(SB))) JUMP; NEXT; } \
+        int r = FAR(t2_compare_slow)(ctx, sf, fp, A, B, X, PTR, opcode); \
+        if (unlikely(r < 0)) THROW; if (!r) JUMP; NEXT; \
+    } \
+    T2_OP(j##name##_si) { \
+        if (likely(T2_TAG(SA) == 0)) { if (T2_INT(SA) SIGN B) JUMP; NEXT; } \
+        int r = FAR(t2_compare_slow)(ctx, sf, fp, A, B, X, PTR, opcode); \
+        if (unlikely(r < 0)) THROW; if (r) JUMP; NEXT; \
+    } \
+    T2_OP(jn##name##_si) { \
+        if (likely(T2_TAG(SA) == 0)) { if (!(T2_INT(SA) SIGN B)) JUMP; NEXT; } \
+        int r = FAR(t2_compare_slow)(ctx, sf, fp, A, B, X, PTR, opcode); \
+        if (unlikely(r < 0)) THROW; if (!r) JUMP; NEXT; \
+    } \
+    T2_OP(name##_ss) { \
+        if (likely((T2_TAG(SA) | T2_TAG(SB)) == 0)) { SD = js_bool(T2_INT(SA) SIGN T2_INT(SB)); NEXT; } \
+        int r = FAR(t2_compare_slow)(ctx, sf, fp, A, B, X, PTR, opcode); \
+        if (unlikely(r < 0)) THROW; SD = js_bool(r); NEXT; \
+    }
+
+T2_COMPARE(lt, OP_lt, <)
+T2_COMPARE(lte, OP_lte, <=)
+T2_COMPARE(gt, OP_gt, >)
+T2_COMPARE(gte, OP_gte, >=)
+T2_COMPARE(eq, OP_eq, ==)
+T2_COMPARE(seq, OP_strict_eq, ==)
+
+#define T2_TEST(name, CONDITION) \
+    T2_OP(j##name) { bool r = CONDITION; if (OWNED_A) FREE(SA); if (r) JUMP; NEXT; } \
+    T2_OP(jn##name) { bool r = CONDITION; if (OWNED_A) FREE(SA); if (!r) JUMP; NEXT; } \
+    T2_OP(is_##name) { bool r = CONDITION; if (OWNED_A) FREE(SA); SD = js_bool(r); NEXT; } \
+    T2_OP(isnt_##name) { bool r = CONDITION; if (OWNED_A) FREE(SA); SD = js_bool(!r); NEXT; }
+
+T2_TEST(true, (likely((unsigned)T2_TAG(SA) <= JS_TAG_UNDEFINED) ? T2_INT(SA) != 0 : FAR(t2_truth)(ctx, SA)))
+T2_TEST(nullish, (T2_TAG(SA) == JS_TAG_UNDEFINED || T2_TAG(SA) == JS_TAG_NULL))
+T2_TEST(tag, (T2_TAG(SA) == B))
+T2_TEST(text, (T2_TAG(SA) == JS_TAG_STRING ? (JS_VALUE_GET_PTR(SA) == PTR || FAR(t2_same_text)(JS_VALUE_GET_PTR(SA), PTR)) : T2_TAG(SA) == JS_TAG_STRING_ROPE && FAR(js_strict_eq)(ctx, SA, JS_MKPTR(JS_TAG_STRING, PTR))))
+T2_TEST(type, (FAR(js_operator_typeof)(ctx, SA) == B))
+
+T2_OP(not_bool) { SD = js_bool(!T2_INT(SA)); NEXT; }
+T2_OP(goto) { JUMP; }
+T2_OP(loop) {
+    if (unlikely(--ctx->interrupt_counter <= 0) && FAR(t2_poll)(ctx, sf, PTR)) THROW;
+    JUMP;
+}
+
+
+T2_OP(get) {
+    T2IC *ic = IC;
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(SA);
+        if (likely(p->shape == ic->way[0].shape)) { SD = js_dup(*t2_found(&ic->way[0], p)); NEXT; }
+    }
+    if (unlikely(FAR(t2_far_get)(ctx, sf, &SA, &SD, ic))) THROW;
+    NEXT;
+}
+T2_OP(get_free) {
+    T2IC *ic = IC;
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(SA);
+        if (likely(p->shape == ic->way[0].shape)) {
+            JSValue v = js_dup(*t2_found(&ic->way[0], p));
+            if (JS_REF_COUNT_DEC(p) <= 0) FAR(t2_free)(ctx, SA);
+            SD = v;
+            NEXT;
+        }
+    }
+    if (unlikely(FAR(t2_far_get_free)(ctx, sf, &SA, &SD, ic))) THROW;
+    NEXT;
+}
+T2_OP(length) {
+    JSValue object = SA;
+    if (likely(T2_TAG(object) == JS_TAG_OBJECT) && likely(JS_VALUE_GET_OBJ(object)->class_id == JS_CLASS_ARRAY)) {
+        JSValue v = JS_VALUE_GET_OBJ(object)->prop[0].u.value;
+        if (OWNED_A) FREE(object);
+        SD = v;
+        NEXT;
+    }
+    if (unlikely(FAR(t2_far_length)(ctx, sf, &SA, &SD, IC, OWNED_A))) THROW;
+    NEXT;
+}
+T2_OP(set) {
+    T2IC *ic = IC;
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(SA);
+        if (likely(p->shape == ic->way[0].shape) && likely(!ic->way[0].next_shape)) {
+            JSValue *at = (JSValue *)((char *)p->prop + ic->way[0].offset), old = *at;
+            *at = SB;
+            FREE(old);
+            if (OWNED_A) FREE(SA);
+            NEXT;
+        }
+    }
+    if (unlikely(FAR(t2_far_set)(ctx, sf, &SA, &SB, ic, OWNED_A))) THROW;
+    NEXT;
+}
+T2_OP(define) { if (unlikely(FAR(t2_far_define)(ctx, sf, &SA, &SB, IC))) THROW; NEXT; }
+T2_OP(get_var) {
+    T2IC *ic = IC;
+    if (likely(JS_VALUE_GET_OBJ(ctx->global_obj)->shape == ic->way[0].shape) && likely(JS_VALUE_GET_OBJ(ctx->global_var_obj)->shape == ic->way[0].next_shape)) {
+        SD = js_dup(*(JSValue *)((char *)JS_VALUE_GET_OBJ(ctx->global_obj)->prop + ic->way[0].offset));
+        NEXT;
+    }
+    if (unlikely(FAR(t2_far_get_var)(ctx, sf, &SD, ic, B))) THROW;
+    NEXT;
+}
+T2_OP(element) {
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT && T2_TAG(SB) == JS_TAG_INT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(SA);
+        uint32_t index = T2_INT(SB);
+        if (likely(p->class_id == JS_CLASS_ARRAY && index < p->u.array.count)) {
+            JSValue v = js_dup(p->u.array.u.values[index]);
+            if (OWNED_A) FREE(SA);
+            SD = v;
+            NEXT;
+        }
+    }
+    if (unlikely(FAR(t2_far_element)(ctx, sf, &SA, &SB, &SD, X, IC))) THROW;
+    NEXT;
+}
+T2_OP(set_element) {
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT && T2_TAG(SB) == JS_TAG_INT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(SA);
+        uint32_t index = T2_INT(SB);
+        if (likely(p->class_id == JS_CLASS_ARRAY && index < p->u.array.count)) {
+            JSValue old = p->u.array.u.values[index];
+            p->u.array.u.values[index] = SD;
+            FREE(old);
+            if (OWNED_A) FREE(SA);
+            NEXT;
+        }
+    }
+    if (unlikely(FAR(t2_far_set_element)(ctx, sf, &SA, &SB, &SD, X, PTR))) THROW;
+    NEXT;
+}
+
+T2_OP(call) { if (unlikely(FAR(t2_far_call)(ctx, sf, &SA, B, PTR))) THROW; NEXT; }
+T2_OP(call_method) { if (unlikely(FAR(t2_far_call_method)(ctx, sf, &SA, B, PTR))) THROW; NEXT; }
+T2_OP(construct) { if (unlikely(FAR(t2_far_construct)(ctx, sf, &SA, B, PTR))) THROW; NEXT; }
+T2_OP(return) { return SA; }
+T2_OP(return_dup) { return js_dup(SA); }
+T2_OP(return_imm) { return JS_MKVAL(B, A); }
+T2_OP(suspend) { sf->cur_pc = PTR; sf->cur_sp = &SA; return JS_MKVAL(D, B); }
+T2_OP(leave) { return FAR(t2_leave)(sf, &SA, PTR); }
+T2_OP(ret) {
+    const uint64_t *to = FAR(t2_return_from_finally)(sf, SA);
+    if (unlikely(!to)) return FAR(t2_leave)(sf, &SA + 1, PTR);
+    T2_CONTINUE(to);
+}
+T2_OP(raise) { FAR(t2_raise)(ctx, sf, SA, PTR); THROW; }
+T2_OP(catch) { SD = JS_NewCatchOffset(ctx, A); NEXT; }
+
+T2_OP(helper) { if (unlikely(CALL_HELPER)) THROW; NEXT; }
+T2_OP(new_object) { if (unlikely(FAR(t2_far_object)(ctx, &SD))) THROW; NEXT; }
+T2_OP(for_of_next) {
+    int r = FAR(t2_for_of_next)(ctx, sf, &SA, B, PTR);
+    if (unlikely(r < 0)) THROW;
+    NEXT;
+}
+T2_OP(increment) {
+    if (likely(T2_TAG(SA) == JS_TAG_INT)) { int32_t r; if (likely(!__builtin_add_overflow(T2_INT(SA), B, &r))) { SA = js_int32(r); NEXT; } }
+    if (unlikely(FAR(t2_increment_slow)(ctx, sf, &SA, B, PTR))) THROW;
+    NEXT;
+}
+T2_OP(in) { if (unlikely(FAR(t2_in)(ctx, sf, &SA, IC))) THROW; NEXT; }
+T2_OP(instanceof) { if (unlikely(FAR(t2_instanceof)(ctx, sf, &SA, IC))) THROW; NEXT; }

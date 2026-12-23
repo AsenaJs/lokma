@@ -62,6 +62,7 @@ impl HeapNode for EventLoopTimer {
 pub struct OwnedTimer(EventLoopTimer);
 
 impl OwnedTimer {
+    #[inline(always)]
     pub fn init_paused(tag: Tag) -> Self {
         Self(EventLoopTimer::init_paused(tag))
     }

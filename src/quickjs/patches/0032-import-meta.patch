@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -426,6 +426,8 @@
+@@ -427,6 +427,8 @@
      void *dynamic_import_opaque;
      JSImportCallFunc *import_call;
      void *import_call_opaque;
@@ -9,7 +9,7 @@
      /* timestamp for internal use in module evaluation */
      int64_t module_async_evaluation_next_timestamp;
  
-@@ -1081,6 +1083,7 @@
+@@ -1080,6 +1082,7 @@
      JSValue func_obj; /* only used for JS modules */
      JSModuleInitFunc *init_func; /* only used for C modules */
      bool has_tla; /* true if func_obj contains await */
@@ -17,7 +17,7 @@
      bool resolved;
      bool func_created;
      JSModuleStatus status : 8;
-@@ -28965,6 +28968,14 @@
+@@ -28972,6 +28975,14 @@
      emit_label(s, label_next);
  }
  
@@ -32,15 +32,15 @@
  /* allowed parse_flags: PF_POSTFIX_CALL */
  static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
  {
-@@ -29236,6 +29247,7 @@
-                 return js_parse_error(s, "import.meta is only valid inside modules.");
+@@ -29243,6 +29254,7 @@
+                 return js_parse_error(s, "import.meta only valid in module code");
              if (next_token(s))
                  return -1;
 +            js_note_import_meta(s->cur_func);
              emit_op(s, OP_special_object);
              emit_u8(s, OP_SPECIAL_OBJECT_IMPORT_META);
          } else {
-@@ -32604,6 +32616,12 @@
+@@ -32611,6 +32623,12 @@
      rt->import_call_opaque = opaque;
  }
  
@@ -53,7 +53,7 @@
  void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
                                  JSModuleNormalizeFunc2 *module_normalize)
  {
-@@ -33850,8 +33868,17 @@
+@@ -33848,8 +33866,17 @@
  
  static JSValue js_import_meta(JSContext *ctx)
  {
@@ -71,7 +71,7 @@
  
      filename = JS_GetScriptOrModuleName(ctx, 0);
      if (filename == JS_ATOM_NULL)
-@@ -34365,6 +34392,20 @@
+@@ -34363,6 +34390,20 @@
      return JS_UNDEFINED;
  }
  
@@ -92,7 +92,7 @@
  static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
  {
      JSValue promise, m_obj;
-@@ -34502,6 +34543,11 @@
+@@ -34500,6 +34541,11 @@
          }
      }
  
@@ -106,7 +106,7 @@
          m->async_evaluation = true;
 --- a/quickjs.h
 +++ b/quickjs.h
-@@ -1355,6 +1355,13 @@
+@@ -1358,6 +1358,13 @@
  JS_EXTERN void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
                                            JSModuleNormalizeFunc2 *module_normalize);
  

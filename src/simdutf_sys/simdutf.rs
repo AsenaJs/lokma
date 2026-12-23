@@ -248,6 +248,7 @@ pub mod convert {
             #[inline]
             pub fn utf8(input: WithUtf8Len<'_, u8>, mut output: BorrowedCursor<'_, u8>) {
                 assert!(input.utf8_len <= output.capacity());
+                // SAFETY: simdutf writes `utf8_len` bytes and returns that count.
                 unsafe {
                     let written = simdutf__convert_latin1_to_utf8(
                         input.slice.as_ptr(),
