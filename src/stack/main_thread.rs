@@ -107,7 +107,9 @@ mod linux {
     }
 
     pub(crate) fn run() {
-        run_for_javascript();
+        if cfg!(not(bun_hardened)) {
+            run_for_javascript();
+        }
         const MIB: usize = 1024 * 1024;
         let mut own = libc::rlimit {
             rlim_cur: 0,
