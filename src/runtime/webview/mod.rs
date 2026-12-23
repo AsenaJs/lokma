@@ -4,11 +4,14 @@
 //! ChromeBackend.cpp) own the usockets client and frame protocol; this module
 //! only spawns/watches the child.
 
+pub(crate) mod cdp_json;
+pub(crate) mod chrome_backend;
 #[path = "ChromeProcess.rs"]
 pub(crate) mod chrome_process;
 pub(crate) mod chrome_socket;
 #[path = "HostProcess.rs"]
 pub(crate) mod host_process;
+pub(crate) mod web_view;
 
 use bun_ptr::{AliasableBox, CellExt as _, VecCellExt as _};
 use bun_removable_features::removable_body_behind_value;

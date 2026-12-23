@@ -10,8 +10,10 @@ path = "lib.rs"
 workspace = true
 
 [dependencies]
+bun_core = { path = "../../bun_core" }
 bun_paths = { path = "../../paths" }
 bun_trim = { path = "../../trim" }
+lokma_cut = { path = "../cut" }
 
 [dev-dependencies]
 bun_sema_standalone = { path = "../../sema/standalone" }

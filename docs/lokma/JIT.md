@@ -2,7 +2,7 @@
 
 Research and spike of 23 December 2026. Linux x64, `lokma` 84b2876bc80, next to it Bun 1.5.0. Every number is **[M]** measured or **[E]** estimate. MB = 10^6 bytes. All measurements were made on one desktop machine with an x86-64 processor.
 
-**State.** The five patches of step 1 (section 2) and the built-in modules as bytecode (section 2.5) are in the branch `lokma`, and so is the JIT (section 3): it is on by default on Linux x64, `LOKMA_JIT=0` turns it off. With every function translated, the test suite passes 148,139 of the cases it ran, against 148,016 on the list of passing cases. Its sources are in `src/quickjs/jit/`, its tests in `src/quickjs/tests/jit/`. The text below is the research as it was written before the merge. The scripts of the spike are not part of this repository.
+**State.** The five patches of step 1 (section 2) and the built-in modules as bytecode (section 2.5) are in the branch `lokma`, and so is the JIT (section 3): it is on by default on Linux and on Windows x64, `LOKMA_JIT=0` turns it off. A whole Lokma with it has run on Linux x64 only, on Linux arm64 and Windows x64 the engine alone was tested (`src/quickjs/tests/jit/engine.sh`). With every function translated, the test suite passes 148,139 of the cases it ran, against 148,016 on the list of passing cases. Its sources are in `src/quickjs/jit/`, its tests in `src/quickjs/tests/jit/`. The text below is the research as it was written before the merge. The scripts of the spike are not part of this repository.
 
 ## 1. The answer
 
@@ -292,14 +292,14 @@ Release build, sampled in the server under load [M]. "Interpreter" is the loop i
 | 3. Recorded profile (**done:** a release can be built with it) | 1.2x more, and the size build becomes faster than the release of the time | 0.14 to 0.17 MB in a cut program, less in the release | low | kernels, large programs, the benchmark |
 | 4. The JIT, first switched off (**done**) | 1.3x on the JavaScript of a request, 1.35 to 1.56x on large programs, up to 6x in loops | 94 KB | high: 3,000 lines | section 3.5, each time with every function translated |
 | 5. The JIT on by default (**done** on Linux x64) | | | | Bun's suite with `T2_CALLS_BEFORE=1` shows nothing new |
-| 6. arm64, then macOS, then Windows | the same there | 0 for others | medium | the same on that system |
+| 6. arm64, then macOS, then Windows (**on by default** on Linux arm64 and Windows x64, macOS is left) | the same there | 0 for others | medium | `src/quickjs/tests/jit/engine.sh` on that system, then Bun's suite there |
 
 Steps 1, 2 and 3 do not depend on each other. **Not worth more effort now:** more operations in machine code, a second tier, inline caches in the interpreter. What is left on the way to Bun are the functions of the engine around the code (calls, closures, property writes) and memory access.
 
 ## 7. Not known
 
 - At the time of the research Bun's own test suite had run with none of this. Everything was measured on one machine, Linux x64.
-- The JIT on arm64, macOS and Windows exists only as a proof that the compiler makes the pieces.
+- On Linux arm64 and Windows x64 the JIT has run with the engine's own tests, test262 and random programs, but not inside of a whole Lokma. On macOS it has not run.
 - Runs of a minute are measured, runs of days are not. The longest are 600 full collections and 120 workers in one process.
 - The random programs have no `async`, no regular expressions and no private fields. `corners.js` has a few of the first and the last.
 - A profile that also covers Bun's C++ and Rust code was not made here, only one for the engine.

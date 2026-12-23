@@ -547,6 +547,41 @@ bool JSC__JSValue__hasPropertyValue(LkValue value, JSContext *ctx, LkValue key)
 #define BUN_RUST(name, flags, getter) { name, LK_LAZY_VALUE_OF_HOLDER, flags, 0, .value_of_holder = bun_object_rust_##getter }
 
 LkValue lk_module_graph_constructor(JSContext *ctx);
+LkValue getWebViewConstructor(JSContext *ctx);
+
+/// Defines `key` of `object` again, so that it comes after the keys that `object` has.
+static bool bun_object_move_to_end(JSContext *ctx, JSValueConst object, JSAtom key, int flags)
+{
+    JSValue value = JS_GetProperty(ctx, object, key);
+    if (JS_IsException(value))
+        return false;
+    if (JS_DeleteProperty(ctx, object, key, 0) < 0) {
+        JS_FreeValue(ctx, value);
+        return false;
+    }
+    return JS_DefinePropertyValue(ctx, object, key, value, flags) >= 0;
+}
+
+/// `Bun.WebView`, with what its schema cannot say: `constructor` comes after the members of the prototype, and
+/// `Symbol.dispose` comes after `Symbol.toStringTag`, is read-only and is also `Symbol.asyncDispose`.
+static LkValue bun_object_web_view(JSContext *ctx)
+{
+    LkValue constructor = getWebViewConstructor(ctx);
+    if (constructor == LK_EMPTY)
+        return LK_EMPTY;
+    JSValue prototype = JS_GetProperty(ctx, lk_decode(constructor), JS_ATOM_prototype);
+    if (JS_IsException(prototype))
+        return LK_EMPTY;
+    bool moved = bun_object_move_to_end(ctx, prototype, JS_ATOM_constructor, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE)
+        && bun_object_move_to_end(ctx, prototype, JS_ATOM_Symbol_dispose, JS_PROP_CONFIGURABLE);
+    if (moved) {
+        JSValue dispose = JS_GetProperty(ctx, prototype, JS_ATOM_Symbol_dispose);
+        moved = !JS_IsException(dispose)
+            && JS_DefinePropertyValue(ctx, prototype, JS_ATOM_Symbol_asyncDispose, dispose, JS_PROP_CONFIGURABLE) >= 0;
+    }
+    JS_FreeValue(ctx, prototype);
+    return moved ? constructor : LK_EMPTY;
+}
 
 static const LkLazyProperty bun_object_table[] = {
     BUN_VALUE("$", BUN_OBJECT_DONT_DELETE, bun_object_shell),
@@ -657,6 +692,7 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_VALUE("Terminal", BUN_OBJECT_DONT_DELETE, getTerminalConstructor),
     BUN_VALUE("unsafe", BUN_OBJECT_DONT_DELETE, bindgen_UnsafeObject_createUnsafe),
     BUN_RUST("version", BUN_OBJECT_READ_ONLY, version),
+    BUN_VALUE("WebView", BUN_OBJECT_READ_ONLY, bun_object_web_view),
     BUN_FUNCTION("which", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsWhich),
     BUN_VALUE("RedisClient", BUN_OBJECT_DONT_DELETE, getRedisClientConstructor),
     BUN_RUST("redis", BUN_OBJECT_DONT_DELETE, valkey),

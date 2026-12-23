@@ -10,9 +10,9 @@ import { armsIn, globalsIn, identifiers, pathsIn } from "../../../../scripts/bui
 
 const globals = (text: string) => globalsIn(text, [...new Set(text.match(identifiers) ?? [])]);
 
-function takes(text: string, names: string[]) {
+function takes(text: string, names: string[], absent: string[] = []) {
   const found = globals(text);
-  for (const name of [...names, "*"])
+  for (const name of [...names, ...absent, "*"])
     assert.equal(found.has(name), names.includes(name), `${name} in ${JSON.stringify(text)}`);
 }
 
@@ -25,7 +25,7 @@ takes("var { setTimeout: later, queueMicrotask } = globalThis;", ["setTimeout", 
 takes("var ffi = globalThis.Bun.FFI;", ["Bun"]);
 takes('typeof globalThis < "u"', []);
 takes("if (value === globalThis || globalThis !== other) run()", []);
-takes("options.globalThis.fetch", []);
+takes("options.globalThis.fetch", [], ["fetch"]);
 for (const text of [
   "context = globalThis;",
   "ObjectGetOwnPropertyNames(globalThis)",
@@ -129,6 +129,11 @@ for (const name of [
   "module_mock_install",
 ])
   assert.equal(conditionOf(name), "never", name);
+for (const name of [
+  "bun_js_printer::print_json::<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>",
+  "<bun_js_printer::__gated_printer::Printer<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>>::print_expr",
+])
+  assert.equal(conditionOf(name), "p:Bun.serve", name);
 
 const output = process.argv[2]!;
 mkdirSync(output, { recursive: true });

@@ -13,6 +13,8 @@
 #define T2_IS_BUILT 1
 /// Places on the stack that the second form may use beyond what the bytecode needs.
 #define T2_ROOM 2
+/// Frames with up to so many places and no captured variable have a size that the compiler knows.
+#define T2_SMALL_FRAME 16
 /// With LOKMA_JIT alone the second form is machine code. T2_MAKE_STENCILS builds the object that stencils.ts takes the machine code
 /// from, T2_THREADED the second form without machine code, to tell a mistake of the translator from one of a stencil.
 #if !defined(T2_MAKE_STENCILS) && !defined(T2_THREADED)
@@ -45,12 +47,23 @@ typedef struct T2IC {
     uint8_t refills;
 } T2IC;
 
+/// What a frame says about its function, as it lies in JSStackFrame from `var_ref_count` on: a call copies it in one move.
+typedef struct T2FrameHead {
+    _Alignas(8) uint16_t var_ref_count;
+    uint32_t arg_count;
+    bool is_strict_mode;
+    bool is_constructor;
+    uint8_t none[6];
+} T2FrameHead;
+
 /// `at` is the distance from the start of the code in bytes.
 typedef struct T2Entry {
     uint32_t pc;
     uint32_t at;
 } T2Entry;
 
+/// `held` is the number of arguments and variables. `var_at` and `refs_at` say where in the frame the variables and the references to
+/// captured variables begin, `frame_bytes` how large it is.
 typedef struct T2Code {
     struct list_head link;
     const char *start;
@@ -64,6 +77,13 @@ typedef struct T2Code {
     uint32_t entry_count;
     uint32_t word_count;
     bool uses_arguments;
+    bool pure_args;
+    bool small_frame;
+    uint32_t held;
+    uint32_t var_at;
+    uint32_t refs_at;
+    uint32_t frame_bytes;
+    T2FrameHead head;
     uint64_t words[];
 } T2Code;
 
@@ -78,6 +98,7 @@ static bool t2_enabled = true;
 static uint32_t t2_calls_before = T2_CALLS_BEFORE;
 
 static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves);
+static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv);
 static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b);
 static void t2_made(JSContext *ctx, JSFunctionBytecode *b);
 static const uint64_t *t2_entry(T2Code *code, uint32_t pc);

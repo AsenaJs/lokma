@@ -211,6 +211,8 @@ typedef struct BindgenClass {
     uint8_t type;
     uint32_t fields_offset;
     uint32_t field_count;
+    /// `field_count` names, for heap snapshots.
+    const char *const *field_names;
     /// Of the struct, or of the pointer to the struct of a BINDGEN_REF_COUNTED class.
     uint32_t payload_offset;
     /// Of a cell, without `struct_size`.
@@ -434,6 +436,7 @@ LkValue bindgen_throw_no_match(JSContext *ctx, const BindgenContext *context, Lk
 LkValue bindgen_throw_unsupported(JSContext *ctx, const BindgenContext *context, LkValue v);
 LkValue bindgen_throw_missing_arguments(JSContext *ctx, const char *message);
 LkValue bindgen_throw_called_without_new(JSContext *ctx, const BindgenClass *type);
+LkValue bindgen_throw_called_as_class(JSContext *ctx, const BindgenClass *type);
 LkValue bindgen_throw_illegal_constructor(JSContext *ctx, const BindgenClass *type);
 
 LkValue bindgen_empty_string(JSContext *ctx);

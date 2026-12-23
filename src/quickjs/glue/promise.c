@@ -15,6 +15,8 @@ bool JSC__VM__executionForbidden(JSRuntime *rt);
 
 typedef LkValue PromiseProducer(void *opaque, JSContext *ctx);
 
+static const void *promise_derived_by(const JSJobEntry *job);
+
 typedef struct PromiseHandler {
     JSContext *realm;
     LkHostFunction *function;
@@ -61,7 +63,8 @@ typedef struct PromiseState {
     JSContext *realm_of_new_tick_queue;
     JSContext *reporting_realm;
     const PromiseReport *reporting;
-    const void *derived_by_job;
+    /// The job that runs. Tells who derived a promise, once one is rejected.
+    const JSJobEntry *job;
     uint32_t running_jobs;
 } PromiseState;
 
@@ -155,7 +158,7 @@ static void promise_handler_mark(JSRuntime *rt, JSValueConst v, JS_MarkFunc *mar
     mark(rt, &handler->realm->header);
 }
 
-static PromiseState *promise_state(JSRuntime *rt)
+static __attribute__((noinline)) PromiseState *promise_state_first(JSRuntime *rt)
 {
     PromiseState *state = lk_runtime_state(rt, LK_UNIT_PROMISE, &promise_state_ops);
     if (state->ready)
@@ -173,6 +176,18 @@ static PromiseState *promise_state(JSRuntime *rt)
     state->native_context_class = lk_class_register(rt, "NativePromiseContext", 1, promise_native_context_finalize);
     state->tick_queue_class = lk_class_register(rt, "NextTickQueue", PROMISE_TICKS_SLOTS, NULL);
     return state;
+}
+
+/// promise_state() in place, for what runs with each request.
+static __attribute__((always_inline)) inline PromiseState *promise_state_here(JSRuntime *rt)
+{
+    PromiseState *state = lk_runtime_of(rt)->states[LK_UNIT_PROMISE].state;
+    return likely(state && state->ready) ? state : promise_state_first(rt);
+}
+
+static __attribute__((noinline)) PromiseState *promise_state(JSRuntime *rt)
+{
+    return promise_state_here(rt);
 }
 
 static void promise_realm_mark(JSRuntime *rt, void *opaque, JS_MarkFunc *mark)
@@ -197,7 +212,7 @@ static const LkStateOps promise_realm_ops = {
 static bool promise_vm_is_stopped(JSContext *ctx)
 {
     LkRuntime *runtime = lk_runtime(ctx);
-    PromiseState *state = promise_state(runtime->rt);
+    PromiseState *state = promise_state_here(runtime->rt);
     if (!state->vm_handle)
         state->vm_handle = Bun__VmHandle__retain(runtime->bun_vm);
     return !Bun__VmHandle__scriptAllowed(state->vm_handle) || JSC__VM__executionForbidden(runtime->rt);
@@ -213,20 +228,14 @@ static void promise_report(JSContext *ctx, JSValue error)
 
 static JSPromiseData *promise_data(LkValue promise)
 {
-    return JS_GetOpaque(lk_decode(promise), JS_CLASS_PROMISE);
+    return js_promise_of(lk_decode(promise));
 }
 
 static LkValue promise_create(JSContext *ctx)
 {
     JSValue promise = JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_PROMISE], JS_CLASS_PROMISE);
-    JSPromiseData *data = JS_IsException(promise) ? NULL : js_mallocz(ctx, sizeof(*data));
-    if (!data)
+    if (JS_IsException(promise))
         abort();
-    data->promise_state = JS_PROMISE_PENDING;
-    data->promise_result = JS_UNDEFINED;
-    init_list_head(&data->promise_reactions[0]);
-    init_list_head(&data->promise_reactions[1]);
-    JS_SetOpaqueInternal(promise, data);
     return lk_own(ctx, promise);
 }
 
@@ -671,14 +680,14 @@ LkValue lk_call_with_async_context(JSContext *ctx, LkValue function, LkValue thi
 
 bool lk_script_is_running(JSRuntime *rt)
 {
-    return rt->current_stack_frame || promise_state(rt)->running_jobs;
+    return rt->current_stack_frame || promise_state_here(rt)->running_jobs;
 }
 
 void lk_drop_async_context_at_event_loop(JSContext *ctx)
 {
     if (lk_script_is_running(ctx->rt))
         return;
-    const LkModuleGraphHooks *graphs = promise_state(ctx->rt)->graphs;
+    const LkModuleGraphHooks *graphs = promise_state_here(ctx->rt)->graphs;
     JS_SetAsyncContext(ctx->rt, graphs ? lk_dup(graphs->context_at_event_loop(ctx)) : JS_UNDEFINED);
 }
 
@@ -739,7 +748,7 @@ static void promise_was_rejected(JSContext *ctx, PromiseState *state, JSValueCon
         .promise = js_dup(promise),
         .owner = lk_dup(owner),
         .async_context = JS_GetAsyncContext(ctx->rt),
-        .is_derived = state->derived_by_job == JS_VALUE_GET_PTR(promise),
+        .is_derived = state->job && promise_derived_by(state->job) == JS_VALUE_GET_PTR(promise),
     });
 }
 
@@ -888,14 +897,16 @@ const LkModuleGraphHooks *lk_promise_module_graph_hooks(JSRuntime *rt)
     return promise_state(rt)->graphs;
 }
 
-static PromiseRealm *promise_realm(JSContext *ctx)
+static inline PromiseRealm *promise_realm(JSContext *ctx)
 {
-    return lk_state(ctx, LK_UNIT_PROMISE, &promise_realm_ops);
+    LkContext *context = lk_context(ctx);
+    void *made = (context->host ? context->host : context)->states[LK_UNIT_PROMISE].state;
+    return likely(made != NULL) ? made : lk_state(ctx, LK_UNIT_PROMISE, &promise_realm_ops);
 }
 
 static LkInstance *promise_ticks(JSContext *ctx)
 {
-    return lk_instance_of(promise_realm(ctx)->tick_queue, promise_state(ctx->rt)->tick_queue_class);
+    return lk_instance_of(promise_realm(ctx)->tick_queue, promise_state_here(ctx->rt)->tick_queue_class);
 }
 
 static bool promise_has_ticks(JSContext *ctx)
@@ -955,9 +966,9 @@ LkValue lk_next_tick_queue(JSContext *ctx)
 
 static const void *promise_derived_by(const JSJobEntry *job)
 {
-    if (job->job_func != promise_reaction_job)
+    if (job->job_func != promise_reaction_job || JS_IsUninitialized(job->argv[2]))
         return NULL;
-    if (JS_GetOpaque(job->argv[1], JS_CLASS_PROMISE))
+    if (js_promise_of(job->argv[1]))
         return JS_VALUE_GET_PTR(job->argv[1]);
     JSPromiseFunctionData *reject = JS_GetOpaque(job->argv[1], JS_CLASS_PROMISE_REJECT_FUNCTION);
     return reject ? JS_VALUE_GET_PTR(reject->promise) : NULL;
@@ -1016,26 +1027,36 @@ static void promise_report_of_job(JSContext *ctx, PromiseState *state, JSValue e
     JS_SetAsyncContext(ctx->rt, previous);
 }
 
-static bool promise_run_job(LkRuntime *runtime, PromiseState *state)
+/// Runs `job`, the first that waits, as JS_ExecutePendingJob() does, in a scope of its own.
+static bool promise_run_job(LkRuntime *runtime, PromiseState *state, JSJobEntry *job)
 {
-    JSContext *ctx = JS_DupContext(JS_GetPendingJobContext(runtime->rt));
+    JSRuntime *rt = runtime->rt;
+    JSContext *ctx = job->ctx;
     size_t mark = lk_scope_open(runtime);
-    JSContext *ran;
-    const void *outer_derived = state->derived_by_job;
-    state->derived_by_job = promise_derived_by(list_entry(runtime->rt->job_list.next, JSJobEntry, link));
-    JSValue of_job = state->graphs ? js_dup(list_entry(runtime->rt->job_list.next, JSJobEntry, link)->async_context) : JS_UNDEFINED;
+    const JSJobEntry *outer_job = state->job;
+    JSValue previous = rt->async_context;
+    JSValue of_job = unlikely(state->graphs != NULL) ? js_dup(job->async_context) : JS_UNDEFINED;
+    list_del(&job->link);
+    state->job = job;
     state->running_jobs++;
-    int result = JS_ExecutePendingJob(runtime->rt, &ran);
-    state->derived_by_job = outer_derived;
-    if (result < 0 && !JSC__JSGlobalObject__hasPendingTerminationException(ctx))
+    rt->async_context = job->async_context;
+    JSValue result = job->job_func(ctx, job->argc, vc(job->argv));
+    bool has_thrown = JS_IsException(result);
+    state->job = outer_job;
+    JS_SetAsyncContext(rt, previous);
+    for (int i = 0; i < job->argc; i++)
+        JS_FreeValueRT(rt, job->argv[i]);
+    JS_FreeValueRT(rt, result);
+    js_free_rt(rt, job);
+    if (unlikely(has_thrown) && !JSC__JSGlobalObject__hasPendingTerminationException(ctx))
         promise_report_of_job(ctx, state, js_dup(lk_decode(JSGlobalObject__tryTakeException(ctx))), of_job);
-    if (!JS_IsUninitialized(state->escaped)) {
+    if (unlikely(!JS_IsUninitialized(state->escaped))) {
         JSValue escaped = state->escaped;
         state->escaped = JS_UNINITIALIZED;
         promise_report_of_job(ctx, state, escaped, of_job);
     }
-    JS_FreeValue(ctx, of_job);
-    if (!JS_HasException(ctx))
+    JS_FreeValueRT(rt, of_job);
+    if (unlikely(state->realm_of_new_tick_queue != NULL) && !JS_HasException(ctx))
         promise_run_ticks_of_new_queue(state);
     state->running_jobs--;
     bool is_done = !JS_HasException(ctx);
@@ -1047,16 +1068,16 @@ static bool promise_run_job(LkRuntime *runtime, PromiseState *state)
 bool lk_run_jobs(JSRuntime *rt)
 {
     LkRuntime *runtime = lk_runtime_of(rt);
-    PromiseState *state = promise_state(rt);
-    if (JSC__VM__executionForbidden(rt))
+    PromiseState *state = promise_state_here(rt);
+    if (JS_IsJobPending(rt) && JSC__VM__executionForbidden(rt))
         lk_drop_jobs(rt);
     bool is_done = JS_IsUninitialized(rt->current_exception);
     while (is_done && JS_IsJobPending(rt)) {
         JSJobEntry *job = list_entry(rt->job_list.next, JSJobEntry, link);
-        if (promise_job_is_retired(runtime, job))
+        if (unlikely(runtime->has_retired_realm) && promise_job_is_retired(runtime, job))
             lk_drop_job(rt, job);
         else
-            is_done = promise_run_job(runtime, state);
+            is_done = promise_run_job(runtime, state, job);
     }
     return is_done;
 }

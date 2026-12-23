@@ -1647,7 +1647,7 @@ pub(crate) fn plan_bundle_trimming(
     };
     let template =
         target_executable(target, env, executable_path).map_err(CompileFailure::Executable)?;
-    let plan = plan_trimming(&used, &settings, trim, &template)?;
+    let plan = plan_trimming(&used, &settings, &sealed.request(trim), &template)?;
     if let Some(plan) = &plan {
         lines.extend(sealed.lines(plan));
     }

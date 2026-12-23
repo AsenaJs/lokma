@@ -284,7 +284,7 @@ string and number makers, handle scopes, async work, thread-safe functions), `pr
 
 ## The JIT
 
-On Linux x64 (`LOKMA_JIT` in `scripts/build/deps/quickjs.ts`) a function that was called 40 times, or whose loops went around 400 times, is translated once from bytecode into machine code. Everywhere else nothing of it is in the executable, and the interpreter runs everything.
+On Linux and on Windows x64 (`LOKMA_JIT` in `scripts/build/deps/quickjs.ts`) a function that was called 40 times, or whose loops went around 400 times, is translated once from bytecode into machine code. Everywhere else nothing of it is in the executable, and the interpreter runs everything.
 
 The code is made of ready pieces, the stencils. Each operation is written once in C (`jit/t2_ops.h`). clang compiled it with an unknown address for every operand, and a file `jit/t2_stencils_*.h` for each target has the result as a table. The translator copies the pieces one after the other and fills the operands in. It optimizes nothing and assumes nothing that can turn out wrong: a value of another type goes the slow way inside of the same operation. The frame is the interpreter's, so the interpreter can take over at every instruction. Exceptions, `finally`, generators and everything rare end up there.
 
@@ -317,16 +317,16 @@ bun src/quickjs/jit/stencils.ts --check   # only says whether they are up to dat
 
 An instruction that the translator does not know is left to the interpreter. One that changes its meaning needs a change of `t2_build.h` and of the operation. A crash and `perf` show no names inside of the code.
 
-**Targets.** There is machine code for Linux and macOS on arm64 and for Linux and Windows on x64. Only Linux x64 has the JIT in a build so far (`hasJit` in `scripts/build/deps/quickjs.ts`), on the others the code has been compared with what a linker makes of the same pieces, but it has not run. Another target needs an entry in `TARGETS` of `stencils.ts`, a line in `t2_target.h`, and a file for its system or its processor if it is a new one. The pieces are called with a calling convention that a compiler may change (`preserve_none`), so an engine with the JIT compiles with the version of clang that made them and with no other.
+**Targets.** There is machine code for Linux and macOS on arm64 and for Linux and Windows on x64. All but macOS have the JIT in a build (`hasJit` in `scripts/build/deps/quickjs.ts`): `tests/jit/engine.sh` gives the same there with the JIT and without it. For macOS that is still to be shown, so far its code has been compared with what a linker makes of the same pieces. Another target needs an entry in `TARGETS` of `stencils.ts`, a line in `t2_target.h`, and a file for its system or its processor if it is a new one. The pieces are called with a calling convention that a compiler may change (`preserve_none`), so an engine with the JIT compiles with the version of clang that made them and with no other.
 
 - *arm64:* the pieces leave x19 alone, with which a function with a frame of variable size finds its variables. clang does not save it around such a call. A number is `movz` and `movk`. clang only writes `adrp` and `add` for something unknown, `stencils.ts` turns the pair around.
 - *macOS:* a program with a hardened runtime needs the entitlement `com.apple.security.cs.allow-jit`. A thread switches all of its code between writing and running, so the caches, which change while code runs, have a mapping of their own.
 - *Windows:* all pieces move the stack pointer by the same `T2_FRAME` bytes, so one entry of `RtlAddFunctionTable` is enough to walk through the code. A `JSValue` is returned and passed by reference there.
 
-**Tests.** A mistake of a JIT shows the second time something runs, after something else has changed, so tests that run each line once do not find it. `run.sh` runs every unit without the JIT and with it, each function translated at its first call. `tests/jit.c` runs the places where a cache could think too simply (`tests/jit/corners.js`), and random programs (`tests/jit/random.js`), some always the same and some new each time, with the interpreter and with three settings of the JIT. After a change of the JIT, with a whole Lokma:
+**Tests.** A mistake of a JIT shows the second time something runs, after something else has changed, so tests that run each line once do not find it. `run.sh` runs every unit without the JIT and with it, each function translated at its first call. `tests/jit.c` runs the places where a cache could think too simply (`tests/jit/corners.js`), and random programs (`tests/jit/random.js`), some always the same and some new each time, with the interpreter and with three settings of the JIT. `tests/calls.c` counts which way each call takes, because a short way that nobody takes changes no result, and runs `tests/jit/calls.js`. `tests/jit/sizes.js` calls functions around the size up to which a frame is small. After a change of the JIT, with a whole Lokma:
 
 ```sh
-bun src/quickjs/tests/jit/run.ts <binary>          # 8,000 random programs, corners, leaks, timeouts, 120 workers
+bun src/quickjs/tests/jit/run.ts <binary>          # 8,000 random programs, calls, corners, edges, leaks, timeouts, 120 workers
 bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
 ```
 ## What no linker sees
@@ -362,6 +362,25 @@ With `LOKMA_REPORT_LEFT_OBJECTS` in the environment, a binary that destroys its 
 ```sh
 bun src/quickjs/tests/builtins/run.ts     # compiles every module of src/js, runs some of them from the texts and from bytecode, compares with the stock bun
 ```
+
+## The C++ interface of V8
+
+Addons that include `v8.h` are compiled against the headers of Node 26 (`NODE_MODULE_VERSION` 147). Inline code of these headers reads memory, so `glue/v8.h` has V8's layouts, and `tests/v8/layout.cpp` compares them with the real headers. The functions are C under the names that a C++ compiler gives them. `linker.lds` exports `v8::*` and `node::*` by pattern, `V8_EXPORT` keeps them without a caller.
+
+| File | Content |
+|---|---|
+| `glue/v8.c` | The isolate, handles, scopes, `Global`, contexts, modules, the functions of `node` |
+| `glue/v8_template.c` | Templates, and the calls from JavaScript into an addon |
+| `glue/v8_value.c` | Values, strings, objects, arrays, buffers, functions, exceptions |
+| `glue/napi.h` | What the two interfaces share: the watch over an object, an exception that is set aside, externals |
+
+- A `Local` is the address of a slot. A slot holds a small integer or the address of a cell plus 1, and a cell is what V8 takes for the object: a map with a type, then our `LkValue`. A value has one cell while the cell lives.
+- All slots of a thread are one reserved block. The inline `HandleScope` moves `next` and tells nobody, so `owners[i]` has the reference of `slots[i]`, and whatever lies above `next` is released at the next handle or at the end of the callback (`v8_trim`).
+- The words of a callback frame are slots too. What the return value names survives the scope that it was made in.
+- `Reset()` and `SetWeak()` do not release at once: inline code copies the word of a `Global` into a slot. `v8_drop` keeps the cell until no slot names it.
+- A weak cell holds nothing. The first function that reads the value holds it again for the rest of the call.
+- A method of the interface that is called while an exception is pending works, and the exception stays (`V8_UNGATED`).
+- Callbacks and scopes of Node-API call `lk_v8_open` and `lk_v8_close`, so an addon may use both interfaces.
 
 ## Changing the engine
 
@@ -429,5 +448,17 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0060-instance-of.patch` | `instanceof` with the `Symbol.hasInstance` of `Function.prototype` does its work without calling that function. An error thrown inside has no frame `[Symbol.hasInstance]` any more, as in Bun. A chain of bound functions that is too long for the stack throws a `RangeError`. Test: `engine.c` |
 | `0065-external-strings.patch` | A fourth kind of string, whose characters are somebody else's and go back through a function when the engine frees it. Such a string is not sliced and not appended to in place. `core.c` makes it. Test: `napi.c` |
 | `0061-jit.patch` | The places where the engine hands a function to the JIT and takes it back. Without `LOKMA_JIT` they compile to nothing. Objects that answer for names which they have no property for (a proxy, `process.env`, a typed array) have shapes of their own (`answers_names`), so a cache that knows a shape knows that too. An object that becomes one of them later (`lk_lazy_define`, `process`) gets its own shape at that moment. A generator is resumed with its function in `func_obj`. Test: `jit.c`, and every unit with the JIT |
+| `0071-vm-lazy-cache.patch` | A class can say where the value of a property lies that it has made already (`get_own_value_slot`), so a lazy global like `Response` is read without a descriptor, and the JIT can remember the place. `JS_InvalidatePropertyCaches` has to be called when such a value moves or goes. Tests: `vm.c`, `jit/edges.js` |
+| `0072-regexp-scan.patch` | An unanchored regular expression looks for its first character or class in 8-bit text with a plain scan and not by starting anew at each place, and one that begins with `^` is tried once. Test: `jit/edges.js`, test262 |
+| `0073-array-loops.patch` | Loops over arrays, spread, destructuring, copies of plain objects, `hasOwnProperty` and the species of an array have a short way. A loop makes no iterator as long as the prototypes that it would ask are as they were (`std_array_iterator`, for all contexts of a runtime); a built-in that is only made on its first use is no change. Tests: `core.c`, `jit/edges.js` |
+| `0074-ready-shapes.patch` | New objects and functions start from a shape that is ready, and `map`, `filter`, `forEach`, `some`, `every` and `reduce` read and write the elements of an ordinary array directly. Test: `jit/edges.js` |
+| `0075-shared-prototypes.patch` | A new element at the end of an array takes the short way in programs with more than one context too. An element behind a `length` that cannot be written is refused, the short way had let it through. Tests: `core.c`, `jit/edges.js` |
+| `0076-direct-calls.patch` | C calls a translated function without `JS_CallInternal` between them, and an async function goes on in its machine code. Test: `jit/edges.js` |
 | `0062-deep-recursion.patch` | On a large stack the parser gets to where it failed in another way: an expression that needs more than 65,534 values at a time, and a stack that ends while the parser looks ahead. The first was an `InternalError`, which no `catch` stops, the second any `SyntaxError`. Both are the `RangeError` of a stack that is too deep |
 | `0080-unicode-18.patch` | `libunicode` has what Unicode 18 adds to its tables of 17, as ICU 79 has it: case mappings, `Cased` and `Case_Ignorable` for the final sigma, compatibility decompositions and combining classes. `\p{…}`, `/i` and identifiers stay at Unicode 17, as in the stock `bun`. The new marks of `Bun__isMark` are in `intl.c`. Test: `intl.c` |
+| `0081-answered-calls.patch` | A function object of the engine has a number that says whether machine code can answer the call itself, without a frame: `Object.getPrototypeOf`, `Array.isArray`, `hasOwnProperty.call` and `push` of one value, as long as no script can run. It is only a hint, the address of the C function decides. Test: `calls.c` |
+| `0082-promise-in-one-block.patch` | A promise holds its own state, and a reaction that waits on it is the job that it becomes: one block in place of two records and a job. A handler that the outcome does not need is let go after the last reaction. Tests: `engine.c`, `promise.c` |
+| `0083-plain-promises.patch` | `await`, `then()` and a promise that is returned ask the property itself whether a promise is a plain one, instead of general reads of its constructor and species. A script that changes one of them is seen at once. Tests: `promise.c`, `jit/promises.js` |
+| `0084-drain-and-jobs.patch` | Nobody asks whose queue a job belongs to until a context holds its jobs back (`js_hold_jobs`), so a job runs without that question. Tests: `promise.c`, `module_graph.c` |
+| `0085-border-references.patch` | The host can keep a weak reference in memory of its own (`js_watch_target`, `js_unwatch_target`), so a weak handle asks the engine for no block. Test: `strong.c` |
+| `0072-sampled-lines.patch` | The poll after a jump saves where the function goes on, so that a sampling profiler has the line of a loop that calls nothing. Without it the line was that of the last call. Only the poll that runs out pays for it. Test: `profiler.c` |

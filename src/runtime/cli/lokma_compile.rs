@@ -1,15 +1,19 @@
 //! What `lokma build --compile` leaves out by itself, from the side of the build: the flags of the command line, and the
 //! files that the bundler wrote. The decisions are those of `lokma_compile_defaults`.
 
+use std::borrow::Cow;
+
 use bun_ast::Loader;
 use bun_bundler::options::{self, OutputFile, OutputKind};
 use bun_core::{Fd, Global, Ordinal, Output, ZBox};
 use bun_options_types::compile_target::CompileTarget;
-use bun_options_types::trim::TrimRequest;
+use bun_options_types::trim::{Feature, TrimFeature, TrimRequest};
 use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
 use bun_standalone_graph::with_executable_image;
 use bun_trim::{ProgramUse, RuntimeRequirement, SealedProgram, TrimPlan};
-use lokma_compile_defaults::{Choice, Flags, NO_FILE, Obstacle, Proof, Seen};
+use lokma_compile_defaults::{
+    BUN_BUILD, Choice, Flags, KeptFor, NO_FILE, Obstacle, Proof, Seen, Tools,
+};
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -245,6 +249,13 @@ impl Maps {
 pub(crate) enum Sealed {
     /// The build asked for neither `--sealed` nor the proof.
     No,
+    /// The build trims by itself, and the program keeps the command line, for `why`. `tools` leave all the same.
+    /// `reads_bunfig`: the executable reads `bunfig.toml`.
+    KeepsCommandLine {
+        why: KeptFor,
+        tools: Tools,
+        reads_bunfig: bool,
+    },
     /// `--sealed`.
     Promised(SealedProgram),
     /// No code arrives that the build has not seen.
@@ -280,14 +291,43 @@ impl Sealed {
     pub(crate) fn program(&self) -> Option<&SealedProgram> {
         match self {
             Sealed::Promised(program) | Sealed::Proven(program) => Some(program),
-            Sealed::No | Sealed::InTheWay { .. } => None,
+            Sealed::No | Sealed::KeepsCommandLine { .. } | Sealed::InTheWay { .. } => None,
         }
+    }
+
+    /// What is planned with in place of `asked`. A program that keeps the command line loses only its tools, as with
+    /// `trim: { allow: ["cli"], remove: ["test", "lint", "fmt", "check"] }` without those that it reaches.
+    pub(crate) fn request<'a>(&self, asked: &'a TrimRequest) -> Cow<'a, TrimRequest> {
+        let Sealed::KeepsCommandLine { tools, .. } = self else {
+            return Cow::Borrowed(asked);
+        };
+        let mut remove = Vec::new();
+        if tools.test_runner {
+            remove.push(TrimFeature::Test);
+        }
+        if tools.code_tools {
+            remove.extend([TrimFeature::Lint, TrimFeature::Fmt, TrimFeature::Check]);
+        }
+        Cow::Owned(TrimRequest {
+            allow: vec![TrimFeature::Cli],
+            remove,
+            ..asked.clone()
+        })
     }
 
     /// The lines that the build prints about `plan`.
     pub(crate) fn lines(&self, plan: &TrimPlan) -> Vec<String> {
         match self {
             Sealed::No => Vec::new(),
+            Sealed::KeepsCommandLine {
+                why,
+                tools,
+                reads_bunfig,
+            } => vec![lokma_compile_defaults::kept_command_line_line(
+                why,
+                *tools,
+                *reads_bunfig,
+            )],
             Sealed::Promised(program) => vec![promised_line(program, plan)],
             Sealed::Proven(program) => {
                 let parts = left_out(program, plan);
@@ -334,6 +374,36 @@ fn promised_line(program: &SealedProgram, plan: &TrimPlan) -> String {
     line
 }
 
+/// A program that can run a script on disk keeps the command line, and so does one that names `Bun.build`, which the
+/// proof has among its `obstacles`.
+fn kept_for(
+    output_files: &[OutputFile],
+    obstacles: &[Obstacle],
+    map: &mut Option<(usize, Option<ChunkMap>)>,
+) -> Option<KeptFor> {
+    let run: Vec<usize> = (0..output_files.len())
+        .filter(|&index| is_run(&output_files[index]))
+        .collect();
+    let script = lokma_compile_defaults::runs_scripts_on_disk(
+        run.iter()
+            .map(|&index| output_files[index].value.as_slice()),
+    );
+    if let Some(found) = script {
+        let place = Obstacle {
+            what: found.word.to_string(),
+            file: run[found.text],
+            line: found.line,
+            column: found.column,
+            module: None,
+        };
+        return Some(KeptFor::RunsScripts(describe(&place, output_files, map)));
+    }
+    let build = obstacles
+        .iter()
+        .find(|obstacle| obstacle.what == BUN_BUILD)?;
+    Some(KeptFor::BuildsAtRunTime(describe(build, output_files, map)))
+}
+
 fn prove(
     output_files: &[OutputFile],
     format: options::Format,
@@ -359,11 +429,22 @@ fn prove(
     }
     let program = read_program(output_files, format, Some(&mut proof));
     let mut obstacles = proof.into_obstacles();
+    obstacles.sort_by_key(|obstacle| (obstacle.file != NO_FILE, obstacle.file, obstacle.line));
+    let mut map = None;
+    if let Some(why) = kept_for(output_files, &obstacles, &mut map) {
+        let unreached = program.unreached();
+        return Sealed::KeepsCommandLine {
+            why,
+            tools: lokma_compile_defaults::tools_that_leave(
+                !unreached.contains(Feature::Test),
+                !unreached.contains(Feature::Bundler),
+            ),
+            reads_bunfig: settings.autoloads_bunfig,
+        };
+    }
     if obstacles.is_empty() {
         return Sealed::Proven(program);
     }
-    obstacles.sort_by_key(|obstacle| (obstacle.file != NO_FILE, obstacle.file, obstacle.line));
-    let mut map = None;
     let shown: Vec<String> = obstacles
         .iter()
         .take(lokma_compile_defaults::SHOWN_OBSTACLES)
@@ -411,6 +492,9 @@ fn read_program(
         }
         if !is_run(file) {
             continue;
+        }
+        for word in lokma_cut::identifiers(file.value.as_slice()) {
+            program.add(ProgramUse::Word(word));
         }
         let written = output_files
             .get(file.bytecode_index as usize)

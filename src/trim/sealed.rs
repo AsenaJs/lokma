@@ -63,6 +63,10 @@ const GLOBALS: &[(&str, &[Feature])] = &[
     ("Temporal", &[Feature::Temporal]),
 ];
 
+/// The methods of objects that lead to a feature of [`CUTTABLE`], as `Blob.prototype.image` does. The reader of the bytecode
+/// follows names from globals only, so the word counts wherever a file of the program says it.
+const METHOD_WORDS: &[(&str, &[Feature])] = &[("image", &[Feature::Image])];
+
 /// The properties of `Bun` that lead to a feature of [`CUTTABLE`].
 const BUN_WITH_FEATURES: &[(&str, &[Feature])] = &[
     ("$", &[Feature::Shell]),
@@ -203,6 +207,8 @@ pub enum ProgramUse<'a> {
     Module(&'a [u8]),
     AnyModule,
     Everything(&'a [u8]),
+    /// A word of the text of a file.
+    Word(&'a [u8]),
 }
 
 /// The uses of all files of a sealed program.
@@ -267,6 +273,11 @@ impl SealedProgram {
             ),
             ProgramUse::Everything(why) => {
                 self.keep_all(format!("everything ({})", String::from_utf8_lossy(why)))
+            }
+            ProgramUse::Word(word) => {
+                if let Some(features) = features_of(METHOD_WORDS, word) {
+                    self.need(features);
+                }
             }
         }
     }
@@ -437,6 +448,16 @@ mod tests {
             assert_eq!(program.unreached(), expected, "{used:?}");
             assert!(program.unread().is_empty(), "{used:?}");
         }
+    }
+
+    #[test]
+    fn the_word_of_a_method_reaches_its_feature() {
+        let named = program(&[ProgramUse::Word(b"image")]);
+        assert!(!named.unreached().contains(Feature::Image));
+        assert!(named.unreached().contains(Feature::Sqlite));
+        assert!(named.unread().is_empty());
+        let other = program(&[ProgramUse::Word(b"images"), ProgramUse::Word(b"Sqlite")]);
+        assert_eq!(other.unreached(), FeatureSet::from_features(CUTTABLE));
     }
 
     #[test]

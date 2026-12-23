@@ -68,7 +68,7 @@ extern "C" fn Bun__WebViewHost__kill() {
 /// no CDP `Browser.close`, no promise rejection, no socket teardown. At exit the event loop is past the point of
 /// processing any reply, what matters is that the subprocesses don't outlive us. Idempotent.
 #[unsafe(no_mangle)]
-extern "C" fn Bun__WebView__closeAllForTermination() {
+pub(super) extern "C" fn Bun__WebView__closeAllForTermination() {
     super::chrome_process::Bun__Chrome__kill();
     Bun__WebViewHost__kill();
 }
