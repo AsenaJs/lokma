@@ -24,8 +24,8 @@ interface Target {
   flags: string[];
   /** Folders of `libc/include` in Zig, for a system that is not this one. */
   headers?: string[];
-  /** Every operation that moves the stack pointer moves it by the same number of bytes, `T2_FRAME`. */
-  hasOneFrame?: boolean;
+  /** Changes the assembly of the operations before it becomes an object. */
+  adapt?: (assembly: string) => { assembly: string; frame?: number };
 }
 
 const TARGETS: Record<string, Target> = {
@@ -39,19 +39,21 @@ const TARGETS: Record<string, Target> = {
     read: data => new ElfFile(data),
     flags: ["--target=aarch64-linux-gnu", "-fpie"],
     headers: ["aarch64-linux-gnu", "generic-glibc", "aarch64-linux-any", "any-linux-any"],
+    adapt: withoutBasePointer,
   },
   macos_arm64: {
     processor: arm64,
     read: data => new MachFile(data),
     flags: ["--target=arm64-apple-macos13"],
     headers: ["any-darwin-any"],
+    adapt: withoutBasePointer,
   },
   windows_x64: {
     processor: x64,
     read: data => new CoffFile(data),
     flags: ["--target=x86_64-w64-windows-gnu", "-march=nehalem", "-D_WIN32_WINNT=0x0601", "-DWIN32_LEAN_AND_MEAN"],
     headers: ["any-windows-any"],
-    hasOneFrame: true,
+    adapt: withOneFrame,
   },
 };
 
@@ -169,6 +171,18 @@ function withOneFrame(assembly: string): { assembly: string; frame: number } {
   return { assembly: assembly.replace(/^(\t(?:subq|addq)\t\$)\d+(, %rsp)$/gm, `$1${frame}$2`), frame };
 }
 
+/**
+ * On arm64 a function with a frame of variable size, as the interpreter is one, finds its variables with x19. Clang takes for granted that a
+ * call leaves x19 alone, and gives it to a function with `preserve_none` as a register like any other. So the operations get x28 in its
+ * place, which none of them has a use for. x18 belongs to the system, x29 is the frame of the caller.
+ */
+function withoutBasePointer(assembly: string): { assembly: string } {
+  const others = assembly.replace(/^\t(?:stp|ldp)\tx29, x30, .*$|^\t(?:mov\tx29, sp|add\tx29, sp, #\d+)\b.*$/gm, "");
+  const taken = /\b[xw](?:18|28|29)\b/.exec(others);
+  if (taken) throw new Error(`an operation uses ${taken[0]}`);
+  return { assembly: assembly.replace(/\b([xw])19\b/g, (_, size) => `${size}28`) };
+}
+
 /** Only the operations are compiled to the end, the engine around them is needed for its declarations. */
 async function compile(target: Target, list: string): Promise<Compiled> {
   const folder = mkdtempSync(join(tmpdir(), "stencils-"));
@@ -182,15 +196,12 @@ async function compile(target: Target, list: string): Promise<Compiled> {
     writeFileSync(whole, withHoles(readFileSync(whole, "utf8")));
     await run(["opt", "-passes=internalize,globaldce", "-S", whole, "-o", small]);
     await run(["clang", ...flags, "-x", "ir", "-S", small, "-o", assembly]);
-    if (/^\.?L_?\.str/m.test(readFileSync(assembly, "utf8"))) throw new Error("an operation has a text in it");
-    let frame: number | undefined;
-    if (target.hasOneFrame) {
-      const changed = withOneFrame(readFileSync(assembly, "utf8"));
-      writeFileSync(assembly, changed.assembly);
-      frame = changed.frame;
-    }
+    const text = readFileSync(assembly, "utf8");
+    if (/^\.?L_?\.str/m.test(text)) throw new Error("an operation has a text in it");
+    const adapted = target.adapt?.(text);
+    if (adapted) writeFileSync(assembly, adapted.assembly);
     await run(["clang", ...flags, "-c", assembly, "-o", object]);
-    return { object: target.read(readFileSync(object)), frame };
+    return { object: target.read(readFileSync(object)), frame: adapted?.frame };
   } finally {
     rmSync(folder, { recursive: true });
   }
