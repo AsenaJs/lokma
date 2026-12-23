@@ -1942,38 +1942,25 @@ void lk_process_open_cluster_channel(JSContext *ctx)
     Bun__Process__openChannelOfClusterWorker(ctx);
 }
 
-static bool process_has_stream_of_errors;
-
 /// Says that `process.stderr` is there. A cut leaves this function out together with the stream, and what stands in its
-/// place does nothing (`scripts/build/lokma/cut-rules.ts`).
-__attribute__((noinline)) void lk_stream_of_errors_use(void)
+/// place does nothing (`scripts/build/lokma/cut-rules.ts`), so the answer is `volatile`: the caller has to read it.
+__attribute__((noinline)) void lk_stream_of_errors_use(volatile bool *is_there)
 {
-    process_has_stream_of_errors = true;
+    *is_there = true;
 }
 
 /// Whether a warning goes to the file of errors itself, because a cut has left out `process.stderr`.
 bool lk_process_writes_warnings_itself(void)
 {
-    lk_stream_of_errors_use();
-    return !process_has_stream_of_errors;
+    volatile bool has_stream = false;
+    lk_stream_of_errors_use(&has_stream);
+    return !has_stream;
 }
 
-/// Appends its first argument to the file that the second names. Without one, or if that fails, it goes to
-/// `process.stderr.write`. `true` is the file of errors.
-LkValue Bun__Process__writeWarning(JSContext *ctx, LkCallFrame *frame)
+static LkValue process_write_warning(JSContext *ctx, LkCallFrame *frame, bool has_stream)
 {
     LkValue text = frame->argc ? frame->argv[0] : LK_UNDEFINED;
     JSValueConst file = frame->argc > 1 ? lk_decode(frame->argv[1]) : JS_UNDEFINED;
-    if (JS_IsBool(file) && JS_VALUE_GET_BOOL(file)) {
-        size_t length;
-        const char *bytes = JS_ToCStringLen(ctx, &length, lk_decode(text));
-        if (!bytes)
-            return LK_EMPTY;
-        fwrite(bytes, 1, length, stderr);
-        fflush(stderr);
-        JS_FreeCString(ctx, bytes);
-        return LK_UNDEFINED;
-    }
     if (JS_IsString(file)) {
         size_t path_length;
         const char *path = JS_ToCStringLen(ctx, &path_length, file);
@@ -1990,6 +1977,16 @@ LkValue Bun__Process__writeWarning(JSContext *ctx, LkCallFrame *frame)
         if (is_written)
             return LK_UNDEFINED;
     }
+    if (!has_stream || (JS_IsBool(file) && JS_VALUE_GET_BOOL(file))) {
+        size_t length;
+        const char *bytes = JS_ToCStringLen(ctx, &length, lk_decode(text));
+        if (!bytes)
+            return LK_EMPTY;
+        fwrite(bytes, 1, length, stderr);
+        fflush(stderr);
+        JS_FreeCString(ctx, bytes);
+        return LK_UNDEFINED;
+    }
     LkValue self = process_self(ctx);
     LkValue stream = self == LK_EMPTY ? LK_EMPTY : lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(self), "stderr"));
     LkValue write = stream == LK_EMPTY ? LK_EMPTY : lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(stream), "write"));
@@ -2000,6 +1997,13 @@ LkValue Bun__Process__writeWarning(JSContext *ctx, LkCallFrame *frame)
         return LK_EMPTY;
     }
     return lk_call(ctx, write, stream, 1, &text) == LK_EMPTY ? LK_EMPTY : LK_UNDEFINED;
+}
+
+/// Appends its first argument to the file that the second names. Without one, or if that fails, it goes to
+/// `process.stderr.write`, and to the file of errors if a cut has left that stream out. `true` is the file of errors.
+LkValue Bun__Process__writeWarning(JSContext *ctx, LkCallFrame *frame)
+{
+    return process_write_warning(ctx, frame, !lk_process_writes_warnings_itself());
 }
 
 /// The native emitter of `process` calls it after a listener was added or removed.
