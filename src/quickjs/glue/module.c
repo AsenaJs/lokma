@@ -5716,6 +5716,7 @@ JSValue lk_module_import(JSContext *ctx, JSValueConst key)
     JSAtom atom = JS_ValueToAtom(ctx, key);
     ModuleEntry *entry = atom == JS_ATOM_NULL ? NULL : module_entry_get(ctx, state, atom, JS_ATOM_empty_string);
     JS_FreeAtom(ctx, atom);
+    entry = entry ? module_entry_for_caller(ctx, state, entry) : NULL;
     return entry ? module_load_start(ctx, state, entry, true) : JS_EXCEPTION;
 }
 

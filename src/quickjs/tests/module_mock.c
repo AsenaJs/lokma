@@ -371,6 +371,14 @@ static void the_original_runs_ahead_of_a_factory_that_names_it(void)
     CHECK(run("vi.mock('./a.js'); globalThis.inner = (await import('./b.js')).seen()"));
     CHECK(holds("String(inner).startsWith('mocked')"));
     end();
+    begin();
+    file("/app/dep.js", ESM, "export const kind = 'real'");
+    file("/app/uses.js", ESM, "import { kind } from './dep.js'; export const sees = () => kind");
+    file("/app/app.js", ESM, "import { sees as other } from './uses.js'; import { kind } from './dep.js'; export const look = () => [kind, other()].join()");
+    CHECK(run("vi.doMock('./dep.js', async () => ({ kind: 'mock', seen: (await vi.importActual('./uses.js')).sees() }));"
+              "const app = await import('./app.js'); globalThis.inner = [app.look(), (await import('./dep.js')).seen].join()"));
+    CHECK(holds("inner === 'mock,mock,real'"));
+    end();
 }
 
 static void require_keeps_the_default_of_the_original(void)
