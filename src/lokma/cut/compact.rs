@@ -7,7 +7,7 @@
 use core::ops::Range;
 
 use crate::elf::{self, Image, ProgramHeader, SectionHeader, put, u32_at, u64_at};
-use crate::rules::{Builtin, Kept, Rules, flag};
+use crate::rules::{Kept, Rules, flag};
 use crate::{Error, Reference, ReferenceKind, Tables};
 
 const PAGE: u64 = 4096;
@@ -23,8 +23,8 @@ const THREAD_LOCAL: u8 = 6;
 const STUB_BYTES: usize = 10;
 const ADDED_ALIGNMENT: u64 = 16;
 /// `LkBuiltin` in `src/quickjs/builtins.h`.
-const LENGTH_IN_ROW: usize = 12;
-const TEXT_IN_ROW: usize = 16;
+pub(crate) const LENGTH_IN_ROW: usize = 12;
+pub(crate) const TEXT_IN_ROW: usize = 16;
 
 /// The order in which the sections of `.rodata` and of `.text` follow each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,15 +86,6 @@ struct Choice<'a> {
     rules: &'a Rules,
     kept: &'a Kept,
     texts: &'a [Vec<u8>],
-}
-
-impl Choice<'_> {
-    /// Where the row of a built-in module starts in the section of its table.
-    fn row_of(&self, tables: &Tables, builtin: &Builtin) -> usize {
-        let rows = self.rules.builtins.iter();
-        let count = rows.filter(|other| other.table == builtin.table).count();
-        builtin.row * (tables.sections[builtin.table].size as usize / count)
-    }
 }
 
 /// Where a reference leads in the new file.
@@ -307,7 +298,7 @@ impl<'c> Layout<'c> {
             let builtin = &choice.rules.builtins[index];
             self.texts.push(NewText {
                 table: builtin.table,
-                row: choice.row_of(tables, builtin),
+                row: choice.rules.row_of(tables, builtin),
                 address: self.data.len() as u64,
                 length: text.len() as u32,
             });
@@ -570,7 +561,7 @@ impl<'c> Layout<'c> {
         };
         for builtin in &choice.rules.builtins {
             let table = self.offset_of(self.addresses[builtin.table]);
-            let row = table + choice.row_of(tables, builtin);
+            let row = table + choice.rules.row_of(tables, builtin);
             put(file, row + LENGTH_IN_ROW, 0_u32.to_le_bytes());
         }
         for text in &self.texts {

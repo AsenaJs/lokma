@@ -1,6 +1,7 @@
 //! What lets a part of the runtime stay: `scripts/build/lokma/cut-rules.ts` works it out for every program, and says there
 //! what the nodes and the words are.
 
+use crate::compact::TEXT_IN_ROW;
 use crate::tables::Stream;
 use crate::{Error, Tables};
 
@@ -26,6 +27,13 @@ struct Lists {
 impl Lists {
     fn of(&self, node: usize) -> &[u32] {
         &self.numbers[self.starts[node] as usize..self.starts[node + 1] as usize]
+    }
+
+    /// The nodes that have `number` in their list.
+    fn having(&self, number: u32) -> Vec<usize> {
+        (0..self.starts.len() - 1)
+            .filter(|&node| self.of(node).contains(&number))
+            .collect()
     }
 
     /// Sorts `pairs` of a node and a number of it into lists.
@@ -206,6 +214,20 @@ impl Rules {
         self.words.iter().map(|word| &word[..])
     }
 }
+
+/// What would have let a node stay that is left out.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Missing<'a> {
+    /// Something that stays refers to it, but a line of `conditions.txt` asks for one of these words.
+    Guard(Vec<&'a [u8]>),
+    /// It would stay with one of these words: names of rows in tables, of exports, of tasks.
+    Words(Vec<&'a [u8]>),
+    /// Nothing leads to it from what stays. If it runs, then the tables lack a reference.
+    Reference,
+}
+
+/// For each node, those that let it stay, with or without a condition. For questions after a cut.
+pub struct Backwards(Lists);
 
 struct Reader<'a> {
     stream: Stream<'a>,
@@ -404,6 +426,13 @@ impl Rules {
         }
     }
 
+    /// Where the row of a built-in module starts in the section of its table.
+    pub(crate) fn row_of(&self, tables: &Tables, builtin: &Builtin) -> usize {
+        let rows = self.builtins.iter();
+        let count = rows.filter(|other| other.table == builtin.table).count();
+        builtin.row * (tables.sections[builtin.table].size as usize / count)
+    }
+
     pub(crate) fn has_flag(&self, section: usize, flag: u8) -> bool {
         self.flags[section] & flag != 0
     }
@@ -414,6 +443,76 @@ impl Rules {
             .binary_search_by_key(&(section as u32), |&(node, _)| node)
             .ok()?;
         Some(&self.names[index].1)
+    }
+
+    /// The references and edges of the rules, turned around.
+    pub fn backwards(&self, tables: &Tables) -> Backwards {
+        let mut pairs = Vec::new();
+        for node in 0..self.node_count {
+            pairs.extend(self.edges.of(node).iter().map(|&to| (to, node as u32)));
+            if node < self.flags.len() && !self.has_flag(node, flag::EXPLICIT) {
+                let references = tables.references_of(node).iter();
+                pairs.extend(references.map(|reference| (reference.target, node as u32)));
+            }
+        }
+        Backwards(Lists::from_pairs(self.node_count, &pairs))
+    }
+
+    /// Why a node is left out. Goes back from it over others that are left out, to the first that miss only a word.
+    pub fn missing(&self, backwards: &Backwards, kept: &Kept, node: usize) -> Missing<'_> {
+        let mut seen = vec![node];
+        let mut at = 0;
+        while let Some(&node) = seen.get(at) {
+            at += 1;
+            let before = backwards.0.of(node);
+            if self.is_guarded[node] && before.iter().any(|&from| kept.lives[from as usize]) {
+                let words = self.guarded_by_word.having(node as u32);
+                return Missing::Guard(self.texts_of(words));
+            }
+            let mut words = Vec::new();
+            for (index, condition) in self.conditions.iter().enumerate() {
+                if condition.target as usize != node {
+                    continue;
+                }
+                if kept.lives[condition.holder as usize] {
+                    words.extend(self.conditions_of_word.having(index as u32));
+                } else if !seen.contains(&(condition.holder as usize)) {
+                    seen.push(condition.holder as usize);
+                }
+            }
+            if !words.is_empty() {
+                return Missing::Words(self.texts_of(words));
+            }
+            for &from in before {
+                if !kept.lives[from as usize] && !seen.contains(&(from as usize)) {
+                    seen.push(from as usize);
+                }
+            }
+        }
+        Missing::Reference
+    }
+
+    fn texts_of(&self, words: Vec<usize>) -> Vec<&[u8]> {
+        words
+            .into_iter()
+            .map(|word| &self.words[word][..])
+            .collect()
+    }
+
+    /// The node of the built-in module whose row has the pointer to its text at `address`, with its name.
+    pub fn builtin_at(&self, tables: &Tables, address: u64) -> Option<(usize, &[u8])> {
+        self.builtins.iter().find_map(|builtin| {
+            let row = tables.sections[builtin.table].address + self.row_of(tables, builtin) as u64;
+            (row + TEXT_IN_ROW as u64 == address).then_some((builtin.node, &builtin.name[..]))
+        })
+    }
+
+    /// Whether a section stands in the table of functions that built-in modules load by number (`$lazy(3)`).
+    pub fn is_native(&self, tables: &Tables, natives: usize, section: usize) -> bool {
+        tables
+            .references_of(natives)
+            .iter()
+            .any(|reference| reference.target as usize == section)
     }
 
     /// Follows the rules from what every program has and from the words that this one uses.
