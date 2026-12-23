@@ -37,6 +37,12 @@ fn difference_to(
             format_args!("smallestUnit must be one of year, years, month, months"),
         ));
     }
+    if settings.largest_unit.is_some_and(|unit| unit != Unit::Auto && unit < Unit::Month) {
+        return Err(range_error(
+            g,
+            format_args!("smallestUnit must be smaller than largestUnit"),
+        ));
+    }
     convert::check_units(g, settings.largest_unit, settings.smallest_unit, DIFFERENCE)?;
     Ok((other, settings))
 }

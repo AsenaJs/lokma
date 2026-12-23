@@ -1,11 +1,11 @@
 //! `ToTemporalDate` and its relatives: an object of `Temporal`, an object with fields, or a string.
 
-use bun_jsc::{JSGlobalObject, JSValue, JsClass, JsResult};
+use bun_jsc::{JSGlobalObject, JSValue, JsResult};
 use temporal_rs::fields::{
     CalendarFields, DateTimeFields, YearMonthCalendarFields, ZonedDateTimeFields,
 };
 use temporal_rs::options::{Disambiguation, OffsetDisambiguation, Overflow, RelativeTo};
-use temporal_rs::parsed_intermediates::ParsedZonedDateTime;
+use temporal_rs::parsers::intermediates::ParsedZonedDateTime;
 use temporal_rs::partial::{
     PartialDate, PartialDateTime, PartialDuration, PartialTime, PartialYearMonth,
     PartialZonedDateTime,
@@ -226,6 +226,14 @@ impl Fields {
             return Err(range_error(g, format_args!("Date is not within representable range")));
         }
         Ok(())
+    }
+
+    /// The year of an ISO month and day only decides whether 29 February fits, so it has no range.
+    fn keep_only_leapness_of_year(&mut self) {
+        self.year = self.year.map(|year| {
+            let leap = year % 4.0 == 0.0 && (year % 100.0 != 0.0 || year % 400.0 == 0.0);
+            if leap { 1972.0 } else { 1973.0 }
+        });
     }
 
     fn require_year_month(&self, g: &JSGlobalObject) -> JsResult<()> {
@@ -720,8 +728,11 @@ pub(crate) fn month_day(
             return Ok(month_day);
         }
         let calendar = convert::calendar_of(g, item)?;
-        let fields = read(g, item, Some(&calendar), Wanted::DATE)?;
+        let mut fields = read(g, item, Some(&calendar), Wanted::DATE)?;
         let overflow = overflow(g, options)?;
+        if calendar.identifier() == "iso8601" {
+            fields.keep_only_leapness_of_year();
+        }
         fields.require_month_day(g, &calendar)?;
         let partial = PartialDate { calendar_fields: fields.date(), calendar };
         return lib(g, PlainMonthDay::from_partial(partial, Some(overflow)));

@@ -58,6 +58,12 @@ pub(crate) fn lib<T>(g: &JSGlobalObject, result: Result<T, TemporalError>) -> Js
                 "month must be 1-12 for iso8601 calendar"
             }
             "Unknown era." => "era is not valid for this calendar",
+            "Offsets could not be determined without disambiguation" => {
+                "offset does not agree with timezone for the given date/time"
+            }
+            "Rejecting ambiguous time zones." => {
+                "ambiguous instant: use a 'disambiguation' option to resolve"
+            }
             "Calendar must be the same for operations involving two calendared types." => {
                 "cannot compute difference between ZonedDateTimes with different calendars"
             }
