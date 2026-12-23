@@ -542,6 +542,33 @@ static void a_string_gives_its_characters_to_a_copy_of_properties(void)
     CHECK(holds("JSON.stringify(Object.assign({}, 'ab', 1, null)) === '{\"0\":\"a\",\"1\":\"b\"}'"));
 }
 
+static void a_sort_writes_back_what_it_has_read(void)
+{
+    js("globalThis.sorted = (array, change) => array.sort((x, y) => { change(array); return x - y });");
+    CHECK(holds("String(sorted([3, 1, 2], a => a.length = 0)) === '1,2,3' && String(sorted([1, 2, 3], a => a.length = 0)) === '1,2,3'"));
+    CHECK(holds("String(sorted([1, 2, 3], a => { if (a.length) a.pop() })) === '1,2,3' && String(sorted([1, 2, 3], a => { a[0] = 100; delete a[1] })) === '1,2,3'"));
+    CHECK(holds("(a => Object.is(a[0], 0) && Object.is(a[1], -0))([0, -0].sort((x, y) => 0))"));
+    CHECK(holds("(a => { a.sort((x, y) => { a[0] = -0; a[1] = 0; return 0 }); return Object.is(a[0], 0) && Object.is(a[1], -0) })([0, -0])"));
+    CHECK(holds("(calls => { new Proxy([1, 2], { set(t, k, v) { calls.push(k); return Reflect.set(t, k, v) } }).sort(); return calls.join() === '0,1' })([])"));
+    CHECK(holds("(() => { try { Object.freeze([1, 2]).sort() } catch (error) { return error instanceof TypeError } })()"));
+    CHECK(holds("Object.freeze([1]).sort().length === 1 && Object.freeze([undefined]).sort().length === 1"));
+    CHECK(holds("(() => { let reads = 0; Array.prototype.sort.call({ length: 1, get 0() { reads++; return 1 } }); return reads === 0 })()"));
+    CHECK(holds("(() => { const a = [3, 1, 2], b = a.toSorted((x, y) => { a.length = 0; return x - y }); return String(b) === '1,2,3' && a.length === 0 })()"));
+    js("delete globalThis.sorted");
+}
+
+static void a_typed_sort_compares_the_values_that_were_there(void)
+{
+    CHECK(holds("(a => { a.sort((x, y) => { a.fill(9); return x - y }); return String(a) === '1,2,3' })(new Int32Array([3, 1, 2]))"));
+    CHECK(holds("(a => { a.sort((x, y) => { a.fill(0n); return x < y ? -1 : 1 }); return String(a) === '1,2,3' })(new BigInt64Array([3n, 1n, 2n]))"));
+    CHECK(holds("(a => { a.sort((x, y) => { a.reverse(); return x - y }); return String(a) === '1,2,3' })(new Float64Array([3, 1, 2]))"));
+    CHECK(holds("(() => { const a = new Int32Array(new ArrayBuffer(20, { maxByteLength: 40 })); a.set([5, 4, 3, 2, 1]);"
+                "  a.sort((x, y) => { if (a.length === 5) a.buffer.resize(8); return x - y }); return String(a) === '1,2' })()"));
+    CHECK(holds("(() => { const a = new Int32Array([3, 1, 2]), seen = new Set(); a.sort((x, y) => { seen.add(x).add(y); if (a.length) a.buffer.transfer(); return x - y });"
+                "  return a.length === 0 && [...seen].sort().join() === '1,2,3' })()"));
+    CHECK(holds("(a => { try { a.sort(() => { throw 1 }) } catch (error) { return error === 1 && String(a) === '3,1,2' } })(new Uint8Array([3, 1, 2]))"));
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -567,4 +594,6 @@ RUN_TESTS({ "prepare", prepare },
     { "promises settle in the order of Bun", promises_settle_in_the_order_of_bun },
     { "instanceof calls no function of the engine", instanceof_calls_no_function_of_the_engine },
     { "instanceof follows a long chain of bound functions", instanceof_follows_a_long_chain_of_bound_functions },
-    { "a string gives its characters to a copy of properties", a_string_gives_its_characters_to_a_copy_of_properties })
+    { "a string gives its characters to a copy of properties", a_string_gives_its_characters_to_a_copy_of_properties },
+    { "a sort writes back what it has read", a_sort_writes_back_what_it_has_read },
+    { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there })

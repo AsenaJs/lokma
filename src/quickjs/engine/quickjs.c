@@ -49609,6 +49609,18 @@ exception:
     return 0;
 }
 
+/// True if writing `val` to the element `idx` of `obj` could not be observed. The comparator may have changed the object
+/// since `val` was read from it.
+static bool js_array_has_at(JSContext *ctx, JSValueConst obj, int64_t idx,
+                            JSValueConst val)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(obj);
+
+    return p->class_id == JS_CLASS_ARRAY && p->fast_array &&
+        idx < p->u.array.count &&
+        js_same_value(ctx, p->u.array.u.values[idx], val);
+}
+
 static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
                              int argc, JSValueConst *argv)
 {
@@ -49627,6 +49639,8 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
     obj = JS_ToObject(ctx, this_val);
     if (js_get_length64(ctx, &len, obj))
         goto exception;
+    if (len < 2)
+        return obj;
 
     /* XXX: should special case fast arrays */
     for (i = 0; i < len; i++) {
@@ -49661,7 +49675,7 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
     while (n < pos) {
         if (array[n].str)
             JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, array[n].str));
-        if (array[n].pos == n) {
+        if (js_array_has_at(ctx, obj, n, array[n].val)) {
             JS_FreeValue(ctx, array[n].val);
         } else {
             if (JS_SetPropertyInt64(ctx, obj, n, array[n].val) < 0) {
@@ -66874,7 +66888,7 @@ static JSValue js_TA_get_float64(JSContext *ctx, const void *a) {
 struct TA_sort_context {
     JSContext *ctx;
     int exception;
-    JSValueConst arr;
+    const uint8_t *values;
     JSValueConst cmp;
     JSValue (*getfun)(JSContext *ctx, const void *a);
     int elt_size;
@@ -66886,22 +66900,15 @@ static int js_TA_cmp_generic(const void *a, const void *b, void *opaque) {
     uint32_t a_idx, b_idx;
     JSValue argv[2];
     JSValue res;
-    JSObject *p;
     int cmp;
-
-    p = JS_VALUE_GET_OBJ(psc->arr);
-    if (typed_array_is_oob(p))
-        return 0;
 
     cmp = 0;
     if (!psc->exception) {
         a_idx = *(uint32_t *)a;
         b_idx = *(uint32_t *)b;
-        if (a_idx >= p->u.array.count || b_idx >= p->u.array.count)
-            return 0;
-        argv[0] = psc->getfun(ctx, (char *)p->u.array.u.ptr +
+        argv[0] = psc->getfun(ctx, psc->values +
                               a_idx * (size_t)psc->elt_size);
-        argv[1] = psc->getfun(ctx, (char *)p->u.array.u.ptr +
+        argv[1] = psc->getfun(ctx, psc->values +
                               b_idx * (size_t)(psc->elt_size));
         res = JS_Call(ctx, psc->cmp, JS_UNDEFINED, 2, vc(argv));
         if (JS_IsException(res)) {
@@ -66950,7 +66957,6 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
 
     tsc.ctx = ctx;
     tsc.exception = 0;
-    tsc.arr = this_val;
     tsc.cmp = argv[0];
 
     if (!JS_IsUndefined(tsc.cmp) && js_check_callback(ctx, tsc.cmp, "TypedArray.prototype", "requires the comparator argument to be a function or undefined"))
@@ -67011,7 +67017,7 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
         if (!JS_IsUndefined(tsc.cmp)) {
             uint32_t *array_idx;
             void *array_tmp;
-            size_t i, j;
+            size_t i;
 
             /* XXX: a stable sort would use less memory */
             array_idx = js_calloc(ctx, len, sizeof(array_idx[0]));
@@ -67020,57 +67026,45 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
             for(i = 0; i < len; i++)
                 array_idx[i] = i;
             tsc.elt_size = elt_size;
+            array_tmp = js_malloc(ctx, len * elt_size);
+            if (!array_tmp)
+                goto fail;
+            memcpy(array_tmp, p->u.array.u.ptr, len * elt_size);
+            tsc.values = array_tmp;
             rqsort(array_idx, len, sizeof(array_idx[0]),
                    js_TA_cmp_generic, &tsc);
-            if (tsc.exception)
-                goto fail;
+            if (tsc.exception) {
+            fail:
+                js_free(ctx, array_tmp);
+                js_free(ctx, array_idx);
+                return JS_EXCEPTION;
+            }
             // per spec: typed array can be detached mid-iteration
             if (typed_array_is_oob(p))
                 goto done;
             len = min_int(len, p->u.array.count);
-            if (len == 0)
-                goto done;
-            array_tmp = js_malloc(ctx, len * elt_size);
-            if (!array_tmp) {
-            fail:
-                js_free(ctx, array_idx);
-                return JS_EXCEPTION;
-            }
-            memcpy(array_tmp, p->u.array.u.ptr, len * elt_size);
             switch(elt_size) {
             case 1:
-                for(i = 0; i < len; i++) {
-                    j = array_idx[i];
-                    if (j < len)
-                        p->u.array.u.uint8_ptr[i] = ((uint8_t *)array_tmp)[j];
-                }
+                for(i = 0; i < len; i++)
+                    p->u.array.u.uint8_ptr[i] = ((uint8_t *)array_tmp)[array_idx[i]];
                 break;
             case 2:
-                for(i = 0; i < len; i++) {
-                    j = array_idx[i];
-                    if (j < len)
-                        p->u.array.u.uint16_ptr[i] = ((uint16_t *)array_tmp)[j];
-                }
+                for(i = 0; i < len; i++)
+                    p->u.array.u.uint16_ptr[i] = ((uint16_t *)array_tmp)[array_idx[i]];
                 break;
             case 4:
-                for(i = 0; i < len; i++) {
-                    j = array_idx[i];
-                    if (j < len)
-                        p->u.array.u.uint32_ptr[i] = ((uint32_t *)array_tmp)[j];
-                }
+                for(i = 0; i < len; i++)
+                    p->u.array.u.uint32_ptr[i] = ((uint32_t *)array_tmp)[array_idx[i]];
                 break;
             case 8:
-                for(i = 0; i < len; i++) {
-                    j = array_idx[i];
-                    if (j < len)
-                        p->u.array.u.uint64_ptr[i] = ((uint64_t *)array_tmp)[j];
-                }
+                for(i = 0; i < len; i++)
+                    p->u.array.u.uint64_ptr[i] = ((uint64_t *)array_tmp)[array_idx[i]];
                 break;
             default:
                 abort();
             }
-            js_free(ctx, array_tmp);
         done:
+            js_free(ctx, array_tmp);
             js_free(ctx, array_idx);
         } else {
             rqsort(p->u.array.u.ptr, len, elt_size, cmpfun, &tsc);
