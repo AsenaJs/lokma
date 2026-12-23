@@ -238,14 +238,16 @@ unsafe extern "C" fn note_use(
 /// The bytecode of what is left of a built-in module.
 ///
 /// `lokma_cut_compile` borrows the text and the name, writes `size` when it gives bytes, and ends `error` with a zero when it
-/// gives none. The bytes come from `malloc`.
+/// gives none. The bytes come from `malloc`. The text that it is given has a zero behind its `length` bytes, as `JS_Eval`
+/// requires.
 fn compile(name: &[u8], text: &[u8]) -> Result<Vec<u8>, String> {
     let file = std::ffi::CString::new(name).map_err(|error| error.to_string())?;
+    let terminated = [text, &[0]].concat();
     let mut size = 0;
     let mut error = [0_u8; 256];
     let bytes = unsafe {
         lokma_cut_compile(
-            text.as_ptr(),
+            terminated.as_ptr(),
             text.len(),
             file.as_ptr(),
             &raw mut size,
