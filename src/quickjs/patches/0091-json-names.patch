@@ -1,0 +1,20 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -487,6 +487,8 @@
+     uint32_t kept_shape_index;
+     uint32_t seen_shapes[JS_KEPT_SHAPES];
+     bool keeps_shapes;
++    struct JsonMemory *json_memory;
++    void (*forget_json)(JSRuntime *rt);
+     void *user_opaque;
+     void *libc_opaque;
+     JSRuntimeFinalizerState *finalizers;
+@@ -6391,6 +6393,8 @@
+ static void js_drop_kept_shapes(JSRuntime *rt)
+ {
+     t2_forget(rt, false);
++    if (rt->json_memory)
++        rt->forget_json(rt);
+     for (int i = 0; i < JS_KEPT_SHAPES; i++) {
+         JSShape *sh = rt->kept_shapes[i];
+         rt->kept_shapes[i] = NULL;
