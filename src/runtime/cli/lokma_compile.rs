@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use bun_ast::Loader;
 use bun_bundler::options::{self, OutputFile, OutputKind};
 use bun_core::{Fd, Global, Ordinal, Output, ZBox, strings};
+use bun_jsc::{JSGlobalObject, JSValue, JsResult};
 use bun_options_types::compile_target::CompileTarget;
 use bun_options_types::trim::{Feature, TrimFeature, TrimRequest};
 use bun_resolve_builtins::Alias;
@@ -51,21 +52,47 @@ fn note_packing(
         Output::err_generic("--pack requires --compile", ());
         Global::exit(1);
     }
-    if compiles_ahead_of_time {
-        Output::err_generic("--pack cannot be used with --aot", ());
-        Global::exit(1);
-    }
-    if !target.is_default() || starter().is_empty() || args.option(b"--target") == Some(b"browser")
-    {
-        Output::err_generic("--pack is not there yet for this target, only for Linux x64", ());
+    let is_browser = args.option(b"--target") == Some(b"browser");
+    if let Some(why) = cannot_pack(compiles_ahead_of_time, target, is_browser) {
+        Output::err_generic("--pack {}", format_args!("{why}"));
         Global::exit(1);
     }
     PACKS.store(true, Ordering::Relaxed);
 }
 
+/// Why this build cannot pack, for the command line and for `Bun.build`.
+fn cannot_pack(is_aot: bool, target: &CompileTarget, is_browser: bool) -> Option<&'static str> {
+    if is_aot {
+        return Some("cannot be used with aot");
+    }
+    (!target.is_default() || starter().is_empty() || is_browser)
+        .then_some("is not there yet for this target, only for Linux x64")
+}
+
+/// `compile.pack` of `Bun.build`.
+pub(crate) fn read_pack(
+    global: &JSGlobalObject,
+    compile: JSValue,
+    target: &CompileTarget,
+    is_aot: bool,
+) -> JsResult<bool> {
+    if !compile.get_boolean_loose(global, "pack")?.unwrap_or(false) {
+        return Ok(false);
+    }
+    if let Some(why) = cannot_pack(is_aot, target, false) {
+        return Err(global.throw_invalid_arguments(format_args!("compile.pack {why}")));
+    }
+    Ok(true)
+}
+
 /// What the program has to know about being packed.
 pub(crate) fn flags_of_packing() -> StandaloneFlags {
-    match PACKS.load(Ordering::Relaxed) {
+    packed_flags(PACKS.load(Ordering::Relaxed))
+}
+
+/// The flags of a program that is packed, or none.
+pub(crate) fn packed_flags(is_packed: bool) -> StandaloneFlags {
+    match is_packed {
         true => StandaloneFlags::PACKED,
         false => StandaloneFlags::default(),
     }
@@ -93,8 +120,9 @@ pub(crate) fn pack_if_asked(folder: Fd, outfile: &[u8]) {
     }
 }
 
-/// The sizes of the file before and after. `folder` is the one that `outfile` names, as for the writer of the executable.
-fn pack_file(folder: Fd, outfile: &[u8]) -> Result<(usize, usize), Vec<u8>> {
+/// Puts the packed form in the place of the executable, and gives the sizes of the file before and after. `folder` is
+/// the one that `outfile` names, as for the writer of the executable.
+pub(crate) fn pack_file(folder: Fd, outfile: &[u8]) -> Result<(usize, usize), Vec<u8>> {
     let failed = |error: bun_sys::Error| error.name().to_vec();
     let name = ZBox::from_bytes(bun_paths::basename(outfile));
     let program = bun_sys::File::read_from(folder, name.as_bytes()).map_err(failed)?;
