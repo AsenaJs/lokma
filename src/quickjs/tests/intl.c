@@ -40,9 +40,9 @@ static void knows_unicode_18(void)
 {
     CHECK(Bun__isMark(0x5c8) && Bun__isMark(0x1adf) && Bun__isMark(0x10ef9) && Bun__isMark(0x1d281) && !Bun__isMark(0x1d282));
     CHECK(holds("'\\u0277\\u{1df95}'.toUpperCase() === '\\ua7ddSS' && '\\ua7dd\\u{1df40}'.toLowerCase() === '\\u0277\\u{1df41}'"));
-    CHECK(holds("'A\\u03a3\\u{1df40}'.toLowerCase() === 'a\\u03c3\\u{1df41}' && 'A\\u03a3\\u0558'.toLowerCase() === 'a\\u03c2\\u0558'"));
+    CHECK(holds("'A\\u03a3\\u{1df40}'.toLowerCase() === 'a\\u03c3\\u{1df41}' && 'A\\u03a3\\u0558B'.toLowerCase() === 'a\\u03c3\\u0558b'"));
     CHECK(holds("'\\u0558\\u{1b123}'.normalize('NFKD') === '\\u0567\\u3053\\u3068' && '\\u{1dfff}'.normalize('NFKC') === '\\u{1df09}' && '\\u0558'.normalize('NFD') === '\\u0558'"));
-    CHECK(holds("'a\\u{1d25b}\\u0334'.normalize('NFD') === 'a\\u{1d25b}\\u0334' && 'a\\u0301\\u1ade\\u0323'.normalize('NFD') === 'a\\u0323\\u0301\\u1ade'"));
+    CHECK(holds("'a\\u0301\\u{1d25b}'.normalize('NFD') === 'a\\u{1d25b}\\u0301' && 'a\\u0301\\u1ade\\u0323'.normalize('NFD') === 'a\\u0323\\u0301\\u1ade'"));
     CHECK(holds("!/\\p{M}/u.test('\\u05c8') && !/\\ua7dd/iu.test('\\u0277') && !/\\p{Cased}/u.test('\\u{1df95}')"));
 }
 
