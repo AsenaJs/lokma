@@ -14,8 +14,12 @@ const DAY: i64 = 24 * 60 * 60;
 pub struct Zone {
     /// The offset before the first change.
     first: i32,
+    /// If that offset is the one of summer time.
+    first_summer: bool,
     /// From when on which offset holds, in ascending order.
     changes: Vec<(i64, i32)>,
+    /// For each change, if the offset after it is the one of summer time.
+    summers: Vec<bool>,
     rule: Option<Rule>,
 }
 
@@ -53,7 +57,9 @@ enum DayOfYear {
 impl Zone {
     pub const UTC: Self = Self {
         first: 0,
+        first_summer: false,
         changes: Vec::new(),
+        summers: Vec::new(),
         rule: None,
     };
 
@@ -75,6 +81,21 @@ impl Zone {
         block.zone(rule)
     }
 
+    /// A zone that is only a rule: a `TZ` string of POSIX. As for the C library, a name of summer time without dates has
+    /// those of the United States. One that is always at UTC is `UTC`. `None` if `text` is no such rule.
+    pub fn of_rule(text: &[u8]) -> Option<Self> {
+        let rule = Rule::parse(text)
+            .or_else(|| Rule::parse(&[text, b",M3.2.0,M11.1.0"].concat()))?;
+        if rule.standard == 0 && rule.summer.is_none() {
+            return Some(Self::UTC);
+        }
+        Some(Self {
+            first: rule.standard,
+            rule: Some(rule),
+            ..Self::UTC
+        })
+    }
+
     /// The seconds that clocks were ahead of UTC at `time`.
     pub fn offset_at(&self, time: i64) -> i32 {
         let past = self.changes.partition_point(|&(from, _)| from <= time);
@@ -83,6 +104,17 @@ impl Zone {
             _ => past
                 .checked_sub(1)
                 .map_or(self.first, |last| self.changes[last].1),
+        }
+    }
+
+    /// Whether the zone file calls the time at `time` summer time.
+    pub fn is_summer_at(&self, time: i64) -> bool {
+        let past = self.changes.partition_point(|&(from, _)| from <= time);
+        match &self.rule {
+            Some(rule) if past == self.changes.len() => rule.is_summer_at(time),
+            _ => past
+                .checked_sub(1)
+                .map_or(self.first_summer, |last| self.summers[last]),
         }
     }
 
@@ -231,17 +263,21 @@ impl<'a> Block<'a> {
 
     fn zone(&self, rule: Option<Rule>) -> Option<Zone> {
         let mut changes = Vec::with_capacity(self.kinds.len());
+        let mut summers = Vec::with_capacity(self.kinds.len());
         for (time, &kind) in self.times.chunks_exact(self.time_size).zip(self.kinds) {
             let time = match *time {
                 [a, b, c, d] => i64::from(i32::from_be_bytes([a, b, c, d])),
                 _ => i64::from_be_bytes(time.try_into().ok()?),
             };
             changes.push((time, self.offset_of(usize::from(kind))?));
+            summers.push(self.records.chunks_exact(6).nth(usize::from(kind))?[4] != 0);
         }
         changes.is_sorted_by_key(|&(from, _)| from).then_some(())?;
         Some(Zone {
             first: self.offset_of(0)?,
+            first_summer: self.records.get(4).is_some_and(|&flag| flag != 0),
             changes,
+            summers,
             rule,
         })
     }
@@ -273,21 +309,23 @@ impl Rule {
     }
 
     fn offset_at(&self, time: i64) -> i32 {
+        match &self.summer {
+            Some(summer) if self.is_summer_at(time) => summer.offset,
+            _ => self.standard,
+        }
+    }
+
+    fn is_summer_at(&self, time: i64) -> bool {
         let Some(summer) = &self.summer else {
-            return self.standard;
+            return false;
         };
         let year = Date::of_day((time + i64::from(self.standard)).div_euclid(DAY)).year;
         let start = summer.start.in_year(year) - i64::from(self.standard);
         let end = summer.end.in_year(year) - i64::from(summer.offset);
-        let is_summer = if start < end {
+        if start < end {
             (start..end).contains(&time)
         } else {
             !(end..start).contains(&time)
-        };
-        if is_summer {
-            summer.offset
-        } else {
-            self.standard
         }
     }
 }

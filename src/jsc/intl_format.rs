@@ -1,0 +1,138 @@
+//! What `src/quickjs/glue/intl_format.c` calls: the formatting of `bun_intl`, on the zones of `time_zone`.
+//!
+//! A zone is a handle. Below `OFFSET_ZONES` it is an identifier of `time_zone`, from there on it is a fixed offset in
+//! minutes, `-23:59` being the first.
+
+use crate::time_zone;
+use bun_intl::date::DateOptions;
+use bun_intl::number::NumberOptions;
+use bun_intl::zone::ZoneAt;
+use std::slice;
+
+const NO_ZONE: i64 = -1;
+const OFFSET_ZONES: i64 = 1 << 32;
+const DAY_MINUTES: i64 = 24 * 60;
+
+/// `+HH`, `+HHMM` or `+HH:MM`, or the same with `-`, as minutes east of UTC.
+fn offset_minutes(text: &[u8]) -> Option<i64> {
+    let (&sign, rest) = text.split_first()?;
+    let sign = match sign {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let two = |digits: &[u8]| match digits {
+        [a @ b'0'..=b'9', b @ b'0'..=b'9'] => Some(i64::from((a - b'0') * 10 + (b - b'0'))),
+        _ => None,
+    };
+    let (hours, minutes) = match rest {
+        [_, _] => (two(rest)?, 0),
+        [h1, h2, b':', m1, m2] | [h1, h2, m1, m2] => (two(&[*h1, *h2])?, two(&[*m1, *m2])?),
+        _ => return None,
+    };
+    (hours < 24 && minutes < 60).then_some(sign * (hours * 60 + minutes))
+}
+
+/// What the zone is at `ms`, with its name for the tables of `bun_intl`.
+fn with_zone<R>(handle: i64, ms: f64, f: impl FnOnce(&ZoneAt) -> R) -> R {
+    if handle >= OFFSET_ZONES {
+        let minutes = handle - OFFSET_ZONES - DAY_MINUTES;
+        return f(&ZoneAt {
+            name: if minutes == 0 { b"Etc/GMT" } else { b"" },
+            offset: (minutes * 60) as i32,
+            is_summer: false,
+        });
+    }
+    let (name, offset, is_summer) = time_zone::at(handle as u32, (ms as i64).div_euclid(1000));
+    f(&ZoneAt {
+        name,
+        offset,
+        is_summer,
+    })
+}
+
+/// Copies `text` to `out` if it fits, and returns its length.
+///
+/// # Safety
+/// `out` has room for `capacity` bytes.
+unsafe fn give(text: &str, out: *mut u8, capacity: usize) -> usize {
+    if text.len() <= capacity {
+        unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), out, text.len()) };
+    }
+    text.len()
+}
+
+/// The handle of the zone with this name, -1 if there is none.
+///
+/// # Safety
+/// `name` has `length` bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlZone(name: *const u8, length: usize) -> i64 {
+    let name = unsafe { slice::from_raw_parts(name, length) };
+    if let Some(minutes) = offset_minutes(name) {
+        return OFFSET_ZONES + DAY_MINUTES + minutes;
+    }
+    if name.eq_ignore_ascii_case(b"z") {
+        return NO_ZONE;
+    }
+    time_zone::resolve(name).map_or(NO_ZONE, i64::from)
+}
+
+/// The handle of the zone of `TZ` or of the system.
+#[unsafe(no_mangle)]
+extern "C" fn Bun__intlZoneOfProcess() -> i64 {
+    i64::from(time_zone::id_of_process())
+}
+
+/// # Safety
+/// `text` has `length` bytes and `out` has room for `capacity`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlFormatNumber(
+    options: &NumberOptions,
+    text: *const u8,
+    length: usize,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    let text = unsafe { slice::from_raw_parts(text, length) };
+    let result = bun_intl::number::format_number(options, text);
+    unsafe { give(&result, out, capacity) }
+}
+
+/// # Safety
+/// `code` has three bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlCurrencyDigits(code: *const u8) -> u8 {
+    let code = unsafe { slice::from_raw_parts(code, 3) };
+    bun_intl::number::currency_digits([code[0], code[1], code[2]])
+}
+
+/// `ms` is a time value of `Date` that is not `NaN`, `zone` a handle.
+///
+/// # Safety
+/// `out` has room for `capacity` bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlFormatDate(
+    options: &DateOptions,
+    ms: f64,
+    zone: i64,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    let result = with_zone(zone, ms, |zone| {
+        bun_intl::date::format_date(options, ms, zone)
+    });
+    unsafe { give(&result, out, capacity) }
+}
+
+/// The name that `Date.prototype.toString` gives the zone of the process at `ms`.
+///
+/// # Safety
+/// `out` has room for `capacity` bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlDateZoneName(ms: f64, out: *mut u8, capacity: usize) -> usize {
+    let name = with_zone(Bun__intlZoneOfProcess(), ms, |zone| {
+        bun_intl::zone::date_string_zone_name(zone)
+    });
+    unsafe { give(&name, out, capacity) }
+}

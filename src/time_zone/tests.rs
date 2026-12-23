@@ -105,6 +105,52 @@ fn rules_of_the_north_and_the_south() {
 }
 
 #[test]
+fn summer_time_is_known() {
+    let north = ruled("CET-1CEST,M3.5.0,M10.5.0/3");
+    assert!(!north.is_summer_at(at(2024, 1, 5, 0)));
+    assert!(north.is_summer_at(at(2024, 7, 5, 0)));
+    let negative = ruled("IST-1GMT0,M10.5.0,M3.5.0/1");
+    assert!(negative.is_summer_at(at(2024, 1, 5, 0)));
+    assert!(!negative.is_summer_at(at(2024, 7, 5, 0)));
+    assert!(!ruled("JST-9").is_summer_at(at(2024, 7, 5, 0)));
+    assert!(!Zone::UTC.is_summer_at(0));
+}
+
+#[test]
+fn type_0_says_if_the_time_before_the_changes_is_summer_time() {
+    for changes in [&[][..], &[(100, 1)]] {
+        let mut bytes = file(changes, &[3600, 0], "");
+        let records_of_second_block = 54 + 44 + changes.len() * 9;
+        bytes[records_of_second_block + 4] = 1;
+        let zone = Zone::parse(&bytes).unwrap();
+        assert_eq!(zone.offset_at(99), 3600);
+        assert!(zone.is_summer_at(99));
+        assert_eq!(zone.is_summer_at(100), changes.is_empty());
+    }
+}
+
+#[test]
+fn zones_of_a_rule_alone() {
+    let january = at(2024, 1, 5, 0);
+    let july = at(2024, 7, 5, 0);
+    let found = |rule: &str| {
+        let zone = Zone::of_rule(rule.as_bytes()).unwrap();
+        [january, july].map(|time| (zone.offset_at(time), zone.is_summer_at(time)))
+    };
+    assert_eq!(found("UTC-3"), [(3 * 3600, false); 2]);
+    assert_eq!(found("<+03>-3"), [(3 * 3600, false); 2]);
+    assert_eq!(found("CET-1CEST"), [(3600, false), (7200, true)]);
+    assert_eq!(
+        found("EST5EDT,M3.2.0,M11.1.0"),
+        [(-5 * 3600, false), (-4 * 3600, true)]
+    );
+    assert_eq!(Zone::of_rule(b"UTC0"), Some(Zone::UTC));
+    for rule in ["Nope", "", "Europe/Nope", "CET-1CEST,M3.5.0"] {
+        assert_eq!(Zone::of_rule(rule.as_bytes()), None, "{rule}");
+    }
+}
+
+#[test]
 fn unusual_rules() {
     let nuuk = ruled("<-02>2<-01>,M3.5.0/-1,M10.5.0/0");
     assert_eq!(nuuk.offset_at(at(2026, 3, 29, 1) - 1), -2 * 3600);
