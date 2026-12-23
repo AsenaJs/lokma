@@ -902,8 +902,8 @@ Object.defineProperty(new Proxy(Object.defineProperty({}, 'a', { value: 1, writa
 Object.defineProperty(new String('abc'), 0, { value: 'a', configurable: true })	TypeError: Attempting to change configurable attribute of unconfigurable property.
 Object.defineProperty(new String('abc'), 0, { value: 'a', writable: true })	TypeError: Attempting to change writable attribute of unconfigurable property.
 Object.defineProperty(new String('abc'), 0, { value: 'a', enumerable: false })	TypeError: Attempting to change enumerable attribute of unconfigurable property.
-undefinedVariable = 1	no error
-(() => { 'use strict'; undefinedVariable = 1 })()	no error
+sloppyVariable = 1	no error
+(() => { 'use strict'; undefinedVariable = 1 })()	ReferenceError: undefinedVariable is not defined
 (() => { 'use strict'; undefined.foo = 'x' })()	TypeError: undefined is not an object (evaluating 'undefined.foo = 'x'')
 Object.defineProperties({}, undefined)	TypeError: undefined is not an object (evaluating 'Object.defineProperties({}, undefined)')
 Object.create({}, null)	TypeError: null is not an object (evaluating 'Object.create({}, null)')
@@ -1020,7 +1020,7 @@ JSON.foo.bar.baz	TypeError: undefined is not an object (evaluating 'JSON.foo.bar
 [].foo()	TypeError: [].foo is not a function. (In '[].foo()', '[].foo' is undefined)
 'abc'.foo()	TypeError: 'abc'.foo is not a function. (In ''abc'.foo()', ''abc'.foo' is undefined)
 (5).foo()	TypeError: (5).foo is not a function. (In '(5).foo()', '(5).foo' is undefined)
-[1, 2].map(undefinedVariable)	TypeError: Array.prototype.map callback must be a function
+[1, 2].map(undefinedVariable)	ReferenceError: undefinedVariable is not defined
 let { a: a1 } = null	TypeError: Cannot destructure property 'a' from null or undefined value
 let { a: a2 } = undefined	TypeError: Cannot destructure property 'a' from null or undefined value
 let { } = null	TypeError: Cannot destructure null or undefined value
@@ -1481,3 +1481,11 @@ let o = {}; { class C { get #s() { } static t(x) { return #s in x } }; if (!C.t(
 let o = {}; { class C { #s() { } static t(x) { return #s in x } }; if (!C.t(new C)) throw Error('no'); if (C.t({})) throw Error('yes') }	no error
 let o = {}; { class C { static set #s(v) { } static t(x) { return () => #s in x } }; if (!C.t(C)()) throw Error('no'); if (C.t({})()) throw Error('yes') }	no error
 let o = {}; { class C { set #s(v) { } static t(x) { return eval('#s in x') } }; if (!C.t(new C)) throw Error('no'); if (C.t({})) throw Error('yes') }	no error
+let o = {}; ({ q: o.a.b } = null)	TypeError: Cannot destructure property 'q' from null or undefined value
+let o = { a: {} }; ({ q: o.a.b, r: o.c } = null)	TypeError: Cannot destructure property 'q' from null or undefined value
+let o = {}; ({ [o.a]: o.b } = null)	TypeError: Cannot destructure null or undefined value
+let o = {}; var { [o.a]: r } = null	TypeError: Cannot destructure null or undefined value
+let o = {}; const {} = null; return o.unrelated	TypeError: Cannot destructure null or undefined value
+let o = {}, k = 0; ({ q: o[k], ...o.r } = null)	TypeError: Cannot destructure property 'q' from null or undefined value
+let o = {}, x = {}; if (x.q) { x.a = 1; x.b = 2; x.c = 3; x.d = 4; x.e = 5; x.f = 6 } else { x.r = 1 } o.a(7)	TypeError: o.a is not a function. (In 'o.a(7)', 'o.a' is undefined)
+let o = {}, x = {}; for (let i = 0; i < 2; i++) { if (x.q) { x.a = 1; x.b = 2; x.c = 3; x.d = 4; continue } x.s; o.a.b = 7 }	TypeError: undefined is not an object (evaluating 'o.a.b = 7')

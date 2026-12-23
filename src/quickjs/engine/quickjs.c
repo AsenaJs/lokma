@@ -8926,8 +8926,9 @@ JSValue JS_NewError(JSContext *ctx)
     return obj;
 }
 
-static JSValue JS_MakeError2(JSContext *ctx, JSErrorEnum error_num,
-                             bool add_backtrace, const char *message)
+static JSValue js_make_error_len(JSContext *ctx, JSErrorEnum error_num,
+                                 bool add_backtrace, const char *message,
+                                 size_t len)
 {
     JSValue obj, msg;
 
@@ -8939,7 +8940,7 @@ static JSValue JS_MakeError2(JSContext *ctx, JSErrorEnum error_num,
     }
     if (JS_IsException(obj))
         return JS_EXCEPTION;
-    msg = JS_NewString(ctx, message);
+    msg = JS_NewStringLen(ctx, message, len);
     if (JS_IsException(msg))
         msg = JS_NewString(ctx, "Invalid error message");
     if (!JS_IsException(msg)) {
@@ -8949,6 +8950,13 @@ static JSValue JS_MakeError2(JSContext *ctx, JSErrorEnum error_num,
     if (add_backtrace)
         build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, 0);
     return obj;
+}
+
+static JSValue JS_MakeError2(JSContext *ctx, JSErrorEnum error_num,
+                             bool add_backtrace, const char *message)
+{
+    return js_make_error_len(ctx, error_num, add_backtrace, message,
+                             strlen(message));
 }
 
 static JSValue JS_PRINTF_FORMAT_ATTR(4, 0)
@@ -23331,15 +23339,14 @@ static JSValue js_throw_type_error_text(JSContext *ctx, DynBuf *message)
     bool add_backtrace;
     JSValue obj;
 
-    dbuf_putc(message, '\0');
     if (dbuf_error(message)) {
         dbuf_free(message);
         return JS_ThrowOutOfMemory(ctx);
     }
     add_backtrace = !rt->in_out_of_memory &&
         (!sf || (JS_GetFunctionBytecode(sf->cur_func) == NULL));
-    obj = JS_MakeError2(ctx, JS_TYPE_ERROR, add_backtrace,
-                        (const char *)message->buf);
+    obj = js_make_error_len(ctx, JS_TYPE_ERROR, add_backtrace,
+                            (const char *)message->buf, message->size);
     dbuf_free(message);
     if (unlikely(JS_IsException(obj)))
         obj = JS_NULL;
@@ -23931,6 +23938,7 @@ static void js_put_class_name(JSContext *ctx, DynBuf *out, JSObject *p)
 static void js_put_value(JSContext *ctx, DynBuf *out, JSValueConst val)
 {
     const char *str;
+    size_t len;
 
     if (JS_IsObject(val)) {
         if (JS_IsFunction(ctx, val))
@@ -23945,13 +23953,13 @@ static void js_put_value(JSContext *ctx, DynBuf *out, JSValueConst val)
                     JS_AtomGetStr(ctx, buf, sizeof(buf), js_symbol_to_atom(ctx, val)));
         return;
     }
-    str = JS_ToCString(ctx, val);
+    str = JS_ToCStringLen(ctx, &len, val);
     if (!str) {
         JS_FreeValue(ctx, JS_GetException(ctx));
         return;
     }
     dbuf_printf(out, JS_IsString(val) ? "\"" : "");
-    dbuf_putstr(out, str);
+    dbuf_put(out, str, len);
     dbuf_printf(out, JS_IsString(val) ? "\"" : "");
     JS_FreeCString(ctx, str);
 }
@@ -24154,21 +24162,57 @@ static JSValue js_throw_invalid_right_side(JSContext *ctx, JSValueConst val,
     return js_throw_evaluating_site(ctx, &message, &site);
 }
 
-/// The first property that a pattern `{ a, b }` reads, or JS_ATOM_NULL.
+/// The first property that a pattern `{ a, b }` reads, or JS_ATOM_NULL. `depth` follows the object on the stack: a target
+/// such as `o.x` in `({ a: o.x } = value)` reads properties of other objects before.
 static JSAtom js_first_destructured_property(const JSThrowSite *site)
 {
     const uint8_t *code = site->b->byte_code_buf;
     uint32_t pos = site->pc;
-    int i;
+    int i, diff, pop_count, depth = 0;
 
-    for (i = 0; i < 6; i++) {
+    for (i = 0; i < 32; i++) {
         pos += short_opcode_info(code[pos]).size;
-        if (pos >= site->b->byte_code_len)
+        if (pos >= site->b->byte_code_len || js_jump_operand(code + pos, &diff))
             break;
-        if (code[pos] == OP_get_field || code[pos] == OP_get_field2)
-            return get_u32(code + pos + 1);
-        if (code[pos] == OP_get_length)
-            return JS_ATOM_length;
+        switch(code[pos]) {
+        case OP_get_field:
+        case OP_get_field2:
+            if (depth == 0)
+                return get_u32(code + pos + 1);
+            break;
+        case OP_get_length:
+            if (depth == 0)
+                return JS_ATOM_length;
+            break;
+        case OP_dup:
+            if (depth == 0)
+                continue;
+            break;
+        case OP_swap:
+            if (depth < 2) {
+                depth = 1 - depth;
+                continue;
+            }
+            break;
+        case OP_rot3l:
+            if (depth < 3) {
+                depth = (depth + 1) % 3;
+                continue;
+            }
+            break;
+        case OP_rot4l:
+            if (depth < 4) {
+                depth = (depth + 1) % 4;
+                continue;
+            }
+            break;
+        default:
+            break;
+        }
+        pop_count = js_op_pop_count(code + pos);
+        if (pop_count > depth)
+            break;
+        depth += short_opcode_info(code[pos]).n_push - pop_count;
     }
     return JS_ATOM_NULL;
 }
@@ -38905,6 +38949,10 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
                 for (j = 0; j < s->source_loc_count; j++) {
                     if (s->source_loc_slots[j].pc > pos)
                         s->source_loc_slots[j].pc -= delta;
+                }
+                for (j = 0; j < s->source_range_count; j++) {
+                    if (s->source_range_slots[j].pc > pos)
+                        s->source_range_slots[j].pc -= delta;
                 }
                 continue;
             }
