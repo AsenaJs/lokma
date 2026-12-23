@@ -6,7 +6,14 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readBuiltins, type Piece } from "../../../../scripts/build/lokma/cut-pieces.ts";
-import { armsIn, globalsIn, identifiers, pathsIn } from "../../../../scripts/build/lokma/cut-text.ts";
+import {
+  armsIn,
+  classOfConstructor,
+  globalsIn,
+  identifiers,
+  nameInError,
+  pathsIn,
+} from "../../../../scripts/build/lokma/cut-text.ts";
 
 const globals = (text: string) => globalsIn(text, [...new Set(text.match(identifiers) ?? [])]);
 
@@ -41,10 +48,28 @@ for (const text of [
 ])
   assert.ok(globals(text).has("*"), `* in ${JSON.stringify(text)}`);
 assert.ok(pathsIn("var ffi = globalThis.Bun.FFI;").has("Bun.FFI"));
-for (const text of ["var own=globalThis.console;", "$ = console;", "$={...globalThis.console,context}", "make(console)"])
+for (const text of [
+  "var own=globalThis.console;",
+  "$ = console;",
+  "$={...globalThis.console,context}",
+  "make(console)",
+])
   assert.ok(pathsIn(text).has("console.*"), `console.* in ${JSON.stringify(text)}`);
 for (const text of ["var {log}=console;", "globalThis.console.log(1)", "console.error(1)", "$={console:1}"])
   assert.ok(!pathsIn(text).has("console.*"), `no console.* in ${JSON.stringify(text)}`);
+
+assert.equal(nameInError("fetch", "g:", undefined), "fetch\tg:fetch");
+assert.equal(nameInError("serve", "p:Bun.", ["p:Bun.serve", "p:Bun.*"]), "Bun.serve\tp:Bun.serve");
+assert.equal(nameInError("image", "w:", ["p:Bun.Image", "q:image"]), "image\tw:image,p:Bun.Image");
+assert.equal(nameInError("start", "w:", []), "start");
+assert.equal(nameInError("answer", "", undefined), "answer");
+assert.equal(nameInError("WebSocket", "n:", ["n:WebSocket", "n:*", "m:ws"]), "WebSocket\tn:WebSocket");
+
+assert.equal(classOfConstructor("bindgen_WebSocket_constructWebSocket"), "WebSocket");
+assert.equal(classOfConstructor("bindgen_WebSocket_constructWebSocket.llvm.123"), "WebSocket");
+assert.equal(classOfConstructor("bindgen_Server_constructServerWebSocket"), "ServerWebSocket");
+for (const other of ["bindgen_WebSocket_jsWebSocketPrototypeFunction_send", "bindgen_construct", "constructWebSocket"])
+  assert.equal(classOfConstructor(other), undefined, other);
 
 const table = 0x5000;
 const entries = [0x1020, 0x1030];
@@ -87,6 +112,36 @@ for (const [before, index] of [
   [["movzbl\t0xc(%rdi), %eax", "testl\t%eax, %eax", "je\t0x1002 <f+0x2>"]],
 ] as const)
   assert.equal(dispatcher([...before], index), undefined, `no arms after ${before.join("; ")}`);
+
+const frequentTagFirst = (changes: Record<number, string> = {}) => {
+  const lines: Record<number, string> = {
+    0x1000: "movzbl\t0x8(%rdi), %eax",
+    0x1002: "cmpl\t$0x1, %eax",
+    0x1004: "jne\t0x1010 <f+0x10>",
+    0x1006: "callq\t0x2100 <b>",
+    0x1008: "retq",
+    0x1010: "movl\t%eax, %eax",
+    0x1012: "jmpq\t*0x5000(,%rax,8)",
+    0x1020: "callq\t0x2000 <a>",
+    0x1025: "retq",
+    0x1030: "callq\t0x2200 <c>",
+    0x1035: "retq",
+    ...changes,
+  };
+  const listing = Object.entries(lines).map(([address, text]) => `  ${Number(address).toString(16)}:      \t${text}`);
+  return armsIn(listing.join("\n"), 0x1000, 0x1036, entryAt);
+};
+const known = frequentTagFirst();
+assert.ok(known, "the arms behind a tag that is asked for first");
+assert.deepEqual([known(0x1020), known(0x1030), known(0x1006)], [[0], [1], undefined]);
+for (const changes of [
+  { 0x1008: "nop" },
+  { 0x1025: "jmp\t0x1010 <f+0x10>" },
+  { 0x1002: "decl\t%eax" },
+  { 0x1004: "jmp\t0x1010 <f+0x10>" },
+  { 0x1010: "decl\t%eax" },
+])
+  assert.equal(frequentTagFirst(changes), undefined, `no arms with ${JSON.stringify(changes)}`);
 
 assert.equal(armsIn("  1000:      \tretq", 0x1000, 0x1001, entryAt), undefined);
 
@@ -134,6 +189,13 @@ for (const name of [
   "<bun_js_printer::__gated_printer::Printer<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>>::print_expr",
 ])
   assert.equal(conditionOf(name), "p:Bun.serve", name);
+for (const name of [
+  "bindgen_WebSocket_constructWebSocket",
+  "bindgen_WebSocket_constructWebSocket.llvm.123",
+  "<bun_runtime::webcore::websocket::WebSocket>::create",
+])
+  assert.equal(conditionOf(name), "n:WebSocket m:ws m:undici", name);
+assert.equal(conditionOf("bindgen_WebSocket_jsWebSocketPrototypeFunction_send"), "always");
 
 const output = process.argv[2]!;
 mkdirSync(output, { recursive: true });

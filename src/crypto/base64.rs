@@ -49,6 +49,6 @@ pub(crate) fn decode_url(text: EncodedSlice<'_>) -> Result<Option<SensitiveBytes
         let len = bun_base64::decode_lenient_len(text.len());
         let mut bytes = SensitiveBytes::try_with_capacity(len)?;
         let result = bytes.append_with(len, |out| base64::decode(text, out, Alphabet::UrlSafe));
-        Ok(result.is_successful().then_some(bytes))
+        Ok(result.is_ok().then_some(bytes))
     })
 }

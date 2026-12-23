@@ -1,4 +1,4 @@
-//! The errors of `lib/internal/errors.js` that `Buffer` and `StringDecoder` throw.
+//! The errors of `lib/internal/errors.js` that `Buffer` throws.
 
 use bun_core::fmt as bun_fmt;
 use bun_jsc::{ErrorCode, JSGlobalObject, JSValue, JsError, JsResult};

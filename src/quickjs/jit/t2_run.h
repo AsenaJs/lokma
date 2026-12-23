@@ -462,7 +462,14 @@ static no_inline JSValue t2_get_var_slow(JSContext *ctx, JSStackFrame *sf, T2IC 
     return JS_GetGlobalVar(ctx, ic->atom, throws);
 }
 
-/// The way of a key that is a name: a symbol, or a text that is an atom.
+/// Whether a key is a name of the engine. A text has to be one itself: `Symbol(text)` makes the block of the text the symbol, and
+/// `description` gives it back as a text. So the address alone does not tell a text from a symbol.
+static inline bool t2_is_plain_name(JSValueConst key)
+{
+    return T2_TAG(key) == JS_TAG_SYMBOL || (T2_TAG(key) == JS_TAG_STRING && JS_VALUE_GET_STRING(key)->atom_type == JS_ATOM_TYPE_STRING);
+}
+
+/// The way of a key for which t2_is_plain_name() is true.
 static T2Way *t2_way_of_key(JSContext *ctx, T2IC *ic, JSObject *p, JSValueConst key)
 {
     for (int w = 0; w < T2_WAYS; w++)
@@ -473,7 +480,7 @@ static T2Way *t2_way_of_key(JSContext *ctx, T2IC *ic, JSObject *p, JSValueConst 
 
 static JSAtom t2_name_of_key(JSContext *ctx, JSValueConst key)
 {
-    if (T2_TAG(key) == JS_TAG_SYMBOL || (T2_TAG(key) == JS_TAG_STRING && JS_VALUE_GET_STRING(key)->atom_type == JS_ATOM_TYPE_STRING)) {
+    if (t2_is_plain_name(key)) {
         JSAtom atom = js_get_atom_index(ctx->rt, JS_VALUE_GET_PTR(key));
         return __JS_AtomIsTaggedInt(atom) ? JS_ATOM_NULL : atom;
     }
@@ -482,7 +489,7 @@ static JSAtom t2_name_of_key(JSContext *ctx, JSValueConst key)
 
 static no_inline JSValue t2_element_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValue key, uint32_t x, T2IC *ic)
 {
-    if (T2_TAG(object) == JS_TAG_OBJECT && (T2_TAG(key) == JS_TAG_SYMBOL || T2_TAG(key) == JS_TAG_STRING)) {
+    if (T2_TAG(object) == JS_TAG_OBJECT && t2_is_plain_name(key)) {
         JSObject *p = JS_VALUE_GET_OBJ(object);
         T2Way *way = t2_way_of_key(ctx, ic, p, key);
         JSValue *found = way ? (JSValue *)((char *)(way->holder ? way->holder : p)->prop + way->offset) : NULL;
@@ -1058,11 +1065,6 @@ static uint8_t t2_answer_of(JSCFunction *func, int magic)
     if (func == (JSCFunction *)js_array_push && !magic)
         return T2_PUSH;
     return T2_ASK;
-}
-
-static bool t2_is_plain_name(JSValueConst key)
-{
-    return T2_TAG(key) == JS_TAG_SYMBOL || (T2_TAG(key) == JS_TAG_STRING && JS_VALUE_GET_STRING(key)->atom_type == JS_ATOM_TYPE_STRING);
 }
 
 /// Whether `list` is an array to which a value can be added without a question to anybody, as js_array_push asks it.
@@ -1760,7 +1762,7 @@ HELPER(loc_init)
 
 static no_inline int t2_in_known(JSContext *ctx, T2IC *ic, JSValueConst object, JSValueConst key)
 {
-    if (T2_TAG(object) == JS_TAG_OBJECT && (T2_TAG(key) == JS_TAG_SYMBOL || T2_TAG(key) == JS_TAG_STRING)) {
+    if (T2_TAG(object) == JS_TAG_OBJECT && t2_is_plain_name(key)) {
         JSObject *p = JS_VALUE_GET_OBJ(object);
         T2Way *way = t2_way_of_key(ctx, ic, p, key);
         if (way)

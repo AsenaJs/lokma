@@ -5,18 +5,111 @@ use std::borrow::Cow;
 
 use bun_ast::Loader;
 use bun_bundler::options::{self, OutputFile, OutputKind};
-use bun_core::{Global, Ordinal, Output, ZBox};
+use bun_core::{Fd, Global, Ordinal, Output, ZBox, strings};
 use bun_options_types::compile_target::CompileTarget;
 use bun_options_types::trim::{Feature, TrimFeature, TrimRequest};
+use bun_resolve_builtins::Alias;
 use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
 use bun_standalone_graph::with_executable_image;
-use bun_trim::{ProgramUse, RuntimeRequirement, SealedProgram, TrimPlan};
+use bun_trim::{KeptName, ProgramUse, RuntimeRequirement, SealedProgram, TrimPlan, read_kept};
 use lokma_compile_defaults::{
     BUN_BUILD, Choice, Flags, KeptFor, NO_FILE, Obstacle, Proof, Seen, Tools,
 };
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::api::js_bundler::js_bundler::CompileOptions;
 use crate::cli::command::Context;
+
+/// `--pack` of this process's build.
+static PACKS: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" {
+    static lokma_pack_starter: [u8; 0];
+    static lokma_pack_starter_end: [u8; 0];
+}
+
+/// The starter of packed programs, which `src/quickjs/pack_starter.c` holds. Empty where this `bun` cannot pack. Both
+/// symbols bound one object in the read-only data, and the first is not behind the second, so the slice between them is
+/// sound.
+fn starter() -> &'static [u8] {
+    let start = (&raw const lokma_pack_starter).cast::<u8>();
+    let end = (&raw const lokma_pack_starter_end).cast::<u8>();
+    unsafe { core::slice::from_raw_parts(start, end.addr() - start.addr()) }
+}
+
+fn note_packing(
+    args: &bun_clap::Args<bun_clap::Help>,
+    compiles: bool,
+    compiles_ahead_of_time: bool,
+    target: &CompileTarget,
+) {
+    if !args.flag(b"--pack") {
+        return;
+    }
+    if !compiles {
+        Output::err_generic("--pack requires --compile", ());
+        Global::exit(1);
+    }
+    if compiles_ahead_of_time {
+        Output::err_generic("--pack cannot be used with --aot", ());
+        Global::exit(1);
+    }
+    if !target.is_default() || starter().is_empty() || args.option(b"--target") == Some(b"browser")
+    {
+        Output::err_generic("--pack is not there yet for this target, only for Linux x64", ());
+        Global::exit(1);
+    }
+    PACKS.store(true, Ordering::Relaxed);
+}
+
+/// What the program has to know about being packed.
+pub(crate) fn flags_of_packing() -> StandaloneFlags {
+    match PACKS.load(Ordering::Relaxed) {
+        true => StandaloneFlags::PACKED,
+        false => StandaloneFlags::default(),
+    }
+}
+
+/// Puts the packed form of the executable in its place, if the build asked for `--pack`.
+pub(crate) fn pack_if_asked(folder: Fd, outfile: &[u8]) {
+    if !PACKS.load(Ordering::Relaxed) {
+        return;
+    }
+    match pack_file(folder, outfile) {
+        Ok((plain, packed)) => bun_core::pretty!(
+            "    <green>pack<r>  <b><blue>{}<r>  {} to {}. It needs /proc and memory that may be made executable, and perf and gdb cannot read it\n",
+            bstr::BStr::new(outfile),
+            bun_core::fmt::size(plain, Default::default()),
+            bun_core::fmt::size(packed, Default::default()),
+        ),
+        Err(why) => {
+            Output::err_generic(
+                "--pack failed for {}: {}",
+                (bstr::BStr::new(outfile), bstr::BStr::new(&why)),
+            );
+            Global::exit(1);
+        }
+    }
+}
+
+/// The sizes of the file before and after. `folder` is the one that `outfile` names, as for the writer of the executable.
+fn pack_file(folder: Fd, outfile: &[u8]) -> Result<(usize, usize), Vec<u8>> {
+    let failed = |error: bun_sys::Error| error.name().to_vec();
+    let name = ZBox::from_bytes(bun_paths::basename(outfile));
+    let program = bun_sys::File::read_from(folder, name.as_bytes()).map_err(failed)?;
+    let packed = lokma_pack::pack(&program, starter())
+        .map_err(|error| error.message().as_bytes().to_vec())?;
+    let mut buffer = [0u8; 64];
+    let written =
+        bun_paths::fs::FileSystem::tmpname(b"packed", &mut buffer, bun_core::fast_random())
+            .map_err(|error| bun_core::output::ErrName::name(&error).to_vec())?;
+    let temporary = bun_sys::Tmpfile::create_with_mode(folder, written, 0o755).map_err(failed)?;
+    bun_sys::File::borrow(&temporary.file.fd()).write_all(&packed).map_err(failed)?;
+    bun_sys::fchmod(temporary.file.fd(), 0o755).map_err(failed)?;
+    temporary.close().rename_to(folder, &name).map_err(failed)?;
+    Ok((program.len(), packed.len()))
+}
 
 /// Called when every flag of `bun build` is read. Without a flag that says what to cut, a build that compiles trims, and
 /// cuts what the program does not reach if it can prove that no code arrives.
@@ -35,6 +128,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
         ),
     ];
     let options = &mut ctx.bundler_options;
+    options.trim.keep = names_to_keep(args, options.compile);
     let flags = Flags {
         compiles: options.compile,
         keeps_all: args.flag(b"--no-trim"),
@@ -47,6 +141,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
     };
     let executable_path = options.compile_executable_path.as_deref();
     let target = &options.compile_target;
+    note_packing(args, options.compile, options.aot.is_some(), target);
     match lokma_compile_defaults::choose(flags, || can_be_cut(target, executable_path)) {
         Err(refusal) => {
             Output::err_generic("{}", format_args!("{}", refusal.message()));
@@ -60,6 +155,53 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
             }
         }
     }
+}
+
+/// The values of `--keep`, each one name.
+fn names_to_keep(args: &bun_clap::Args<bun_clap::Help>, compiles: bool) -> Vec<Box<[u8]>> {
+    let lists = args.options(b"--keep");
+    if !lists.is_empty() && !compiles {
+        Output::err_generic("--keep requires --compile", ());
+        Global::exit(1);
+    }
+    lists
+        .iter()
+        .flat_map(|list| strings::split(list, b","))
+        .map(|name| Box::from(name.trim_ascii()))
+        .filter(|name: &Box<[u8]>| !name.is_empty())
+        .collect()
+}
+
+/// The values of `--keep` for a build that trims. Ends the build at one that names nothing.
+fn read_names_to_keep(trim: &TrimRequest) -> Vec<KeptName<'_>> {
+    let is_builtin = |name: &[u8]| Alias::has(name, bun_ast::Target::Bun, Default::default());
+    let read = |value| {
+        let kept = read_kept(value, is_builtin);
+        let value = bstr::BStr::new(value);
+        match kept {
+            KeptName::NamesNothing => {
+                Output::err_generic("--keep={} names nothing that can be left out", (value,));
+                Global::exit(1);
+            }
+            KeptName::WordOfACut => {
+                Output::err_generic(
+                    "--keep={} names nothing that can be left out by --trim, which keeps modules and names and no word that starts with w:, q:, x:, b:, task: or timer:",
+                    (value,),
+                );
+                Global::exit(1);
+            }
+            KeptName::Unheard => {
+                bun_core::note!(
+                    "--keep={} changes nothing: --trim leaves out nothing of that name",
+                    value
+                );
+                Output::flush();
+            }
+            KeptName::Module(_) | KeptName::Path(_) | KeptName::AllOfBun => {}
+        }
+        kept
+    };
+    trim.keep.iter().map(|value| read(value)).collect()
 }
 
 /// The same for `compile` of `Bun.build`, where `trim: false` is what `--no-trim` is on the command line. `keeps_all` and
@@ -184,10 +326,11 @@ impl Sealed {
         flags: StandaloneFlags,
         exec_argv: &[u8],
     ) -> Sealed {
+        let kept = read_names_to_keep(trim);
         let sealed = if trim.sealed {
-            Sealed::Promised(read_program(output_files, format, None))
+            Sealed::Promised(read_program(output_files, format, &kept, None))
         } else if trim.seals_if_proven {
-            prove(output_files, format, flags, exec_argv)
+            prove(output_files, format, &kept, flags, exec_argv)
         } else {
             Sealed::No
         };
@@ -314,6 +457,7 @@ fn kept_for(
 fn prove(
     output_files: &[OutputFile],
     format: options::Format,
+    kept: &[KeptName<'_>],
     flags: StandaloneFlags,
     exec_argv: &[u8],
 ) -> Sealed {
@@ -334,7 +478,7 @@ fn prove(
     }) {
         proof.obstruct("an option of --compile-exec-argv that loads code".to_string());
     }
-    let program = read_program(output_files, format, Some(&mut proof));
+    let program = read_program(output_files, format, kept, Some(&mut proof));
     let mut obstacles = proof.into_obstacles();
     obstacles.sort_by_key(|obstacle| (obstacle.file != NO_FILE, obstacle.file, obstacle.line));
     let mut map = None;
@@ -376,9 +520,11 @@ fn is_run(file: &OutputFile) -> bool {
 fn read_program(
     output_files: &[OutputFile],
     format: options::Format,
+    kept: &[KeptName<'_>],
     mut proof: Option<&mut Proof<'_>>,
 ) -> SealedProgram {
     let mut program = SealedProgram::default();
+    kept.iter().for_each(|name| program.keep_name(name));
     for (index, file) in output_files.iter().enumerate() {
         if file.loader == Loader::Html {
             program.keep_all("everything (the program bundles an HTML page)".into());

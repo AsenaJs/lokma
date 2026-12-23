@@ -743,6 +743,7 @@ fn resolve_trim<'a>(flags: &CompileFlags<'a>) -> Result<TrimRequest, OptionError
         is_template: trim.is_template,
         sealed: trim.sealed,
         seals_if_proven: false,
+        keep: Vec::new(),
     })
 }
 
