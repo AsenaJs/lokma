@@ -26,8 +26,18 @@ static const CharRange *intl_load_marks(void)
     return winner;
 }
 
+/// The marks that Unicode 18 adds, which the engine's tables do not have yet.
+static const uint32_t intl_new_marks[][2] = {
+    { 0x5c8, 0x5c9 }, { 0xb53, 0xb54 }, { 0x1ade, 0x1adf }, { 0x1aec, 0x1af0 }, { 0x10ecb, 0x10ecf },
+    { 0x10ef0, 0x10ef9 }, { 0x11df0, 0x11df0 }, { 0x1d127, 0x1d128 }, { 0x1d250, 0x1d252 },
+    { 0x1d25b, 0x1d25c }, { 0x1d25f, 0x1d25f }, { 0x1d280, 0x1d281 },
+};
+
 bool Bun__isMark(uint32_t code_point)
 {
+    for (size_t i = 0; i < countof(intl_new_marks) && code_point >= intl_new_marks[i][0]; i++)
+        if (code_point <= intl_new_marks[i][1])
+            return true;
     const CharRange *marks = atomic_load(&intl_marks);
     if (!marks)
         marks = intl_load_marks();
