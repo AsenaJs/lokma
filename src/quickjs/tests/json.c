@@ -9,9 +9,11 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 #ifdef FORCE_GC_AT_MALLOC
 #define ROUNDS "60"
 #define MEMORY_STEP 4000
+#define LINE_DEPTH "5000"
 #else
 #define ROUNDS "4000"
 #define MEMORY_STEP 64
+#define LINE_DEPTH "50000"
 #endif
 
 static JSValue engine_parse(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -475,7 +477,7 @@ static void reads_lines(void)
     IS("JSON.stringify(JSONL.parse('{\"a\":1,\"b\":2}\\n'.repeat(3) + '{\"b\":1,\"b\":2,\"0\":3,\"__proto__\":4}'))",
         "[{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"0\":3,\"b\":2,\"__proto__\":4}]");
     IS("JSONL.parse('[\"0123456789012345678901234567890123456789\",{\"é\":[]}]\\n'.repeat(2000)).length", "2000");
-    IS("(() => { const d = 50000, r = JSONL.parseChunk('['.repeat(d) + ']'.repeat(d) + ']'); return r.values.length + ',' + r.read + ',' + r.error.name })()", "1,100000,SyntaxError");
+    IS("(() => { const d = " LINE_DEPTH ", r = JSONL.parseChunk('['.repeat(d) + ']'.repeat(d) + ']'); return r.values.length + ',' + (r.read - 2 * d) + ',' + r.error.name })()", "1,0,SyntaxError");
 
     js("globalThis.batched = text => { const a = JSONL.parseChunk(text), b = JSONL.parseChunk(bytes(text)), e = bytes(text.slice(0, a.read)).length; return JSON.stringify(a.values) === JSON.stringify(b.values) && a.done === b.done && !a.error === !b.error && b.read === e ? a.values.length + (a.done ? 'D' : a.error ? 'S' : 'M') : 'bytes differ: ' + [a.values.length, a.done, !!a.error, a.read, '/', b.values.length, b.done, !!b.error, b.read, e].join(' ') }");
     js("globalThis.ascii = ('{\"a\":1,\"b\":[true,\"' + 'c'.repeat(500) + '\"]}\\n').repeat(80); globalThis.other = ('{\"é\":\"' + '漢🎉'.repeat(100) + '\",\"b\":[1]}\\n').repeat(80)");
