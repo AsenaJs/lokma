@@ -63,6 +63,10 @@ profile:
 Requests a second of the AsenaJS example: 98 to 111 % (plain text, full API, validation, database reads with and
 without drizzle). CPU-heavy work in a Rust crate that the load does not make hot is not measured.
 
+Measured with the 26 crates that define a hot function at s. The six more that only compile a generic one (`std`,
+`bun_deflate`, `bun_io`, `bun_text`, `bun_zlib`, `bun_zstd_decoder`) came to the list afterwards: what they add to the
+size is not measured.
+
 ## The flags
 
 They stand in [`../lokma.ts`](../lokma.ts).
@@ -74,5 +78,5 @@ They stand in [`../lokma.ts`](../lokma.ts).
   (`-disable-vp`).
 - A trimmable build keeps one section of code. With a profile Bun's flags keep `.text.hot` and `.text.unlikely` apart,
   and both the rules for a cut and `src/lokma/cut` know `.text` alone.
-- Cold functions get `minsize` in C and C++. rustc has no such option: with `MinSizeRel` the crates with a hot
-  function are built with `opt-level` s and every other crate with z.
+- Cold functions get `minsize` in C and C++. rustc has no such option: with `MinSizeRel` the crates that
+  define or compile a hot function are built with `opt-level` s and every other crate with z.
