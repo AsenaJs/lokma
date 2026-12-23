@@ -1,14 +1,17 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -55471,13 +55471,25 @@
+@@ -55471,6 +55471,21 @@
      return js_bool(ret);
  }
  
-+/// After a timeout or a termination inside of a global `match` or `replace`, `lastIndex` is 0: JavaScriptCore writes it
-+/// before the first match and not at each one.
++static bool js_regexp_has_own_matches(JSContext *ctx, JSValueConst rx);
++
++/// After a timeout or a termination while a global `match` or `replace` looks for matches, `lastIndex` is 0: JavaScriptCore
++/// writes it before the first match and not at each one. What an `exec` of the script has written stays.
 +static void js_regexp_rewind(JSContext *ctx, JSValueConst rx)
 +{
-+    if (!JS_IsUncatchableError(ctx->rt->current_exception) || !js_get_regexp(ctx, rx, false))
++    if (!JS_IsUncatchableError(ctx->rt->current_exception) || !js_get_regexp(ctx, rx, false) ||
++        !js_regexp_has_own_matches(ctx, rx))
 +        return;
 +    JSValue error = JS_GetException(ctx);
 +    if (JS_SetProperty(ctx, rx, JS_ATOM_lastIndex, js_int32(0)) < 0)
@@ -19,38 +22,28 @@
  static JSValue js_regexp_Symbol_match(JSContext *ctx, JSValueConst this_val,
                                        int argc, JSValueConst *argv)
  {
-     // [Symbol.match](str)
-     JSValueConst rx = this_val;
-     JSValue A, S, flags, result, matchStr;
--    int global, n, fullUnicode, isEmpty;
-+    int global = 0, n, fullUnicode, isEmpty;
-     JSString *p;
- 
-     if (!JS_IsObject(rx))
-@@ -55548,6 +55560,8 @@
-     return A;
- 
- exception:
-+    if (global)
-+        js_regexp_rewind(ctx, rx);
-     JS_FreeValue(ctx, A);
-     JS_FreeValue(ctx, result);
-     JS_FreeValue(ctx, flags);
-@@ -55813,7 +55827,7 @@
-     JSString *p, *sp, *rp;
-     StringBuffer b_s, *b = &b_s;
-     ValueBuffer v_b, *results = &v_b;
--    int nextSourcePosition, n, j, functionalReplace, is_global, fullUnicode;
-+    int nextSourcePosition, n, j, functionalReplace, is_global = 0, fullUnicode;
-     uint32_t nCaptures;
-     int64_t position;
- 
-@@ -55992,6 +56006,8 @@
-     goto done1;
- 
- exception:
-+    if (is_global)
-+        js_regexp_rewind(ctx, rx);
-     res = JS_EXCEPTION;
- done:
-     string_buffer_free(b);
+@@ -55516,8 +55531,10 @@
+         for(;;) {
+             JS_FreeValue(ctx, result);
+             result = JS_RegExpExec(ctx, rx, S);
+-            if (JS_IsException(result))
++            if (JS_IsException(result)) {
++                js_regexp_rewind(ctx, rx);
+                 goto exception;
++            }
+             if (JS_IsNull(result))
+                 break;
+             matchStr = JS_ToStringFree(ctx, JS_GetPropertyInt64(ctx, result, 0));
+@@ -55871,8 +55888,11 @@
+     for(;;) {
+         JSValue result;
+         result = JS_RegExpExec(ctx, rx, str);
+-        if (JS_IsException(result))
++        if (JS_IsException(result)) {
++            if (is_global)
++                js_regexp_rewind(ctx, rx);
+             goto exception;
++        }
+         if (JS_IsNull(result))
+             break;
+         if (value_buffer_append(results, result) < 0)

@@ -55471,11 +55471,14 @@ static JSValue js_regexp_test(JSContext *ctx, JSValueConst this_val,
     return js_bool(ret);
 }
 
-/// After a timeout or a termination inside of a global `match` or `replace`, `lastIndex` is 0: JavaScriptCore writes it
-/// before the first match and not at each one.
+static bool js_regexp_has_own_matches(JSContext *ctx, JSValueConst rx);
+
+/// After a timeout or a termination while a global `match` or `replace` looks for matches, `lastIndex` is 0: JavaScriptCore
+/// writes it before the first match and not at each one. What an `exec` of the script has written stays.
 static void js_regexp_rewind(JSContext *ctx, JSValueConst rx)
 {
-    if (!JS_IsUncatchableError(ctx->rt->current_exception) || !js_get_regexp(ctx, rx, false))
+    if (!JS_IsUncatchableError(ctx->rt->current_exception) || !js_get_regexp(ctx, rx, false) ||
+        !js_regexp_has_own_matches(ctx, rx))
         return;
     JSValue error = JS_GetException(ctx);
     if (JS_SetProperty(ctx, rx, JS_ATOM_lastIndex, js_int32(0)) < 0)
@@ -55489,7 +55492,7 @@ static JSValue js_regexp_Symbol_match(JSContext *ctx, JSValueConst this_val,
     // [Symbol.match](str)
     JSValueConst rx = this_val;
     JSValue A, S, flags, result, matchStr;
-    int global = 0, n, fullUnicode, isEmpty;
+    int global, n, fullUnicode, isEmpty;
     JSString *p;
 
     if (!JS_IsObject(rx))
@@ -55528,8 +55531,10 @@ static JSValue js_regexp_Symbol_match(JSContext *ctx, JSValueConst this_val,
         for(;;) {
             JS_FreeValue(ctx, result);
             result = JS_RegExpExec(ctx, rx, S);
-            if (JS_IsException(result))
+            if (JS_IsException(result)) {
+                js_regexp_rewind(ctx, rx);
                 goto exception;
+            }
             if (JS_IsNull(result))
                 break;
             matchStr = JS_ToStringFree(ctx, JS_GetPropertyInt64(ctx, result, 0));
@@ -55560,8 +55565,6 @@ static JSValue js_regexp_Symbol_match(JSContext *ctx, JSValueConst this_val,
     return A;
 
 exception:
-    if (global)
-        js_regexp_rewind(ctx, rx);
     JS_FreeValue(ctx, A);
     JS_FreeValue(ctx, result);
     JS_FreeValue(ctx, flags);
@@ -55827,7 +55830,7 @@ static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
     JSString *p, *sp, *rp;
     StringBuffer b_s, *b = &b_s;
     ValueBuffer v_b, *results = &v_b;
-    int nextSourcePosition, n, j, functionalReplace, is_global = 0, fullUnicode;
+    int nextSourcePosition, n, j, functionalReplace, is_global, fullUnicode;
     uint32_t nCaptures;
     int64_t position;
 
@@ -55885,8 +55888,11 @@ static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
     for(;;) {
         JSValue result;
         result = JS_RegExpExec(ctx, rx, str);
-        if (JS_IsException(result))
+        if (JS_IsException(result)) {
+            if (is_global)
+                js_regexp_rewind(ctx, rx);
             goto exception;
+        }
         if (JS_IsNull(result))
             break;
         if (value_buffer_append(results, result) < 0)
@@ -56006,8 +56012,6 @@ static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
     goto done1;
 
 exception:
-    if (is_global)
-        js_regexp_rewind(ctx, rx);
     res = JS_EXCEPTION;
 done:
     string_buffer_free(b);
@@ -63954,7 +63958,8 @@ static bool string_get_tzabbr(const uint8_t *sp, int *pp, int *offset) {
 }
 
 /// Whether there is one number in the whole string. Signs and dots before such a number do not count and only its value says
-/// what it is, as in JavaScriptCore. A sign with six digits is left alone, that is an expanded year of the ISO form.
+/// what it is, as in JavaScriptCore. A sign after it makes the date invalid. A sign with six digits is left alone, that is an
+/// expanded year of the ISO form.
 static bool js_date_has_one_number(const uint8_t *sp)
 {
     int numbers = 0, digits = 0;
@@ -63999,6 +64004,8 @@ static bool js_date_parse_otherstring(const uint8_t *sp,
         p_start = p;
         c = sp[p];
         if (has_one_number && (c == '+' || c == '-' || c == '.')) {
+            if (c != '.' && (has_year || num_index))
+                return false;
             p++;
         } else
         if (c == '+' || c == '-') {

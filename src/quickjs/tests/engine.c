@@ -736,6 +736,7 @@ static void a_date_of_one_number_is_read_as_in_bun(void)
     CHECK(holds("['001', '-012', '013', '031', '032', '-50', '+100', '-5', '..5', 'jan +1'].map(day).join()"
                 "  === '2001.1.1,2001.12.1,-,-,2032.1.1,1950.1.1,100.1.1,2001.5.1,2001.5.1,2001.1.1'"));
     CHECK(holds("day('-000001') === '-1.1.1' && day('+000000') === '0.1.1' && day('-000000') === '-' && day('Jan 1 0001') === '1.1.1' && day('Jan 5 2000') === '2000.1.5'"));
+    CHECK(holds("['5+', '5 -', '5 +', '-0+', '.1 +', 'Jan 5 +', '2024 -', '5-', '+5 .', 'Jan 5 .'].map(day).join() === '-,-,-,-,-,-,-,2001.5.1,2001.5.1,2001.1.5'"));
     js("delete globalThis.day");
 }
 
@@ -746,19 +747,30 @@ static int stops_at_once(JSContext *context, void *opaque)
 
 static void last_index_is_zero_after_a_stop(void)
 {
-    static const char *const calls[] = { "text.replace(rx, 'b')", "text.replaceAll(rx, 'bb')", "text.match(rx)" };
+    static const struct {
+        const char *call;
+        const char *after;
+    } calls[] = {
+        { "text.replace(rx, 'b')", "rx.lastIndex === 0" },
+        { "text.replaceAll(rx, 'bb')", "rx.lastIndex === 0" },
+        { "text.match(rx)", "rx.lastIndex === 0" },
+        { "'aa'.replace(rx, () => { rx.lastIndex = 7; for (;;); })", "rx.lastIndex === 7" },
+        { "rx.exec = function () { this.lastIndex = 42; for (;;); }; text.replace(rx, 'b')", "rx.lastIndex === 42" },
+        { "text.match(rx)", "rx.lastIndex === 42" },
+    };
     js("globalThis.rx = /a/g; globalThis.text = 'a'.repeat(3000);");
     for (size_t i = 0; i < countof(calls); i++) {
         JS_SetInterruptHandler(rt, stops_at_once, NULL);
         ctx->interrupt_counter = 100;
-        JSValue done = JS_Eval(ctx, calls[i], strlen(calls[i]), "stop.js", JS_EVAL_TYPE_GLOBAL);
+        JSValue done = JS_Eval(ctx, calls[i].call, strlen(calls[i].call), "stop.js", JS_EVAL_TYPE_GLOBAL);
         JS_SetInterruptHandler(rt, NULL, NULL);
         CHECK(JS_IsException(done));
         JSValue error = JS_GetException(ctx);
         CHECK(JS_IsUncatchableError(error));
         JS_FreeValue(ctx, error);
-        CHECK(holds("rx.lastIndex === 0"));
+        CHECK(holds(calls[i].after));
     }
+    js("delete rx.exec");
     CHECK(holds("(() => { rx.lastIndex = 7; try { text.replace(rx, () => { throw 1 }) } catch (e) { return e === 1 && rx.lastIndex === 0 } })()"));
     js("delete globalThis.rx; delete globalThis.text");
 }

@@ -1,11 +1,12 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -63937,6 +63937,27 @@
+@@ -63937,6 +63937,28 @@
      return false;
  }
  
 +/// Whether there is one number in the whole string. Signs and dots before such a number do not count and only its value says
-+/// what it is, as in JavaScriptCore. A sign with six digits is left alone, that is an expanded year of the ISO form.
++/// what it is, as in JavaScriptCore. A sign after it makes the date invalid. A sign with six digits is left alone, that is an
++/// expanded year of the ISO form.
 +static bool js_date_has_one_number(const uint8_t *sp)
 +{
 +    int numbers = 0, digits = 0;
@@ -28,7 +29,7 @@
  /* parse toString, toUTCString and other formats */
  static bool js_date_parse_otherstring(const uint8_t *sp,
                                        int fields[minimum_length(9)],
-@@ -63947,6 +63968,7 @@
+@@ -63947,6 +63969,7 @@
      bool has_mon = false;
      bool has_time = false;
      int num_index = 0;
@@ -36,20 +37,22 @@
  
      /* initialize fields to the beginning of 2001-01-01 */
      fields[0] = 2001;
-@@ -63959,7 +63981,11 @@
+@@ -63959,7 +63982,13 @@
  
      while (string_skip_spaces(sp, &p)) {
          p_start = p;
 -        if ((c = sp[p]) == '+' || c == '-') {
 +        c = sp[p];
 +        if (has_one_number && (c == '+' || c == '-' || c == '.')) {
++            if (c != '.' && (has_year || num_index))
++                return false;
 +            p++;
 +        } else
 +        if (c == '+' || c == '-') {
              if (has_time && string_get_tzoffset(sp, &p, &fields[8], false)) {
                  *is_local = false;
              } else {
-@@ -63990,7 +64016,7 @@
+@@ -63990,7 +64019,7 @@
                      return false;
                  has_time = true;
              } else {
