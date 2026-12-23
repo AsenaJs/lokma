@@ -464,6 +464,21 @@ static void instanceof_calls_no_function_of_the_engine(void)
     CHECK(holds("[{}, 1, () => {}].every(right => { try { ({}) instanceof right } catch (error) { return error instanceof TypeError } })"));
 }
 
+/// How deep the chain may be is a matter of the build: an optimized one follows it in a loop, as the stock Bun does.
+static void instanceof_follows_a_long_chain_of_bound_functions(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    static const char *const bare[] = { "", "Object.setPrototypeOf(bound, null);" };
+    for (size_t i = 0; i < countof(bare); i++) {
+        char text[600];
+        snprintf(text, sizeof(text), "(() => { const { bind } = Function.prototype, target = function () {}, object = new target(); let bound = target;"
+            "  for (let i = 0; i < 20000; i++) { bound = bind.call(bound, null); Object.defineProperty(bound, 'name', { value: '' }); %s }"
+            "  try { return object instanceof bound } catch (error) { return error instanceof RangeError } })()", bare[i]);
+        CHECK(holds(text));
+    }
+#endif
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -484,4 +499,5 @@ RUN_TESTS({ "prepare", prepare },
     { "an error keeps its async context", an_error_keeps_its_async_context },
     { "a waiting function needs no resolving functions", a_waiting_function_needs_no_resolving_functions },
     { "promises settle in the order of Bun", promises_settle_in_the_order_of_bun },
-    { "instanceof calls no function of the engine", instanceof_calls_no_function_of_the_engine })
+    { "instanceof calls no function of the engine", instanceof_calls_no_function_of_the_engine },
+    { "instanceof follows a long chain of bound functions", instanceof_follows_a_long_chain_of_bound_functions })
