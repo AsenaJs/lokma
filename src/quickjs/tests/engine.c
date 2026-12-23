@@ -128,6 +128,16 @@ static void a_var_does_not_hide_a_binding_of_the_module(void)
     }
 }
 
+static void precompiled_builtins_can_be_read(void)
+{
+    CHECK(holds("[...Iterator.zip([[1, 2], [3, 4]])].join('|') === '1,3|2,4'"));
+    CHECK(holds("JSON.stringify([...Iterator.zipKeyed({ a: [1], b: [2] })]) === '[{\"a\":1,\"b\":2}]'"));
+    js("globalThis.made = undefined; Array.fromAsync([1, 2], x => x * 2).then(made => { globalThis.made = made }); 0");
+    jobs();
+    CHECK(holds("made.join() === '2,4'"));
+    js("delete globalThis.made");
+}
+
 static JSValue run_inside(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
 {
     JSValue previous = JS_GetAsyncContext(rt);
@@ -183,4 +193,5 @@ RUN_TESTS({ "prepare", prepare },
     { "nan is an index of a typed array", nan_is_an_index_of_a_typed_array },
     { "a module is linked again", a_module_is_linked_again },
     { "a var does not hide a binding of the module", a_var_does_not_hide_a_binding_of_the_module },
+    { "precompiled builtins can be read", precompiled_builtins_can_be_read },
     { "an error keeps its async context", an_error_keeps_its_async_context })
