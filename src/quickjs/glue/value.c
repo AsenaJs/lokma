@@ -1369,10 +1369,13 @@ static bool value_has_class_constructor_bytecode(const JSFunctionBytecode *bytec
     return false;
 }
 
-/// An interface of the web that is written as a function: like the `prototype` of a class, and unlike that of a
-/// function, its `prototype` cannot be replaced. A frozen function is not one.
+/// An interface of the web that src/js writes as a function: like the `prototype` of a class, and unlike that of a
+/// function, its `prototype` cannot be replaced. A frozen function is not one, and neither is a function of the program,
+/// which Babel gives such a `prototype` when it compiles a class to ES5.
 static bool value_is_interface(JSObject *function)
 {
+    if (!function->u.func.function_bytecode->is_builtin)
+        return false;
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, function, JS_ATOM_prototype);
     return shape && !(shape->flags & (JS_PROP_WRITABLE | JS_PROP_TMASK)) && function->extensible;

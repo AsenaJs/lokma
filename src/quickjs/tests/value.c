@@ -964,8 +964,13 @@ static void tests_values(void)
     CHECK(!JSC__JSValue__isClass(js("Math.max"), ctx));
     CHECK(!JSC__JSValue__isClass(js("({})"), ctx));
     CHECK(!JSC__JSValue__isClass(js("1"), ctx));
-    CHECK(JSC__JSValue__isClass(js("(() => { function I() {} Object.defineProperty(I, 'prototype', { writable: false }); return I })()"), ctx));
-    CHECK(!JSC__JSValue__isClass(js("Object.freeze(function () {})"), ctx));
+    LkValue interface = js("(() => { function I() {} Object.defineProperty(I, 'prototype', { writable: false }); return I })()");
+    CHECK(!JSC__JSValue__isClass(interface, ctx));
+    value_object(interface)->u.func.function_bytecode->is_builtin = true;
+    CHECK(JSC__JSValue__isClass(interface, ctx));
+    LkValue frozen = js("Object.freeze(function () {})");
+    value_object(frozen)->u.func.function_bytecode->is_builtin = true;
+    CHECK(!JSC__JSValue__isClass(frozen, ctx));
     CHECK(!JSC__JSValue__isClass(js("Promise"), ctx));
 
     CHECK(JSC__JSValue__isConstructor(js("(function () {})")));
