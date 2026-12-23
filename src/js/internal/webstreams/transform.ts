@@ -132,6 +132,7 @@ class Transform {
     readableHighWaterMark: number,
     readableSize: Strategy["size"],
   ) {
+    transformBrand.attach(facade, this);
     this.facade = facade;
     this.writable = writables.createStream(new TransformSink(this), started, writableHighWaterMark, writableSize);
     this.readable = readables.createStream(new TransformSource(this), started, readableHighWaterMark, readableSize);
@@ -360,7 +361,10 @@ class TransformSource implements SourceAlgorithms {
   }
 }
 
+/** Of every TransformStream and every codec stream: what `$inheritsTransformStream` asks for. */
 const transformBrand: Brand<Transform> = createBrand();
+/** Of what the constructor TransformStream has made: the only streams that its getters accept. */
+const interfaceBrand: Brand<Transform> = createBrand();
 const controllerBrand: Brand<TransformController> = createBrand();
 
 interface Transformer {
@@ -415,12 +419,12 @@ function TransformStream(
     readableHighWaterMark,
     forReadable.size,
   );
-  transformBrand.attach(this, stream);
+  interfaceBrand.attach(this, stream);
   $resolvePromise(started, callStart(converted, stream.controller));
 }
 
 function toTransform(value: unknown): Transform {
-  const stream = transformBrand.of(value);
+  const stream = interfaceBrand.of(value);
   if (stream === undefined) throw $ERR_INVALID_THIS("TransformStream");
   return stream;
 }
