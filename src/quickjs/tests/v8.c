@@ -88,7 +88,7 @@ const char *Bun__reported_node_v8_version = "14.6.202.34-node.40";
 
 static JSPromiseData *promise_of(LkValue promise)
 {
-    return JS_GetOpaque(lk_decode(promise), JS_CLASS_PROMISE);
+    return js_promise_of(lk_decode(promise));
 }
 
 LkValue JSC__JSPromise__create(JSContext *context)

@@ -727,7 +727,7 @@ V8_EXPORT V8Local _ZN2v87Promise6ResultEv(V8Local this)
 /// `v8::Promise::HasHandler() const`.
 V8_EXPORT bool _ZNK2v87Promise10HasHandlerEv(V8Local this)
 {
-    const JSPromiseData *promise = JS_GetOpaque(v8_get(this), JS_CLASS_PROMISE);
+    const JSPromiseData *promise = js_promise_of(v8_get(this));
     return promise->is_handled;
 }
 
