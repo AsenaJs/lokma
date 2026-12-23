@@ -604,8 +604,8 @@ static void a_promise_is_counted_as_it_lies(void)
 
 static void changed_promises_are_asked_again(void)
 {
-    static const char *const same[] = { "promise", "Object.freeze(promise)" };
-    static const char *const other[] = { "Object.assign(promise, { x: 1 })", "Object.setPrototypeOf(promise, null)", "Object.setPrototypeOf(promise, Object.create(Promise.prototype))",
+    static const char *const same[] = { "promise", "Object.freeze(promise)", "Object.assign(promise, { x: 1 })" };
+    static const char *const other[] = { "Object.assign(promise, { constructor: Promise })", "Object.setPrototypeOf(promise, null)", "Object.setPrototypeOf(promise, Object.create(Promise.prototype))",
         "new (class extends Promise {})(() => {})", "new Proxy(promise, {})", "({ then() {} })", "1" };
     char text[300];
     for (size_t i = 0; i < countof(same); i++) {
@@ -636,6 +636,8 @@ static void changed_promises_are_asked_again(void)
            "Object.defineProperty(Promise, Symbol.species, original.species); undefined");
         give("expected", lk_own(ctx, JS_NewString(ctx, changes[i][1])));
         CHECK(holds("note.join() + '/' + got.join() === expected"));
+        CHECK(ctx->std_promise_then + ctx->std_promise_species == 1);
+        ctx->std_promise_then = ctx->std_promise_species = true;
     }
     CHECK(js_promise_follows_std(ctx, lk_decode(js("settled"))));
     js("delete globalThis.note; delete globalThis.original; delete globalThis.got; delete globalThis.settled");
@@ -666,6 +668,191 @@ static void promises_settle_in_the_order_of_bun(void)
     jobs();
     CHECK(holds("log.join(' ') === 'a1 true a2 b1 b2 d1 f1 t h1 a3 b3 e1 TypeError TypeError2 g1 a4 c1 d2 e2 1+2+th t t g2 th th g'"));
     js("delete globalThis.log");
+}
+
+/// The expected order is what the stock Bun prints for the same program.
+static void finally_takes_the_short_way_of_bun(void)
+{
+    js("(() => {\n"
+       "globalThis.log = [];\n"
+       "const say = x => { log.push(x) }, both = (n, p) => p.then(v => say(n + v), e => say(n + '!' + (e.name ?? e)));\n"
+       "(async () => { for (let i = 1; i < 7; i++) { await 0; say(i) } })();\n"
+       "const from = { a: () => 1, b: () => Promise.resolve(2), c: () => ({ then(r) { say('t'); r(3) } }), d: () => { throw 'd' }, e: () => Promise.reject('e'), f: () => ({ get then() { throw 'f' } }), g: () => ({ then(r, j) { j('g') } }) };\n"
+       "for (const n in from) both(n, Promise.resolve(0).finally(from[n]));\n"
+       "both('h', Promise.reject('h').finally(() => {}));\n"
+       "})()");
+    jobs();
+    CHECK(holds("log.join(' ') === '1 t 2 a0 d!d f!f h!h 3 b0 c0 e!e g!g 4 5 6'"));
+    js("delete globalThis.log");
+}
+
+static void finally_without_a_species_makes_a_plain_promise(void)
+{
+    js("globalThis.ended = Object.assign(Promise.resolve(3), { constructor: { [Symbol.species]: undefined } }).finally(() => {}); globalThis.got = 0; ended.then(value => { got = value })");
+    jobs();
+    CHECK(holds("got === 3 && ended.constructor === Promise"));
+    js("delete globalThis.ended; delete globalThis.got");
+}
+
+static void give_a_promise_of(const char *name, JSContext *realm)
+{
+    JSValue global = JS_GetGlobalObject(realm);
+    JS_SetPropertyStr(ctx, lk_decode(js("globalThis")), name, JS_GetPropertyStr(realm, global, "Promise"));
+    JS_FreeValue(realm, global);
+}
+
+/// Each in a realm of its own, because what is lost stays lost. `finally()` takes two jobs on the short way and four on that of the
+/// specification.
+static void whoever_writes_to_the_promise_loses_the_short_way(void)
+{
+    static const struct { const char *text; int jobs; } writes[] = {
+        { "0", 2 },
+        { "Object.defineProperty(P.prototype, 'then', Object.getOwnPropertyDescriptor(P.prototype, 'then'))", 2 },
+        { "Object.defineProperty(P.prototype, 'constructor', { value: P })", 2 },
+        { "Object.defineProperty(P, Symbol.species, Object.getOwnPropertyDescriptor(P, Symbol.species))", 2 },
+        { "P.prototype.catch = P.prototype.catch; P.prototype.other = 1; class S extends P {}; S.resolve(1).then()", 2 },
+        { "P.prototype.then = P.prototype.then", 4 },
+        { "P.prototype.constructor = P", 4 },
+        { "Object.defineProperty(P.prototype, 'then', { enumerable: true })", 4 },
+        { "{ const { then } = P.prototype; delete P.prototype.then; P.prototype.then = then }", 4 },
+        { "{ const first = Object.getOwnPropertyDescriptor(P, Symbol.species); Object.defineProperty(P, Symbol.species, { get() {} }); Object.defineProperty(P, Symbol.species, first) }", 4 },
+        { "Object.freeze(P.prototype)", 4 },
+        { "Object.getPrototypeOf(P.prototype).then = undefined; delete Object.getPrototypeOf(P.prototype).then", 4 },
+    };
+    for (size_t i = 0; i < countof(writes); i++) {
+        JSContext *other = JS_NewContext(rt);
+        CHECK(other);
+        give_a_promise_of("P", other);
+        js(writes[i].text);
+        js("globalThis.at = 0; { let n = 0; (async () => { for (; n < 9; n++) await 0 })(); P.resolve().finally(() => {}).then(() => { at = n }) }");
+        jobs();
+        CHECK(js("at") == lk_own(ctx, js_int32(writes[i].jobs)));
+        js("delete globalThis.P; delete globalThis.at");
+        JS_FreeContext(other);
+    }
+}
+
+static void a_generator_awaits_what_return_brings_to_its_delegate(void)
+{
+    js("(() => {\n"
+       "globalThis.log = [];\n"
+       "const say = x => { log.push(x) }, both = (n, p) => p.then(v => say(n + v.value + v.done), e => say(n + '!' + (e.name ?? e)));\n"
+       "const run = (n, inner, how) => { const it = (async function* () { try { yield* inner } finally { say(n + 'z') } })(); it.next().then(() => { both(n, how(it)); both(n + '-', it.next()) }) };\n"
+       "const ends = { [Symbol.asyncIterator]() { return { next: async () => ({ value: 1 }), return: async v => ({ value: v, done: true }), throw: async v => ({ value: 't' + v, done: true }) } } };\n"
+       "(async () => { for (let i = 1; i < 10; i++) { await 0; say(i) } })();\n"
+       "run('a', [1, 2], it => it.return(5)); run('b', ends, it => it.return(Promise.resolve(6))); run('c', ends, it => it.return(Promise.reject('r'))); run('d', [1], it => it.return(Promise.reject('r')));\n"
+       "both('e', (async function* () {})().return(Object.defineProperty(Promise.resolve(1), 'constructor', { get() { throw 'p' } })));\n"
+       "})()");
+    jobs();
+    CHECK(holds("log.join(' ') === '1 e!p 2 3 4 bz cz 5 az b6true b-undefinedtrue cundefinedtrue c-undefinedtrue dz 6 a5true a-undefinedtrue d!TypeError d-undefinedtrue 7 8 9'"));
+    js("delete globalThis.log");
+}
+
+static JSValue stops(JSContext *realm, JSValueConst self, int argc, JSValueConst *argv)
+{
+    JS_ThrowInternalError(realm, "stopped");
+    JS_SetUncatchableError(realm, realm->rt->current_exception);
+    return JS_EXCEPTION;
+}
+
+/// `return()` of a generator inside of `yield *` asks a promise for its constructor, which can call the generator again: such a call waits.
+/// The order is that of the stock Bun.
+static void a_delegate_is_not_entered_twice(void)
+{
+    js("(() => {\n"
+       "globalThis.log = [];\n"
+       "const inner = { [Symbol.asyncIterator]() { return this }, next() { return { value: 1 } }, return(v) { log.push('return' + v); return { value: v, done: true } } };\n"
+       "const it = (async function* () { yield* inner })(), value = Promise.resolve(5);\n"
+       "let asked = 0;\n"
+       "Object.defineProperty(value, 'constructor', { get() { log.push('asked'); if (asked++ < 3) it.next().then(r => log.push('next' + r.value + r.done)); return Promise } });\n"
+       "it.next().then(() => it.return(value)).then(r => log.push('returned' + r.value + r.done), e => log.push(e.name));\n"
+       "})()");
+    jobs();
+    CHECK(holds("log.join(' ') === 'asked return5 nextundefinedtrue returned5true'"));
+    js("delete globalThis.log");
+}
+
+/// Once a stop has gone by, a generator that it hit answers again.
+static void a_stopped_return_does_not_block_a_generator(void)
+{
+    give("stop", lk_own(ctx, JS_NewCFunction(ctx, stops, "stop", 0)));
+    js("globalThis.log = []; globalThis.it = (async function* () {})(); it.next(); undefined");
+    jobs();
+    static const char hit[] = "{ let asked = 0; it.return(Object.defineProperty(Promise.resolve(1), 'constructor', { get() { return asked++ ? Promise : stop() } })) }";
+    JSValue result = JS_Eval(ctx, hit, strlen(hit), "stop.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(JS_IsException(result) && JS_IsUncatchableError(rt->current_exception));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    js("it.next().then(r => log.push(r.done)); undefined");
+    jobs();
+    CHECK(holds("log.join() === 'true'"));
+    js("delete globalThis.log; delete globalThis.it; delete globalThis.stop");
+}
+
+/// A stop on its way out runs no `return()` of an iterator.
+static void a_stop_closes_no_iterator(void)
+{
+    give("stop", lk_own(ctx, JS_NewCFunction(ctx, stops, "stop", 0)));
+    js("globalThis.closed = 0; globalThis.endless = { [Symbol.iterator]() { return this }, next() { return { value: 1 } }, return() { closed++; return {} } };"
+       "globalThis.Stops = class extends Promise { static resolve() { return stop() } }; undefined");
+    static const char *const ways[] = { "Stops.all(endless)", "Stops.race(endless)", "Array.from(endless, stop)" };
+    for (size_t i = 0; i < countof(ways); i++) {
+        JSValue result = JS_Eval(ctx, ways[i], strlen(ways[i]), "stop.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_IsException(result) && JS_IsUncatchableError(rt->current_exception));
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    }
+    CHECK(holds("closed === 0"));
+    js("delete globalThis.closed; delete globalThis.endless; delete globalThis.Stops; delete globalThis.stop");
+}
+
+/// A plain promise of a realm that nobody has changed is followed without a question. Later a promise that was given is asked once, and
+/// again by its own `then()` when it names another constructor. The numbers are those of the stock Bun.
+static void promise_all_asks_for_the_species_like_bun(void)
+{
+    js("globalThis.asked = 0; globalThis.first = Object.getOwnPropertyDescriptor(Promise, Symbol.species); globalThis.species = Promise;"
+       "Object.defineProperty(Promise, Symbol.species, { configurable: true, get() { asked++; return species } });"
+       "globalThis.ask = given => ['all', 'allSettled', 'any', 'race'].map(name => { asked = 0; Promise[name](given()).catch = 1; return asked }).join()");
+    CHECK(holds("ask(() => [1, {}]) === '0,0,0,0'"));
+    CHECK(holds("ask(() => [Promise.resolve(1)]) === '1,1,1,1'"));
+    CHECK(holds("ask(() => [1, new Promise(() => {}), 2]) === '1,1,1,1'"));
+    js("species = class Other extends Promise {}");
+    CHECK(holds("ask(() => [1, {}]) === '0,0,0,0'"));
+    CHECK(holds("ask(() => [Promise.resolve(1), 1]) === '2,2,2,2'"));
+    jobs();
+    js("Object.defineProperty(Promise, Symbol.species, first); delete globalThis.asked; delete globalThis.first; delete globalThis.species; delete globalThis.ask");
+    ctx->std_promise_species = true;
+}
+
+/// A stop is thrown once. A promise that is rejected with it would keep it from whoever ends the jobs.
+static void no_promise_takes_a_stop(void)
+{
+    static const char *const ways[] = {
+        "Promise.resolve({ then: stop })",
+        "Promise.resolve().then(() => ({ get then() { return stop() } }))",
+        "Promise.resolve().then(() => new Promise(stop))",
+        "Promise.resolve().then(() => Promise.try(stop))",
+        "Promise.resolve().then(() => Promise.all({ [Symbol.iterator]: stop }))",
+        "Promise.resolve().then(() => Promise.race({ [Symbol.iterator]: stop }))",
+        "Promise.resolve().finally(stop)",
+        "Promise.resolve().finally(() => ({ then: stop }))",
+        "(async () => { await 0; stop() })()",
+        "(async function* () { await 0; stop() })().next()",
+        "Promise.resolve().then(() => (async function* () { stop() })().next())",
+        "(async () => { await 0; for await (const x of { [Symbol.iterator]: () => ({ next: stop }) }); })()",
+        "(async () => { await 0; for (const x of { [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return: stop }) }) throw 1 })()",
+    };
+    give("stop", lk_own(ctx, JS_NewCFunction(ctx, stops, "stop", 0)));
+    for (size_t i = 0; i < countof(ways); i++) {
+        JSContext *last;
+        int result;
+        js(ways[i]);
+        do {
+            result = JS_ExecutePendingJob(rt, &last);
+        } while (result > 0);
+        CHECK(result < 0 && JS_IsUncatchableError(rt->current_exception));
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        jobs();
+    }
+    js("delete globalThis.stop");
 }
 
 static void instanceof_calls_no_function_of_the_engine(void)
@@ -731,7 +918,7 @@ static void a_write_below_a_namespace_is_refused(void)
     give("ns", lk_own(ctx, JS_GetModuleNamespace(ctx, definition)));
     JS_FreeValue(ctx, done);
     js("globalThis.refused = change => { try { change() } catch (e) { return e instanceof TypeError } return false };");
-    CHECK(holds("['x', 'other', 0, Symbol.iterator].every(key => refused(() => { 'use strict'; Object.create(ns)[key] = 5 })"
+    CHECK(holds("['x', 'other', Symbol.iterator].every(key => refused(() => { 'use strict'; Object.create(ns)[key] = 5 })"
                 "  && refused(() => { 'use strict'; Object.create(Object.create(ns))[key] = 5 }) && !Reflect.set(Object.create(ns), key, 5))"));
     CHECK(holds("!Reflect.set(ns, 'x', 5, {}) && !Reflect.set(ns, 'other', 5) && refused(() => Object.assign(Object.create(ns), { x: 1 }))"));
     CHECK(holds("(() => { const own = Object.create(ns, { y: { value: 1, writable: true } }); own.y = 2; const middle = Object.create(ns, { x: { value: 1, writable: true } });"
@@ -742,6 +929,11 @@ static void a_write_below_a_namespace_is_refused(void)
                 "  Object.setPrototypeOf(top, ns);"
                 "  for (let i = 0; i < 400; i++) if (!refused(() => set(Object.create(middle), i)) || !refused(() => keyed(Object.create(middle), 'added', i))) return false;"
                 "  return true })()"));
+    CHECK(holds("['0', 1, '4294967294'].every(key => { const below = Object.create(Object.create(ns)); below[key] = 5;"
+                "  return below[key] === 5 && Reflect.set(Object.create(ns), key, 5) && !Reflect.set(ns, key, 5) && !Reflect.set(ns, key, 5, {})"
+                "    && refused(() => { 'use strict'; ns[key] = 5 }) })"));
+    CHECK(holds("['4294967295', '-1', '01', '1.5'].every(key => !Reflect.set(Object.create(ns), key, 5))"));
+    CHECK(holds("Array.prototype.push.call(Object.setPrototypeOf([], ns), 1) === 1 && Object.keys(Object.assign(Object.create(ns), { 0: 1 })).join() === '0'"));
     js("delete globalThis.ns; delete globalThis.refused");
 }
 
@@ -781,6 +973,75 @@ static void a_typed_sort_compares_the_values_that_were_there(void)
     CHECK(holds("(() => { const a = new Int32Array([3, 1, 2]), seen = new Set(); a.sort((x, y) => { seen.add(x).add(y); if (a.length) a.buffer.transfer(); return x - y });"
                 "  return a.length === 0 && [...seen].sort().join() === '1,2,3' })()"));
     CHECK(holds("(a => { try { a.sort(() => { throw 1 }) } catch (error) { return error === 1 && String(a) === '3,1,2' } })(new Uint8Array([3, 1, 2]))"));
+}
+
+static void a_join_inside_itself_gives_an_empty_text(void)
+{
+    CHECK(holds("(() => { const a = [1]; a.push(a, 2); return a.join() === '1,,2' && String(a) === '1,,2' && a.toLocaleString() === '1,,2' && a.join('-') === '1--2'"
+                "  && a.join() === '1,,2' })()"));
+    CHECK(holds("(() => { const b = [], c = [b, 1]; b.push(c, 2); return b.join() === ',1,2' && c.join() === ',2,1' && b.toLocaleString() === ',1,2' })()"));
+    CHECK(holds("(() => { const like = { length: 2, 0: 'x', join: Array.prototype.join, toString: Array.prototype.toString }; like[1] = like; return like.join() === 'x,' })()"));
+    CHECK(holds("(() => { const o = [1, { toString: () => o.join('+') }], twice = [1]; return o.join() === '1,' && [twice, twice].join() === '1,1' })()"));
+    CHECK(holds("(() => { const t = []; t.push(t, { toString() { throw 1 } }); try { t.join() } catch (e) { return e === 1 && [t.length, t[0] === t].join() === '2,true' } })()"));
+    CHECK(holds("(() => { const t = [0]; t.push(t); let n = 0; const odd = [t, { toString() { if (!n++) throw 1; return 'y' } }];"
+                "  try { odd.join() } catch (e) {} return odd.join() === '0,,y' })()"));
+#ifndef FORCE_GC_AT_MALLOC
+    CHECK(holds("(() => { let deep = [1]; for (let i = 0; i < 100000; i++) deep = [deep]; try { deep.join() } catch (e) { return e instanceof RangeError } })()"));
+#endif
+}
+
+static void a_date_of_one_number_is_read_as_in_bun(void)
+{
+    js("globalThis.day = text => { const d = new Date(text); return Number.isNaN(d.getTime()) ? '-' : [d.getFullYear(), d.getMonth() + 1, d.getDate()].join('.') };");
+    CHECK(holds("['-0', '+1', '.1', '000000000', '-00', '+000', 'abc -0'].map(day).join() === '2000.1.1,2001.1.1,2001.1.1,2000.1.1,2000.1.1,2000.1.1,2000.1.1'"));
+    CHECK(holds("['001', '-012', '013', '031', '032', '-50', '+100', '-5', '..5', 'jan +1'].map(day).join()"
+                "  === '2001.1.1,2001.12.1,-,-,2032.1.1,1950.1.1,100.1.1,2001.5.1,2001.5.1,2001.1.1'"));
+    CHECK(holds("day('-000001') === '-1.1.1' && day('+000000') === '0.1.1' && day('-000000') === '-' && day('Jan 1 0001') === '1.1.1' && day('Jan 5 2000') === '2000.1.5'"));
+    CHECK(holds("['5+', '5 -', '5 +', '-0+', '.1 +', 'Jan 5 +', '2024 -', '5-', '+5 .', 'Jan 5 .'].map(day).join() === '-,-,-,-,-,-,-,2001.5.1,2001.5.1,2001.1.5'"));
+    js("delete globalThis.day");
+}
+
+static int stops_at_once(JSContext *context, void *opaque)
+{
+    return 1;
+}
+
+static void last_index_is_zero_after_a_stop(void)
+{
+    static const struct {
+        const char *call;
+        const char *after;
+    } calls[] = {
+        { "text.replace(rx, 'b')", "rx.lastIndex === 0" },
+        { "text.replaceAll(rx, 'bb')", "rx.lastIndex === 0" },
+        { "text.match(rx)", "rx.lastIndex === 0" },
+        { "'aa'.replace(rx, () => { rx.lastIndex = 7; for (;;); })", "rx.lastIndex === 7" },
+        { "rx.exec = function () { this.lastIndex = 42; for (;;); }; text.replace(rx, 'b')", "rx.lastIndex === 42" },
+        { "text.match(rx)", "rx.lastIndex === 42" },
+        { "rx = /a|(?:b+)+c/g; ('aa' + 'b'.repeat(40)).replace(rx, 'x')", "rx.lastIndex === 0" },
+    };
+    js("globalThis.rx = /a/g; globalThis.text = 'a'.repeat(3000);");
+    for (size_t i = 0; i < countof(calls); i++) {
+        JS_SetInterruptHandler(rt, stops_at_once, NULL);
+        ctx->interrupt_counter = 100;
+        JSValue done = JS_Eval(ctx, calls[i].call, strlen(calls[i].call), "stop.js", JS_EVAL_TYPE_GLOBAL);
+        JS_SetInterruptHandler(rt, NULL, NULL);
+        CHECK(JS_IsException(done));
+        JSValue error = JS_GetException(ctx);
+        CHECK(JS_IsUncatchableError(error));
+        JS_FreeValue(ctx, error);
+        CHECK(holds(calls[i].after));
+    }
+    js("rx = /a/g; undefined");
+    CHECK(holds("(() => { rx.lastIndex = 7; try { text.replace(rx, () => { throw 1 }) } catch (e) { return e === 1 && rx.lastIndex === 0 } })()"));
+    js("delete globalThis.rx; delete globalThis.text");
+}
+
+static void with_resolvers_names_its_properties_as_bun(void)
+{
+    CHECK(holds("Reflect.ownKeys(Promise.withResolvers()).join() === 'resolve,reject,promise'"));
+    CHECK(holds("(() => { class Mine extends Promise {} const made = Promise.withResolvers.call(Mine); made.resolve(1);"
+                "  return made.promise instanceof Mine && typeof made.reject === 'function' })()"));
 }
 
 static int polls, stop_at;
@@ -1002,6 +1263,15 @@ RUN_TESTS({ "prepare", prepare },
     { "a promise is counted as it lies", a_promise_is_counted_as_it_lies },
     { "changed promises are asked again", changed_promises_are_asked_again },
     { "promises settle in the order of Bun", promises_settle_in_the_order_of_bun },
+    { "finally takes the short way of Bun", finally_takes_the_short_way_of_bun },
+    { "finally without a species makes a plain promise", finally_without_a_species_makes_a_plain_promise },
+    { "whoever writes to the promise loses the short way", whoever_writes_to_the_promise_loses_the_short_way },
+    { "a generator awaits what return brings to its delegate", a_generator_awaits_what_return_brings_to_its_delegate },
+    { "a delegate is not entered twice", a_delegate_is_not_entered_twice },
+    { "a stopped return does not block a generator", a_stopped_return_does_not_block_a_generator },
+    { "a stop closes no iterator", a_stop_closes_no_iterator },
+    { "Promise.all asks for the species like Bun", promise_all_asks_for_the_species_like_bun },
+    { "no promise takes a stop", no_promise_takes_a_stop },
     { "instanceof calls no function of the engine", instanceof_calls_no_function_of_the_engine },
     { "instanceof follows a long chain of bound functions", instanceof_follows_a_long_chain_of_bound_functions },
     { "a string gives its characters to a copy of properties", a_string_gives_its_characters_to_a_copy_of_properties },
@@ -1010,6 +1280,10 @@ RUN_TESTS({ "prepare", prepare },
     { "private elements go on an object that takes nothing new", private_elements_go_on_an_object_that_takes_nothing_new },
     { "a sort writes back what it has read", a_sort_writes_back_what_it_has_read },
     { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there },
+    { "a join inside itself gives an empty text", a_join_inside_itself_gives_an_empty_text },
+    { "a date of one number is read as in Bun", a_date_of_one_number_is_read_as_in_bun },
+    { "lastIndex is zero after a stop", last_index_is_zero_after_a_stop },
+    { "withResolvers names its properties as Bun", with_resolvers_names_its_properties_as_bun },
     { "replace leaves out only what nobody sees", replace_leaves_out_only_what_nobody_sees },
     { "replace runs an expression once", replace_runs_an_expression_once },
     { "replace can be stopped between matches", replace_can_be_stopped_between_matches },

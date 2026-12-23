@@ -15,8 +15,6 @@ bool JSC__VM__executionForbidden(JSRuntime *rt);
 
 typedef LkValue PromiseProducer(void *opaque, JSContext *ctx);
 
-static const void *promise_derived_by(const JSJobEntry *job);
-
 typedef struct PromiseHandler {
     JSContext *realm;
     LkHostFunction *function;
@@ -33,7 +31,6 @@ typedef struct PromiseRejection {
     JSValue promise;
     JSValue owner;
     JSValue async_context;
-    bool is_derived;
 } PromiseRejection;
 
 typedef struct PromiseRejections {
@@ -41,12 +38,6 @@ typedef struct PromiseRejections {
     size_t length;
     size_t capacity;
 } PromiseRejections;
-
-typedef struct PromiseReport {
-    const PromiseRejections *entries;
-    const PromiseRejection *current;
-    const struct PromiseReport *outer;
-} PromiseReport;
 
 typedef struct PromiseState {
     bool ready;
@@ -62,9 +53,6 @@ typedef struct PromiseState {
     JSValue escaped;
     JSContext *realm_of_new_tick_queue;
     JSContext *reporting_realm;
-    const PromiseReport *reporting;
-    /// The job that runs. Tells who derived a promise, once one is rejected.
-    const JSJobEntry *job;
     uint32_t running_jobs;
 } PromiseState;
 
@@ -437,30 +425,12 @@ uint32_t JSC__JSPromise__status(LkValue promise)
     return promise_data(promise)->promise_state;
 }
 
-static bool promise_rejections_have_derived(const PromiseRejections *list, LkValue promise)
-{
-    for (size_t i = list->length; i-- > 0;)
-        if (lk_peek(list->entries[i].promise) == promise)
-            return list->entries[i].is_derived;
-    return false;
-}
-
-static bool promise_is_derived(const PromiseState *state, LkValue promise)
-{
-    if (state->reporting && lk_peek(state->reporting->current->promise) == promise)
-        return state->reporting->current->is_derived;
-    for (const PromiseReport *report = state->reporting; report; report = report->outer)
-        if (promise_rejections_have_derived(report->entries, promise))
-            return true;
-    return promise_rejections_have_derived(&state->rejected, promise) || promise_rejections_have_derived(&state->held, promise);
-}
-
 LkValue JSC__JSPromise__result(LkValue promise, JSRuntime *rt)
 {
     JSPromiseData *data = promise_data(promise);
     if (data->promise_state == JS_PROMISE_PENDING)
         return LK_EMPTY;
-    if (data->promise_state == JS_PROMISE_REJECTED && !data->is_handled && promise_is_derived(promise_state(rt), promise))
+    if (data->promise_state == JS_PROMISE_REJECTED && data->is_derived)
         data->is_handled = true;
     return lk_own_runtime(lk_runtime_of(rt), js_dup(data->promise_result));
 }
@@ -748,7 +718,6 @@ static void promise_was_rejected(JSContext *ctx, PromiseState *state, JSValueCon
         .promise = js_dup(promise),
         .owner = lk_dup(owner),
         .async_context = JS_GetAsyncContext(ctx->rt),
-        .is_derived = state->job && promise_derived_by(state->job) == JS_VALUE_GET_PTR(promise),
     });
 }
 
@@ -820,14 +789,10 @@ void lk_report_rejections(JSContext *ctx)
     JSValue outer = JS_GetAsyncContext(ctx->rt);
     while (state->rejected.length && !JS_HasException(ctx)) {
         PromiseRejections entries = promise_rejections_take_unhandled(ctx->rt, &state->rejected, 0);
-        PromiseReport report = { .entries = &entries, .current = entries.entries, .outer = state->reporting };
-        state->reporting = entries.length ? &report : report.outer;
         for (size_t i = 0; i < entries.length && !JS_HasException(ctx); i++) {
-            report.current = &entries.entries[i];
-            if (!promise_is_handled(report.current))
-                promise_report_rejection(ctx, state, report.current, outer);
+            if (!promise_is_handled(&entries.entries[i]))
+                promise_report_rejection(ctx, state, &entries.entries[i], outer);
         }
-        state->reporting = report.outer;
         promise_rejections_clear(ctx->rt, &entries);
     }
     JS_SetAsyncContext(ctx->rt, outer);
@@ -964,16 +929,6 @@ LkValue lk_next_tick_queue(JSContext *ctx)
     return lk_own(ctx, queue);
 }
 
-static const void *promise_derived_by(const JSJobEntry *job)
-{
-    if (job->job_func != promise_reaction_job || JS_IsUninitialized(job->argv[2]))
-        return NULL;
-    if (js_promise_of(job->argv[1]))
-        return JS_VALUE_GET_PTR(job->argv[1]);
-    JSPromiseFunctionData *reject = JS_GetOpaque(job->argv[1], JS_CLASS_PROMISE_REJECT_FUNCTION);
-    return reject ? JS_VALUE_GET_PTR(reject->promise) : NULL;
-}
-
 static JSValue promise_microtask_job(JSContext *ctx, int argc, JSValueConst *argv);
 
 static bool promise_realm_is_retired(JSContext *ctx)
@@ -1033,16 +988,13 @@ static bool promise_run_job(LkRuntime *runtime, PromiseState *state, JSJobEntry 
     JSRuntime *rt = runtime->rt;
     JSContext *ctx = job->ctx;
     size_t mark = lk_scope_open(runtime);
-    const JSJobEntry *outer_job = state->job;
     JSValue previous = rt->async_context;
     JSValue of_job = unlikely(state->graphs != NULL) ? js_dup(job->async_context) : JS_UNDEFINED;
     list_del(&job->link);
-    state->job = job;
     state->running_jobs++;
     rt->async_context = job->async_context;
     JSValue result = job->job_func(ctx, job->argc, vc(job->argv));
     bool has_thrown = JS_IsException(result);
-    state->job = outer_job;
     JS_SetAsyncContext(rt, previous);
     for (int i = 0; i < job->argc; i++)
         JS_FreeValueRT(rt, job->argv[i]);
@@ -1072,6 +1024,9 @@ bool lk_run_jobs(JSRuntime *rt)
     if (JS_IsJobPending(rt) && JSC__VM__executionForbidden(rt))
         lk_drop_jobs(rt);
     bool is_done = JS_IsUninitialized(rt->current_exception);
+    JSValueConst outer = rt->async_context_of_jobs;
+    JSValue context = js_dup(rt->async_context);
+    rt->async_context_of_jobs = context;
     while (is_done && JS_IsJobPending(rt)) {
         JSJobEntry *job = list_entry(rt->job_list.next, JSJobEntry, link);
         if (unlikely(runtime->has_retired_realm) && promise_job_is_retired(runtime, job))
@@ -1079,6 +1034,8 @@ bool lk_run_jobs(JSRuntime *rt)
         else
             is_done = promise_run_job(runtime, state, job);
     }
+    rt->async_context_of_jobs = outer;
+    JS_FreeValueRT(rt, context);
     return is_done;
 }
 
