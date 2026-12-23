@@ -86,6 +86,8 @@ TypeError: node:http was left out of this executable. To keep it, build with --k
 | Code from text: `eval`, `Function`, `node:vm`, a Worker | What the texts of the program name as code would. `new File(` is a global, `File closed` is prose (in code two names never stand side by side), `x.File`, `{ File: 1 }` and `'File'` are a property, a key and a string. A module counts where a text loads it, as in `import("node:fs")`. `src/lokma/cut/code_text.rs` |
 | A class of which only constants are read, such as `WebSocket.OPEN` | The class without the native code behind it, 2.5 MB in the AsenaJS example |
 
+A module can also be there in part, because another built-in module uses a piece of it. The program does not get such a module: an object without some of its exports would say nothing about what is missing. It gets the same error.
+
 If a program computes the name of a module and has bare names in its texts, the build says so once, on stderr, with the option ready to copy: at most ten modules, the largest first.
 
 `--keep` takes a list with commas, and can be repeated. A value is a name as a program writes it (`node:fs`, `fetch`, `Bun.serve`), or a word of the conditions (`w:emit`, the first lines of `scripts/build/lokma/cut-rules.ts`). A value that names nothing ends the build with an error.

@@ -1092,6 +1092,13 @@ static bool builtins_has_name(const char *candidate, const char *name, size_t le
     return strlen(candidate) == length && !memcmp(candidate, name, length);
 }
 
+LkValue lk_builtin_module_for_program(JSContext *ctx, uint32_t id)
+{
+    if (id < lk_builtin_module_count && lk_builtin_modules[id].is_partial)
+        return lk_throw_module_left_out(ctx, lk_builtin_modules[id].name), LK_EMPTY;
+    return lk_builtin_module(ctx, id);
+}
+
 int32_t lk_builtin_module_id(const char *name, size_t length)
 {
     for (uint32_t id = 0; id < lk_builtin_module_count; id++)

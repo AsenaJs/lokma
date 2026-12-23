@@ -154,6 +154,8 @@ pub struct Kept {
     pub(crate) lives: Vec<bool>,
     /// For each node that stays, the one that let it stay first.
     reasons: Vec<u32>,
+    /// For each word of the rules, whether it is known.
+    is_known: Vec<bool>,
     /// For each word, the node that brought it. The program brings those without one.
     sources: Vec<Option<u32>>,
     /// By the index of the built-in module in the rules.
@@ -169,6 +171,13 @@ impl Kept {
     /// The node that brought a word of [`Rules::words`]. The program itself brings those without one.
     pub fn source_of(&self, word: usize) -> Option<usize> {
         self.sources[word].map(|node| node as usize)
+    }
+
+    /// Whether nobody takes the module as a whole, so that exports of it can be missing.
+    pub(crate) fn is_partial(&self, rules: &Rules, builtin: &Builtin) -> bool {
+        let all = [b"x:", &builtin.name[..], b":*"].concat();
+        let mut words = rules.words.iter().zip(&self.is_known);
+        words.any(|(word, is_known)| **word == *all && !is_known)
     }
 
     /// Whether a section, or a further node of the rules, stays.
@@ -462,6 +471,7 @@ impl Rules {
         marker.run();
         let Marker {
             lives,
+            is_known,
             reasons,
             sources,
             ..
@@ -476,6 +486,7 @@ impl Rules {
             .collect();
         Kept {
             lives,
+            is_known,
             reasons,
             sources,
             texts,
@@ -609,8 +620,8 @@ pub(crate) mod tests {
             .collect();
         let tables = Tables::of(&[".text"], &sections);
         let mut out = Writer::default();
-        out.number(15).number(4);
-        for word in ["g:fetch", "i:fs", "x:read", "x:write"] {
+        out.number(15).number(5);
+        for word in ["g:fetch", "i:fs", "x:read", "x:write", "x:node:fs:*"] {
             out.text(word);
         }
         out.0.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0]);
@@ -701,6 +712,18 @@ pub(crate) mod tests {
                 "(function(){function read(){}\nfunction write(){}\nvar $={read,write};\nhideFromStack(read,write);\nreturn $;})"
             ]
         );
+    }
+
+    #[test]
+    fn a_module_is_partial_until_all_of_it_is_taken() {
+        let (tables, bytes) = rules();
+        let rules = Rules::decode(&bytes, 8).unwrap();
+        let is_partial = |words: &[&'static [u8]]| {
+            let kept = rules.keep(&tables, words.iter().copied());
+            kept.is_partial(&rules, &rules.builtins[0])
+        };
+        assert!(is_partial(&[b"i:fs", b"x:read"]));
+        assert!(!is_partial(&[b"i:fs", b"x:node:fs:*"]));
     }
 
     #[test]

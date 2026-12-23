@@ -29,6 +29,7 @@ const ADDED_ALIGNMENT: u64 = 16;
 /// `LkBuiltin` in `src/quickjs/builtins.h`.
 const LENGTH_IN_ROW: usize = 12;
 const TEXT_IN_ROW: usize = 16;
+const IS_PARTIAL_IN_ROW: usize = 37;
 
 /// The order in which the sections of `.rodata` and of `.text` follow each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +119,7 @@ struct NewText {
     row: usize,
     address: u64,
     length: u32,
+    is_partial: bool,
 }
 
 fn align_up(value: u64, alignment: u64) -> u64 {
@@ -371,6 +373,7 @@ impl<'c> Layout<'c> {
                 row: choice.row_of(tables, builtin),
                 address: self.data.len() as u64,
                 length: text.len() as u32,
+                is_partial: choice.kept.is_partial(choice.rules, builtin),
             });
             self.data.extend_from_slice(text);
             self.data.push(0);
@@ -644,6 +647,7 @@ impl<'c> Layout<'c> {
             let row = self.offset_of(self.addresses[text.table]) + text.row;
             put(file, row + LENGTH_IN_ROW, text.length.to_le_bytes());
             put(file, row + TEXT_IN_ROW, text.address.to_le_bytes());
+            put(file, row + IS_PARTIAL_IN_ROW, [u8::from(text.is_partial)]);
         }
         Ok(())
     }
