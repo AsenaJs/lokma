@@ -1099,12 +1099,39 @@ typedef struct JSTypedArray {
     bool track_rab; /* auto-track length of backing array buffer */
 } JSTypedArray;
 
+typedef struct JSJobEntry {
+    struct list_head link;
+    JSContext *ctx;
+    JSJobFunc *job_func;
+    JSValue async_context;
+    int argc;
+    JSValue argv[];
+} JSJobEntry;
+
 typedef struct JSAsyncFunctionState {
     JSValue this_val; /* 'this' generator argument */
     int argc; /* number of function arguments */
     bool throw_flag; /* used to throw an exception in JS_CallInternal() */
+    /// The frame has what machine code reads of it and what never changes: `this`, the arguments, the captured variables.
+    bool is_ready;
+    /// Where the machine code of the function was entered last, for t2_entry_near().
+    uint32_t t2_near;
     JSStackFrame frame;
 } JSAsyncFunctionState;
+
+/// A JSJobEntry with one argument that is part of something else.
+typedef struct JSAsyncJob {
+    struct list_head link;
+    JSContext *ctx;
+    JSJobFunc *job_func;
+    JSValue async_context;
+    int argc;
+    JSValue argv[1];
+} JSAsyncJob;
+
+_Static_assert(offsetof(JSAsyncJob, ctx) == offsetof(JSJobEntry, ctx) && offsetof(JSAsyncJob, job_func) == offsetof(JSJobEntry, job_func) &&
+    offsetof(JSAsyncJob, async_context) == offsetof(JSJobEntry, async_context) && offsetof(JSAsyncJob, argc) == offsetof(JSJobEntry, argc) &&
+    offsetof(JSAsyncJob, argv) == offsetof(JSJobEntry, argv), "a job lies as JSJobEntry says");
 
 /* XXX: could use an object instead to avoid the
    JS_TAG_ASYNC_FUNCTION tag for the GC */
@@ -1113,6 +1140,10 @@ typedef struct JSAsyncFunctionData {
     JSValue resolving_funcs[2];
     bool is_active; /* true if the async function state is valid */
     JSAsyncFunctionState func_state;
+    /// What the function waits with. A suspended function waits for exactly one thing, so one place is enough: it hangs in the ring of
+    /// the promise and then in a list of jobs, or in none (`link.next` is NULL). Whoever has it in a list holds a reference to the
+    /// function. js_async_handler_of() tells such a job from others.
+    JSAsyncJob job;
 } JSAsyncFunctionData;
 
 typedef struct JSReqModuleEntry {
@@ -1217,15 +1248,6 @@ struct JSModuleDef {
     JSValue meta_obj; /* for import.meta */
     JSValue private_value; /* private value for C modules */
 };
-
-typedef struct JSJobEntry {
-    struct list_head link;
-    JSContext *ctx;
-    JSJobFunc *job_func;
-    JSValue async_context;
-    int argc;
-    JSValue argv[];
-} JSJobEntry;
 
 typedef struct JSProperty {
     union {
@@ -1687,6 +1709,8 @@ static JSValue js_dynamic_import(JSContext *ctx, JSValueConst specifier,
                                  JSValueConst options, JSImportPhase phase);
 static void free_var_ref(JSRuntime *rt, JSVarRef *var_ref);
 static void js_async_function_free(JSRuntime *rt, JSAsyncFunctionData *s);
+static JSValue js_async_step_job(JSContext *ctx, int argc, JSValueConst *argv);
+static bool js_async_step(JSContext *ctx, JSAsyncFunctionData *s, JSValue value);
 static void js_release_coro(JSRuntime *rt, JSGCObjectHeader *coro);
 static JSValue js_new_promise_capability(JSContext *ctx,
                                          JSValue *resolving_funcs,
@@ -2961,6 +2985,57 @@ void JS_SetSharedArrayBufferFunctions(JSRuntime *rt,
     rt->sab_funcs = *sf;
 }
 
+/// The suspended async function that goes on with this job, NULL if it is another kind of job.
+static inline JSAsyncFunctionData *js_async_handler_of(const JSJobEntry *e)
+{
+    return e->job_func == js_async_step_job ? container_of((JSAsyncJob *)(uintptr_t)e, JSAsyncFunctionData, job) : NULL;
+}
+
+/// Takes out what a job of an async function goes on with. From here on the function may wait again. Whoever runs the job holds the value
+/// until the step is over and the function is let go of: if it dies with that, the job of a FinalizationRegistry comes after all that
+/// the step has queued.
+static inline JSValue js_async_take_value(JSAsyncFunctionData *s)
+{
+    JSValue value = s->job.argv[0];
+    s->job.argv[0] = JS_UNDEFINED;
+    s->job.async_context = JS_UNDEFINED;
+    return value;
+}
+
+/// The end of a job that is in no list any more and does not run: all that it holds but its context. A job inside of an async function
+/// is read to the end first, because the function can go with the reference that the job had.
+static void js_free_job(JSRuntime *rt, JSJobEntry *e)
+{
+    JSAsyncFunctionData *waiting = js_async_handler_of(e);
+    JSValue async_context = e->async_context;
+
+    if (waiting) {
+        JSValue value = e->argv[0];
+        e->argv[0] = JS_UNDEFINED;
+        e->async_context = JS_UNDEFINED;
+        e->link.prev = e->link.next = NULL;
+        JS_FreeValueRT(rt, value);
+        JS_FreeValueRT(rt, async_context);
+        js_async_function_free(rt, waiting);
+        return;
+    }
+    for (int i = 0; i < e->argc; i++)
+        JS_FreeValueRT(rt, e->argv[i]);
+    JS_FreeValueRT(rt, async_context);
+    js_free_rt(rt, e);
+}
+
+static void js_mark_job(JSRuntime *rt, JSJobEntry *e, JS_MarkFunc *mark_func)
+{
+    JSAsyncFunctionData *waiting = js_async_handler_of(e);
+
+    if (waiting)
+        mark_func(rt, &waiting->header);
+    for (int i = 0; i < e->argc; i++)
+        JS_MarkValue(rt, e->argv[i], mark_func);
+    JS_MarkValue(rt, e->async_context, mark_func);
+}
+
 /* return 0 if OK, < 0 if exception */
 static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
                           int argc, JSValueConst *argv,
@@ -3054,6 +3129,7 @@ int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx)
 {
     JSContext *ctx;
     JSJobEntry *e;
+    JSAsyncFunctionData *waiting;
     JSValue res, previous;
     int i, ret;
 
@@ -3068,16 +3144,25 @@ int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx)
     ctx = e->ctx;
     previous = rt->async_context;
     rt->async_context = e->async_context;
-    res = e->job_func(e->ctx, e->argc, vc(e->argv));
-    JS_SetAsyncContext(rt, previous);
-    for(i = 0; i < e->argc; i++)
-        JS_FreeValue(ctx, e->argv[i]);
-    if (JS_IsException(res))
-        ret = -1;
-    else
-        ret = 1;
-    JS_FreeValue(ctx, res);
-    js_free(ctx, e);
+    waiting = js_async_handler_of(e);
+    if (waiting) {
+        JSValue value = js_async_take_value(waiting);
+        ret = js_async_step(ctx, waiting, js_dup(value)) ? 1 : -1;
+        JS_SetAsyncContext(rt, previous);
+        js_async_function_free(rt, waiting);
+        JS_FreeValueRT(rt, value);
+    } else {
+        res = e->job_func(e->ctx, e->argc, vc(e->argv));
+        JS_SetAsyncContext(rt, previous);
+        for(i = 0; i < e->argc; i++)
+            JS_FreeValue(ctx, e->argv[i]);
+        if (JS_IsException(res))
+            ret = -1;
+        else
+            ret = 1;
+        JS_FreeValue(ctx, res);
+        js_free(ctx, e);
+    }
     *pctx = JS_REF_COUNT(ctx) > 1 ? ctx : NULL;
     JS_FreeContext(ctx);
     return ret;
@@ -3193,11 +3278,10 @@ void JS_FreeRuntime(JSRuntime *rt)
 
     list_for_each_safe(el, el1, &rt->job_list) {
         JSJobEntry *e = list_entry(el, JSJobEntry, link);
-        for(i = 0; i < e->argc; i++)
-            JS_FreeValueRT(rt, e->argv[i]);
-        JS_FreeValueRT(rt, e->async_context);
-        JS_FreeContext(e->ctx);
-        js_free_rt(rt, e);
+        JSContext *of_job = e->ctx;
+        list_del(&e->link);
+        js_free_job(rt, e);
+        JS_FreeContext(of_job);
     }
     init_list_head(&rt->job_list);
     JS_SetAsyncContext(rt, JS_UNDEFINED);
@@ -3550,10 +3634,7 @@ static void JS_MarkContext(JSRuntime *rt, JSContext *ctx,
     }
 
     list_for_each(el, &ctx->held_jobs) {
-        JSJobEntry *e = list_entry(el, JSJobEntry, link);
-        JS_MarkValue(rt, e->async_context, mark_func);
-        for(i = 0; i < e->argc; i++)
-            JS_MarkValue(rt, e->argv[i], mark_func);
+        js_mark_job(rt, list_entry(el, JSJobEntry, link), mark_func);
     }
 
     JS_MarkValue(rt, ctx->global_obj, mark_func);
@@ -3651,10 +3732,7 @@ void JS_FreeContext(JSContext *ctx)
     while (!list_empty(&ctx->held_jobs)) {
         JSJobEntry *e = list_entry(ctx->held_jobs.next, JSJobEntry, link);
         list_del(&e->link);
-        for(i = 0; i < e->argc; i++)
-            JS_FreeValueRT(rt, e->argv[i]);
-        JS_FreeValueRT(rt, e->async_context);
-        js_free_rt(rt, e);
+        js_free_job(rt, e);
     }
 
     JS_FreeValue(ctx, ctx->global_obj);
@@ -9514,8 +9592,8 @@ static inline JSJobEntry *js_promise_first(const JSPromiseData *s)
     return (JSJobEntry *)(uintptr_t)((uint64_t)s->reactions << 3);
 }
 
-/// The suspended async function that a promise reaction goes on with. Such a handler is no function: it is the state itself,
-/// under the tag of the other value that no script ever sees.
+/// The suspended async function behind the handler of its job. Such a handler is no function: it is the state itself, under the tag of
+/// the other value that no script ever sees.
 static inline JSAsyncFunctionData *js_async_handler(JSValueConst handler)
 {
     if (JS_VALUE_GET_TAG(handler) != JS_TAG_FUNCTION_BYTECODE || JS_GC_TYPE(JS_VALUE_GET_PTR(handler)) != JS_GC_OBJ_TYPE_ASYNC_FUNCTION)
@@ -9540,7 +9618,7 @@ static JSStackFrame *js_async_caller_frame(JSStackFrame *sf)
     rd = js_promise_first(pd);
     if (!rd || rd->link.next != &rd->link) // exactly one awaiter
         return NULL;
-    s = js_async_handler(rd->argv[2]);
+    s = js_async_handler_of(rd);
     if (!s || !s->is_active)
         return NULL;
     return &s->func_state.frame;
@@ -20110,6 +20188,7 @@ static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst thi
 static uint8_t t2_answer_of(JSCFunction *func, int magic) { return 0; }
 static void t2_translate(JSContext *ctx, JSFunctionBytecode *b) {}
 static const uint64_t *t2_entry(T2Code *code, uint32_t pc) { return NULL; }
+static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entered) { return NULL; }
 static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name) { return JS_GetPropertyInternal(ctx, object, name, object, false); }
 static void t2_free_code(JSRuntime *rt, T2Code *code) {}
 static JSValue t2_go(const T2Code *code, const void *at, JSValue *fp, JSContext *ctx, JSStackFrame *sf) { return JS_UNDEFINED; }
@@ -23645,6 +23724,9 @@ static __exception int async_func_init(JSContext *ctx, JSAsyncFunctionState *s,
     sf->cur_sp = sf->var_buf + b->var_count;
     /* set by the caller once the owning coroutine GC object exists */
     sf->cur_gc_obj = NULL;
+    s->throw_flag = false;
+    s->is_ready = false;
+    s->t2_near = 0;
     sf->var_refs = (JSVarRef **)(sf->cur_sp + b->stack_size + T2_ROOM);
     sf->var_ref_count = b->var_ref_count;
     for(i = 0; i < b->var_ref_count; i++)
@@ -23724,7 +23806,7 @@ static void async_func_free(JSRuntime *rt, JSAsyncFunctionState *s)
     JS_FreeValueRT(rt, s->this_val);
 }
 
-static JSValue async_func_resume(JSContext *ctx, JSAsyncFunctionState *s)
+static inline __attribute__((always_inline)) JSValue async_func_go_on(JSContext *ctx, JSAsyncFunctionState *s)
 {
     JSValue func_obj;
 
@@ -23737,18 +23819,21 @@ static JSValue async_func_resume(JSContext *ctx, JSAsyncFunctionState *s)
         JSFunctionBytecode *b = p->u.func.function_bytecode;
         if (b->t2 && (b->arg_count == 0 || sf->var_buf == sf->arg_buf + b->arg_count)) {
             uint32_t offset = sf->cur_pc - b->byte_code_buf;
-            const void *code = offset == 0 ? (const void *)b->t2->start : t2_entry(b->t2, offset);
+            const void *code = offset == 0 ? (const void *)b->t2->start : t2_entry_near(b->t2, offset, &s->t2_near);
             if (likely(code != NULL) && likely(--ctx->interrupt_counter > 0)) {
                 JSRuntime *rt = ctx->rt;
                 JSValue ret_val;
                 sf->cur_sp = NULL;
                 sf->prev_frame = rt->current_stack_frame;
                 rt->current_stack_frame = sf;
-                sf->closure_refs = p->u.func.var_refs;
-                sf->t2_this = s->this_val;
-                sf->t2_new_target = JS_UNDEFINED;
-                sf->t2_argc = s->argc;
-                sf->t2_argv = vc(sf->arg_buf);
+                if (!s->is_ready) {
+                    s->is_ready = true;
+                    sf->closure_refs = p->u.func.var_refs;
+                    sf->t2_this = s->this_val;
+                    sf->t2_new_target = JS_UNDEFINED;
+                    sf->t2_argc = s->argc;
+                    sf->t2_argv = vc(sf->arg_buf);
+                }
                 sf->t2_caller = ctx;
                 ret_val = t2_go(b->t2, code, sf->var_buf - b->arg_count, b->realm, sf);
                 if (likely(!JS_IsException(ret_val))) {
@@ -23766,6 +23851,11 @@ static JSValue async_func_resume(JSContext *ctx, JSAsyncFunctionState *s)
     return JS_CallInternal(ctx, func_obj, s->this_val, JS_UNDEFINED,
                            s->argc, vc(s->frame.arg_buf),
                            JS_CALL_FLAG_GENERATOR);
+}
+
+static no_inline JSValue async_func_resume(JSContext *ctx, JSAsyncFunctionState *s)
+{
+    return async_func_go_on(ctx, s);
 }
 
 
@@ -24028,7 +24118,7 @@ static bool js_async_function_resume(JSContext *ctx, JSAsyncFunctionData *s)
     bool is_success = true;
     JSValue func_ret, ret2;
 
-    func_ret = async_func_resume(ctx, &s->func_state);
+    func_ret = async_func_go_on(ctx, &s->func_state);
     if (JS_IsException(func_ret)) {
     fail:
         if (unlikely(JS_IsUncatchableError(ctx->rt->current_exception))) {
@@ -24067,19 +24157,21 @@ static bool js_async_function_resume(JSContext *ctx, JSAsyncFunctionData *s)
     return is_success;
 }
 
-/// What an `await` waited for has settled: the function goes on with `arg`, or throws it.
-static JSValue js_async_function_go_on(JSContext *ctx, JSAsyncFunctionData *s, JSValueConst arg, bool is_reject)
+/// What an `await` waited for has settled: the function goes on with `value`, which it takes over, or throws it, as `throw_flag` says.
+/// False if it was stopped. The caller holds the function.
+static bool js_async_step(JSContext *ctx, JSAsyncFunctionData *s, JSValue value)
 {
-    s->func_state.throw_flag = is_reject;
-    if (is_reject) {
-        JS_Throw(ctx, js_dup(arg));
-    } else {
-        /* return value of await */
-        s->func_state.frame.cur_sp[-1] = js_dup(arg);
-    }
-    if (!js_async_function_resume(ctx, s))
-        return JS_EXCEPTION;
-    return JS_UNDEFINED;
+    if (unlikely(s->func_state.throw_flag))
+        JS_Throw(ctx, value);
+    else
+        s->func_state.frame.cur_sp[-1] = value;
+    return js_async_function_resume(ctx, s);
+}
+
+/// Marks the job of an async function. Whoever runs jobs calls js_async_step() for it.
+static JSValue js_async_step_job(JSContext *ctx, int argc, JSValueConst *argv)
+{
+    abort();
 }
 
 static JSValue js_async_function_resolve_call(JSContext *ctx,
@@ -24090,8 +24182,9 @@ static JSValue js_async_function_resolve_call(JSContext *ctx,
 {
     JSObject *p = JS_VALUE_GET_OBJ(func_obj);
 
-    return js_async_function_go_on(ctx, p->u.async_function_data, argc > 0 ? argv[0] : JS_UNDEFINED,
-                                   p->class_id - JS_CLASS_ASYNC_FUNCTION_RESOLVE);
+    JSAsyncFunctionData *s = p->u.async_function_data;
+    s->func_state.throw_flag = p->class_id - JS_CLASS_ASYNC_FUNCTION_RESOLVE;
+    return js_async_step(ctx, s, argc > 0 ? js_dup(argv[0]) : JS_UNDEFINED) ? JS_UNDEFINED : JS_EXCEPTION;
 }
 
 /// `suspended` gets a reference to the state of a function that has not ended. Without one only what the function waits for keeps it.
@@ -24111,6 +24204,10 @@ static JSValue js_async_function_call1(JSContext *ctx, JSValueConst func_obj,
     s->is_active = false;
     s->resolving_funcs[0] = JS_UNDEFINED;
     s->resolving_funcs[1] = JS_UNDEFINED;
+    s->job.job_func = js_async_step_job;
+    s->job.argc = 1;
+    s->job.argv[0] = JS_UNDEFINED;
+    s->job.async_context = JS_UNDEFINED;
 
     promise = js_promise_new_plain(ctx);
     if (JS_IsException(promise))
@@ -61951,14 +62048,6 @@ static int js_create_resolving_functions(JSContext *ctx, JSValue *args,
 /// A reaction that waits is the job that it becomes: [0] and [1] resolve and reject, [2] what is called when the promise is
 /// fulfilled, [4] when it is rejected. js_promise_react() turns it into what promise_reaction_job() takes. JS_UNINITIALIZED in place
 /// of a function hands the outcome on to a promise that somebody else holds, as its resolving functions would: no script has that value.
-static void promise_reaction_free(JSRuntime *rt, JSJobEntry *rd)
-{
-    for (int i = 0; i < 5; i++)
-        JS_FreeValueRT(rt, rd->argv[i]);
-    JS_FreeValueRT(rt, rd->async_context);
-    js_free_rt(rt, rd);
-}
-
 #ifdef ENABLE_DUMPS // JS_DUMP_PROMISE
 #define promise_trace(ctx, ...) \
    do { \
@@ -61992,9 +62081,6 @@ static JSValue promise_reaction_job(JSContext *ctx, int argc,
 
     promise_trace(ctx, "promise_reaction_job: is_reject=%d\n", is_reject);
 
-    JSAsyncFunctionData *waiting = js_async_handler(handler);
-    if (waiting)
-        return js_async_function_go_on(ctx, waiting, arg, is_reject);
     if (JS_IsUninitialized(handler) || JS_IsUndefined(handler) || JS_IsNull(argv[0]))
         js_leave_async_context(ctx);
     if (JS_IsUninitialized(handler))
@@ -62120,6 +62206,23 @@ static inline JSContext *js_job_context(JSContext *ctx, JSValueConst func)
     return likely(!ctx->rt->has_held_jobs) ? ctx : js_job_context_of_many(ctx, func);
 }
 
+/// The job of a suspended async function gets into the queue of the context that it belongs to. Takes over `value` and the reference
+/// that the ring of a promise had to the function.
+static inline void js_async_queue(JSContext *ctx, JSAsyncFunctionData *s, JSValue value, bool is_reject)
+{
+    JSContext *owner = js_job_context(ctx, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, s));
+
+    s->func_state.throw_flag = is_reject;
+    s->job.argv[0] = value;
+    if (unlikely(owner->holds_jobs)) {
+        s->job.ctx = owner;
+        list_add_tail(&s->job.link, &owner->held_jobs);
+    } else {
+        s->job.ctx = JS_DupContext(owner);
+        list_add_tail(&s->job.link, &ctx->rt->job_list);
+    }
+}
+
 /// Turns the ring of reactions into jobs. A handler that the outcome does not need can be the last reference to a function, and its
 /// death can queue the job of a FinalizationRegistry: that job has to come after all of these, so such handlers end after the loop.
 static void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst value, bool is_reject)
@@ -62130,9 +62233,16 @@ static void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst val
     JSJobEntry *rd = first, *next;
 
     do {
-        JSValue unused = rd->argv[is_reject ? 2 : 4];
+        JSAsyncFunctionData *waiting = js_async_handler_of(rd);
+        JSValue unused;
         JSContext *owner;
         next = list_entry(rd->link.next, JSJobEntry, link);
+        if (waiting) {
+            js_async_queue(ctx, waiting, js_dup(value), is_reject);
+            rd = next;
+            continue;
+        }
+        unused = rd->argv[is_reject ? 2 : 4];
         if (is_reject)
             rd->argv[2] = rd->argv[4];
         rd->argv[3] = js_bool(is_reject);
@@ -62379,7 +62489,7 @@ static void js_promise_finalizer(JSRuntime *rt, JSValueConst val)
         s->reactions = 0;
         for (;;) {
             JSJobEntry *next = list_entry(rd->link.next, JSJobEntry, link);
-            promise_reaction_free(rt, rd);
+            js_free_job(rt, rd);
             if (next == first)
                 break;
             rd = next;
@@ -62397,9 +62507,7 @@ static void js_promise_mark(JSRuntime *rt, JSValueConst val,
     if (first) {
         JSJobEntry *rd = first;
         do {
-            for (int i = 0; i < 5; i++)
-                JS_MarkValue(rt, rd->argv[i], mark_func);
-            JS_MarkValue(rt, rd->async_context, mark_func);
+            js_mark_job(rt, rd, mark_func);
             rd = list_entry(rd->link.next, JSJobEntry, link);
         } while (rd != first);
     }
@@ -63044,7 +63152,7 @@ static __exception int perform_promise_then(JSContext *ctx,
         args[0] = cap_resolving_funcs[0];
         args[1] = cap_resolving_funcs[1];
         args[2] = resolve_reject[i];
-        if (!js_async_handler(args[2]) && !JS_IsFunction(ctx, args[2]) && !JS_IsUninitialized(args[2]))
+        if (!JS_IsFunction(ctx, args[2]) && !JS_IsUninitialized(args[2]))
             args[2] = JS_UNDEFINED;
         args[3] = js_bool(i);
         args[4] = s->promise_result;
@@ -63067,7 +63175,7 @@ static __exception int perform_promise_then(JSContext *ctx,
     rd->argv[3] = JS_UNDEFINED;
     for(i = 0; i < 2; i++) {
         JSValueConst handler = resolve_reject[i];
-        if (!js_async_handler(handler) && !JS_IsFunction(ctx, handler) && !JS_IsUninitialized(handler))
+        if (!JS_IsFunction(ctx, handler) && !JS_IsUninitialized(handler))
             handler = JS_UNDEFINED;
         rd->argv[2 + 2 * i] = js_dup(handler);
     }
@@ -63092,24 +63200,41 @@ static int js_promise_wait_for(JSContext *ctx, JSValueConst promise, JSValueCons
 /// Lets the async function go on when `value`, which is freed, has settled.
 static int js_promise_await(JSContext *ctx, JSAsyncFunctionData *s, JSValue value)
 {
-    JSValueConst handler = JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, s);
-    JSValueConst handlers[2] = { handler, handler }, nowhere[2] = { JS_UNDEFINED, JS_UNDEFINED };
-    JSValue promise;
-    int ret;
+    JSPromiseData *of;
+    JSJobEntry *job = (JSJobEntry *)&s->job, *first;
 
+    assert(!s->job.link.next);
     if (!JS_IsObject(value) && !ctx->rt->promise_hook) {
-        JSValueConst args[5] = { JS_UNDEFINED, JS_UNDEFINED, handler, JS_FALSE, value };
-        ret = js_enqueue_job(js_job_context(ctx, handler), promise_reaction_job, 5, args, ctx->rt->async_context);
-        JS_FreeValue(ctx, value);
-        return ret;
+        JS_REF_COUNT_INC(s);
+        s->job.async_context = js_dup(ctx->rt->async_context);
+        js_async_queue(ctx, s, value, false);
+        return 0;
     }
-    promise = js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&value), 0);
+    if (!js_promise_follows_std(ctx, value)) {
+        JSValue promise = js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&value), 0);
+        JS_FreeValue(ctx, value);
+        if (JS_IsException(promise))
+            return -1;
+        value = promise;
+    }
+    of = js_promise_of(value);
+    JS_REF_COUNT_INC(s);
+    s->job.async_context = js_dup(ctx->rt->async_context);
+    if (of->promise_state != JS_PROMISE_PENDING) {
+        call_promise_rejection_tracker(ctx, value, true);
+        js_async_queue(ctx, s, js_dup(of->promise_result), of->promise_state == JS_PROMISE_REJECTED);
+    } else {
+        first = js_promise_first(of);
+        if (first) {
+            list_add_tail(&job->link, &first->link);
+        } else {
+            init_list_head(&job->link);
+            of->reactions = (uint64_t)(uintptr_t)job >> 3;
+        }
+    }
+    of->is_handled = true;
     JS_FreeValue(ctx, value);
-    if (JS_IsException(promise))
-        return -1;
-    ret = perform_promise_then(ctx, promise, handlers, nowhere);
-    JS_FreeValue(ctx, promise);
-    return ret;
+    return 0;
 }
 
 static JSValue js_promise_then(JSContext *ctx, JSValueConst this_val,

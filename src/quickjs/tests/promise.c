@@ -1205,8 +1205,34 @@ static void runs_and_deletes_tasks(void)
     Bun__deleteEventLoopTask(lk_event_loop_task_create(run_task, NULL, NULL));
 }
 
+/// The job of an `await` is part of the function that waits, and the list has the last reference to that.
+static void waiting_functions_can_be_dropped(void)
+{
+    js("globalThis.kept = Promise.withResolvers(); globalThis.wait = async promise => { const big = {}; big.itself = big; note('begin'); await promise; note('never') };"
+       "wait(1); wait(kept.promise); wait(kept.promise); wait(new Promise(() => {})); (() => { const p = Promise.withResolvers(); wait(p.promise); p.promise.then(() => note('never')) })(); undefined");
+    CHECK(noted("begin begin begin begin begin") && JS_IsJobPending(rt));
+    lk_discard_jobs(ctx);
+    CHECK(!JS_IsJobPending(rt));
+    JS_RunGC(rt);
+    js("kept.resolve(); undefined");
+    CHECK(JS_IsJobPending(rt));
+    lk_discard_jobs(ctx);
+    CHECK(!JS_IsJobPending(rt) && js_promise_first(js_promise_of(lk_decode(js("kept.promise")))) == NULL);
+    js("globalThis.once = Promise.withResolvers(); (async () => { note(await once.promise); await 1; checkpoint(); note('after'); await once.promise; checkpoint(); note('end') })(); once.resolve('first'); undefined");
+    CHECK(drain() == 0 && noted("first after end"));
+    js("globalThis.stops = async promise => { await promise; terminate() }; stops(1); wait(1); undefined");
+    CHECK(drain() == 1 && noted("begin") && drain() == 0 && noted("never"));
+    js("stops(Promise.resolve()); stops(once.promise); (async () => { try { await 1; terminate() } finally { note('never') } })(); undefined");
+    for (int i = 0; i < 3; i++)
+        CHECK(drain() == 1);
+    CHECK(drain() == 0 && noted("") && !JS_IsJobPending(rt));
+    js("delete globalThis.kept; delete globalThis.once; delete globalThis.stops; delete globalThis.wait");
+}
+
 static void what_is_left_at_exit_is_let_go(void)
 {
+    js("globalThis.waits = async promise => { const own = {}; own.itself = own; await promise; note('never') }; globalThis.lasting = new Promise(() => {});"
+       "waits(1); waits(lasting); waits(new Promise(() => {})); waits(Promise.reject(1)); waits(Promise.resolve(waits)); waits((async () => { await waits(lasting) })()); undefined");
     js("setContext({ left: true }); Promise.reject({ held: true })");
     lk_hold_rejections(rt);
     js("Promise.reject({ waiting: true }); queueMicrotask(() => {}); nextTick(() => {});"
@@ -1284,4 +1310,5 @@ RUN_TESTS({ "set up", set_up },
     { "asks the module graph", asks_the_module_graph },
     { "no error belongs to a graph that nobody made", no_error_belongs_to_a_graph_that_nobody_made },
     { "runs and deletes tasks", runs_and_deletes_tasks },
+    { "waiting functions can be dropped", waiting_functions_can_be_dropped },
     { "what is left at exit is let go", what_is_left_at_exit_is_let_go })

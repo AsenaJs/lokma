@@ -1254,6 +1254,29 @@ done:
 }
 
 /// Where the second form goes on for a position in the bytecode, or NULL if no block starts there.
+static const uint64_t *t2_entry(T2Code *code, uint32_t pc);
+
+/// t2_entry() for a function that goes on again and again: mostly at the place where it was entered last, or at the next one.
+static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entered)
+{
+    const uint64_t *found;
+
+    for (uint32_t i = *entered; i < *entered + 2 && i < code->entry_count; i++) {
+        if (code->entries[i].pc == pc) {
+            *entered = i;
+            return (const uint64_t *)(code->start + code->entries[i].at);
+        }
+    }
+    found = t2_entry(code, pc);
+    for (uint32_t i = 0; found && i < code->entry_count; i++) {
+        if (code->entries[i].pc == pc) {
+            *entered = i;
+            break;
+        }
+    }
+    return found;
+}
+
 static const uint64_t *t2_entry(T2Code *code, uint32_t pc)
 {
     uint32_t low = 0, high = code->entry_count;
