@@ -19163,6 +19163,37 @@ exception:
     return -1;
 }
 
+/// Whether an object or one of its prototypes has a property, or answers for names that it has no property for.
+static bool js_chain_knows(JSObject *p, JSAtom atom)
+{
+    for (; p; p = p->shape->proto)
+        if (p->is_exotic || find_own_property1(p, atom))
+            return true;
+    return false;
+}
+
+/// `t[atom] = value` for an extensible object that is neither exotic nor a prototype, as long as no setter, no read-only property and
+/// no exotic object has a say in it. Then a script cannot tell it from the general way. Returns 1 without a change if one has.
+static int js_assign_plain(JSContext *ctx, JSObject *t, JSAtom atom, JSValueConst value)
+{
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, t, atom);
+
+    if (prs) {
+        if ((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) != JS_PROP_WRITABLE)
+            return 1;
+        set_value(ctx, &pr->u.value, js_dup(value));
+        return 0;
+    }
+    if (js_chain_knows(t->shape->proto, atom))
+        return 1;
+    pr = add_property(ctx, t, atom, JS_PROP_C_W_E);
+    if (unlikely(!pr))
+        return -1;
+    pr->u.value = js_dup(value);
+    return 0;
+}
+
 static __exception int JS_CopyDataProperties(JSContext *ctx,
                                              JSValue target,
                                              JSValue source,
@@ -19194,7 +19225,7 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
 
     p = JS_VALUE_GET_OBJ(source);
 
-    if (likely(!p->is_exotic && !pexcl && !setprop &&
+    if (likely(!p->is_exotic && !pexcl &&
                p->class_id == JS_CLASS_OBJECT &&
                JS_VALUE_GET_TAG(target) == JS_TAG_OBJECT)) {
         JSObject *t = JS_VALUE_GET_OBJ(target);
@@ -19232,6 +19263,8 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
                     exact_cwe = false;
             }
             if (likely(plain_order)) {
+                for (i = 0; setprop && exact_cwe && i < count; i++)
+                    exact_cwe = !js_chain_knows(sh->proto, prs[i].atom);
                 if (exact_cwe) {
                     if (t->shape->prop_size < sh->prop_size) {
                         JSProperty *new_prop = js_resize_props(ctx, t, t->shape->prop_size, sh->prop_size);
@@ -19249,8 +19282,12 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
                 for (i = 0; i < count; i++) {
                     JSAtom atom = prs[i].atom;
                     if (atom != JS_ATOM_NULL && (prs[i].flags & JS_PROP_ENUMERABLE)) {
-                        if (JS_DefinePropertyValue(ctx, target, atom, js_dup(p->prop[i].u.value), JS_PROP_C_W_E) < 0)
+                        ret = setprop ? js_assign_plain(ctx, t, atom, p->prop[i].u.value)
+                                      : JS_DefinePropertyValue(ctx, target, atom, js_dup(p->prop[i].u.value), JS_PROP_C_W_E);
+                        if (ret < 0)
                             return -1;
+                        if (setprop && ret)
+                            goto general;
                     }
                 }
                 return 0;
@@ -19258,6 +19295,7 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
         }
     }
 
+general:
     gpn_flags = JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK | JS_GPN_ENUM_ONLY;
     if (p->is_exotic) {
         const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;

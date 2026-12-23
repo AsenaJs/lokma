@@ -203,4 +203,32 @@ often(() => {
   check("private names and freezing", (() => { const f = new One(); Object.freeze(f); return One.write(f, 8); })(), 8);
 });
 
+const assign = make("t,a,b", "return Object.assign(t, a, b)"), text = o => JSON.stringify(o) + Reflect.ownKeys(o).length;
+often(() => {
+  check("assign", text(assign({}, { a: 1, b: 2 }, { b: 3, c: 4 })), '{"a":1,"b":3,"c":4}3');
+  check("assign to what has some", text(assign({ c: 0, a: 0 }, { a: 1, b: 2 })), '{"c":0,"a":1,"b":2}3');
+  check("assign, numbers go first", Object.keys(assign({}, { b: 1, 2: 1, a: 1, 1: 1 })).join(), "1,2,b,a");
+  check("assign, symbols go last", Reflect.ownKeys(assign({}, { [mark]: 1, b: 1, [other]: 1, a: 1 })).map(String).join(), "b,a,Symbol(mark),Symbol(other)");
+  check("assign, a name that sets the prototype", (() => { const t = assign({}, JSON.parse('{"a":1,"__proto__":{"y":2},"b":3}')); return t.y + text(t); })(), '2{"a":1,"b":3}2');
+  check("assign, and one that is only a name", (() => { const t = assign(Object.create(null), JSON.parse('{"__proto__":{"y":2}}')); return String(t.y) + Reflect.ownKeys(t); })(), "undefined__proto__");
+  check("assign, a getter in the source", (() => { const seen = []; const t = {}; assign(t, { a: 1, get b() { seen.push(Object.keys(t)); return 2; }, c: 3 }); return seen + text(t); })(), 'a{"a":1,"b":2,"c":3}3');
+  check("assign, a setter in the target", (() => { const seen = []; assign({ a: 0, set b(v) { seen.push(v, this.a, this.c); } }, { a: 1, b: 2, c: 3 }); return seen.join(); })(), "2,1,");
+  check("assign, a setter and a number", (() => { const seen = []; const t = { set 1(v) { seen.push(v, "a" in this); } }; assign(t, { a: 1, 1: 2 }); return seen.join(); })(), "2,false");
+  check("assign, a setter in the chain", (() => { const seen = []; const t = Object.create({ set b(v) { seen.push(v); } }); assign(t, { a: 1, b: 2 }); return seen + text(t); })(), '2{"a":1}1');
+  check("assign, a fixed name in the chain", outcome(() => assign(Object.create(Object.freeze({ b: 0 })), { a: 1, b: 2 })), "TypeError");
+  check("assign, a proxy in the chain", (() => { const seen = []; assign(Object.create(new Proxy({}, { set(t, k) { seen.push(k); return true; } })), { a: 1, b: 2 }); return seen.join(); })(), "a,b");
+  check("assign to a frozen object", outcome(() => assign(Object.freeze({ a: 1 }), { a: 2 })), "TypeError");
+  check("assign to one that takes nothing new", (() => { const t = Object.preventExtensions({ a: 1 }); return outcome(() => assign(t, { a: 2, b: 3 })) + t.a; })(), "TypeError2");
+  check("assign to itself", (() => { const t = { a: 1, b: 2 }; return assign(t, t) === t && text(t); })(), '{"a":1,"b":2}2');
+  check("assign from a hidden property", text(assign({}, Object.defineProperty({ a: 1 }, "b", { value: 2 }))), '{"a":1}1');
+  check("assign from a fixed one", (() => { const t = assign({}, Object.freeze({ a: 1 })); t.a = 2; return text(t); })(), '{"a":2}1');
+  check("assign from others", text(assign([1], "xy", { a: 1 })) + text(assign({}, [7], new String("z"))), '["x","y"]4{"0":"z"}1');
+  check("assign from nothing", text(assign({}, null, undefined)), "{}0");
+  check("assign makes copies", (() => { const a = { x: 1, y: 2 }, t = assign({}, a); t.z = 3; t.x = 0; return text(a) + text(t); })(), '{"x":1,"y":2}2{"x":0,"y":2,"z":3}3');
+  check("assign, a source that a value holds", (() => { const t = { a: { deep: 1 } }; assign(t, t.a, { a: 5 }); return text(t); })(), '{"a":5,"deep":1}2');
+});
+const above = {}, below = Object.create(above), below2 = Object.create(below);
+often(() => element(below2, "lent")); assign(above, { lent: 1 }); check("assign to a prototype", element(below2, "lent"), 1);
+often(() => element(below2, "taken")); assign(below, { taken: 2 }); check("assign to one in the middle", element(below2, "taken"), 2);
+
 console.log(wrong.length ? wrong.slice(0, 40).join("\n") : "nothing wrong with the properties");

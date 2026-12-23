@@ -470,3 +470,4 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0089-direct-death.patch` | The first of several objects that die together is freed at once, without a detour through the list of the dead. It leaves the list of all objects before that, because a finalizer may start a collection. Test: `death.c` |
 | `0100-the-dead-wait.patch` | A collection that a finalizer starts leaves the dead that still wait for their turn alone (`gc_free_cycles`). It freed their memory and lost what they hold. Test: `death.c` |
 | `0101-one-way-one-table.patch` | A runtime has the table of shapes and names of the JIT at a place that machine code can know (`t2_lookups`). Tests: `jit.c`, `jit/properties.js` |
+| `0102-assign-like-spread.patch` | `Object.assign` copies a plain source like `{...source}` as long as neither the target nor its prototypes have something to say about a name. Otherwise the general way begins anew. Test: `jit/properties.js` |
