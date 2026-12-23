@@ -380,6 +380,21 @@ static void a_call_takes_many_arguments(void)
     js("delete globalThis.many");
 }
 
+static void a_text_that_nests_too_deep_is_a_range_error(void)
+{
+    js("var nested = '()=>'.repeat(20000) + '1', wide = 'Math.max(' + '1,'.repeat(65533) + '1)'; 0");
+    js("var outcome = text => { try { (0, eval)(text); return 'ran' } catch (e) { return e.name + ': ' + e.message } }; 0");
+    CHECK(holds("outcome(wide) === 'RangeError: Maximum call stack size exceeded.'"));
+    bool agrees = true;
+    for (int i = 0; i < 400 && agrees; i++) {
+        JS_SetMaxStackSize(rt, (128 << 10) + i * 16);
+        agrees = holds("outcome(nested) === 'RangeError: Maximum call stack size exceeded.'");
+    }
+    JS_SetMaxStackSize(rt, JS_DEFAULT_STACK_SIZE);
+    CHECK(agrees);
+    js("delete globalThis.nested; delete globalThis.wide; delete globalThis.outcome");
+}
+
 static void precompiled_builtins_can_be_read(void)
 {
     CHECK(holds("[...Iterator.zip([[1, 2], [3, 4]])].join('|') === '1,3|2,4'"));
@@ -536,6 +551,7 @@ RUN_TESTS({ "prepare", prepare },
     { "an import that is exported is found in a cycle", an_import_that_is_exported_is_found_in_a_cycle },
     { "syntax errors speak as in Bun", syntax_errors_speak_as_in_bun },
     { "a call takes many arguments", a_call_takes_many_arguments },
+    { "a text that nests too deep is a range error", a_text_that_nests_too_deep_is_a_range_error },
     { "precompiled builtins can be read", precompiled_builtins_can_be_read },
     { "an error keeps its async context", an_error_keeps_its_async_context },
     { "a waiting function needs no resolving functions", a_waiting_function_needs_no_resolving_functions },

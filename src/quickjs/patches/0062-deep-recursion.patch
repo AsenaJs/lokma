@@ -1,0 +1,29 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -25110,6 +25110,8 @@ int JS_PRINTF_FORMAT_ATTR(2, 3) js_parse_error(JSParseState *s, JS_PRINTF_FORMAT
+     va_list ap;
+     int backtrace_flags;
+ 
++    if (JS_HasException(ctx))
++        return -1;
+     va_start(ap, fmt);
+     JS_ThrowError2(ctx, JS_SYNTAX_ERROR, false, fmt, ap);
+     va_end(ap);
+@@ -40545,7 +40547,7 @@ static __exception int ss_check(JSContext *ctx, StackSizeState *s,
+     if (stack_len > s->stack_len_max) {
+         s->stack_len_max = stack_len;
+         if (s->stack_len_max > JS_STACK_SIZE_MAX) {
+-            JS_ThrowInternalError(ctx, "stack overflow (op=%d, pc=%d)", op, pos);
++            JS_ThrowStackOverflow(ctx);
+             return -1;
+         }
+     }
+@@ -40642,7 +40644,7 @@ static __exception int compute_stack_size(JSContext *ctx,
+         if (stack_len > s->stack_len_max) {
+             s->stack_len_max = stack_len;
+             if (s->stack_len_max > JS_STACK_SIZE_MAX) {
+-                JS_ThrowInternalError(ctx, "stack overflow (op=%d, pc=%d)", op, pos);
++                JS_ThrowStackOverflow(ctx);
+                 goto fail;
+             }
+         }
