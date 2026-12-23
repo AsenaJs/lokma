@@ -204,7 +204,7 @@ V8_EXPORT V8Local _ZNK2v85Value9ToIntegerENS_5LocalINS_7ContextEEE(V8Local this,
     JSContext *ctx = v8_context_of(context);
     double number;
     if (JS_ToFloat64(ctx, &number, v8_get(this)) < 0)
-        return NULL;
+        return v8_local(v8_isolate_of(ctx), JS_EXCEPTION);
     return v8_local(v8_isolate_of(ctx), JS_NewNumber(ctx, isnan(number) ? 0 : trunc(number) + 0.0));
 }
 
@@ -213,16 +213,15 @@ V8_EXPORT V8Local _ZNK2v85Value7ToInt32ENS_5LocalINS_7ContextEEE(V8Local this, V
 {
     JSContext *ctx = v8_context_of(context);
     int32_t number;
-    return JS_ToInt32(ctx, &number, v8_get(this)) < 0 ? NULL : v8_local(v8_isolate_of(ctx), js_int32(number));
+    return v8_local(v8_isolate_of(ctx), JS_ToInt32(ctx, &number, v8_get(this)) < 0 ? JS_EXCEPTION : js_int32(number));
 }
 
 /// `v8::Value::Uint32Value(v8::Local<v8::Context>) const`.
 V8_EXPORT V8MaybeUint32 _ZNK2v85Value11Uint32ValueENS_5LocalINS_7ContextEEE(V8Local this, V8Local context)
 {
-    uint32_t number;
-    if (JS_ToUint32(v8_context_of(context), &number, v8_get(this)) < 0)
-        return (V8MaybeUint32){ 0 };
-    return (V8MaybeUint32){ true, number };
+    uint32_t number = 0;
+    int result = JS_ToUint32(v8_context_of(context), &number, v8_get(this));
+    return (V8MaybeUint32){ v8_maybe(v8_context_of(context), result).has_value, number };
 }
 
 /// `v8::Boolean::New(v8::Isolate*, bool)`, inline in the headers of today.
@@ -599,9 +598,7 @@ V8_EXPORT V8Local _ZN2v86Object3NewEPNS_7IsolateE(V8Isolate *isolate)
 static V8Local v8_object_read(V8Local this, V8Local context, JSAtom key)
 {
     JSContext *ctx = v8_context_of(context);
-    if (key == JS_ATOM_NULL)
-        return NULL;
-    JSValue value = JS_GetProperty(ctx, v8_get(this), key);
+    JSValue value = key == JS_ATOM_NULL ? JS_EXCEPTION : JS_GetProperty(ctx, v8_get(this), key);
     JS_FreeAtom(ctx, key);
     return v8_local(v8_isolate_of(ctx), value);
 }
@@ -610,11 +607,10 @@ static V8Local v8_object_read(V8Local this, V8Local context, JSAtom key)
 static V8MaybeBool v8_object_write(V8Local this, V8Local context, JSAtom key, V8Local value)
 {
     JSContext *ctx = v8_context_of(context);
-    if (key == JS_ATOM_NULL)
-        return (V8MaybeBool){ 0 };
-    napi_put(ctx, v8_get(this), key, v8_get(value));
+    JSValue object = v8_get(this);
+    int stored = key == JS_ATOM_NULL ? -1 : JS_SetPropertyInternal2(ctx, object, key, JS_DupValue(ctx, v8_get(value)), object, 0);
     JS_FreeAtom(ctx, key);
-    return JS_HasException(ctx) ? (V8MaybeBool){ 0 } : (V8MaybeBool){ true, true };
+    return v8_maybe(ctx, stored < 0 ? -1 : 1);
 }
 
 /// `v8::Object::Get(v8::Local<v8::Context>, v8::Local<v8::Value>)`.
@@ -650,11 +646,10 @@ V8_EXPORT V8MaybeBool _ZN2v86Object17DefineOwnPropertyENS_5LocalINS_7ContextEEEN
 {
     JSContext *ctx = v8_context_of(context);
     JSAtom key = JS_ValueToAtom(ctx, v8_get(name));
-    if (key == JS_ATOM_NULL)
-        return (V8MaybeBool){ 0 };
-    int defined = JS_DefinePropertyValue(ctx, v8_get(this), key, JS_DupValue(ctx, v8_get(value)), v8_property_flags(attributes));
+    int flags = v8_property_flags(attributes);
+    int defined = key == JS_ATOM_NULL ? -1 : JS_DefinePropertyValue(ctx, v8_get(this), key, JS_DupValue(ctx, v8_get(value)), flags);
     JS_FreeAtom(ctx, key);
-    return defined < 0 ? (V8MaybeBool){ 0 } : (V8MaybeBool){ true, defined > 0 };
+    return v8_maybe(ctx, defined);
 }
 
 /// The internal field `index` of an object that has it, null otherwise.
@@ -806,8 +801,10 @@ V8_EXPORT V8MaybeVoid _ZN2v85Array7IterateENS_5LocalINS_7ContextEEEPFNS0_14Callb
     V8Isolate *isolate = v8_isolate_of(ctx);
     for (uint32_t i = 0; i < _ZNK2v85Array6LengthEv(this); i++) {
         JSValue element = JS_GetPropertyUint32(ctx, v8_get(this), i);
-        if (JS_IsException(element))
+        if (JS_IsException(element)) {
+            v8_failed(isolate);
             return (V8MaybeVoid){ false };
+        }
         size_t mark = v8_open(isolate);
         int result = callback(i, v8_local(isolate, element), data);
         v8_close(isolate, mark);
@@ -830,9 +827,10 @@ V8_EXPORT V8Local _ZN2v83Map3SetENS_5LocalINS_7ContextEEENS1_INS_5ValueEEES5_(V8
 /// `v8::Map::Delete(v8::Local<v8::Context>, v8::Local<v8::Value>)`.
 V8_EXPORT V8MaybeBool _ZN2v83Map6DeleteENS_5LocalINS_7ContextEEENS1_INS_5ValueEEE(V8Local this, V8Local context, V8Local key)
 {
+    JSContext *ctx = v8_context_of(context);
     JSValueConst arguments[] = { v8_get(key) };
-    JSValue deleted = js_map_delete(v8_context_of(context), v8_get(this), 1, arguments, 0);
-    return JS_IsException(deleted) ? (V8MaybeBool){ 0 } : (V8MaybeBool){ true, JS_VALUE_GET_BOOL(deleted) };
+    JSValue deleted = js_map_delete(ctx, v8_get(this), 1, arguments, 0);
+    return v8_maybe(ctx, JS_IsException(deleted) ? -1 : JS_VALUE_GET_BOOL(deleted));
 }
 
 /// `v8::ArrayBuffer::New(v8::Isolate*, unsigned long, v8::BackingStoreInitializationMode)`. The engine always zeroes.

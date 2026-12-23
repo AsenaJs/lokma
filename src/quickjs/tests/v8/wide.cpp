@@ -295,6 +295,25 @@ void Buffers(const FunctionCallbackInfo<Value>& info) {
   info.GetReturnValue().Set(result);
 }
 
+void Encodings(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  static const uint16_t units[] = {0x15f, 'a'};
+  char bytes[16] = {};
+  Local<Object> result = Object::New(isolate);
+  Set(result, "hex", node::TryEncode(isolate, "\x01\xff", 2, node::HEX).ToLocalChecked());
+  Set(result, "latin1", node::Encode(isolate, "a\xe9", 2, node::LATIN1));
+  Set(result, "units", node::Encode(isolate, units, 2));
+  Set(result, "parsed", Integer::New(isolate, node::ParseEncoding(isolate, text(isolate, "UTF-16LE"), node::HEX)));
+  Set(result, "unknown", Integer::New(isolate, node::ParseEncoding(isolate, text(isolate, "none"), node::HEX)));
+  Set(result, "size", Integer::New(isolate, node::DecodeBytes(isolate, info[0], node::HEX)));
+  Set(result, "written", Integer::New(isolate, node::DecodeWrite(isolate, bytes, 16, info[0], node::HEX)));
+  Set(result, "bytes", text(isolate, bytes));
+  Local<Value> errors[] = {node::ErrnoException(isolate, 2, "open", nullptr, "/none"), node::UVException(isolate, -2, "rename", nullptr, "/a", "/b"),
+                           node::UVException(isolate, -13, "stat", "told")};
+  Set(result, "errors", Array::New(isolate, errors, 3));
+  info.GetReturnValue().Set(result);
+}
+
 void ArrayBuffers(const FunctionCallbackInfo<Value>& info) {
   ARGUMENTS;
   Local<Object> result = Object::New(isolate);
@@ -425,7 +444,7 @@ NODE_MODULE_INIT(/* exports, module, context */) {
   } functions[] = {{"kinds", Kinds}, {"conversions", Conversions}, {"compare", Compare}, {"bigints", BigInts}, {"strings", Strings},
                    {"externalStrings", ExternalStrings}, {"freedStrings", FreedStrings}, {"row", Row}, {"objects", Objects},
                    {"privates", Privates}, {"symbols", Symbols}, {"tryCall", Try}, {"tryNative", TryNative}, {"errors", Errors},
-                   {"buffers", Buffers}, {"arrayBuffers", ArrayBuffers}, {"collections", Collections}, {"promises", Promises},
+                   {"buffers", Buffers}, {"arrayBuffers", ArrayBuffers}, {"encodings", Encodings}, {"collections", Collections}, {"promises", Promises},
                    {"scripts", Scripts}, {"values", Values}, {"isolates", Isolates}, {"callbacks", Callbacks}};
   for (const auto& function : functions) NODE_SET_METHOD(exports, function.name, function.callback);
 }

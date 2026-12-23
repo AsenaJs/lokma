@@ -3,8 +3,6 @@
 
 #include "v8.h"
 
-LkValue JSBuffer__prototype(JSContext *ctx);
-
 static bool v8_is_class_between(V8Local this, JSClassID first, JSClassID last)
 {
     JSClassID id = JS_GetClassID(v8_get(this));
@@ -302,24 +300,4 @@ static void v8_free_bytes(char *data, void *hint)
 V8_EXPORT V8Local _ZN4node6Buffer3NewEPN2v87IsolateEPcm(V8Isolate *isolate, char *data, size_t length)
 {
     return _ZN4node6Buffer3NewEPN2v87IsolateEPcmPFvS4_PvES5_(isolate, data, length, v8_free_bytes, NULL);
-}
-
-/// The names of `node::encoding`, in its order.
-static const char *const v8_encodings[] = { "ascii", "utf8", "base64", "utf16le", "latin1", "hex", "buffer", "base64url" };
-
-/// `node::Buffer::New(v8::Isolate*, v8::Local<v8::String>, node::encoding)`: what `Buffer.from(string, encoding)` gives.
-V8_EXPORT V8Local _ZN4node6Buffer3NewEPN2v87IsolateENS1_5LocalINS1_6StringEEENS_8encodingE(V8Isolate *isolate, V8Local text, unsigned encoding)
-{
-    JSContext *ctx = v8_realm(isolate);
-    JSValue name = JS_NewString(ctx, encoding < countof(v8_encodings) ? v8_encodings[encoding] : "utf8");
-    JSValue constructor = JS_GetProperty(ctx, lk_decode(JSBuffer__prototype(ctx)), JS_ATOM_constructor);
-    JSValueConst arguments[] = { v8_get(text), name };
-    JSAtom from = JS_NewAtom(ctx, "from");
-    JSValue buffer = JS_IsException(name) || JS_IsException(constructor) || from == JS_ATOM_NULL
-        ? JS_EXCEPTION
-        : JS_Invoke(ctx, constructor, from, 2, arguments);
-    JS_FreeAtom(ctx, from);
-    JS_FreeValue(ctx, constructor);
-    JS_FreeValue(ctx, name);
-    return v8_local(isolate, buffer);
 }

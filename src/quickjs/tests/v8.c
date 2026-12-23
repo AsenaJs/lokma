@@ -10,6 +10,7 @@
 #include "../glue/v8_value_kind.c"
 #include "../glue/v8_value_object.c"
 #include "../glue/v8_value_script.c"
+#include "../glue/v8_value_system.c"
 
 #include "expected.h"
 #include "napi/host.h"
@@ -115,6 +116,16 @@ bool lk_error_throw_site(JSContext *context, JSValueConst error, JSValueConst *f
     return true;
 }
 
+const char *uv_err_name(int error)
+{
+    return error == -2 ? "ENOENT" : "EACCES";
+}
+
+const char *uv_strerror(int error)
+{
+    return error == -2 ? "no such file or directory" : "permission denied";
+}
+
 static LkEventLoopTask *waiting_task;
 
 LkEventLoopTask *lk_event_loop_task_create(void (*run)(JSContext *context, void *data), void (*destroy)(void *data), void *data)
@@ -184,8 +195,8 @@ static bool evaluate(const char *source, const char *file)
 static const char prelude[] =
     "globalThis.global = globalThis;"
     "globalThis.Buffer = class Buffer extends Uint8Array {"
-    " static from(text, encoding) { return new Buffer(encoding === 'hex' ? text.match(/../g).map(it => parseInt(it, 16)) : []); }"
-    " toString() { return String.fromCharCode(...this); } };"
+    " static from(text, encoding) { return new Buffer(encoding === 'hex' ? (text.match(/../g) ?? []).map(it => parseInt(it, 16)) : []); }"
+    " toString(encoding) { return encoding === 'hex' ? this.toHex() : String.fromCharCode(...this); } };"
     "globalThis.process = { isBun: true };"
     "globalThis.Bun = { gc: collectGarbage };"
     "globalThis.shown = value => typeof value === 'string' || typeof value === 'symbol' ? String(value)"

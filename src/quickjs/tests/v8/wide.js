@@ -89,6 +89,8 @@ function wide(addon, printLine) {
 
   line("buffers", () => addon.buffers(new Uint8Array([7, 8])));
   line("buffer class", () => { const { copy, blank, external, text } = addon.buffers(new Uint8Array(1)); return [copy, blank, external, text].map(it => it.constructor === copy.constructor && it.toString("latin1")); });
+  line("encodings", () => addon.encodings("6869"));
+  line("fields of system errors", () => addon.encodings("").errors.map(error => ({ ...error })));
   line("array buffers", () => addon.arrayBuffers(new Uint8Array([1, 2, 3, 4]), new Float64Array(3)));
   line("collections", () => addon.collections());
   line("promises", () => addon.promises(value => value));
