@@ -105,10 +105,13 @@ impl ProgramHeader {
     /// Whether the bytes of `section` are a part of those that this segment has in the file, at the same place by the
     /// address as by the offset.
     pub(crate) fn holds(&self, section: &SectionHeader) -> bool {
-        section.address.checked_sub(self.address).is_some_and(|inside| {
-            is_within(inside, section.size, self.file_size)
-                && section.offset.checked_sub(self.offset) == Some(inside)
-        })
+        section
+            .address
+            .checked_sub(self.address)
+            .is_some_and(|inside| {
+                is_within(inside, section.size, self.file_size)
+                    && section.offset.checked_sub(self.offset) == Some(inside)
+            })
     }
 
     pub(crate) fn is_writable(&self) -> bool {
