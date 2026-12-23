@@ -41,11 +41,11 @@ fn open(frame: &[u8]) -> Option<Vec<&'static str>> {
     Some(text.lines().collect())
 }
 
-/// 864 patterns of date fields, then 216 of time fields. `date.rs` has the order.
+/// 864 patterns of date fields, then 432 of time fields. `date.rs` has the order.
 pub(crate) static DATES: Table = Table::new(include_bytes!("data/en-dates.zst"));
 /// `code;digits;symbol;narrow symbol;name of one;name of others`, ordered by code. An empty field has the value before it,
 /// the code for the symbol, and 2 for the digits.
 pub(crate) static CURRENCIES: Table = Table::new(include_bytes!("data/en-currencies.zst"));
-/// `zone;name;name in summer;long name;long name in summer;short name;short name in summer`. An empty name stands for
-/// the offset.
+/// `zone;name;name in summer;long name;long name in summer;short name;short name in summer`, and for some zones the
+/// offset of summer time in seconds. An empty name stands for the offset.
 pub(crate) static ZONES: Table = Table::new(include_bytes!("data/zones.zst"));

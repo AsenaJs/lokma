@@ -257,7 +257,7 @@ fn composed(options: &DateOptions) -> String {
                 (options.minute, 3),
                 (options.second, 3),
                 (u8::from(options.day_period != 0), 2),
-                (u8::from(options.fraction_digits != 0), 2),
+                (options.fraction_digits, 4),
             ]),
     );
     let time = match time {

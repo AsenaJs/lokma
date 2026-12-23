@@ -21,6 +21,7 @@ pub const NAME_LONG_OFFSET: u8 = 4;
 const DATE_STRING: usize = 1;
 const LONG: usize = 3;
 const SHORT: usize = 5;
+const SUMMER_OFFSET: usize = 7;
 
 fn row(name: &[u8]) -> Option<&'static str> {
     let lines = tables::ZONES.lines();
@@ -42,7 +43,13 @@ fn row(name: &[u8]) -> Option<&'static str> {
         .map(|index| lines[index])
 }
 
-fn field(row: &'static str, column: usize, is_summer: bool) -> &'static str {
+/// The column of the zone for summer time or not. A line with an offset at its end says summer time by the offset, not
+/// by the flag of the zone file.
+fn field(row: &'static str, column: usize, zone: &ZoneAt) -> &'static str {
+    let is_summer = match row.split(';').nth(SUMMER_OFFSET).map(str::parse::<i32>) {
+        Some(Ok(offset)) => zone.offset == offset,
+        _ => zone.is_summer,
+    };
     row.split(';')
         .nth(column + usize::from(is_summer))
         .unwrap_or("")
@@ -72,9 +79,9 @@ pub(crate) fn name_of(zone: &ZoneAt, kind: u8, ms: f64) -> String {
     if matches!(kind, NAME_SHORT | NAME_LONG)
         && let Some(row) = row(zone.name)
     {
-        let has_no_history = matches!(field(row, SHORT, false), "UTC" | "GMT");
+        let has_no_history = matches!(row.split(';').nth(SHORT), Some("UTC" | "GMT"));
         let column = if is_long { LONG } else { SHORT };
-        let name = field(row, column, zone.is_summer);
+        let name = field(row, column, zone);
         if !name.is_empty() && (ms >= 0.0 || has_no_history) {
             return name.to_string();
         }
@@ -84,7 +91,7 @@ pub(crate) fn name_of(zone: &ZoneAt, kind: u8, ms: f64) -> String {
 
 /// What `Date.prototype.toString` puts between the parentheses.
 pub fn date_string_zone_name(zone: &ZoneAt) -> std::borrow::Cow<'static, str> {
-    let name = row(zone.name).map_or("", |row| field(row, DATE_STRING, zone.is_summer));
+    let name = row(zone.name).map_or("", |row| field(row, DATE_STRING, zone));
     if name.is_empty() {
         offset_text(zone.offset - zone.offset % 60, true).into()
     } else {

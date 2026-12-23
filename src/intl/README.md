@@ -8,15 +8,17 @@ The texts of `toLocaleString`, `toLocaleDateString`, `toLocaleTimeString` and of
 
 | File | Lines | A line |
 | --- | --- | --- |
-| `en-dates.zst` | 1080 | A pattern for one set of fields. `date.rs` has the order: 864 for era, weekday, year, month, day, then 216 for hour cycle, hour, minute, second, day period, fraction |
+| `en-dates.zst` | 1296 | A pattern for one set of fields. `date.rs` has the order: 864 for era, weekday, year, month, day, then 432 for hour cycle, hour, minute, second, day period, fraction digits |
 | `en-currencies.zst` | 307 | `code;digits;symbol;narrow symbol;name of one;name of others` |
-| `zones.zst` | 597 | `zone;name;summer;long name;summer;short name;summer`, sorted without regard to case. "Summer" is what the flag `isdst` of the system's zone file says |
+| `zones.zst` | 597 | `zone;name;summer;long name;summer;short name;summer[;offset]`, sorted without regard to case. "Summer" is what the flag `isdst` of the system's zone file says, or in a line with an offset (in seconds) that the zone has this offset |
 
 ## What differs from the stock `bun`
 
 - Every language is formatted as `en-US`. The standard lets the default language stand in for one that is not there.
 - `timeZoneName` uses the zone's names of today for all years from 1970 on. ICU has the names that a zone had then: Istanbul before 2016 was `Eastern European Standard Time`.
 - The zone files are those of the system. ICU has its own, of another release.
+- `toLocaleString()` and its sisters without arguments follow a later change of `process.env.TZ`. The stock `bun` keeps the zone that it first saw.
+- `Date` has whole minutes of offset, so before the time zones `toString` is off by the seconds of local mean time. `toLocaleString` has them.
 
 ## Not built
 

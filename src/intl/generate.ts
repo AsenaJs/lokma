@@ -52,6 +52,9 @@ function pattern(options: Intl.DateTimeFormatOptions): string {
   return parts.map(part => letters(part.type, part.value, options.dayPeriod !== undefined)).join("");
 }
 
+/** `Intl.DateTimeFormat` adds a date to an era that comes alone, `toLocaleTimeString` does not. */
+const eraAlone = { narrow: "{GGGGG}", short: "{G}", long: "{GGGG}" };
+
 function datePatterns(): string[] {
   const texts = [undefined, "narrow", "short", "long"] as const;
   const numbers = [undefined, "numeric", "2-digit"] as const;
@@ -63,7 +66,8 @@ function datePatterns(): string[] {
         for (const month of months)
           for (const day of numbers) {
             const empty = !era && !weekday && !year && !month && !day;
-            lines.push(empty ? "" : pattern({ era, weekday, year, month, day }));
+            const alone = era && !weekday && !year && !month && !day;
+            lines.push(empty ? "" : alone ? eraAlone[era] : pattern({ era, weekday, year, month, day }));
           }
   return lines;
 }
@@ -76,7 +80,7 @@ function timePatterns(): string[] {
       for (const minute of numbers)
         for (const second of numbers)
           for (const dayPeriod of [undefined, "short"] as const)
-            for (const fractionalSecondDigits of [undefined, 1] as const) {
+            for (const fractionalSecondDigits of [undefined, 1, 2, 3] as const) {
               const empty = !hour && !minute && !second && !dayPeriod && !fractionalSecondDigits;
               let line = empty
                 ? ""
@@ -97,58 +101,87 @@ function zoneNames(folder: string, prefix = ""): string[] {
     });
 }
 
-/** The instants at which the system's zone changes, with the flag for summer time that holds from then on. */
-function changes(zone: string): { time: number; flag: number }[] {
+type Sample = { time: number; flag: number; offset: number; name: string };
+
+/** The instants at which the system's zone changes, with what holds from then on, and two of today. */
+function samples(zone: string): Sample[] {
   const dump = execFileSync("zdump", ["-v", "-c", "1900,2038", zone]).toString();
-  const found: { time: number; flag: number }[] = [];
+  const changes: Omit<Sample, "name">[] = [];
   for (const line of dump.split("\n")) {
-    const match = line.match(/^\S+\s+(.+?) UT = .*isdst=([01]) gmtoff=/);
+    const match = line.match(/^\S+\s+(.+?) UT = .*isdst=([01]) gmtoff=(-?\d+)/);
     if (!match) continue;
     const time = Date.parse(match[1] + " UTC");
-    if (Number.isFinite(time)) found.push({ time, flag: Number(match[2]) });
+    if (Number.isFinite(time)) changes.push({ time, flag: Number(match[2]), offset: Number(match[3]) });
   }
-  return found;
+  for (const time of [Date.UTC(2025, 0, 15), Date.UTC(2025, 6, 15)]) {
+    const holding = changes.findLast(change => change.time <= time);
+    const offset = Math.round(-new Date(time).getTimezoneOffset() * 60);
+    changes.push({ time, flag: holding?.flag ?? 0, offset: holding?.offset ?? offset });
+  }
+  return changes.map(change => ({ ...change, name: dateStringName(change.time) }));
+}
+
+function dateStringName(time: number): string {
+  const text = new Date(time).toString();
+  return text.slice(text.indexOf("(") + 1, -1);
 }
 
 const offsetName = /^GMT([+-]\d{1,2}(:\d\d){0,2})?$/;
 
+/** The name that most of the samples have, of the newest ones that there are. */
+function usualName(of: Sample[]): string | undefined {
+  const recent = of.filter(sample => sample.time >= Date.UTC(2020, 0, 1));
+  const modern = of.filter(sample => sample.time >= Date.UTC(1971, 0, 1));
+  const counted = recent.length ? recent : modern.length ? modern : of;
+  const counts = new Map<string, number>();
+  for (const { name } of counted) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
+}
+
+/** How many of the samples since 1971 the two names get wrong. */
+function mistakes(all: Sample[], isSummer: (sample: Sample) => boolean): number {
+  const names = [false, true].map(summer => usualName(all.filter(sample => isSummer(sample) === summer)));
+  return all.filter(
+    sample => sample.time >= Date.UTC(1971, 0, 1) && sample.name !== (names[Number(isSummer(sample))] ?? names[0]),
+  ).length;
+}
+
+/**
+ * The line of a zone in the table. Some zone files call the winter "summer time", with a negative saving. Where the
+ * offset tells the two names apart better than the flag does, the line carries the offset of summer time.
+ */
 function zoneLine(zone: string): string {
-  const instants = changes(zone);
-  if (!instants.some(instant => instant.flag === 0)) instants.push({ time: Date.UTC(2024, 0, 15), flag: 0 });
   process.env.TZ = zone;
-  const columns: string[] = [zone];
+  const all = samples(zone);
   const part = (timeZoneName: "short" | "long", time: number) =>
     new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "numeric", timeZoneName })
       .formatToParts(time)
       .find(found => found.type === "timeZoneName")!.value;
-  const of = [0, 1].map(flag => {
-    const all = instants.filter(instant => instant.flag === flag).map(instant => instant.time);
-    const modern = all.filter(time => time >= Date.UTC(1971, 0, 1));
-    const times = modern.length ? modern : all;
-    if (!times.length) return undefined;
-    const counts = new Map<string, number>();
-    for (const time of times) {
-      const text = new Date(time).toString();
-      const name = text.slice(text.indexOf("(") + 1, -1);
-      counts.set(name, (counts.get(name) ?? 0) + 1);
-    }
-    const name = [...counts].sort((a, b) => b[1] - a[1])[0][0];
-    const recent = modern.filter(time => time >= Date.UTC(2020, 0, 1) && time < Date.UTC(2026, 0, 1));
-    const now = [Date.UTC(2025, 0, 15), Date.UTC(2025, 6, 15)];
-    const at = recent
-      .slice(-2)
-      .concat(flag === 0 ? now : [])
-      .find(time => {
-        const text = new Date(time).toString();
-        return text.slice(text.indexOf("(") + 1, -1) === name;
-      });
-    const long = at === undefined ? name : part("long", at);
-    const short = part("short", at ?? times.at(-1)!);
+
+  let isSummer = (sample: Sample) => sample.flag === 1;
+  let summerOffset = "";
+  let fewest = mistakes(all, isSummer);
+  for (const offset of new Set(all.filter(sample => sample.time >= Date.UTC(1971, 0, 1)).map(sample => sample.offset))) {
+    const byOffset = (sample: Sample) => sample.offset === offset;
+    const found = mistakes(all, byOffset);
+    if (found < fewest) [isSummer, summerOffset, fewest] = [byOffset, String(offset), found];
+  }
+
+  const of = [false, true].map(summer => {
+    const these = all.filter(sample => isSummer(sample) === summer);
+    const name = usualName(these);
+    if (name === undefined) return undefined;
+    const named = these.filter(sample => sample.name === name);
+    const at = named.findLast(sample => sample.time >= Date.UTC(2020, 0, 1) && sample.time < Date.UTC(2026, 0, 1));
+    const long = at ? part("long", at.time) : name;
+    const short = part("short", (at ?? named.at(-1)!).time);
     return [name, long, short].map(value => (offsetName.test(value) && value !== "GMT" ? "" : value));
   });
-  const standard = of[0]!;
+  const standard = of[0] ?? of[1]!;
   const summer = of[1] ?? standard;
-  return columns.concat(standard[0], summer[0], standard[1], summer[1], standard[2], summer[2]).join(";");
+  const columns = [zone, standard[0], summer[0], standard[1], summer[1], standard[2], summer[2]];
+  if (summerOffset) columns.push(summerOffset);
+  return columns.join(";");
 }
 
 function currencies(): string[] {
