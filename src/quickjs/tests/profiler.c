@@ -188,6 +188,8 @@ static void numbers_stay_from_one_snapshot_to_the_next(void)
        "globalThis.idOf = () => read(snapshot('v8')).named('Stable').find(n => n.type === 'object').id; 0");
     js("globalThis.first = idOf(); globalThis.more = Array.from({ length: 100 }, () => ({})); globalThis.second = idOf(); 0");
     CHECK(holds("first === second && first > 3"));
+    js("globalThis.ids = new Set(); for (let i = 0; i < 20; i++) { stable = undefined; stable = new class Stable { }; ids.add(idOf()) } 0");
+    CHECK(holds("ids.size === 20 && !ids.has(first)"));
 }
 
 static void arguments_and_counting(void)
@@ -414,6 +416,15 @@ static void collections_of_node_v8(void)
     collections = 0;
 }
 
+static void collections_of_the_engine(void)
+{
+    JS_SetGCThreshold(rt, 1 << 20);
+    js("globalThis.v8 ??= undefined; globalThis.c = v8.startGCProfiler(); for (let i = 0; i < 50000; i++) { const a = {}; a.a = a } globalThis.events = v8.stopGCProfiler(c); 0");
+    CHECK(holds("events.length > 0 && events.every(e => e.cost >= 0)"));
+    js("globalThis.count = events.length; for (let i = 0; i < 50000; i++) { const a = {}; a.a = a } 0");
+    CHECK(rt->collection_hook == NULL && holds("events.length === count"));
+}
+
 static void ends_with_a_profiler_running(void)
 {
     Bun__startCPUProfiler(rt);
@@ -431,4 +442,5 @@ RUN_TESTS({ "the V8 form is consistent", v8_form_is_consistent },
     { "inspector bindings", inspector_bindings },
     { "sampling profiler of bun:jsc", sampling_profiler_of_bun_jsc },
     { "collections of node:v8", collections_of_node_v8 },
+    { "collections of the engine", collections_of_the_engine },
     { "ends with a profiler running", ends_with_a_profiler_running })

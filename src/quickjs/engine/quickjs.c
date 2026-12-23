@@ -428,6 +428,8 @@ struct JSRuntime {
     JSDynamicImportFunc *dynamic_import;
     void *dynamic_import_opaque;
     int deferred_evaluations;
+    JSCollectionHook *collection_hook;
+    JSFreeHook *free_hook;
     JSImportCallFunc *import_call;
     void *import_call_opaque;
     JSImportMetaFunc *import_meta;
@@ -1784,10 +1786,24 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
             printf("GC: size=%zd\n", rt->malloc_state.malloc_size);
         }
 #endif
+        if (unlikely(rt->collection_hook))
+            rt->collection_hook(rt, false);
         JS_RunGC(rt);
         rt->malloc_gc_threshold = rt->malloc_state.malloc_size +
             (rt->malloc_state.malloc_size >> 1);
+        if (unlikely(rt->collection_hook))
+            rt->collection_hook(rt, true);
     }
+}
+
+void JS_SetCollectionHook(JSRuntime *rt, JSCollectionHook *hook)
+{
+    rt->collection_hook = hook;
+}
+
+void JS_SetFreeHook(JSRuntime *rt, JSFreeHook *hook)
+{
+    rt->free_hook = hook;
 }
 
 static size_t js_malloc_usable_size_unknown(const void *ptr)
@@ -2119,6 +2135,8 @@ void js_free_rt(JSRuntime *rt, void *ptr)
 
     if (!ptr)
         return;
+    if (unlikely(rt->free_hook))
+        rt->free_hook(rt, ptr);
 
     s = &rt->malloc_state;
     size_t free_size = js_arena_usable_size(rt, ptr) + MALLOC_OVERHEAD;

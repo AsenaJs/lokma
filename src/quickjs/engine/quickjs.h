@@ -563,6 +563,12 @@ JS_EXTERN void JS_MarkValue(JSRuntime *rt, JSValueConst val,
                             JS_MarkFunc *mark_func);
 // not re-entrant, don't call from class finalizers
 JS_EXTERN void JS_RunGC(JSRuntime *rt);
+/// Called before and after each collection that the engine starts by itself while it allocates. It must not run or make anything of JavaScript.
+typedef void JSCollectionHook(JSRuntime *rt, bool is_done);
+JS_EXTERN void JS_SetCollectionHook(JSRuntime *rt, JSCollectionHook *hook);
+/// Called before a cell, a text or any other memory of the runtime is freed, with its address.
+typedef void JSFreeHook(JSRuntime *rt, void *ptr);
+JS_EXTERN void JS_SetFreeHook(JSRuntime *rt, JSFreeHook *hook);
 JS_EXTERN bool JS_IsLiveObject(JSRuntime *rt, JSValueConst obj);
 
 JS_EXTERN JSContext *JS_NewContext(JSRuntime *rt);
