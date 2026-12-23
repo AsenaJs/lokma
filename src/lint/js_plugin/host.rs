@@ -355,7 +355,7 @@ impl<'e> Host<'e> {
         loads_more: bool,
     ) -> bool {
         let mut state = self.state.lock();
-        let mut seen = FxHashSet::default();
+        let (mut seen, mut paths) = (FxHashSet::default(), Vec::new());
         let (mut are_all_known, mut saves) = (!loads_more, FxHashSet::default());
         for rule in rules {
             let of_plugin = || Some(&state.plugins.get(rule.plugin as usize)?.location[..]);
@@ -371,6 +371,7 @@ impl<'e> Host<'e> {
             let known = path.and_then(saves_memory);
             are_all_known &= known.is_some();
             saves.extend(known.flatten());
+            paths.extend(path.map(<[u8]>::to_vec));
         }
         let has_extra_realm = are_all_known && !saves.is_empty();
         state.has_extra_realm = has_extra_realm;
@@ -378,6 +379,8 @@ impl<'e> Host<'e> {
         if has_extra_realm {
             self.engine.allow_extra_realm();
         }
+        self.engine
+            .expect_modules(paths, are_all_known && saves.len() > 1);
         has_extra_realm
     }
 

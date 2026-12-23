@@ -825,8 +825,8 @@ function collectAccessor(type: ClassType, accessor: Getter | InternalFieldAccess
   const cachedField = cachedFieldOf(type, accessor);
   const typeOfField = accessor instanceof InternalFieldAccessor ? typeReadFromField(type, accessor) : null;
   const isRead = typeOfField !== null || (getter !== null && saysResult(getter.type));
-  const throwsOwnError = ["throwAsFunction", "throwAsNode", "throwAsMember"].includes(getter?.invalidThis ?? "");
-  const describesReceiver = getter?.invalidThis === "throwAsFunction" && !type.webIDL;
+  const throwsOwnError = getter?.invalidThis === "throwAsFunction";
+  const describesReceiver = throwsOwnError && !type.webIDL;
   const runsNoJavaScript =
     !describesReceiver && (isRead || cachedField !== null || (getter !== null && getter.capability !== "js"));
   const symbolColumns = symbolColumnsOfAccessor(type, accessor);
@@ -838,12 +838,11 @@ function collectAccessor(type: ClassType, accessor: Getter | InternalFieldAccess
   const result =
     getter?.invalidThis === "undefined" ? b.union(createStrictType(ofInstance), b.undefined).spec : ofInstance;
   const isPure = getter?.isPure ?? false;
-  const passesReceiver = getter !== null && (getter.passThis || getter.receiver === "value");
   const touchesNoCell =
-    getter !== null && getter.capability === "none" && !passesReceiver && !throwsOwnError && isImmediate(result);
-  const isAssignable = accessor.hasSetter || (getter !== null && (getter.writable || getter.hasLenientSetter));
+    getter !== null && getter.capability === "none" && !getter.passThis && !throwsOwnError && isImmediate(result);
+  const isAssignable = accessor.hasSetter || (getter?.writable ?? false);
   const isGetterHeld = getter !== null && checkedWordsOf(getter.type) !== null;
-  const usesOfReceiver = isPure ? [b.readsContents()] : usesOfGetterReceiver(passesReceiver, result);
+  const usesOfReceiver = isPure ? [b.readsContents()] : usesOfGetterReceiver(getter?.passThis ?? false, result);
   return declareMember(path, isStatic, {
     ...columns,
     ...symbolColumns,
@@ -960,8 +959,7 @@ function collectConstruction(type: ClassType, construction: Construction): Decla
   if (type.illegalConstructor)
     return { ...createField(construction, null, b.never.spec, true), capability: "heap", throws: true };
   const instance = b.instance(type.name);
-  const createdInstance = type.ownGetters.length > 0 ? instance.unaliased : instance.fresh;
-  const field = createField(construction, null, (construction.isFresh ? createdInstance : instance).spec, true);
+  const field = createField(construction, null, (construction.isFresh ? instance.fresh : instance).spec, true);
   const isLongest = type.constructions.every(({ args }) => args.length <= construction.args.length);
   return isLongest ? field : { ...field, args: { ...field.args, $next: b.notPassed } };
 }
@@ -999,7 +997,7 @@ const partsOfConstructor = ({ construct }: ClassType): Pick<MemberDeclaration, "
 
 /** Of a class that a file of the table declares. A row written by hand wins, and data/own-properties.txt has the method for util.inspect. */
 function completeWrittenClass(type: ClassType, name: BuiltinPath, joins: Joins): Declaration[] {
-  const { hasPrototype = true, hasConstructor = true } = joins.writtenClasses.get(name)!;
+  const { hasPrototype = true } = joins.writtenClasses.get(name)!;
   const isLeft = (path: BuiltinPath) => !joins.writtenMembers.has(path);
   const collectSide = (side: "static" | "proto", members: readonly ClassMember[]) =>
     members.toSorted(byName).flatMap(member => {
@@ -1015,14 +1013,12 @@ function completeWrittenClass(type: ClassType, name: BuiltinPath, joins: Joins):
   return [
     ...collectConstructorBinding(type, name, joins),
     // Where nothing is said of the instances, nothing is said of what making one starts.
-    ...(hasPrototype && hasConstructor && type.construct && isLeft(name)
+    ...(hasPrototype && type.construct && isLeft(name)
       ? setMemberParts(b.construction(name, collectConstructions(type)), partsOfConstructor(type))
       : []),
-    ...(hasPrototype && isLeft(tag) && !type.inheritsToStringTag
-      ? b.method(tag, b.property(b.enumeration([type.className])))
-      : []),
+    ...(hasPrototype && isLeft(tag) ? b.method(tag, b.property(b.enumeration([type.className]))) : []),
     ...(hasPrototype ? collectSide("proto", type.protoMembers) : []),
-    ...(hasConstructor ? collectSide("static", type.staticMembers) : []),
+    ...collectSide("static", type.staticMembers),
   ];
 }
 
@@ -1045,7 +1041,6 @@ function collectClass(type: ClassType, joins: Joins): Declaration[] {
       : undefined,
     hasConstructor: construct !== null,
     construct: collectConstructions(type),
-    namesDefinedOnNewInstances: type.ownGetters.length > 0 ? type.ownGetters.map(({ name }) => name) : undefined,
     prototypeListsAllMembers: true,
   });
   return [
@@ -1056,8 +1051,7 @@ function collectClass(type: ClassType, joins: Joins): Declaration[] {
     ),
     ...(prototypeBase === null ? [] : b.inherits(joinPath([path, "prototype"]), prototypeBase)),
     // setup${name}ClassStructure() in bindgen-emit.ts puts these on the prototype beside the members of the schema, and nothing else.
-    ...[type.inheritsToStringTag ? [] : ["@@toStringTag"], type.prototypeBase === "Error" ? ["name"] : []]
-      .flat()
+    ...["@@toStringTag", ...(type.prototypeBase === "Error" ? ["name"] : [])]
       .map(member => pathOfMember(path, "proto", member))
       .filter(member => !joins.writtenMembers.has(member))
       .flatMap(member => b.method(member, b.property(b.string))),
