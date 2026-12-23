@@ -187,7 +187,7 @@ static void install(void)
 }
 
 /// The table of src/jsc/bindings/BunObject.cpp as Bun shows it (`e`numerable, `c`onfigurable, `w`ritable), without
-/// what no unit provides: ModuleGraph, WebView and secrets.
+/// what no unit provides: ModuleGraph and WebView.
 static void test_properties_order_and_attributes(void)
 {
     install();
@@ -212,7 +212,7 @@ static void test_properties_order_and_attributes(void)
                 "'resolveSync e-w', 'revision e--', 'semver e--', 'sql e-w', 'postgres e-w', 'SQL e-w', 'serve e-w', 'sha e-w',"
                 "'shrink e-w', 'sliceAnsi e-w', 'sleep e-w', 'sleepSync e-w', 'spawn e-w', 'spawnSync e-w', 'stderr e-w',"
                 "'stdin e-w', 'stdout e-w', 'stringWidth e-w', 'stripANSI e-w', 'wrapAnsi e-w', 'Terminal e-w', 'unsafe e-w',"
-                "'version e--', 'which e-w', 'RedisClient e-w', 'redis e-w', 'write e-w', 'zstdCompressSync e-w',"
+                "'version e--', 'which e-w', 'RedisClient e-w', 'redis e-w', 'secrets e-w', 'write e-w', 'zstdCompressSync e-w',"
                 "'zstdDecompressSync e-w', 'zstdCompress e-w', 'zstdDecompress e-w', 'Symbol(Symbol.toStringTag) -c-'"
                 "].join(', ')"));
     CHECK(holds("Object.prototype.toString.call(Bun) === '[object Bun]' && Object.getPrototypeOf(Bun) === Object.prototype"));
@@ -236,7 +236,7 @@ static void test_every_property_leads_to_its_function(void)
                 "  CSRF: 'CsrfJsc_createCSRF', diff: 'DiffObject_createDiff', hash: 'HashObject_createHash',"
                 "  password: 'PasswordObject_createPassword', semver: 'SemverObject_createSemver',"
                 "  Terminal: 'getTerminalConstructor', unsafe: 'UnsafeObject_createUnsafe',"
-                "  RedisClient: 'getRedisClientConstructor',"
+                "  RedisClient: 'getRedisClientConstructor', secrets: 'Secrets_createSecrets',"
                 "}).every(([key, name]) => Bun[key].from === (name.startsWith('get') ? name : 'bindgen_' + name))"));
     CHECK(holds("Object.entries({"
                 "  allocUnsafe: 'BunObject_jsAllocUnsafe', build: 'JSBundler_jsBuild', connect: 'Listener_jsConnect',"

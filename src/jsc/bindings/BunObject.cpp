@@ -66,6 +66,7 @@
 #include "GeneratedPasswordObject.h"
 #include "GeneratedS3Client.h"
 #include "GeneratedTextObject.h"
+#include "GeneratedSecrets.h"
 #include "GeneratedSemverObject.h"
 #include "GeneratedSink.h"
 #include "GeneratedTOMLObject.h"
@@ -80,7 +81,6 @@
 #include "BunObjectModule.h"
 #include "_NativeModule.h"
 #include "GeneratedCookie.h"
-#include "Secrets.h"
 
 #ifdef WIN32
 #include <ws2def.h>
@@ -98,7 +98,6 @@ namespace Bun {
 extern "C" bool has_bun_garbage_collector_flag_enabled;
 
 static JSValue constructModuleGraphObject(VM& vm, JSObject* bunObject);
-static JSValue constructSecretsObject(VM& vm, JSObject* bunObject);
 static JSValue constructWebViewObject(VM& vm, JSObject* bunObject);
 
 static JSValue constructEnvObject(VM& vm, JSObject* object)
@@ -971,7 +970,7 @@ JSC_DEFINE_HOST_FUNCTION(functionGenerateHeapSnapshot, (JSC::JSGlobalObject * gl
     which                                          Bun::Bindgen::Generated::BunObject::jsWhich                         DontDelete|Function 1
     RedisClient                                    Bun::Bindgen::Generated::Valkey::getRedisClientConstructor          DontDelete|PropertyCallback
     redis                                          BunObject_lazyPropCb_wrap_valkey                                    DontDelete|PropertyCallback
-    secrets                                        constructSecretsObject                                              DontDelete|PropertyCallback
+    secrets                                        Bun::Bindgen::Generated::Secrets::createSecrets                     DontDelete|PropertyCallback
     write                                          Bun::Bindgen::Generated::Blob::jsWrite                              DontDelete|Function 1
     zstdCompressSync                               Bun::Bindgen::Generated::BunObject::jsZstdCompressSync             DontDelete|Function 1
     zstdDecompressSync                             Bun::Bindgen::Generated::BunObject::jsZstdDecompressSync           DontDelete|Function 1
@@ -1068,12 +1067,6 @@ const JSC::ClassInfo JSBunObject::s_info = { "Bun"_s, &Base::s_info, &bunObjectT
 static JSValue constructModuleGraphObject(VM& vm, JSObject* bunObject)
 {
     return uncheckedDowncast<Zig::GlobalObject>(bunObject->globalObject())->JSModuleGraphConstructor();
-}
-
-static JSValue constructSecretsObject(VM& vm, JSObject* bunObject)
-{
-    auto* zigGlobalObject = uncheckedDowncast<Zig::GlobalObject>(bunObject->globalObject());
-    return Bun::createSecretsObject(vm, zigGlobalObject);
 }
 
 static JSValue constructWebViewObject(VM& vm, JSObject* bunObject)
