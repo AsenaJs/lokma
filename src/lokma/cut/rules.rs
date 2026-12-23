@@ -1,6 +1,7 @@
 //! What lets a part of the runtime stay: `scripts/build/lokma/cut-rules.ts` works it out for every program, and says there
 //! what the nodes and the words are.
 
+use crate::compact::TEXT_IN_ROW;
 use crate::tables::Stream;
 use crate::{Error, Tables};
 
@@ -26,6 +27,13 @@ struct Lists {
 impl Lists {
     fn of(&self, node: usize) -> &[u32] {
         &self.numbers[self.starts[node] as usize..self.starts[node + 1] as usize]
+    }
+
+    /// The nodes that have `number` in their list.
+    fn having(&self, number: u32) -> Vec<usize> {
+        (0..self.starts.len() - 1)
+            .filter(|&node| self.of(node).contains(&number))
+            .collect()
     }
 
     /// Sorts `pairs` of a node and a number of it into lists.
@@ -152,8 +160,8 @@ pub struct Rules {
 #[derive(Debug)]
 pub struct Kept {
     pub(crate) lives: Vec<bool>,
-    /// For each node that stays, the one that let it stay first.
-    reasons: Vec<u32>,
+    /// For each node that was reached, the one it was first reached from. A guard can keep such a node out.
+    reasons: Vec<Option<u32>>,
     /// For each word, the node that brought it. The program brings those without one.
     sources: Vec<Option<u32>>,
     /// By the index of the built-in module in the rules.
@@ -163,7 +171,7 @@ pub struct Kept {
 impl Kept {
     /// The node that let `node` stay first, a section or a further node of the rules. A root is its own reason.
     pub fn reason_of(&self, node: usize) -> usize {
-        self.reasons[node] as usize
+        self.reasons[node].unwrap_or_default() as usize
     }
 
     /// The node that brought a word of [`Rules::words`]. The program itself brings those without one.
@@ -206,6 +214,20 @@ impl Rules {
         self.words.iter().map(|word| &word[..])
     }
 }
+
+/// What would have let a node stay that is left out.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Missing<'a> {
+    /// Something that stays refers to it, but a line of `conditions.txt` asks for one of these words.
+    Guard(Vec<&'a [u8]>),
+    /// It would stay with one of these words: names of rows in tables, of exports, of tasks.
+    Words(Vec<&'a [u8]>),
+    /// Nothing leads to it from what stays. If it runs, then the tables lack a reference.
+    Reference,
+}
+
+/// For each node, those that let it stay, with or without a condition. For questions after a cut.
+pub struct Backwards(Lists);
 
 struct Reader<'a> {
     stream: Stream<'a>,
@@ -404,6 +426,13 @@ impl Rules {
         }
     }
 
+    /// Where the row of a built-in module starts in the section of its table.
+    pub(crate) fn row_of(&self, tables: &Tables, builtin: &Builtin) -> usize {
+        let rows = self.builtins.iter();
+        let count = rows.filter(|other| other.table == builtin.table).count();
+        builtin.row * (tables.sections[builtin.table].size as usize / count)
+    }
+
     pub(crate) fn has_flag(&self, section: usize, flag: u8) -> bool {
         self.flags[section] & flag != 0
     }
@@ -414,6 +443,77 @@ impl Rules {
             .binary_search_by_key(&(section as u32), |&(node, _)| node)
             .ok()?;
         Some(&self.names[index].1)
+    }
+
+    /// Whether a section releases a value. A cut leaves something in its place that does nothing.
+    pub fn is_release(&self, section: usize) -> bool {
+        self.flags
+            .get(section)
+            .is_some_and(|flags| flags & flag::RELEASE != 0)
+    }
+
+    /// The references and edges of the rules, turned around.
+    pub fn backwards(&self, tables: &Tables) -> Backwards {
+        let mut pairs = Vec::new();
+        for node in 0..self.node_count {
+            pairs.extend(self.edges.of(node).iter().map(|&to| (to, node as u32)));
+            if node < self.flags.len() && !self.has_flag(node, flag::EXPLICIT) {
+                let references = tables.references_of(node).iter();
+                pairs.extend(references.map(|reference| (reference.target, node as u32)));
+            }
+        }
+        Backwards(Lists::from_pairs(self.node_count, &pairs))
+    }
+
+    /// Why a node is left out. Goes back from it over others that are left out, to the first that miss only a word.
+    pub fn missing(&self, backwards: &Backwards, kept: &Kept, node: usize) -> Missing<'_> {
+        let mut queue = vec![node];
+        let mut seen = vec![false; self.node_count];
+        seen[node] = true;
+        let mut at = 0;
+        while let Some(&node) = queue.get(at) {
+            at += 1;
+            if kept.reasons[node].is_some() && !kept.lives[node] {
+                let words = self.guarded_by_word.having(node as u32);
+                return Missing::Guard(self.texts_of(words));
+            }
+            let mut words = Vec::new();
+            for (index, condition) in self.conditions.iter().enumerate() {
+                if condition.target as usize != node {
+                    continue;
+                }
+                if kept.lives[condition.holder as usize] {
+                    words.extend(self.conditions_of_word.having(index as u32));
+                } else if !core::mem::replace(&mut seen[condition.holder as usize], true) {
+                    queue.push(condition.holder as usize);
+                }
+            }
+            if !words.is_empty() {
+                return Missing::Words(self.texts_of(words));
+            }
+            for &from in backwards.0.of(node) {
+                if !kept.lives[from as usize] && !core::mem::replace(&mut seen[from as usize], true)
+                {
+                    queue.push(from as usize);
+                }
+            }
+        }
+        Missing::Reference
+    }
+
+    fn texts_of(&self, words: Vec<usize>) -> Vec<&[u8]> {
+        words
+            .into_iter()
+            .map(|word| &self.words[word][..])
+            .collect()
+    }
+
+    /// The node of the built-in module whose row has the pointer to its text at `address`, with its name.
+    pub fn builtin_at(&self, tables: &Tables, address: u64) -> Option<(usize, &[u8])> {
+        self.builtins.iter().find_map(|builtin| {
+            let row = tables.sections[builtin.table].address + self.row_of(tables, builtin) as u64;
+            (row + TEXT_IN_ROW as u64 == address).then_some((builtin.node, &builtin.name[..]))
+        })
     }
 
     /// Follows the rules from what every program has and from the words that this one uses.
@@ -453,7 +553,6 @@ impl Rules {
             sources,
             ..
         } = marker;
-        let reasons = reasons.into_iter().map(Option::unwrap_or_default).collect();
         let texts = self
             .builtins
             .iter()
@@ -579,7 +678,8 @@ mod tests {
     }
 
     /// Eight sections and a module of three pieces. Section 0 is a root with an explicit list: it leads to nothing by
-    /// itself, to 1 with the word `g:fetch`, to the module 8 with `i:fs`. Section 1 refers to 2, which `x:read` guards. The module declares
+    /// itself, to 1 with the word `g:fetch`, to the module 8 with `i:fs`, and with `g:fetch` to 9, which is guarded and has no
+    /// word. Section 1 refers to 2, which `x:read` guards. The module declares
     /// `read` (10) and `write` (12), its exports (11) have a member for each (13, 14).
     fn rules() -> (Tables, Vec<u8>) {
         let to = |target| Reference {
@@ -606,13 +706,14 @@ mod tests {
         out.number(5).list(13, &[10]);
         out.number(1).list(14, &[12]);
         out.number(1).number(1).list(0, &[3]);
-        out.number(5);
+        out.number(6);
         for (holder, target, words) in [
             (0, 1, &[0_i64][..]),
             (0, 8, &[1]),
             (11, 13, &[2]),
             (11, 14, &[3]),
             (3, 4, &[0]),
+            (0, 9, &[0]),
         ] {
             out.number(holder)
                 .signed(target - holder as i64)
@@ -698,6 +799,21 @@ mod tests {
         assert_eq!(rules.name_of(2), None);
         let kept = rules.keep(&tables, [&b"g:fetch"[..], b"i:fs"]);
         assert!(kept.lives[14] && !kept.lives[13]);
+    }
+
+    #[test]
+    fn what_is_left_out_misses_the_first_word_on_the_way_to_it() {
+        let (tables, bytes) = rules();
+        let rules = Rules::decode(&bytes, 8).unwrap();
+        let backwards = rules.backwards(&tables);
+        let nothing = rules.keep(&tables, []);
+        let missing = |kept, node| rules.missing(&backwards, kept, node);
+        assert_eq!(missing(&nothing, 1), Missing::Words(vec![b"g:fetch"]));
+        assert_eq!(missing(&nothing, 2), Missing::Words(vec![b"g:fetch"]));
+        assert_eq!(missing(&nothing, 3), Missing::Reference);
+        let fetch = rules.keep(&tables, [&b"g:fetch"[..]]);
+        assert_eq!(missing(&fetch, 2), Missing::Guard(vec![b"x:read"]));
+        assert_eq!(missing(&fetch, 9), Missing::Guard(vec![]));
     }
 
     #[test]
