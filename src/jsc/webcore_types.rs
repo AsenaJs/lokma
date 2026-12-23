@@ -352,18 +352,6 @@ impl Blob {
         blob
     }
 
-    /// The UTF-8 bytes of `string`, shared with it where they are the same bytes.
-    pub fn from_string(string: &bun_core::WTFString) -> Blob {
-        use bun_core::WTFStringImplExt as _;
-        match store::Bytes::borrow_string(string).filter(|bytes| bytes.len() != 0) {
-            Some(bytes) => Blob::init_with_store(RefPtr::new(store::Store::new(
-                store::Data::Bytes(bytes),
-                bun_http_types::MimeType::NONE,
-            ))),
-            None => Blob::init(string.to_utf8().into_vec()),
-        }
-    }
-
     /// Borrowed view of the in-memory
     /// bytes (`offset..offset+size` of the backing store). Empty for
     /// file-/S3-backed or zero-length blobs.
@@ -635,12 +623,19 @@ pub mod store {
             Self::new(Storage::Static(bytes))
         }
 
-        /// The bytes of `string` without a copy, or `None` if they would have to be converted
-        /// or the string belongs to its thread.
-        pub fn borrow_string(string: &bun_core::WTFString) -> Option<Bytes> {
+        /// A store that reads the bytes of `string` without a copy, or `None` if there are none,
+        /// they would have to be converted, or the string belongs to its thread.
+        pub fn borrow_string(string: &bun_core::WTFString) -> Option<RefPtr<Store>> {
             use bun_core::WTFStringImplExt as _;
-            (string.can_use_as_utf8() && string.is_thread_isolated())
-                .then(|| Self::new(Storage::String(string.clone())))
+            let is_shared =
+                string.length() != 0 && string.can_use_as_utf8() && string.is_thread_isolated();
+            is_shared.then(|| {
+                let bytes = Self::new(Storage::String(string.clone()));
+                RefPtr::new(Store::new(
+                    Data::Bytes(bytes),
+                    bun_http_types::MimeType::NONE,
+                ))
+            })
         }
 
         /// # Safety
@@ -681,7 +676,7 @@ pub mod store {
             }
         }
 
-        /// `None` for the bytes of [`Self::init_static`] and [`Self::borrow_string`], which are read-only.
+        /// `None` for the bytes of [`Self::init_static`], which are read-only.
         pub fn as_mut_ptr(&mut self) -> Option<*mut u8> {
             match &mut self.storage {
                 Storage::Heap(bytes) => Some(bytes.as_mut_ptr()),
