@@ -1089,7 +1089,6 @@ static void reads_members_for_a_snapshot(void)
     SnapshotFormat__lengthOf(ctx, LK_UNDEFINED);
     CHECK(threw("TypeError"));
     CHECK(holds("thrown.message === \"Cannot read properties of undefined (reading 'length')\""));
-    CHECK(SnapshotFormat__isArray(ctx, js("new Proxy([], {})")) && !SnapshotFormat__isArray(ctx, js("({})")));
     CHECK(SnapshotFormat__get(ctx, js("({ ab: 7 })"), (const uint8_t *)"ab", 2) == lk_peek(js_int32(7)));
     CHECK(SnapshotFormat__get(ctx, js("'abc'"), (const uint8_t *)"length", 6) == lk_peek(js_int32(3)));
     CHECK(SnapshotFormat__get(ctx, LK_NULL, (const uint8_t *)"x", 1) == LK_EMPTY);

@@ -64,7 +64,6 @@ export const Crypto = b.class({
     getRandomValues: { args: { array: b.any }, returns: b.any, capability: "js", throws: true, requiredArguments: 1 },
     randomUUID: { returns: b.string },
     timingSafeEqual: equal,
-    /** Libraries that polyfill `crypto.subtle` assign to it. */
     subtle: {
       getter: b.instance(() => SubtleCrypto),
       cache: true,

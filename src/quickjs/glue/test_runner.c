@@ -2893,11 +2893,6 @@ uint32_t SnapshotFormat__lengthOf(JSContext *ctx, LkValue value)
     return count > 0 ? (uint32_t)count : 0;
 }
 
-bool SnapshotFormat__isArray(JSContext *ctx, LkValue value)
-{
-    return js_is_array(ctx, lk_decode(value)) > 0;
-}
-
 LkValue SnapshotFormat__get(JSContext *ctx, LkValue value, const uint8_t *name, size_t length)
 {
     JSValue text = lk_new_latin1(ctx, name, length);

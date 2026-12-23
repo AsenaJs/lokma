@@ -21,7 +21,6 @@ use crate::{
 };
 
 unsafe extern "C" {
-    safe fn SnapshotFormat__isArray(global: &JSGlobalObject, value: JSValue) -> bool;
     safe fn Bun__JSValue__objectPrototypeToString(
         global: &JSGlobalObject,
         value: JSValue,
@@ -269,10 +268,8 @@ impl<'a, 'cx> Walk<'a, 'cx> {
         }
 
         let global = self.cx.global();
-        let actual_is_array =
-            host_fn::from_js_host_call_generic(global, || SnapshotFormat__isArray(global, a))?;
-        let expected_is_array =
-            host_fn::from_js_host_call_generic(global, || SnapshotFormat__isArray(global, b))?;
+        let actual_is_array = crate::JSArray::is_array(global, a)?;
+        let expected_is_array = crate::JSArray::is_array(global, b)?;
         if actual_is_array != expected_is_array {
             return Ok(false);
         }
