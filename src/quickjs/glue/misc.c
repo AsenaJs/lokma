@@ -60,8 +60,8 @@ void Bun__JSValue__setPrototypeDirect(LkValue value, LkValue prototype, JSContex
     shape->proto = proto;
     if (object->is_prototype) {
         js_check_std_array_iterator(ctx, object, JS_ATOM_NULL);
-        if (object == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]))
-            ctx->std_array_prototype = false;
+        if (object->class_id == JS_CLASS_ARRAY)
+            js_lose_std_array_prototype(ctx->rt, object);
     }
 }
 

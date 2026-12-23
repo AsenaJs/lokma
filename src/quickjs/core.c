@@ -783,7 +783,7 @@ static JSContext *lk_context_copy(JSContext *host, JSValueConst scope)
         ctx->class_proto[i] = js_dup(host->class_proto[i]);
     for (int i = 0; i < JS_NATIVE_ERROR_COUNT; i++)
         ctx->native_error_proto[i] = js_dup(host->native_error_proto[i]);
-    host->std_array_prototype = ctx->std_array_prototype = false;
+    ctx->std_array_prototype = host->std_array_prototype;
     ctx->std_array_iterator = host->std_array_iterator;
     ctx->array_shape = host->array_shape ? js_dup_shape(host->array_shape) : NULL;
     ctx->arguments_shape = host->arguments_shape ? js_dup_shape(host->arguments_shape) : NULL;

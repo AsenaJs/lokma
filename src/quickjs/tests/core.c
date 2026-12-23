@@ -498,6 +498,34 @@ static void a_loop_over_an_array_makes_no_iterator(void)
     CHECK(!ctx->std_array_iterator);
 }
 
+static bool holds_in(JSContext *realm, const char *source)
+{
+    JSValue result = JS_Eval(realm, source, strlen(source), "test.js", JS_EVAL_TYPE_GLOBAL);
+    bool is_true = JS_IsBool(result) && JS_VALUE_GET_BOOL(result);
+    JS_FreeValue(realm, result);
+    return is_true;
+}
+
+static void a_shared_context_hears_of_elements_in_a_prototype(void)
+{
+    JSContext *host = lk_context_create(rt, NULL);
+    JSContext *shared = lk_context_share(host, JS_UNDEFINED);
+    CHECK(shared != NULL);
+    CHECK(host->std_array_prototype && shared->std_array_prototype);
+    CHECK(host->std_array_iterator && shared->std_array_iterator);
+    CHECK(holds_in(shared, "(() => { const a = [1, 2, 3, 4]; a.length = 1; a[a.length] = 5; return a.length === 2 && a[1] === 5; })()"));
+    CHECK(holds_in(host, "(() => { 'use strict'; const a = [1, 2, 3, 4]; a.length = 2; Object.defineProperty(a, 'length', { writable: false });"
+                         " try { a[2] = 9; } catch (e) { return e instanceof TypeError && a.length === 2 && !(2 in a); } return false; })()"));
+    CHECK(holds_in(host, "(() => { Object.defineProperty(Object.prototype, 1, { configurable: true, set(v) { this.caught = v; } }); return true; })()"));
+    CHECK(!host->std_array_prototype && !shared->std_array_prototype);
+    CHECK(ctx->std_array_prototype);
+    CHECK(holds_in(shared, "(() => { const a = [1, 2, 3, 4]; a.length = 1; a[1] = 5; return a.length === 1 && a.caught === 5; })()"));
+    CHECK(holds_in(shared, "(() => { Object.getPrototypeOf([].values()).next = () => ({ done: true }); return true; })()"));
+    CHECK(!host->std_array_iterator && !shared->std_array_iterator);
+    lk_context_release(shared);
+    lk_context_destroy(host);
+}
+
 RUN_TESTS({ "numbers keep their bits", numbers_keep_their_bits },
     { "a value lives as long as its scope", a_value_lives_as_long_as_its_scope },
     { "an escaped value outlives the inner scope", an_escaped_value_outlives_the_inner_scope },
@@ -519,4 +547,5 @@ RUN_TESTS({ "numbers keep their bits", numbers_keep_their_bits },
     { "a cycle behind a native object goes away at exit", a_cycle_behind_a_native_object_goes_away_at_exit },
     { "the object prototype of another realm stays", the_object_prototype_of_another_realm_stays },
     { "every thread has its own engine", every_thread_has_its_own_engine },
-    { "a loop over an array makes no iterator", a_loop_over_an_array_makes_no_iterator })
+    { "a loop over an array makes no iterator", a_loop_over_an_array_makes_no_iterator },
+    { "a shared context hears of elements in a prototype", a_shared_context_hears_of_elements_in_a_prototype })

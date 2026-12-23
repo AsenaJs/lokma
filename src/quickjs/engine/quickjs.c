@@ -9875,6 +9875,18 @@ static no_inline __attribute__((cold)) void js_check_std_array_iterator(JSContex
     }
 }
 
+/// An array gets a new element without a look at its prototypes while neither Array.prototype nor Object.prototype has elements.
+/// Contexts share prototypes, so all that have this one hear of it.
+static no_inline __attribute__((cold)) void js_lose_std_array_prototype(JSRuntime *rt, JSObject *p)
+{
+    struct list_head *el;
+    list_for_each(el, &rt->context_list) {
+        JSContext *c = list_entry(el, JSContext, link);
+        if (p == JS_VALUE_GET_OBJ(c->class_proto[JS_CLASS_ARRAY]) || p == JS_VALUE_GET_OBJ(c->class_proto[JS_CLASS_OBJECT]))
+            c->std_array_prototype = false;
+    }
+}
+
 /* return -1 (exception) or true/false */
 static int JS_SetPrototypeInternal(JSContext *ctx, JSValueConst obj,
                                    JSValueConst proto_val, bool throw_flag)
@@ -9956,9 +9968,8 @@ static int JS_SetPrototypeInternal(JSContext *ctx, JSValueConst obj,
     if (p->is_prototype) {
         js_check_std_array_iterator(ctx, p, JS_ATOM_NULL);
         /* track modification of Array.prototype */
-        if (unlikely(p == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]))) {
-            ctx->std_array_prototype = false;
-        }
+        if (unlikely(p->class_id == JS_CLASS_ARRAY))
+            js_lose_std_array_prototype(ctx->rt, p);
     }
     return true;
 }
@@ -11425,11 +11436,8 @@ static JSProperty *add_property(JSContext *ctx,
         js_check_std_array_iterator(ctx, p, prop);
         /* track addition of small integer properties to
            Array.prototype and Object.prototype */
-        if (unlikely((p == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]) ||
-                      p == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT])) &&
-                     __JS_AtomIsTaggedInt(prop))) {
-            ctx->std_array_prototype = false;
-        }
+        if (unlikely(__JS_AtomIsTaggedInt(prop)))
+            js_lose_std_array_prototype(rt, p);
     }
     if (unlikely(p->is_prototype && rt->t2_uses_prototypes))
         t2_forget(rt, true);
@@ -11502,9 +11510,8 @@ static no_inline __exception int convert_fast_array_to_array(JSContext *ctx,
     uint32_t i, len, new_count;
 
     /* track modification of Array.prototype */
-    if (unlikely(p == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]))) {
-        ctx->std_array_prototype = false;
-    }
+    if (unlikely(p->is_prototype))
+        js_lose_std_array_prototype(ctx->rt, p);
     if (js_shape_prepare_update(ctx, p, NULL))
         return -1;
     len = p->u.array.count;
@@ -21842,7 +21849,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                             if (likely(JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT)) {
                                 uint32_t new_len = idx + 1;
                                 array_len = JS_VALUE_GET_INT(p->prop[0].u.value);
-                                if (likely(new_len <= p->u.array.u1.size)) {
+                                if (likely(new_len <= p->u.array.u1.size &&
+                                           (new_len <= array_len || (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE)))) {
                                     p->u.array.u.values[idx] = val;
                                     p->u.array.count = new_len;
                                     if (new_len > array_len)

@@ -462,7 +462,8 @@ static no_inline int t2_set_element_slow(JSContext *ctx, JSStackFrame *sf, JSVal
         uint32_t index = T2_INT(key);
         if (p->class_id == JS_CLASS_ARRAY && index == p->u.array.count && p->fast_array && p->extensible
             && p->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]) && ctx->std_array_prototype
-            && T2_TAG(p->prop[0].u.value) == JS_TAG_INT && index + 1 <= p->u.array.u1.size) {
+            && T2_TAG(p->prop[0].u.value) == JS_TAG_INT && index + 1 <= p->u.array.u1.size
+            && (index < (uint32_t)T2_INT(p->prop[0].u.value) || (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE))) {
             p->u.array.u.values[index] = value;
             p->u.array.count = index + 1;
             if (index + 1 > (uint32_t)T2_INT(p->prop[0].u.value))
