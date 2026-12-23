@@ -39,6 +39,7 @@ void Bun__intlResolvedDate(const IntlFormatDate *options, IntlFormatDate *out);
 size_t Bun__intlZoneName(int64_t zone, uint8_t *out, size_t capacity);
 size_t Bun__intlSupported(bool currencies, uint8_t *out, size_t capacity);
 size_t Bun__intlDisplayName(const uint8_t *key, size_t length, uint8_t *out, size_t capacity);
+bool lk_builtins_init(JSContext *ctx);
 
 static const char *const intl_object_names[] = { "Collator", "DateTimeFormat", "NumberFormat" };
 
@@ -942,10 +943,13 @@ static LkValue intl_object_display_name(JSContext *ctx, LkCallFrame *frame)
     return size > sizeof(name) ? LK_UNDEFINED : intl_object_give(ctx, JS_NewStringLen(ctx, (const char *)name, size));
 }
 
-/// Lets `src/js/internal/intl.ts` add the classes that are written in JavaScript.
+/// Lets `src/js/internal/intl.ts` add the classes that are written in JavaScript. A context of `node:vm` has no built-in
+/// modules before this.
 static bool intl_object_define_classes(JSContext *ctx, JSValueConst intl)
 {
     static const char module_name[] = "internal:intl";
+    if (!lk_builtins_init(ctx))
+        return false;
     int32_t id = lk_builtin_module_id(module_name, sizeof(module_name) - 1);
     if (id < 0) {
         JS_ThrowInternalError(ctx, "there is no built-in module %s", module_name);

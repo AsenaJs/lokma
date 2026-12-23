@@ -109,6 +109,11 @@ size_t Bun__intlDisplayName(const uint8_t *key, size_t length, uint8_t *out, siz
     return length == 9 && !memcmp(key, "region;US", 9) ? answer("United States", out, capacity) : SIZE_MAX;
 }
 
+bool lk_builtins_init(JSContext *context)
+{
+    return true;
+}
+
 int32_t lk_builtin_module_id(const char *name, size_t length)
 {
     return length == 13 && !memcmp(name, "internal:intl", 13) ? 0 : -1;
