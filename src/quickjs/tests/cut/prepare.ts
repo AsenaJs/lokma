@@ -129,6 +129,11 @@ for (const name of [
   "module_mock_install",
 ])
   assert.equal(conditionOf(name), "never", name);
+for (const name of [
+  "bun_js_printer::print_json::<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>",
+  "<bun_js_printer::__gated_printer::Printer<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>>::print_expr",
+])
+  assert.equal(conditionOf(name), "p:Bun.serve", name);
 
 const output = process.argv[2]!;
 mkdirSync(output, { recursive: true });
