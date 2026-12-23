@@ -525,7 +525,6 @@ export const tablesReadByNobody: readonly string[] = [
   "JSBundlerPluginHashTable", // JSBundlerPlugin.cpp
   "JSHashPrototypeTableValues", // node/crypto/JSHash.cpp
   "JSHmacPrototypeTableValues", // node/crypto/JSHmac.cpp
-  "JSModuleGraphPrototypeTableValues", // ModuleGraph.cpp
   "JSReadableStreamAsyncIteratorPrototypeTableValues", // webcore/streams/JSReadableStreamAsyncIterator.cpp
   "JSWasmStreamingCompilerPrototypeTableValues", // webcore/JSWasmStreamingCompiler.cpp
   "JSX509CertificatePrototypeTableValues", // JSX509CertificatePrototype.cpp
