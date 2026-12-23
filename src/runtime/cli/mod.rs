@@ -1553,8 +1553,7 @@ pub(crate) mod command {
     #[inline(never)]
     fn exec_test(uninit: UninitContext<'_>) -> CmdResult {
         let ctx = init(Tag::TestCommand, uninit)?;
-        // A tail call would put its frame above what was zeroed.
-        core::hint::black_box(super::test_command::TestCommand::exec(ctx))
+        super::test_command::TestCommand::exec(ctx)
     }
 
     /// Stamps out `#[cold] #[inline(never)] fn $name(log) { init($tag)?; $exec(ctx) }`
