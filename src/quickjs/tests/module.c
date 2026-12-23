@@ -14,6 +14,21 @@ JSValue json_parse(JSContext *context, JSValueConst text)
 
 bool isBunTest;
 
+JSValue lk_bake_resolve(JSContext *context, JSValueConst specifier, JSValueConst referrer, bool is_statement)
+{
+    return JS_UNDEFINED;
+}
+
+bool lk_bake_fetch(JSContext *context, const BunString *key, BunString *source)
+{
+    return false;
+}
+
+bool lk_bake_file_of(JSContext *context, BunString *key)
+{
+    return true;
+}
+
 void lk_measure_stack(JSRuntime *engine)
 {
     JS_UpdateStackTop(engine);
@@ -826,6 +841,21 @@ JSValue lk_module_mock_require(JSContext *realm, JSValueConst name)
     LkValue answer = js("globalThis.mocks && mockedBuiltin in mocks ? mocks[mockedBuiltin]() : undefined");
     js("delete globalThis.mockedBuiltin");
     return answer == LK_UNDEFINED ? JS_UNINITIALIZED : lk_dup(answer);
+}
+
+bool lk_module_mock_is_uncalled_factory(JSContext *realm, JSValueConst key)
+{
+    return false;
+}
+
+JSValue lk_module_mock_result(JSContext *realm, JSValueConst key)
+{
+    return JS_UNDEFINED;
+}
+
+bool lk_module_mock_hides_default(JSContext *realm, JSValueConst key)
+{
+    return false;
 }
 
 JSValue lk_module_mock_redirect(JSContext *realm, JSValue key, JSValueConst importer)

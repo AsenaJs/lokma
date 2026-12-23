@@ -1,9 +1,10 @@
-//! Where the stack of the current thread ends: the lowest address it can grow to.
+//! Where the stack of the current thread ends: the lowest address it can grow to. And a larger stack for the initial thread.
 
 use core::cell::Cell;
 
 thread_local! {
     static END: Cell<usize> = const { Cell::new(0) };
+    static MOST_FOR_NATIVE: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
 /// Asks the system where the stack of the current thread ends. A thread's bounds are fixed, so
@@ -21,6 +22,19 @@ pub fn end() -> usize {
     END.get()
 }
 
+/// The end for a recursion of native code that begins at `here`. On a thread with a stack for JavaScript such a recursion
+/// gets no more than [`limit_native_to`] allows: its frames are as large as in the stock Bun, so it ends at the same depth
+/// and with the same error, and there is stack left for what walks its result without a check.
+#[inline]
+pub fn end_for_native(here: usize) -> usize {
+    END.get().max(here.saturating_sub(MOST_FOR_NATIVE.get()))
+}
+
+/// The most that a recursion of native code gets on the current thread, wherever it begins.
+pub fn limit_native_to(bytes: usize) {
+    MOST_FOR_NATIVE.set(bytes);
+}
+
 /// Ends the stack of the current thread `remaining` bytes below the caller, for a program that
 /// bounds recursion more tightly than the system does.
 pub fn limit_to(remaining: usize) {
@@ -30,6 +44,23 @@ pub fn limit_to(remaining: usize) {
             .addr()
             .saturating_sub(remaining),
     );
+}
+
+/// What a thread that runs JavaScript gets. A call of JavaScript takes about ten times the stack that it takes in the stock
+/// Bun: 1.2 KB for a function that calls itself, 1.5 KB for a getter, 3 KB for a callback of `forEach`. With this size each
+/// of the three reaches the depth that it has there on 8 MB. Only pages that were touched count as memory.
+pub const FOR_JAVASCRIPT: usize = 96 * 1024 * 1024;
+
+/// [`initialize`] for the initial thread, with [`FOR_JAVASCRIPT`] in place of the limit of the process where that is lower.
+/// To be called before there is another thread. If the system refuses, the stack stays as it is. So it does in a hardened
+/// build, where the initial thread has a second stack, which was made with the limit of the process.
+pub fn initialize_for_javascript() {
+    #[cfg(all(any(target_os = "linux", target_os = "android"), not(bun_hardened)))]
+    if let Some(end) = system::grow_initial_stack(FOR_JAVASCRIPT) {
+        END.set(end);
+        limit_native_to(main_stack_limit().unwrap_or(UNLIMITED_MAIN_STACK));
+    }
+    initialize();
 }
 
 /// [`initialize`] for the C side.
@@ -162,9 +193,7 @@ mod system {
     #[cfg(not(target_os = "freebsd"))]
     const GUARD_GAP: usize = 1024 * 1024;
 
-    /// The stack of the initial thread grows on demand, and what a thread library says about it
-    /// differs: musl reports the part that is mapped. So for that thread the answer is the top of
-    /// `[stack]` less the limit of the process, and not into the gap above the next mapping.
+    /// The stack of the calling thread, if that is the initial one.
     ///
     /// The initial thread is the one whose described stack lies in `[stack]`: after fork(2) from
     /// another thread the only thread has the process id and still its own stack. Without
@@ -173,19 +202,91 @@ mod system {
     /// The file is read with `std::fs::File` because `bun_sys` is built on this crate.
     #[cfg(not(target_os = "freebsd"))]
     #[allow(clippy::disallowed_types)]
-    pub(super) fn current_thread_end() -> Option<usize> {
-        let described = described()?;
+    fn initial_stack(described: &Range<usize>) -> Option<Option<super::ProcessStack>> {
         if unsafe { libc::gettid() != libc::getpid() } {
-            return Some(described.start);
+            return Some(None);
         }
         let maps = std::fs::File::open("/proc/self/maps").ok()?;
         let stack = super::process_stack(std::io::BufReader::new(maps))?;
-        if described.end <= stack.mapped.start || described.end > stack.mapped.end {
+        let is_inside = described.end > stack.mapped.start && described.end <= stack.mapped.end;
+        Some(is_inside.then_some(stack))
+    }
+
+    /// The stack of the initial thread grows on demand, and what a thread library says about it
+    /// differs: musl reports the part that is mapped. So for that thread the answer is the top of
+    /// `[stack]` less the limit of the process, and not into the gap above the next mapping. What
+    /// is mapped already can be used whatever the limit says.
+    #[cfg(not(target_os = "freebsd"))]
+    pub(super) fn current_thread_end() -> Option<usize> {
+        let described = described()?;
+        let Some(stack) = initial_stack(&described)? else {
             return Some(described.start);
-        }
+        };
         let limit = super::main_stack_limit().unwrap_or(super::UNLIMITED_MAIN_STACK);
         let by_limit = stack.mapped.end.saturating_sub(limit);
-        Some(by_limit.max(stack.below.saturating_add(GUARD_GAP)))
+        Some(
+            by_limit
+                .max(stack.below.saturating_add(GUARD_GAP))
+                .min(stack.mapped.start),
+        )
+    }
+
+    /// Maps the stack of the initial thread down to `wanted` bytes below its top and returns where it ends now. `None` if
+    /// the limit of the process allows as much already, or if the system refuses.
+    ///
+    /// The kernel grows a stack up to the limit that the process has at that moment. So the limit is raised, the lowest page
+    /// is written once, and the limit is put back: started programs inherit the one that the user has set, and nothing in
+    /// this process sees another. One page and its page table are the whole cost. The kernel itself makes the write, as the
+    /// answer of a system call: where it cannot grow the stack, the call fails and no signal is sent. Without the advice a
+    /// mapping of this size could get huge pages.
+    #[cfg(not(target_os = "freebsd"))]
+    pub(super) fn grow_initial_stack(wanted: usize) -> Option<usize> {
+        let stack = initial_stack(&described()?)??;
+        let mut own = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        if unsafe { libc::getrlimit(libc::RLIMIT_STACK, &raw mut own) } != 0 {
+            return None;
+        }
+        let wanted = wanted.min(usize::try_from(own.rlim_max).unwrap_or(usize::MAX));
+        if own.rlim_cur != libc::RLIM_INFINITY && own.rlim_cur >= wanted as libc::rlim_t {
+            return None;
+        }
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+        let lowest = stack
+            .mapped
+            .end
+            .saturating_sub(wanted)
+            .max(stack.below.saturating_add(GUARD_GAP))
+            .next_multiple_of(page);
+        if lowest >= stack.mapped.start {
+            return None;
+        }
+        let raised = libc::rlimit {
+            rlim_cur: own.rlim_cur.max(wanted as libc::rlim_t),
+            rlim_max: own.rlim_max,
+        };
+        let written = unsafe {
+            libc::madvise(
+                core::ptr::with_exposed_provenance_mut(stack.mapped.start),
+                stack.mapped.end - stack.mapped.start,
+                libc::MADV_NOHUGEPAGE,
+            );
+            if libc::setrlimit(libc::RLIMIT_STACK, &raw const raised) != 0 {
+                return None;
+            }
+            let written = libc::syscall(
+                libc::SYS_prlimit64,
+                0,
+                libc::RLIMIT_STACK,
+                core::ptr::null::<libc::rlimit>(),
+                core::ptr::with_exposed_provenance_mut::<libc::rlimit>(lowest),
+            );
+            libc::setrlimit(libc::RLIMIT_STACK, &raw const own);
+            written
+        };
+        (written == 0).then_some(lowest)
     }
 }
 

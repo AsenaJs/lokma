@@ -78,6 +78,7 @@ unsafe extern "C" {
         target: *mut c_void,
         owner: JSValue,
         is_of_cc: bool,
+        napi_env: *mut c_void,
     ) -> JSValue;
 
     fn Bun__CreateJSCFFICallback(
@@ -100,6 +101,7 @@ fn create_jsc_ffi_function(
     target: *mut c_void,
     owner: JSValue,
     is_of_cc: bool,
+    napi_env: *mut c_void,
 ) -> JsResult<JSValue> {
     let arg_types: Vec<u8> = function.arg_types.iter().map(|t| *t as u8).collect();
     // SAFETY: `global` is a live JSC handle and `arg_types` outlives the call.
@@ -117,6 +119,7 @@ fn create_jsc_ffi_function(
             target,
             owner,
             is_of_cc,
+            napi_env,
         )
     })
 }
@@ -1028,12 +1031,6 @@ impl FFI {
             }
         }
 
-        if compile_c.symbols.map.values().iter().any(Function::needs_napi_env) {
-            return Err(global_this.throw_type_error(format_args!(
-                "bun:ffi: napi_env and napi_value need N-API, which is not there yet"
-            )));
-        }
-
         // Now we compile the code with tinycc.
         let shared_code = match compile_c.compile(global_this) {
             Ok(s) => s,
@@ -1069,6 +1066,14 @@ impl FFI {
         let obj = JSValue::create_empty_object(global_this, compile_c.symbols.map.len());
         // `close()` closes the functions in this array. It can't use `obj` because JS can modify it.
         let functions = JSValue::create_empty_array(global_this, compile_c.symbols.map.len())?;
+        let napi_env =
+            if compile_c.symbols.map.values().iter().any(|function| {
+                function.needs_napi_env() || function.return_type == ABIType::NapiValue
+            }) {
+                global_this.make_napi_env_for_ffi()
+            } else {
+                core::ptr::null_mut()
+            };
         for (i, function) in (0u32..).zip(compile_c.symbols.map.values_mut()) {
             // Clone the name before `compile(&mut self)` so the
             // immutable borrow of `function.base_name` doesn't overlap.
@@ -1090,6 +1095,7 @@ impl FFI {
                 target,
                 JSValue::UNDEFINED,
                 true,
+                napi_env,
             )?;
             // `cb` is rooted by the `symbolsValue` cached own-property set below.
             obj.put(global_this, symbol_name, cb);
@@ -1463,7 +1469,7 @@ impl FFI {
             }
             let symbol_name = EncodedSlice::utf8(function_name.as_bytes());
             let cb =
-                match create_jsc_ffi_function(global, &symbol_name, function, target, js_object, false) {
+                match create_jsc_ffi_function(global, &symbol_name, function, target, js_object, false, core::ptr::null_mut()) {
                     Ok(cb) if !cb.is_empty() => cb,
                     result => {
                         // An exception the constructor left pending is the caller's.
@@ -1537,7 +1543,7 @@ impl FFI {
             }
             let symbol_name = EncodedSlice::utf8(function_name.as_bytes());
             let cb =
-                match create_jsc_ffi_function(global, &symbol_name, function, target, js_object, false) {
+                match create_jsc_ffi_function(global, &symbol_name, function, target, js_object, false, core::ptr::null_mut()) {
                     Ok(cb) if !cb.is_empty() => cb,
                     result => {
                         // An exception the constructor left pending is the caller's.
@@ -1595,6 +1601,7 @@ impl FFI {
             target,
             JSValue::UNDEFINED,
             false,
+            core::ptr::null_mut(),
         )?;
         if cb.is_empty() {
             return Ok(global.to_invalid_arguments(format_args!("Failed to create FFI function")));

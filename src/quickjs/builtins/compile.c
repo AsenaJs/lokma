@@ -6,54 +6,12 @@
 #undef realloc
 
 #include "../builtins.h"
+#include "bytecode.h"
 
 static void fail_out_of_memory(void)
 {
     fputs("out of memory\n", stderr);
     exit(1);
-}
-
-/// What `String()` shows of a class, an async function or a generator: its head. `util.inspect` tells them from other functions by it.
-static JSSourceText *head_of_source(JSContext *ctx, const JSFunctionBytecode *code, bool is_class)
-{
-    size_t length = strcspn(code->source, is_class ? "{" : "(");
-    if (length > (size_t)code->source_len)
-        length = code->source_len;
-    const char *arrow = is_class ? NULL : memmem(code->source, length, "=>", 2);
-    if (arrow)
-        length = arrow - code->source;
-    while (length && lre_is_space((uint8_t)code->source[length - 1]))
-        length--;
-    DynBuf head;
-    js_dbuf_init(ctx, &head);
-    dbuf_put(&head, (const uint8_t *)code->source, length);
-    dbuf_putstr(&head, is_class ? " { [native code] }" : "() { [native code] }");
-    JSSourceText *text = dbuf_error(&head) ? NULL : js_new_source_text(ctx, (const char *)head.buf, head.size);
-    dbuf_free(&head);
-    if (!text)
-        fail_out_of_memory();
-    return text;
-}
-
-/// Bun's own code does not show its text.
-static void shorten_sources(JSContext *ctx, JSValueConst function)
-{
-    if (JS_VALUE_GET_TAG(function) != JS_TAG_FUNCTION_BYTECODE)
-        return;
-    JSFunctionBytecode *code = JS_VALUE_GET_PTR(function);
-    JSSourceText *head = NULL;
-    if (code->source) {
-        bool is_class = !strncmp(code->source, "class", 5);
-        if (is_class || code->func_kind != JS_FUNC_NORMAL)
-            head = head_of_source(ctx, code, is_class);
-    }
-    js_free_source_text(ctx->rt, code->text);
-    code->text = head;
-    code->source = head ? head->buf : NULL;
-    code->source_len = head ? head->len : 0;
-    code->ranges_len = 0;
-    for (int i = 0; i < code->cpool_count; i++)
-        shorten_sources(ctx, code->cpool[i]);
 }
 
 static void write_literal(FILE *out, const uint8_t *bytes, size_t length)
@@ -74,12 +32,7 @@ static void write_literal(FILE *out, const uint8_t *bytes, size_t length)
 static size_t write_definitions(JSContext *ctx, FILE *out, const char *kind, const LkBuiltin *builtin, const char *file)
 {
     size_t size;
-    JSValue code = JS_Eval(ctx, builtin->text, builtin->length, file, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
-    uint8_t *bytes = NULL;
-    if (!JS_IsException(code)) {
-        shorten_sources(ctx, code);
-        bytes = JS_WriteObject(ctx, &size, code, JS_WRITE_OBJ_BYTECODE);
-    }
+    uint8_t *bytes = builtin_bytecode(ctx, builtin->text, builtin->length, file, &size);
     if (!bytes) {
         fprintf(stderr, "%s: %s\n", builtin->name, JS_ToCString(ctx, JS_GetException(ctx)));
         exit(1);
@@ -94,7 +47,6 @@ static size_t write_definitions(JSContext *ctx, FILE *out, const char *kind, con
         fputs(" };\n", out);
     }
     js_free(ctx, bytes);
-    JS_FreeValue(ctx, code);
     return size;
 }
 

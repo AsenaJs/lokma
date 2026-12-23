@@ -1590,6 +1590,7 @@ typedef struct JsonWriter {
     bool has_list;
     JSValue gap;
     uint32_t depth;
+    uintptr_t stack_start;
     JSShape *plain_shapes[16];
 } JsonWriter;
 
@@ -2072,7 +2073,7 @@ static bool json_put_object(JsonWriter *w, JSValueConst v, const JsonParent *par
 {
     JSContext *ctx = w->ctx;
     JSObject *p = JS_VALUE_GET_OBJ(v);
-    if (js_check_stack_overflow(ctx->rt, 0)) {
+    if (lk_quadratic_work_is_too_deep(ctx->rt, &w->stack_start)) {
         JS_ThrowStackOverflow(ctx);
         return false;
     }

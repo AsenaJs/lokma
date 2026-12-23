@@ -6,6 +6,7 @@ _Static_assert(JS_ARENA_ALIGN == 8, "three bits of a heap pointer are free");
 _Thread_local LkRuntime *lk_thread_runtime;
 _Thread_local void (*lk_sampler)(JSContext *ctx, bool after_native);
 _Thread_local void (*lk_collection_observer)(JSRuntime *rt, bool is_done);
+_Thread_local void (*lk_addon_collection_observer)(JSRuntime *rt, bool is_done);
 
 static __attribute__((noinline)) void lk_pool_grow(LkRuntime *runtime)
 {
@@ -24,6 +25,14 @@ static inline void lk_pool_push(LkRuntime *runtime, LkValue v)
         runtime->high_water = runtime->length;
 }
 
+bool lk_quadratic_work_is_too_deep(JSRuntime *rt, uintptr_t *start)
+{
+    uintptr_t here = js_get_stack_pointer();
+    if (!*start)
+        *start = here;
+    return js_check_stack_overflow(rt, 0) || (here < *start && *start - here > LK_STACK_FOR_QUADRATIC_WORK);
+}
+
 LkValue lk_own_runtime(LkRuntime *runtime, JSValue v)
 {
     LkValue encoded = lk_peek(v);
@@ -36,8 +45,13 @@ LkValue lk_own_runtime(LkRuntime *runtime, JSValue v)
 
 static void lk_pool_drain(LkRuntime *runtime, size_t mark)
 {
-    while (runtime->length > mark)
-        JS_FreeValueRT(runtime->rt, lk_decode(runtime->pool[--runtime->length]));
+    JSRuntime *rt = runtime->rt;
+    while (runtime->length > mark) {
+        LkValue v = runtime->pool[--runtime->length];
+        void *p = (void *)(uintptr_t)(v & ~LK_KIND_MASK);
+        if (JS_REF_COUNT_DEC(p) <= 0)
+            js_free_value_rt(rt, lk_decode(v));
+    }
 }
 
 static void lk_instance_destroy(LkRuntime *runtime, LkInstance *instance)
@@ -73,7 +87,7 @@ size_t lk_scope_open(LkRuntime *runtime)
 void lk_scope_close(LkRuntime *runtime, size_t mark)
 {
     lk_pool_drain(runtime, mark);
-    if (runtime->depth == 1)
+    if (runtime->depth == 1 && unlikely(runtime->dead != NULL))
         lk_settle(runtime, mark);
     runtime->depth--;
 }
@@ -209,7 +223,8 @@ static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValu
     realm->rt->current_stack_frame = stack_frame.prev_frame;
     JSValue result = returned == LK_EMPTY && !JS_HasException(realm) ? JS_UNDEFINED : lk_dup(returned);
     lk_pool_drain(runtime, mark);
-    lk_settle(runtime, mark);
+    if (unlikely(runtime->dead != NULL))
+        lk_settle(runtime, mark);
     runtime->depth--;
     if (arguments != inline_arguments)
         js_free(realm, arguments);
@@ -222,7 +237,7 @@ static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValu
 
 static JSValue lk_host_function_call(JSContext *ctx, JSValueConst callee, JSValueConst this_val, int argc, JSValueConst *argv, int flags)
 {
-    LkHostFunctionData *data = JS_GetOpaque(callee, lk_runtime(ctx)->host_function_class);
+    LkHostFunctionData *data = JS_VALUE_GET_OBJ(callee)->u.opaque;
     return lk_call_native(data->realm, data->function, callee, this_val, argc, argv, flags);
 }
 
@@ -573,6 +588,119 @@ static void lk_register_internal_class(LkRuntime *runtime, JSClassID *id, const 
         abort();
 }
 
+JSValue lk_new_external_string(JSContext *ctx, void *characters, size_t length, bool is_16_bit,
+    void (*release)(JSRuntime *rt, void *characters, void *opaque), void *opaque)
+{
+    if (length > JS_STRING_LEN_MAX)
+        return JS_ThrowRangeError(ctx, "invalid string length");
+    JSString *string = js_alloc_string_rt(ctx->rt, sizeof(JSStringExternal) - 1, 0);
+    if (!string)
+        return JS_ThrowOutOfMemory(ctx);
+    string->kind = JS_STRING_KIND_EXTERNAL;
+    string->is_wide_char = is_16_bit;
+    string->len = length;
+    *(JSStringExternal *)&string[1] = (JSStringExternal){ characters, release, opaque };
+    return JS_MKPTR(JS_TAG_STRING, string);
+}
+
+/// Memory of somebody else that has become a shared buffer. The first record of an address counts the references for all
+/// of them, and each has a function of its own to run when there are none.
+typedef struct LkForeignMemory {
+    struct LkForeignMemory *next;
+    void *bytes;
+    size_t references;
+    void (*release)(void *bytes, void *hint);
+    void *hint;
+} LkForeignMemory;
+
+static js_mutex_t lk_foreign_mutex;
+static js_once_t lk_foreign_once = JS_ONCE_INIT;
+static LkForeignMemory *lk_foreign;
+static _Atomic(size_t) lk_foreign_count;
+
+static void lk_foreign_init(void)
+{
+    js_mutex_init(&lk_foreign_mutex);
+}
+
+static void lk_foreign_lock(void)
+{
+    js_once(&lk_foreign_once, lk_foreign_init);
+    js_mutex_lock(&lk_foreign_mutex);
+}
+
+/// The pointer to the first record of `bytes`, which is null if there is none. The lock is held.
+static LkForeignMemory **lk_foreign_find(const void *bytes)
+{
+    LkForeignMemory **link = &lk_foreign;
+    while (*link && (*link)->bytes != bytes)
+        link = &(*link)->next;
+    return link;
+}
+
+bool lk_shared_adopt(void *bytes, void (*release)(void *bytes, void *hint), void *hint)
+{
+    LkForeignMemory *record = malloc(sizeof(*record));
+    if (!record)
+        return false;
+    *record = (LkForeignMemory){ .bytes = bytes, .release = release, .hint = hint };
+    lk_foreign_lock();
+    LkForeignMemory **end = &lk_foreign;
+    while (*end)
+        end = &(*end)->next;
+    *end = record;
+    (*lk_foreign_find(bytes))->references++;
+    atomic_fetch_add(&lk_foreign_count, 1);
+    js_mutex_unlock(&lk_foreign_mutex);
+    return true;
+}
+
+void lk_shared_disown(void *bytes, void (*release)(void *bytes, void *hint), void *hint)
+{
+    lk_foreign_lock();
+    LkForeignMemory *found = NULL;
+    for (LkForeignMemory *record = lk_foreign; record; record = record->next)
+        if (record->bytes == bytes && record->release == release && record->hint == hint)
+            found = record;
+    if (found)
+        found->release = NULL;
+    js_mutex_unlock(&lk_foreign_mutex);
+    lk_shared_release(bytes);
+}
+
+/// Changes the count of `bytes` if they are memory of somebody else, and runs their functions when it gets to zero.
+static bool lk_foreign_count_reference(void *bytes, bool is_new)
+{
+    if (!atomic_load(&lk_foreign_count))
+        return false;
+    lk_foreign_lock();
+    LkForeignMemory *first = *lk_foreign_find(bytes), *gone = NULL;
+    if (first) {
+        if (is_new) {
+            first->references++;
+        } else if (!--first->references) {
+            LkForeignMemory **end = &gone, **link;
+            while (*(link = lk_foreign_find(bytes))) {
+                LkForeignMemory *record = *link;
+                *link = record->next;
+                record->next = NULL;
+                *end = record;
+                end = &record->next;
+                atomic_fetch_sub(&lk_foreign_count, 1);
+            }
+        }
+    }
+    js_mutex_unlock(&lk_foreign_mutex);
+    while (gone) {
+        LkForeignMemory *record = gone;
+        gone = record->next;
+        if (record->release)
+            record->release(record->bytes, record->hint);
+        free(record);
+    }
+    return first != NULL;
+}
+
 typedef struct LkSharedHeader {
     _Alignas(16) _Atomic(size_t) ref_count;
 } LkSharedHeader;
@@ -590,12 +718,16 @@ void *lk_shared_alloc(size_t size)
 
 void lk_shared_retain(void *bytes)
 {
+    if (lk_foreign_count_reference(bytes, true))
+        return;
     LkSharedHeader *header = (LkSharedHeader *)bytes - 1;
     atomic_fetch_add_explicit(&header->ref_count, 1, memory_order_relaxed);
 }
 
 void lk_shared_release(void *bytes)
 {
+    if (lk_foreign_count_reference(bytes, false))
+        return;
     LkSharedHeader *header = (LkSharedHeader *)bytes - 1;
     if (atomic_fetch_sub_explicit(&header->ref_count, 1, memory_order_acq_rel) == 1)
         free(header);
@@ -777,12 +909,15 @@ static JSContext *lk_context_copy(JSContext *host, JSValueConst scope)
         ctx->class_proto[i] = js_dup(host->class_proto[i]);
     for (int i = 0; i < JS_NATIVE_ERROR_COUNT; i++)
         ctx->native_error_proto[i] = js_dup(host->native_error_proto[i]);
-    host->std_array_prototype = ctx->std_array_prototype = false;
+    ctx->std_array_prototype = host->std_array_prototype;
+    ctx->std_array_iterator = host->std_array_iterator;
     ctx->array_shape = host->array_shape ? js_dup_shape(host->array_shape) : NULL;
     ctx->arguments_shape = host->arguments_shape ? js_dup_shape(host->arguments_shape) : NULL;
     ctx->mapped_arguments_shape = host->mapped_arguments_shape ? js_dup_shape(host->mapped_arguments_shape) : NULL;
     ctx->regexp_shape = host->regexp_shape ? js_dup_shape(host->regexp_shape) : NULL;
     ctx->regexp_result_shape = host->regexp_result_shape ? js_dup_shape(host->regexp_result_shape) : NULL;
+    ctx->object_shape = host->object_shape ? js_dup_shape(host->object_shape) : NULL;
+    ctx->function_shape = host->function_shape ? js_dup_shape(host->function_shape) : NULL;
     ctx->function_proto = js_dup(host->function_proto);
     ctx->function_ctor = js_dup(host->function_ctor);
     ctx->array_ctor = js_dup(host->array_ctor);
@@ -796,6 +931,7 @@ static JSContext *lk_context_copy(JSContext *host, JSValueConst scope)
     ctx->iterator_ctor_getset = js_dup(host->iterator_ctor_getset);
     ctx->async_iterator_proto = js_dup(host->async_iterator_proto);
     ctx->array_proto_values = js_dup(host->array_proto_values);
+    ctx->array_iterator_next = js_dup(host->array_iterator_next);
     ctx->throw_type_error = js_dup(host->throw_type_error);
     ctx->eval_obj = js_dup(host->eval_obj);
     ctx->global_obj = js_dup(host->global_obj);

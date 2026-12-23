@@ -13,6 +13,15 @@ if [ "${1:-}" = --quick ]; then
 fi
 [ $# -gt 0 ] || set -- $(cd "$here" && ls *.c | sed 's/\.c$//')
 common="-std=gnu17 -D_GNU_SOURCE -funsigned-char"
+libraries="-lm -lpthread"
+suffix=
+case $(uname -s) in
+  MINGW* | MSYS*)
+    libraries=-Wl,-stack:16777216
+    suffix=.exe
+    common="$common -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_WARNINGS"
+    ;;
+esac
 sources=$here/../..
 fast="-O0 -g1 -fsanitize=address"
 asan="-O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=undefined"
@@ -22,7 +31,7 @@ fast_jit="$fast $translated"
 asan_jit="$asan $translated"
 key=$(cat "$here"/../engine/*.c "$here"/../engine/*.h | cksum | cut -d' ' -f1)
 library=$cache/$key
-out=$(mktemp -d)
+out=$(mktemp -d "${LOKMA_UNITS:-${TMPDIR:-/tmp}}/units.XXXXXX")
 trap 'rm -rf "$out"' EXIT
 
 within() {
@@ -61,12 +70,14 @@ unit() {
   [ -d "$here/$name" ] && include="-I$here/.. -I$here/$name -I$out/$name"
   [ -f "$here/$name/flags" ] && include="$include $(cat "$here/$name/flags")"
   if within "$lane" clang $flags $common -I"$out/codegen" -Wall -Wno-unused-function -Wno-sign-compare -Wno-missing-braces $include "$here/$name.c" \
-    "$library/${mode%_jit}-libregexp.o" "$library/${mode%_jit}-libunicode.o" "$library/${mode%_jit}-dtoa.o" -lm -lpthread -o "$out/$name-$mode" > "$out/$name-$mode.out" 2>&1 \
-    && within run timeout 60 "$out/$name-$mode" >> "$out/$name-$mode.out" 2>&1; then
+    "$library/${mode%_jit}-libregexp.o" "$library/${mode%_jit}-libunicode.o" "$library/${mode%_jit}-dtoa.o" $libraries -o "$out/$name-$mode$suffix" > "$out/$name-$mode.out" 2>&1 \
+    && within run timeout 60 "$out/$name-$mode$suffix" >> "$out/$name-$mode.out" 2>&1; then
+    rm -f "$out/$name-$mode$suffix"
     echo "ok    $name ($mode): $(tail -1 "$out/$name-$mode.out")"
   else
     echo "FAIL  $name ($mode)"
     head -80 "$out/$name-$mode.out"
+    [ "$(wc -l < "$out/$name-$mode.out")" -le 80 ] || { echo "..." && tail -40 "$out/$name-$mode.out"; }
     : > "$out/failed"
   fi
 }

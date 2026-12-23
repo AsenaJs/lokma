@@ -3330,6 +3330,8 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
                     goto range_match;
                 if (c > high)
                     goto no_match;
+                if (n == 1)
+                    goto range_match;
                 while (idx_min <= idx_max) {
                     idx = (idx_min + idx_max) / 2;
                     low = get_u16(pc + idx * 4);
@@ -3368,6 +3370,8 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
                 high = get_u32(pc + idx_max * 8 + 4);
                 if (c > high)
                     goto no_match;
+                if (n == 1)
+                    goto range32_match;
                 while (idx_min <= idx_max) {
                     idx = (idx_min + idx_max) / 2;
                     low = get_u32(pc + idx * 8);
@@ -3435,7 +3439,117 @@ int lre_exec(uint8_t **capture,
         }
     }
 
-    ret = lre_exec_backtrack(s, capture, bc_buf + RE_HEADER_LEN, cptr);
+    ret = 0;
+    {
+        const uint8_t *bc = bc_buf + RE_HEADER_LEN;
+        if (!(re_flags & LRE_FLAG_STICKY) &&
+            bc[0] == REOP_split_goto_first &&
+            bc[11] == REOP_save_start) {
+            const uint8_t *body = bc + 13;
+            uint8_t op = body[0];
+            if (op == REOP_line_start) {
+                if (cptr != cbuf)
+                    return 0;
+                capture[0] = (uint8_t *)cptr;
+                ret = lre_exec_backtrack(s, capture, body + 1, cptr);
+                goto done;
+            }
+            if (s->cbuf_type == 0 && op == REOP_char) {
+                uint32_t ch = get_u16(body + 1);
+                if (ch > 255 || cptr >= s->cbuf_end)
+                    return 0;
+                if (body[3] == REOP_save_end && body[4] == 0 && body[5] == REOP_match) {
+                    const uint8_t *found = memchr(cptr, (int)ch, s->cbuf_end - cptr);
+                    if (!found)
+                        return 0;
+                    capture[0] = (uint8_t *)found;
+                    capture[1] = (uint8_t *)(found + 1);
+                    return 1;
+                }
+                const uint8_t *p = cptr;
+                bool tried = false;
+                for (;;) {
+                    if (p >= s->cbuf_end)
+                        goto done;
+                    const uint8_t *found = memchr(p, (int)ch, s->cbuf_end - p);
+                    if (!found)
+                        goto done;
+                    if (tried && s->capture_count > 1) {
+                        for (i = 2; i < s->capture_count * 2; i++)
+                            capture[i] = NULL;
+                    }
+                    ret = lre_exec_backtrack(s, capture, bc + 11, found);
+                    if (ret != 0)
+                        goto done;
+                    tried = true;
+                    p = found + 1;
+                    if (lre_poll_timeout(s)) {
+                        ret = LRE_RET_TIMEOUT;
+                        goto done;
+                    }
+                }
+            }
+            if (s->cbuf_type == 0 && op == REOP_range) {
+                uint32_t n = get_u16(body + 1);
+                uint64_t mask[4] = { 0, 0, 0, 0 };
+                for (uint32_t j = 0; j < n; j++) {
+                    uint32_t lo = get_u16(body + 3 + j * 4);
+                    uint32_t hi = get_u16(body + 3 + j * 4 + 2);
+                    if (lo > 255)
+                        break;
+                    if (hi > 255)
+                        hi = 255;
+                    uint32_t w0 = lo >> 6;
+                    uint32_t w1 = hi >> 6;
+                    if (w0 == w1) {
+                        mask[w0] |= (~0ULL >> (63 - (hi - lo))) << (lo & 63);
+                    } else {
+                        mask[w0] |= ~0ULL << (lo & 63);
+                        for (uint32_t w = w0 + 1; w < w1; w++)
+                            mask[w] = ~0ULL;
+                        mask[w1] |= ~0ULL >> (63 - (hi & 63));
+                    }
+                }
+                if ((mask[0] | mask[1] | mask[2] | mask[3]) == 0 || cptr >= s->cbuf_end)
+                    return 0;
+                const uint8_t *after = body + 3 + 4 * n;
+                bool simple = (after[0] == REOP_save_end && after[1] == 0 && after[2] == REOP_match);
+                const uint8_t *p = cptr;
+                const uint8_t *end = s->cbuf_end;
+                bool tried = false;
+                for (;;) {
+                    while (p < end) {
+                        uint8_t ch = *p;
+                        if (mask[ch >> 6] & (1ULL << (ch & 63)))
+                            break;
+                        p++;
+                    }
+                    if (p >= end)
+                        goto done;
+                    if (simple) {
+                        capture[0] = (uint8_t *)p;
+                        capture[1] = (uint8_t *)(p + 1);
+                        return 1;
+                    }
+                    if (tried && s->capture_count > 1) {
+                        for (i = 2; i < s->capture_count * 2; i++)
+                            capture[i] = NULL;
+                    }
+                    ret = lre_exec_backtrack(s, capture, bc + 11, p);
+                    if (ret != 0)
+                        goto done;
+                    tried = true;
+                    p++;
+                    if (lre_poll_timeout(s)) {
+                        ret = LRE_RET_TIMEOUT;
+                        goto done;
+                    }
+                }
+            }
+        }
+        ret = lre_exec_backtrack(s, capture, bc, cptr);
+    }
+done:
 
     if (s->stack_buf != s->static_stack_buf)
         lre_realloc(s->opaque, s->stack_buf, 0);

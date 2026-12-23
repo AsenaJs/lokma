@@ -738,6 +738,7 @@ typedef struct JSClassExoticMethods {
                         JSValueConst value, JSValueConst receiver, int flags);
     int (*get_own_property_flags)(JSContext *ctx, int *flags,
                                   JSValueConst obj, JSAtom prop);
+    JSValue *(*get_own_value_slot)(JSContext *ctx, JSValueConst obj, JSAtom prop);
 } JSClassExoticMethods;
 
 typedef void JSClassFinalizer(JSRuntime *rt, JSValueConst val);
@@ -1142,6 +1143,7 @@ JS_EXTERN int JS_DefinePropertyGetSet(JSContext *ctx, JSValueConst this_obj,
 JS_EXTERN int JS_SetOpaque(JSValueConst obj, void *opaque);
 JS_EXTERN void *JS_GetOpaque(JSValueConst obj, JSClassID class_id);
 JS_EXTERN void *JS_GetOpaque2(JSContext *ctx, JSValueConst obj, JSClassID class_id);
+JS_EXTERN void JS_InvalidatePropertyCaches(JSRuntime *rt);
 JS_EXTERN void *JS_GetAnyOpaque(JSValueConst obj, JSClassID *class_id);
 
 /* 'buf' must be zero terminated i.e. buf[buf_len] = '\0'. */

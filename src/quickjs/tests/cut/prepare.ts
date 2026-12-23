@@ -1,0 +1,178 @@
+/**
+ * Checks what the rules for a cut read from texts, without a linked executable: `scripts/build/lokma/cut-text.ts`, the
+ * pieces of `cut-pieces.ts`, and which functions `src/lokma/cut/conditions.txt` leaves out.
+ */
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { readBuiltins, type Piece } from "../../../../scripts/build/lokma/cut-pieces.ts";
+import { armsIn, globalsIn, identifiers, pathsIn } from "../../../../scripts/build/lokma/cut-text.ts";
+
+const globals = (text: string) => globalsIn(text, [...new Set(text.match(identifiers) ?? [])]);
+
+function takes(text: string, names: string[], absent: string[] = []) {
+  const found = globals(text);
+  for (const name of [...names, ...absent, "*"])
+    assert.equal(found.has(name), names.includes(name), `${name} in ${JSON.stringify(text)}`);
+}
+
+takes("var clearTimeoutGlobal = globalThis.clearTimeout;", ["clearTimeout"]);
+takes("globalThis?.setImmediate(run)", ["setImmediate"]);
+takes("globalThis.setInterval = wrap(globalThis.setInterval, true);", ["setInterval"]);
+takes('globalThis["fetch"](url)', ["fetch"]);
+takes('if ("navigator" in globalThis) run()', ["navigator"]);
+takes("var { setTimeout: later, queueMicrotask } = globalThis;", ["setTimeout", "queueMicrotask"]);
+takes("var ffi = globalThis.Bun.FFI;", ["Bun"]);
+takes('typeof globalThis < "u"', []);
+takes("if (value === globalThis || globalThis !== other) run()", []);
+takes("options.globalThis.fetch", [], ["fetch"]);
+for (const text of [
+  "context = globalThis;",
+  "ObjectGetOwnPropertyNames(globalThis)",
+  "return { ...globalThis };",
+  "globalThis[name]",
+  "globalThis?.[name]",
+  "key in globalThis",
+  "for (const key in globalThis) run(key)",
+  "var { [name]: value } = globalThis;",
+  "var { fetch, ...rest } = globalThis;",
+  "var other = globalThis.globalThis;",
+  'typeof globalThis < "u" ? globalThis : self',
+])
+  assert.ok(globals(text).has("*"), `* in ${JSON.stringify(text)}`);
+assert.ok(pathsIn("var ffi = globalThis.Bun.FFI;").has("Bun.FFI"));
+for (const text of ["var own=globalThis.console;", "$ = console;", "$={...globalThis.console,context}", "make(console)"])
+  assert.ok(pathsIn(text).has("console.*"), `console.* in ${JSON.stringify(text)}`);
+for (const text of ["var {log}=console;", "globalThis.console.log(1)", "console.error(1)", "$={console:1}"])
+  assert.ok(!pathsIn(text).has("console.*"), `no console.* in ${JSON.stringify(text)}`);
+
+const table = 0x5000;
+const entries = [0x1020, 0x1030];
+const entryAt = (address: number) => entries[(address - table) / 8] ?? 0;
+
+function dispatcher(before: string[], index = "%rax") {
+  const head = [...before, "cmpq\t$0x1, %rax", "ja\t0x1040 <f+0x40>", `jmpq\t*0x5000(,${index},8)`];
+  const lines = head.map((text, at) => [0x1000 + at, text] as const);
+  lines.push(
+    [0x1020, "callq\t0x2000 <a>"],
+    [0x1025, "retq"],
+    [0x1030, "callq\t0x2100 <b>"],
+    [0x1035, "retq"],
+    [0x1040, "retq"],
+  );
+  const listing = lines.map(([address, text]) => `  ${address.toString(16)}:      \t${text}`).join("\n");
+  return armsIn(listing, 0x1000, 0x1041, entryAt);
+}
+
+for (const [before, index] of [
+  [["pushq\t%rbp", "movq\t%rsp, %rbp", "movzbl\t0xc(%rdi), %eax"]],
+  [["movzbl\t%sil, %eax"]],
+  [["movzbl\t0x28(%rdi), %ecx", "movl\t%ecx, %eax", "movq\t%rdi, %rbx", "testl\t%eax, %eax"]],
+] as const) {
+  const arms = dispatcher([...before], index);
+  assert.ok(arms, `the arms after ${before.join("; ")}`);
+  assert.deepEqual([arms(0x1020), arms(0x1030), arms(0x1000)], [[0], [1], undefined]);
+}
+
+for (const [before, index] of [
+  [["movzbl\t0xc(%rdi), %eax", "leal\t-0x5(%rax), %ecx"], "%rcx"],
+  [["movzbl\t0xc(%rdi), %eax", "addl\t$-0x5, %eax"]],
+  [["movzbl\t0xc(%rdi), %eax", "subl\t$0x5, %eax"]],
+  [["movzbl\t0xc(%rdi), %eax", "decl\t%eax"]],
+  [["movzbl\t0x855000(%rax), %eax"]],
+  [["movzbl\t(%rcx,%rax), %eax"]],
+  [["movb\t0xc(%rdi), %al"]],
+  [["movzbl\t0xc(%rdi), %eax", "callq\t0x2200 <c>"]],
+  [["movzbl\t0xc(%rdi), %eax", "xchgl\t%ecx, %edx"]],
+  [["movzbl\t0xc(%rdi), %eax", "testl\t%eax, %eax", "je\t0x1002 <f+0x2>"]],
+] as const)
+  assert.equal(dispatcher([...before], index), undefined, `no arms after ${before.join("; ")}`);
+
+assert.equal(armsIn("  1000:      \tretq", 0x1000, 0x1001, entryAt), undefined);
+
+const conditions = readFileSync(join(import.meta.dir, "../../../lokma/cut/conditions.txt"), "utf8")
+  .split("\n")
+  .filter(line => line !== "" && !line.startsWith("#"))
+  .map(line => line.split("\t") as [string, string]);
+const conditionOf = (name: string) =>
+  conditions.find(([, pattern]) => new RegExp(pattern, "m").test(name))?.[0] ?? "always";
+for (const name of [
+  "<bun_tar::decoder::MemoryDecoder>::new",
+  "<bun_zip::contents::Reader>::start",
+  "<bun_watcher::inotify_watcher::EventIterator as core::iter::traits::iterator::Iterator>::next",
+  "<bun_watcher::watcher_impl::Watcher>::get_hash",
+  "bun_js_printer::write_json_string::<alloc::vec::Vec<u8>>",
+  "bun_js_printer::write_pre_quoted_string_inner::<alloc::vec::Vec<u8>>",
+  "bun_js_parser::lexer::range_of_identifier",
+  "<bun_bundler::HTMLScanner::OutputSink>::call",
+  "<bun_bundler::HTMLScanner::OutputBuffer>::grow",
+  "bun_runtime::jsc_hooks::console_print_runtime_object",
+  "bun_runtime::jsc_hooks::load_preloads",
+  "Bun__preExecutionBootstrap",
+  "bun_runtime::api::filesystem_router::load_router",
+  "<bun_runtime::cli::open_full::EditorContext>::detect_editor",
+  "bun_runtime::cli::test_command::handle_top_level_test_error_before_javascript_start",
+  "lk_module_mock_is",
+  "lk_module_mock_original_builtin",
+  "lk_module_mock_evict_loaded",
+  "module_mock_evict_table",
+])
+  assert.notEqual(conditionOf(name), "never", name);
+for (const name of [
+  "<bun_bundler::transpiler::Transpiler>::print",
+  "<bun_js_parser::parser::Parser>::parse",
+  "bun_js_printer::print_ast",
+  "bun_runtime::jsc_hooks::transpile_file::<false>",
+  "bun_runtime::api::js_transpiler::clone_macro_map",
+  "<bun_runtime::cli::test_command::TestCommand>::exec",
+  "lk_module_mock_redirect",
+  "module_mock_install",
+])
+  assert.equal(conditionOf(name), "never", name);
+for (const name of [
+  "bun_js_printer::print_json::<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>",
+  "<bun_js_printer::__gated_printer::Printer<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>>::print_expr",
+])
+  assert.equal(conditionOf(name), "p:Bun.serve", name);
+
+const output = process.argv[2]!;
+mkdirSync(output, { recursive: true });
+
+function piecesOf(body: string): Piece[] {
+  const text = `(function(){${body};return {}})`;
+  const path = join(output, "texts.c");
+  writeFileSync(
+    path,
+    `static const char module_0[] =\n${JSON.stringify(text)};\n{ "node:test", 0, ${text.length}, module_0, 0, 0 },\n`,
+  );
+  return readBuiltins(path)[0]!.pieces;
+}
+
+const declaring = (pieces: Piece[], name: string) => pieces.find(piece => piece.declares.includes(name))!;
+
+const classes = piecesOf(
+  "var get, set, count, other;" +
+    "class Session{static{get=function(session){return session};[set]=[1]}static limit=count++;" +
+    "run(){other=1}}" +
+    "class Plain{static size=1}",
+);
+assert.deepEqual(declaring(classes, "Session").sets, ["get", "set", "count"]);
+assert.ok(declaring(classes, "Session").own.includes("get"));
+assert.deepEqual(declaring(classes, "Plain").sets, []);
+
+const values = piecesOf(
+  [
+    "var computed={[make()]:1}",
+    "var method={[make()](){}}",
+    "var accessor={get[make()](){return 1}}",
+    "var extending=class extends make(){}",
+    "var block=class{static{make()}}",
+    "var field=class{static x=make()}",
+    "var member=class{[make()](){}}",
+    "var symbol={[Symbol.iterator]:1,[kName](){}}",
+    "var simple=class extends Base{static x=1;y=make();run(){make()}}",
+  ].join(";"),
+);
+for (const name of ["computed", "method", "accessor", "extending", "block", "field", "member"])
+  assert.ok(declaring(values, name).always, `${name} always stays`);
+for (const name of ["symbol", "simple"]) assert.ok(!declaring(values, name).always, `${name} can be left out`);
