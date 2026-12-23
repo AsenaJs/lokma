@@ -50,7 +50,7 @@ LkValue jsObservePromise(JSContext *ctx, LkCallFrame *frame)
         return LK_FALSE;
     }
 
-    JSPromiseData *data = JS_GetOpaque(promise, JS_CLASS_PROMISE);
+    JSPromiseData *data = js_promise_of(promise);
     bool was_handled = data->is_handled;
     data->is_handled = true;
     JSValue reactions[2] = { lk_dup(arguments[2]), lk_dup(arguments[3]) };

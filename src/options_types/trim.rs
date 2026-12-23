@@ -12,6 +12,8 @@ pub struct TrimRequest {
     pub is_template: bool,
     /// The program loads no code from disk and builds none from text, so what it does not use may leave with it.
     pub sealed: bool,
+    /// Act as with `sealed` if the build can prove that no code arrives which it has not seen.
+    pub seals_if_proven: bool,
 }
 
 impl TrimRequest {

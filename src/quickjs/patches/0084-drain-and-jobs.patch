@@ -1,0 +1,46 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -441,6 +441,8 @@
+     void *dynamic_code_hooks_opaque;
+ 
+     struct list_head job_list; /* list of JSJobEntry.link */
++    /// Set for good by the first context that holds its jobs back: until then nobody asks whose queue a job belongs to.
++    bool has_held_jobs;
+     JSValue async_context;
+ 
+     bool module_normalize_has_attr;
+@@ -2932,6 +2934,13 @@
+     return true;
+ }
+ 
++/// `ctx` keeps its jobs until js_release_held_job(). Said before a script of it runs.
++static inline void js_hold_jobs(JSContext *ctx)
++{
++    ctx->holds_jobs = true;
++    ctx->rt->has_held_jobs = true;
++}
++
+ int JS_EnqueueJob(JSContext *ctx, JSJobFunc *job_func,
+                   int argc, JSValueConst *argv)
+ {
+@@ -60941,7 +60950,7 @@
+ /// The context whose queue a job that calls `func` belongs to. It is another than `ctx` only if
+ /// one of the two holds its jobs back. Looks behind proxies, bound functions and what an `await`
+ /// leaves as its handler, in a loop: a program can bind a function any number of times.
+-static JSContext *js_job_context(JSContext *ctx, JSValueConst func)
++static no_inline JSContext *js_job_context_of_many(JSContext *ctx, JSValueConst func)
+ {
+     JSAsyncFunctionData *waiting = js_async_handler(func);
+     if (waiting) {
+@@ -60995,6 +61004,11 @@
+     return ctx;
+ }
+ 
++static inline JSContext *js_job_context(JSContext *ctx, JSValueConst func)
++{
++    return likely(!ctx->rt->has_held_jobs) ? ctx : js_job_context_of_many(ctx, func);
++}
++
+ /// Turns the ring of reactions into jobs. A handler that the outcome does not need can be the last reference to a function, and its
+ /// death can queue the job of a FinalizationRegistry: that job has to come after all of these, so such handlers end after the loop.
+ static void js_promise_react(JSContext *ctx, JSJobEntry *first, JSValueConst value, bool is_reject)

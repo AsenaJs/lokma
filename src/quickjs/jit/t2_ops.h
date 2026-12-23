@@ -87,7 +87,7 @@ T2_OP(check) { if (unlikely(T2_TAG(SA) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_
 T2_OP(ref) { SD = js_dup(*sf->closure_refs[B]->pvalue); NEXT; }
 T2_OP(ref_check) {
     JSValue v = *sf->closure_refs[B]->pvalue;
-    if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { FAR(t2_throw_uninitialized)(ctx, sf, B, true, PTR); THROW; }
+    if (unlikely(T2_TAG(v) == JS_TAG_UNINITIALIZED)) { if (unlikely(FAR(t2_read_uninitialized)(ctx, sf, B, &SD, PTR))) THROW; NEXT; }
     SD = js_dup(v);
     NEXT;
 }
@@ -353,6 +353,8 @@ T2_OP(ret) {
 T2_OP(raise) { FAR(t2_raise)(ctx, sf, SA, PTR); THROW; }
 T2_OP(catch) { SD = JS_NewCatchOffset(ctx, A); NEXT; }
 
+T2_OP(this) { SD = js_dup(sf->t2_this); NEXT; }
+T2_OP(close_loc) { if (unlikely(*(JSVarRef **)((char *)sf->var_refs + (uint32_t)D) != NULL) && unlikely(CALL_HELPER)) THROW; NEXT; }
 T2_OP(helper) { if (unlikely(CALL_HELPER)) THROW; NEXT; }
 T2_OP(new_object) { if (unlikely(FAR(t2_far_object)(ctx, &SD))) THROW; NEXT; }
 T2_OP(for_of_next) {

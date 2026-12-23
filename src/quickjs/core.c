@@ -43,6 +43,17 @@ LkValue lk_own_runtime(LkRuntime *runtime, JSValue v)
     return encoded;
 }
 
+__attribute__((noinline)) LkValue lk_own_again(LkRuntime *runtime, LkValue v)
+{
+    if (lk_is_heap(v)) {
+        assert(runtime->depth > 0 && "a value was made with no open scope");
+        void *p = (void *)(uintptr_t)(v & ~LK_KIND_MASK);
+        JS_REF_COUNT_INC(p);
+        lk_pool_push(runtime, v);
+    }
+    return v;
+}
+
 static void lk_pool_drain(LkRuntime *runtime, size_t mark)
 {
     JSRuntime *rt = runtime->rt;
@@ -86,7 +97,8 @@ size_t lk_scope_open(LkRuntime *runtime)
 
 void lk_scope_close(LkRuntime *runtime, size_t mark)
 {
-    lk_pool_drain(runtime, mark);
+    if (runtime->length > mark)
+        lk_pool_drain(runtime, mark);
     if (runtime->depth == 1 && unlikely(runtime->dead != NULL))
         lk_settle(runtime, mark);
     runtime->depth--;
@@ -974,6 +986,12 @@ JSContext *lk_context_share(JSContext *host, JSValueConst scope)
 void lk_context_release(JSContext *ctx)
 {
     JS_FreeContext(ctx);
+}
+
+void lk_context_retire(JSContext *ctx)
+{
+    lk_context(ctx)->is_retired = true;
+    lk_runtime(ctx)->has_retired_realm = true;
 }
 
 void lk_context_destroy(JSContext *ctx)
