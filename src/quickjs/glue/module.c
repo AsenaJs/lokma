@@ -1497,6 +1497,10 @@ typedef struct ModuleObject {
     bool was_added_as_child;
     bool are_children_exposed;
     bool has_parent;
+    /// It has left `require.cache` in favour of what the preloads loaded.
+    bool is_replaced;
+    /// It was the first to require a module that `is_replaced` marks. `children` does not say so for an ES module.
+    bool has_required_replaced;
 } ModuleObject;
 
 typedef enum ModuleMetaSlot {
@@ -4589,26 +4593,28 @@ void lk_module_evict_all(JSContext *ctx, bool keeps_packages)
     }
 }
 
-/// The keys and values of `require.cache` as the preloads left them, in turns.
+/// `require.cache` as the preloads left it, as a Map of its own, so that no code of the program runs while it is made.
+/// Undefined if it cannot be made.
 static void module_keep_required(JSContext *ctx, ModuleState *state)
 {
+    module_value_clear(JS_GetRuntime(ctx), &state->values[MODULE_REQUIRED_BY_PRELOADS]);
     JSMapState *map = JS_GetOpaque(module_require_map(ctx, state), JS_CLASS_MAP);
-    JSValue kept = JS_NewArray(ctx);
-    if (!map || JS_IsException(kept)) {
-        JS_FreeValue(ctx, kept);
+    JSValue kept = map ? js_map_constructor(ctx, JS_UNDEFINED, 0, NULL, 0) : JS_EXCEPTION;
+    bool succeeded = !JS_IsException(kept);
+    if (succeeded) {
+        struct list_head *el;
+        list_for_each(el, &map->records) {
+            const JSMapRecord *record = list_entry(el, JSMapRecord, link);
+            if (succeeded && !record->empty)
+                succeeded = module_map_set(ctx, kept, record->key, record->value);
+        }
+    }
+    if (succeeded) {
+        state->values[MODULE_REQUIRED_BY_PRELOADS] = kept;
         return;
     }
-    uint32_t at = 0;
-    struct list_head *el;
-    list_for_each(el, &map->records) {
-        const JSMapRecord *record = list_entry(el, JSMapRecord, link);
-        if (record->empty)
-            continue;
-        JS_SetPropertyUint32(ctx, kept, at++, js_dup(record->key));
-        JS_SetPropertyUint32(ctx, kept, at++, js_dup(record->value));
-    }
-    JS_FreeValue(ctx, state->values[MODULE_REQUIRED_BY_PRELOADS]);
-    state->values[MODULE_REQUIRED_BY_PRELOADS] = kept;
+    JS_FreeValue(ctx, kept);
+    JS_FreeValue(ctx, JS_GetException(ctx));
 }
 
 void lk_module_keep_loaded(JSContext *ctx)
@@ -4618,6 +4624,7 @@ void lk_module_keep_loaded(JSContext *ctx)
     struct list_head *el;
     list_for_each(el, &state->entries)
         list_entry(el, ModuleEntry, link)->is_of_preload = true;
+    state->has_evicted_all = false;
     module_keep_required(ctx, state);
 }
 
@@ -4743,18 +4750,154 @@ static bool module_entry_imports_evicted(const ModuleEntry *entry)
     return false;
 }
 
-static void module_evict_importers_of_evicted(JSContext *ctx, ModuleState *state)
+/// Whether `value` is what the preloads left in `require.cache` under `name`.
+static bool module_is_required_by_preloads(JSContext *ctx, ModuleState *state, JSValueConst name, JSValueConst value)
 {
-    bool has_evicted = true;
-    while (has_evicted) {
-        has_evicted = false;
+    JSValueConst kept = state->values[MODULE_REQUIRED_BY_PRELOADS];
+    if (!JS_IsObject(kept) || !module_map_has(ctx, kept, name))
+        return false;
+    JSValue preloaded = module_map_get(ctx, kept, name);
+    bool is_same = JS_IsSameValue(ctx, preloaded, value);
+    JS_FreeValue(ctx, preloaded);
+    return is_same;
+}
+
+static void module_mark_replaced(JSContext *ctx, JSValueConst module)
+{
+    LkInstance *instance = module_instance(ctx, module);
+    if (!instance)
+        return;
+    module_native(instance)->is_replaced = true;
+    if (!JS_IsObject(instance->slots[MODULE_SLOT_PARENT]))
+        return;
+    JSValue parent = js_weakref_deref(ctx, instance->slots[MODULE_SLOT_PARENT], 0, NULL);
+    LkInstance *requirer = module_instance(ctx, parent);
+    if (requirer)
+        module_native(requirer)->has_required_replaced = true;
+    JS_FreeValue(ctx, parent);
+}
+
+/// Lets go of what `name` stands for in favour of what the preloads loaded: the module of `require.cache`, unless it is
+/// theirs, and the ES modules that are not theirs. The caller holds `name`.
+static void module_let_go(JSContext *ctx, ModuleState *state, JSValueConst name)
+{
+    JSValueConst map = module_require_map(ctx, state);
+    if (module_map_has(ctx, map, name)) {
+        JSValue current = module_map_get(ctx, map, name);
+        if (!module_is_required_by_preloads(ctx, state, name, current)) {
+            module_mark_replaced(ctx, current);
+            module_map_delete(ctx, map, name);
+        }
+        JS_FreeValue(ctx, current);
+    }
+    JSAtom key = JS_ValueToAtom(ctx, name);
+    if (key == JS_ATOM_NULL)
+        return;
+    ModuleEntry *entry = state->table[key & (state->table_size - 1)];
+    while (entry) {
+        if (entry->key == key && !entry->is_of_preload) {
+            module_entry_evict(ctx, state, entry);
+            entry = state->table[key & (state->table_size - 1)];
+        } else {
+            entry = entry->hash_next;
+        }
+    }
+    JS_FreeAtom(ctx, key);
+}
+
+/// Reads no property, so that no code of the program runs.
+static bool module_has_required_replaced(JSContext *ctx, JSValueConst module)
+{
+    LkInstance *instance = module_instance(ctx, module);
+    if (!instance)
+        return false;
+    if (module_native(instance)->has_required_replaced)
+        return true;
+    JSValue *children;
+    uint32_t count;
+    if (!JS_IsObject(instance->slots[MODULE_SLOT_CHILDREN]) || !js_get_fast_array(ctx, instance->slots[MODULE_SLOT_CHILDREN], &children, &count))
+        return false;
+    for (uint32_t i = 0; i < count; i++) {
+        LkInstance *child = module_instance(ctx, children[i]);
+        if (child && module_native(child)->is_replaced)
+            return true;
+    }
+    return false;
+}
+
+static void module_bring_back_preloaded(JSContext *ctx, ModuleState *state)
+{
+    struct list_head *el, *next;
+    list_for_each_safe(el, next, &state->evicted) {
+        ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (!entry->is_of_preload)
+            continue;
+        const ModuleEntry *current = module_entry_find(state, entry->key, entry->type);
+        if (current && current->is_of_preload)
+            continue;
+        JSValue name = JS_AtomToString(ctx, entry->key);
+        if (!JS_IsException(name))
+            module_let_go(ctx, state, name);
+        JS_FreeValue(ctx, name);
+        module_entry_bring_back(ctx, state, entry);
+    }
+}
+
+static void module_require_preloaded(JSContext *ctx, ModuleState *state)
+{
+    JSValueConst kept = state->values[MODULE_REQUIRED_BY_PRELOADS];
+    JSMapState *preloaded = JS_IsObject(kept) ? JS_GetOpaque(kept, JS_CLASS_MAP) : NULL;
+    if (!preloaded)
+        return;
+    struct list_head *el;
+    list_for_each(el, &preloaded->records) {
+        const JSMapRecord *record = list_entry(el, JSMapRecord, link);
+        if (record->empty)
+            continue;
+        JSValueConst map = module_require_map(ctx, state);
+        if (module_map_has(ctx, map, record->key)) {
+            JSValue current = module_map_get(ctx, map, record->key);
+            bool is_same = JS_IsSameValue(ctx, current, record->value);
+            JS_FreeValue(ctx, current);
+            if (is_same)
+                continue;
+        }
+        module_let_go(ctx, state, record->key);
+        module_map_set(ctx, map, record->key, record->value);
+    }
+}
+
+/// Lets go of what is built on a module that is gone, until nothing changes.
+static void module_let_go_of_dependents(JSContext *ctx, ModuleState *state)
+{
+    bool has_changed = true;
+    while (has_changed) {
+        has_changed = false;
         struct list_head *el, *next;
         list_for_each_safe(el, next, &state->entries) {
             ModuleEntry *entry = list_entry(el, ModuleEntry, link);
-            if (!entry->is_of_preload && module_entry_imports_evicted(entry)) {
-                module_entry_evict(ctx, state, entry);
-                has_evicted = true;
-            }
+            if (entry->is_of_preload || !module_entry_imports_evicted(entry))
+                continue;
+            has_changed = true;
+            JSValue name = JS_AtomToString(ctx, entry->key);
+            module_entry_evict(ctx, state, entry);
+            if (!JS_IsException(name))
+                module_let_go(ctx, state, name);
+            JS_FreeValue(ctx, name);
+            if (next != &state->entries && list_entry(next, ModuleEntry, link)->is_evicted)
+                break;
+        }
+        JSMapState *map = JS_GetOpaque(module_require_map(ctx, state), JS_CLASS_MAP);
+        if (!map || !JS_IsObject(state->values[MODULE_REQUIRED_BY_PRELOADS]))
+            continue;
+        list_for_each_safe(el, next, &map->records) {
+            const JSMapRecord *record = list_entry(el, JSMapRecord, link);
+            if (record->empty || module_is_required_by_preloads(ctx, state, record->key, record->value) || !module_has_required_replaced(ctx, record->value))
+                continue;
+            has_changed = true;
+            JSValue name = js_dup(record->key);
+            module_let_go(ctx, state, name);
+            JS_FreeValue(ctx, name);
         }
     }
 }
@@ -4766,27 +4909,10 @@ void lk_module_restore_loaded(JSContext *ctx)
     if (!state->has_evicted_all)
         return;
     state->has_evicted_all = false;
-    struct list_head *el, *next;
-    list_for_each_safe(el, next, &state->evicted) {
-        ModuleEntry *entry = list_entry(el, ModuleEntry, link);
-        if (!entry->is_of_preload)
-            continue;
-        const ModuleEntry *current = module_entry_find(state, entry->key, entry->type);
-        if (!current || !current->is_of_preload)
-            module_entry_bring_back(ctx, state, entry);
-    }
-    module_evict_importers_of_evicted(ctx, state);
-    JSValueConst kept = state->values[MODULE_REQUIRED_BY_PRELOADS];
-    int64_t length = 0;
-    if (!JS_IsObject(kept) || JS_GetLength(ctx, kept, &length))
-        return;
-    for (int64_t at = 0; at + 1 < length; at += 2) {
-        JSValue key = JS_GetPropertyInt64(ctx, kept, at);
-        JSValue value = JS_GetPropertyInt64(ctx, kept, at + 1);
-        module_map_set(ctx, module_require_map(ctx, state), key, value);
-        JS_FreeValue(ctx, value);
-        JS_FreeValue(ctx, key);
-    }
+    module_bring_back_preloaded(ctx, state);
+    module_require_preloaded(ctx, state);
+    module_let_go_of_dependents(ctx, state);
+    JS_FreeValue(ctx, JS_GetException(ctx));
 }
 
 bool lk_module_is_mock(JSContext *ctx, JSModuleDef *definition)

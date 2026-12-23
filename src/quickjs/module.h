@@ -41,7 +41,9 @@ void lk_module_evict_all(JSContext *ctx, bool keeps_packages);
 /// Notes that what is loaded now belongs to the preloads: nothing would load it again for the next test file.
 void lk_module_keep_loaded(JSContext *ctx);
 
-/// Puts back what the preloads loaded and `lk_module_evict_all` has taken since: the next test file gets it again.
+/// Puts back what the preloads loaded and `lk_module_evict_all` has taken since: the next test file gets it again, and
+/// loses what was built on the copies that took its place. Without such a call of `lk_module_evict_all` since
+/// `lk_module_keep_loaded` it does nothing.
 void lk_module_restore_loaded(JSContext *ctx);
 
 /// Whether the ES module `key` was loaded when `lk_module_keep_loaded` was called.

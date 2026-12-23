@@ -409,6 +409,89 @@ static void a_reset_keeps_what_the_preloads_loaded_for_the_next_file(void)
     end();
 }
 
+static void a_reset_takes_what_was_built_on_the_newer_copy(void)
+{
+    begin();
+    require_from("/app/x.js");
+    file("/app/stored.cjs", CJS, "exports.value = {}");
+    file("/app/holds.cjs", CJS, "exports.stored = require('./stored.cjs')");
+    file("/app/wraps.js", ESM, "import held from './holds.cjs'; export const stored = held.stored");
+    file("/app/dep.js", ESM, "export default () => 'dep'");
+    file("/app/via.js", ESM, "export { default as seen } from './dep.js'");
+    file("/app/uses.cjs", CJS, "exports.seen = require('./dep.js').default");
+    file("/app/alone.cjs", CJS, "exports.value = {}");
+    js("globalThis.inner = require('./stored.cjs'); globalThis.returned = require('./dep.js').default");
+    JSMock__didBeginTestFile(ctx);
+    js("vi.resetModules()");
+    CHECK(holds("require('./uses.cjs').seen !== returned && require('./via.js').seen !== returned"));
+    CHECK(holds("require('./holds.cjs').stored !== inner"));
+    load("/app/wraps.js");
+    CHECK(holds("ns.stored !== inner"));
+    js("globalThis.user = require('./alone.cjs')");
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    CHECK(holds("require('./via.js').seen === returned"));
+    CHECK(holds("require('./holds.cjs').stored === inner"));
+    load("/app/wraps.js");
+    CHECK(holds("ns.stored === inner"));
+    CHECK(holds("require('./uses.cjs').seen === returned"));
+    CHECK(holds("require('./alone.cjs') === user"));
+    end();
+}
+
+static void a_reset_gives_require_and_import_the_same_again(void)
+{
+    begin();
+    require_from("/app/x.js");
+    file("/app/imported.js", ESM, "export default () => 'imported'");
+    file("/app/required.cjs", CJS, "exports.value = {}");
+    load("/app/imported.js");
+    js("globalThis.user = ns.default; globalThis.inner = require('./required.cjs')");
+    JSMock__didBeginTestFile(ctx);
+    js("vi.resetModules()");
+    CHECK(holds("require('./imported.js').default !== user"));
+    load("/app/required.cjs");
+    CHECK(holds("ns.default !== inner"));
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    CHECK(holds("require('./imported.js').default === user"));
+    load("/app/required.cjs");
+    CHECK(holds("ns.default === inner"));
+    end();
+}
+
+static void what_the_preloads_required_is_noted_without_running_code(void)
+{
+    begin();
+    require_from("/app/x.js");
+    file("/app/stored.cjs", CJS, "exports.value = {}");
+    js("globalThis.inner = require('./stored.cjs')");
+    js("Object.defineProperty(Array.prototype, 0, { configurable: true, set() { globalThis.returned = true; throw new Error('setter') } })");
+    JSMock__didBeginTestFile(ctx);
+    CHECK(!JS_HasException(ctx));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    js("delete Array.prototype[0]");
+    CHECK(holds("globalThis.returned === undefined"));
+    js("vi.resetModules()");
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    CHECK(holds("require('./stored.cjs') === inner"));
+    end();
+}
+
+static void a_reset_of_a_preload_does_not_count_for_the_first_file(void)
+{
+    begin();
+    require_from("/app/x.js");
+    file("/app/stored.cjs", CJS, "exports.value = {}");
+    js("vi.resetModules(); globalThis.inner = require('./stored.cjs')");
+    JSMock__didBeginTestFile(ctx);
+    JSValue name = JS_NewString(ctx, "/app/stored.cjs");
+    lk_module_evict_with_importers(ctx, name);
+    JS_FreeValue(ctx, name);
+    js("globalThis.user = require('./stored.cjs')");
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    CHECK(holds("user !== inner && require('./stored.cjs') === user"));
+    end();
+}
+
 static void mocks_builtins(void)
 {
     begin();
@@ -1041,6 +1124,10 @@ RUN_TESTS(
     { "a hoisted factory may run too early", a_hoisted_factory_may_run_too_early },
     { "resets modules", resets_modules },
     { "a reset keeps what the preloads loaded for the next file", a_reset_keeps_what_the_preloads_loaded_for_the_next_file },
+    { "a reset takes what was built on the newer copy", a_reset_takes_what_was_built_on_the_newer_copy },
+    { "a reset gives require and import the same again", a_reset_gives_require_and_import_the_same_again },
+    { "what the preloads required is noted without running code", what_the_preloads_required_is_noted_without_running_code },
+    { "a reset of a preload does not count for the first file", a_reset_of_a_preload_does_not_count_for_the_first_file },
     { "mocks builtins", mocks_builtins },
     { "a factory gets the original of its own module", a_factory_gets_the_original_of_its_own_module },
     { "what a factory loads does not keep the original", what_a_factory_loads_does_not_keep_the_original },
