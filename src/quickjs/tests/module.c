@@ -874,6 +874,11 @@ bool lk_module_mock_keeps_default(JSContext *realm, JSValueConst key, JSValueCon
     return false;
 }
 
+bool lk_module_mock_is_registered(JSContext *realm, JSValueConst key)
+{
+    return false;
+}
+
 bool lk_module_mock_has_no_exports_yet(JSContext *realm, JSValueConst mock)
 {
     return false;

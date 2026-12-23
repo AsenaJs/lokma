@@ -1428,6 +1428,15 @@ JSValue lk_module_mock_answer(JSContext *ctx, JSValueConst value, bool is_import
     return result;
 }
 
+bool lk_module_mock_is_registered(JSContext *ctx, JSValueConst key)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    bool is_registered = module_mock_registered(ctx, key);
+    lk_scope_close(runtime, mark);
+    return is_registered;
+}
+
 bool lk_module_mock_has_no_exports_yet(JSContext *ctx, JSValueConst mock)
 {
     return !module_mock_of(module_mock_instance(ctx, mock))->has_settled;

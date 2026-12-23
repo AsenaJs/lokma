@@ -3418,8 +3418,28 @@ static bool module_is_in_unfinished_cycle(const JSModuleDef *definition)
 
 /// Whether a module cannot be linked before the factory that asks for it has ended: what it imports, directly or not,
 /// is the module that the factory mocks.
+/// Whether a load that no factory has asked for is fetching a file of the project that is not mocked: it may import the mock,
+/// which nobody can tell before it has arrived. As in the stock Bun a factory does not wait for it then.
+static bool module_is_fetched_for_others(JSContext *ctx, const ModuleEntry *entry)
+{
+    if (entry->status != MODULE_FETCHING || entry->definition)
+        return false;
+    bool is_for_others = false;
+    for (int i = 0; i < entry->waiting_count && !is_for_others; i++)
+        is_for_others = !JS_IsObject(entry->waiting[i]->context);
+    if (!is_for_others)
+        return false;
+    JSValue name = JS_AtomToString(ctx, entry->key);
+    LkStringView view;
+    is_for_others = lk_view(ctx, name, &view) && !lk_module_is_in_package(&view) && !lk_module_mock_is_registered(ctx, name);
+    JS_FreeValue(ctx, name);
+    return is_for_others;
+}
+
 static bool module_entry_waits_for_caller(JSContext *ctx, const ModuleEntry *entry, ModuleSeen *seen)
 {
+    if (module_is_fetched_for_others(ctx, entry))
+        return !module_is_original_of_a_mock(ctx, entry->key);
     if (!entry->definition || module_is_synthetic(entry->definition) || module_is_original_of_a_mock(ctx, entry->key)
         || (entry->definition->status == JS_MODULE_STATUS_EVALUATED && !module_is_in_unfinished_cycle(entry->definition))
         || !module_seen_add(ctx, seen, entry->definition))

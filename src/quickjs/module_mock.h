@@ -33,6 +33,9 @@ bool lk_module_mock_has_no_exports_yet(JSContext *ctx, JSValueConst mock);
 /// and the object has other exports: `require()` gets the object then, not its `default`.
 bool lk_module_mock_keeps_default(JSContext *ctx, JSValueConst key, JSValueConst object, JSValueConst value);
 
+/// Whether a mock stands for this key.
+bool lk_module_mock_is_registered(JSContext *ctx, JSValueConst key);
+
 /// The object that the exports of a mock are read from, `JS_UNDEFINED` if its factory has not settled. The caller owns it.
 JSValue lk_module_mock_exports(JSContext *ctx, JSValueConst mock);
 
