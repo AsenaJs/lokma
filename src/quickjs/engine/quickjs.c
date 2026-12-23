@@ -17572,6 +17572,8 @@ static no_inline int js_relational_slow(JSContext *ctx, JSValue *sp,
                 invalid_bigint_string:
                     JS_FreeValue(ctx, op1);
                     JS_FreeValue(ctx, op2);
+                    if (JS_IsException(op1) || JS_IsException(op2))
+                        goto exception;
                     res = false;
                     goto done;
                 }
@@ -17704,6 +17706,8 @@ static no_inline __exception int js_eq_slow(JSContext *ctx, JSValue *sp,
                 invalid_bigint_string:
                     JS_FreeValue(ctx, op1);
                     JS_FreeValue(ctx, op2);
+                    if (JS_IsException(op1) || JS_IsException(op2))
+                        goto exception;
                     res = false;
                     goto done;
                 }

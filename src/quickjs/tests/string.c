@@ -941,6 +941,14 @@ static void a_rope_of_digits_meets_a_bigint(void)
     CHECK(holds("!(word() < 1n) && !(word() > 1n) && !(word() <= 1n) && !(word() >= 1n) && !(1n < word()) && !(1n >= word()) && word() != 1n && !(1n == word())"));
 }
 
+/// The engine has a limit for the size of a BigInt. A text with more digits throws where it is compared.
+static void too_many_digits_for_a_bigint_can_be_caught(void)
+{
+    CHECK(holds("const nines = '9'.repeat(400000), one = (nines + '1').split('').join(''); [() => nines + '1', () => one].every(make =>"
+                " [() => make() < 1n, () => make() > 1n, () => make() <= 1n, () => make() >= 1n, () => 1n < make(), () => 1n > make(), () => make() == 1n, () => make() != 1n, () => 1n == make()].every(compare => {"
+                " try { compare() } catch (error) { return error instanceof RangeError } return false }))"));
+}
+
 RUN_TESTS(
     { "strings are made from bytes", strings_are_made_from_bytes },
     { "utf-8 is decoded as the standard says", utf8_is_decoded_as_the_standard_says },
@@ -969,4 +977,5 @@ RUN_TESTS(
     { "a text that gets too long can be caught", a_text_that_gets_too_long_can_be_caught },
     { "the realm of another context works", the_realm_of_another_context_works },
     { "a rope is equal to its text", a_rope_is_equal_to_its_text },
-    { "a rope of digits meets a BigInt", a_rope_of_digits_meets_a_bigint })
+    { "a rope of digits meets a BigInt", a_rope_of_digits_meets_a_bigint },
+    { "too many digits for a BigInt can be caught", too_many_digits_for_a_bigint_can_be_caught })
