@@ -1008,6 +1008,8 @@ JS_EXTERN JSValue JS_GetProxyHandler(JSContext *ctx, JSValueConst proxy);
 JS_EXTERN JSValue JS_NewProxy(JSContext *ctx, JSValueConst target,
                               JSValueConst handler);
 
+/// Sets the time that `Date` of this realm reads, in milliseconds since 1970 with their fraction. NaN gives the real time back.
+JS_EXTERN void JS_SetDateNow(JSContext *ctx, double epoch_ms);
 JS_EXTERN JSValue JS_NewDate(JSContext *ctx, double epoch_ms);
 JS_EXTERN bool JS_IsDate(JSValueConst v);
 
@@ -1313,6 +1315,14 @@ typedef void JSDynamicImportFunc(JSContext *ctx, const char *basename,
                                  const char *filename, JSValue token,
                                  JSValueConst attributes, void *opaque);
 
+/// Takes an `import()` over while the call runs. `function` is the code that asks, `basename` its file name or null, `specifier` a string and
+/// `attributes` an object or undefined. The host settles the promise with `resolving_funcs`, now or later. Everything is borrowed. Less than 0
+/// is an exception, which rejects the promise. A module cannot be loaded during the call, only in a job.
+typedef int JSImportCallFunc(JSContext *ctx, JSValueConst function,
+                             JSValueConst basename, JSValueConst specifier,
+                             JSValueConst attributes,
+                             JSValueConst *resolving_funcs, void *opaque);
+
 /* module loader with import attributes support */
 typedef JSModuleDef *JSModuleLoaderFunc2(JSContext *ctx,
                                          const char *module_name, void *opaque,
@@ -1344,6 +1354,15 @@ JS_EXTERN void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
 
 // pass promise=JS_EXCEPTION and exception=<something> if an exception
 // occurred during module loading; pass exception=JS_UNDEFINED otherwise
+/// Gives `import.meta` for the code of `function`, a new reference, or undefined for the object that the engine makes. It is asked at each
+/// `import.meta`, and once before the body of a module that contains one runs, after its dependencies. An exception then fails the module.
+typedef JSValue JSImportMetaFunc(JSContext *ctx, JSValueConst function,
+                                 void *opaque);
+JS_EXTERN void JS_SetImportMetaFunc(JSRuntime *rt, JSImportMetaFunc *func,
+                                    void *opaque);
+/// Goes before `JS_SetDynamicImportFunc`.
+JS_EXTERN void JS_SetImportCallFunc(JSRuntime *rt, JSImportCallFunc *func,
+                                    void *opaque);
 JS_EXTERN int JS_FinishDynamicImport(JSContext *ctx, JSValue token,
                                      JSValue promise, JSValue exception);
 

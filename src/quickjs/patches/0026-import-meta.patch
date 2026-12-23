@@ -1,0 +1,131 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -424,6 +424,8 @@
+     void *dynamic_import_opaque;
+     JSImportCallFunc *import_call;
+     void *import_call_opaque;
++    JSImportMetaFunc *import_meta;
++    void *import_meta_opaque;
+     /* timestamp for internal use in module evaluation */
+     int64_t module_async_evaluation_next_timestamp;
+ 
+@@ -1077,6 +1079,7 @@
+     JSValue func_obj; /* only used for JS modules */
+     JSModuleInitFunc *init_func; /* only used for C modules */
+     bool has_tla; /* true if func_obj contains await */
++    bool has_import_meta;
+     bool resolved;
+     bool func_created;
+     JSModuleStatus status : 8;
+@@ -28918,6 +28921,14 @@
+ }
+ 
+ /* allowed parse_flags: PF_POSTFIX_CALL */
++static void js_note_import_meta(JSFunctionDef *fd)
++{
++    while (fd->parent)
++        fd = fd->parent;
++    if (fd->module)
++        fd->module->has_import_meta = true;
++}
++
+ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+ {
+     FuncCallType call_type;
+@@ -29188,6 +29199,7 @@
+                 return js_parse_error(s, "import.meta is only valid inside modules.");
+             if (next_token(s))
+                 return -1;
++            js_note_import_meta(s->cur_func);
+             emit_op(s, OP_special_object);
+             emit_u8(s, OP_SPECIAL_OBJECT_IMPORT_META);
+         } else {
+@@ -32556,6 +32568,12 @@
+     rt->import_call_opaque = opaque;
+ }
+ 
++void JS_SetImportMetaFunc(JSRuntime *rt, JSImportMetaFunc *func, void *opaque)
++{
++    rt->import_meta = func;
++    rt->import_meta_opaque = opaque;
++}
++
+ void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
+                                 JSModuleNormalizeFunc2 *module_normalize)
+ {
+@@ -33793,8 +33811,17 @@
+ 
+ static JSValue js_import_meta(JSContext *ctx)
+ {
++    JSRuntime *rt = ctx->rt;
+     JSAtom filename;
+     JSModuleDef *m;
++    JSValue meta;
++
++    if (rt->import_meta) {
++        meta = rt->import_meta(ctx, rt->current_stack_frame->cur_func,
++                               rt->import_meta_opaque);
++        if (!JS_IsUndefined(meta))
++            return meta;
++    }
+ 
+     filename = JS_GetScriptOrModuleName(ctx, 0);
+     if (filename == JS_ATOM_NULL)
+@@ -34308,11 +34335,32 @@
+     return JS_UNDEFINED;
+ }
+ 
++static JSValue js_run_module_body(JSContext *ctx, JSModuleDef *m)
++{
++    JSRuntime *rt = ctx->rt;
++    JSValue meta;
++
++    if (rt->import_meta && m->has_import_meta) {
++        meta = rt->import_meta(ctx, m->func_obj, rt->import_meta_opaque);
++        if (JS_IsException(meta)) {
++            JSValue error, promise;
++            if (JS_IsUncatchableError(rt->current_exception))
++                return meta;
++            error = JS_GetException(ctx);
++            promise = JS_NewSettledPromise(ctx, true, error);
++            JS_FreeValue(ctx, error);
++            return promise;
++        }
++        JS_FreeValue(ctx, meta);
++    }
++    return js_async_function_call(ctx, m->func_obj, JS_UNDEFINED, 0, NULL, 0);
++}
++
+ static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
+ {
+     JSValue promise, m_obj;
+     JSValue resolve_funcs[2], ret_val;
+-    promise = js_async_function_call(ctx, m->func_obj, JS_UNDEFINED, 0, NULL, 0);
++    promise = js_run_module_body(ctx, m);
+     if (JS_IsException(promise))
+         return -1;
+     m_obj = JS_NewModuleValue(ctx, m);
+@@ -34339,7 +34387,7 @@
+         JSValue promise;
+         JSPromiseStateEnum state;
+ 
+-        promise = js_async_function_call(ctx, m->func_obj, JS_UNDEFINED, 0, NULL, 0);
++        promise = js_run_module_body(ctx, m);
+         if (JS_IsException(promise))
+             goto fail;
+         state = JS_PromiseState(ctx, promise);
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1352,6 +1352,12 @@
+ 
+ // pass promise=JS_EXCEPTION and exception=<something> if an exception
+ // occurred during module loading; pass exception=JS_UNDEFINED otherwise
++/// Gives `import.meta` for the code of `function`, a new reference, or undefined for the object that the engine makes. It is asked at each
++/// `import.meta`, and once before the body of a module that contains one runs, after its dependencies. An exception then fails the module.
++typedef JSValue JSImportMetaFunc(JSContext *ctx, JSValueConst function,
++                                 void *opaque);
++JS_EXTERN void JS_SetImportMetaFunc(JSRuntime *rt, JSImportMetaFunc *func,
++                                    void *opaque);
+ /// Goes before `JS_SetDynamicImportFunc`.
+ JS_EXTERN void JS_SetImportCallFunc(JSRuntime *rt, JSImportCallFunc *func,
+                                     void *opaque);

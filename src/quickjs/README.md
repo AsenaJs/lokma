@@ -202,11 +202,12 @@ The engine writes to an ordinary property without asking the class of the object
 - The contextified object refers to its context through a property under a private symbol, so both go together. A `WeakMap` would keep them: the engine's one holds its values strongly.
 - A script is compiled once. In another context it runs from the same bytecode, written and read again, because a function belongs to one realm.
 - Each function of a compiled source has one more constant, an object that no program sees: the callback for `import()`, who asks, and the source text for the arrow in the stack of an error. It lives exactly as long as code from that source. What `eval` and `new Function` compile inherits it.
-- `import()` runs in a job, so `importModuleDynamically` is called a microtask later than in Node. The promise of the import refers to the code that asks.
+- `import()` tells the host during the call which code asks (`JS_SetImportCallFunc`), and `importModuleDynamically` is called there. Files are loaded in a job (`module_import_job`).
+- `initializeImportMeta` is called right before the body of a module that contains `import.meta` runs (`JS_SetImportMetaFunc`). What it throws fails the module.
 - The engine does not tell the hook of a property whether it reads a name (`x`) or a property (`globalThis.x`). `node_vm_is_reading_name` looks at the instruction that runs, because only the name throws a ReferenceError.
-- A module of `vm.Module` is taken out of the list that the engine keeps for each realm, and belongs to an object. So it goes when its importers, its namespace and its code are gone. `import.meta` is found by the name of the module, which therefore ends with `\x01` and a number. `error_file_of` cuts that off.
+- A module of `vm.Module` is taken out of the list that the engine keeps for each realm, and belongs to an object. So it goes when its importers, its namespace and its code are gone. The name of the module ends with `\x01` and a number, so that no two have the same. `error_file_of` cuts that off.
 - A `timeout` and `breakOnSigint` replace the interrupt handler for the run and ask the one before. The engine asks after some thousand steps, never in the middle of a native wait.
-- The hooks for `import()`, `eval` and promises are set when `node:vm` is loaded.
+- The hooks for `import()`, `import.meta` and `eval` are set when `node:vm` is loaded.
 ## `ShadowRealm`
 
 `glue/language.c`. The realm of a `ShadowRealm` is a realm of Bun with all of its globals (`lk_realm_create_shadow`, `glue/vm.c`), or a context of `node:vm` when a context makes it, with the same rule for code from strings and no callback for `import()`. Making one while the program runs leaves the hooks of the engine as they are.
@@ -295,6 +296,11 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0022-regexp-legacy.patch` | `RegExp.$1` to `$9`, `lastMatch`, `lastParen`, `leftContext`, `rightContext`, `input` and `multiline`, per realm, as in Bun. A match keeps only the text, the pattern and where it began. The captures are found again when a property is read |
 | `0023-error-names.patch` | Errors name what they speak of, with the texts of Bun: `o.a is not a function. (In 'o.a()', 'o.a' is undefined)`. A program keeps one copy of its text for all its functions, and beside the line table a table of the ranges of the expressions that can fail. Both are left out with `JS_WRITE_OBJ_STRIP_SOURCE`, then names are read from the instructions: `o.a(...)`. A `JSFunctionBytecode` has `text` (counted) and `source` points into it. Tests: `messages.c` |
 | `0024-private-setter-in.patch` | `#x in object` finds a private accessor that has only a setter. Test: `messages.c` |
+| `0025-import-call.patch` | `JS_SetImportCallFunc`: the host hears of an `import()` during the call, with the code that asks and the specifier as a value. It got both one job later, the specifier as a C string that ends at `\0`. `module.import` is published during the call and `importModuleDynamically` is called there, as in Bun. An uncatchable error in the arguments leaves the call |
+| `0026-import-meta.patch` | `JS_SetImportMetaFunc`: the host gives `import.meta` for the code that reads it, and is asked before the body of a module that contains one runs. `vm.SourceTextModule` calls `initializeImportMeta` there, after the dependencies have run |
+| `0027-date-now.patch` | `JS_SetDateNow` sets the time of one realm, in milliseconds with their fraction, for `jest.setSystemTime()` |
+| `0028-link-again.patch` | A module that is linked again after a failure frees the bindings of the first try. Test: `engine.c` |
+| `0029-module-redeclaration.patch` | `let a; { var a }` is a `SyntaxError` in a module at every depth. Only the outermost block was checked. Test: `engine.c` |
 | `0017-error-texts.patch` | Errors of the engine say what they say in Bun: `Cannot convert a symbol to a string`, `Attempted to assign to readonly property.`, `Array.prototype.map callback must be a function`. Bun's tests and other programs compare them. Texts that quote the source came with `0023` |
 | `0018-module-completion.patch` | A module that is compiled with `JS_EVAL_FLAG_COMPLETION` keeps the value of its last statement, as a script does. `bun -p` prints it |
 | `0019-atomics-wait-async.patch` | `Atomics.waitAsync` asks the host (`JS_SetAtomicsWaitAsync`), and `Atomics.notify` can wake a waiter that is no blocked thread. `glue/atomics.c` does the rest |

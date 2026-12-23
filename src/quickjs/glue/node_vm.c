@@ -113,7 +113,7 @@ typedef struct NodeVmRuntime {
     NodeVmRun *innermost;
     JSInterruptHandler *enclosing_handler;
     void *enclosing_handler_opaque;
-    JSDynamicImportFunc *default_import;
+    JSImportCallFunc *default_import;
     void *default_import_opaque;
     JSDynamicCodeHooks default_hooks;
     void *default_hooks_opaque;
@@ -296,6 +296,7 @@ enum {
     NODE_VM_MODULE_ERROR,
     NODE_VM_MODULE_CACHED_DATA,
     NODE_VM_MODULE_INITIALIZE_META,
+    NODE_VM_MODULE_META,
     NODE_VM_MODULE_STEPS,
     NODE_VM_MODULE_ASYNC_CONTEXT,
     NODE_VM_MODULE_SLOTS,
@@ -305,7 +306,6 @@ typedef struct NodeVmModule {
     uint8_t status;
     bool is_synthetic;
     bool is_link_called;
-    bool uses_meta;
     bool is_visited;
     int line_offset;
     int column_offset;
@@ -313,7 +313,6 @@ typedef struct NodeVmModule {
 
 typedef struct NodeVmDefinition {
     JSModuleDef *definition;
-    bool has_meta;
 } NodeVmDefinition;
 
 /// The engine keeps the modules of a realm until the realm ends. Those of `vm.Module` belong to an object instead, which goes
@@ -324,20 +323,11 @@ static void node_vm_definition_free(JSRuntime *rt, JSModuleDef *definition)
     js_free_module_def(&shell, definition);
 }
 
-/// The place of its `import.meta` goes with the definition.
 static void node_vm_definition_finalizer(JSRuntime *rt, JSValueConst object)
 {
     NodeVmDefinition *owner = JS_GetOpaque(object, JS_GetClassID(object));
     if (!owner)
         return;
-    struct list_head *el;
-    if (owner->has_meta) {
-        list_for_each(el, &rt->context_list) {
-            JSModuleDef *place = js_find_loaded_module_by_name(list_entry(el, JSContext, link), owner->definition->module_name);
-            if (place)
-                node_vm_definition_free(rt, place);
-        }
-    }
     node_vm_definition_free(rt, owner->definition);
     js_free_rt(rt, owner);
 }
@@ -935,9 +925,9 @@ static bool node_vm_put_sandbox_first(JSContext *ctx, JSValueConst sandbox)
 }
 
 static JSValue node_vm_eval(JSContext *ctx, JSValueConst this_value, const char *input, size_t length, const char *filename, int line, int flags, int scope);
-static void node_vm_dynamic_import(JSContext *ctx, const char *referrer, const char *specifier, JSValue token, JSValueConst attributes, void *opaque);
+static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSValueConst *resolving_functions, void *opaque);
+static JSValue node_vm_import_meta(JSContext *ctx, JSValueConst function, void *opaque);
 static int node_vm_ensure_can_compile(JSContext *ctx, const JSCompileInfo *info, void *opaque);
-static void node_vm_on_promise(JSContext *ctx, JSPromiseHookType type, JSValueConst promise, JSValueConst parent, void *opaque);
 
 /// Stands in front of the module loader for `import()` and `eval`. Nothing of this costs a program that never uses `node:vm`.
 /// A new realm of Bun puts the hooks of the loader back, so this looks each time.
@@ -945,11 +935,12 @@ static void node_vm_hook(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
     NodeVmRuntime *state = node_vm_runtime(rt);
-    if (rt->dynamic_import != node_vm_dynamic_import) {
-        state->default_import = rt->dynamic_import;
-        state->default_import_opaque = rt->dynamic_import_opaque;
-        JS_SetDynamicImportFunc(rt, node_vm_dynamic_import, state);
+    if (rt->import_call != node_vm_import_call) {
+        state->default_import = rt->import_call;
+        state->default_import_opaque = rt->import_call_opaque;
+        JS_SetImportCallFunc(rt, node_vm_import_call, state);
     }
+    JS_SetImportMetaFunc(rt, node_vm_import_meta, NULL);
     if (rt->dynamic_code_hooks.ensure_can_compile != node_vm_ensure_can_compile) {
         state->default_hooks = rt->dynamic_code_hooks;
         state->default_hooks_opaque = rt->dynamic_code_hooks_opaque;
@@ -957,8 +948,6 @@ static void node_vm_hook(JSContext *ctx)
         hooks.ensure_can_compile = node_vm_ensure_can_compile;
         JS_SetDynamicCodeHooks(rt, &hooks, state->default_hooks_opaque);
     }
-    if (!rt->promise_hook)
-        JS_SetPromiseHook(rt, node_vm_on_promise, state);
     if (ctx->eval_internal == __JS_EvalInternal)
         ctx->eval_internal = node_vm_eval;
 }
@@ -1183,22 +1172,6 @@ static int node_vm_ensure_can_compile(JSContext *ctx, const JSCompileInfo *info,
     return state->default_hooks.ensure_can_compile ? state->default_hooks.ensure_can_compile(ctx, info, state->default_hooks_opaque) : 0;
 }
 
-/// `import()` runs in a job that knows only the name of the file. So the promise that the engine makes for it refers to the
-/// code that asks, which can be gone by then.
-static void node_vm_on_promise(JSContext *ctx, JSPromiseHookType type, JSValueConst promise, JSValueConst parent, void *opaque)
-{
-    if (type != JS_PROMISE_HOOK_INIT)
-        return;
-    JSStackFrame *frame = ctx->rt->current_stack_frame;
-    JSFunctionBytecode *function = frame ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
-    if (!function || !frame->cur_pc || frame->cur_pc <= function->byte_code_buf || frame->cur_pc[-1] != OP_import)
-        return;
-    NodeVmRuntime *state = node_vm_runtime(ctx->rt);
-    LkInstance *code = node_vm_code_of(ctx->rt, function);
-    if (code)
-        node_vm_attach(ctx, promise, node_vm_mark(ctx, &state->import_mark, "vmCode"), lk_instance_wrapper(code));
-}
-
 enum {
     NODE_VM_REJECT_OTHERS,
     NODE_VM_USE_OTHERS,
@@ -1280,39 +1253,12 @@ static JSValue node_vm_import_settled(JSContext *ctx, JSValueConst this_value, i
     return JS_HasException(ctx) ? JS_EXCEPTION : JS_UNDEFINED;
 }
 
-/// Whether `prototype` still has the `then` that the engine gave it. The engine makes it when it is first read.
-static bool node_vm_has_original_then(JSObject *prototype)
-{
-    JSProperty *property;
-    JSShapeProperty *shape = find_own_property(&property, prototype, JS_ATOM_then);
-    if (!shape)
-        return false;
-    if ((shape->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT)
-        return true;
-    if ((shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || !JS_IsObject(property->u.value))
-        return false;
-    JSObject *then = JS_VALUE_GET_OBJ(property->u.value);
-    return then->class_id == JS_CLASS_C_FUNCTION && then->u.cfunc.c_function.generic == js_promise_then;
-}
-
-/// Whether nothing of the program runs when the engine reacts to this promise.
-static bool node_vm_is_plain_promise(JSContext *ctx, JSValueConst value)
-{
-    if (!JS_IsPromise(value))
-        return false;
-    JSObject *promise = JS_VALUE_GET_OBJ(value);
-    JSProperty *property;
-    JSObject *prototype = promise->shape->proto;
-    bool is_plain = prototype == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE])
-        || prototype == JS_VALUE_GET_OBJ(lk_realm_default(ctx)->class_proto[JS_CLASS_PROMISE]);
-    return is_plain && !find_own_property(&property, promise, JS_ATOM_then) && node_vm_has_original_then(prototype);
-}
-
+/// Settles the promise of `import()` with what the callback gave. The `then` of a promise is not asked, as in Bun.
 static JSValue node_vm_wait_for_import(JSContext *ctx, JSValue result, int others, JSValueConst resolve, JSValueConst reject)
 {
     if (JS_IsException(result))
         return result;
-    if (!node_vm_is_plain_promise(ctx, result)) {
+    if (!JS_IsPromise(result)) {
         JSValue functions[2];
         JSValue promise = JS_NewPromiseCapability(ctx, functions);
         if (!JS_IsException(promise)) {
@@ -1343,32 +1289,24 @@ static bool node_vm_is_default_loader(JSContext *ctx, JSValueConst value)
     return JS_IsSymbol(value) && lk_peek(value) == lk_peek(node_vm_realm(lk_realm_default(ctx))->use_default_loader);
 }
 
-static void node_vm_dynamic_import(JSContext *ctx, const char *referrer, const char *specifier, JSValue token, JSValueConst attributes, void *opaque)
+/// Asks the callback of the code that runs `import()` during the call, as Bun does.
+static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSValueConst *resolving_functions, void *opaque)
 {
     NodeVmRuntime *state = opaque;
     LkRuntime *runtime = lk_runtime(ctx);
-    JSValue resolve = JS_GetProperty(ctx, token, JS_ATOM_resolve);
-    JSValue reject = JS_GetProperty(ctx, token, JS_ATOM_reject);
-    JSPromiseFunctionData *of_promise = JS_GetOpaque(resolve, JS_CLASS_PROMISE_RESOLVE_FUNCTION);
-    JSValueConst holder = of_promise ? node_vm_attached(of_promise->promise, state->import_mark) : JS_UNDEFINED;
-    LkInstance *code = JS_IsObject(holder) ? lk_instance_of(holder, state->code_class) : NULL;
+    LkInstance *code = node_vm_code_of(ctx->rt, JS_GetFunctionBytecode(function));
     NodeVmRealm *realm = node_vm_realm(ctx);
     JSValueConst callback = code ? code->slots[NODE_VM_CODE_CALLBACK] : realm->importer;
     bool is_default = code ? node_vm_is_default_loader(ctx, callback) : !realm->is_context;
-    if (is_default && state->default_import) {
-        JS_FreeValue(ctx, resolve);
-        JS_FreeValue(ctx, reject);
-        state->default_import(lk_realm_default(ctx), referrer, specifier, token, attributes, state->default_import_opaque);
-        return;
-    }
-    JS_FreeValue(ctx, token);
+    if (is_default && state->default_import)
+        return state->default_import(lk_realm_default(ctx), function, referrer, specifier, attributes, resolving_functions, state->default_import_opaque);
     size_t mark = lk_scope_open(runtime);
     JSValue outcome;
     if (!JS_IsFunction(ctx, callback)) {
         outcome = JS_Throw(ctx, lk_error_with_code(ctx, "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING", NODE_VM_NO_IMPORT_CALLBACK));
     } else {
         JSValue arguments[] = {
-            JS_NewString(ctx, specifier),
+            js_dup(specifier),
             js_dup(code ? code->slots[NODE_VM_CODE_OWNER] : realm->context_object),
             JS_IsObject(attributes) ? js_dup(attributes) : JS_NewObjectProto(ctx, JS_NULL),
             JS_NewString(ctx, "evaluation"),
@@ -1379,13 +1317,10 @@ static void node_vm_dynamic_import(JSContext *ctx, const char *referrer, const c
         int others = JS_IsPromise(result) ? NODE_VM_USE_OTHERS : NODE_VM_PREFER_NAMESPACE;
         if (code && node_vm_is_module(ctx, code->slots[NODE_VM_CODE_OWNER]))
             others = NODE_VM_REJECT_OTHERS;
-        outcome = node_vm_wait_for_import(ctx, result, others, resolve, reject);
+        outcome = node_vm_wait_for_import(ctx, result, others, resolving_functions[0], resolving_functions[1]);
     }
-    if (JS_IsException(outcome))
-        node_vm_settle(ctx, resolve, reject, outcome);
-    JS_FreeValue(ctx, resolve);
-    JS_FreeValue(ctx, reject);
     lk_scope_close(runtime, mark);
+    return JS_IsException(outcome) ? -1 : 0;
 }
 
 /// One SIGINT stops the innermost run that listens, on whatever thread it is.
@@ -2743,7 +2678,7 @@ static uint32_t node_vm_list_length(JSValueConst list)
     return JS_IsObject(list) ? JS_VALUE_GET_OBJ(list)->u.array.count : 0;
 }
 
-/// The name of a module in the engine: unique, because `import.meta` is found by it. What follows `\x01` is not shown.
+/// The name of a module in the engine: unique. What follows `\x01` is not shown.
 static JSAtom node_vm_module_name(JSContext *ctx, JSValueConst identifier, LkStringView url)
 {
     char mark[24];
@@ -2800,19 +2735,6 @@ static JSModuleDef *node_vm_parse_module(JSContext *ctx, const char *input, size
     return NULL;
 }
 
-/// Whether a module or a function in it reads `import.meta`.
-static bool node_vm_reads_meta(const JSFunctionBytecode *function)
-{
-    const uint8_t *code = function->byte_code_buf;
-    for (int at = 0; at < function->byte_code_len; at += short_opcode_info(code[at]).size)
-        if (code[at] == OP_special_object && code[at + 1] == OP_SPECIAL_OBJECT_IMPORT_META)
-            return true;
-    for (int i = 0; i < function->cpool_count; i++)
-        if (JS_VALUE_GET_TAG(function->cpool[i]) == JS_TAG_FUNCTION_BYTECODE && node_vm_reads_meta(JS_VALUE_GET_PTR(function->cpool[i])))
-            return true;
-    return false;
-}
-
 /// Makes a new definition from the text of a module. A link that failed leaves the old one half filled.
 static bool node_vm_module_compile(JSContext *ctx, LkInstance *instance)
 {
@@ -2838,7 +2760,6 @@ static bool node_vm_module_compile(JSContext *ctx, LkInstance *instance)
         if (definition) {
             JSFunctionBytecode *function = JS_VALUE_GET_PTR(definition->func_obj);
             node_vm_adopt(realm, function, holder);
-            module->uses_meta = node_vm_reads_meta(function);
             owner = node_vm_own_definition(realm, definition);
         }
     }
@@ -2848,6 +2769,7 @@ static bool node_vm_module_compile(JSContext *ctx, LkInstance *instance)
     if (JS_IsException(owner))
         return false;
     node_vm_module_put(ctx, instance, NODE_VM_MODULE_DEFINITION, owner);
+    node_vm_module_put(ctx, instance, NODE_VM_MODULE_META, JS_UNDEFINED);
     return true;
 }
 
@@ -2858,31 +2780,32 @@ static JSFunctionBytecode *node_vm_module_bytecode(const JSModuleDef *definition
     return JS_GetFunctionBytecode(definition->func_obj);
 }
 
-/// Fills in `import.meta` before the module runs. The engine looks for it by the name of the module in the list of the realm,
-/// so there is a module of that name there that has nothing else.
-static bool node_vm_initialize_meta(JSContext *ctx, LkInstance *instance)
+/// The `import.meta` of a `vm.Module`, for the code of one. It is made when the engine first asks: before the body of the module runs and
+/// after its dependencies have run.
+static JSValue node_vm_import_meta(JSContext *ctx, JSValueConst function, void *opaque)
 {
-    NodeVmModule *module = node_vm_module(instance);
-    if (module->is_synthetic || !module->uses_meta)
-        return true;
+    LkInstance *code = node_vm_code_of(ctx->rt, JS_GetFunctionBytecode(function));
+    LkInstance *instance = code && JS_IsObject(code->slots[NODE_VM_CODE_MODULE]) ? node_vm_module_of(ctx->rt, code->slots[NODE_VM_CODE_MODULE]) : NULL;
+    if (!instance)
+        return JS_UNDEFINED;
+    if (JS_IsObject(instance->slots[NODE_VM_MODULE_META]))
+        return js_dup(instance->slots[NODE_VM_MODULE_META]);
     JSContext *realm = node_vm_module_realm(ctx, instance);
-    NodeVmDefinition *owner = node_vm_definition_owner(instance);
-    JSModuleDef *place = owner->has_meta ? NULL : js_new_module_def(realm, JS_DupAtom(realm, owner->definition->module_name));
-    if (!place)
-        return owner->has_meta;
-    place->resolved = true;
-    owner->has_meta = true;
-    JSValueConst initialize = instance->slots[NODE_VM_MODULE_INITIALIZE_META];
-    if (!JS_IsFunction(ctx, initialize))
-        return true;
-    JSValue meta = JS_GetImportMeta(realm, place);
+    JSValue meta = JS_NewObjectProto(realm, JS_NULL);
     if (JS_IsException(meta))
-        return false;
-    JSValueConst arguments[] = { meta, instance->slots[NODE_VM_MODULE_WRAPPER] };
-    JSValue result = JS_Call(realm, initialize, JS_UNDEFINED, countof(arguments), arguments);
-    JS_FreeValue(ctx, meta);
-    JS_FreeValue(ctx, result);
-    return !JS_IsException(result);
+        return meta;
+    node_vm_module_put(ctx, instance, NODE_VM_MODULE_META, js_dup(meta));
+    JSValueConst initialize = instance->slots[NODE_VM_MODULE_INITIALIZE_META];
+    if (JS_IsFunction(ctx, initialize)) {
+        JSValueConst arguments[] = { meta, instance->slots[NODE_VM_MODULE_WRAPPER] };
+        JSValue result = JS_Call(realm, initialize, JS_UNDEFINED, countof(arguments), arguments);
+        if (JS_IsException(result)) {
+            JS_FreeValue(ctx, meta);
+            return result;
+        }
+        JS_FreeValue(ctx, result);
+    }
+    return meta;
 }
 
 static bool node_vm_graph_add(NodeVmGraph *graph, LkInstance *instance)
@@ -3102,15 +3025,10 @@ static LkValue node_vm_module_fail(JSContext *ctx, LkInstance *instance)
     return LK_EMPTY;
 }
 
-/// Gives the modules that are about to run their `import.meta`, dependencies first. What an initializer throws, now or in an
-/// earlier evaluation, fails each module on the way to it.
+/// Marks the modules that are about to run.
 static bool node_vm_prepare(JSContext *ctx, LkInstance *instance)
 {
     NodeVmModule *module = node_vm_module(instance);
-    if (module->status == NODE_VM_ERRORED && node_vm_definition(instance)->status == JS_MODULE_STATUS_LINKED) {
-        JS_Throw(ctx, js_dup(instance->slots[NODE_VM_MODULE_ERROR]));
-        return false;
-    }
     if (module->status != NODE_VM_LINKED)
         return true;
     if (js_check_stack_overflow(ctx->rt, 0)) {
@@ -3123,9 +3041,6 @@ static bool node_vm_prepare(JSContext *ctx, LkInstance *instance)
     bool is_ready = true;
     for (uint32_t i = 0; is_ready && i < length; i++)
         is_ready = node_vm_prepare(ctx, node_vm_module_of(ctx->rt, JS_VALUE_GET_OBJ(list)->u.array.u.values[i]));
-    is_ready = is_ready && node_vm_initialize_meta(ctx, instance);
-    if (!is_ready)
-        node_vm_module_fail(ctx, instance);
     return is_ready;
 }
 

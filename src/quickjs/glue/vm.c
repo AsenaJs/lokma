@@ -2223,8 +2223,10 @@ typedef struct VmHooks {
     JSModuleLoaderFunc *loader;
     JSModuleCheckSupportedImportAttributes *check_attributes;
     void *loader_opaque;
-    JSDynamicImportFunc *dynamic_import;
-    void *dynamic_import_opaque;
+    JSImportCallFunc *import_call;
+    void *import_call_opaque;
+    JSImportMetaFunc *import_meta;
+    void *import_meta_opaque;
     JSDynamicCodeHooks dynamic_code;
     void *dynamic_code_opaque;
     JSInterruptHandler *interrupt;
@@ -2240,8 +2242,10 @@ static VmHooks vm_hooks_save(const JSRuntime *rt)
         .loader = rt->u.module_loader_func,
         .check_attributes = rt->module_check_attrs,
         .loader_opaque = rt->module_loader_opaque,
-        .dynamic_import = rt->dynamic_import,
-        .dynamic_import_opaque = rt->dynamic_import_opaque,
+        .import_call = rt->import_call,
+        .import_call_opaque = rt->import_call_opaque,
+        .import_meta = rt->import_meta,
+        .import_meta_opaque = rt->import_meta_opaque,
         .dynamic_code = rt->dynamic_code_hooks,
         .dynamic_code_opaque = rt->dynamic_code_hooks_opaque,
         .interrupt = rt->interrupt_handler,
@@ -2257,8 +2261,8 @@ static void vm_hooks_restore(JSRuntime *rt, const VmHooks *hooks)
     rt->u.module_loader_func = hooks->loader;
     rt->module_check_attrs = hooks->check_attributes;
     rt->module_loader_opaque = hooks->loader_opaque;
-    rt->dynamic_import = hooks->dynamic_import;
-    rt->dynamic_import_opaque = hooks->dynamic_import_opaque;
+    JS_SetImportCallFunc(rt, hooks->import_call, hooks->import_call_opaque);
+    JS_SetImportMetaFunc(rt, hooks->import_meta, hooks->import_meta_opaque);
     rt->dynamic_code_hooks = hooks->dynamic_code;
     rt->dynamic_code_hooks_opaque = hooks->dynamic_code_opaque;
     JS_SetInterruptHandler(rt, hooks->interrupt, hooks->interrupt_opaque);

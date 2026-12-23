@@ -1,0 +1,45 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -33526,6 +33526,15 @@
+ 
+ /* Prepare a module to be executed by resolving all the imported
+    variables. */
++static void js_replace_var_ref(JSContext *ctx, JSVarRef **slot, JSVarRef *var_ref)
++{
++    JSVarRef *old = *slot;
++
++    *slot = var_ref;
++    if (old)
++        free_var_ref(ctx->rt, old);
++}
++
+ static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
+                                    JSModuleDef **pstack_top, int index)
+ {
+@@ -33667,7 +33676,7 @@
+                         goto fail;
+                     }
+                     set_value(ctx, &var_ref->value, val);
+-                    var_refs[mi->var_idx] = var_ref;
++                    js_replace_var_ref(ctx, &var_refs[mi->var_idx], var_ref);
+ 
+                     module_trace(ctx, "namespace from\n");
+ 
+@@ -33684,7 +33693,7 @@
+                         goto fail;
+                     }
+                     JS_REF_COUNT_INC(var_ref);
+-                    var_refs[mi->var_idx] = var_ref;
++                    js_replace_var_ref(ctx, &var_refs[mi->var_idx], var_ref);
+ 
+                     module_trace(ctx, "local export (var_ref=%p)\n", (void *)var_ref);
+                 }
+@@ -33699,7 +33708,7 @@
+             if (me->export_type == JS_EXPORT_TYPE_LOCAL) {
+                 var_ref = var_refs[me->u.local.var_idx];
+                 JS_REF_COUNT_INC(var_ref);
+-                me->u.local.var_ref = var_ref;
++                js_replace_var_ref(ctx, &me->u.local.var_ref, var_ref);
+             }
+         }
+ 

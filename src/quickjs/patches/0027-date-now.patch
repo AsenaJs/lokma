@@ -1,0 +1,60 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -634,6 +634,8 @@
+                              const char *input, size_t input_len,
+                              const char *filename, int line, int flags, int scope_idx);
+     void *user_opaque;
++    double date_now;
++    bool has_date_now;
+ };
+ 
+ typedef union JSFloat64Union {
+@@ -60759,10 +60761,18 @@
+ }
+ 
+ // Returns the current time in milliseconds since the Unix epoch.
+-static int64_t date_now(JSContext *ctx) {
++static double date_now(JSContext *ctx) {
++    if (ctx->has_date_now)
++        return ctx->date_now;
+     return floor_div_int64(js_realtime_ns(ctx->rt), 1000000);
+ }
+ 
++void JS_SetDateNow(JSContext *ctx, double epoch_ms)
++{
++    ctx->has_date_now = !isnan(epoch_ms);
++    ctx->date_now = epoch_ms;
++}
++
+ static JSValue js_date_constructor(JSContext *ctx, JSValueConst new_target,
+                                    int argc, JSValueConst *argv)
+ {
+@@ -60777,7 +60787,7 @@
+     }
+     n = argc;
+     if (n == 0) {
+-        val = date_now(ctx);
++        val = time_clip(date_now(ctx));
+     } else if (n == 1) {
+         JSValue v, dv;
+         if (JS_VALUE_GET_TAG(argv[0]) == JS_TAG_OBJECT) {
+@@ -61324,7 +61334,7 @@
+                            int argc, JSValueConst *argv)
+ {
+     // now()
+-    return js_int64(date_now(ctx));
++    return js_number(date_now(ctx));
+ }
+ 
+ static JSValue js_date_Symbol_toPrimitive(JSContext *ctx, JSValueConst this_val,
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1008,6 +1008,8 @@
+ JS_EXTERN JSValue JS_NewProxy(JSContext *ctx, JSValueConst target,
+                               JSValueConst handler);
+ 
++/// Sets the time that `Date` of this realm reads, in milliseconds since 1970 with their fraction. NaN gives the real time back.
++JS_EXTERN void JS_SetDateNow(JSContext *ctx, double epoch_ms);
+ JS_EXTERN JSValue JS_NewDate(JSContext *ctx, double epoch_ms);
+ JS_EXTERN bool JS_IsDate(JSValueConst v);
+ 
