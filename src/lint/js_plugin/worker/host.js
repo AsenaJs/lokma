@@ -1885,6 +1885,11 @@
 
   const toText = value => (typeof value === "symbol" ? StringOf(value) : `${value}`);
 
+  function requireObject(value) {
+    if (value !== null && (typeof value === "object" || typeof value === "function")) return;
+    throw new TypeError(`${typeof value === "string" ? JSON.stringify(value) : StringOf(value)} is not an Object.`);
+  }
+
   function interpolate(message, data) {
     if (!data) return message;
     let text;
@@ -1907,6 +1912,7 @@
         continue;
       }
       const term = text.slice(open + 2, close).trim();
+      requireObject(data);
       if (term in data) {
         const replacement = `${data[term]}`;
         result += text.slice(copied, open) + replacement;
@@ -1980,9 +1986,7 @@
     fixer ??= new RuleFixer({});
     const fix = Reflect.apply(make, owner, [fixer]);
     if (!fix) return null;
-    if (typeof fix !== "object" && typeof fix !== "function") {
-      Symbol.iterator in fix;
-    }
+    requireObject(fix);
     if (Symbol.iterator in fix) return mergeFixes(fix);
     return cloneFix(fix, readEdit(fix, 0));
   }
