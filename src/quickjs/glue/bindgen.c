@@ -1575,6 +1575,30 @@ bool bindgen_is_instance(LkValue v, const BindgenClass *type)
     return false;
 }
 
+/// `$newCppFunction`: `(instance, name)` gives the method or the getter `name` of the class of `instance` as a new
+/// function of the class table, whatever the program has made of the prototype.
+LkValue jsBindgenClassMember(JSContext *ctx, LkCallFrame *frame)
+{
+    const BindgenClass *type = frame->argc == 2 ? bindgen_class_of(frame->argv[0]) : NULL;
+    if (!type)
+        return JS_ThrowTypeError(ctx, "not an instance and a name"), LK_EMPTY;
+    const char *name = JS_ToCString(ctx, lk_decode(frame->argv[1]));
+    if (!name)
+        return LK_EMPTY;
+    JSValue member = JS_UNDEFINED;
+    for (uint16_t i = 0; i < type->prototype_count; i++) {
+        const BindgenProperty *property = &type->prototype_properties[i];
+        if (property->key != BINDGEN_KEY_STRING || strcmp(property->name, name))
+            continue;
+        member = lk_new_host_function(ctx, property->name, property->length, property->function, false);
+        break;
+    }
+    JS_FreeCString(ctx, name);
+    if (JS_IsUndefined(member))
+        return JS_ThrowTypeError(ctx, "the class has no such member"), LK_EMPTY;
+    return JS_IsException(member) ? LK_EMPTY : lk_own(ctx, member);
+}
+
 static BindgenCell *bindgen_cell_of(LkInstance *instance)
 {
     return (BindgenCell *)(void *)&instance->wrapper;

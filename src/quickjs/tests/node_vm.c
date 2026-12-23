@@ -146,7 +146,7 @@ void Bun__ensureSignalHandler(void)
 {
 }
 
-static int test_import(JSContext *context, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSValueConst *resolving_functions, void *opaque)
+static int test_import(JSContext *context, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSImportPhase phase, JSValueConst *resolving_functions, void *opaque)
 {
     JSValue text = JS_NewString(context, "default loader");
     CHECK(context == ctx);
@@ -658,6 +658,25 @@ static void synthetic_modules(void)
     IS("var over = linked(source('import \"t\"'), t); failure(() => over.native.evaluate()) + over.status", "9errored");
 }
 
+static void import_phases(void)
+{
+    js("var phases = [], ends = [], here = linked(source('export const a = 1', { identifier: 'here' })); here.native.evaluate()");
+    js("for (const form of ['', '.defer', '.source']) for (const give of [here, here.namespace, 5]) runInThisContext(`import${form}('x')`, { importModuleDynamically(name, owner, attributes, phase) { phases.push(phase); return give } }).then(v => ends.push(typeof v === 'object' ? v.a : v), e => ends.push(e.code))");
+    jobs();
+    IS("[...new Set(phases)].join()", "evaluation,defer,source");
+    IS("ends.join()", "1,1,5,1,1,5,ERR_SOURCE_PHASE_NOT_DEFINED,ERR_VM_MODULE_NOT_MODULE,ERR_VM_MODULE_NOT_MODULE");
+    js("var log = [], put = linked(source('log.push(\"dep\"); export const a = 1')), late = source('import defer * as ns from \"x\"; log.push(\"main\", ns[Symbol.toStringTag], ns.a); export { ns }')");
+    IS("late.native.getModuleRequests()[0].phase", "defer");
+    js("linked(late, put); late.native.evaluate()");
+    IS("log.join() + put.status", "dep,main,Deferred Module,1evaluated");
+    js("var kept = late.namespace.ns; put = late = undefined");
+    jobs();
+    collect();
+    IS("kept.a", "1");
+    js("var target = source('1', { identifier: 'target' }), wants = source('import source m from \"x\"'), refused = failure(() => linked(wants, target))");
+    IS("refused.name + refused.code + refused.message + wants.status", "SyntaxErrorERR_SOURCE_PHASE_NOT_DEFINEDSource phase import object is not defined for module 'target'unlinked");
+}
+
 static void waiting_modules(void)
 {
     js("var release; var gate = new Promise(resolve => release = resolve); var tla = linked(source('export var v = await gate')); var after = linked(source('import { v } from \"tla\"; export var w = v + 1'), tla); var done = []");
@@ -722,4 +741,4 @@ RUN_TESTS({ "setup", setup }, { "names", names }, { "inherited", inherited }, { 
     { "shadow realms of contexts", shadow_realms_of_contexts },
     { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "own queue", own_queue },
     { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },
-    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "garbage", garbage })
+    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "garbage", garbage })

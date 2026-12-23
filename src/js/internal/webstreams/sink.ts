@@ -216,6 +216,10 @@ class SinkPump implements ReadRequest {
   #waitsForSink = false;
   /** The codec behind the stream writes to the sink itself. The pump still writes what was in the queue. */
   #codec: Codec | undefined = undefined;
+  declare readonly awaited: undefined;
+  static {
+    defineMember(this.prototype, "awaited", undefined);
+  }
 
   constructor(stream: Readable, reader: DefaultReader, sink: NativeSink, result: Promise<unknown>) {
     this.#stream = stream;

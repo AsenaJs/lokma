@@ -9,8 +9,11 @@ import type { LazySource, ReadableController, ReadRequest } from "./readable";
 export interface ChunkBinding {
   /** One ArrayBuffer out of strings, buffers and views. A string counts as UTF-8. */
   concatenate(chunks: unknown[]): ArrayBuffer;
-  /** The text of all chunks without a byte order mark at the start. */
-  textOf(chunks: unknown[]): string;
+  /**
+   * The text of all chunks without a byte order mark at the start. `keepsEmpty`: every buffer had bytes when it was
+   * written, so one without them was detached and keeps the strings around it apart.
+   */
+  textOf(chunks: unknown[], keepsEmpty?: boolean): string;
   /** How long `string` is in UTF-8. */
   utf8LengthOf(string: string): number;
   /** Writes `chunk`, a string, a buffer or a view, into `buffer`. There has to be room for it. */
@@ -47,7 +50,6 @@ const {
 } = require("internal/webstreams/readable") as typeof import("./readable").default;
 
 const { react } = streams;
-const { bind } = Function.prototype;
 const { transferToFixedLength } = ArrayBuffer.prototype;
 const { create } = Object;
 const { min, max, floor } = Math;
@@ -252,7 +254,7 @@ class TextSink extends CollectingSink {
 
   protected resultOf(chunks: unknown[]): string {
     native.checkTextLength(this.#length);
-    return native.textOf(chunks);
+    return native.textOf(chunks, true);
   }
 }
 
@@ -308,6 +310,7 @@ class DirectController implements ReadableController {
     this.sink = sink;
     this.facade = bindMethods(controllerMethods, this);
     stream.controller = this;
+    stream.answersFirstReadLast = true;
   }
 
   /** The source has ended the stream, or will have once `pull()` returns. Its calls do nothing any more. */
@@ -582,7 +585,9 @@ function bindMethods<T>(methods: Record<string, Function>, self: T): object {
   for (const name in methods) {
     const method = methods[name]!;
     object[name] =
-      name === "end" ? bind.$call(method, undefined, self, undefined) : bind.$call(method, undefined, self);
+      name === "end"
+        ? streams.bind.$call(method, undefined, self, undefined)
+        : streams.bind.$call(method, undefined, self);
   }
   return object;
 }

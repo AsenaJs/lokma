@@ -2,6 +2,7 @@
 #include "../module.h"
 
 void Bun__reportUnhandledError(JSContext *ctx, LkValue error);
+LkValue JSGlobalObject__tryTakeException(JSContext *ctx);
 void Bun__handleRejectedPromise(JSContext *ctx, LkValue promise, LkValue rejection_owner);
 void Bun__handleHandledPromise(JSContext *ctx, LkValue promise);
 void Bun__NativePromiseContext__destroy(void *native, uint8_t tag);
@@ -1022,7 +1023,7 @@ static bool promise_run_job(LkRuntime *runtime, PromiseState *state)
     int result = JS_ExecutePendingJob(runtime->rt, &ran);
     state->derived_by_job = outer_derived;
     if (result < 0 && !JSC__JSGlobalObject__hasPendingTerminationException(ctx))
-        promise_report_of_job(ctx, state, JS_GetException(ctx), of_job);
+        promise_report_of_job(ctx, state, js_dup(lk_decode(JSGlobalObject__tryTakeException(ctx))), of_job);
     if (!JS_IsUninitialized(state->escaped)) {
         JSValue escaped = state->escaped;
         state->escaped = JS_UNINITIALIZED;

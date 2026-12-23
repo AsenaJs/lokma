@@ -445,7 +445,9 @@ static void module_graph_entered(JSContext *ctx, LkValue async_context)
 
 static bool module_graph_handle_uncaught(JSContext *ctx, LkValue error)
 {
-    return module_graph_deliver(ctx, module_graph_current(ctx, NULL), error, "uncaughtException");
+    LkValue thrown_in = lk_exception_async_context(error);
+    JSValueConst graph = thrown_in == LK_EMPTY ? module_graph_current(ctx, NULL) : module_graph_of_frame(ctx, lk_decode(thrown_in), NULL);
+    return module_graph_deliver(ctx, graph, error, "uncaughtException");
 }
 
 static bool module_graph_handle_rejection(JSContext *ctx, LkValue reason, LkValue owner)
