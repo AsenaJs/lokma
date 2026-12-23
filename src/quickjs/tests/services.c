@@ -140,7 +140,7 @@ static void reads_dates(void)
     CHECK(parsed("+275760-09-13T03:00:00") == 8.64e15);
     CHECK(isnan(parsed("+275760-09-13T03:00:01")));
     CHECK(local_ms(275760, 9, 13, 3, 0) == 8.64e15);
-    CHECK(isnan(local_ms(275760, 9, 13, 3, 1)));
+    CHECK(local_ms(275760, 9, 13, 3, 1) == 8.64e15 + 60000);
     zone("America/New_York");
     char spaces[300];
     memset(spaces, ' ', sizeof(spaces));
@@ -166,6 +166,14 @@ static void turns_fields_into_time(void)
     zone("America/New_York");
     CHECK(Bun__gregorianDateTimeToMS(ctx, 2024, 1, 1, 0, 0, 0, 0, false) == 1704067200000.0);
     CHECK(Bun__gregorianDateTimeToMS(ctx, 2024, 13, 1, 0, 0, 0, 7, false) == 1735689600007.0);
+    CHECK(Bun__gregorianDateTimeToMS(ctx, 275760, 9, 13, 0, 0, 0, 0, false) == 8.64e15);
+    CHECK(Bun__gregorianDateTimeToMS(ctx, 275760, 9, 13, 0, 1, 0, 0, false) == 8.64e15 + 60000);
+    CHECK(Bun__gregorianDateTimeToMS(ctx, -271821, 4, 19, 0, 0, 0, 0, false) == -8.64e15 - 86400000);
+    {
+        int got[7];
+        Bun__msToGregorianDateTime(ctx, 8.64e15 + 60000, false, &got[0], &got[1], &got[2], &got[3], &got[4], &got[5], &got[6]);
+        CHECK(got[0] == 275760 && got[1] == 9 && got[2] == 13 && got[3] == 0 && got[4] == 1 && got[6] == 6);
+    }
     CHECK(local_ms(2024, 1, 1, 0, 0) == 1704085200000.0);
     CHECK(local_ms(2024, 7, 15, 12, 30) == 1721061000000.0);
     CHECK(local_ms(1969, 12, 31, 23, 59) == 17940000.0);

@@ -85,6 +85,11 @@ LkValue lk_plugin_function(JSContext *context)
     return object_from(context, "plugin");
 }
 
+LkValue lk_jsonl_object(JSContext *context)
+{
+    return object_from(context, "jsonl");
+}
+
 #define STAND_IN_GETTER(name)                                                \
     LkValue LK_JS_CALL BunObject_lazyPropCb_##name(JSContext *context, LkValue object) \
     {                                                                        \
@@ -175,7 +180,7 @@ static void install(void)
 }
 
 /// The table of src/jsc/bindings/BunObject.cpp as Bun shows it (`e`numerable, `c`onfigurable, `w`ritable), without
-/// what no unit provides: ModuleGraph, JSONL, generateHeapSnapshot, WebView and secrets.
+/// what no unit provides: ModuleGraph, generateHeapSnapshot, WebView and secrets.
 static void test_properties_order_and_attributes(void)
 {
     install();
@@ -185,7 +190,7 @@ static void test_properties_order_and_attributes(void)
                 "}).join(', ') === ["
                 "'$ e-w', 'Archive e-w', 'ArrayBufferSink e-w', 'Cookie e--', 'CookieMap e--', 'CryptoHasher e-w', 'FFI e-w',"
                 "'FetchSession e-w', 'FileSystemRouter e-w', 'Glob e-w', 'Image e-w', 'MD4 e-w', 'MD5 e-w', 'SHA1 e-w',"
-                "'SHA224 e-w', 'SHA256 e-w', 'SHA384 e-w', 'SHA512 e-w', 'SHA512_256 e-w', 'JSONC e-w', 'JSON5 e-w',"
+                "'SHA224 e-w', 'SHA256 e-w', 'SHA384 e-w', 'SHA512 e-w', 'SHA512_256 e-w', 'JSONC e-w', 'JSON5 e-w', 'JSONL e--',"
                 "'markdown e-w', 'TOML e-w', 'XML e-w', 'YAML e-w', 'Transpiler e-w', 'embeddedFiles e-w', 'S3Client e-w',"
                 "'s3 e-w', 'CSRF e-w', 'allocUnsafe e-w', 'argv e-w', 'build e-w', 'concatArrayBuffers e-w', 'connect e-w',"
                 "'cron e-w', 'cwd --w', 'color e-w', 'deepEquals e-w', 'deepMatch e-w', 'deflateSync e-w', 'diff e-w', 'dns e--', 'enableANSIColors e-w',"
