@@ -285,6 +285,15 @@ fn oaep() -> NormalizedAlgorithm {
 }
 
 #[test]
+fn zero_iterations_are_found_by_the_job() {
+    let key = kdf_key(Pbkdf2, &[0; 4]);
+    for length in [0, 128] {
+        let operation = DeriveBitsOperation::new(pbkdf2(0), &key, Some(length)).unwrap();
+        assert!(operation.run().is_err(), "length {length}");
+    }
+}
+
+#[test]
 fn gcm_decryption_shorter_than_the_tag_is_refused_before_it_runs() {
     let key = secret(AesGcm);
     for (tag_length, data_len, is_refused) in [

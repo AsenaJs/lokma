@@ -90,8 +90,8 @@ impl CryptoKey {
     ) -> Result<'a, Object<'a>> {
         let algorithm =
             ValueToConvert::argument_of_to_crypto_key(algorithm).to_algorithm_identifier(cx)?;
-        let algorithm = algorithm.normalize(cx, Operation::ImportKey)?;
         let usages = ValueToConvert::argument_of_to_crypto_key(usages).to_key_usages(cx)?;
+        let algorithm = algorithm.normalize(cx, Operation::ImportKey)?;
         let is_extractable = extractable.to_boolean();
         let key =
             webcrypto::import_key(KeyData::KeyObject(key), &algorithm, is_extractable, usages);

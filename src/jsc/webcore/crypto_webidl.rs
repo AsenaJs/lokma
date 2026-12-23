@@ -19,8 +19,8 @@ use crate::generated_bindgen::subtle_crypto::{JwkKtyOrCrv, JwkMemberName};
 use crate::js_final_object::DEFAULT_INLINE_CAPACITY;
 use crate::virtual_machine::synthetic_allocation_limit;
 use crate::{
-    BuiltinName, DOMExceptionCode, ErrorCode, JSArray, JSArrayBuffer, JSArrayBufferView, JSObject,
-    JSString, JSType, JSValue, StringJsc as _, WrapperGuard,
+    BuiltinName, DOMExceptionCode, ErrorCode, JSArrayBuffer, JSArrayBufferView, JSObject, JSString,
+    JSType, JSValue, StringJsc as _, WrapperGuard,
 };
 
 #[cold]
@@ -92,9 +92,8 @@ fn ok_unless_terminated<'a, T>(
 enum ValueSource {
     Method(&'static str),
     AlgorithmNormalization,
-    ToCryptoKey,
-    /// Nothing is inherited, as if it had been parsed in a realm of its own.
-    ParsedJson,
+    /// A method of `KeyObject` or a wrapped JWK, whose errors name no method.
+    Unprefixed,
 }
 
 #[derive(Clone, Copy)]
@@ -112,7 +111,7 @@ impl Display for ValueSource {
         match self {
             Self::Method(name) => write!(f, "Failed to execute '{name}' on 'SubtleCrypto': "),
             Self::AlgorithmNormalization => f.write_str("Failed to normalize algorithm: "),
-            Self::ToCryptoKey | Self::ParsedJson => Ok(()),
+            Self::Unprefixed => Ok(()),
         }
     }
 }
@@ -182,13 +181,9 @@ impl<'a> ValueToConvert<'a, '_> {
     pub(super) fn argument_of_to_crypto_key(value: JsLocal<'a>) -> Self {
         Self {
             value,
-            source: ValueSource::ToCryptoKey,
+            source: ValueSource::Unprefixed,
             context: MessageContext::Value,
         }
-    }
-
-    fn is_parsed_json(self) -> bool {
-        matches!(self.source, ValueSource::ParsedJson)
     }
 
     #[cold]
@@ -217,10 +212,6 @@ impl<'a> ValueToConvert<'a, '_> {
         }
         if self.value.to_js().is_symbol() {
             let message = format_args!("Cannot convert a symbol to a string");
-            return Err(cx.heap.type_error(message));
-        }
-        if self.is_parsed_json() && self.value.to_js().is_object() {
-            let message = format_args!("Cannot convert object to primitive value");
             return Err(cx.heap.type_error(message));
         }
         Ok(self.value.to_string(cx)?)
@@ -278,16 +269,11 @@ impl<'a> ValueToConvert<'a, '_> {
         Ok(self.convert_to_int(cx, u8::MAX.into())? as u8)
     }
 
-    fn to_enumeration<T>(
-        self,
-        cx: &mut JsScope<'a>,
-        enum_name: &str,
-        from_name: fn(EncodedSlice<'_>) -> Option<T>,
-    ) -> Result<'a, T> {
+    pub(super) fn to_key_format(self, cx: &mut JsScope<'a>) -> Result<'a, KeyFormat> {
         let text = self.to_dom_string(cx)?.view(&cx.heap)?;
-        from_name(text.to_encoded_slice()).ok_or_else(|| {
+        KeyFormat::from_name(text.to_encoded_slice()).ok_or_else(|| {
             let prefix = format!("{}{} '", self.source, self.context);
-            let suffix = format!("' is not a valid enum value of type {enum_name}.");
+            let suffix = "' is not a valid enum value of type KeyFormat.";
             cx.heap.coded_type_error(
                 ErrorCode::INVALID_ARG_VALUE,
                 [
@@ -299,8 +285,16 @@ impl<'a> ValueToConvert<'a, '_> {
         })
     }
 
-    pub(super) fn to_key_format(self, cx: &mut JsScope<'a>) -> Result<'a, KeyFormat> {
-        self.to_enumeration(cx, "KeyFormat", KeyFormat::from_name)
+    /// Only a string is taken: nothing is converted to one.
+    fn to_key_usage(self, cx: &mut JsScope<'a>) -> Result<'a, KeyUsage> {
+        let Some(string) = self.value.as_string() else {
+            return Err(cx.heap.type_error(format_args!("value must be a string")));
+        };
+        let text = string.view(&cx.heap)?;
+        KeyUsage::from_name(text.to_encoded_slice()).ok_or_else(|| {
+            let message = format_args!("value must be enumeration (string)");
+            cx.heap.type_error(message)
+        })
     }
 
     fn for_each_element(
@@ -321,17 +315,7 @@ impl<'a> ValueToConvert<'a, '_> {
             };
             f(cx, element)
         };
-        if self.is_parsed_json() {
-            let Some(array) = self.value.downcast::<JSArray>() else {
-                return Err(not_a_sequence(&cx.heap));
-            };
-            for index in 0..array.length() {
-                let value = JSObject::get_index(array.to_js(), cx.global(), index)?;
-                let value = JsLocal::new(&cx.heap, value);
-                visit(cx, value, index as usize)?;
-            }
-            return Ok(());
-        } else if let Some(object) = self.value.downcast::<JSObject>()
+        if let Some(object) = self.value.downcast::<JSObject>()
             && let Some(method) = object.get(cx, BuiltinName::iterator)?.as_callable()
         {
             let mut index = 0;
@@ -347,10 +331,7 @@ impl<'a> ValueToConvert<'a, '_> {
     pub(super) fn to_key_usages(self, cx: &mut JsScope<'a>) -> Result<'a, KeyUsages> {
         let mut usages = KeyUsages::empty();
         self.for_each_element(cx, &mut |cx, usage| {
-            if usage.value.to_js().is_symbol() {
-                return Err(cx.heap.type_error(format_args!("value must be a string")));
-            }
-            usages |= usage.to_enumeration(cx, "KeyUsage", KeyUsage::from_name)?;
+            usages |= usage.to_key_usage(cx)?;
             Ok(())
         })?;
         Ok(usages)
@@ -428,6 +409,17 @@ impl<'a> ValueToConvert<'a, '_> {
         self,
         cx: &mut JsScope<'a>,
     ) -> Result<'a, AlgorithmIdentifier<'a>> {
+        if let Some(view) = self.value.downcast::<JSArrayBufferView>() {
+            if view.is_resizable() {
+                let message = format_args!("ArrayBufferView cannot be resizable");
+                return Err(cx.heap.type_error(message));
+            }
+        } else if let Some(buffer) = self.value.downcast::<JSArrayBuffer>()
+            && buffer.max_byte_length().is_some()
+        {
+            let message = format_args!("ArrayBuffer cannot be resizable");
+            return Err(cx.heap.type_error(message));
+        }
         match self.value.downcast() {
             Some(object) => Ok(AlgorithmIdentifier::Object(object)),
             None => self.to_dom_string(cx).map(AlgorithmIdentifier::Name),
@@ -441,9 +433,6 @@ impl<'a> ValueToConvert<'a, '_> {
     ) -> Result<'a, Option<ValueToConvert<'a, '_>>> {
         let value = match self.value.downcast::<JSObject>() {
             None => None,
-            Some(object) if self.is_parsed_json() => {
-                object.get_own(cx, EncodedSlice::latin1(key.as_bytes()))?
-            }
             Some(object) => Some(object.get_named(cx, key)?),
         };
         Ok(value
@@ -523,22 +512,21 @@ impl<'a> ValueToConvert<'a, '_> {
 }
 
 /// https://w3c.github.io/webcrypto/#concept-parse-a-jwk
+/// The bytes are read as Latin-1, as the C++ did, and a BOM is not JSON. The members are those of an
+/// ordinary object, inherited ones included.
+///
 /// The error of a text that does not parse is ours: the parser's own message would quote key material.
-pub(super) fn parse_jwk<'a>(cx: &mut JsScope<'a>, utf8: &[u8]) -> Result<'a, JsonWebKey> {
-    let mut parsed = None;
-    if bun_core::strings::is_valid_utf8(utf8) {
-        let json = bun_core::StringView::from_bytes(bun_core::strings::without_utf8_bom(utf8));
-        let value = json.to_js_by_parse_json(cx.global());
-        let value = value.map(|it| JsLocal::new(&cx.heap, it));
-        parsed = ok_unless_terminated(cx, value.map_err(Error::from))?;
-    }
-    let Some(value) = parsed else {
+pub(super) fn parse_jwk<'a>(cx: &mut JsScope<'a>, bytes: &[u8]) -> Result<'a, JsonWebKey> {
+    let json = bun_core::StringView::ascii(bytes);
+    let value = json.to_js_by_parse_json(cx.global());
+    let value = value.map(|it| JsLocal::new(&cx.heap, it));
+    let Some(value) = ok_unless_terminated(cx, value.map_err(Error::from))? else {
         let message = format_args!("WrappedKey cannot be converted to a JSON object");
         return Err((cx.heap).dom_exception(DOMExceptionCode::DataError, message));
     };
     ValueToConvert {
         value,
-        source: ValueSource::ParsedJson,
+        source: ValueSource::Unprefixed,
         context: MessageContext::Value,
     }
     .to_json_web_key(cx)
