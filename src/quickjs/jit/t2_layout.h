@@ -28,6 +28,12 @@
     X(offsetof(T2Way, holder)) \
     X(offsetof(T2Way, next_shape)) \
     X(offsetof(T2Way, offset)) \
+    X(offsetof(T2Way, atom)) \
+    X(offsetof(JSContext, rt)) \
+    X(offsetof(JSRuntime, atom_array)) \
+    X(offsetof(JSShape, proto)) \
+    X(JS_CLASS_PROXY) \
+    X(JS_TAG_SYMBOL) \
     X(JS_CLASS_ARRAY) \
     X(JS_TAG_FIRST) X(JS_TAG_STRING) X(JS_TAG_STRING_ROPE) X(JS_TAG_OBJECT) X(JS_TAG_INT) X(JS_TAG_BOOL) X(JS_TAG_NULL) \
     X(JS_TAG_UNDEFINED) X(JS_TAG_UNINITIALIZED) X(JS_TAG_CATCH_OFFSET) X(JS_TAG_EXCEPTION) X(JS_TAG_FLOAT64) \

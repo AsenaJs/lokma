@@ -319,5 +319,54 @@ T2_OP(increment) {
     if (unlikely(FAR(t2_increment_slow)(ctx, sf, &SA, B, PTR))) THROW;
     NEXT;
 }
-T2_OP(in) { if (unlikely(FAR(t2_in)(ctx, sf, &SA, IC))) THROW; NEXT; }
-T2_OP(instanceof) { if (unlikely(FAR(t2_instanceof)(ctx, sf, &SA, IC))) THROW; NEXT; }
+T2_OP(in) {
+    T2IC *ic = IC;
+    JSValue left = SA, right = SB;
+    if (likely(T2_TAG(right) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(right);
+        if (likely(p->shape == ic->way[0].shape)
+            && likely((T2_TAG(left) == JS_TAG_SYMBOL || T2_TAG(left) == JS_TAG_STRING)
+                      && ctx->rt->atom_array[ic->way[0].atom] == JS_VALUE_GET_PTR(left))) {
+            bool r = ic->way[0].offset != 0;
+            if (OWNED_A) FREE(left);
+            if (X & T2_X_OWNS_B) FREE(right);
+            SD = js_bool(r);
+            NEXT;
+        }
+    }
+    if (unlikely(FAR(t2_in)(ctx, sf, &SA, &SB, &SD, X, ic))) THROW;
+    NEXT;
+}
+T2_OP(instanceof) {
+    T2IC *ic = IC;
+    JSValue left = SA, right = SB;
+    if (likely(T2_TAG(right) == JS_TAG_OBJECT)) {
+        JSObject *type = JS_VALUE_GET_OBJ(right);
+        if (likely(type->shape == ic->way[0].shape && type->class_id == ic->way[0].atom)) {
+            JSValue wanted = *(JSValue *)((char *)type->prop + ic->way[0].offset);
+            if (likely(T2_TAG(wanted) == JS_TAG_OBJECT)) {
+                if (T2_TAG(left) != JS_TAG_OBJECT) {
+                    if (OWNED_A) FREE(left);
+                    if (X & T2_X_OWNS_B) FREE(right);
+                    SD = JS_FALSE;
+                    NEXT;
+                }
+                JSObject *p = JS_VALUE_GET_OBJ(left)->shape->proto;
+                if (p == JS_VALUE_GET_OBJ(wanted)) {
+                    if (OWNED_A) FREE(left);
+                    if (X & T2_X_OWNS_B) FREE(right);
+                    SD = JS_TRUE;
+                    NEXT;
+                }
+                if (p && !p->shape->proto && p->class_id != JS_CLASS_PROXY) {
+                    if (OWNED_A) FREE(left);
+                    if (X & T2_X_OWNS_B) FREE(right);
+                    SD = JS_FALSE;
+                    NEXT;
+                }
+            }
+        }
+    }
+    if (unlikely(FAR(t2_instanceof)(ctx, sf, &SA, &SB, &SD, X, ic))) THROW;
+    NEXT;
+}

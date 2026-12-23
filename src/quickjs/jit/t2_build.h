@@ -864,11 +864,13 @@ static int t2_instruction(T2Builder *t, int at)
         break;
     }
     case OP_in: case OP_instanceof: {
+        int at = t->depth - 2;
+        bool owns_a, owns_b;
         const void *ic = t2_new_ic(t, JS_ATOM_NULL, pc + 1);
-        t2_place(t, t->depth - 1);
-        t2_place(t, t->depth - 2);
-        t2_emit(t, op == OP_in ? OP_WORD(in) : OP_WORD(instanceof), STACK_AT(t->depth), 0, 0, t2_exit_at(t, t->depth), ic);
-        t->depth -= 2;
+        int32_t a = t2_operand(t, at, &owns_a), b = t2_operand(t, at + 1, &owns_b);
+        t->depth = at;
+        t2_emit(t, op == OP_in ? OP_WORD(in) : OP_WORD(instanceof), a, b, STACK_AT(at),
+                t2_exit_at(t, at) | (owns_a ? T2_X_OWNS_A : 0) | (owns_b ? T2_X_OWNS_B : 0), ic);
         t2_push_placed(t);
         break;
     }
