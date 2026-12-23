@@ -1259,11 +1259,11 @@ impl WebView {
     }
 
     pub(crate) fn get_url<'a>(&self, heap: &JsHeap<'a>) -> bindgen::Result<'a, JsLocal<'a>> {
-        Ok(heap.create_utf8_string(&self.url.borrow())?.upcast())
+        Ok(heap.create_utf8_string(&self.url.borrow())?.as_value())
     }
 
     pub(crate) fn get_title<'a>(&self, heap: &JsHeap<'a>) -> bindgen::Result<'a, JsLocal<'a>> {
-        Ok(heap.create_utf8_string(&self.title.borrow())?.upcast())
+        Ok(heap.create_utf8_string(&self.title.borrow())?.as_value())
     }
 
     pub(crate) fn get_loading<'a>(&self, heap: &JsHeap<'a>) -> JsResult<JsLocal<'a>> {
