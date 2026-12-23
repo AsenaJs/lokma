@@ -34,12 +34,21 @@ fn starter() -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(start, end.addr() - start.addr()) }
 }
 
-fn note_packing(args: &bun_clap::Args<bun_clap::Help>, compiles: bool, target: &CompileTarget) {
+fn note_packing(
+    args: &bun_clap::Args<bun_clap::Help>,
+    compiles: bool,
+    compiles_ahead_of_time: bool,
+    target: &CompileTarget,
+) {
     if !args.flag(b"--pack") {
         return;
     }
     if !compiles {
         Output::err_generic("--pack requires --compile", ());
+        Global::exit(1);
+    }
+    if compiles_ahead_of_time {
+        Output::err_generic("--pack cannot be used with --aot", ());
         Global::exit(1);
     }
     if !target.is_default() || starter().is_empty() || args.option(b"--target") == Some(b"browser")
@@ -80,23 +89,21 @@ pub(crate) fn pack_if_asked(folder: Fd, outfile: &[u8]) {
     }
 }
 
-/// The sizes of the file before and after.
+/// The sizes of the file before and after. `folder` is the one that `outfile` names, as for the writer of the executable.
 fn pack_file(folder: Fd, outfile: &[u8]) -> Result<(usize, usize), Vec<u8>> {
     let failed = |error: bun_sys::Error| error.name().to_vec();
-    let program = bun_sys::File::read_from(folder, outfile).map_err(failed)?;
-    let packed = lokma_pack::pack(&program, starter()).map_err(|error| error.message().as_bytes().to_vec())?;
-    let written = ZBox::from_vec_with_nul([outfile, b".packing"].concat());
-    let target = ZBox::from_bytes(outfile);
-    let file = bun_sys::File::openat(
-        folder,
-        written.as_bytes(),
-        bun_sys::O::WRONLY | bun_sys::O::CREAT | bun_sys::O::TRUNC,
-        0o755,
-    )
-    .map_err(failed)?;
-    file.write_all(&packed).map_err(failed)?;
-    drop(file);
-    bun_sys::renameat(folder, &written, folder, &target).map_err(failed)?;
+    let name = ZBox::from_bytes(bun_paths::basename(outfile));
+    let program = bun_sys::File::read_from(folder, name.as_bytes()).map_err(failed)?;
+    let packed = lokma_pack::pack(&program, starter())
+        .map_err(|error| error.message().as_bytes().to_vec())?;
+    let mut buffer = [0u8; 64];
+    let written =
+        bun_paths::fs::FileSystem::tmpname(b"packed", &mut buffer, bun_core::fast_random())
+            .map_err(|error| error.name().as_bytes().to_vec())?;
+    let temporary = bun_sys::Tmpfile::create_with_mode(folder, written, 0o755).map_err(failed)?;
+    bun_sys::File::borrow(&temporary.file.fd()).write_all(&packed).map_err(failed)?;
+    bun_sys::fchmod(temporary.file.fd(), 0o755).map_err(failed)?;
+    temporary.close().rename_to(folder, &name).map_err(failed)?;
     Ok((program.len(), packed.len()))
 }
 
@@ -123,7 +130,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
     };
     let executable_path = options.compile_executable_path.as_deref();
     let target = &options.compile_target;
-    note_packing(args, options.compile, target);
+    note_packing(args, options.compile, options.aot.is_some(), target);
     match lokma_compile_defaults::choose(flags, || can_be_cut(target, executable_path)) {
         Err(refusal) => {
             Output::err_generic("{}", format_args!("{}", refusal.message()));

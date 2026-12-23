@@ -9,6 +9,9 @@ use bun_highway as _;
 /// The last eight bytes of a packed file, `PACK_MARK` of the starter.
 const MARK: u64 = 0x314b_5041_4d4b_4f4c;
 const LEVEL: i32 = 22;
+/// The most that is loaded of a program, `PACK_MOST` of the starter. In a larger one a distance that `place_of_target`
+/// moves out of the way could look like a place.
+const MOST_BYTES: u32 = 1 << 31;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {
@@ -24,7 +27,7 @@ impl Error {
             Error::NotAProgram => {
                 "only an executable for Linux x64 with fixed addresses can be packed"
             }
-            Error::TooLarge => "a program of 4 GB or more cannot be packed",
+            Error::TooLarge => "a program of more than 2 GB cannot be packed",
             Error::Compression => "the program cannot be compressed",
         }
     }
@@ -67,6 +70,18 @@ fn loaded_length(program: &[u8]) -> Option<usize> {
         .filter(|&end| end != 0 && end <= program.len())
 }
 
+/// What stands at `operand` in a file of `size` bytes instead of `distance`.
+fn place_of_target(distance: u32, operand: u32, size: u32) -> u32 {
+    let target = distance.wrapping_add(operand);
+    if target < size {
+        target
+    } else if distance < size {
+        distance.wrapping_sub(size)
+    } else {
+        distance
+    }
+}
+
 /// The target of each near call and jump (`E8`, `E9`, `0F 8x`) as a place in the file instead of a distance, so that the
 /// calls of one function are the same bytes. Only a target inside the file is changed, and what a distance would be
 /// mistaken for afterwards. `distances_back` of the starter is the other direction.
@@ -86,13 +101,8 @@ fn places_of_targets(data: &mut [u8]) {
         let Some(bytes) = data.get_mut(operand..operand + 4) else {
             break;
         };
-        let mut value = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        let target = value.wrapping_add(operand as u32);
-        if target < size {
-            value = target;
-        } else if value < size {
-            value = value.wrapping_sub(size);
-        }
+        let distance = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let value = place_of_target(distance, operand as u32, size);
         bytes.copy_from_slice(&value.to_be_bytes());
         at = operand + 4;
     }
@@ -110,7 +120,7 @@ fn forget_sections(program: &mut [u8]) {
 /// The packed file of `program`.
 pub fn pack(program: &[u8], starter: &[u8]) -> Result<Vec<u8>, Error> {
     let length = loaded_length(program).ok_or(Error::NotAProgram)?;
-    if u32::try_from(length).is_err() {
+    if length > MOST_BYTES as usize {
         return Err(Error::TooLarge);
     }
     let mut loaded = program[..length].to_vec();
@@ -144,6 +154,16 @@ mod tests {
         bytes
     }
 
+    fn distance_of(value: u32, operand: u32, size: u32) -> u32 {
+        if value < size {
+            value.wrapping_sub(operand)
+        } else if value >= operand.wrapping_neg() {
+            value.wrapping_add(size)
+        } else {
+            value
+        }
+    }
+
     fn distances_back(data: &mut [u8]) {
         let size = data.len() as u32;
         let mut at = 0;
@@ -157,12 +177,8 @@ mod tests {
                 }
             };
             let operand = at + skip;
-            let mut value = u32::from_be_bytes(data[operand..operand + 4].try_into().unwrap());
-            if value < size {
-                value = value.wrapping_sub(operand as u32);
-            } else if value >= (operand as u32).wrapping_neg() {
-                value = value.wrapping_add(size);
-            }
+            let value = u32::from_be_bytes(data[operand..operand + 4].try_into().unwrap());
+            let value = distance_of(value, operand as u32, size);
             data[operand..operand + 4].copy_from_slice(&value.to_le_bytes());
             at = operand + 4;
         }
@@ -185,6 +201,20 @@ mod tests {
             places_of_targets(&mut changed);
             distances_back(&mut changed);
             assert_eq!(changed, data, "{length}");
+        }
+    }
+
+    #[test]
+    fn the_largest_program_has_a_way_back() {
+        let size = MOST_BYTES;
+        for operand in [1, 0x1234_5678, size / 2, size - 1_000_000, size - 5] {
+            for near in [0, size - operand, size, operand.wrapping_neg(), u32::MAX - operand] {
+                for step in -2_000..2_000 {
+                    let distance = near.wrapping_add_signed(step);
+                    let value = place_of_target(distance, operand, size);
+                    assert_eq!(distance_of(value, operand, size), distance, "{operand} {distance}");
+                }
+            }
         }
     }
 

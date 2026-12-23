@@ -1228,7 +1228,7 @@ bitflags::bitflags! {
         const HAS_COMPILED_PROGRAM          = 1 << 14;
         /// The executable unpacks itself: its pages are no file's, so none of them may be dropped.
         const PACKED                        = 1 << 15;
-        // _padding: u17
+        // _padding: u16
     }
 }
 

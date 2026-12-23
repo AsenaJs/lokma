@@ -390,6 +390,8 @@ static size_t read_literals(const uint8_t *src, size_t size, const uint8_t **lit
             *literals = src + header;
             return header + regenerated;
         }
+        if (header >= size)
+            return 0;
         fill(unzstd_state.literals, src[header], regenerated);
         *literals = unzstd_state.literals;
         return header + 1;

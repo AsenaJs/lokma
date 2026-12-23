@@ -12,6 +12,7 @@
 /// `PACK_MARK`. `src/lokma/pack/lib.rs` writes it.
 #define PACK_MARK 0x314b50414d4b4f4cull
 #define PACK_TRAILER 32
+#define PACK_MOST (1ull << 31)
 #define PACK_PARTS 128
 #define PACK_PAGE 4096ull
 
@@ -101,7 +102,8 @@ static uint64_t page_above(uint64_t at)
     return (at + PACK_PAGE - 1) & -PACK_PAGE;
 }
 
-/// Loads the dynamic linker that the program names, as the kernel would.
+/// Loads the dynamic linker that the program names, as the kernel would. The last page of its data is zero up to its end:
+/// the linker takes its first memory from there and expects it to be clear.
 static uint64_t open_linker(const char *path, uint64_t *base)
 {
     long file = call(SYS_OPEN, (long)path, 0, 0, 0, 0, 0);
@@ -124,7 +126,7 @@ static uint64_t open_linker(const char *path, uint64_t *base)
             map((uint64_t)at + start, in_file, protection_of(part[i].p_flags), PACK_MAP_PRIVATE | PACK_MAP_FIXED, file, part[i].p_offset - skipped);
         uint64_t mapped = page_above(in_file);
         if (in_memory > in_file && (part[i].p_flags & PF_W))
-            memset(at + start + in_file, 0, (mapped < in_memory ? mapped : in_memory) - in_file);
+            memset(at + start + in_file, 0, mapped - in_file);
         if (in_memory > mapped)
             map((uint64_t)at + start + mapped, in_memory - mapped, protection_of(part[i].p_flags), PACK_MAP_PRIVATE | PACK_MAP_FIXED | PACK_MAP_ANONYMOUS, -1, 0);
     }
@@ -180,7 +182,7 @@ __attribute__((used)) uint64_t start(long *stack)
         fail("/proc/self/exe cannot be opened");
     long length = call(SYS_LSEEK, file, 0, 2, 0, 0, 0);
     uint64_t trailer[4];
-    if (length < PACK_TRAILER || call(SYS_PREAD, file, (long)trailer, PACK_TRAILER, length - PACK_TRAILER, 0, 0) != PACK_TRAILER || trailer[3] != PACK_MARK || trailer[0] > (uint64_t)length - PACK_TRAILER || trailer[1] >= 1ull << 32)
+    if (length < PACK_TRAILER || call(SYS_PREAD, file, (long)trailer, PACK_TRAILER, length - PACK_TRAILER, 0, 0) != PACK_TRAILER || trailer[3] != PACK_MARK || trailer[0] > (uint64_t)length - PACK_TRAILER || trailer[1] > PACK_MOST)
         fail("it is damaged or cut off");
     size_t packed_size = trailer[0], image_size = trailer[1];
     const uint8_t *packed_file = map(0, length, 1, PACK_MAP_PRIVATE | PACK_MAP_POPULATE, file, 0);
