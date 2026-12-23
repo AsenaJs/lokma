@@ -705,6 +705,7 @@ pub(crate) mod js_bundler {
                         .map(|tags| tags.iter().map(Vec::as_slice).collect()),
                     logs: self.logs,
                     is_template: false,
+                    sealed: false,
                 },
                 // In the order of the command line's flags.
                 developer_words: with_key("check", &self.check)

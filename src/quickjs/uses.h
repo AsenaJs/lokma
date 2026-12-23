@@ -1,0 +1,41 @@
+#ifndef LOKMA_USES_H
+#define LOKMA_USES_H
+
+#include "lokma.h"
+
+/// What a program uses of the runtime, read from its bytecode. `--trim` decides by it what is cut. `glue/uses.c`.
+///
+/// The reader follows every function with a model of the stack and of the variables. It knows of a value that it is the
+/// global object, or what lies under a path of constant names below it (`Bun`, `Bun.serve`), or a constant text.
+///
+/// **A pattern that it does not understand costs size, never correctness.** Whatever is done with such an object, other
+/// than reading a constant name from it, asking for its type or comparing it, counts as a use of everything in it.
+
+typedef enum LkUseKind {
+    /// `name` is read, called, written or asked for: `fetch`, `Bun.serve`, `import.meta.dir`. A longer path comes with
+    /// each of its parents.
+    LK_USE_PATH,
+    /// Everything below `name` may be used. An empty name stands for the global object.
+    LK_USE_ALL_OF,
+    /// The module `name` is imported or required.
+    LK_USE_MODULE,
+    /// `require` or `process.getBuiltinModule` of a name that is only known at run time, or one of them handed on. `name`
+    /// is empty.
+    LK_USE_ANY_MODULE,
+    /// `import()` of a name that is only known at run time. `name` is empty.
+    LK_USE_ANY_IMPORT,
+    /// A text of the program. Code that is made from text (`eval`, `Function`) can name what occurs in one.
+    LK_USE_TEXT,
+    /// The reader has lost track, and everything has to stay. `name` says why.
+    LK_USE_EVERYTHING,
+} LkUseKind;
+
+typedef void LkUseFunction(void *opaque, LkUseKind kind, const char *name, size_t length);
+
+/// Reports the uses of a compiled file (`compiled.h`), each once. False with an exception if the bytes cannot be read.
+bool lk_compiled_uses(JSContext *ctx, const uint8_t *bytes, size_t length, LkUseFunction *use, void *opaque);
+
+/// `lk_compiled_uses` in a runtime of its own, for the build, which has none at hand.
+bool lk_uses_of_compiled(const uint8_t *bytes, size_t length, LkUseFunction *use, void *opaque);
+
+#endif

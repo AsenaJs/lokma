@@ -99,6 +99,11 @@ The entry point is a file, or the name of a command-line tool of an installed pa
   Remove the Bun and Node.js APIs your code never calls
 </ParamField>
 
+<ParamField path="--sealed" type="boolean">
+  The program loads no code from disk and builds none from text, so the parts of the runtime that it does not use are
+  removed. Implies <code>--trim</code> and <code>--bytecode</code>. Experimental
+</ParamField>
+
 <ParamField path="--trim-locales" type="string">
   Keep only these locales, such as <code>en,de-AT</code>. Implies <code>--trim</code>
 </ParamField>
