@@ -29,6 +29,8 @@ check("parts of an object", often(({ next: { id }, list: [first] }) => { const b
 check("numbers", often((a, b) => { const c = a + b, d = c * 2, e = d - 1, f = e / 2, g = c === 3, h = a < b; return [c, d, e, f, g, h].join(); }, 1, 2), "3,6,5,2.5,true,true");
 check("texts", often((a, b) => { const c = a + b, d = c.length, e = c; return e + d; }, "ab", "cd"), "abcd4");
 check("beside an import", often(o => [1, 0].map(way => { var n; const got = way ? (n = o.own, 1) : import("node:os"); n = o.next; if (!way) got.catch(() => {}); return n.id; }).join(), make(1)), "2,2");
+const above = { __proto__: {}, both(o) { return [1, 0].map(way => { var n; const got = way ? (n = o.own, 1) : super.x = 2; n = o.next; return n.id + got; }).join(); } };
+check("beside a write to super", often(o => above.both(o), make(1)), "3,4");
 check("not born beside an import", often(() => [1, 0].map(way => { try { const got = way ? 1 : (n, import("node:os")); return n; } catch (error) { return error.name; } let n = 1; }).join()), "ReferenceError,ReferenceError");
 check("many variables", often(new Function("o", `${Array.from({ length: 80 }, (_, i) => `let v${i} = o.own;`).join("")} v79 = v0; v0 = o.next; v79 = v63; v63 = v64; v64 = null; return v0.id + v63.id + v79.id;`), make(1)), 4);
 check("a loop that is translated while it runs", (() => { let last, n = 0; for (let i = 0; i < 3000; i++) { let a = make(i); let b = a.next; last = b; n += b.id - i; } return n + last.id; })(), 6000);
