@@ -1455,13 +1455,13 @@ JSValue lk_module_mock_ahead_of_factory(JSContext *ctx, JSValueConst key, JSValu
 static void module_mock_forget_failed_module(JSContext *ctx, JSValueConst key)
 {
     JSValue error = JS_GetException(ctx);
-    lk_module_evict(ctx, key);
+    lk_module_forget_failed(ctx, key);
     JS_Throw(ctx, error);
 }
 
 static JSValue module_mock_behind_original_failed(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
 {
-    lk_module_evict(ctx, data[0]);
+    lk_module_forget_failed(ctx, data[0]);
     return JS_UNDEFINED;
 }
 

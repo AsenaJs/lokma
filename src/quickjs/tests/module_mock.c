@@ -357,6 +357,14 @@ static void the_original_runs_ahead_of_a_factory_that_names_it(void)
               "await import('./logged.js').catch(error => { globalThis.inner = error.message }); globalThis.user = (await import('./logged.js')).value"));
     CHECK(holds("inner === 'first' && user === 'second'"));
     end();
+    begin();
+    file("/app/a.js", ESM, "import './b.js'; export const a = 'real'");
+    file("/app/b.js", ESM, "import { a } from './a.js'; export const seen = () => a");
+    CHECK(run("let calls = 0; vi.doMock('./a.js', async importOriginal => { const original = await importOriginal(); if (++calls === 1) throw new RangeError('failed'); return { ...original, a: 'mock' } });"
+              "await import('./b.js').catch(error => { globalThis.inner = error.message });"
+              "globalThis.user = [(await import('./a.js')).a, (await import('./b.js')).seen(), calls].join()"));
+    CHECK(holds("inner === 'failed' && user === 'mock,mock,2'"));
+    end();
 }
 
 static void require_keeps_the_default_of_the_original(void)
