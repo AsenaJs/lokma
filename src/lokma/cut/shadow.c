@@ -14,7 +14,7 @@
 ///
 /// The bytecode of a built-in module that would be gone lies in memory that cannot be read, so its first use is seen too.
 ///
-/// The report is appended to, with addresses of the runtime in hexadecimal:
+/// The report is appended to, with addresses of the runtime in hexadecimal. The run ends with status 125 when it cannot:
 ///
 ///     watched <count>            how many functions, at the start
 ///     call <function> <place of the call> [<file>|<name>]
@@ -23,7 +23,8 @@
 ///     child own|other            the program started another one, which nobody watches
 ///
 /// With `-DLOKMA_SHADOW_ENGINE='"<header>"'` (`shadow_offsets.c` makes the header) a call has the JavaScript function that
-/// runs at the time: `/app/index.ts|main` for one of the program, `node:fs|readFile` for one of a built-in module.
+/// runs at the time: `/app/index.ts|main` for one of the program, `node:fs|readFile` for one of a built-in module. One
+/// without a name has its line and column instead: `node:fs|:12:5`.
 ///
 /// The library deletes the list when it has read it, and the environment of the program does not show that any of this is
 /// there. x86-64 Linux with glibc only.
@@ -93,8 +94,15 @@ static pid_t own_pid;
 /// What the program believes to have installed for the two signals that are ours.
 static struct sigaction of_program[NSIG];
 static __thread uint32_t stepped __attribute__((tls_model("initial-exec")));
+static __thread unsigned long mask_before_step __attribute__((tls_model("initial-exec")));
 
 static SigactionFunction *real_sigaction;
+
+static _Noreturn void fail(const char *reason)
+{
+    dprintf(STDERR_FILENO, "shadow run: %s\n", reason);
+    _exit(125);
+}
 
 static void report(const char *format, unsigned first, unsigned second, const char *asker)
 {
@@ -107,11 +115,19 @@ static void report(const char *format, unsigned first, unsigned second, const ch
     } else if (length > 1 && line[length - 2] == ' ') {
         line[--length - 1] = '\n';
     }
-    int fd = syscall(SYS_openat, AT_FDCWD, report_path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
-    if (fd >= 0) {
-        syscall(SYS_write, fd, line, (size_t)length);
-        syscall(SYS_close, fd);
-    }
+    long fd;
+    do
+        fd = syscall(SYS_openat, AT_FDCWD, report_path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+    while (fd < 0 && errno == EINTR);
+    if (fd < 0)
+        fail("the report cannot be opened");
+    long written;
+    do
+        written = syscall(SYS_write, fd, line, (size_t)length);
+    while (written < 0 && errno == EINTR);
+    if (written != length)
+        fail("the report cannot be written");
+    syscall(SYS_close, fd);
     errno = before;
 }
 
@@ -171,7 +187,11 @@ static void find_asker(uint64_t first_argument, char *out, size_t size)
         uint64_t code = look(object + OBJECT_CODE, 8);
         size_t length = copy_atom(runtime, (uint32_t)look(code + CODE_FILE, 4), out, size - 100);
         out[length++] = '|';
-        length += copy_atom(runtime, (uint32_t)look(code + CODE_NAME, 4), out + length, 80);
+        size_t name = copy_atom(runtime, (uint32_t)look(code + CODE_NAME, 4), out + length, 80);
+        if (name)
+            length += name;
+        else
+            length += snprintf(out + length, size - length, ":%u:%u", (unsigned)look(code + CODE_LINE, 4), (unsigned)look(code + CODE_COLUMN, 4));
         out[length] = 0;
         return;
     }
@@ -249,6 +269,8 @@ static bool do_first_instruction(greg_t *registers, uint32_t entry, uint8_t firs
 static void hand_on(int number, siginfo_t *info, void *context)
 {
     struct sigaction action = of_program[number];
+    if (action.sa_flags & SA_RESETHAND && action.sa_handler != SIG_DFL && action.sa_handler != SIG_IGN)
+        of_program[number] = (struct sigaction) { .sa_handler = SIG_DFL };
     if (action.sa_flags & SA_SIGINFO) {
         action.sa_sigaction(number, info, context);
         return;
@@ -281,8 +303,17 @@ static bool is_new_caller(int64_t index, uint32_t caller)
     return false;
 }
 
+/// The signal mask that the interrupted code gets back. The kernel's has 8 bytes, a `sigset_t` has more.
+static unsigned long *mask_of(void *context)
+{
+    return &((ucontext_t *)context)->uc_sigmask.__val[0];
+}
+
 /// The breakpoint of an entry: `rip` stands behind its byte. Another thread may have taken it away meanwhile, then the
 /// instruction runs as it is.
+///
+/// No other signal may arrive while an instruction is stepped: its handler could step one too, and `stepped` has room for
+/// one only.
 static void on_trap(int number, siginfo_t *info, void *context)
 {
     greg_t *registers = ((ucontext_t *)context)->uc_mcontext.gregs;
@@ -290,11 +321,12 @@ static void on_trap(int number, siginfo_t *info, void *context)
         write_code(stepped, BREAKPOINT);
         stepped = 0;
         registers[REG_EFL] &= ~(greg_t)TRAP_FLAG;
+        *mask_of(context) = mask_before_step;
         return;
     }
     uint64_t at = (uint64_t)registers[REG_RIP] - 1;
     int64_t index = at >= head->text_start && at < head->text_end ? last_not_above(entries, head->entry_count, (uint32_t)at) : -1;
-    if (info->si_code != SI_KERNEL || index < 0 || entries[index] != at) {
+    if (info->si_code != SI_KERNEL || index < 0 || entries[index] != at || first_bytes[index] == BREAKPOINT) {
         hand_on(number, info, context);
         return;
     }
@@ -302,6 +334,7 @@ static void on_trap(int number, siginfo_t *info, void *context)
     registers[REG_RIP] = entry;
     if (*(volatile uint8_t *)(uintptr_t)entry != BREAKPOINT)
         return;
+    int before = errno;
     uint64_t caller = *(uint64_t *)registers[REG_RSP] - 1;
     if (!is_gone(caller) && is_new_caller(index, caller < UINT32_MAX ? (uint32_t)caller : 1)) {
         char asker[384];
@@ -310,13 +343,17 @@ static void on_trap(int number, siginfo_t *info, void *context)
     } else if (atomic_fetch_add_explicit(&quiet_calls[index], 1, memory_order_relaxed) == QUIET_CALLS) {
         write_code(entry, first_bytes[index]);
         report("unwatched %x\n", entry, 0, "");
+        errno = before;
         return;
     }
     if (!do_first_instruction(registers, entry, first_bytes[index])) {
         write_code(entry, first_bytes[index]);
         stepped = entry;
         registers[REG_EFL] |= TRAP_FLAG;
+        mask_before_step = *mask_of(context);
+        *mask_of(context) = ~(1UL << (SIGTRAP - 1) | 1UL << (SIGSEGV - 1));
     }
+    errno = before;
 }
 
 static void on_fault(int number, siginfo_t *info, void *context)
@@ -326,12 +363,14 @@ static void on_fault(int number, siginfo_t *info, void *context)
         hand_on(number, info, context);
         return;
     }
+    int before = errno;
     int64_t index = last_not_above(hidden_at, head->builtin_count, (uint32_t)(at - hidden));
     size_t size = (builtins[index].length + PAGE) / PAGE * PAGE;
     mprotect(hidden + hidden_at[index], size, PROT_READ);
     char asker[384];
     find_asker(0, asker, sizeof(asker));
     report("builtin %x %x %s\n", builtins[index].pointer, 0, asker);
+    errno = before;
 }
 
 static bool is_ours(int number)
@@ -414,12 +453,6 @@ EXPORT int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_acti
     return real(pid, path, actions, attributes, arguments, environment);
 }
 
-static _Noreturn void fail(const char *reason)
-{
-    dprintf(STDERR_FILENO, "shadow run: %s\n", reason);
-    _exit(125);
-}
-
 static void *own_memory(size_t size)
 {
     void *memory = mmap(NULL, size + PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -454,6 +487,17 @@ static void hide_builtins(void)
     mprotect(hidden, hidden_size, PROT_NONE);
 }
 
+/// The program may change its directory before a later line.
+static void keep_report_path(const char *path)
+{
+    char directory[sizeof(report_path)] = "";
+    if (path[0] != '/' && !getcwd(directory, sizeof(directory)))
+        fail("the path of the report cannot be made absolute");
+    int length = snprintf(report_path, sizeof(report_path), "%s%s%s", directory, directory[0] ? "/" : "", path);
+    if (length < 0 || length >= (int)sizeof(report_path))
+        fail("the path of the report is too long");
+}
+
 __attribute__((constructor)) static void start(void)
 {
     const char *list = getenv("LOKMA_SHADOW");
@@ -471,7 +515,7 @@ __attribute__((constructor)) static void start(void)
         fail("the list is none of this version");
     if (sizeof(Head) + 4 * ((size_t)read->section_count + read->entry_count + 2 * (size_t)read->builtin_count) != (size_t)status.st_size)
         fail("the list ends early");
-    snprintf(report_path, sizeof(report_path), "%s", out);
+    keep_report_path(out);
     ssize_t length = readlink("/proc/self/exe", own_path, sizeof(own_path) - 1);
     own_path[length > 0 ? length : 0] = 0;
     own_pid = getpid();
@@ -490,15 +534,24 @@ __attribute__((constructor)) static void start(void)
     head = read;
     hide_builtins();
     struct sigaction action = { .sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART };
-    action.sa_sigaction = on_trap;
-    real_sigaction(SIGTRAP, &action, NULL);
     action.sa_sigaction = on_fault;
     real_sigaction(SIGSEGV, &action, NULL);
+    sigfillset(&action.sa_mask);
+    sigdelset(&action.sa_mask, SIGSEGV);
+    action.sa_sigaction = on_trap;
+    real_sigaction(SIGTRAP, &action, NULL);
+    sigset_t ours;
+    sigemptyset(&ours);
+    sigaddset(&ours, SIGTRAP);
+    sigaddset(&ours, SIGSEGV);
+    if (sigprocmask(SIG_UNBLOCK, &ours, NULL))
+        fail("the signals of the breakpoints cannot be unblocked");
     allow_writing(head->text_start, head->text_end, PROT_READ | PROT_EXEC);
     for (uint32_t i = 0; i < head->entry_count; i++) {
         uint8_t *entry = (uint8_t *)(uintptr_t)entries[i];
         first_bytes[i] = *entry;
-        *entry = BREAKPOINT;
+        if (first_bytes[i] != BREAKPOINT)
+            *entry = BREAKPOINT;
     }
     report("watched %u\n", head->entry_count, 0, "");
 }

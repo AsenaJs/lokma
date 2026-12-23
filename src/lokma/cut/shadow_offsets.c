@@ -19,6 +19,8 @@ void lokma_shadow_offsets(void)
     SAY(OBJECT_CODE, offsetof(JSObject, u.func.function_bytecode));
     SAY(CODE_NAME, offsetof(JSFunctionBytecode, func_name));
     SAY(CODE_FILE, offsetof(JSFunctionBytecode, filename));
+    SAY(CODE_LINE, offsetof(JSFunctionBytecode, line_num));
+    SAY(CODE_COLUMN, offsetof(JSFunctionBytecode, col_num));
     SAY(CLASS_FUNCTION, JS_CLASS_BYTECODE_FUNCTION);
     SAY(CLASS_GENERATOR, JS_CLASS_GENERATOR_FUNCTION);
     SAY(CLASS_ASYNC, JS_CLASS_ASYNC_FUNCTION);
