@@ -1,0 +1,31 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -10554,6 +10554,10 @@
+     return js_throw_evaluating(ctx, "Cannot access invalid private field");
+ }
+ 
++#ifndef JS_PRIVATE_ON_NON_EXTENSIBLE
++#define JS_PRIVATE_ON_NON_EXTENSIBLE false
++#endif
++
+ // nonextensible-applies-to-private proposal; note that proxy objects are
+ // always extensible
+ static int JS_DefinePrivateField(JSContext *ctx, JSValueConst obj,
+@@ -10575,7 +10579,7 @@
+     }
+     prop = js_symbol_to_atom(ctx, name);
+     p = JS_VALUE_GET_OBJ(obj);
+-    if (unlikely(!p->extensible)) {
++    if (unlikely(!p->extensible && !JS_PRIVATE_ON_NON_EXTENSIBLE)) {
+         JS_ThrowTypeError(ctx, "object is not extensible");
+         goto fail;
+     }
+@@ -10689,7 +10693,7 @@
+ 
+     if (JS_IsObject(obj)) {
+         p1 = JS_VALUE_GET_OBJ(obj);
+-        if (unlikely(!p1->extensible)) {
++        if (unlikely(!p1->extensible && !JS_PRIVATE_ON_NON_EXTENSIBLE)) {
+             JS_FreeAtom(ctx, brand_atom);
+             JS_ThrowTypeError(ctx, "object is not extensible");
+             return -1;

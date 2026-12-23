@@ -211,6 +211,25 @@ static bool js_is(const char *expression, const char *expected)
 
 #define IS(expression, expected) CHECK(js_is(expression, expected))
 
+static void scripts_are_counted_while_blocks_are(void)
+{
+    js("globalThis.c = createContext({})");
+    JS_SetBlockCounting(rt, true);
+    IS("runInThisContext('function counted() { return 1 } counted(); counted()', { filename: 'file:///counted-script.js' })", "1");
+    IS("runInContext('(() => 2)()', c, { filename: 'file:///counted-elsewhere.js' })", "2");
+    JS_SetBlockCounting(rt, false);
+    const JSCountedScript *script = NULL;
+    for (int i = 0; JS_GetCountedScript(rt, i); i++)
+        if (!strcmp(JS_GetCountedScript(rt, i)->filename, "file:///counted-script.js"))
+            script = JS_GetCountedScript(rt, i);
+    CHECK(script && script->range_count == 2);
+    CHECK(script && script->range_count == 2 && script->ranges[1].kind == JS_COUNTED_FUNCTION && script->ranges[1].count == 2);
+    for (int i = 0; JS_GetCountedScript(rt, i); i++)
+        if (!strcmp(JS_GetCountedScript(rt, i)->filename, "file:///counted-elsewhere.js"))
+            script = JS_GetCountedScript(rt, i);
+    CHECK(script && script->range_count == 2 && script->ranges[1].count == 1);
+}
+
 static void names(void)
 {
     js("var sandbox = { a: 1, Math: 'mine' }; sandbox.peek = name => sandbox[name]; var c = createContext(sandbox)");
@@ -449,6 +468,12 @@ static void own_queue(void)
     jobs();
     IS("text(c.order)", "[0,1,2,\"outside\"]");
 
+    js("var ticks = 'Promise.resolve().finally(() => {}).then(() => order.push(\"finally\")); { let c = Promise.resolve(); for (let i = 1; i < 6; i++) c = c.then(() => order.push(i)) }';"
+       "var f = createContext({ order: [] }, { microtaskMode: 'afterEvaluate' }); runInContext(ticks, f); var g = createContext({ order: [] }); runInContext(ticks, g)");
+    jobs();
+    IS("text(f.order)", "[1,2,3,\"finally\",4,5]");
+    IS("text(g.order)", "[1,\"finally\",2,3,4,5]");
+
     js("var seen = []; var d = createContext({}, { microtaskMode: 'afterEvaluate' });"
        "var inner = runInContext('Promise.resolve(1)', d); (async () => { await inner; seen.push('outer') })()");
     jobs();
@@ -479,6 +504,74 @@ static void own_queue(void)
     js("runInContext('Promise.resolve().then(() => seen.push(\"never\"))', createContext({ seen }, { microtaskMode: 'afterEvaluate' }));"
        "var e = createContext({ seen }, { microtaskMode: 'afterEvaluate' }); runInContext('var p = Promise.resolve()', e); e.p.then(() => 0); e = null");
     jobs();
+}
+
+static void imports_with_an_own_queue(void)
+{
+    js("var ns = { namespace: 1 }; var open = importModuleDynamically => [createContext({ out: [] }, { microtaskMode: 'afterEvaluate' }), { importModuleDynamically }]");
+    js("var [c, options] = open(async () => ns); runInContext('import(\"x\").then(v => out.push(v))', c, options)");
+    CHECK(holds("c.out[0] === ns"));
+
+    js("var [c, options] = open(() => Promise.reject('no')); runInContext('() => { import(\"x\").catch(e => out.push(e)) }', c, options)()");
+    jobs();
+    IS("text(c.out)", "[]");
+    js("runInContext('', c)");
+    IS("text(c.out)", "[\"no\"]");
+
+    js("var [c, options] = open(name => name === 'b' ? ns : Promise.reject(name)); runInContext('() => { for (const n of \"abc\") import(n).catch(() => 0).then(() => out.push(n)) }', c, options)()");
+    jobs();
+    js("runInContext('', c)");
+    IS("text(c.out)", "[\"a\",\"b\",\"c\"]");
+
+    js("var asked = 0; var [c, options] = open(async () => ({ get namespace() { asked++ } })); runInContext('import(\"x\")', c, options)");
+    jobs();
+    js("runInContext('', c)");
+    IS("asked", "0");
+
+    js("var [c, options] = open(() => {}); runInContext('import(\"x\").catch(e => out.push(e instanceof Error, e.code))', c, options)");
+    js("runInContext('() => { import(\"x\").catch(e => out.push(e instanceof Error, e.code)) }', c, options)()");
+    jobs();
+    js("runInContext('', c)");
+    IS("text(c.out)", "[true,\"ERR_VM_MODULE_NOT_MODULE\",true,\"ERR_VM_MODULE_NOT_MODULE\"]");
+
+    js("var settle; var [c, options] = open(() => new Promise(resolve => { settle = resolve })); c.settle = v => settle(v); var got; runInContext('() => { const p = import(\"x\"); Promise.resolve().then(() => settle(1)); return p }', c, options)().then(v => { got = v }); runInContext('', c)");
+    jobs();
+    IS("got", "1");
+    js("got = undefined; var give = runInContext('f => f(2)', c); runInContext('() => import(\"x\")', c, options)().then(v => { got = v }); give(settle)");
+    jobs();
+    IS("got", "2");
+
+    js("got = undefined; runInThisContext('import(\"x\")', { importModuleDynamically: () => { const p = Promise.resolve(3); p.then = Promise.prototype.then; Object.defineProperty(p, 'constructor', { get() { throw 'asked' } }); return p } }).catch(e => { got = e })");
+    jobs();
+    IS("got", "asked");
+    js("var lazy = runInNewContext('Promise.prototype.then = resolve => resolve(1); Promise.resolve()'); var out; runInThisContext('import(\"x\")', { importModuleDynamically: () => lazy }).then(v => { out = v })");
+    jobs();
+    IS("out", "1");
+    js("var plain = runInNewContext('Promise.resolve(2)'); runInThisContext('import(\"x\")', { importModuleDynamically: () => plain }).then(v => { out = v })");
+    jobs();
+    IS("out", "2");
+}
+
+static void errors_without_frames(void)
+{
+    js("var c = createContext({}); runInContext('Error.stackTraceLimit = 0', c)");
+    IS("var e = failure(() => compileFunction('a b', [], { parsingContext: c, filename: 'plugin.js' })); e.stack === 'plugin.js:1\\na b\\n  ^\\n\\nSyntaxError: ' + e.message", "true");
+    js("var out = []; runInContext('import(\"x\")', c).catch(e => out.push(e.stack)); runInContext('eval', c)('import(\"x\")').catch(e => out.push(e.stack))");
+    jobs();
+    IS("text(out)", "[\"TypeError: A dynamic import callback was not specified.\",\"Error: Could not import the module 'x'.\"]");
+    js("out = []; var missing = e => out.push(e.code); runInNewContext('Promise.resolve(\\'import(\"x\")\\').then(eval)').catch(missing); runInNewContext('Promise.resolve(\\'eval(\\\\\\'import(1)\\\\\\')\\').then(eval)').catch(missing)");
+    IS("top(failure(() => new Script('f()').runInContext(Object.assign(createContext({}), { f: runInContext('eval', createContext({}))('() => { throw new Error(1) }\\n//# sourceURL=out.js') }))), 1)", "out.js:1");
+    js("runInContext('eval', c)('() => import(\"y\")')().catch(e => out.push(e.message)); runInContext('Function', c)('return import(\"z\")')().catch(e => out.push(e.message))");
+    jobs();
+    IS("text(out.sort())", "[\"Could not import the module 'y'.\",\"Could not import the module 'z'.\",\"ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING\",\"ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING\"]");
+    js("out = []; var asking = createContext({}, { importModuleDynamically: () => ({ namespace: 1 }) }); for (const run of [() => runInContext('eval', asking)('import(\"x\")'), () => runInContext('Function', asking)('return import(\"x\")')(), () => runInContext('eval', asking)('eval(\"import(1)\")')]) run().then(v => out.push(v), e => out.push(e.message))");
+    js("runInContext('Promise.resolve(\\'import(\"x\")\\').then(eval)', asking).then(v => out.push(v))");
+    jobs();
+    IS("text(out.sort())", "[1,\"Could not import the module '1'.\",\"Could not import the module 'x'.\",\"Could not import the module 'x'.\"]");
+    js("out = []; runInNewContext('delete Error.stackTraceLimit; import(\"x\")').catch(e => out.push(e.code, 'stack' in e))");
+    js("runInNewContext('import(\"x\")', {}, { importModuleDynamically() {} }).catch(e => out.push(e.stack.split('\\n')[0]))");
+    jobs();
+    IS("text(out)", "[\"ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING\",false,\"Error: Provided module is not an instance of Module\"]");
 }
 
 static void functions(void)
@@ -564,7 +657,7 @@ static void imports(void)
     IS("text(out.then)", "{\"k\":1}");
     js("runInThisContext('import(\"z\")', { importModuleDynamically: () => Object.defineProperty(Promise.resolve({ k: 2 }), 'then', { get() { throw 'own' } }) }).then(...keep('own'))");
     jobs();
-    IS("text(out.own)", "{\"k\":2}");
+    IS("out.own", "own");
     js("var kinds = { value: () => 1, promise: () => Promise.resolve(1), nothing() {}, rejected: () => Promise.reject(2), throws() { throw 3 }, thenable: () => ({ then(r, j) { j(4) } }) }; var counts = {}");
     js("for (const name in kinds) (async () => { let n = 0, end; runInThisContext('import(\"z\")', { importModuleDynamically: kinds[name] }).then(v => end = 'ok ' + v, e => end = 'error ' + (e.code ?? e)); while (!end) { await 0; n++ } counts[name] = n + ' ' + end })()");
     jobs();
@@ -776,6 +869,24 @@ static void module_imports_and_cache(void)
     IS("text(c.order) + (p instanceof Promise)", "[0,1]true");
 }
 
+static void module_imports_with_an_own_queue(void)
+{
+    js("var open = () => createContext({ out: [] }, { microtaskMode: 'afterEvaluate' })");
+    js("var c = open(); var target = linked(source('export var here = 1')); target.native.evaluate(); var m = linked(source('out.push((await import(\"t\")).here)', { context: c, importer: () => target })); m.native.evaluate()");
+    IS("text(c.out)", "[]");
+    jobs();
+    IS("text(c.out)", "[]");
+    js("runInContext('', c)");
+    IS("text(c.out)", "[1]");
+    js("c = open(); c.target = target; m = linked(source('const p = import(\"t\"); Promise.resolve().then(() => settle(target)); out.push((await p).here)', { context: c, importer: () => new Promise(resolve => { c.settle = resolve }) })); m.native.evaluate()");
+    jobs();
+    IS("text(c.out)", "[]");
+    js("runInContext('', c)");
+    IS("text(c.out)", "[1]");
+    js("c = createContext({}); runInContext('Error.stackTraceLimit = 0', c)");
+    IS("var e = failure(() => source('a b', { context: c })); e.stack === 'SyntaxError: ' + e.message", "true");
+}
+
 static void garbage(void)
 {
     Bun__NodeVM__setNewContextsHaveGC(true);
@@ -788,8 +899,10 @@ static void garbage(void)
     JS_FreeValue(ctx, buffer_prototype);
 }
 
-RUN_TESTS({ "setup", setup }, { "names", names }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
+RUN_TESTS({ "setup", setup }, { "names", names },
+    { "scripts are counted while blocks are", scripts_are_counted_while_blocks_are }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "shadow realms of contexts", shadow_realms_of_contexts },
     { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "own queue", own_queue },
+    { "imports with an own queue", imports_with_an_own_queue }, { "errors without frames", errors_without_frames },
     { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },
-    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "garbage", garbage })
+    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "module imports with an own queue", module_imports_with_an_own_queue }, { "garbage", garbage })

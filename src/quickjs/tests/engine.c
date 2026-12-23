@@ -277,6 +277,21 @@ static void prototypes_have_the_member_order_of_bun(void)
     CHECK(holds("names(BigInt.prototype) === 'toString,toLocaleString,valueOf' && names(Symbol.prototype) === 'description,toString,valueOf'"));
     CHECK(holds("names(Iterator.prototype) === 'toArray,forEach,some,every,find,reduce,map,filter,take,drop,flatMap,chunks,windows,includes,join'"));
     CHECK(holds("(12n).toLocaleString(16) === '12' && BigInt.prototype.toLocaleString.length === 0"));
+    CHECK(holds("names(Number.prototype) === 'toLocaleString,valueOf,toFixed,toExponential,toPrecision,toString'"));
+    CHECK(holds("Reflect.ownKeys(Number).join() === 'length,name,isFinite,isNaN,isSafeInteger,prototype,EPSILON,MAX_VALUE,MIN_VALUE,MAX_SAFE_INTEGER,"
+                "MIN_SAFE_INTEGER,NEGATIVE_INFINITY,POSITIVE_INFINITY,NaN,parseInt,parseFloat,isInteger'"));
+    CHECK(holds("Number.parseInt === parseInt && Number.parseFloat === parseFloat && Number.prototype.constructor === Number"));
+    js("globalThis.TypedArray = Object.getPrototypeOf(Uint8Array)");
+    CHECK(holds("names(TypedArray) === 'length,name,prototype,of,from'"));
+    CHECK(holds("names(TypedArray.prototype) === 'toString,buffer,byteLength,byteOffset,copyWithin,sort,every,filter,entries,includes,fill,find,findLast,"
+                "findIndex,findLastIndex,forEach,indexOf,join,keys,lastIndexOf,length,map,reduce,reduceRight,reverse,set,slice,some,subarray,toLocaleString,"
+                "toReversed,toSorted,with,at,values' && TypedArray.prototype.toString === Array.prototype.toString"));
+    CHECK(holds("[Int8Array, Int16Array, Float32Array, BigUint64Array].every(T => names(T) === 'length,name,prototype,BYTES_PER_ELEMENT'"
+                "  && Object.getPrototypeOf(new T(1)) === T.prototype && !Object.getOwnPropertyDescriptor(T, 'prototype').configurable"
+                "  && new T(1).byteLength === T.BYTES_PER_ELEMENT)"));
+    CHECK(holds("Reflect.ownKeys(Uint8Array.prototype).join() === 'BYTES_PER_ELEMENT,constructor' || Reflect.ownKeys(Uint8Array.prototype).join() === "
+                "'BYTES_PER_ELEMENT,setFromBase64,setFromHex,toBase64,toHex,constructor'"));
+    js("delete globalThis.TypedArray");
     js("delete globalThis.names");
 }
 
@@ -589,8 +604,8 @@ static void a_promise_is_counted_as_it_lies(void)
 
 static void changed_promises_are_asked_again(void)
 {
-    static const char *const same[] = { "promise", "Object.freeze(promise)" };
-    static const char *const other[] = { "Object.assign(promise, { x: 1 })", "Object.setPrototypeOf(promise, null)", "Object.setPrototypeOf(promise, Object.create(Promise.prototype))",
+    static const char *const same[] = { "promise", "Object.freeze(promise)", "Object.assign(promise, { x: 1 })" };
+    static const char *const other[] = { "Object.assign(promise, { constructor: Promise })", "Object.setPrototypeOf(promise, null)", "Object.setPrototypeOf(promise, Object.create(Promise.prototype))",
         "new (class extends Promise {})(() => {})", "new Proxy(promise, {})", "({ then() {} })", "1" };
     char text[300];
     for (size_t i = 0; i < countof(same); i++) {
@@ -621,6 +636,8 @@ static void changed_promises_are_asked_again(void)
            "Object.defineProperty(Promise, Symbol.species, original.species); undefined");
         give("expected", lk_own(ctx, JS_NewString(ctx, changes[i][1])));
         CHECK(holds("note.join() + '/' + got.join() === expected"));
+        CHECK(ctx->std_promise_then + ctx->std_promise_species == 1);
+        ctx->std_promise_then = ctx->std_promise_species = true;
     }
     CHECK(js_promise_follows_std(ctx, lk_decode(js("settled"))));
     js("delete globalThis.note; delete globalThis.original; delete globalThis.got; delete globalThis.settled");
@@ -653,6 +670,191 @@ static void promises_settle_in_the_order_of_bun(void)
     js("delete globalThis.log");
 }
 
+/// The expected order is what the stock Bun prints for the same program.
+static void finally_takes_the_short_way_of_bun(void)
+{
+    js("(() => {\n"
+       "globalThis.log = [];\n"
+       "const say = x => { log.push(x) }, both = (n, p) => p.then(v => say(n + v), e => say(n + '!' + (e.name ?? e)));\n"
+       "(async () => { for (let i = 1; i < 7; i++) { await 0; say(i) } })();\n"
+       "const from = { a: () => 1, b: () => Promise.resolve(2), c: () => ({ then(r) { say('t'); r(3) } }), d: () => { throw 'd' }, e: () => Promise.reject('e'), f: () => ({ get then() { throw 'f' } }), g: () => ({ then(r, j) { j('g') } }) };\n"
+       "for (const n in from) both(n, Promise.resolve(0).finally(from[n]));\n"
+       "both('h', Promise.reject('h').finally(() => {}));\n"
+       "})()");
+    jobs();
+    CHECK(holds("log.join(' ') === '1 t 2 a0 d!d f!f h!h 3 b0 c0 e!e g!g 4 5 6'"));
+    js("delete globalThis.log");
+}
+
+static void finally_without_a_species_makes_a_plain_promise(void)
+{
+    js("globalThis.ended = Object.assign(Promise.resolve(3), { constructor: { [Symbol.species]: undefined } }).finally(() => {}); globalThis.got = 0; ended.then(value => { got = value })");
+    jobs();
+    CHECK(holds("got === 3 && ended.constructor === Promise"));
+    js("delete globalThis.ended; delete globalThis.got");
+}
+
+static void give_a_promise_of(const char *name, JSContext *realm)
+{
+    JSValue global = JS_GetGlobalObject(realm);
+    JS_SetPropertyStr(ctx, lk_decode(js("globalThis")), name, JS_GetPropertyStr(realm, global, "Promise"));
+    JS_FreeValue(realm, global);
+}
+
+/// Each in a realm of its own, because what is lost stays lost. `finally()` takes two jobs on the short way and four on that of the
+/// specification.
+static void whoever_writes_to_the_promise_loses_the_short_way(void)
+{
+    static const struct { const char *text; int jobs; } writes[] = {
+        { "0", 2 },
+        { "Object.defineProperty(P.prototype, 'then', Object.getOwnPropertyDescriptor(P.prototype, 'then'))", 2 },
+        { "Object.defineProperty(P.prototype, 'constructor', { value: P })", 2 },
+        { "Object.defineProperty(P, Symbol.species, Object.getOwnPropertyDescriptor(P, Symbol.species))", 2 },
+        { "P.prototype.catch = P.prototype.catch; P.prototype.other = 1; class S extends P {}; S.resolve(1).then()", 2 },
+        { "P.prototype.then = P.prototype.then", 4 },
+        { "P.prototype.constructor = P", 4 },
+        { "Object.defineProperty(P.prototype, 'then', { enumerable: true })", 4 },
+        { "{ const { then } = P.prototype; delete P.prototype.then; P.prototype.then = then }", 4 },
+        { "{ const first = Object.getOwnPropertyDescriptor(P, Symbol.species); Object.defineProperty(P, Symbol.species, { get() {} }); Object.defineProperty(P, Symbol.species, first) }", 4 },
+        { "Object.freeze(P.prototype)", 4 },
+        { "Object.getPrototypeOf(P.prototype).then = undefined; delete Object.getPrototypeOf(P.prototype).then", 4 },
+    };
+    for (size_t i = 0; i < countof(writes); i++) {
+        JSContext *other = JS_NewContext(rt);
+        CHECK(other);
+        give_a_promise_of("P", other);
+        js(writes[i].text);
+        js("globalThis.at = 0; { let n = 0; (async () => { for (; n < 9; n++) await 0 })(); P.resolve().finally(() => {}).then(() => { at = n }) }");
+        jobs();
+        CHECK(js("at") == lk_own(ctx, js_int32(writes[i].jobs)));
+        js("delete globalThis.P; delete globalThis.at");
+        JS_FreeContext(other);
+    }
+}
+
+static void a_generator_awaits_what_return_brings_to_its_delegate(void)
+{
+    js("(() => {\n"
+       "globalThis.log = [];\n"
+       "const say = x => { log.push(x) }, both = (n, p) => p.then(v => say(n + v.value + v.done), e => say(n + '!' + (e.name ?? e)));\n"
+       "const run = (n, inner, how) => { const it = (async function* () { try { yield* inner } finally { say(n + 'z') } })(); it.next().then(() => { both(n, how(it)); both(n + '-', it.next()) }) };\n"
+       "const ends = { [Symbol.asyncIterator]() { return { next: async () => ({ value: 1 }), return: async v => ({ value: v, done: true }), throw: async v => ({ value: 't' + v, done: true }) } } };\n"
+       "(async () => { for (let i = 1; i < 10; i++) { await 0; say(i) } })();\n"
+       "run('a', [1, 2], it => it.return(5)); run('b', ends, it => it.return(Promise.resolve(6))); run('c', ends, it => it.return(Promise.reject('r'))); run('d', [1], it => it.return(Promise.reject('r')));\n"
+       "both('e', (async function* () {})().return(Object.defineProperty(Promise.resolve(1), 'constructor', { get() { throw 'p' } })));\n"
+       "})()");
+    jobs();
+    CHECK(holds("log.join(' ') === '1 e!p 2 3 4 bz cz 5 az b6true b-undefinedtrue cundefinedtrue c-undefinedtrue dz 6 a5true a-undefinedtrue d!TypeError d-undefinedtrue 7 8 9'"));
+    js("delete globalThis.log");
+}
+
+static JSValue stops(JSContext *realm, JSValueConst self, int argc, JSValueConst *argv)
+{
+    JS_ThrowInternalError(realm, "stopped");
+    JS_SetUncatchableError(realm, realm->rt->current_exception);
+    return JS_EXCEPTION;
+}
+
+/// `return()` of a generator inside of `yield *` asks a promise for its constructor, which can call the generator again: such a call waits.
+/// The order is that of the stock Bun.
+static void a_delegate_is_not_entered_twice(void)
+{
+    js("(() => {\n"
+       "globalThis.log = [];\n"
+       "const inner = { [Symbol.asyncIterator]() { return this }, next() { return { value: 1 } }, return(v) { log.push('return' + v); return { value: v, done: true } } };\n"
+       "const it = (async function* () { yield* inner })(), value = Promise.resolve(5);\n"
+       "let asked = 0;\n"
+       "Object.defineProperty(value, 'constructor', { get() { log.push('asked'); if (asked++ < 3) it.next().then(r => log.push('next' + r.value + r.done)); return Promise } });\n"
+       "it.next().then(() => it.return(value)).then(r => log.push('returned' + r.value + r.done), e => log.push(e.name));\n"
+       "})()");
+    jobs();
+    CHECK(holds("log.join(' ') === 'asked return5 nextundefinedtrue returned5true'"));
+    js("delete globalThis.log");
+}
+
+/// Once a stop has gone by, a generator that it hit answers again.
+static void a_stopped_return_does_not_block_a_generator(void)
+{
+    give("stop", lk_own(ctx, JS_NewCFunction(ctx, stops, "stop", 0)));
+    js("globalThis.log = []; globalThis.it = (async function* () {})(); it.next(); undefined");
+    jobs();
+    static const char hit[] = "{ let asked = 0; it.return(Object.defineProperty(Promise.resolve(1), 'constructor', { get() { return asked++ ? Promise : stop() } })) }";
+    JSValue result = JS_Eval(ctx, hit, strlen(hit), "stop.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(JS_IsException(result) && JS_IsUncatchableError(rt->current_exception));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    js("it.next().then(r => log.push(r.done)); undefined");
+    jobs();
+    CHECK(holds("log.join() === 'true'"));
+    js("delete globalThis.log; delete globalThis.it; delete globalThis.stop");
+}
+
+/// A stop on its way out runs no `return()` of an iterator.
+static void a_stop_closes_no_iterator(void)
+{
+    give("stop", lk_own(ctx, JS_NewCFunction(ctx, stops, "stop", 0)));
+    js("globalThis.closed = 0; globalThis.endless = { [Symbol.iterator]() { return this }, next() { return { value: 1 } }, return() { closed++; return {} } };"
+       "globalThis.Stops = class extends Promise { static resolve() { return stop() } }; undefined");
+    static const char *const ways[] = { "Stops.all(endless)", "Stops.race(endless)", "Array.from(endless, stop)" };
+    for (size_t i = 0; i < countof(ways); i++) {
+        JSValue result = JS_Eval(ctx, ways[i], strlen(ways[i]), "stop.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_IsException(result) && JS_IsUncatchableError(rt->current_exception));
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    }
+    CHECK(holds("closed === 0"));
+    js("delete globalThis.closed; delete globalThis.endless; delete globalThis.Stops; delete globalThis.stop");
+}
+
+/// A plain promise of a realm that nobody has changed is followed without a question. Later a promise that was given is asked once, and
+/// again by its own `then()` when it names another constructor. The numbers are those of the stock Bun.
+static void promise_all_asks_for_the_species_like_bun(void)
+{
+    js("globalThis.asked = 0; globalThis.first = Object.getOwnPropertyDescriptor(Promise, Symbol.species); globalThis.species = Promise;"
+       "Object.defineProperty(Promise, Symbol.species, { configurable: true, get() { asked++; return species } });"
+       "globalThis.ask = given => ['all', 'allSettled', 'any', 'race'].map(name => { asked = 0; Promise[name](given()).catch = 1; return asked }).join()");
+    CHECK(holds("ask(() => [1, {}]) === '0,0,0,0'"));
+    CHECK(holds("ask(() => [Promise.resolve(1)]) === '1,1,1,1'"));
+    CHECK(holds("ask(() => [1, new Promise(() => {}), 2]) === '1,1,1,1'"));
+    js("species = class Other extends Promise {}");
+    CHECK(holds("ask(() => [1, {}]) === '0,0,0,0'"));
+    CHECK(holds("ask(() => [Promise.resolve(1), 1]) === '2,2,2,2'"));
+    jobs();
+    js("Object.defineProperty(Promise, Symbol.species, first); delete globalThis.asked; delete globalThis.first; delete globalThis.species; delete globalThis.ask");
+    ctx->std_promise_species = true;
+}
+
+/// A stop is thrown once. A promise that is rejected with it would keep it from whoever ends the jobs.
+static void no_promise_takes_a_stop(void)
+{
+    static const char *const ways[] = {
+        "Promise.resolve({ then: stop })",
+        "Promise.resolve().then(() => ({ get then() { return stop() } }))",
+        "Promise.resolve().then(() => new Promise(stop))",
+        "Promise.resolve().then(() => Promise.try(stop))",
+        "Promise.resolve().then(() => Promise.all({ [Symbol.iterator]: stop }))",
+        "Promise.resolve().then(() => Promise.race({ [Symbol.iterator]: stop }))",
+        "Promise.resolve().finally(stop)",
+        "Promise.resolve().finally(() => ({ then: stop }))",
+        "(async () => { await 0; stop() })()",
+        "(async function* () { await 0; stop() })().next()",
+        "Promise.resolve().then(() => (async function* () { stop() })().next())",
+        "(async () => { await 0; for await (const x of { [Symbol.iterator]: () => ({ next: stop }) }); })()",
+        "(async () => { await 0; for (const x of { [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return: stop }) }) throw 1 })()",
+    };
+    give("stop", lk_own(ctx, JS_NewCFunction(ctx, stops, "stop", 0)));
+    for (size_t i = 0; i < countof(ways); i++) {
+        JSContext *last;
+        int result;
+        js(ways[i]);
+        do {
+            result = JS_ExecutePendingJob(rt, &last);
+        } while (result > 0);
+        CHECK(result < 0 && JS_IsUncatchableError(rt->current_exception));
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        jobs();
+    }
+    js("delete globalThis.stop");
+}
+
 static void instanceof_calls_no_function_of_the_engine(void)
 {
     CHECK(holds("(() => { const target = new Proxy(function f() {}, { get(t, k) { if (k === 'prototype') throw new Error('p'); return t[k] } });"
@@ -661,6 +863,11 @@ static void instanceof_calls_no_function_of_the_engine(void)
                 "  const bound = Base.bind(null), last = new Last();"
                 "  return last instanceof Base && last instanceof bound && !({} instanceof Base) && !(1 instanceof Base) && 7 instanceof Odd && !(last instanceof Odd) })()"));
     CHECK(holds("[{}, 1, () => {}].every(right => { try { ({}) instanceof right } catch (error) { return error instanceof TypeError } })"));
+    CHECK(holds("(() => { const is = new Function('a, b', 'return a instanceof b'); for (let i = 0; i < 400; i++) is({}, class {});"
+                "  const own = { [Symbol.hasInstance]: Function.prototype[Symbol.hasInstance] };"
+                "  return [Object.create(Function.prototype), Object.create(function () {}), own, new Proxy(Object.create(Function.prototype), {})].every(right =>"
+                "    [{}, 1].every(left => { try { is(left, right) } catch (error) { return error instanceof TypeError } return false })"
+                "    && Function.prototype[Symbol.hasInstance].call(right, {}) === false) })()"));
 }
 
 /// How deep the chain may be is a matter of the build: an optimized one follows it in a loop, as the stock Bun does.
@@ -685,6 +892,60 @@ static void a_string_gives_its_characters_to_a_copy_of_properties(void)
     CHECK(holds("(({0: a, length, ...rest}) => a + length + JSON.stringify(rest))('abc') === 'a3{\"1\":\"b\",\"2\":\"c\"}'"));
     CHECK(holds("Object.keys({...1, ...true, ...Symbol('s'), ...10n, ...null, ...undefined}).length === 0"));
     CHECK(holds("JSON.stringify(Object.assign({}, 'ab', 1, null)) === '{\"0\":\"a\",\"1\":\"b\"}'"));
+}
+
+static void a_copy_skips_a_name_that_is_gone(void)
+{
+    js("globalThis.source = () => ({ a: 1, get b() { delete this.c; this.d = 4; return 2 }, c: 3 });"
+       "globalThis.text = JSON.stringify;");
+    CHECK(holds("(() => { for (let i = 0; i < 100; i++)"
+                "  if (text(Object.assign({}, source())) !== '{\"a\":1,\"b\":2}' || text({ ...source() }) !== '{\"a\":1,\"b\":2}') return false; return true })()"));
+    CHECK(holds("(({ a, ...rest }) => text(rest) === '{\"b\":2}')(source())"));
+    CHECK(holds("Object.keys(Object.assign({}, { get b() { Object.defineProperty(this, 'c', { enumerable: false }); return 2 }, c: 3 })).join() === 'b'"));
+    CHECK(holds("Object.keys({ ...Object.defineProperty({ get b() { Object.defineProperty(this, 'c', { enumerable: true }); return 2 } }, 'c',"
+                "  { value: 3, configurable: true }) }).join() === 'b,c'"));
+    CHECK(holds("(() => { const s = { a: 1, b: 2 }; return Object.keys(Object.assign({ set a(v) { delete s.b } }, s)).join() === 'a' })()"));
+    CHECK(holds("(() => { const a = [1, 2, 3]; Object.defineProperty(a, 0, { get() { a.length = 1; return 0 }, enumerable: true }); return text({ ...a }) === '{\"0\":0}' })()"));
+    js("delete globalThis.source; delete globalThis.text");
+}
+
+static void a_write_below_a_namespace_is_refused(void)
+{
+    static const char text[] = "export let x = 1;";
+    JSValue module = JS_Eval(ctx, text, strlen(text), "sealed", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    JSModuleDef *definition = JS_VALUE_GET_PTR(module);
+    JSValue done = JS_EvalFunction(ctx, module);
+    give("ns", lk_own(ctx, JS_GetModuleNamespace(ctx, definition)));
+    JS_FreeValue(ctx, done);
+    js("globalThis.refused = change => { try { change() } catch (e) { return e instanceof TypeError } return false };");
+    CHECK(holds("['x', 'other', Symbol.iterator].every(key => refused(() => { 'use strict'; Object.create(ns)[key] = 5 })"
+                "  && refused(() => { 'use strict'; Object.create(Object.create(ns))[key] = 5 }) && !Reflect.set(Object.create(ns), key, 5))"));
+    CHECK(holds("!Reflect.set(ns, 'x', 5, {}) && !Reflect.set(ns, 'other', 5) && refused(() => Object.assign(Object.create(ns), { x: 1 }))"));
+    CHECK(holds("(() => { const own = Object.create(ns, { y: { value: 1, writable: true } }); own.y = 2; const middle = Object.create(ns, { x: { value: 1, writable: true } });"
+                "  const below = Object.create(middle); below.x = 3; return own.y === 2 && below.x === 3 })()"));
+    CHECK(holds("(() => { const set = new Function('o, v', \"'use strict'; o.added = v\"), keyed = new Function('o, k, v', \"'use strict'; o[k] = v\"),"
+                "  top = {}, middle = Object.create(top);"
+                "  for (let i = 0; i < 400; i++) { set(Object.create(middle), i); keyed(Object.create(middle), 'added', i) }"
+                "  Object.setPrototypeOf(top, ns);"
+                "  for (let i = 0; i < 400; i++) if (!refused(() => set(Object.create(middle), i)) || !refused(() => keyed(Object.create(middle), 'added', i))) return false;"
+                "  return true })()"));
+    CHECK(holds("['0', 1, '4294967294'].every(key => { const below = Object.create(Object.create(ns)); below[key] = 5;"
+                "  return below[key] === 5 && Reflect.set(Object.create(ns), key, 5) && !Reflect.set(ns, key, 5) && !Reflect.set(ns, key, 5, {})"
+                "    && refused(() => { 'use strict'; ns[key] = 5 }) })"));
+    CHECK(holds("['4294967295', '-1', '01', '1.5'].every(key => !Reflect.set(Object.create(ns), key, 5))"));
+    CHECK(holds("Array.prototype.push.call(Object.setPrototypeOf([], ns), 1) === 1 && Object.keys(Object.assign(Object.create(ns), { 0: 1 })).join() === '0'"));
+    js("delete globalThis.ns; delete globalThis.refused");
+}
+
+static void private_elements_go_on_an_object_that_takes_nothing_new(void)
+{
+    js("globalThis.Back = class { constructor(o) { return o } };"
+       "globalThis.Adds = class extends Back { #a = 1; #m() { return 2 } static read(o) { return o.#a + o.#m() } static write(o) { return o.#a = 5 } };");
+    CHECK(holds("(() => { for (let i = 0; i < 300; i++) for (const o of [Object.freeze({}), Object.preventExtensions({ y: 1 }), Object.seal([1]), Object.freeze(() => 1), {}]) {"
+                "  new Adds(o); if (Adds.read(o) !== 3 || Adds.write(o) !== 5) return false; } return true })()"));
+    CHECK(holds("(() => { const o = Object.freeze({}); new Adds(o); try { new Adds(o) } catch (e) { return e instanceof TypeError && Object.isFrozen(o) } })()"));
+    CHECK(holds("(() => { const o = Object.freeze({}); class Field extends Back { y = 1 } try { new Field(o) } catch (e) { return e instanceof TypeError } })()"));
+    js("delete globalThis.Back; delete globalThis.Adds");
 }
 
 static void a_sort_writes_back_what_it_has_read(void)
@@ -712,6 +973,264 @@ static void a_typed_sort_compares_the_values_that_were_there(void)
     CHECK(holds("(() => { const a = new Int32Array([3, 1, 2]), seen = new Set(); a.sort((x, y) => { seen.add(x).add(y); if (a.length) a.buffer.transfer(); return x - y });"
                 "  return a.length === 0 && [...seen].sort().join() === '1,2,3' })()"));
     CHECK(holds("(a => { try { a.sort(() => { throw 1 }) } catch (error) { return error === 1 && String(a) === '3,1,2' } })(new Uint8Array([3, 1, 2]))"));
+}
+
+static void a_join_inside_itself_gives_an_empty_text(void)
+{
+    CHECK(holds("(() => { const a = [1]; a.push(a, 2); return a.join() === '1,,2' && String(a) === '1,,2' && a.toLocaleString() === '1,,2' && a.join('-') === '1--2'"
+                "  && a.join() === '1,,2' })()"));
+    CHECK(holds("(() => { const b = [], c = [b, 1]; b.push(c, 2); return b.join() === ',1,2' && c.join() === ',2,1' && b.toLocaleString() === ',1,2' })()"));
+    CHECK(holds("(() => { const like = { length: 2, 0: 'x', join: Array.prototype.join, toString: Array.prototype.toString }; like[1] = like; return like.join() === 'x,' })()"));
+    CHECK(holds("(() => { const o = [1, { toString: () => o.join('+') }], twice = [1]; return o.join() === '1,' && [twice, twice].join() === '1,1' })()"));
+    CHECK(holds("(() => { const t = []; t.push(t, { toString() { throw 1 } }); try { t.join() } catch (e) { return e === 1 && [t.length, t[0] === t].join() === '2,true' } })()"));
+    CHECK(holds("(() => { const t = [0]; t.push(t); let n = 0; const odd = [t, { toString() { if (!n++) throw 1; return 'y' } }];"
+                "  try { odd.join() } catch (e) {} return odd.join() === '0,,y' })()"));
+#ifndef FORCE_GC_AT_MALLOC
+    CHECK(holds("(() => { let deep = [1]; for (let i = 0; i < 100000; i++) deep = [deep]; try { deep.join() } catch (e) { return e instanceof RangeError } })()"));
+#endif
+}
+
+static void a_date_of_one_number_is_read_as_in_bun(void)
+{
+    js("globalThis.day = text => { const d = new Date(text); return Number.isNaN(d.getTime()) ? '-' : [d.getFullYear(), d.getMonth() + 1, d.getDate()].join('.') };");
+    CHECK(holds("['-0', '+1', '.1', '000000000', '-00', '+000', 'abc -0'].map(day).join() === '2000.1.1,2001.1.1,2001.1.1,2000.1.1,2000.1.1,2000.1.1,2000.1.1'"));
+    CHECK(holds("['001', '-012', '013', '031', '032', '-50', '+100', '-5', '..5', 'jan +1'].map(day).join()"
+                "  === '2001.1.1,2001.12.1,-,-,2032.1.1,1950.1.1,100.1.1,2001.5.1,2001.5.1,2001.1.1'"));
+    CHECK(holds("day('-000001') === '-1.1.1' && day('+000000') === '0.1.1' && day('-000000') === '-' && day('Jan 1 0001') === '1.1.1' && day('Jan 5 2000') === '2000.1.5'"));
+    CHECK(holds("['5+', '5 -', '5 +', '-0+', '.1 +', 'Jan 5 +', '2024 -', '5-', '+5 .', 'Jan 5 .'].map(day).join() === '-,-,-,-,-,-,-,2001.5.1,2001.5.1,2001.1.5'"));
+    js("delete globalThis.day");
+}
+
+static int stops_at_once(JSContext *context, void *opaque)
+{
+    return 1;
+}
+
+static void last_index_is_zero_after_a_stop(void)
+{
+    static const struct {
+        const char *call;
+        const char *after;
+    } calls[] = {
+        { "text.replace(rx, 'b')", "rx.lastIndex === 0" },
+        { "text.replaceAll(rx, 'bb')", "rx.lastIndex === 0" },
+        { "text.match(rx)", "rx.lastIndex === 0" },
+        { "'aa'.replace(rx, () => { rx.lastIndex = 7; for (;;); })", "rx.lastIndex === 7" },
+        { "rx.exec = function () { this.lastIndex = 42; for (;;); }; text.replace(rx, 'b')", "rx.lastIndex === 42" },
+        { "text.match(rx)", "rx.lastIndex === 42" },
+        { "rx = /a|(?:b+)+c/g; ('aa' + 'b'.repeat(40)).replace(rx, 'x')", "rx.lastIndex === 0" },
+    };
+    js("globalThis.rx = /a/g; globalThis.text = 'a'.repeat(3000);");
+    for (size_t i = 0; i < countof(calls); i++) {
+        JS_SetInterruptHandler(rt, stops_at_once, NULL);
+        ctx->interrupt_counter = 100;
+        JSValue done = JS_Eval(ctx, calls[i].call, strlen(calls[i].call), "stop.js", JS_EVAL_TYPE_GLOBAL);
+        JS_SetInterruptHandler(rt, NULL, NULL);
+        CHECK(JS_IsException(done));
+        JSValue error = JS_GetException(ctx);
+        CHECK(JS_IsUncatchableError(error));
+        JS_FreeValue(ctx, error);
+        CHECK(holds(calls[i].after));
+    }
+    js("rx = /a/g; undefined");
+    CHECK(holds("(() => { rx.lastIndex = 7; try { text.replace(rx, () => { throw 1 }) } catch (e) { return e === 1 && rx.lastIndex === 0 } })()"));
+    js("delete globalThis.rx; delete globalThis.text");
+}
+
+static void with_resolvers_names_its_properties_as_bun(void)
+{
+    CHECK(holds("Reflect.ownKeys(Promise.withResolvers()).join() === 'resolve,reject,promise'"));
+    CHECK(holds("(() => { class Mine extends Promise {} const made = Promise.withResolvers.call(Mine); made.resolve(1);"
+                "  return made.promise instanceof Mine && typeof made.reject === 'function' })()"));
+}
+
+static int polls, stop_at;
+
+static int count_polls(JSContext *realm, void *opaque)
+{
+    return ++polls == stop_at;
+}
+
+static bool replaces_plainly(const char *text, const char *expression, const char *by)
+{
+    JSValue result = js_regexp_replace_plain(ctx, lk_decode(js(text)), lk_decode(js(expression)), lk_decode(js(by)));
+    bool taken = !JS_IsUninitialized(result);
+    JS_FreeValue(ctx, result);
+    return taken;
+}
+
+static void replace_leaves_out_only_what_nobody_sees(void)
+{
+    CHECK(holds("'warm'.replace(/x/g, 'y') === 'warm' && 'warm'.replace(/x/g, 'y') === 'warm'"));
+    CHECK(replaces_plainly("'bench'", "/\"/g", "'\"\"'") && replaces_plainly("'a\"b'", "/\"/g", "'\"\"'") && replaces_plainly("'\u20ac'", "/a/gu", "''"));
+    CHECK(!replaces_plainly("'bench'", "/b/", "'c'") && !replaces_plainly("'bench'", "/b/gy", "'c'") && !replaces_plainly("'bench'", "/b/g", "'$&'"));
+    CHECK(!replaces_plainly("'bench'", "Object.freeze(/b/g)", "'c'") && !replaces_plainly("'bench'", "Object.assign(/b/g, { exec: null })", "'c'") && !replaces_plainly("'bench'", "new (class extends RegExp {})('b', 'g')", "'c'"));
+    CHECK(holds("var rx = /\"/g; rx.lastIndex = 3; 'bench'.replace(rx, '') === 'bench' && rx.lastIndex === 0"));
+    CHECK(holds("rx.lastIndex = 3; '\"a\"b'.replace(rx, '\"\"') === '\"\"a\"\"b' && rx.lastIndex === 0"));
+    CHECK(holds("'abc'.replace(/x*/g, '-') === '-a-b-c-' && 'axxb'.replace(/x*/g, '-') === '-a--b-' && ''.replace(/x*/g, '-') === '-' && 'abc'.replace(/$/g, '!') === 'abc!'"));
+    CHECK(holds("'\\ud83d\\ude00a'.replace(/x*/gu, '-') === '-\\ud83d\\ude00-a-' && '\\ud83d\\ude00a'.replace(/x*/g, '-') === '-\\ud83d-\\ude00-a-' && '\\ud83d\\ude00a'.replace(/x*/gv, '-') === '-\\ud83d\\ude00-a-'"));
+    CHECK(holds("'\\u20ac,a,b'.replace(/,/g, ';') === '\\u20ac;a;b' && 'a,b'.replace(/,/g, '\\u20ac') === 'a\\u20acb' && '\\u015f\\u00e9'.replace(/\\u00e9/g, '') === '\\u015f'"));
+    CHECK(holds("var called = 0; 'abc'.replace(/x/g, () => called++) === 'abc' && called === 0 && 'abc'.replace(/b/g, m => m + m) === 'abbc'"));
+    CHECK(holds("'aXbX'.replace(/(x)|(b)/gi, '.') === 'a...' && RegExp.lastMatch === 'X' && RegExp.leftContext === 'aXb' && RegExp.$1 === 'X'"));
+    CHECK(holds("/q/.exec('pqr'); 'abc'.replace(/x/g, '') === 'abc' && RegExp.lastMatch === 'q'"));
+    CHECK(holds("'aab'.replace(/(?<=a)a|b/g, '') === 'a' && 'abab'.replace(/a(?=b)/g, 'c') === 'cbcb' && 'a.b.c'.replace(/\\./g, '') === 'abc'"));
+    CHECK(holds("(() => { try { 'abc'.replace(Object.freeze(/x/g), '') } catch (error) { return error.name === 'TypeError' } })()"));
+    CHECK(holds("(() => { const seen = []; const r = 'abc'.replace({ toString() { seen.push('search'); return 'b' }, [Symbol.replace]: undefined }, { toString() { seen.push('by'); return 'x' } }); return r === 'axc' && seen.join() === 'search,by' })()"));
+
+    CHECK(holds("var method = RegExp.prototype.exec, used = method; RegExp.prototype.exec = function (text) { called++; return used.call(this, text) }; 'abab'.replace(/a/g, '') === 'bb' && called === 3"));
+    CHECK(holds("RegExp.prototype.exec = used; 'abab'.replace(/a/g, '') === 'bb' && called === 3"));
+    CHECK(replaces_plainly("'bench'", "/b/g", "'c'"));
+    static const char *const getters[] = { "flags", "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky" };
+    for (size_t i = 0; i < countof(getters); i++) {
+        give("getter", lk_own(ctx, JS_NewString(ctx, getters[i])));
+        CHECK(holds("called = 0; var own = Object.getOwnPropertyDescriptor(RegExp.prototype, getter); Object.defineProperty(RegExp.prototype, getter, { configurable: true, get() { called++; return own.get.call(this) } });"
+                    " 'abab'.replace(/a/g, '') === 'bb' && called === 1"));
+        CHECK(holds("Object.defineProperty(RegExp.prototype, getter, own); 'abab'.replace(/a/g, '') === 'bb' && called === 1"));
+    }
+    CHECK(holds("used = RegExp.prototype[Symbol.replace]; RegExp.prototype[Symbol.replace] = () => 'mine'; 'abab'.replace(/a/g, '') === 'mine'"));
+    CHECK(holds("RegExp.prototype[Symbol.replace] = used; 'abab'.replace(/a/g, '') === 'bb'"));
+    CHECK(holds("Object.defineProperty(RegExp.prototype, 'exec', { configurable: true, get() { called++; return used2 } }); var used2 = /x/.constructor.prototype.test; called = 0; try { 'abab'.replace(/a/g, '') } catch {} called > 0"));
+    js("delete RegExp.prototype.exec");
+    CHECK(holds("called = 0; 'abab'.replace(/a/g, '') === 'bb'"));
+    js("Object.defineProperty(RegExp.prototype, 'exec', { value: method, writable: true, enumerable: false, configurable: true })");
+    ctx->regexp_looks = 0;
+    CHECK(replaces_plainly("'bench'", "/b/g", "'c'") && ctx->regexp_looks == 1);
+    js("delete globalThis.method");
+    js("delete globalThis.rx; delete globalThis.used; delete globalThis.used2; delete globalThis.own; delete globalThis.getter; delete globalThis.called");
+}
+
+/// The usual way must not come after an expression has run: it would run twice, and a request to stop would be lost.
+static void replace_runs_an_expression_once(void)
+{
+    LkValue text = js("'a'.repeat(22) + 'b'"), slow = js("/^(a|a)*$|b/g"), by = js("'c'");
+    CHECK(js_regexp_is_untouched(ctx, JS_VALUE_GET_OBJ(lk_decode(slow))));
+    JS_SetInterruptHandler(rt, count_polls, NULL);
+    ctx->interrupt_counter = 1000000;
+    stop_at = -1;
+    polls = 0;
+    JSValue found = js_regexp_exec(ctx, lk_decode(slow), 1, vc((JSValue[]){ lk_decode(text) }));
+    int once = polls;
+    JS_FreeValue(ctx, found);
+    CHECK(JS_IsObject(found) && once > 10);
+    JS_SetPropertyStr(ctx, lk_decode(slow), "lastIndex", js_int32(0));
+    polls = 0;
+    JSValue replaced = js_string_replace(ctx, lk_decode(text), 2, vc((JSValue[]){ lk_decode(slow), lk_decode(by) }), 0);
+    CHECK(JS_IsString(replaced) && polls >= once && polls <= once + 2);
+    JS_FreeValue(ctx, replaced);
+
+    for (stop_at = 1; stop_at < once; stop_at += once / 5) {
+        polls = 0;
+        CHECK(JS_IsException(js_string_replace(ctx, lk_decode(text), 2, vc((JSValue[]){ lk_decode(slow), lk_decode(by) }), 0)));
+        CHECK(polls == stop_at);
+        JSValue error = JS_GetException(ctx);
+        CHECK(JS_IsUncatchableError(error));
+        JS_FreeValue(ctx, error);
+    }
+    JS_SetInterruptHandler(rt, NULL, NULL);
+}
+
+/// A stop is asked for between two matches, however short they are.
+static void replace_can_be_stopped_between_matches(void)
+{
+    LkValue text = js("'a'.repeat(200000)"), by = js("'b'");
+    static const char *const expressions[] = { "/a/g", "/x*/g", "/(?=a)/gu" };
+    JS_SetInterruptHandler(rt, count_polls, NULL);
+    for (size_t i = 0; i < countof(expressions); i++) {
+        LkValue rx = js(expressions[i]);
+        CHECK(js_regexp_is_untouched(ctx, JS_VALUE_GET_OBJ(lk_decode(rx))));
+        for (stop_at = -1; stop_at < 4; stop_at += 3) {
+            polls = 0;
+            ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+            JSValue replaced = js_string_replace(ctx, lk_decode(text), 2, vc((JSValue[]){ lk_decode(rx), lk_decode(by) }), 0);
+            if (stop_at < 0) {
+                CHECK(JS_IsString(replaced) && polls >= 19);
+            } else {
+                CHECK(JS_IsException(replaced) && polls == stop_at && ctx->legacy_start < 50000);
+                JS_FreeValue(ctx, JS_GetException(ctx));
+            }
+            JS_FreeValue(ctx, replaced);
+        }
+    }
+    JS_SetInterruptHandler(rt, NULL, NULL);
+}
+
+/// Without memory `replace` leaves behind what the usual way does: `lastIndex` is 0 and `RegExp` knows the last match. A
+/// short result of a long text needs little memory.
+static void replace_fails_as_the_usual_way(void)
+{
+    static const struct { const char *text, *expression, *by; size_t memory; int last_match; bool fails; } cases[] = {
+        { "'a'.repeat(200000)", "/a/g", "'b'.repeat(500)", 3000000, 199999, true },
+        { "'b'.padStart(200001, 'a')", "/b/g", "'c'", 100000, 200000, true },
+        { "'a'.repeat(200000)", "/a/g", "''", 100000, 199999, false },
+    };
+    for (size_t i = 0; i < countof(cases); i++) {
+        LkValue text = js(cases[i].text), rx = js(cases[i].expression), by = js(cases[i].by);
+        JSObject *expression = JS_VALUE_GET_OBJ(lk_decode(rx));
+        expression->prop[0].u.value = js_int32(7);
+        CHECK(js_regexp_is_untouched(ctx, expression));
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + cases[i].memory);
+        JSValue replaced = js_string_replace(ctx, lk_decode(text), 2, vc((JSValue[]){ lk_decode(rx), lk_decode(by) }), 0);
+        JS_SetMemoryLimit(rt, 0);
+        CHECK(JS_IsException(replaced) == cases[i].fails && ctx->legacy_start == cases[i].last_match);
+        CHECK(JS_VALUE_GET_INT(expression->prop[0].u.value) == 0);
+        if (cases[i].fails)
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        else
+            CHECK(JS_IsString(replaced) && JS_VALUE_GET_STRING(replaced)->len == 0);
+        JS_FreeValue(ctx, replaced);
+    }
+}
+
+static LkValue from(JSContext *realm, const char *source)
+{
+    return lk_own(ctx, JS_Eval(realm, source, strlen(source), "other.js", JS_EVAL_TYPE_GLOBAL));
+}
+
+/// A function of the engine that belongs to another realm notes its matches there.
+static void replace_knows_the_realm_of_a_function(void)
+{
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    CHECK(replaces_plainly("'aXb'", "/X/g", "'-'"));
+    give("There", from(other, "RegExp"));
+    CHECK(holds("var mine = RegExp.prototype.exec; /first/.exec('first'); RegExp.prototype.exec = There.prototype.exec; 'aXb'.replace(/X/g, '-') === 'a-b' && RegExp.lastMatch === 'first' && There.lastMatch === 'X'"));
+    CHECK(!replaces_plainly("'aXb'", "/X/g", "'-'"));
+    CHECK(holds("RegExp.prototype.exec = mine; mine = RegExp.prototype[Symbol.replace]; RegExp.prototype[Symbol.replace] = There.prototype[Symbol.replace]; 'aXb'.replace(/X/g, '-') === 'a-b'"));
+    CHECK(!replaces_plainly("'aXb'", "/X/g", "'-'"));
+    CHECK(holds("RegExp.prototype[Symbol.replace] = mine; mine = Object.getOwnPropertyDescriptor(RegExp.prototype, 'flags'); Object.defineProperty(RegExp.prototype, 'flags', Object.getOwnPropertyDescriptor(There.prototype, 'flags')); 'aXb'.replace(/X/g, '-') === 'a-b'"));
+    CHECK(!replaces_plainly("'aXb'", "/X/g", "'-'"));
+    CHECK(holds("Object.defineProperty(RegExp.prototype, 'flags', mine); true"));
+    CHECK(replaces_plainly("'aXb'", "/X/g", "'-'") && !replaces_plainly("'aXb'", "new There('X', 'g')", "'-'"));
+    js("delete globalThis.mine; delete globalThis.There");
+    lk_context_destroy(other);
+}
+
+/// The short ways for flat texts against the long ones, which a wrapped text and wrapped arguments take.
+static void flat_texts_are_searched_as_all_others(void)
+{
+    js("globalThis.same = (text, name, ...args) => { const long = args.map(a => typeof a === 'number' || typeof a === 'string' ? { [Symbol.toPrimitive]: () => a } : a);"
+       " const a = text[name](...args), b = String.prototype[name].apply(new String(text), long); if (Object.is(a, b)) return true; throw new Error([text, name, args, a, b].join('|')) };"
+       "globalThis.places = [0, 1, 3, 4, 5, 12, 13, 99, -1, -5, -13, -99, 2147483647, -2147483648, 2.7, NaN, Infinity, -Infinity, '4', undefined, null, -0]; undefined");
+    CHECK(holds("['name=a&page=3', 'name=\\u015f&page=3', '', '&'].every(t => places.every(p => ['&', '=', '', 'page', '3', 'x', '\\u015f', 'name=a&page=3 '].every(w =>"
+                " ['indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith'].every(f => same(t, f, w, p) && same(t, f, w))) && same(t, 'slice', p) && places.every(q => same(t, 'slice', p, q))))"));
+    CHECK(holds("'undefined'.indexOf() === 0 && 'undefined'.includes() && 'undefined'.slice() === 'undefined' && String.prototype.slice.call(12345, 1, 3) === '23'"));
+    CHECK(holds("(() => { try { 'a'.startsWith(/a/) } catch (error) { return error.name === 'TypeError' } })() && (() => { try { ''.indexOf.call(null, 'a') } catch (error) { return error.name === 'TypeError' } })()"));
+    CHECK(holds("(() => { let rope = 'x'.repeat(9000); rope += 'needle' + rope; return rope.indexOf('needle') === 9000 && rope.slice(9000, 9006) === 'needle' && rope.slice(1000, 15000).indexOf('needle', 10) === 8000 })()"));
+    js("delete globalThis.same; delete globalThis.places");
+}
+
+static void one_text_is_joined_to_itself(void)
+{
+    CHECK(holds("['a'].join() === 'a' && ['a'].join('-') === 'a' && ['a'].join(undefined) === 'a' && [['b']].join() === 'b' && [null].join() === '' && [,].join() === '' && [].join('x') === '' && ['a', 'b'].join('') === 'ab'"));
+    CHECK(holds("(() => { const long = ['a']; long.length = 3; return long.join('+') === 'a++' })() && (() => { const kept = ['a']; let s = kept.join(); s += 'b'; return kept[0] === 'a' && s === 'ab' })()"));
+    CHECK(holds("(() => { let seen = 0; ['a'].join({ toString() { seen++; return '' } }); return seen === 1 })() && (() => { try { ['a'].join(Symbol()) } catch (error) { return error.name === 'TypeError' } })()"));
+    CHECK(holds("(() => { const own = ['a']; Object.defineProperty(own, 0, { get: () => 'g' }); return own.join() === 'g' })() && Array.prototype.join.call({ 0: 'o', length: 1 }) === 'o' && ['a'].toLocaleString() === 'a'"));
+}
+
+static void a_few_digits_are_a_number(void)
+{
+    CHECK(holds("[['0', 0], ['7', 7], ['007', 7], ['25', 25], ['999999999', 999999999], ['1234567890', 1234567890], ['', 0], [' 5', 5], ['5 ', 5], ['-5', -5], ['+5', 5], ['-0', -0], ['1e3', 1000], ['0x10', 16], ['1.5', 1.5],"
+                " ['1_0', NaN], ['5n', NaN], ['\\u0663', NaN], ['a', NaN], ['12a', NaN], ['\\u20ac', NaN]].every(([text, number]) => Object.is(Number(text), number) && Object.is(+text, number) && Object.is(text * 1, number * 1))"));
+    CHECK(holds("(() => { let rope = '1'.repeat(9000); rope += '2'; return Number(rope) === Infinity && Number('12345'.slice(1, 3)) === 23 })()"));
 }
 
 RUN_TESTS({ "prepare", prepare },
@@ -744,8 +1263,32 @@ RUN_TESTS({ "prepare", prepare },
     { "a promise is counted as it lies", a_promise_is_counted_as_it_lies },
     { "changed promises are asked again", changed_promises_are_asked_again },
     { "promises settle in the order of Bun", promises_settle_in_the_order_of_bun },
+    { "finally takes the short way of Bun", finally_takes_the_short_way_of_bun },
+    { "finally without a species makes a plain promise", finally_without_a_species_makes_a_plain_promise },
+    { "whoever writes to the promise loses the short way", whoever_writes_to_the_promise_loses_the_short_way },
+    { "a generator awaits what return brings to its delegate", a_generator_awaits_what_return_brings_to_its_delegate },
+    { "a delegate is not entered twice", a_delegate_is_not_entered_twice },
+    { "a stopped return does not block a generator", a_stopped_return_does_not_block_a_generator },
+    { "a stop closes no iterator", a_stop_closes_no_iterator },
+    { "Promise.all asks for the species like Bun", promise_all_asks_for_the_species_like_bun },
+    { "no promise takes a stop", no_promise_takes_a_stop },
     { "instanceof calls no function of the engine", instanceof_calls_no_function_of_the_engine },
     { "instanceof follows a long chain of bound functions", instanceof_follows_a_long_chain_of_bound_functions },
     { "a string gives its characters to a copy of properties", a_string_gives_its_characters_to_a_copy_of_properties },
+    { "a copy skips a name that is gone", a_copy_skips_a_name_that_is_gone },
+    { "a write below a namespace is refused", a_write_below_a_namespace_is_refused },
+    { "private elements go on an object that takes nothing new", private_elements_go_on_an_object_that_takes_nothing_new },
     { "a sort writes back what it has read", a_sort_writes_back_what_it_has_read },
-    { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there })
+    { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there },
+    { "a join inside itself gives an empty text", a_join_inside_itself_gives_an_empty_text },
+    { "a date of one number is read as in Bun", a_date_of_one_number_is_read_as_in_bun },
+    { "lastIndex is zero after a stop", last_index_is_zero_after_a_stop },
+    { "withResolvers names its properties as Bun", with_resolvers_names_its_properties_as_bun },
+    { "replace leaves out only what nobody sees", replace_leaves_out_only_what_nobody_sees },
+    { "replace runs an expression once", replace_runs_an_expression_once },
+    { "replace can be stopped between matches", replace_can_be_stopped_between_matches },
+    { "replace fails as the usual way", replace_fails_as_the_usual_way },
+    { "replace knows the realm of a function", replace_knows_the_realm_of_a_function },
+    { "flat texts are searched as all others", flat_texts_are_searched_as_all_others },
+    { "one text is joined to itself", one_text_is_joined_to_itself },
+    { "a few digits are a number", a_few_digits_are_a_number })

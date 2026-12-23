@@ -1818,7 +1818,10 @@ dependencies = [
  "enumset",
  "getrandom",
  "libc",
+ "lokma_compile_defaults",
  "lokma_cut",
+ "lokma_marks",
+ "lokma_pack",
  "lol_html",
  "rust-argon2",
  "scopeguard",
@@ -3194,6 +3197,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e5032e24019045c762d3c0f28f5b6b8bbf38563a65908389bf7978758920897"
 
 [[package]]
+name = "lokma_compile_defaults"
+version = "0.0.0"
+dependencies = [
+ "bun_core",
+ "bun_paths",
+ "bun_sema_standalone",
+ "bun_trim",
+ "lokma_cut",
+]
+
+[[package]]
 name = "lokma_cut"
 version = "0.0.0"
 dependencies = [
@@ -3206,6 +3220,14 @@ dependencies = [
 [[package]]
 name = "lokma_marks"
 version = "0.0.0"
+
+[[package]]
+name = "lokma_pack"
+version = "0.0.0"
+dependencies = [
+ "bun_highway",
+ "bun_zstd",
+]
 
 [[package]]
 name = "lol_html"

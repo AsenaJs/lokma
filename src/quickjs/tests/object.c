@@ -7,11 +7,41 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 
 enum { HEAD_AT = sizeof(JSGCObjectHeader), HEAD_SIZE = 2 * sizeof(uint16_t) };
 
-/// Leaves a block of the size of an object behind in which every bit is set. The next object gets it.
+/// The flags of this unit turn the small blocks on: without the lists of freed ones no object is born in used memory.
+_Static_assert(!JS_ARENA_LARGE_BLOCKS_ONLY, "this unit asks for the small blocks");
+
+/// Leaves a block behind in which every bit is set, for each number of properties that an object may hold in its own block.
+/// The next object gets one of them.
 static void leave_dirty_memory(void)
 {
-    void *block = js_malloc(ctx, sizeof(JSObject));
-    memset(block, 0xff, sizeof(JSObject));
+    void *blocks[JS_PROPS_INSIDE_MAX + 1];
+    for (int i = 0; i <= JS_PROPS_INSIDE_MAX; i++) {
+        size_t size = JS_PROPS_AT + sizeof(JSProperty) * i;
+        blocks[i] = js_malloc(ctx, size);
+        memset(blocks[i], 0xff, size);
+    }
+    for (int i = 0; i <= JS_PROPS_INSIDE_MAX; i++)
+        js_free(ctx, blocks[i]);
+}
+
+static bool is_dirty(const void *block)
+{
+    for (size_t i = HEAD_AT; i < HEAD_AT + HEAD_SIZE; i++)
+        if (((const uint8_t *)block)[i] != 0xff)
+            return false;
+    return true;
+}
+
+/// This is what fails if objects come from blocks of another size than those that the other tests make dirty.
+static void an_object_is_born_in_dirty_memory(void)
+{
+    leave_dirty_memory();
+    JSValue object = JS_NewObject(ctx);
+    size_t size = js_malloc_usable_size_rt(rt, JS_VALUE_GET_OBJ(object));
+    JS_FreeValue(ctx, object);
+    leave_dirty_memory();
+    void *block = js_malloc(ctx, size);
+    CHECK(is_dirty(block));
     js_free(ctx, block);
 }
 
@@ -90,6 +120,7 @@ static void scripts_see_new_objects_as_new(void)
 }
 
 RUN_TESTS(
+    { "an object is born in dirty memory", an_object_is_born_in_dirty_memory },
     { "the flags and the class of every kind of object", flags_and_class_of_every_kind },
     { "an object in the memory of one that had every flag", flags_after_an_object_that_had_them_all },
     { "scripts see new objects as new", scripts_see_new_objects_as_new })

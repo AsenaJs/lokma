@@ -1,0 +1,70 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -55579,6 +55579,21 @@
+     return js_bool(ret);
+ }
+ 
++static bool js_regexp_has_own_matches(JSContext *ctx, JSValueConst rx);
++
++/// After a timeout or a termination while a global `match` or `replace` looks for matches, `lastIndex` is 0: JavaScriptCore
++/// writes it before the first match and not at each one. What an `exec` of the script has written stays.
++static void js_regexp_rewind(JSContext *ctx, JSValueConst rx)
++{
++    if (!JS_IsUncatchableError(ctx->rt->current_exception) || !js_get_regexp(ctx, rx, false) ||
++        !js_regexp_has_own_matches(ctx, rx))
++        return;
++    JSValue error = JS_GetException(ctx);
++    if (JS_SetProperty(ctx, rx, JS_ATOM_lastIndex, js_int32(0)) < 0)
++        JS_FreeValue(ctx, JS_GetException(ctx));
++    JS_Throw(ctx, error);
++}
++
+ static JSValue js_regexp_Symbol_match(JSContext *ctx, JSValueConst this_val,
+                                       int argc, JSValueConst *argv)
+ {
+@@ -55624,8 +55639,10 @@
+         for(;;) {
+             JS_FreeValue(ctx, result);
+             result = JS_RegExpExec(ctx, rx, S);
+-            if (JS_IsException(result))
++            if (JS_IsException(result)) {
++                js_regexp_rewind(ctx, rx);
+                 goto exception;
++            }
+             if (JS_IsNull(result))
+                 break;
+             matchStr = JS_ToStringFree(ctx, JS_GetPropertyInt64(ctx, result, 0));
+@@ -56016,6 +56033,7 @@
+         from = end > start ? end : string_advance_index(string, end, by_code_points);
+         p->prop[0].u.value = js_int32(from);
+         if (js_poll_interrupts(ctx)) {
++            p->prop[0].u.value = js_int32(0);
+             string_buffer_free(b);
+             return JS_EXCEPTION;
+         }
+@@ -56023,9 +56041,10 @@
+     if (rc < 0) {
+         if (found)
+             string_buffer_free(b);
+-        if (rc == LRE_RET_TIMEOUT)
++        if (rc == LRE_RET_TIMEOUT) {
++            p->prop[0].u.value = js_int32(0);
+             JS_ThrowInterrupted(ctx);
+-        else if (rc == LRE_RET_MEMORY_ERROR)
++        } else if (rc == LRE_RET_MEMORY_ERROR)
+             JS_ThrowOutOfMemory(ctx);
+         else
+             JS_ThrowInternalError(ctx, "corrupted bytecode in regexp execution");
+@@ -56106,8 +56125,11 @@
+     for(;;) {
+         JSValue result;
+         result = JS_RegExpExec(ctx, rx, str);
+-        if (JS_IsException(result))
++        if (JS_IsException(result)) {
++            if (is_global)
++                js_regexp_rewind(ctx, rx);
+             goto exception;
++        }
+         if (JS_IsNull(result))
+             break;
+         if (value_buffer_append(results, result) < 0)

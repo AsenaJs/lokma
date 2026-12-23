@@ -1,3 +1,4 @@
+#define JS_PRIVATE_ON_NON_EXTENSIBLE true
 #include "engine/quickjs.c"
 #include "lokma.h"
 
@@ -875,11 +876,32 @@ int64_t lk_runtime_destroy(JSRuntime *rt)
     return left;
 }
 
+/// Stands for the parser in a program that was cut without it: `eval`, `new Function` and a module of text end here.
+static JSValue lk_parser_missing(JSContext *ctx, JSValueConst this_value, const char *input, size_t length, const char *filename, int line, int flags, int scope)
+{
+    return JS_ThrowTypeError(ctx, "the JavaScript parser was left out of this executable");
+}
+
+/// Gives the engine its parser. A program that was cut without it has nothing in the place of this function
+/// (`src/lokma/cut/conditions.txt`).
+__attribute__((noinline)) static void lk_parser_use(JSContext *ctx)
+{
+    ctx->eval_internal = __JS_EvalInternal;
+}
+
+/// Whether this program was cut without the parser. Such a program runs its entry point itself, without the text of `bun:main`.
+bool Lokma__runsWithoutParser(JSContext *ctx)
+{
+    return ctx->eval_internal == lk_parser_missing;
+}
+
 JSContext *lk_context_create(JSRuntime *rt, void *bun_vm)
 {
     JSContext *ctx = JS_NewContext(rt);
     if (!ctx)
         return NULL;
+    ctx->eval_internal = lk_parser_missing;
+    lk_parser_use(ctx);
     LkContext *context = calloc(1, sizeof(*context));
     if (!context)
         abort();

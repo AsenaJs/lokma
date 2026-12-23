@@ -1,6 +1,7 @@
 #include "harness.h"
 #include "../glue/compiled.c"
 #include "../glue/module.c"
+#include "../glue/module_live.c"
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -462,6 +463,11 @@ LkValue lk_builtin_module(JSContext *realm, uint32_t id)
     return lk_own(realm, loaded);
 }
 
+LkValue lk_builtin_module_for_program(JSContext *realm, uint32_t id)
+{
+    return lk_builtin_module(realm, id);
+}
+
 LkValue Bun__JSValue__call(JSContext *realm, LkValue function, LkValue this_value, size_t args_len, const LkValue *args)
 {
     return lk_call(realm, function, this_value, (uint32_t)args_len, args);
@@ -848,14 +854,19 @@ bool lk_module_mock_is_uncalled_factory(JSContext *realm, JSValueConst key)
     return false;
 }
 
-JSValue lk_module_mock_result(JSContext *realm, JSValueConst key)
-{
-    return JS_UNDEFINED;
-}
-
-bool lk_module_mock_hides_default(JSContext *realm, JSValueConst key)
+bool lk_module_mock_is(JSContext *realm, JSValueConst value)
 {
     return false;
+}
+
+JSValue lk_module_mock_exports(JSContext *realm, JSValueConst mock)
+{
+    return js_dup(mock);
+}
+
+JSValue lk_module_mock_left_out(JSContext *realm, JSValueConst mock, JSValueConst exports, JSAtom name, bool is_direct)
+{
+    return JS_UNINITIALIZED;
 }
 
 JSValue lk_module_mock_redirect(JSContext *realm, JSValue key, JSValueConst importer)
@@ -2459,7 +2470,12 @@ static void has_import_meta(void)
     CHECK(holds("[meta.dir, meta.dirname, meta.file, meta.filename, meta.path, meta.url, meta.main].join() === '/app/src,/app/src,main.js,/app/src/main.js,/app/src/main.js,file:///app/src/main.js?x=1,true'"));
     CHECK(holds("Reflect.ownKeys(meta).length === 0 && 'dir' in meta && meta.hot === undefined && meta.env === process.env && String(meta) === '[object ImportMeta]'"));
     CHECK(holds("meta.require('./b.js').b === 1 && meta.require === meta.require"));
-    CHECK(holds("meta.require = 3, typeof meta.require === 'function' && (meta.require = () => 4, meta.require() === 4)"));
+    CHECK(holds("meta.require = 3, meta.require === 3 && (meta.require = () => 4, meta.require() === 4)"));
+    CHECK(holds("Object.getPrototypeOf(meta) === null && meta.__proto__ === null && !(meta instanceof Object) && !Object.prototype.isPrototypeOf(meta)"));
+    CHECK(holds("(() => { for (const key in meta) if (key !== 'require') return false; return ['url', 'env', 'toString', 'hasOwnProperty'].every(key => key in meta) && !('nope' in meta) })()"));
+    CHECK(holds("['url', 'dir', 'env', 'resolve'].every(key => (meta[key] = 3, meta[key] === 3 && Object.hasOwn(meta, key)))"));
+    CHECK(holds("(() => { const own = { fresh: 1 }; Object.setPrototypeOf(meta, own); return Object.getPrototypeOf(meta) === own && meta.fresh === 1 && meta.file === undefined })()"));
+    CHECK(holds("Object.setPrototypeOf(meta, null), ['url', 'dir', 'env', 'require', 'resolve'].every(key => delete meta[key]) && meta.url === 'file:///app/src/main.js?x=1'"));
     CHECK(holds("meta.resolve('./zz.js') === 'file:///app/src/zz.js' && meta.resolve('/q') === 'file:///q' && meta.resolve('node:zork') === 'node:zork' && meta.resolve('fs') === 'node:fs'"));
     CHECK(holds("meta.resolve('./x.js', '/z/y.js') === 'file:///z/x.js'"));
     CHECK(holds("meta.resolveSync('./b.js') === '/app/src/b.js' && meta.resolveSync('./b.js', '/other/zz') === '/other/b.js'"));
@@ -2473,6 +2489,36 @@ static void has_import_meta(void)
     js("meta.resolve('nowhere')");
     CHECK(threw("Error"));
     js("meta = undefined");
+}
+
+static void ends_a_long_chain_of_import_metas(void)
+{
+    reset();
+    JSValue key = JS_NewString(ctx, "/app/main.js");
+    JSValue last = JS_NULL;
+    for (int i = 0; i < 500; i++) {
+        JSValue meta = lk_module_import_meta(ctx, key);
+        CHECK(JS_SetPrototype(ctx, meta, last) >= 0);
+        JS_FreeValue(ctx, last);
+        last = meta;
+    }
+    JS_FreeValue(ctx, key);
+    JSAtom missing = JS_NewAtom(ctx, "missing");
+    CHECK(JS_HasProperty(ctx, last, missing) == 0);
+    CHECK(JS_IsUndefined(JS_GetProperty(ctx, last, missing)));
+    size_t usual = rt->stack_size;
+    JS_SetMaxStackSize(rt, 32 << 10);
+    int has = JS_HasProperty(ctx, last, missing);
+    JS_SetMaxStackSize(rt, usual);
+    CHECK(has == -1);
+    CHECK(threw("RangeError"));
+    JS_SetMaxStackSize(rt, 32 << 10);
+    JSValue value = JS_GetProperty(ctx, last, missing);
+    JS_SetMaxStackSize(rt, usual);
+    CHECK(JS_IsException(value));
+    CHECK(threw("RangeError"));
+    JS_FreeAtom(ctx, missing);
+    JS_FreeValue(ctx, last);
 }
 
 static void shows_the_environment_of_a_test(void)
@@ -2839,6 +2885,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "has extensions", has_extensions },
     { "lets a program replace parts", lets_a_program_replace_parts },
     { "has import.meta", has_import_meta },
+    { "ends a long chain of import.metas", ends_a_long_chain_of_import_metas },
     { "shows the environment of a test", shows_the_environment_of_a_test },
     { "asks plugins", asks_plugins },
     { "runs text from the command line", runs_text_from_the_command_line },

@@ -8,6 +8,8 @@ check("description of a symbol", twice(() => Symbol("length").description === "l
 check("description in a switch", twice(() => { switch (Symbol("name").description) { case "name": return 1; default: return 2; } }), 1);
 check("a rope and a name", twice(() => { let s = "len"; s += "gth"; return s === "length"; }), true);
 check("a long rope", twice(() => { let s = ""; for (let i = 0; i < 5000; i++) s += "ab"; return s === "ab".repeat(5000); }), true);
+check("a rope is equal to its text", twice(() => { const long = "x".repeat(9000), flat = [long, "b"].join(""); for (let i = 0; i < 500; i++) if (!(long + "b" == flat) || flat != long + "b") return i; return true; }), true);
+check("a rope of digits and a BigInt", twice(() => { const digits = "0".repeat(9000) + "9007199254740993"; for (let i = 0; i < 500; i++) if (digits < 9007199254740993n || !(digits <= 9007199254740993n)) return i; return true; }), true);
 check("a wide text", twice(() => "\u00e9t\u00e9" === ["\u00e9", "t", "\u00e9"].join("")), true);
 check("minus zero", twice(() => -0 * 1), -0);
 check("zero times minus one", twice(() => { let a = 0, b = -1; return a * b; }), -0);
@@ -153,5 +155,14 @@ const callee = new Function("return (function () { return arguments.CORNER; })()
 class Fields { CORNER = 1; } class OnOther extends (function (o) { return o; }) { CORNER = 2; }
 warm(() => new OnOther({}), () => 0); check("a field on an object that takes nothing new", outcome(() => new OnOther(Object.preventExtensions({}))), "TypeError");
 check("a field on a proxy", (() => { let seen; new OnOther(new Proxy({}, { defineProperty(t, k, d) { seen = k; return Reflect.defineProperty(t, k, d); } })); return seen; })(), "CORNER");
+for (const [what, turn] of [["Symbol(text)", t => Symbol(t)], ["Symbol.for(text)", t => Symbol.for(t)]]) {
+  const read = new Function("o,k", "return o[k]"), has = new Function("o,k", "return k in o"), shapes = make => Array.from({ length: 5 }, (_, n) => make(Object.fromEntries(Array.from({ length: n }, (_, i) => [`s${i}`, i]))));
+  const text = `<${what} first>`.slice(1, -1), symbol = turn(text), own = shapes(o => (o[symbol] = 1, o)), below = own.map(o => Object.create(o));
+  for (let i = 0; i < 300; i++) for (const o of [...own, ...below]) { read(o, symbol); has(o, symbol); }
+  for (const t of [text, symbol.description]) for (const o of [...own, ...below]) check(`the text of ${what} is another name`, `${read(o, t)} ${has(o, t)} ${read(o, symbol)} ${has(o, symbol)}`, "undefined false 1 true");
+  const name = `<${what} second>`.slice(1, -1), named = shapes(o => (o[name] = 1, o));
+  for (let i = 0; i < 300; i++) for (const o of named) { read(o, name); has(o, name); }
+  const later = turn(name); for (const o of named) check(`${what} of a name is another one`, `${read(o, later)} ${has(o, later)} ${read(o, later.description)} ${has(o, later.description)}`, "undefined false 1 true");
+}
 const later = async () => { let sum = 0; for (let i = 0; i < 100; i++) sum += await i; try { await Promise.reject(new Error("no")); } catch (e) { sum += e.message.length; } return sum; };
 later().then(sum => { check("await in a loop", sum, 4952); console.log(wrong.length ? wrong.join("\n") : "nothing wrong in the corners"); });

@@ -74,6 +74,16 @@ static no_inline __attribute__((cold)) void t2_throw_uninitialized(JSContext *ct
     JS_ThrowReferenceErrorUninitialized2(is_ref ? ctx : sf->t2_caller, t2_code_of(sf), index, is_ref);
 }
 
+static no_inline __attribute__((cold)) int t2_read_uninitialized(JSContext *ctx, JSStackFrame *sf, int index, JSValue *to, const uint8_t *pc)
+{
+    sf->cur_pc = (uint8_t *)pc;
+    JSValue v = js_read_uninitialized(ctx, sf->closure_refs[index], t2_code_of(sf)->closure_var[index].var_name);
+    if (JS_IsException(v))
+        return 1;
+    *to = v;
+    return 0;
+}
+
 static no_inline int t2_poll(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc)
 {
     sf->cur_pc = (uint8_t *)pc;
@@ -611,9 +621,16 @@ static no_inline JSValue t2_get_var_slow(JSContext *ctx, JSStackFrame *sf, T2IC 
     return JS_GetGlobalVar(ctx, ic->atom, throws);
 }
 
+/// Whether a key is a name of the engine. A text has to be one itself: `Symbol(text)` makes the block of the text the symbol, and
+/// `description` gives it back as a text. So the address alone does not tell a text from a symbol.
+static inline bool t2_is_plain_name(JSValueConst key)
+{
+    return T2_TAG(key) == JS_TAG_SYMBOL || (T2_TAG(key) == JS_TAG_STRING && JS_VALUE_GET_STRING(key)->atom_type == JS_ATOM_TYPE_STRING);
+}
+
 static JSAtom t2_name_of_key(JSContext *ctx, JSValueConst key)
 {
-    if (T2_TAG(key) == JS_TAG_SYMBOL || (T2_TAG(key) == JS_TAG_STRING && JS_VALUE_GET_STRING(key)->atom_type == JS_ATOM_TYPE_STRING)) {
+    if (t2_is_plain_name(key)) {
         JSAtom atom = js_get_atom_index(ctx->rt, JS_VALUE_GET_PTR(key));
         return __JS_AtomIsTaggedInt(atom) ? JS_ATOM_NULL : atom;
     }
@@ -1209,11 +1226,6 @@ static uint8_t t2_answer_of(JSCFunction *func, int magic)
     return T2_ASK;
 }
 
-static bool t2_is_plain_name(JSValueConst key)
-{
-    return T2_TAG(key) == JS_TAG_SYMBOL || (T2_TAG(key) == JS_TAG_STRING && JS_VALUE_GET_STRING(key)->atom_type == JS_ATOM_TYPE_STRING);
-}
-
 /// Whether `list` is an array to which a value can be added without a question to anybody, as js_array_push asks it.
 static bool t2_takes_values(JSContext *realm, JSValueConst list)
 {
@@ -1724,7 +1736,7 @@ HELPER(to_propkey)
         js_throw_not_an_object(ctx, sp[-2], JS_ATOM_NULL);
         return 1;
     }
-    if (tag == JS_TAG_INT || tag == JS_TAG_STRING || tag == JS_TAG_SYMBOL)
+    if (tag == JS_TAG_INT || tag == JS_TAG_STRING || tag == JS_TAG_STRING_ROPE || tag == JS_TAG_SYMBOL)
         return 0;
     v = JS_ToPropertyKey(ctx, sp[-1]);
     if (FAILED(v))

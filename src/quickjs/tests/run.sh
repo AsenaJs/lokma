@@ -54,7 +54,8 @@ prepare() {
   for part in libregexp libunicode dtoa; do
     [ -f "$library/$mode-$part.o" ] && continue
     clang $flags $common -w -c "$here/../engine/$part.c" -o "$out/$mode-$part.o"
-    mv "$out/$mode-$part.o" "$library/$mode-$part.o"
+    cp "$out/$mode-$part.o" "$library/.$mode-$part.$$"
+    mv "$library/.$mode-$part.$$" "$library/$mode-$part.o"
   done
 }
 
