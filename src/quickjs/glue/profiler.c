@@ -363,6 +363,7 @@ typedef struct ProfilerFunction {
 
 typedef struct ProfilerLog {
     bool is_active;
+    /// Stays when sampling ends. 0 if it never started.
     uint64_t interval_ns;
     uint64_t start_ns;
     uint64_t start_epoch_us;
@@ -879,6 +880,9 @@ static void profiler_graph_build(JSRuntime *rt, ProfilerGraph *graph)
             const JSStringRope *rope = node.pointer;
             profiler_named_value_edge(graph, "first", rope->left);
             profiler_named_value_edge(graph, "second", rope->right);
+        } else if (node.type == PROFILER_V8_SLICED_STRING) {
+            const JSStringSlice *slice = (const JSStringSlice *)((const JSString *)node.pointer + 1);
+            profiler_named_value_edge(graph, "parent", JS_MKPTR(JS_TAG_STRING, slice->parent));
         }
     }
     profiler_number_nodes(state, graph);
@@ -1462,7 +1466,7 @@ BunString Bun__generateHeapProfile(JSRuntime *rt)
     profiler_heap_text(rt, PROFILER_FORM_MARKDOWN, &out);
     LkRuntime *runtime = lk_runtime_of(rt);
     size_t mark = lk_scope_open(runtime);
-    BunString result = profiler_bun_string_utf8(profiler_first_context(rt), &out);
+    BunString result = dbuf_error(&out) ? (BunString){ .tag = LK_BUN_STRING_OUT_OF_MEMORY } : profiler_bun_string_utf8(profiler_first_context(rt), &out);
     lk_scope_close(runtime, mark);
     dbuf_free(&out);
     return result;
@@ -1483,16 +1487,22 @@ LkValue JSC__JSGlobalObject__generateHeapSnapshot(JSContext *ctx)
     return profiler_heap_object(ctx);
 }
 
+static bool profiler_is_text(const char *text, size_t length, const char *wanted)
+{
+    return length == strlen(wanted) && !memcmp(text, wanted, length);
+}
+
 LkValue lk_profiler_heap_snapshot(JSContext *ctx, LkCallFrame *frame)
 {
     Bun__Feature__heap_snapshot += 1;
     bool is_v8 = false, is_array_buffer = false;
+    size_t length;
     if (frame->argc && JS_IsString(lk_decode(frame->argv[0]))) {
-        const char *format = JS_ToCString(ctx, lk_decode(frame->argv[0]));
+        const char *format = JS_ToCStringLen(ctx, &length, lk_decode(frame->argv[0]));
         if (!format)
             return LK_EMPTY;
-        is_v8 = !strcmp(format, "v8");
-        bool is_known = is_v8 || !strcmp(format, "jsc");
+        is_v8 = profiler_is_text(format, length, "v8");
+        bool is_known = is_v8 || profiler_is_text(format, length, "jsc");
         JS_FreeCString(ctx, format);
         if (!is_known) {
             JS_ThrowTypeError(ctx, "Bun.generateHeapSnapshot() expects \"jsc\", \"v8\" or undefined as its first argument");
@@ -1502,10 +1512,10 @@ LkValue lk_profiler_heap_snapshot(JSContext *ctx, LkCallFrame *frame)
     if (!is_v8)
         return profiler_heap_object(ctx);
     if (frame->argc > 1 && JS_IsString(lk_decode(frame->argv[1]))) {
-        const char *encoding = JS_ToCString(ctx, lk_decode(frame->argv[1]));
+        const char *encoding = JS_ToCStringLen(ctx, &length, lk_decode(frame->argv[1]));
         if (!encoding)
             return LK_EMPTY;
-        is_array_buffer = !strcmp(encoding, "arraybuffer");
+        is_array_buffer = profiler_is_text(encoding, length, "arraybuffer");
         JS_FreeCString(ctx, encoding);
         if (!is_array_buffer) {
             JS_ThrowTypeError(ctx, "Bun.generateHeapSnapshot(\"v8\") expects \"arraybuffer\" or undefined as its second argument");
@@ -1791,7 +1801,9 @@ static ProfilerPlace profiler_remap(ProfilerReport *report, uint32_t file, int32
     }
     lk_error_remap_position(ctx, &url, &place.line, &place.column);
     JSValue remapped = lk_from_bun(ctx, &url);
-    const char *text = JS_ToCString(ctx, remapped);
+    const char *text = JS_IsException(remapped) ? NULL : JS_ToCString(ctx, remapped);
+    if (!text)
+        JS_FreeValue(ctx, JS_GetException(ctx));
     place.url = profiler_intern(&report->strings, text ? text : path);
     JS_FreeCString(ctx, text);
     JS_FreeValue(ctx, remapped);
@@ -2395,7 +2407,7 @@ static void profiler_write_report(ProfilerReport *report, const ProfilerLog *log
 
 void Bun__SamplingProfiler__report(JSRuntime *rt, BunString *out)
 {
-    if (!profiler_state(rt)->logs[PROFILER_JSC_LOG].is_active)
+    if (!profiler_state(rt)->logs[PROFILER_JSC_LOG].interval_ns)
         return;
     profiler_report_string(rt, PROFILER_JSC_LOG, profiler_write_report, out);
 }
@@ -2491,7 +2503,8 @@ LkValue lk_profiler_start_sampling(JSContext *ctx, LkCallFrame *frame)
         }
         JS_FreeCString(ctx, path);
     }
-    uint32_t interval_us = PROFILER_DEFAULT_INTERVAL_US;
+    uint64_t earlier_ns = profiler_state(ctx->rt)->logs[PROFILER_JSC_LOG].interval_ns;
+    uint32_t interval_us = earlier_ns ? earlier_ns / 1000 : PROFILER_DEFAULT_INTERVAL_US;
     if (JS_IsNumber(interval) && JS_ToUint32(ctx, &interval_us, interval) < 0)
         return LK_EMPTY;
     profiler_log_start(ctx->rt, PROFILER_JSC_LOG, interval_us);
@@ -2501,7 +2514,7 @@ LkValue lk_profiler_start_sampling(JSContext *ctx, LkCallFrame *frame)
 LkValue lk_profiler_stack_traces(JSContext *ctx, LkCallFrame *frame)
 {
     ProfilerLog *log = &profiler_state(ctx->rt)->logs[PROFILER_JSC_LOG];
-    if (!log->is_active) {
+    if (!log->interval_ns) {
         JS_ThrowPlainError(ctx, "Sampling profiler was never started");
         return LK_EMPTY;
     }

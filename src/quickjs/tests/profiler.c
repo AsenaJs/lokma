@@ -163,6 +163,7 @@ static void v8_form_names_what_holds_what(void)
        "globalThis.closure = (() => { const captured = new Map([[{ key: 1 }, 'mapped value']]); return function reader() { return captured; }; })();"
        "globalThis.bound = function target() {}.bind({ of: 'bound' }, 'argument');"
        "globalThis.pattern = /ab+/gi; globalThis.surrogate = 'lone \\ud800 half';"
+       "globalThis.part = 'backing'.repeat(20000).slice(1, 100000);"
        "Object.defineProperty(globalThis, 'access', { get: function fetch() { return 1; }, enumerable: true, configurable: true }); 0");
     js("globalThis.heap = read(snapshot('v8')); globalThis.leak = heap.named('Leak').find(n => n.type === 'object'); 0");
     CHECK(holds("leak && heap.follow(leak, 'payload').name === 'needle1' && heap.follow(leak, 'payload').type === 'string'"));
@@ -172,6 +173,8 @@ static void v8_form_names_what_holds_what(void)
     CHECK(holds("heap.follow(leak, '__proto__', 'constructor').type === 'closure' && heap.follow(leak, 'map').type === 'object shape'"));
     CHECK(holds("heap.named('lone \\ud800 half').length === 1"));
     CHECK(holds("heap.named('/ab+/gi').some(n => n.type === 'regexp')"));
+    CHECK(holds("heap.follow(heap.named('GlobalObject')[0], 'part').type === 'sliced string'"));
+    CHECK(holds("heap.follow(heap.named('GlobalObject')[0], 'part', 'parent').size > 140000"));
     CHECK(holds("(() => { const reader = heap.named('reader').find(n => n.type === 'closure');"
                 " const map = heap.follow(reader, 'captured', 'captured'); return map.name === 'Map' && map.edges.some(e => e.name === 'value' && e.to.name === 'mapped value'); })()"));
     CHECK(holds("heap.named('bound target').some(n => heap.follow(n, 'bound_this') && heap.follow(n, 'bound_argument').name === 'argument')"));
@@ -196,6 +199,10 @@ static void arguments_and_counting(void)
     js("snapshot('x')");
     CHECK(threw("TypeError"));
     js("snapshot('v8', 'x')");
+    CHECK(threw("TypeError"));
+    js("snapshot('v8\\0junk')");
+    CHECK(threw("TypeError"));
+    js("snapshot('v8', 'arraybuffer\\0junk')");
     CHECK(threw("TypeError"));
     CHECK(holds("snapshot(1).type === 'Inspector' && snapshot().type === 'Inspector'"));
 }
@@ -364,6 +371,11 @@ static void sampling_profiler_of_bun_jsc(void)
     jobs();
     CHECK(holds("failed === 'later'"));
     CHECK(lk_sampler == NULL);
+
+    CHECK(holds("Object.keys(samplingProfilerStackTraces()).join() === 'interval,traces,sources' && samplingProfilerStackTraces().traces.length === 0"));
+    js("startSamplingProfiler(undefined, 5000)");
+    js("startSamplingProfiler()");
+    CHECK(holds("samplingProfilerStackTraces().interval === 0.005"));
 
     js("startSamplingProfiler('dir', 200)");
     CHECK(!strcmp(made_directory, "dir") && !strcmp(given_directory, "dir"));
