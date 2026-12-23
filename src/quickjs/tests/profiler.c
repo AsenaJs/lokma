@@ -257,6 +257,27 @@ static void closures_of_one_function_show_their_own_displayed_names(void)
     js("delete globalThis.closures");
 }
 
+static void a_long_displayed_name_is_read_once(void)
+{
+    ProfilerState *state = profiler_state(rt);
+    js("globalThis.long = 'n'.repeat(5000); globalThis.other = 'm'.repeat(5000); 0");
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue first = JS_GetPropertyStr(ctx, global, "long"), second = JS_GetPropertyStr(ctx, global, "other");
+    JS_FreeValue(ctx, global);
+    JSString *text = JS_VALUE_GET_STRING(first);
+    uint32_t name = profiler_intern_displayed_name(rt, state, text);
+    CHECK(strlen(state->names.items[name]) == 5000);
+    state->names.items[name][0] = 'x';
+    CHECK(profiler_intern_displayed_name(rt, state, text) == name);
+    state->names.items[name][0] = 'n';
+    CHECK(profiler_intern_displayed_name(rt, state, JS_VALUE_GET_STRING(second)) != name);
+    CHECK(profiler_intern_displayed_name(rt, state, text) == name);
+    JS_FreeValue(ctx, first);
+    JS_FreeValue(ctx, second);
+    profiler_forget_functions(rt, state);
+    js("delete globalThis.long; delete globalThis.other");
+}
+
 static void numbers_stay_from_one_snapshot_to_the_next(void)
 {
     js("globalThis.heap = undefined; globalThis.leak = undefined; globalThis.stable = new class Stable { };"
@@ -544,6 +565,7 @@ RUN_TESTS({ "the V8 form is consistent", v8_form_is_consistent },
     { "sampling profiler of bun:jsc", sampling_profiler_of_bun_jsc },
     { "a stack trace shows whole and displayed names", a_stack_trace_shows_whole_and_displayed_names },
     { "closures of one function show their own displayed names", closures_of_one_function_show_their_own_displayed_names },
+    { "a long displayed name is read once", a_long_displayed_name_is_read_once },
     { "collections of node:v8", collections_of_node_v8 },
     { "collections of the engine", collections_of_the_engine },
     { "ends with a profiler running", ends_with_a_profiler_running })

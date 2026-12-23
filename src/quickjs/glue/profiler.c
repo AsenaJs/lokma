@@ -28,6 +28,7 @@ enum {
     PROFILER_POLLS_WHILE_SAMPLING = 100,
     PROFILER_MOST_FRAMES = 512,
     PROFILER_LONGEST_NAME = 1024,
+    PROFILER_KNOWN_NAMES = 64,
     PROFILER_CPU_LOG = 0,
     PROFILER_JSC_LOG = 1,
     PROFILER_LOGS = 2,
@@ -406,6 +407,11 @@ typedef struct ProfilerState {
     ProfilerMap function_map;
     ProfilerStrings names;
     JSAtom display_name;
+    /// The `displayName`s seen last, with their numbers in `names`. Each string is held: its text and its address stay.
+    struct {
+        JSString *string;
+        uint32_t name;
+    } known_names[PROFILER_KNOWN_NAMES];
 
     ProfilerSession *sessions;
     size_t session_count;
@@ -1592,6 +1598,20 @@ static uint32_t profiler_intern_engine_string(ProfilerStrings *strings, const JS
     return id;
 }
 
+/// The number of a `displayName`. Every frame of every sample asks for it, so a long text is read only the first time.
+static uint32_t profiler_intern_displayed_name(JSRuntime *rt, ProfilerState *state, const JSString *string)
+{
+    size_t slot = ((uintptr_t)string >> 4) % PROFILER_KNOWN_NAMES;
+    JSString *known = state->known_names[slot].string;
+    if (known != string) {
+        if (known)
+            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING, known));
+        state->known_names[slot].string = JS_VALUE_GET_STRING(js_dup(JS_MKPTR(JS_TAG_STRING, (JSString *)string)));
+        state->known_names[slot].name = profiler_intern_engine_string(&state->names, string);
+    }
+    return state->known_names[slot].name;
+}
+
 /// `displayName` if it is a string that is not empty, else NULL.
 static const JSString *profiler_displayed_name(JSContext *ctx, ProfilerState *state, const JSObject *object)
 {
@@ -1607,8 +1627,10 @@ static uint32_t profiler_function_of_frame(JSContext *ctx, ProfilerState *state,
 {
     const JSString *displayed = profiler_displayed_name(ctx, state, object);
     if (!js_class_has_bytecode(object->class_id)) {
-        const JSString *given = displayed ? displayed : profiler_own_string(object, JS_ATOM_name);
-        uint32_t name = given ? profiler_intern_engine_string(&state->names, given) : profiler_intern(&state->names, "");
+        const JSString *given = displayed ? NULL : profiler_own_string(object, JS_ATOM_name);
+        uint32_t name = displayed ? profiler_intern_displayed_name(ctx->rt, state, displayed)
+            : given               ? profiler_intern_engine_string(&state->names, given)
+                                  : profiler_intern(&state->names, "");
         uint32_t file = profiler_intern(&state->names, "");
         return profiler_add_function(state, (uint64_t)name << 1 | 1, (ProfilerFunction){ .code = JS_UNDEFINED, .name = name, .file = file, .is_native = true });
     }
@@ -1616,7 +1638,7 @@ static uint32_t profiler_function_of_frame(JSContext *ctx, ProfilerState *state,
     uint64_t key = (uintptr_t)code;
     uint32_t name = 0;
     if (displayed) {
-        name = profiler_intern_engine_string(&state->names, displayed);
+        name = profiler_intern_displayed_name(ctx->rt, state, displayed);
         char pair[40];
         snprintf(pair, sizeof(pair), "%" PRIxPTR " %" PRIu32, (uintptr_t)code, name);
         key = (uint64_t)profiler_intern(&state->names, pair) << 2 | 2;
@@ -1729,6 +1751,11 @@ static void profiler_forget_functions(JSRuntime *rt, ProfilerState *state)
     state->functions = NULL;
     state->function_count = state->function_capacity = 0;
     profiler_map_free(&state->function_map);
+    for (size_t i = 0; i < PROFILER_KNOWN_NAMES; i++) {
+        if (state->known_names[i].string)
+            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING, state->known_names[i].string));
+        state->known_names[i].string = NULL;
+    }
     profiler_strings_free(&state->names);
 }
 
