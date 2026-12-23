@@ -358,6 +358,43 @@ static void captures_a_stack_for_any_object(void)
     CHECK(threw("TypeError"));
 }
 
+static LkValue calls_its_argument(JSContext *context, LkCallFrame *frame)
+{
+    return lk_own(context, JS_Call(context, lk_decode(frame->argv[0]), JS_UNDEFINED, 0, NULL));
+}
+
+static void native_code_that_emits_leaves_no_frame(void)
+{
+    JSValue emit = lk_new_host_function(ctx, "emit", 1, calls_its_argument, false);
+    JSValue listener = lk_decode(js("(function onMessage() { return new Error().stack.split('\\n').length + ' ' + new Error().stack.split('\\n')[1].trim().split(' ')[1] })"));
+    JSValue listeners = js_dup(listener);
+    JSValue result = JS_Call(ctx, emit, JS_UNDEFINED, 1, vc(&listeners));
+    give("seen", lk_own(ctx, result));
+    give("emit", lk_own(ctx, emit));
+    JS_FreeValue(ctx, listeners);
+    IS("seen", "2 onMessage");
+    IS("(() => { const stack = emit(function listener() { return new Error().stack }); return stack.includes(' emit ') })()", "true");
+}
+
+static void a_tail_call_of_strict_code_leaves_no_frame(void)
+{
+    js("globalThis.named = f => { const o = {}; f(() => { Error.captureStackTrace(o); return 1 }); "
+       "return o.stack.split('\\n').slice(1).map(l => l.trim().split(' ')[1]).filter(n => !n.includes(':') && n !== '<anonymous>').join() }");
+    IS("named(leaf => { 'use strict'; function a() { return leaf() } function b(x) { return x ? a() : 0 } function keep() { const r = b(1); return r } keep() })",
+        "keep");
+    IS("named(leaf => { function a() { return leaf() } function keep() { const r = a(); return r } keep() })", "a,keep");
+    IS("named(leaf => { 'use strict'; function a() { try { return leaf() } catch {} } function keep() { const r = a(); return r } keep() })", "a,keep");
+    IS("named(leaf => { 'use strict'; function a() { for (const x of [0]) return leaf() } function keep() { const r = a(); return r } keep() })", "a,keep");
+    IS("named(leaf => { 'use strict'; function a() { return leaf(...[]) } function keep() { const r = a(); return r } keep() })", "keep");
+    IS("named(leaf => { 'use strict'; const o = { m() { return leaf() } }; function a() { return o.m(...[]) } function keep() { const r = a(); return r } keep() })", "keep");
+    IS("named(leaf => { 'use strict'; const o = { get v() { return leaf() } }; function a() { return o.v } function keep() { const r = a(); return r } keep() })",
+        "a,keep");
+    IS("named(leaf => { 'use strict'; function A() { return leaf() } function keep() { new A(); return 1 } keep() })", "new,keep");
+    IS("named(leaf => { 'use strict'; class C { constructor() { leaf() } } function a(l) { return new C(...l) } function keep() { const r = a([1]); return r } keep() })",
+        "new,a,keep");
+    js("delete globalThis.named");
+}
+
 static void appends_the_frames_of_one_error_to_another(void)
 {
     IS("(() => { const a = (function first() { return new Error('a') })(), b = (function second() { return new Error('b') })();"
@@ -1699,6 +1736,8 @@ RUN_TESTS(
     { "positions are those of the original file", positions_are_those_of_the_original_file },
     { "remaps a place for other units", remaps_a_place_for_other_units },
     { "captures a stack for any object", captures_a_stack_for_any_object },
+    { "a tail call of strict code leaves no frame", a_tail_call_of_strict_code_leaves_no_frame },
+    { "native code that emits leaves no frame", native_code_that_emits_leaves_no_frame },
     { "appends the frames of one error to another", appends_the_frames_of_one_error_to_another },
     { "calls prepareStackTrace when the stack is read", calls_prepare_stack_trace_when_the_stack_is_read },
     { "gives call sites every method of V8", gives_call_sites_every_method_of_v8 },

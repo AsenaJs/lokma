@@ -16,7 +16,9 @@ void Lokma__Scope__closeAndFinalize(size_t mark)
     LkRuntime *runtime = lk_thread_runtime;
     if (!runtime)
         return;
-    lk_settle(runtime, mark);
+    lk_pool_drain(runtime, mark);
+    if (unlikely(runtime->dead != NULL))
+        lk_settle(runtime, mark);
     runtime->depth--;
 }
 
@@ -25,14 +27,24 @@ LkValue Lokma__Scope__closeWith(size_t mark, LkValue result)
     LkRuntime *runtime = lk_thread_runtime;
     if (!runtime)
         return result;
-    JSValue kept = lk_dup(result);
+    if (!lk_is_heap(result)) {
+        lk_scope_close(runtime, mark);
+        return result;
+    }
+    void *p = (void *)(uintptr_t)(result & ~LK_KIND_MASK);
+    JS_REF_COUNT_INC(p);
     lk_scope_close(runtime, mark);
-    return lk_own_runtime(runtime, kept);
+    assert(runtime->depth > 0 && "a value was made with no open scope");
+    lk_pool_push(runtime, result);
+    return result;
 }
 
 void Lokma__JSValue__retain(LkValue value)
 {
-    lk_dup(value);
+    if (lk_is_heap(value)) {
+        void *p = (void *)(uintptr_t)(value & ~LK_KIND_MASK);
+        JS_REF_COUNT_INC(p);
+    }
 }
 
 void Lokma__JSValue__release(LkValue value)
@@ -44,7 +56,13 @@ void Lokma__JSValue__release(LkValue value)
 
 LkValue Lokma__JSValue__own(LkValue value)
 {
-    return lk_own_runtime(lk_thread_runtime, lk_dup(value));
+    if (lk_is_heap(value)) {
+        void *p = (void *)(uintptr_t)(value & ~LK_KIND_MASK);
+        JS_REF_COUNT_INC(p);
+        assert(lk_thread_runtime->depth > 0 && "a value was made with no open scope");
+        lk_pool_push(lk_thread_runtime, value);
+    }
+    return value;
 }
 
 LkValue Lokma__JSGlobalObject__toJSValue(JSContext *ctx)

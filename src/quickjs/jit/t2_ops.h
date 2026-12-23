@@ -44,10 +44,10 @@
 #define FAR(name) T2_FAR_##name
 #ifdef T2_STENCILS_OWNED
 #define OWNED_A 1
-#define T2_OP(name) __attribute__((section(".t2own." #name), used)) T2_CC JSValue t2_own_##name(T2_PARAMS)
+#define T2_OP(name) __attribute__((used)) T2_CC JSValue t2_own_##name(T2_PARAMS)
 #else
 #define OWNED_A 0
-#define T2_OP(name) __attribute__((section(".t2." #name), used)) T2_CC JSValue t2_st_##name(T2_PARAMS)
+#define T2_OP(name) __attribute__((used)) T2_CC JSValue t2_st_##name(T2_PARAMS)
 #endif
 #else
 #define A (((const int32_t *)ip)[2])
@@ -188,7 +188,7 @@ T2_COMPARE(seq, OP_strict_eq, ==)
     T2_OP(is_##name) { bool r = CONDITION; if (OWNED_A) FREE(SA); SD = js_bool(r); NEXT; } \
     T2_OP(isnt_##name) { bool r = CONDITION; if (OWNED_A) FREE(SA); SD = js_bool(!r); NEXT; }
 
-T2_TEST(true, (likely((unsigned)T2_TAG(SA) <= JS_TAG_UNDEFINED) ? T2_INT(SA) != 0 : FAR(t2_truth)(ctx, SA)))
+T2_TEST(true, (likely((unsigned)T2_TAG(SA) <= JS_TAG_UNDEFINED) ? T2_INT(SA) != 0 : likely(T2_TAG(SA) == JS_TAG_OBJECT) ? !JS_VALUE_GET_OBJ(SA)->is_HTMLDDA : T2_TAG(SA) == JS_TAG_STRING ? JS_VALUE_GET_STRING(SA)->len != 0 : FAR(t2_truth)(ctx, SA)))
 T2_TEST(nullish, (T2_TAG(SA) == JS_TAG_UNDEFINED || T2_TAG(SA) == JS_TAG_NULL))
 T2_TEST(tag, (T2_TAG(SA) == B))
 T2_TEST(text, (T2_TAG(SA) == JS_TAG_STRING ? (JS_VALUE_GET_PTR(SA) == PTR || FAR(t2_same_text)(JS_VALUE_GET_PTR(SA), PTR)) : T2_TAG(SA) == JS_TAG_STRING_ROPE && FAR(js_strict_eq)(ctx, SA, JS_MKPTR(JS_TAG_STRING, PTR))))
@@ -207,6 +207,12 @@ T2_OP(get) {
     if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(SA);
         if (likely(p->shape == ic->way[0].shape)) { SD = js_dup(*t2_found(&ic->way[0], p)); NEXT; }
+    } else if (T2_TAG(SA) == JS_TAG_STRING) {
+        JSObject *sp = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_STRING]);
+        if (likely(sp->shape == ic->way[0].next_shape)) {
+            SD = js_dup(*(JSValue *)((char *)ic->way[0].holder->prop + ic->way[0].offset));
+            NEXT;
+        }
     }
     if (unlikely(FAR(t2_far_get)(ctx, sf, &SA, &SD, ic))) THROW;
     NEXT;
@@ -218,6 +224,14 @@ T2_OP(get_free) {
         if (likely(p->shape == ic->way[0].shape)) {
             JSValue v = js_dup(*t2_found(&ic->way[0], p));
             if (JS_REF_COUNT_DEC(p) <= 0) FAR(t2_free)(ctx, SA);
+            SD = v;
+            NEXT;
+        }
+    } else if (T2_TAG(SA) == JS_TAG_STRING) {
+        JSObject *sp = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_STRING]);
+        if (likely(sp->shape == ic->way[0].next_shape)) {
+            JSValue v = js_dup(*(JSValue *)((char *)ic->way[0].holder->prop + ic->way[0].offset));
+            FREE(SA);
             SD = v;
             NEXT;
         }
@@ -240,22 +254,54 @@ T2_OP(set) {
     T2IC *ic = IC;
     if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(SA);
-        if (likely(p->shape == ic->way[0].shape) && likely(!ic->way[0].next_shape)) {
-            JSValue *at = (JSValue *)((char *)p->prop + ic->way[0].offset), old = *at;
-            *at = SB;
-            FREE(old);
-            if (OWNED_A) FREE(SA);
-            NEXT;
+        JSShape *old = p->shape;
+        if (likely(old == ic->way[0].shape)) {
+            JSShape *next = ic->way[0].next_shape;
+            if (likely(!next)) {
+                JSValue *at = (JSValue *)((char *)p->prop + ic->way[0].offset), old_v = *at;
+                *at = SB;
+                FREE(old_v);
+                if (OWNED_A) FREE(SA);
+                NEXT;
+            }
+            if (likely(p->extensible && !p->is_prototype && next->prop_size == old->prop_size)) {
+                p->prop[next->prop_count - 1].u.value = SB;
+                JS_REF_COUNT_INC(next);
+                p->shape = next;
+                JS_REF_COUNT_DEC(old);
+                if (OWNED_A) FREE(SA);
+                NEXT;
+            }
         }
     }
     if (unlikely(FAR(t2_far_set)(ctx, sf, &SA, &SB, ic, OWNED_A))) THROW;
     NEXT;
 }
-T2_OP(define) { if (unlikely(FAR(t2_far_define)(ctx, sf, &SA, &SB, IC))) THROW; NEXT; }
+T2_OP(define) {
+    T2IC *ic = IC;
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(SA);
+        JSShape *old = p->shape;
+        if (likely(old == ic->way[0].shape) && likely(p->extensible && !p->is_prototype)) {
+            JSShape *next = ic->way[0].next_shape;
+            if (likely(next->prop_size == old->prop_size)) {
+                p->prop[next->prop_count - 1].u.value = SB;
+                JS_REF_COUNT_INC(next);
+                p->shape = next;
+                JS_REF_COUNT_DEC(old);
+                NEXT;
+            }
+        }
+    }
+    if (unlikely(FAR(t2_far_define)(ctx, sf, &SA, &SB, ic))) THROW;
+    NEXT;
+}
 T2_OP(get_var) {
     T2IC *ic = IC;
     if (likely(JS_VALUE_GET_OBJ(ctx->global_obj)->shape == ic->way[0].shape) && likely(JS_VALUE_GET_OBJ(ctx->global_var_obj)->shape == ic->way[0].next_shape)) {
-        SD = js_dup(*(JSValue *)((char *)JS_VALUE_GET_OBJ(ctx->global_obj)->prop + ic->way[0].offset));
+        JSValue *at = ic->way[0].holder ? (JSValue *)ic->way[0].holder
+                                        : (JSValue *)((char *)JS_VALUE_GET_OBJ(ctx->global_obj)->prop + ic->way[0].offset);
+        SD = js_dup(*at);
         NEXT;
     }
     if (unlikely(FAR(t2_far_get_var)(ctx, sf, &SD, ic, B))) THROW;
@@ -310,7 +356,22 @@ T2_OP(catch) { SD = JS_NewCatchOffset(ctx, A); NEXT; }
 T2_OP(helper) { if (unlikely(CALL_HELPER)) THROW; NEXT; }
 T2_OP(new_object) { if (unlikely(FAR(t2_far_object)(ctx, &SD))) THROW; NEXT; }
 T2_OP(for_of_next) {
-    int r = FAR(t2_for_of_next)(ctx, sf, &SA, B, PTR);
+    JSValue *sp = &SA;
+    JSValue *rec = sp + B;
+    if (likely(T2_TAG(rec[1]) == JS_TAG_UNINITIALIZED)) {
+        JSObject *list = JS_VALUE_GET_OBJ(rec[0]);
+        uint32_t idx = (uint32_t)T2_INT(rec[1]);
+        if (likely(idx < list->u.array.count && T2_TAG(list->prop[0].u.value) == JS_TAG_INT)) {
+            uint32_t len = (uint32_t)T2_INT(list->prop[0].u.value);
+            if (likely(idx < len)) {
+                rec[1] = JS_MKVAL(JS_TAG_UNINITIALIZED, idx + 1);
+                sp[0] = js_dup(list->u.array.u.values[idx]);
+                sp[1] = JS_FALSE;
+                NEXT;
+            }
+        }
+    }
+    int r = FAR(t2_for_of_next)(ctx, sf, sp, B, PTR);
     if (unlikely(r < 0)) THROW;
     NEXT;
 }
@@ -319,5 +380,54 @@ T2_OP(increment) {
     if (unlikely(FAR(t2_increment_slow)(ctx, sf, &SA, B, PTR))) THROW;
     NEXT;
 }
-T2_OP(in) { if (unlikely(FAR(t2_in)(ctx, sf, &SA, IC))) THROW; NEXT; }
-T2_OP(instanceof) { if (unlikely(FAR(t2_instanceof)(ctx, sf, &SA, IC))) THROW; NEXT; }
+T2_OP(in) {
+    T2IC *ic = IC;
+    JSValue left = SA, right = SB;
+    if (likely(T2_TAG(right) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(right);
+        if (likely(p->shape == ic->way[0].shape)
+            && likely((T2_TAG(left) == JS_TAG_SYMBOL || T2_TAG(left) == JS_TAG_STRING)
+                      && ctx->rt->atom_array[ic->way[0].atom] == JS_VALUE_GET_PTR(left))) {
+            bool r = ic->way[0].offset != 0;
+            if (OWNED_A) FREE(left);
+            if (X & T2_X_OWNS_B) FREE(right);
+            SD = js_bool(r);
+            NEXT;
+        }
+    }
+    if (unlikely(FAR(t2_in)(ctx, sf, &SA, &SB, &SD, X, ic))) THROW;
+    NEXT;
+}
+T2_OP(instanceof) {
+    T2IC *ic = IC;
+    JSValue left = SA, right = SB;
+    if (likely(T2_TAG(right) == JS_TAG_OBJECT)) {
+        JSObject *type = JS_VALUE_GET_OBJ(right);
+        if (likely(type->shape == ic->way[0].shape && type->class_id == ic->way[0].atom)) {
+            JSValue wanted = *(JSValue *)((char *)type->prop + ic->way[0].offset);
+            if (likely(T2_TAG(wanted) == JS_TAG_OBJECT)) {
+                if (T2_TAG(left) != JS_TAG_OBJECT) {
+                    if (OWNED_A) FREE(left);
+                    if (X & T2_X_OWNS_B) FREE(right);
+                    SD = JS_FALSE;
+                    NEXT;
+                }
+                JSObject *p = JS_VALUE_GET_OBJ(left)->shape->proto;
+                if (p == JS_VALUE_GET_OBJ(wanted)) {
+                    if (OWNED_A) FREE(left);
+                    if (X & T2_X_OWNS_B) FREE(right);
+                    SD = JS_TRUE;
+                    NEXT;
+                }
+                if (p && !p->shape->proto && p->class_id != JS_CLASS_PROXY) {
+                    if (OWNED_A) FREE(left);
+                    if (X & T2_X_OWNS_B) FREE(right);
+                    SD = JS_FALSE;
+                    NEXT;
+                }
+            }
+        }
+    }
+    if (unlikely(FAR(t2_instanceof)(ctx, sf, &SA, &SB, &SD, X, ic))) THROW;
+    NEXT;
+}

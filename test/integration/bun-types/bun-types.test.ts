@@ -479,6 +479,7 @@ const PUBLISHED_AS: Record<string, string | null> = {
   "response.bind.ts":
     '{ Request: Class<Omit<Request, "keepalive" | "duplex">>; Response: typeof Response & { prototype: Response } }',
   "server.bind.ts": "{ ServerWebSocket: Class<Required<Bun.ServerWebSocket>> }",
+  "secrets.bind.ts": "typeof Bun.secrets",
   "server_body.bind.ts": null,
   "shell_body.bind.ts": null,
   "socket_body.bind.ts": null,

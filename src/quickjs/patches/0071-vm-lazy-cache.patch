@@ -1,0 +1,49 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -10419,6 +10419,11 @@
+                         JS_FreeValue(ctx, obj1);
+                         return retval;
+                     }
++                    if (em->get_own_value_slot) {
++                        JSValue *slot = em->get_own_value_slot(ctx, JS_MKPTR(JS_TAG_OBJECT, p), prop);
++                        if (slot)
++                            return js_dup(*slot);
++                    }
+                     if (em->get_own_property) {
+                         JSPropertyDescriptor desc;
+                         int ret;
+@@ -10459,6 +10464,16 @@
+     return JS_GetPropertyInternal(ctx, this_obj, prop, this_obj, false);
+ }
+ 
++void JS_InvalidatePropertyCaches(JSRuntime *rt)
++{
++#ifdef LOKMA_JIT
++    if (rt->t2_uses_prototypes)
++        t2_forget(rt, true);
++#else
++    (void)rt;
++#endif
++}
++
+ static JSValue JS_ThrowTypeErrorPrivateNotFound(JSContext *ctx, JSAtom atom)
+ {
+     return js_throw_evaluating(ctx, "Cannot access invalid private field");
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -715,6 +715,7 @@
+                         JSValueConst value, JSValueConst receiver, int flags);
+     int (*get_own_property_flags)(JSContext *ctx, int *flags,
+                                   JSValueConst obj, JSAtom prop);
++    JSValue *(*get_own_value_slot)(JSContext *ctx, JSValueConst obj, JSAtom prop);
+ } JSClassExoticMethods;
+ 
+ typedef void JSClassFinalizer(JSRuntime *rt, JSValueConst val);
+@@ -1119,6 +1120,7 @@
+ JS_EXTERN int JS_SetOpaque(JSValueConst obj, void *opaque);
+ JS_EXTERN void *JS_GetOpaque(JSValueConst obj, JSClassID class_id);
+ JS_EXTERN void *JS_GetOpaque2(JSContext *ctx, JSValueConst obj, JSClassID class_id);
++JS_EXTERN void JS_InvalidatePropertyCaches(JSRuntime *rt);
+ JS_EXTERN void *JS_GetAnyOpaque(JSValueConst obj, JSClassID *class_id);
+ 
+ /* 'buf' must be zero terminated i.e. buf[buf_len] = '\0'. */

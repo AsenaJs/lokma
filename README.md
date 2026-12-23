@@ -79,6 +79,7 @@ If you need one of these, use [Bun](https://bun.com).
 - The C++ that connects Bun with WebKit moves to Rust, or to C next to the engine in `src/quickjs/glue`. [src/quickjs/README.md](src/quickjs/README.md) explains how values, memory and classes work there.
 - Bun's own tests are the measure, 165,305 test cases. They are not changed to make them pass.
 - The stock Bun shows how things have to behave: the same program has to print the same. Nothing is built with JavaScriptCore any more.
+- The plan, the decisions, the engine contract and the research: [docs/lokma/README.md](docs/lokma/README.md).
 
 ## Origin and license
 

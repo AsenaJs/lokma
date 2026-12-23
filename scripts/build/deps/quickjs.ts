@@ -37,9 +37,12 @@ function versionsOfDependencies(cfg: Config): Record<string, string> {
   return versions;
 }
 
-/** `src/quickjs/jit/t2_stencils.h` is machine code for this system only. Elsewhere the interpreter runs everything. */
+/**
+ * Where the JIT is part of a build: where the engine's tests, test262 and random programs give the same with every function translated as
+ * without it (`src/quickjs/tests/jit/engine.sh`). Elsewhere the interpreter runs everything.
+ */
 function hasJit(cfg: Config): boolean {
-  return cfg.linux && cfg.x64 && cfg.abi !== "android";
+  return (cfg.linux && cfg.abi !== "android" && (cfg.x64 || cfg.arm64)) || (cfg.windows && cfg.x64);
 }
 
 function definesOf(cfg: Config): Record<string, string | number | true> {
