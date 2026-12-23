@@ -561,6 +561,7 @@ pub(crate) mod js_bundler {
         allows_code_from_disk: bool,
         autoload_dotenv: Option<bool>,
         autoload_bunfig: Option<bool>,
+        keeps_all: bool,
         removes_unused: bool,
         allow: Vec<Vec<u8>>,
         remove: Vec<Vec<u8>>,
@@ -645,6 +646,7 @@ pub(crate) mod js_bundler {
                 return Ok(());
             };
             if trim == JSValue::FALSE || trim.is_undefined_or_null() {
+                self.keeps_all = trim == JSValue::FALSE;
                 return Ok(());
             }
             self.removes_unused = true;
@@ -1883,6 +1885,7 @@ pub(crate) mod js_bundler {
                 }
             }
 
+            let (mut keeps_all, mut says_bunfig) = (false, false);
             if let Some((compile, raw)) = CompileOptions::from_js(
                 global_this,
                 config,
@@ -1898,7 +1901,13 @@ pub(crate) mod js_bundler {
                     (raw.autoload_bunfig).unwrap_or_else(|| settings.reads_bunfig_by_default());
                 compile.aot = settings.aot;
                 compile.trim = settings.trim;
+                (keeps_all, says_bunfig) = (raw.keeps_all, raw.autoload_bunfig.is_some());
             }
+            crate::cli::lokma_compile::apply_api_defaults(
+                this.compile.as_mut(),
+                keeps_all,
+                says_bunfig,
+            );
 
             this.node_env = match config.get_boolean_loose(global_this, "development")? {
                 Some(true) => options::RequestedNodeEnv::Development,

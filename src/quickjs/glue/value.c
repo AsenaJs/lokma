@@ -1,6 +1,7 @@
 #include <math.h>
 
 #include "../bindgen.h"
+#include "../module_live.h"
 #include "promise.h"
 
 typedef struct ValueSlice {
@@ -1747,6 +1748,8 @@ static uint8_t value_object_type(JSRuntime *rt, JSObject *p)
     ValueState *state = value_state(rt);
     if (state->getter_setter && p->class_id == state->getter_setter->id)
         return VALUE_TYPE_GETTER_SETTER;
+    if (lk_module_live_is(JS_MKPTR(JS_TAG_OBJECT, p)))
+        return VALUE_TYPE_MODULE_NAMESPACE;
     const BindgenClass *type = bindgen_class_of(lk_peek(JS_MKPTR(JS_TAG_OBJECT, p)));
     if (type)
         return value_bindgen_type(type);

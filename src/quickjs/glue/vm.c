@@ -52,6 +52,7 @@ const void *Bun__Bindgen__DomContextNative__createForRealm(JSContext *ctx, uint3
 uint32_t Bun__Bindgen__DomContextNative__giveUpIdentifier(const void *context);
 void Bun__Bindgen__DomContextNative__markTerminating(const void *context);
 void Bun__Bindgen__DomContextNative__prepareForDestruction(JSContext *ctx, const void *context);
+void Lokma__WebView__retireForTestIsolation(JSContext *ctx);
 void Bun__Bindgen__DomContextNative__globalObjectDestroyed(const void *context);
 
 LK_JS_CALL LkValue Bun__Bindgen__GlobalScopeMemberFunction__onmessage(JSContext *ctx);
@@ -877,7 +878,7 @@ static void vm_begin_cycle(JSRuntime *rt, VmRuntime *vm)
     JS_SetGCThreshold(rt, vm->threshold);
 }
 
-static VmRuntime *vm_runtime(JSRuntime *rt)
+static __attribute__((noinline)) VmRuntime *vm_runtime_first(JSRuntime *rt)
 {
     VmRuntime *vm = lk_runtime_state(rt, LK_UNIT_VM, &vm_runtime_ops);
     if (vm->ready)
@@ -893,6 +894,18 @@ static VmRuntime *vm_runtime(JSRuntime *rt)
     });
     vm_begin_cycle(rt, vm);
     return vm;
+}
+
+/// vm_runtime() in place, for what runs with each request.
+static __attribute__((always_inline)) inline VmRuntime *vm_runtime_here(JSRuntime *rt)
+{
+    VmRuntime *vm = lk_runtime_of(rt)->states[LK_UNIT_VM].state;
+    return likely(vm && vm->ready) ? vm : vm_runtime_first(rt);
+}
+
+static __attribute__((noinline)) VmRuntime *vm_runtime(JSRuntime *rt)
+{
+    return vm_runtime_here(rt);
 }
 
 static VmRealm *vm_realm(JSContext *ctx)
@@ -1237,7 +1250,7 @@ void JSC__VM__releaseWeakRefs(JSRuntime *rt)
 {
     LkRuntime *runtime = lk_runtime_of(rt);
     size_t mark = lk_scope_open(runtime);
-    vm_let_go_of_targets(rt, vm_runtime(rt));
+    vm_let_go_of_targets(rt, vm_runtime_here(rt));
     lk_scope_close(runtime, mark);
 }
 
@@ -1346,7 +1359,7 @@ void lk_forbid_execution(JSRuntime *rt)
 
 bool JSC__VM__executionForbidden(JSRuntime *rt)
 {
-    return vm_runtime(rt)->forbids_execution;
+    return vm_runtime_here(rt)->forbids_execution;
 }
 
 bool JSC__VM__isEntered(JSRuntime *rt)
@@ -2667,12 +2680,13 @@ JSContext *Zig__GlobalObject__createForTestIsolation(JSContext *old)
 
 static void vm_retire(JSContext *ctx)
 {
-    lk_context(ctx)->is_retired = true;
+    lk_context_retire(ctx);
     lk_drop_jobs_of(ctx->rt, ctx);
 }
 
 void Zig__GlobalObject__retireDerivedRealmsForTestIsolation(JSContext *ctx)
 {
+    Lokma__WebView__retireForTestIsolation(ctx);
     uint32_t serial = vm_realm(ctx)->serial;
     struct list_head *el;
     list_for_each(el, &ctx->rt->context_list) {
@@ -2694,6 +2708,7 @@ void Zig__GlobalObject__retireForTestIsolation(JSContext *ctx)
 
 void Zig__GlobalObject__stopActiveDOMObjectsForTestIsolation(JSContext *ctx)
 {
+    Lokma__WebView__retireForTestIsolation(ctx);
     Bun__Bindgen__DomContextNative__prepareForDestruction(ctx, vm_realm(ctx)->dom_context);
 }
 

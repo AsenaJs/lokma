@@ -158,7 +158,7 @@ unsafe extern "C" {
     fn lk_uses_of_compiled(
         bytes: *const u8,
         length: usize,
-        report: unsafe extern "C" fn(*mut core::ffi::c_void, u32, *const u8, usize),
+        report: unsafe extern "C" fn(*mut core::ffi::c_void, u32, *const u8, usize, u32, u32),
         words: *mut core::ffi::c_void,
     ) -> bool;
 
@@ -183,6 +183,8 @@ unsafe extern "C" fn note_use(
     kind: u32,
     name: *const u8,
     length: usize,
+    _line: u32,
+    _column: u32,
 ) {
     let (words, name) = unsafe {
         (

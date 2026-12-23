@@ -47,6 +47,16 @@ static no_inline __attribute__((cold)) void t2_throw_uninitialized(JSContext *ct
     JS_ThrowReferenceErrorUninitialized2(is_ref ? ctx : sf->t2_caller, t2_code_of(sf), index, is_ref);
 }
 
+static no_inline __attribute__((cold)) int t2_read_uninitialized(JSContext *ctx, JSStackFrame *sf, int index, JSValue *to, const uint8_t *pc)
+{
+    sf->cur_pc = (uint8_t *)pc;
+    JSValue v = js_read_uninitialized(ctx, sf->closure_refs[index], t2_code_of(sf)->closure_var[index].var_name);
+    if (JS_IsException(v))
+        return 1;
+    *to = v;
+    return 0;
+}
+
 static no_inline int t2_poll(JSContext *ctx, JSStackFrame *sf, const uint8_t *pc)
 {
     sf->cur_pc = (uint8_t *)pc;
@@ -636,7 +646,7 @@ static no_inline JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValu
     JSContext *ctx = b->realm;
     T2Code *code = b->t2;
     JSStackFrame sf;
-    JSValue fp[16];
+    JSValue fp[T2_SMALL_FRAME];
     int given = min_int(argc, arg_count), i;
     bool borrowed = code->pure_args;
     if (likely(borrowed)) {
@@ -684,96 +694,6 @@ static no_inline JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValu
         return ret;
     }
     return t2_call_unwind(caller_ctx, &sf, 0, borrowed, given);
-}
-
-static no_inline JSValue t2_call_move(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv)
-{
-    JSRuntime *rt = caller_ctx->rt;
-    if (unlikely(js_check_stack_overflow(rt, 0)))
-        return t2_overflow_free(caller_ctx, argv, argc);
-    JSFunctionBytecode *b = p->u.func.function_bytecode;
-    int arg_count = b->arg_count, held = arg_count + b->var_count;
-    int given = min_int(argc, arg_count), i;
-    JSContext *ctx = b->realm;
-    T2Code *code = b->t2;
-    JSStackFrame sf;
-    JSValue fp[16];
-    if (given > 0) {
-        fp[0] = argv[0];
-        if (given > 1) {
-            fp[1] = argv[1];
-            if (given > 2) {
-                fp[2] = argv[2];
-                if (unlikely(given > 3))
-                    t2_copy_values(fp + 3, argv + 3, given - 3);
-            }
-        }
-    }
-    #pragma clang loop unroll(disable) vectorize(disable)
-    for (i = given; i < held; i++)
-        fp[i] = JS_UNDEFINED;
-    sf.is_strict_mode = b->is_strict_mode;
-    sf.is_constructor = false;
-    sf.cur_func = JS_MKPTR(JS_TAG_OBJECT, p);
-    sf.arg_count = max_int(argc, arg_count);
-    sf.arg_buf = fp;
-    sf.var_buf = fp + arg_count;
-    sf.var_refs = NULL;
-    sf.var_ref_count = 0;
-    sf.cur_gc_obj = NULL;
-    sf.cur_pc = NULL;
-    sf.closure_refs = p->u.func.var_refs;
-    sf.t2_this = this_obj;
-    sf.t2_new_target = JS_UNDEFINED;
-    sf.t2_caller = caller_ctx;
-    sf.t2_argc = argc;
-    sf.t2_argv = vc(argv);
-    sf.prev_frame = rt->current_stack_frame;
-    rt->current_stack_frame = &sf;
-    JSValue ret = t2_go(code, code->start, fp, ctx, &sf);
-    if (likely(!JS_IsException(ret))) {
-        #pragma clang loop unroll(disable) vectorize(disable)
-        for (i = 0; i < held; i++)
-            JS_FreeValue(ctx, fp[i]);
-        rt->current_stack_frame = sf.prev_frame;
-    } else {
-        ret = t2_call_unwind(caller_ctx, &sf, 0, false, given);
-    }
-    if (unlikely(argc > given))
-        t2_free_values(ctx, argv + given, argc - given);
-    return ret;
-}
-
-/// Calls whatever `func` is and takes over the arguments.
-static JSValue t2_invoke(JSContext *ctx, JSValueConst func, JSValueConst this_obj, int argc, JSValue *argv)
-{
-    JSValue ret;
-
-    if (likely(T2_TAG(func) == JS_TAG_OBJECT)) {
-        JSObject *p = JS_VALUE_GET_OBJ(func);
-        if (likely(--ctx->interrupt_counter > 0)) {
-            if (p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
-                T2Code *code = p->u.func.function_bytecode->t2;
-                if (likely(code != NULL))
-                    return code->small_frame ? t2_call_move(ctx, p, this_obj, argc, argv)
-                                             : t2_call(ctx, p, this_obj, JS_UNDEFINED, argc, argv, 0, true);
-            } else if (p->class_id == JS_CLASS_C_FUNCTION) {
-                ret = js_call_c_function(ctx, func, this_obj, argc, vc(argv), 0);
-                goto done;
-            } else {
-                JSClassCall *call_func = ctx->rt->class_array[p->class_id].call;
-                if (likely(call_func != NULL)) {
-                    ret = call_func(ctx, func, this_obj, argc, vc(argv), 0);
-                    goto done;
-                }
-            }
-        }
-    }
-    ret = JS_CallInternal(ctx, func, this_obj, JS_UNDEFINED, argc, vc(argv), 0);
-done:
-    for (int i = 0; i < argc; i++)
-        JS_FreeValue(ctx, argv[i]);
-    return ret;
 }
 
 static no_inline JSValue t2_construct(JSContext *ctx, int argc, JSValue *argv)
@@ -952,25 +872,295 @@ static no_inline int t2_far_set_element(JSContext *ctx, JSStackFrame *sf, const 
         JS_FreeValue(ctx, object);
     return r < 0;
 }
-static no_inline int t2_far_call(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc)
+typedef long long T2Pair __attribute__((vector_size(16), aligned(8), may_alias));
+#define T2_COPY(to, from) (*(T2Pair *)(to) = *(const T2Pair *)(from))
+#define T2_NOTHING ((T2Pair){ 0, JS_TAG_UNDEFINED })
+_Static_assert(sizeof(JSValue) == sizeof(T2Pair) && offsetof(JSValue, tag) == 8 && sizeof(T2FrameHead) == sizeof(T2Pair)
+        && offsetof(JSStackFrame, arg_count) - offsetof(JSStackFrame, var_ref_count) == offsetof(T2FrameHead, arg_count)
+        && offsetof(JSStackFrame, is_strict_mode) - offsetof(JSStackFrame, var_ref_count) == offsetof(T2FrameHead, is_strict_mode)
+        && offsetof(JSStackFrame, is_constructor) - offsetof(JSStackFrame, var_ref_count) == offsetof(T2FrameHead, is_constructor)
+        && offsetof(JSStackFrame, cur_sp) - offsetof(JSStackFrame, var_ref_count) == sizeof(T2FrameHead), "a frame lies as T2FrameHead says");
+
+/// A test counts here which way a call took.
+#ifndef T2_TAKES
+#define T2_TAKES(way)
+#endif
+
+/// The ways into a function from machine code. On the stack of `caller` lie the object, if it is a method, the function and `argc`
+/// arguments. All of them are used up, and the result takes the place of the first. While the code of a frame runs, this frame is
+/// `current_stack_frame`: every function of the engine puts back what it finds.
+static inline __attribute__((always_inline)) int t2_leave_call(JSRuntime *rt, JSValue *argv, bool is_method, JSValue ret)
 {
-    JSValue func = argv[-1], v;
-    sf->cur_pc = (uint8_t *)pc;
-    v = t2_invoke(ctx, func, JS_UNDEFINED, argc, argv);
-    JS_FreeValue(ctx, func);
-    argv[-1] = v;
-    return JS_IsException(v);
+    if (JS_REF_COUNT_DEC(JS_VALUE_GET_PTR(argv[-1])) <= 0)
+        js_free_value_rt(rt, argv[-1]);
+    if (is_method)
+        JS_FreeValueRT(rt, argv[-2]);
+    argv[is_method ? -2 : -1] = ret;
+    return JS_IsException(ret);
 }
-static no_inline int t2_far_call_method(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc)
+
+/// Everything that has no way of its own: no function, no machine code, more arguments than parameters, other classes, an interrupt.
+static no_inline int t2_call_other(JSContext *ctx, JSValue *argv, int argc, bool is_method)
 {
-    JSValue func = argv[-1], object = argv[-2], v;
-    sf->cur_pc = (uint8_t *)pc;
-    v = t2_invoke(ctx, func, object, argc, argv);
+    JSValue func = argv[-1], ret;
+    JSValueConst this_obj = is_method ? argv[-2] : JS_UNDEFINED;
+
+    T2_TAKES(OTHER);
+    if (likely(T2_TAG(func) == JS_TAG_OBJECT) && likely(--ctx->interrupt_counter > 0)) {
+        JSObject *p = JS_VALUE_GET_OBJ(func);
+        JSClassCall *call_func = ctx->rt->class_array[p->class_id].call;
+        if (p->class_id == JS_CLASS_BYTECODE_FUNCTION && p->u.func.function_bytecode->t2) {
+            ret = t2_call(ctx, p, this_obj, JS_UNDEFINED, argc, argv, 0, true);
+            goto taken;
+        }
+        if (likely(call_func != NULL)) {
+            ret = call_func(ctx, func, this_obj, argc, vc(argv), 0);
+            goto done;
+        }
+    }
+    ret = JS_CallInternal(ctx, func, this_obj, JS_UNDEFINED, argc, vc(argv), 0);
+done:
+    for (int i = 0; i < argc; i++)
+        JS_FreeValue(ctx, argv[i]);
+taken:
     JS_FreeValue(ctx, func);
-    JS_FreeValue(ctx, object);
-    argv[-2] = v;
-    return JS_IsException(v);
+    if (is_method)
+        JS_FreeValue(ctx, argv[-2]);
+    argv[is_method ? -2 : -1] = ret;
+    return JS_IsException(ret);
 }
+
+static inline __attribute__((always_inline)) JSValue t2_enter_frame(JSContext *caller_ctx, JSStackFrame *caller, JSStackFrame *sf, JSValue *fp, JSValue *argv, int argc, bool is_method, bool is_small)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(argv[-1]);
+    JSFunctionBytecode *b = p->u.func.function_bytecode;
+    T2Code *code = b->t2;
+    JSRuntime *rt;
+    JSValue *at = fp + argc, *end = fp + code->held, ret;
+
+    assert(caller_ctx->rt->current_stack_frame == caller);
+    if (argc > 0) {
+        T2_COPY(fp, argv);
+        if (argc > 1) {
+            T2_COPY(fp + 1, argv + 1);
+            if (unlikely(argc > 2))
+                t2_copy_values(fp + 2, argv + 2, argc - 2);
+        }
+    }
+    #pragma clang loop unroll(disable) vectorize(disable)
+    for (; at < end; at++)
+        *(T2Pair *)at = T2_NOTHING;
+    sf->prev_frame = caller;
+    T2_COPY(&sf->cur_func, &argv[-1]);
+    sf->arg_buf = fp;
+    sf->var_buf = (JSValue *)((char *)fp + code->var_at);
+    sf->var_refs = NULL;
+    sf->cur_pc = NULL;
+    T2_COPY(&sf->var_ref_count, &code->head);
+    if (!is_small) {
+        sf->var_refs = (JSVarRef **)((char *)fp + code->refs_at);
+        #pragma clang loop unroll(disable) vectorize(disable)
+        for (int i = 0; i < code->head.var_ref_count; i++)
+            sf->var_refs[i] = NULL;
+    }
+    sf->cur_gc_obj = NULL;
+    sf->closure_refs = p->u.func.var_refs;
+    *(T2Pair *)&sf->t2_this = T2_NOTHING;
+    if (is_method)
+        T2_COPY(&sf->t2_this, &argv[-2]);
+    *(T2Pair *)&sf->t2_new_target = T2_NOTHING;
+    sf->t2_caller = caller_ctx;
+    sf->t2_argc = argc;
+    sf->t2_argv = vc(argv);
+    caller_ctx->rt->current_stack_frame = sf;
+    ret = t2_go(code, code->start, fp, b->realm, sf);
+    rt = sf->t2_caller->rt;
+    if (unlikely(JS_IsException(ret)))
+        return t2_call_unwind(sf->t2_caller, sf, 0, false, sf->t2_argc);
+    if (!is_small) {
+        #pragma clang loop unroll(disable) vectorize(disable)
+        for (int i = 0; i < sf->var_ref_count; i++) {
+            if (unlikely(sf->var_refs[i] != NULL)) {
+                t2_close_var_refs(rt, sf);
+                break;
+            }
+        }
+    }
+    at = sf->arg_buf;
+    end = at + t2_code_of(sf)->t2->held;
+    #pragma clang loop unroll(disable) vectorize(disable)
+    for (; at < end; at++)
+        JS_FreeValueRT(rt, *at);
+    rt->current_stack_frame = sf->prev_frame;
+    return ret;
+}
+
+static inline __attribute__((always_inline)) int t2_enter_small(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc, bool is_method)
+{
+    struct { JSStackFrame sf; JSValue fp[T2_SMALL_FRAME]; } frame;
+    T2_TAKES(SMALL);
+    JSValue ret = t2_enter_frame(ctx, caller, &frame.sf, frame.fp, argv, argc, is_method, true);
+    return t2_leave_call(frame.sf.t2_caller->rt, (JSValue *)frame.sf.t2_argv, is_method, ret);
+}
+static no_inline int t2_enter_function(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc) { return t2_enter_small(ctx, caller, argv, argc, false); }
+static no_inline int t2_enter_method(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc) { return t2_enter_small(ctx, caller, argv, argc, true); }
+static no_inline int t2_enter_large(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc, bool is_method)
+{
+    JSStackFrame sf;
+    JSValue *fp = alloca(JS_VALUE_GET_OBJ(argv[-1])->u.func.function_bytecode->t2->frame_bytes);
+    T2_TAKES(LARGE);
+    JSValue ret = t2_enter_frame(ctx, caller, &sf, fp, argv, argc, is_method, false);
+    return t2_leave_call(ctx->rt, argv, is_method, ret);
+}
+
+static inline __attribute__((always_inline)) int t2_enter_c(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc, bool is_method)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(argv[-1]);
+    JSRuntime *rt = ctx->rt;
+    JSValueConst this_obj = is_method ? argv[-2] : JS_UNDEFINED;
+    JSStackFrame sf;
+    JSValue ret;
+
+    assert(rt->current_stack_frame == caller);
+    T2_TAKES(ENGINE);
+    sf.prev_frame = caller;
+    T2_COPY(&sf.cur_func, &argv[-1]);
+    sf.arg_buf = argv;
+    sf.arg_count = argc;
+    sf.is_strict_mode = false;
+    sf.is_constructor = false;
+    rt->current_stack_frame = &sf;
+    ret = p->u.cfunc.cproto == JS_CFUNC_generic
+        ? p->u.cfunc.c_function.generic(p->u.cfunc.realm, this_obj, argc, vc(argv))
+        : p->u.cfunc.c_function.generic_magic(p->u.cfunc.realm, this_obj, argc, vc(argv), p->u.cfunc.magic);
+    rt->current_stack_frame = caller;
+    #pragma clang loop unroll(disable) vectorize(disable)
+    for (int i = 0; i < argc; i++)
+        JS_FreeValueRT(rt, argv[i]);
+    return t2_leave_call(rt, argv, is_method, ret);
+}
+static no_inline int t2_enter_c_function(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc) { return t2_enter_c(ctx, caller, argv, argc, false); }
+static no_inline int t2_enter_c_method(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc) { return t2_enter_c(ctx, caller, argv, argc, true); }
+
+/// Functions of the engine that machine code answers itself, as long as no script can run and nothing is thrown that a script could catch: so
+/// nobody can see that the function had no frame. The number is only a hint, because an object can get another function later
+/// (vm_replace_engine_function).
+enum { T2_ASK, T2_PROTOTYPE_OF, T2_IS_ARRAY, T2_CALL, T2_PUSH };
+
+static uint8_t t2_answer_of(JSCFunction *func, int magic)
+{
+    if (func == (JSCFunction *)js_object_getPrototypeOf && !magic)
+        return T2_PROTOTYPE_OF;
+    if (func == js_array_isArray)
+        return T2_IS_ARRAY;
+    if (func == js_function_call)
+        return T2_CALL;
+    if (func == (JSCFunction *)js_array_push && !magic)
+        return T2_PUSH;
+    return T2_ASK;
+}
+
+static bool t2_is_plain_name(JSValueConst key)
+{
+    return T2_TAG(key) == JS_TAG_SYMBOL || (T2_TAG(key) == JS_TAG_STRING && JS_VALUE_GET_STRING(key)->atom_type == JS_ATOM_TYPE_STRING);
+}
+
+/// Whether `list` is an array to which a value can be added without a question to anybody, as js_array_push asks it.
+static bool t2_takes_values(JSContext *realm, JSValueConst list)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(list);
+    return T2_TAG(list) == JS_TAG_OBJECT && p->class_id == JS_CLASS_ARRAY && p->fast_array && p->extensible
+        && p->shape->proto == JS_VALUE_GET_OBJ(realm->class_proto[JS_CLASS_ARRAY]) && realm->std_array_prototype
+        && T2_TAG(p->prop[0].u.value) == JS_TAG_INT && (uint32_t)T2_INT(p->prop[0].u.value) == p->u.array.count
+        && (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE);
+}
+
+/// The answer without a frame, or the usual way.
+static no_inline int t2_enter_answer(JSContext *ctx, JSStackFrame *caller, JSValue *argv, int argc)
+{
+    JSObject *f = JS_VALUE_GET_OBJ(argv[-1]), *p;
+    JSCFunction *func = f->u.cfunc.c_function.generic;
+    JSRuntime *rt = ctx->rt;
+    JSValue this_obj = argv[-2], value = argv[0], ret;
+
+    switch (f->u.cfunc.t2_answer) {
+    case T2_PROTOTYPE_OF:
+        p = JS_VALUE_GET_OBJ(value);
+        if (unlikely(func != (JSCFunction *)js_object_getPrototypeOf || argc != 1 || T2_TAG(value) != JS_TAG_OBJECT || p->class_id == JS_CLASS_PROXY))
+            break;
+        p = p->shape->proto;
+        ret = p ? js_dup(JS_MKPTR(JS_TAG_OBJECT, p)) : JS_NULL;
+        JS_FreeValueRT(rt, value);
+        goto done;
+    case T2_IS_ARRAY:
+        p = JS_VALUE_GET_OBJ(value);
+        if (unlikely(func != js_array_isArray || argc != 1 || T2_TAG(value) != JS_TAG_OBJECT || p->class_id == JS_CLASS_PROXY))
+            break;
+        ret = js_bool(p->class_id == JS_CLASS_ARRAY);
+        JS_FreeValueRT(rt, value);
+        goto done;
+    case T2_CALL: {
+        JSObject *called = JS_VALUE_GET_OBJ(this_obj);
+        JSShapeProperty *prs;
+        p = JS_VALUE_GET_OBJ(value);
+        if (func != js_function_call || argc != 2 || T2_TAG(this_obj) != JS_TAG_OBJECT || called->class_id != JS_CLASS_C_FUNCTION
+            || called->u.cfunc.c_function.generic != js_object_hasOwnProperty || T2_TAG(value) != JS_TAG_OBJECT || p->is_exotic || !t2_is_plain_name(argv[1]))
+            break;
+        prs = find_own_property1(p, js_get_atom_index(rt, (JSAtomStruct *)JS_VALUE_GET_PTR(argv[1])));
+        if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF)
+            break;
+        ret = js_bool(prs != NULL);
+        JS_FreeValueRT(rt, value);
+        JS_FreeValueRT(rt, argv[1]);
+        goto done;
+    }
+    case T2_PUSH:
+        p = JS_VALUE_GET_OBJ(this_obj);
+        if (func != (JSCFunction *)js_array_push || argc != 1 || !t2_takes_values(f->u.cfunc.realm, this_obj) || p->u.array.count >= INT32_MAX)
+            break;
+        if (p->u.array.count >= p->u.array.u1.size && unlikely(expand_fast_array(ctx, p, p->u.array.count + 1))) {
+            JS_FreeValueRT(rt, value);
+            ret = JS_EXCEPTION;
+            goto done;
+        }
+        p->u.array.u.values[p->u.array.count++] = value;
+        ret = p->prop[0].u.value = js_int32(p->u.array.count);
+        goto done;
+    }
+    return t2_enter_c_method(ctx, caller, argv, argc);
+done:
+    T2_TAKES(ANSWER);
+    return t2_leave_call(rt, argv, true, ret);
+}
+
+/// What the entry itself needs of the stack beside the places of a frame, and what a C function gets for its arguments at most.
+#define T2_ENTRY_STACK 1024
+#define T2_C_STACK 4352
+
+static inline __attribute__((always_inline)) int t2_call_at(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc, bool is_method)
+{
+    sf->cur_pc = (uint8_t *)pc;
+    if (likely(T2_TAG(argv[-1]) == JS_TAG_OBJECT) && likely(ctx->interrupt_counter > 1)) {
+        JSObject *p = JS_VALUE_GET_OBJ(argv[-1]);
+        if (p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
+            T2Code *code = p->u.func.function_bytecode->t2;
+            if (likely(code != NULL) && likely(argc <= (int)code->head.arg_count) && likely(!js_check_stack_overflow(ctx->rt, (size_t)code->frame_bytes + T2_ENTRY_STACK))) {
+                ctx->interrupt_counter--;
+                if (unlikely(!code->small_frame))
+                    return t2_enter_large(ctx, sf, argv, argc, is_method);
+                return is_method ? t2_enter_method(ctx, sf, argv, argc) : t2_enter_function(ctx, sf, argv, argc);
+            }
+        } else if (p->class_id == JS_CLASS_C_FUNCTION && likely(p->u.cfunc.cproto <= JS_CFUNC_generic_magic) && likely(argc >= p->u.cfunc.length) && likely(!js_check_stack_overflow(ctx->rt, T2_C_STACK))) {
+            ctx->interrupt_counter--;
+            if (is_method && p->u.cfunc.t2_answer)
+                return t2_enter_answer(ctx, sf, argv, argc);
+            return is_method ? t2_enter_c_method(ctx, sf, argv, argc) : t2_enter_c_function(ctx, sf, argv, argc);
+        }
+    }
+    return t2_call_other(ctx, argv, argc, is_method);
+}
+static no_inline int t2_far_call(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc) { return t2_call_at(ctx, sf, argv, argc, pc, false); }
+static no_inline int t2_far_call_method(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc) { return t2_call_at(ctx, sf, argv, argc, pc, true); }
 static no_inline int t2_far_construct(JSContext *ctx, JSStackFrame *sf, JSValue *argv, int argc, const uint8_t *pc)
 {
     JSValue v;
@@ -1194,6 +1384,64 @@ HELPER(append)
     if (js_append_enumerate(ctx, sp))
         return 1;
     JS_FreeValue(ctx, sp[-1]);
+    return 0;
+}
+/// Whether a loop over `list` gives its elements and asks nobody, as js_append_enumerate asks it.
+static bool t2_is_plain_list(JSContext *ctx, JSValueConst list)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(list);
+    return T2_TAG(list) == JS_TAG_OBJECT && ctx->std_array_iterator && p->class_id == JS_CLASS_ARRAY && p->fast_array
+        && p->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY])
+        && T2_TAG(p->prop[0].u.value) == JS_TAG_INT && (uint32_t)T2_INT(p->prop[0].u.value) == p->u.array.count
+        && (p->shape == ctx->array_shape || !find_own_property1(p, JS_ATOM_Symbol_iterator));
+}
+
+/// Stands for `append drop perm3 apply` behind `object.push(...list)`. On the stack are the object, the function, the place of an array that
+/// was never made, its length 0 and the list. With the push of the engine, an array that takes values and a plain list the elements go
+/// straight to the array: no script can run in between that would miss the other one. The list may be the array itself, so its elements are
+/// looked up after the array has grown.
+HELPER(push_spread)
+{
+    JSValue object = sp[-5], func = sp[-4], list = sp[-1], ret;
+    JSObject *f = JS_VALUE_GET_OBJ(func);
+
+    AFTER(0);
+    if (likely(T2_TAG(func) == JS_TAG_OBJECT && f->class_id == JS_CLASS_C_FUNCTION && f->u.cfunc.c_function.generic == (JSCFunction *)js_array_push)
+        && likely(!f->u.cfunc.magic && t2_takes_values(f->u.cfunc.realm, object) && t2_is_plain_list(ctx, list))) {
+        JSObject *to = JS_VALUE_GET_OBJ(object), *from = JS_VALUE_GET_OBJ(list);
+        uint32_t count = from->u.array.count, length = to->u.array.count;
+        if (likely(count <= JS_MAX_CALL_ARGUMENTS && count <= INT32_MAX - length)) {
+            T2_TAKES(SPREAD);
+            if (length + count > to->u.array.u1.size && expand_fast_array(ctx, to, length + count))
+                return 1;
+            #pragma clang loop unroll(disable) vectorize(disable)
+            for (uint32_t i = 0; i < count; i++)
+                to->u.array.u.values[length + i] = js_dup(from->u.array.u.values[i]);
+            to->u.array.count = length + count;
+            ret = to->prop[0].u.value = js_int32(length + count);
+            JS_FreeValue(ctx, list);
+            JS_FreeValue(ctx, func);
+            JS_FreeValue(ctx, object);
+            sp[-5] = ret;
+            return 0;
+        }
+    }
+    ret = JS_NewArray(ctx);
+    if (FAILED(ret))
+        return 1;
+    sp[-3] = ret;
+    if (js_append_enumerate(ctx, sp))
+        return 1;
+    JS_FreeValue(ctx, list);
+    sp[-1] = JS_UNDEFINED;
+    AFTER(3);
+    ret = js_function_apply(ctx, func, 2, vc((JSValue[]){ object, sp[-3] }), 0);
+    if (FAILED(ret))
+        return 1;
+    JS_FreeValue(ctx, sp[-3]);
+    JS_FreeValue(ctx, func);
+    JS_FreeValue(ctx, object);
+    sp[-5] = ret;
     return 0;
 }
 HELPER(copy_data_properties)
@@ -1696,7 +1944,7 @@ enum {
     T2H_copy_data_properties, T2H_for_in_start, T2H_for_in_next, T2H_for_of_start, T2H_iterator_get_value_done, T2H_iterator_close, T2H_iterator_next,
     T2H_iterator_call, T2H_check_object, T2H_to_object, T2H_to_propkey, T2H_get_super_value, T2H_get_private_field, T2H_put_private_field,
     T2H_define_private_field, T2H_check_brand, T2H_add_brand, T2H_delete, T2H_instanceof, T2H_private_in, T2H_typeof, T2H_unary, T2H_post, T2H_put_var,
-    T2H_shuffle, T2H_close_loc, T2H_check_ctor, T2H_init_ctor, T2H_keep_thrown, T2H_ref_init, T2H_loc_init, T2H_atom_value, T2H_check_ctor_return, T2H_COUNT
+    T2H_shuffle, T2H_close_loc, T2H_check_ctor, T2H_init_ctor, T2H_keep_thrown, T2H_ref_init, T2H_loc_init, T2H_atom_value, T2H_check_ctor_return, T2H_push_spread, T2H_COUNT
 };
 
 static T2Helper *const t2_helpers[] = {
@@ -1705,5 +1953,5 @@ static T2Helper *const t2_helpers[] = {
     t2h_copy_data_properties, t2h_for_in_start, t2h_for_in_next, t2h_for_of_start, t2h_iterator_get_value_done, t2h_iterator_close, t2h_iterator_next,
     t2h_iterator_call, t2h_check_object, t2h_to_object, t2h_to_propkey, t2h_get_super_value, t2h_get_private_field, t2h_put_private_field,
     t2h_define_private_field, t2h_check_brand, t2h_add_brand, t2h_delete, t2h_instanceof, t2h_private_in, t2h_typeof, t2h_unary, t2h_post, t2h_put_var,
-    t2h_shuffle, t2h_close_loc, t2h_check_ctor, t2h_init_ctor, t2h_keep_thrown, t2h_ref_init, t2h_loc_init, t2h_atom_value, t2h_check_ctor_return,
+    t2h_shuffle, t2h_close_loc, t2h_check_ctor, t2h_init_ctor, t2h_keep_thrown, t2h_ref_init, t2h_loc_init, t2h_atom_value, t2h_check_ctor_return, t2h_push_spread,
 };

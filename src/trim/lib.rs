@@ -27,7 +27,7 @@ pub use model::{
     UnseenCode, UnseenCodeCause, UsedFeature, UsedFeatures, UsedLocales, WitnessIndex,
 };
 pub use plan::{can_run_unseen_code, plan, read_feature_edges};
-pub use sealed::{CUTTABLE, ProgramUse, SealedProgram};
+pub use sealed::{CUTTABLE, ProgramUse, SealedProgram, is_data_file, is_known_module};
 pub use settings::collect_requirements;
 pub use summary::{write_log_lines, write_warning_lines};
 

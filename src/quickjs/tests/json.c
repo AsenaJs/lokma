@@ -9,9 +9,11 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 #ifdef FORCE_GC_AT_MALLOC
 #define ROUNDS "60"
 #define MEMORY_STEP 4000
+#define LINE_DEPTH "5000"
 #else
 #define ROUNDS "4000"
 #define MEMORY_STEP 64
+#define LINE_DEPTH "50000"
 #endif
 
 static JSValue engine_parse(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
@@ -342,6 +344,22 @@ static void writes_every_character(void)
                 "&& JSON.parse(JSON.stringify(all)) === all; })()"));
 }
 
+static void raw_json_refuses_in_the_words_of_bun(void)
+{
+    js("globalThis.refused = (text) => { try { JSON.rawJSON(text); return 'accepted' } catch (error) { return error.name + ': ' + error.message } }");
+    CHECK(holds("refused('') === 'SyntaxError: JSON.rawJSON cannot accept empty string'"));
+    CHECK(holds("refused(' 1 ') === `SyntaxError: JSON.rawJSON cannot accept string starting with ' '`"));
+    CHECK(holds("refused('1\\n') === `SyntaxError: JSON.rawJSON cannot accept string ending with '\\n'`"));
+    CHECK(holds("['{', '{}', '[1]', {}].every((text) => refused(text) === 'SyntaxError: JSON Parse error: Could not parse value expression')"));
+    CHECK(holds("['1x', '1 2', '01', '1e', '1,', 'nullx'].every((text) => refused(text) === 'SyntaxError: JSON Parse error: Unexpected content at end of JSON literal')"));
+    CHECK(holds("refused(undefined) === `SyntaxError: JSON Parse error: Unexpected identifier \"undefined\"`"));
+    CHECK(holds("refused('\\u044f') === `SyntaxError: JSON Parse error: Unrecognized token '\\u044f'`"));
+    CHECK(holds("refused('\\\"a') === 'SyntaxError: JSON Parse error: Unterminated string'"));
+    CHECK(holds("refused({ toString() { throw new RangeError('mine') } }) === 'RangeError: mine'"));
+    CHECK(holds("['1', '-1e5', 'true', 'null', `\"\\u0100\"`].every((text) => JSON.stringify(JSON.rawJSON(text)) === text && JSON.isRawJSON(JSON.rawJSON(text)))"));
+    js("delete globalThis.refused");
+}
+
 /// The words are those of the stock Bun 1.5.0.
 static void mistakes_have_the_words_of_bun(void)
 {
@@ -459,7 +477,7 @@ static void reads_lines(void)
     IS("JSON.stringify(JSONL.parse('{\"a\":1,\"b\":2}\\n'.repeat(3) + '{\"b\":1,\"b\":2,\"0\":3,\"__proto__\":4}'))",
         "[{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"0\":3,\"b\":2,\"__proto__\":4}]");
     IS("JSONL.parse('[\"0123456789012345678901234567890123456789\",{\"é\":[]}]\\n'.repeat(2000)).length", "2000");
-    IS("(() => { const d = 50000, r = JSONL.parseChunk('['.repeat(d) + ']'.repeat(d) + ']'); return r.values.length + ',' + r.read + ',' + r.error.name })()", "1,100000,SyntaxError");
+    IS("(() => { const d = " LINE_DEPTH ", r = JSONL.parseChunk('['.repeat(d) + ']'.repeat(d) + ']'); return r.values.length + ',' + (r.read - 2 * d) + ',' + r.error.name })()", "1,0,SyntaxError");
 
     js("globalThis.batched = text => { const a = JSONL.parseChunk(text), b = JSONL.parseChunk(bytes(text)), e = bytes(text.slice(0, a.read)).length; return JSON.stringify(a.values) === JSON.stringify(b.values) && a.done === b.done && !a.error === !b.error && b.read === e ? a.values.length + (a.done ? 'D' : a.error ? 'S' : 'M') : 'bytes differ: ' + [a.values.length, a.done, !!a.error, a.read, '/', b.values.length, b.done, !!b.error, b.read, e].join(' ') }");
     js("globalThis.ascii = ('{\"a\":1,\"b\":[true,\"' + 'c'.repeat(500) + '\"]}\\n').repeat(80); globalThis.other = ('{\"é\":\"' + '漢🎉'.repeat(100) + '\",\"b\":[1]}\\n').repeat(80)");
@@ -488,6 +506,7 @@ RUN_TESTS({ "prepare", prepare },
     { "parses as the engine does", parses_as_the_engine_does },
     { "finds the same mistakes", finds_the_same_mistakes },
     { "mistakes have the words of Bun", mistakes_have_the_words_of_bun },
+    { "JSON.rawJSON refuses in the words of Bun", raw_json_refuses_in_the_words_of_bun },
     { "reads numbers exactly", reads_numbers_exactly },
     { "gives objects that work on", gives_objects_that_work_on },
     { "leaves the collector as it was", leaves_the_collector_as_it_was },
