@@ -27,12 +27,7 @@ impl Words {
         match kind {
             0 => self.add_path(name),
             1 => self.add_all_of(name),
-            2 => {
-                if name.ends_with(b".node") {
-                    self.add(b"p:", b"process.dlopen");
-                }
-                self.add(b"i:", without_node(name));
-            }
+            2 => self.add_module(name),
             3 | 4 => self.add(b"i:", b"*"),
             5 => self.texts.push(name.into()),
             _ => self.keep_all(String::from_utf8_lossy(name).into_owned()),
@@ -49,7 +44,7 @@ impl Words {
         }
         if self.makes_code_from_text {
             for text in core::mem::take(&mut self.texts) {
-                self.add(b"i:", without_node(&text));
+                self.add_module(&text);
                 for name in identifiers(&text) {
                     for prefix in [
                         &b"g:"[..],
@@ -63,11 +58,19 @@ impl Words {
                     }
                 }
                 for specifier in specifiers(&text) {
-                    self.add(b"i:", without_node(specifier));
+                    self.add_module(specifier);
                 }
             }
         }
         Ok(self.words)
+    }
+
+    /// An import of `specifier`. A native add-on is loaded as `process.dlopen` loads it.
+    fn add_module(&mut self, specifier: &[u8]) {
+        if specifier.ends_with(b".node") {
+            self.add(b"p:", b"process.dlopen");
+        }
+        self.add(b"i:", without_node(specifier));
     }
 
     /// A use of what lies under a path of names below the global object, `Bun.serve`.
@@ -204,6 +207,24 @@ mod tests {
             ] {
                 assert!(says(&words, word), "{word} with {eval}");
             }
+        }
+    }
+
+    #[test]
+    fn a_native_add_on_counts_as_process_dlopen() {
+        let loads: [&[(u32, &str)]; 3] = [
+            &[(MODULE, "./plugin.node")],
+            &[(PATH, "eval"), (TEXT, "require('./plugin.node')")],
+            &[(PATH, "Function"), (TEXT, "./plugin.node")],
+        ];
+        for uses in loads {
+            assert!(says(&words(uses), "p:process.dlopen"), "{uses:?}");
+        }
+        for uses in [
+            &[(MODULE, "node:fs")][..],
+            &[(MODULE, "./node.js"), (TEXT, "./plugin.node")],
+        ] {
+            assert!(!says(&words(uses), "p:process.dlopen"), "{uses:?}");
         }
     }
 

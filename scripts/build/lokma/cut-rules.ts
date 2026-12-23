@@ -149,7 +149,6 @@ const marks: Record<string, string> = {
   lokma_made_timer: "timer:",
   lokma_made_poll: "poll:",
 };
-const identifiers = /[A-Za-z_$][A-Za-z0-9_$]*/g;
 
 function shapeOf(label: string, size: number): TableShape | undefined {
   const prefix = objectOf[label];
