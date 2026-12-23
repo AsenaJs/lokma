@@ -539,6 +539,10 @@ static void errors_without_frames(void)
     js("runInContext('eval', c)('() => import(\"y\")')().catch(e => out.push(e.message)); runInContext('Function', c)('return import(\"z\")')().catch(e => out.push(e.message))");
     jobs();
     IS("text(out.sort())", "[\"Could not import the module 'y'.\",\"Could not import the module 'z'.\",\"ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING\",\"ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING\"]");
+    js("out = []; var asking = createContext({}, { importModuleDynamically: () => ({ namespace: 1 }) }); for (const run of [() => runInContext('eval', asking)('import(\"x\")'), () => runInContext('Function', asking)('return import(\"x\")')(), () => runInContext('eval', asking)('eval(\"import(1)\")')]) run().then(v => out.push(v), e => out.push(e.message))");
+    js("runInContext('Promise.resolve(\\'import(\"x\")\\').then(eval)', asking).then(v => out.push(v))");
+    jobs();
+    IS("text(out.sort())", "[1,\"Could not import the module '1'.\",\"Could not import the module 'x'.\",\"Could not import the module 'x'.\"]");
     js("out = []; runInNewContext('delete Error.stackTraceLimit; import(\"x\")').catch(e => out.push(e.code, 'stack' in e))");
     js("runInNewContext('import(\"x\")', {}, { importModuleDynamically() {} }).catch(e => out.push(e.stack.split('\\n')[0]))");
     jobs();

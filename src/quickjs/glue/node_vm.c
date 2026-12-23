@@ -1455,7 +1455,7 @@ static bool node_vm_is_default_loader(JSContext *ctx, JSValueConst value)
     return JS_IsSymbol(value) && lk_peek(value) == lk_peek(node_vm_realm(lk_realm_default(ctx))->use_default_loader);
 }
 
-/// For what the `eval` of a context gets from outside.
+/// For what the `eval` of a context gets from outside. The callback of the context is not asked for it, as in Bun.
 static JSValue node_vm_throw_not_imported(JSContext *ctx, JSValueConst specifier)
 {
     JSValue message = JS_ConcatString3(ctx, "Could not import the module '", js_dup(specifier), "'.");
@@ -1474,8 +1474,6 @@ static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueCon
     LkInstance *code = node_vm_code_of(ctx->rt, JS_GetFunctionBytecode(function));
     NodeVmRealm *realm = node_vm_realm(ctx);
     bool is_from_outside = code && JS_IsNull(code->slots[NODE_VM_CODE_CALLBACK]);
-    if (is_from_outside)
-        code = NULL;
     JSValueConst callback = code ? code->slots[NODE_VM_CODE_CALLBACK] : realm->importer;
     bool is_default = code ? node_vm_is_default_loader(ctx, callback) : !realm->is_context;
     if (is_default && state->default_import)
