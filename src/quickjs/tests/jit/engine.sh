@@ -16,7 +16,13 @@ within() {
 threads=$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 4)
 [ "$threads" -le 12 ] || threads=12
 libraries="-lm -lpthread"
-case $(uname -s) in MINGW* | MSYS*) libraries=-Wl,-stack:16777216 ;; esac
+system=
+case $(uname -s) in
+  MINGW* | MSYS*)
+    libraries=-Wl,-stack:16777216
+    system="-DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0601"
+    ;;
+esac
 
 mkdir -p "$out/engine"
 cp "$upstream"/*.[ch] "$out/engine/"
@@ -26,14 +32,19 @@ cp -r "$here/../../jit" "$out/jit"
 build() {
   name=$1
   shift
-  within clang -O2 -w -std=gnu17 -D_GNU_SOURCE -funsigned-char -mno-implicit-float -DQUICKJS_NG_BUILD -DLOKMA_JIT \
+  within clang -O2 -w -std=gnu17 -D_GNU_SOURCE -funsigned-char -mno-implicit-float -DQUICKJS_NG_BUILD -DLOKMA_JIT $system \
     "-DJS_KEEPS_SHAPES=true" "-DJS_YOUNG_STEP=4096" -I"$out/engine" -o "$out/$name" "$@" \
     "$out/engine/quickjs.c" "$out/engine/quickjs-libc.c" "$out/engine/libregexp.c" "$out/engine/libunicode.c" "$out/engine/dtoa.c" $libraries
 }
 build test262.exe "$out/engine/run-test262.c" &
 build shell.exe "$out/engine/qjs.c" "$out/engine/gen/repl.c" "$out/engine/gen/standalone.c" &
 wait
-[ -x "$out/test262.exe" ] && [ -x "$out/shell.exe" ]
+for program in test262 shell; do
+  [ -x "$out/$program.exe" ] || {
+    echo "FAIL  $program was not built"
+    exit 1
+  }
+done
 
 status=0
 compare() {
