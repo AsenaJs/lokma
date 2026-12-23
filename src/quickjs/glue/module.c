@@ -1612,6 +1612,25 @@ static JSValue module_realm_marker(JSContext *ctx)
     return js_dup(state->values[MODULE_REALM]);
 }
 
+/// Calls `edge` for the values that a `Module` object keeps in native memory, under the names of its properties.
+void lk_module_each_field(JSRuntime *rt, JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque)
+{
+    static const struct {
+        ModuleSlot slot;
+        const char *name;
+    } fields[] = {
+        { MODULE_SLOT_ID, "id" },
+        { MODULE_SLOT_FILENAME, "filename" },
+        { MODULE_SLOT_PATHS, "paths" },
+        { MODULE_SLOT_COMPILE, "_compile" },
+        { MODULE_SLOT_CHILDREN, "children" },
+    };
+    ModuleClasses *classes = lk_runtime_state(rt, LK_UNIT_MODULE, &module_classes_ops);
+    LkInstance *instance = classes->object ? lk_instance_of(value, classes->object) : NULL;
+    for (size_t i = 0; instance && i < countof(fields); i++)
+        edge(opaque, fields[i].name, instance->slots[fields[i].slot]);
+}
+
 static LkInstance *module_instance(JSContext *ctx, JSValueConst value)
 {
     return lk_instance_of(value, module_classes(JS_GetRuntime(ctx))->object);

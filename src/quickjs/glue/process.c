@@ -166,7 +166,7 @@ JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message
 JSValue lk_error_call_stack(JSContext *ctx);
 JSValue lk_process_env(JSContext *ctx);
 
-size_t JSC__VM__heapSize(JSRuntime *rt);
+size_t lk_vm_heap_size(JSRuntime *rt);
 size_t JSC__VM__heapCapacity(JSRuntime *rt);
 size_t JSC__VM__extraMemorySize(JSRuntime *rt);
 
@@ -276,6 +276,14 @@ static ProcessRealm *process_realm_of(JSRuntime *rt, JSValueConst object)
             return realm;
     }
     return NULL;
+}
+
+/// Calls `each` with the `process` of every realm that has made one. It makes none.
+void lk_process_each(JSRuntime *rt, void (*each)(void *opaque, JSValueConst process), void *opaque)
+{
+    struct list_head *el;
+    list_for_each(el, &process_runtime(rt)->realms)
+        each(opaque, list_entry(el, ProcessRealm, link)->process);
 }
 
 /// The object that has the own properties of `object`, which is `object` itself unless it is a `process`. A look at how
@@ -1893,7 +1901,7 @@ void Bun__Process__heapUsage(JSContext *ctx, ProcessHeapUsage *usage)
     JSRuntime *rt = ctx->rt;
     *usage = (ProcessHeapUsage){
         .total = JSC__VM__heapCapacity(rt),
-        .used = JSC__VM__heapSize(rt),
+        .used = lk_vm_heap_size(rt),
         .external = JSC__VM__extraMemorySize(rt),
     };
     if (usage->total < usage->used)
