@@ -28,9 +28,15 @@ typedef enum LkUseKind {
     LK_USE_TEXT,
     /// The reader has lost track, and everything has to stay. `name` says why.
     LK_USE_EVERYTHING,
+    /// The path `name` is called or constructed.
+    LK_USE_CALL,
+    /// Text is run as code in a way that no path names: `eval(text)`, or the constructor of a function. `name` says which.
+    LK_USE_RUNS_TEXT,
 } LkUseKind;
 
-typedef void LkUseFunction(void *opaque, LkUseKind kind, const char *name, size_t length);
+/// `line` and `column` count from 1 and name the first place of the use in the compiled text. Both are 0 where the reader
+/// has no place, as for a static `import`.
+typedef void LkUseFunction(void *opaque, LkUseKind kind, const char *name, size_t length, uint32_t line, uint32_t column);
 
 /// Reports the uses of a compiled file (`compiled.h`), each once. False with an exception if the bytes cannot be read.
 bool lk_compiled_uses(JSContext *ctx, const uint8_t *bytes, size_t length, LkUseFunction *use, void *opaque);

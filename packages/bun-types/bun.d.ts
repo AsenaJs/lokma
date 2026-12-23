@@ -4204,8 +4204,10 @@ declare module "bun" {
      * Remove the Bun and Node.js APIs your code never calls from the executable.
      *
      * With `aot`, the compiler knows which APIs the program uses, and Bun removes every other
-     * feature. Without `aot`, Bun only removes the command-line tools. An object does what `true`
-     * does, with the options in {@link TrimOptions}.
+     * feature. Without `aot`, a build trims by itself: it removes the command-line tools, and where
+     * it can prove that no code arrives at run time which it has not seen, also the parts that the
+     * program does not reach. `false` keeps the whole runtime. An object does what `true` does, with
+     * the options in {@link TrimOptions}.
      *
      * Removing a feature removes its code, not its names: every global, constructor, prototype,
      * property and constant is still there. A call, a `new`, a getter or a setter of a removed
@@ -4217,7 +4219,7 @@ declare module "bun" {
      * The build fails if `allow` has an unknown name, or `locales` has a locale that Bun has no
      * data for.
      *
-     * Equivalent CLI flag: `--trim`
+     * Equivalent CLI flags: `--trim`, `--no-trim`
      *
      * @example
      * ```ts
@@ -4227,7 +4229,7 @@ declare module "bun" {
      * });
      * ```
      *
-     * @default false
+     * @default true without `aot`, false with it
      * @experimental
      */
     trim?: boolean | TrimOptions;

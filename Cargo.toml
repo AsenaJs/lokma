@@ -144,6 +144,7 @@ members = [
   "src/zstd",
   "src/zstd/decoder",
   "src/zstd/encoder",
+  "src/lokma/*",
   "src/options_types",
   "src/output",
   "src/runtime",

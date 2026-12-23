@@ -1899,6 +1899,7 @@ pub(crate) mod js_bundler {
                 compile.aot = settings.aot;
                 compile.trim = settings.trim;
             }
+            crate::cli::lokma_compile::apply_api_defaults(global_this, config, this.compile.as_mut())?;
 
             this.node_env = match config.get_boolean_loose(global_this, "development")? {
                 Some(true) => options::RequestedNodeEnv::Development,

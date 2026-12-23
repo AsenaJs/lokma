@@ -1,0 +1,161 @@
+//! What `lokma build --compile` leaves out by itself. Without a flag the command line of the runtime leaves, as with
+//! `--trim`. The parts that the program does not reach leave too, as with `--sealed`, where the build can prove that no
+//! code arrives which it has not seen. `--no-trim` keeps all of it. What the build reads from its own output and from
+//! the command line is in `src/runtime/cli/lokma_compile.rs`.
+
+#![forbid(unsafe_code)]
+
+mod proof;
+
+pub use proof::{NO_FILE, Obstacle, Proof, Seen};
+
+#[cfg(test)]
+use bun_sema_standalone as _;
+
+/// What the command line of a build says.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Flags {
+    pub compiles: bool,
+    /// `--no-trim`.
+    pub keeps_all: bool,
+    /// A flag that asks for a cut itself.
+    pub asks_for_a_cut: Option<&'static str>,
+    pub compiles_ahead_of_time: bool,
+    /// `--target=browser` with HTML entry points makes a page and no executable.
+    pub targets_browser: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Choice {
+    /// The build does what its flags say.
+    AsWritten,
+    /// The build leaves out the command line of the runtime.
+    Trims,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Refusal {
+    KeepsWithoutCompile,
+    KeepsAndCuts(&'static str),
+}
+
+impl Refusal {
+    pub fn message(self) -> String {
+        match self {
+            Refusal::KeepsWithoutCompile => "--no-trim requires --compile".to_string(),
+            Refusal::KeepsAndCuts(flag) => format!("Cannot use both --no-trim and {flag}"),
+        }
+    }
+}
+
+/// `can_be_cut` says whether the runtime that the executable is built from has a table of its parts. A runtime without
+/// one, such as a debug build, is copied whole, as before.
+pub fn choose(flags: Flags, can_be_cut: impl FnOnce() -> bool) -> Result<Choice, Refusal> {
+    if flags.keeps_all {
+        if !flags.compiles {
+            return Err(Refusal::KeepsWithoutCompile);
+        }
+        return match flags.asks_for_a_cut {
+            Some(flag) => Err(Refusal::KeepsAndCuts(flag)),
+            None => Ok(Choice::AsWritten),
+        };
+    }
+    let is_left_to_us = flags.compiles
+        && flags.asks_for_a_cut.is_none()
+        && !flags.compiles_ahead_of_time
+        && !flags.targets_browser;
+    Ok(match is_left_to_us && can_be_cut() {
+        true => Choice::Trims,
+        false => Choice::AsWritten,
+    })
+}
+
+const COMMAND_LINE: &str = "Bun's command line (build, test, install and the rest), bunfig.toml and BUN_BE_BUN=1";
+
+/// The first line that a build prints about what it left out by itself. `parts` is what left because the program does not
+/// reach it, `None` where the build could not prove that no code arrives.
+pub fn left_out_line(parts: Option<&[&str]>) -> String {
+    match parts {
+        Some(parts) if !parts.is_empty() => format!(
+            "trim: left out {COMMAND_LINE}, and as no code arrives that the build has not seen: {}; --no-trim keeps them",
+            parts.join(", ")
+        ),
+        _ => format!("trim: left out {COMMAND_LINE}; --no-trim keeps them"),
+    }
+}
+
+/// How many obstacles the line names.
+pub const SHOWN_OBSTACLES: usize = 3;
+
+/// The line about what stands in the way of the proof. Each entry of `shown` names one obstacle and its place, and
+/// `others` counts the ones that are not named.
+pub fn in_the_way_line(shown: &[String], others: usize) -> String {
+    let mut line = format!(
+        "trim: the parts that the program does not reach stay, because code may arrive that the build has not seen: {}",
+        shown.join(", ")
+    );
+    if others > 0 {
+        line.push_str(&format!(" and {others} more"));
+    }
+    line.push_str(". --sealed promises that none does and leaves them out");
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flags() -> Flags {
+        Flags {
+            compiles: true,
+            ..Flags::default()
+        }
+    }
+
+    #[test]
+    fn a_compile_without_a_flag_trims() {
+        assert_eq!(choose(flags(), || true), Ok(Choice::Trims));
+    }
+
+    #[test]
+    fn a_runtime_without_a_table_is_copied_whole() {
+        assert_eq!(choose(flags(), || false), Ok(Choice::AsWritten));
+    }
+
+    #[test]
+    fn a_build_that_says_what_to_cut_is_left_alone() {
+        for flags in [
+            Flags { compiles: false, ..flags() },
+            Flags { keeps_all: true, ..flags() },
+            Flags { asks_for_a_cut: Some("--sealed"), ..flags() },
+            Flags { compiles_ahead_of_time: true, ..flags() },
+            Flags { targets_browser: true, ..flags() },
+        ] {
+            assert_eq!(choose(flags, || panic!("not asked")), Ok(Choice::AsWritten), "{flags:?}");
+        }
+    }
+
+    #[test]
+    fn keeping_all_and_cutting_is_refused() {
+        let both = Flags {
+            keeps_all: true,
+            asks_for_a_cut: Some("--trim"),
+            ..flags()
+        };
+        assert_eq!(choose(both, || true), Err(Refusal::KeepsAndCuts("--trim")));
+        let without = Flags {
+            keeps_all: true,
+            ..Flags::default()
+        };
+        assert_eq!(choose(without, || true), Err(Refusal::KeepsWithoutCompile));
+    }
+
+    #[test]
+    fn the_lines_name_the_flag_that_brings_it_back() {
+        assert!(left_out_line(None).ends_with("--no-trim keeps them"));
+        assert!(left_out_line(Some(&["Sql", "Ffi"])).contains("Sql, Ffi; --no-trim"));
+        let shown = ["eval at a.js:1".to_string(), "Function at b.js:2".to_string()];
+        assert!(in_the_way_line(&shown, 2).contains("b.js:2 and 2 more. --sealed"));
+        assert!(in_the_way_line(&shown, 0).contains("b.js:2. --sealed"));
+    }
+}

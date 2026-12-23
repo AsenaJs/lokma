@@ -13,11 +13,31 @@ bun compile --trim ./server.ts
 
 The build prints the size of the executable and how much it removed. In `Bun.build`, the option is `compile: { trim: true }`.
 
-Even without `--trim`, `bun compile` leaves out the `bun` CLI and the JIT, unless your code calls `Bun.build` with an option that needs them, like `compile`. `bun build --compile` keeps both, and `--trim` only removes the CLI there.
+`bun build --compile` and `bun compile` trim [without a flag](#what-a-compiled-program-leaves-out-by-itself).
 
 On Windows, the file shrinks less. Tools built on [Microsoft Detours](https://github.com/microsoft/Detours) can't start a program with more than 32 sections, and each part that Bun cuts out of the file adds sections. Bun cuts out the largest parts and overwrites the others with filler bytes, which compress well.
 
 A trimmed executable doesn't read `bunfig.toml` at startup unless you pass `--compile-autoload-bunfig`.
+
+## What a compiled program leaves out by itself
+
+A compiled program carries no tools. Without a flag, the build leaves out what only Bun's command line uses, `bunfig.toml` at the start and `BUN_BE_BUN=1`. If it can also prove that no code arrives at run time which it has not seen, it removes what `--sealed` would remove. The first line it prints says what is out. `--no-trim`, or `compile: { trim: false }` in `Bun.build`, keeps the whole runtime. A runtime that can't be trimmed, such as a debug build or the one of another platform, is copied whole.
+
+```txt
+trim: left out Bun's command line (build, test, install and the rest), bunfig.toml and BUN_BE_BUN=1; --no-trim keeps them
+trim: the parts that the program does not reach stay, because code may arrive that the build has not seen: Function at node_modules/zod/v4/core/util.js:225. --sealed promises that none does and leaves them out
+```
+
+The proof fails, and the build names the file and the line, where the program has:
+
+- `eval`, `Function`, `ShadowRealm`, `new Worker`, or the `constructor` of a function
+- `require()` or `import()` of a name that is only known at run time, or a module that is not part of the program
+- `node:vm`, `node:module`, `node:repl`, `node:inspector`, `node:worker_threads`, the module `"bun"` as a whole, `Bun.plugin` or `process.dlopen`
+- `Bun`, `process` or the global object used as a whole
+- a native addon or an HTML page
+- an option of `--compile-exec-argv` that loads code, or `--compile-autoload-bunfig`
+
+The proof doesn't see a `Function` that is taken from the `constructor` of a value whose kind it doesn't know, unless the program asks for `constructor.constructor`. Such text still runs. It gets `ERR_FEATURE_REMOVED` if it names a part that is out.
 
 ## A program that loads no code: `--sealed`
 

@@ -14,12 +14,16 @@ void lk_measure_stack(JSRuntime *engine)
 
 static char report[1 << 16];
 
-static void note(void *opaque, LkUseKind kind, const char *name, size_t length)
+static char places[1 << 16];
+
+static void note(void *opaque, LkUseKind kind, const char *name, size_t length, uint32_t line, uint32_t column)
 {
-    static const char marks[] = { [LK_USE_PATH] = '=', [LK_USE_ALL_OF] = '*', [LK_USE_MODULE] = '@', [LK_USE_ANY_MODULE] = '?', [LK_USE_ANY_IMPORT] = '^', [LK_USE_TEXT] = '"', [LK_USE_EVERYTHING] = '!' };
+    static const char marks[] = { [LK_USE_PATH] = '=', [LK_USE_ALL_OF] = '*', [LK_USE_MODULE] = '@', [LK_USE_ANY_MODULE] = '?', [LK_USE_ANY_IMPORT] = '^', [LK_USE_TEXT] = '"', [LK_USE_EVERYTHING] = '!', [LK_USE_CALL] = '(', [LK_USE_RUNS_TEXT] = '$' };
     size_t used = strlen(report);
     CHECK(name != NULL);
     snprintf(report + used, sizeof(report) - used, "%c%.*s;", marks[kind], (int)length, name);
+    used = strlen(places);
+    snprintf(places + used, sizeof(places) - used, "%c%.*s:%u;", marks[kind], (int)length, name, line);
 }
 
 static JSModuleDef *load_empty(JSContext *realm, const char *name, void *opaque)
@@ -30,6 +34,7 @@ static JSModuleDef *load_empty(JSContext *realm, const char *name, void *opaque)
 static void read_kind(const char *text, bool is_module)
 {
     report[0] = 0;
+    places[0] = 0;
     JS_SetModuleLoaderFunc(rt, compiled_normalize, load_empty, NULL);
     BunString url = { .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const unsigned char *)((uintptr_t)"/app/uses.js" | LK_SLICE_UTF8), 12 } };
     JSValue value = JS_NewString(ctx, text);
@@ -417,6 +422,55 @@ static void follows_every_kind_of_jump(void)
     KEEPS_NOTHING_WHOLE();
 }
 
+static void says_what_is_called(void)
+{
+    uses_of("new Function('a'); eval.call(null, '1'); const f = globalThis.Worker; new f('./w.js'); typeof Function");
+    HAS("(Function");
+    HAS("(Worker");
+    HAS("(eval.call");
+    HAS_NOT("*Function");
+    uses_of("export const is = x => x instanceof Function && typeof eval");
+    HAS_NOT("(Function");
+    HAS_NOT("*Function");
+    HAS_NOT("*eval");
+    uses_of("Function.prototype.constructor('1')");
+    HAS("(Function.prototype.constructor");
+}
+
+static void says_where_text_is_run(void)
+{
+    uses_of("let a = 1;\neval('a')");
+    HAS("$eval");
+    CHECK(strstr(places, "$eval:2;") != NULL);
+    uses_of("eval(...['a'])");
+    HAS("$eval");
+    uses_of("const A = (async () => {}).constructor; new A('1')");
+    HAS("$the constructor of a function");
+    uses_of("function f() {} f['constructor']('1')");
+    HAS("$the constructor of a function");
+    uses_of("export const g = x => x.constructor.constructor('1')");
+    HAS("$the constructor of a function");
+    uses_of("export const n = x => x.constructor.name + x.constructor(1)");
+    HAS_NOT("$the constructor of a function");
+}
+
+static void says_where_a_name_stands(void)
+{
+    uses_of("const a = 1;\nconst b = 2;\nBun.plugin({})");
+    CHECK(strstr(places, "=Bun.plugin:3;") != NULL);
+    CHECK(strstr(places, "(Bun.plugin:3;") != NULL);
+    uses_of("export function f(x) {\n  return require(x)\n}");
+    CHECK(strstr(places, "?:2;") != NULL);
+    uses_of("export function f(x) {\n  return x +\n import(x)\n}");
+    CHECK(strstr(places, "^:3;") != NULL);
+    uses_of("const a = 1;\nexport const b = require('node:vm')");
+    CHECK(strstr(places, "@node:vm:2;") != NULL);
+    uses_of_wrapped("\n\nvar v = require('node:vm')");
+    CHECK(strstr(places, "@node:vm:3;") != NULL);
+    uses_of("import v from 'node:vm'; export const a = v");
+    CHECK(strstr(places, "@node:vm:0;") != NULL);
+}
+
 RUN_TESTS({ "constant names are paths", constant_names_are_paths },
     { "a local name is not a global", a_local_name_is_not_a_global },
     { "follows variables", follows_variables },
@@ -442,4 +496,7 @@ RUN_TESTS({ "constant names are paths", constant_names_are_paths },
     { "value of returns its object", value_of_returns_its_object },
     { "an assignment inside with is not followed", an_assignment_inside_with_is_not_followed },
     { "an empty name is still a text", an_empty_name_is_still_a_text },
-    { "follows every kind of jump", follows_every_kind_of_jump })
+    { "follows every kind of jump", follows_every_kind_of_jump },
+    { "says what is called", says_what_is_called },
+    { "says where text is run", says_where_text_is_run },
+    { "says where a name stands", says_where_a_name_stands })

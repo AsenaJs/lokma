@@ -22,6 +22,11 @@ typedef struct UsesValue {
     uint32_t index;
 } UsesValue;
 
+typedef struct UsesPlace {
+    JSFunctionBytecode *code;
+    uint32_t position;
+} UsesPlace;
+
 typedef struct UsesPath {
     uint32_t parent;
     JSAtom name;
@@ -30,7 +35,16 @@ typedef struct UsesPath {
     bool is_whole;
     bool is_written;
     bool is_called_as_member;
+    bool is_called;
+    UsesPlace read_at;
+    UsesPlace whole_at;
+    UsesPlace called_at;
 } UsesPath;
+
+typedef struct UsesText {
+    const char *how;
+    UsesPlace at;
+} UsesText;
 
 enum {
     USES_ROOT,
@@ -74,6 +88,15 @@ typedef struct UsesReader {
     bool uses_any_module;
     bool imports_any_module;
     const char *lost;
+    UsesPlace here;
+    UsesPlace any_module_at;
+    UsesPlace any_import_at;
+    UsesPlace lost_at;
+    UsesPlace *module_places;
+    uint32_t module_place_size;
+    UsesText *texts_run;
+    uint32_t text_run_count;
+    uint32_t text_run_size;
 } UsesReader;
 
 typedef struct UsesState {
@@ -115,6 +138,41 @@ static uint32_t uses_add_atom(JSContext *ctx, JSAtom **list, uint32_t *count, ui
     return (*count)++;
 }
 
+static void uses_note_first(UsesPlace *place, UsesPlace here)
+{
+    if (!place->code)
+        *place = here;
+}
+
+static void uses_add_module(UsesReader *reader, JSAtom atom, UsesPlace at)
+{
+    uint32_t index = uses_add_atom(reader->ctx, &reader->modules, &reader->module_count, &reader->module_size, atom);
+    if (reader->module_size > reader->module_place_size) {
+        reader->module_places = realloc(reader->module_places, reader->module_size * sizeof(*reader->module_places));
+        if (!reader->module_places)
+            abort();
+        memset(reader->module_places + reader->module_place_size, 0, (reader->module_size - reader->module_place_size) * sizeof(*reader->module_places));
+        reader->module_place_size = reader->module_size;
+    }
+    uses_note_first(&reader->module_places[index], at);
+}
+
+static void uses_runs_text(UsesReader *reader, const char *how)
+{
+    for (uint32_t i = 0; i < reader->text_run_count; i++) {
+        const UsesText *found = &reader->texts_run[i];
+        if (found->at.code == reader->here.code && found->at.position == reader->here.position)
+            return;
+    }
+    if (reader->text_run_count == reader->text_run_size) {
+        reader->text_run_size = reader->text_run_size ? reader->text_run_size * 2 : 8;
+        reader->texts_run = realloc(reader->texts_run, reader->text_run_size * sizeof(*reader->texts_run));
+        if (!reader->texts_run)
+            abort();
+    }
+    reader->texts_run[reader->text_run_count++] = (UsesText){ how, reader->here };
+}
+
 static uint32_t uses_add_path(UsesReader *reader, uint32_t parent, JSAtom name, uint8_t depth)
 {
     if (reader->path_count == reader->path_size) {
@@ -123,7 +181,7 @@ static uint32_t uses_add_path(UsesReader *reader, uint32_t parent, JSAtom name, 
         if (!reader->paths)
             abort();
     }
-    reader->paths[reader->path_count] = (UsesPath){ .parent = parent, .name = JS_DupAtom(reader->ctx, name), .depth = depth };
+    reader->paths[reader->path_count] = (UsesPath){ .parent = parent, .name = JS_DupAtom(reader->ctx, name), .depth = depth, .read_at = reader->here };
     return reader->path_count++;
 }
 
@@ -180,8 +238,10 @@ static void uses_open(UsesReader *reader, UsesFrame *frame)
 /// The value goes to where the reader does not follow it.
 static void uses_let_go(UsesReader *reader, UsesValue value)
 {
-    if (value.kind == USES_PATH)
+    if (value.kind == USES_PATH) {
         reader->paths[value.index].is_whole = true;
+        uses_note_first(&reader->paths[value.index].whole_at, reader->here);
+    }
     else if (value.kind == USES_FUNCTION)
         uses_open(reader, reader->frames[value.index]);
 }
@@ -214,6 +274,7 @@ static UsesValue uses_member(UsesReader *reader, uint32_t parent, JSAtom name)
         uint8_t depth = reader->paths[parent].depth + 1;
         if (depth > USES_DEEPEST_PATH) {
             reader->paths[parent].is_whole = true;
+            uses_note_first(&reader->paths[parent].whole_at, reader->here);
             return uses_other();
         }
         uses_add_path(reader, parent, name, depth);
@@ -275,12 +336,14 @@ static UsesValue uses_constant(UsesReader *reader, JSValueConst value)
     return text;
 }
 
-static void uses_note_module(UsesReader *reader, UsesValue name, bool *unread)
+static void uses_note_module(UsesReader *reader, UsesValue name, bool *unread, UsesPlace *at)
 {
-    if (name.kind == USES_TEXT)
-        uses_add_atom(reader->ctx, &reader->modules, &reader->module_count, &reader->module_size, reader->texts[name.index]);
-    else if (name.kind != USES_NOTHING)
+    if (name.kind == USES_TEXT) {
+        uses_add_module(reader, reader->texts[name.index], reader->here);
+    } else if (name.kind != USES_NOTHING) {
         *unread = true;
+        uses_note_first(at, reader->here);
+    }
 }
 
 /// `require` itself, and whatever is named like a function that loads modules, wherever it was found.
@@ -325,10 +388,14 @@ static void uses_call(UsesReader *reader, UsesValue function, UsesValue argument
 {
     if (function.kind != USES_PATH)
         return;
+    reader->paths[function.index].is_called = true;
+    uses_note_first(&reader->paths[function.index].called_at, reader->here);
     if (uses_is_require(reader, function.index))
-        uses_note_module(reader, argument, &reader->uses_any_module);
-    else if (function.index >= USES_FIRST_NAMED && uses_is_require(reader, reader->paths[function.index].parent))
+        uses_note_module(reader, argument, &reader->uses_any_module, &reader->any_module_at);
+    else if (function.index >= USES_FIRST_NAMED && uses_is_require(reader, reader->paths[function.index].parent)) {
         reader->uses_any_module = true;
+        uses_note_first(&reader->any_module_at, reader->here);
+    }
 }
 
 static void uses_push(UsesWalk *walk, UsesValue value)
@@ -418,8 +485,11 @@ static UsesValue uses_result(UsesReader *reader, UsesValue function, UsesValue a
 static void uses_read_computed(UsesWalk *walk, UsesValue object, UsesValue key, UsesValue *value)
 {
     *value = uses_other();
-    if (object.kind == USES_FUNCTION)
+    if (object.kind == USES_FUNCTION) {
+        if (key.kind == USES_TEXT && walk->reader->texts[key.index] == JS_ATOM_constructor)
+            uses_runs_text(walk->reader, "the constructor of a function");
         uses_let_go(walk->reader, object);
+    }
     if (object.kind == USES_PATH && key.kind == USES_PLAIN && uses_hands_out_modules(walk->reader, object.index))
         uses_let_go(walk->reader, object);
     if (object.kind != USES_PATH || key.kind == USES_NOTHING || key.kind == USES_PLAIN)
@@ -534,6 +604,21 @@ static int32_t uses_offset(const uint8_t *at, int format)
     }
 }
 
+/// The constructor of a function makes a function from text. The constructor of a value is followed only where it is
+/// asked for twice in a row, since a value that is not a function of the program is not known.
+static void uses_check_constructor(UsesWalk *walk, int position, UsesValue object)
+{
+    const JSFunctionBytecode *code = walk->frame->code;
+    const uint8_t *at = code->byte_code_buf + position;
+    if (get_u32(at + 1) != JS_ATOM_constructor)
+        return;
+    int next = position + short_opcode_info(at[0]).size;
+    bool is_twice = next < code->byte_code_len && (code->byte_code_buf[next] == OP_get_field || code->byte_code_buf[next] == OP_get_field2)
+        && get_u32(code->byte_code_buf + next + 1) == JS_ATOM_constructor;
+    if (object.kind == USES_FUNCTION || is_twice)
+        uses_runs_text(walk->reader, "the constructor of a function");
+}
+
 /// Runs the instruction at `position` on the model. False if the next one in the text is not reached from it.
 /// Whoever writes to the `arguments` of a sloppy function writes to its parameters.
 static bool uses_step(UsesWalk *walk, int position)
@@ -542,6 +627,7 @@ static bool uses_step(UsesWalk *walk, int position)
     JSFunctionBytecode *code = walk->frame->code;
     const uint8_t *at = code->byte_code_buf + position;
     int operation = at[0];
+    reader->here = (UsesPlace){ code, position };
     const JSOpCode *shape = &short_opcode_info(operation);
     UsesValue value, object, key;
 
@@ -635,12 +721,14 @@ static bool uses_step(UsesWalk *walk, int position)
     }
 
     case OP_get_field:
+        uses_check_constructor(walk, position, *uses_top(walk, 0));
         object = uses_pop(walk);
         if (object.kind == USES_FUNCTION)
             uses_let_go(reader, object);
         uses_push(walk, object.kind == USES_PATH ? uses_member(reader, object.index, get_u32(at + 1)) : uses_other());
         return true;
     case OP_get_field2:
+        uses_check_constructor(walk, position, *uses_top(walk, 0));
         object = *uses_top(walk, 0);
         uses_push(walk, object.kind == USES_PATH ? uses_member(reader, object.index, get_u32(at + 1)) : uses_other());
         return true;
@@ -780,7 +868,12 @@ static bool uses_step(UsesWalk *walk, int position)
         uses_take_arguments(walk, get_u16(at + 1), uses_other());
         uses_push(walk, uses_other());
         return true;
+    case OP_apply_eval:
+        uses_runs_text(reader, "eval");
+        uses_step_by_table(walk, shape, false);
+        return true;
     case OP_eval:
+        uses_runs_text(reader, "eval");
         for (UsesFrame *frame = reader->first; frame; frame = frame->next)
             uses_open(reader, frame);
         uses_take_arguments(walk, get_u16(at + 1), uses_other());
@@ -801,7 +894,7 @@ static bool uses_step(UsesWalk *walk, int position)
         value = uses_pop(walk);
         if (value.kind == USES_TEXT && uses_names_process(reader->ctx, reader->texts[value.index]))
             uses_let_go(reader, uses_process(reader));
-        uses_note_module(reader, value, &reader->imports_any_module);
+        uses_note_module(reader, value, &reader->imports_any_module, &reader->any_import_at);
         uses_push(walk, uses_other());
         return true;
 
@@ -930,6 +1023,8 @@ static void uses_walk_function(UsesReader *reader, UsesFrame *frame)
             }
         }
     }
+    if (reader->lost)
+        uses_note_first(&reader->lost_at, reader->here);
     for (int i = 0; i < length; i++)
         free(walk.at[i].stack);
     free(is_target);
@@ -982,14 +1077,21 @@ static UsesFrame *uses_add_frame(UsesReader *reader, UsesFrame *parent, JSFuncti
     return frame;
 }
 
-static void uses_report_atom(UsesReader *reader, JSAtom atom, LkUseKind kind, LkUseFunction *use, void *opaque)
+static void uses_report_at(UsesReader *reader, UsesPlace at, LkUseKind kind, const char *name, size_t length, LkUseFunction *use, void *opaque)
+{
+    int column = 0;
+    int line = at.code ? find_line_num(reader->ctx, at.code, at.position, &column) : 0;
+    use(opaque, kind, name, length, line > 0 ? line : 0, line > 0 ? column : 0);
+}
+
+static void uses_report_atom(UsesReader *reader, JSAtom atom, LkUseKind kind, UsesPlace at, LkUseFunction *use, void *opaque)
 {
     size_t length;
     JSValue text = JS_AtomToString(reader->ctx, atom);
     const char *name = JS_ToCStringLen(reader->ctx, &length, text);
     JS_FreeValue(reader->ctx, text);
     if (name)
-        use(opaque, kind, name, length);
+        uses_report_at(reader, at, kind, name, length, use, opaque);
     JS_FreeCString(reader->ctx, name);
 }
 
@@ -1014,7 +1116,7 @@ static void uses_report_texts(UsesReader *reader, JSValueConst value, int depth,
         size_t length;
         const char *text = JS_ToCStringLen(ctx, &length, value);
         if (text)
-            use(opaque, LK_USE_TEXT, text, length);
+            use(opaque, LK_USE_TEXT, text, length, 0, 0);
         JS_FreeCString(ctx, text);
     } else if (depth < 2 && JS_IsArray(value)) {
         int64_t count = 0;
@@ -1030,34 +1132,47 @@ static void uses_report_texts(UsesReader *reader, JSValueConst value, int depth,
 static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
 {
     if (reader->lost)
-        use(opaque, LK_USE_EVERYTHING, reader->lost, strlen(reader->lost));
+        uses_report_at(reader, reader->lost_at, LK_USE_EVERYTHING, reader->lost, strlen(reader->lost), use, opaque);
     for (uint32_t i = USES_FIRST_NAMED; i < reader->path_count; i++)
-        if (reader->paths[i].is_written && reader->paths[i].is_called_as_member)
-            reader->paths[reader->paths[i].parent].is_whole = true;
-    if (reader->paths[USES_META].is_whole || reader->paths[USES_REQUIRE].is_whole || reader->paths[USES_MODULE].is_whole)
-        reader->uses_any_module = true;
-    for (uint32_t i = 0; i < reader->path_count; i++) {
-        if (i >= USES_FIRST_NAMED && reader->paths[i].is_whole && (uses_is_require(reader, i) || uses_hands_out_modules(reader, i)))
+        if (reader->paths[i].is_written && reader->paths[i].is_called_as_member) {
+            UsesPath *holder = &reader->paths[reader->paths[i].parent];
+            holder->is_whole = true;
+            uses_note_first(&holder->whole_at, reader->paths[i].called_at);
+        }
+    for (uint32_t i = USES_META; i < USES_FIRST_NAMED; i++)
+        if (reader->paths[i].is_whole) {
             reader->uses_any_module = true;
-        if (!reader->paths[i].is_read && !reader->paths[i].is_whole)
+            uses_note_first(&reader->any_module_at, reader->paths[i].whole_at);
+        }
+    for (uint32_t i = 0; i < reader->path_count; i++) {
+        if (i >= USES_FIRST_NAMED && reader->paths[i].is_whole && (uses_is_require(reader, i) || uses_hands_out_modules(reader, i))) {
+            reader->uses_any_module = true;
+            uses_note_first(&reader->any_module_at, reader->paths[i].whole_at);
+        }
+        if (!reader->paths[i].is_read && !reader->paths[i].is_whole && !reader->paths[i].is_called)
             continue;
         DynBuf text;
         js_dbuf_init(reader->ctx, &text);
         uses_write_path(reader, i, &text);
+        const char *path = text.size ? (const char *)text.buf : "";
         if (reader->paths[i].is_read)
-            use(opaque, LK_USE_PATH, text.size ? (const char *)text.buf : "", text.size);
+            uses_report_at(reader, reader->paths[i].read_at, LK_USE_PATH, path, text.size, use, opaque);
         if (reader->paths[i].is_whole)
-            use(opaque, LK_USE_ALL_OF, text.size ? (const char *)text.buf : "", text.size);
+            uses_report_at(reader, reader->paths[i].whole_at, LK_USE_ALL_OF, path, text.size, use, opaque);
+        if (reader->paths[i].is_called && i >= USES_FIRST_NAMED)
+            uses_report_at(reader, reader->paths[i].called_at, LK_USE_CALL, path, text.size, use, opaque);
         dbuf_free(&text);
     }
     for (uint32_t i = 0; i < reader->module_count; i++)
-        uses_report_atom(reader, reader->modules[i], LK_USE_MODULE, use, opaque);
+        uses_report_atom(reader, reader->modules[i], LK_USE_MODULE, reader->module_places[i], use, opaque);
     if (reader->uses_any_module)
-        use(opaque, LK_USE_ANY_MODULE, "", 0);
+        uses_report_at(reader, reader->any_module_at, LK_USE_ANY_MODULE, "", 0, use, opaque);
     if (reader->imports_any_module)
-        use(opaque, LK_USE_ANY_IMPORT, "", 0);
+        uses_report_at(reader, reader->any_import_at, LK_USE_ANY_IMPORT, "", 0, use, opaque);
+    for (uint32_t i = 0; i < reader->text_run_count; i++)
+        uses_report_at(reader, reader->texts_run[i].at, LK_USE_RUNS_TEXT, reader->texts_run[i].how, strlen(reader->texts_run[i].how), use, opaque);
     for (uint32_t i = 0; i < reader->text_count; i++)
-        uses_report_atom(reader, reader->texts[i], LK_USE_TEXT, use, opaque);
+        uses_report_atom(reader, reader->texts[i], LK_USE_TEXT, (UsesPlace){ 0 }, use, opaque);
     for (UsesFrame *frame = reader->first; frame; frame = frame->next)
         for (int i = 0; i < frame->code->cpool_count; i++)
             if (JS_IsArray(frame->code->cpool[i]))
@@ -1084,6 +1199,8 @@ static void uses_free(UsesReader *reader)
     free(reader->paths);
     free(reader->texts);
     free(reader->modules);
+    free(reader->module_places);
+    free(reader->texts_run);
 }
 
 static void uses_add_named_root(UsesReader *reader, const char *name)
@@ -1160,6 +1277,7 @@ static void uses_read(UsesReader *reader, JSFunctionBytecode *code, const JSModu
         reader->is_changed = false;
         for (UsesFrame *frame = reader->first; frame && !reader->lost; frame = frame->next)
             uses_walk_function(reader, frame);
+        reader->here = (UsesPlace){ 0 };
         if (definition)
             uses_let_go_of_exports(reader, definition);
     } while (reader->is_changed && !reader->lost);
@@ -1180,7 +1298,7 @@ bool lk_compiled_uses(JSContext *ctx, const uint8_t *bytes, size_t length, LkUse
     JSModuleDef *definition = is_module ? JS_VALUE_GET_PTR(read) : NULL;
     UsesReader reader = { .ctx = ctx };
     for (int i = 0; is_module && i < definition->req_module_entries_count; i++)
-        uses_add_atom(ctx, &reader.modules, &reader.module_count, &reader.module_size, definition->req_module_entries[i].module_name);
+        uses_add_module(&reader, definition->req_module_entries[i].module_name, (UsesPlace){ 0 });
     uses_read(&reader, JS_VALUE_GET_PTR(is_module ? definition->func_obj : read), definition);
     uses_report(&reader, use, opaque);
     uses_free(&reader);

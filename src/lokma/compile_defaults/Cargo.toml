@@ -1,0 +1,16 @@
+[package]
+name = "lokma_compile_defaults"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+bun_trim = { path = "../../trim" }
+
+[dev-dependencies]
+bun_sema_standalone = { path = "../../sema/standalone" }

@@ -22,21 +22,29 @@ pub(super) fn add_notes(log: &Log, lines: Vec<Vec<u8>>) {
 
 pub(super) fn plan_bundle_trimming(
     compile_options: &CompileOptions,
-    output_files: &[options::OutputFile],
+    output_files: &mut [options::OutputFile],
+    maps: crate::cli::lokma_compile::Maps,
+    format: options::Format,
+    log: &Log,
     env: &mut bun_dotenv::Loader,
     flags: StandaloneFlags,
 ) -> Result<Option<bun_trim::TrimPlan>, Vec<u8>> {
     let template_path = compile_options.executable_path.list.as_slice();
-    crate::cli::build_command::plan_bundle_trimming(
+    let mut lines = Vec::new();
+    let plan = crate::cli::build_command::plan_bundle_trimming(
         &compile_options.compile_target,
         output_files,
+        maps,
+        format,
         env,
         (!template_path.is_empty()).then_some(template_path),
         &compile_options.exec_argv.list,
         flags,
         &compile_options.trim,
-    )
-    .map_err(|failure| {
+        &mut lines,
+    );
+    add_notes(log, lines.into_iter().map(String::into_bytes).collect());
+    plan.map_err(|failure| {
         let mut message = Vec::new();
         failure.write_message(
             RequestOrigin::BuildApi,
