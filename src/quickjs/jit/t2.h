@@ -64,6 +64,8 @@ typedef struct T2Code {
     uint32_t entry_count;
     uint32_t word_count;
     bool uses_arguments;
+    bool pure_args;
+    bool small_frame;
     uint64_t words[];
 } T2Code;
 
@@ -78,6 +80,7 @@ static bool t2_enabled = true;
 static uint32_t t2_calls_before = T2_CALLS_BEFORE;
 
 static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves);
+static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv);
 static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b);
 static void t2_made(JSContext *ctx, JSFunctionBytecode *b);
 static const uint64_t *t2_entry(T2Code *code, uint32_t pc);

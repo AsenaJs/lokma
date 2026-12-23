@@ -84,6 +84,7 @@ async function randomPrograms(from: number, count: number) {
 
 const EXPECTED: Record<string, RegExp> = {
   "corners.js": /^nothing wrong in the corners\n$/,
+  "edges.js": /^all right\n$/,
   "leaks.js": /^no leaks in \d+ constructs\n$/,
   "timeout.js": /^(ERR_SCRIPT_EXECUTION_TIMEOUT true\n){5}worker stopped\n$/,
   "workers.js": /: the same\n$/,
