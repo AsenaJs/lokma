@@ -15,7 +15,13 @@ fi
 common="-std=gnu17 -D_GNU_SOURCE -funsigned-char"
 libraries="-lm -lpthread"
 suffix=
-case $(uname -s) in MINGW* | MSYS*) libraries= suffix=.exe ;; esac
+case $(uname -s) in
+  MINGW* | MSYS*)
+    libraries=
+    suffix=.exe
+    common="$common -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_WARNINGS"
+    ;;
+esac
 sources=$here/../..
 fast="-O0 -g1 -fsanitize=address"
 asan="-O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=undefined"
@@ -69,6 +75,7 @@ unit() {
   else
     echo "FAIL  $name ($mode)"
     head -80 "$out/$name-$mode.out"
+    [ "$(wc -l < "$out/$name-$mode.out")" -le 80 ] || { echo "..." && tail -40 "$out/$name-$mode.out"; }
     : > "$out/failed"
   fi
 }
