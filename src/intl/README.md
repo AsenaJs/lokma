@@ -32,6 +32,8 @@ One entry of `languages` in `generate.ts` (its tag, plural rules and the letters
 - Every language but English and Turkish is formatted as `en-US`. The standard lets the default language stand in for one that is not there.
 - Of the regions of Turkish only Turkey is there: `tr-CY` is formatted as `tr-TR` and resolved as `tr`.
 - A letter with a mark of a lower combining class between it and the mark that makes it a Turkish one (`o`, a dot below, a diaeresis) is not seen as that letter.
+- `formatRange` of a date format writes a second date before 1582 as its `format` does. The stock `bun` writes it in the Julian calendar there: `5/31/76 BC` where its `format` says `5/29/76 BC`.
+- `formatRange` of rare sets of fields is written otherwise: a weekday and a month without a day; in Turkish a numeric month and year, or a `2-digit` day or month next to a numeric one, before two times of one day, and fractions of a second on two days; seconds or fractions next to an hour without minutes; a day period with fractions and an offset as zone name.
 - `U+FFFF` in a text counts as the mark of `collation.rs`: `c` and `U+FFFF` is equal to `ç` in Turkish.
 - `az` has its case mapping, not its order of letters.
 - `timeZoneName` uses the zone's names of today for all years from 1970 on. ICU has the names that a zone had then: Istanbul before 2016 was `Eastern European Standard Time`.

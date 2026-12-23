@@ -62,7 +62,7 @@ fn open(frame: &[u8]) -> Option<Vec<&'static str>> {
 }
 
 /// The words that `date.rs` and `number.rs` ask for. Each language finds them in its table once.
-pub(crate) const KEYS: [&str; 65] = [
+pub(crate) const KEYS: [&str; 69] = [
     "date/eras/long",
     "date/eras/narrow",
     "date/eras/short",
@@ -83,6 +83,10 @@ pub(crate) const KEYS: [&str; 65] = [
     "date/periods",
     "date/range/join",
     "date/range/separator",
+    "date/range/style/0",
+    "date/range/style/1",
+    "date/range/style/2",
+    "date/range/style/3",
     "date/style/0",
     "date/style/1",
     "date/style/2",

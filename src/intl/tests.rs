@@ -4,7 +4,7 @@ use crate::date::{DateOptions, date_parts, date_range, format_date, resolved};
 use crate::names::display_name;
 use crate::number::*;
 use crate::tables::{KEYS, LANGUAGES};
-use crate::zone::{NAME_LONG, NAME_SHORT, ZoneAt, date_string_zone_name};
+use crate::zone::{NAME_LONG, NAME_LONG_OFFSET, NAME_SHORT, NAME_SHORT_OFFSET, ZoneAt, date_string_zone_name};
 
 fn decimal() -> NumberOptions {
     NumberOptions {
@@ -438,6 +438,184 @@ fn ranges_of_dates() {
     assert_eq!(date_range_of(clock, FIRST, FIRST + HOUR), "3:04 – 4:04 AM");
     assert_eq!(date_range_of(both, FIRST, FIRST + HOUR), "Jan 5, 2024, 3:04 – 4:04 AM");
     assert_eq!(date_range_of(clock, FIRST, FIRST + 24 * HOUR), "1/5/2024, 3:04 AM – 1/6/2024, 3:04 AM");
+}
+
+const INSTANT: i64 = 1_704_441_847_100;
+const DAY: i64 = 86_400_000;
+
+fn franc(accounting: u8) -> NumberOptions {
+    NumberOptions {
+        currency: *b"CHF",
+        accounting,
+        ..dollars()
+    }
+}
+
+#[test]
+fn the_space_after_a_currency_is_the_first_number_s() {
+    assert_eq!(range(franc(0), "1", "Infinity"), "CHF\u{a0}1.00–∞");
+    assert_eq!(range(franc(0), "Infinity", "1"), "CHF∞–1.00");
+    assert_eq!(range(franc(1), "-Infinity", "-1"), "(CHF∞–1.00)");
+}
+
+#[test]
+fn a_compact_percent_unit_is_not_a_sign() {
+    let percent = |language| NumberOptions {
+        notation: NOTATION_COMPACT,
+        grouping: GROUPING_MIN2,
+        digits: DIGITS_MORE_PRECISION,
+        maximum_fraction: 0,
+        minimum_significant: 1,
+        maximum_significant: 2,
+        ..unit("percent", "", UNIT_SHORT, language)
+    };
+    assert_eq!(range(percent(0), "3", "5"), "3–5%");
+    assert_eq!(range(percent(1), "3", "5"), "%3–5");
+}
+
+#[test]
+fn literals_next_to_each_other_are_one_part() {
+    let parts = |start: &str, end: &str| format_range(&franc(1), start.as_bytes(), end.as_bytes()).into_list();
+    assert_eq!(
+        parts("-Infinity", "1"),
+        list("literal|(|startRange|currency|CHF|startRange|infinity|∞|startRange|literal|) – |startRange|currency|CHF|endRange|literal|\u{a0}|endRange|integer|1|endRange|decimal|.|endRange|fraction|00|endRange|")
+    );
+    assert_eq!(
+        parts("1", "-Infinity"),
+        list("currency|CHF|startRange|literal|\u{a0}|startRange|integer|1|startRange|decimal|.|startRange|fraction|00|startRange|literal| – (|shared|currency|CHF|endRange|infinity|∞|endRange|literal|)|endRange|")
+    );
+}
+
+#[test]
+fn two_days_with_a_time_get_the_date_up_to_what_differs() {
+    let clock = DateOptions {
+        hour: 1,
+        minute: 1,
+        ..DateOptions::default()
+    };
+    let month = DateOptions { month: 5, ..clock };
+    let weekday = DateOptions {
+        weekday: 2,
+        hour: 1,
+        ..DateOptions::default()
+    };
+    let year = DateOptions {
+        year: 1,
+        hour: 1,
+        ..DateOptions::default()
+    };
+    assert_eq!(
+        date_range_of(month, INSTANT, INSTANT + DAY),
+        "January 5 at 8:04 AM – January 6 at 8:04 AM"
+    );
+    assert_eq!(date_range_of(weekday, INSTANT, INSTANT + DAY), "5 Fri, 8 AM – 6 Sat, 8 AM");
+    assert_eq!(
+        date_range_of(weekday, INSTANT, INSTANT + 40 * DAY),
+        "Fri, 1/5, 8 AM – Wed, 2/14, 8 AM"
+    );
+    assert_eq!(
+        date_range_of(year, INSTANT, INSTANT + 40 * DAY),
+        "1/5/2024, 8 AM – 2/14/2024, 8 AM"
+    );
+}
+
+#[test]
+fn two_days_have_no_leading_zero_on_a_12_hour_clock() {
+    let padded = DateOptions {
+        hour: 2,
+        minute: 2,
+        ..DateOptions::default()
+    };
+    assert_eq!(
+        date_range_of(padded, INSTANT, INSTANT + DAY),
+        "1/5/2024, 8:04 AM – 1/6/2024, 8:04 AM"
+    );
+    assert_eq!(
+        date_range_of(DateOptions { hour_cycle: 3, ..padded }, INSTANT, INSTANT + DAY),
+        "1/5/2024, 08:04 – 1/6/2024, 08:04"
+    );
+}
+
+#[test]
+fn a_short_time_style_shows_the_other_era() {
+    let before = INSTANT - 2100 * 365 * DAY;
+    let style = |date_style, time_style| DateOptions {
+        date_style,
+        time_style,
+        ..DateOptions::default()
+    };
+    assert_eq!(
+        date_range_of(style(2, 4), before, INSTANT),
+        "May 29, 76 BC at 8:04 AM – January 5, 2024 AD at 8:04 AM"
+    );
+    assert_eq!(
+        date_range_of(style(4, 4), before, INSTANT),
+        "5/29/76 BC, 8:04 AM – 1/5/24 AD, 8:04 AM"
+    );
+    assert_eq!(
+        date_range_of(style(2, 3), before, INSTANT),
+        "May 29, 76 at 8:04:07 AM – January 5, 2024 at 8:04:07 AM"
+    );
+}
+
+#[test]
+fn a_zone_name_without_a_time_adds_no_fields() {
+    let zoned = |options: DateOptions| DateOptions {
+        zone_name: NAME_SHORT,
+        ..options
+    };
+    let day = zoned(DateOptions {
+        day: 1,
+        ..DateOptions::default()
+    });
+    let year = zoned(DateOptions {
+        year: 1,
+        ..DateOptions::default()
+    });
+    let month = zoned(DateOptions {
+        month: 4,
+        ..DateOptions::default()
+    });
+    assert_eq!(date_range_of(day, INSTANT, INSTANT + 3 * DAY), "5, UTC – 8, UTC");
+    assert_eq!(date_range_of(year, INSTANT, INSTANT + 3 * DAY), "2024, UTC");
+    assert_eq!(date_range_of(month, INSTANT, INSTANT + 366 * DAY), "Jan, UTC – Jan, UTC");
+    let offset = |options: DateOptions| DateOptions {
+        zone_name: NAME_SHORT_OFFSET,
+        ..options
+    };
+    assert_eq!(date_range_of(offset(day), INSTANT, INSTANT + 3 * DAY), "5 – 8");
+    assert_eq!(date_range_of(offset(month), INSTANT, INSTANT + 40 * DAY), "Jan, GMT+0 – Feb, GMT+0");
+}
+
+#[test]
+fn a_range_in_one_day_with_a_date_has_the_short_zone_name() {
+    let full = DateOptions {
+        date_style: 1,
+        time_style: 1,
+        ..DateOptions::default()
+    };
+    let fields = |zone_name| DateOptions {
+        year: 1,
+        month: 1,
+        day: 1,
+        hour: 1,
+        minute: 1,
+        second: 1,
+        zone_name,
+        ..DateOptions::default()
+    };
+    assert_eq!(
+        date_range_of(full, INSTANT, INSTANT + 1000),
+        "Friday, January 5, 2024, 8:04:07 AM UTC – 8:04:08 AM UTC"
+    );
+    assert_eq!(
+        date_range_of(fields(NAME_LONG), INSTANT, INSTANT + 1000),
+        "1/5/2024, 8:04:07 AM UTC – 8:04:08 AM UTC"
+    );
+    assert_eq!(
+        date_range_of(fields(NAME_LONG_OFFSET), INSTANT, INSTANT + 1000),
+        "1/5/2024, 8:04:07 AM – 8:04:08 AM"
+    );
 }
 
 #[test]

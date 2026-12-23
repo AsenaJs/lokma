@@ -569,9 +569,10 @@ fn unit_pattern(options: &NumberOptions, is_one: bool) -> Cow<'static, str> {
     Cow::Owned(template.replacen("{0}", simple, 1))
 }
 
-/// Whether the unit stands as a symbol of a percentage does: next to the number, and not as the name of a unit.
-fn is_percent_sign(options: &NumberOptions) -> bool {
-    options.per_unit == 0
+/// Whether the unit is the percentage in its short form, which is written as the style `percent` is.
+fn is_percent_unit(options: &NumberOptions) -> bool {
+    options.style == STYLE_UNIT
+        && options.per_unit == 0
         && options.unit_display != UNIT_LONG
         && UNITS.get(usize::from(options.unit).wrapping_sub(1)) == Some(&"percent")
 }
@@ -600,9 +601,14 @@ struct Written {
 }
 
 impl Written {
+    /// The affixes around the digits, without the space that sets a currency apart from them: it follows the digits of
+    /// one number, not the pattern.
     fn affix_texts(&self) -> [&str; 2] {
         let text = &self.parts.text;
-        [&text[self.affixes.0..self.core.0], &text[self.core.1..self.affixes.1]]
+        [
+            text[self.affixes.0..self.core.0].trim_end_matches('\u{a0}'),
+            &text[self.core.1..self.affixes.1],
+        ]
     }
 }
 
@@ -674,7 +680,8 @@ fn write_number(
         _ => ("literal", ""),
     };
     let is_compact = options.notation == NOTATION_COMPACT;
-    let percent = if options.style == STYLE_PERCENT {
+    let is_compact_percent = is_compact && is_percent_unit(options);
+    let percent = if options.style == STYLE_PERCENT || is_compact_percent {
         let kind = if is_compact { "unit" } else { "percentSign" };
         (kind, symbol(options, const { key("number/percentSign") }))
     } else {
@@ -691,13 +698,13 @@ fn write_number(
     let unit;
     let mut is_named = false;
     let pattern = match options.style {
-        STYLE_PERCENT if is_compact => {
+        _ if is_compact && (options.style == STYLE_PERCENT || is_compact_percent) => {
             is_named = true;
             symbol(options, const { key("number/compactPercent") })
         }
         STYLE_PERCENT => symbol(options, const { key("number/percent") }),
         STYLE_UNIT => {
-            is_named = !is_percent_sign(options);
+            is_named = !is_percent_unit(options);
             unit = unit_pattern(options, is_one_name);
             &unit
         }

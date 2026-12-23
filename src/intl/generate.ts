@@ -559,6 +559,14 @@ function dateWords(tag: string, names: Names): [string, string][] {
       .join("")
       .replace(dateAlone, ""),
   ]);
+  for (const [index, dateStyle] of styles.entries()) {
+    const parts = new Intl.DateTimeFormat(tag, { timeZone: "UTC", dateStyle, timeStyle: "medium" }).formatRangeToParts(
+      probe,
+      Number(probe) + 3_600_000,
+    );
+    const prefix = parts.slice(0, parts.findIndex(part => part.source !== "shared"));
+    found.push([`date/range/style/${index}`, prefix.map(part => letters(part.type, part.value, {}, names)).join("")]);
+  }
   const days = new Intl.DateTimeFormat(tag, { timeZone: "UTC" }).formatRangeToParts(probe, Number(probe) + 86_400_000);
   found.push(["date/range/separator", days.find(part => part.type === "literal" && part.source === "shared")!.value]);
   return found;
@@ -583,7 +591,9 @@ function rangeLetters(tag: string, part: Part, asked: Intl.DateTimeFormatOptions
     case "weekday":
       return { long: "{EEEE}", short: "{E}", narrow: "{EEEEE}" }[at(names.weekdays, "weekday")];
     case "timeZoneName": {
-      const kind = zoneNameKinds(tag).find(([, name]) => name === value);
+      const kinds = zoneNameKinds(tag).filter(([, name]) => name === value);
+      const wanted = ["{Z}", "{ZZZZ}", "{O}", "{OOOO}"][zoneNameOptions.indexOf(asked.timeZoneName) - 1];
+      const kind = kinds.find(([code]) => code === wanted) ?? kinds[0];
       if (!kind) throw new Error("a zone name of no kind: " + value);
       return kind[0];
     }

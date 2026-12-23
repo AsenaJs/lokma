@@ -51,6 +51,14 @@ const FLEXIBLE: [Key; 3] = [key("date/flexible/narrow"), key("date/flexible/shor
 const NOONS: [Key; 3] = [key("date/noon/narrow"), key("date/noon/short"), key("date/noon/long")];
 /// Full, long, medium, short, and for a time the 12-hour clock first.
 const DATE_STYLES: [Key; 4] = [key("date/style/0"), key("date/style/1"), key("date/style/2"), key("date/style/3")];
+/// What a date style and what joins it to the times are before two times in one day that are written whole. In Turkish
+/// the short style has a month without a leading zero there.
+const DATE_STYLE_PREFIXES: [Key; 4] = [
+    key("date/range/style/0"),
+    key("date/range/style/1"),
+    key("date/range/style/2"),
+    key("date/range/style/3"),
+];
 const TIME_STYLES: [[Key; 4]; 2] = [
     [key("date/time/h12/0"), key("date/time/h12/1"), key("date/time/h12/2"), key("date/time/h12/3")],
     [key("date/time/h23/0"), key("date/time/h23/1"), key("date/time/h23/2"), key("date/time/h23/3")],
@@ -481,10 +489,20 @@ fn two_dates(options: &DateOptions, a: Instant, b: Instant) -> Ranged {
 }
 
 fn add_two(range: &mut Ranged, options: &DateOptions, a: Instant, b: Instant) {
-    let pattern = pattern_of(options);
-    range.add(Source::Start, |out| write_pattern(out, options, a, &pattern));
+    add_two_of(range, options, &pattern_of(options), a, b);
+}
+
+fn add_two_of(range: &mut Ranged, options: &DateOptions, pattern: &str, a: Instant, b: Instant) {
+    range.add_between_literals(Source::Start, |out| write_pattern(out, options, a, pattern));
     range.add(Source::Shared, |out| out.push("literal", word(options, const { key("date/range/separator") })));
-    range.add(Source::End, |out| write_pattern(out, options, b, &pattern));
+    range.add_between_literals(Source::End, |out| write_pattern(out, options, b, pattern));
+}
+
+/// The two instants, each in `pattern`, with the separator between them.
+fn two_of(options: &DateOptions, pattern: &str, a: Instant, b: Instant) -> Ranged {
+    let mut range = Ranged::default();
+    add_two_of(&mut range, options, pattern, a, b);
+    range
 }
 
 fn one_date(options: &DateOptions, a: Instant) -> Ranged {
@@ -509,12 +527,17 @@ fn add_segments(range: &mut Ranged, options: &DateOptions, a: Instant, b: Instan
     }
 }
 
-/// The options that both dates of two different days are written with, where each of them is written whole. What has no
-/// date gets one, and a year and an era come with it where the dates differ in one that the fields do not show.
+/// The options that both instants of two different days are written with, where each of them has a time and is written
+/// whole. What has no date gets one. Where a date does not have the greatest field that differs, it gets that one and
+/// the finer ones, and where only the month differs and there is no year, it gets the day. A 12-hour clock has no
+/// leading zero there. Nothing is added to a date next to a time that has no hour, or that has seconds or a fraction.
 fn with_dates(options: &DateOptions, has_date: bool, difference: usize) -> DateOptions {
     let mut result = *options;
     if options.date_style != 0 {
         return result;
+    }
+    if !is_24(options) {
+        result.hour = result.hour.min(1);
     }
     if !has_date {
         (result.year, result.month, result.day) = (1, 1, 1);
@@ -523,18 +546,33 @@ fn with_dates(options: &DateOptions, has_date: bool, difference: usize) -> DateO
         }
         return result;
     }
-    if options.time_style != 0 {
+    if options.hour == 0 || options.second != 0 || options.fraction_digits != 0 {
         return result;
     }
-    let date = date_only(options);
-    let line = range_line(options.language, date_index(&date) * DATE_RANGES + difference);
-    if result.year == 0 && line.contains("{y") {
-        result.year = 1;
-    }
-    if result.era == 0 && line.contains("{G") {
-        result.era = 2;
+    let is_missing = [result.era, result.year, result.month, result.day][difference] == 0;
+    if is_missing {
+        result.day = result.day.max(1);
+        if difference <= 2 {
+            result.month = result.month.max(1);
+        }
+        if difference <= 1 {
+            result.year = result.year.max(1);
+        }
+        if difference == 0 {
+            result.era = 2;
+        }
+    } else if difference == 2 && result.year == 0 {
+        result.day = result.day.max(1);
     }
     result
+}
+
+/// The pattern of a date style with the era, which the style itself does not show.
+fn style_with_era(options: &DateOptions) -> String {
+    let style = style_of(options, &DATE_STYLES, options.date_style);
+    let mut date = fields_of(options, style);
+    date.era = 2;
+    composed(&date)
 }
 
 /// `PartitionDateTimeRangePattern`.
@@ -550,7 +588,21 @@ pub fn date_range(options: &DateOptions, start: (f64, &ZoneAt), end: (f64, &Zone
     let has_date = has(b"GyMdE");
     let has_time = has(b"hHmsSaB");
     if let Some(difference) = date_difference(&a, &b) {
+        let alone = options;
+        let mut shown = *options;
+        if !(has_date && has_time) && matches!(shown.zone_name, NAME_SHORT_OFFSET | NAME_LONG_OFFSET) {
+            shown.zone_name = 0;
+        }
+        let options = &shown;
         if has_time {
+            if options.date_style != 0 && options.time_style == STYLE_SHORT && difference == 0 {
+                let pattern = joined(
+                    style_of(options, &STYLE_JOINS, options.date_style),
+                    &style_with_era(options),
+                    style_of(options, &TIME_STYLES[usize::from(is_24(options))], options.time_style),
+                );
+                return two_of(options, &pattern, start, end);
+            }
             let options = with_dates(options, has_date, difference);
             if has_date || options.time_style == 0 {
                 return two_dates(&options, start, end);
@@ -568,25 +620,37 @@ pub fn date_range(options: &DateOptions, start: (f64, &ZoneAt), end: (f64, &Zone
                 &composed(&date),
                 &pattern_of(&options),
             );
-            let mut range = Ranged::default();
-            range.add(Source::Start, |out| write_pattern(out, &options, start, &pattern));
-            range.add(Source::Shared, |out| {
-                out.push("literal", word(&options, const { key("date/range/separator") }));
-            });
-            range.add(Source::End, |out| write_pattern(out, &options, end, &pattern));
-            return range;
+            return two_of(&options, &pattern, start, end);
+        }
+        if alone.zone_name != 0 {
+            let finest = match () {
+                () if has(b"dE") => 3,
+                () if has(b"M") => 2,
+                () if has(b"y") => 1,
+                () => 0,
+            };
+            if difference > finest {
+                return one_date(alone, start);
+            }
+            let is_offset = matches!(alone.zone_name, NAME_SHORT_OFFSET | NAME_LONG_OFFSET);
+            let is_left_out = if has(b"y") {
+                (has(b"M") && has(b"d")) || !has(b"dE")
+            } else {
+                !has(b"G") && has(b"d") && (!has(b"E") || has(b"M")) && !(has(b"M") && difference == 0)
+            };
+            if !(is_offset && is_left_out) {
+                return two_dates(alone, start, end);
+            }
         }
         let line = if options.date_style != 0 {
             let style = usize::from(options.date_style.clamp(STYLE_FULL, STYLE_SHORT) - STYLE_FULL);
             range_line(options.language, RANGE_DATE_STYLES + style * DATE_RANGES + difference)
-        } else if options.zone_name != 0 {
-            "f"
         } else {
             range_line(options.language, date_index(options) * DATE_RANGES + difference)
         };
         return match line {
             "" => one_date(options, start),
-            "f" => two_dates(&with_dates(options, has_date, difference), start, end),
+            "f" => two_dates(options, start, end),
             line => {
                 let mut range = Ranged::default();
                 add_segments(&mut range, options, start, end, line);
@@ -597,6 +661,12 @@ pub fn date_range(options: &DateOptions, start: (f64, &ZoneAt), end: (f64, &Zone
     let Some(difference) = time_difference(&a, &b).filter(|_| has_time) else {
         return one_date(options, start);
     };
+    let alone = options;
+    let mut shown = *options;
+    if has_date && shown.time_style == STYLE_FULL {
+        shown.time_style = STYLE_LONG;
+    }
+    let options = &shown;
     let line = if options.time_style != 0 {
         let style = usize::from(options.time_style.clamp(STYLE_FULL, STYLE_SHORT) - STYLE_FULL);
         let cycle = usize::from(is_24(options));
@@ -612,20 +682,31 @@ pub fn date_range(options: &DateOptions, start: (f64, &ZoneAt), end: (f64, &Zone
         )
     };
     if line.is_empty() {
-        return one_date(options, start);
+        return one_date(alone, start);
     }
     let mut range = Ranged::default();
     if has_date {
         let date = date_only(options);
-        let prefix = [
-            &*pattern_of(&date),
-            word(options, const { key("date/range/join") }),
-        ]
-        .concat();
+        let prefix = if date.date_style != 0 && line == "f" {
+            style_of(options, &DATE_STYLE_PREFIXES, date.date_style).to_string()
+        } else {
+            [
+                &*pattern_of(&date),
+                word(options, const { key("date/range/join") }),
+            ]
+            .concat()
+        };
         range.add(Source::Shared, |out| write_pattern(out, &date, start, &prefix));
     }
-    let time = time_only(options);
+    let mut time = time_only(options);
     if line == "f" {
+        if has_date {
+            time.zone_name = match time.zone_name {
+                NAME_LONG => NAME_SHORT,
+                NAME_SHORT_OFFSET | NAME_LONG_OFFSET => 0,
+                name => name,
+            };
+        }
         add_two(&mut range, &time, start, end);
     } else {
         add_segments(&mut range, &time, start, end, line);
@@ -638,10 +719,23 @@ pub fn date_range(options: &DateOptions, start: (f64, &ZoneAt), end: (f64, &Zone
 pub fn resolved(options: &DateOptions) -> DateOptions {
     let pattern = pattern_of(options);
     let is_styled = options.date_style != 0 || options.time_style != 0;
+    let result = fields_of(options, &pattern);
+    if is_styled {
+        return DateOptions {
+            hour_cycle: result.hour_cycle,
+            language: options.language,
+            date_style: options.date_style,
+            time_style: options.time_style,
+            ..DateOptions::default()
+        };
+    }
+    result
+}
+
+/// The fields that `pattern` shows, with their widths.
+fn fields_of(options: &DateOptions, pattern: &str) -> DateOptions {
     let mut result = DateOptions {
         language: options.language,
-        date_style: options.date_style,
-        time_style: options.time_style,
         ..DateOptions::default()
     };
     for field in pattern.split('{').skip(1) {
@@ -676,15 +770,6 @@ pub fn resolved(options: &DateOptions) -> DateOptions {
             Some(b'z') => result.zone_name = options.zone_name,
             _ => {}
         }
-    }
-    if is_styled {
-        return DateOptions {
-            hour_cycle: result.hour_cycle,
-            language: options.language,
-            date_style: options.date_style,
-            time_style: options.time_style,
-            ..DateOptions::default()
-        };
     }
     result
 }

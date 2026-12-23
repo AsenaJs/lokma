@@ -104,17 +104,31 @@ impl Ranged {
         self.sources.push((source, self.parts.kinds.len()));
     }
 
+    /// What `add` does, but a literal at the start or at the end of what is written belongs to both.
+    pub(crate) fn add_between_literals(&mut self, source: Source, write: impl FnOnce(&mut Parts)) {
+        let first = self.parts.kinds.len();
+        write(&mut self.parts);
+        let kinds = &self.parts.kinds[first..];
+        let is_literal = |part: Option<&(&str, usize)>| part.is_some_and(|part| part.0 == "literal");
+        let before = usize::from(is_literal(kinds.first()));
+        let after = usize::from(kinds.len() > before && is_literal(kinds.last()));
+        let (start, end) = (first + before, self.parts.kinds.len() - after);
+        self.sources.extend([(Source::Shared, start), (source, end), (Source::Shared, end + after)]);
+    }
+
     pub fn into_text(self) -> String {
         self.parts.text
     }
 
-    /// The type, the text and the source of every part, each followed by a NUL.
+    /// The type, the text and the source of every part, each followed by a NUL. Literals that are next to each other are
+    /// one part with the source of the first.
     pub fn into_list(self) -> String {
         let mut list = String::with_capacity(self.parts.text.len() + self.parts.kinds.len() * 24);
         let mut sources = self.sources.iter();
         let mut current = sources.next();
         let mut start = 0;
-        for (index, &(kind, end)) in self.parts.kinds.iter().enumerate() {
+        let mut kinds = self.parts.kinds.iter().enumerate().peekable();
+        while let Some((index, &(kind, mut end))) = kinds.next() {
             while current.is_some_and(|&(_, count)| count <= index) {
                 current = sources.next();
             }
@@ -123,6 +137,11 @@ impl Ranged {
                 Some((Source::End, _)) => "endRange",
                 _ => "shared",
             };
+            while kind == "literal"
+                && let Some((_, &(_, next_end))) = kinds.next_if(|(_, next)| next.0 == "literal")
+            {
+                end = next_end;
+            }
             for text in [kind, &self.parts.text[start..end], source] {
                 list.push_str(text);
                 list.push('\0');
