@@ -50,10 +50,13 @@ suite() {
   name=$1
   shift
   for jit in 0 1; do
-    (cd "$upstream" && LOKMA_JIT=$jit within "$out/test262.exe" "$@") > "$out/$name.log.$jit" 2>&1 || :
-    grep -a '^test.*js:' "$out/$name.log.$jit" | sort > "$out/$name.$jit" || :
-    grep -a -o 'Result: [0-9]*/[0-9]* errors' "$out/$name.log.$jit" | tail -1 >> "$out/$name.$jit" || tail -5 "$out/$name.log.$jit"
-    grep -q '^Result' "$out/$name.$jit" || status=1
+    (cd "$upstream" && LOKMA_JIT=$jit within "$out/test262.exe" "$@") > "$out/$name.log" 2> "$out/$name.end" || :
+    cat "$out/$name.log" "$out/$name.end" | grep -a '^test.*js:' | sort > "$out/$name.$jit" || :
+    cat "$out/$name.log" "$out/$name.end" | grep -a -o 'Result: [0-9]*/[0-9]* errors' | tail -1 >> "$out/$name.$jit"
+    grep -q '^Result' "$out/$name.$jit" || {
+      tail -5 "$out/$name.log" "$out/$name.end"
+      status=1
+    }
   done
   compare "$name"
 }
