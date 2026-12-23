@@ -70483,9 +70483,13 @@ static int js_uint8array_funcs_init(JSContext *ctx)
     JS_SetPropertyFunctionList(ctx, proto,
                                js_uint8array_proto_funcs,
                                countof(js_uint8array_proto_funcs));
-    JS_DeleteProperty(ctx, proto, JS_ATOM_constructor, 0);
-    JS_DefinePropertyValue(ctx, proto, JS_ATOM_constructor, js_dup(ctor),
-                           JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+    if (JS_DeleteProperty(ctx, proto, JS_ATOM_constructor, 0) < 0 ||
+        JS_DefinePropertyValue(ctx, proto, JS_ATOM_constructor, js_dup(ctor),
+                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0) {
+        JS_FreeValue(ctx, proto);
+        JS_FreeValue(ctx, ctor);
+        return -1;
+    }
     JS_FreeValue(ctx, proto);
     JS_SetPropertyFunctionList(ctx, ctor,
                                js_uint8array_funcs,

@@ -1615,7 +1615,6 @@ JSValue lk_error_call_stack(JSContext *ctx)
     return text;
 }
 
-/// Runs when one of `stack`, `line`, `column` and `sourceURL` is needed for the first time.
 static const char *const error_lazy_names[] = { "originalLine", "originalColumn", "line", "column", "sourceURL", "stack" };
 
 /// Whether the properties named in `atoms` are the last ones of the object and stand in that order.
@@ -1655,6 +1654,7 @@ static int error_move_to_end(JSContext *ctx, JSValueConst error, const JSAtom *a
     return 0;
 }
 
+/// Runs when one of `error_lazy_names` is needed for the first time.
 static int error_materialize(JSContext *ctx, JSValueConst error, JSAtom atom)
 {
     JSObject *object = error_object(error);
