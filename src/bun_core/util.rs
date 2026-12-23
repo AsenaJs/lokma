@@ -1747,6 +1747,7 @@ fn thread_id() -> u64 {
 
 // ─── StackCheck ────────────────────────────────────────────────────────────
 // Over `bun_stack`; configure_thread() is all output.rs needs.
+pub use bun_stack as thread_stack;
 #[derive(Clone, Copy)]
 pub struct StackCheck {
     cached_stack_end: usize,
@@ -1771,18 +1772,6 @@ impl StackCheck {
     #[inline]
     pub fn configure_thread() {
         bun_stack::initialize()
-    }
-    /// What a thread that runs JavaScript gets.
-    pub const FOR_JAVASCRIPT: usize = bun_stack::FOR_JAVASCRIPT;
-    /// [`configure_thread`](Self::configure_thread) for the initial thread, before there is another one.
-    #[inline]
-    pub fn configure_initial_thread() {
-        bun_stack::initialize_for_javascript()
-    }
-    /// The most stack that native code may recurse through on this thread, on which JavaScript has more.
-    #[inline]
-    pub fn limit_native_to(bytes: usize) {
-        bun_stack::limit_native_to(bytes)
     }
     #[inline]
     pub fn init() -> Self {

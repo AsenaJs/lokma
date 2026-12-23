@@ -45,7 +45,7 @@ use bun_global_allocator as _;
 use bun_icu as _;
 
 use bun_core::CStrRef;
-use bun_core::StackCheck;
+use bun_core::thread_stack;
 use bun_core::output;
 
 /// ASAN runtime options override. Lives in the binary crate so it is a direct
@@ -199,7 +199,7 @@ pub(crate) unsafe extern "C" fn main(argc: c_int, argv: *const CStrRef<'static>)
     bti::enable();
 
     // 5. Per-thread stack-limit cache for the JS recursion guard.
-    StackCheck::configure_initial_thread();
+    thread_stack::initialize_for_javascript();
     bun_io::ParentDeathWatchdog::install();
 
     // 7. CLI dispatch.

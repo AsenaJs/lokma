@@ -481,7 +481,7 @@ impl WorkerThread {
             std::thread::Builder::new()
                 .stack_size(stack_size)
                 .spawn(move || {
-                    bun_core::StackCheck::limit_native_to(
+                    bun_core::thread_stack::limit_native_to(
                         bun_threading::thread_pool::DEFAULT_THREAD_STACK_SIZE as usize,
                     );
                     let start = worker.thread_start.lock().take().expect("not started");
@@ -489,7 +489,7 @@ impl WorkerThread {
                     // The parent ticket drops here.
                 })
         };
-        let spawn = spawn(bun_core::StackCheck::FOR_JAVASCRIPT)
+        let spawn = spawn(bun_core::thread_stack::FOR_JAVASCRIPT)
             .or_else(|_| spawn(bun_threading::thread_pool::DEFAULT_THREAD_STACK_SIZE as usize));
         match spawn {
             Ok(handle) => {
