@@ -16,7 +16,6 @@ use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU64, Ordering};
 
 use bun_core::scoped::{ScopedCell as _, ScopedFlag as _};
 use bun_io as Async;
-#[cfg(bun_engine_quickjs)]
 use bun_ptr::CellExt as _;
 use bun_ptr::VecCellExt as _;
 use bun_uws as uws;
@@ -101,7 +100,6 @@ pub struct EventLoop {
 
     entered_event_loop_count: Cell<isize>,
     /// One of each `enter` that has not been left, the last one last.
-    #[cfg(bun_engine_quickjs)]
     entered_value_scopes: Cell<Vec<jsc::ValueScope>>,
     /// How many times `tasks` was drained. One uws loop iteration drains it several times, so a
     /// `fetch` can start and finish within one iteration. Atomic because a Worker may read it.
@@ -144,7 +142,6 @@ impl EventLoop {
             deferred_tasks: DeferredTaskQueue::DeferredTaskQueue::default(),
             uws_loop,
             entered_event_loop_count: Cell::new(0),
-            #[cfg(bun_engine_quickjs)]
             entered_value_scopes: Cell::default(),
             task_drains: AtomicU64::new(0),
             concurrent_ref: AtomicI32::new(0),
@@ -396,7 +393,6 @@ impl EventLoop {
     /// between them goes out through `exit_with` of the guard.
     #[inline]
     pub fn enter(&self) {
-        #[cfg(bun_engine_quickjs)]
         self.entered_value_scopes
             .with_taken(|scopes| scopes.push(jsc::ValueScope::open()));
         let count = self.entered_event_loop_count.get();
@@ -425,7 +421,6 @@ impl EventLoop {
     /// The last thing of an exit: finalizers run at the outermost one, which can enter again.
     #[inline(always)]
     fn close_value_scope(&self) {
-        #[cfg(bun_engine_quickjs)]
         {
             let (scope, is_outermost) = self
                 .entered_value_scopes

@@ -30,10 +30,6 @@
 #![no_std]
 
 #[doc(hidden)]
-#[cfg(not(bun_engine_quickjs))]
-pub type TaggedAlignment = usize;
-#[doc(hidden)]
-#[cfg(bun_engine_quickjs)]
 pub type TaggedAlignment = u8;
 
 /// Declare one or more opaque FFI handle types. See the [crate] docs for the
@@ -79,7 +75,7 @@ macro_rules! opaque_handle {
     )+};
 }
 
-/// [`opaque_handle!`] for a JS string or BigInt. Under `cfg(bun_engine_quickjs)` the low bits of its address say what kind of
+/// [`opaque_handle!`] for a JS string or BigInt. The low bits of its address say what kind of
 /// value it is, so that a reference to it is not aligned.
 #[macro_export]
 macro_rules! tagged_handle {

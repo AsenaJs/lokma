@@ -313,26 +313,14 @@ impl JSGlobalObject {
     }
 
     /// The context of the engine is no value: this is its global object.
-    #[cfg(bun_engine_quickjs)]
     #[inline]
     pub fn to_js_value(&self) -> JSValue {
         Lokma__JSGlobalObject__toJSValue(self)
     }
 
-    #[cfg(not(bun_engine_quickjs))]
-    #[inline]
-    pub fn to_js_value(&self) -> JSValue {
-        // JSValue is #[repr(transparent)] over the encoded pointer-width word; a
-        // cell pointer is encoded as its address.
-        JSValue::from_encoded(std::ptr::from_ref::<Self>(self) as usize)
-    }
-
     /// `value` is what [`to_js_value`](Self::to_js_value) returned, or empty. Null if that realm is gone.
     #[inline]
     pub(crate) fn ptr_from_js_value(value: JSValue) -> *const JSGlobalObject {
-        #[cfg(not(bun_engine_quickjs))]
-        return value.encoded() as *const JSGlobalObject;
-        #[cfg(bun_engine_quickjs)]
         Lokma__JSGlobalObject__fromJSValue(value)
     }
 
@@ -1586,7 +1574,6 @@ impl<'a> JsScope<'a> {
     }
 }
 
-#[cfg(bun_engine_quickjs)]
 unsafe extern "C" {
     safe fn Lokma__JSGlobalObject__toJSValue(global: &JSGlobalObject) -> JSValue;
     safe fn Lokma__JSGlobalObject__fromJSValue(value: JSValue) -> *const JSGlobalObject;

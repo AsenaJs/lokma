@@ -210,7 +210,6 @@ bun_opaque::opaque_handle! {
 pub(crate) struct OwnedWeakImpl(NonNull<WeakImpl>);
 
 /// As in [`get`](Self::get), it has stayed on the thread of its heap.
-#[cfg(bun_engine_quickjs)]
 impl OwnedWeakImpl {
     /// Aborts unless `cell` is one.
     pub(crate) fn new(cell: JSValue) -> Self {
