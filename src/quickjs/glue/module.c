@@ -4005,7 +4005,7 @@ static void module_dynamic_import(JSContext *ctx, const char *basename, const ch
     }
     const LkModuleObserver *observer = module_observer(ctx);
     if (observer)
-        observer->imports(ctx);
+        observer->imports(ctx, basename);
     JSValue previous = state->enter_graph ? state->enter_graph(ctx) : JS_UNINITIALIZED;
     module_dynamic_import_in_context(ctx, basename, filename, token, attributes, opaque);
     if (!JS_IsUninitialized(previous))

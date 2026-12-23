@@ -232,6 +232,75 @@ static JSValue lint_plugins_hook(JSContext *ctx, uint32_t index, int argc, JSVal
     return result;
 }
 
+static int lint_plugins_define(JSContext *ctx, JSValueConst object, JSAtom atom, JSValueConst value)
+{
+    return JS_DefinePropertyValue(ctx, object, atom, js_dup(value), JS_PROP_C_W_E);
+}
+
+static JSValue lint_plugins_required_get(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data);
+
+static bool lint_plugins_is_waiting(JSObject *object, JSAtom atom)
+{
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, object, atom);
+    if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_GETSET)
+        return false;
+    JSObject *getter = property->u.getset.getter;
+    return getter && getter->class_id == JS_CLASS_C_FUNCTION_DATA
+        && getter->u.c_function_data_record->func == lint_plugins_required_get;
+}
+
+/// What `object[key]`, the two of `data`, has while its module is in the middle of loading is not for good, so the
+/// property is a getter until it is.
+static JSValue lint_plugins_required_get(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    JSValue made = lint_plugins_hook(ctx, 0, 2, data);
+    if (JS_IsException(made))
+        return made;
+    JSValue value = JS_GetPropertyUint32(ctx, made, 0);
+    JSValue for_good = JS_GetPropertyUint32(ctx, made, 1);
+    JS_FreeValue(ctx, made);
+    if (JS_ToBoolFree(ctx, for_good) <= 0 || JS_IsException(value))
+        return value;
+    JSAtom atom = JS_ValueToAtom(ctx, data[1]);
+    if (atom != JS_ATOM_NULL && lint_plugins_is_waiting(JS_VALUE_GET_OBJ(data[0]), atom)) {
+        if (lint_plugins_define(ctx, data[0], atom, value) < 0) {
+            JS_FreeValue(ctx, value);
+            value = JS_EXCEPTION;
+        }
+    } else {
+        JS_FreeValue(ctx, value);
+        value = atom == JS_ATOM_NULL ? JS_EXCEPTION : JS_GetProperty(ctx, data[0], atom);
+    }
+    JS_FreeAtom(ctx, atom);
+    return value;
+}
+
+static JSValue lint_plugins_required_set(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    JSAtom atom = JS_ValueToAtom(ctx, data[1]);
+    if (atom == JS_ATOM_NULL)
+        return JS_EXCEPTION;
+    int defined = lint_plugins_define(ctx, data[0], atom, argv[0]);
+    JS_FreeAtom(ctx, atom);
+    return defined < 0 ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+static int lint_plugins_wait(JSContext *ctx, JSValueConst object, JSAtom atom)
+{
+    JSValue data[2] = { js_dup(object), JS_AtomToValue(ctx, atom) };
+    JSValue getter = JS_NewCFunctionData(ctx, lint_plugins_required_get, 0, 0, 2, vc(data));
+    JSValue setter = JS_NewCFunctionData(ctx, lint_plugins_required_set, 1, 0, 2, vc(data));
+    JS_FreeValue(ctx, data[0]);
+    JS_FreeValue(ctx, data[1]);
+    if (JS_IsException(getter) || JS_IsException(setter)) {
+        JS_FreeValue(ctx, getter);
+        JS_FreeValue(ctx, setter);
+        return -1;
+    }
+    return JS_DefinePropertyGetSet(ctx, object, atom, getter, setter, JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE) < 0 ? -1 : 0;
+}
+
 static int lint_plugins_materialize_required(JSContext *ctx, JSValueConst object, JSAtom atom)
 {
     LintPluginsState *state = lint_plugins_state(ctx);
@@ -244,6 +313,8 @@ static int lint_plugins_materialize_required(JSContext *ctx, JSValueConst object
     JSValue made = lint_plugins_hook(ctx, 0, 2, arguments);
     JS_FreeValue(ctx, key);
     JSValue value = JS_IsException(made) ? JS_EXCEPTION : JS_GetPropertyUint32(ctx, made, 0);
+    JSValue for_good = JS_IsException(value) ? JS_FALSE : JS_GetPropertyUint32(ctx, made, 1);
+    bool is_for_good = JS_ToBoolFree(ctx, for_good) > 0;
     JS_FreeValue(ctx, made);
     bool is_unwritten = lint_plugins_is_unwritten(object, atom);
     if (JS_IsException(value)) {
@@ -252,6 +323,10 @@ static int lint_plugins_materialize_required(JSContext *ctx, JSValueConst object
         return -1;
     }
     JSProperty *property;
+    if (is_unwritten && !is_for_good) {
+        JS_FreeValue(ctx, value);
+        return lint_plugins_wait(ctx, object, atom);
+    }
     if (is_unwritten && find_own_property(&property, JS_VALUE_GET_OBJ(object), atom))
         set_value(ctx, &property->u.value, value);
     else
@@ -267,14 +342,17 @@ static JSFunctionBytecode *lint_plugins_bytecode(JSValueConst function)
     return js_class_has_bytecode(native->class_id) ? native->u.func.function_bytecode : NULL;
 }
 
-/// Whether the function is in a file of the program that runs, not in one of Bun's own.
+/// Whether it is a file of the program that runs, not one of Bun's own.
+static bool lint_plugins_is_file_of_user(const char *file)
+{
+    size_t length = strlen(file);
+    return (file[0] == '/' || !strncmp(file, "file:", 5)) && !(length >= 6 && !strcmp(file + length - 6, "[eval]"));
+}
+
 static bool lint_plugins_is_of_user(JSContext *ctx, const JSFunctionBytecode *bytecode)
 {
     const char *file = bytecode ? JS_AtomToCString(ctx, bytecode->filename) : NULL;
-    if (!file)
-        return false;
-    size_t length = strlen(file);
-    bool is_of_user = (file[0] == '/' || !strncmp(file, "file:", 5)) && !(length >= 6 && !strcmp(file + length - 6, "[eval]"));
+    bool is_of_user = file && lint_plugins_is_file_of_user(file);
     JS_FreeCString(ctx, file);
     return is_of_user;
 }
@@ -397,6 +475,8 @@ static bool lint_plugins_is_deferred(JSContext *ctx, JSValueConst object, JSAtom
     if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(property) == JS_AUTOINIT_ID_HOST
         && property->u.init.opaque == (void *)lint_plugins_materialize_required)
         return true;
+    if (lint_plugins_is_waiting(JS_VALUE_GET_OBJ(object), atom))
+        return true;
     JSValueConst arguments[1] = { object };
     JSValue has = JS_Invoke(ctx, state->all_lazy, JS_ATOM_has, 1, arguments);
     if (JS_IsException(has)) {
@@ -450,18 +530,11 @@ static bool lint_plugins_loaded(JSContext *ctx, JSValueConst file, JSValueConst 
 
 /// What waits for the promise of an `import()` is not on the stack, so after one of a plugin all that is thrown may be
 /// caught.
-static void lint_plugins_imports(JSContext *ctx)
+static void lint_plugins_imports(JSContext *ctx, const char *referrer)
 {
     LintPluginsState *state = lint_plugins_state(ctx);
-    if (!state->has_started || state->imports)
-        return;
-    for (JSStackFrame *frame = ctx->rt->current_stack_frame; frame; frame = frame->prev_frame) {
-        JSFunctionBytecode *bytecode = lint_plugins_bytecode(frame->cur_func);
-        if (!bytecode)
-            continue;
-        state->imports = lint_plugins_is_of_user(ctx, bytecode);
-        return;
-    }
+    if (state->has_started && referrer)
+        state->imports = state->imports || lint_plugins_is_file_of_user(referrer);
 }
 
 /// What the property has, or `JS_UNINITIALIZED` if to read it would load a module.

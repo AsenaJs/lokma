@@ -96,6 +96,13 @@ static void defers_requires(void)
     CHECK(holds("natives.isPlain({}) && !natives.isPlain([]) && !natives.isPlain(null)"));
     CHECK(holds("(natives.makeAllLazy(object), natives.isLazy(object, 'b'))"));
     CHECK(holds("(() => { try { return natives.isCaught(); } catch {} })() === false"));
+    observed->imports(ctx, "node:fs");
+    CHECK(holds("!natives.isCaught()"));
+    observed->imports(ctx, "/a/plugin.js");
+    CHECK(holds("natives.isCaught()"));
+    js("globalThis.cycle = { again: 1 }; natives.makeLazy(cycle, 'again');");
+    CHECK(holds("cycle.again === 'again3' && natives.isLazy(cycle, 'again') && cycle.again === 'again4'"));
+    CHECK(holds("Object.keys(cycle).join() === 'again' && (cycle.again = 5, cycle.again === 5) && !natives.isLazy(cycle, 'again')"));
     collect();
 }
 

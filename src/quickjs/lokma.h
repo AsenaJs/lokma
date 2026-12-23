@@ -346,7 +346,7 @@ void *lk_runtime_state(JSRuntime *rt, LkUnit unit, const LkStateOps *ops);
 /// What is told about the modules of a context whose `require`s can wait. See `glue/lint_plugins.c`.
 typedef struct LkModuleObserver {
     bool (*loaded)(JSContext *ctx, JSValueConst file, JSValueConst module);
-    void (*imports)(JSContext *ctx);
+    void (*imports)(JSContext *ctx, const char *referrer);
     bool (*is_deferred)(JSContext *ctx, JSValueConst object, JSAtom name);
     JSValue (*exported)(JSContext *ctx, JSValueConst object, JSAtom name);
 } LkModuleObserver;
