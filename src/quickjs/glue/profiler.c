@@ -341,11 +341,13 @@ typedef struct ProfilerSample {
     uint32_t depth;
 } ProfilerSample;
 
-/// Innermost frame first. `line` and `column` count from 1 in the code that runs, and are 0 for native code.
+/// Innermost frame first. `line` and `column` count from 1 in the code that runs, and are 0 for native code. quickjs-ng
+/// keeps the place in a frame only when it calls: until then they are those of the function, and `is_at_a_call` is false.
 typedef struct ProfilerFrame {
     uint32_t function;
     int32_t line;
     int32_t column;
+    bool is_at_a_call;
 } ProfilerFrame;
 
 typedef struct ProfilerFunction {
@@ -932,7 +934,8 @@ static int profiler_compare_ids(const void *a, const void *b)
 }
 
 /// The `Inspector` snapshot of JavaScriptCore: `nodes` has <id, size, class, flags>, `edges` <from, to, type, data>. The
-/// root has number 0 and holds the GC roots itself.
+/// root has number 0 and holds the GC roots itself. The prototype is no property edge: tools put the names of those into
+/// plain objects.
 static void profiler_write_inspector(const ProfilerGraph *graph, DynBuf *out)
 {
     ProfilerOrder *order = profiler_allocate(graph->count, sizeof(*order));
@@ -966,7 +969,8 @@ static void profiler_write_inspector(const ProfilerGraph *graph, DynBuf *out)
         const ProfilerNode *node = &graph->nodes[index];
         for (size_t j = 0; j < node->edge_count; j++) {
             const ProfilerEdge *edge = &graph->edges[starts[index] + j];
-            int type = edge->type == PROFILER_EDGE_PROPERTY ? 1 : edge->type == PROFILER_EDGE_ELEMENT ? 2 : edge->type == PROFILER_EDGE_CONTEXT ? 3 : 0;
+            bool is_property = edge->type == PROFILER_EDGE_PROPERTY && strcmp(graph->strings.items[edge->name_or_index], "__proto__");
+            int type = is_property ? 1 : edge->type == PROFILER_EDGE_ELEMENT ? 2 : edge->type == PROFILER_EDGE_CONTEXT ? 3 : 0;
             uint32_t data = type == 0 ? 0 : type == 2 ? edge->name_or_index : profiler_intern(&names, graph->strings.items[edge->name_or_index]);
             if (order[i].index == 0)
                 type = 0, data = 0;
@@ -1591,6 +1595,7 @@ static size_t profiler_capture(JSContext *ctx, ProfilerState *state, ProfilerFra
                 int column;
                 sampled.line = find_line_num(ctx, code, frame->cur_pc - code->byte_code_buf - 1, &column);
                 sampled.column = column;
+                sampled.is_at_a_call = true;
             }
         }
         frames[depth++] = sampled;
@@ -1876,7 +1881,7 @@ static void profiler_write_cpuprofile(ProfilerReport *report, const ProfilerLog 
             continue;
         const ProfilerFrame *top = &log->frames[sample->first];
         const ProfilerFunction *function = &state->functions[top->function];
-        if (function->is_native || top->line <= 0)
+        if (function->is_native || !top->is_at_a_call || top->line <= 0)
             continue;
         ProfilerPlace at = profiler_place(report, top->function, top->line, top->column);
         ProfilerPlace defined = profiler_place(report, top->function, function->line, function->column);

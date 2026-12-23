@@ -209,7 +209,7 @@ static void inspector_form(void)
     CHECK(holds("['Map', 'Set', 'Array', 'Object', 'Function', 'string'].every(name => jsc.nodeClassNames.includes(name))"));
     CHECK(holds("(() => { const ids = new Set(jsc.nodes.filter((v, i) => i % 4 === 0));"
                 " return jsc.edges.every((v, i) => i % 4 > 1 || ids.has(v)); })()"));
-    CHECK(holds("jsc.edgeNames.includes('inner') && jsc.edges.some((v, i) => i % 4 === 2 && v === 2)"));
+    CHECK(holds("jsc.edgeNames.includes('inner') && !jsc.edgeNames.includes('__proto__') && jsc.edges.some((v, i) => i % 4 === 2 && v === 2)"));
     LkValue object = JSC__JSGlobalObject__generateHeapSnapshot(ctx);
     CHECK(object != LK_EMPTY);
     give("console", object);
@@ -253,7 +253,7 @@ static LkValue profile_json(const char *source, const char *file, BunString *mar
 static const char *const busy =
     "function hot(n) {\n"
     "  let x = 0;\n"
-    "  for (let i = 0; i < n; i++) x += i % 7;\n"
+    "  for (let i = 0; i < n; i++) x += i % 7 + Math.abs(0);\n"
     "  return x;\n"
     "}\n"
     "const end = Date.now() + 60;\n"
@@ -279,7 +279,7 @@ static void cpu_profile(void)
     CHECK(holds("of('hot')[0].callFrame.url === 'file:///original%20dir/source.ts' && of('hot')[0].callFrame.lineNumber === 100"));
     CHECK(holds("of('spin')[0].callFrame.url === '' && of('spin')[0].callFrame.lineNumber === -1 && of('spin')[0].callFrame.scriptId === '0'"));
     CHECK(holds("of('(module)')[0].children.includes(of('hot')[0].id)"));
-    CHECK(holds("of('hot')[0].positionTicks.every(t => t.line > 100 && t.line <= 105 && t.ticks > 0)"));
+    CHECK(holds("of('hot')[0].positionTicks.length > 0 && of('hot')[0].positionTicks.every(t => t.line > 100 && t.line <= 105 && t.ticks > 0)"));
     CHECK(holds("md.startsWith('# CPU Profile\\n\\n| Duration | Samples | Interval | Functions |') && md.includes('| 500us |')"));
     CHECK(holds("['**Top 10:** `', '## Hot Functions (Self Time)', '## Call Tree (Total Time)', '## Function Details', '**Called by:**', '**Calls:**', '## Files'].every(h => md.includes(h))"));
     CHECK(holds("md.includes('`/original dir/source.ts:10') && md.includes('`[native code]`') && md.includes('### `hot`')"));
