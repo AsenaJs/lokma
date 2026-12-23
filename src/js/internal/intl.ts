@@ -601,6 +601,7 @@ function defineIntl(intl, displayName) {
   class Segments {
     #text;
     #granularity;
+    #boundary = 0;
 
     static {
       makeSegments = (text, granularity) => {
@@ -617,10 +618,13 @@ function defineIntl(intl, displayName) {
       const wanted = Math.trunc(+index) || 0;
       if (wanted < 0 || wanted >= text.length) return undefined;
       const next = segmentEnds[granularity];
-      let start = 0;
+      let start = this.#boundary <= wanted ? this.#boundary : 0;
       for (;;) {
         const end = next(text, start);
-        if (wanted < end) return segmentData(text, start, end, granularity);
+        if (wanted < end) {
+          this.#boundary = start;
+          return segmentData(text, start, end, granularity);
+        }
         start = end;
       }
     }
