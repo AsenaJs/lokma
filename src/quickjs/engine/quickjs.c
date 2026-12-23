@@ -49609,18 +49609,6 @@ exception:
     return 0;
 }
 
-/// True if writing `val` to the element `idx` of `obj` could not be observed. The comparator may have changed the object
-/// since `val` was read from it.
-static bool js_array_has_at(JSContext *ctx, JSValueConst obj, int64_t idx,
-                            JSValueConst val)
-{
-    JSObject *p = JS_VALUE_GET_OBJ(obj);
-
-    return p->class_id == JS_CLASS_ARRAY && p->fast_array &&
-        idx < p->u.array.count &&
-        js_same_value(ctx, p->u.array.u.values[idx], val);
-}
-
 static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
                              int argc, JSValueConst *argv)
 {
@@ -49675,13 +49663,9 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
     while (n < pos) {
         if (array[n].str)
             JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, array[n].str));
-        if (js_array_has_at(ctx, obj, n, array[n].val)) {
-            JS_FreeValue(ctx, array[n].val);
-        } else {
-            if (JS_SetPropertyInt64(ctx, obj, n, array[n].val) < 0) {
-                n++;
-                goto exception;
-            }
+        if (JS_SetPropertyInt64(ctx, obj, n, array[n].val) < 0) {
+            n++;
+            goto exception;
         }
         n++;
     }

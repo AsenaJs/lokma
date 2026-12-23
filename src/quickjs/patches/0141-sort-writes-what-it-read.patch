@@ -1,25 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -49609,6 +49609,18 @@
-     return 0;
- }
- 
-+/// True if writing `val` to the element `idx` of `obj` could not be observed. The comparator may have changed the object
-+/// since `val` was read from it.
-+static bool js_array_has_at(JSContext *ctx, JSValueConst obj, int64_t idx,
-+                            JSValueConst val)
-+{
-+    JSObject *p = JS_VALUE_GET_OBJ(obj);
-+
-+    return p->class_id == JS_CLASS_ARRAY && p->fast_array &&
-+        idx < p->u.array.count &&
-+        js_same_value(ctx, p->u.array.u.values[idx], val);
-+}
-+
- static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
-                              int argc, JSValueConst *argv)
- {
-@@ -49627,6 +49639,8 @@
+@@ -49627,6 +49627,8 @@
      obj = JS_ToObject(ctx, this_val);
      if (js_get_length64(ctx, &len, obj))
          goto exception;
@@ -28,16 +9,24 @@
  
      /* XXX: should special case fast arrays */
      for (i = 0; i < len; i++) {
-@@ -49661,7 +49675,7 @@
+@@ -49661,13 +49663,9 @@
      while (n < pos) {
          if (array[n].str)
              JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, array[n].str));
 -        if (array[n].pos == n) {
-+        if (js_array_has_at(ctx, obj, n, array[n].val)) {
-             JS_FreeValue(ctx, array[n].val);
-         } else {
-             if (JS_SetPropertyInt64(ctx, obj, n, array[n].val) < 0) {
-@@ -66874,7 +66888,7 @@
+-            JS_FreeValue(ctx, array[n].val);
+-        } else {
+-            if (JS_SetPropertyInt64(ctx, obj, n, array[n].val) < 0) {
+-                n++;
+-                goto exception;
+-            }
++        if (JS_SetPropertyInt64(ctx, obj, n, array[n].val) < 0) {
++            n++;
++            goto exception;
+         }
+         n++;
+     }
+@@ -66874,7 +66872,7 @@
  struct TA_sort_context {
      JSContext *ctx;
      int exception;
@@ -46,7 +35,7 @@
      JSValueConst cmp;
      JSValue (*getfun)(JSContext *ctx, const void *a);
      int elt_size;
-@@ -66886,22 +66900,15 @@
+@@ -66886,22 +66884,15 @@
      uint32_t a_idx, b_idx;
      JSValue argv[2];
      JSValue res;
@@ -71,7 +60,7 @@
                                b_idx * (size_t)(psc->elt_size));
          res = JS_Call(ctx, psc->cmp, JS_UNDEFINED, 2, vc(argv));
          if (JS_IsException(res)) {
-@@ -66950,7 +66957,6 @@
+@@ -66950,7 +66941,6 @@
  
      tsc.ctx = ctx;
      tsc.exception = 0;
@@ -79,7 +68,7 @@
      tsc.cmp = argv[0];
  
      if (!JS_IsUndefined(tsc.cmp) && js_check_callback(ctx, tsc.cmp, "TypedArray.prototype", "requires the comparator argument to be a function or undefined"))
-@@ -67011,7 +67017,7 @@
+@@ -67011,7 +67001,7 @@
          if (!JS_IsUndefined(tsc.cmp)) {
              uint32_t *array_idx;
              void *array_tmp;
@@ -88,7 +77,7 @@
  
              /* XXX: a stable sort would use less memory */
              array_idx = js_calloc(ctx, len, sizeof(array_idx[0]));
-@@ -67020,57 +67026,45 @@
+@@ -67020,57 +67010,45 @@
              for(i = 0; i < len; i++)
                  array_idx[i] = i;
              tsc.elt_size = elt_size;
