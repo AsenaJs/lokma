@@ -34,6 +34,11 @@ Bun statically links these libraries:
 | [`rcedit`](https://github.com/electron/rcedit) (not linked: some Windows code in `src/sys` is derived from it) | MIT |
 | [`zstd`](https://github.com/facebook/zstd) (not linked: `src/zstd` is derived from parts of it) | dual-licensed under the BSD License or GPLv2 license |
 | [`simdutf`](https://github.com/simdutf/simdutf) | Apache 2.0 |
+| [`temporal_rs`](https://github.com/boa-dev/temporal) (the crates `temporal_rs`, `temporal`, `temporal_utils` and `timezone_provider`, `Temporal`) | dual-licensed under the MIT License or Apache 2.0 |
+| [`ICU4X`](https://github.com/unicode-org/icu4x) (the calendars of `Temporal`: `icu_calendar`, `icu_locale_core`, `icu_locale_fallback`, `icu_provider` with their data, `ixdtf`, `tinystr`, `litemap`, `potential_utf`, `writeable`, `yoke`, `zerofrom`, `zerotrie`, `zerovec`) | [Unicode-3.0](https://github.com/unicode-org/icu4x/blob/main/LICENSE) |
+| [`calendrical_calculations`](https://github.com/unicode-org/icu4x) | Apache 2.0 |
+| [`libm`](https://github.com/rust-lang/compiler-builtins/tree/master/libm), [`core_maths`](https://github.com/robertbastian/core_maths) | MIT |
+| [`num-traits`](https://github.com/rust-num/num-traits), [`stable_deref_trait`](https://github.com/storyyeller/stable_deref_trait) | dual-licensed under the MIT License or Apache 2.0 |
 | [`tinycc`](https://github.com/tinycc/tinycc) | LGPL v2.1 |
 | [`uSockets`](https://github.com/uNetworking/uSockets) | Apache 2.0 |
 | [`zlib-ng`](https://github.com/zlib-ng/zlib-ng) (not linked: `src/zlib` is derived from parts of it) | zlib |
