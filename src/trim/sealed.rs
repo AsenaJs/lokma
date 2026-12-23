@@ -41,16 +41,32 @@ pub const CUTTABLE: &[Feature] = &[
     Feature::Ansi,
     Feature::EscapeHtml,
     Feature::Temporal,
+    Feature::ZstdCompressor,
+    Feature::BrotliEncoder,
+    Feature::Http3,
+    Feature::FetchHttp3,
 ];
 
+const COMPRESSION: &[Feature] = &[Feature::ZstdCompressor, Feature::BrotliEncoder];
+const FETCH: &[Feature] = &[
+    Feature::ZstdCompressor,
+    Feature::BrotliEncoder,
+    Feature::FetchHttp3,
+];
+const SERVE: &[Feature] = &[Feature::ZstdCompressor, Feature::Http3];
 const BUNDLER: &[Feature] = &[
     Feature::Bundler,
     Feature::CssParser,
     Feature::ReactCompiler,
     Feature::Temporal,
+    Feature::ZstdCompressor,
 ];
 const DEFLATE: &[Feature] = &[Feature::BunDeflate, Feature::CompressionFunctions];
-const ZSTD: &[Feature] = &[Feature::BunZstdCompress, Feature::CompressionFunctions];
+const ZSTD: &[Feature] = &[
+    Feature::BunZstdCompress,
+    Feature::CompressionFunctions,
+    Feature::ZstdCompressor,
+];
 const SQL: &[Feature] = &[Feature::Sql, Feature::Sqlite];
 const NET: &[Feature] = &[Feature::Sockets, Feature::Dns];
 const HTTP: &[Feature] = &[Feature::Sockets, Feature::Dns, Feature::WebSocket];
@@ -61,13 +77,17 @@ const GLOBALS: &[(&str, &[Feature])] = &[
     ("WebSocket", &[Feature::WebSocket]),
     ("HTMLRewriter", &[Feature::HtmlRewriter]),
     ("Temporal", &[Feature::Temporal]),
+    ("fetch", FETCH),
+    ("CompressionStream", COMPRESSION),
+    ("DecompressionStream", COMPRESSION),
 ];
 
 /// The properties of `Bun` that lead to a feature of [`CUTTABLE`].
 const BUN_WITH_FEATURES: &[(&str, &[Feature])] = &[
     ("$", &[Feature::Shell]),
-    ("Archive", &[Feature::Archive]),
+    ("Archive", &[Feature::Archive, Feature::ZstdCompressor]),
     ("FFI", &[Feature::Ffi]),
+    ("FetchSession", FETCH),
     ("Glob", &[Feature::Glob]),
     ("Image", &[Feature::Image]),
     ("JSON5", &[Feature::Json5]),
@@ -87,6 +107,7 @@ const BUN_WITH_FEATURES: &[(&str, &[Feature])] = &[
     ("diff", &[Feature::Diff]),
     ("dns", &[Feature::Dns]),
     ("escapeHTML", &[Feature::EscapeHtml]),
+    ("fetch", FETCH),
     ("gunzipSync", &[Feature::CompressionFunctions]),
     ("gzipSync", DEFLATE),
     ("inflateSync", &[Feature::CompressionFunctions]),
@@ -96,6 +117,7 @@ const BUN_WITH_FEATURES: &[(&str, &[Feature])] = &[
     ("plugin", BUNDLER),
     ("postgres", SQL),
     ("redis", &[Feature::Valkey]),
+    ("serve", SERVE),
     ("sliceAnsi", &[Feature::Ansi]),
     ("sql", SQL),
     ("stripANSI", &[Feature::Ansi]),
@@ -108,13 +130,13 @@ const BUN_WITH_FEATURES: &[(&str, &[Feature])] = &[
 ];
 
 /// The other properties of `Bun`. A name in neither list keeps what any property of `Bun` can lead to.
-const BUN_WITHOUT_FEATURES: &str = "ArrayBufferSink CSRF Cookie CookieMap CryptoHasher FetchSession FileSystemRouter \
+const BUN_WITHOUT_FEATURES: &str = "ArrayBufferSink CSRF Cookie CookieMap CryptoHasher FileSystemRouter \
 JSONL MD4 MD5 ModuleGraph S3Client SHA1 SHA224 SHA256 SHA384 SHA512 SHA512_256 Terminal Transpiler \
-allocUnsafe argv concatArrayBuffers cwd deepEquals deepMatch embeddedFiles enableANSIColors env fetch file \
+allocUnsafe argv concatArrayBuffers cwd deepEquals deepMatch embeddedFiles enableANSIColors env file \
 fileURLToPath gc generateHeapSnapshot hash indexOfLine inspect isMainThread isStandaloneExecutable main mmap \
 nanoseconds openInEditor origin password pathToFileURL peek randomUUIDv5 randomUUIDv7 readableStreamToArray \
 readableStreamToArrayBuffer readableStreamToBlob readableStreamToBytes readableStreamToFormData readableStreamToJSON \
-readableStreamToText registerMacro resolve resolveSync revision s3 secrets semver serve sha shrink sleep sleepSync \
+readableStreamToText registerMacro resolve resolveSync revision s3 secrets semver sha shrink sleep sleepSync \
 spawn spawnSync stderr stdin stdout stringWidth unsafe version version_with_sha which write";
 
 /// Built-in modules by their name without `node:`.
@@ -156,14 +178,47 @@ const MODULES: &[(&str, &[Feature])] = &[
     ("ws", HTTP),
 ];
 
+/// The built-in modules that lead to a compressor or to HTTP/3, beside what [`MODULES`] says of them.
+const COMPRESSING_MODULES: &[(&str, &[Feature])] = &[
+    ("_http_agent", FETCH),
+    ("_http_client", FETCH),
+    ("_http_server", SERVE),
+    ("_tls_common", COMPRESSION),
+    ("_tls_wrap", COMPRESSION),
+    ("child_process", COMPRESSION),
+    ("cluster", COMPRESSION),
+    ("http", FETCH),
+    ("http", SERVE),
+    ("http2", FETCH),
+    ("http2", SERVE),
+    ("https", FETCH),
+    ("https", SERVE),
+    ("inspector", COMPRESSION),
+    ("inspector/promises", COMPRESSION),
+    ("isomorphic-fetch", FETCH),
+    ("net", COMPRESSION),
+    ("node-fetch", FETCH),
+    ("quic", COMPRESSION),
+    ("stream/web", COMPRESSION),
+    ("tls", COMPRESSION),
+    ("trace_events", COMPRESSION),
+    ("undici", FETCH),
+    ("v8", COMPRESSION),
+    ("worker_threads", COMPRESSION),
+    ("ws", SERVE),
+    ("ws", COMPRESSION),
+    ("zlib", COMPRESSION),
+    ("zlib/iter", COMPRESSION),
+];
+
 /// The built-in modules that lead to nothing of [`CUTTABLE`]. A module in neither list, such as `node:vm`,
 /// `node:module` or `node:repl`, which load by name or run text, keeps what any module and any property of `Bun` can
 /// lead to.
-const MODULES_WITHOUT_FEATURES: &str = "_http_common _http_incoming _http_outgoing _stream_duplex _stream_passthrough \
-_stream_readable _stream_transform _stream_wrap _stream_writable assert assert/strict async_hooks buffer \
-console constants crypto domain events isomorphic-fetch node-fetch os perf_hooks process punycode \
-querystring readline readline/promises stream stream/consumers stream/promises stream/web string_decoder sys timers \
-timers/promises trace_events tty url util util/types v8 wasi worker_threads zlib";
+const MODULES_WITHOUT_FEATURES: &str = "_http_common _http_incoming _http_outgoing _stream_duplex \
+_stream_passthrough _stream_readable _stream_transform _stream_wrap _stream_writable assert assert/strict \
+async_hooks buffer console constants crypto domain events os perf_hooks process punycode querystring readline \
+readline/promises stream stream/consumers stream/promises string_decoder sys timers timers/promises tty url util \
+util/types wasi";
 
 /// One thing that a file of the program uses, as the reader of its bytecode reports it.
 #[derive(Clone, Copy, Debug)]
@@ -191,8 +246,14 @@ fn union_of(table: &[(&str, &[Feature])]) -> FeatureSet {
 
 /// What a module that is only known at run time can lead to. It may be `bun`, and `node:vm` runs text that names `Bun`.
 fn any_module() -> FeatureSet {
-    let mut features = union_of(MODULES);
+    let mut features = union_of_modules();
     features.union_with(&union_of(BUN_WITH_FEATURES));
+    features
+}
+
+fn union_of_modules() -> FeatureSet {
+    let mut features = union_of(MODULES);
+    features.union_with(&union_of(COMPRESSING_MODULES));
     features
 }
 
@@ -281,8 +342,14 @@ impl SealedProgram {
 
     fn add_module(&mut self, name: &[u8]) {
         let name = name.strip_prefix(b"node:").unwrap_or(name);
-        if let Some(features) = features_of(MODULES, name) {
-            self.need(features);
+        let mut is_listed = false;
+        for &(known, features) in MODULES.iter().chain(COMPRESSING_MODULES) {
+            if known.as_bytes() == name {
+                self.need(features);
+                is_listed = true;
+            }
+        }
+        if is_listed {
             return;
         }
         let is_file_of_the_program = [&b".js"[..], b".mjs", b".cjs"]
@@ -356,10 +423,35 @@ mod tests {
     fn a_program_that_uses_nothing_reaches_nothing() {
         let program = program(&[
             ProgramUse::Path(b"console.log"),
-            ProgramUse::Path(b"Bun.serve"),
+            ProgramUse::Path(b"Bun.version"),
         ]);
         assert_eq!(program.unreached(), FeatureSet::from_features(CUTTABLE));
         assert!(program.unread().is_empty());
+    }
+
+    #[test]
+    fn a_compressor_stays_with_the_names_that_lead_to_it() {
+        for (used, kept, gone) in [
+            (
+                ProgramUse::Path(b"fetch"),
+                Feature::FetchHttp3,
+                Feature::Http3,
+            ),
+            (
+                ProgramUse::Path(b"Bun.serve"),
+                Feature::Http3,
+                Feature::BrotliEncoder,
+            ),
+            (
+                ProgramUse::Module(b"node:zlib"),
+                Feature::BrotliEncoder,
+                Feature::Http3,
+            ),
+        ] {
+            let unreached = program(&[used]).unreached();
+            assert!(!unreached.contains(kept), "{used:?}");
+            assert!(unreached.contains(gone), "{used:?}");
+        }
     }
 
     #[test]
@@ -395,10 +487,21 @@ mod tests {
             (ProgramUse::Path(b"Bun.gzipSync"), DEFLATE),
             (ProgramUse::Path(b"Bun.zstdCompress"), ZSTD),
             (ProgramUse::Module(b"bun:jsc"), &[Feature::Sockets]),
-            (ProgramUse::Module(b"node:inspector"), &[Feature::Sockets]),
+            (
+                ProgramUse::Module(b"node:inspector"),
+                &[
+                    Feature::Sockets,
+                    Feature::ZstdCompressor,
+                    Feature::BrotliEncoder,
+                ],
+            ),
             (
                 ProgramUse::Module(b"inspector/promises"),
-                &[Feature::Sockets],
+                &[
+                    Feature::Sockets,
+                    Feature::ZstdCompressor,
+                    Feature::BrotliEncoder,
+                ],
             ),
         ] {
             let program = program(&[used]);
