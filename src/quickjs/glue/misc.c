@@ -235,6 +235,9 @@ enum {
 /// The web streams are modules of src/js: a stream is what the brand of its module knows.
 static LkValue misc_is_stream(JSContext *ctx, const char *module, const char *brand_name, LkValue value)
 {
+    int32_t id = lk_builtin_module_id(module, strlen(module));
+    if (id >= 0 && !lk_builtin_modules[id].text)
+        return LK_FALSE;
     LkValue brand = lk_streams_export(ctx, module, brand_name);
     if (brand == LK_EMPTY)
         return LK_EMPTY;

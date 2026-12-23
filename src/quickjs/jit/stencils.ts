@@ -307,7 +307,8 @@ function stencilsOf({ object, frame }: Compiled, name: string, { processor }: Ta
   const expressions = layoutExpressions();
   if (layout.length !== 4 * expressions.length) throw new Error("t2_layout.h was not read right");
   const { code, holes, addresses, constants } = stencils;
-  return `/// Written by stencils.ts. The machine code of the operations in t2_ops.h for ${name}, with the places that are filled in.
+  const heading = `/// Written by stencils.ts. The machine code of the operations in t2_ops.h for ${name}, with the places that are filled in.`;
+  return `${heading}
 #if __clang_major__ != ${COMPILER} || defined(__apple_build_version__)
 #error "the code of clang ${COMPILER} is called by a compiler that may pass arguments in other registers"
 #endif
