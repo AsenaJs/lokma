@@ -1281,6 +1281,24 @@ static void memory_is_collected(void)
     CHECK(holds("weak.deref() === undefined"));
 }
 
+static void a_request_for_a_small_collection_gets_one(void)
+{
+    JSC__VM__runGC(rt, true);
+    make_cycle();
+    JSC__VM__collectAsync(rt, false);
+    CHECK(holds("weak.deref() === undefined"));
+#ifndef FORCE_GC_AT_MALLOC
+    CHECK(vm_runtime(rt)->small_collections == 1);
+    size_t threshold = JS_GetGCThreshold(rt);
+    for (int i = 1; i < VM_SMALL_COLLECTIONS; i++)
+        JSC__VM__collectAsync(rt, false);
+    CHECK(vm_runtime(rt)->small_collections == VM_SMALL_COLLECTIONS && JS_GetGCThreshold(rt) == threshold);
+    JSC__VM__reportExtraMemory(rt, VM_CYCLE_MINIMUM * 2);
+    CHECK(vm_runtime(rt)->small_collections == 0);
+#endif
+    vm_runtime(rt)->patience = 0;
+}
+
 static void native_memory_counts(void)
 {
     JSC__VM__runGC(rt, true);
@@ -1623,6 +1641,7 @@ static const LkTest tests[] = {
     { "the engine knows whether script runs", the_engine_knows_whether_script_runs },
     { "a target stays until the turn ends", a_target_stays_until_the_turn_ends },
     { "memory is collected", memory_is_collected },
+    { "a request for a small collection gets one", a_request_for_a_small_collection_gets_one },
     { "native memory counts", native_memory_counts },
     { "the pool gives its memory back", the_pool_gives_its_memory_back },
     { "a dead object is not live", a_dead_object_is_not_live },

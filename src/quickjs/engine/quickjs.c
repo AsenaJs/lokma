@@ -290,7 +290,9 @@ typedef struct JSMallocBlockHeader {
         uint16_t free_next;   /* next free block index while on a free list */
     } u;
     uint8_t  block_size_idx;
-    uint8_t  gc_obj_type : 7; /* JSGCObjectTypeEnum for GC objects */
+    uint8_t  gc_obj_type : 4; /* JSGCObjectTypeEnum for GC objects */
+    uint8_t  gc_age : 2;
+    uint8_t  gc_in_set : 1;
     uint8_t  mark : 1;        /* used by the cycle collector */
     int      ref_count;
     _Alignas(JS_ARENA_ALIGN) uint8_t user_data[];
@@ -306,7 +308,16 @@ typedef struct JSArena {
     _Alignas(JS_ARENA_ALIGN) uint8_t blocks[];
 } JSArena;
 
+/// Blocks that were freed a moment ago, the last one first. To their arena they are still in use.
+typedef struct JSBlockCache {
+    void *head;
+    uint32_t count;
+} JSBlockCache;
+
+#define JS_BLOCK_CACHE_MAX 64
+
 typedef struct JSArenaState {
+    JSBlockCache cache[JS_ARENA_BLOCK_SIZE_COUNT];
     struct list_head arena_list[JS_ARENA_BLOCK_SIZE_COUNT];
     struct list_head free_arena_list[JS_ARENA_BLOCK_SIZE_COUNT];
     _Alignas(JS_ARENA_ALIGN) uint8_t zero_size_block[sizeof(JSMallocBlockHeader)];
@@ -332,6 +343,14 @@ typedef struct JSClass {
     /* pointers for exotic behavior, can be NULL if none are present */
     const JSClassExoticMethods *exotic;
 } JSClass;
+
+#define JS_KEPT_SHAPES 1024
+/// A shape with more properties than this is changed in place while only one object has it, as a dictionary grows.
+#define JS_KEPT_SHAPE_PROPERTIES 48
+/// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
+#ifndef JS_KEEPS_SHAPES
+#define JS_KEEPS_SHAPES false
+#endif
 
 struct JSRuntime {
     JSMallocFunctions mf;
@@ -364,6 +383,11 @@ struct JSRuntime {
     struct list_head tmp_obj_list; /* used during GC */
     JSGCPhaseEnum gc_phase : 8;
     size_t malloc_gc_threshold;
+    /// The size of the heap at which the young objects are looked at, SIZE_MAX before the first full collection.
+    size_t young_threshold;
+    /// What only young garbage held, during a small collection: older objects, which it does not free by itself.
+    struct list_head left_by_young;
+    bool collects_young;
 #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
     struct list_head string_list; /* list of JSString.link */
 #endif
@@ -451,6 +475,10 @@ struct JSRuntime {
     int shape_hash_size;
     int shape_hash_count; /* number of hashed shapes */
     JSShape **shape_hash;
+    JSShape *kept_shapes[JS_KEPT_SHAPES];
+    uint32_t kept_shape_index;
+    uint32_t seen_shapes[JS_KEPT_SHAPES];
+    bool keeps_shapes;
     void *user_opaque;
     void *libc_opaque;
     JSRuntimeFinalizerState *finalizers;
@@ -519,6 +547,13 @@ static inline JSMallocBlockHeader *js_rc(const void *p) {
 #define JS_REF_COUNT(p) (js_rc(p)->ref_count)
 #define JS_GC_TYPE(p)   (js_rc(p)->gc_obj_type)
 #define JS_GC_MARK(p)   (js_rc(p)->mark)
+#define JS_GC_AGE(p)    (js_rc(p)->gc_age)
+#define JS_GC_IN_SET(p) (js_rc(p)->gc_in_set)
+#define JS_GC_OLD       2
+/// The heap grows by this much from one small collection to the next. A test build sets it to a few kilobytes.
+#ifndef JS_YOUNG_STEP
+#define JS_YOUNG_STEP   ((size_t)1 << 20)
+#endif
 
 // With QJS_ENABLE_REF_COUNT_SATURATION, counts that reach INT_MAX stay there.
 #ifdef QJS_ENABLE_REF_COUNT_SATURATION
@@ -1180,6 +1215,8 @@ struct JSShape {
     int deleted_prop_count;
     JSShape *shape_hash_next; /* in JSRuntime.shape_hash[h] list */
     JSObject *proto;
+    JSShape *next_shape;
+    JSShape *prev_shape;
     uint32_t hash_table[]; /* prop_hash_mask + 1 elements, then prop[prop_size] */
 };
 
@@ -1777,6 +1814,8 @@ JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
     return js_dup(v);
 }
 
+static no_inline void js_collect_young(JSRuntime *rt);
+
 static void js_trigger_gc(JSRuntime *rt, size_t size)
 {
     bool force_gc;
@@ -1799,6 +1838,8 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
             (rt->malloc_state.malloc_size >> 1);
         if (unlikely(rt->collection_hook))
             rt->collection_hook(rt, true);
+    } else if (unlikely(rt->malloc_state.malloc_size + size > rt->young_threshold) && rt->malloc_gc_threshold != SIZE_MAX) {
+        js_collect_young(rt);
     }
 }
 
@@ -2043,6 +2084,8 @@ static void *js_arena_realloc(JSRuntime *rt, void *ptr, size_t size)
             /* carry the merged GC/refcount fields to the relocated block */
             JSMallocBlockHeader *nb = container_of(new_ptr, JSMallocBlockHeader, user_data);
             nb->gc_obj_type = b->gc_obj_type;
+            nb->gc_age = b->gc_age;
+            nb->gc_in_set = b->gc_in_set;
             nb->mark = b->mark;
             nb->ref_count = b->ref_count;
         }
@@ -2076,6 +2119,8 @@ static void js_arena_free_all(JSRuntime *rt)
     JSArenaState *s = &rt->arena_state;
     struct list_head *el, *el1;
     int i;
+
+    memset(s->cache, 0, sizeof(s->cache));
     for (i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
         list_for_each_safe(el, el1, &s->arena_list[i]) {
             JSArena *ar = list_entry(el, JSArena, link);
@@ -2112,7 +2157,16 @@ void *js_calloc_rt(JSRuntime *rt, size_t count, size_t size)
     return ptr;
 }
 
-void *js_malloc_rt(JSRuntime *rt, size_t size)
+#define I4(i) i, i, i, i
+/// The index in arena_block_sizes for a size with its header, in steps of 8 bytes.
+static const uint8_t arena_size_indexes[JS_ARENA_MAX_SMALL_SIZE / 8 + 1] = {
+    0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+    15, 15, 16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 22, 22,
+    I4(23), I4(24), I4(25), I4(26), I4(27), I4(28), I4(29), I4(30),
+};
+#undef I4
+
+static no_inline void *js_malloc_slow(JSRuntime *rt, size_t size)
 {
     void *ptr;
     JSMallocState *s;
@@ -2135,14 +2189,28 @@ void *js_malloc_rt(JSRuntime *rt, size_t size)
     return ptr;
 }
 
-void js_free_rt(JSRuntime *rt, void *ptr)
+void *js_malloc_rt(JSRuntime *rt, size_t size)
+{
+    size_t steps = (size + sizeof(JSMallocBlockHeader) + 7) / 8;
+
+    if (likely(steps < countof(arena_size_indexes)) && !JS_ARENA_LARGE_BLOCKS_ONLY) {
+        int index = arena_size_indexes[steps];
+        JSBlockCache *cache = &rt->arena_state.cache[index];
+        void *ptr = cache->head;
+        if (likely(ptr != NULL) && likely(size != 0)) {
+            cache->head = *(void **)ptr;
+            cache->count--;
+            rt->malloc_state.malloc_count++;
+            rt->malloc_state.malloc_size += arena_block_sizes[index] - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
+            return ptr;
+        }
+    }
+    return js_malloc_slow(rt, size);
+}
+
+static no_inline void js_free_slow(JSRuntime *rt, void *ptr)
 {
     JSMallocState *s;
-
-    if (!ptr)
-        return;
-    if (unlikely(rt->free_hook))
-        rt->free_hook(rt, ptr);
 
     s = &rt->malloc_state;
     size_t free_size = js_arena_usable_size(rt, ptr) + MALLOC_OVERHEAD;
@@ -2153,6 +2221,46 @@ void js_free_rt(JSRuntime *rt, void *ptr)
     s->malloc_count--;
     s->malloc_size -= free_size;
     js_arena_free(rt, ptr);
+}
+
+void js_free_rt(JSRuntime *rt, void *ptr)
+{
+    JSMallocBlockHeader *b;
+
+    if (!ptr)
+        return;
+    if (unlikely(rt->free_hook))
+        rt->free_hook(rt, ptr);
+    b = container_of(ptr, JSMallocBlockHeader, user_data);
+    if (likely(b->u.block_idx != JS_ARENA_FREE_NIL)) {
+        int index = b->block_size_idx;
+        JSBlockCache *cache = &rt->arena_state.cache[index];
+        if (likely(cache->count < JS_BLOCK_CACHE_MAX)) {
+            *(void **)ptr = cache->head;
+            cache->head = ptr;
+            cache->count++;
+            rt->malloc_state.malloc_count--;
+            rt->malloc_state.malloc_size -= arena_block_sizes[index] - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
+            return;
+        }
+    }
+    js_free_slow(rt, ptr);
+}
+
+/// Gives the blocks of the caches back to their arenas, so that empty arenas are freed.
+static void js_flush_block_caches(JSRuntime *rt)
+{
+    for (int i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
+        JSBlockCache *cache = &rt->arena_state.cache[i];
+        void *ptr = cache->head;
+        cache->head = NULL;
+        cache->count = 0;
+        while (ptr) {
+            void *next = *(void **)ptr;
+            js_arena_free(rt, ptr);
+            ptr = next;
+        }
+    }
 }
 
 void *js_realloc_rt(JSRuntime *rt, void *ptr, size_t size)
@@ -2478,11 +2586,14 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
     rt->malloc_state = ms;
     js_arena_init(rt);
     rt->malloc_gc_threshold = 256 * 1024;
+    rt->young_threshold = SIZE_MAX;
 
     init_list_head(&rt->context_list);
     init_list_head(&rt->gc_obj_list);
     init_list_head(&rt->gc_zero_ref_count_list);
+    init_list_head(&rt->left_by_young);
     rt->gc_phase = JS_GC_PHASE_NONE;
+    rt->keeps_shapes = JS_KEEPS_SHAPES;
 
 #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
     init_list_head(&rt->string_list);
@@ -2727,6 +2838,8 @@ size_t JS_GetGCThreshold(JSRuntime *rt) {
 void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold)
 {
     rt->malloc_gc_threshold = gc_threshold;
+    if (gc_threshold == SIZE_MAX)
+        rt->young_threshold = SIZE_MAX;
 }
 
 #define malloc(s) malloc_is_forbidden(s)
@@ -6172,6 +6285,62 @@ static void js_shape_hash_unlink(JSRuntime *rt, JSShape *sh)
     rt->shape_hash_count--;
 }
 
+/// `next_shape` is the shape that the last added property led to, `prev_shape` the way back. Neither holds a reference:
+/// a shape that is freed, moved or changed leaves both links.
+static void js_shape_leave_links(JSShape *sh)
+{
+    if (sh->next_shape) {
+        sh->next_shape->prev_shape = NULL;
+        sh->next_shape = NULL;
+    }
+    if (sh->prev_shape) {
+        sh->prev_shape->next_shape = NULL;
+        sh->prev_shape = NULL;
+    }
+}
+
+static void js_shape_link(JSShape *sh, JSShape *next)
+{
+    if (sh->next_shape == next)
+        return;
+    if (sh->next_shape)
+        sh->next_shape->prev_shape = NULL;
+    if (next->prev_shape)
+        next->prev_shape->next_shape = NULL;
+    sh->next_shape = next;
+    next->prev_shape = sh;
+}
+
+/// Whether a shape with this hash was made before. One that a program makes only once is not worth keeping.
+static bool js_shape_comes_again(JSRuntime *rt, uint32_t hash)
+{
+    uint32_t *seen = &rt->seen_shapes[hash % JS_KEPT_SHAPES];
+    bool again = *seen == hash;
+
+    *seen = hash;
+    return again && rt->keeps_shapes;
+}
+
+/// Holds a new shape for a while, so that the next object that is built the same way finds it. The collector drops them all.
+static void js_keep_shape(JSRuntime *rt, JSShape *sh)
+{
+    JSShape **slot = &rt->kept_shapes[rt->kept_shape_index++ % JS_KEPT_SHAPES];
+    JSShape *old = *slot;
+
+    JS_REF_COUNT_INC(sh);
+    *slot = sh;
+    js_free_shape_null(rt, old);
+}
+
+static void js_drop_kept_shapes(JSRuntime *rt)
+{
+    for (int i = 0; i < JS_KEPT_SHAPES; i++) {
+        JSShape *sh = rt->kept_shapes[i];
+        rt->kept_shapes[i] = NULL;
+        js_free_shape_null(rt, sh);
+    }
+}
+
 /* create a new empty shape with prototype 'proto'. It is not hashed */
 static inline JSShape *js_new_shape_nohash(JSContext *ctx, JSObject *proto,
                                            int hash_size, int prop_size)
@@ -6200,6 +6369,8 @@ static inline JSShape *js_new_shape_nohash(JSContext *ctx, JSObject *proto,
     sh->deleted_prop_count = 0;
     sh->is_hashed = false;
     sh->prop_hash_seed = rt->prop_hash_seed;
+    sh->next_shape = NULL;
+    sh->prev_shape = NULL;
     return sh;
 }
 
@@ -6287,6 +6458,8 @@ static JSShape *js_clone_shape(JSContext *ctx, JSShape *sh1)
     JS_REF_COUNT(sh) = 1;
     add_gc_object(ctx->rt, &sh->header, JS_GC_OBJ_TYPE_SHAPE);
     sh->is_hashed = false;
+    sh->next_shape = NULL;
+    sh->prev_shape = NULL;
     if (sh->proto) {
         js_dup(JS_MKPTR(JS_TAG_OBJECT, sh->proto));
     }
@@ -6308,6 +6481,7 @@ static void js_free_shape0(JSRuntime *rt, JSShape *sh)
     JSShapeProperty *pr;
 
     assert(JS_REF_COUNT(sh) == 0);
+    js_shape_leave_links(sh);
     if (sh->is_hashed)
         js_shape_hash_unlink(rt, sh);
     if (sh->proto != NULL) {
@@ -6346,6 +6520,7 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
     intptr_t h;
 
     sh = *psh;
+    js_shape_leave_links(sh);
     new_size = max_int(count, sh->prop_size * 3 / 2);
     /* Reallocate prop array first to avoid crash or size inconsistency
        in case of memory allocation failure */
@@ -6369,6 +6544,8 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
         sh = get_shape_from_alloc(sh_alloc, new_hash_size);
         list_del(&old_sh->header.link);
         memcpy(sh, old_sh, sizeof(JSShape));
+        JS_GC_AGE(sh) = 0;
+        JS_GC_IN_SET(sh) = 0;
         list_add_tail(&sh->header.link, &ctx->rt->gc_obj_list);
         // memcpy() doesn't copy the block header
         JS_REF_COUNT(sh) = JS_REF_COUNT(old_sh);
@@ -6395,10 +6572,14 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
                               get_shape_size(new_hash_size, new_size));
         if (unlikely(!sh_alloc)) {
             /* insert again in the GC list */
+            JS_GC_AGE(sh) = 0;
+            JS_GC_IN_SET(sh) = 0;
             list_add_tail(&sh->header.link, &ctx->rt->gc_obj_list);
             return -1;
         }
         sh = get_shape_from_alloc(sh_alloc, new_hash_size);
+        JS_GC_AGE(sh) = 0;
+        JS_GC_IN_SET(sh) = 0;
         list_add_tail(&sh->header.link, &ctx->rt->gc_obj_list);
     }
     *psh = sh;
@@ -6418,6 +6599,7 @@ static int compact_properties(JSContext *ctx, JSObject *p)
 
     sh = p->shape;
     assert(!sh->is_hashed);
+    js_shape_leave_links(sh);
 
     new_size = max_int(JS_PROP_INITIAL_SIZE,
                        sh->prop_count - sh->deleted_prop_count);
@@ -6436,6 +6618,8 @@ static int compact_properties(JSContext *ctx, JSObject *p)
     sh = get_shape_from_alloc(sh_alloc, new_hash_size);
     list_del(&old_sh->header.link);
     memcpy(sh, old_sh, sizeof(JSShape));
+    JS_GC_AGE(sh) = 0;
+    JS_GC_IN_SET(sh) = 0;
     list_add_tail(&sh->header.link, &ctx->rt->gc_obj_list);
     // memcpy() doesn't copy the block header
     JS_REF_COUNT(sh) = JS_REF_COUNT(old_sh);
@@ -6494,6 +6678,7 @@ static int add_shape_property(JSContext *ctx, JSShape **psh,
                            JS_PROP_COUNT_MAX);
         return -1;
     }
+    js_shape_leave_links(sh);
     /* update the shape hash */
     if (sh->is_hashed) {
         js_shape_hash_unlink(rt, sh);
@@ -6760,6 +6945,8 @@ JSValue JS_NewObjectProtoClass(JSContext *ctx, JSValueConst proto_val,
         sh = js_new_shape(ctx, proto);
         if (!sh)
             return JS_EXCEPTION;
+        if (js_shape_comes_again(ctx->rt, sh->hash))
+            js_keep_shape(ctx->rt, sh);
     }
     return JS_NewObjectFromShape(ctx, sh, class_id, NULL);
 }
@@ -7668,12 +7855,19 @@ static void js_free_value_rt(JSRuntime *rt, JSValue v)
     case JS_TAG_FUNCTION_BYTECODE:
         {
             JSGCObjectHeader *p = JS_VALUE_GET_PTR(v);
+            if (unlikely(JS_GC_TYPE(p) == JS_GC_OBJ_TYPE_ASYNC_FUNCTION)) {
+                js_async_function_free0(rt, (JSAsyncFunctionData *)p);
+                break;
+            }
             if (rt->gc_phase != JS_GC_PHASE_REMOVE_CYCLES) {
                 list_del(&p->link);
                 list_add(&p->link, &rt->gc_zero_ref_count_list);
                 if (rt->gc_phase == JS_GC_PHASE_NONE) {
                     free_zero_refcount(rt);
                 }
+            } else if (rt->collects_young && !JS_GC_IN_SET(p)) {
+                list_del(&p->link);
+                list_add(&p->link, &rt->left_by_young);
             }
         }
         break;
@@ -7727,6 +7921,8 @@ static void add_gc_object(JSRuntime *rt, JSGCObjectHeader *h,
                           JSGCObjectTypeEnum type)
 {
     JS_GC_MARK(h) = 0;
+    JS_GC_AGE(h) = 0;
+    JS_GC_IN_SET(h) = 0;
     JS_GC_TYPE(h) = type;
     list_add_tail(&h->link, &rt->gc_obj_list);
 }
@@ -7991,8 +8187,110 @@ static void gc_free_cycles(JSRuntime *rt)
     init_list_head(&rt->gc_zero_ref_count_list);
 }
 
+/// Puts all of `from` behind the last one of `to`.
+static void list_move_all(struct list_head *from, struct list_head *to)
+{
+    if (list_empty(from))
+        return;
+    from->next->prev = to->prev;
+    to->prev->next = from->next;
+    from->prev->next = to;
+    to->prev = from->prev;
+    init_list_head(from);
+}
+
+static void js_plan_young(JSRuntime *rt)
+{
+    rt->young_threshold = rt->malloc_gc_threshold == SIZE_MAX ? SIZE_MAX : rt->malloc_state.malloc_size + JS_YOUNG_STEP;
+}
+
+static void young_decref_child(JSRuntime *rt, JSGCObjectHeader *p)
+{
+    if (JS_GC_IN_SET(p))
+        gc_decref_child(rt, p);
+}
+
+static void young_incref_child(JSRuntime *rt, JSGCObjectHeader *p)
+{
+    if (JS_GC_IN_SET(p))
+        gc_scan_incref_child(rt, p);
+}
+
+static void young_incref_child2(JSRuntime *rt, JSGCObjectHeader *p)
+{
+    if (JS_GC_IN_SET(p))
+        gc_scan_incref_child2(rt, p);
+}
+
+/// Frees the cycles among the objects that were made lately, which are the end of `gc_obj_list`. The passes are those of
+/// JS_RunGC(), but nobody asks older objects what they refer to: such a reference stays in the count, so what it leads to
+/// counts as held from outside. `gc_age` is the number of small collections that an object has survived, up to JS_GC_OLD,
+/// `gc_in_set` marks the objects that the running one looks at. At its end those that have become old stand before the others.
+static no_inline void js_collect_young(JSRuntime *rt)
+{
+    struct list_head *el, *el1, *first, set, younger;
+    JSGCObjectHeader *p;
+
+    init_list_head(&set);
+    init_list_head(&younger);
+    init_list_head(&rt->tmp_obj_list);
+    for (el = rt->gc_obj_list.prev; el != &rt->gc_obj_list; el = el1) {
+        el1 = el->prev;
+        p = list_entry(el, JSGCObjectHeader, link);
+        if (JS_GC_AGE(p) >= JS_GC_OLD)
+            break;
+        JS_GC_IN_SET(p) = 1;
+        list_del(el);
+        list_add(el, &set);
+    }
+
+    list_for_each_safe(el, el1, &set) {
+        p = list_entry(el, JSGCObjectHeader, link);
+        mark_children(rt, p, young_decref_child);
+        JS_GC_MARK(p) = 1;
+        if (JS_REF_COUNT(p) == 0) {
+            list_del(&p->link);
+            list_add_tail(&p->link, &rt->tmp_obj_list);
+        }
+    }
+
+    first = list_empty(&set) ? &rt->gc_obj_list : set.next;
+    list_move_all(&set, &rt->gc_obj_list);
+    for (el = first; el != &rt->gc_obj_list; el = el->next) {
+        p = list_entry(el, JSGCObjectHeader, link);
+        JS_GC_MARK(p) = 0;
+        mark_children(rt, p, young_incref_child);
+    }
+    list_for_each(el, &rt->tmp_obj_list) {
+        p = list_entry(el, JSGCObjectHeader, link);
+        mark_children(rt, p, young_incref_child2);
+    }
+
+    for (el = first; el != &rt->gc_obj_list; el = el1) {
+        el1 = el->next;
+        p = list_entry(el, JSGCObjectHeader, link);
+        JS_GC_IN_SET(p) = 0;
+        if (++JS_GC_AGE(p) < JS_GC_OLD) {
+            list_del(el);
+            list_add_tail(el, &younger);
+        }
+    }
+    list_move_all(&younger, &rt->gc_obj_list);
+
+    rt->collects_young = true;
+    gc_free_cycles(rt);
+    rt->collects_young = false;
+    if (!list_empty(&rt->left_by_young)) {
+        list_move_all(&rt->left_by_young, &rt->gc_zero_ref_count_list);
+        free_zero_refcount(rt);
+    }
+    js_flush_block_caches(rt);
+    js_plan_young(rt);
+}
+
 void JS_RunGC(JSRuntime *rt)
 {
+    js_drop_kept_shapes(rt);
     /* decrement the reference of the children of each object. mark =
        1 after this pass. */
     gc_decref(rt);
@@ -8002,6 +8300,8 @@ void JS_RunGC(JSRuntime *rt)
 
     /* free the GC objects in a cycle */
     gc_free_cycles(rt);
+    js_flush_block_caches(rt);
+    js_plan_young(rt);
 }
 
 /* Return false if not an object or if the object has already been
@@ -8844,37 +9144,36 @@ static bool js_is_async_function_frame(JSStackFrame *sf)
     return JS_GC_OBJ_TYPE_ASYNC_FUNCTION == JS_GC_TYPE(sf->cur_gc_obj);
 }
 
+/// The suspended async function that a promise reaction goes on with. Such a handler is no function: it is the state itself,
+/// under the tag of the other value that no script ever sees.
+static inline JSAsyncFunctionData *js_async_handler(JSValueConst handler)
+{
+    if (JS_VALUE_GET_TAG(handler) != JS_TAG_FUNCTION_BYTECODE || JS_GC_TYPE(JS_VALUE_GET_PTR(handler)) != JS_GC_OBJ_TYPE_ASYNC_FUNCTION)
+        return NULL;
+    return JS_VALUE_GET_PTR(handler);
+}
+
 // find the async function that's awaiting a promise from the
 // async funtion in |sf|, or NULL if there is more than one awaiter
 static JSStackFrame *js_async_caller_frame(JSStackFrame *sf)
 {
-    JSPromiseFunctionData *fd;
     JSPromiseReactionData *rd;
     JSAsyncFunctionData *s;
     struct list_head *head;
     JSPromiseData *pd;
-    JSObject *p;
 
     if (!js_is_async_function_frame(sf))
         return NULL;
     s = container_of(sf->cur_gc_obj, JSAsyncFunctionData, header);
-    fd = JS_GetOpaque(s->resolving_funcs[0], JS_CLASS_PROMISE_RESOLVE_FUNCTION);
-    if (!fd)
-        return NULL;
-    pd = JS_GetOpaque(fd->promise, JS_CLASS_PROMISE);
+    pd = JS_GetOpaque(s->resolving_funcs[0], JS_CLASS_PROMISE);
     if (!pd || pd->promise_state != JS_PROMISE_PENDING)
         return NULL;
     head = &pd->promise_reactions[0];
     if (list_empty(head) || head->next->next != head) // exactly one awaiter
         return NULL;
     rd = list_entry(head->next, JSPromiseReactionData, link);
-    if (JS_VALUE_GET_TAG(rd->handler) != JS_TAG_OBJECT)
-        return NULL;
-    p = JS_VALUE_GET_OBJ(rd->handler);
-    if (p->class_id != JS_CLASS_ASYNC_FUNCTION_RESOLVE)
-        return NULL;
-    s = p->u.async_function_data;
-    if (!s->is_active)
+    s = js_async_handler(rd->handler);
+    if (!s || !s->is_active)
         return NULL;
     return &s->func_state.frame;
 }
@@ -9669,6 +9968,10 @@ static int JS_OrdinaryIsInstanceOf(JSContext *ctx, JSValueConst val,
     p = JS_VALUE_GET_OBJ(obj);
     if (p->class_id == JS_CLASS_BOUND_FUNCTION) {
         JSBoundFunction *s = p->u.bound_function;
+        if (js_check_stack_overflow(ctx->rt, 0)) {
+            JS_ThrowStackOverflow(ctx);
+            return -1;
+        }
         return JS_IsInstanceOf(ctx, val, s->func_obj);
     }
 
@@ -9729,6 +10032,9 @@ done:
     return ret;
 }
 
+static JSValue js_function_hasInstance(JSContext *ctx, JSValueConst this_val,
+                                       int argc, JSValueConst *argv);
+
 /* return true, false or (-1) in case of exception */
 int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
 {
@@ -9743,6 +10049,14 @@ int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
         return -1;
     if (!JS_IsNull(method) && !JS_IsUndefined(method)) {
         JSValue ret;
+        if (JS_VALUE_GET_TAG(method) == JS_TAG_OBJECT) {
+            const JSObject *p = JS_VALUE_GET_OBJ(method);
+            if (p->class_id == JS_CLASS_C_FUNCTION && p->u.cfunc.realm == ctx &&
+                p->u.cfunc.c_function.generic == js_function_hasInstance) {
+                JS_FreeValue(ctx, method);
+                return JS_OrdinaryIsInstanceOf(ctx, val, obj);
+            }
+        }
         if (!JS_IsFunction(ctx, method)) {
             JS_FreeValue(ctx, method);
             js_throw_invalid_right_side(ctx, obj, "instanceof",
@@ -11000,6 +11314,7 @@ JSValue JS_GetPropertyStr(JSContext *ctx, JSValueConst this_obj,
 static JSProperty *add_property(JSContext *ctx,
                                 JSObject *p, JSAtom prop, int prop_flags)
 {
+    JSRuntime *rt = ctx->rt;
     JSShape *sh, *new_sh;
 
     if (unlikely(p->is_prototype)) {
@@ -11013,8 +11328,16 @@ static JSProperty *add_property(JSContext *ctx,
     }
     sh = p->shape;
     if (sh->is_hashed) {
+        JSShapeProperty *last;
         /* try to find an existing shape */
-        new_sh = find_hashed_shape_prop(ctx->rt, sh, prop, prop_flags);
+        new_sh = sh->next_shape;
+        if (likely(new_sh != NULL) && (last = &get_shape_prop(new_sh)[sh->prop_count],
+                                       last->atom == prop && last->flags == prop_flags)) {
+        } else {
+            new_sh = find_hashed_shape_prop(rt, sh, prop, prop_flags);
+            if (new_sh)
+                js_shape_link(sh, new_sh);
+        }
         if (new_sh) {
             /* matching shape found: use it */
             /*  the property array may need to be resized */
@@ -11027,18 +11350,31 @@ static JSProperty *add_property(JSContext *ctx,
                 p->prop = new_prop;
             }
             p->shape = js_dup_shape(new_sh);
-            js_free_shape(ctx->rt, sh);
+            js_free_shape(rt, sh);
             return &p->prop[new_sh->prop_count - 1];
-        } else if (JS_REF_COUNT(sh) != 1) {
-            /* if the shape is shared, clone it */
-            new_sh = js_clone_shape(ctx, sh);
-            if (!new_sh)
-                return NULL;
-            /* hash the cloned shape */
-            new_sh->is_hashed = true;
-            js_shape_hash_link(ctx->rt, new_sh);
-            js_free_shape(ctx->rt, p->shape);
-            p->shape = new_sh;
+        } else {
+            bool keeps = sh->prop_count < JS_KEPT_SHAPE_PROPERTIES && !p->is_prototype &&
+                js_shape_comes_again(rt, shape_hash(rt, sh->hash, prop, prop_flags));
+            if (keeps || JS_REF_COUNT(sh) != 1) {
+                /* if the shape is shared, clone it */
+                new_sh = js_clone_shape(ctx, sh);
+                if (!new_sh)
+                    return NULL;
+                /* hash the cloned shape */
+                new_sh->is_hashed = true;
+                js_shape_hash_link(rt, new_sh);
+                p->shape = new_sh;
+                if (keeps) {
+                    bool failed = add_shape_property(ctx, &p->shape, p, prop, prop_flags) != 0;
+                    if (!failed) {
+                        js_shape_link(sh, p->shape);
+                        js_keep_shape(rt, p->shape);
+                    }
+                    js_free_shape(rt, sh);
+                    return failed ? NULL : &p->prop[p->shape->prop_count - 1];
+                }
+                js_free_shape(rt, sh);
+            }
         }
     }
     assert(JS_REF_COUNT(p->shape) == 1);
@@ -12096,6 +12432,7 @@ static int js_shape_prepare_update(JSContext *ctx, JSObject *p,
             if (pprs)
                 *pprs = &get_shape_prop(sh)[idx];
         } else {
+            js_shape_leave_links(sh);
             js_shape_hash_unlink(ctx->rt, sh);
             sh->is_hashed = false;
         }
@@ -22573,6 +22910,10 @@ static int js_async_function_resolve_create(JSContext *ctx,
     return 0;
 }
 
+static JSValue js_promise_settle(JSContext *ctx, JSValueConst promise, JSValueConst resolution, bool is_reject);
+static JSValue js_promise_new_plain(JSContext *ctx);
+static int js_promise_await(JSContext *ctx, JSAsyncFunctionData *s, JSValue value);
+
 static bool js_async_function_resume(JSContext *ctx, JSAsyncFunctionData *s)
 {
     bool is_success = true;
@@ -22585,8 +22926,7 @@ static bool js_async_function_resume(JSContext *ctx, JSAsyncFunctionData *s)
             is_success = false;
         } else {
             JSValue error = JS_GetException(ctx);
-            ret2 = JS_Call(ctx, s->resolving_funcs[1], JS_UNDEFINED,
-                           1, vc(&error));
+            ret2 = js_promise_settle(ctx, s->resolving_funcs[0], error, true);
             JS_FreeValue(ctx, error);
         resolved:
             if (unlikely(JS_IsException(ret2))) {
@@ -22605,58 +22945,22 @@ static bool js_async_function_resume(JSContext *ctx, JSAsyncFunctionData *s)
         s->func_state.frame.cur_sp[-1] = JS_UNDEFINED;
         if (JS_IsUndefined(func_ret)) {
             /* function returned */
-            ret2 = JS_Call(ctx, s->resolving_funcs[0], JS_UNDEFINED,
-                           1, vc(&value));
+            ret2 = js_promise_settle(ctx, s->resolving_funcs[0], value, false);
             JS_FreeValue(ctx, value);
             goto resolved;
         } else {
-            JSValue promise, resolving_funcs[2], resolving_funcs1[2];
-            int i, res;
-
             /* await */
             JS_FreeValue(ctx, func_ret); /* not used */
-            promise = js_promise_resolve(ctx, ctx->promise_ctor,
-                                         1, vc(&value), 0);
-            JS_FreeValue(ctx, value);
-            if (JS_IsException(promise))
-                goto fail;
-            if (js_async_function_resolve_create(ctx, s, resolving_funcs)) {
-                JS_FreeValue(ctx, promise);
-                goto fail;
-            }
-
-            /* Note: no need to create 'thrownawayCapability' as in
-               the spec */
-            for(i = 0; i < 2; i++)
-                resolving_funcs1[i] = JS_UNDEFINED;
-            res = perform_promise_then(ctx, promise,
-                                       vc(resolving_funcs),
-                                       vc(resolving_funcs1));
-            JS_FreeValue(ctx, promise);
-            for(i = 0; i < 2; i++)
-                JS_FreeValue(ctx, resolving_funcs[i]);
-            if (res)
+            if (js_promise_await(ctx, s, value))
                 goto fail;
         }
     }
     return is_success;
 }
 
-static JSValue js_async_function_resolve_call(JSContext *ctx,
-                                              JSValueConst func_obj,
-                                              JSValueConst this_obj,
-                                              int argc, JSValueConst *argv,
-                                              int flags)
+/// What an `await` waited for has settled: the function goes on with `arg`, or throws it.
+static JSValue js_async_function_go_on(JSContext *ctx, JSAsyncFunctionData *s, JSValueConst arg, bool is_reject)
 {
-    JSObject *p = JS_VALUE_GET_OBJ(func_obj);
-    JSAsyncFunctionData *s = p->u.async_function_data;
-    bool is_reject = p->class_id - JS_CLASS_ASYNC_FUNCTION_RESOLVE;
-    JSValueConst arg;
-
-    if (argc > 0)
-        arg = argv[0];
-    else
-        arg = JS_UNDEFINED;
     s->func_state.throw_flag = is_reject;
     if (is_reject) {
         JS_Throw(ctx, js_dup(arg));
@@ -22667,6 +22971,18 @@ static JSValue js_async_function_resolve_call(JSContext *ctx,
     if (!js_async_function_resume(ctx, s))
         return JS_EXCEPTION;
     return JS_UNDEFINED;
+}
+
+static JSValue js_async_function_resolve_call(JSContext *ctx,
+                                              JSValueConst func_obj,
+                                              JSValueConst this_obj,
+                                              int argc, JSValueConst *argv,
+                                              int flags)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(func_obj);
+
+    return js_async_function_go_on(ctx, p->u.async_function_data, argc > 0 ? argv[0] : JS_UNDEFINED,
+                                   p->class_id - JS_CLASS_ASYNC_FUNCTION_RESOLVE);
 }
 
 /// `suspended` gets a reference to the state of a function that has not ended. Without one only what the function waits for keeps it.
@@ -22687,9 +23003,10 @@ static JSValue js_async_function_call1(JSContext *ctx, JSValueConst func_obj,
     s->resolving_funcs[0] = JS_UNDEFINED;
     s->resolving_funcs[1] = JS_UNDEFINED;
 
-    promise = JS_NewPromiseCapability(ctx, s->resolving_funcs);
+    promise = js_promise_new_plain(ctx);
     if (JS_IsException(promise))
         goto fail;
+    s->resolving_funcs[0] = js_dup(promise);
 
     if (async_func_init(ctx, &s->func_state, func_obj, this_obj, argc, argv)) {
     fail:
@@ -59707,6 +60024,10 @@ static JSValue promise_reaction_job(JSContext *ctx, int argc,
 
     promise_trace(ctx, "promise_reaction_job: is_reject=%d\n", is_reject);
 
+    JSAsyncFunctionData *waiting = js_async_handler(handler);
+    if (waiting)
+        return js_async_function_go_on(ctx, waiting, arg, is_reject);
+
     if (JS_IsUndefined(handler)) {
         if (is_reject) {
             res = JS_Throw(ctx, js_dup(arg));
@@ -59726,7 +60047,9 @@ static JSValue promise_reaction_job(JSContext *ctx, int argc,
     /* as an extension, we support undefined as value to avoid
        creating a dummy promise in the 'await' implementation of async
        functions */
-    if (!JS_IsUndefined(func)) {
+    if (JS_GetOpaque(func, JS_CLASS_PROMISE)) {
+        res2 = js_promise_settle(ctx, func, res, is_reject);
+    } else if (!JS_IsUndefined(func)) {
         res2 = JS_Call(ctx, func, JS_UNDEFINED, 1, vc(&res));
     } else {
         res2 = JS_UNDEFINED;
@@ -59766,6 +60089,12 @@ void JS_SetDynamicCodeHooks(JSRuntime *rt, const JSDynamicCodeHooks *hooks,
 /// leaves as its handler, in a loop: a program can bind a function any number of times.
 static JSContext *js_job_context(JSContext *ctx, JSValueConst func)
 {
+    JSAsyncFunctionData *waiting = js_async_handler(func);
+    if (waiting) {
+        if (!waiting->is_active)
+            return ctx;
+        func = waiting->func_state.frame.cur_func;
+    }
     while (JS_VALUE_GET_TAG(func) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(func);
         switch(p->class_id) {
@@ -59963,6 +60292,40 @@ static void js_promise_resolve_function_mark(JSRuntime *rt, JSValueConst val,
     }
 }
 
+/// Resolves or rejects a promise, as the first call of one of its two resolving functions does.
+static JSValue js_promise_settle(JSContext *ctx, JSValueConst promise, JSValueConst resolution, bool is_reject)
+{
+    JSValueConst args[3];
+    JSValue then;
+
+    if (is_reject || !JS_IsObject(resolution)) {
+        goto done;
+    } else if (js_same_value(ctx, resolution, promise)) {
+        JS_ThrowTypeError(ctx, "Cannot resolve a promise with itself");
+        goto fail_reject;
+    }
+    then = JS_GetProperty(ctx, resolution, JS_ATOM_then);
+    if (JS_IsException(then)) {
+        JSValue error;
+    fail_reject:
+        error = JS_GetException(ctx);
+        fulfill_or_reject_promise(ctx, promise, error, true);
+        JS_FreeValue(ctx, error);
+    } else if (!JS_IsFunction(ctx, then)) {
+        JS_FreeValue(ctx, then);
+    done:
+        fulfill_or_reject_promise(ctx, promise, resolution, is_reject);
+    } else {
+        args[0] = promise;
+        args[1] = resolution;
+        args[2] = then;
+        JS_EnqueueJob(js_job_context(ctx, then), js_promise_resolve_thenable_job,
+                      3, args);
+        JS_FreeValue(ctx, then);
+    }
+    return JS_UNDEFINED;
+}
+
 static JSValue js_promise_resolve_function_call(JSContext *ctx,
                                                 JSValueConst func_obj,
                                                 JSValueConst this_val,
@@ -59971,9 +60334,7 @@ static JSValue js_promise_resolve_function_call(JSContext *ctx,
 {
     JSObject *p = JS_VALUE_GET_OBJ(func_obj);
     JSPromiseFunctionData *s;
-    JSValueConst args[3];
     JSValueConst resolution;
-    JSValue then;
     bool is_reject;
 
     s = p->u.promise_function_data;
@@ -59992,32 +60353,7 @@ static JSValue js_promise_resolve_function_call(JSContext *ctx,
         printf("\n");
     }
 #endif
-    if (is_reject || !JS_IsObject(resolution)) {
-        goto done;
-    } else if (js_same_value(ctx, resolution, s->promise)) {
-        JS_ThrowTypeError(ctx, "Cannot resolve a promise with itself");
-        goto fail_reject;
-    }
-    then = JS_GetProperty(ctx, resolution, JS_ATOM_then);
-    if (JS_IsException(then)) {
-        JSValue error;
-    fail_reject:
-        error = JS_GetException(ctx);
-        fulfill_or_reject_promise(ctx, s->promise, error, true);
-        JS_FreeValue(ctx, error);
-    } else if (!JS_IsFunction(ctx, then)) {
-        JS_FreeValue(ctx, then);
-    done:
-        fulfill_or_reject_promise(ctx, s->promise, resolution, is_reject);
-    } else {
-        args[0] = s->promise;
-        args[1] = resolution;
-        args[2] = then;
-        JS_EnqueueJob(js_job_context(ctx, then), js_promise_resolve_thenable_job,
-                      3, args);
-        JS_FreeValue(ctx, then);
-    }
-    return JS_UNDEFINED;
+    return js_promise_settle(ctx, s->promise, resolution, is_reject);
 }
 
 static void js_promise_finalizer(JSRuntime *rt, JSValueConst val)
@@ -60083,7 +60419,7 @@ static JSValue js_promise_new(JSContext *ctx, JSValueConst new_target,
     init_list_head(&s->promise_reactions[1]);
     s->promise_result = JS_UNDEFINED;
     JS_SetOpaqueInternal(obj, s);
-    if (js_create_resolving_functions(ctx, resolving_funcs, obj)) {
+    if (resolving_funcs && js_create_resolving_functions(ctx, resolving_funcs, obj)) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
@@ -60096,6 +60432,12 @@ static JSValue js_promise_new(JSContext *ctx, JSValueConst new_target,
                          rt->promise_hook_opaque);
     }
     return obj;
+}
+
+/// A promise that only the engine settles, with js_promise_settle(): it has no resolving functions.
+static JSValue js_promise_new_plain(JSContext *ctx)
+{
+    return js_promise_new(ctx, JS_UNDEFINED, NULL);
 }
 
 static JSValue js_promise_constructor(JSContext *ctx, JSValueConst new_target,
@@ -60253,6 +60595,17 @@ static JSValue js_promise_resolve(JSContext *ctx, JSValueConst this_val,
         JS_FreeValue(ctx, ctor);
         if (is_same)
             return js_dup(argv[0]);
+    }
+    if (js_same_value(ctx, this_val, ctx->promise_ctor)) {
+        result_promise = js_promise_new_plain(ctx);
+        if (JS_IsException(result_promise))
+            return result_promise;
+        ret = js_promise_settle(ctx, result_promise, argv[0], is_reject);
+        if (JS_IsException(ret)) {
+            JS_FreeValue(ctx, result_promise);
+            return ret;
+        }
+        return result_promise;
     }
     result_promise = js_new_promise_capability(ctx, resolving_funcs, this_val);
     if (JS_IsException(result_promise))
@@ -60643,6 +60996,24 @@ static __exception int perform_promise_then(JSContext *ctx,
     JSPromiseReactionData *rd_array[2], *rd;
     int i, j;
 
+    if (s->promise_state != JS_PROMISE_PENDING) {
+        JSValueConst args[5];
+        call_promise_rejection_tracker(ctx, promise, true);
+        i = s->promise_state - JS_PROMISE_FULFILLED;
+        args[0] = cap_resolving_funcs[0];
+        args[1] = cap_resolving_funcs[1];
+        args[2] = resolve_reject[i];
+        if (!JS_IsFunction(ctx, args[2]) && !js_async_handler(args[2]))
+            args[2] = JS_UNDEFINED;
+        args[3] = js_bool(i);
+        args[4] = s->promise_result;
+        if (js_enqueue_job(js_job_context(ctx, args[2]), promise_reaction_job,
+                           5, args, ctx->rt->async_context))
+            return -1;
+        s->is_handled = true;
+        return 0;
+    }
+
     rd_array[0] = NULL;
     rd_array[1] = NULL;
     for(i = 0; i < 2; i++) {
@@ -60656,33 +61027,40 @@ static __exception int perform_promise_then(JSContext *ctx,
         for(j = 0; j < 2; j++)
             rd->resolving_funcs[j] = js_dup(cap_resolving_funcs[j]);
         handler = resolve_reject[i];
-        if (!JS_IsFunction(ctx, handler))
+        if (!JS_IsFunction(ctx, handler) && !js_async_handler(handler))
             handler = JS_UNDEFINED;
         rd->handler = js_dup(handler);
         rd->async_context = js_dup(ctx->rt->async_context);
         rd_array[i] = rd;
     }
 
-    if (s->promise_state == JS_PROMISE_PENDING) {
-        for(i = 0; i < 2; i++)
-            list_add_tail(&rd_array[i]->link, &s->promise_reactions[i]);
-    } else {
-        JSValueConst args[5];
-        call_promise_rejection_tracker(ctx, promise, true);
-        i = s->promise_state - JS_PROMISE_FULFILLED;
-        rd = rd_array[i];
-        args[0] = rd->resolving_funcs[0];
-        args[1] = rd->resolving_funcs[1];
-        args[2] = rd->handler;
-        args[3] = js_bool(i);
-        args[4] = s->promise_result;
-        js_enqueue_job(js_job_context(ctx, rd->handler), promise_reaction_job,
-                       5, args, rd->async_context);
-        for(i = 0; i < 2; i++)
-            promise_reaction_data_free(ctx->rt, rd_array[i]);
-    }
+    for(i = 0; i < 2; i++)
+        list_add_tail(&rd_array[i]->link, &s->promise_reactions[i]);
     s->is_handled = true;
     return 0;
+}
+
+/// Lets the async function go on when `value`, which is freed, has settled.
+static int js_promise_await(JSContext *ctx, JSAsyncFunctionData *s, JSValue value)
+{
+    JSValueConst handler = JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, s);
+    JSValueConst handlers[2] = { handler, handler }, nowhere[2] = { JS_UNDEFINED, JS_UNDEFINED };
+    JSValue promise;
+    int ret;
+
+    if (!JS_IsObject(value) && !ctx->rt->promise_hook) {
+        JSValueConst args[5] = { JS_UNDEFINED, JS_UNDEFINED, handler, JS_FALSE, value };
+        ret = js_enqueue_job(js_job_context(ctx, handler), promise_reaction_job, 5, args, ctx->rt->async_context);
+        JS_FreeValue(ctx, value);
+        return ret;
+    }
+    promise = js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&value), 0);
+    JS_FreeValue(ctx, value);
+    if (JS_IsException(promise))
+        return -1;
+    ret = perform_promise_then(ctx, promise, handlers, nowhere);
+    JS_FreeValue(ctx, promise);
+    return ret;
 }
 
 static JSValue js_promise_then(JSContext *ctx, JSValueConst this_val,
@@ -60709,7 +61087,15 @@ static JSValue js_promise_then(JSContext *ctx, JSValueConst this_val,
         link = (JSValueLink){rt->parent_promise, this_val};
         rt->parent_promise = &link;
     }
-    result_promise = js_new_promise_capability(ctx, resolving_funcs, ctor);
+    if (JS_IsUndefined(ctor) || js_same_value(ctx, ctor, ctx->promise_ctor)) {
+        result_promise = js_promise_new_plain(ctx);
+        if (!JS_IsException(result_promise)) {
+            resolving_funcs[0] = js_dup(result_promise);
+            resolving_funcs[1] = js_dup(result_promise);
+        }
+    } else {
+        result_promise = js_new_promise_capability(ctx, resolving_funcs, ctor);
+    }
     if (have_promise_hook)
         rt->parent_promise = link.next;
     JS_FreeValue(ctx, ctor);

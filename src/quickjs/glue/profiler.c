@@ -379,8 +379,8 @@ typedef struct ProfilerLog {
 
 typedef struct ProfilerCollection {
     uint64_t cost_us;
-    size_t used_before, capacity_before, external_before;
-    size_t used_after, capacity_after, external_after;
+    size_t used_before, used_after;
+    size_t capacity, external;
 } ProfilerCollection;
 
 typedef struct ProfilerSession {
@@ -2621,22 +2621,21 @@ LkValue lk_profiler_start_remote_debugger(JSContext *ctx, LkCallFrame *frame)
 }
 
 /// `node:v8`'s `GCProfiler` sees the collections that Bun starts, `gc()`, `Bun.gc()` and the timer, and those that the engine
-/// starts by itself while it allocates.
+/// starts by itself while it allocates. All of them are full ones: as in Bun, the capacity and the external memory of the end
+/// count for the beginning too.
 static void profiler_on_collection(JSRuntime *rt, bool is_done)
 {
     ProfilerState *state = profiler_state(rt);
     ProfilerCollection *collection = &state->collection;
     if (!is_done) {
         collection->used_before = JSC__VM__heapSize(rt);
-        collection->capacity_before = JSC__VM__heapCapacity(rt);
-        collection->external_before = JSC__VM__extraMemorySize(rt);
         state->collection_start_ns = js__hrtime_ns();
         return;
     }
     collection->cost_us = (js__hrtime_ns() - state->collection_start_ns) / 1000;
     collection->used_after = JSC__VM__heapSize(rt);
-    collection->capacity_after = JSC__VM__heapCapacity(rt);
-    collection->external_after = JSC__VM__extraMemorySize(rt);
+    collection->capacity = JSC__VM__heapCapacity(rt);
+    collection->external = JSC__VM__extraMemorySize(rt);
     for (size_t i = 0; i < state->session_count; i++) {
         ProfilerSession *session = &state->sessions[i];
         session->items = profiler_grow(session->items, &session->capacity, session->count + 1, sizeof(*session->items));
@@ -2697,11 +2696,11 @@ static LkValue profiler_stop_gc(JSContext *ctx, LkCallFrame *frame)
         } fields[] = {
             { "cost", item->cost_us },
             { "usedBefore", item->used_before },
-            { "capacityBefore", item->capacity_before },
-            { "externalBefore", item->external_before },
+            { "capacityBefore", item->capacity },
+            { "externalBefore", item->external },
             { "usedAfter", item->used_after },
-            { "capacityAfter", item->capacity_after },
-            { "externalAfter", item->external_after },
+            { "capacityAfter", item->capacity },
+            { "externalAfter", item->external },
         };
         JSValue entry = JS_NewObject(ctx);
         bool is_made = !JS_IsException(entry) && JS_DefinePropertyValueStr(ctx, entry, "isFullCollection", JS_TRUE, JS_PROP_C_W_E) >= 0;

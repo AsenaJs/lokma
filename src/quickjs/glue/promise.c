@@ -957,6 +957,8 @@ static const void *promise_derived_by(const JSJobEntry *job)
 {
     if (job->job_func != promise_reaction_job)
         return NULL;
+    if (JS_GetOpaque(job->argv[1], JS_CLASS_PROMISE))
+        return JS_VALUE_GET_PTR(job->argv[1]);
     JSPromiseFunctionData *reject = JS_GetOpaque(job->argv[1], JS_CLASS_PROMISE_REJECT_FUNCTION);
     return reject ? JS_VALUE_GET_PTR(reject->promise) : NULL;
 }
@@ -972,6 +974,9 @@ static bool promise_realm_is_retired(JSContext *ctx)
 /// The realm of a function that a job calls: for an `await` that of the async function that goes on.
 static JSContext *promise_realm_of_function(LkRuntime *runtime, JSContext *ctx, JSValueConst function)
 {
+    const JSAsyncFunctionData *suspended = js_async_handler(function);
+    if (suspended)
+        return suspended->is_active ? JS_GetFunctionRealm(ctx, suspended->func_state.frame.cur_func) : ctx;
     if (!JS_IsObject(function))
         return ctx;
     JSObject *object = JS_VALUE_GET_OBJ(function);

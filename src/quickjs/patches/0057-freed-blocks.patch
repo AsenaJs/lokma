@@ -1,0 +1,136 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -306,7 +306,16 @@
+     _Alignas(JS_ARENA_ALIGN) uint8_t blocks[];
+ } JSArena;
+ 
++/// Blocks that were freed a moment ago, the last one first. To their arena they are still in use.
++typedef struct JSBlockCache {
++    void *head;
++    uint32_t count;
++} JSBlockCache;
++
++#define JS_BLOCK_CACHE_MAX 64
++
+ typedef struct JSArenaState {
++    JSBlockCache cache[JS_ARENA_BLOCK_SIZE_COUNT];
+     struct list_head arena_list[JS_ARENA_BLOCK_SIZE_COUNT];
+     struct list_head free_arena_list[JS_ARENA_BLOCK_SIZE_COUNT];
+     _Alignas(JS_ARENA_ALIGN) uint8_t zero_size_block[sizeof(JSMallocBlockHeader)];
+@@ -2090,6 +2099,8 @@
+     JSArenaState *s = &rt->arena_state;
+     struct list_head *el, *el1;
+     int i;
++
++    memset(s->cache, 0, sizeof(s->cache));
+     for (i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
+         list_for_each_safe(el, el1, &s->arena_list[i]) {
+             JSArena *ar = list_entry(el, JSArena, link);
+@@ -2126,7 +2137,16 @@
+     return ptr;
+ }
+ 
+-void *js_malloc_rt(JSRuntime *rt, size_t size)
++#define I4(i) i, i, i, i
++/// The index in arena_block_sizes for a size with its header, in steps of 8 bytes.
++static const uint8_t arena_size_indexes[JS_ARENA_MAX_SMALL_SIZE / 8 + 1] = {
++    0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
++    15, 15, 16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 22, 22,
++    I4(23), I4(24), I4(25), I4(26), I4(27), I4(28), I4(29), I4(30),
++};
++#undef I4
++
++static no_inline void *js_malloc_slow(JSRuntime *rt, size_t size)
+ {
+     void *ptr;
+     JSMallocState *s;
+@@ -2149,14 +2169,28 @@
+     return ptr;
+ }
+ 
+-void js_free_rt(JSRuntime *rt, void *ptr)
++void *js_malloc_rt(JSRuntime *rt, size_t size)
+ {
+-    JSMallocState *s;
++    size_t steps = (size + sizeof(JSMallocBlockHeader) + 7) / 8;
+ 
+-    if (!ptr)
+-        return;
+-    if (unlikely(rt->free_hook))
+-        rt->free_hook(rt, ptr);
++    if (likely(steps < countof(arena_size_indexes)) && !JS_ARENA_LARGE_BLOCKS_ONLY) {
++        int index = arena_size_indexes[steps];
++        JSBlockCache *cache = &rt->arena_state.cache[index];
++        void *ptr = cache->head;
++        if (likely(ptr != NULL) && likely(size != 0)) {
++            cache->head = *(void **)ptr;
++            cache->count--;
++            rt->malloc_state.malloc_count++;
++            rt->malloc_state.malloc_size += arena_block_sizes[index] - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
++            return ptr;
++        }
++    }
++    return js_malloc_slow(rt, size);
++}
++
++static no_inline void js_free_slow(JSRuntime *rt, void *ptr)
++{
++    JSMallocState *s;
+ 
+     s = &rt->malloc_state;
+     size_t free_size = js_arena_usable_size(rt, ptr) + MALLOC_OVERHEAD;
+@@ -2169,6 +2203,46 @@
+     js_arena_free(rt, ptr);
+ }
+ 
++void js_free_rt(JSRuntime *rt, void *ptr)
++{
++    JSMallocBlockHeader *b;
++
++    if (!ptr)
++        return;
++    if (unlikely(rt->free_hook))
++        rt->free_hook(rt, ptr);
++    b = container_of(ptr, JSMallocBlockHeader, user_data);
++    if (likely(b->u.block_idx != JS_ARENA_FREE_NIL)) {
++        int index = b->block_size_idx;
++        JSBlockCache *cache = &rt->arena_state.cache[index];
++        if (likely(cache->count < JS_BLOCK_CACHE_MAX)) {
++            *(void **)ptr = cache->head;
++            cache->head = ptr;
++            cache->count++;
++            rt->malloc_state.malloc_count--;
++            rt->malloc_state.malloc_size -= arena_block_sizes[index] - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
++            return;
++        }
++    }
++    js_free_slow(rt, ptr);
++}
++
++/// Gives the blocks of the caches back to their arenas, so that empty arenas are freed.
++static void js_flush_block_caches(JSRuntime *rt)
++{
++    for (int i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
++        JSBlockCache *cache = &rt->arena_state.cache[i];
++        void *ptr = cache->head;
++        cache->head = NULL;
++        cache->count = 0;
++        while (ptr) {
++            void *next = *(void **)ptr;
++            js_arena_free(rt, ptr);
++            ptr = next;
++        }
++    }
++}
++
+ void *js_realloc_rt(JSRuntime *rt, void *ptr, size_t size)
+ {
+     size_t old_size;
+@@ -8084,6 +8158,7 @@
+ 
+     /* free the GC objects in a cycle */
+     gc_free_cycles(rt);
++    js_flush_block_caches(rt);
+ }
+ 
+ /* Return false if not an object or if the object has already been
