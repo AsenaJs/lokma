@@ -45,17 +45,30 @@ release without a profile:
 
 | `hotCutoff` | Runtime | Sealed program | Requests a second, AsenaJS example |
 |---|---|---|---|
-| 900000 (in use) | 13.1 MB smaller | 4 MB smaller | 100 to 110 % |
+| 900000 | 13.1 MB smaller | 4 MB smaller | 100 to 110 % |
 | 999000 | 8.1 MB smaller | 1.1 MB larger | 105 to 116 % |
 
 Measured on a commit without the JIT.
+
+With the JIT, 700000 and Rust without a hot function at `opt-level` z, against 900000 with s on the same commit and
+profile:
+
+| | Bytes | |
+|---|---|---|
+| Runtime | 60,469,741 to 57,362,357 | 3.1 MB smaller |
+| hello, `--sealed` | 24,127,504 to 23,338,840 | 0.8 MB smaller |
+| hello, `LOKMA_CUT=mark` | 13,417,056 to 13,023,840 | 0.4 MB smaller |
+| AsenaJS example, `LOKMA_CUT=mark` | 21,052,000 to 20,535,904 | 0.5 MB smaller |
+
+Requests a second of the AsenaJS example: 98 to 111 % (plain text, full API, validation, database reads with and
+without drizzle). CPU-heavy work in a Rust crate that the load does not make hot is not measured.
 
 ## The flags
 
 They stand in [`../lokma.ts`](../lokma.ts).
 
-- `hotCutoff` is the one number to turn. In a recorded profile, 900000 makes code hot that ran 4 million times and
-  more, 999000 goes down to 24,000.
+- `hotCutoff` is the one number to turn, 700000 is in use. In a recorded profile with the JIT, 700000 makes code hot
+  that ran 13 million times and more, 900000 goes down to 2.4 million.
 - The runtime ends without exit handlers, so the counters are written while it runs (`-runtime-counter-relocation`,
   `%c` in `LLVM_PROFILE_FILE`). Such a profile cannot hold values, so there is no promotion of indirect calls
   (`-disable-vp`).
