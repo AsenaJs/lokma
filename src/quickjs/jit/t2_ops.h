@@ -44,10 +44,10 @@
 #define FAR(name) T2_FAR_##name
 #ifdef T2_STENCILS_OWNED
 #define OWNED_A 1
-#define T2_OP(name) __attribute__((section(".t2own." #name), used)) T2_CC JSValue t2_own_##name(T2_PARAMS)
+#define T2_OP(name) __attribute__((used)) T2_CC JSValue t2_own_##name(T2_PARAMS)
 #else
 #define OWNED_A 0
-#define T2_OP(name) __attribute__((section(".t2." #name), used)) T2_CC JSValue t2_st_##name(T2_PARAMS)
+#define T2_OP(name) __attribute__((used)) T2_CC JSValue t2_st_##name(T2_PARAMS)
 #endif
 #else
 #define A (((const int32_t *)ip)[2])
