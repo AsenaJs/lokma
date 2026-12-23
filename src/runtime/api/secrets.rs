@@ -2,7 +2,7 @@
 
 use core::ffi::CStr;
 
-use bun_core::strings;
+use bun_core::{Utf8Bytes, strings};
 use bun_jsc::bindgen::{JsLocal, JsScope};
 use bun_jsc::{ErrorCode, JSGlobalObject, JSPromiseStrong, JSValue, JsResult};
 use bun_secrets::{Failure, Libsecret};
@@ -18,8 +18,14 @@ impl Sensitive {
         Self(owned)
     }
 
+    /// The text of `value`. A copy that was made to transcode it is cleared too.
     fn of(value: JSValue, global: &JSGlobalObject) -> JsResult<Self> {
-        Ok(Self::new(&value.to_utf8(global)?))
+        let mut bytes = value.to_utf8(global)?;
+        let text = Self::new(&bytes);
+        if let Utf8Bytes::Owned(transcoded) = &mut bytes {
+            bun_alloc::secure_zero(transcoded);
+        }
+        Ok(text)
     }
 
     fn is_empty(&self) -> bool {

@@ -208,8 +208,7 @@ impl Libsecret {
     /// `use_password` gets the secret, which is then cleared and freed.
     ///
     /// SAFETY of the body: libsecret gives a NUL-terminated string that is ours until it is freed. The slice that
-    /// `use_password` gets is gone before the string is written to, and it is freed once. A volatile write is not left
-    /// out.
+    /// `use_password` gets is gone before the string is written to, and it is freed once.
     pub fn get<R>(
         &self,
         service: &CStr,
@@ -236,10 +235,10 @@ impl Libsecret {
         let length = unsafe { CStr::from_ptr(password) }.count_bytes();
         let value =
             outcome.map(|()| use_password(unsafe { core::slice::from_raw_parts(password.cast(), length) }));
-        for offset in 0..length {
-            unsafe { core::ptr::write_volatile(password.add(offset), 0) };
+        unsafe {
+            bun_alloc::secure_zero(core::slice::from_raw_parts_mut(password.cast(), length));
+            (self.password_free)(password);
         }
-        unsafe { (self.password_free)(password) };
         value.map(Some)
     }
 
@@ -274,8 +273,9 @@ mod tests {
         static STAND_IN: OnceLock<(Libsecret, CString)> = OnceLock::new();
         STAND_IN.get_or_init(|| {
             let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/standin.c");
-            let library = std::env::temp_dir()
-                .join(format!("libsecret-standin-{}.so", std::process::id()));
+            let library = std::env::current_exe()
+                .expect("the path of the test")
+                .with_file_name(format!("libsecret-standin-{}.so", std::process::id()));
             let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
             let status = Command::new(compiler)
                 .args(["-shared", "-fPIC", "-o"])
@@ -316,6 +316,17 @@ mod tests {
         assert_eq!(get(service, c"another"), Ok(None));
         assert_eq!(secrets.delete(service, account), Ok(true));
         assert_eq!(get(service, account), Ok(None));
+        assert_eq!(outstanding(), 0);
+    }
+
+    #[test]
+    fn long_names() {
+        let secrets = &stand_in().0;
+        let service = CString::new("s".repeat(400)).expect("no NUL");
+        let account = CString::new("a".repeat(400)).expect("no NUL");
+        assert_eq!(secrets.set(&service, &account, c"value"), Ok(()));
+        assert_eq!(get(&service, &account), Ok(Some(b"value".to_vec())));
+        assert_eq!(secrets.delete(&service, &account), Ok(true));
         assert_eq!(outstanding(), 0);
     }
 

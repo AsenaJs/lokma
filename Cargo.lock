@@ -1837,6 +1837,7 @@ dependencies = [
 name = "bun_secrets"
 version = "0.0.0"
 dependencies = [
+ "bun_alloc",
  "libc",
 ]
 

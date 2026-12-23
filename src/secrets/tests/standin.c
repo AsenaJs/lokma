@@ -1,6 +1,5 @@
 #include <pthread.h>
 #include <stdarg.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -91,11 +90,10 @@ int secret_password_store_sync(const Schema *schema, const char *collection, con
     va_start(list, error);
     int usable = attributes(schema, list, &service, &account, error);
     va_end(list);
-    char expected[512];
     if (!usable || collection || cancellable || !strcmp(service, "refused"))
         return 0;
-    snprintf(expected, sizeof(expected), "%s/%s", service, account);
-    if (strcmp(label, expected)) {
+    size_t length = strlen(service);
+    if (strncmp(label, service, length) || label[length] != '/' || strcmp(label + length + 1, account)) {
         fail(error, 2, "not the label of Bun.secrets");
         return 0;
     }
