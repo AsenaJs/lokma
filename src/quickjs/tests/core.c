@@ -492,9 +492,9 @@ static void a_loop_over_an_array_makes_no_iterator(void)
     CHECK(holds("(() => { for (const k of new Map([[1, 2]]).keys()) k; for (const v of (function* () { yield 1; })()) v; for (const v of new Set([1])) v;"
                 " return Object.getPrototypeOf(Object.getPrototypeOf([].values()))[Symbol.iterator].call(5) === 5; })()"));
     CHECK(ctx->std_array_iterator);
-    CHECK(holds("(() => { for (const x of [1, 2]) if (iterators() !== 0) return false; return true; })()"));
-    CHECK(holds("(() => { for (const x of [1, 2].values()) if (iterators() !== 1) return false; return true; })()"));
-    CHECK(holds("(() => { delete Object.getPrototypeOf(Object.getPrototypeOf([].values()))[Symbol.iterator]; for (const x of [1]) if (iterators() !== 1) return false; return true; })()"));
+    CHECK(holds("(() => { let n = 0; for (const x of [1, 2]) { if (iterators() !== 0) return false; n++; } return n === 2; })()"));
+    CHECK(holds("(() => { let n = 0; for (const x of [1, 2].values()) { if (iterators() !== 1) return false; n++; } return n === 2; })()"));
+    CHECK(holds("(() => { delete Object.getPrototypeOf(Object.getPrototypeOf([].values()))[Symbol.iterator]; let n = 0; for (const x of [1]) { if (iterators() !== 1) return false; n++; } return n === 1; })()"));
     CHECK(!ctx->std_array_iterator);
 }
 

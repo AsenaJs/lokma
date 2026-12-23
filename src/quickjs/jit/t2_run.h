@@ -845,7 +845,8 @@ static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *s
                         }
                     } else if (it->kind == JS_ITERATOR_KIND_KEY_AND_VALUE) {
                         if (it->idx < list->u.array.count && it->idx < len) {
-                            JSValue pair[2] = { js_int32(it->idx), js_dup(list->u.array.u.values[it->idx]) };
+                            uint32_t idx = it->idx++;
+                            JSValue pair[2] = { js_int32(idx), js_dup(list->u.array.u.values[idx]) };
                             JSValue tup = JS_NewArrayFrom(ctx, 2, pair);
                             if (unlikely(JS_IsException(tup))) {
                                 JS_FreeValue(ctx, sp[offset]);
@@ -853,7 +854,6 @@ static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *s
                                 sf->cur_pc = (uint8_t *)pc;
                                 return -1;
                             }
-                            it->idx++;
                             sp[0] = tup;
                             sp[1] = JS_FALSE;
                             return 0;

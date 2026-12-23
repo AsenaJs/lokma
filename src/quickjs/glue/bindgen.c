@@ -2106,12 +2106,12 @@ static BindgenRealmClass *bindgen_realm_class(JSContext *realm, const BindgenCla
         abort();
     {
         JSValue sample = JS_NewObjectProtoClass(realm, made->prototype, JS_CLASS_OBJECT);
-        if (!JS_IsException(sample)) {
-            made->shape = js_dup_shape(JS_VALUE_GET_OBJ(sample)->shape);
-            if (!made->shape->is_hashed)
-                js_keep_shape(realm->rt, made->shape);
-            JS_FreeValue(realm, sample);
-        }
+        if (JS_IsException(sample))
+            abort();
+        made->shape = js_dup_shape(JS_VALUE_GET_OBJ(sample)->shape);
+        if (!made->shape->is_hashed)
+            js_keep_shape(realm->rt, made->shape);
+        JS_FreeValue(realm, sample);
     }
     if (type->flags & BINDGEN_IMMUTABLE_PROTOTYPE)
         JS_VALUE_GET_OBJ(made->prototype)->has_immutable_prototype = true;

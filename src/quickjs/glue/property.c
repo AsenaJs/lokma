@@ -8,6 +8,7 @@ LkStringImpl *JSC__Identifier__create(JSContext *ctx, const EncodedSlice *name);
 #define PROPERTY_HEADER_SHAPES 4
 #define PROPERTY_STRUCTURE_LIMIT 4096
 #define PROPERTY_IMPL_CACHE 256
+#define PROPERTY_IMPL_SWEEP 8
 
 typedef enum PropertyBuiltin {
     PROPERTY_METHOD,
@@ -99,9 +100,10 @@ typedef struct PropertyCache {
     uint32_t count;
     uint32_t limit;
     JSAtom builtins[PROPERTY_BUILTIN_COUNT];
-    /// The atoms of names that Rust keeps, for example those of columns. Each entry holds both until the next sweep that finds the
-    /// name with no other owner.
+    /// The atoms of names that Rust keeps, for example those of columns. Each entry holds both until a sweep finds the name with no
+    /// other owner. A sweep looks at the next PROPERTY_IMPL_SWEEP entries.
     PropertyName impl_atoms[PROPERTY_IMPL_CACHE];
+    uint32_t impl_cursor;
 } PropertyCache;
 
 typedef struct PropertyHeaderShape {
@@ -234,8 +236,8 @@ static void property_cache_rebuild(JSRuntime *rt, PropertyCache *cache, uint32_t
 static void property_sweep(JSRuntime *rt)
 {
     PropertyCache *cache = property_cache(rt);
-    for (int i = 0; i < PROPERTY_IMPL_CACHE; i++) {
-        PropertyName *entry = &cache->impl_atoms[i];
+    for (int i = 0; i < PROPERTY_IMPL_SWEEP; i++) {
+        PropertyName *entry = &cache->impl_atoms[cache->impl_cursor++ % PROPERTY_IMPL_CACHE];
         if (entry->atom && atomic_load_explicit(&entry->impl->ref_count, memory_order_relaxed) == LK_IMPL_REF) {
             JS_FreeAtomRT(rt, entry->atom);
             lk_impl_deref(entry->impl);
