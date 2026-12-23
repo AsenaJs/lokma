@@ -34,6 +34,8 @@ takes("var ffi = globalThis.Bun.FFI;", ["Bun"]);
 takes('typeof globalThis < "u"', []);
 takes("if (value === globalThis || globalThis !== other) run()", []);
 takes("options.globalThis.fetch", [], ["fetch"]);
+takes('var known = new Set(["Intl", "Map"]);', ["Set"]);
+takes('say("in " + Intl + " it is");', ["say", "Intl"]);
 for (const text of [
   "context = globalThis;",
   "ObjectGetOwnPropertyNames(globalThis)",
@@ -181,7 +183,14 @@ for (const name of [
   assert.equal(conditionOf(name), "n:WebSocket m:ws m:undici", name);
 assert.equal(conditionOf("bindgen_WebSocket_jsWebSocketPrototypeFunction_send"), "always");
 for (const [condition, names] of [
-  ["never", ["<bun_runtime::server::NewServer<false>>::on_bun_info_request"]],
+  [
+    "never",
+    [
+      "<bun_runtime::server::NewServer<false>>::on_bun_info_request",
+      "<bun_runtime::server::html_bundle::Route>::on_any_request",
+      "<bun_runtime::server::server_body::ServePlugins>::get_or_start_load",
+    ],
+  ],
   [
     "build:options",
     [
