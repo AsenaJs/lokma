@@ -375,6 +375,8 @@ Addons that include `v8.h` are compiled against the headers of Node 26 (`NODE_MO
 | `glue/v8.c` | The isolate, handles, scopes, `Global`, contexts, modules, the functions of `node` |
 | `glue/v8_template.c` | Templates, and the calls from JavaScript into an addon |
 | `glue/v8_value.c` | Values, strings, objects, arrays, buffers, functions, exceptions |
+| `glue/v8_heap.c` | Callbacks of the collector, heap profiler, interrupts |
+| `glue/v8_value_*.c` | What Bun does not have, and other addons ask for: kinds and conversions, the rest of `Object`, views and `node::Buffer`, `TryCatch` and scripts. They come after `v8_value.c` in the translation unit and use its functions |
 | `glue/napi.h` | What the two interfaces share: the watch over an object, an exception that is set aside, externals |
 
 - A `Local` is the address of a slot. A slot holds a small integer or the address of a cell plus 1, and a cell is what V8 takes for the object: a map with a type, then our `LkValue`. A value has one cell while the cell lives.
@@ -382,6 +384,7 @@ Addons that include `v8.h` are compiled against the headers of Node 26 (`NODE_MO
 - The words of a callback frame are slots too. What the return value names survives the scope that it was made in.
 - `Reset()` and `SetWeak()` do not release at once: inline code copies the word of a `Global` into a slot. `v8_drop` keeps the cell until no slot names it.
 - A weak cell holds nothing. The first function that reads the value holds it again for the rest of the call.
+- A `TryCatch` takes the pending exception at the first function that fails or asks (`v8_failed`), and only what the callback that made it threw. One that is made while an exception is pending sets that one aside and throws it again at its end, unless it caught another one.
 - A method of the interface that is called while an exception is pending works, and the exception stays (`V8_UNGATED`).
 - Callbacks and scopes of Node-API call `lk_v8_open` and `lk_v8_close`, so an addon may use both interfaces.
 
@@ -465,3 +468,4 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0084-drain-and-jobs.patch` | Nobody asks whose queue a job belongs to until a context holds its jobs back (`js_hold_jobs`), so a job runs without that question. Tests: `promise.c`, `module_graph.c` |
 | `0085-border-references.patch` | The host can keep a weak reference in memory of its own (`js_watch_target`, `js_unwatch_target`), so a weak handle asks the engine for no block. Test: `strong.c` |
 | `0072-sampled-lines.patch` | The poll after a jump saves where the function goes on, so that a sampling profiler has the line of a loop that calls nothing. Without it the line was that of the last call. Only the poll that runs out pays for it. Test: `profiler.c` |
+| `0160-block-counters.patch` | While `JS_SetBlockCounting` is on, the parser puts a counter at the start of every function and of every part that can be skipped or that follows a statement that can be left, and `JS_GetCountedScript` gives the ranges and how often each ran, for precise coverage of `node:inspector`. Off, nothing is emitted. Test: `profiler.c` |
