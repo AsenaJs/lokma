@@ -1532,6 +1532,7 @@ typedef enum ModuleMetaSlot {
     MODULE_META_DIR,
     MODULE_META_FILE,
     MODULE_META_REQUIRE,
+    MODULE_META_ABOVE,
     MODULE_META_COUNT,
 } ModuleMetaSlot;
 
@@ -1579,6 +1580,8 @@ static JSClassID module_register_exotic(JSRuntime *rt, const char *name, const J
     return id;
 }
 
+static const JSClassExoticMethods module_meta_methods;
+
 static ModuleClasses *module_classes(JSRuntime *rt)
 {
     ModuleClasses *classes = lk_runtime_state(rt, LK_UNIT_MODULE, &module_classes_ops);
@@ -1586,6 +1589,7 @@ static ModuleClasses *module_classes(JSRuntime *rt)
         return classes;
     classes->object = lk_class_register(rt, "Module", MODULE_SLOT_COUNT, module_object_free);
     classes->meta = lk_class_register(rt, "ImportMeta", MODULE_META_COUNT, NULL);
+    rt->class_array[classes->meta->id].exotic = (JSClassExoticMethods *)&module_meta_methods;
     classes->require_cache = module_register_exotic(rt, "Object", &module_require_cache_methods);
     classes->extensions = module_register_exotic(rt, "Object", &module_extensions_methods);
     classes->env = module_register_exotic(rt, "Object", &module_env_methods);
@@ -7325,6 +7329,44 @@ static LkInstance *module_meta_instance(JSContext *ctx, JSValueConst value)
     return lk_instance_of(value, module_classes(JS_GetRuntime(ctx))->meta);
 }
 
+/// What reads of an `import.meta` go on to after its own properties. A script sees no prototype on it, as in JavaScriptCore,
+/// until it gives it one. The caller owns the value. Each `import.meta` in a chain of prototypes takes native stack, so this
+/// is where a chain that is too long ends with an exception.
+static JSValue module_meta_above(JSContext *ctx, JSValueConst object)
+{
+    if (js_check_stack_overflow(JS_GetRuntime(ctx), 0))
+        return JS_ThrowStackOverflow(ctx);
+    JSObject *prototype = JS_VALUE_GET_OBJ(object)->shape->proto;
+    return js_dup(prototype ? JS_MKPTR(JS_TAG_OBJECT, prototype) : module_meta_instance(ctx, object)->slots[MODULE_META_ABOVE]);
+}
+
+static int module_meta_has(JSContext *ctx, JSValueConst object, JSAtom atom)
+{
+    if (find_own_property1(JS_VALUE_GET_OBJ(object), atom))
+        return true;
+    JSValue above = module_meta_above(ctx, object);
+    if (JS_IsException(above))
+        return -1;
+    int result = JS_HasProperty(ctx, above, atom);
+    JS_FreeValue(ctx, above);
+    return result;
+}
+
+static JSValue module_meta_get(JSContext *ctx, JSValueConst object, JSAtom atom, JSValueConst receiver)
+{
+    JSValue above = module_meta_above(ctx, object);
+    if (JS_IsException(above))
+        return above;
+    JSValue value = JS_GetPropertyInternal(ctx, above, atom, receiver, false);
+    JS_FreeValue(ctx, above);
+    return value;
+}
+
+static const JSClassExoticMethods module_meta_methods = {
+    .has_property = module_meta_has,
+    .get_property = module_meta_get,
+};
+
 static JSValue module_meta_url(JSContext *ctx, JSValueConst key)
 {
     LkStringView view;
@@ -7443,17 +7485,6 @@ static JSValue module_get_meta_field(JSContext *ctx, JSValueConst this_value, in
     }
     lk_scope_close(runtime, mark);
     return value;
-}
-
-static JSValue module_set_meta_require(JSContext *ctx, JSValueConst this_value, JSValueConst value, int field)
-{
-    LkInstance *instance = module_meta_instance(ctx, this_value);
-    if (instance && lk_is_heap(lk_peek(value))) {
-        JSValue previous = instance->slots[MODULE_META_REQUIRE];
-        instance->slots[MODULE_META_REQUIRE] = js_dup(value);
-        JS_FreeValue(ctx, previous);
-    }
-    return JS_UNDEFINED;
 }
 
 static JSValue module_first_of_paths(JSContext *ctx, JSValueConst value)
@@ -7616,7 +7647,7 @@ static const JSCFunctionListEntry module_meta_fields[] = {
     JS_CGETSET_MAGIC_DEF2("filename", module_get_meta_field, NULL, MODULE_META_PATH, JS_PROP_ENUMERABLE),
     JS_CGETSET_MAGIC_DEF2("main", module_get_meta_field, NULL, MODULE_META_FIELD_MAIN, JS_PROP_ENUMERABLE),
     JS_CGETSET_MAGIC_DEF2("path", module_get_meta_field, NULL, MODULE_META_PATH, JS_PROP_ENUMERABLE),
-    JS_CGETSET_MAGIC_DEF2("require", module_get_meta_field, module_set_meta_require, MODULE_META_REQUIRE, JS_PROP_ENUMERABLE),
+    JS_CGETSET_MAGIC_DEF2("require", module_get_meta_field, NULL, MODULE_META_REQUIRE, JS_PROP_ENUMERABLE),
     JS_CGETSET_MAGIC_DEF2("url", module_get_meta_field, NULL, MODULE_META_URL, JS_PROP_ENUMERABLE),
 };
 
@@ -7644,9 +7675,12 @@ JSValue lk_module_import_meta(JSContext *ctx, JSValueConst key)
     ModuleState *state = module_state(ctx);
     if (!module_make_meta_prototype(ctx, state))
         return JS_EXCEPTION;
-    JSValue meta = lk_instance_create(ctx, module_classes(JS_GetRuntime(ctx))->meta, state->values[MODULE_META_PROTOTYPE], NULL);
-    if (!JS_IsException(meta))
-        module_meta_instance(ctx, meta)->slots[MODULE_META_KEY] = js_dup(key);
+    JSValue meta = lk_instance_create(ctx, module_classes(JS_GetRuntime(ctx))->meta, JS_NULL, NULL);
+    if (!JS_IsException(meta)) {
+        LkInstance *instance = module_meta_instance(ctx, meta);
+        instance->slots[MODULE_META_KEY] = js_dup(key);
+        instance->slots[MODULE_META_ABOVE] = js_dup(state->values[MODULE_META_PROTOTYPE]);
+    }
     return meta;
 }
 
