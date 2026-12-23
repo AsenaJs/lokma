@@ -1,5 +1,5 @@
-#include "lokma.h"
-#include "builtins/bytecode.h"
+#include "../lokma.h"
+#include "../builtins/bytecode.h"
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -37,7 +37,7 @@ CUT_KEPT void lokma_cut_nothing(void)
 }
 
 /// Zeros, for data that was left out.
-CUT_KEPT const char lokma_cut_data[16] = { 0 };
+__attribute__((used, retain)) const char lokma_cut_data[16] = { 0 };
 
 /// Compiles what is left of the text of a built-in module, as the build of the runtime compiles the whole. The bytes are
 /// for `free`. NULL if the text does not compile: then `error` has the reason, cut off at `error_size`. `text[length]` has

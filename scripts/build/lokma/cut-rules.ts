@@ -670,7 +670,7 @@ class RuleBuilder {
     for (const { node, builtin } of this.#builtins.values()) add(node, [conditionOf("mod:" + builtin.name)]);
     for (let node = 0; node < this.#graph.count; node++) {
       if (!this.#isCode(node)) continue;
-      const object = this.#graph.object[node]!.replace(/^.*\/obj\//, "");
+      const object = this.#graph.object[node]!.replace(/^.*[/]obj[/]/, "");
       const subjects = this.#allNames[node]!.map(name => {
         const released = /^(?:core::ptr::drop_glue|core::mem::drop)::<(.*)/.exec(name)?.[1];
         return released === undefined ? `${name}\nobj:${object}` : released.replace(containers, "");
