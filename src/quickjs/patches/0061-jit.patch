@@ -141,7 +141,7 @@
          if (js_shape_comes_again(ctx->rt, sh->hash))
              js_keep_shape(ctx->rt, sh);
      }
-@@ -11322,6 +11357,8 @@
+@@ -11326,6 +11361,8 @@
              ctx->std_array_prototype = false;
          }
      }
@@ -150,7 +150,7 @@
      sh = p->shape;
      if (sh->is_hashed) {
          JSShapeProperty *last;
-@@ -11373,7 +11410,8 @@
+@@ -11377,7 +11414,8 @@
              }
          }
      }
@@ -160,7 +160,7 @@
      if (add_shape_property(ctx, &p->shape, p, prop, prop_flags))
          return NULL;
      return &p->prop[p->shape->prop_count - 1];
-@@ -12414,8 +12452,10 @@
+@@ -12418,8 +12456,10 @@
      JSShape *sh;
      uint32_t idx = 0;    /* prevent warning */
  
@@ -172,7 +172,7 @@
          if (JS_REF_COUNT(sh) != 1) {
              if (pprs)
                  idx = *pprs - get_shape_prop(sh);
-@@ -19198,6 +19238,27 @@
+@@ -19202,6 +19242,27 @@
  
  #define JS_CALL_FLAG_COPY_ARGV   (1 << 1)
  #define JS_CALL_FLAG_GENERATOR   (1 << 2)
@@ -200,7 +200,7 @@
  
  static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
                                    JSValueConst this_obj,
-@@ -19434,6 +19495,23 @@
+@@ -19438,6 +19499,23 @@
      if (js_poll_interrupts(caller_ctx))
          return JS_EXCEPTION;
      if (unlikely(JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)) {
@@ -224,7 +224,7 @@
          if (flags & JS_CALL_FLAG_GENERATOR) {
              JSAsyncFunctionState *s = JS_VALUE_GET_PTR(func_obj);
              /* func_obj get contains a pointer to JSFuncAsyncState */
-@@ -19451,10 +19529,12 @@
+@@ -19455,10 +19533,12 @@
              pc = sf->cur_pc;
              sf->prev_frame = rt->current_stack_frame;
              rt->current_stack_frame = sf;
@@ -239,7 +239,7 @@
          } else {
              goto not_a_function;
          }
-@@ -19471,6 +19551,13 @@
+@@ -19475,6 +19555,13 @@
                           argv, flags);
      }
      b = p->u.func.function_bytecode;
@@ -253,7 +253,7 @@
  
      if (unlikely(argc < b->arg_count || (flags & JS_CALL_FLAG_COPY_ARGV))) {
          arg_allocated_size = b->arg_count;
-@@ -19479,7 +19566,7 @@
+@@ -19483,7 +19570,7 @@
      }
  
      alloca_size = sizeof(JSValue) * (arg_allocated_size + b->var_count +
@@ -262,7 +262,7 @@
          sizeof(JSVarRef *) * b->var_ref_count;
      if (js_check_stack_overflow(rt, alloca_size))
          return JS_ThrowStackOverflow(caller_ctx);
-@@ -19509,7 +19596,7 @@
+@@ -19513,7 +19600,7 @@
          var_buf[i] = JS_UNDEFINED;
  
      stack_buf = var_buf + b->var_count;
@@ -271,7 +271,7 @@
      sf->var_ref_count = b->var_ref_count;
      for(i = 0; i < b->var_ref_count; i++)
          sf->var_refs[i] = NULL;
-@@ -19528,6 +19615,35 @@
+@@ -19532,6 +19619,35 @@
          print_func_name(b);
  #endif
  
@@ -307,7 +307,7 @@
   restart:
      for(;;) {
          int call_argc;
-@@ -20531,19 +20647,46 @@
+@@ -20535,19 +20651,46 @@
              BREAK;
  
          CASE(OP_goto):
@@ -363,7 +363,7 @@
              BREAK;
          CASE(OP_if_true):
              {
-@@ -22326,7 +22469,7 @@
+@@ -22330,7 +22473,7 @@
                      pc = b->byte_code_buf + pos;
                      if (*pc != OP_keep_thrown)
                          set_value(ctx, &rt->exception_async_context, JS_UNDEFINED);
@@ -372,7 +372,7 @@
                  }
              }
          }
-@@ -22547,8 +22690,10 @@
+@@ -22551,8 +22694,10 @@
      sf->is_strict_mode = b->is_strict_mode;
      sf->is_constructor = false;
      sf->cur_pc = b->byte_code_buf;
@@ -384,7 +384,7 @@
      alloc_size = sizeof(JSValue) * max_int(local_count, 1) +
          sizeof(JSVarRef *) * b->var_ref_count;
      sf->arg_buf = js_malloc(ctx, alloc_size);
-@@ -22562,7 +22707,7 @@
+@@ -22566,7 +22711,7 @@
      sf->cur_sp = sf->var_buf + b->var_count;
      /* set by the caller once the owning coroutine GC object exists */
      sf->cur_gc_obj = NULL;
@@ -393,7 +393,7 @@
      sf->var_ref_count = b->var_ref_count;
      for(i = 0; i < b->var_ref_count; i++)
          sf->var_refs[i] = NULL;
-@@ -40856,6 +41001,7 @@
+@@ -40860,6 +41005,7 @@
      }
  
      js_free(ctx, fd);
@@ -401,7 +401,7 @@
      return JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b);
   fail:
      js_free_function_def(ctx, fd);
-@@ -40866,6 +41012,8 @@
+@@ -40870,6 +41016,8 @@
  
  static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
  {
@@ -410,7 +410,7 @@
      int i;
  
      if (b->byte_code_buf)
-@@ -43820,6 +43968,7 @@
+@@ -43824,6 +43972,7 @@
  
   nodebug:
      b->realm = JS_DupContext(ctx);
@@ -418,7 +418,7 @@
      return obj;
  
   fail:
-@@ -63422,6 +63571,8 @@
+@@ -63426,6 +63575,8 @@
                            countof(mapped_arguments_props), mapped_arguments_props)) {
          return -1;
      }
@@ -427,7 +427,7 @@
  
      return 0;
  }
-@@ -69741,3 +69892,7 @@
+@@ -69745,3 +69896,7 @@
  #undef malloc
  #undef free
  #undef realloc
