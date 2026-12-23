@@ -18,6 +18,7 @@ use crate::node_sqlite::error::{
     coded, invalid_argument, invalid_state, throw_database_error, throw_message,
 };
 use crate::node_sqlite::value::{Converted, from_js, to_js};
+use crate::sqlite::bind::get_by_name;
 use crate::sqlite::connection::finalize;
 use crate::sqlite::database::NulTerminated;
 use crate::sqlite::error::{c_bytes, text_to_js};
@@ -320,17 +321,18 @@ impl StatementSync {
         Ok(())
     }
 
-    /// Node takes any object but a view of a buffer as the named parameters, an array too.
+    /// Node takes any object but a view of a buffer as the named parameters, an array too. A getter in it can change the
+    /// flags for the names after its own.
     fn bind_names(&self, global: &JSGlobalObject, named: JSValue) -> JsResult<()> {
         let statement = self.handle.stmt.get();
-        let flags = self.flags.get();
-        if flags.allow_bare_names {
+        if self.flags.get().allow_bare_names {
             self.read_bare_names(global)?;
         }
         let keys = named.keys(global)?;
         for position in 0..keys.get_length(global)? {
-            let key = keys.get_index(global, position as u32)?.to_bun_string(global)?;
-            let key = key.to_utf8();
+            let name = keys.get_index(global, position as u32)?.to_bun_string(global)?;
+            let key = name.to_utf8();
+            let flags = self.flags.get();
             let mut index = parameter_index(statement, &key);
             if index == 0 && flags.allow_bare_names {
                 let names = self.bare_names.borrow();
@@ -345,7 +347,7 @@ impl StatementSync {
                 let message = format!("Unknown named parameter '{}'", key.to_str_lossy());
                 return Err(invalid_state(global, &message));
             }
-            let value = named.get(global, key.as_bytes())?.unwrap_or(JSValue::UNDEFINED);
+            let value = get_by_name(global, named, &name)?;
             if self.is_finalized() {
                 return Err(throw_database_error(global, self.core.handle()));
             }

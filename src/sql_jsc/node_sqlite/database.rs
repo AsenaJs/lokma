@@ -13,7 +13,7 @@ use bstr::ByteSlice;
 use bun_jsc::bindgen::{JsHeap, JsLocal, JsScope, JsStructure, JsWrapper};
 use bun_jsc::diagnostics_channel::{self, DiagnosticsHook};
 use bun_jsc::webcore::DomContext;
-use bun_jsc::{ErrorCode, GlobalRef};
+use bun_jsc::{ErrorCode, GlobalRef, UnrootedValue};
 
 use crate::jsc::{JSGlobalObject, JSType, JSValue, JsError, JsResult};
 use crate::node_sqlite::error::{
@@ -25,7 +25,7 @@ use crate::node_sqlite::session::{Session, SessionRecord};
 use crate::node_sqlite::statement::{Flags, Handle, StatementSync};
 use crate::node_sqlite::tag_store::SQLTagStore;
 use crate::sqlite::connection::{
-    commits_when_finalized, finalize, report_exception, script_is_forbidden,
+    Flag, commits_when_finalized, finalize, report_exception, script_is_forbidden,
     while_script_is_forbidden,
 };
 use crate::sqlite::database::{NulTerminated, Opening, load_sqlite};
@@ -82,9 +82,10 @@ struct FinishedQuery {
 
 pub(crate) struct Core {
     pub(crate) global: GlobalRef,
-    /// The `DatabaseSync` object, which marks the callbacks, or empty once it is collected. It does not keep the
-    /// object alive: SQLite calls script from inside a call whose object or arguments do.
-    pub(crate) object: Cell<JSValue>,
+    /// The `DatabaseSync` object, which marks the callbacks. It reads as empty as soon as the object is gone, which is
+    /// before the finalizer runs: the thread can end in between. It does not keep the object alive: SQLite calls script
+    /// from inside a call whose object or arguments do.
+    pub(crate) object: UnrootedValue,
     location: Vec<u8>,
     configuration: Configuration,
     db: Cell<*mut ffi::sqlite3>,
@@ -163,7 +164,7 @@ impl Core {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         Rc::new(Core {
             global: GlobalRef::new(global),
-            object: Cell::new(JSValue::ZERO),
+            object: UnrootedValue::new(JSValue::ZERO),
             location,
             configuration,
             db: Cell::new(core::ptr::null_mut()),
@@ -442,8 +443,9 @@ impl Core {
             return;
         }
         let pending = global.try_take_exception();
-        self.is_publishing.set(true);
+        let publishing = Flag::set(&self.is_publishing, true);
         for query in queries {
+            let _scope = bun_jsc::ValueScope::open();
             let Some(hook) = diagnostics_channel::hook(global, DiagnosticsHook::SqliteQuery) else {
                 break;
             };
@@ -457,20 +459,19 @@ impl Core {
             });
             if published.is_err() {
                 if global.has_pending_termination_exception() {
-                    self.is_publishing.set(false);
                     return;
                 }
                 report_exception(global);
             }
         }
-        self.is_publishing.set(false);
+        drop(publishing);
         if let Some(pending) = pending {
             let _ = global.throw_value(pending);
         }
     }
 
     /// Every call that can run script runs in here. A callback can close the database, so `body` looks whether it is
-    /// open after this has started.
+    /// open after this has started. What a callback of the deferred close throws, the call throws.
     pub(crate) fn busy<'a, R>(
         self: &Rc<Self>,
         cx: &mut JsScope<'a>,
@@ -507,6 +508,9 @@ impl Core {
         }
         if let Some(statement) = statement {
             statement.busy_depth.set(statement.busy_depth.get() - 1);
+        }
+        if result.is_ok() && cx.global().has_exception() {
+            return Err(JsError::Thrown);
         }
         result
     }
@@ -1514,6 +1518,7 @@ impl Core {
     ) -> JsResult<()> {
         let db = self.require_open(global)?;
         let name_bytes = unsafe { c_bytes(name.as_ptr()) };
+        let known = self.functions.borrow().len();
         let index = self.function_index(name_bytes, argument_count);
         let first_slot = (4 * index) as u32;
         debug_assert_eq!(object, self.object.get());
@@ -1530,6 +1535,7 @@ impl Core {
             aggregate,
         );
         if status != ffi::OK {
+            self.functions.borrow_mut().truncate(known);
             return Err(throw_result(global, db, status));
         }
         let callbacks = self.callbacks(global)?;

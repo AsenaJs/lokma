@@ -110,7 +110,8 @@ impl SQLTagStore {
         Ok(())
     }
 
-    /// The statement object for the arguments of a tag call, reset and with the values of the template bound.
+    /// The statement object for the arguments of a tag call, reset and with the values of the template bound. The
+    /// authorizer runs while a new one is prepared, and can clear the store.
     fn statement(
         &self,
         global: &JSGlobalObject,
@@ -174,6 +175,8 @@ impl SQLTagStore {
                     prepared,
                     self.core.statement_flags(),
                 );
+                let statements =
+                    js::statements_get_cached(this_value).unwrap_or(JSValue::UNDEFINED);
                 self.insert(global, statements, sql, statement)?;
                 statement
             }

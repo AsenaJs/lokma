@@ -77,6 +77,8 @@ static void keeps_other_properties(void)
     CHECK(holds("limits.mine = 1, limits.mine === 1 && Object.keys(limits)[0] === 'mine' && delete limits.mine && limits.mine === undefined"));
     CHECK(holds("const key = Symbol('length'); limits[key] = 2, limits[key] === 2 && limits.length === 10"));
     CHECK(holds("limits[0] = 3, limits[0] === 3"));
+    CHECK(holds("limits['column\\0more'] = 7, limits['column\\0more'] === 7 && limits.column === 30"));
+    CHECK(holds("!('length\\0' in limits) && !('length\u0131' in limits)"));
     js("limits = undefined");
 }
 

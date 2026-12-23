@@ -26,12 +26,15 @@ static const LkStateOps node_sqlite_classes_ops = {
     .size = sizeof(NodeSqliteClasses),
 };
 
+/// `-1` for any other name, also for one that goes on after a NUL.
 static int node_sqlite_limit_of(JSContext *ctx, JSAtom atom)
 {
-    if (JS_AtomGetKind(ctx, atom) != JS_ATOM_KIND_STRING)
+    if (__JS_AtomIsTaggedInt(atom) || JS_AtomGetKind(ctx, atom) != JS_ATOM_KIND_STRING)
         return -1;
     char text[24];
     const char *name = JS_AtomGetStr(ctx, text, sizeof(text), atom);
+    if (strlen(name) != ctx->rt->atom_array[atom]->len)
+        return -1;
     for (size_t id = 0; id < countof(node_sqlite_limits); id++)
         if (strcmp(name, node_sqlite_limits[id]) == 0)
             return (int)id;
@@ -77,6 +80,10 @@ static int node_sqlite_get_own_property_names(JSContext *ctx, JSPropertyEnum **p
         return -1;
     for (size_t id = 0; id < countof(node_sqlite_limits); id++) {
         table[id].atom = JS_NewAtom(ctx, node_sqlite_limits[id]);
+        if (table[id].atom == JS_ATOM_NULL) {
+            js_free_prop_enum(ctx, table, id);
+            return -1;
+        }
         table[id].is_enumerable = true;
     }
     *properties = table;
