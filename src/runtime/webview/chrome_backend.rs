@@ -951,7 +951,11 @@ fn write_shared_memory(bytes: &[u8]) -> Result<String, String> {
     let path = bun_core::ZStr::from_slice_with_nul(path.as_bytes());
     let flags = bun_sys::O::CREAT | bun_sys::O::RDWR | bun_sys::O::EXCL | bun_sys::O::NOFOLLOW;
     let describe = |step: &str, error: bun_sys::Error| {
-        format!("{step}: {}", bun_core::coreutils_error_map::Described(error.name()))
+        let text = core::str::from_utf8(error.name())
+            .ok()
+            .and_then(bun_core::coreutils_error_map::get_by_name)
+            .unwrap_or("unknown error");
+        format!("{step}: {text}")
     };
     let file = bun_sys::File::openat(bun_sys::Fd::cwd(), path.as_bytes(), flags, 0o600)
         .map_err(|error| describe("shm_open", error))?;
