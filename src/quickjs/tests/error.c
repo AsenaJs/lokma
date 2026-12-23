@@ -1,7 +1,18 @@
 #include "harness.h"
 #include "../glue/error.c"
+#include "../glue/language.c"
 
 #include <pthread.h>
+
+JSContext *lk_realm_create_shadow(JSContext *from)
+{
+    return NULL;
+}
+
+LkValue LK_JS_CALL BunObject_getter_main(JSContext *context)
+{
+    return LK_UNDEFINED;
+}
 
 static LkValue reported;
 static int reports;
@@ -417,6 +428,21 @@ static void a_stack_shows_who_awaits(void)
        "a5().catch(e => { result = e.stack.replace(/:\\d+/g, '') })");
     jobs();
     IS("result", "Error: as\n    at a1 (test.js)\n    at async a2 (test.js)\n    at async a3 (test.js)\n    at async a5 (test.js)");
+}
+
+static void a_stack_shows_who_awaits_keyed_promises(void)
+{
+    CHECK(lk_language_define_keyed_promises(ctx));
+    js("globalThis.result = undefined;"
+       "async function k1() { await null; await null; throw new Error('as') }"
+       "async function k2() { await Promise.allKeyed({ a: k1() }) }"
+       "async function k3() { try { await k2() } catch (e) { return e.stack } }"
+       "async function k4() { return (await Promise.allSettledKeyed({ a: k3() })).a.value }"
+       "async function k5() { await null; await null; return new Error('settled').stack }"
+       "async function k6() { return (await Promise.allSettledKeyed({ a: k5() })).a.value }"
+       "Promise.all([k4(), k6()]).then(stacks => { result = stacks.join().replace(/:\\d+/g, '') })");
+    jobs();
+    IS("result", "Error: as\n    at k1 (test.js)\n    at async k2 (test.js)\n    at async k3 (test.js)\n    at async k4 (test.js),Error: settled\n    at k5 (test.js)\n    at async k6 (test.js)");
 }
 
 static LkValue make_pending_promise(void)
@@ -1130,6 +1156,16 @@ static void code_types_and_async_frames_reach_rust(void)
     CHECK(frame_is(holder, 0, "", "/module.js", 1, 2));
     drop(holder);
     js("kept = undefined");
+    static const char *const names[][2] = { { "/queried.js?x=1", "/queried.js" }, { "queried.js?x=1", "queried.js?x=1" } };
+    for (int k = 0; k < 2; k++) {
+        lk_own(ctx, JS_Eval(ctx, module, strlen(module), names[k][0], JS_EVAL_TYPE_MODULE));
+        jobs();
+        IS("kept.sourceURL", names[k][1]);
+    }
+    const char *script = "new Error('script').sourceURL";
+    LkValue url = lk_own(ctx, JS_Eval(ctx, script, strlen(script), "/script.js?x=1", JS_EVAL_TYPE_GLOBAL));
+    give("url", url);
+    IS("url", "/script.js?x=1");
 }
 
 static void frames_are_read_from_the_text_of_a_stack(void)
@@ -1205,6 +1241,9 @@ static void an_uncaught_error_shows_where_it_was_made_and_thrown(void)
     CHECK(holder->exception.remapped && holder->exception.stack.frames_length == 4 && frame_is(holder, 0, "maker", "test.js", 1, 3) && holder->frames[2].is_of_throw);
     drop(holder);
     holder = zig_thrown("node:thing", "(function thrower() {\nthrow kept })()");
+    CHECK(holder->exception.stack.frames_length == 2);
+    drop(holder);
+    holder = zig_thrown("native", "(function thrower() {\nthrow kept })()");
     CHECK(holder->exception.stack.frames_length == 2);
     drop(holder);
     holder = zig_thrown("test.js", "(function outer() { const e = (function helper() { return new Error('made further down') })(); throw e })()");
@@ -1606,6 +1645,7 @@ RUN_TESTS(
     { "gives call sites every method of V8", gives_call_sites_every_method_of_v8 },
     { "the default prepareStackTrace formats", the_default_prepare_stack_trace_formats },
     { "a stack shows who awaits", a_stack_shows_who_awaits },
+    { "a stack shows who awaits keyed promises", a_stack_shows_who_awaits_keyed_promises },
     { "native errors get the stack of what awaits", native_errors_get_the_stack_of_what_awaits },
     { "scopes see what is pending", scopes_see_what_is_pending },
     { "says whether a call has thrown", says_whether_a_call_has_thrown },

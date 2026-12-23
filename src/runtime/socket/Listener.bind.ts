@@ -3,7 +3,7 @@ import * as table from "../../codegen/builtins/lib.ts";
 import { SecureContext } from "../api/bun/SecureContext.bind.ts";
 import { HTTPSServer } from "../server/server.bind.ts";
 
-export default b.module({ rustPath: "crate::socket::listener" });
+export default b.module({ rustPath: "crate::socket::listener", removable: "Sockets" });
 
 /** What `Bun.listen()` returns. */
 export const Listener = b.class({

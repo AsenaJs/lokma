@@ -5,13 +5,62 @@
 
 /// Other codes of these languages, as the stock Bun reads them.
 static const char intl_options_language_aliases[] =
-    " iw>he in>id ji>yi mo>ro adp>dz afr>af amh>am ara>ar asm>as aze>az bel>be ben>bn bod>bo bos>bs bre>br bul>bg"
+    " iw>he in>id ji>yi mo>ro adp>dz aar>aa afr>af amh>am ara>ar asm>as aze>az bel>be ben>bn bod>bo bos>bs bre>br bul>bg"
     " cat>ca ces>cs cym>cy dan>da deu>de dzo>dz ell>el eng>en epo>eo est>et ewe>ee fao>fo fas>fa fin>fi fra>fr fry>fy"
     " ful>ff gle>ga glg>gl guj>gu hau>ha heb>he hin>hi hrv>hr hun>hu hye>hy ibo>ig ind>id isl>is ita>it jpn>ja kal>kl"
     " kan>kn kat>ka kaz>kk khm>km kir>ky kor>ko kur>ku lao>lo lav>lv lin>ln lit>lt ltz>lb mal>ml mar>mr mkd>mk mlt>mt"
     " mol>ro mon>mn msa>ms mya>my nep>ne nld>nl nno>nn nob>nb nor>no ori>or orm>om pan>pa pol>pl por>pt pus>ps ron>ro"
     " rus>ru san>sa sin>si slk>sk slv>sl sme>se sot>st spa>es sqi>sq srp>sr swa>sw swe>sv tam>ta tel>te tha>th ton>to"
     " tsn>tn tuk>tk tur>tr uig>ug ukr>uk urd>ur uzb>uz vie>vi wol>wo xho>xh yid>yi yor>yo zho>zh zul>zu ";
+
+enum { INTL_OPTIONS_CONSTRUCTORS = 3 };
+
+/// What the unit `intl_object` keeps of `Intl` in a realm. It is here because a list of locales is read with it.
+typedef struct IntlOptionsRealm {
+    bool is_made;
+    JSValue object;
+    JSValue constructors[INTL_OPTIONS_CONSTRUCTORS];
+    /// `%Intl%.[[FallbackSymbol]]`: where a format called without `new` on an object of its own class stays.
+    JSValue fallback;
+    /// Gives the tag of an `Intl.Locale`, `undefined` for other objects.
+    JSValue locale_of;
+} IntlOptionsRealm;
+
+static void intl_options_mark(JSRuntime *rt, void *state, JS_MarkFunc *mark)
+{
+    IntlOptionsRealm *realm = state;
+    if (!realm->is_made)
+        return;
+    for (int i = 0; i < INTL_OPTIONS_CONSTRUCTORS; i++)
+        JS_MarkValue(rt, realm->constructors[i], mark);
+    JS_MarkValue(rt, realm->fallback, mark);
+    JS_MarkValue(rt, realm->locale_of, mark);
+    JS_MarkValue(rt, realm->object, mark);
+}
+
+static void intl_options_release(JSRuntime *rt, void *state)
+{
+    IntlOptionsRealm *realm = state;
+    if (!realm->is_made)
+        return;
+    realm->is_made = false;
+    for (int i = 0; i < INTL_OPTIONS_CONSTRUCTORS; i++)
+        JS_FreeValueRT(rt, realm->constructors[i]);
+    JS_FreeValueRT(rt, realm->fallback);
+    JS_FreeValueRT(rt, realm->locale_of);
+    JS_FreeValueRT(rt, realm->object);
+}
+
+static const LkStateOps intl_options_realm_ops = {
+    .size = sizeof(IntlOptionsRealm),
+    .mark = intl_options_mark,
+    .release = intl_options_release,
+};
+
+static IntlOptionsRealm *intl_options_realm(JSContext *ctx)
+{
+    return lk_state(ctx, LK_UNIT_INTL, &intl_options_realm_ops);
+}
 
 /// A keyword of the extension "u". Only the first of a key counts, also when its type is not known.
 typedef struct IntlOptionsKeyword {
@@ -24,8 +73,12 @@ typedef struct IntlOptionsKeyword {
 typedef struct IntlOptionsTag {
     /// Its code of two or three letters, the current one, or empty.
     char language[4];
+    /// The whole tag in lower case, as long as the visit lasts.
+    const char *text;
+    size_t length;
     bool has_script;
     bool is_canadian;
+    bool is_american;
     IntlOptionsKeyword kn, kf, co, nu, ca, hc;
 } IntlOptionsTag;
 
@@ -85,7 +138,7 @@ static bool intl_options_is_variant(const IntlOptionsSubtags *s)
 }
 
 /// Reads the script, the region and the variants after a language. `false` for a variant that is there twice.
-static bool intl_options_parse_language_rest(IntlOptionsSubtags *s, bool *has_script, bool *is_canadian)
+static bool intl_options_parse_language_rest(IntlOptionsSubtags *s, bool *has_script, bool *is_canadian, bool *is_american)
 {
     if (intl_options_is_alpha(s, 4, 4)) {
         if (has_script)
@@ -95,6 +148,8 @@ static bool intl_options_parse_language_rest(IntlOptionsSubtags *s, bool *has_sc
     if (intl_options_is_alpha(s, 2, 2) || (s->length == 3 && is_digit(s->start[0]) && is_digit(s->start[1]) && is_digit(s->start[2]))) {
         if (is_canadian)
             *is_canadian = intl_options_is(s, "ca");
+        if (is_american)
+            *is_american = intl_options_is(s, "us");
         intl_options_advance(s);
     }
     IntlOptionsSubtags first = *s;
@@ -156,7 +211,7 @@ static bool intl_options_parse_transformed_extension(IntlOptionsSubtags *s)
     bool has_language = intl_options_is_language(s);
     if (has_language) {
         intl_options_advance(s);
-        if (!intl_options_parse_language_rest(s, NULL, NULL))
+        if (!intl_options_parse_language_rest(s, NULL, NULL, NULL))
             return false;
     }
     size_t fields = 0;
@@ -182,7 +237,7 @@ static bool intl_options_parse_tag(const char *tag, size_t length, IntlOptionsTa
     if (s.length <= 3)
         memcpy(locale->language, s.start, s.length);
     intl_options_advance(&s);
-    if (!intl_options_parse_language_rest(&s, &locale->has_script, &locale->is_canadian))
+    if (!intl_options_parse_language_rest(&s, &locale->has_script, &locale->is_canadian, &locale->is_american))
         return false;
     uint64_t singletons = 0;
     while (s.length == 1 && intl_options_is_alphanumeric(&s, 1, 1)) {
@@ -253,6 +308,8 @@ static bool intl_options_add_tag(JSContext *ctx, JSValueConst value, IntlOptions
             lower[i] = tag[i] >= 'A' && tag[i] <= 'Z' ? tag[i] - 'A' + 'a' : tag[i];
         IntlOptionsTag parsed;
         is_valid = intl_options_parse_tag(lower, length, &parsed);
+        parsed.text = lower;
+        parsed.length = length;
         if (is_valid)
             visit(opaque, &parsed);
         else
@@ -263,6 +320,15 @@ static bool intl_options_add_tag(JSContext *ctx, JSValueConst value, IntlOptions
     return is_valid;
 }
 
+/// The tag of an `Intl.Locale` of this realm, `undefined` for another value, or an exception.
+static JSValue intl_options_locale_tag(JSContext *ctx, JSValueConst value)
+{
+    IntlOptionsRealm *realm = intl_options_realm(ctx);
+    if (!realm->is_made || !JS_IsObject(value) || JS_IsUndefined(realm->locale_of))
+        return JS_UNDEFINED;
+    return JS_Call(ctx, realm->locale_of, JS_UNDEFINED, 1, &value);
+}
+
 /// `CanonicalizeLocaleList`. False with an exception.
 static bool intl_options_read_locales(JSContext *ctx, JSValueConst locales, IntlOptionsVisit *visit, void *opaque)
 {
@@ -270,6 +336,14 @@ static bool intl_options_read_locales(JSContext *ctx, JSValueConst locales, Intl
         return true;
     if (JS_IsString(locales))
         return intl_options_add_tag(ctx, locales, visit, opaque);
+    JSValue locale = intl_options_locale_tag(ctx, locales);
+    if (JS_IsException(locale))
+        return false;
+    if (!JS_IsUndefined(locale)) {
+        bool is_added = intl_options_add_tag(ctx, locale, visit, opaque);
+        JS_FreeValue(ctx, locale);
+        return is_added;
+    }
     JSValue list = JS_ToObject(ctx, locales);
     if (JS_IsException(list))
         return false;
@@ -285,8 +359,11 @@ static bool intl_options_read_locales(JSContext *ctx, JSValueConst locales, Intl
             else if (!JS_IsString(value) && !JS_IsObject(value)) {
                 JS_ThrowTypeError(ctx, "locale value must be a string or object");
                 is_done = false;
-            } else
-                is_done = intl_options_add_tag(ctx, value, visit, opaque);
+            } else {
+                JSValue tag = intl_options_locale_tag(ctx, value);
+                is_done = !JS_IsException(tag) && intl_options_add_tag(ctx, JS_IsUndefined(tag) ? value : tag, visit, opaque);
+                JS_FreeValue(ctx, tag);
+            }
             JS_FreeValue(ctx, value);
         } else if (has < 0 || js_poll_interrupts(ctx))
             is_done = false;

@@ -1,6 +1,7 @@
 //! The expected texts are what the stock `bun` 1.5.0 prints for the same input.
 
-use crate::date::{DateOptions, format_date};
+use crate::date::{DateOptions, date_parts, format_date, resolved};
+use crate::names::display_name;
 use crate::number::*;
 use crate::zone::{NAME_LONG, NAME_SHORT, ZoneAt, date_string_zone_name};
 
@@ -321,4 +322,75 @@ fn before_1970_only_utc_has_a_name() {
         assert_eq!(text(name, NAME_SHORT), "12 AM GMT+0", "{name}");
         assert_eq!(text(name, NAME_LONG), "12 AM GMT+00:00", "{name}");
     }
+}
+
+fn list(text: &str) -> String {
+    text.replace('|', "\0")
+}
+
+#[test]
+fn a_number_in_its_parts() {
+    assert_eq!(
+        number_parts(&dollars(), b"-1234.5").into_list(),
+        list("minusSign|-|currency|$|integer|1|group|,|integer|234|decimal|.|fraction|50|")
+    );
+    assert_eq!(
+        number_parts(&compact(), b"1234567").into_list(),
+        list("integer|1|decimal|.|fraction|2|compact|M|")
+    );
+}
+
+#[test]
+fn a_date_in_its_parts() {
+    let options = DateOptions {
+        hour: 1,
+        ..DateOptions::default()
+    };
+    assert_eq!(
+        date_parts(&options, TIME, &zone("UTC", 0, false)).into_list(),
+        list("hour|1|literal| |dayPeriod|PM|")
+    );
+}
+
+#[test]
+fn resolved_widths_are_the_ones_of_the_pattern() {
+    let fields = resolved(&DateOptions {
+        hour: 1,
+        minute: 1,
+        ..DateOptions::default()
+    });
+    assert_eq!((fields.hour, fields.minute, fields.hour_cycle), (1, 2, 2));
+    let styled = resolved(&DateOptions {
+        date_style: 3,
+        ..DateOptions::default()
+    });
+    assert_eq!((styled.date_style, styled.month, styled.hour_cycle), (3, 0, 0));
+}
+
+#[test]
+fn the_name_of_a_zone_next_to_what_stands_in_brackets() {
+    let fraction = DateOptions {
+        hour: 1,
+        fraction_digits: 2,
+        zone_name: NAME_SHORT,
+        ..DateOptions::default()
+    };
+    assert_eq!(date(fraction), "1 PM UTC ├F14: 00┤");
+    let period = DateOptions {
+        second: 1,
+        day_period: 2,
+        zone_name: NAME_SHORT,
+        ..DateOptions::default()
+    };
+    assert_eq!(date(period), "9 UTC");
+}
+
+#[test]
+fn english_names() {
+    assert_eq!(display_name(b"region;US"), Some("United States"));
+    assert_eq!(display_name(b"language;en-US"), Some("American English"));
+    assert_eq!(display_name(b"short/region;US"), Some("US"));
+    assert_eq!(display_name(b"calendar;islamic"), Some("Hijri Calendar"));
+    assert_eq!(display_name(b"region;QQ"), None);
+    assert_eq!(display_name(b"region"), None);
 }

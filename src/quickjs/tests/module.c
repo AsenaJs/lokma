@@ -269,6 +269,12 @@ LkValue BunObject_getter_main(JSContext *realm)
     return lk_own(realm, JS_NewString(realm, main_path));
 }
 
+bool Bun__AOT__isFileInExecutable(const BunString *path)
+{
+    char name[512];
+    return read_text(path, name, sizeof(name)) && strncmp(name, "/held/", 6) == 0;
+}
+
 bool Bun__isMainThreadVM(void)
 {
     return true;
@@ -369,6 +375,22 @@ JSValue lk_process_env(JSContext *realm)
     JSValue env = JS_GetPropertyStr(realm, process, "env");
     JS_FreeValue(realm, process);
     return env;
+}
+
+static bool keeps_watched_imports;
+
+LkValue Bun__Mock__didStartDynamicImport(JSContext *realm, LkValue import, LkValue key)
+{
+    if (keeps_watched_imports)
+        give("watched", import);
+    return LK_UNDEFINED;
+}
+
+LkValue Bun__Mock__didResolveDynamicImport(JSContext *realm, LkValue import, LkValue key)
+{
+    if (keeps_watched_imports)
+        give("watchedKey", key);
+    return LK_UNDEFINED;
 }
 
 JSValue lk_test_module(JSContext *realm, JSValueConst filename)
@@ -811,6 +833,11 @@ JSValue lk_module_mock_redirect(JSContext *realm, JSValue key, JSValueConst impo
     return key;
 }
 
+JSValue lk_module_mock_package_import(JSContext *realm, JSValue key, JSValueConst importer, bool is_esm)
+{
+    return key;
+}
+
 void lk_module_mock_evict_loaded(JSContext *realm)
 {
 }
@@ -958,6 +985,62 @@ static void loads_a_graph(void)
     CHECK(fetches_open == 0);
     load("/app/main.js");
     CHECK(holds("log.length === 3 && ns.sum === 111"));
+}
+
+static void defers_a_module(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import defer * as ns from './dep.js'; import defer * as failed from './throws.js'; log.push('main', ns[Symbol.toStringTag], 'value' in ns); export { ns, failed }");
+    file("/app/dep.js", ESM, "import './after.js'; import './inner.js'; log.push('dep'); export const value = 1; export const then = 2; export const again = () => import('./dep.js')");
+    file("/app/after.js", ESM, "log.push('wait'); await 1; log.push('end')");
+    file("/app/inner.js", ESM, "log.push('inner')");
+    file("/app/throws.js", ESM, "throw new Error('boom')");
+    load("/app/main.js");
+    CHECK(holds("log.join() === 'wait,end,inner,dep,main,Deferred Module,true'"));
+    CHECK(holds("ns.ns.value === 1 && ns.ns.then === undefined && Reflect.ownKeys(ns.ns).map(String).join() === 'again,then,value,Symbol(Symbol.toStringTag)'"));
+    js("var tries = [1, 2].map(() => { try { return ns.failed.x } catch (e) { return e } })");
+    CHECK(holds("tries[0] === tries[1] && tries[0].message === 'boom'"));
+    js("log.length = 0; var deferred = ns.ns");
+    file("/app/lazy.js", ESM, "log.push('lazy'); export const own = 3");
+    file("/app/asks.js", ESM, "export const a = import.defer('./lazy.js'), b = import.defer('./lazy.js'), c = import.defer('./dep.js')");
+    load("/app/asks.js");
+    js("Promise.all([ns.a, ns.b, ns.c]).then(all => { globalThis.all = all })");
+    jobs();
+    CHECK(holds("log.length === 0 && all[0] === all[1] && all[2] === deferred && all[0].own === 3 && log.join() === 'lazy'"));
+}
+
+static void requires_while_a_deferred_module_runs(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import defer * as ns from './req.js'; export { ns }");
+    file("/app/req.js", ESM, "const other = require('./cycle.js'); export const r = other.z");
+    file("/app/cycle.js", ESM, "import * as q from './req.js'; export const z = 26");
+    require_from("/app/main.js");
+    load("/app/main.js");
+    CHECK(holds("ns.ns.r === 26"));
+}
+
+static void has_no_module_sources(void)
+{
+    reset();
+    file("/app/dep.js", ESM, "log.push('dep')");
+    file("/app/main.js", ESM, "log.push('main'); import source mod from './dep.js'");
+    load("/app/main.js");
+    CHECK(holds("error instanceof SyntaxError && error.code === 'ERR_SOURCE_PHASE_NOT_DEFINED' && log.length === 0"));
+    CHECK(holds("error.message === \"Source phase import object is not defined for module 'file:///app/dep.js'\""));
+    file("/app/keyword.js", ESM, "import source if from './dep.js'");
+    load("/app/keyword.js");
+    CHECK(holds("error instanceof SyntaxError && error.code === undefined && log.length === 0"));
+    file("/app/dep.cjs", CJS, "log.push('cjs'); exports.a = 1");
+    file("/app/both.js", ESM, "import source mod from './dep.cjs'; import dep from './dep.cjs'; log.push('both')");
+    load("/app/both.js");
+    CHECK(holds("error.code === 'ERR_SOURCE_PHASE_NOT_DEFINED' && log.join() === 'cjs'"));
+    js("log.length = 0");
+    file("/app/asks.js", ESM, "export const p = import.source('./dep.js').catch(e => e)");
+    load("/app/asks.js");
+    js("keep(ns.p)");
+    jobs();
+    CHECK(holds("ns.code === 'ERR_SOURCE_PHASE_NOT_DEFINED' && log.length === 0"));
 }
 
 static void nothing_runs_before_the_jobs(void)
@@ -1228,6 +1311,7 @@ static void awaits_at_the_top_level(void)
 
 static int suspended_count;
 static int suspended_line;
+static int suspended_column;
 
 static void note_suspended(void *context, const BunString *url, int32_t line, int32_t column)
 {
@@ -1236,6 +1320,7 @@ static void note_suspended(void *context, const BunString *url, int32_t line, in
     CHECK(strcmp(name, "/app/waits.js") == 0 && context == &suspended_count);
     suspended_count++;
     suspended_line = line;
+    suspended_column = column;
 }
 
 static void lists_what_never_ends(void)
@@ -1252,7 +1337,32 @@ static void lists_what_never_ends(void)
     file("/app/waits.js", ESM, "await new Promise(() => {})");
     load("/app/main.js");
     Bun__forEachSuspendedTopLevelAwait(ctx, &suspended_count, note_suspended);
-    CHECK(suspended_count == 2 && suspended_line == 0);
+    CHECK(suspended_count == 2 && suspended_line == 101);
+    reset();
+    file("/app/waits.js", ESM, "export const f = () => new FinalizationRegistry(() => {});\nconst held = {}, call = async () => { await new Promise(() => {}) };\nglobalThis.weak = new WeakRef(held);\nawait call(); held");
+    load("/app/waits.js");
+    collect();
+    Bun__forEachSuspendedTopLevelAwait(ctx, &suspended_count, note_suspended);
+    CHECK(suspended_count == 3 && suspended_line == 104);
+    static const struct {
+        const char *text;
+        int line;
+        int column;
+    } bodies[] = {
+        { "\ntry {\n  const closed = new Promise(() => {});\n  await closed;\n} catch {}", 4, 3 },
+        { "async function* each() {\n  yield 1;\n  await new Promise(() => {});\n}\nfor await (const item of each());", 5, 1 },
+        { "const pending = new Promise(() => {});\nawait 1;\n\nawait pending", 4, 1 },
+        { "const load = () => ({ result: () => new Promise(() => {}) });\nconst value = await load(\n).result()", 2, 15 },
+    };
+    for (size_t i = 0; i < countof(bodies); i++) {
+        reset();
+        file("/app/waits.js", ESM, bodies[i].text);
+        load("/app/waits.js");
+        suspended_line = 0;
+        Bun__forEachSuspendedTopLevelAwait(ctx, &suspended_count, note_suspended);
+        CHECK(suspended_line == bodies[i].line + 100 && suspended_column == bodies[i].column);
+    }
+    CHECK(holds("weak.deref() !== undefined"));
 }
 
 static bool notes_are(const char *expected)
@@ -1456,6 +1566,51 @@ static void define_getters(const char *body)
 static void delete_getters(void)
 {
     js("for (const name of ['node:process', 'node:fs']) delete require(name).seen");
+}
+
+static bool watched_is(JSPromiseStateEnum state)
+{
+    return JS_PromiseState(ctx, lk_decode(js("watched"))) == state;
+}
+
+static void tells_the_test_runner_of_an_import(void)
+{
+    reset();
+    isBunTest = keeps_watched_imports = true;
+    file("/app/main.js", ESM, "export const load = name => import(name)");
+    file("/app/plain.js", ESM, "export const v = 1");
+    file("/app/no-function.js", ESM, "export const then = 1");
+    file("/app/bad.js", ESM, "throw new Error('bad')");
+    file("/app/waits.js", ESM, "export function then(settle, refuse) { globalThis.settle = settle; globalThis.refuse = refuse; globalThis.calls = (globalThis.calls ?? 0) + 1 }");
+    load("/app/main.js");
+    static const char *const settled[] = { "/app/plain.js", "/app/no-function.js", "/app/bad.js" };
+    for (size_t i = 0; i < countof(settled); i++) {
+        give("name", lk_own(ctx, JS_NewString(ctx, settled[i])));
+        js("globalThis.done = false; ns.load(name).then(() => { done = true }, () => { done = true })");
+        CHECK(watched_is(JS_PROMISE_PENDING));
+        jobs();
+        CHECK(holds("done && watchedKey === name"));
+        CHECK(watched_is(JS_PROMISE_FULFILLED));
+    }
+    static const char *const ends[] = { "settle(1)", "refuse(new Error('no'))" };
+    for (size_t i = 0; i < countof(ends); i++) {
+        js("globalThis.done = false; globalThis.calls = 0; ns.load('/app/waits.js').then(() => { done = true }, () => { done = true })");
+        jobs();
+        CHECK(holds("!done && calls === 1"));
+        CHECK(watched_is(JS_PROMISE_PENDING));
+        js(ends[i]);
+        jobs();
+        CHECK(holds("done && calls === 1"));
+        CHECK(watched_is(JS_PROMISE_FULFILLED));
+    }
+    js("globalThis.program = ns.load('/app/waits.js'); undefined");
+    jobs();
+    JSPromiseData *program = JS_GetOpaque(lk_decode(js("program")), JS_CLASS_PROMISE);
+    CHECK(watched_is(JS_PROMISE_PENDING) && !program->is_handled);
+    js("program.catch(() => {}); settle(1)");
+    jobs();
+    js("delete globalThis.watched; delete globalThis.watchedKey; delete globalThis.program; delete globalThis.settle; delete globalThis.refuse");
+    isBunTest = keeps_watched_imports = false;
 }
 
 static void a_getter_of_the_program_runs_with_the_module(void)
@@ -2558,6 +2713,27 @@ static void loads_a_file_url_with_a_query(void)
     CHECK(path_length_of("/app/a.cjs?w=1/2") == 0 && path_length_of("/app/b.js") == 0);
 }
 
+static void an_import_call_comes_from_the_file_without_its_query(void)
+{
+    reset();
+    file("/app/a.js", ESM, "export const { n } = await import('./b.js')");
+    file("/app/b.js", ESM, "export const n = 1");
+    load("/app/a.js?v=1/2");
+    CHECK(holds("ns.n === 1"));
+    load("file:///app/a.js?w=1/2");
+    CHECK(holds("ns.n === 1"));
+}
+
+static void a_file_of_the_executable_is_one_module(void)
+{
+    reset();
+    file("/held/a.js", ESM, "export const o = {}");
+    file("/app/a.js", ESM, "export const o = {}");
+    file("/app/main.js", ESM, "const all = await Promise.all(['/held/a.js', '/held/a.js?1', '/app/a.js', '/app/a.js?1'].map(it => import('file://' + it))); export const same = [all[0] === all[1], all[2] === all[3]].join()");
+    load("/app/main.js");
+    CHECK(holds("ns.same === 'true,false'"));
+}
+
 static void leaves_loads_unfinished_at_exit(void)
 {
     reset();
@@ -2640,10 +2816,16 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "refuses code from strings", refuses_code_from_strings },
     { "notes that the entry runs", notes_that_the_entry_runs },
     { "gives functions to the builtins", gives_functions_to_the_builtins },
+    { "defers a module", defers_a_module },
+    { "requires while a deferred module runs", requires_while_a_deferred_module_runs },
+    { "has no module sources", has_no_module_sources },
     { "reads text in every encoding", reads_text_in_every_encoding },
     { "deletes from the registry for Rust", deletes_from_the_registry_for_rust },
     { "tells plugins which import is a statement", tells_plugins_which_import_is_a_statement },
     { "loads a file URL with a query", loads_a_file_url_with_a_query },
+    { "an import call comes from the file without its query", an_import_call_comes_from_the_file_without_its_query },
+    { "a file of the executable is one module", a_file_of_the_executable_is_one_module },
+    { "tells the test runner of an import", tells_the_test_runner_of_an_import },
     TEST_MODULE_MORE_TESTS
     { "leaves loads unfinished at exit", leaves_loads_unfinished_at_exit })
 #endif

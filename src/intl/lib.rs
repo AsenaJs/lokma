@@ -6,7 +6,9 @@
 #![forbid(unsafe_code)]
 
 pub mod date;
+pub mod names;
 pub mod number;
+pub mod parts;
 mod tables;
 pub mod zone;
 

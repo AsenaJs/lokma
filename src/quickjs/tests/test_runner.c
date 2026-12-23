@@ -205,6 +205,11 @@ static bool same_field(LkValue a, LkValue b)
     return js_strict_eq(ctx, lk_decode(bindgen_field(a, FIELDS_AT)), lk_decode(bindgen_field(b, FIELDS_AT)));
 }
 
+LkValue lk_node_buffer_constructor(JSContext *realm)
+{
+    return lk_own(realm, JS_Eval(realm, "globalThis.Buffer", strlen("globalThis.Buffer"), "test.js", JS_EVAL_TYPE_GLOBAL));
+}
+
 LkValue Bun__Bindgen__URLMemberFunction__hasSameHrefAs(JSContext *realm, LkValue self, LkValue other)
 {
     return lk_bool(same_field(self, other));
@@ -490,6 +495,11 @@ static void compares_classes_by_name(void)
     CHECK(holds("node(new Same(1), new Same(1)) && !node(new Same(1), new Other(1)) && nodeLoosePrototype(new Same(1), new Other(1))"));
     CHECK(holds("node({ constructor: 1 }, { constructor: 1 }) && !node({ constructor: 1 }, Object.create(null, { constructor: { value: 1, enumerable: true } }))"));
     CHECK(holds("!node({ constructor: Map, a: 1 }, { a: 1 })"));
+    js("globalThis.Buffer = function Buffer() {}; globalThis.owning = own => Object.create(own, { constructor: { value: Buffer } });");
+    CHECK(holds("node(owning({ q: 1 }), owning({ w: 2 }))"));
+    js("Object.defineProperty(globalThis, 'Buffer', { configurable: true, get() { throw new RangeError('no Buffer') } }); globalThis.Own = function () {};");
+    CHECK(holds("(() => { const own = { constructor: Own }; try { node(own, { constructor: Own }); return false } catch (error) { return error instanceof RangeError } })()"));
+    js("delete globalThis.Buffer; delete globalThis.Own; delete globalThis.owning");
     CHECK(holds("node(Object.defineProperty({}, 'constructor', { configurable: true, get() { delete this.constructor; return function X() {} } }), {})"));
     js("Same.prototype.listed = 1");
     CHECK(holds("toEqual(new Same(1), new Other(1))"));
@@ -699,6 +709,7 @@ static void asks_the_built_in_matchers(void)
         "!toEqual([1], [any(String)])",
         "toEqual('abc', stringContaining('bc')) && !toEqual('abc', stringContaining('x')) && !toEqual(1, stringContaining('1'))",
         "toEqual('a\\u4e2dbc', stringContaining('bc')) && toEqual('a\\u4e2dbc', stringContaining('\\u4e2db')) && !toEqual('abc', stringContaining('\\u4e2d')) && toEqual('', stringContaining(''))",
+        "toEqual('abc', stringContaining(new String('bc'))) && !toEqual('abc', stringContaining(new String('x')))",
         "toEqual('abc', stringMatching('^a')) && !toEqual('abc', stringMatching('^b')) && toEqual('abc', stringMatching('^b', true)) && !toEqual(1, stringMatching('1'))",
         "toEqual([1, 2, { a: 3 }], arrayContaining([{ a: 3 }, 1])) && !toEqual([1], arrayContaining([2])) && toEqual([], arrayContaining([])) && !toEqual({}, arrayContaining([]))",
         "toEqual({ a: 1, b: { c: 2 } }, objectContaining({ b: { c: 2 } })) && !toEqual({ b: { c: 2, d: 3 } }, objectContaining({ b: { c: 2 } })) && !toEqual(1, objectContaining({}))",

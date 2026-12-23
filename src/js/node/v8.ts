@@ -30,7 +30,7 @@ interface GCProfilerBinding {
 let gcProfilerBinding: GCProfilerBinding | undefined;
 /** Made at the first use: the module also loads with an engine that cannot observe collections. */
 function gcProfiler(): GCProfilerBinding {
-  return (gcProfilerBinding ??= $cpp("NodeV8.cpp", "Bun::createNodeV8Binding"));
+  return (gcProfilerBinding ??= $cpp("NodeV8.cpp", "Bun::createNodeV8Binding") as GCProfilerBinding);
 }
 
 const setNewContextsHaveGC = $newCppFunction("NodeVM.cpp", "jsFunctionSetNewContextsHaveGC", 1);

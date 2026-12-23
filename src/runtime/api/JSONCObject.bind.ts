@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::api::jsonc_object" });
+export default b.module({ rustPath: "crate::api::jsonc_object", removable: "Jsonc" });
 
 export const JSONC = b.namespace({
   parse: {

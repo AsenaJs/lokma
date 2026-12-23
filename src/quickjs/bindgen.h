@@ -309,6 +309,38 @@ static inline bool bindgen_is_bigint(LkValue v)
     return (lk_is_heap(v) && (v & LK_KIND_MASK) == LK_KIND_BIGINT) || (v >= LK_BIGINT32 && v < LK_DOUBLE_OFFSET);
 }
 
+bool Bun__RemovableFeature__isRemoved(uint16_t feature);
+LkValue Bun__throwForRemovedFeature(JSContext *ctx, uint16_t feature);
+
+#define BINDGEN_STUB_THROW 1
+#define BINDGEN_STUB_IGNORE 2
+
+/// A record for the trimmable link, laid out as those of `record_removable_entry_point!`: the code
+/// around it calls `entry` only after it has asked whether `feature` is in the executable, so that
+/// call does not keep the feature.
+#define BINDGEN_RECORD_REMOVABLE(feature, stub, entry)                            \
+    __asm__ volatile("2:\n"                                                       \
+                     ".pushsection .bun_removable_entry_points,\"e\",@progbits\n" \
+                     ".p2align 3\n"                                               \
+                     ".quad 2b\n"                                                 \
+                     ".quad " #entry "\n"                                         \
+                     ".short %c0\n"                                               \
+                     ".byte %c1\n"                                                \
+                     ".byte 0\n"                                                  \
+                     ".long 0\n"                                                  \
+                     ".popsection"                                                \
+                     :                                                            \
+                     : "i"(feature), "i"(stub))
+
+/// False with `ERR_FEATURE_REMOVED` pending.
+static inline bool bindgen_includes(JSContext *ctx, uint16_t feature)
+{
+    if (!Bun__RemovableFeature__isRemoved(feature))
+        return true;
+    Bun__throwForRemovedFeature(ctx, feature);
+    return false;
+}
+
 bool bindgen_is_string_object(LkValue v);
 /// Not a proxy of one.
 bool bindgen_is_array(LkValue v);
@@ -428,6 +460,7 @@ LkValue bindgen_receiver(LkCallFrame *frame, const BindgenClass *type);
 LkValue bindgen_throw_invalid_this(JSContext *ctx, LkCallFrame *frame, const BindgenClass *type);
 LkValue bindgen_throw_invalid_this_as_node(JSContext *ctx, const BindgenClass *type);
 LkValue bindgen_throw_invalid_this_as_webidl(JSContext *ctx, const BindgenClass *type, const char *member);
+LkValue bindgen_throw_incompatible_receiver(JSContext *ctx, const char *member);
 LkValue bindgen_throw_invalid_getter_this(JSContext *ctx, const BindgenClass *type, const char *member);
 LkValue bindgen_throw_invalid_setter_this(JSContext *ctx, const BindgenClass *type, const char *member);
 LkValue bindgen_get_field(JSContext *ctx, LkCallFrame *frame, const BindgenClass *type, const char *member, uint32_t offset, LkValue if_empty);

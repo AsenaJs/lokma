@@ -47,3 +47,7 @@ pub(crate) static CURRENCIES: Table = Table::new(include_bytes!("data/en-currenc
 /// `zone;name;name in summer;long name;long name in summer;short name;short name in summer`, and for some zones the
 /// offset of summer time in seconds. An empty name stands for the offset.
 pub(crate) static ZONES: Table = Table::new(include_bytes!("data/zones.zst"));
+/// The identifiers that `Intl.supportedValuesOf("timeZone")` lists, one to a line.
+pub(crate) static ZONE_LIST: Table = Table::new(include_bytes!("data/zone-list.zst"));
+/// `type;code`, a tab and the name, as `Intl.DisplayNames` says it, ordered by what is before the tab.
+pub(crate) static NAMES: Table = Table::new(include_bytes!("data/en-names.zst"));

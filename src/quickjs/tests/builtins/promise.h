@@ -25,6 +25,11 @@ bool JSC__JSGlobalObject__hasPendingTerminationException(JSContext *ctx)
     return JS_IsUncatchableError(ctx->rt->current_exception);
 }
 
+LkValue JSGlobalObject__tryTakeException(JSContext *context)
+{
+    return lk_own(context, JS_GetException(context));
+}
+
 bool Bun__VM__takeTerminationOutsideScript(JSContext *ctx)
 {
     return false;

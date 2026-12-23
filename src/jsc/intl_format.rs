@@ -62,6 +62,105 @@ unsafe fn give(text: &str, out: *mut u8, capacity: usize) -> usize {
     text.len()
 }
 
+/// The entries of a list, each followed by a NUL.
+fn nul_list<'a>(entries: impl Iterator<Item = &'a str>) -> String {
+    entries.flat_map(|entry| [entry, "\0"]).collect()
+}
+
+/// What `format_number` writes, as type and text of every part, each followed by a NUL.
+///
+/// # Safety
+/// `text` has `length` bytes and `out` has room for `capacity`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlNumberParts(
+    options: &NumberOptions,
+    text: *const u8,
+    length: usize,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    let text = unsafe { slice::from_raw_parts(text, length) };
+    let result = bun_intl::number::number_parts(options, text).into_list();
+    unsafe { give(&result, out, capacity) }
+}
+
+/// What `format_date` writes, as `Bun__intlNumberParts` does it.
+///
+/// # Safety
+/// `out` has room for `capacity` bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlDateParts(
+    options: &DateOptions,
+    ms: f64,
+    zone: i64,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    let result = with_zone(zone, ms, |zone| {
+        bun_intl::date::date_parts(options, ms, zone).into_list()
+    });
+    unsafe { give(&result, out, capacity) }
+}
+
+/// The fields that `resolvedOptions` of a date format says.
+#[unsafe(no_mangle)]
+extern "C" fn Bun__intlResolvedDate(options: &DateOptions, out: &mut DateOptions) {
+    *out = bun_intl::date::resolved(options);
+}
+
+/// The identifier of a zone as `resolvedOptions` says it: `+03:30` for a fixed offset.
+///
+/// # Safety
+/// `out` has room for `capacity` bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlZoneName(handle: i64, out: *mut u8, capacity: usize) -> usize {
+    let offset = |minutes: i64| {
+        let sign = if minutes < 0 { '-' } else { '+' };
+        let all = minutes.unsigned_abs();
+        format!("{sign}{:02}:{:02}", all / 60, all % 60)
+    };
+    let name = if handle >= OFFSET_ZONES {
+        offset(handle - OFFSET_ZONES - DAY_MINUTES)
+    } else {
+        let (name, seconds, _) = time_zone::at(handle as u32, 0);
+        match bun_intl::zone::canonical_name(name) {
+            Some(canonical) => canonical.to_string(),
+            None if name.is_empty() => offset(i64::from(seconds) / 60),
+            None => String::from_utf8_lossy(name).into_owned(),
+        }
+    };
+    unsafe { give(&name, out, capacity) }
+}
+
+/// The zones (`currencies` false) or the currencies that there are, each followed by a NUL.
+///
+/// # Safety
+/// `out` has room for `capacity` bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlSupported(currencies: bool, out: *mut u8, capacity: usize) -> usize {
+    let result = if currencies {
+        nul_list(bun_intl::number::supported_currencies())
+    } else {
+        nul_list(bun_intl::zone::supported_names().iter().copied())
+    };
+    unsafe { give(&result, out, capacity) }
+}
+
+/// The English name under this key of `bun_intl::names`, `usize::MAX` if there is none.
+///
+/// # Safety
+/// `key` has `length` bytes and `out` has room for `capacity`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlDisplayName(
+    key: *const u8,
+    length: usize,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    let key = unsafe { slice::from_raw_parts(key, length) };
+    bun_intl::names::display_name(key).map_or(usize::MAX, |name| unsafe { give(name, out, capacity) })
+}
+
 /// The handle of the zone with this name, -1 if there is none.
 ///
 /// # Safety

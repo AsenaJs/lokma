@@ -84,6 +84,16 @@ bool lk_coverage_define_counters(JSContext *context)
     return true;
 }
 
+bool lk_vm_define_temporal(JSContext *context)
+{
+    return true;
+}
+
+bool lk_intl_define(JSContext *context)
+{
+    return true;
+}
+
 JSContext *lk_realm_default(JSContext *context)
 {
     return ctx;
@@ -141,7 +151,7 @@ void Bun__ensureSignalHandler(void)
 {
 }
 
-static int test_import(JSContext *context, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSValueConst *resolving_functions, void *opaque)
+static int test_import(JSContext *context, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSImportPhase phase, JSValueConst *resolving_functions, void *opaque)
 {
     JSValue text = JS_NewString(context, "default loader");
     CHECK(context == ctx);
@@ -361,6 +371,29 @@ static void option_errors(void)
     IS("failure(() => new Script('1', { get filename() { throw 7 } }))", "7");
 }
 
+static void spy_targets(void)
+{
+    js("var sandbox = Object.create({ inherited: 1 }); sandbox.own = 2; var c = createContext(sandbox); var g = runInContext('this', c)");
+    JSValue global = lk_decode(js("g"));
+    JSValue sandbox = lk_decode(js("sandbox"));
+    static const char *const names[] = { "own", "inherited", "parseInt", "missing" };
+    for (size_t i = 0; i < countof(names); i++) {
+        JSAtom name = JS_NewAtom(ctx, names[i]);
+        JSValue target = lk_node_vm_spy_target(ctx, global, name);
+        if (i == 0)
+            CHECK(lk_peek(target) == lk_peek(global));
+        else if (i == 1)
+            CHECK(lk_peek(target) == lk_peek(sandbox));
+        else
+            CHECK(lk_peek(target) != lk_peek(global) && lk_peek(target) != lk_peek(sandbox));
+        JS_FreeValue(ctx, target);
+        JSValue other = lk_node_vm_spy_target(ctx, sandbox, name);
+        CHECK(lk_peek(other) == lk_peek(sandbox));
+        JS_FreeValue(ctx, other);
+        JS_FreeAtom(ctx, name);
+    }
+}
+
 static void strings(void)
 {
     IS("failure(() => runInContext('eval(\"1\")', createContext({}, { codeGeneration: { strings: false } }))).message", "Code generation from strings disallowed for this context");
@@ -386,6 +419,13 @@ static void time_limits(void)
     IS("failure(() => runInContext('try { runInNewContext(\"sleep(30)\", { sleep }, { timeout: 5 }) } catch {} for (;;) {}', c, { timeout: 20 })).message", "Script execution timed out after 20ms");
     IS("failure(() => runInContext('interrupt(); for (;;) {}', c, { breakOnSigint: true })).code", "ERR_SCRIPT_EXECUTION_INTERRUPTED");
     IS("runInContext('2', c, { breakOnSigint: true })", "2");
+    JS_SetCanBlock(rt, true);
+    js("globalThis.wait = 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0';");
+    IS("failure(() => runInContext(wait + ')', c, { timeout: 5 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    IS("runInContext(wait + ', 5)', c, { timeout: 5000 })", "timed-out");
+    IS("failure(() => runInContext('runInNewContext(\"' + wait + ')\")', c, { timeout: 5 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
+    JS_SetCanBlock(rt, false);
+    CHECK(rt->atomics_wake_at == 0);
     struct sigaction after;
     sigaction(SIGINT, NULL, &after);
     CHECK(after.sa_handler == before.sa_handler);
@@ -630,6 +670,25 @@ static void synthetic_modules(void)
     IS("var over = linked(source('import \"t\"'), t); failure(() => over.native.evaluate()) + over.status", "9errored");
 }
 
+static void import_phases(void)
+{
+    js("var phases = [], ends = [], here = linked(source('export const a = 1', { identifier: 'here' })); here.native.evaluate()");
+    js("for (const form of ['', '.defer', '.source']) for (const give of [here, here.namespace, 5]) runInThisContext(`import${form}('x')`, { importModuleDynamically(name, owner, attributes, phase) { phases.push(phase); return give } }).then(v => ends.push(typeof v === 'object' ? v.a : v), e => ends.push(e.code))");
+    jobs();
+    IS("[...new Set(phases)].join()", "evaluation,defer,source");
+    IS("ends.join()", "1,1,5,1,1,5,ERR_SOURCE_PHASE_NOT_DEFINED,ERR_VM_MODULE_NOT_MODULE,ERR_VM_MODULE_NOT_MODULE");
+    js("var log = [], put = linked(source('log.push(\"dep\"); export const a = 1')), late = source('import defer * as ns from \"x\"; log.push(\"main\", ns[Symbol.toStringTag], ns.a); export { ns }')");
+    IS("late.native.getModuleRequests()[0].phase", "defer");
+    js("linked(late, put); late.native.evaluate()");
+    IS("log.join() + put.status", "dep,main,Deferred Module,1evaluated");
+    js("var kept = late.namespace.ns; put = late = undefined");
+    jobs();
+    collect();
+    IS("kept.a", "1");
+    js("var target = source('1', { identifier: 'target' }), wants = source('import source m from \"x\"'), refused = failure(() => linked(wants, target))");
+    IS("refused.name + refused.code + refused.message + wants.status", "SyntaxErrorERR_SOURCE_PHASE_NOT_DEFINEDSource phase import object is not defined for module 'target'unlinked");
+}
+
 static void waiting_modules(void)
 {
     js("var release; var gate = new Promise(resolve => release = resolve); var tla = linked(source('export var v = await gate')); var after = linked(source('import { v } from \"tla\"; export var w = v + 1'), tla); var done = []");
@@ -692,6 +751,6 @@ static void garbage(void)
 
 RUN_TESTS({ "setup", setup }, { "names", names }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "shadow realms of contexts", shadow_realms_of_contexts },
-    { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "time limits", time_limits }, { "own queue", own_queue },
+    { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "own queue", own_queue },
     { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },
-    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "garbage", garbage })
+    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "garbage", garbage })

@@ -188,6 +188,8 @@ static void numbers_stay_from_one_snapshot_to_the_next(void)
        "globalThis.idOf = () => read(snapshot('v8')).named('Stable').find(n => n.type === 'object').id; 0");
     js("globalThis.first = idOf(); globalThis.more = Array.from({ length: 100 }, () => ({})); globalThis.second = idOf(); 0");
     CHECK(holds("first === second && first > 3"));
+    js("globalThis.ids = new Set(); for (let i = 0; i < 5; i++) { stable = undefined; stable = new class Stable { }; ids.add(idOf()) } 0");
+    CHECK(holds("ids.size === 5 && !ids.has(first)"));
 }
 
 static void arguments_and_counting(void)
@@ -408,10 +410,19 @@ static void collections_of_node_v8(void)
     lk_collection_observer(rt, true);
     js("globalThis.events = v8.stopGCProfiler(a); v8.discardGCProfiler(b); 0");
     CHECK(lk_collection_observer == NULL);
-    CHECK(holds("events.length === 1 && events[0].isFullCollection === true && events[0].usedBefore === 1000 && events[0].usedAfter === 1005"));
+    CHECK(holds("events = events.filter(e => e.usedBefore === 1000 && e.usedAfter === 1005), events.length === 1 && events[0].isFullCollection === true"));
     CHECK(holds("events[0].cost >= 0 && events[0].capacityBefore === 2000 && events[0].externalAfter === 30"));
     CHECK(holds("v8.stopGCProfiler(a) === undefined && v8.stopGCProfiler(99) === undefined && v8.discardGCProfiler(99) === undefined"));
     collections = 0;
+}
+
+static void collections_of_the_engine(void)
+{
+    js("globalThis.c = v8.startGCProfiler(); 0");
+    JS_SetGCThreshold(rt, 1);
+    js("for (let i = 0; i < 50; i++) { const a = {}; a.a = a } globalThis.events = v8.stopGCProfiler(c); 0");
+    CHECK(holds("events.length > 0 && events.every(e => e.cost >= 0)"));
+    CHECK(rt->collection_hook == NULL);
 }
 
 static void ends_with_a_profiler_running(void)
@@ -431,4 +442,5 @@ RUN_TESTS({ "the V8 form is consistent", v8_form_is_consistent },
     { "inspector bindings", inspector_bindings },
     { "sampling profiler of bun:jsc", sampling_profiler_of_bun_jsc },
     { "collections of node:v8", collections_of_node_v8 },
+    { "collections of the engine", collections_of_the_engine },
     { "ends with a profiler running", ends_with_a_profiler_running })

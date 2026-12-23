@@ -56,6 +56,13 @@ LkValue lk_exception_value(LkValue value)
     return value;
 }
 
+static LkValue thrown_in = LK_EMPTY;
+
+LkValue lk_exception_async_context(LkValue value)
+{
+    return thrown_in;
+}
+
 void Bun__closeSQLiteDatabasesOfGraphContext(uint32_t graph_context)
 {
     sqlite_closed = graph_context;
@@ -370,6 +377,14 @@ static void errors_go_to_the_handler(void)
     LkValue owner = set_hooks->rejecting(ctx);
     CHECK(set_hooks->handle_uncaught_exception(ctx, error));
     Bun__Bindgen__DomContextNative__leaveModuleGraph(ctx, previous);
+    thrown_in = previous;
+    previous = Bun__Bindgen__DomContextNative__enterModuleGraph(ctx, graph);
+    CHECK(!set_hooks->handle_uncaught_exception(ctx, error));
+    thrown_in = set_hooks->current_frame(ctx);
+    Bun__Bindgen__DomContextNative__leaveModuleGraph(ctx, previous);
+    CHECK(set_hooks->handle_uncaught_exception(ctx, error));
+    CHECK(holds("seen.pop() === 'uncaughtException boom true'"));
+    thrown_in = LK_EMPTY;
     CHECK(set_hooks->handle_unhandled_rejection(ctx, error, owner));
     CHECK(!set_hooks->handle_unhandled_rejection(ctx, error, LK_NULL));
     CHECK(holds("seen.join() === 'uncaughtException boom true,unhandledRejection boom true'"));

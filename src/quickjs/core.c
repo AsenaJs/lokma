@@ -690,6 +690,8 @@ static void lk_drop_engine_roots(JSRuntime *rt)
     JSValue exception = rt->current_exception;
     rt->current_exception = JS_UNINITIALIZED;
     JS_FreeValueRT(rt, exception);
+    JS_FreeValueRT(rt, rt->exception_async_context);
+    rt->exception_async_context = JS_UNDEFINED;
     JS_SetAsyncContext(rt, JS_UNDEFINED);
     lk_drop_jobs(rt);
 }

@@ -2,7 +2,7 @@ import * as b from "../../codegen/bindgen-lib.ts";
 import { CallbackOrOptions, DescriptionOrCallback } from "./ScopeFunctions.bind.ts";
 
 // Not `bun_test.bind.ts`: a release build leaves out a `*_test.bind.ts`.
-export default b.module({ rustPath: "crate::test_runner::bun_test::js_fns" });
+export default b.module({ rustPath: "crate::test_runner::bun_test::js_fns", removable: "Test" });
 
 const js = { capability: "js", throws: true } as const;
 

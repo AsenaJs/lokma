@@ -69,6 +69,7 @@ void lk_error_install(JSContext *ctx);
 void lk_atomics_install(JSRuntime *rt);
 
 bool json_install(JSContext *ctx);
+bool lk_language_define_keyed_promises(JSContext *ctx);
 bool collation_install(JSContext *ctx);
 bool intl_format_install(JSContext *ctx);
 
@@ -232,10 +233,17 @@ static const LkLazyProperty vm_more_globals[] = {
 };
 #undef L
 
+bool lk_intl_define(JSContext *ctx)
+{
+    static const LkLazyProperty intl = { "Intl", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = lk_intl_object };
+    return lk_lazy_define(ctx, ctx->global_obj, &intl, 1) >= 0;
+}
+
 /// Options of the process: `BUN_JSC_*` is read once, before the first engine instance is made.
 static _Atomic size_t vm_option_stack_usage;
 static _Atomic bool vm_option_keeps_garbage;
 static _Atomic bool vm_option_without_temporal;
+static _Atomic bool vm_option_without_await_dictionary;
 
 bool Bun__Temporal__isDisabled(void)
 {
@@ -484,6 +492,15 @@ static JSValue vm_make(JSContext *ctx, JSValueConst object, const LkLazyProperty
         return vm_builtin_module(ctx, property->text);
     case LK_LAZY_BUILTIN_FUNCTION:
         return vm_take_builtin(ctx, property->text);
+    case LK_LAZY_UNNAMED_BUILTIN_FUNCTION: {
+        JSValue function = vm_take_builtin(ctx, property->text);
+        if (!JS_IsException(function)
+            && JS_DefinePropertyValue(ctx, function, JS_ATOM_name, js_empty_string(JS_GetRuntime(ctx)), JS_PROP_CONFIGURABLE) < 0) {
+            JS_FreeValue(ctx, function);
+            return JS_EXCEPTION;
+        }
+        return function;
+    }
     case LK_LAZY_TEXT:
         return JS_NewString(ctx, property->text);
     default:
@@ -2191,7 +2208,7 @@ static bool vm_parse_bool(const char *text, bool *value)
 }
 
 /// Reads the options that mean something to this engine from the environment: `BUN_JSC_maxPerThreadStackUsage`,
-/// `BUN_JSC_useGC` and `BUN_JSC_useTemporal`. The others steer parts of JavaScriptCore that do not exist here and are
+/// `BUN_JSC_useGC`, `BUN_JSC_useTemporal` and `BUN_JSC_useAwaitDictionary`. The others steer parts of JavaScriptCore that do not exist here and are
 /// passed over.
 void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmText entry), bool eval_mode, bool one_shot, bool short_lived_globals, bool runs_compiled_code, bool locks_builtins, bool is_compiler)
 {
@@ -2216,6 +2233,12 @@ void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmTe
             bool uses;
             if (vm_parse_bool(value, &uses))
                 vm_option_without_temporal = !uses;
+            else
+                on_invalid((VmText){ entry, strlen(entry) });
+        } else if (vm_option_value(entry + 8, "useAwaitDictionary", &value)) {
+            bool uses;
+            if (vm_parse_bool(value, &uses))
+                vm_option_without_await_dictionary = !uses;
             else
                 on_invalid((VmText){ entry, strlen(entry) });
         }
@@ -2243,6 +2266,11 @@ static bool vm_remove_engine_globals(JSContext *ctx)
         && JS_DeleteProperty(ctx, ctx->global_obj, JS_ATOM_Symbol_toStringTag, 0) >= 0;
     JS_FreeAtom(ctx, internal_error);
     return removed;
+}
+
+static bool vm_define_keyed_promises(JSContext *ctx)
+{
+    return vm_option_without_await_dictionary || lk_language_define_keyed_promises(ctx);
 }
 
 static LkValue vm_require_map(JSContext *ctx)
@@ -2279,6 +2307,12 @@ static bool vm_define_temporal_date(JSContext *ctx)
     return removed;
 }
 
+bool lk_vm_define_temporal(JSContext *ctx)
+{
+    static const LkLazyProperty temporal[] = { { "Temporal", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = lk_temporal_object } };
+    return lk_lazy_define(ctx, ctx->global_obj, temporal, countof(temporal)) >= 0 && vm_define_temporal_date(ctx);
+}
+
 static bool vm_define_globals(JSContext *ctx)
 {
     JSValueConst global = ctx->global_obj;
@@ -2286,6 +2320,7 @@ static bool vm_define_globals(JSContext *ctx)
     JSValue setter = lk_new_host_function(ctx, "set", 0, vm_set_self, false);
     return !JS_IsException(vm_define_accessor(ctx, global, "self", getter, setter, JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE))
         && lk_lazy_define(ctx, global, vm_globals, countof(vm_globals)) >= 0
+        && lk_intl_define(ctx)
         && lk_lazy_define(ctx, global, vm_more_globals, countof(vm_more_globals)) >= 0
         && vm_define_temporal_date(ctx);
 }
@@ -2336,7 +2371,7 @@ static JSContext *vm_create_realm(JSRuntime *rt, uint32_t identifier, bool is_de
     realm->dom_context = Bun__Bindgen__DomContextNative__createForRealm(ctx, identifier);
     if (!vm_runtime(rt)->realm)
         vm_runtime(rt)->realm = ctx;
-    if (!json_install(ctx) || !collation_install(ctx) || !intl_format_install(ctx) || !vm_remove_engine_globals(ctx) || !vm_keep_weak_ref_targets(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx) || !lk_coverage_define_counters(ctx)) {
+    if (!json_install(ctx) || !collation_install(ctx) || !intl_format_install(ctx) || !vm_remove_engine_globals(ctx) || !vm_define_keyed_promises(ctx) || !vm_keep_weak_ref_targets(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx) || !lk_coverage_define_counters(ctx)) {
         if (is_default)
             vm_give_up(ctx, "set up the JavaScript global object");
         lk_scope_close(runtime, mark);
@@ -2619,7 +2654,9 @@ static void vm_destroy(JSContext *ctx)
     lk_context_destroy(ctx);
     if (rt->current_stack_frame)
         vm_finalize_below_frames(runtime);
-    lk_runtime_destroy(rt);
+    int64_t left = lk_runtime_destroy(rt);
+    if (getenv("LOKMA_REPORT_LEFT_OBJECTS"))
+        fprintf(stderr, "lokma: %" PRId64 " objects left at exit\n", left);
     if (lasting)
         Bun__Bindgen__DomContextNative__deref(lasting_dom_context);
     Bun__Bindgen__DomContextNative__deref(dom_context);

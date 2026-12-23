@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::test_runner::vi_wait" });
+export default b.module({ rustPath: "crate::test_runner::vi_wait", removable: "Test" });
 
 const js = { capability: "js", throws: true } as const;
 

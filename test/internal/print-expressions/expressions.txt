@@ -1,0 +1,202 @@
+1 + 2 * 3
+0.1 + 0.2
+1 / 0
+-0
+[-0, 0, NaN, -Infinity]
+2 ** 53 + 1
+9007199254740993n * 3n
+(123456789.123456789).toFixed(4)
+(0.000000123).toString()
+1e21
+(255).toString(16).padStart(4, "0")
+parseInt("0x1f") + parseFloat("3.5e2")
+Number.MAX_SAFE_INTEGER
+Number("  12  ") + Number("")
+typeof null + typeof undefined + typeof 1n + typeof Symbol()
+"abc".repeat(3).toUpperCase()
+"a-b-c".split("-")
+"ığüşöç İ".toUpperCase()
+"😀é".length + [..."😀é"].length
+"e\u0301".normalize("NFC").length
+"abc".at(-1) + "abc".codePointAt(1)
+encodeURIComponent("a b&c=ş")
+escape("a b ş")
+[undefined, null, true, false]
+[1, [2, [3, [4, [5]]]]]
+({ a: 1, b: "two", c: [3], d: { e: { f: { g: 1 } } } })
+({})
+[]
+[ , 1, , 2]
+Array(120).fill(7)
+Array.from({ length: 30 }, (_, i) => "item" + i)
+({ "with space": 1, 2: 3, "valid_id": 4, "a-b": 5 })
+({ [Symbol("s")]: 1, [Symbol.iterator]: 2 })
+Symbol("desc")
+Symbol.for("reg")
+[Symbol(), Symbol("")]
+Object.create(null)
+Object.assign(Object.create(null), { a: 1 })
+(() => { const o = { name: "o" }; o.self = o; return o })()
+(() => { const a = [1]; a.push(a); return a })()
+({ get x() { return 1 }, set y(v) {} })
+({ get z() { return 1 }, set z(v) {} })
+(() => { const a = [1, 2]; a.extra = "x"; return a })()
+function named() {}
+[function () {}, () => {}, async () => {}, function* g() {}, async function* ag() {}]
+(() => { function f() {} f.prop = 1; return f })()
+Math.max.bind(null)
+[Math.max, JSON.parse, Array.prototype.push]
+Math
+JSON
+Reflect
+Atomics
+new Number(5)
+[new String("ab"), new Boolean(false), Object(1n), Object(Symbol("b"))]
+(function () { return arguments })(1, "a")
+[..."abc"].entries()
+[1, 2, 3].values()
+new Set([1, 2]).keys()
+new Map([[1, 2]]).entries()
+"ab"[Symbol.iterator]()
+(function* () {})()
+Object.entries({ a: 1, b: 2 })
+Object.fromEntries([["x", [1]], ["y", null]])
+Object.groupBy([1, 2, 3, 4], n => (n % 2 ? "odd" : "even"))
+Map.groupBy([1, 2, 3], n => n > 1)
+[3, 1, 2].toSorted().toReversed()
+[1, 2, 3].with(1, 9).toSpliced(0, 1)
+[1, 2, 3, 4].findLast(n => n % 2)
+[1, 2, 3].flatMap(n => [n, n])
+[10, 1, 5].sort()
+new Set([1, 2, 3]).union(new Set([4]))
+new Set([1, 2, 3]).intersection(new Set([2, 3, 4]))
+Array.fromAsync
+new Date(0)
+new Date(1e12).toUTCString()
+new Date(1e12).toJSON()
+new Date("nonsense")
+[new Date(0), new Date(NaN)]
+Date.UTC(2000, 1, 29)
+Date.parse("Thu, 01 Jan 1970 00:00:10 GMT")
+new Date(-62198755200000).toISOString()
+(1234567.891).toLocaleString()
+/a(b+)c/gi
+"xabbbc".match(/a(b+)c/)
+"2026-12-23".match(/(?<y>\d+)-(?<m>\d+)-(?<d>\d+)/).groups
+[..."a1b2".matchAll(/\d/g)]
+"aaa".replace(/a/g, "$&$&")
+/\p{L}+/u.exec("héllo wörld")
+/a/d.exec("bab").indices
+/[[a-z]--[aeiou]]/v.test("b")
+new RegExp("/", "y")
+[/x/.source, /x/imsuy.flags, String(/\n/)]
+"one two".split(/(\s)/)
+RegExp.escape("a.b*c")
+/(a)|(b)/.exec("b")
+class A {}
+[class {}, class B extends Array {}]
+new (class Point { x = 1; y = 2 })()
+new (class P { #secret = 1; visible = 2 })()
+new (class extends Array {})(3)
+new (class M extends Map {})([[1, 2]])
+new (class E extends Error {})("boom").message
+(() => { class S { static a = 1; static m() {} } return S })()
+new (class T { get [Symbol.toStringTag]() { return "Tagged" } })()
+Object.create(class Q {}.prototype)
+(() => { class C { static #n = 0; static has(o) { return #n in o } } return C.has(C) })()
+Promise.resolve(42)
+Promise.resolve({ a: [1] })
+new Promise(() => {})
+(() => { const p = Promise.reject(new TypeError("x").message); p.catch(() => {}); return p })()
+await Promise.all([1, Promise.resolve(2)])
+await Promise.allSettled([Promise.resolve(1), Promise.reject("no")])
+await Promise.any([Promise.reject(1), Promise.reject(2)]).catch(e => [e.name, e.message, e.errors])
+await Promise.race([new Promise(r => setTimeout(r, 30, "slow")), new Promise(r => setTimeout(r, 1, "fast"))])
+await (async () => { const o = []; queueMicrotask(() => o.push("micro")); process.nextTick(() => o.push("tick")); setImmediate(() => o.push("immediate")); await new Promise(r => setTimeout(r, 5)); return o })()
+typeof Promise.withResolvers().resolve
+await Promise.try(() => 5)
+(() => { try { null.x } catch (e) { return e.name } })()
+(() => { try { JSON.parse("{") } catch (e) { return [e.name, e.message] } })()
+(() => { try { null.foo } catch (e) { return e.message } })()
+(() => { try { const o = {}; o.bar() } catch (e) { return e.message } })()
+(() => { try { undefinedName } catch (e) { return [e.name, e.message] } })()
+(() => { try { new Array(-1) } catch (e) { return [e.name, e.message] } })()
+(() => { try { (1).toFixed(101) } catch (e) { return [e.name, e.message] } })()
+(() => { try { BigInt(1.5) } catch (e) { return [e.name, e.message] } })()
+(() => { try { const c = 1; c = 2 } catch (e) { return [e.name, e.message] } })()
+(() => { try { structuredClone(() => {}) } catch (e) { return [e.name, e.message] } })()
+new Error("plain").message
+Object.keys(new AggregateError([], "agg"))
+[new Error("a").name, new RangeError("b").toString(), String(new Error("c", { cause: "d" }).cause)]
+(() => { const e = new Error("no stack"); e.stack = undefined; return e })()
+Error.isError(new TypeError())
+(() => { try { process.nextTick(1) } catch (e) { return [e.code, e.name, e.message] } })()
+(() => { try { Buffer.alloc("x") } catch (e) { return [e.code, e.name, e.message] } })()
+new Uint8Array([1, 2, 3])
+new Int16Array(4)
+[new Float32Array([1.5]), new Float64Array([-0]), new BigInt64Array([-1n]), new Uint8ClampedArray([300])]
+new Float16Array([1.337])
+new Uint8Array(200)
+new ArrayBuffer(8)
+new SharedArrayBuffer(4)
+new DataView(new ArrayBuffer(4), 1, 2)
+new Uint32Array(new Uint8Array([1, 0, 0, 0]).buffer)
+new Uint8Array([104, 105]).toHex()
+Uint8Array.fromBase64("aGVsbG8=")
+new Uint8Array([1, 2, 3]).subarray(1)
+new Map([["a", 1], [{ k: 1 }, [2]]])
+new Set(["a", 1, [2], { three: 3 }])
+new Map()
+new Set()
+new WeakMap()
+new WeakSet()
+new WeakRef({})
+new Map([[new Map([[1, new Set([2])]]), 3]])
+JSON.stringify({ a: [1, undefined, () => {}], b: undefined, c: NaN, d: new Date(0) })
+JSON.stringify({ a: { b: [1, 2] } }, null, 2)
+JSON.stringify([1n].map(String))
+JSON.stringify("\ud800\u2028")
+JSON.stringify({ a: 1, b: 2 }, ["b"])
+JSON.parse('{"__proto__": 1, "a": [1e400, -0]}')
+JSON.parse("[1,2,3]", (k, v) => (typeof v === "number" ? v * 2 : v))
+JSON.rawJSON("1")
+(() => { try { JSON.stringify(1n) } catch (e) { return [e.name, e.message] } })()
+new URL("https://user:pw@example.com:8080/a%20b?x=1&x=2#h")
+new URL("../c", "http://host/a/b/").href
+new URL("http://xn--nxasmq6b.com/").hostname
+new URL("HTTP://EXAMPLE.com:80/./a").href
+new URLSearchParams("a=1&b=2&a=3")
+new URLSearchParams({ q: "x y", z: "&" }).toString()
+URL.canParse("nope")
+new Headers({ "B": "2", "a": "1" })
+new Request("http://x/", { method: "POST", body: "hi" }).method
+new Response("body", { status: 201 }).status
+await new Response('{"a":1}').json()
+new Blob(["abc"], { type: "text/plain" })
+new FormData()
+new AbortController().signal
+new TextEncoder().encode("şa")
+new TextDecoder("utf-16le").decode(new Uint8Array([65, 0]))
+btoa("hello") + atob("aGk=")
+structuredClone(new Map([[1, { a: new Date(0), b: /r/g, c: 1n }]]))
+crypto.randomUUID().length
+Buffer.from("hello world")
+Buffer.alloc(60, 1)
+Buffer.from([1, 2, 3]).toString("base64")
+Buffer.from("ff00", "hex").readUInt16BE(0)
+Buffer.from("şğ", "latin1")
+Buffer.concat([Buffer.from("a"), Buffer.from("b")]).toJSON()
+[Buffer.byteLength("şa"), Buffer.compare(Buffer.from("a"), Buffer.from("b")), Buffer.from("abc").indexOf("c")]
+new (require("node:string_decoder").StringDecoder)("utf8").write(Buffer.from([0xc5, 0x9f]))
+require("node:util").inspect({ a: [1, { b: new Set([2]) }] }, { depth: 0 })
+require("node:util").format("%s %d %i %o %j", "a", "2", 3.9, [1], { x: 1 })
+require("node:path").join("/a/b", "../c", "d.txt")
+require("node:os").EOL.length
+Bun.inspect([new Map([[1, "a"]]), "q\"uote", 'mix"\'`'])
+Bun.deepEquals({ a: [1] }, { a: [1] })
+Bun.escapeHTML("<a href='x'>&</a>")
+Bun.stringWidth("hello 😀")
+Bun.semver.order("1.2.3", "1.10.0")
+globalThis[Symbol.toStringTag]
+[import.meta.main, typeof module, typeof exports]
+new Intl.NumberFormat("en-US").format(1234.5)

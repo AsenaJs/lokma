@@ -208,8 +208,74 @@ function currencies(): string[] {
   });
 }
 
+/** `type;code`, a tab, the name. A key with `short/` or `narrow/` before it is one whose name differs in that style. */
+function displayNames(): string[] {
+  type Type = Intl.DisplayNamesOptions["type"];
+  const names = new Map<string, string>();
+  const of = (type: Type, style: Intl.DisplayNamesOptions["style"], languageDisplay: "dialect" | "standard" = "dialect") =>
+    new Intl.DisplayNames("en", { type, style, fallback: "none", languageDisplay } as Intl.DisplayNamesOptions);
+  const letters = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+  const combinations = (count: number): string[] =>
+    count ? combinations(count - 1).flatMap(start => letters.map(letter => start + letter)) : [""];
+  const lower = (codes: string[]) => codes.map(code => code.toLowerCase());
+  const title = (codes: string[]) => codes.map(code => code[0] + code.slice(1).toLowerCase());
+  const regions = combinations(2).concat(Array.from({ length: 1000 }, (_, i) => String(i).padStart(3, "0")));
+  const codes: [Type, string[]][] = [
+    ["language", lower(combinations(2).concat(combinations(3)))],
+    ["region", regions],
+    ["script", title(combinations(4))],
+    ["currency", Intl.supportedValuesOf("currency")],
+    ["calendar", [...Intl.supportedValuesOf("calendar"), "gregorian", "islamicc", "islamic"]],
+    [
+      "dateTimeField" as Type,
+      "era year quarter month weekOfYear weekday day dayPeriod hour minute second timeZoneName".split(" "),
+    ],
+  ];
+  const found = new Map<Type, string[]>();
+  for (const [type, all] of codes) {
+    const long = of(type, "long");
+    const others = (["short", "narrow"] as const).map(style => [style, of(type, style)] as const);
+    for (const code of all) {
+      let name: string | undefined;
+      try {
+        name = long.of(code);
+      } catch {
+        continue;
+      }
+      if (name === undefined) continue;
+      if (!found.has(type)) found.set(type, []);
+      found.get(type)!.push(code);
+      names.set(`${type};${code}`, name);
+      for (const [style, formatter] of others) {
+        const other = formatter.of(code);
+        if (other !== undefined && other !== name) names.set(`${style}/${type};${code}`, other);
+      }
+    }
+  }
+  const dialect = of("language", "long");
+  const standard = of("language", "long", "standard");
+  const others = (["short", "narrow"] as const).map(style => [style, of("language", style)] as const);
+  for (const language of found.get("language")!.filter(code => code.length === 2)) {
+    const suffixes = found.get("region")!.concat(found.get("script")!, "Hans-CN", "Hant-TW", "Hant-HK");
+    for (const suffix of suffixes) {
+      const code = `${language}-${suffix}`;
+      if (Intl.getCanonicalLocales(code)[0] !== code) continue;
+      const name = dialect.of(code);
+      if (name === undefined || name === standard.of(code)) continue;
+      names.set(`language;${code}`, name);
+      for (const [style, formatter] of others) {
+        const other = formatter.of(code);
+        if (other !== undefined && other !== name) names.set(`${style}/language;${code}`, other);
+      }
+    }
+  }
+  return [...names].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, name]) => `${key}\t${name}`);
+}
+
+write("en-names.zst", displayNames());
 write("en-dates.zst", datePatterns().concat(timePatterns()));
 write("en-currencies.zst", currencies());
 const lower = (zone: string) => zone.toLowerCase();
 const zones = zoneNames("/usr/share/zoneinfo").sort((a, b) => (lower(a) < lower(b) ? -1 : 1));
+write("zone-list.zst", Intl.supportedValuesOf("timeZone"));
 write("zones.zst", zones.map(zoneLine));

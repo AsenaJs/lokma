@@ -14,6 +14,8 @@
 #endif
 
 JSValue json_parse(JSContext *ctx, JSValueConst text);
+LkValue Bun__Mock__didStartDynamicImport(JSContext *ctx, LkValue import, LkValue key);
+LkValue Bun__Mock__didResolveDynamicImport(JSContext *ctx, LkValue import, LkValue key);
 
 #define MODULE_PLACEHOLDER "\x01"
 /// `DiagnosticsHook::ModuleRequire` and `ModuleImport` of src/jsc/diagnostics_channel.rs.
@@ -121,6 +123,7 @@ BunString Bun__resolveVirtualModule(JSContext *ctx, const BunString *specifier, 
 LkValue Bun__resolveSync(JSContext *ctx, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve);
 LkValue Bun__resolveSyncWithPaths(JSContext *ctx, LkValue specifier, LkValue from, bool is_esm, bool is_user_require_resolve, const BunString *paths, size_t length);
 bool Bun__resolveWithOnResolve(ModuleStringResult *result, JSContext *ctx, const BunString *specifier, const BunString *from, BunString *query);
+bool Bun__AOT__isFileInExecutable(const BunString *path);
 void Bun__importMetaResolve(ModuleStringResult *result, JSContext *ctx, const BunString *specifier, const BunString *from, BunString *query);
 LkValue Resolver__nodeModulePathsJSValue(const BunString *path, JSContext *ctx, bool use_dirname);
 bool ModuleLoader__isBuiltin(const char *name, size_t length);
@@ -183,6 +186,8 @@ typedef struct ModuleSource {
 typedef struct ModuleEntry ModuleEntry;
 typedef struct ModuleLoad ModuleLoad;
 
+enum { MODULE_LOAD_REJECTED = JS_IMPORT_PHASE_SOURCE + 1 };
+
 struct ModuleEntry {
     struct list_head link;
     struct list_head arrival;
@@ -232,6 +237,7 @@ struct ModuleLoad {
     bool is_ready;
     bool is_abandoned;
     bool wants_namespace;
+    JSImportPhase phase;
     uint32_t pending;
     ModuleEntry *root;
     ModuleStep *stack;
@@ -3013,6 +3019,41 @@ static JSValue module_split_file_url(JSContext *ctx, const BunString *text, JSVa
     return module_string_take(ctx, &path);
 }
 
+/// The file that an `import()` comes from: its module without the query.
+static BunString module_path_of_caller(JSContext *ctx, JSAtom referrer)
+{
+    JSValue key = JS_AtomToString(ctx, referrer);
+    LkStringView view;
+    if (!JS_IsException(key) && lk_view(ctx, key, &view) && module_is_absolute(&view)) {
+        int64_t query = module_index_of(&view, '?');
+        if (query >= 0) {
+            JSValue path = module_substring(ctx, key, 0, query);
+            JS_FreeValue(ctx, key);
+            key = path;
+        }
+    }
+    BunString string = lk_to_bun(ctx, key);
+    JS_FreeValue(ctx, key);
+    return string;
+}
+
+/// A file that the executable holds is one module, whatever query it is asked with.
+static bool module_is_held_by_executable(JSContext *ctx, JSValueConst path)
+{
+    BunString file = lk_to_bun(ctx, path);
+    bool held = Bun__AOT__isFileInExecutable(&file);
+    module_string_free(&file);
+    return held;
+}
+
+/// Whether the loader has the source text of an ES module under `key`. It has none of a CommonJS module that calls
+/// `import()`, or a module that was made from its exports.
+static bool module_is_source_text(JSContext *ctx, JSAtom key)
+{
+    const ModuleEntry *entry = module_entry_of_key(module_state(ctx), key);
+    return entry && entry->definition && !entry->definition->init_func;
+}
+
 static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom referrer, bool is_statement, uint32_t *path_length)
 {
     *path_length = 0;
@@ -3031,7 +3072,9 @@ static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom refe
     }
     JSValue asked = JS_IsUndefined(query) ? js_dup(text) : JS_ConcatString(ctx, js_dup(text), js_dup(query));
     BunString request = lk_to_bun(ctx, asked);
-    BunString importer = referrer == JS_ATOM_NULL ? (BunString){ .tag = LK_BUN_STRING_EMPTY } : module_string_of_atom(ctx, referrer);
+    BunString importer = referrer == JS_ATOM_NULL ? (BunString){ .tag = LK_BUN_STRING_EMPTY }
+        : is_statement                             ? module_string_of_atom(ctx, referrer)
+                                                   : module_path_of_caller(ctx, referrer);
     JS_FreeValue(ctx, asked);
     JSValue resolved = JS_UNDEFINED;
     if (!JS_HasException(ctx)) {
@@ -3058,7 +3101,8 @@ static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom refe
             module_string_free(&result.result.value);
         if (!module_string_is_empty(&found_query)) {
             resolved = JS_ConcatString(ctx, resolved, lk_from_bun(ctx, &found_query));
-        } else if (!JS_IsUndefined(query) && !JS_IsException(resolved) && lk_view(ctx, resolved, &view) && module_is_absolute(&view)) {
+        } else if (!JS_IsUndefined(query) && !JS_IsException(resolved) && lk_view(ctx, resolved, &view) && module_is_absolute(&view)
+            && !module_is_held_by_executable(ctx, resolved)) {
             *path_length = view.length;
             resolved = JS_ConcatString(ctx, resolved, js_dup(query));
         }
@@ -3070,6 +3114,11 @@ static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom refe
         JSValue asking = is_statement && referrer != JS_ATOM_NULL ? JS_AtomToString(ctx, referrer) : JS_UNDEFINED;
         resolved = lk_module_mock_redirect(ctx, resolved, asking);
         JS_FreeValue(ctx, asking);
+    }
+    if (isBunTest && referrer != JS_ATOM_NULL && !JS_HasException(ctx)) {
+        JSValue from = JS_AtomToString(ctx, referrer);
+        resolved = lk_module_mock_package_import(ctx, resolved, from, module_is_source_text(ctx, referrer));
+        JS_FreeValue(ctx, from);
     }
     JSAtom key = JS_HasException(ctx) || JS_IsException(resolved) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, resolved);
     if (key != JS_ATOM_NULL && is_statement) {
@@ -3182,6 +3231,35 @@ static ModuleEntry *module_entry_resolve(JSContext *ctx, ModuleState *state, JSV
     return entry ? module_entry_for_caller(ctx, state, entry) : NULL;
 }
 
+/// No module has a source object: WebAssembly, whose modules have one in Bun, does not exist here.
+static void module_throw_no_source(JSContext *ctx, JSValueConst specifier, JSAtom referrer, bool is_statement)
+{
+    uint32_t path_length;
+    JSAtom key = module_resolve(ctx, specifier, referrer, is_statement, &path_length);
+    if (key == JS_ATOM_NULL)
+        return;
+    JSValue name = JS_AtomToString(ctx, key);
+    JS_FreeAtom(ctx, key);
+    LkStringView view;
+    if (!JS_IsException(name) && lk_view(ctx, name, &view) && module_has_prefix(&view, "/")) {
+        JSValue url = module_meta_url(ctx, name);
+        JS_FreeValue(ctx, name);
+        name = url;
+    }
+    const char *text = JS_IsException(name) ? NULL : JS_ToCString(ctx, name);
+    JS_FreeValue(ctx, name);
+    if (!text)
+        return;
+    JS_ThrowSyntaxError(ctx, "Source phase import object is not defined for module '%s'", text);
+    JS_FreeCString(ctx, text);
+    JSValue error = JS_GetException(ctx);
+    JSValue code = JS_NewString(ctx, "ERR_SOURCE_PHASE_NOT_DEFINED");
+    if (JS_IsException(code) || JS_DefinePropertyValueStr(ctx, error, "code", code, JS_PROP_C_W_E) < 0)
+        JS_FreeValue(ctx, error);
+    else
+        JS_Throw(ctx, error);
+}
+
 static ModuleEntry *module_entry_dependency(JSContext *ctx, ModuleState *state, ModuleEntry *entry, int index)
 {
     ModuleEntry *known = entry->dependencies[index];
@@ -3253,11 +3331,12 @@ static bool module_load_expand(JSContext *ctx, ModuleState *state, ModuleLoad *l
     if (is_linked || !module_load_visit(ctx, load, entry))
         return true;
     int count = entry->definition->req_module_entries_count;
+    const JSReqModuleEntry *requests = entry->definition->req_module_entries;
     for (int i = 0; i < count; i++)
-        if (!module_entry_dependency(ctx, state, entry, i))
+        if (requests[i].phase != JS_IMPORT_PHASE_SOURCE && !module_entry_dependency(ctx, state, entry, i))
             return false;
     for (int i = count; i-- > 0;)
-        if (!module_load_push(ctx, load, entry->dependencies[i], entry, false))
+        if (requests[i].phase != JS_IMPORT_PHASE_SOURCE && !module_load_push(ctx, load, entry->dependencies[i], entry, false))
             return false;
     return true;
 }
@@ -3587,7 +3666,7 @@ static ModuleSuspended *module_suspend_running(JSContext *ctx, ModuleState *stat
     ModuleSuspended *suspended = NULL;
     int size = 0;
     *count = 0;
-    if (!state->running)
+    if (!state->running && !ctx->rt->deferred_evaluations)
         return NULL;
     struct list_head *el;
     list_for_each(el, &ctx->loaded_modules) {
@@ -3719,8 +3798,8 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
         if (load)
             module_note_entry_evaluation(ctx, load->root);
         state->running++;
-        promise = js_evaluate_module(ctx, definition);
-        if (load && !JS_IsException(promise) && !module_report_completion(ctx, load, promise)) {
+        promise = JS_EvaluateModuleOfPhase(ctx, definition, load ? load->phase : JS_IMPORT_PHASE_EVALUATION);
+        if (load && JS_IsObject(promise) && !module_report_completion(ctx, load, promise)) {
             JS_FreeValue(ctx, promise);
             promise = JS_EXCEPTION;
         }
@@ -3737,8 +3816,29 @@ JSValue lk_module_run(JSContext *ctx, JSModuleDef *definition)
     return module_link_and_evaluate(ctx, definition, NULL);
 }
 
+/// Refuses the first `import source` of a graph. By now the rest is loaded, and its CommonJS modules have run, as in Bun.
+static bool module_load_wants_no_source(JSContext *ctx, const ModuleLoad *load)
+{
+    for (int i = 0; i < load->visited_count; i++) {
+        const ModuleEntry *entry = load->visited[i];
+        for (int j = 0; j < entry->definition->req_module_entries_count; j++) {
+            const JSReqModuleEntry *request = &entry->definition->req_module_entries[j];
+            if (request->phase != JS_IMPORT_PHASE_SOURCE)
+                continue;
+            JSValue specifier = JS_AtomToString(ctx, request->module_name);
+            if (!JS_IsException(specifier))
+                module_throw_no_source(ctx, specifier, entry->key, true);
+            JS_FreeValue(ctx, specifier);
+            return false;
+        }
+    }
+    return true;
+}
+
 static JSValue module_load_evaluate(JSContext *ctx, ModuleLoad *load)
 {
+    if (!module_load_wants_no_source(ctx, load))
+        return JS_EXCEPTION;
     for (int i = 0; i < load->visited_count; i++) {
         ModuleEntry *entry = load->visited[i];
         for (int j = 0; j < entry->definition->req_module_entries_count; j++)
@@ -3747,16 +3847,18 @@ static JSValue module_load_evaluate(JSContext *ctx, ModuleLoad *load)
     return module_link_and_evaluate(ctx, load->root->definition, load);
 }
 
-static JSValue module_load_evaluated(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int is_rejected, JSValueConst *data)
+/// `settled` is the phase of the import, or `MODULE_LOAD_REJECTED`.
+static JSValue module_load_evaluated(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int settled, JSValueConst *data)
 {
+    bool is_rejected = settled == MODULE_LOAD_REJECTED;
     JSValue value = JS_UNDEFINED;
     if (is_rejected)
         value = js_dup(argv[0]);
     else if (JS_VALUE_GET_TAG(data[2]) == JS_TAG_MODULE)
-        value = JS_GetModuleNamespace(ctx, JS_VALUE_GET_PTR(data[2]));
+        value = JS_GetModuleNamespaceOfPhase(ctx, JS_VALUE_GET_PTR(data[2]), settled);
     if (JS_IsException(value)) {
         value = JS_GetException(ctx);
-        is_rejected = 1;
+        is_rejected = true;
     }
     JS_FreeValue(ctx, JS_Call(ctx, data[is_rejected ? 1 : 0], JS_UNDEFINED, 1, vc(&value)));
     JS_FreeValue(ctx, value);
@@ -3780,10 +3882,13 @@ static JSValue module_finish_job(JSContext *ctx, int argc, JSValueConst *argv)
         JSValue module = load->wants_namespace ? JS_NewModuleValue(ctx, load->root->definition) : JS_UNDEFINED;
         JSValueConst data[] = { load->resolve[0], load->resolve[1], module };
         JSValue handlers[] = {
-            JS_NewCFunctionData(ctx, module_load_evaluated, 1, 0, 3, data),
-            JS_NewCFunctionData(ctx, module_load_evaluated, 1, 1, 3, data),
+            JS_NewCFunctionData(ctx, module_load_evaluated, 1, load->phase, 3, data),
+            JS_NewCFunctionData(ctx, module_load_evaluated, 1, MODULE_LOAD_REJECTED, 3, data),
         };
-        if (module_react(ctx, promise, handlers))
+        if (JS_IsUndefined(promise)) {
+            module_load_evaluated(ctx, JS_UNDEFINED, 0, NULL, load->phase, data);
+            load->is_done = true;
+        } else if (module_react(ctx, promise, handlers))
             load->is_done = true;
         else
             module_load_fail(ctx, load);
@@ -3814,7 +3919,7 @@ static ModuleLoad *module_load_create(JSContext *ctx, ModuleState *state, Module
     return NULL;
 }
 
-static bool module_load_into(JSContext *ctx, ModuleState *state, ModuleEntry *root, JSValue resolve, JSValue reject)
+static bool module_load_into(JSContext *ctx, ModuleState *state, ModuleEntry *root, JSImportPhase phase, JSValue resolve, JSValue reject)
 {
     ModuleLoad *load = module_load_create(ctx, state, root, false);
     if (!load) {
@@ -3823,6 +3928,7 @@ static bool module_load_into(JSContext *ctx, ModuleState *state, ModuleEntry *ro
         return false;
     }
     load->wants_namespace = true;
+    load->phase = phase;
     load->resolve[0] = resolve;
     load->resolve[1] = reject;
     module_load_advance(ctx, state, load);
@@ -3923,6 +4029,83 @@ static JSValue module_import_settled(JSContext *ctx, JSValueConst this_value, in
     return JS_UNDEFINED;
 }
 
+/// Fulfills the promise that the test runner watches once the one of the program settles. Whether anybody handles a
+/// rejection of that one is left as it is.
+static void module_watch_adopted(JSContext *ctx, JSValueConst promise, JSValueConst fulfill)
+{
+    JSPromiseData *program = JS_GetOpaque(promise, JS_CLASS_PROMISE);
+    bool was_handled = program->is_handled;
+    JSValue handlers[] = { js_dup(fulfill), js_dup(fulfill) };
+    bool is_waiting = program->promise_state == JS_PROMISE_PENDING && module_react(ctx, promise, handlers);
+    JS_FreeValue(ctx, handlers[0]);
+    JS_FreeValue(ctx, handlers[1]);
+    if (is_waiting) {
+        program->is_handled = was_handled;
+        return;
+    }
+    if (JS_HasException(ctx))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeValue(ctx, JS_Call(ctx, fulfill, JS_UNDEFINED, 0, NULL));
+}
+
+/// `data`: what settles the promise of an `import()`, and what fulfills the one that the test runner watches. A module that
+/// exports `then` may keep the program's promise waiting, and the test runner waits with it.
+static JSValue module_import_watched(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int is_rejected, JSValueConst *data)
+{
+    int may_wait = !is_rejected && JS_IsObject(argv[0]) ? JS_HasProperty(ctx, argv[0], JS_ATOM_then) : 0;
+    if (may_wait < 0)
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    if (may_wait <= 0) {
+        JS_FreeValue(ctx, JS_Call(ctx, data[1], JS_UNDEFINED, 0, NULL));
+        return JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
+    }
+    JSValue result = JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
+    if (!JS_IsException(result))
+        module_watch_adopted(ctx, JS_VALUE_GET_OBJ(data[0])->u.promise_function_data->promise, data[1]);
+    return result;
+}
+
+/// For `vi.dynamicImportSettled()`: a promise beside the one of the program, which is fulfilled just before that one settles
+/// either way, so the program's promise behaves as without it. Undefined if there is none, and then `settlers` stay as they
+/// are. The caller owns it.
+static JSValue module_watch_import(JSContext *ctx, JSValue settlers[2])
+{
+    JSValue own[2];
+    JSValue watched = JS_NewPromiseCapability(ctx, own);
+    if (JS_IsException(watched)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_UNDEFINED;
+    }
+    JSValue wrappers[2];
+    for (int i = 0; i < 2; i++) {
+        JSValueConst data[] = { settlers[i], own[0] };
+        wrappers[i] = JS_NewCFunctionData(ctx, module_import_watched, 1, i, 2, data);
+    }
+    JS_FreeValue(ctx, own[0]);
+    JS_FreeValue(ctx, own[1]);
+    if (JS_IsException(wrappers[0]) || JS_IsException(wrappers[1])) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        JS_FreeValue(ctx, wrappers[0]);
+        JS_FreeValue(ctx, wrappers[1]);
+        JS_FreeValue(ctx, watched);
+        return JS_UNDEFINED;
+    }
+    for (int i = 0; i < 2; i++) {
+        JS_FreeValue(ctx, settlers[i]);
+        settlers[i] = wrappers[i];
+    }
+    return watched;
+}
+
+/// Says which module a watched `import()` asked for, once that is known.
+static void module_name_watched_import(JSContext *ctx, JSValueConst watched, JSAtom key)
+{
+    JSValue name = JS_AtomToString(ctx, key);
+    if (Bun__Mock__didResolveDynamicImport(ctx, lk_peek(watched), lk_peek(name)) == LK_EMPTY)
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeValue(ctx, name);
+}
+
 /// Settles the caller's promise once `observed` is settled.
 static bool module_forward_import(JSContext *ctx, JSValueConst observed, JSValueConst resolve)
 {
@@ -3956,14 +4139,19 @@ static JSValue module_import_job(JSContext *ctx, int argc, JSValueConst *argv)
     size_t mark = lk_scope_open(runtime);
     ModuleState *state = module_state(ctx);
     JSValueConst reject = argv[1];
+    JSImportPhase phase = JS_VALUE_GET_INT(argv[5]);
     JSAtom referrer = JS_ValueToAtom(ctx, argv[2]);
     JSValue previous = module_enter_graph(ctx, state);
     ModuleEntry *entry = NULL;
     if (state->is_disposed)
         module_throw_disposed(ctx);
+    else if (referrer != JS_ATOM_NULL && phase == JS_IMPORT_PHASE_SOURCE)
+        module_throw_no_source(ctx, argv[3], referrer, false);
     else if (referrer != JS_ATOM_NULL)
         entry = module_entry_resolve(ctx, state, argv[3], argv[4], referrer, false);
-    if (!entry || !module_load_into(ctx, state, entry, js_dup(argv[0]), js_dup(reject))) {
+    if (entry && JS_IsObject(argv[6]))
+        module_name_watched_import(ctx, argv[6], entry->key);
+    if (!entry || !module_load_into(ctx, state, entry, phase, js_dup(argv[0]), js_dup(reject))) {
         JSValue error = JS_GetException(ctx);
         JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&error)));
         JS_FreeValue(ctx, error);
@@ -3975,7 +4163,7 @@ static JSValue module_import_job(JSContext *ctx, int argc, JSValueConst *argv)
 }
 
 /// The subscribers of `module.import` hear of an `import()` during the call, the load follows in a job.
-static int module_import_call_in_context(JSContext *ctx, JSValueConst basename, JSValueConst specifier, JSValueConst attributes, JSValueConst *resolving_functions)
+static int module_import_call_in_context(JSContext *ctx, JSValueConst basename, JSValueConst specifier, JSValueConst attributes, JSImportPhase phase, JSValueConst *resolving_functions)
 {
     if (!JS_IsString(basename)) {
         JS_ThrowTypeError(ctx, "no function filename for import()");
@@ -4006,10 +4194,13 @@ static int module_import_call_in_context(JSContext *ctx, JSValueConst basename, 
         }
     }
     bool is_started = !JS_IsException(finish) && !JS_IsException(observed);
+    JSValue watched = is_started && isBunTest ? module_watch_import(ctx, settlers) : JS_UNDEFINED;
     if (is_started) {
-        JSValueConst arguments[] = { settlers[0], settlers[1], referrer, specifier, attributes };
+        JSValueConst arguments[] = { settlers[0], settlers[1], referrer, specifier, attributes, js_int32(phase), watched };
         is_started = JS_EnqueueJob(ctx, module_import_job, countof(arguments), arguments) >= 0;
     }
+    if (is_started && JS_IsObject(watched) && Bun__Mock__didStartDynamicImport(ctx, lk_peek(watched), LK_UNDEFINED) == LK_EMPTY)
+        JS_FreeValue(ctx, JS_GetException(ctx));
     if (is_started && JS_IsFunction(ctx, finish)) {
         JSValue done = JS_Call(ctx, finish, JS_UNDEFINED, 1, vc(&observed));
         is_started = !JS_IsException(done);
@@ -4019,6 +4210,7 @@ static int module_import_call_in_context(JSContext *ctx, JSValueConst basename, 
         is_started = module_forward_import(ctx, observed, resolving_functions[0]);
     JS_FreeValue(ctx, settlers[0]);
     JS_FreeValue(ctx, settlers[1]);
+    JS_FreeValue(ctx, watched);
     JS_FreeValue(ctx, observed);
     JS_FreeValue(ctx, finish);
     JS_FreeValue(ctx, referrer);
@@ -4027,7 +4219,7 @@ static int module_import_call_in_context(JSContext *ctx, JSValueConst basename, 
 }
 
 /// The host's part of `import()`. A module of a disposed graph imports nothing any more.
-static int module_import_call(JSContext *ctx, JSValueConst function, JSValueConst basename, JSValueConst specifier, JSValueConst attributes, JSValueConst *resolving_functions, void *opaque)
+static int module_import_call(JSContext *ctx, JSValueConst function, JSValueConst basename, JSValueConst specifier, JSValueConst attributes, JSImportPhase phase, JSValueConst *resolving_functions, void *opaque)
 {
     ModuleState *state = module_state(ctx);
     if (state->is_disposed) {
@@ -4035,7 +4227,7 @@ static int module_import_call(JSContext *ctx, JSValueConst function, JSValueCons
         return -1;
     }
     JSValue previous = module_enter_graph(ctx, state);
-    int result = module_import_call_in_context(ctx, basename, specifier, attributes, resolving_functions);
+    int result = module_import_call_in_context(ctx, basename, specifier, attributes, phase, resolving_functions);
     module_leave_graph(ctx, previous);
     return result;
 }
@@ -4692,23 +4884,15 @@ static int module_compare_awaiting(const void *a, const void *b)
     return (first > second) - (first < second);
 }
 
-static int module_line_of_await(JSContext *ctx, JSModuleDef *definition)
+/// 0 if the place is not known.
+static int module_line_of_await(JSContext *ctx, JSModuleDef *definition, int *column)
 {
-    struct list_head *el;
-    list_for_each(el, &ctx->rt->gc_obj_list) {
-        JSGCObjectHeader *header = list_entry(el, JSGCObjectHeader, link);
-        if (JS_GC_TYPE(header) != JS_GC_OBJ_TYPE_ASYNC_FUNCTION)
-            continue;
-        JSAsyncFunctionData *data = (JSAsyncFunctionData *)header;
-        JSStackFrame *frame = &data->func_state.frame;
-        if (!data->is_active || !frame->cur_pc || JS_VALUE_GET_TAG(frame->cur_func) != JS_TAG_OBJECT
-            || JS_VALUE_GET_PTR(frame->cur_func) != JS_VALUE_GET_PTR(definition->func_obj))
-            continue;
-        JSFunctionBytecode *bytecode = module_bytecode(definition);
-        int column;
-        return find_line_num(ctx, bytecode, frame->cur_pc - bytecode->byte_code_buf - 1, &column);
-    }
-    return 0;
+    const JSAsyncFunctionData *body = definition->body;
+    *column = 0;
+    if (!body || !body->is_active || !body->func_state.frame.cur_pc)
+        return 0;
+    JSFunctionBytecode *bytecode = module_bytecode(definition);
+    return find_line_num(ctx, bytecode, body->func_state.frame.cur_pc - bytecode->byte_code_buf - 1, column);
 }
 
 static bool module_entry_is_settled(ModuleEntry *entry)
@@ -4749,8 +4933,8 @@ void Bun__forEachSuspendedTopLevelAwait(JSContext *ctx, void *context, void (*ca
     ModuleEntry **awaiting = module_awaiting(ctx, module_state(ctx), &count);
     for (int i = 0; i < count; i++) {
         BunString url = module_string_of_atom(ctx, awaiting[i]->key);
-        int32_t line = module_line_of_await(ctx, awaiting[i]->definition);
-        int32_t column = line > 0;
+        int32_t column;
+        int32_t line = module_line_of_await(ctx, awaiting[i]->definition, &column);
         if (line > 0)
             lk_error_remap_position(ctx, &url, &line, &column);
         callback(context, &url, line, column);
@@ -5392,6 +5576,8 @@ static JSValue module_require(JSContext *ctx, ModuleState *state, JSValueConst p
     JS_FreeValue(ctx, paths);
     if (state->factories && !JS_IsException(id) && (isBunTest || !module_is_builtin_name(ctx, id)))
         id = lk_module_mock_redirect(ctx, id, JS_UNDEFINED);
+    if (isBunTest && !JS_IsException(id))
+        id = lk_module_mock_package_import(ctx, id, parent_filename, false);
     LkStringView view;
     JSValue exports = JS_EXCEPTION;
     if (!JS_IsException(id) && lk_view(ctx, id, &view)) {

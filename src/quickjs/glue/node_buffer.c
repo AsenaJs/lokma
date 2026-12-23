@@ -403,6 +403,11 @@ static bool node_buffer_install(JSContext *ctx, JSValueConst object, const NodeB
         JSValue function = member->kind == NODE_BUFFER_BUILTIN
             ? node_buffer_builtin(ctx, member->name)
             : lk_new_host_function(ctx, member->name, member->length, member->function, member->kind == NODE_BUFFER_CONSTRUCTABLE);
+        if (member->kind == NODE_BUFFER_BUILTIN && !JS_IsException(function)
+            && JS_DefinePropertyValue(ctx, function, JS_ATOM_name, js_empty_string(JS_GetRuntime(ctx)), JS_PROP_CONFIGURABLE) < 0) {
+            JS_FreeValue(ctx, function);
+            return false;
+        }
         if (!node_buffer_define(ctx, object, member->name, function, JS_PROP_C_W_E))
             return false;
     }

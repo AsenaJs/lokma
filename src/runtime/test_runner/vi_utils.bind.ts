@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::test_runner::vi_utils" });
+export default b.module({ rustPath: "crate::test_runner::vi_utils", removable: "Test" });
 
 export const setConfig = b.fn({
   export: "Bun__ViUtils__setConfig",

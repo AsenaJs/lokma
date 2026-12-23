@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::test_runner::scope_functions" });
+export default b.module({ rustPath: "crate::test_runner::scope_functions", removable: "Test" });
 
 /** Only Vitest's `test` and `describe` take the object. */
 export const RetryOptions = b.dictionary({ count: b.f64.optional }, { reportedAs: "options.retry" });

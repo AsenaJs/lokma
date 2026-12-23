@@ -598,7 +598,7 @@ impl Worker {
             None
         } else {
             let preloads = &mut requested.preloads;
-            if preloads.len() > BunString::max_length() / size_of::<BunString>() {
+            if preloads.len() > BunString::max_buffer_length() / size_of::<BunString>() {
                 return Err(bun_alloc::AllocError.into());
             }
             (preloads.iter_mut()).try_for_each(|it| convert_file_url(&cx.heap, it))?;

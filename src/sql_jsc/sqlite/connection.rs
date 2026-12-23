@@ -393,26 +393,30 @@ pub extern "C" fn Bun__sqliteCheckpointForTermination(db: *mut c_void) {
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub extern "C" fn Bun__closeAllSQLiteDatabasesForTermination(_: &JSGlobalObject) {
-    for connection in Connection::open_connections() {
-        if connection.in_callback.get() {
-            connection.abandon_statements();
-        } else if !connection.db.get().is_null() {
-            Bun__sqliteCheckpointForTermination(connection.db.get().cast());
-            connection.close(true, false);
+    bun_removable_features::removable_body!(Sqlite, ReturnDefault, {
+        for connection in Connection::open_connections() {
+            if connection.in_callback.get() {
+                connection.abandon_statements();
+            } else if !connection.db.get().is_null() {
+                Bun__sqliteCheckpointForTermination(connection.db.get().cast());
+                connection.close(true, false);
+            }
         }
-    }
+    })
 }
 
 /// The databases that script of a `Bun.ModuleGraph` opened, when that graph is disposed: as `close(true)`. Runs no
 /// JavaScript, since the `Database` and its callbacks can be gone.
 #[unsafe(no_mangle)]
 pub extern "C" fn Bun__closeSQLiteDatabasesOfGraphContext(graph_context: u32) {
-    for connection in Connection::open_connections() {
-        if connection.graph_context == graph_context
-            && !connection.db.get().is_null()
-            && !connection.in_callback.get()
-        {
-            connection.close(true, false);
+    bun_removable_features::removable_body!(Sqlite, ReturnDefault, {
+        for connection in Connection::open_connections() {
+            if connection.graph_context == graph_context
+                && !connection.db.get().is_null()
+                && !connection.in_callback.get()
+            {
+                connection.close(true, false);
+            }
         }
-    }
+    })
 }

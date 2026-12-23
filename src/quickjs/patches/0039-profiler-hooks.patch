@@ -1,0 +1,79 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -428,6 +428,8 @@
+     JSDynamicImportFunc *dynamic_import;
+     void *dynamic_import_opaque;
+     int deferred_evaluations;
++    JSCollectionHook *collection_hook;
++    JSFreeHook *free_hook;
+     JSImportCallFunc *import_call;
+     void *import_call_opaque;
+     JSImportMetaFunc *import_meta;
+@@ -1784,12 +1786,26 @@
+             printf("GC: size=%zd\n", rt->malloc_state.malloc_size);
+         }
+ #endif
++        if (unlikely(rt->collection_hook))
++            rt->collection_hook(rt, false);
+         JS_RunGC(rt);
+         rt->malloc_gc_threshold = rt->malloc_state.malloc_size +
+             (rt->malloc_state.malloc_size >> 1);
++        if (unlikely(rt->collection_hook))
++            rt->collection_hook(rt, true);
+     }
+ }
+ 
++void JS_SetCollectionHook(JSRuntime *rt, JSCollectionHook *hook)
++{
++    rt->collection_hook = hook;
++}
++
++void JS_SetFreeHook(JSRuntime *rt, JSFreeHook *hook)
++{
++    rt->free_hook = hook;
++}
++
+ static size_t js_malloc_usable_size_unknown(const void *ptr)
+ {
+     return 0;
+@@ -2119,6 +2135,8 @@
+ 
+     if (!ptr)
+         return;
++    if (unlikely(rt->free_hook))
++        rt->free_hook(rt, ptr);
+ 
+     s = &rt->malloc_state;
+     size_t free_size = js_arena_usable_size(rt, ptr) + MALLOC_OVERHEAD;
+@@ -2135,6 +2153,7 @@
+ {
+     size_t old_size;
+     JSMallocState *s;
++    void *old_ptr = ptr;
+ 
+     if (!ptr) {
+         if (size == 0)
+@@ -2156,6 +2175,8 @@
+         return NULL;
+ 
+     s->malloc_size += js_arena_usable_size(rt, ptr) - old_size;
++    if (unlikely(rt->free_hook) && ptr != old_ptr)
++        rt->free_hook(rt, old_ptr);
+     return ptr;
+ }
+ 
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -563,6 +563,12 @@
+                             JS_MarkFunc *mark_func);
+ // not re-entrant, don't call from class finalizers
+ JS_EXTERN void JS_RunGC(JSRuntime *rt);
++/// Called before and after each collection that the engine starts by itself while it allocates. It must not run or make anything of JavaScript.
++typedef void JSCollectionHook(JSRuntime *rt, bool is_done);
++JS_EXTERN void JS_SetCollectionHook(JSRuntime *rt, JSCollectionHook *hook);
++/// Called with the address of a cell, a text or any other memory of the runtime that is about to be freed, or that has just moved elsewhere. It must not read what is there.
++typedef void JSFreeHook(JSRuntime *rt, void *ptr);
++JS_EXTERN void JS_SetFreeHook(JSRuntime *rt, JSFreeHook *hook);
+ JS_EXTERN bool JS_IsLiveObject(JSRuntime *rt, JSValueConst obj);
+ 
+ JS_EXTERN JSContext *JS_NewContext(JSRuntime *rt);

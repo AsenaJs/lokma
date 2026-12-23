@@ -3059,6 +3059,8 @@ export interface SignatureOptions extends SignatureColumns, EntryColumns {
   /** Its own `name` property says `bound join` where it prints and is traced as `join`, as a bound function does. */
   namedAsBound?: boolean;
   replacesBoundFunction?: boolean;
+  /** The feature of `src/trim/features` that the body belongs to: `--trim` can leave the body out, and a call then throws `ERR_FEATURE_REMOVED`. Defaults to the class's, and that to the module's. */
+  removable?: string;
 }
 
 /** What `b.fn` takes. */
@@ -3099,6 +3101,7 @@ export class Signature {
   readonly cppSymbol: string | undefined;
   readonly cppInlineBody: { name: string; header: string } | undefined;
   readonly length: number | undefined;
+  readonly removable: string | undefined;
   readonly columns: SignatureColumns & EntryColumns;
   /** `hasThisValue`: the body is also handed its own JS object. `isProperty`: JS can call it, so each argument is converted from a JS value. */
   constructor(
@@ -3142,7 +3145,9 @@ export class Signature {
       "fresh",
       "calledFromCpp",
       "static",
+      "removable",
     ]);
+    this.removable = options.removable;
     this.length = options.length;
     this.givenName = options.name;
     this.namedAsBound = options.namedAsBound ?? false;
@@ -3355,6 +3360,10 @@ export class FunctionDefinition {
         `every overload gives ${key} the same value`,
       );
     assert(
+      !this.signatures[0].rejects || this.signatures.every(({ webIDL }) => webIDL === this.signatures[0].webIDL),
+      "every overload gives webIDL the same value",
+    );
+    assert(
       this.signatures.length === 1 ||
         !this.signatures.some(signature => signature.args.some(arg => isIfPassed(arg.type))),
       ".ifPassed is not for overloads: the kind of an argument chooses one, and an argument that is not passed has none",
@@ -3456,8 +3465,8 @@ export interface FunctionField extends Omit<SignatureOptions, "rustPath" | "cppS
   passThis?: boolean;
   /** It returns its receiver: every arm of the Rust function hands back the wrapper that `passThis` passes. The thunk hands that on and holds it to nothing. */
   answersThis?: boolean;
-  /** When `this` is not an instance: `"throw"` (the default) throws `ERR_INVALID_THIS`, `"throwAsNode"` does with Node's message, `"undefined"` returns `undefined`. With `"accept"` Rust gets `this_value: JsLocal<'a>`, whatever it is, in place of `&self`. */
-  invalidThis?: "throw" | "throwAsNode" | "undefined" | "accept";
+  /** When `this` is not an instance: `"throw"` (the default) throws `ERR_INVALID_THIS`, `"throwAsNode"` does with Node's message, `"undefined"` returns `undefined`, `"throwAsMember"` says "Can only call X.y on instances of X" and `"throwAsReceiver"` says "y called on incompatible receiver". With `"accept"` Rust gets `this_value: JsLocal<'a>`, whatever it is, in place of `&self`. */
+  invalidThis?: "throw" | "throwAsNode" | "throwAsMember" | "throwAsReceiver" | "undefined" | "accept";
   /** Before that, this Rust function is asked for an instance to take the place of `this`: `fn(&JsHeap<'a>, JsLocal<'a>) -> Option<JsWrapper<'a, Self>>`. */
   standInForThis?: string;
   /** Defaults to the class's. */
@@ -3549,7 +3558,7 @@ export interface GetterField extends SignatureColumns, EntryColumns {
   /** For a static getter: JavaScript sees a data property, whose value is what the getter returns at each read. */
   looksLikeData?: boolean;
   /** When `this` is not an instance: `"throwAsFunction"` throws what a function of the class does, and the others are as a function's. Defaults to the engine's `TypeError`. */
-  invalidThis?: "throwAsFunction" | "throwAsNode" | "undefined" | "accept";
+  invalidThis?: "throwAsFunction" | "throwAsNode" | "throwAsMember" | "undefined" | "accept";
   /** Without a setter: assigning does nothing in strict mode either. With `"lenientSetter"`, `Reflect.set()` returns `true`, as for `[LegacyLenientSetter]`. */
   ignoresAssignment?: true | "lenientSetter";
 }
@@ -3651,6 +3660,8 @@ export interface ClassOptions extends ClassTableColumns {
   errorCodeIfCalled?: string;
   /** With `webIDL`: the prototype of the prototype cannot be changed. */
   immutablePrototype?: boolean;
+  /** The feature of `src/trim/features` that every member belongs to, unless a member says another one. */
+  removable?: string;
   /** Code that `--trim` leaves makes instances, so only the constructor goes, and the methods of the prototype that the table of built-ins gives a feature. With `"accessorsOnly"`, every function goes. */
   outlivesFeature?: boolean | "accessorsOnly";
   /** The class inherits from this one, which has `final: false`, as one WebIDL interface does from another. See "extends" in the docs. */
@@ -3754,7 +3765,7 @@ export class Method extends Signature {
   readonly receiver: Receiver;
   readonly passThis: boolean;
   readonly answersThis: boolean;
-  readonly invalidThis: "throw" | "throwAsNode" | "undefined" | "accept";
+  readonly invalidThis: "throw" | "throwAsNode" | "throwAsMember" | "throwAsReceiver" | "undefined" | "accept";
   readonly standInForThis: string | undefined;
   readonly enumerable: boolean | undefined;
   readonly configurable: boolean | undefined;
@@ -3940,8 +3951,8 @@ export class Getter {
     );
     this.invalidThis = options.invalidThis;
     assert(
-      [undefined, "throwAsFunction", "throwAsNode", "undefined", "accept"].includes(this.invalidThis),
-      `${name}: the invalidThis of an accessor is "throwAsFunction", "throwAsNode", "undefined" or "accept"`,
+      [undefined, "throwAsFunction", "throwAsNode", "throwAsMember", "undefined", "accept"].includes(this.invalidThis),
+      `${name}: the invalidThis of an accessor is "throwAsFunction", "throwAsNode", "throwAsMember", "undefined" or "accept"`,
     );
     for (const key of this.receiver === "value" ? (["passThis", "cache", "setter"] as const) : [])
       assert(!options[key], `${name}: ${key} needs an instance, and invalidThis is "accept"`);
@@ -4094,6 +4105,7 @@ export class ClassType extends NamedType {
   readonly inheritsToStringTag: boolean;
   readonly immutablePrototype: boolean;
   readonly outlivesFeature: boolean | "accessorsOnly";
+  readonly removable: string | undefined;
   readonly refCounted: boolean;
   /** No member has `mutates`, so every member takes `&self`. */
   readonly sharedThis: boolean;
@@ -4156,6 +4168,7 @@ export class ClassType extends NamedType {
       "errorCodeIfCalled",
       "immutablePrototype",
       "outlivesFeature",
+      "removable",
       "extends",
       "refCounted",
       "finalize",
@@ -4222,7 +4235,7 @@ export class ClassType extends NamedType {
         assert(options[key] === undefined, `${key}: a class with extends has what its base has`);
       assert(
         typeof options.construct !== "object" ||
-          !(this.webIDL || this.base.refCounted || "passStructure" in options.construct),
+          !(this.webIDL || this.base.refCounted || [options.construct].flat().some(overload => "passStructure" in overload)),
         "construct: a class that has its base's struct returns the struct, and is neither webIDL nor refCounted",
       );
       assert(
@@ -4261,6 +4274,7 @@ export class ClassType extends NamedType {
     this.errorCodeIfCalled = options.errorCodeIfCalled;
     this.immutablePrototype = options.immutablePrototype ?? false;
     this.outlivesFeature = options.outlivesFeature ?? false;
+    this.removable = options.removable;
     assert(this.webIDL || !Array.isArray(options.construct), "construct: overloads are for a webIDL class");
     assert(this.base || options.rustPath !== undefined, "a class has a rustPath");
     this.rustPath = options.rustPath ?? this.base!.rustPath;
@@ -4891,7 +4905,10 @@ export class NamespaceDefinition {
 export class ModuleDefinition {
   /** Rust path the file's functions live under, e.g. `crate::node::node_os`. */
   readonly rustPath: string;
-  constructor(options: { rustPath: string }) {
+  /** The feature of every function and class of the file that names none itself. */
+  readonly removable: string | undefined;
+  constructor(options: { rustPath: string; removable?: string }) {
     this.rustPath = options.rustPath;
+    this.removable = options.removable;
   }
 }

@@ -1,6 +1,6 @@
 import * as b from "../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::virtual_machine_exports" });
+export default b.module({ rustPath: "crate::virtual_machine_exports", removable: "InternalForTesting" });
 
 export const setSyntheticAllocationLimitForTesting = b.fn({ args: { limit: b.f64 }, returns: b.usize });
 

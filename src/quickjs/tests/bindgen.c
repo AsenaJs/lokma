@@ -29,12 +29,14 @@ static void *scarce_realloc(void *memory, size_t size)
 #include "GeneratedEvent.c"
 #include "GeneratedFetchHeaders.c"
 #include "GeneratedMIMEType.c"
+#include "GeneratedRemovable.c"
 #include "GeneratedBindings+Tables.c"
 
 #include "bindgen/units.h"
 #include "bindgen/rust.h"
 #include "bindgen/native.h"
 #include "bindgen/web.h"
+#include "bindgen/removable.h"
 
 #include <sys/wait.h>
 #include <unistd.h>
@@ -368,6 +370,24 @@ static void a_live_constructor_has_a_realm(void)
     lk_context_destroy(other);
 }
 
+static void a_member_of_a_changed_class(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    give("Counter", bindgen_constructor(ctx, &bindgen_class_TestCounter));
+    give("memberOf", lk_own(ctx, lk_new_host_function(ctx, "memberOf", 2, jsBindgenClassMember, false)));
+    js("var saved = Object.getOwnPropertyDescriptors(Counter.prototype);"
+       "delete Counter.prototype.count; Counter.prototype.increment = () => 'of the program';"
+       "var counter = new Counter(5); var increment = memberOf(counter, 'increment'); var count = memberOf(counter, 'count');"
+       "Object.defineProperties(Counter.prototype, saved);"
+       "var refused = [[counter, 'missing'], [{}, 'count'], [counter]].map(values => { try { memberOf(...values); } catch (error) { return error.name; } });"
+       "var thrown = new RangeError(); try { memberOf(counter, { toString() { throw thrown; } }); } catch (error) { var caught = error; }");
+    CHECK(holds("increment.call(counter, 2) === 7 && count.call(counter) === 7"));
+    CHECK(holds("increment.name === 'increment' && increment.length === saved.increment.value.length"));
+    CHECK(holds("refused.join() === 'TypeError,TypeError,TypeError' && caught === thrown"));
+    js("Counter = memberOf = counter = saved = increment = count = undefined");
+    lk_scope_close(runtime, mark);
+}
+
 static int interrupt(JSContext *realm, void *stops)
 {
     return *(bool *)stops;
@@ -416,6 +436,51 @@ static void running_out_of_memory_can_be_caught(void)
     CHECK(!Bun__Bindgen__mayHaveToStop(ctx) && Bun__Bindgen__isWithinHeapLimit(ctx));
 }
 
+static void a_removed_feature_is_not_reached(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    give("measure", js2native_bindgen_Removable_measure(ctx));
+    give("Removable", bindgen_constructor(ctx, &bindgen_class_Removable));
+    js("globalThis.calls = [];"
+       "globalThis.counted = (name, value) => ({ toString() { calls.push(name); return String(value) }, valueOf() { calls.push(name); return value } });"
+       "globalThis.Bare = (function () {}).bind();"
+       "Object.defineProperty(Bare, 'prototype', { get() { calls.push('prototype'); return Removable.prototype } });"
+       "globalThis.refused = call => { try { call() } catch (error) { return error.code === 'ERR_FEATURE_REMOVED' } return false }");
+    CHECK(holds("measure(counted('text', 'abc'), counted('times', 2)) === 6 && calls.splice(0).join() === 'text,times'"));
+    CHECK(holds("(globalThis.kept = new Removable(counted('start', 3))) instanceof Removable && calls.splice(0).join() === 'start'"));
+    CHECK(holds("kept.add(counted('amount', 2)) === 5 && calls.splice(0).join() === 'amount'"));
+    CHECK(holds("kept.count === 5 && (kept.count = counted('count', 9), kept.count === 9) && calls.splice(0).join() === 'count'"));
+    CHECK(holds("Reflect.construct(Removable, [counted('start', 1)], Bare) instanceof Removable && calls.splice(0).join() === 'prototype,start'"));
+    js("kept = undefined");
+    lk_scope_close(runtime, mark);
+    collect();
+    lk_settle(runtime, runtime->length);
+    CHECK(alive_removables == 0);
+
+    mark = lk_scope_open(runtime);
+    js("globalThis.kept = new Removable(1)");
+    is_feature_removed = true;
+    static const char *const refused[] = {
+        "refused(() => measure(counted('text', 'abc'), counted('times', 2)))",
+        "refused(() => new Removable(counted('start', 3)))",
+        "refused(() => Reflect.construct(Removable, [counted('start', 1)], Bare))",
+        "refused(() => kept.add(counted('amount', 2)))",
+        "refused(() => kept.count)",
+        "refused(() => { kept.count = counted('count', 9) })",
+    };
+    for (size_t i = 0; i < countof(refused); i++) {
+        CHECK(holds(refused[i]));
+        CHECK(holds("calls.splice(0).length === 0"));
+    }
+    js("kept = undefined");
+    lk_scope_close(runtime, mark);
+    collect();
+    lk_settle(runtime, runtime->length);
+    CHECK(alive_removables == 1);
+    is_feature_removed = false;
+    alive_removables = 0;
+}
+
 /// A runtime of its own, where another class takes the first id.
 static void *in_another_thread(void *opaque)
 {
@@ -462,8 +527,10 @@ static int run_shard(int index)
         { "a property table in C", a_property_table_in_c },
         { "a live property is like one of Bun", a_live_property_is_like_one_of_bun },
         { "a live constructor has a realm", a_live_constructor_has_a_realm },
+        { "a member of a changed class", a_member_of_a_changed_class },
         { "running out of memory can be caught", running_out_of_memory_can_be_caught },
         { "every thread has the classes", every_thread_has_the_classes },
+        { "a removed feature is not reached", a_removed_feature_is_not_reached },
     };
     int failed = run_tests(tests, index == 0 ? countof(tests) : 1, (void *)0x1234567890ull);
     if (alive_counters || alive_ref_counted || live_blobs || live_buffers || live_natives || live_events) {
