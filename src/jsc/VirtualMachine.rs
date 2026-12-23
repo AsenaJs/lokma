@@ -6002,7 +6002,7 @@ impl VirtualMachine {
                 let Ok(original_source) = bun_removable_features::call_removable_or!(
                     RuntimeTranspiler,
                     ReturnDefault,
-                    { break 'code bun_core::Utf8Bytes::EMPTY },
+                    { break 'code crate::embedded_modules::text_of(self, &frames[top].source_url) },
                     ModuleLoader::fetch_without_on_load_plugins,
                     self,
                     global,
