@@ -963,6 +963,28 @@ static void a_sort_writes_back_what_it_has_read(void)
     js("delete globalThis.sorted");
 }
 
+static void a_sort_asks_like_bun(void)
+{
+    js("globalThis.asked = (array, answer) => { const calls = []; const sorted = array.sort((x, y) => { calls.push(x + ',' + y); return answer(x, y) }); return calls.join(' ') + ' > ' + sorted.join() };"
+       "globalThis.long = (length, less) => { let state = 7, calls = 0, seen = 0; const values = Array.from({ length }, (_, i) => ({ key: (state = state * 16807 % 2147483647) % 50, i }));"
+       "  values.sort((x, y) => { calls++; seen = Math.imul(seen, 31) + x.i * 1009 + y.i | 0; return less(x.key, y.key) }); return calls + ',' + seen + ',' + values.every((x, i) => !i || values[i - 1].key < x.key || values[i - 1].key === x.key && values[i - 1].i < x.i) };");
+    CHECK(holds("asked([0, 1], () => 0) === '1,0 > 0,1' && asked([0, 1, 2], () => 0) === '1,0 2,1 > 0,1,2'"));
+    CHECK(holds("asked([0, 1, 2], () => -1) === '1,0 2,0 2,1 > 2,1,0' && asked([0, 1, 2], () => 1) === '1,0 2,1 > 0,1,2'"));
+    CHECK(holds("asked([0, 1, 2], () => false) === '1,0 2,0 2,1 > 2,1,0' && asked([0, 1, 2], () => true) === '1,0 2,1 > 0,1,2'"));
+    CHECK(holds("[NaN, undefined, null, '', '1', {}].every(answer => asked([0, 1, 2], () => answer) === '1,0 2,1 > 0,1,2')"));
+    CHECK(holds("asked(Int32Array.of(5, 3, 8, 1, 9, 2, 7), (x, y) => x - y) === '3,5 8,5 1,5 1,3 9,5 9,8 2,5 2,3 2,1 7,5 7,9 7,8 > 1,2,3,5,7,8,9'"));
+    CHECK(holds("[{ k: 1, i: 0 }, { k: 0, i: 1 }, { k: 1, i: 2 }, { k: 0, i: 3 }].sort((x, y) => x.k < y.k ? -1 : 1).map(x => x.i).join() === '1,3,0,2'"));
+    CHECK(holds("[3, 1, 2].sort((x, y) => x > y).join() === '1,2,3' && [3, 1, 2].toSorted((x, y) => x > y).join() === '1,2,3'"));
+    CHECK(holds("long(300, (x, y) => x - y) === '2111,230212353,true' && long(300, (x, y) => x < y ? -1 : 1) === '2111,230212353,true'"));
+    CHECK(holds("long(5000, (x, y) => x - y) === '46639,-853432025,true'"));
+    CHECK(holds("(() => { const values = Array.from({ length: 500 }, (_, i) => ({ i: i * 7 % 500 })); let left = 1500; try { values.sort((x, y) => { if (!left--) throw 'enough'; return x.i - y.i }) } catch (error) {"
+                "  return error === 'enough' && values.every((x, i) => x.i === i * 7 % 500) } })()"));
+    CHECK(holds("(() => { try { [2, 1].sort(() => 1n) } catch (error) { return error instanceof TypeError } })()"));
+    CHECK(holds("(calls => { [3, , undefined, 1, 2].map(k => k && { toString() { calls.push(k); return String(k) } }).sort(); return calls.join() === '3,1,2' })([])"));
+    CHECK(holds("['b', 'a', undefined, 'c', , 'a'].sort().join() === 'a,a,b,c,,'"));
+    js("delete globalThis.asked; delete globalThis.long");
+}
+
 static void a_typed_sort_compares_the_values_that_were_there(void)
 {
     CHECK(holds("(a => { a.sort((x, y) => { a.fill(9); return x - y }); return String(a) === '1,2,3' })(new Int32Array([3, 1, 2]))"));
@@ -1503,6 +1525,46 @@ static void eval_keeps_a_var_that_is_there(void)
     CHECK(holds("(0, eval)(\"(function () { eval('var q = 1'); delete q; eval('var q'); return q === undefined })()\")"));
 }
 
+static void a_number_is_ordered_beside_a_bigint(void)
+{
+    js("globalThis.wrong = () => {"
+       "  const numbers = [-Infinity, -Number.MAX_VALUE, -1e300, -(2 ** 64), -(2 ** 63), -(2 ** 53), -2147483649, -2147483648, -3, -2, -1.5, -1, -0.5, -5e-324];"
+       "  numbers.push(-0, ...numbers.map(n => -n), NaN);"
+       "  const sizes = [0n, 1n, 2n, 3n, 2147483647n, 2147483649n, 2n ** 53n + 1n, 2n ** 63n - 1n, 2n ** 63n, 2n ** 64n, 2n ** 64n + 1n, 2n ** 1023n, 2n ** 1100n, 10n ** 300n];"
+       "  const order = (n, b) => { if (n !== n) return NaN; if (!isFinite(n)) return n > 0 ? 1 : -1; const i = BigInt(Math.floor(n)); return i < b ? -1 : i > b ? 1 : n > Math.floor(n) ? 1 : 0 };"
+       "  for (const n of numbers) for (const b of [...sizes, ...sizes.map(x => -x)]) { const o = order(n, b), got = [n < b, n <= b, n > b, n >= b, n == b, b < n, b <= n, b > n, b >= n, b == n];"
+       "    const want = [o < 0, o <= 0, o > 0, o >= 0, o === 0, o > 0, o >= 0, o < 0, o <= 0, o === 0]; if (got.join() !== want.join()) return n + ' ' + b } return '' }; undefined");
+    CHECK(holds("wrong() === ''"));
+    CHECK(holds("!(-0.5 < -1n) && -2147483649 < -1n && !(-1n < -2147483649) && -1n < -0.5 && '-0.5' > -1n === false"));
+    js("delete globalThis.wrong");
+}
+
+static void a_next_of_another_realm_makes_its_pairs_there(void)
+{
+    JSContext *other = JS_NewContext(rt);
+    const char *text = "({ map: new Map([[1, 2]]), set: new Set([1]), list: [1], Array, TypeError })";
+    JSValue made = JS_Eval(other, text, strlen(text), "other.js", JS_EVAL_TYPE_GLOBAL);
+    give("other", lk_own(ctx, made));
+    CHECK(holds("(() => { const first = from => { for (const value of from) return value }, { Array: Theirs } = other;"
+                "  return [other.map, other.map.entries(), other.set.entries(), other.list.entries()].every(from => first(from) instanceof Theirs)"
+                "    && [...other.map][0] instanceof Theirs && Array.from(other.map)[0] instanceof Theirs && first(new Map([[1, 2]])) instanceof Array })()"));
+    CHECK(holds("(() => { const next = other.map[Symbol.iterator]().next;"
+                "  try { for (const value of { [Symbol.iterator]: () => ({ next }) }) value } catch (e) { return e instanceof other.TypeError } })()"));
+    js("delete globalThis.other");
+    JS_FreeContext(other);
+}
+
+static void nothing_does_not_ask_its_key(void)
+{
+    js("globalThis.asked = code => { const log = [], key = { toString() { log.push('key'); return 'x' } }, value = () => { log.push('value'); return 1 };"
+       "  try { new Function('key', 'value', code)(key, value) } catch (e) { return e.constructor.name + ' ' + log.join() } return 'ran ' + log.join() }; undefined");
+    CHECK(holds("['null', 'undefined'].every(base => ['B[key] = value()', \"'use strict'; B[key] = value()\", '[B[key]] = [value()]', 'for (B[key] of [value()]);']"
+                "  .every(code => asked(code.replace('B', base)) === 'TypeError value'))"));
+    CHECK(holds("['null', 'undefined'].every(base => ['delete B[key]', 'B[key] += 1', 'B[key]++', 'return B[key]'].every(code => asked(code.replace('B', base)) === 'TypeError '))"));
+    CHECK(holds("asked(\"'s'[key] = value()\") === 'ran value,key' && asked('const o = {}; o[key] = value(); delete o[key]') === 'ran value,key,key'"));
+    js("delete globalThis.asked");
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -1549,6 +1611,7 @@ RUN_TESTS({ "prepare", prepare },
     { "a write below a namespace is refused", a_write_below_a_namespace_is_refused },
     { "private elements go on an object that takes nothing new", private_elements_go_on_an_object_that_takes_nothing_new },
     { "a sort writes back what it has read", a_sort_writes_back_what_it_has_read },
+    { "a sort asks like Bun", a_sort_asks_like_bun },
     { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there },
     { "a join inside itself gives an empty text", a_join_inside_itself_gives_an_empty_text },
     { "a date of one number is read as in Bun", a_date_of_one_number_is_read_as_in_bun },
@@ -1568,4 +1631,7 @@ RUN_TESTS({ "prepare", prepare },
     { "a parameter is one variable", a_parameter_is_one_variable },
     { "a waiting function shares its parameters", a_waiting_function_shares_its_parameters },
     { "a parameter is not declared again", a_parameter_is_not_declared_again },
-    { "eval keeps a var that is there", eval_keeps_a_var_that_is_there })
+    { "eval keeps a var that is there", eval_keeps_a_var_that_is_there },
+    { "a number is ordered beside a BigInt", a_number_is_ordered_beside_a_bigint },
+    { "a next of another realm makes its pairs there", a_next_of_another_realm_makes_its_pairs_there },
+    { "nothing does not ask its key", nothing_does_not_ask_its_key })
