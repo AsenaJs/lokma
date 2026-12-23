@@ -1,6 +1,17 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -10028,6 +10028,9 @@
+@@ -9968,6 +9968,10 @@
+     p = JS_VALUE_GET_OBJ(obj);
+     if (p->class_id == JS_CLASS_BOUND_FUNCTION) {
+         JSBoundFunction *s = p->u.bound_function;
++        if (js_check_stack_overflow(ctx->rt, 0)) {
++            JS_ThrowStackOverflow(ctx);
++            return -1;
++        }
+         return JS_IsInstanceOf(ctx, val, s->func_obj);
+     }
+ 
+@@ -10028,6 +10032,9 @@
      return ret;
  }
  
@@ -10,7 +21,7 @@
  /* return true, false or (-1) in case of exception */
  int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
  {
-@@ -10042,6 +10045,14 @@
+@@ -10042,6 +10049,14 @@
          return -1;
      if (!JS_IsNull(method) && !JS_IsUndefined(method)) {
          JSValue ret;
