@@ -94,6 +94,7 @@ static void end(void)
         state->values[i] = JS_UNDEFINED;
     }
     state->has_begun = false;
+    module_state(ctx)->test_file = 0;
     js("for (const name of ['jest', 'vi', 'mockModule', 'returned', 'inner', 'user', 'thrown', 'expected', 'message', 'resolve', 'require']) delete globalThis[name]");
 }
 
@@ -218,6 +219,7 @@ static void a_getter_that_throws_changes_nothing(void)
 static void a_pending_factory_patches_later(void)
 {
     begin();
+    JSMock__didBeginTestFile(ctx);
     load("/app/user.js");
     js("user = ns");
     CHECK(!JSMock__hasPendingModulePatches(ctx));
@@ -272,6 +274,7 @@ static void packages_get_the_original(void)
 static void packages_get_what_was_patched_in_place(void)
 {
     begin();
+    JSMock__didBeginTestFile(ctx);
     require_from("/app/x.js");
     file("/app/node_modules/lib.cjs", CJS, "exports.read = () => require('/app/plain.cjs').a");
     CHECK(run("globalThis.inner = require('./plain.cjs'); vi.mock('./plain.cjs', () => ({ a: 'mock' }))"));
@@ -644,8 +647,8 @@ static void what_a_preload_loaded_is_left_to_those_who_had_it(void)
     file("/app/takes.js", ESM, "import { name } from './leaf.js'; export const read = () => name");
     is_in_preload = true;
     CHECK(run("globalThis.inner = (await import('./takes.js')).read"));
-    lk_module_keep_loaded(ctx);
     is_in_preload = false;
+    JSMock__didBeginTestFile(ctx);
     CHECK(run("vi.mock('./leaf.js', () => ({ name: 'mock' })); globalThis.returned = [inner(), (await import('./leaf.js')).name].join()"));
     CHECK(holds("returned === 'leaf,mock'"));
     end();
@@ -781,6 +784,106 @@ static void a_do_mock_of_a_preload_comes_back(void)
     JSMock__undoModuleMocksOfTestFile(ctx, true);
     CHECK(run("globalThis.inner = [(await import('./leaf.js')).name, (await import('./other.js')).name].join()"));
     CHECK(holds("inner === 'preload,preload'"));
+    end();
+}
+
+static void a_module_that_has_yet_to_run_with_a_preload_module_is_patched(void)
+{
+    begin();
+    file("/app/tax.js", ESM, "export let currency = 'EUR'");
+    file("/app/mocks.js", ESM, "vi.mock('./tax.js', () => ({ currency: 'USD' }))");
+    file("/app/first.test.js", ESM, "import './mocks.js'; import { currency } from './tax.js'; globalThis.inner = currency");
+    is_in_preload = true;
+    CHECK(run("globalThis.returned = await import('./tax.js')"));
+    is_in_preload = false;
+    JSMock__didBeginTestFile(ctx);
+    load("/app/first.test.js");
+    CHECK(holds("error === undefined && inner === 'USD'"));
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    JSMock__didBeginTestFile(ctx);
+    CHECK(run("const tax = await import('./tax.js'); globalThis.inner = [tax.currency, tax === returned].join()"));
+    CHECK(holds("inner === 'EUR,true'"));
+    end();
+}
+
+static void a_module_that_is_linked_to_an_ended_mock_stays_away(void)
+{
+    begin();
+    file("/app/takes.js", ESM, "import { name } from './leaf.js'; export const read = () => name");
+    JSMock__didBeginTestFile(ctx);
+    CHECK(run("vi.doMock('./leaf.js', () => ({ name: 'mock' })); const first = (await import('./takes.js')).read(); vi.doMock('./takes.js', () => ({ read: () => 'mocked' }));"
+              "globalThis.inner = [first, (await import('./takes.js')).read()].join()"));
+    CHECK(holds("inner === 'mock,mocked'"));
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    JSMock__didBeginTestFile(ctx);
+    CHECK(run("globalThis.inner = (await import('./takes.js')).read()"));
+    CHECK(holds("inner === 'leaf'"));
+    end();
+}
+
+static void a_do_mock_loads_again_what_an_earlier_test_file_loaded(void)
+{
+    begin();
+    file("/app/j.js", ESM, "export const y = 'j'");
+    file("/app/k.js", ESM, "import { y } from './j.js'; export const x = 'k:' + y");
+    file("/app/l.js", ESM, "import { x } from './k.js'; export const top = () => x");
+    file("/app/q.cjs", CJS, "const k = require('./k.js'); exports.top = () => k.x");
+    require_from("/app/x.js");
+    js("globalThis.requireFrom = require");
+    JSMock__didBeginTestFile(ctx);
+    CHECK(run("await import('./l.js'); requireFrom('./q.cjs')"));
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    JSMock__didBeginTestFile(ctx);
+    CHECK(run("globalThis.returned = await import('./l.js'); vi.doMock('./k.js', () => ({ x: 'mock-k' })); const l = await import('./l.js'); vi.doMock('./j.js', () => ({ y: 'mock-j' }));"
+              "globalThis.inner = [returned.top(), l.top(), requireFrom('./q.cjs').top(), l === returned, (await import('./j.js')).y].join()"));
+    CHECK(holds("inner === 'k:j,mock-k,mock-k,false,mock-j'"));
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    JSMock__didBeginTestFile(ctx);
+    CHECK(run("const l = await import('./l.js'); globalThis.inner = [l.top(), requireFrom('./q.cjs').top(), (await import('./k.js')).x, (await import('./j.js')).y, l === returned].join()"));
+    CHECK(holds("inner === 'k:j,k:j,k:j,j,false'"));
+    js("delete globalThis.requireFrom");
+    end();
+}
+
+static void vi_mock_patches_what_an_earlier_test_file_loaded_and_loads_its_importers_again(void)
+{
+    begin();
+    file("/app/takes.js", ESM, "import { name } from './leaf.js'; export const taken = name; export const read = () => name");
+    file("/app/takes.cjs", CJS, "const leaf = require('./leaf.js'); const taken = leaf.name; exports.taken = () => taken");
+    require_from("/app/x.js");
+    js("globalThis.requireFrom = require");
+    JSMock__didBeginTestFile(ctx);
+    CHECK(run("globalThis.returned = [await import('./leaf.js'), await import('./takes.js'), requireFrom('./takes.cjs')]"));
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    JSMock__didBeginTestFile(ctx);
+    CHECK(run("const [leaf, takes, required] = returned; vi.mock('./leaf.js', () => ({ name: 'mock' })); const again = await import('./takes.js'); const requiredAgain = requireFrom('./takes.cjs');"
+              "globalThis.inner = [leaf.name, takes.read(), again.taken, requiredAgain.taken(), again === takes, requiredAgain === required, (await import('./leaf.js')) === leaf].join()"));
+    CHECK(holds("inner === 'mock,mock,mock,mock,false,false,true'"));
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    JSMock__didBeginTestFile(ctx);
+    CHECK(run("const [leaf, takes] = returned; const again = await import('./takes.js'); globalThis.inner = [leaf.name, again.taken, requireFrom('./takes.cjs').taken(), again === takes, (await import('./leaf.js')) === leaf].join()"));
+    CHECK(holds("inner === 'leaf,leaf,leaf,false,true'"));
+    js("delete globalThis.requireFrom");
+    end();
+}
+
+static void vi_mock_sets_aside_a_package_and_what_import_actual_loaded(void)
+{
+    begin();
+    file("/app/node_modules/lib.js", ESM, "export const name = 'lib'");
+    file("/app/takes.js", ESM, "import { name } from './node_modules/lib.js'; export const read = () => name");
+    JSMock__didBeginTestFile(ctx);
+    CHECK(run("globalThis.returned = [await import('./node_modules/lib.js'), await import('./takes.js')]"));
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    JSMock__didBeginTestFile(ctx);
+    CHECK(run("const [lib, takes] = returned; vi.mock('./node_modules/lib.js', () => ({ name: 'mock' })); const again = await import('./takes.js');"
+              "const actual = await vi.importActual('./again.js'); vi.mock('./again.js', () => ({ renamed: 'mock' }));"
+              "globalThis.inner = [lib.name, takes.read(), again.read(), again === takes, actual.renamed, (await import('./again.js')).renamed].join()"));
+    CHECK(holds("inner === 'lib,lib,mock,false,leaf,mock'"));
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    JSMock__didBeginTestFile(ctx);
+    CHECK(run("globalThis.inner = [(await import('./node_modules/lib.js')) === returned[0], (await import('./again.js')).renamed].join()"));
+    CHECK(holds("inner === 'true,leaf'"));
     end();
 }
 
@@ -1371,6 +1474,11 @@ RUN_TESTS(
     { "the factories of a load run one at a time", the_factories_of_a_load_run_one_at_a_time },
     { "factories that import each other's modules", factories_that_import_each_others_modules },
     { "a load calls a factory that another load waits for", a_load_calls_a_factory_that_another_load_waits_for },
+    { "a module that has yet to run with a preload module is patched", a_module_that_has_yet_to_run_with_a_preload_module_is_patched },
+    { "a module that is linked to an ended mock stays away", a_module_that_is_linked_to_an_ended_mock_stays_away },
+    { "a doMock loads again what an earlier test file loaded", a_do_mock_loads_again_what_an_earlier_test_file_loaded },
+    { "vi.mock patches what an earlier test file loaded and loads its importers again", vi_mock_patches_what_an_earlier_test_file_loaded_and_loads_its_importers_again },
+    { "vi.mock sets aside a package and what importActual loaded", vi_mock_sets_aside_a_package_and_what_import_actual_loaded },
     { "mocks end with the test file", mocks_end_with_the_test_file },
     { "waits for modules that are still loading", waits_for_modules_that_are_still_loading },
     { "what never ends is evicted once", what_never_ends_is_evicted_once },

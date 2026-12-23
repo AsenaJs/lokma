@@ -196,6 +196,7 @@ struct ModuleEntry {
     JSAtom type;
     uint32_t path_length;
     uint32_t walk;
+    uint32_t test_file;
     ModuleStatus status;
     bool has_arrived;
     bool is_evicted;
@@ -284,9 +285,11 @@ typedef enum ModuleValue {
 typedef struct ModuleState {
     bool is_ready;
     bool has_mock_modules;
-    bool has_evicted_all;
+    bool must_restore_loaded;
     uint32_t factories;
     uint32_t walks;
+    /// The number of the test file that runs, 0 while none has begun.
+    uint32_t test_file;
     struct list_head entries;
     struct list_head evicted;
     struct list_head arrivals;
@@ -813,8 +816,10 @@ static ModuleEntry *module_entry_get(JSContext *ctx, ModuleState *state, JSAtom 
     if (entry)
         return entry;
     entry = module_entry_new(ctx, key, type);
-    if (entry)
+    if (entry) {
+        entry->test_file = state->test_file;
         module_entry_index(state, entry);
+    }
     return entry;
 }
 
@@ -1521,6 +1526,7 @@ typedef struct ModuleObject {
     bool is_replaced;
     /// It was the first to require a module that `is_replaced` marks. `children` does not say so for an ES module.
     bool has_required_replaced;
+    uint32_t test_file;
 } ModuleObject;
 
 typedef enum ModuleMetaSlot {
@@ -1770,6 +1776,7 @@ static JSValue module_object_create(JSContext *ctx, JSValueConst id, JSValueCons
     ModuleObject *native = calloc(1, sizeof(*native));
     if (!native)
         abort();
+    native->test_file = module_state(module_file_ctx(ctx))->test_file;
     JSValue object = JS_IsException(prototype) ? prototype : lk_instance_create(ctx, module_classes(JS_GetRuntime(ctx))->object, prototype, native);
     JS_FreeValue(ctx, prototype);
     if (JS_IsException(object)) {
@@ -3241,6 +3248,7 @@ static ModuleEntry *module_entry_for_caller(JSContext *ctx, ModuleState *state, 
             return NULL;
         twin->is_evicted = true;
         twin->path_length = entry->path_length;
+        twin->test_file = entry->test_file;
         list_add_tail(&twin->link, &state->evicted);
         entry->twin = twin;
     }
@@ -4700,7 +4708,7 @@ void lk_module_evict_all(JSContext *ctx, bool keeps_packages)
 {
     ctx = module_file_ctx(ctx);
     ModuleState *state = module_state(ctx);
-    state->has_evicted_all = true;
+    state->must_restore_loaded = true;
     struct list_head *el, *next;
     list_for_each_safe(el, next, &state->entries) {
         ModuleEntry *entry = list_entry(el, ModuleEntry, link);
@@ -4749,7 +4757,7 @@ void lk_module_keep_loaded(JSContext *ctx)
     struct list_head *el;
     list_for_each(el, &state->entries)
         list_entry(el, ModuleEntry, link)->is_of_preload = true;
-    state->has_evicted_all = false;
+    state->must_restore_loaded = false;
     module_keep_required(ctx, state);
 }
 
@@ -4762,17 +4770,6 @@ JSValue lk_module_leave(JSContext *ctx, JSValueConst key)
     module_map_delete(ctx, map, key);
     lk_module_evict(ctx, key);
     return required;
-}
-
-void lk_module_rejoin(JSContext *ctx, JSValueConst key, JSModuleDef *definition, JSValue required)
-{
-    ctx = module_file_ctx(ctx);
-    ModuleState *state = module_state(ctx);
-    if (definition)
-        lk_module_restore(ctx, definition);
-    if (!JS_IsUndefined(required))
-        module_map_set(ctx, module_require_map(ctx, state), key, required);
-    JS_FreeValue(ctx, required);
 }
 
 bool lk_module_is_of_preload(JSContext *ctx, JSValueConst key)
@@ -4895,6 +4892,202 @@ static bool module_entry_imports_evicted(const ModuleEntry *entry)
             return true;
     }
     return false;
+}
+
+bool lk_module_rejoin(JSContext *ctx, JSValueConst key, JSModuleDef *definition, JSValueConst required)
+{
+    ctx = module_file_ctx(ctx);
+    ModuleState *state = module_state(ctx);
+    const ModuleEntry *entry = definition ? module_entry_of_definition(state, definition) : NULL;
+    if (entry && module_entry_imports_evicted(entry))
+        return false;
+    if (definition)
+        lk_module_restore(ctx, definition);
+    if (!JS_IsUndefined(required))
+        module_map_set(ctx, module_require_map(ctx, state), key, required);
+    return true;
+}
+
+void lk_module_begin_test_file(JSContext *ctx)
+{
+    module_state(module_file_ctx(ctx))->test_file++;
+}
+
+uint32_t lk_module_test_file(JSContext *ctx)
+{
+    return module_state(module_file_ctx(ctx))->test_file;
+}
+
+/// The test file that loaded what is under a key, 0 for a preload and for nothing. Who loaded it first counts, where the
+/// ES module and the module of `require.cache` differ.
+static uint32_t module_test_file_of(JSContext *ctx, ModuleState *state, JSAtom key)
+{
+    const ModuleEntry *entry = module_entry_of_key(state, key);
+    JSValue name = JS_AtomToString(ctx, key);
+    JSValueConst map = module_require_map(ctx, state);
+    JSValue required = !JS_IsException(name) && module_map_has(ctx, map, name) ? module_map_get(ctx, map, name) : JS_UNDEFINED;
+    LkInstance *instance = module_instance(ctx, required);
+    uint32_t test_file = entry ? entry->test_file : 0;
+    if (instance && (!entry || module_native(instance)->test_file < test_file))
+        test_file = module_native(instance)->test_file;
+    JS_FreeValue(ctx, required);
+    JS_FreeValue(ctx, name);
+    return test_file;
+}
+
+uint32_t lk_module_loaded_by(JSContext *ctx, JSValueConst key)
+{
+    ctx = module_file_ctx(ctx);
+    JSAtom atom = JS_ValueToAtom(ctx, key);
+    uint32_t test_file = atom == JS_ATOM_NULL ? 0 : module_test_file_of(ctx, module_state(ctx), atom);
+    JS_FreeAtom(ctx, atom);
+    return test_file;
+}
+
+static bool module_entry_imports_key(const ModuleEntry *entry, JSAtom key)
+{
+    if (!entry->definition || !entry->dependencies)
+        return false;
+    for (int i = 0; i < entry->definition->req_module_entries_count; i++)
+        if (entry->dependencies[i] && entry->dependencies[i]->key == key)
+            return true;
+    return false;
+}
+
+bool lk_module_has_unevaluated_importer(JSContext *ctx, JSValueConst key, JSValueConst caller)
+{
+    ctx = module_file_ctx(ctx);
+    ModuleState *state = module_state(ctx);
+    JSAtom imported = JS_ValueToAtom(ctx, key);
+    JSAtom running = JS_IsString(caller) ? JS_ValueToAtom(ctx, caller) : JS_ATOM_NULL;
+    bool found = false;
+    struct list_head *el;
+    list_for_each(el, &state->entries) {
+        const ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (found || entry->key == running || !entry->definition || entry->definition->init_func || entry->definition->status < JS_MODULE_STATUS_LINKED
+            || entry->definition->status > JS_MODULE_STATUS_EVALUATING || !module_entry_imports_key(entry, imported))
+            continue;
+        const char *name = JS_AtomToCString(ctx, entry->key);
+        found = name && !strstr(name, "/node_modules/");
+        JS_FreeCString(ctx, name);
+    }
+    JS_FreeAtom(ctx, running);
+    JS_FreeAtom(ctx, imported);
+    return found;
+}
+
+typedef struct ModuleKeys {
+    JSAtom *atoms;
+    int count;
+    int size;
+} ModuleKeys;
+
+static bool module_keys_add(JSContext *ctx, ModuleKeys *keys, JSAtom key)
+{
+    for (int i = 0; i < keys->count; i++)
+        if (keys->atoms[i] == key)
+            return true;
+    if (js_resize_array(ctx, (void **)&keys->atoms, sizeof(*keys->atoms), &keys->size, keys->count + 1))
+        return false;
+    keys->atoms[keys->count++] = JS_DupAtom(ctx, key);
+    return true;
+}
+
+/// Whether the CommonJS module `requirer` has required `required`: `children` lists it, or it was the first to require
+/// it, which is all that says so for an ES module.
+static bool module_has_required(JSContext *ctx, JSValueConst requirer, JSValueConst required)
+{
+    const LkInstance *parent = module_instance(ctx, requirer);
+    const LkInstance *child = module_instance(ctx, required);
+    if (!parent || !child)
+        return false;
+    if (JS_IsObject(child->slots[MODULE_SLOT_PARENT])) {
+        JSValue first = js_weakref_deref(ctx, child->slots[MODULE_SLOT_PARENT], 0, NULL);
+        bool is_first = JS_IsSameValue(ctx, first, requirer);
+        JS_FreeValue(ctx, first);
+        if (is_first)
+            return true;
+    }
+    JSValue *children;
+    uint32_t count;
+    if (!JS_IsObject(parent->slots[MODULE_SLOT_CHILDREN]) || !js_get_fast_array(ctx, parent->slots[MODULE_SLOT_CHILDREN], &children, &count))
+        return false;
+    for (uint32_t i = 0; i < count; i++)
+        if (JS_IsSameValue(ctx, children[i], required))
+            return true;
+    return false;
+}
+
+/// Adds the keys of the modules that import or require the one under `imported` and that a test file has loaded. With
+/// `stays` those of the running test file are left out.
+static bool module_add_importers(JSContext *ctx, ModuleState *state, ModuleKeys *keys, JSAtom imported, bool stays)
+{
+    ModuleKeys found = { 0 };
+    bool succeeded = true;
+    struct list_head *el;
+    list_for_each(el, &state->entries) {
+        const ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (succeeded && module_entry_imports_key(entry, imported))
+            succeeded = module_keys_add(ctx, &found, entry->key);
+    }
+    JSValue name = JS_AtomToString(ctx, imported);
+    JSValueConst map = module_require_map(ctx, state);
+    JSValue required = !JS_IsException(name) && module_map_has(ctx, map, name) ? module_map_get(ctx, map, name) : JS_UNDEFINED;
+    JSMapState *records = JS_IsObject(required) ? JS_GetOpaque(map, JS_CLASS_MAP) : NULL;
+    if (records) {
+        list_for_each(el, &records->records) {
+            const JSMapRecord *record = list_entry(el, JSMapRecord, link);
+            if (!succeeded || record->empty || !module_has_required(ctx, record->value, required))
+                continue;
+            JSAtom requirer = JS_ValueToAtom(ctx, record->key);
+            succeeded = requirer != JS_ATOM_NULL && module_keys_add(ctx, &found, requirer);
+            JS_FreeAtom(ctx, requirer);
+        }
+    }
+    JS_FreeValue(ctx, required);
+    JS_FreeValue(ctx, name);
+    for (int i = 0; i < found.count; i++) {
+        uint32_t test_file = found.atoms[i] == imported ? 0 : module_test_file_of(ctx, state, found.atoms[i]);
+        if (succeeded && test_file && !(stays && test_file == state->test_file))
+            succeeded = module_keys_add(ctx, keys, found.atoms[i]);
+        JS_FreeAtom(ctx, found.atoms[i]);
+    }
+    js_free(ctx, found.atoms);
+    return succeeded;
+}
+
+void lk_module_evict_importers(JSContext *ctx, JSValueConst key, bool keeps_module, JSValueConst waiting)
+{
+    ctx = module_file_ctx(ctx);
+    ModuleState *state = module_state(ctx);
+    JSAtom atom = JS_ValueToAtom(ctx, key);
+    ModuleKeys gone = { 0 };
+    bool succeeded = atom != JS_ATOM_NULL && module_keys_add(ctx, &gone, atom);
+    if (succeeded && !keeps_module && !module_test_file_of(ctx, state, atom))
+        state->must_restore_loaded = true;
+    for (int i = 0; succeeded && i < gone.count; i++)
+        succeeded = module_add_importers(ctx, state, &gone, gone.atoms[i], keeps_module && !i);
+    for (int i = keeps_module; succeeded && i < gone.count; i++) {
+        bool has_entry = false;
+        struct list_head *el, *next;
+        list_for_each_safe(el, next, &state->entries) {
+            ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+            if (entry->key != gone.atoms[i])
+                continue;
+            has_entry = true;
+            module_evict_or_wait(ctx, state, entry, i ? waiting : JS_UNDEFINED, false);
+        }
+        if (!has_entry) {
+            JSValue name = JS_AtomToString(ctx, gone.atoms[i]);
+            if (!JS_IsException(name))
+                module_map_delete(ctx, module_require_map(ctx, state), name);
+            JS_FreeValue(ctx, name);
+        }
+    }
+    for (int i = 0; i < gone.count; i++)
+        JS_FreeAtom(ctx, gone.atoms[i]);
+    js_free(ctx, gone.atoms);
+    JS_FreeAtom(ctx, atom);
 }
 
 /// Whether `value` is what the preloads left in `require.cache` under `name`.
@@ -5053,9 +5246,9 @@ void lk_module_restore_loaded(JSContext *ctx)
 {
     ctx = module_file_ctx(ctx);
     ModuleState *state = module_state(ctx);
-    if (!state->has_evicted_all)
+    if (!state->must_restore_loaded)
         return;
-    state->has_evicted_all = false;
+    state->must_restore_loaded = false;
     module_bring_back_preloaded(ctx, state);
     module_require_preloaded(ctx, state);
     module_let_go_of_dependents(ctx, state);
