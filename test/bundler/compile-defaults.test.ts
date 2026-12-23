@@ -92,6 +92,20 @@ describe.skipIf(!canTrim)("build --compile without a flag", () => {
     expect(result.exitCode).toBe(0);
   });
 
+  test("image() of a Blob", async () => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const result = await buildAndRun({
+      "app.ts": `${guard}
+        const blob = new Blob([Buffer.from("${png}", "base64")]);
+        const { width, height, format } = await blob.image().metadata();
+        console.log(width, height, format);
+      `,
+    });
+    expect(result.stdout).toBe("1 1 png\n");
+    expect(result.line).not.toMatch(/\bImage\b/);
+    expect(result.exitCode).toBe(0);
+  });
+
   test("a program that starts nothing loses the command line and what it does not reach", async () => {
     const result = await buildAndRun({ "app.ts": `${guard}\nconsole.log("hello");` });
     expect(result.stdout).toBe("hello\n");

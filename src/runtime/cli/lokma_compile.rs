@@ -376,6 +376,9 @@ fn read_program(
         if !is_run(file) {
             continue;
         }
+        for word in lokma_cut::identifiers(file.value.as_slice()) {
+            program.add(ProgramUse::Word(word));
+        }
         let written = output_files
             .get(file.bytecode_index as usize)
             .filter(|bytecode| bytecode.output_kind == OutputKind::Bytecode);
