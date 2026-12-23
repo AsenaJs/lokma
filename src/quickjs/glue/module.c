@@ -7330,9 +7330,12 @@ static LkInstance *module_meta_instance(JSContext *ctx, JSValueConst value)
 }
 
 /// What reads of an `import.meta` go on to after its own properties. A script sees no prototype on it, as in JavaScriptCore,
-/// until it gives it one. The caller owns the value.
+/// until it gives it one. The caller owns the value. Each `import.meta` in a chain of prototypes takes native stack, so this
+/// is where a chain that is too long ends with an exception.
 static JSValue module_meta_above(JSContext *ctx, JSValueConst object)
 {
+    if (js_check_stack_overflow(JS_GetRuntime(ctx), 0))
+        return JS_ThrowStackOverflow(ctx);
     JSObject *prototype = JS_VALUE_GET_OBJ(object)->shape->proto;
     return js_dup(prototype ? JS_MKPTR(JS_TAG_OBJECT, prototype) : module_meta_instance(ctx, object)->slots[MODULE_META_ABOVE]);
 }
@@ -7342,6 +7345,8 @@ static int module_meta_has(JSContext *ctx, JSValueConst object, JSAtom atom)
     if (find_own_property1(JS_VALUE_GET_OBJ(object), atom))
         return true;
     JSValue above = module_meta_above(ctx, object);
+    if (JS_IsException(above))
+        return -1;
     int result = JS_HasProperty(ctx, above, atom);
     JS_FreeValue(ctx, above);
     return result;
@@ -7350,6 +7355,8 @@ static int module_meta_has(JSContext *ctx, JSValueConst object, JSAtom atom)
 static JSValue module_meta_get(JSContext *ctx, JSValueConst object, JSAtom atom, JSValueConst receiver)
 {
     JSValue above = module_meta_above(ctx, object);
+    if (JS_IsException(above))
+        return above;
     JSValue value = JS_GetPropertyInternal(ctx, above, atom, receiver, false);
     JS_FreeValue(ctx, above);
     return value;

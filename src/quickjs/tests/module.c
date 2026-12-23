@@ -2491,6 +2491,36 @@ static void has_import_meta(void)
     js("meta = undefined");
 }
 
+static void ends_a_long_chain_of_import_metas(void)
+{
+    reset();
+    JSValue key = JS_NewString(ctx, "/app/main.js");
+    JSValue last = JS_NULL;
+    for (int i = 0; i < 500; i++) {
+        JSValue meta = lk_module_import_meta(ctx, key);
+        CHECK(JS_SetPrototype(ctx, meta, last) >= 0);
+        JS_FreeValue(ctx, last);
+        last = meta;
+    }
+    JS_FreeValue(ctx, key);
+    JSAtom missing = JS_NewAtom(ctx, "missing");
+    CHECK(JS_HasProperty(ctx, last, missing) == 0);
+    CHECK(JS_IsUndefined(JS_GetProperty(ctx, last, missing)));
+    size_t usual = rt->stack_size;
+    JS_SetMaxStackSize(rt, 32 << 10);
+    int has = JS_HasProperty(ctx, last, missing);
+    JS_SetMaxStackSize(rt, usual);
+    CHECK(has == -1);
+    CHECK(threw("RangeError"));
+    JS_SetMaxStackSize(rt, 32 << 10);
+    JSValue value = JS_GetProperty(ctx, last, missing);
+    JS_SetMaxStackSize(rt, usual);
+    CHECK(JS_IsException(value));
+    CHECK(threw("RangeError"));
+    JS_FreeAtom(ctx, missing);
+    JS_FreeValue(ctx, last);
+}
+
 static void shows_the_environment_of_a_test(void)
 {
     reset();
@@ -2855,6 +2885,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "has extensions", has_extensions },
     { "lets a program replace parts", lets_a_program_replace_parts },
     { "has import.meta", has_import_meta },
+    { "ends a long chain of import.metas", ends_a_long_chain_of_import_metas },
     { "shows the environment of a test", shows_the_environment_of_a_test },
     { "asks plugins", asks_plugins },
     { "runs text from the command line", runs_text_from_the_command_line },
