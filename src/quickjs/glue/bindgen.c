@@ -48,6 +48,8 @@ _Static_assert(offsetof(LkInstance, slots) == offsetof(LkInstance, wrapper) + si
 typedef struct BindgenClassInfo {
     LkClass base;
     const BindgenClass *type;
+    const BindgenClass *estimated_size_type;
+    bool has_fields;
 } BindgenClassInfo;
 
 typedef struct BindgenRuntimeState {
@@ -62,6 +64,7 @@ typedef struct BindgenRealmClass {
     JSValue constructor;
     /// Has the own properties of an instance.
     JSValue template;
+    JSShape *shape;
 } BindgenRealmClass;
 
 typedef struct BindgenRealmState {
@@ -109,6 +112,8 @@ static void bindgen_realm_state_mark(JSRuntime *rt, void *opaque, JS_MarkFunc *m
 {
     BindgenRealmState *state = opaque;
     for (uint32_t i = 0; state->classes && i < bindgen_tables.class_count; i++) {
+        if (state->classes[i].shape)
+            mark(rt, &state->classes[i].shape->header);
         JS_MarkValue(rt, state->classes[i].prototype, mark);
         JS_MarkValue(rt, state->classes[i].constructor, mark);
         JS_MarkValue(rt, state->classes[i].template, mark);
@@ -120,7 +125,9 @@ static void bindgen_realm_state_release(JSRuntime *rt, void *opaque)
     BindgenRealmState *state = opaque;
     for (uint32_t i = 0; state->classes && i < bindgen_tables.class_count; i++) {
         BindgenRealmClass held = state->classes[i];
-        state->classes[i] = (BindgenRealmClass){ JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED };
+        state->classes[i] = (BindgenRealmClass){ JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, NULL };
+        if (held.shape)
+            js_free_shape(rt, held.shape);
         JS_FreeValueRT(rt, held.prototype);
         JS_FreeValueRT(rt, held.constructor);
         JS_FreeValueRT(rt, held.template);
@@ -158,7 +165,7 @@ static void *bindgen_calloc(size_t count, size_t size)
     return memory;
 }
 
-static BindgenRuntimeState *bindgen_runtime_state(JSRuntime *rt)
+static __attribute__((noinline)) BindgenRuntimeState *bindgen_runtime_state_first(JSRuntime *rt)
 {
     BindgenRuntimeState *state = lk_runtime_state(rt, LK_UNIT_BINDGEN, &bindgen_runtime_state_ops);
     if (unlikely(!state->classes)) {
@@ -171,6 +178,18 @@ static BindgenRuntimeState *bindgen_runtime_state(JSRuntime *rt)
         }
     }
     return state;
+}
+
+/// bindgen_runtime_state() in place, for what runs with each request.
+static __attribute__((always_inline)) inline BindgenRuntimeState *bindgen_runtime_state_here(JSRuntime *rt)
+{
+    BindgenRuntimeState *state = lk_runtime_of(rt)->states[LK_UNIT_BINDGEN].state;
+    return likely(state && state->classes) ? state : bindgen_runtime_state_first(rt);
+}
+
+static __attribute__((noinline)) BindgenRuntimeState *bindgen_runtime_state(JSRuntime *rt)
+{
+    return bindgen_runtime_state_here(rt);
 }
 
 static void bindgen_message_end(JSContext *ctx, uint16_t code, StringBuffer *message)
@@ -451,6 +470,11 @@ LkValue bindgen_throw_called_without_new(JSContext *ctx, const BindgenClass *typ
     string_buffer_puts8(&message, "(...)`");
     bindgen_message_end(ctx, type->error_code_if_called, &message);
     return LK_EMPTY;
+}
+
+LkValue bindgen_throw_called_as_class(JSContext *ctx, const BindgenClass *type)
+{
+    return bindgen_throw_code(ctx, type->error_code_if_called, "Class constructor ", type->name, " cannot be invoked without 'new'");
 }
 
 LkValue bindgen_throw_illegal_constructor(JSContext *ctx, const BindgenClass *type)
@@ -1558,12 +1582,12 @@ LkValue bindgen_reject_unless_stopped(JSContext *ctx, LkValue result)
     return JSC__JSPromise__create(ctx);
 }
 
-const BindgenClass *bindgen_class_of(LkValue v)
+__attribute__((noinline)) const BindgenClass *bindgen_class_of(LkValue v)
 {
     JSObject *object = bindgen_object(v);
     if (!object || !lk_thread_runtime)
         return NULL;
-    uint32_t index = object->class_id - bindgen_runtime_state(lk_thread_runtime->rt)->first_class;
+    uint32_t index = object->class_id - bindgen_runtime_state_here(lk_thread_runtime->rt)->first_class;
     return index < bindgen_tables.class_count ? bindgen_tables.classes[index] : NULL;
 }
 
@@ -1627,7 +1651,7 @@ static LkValue *bindgen_field_at(LkValue instance, uint32_t offset)
 
 LkValue bindgen_field(LkValue instance, uint32_t offset)
 {
-    return lk_own_runtime(lk_thread_runtime, lk_dup(*bindgen_field_at(instance, offset)));
+    return lk_own_again(lk_thread_runtime, *bindgen_field_at(instance, offset));
 }
 
 void bindgen_set_field(LkValue instance, uint32_t offset, LkValue v)
@@ -1644,18 +1668,31 @@ static void bindgen_instance_finalizer(JSRuntime *rt, JSValueConst v)
     if (!instance)
         return;
     BindgenCell *cell = bindgen_cell_of(instance);
-    for (const BindgenClass *type = ((const BindgenClassInfo *)cell->class_info)->type; type; type = type->base) {
-        LkValue *fields = (LkValue *)(void *)((char *)cell + type->fields_offset);
-        for (uint32_t i = 0; i < type->field_count; i++) {
-            LkValue held = fields[i];
-            fields[i] = LK_EMPTY;
-            JS_FreeValueRT(rt, lk_decode(held));
+    const BindgenClassInfo *info = (const BindgenClassInfo *)cell->class_info;
+    if (info->has_fields) {
+        for (const BindgenClass *type = info->type; type; type = type->base) {
+            if (type->field_count) {
+                LkValue *fields = (LkValue *)(void *)((char *)cell + type->fields_offset);
+                for (uint32_t i = 0; i < type->field_count; i++) {
+                    LkValue held = fields[i];
+                    if (held != LK_EMPTY) {
+                        fields[i] = LK_EMPTY;
+                        if (lk_is_heap(held))
+                            JS_FreeValueRT(rt, lk_decode(held));
+                    }
+                }
+            }
         }
     }
     JSContext *realm = cell->realm;
-    LkValue object = cell->object;
-    lk_instance_finalizer(rt, v);
-    cell->object = object;
+    if (info->base.finalize) {
+        LkRuntime *runtime = lk_runtime_of(rt);
+        instance->died_as = instance->wrapper;
+        instance->next_dead = runtime->dead;
+        runtime->dead = instance;
+    } else {
+        js_free_rt(rt, instance);
+    }
     JS_FreeContext(realm);
 }
 
@@ -1671,6 +1708,20 @@ static void bindgen_instance_mark(JSRuntime *rt, JSValueConst v, JS_MarkFunc *ma
             JS_MarkValue(rt, lk_decode(fields[i]), mark);
     }
     mark(rt, &((JSContext *)cell->realm)->header);
+}
+
+/// Calls `edge` for each value that a generated object keeps, under the name of its field.
+void lk_bindgen_each_field(JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque)
+{
+    const BindgenClass *type = bindgen_class_of(lk_peek(value));
+    if (!type || !JS_VALUE_GET_OBJ(value)->u.opaque)
+        return;
+    BindgenCell *cell = bindgen_cell_of(JS_VALUE_GET_OBJ(value)->u.opaque);
+    for (; type; type = type->base) {
+        const LkValue *fields = (const LkValue *)(const void *)((char *)cell + type->fields_offset);
+        for (uint32_t i = 0; type->field_names && i < type->field_count; i++)
+            edge(opaque, type->field_names[i], lk_decode(fields[i]));
+    }
 }
 
 /// Drops the struct of the class, then that of its base.
@@ -1691,7 +1742,7 @@ static JSValue bindgen_instance_call(JSContext *ctx, JSValueConst callee, JSValu
 
 static const BindgenClassInfo *bindgen_class_info(JSRuntime *rt, const BindgenClass *type)
 {
-    BindgenRuntimeState *state = bindgen_runtime_state(rt);
+    BindgenRuntimeState *state = bindgen_runtime_state_here(rt);
     BindgenClassInfo *info = state->classes[type->index];
     if (info)
         return info;
@@ -1699,7 +1750,16 @@ static const BindgenClassInfo *bindgen_class_info(JSRuntime *rt, const BindgenCl
     info = bindgen_calloc(1, sizeof(*info));
     info->type = type;
     info->base.id = state->first_class + type->index;
-    info->base.finalize = bindgen_finalize_cell;
+    bool has_finalize = false;
+    for (const BindgenClass *t = type; t; t = t->base) {
+        if (t->field_count)
+            info->has_fields = true;
+        if (t->finalize)
+            has_finalize = true;
+        if (!info->estimated_size_type && t->estimated_size)
+            info->estimated_size_type = t;
+    }
+    info->base.finalize = has_finalize ? bindgen_finalize_cell : NULL;
     JSClassDef definition = {
         .class_name = type->class_name,
         .finalizer = bindgen_instance_finalizer,
@@ -2063,13 +2123,13 @@ static bool bindgen_fill_prototype(JSContext *ctx, const BindgenClass *type, JSV
 }
 
 /// Made when it is first asked for. Running out of memory here ends the process, as it does under JavaScriptCore.
-static BindgenRealmClass *bindgen_realm_class(JSContext *realm, const BindgenClass *type)
+static __attribute__((noinline)) BindgenRealmClass *bindgen_realm_class_first(JSContext *realm, const BindgenClass *type)
 {
     BindgenRealmState *state = lk_state(realm, LK_UNIT_BINDGEN, &bindgen_realm_state_ops);
     if (unlikely(!state->classes)) {
         state->classes = bindgen_calloc(bindgen_tables.class_count, sizeof(*state->classes));
         for (uint32_t i = 0; i < bindgen_tables.class_count; i++)
-            state->classes[i] = (BindgenRealmClass){ JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED };
+            state->classes[i] = (BindgenRealmClass){ JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, NULL };
     }
     BindgenRealmClass *made = &state->classes[type->index];
     if (likely(!JS_IsUndefined(made->prototype)))
@@ -2077,6 +2137,15 @@ static BindgenRealmClass *bindgen_realm_class(JSContext *realm, const BindgenCla
     made->prototype = JS_NewObjectProto(realm, bindgen_prototype_base(realm, type));
     if (JS_IsException(made->prototype))
         abort();
+    {
+        JSValue sample = JS_NewObjectProtoClass(realm, made->prototype, JS_CLASS_OBJECT);
+        if (JS_IsException(sample))
+            abort();
+        made->shape = js_dup_shape(JS_VALUE_GET_OBJ(sample)->shape);
+        if (!made->shape->is_hashed)
+            js_keep_shape(realm->rt, made->shape);
+        JS_FreeValue(realm, sample);
+    }
     if (type->flags & BINDGEN_IMMUTABLE_PROTOTYPE)
         JS_VALUE_GET_OBJ(made->prototype)->has_immutable_prototype = true;
     if (type->flags & BINDGEN_HAS_CONSTRUCTOR) {
@@ -2092,6 +2161,15 @@ static BindgenRealmClass *bindgen_realm_class(JSContext *realm, const BindgenCla
             abort();
     }
     return made;
+}
+
+static __attribute__((noinline)) BindgenRealmClass *bindgen_realm_class(JSContext *realm, const BindgenClass *type)
+{
+    LkContext *context = lk_context(realm);
+    const BindgenRealmState *state = (context->host ? context->host : context)->states[LK_UNIT_BINDGEN].state;
+    if (likely(state && state->classes && !JS_IsUndefined(state->classes[type->index].prototype)))
+        return &state->classes[type->index];
+    return bindgen_realm_class_first(realm, type);
 }
 
 LkValue bindgen_prototype(JSContext *ctx, const BindgenClass *type)
@@ -2162,7 +2240,9 @@ LkValue bindgen_create(JSContext *ctx, const BindgenClass *type, LkValue prototy
     bool is_ref_counted = type->flags & BINDGEN_REF_COUNTED;
     size_t size = type->cell_size + (type->struct_size && !is_ref_counted ? *type->struct_size : 0);
     LkInstance *instance = js_mallocz(ctx, offsetof(LkInstance, class_info) + size);
-    JSValue object = JS_NewObjectProtoClass(ctx, prototype == LK_EMPTY ? made->prototype : lk_decode(prototype), info->base.id);
+    JSValue object = (prototype == LK_EMPTY && made->shape)
+        ? JS_NewObjectFromShape(ctx, js_dup_shape(made->shape), info->base.id, NULL)
+        : JS_NewObjectProtoClass(ctx, prototype == LK_EMPTY ? made->prototype : lk_decode(prototype), info->base.id);
     if (!instance || JS_IsException(object))
         abort();
     BindgenCell *cell = bindgen_cell_of(instance);
@@ -2173,10 +2253,8 @@ LkValue bindgen_create(JSContext *ctx, const BindgenClass *type, LkValue prototy
     JS_SetOpaque(object, instance);
     if (!JS_IsUndefined(made->template) && !bindgen_copy_own_properties(ctx, object, made->template))
         abort();
-    while (type && !type->estimated_size)
-        type = type->base;
-    if (is_ref_counted && type)
-        JSC__VM__reportExtraMemory(ctx->rt, *type->struct_size + type->estimated_size(wrapped));
+    if (is_ref_counted && info->estimated_size_type)
+        JSC__VM__reportExtraMemory(ctx->rt, *info->estimated_size_type->struct_size + info->estimated_size_type->estimated_size(wrapped));
     return lk_own(ctx, object);
 }
 

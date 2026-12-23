@@ -7,6 +7,7 @@
 //! | `linked` | every section in the order of the linker |
 //! | a number | every section, mixed by the number |
 //! | `mark` | what the program can reach |
+//! | `words=` and a path | none: the build ends with the words that the program uses in that file, one in a line, or behind a `!` the reason why everything stays. For a shadow run (`src/lokma/cut/shadow.rs`) |
 
 use bun_bundler::options::{OutputFile, OutputKind, Side};
 use bun_core::{Global, Output, strings};
@@ -22,6 +23,15 @@ pub(crate) fn replace_runtime(options: &mut BundlerOptions, output_files: &[Outp
     };
     if !options.trim.sealed {
         return;
+    }
+    if let Some(path) = setting.strip_prefix(b"words=") {
+        let written = bun_sys::File::create(bun_sys::Fd::cwd(), path, true)
+            .and_then(|file| file.write_all(&describe(words_of(output_files))));
+        if let Err(reason) = written {
+            Output::err_generic("cannot write the words: {}", (reason.to_string().as_str(),));
+            Global::exit(1);
+        }
+        Global::exit(0);
     }
     match make_runtime(setting, options, output_files) {
         Ok(path) => {
@@ -73,7 +83,9 @@ fn make_runtime(
             let number = core::str::from_utf8(number)
                 .ok()
                 .and_then(|text| text.parse().ok())
-                .ok_or("LOKMA_CUT is neither `linked`, `mark` nor a number")?;
+                .ok_or(
+                    "LOKMA_CUT is neither `linked`, `mark`, `words=` with a path nor a number",
+                )?;
             compact(&runtime, &tables, Order::Shuffled(number))
         }
     };
@@ -87,6 +99,21 @@ fn words_of(output_files: &[OutputFile]) -> Words {
         add_file(&mut words, file, output_files);
     }
     words
+}
+
+/// The words in lines, or behind a `!` the reason why they say nothing. A word with a line break would be read as several
+/// words, and matches no rule, so it is left out.
+fn describe(words: Words) -> Vec<u8> {
+    match words.finish() {
+        Ok(mut words) => {
+            words.retain(|word| bun_core::strings::index_of_any(word, b"\r\n").is_none());
+            words.sort_unstable();
+            words.dedup();
+            words.push(Vec::new());
+            words.join(&b'\n')
+        }
+        Err(reason) => format!("!{reason}\n").into_bytes(),
+    }
 }
 
 /// An entry point that `bun:main` may serve brings what the text of `bun:main` says for it
@@ -168,7 +195,7 @@ unsafe extern "C" {
     fn lk_uses_of_compiled(
         bytes: *const u8,
         length: usize,
-        report: unsafe extern "C" fn(*mut core::ffi::c_void, u32, *const u8, usize),
+        report: unsafe extern "C" fn(*mut core::ffi::c_void, u32, *const u8, usize, u32, u32),
         words: *mut core::ffi::c_void,
     ) -> bool;
 
@@ -193,6 +220,8 @@ unsafe extern "C" fn note_use(
     kind: u32,
     name: *const u8,
     length: usize,
+    _line: u32,
+    _column: u32,
 ) {
     let (words, name) = unsafe {
         (

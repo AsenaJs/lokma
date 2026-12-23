@@ -19,8 +19,14 @@ typedef struct StrongWeak {
     struct list_head link;
     LkRuntime *runtime;
     LkValue value;
-    JSMapState map;
+    union {
+        /// While `is_watching`.
+        JSWeakRefRecord direct;
+        /// With a `record`, whose value is the notice.
+        JSMapState map;
+    };
     JSMapRecord *record;
+    bool is_watching;
     LkInstance *notice;
     void *context;
     bool holds;
@@ -42,6 +48,8 @@ static void strong_weak_clear(StrongWeak *weak)
         weak->notice->native = NULL;
         weak->notice = NULL;
     }
+    if (weak->is_watching)
+        js_unwatch_target(lk_decode(weak->value), &weak->direct);
     if (weak->record)
         map_delete_record(weak->runtime->rt, &weak->map, weak->record);
     if (weak->holds) {
@@ -274,7 +282,7 @@ static void strong_weak_watch(StrongWeak *weak, JSValueConst target)
     insert_weakref_record(target, reference);
 }
 
-static StrongWeak *strong_weak_new(LkRuntime *runtime, LkValue value)
+static StrongWeak *strong_weak_new(LkRuntime *runtime, LkValue value, bool has_notice)
 {
     StrongWeak *weak = calloc(1, sizeof(*weak));
     if (!weak)
@@ -284,7 +292,10 @@ static StrongWeak *strong_weak_new(LkRuntime *runtime, LkValue value)
     list_add_tail(&weak->link, &strong_state(runtime->rt)->weaks);
     JSValueConst target = lk_decode(value);
     if (is_valid_weakref_target(target)) {
-        strong_weak_watch(weak, target);
+        if (has_notice)
+            strong_weak_watch(weak, target);
+        else
+            js_watch_target(target, &weak->direct, &weak->is_watching);
     } else {
         weak->holds = true;
         lk_dup(value);
@@ -314,19 +325,25 @@ static void strong_weak_expect_notice(StrongWeak *weak, JSContext *ctx, void *co
     weak->record->value = notice;
 }
 
-static bool strong_weak_is_dying(const JSRuntime *rt, JSValueConst target)
-{
-    void *pointer = JS_VALUE_GET_PTR(target);
-    if (JS_REF_COUNT(pointer) == 0)
-        return true;
-    return JS_VALUE_GET_TAG(target) == JS_TAG_OBJECT && rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_GC_MARK(pointer);
-}
-
 static LkValue strong_weak_read(const StrongWeak *weak)
 {
-    if (!weak->holds && (!weak->record || strong_weak_is_dying(weak->runtime->rt, weak->record->key)))
-        return LK_EMPTY;
-    return lk_own_runtime(weak->runtime, lk_dup(weak->value));
+    LkValue v = weak->value;
+    if (!weak->holds) {
+        if (!weak->is_watching && !weak->record)
+            return LK_EMPTY;
+        JSRuntime *rt = weak->runtime->rt;
+        void *pointer = (void *)(uintptr_t)(v & ~LK_KIND_MASK);
+        if (unlikely(JS_REF_COUNT(pointer) == 0))
+            return LK_EMPTY;
+        if (unlikely(rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES) &&
+            (v & LK_KIND_MASK) == LK_KIND_OBJECT && JS_GC_MARK(pointer))
+            return LK_EMPTY;
+        JS_REF_COUNT_INC(pointer);
+        assert(weak->runtime->depth > 0 && "a value was made with no open scope");
+        lk_pool_push(weak->runtime, v);
+        return v;
+    }
+    return lk_own_again(weak->runtime, v);
 }
 
 static void strong_weak_delete(StrongWeak *weak)
@@ -339,8 +356,9 @@ static void strong_weak_delete(StrongWeak *weak)
 
 StrongWeak *Bun__WeakRef__new(JSContext *ctx, LkValue value, uint32_t kind, void *context)
 {
-    StrongWeak *weak = strong_weak_new(lk_runtime(ctx), value);
-    if (kind == STRONG_WEAK_FETCH_RESPONSE && context && weak->record)
+    bool has_notice = kind == STRONG_WEAK_FETCH_RESPONSE && context;
+    StrongWeak *weak = strong_weak_new(lk_runtime(ctx), value, has_notice);
+    if (has_notice && weak->record)
         strong_weak_expect_notice(weak, ctx, context);
     return weak;
 }
@@ -362,7 +380,7 @@ void Bun__WeakRef__delete(StrongWeak *weak)
 
 StrongWeak *JSC__WeakImpl__allocate(LkValue cell)
 {
-    StrongWeak *weak = strong_weak_new(lk_thread_runtime, cell);
+    StrongWeak *weak = strong_weak_new(lk_thread_runtime, cell, false);
     weak->ends_with_engine = true;
     return weak;
 }

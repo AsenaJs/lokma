@@ -742,6 +742,7 @@ fn resolve_trim<'a>(flags: &CompileFlags<'a>) -> Result<TrimRequest, OptionError
         logs: trim.logs,
         is_template: trim.is_template,
         sealed: trim.sealed,
+        seals_if_proven: false,
     })
 }
 

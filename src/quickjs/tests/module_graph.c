@@ -596,7 +596,7 @@ static void a_freed_graph_releases_the_jobs_it_holds(void)
     JSContext *shared = lk_context_share(ctx, JS_UNDEFINED);
     CHECK(shared);
     JS_RunGC(rt);
-    shared->holds_jobs = true;
+    js_hold_jobs(shared);
     JSValue kept = JS_NewObject(shared);
     CHECK(!JS_EnqueueJob(shared, held_job, 1, (JSValueConst *)&kept));
     JS_FreeValue(shared, kept);

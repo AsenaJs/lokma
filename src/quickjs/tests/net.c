@@ -46,7 +46,7 @@ static LkValue observe(const char *promise, const char *then)
 static bool promise_is_marked(const char *name)
 {
     JSValue promise = lk_dup(js(name));
-    bool handled = ((JSPromiseData *)JS_GetOpaque(promise, JS_CLASS_PROMISE))->is_handled;
+    bool handled = js_promise_of(promise)->is_handled;
     JS_FreeValue(ctx, promise);
     return handled;
 }

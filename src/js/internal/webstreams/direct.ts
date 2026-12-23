@@ -339,7 +339,7 @@ class DirectController implements ReadableController {
   /** The first waiting read, if a program waits for it with a promise. Such a read settles before the stream does. */
   #takeFirstPromise(): ReadRequest | undefined {
     const { reader } = this.stream;
-    return reader?.requests.first instanceof PromiseRequest ? reader.requests.shift() : undefined;
+    return reader?.first instanceof PromiseRequest ? reader.shift() : undefined;
   }
 
   pullSteps(request: ReadRequest): void {
@@ -356,13 +356,13 @@ class DirectController implements ReadableController {
       return;
     }
     if (this.#isPulling) {
-      stream.reader!.requests.push(request);
+      stream.reader!.push(request);
       this.#pullsAgain = true;
       this.flush();
       return;
     }
     const waitsWithPromise = request instanceof PromiseRequest;
-    if (!waitsWithPromise) stream.reader!.requests.push(request);
+    if (!waitsWithPromise) stream.reader!.push(request);
     const { error, closes, flushes } = this.#pull();
     if (error !== undefined) {
       this.error(error.thrown);
@@ -377,7 +377,7 @@ class DirectController implements ReadableController {
     }
     if (waitsWithPromise) {
       if (stream.reader === undefined) request.close();
-      else stream.reader.requests.push(request);
+      else stream.reader.push(request);
     }
     if (closes) this.#closeAfterPull();
     else if (flushes || this.#hasBufferedBytes) this.flush();

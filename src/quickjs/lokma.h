@@ -73,6 +73,8 @@ typedef enum LkUnit {
     LK_UNIT_NODE_SQLITE,
     LK_UNIT_LINT_PLUGINS,
     LK_UNIT_INTL,
+    LK_UNIT_BAKE,
+    LK_UNIT_V8,
     LK_UNIT_COUNT,
 } LkUnit;
 
@@ -108,9 +110,12 @@ typedef struct LkRuntime {
     bool settling;
     JSClassID host_function_class;
     JSClassID realm_class;
+    JSClassID live_namespace_class;
     LkInstance *dead;
     LkInstance *ending;
     LkClass *classes;
+    /// Set for good by lk_context_retire(): until then nobody asks whether the realm of a job is retired.
+    bool has_retired_realm;
     LkStateSlot states[LK_UNIT_COUNT];
 } LkRuntime;
 
@@ -213,6 +218,8 @@ extern _Thread_local LkRuntime *lk_thread_runtime;
 extern _Thread_local void (*lk_sampler)(JSContext *ctx, bool after_native);
 /// Set by the profiler while somebody watches the collections that Bun starts: called before and after each.
 extern _Thread_local void (*lk_collection_observer)(JSRuntime *rt, bool is_done);
+/// The same for addons that ask V8's interface to tell them.
+extern _Thread_local void (*lk_addon_collection_observer)(JSRuntime *rt, bool is_done);
 
 static inline LkRuntime *lk_runtime_of(JSRuntime *rt)
 {
@@ -320,6 +327,9 @@ static inline LkValue lk_bool(bool value)
 
 LkValue lk_own_runtime(LkRuntime *runtime, JSValue v);
 
+/// Hands out a value that a field or a slot holds.
+LkValue lk_own_again(LkRuntime *runtime, LkValue v);
+
 static inline LkValue lk_own(JSContext *ctx, JSValue v)
 {
     return lk_own_runtime(lk_runtime(ctx), v);
@@ -334,6 +344,8 @@ JSRuntime *lk_runtime_create(void *bun_vm);
 int64_t lk_runtime_destroy(JSRuntime *rt);
 JSContext *lk_context_create(JSRuntime *rt, void *bun_vm);
 void lk_context_destroy(JSContext *ctx);
+/// From here on no job goes on with script of this realm.
+void lk_context_retire(JSContext *ctx);
 
 /// A second context for the program of `host`: the same global object, intrinsics and state of the units, but its own
 /// registry of modules, its own `LK_UNIT_MODULE` and `LK_UNIT_MODULE_GRAPH` state, and `scope` as the object that holds

@@ -9,7 +9,7 @@ LkValue Bun__NativeModule__abortController(JSContext *ctx);
 LkValue bindgen_StructuredClone_jsSerialize(JSContext *ctx, LkCallFrame *frame);
 LkValue bindgen_StructuredClone_jsDeserialize(JSContext *ctx, LkCallFrame *frame);
 BunString URL__getFileURLString(const BunString *path);
-size_t JSC__VM__heapSize(JSRuntime *rt);
+size_t lk_vm_heap_size(JSRuntime *rt);
 size_t JSC__VM__heapCapacity(JSRuntime *rt);
 size_t JSC__VM__extraMemorySize(JSRuntime *rt);
 size_t JSC__VM__runGC(JSRuntime *rt, bool sync);
@@ -142,7 +142,7 @@ static LkValue native_modules_drain_microtasks(JSContext *ctx, LkCallFrame *fram
 
 static LkValue native_modules_heap_size(JSContext *ctx, LkCallFrame *frame)
 {
-    return lk_own(ctx, JS_NewInt64(ctx, JSC__VM__heapSize(ctx->rt)));
+    return lk_own(ctx, JS_NewInt64(ctx, lk_vm_heap_size(ctx->rt)));
 }
 
 static LkValue native_modules_collect(JSContext *ctx, LkCallFrame *frame)
@@ -357,8 +357,11 @@ static LkValue native_modules_heap_stats(JSContext *ctx, LkCallFrame *frame)
     if (stats == LK_EMPTY)
         return LK_EMPTY;
     JSValueConst object = lk_decode(stats);
+    size_t size = lk_vm_heap_size(rt), capacity = JSC__VM__heapCapacity(rt);
+    if (capacity < size)
+        capacity = size;
     if (!native_modules_put(ctx, object, "objectTypeCounts", lk_dup(types)) || !native_modules_put(ctx, object, "protectedObjectTypeCounts", lk_dup(protected_types))
-        || !native_modules_put_size(ctx, object, "heapSize", JSC__VM__heapSize(rt)) || !native_modules_put_size(ctx, object, "heapCapacity", JSC__VM__heapCapacity(rt))
+        || !native_modules_put_size(ctx, object, "heapSize", size) || !native_modules_put_size(ctx, object, "heapCapacity", capacity)
         || !native_modules_put_size(ctx, object, "extraMemorySize", JSC__VM__extraMemorySize(rt)) || !native_modules_put_size(ctx, object, "objectCount", heap.objects)
         || !native_modules_put_size(ctx, object, "protectedObjectCount", heap.protected_values) || !native_modules_put_size(ctx, object, "globalObjectCount", heap.globals)
         || !native_modules_put_size(ctx, object, "protectedGlobalObjectCount", heap.protected_globals))
@@ -579,7 +582,7 @@ static size_t native_modules_object_size(const JSObject *object)
         return size + sizeof(*map) + map->record_count * sizeof(JSMapRecord) + map->hash_size * sizeof(*map->hash_table);
     }
     case JS_CLASS_PROMISE:
-        return size + sizeof(JSPromiseData);
+        return size;
     case JS_CLASS_BOUND_FUNCTION:
         return size + sizeof(JSBoundFunction) + (size_t)object->u.bound_function->argc * sizeof(JSValue);
     default:
@@ -591,16 +594,35 @@ static size_t native_modules_object_size(const JSObject *object)
     }
 }
 
-/// The cell and the struct of a generated class, and what the class reports for them: `memory_cost`, else `estimated_size`.
-static size_t native_modules_instance_size(LkValue value, const BindgenClass *type)
+/// What a generated class reports for the native memory of an object: `memory_cost`, else `estimated_size`. 0 for a class
+/// that reports nothing.
+static size_t native_modules_reported_size(LkValue value, const BindgenClass *type)
 {
-    size_t size = offsetof(LkInstance, class_info) + type->cell_size + (type->struct_size ? *type->struct_size : 0);
     while (type && !type->memory_cost && !type->estimated_size)
         type = type->base;
     const void *payload = type ? bindgen_payload(value, type) : NULL;
     if (!payload)
-        return size;
-    return size + (type->memory_cost ? type->memory_cost : type->estimated_size)(payload);
+        return 0;
+    return (type->memory_cost ? type->memory_cost : type->estimated_size)(payload);
+}
+
+/// The cell and the struct of a generated class, and what the class reports for them.
+static size_t native_modules_instance_size(LkValue value, const BindgenClass *type)
+{
+    size_t size = offsetof(LkInstance, class_info) + type->cell_size + (type->struct_size ? *type->struct_size : 0);
+    return size + native_modules_reported_size(value, type);
+}
+
+/// The native memory behind an object of a generated class: its struct and what the class reports. 0 for every other
+/// object.
+size_t lk_instance_memory(const JSObject *object)
+{
+    LkValue value = lk_peek(JS_MKPTR(JS_TAG_OBJECT, (JSObject *)object));
+    const BindgenClass *type = bindgen_class_of(value);
+    if (!type || !object->u.opaque)
+        return 0;
+    size_t reported = native_modules_reported_size(value, type);
+    return reported ? reported + (type->struct_size ? *type->struct_size : 0) : 0;
 }
 
 /// What a heap snapshot gives as the size of an object, the struct of a generated class included.

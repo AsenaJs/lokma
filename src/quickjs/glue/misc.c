@@ -1,4 +1,5 @@
 #include "../builtins.h"
+#include "../module_live.h"
 
 #include <dlfcn.h>
 #include <inttypes.h>
@@ -58,8 +59,11 @@ void Bun__JSValue__setPrototypeDirect(LkValue value, LkValue prototype, JSContex
     if (shape->proto)
         JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, shape->proto));
     shape->proto = proto;
-    if (object->is_prototype && object == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]))
-        ctx->std_array_prototype = false;
+    if (object->is_prototype) {
+        js_check_std_array_iterator(ctx, object, JS_ATOM_NULL);
+        if (object->class_id == JS_CLASS_ARRAY)
+            js_lose_std_array_prototype(ctx->rt, object);
+    }
 }
 
 static JSObject *misc_object(LkValue value)
@@ -126,7 +130,7 @@ bool Bun__JSValue__isGeneratorObject(LkValue value)
 
 bool Bun__JSValue__isModuleNamespaceObject(LkValue value)
 {
-    return misc_has_class(value, JS_CLASS_MODULE_NS) || misc_has_class(value, JS_CLASS_DEFERRED_MODULE_NS);
+    return misc_has_class(value, JS_CLASS_MODULE_NS) || lk_module_live_is(lk_decode(value)) || misc_has_class(value, JS_CLASS_DEFERRED_MODULE_NS);
 }
 
 /// `Error.prototype` of any realm. The prototypes of `TypeError` and the other kinds are not.

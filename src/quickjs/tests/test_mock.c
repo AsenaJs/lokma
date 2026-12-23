@@ -1,5 +1,16 @@
 #include "harness.h"
 #include "../glue/test_mock.c"
+#include "../glue/module_live.c"
+
+JSValue lk_module_mock_exports(JSContext *context, JSValueConst mock)
+{
+    return js_dup(mock);
+}
+
+JSValue lk_module_mock_left_out(JSContext *context, JSValueConst mock, JSValueConst exports, JSAtom name, bool is_direct)
+{
+    return JS_UNINITIALIZED;
+}
 
 JSValue lk_node_vm_spy_target(JSContext *context, JSValueConst object, JSAtom name)
 {
@@ -441,6 +452,11 @@ static void replaces_exports_of_modules(void)
     CHECK(JSMock__isModuleNamespace(namespace));
     CHECK(!JSMock__isModuleNamespace(js("({})")));
     CHECK(!JSMock__isModuleNamespace(number(1)));
+    CHECK(JSMock__spyTarget(ctx, namespace, text("value")) == namespace);
+    LkValue exports = js("globalThis.mocked = { value: 1 }");
+    LkValue live = lk_own(ctx, lk_module_live_namespace(ctx, lk_decode(exports)));
+    CHECK(JSMock__spyTarget(ctx, live, text("value")) == exports);
+    CHECK(JSMock__spyTarget(ctx, live, text("absent")) == exports);
     uint32_t attributes = 0;
     LkValue value = LK_UNDEFINED;
     CHECK(JSMock__lookupProperty(ctx, namespace, text("value"), &attributes, &value) == (1 | 2 | 4));
@@ -561,7 +577,7 @@ static void reads_a_result_and_leaves_a_rejection_unhandled(void)
     LkValue rejected = js("globalThis.reason = { name: 'reason' }; Promise.reject(reason)");
     give("got", JSMock__promiseResult(ctx, rejected));
     CHECK(holds("got === reason"));
-    JSPromiseData *data = JS_GetOpaque(lk_decode(rejected), JS_CLASS_PROMISE);
+    JSPromiseData *data = js_promise_of(lk_decode(rejected));
     CHECK(!data->is_handled);
     give("got", JSMock__promiseResult(ctx, js("Promise.resolve('value')")));
     CHECK(holds("got === 'value'"));

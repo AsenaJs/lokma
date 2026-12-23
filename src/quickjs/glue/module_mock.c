@@ -1,5 +1,6 @@
 #include "../builtins.h"
 #include "../module.h"
+#include "../module_live.h"
 #include "../module_mock.h"
 #include "../plugins.h"
 #include "../realm.h"
@@ -55,6 +56,11 @@ typedef enum ModuleMockStage {
 /// - `COMMONJS`: `module.exports` of the loaded CommonJS module before the patch, `JS_UNINITIALIZED` if there is none.
 /// - `GIVEN_ORIGINAL`: the modules that the running factory has loaded and that import what it mocks. They are linked to
 ///   the original for its sake, and go when it ends: later importers must get the mock.
+/// - `ACTUAL`: the exports of the original of a patched ES module, once one has asked for them.
+/// - `LEFT`: what was in `require.cache` when the mock left a loaded module as it is.
+/// - `WRITTEN`: the module as the call has named it, for the text of an error.
+/// - `FILE`: the file whose code has made the mock, `undefined` if there is none.
+/// - `PREVIOUS`: the mock that the patched module has read from, if it was made from one.
 enum {
     MODULE_MOCK_FACTORY,
     MODULE_MOCK_RESULT,
@@ -64,6 +70,11 @@ enum {
     MODULE_MOCK_ORIGINALS,
     MODULE_MOCK_COMMONJS,
     MODULE_MOCK_GIVEN_ORIGINAL,
+    MODULE_MOCK_ACTUAL,
+    MODULE_MOCK_LEFT,
+    MODULE_MOCK_PREVIOUS,
+    MODULE_MOCK_WRITTEN,
+    MODULE_MOCK_FILE,
     MODULE_MOCK_SLOTS,
 };
 
@@ -82,11 +93,15 @@ typedef struct ModuleMock {
     uint32_t patch_order;
     JSModuleDef *patched;
     JSModuleDef *made;
+    JSModuleDef *left;
+    bool has_left;
 } ModuleMock;
 
 enum {
     MODULE_MOCK_DISPLACED,
     MODULE_MOCK_MOCKING,
+    MODULE_MOCK_REQUIRERS,
+    MODULE_MOCK_ACTUALS,
     MODULE_MOCK_WAITING,
     MODULE_MOCK_UNSETTLED,
     MODULE_MOCK_VALUES,
@@ -96,6 +111,8 @@ enum {
 ///
 /// - `DISPLACED`: the mocks of preloads that the running test file has replaced or removed, by specifier.
 /// - `MOCKING`: the files that have mocked a module since the running test file began.
+/// - `REQUIRERS`: the CommonJS files that have required one of the test file's mocks.
+/// - `ACTUALS`: what `vi.importActual()` has been the first to load since the running test file began.
 /// - `WAITING`: the modules that have to go once their load has ended.
 /// - `UNSETTLED`: an array of the mocks whose factory has given a promise that was pending, also those that have been
 ///   replaced or removed since.
@@ -560,7 +577,7 @@ static LkValue module_mock_loaded_commonjs(JSContext *ctx, JSValueConst specifie
 
 static bool module_mock_is_namespace(LkValue value)
 {
-    return JS_GetClassID(lk_decode(value)) == JS_CLASS_MODULE_NS;
+    return JS_GetClassID(lk_decode(value)) == JS_CLASS_MODULE_NS || lk_module_live_is(lk_decode(value));
 }
 
 /// `module.exports` of a loaded CommonJS module. `LK_UNDEFINED` if there is none, or an ES module that was required.
@@ -616,11 +633,16 @@ static LkValue module_mock_known_original(JSContext *ctx, LkInstance *instance, 
     const ModuleMock *mock = module_mock_of(instance);
     if (!mock->patched || !JS_IsObject(instance->slots[MODULE_MOCK_ORIGINALS]))
         return LK_UNDEFINED;
+    if (!JS_IsUndefined(instance->slots[MODULE_MOCK_ACTUAL]))
+        return lk_own(ctx, js_dup(instance->slots[MODULE_MOCK_ACTUAL]));
     LkValue namespace = lk_own(ctx, JS_GetModuleNamespace(ctx, mock->patched));
     LkValue exports = lk_own(ctx, JS_NewObject(ctx));
     if (namespace == LK_EMPTY || exports == LK_EMPTY)
         return LK_EMPTY;
-    return module_mock_copy_exports(ctx, lk_decode(exports), lk_decode(namespace), instance->slots[MODULE_MOCK_ORIGINALS]) ? exports : LK_EMPTY;
+    if (!module_mock_copy_exports(ctx, lk_decode(exports), lk_decode(namespace), instance->slots[MODULE_MOCK_ORIGINALS]))
+        return LK_EMPTY;
+    module_mock_set(ctx, instance, MODULE_MOCK_ACTUAL, lk_dup(exports));
+    return exports;
 }
 
 /// `importOriginal()` and `vi.importActual()`: a promise for the exports of the original.
@@ -727,6 +749,26 @@ static bool module_mock_is_called_by(JSContext *ctx, LkValue factory_of)
     return is_called;
 }
 
+/// Whether another factory of the same file asks, one that a load of its own has called. As in the stock Bun it does not wait
+/// for this one then. It does if a module that is still loading needs both mocks.
+static bool module_mock_is_asked_by_neighbour(JSContext *ctx, LkInstance *instance)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkInstance *caller = NULL;
+    LkValue frame = lk_own(ctx, JS_GetAsyncContext(ctx->rt));
+    while (!caller && JS_IsObject(lk_decode(frame))) {
+        LkValue storage = lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(frame), "storage"));
+        caller = module_mock_instance(ctx, lk_decode(storage));
+        frame = lk_scope_escape(runtime, mark, caller ? storage : lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(frame), "prev")));
+    }
+    bool is_neighbour = caller && caller != instance && JS_IsString(instance->slots[MODULE_MOCK_FILE])
+        && js_same_value(ctx, caller->slots[MODULE_MOCK_FILE], instance->slots[MODULE_MOCK_FILE])
+        && !lk_module_have_unfinished_importer(ctx, instance->slots[MODULE_MOCK_SPECIFIER], caller->slots[MODULE_MOCK_SPECIFIER]);
+    lk_scope_close(runtime, mark);
+    return is_neighbour;
+}
+
 /// `vi.dynamicImportSettled()` does not wait for the import of a module whose factory is running: the factory may be what
 /// calls it.
 bool JSMock__isModuleMockWaitingForFactory(JSContext *ctx, LkValue key)
@@ -739,6 +781,23 @@ bool JSMock__isModuleMockWaitingForFactory(JSContext *ctx, LkValue key)
     return is_waiting;
 }
 
+bool lk_module_mock_is_uncalled_factory(JSContext *ctx, JSValueConst key)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkInstance *instance = module_mock_registered(ctx, key);
+    bool is_uncalled = instance && module_mock_of(instance)->stage == MODULE_MOCK_NOT_CALLED && JS_IsFunction(ctx, instance->slots[MODULE_MOCK_FACTORY]);
+    lk_scope_close(runtime, mark);
+    return is_uncalled;
+}
+
+/// Whether the module that the key names is loaded: a factory that imports it gets that one, as in the stock Bun.
+static bool module_mock_is_loaded(JSContext *ctx, JSValueConst key)
+{
+    bool is_stale;
+    return lk_module_linked(ctx, key, &is_stale) != NULL;
+}
+
 JSValue lk_module_mock_redirect(JSContext *ctx, JSValue key, JSValueConst importer)
 {
     if (JS_IsException(key))
@@ -746,7 +805,8 @@ JSValue lk_module_mock_redirect(JSContext *ctx, JSValue key, JSValueConst import
     LkRuntime *runtime = lk_runtime(ctx);
     size_t mark = lk_scope_open(runtime);
     LkInstance *instance = module_mock_registered(ctx, key);
-    if (instance && module_mock_of(instance)->stage == MODULE_MOCK_RUNNING && module_mock_is_called_by(ctx, lk_own(ctx, lk_instance_wrapper(instance)))) {
+    if (instance && module_mock_of(instance)->stage == MODULE_MOCK_RUNNING && !module_mock_is_loaded(ctx, key)
+        && (module_mock_is_called_by(ctx, lk_own(ctx, lk_instance_wrapper(instance))) || (JS_IsUndefined(importer) && module_mock_is_asked_by_neighbour(ctx, instance)))) {
         LkValue original = module_mock_key_of_original(ctx, key);
         if (JS_IsString(importer) && !module_mock_note_given(ctx, instance, importer))
             original = LK_EMPTY;
@@ -788,7 +848,18 @@ static bool module_mock_is_only_instance(JSContext *ctx, LkInstance *instance)
     return lk_view(ctx, instance->slots[MODULE_MOCK_SPECIFIER], &specifier) && !module_mock_contains(&specifier, "/node_modules/");
 }
 
-JSValue lk_module_mock_package_import(JSContext *ctx, JSValue key, JSValueConst importer, bool is_esm)
+/// Notes a CommonJS file that asks for a mock of the test file: it holds what it was given, so it goes with the file.
+static void module_mock_note_requirer(JSContext *ctx, JSValueConst key, JSValueConst importer)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkInstance *instance = module_mock_registered(ctx, key);
+    if (instance && !module_mock_of(instance)->is_of_preload && !module_mock_note(ctx, MODULE_MOCK_REQUIRERS, importer, JS_TRUE))
+        module_mock_swallow(ctx);
+    lk_scope_close(runtime, mark);
+}
+
+static JSValue module_mock_key_for_package(JSContext *ctx, JSValue key, JSValueConst importer, bool is_esm)
 {
     LkStringView view;
     if (JS_IsException(key) || !JS_IsString(importer) || !lk_view(ctx, importer, &view) || !module_mock_contains(&view, "/node_modules/"))
@@ -804,6 +875,14 @@ JSValue lk_module_mock_package_import(JSContext *ctx, JSValue key, JSValueConst 
         key = original == LK_EMPTY ? JS_EXCEPTION : lk_dup(original);
     }
     lk_scope_close(runtime, mark);
+    return key;
+}
+
+JSValue lk_module_mock_package_import(JSContext *ctx, JSValue key, JSValueConst importer, bool is_esm)
+{
+    key = module_mock_key_for_package(ctx, key, importer, is_esm);
+    if (!is_esm && !JS_IsException(key) && JS_IsString(importer))
+        module_mock_note_requirer(ctx, key, importer);
     return key;
 }
 
@@ -906,17 +985,21 @@ static LkValue module_mock_exports(JSContext *ctx, LkInstance *instance)
 static bool module_mock_settle(JSContext *ctx, LkInstance *instance, LkValue result, bool is_commonjs)
 {
     ModuleMock *mock = module_mock_of(instance);
-    bool as_view = is_commonjs;
+    LkValue exports = result;
     if (!is_commonjs && !JS_IsObject(lk_decode(result))) {
         module_mock_refuse(ctx, "mock(module, fn) requires a function that returns an object");
         return false;
     }
-    if (!is_commonjs && module_mock_is_of_jest(mock)) {
-        int has_default = JS_HasProperty(ctx, lk_decode(result), JS_ATOM_default);
-        LkValue marker = has_default ? LK_TRUE : lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(result), "__esModule"));
-        if (has_default < 0 || marker == LK_EMPTY)
+    while (!is_commonjs && lk_module_live_is(lk_decode(exports))) {
+        LkValue source = lk_own(ctx, lk_module_live_mock(ctx, lk_decode(exports)));
+        exports = module_mock_exports(ctx, module_mock_instance(ctx, lk_decode(source)));
+        if (exports == LK_EMPTY)
             return false;
-        as_view = !JS_ToBool(ctx, lk_decode(marker));
+    }
+    if (!is_commonjs && JS_IsFunction(ctx, instance->slots[MODULE_MOCK_FACTORY]) && module_mock_is_namespace(exports)
+        && lk_module_re_exports(ctx, lk_decode(exports), instance->slots[MODULE_MOCK_SPECIFIER])) {
+        module_mock_refuse(ctx, "mock(module, fn): the factory can't return the namespace object of a module that re-exports the mocked module");
+        return false;
     }
     if (is_commonjs) {
         result = lk_own(ctx, lk_module_commonjs_object(ctx, instance->slots[MODULE_MOCK_SPECIFIER], lk_decode(result)));
@@ -927,9 +1010,72 @@ static bool module_mock_settle(JSContext *ctx, LkInstance *instance, LkValue res
     module_mock_set_stage(ctx, mock, MODULE_MOCK_SETTLED);
     module_mock_set(ctx, instance, MODULE_MOCK_PENDING, JS_UNDEFINED);
     module_mock_set(ctx, instance, MODULE_MOCK_RESULT, lk_dup(result));
-    module_mock_set(ctx, instance, MODULE_MOCK_EXPORTS, as_view ? JS_UNDEFINED : lk_dup(result));
+    module_mock_set(ctx, instance, MODULE_MOCK_EXPORTS, is_commonjs ? JS_UNDEFINED : lk_dup(exports));
     module_mock_evict_given(ctx, instance);
     return true;
+}
+
+JSValue lk_module_mock_exports(JSContext *ctx, JSValueConst mock)
+{
+    LkInstance *instance = module_mock_instance(ctx, mock);
+    if (module_mock_of(instance)->stage != MODULE_MOCK_SETTLED)
+        return JS_UNDEFINED;
+    if (!JS_IsUndefined(instance->slots[MODULE_MOCK_EXPORTS]))
+        return js_dup(instance->slots[MODULE_MOCK_EXPORTS]);
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkValue exports = module_mock_exports(ctx, instance);
+    JSValue result = exports == LK_EMPTY ? JS_EXCEPTION : lk_dup(exports);
+    lk_scope_close(runtime, mark);
+    return result;
+}
+
+/// As in Vitest, reading a name that the factory of `vi.mock()` left out is an error. A promise asks for `then` and an
+/// importer of CommonJS for `__esModule`: these are not.
+static bool module_mock_refuses(JSContext *ctx, LkInstance *instance, JSAtom name)
+{
+    ModuleMockFunction function = module_mock_of(instance)->function;
+    if ((function != MODULE_MOCK_VI && function != MODULE_MOCK_VI_DO) || !JS_IsFunction(ctx, instance->slots[MODULE_MOCK_FACTORY]) || name == JS_ATOM_then)
+        return false;
+    char text[ATOM_GET_STR_BUF_SIZE];
+    return strcmp(JS_AtomGetStr(ctx, text, sizeof(text), name), "__esModule");
+}
+
+static JSValue module_mock_throw_left_out(JSContext *ctx, LkInstance *instance, JSAtom name)
+{
+    const char *function = module_mock_of(instance)->function == MODULE_MOCK_VI ? "vi.mock" : "vi.doMock";
+    const char *export = JS_AtomToCString(ctx, name);
+    const char *written = JS_ToCString(ctx, instance->slots[MODULE_MOCK_WRITTEN]);
+    char *message = NULL;
+    if (export && written
+        && asprintf(&message, "No \"%s\" export is defined on the mock of \"%s\". Did you forget to return it from the %s() factory?\nTo keep the exports of the original module, spread them:\n\n%s(\"%s\", async importOriginal => ({\n  ...(await importOriginal()),\n}));\n", export, written, function, function, written) < 0)
+        abort();
+    JS_FreeCString(ctx, export);
+    JS_FreeCString(ctx, written);
+    if (!message)
+        return JS_EXCEPTION;
+    JSValue error = JS_NewError(ctx);
+    bool is_made = !JS_IsException(error) && JS_DefinePropertyValueStr(ctx, error, "message", JS_NewString(ctx, message), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) >= 0;
+    free(message);
+    if (is_made)
+        return JS_Throw(ctx, error);
+    JS_FreeValue(ctx, error);
+    return JS_EXCEPTION;
+}
+
+JSValue lk_module_mock_left_out(JSContext *ctx, JSValueConst mock, JSValueConst exports, JSAtom name, bool is_direct)
+{
+    LkInstance *instance = module_mock_instance(ctx, mock);
+    if (!JS_IsObject(exports))
+        return JS_UNINITIALIZED;
+    if (name == JS_ATOM_default && module_mock_is_of_jest(module_mock_of(instance))) {
+        JSValue marker = JS_GetPropertyStr(ctx, exports, "__esModule");
+        if (JS_IsException(marker))
+            return marker;
+        if (!JS_ToBoolFree(ctx, marker))
+            return js_dup(exports);
+    }
+    return is_direct && module_mock_refuses(ctx, instance, name) ? module_mock_throw_left_out(ctx, instance, name) : JS_UNINITIALIZED;
 }
 
 /// Mocks every function of the original. `is_commonjs`: `exports` is its `module.exports`.
@@ -1131,23 +1277,15 @@ static LkValue module_mock_run(JSContext *ctx, LkInstance *instance, bool is_syn
     return LK_EMPTY;
 }
 
-/// `data`: the mock, and the promise that the loader waits for. It gets the exports of the mock.
+/// `data`: the mock, and the promise that the loader waits for. It gets the mock.
 static JSValue module_mock_answer_settled(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int is_rejected, JSValueConst *data)
 {
     if (is_rejected) {
         fulfill_or_reject_promise(ctx, data[1], argv[0], true);
         return JS_UNDEFINED;
     }
-    LkRuntime *runtime = lk_runtime(ctx);
-    size_t mark = lk_scope_open(runtime);
-    LkValue exports = module_mock_exports(ctx, module_mock_instance(ctx, data[0]));
-    JSValue result = JS_UNDEFINED;
-    if (exports != LK_EMPTY)
-        fulfill_or_reject_promise(ctx, data[1], lk_decode(exports), false);
-    else if (!module_mock_reject_with_pending(ctx, data[1]))
-        result = JS_EXCEPTION;
-    lk_scope_close(runtime, mark);
-    return result;
+    fulfill_or_reject_promise(ctx, data[1], data[0], false);
+    return JS_UNDEFINED;
 }
 
 /// Whether an asynchronous function has an `await` of its own. One without has its answer when the call returns.
@@ -1179,7 +1317,7 @@ JSValue lk_module_mock_answer(JSContext *ctx, JSValueConst value, bool is_import
     } else {
         answer = module_mock_run(ctx, instance, !is_import);
         if (answer == LK_UNDEFINED) {
-            answer = is_import ? module_mock_exports(ctx, instance) : lk_own(ctx, js_dup(instance->slots[MODULE_MOCK_RESULT]));
+            answer = lk_own(ctx, js_dup(is_import ? value : instance->slots[MODULE_MOCK_RESULT]));
         } else if (answer != LK_EMPTY && is_import) {
             LkValue waiting = lk_own(ctx, module_mock_new_promise(ctx));
             bool is_waiting = waiting != LK_EMPTY && module_mock_then(ctx, lk_decode(answer), module_mock_answer_settled, value, lk_decode(waiting));
@@ -1228,23 +1366,9 @@ static bool module_mock_save_export(JSContext *ctx, LkInstance *instance, JSModu
     return JS_DefinePropertyValue(ctx, originals, name, value, JS_PROP_C_W_E) >= 0;
 }
 
-/// A name that the exports of a later mock lack is `undefined` in a module that was made from an earlier one.
-static bool module_mock_clear_left_out(JSContext *ctx, LkInstance *instance, JSModuleDef *definition, JSValueConst values)
-{
-    for (int i = 0; i < definition->export_entries_count; i++) {
-        JSAtom name = definition->export_entries[i].export_name;
-        if (module_mock_has(ctx, values, name))
-            continue;
-        if (!module_mock_save_export(ctx, instance, definition, name))
-            return false;
-        lk_module_write_export(ctx, definition, name, JS_UNDEFINED);
-    }
-    return true;
-}
-
 /// Gives the exports of a settled mock to the modules that are loaded under its key. It reads all of them before it
-/// writes the first one, so that a getter that throws leaves the module as it was. A module that was made from a mock gets
-/// the names that it lacks. False with an exception.
+/// writes the first one, so that a getter that throws leaves the module as it was. A module that was made from a mock reads
+/// from this one instead. False with an exception.
 static bool module_mock_patch(JSContext *ctx, LkInstance *instance)
 {
     ModuleMock *mock = module_mock_of(instance);
@@ -1252,7 +1376,16 @@ static bool module_mock_patch(JSContext *ctx, LkInstance *instance)
     LkInstance *registered = module_mock_registered(ctx, specifier);
     bool is_stale;
     JSModuleDef *definition = lk_module_linked(ctx, specifier, &is_stale);
-    if (definition) {
+    if (definition && lk_module_is_mock(ctx, definition)) {
+        LkValue wrapper = lk_own(ctx, lk_instance_wrapper(instance));
+        if (JS_IsObject(instance->slots[MODULE_MOCK_ORIGINALS])) {
+            if (JS_IsUndefined(instance->slots[MODULE_MOCK_PREVIOUS]))
+                module_mock_set(ctx, instance, MODULE_MOCK_PREVIOUS, lk_module_live_mock(ctx, definition->module_ns));
+            mock->patched = definition;
+        }
+        if (!lk_module_set_mock(ctx, definition, lk_decode(wrapper)))
+            return false;
+    } else if (definition) {
         LkValue exports = module_mock_exports(ctx, instance);
         LkValue values = exports == LK_EMPTY ? LK_EMPTY : lk_own(ctx, JS_NewObjectProto(ctx, JS_NULL));
         if (values == LK_EMPTY || !module_mock_copy_exports(ctx, lk_decode(values), lk_decode(exports), JS_UNDEFINED))
@@ -1263,17 +1396,12 @@ static bool module_mock_patch(JSContext *ctx, LkInstance *instance)
         uint32_t count;
         if (JS_GetOwnPropertyNames(ctx, &names, &count, lk_decode(values), JS_GPN_STRING_MASK) < 0)
             return false;
-        bool is_mock = lk_module_is_mock(ctx, definition);
         bool is_saved = true;
-        for (uint32_t i = 0; i < count && is_saved && is_mock; i++)
-            is_saved = lk_module_add_export(ctx, definition, names[i].atom);
         for (uint32_t i = 0; i < count && is_saved; i++)
             is_saved = module_mock_save_export(ctx, instance, definition, names[i].atom);
         for (uint32_t i = 0; i < count && is_saved; i++)
             lk_module_write_export(ctx, definition, names[i].atom, JS_GetProperty(ctx, lk_decode(values), names[i].atom));
         JS_FreePropertyEnum(ctx, names, count);
-        if (is_mock && is_saved)
-            is_saved = module_mock_clear_left_out(ctx, instance, definition, lk_decode(values));
         if (JS_IsObject(instance->slots[MODULE_MOCK_ORIGINALS])) {
             mock->patched = definition;
             if (!mock->patch_order)
@@ -1295,6 +1423,8 @@ static bool module_mock_restore_exports(JSContext *ctx, LkInstance *instance)
     JSValueConst originals = instance->slots[MODULE_MOCK_ORIGINALS];
     if (!patched || !JS_IsObject(originals))
         return true;
+    if (lk_module_is_mock(ctx, patched))
+        return !JS_IsObject(instance->slots[MODULE_MOCK_PREVIOUS]) || lk_module_set_mock(ctx, patched, instance->slots[MODULE_MOCK_PREVIOUS]);
     JSPropertyEnum *names;
     uint32_t count;
     if (JS_GetOwnPropertyNames(ctx, &names, &count, originals, JS_GPN_STRING_MASK) < 0)
@@ -1308,6 +1438,16 @@ static bool module_mock_restore_exports(JSContext *ctx, LkInstance *instance)
     }
     JS_FreePropertyEnum(ctx, names, count);
     return !JS_HasException(ctx);
+}
+
+/// Brings back what `module_mock_leave` took, unless it is linked to a module that is gone meanwhile. True if it did.
+static bool module_mock_rejoin(JSContext *ctx, LkInstance *instance)
+{
+    ModuleMock *mock = module_mock_of(instance);
+    if (!mock->has_left || !lk_module_rejoin(ctx, instance->slots[MODULE_MOCK_SPECIFIER], mock->left, instance->slots[MODULE_MOCK_LEFT]))
+        return false;
+    mock->has_left = false;
+    return true;
 }
 
 /// Ends a mock: what it has patched gets its own exports back, a module that was loaded as the mock is forgotten, and so
@@ -1335,7 +1475,26 @@ static bool module_mock_end(JSContext *ctx, LkInstance *instance)
     bool keeps_module = is_original || (had_commonjs && !definition && !is_stale);
     bool keeps_required = had_commonjs && !module_mock_is_namespace(lk_own(ctx, js_dup(instance->slots[MODULE_MOCK_COMMONJS])));
     lk_module_evict_graph(ctx, specifier, keeps_module, keeps_required, module_mock_table(ctx, MODULE_MOCK_WAITING));
+    if (!JS_HasException(ctx))
+        module_mock_rejoin(ctx, instance);
     return !JS_HasException(ctx);
+}
+
+/// Takes what is loaded away from those who ask from now on. With `comes_back`, `module_mock_end` brings it back.
+static void module_mock_leave(JSContext *ctx, LkInstance *instance, bool comes_back)
+{
+    ModuleMock *mock = module_mock_of(instance);
+    JSValueConst specifier = instance->slots[MODULE_MOCK_SPECIFIER];
+    bool is_stale;
+    JSModuleDef *definition = lk_module_linked(ctx, specifier, &is_stale);
+    JSValue required = lk_module_leave(ctx, specifier);
+    if (!comes_back) {
+        JS_FreeValue(ctx, required);
+        return;
+    }
+    mock->left = definition;
+    mock->has_left = true;
+    module_mock_set(ctx, instance, MODULE_MOCK_LEFT, required);
 }
 
 /// A preload's mock that a test file replaces or removes comes back when the file ends.
@@ -1483,6 +1642,8 @@ static bool module_mock_begin_patch(JSContext *ctx, LkInstance *instance, LkInst
     if (previous) {
         module_mock_set(ctx, instance, MODULE_MOCK_ORIGINALS, js_dup(previous->slots[MODULE_MOCK_ORIGINALS]));
         module_mock_set(ctx, instance, MODULE_MOCK_COMMONJS, js_dup(previous->slots[MODULE_MOCK_COMMONJS]));
+        module_mock_set(ctx, instance, MODULE_MOCK_ACTUAL, js_dup(previous->slots[MODULE_MOCK_ACTUAL]));
+        module_mock_set(ctx, instance, MODULE_MOCK_PREVIOUS, js_dup(previous->slots[MODULE_MOCK_PREVIOUS]));
         mock->patched = module_mock_of(previous)->patched;
         mock->patch_order = module_mock_of(previous)->patch_order;
         return true;
@@ -1497,11 +1658,101 @@ static bool module_mock_begin_patch(JSContext *ctx, LkInstance *instance, LkInst
     return !JS_HasException(ctx);
 }
 
+static bool module_mock_has_loaded(JSContext *ctx, JSValueConst specifier)
+{
+    return module_mock_is_loaded(ctx, specifier) || JS_IsObject(lk_decode(module_mock_loaded_commonjs(ctx, specifier)));
+}
+
+/// Whether `vi.importActual()` was the first to load a module, which is forgotten with this.
+static bool module_mock_take_actual(JSContext *ctx, JSValueConst specifier)
+{
+    JSValueConst table = module_mock_table(ctx, MODULE_MOCK_ACTUALS);
+    JSAtom key = JS_ValueToAtom(ctx, specifier);
+    bool was_noted = key != JS_ATOM_NULL && JS_HasProperty(ctx, table, key) > 0;
+    if (was_noted)
+        JS_DeleteProperty(ctx, table, key, 0);
+    JS_FreeAtom(ctx, key);
+    return was_noted;
+}
+
+static bool module_mock_is_of_package(JSContext *ctx, JSValueConst specifier)
+{
+    LkStringView view;
+    return lk_view(ctx, specifier, &view) && module_mock_contains(&view, "/node_modules/");
+}
+
+/// Whether a mock first ends the one that it replaces, so that it finds what that one has set aside: `vi.doMock()`, and
+/// `vi.mock()` of a package. Any other lets go of it, and the module is loaded again when the mock ends.
+static bool module_mock_takes_over(JSContext *ctx, LkInstance *instance, LkInstance *previous)
+{
+    if (!previous || !module_mock_of(previous)->has_left)
+        return false;
+    ModuleMockFunction function = module_mock_of(instance)->function;
+    return function == MODULE_MOCK_VI_DO || (function == MODULE_MOCK_VI && module_mock_is_of_package(ctx, instance->slots[MODULE_MOCK_SPECIFIER]));
+}
+
+/// What a mock does with a loaded module: it patches it, sets it aside until the mock ends, or evicts it with what
+/// imports it. As in Bun, only a mock of `vi` in a test file does one of the last two, and only for what a preload has
+/// loaded, for what has to stay the original, and with `vi.doMock()`. A module that an ES module has yet to run with is
+/// patched: it is linked to it already.
+typedef enum ModuleMockPlan {
+    MODULE_MOCK_PATCHES,
+    MODULE_MOCK_SETS_ASIDE,
+    MODULE_MOCK_EVICTS,
+} ModuleMockPlan;
+
+static ModuleMockPlan module_mock_plan(JSContext *ctx, LkInstance *instance, bool was_actual)
+{
+    const ModuleMock *mock = module_mock_of(instance);
+    JSValueConst specifier = instance->slots[MODULE_MOCK_SPECIFIER];
+    bool is_do = mock->function == MODULE_MOCK_VI_DO;
+    if ((mock->function != MODULE_MOCK_VI && !is_do) || !isBunTest || mock->is_of_preload || module_mock_builtin_id(ctx, specifier) >= 0
+        || !module_mock_has_loaded(ctx, specifier))
+        return MODULE_MOCK_PATCHES;
+    uint32_t loaded_by = lk_module_loaded_by(ctx, specifier);
+    bool stays_original = was_actual || module_mock_is_of_package(ctx, specifier) || (is_do && loaded_by == lk_module_test_file(ctx));
+    if (loaded_by && !stays_original && !is_do)
+        return MODULE_MOCK_PATCHES;
+    LkValue caller = module_mock_caller(ctx);
+    if (caller == LK_EMPTY || lk_module_has_unevaluated_importer(ctx, specifier, lk_decode(caller)))
+        return MODULE_MOCK_PATCHES;
+    return stays_original ? MODULE_MOCK_SETS_ASIDE : MODULE_MOCK_EVICTS;
+}
+
+/// Puts a mock in place that does not touch what is loaded: whoever asks from now on gets the mock. A mock of a preload
+/// that it replaces keeps what it has done to the module.
+static bool module_mock_take_place(JSContext *ctx, LkInstance *instance, ModuleMockPlan plan, bool was_actual)
+{
+    JSValueConst specifier = instance->slots[MODULE_MOCK_SPECIFIER];
+    LkInstance *previous = module_mock_registered(ctx, specifier);
+    if (previous && !(module_mock_displace(ctx, previous) && (module_mock_of(previous)->is_of_preload || module_mock_end(ctx, previous))))
+        return false;
+    if (!module_mock_register(ctx, instance))
+        return false;
+    if (plan == MODULE_MOCK_EVICTS) {
+        lk_module_evict_importers(ctx, specifier, false, module_mock_table(ctx, MODULE_MOCK_WAITING));
+    } else {
+        if (module_mock_has_loaded(ctx, specifier) && lk_module_loaded_by(ctx, specifier) != lk_module_test_file(ctx))
+            lk_module_evict_importers(ctx, specifier, true, module_mock_table(ctx, MODULE_MOCK_WAITING));
+        module_mock_leave(ctx, instance, !was_actual);
+    }
+    return !JS_HasException(ctx);
+}
+
 /// Puts a mock in place. Gives a promise if it patches what is loaded now or again later, otherwise `LK_UNDEFINED`.
 static LkValue module_mock_install(JSContext *ctx, LkInstance *instance)
 {
     ModuleMock *mock = module_mock_of(instance);
     JSValueConst specifier = instance->slots[MODULE_MOCK_SPECIFIER];
+    LkInstance *replaced = module_mock_registered(ctx, specifier);
+    if (module_mock_takes_over(ctx, instance, replaced) && !module_mock_end(ctx, replaced))
+        return LK_EMPTY;
+    bool was_actual = module_mock_take_actual(ctx, specifier);
+    ModuleMockPlan plan = module_mock_plan(ctx, instance, was_actual);
+    if (JS_HasException(ctx))
+        return LK_EMPTY;
+    if (plan != MODULE_MOCK_PATCHES)
+        return module_mock_take_place(ctx, instance, plan, was_actual) ? LK_UNDEFINED : LK_EMPTY;
     LkValue body = module_mock_run_body(ctx, specifier);
     if (body == LK_EMPTY)
         return LK_EMPTY;
@@ -1511,6 +1762,9 @@ static LkValue module_mock_install(JSContext *ctx, LkInstance *instance)
     LkValue module = module_mock_loaded_commonjs(ctx, specifier);
     if (module == LK_EMPTY || !module_mock_begin_patch(ctx, instance, previous, definition))
         return LK_EMPTY;
+    uint32_t running = lk_module_test_file(ctx);
+    bool was_left_by_earlier_file = running > 1 && !mock->is_of_preload && (!previous || module_mock_of(previous)->is_of_preload)
+        && (definition || JS_IsObject(lk_decode(module))) && lk_module_loaded_by(ctx, specifier) != running;
     LkValue pending = LK_UNDEFINED;
     if (definition || JS_IsObject(lk_decode(module))) {
         pending = module_mock_run(ctx, instance, false);
@@ -1541,6 +1795,8 @@ static LkValue module_mock_install(JSContext *ctx, LkInstance *instance)
         return LK_EMPTY;
     if (is_stale)
         lk_module_evict_graph(ctx, specifier, false, false, module_mock_table(ctx, MODULE_MOCK_WAITING));
+    else if (was_left_by_earlier_file)
+        lk_module_evict_importers(ctx, specifier, true, module_mock_table(ctx, MODULE_MOCK_WAITING));
     if (JS_HasException(ctx))
         return LK_EMPTY;
     if (pending == LK_UNDEFINED && body == LK_UNDEFINED)
@@ -1646,7 +1902,10 @@ static LkValue module_mock_from_call(JSContext *ctx, LkCallFrame *frame, ModuleM
     LkValue wrapper = lk_own(ctx, module_mock_create(ctx, function, lk_decode(factory), lk_decode(specifier)));
     if (wrapper == LK_EMPTY)
         return LK_EMPTY;
-    ModuleMock *mock = module_mock_of(module_mock_instance(ctx, lk_decode(wrapper)));
+    LkInstance *instance = module_mock_instance(ctx, lk_decode(wrapper));
+    module_mock_set(ctx, instance, MODULE_MOCK_WRITTEN, lk_dup(written));
+    module_mock_set(ctx, instance, MODULE_MOCK_FILE, lk_dup(from));
+    ModuleMock *mock = module_mock_of(instance);
     mock->spies = spies;
     mock->is_of_preload = JSMock__isInPreload(ctx);
     if (!mock->is_of_preload && from != LK_UNDEFINED && !module_mock_note(ctx, MODULE_MOCK_MOCKING, lk_decode(from), JS_TRUE))
@@ -1757,7 +2016,12 @@ static LkValue module_mock_import_actual(JSContext *ctx, LkCallFrame *frame)
     if (!module_mock_read_target(ctx, frame, "importActual(module)", &target))
         return LK_EMPTY;
     LkInstance *instance = module_mock_registered(ctx, lk_decode(target.key));
-    return instance ? module_mock_import_original(ctx, instance) : lk_own(ctx, lk_module_import(ctx, lk_decode(target.key)));
+    if (instance)
+        return module_mock_import_original(ctx, instance);
+    if (!JSMock__isInPreload(ctx) && !module_mock_has_loaded(ctx, lk_decode(target.key))
+        && !module_mock_note(ctx, MODULE_MOCK_ACTUALS, lk_decode(target.key), JS_TRUE))
+        return LK_EMPTY;
+    return lk_own(ctx, lk_module_import(ctx, lk_decode(target.key)));
 }
 
 static LkValue module_mock_require_actual(JSContext *ctx, LkCallFrame *frame)
@@ -1884,6 +2148,9 @@ static bool module_mock_renew(JSContext *ctx, LkInstance *instance, void *opaque
     renewed->patched = mock->patched;
     renewed->patch_order = mock->patch_order;
     module_mock_set(ctx, again, MODULE_MOCK_ORIGINALS, js_dup(instance->slots[MODULE_MOCK_ORIGINALS]));
+    module_mock_set(ctx, again, MODULE_MOCK_PREVIOUS, js_dup(instance->slots[MODULE_MOCK_PREVIOUS]));
+    module_mock_set(ctx, again, MODULE_MOCK_WRITTEN, js_dup(instance->slots[MODULE_MOCK_WRITTEN]));
+    module_mock_set(ctx, again, MODULE_MOCK_FILE, js_dup(instance->slots[MODULE_MOCK_FILE]));
     return module_mock_displace(ctx, instance) && module_mock_register(ctx, again);
 }
 
@@ -1993,6 +2260,7 @@ void JSMock__didBeginTestFile(JSContext *ctx)
     if (!state->has_begun)
         lk_module_keep_loaded(ctx);
     state->has_begun = true;
+    lk_module_begin_test_file(ctx);
 }
 
 typedef struct ModuleMockList {
@@ -2058,10 +2326,22 @@ void JSMock__undoModuleMocksOfTestFile(JSContext *ctx, bool next_load_shares_mod
             goes_on = module_mock_swallow(ctx);
         }
         lk_scope_close(runtime, item);
-        JS_FreeValue(ctx, list.mocks[i]);
     }
+    for (bool has_rejoined = true; has_rejoined;) {
+        has_rejoined = false;
+        for (int i = 0; goes_on && next_load_shares_modules && i < list.count; i++) {
+            size_t item = lk_scope_open(runtime);
+            has_rejoined = module_mock_rejoin(ctx, module_mock_instance(ctx, list.mocks[i])) || has_rejoined;
+            goes_on = module_mock_swallow(ctx);
+            lk_scope_close(runtime, item);
+        }
+    }
+    for (int i = 0; i < list.count; i++)
+        JS_FreeValue(ctx, list.mocks[i]);
     js_free(ctx, list.mocks);
+    module_mock_take_table(ctx, MODULE_MOCK_ACTUALS);
     if (goes_on && next_load_shares_modules) {
+        module_mock_evict_table(ctx, MODULE_MOCK_REQUIRERS, MODULE_MOCK_WAITING);
         lk_module_restore_loaded(ctx);
         module_mock_give_back(ctx);
     }
