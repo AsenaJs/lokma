@@ -21,6 +21,7 @@ pub struct ConnectionTimers {
 }
 
 impl ConnectionTimers {
+    #[inline(always)]
     pub(crate) fn new(
         idle_timeout_ms: u32,
         connection_timeout_ms: u32,

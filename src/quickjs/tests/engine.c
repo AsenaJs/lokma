@@ -232,6 +232,45 @@ static void a_computed_key_is_converted_before_its_value(void)
     CHECK(holds("({ [1]: 'a', ['b' + 1]: 'b', [Symbol.iterator]: 'c' })[Symbol.iterator] === 'c' && ({ ['f']: () => 1 }).f.name === 'f'"));
 }
 
+static int completion_of(const char *text)
+{
+    JSValue module = JS_Eval(ctx, text, strlen(text), "print", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPLETION | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(module))
+        return -2;
+    JSModuleDef *definition = JS_VALUE_GET_PTR(module);
+    JS_FreeValue(ctx, JS_EvalFunction(ctx, module));
+    jobs();
+    int number = -3;
+    if (!JS_IsUndefined(definition->completion) && JS_ToInt32(ctx, &number, definition->completion))
+        number = -4;
+    return number;
+}
+
+static void a_default_export_is_the_completion_value(void)
+{
+    CHECK(completion_of("export default 7") == 7);
+    CHECK(completion_of("5; export default 7") == 5);
+    CHECK(completion_of("export default 7; 5") == 5);
+    CHECK(completion_of("5; export default \"s\"") == 5);
+    CHECK(completion_of("1; export default (2, 3)") == 3);
+    CHECK(completion_of("5; export default -1") == -1);
+    CHECK(completion_of("5; export default function () {}") == 5);
+    CHECK(completion_of("export default 7; var x = 2") == 7);
+}
+
+static void promise_has_the_members_of_bun(void)
+{
+    CHECK(holds("Reflect.ownKeys(Promise).filter(key => typeof key === 'string').join() === "
+        "'length,name,resolve,reject,race,all,allSettled,any,withResolvers,prototype,try'"));
+    js("var seen = [], given = [];"
+       "function Made(run) { run(value => { seen.push(JSON.stringify(value)) }, () => {}) }"
+       "Made.resolve = () => ({ then(a, b) { given.push([a, b]) } });"
+       "Promise.allSettled.call(Made, [1, 2]); given[0][0](1); given[0][1](2); given[0][0](3)");
+    CHECK(holds("seen.length === 0"));
+    CHECK(holds("given[1][1](9) === undefined && seen.join() === "
+        "'[{\"status\":\"fulfilled\",\"value\":1},{\"status\":\"rejected\",\"reason\":9}]'"));
+}
+
 static void prototypes_have_the_member_order_of_bun(void)
 {
     js("globalThis.names = object => Reflect.ownKeys(object).filter(key => typeof key === 'string' && key !== 'constructor').join()");
@@ -339,6 +378,21 @@ static void a_call_takes_many_arguments(void)
                 ".bind(null, ...many.slice(0, 100000))(...many.slice(100000)) === '200000,0,99999,100000,199999'"));
     JS_SetMaxStackSize(rt, JS_DEFAULT_STACK_SIZE);
     js("delete globalThis.many");
+}
+
+static void a_text_that_nests_too_deep_is_a_range_error(void)
+{
+    js("var nested = '()=>'.repeat(20000) + '1', wide = 'Math.max(' + '1,'.repeat(65533) + '1)'; 0");
+    js("var outcome = text => { try { (0, eval)(text); return 'ran' } catch (e) { return e.name + ': ' + e.message } }; 0");
+    CHECK(holds("outcome(wide) === 'RangeError: Maximum call stack size exceeded.'"));
+    bool agrees = true;
+    for (int i = 0; i < 400 && agrees; i++) {
+        JS_SetMaxStackSize(rt, (128 << 10) + i * 16);
+        agrees = holds("outcome(nested) === 'RangeError: Maximum call stack size exceeded.'");
+    }
+    JS_SetMaxStackSize(rt, JS_DEFAULT_STACK_SIZE);
+    CHECK(agrees);
+    js("delete globalThis.nested; delete globalThis.wide; delete globalThis.outcome");
 }
 
 static void precompiled_builtins_can_be_read(void)
@@ -489,12 +543,15 @@ RUN_TESTS({ "prepare", prepare },
     { "powers have the digits of Bun", powers_have_the_digits_of_bun },
     { "errors have the positions of Bun", errors_have_the_positions_of_bun },
     { "a computed key is converted before its value", a_computed_key_is_converted_before_its_value },
+    { "a default export is the completion value", a_default_export_is_the_completion_value },
+    { "Promise has the members of Bun", promise_has_the_members_of_bun },
     { "prototypes have the member order of Bun", prototypes_have_the_member_order_of_bun },
     { "a look ahead leaves no error behind", a_look_ahead_leaves_no_error_behind },
     { "an instance has a field named prototype", an_instance_has_a_field_named_prototype },
     { "an import that is exported is found in a cycle", an_import_that_is_exported_is_found_in_a_cycle },
     { "syntax errors speak as in Bun", syntax_errors_speak_as_in_bun },
     { "a call takes many arguments", a_call_takes_many_arguments },
+    { "a text that nests too deep is a range error", a_text_that_nests_too_deep_is_a_range_error },
     { "precompiled builtins can be read", precompiled_builtins_can_be_read },
     { "an error keeps its async context", an_error_keeps_its_async_context },
     { "a waiting function needs no resolving functions", a_waiting_function_needs_no_resolving_functions },

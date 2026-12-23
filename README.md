@@ -53,7 +53,7 @@ Everything that Bun has and the engine does not prevent.
 | **Web APIs**          | `Request`, `Response`, `URL`, streams, WebCrypto, `structuredClone`                                                                           | Run                                                                                       |
 | **Tools**             | Package manager, test runner, bundler, linter, formatter, type checker                                                                        | Run. Linter, formatter and type checker need a build with `--code-tools=on`               |
 | **Small executables** | The program as bytecode, together with only those parts of the runtime that it uses                                                           | The program is bytecode, and `--sealed` cuts what it does not use. Smaller parts are next |
-| **A JIT**             | Functions that run often become machine code while the program runs. On by default, about 94 KB in each program                               | Written for Linux x64. Comes in when Bun's tests pass with it as well as without it       |
+| **A JIT**             | Functions that run often become machine code while the program runs. On by default, about 94 KB in each program                               | Runs on Linux x64. Everywhere else code is interpreted                                    |
 | **Native addons**     | N-API, `bun:ffi`                                                                                                                              | N-API and `bun:ffi` run, V8's C++ API is open                                             |
 | **`Intl`**            | Dates, numbers and sorting for every language                                                                                                 | English is in, the tables of other languages are open                                     |
 
@@ -79,6 +79,7 @@ If you need one of these, use [Bun](https://bun.com).
 - The C++ that connects Bun with WebKit moves to Rust, or to C next to the engine in `src/quickjs/glue`. [src/quickjs/README.md](src/quickjs/README.md) explains how values, memory and classes work there.
 - Bun's own tests are the measure, 165,305 test cases. They are not changed to make them pass.
 - The stock Bun shows how things have to behave: the same program has to print the same. Nothing is built with JavaScriptCore any more.
+- The plan, the decisions, the engine contract and the research: [docs/lokma/README.md](docs/lokma/README.md).
 
 ## Origin and license
 

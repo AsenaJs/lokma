@@ -104,6 +104,7 @@ fn create_jsc_ffi_function(
     napi_env: *mut c_void,
 ) -> JsResult<JSValue> {
     let arg_types: Vec<u8> = function.arg_types.iter().map(|t| *t as u8).collect();
+    // SAFETY: `global` is a live JSC handle and `arg_types` outlives the call.
     jsc::call_check_slow(global, || unsafe {
         Bun__CreateJSCFFIFunction(
             global,
@@ -1074,6 +1075,8 @@ impl FFI {
                 core::ptr::null_mut()
             };
         for (i, function) in (0u32..).zip(compile_c.symbols.map.values_mut()) {
+            // Clone the name before `compile(&mut self)` so the
+            // immutable borrow of `function.base_name` doesn't overlap.
             let function_name = function.base_name.clone();
             let Some(target) = function.symbol_from_dynamic_library else {
                 return Err(global_this.throw(format_args!(
@@ -1154,6 +1157,8 @@ impl FFI {
         js_callback.ensure_still_alive();
 
         let arg_types: Vec<u8> = func.arg_types.iter().map(|t| *t as u8).collect();
+        // SAFETY: `global_this` is a live JSC handle and `js_callback` is a live callable.
+        // Empty without an exception is the C++ side's "could not create".
         let cb = jsc::call_check_slow(global_this, || unsafe {
             Bun__CreateJSCFFICallback(
                 global_this,

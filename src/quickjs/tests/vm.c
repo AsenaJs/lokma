@@ -789,6 +789,25 @@ static void a_live_property_stays_live(void)
     js("delete globalThis.kept");
 }
 
+/// The JIT knows a form of objects by its shape, and the object had the shape of an ordinary one before.
+static void a_lazy_property_is_found_after_an_ordinary_object(void)
+{
+    static const LkLazyProperty properties[] = {
+        { "late", LK_LAZY_LIVE, JS_PROP_WRITABLE | JS_PROP_ENUMERABLE, 0, .live = { read_live_value, write_live_value } },
+    };
+    live_value = 7;
+    js("globalThis.reads = o => o.late; globalThis.plain = {}; globalThis.parent = {}; globalThis.child = Object.create(parent); globalThis.kept = {}; undefined");
+    LkValue kept = js("kept"), parent = js("parent");
+    static const char *const warm = "for (let i = 0; i < 3; i++) reads(plain), reads(child); reads(plain) === undefined && reads(child) === undefined";
+    CHECK(holds(warm));
+    CHECK(lk_lazy_define(ctx, lk_decode(kept), properties, countof(properties)) == 0);
+    CHECK(holds("reads(plain) === undefined && reads(kept) === 7"));
+    CHECK(holds(warm));
+    CHECK(lk_lazy_define(ctx, lk_decode(parent), properties, countof(properties)) == 0);
+    CHECK(holds("reads(child) === 7 && reads(plain) === undefined"));
+    js("delete globalThis.reads; delete globalThis.plain; delete globalThis.parent; delete globalThis.child; delete globalThis.kept");
+}
+
 static LkValue define_one_more(JSContext *ctx)
 {
     return lk_own(ctx, JS_Eval(ctx, "lazy.more = 1; lazy.second = 'set'; delete lazy.third; 'made'", 61, "more", JS_EVAL_TYPE_GLOBAL));
@@ -1537,6 +1556,23 @@ static LkValue exits(JSContext *ctx, LkCallFrame *frame)
     pthread_exit(NULL);
 }
 
+static size_t touched_pages_of_stack(void)
+{
+#ifdef __linux__
+    size_t page = sysconf(_SC_PAGESIZE);
+    uintptr_t lowest = ((uintptr_t)Bun__StackCheck__getMaxStack() + page - 1) & ~(page - 1);
+    size_t count = ((uintptr_t)__builtin_frame_address(0) - (VM_STACK_KEPT + (1u << 20)) - lowest) / page, touched = 0;
+    unsigned char *pages = malloc(count);
+    CHECK(mincore((void *)lowest, count * page, pages) == 0);
+    for (size_t i = 0; i < count; i++)
+        touched += pages[i] & 1;
+    free(pages);
+    return touched;
+#else
+    return 0;
+#endif
+}
+
 static void *a_worker(void *argument)
 {
     start(7, true, true);
@@ -1547,6 +1583,22 @@ static void *a_worker(void *argument)
     JS_FreeValue(ctx, JS_GetException(ctx));
     CHECK(holds("deepest > 1000"));
     CHECK(rt->stack_size > 60u << 20 && rt->stack_size < 64u << 20);
+#ifdef __linux__
+    CHECK(touched_pages_of_stack() > 1000);
+    uintptr_t measured = rt->stack_top;
+    rt->stack_top = (uintptr_t)Bun__StackCheck__getMaxStack();
+    JSC__VM__runGC(rt, true);
+    CHECK(touched_pages_of_stack() > 1000);
+    rt->stack_top = measured;
+    size_t page = sysconf(_SC_PAGESIZE);
+    void *gap = (void *)((((uintptr_t)Bun__StackCheck__getMaxStack() + page - 1) & ~(page - 1)) + page);
+    CHECK(munmap(gap, page) == 0);
+    JSC__VM__runGC(rt, true);
+    CHECK(mmap(gap, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == gap);
+    CHECK(touched_pages_of_stack() > 1000);
+#endif
+    JSC__VM__runGC(rt, true);
+    CHECK(touched_pages_of_stack() == 0);
     CHECK(holds("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1) === 'timed-out'"));
     js("onmessage = null");
     lk_scope_close(runtime, mark);
@@ -1623,6 +1675,7 @@ static const LkTest tests[] = {
     { "handlers of the scope are live", handlers_of_the_scope_are_live },
     { "self is an accessor", self_is_an_accessor },
     { "a live property stays live", a_live_property_stays_live },
+    { "a lazy property is found after an ordinary object", a_lazy_property_is_found_after_an_ordinary_object },
     { "making a property may change the object", making_a_property_may_change_the_object },
     { "tells whether a value is made", tells_whether_a_value_is_made },
     { "accessors show their functions", accessors_show_their_functions },

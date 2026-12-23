@@ -339,6 +339,7 @@ pub(crate) struct Formatter<'a> {
     pub(crate) quote_strings: bool,
     pub(crate) failed: bool,
     pub(crate) estimated_line_length: usize,
+    stack_check: bun_core::StackCheck,
     pub(crate) always_newline_scope: bool,
     pub(crate) snapshot_format: SnapshotFormat,
     purpose: Purpose<'a>,
@@ -370,6 +371,7 @@ impl<'a> Formatter<'a> {
             quote_strings: false,
             failed: false,
             estimated_line_length: 0,
+            stack_check: bun_core::StackCheck::init(),
             always_newline_scope: false,
             snapshot_format: SnapshotFormat::Bun,
             purpose: Purpose::Plain,
@@ -1101,7 +1103,7 @@ impl<'a> Formatter<'a> {
         if self.failed {
             return Ok(());
         }
-        if !bun_core::StackCheck::init().is_safe_to_recurse() {
+        if !self.stack_check.is_safe_to_recurse() {
             self.failed = true;
             return Err(self.global_this.throw_stack_overflow());
         }
