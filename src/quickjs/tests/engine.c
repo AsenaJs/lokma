@@ -530,6 +530,63 @@ static void a_promise_is_complete_from_the_start(void)
     CHECK(holds("(() => { try { Promise.prototype.then.call({}) } catch (e) { return e instanceof TypeError } })()"));
 }
 
+/// The job of `return promise` in an async function asks for one block, the reaction: no resolving functions, no second promise.
+static void a_plain_promise_is_followed_directly(void)
+{
+    const size_t *blocks = &rt->malloc_state.malloc_count;
+    js("globalThis.inner = new Promise(go => { globalThis.go = go }); globalThis.outer = new Promise(() => {}); globalThis.follow = Promise.prototype.then; undefined");
+    CHECK(js_promise_follows_std(ctx, lk_decode(js("inner"))));
+    JSValue arguments[3] = { lk_dup(js("outer")), lk_dup(js("inner")), lk_dup(js("follow")) };
+    size_t before = *blocks;
+    CHECK(JS_IsUndefined(js_promise_resolve_thenable_job(ctx, 3, vc(arguments))) && *blocks - before == 1);
+    for (int i = 0; i < 3; i++)
+        JS_FreeValue(ctx, arguments[i]);
+    js("globalThis.seen = []; outer.then(value => seen.push(value)); go({ then(settle) { seen.push('asked'); settle('done') } })");
+    jobs();
+    CHECK(holds("seen.join() === 'asked,done'"));
+    js("delete globalThis.inner; delete globalThis.go; delete globalThis.outer; delete globalThis.follow; delete globalThis.seen");
+}
+
+/// Whatever a script can change about a promise is seen by the next `await`, `then()` and `return`, as in the stock Bun.
+static void changed_promises_are_asked_again(void)
+{
+    static const char *const same[] = { "promise", "Object.freeze(promise)" };
+    static const char *const other[] = { "Object.assign(promise, { x: 1 })", "Object.setPrototypeOf(promise, null)", "Object.setPrototypeOf(promise, Object.create(Promise.prototype))",
+        "new (class extends Promise {})(() => {})", "new Proxy(promise, {})", "({ then() {} })", "1" };
+    char text[300];
+    for (size_t i = 0; i < countof(same); i++) {
+        snprintf(text, sizeof(text), "(() => { const promise = Promise.resolve(1); return %s })()", same[i]);
+        CHECK(js_promise_follows_std(ctx, lk_decode(js(text))));
+    }
+    for (size_t i = 0; i < countof(other); i++) {
+        snprintf(text, sizeof(text), "(() => { const promise = Promise.resolve(1); return %s })()", other[i]);
+        CHECK(!js_promise_follows_std(ctx, lk_decode(js(text))));
+    }
+    js("globalThis.note = []; globalThis.original = { then: Promise.prototype.then, constructor: Promise, species: Object.getOwnPropertyDescriptor(Promise, Symbol.species) }; undefined");
+    static const char *const changes[][2] = {
+        { "Object.defineProperty(Promise.prototype, 'constructor', { configurable: true, get() { note.push('constructor'); return Promise } })", "constructor,constructor,constructor,constructor/5,5,5" },
+        { "Promise.prototype.constructor = class Other extends Promise { constructor(run) { super(run); note.push('made') } }", "made,made,made,made/5,5,5" },
+        { "delete Promise.prototype.constructor", "/5,5,5" },
+        { "Object.defineProperty(Promise, Symbol.species, { configurable: true, get() { note.push('species'); return Promise } })", "species,species,species/5,5,5" },
+        { "Object.defineProperty(Promise, Symbol.species, { configurable: true, get: undefined })", "/5,5,5" },
+        { "Promise.prototype.then = function (...given) { note.push('then'); return original.then.apply(this, given) }", "then,then,then/5,5,5" },
+        { "Object.defineProperty(Promise.prototype, 'then', { configurable: true, get() { note.push('read'); return original.then } })", "read,read,read/5,5,5" },
+    };
+    for (size_t i = 0; i < countof(changes); i++) {
+        js("note.length = 0; globalThis.got = []; globalThis.settled = Promise.resolve(5); undefined");
+        js(changes[i][0]);
+        js("(async () => { got.push(await settled) })(); (async () => settled)().then(value => got.push(value)); settled.then(value => got.push(value)); undefined");
+        jobs();
+        js("Object.defineProperty(Promise.prototype, 'then', { configurable: true, enumerable: false, writable: true, value: original.then });"
+           "Object.defineProperty(Promise.prototype, 'constructor', { configurable: true, enumerable: false, writable: true, value: original.constructor });"
+           "Object.defineProperty(Promise, Symbol.species, original.species); undefined");
+        give("expected", lk_own(ctx, JS_NewString(ctx, changes[i][1])));
+        CHECK(holds("note.join() + '/' + got.join() === expected"));
+    }
+    CHECK(js_promise_follows_std(ctx, lk_decode(js("settled"))));
+    js("delete globalThis.note; delete globalThis.original; delete globalThis.got; delete globalThis.settled");
+}
+
 /// The expected order is that of the stock Bun.
 static void promises_settle_in_the_order_of_bun(void)
 {
@@ -607,6 +664,8 @@ RUN_TESTS({ "prepare", prepare },
     { "a reaction is the job that it becomes", a_reaction_is_the_job_that_it_becomes },
     { "a handler that dies is told last", a_handler_that_dies_is_told_last },
     { "a promise is complete from the start", a_promise_is_complete_from_the_start },
+    { "a plain promise is followed directly", a_plain_promise_is_followed_directly },
+    { "changed promises are asked again", changed_promises_are_asked_again },
     { "promises settle in the order of Bun", promises_settle_in_the_order_of_bun },
     { "instanceof calls no function of the engine", instanceof_calls_no_function_of_the_engine },
     { "instanceof follows a long chain of bound functions", instanceof_follows_a_long_chain_of_bound_functions })

@@ -949,7 +949,7 @@ LkValue lk_next_tick_queue(JSContext *ctx)
 
 static const void *promise_derived_by(const JSJobEntry *job)
 {
-    if (job->job_func != promise_reaction_job)
+    if (job->job_func != promise_reaction_job || JS_IsUninitialized(job->argv[2]))
         return NULL;
     if (js_promise_of(job->argv[1]))
         return JS_VALUE_GET_PTR(job->argv[1]);

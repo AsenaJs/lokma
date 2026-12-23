@@ -564,6 +564,22 @@ static void reading_a_derived_rejection_handles_it(void)
     CHECK(noted("handled:direct"));
 }
 
+/// A job that hands an outcome on to a promise which somebody holds derives none. `then(f, null)` of a script does.
+static void only_then_derives_a_promise(void)
+{
+    js("globalThis.derived = Promise.reject('derived').then(() => {}, null);"
+       "globalThis.outer = (async () => Promise.reject('outer'))();"
+       "globalThis.plain = Promise.reject('plain').then(() => {}); undefined");
+    drain();
+    CHECK(JSC__JSPromise__result(js("derived"), rt) != LK_EMPTY && JSC__JSPromise__result(js("outer"), rt) != LK_EMPTY && JSC__JSPromise__result(js("plain"), rt) != LK_EMPTY);
+    lk_report_rejections(ctx);
+    CHECK(noted("unhandled:outer/undefined/null"));
+    js("derived.catch(() => {}); outer.catch(() => {}); plain.catch(() => {})");
+    drain();
+    CHECK(noted("handled:outer"));
+    js("delete globalThis.derived; delete globalThis.outer; delete globalThis.plain");
+}
+
 static void reads_the_next_one(void)
 {
     during_rejection = NULL;
@@ -1090,6 +1106,7 @@ RUN_TESTS({ "set up", set_up },
     { "destroys what nobody took", destroys_what_nobody_took },
     { "reports rejections after the drain", reports_rejections_after_the_drain },
     { "reading a derived rejection handles it", reading_a_derived_rejection_handles_it },
+    { "only then() derives a promise", only_then_derives_a_promise },
     { "a report can read the next rejection", a_report_can_read_the_next_rejection },
     { "another realm can go away", another_realm_can_go_away },
     { "a retired realm runs no jobs", a_retired_realm_runs_no_jobs },
