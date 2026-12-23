@@ -27,6 +27,8 @@ enum {
     PROFILER_POLLS_WHILE_SAMPLING = 100,
     PROFILER_MOST_FRAMES = 512,
     PROFILER_LONGEST_NAME = 1024,
+    /// A sampled function keeps its whole name, as in Bun.
+    PROFILER_LONGEST_FUNCTION_NAME = 1 << 24,
     PROFILER_CPU_LOG = 0,
     PROFILER_JSC_LOG = 1,
     PROFILER_LOGS = 2,
@@ -843,6 +845,20 @@ static void profiler_number_nodes(ProfilerState *state, ProfilerGraph *graph)
     JS_SetFreeHook(graph->rt, profiler_on_free);
 }
 
+/// Bun's `process` has a class of that name, here its prototypes name `EventEmitter`.
+static void profiler_name_process(ProfilerGraph *graph, JSContext *context)
+{
+    JSAtom atom = JS_NewAtom(context, "process");
+    JSProperty *property;
+    JSShapeProperty *shape = atom == JS_ATOM_NULL ? NULL : find_own_property(&property, JS_VALUE_GET_OBJ(context->global_obj), atom);
+    JS_FreeAtom(context, atom);
+    if (!shape || (shape->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || JS_VALUE_GET_TAG(property->u.value) != JS_TAG_OBJECT)
+        return;
+    uint32_t index = profiler_node_of_value(graph, property->u.value);
+    if (index)
+        graph->nodes[index].name = graph->nodes[index].class_name = profiler_intern(&graph->strings, "Process");
+}
+
 /// The heap as the collector sees it. Node 0 is the root of the snapshot, node 1 holds what has more references than the
 /// cells of the heap have: handles, fields of native code and running functions.
 static void profiler_graph_build(JSRuntime *rt, ProfilerGraph *graph)
@@ -878,6 +894,7 @@ static void profiler_graph_build(JSRuntime *rt, ProfilerGraph *graph)
         uint32_t global = profiler_node_of_value(graph, context->global_obj);
         if (global)
             graph->nodes[global].name = profiler_intern(&graph->strings, "GlobalObject");
+        profiler_name_process(graph, context);
     }
 
     graph->from = 0;
@@ -1573,16 +1590,25 @@ static uint32_t profiler_intern_engine_string(ProfilerStrings *strings, const JS
 {
     DynBuf text;
     dbuf_init(&text);
-    profiler_put_string(&text, string, PROFILER_LONGEST_NAME);
+    profiler_put_string(&text, string, PROFILER_LONGEST_FUNCTION_NAME);
     uint32_t id = profiler_intern(strings, profiler_text(&text));
     dbuf_free(&text);
     return id;
 }
 
+/// `displayName` if it is a string, else `name`, else NULL.
+static const JSString *profiler_shown_name(JSContext *ctx, const JSObject *object)
+{
+    JSAtom display_name = JS_NewAtom(ctx, "displayName");
+    const JSString *shown = display_name == JS_ATOM_NULL ? NULL : profiler_own_string(object, display_name);
+    JS_FreeAtom(ctx, display_name);
+    return shown && shown->len ? shown : profiler_own_string(object, JS_ATOM_name);
+}
+
 static uint32_t profiler_function_of_frame(JSContext *ctx, ProfilerState *state, const JSObject *object)
 {
-    const JSString *given = profiler_own_string(object, JS_ATOM_name);
     if (!js_class_has_bytecode(object->class_id)) {
+        const JSString *given = profiler_shown_name(ctx, object);
         uint32_t name = given ? profiler_intern_engine_string(&state->names, given) : profiler_intern(&state->names, "");
         uint32_t file = profiler_intern(&state->names, "");
         return profiler_add_function(state, (uint64_t)name << 1 | 1, (ProfilerFunction){ .code = JS_UNDEFINED, .name = name, .file = file, .is_native = true });
@@ -1591,6 +1617,7 @@ static uint32_t profiler_function_of_frame(JSContext *ctx, ProfilerState *state,
     uint32_t *found = profiler_map_find(&state->function_map, (uintptr_t)code);
     if (found)
         return *found;
+    const JSString *given = profiler_shown_name(ctx, object);
     uint32_t name = given && given->len ? profiler_intern_engine_string(&state->names, given)
                                         : profiler_intern_atom(ctx->rt, &state->names, "", code->func_name, "");
     bool is_module = !strcmp(state->names.items[name], "<eval>");
@@ -2455,8 +2482,7 @@ static void profiler_write_traces(ProfilerReport *report, const ProfilerLog *log
                 place = profiler_place(report, frame->function, frame->line, frame->column);
             const char *url = report->strings.items[place.url];
             uint32_t source = url[0] ? profiler_intern(&sources, url) : 0;
-            dbuf_printf(out, "%s{\"sourceID\":%" PRIu32 ",\"name\":", j ? "," : "", source);
-            profiler_put_json_text(out, state->names.items[function->name]);
+            dbuf_printf(out, "%s{\"sourceID\":%" PRIu32 ",\"name\":%" PRIu32, j ? "," : "", source, frame->function);
             dbuf_putstr(out, ",\"location\":");
             DynBuf location;
             dbuf_init(&location);
@@ -2482,6 +2508,49 @@ static void profiler_write_traces(ProfilerReport *report, const ProfilerLog *log
     profiler_strings_free(&sources);
 }
 
+/// `profiler_write_traces` writes the number of a function where its name belongs. One string then stands for the name in
+/// every frame of it: the names of all frames together may be longer than a string can be.
+static bool profiler_name_frames(JSContext *ctx, const ProfilerState *state, JSValueConst result)
+{
+    JSValue *names = profiler_allocate(state->function_count, sizeof(*names));
+    for (size_t i = 0; i < state->function_count; i++)
+        names[i] = JS_UNDEFINED;
+    JSValue traces = JS_GetPropertyStr(ctx, result, "traces");
+    int64_t trace_count = 0;
+    bool is_done = !JS_IsException(traces) && JS_GetLength(ctx, traces, &trace_count) >= 0;
+    for (int64_t i = 0; is_done && i < trace_count; i++) {
+        JSValue trace = JS_GetPropertyInt64(ctx, traces, i);
+        JSValue frames = JS_GetPropertyStr(ctx, trace, "frames");
+        int64_t frame_count = 0;
+        is_done = !JS_IsException(frames) && JS_GetLength(ctx, frames, &frame_count) >= 0;
+        for (int64_t j = 0; is_done && j < frame_count; j++) {
+            JSValue frame = JS_GetPropertyInt64(ctx, frames, j);
+            JSValue number = JS_GetPropertyStr(ctx, frame, "name");
+            uint32_t function = 0;
+            is_done = JS_ToUint32(ctx, &function, number) >= 0 && function < state->function_count;
+            if (is_done && JS_IsUndefined(names[function])) {
+                DynBuf json;
+                dbuf_init(&json);
+                profiler_put_json_text(&json, state->names.items[state->functions[function].name]);
+                const char *text = profiler_text(&json);
+                names[function] = JS_ParseJSON(ctx, text, json.size, "<stack traces>");
+                dbuf_free(&json);
+                is_done = !JS_IsException(names[function]);
+            }
+            is_done = is_done && JS_SetPropertyStr(ctx, frame, "name", JS_DupValue(ctx, names[function])) >= 0;
+            JS_FreeValue(ctx, number);
+            JS_FreeValue(ctx, frame);
+        }
+        JS_FreeValue(ctx, frames);
+        JS_FreeValue(ctx, trace);
+    }
+    JS_FreeValue(ctx, traces);
+    for (size_t i = 0; i < state->function_count; i++)
+        JS_FreeValue(ctx, names[i]);
+    free(names);
+    return is_done;
+}
+
 /// A string or a parsed object of one report of the sampling profiler. Failure is `JS_EXCEPTION`.
 static JSValue profiler_report_value(JSContext *ctx, void (*write)(ProfilerReport *, const ProfilerLog *, DynBuf *), bool is_json)
 {
@@ -2493,6 +2562,10 @@ static JSValue profiler_report_value(JSContext *ctx, void (*write)(ProfilerRepor
     const char *text = profiler_text(&out);
     JSValue result = is_json ? JS_ParseJSON(ctx, text, out.size, "<stack traces>") : JS_NewStringLen(ctx, text, out.size);
     dbuf_free(&out);
+    if (is_json && !JS_IsException(result) && !profiler_name_frames(ctx, report.state, result)) {
+        JS_FreeValue(ctx, result);
+        result = JS_EXCEPTION;
+    }
     profiler_report_free(&report);
     return result;
 }

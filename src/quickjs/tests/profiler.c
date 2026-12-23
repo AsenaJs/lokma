@@ -209,6 +209,24 @@ static void fields_of_native_code_have_names(void)
     js("delete globalThis.owner; delete globalThis.held; delete globalThis.fields");
 }
 
+static void process_has_its_own_class(void)
+{
+    js("globalThis.process = new (class EventEmitter {})()");
+    CHECK(holds("globalThis.p = read(snapshot('v8')), p.follow(p.named('GlobalObject')[0], 'process').name === 'Process'"));
+    js("delete globalThis.process; delete globalThis.p");
+}
+
+static void a_stack_trace_shows_whole_and_displayed_names(void)
+{
+    define("startSamplingProfiler", lk_profiler_start_sampling, 1);
+    define("samplingProfilerStackTraces", lk_profiler_stack_traces, 0);
+    define("work", spin, 0);
+    js("startSamplingProfiler(undefined, 200)");
+    js("function outer() { work() } outer.displayName = 'n'.repeat(5000); outer()");
+    CHECK(holds("samplingProfilerStackTraces().traces.some(t => t.frames.some(f => f.name === 'n'.repeat(5000)))"));
+    profiler_log_stop(rt, PROFILER_JSC_LOG);
+}
+
 static void numbers_stay_from_one_snapshot_to_the_next(void)
 {
     js("globalThis.heap = undefined; globalThis.leak = undefined; globalThis.stable = new class Stable { };"
@@ -484,6 +502,7 @@ static void ends_with_a_profiler_running(void)
 RUN_TESTS({ "the V8 form is consistent", v8_form_is_consistent },
     { "the V8 form names what holds what", v8_form_names_what_holds_what },
     { "numbers stay from one snapshot to the next", numbers_stay_from_one_snapshot_to_the_next },
+    { "process has its own class", process_has_its_own_class },
     { "fields of native code have names", fields_of_native_code_have_names },
     { "arguments and counting", arguments_and_counting },
     { "the Inspector form", inspector_form },
@@ -493,6 +512,7 @@ RUN_TESTS({ "the V8 form is consistent", v8_form_is_consistent },
     { "a loop without calls has its own lines", a_loop_without_calls_has_its_own_lines },
     { "inspector bindings", inspector_bindings },
     { "sampling profiler of bun:jsc", sampling_profiler_of_bun_jsc },
+    { "a stack trace shows whole and displayed names", a_stack_trace_shows_whole_and_displayed_names },
     { "collections of node:v8", collections_of_node_v8 },
     { "collections of the engine", collections_of_the_engine },
     { "ends with a profiler running", ends_with_a_profiler_running })

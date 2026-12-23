@@ -1336,6 +1336,8 @@ static void native_memory_counts(void)
     JSC__VM__runGC(rt, true);
     CHECK(JSC__VM__extraMemorySize(rt) == external + 1024);
     CHECK(holds("(globalThis.held = undefined, true)") && JSC__VM__extraMemorySize(rt) == external);
+    JSC__VM__runGC(rt, true);
+    CHECK(vm_current_cycle(rt)->extra == 0);
     size_t threshold = JS_GetGCThreshold(rt);
     size_t size = JSC__VM__heapSize(rt);
     JSC__VM__reportExtraMemory(rt, 1000);
