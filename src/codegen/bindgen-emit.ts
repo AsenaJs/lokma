@@ -2906,7 +2906,11 @@ ${
     ? `    #[inline]
     pub fn get_constructor(global: &JSGlobalObject) -> JSValue {
         // SAFETY: the index of this class.
-        unsafe { bindgen::constructor_for_class(global, ${type.classIndex}) }
+        unsafe {
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            core::arch::asm!(".reloc ., R_X86_64_NONE, bindgen_class_${type.name}", options(nomem, nostack, preserves_flags));
+            bindgen::constructor_for_class(global, ${type.classIndex})
+        }
     }
 `
     : type.construct

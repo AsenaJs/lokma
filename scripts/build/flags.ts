@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { bunExeName, isSmallDebugBuild, linksWithLld, type Config } from "./config.ts";
 import { overridesDarwinAllocator, replacedOperatorNewSymbols } from "./darwin-allocator.ts";
 import { quote, slash } from "./shell.ts";
+import { addLokmaFlags } from "./lokma.ts";
 import { loadFeatures } from "./trim/features.ts";
 import { ucrtServicingLibDir } from "./winsysroot.ts";
 
@@ -1709,6 +1710,8 @@ export const linkerFlags: Flag[] = [
     desc: "Garbage-collect unused sections",
   },
 ];
+
+addLokmaFlags(globalFlags, linkerFlags);
 
 /**
  * Release Rust reaches the link as ThinLTO bitcode (rust.ts) and the linker optimises it: together with the C/C++
