@@ -268,7 +268,7 @@ static void promise_resolve(JSContext *ctx, LkValue promise, LkValue value)
         return;
     }
     if (promise == value) {
-        JS_ThrowTypeError(ctx, "promise self resolution");
+        JS_ThrowTypeError(ctx, "Cannot resolve a promise with itself");
         promise_reject_with_pending(ctx, promise);
         return;
     }
