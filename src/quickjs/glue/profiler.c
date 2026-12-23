@@ -1560,7 +1560,8 @@ static uint32_t profiler_function_of_frame(JSContext *ctx, ProfilerState *state,
         return *found;
     uint32_t name = given && given->len ? profiler_intern_engine_string(&state->names, given)
                                         : profiler_intern_atom(ctx->rt, &state->names, "", code->func_name, "");
-    if (!strcmp(state->names.items[name], "<eval>"))
+    bool is_module = !strcmp(state->names.items[name], "<eval>");
+    if (is_module)
         name = profiler_intern(&state->names, "(module)");
     uint32_t file = profiler_intern_atom(ctx->rt, &state->names, "", code->filename, "");
     ProfilerFunction function = {
@@ -1569,7 +1570,7 @@ static uint32_t profiler_function_of_frame(JSContext *ctx, ProfilerState *state,
         .file = file,
         .line = code->line_num,
         .column = code->col_num,
-        .is_async = code->func_kind & JS_FUNC_ASYNC,
+        .is_async = !is_module && code->func_kind & JS_FUNC_ASYNC,
     };
     return profiler_add_function(state, (uintptr_t)code, function);
 }
@@ -1708,11 +1709,13 @@ static void profiler_state_release(JSRuntime *rt, void *opaque)
 {
     ProfilerState *state = opaque;
     for (int i = 0; i < PROFILER_LOGS; i++) {
+        if (state->logs[i].is_active)
+            lk_sampler = NULL;
         state->logs[i].is_active = false;
         profiler_log_clear(&state->logs[i]);
     }
-    lk_sampler = NULL;
-    lk_collection_observer = NULL;
+    if (state->session_count)
+        lk_collection_observer = NULL;
     profiler_forget_functions(rt, state);
 }
 
