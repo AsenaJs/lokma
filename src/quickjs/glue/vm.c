@@ -19,6 +19,8 @@
 #define VM_CYCLE_MINIMUM (8u << 20)
 #define VM_CYCLE_MINIMUM_SMALL (1u << 20)
 #define VM_MOST_PATIENCE 6
+#define VM_SMALL_COLLECTIONS 8
+#define VM_ROOM_FOR_YOUNG (512u << 10)
 #define VM_STACK_RESERVE_FOR_SANITIZER (512u << 10)
 #ifdef _WIN32
 #define VM_STACK_RESERVE (256u << 10)
@@ -261,6 +263,7 @@ typedef struct VmRuntime {
     uint32_t locks;
     uint32_t last_serial;
     uint32_t patience;
+    uint32_t small_collections;
     size_t used_after_collection;
     size_t allowance;
     size_t extra;
@@ -845,6 +848,7 @@ static void vm_begin_cycle(JSRuntime *rt, VmRuntime *vm)
     vm->used_after_collection = vm_used(rt);
     vm->allowance = vm->used_after_collection / 2 > minimum ? vm->used_after_collection / 2 : minimum;
     vm->extra = 0;
+    vm->small_collections = 0;
     vm->threshold = vm_option_keeps_garbage ? SIZE_MAX : vm->used_after_collection + vm->allowance;
     JS_SetGCThreshold(rt, vm->threshold);
 }
@@ -855,6 +859,7 @@ static VmRuntime *vm_runtime(JSRuntime *rt)
     if (vm->ready)
         return vm;
     vm->ready = true;
+    rt->keeps_shapes = true;
     vm->kept_targets = JS_UNDEFINED;
     lk_register_internal_class(lk_runtime_of(rt), &vm->holder_class, &(JSClassDef){
         .class_name = "Object",
@@ -979,8 +984,24 @@ static VmRuntime *vm_current_cycle(JSRuntime *rt)
     return vm;
 }
 
+/// Collects the young objects only. False if that is not possible before the first full collection, or if it is the turn of a
+/// full one, which also finds old garbage.
+static bool vm_collect_young(JSRuntime *rt, VmRuntime *vm)
+{
+    if (rt->young_threshold == SIZE_MAX || rt->gc_phase != JS_GC_PHASE_NONE || vm->small_collections >= VM_SMALL_COLLECTIONS)
+        return false;
+    LkRuntime *runtime = lk_runtime_of(rt);
+    size_t mark = lk_scope_open(runtime);
+    js_collect_young(rt);
+    lk_scope_close(runtime, mark);
+    vm->small_collections++;
+    vm->extra = 0;
+    return true;
+}
+
 /// Native memory that objects hold counts towards the next collection. What is not in a cycle is freed without one, so
-/// each collection that finds next to nothing doubles how much native memory the next one waits for.
+/// each collection that finds next to nothing doubles how much native memory the next one waits for. Where the young objects
+/// can be collected alone, native memory by itself does not lead the engine to a full collection.
 static void vm_report_extra(JSRuntime *rt, size_t size)
 {
     VmRuntime *vm = vm_current_cycle(rt);
@@ -989,12 +1010,16 @@ static void vm_report_extra(JSRuntime *rt, size_t size)
     if (vm_option_keeps_garbage)
         return;
     if (counted <= vm->allowance) {
-        vm->threshold = vm->used_after_collection + vm->allowance - counted;
+        size_t most = vm->used_after_collection + vm->allowance, soonest = vm_used(rt) + VM_ROOM_FOR_YOUNG;
+        vm->threshold = most - counted;
+        if (rt->young_threshold != SIZE_MAX && vm->threshold < soonest)
+            vm->threshold = soonest < most ? soonest : most;
         JS_SetGCThreshold(rt, vm->threshold);
         return;
     }
     size_t before = vm_used(rt);
-    vm_collect(rt);
+    if (!vm_collect_young(rt, vm))
+        vm_collect(rt);
     if (vm_used(rt) < before - before / 8)
         vm->patience = 0;
     else if (vm->patience < VM_MOST_PATIENCE)
@@ -1048,11 +1073,13 @@ size_t JSC__VM__runGC(JSRuntime *rt, bool sync)
     return vm_used(rt);
 }
 
-/// JavaScriptCore answers a request without `full` with a collection of the young objects. Here each collection walks the
-/// whole heap: one that the garbage collection timer asks for waits until the heap has grown by a quarter.
+/// A request without `full` gets a collection of the young objects. Where that is not possible, one that the garbage collection
+/// timer asks for waits until the heap has grown by a quarter.
 void JSC__VM__collectAsync(JSRuntime *rt, bool full)
 {
     VmRuntime *vm = vm_current_cycle(rt);
+    if (!full && !vm_option_keeps_garbage && vm_collect_young(rt, vm))
+        return;
     size_t used = vm_used(rt) + (vm->extra >> vm->patience);
     if (full || lk_script_is_running(rt) || used > vm->used_after_collection + vm->allowance / 2)
         vm_collect(rt);

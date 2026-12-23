@@ -1,0 +1,252 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -333,6 +333,14 @@
+     const JSClassExoticMethods *exotic;
+ } JSClass;
+ 
++#define JS_KEPT_SHAPES 1024
++/// A shape with more properties than this is changed in place while only one object has it, as a dictionary grows.
++#define JS_KEPT_SHAPE_PROPERTIES 48
++/// Whether a new runtime keeps shapes. The host switches it on when its own start is over. A test build sets it to true.
++#ifndef JS_KEEPS_SHAPES
++#define JS_KEEPS_SHAPES false
++#endif
++
+ struct JSRuntime {
+     JSMallocFunctions mf;
+     JSMallocState malloc_state;
+@@ -451,6 +459,10 @@
+     int shape_hash_size;
+     int shape_hash_count; /* number of hashed shapes */
+     JSShape **shape_hash;
++    JSShape *kept_shapes[JS_KEPT_SHAPES];
++    uint32_t kept_shape_index;
++    uint32_t seen_shapes[JS_KEPT_SHAPES];
++    bool keeps_shapes;
+     void *user_opaque;
+     void *libc_opaque;
+     JSRuntimeFinalizerState *finalizers;
+@@ -1180,6 +1192,8 @@
+     int deleted_prop_count;
+     JSShape *shape_hash_next; /* in JSRuntime.shape_hash[h] list */
+     JSObject *proto;
++    JSShape *next_shape;
++    JSShape *prev_shape;
+     uint32_t hash_table[]; /* prop_hash_mask + 1 elements, then prop[prop_size] */
+ };
+ 
+@@ -2483,6 +2497,7 @@
+     init_list_head(&rt->gc_obj_list);
+     init_list_head(&rt->gc_zero_ref_count_list);
+     rt->gc_phase = JS_GC_PHASE_NONE;
++    rt->keeps_shapes = JS_KEEPS_SHAPES;
+ 
+ #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
+     init_list_head(&rt->string_list);
+@@ -6172,6 +6187,62 @@
+     rt->shape_hash_count--;
+ }
+ 
++/// `next_shape` is the shape that the last added property led to, `prev_shape` the way back. Neither holds a reference:
++/// a shape that is freed, moved or changed leaves both links.
++static void js_shape_leave_links(JSShape *sh)
++{
++    if (sh->next_shape) {
++        sh->next_shape->prev_shape = NULL;
++        sh->next_shape = NULL;
++    }
++    if (sh->prev_shape) {
++        sh->prev_shape->next_shape = NULL;
++        sh->prev_shape = NULL;
++    }
++}
++
++static void js_shape_link(JSShape *sh, JSShape *next)
++{
++    if (sh->next_shape == next)
++        return;
++    if (sh->next_shape)
++        sh->next_shape->prev_shape = NULL;
++    if (next->prev_shape)
++        next->prev_shape->next_shape = NULL;
++    sh->next_shape = next;
++    next->prev_shape = sh;
++}
++
++/// Whether a shape with this hash was made before. One that a program makes only once is not worth keeping.
++static bool js_shape_comes_again(JSRuntime *rt, uint32_t hash)
++{
++    uint32_t *seen = &rt->seen_shapes[hash % JS_KEPT_SHAPES];
++    bool again = *seen == hash;
++
++    *seen = hash;
++    return again && rt->keeps_shapes;
++}
++
++/// Holds a new shape for a while, so that the next object that is built the same way finds it. The collector drops them all.
++static void js_keep_shape(JSRuntime *rt, JSShape *sh)
++{
++    JSShape **slot = &rt->kept_shapes[rt->kept_shape_index++ % JS_KEPT_SHAPES];
++    JSShape *old = *slot;
++
++    JS_REF_COUNT_INC(sh);
++    *slot = sh;
++    js_free_shape_null(rt, old);
++}
++
++static void js_drop_kept_shapes(JSRuntime *rt)
++{
++    for (int i = 0; i < JS_KEPT_SHAPES; i++) {
++        JSShape *sh = rt->kept_shapes[i];
++        rt->kept_shapes[i] = NULL;
++        js_free_shape_null(rt, sh);
++    }
++}
++
+ /* create a new empty shape with prototype 'proto'. It is not hashed */
+ static inline JSShape *js_new_shape_nohash(JSContext *ctx, JSObject *proto,
+                                            int hash_size, int prop_size)
+@@ -6200,6 +6271,8 @@
+     sh->deleted_prop_count = 0;
+     sh->is_hashed = false;
+     sh->prop_hash_seed = rt->prop_hash_seed;
++    sh->next_shape = NULL;
++    sh->prev_shape = NULL;
+     return sh;
+ }
+ 
+@@ -6287,6 +6360,8 @@
+     JS_REF_COUNT(sh) = 1;
+     add_gc_object(ctx->rt, &sh->header, JS_GC_OBJ_TYPE_SHAPE);
+     sh->is_hashed = false;
++    sh->next_shape = NULL;
++    sh->prev_shape = NULL;
+     if (sh->proto) {
+         js_dup(JS_MKPTR(JS_TAG_OBJECT, sh->proto));
+     }
+@@ -6308,6 +6383,7 @@
+     JSShapeProperty *pr;
+ 
+     assert(JS_REF_COUNT(sh) == 0);
++    js_shape_leave_links(sh);
+     if (sh->is_hashed)
+         js_shape_hash_unlink(rt, sh);
+     if (sh->proto != NULL) {
+@@ -6346,6 +6422,7 @@
+     intptr_t h;
+ 
+     sh = *psh;
++    js_shape_leave_links(sh);
+     new_size = max_int(count, sh->prop_size * 3 / 2);
+     /* Reallocate prop array first to avoid crash or size inconsistency
+        in case of memory allocation failure */
+@@ -6418,6 +6495,7 @@
+ 
+     sh = p->shape;
+     assert(!sh->is_hashed);
++    js_shape_leave_links(sh);
+ 
+     new_size = max_int(JS_PROP_INITIAL_SIZE,
+                        sh->prop_count - sh->deleted_prop_count);
+@@ -6494,6 +6572,7 @@
+                            JS_PROP_COUNT_MAX);
+         return -1;
+     }
++    js_shape_leave_links(sh);
+     /* update the shape hash */
+     if (sh->is_hashed) {
+         js_shape_hash_unlink(rt, sh);
+@@ -6760,6 +6839,8 @@
+         sh = js_new_shape(ctx, proto);
+         if (!sh)
+             return JS_EXCEPTION;
++        if (js_shape_comes_again(ctx->rt, sh->hash))
++            js_keep_shape(ctx->rt, sh);
+     }
+     return JS_NewObjectFromShape(ctx, sh, class_id, NULL);
+ }
+@@ -7993,6 +8074,7 @@
+ 
+ void JS_RunGC(JSRuntime *rt)
+ {
++    js_drop_kept_shapes(rt);
+     /* decrement the reference of the children of each object. mark =
+        1 after this pass. */
+     gc_decref(rt);
+@@ -11000,6 +11082,7 @@
+ static JSProperty *add_property(JSContext *ctx,
+                                 JSObject *p, JSAtom prop, int prop_flags)
+ {
++    JSRuntime *rt = ctx->rt;
+     JSShape *sh, *new_sh;
+ 
+     if (unlikely(p->is_prototype)) {
+@@ -11013,8 +11096,16 @@
+     }
+     sh = p->shape;
+     if (sh->is_hashed) {
++        JSShapeProperty *last;
+         /* try to find an existing shape */
+-        new_sh = find_hashed_shape_prop(ctx->rt, sh, prop, prop_flags);
++        new_sh = sh->next_shape;
++        if (likely(new_sh != NULL) && (last = &get_shape_prop(new_sh)[sh->prop_count],
++                                       last->atom == prop && last->flags == prop_flags)) {
++        } else {
++            new_sh = find_hashed_shape_prop(rt, sh, prop, prop_flags);
++            if (new_sh)
++                js_shape_link(sh, new_sh);
++        }
+         if (new_sh) {
+             /* matching shape found: use it */
+             /*  the property array may need to be resized */
+@@ -11027,18 +11118,31 @@
+                 p->prop = new_prop;
+             }
+             p->shape = js_dup_shape(new_sh);
+-            js_free_shape(ctx->rt, sh);
++            js_free_shape(rt, sh);
+             return &p->prop[new_sh->prop_count - 1];
+-        } else if (JS_REF_COUNT(sh) != 1) {
+-            /* if the shape is shared, clone it */
+-            new_sh = js_clone_shape(ctx, sh);
+-            if (!new_sh)
+-                return NULL;
+-            /* hash the cloned shape */
+-            new_sh->is_hashed = true;
+-            js_shape_hash_link(ctx->rt, new_sh);
+-            js_free_shape(ctx->rt, p->shape);
+-            p->shape = new_sh;
++        } else {
++            bool keeps = sh->prop_count < JS_KEPT_SHAPE_PROPERTIES && !p->is_prototype &&
++                js_shape_comes_again(rt, shape_hash(rt, sh->hash, prop, prop_flags));
++            if (keeps || JS_REF_COUNT(sh) != 1) {
++                /* if the shape is shared, clone it */
++                new_sh = js_clone_shape(ctx, sh);
++                if (!new_sh)
++                    return NULL;
++                /* hash the cloned shape */
++                new_sh->is_hashed = true;
++                js_shape_hash_link(rt, new_sh);
++                p->shape = new_sh;
++                if (keeps) {
++                    bool failed = add_shape_property(ctx, &p->shape, p, prop, prop_flags) != 0;
++                    if (!failed) {
++                        js_shape_link(sh, p->shape);
++                        js_keep_shape(rt, p->shape);
++                    }
++                    js_free_shape(rt, sh);
++                    return failed ? NULL : &p->prop[p->shape->prop_count - 1];
++                }
++                js_free_shape(rt, sh);
++            }
+         }
+     }
+     assert(JS_REF_COUNT(p->shape) == 1);
+@@ -12096,6 +12200,7 @@
+             if (pprs)
+                 *pprs = &get_shape_prop(sh)[idx];
+         } else {
++            js_shape_leave_links(sh);
+             js_shape_hash_unlink(ctx->rt, sh);
+             sh->is_hashed = false;
+         }

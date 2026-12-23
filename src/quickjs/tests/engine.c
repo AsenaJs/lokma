@@ -404,6 +404,81 @@ static void an_error_keeps_its_async_context(void)
     js("delete globalThis.frame; delete globalThis.inside; delete globalThis.other");
 }
 
+static JSPromiseReactionData *reaction_of(const char *promise)
+{
+    JSPromiseData *data = JS_GetOpaque(lk_decode(js(promise)), JS_CLASS_PROMISE);
+    return data && !list_empty(&data->promise_reactions[0]) ? list_entry(data->promise_reactions[0].next, JSPromiseReactionData, link) : NULL;
+}
+
+static void a_waiting_function_needs_no_resolving_functions(void)
+{
+    js("globalThis.waited = new Promise(go => { globalThis.go = go }); globalThis.result = (async () => await waited + 1)(); undefined");
+    JSPromiseReactionData *reaction = reaction_of("waited");
+    CHECK(reaction && js_async_handler(reaction->handler) && JS_IsUndefined(reaction->resolving_funcs[0]));
+    js("globalThis.other = new Promise(() => {}); globalThis.derived = other.then(x => x); undefined");
+    reaction = reaction_of("other");
+    CHECK(reaction && JS_IsStrictEqual(ctx, reaction->resolving_funcs[0], lk_decode(js("derived"))));
+    js("go(1)");
+    jobs();
+    CHECK(JS_PromiseState(ctx, lk_decode(js("result"))) == JS_PROMISE_FULFILLED);
+    js("result.then(value => { result = value }); undefined");
+    jobs();
+    CHECK(holds("result === 2"));
+    js("delete globalThis.waited; delete globalThis.go; delete globalThis.result; delete globalThis.other; delete globalThis.derived");
+}
+
+/// The expected order is that of the stock Bun.
+static void promises_settle_in_the_order_of_bun(void)
+{
+    js("(() => {\n"
+       "globalThis.log = [];\n"
+       "const say = x => log.push(x);\n"
+       "const thenable = { then(r) { say(\"t\"); r(\"th\") } };\n"
+       "const failing = { get then() { throw \"g\" } };\n"
+       "class Own extends Promise {}\n"
+       "(async () => { say(\"a1\"); await 1; say(\"a2\"); await null; say(\"a3\"); say(await Promise.resolve(\"a4\")); say(await thenable); try { await failing } catch (e) { say(e) } })();\n"
+       "(async () => { try { await Promise.reject(\"b1\") } catch (e) { say(e) } finally { say(\"b2\") } return \"b3\" })().then(say);\n"
+       "(async () => Promise.resolve(\"c1\"))().then(say);\n"
+       "Promise.resolve(\"d1\").then(say).then(() => { throw \"d2\" }).then(say, e => { say(e); return thenable }).then(say);\n"
+       "Promise.reject(\"e1\").then(say).catch(say).finally(() => say(\"e2\"));\n"
+       "Own.resolve(\"f1\").then(say);\n"
+       "say(Own.resolve(1).then(x => x) instanceof Own);\n"
+       "const self = Promise.resolve().then(() => self); self.catch(e => say(e.name));\n"
+       "const own = (async () => { await 0; return own })(); own.catch(e => say(e.name + 2));\n"
+       "(async () => { for await (const x of [1, Promise.resolve(2)]) say(\"g\" + x) })();\n"
+       "Promise.all([1, (async () => 2)(), thenable]).then(x => say(x.join(\"+\")));\n"
+       "new Promise((r, j) => { r(\"h1\"); j(\"h2\"); r(\"h3\") }).then(say);\n"
+       "})()");
+    jobs();
+    CHECK(holds("log.join(' ') === 'a1 true a2 b1 b2 d1 f1 t h1 a3 b3 e1 TypeError TypeError2 g1 a4 c1 d2 e2 1+2+th t t g2 th th g'"));
+    js("delete globalThis.log");
+}
+
+static void instanceof_calls_no_function_of_the_engine(void)
+{
+    CHECK(holds("(() => { const target = new Proxy(function f() {}, { get(t, k) { if (k === 'prototype') throw new Error('p'); return t[k] } });"
+                "  try { ({}) instanceof target } catch (error) { return error.message === 'p' && !error.stack.includes('hasInstance') } })()"));
+    CHECK(holds("(() => { class Base {} class Last extends Base {} class Odd { static [Symbol.hasInstance](v) { return v === 7 } }"
+                "  const bound = Base.bind(null), last = new Last();"
+                "  return last instanceof Base && last instanceof bound && !({} instanceof Base) && !(1 instanceof Base) && 7 instanceof Odd && !(last instanceof Odd) })()"));
+    CHECK(holds("[{}, 1, () => {}].every(right => { try { ({}) instanceof right } catch (error) { return error instanceof TypeError } })"));
+}
+
+/// How deep the chain may be is a matter of the build: an optimized one follows it in a loop, as the stock Bun does.
+static void instanceof_follows_a_long_chain_of_bound_functions(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    static const char *const bare[] = { "", "Object.setPrototypeOf(bound, null);" };
+    for (size_t i = 0; i < countof(bare); i++) {
+        char text[600];
+        snprintf(text, sizeof(text), "(() => { const { bind } = Function.prototype, target = function () {}, object = new target(); let bound = target;"
+            "  for (let i = 0; i < 20000; i++) { bound = bind.call(bound, null); Object.defineProperty(bound, 'name', { value: '' }); %s }"
+            "  try { return object instanceof bound } catch (error) { return error instanceof RangeError } })()", bare[i]);
+        CHECK(holds(text));
+    }
+#endif
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -421,4 +496,8 @@ RUN_TESTS({ "prepare", prepare },
     { "syntax errors speak as in Bun", syntax_errors_speak_as_in_bun },
     { "a call takes many arguments", a_call_takes_many_arguments },
     { "precompiled builtins can be read", precompiled_builtins_can_be_read },
-    { "an error keeps its async context", an_error_keeps_its_async_context })
+    { "an error keeps its async context", an_error_keeps_its_async_context },
+    { "a waiting function needs no resolving functions", a_waiting_function_needs_no_resolving_functions },
+    { "promises settle in the order of Bun", promises_settle_in_the_order_of_bun },
+    { "instanceof calls no function of the engine", instanceof_calls_no_function_of_the_engine },
+    { "instanceof follows a long chain of bound functions", instanceof_follows_a_long_chain_of_bound_functions })

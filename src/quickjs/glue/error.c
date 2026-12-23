@@ -381,6 +381,8 @@ static JSValue error_waiting_name(JSContext *ctx, JSValueConst function)
 
 static JSValueConst error_promise_of(JSValueConst resolve)
 {
+    if (JS_GetOpaque(resolve, JS_CLASS_PROMISE))
+        return resolve;
     JSPromiseFunctionData *data = JS_GetOpaque(resolve, JS_CLASS_PROMISE_RESOLVE_FUNCTION);
     return data ? data->promise : JS_UNDEFINED;
 }
@@ -409,6 +411,9 @@ static JSStackFrame *error_awaiting_frame(JSValueConst promise)
             return NULL;
         JSPromiseReactionData *reaction = list_entry(data->promise_reactions[0].next, JSPromiseReactionData, link);
         JSValueConst next = reaction->resolving_funcs[0];
+        JSAsyncFunctionData *waiting = js_async_handler(reaction->handler);
+        if (waiting)
+            return waiting->is_active && !error_is_module_body(waiting->func_state.frame.cur_func) ? &waiting->func_state.frame : NULL;
         if (JS_VALUE_GET_TAG(reaction->handler) == JS_TAG_OBJECT) {
             JSObject *handler = JS_VALUE_GET_OBJ(reaction->handler);
             if (handler->class_id == JS_CLASS_ASYNC_FUNCTION_RESOLVE) {

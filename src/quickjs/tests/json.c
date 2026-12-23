@@ -178,6 +178,10 @@ static void leaves_the_collector_as_it_was(void)
     CHECK(lk_own(ctx, json_parse(ctx, lk_decode(text))) != LK_EMPTY);
     CHECK(rt->malloc_gc_threshold == threshold);
     CHECK(rt->malloc_state.malloc_size > threshold);
+    JS_RunGC(rt);
+    size_t young = rt->young_threshold = rt->malloc_state.malloc_size + 100000;
+    CHECK(lk_own(ctx, json_parse(ctx, lk_decode(text))) != LK_EMPTY);
+    CHECK(rt->malloc_state.malloc_size > young && rt->young_threshold == young);
 #endif
 }
 
