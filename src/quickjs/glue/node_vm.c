@@ -943,7 +943,7 @@ static bool node_vm_put_sandbox_first(JSContext *ctx, JSValueConst sandbox)
 }
 
 static JSValue node_vm_eval(JSContext *ctx, JSValueConst this_value, const char *input, size_t length, const char *filename, int line, int flags, int scope);
-static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSValueConst *resolving_functions, void *opaque);
+static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSImportPhase phase, JSValueConst *resolving_functions, void *opaque);
 static JSValue node_vm_import_meta(JSContext *ctx, JSValueConst function, bool is_before_body, void *opaque);
 static int node_vm_ensure_can_compile(JSContext *ctx, const JSCompileInfo *info, void *opaque);
 
@@ -1194,7 +1194,10 @@ enum {
     NODE_VM_REJECT_OTHERS,
     NODE_VM_USE_OTHERS,
     NODE_VM_PREFER_NAMESPACE,
+    NODE_VM_WANTS_SOURCE,
 };
+
+static const char *const node_vm_phase_names[] = { "evaluation", "defer", "source" };
 
 /// Whether an object is a `vm.Module`: its constructor in vm.ts gives it its native module as a property of its own.
 static bool node_vm_is_module(JSContext *ctx, JSValueConst value)
@@ -1216,7 +1219,25 @@ static bool node_vm_is_module(JSContext *ctx, JSValueConst value)
     return false;
 }
 
-static JSValue node_vm_import_module(JSContext *ctx, JSValueConst module)
+/// No `vm.Module` has a module source object.
+static JSValue node_vm_throw_no_source(JSContext *ctx, JSValue identifier)
+{
+    const char *text = JS_IsException(identifier) ? NULL : JS_ToCString(ctx, identifier);
+    JS_FreeValue(ctx, identifier);
+    if (!text)
+        return JS_EXCEPTION;
+    JS_ThrowSyntaxError(ctx, "Source phase import object is not defined for module '%s'", text);
+    JS_FreeCString(ctx, text);
+    JSValue error = JS_GetException(ctx);
+    JSValue code = JS_NewString(ctx, "ERR_SOURCE_PHASE_NOT_DEFINED");
+    if (JS_IsException(code) || JS_DefinePropertyValueStr(ctx, error, "code", code, JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, error);
+        return JS_EXCEPTION;
+    }
+    return JS_Throw(ctx, error);
+}
+
+static JSValue node_vm_import_module(JSContext *ctx, JSValueConst module, bool wants_source)
 {
     JSValue status = JS_GetPropertyStr(ctx, module, "status");
     if (JS_IsException(status))
@@ -1226,6 +1247,8 @@ static JSValue node_vm_import_module(JSContext *ctx, JSValueConst module)
     bool is_errored = text && !strcmp(text, "errored");
     bool is_unlinked = text && (!strcmp(text, "unlinked") || !strcmp(text, "linking"));
     JS_FreeCString(ctx, text);
+    if (wants_source && !is_errored)
+        return node_vm_throw_no_source(ctx, JS_GetPropertyStr(ctx, module, "identifier"));
     if (is_unlinked)
         return JS_Throw(ctx, lk_error_with_code(ctx, "ERR_VM_MODULE_STATUS", "Module status must not be unlinked or linking"));
     JSValue result = JS_GetPropertyStr(ctx, module, is_errored ? "error" : "namespace");
@@ -1235,16 +1258,17 @@ static JSValue node_vm_import_module(JSContext *ctx, JSValueConst module)
 /// Which namespace the settled result of `importModuleDynamically` stands for.
 static JSValue node_vm_finish_import(JSContext *ctx, JSValueConst result, int others)
 {
-    if (JS_GetClassID(result) == JS_CLASS_MODULE_NS)
+    bool wants_source = others == NODE_VM_WANTS_SOURCE;
+    if (!wants_source && JS_IsObject(result) && js_is_module_ns(JS_VALUE_GET_OBJ(result)))
         return js_dup(result);
     if (node_vm_is_module(ctx, result))
-        return node_vm_import_module(ctx, result);
+        return node_vm_import_module(ctx, result, wants_source);
     if (JS_IsObject(result) && others == NODE_VM_PREFER_NAMESPACE) {
         JSValue namespace = JS_GetPropertyStr(ctx, result, "namespace");
         if (!JS_IsUndefined(namespace) && !JS_IsNull(namespace))
             return namespace;
     }
-    if (others != NODE_VM_REJECT_OTHERS && !JS_IsUndefined(result) && !JS_IsNull(result))
+    if (others != NODE_VM_REJECT_OTHERS && !wants_source && !JS_IsUndefined(result) && !JS_IsNull(result))
         return js_dup(result);
     return JS_Throw(ctx, lk_error_with_code(ctx, "ERR_VM_MODULE_NOT_MODULE", "Provided module is not an instance of Module"));
 }
@@ -1297,7 +1321,7 @@ static bool node_vm_is_default_loader(JSContext *ctx, JSValueConst value)
 }
 
 /// Asks the callback of the code that runs `import()` during the call, as Bun does.
-static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSValueConst *resolving_functions, void *opaque)
+static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSImportPhase phase, JSValueConst *resolving_functions, void *opaque)
 {
     NodeVmRuntime *state = opaque;
     LkRuntime *runtime = lk_runtime(ctx);
@@ -1306,7 +1330,7 @@ static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueCon
     JSValueConst callback = code ? code->slots[NODE_VM_CODE_CALLBACK] : realm->importer;
     bool is_default = code ? node_vm_is_default_loader(ctx, callback) : !realm->is_context;
     if (is_default && state->default_import)
-        return state->default_import(lk_realm_default(ctx), function, referrer, specifier, attributes, resolving_functions, state->default_import_opaque);
+        return state->default_import(lk_realm_default(ctx), function, referrer, specifier, attributes, phase, resolving_functions, state->default_import_opaque);
     size_t mark = lk_scope_open(runtime);
     JSValue outcome;
     if (!JS_IsFunction(ctx, callback)) {
@@ -1316,7 +1340,7 @@ static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueCon
             js_dup(specifier),
             js_dup(code ? code->slots[NODE_VM_CODE_OWNER] : realm->context_object),
             JS_IsObject(attributes) ? js_dup(attributes) : JS_NewObjectProto(ctx, JS_NULL),
-            JS_NewString(ctx, "evaluation"),
+            JS_NewString(ctx, node_vm_phase_names[phase]),
         };
         JSValue result = JS_Call(ctx, callback, JS_UNDEFINED, countof(arguments), vc(arguments));
         for (size_t i = 0; i < countof(arguments); i++)
@@ -1324,6 +1348,8 @@ static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueCon
         int others = JS_IsPromise(result) ? NODE_VM_USE_OTHERS : NODE_VM_PREFER_NAMESPACE;
         if (code && node_vm_is_module(ctx, code->slots[NODE_VM_CODE_OWNER]))
             others = NODE_VM_REJECT_OTHERS;
+        if (phase == JS_IMPORT_PHASE_SOURCE)
+            others = NODE_VM_WANTS_SOURCE;
         outcome = node_vm_wait_for_import(ctx, result, others, resolving_functions);
     }
     lk_scope_close(runtime, mark);
@@ -2889,7 +2915,13 @@ static bool node_vm_module_wire(JSContext *ctx, LkInstance *instance)
     for (int i = 0; i < definition->req_module_entries_count; i++) {
         JSReqModuleEntry *request = &definition->req_module_entries[i];
         if (i < length) {
-            request->module = node_vm_definition(node_vm_module_of(ctx->rt, JS_VALUE_GET_OBJ(list)->u.array.u.values[i]));
+            LkInstance *dependency = node_vm_module_of(ctx->rt, JS_VALUE_GET_OBJ(list)->u.array.u.values[i]);
+            if (request->phase == JS_IMPORT_PHASE_SOURCE) {
+                node_vm_throw_no_source(ctx, js_dup(dependency->slots[NODE_VM_MODULE_IDENTIFIER]));
+                return false;
+            }
+            request->module = node_vm_definition(dependency);
+            request->is_eager = true;
             continue;
         }
         const char *specifier = JS_AtomToCString(ctx, request->module_name);
@@ -2908,15 +2940,20 @@ static bool node_vm_module_wire(JSContext *ctx, LkInstance *instance)
     return true;
 }
 
-/// Keeps a module as long as its namespace: one that is exported again as a namespace is made at the first read.
+/// Keeps a module as long as its namespaces: one that is exported again as a namespace is made at the first read.
 static bool node_vm_keep_with_namespace(JSContext *ctx, LkInstance *instance)
 {
     NodeVmRuntime *state = node_vm_runtime(ctx->rt);
-    JSValueConst namespace = node_vm_definition(instance)->module_ns;
+    JSModuleDef *definition = node_vm_definition(instance);
+    JSValueConst namespaces[] = { definition->module_ns, definition->deferred_ns };
     JSAtom mark = node_vm_mark(ctx, &state->import_mark, "vmCode");
-    if (!JS_IsObject(namespace) || !JS_IsUndefined(node_vm_attached(namespace, mark)))
-        return true;
-    return node_vm_attach(ctx, namespace, mark, lk_instance_wrapper(instance));
+    for (size_t i = 0; i < countof(namespaces); i++) {
+        if (!JS_IsObject(namespaces[i]) || !JS_IsUndefined(node_vm_attached(namespaces[i], mark)))
+            continue;
+        if (!node_vm_attach(ctx, namespaces[i], mark, lk_instance_wrapper(instance)))
+            return false;
+    }
+    return true;
 }
 
 static bool node_vm_make_exported_namespaces(JSContext *ctx, LkInstance *instance)
@@ -3272,7 +3309,7 @@ static JSValue node_vm_module_new_requests(JSContext *ctx, const JSModuleDef *de
             && (!JS_IsObject(entry->attributes) || JS_CopyDataProperties(ctx, attributes, entry->attributes, JS_UNDEFINED, true) >= 0)
             && node_vm_put(ctx, request, "specifier", JS_AtomToString(ctx, entry->module_name))
             && node_vm_put(ctx, request, "attributes", js_dup(attributes))
-            && node_vm_put(ctx, request, "phase", JS_NewString(ctx, "evaluation"));
+            && node_vm_put(ctx, request, "phase", JS_NewString(ctx, node_vm_phase_names[entry->phase]));
         JS_FreeValue(ctx, attributes);
         if (is_made)
             is_made = JS_DefinePropertyValueUint32(ctx, list, i, request, JS_PROP_C_W_E) >= 0;
