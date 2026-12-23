@@ -71,17 +71,22 @@ pub fn choose(flags: Flags, can_be_cut: impl FnOnce() -> bool) -> Result<Choice,
 }
 
 const COMMAND_LINE: &str =
-    "Bun's command line (build, test, install and running a script on disk, also for fork()), bunfig.toml and BUN_BE_BUN=1";
+    "Bun's command line (build, test, install and running a script on disk, also for fork())";
 
 /// The first line that a build prints about what it left out by itself. `parts` is what left because the program does not
-/// reach it, `None` where the build could not prove that no code arrives.
-pub fn left_out_line(parts: Option<&[&str]>) -> String {
+/// reach it, `None` where the build could not prove that no code arrives. `reads_bunfig`: the executable still reads
+/// `bunfig.toml` at its start, as `--compile-autoload-bunfig` asks for.
+pub fn left_out_line(parts: Option<&[&str]>, reads_bunfig: bool) -> String {
+    let others = match reads_bunfig {
+        true => " and BUN_BE_BUN=1",
+        false => ", bunfig.toml and BUN_BE_BUN=1",
+    };
     match parts {
         Some(parts) if !parts.is_empty() => format!(
-            "trim: left out {COMMAND_LINE}, and as no code arrives that the build has not seen: {}; --no-trim keeps them",
+            "trim: left out {COMMAND_LINE}{others}, and as no code arrives that the build has not seen: {}; --no-trim keeps them",
             parts.join(", ")
         ),
-        _ => format!("trim: left out {COMMAND_LINE}; --no-trim keeps them"),
+        _ => format!("trim: left out {COMMAND_LINE}{others}; --no-trim keeps them"),
     }
 }
 
@@ -126,13 +131,32 @@ mod tests {
     #[test]
     fn a_build_that_says_what_to_cut_is_left_alone() {
         for flags in [
-            Flags { compiles: false, ..flags() },
-            Flags { keeps_all: true, ..flags() },
-            Flags { asks_for_a_cut: Some("--sealed"), ..flags() },
-            Flags { compiles_ahead_of_time: true, ..flags() },
-            Flags { targets_browser: true, ..flags() },
+            Flags {
+                compiles: false,
+                ..flags()
+            },
+            Flags {
+                keeps_all: true,
+                ..flags()
+            },
+            Flags {
+                asks_for_a_cut: Some("--sealed"),
+                ..flags()
+            },
+            Flags {
+                compiles_ahead_of_time: true,
+                ..flags()
+            },
+            Flags {
+                targets_browser: true,
+                ..flags()
+            },
         ] {
-            assert_eq!(choose(flags, || panic!("not asked")), Ok(Choice::AsWritten), "{flags:?}");
+            assert_eq!(
+                choose(flags, || panic!("not asked")),
+                Ok(Choice::AsWritten),
+                "{flags:?}"
+            );
         }
     }
 
@@ -152,10 +176,22 @@ mod tests {
     }
 
     #[test]
+    fn bunfig_is_named_only_when_it_is_left_out() {
+        for parts in [None, Some(&["Sql"][..])] {
+            assert!(left_out_line(parts, false).contains(", bunfig.toml and BUN_BE_BUN=1"));
+            assert!(!left_out_line(parts, true).contains("bunfig"));
+            assert!(left_out_line(parts, true).contains("fork()) and BUN_BE_BUN=1"));
+        }
+    }
+
+    #[test]
     fn the_lines_name_the_flag_that_brings_it_back() {
-        assert!(left_out_line(None).ends_with("--no-trim keeps them"));
-        assert!(left_out_line(Some(&["Sql", "Ffi"])).contains("Sql, Ffi; --no-trim"));
-        let shown = ["eval at a.js:1".to_string(), "Function at b.js:2".to_string()];
+        assert!(left_out_line(None, false).ends_with("--no-trim keeps them"));
+        assert!(left_out_line(Some(&["Sql", "Ffi"]), false).contains("Sql, Ffi; --no-trim"));
+        let shown = [
+            "eval at a.js:1".to_string(),
+            "Function at b.js:2".to_string(),
+        ];
         assert!(in_the_way_line(&shown, 2).contains("b.js:2 and 2 more. --sealed"));
         assert!(in_the_way_line(&shown, 0).contains("b.js:2. --sealed"));
     }
