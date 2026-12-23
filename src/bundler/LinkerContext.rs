@@ -639,8 +639,7 @@ impl<'l, 'a> LinkerContext<'l, 'a> {
         };
         chunk.content.is_javascript()
             && loader.is_javascript_like()
-            && (cfg!(not(bun_engine_quickjs))
-                || self.chunk_side(chunk) == crate::options::Side::Server)
+            && self.chunk_side(chunk) == crate::options::Side::Server
     }
 
     #[inline(never)]
@@ -1086,8 +1085,7 @@ impl<'l> LinkerOptions<'l> {
         use crate::options::CompileTargetBuiltins;
         Self {
             generate_bytecode_cache: options.bytecode
-                || (cfg!(bun_engine_quickjs)
-                    && options.compile_mode.is_executable()
+                || (options.compile_mode.is_executable()
                     && matches!(options.output_format, Format::Esm | Format::Cjs)),
             generate_internal_module_bytecode: cfg!(not(bun_engine_quickjs))
                 && options.bytecode

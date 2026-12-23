@@ -69,9 +69,9 @@ A name that is in none of them stops the generator. What `src/js` reads from `$n
 
 ## What Rust does
 
-`bun_jsc` calls C for almost everything. Where it reads JavaScriptCore's memory itself, `cfg(bun_engine_quickjs)` has another form of the same function.
+`bun_jsc` calls C for almost everything. Where Bun read JavaScriptCore's memory in Rust, the same function has another form here.
 
-| In Rust | Under `cfg(bun_engine_quickjs)` |
+| In Rust | With quickjs-ng |
 |---|---|
 | `JSValue::is_cell` | From `0x1000` up to the first number. A small BigInt, which has no pointer, counts: to JavaScriptCore every BigInt is a cell, and callers take what is no cell for a number, a boolean, `null` or `undefined` |
 | `JSValue::js_type` | String, symbol and BigInt from the bits, the rest from `Bun__JSValue__jsType` |
@@ -180,7 +180,7 @@ Bun's layer is `glue/streams_bun.c` and the modules from `native` on.
 - `markAsUncloneable` and `markAsUntransferable` add a property under a private symbol to the object itself (`glue/structured_clone.c`). It is not enumerable, so the shape says that the object is not plain and the quick copies leave it alone. The property goes in without `JS_DefineProperty`: a proxy would see it, a frozen object would refuse it.
 - A string is told from others by its handle. The characters that Rust gets are a copy whose address the next string can have.
 - Each loop over members has a scope per item. What is needed longer is in a `MarkedList`, and the result of a read leaves through the scope of `Deserializer::run`.
-- There is no `WebAssembly`, so its attachments do not exist under `cfg(bun_engine_quickjs)`.
+- There is no `WebAssembly`, so its attachments do not exist.
 
 ## `process.env`
 
@@ -335,3 +335,12 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0020-normalization.patch` | `normalize()` keeps U+11A7 after a Hangul syllable. It was taken for a trailing consonant and dropped in NFC and NFKC. Refused memory leaves no buffer behind |
 | `0021-module-using.patch` | A function declaration of a module can read a `using` declaration of the module. It read `undefined`: the name was a local of the module body, and function declarations are made before the body runs, in another call of the module function. The name is now a module binding like a `const`, and a hidden local holds the value that is disposed of. Bun leaves `using` to the engine |
 | `0030-atomics-wait-interrupt.patch` | Another thread can wake an `Atomics.wait` that blocks a runtime (`JS_InterruptAtomicsWait`): the wait calls the interrupt handler and throws if the handler says so, so `worker.terminate()` ends a blocked worker. A wake without a reason no longer ends a wait with `ok`. Tests: `atomics.c`, `error.c` |
+| `0042-pinned-buffers.patch` | `JS_PinArrayBuffer`: while native code reads or writes the memory of an `ArrayBuffer`, `transfer()` and its relatives give a copy and leave the buffer as it is, as in Bun. They moved the memory away under a running read. Test: `buffer.c` |
+| `0043-power-digits.patch` | `**` and `Math.pow` give the digits of JavaScriptCore: a whole exponent up to 1000 is repeated squaring, one half a square root. `10 ** 200` was another number than in Bun. Test: `engine.c` |
+| `0044-is-prototype.patch` | An object knows that it is the prototype of another also after `Object.create()` and `{ __proto__ }`. The dates of a `Stats` are made at the first read, and put themselves on an object that is no prototype. Test: `node-fs.c` |
+| `0049-call-start.patch` | A construction knows where its `new` is, beside the position of what is constructed: `js_find_call_start`. Bun prints the first and has the second in `stack`. Test: `error.c` |
+| `0050-operator-positions.patch` | An error of an operator is where Bun has it: at the start of the whole expression for `a + b * c`, at the target for an assignment, at the name for `delete o.a`. The operand on the right had the position. Test: `engine.c` |
+| `0051-iteration-positions.patch` | `for-of`, spread, `yield*`, destructuring and `with` have positions: `of`, the spread value, the array pattern, the end of the value that an object pattern takes apart. An instruction before the first position of its function has that one, as in JavaScriptCore. It was the start of the statement or of the function. Test: `engine.c` |
+| `0052-class-positions.patch` | A class that is called without `new` fails at the parameters of its constructor, one that extends no constructor at the value behind `extends`, and a static initializer is called at the start of the class. Test: `engine.c` |
+| `0053-computed-key-order.patch` | `{ [key]: value }` converts the key before it evaluates the value, and a key that cannot be converted keeps its frame in the stack. Test: `engine.c` |
+| `0054-member-order.patch` | The members of `BigInt.prototype`, `Symbol.prototype` and `Iterator.prototype` are in the order of JavaScriptCore, and `BigInt.prototype` has a `toLocaleString` for the host to replace. Test: `engine.c` |

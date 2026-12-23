@@ -418,32 +418,15 @@ fn check_request(request: &CompileRequest<'_, '_>) -> Result<Target, CompileFail
 struct Template {
     identity: [u8; 16],
     description: RuntimeDescription,
-    #[cfg_attr(bun_engine_quickjs, expect(dead_code))]
+    #[expect(dead_code)]
     stamp_of_builtin_modules: u32,
 }
 
-#[cfg(not(bun_engine_quickjs))]
-#[repr(C)]
-struct BuiltinModulesHeader {
-    magic: [u8; 8],
-    version: u32,
-    source_stamp: u32,
-}
-
 unsafe extern "C" {
-    /// The header of the section with the modules, which nothing writes.
-    #[cfg(not(bun_engine_quickjs))]
-    safe static bun_internal_modules_header: BuiltinModulesHeader;
     safe fn Bun__AOT__whatThisBuildLeavesOut() -> u32;
 }
 
-#[cfg(not(bun_engine_quickjs))]
-fn has_own_builtin_modules(template: &Template) -> bool {
-    template.stamp_of_builtin_modules == bun_internal_modules_header.source_stamp
-}
-
 /// The built-in modules of a build with quickjs-ng have another form, which no executable for compiled programs has.
-#[cfg(bun_engine_quickjs)]
 fn has_own_builtin_modules(_template: &Template) -> bool {
     false
 }

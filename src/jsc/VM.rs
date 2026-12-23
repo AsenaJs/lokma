@@ -15,8 +15,6 @@ unsafe extern "C" {
     safe fn JSC__VM__reportExtraMemoryAllocated(vm: &VM, owner: JSValue, size: usize);
     safe fn JSC__VM__shrinkFootprint(vm: &VM);
     safe fn JSC__VM__runGC(vm: &VM, sync: bool) -> usize;
-    #[cfg(not(bun_engine_quickjs))]
-    safe fn Bun__zeroStackBelow();
     safe fn JSC__VM__heapSize(vm: &VM) -> usize;
     safe fn JSC__VM__heapCapacity(vm: &VM) -> usize;
     safe fn JSC__VM__extraMemorySize(vm: &VM) -> usize;
@@ -81,10 +79,7 @@ impl VM {
     }
 
     pub fn run_gc(&self, sync: bool) -> usize {
-        #[cfg(not(bun_engine_quickjs))]
-        Bun__zeroStackBelow();
-        // A tail call would put its frame above what was zeroed.
-        core::hint::black_box(JSC__VM__runGC(self, sync))
+        JSC__VM__runGC(self, sync)
     }
 
     pub(crate) fn heap_size(&self) -> usize {

@@ -93,11 +93,6 @@ impl ChangedPaths {
     }
 }
 
-#[cfg(not(bun_engine_quickjs))]
-unsafe extern "C" {
-    safe fn BunDebugger__willHotReload();
-}
-
 struct HotReloader {
     /// Replace the process instead of evaluating the entry point again.
     reload_immediately: bool,
@@ -216,8 +211,6 @@ impl HotReloader {
         let handle = (self.reload_handle.as_ref()).expect("set for a reloader that posts");
         PENDING_RELOADS.fetch_add(1, Ordering::Relaxed);
 
-        #[cfg(not(bun_engine_quickjs))]
-        BunDebugger__willHotReload();
         let _ = handle.post::<HotReloadTask>(Box::new(HotReloadTask));
 
         // The JS thread emits kill-signal listeners then execve; if it's stuck in sync code it

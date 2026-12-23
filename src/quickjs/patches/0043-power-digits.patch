@@ -1,0 +1,28 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -15792,6 +15792,7 @@
+     }
+ }
+ 
++/// The digits of JavaScriptCore: a whole exponent up to 1000 is repeated squaring, one half a square root.
+ static double js_math_pow(double a, double b)
+ {
+     double d;
+@@ -15799,6 +15800,17 @@
+     if (unlikely(!isfinite(b)) && fabs(a) == 1) {
+         /* not compatible with IEEE 754 */
+         d = NAN;
++    } else if (b >= 0 && b <= 1000 && b == (int)b) {
++        int n = (int)b;
++        d = 1;
++        while (n) {
++            if (n & 1)
++                d *= a;
++            a *= a;
++            n >>= 1;
++        }
++    } else if (fabs(b) == 0.5 && a > 0) {
++        d = b < 0 ? 1 / sqrt(a) : sqrt(a);
+     } else {
+         JS_X87_FPCW_SAVE_AND_ADJUST(fpcw);
+         d = pow(a, b);

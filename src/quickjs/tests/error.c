@@ -373,6 +373,8 @@ static void calls_prepare_stack_trace_when_the_stack_is_read(void)
     IS("prepared(e => head(e), () => new (class A extends Error { get name() { throw new RangeError('bad') } })('z'))", "<error: RangeError: bad>");
     IS("prepared(e => head(e), () => new (class A extends Error { get name() { throw 1 } })('z'))", "<error>");
     IS("prepared((e, s) => s[0].getFileName() + ':' + s[0].getLineNumber(), mapped)", "/src/original.ts:102");
+    js("globalThis.refused = function refused() { try { new   Map(5) } catch (e) { return e } }");
+    IS("(() => { const shown = prepared((e, s) => s[1].getColumnNumber(), refused); return /refused \\(.*:(\\d+)\\)/.exec(refused().stack)[1] - shown })()", "6");
     IS("(() => { delete Error.prepareStackTrace; Error.prepareStackTrace = () => 'P'; const s = new Error('x').stack; Error.prepareStackTrace = undefined; return s })()", "P");
     IS("(() => { Error.prepareStackTrace = (e, s) => s.length; const o = {}; Error.captureStackTrace(o); Error.prepareStackTrace = undefined; return o.stack })()", "2");
 }
@@ -1082,6 +1084,39 @@ static bool frame_is(const Holder *holder, int i, const char *function, const ch
     return result;
 }
 
+static void prints_a_construction_where_new_is(void)
+{
+    Holder *holder = zig(js("(() => { try { new   Map(5) } catch (e) { return e } })()"));
+    CHECK(frame_is(holder, 0, "", "test.js", 1, 3) && holder->frames[0].position.column == 15);
+    drop(holder);
+    holder = zig(js("(() => { try { new   Map(...[5]) } catch (e) { e.stack; return e } })()"));
+    CHECK(holder->frames[1].position.column == 21);
+    drop(holder);
+    holder = zig(js("(() => { try { new   Map(...[5]) } catch (e) { return e } })()"));
+    CHECK(holder->frames[0].position.column == 15);
+    drop(holder);
+}
+
+static void an_error_of_a_class_begins_where_new_is(void)
+{
+    js("globalThis.Implicit = class Implicit extends Error {}; globalThis.Explicit = class Explicit extends Implicit { constructor(m) { super(m) } };"
+       "globalThis.Last = class Last extends Explicit {}; globalThis.Typed = class Typed extends TypeError {}; globalThis.Bad = class Bad extends Map {};"
+       "globalThis.Holder = class Holder { constructor() { this.e = new Error('h') } }; globalThis.Sub = class Sub extends Holder {};"
+       "globalThis.Inner = class Inner extends Error { constructor() { super(); this.e = new Error('i') } };"
+       "globalThis.top = error => error.stack.split('\\n').slice(1, 4).map(line => /at (.*?) \\((.*)\\)/.exec(line)).filter(Boolean).map(x => x[1] + ' ' + x[2].replace(/js:.*/, 'js')).join()");
+    IS("top((function made() { return new Implicit('a') })())", "made test.js");
+    IS("top((function made() { return new Last('a') })())", "made test.js");
+    IS("top((function made() { return Reflect.construct(Implicit, ['a']) })())", "made test.js");
+    IS("top((function made() { return new Inner().e })())", "new Inner test.js,made test.js");
+    IS("top((function made() { return new Typed('a') })())", "new Typed unknown:1:28,made test.js");
+    IS("top((function made() { return new Sub().e })())", "new Holder test.js,new Sub unknown:1:28,made test.js");
+    IS("top((function made() { try { new Bad(5) } catch (e) { return e } })())", "Map native,new Bad unknown:1:28,made test.js");
+    IS("top((function made() { try { (class Plain {})() } catch (e) { return e } })())", "Plain unknown:1:11,made test.js");
+    IS("top((function made() { return new Error('a') })())", "made test.js");
+    IS("top((() => { function Old() { this.e = new Error('o') } Old.prototype = Error.prototype; return (function made() { return new Old().e })() })())", "new Old test.js,made test.js,<anonymous> test.js");
+    js("for (const name of ['Implicit', 'Explicit', 'Last', 'Typed', 'Bad', 'Holder', 'Sub', 'Inner', 'top']) delete globalThis[name]");
+}
+
 static void describes_an_error_for_rust(void)
 {
     Holder *holder = zig(js("globalThis.kept = Object.assign((function maker() { return [1].map(() => new TypeError('m'))[0] })(), { code: 'C', syscall: 'open', path: '/p', fd: 4, errno: -2 })"));
@@ -1666,6 +1701,8 @@ RUN_TESTS(
     { "inspects a value for a message", inspects_a_value_for_a_message },
     { "writes the messages of Node", writes_the_messages_of_node },
     { "makes abort errors", makes_abort_errors },
+    { "prints a construction where new is", prints_a_construction_where_new_is },
+    { "an error of a class begins where new is", an_error_of_a_class_begins_where_new_is },
     { "describes an error for Rust", describes_an_error_for_rust },
     { "code types and async frames reach Rust", code_types_and_async_frames_reach_rust },
     { "frames are read from the text of a stack", frames_are_read_from_the_text_of_a_stack },
