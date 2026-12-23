@@ -1253,31 +1253,8 @@ done:
     js_free_rt(rt, t->ics);
 }
 
-/// Where the second form goes on for a position in the bytecode, or NULL if no block starts there.
-static const uint64_t *t2_entry(T2Code *code, uint32_t pc);
-
-/// t2_entry() for a function that goes on again and again: mostly at the place where it was entered last, or at the next one.
-static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entered)
-{
-    const uint64_t *found;
-
-    for (uint32_t i = *entered; i < *entered + 2 && i < code->entry_count; i++) {
-        if (code->entries[i].pc == pc) {
-            *entered = i;
-            return (const uint64_t *)(code->start + code->entries[i].at);
-        }
-    }
-    found = t2_entry(code, pc);
-    for (uint32_t i = 0; found && i < code->entry_count; i++) {
-        if (code->entries[i].pc == pc) {
-            *entered = i;
-            break;
-        }
-    }
-    return found;
-}
-
-static const uint64_t *t2_entry(T2Code *code, uint32_t pc)
+/// The place of the entry for a position in the bytecode, `entry_count` if no block starts there.
+static uint32_t t2_entry_index(const T2Code *code, uint32_t pc)
 {
     uint32_t low = 0, high = code->entry_count;
     while (low < high) {
@@ -1287,7 +1264,30 @@ static const uint64_t *t2_entry(T2Code *code, uint32_t pc)
         else
             high = middle;
     }
-    return low < code->entry_count && code->entries[low].pc == pc ? (const uint64_t *)(code->start + code->entries[low].at) : NULL;
+    return low < code->entry_count && code->entries[low].pc == pc ? low : code->entry_count;
+}
+
+/// Where the second form goes on for a position in the bytecode, or NULL if no block starts there.
+static const uint64_t *t2_entry(T2Code *code, uint32_t pc)
+{
+    uint32_t i = t2_entry_index(code, pc);
+    return i < code->entry_count ? (const uint64_t *)(code->start + code->entries[i].at) : NULL;
+}
+
+/// t2_entry() for a function that goes on again and again: mostly at the place where it was entered last, or at the next one.
+static const uint64_t *t2_entry_near(T2Code *code, uint32_t pc, uint32_t *entered)
+{
+    uint32_t i = *entered;
+
+    if (i >= code->entry_count || code->entries[i].pc != pc) {
+        i++;
+        if (i >= code->entry_count || code->entries[i].pc != pc)
+            i = t2_entry_index(code, pc);
+        if (i == code->entry_count)
+            return NULL;
+        *entered = i;
+    }
+    return (const uint64_t *)(code->start + code->entries[i].at);
 }
 
 static void t2_made(JSContext *ctx, JSFunctionBytecode *b)

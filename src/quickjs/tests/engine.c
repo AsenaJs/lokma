@@ -486,7 +486,7 @@ static void then_is_asked_as_before(void)
     js("globalThis.told = []; globalThis.say = x => told.push(x); globalThis.settle = value => Promise.resolve(value).then(x => say(typeof x === 'object' ? 'object' : x));"
        "class Late { x = 1 } class Below extends Late {} globalThis.next = async () => { for (let i = 0; i < 9; i++) await null };"
        "globalThis.result = (async () => {"
-       "for (let i = 0; i < 4; i++) { settle({ a: i }); settle(new Late); settle(new Below); settle([i]); settle(Object.create(null)) } await next(); say(told.length); told.length = 0;"
+       "for (let i = 0; i < 4; i++) { settle({ a: i }); settle(new Late); settle(new Below); settle([i]); settle(Object.create(null)) } await next(); const first = told.splice(0); say(first.length); say(first.every(x => x === 'object')); say('|');"
        "Late.prototype.then = go => go('late'); settle(new Late); settle(new Below); settle({ a: 1 }); await next(); delete Late.prototype.then; settle(new Below); await next(); say('|');"
        "Object.prototype.then = go => go('all'); settle({ a: 1 }); settle([1]); settle(new Below); settle(Object.create(null)); await next(); delete Object.prototype.then; settle({ a: 1 }); await next(); say('|');"
        "for (let i = 0; i < 3; i++) settle({ get then() { say('get'); return i ? go => go('got' + i) : 5 } }); say('sync'); await next(); say('|');"
@@ -496,7 +496,7 @@ static void then_is_asked_as_before(void)
        "for (let i = 0; i < 2; i++) await (async () => ({ get then() { throw 'thrown' } }))().catch(say);"
        "})(); undefined");
     jobs();
-    CHECK(holds("told.join(' ') === 'object late late object | object all all all object | get get get sync object got1 got2 | object object object object object | then then proxy proxy | object own given | thrown thrown'"));
+    CHECK(holds("told.join(' ') === '20 true | object late late object | object all all all object | get get get sync object got1 got2 | object object object object object | then then proxy proxy | object own given | thrown thrown'"));
     js("delete globalThis.told; delete globalThis.say; delete globalThis.settle; delete globalThis.next; delete globalThis.result");
 }
 
@@ -517,12 +517,22 @@ static void a_waiting_function_needs_no_resolving_functions(void)
     js("delete globalThis.waited; delete globalThis.go; delete globalThis.result; delete globalThis.other; delete globalThis.derived");
 }
 
-static size_t blocks_now;
+static size_t blocks_freed;
+
+static void count_freed_block(JSRuntime *runtime, void *block)
+{
+    blocks_freed++;
+}
+
+/// How many blocks were ever asked for, but for a number that stays the same while count_freed_block() is the hook.
+static size_t blocks_asked_for(void)
+{
+    return rt->malloc_state.malloc_count + blocks_freed;
+}
 
 static JSValue note_blocks(JSContext *realm, JSValueConst this_value, int argc, JSValueConst *argv)
 {
-    blocks_now = realm->rt->malloc_state.malloc_count;
-    return JS_NewInt64(realm, blocks_now);
+    return JS_NewInt64(realm, blocks_asked_for());
 }
 
 /// A function that has waited once waits again without asking for memory: for a value, a settled promise and one that settles later.
@@ -531,18 +541,36 @@ static void an_await_asks_for_no_block(void)
     JSValue function = JS_NewCFunction(ctx, note_blocks, "noteBlocks", 0);
     give("noteBlocks", lk_peek(function));
     JS_FreeValue(ctx, function);
-    static const char *const waits[] = { "1", "settled", "pending" };
+    JSFreeHook *hook = rt->free_hook;
+    rt->free_hook = count_freed_block;
+    static const char *const waits[] = { "1", "settled" };
     for (size_t i = 0; i < countof(waits); i++) {
         char source[400];
-        snprintf(source, sizeof(source), "globalThis.settled = Promise.resolve(1); globalThis.go = null; globalThis.pending = new Promise(to => { go = to });"
-            "globalThis.found = [0, 0]; (async () => { for (let i = 0; i < 40; i++) { %s; if (i > 9) found[i === 10 ? 0 : 1] = noteBlocks() } })(); undefined",
-            i == 2 ? "await pending" : i ? "await settled" : "await 1");
+        snprintf(source, sizeof(source), "globalThis.settled = Promise.resolve(1); globalThis.found = [0, 0];"
+            "(async () => { for (let i = 0; i < 40; i++) { await %s; if (i > 9) found[i === 10 ? 0 : 1] = noteBlocks() } })(); undefined", waits[i]);
         js(source);
-        if (i == 2)
-            js("go(1)");
         jobs();
         CHECK(holds("found[0] > 0 && found[0] === found[1]"));
     }
+    JSValue gates[16], list = JS_NewArray(ctx);
+    for (uint32_t i = 0; i < countof(gates); i++) {
+        gates[i] = js_promise_new_plain(ctx);
+        JS_SetPropertyUint32(ctx, list, i, js_dup(gates[i]));
+    }
+    give("gates", lk_peek(list));
+    JS_FreeValue(ctx, list);
+    js("globalThis.passed = 0; (async () => { for (let i = 0; i < 16; i++) { await gates[i]; passed++ } })(); undefined");
+    size_t asked_for = 0;
+    for (size_t i = 0; i < countof(gates); i++) {
+        if (i == 8)
+            asked_for = blocks_asked_for();
+        fulfill_or_reject_promise(ctx, gates[i], JS_TRUE, false);
+        jobs();
+        JS_FreeValue(ctx, gates[i]);
+    }
+    CHECK(blocks_asked_for() == asked_for);
+    CHECK(holds("passed === 16"));
+    rt->free_hook = hook;
     size_t before = rt->malloc_state.malloc_count;
     JSValue promise = js_promise_new_plain(ctx);
     size_t of_promise = rt->malloc_state.malloc_count - before;
@@ -554,7 +582,7 @@ static void an_await_asks_for_no_block(void)
     CHECK(list_entry(rt->job_list.prev, JSJobEntry, link) == job && !js_promise_first(js_promise_of(promise)));
     JS_FreeValue(ctx, promise);
     jobs();
-    js("delete globalThis.noteBlocks; delete globalThis.settled; delete globalThis.go; delete globalThis.pending; delete globalThis.found; delete globalThis.promise; delete globalThis.wait");
+    js("delete globalThis.noteBlocks; delete globalThis.settled; delete globalThis.gates; delete globalThis.passed; delete globalThis.found; delete globalThis.promise; delete globalThis.wait");
 }
 
 /// A value that only its `await` holds dies after the step that got it, so its registry is told after what the step has queued.
