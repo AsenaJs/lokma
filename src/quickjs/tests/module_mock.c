@@ -750,6 +750,15 @@ static void a_proxy_is_asked_for_what_is_read(void)
     end();
 }
 
+static void a_hidden_export_is_read_but_not_listed(void)
+{
+    begin();
+    CHECK(run("vi.mock('no-package', () => Object.defineProperty({ a: 1 }, 'hidden', { value: 2 })); globalThis.inner = await import('no-package')"));
+    CHECK(holds("inner.hidden === 2 && 'hidden' in inner && Object.getOwnPropertyNames(inner).join() === 'a' && Object.keys(inner).join() === 'a'"));
+    CHECK(holds("Object.prototype.propertyIsEnumerable.call(inner, 'hidden') && Object.getOwnPropertyDescriptor(inner, 'hidden').enumerable"));
+    end();
+}
+
 static void the_first_star_that_has_a_name_wins(void)
 {
     begin();
@@ -1653,6 +1662,7 @@ RUN_TESTS(
     { "a preload keeps its mock while files replace it", a_preload_keeps_its_mock_while_files_replace_it },
     { "a mock of a namespace of a mock", a_mock_of_a_namespace_of_a_mock },
     { "a proxy is asked for what is read", a_proxy_is_asked_for_what_is_read },
+    { "a hidden export is read but not listed", a_hidden_export_is_read_but_not_listed },
     { "the first star that has a name wins", the_first_star_that_has_a_name_wins },
     { "a load calls a factory that another load waits for", a_load_calls_a_factory_that_another_load_waits_for },
     { "a module that has yet to run with a preload module is patched", a_module_that_has_yet_to_run_with_a_preload_module_is_patched },
