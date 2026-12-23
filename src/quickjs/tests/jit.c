@@ -252,6 +252,8 @@ static void a_loop_is_translated_while_it_runs(void)
     static const char *const loops[] = {
         "() => { let n = 0; while (n < 2000) n++; return n; }",
         "() => { let n = 0; do { n++; } while (n < 2000); return n; }",
+        "() => { let n = 0; do { n++; } while (!(n === 2000)); return n; }",
+        "() => { let n = 0; do { n++; } while (!(n >= 2000 && n)); return n; }",
     };
     translate_after(1000);
     for (size_t i = 0; i < countof(loops); i++) {

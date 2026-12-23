@@ -374,7 +374,7 @@
                  int res;
                  JSValue op1;
  
-@@ -20567,6 +20714,8 @@
+@@ -20567,10 +20714,13 @@
                  }
                  if (unlikely(js_poll_interrupts(ctx)))
                      goto exception;
@@ -383,7 +383,18 @@
              }
              BREAK;
          CASE(OP_if_false):
-@@ -20591,6 +20740,7 @@
+             {
++                const uint8_t *from = pc;
+                 int res;
+                 JSValue op1;
+ 
+@@ -20587,10 +20737,13 @@
+                 }
+                 if (unlikely(js_poll_interrupts(ctx)))
+                     goto exception;
++                if (T2_IS_BUILT && !res && pc < from)
++                    goto turned;
+             }
              BREAK;
          CASE(OP_if_true8):
              {
@@ -391,7 +402,7 @@
                  int res;
                  JSValue op1;
  
-@@ -20607,6 +20757,8 @@
+@@ -20607,10 +20760,13 @@
                  }
                  if (unlikely(js_poll_interrupts(ctx)))
                      goto exception;
@@ -400,7 +411,21 @@
              }
              BREAK;
          CASE(OP_if_false8):
-@@ -22330,7 +22482,7 @@
+             {
++                const uint8_t *from = pc;
+                 int res;
+                 JSValue op1;
+ 
+@@ -20627,6 +20783,8 @@
+                 }
+                 if (unlikely(js_poll_interrupts(ctx)))
+                     goto exception;
++                if (T2_IS_BUILT && !res && pc < from)
++                    goto turned;
+             }
+             BREAK;
+         CASE(OP_catch):
+@@ -22330,7 +22488,7 @@
                      pc = b->byte_code_buf + pos;
                      if (*pc != OP_keep_thrown)
                          set_value(ctx, &rt->exception_async_context, JS_UNDEFINED);
@@ -409,7 +434,7 @@
                  }
              }
          }
-@@ -22551,8 +22703,10 @@
+@@ -22551,8 +22709,10 @@
      sf->is_strict_mode = b->is_strict_mode;
      sf->is_constructor = false;
      sf->cur_pc = b->byte_code_buf;
@@ -421,7 +446,7 @@
      alloc_size = sizeof(JSValue) * max_int(local_count, 1) +
          sizeof(JSVarRef *) * b->var_ref_count;
      sf->arg_buf = js_malloc(ctx, alloc_size);
-@@ -22566,7 +22720,7 @@
+@@ -22566,7 +22726,7 @@
      sf->cur_sp = sf->var_buf + b->var_count;
      /* set by the caller once the owning coroutine GC object exists */
      sf->cur_gc_obj = NULL;
@@ -430,7 +455,7 @@
      sf->var_ref_count = b->var_ref_count;
      for(i = 0; i < b->var_ref_count; i++)
          sf->var_refs[i] = NULL;
-@@ -40860,6 +41014,7 @@
+@@ -40860,6 +41020,7 @@
      }
  
      js_free(ctx, fd);
@@ -438,7 +463,7 @@
      return JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b);
   fail:
      js_free_function_def(ctx, fd);
-@@ -40870,6 +41025,8 @@
+@@ -40870,6 +41031,8 @@
  
  static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
  {
@@ -447,7 +472,7 @@
      int i;
  
      if (b->byte_code_buf)
-@@ -43824,6 +43981,7 @@
+@@ -43824,6 +43987,7 @@
  
   nodebug:
      b->realm = JS_DupContext(ctx);
@@ -455,7 +480,7 @@
      return obj;
  
   fail:
-@@ -63426,6 +63584,8 @@
+@@ -63426,6 +63590,8 @@
                            countof(mapped_arguments_props), mapped_arguments_props)) {
          return -1;
      }
@@ -464,7 +489,7 @@
  
      return 0;
  }
-@@ -69745,3 +69905,7 @@
+@@ -69745,3 +69911,7 @@
  #undef malloc
  #undef free
  #undef realloc

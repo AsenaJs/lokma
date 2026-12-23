@@ -13,6 +13,10 @@ static const char intl_options_language_aliases[] =
     " rus>ru san>sa sin>si slk>sk slv>sl sme>se sot>st spa>es sqi>sq srp>sr swa>sw swe>sv tam>ta tel>te tha>th ton>to"
     " tsn>tn tuk>tk tur>tr uig>ug ukr>uk urd>ur uzb>uz vie>vi wol>wo xho>xh yid>yi yor>yo zho>zh zul>zu ";
 
+/// The languages that there are, with the region of the locale that a list has for them, in the order of `LANGUAGES` in
+/// `src/intl/tables.rs`. English is first: it stands in for every language that is not there.
+static const char intl_options_languages[][2][3] = { { "en", "US" }, { "tr", "TR" } };
+
 enum { INTL_OPTIONS_CONSTRUCTORS = 3 };
 
 /// What the unit `intl_object` keeps of `Intl` in a realm. It is here because a list of locales is read with it.
@@ -79,6 +83,8 @@ typedef struct IntlOptionsTag {
     bool has_script;
     bool is_canadian;
     bool is_american;
+    /// The region in lower case, or empty.
+    char region[4];
     IntlOptionsKeyword kn, kf, co, nu, ca, hc;
 } IntlOptionsTag;
 
@@ -138,7 +144,7 @@ static bool intl_options_is_variant(const IntlOptionsSubtags *s)
 }
 
 /// Reads the script, the region and the variants after a language. `false` for a variant that is there twice.
-static bool intl_options_parse_language_rest(IntlOptionsSubtags *s, bool *has_script, bool *is_canadian, bool *is_american)
+static bool intl_options_parse_language_rest(IntlOptionsSubtags *s, bool *has_script, bool *is_canadian, bool *is_american, char *region)
 {
     if (intl_options_is_alpha(s, 4, 4)) {
         if (has_script)
@@ -150,6 +156,8 @@ static bool intl_options_parse_language_rest(IntlOptionsSubtags *s, bool *has_sc
             *is_canadian = intl_options_is(s, "ca");
         if (is_american)
             *is_american = intl_options_is(s, "us");
+        if (region)
+            memcpy(region, s->start, s->length);
         intl_options_advance(s);
     }
     IntlOptionsSubtags first = *s;
@@ -211,7 +219,7 @@ static bool intl_options_parse_transformed_extension(IntlOptionsSubtags *s)
     bool has_language = intl_options_is_language(s);
     if (has_language) {
         intl_options_advance(s);
-        if (!intl_options_parse_language_rest(s, NULL, NULL, NULL))
+        if (!intl_options_parse_language_rest(s, NULL, NULL, NULL, NULL))
             return false;
     }
     size_t fields = 0;
@@ -237,7 +245,7 @@ static bool intl_options_parse_tag(const char *tag, size_t length, IntlOptionsTa
     if (s.length <= 3)
         memcpy(locale->language, s.start, s.length);
     intl_options_advance(&s);
-    if (!intl_options_parse_language_rest(&s, &locale->has_script, &locale->is_canadian, &locale->is_american))
+    if (!intl_options_parse_language_rest(&s, &locale->has_script, &locale->is_canadian, &locale->is_american, locale->region))
         return false;
     uint64_t singletons = 0;
     while (s.length == 1 && intl_options_is_alphanumeric(&s, 1, 1)) {
@@ -278,6 +286,22 @@ static bool intl_options_parse_tag(const char *tag, size_t length, IntlOptionsTa
         locale->language[2] = 0;
     }
     return true;
+}
+
+/// The position of a language in `intl_options_languages`, -1 if it is not there.
+static int intl_options_language(const char *language)
+{
+    for (size_t i = 0; i < countof(intl_options_languages); i++)
+        if (!strcmp(language, intl_options_languages[i][0]))
+            return (int)i;
+    return -1;
+}
+
+/// Whether the region of a tag is the one that the language's own locale has.
+static bool intl_options_is_home(int language, const IntlOptionsTag *tag)
+{
+    const char *home = intl_options_languages[language][1];
+    return tag->region[0] == (home[0] | 0x20) && tag->region[1] == (home[1] | 0x20) && !tag->region[2];
 }
 
 /// `ToString`, then the UTF-8 of it. `JS_ToCStringLen` alone would read the `message` of an error whose `toString` throws.

@@ -34,6 +34,15 @@ int32_t Bun__collatorCompareUTF16(uint32_t settings, const uint16_t *a, size_t a
     return order_of(0, a_length, b_length);
 }
 
+/// Stands for a language with its own letters: `z` goes before every other unit.
+size_t Bun__intlCollationKey(uint8_t language, const uint16_t *text, size_t length, uint16_t *out, size_t capacity)
+{
+    if (length <= capacity)
+        for (size_t i = 0; i < length; i++)
+            out[i] = text[i] == 'z' ? 1 : text[i];
+    return length;
+}
+
 static void define_helpers(void)
 {
     CHECK(holds("globalThis.used = (locales, options) => { 'a'.localeCompare('b', locales, options); return settings; }; true"));
@@ -68,6 +77,9 @@ static void turns_options_into_settings(void)
 {
     CHECK(holds("used() === 0 && used(undefined, {}) === 0 && used('en-US') === 0 && used([], 5) === 0"));
     CHECK(holds("used('de', { sensitivity: 'base' }) === 1"));
+    CHECK(holds("used('tr') === 0 && used('tr-TR', { sensitivity: 'base' }) === 1 && width === 16"));
+    CHECK(holds("'z'.localeCompare('a', 'tr') === -1 && 'z'.localeCompare('a') === 1 && 'z'.localeCompare('a', ['de', 'tr']) === 1"));
+    CHECK(holds("var z = 'z'.repeat(10000); z.localeCompare(z + 'a', 'tr') === -1"));
     CHECK(holds("used(undefined, { sensitivity: 'accent' }) === 2"));
     CHECK(holds("used(undefined, { sensitivity: 'case' }) === 5"));
     CHECK(holds("used(undefined, { sensitivity: 'variant' }) === 0"));

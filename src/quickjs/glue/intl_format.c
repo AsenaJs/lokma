@@ -2,8 +2,8 @@
 /// dates, `toLocaleUpperCase` and `toLocaleLowerCase`, and the name of the time zone in `Date.prototype.toString`. This
 /// file reads the arguments, `src/intl` makes the texts.
 ///
-/// The language is `en-US`, which the standard lets stand in for one that is not there. An option that is not built
-/// throws.
+/// The languages are those of `intl_options_languages`, and `en-US` stands in for one that is not there, as the standard
+/// lets it. An option that is not built throws.
 
 #include "intl_options.h"
 
@@ -26,6 +26,7 @@ typedef struct IntlFormatNumber {
     uint8_t maximum_significant;
     uint8_t currency[3];
     uint16_t rounding_increment;
+    uint8_t language;
 } IntlFormatNumber;
 
 enum { INTL_FORMAT_STYLE_DECIMAL, INTL_FORMAT_STYLE_PERCENT, INTL_FORMAT_STYLE_CURRENCY, INTL_FORMAT_STYLE_UNIT };
@@ -49,6 +50,7 @@ typedef struct IntlFormatDate {
     uint8_t hour_cycle;
     uint8_t date_style;
     uint8_t time_style;
+    uint8_t language;
 } IntlFormatDate;
 
 enum { INTL_FORMAT_H11 = 1, INTL_FORMAT_H12, INTL_FORMAT_H23, INTL_FORMAT_H24 };
@@ -99,7 +101,9 @@ static bool intl_format_listed(const char *list, const char *word, size_t length
 /// What the first requested locale of the language that there is says in its keywords.
 typedef struct IntlFormatLocale {
     bool is_found;
-    bool is_american;
+    /// A position in `intl_options_languages`, and whether the region is the one of its own locale.
+    int language;
+    bool is_home;
     bool has_hour12;
     int hour_cycle;
     char numbering[24];
@@ -110,10 +114,12 @@ static void intl_format_add_tag(void *opaque, const IntlOptionsTag *tag)
 {
     static const char *const hour_cycles[] = { "h11", "h12", "h23", "h24" };
     IntlFormatLocale *locale = opaque;
-    if (locale->is_found || strcmp(tag->language, "en"))
+    int language = intl_options_language(tag->language);
+    if (locale->is_found || language < 0)
         return;
     locale->is_found = true;
-    locale->is_american = tag->is_american;
+    locale->language = language;
+    locale->is_home = intl_options_is_home(language, tag);
     strcpy(locale->numbering, tag->nu.type);
     strcpy(locale->calendar, tag->ca.type);
     for (size_t i = 0; i < countof(hour_cycles); i++)
@@ -458,7 +464,7 @@ static bool intl_format_read_number(JSContext *ctx, JSValueConst locales, JSValu
     JSValue options = JS_IsUndefined(options_value) ? JS_NewObjectProto(ctx, JS_NULL) : JS_ToObject(ctx, options_value);
     if (JS_IsException(options))
         return false;
-    *out = (IntlFormatNumber){ 0 };
+    *out = (IntlFormatNumber){ .language = locale->language };
     bool is_read = intl_format_number_fields(ctx, options, locale, out);
     JS_FreeValue(ctx, options);
     return is_read;
@@ -622,7 +628,7 @@ static bool intl_format_read_date(JSContext *ctx, JSValueConst locales, JSValueC
     JSValue options = JS_IsUndefined(options_value) ? JS_NewObjectProto(ctx, JS_NULL) : JS_ToObject(ctx, options_value);
     if (JS_IsException(options))
         return false;
-    *out = (IntlFormatDate){ 0 };
+    *out = (IntlFormatDate){ .language = locale->language };
     bool is_read = intl_format_date_fields(ctx, options, locale, out, zone);
     JS_FreeValue(ctx, options);
     if (!is_read)

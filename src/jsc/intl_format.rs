@@ -146,19 +146,48 @@ unsafe extern "C" fn Bun__intlSupported(currencies: bool, out: *mut u8, capacity
     unsafe { give(&result, out, capacity) }
 }
 
-/// The English name under this key of `bun_intl::names`, `usize::MAX` if there is none.
+/// The name under this key of `bun_intl::names` in a language, `usize::MAX` if there is none.
 ///
 /// # Safety
 /// `key` has `length` bytes and `out` has room for `capacity`.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn Bun__intlDisplayName(
+    language: u8,
     key: *const u8,
     length: usize,
     out: *mut u8,
     capacity: usize,
 ) -> usize {
     let key = unsafe { slice::from_raw_parts(key, length) };
-    bun_intl::names::display_name(key).map_or(usize::MAX, |name| unsafe { give(name, out, capacity) })
+    bun_intl::names::display_name(language, key)
+        .map_or(usize::MAX, |name| unsafe { give(name, out, capacity) })
+}
+
+/// What the root collator compares in the place of `text` for a language with its own order of letters, or `usize::MAX`
+/// if the language has the root order. Returns the number of units, and writes them if they fit.
+///
+/// # Safety
+/// `text` has `length` units, or `length` is 0, and `out` has room for `capacity`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Bun__intlCollationKey(
+    language: u8,
+    text: *const u16,
+    length: usize,
+    out: *mut u16,
+    capacity: usize,
+) -> usize {
+    let text = if length == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(text, length) }
+    };
+    let Some(key) = bun_intl::collation::key(language, text) else {
+        return usize::MAX;
+    };
+    if key.len() <= capacity {
+        unsafe { std::ptr::copy_nonoverlapping(key.as_ptr(), out, key.len()) };
+    }
+    key.len()
 }
 
 /// The handle of the zone with this name, -1 if there is none.

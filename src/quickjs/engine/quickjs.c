@@ -20720,6 +20720,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
         CASE(OP_if_false):
             {
+                const uint8_t *from = pc;
                 int res;
                 JSValue op1;
 
@@ -20736,6 +20737,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 }
                 if (unlikely(js_poll_interrupts(ctx)))
                     goto exception;
+                if (T2_IS_BUILT && !res && pc < from)
+                    goto turned;
             }
             BREAK;
         CASE(OP_if_true8):
@@ -20763,6 +20766,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
         CASE(OP_if_false8):
             {
+                const uint8_t *from = pc;
                 int res;
                 JSValue op1;
 
@@ -20779,6 +20783,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 }
                 if (unlikely(js_poll_interrupts(ctx)))
                     goto exception;
+                if (T2_IS_BUILT && !res && pc < from)
+                    goto turned;
             }
             BREAK;
         CASE(OP_catch):

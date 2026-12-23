@@ -104,9 +104,16 @@ int32_t Bun__collatorCompareUTF16(uint32_t settings, const uint16_t *a, size_t a
     return 16;
 }
 
-size_t Bun__intlDisplayName(const uint8_t *key, size_t length, uint8_t *out, size_t capacity)
+size_t Bun__intlDisplayName(uint8_t language, const uint8_t *key, size_t length, uint8_t *out, size_t capacity)
 {
-    return length == 9 && !memcmp(key, "region;US", 9) ? answer("United States", out, capacity) : SIZE_MAX;
+    if (length != 9 || memcmp(key, "region;US", 9))
+        return SIZE_MAX;
+    return answer(language ? "Amerika" : "United States", out, capacity);
+}
+
+size_t Bun__intlCollationKey(uint8_t language, const uint16_t *text, size_t length, uint16_t *out, size_t capacity)
+{
+    return SIZE_MAX;
 }
 
 bool lk_builtins_init(JSContext *context)
@@ -121,7 +128,7 @@ int32_t lk_builtin_module_id(const char *name, size_t length)
 
 LkValue lk_builtin_module(JSContext *context, uint32_t id)
 {
-    return js("((intl, displayName) => { intl.Named = { of: displayName }; return value => value.isLocale; })");
+    return js("((intl, displayName) => { intl.Named = { of: key => displayName('en', key), in: displayName }; return value => value.isLocale; })");
 }
 
 static void makes_the_object(void)
@@ -154,13 +161,13 @@ static void resolves_options(void)
 {
     CHECK(holds("JSON.stringify(new Intl.NumberFormat().resolvedOptions()) === '{\"locale\":\"en-US\",\"numberingSystem\":\"latn\",\"style\":\"decimal\",\"minimumIntegerDigits\":1,\"minimumFractionDigits\":0,\"maximumFractionDigits\":3,\"useGrouping\":\"auto\",\"notation\":\"standard\",\"signDisplay\":\"auto\",\"roundingIncrement\":1,\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"auto\",\"trailingZeroDisplay\":\"auto\"}'"));
     CHECK(holds("var o = new Intl.NumberFormat('en', { style: 'currency', currency: 'eur', currencyDisplay: 'code', useGrouping: false }).resolvedOptions(); o.locale === 'en' && o.currency === 'EUR' && o.currencyDisplay === 'code' && o.currencySign === 'standard' && o.useGrouping === false"));
-    CHECK(holds("var o = new Intl.NumberFormat('tr-TR-u-nu-latn', { notation: 'compact' }).resolvedOptions(); o.locale === 'en-US' && o.compactDisplay === 'short' && o.useGrouping === 'min2' && o.roundingPriority === 'morePrecision' && o.maximumSignificantDigits === 2"));
+    CHECK(holds("var o = new Intl.NumberFormat('de-DE-u-nu-latn', { notation: 'compact' }).resolvedOptions(); o.locale === 'en-US' && o.compactDisplay === 'short' && o.useGrouping === 'min2' && o.roundingPriority === 'morePrecision' && o.maximumSignificantDigits === 2"));
     CHECK(holds("var o = new Intl.DateTimeFormat('en-US-u-hc-h23-ca-gregory', { hour: 'numeric', timeZone: 'utc' }).resolvedOptions(); JSON.stringify(o) === '{\"locale\":\"en-US-u-ca-gregory-hc-h23\",\"calendar\":\"gregory\",\"numberingSystem\":\"latn\",\"timeZone\":\"UTC\",\"hourCycle\":\"h23\",\"hour12\":false,\"hour\":\"numeric\"}'"));
     CHECK(holds("new Intl.DateTimeFormat('en-u-hc-h23', { hour12: true }).resolvedOptions().locale === 'en'"));
     CHECK(holds("JSON.stringify(new Intl.Collator().resolvedOptions()) === '{\"locale\":\"en-US\",\"usage\":\"sort\",\"sensitivity\":\"variant\",\"ignorePunctuation\":false,\"collation\":\"default\",\"numeric\":false,\"caseFirst\":\"false\"}'"));
     CHECK(holds("var o = new Intl.Collator('de-u-kn-kf-upper', { sensitivity: 'base' }).resolvedOptions(); o.locale === 'en-US-u-kf-upper-kn' && o.numeric && o.caseFirst === 'upper' && o.sensitivity === 'base'"));
     CHECK(holds("new Intl.Collator('en-u-kn', { numeric: false }).resolvedOptions().locale === 'en'"));
-    CHECK(holds("['en-GB', 'en-Latn', 'EN', 'en-US-x-a', 'tr-US'].map(l => new Intl.NumberFormat(l).resolvedOptions().locale).join() === 'en,en,en,en-US,en-US'"));
+    CHECK(holds("['en-GB', 'en-Latn', 'EN', 'en-US-x-a', 'de-US', 'tr', 'tr-TR', 'tr-Latn-TR', 'tr-CY', 'tur'].map(l => new Intl.NumberFormat(l).resolvedOptions().locale).join() === 'en,en,en,en-US,en-US,tr,tr-TR,tr-TR,tr,tr'"));
     CHECK(holds("Intl.getCanonicalLocales('aar-x-private')[0] === 'aa-x-private'"));
 }
 
@@ -198,7 +205,7 @@ static void canonicalizes_locales(void)
     CHECK(holds("Intl.getCanonicalLocales('ZH-hant-tw-u-foo-nu-latn-a-bb-x-U-CC')[0] === 'zh-Hant-TW-a-bb-u-foo-nu-latn-x-u-cc'"));
     CHECK(holds("Intl.getCanonicalLocales('de-1996-1901-t-en-h0-hybrid')[0] === 'de-1901-1996-t-en-h0-hybrid' && Intl.getCanonicalLocales().length === 0"));
     CHECK(holds("failure(() => Intl.getCanonicalLocales('x')) === 'RangeError: invalid language tag: x' && failure(() => Intl.getCanonicalLocales([1])).startsWith('TypeError')"));
-    CHECK(holds("Intl.DateTimeFormat.supportedLocalesOf(['tr', 'EN-gb', 'en-u-nu-arab', 'xx']).join() === 'en-GB,en-u-nu-arab'"));
+    CHECK(holds("Intl.DateTimeFormat.supportedLocalesOf(['de', 'EN-gb', 'en-u-nu-arab', 'xx', 'tr-TR']).join() === 'en-GB,en-u-nu-arab,tr-TR'"));
     CHECK(holds("Intl.NumberFormat.supportedLocalesOf('en', { localeMatcher: 'lookup' }).length === 1 && failure(() => Intl.Collator.supportedLocalesOf('en', { localeMatcher: 'x' })).startsWith('RangeError')"));
 }
 
