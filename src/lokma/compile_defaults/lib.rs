@@ -70,7 +70,8 @@ pub fn choose(flags: Flags, can_be_cut: impl FnOnce() -> bool) -> Result<Choice,
     })
 }
 
-const COMMAND_LINE: &str = "Bun's command line (build, test, install and the rest), bunfig.toml and BUN_BE_BUN=1";
+const COMMAND_LINE: &str =
+    "Bun's command line (build, test, install and running a script on disk, also for fork()), bunfig.toml and BUN_BE_BUN=1";
 
 /// The first line that a build prints about what it left out by itself. `parts` is what left because the program does not
 /// reach it, `None` where the build could not prove that no code arrives.

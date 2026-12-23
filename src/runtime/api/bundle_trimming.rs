@@ -25,13 +25,11 @@ pub(super) fn plan_bundle_trimming(
     output_files: &mut [options::OutputFile],
     maps: crate::cli::lokma_compile::Maps,
     format: options::Format,
-    log: &Log,
     env: &mut bun_dotenv::Loader,
     flags: StandaloneFlags,
 ) -> Result<Option<bun_trim::TrimPlan>, Vec<u8>> {
     let template_path = compile_options.executable_path.list.as_slice();
-    let mut lines = Vec::new();
-    let plan = crate::cli::build_command::plan_bundle_trimming(
+    crate::cli::build_command::plan_bundle_trimming(
         &compile_options.compile_target,
         output_files,
         maps,
@@ -41,10 +39,9 @@ pub(super) fn plan_bundle_trimming(
         &compile_options.exec_argv.list,
         flags,
         &compile_options.trim,
-        &mut lines,
-    );
-    add_notes(log, lines.into_iter().map(String::into_bytes).collect());
-    plan.map_err(|failure| {
+        &mut Vec::new(),
+    )
+    .map_err(|failure| {
         let mut message = Vec::new();
         failure.write_message(
             RequestOrigin::BuildApi,

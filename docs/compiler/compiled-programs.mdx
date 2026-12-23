@@ -5,10 +5,10 @@ description: "What bun build --compile leaves out by itself, and what --sealed p
 
 ## What a compiled program leaves out by itself
 
-A compiled program carries no tools. Without a flag, the build leaves out what only Bun's command line uses, `bunfig.toml` at the start and `BUN_BE_BUN=1`. If it can also prove that no code arrives at run time which it has not seen, it removes what `--sealed` would remove. The first line it prints says what is out. `--no-trim`, or `compile: { trim: false }` in `Bun.build`, keeps the whole runtime. A runtime that can't be trimmed, such as a debug build or the one of another platform, is copied whole.
+A compiled program carries no tools. Without a flag, the build leaves out what only Bun's command line uses, `bunfig.toml` at the start and `BUN_BE_BUN=1`. The command line is also what runs a script that lies on disk, so `fork()` starts only files that are in the executable. If it can also prove that no code arrives at run time which it has not seen, it removes what `--sealed` would remove. The first line `bun build` prints says what is out. `--no-trim`, or `compile: { trim: false }` in `Bun.build`, keeps the whole runtime. A runtime that can't be trimmed, such as a debug build or the one of another platform, is copied whole.
 
 ```txt
-trim: left out Bun's command line (build, test, install and the rest), bunfig.toml and BUN_BE_BUN=1; --no-trim keeps them
+trim: left out Bun's command line (build, test, install and running a script on disk, also for fork()), bunfig.toml and BUN_BE_BUN=1; --no-trim keeps them
 trim: the parts that the program does not reach stay, because code may arrive that the build has not seen: Function at node_modules/zod/v4/core/util.js:225. --sealed promises that none does and leaves them out
 ```
 

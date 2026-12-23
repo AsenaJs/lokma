@@ -6,7 +6,6 @@ use bun_bundler::options::{self, OutputFile, OutputKind};
 use bun_core::{Global, Ordinal, Output, ZBox};
 use bun_jsc::{JSGlobalObject, JSValue, JsResult};
 use bun_options_types::compile_target::CompileTarget;
-use bun_options_types::schema::api;
 use bun_options_types::trim::TrimRequest;
 use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
 use bun_standalone_graph::with_executable_image;
@@ -35,7 +34,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
             .find(|&(_, is_written)| is_written)
             .map(|(flag, _)| flag),
         compiles_ahead_of_time: options.aot.is_some(),
-        targets_browser: ctx.args.target == Some(api::Target::Browser),
+        targets_browser: args.option(b"--target") == Some(b"browser"),
     };
     let executable_path = options.compile_executable_path.as_deref();
     let target = &options.compile_target;

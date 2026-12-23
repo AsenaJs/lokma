@@ -545,7 +545,6 @@ impl JSBundleCompletionTask {
             output_files,
             crate::cli::lokma_compile::Maps::of(&compile_options.trim, config.source_map),
             config.format,
-            log,
             env,
             flags,
         ) {
