@@ -84,6 +84,7 @@ type TableKind =
   | "native modules"
   | "builtins"
   | "class list"
+  | "members"
   | "repl";
 
 interface TableShape {
@@ -123,6 +124,8 @@ const objectOf: Record<string, string> = {
 const engineFunctionLists =
   /^(intl_format_(number|bigint|date|string)_functions|lk_temporal_define_date\.temporal_date_functions)$/;
 
+const calledMembers = new Set(["inspect", "toLocaleString", "toString"]);
+
 const glue = /(^|\/)lokma(\.c)?\.o$/;
 /** They only ask whether a value has a class. No value has one that nothing makes. */
 const asksForClass =
@@ -144,6 +147,7 @@ function shapeOf(label: string, size: number): TableShape | undefined {
   const prefix = objectOf[label];
   if (label === "vm_console_functions") return { kind: "functions", stride: 16, prefix: prefix! };
   if (engineFunctionLists.test(label)) return { kind: "functions", stride: 32, prefix: "w:" };
+  if (/^node_buffer_(prototype|constructor)_members$/.test(label)) return { kind: "members", stride: 32, prefix: "w:" };
   if (prefix !== undefined) return { kind: "properties", stride: 32, prefix };
   if (label === "vm_module_globals") return { kind: "repl", stride: 32, prefix: "" };
   if (/^bindgen_.*_(prototype|constructor|functions|own|properties)$/.test(label) && size % 32 === 0)
@@ -232,6 +236,7 @@ class RuleBuilder {
     for (const [node, table] of this.#tables) this.#addRows(node, table.shape, table.rows);
     this.#addQuestionsForClasses();
     this.#addNativeLoads(loads);
+    this.#addAliases();
     this.#addStart();
     for (const [name, prefix] of dispatchers) this.#addDispatcher(name, prefix);
     this.#addGuards();
@@ -352,6 +357,12 @@ class RuleBuilder {
         if (row.name !== undefined && this.#isCode(reference.target) && !this.#names.has(reference.target))
           this.#names.set(reference.target, row.name);
       }
+      if (kind === "members") {
+        const isBuiltin = !row.fields.some(field => field.at === 16);
+        if (row.name === undefined || isBuiltin || calledMembers.has(row.name)) this.#edge(table, row.node);
+        else this.#when(table, [prefix + row.name], row.node);
+        if (isBuiltin && row.name !== undefined) this.#load(row.node, row.name, ["*"]);
+      }
       if (kind === "properties" || kind === "functions" || kind === "bindings" || kind === "classes") {
         const isAlways =
           row.name === undefined ||
@@ -372,6 +383,21 @@ class RuleBuilder {
       if (kind === "classes" && row.kind === bindgenBuiltin) this.#load(row.node, text, ["*"]);
       if (kind === "classes" && row.kind === bindgenAlias)
         for (const other of rows) if (other.name === text) this.#edge(row.node, other.node);
+    }
+  }
+
+  #addAliases(): void {
+    const table = this.#byLabel.get("node_buffer_aliases");
+    if (table === undefined) return;
+    const texts = [...this.#references[table]!]
+      .sort((a, b) => a.offset - b.offset)
+      .map(reference => this.#textAt(this.#addressOf(table, reference) ?? 0));
+    for (let at = 0; at + 1 < texts.length; at += 2) {
+      const [alias, original] = [texts[at], texts[at + 1]];
+      if (alias === undefined || original === undefined) this.#fail("an alias of `Buffer` has no text");
+      const node = this.#node();
+      this.#when(this.#always(), ["w:" + alias], node);
+      this.#learn(node, "w:" + original);
     }
   }
 
