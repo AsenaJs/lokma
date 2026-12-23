@@ -27,7 +27,7 @@ import { readFileSync } from "node:fs";
 import { BuildError } from "../error.ts";
 import type { SectionGraph } from "../trim/graph.ts";
 import { readBuiltins, type Builtin, type Member, type Uses } from "./cut-pieces.ts";
-import { armsIn, classOfConstructor, globalsIn, identifiers, nameInError, pathsIn } from "./cut-text.ts";
+import { armsIn, classOfConstructor, globalsIn, identifiers, nameInError, pathsIn, takenIn } from "./cut-text.ts";
 import type { Linked, Reference } from "./cut-tables.ts";
 
 /** Bits of a section. The numbers are those of `src/lokma/cut/rules.rs`. */
@@ -40,7 +40,7 @@ export const SectionFlag = {
   Zeroed: 4,
   /** A function that it refers to and that is left out throws an error that can be caught. */
   Named: 8,
-  /** It releases a value. Where no such value can be, it has nothing to do. */
+  /** It releases a value, or says that a part is there. Where no such value or part can be, it has nothing to do. */
   Release: 16,
 } as const;
 
@@ -133,7 +133,8 @@ const glue = /(^|\/)lokma(\.c)?\.o$/;
 /** They only ask whether a value has a class. No value has one that nothing makes. */
 const asksForClass =
   /^Bun__Bindgen__\w+__(fromJS|fromJSDirect|isInstance|memoryCost|estimatedSize|finalize|visit\w*)$|^bindgen_\w+_js\w+Prototype(Function|Getter|Setter)_|^jsFunctionInherits$|^bindgen_(class_of|is_instance)/;
-const releases = /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_simdutf_use_fast$|^lk_parser_use$|::fix_dead_code_elimination$/;
+const releases =
+  /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_(simdutf_use_fast|options_use)$|^lk_parser_use$|::fix_dead_code_elimination$/;
 /** An executable with a program in it runs no command. */
 const start = "bun_runtime::cli::command::start";
 const commands =
@@ -439,6 +440,7 @@ class RuleBuilder {
       if (!this.#builtinByName.has(builtin.name)) this.#builtinByName.set(builtin.name, rule);
     }
     for (const rule of this.#builtins.values()) this.#addPieces(rule);
+    for (const rule of this.#builtins.values()) this.#addFillings(rule);
     for (const rule of this.#builtins.values()) {
       const { kind, name } = rule.builtin;
       this.#learn(rule.node, "m:" + name);
@@ -513,6 +515,37 @@ class RuleBuilder {
     });
   }
 
+  /**
+   * A module can fill an object that it takes from another one: `_http_server` sets members of `httpServerParts`, which
+   * `internal:http` exports and `node:https` reads. Whoever takes the object needs the statement that fills it, and the
+   * declarations that load the module with the statement, in each module that stays.
+   */
+  #addFillings(rule: BuiltinRule): void {
+    const { builtin, pieces } = rule;
+    const taken = new Map(
+      builtin.pieces.flatMap(({ text, declares }) => {
+        const from = takenIn(text);
+        return from === undefined ? [] : declares.map(name => [name, from] as const);
+      }),
+    );
+    const words = new Set<string>();
+    builtin.pieces.forEach((piece, index) => {
+      for (const name of piece.prepares) {
+        const from = taken.get(name);
+        const module = from && this.#builtins.get(`module ${from.id}`)?.builtin.name;
+        if (module === undefined) continue;
+        const takes = from!.member === undefined ? ["m:" + module] : [from!.member, "*"].map(it => `x:${module}:${it}`);
+        this.#when(rule.node, takes, pieces[index]!.node);
+        for (const word of takes) words.add(word);
+      }
+    });
+    if (words.size === 0 || builtin.kind !== "module") return;
+    for (const other of this.#builtins.values())
+      other.builtin.pieces.forEach(({ text }, index) => {
+        if (takenIn(text)?.id === builtin.id) this.#when(other.node, [...words], other.pieces[index]!.node);
+      });
+  }
+
   #numbered(of: Uses["numbered"][number]["of"], id: number): number {
     const node =
       of === "builtin"
@@ -538,12 +571,21 @@ class RuleBuilder {
     for (const path of pathsIn(text)) this.#learn(node, "p:" + path);
   }
 
-  /** The names of modules and functions that native code loads, and words that every program knows. */
+  /**
+   * The names of modules and functions that native code loads, and words that every program knows. A name that native code
+   * asks for on the way from others is known with one of those: `process.exit` calls `process.reallyExit`.
+   */
   #readAsked(): Set<string> {
     const loads = new Set<string>();
     for (const line of readFileSync(this.input.asked, "utf8").split("\n").slice(1)) {
-      const [kind, name] = line.split("\t");
+      const [kind, name, by] = line.split("\t");
       if (!name) continue;
+      if (by !== undefined && by !== "-") {
+        const asker = this.#node();
+        const words = by.split(" ").flatMap(word => [word, ...allOf(word)]);
+        this.#when(this.#always(), words, asker);
+        this.#learn(asker, name);
+      }
       if (kind === "always") this.#learn(this.#always(), name);
       if (kind === "loads") loads.add(name);
     }

@@ -345,7 +345,7 @@ bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
 | Native code asks for a row, a module or a function by name | a row of [glue/asked.tsv](glue/asked.tsv) |
 | A row of a table, a built-in module or a class was left out | it throws a `TypeError` that says so |
 
-`tests/asked.ts` checks the table against the source: the names of `process`, `Bun` and the global object that C and Rust read, the atoms that the engine and the C units look up or call, and every name that reaches a loader of built-in modules. `tests/run.sh` runs it first. `bun src/quickjs/tests/asked.ts --found` shows where each name is asked.
+`tests/asked.ts` checks the table against the source: the names of `process`, `Bun` and the global object that C and Rust read, the atoms that the engine and the C units look up or call, and every name that reaches a loader of built-in modules. `tests/run.sh` runs it first. `bun src/quickjs/tests/asked.ts --found` shows where each name is asked. A name that is asked for only on the way from another one says which in its third column: `process.exit` calls `process.reallyExit`, so a cut program with the one keeps the other.
 
 The timer's mark is one for each tag that the compiler cannot rule out: a constructor that passes a tag on has to be inlined, or every tag counts as made.
 

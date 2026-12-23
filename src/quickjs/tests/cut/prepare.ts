@@ -13,6 +13,7 @@ import {
   identifiers,
   nameInError,
   pathsIn,
+  takenIn,
 } from "../../../../scripts/build/lokma/cut-text.ts";
 
 const globals = (text: string) => globalsIn(text, [...new Set(text.match(identifiers) ?? [])]);
@@ -33,6 +34,8 @@ takes("var ffi = globalThis.Bun.FFI;", ["Bun"]);
 takes('typeof globalThis < "u"', []);
 takes("if (value === globalThis || globalThis !== other) run()", []);
 takes("options.globalThis.fetch", [], ["fetch"]);
+takes('var known = new Set(["Intl", "Map"]);', ["Set"]);
+takes('say("in " + Intl + " it is");', ["say", "Intl"]);
 for (const text of [
   "context = globalThis;",
   "ObjectGetOwnPropertyNames(globalThis)",
@@ -70,6 +73,19 @@ assert.equal(classOfConstructor("bindgen_WebSocket_constructWebSocket.llvm.123")
 assert.equal(classOfConstructor("bindgen_Server_constructServerWebSocket"), "ServerWebSocket");
 for (const other of ["bindgen_WebSocket_jsWebSocketPrototypeFunction_send", "bindgen_construct", "constructWebSocket"])
   assert.equal(classOfConstructor(other), undefined, other);
+for (const [text, member] of [
+  ["var {shared}=$require(35);", "shared"],
+  ["var { shared: own } = ($require(35));", "shared"],
+  ["const exports = $require(35);", undefined],
+] as const)
+  assert.deepEqual(takenIn(text), { id: 35, member }, text);
+for (const text of [
+  "var {a}=$require(35).b;",
+  "var a = make($require(35));",
+  "$require(35);",
+  "function a() { $require(35); }",
+])
+  assert.equal(takenIn(text), undefined, text);
 
 const table = 0x5000;
 const entries = [0x1020, 0x1030];
@@ -163,7 +179,6 @@ for (const name of [
   "<bun_bundler::HTMLScanner::OutputBuffer>::grow",
   "bun_runtime::jsc_hooks::console_print_runtime_object",
   "bun_runtime::jsc_hooks::load_preloads",
-  "Bun__preExecutionBootstrap",
   "bun_runtime::api::filesystem_router::load_router",
   "<bun_runtime::cli::open_full::EditorContext>::detect_editor",
   "bun_runtime::cli::test_command::handle_top_level_test_error_before_javascript_start",
@@ -171,6 +186,8 @@ for (const name of [
   "lk_module_mock_original_builtin",
   "lk_module_mock_evict_loaded",
   "module_mock_evict_table",
+  "bun_runtime::cli::lokma_start::refuse_options_that_nobody_reads",
+  "bun_runtime::cli::lokma_start::is_cut",
 ])
   assert.notEqual(conditionOf(name), "never", name);
 for (const name of [
@@ -180,6 +197,7 @@ for (const name of [
   "bun_runtime::jsc_hooks::transpile_file::<false>",
   "bun_runtime::api::js_transpiler::clone_macro_map",
   "<bun_runtime::cli::test_command::TestCommand>::exec",
+  "Bun__preExecutionBootstrap",
   "lk_module_mock_redirect",
   "module_mock_install",
 ])
@@ -188,7 +206,7 @@ for (const name of [
   "bun_js_printer::print_json::<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>",
   "<bun_js_printer::__gated_printer::Printer<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>>::print_expr",
 ])
-  assert.equal(conditionOf(name), "p:Bun.serve", name);
+  assert.equal(conditionOf(name), "never", name);
 for (const name of [
   "bindgen_WebSocket_constructWebSocket",
   "bindgen_WebSocket_constructWebSocket.llvm.123",
@@ -196,6 +214,40 @@ for (const name of [
 ])
   assert.equal(conditionOf(name), "n:WebSocket m:ws m:undici", name);
 assert.equal(conditionOf("bindgen_WebSocket_jsWebSocketPrototypeFunction_send"), "always");
+for (const [condition, names] of [
+  [
+    "never",
+    [
+      "<bun_runtime::server::NewServer<false>>::on_bun_info_request",
+      "<bun_runtime::server::html_bundle::Route>::on_any_request",
+      "<bun_runtime::server::server_body::ServePlugins>::get_or_start_load",
+    ],
+  ],
+  [
+    "build:options",
+    [
+      "lokma_options_use",
+      "bun_runtime::cli::command::create_context_data",
+      "bun_runtime::cli::arguments::parse",
+      "<bun_clap::streaming::StreamingClap>::next",
+      "bun_runtime::cli::compile_options::reject_unknown_flags",
+      "bun_runtime::cli::compile_options::suggest",
+      "bun_runtime::cli::compile_options::exit_with_message",
+      "bun_runtime::cli::compile_command::printing::print_error_and_notes",
+      "bun_runtime::cli::apply_watch_mode_flags",
+    ],
+  ],
+  [
+    "p:Bun.s3 p:Bun.S3Client q:s3 q:S3Client",
+    [
+      "<bun_s3_signing::credentials::S3Credentials>::sign",
+      "<bun_runtime::webcore::__s3_multipart::NetworkSink>::take_step",
+      "bun_runtime::webcore::__s3_client::upload",
+    ],
+  ],
+  ["never", ["bun_runtime::cli::arguments::parse_build_command_options"]],
+] as const)
+  for (const name of names) assert.equal(conditionOf(name), condition, name);
 
 const output = process.argv[2]!;
 mkdirSync(output, { recursive: true });

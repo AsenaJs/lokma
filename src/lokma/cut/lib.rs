@@ -15,6 +15,7 @@ mod code_text;
 mod compact;
 mod elf;
 mod error;
+mod features;
 mod keep;
 mod rules;
 mod shadow;
@@ -23,6 +24,7 @@ mod words;
 
 pub use compact::{Order, compact, cut};
 pub use error::Error;
+pub use features::mark_features;
 pub use keep::{modules_in_doubt, words_to_keep};
 pub use rules::{Backwards, Kept, Missing, Rules};
 pub use shadow::shadow;
