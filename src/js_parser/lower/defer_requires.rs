@@ -8,8 +8,8 @@
 //! exports.c = { d: require("d") };         exports.c = $Bun_lazy({ d: $Bun_defer(require, "d") }, "d");
 //! ```
 //!
-//! Both functions are in src/runtime/defer_require.js. `$Bun_defer` decides at run time whether the module is loaded right
-//! away after all. A variable that is read while the module loads stays as it is.
+//! Nothing sets the option at present: the two functions have no counterpart on quickjs-ng. `$Bun_defer` is to decide at run
+//! time whether the module is loaded right away after all. A variable that is read while the module loads stays as it is.
 //!
 //! Whether it matters when a module is loaded can't be told from the module that requires it, so this is only for the
 //! packages of [`is_in_known_package`].
