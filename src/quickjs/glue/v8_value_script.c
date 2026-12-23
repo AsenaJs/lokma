@@ -54,7 +54,9 @@ V8_EXPORT void _ZN2v88TryCatchD1Ev(V8TryCatch *this)
     if (this->holds_earlier) {
         if (!JS_HasException(isolate->env->ctx))
             JS_Throw(v8_realm(isolate), lk_dup(v8_value(this->exception)));
-        v8_cell_release(isolate, v8_cell_of(this->exception));
+        V8Cell *earlier = v8_cell_of(this->exception);
+        if (earlier)
+            v8_cell_release(isolate, earlier);
     }
     v8_try_forget(this);
 }
@@ -187,7 +189,7 @@ static JSValue v8_error_text(JSContext *ctx, JSValueConst error)
 {
     JSValue name = v8_data_string(ctx, error, JS_ATOM_name);
     JSValue message = v8_data_string(ctx, error, JS_ATOM_message);
-    bool has_both = JS_VALUE_GET_STRING(name)->len && JS_VALUE_GET_STRING(message)->len;
+    bool has_both = string_rope_get_len(name) && string_rope_get_len(message);
     JSValue head = JS_ConcatString3(ctx, "Uncaught ", name, has_both ? ": " : "");
     if (JS_IsException(head)) {
         JS_FreeValue(ctx, message);

@@ -148,6 +148,13 @@ function wide(addon, printLine) {
   for (const name of ["catcherWhileThrown", "thrownInACatcher", "storeWhileThrown"]) {
     line(name, () => { try { addon[name](); } catch (error) { return [error.message, addon.recorded()]; } return ["nothing thrown", addon.recorded()]; });
   }
+  for (const value of [undefined, null, 0, 1.5, "text"]) {
+    line(`catcher while ${value} is thrown`, () => { try { addon.catcherWhileThrown(value); } catch (error) { return [error, addon.recorded()]; } });
+  }
+  line("message of joined strings", () => {
+    const joined = "m".repeat(9000) + "n".repeat(9000);
+    return ["Named", ""].map(name => addon.messageOf(thrower(Object.assign(new Error(), { name, message: joined }))).length);
+  });
   line("too large a buffer", () => { const [made, caught, released, error] = addon.tooLargeBuffer(); return [made, caught, released, error && error.code]; });
   for (const value of ["\u00e9", "a\u00e9", "a\ud83d\ude00", "\u00e9\u00e9", "\ud800b"]) {
     for (let room = 0; room < 6; room += 1) line(`utf8 of ${show(value)} into ${room}`, () => addon.decode(value, 1, room));

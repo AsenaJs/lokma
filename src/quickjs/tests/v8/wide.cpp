@@ -530,7 +530,10 @@ void ThrownInACatcher(const FunctionCallbackInfo<Value>& info) {
 
 void CatcherWhileThrown(const FunctionCallbackInfo<Value>& info) {
   ARGUMENTS;
-  isolate->ThrowError("pending");
+  if (info.Length())
+    isolate->ThrowException(info[0]);
+  else
+    isolate->ThrowError("pending");
   TryCatch tried(isolate);
   record = tried.HasCaught() ? "caught" : "not caught";
   record += tried.Exception().IsEmpty() ? ", no exception" : ", an exception";
