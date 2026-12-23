@@ -820,7 +820,7 @@ fn handle_uncaught_exception_in_realm(
         if let Err(error) = result {
             let error = error.into_js_error(cx.global());
             let global = cx.global();
-            if global.has_pending_termination_exception() {
+            if matches!(error, JsError::Terminated) || global.has_pending_termination_exception() {
                 return Ok(true);
             }
             Bun__logUnhandledException(global.take_exception(error));

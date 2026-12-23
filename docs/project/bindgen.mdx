@@ -858,9 +858,10 @@ writable, configurable and not enumerable, like the built-in ones, whatever the 
 names itself with `$overriddenName`. `"@@inspectCustom"` is `Symbol.for("nodejs.util.inspect.custom")`.
 
 A native function throws `ERR_INVALID_THIS` when `this` is not an instance. With `invalidThis: "undefined"` it returns
-`undefined` instead, as some of Node's methods do. `"throwAsNode"` throws with Node's message. With `"accept"` nothing is
+`undefined` instead, as some of Node's methods do. `"throwAsNode"` throws with Node's message,
+`"throwAsMember"` "Can only call X.y on instances of X" and `"throwAsReceiver"` "y called on incompatible receiver". With `"accept"` nothing is
 checked, and Rust gets `this: JsLocal<'a>` in the place of the receiver. An accessor throws the engine's `TypeError`. With
-`invalidThis: "throwAsFunction"` it throws what a function of the class does. `"throwAsNode"`, `"undefined"` and `"accept"` do
+`invalidThis: "throwAsFunction"` it throws what a function of the class does. `"throwAsNode"`, `"throwAsMember"`, `"undefined"` and `"accept"` do
 what they do for a function. `"undefined"` and `"accept"` are for a getter without a setter. A getter with `"accept"` has no `passThis` and
 no `cache`, and its class is not `webIDL`.
 

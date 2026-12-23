@@ -4,6 +4,14 @@ import { CryptoKey } from "../../../jsc/webcore/SubtleCrypto.bind.ts";
 const js = { capability: "js", throws: true } as const;
 const method = { enumerable: false, invalidThis: "throwAsNode", ...js } as const;
 const accessor = { invalidThis: "accept", capability: "heap", throws: true } as const;
+const toCryptoKey = (rustName: string) =>
+  ({
+    args: { algorithm: b.any, extractable: b.any, keyUsages: b.any },
+    returns: b.object,
+    rustName,
+    ...method,
+    invalidThis: "throwAsMember",
+  }) as const;
 const subclass = { configurable: true, inheritsToStringTag: true } as const;
 const construct = { args: { handle: b.any }, rustName: "constructor_with_handle", ...js } as const;
 const typedConstruct = { args: { type: b.any, handle: b.any }, rustName: "constructor", ...js } as const;
@@ -55,7 +63,6 @@ export const KeyObject = b.class({
       invalidThis: "accept",
     },
     type: { getter: KeyObjectType, invalidThis: "throwAsNode" },
-    toCryptoKey: { args: { algorithm: b.any, extractable: b.any, keyUsages: b.any }, returns: b.object, ...method },
   },
   calledFromCpp: { equals: { args: { other: b.any }, returns: b.bool } },
 });
@@ -67,6 +74,7 @@ export const SecretKeyObject = b.class({
   proto: {
     export: { ...exportMethod("export_secret"), invalidThis: "accept" },
     symmetricKeySize: { getter: b.u32, ...accessor },
+    toCryptoKey: toCryptoKey("secret_to_crypto_key"),
   },
 });
 
@@ -85,12 +93,12 @@ export const PublicKeyObject = b.class({
   extends: AsymmetricKeyObject,
   ...subclass,
   construct: typedConstruct,
-  proto: { export: exportMethod("export_public") },
+  proto: { export: exportMethod("export_public"), toCryptoKey: toCryptoKey("public_to_crypto_key") },
 });
 
 export const PrivateKeyObject = b.class({
   extends: AsymmetricKeyObject,
   ...subclass,
   construct: typedConstruct,
-  proto: { export: exportMethod("export_private") },
+  proto: { export: exportMethod("export_private"), toCryptoKey: toCryptoKey("private_to_crypto_key") },
 });

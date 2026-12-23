@@ -833,6 +833,11 @@ JSValue lk_module_mock_redirect(JSContext *realm, JSValue key, JSValueConst impo
     return key;
 }
 
+JSValue lk_module_mock_package_import(JSContext *realm, JSValue key, JSValueConst importer, bool is_esm)
+{
+    return key;
+}
+
 void lk_module_mock_evict_loaded(JSContext *realm)
 {
 }
