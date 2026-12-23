@@ -374,6 +374,7 @@ struct JSRuntime {
     int atom_count_resize; /* resize hash table at this count */
     uint32_t *atom_hash;
     JSAtomStruct **atom_array;
+    struct T2Known *t2_lookups;
     int atom_free_index; /* 0 = none */
 
     JSClassID js_class_id_alloc; /* counter for user defined classes */
@@ -493,7 +494,7 @@ struct JSRuntime {
     int shape_hash_count; /* number of hashed shapes */
     JSShape **shape_hash;
     struct list_head t2_codes;
-    struct T2Way *t2_lookups;
+    uint32_t t2_misses;
     bool t2_uses_prototypes;
     JSShape *kept_shapes[JS_KEPT_SHAPES];
     uint32_t kept_shape_index;
@@ -1256,6 +1257,17 @@ typedef struct JSShapeProperty {
 // JSShapeProperty.hash_next is the index of a property plus one
 #define JS_PROP_COUNT_MAX ((1 << 26) - 1)
 
+/// What an empty shape knows about the objects that were born with it, see js_judge_births(): how many births are left until it is asked
+/// again, how often it was asked, and how many objects have outgrown the room before each of js_rooms.
+#define JS_ROOMS 5
+#define JS_BIRTHS 64
+#define JS_BIRTHS_NONE (JSBirths){ .left = JS_BIRTHS }
+typedef struct JSBirths {
+    uint8_t left;
+    uint8_t rounds;
+    uint8_t outgrown[JS_ROOMS];
+} JSBirths;
+
 struct JSShape {
     /* hash table of size hash_mask + 1 before the start of the
        structure (see prop_hash_end()). */
@@ -1269,13 +1281,19 @@ struct JSShape {
     uint32_t prop_hash_mask;
     int prop_size; /* allocated properties */
     int prop_count; /* include deleted properties */
-    int deleted_prop_count : 31;
+    int deleted_prop_count : 27;
+    /// The number of properties that the objects of this shape were born with room for, 0 if nobody asked for more than usual.
+    uint32_t room : 4;
     /// Objects that answer for names which they have no property for, as a proxy does, share no shape with others.
     uint32_t answers_names : 1;
     JSShape *shape_hash_next; /* in JSRuntime.shape_hash[h] list */
     JSObject *proto;
     JSShape *next_shape;
-    JSShape *prev_shape;
+    /// An empty shape has no way back, its births are counted there.
+    union {
+        JSShape *prev_shape;
+        JSBirths births;
+    };
     uint32_t hash_table[]; /* prop_hash_mask + 1 elements, then prop[prop_size] */
 };
 
@@ -6431,17 +6449,16 @@ static void js_shape_hash_unlink(JSRuntime *rt, JSShape *sh)
 }
 
 /// `next_shape` is the shape that the last added property led to, `prev_shape` the way back. Neither holds a reference:
-/// a shape that is freed, moved or changed leaves both links.
+/// a shape that is freed, moved or changed leaves both links. An empty shape has no way back and counts its births there.
 static void js_shape_leave_links(JSShape *sh)
 {
     if (sh->next_shape) {
         sh->next_shape->prev_shape = NULL;
         sh->next_shape = NULL;
     }
-    if (sh->prev_shape) {
+    if (sh->prop_count != 0 && sh->prev_shape)
         sh->prev_shape->next_shape = NULL;
-        sh->prev_shape = NULL;
-    }
+    sh->prev_shape = NULL;
 }
 
 static void js_shape_link(JSShape *sh, JSShape *next)
@@ -6515,6 +6532,7 @@ static inline JSShape *js_new_shape_nohash(JSContext *ctx, JSObject *proto,
     sh->prop_size = prop_size;
     sh->prop_count = 0;
     sh->deleted_prop_count = 0;
+    sh->room = 0;
     sh->answers_names = 0;
     sh->is_hashed = false;
     sh->prop_hash_seed = rt->prop_hash_seed;
@@ -6944,6 +6962,8 @@ static JSShape *find_hashed_shape_prop(JSRuntime *rt, JSShape *sh,
         if (sh1->hash == h &&
             sh1->proto == sh->proto &&
             sh1->answers_names == sh->answers_names &&
+            sh1->room == sh->room &&
+            sh1->prop_size >= sh->prop_size &&
             sh1->prop_count == ((n = sh->prop_count) + 1)) {
             for(i = 0; i < n; i++) {
                 if (unlikely(get_shape_prop(sh1)[i].atom != get_shape_prop(sh)[i].atom) ||
@@ -7143,6 +7163,61 @@ fail:
     return JS_EXCEPTION;
 }
 
+/// The steps by which the room for the properties of an object grows from JS_PROP_INITIAL_SIZE on.
+static const uint8_t js_rooms[JS_ROOMS] = { 3, 4, 6, 9, 13 };
+
+/// The empty shape for objects that are born like those of `sh`, but with other room, held for the caller. It stands in front of `sh` from
+/// now on. Without memory all stays as it is. Keeping one shape can free another that nobody holds, `sh` too.
+static JSShape *js_shape_with_room(JSContext *ctx, JSShape *sh, int room)
+{
+    JSRuntime *rt = ctx->rt;
+    JSShape *other = rt->shape_hash[get_shape_hash(sh->hash, rt->shape_hash_bits)];
+    int size = max_int(room, JS_PROP_INITIAL_SIZE);
+
+    while (other && !(other->hash == sh->hash && other->proto == sh->proto && other->answers_names == sh->answers_names &&
+                      other->prop_count == 0 && other->room == room))
+        other = other->shape_hash_next;
+    if (other) {
+        js_shape_hash_unlink(rt, other);
+        js_shape_hash_link(rt, other);
+        other->births = JS_BIRTHS_NONE;
+        return js_dup_shape(other);
+    }
+    js_dup_shape(sh);
+    other = js_new_shape2(ctx, sh->proto, size <= 4 ? 4 : size <= 8 ? 8 : 16, size);
+    if (!other) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return sh;
+    }
+    other->answers_names = sh->answers_names;
+    other->room = room;
+    other->births = JS_BIRTHS_NONE;
+    js_keep_shape(rt, other);
+    js_free_shape(rt, sh);
+    return other;
+}
+
+/// Asked at each 64th birth: with how much room are the next objects of a class born? With what three of four of the last ones have made
+/// for themselves, step by step, so a few odd objects change nothing. After 64 times with the same room it has to be earned anew: the
+/// next 64 objects are born without. Objects whose prototype has none itself, as `Object.prototype` of every realm, have nothing in
+/// common and get none.
+static no_inline JSShape *js_judge_births(JSContext *ctx, JSShape *sh)
+{
+    enum { ROUNDS = 64, ENOUGH = JS_BIRTHS * 3 / 4 };
+    int room = sh->room, rounds = sh->births.rounds + 1;
+
+    for (int i = 0; i < JS_ROOMS; i++)
+        if (sh->births.outgrown[i] >= ENOUGH)
+            room = js_rooms[i];
+    if (room == sh->room && rounds == ROUNDS)
+        room = rounds = 0;
+    sh->births = JS_BIRTHS_NONE;
+    sh->births.rounds = rounds;
+    if (room == sh->room || !ctx->rt->keeps_shapes || !sh->proto || !sh->proto->shape->proto)
+        return js_dup_shape(sh);
+    return js_shape_with_room(ctx, sh, room);
+}
+
 /* WARNING: proto must be an object or JS_NULL */
 JSValue JS_NewObjectProtoClass(JSContext *ctx, JSValueConst proto_val,
                                JSClassID class_id)
@@ -7155,12 +7230,16 @@ JSValue JS_NewObjectProtoClass(JSContext *ctx, JSValueConst proto_val,
     proto = object_or_null(proto_val);
     sh = find_hashed_shape_proto(ctx->rt, proto, answers_names);
     if (likely(sh)) {
-        sh = js_dup_shape(sh);
+        if (unlikely(--sh->births.left == 0))
+            sh = js_judge_births(ctx, sh);
+        else
+            js_dup_shape(sh);
     } else {
         sh = js_new_shape(ctx, proto);
         if (!sh)
             return JS_EXCEPTION;
         sh->answers_names = answers_names;
+        sh->births = JS_BIRTHS_NONE;
         if (js_shape_comes_again(ctx->rt, sh->hash))
             js_keep_shape(ctx->rt, sh);
     }
@@ -7411,6 +7490,16 @@ static int js_method_set_properties(JSContext *ctx, JSValue func_obj,
 }
 
 static uint8_t t2_answer_of(JSCFunction *func, int magic);
+
+/// Puts another function of the same kind into an object that the engine made. Only this and JS_NewCFunction4() write a function there, so
+/// that the number behind it stays true: machine code answers some calls by that number alone.
+static void js_replace_c_function(JSValueConst object, JSCFunction *func)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(object);
+
+    p->u.cfunc.c_function.generic = func;
+    p->u.cfunc.t2_answer = t2_answer_of(func, p->u.cfunc.magic);
+}
 
 // Note: at least |length| arguments will be readable in |argv|
 static JSValue JS_NewCFunction4(JSContext *ctx, JSCFunction *func,
@@ -7867,6 +7956,7 @@ static void js_c_function_mark(JSRuntime *rt, JSValueConst val,
 {
     JSObject *p = JS_VALUE_GET_OBJ(val);
 
+    assert(p->u.cfunc.t2_answer == t2_answer_of(p->u.cfunc.c_function.generic, p->u.cfunc.magic));
     if (p->u.cfunc.realm)
         mark_func(rt, &p->u.cfunc.realm->header);
 }
@@ -8386,14 +8476,31 @@ static void gc_scan(JSRuntime *rt)
     }
 }
 
+/// Puts all of `from` behind the last one of `to`.
+static void list_move_all(struct list_head *from, struct list_head *to)
+{
+    if (list_empty(from))
+        return;
+    from->next->prev = to->prev;
+    to->prev->next = from->next;
+    from->prev->next = to;
+    to->prev = from->prev;
+    init_list_head(from);
+}
+
+/// A finalizer can start a collection while objects that are dead already wait for their turn. They wait on: whoever empties their list
+/// lets go of what they hold.
 static void gc_free_cycles(JSRuntime *rt)
 {
-    struct list_head *el, *el1;
+    struct list_head *el, *el1, waiting;
     JSGCObjectHeader *p;
+    JSGCPhaseEnum phase = rt->gc_phase;
 #ifdef ENABLE_DUMPS // JS_DUMP_GC_FREE
     bool header_done = false;
 #endif
 
+    init_list_head(&waiting);
+    list_move_all(&rt->gc_zero_ref_count_list, &waiting);
     rt->gc_phase = JS_GC_PHASE_REMOVE_CYCLES;
 
     for(;;) {
@@ -8425,7 +8532,7 @@ static void gc_free_cycles(JSRuntime *rt)
             break;
         }
     }
-    rt->gc_phase = JS_GC_PHASE_NONE;
+    rt->gc_phase = phase;
 
     list_for_each_safe(el, el1, &rt->gc_zero_ref_count_list) {
         p = list_entry(el, JSGCObjectHeader, link);
@@ -8435,18 +8542,7 @@ static void gc_free_cycles(JSRuntime *rt)
     }
 
     init_list_head(&rt->gc_zero_ref_count_list);
-}
-
-/// Puts all of `from` behind the last one of `to`.
-static void list_move_all(struct list_head *from, struct list_head *to)
-{
-    if (list_empty(from))
-        return;
-    from->next->prev = to->prev;
-    to->prev->next = from->next;
-    from->prev->next = to;
-    to->prev = from->prev;
-    init_list_head(from);
+    list_move_all(&waiting, &rt->gc_zero_ref_count_list);
 }
 
 static void js_plan_young(JSRuntime *rt)
@@ -8532,7 +8628,8 @@ static no_inline void js_collect_young(JSRuntime *rt)
     rt->collects_young = false;
     if (!list_empty(&rt->left_by_young)) {
         list_move_all(&rt->left_by_young, &rt->gc_zero_ref_count_list);
-        free_zero_refcount(rt);
+        if (rt->gc_phase == JS_GC_PHASE_NONE)
+            free_zero_refcount(rt);
     }
     js_flush_block_caches(rt);
     js_plan_young(rt);
@@ -11693,6 +11790,23 @@ JSValue JS_GetPropertyStr(JSContext *ctx, JSValueConst this_obj,
     return ret;
 }
 
+/// An object has outgrown the room for its properties and holds its new shape already. Counts the steps that it took, for
+/// js_judge_births(). Only what is born with the same room as the next one counts.
+static no_inline void js_count_growth(JSRuntime *rt, const JSObject *p, int old_size)
+{
+    const JSShape *sh = p->shape;
+    JSShape *first;
+
+    if (!sh->proto || !sh->proto->shape->proto || old_size >= js_rooms[JS_ROOMS - 1])
+        return;
+    first = find_hashed_shape_proto(rt, sh->proto, sh->answers_names);
+    if (!first || first->room != sh->room)
+        return;
+    for (int i = 0; i < JS_ROOMS; i++)
+        if (old_size < js_rooms[i] && js_rooms[i] <= sh->prop_size && first->births.outgrown[i] < UINT8_MAX)
+            first->births.outgrown[i]++;
+}
+
 /* Note: the property value is not initialized. Return NULL if memory
    error. */
 static JSProperty *add_property(JSContext *ctx,
@@ -11733,6 +11847,8 @@ static JSProperty *add_property(JSContext *ctx,
                 p->prop = new_prop;
             }
             p->shape = js_dup_shape(new_sh);
+            if (new_sh->prop_size > sh->prop_size)
+                js_count_growth(rt, p, sh->prop_size);
             js_free_shape(rt, sh);
             return &p->prop[new_sh->prop_count - 1];
         } else {
@@ -11999,8 +12115,8 @@ static int set_array_length(JSContext *ctx, JSObject *p, JSValue val,
                     }
                 }
 
-                for(i = 0, pr = get_shape_prop(sh); i < sh->prop_count;
-                    i++, pr++) {
+                for (i = sh->prop_count - 1; i >= 0; i--) {
+                    pr = &get_shape_prop(sh)[i];
                     if (pr->atom != JS_ATOM_NULL &&
                         JS_AtomIsArrayIndex(ctx, &idx, pr->atom)) {
                         if (idx >= cur_len) {
@@ -12008,7 +12124,7 @@ static int set_array_length(JSContext *ctx, JSObject *p, JSValue val,
                             delete_property(ctx, p, pr->atom);
                             /* WARNING: the shape may have been modified */
                             sh = p->shape;
-                            pr = &get_shape_prop(sh)[i];
+                            i = min_int(i, sh->prop_count);
                         }
                     }
                 }
@@ -12696,6 +12812,8 @@ static int JS_CreateProperty(JSContext *ctx, JSObject *p,
                 plen = &p->prop[0];
                 JS_ToUint32(ctx, &len, plen->u.value);
                 if ((idx + 1) > len) {
+                    if (unlikely(!p->extensible))
+                        goto not_extensible;
                     pslen = get_shape_prop(p->shape);
                     if (unlikely(!(pslen->flags & JS_PROP_WRITABLE)))
                         return JS_ThrowTypeErrorReadOnly(ctx, flags, JS_ATOM_length);
@@ -16850,6 +16968,56 @@ static JSValue JS_StringToBigInt(JSContext *ctx, JSValue val)
     return val;
 }
 
+/// For a text that could not be read. An integer that is larger in magnitude than every `BigInt` that can exist orders and
+/// compares like the infinity of its sign. Returns that infinity, NaN for a text that is no integer, and `JS_UNINITIALIZED`
+/// for one that a `BigInt` might hold.
+static JSValue js_text_beyond_bigint(JSContext *ctx, JSValueConst val)
+{
+    size_t len, digits = 0;
+    int radix = 10, sign = 1, millionths_of_bits = 3321928;
+    const char *str = JS_ToCStringLen(ctx, &len, val);
+    if (!str)
+        return JS_UNINITIALIZED;
+    const char *p = str + skip_spaces(str);
+    if (*p == '+' || *p == '-') {
+        sign = *p++ == '-' ? -1 : 1;
+    } else if (p[0] == '0' && (p[1] | 32) == 'x') {
+        radix = 16, millionths_of_bits = 4000000, p += 2;
+    } else if (p[0] == '0' && (p[1] | 32) == 'o') {
+        radix = 8, millionths_of_bits = 3000000, p += 2;
+    } else if (p[0] == '0' && (p[1] | 32) == 'b') {
+        radix = 2, millionths_of_bits = 1000000, p += 2;
+    }
+    while (*p == '0')
+        p++;
+    for (; js_to_digit((uint8_t)*p) < radix; p++)
+        digits++;
+    p += skip_spaces(p);
+    bool is_integer = (size_t)(p - str) == len;
+    JS_FreeCString(ctx, str);
+    if (!is_integer)
+        return JS_NAN;
+    if (digits && (uint64_t)(digits - 1) * millionths_of_bits / 1000000 >= (uint64_t)JS_BIGINT_MAX_SIZE * JS_LIMB_BITS)
+        return js_float64(sign * INFINITY);
+    return JS_UNINITIALIZED;
+}
+
+/// `JS_StringToBigInt` for a comparison, which needs no `BigInt` of a text to say that it is beyond the other side.
+static JSValue js_string_to_compared_bigint(JSContext *ctx, JSValue val)
+{
+    JSValue text = js_dup(val);
+    JSValue result = JS_StringToBigInt(ctx, val);
+    if (JS_IsException(result)) {
+        JSValue beyond = js_text_beyond_bigint(ctx, text);
+        if (!JS_IsUninitialized(beyond)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            result = beyond;
+        }
+    }
+    JS_FreeValue(ctx, text);
+    return result;
+}
+
 static JSValue JS_StringToBigIntErr(JSContext *ctx, JSValue val)
 {
     val = JS_StringToBigInt(ctx, val);
@@ -17806,15 +17974,13 @@ static no_inline int js_relational_slow(JSContext *ctx, JSValue *sp,
              ((tag2 == JS_TAG_BIG_INT || tag2 == JS_TAG_SHORT_BIG_INT) &&
               tag_is_string(tag1)))) {
             if (tag_is_string(tag1)) {
-                op1 = JS_StringToBigInt(ctx, op1);
-                if (JS_VALUE_GET_TAG(op1) != JS_TAG_BIG_INT &&
-                    JS_VALUE_GET_TAG(op1) != JS_TAG_SHORT_BIG_INT)
+                op1 = js_string_to_compared_bigint(ctx, op1);
+                if (JS_IsException(op1) || JS_VALUE_IS_NAN(op1))
                     goto invalid_bigint_string;
             }
             if (tag_is_string(tag2)) {
-                op2 = JS_StringToBigInt(ctx, op2);
-                if (JS_VALUE_GET_TAG(op2) != JS_TAG_BIG_INT &&
-                    JS_VALUE_GET_TAG(op2) != JS_TAG_SHORT_BIG_INT) {
+                op2 = js_string_to_compared_bigint(ctx, op2);
+                if (JS_IsException(op2) || JS_VALUE_IS_NAN(op2)) {
                 invalid_bigint_string:
                     JS_FreeValue(ctx, op1);
                     JS_FreeValue(ctx, op2);
@@ -17940,15 +18106,13 @@ static no_inline __exception int js_eq_slow(JSContext *ctx, JSValue *sp,
         if (tag1 == JS_TAG_BIG_INT || tag1 == JS_TAG_SHORT_BIG_INT ||
             tag2 == JS_TAG_BIG_INT || tag2 == JS_TAG_SHORT_BIG_INT) {
             if (tag_is_string(tag1)) {
-                op1 = JS_StringToBigInt(ctx, op1);
-                if (JS_VALUE_GET_TAG(op1) != JS_TAG_BIG_INT &&
-                    JS_VALUE_GET_TAG(op1) != JS_TAG_SHORT_BIG_INT)
+                op1 = js_string_to_compared_bigint(ctx, op1);
+                if (JS_IsException(op1) || JS_VALUE_IS_NAN(op1))
                     goto invalid_bigint_string;
             }
             if (tag_is_string(tag2)) {
-                op2 = JS_StringToBigInt(ctx, op2);
-                if (JS_VALUE_GET_TAG(op2) != JS_TAG_BIG_INT &&
-                    JS_VALUE_GET_TAG(op2) != JS_TAG_SHORT_BIG_INT ) {
+                op2 = js_string_to_compared_bigint(ctx, op2);
+                if (JS_IsException(op2) || JS_VALUE_IS_NAN(op2)) {
                 invalid_bigint_string:
                     JS_FreeValue(ctx, op1);
                     JS_FreeValue(ctx, op2);
@@ -19355,6 +19519,37 @@ exception:
     return -1;
 }
 
+/// Whether an object or one of its prototypes has a property, or answers for names that it has no property for.
+static bool js_chain_knows(JSObject *p, JSAtom atom)
+{
+    for (; p; p = p->shape->proto)
+        if (p->is_exotic || find_own_property1(p, atom))
+            return true;
+    return false;
+}
+
+/// `t[atom] = value` for an extensible object that is neither exotic nor a prototype, as long as no setter, no read-only property and
+/// no exotic object has a say in it. Then a script cannot tell it from the general way. Returns 1 without a change if one has.
+static int js_assign_plain(JSContext *ctx, JSObject *t, JSAtom atom, JSValueConst value)
+{
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, t, atom);
+
+    if (prs) {
+        if ((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) != JS_PROP_WRITABLE)
+            return 1;
+        set_value(ctx, &pr->u.value, js_dup(value));
+        return 0;
+    }
+    if (js_chain_knows(t->shape->proto, atom))
+        return 1;
+    pr = add_property(ctx, t, atom, JS_PROP_C_W_E);
+    if (unlikely(!pr))
+        return -1;
+    pr->u.value = js_dup(value);
+    return 0;
+}
+
 static __exception int JS_CopyDataProperties(JSContext *ctx,
                                              JSValue target,
                                              JSValue source,
@@ -19386,7 +19581,7 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
 
     p = JS_VALUE_GET_OBJ(source);
 
-    if (likely(!p->is_exotic && !pexcl && !setprop &&
+    if (likely(!p->is_exotic && !pexcl &&
                p->class_id == JS_CLASS_OBJECT &&
                JS_VALUE_GET_TAG(target) == JS_TAG_OBJECT)) {
         JSObject *t = JS_VALUE_GET_OBJ(target);
@@ -19424,6 +19619,9 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
                     exact_cwe = false;
             }
             if (likely(plain_order)) {
+                for (i = 0; setprop && exact_cwe && i < count; i++)
+                    if (js_chain_knows(sh->proto, prs[i].atom))
+                        goto general;
                 if (exact_cwe) {
                     if (t->shape->prop_size < sh->prop_size) {
                         JSProperty *new_prop = js_resize_props(ctx, t, t->shape->prop_size, sh->prop_size);
@@ -19441,8 +19639,12 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
                 for (i = 0; i < count; i++) {
                     JSAtom atom = prs[i].atom;
                     if (atom != JS_ATOM_NULL && (prs[i].flags & JS_PROP_ENUMERABLE)) {
-                        if (JS_DefinePropertyValue(ctx, target, atom, js_dup(p->prop[i].u.value), JS_PROP_C_W_E) < 0)
+                        ret = setprop ? js_assign_plain(ctx, t, atom, p->prop[i].u.value)
+                                      : JS_DefinePropertyValue(ctx, target, atom, js_dup(p->prop[i].u.value), JS_PROP_C_W_E);
+                        if (ret < 0)
                             return -1;
+                        if (setprop && ret)
+                            goto general;
                     }
                 }
                 return 0;
@@ -19450,6 +19652,7 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
         }
     }
 
+general:
     gpn_flags = JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK;
     if (JS_GetOwnPropertyNamesInternal(ctx, &tab_atom, &tab_atom_count, p,
                                        gpn_flags))

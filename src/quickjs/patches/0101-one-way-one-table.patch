@@ -1,0 +1,19 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -374,6 +374,7 @@
+     int atom_count_resize; /* resize hash table at this count */
+     uint32_t *atom_hash;
+     JSAtomStruct **atom_array;
++    struct T2Known *t2_lookups;
+     int atom_free_index; /* 0 = none */
+ 
+     JSClassID js_class_id_alloc; /* counter for user defined classes */
+@@ -488,7 +489,7 @@
+     int shape_hash_count; /* number of hashed shapes */
+     JSShape **shape_hash;
+     struct list_head t2_codes;
+-    struct T2Way *t2_lookups;
++    uint32_t t2_misses;
+     bool t2_uses_prototypes;
+     JSShape *kept_shapes[JS_KEPT_SHAPES];
+     uint32_t kept_shape_index;

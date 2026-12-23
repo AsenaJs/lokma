@@ -153,6 +153,8 @@ pub struct Rules {
     /// By section, the name of a function that a program can name.
     names: Vec<(u32, Box<[u8]>)>,
     pub(crate) stubs: Stubs,
+    /// The name of a removable feature, and the functions that do its work.
+    features: Vec<(Box<[u8]>, Vec<u32>)>,
     has_bytecode: bool,
     pub(crate) builtins: Vec<Builtin>,
 }
@@ -231,6 +233,15 @@ impl Rules {
             true => name.to_vec(),
             false => with_node,
         }
+    }
+
+    /// The names of the features of which no function stays.
+    pub(crate) fn gone_features<'k>(&'k self, kept: &'k Kept) -> impl Iterator<Item = &'k [u8]> {
+        let is_gone = |nodes: &[u32]| nodes.iter().all(|&node| !kept.has_node(node as usize));
+        let features = self.features.iter();
+        features
+            .filter(move |(_, nodes)| is_gone(nodes))
+            .map(|(name, _)| &name[..])
     }
 
     /// The sections come first, then the further nodes.
@@ -393,6 +404,9 @@ impl Rules {
             nothing: stub()?,
             data: stub()?,
         };
+        let features = (0..reader.stream.length()?)
+            .map(|_| Ok((reader.text()?, reader.list(0, section_count)?)))
+            .collect::<Result<Vec<_>, Error>>()?;
         let has_bytecode = reader.stream.take(1)?[0] != 0;
         let mut builtins = Vec::new();
         for _ in 0..reader.stream.length()? {
@@ -425,6 +439,7 @@ impl Rules {
             conditions,
             names,
             stubs,
+            features,
             has_bytecode,
             builtins,
         })
@@ -450,6 +465,7 @@ impl Rules {
                 .map(|&(node, name)| (node, name.as_bytes().into()))
                 .collect(),
             stubs,
+            features: Vec::new(),
             has_bytecode: false,
             builtins: Vec::new(),
         }
@@ -782,6 +798,7 @@ pub(crate) mod tests {
         out.number(9).list(0, &[]);
         out.number(1).number(1).text("fetch");
         out.number(4).number(5).number(6).number(7);
+        out.number(1).text("FileResolution").list(0, &[2]);
         out.0.push(1);
         out.number(1);
         out.0.push(1);
@@ -871,6 +888,18 @@ pub(crate) mod tests {
         };
         assert!(is_partial(&[b"i:fs", b"x:read"]));
         assert!(!is_partial(&[b"i:fs", b"x:node:fs:*"]));
+    }
+
+    #[test]
+    fn a_feature_is_gone_where_no_function_of_it_stays() {
+        let (tables, bytes) = rules();
+        let rules = Rules::decode(&bytes, 8).unwrap();
+        let gone = |words: &[&[u8]]| {
+            let kept = rules.keep(&tables, words.iter().copied());
+            rules.gone_features(&kept).count()
+        };
+        assert_eq!(gone(&[b"g:fetch"]), 1);
+        assert_eq!(gone(&[b"g:fetch", b"x:read"]), 0);
     }
 
     #[test]
