@@ -40,6 +40,8 @@ export interface Piece extends Uses {
   always: boolean;
   /** It stays when a piece stays that declares one of these. */
   prepares: string[];
+  /** Variables of the module that a static block or a static field of the class gives a value. */
+  sets?: string[];
   members?: Member[];
   /** What stands between two members, and behind the last one. */
   separator?: string;
@@ -88,6 +90,58 @@ function namesIn(name: ts.BindingName): string[] {
   return name.elements.flatMap(element => (ts.isOmittedExpression(element) ? [] : namesIn(element.name)));
 }
 
+const isStatic = (member: ts.PropertyDeclaration) =>
+  member.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.StaticKeyword) === true;
+
+/** Whether making the class does nothing but make values: what it extends, its computed names and its static parts. */
+function isPureClass(node: ts.ClassExpression, file: ts.SourceFile): boolean {
+  const extendsPure = (node.heritageClauses ?? []).every(clause =>
+    clause.types.every(type => isPure(type.expression, file)),
+  );
+  return (
+    extendsPure &&
+    node.members.every(
+      member =>
+        !ts.isClassStaticBlockDeclaration(member) &&
+        isPureName(member.name, file) &&
+        (!ts.isPropertyDeclaration(member) || !isStatic(member) || isPure(member.initializer, file)),
+    )
+  );
+}
+
+function isPureName(name: ts.PropertyName | undefined, file: ts.SourceFile): boolean {
+  return name === undefined || !ts.isComputedPropertyName(name) || isPure(name.expression, file);
+}
+
+/** The variables that something in the node gives a value: by an assignment, `++`, `--`, or as what a loop walks. */
+function assignedIn(node: ts.Node): string[] {
+  const names: string[] = [];
+  const target = (to: ts.Node): void => {
+    if (ts.isIdentifier(to)) names.push(to.text);
+    else if (ts.isParenthesizedExpression(to) || ts.isSpreadElement(to) || ts.isSpreadAssignment(to))
+      target(to.expression);
+    else if (ts.isBinaryExpression(to)) target(to.left);
+    else if (ts.isArrayLiteralExpression(to)) to.elements.forEach(target);
+    else if (ts.isObjectLiteralExpression(to)) to.properties.forEach(target);
+    else if (ts.isShorthandPropertyAssignment(to)) target(to.name);
+    else if (ts.isPropertyAssignment(to)) target(to.initializer);
+  };
+  const visit = (inner: ts.Node): void => {
+    if (ts.isBinaryExpression(inner)) {
+      const { kind } = inner.operatorToken;
+      if (kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment) target(inner.left);
+    } else if (ts.isPrefixUnaryExpression(inner) || ts.isPostfixUnaryExpression(inner)) {
+      if (inner.operator === ts.SyntaxKind.PlusPlusToken || inner.operator === ts.SyntaxKind.MinusMinusToken)
+        target(inner.operand);
+    } else if (ts.isForOfStatement(inner) || ts.isForInStatement(inner)) {
+      if (!ts.isVariableDeclarationList(inner.initializer)) target(inner.initializer);
+    }
+    ts.forEachChild(inner, visit);
+  };
+  visit(node);
+  return names;
+}
+
 /** Whether evaluating the expression does nothing but make a value. */
 function isPure(node: ts.Expression | undefined, file: ts.SourceFile): boolean {
   const pure = (inner: ts.Expression | undefined) => isPure(inner, file);
@@ -97,7 +151,6 @@ function isPure(node: ts.Expression | undefined, file: ts.SourceFile): boolean {
   if (
     ts.isFunctionExpression(node) ||
     ts.isArrowFunction(node) ||
-    ts.isClassExpression(node) ||
     ts.isIdentifier(node) ||
     ts.isLiteralExpression(node) ||
     node.kind === ts.SyntaxKind.TrueKeyword ||
@@ -106,6 +159,7 @@ function isPure(node: ts.Expression | undefined, file: ts.SourceFile): boolean {
     node.kind === ts.SyntaxKind.ThisKeyword
   )
     return true;
+  if (ts.isClassExpression(node)) return isPureClass(node, file);
   if (ts.isPropertyAccessExpression(node)) return pure(node.expression);
   if (ts.isElementAccessExpression(node)) return pure(node.expression) && pure(node.argumentExpression);
   if (ts.isPrefixUnaryExpression(node))
@@ -125,9 +179,10 @@ function isPure(node: ts.Expression | undefined, file: ts.SourceFile): boolean {
     return node.properties.every(
       property =>
         ts.isShorthandPropertyAssignment(property) ||
-        ts.isMethodDeclaration(property) ||
-        ts.isAccessor(property) ||
-        (ts.isPropertyAssignment(property) && pure(property.initializer)),
+        (isPureName(property.name, file) &&
+          (ts.isMethodDeclaration(property) ||
+            ts.isAccessor(property) ||
+            (ts.isPropertyAssignment(property) && pure(property.initializer)))),
     );
   if (ts.isTemplateExpression(node)) return node.templateSpans.every(span => pure(span.expression));
   if (ts.isCallExpression(node) || ts.isNewExpression(node))
@@ -225,7 +280,19 @@ class Splitter {
       const text = this.#text(member);
       return { ...this.#uses(text), text, name: (member.name as ts.Identifier).text };
     });
-    this.#add([head, ...kept].join("\n") + "\n", { declares: [name], members, separator: "\n", end: "}" });
+    const sets = statement.members
+      .filter(
+        member => ts.isClassStaticBlockDeclaration(member) || (ts.isPropertyDeclaration(member) && isStatic(member)),
+      )
+      .flatMap(assignedIn)
+      .filter(set => this.#own.has(set));
+    this.#add([head, ...kept].join("\n") + "\n", {
+      declares: [name],
+      sets: [...new Set(sets)],
+      members,
+      separator: "\n",
+      end: "}",
+    });
   }
 
   #addVariables(list: ts.VariableDeclarationList): void {
