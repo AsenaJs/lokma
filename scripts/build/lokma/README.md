@@ -46,7 +46,9 @@ release without a profile:
 | `hotCutoff` | Runtime | Sealed program | Requests a second, AsenaJS example |
 |---|---|---|---|
 | 900000 (in use) | 13.1 MB smaller | 4 MB smaller | 100 to 110 % |
-| 999000 | 8.1 MB smaller | 1.1 MB larger | 105 to 111 % |
+| 999000 | 8.1 MB smaller | 1.1 MB larger | 105 to 116 % |
+
+Measured on a commit without the JIT.
 
 ## The flags
 
