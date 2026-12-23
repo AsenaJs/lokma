@@ -179,6 +179,9 @@ static void creates_require(void)
     CHECK(holds("Module.createRequire('/app/y.js')('./b.cjs').b === 2"));
     CHECK(holds("Module.createRequire('/app/y.js').resolve('./b.cjs') === '/app/b.cjs'"));
     CHECK(holds("Module._cache === Module.createRequire('/app/y.js').cache && Module._extensions === require.extensions"));
+    js("Module._cache = 1");
+    lk_node_module_set_cache(ctx);
+    CHECK(holds("Module._cache === Module.createRequire('/app/y.js').cache"));
 }
 
 static void lets_a_program_resolve_names(void)
