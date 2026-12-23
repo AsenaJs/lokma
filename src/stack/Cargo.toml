@@ -6,6 +6,11 @@ edition.workspace = true
 [lib]
 path = "lib.rs"
 
+[[test]]
+name = "main_thread"
+path = "main_thread.rs"
+harness = false
+
 [lints]
 workspace = true
 
