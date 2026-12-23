@@ -4778,7 +4778,7 @@ impl VirtualMachine {
         global: &JSGlobalObject,
         specifier: &bun_core::String,
         source: &bun_core::String,
-        query_string: Option<&mut bun_core::String>,
+        mut query_string: Option<&mut bun_core::String>,
         mode: ResolveMode,
         // `None` is what the options say.
         global_cache: Option<bun_resolver::GlobalCache>,
@@ -4857,6 +4857,18 @@ impl VirtualMachine {
             return Ok(Ok(specifier.clone()));
         }
 
+        if bun_removable_features::is_removed(bun_removable_features::Feature::FileResolution)
+            && let Some(answer) = crate::embedded_modules::resolve(
+                global,
+                specifier_utf8.slice(),
+                source_utf8.slice(),
+                query_string.as_deref_mut(),
+                mode,
+                IS_A_FILE_PATH,
+            )
+        {
+            return Ok(answer);
+        }
         bun_removable_features::call_removable_or!(
             FileResolution,
             Throw,

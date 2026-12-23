@@ -54,7 +54,11 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
             Output::err_generic("{}", format_args!("{}", refusal.message()));
             Global::exit(1);
         }
-        Ok(Choice::AsWritten) => {}
+        Ok(Choice::AsWritten) => {
+            if options.trim.sealed && !args.flag(b"--compile-autoload-bunfig") {
+                options.compile_autoload_bunfig = false;
+            }
+        }
         Ok(Choice::Trims) => {
             trim_by_default(&mut options.trim);
             if !args.flag(b"--compile-autoload-bunfig") {
@@ -131,11 +135,13 @@ pub(crate) fn apply_api_defaults(
     let path = compile.executable_path.list.as_slice();
     let path = (!path.is_empty()).then_some(path);
     let target = &compile.compile_target;
-    if lokma_compile_defaults::choose(flags, || can_be_cut(target, path)) == Ok(Choice::Trims) {
+    let trims =
+        lokma_compile_defaults::choose(flags, || can_be_cut(target, path)) == Ok(Choice::Trims);
+    if trims {
         trim_by_default(&mut compile.trim);
-        if !says_bunfig {
-            compile.autoload_bunfig = false;
-        }
+    }
+    if !says_bunfig && (trims || compile.trim.sealed) {
+        compile.autoload_bunfig = false;
     }
 }
 
