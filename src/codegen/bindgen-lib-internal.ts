@@ -3465,8 +3465,8 @@ export interface FunctionField extends Omit<SignatureOptions, "rustPath" | "cppS
   passThis?: boolean;
   /** It returns its receiver: every arm of the Rust function hands back the wrapper that `passThis` passes. The thunk hands that on and holds it to nothing. */
   answersThis?: boolean;
-  /** When `this` is not an instance: `"throw"` (the default) throws `ERR_INVALID_THIS`, `"throwAsNode"` does with Node's message, `"undefined"` returns `undefined`. With `"accept"` Rust gets `this_value: JsLocal<'a>`, whatever it is, in place of `&self`. */
-  invalidThis?: "throw" | "throwAsNode" | "undefined" | "accept";
+  /** When `this` is not an instance: `"throw"` (the default) throws `ERR_INVALID_THIS`, `"throwAsNode"` does with Node's message, `"undefined"` returns `undefined`, `"throwAsMember"` says "Can only call X.y on instances of X" and `"throwAsReceiver"` says "y called on incompatible receiver". With `"accept"` Rust gets `this_value: JsLocal<'a>`, whatever it is, in place of `&self`. */
+  invalidThis?: "throw" | "throwAsNode" | "throwAsMember" | "throwAsReceiver" | "undefined" | "accept";
   /** Before that, this Rust function is asked for an instance to take the place of `this`: `fn(&JsHeap<'a>, JsLocal<'a>) -> Option<JsWrapper<'a, Self>>`. */
   standInForThis?: string;
   /** Defaults to the class's. */
@@ -3558,7 +3558,7 @@ export interface GetterField extends SignatureColumns, EntryColumns {
   /** For a static getter: JavaScript sees a data property, whose value is what the getter returns at each read. */
   looksLikeData?: boolean;
   /** When `this` is not an instance: `"throwAsFunction"` throws what a function of the class does, and the others are as a function's. Defaults to the engine's `TypeError`. */
-  invalidThis?: "throwAsFunction" | "throwAsNode" | "undefined" | "accept";
+  invalidThis?: "throwAsFunction" | "throwAsNode" | "throwAsMember" | "undefined" | "accept";
   /** Without a setter: assigning does nothing in strict mode either. With `"lenientSetter"`, `Reflect.set()` returns `true`, as for `[LegacyLenientSetter]`. */
   ignoresAssignment?: true | "lenientSetter";
 }
@@ -3765,7 +3765,7 @@ export class Method extends Signature {
   readonly receiver: Receiver;
   readonly passThis: boolean;
   readonly answersThis: boolean;
-  readonly invalidThis: "throw" | "throwAsNode" | "undefined" | "accept";
+  readonly invalidThis: "throw" | "throwAsNode" | "throwAsMember" | "throwAsReceiver" | "undefined" | "accept";
   readonly standInForThis: string | undefined;
   readonly enumerable: boolean | undefined;
   readonly configurable: boolean | undefined;
@@ -3951,7 +3951,7 @@ export class Getter {
     );
     this.invalidThis = options.invalidThis;
     assert(
-      [undefined, "throwAsFunction", "throwAsNode", "undefined", "accept"].includes(this.invalidThis),
+      [undefined, "throwAsFunction", "throwAsNode", "throwAsMember", "undefined", "accept"].includes(this.invalidThis),
       `${name}: the invalidThis of an accessor is "throwAsFunction", "throwAsNode", "undefined" or "accept"`,
     );
     for (const key of this.receiver === "value" ? (["passThis", "cache", "setter"] as const) : [])
