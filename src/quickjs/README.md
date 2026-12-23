@@ -335,7 +335,7 @@ bun src/quickjs/tests/builtins/run.ts     # compiles every module of src/js, run
 
 A change is one patch in `patches/`, made against the original files, with a test that fails without it. `engine/` is always the original plus all patches in order. A patch adds nothing to `quickjs-atom.h`: the bytecode of `Iterator.zip` and the other functions that come compiled refers to atoms by number. A function of a table can have a plain string for its name.
 
-Bun words many errors differently from quickjs-ng. Where every place that throws a text means the same, the engine keeps its words and `engine/error-texts.h` (patch 0017) has the pair: `JS_MakeError` asks it once for each message. Only a text that means different things in different places is changed in `quickjs.c`. After an update `tests/error-texts.c` names the pairs whose left side the engine does not say any more.
+Bun words many errors differently from quickjs-ng. Where every place that throws a text means the same, the engine keeps its words and `engine/error-texts.h` (patch 0017) has the pair: `JS_MakeError` asks it once for each message. The table and the words of quickjs-ng that it keeps in the binary cost 5.0 KB (engine alone, `-Os`, no PIE: 902,725 bytes before, 907,753 after). Only a text that means different things in different places is changed in `quickjs.c`. After an update `tests/error-texts.c` names the pairs whose left side the engine does not say any more.
 
 | Patch | Why |
 |---|---|
