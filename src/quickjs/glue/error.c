@@ -551,7 +551,7 @@ static bool error_is_emit_of_native_code(JSStackFrame *frame)
     JSValueConst name = error_own_data(JS_VALUE_GET_OBJ(frame->cur_func), JS_ATOM_name);
     if (JS_VALUE_GET_TAG(name) != JS_TAG_STRING)
         return false;
-    const JSString *text = JS_VALUE_GET_STRING(name);
+    JSString *text = JS_VALUE_GET_STRING(name);
     return !text->is_wide_char && text->len == 4 && !memcmp(str8(text), "emit", 4);
 }
 
