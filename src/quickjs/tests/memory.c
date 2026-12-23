@@ -158,8 +158,11 @@ static void an_empty_list_takes_a_batch(void)
         JSBlockCache *cache = cache_of(sizes[k]);
         int size = cache - rt->arena_state.cache;
         size_t count = rt->malloc_state.malloc_count, used = rt->malloc_state.malloc_size;
+        struct list_head *arenas = &rt->arena_state.free_arena_list[size];
+        JSArena *first = list_empty(arenas) ? NULL : list_entry(arenas->next, JSArena, free_link);
+        int room = first ? first->n_blocks - first->n_used_blocks : arena_block_counts[size];
         void *block = js_malloc_rt(rt, sizes[k]);
-        CHECK(block && cache->count < JS_ARENA_BATCH && rt->malloc_state.malloc_count == count + 1);
+        CHECK(block && (int)cache->count == min_int(JS_ARENA_BATCH, room) - 1 && rt->malloc_state.malloc_count == count + 1);
         uint32_t held = 0;
         for (void *next = cache->head; next; next = *(void **)next) {
             CHECK(next != block && js_malloc_usable_size_rt(rt, next) == js_malloc_usable_size_rt(rt, block));
@@ -167,7 +170,11 @@ static void an_empty_list_takes_a_batch(void)
         }
         CHECK(held == cache->count && arenas_are_right());
         static void *blocks[2000];
-        for (size_t i = 0; i < countof(blocks); i++) {
+        void *spare = cache->head;
+        blocks[0] = js_malloc_rt(rt, sizes[k]);
+        CHECK(!spare || (blocks[0] == spare && cache->count == held - 1));
+        memset(blocks[0], 0, sizes[k]);
+        for (size_t i = 1; i < countof(blocks); i++) {
             blocks[i] = js_malloc_rt(rt, sizes[k]);
             memset(blocks[i], (int)i, sizes[k]);
         }

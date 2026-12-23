@@ -2247,9 +2247,9 @@ static no_inline void *js_malloc_batch(JSRuntime *rt, int block_size_idx)
     size_t block_size = arena_block_sizes[block_size_idx], size = block_size - sizeof(JSMallocBlockHeader) + MALLOC_OVERHEAD;
     void *ptr, *head = NULL;
     uint8_t *blocks;
-    uint64_t bits, *word;
+    uint64_t bits;
     JSArena *ar;
-    int left;
+    int left, word;
 
     assert(!cache->head && cache->count == 0);
     if (unlikely(s->malloc_size + size > s->malloc_limit - 1))
@@ -2263,13 +2263,13 @@ static no_inline void *js_malloc_batch(JSRuntime *rt, int block_size_idx)
         list_del(&ar->free_link);
     cache->count = left - 1;
     blocks = arena_get_block(ar, 0)->user_data;
-    for (word = ar->free_bits; left > 0; word++, blocks += 64 * block_size) {
-        for (bits = *word; bits && left > 0; bits &= bits - 1, left--) {
-            ptr = blocks + ctz64(bits) * block_size;
+    for (word = 0; left > 0; word++) {
+        for (bits = ar->free_bits[word]; bits && left > 0; bits &= bits - 1, left--) {
+            ptr = blocks + (64 * word + ctz64(bits)) * block_size;
             *(void **)ptr = head;
             head = ptr;
         }
-        *word = bits;
+        ar->free_bits[word] = bits;
     }
     cache->head = *(void **)head;
     s->malloc_count++;
