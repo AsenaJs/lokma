@@ -228,7 +228,11 @@ impl Words {
 
     fn add_path(&mut self, path: &[u8], is_called: bool) {
         let (first, rest) = strings::split_once_char(path, b'.').unwrap_or((path, b""));
-        self.add_global(first, is_called || !is_constant(rest));
+        let is_made = match rest {
+            b"" => is_called,
+            _ => !is_constant(rest),
+        };
+        self.add_global(first, is_made);
         self.runs_text |= RUN_TEXT.contains(&first) && (first != b"Worker" || is_called);
         if !rest.is_empty() && HOLDERS.contains(&first) {
             let member = strings::split_once_char(rest, b'.').map_or(rest, |(member, _)| member);
@@ -512,6 +516,8 @@ mod tests {
     fn a_global_counts_as_the_native_one_unless_only_its_constants_are_read() {
         let constant = [(PATH, "WebSocket"), (PATH, "WebSocket.OPEN")];
         assert_eq!(words(&constant), ["g:WebSocket"]);
+        let handed_on = [&constant[..], &[(ALL_OF, "WebSocket.OPEN")]].concat();
+        assert_eq!(words(&handed_on), ["g:WebSocket"]);
         for made in [
             (CALL, "WebSocket"),
             (ALL_OF, "WebSocket"),

@@ -172,7 +172,7 @@ for (const name of [
   "bun_js_printer::print_json::<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>",
   "<bun_js_printer::__gated_printer::Printer<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>>::print_expr",
 ])
-  assert.equal(conditionOf(name), "p:Bun.serve", name);
+  assert.equal(conditionOf(name), "never", name);
 for (const name of [
   "bindgen_WebSocket_constructWebSocket",
   "bindgen_WebSocket_constructWebSocket.llvm.123",
@@ -180,6 +180,29 @@ for (const name of [
 ])
   assert.equal(conditionOf(name), "n:WebSocket m:ws m:undici", name);
 assert.equal(conditionOf("bindgen_WebSocket_jsWebSocketPrototypeFunction_send"), "always");
+for (const [condition, names] of [
+  ["never", ["<bun_runtime::server::NewServer<false>>::on_bun_info_request"]],
+  [
+    "build:options",
+    [
+      "lokma_options_use",
+      "bun_runtime::cli::command::create_context_data",
+      "bun_runtime::cli::arguments::parse",
+      "<bun_clap::streaming::StreamingClap>::next",
+      "bun_runtime::cli::compile_options::reject_unknown_flags",
+    ],
+  ],
+  [
+    "p:Bun.s3 p:Bun.S3Client q:s3 q:S3Client",
+    [
+      "<bun_s3_signing::credentials::S3Credentials>::sign",
+      "<bun_runtime::webcore::__s3_multipart::NetworkSink>::take_step",
+      "bun_runtime::webcore::__s3_client::upload",
+    ],
+  ],
+  ["never", ["bun_runtime::cli::arguments::parse_build_command_options"]],
+] as const)
+  for (const name of names) assert.equal(conditionOf(name), condition, name);
 
 const output = process.argv[2]!;
 mkdirSync(output, { recursive: true });

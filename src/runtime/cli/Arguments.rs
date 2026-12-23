@@ -1240,8 +1240,8 @@ pub(crate) fn parse(cmd: CommandTag, ctx: Context<'_>) -> crate::Result<api::Tra
     let mut diag = clap::Diagnostic::default();
     let table = tag_table(cmd);
     let is_build = matches!(cmd, CommandTag::BuildCommand | CommandTag::CompileCommand);
-    let may_refuse_options =
-        cmd == CommandTag::AutoCommand && startup_options::may_refuse_options();
+    let may_refuse_options = cmd == CommandTag::AutoCommand
+        && (startup_options::may_refuse_options() || crate::cli::lokma_start::is_cut());
     let mut unknown_long_flags: Vec<clap::UnknownLongFlag<'static>> = Vec::new();
 
     let args = match clap::parse_with_table::<clap::Help>(
