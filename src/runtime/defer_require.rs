@@ -43,11 +43,12 @@ fn has_changed_extensions(vm: &VirtualMachine) -> bool {
     vm.has_mutated_built_in_extensions.get() > 0 || vm.commonjs_custom_extensions.get().len() > 0
 }
 
+/// A hook on `require` gets to see the code, and can save what it makes of it for other runtimes, so with one nothing
+/// waits.
 fn is_enabled(vm: &VirtualMachine) -> bool {
     if !vm.transpiler.get().options.defers_requires {
         return false;
     }
-    // A hook gets to see the code, and can save what it makes of it for other runtimes.
     if has_changed_extensions(vm) {
         vm.transpiler
             .with_mut(|it| it.options.defers_requires = false);
@@ -58,12 +59,12 @@ fn is_enabled(vm: &VirtualMachine) -> bool {
 
 /// Call it with the lock of `vm`, whose options are final.
 pub(crate) fn enable(vm: &VirtualMachine) {
-    // `lint` and `fmt` share it, and either loads its modules without it.
     if !is_removed(Feature::LintModuleLoading) {
         removable_body_behind_value!(LintModuleLoading, { start(vm) })
     }
 }
 
+/// The script stays for as long as the program runs, so it may be lent to the engine.
 fn start(vm: &VirtualMachine) {
     if vm.debugger.get().is_some()
         || bun_core::env_var::feature_flag::BUN_FEATURE_FLAG_DISABLE_DEFERRED_REQUIRE::get()
@@ -72,7 +73,6 @@ fn start(vm: &VirtualMachine) {
         return;
     }
     let source = include_bytes!("defer_require.js");
-    // SAFETY: `source` is static.
     if !unsafe { Bun__Lint__deferRequires(vm.global(), source.as_ptr(), source.len()) } {
         return;
     }

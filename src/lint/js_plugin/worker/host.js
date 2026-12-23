@@ -1,5 +1,3 @@
-// ------------- the host -------------
-
 {
   const ObjectCreate = Object.create;
   const defineProperty = Object.defineProperty;
@@ -28,8 +26,6 @@
   const { ask, lazy } = native;
 
   const notExpected = what => new TypeError(`The ${what} are not as expected`);
-
-  // ------------- the file -------------
 
   let fileText = "";
   let fileFlags = 0;
@@ -93,8 +89,6 @@
     findPosition(index);
     return { line: positionLine, column: positionColumn };
   }
-
-  // ------------- classes of parsers -------------
 
   function Position(line, column) {
     if (!new.target) throw new TypeError("Illegal constructor");
@@ -179,8 +173,6 @@
     },
     "loc",
   ).get;
-
-  // ------------- nodes -------------
 
   const TYPESCRIPT = 0;
   const ESPREE = 1;
@@ -574,8 +566,6 @@
     return (madeVisitorKeys[kind] = freeze(all));
   }
 
-  // ------------- code paths -------------
-
   function shape(prototype, keys, first, hidden) {
     if (prototype === null || typeof prototype !== "object" || !isArray(keys) || keys.length === 0) {
       throw new TypeError("Expected a prototype and keys");
@@ -658,8 +648,6 @@
     const result = [paths, segments, events];
     return result;
   }
-
-  // ------------- tokens -------------
 
   const BOOLEAN_KINDS = [
     "Boolean",
@@ -1323,8 +1311,6 @@
     }
   }
 
-  // ------------- `sourceCode` -------------
-
   let hooks = null;
   let SourceCodeClass = null;
   const sourceCodes = new WeakSetOf();
@@ -1819,8 +1805,6 @@
     SourceCodeClass = SourceCode;
     return SourceCodeClass;
   }
-
-  // ------------- `context.report()` -------------
 
   const HAS_ID = 1;
   const HAS_FIX = 2;
@@ -2326,8 +2310,6 @@
       return fix(range, "");
     }
   }
-
-  // ------------- scopes -------------
 
   const NONE = 0xffffffff;
   const IS_TYPE = 1;
@@ -2993,8 +2975,6 @@
   function setScopeManager(manager) {
     if (manager !== null && typeof manager === "object") scopes.manager = manager;
   }
-
-  // ------------- what the program calls -------------
 
   native.setCompute((object, key) => {
     if (key === "loc") {

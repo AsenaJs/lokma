@@ -172,7 +172,6 @@ fn run_script(script: &Script) -> Result<Vec<u8>, Vec<u8>> {
         run_to_end(argv.clone(), script.cwd, &adapt, &input)
     };
     let mut result = run(script.loads_all)?;
-    // It may have failed for want of what loading a module does.
     let has = bun_core::strings::contains;
     let errors: [&[u8]; 3] = [b"TypeError: ", b"ReferenceError: ", b"Cannot find "];
     if !result.is_ok()
