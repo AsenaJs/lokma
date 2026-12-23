@@ -1332,8 +1332,7 @@ static bool module_sync_export(JSContext *ctx, JSValueConst object, JSAtom name,
         return false;
     if (!exists)
         return module_sync_inherited(ctx, object, name, current);
-    bool is_accessor = property.flags & JS_PROP_GETSET;
-    bool is_native_accessor = is_accessor && JS_GetClassID(property.getter) == lk_runtime(ctx)->host_function_class;
+    bool is_native_accessor = property.flags & JS_PROP_GETSET && JS_GetClassID(property.getter) == lk_runtime(ctx)->host_function_class;
     js_free_desc(ctx, &property);
     JSValue value = JS_GetProperty(ctx, object, name);
     if (JS_IsException(value))
@@ -1350,11 +1349,6 @@ static bool module_sync_export(JSContext *ctx, JSValueConst object, JSAtom name,
             JS_FreeValue(ctx, value);
             return !JS_IsException(again);
         }
-    } else if (is_accessor) {
-        JS_FreeValue(ctx, value);
-        value = JS_GetProperty(ctx, object, name);
-        if (JS_IsException(value))
-            return false;
     }
     set_value(ctx, current, value);
     return true;
