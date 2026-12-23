@@ -1039,6 +1039,34 @@ void JSC__VM__reportExtraMemoryAllocated(JSRuntime *rt, LkValue owner, size_t si
     vm_report_extra(rt, size);
 }
 
+/// An executable with much to load asks for its first cycle to hold that much before anything is collected. Only that cycle.
+void JSC__Heap__setInitialAllocationBudget(JSRuntime *rt, size_t bytes)
+{
+    VmRuntime *vm = vm_current_cycle(rt);
+    if (vm_option_keeps_garbage || bytes <= vm->allowance)
+        return;
+    vm->allowance = bytes;
+    vm->threshold = vm->used_after_collection + vm->allowance;
+    JS_SetGCThreshold(rt, vm->threshold);
+}
+
+#ifdef LOKMA_JIT
+/// The calls before a translation as `LOKMA_JIT` or the build set them. The threshold that it scales is one for all threads.
+static uint32_t vm_calls_before_translation;
+#endif
+
+/// `scale` times as many calls before the JIT translates a function; 1 is as it was. Without the JIT there is nothing to put off. The number of
+/// turns of a loop that translates its function stays.
+void JSC__VM__setStartupJITDeferralScale(JSRuntime *rt, double scale)
+{
+#ifdef LOKMA_JIT
+    if (!vm_calls_before_translation)
+        vm_calls_before_translation = t2_calls_before;
+    double calls = vm_calls_before_translation * scale;
+    t2_calls_before = calls < UINT32_MAX / 2 ? (uint32_t)calls : UINT32_MAX / 2;
+#endif
+}
+
 size_t JSC__VM__heapSize(JSRuntime *rt)
 {
     return vm_used(rt) + vm_current_cycle(rt)->extra;
