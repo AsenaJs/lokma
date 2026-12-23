@@ -276,12 +276,16 @@ typedef struct JSMallocState {
 #endif
 #endif
 
-#if defined(__SANITIZE_ADDRESS__) || defined(FORCE_GC_AT_MALLOC)
+#ifdef JS_ARENA_LARGE_BLOCKS_ONLY
+#elif defined(__SANITIZE_ADDRESS__) || defined(FORCE_GC_AT_MALLOC)
 // one allocation per block, so ASan and GC stress tests catch use-after-free
 #define JS_ARENA_LARGE_BLOCKS_ONLY 1
 #else
 #define JS_ARENA_LARGE_BLOCKS_ONLY 0
 #endif
+
+/// The `block_size_idx` in front of memory that lies inside of a block, in a debug build.
+#define JS_NOT_A_BLOCK 0xee
 
 // precedes every allocation; holds the GC fields, not the object itself
 typedef struct JSMallocBlockHeader {
@@ -312,9 +316,12 @@ typedef struct JSArena {
 typedef struct JSBlockCache {
     void *head;
     uint32_t count;
+    uint32_t limit;
 } JSBlockCache;
 
-#define JS_BLOCK_CACHE_MAX 64
+/// What the blocks of one size may take together, and how many there may be of a small one.
+#define JS_BLOCK_CACHE_BYTES 16384
+#define JS_BLOCK_CACHE_MAX 256
 
 typedef struct JSArenaState {
     JSBlockCache cache[JS_ARENA_BLOCK_SIZE_COUNT];
@@ -1960,6 +1967,7 @@ static void js_arena_init(JSRuntime *rt)
     for (i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++) {
         init_list_head(&s->arena_list[i]);
         init_list_head(&s->free_arena_list[i]);
+        s->cache[i].limit = min_int(JS_BLOCK_CACHE_BYTES / arena_block_sizes[i], JS_BLOCK_CACHE_MAX);
     }
 }
 
@@ -2119,51 +2127,19 @@ static size_t js_arena_usable_size(JSRuntime *rt, const void *ptr)
 
 static void *js_arena_realloc(JSRuntime *rt, void *ptr, size_t size)
 {
-    JSMallocBlockHeader *b;
+    JSMallocBlockHeader *b, *nb;
 
-    /* js_realloc_rt already handles ptr == NULL and size == 0 */
+    /* js_realloc_rt already handles ptr == NULL, size == 0 and small blocks */
     b = container_of(ptr, JSMallocBlockHeader, user_data);
-    if (b->u.block_idx == JS_ARENA_FREE_NIL) {
-        if (b == arena_zero_block(rt)) {
-            return js_arena_malloc(rt, size);
-        } else {
-            JSMallocBlockHeader *nb;
-            nb = rt->mf.js_realloc(rt->malloc_state.opaque, b,
-                                   sizeof(JSMallocBlockHeader) + size);
-            if (!nb)
-                return NULL;
-            nb->u.block_idx = JS_ARENA_FREE_NIL;
-            nb->block_size_idx = 0xff;
-            return nb->user_data;
-        }
-    } else {
-        unsigned int block_size = arena_block_sizes[b->block_size_idx];
-        size_t total_size, old_usable;
-        void *new_ptr;
-
-        total_size = ((size + JS_ARENA_ALIGN - 1) & ~(size_t)(JS_ARENA_ALIGN - 1)) +
-            sizeof(JSMallocBlockHeader);
-        if (total_size <= block_size)
-            return ptr; /* still fits the current size class */
-        new_ptr = js_arena_malloc(rt, size);
-        if (!new_ptr)
-            return NULL;
-        {
-            /* carry the merged GC/refcount fields to the relocated block */
-            JSMallocBlockHeader *nb = container_of(new_ptr, JSMallocBlockHeader, user_data);
-            nb->gc_obj_type = b->gc_obj_type;
-            nb->gc_age = b->gc_age;
-            nb->gc_in_set = b->gc_in_set;
-            nb->mark = b->mark;
-            nb->ref_count = b->ref_count;
-        }
-        old_usable = block_size - sizeof(JSMallocBlockHeader);
-        if (size > old_usable)
-            size = old_usable;
-        memcpy(new_ptr, ptr, size);
-        js_arena_free(rt, ptr);
-        return new_ptr;
-    }
+    if (b == arena_zero_block(rt))
+        return js_arena_malloc(rt, size);
+    nb = rt->mf.js_realloc(rt->malloc_state.opaque, b,
+                           sizeof(JSMallocBlockHeader) + size);
+    if (!nb)
+        return NULL;
+    nb->u.block_idx = JS_ARENA_FREE_NIL;
+    nb->block_size_idx = 0xff;
+    return nb->user_data;
 }
 
 static void *js_arena_calloc(JSRuntime *rt, size_t count, size_t size)
@@ -2210,6 +2186,11 @@ void *js_calloc_rt(JSRuntime *rt, size_t count, size_t size)
     if (size > 0)
         if (unlikely(count != (count * size) / size))
             return NULL;
+
+    if (likely(count * size <= JS_ARENA_MAX_SMALL_SIZE - sizeof(JSMallocBlockHeader)) && !JS_ARENA_LARGE_BLOCKS_ONLY) {
+        ptr = js_malloc_rt(rt, count * size);
+        return likely(ptr) ? memset(ptr, 0, count * size) : NULL;
+    }
 
     s = &rt->malloc_state;
     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
@@ -2300,10 +2281,11 @@ void js_free_rt(JSRuntime *rt, void *ptr)
     if (unlikely(rt->free_hook))
         rt->free_hook(rt, ptr);
     b = container_of(ptr, JSMallocBlockHeader, user_data);
+    assert(b->block_size_idx != JS_NOT_A_BLOCK);
     if (likely(b->u.block_idx != JS_ARENA_FREE_NIL)) {
         int index = b->block_size_idx;
         JSBlockCache *cache = &rt->arena_state.cache[index];
-        if (likely(cache->count < JS_BLOCK_CACHE_MAX)) {
+        if (likely(cache->count < cache->limit)) {
             *(void **)ptr = cache->head;
             cache->head = ptr;
             cache->count++;
@@ -2331,6 +2313,30 @@ static void js_flush_block_caches(JSRuntime *rt)
     }
 }
 
+/// The block stays where it is if the size still fits, otherwise its contents move and it is free for the next one who asks.
+static void *js_realloc_small(JSRuntime *rt, void *ptr, size_t size)
+{
+    JSMallocBlockHeader *b = container_of(ptr, JSMallocBlockHeader, user_data), *nb;
+    size_t old_usable = arena_block_sizes[b->block_size_idx] - sizeof(JSMallocBlockHeader);
+    void *new_ptr;
+
+    if (size <= old_usable)
+        return ptr;
+    new_ptr = js_malloc_rt(rt, size);
+    if (unlikely(!new_ptr))
+        return NULL;
+    /* carry the merged GC/refcount fields to the relocated block */
+    nb = container_of(new_ptr, JSMallocBlockHeader, user_data);
+    nb->gc_obj_type = b->gc_obj_type;
+    nb->gc_age = b->gc_age;
+    nb->gc_in_set = b->gc_in_set;
+    nb->mark = b->mark;
+    nb->ref_count = b->ref_count;
+    memcpy(new_ptr, ptr, old_usable);
+    js_free_rt(rt, ptr);
+    return new_ptr;
+}
+
 void *js_realloc_rt(JSRuntime *rt, void *ptr, size_t size)
 {
     size_t old_size;
@@ -2346,6 +2352,9 @@ void *js_realloc_rt(JSRuntime *rt, void *ptr, size_t size)
         js_free_rt(rt, ptr);
         return NULL;
     }
+    assert(container_of(ptr, JSMallocBlockHeader, user_data)->block_size_idx != JS_NOT_A_BLOCK);
+    if (likely(container_of(ptr, JSMallocBlockHeader, user_data)->u.block_idx != JS_ARENA_FREE_NIL))
+        return js_realloc_small(rt, ptr, size);
     old_size = js_arena_usable_size(rt, ptr);
     s = &rt->malloc_state;
     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
@@ -6577,6 +6586,32 @@ static int js_new_shape_with(JSContext *ctx, JSShape **psh, JSValueConst proto,
     return -1;
 }
 
+/// Up to so many properties that the shape of an object has room for at its birth stand in the block of the object, behind it.
+/// They stay there until the object needs more. So `p->prop` is either that place or a block of its own, never the beginning of
+/// a block that somebody else may free: js_resize_props() and free_object() are the only ones that give it back.
+#define JS_PROPS_INSIDE_MAX 8
+
+#ifdef NDEBUG
+#define JS_PROPS_AT sizeof(JSObject)
+#else
+/// A header that no block has, so that js_free() and js_realloc() of such properties stop.
+#define JS_PROPS_AT (sizeof(JSObject) + sizeof(JSMallocBlockHeader))
+#endif
+
+static inline JSProperty *js_props_inside(JSObject *p)
+{
+    JSProperty *props = (JSProperty *)((uint8_t *)p + JS_PROPS_AT);
+#ifndef NDEBUG
+    js_rc(props)->block_size_idx = JS_NOT_A_BLOCK;
+#endif
+    return props;
+}
+
+static inline bool js_props_are_inside(const JSObject *p)
+{
+    return (const uint8_t *)p->prop == (const uint8_t *)p + JS_PROPS_AT;
+}
+
 /* The shape is cloned. The new shape is not inserted in the shape
    hash table */
 static JSShape *js_clone_shape(JSContext *ctx, JSShape *sh1)
@@ -6649,6 +6684,21 @@ static void js_free_shape_null(JSRuntime *rt, JSShape *sh)
         js_free_shape(rt, sh);
 }
 
+/// Room for the properties of `new_size`, those that `old_size` has room for are kept. NULL without memory, then nothing changes.
+static JSProperty *js_resize_props(JSContext *ctx, JSObject *p, uint32_t old_size, uint32_t new_size)
+{
+    JSProperty *props;
+
+    if (!js_props_are_inside(p))
+        return js_realloc(ctx, p->prop, sizeof(JSProperty) * new_size);
+    if (new_size <= old_size)
+        return p->prop;
+    props = js_malloc(ctx, sizeof(JSProperty) * new_size);
+    if (likely(props))
+        memcpy(props, p->prop, sizeof(JSProperty) * old_size);
+    return props;
+}
+
 /* make space to hold at least 'count' properties */
 static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
                                        JSObject *p, uint32_t count)
@@ -6666,7 +6716,7 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
        in case of memory allocation failure */
     if (p) {
         JSProperty *new_prop;
-        new_prop = js_realloc(ctx, p->prop, sizeof(new_prop[0]) * new_size);
+        new_prop = js_resize_props(ctx, p, sh->prop_size, new_size);
         if (unlikely(!new_prop))
             return -1;
         p->prop = new_prop;
@@ -6798,7 +6848,7 @@ static int compact_properties(JSContext *ctx, JSObject *p)
     js_free(ctx, get_alloc_from_shape(old_sh));
 
     /* reduce the size of the object properties */
-    new_prop = js_realloc(ctx, p->prop, sizeof(new_prop[0]) * new_size);
+    new_prop = js_resize_props(ctx, p, new_size, new_size);
     if (new_prop)
         p->prop = new_prop;
     return 0;
@@ -6955,46 +7005,48 @@ static __maybe_unused void JS_DumpShapes(JSRuntime *rt)
     printf("}\n");
 }
 
+_Static_assert(offsetof(JSObject, class_id) == sizeof(JSGCObjectHeader) + sizeof(uint16_t), "the flags and the class of an object fill one word");
+
+/// Writes the flags and the class of a new object with one store: extensible, every other flag off. Flag by flag the compiler
+/// reads the word back that it has just written a part of, and the processor has to wait until that part is in the cache.
+static inline void js_init_object_head(JSObject *p, JSClassID class_id)
+{
+    const size_t at = sizeof(JSGCObjectHeader);
+    JSObject born = { .extensible = true, .class_id = class_id };
+    uint32_t word;
+    memcpy(&word, (uint8_t *)&born + at, sizeof(word));
+    memcpy((uint8_t *)p + at, &word, sizeof(word));
+}
+
 /* 'props[]' is used to initialized the object properties. The number
    of elements depends on the shape. */
 static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID class_id,
                                      JSProperty *props)
 {
     JSObject *p;
+    uint32_t prop_size = sh->prop_size;
     int i;
 
-    js_trigger_gc(ctx->rt, sizeof(JSObject) + sizeof(JSProperty) * sh->prop_size);
-    p = js_malloc(ctx, sizeof(JSObject));
-    if (unlikely(!p))
-        goto fail;
-    p->class_id = class_id;
-    p->extensible = true;
-    p->free_mark = 0;
-    p->is_exotic = 0;
-    p->fast_array = 0;
-    p->is_constructor = 0;
-    p->is_uncatchable_error = 0;
-    p->tmp_mark = 0;
-    p->is_HTMLDDA = 0;
-    p->has_immutable_prototype = 0;
-    p->is_prototype = 0;
+    js_trigger_gc(ctx->rt, sizeof(JSObject) + sizeof(JSProperty) * prop_size);
+    if (likely(prop_size <= JS_PROPS_INSIDE_MAX)) {
+        p = js_malloc(ctx, JS_PROPS_AT + sizeof(JSProperty) * prop_size);
+        if (unlikely(!p))
+            goto fail;
+        p->prop = js_props_inside(p);
+    } else {
+        p = js_malloc(ctx, sizeof(JSObject));
+        if (unlikely(!p))
+            goto fail;
+        p->prop = js_malloc(ctx, sizeof(JSProperty) * prop_size);
+        if (unlikely(!p->prop)) {
+            js_free(ctx, p);
+            goto fail;
+        }
+    }
+    js_init_object_head(p, class_id);
     p->first_weak_ref = NULL;
     p->u.opaque = NULL;
     p->shape = sh;
-    p->prop = js_malloc(ctx, sizeof(JSProperty) * sh->prop_size);
-    if (unlikely(!p->prop)) {
-        js_free(ctx, p);
-    fail:
-        if (props) {
-            JSShapeProperty *prs = get_shape_prop(sh);
-            for(i = 0; i < sh->prop_count; i++) {
-                free_property(ctx->rt, &props[i], prs->flags);
-                prs++;
-            }
-        }
-        js_free_shape(ctx->rt, sh);
-        return JS_EXCEPTION;
-    }
 
     switch(class_id) {
     case JS_CLASS_OBJECT:
@@ -7078,6 +7130,17 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
             p->prop[i] = props[i];
     }
     return JS_MKPTR(JS_TAG_OBJECT, p);
+
+fail:
+    if (props) {
+        JSShapeProperty *prs = get_shape_prop(sh);
+        for(i = 0; i < sh->prop_count; i++) {
+            free_property(ctx->rt, &props[i], prs->flags);
+            prs++;
+        }
+    }
+    js_free_shape(ctx->rt, sh);
+    return JS_EXCEPTION;
 }
 
 /* WARNING: proto must be an object or JS_NULL */
@@ -7902,7 +7965,9 @@ static void js_for_in_iterator_mark(JSRuntime *rt, JSValueConst val,
     JS_MarkValue(rt, it->obj, mark_func);
 }
 
-static void free_object(JSRuntime *rt, JSObject *p)
+/// `is_listed` says whether the object stands in a list. The first one of those that die together was taken out of `gc_obj_list`
+/// before: what its finalizer does must not find an object there whose count is zero.
+static inline __attribute__((always_inline)) void free_object_from(JSRuntime *rt, JSObject *p, bool is_listed)
 {
     int i;
     JSClassFinalizer *finalizer;
@@ -7915,10 +7980,14 @@ static void free_object(JSRuntime *rt, JSObject *p)
     sh = p->shape;
     pr = get_shape_prop(sh);
     for(i = 0; i < sh->prop_count; i++) {
-        free_property(rt, &p->prop[i], pr->flags);
+        if (likely(!(pr->flags & JS_PROP_TMASK)))
+            JS_FreeValueRT(rt, p->prop[i].u.value);
+        else
+            free_property(rt, &p->prop[i], pr->flags);
         pr++;
     }
-    js_free_rt(rt, p->prop);
+    if (!js_props_are_inside(p))
+        js_free_rt(rt, p->prop);
     /* as an optimization we destroy the shape immediately without
        putting it in gc_zero_ref_count_list */
     js_free_shape(rt, sh);
@@ -7931,9 +8000,13 @@ static void free_object(JSRuntime *rt, JSObject *p)
         reset_weak_ref(rt, &p->first_weak_ref);
     }
 
-    finalizer = rt->class_array[p->class_id].finalizer;
-    if (finalizer)
-        (*finalizer)(rt, JS_MKPTR(JS_TAG_OBJECT, p));
+    if (p->class_id == JS_CLASS_ARRAY) {
+        js_array_finalizer(rt, JS_MKPTR(JS_TAG_OBJECT, p));
+    } else if (p->class_id != JS_CLASS_OBJECT) {
+        finalizer = rt->class_array[p->class_id].finalizer;
+        if (finalizer)
+            (*finalizer)(rt, JS_MKPTR(JS_TAG_OBJECT, p));
+    }
 
     /* fail safe */
     p->class_id = 0;
@@ -7941,12 +8014,18 @@ static void free_object(JSRuntime *rt, JSObject *p)
     p->u.func.var_refs = NULL;
     p->u.func.home_object = NULL;
 
-    remove_gc_object(&p->header);
-    if (rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_REF_COUNT(p) != 0) {
+    if (is_listed)
+        remove_gc_object(&p->header);
+    if (is_listed && rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_REF_COUNT(p) != 0) {
         list_add_tail(&p->header.link, &rt->gc_zero_ref_count_list);
     } else {
         js_free_rt(rt, p);
     }
+}
+
+static void free_object(JSRuntime *rt, JSObject *p)
+{
+    free_object_from(rt, p, true);
 }
 
 static void free_gc_object(JSRuntime *rt, JSGCObjectHeader *gp)
@@ -8021,7 +8100,16 @@ static void js_free_value_rt(JSRuntime *rt, JSValue v)
                 js_async_function_free0(rt, (JSAsyncFunctionData *)p);
                 break;
             }
-            if (rt->gc_phase != JS_GC_PHASE_REMOVE_CYCLES) {
+            if (likely(rt->gc_phase == JS_GC_PHASE_NONE) && likely(tag == JS_TAG_OBJECT)) {
+                assert(JS_GC_TYPE(p) == JS_GC_OBJ_TYPE_JS_OBJECT);
+                remove_gc_object(p);
+                rt->gc_phase = JS_GC_PHASE_DECREF;
+                free_object_from(rt, (JSObject *)p, false);
+                if (list_empty(&rt->gc_zero_ref_count_list))
+                    rt->gc_phase = JS_GC_PHASE_NONE;
+                else
+                    free_zero_refcount(rt);
+            } else if (rt->gc_phase != JS_GC_PHASE_REMOVE_CYCLES) {
                 list_del(&p->link);
                 list_add(&p->link, &rt->gc_zero_ref_count_list);
                 if (rt->gc_phase == JS_GC_PHASE_NONE) {
@@ -8629,7 +8717,7 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
         sh = p->shape;
         s->obj_count++;
         if (p->prop) {
-            s->memory_used_count++;
+            s->memory_used_count += !js_props_are_inside(p);
             s->prop_size += sh->prop_size * sizeof(*p->prop);
             s->prop_count += sh->prop_count;
             prs = get_shape_prop(sh);
@@ -11639,8 +11727,7 @@ static JSProperty *add_property(JSContext *ctx,
             /*  the property array may need to be resized */
             if (new_sh->prop_size != sh->prop_size) {
                 JSProperty *new_prop;
-                new_prop = js_realloc(ctx, p->prop, sizeof(p->prop[0]) *
-                                      new_sh->prop_size);
+                new_prop = js_resize_props(ctx, p, sh->prop_size, new_sh->prop_size);
                 if (!new_prop)
                     return NULL;
                 p->prop = new_prop;
@@ -19339,7 +19426,7 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
             if (likely(plain_order)) {
                 if (exact_cwe) {
                     if (t->shape->prop_size < sh->prop_size) {
-                        JSProperty *new_prop = js_realloc(ctx, t->prop, sizeof(JSProperty) * sh->prop_size);
+                        JSProperty *new_prop = js_resize_props(ctx, t, t->shape->prop_size, sh->prop_size);
                         if (unlikely(!new_prop))
                             return -1;
                         t->prop = new_prop;

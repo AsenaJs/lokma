@@ -146,7 +146,7 @@ static void a_freed_block_is_used_again(void)
         js_free_rt(rt, many[i]);
     int full = 0;
     for (int i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++)
-        full += rt->arena_state.cache[i].count == JS_BLOCK_CACHE_MAX;
+        full += rt->arena_state.cache[i].count == rt->arena_state.cache[i].limit;
     CHECK(full == 1 && rt->malloc_state.malloc_size == used && rt->malloc_state.malloc_count == blocks);
     js_flush_block_caches(rt);
     for (int i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++)
