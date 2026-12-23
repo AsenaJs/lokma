@@ -211,9 +211,12 @@ V8_EXPORT V8Local _ZN2v86BigInt15NewFromUnsignedEPNS_7IsolateEm(V8Isolate *isola
 /// `v8::BigInt::NewFromWords(v8::Local<v8::Context>, int, int, unsigned long const*)`.
 V8_EXPORT V8Local _ZN2v86BigInt12NewFromWordsENS_5LocalINS_7ContextEEEiiPKm(V8Local context, int sign, int count, const uint64_t *words)
 {
-    V8Isolate *isolate = v8_isolate_of(v8_context_of(context));
+    JSContext *ctx = v8_context_of(context);
+    V8Isolate *isolate = v8_isolate_of(ctx);
+    V8_UNGATED(ctx);
+    uint64_t none = 0;
     napi_value result = NULL;
-    napi_create_bigint_words(isolate->env, sign, count, words, &result);
+    napi_create_bigint_words(isolate->env, sign, count, count ? words : &none, &result);
     return v8_from_napi(isolate, result);
 }
 
@@ -256,9 +259,10 @@ V8_EXPORT int _ZNK2v86BigInt9WordCountEv(V8Local this)
 V8_EXPORT void _ZNK2v86BigInt12ToWordsArrayEPiS1_Pm(V8Local this, int *sign, int *count, uint64_t *words)
 {
     int ignored;
-    size_t room = *count;
-    napi_get_value_bigint_words(v8_current()->env, v8_to_napi(this), sign ? sign : &ignored, &room, words);
-    *count = _ZNK2v86BigInt9WordCountEv(this);
+    uint64_t spare;
+    size_t room = words ? *count : 0;
+    napi_get_value_bigint_words(v8_current()->env, v8_to_napi(this), sign ? sign : &ignored, &room, words ? words : &spare);
+    *count = room;
 }
 
 static uint32_t v8_hash(uint64_t bits)
@@ -472,20 +476,27 @@ V8_EXPORT V8Local _ZNK2v86RegExp9GetSourceEv(V8Local this)
     return pattern ? v8_local(isolate, JS_DupValue(ctx, JS_MKPTR(JS_TAG_STRING, pattern->pattern))) : NULL;
 }
 
-/// `v8::RegExp::GetFlags() const`.
+/// `v8::RegExp::GetFlags() const`: those of the compiled pattern, whatever the property `flags` says.
 V8_EXPORT int _ZNK2v86RegExp8GetFlagsEv(V8Local this)
 {
-    JSContext *ctx = v8_realm(v8_current());
-    V8_UNGATED(ctx);
-    JSValue text = JS_GetPropertyStr(ctx, v8_get(this), "flags");
-    const char *letters = JS_IsException(text) ? NULL : JS_ToCString(ctx, text);
+    static const struct {
+        int engine;
+        int v8;
+    } bits[] = {
+        { LRE_FLAG_GLOBAL, 1 << 0 },
+        { LRE_FLAG_IGNORECASE, 1 << 1 },
+        { LRE_FLAG_MULTILINE, 1 << 2 },
+        { LRE_FLAG_STICKY, 1 << 3 },
+        { LRE_FLAG_UNICODE, 1 << 4 },
+        { LRE_FLAG_DOTALL, 1 << 5 },
+        { LRE_FLAG_INDICES, 1 << 7 },
+        { LRE_FLAG_UNICODE_SETS, 1 << 8 },
+    };
+    const JSRegExp *pattern = js_get_regexp(v8_realm(v8_current()), v8_get(this), false);
+    int engine = pattern ? lre_get_flags(str8(pattern->bytecode)) : 0;
     int flags = 0;
-    for (const char *at = letters; at && *at; at++)
-        flags |= 1 << (strchr(v8_regexp_letters, *at) - v8_regexp_letters);
-    if (!letters)
-        JS_FreeValue(ctx, JS_GetException(ctx));
-    JS_FreeCString(ctx, letters);
-    JS_FreeValue(ctx, text);
+    for (size_t i = 0; i < countof(bits); i++)
+        flags |= engine & bits[i].engine ? bits[i].v8 : 0;
     return flags;
 }
 

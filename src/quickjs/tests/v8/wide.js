@@ -93,7 +93,8 @@ function wide(addon, printLine) {
   line("fields of system errors", () => addon.encodings("").errors.map(error => ({ ...error })));
   line("array buffers", () => addon.arrayBuffers(new Uint8Array([1, 2, 3, 4]), new Float64Array(3)));
   line("collections", () => addon.collections());
-  line("promises", () => addon.promises(value => value));
+  const handled = [];
+  line("promises", () => addon.promises(value => { handled.push(value); return value; }));
   line("scripts", () => addon.scripts("1 + 2"));
   line("scripts with a syntax error", () => addon.scripts("1 +").message);
   line("scripts that throw", () => addon.scripts("throw new RangeError('from a script')"));
@@ -101,7 +102,70 @@ function wide(addon, printLine) {
   line("function with data", () => addon.values(1)[12]());
   line("isolates", () => addon.isolates());
   line("callbacks", () => addon.callbacks({ tag: "t", method(...values) { return [this.tag, ...values].join(); } }));
-  line("callbacks that throw", () => addon.scripts("5"));
+  line("no words", () => addon.noWords());
+  line("too many words", () => { const [made, caught, error] = addon.tooManyWords(); return [made, caught, error.name]; });
+  line("words while thrown", () => { try { addon.wordsWhileThrown(); } catch (error) { return [error.message, addon.recorded()]; } });
+  for (const value of [0n, -5n, -(2n ** 200n) + 3n]) line(`word count of ${value}`, () => addon.wordCount(value));
+  line("flags", () => [/a/, /a/gimsuyd, /a/v, Object.defineProperty(/a/gi, "flags", { value: "zz" })].map(it => addon.flags(it)));
+  line("collections without a constructor", () => {
+    const { constructor: map } = Map.prototype, { constructor: set } = Set.prototype;
+    delete Map.prototype.constructor;
+    delete Set.prototype.constructor;
+    try {
+      const made = addon.collections();
+      return [Object.getPrototypeOf(made[0]) === Map.prototype, Object.getPrototypeOf(made[1]) === Set.prototype];
+    } finally {
+      Object.defineProperty(Map.prototype, "constructor", { value: map, writable: true, configurable: true });
+      Object.defineProperty(Set.prototype, "constructor", { value: set, writable: true, configurable: true });
+    }
+  });
+  line("parts of a proxy", () => addon.proxyParts(new Proxy({ a: 1 }, { has: undefined })));
+  line("parts of a revoked proxy", () => { const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); return addon.proxyParts(proxy); });
+  line("attributes through a proxy", () => {
+    const asked = [];
+    const looping = new Proxy({ here: 1 }, {
+      getPrototypeOf() { asked.push("getPrototypeOf"); if (asked.length > 10) throw new Error("loops"); return looping; },
+      getOwnPropertyDescriptor(target, key) { asked.push(key); return Reflect.getOwnPropertyDescriptor(target, key); },
+    });
+    return [addon.attributes(looping, "here"), addon.attributes(looping, "missing"), addon.attributes(Object.create(looping), "missing"), asked];
+  });
+  const keyed = { a: 1, 0: 2, [Symbol("s")]: 3 };
+  for (const filter of [0, 8, 16, 24]) line(`keys with filter ${filter}`, () => [addon.keys(keyed, filter, false), addon.keys(keyed, filter, true)]);
+  class Told extends Error { toString() { return "own"; } }
+  const thrown = {
+    "an own toString": new Told("told"),
+    "a getter message": Object.defineProperty(new RangeError(), "message", { get: () => "got" }),
+    "no message": new TypeError(),
+    "no name": Object.assign(new Error("only"), { name: "" }),
+    "an undefined name": Object.assign(new Error("m"), { name: undefined }),
+    "a number name": Object.assign(new Error("m"), { name: 5, message: 6 }),
+    "a proxy name": Object.setPrototypeOf(new Error("m"), new Proxy(Error.prototype, { get() { return "trapped"; } })),
+    "a symbol": Symbol("what"),
+    "a symbol without description": Symbol(),
+    "a number": 5,
+  };
+  for (const [name, error] of Object.entries(thrown)) line(`message of ${name}`, () => addon.messageOf(thrower(error)));
+  for (const name of ["catcherWhileThrown", "thrownInACatcher", "storeWhileThrown"]) {
+    line(name, () => { try { addon[name](); } catch (error) { return [error.message, addon.recorded()]; } return ["nothing thrown", addon.recorded()]; });
+  }
+  line("too large a buffer", () => { const [made, caught, released, error] = addon.tooLargeBuffer(); return [made, caught, released, error && error.code]; });
+  for (const value of ["\u00e9", "a\u00e9", "a\ud83d\ude00", "\u00e9\u00e9", "\ud800b"]) {
+    for (let room = 0; room < 6; room += 1) line(`utf8 of ${show(value)} into ${room}`, () => addon.decode(value, 1, room));
+  }
+  line("buffer encoding of a text", () => addon.decode("a\u00e9", 6, 2));
+  for (const value of ["abc", "\u015fb"]) {
+    for (const room of [0, 1, 3, 4, 5, 7]) line(`ucs2 of ${show(value)} into ${room}`, () => addon.decode(value, 3, room));
+  }
+  for (const encoding of [0, 4]) line(`bytes in encoding ${encoding}`, () => addon.decode("\u00e9\ud83d\ude00", encoding, 2));
+  line("hex of odd length", () => addon.decode("41424", 5, 4));
+  for (const value of ["YWJ", "YWJjZA"]) line(`base64 ${value}`, () => addon.decode(value, 2, 8));
+  line("bytes of a view", () => [addon.decode(new Uint8Array(3), 6), addon.decode(new Uint8Array(3), 4)]);
+  const faulty = { method() { throw new RangeError("from a method"); }, fine() { return this === faulty; }, number: 1 };
+  for (const named of [true, false]) {
+    for (const name of ["method", "fine", "none", "number"]) line(`call ${name} by ${named ? "characters" : "string"}`, () => addon.callByName(faulty, name, named));
+  }
+
+  return () => line("handlers of promises", () => handled);
 }
 
 if (typeof module === "object") module.exports = wide;

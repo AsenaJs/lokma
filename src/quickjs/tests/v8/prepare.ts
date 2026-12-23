@@ -87,7 +87,7 @@ setTimeout(() => { globalThis.gc(); setTimeout(rest, 10); }, 10);
 
 writeFileSync(
   path.join(output, "wide.js"),
-  `require(${JSON.stringify(path.join(import.meta.dir, "wide.js"))})(require(${JSON.stringify(wide)}), line => console.log(line));\n`,
+  `setImmediate(require(${JSON.stringify(path.join(import.meta.dir, "wide.js"))})(require(${JSON.stringify(wide)}), line => console.log(line)));\n`,
 );
 
 const host = nodeWithAbi();

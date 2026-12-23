@@ -29,11 +29,17 @@ static void v8_try_forget(V8TryCatch *this)
         v8_drop(this->isolate, cell);
 }
 
-/// `v8::TryCatch::TryCatch(v8::Isolate*)`.
+/// `v8::TryCatch::TryCatch(v8::Isolate*)`. An exception that is pending already is not one that it catches: it is set
+/// aside, and thrown again at the end unless another one was caught.
 V8_EXPORT void _ZN2v88TryCatchC1EPNS_7IsolateE(V8TryCatch *this, V8Isolate *isolate)
 {
     *this = (V8TryCatch){ .isolate = isolate, .next = isolate->try_catch, .frame = isolate->frame };
     isolate->try_catch = this;
+    JSRuntime *rt = isolate->runtime->rt;
+    if (JS_HasException(isolate->env->ctx) && !JS_IsUncatchableError(rt->current_exception)) {
+        v8_cell_of_value(isolate, JS_GetException(isolate->env->ctx), &this->exception);
+        this->holds_earlier = true;
+    }
 }
 
 /// `v8::TryCatch::~TryCatch()`: drops what it caught, or throws it on.
@@ -45,6 +51,11 @@ V8_EXPORT void _ZN2v88TryCatchD1Ev(V8TryCatch *this)
     isolate->try_catch = this->next;
     if (this->is_rethrown && this->has_caught)
         JS_Throw(v8_realm(isolate), lk_dup(v8_value(this->exception)));
+    if (this->holds_earlier) {
+        if (!JS_HasException(isolate->env->ctx))
+            JS_Throw(v8_realm(isolate), lk_dup(v8_value(this->exception)));
+        v8_cell_release(isolate, v8_cell_of(this->exception));
+    }
     v8_try_forget(this);
 }
 
@@ -144,6 +155,47 @@ V8_EXPORT bool _ZNK2v88TryCatch9IsVerboseEv(const V8TryCatch *this)
     return this->is_verbose;
 }
 
+/// The property `name` of an error or of what it inherits from if that is a string of its own, not of a getter or a
+/// proxy, else the empty string.
+static JSValue v8_data_string(JSContext *ctx, JSValueConst error, JSAtom name)
+{
+    JSValue text = js_empty_string(ctx->rt);
+    JSValue object = JS_DupValue(ctx, error);
+    int found = 0;
+    while (!found && JS_IsObject(object) && !JS_IsProxy(object)) {
+        JSPropertyDescriptor descriptor;
+        found = JS_GetOwnProperty(ctx, &descriptor, object, name);
+        if (found > 0) {
+            if (JS_IsString(descriptor.value)) {
+                JS_FreeValue(ctx, text);
+                text = JS_DupValue(ctx, descriptor.value);
+            }
+            js_free_desc(ctx, &descriptor);
+        }
+        JSValue above = found ? JS_NULL : JS_GetPrototype(ctx, object);
+        JS_FreeValue(ctx, object);
+        object = above;
+    }
+    if (found < 0 || JS_IsException(object))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeValue(ctx, object);
+    return text;
+}
+
+/// "Uncaught", the name and the message of an error. No code of the program runs.
+static JSValue v8_error_text(JSContext *ctx, JSValueConst error)
+{
+    JSValue name = v8_data_string(ctx, error, JS_ATOM_name);
+    JSValue message = v8_data_string(ctx, error, JS_ATOM_message);
+    bool has_both = JS_VALUE_GET_STRING(name)->len && JS_VALUE_GET_STRING(message)->len;
+    JSValue head = JS_ConcatString3(ctx, "Uncaught ", name, has_both ? ": " : "");
+    if (JS_IsException(head)) {
+        JS_FreeValue(ctx, message);
+        return head;
+    }
+    return JS_ConcatString(ctx, head, message);
+}
+
 /// `v8::Message::Get() const`: "Uncaught" and the exception as a text.
 V8_EXPORT V8Local _ZNK2v87Message3GetEv(V8Local this)
 {
@@ -152,7 +204,11 @@ V8_EXPORT V8Local _ZNK2v87Message3GetEv(V8Local this)
     V8_UNGATED(ctx);
     JSValueConst error = v8_fields_of(isolate, v8_get(this))->fields[V8_MESSAGE_EXCEPTION].value;
     JSValue text;
-    if (JS_IsObject(error) && !JS_IsError(error)) {
+    if (JS_IsError(error)) {
+        text = v8_error_text(ctx, error);
+    } else if (JS_IsSymbol(error)) {
+        text = JS_ConcatString3(ctx, "Uncaught ", js_symbol_toString(ctx, error, 0, NULL), "");
+    } else if (JS_IsObject(error)) {
         V8Address word = 0;
         V8Cell *cell = v8_cell_of_value(isolate, JS_DupValue(ctx, error), &word);
         text = JS_ConcatString3(ctx, "Uncaught #<", lk_dup(v8_value(*_ZN2v86Object18GetConstructorNameEv(&word))), ">");
@@ -252,7 +308,9 @@ static V8Local v8_call_method(V8Isolate *isolate, V8Local receiver, JSAtom name,
     JSContext *ctx = v8_realm(isolate);
     V8Local method = v8_local(isolate, name == JS_ATOM_NULL ? JS_EXCEPTION : JS_GetProperty(ctx, v8_get(receiver), name));
     JS_FreeAtom(ctx, name);
-    return method && JS_IsFunction(ctx, v8_get(method)) ? v8_invoke(ctx, method, receiver, argc, argv, false) : NULL;
+    if (!method)
+        return NULL;
+    return JS_IsFunction(ctx, v8_get(method)) ? v8_invoke(ctx, method, receiver, argc, argv, false) : v8_local(isolate, JS_UNDEFINED);
 }
 
 /// `node::MakeCallback(v8::Isolate*, v8::Local<v8::Object>, char const*, int, v8::Local<v8::Value>*, node::async_context)`.

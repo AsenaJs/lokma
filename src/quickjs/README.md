@@ -381,7 +381,7 @@ Addons that include `v8.h` are compiled against the headers of Node 26 (`NODE_MO
 - The words of a callback frame are slots too. What the return value names survives the scope that it was made in.
 - `Reset()` and `SetWeak()` do not release at once: inline code copies the word of a `Global` into a slot. `v8_drop` keeps the cell until no slot names it.
 - A weak cell holds nothing. The first function that reads the value holds it again for the rest of the call.
-- A `TryCatch` takes the pending exception at the first function that fails or asks (`v8_failed`), and only what the callback that made it threw.
+- A `TryCatch` takes the pending exception at the first function that fails or asks (`v8_failed`), and only what the callback that made it threw. One that is made while an exception is pending sets that one aside and throws it again at its end, unless it caught another one.
 - A method of the interface that is called while an exception is pending works, and the exception stays (`V8_UNGATED`).
 - Callbacks and scopes of Node-API call `lk_v8_open` and `lk_v8_close`, so an addon may use both interfaces.
 

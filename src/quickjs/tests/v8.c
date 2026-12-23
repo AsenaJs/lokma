@@ -196,7 +196,8 @@ static bool evaluate(const char *source, const char *file)
 static const char prelude[] =
     "globalThis.global = globalThis;"
     "globalThis.Buffer = class Buffer extends Uint8Array {"
-    " static from(text, encoding) { return new Buffer(encoding === 'hex' ? (text.match(/../g) ?? []).map(it => parseInt(it, 16)) : []); }"
+    " static from(text, encoding) { return new Buffer(encoding === 'hex' ? (text.match(/../g) ?? []).map(it => parseInt(it, 16))"
+    " : encoding === 'base64' ? Uint8Array.fromBase64(text) : []); }"
     " toString(encoding) { return encoding === 'hex' ? this.toHex() : String.fromCharCode(...this); } };"
     "globalThis.process = { isBun: true };"
     "globalThis.Bun = { gc: collectGarbage };"
@@ -361,6 +362,13 @@ static void profiles_a_program(void)
     CHECK(!lk_sampler && !profiler_state(rt)->logs[PROFILER_V8_LOG].count);
     _ZN2v810CpuProfile6DeleteEv(a);
     _ZN2v810CpuProfile6DeleteEv(b);
+    CHECK(_ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEENS_16CpuProfilingModeEbj(profiler, first, 0, true, 1)
+        == V8_PROFILE_STARTED);
+    for (int i = 0; i < 3; i++)
+        _ZN2v811CpuProfiler13CollectSampleEPNS_7IsolateESt8optionalImE(isolate);
+    V8Profile *limited = _ZN2v811CpuProfiler13StopProfilingENS_5LocalINS_6StringEEE(profiler, first);
+    CHECK(limited->sample_count == 1 && hits_below(limited->nodes) >= 3);
+    _ZN2v810CpuProfile6DeleteEv(limited);
     CHECK(_ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEEb(profiler, first, true) == V8_PROFILE_STARTED);
     _ZN2v811CpuProfiler7DisposeEv(profiler);
     CHECK(!lk_sampler);
@@ -369,7 +377,9 @@ static void profiles_a_program(void)
 
 static void run_wide(void)
 {
-    evaluate("wide(load(widePath), printLine)", "prelude.js");
+    evaluate("globalThis.rest = wide(load(widePath), printLine)", "prelude.js");
+    jobs();
+    evaluate("rest()", "prelude.js");
 }
 
 static void has_the_rest_of_the_interface(void)
@@ -379,6 +389,7 @@ static void has_the_rest_of_the_interface(void)
     char *found = captured(run_wide);
     CHECK(is_same_output(found, V8_TEST_WIDE_EXPECTED));
     free(found);
+    CHECK(evaluate("delete globalThis.rest", "prelude.js"));
 }
 
 static void run_weird_receivers(void)

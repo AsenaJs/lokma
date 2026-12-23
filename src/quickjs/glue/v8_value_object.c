@@ -20,6 +20,7 @@ enum {
 /// `v8::PropertyFilter`, which has the numbers of `napi_key_filter`.
 enum {
     V8_FILTER_ENUMERABLE = 2,
+    V8_FILTER_NO_STRINGS = 8,
     V8_FILTER_NO_SYMBOLS = 16,
 };
 
@@ -124,6 +125,8 @@ static V8Local v8_object_keys(V8Local this, V8Local context, bool own, int filte
 {
     JSContext *ctx = v8_context_of(context);
     V8Isolate *isolate = v8_isolate_of(ctx);
+    if (filter & V8_FILTER_NO_STRINGS && filter & V8_FILTER_NO_SYMBOLS)
+        return v8_local(isolate, JS_NewArray(ctx));
     napi_value keys = NULL;
     napi_get_all_property_names(isolate->env, v8_to_napi(this), own ? napi_key_own_only : napi_key_include_prototypes, filter,
         conversion == V8_KEYS_TO_STRINGS ? napi_key_numbers_to_strings : napi_key_keep_numbers, &keys);
@@ -135,12 +138,17 @@ static V8Local v8_object_keys(V8Local this, V8Local context, bool own, int filte
     for (uint32_t i = 0; i < _ZNK2v85Array6LengthEv(all) && !JS_IsException(names); i++) {
         JSValue key = JS_GetPropertyUint32(ctx, v8_get(all), i);
         uint32_t index;
-        JSAtom atom = JS_ValueToAtom(ctx, key);
-        if (JS_AtomIsArrayIndex(ctx, &index, atom))
+        JSAtom atom = JS_IsException(key) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, key);
+        bool is_failed = atom == JS_ATOM_NULL;
+        if (is_failed || JS_AtomIsArrayIndex(ctx, &index, atom))
             JS_FreeValue(ctx, key);
         else
-            JS_DefinePropertyValueUint32(ctx, names, count++, key, JS_PROP_C_W_E);
+            is_failed = JS_DefinePropertyValueUint32(ctx, names, count++, key, JS_PROP_C_W_E) < 0;
         JS_FreeAtom(ctx, atom);
+        if (is_failed) {
+            JS_FreeValue(ctx, names);
+            names = JS_EXCEPTION;
+        }
     }
     return v8_local(isolate, names);
 }
@@ -174,7 +182,7 @@ V8_EXPORT V8Local _ZN2v86Object19GetOwnPropertyNamesENS_5LocalINS_7ContextEEENS_
 }
 
 /// `v8::Object::GetPropertyAttributes(v8::Local<v8::Context>, v8::Local<v8::Value>)`: of the nearest object that has the
-/// property.
+/// property. A proxy is the last one that is asked, its trap `getPrototypeOf` does not run.
 V8_EXPORT V8MaybeInt32 _ZN2v86Object21GetPropertyAttributesENS_5LocalINS_7ContextEEENS1_INS_5ValueEEE(V8Local this, V8Local context,
     V8Local key)
 {
@@ -192,7 +200,7 @@ V8_EXPORT V8MaybeInt32 _ZN2v86Object21GetPropertyAttributesENS_5LocalINS_7Contex
                 | (descriptor.flags & JS_PROP_CONFIGURABLE ? 0 : V8_DONT_DELETE);
             js_free_desc(ctx, &descriptor);
         }
-        JSValue above = found ? JS_NULL : JS_GetPrototype(ctx, object);
+        JSValue above = found || JS_IsProxy(object) ? JS_NULL : JS_GetPrototype(ctx, object);
         JS_FreeValue(ctx, object);
         object = above;
         found = JS_IsException(above) ? -1 : found;
@@ -488,10 +496,7 @@ static V8Local v8_collection_new(V8Isolate *isolate, int magic)
     JSContext *ctx = v8_realm(isolate);
     V8_UNGATED(ctx);
     JSValueConst arguments[] = { JS_UNDEFINED };
-    JSValue prototype = ctx->class_proto[JS_CLASS_MAP + magic];
-    JSProperty *property;
-    find_own_property(&property, JS_VALUE_GET_OBJ(prototype), JS_ATOM_constructor);
-    return v8_local(isolate, js_map_constructor(ctx, property->u.value, 0, arguments, magic));
+    return v8_local(isolate, js_map_constructor(ctx, JS_UNDEFINED, 0, arguments, magic));
 }
 
 static V8Local v8_collection_entries(V8Local this, bool is_map)
@@ -505,11 +510,15 @@ static V8Local v8_collection_entries(V8Local this, bool is_map)
     struct list_head *el;
     list_for_each(el, &state->records) {
         const JSMapRecord *record = list_entry(el, JSMapRecord, link);
+        if (JS_IsException(entries))
+            break;
         if (record->empty)
             continue;
-        JS_DefinePropertyValueUint32(ctx, entries, count++, js_dup(record->key), JS_PROP_C_W_E);
-        if (is_map)
-            JS_DefinePropertyValueUint32(ctx, entries, count++, js_dup(record->value), JS_PROP_C_W_E);
+        if (JS_DefinePropertyValueUint32(ctx, entries, count++, js_dup(record->key), JS_PROP_C_W_E) < 0
+            || (is_map && JS_DefinePropertyValueUint32(ctx, entries, count++, js_dup(record->value), JS_PROP_C_W_E) < 0)) {
+            JS_FreeValue(ctx, entries);
+            entries = JS_EXCEPTION;
+        }
     }
     return v8_local(isolate, entries);
 }
@@ -620,18 +629,18 @@ V8_EXPORT V8Local _ZN2v85Proxy3NewENS_5LocalINS_7ContextEEENS1_INS_6ObjectEEES5_
     return v8_local(v8_isolate_of(ctx), JS_NewProxy(ctx, v8_get(target), v8_get(handler)));
 }
 
-/// `v8::Proxy::GetTarget()`.
+/// `v8::Proxy::GetTarget()`: null when the proxy is revoked.
 V8_EXPORT V8Local _ZN2v85Proxy9GetTargetEv(V8Local this)
 {
     const JSProxyData *proxy = JS_GetOpaque(v8_get(this), JS_CLASS_PROXY);
-    return v8_local(v8_current(), js_dup(proxy->target));
+    return v8_local(v8_current(), proxy->is_revoked ? JS_NULL : js_dup(proxy->target));
 }
 
-/// `v8::Proxy::GetHandler()`.
+/// `v8::Proxy::GetHandler()`: null when the proxy is revoked.
 V8_EXPORT V8Local _ZN2v85Proxy10GetHandlerEv(V8Local this)
 {
     const JSProxyData *proxy = JS_GetOpaque(v8_get(this), JS_CLASS_PROXY);
-    return v8_local(v8_current(), js_dup(proxy->handler));
+    return v8_local(v8_current(), proxy->is_revoked ? JS_NULL : js_dup(proxy->handler));
 }
 
 /// `v8::Promise::Resolver::New(v8::Local<v8::Context>)`: the resolver is the promise.

@@ -3,8 +3,6 @@
 
 #include "v8.h"
 
-#include <dlfcn.h>
-
 static bool v8_is_class_between(V8Local this, JSClassID first, JSClassID last)
 {
     JSClassID id = JS_GetClassID(v8_get(this));
@@ -53,21 +51,10 @@ static V8Lent *v8_lent_new(V8Lent content)
     return lent;
 }
 
-/// A function of the C library's allocator, which `new` and `delete` of an addon use. `malloc` and `free` of a whole
-/// program are its own, and memory that changes hands has to be freed where it came from.
-static void *v8_addon_allocator(const char *name)
-{
-    void *function = dlsym(RTLD_DEFAULT, name);
-    if (!function)
-        v8_fatal("the allocator of the C library is not there");
-    return function;
-}
-
 /// The caller frees it with `operator delete`.
-static V8Store *v8_store_new(JSValue buffer)
+static V8Store *v8_store_new(const V8Isolate *isolate, JSValue buffer)
 {
-    void *(*allocate)(size_t) = (void *(*)(size_t))v8_addon_allocator("malloc");
-    V8Store *store = allocate(sizeof(*store));
+    V8Store *store = isolate->allocate(sizeof(*store));
     if (!store)
         abort();
     *store = (V8Store){ .runtime = lk_thread_runtime, .buffer = buffer };
@@ -92,7 +79,7 @@ _ZN2v811ArrayBuffer15NewBackingStoreEPNS_7IsolateEmNS_30BackingStoreInitializati
         *result = NULL;
         return result;
     }
-    *result = v8_store_new(buffer);
+    *result = v8_store_new(isolate, buffer);
     return result;
 }
 
@@ -101,11 +88,12 @@ V8_EXPORT V8Store **_ZN2v811ArrayBuffer15NewBackingStoreEPvmPFvS1_mS1_ES1_(V8Sto
     void *hint)
 {
     V8Isolate *isolate = v8_current();
+    V8_UNGATED(v8_realm(isolate));
     napi_value buffer = NULL;
     V8Lent *lent = v8_lent_new((V8Lent){ .deleter = deleter, .length = length, .hint = hint });
     if (napi_create_external_arraybuffer(isolate->env, data, length, v8_lent_return, lent, &buffer) != napi_ok)
         v8_fatal("v8::ArrayBuffer::NewBackingStore failed");
-    *result = v8_store_new(lk_dup((LkValue)(uintptr_t)buffer));
+    *result = v8_store_new(isolate, lk_dup((LkValue)(uintptr_t)buffer));
     return result;
 }
 
@@ -294,17 +282,18 @@ V8_EXPORT V8Local _ZN4node6Buffer3NewEPN2v87IsolateEPcmPFvS4_PvES5_(V8Isolate *i
     V8_UNGATED(v8_realm(isolate));
     napi_value buffer = NULL;
     V8Lent *lent = v8_lent_new((V8Lent){ .release = release, .length = length, .hint = hint });
-    napi_create_external_buffer(isolate->env, length, data, v8_lent_return, lent, &buffer);
+    if (napi_create_external_buffer(isolate->env, length, data, v8_lent_return, lent, &buffer) != napi_ok)
+        v8_lent_return(isolate->env, data, lent);
     return v8_from_napi(isolate, buffer);
 }
 
 static void v8_free_bytes(char *data, void *hint)
 {
-    ((void (*)(void *))v8_addon_allocator("free"))(data);
+    ((void (*)(void *))hint)(data);
 }
 
 /// `node::Buffer::New(v8::Isolate*, char*, unsigned long)`: takes memory of `malloc`.
 V8_EXPORT V8Local _ZN4node6Buffer3NewEPN2v87IsolateEPcm(V8Isolate *isolate, char *data, size_t length)
 {
-    return _ZN4node6Buffer3NewEPN2v87IsolateEPcmPFvS4_PvES5_(isolate, data, length, v8_free_bytes, NULL);
+    return _ZN4node6Buffer3NewEPN2v87IsolateEPcmPFvS4_PvES5_(isolate, data, length, v8_free_bytes, (void *)isolate->deallocate);
 }

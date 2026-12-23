@@ -94,21 +94,62 @@ V8_EXPORT V8Local _ZN4node6EncodeEPN2v87IsolateEPKtm(V8Isolate *isolate, const u
     return _ZN4node9TryEncodeEPN2v87IsolateEPKtm(isolate, data, length);
 }
 
-/// The bytes that a value is in an encoding. A view is its own bytes for `BUFFER` and `LATIN1`, anything else a text.
-static V8Local v8_decoded(V8Isolate *isolate, V8Local value, unsigned encoding)
+/// Whether the bytes of a value in `encoding` are its own: a view in `BUFFER` and `LATIN1`.
+static bool v8_is_own_bytes(V8Local value, unsigned encoding)
 {
-    if (_ZNK2v85Value17IsArrayBufferViewEv(value) && (encoding == V8_NODE_BUFFER || encoding == V8_NODE_LATIN1))
-        return value;
-    V8Local text = v8_local(isolate, JS_ToString(v8_realm(isolate), v8_get(value)));
-    return text ? _ZN4node6Buffer3NewEPN2v87IsolateENS1_5LocalINS1_6StringEEENS_8encodingE(isolate, text, encoding) : NULL;
+    return (encoding == V8_NODE_BUFFER || encoding == V8_NODE_LATIN1) && _ZNK2v85Value17IsArrayBufferViewEv(value);
+}
+
+/// How long Node says a string is in an encoding: for base64 the length of that many bytes written as base64, for hex
+/// half of the characters, whatever they are.
+static size_t v8_encoded_length(V8Isolate *isolate, V8Local text, unsigned encoding)
+{
+    size_t length = v8_view(text).length;
+    switch (encoding) {
+    case V8_NODE_ASCII:
+    case V8_NODE_LATIN1:
+        return length;
+    case V8_NODE_UCS2:
+        return 2 * length;
+    case V8_NODE_HEX:
+        return length / 2;
+    case V8_NODE_BASE64:
+        return (length + 2) / 3 * 4;
+    case V8_NODE_BASE64URL:
+        return (4 * length + 2) / 3;
+    default:
+        return _ZNK2v86String12Utf8LengthV2EPNS_7IsolateE(text, isolate);
+    }
+}
+
+/// Writes as much of a string as fits, whole characters and code units only, without a terminator.
+static size_t v8_write_encoded(V8Isolate *isolate, char *to, size_t room, V8Local text, unsigned encoding)
+{
+    if (encoding == V8_NODE_ASCII || encoding == V8_NODE_LATIN1 || encoding == V8_NODE_UCS2) {
+        LkStringView view = v8_view(text);
+        size_t width = encoding == V8_NODE_UCS2 ? 2 : 1;
+        size_t units = view.length < room / width ? view.length : room / width;
+        for (size_t i = 0; i < units; i++) {
+            uint16_t unit = view.is_16_bit ? ((const uint16_t *)view.characters)[i] : ((const uint8_t *)view.characters)[i];
+            memcpy(to + i * width, &unit, width);
+        }
+        return units * width;
+    }
+    if (encoding == V8_NODE_HEX || encoding == V8_NODE_BASE64 || encoding == V8_NODE_BASE64URL) {
+        V8Local bytes = _ZN4node6Buffer3NewEPN2v87IsolateENS1_5LocalINS1_6StringEEENS_8encodingE(isolate, text, encoding);
+        return bytes ? _ZN2v815ArrayBufferView12CopyContentsEPvm(bytes, to, room) : 0;
+    }
+    return _ZNK2v86String11WriteUtf8V2EPNS_7IsolateEPcmiPm(text, isolate, to, room, V8_WRITE_REPLACE_INVALID, NULL);
 }
 
 /// `node::DecodeBytes(v8::Isolate*, v8::Local<v8::Value>, node::encoding)`: -1 for what has no text.
 V8_EXPORT ssize_t _ZN4node11DecodeBytesEPN2v87IsolateENS0_5LocalINS0_5ValueEEENS_8encodingE(V8Isolate *isolate, V8Local value, unsigned encoding)
 {
+    if (v8_is_own_bytes(value, encoding))
+        return _ZN4node6Buffer6LengthEN2v85LocalINS1_5ValueEEE(value);
     size_t mark = v8_open(isolate);
-    V8Local bytes = v8_decoded(isolate, value, encoding);
-    ssize_t length = bytes ? (ssize_t)_ZN4node6Buffer6LengthEN2v85LocalINS1_5ValueEEE(bytes) : -1;
+    V8Local text = v8_local(isolate, JS_ToString(v8_realm(isolate), v8_get(value)));
+    ssize_t length = text ? (ssize_t)v8_encoded_length(isolate, text, encoding) : -1;
     v8_close(isolate, mark);
     return length;
 }
@@ -117,11 +158,11 @@ V8_EXPORT ssize_t _ZN4node11DecodeBytesEPN2v87IsolateENS0_5LocalINS0_5ValueEEENS
 V8_EXPORT ssize_t _ZN4node11DecodeWriteEPN2v87IsolateEPcmNS0_5LocalINS0_5ValueEEENS_8encodingE(V8Isolate *isolate, char *to, size_t room,
     V8Local value, unsigned encoding)
 {
+    if (v8_is_own_bytes(value, encoding))
+        return _ZN2v815ArrayBufferView12CopyContentsEPvm(value, to, room);
     size_t mark = v8_open(isolate);
-    V8Local bytes = v8_decoded(isolate, value, encoding);
-    size_t written = 0;
-    if (bytes)
-        written = _ZN2v815ArrayBufferView12CopyContentsEPvm(bytes, to, room);
+    V8Local text = v8_local(isolate, JS_ToString(v8_realm(isolate), v8_get(value)));
+    size_t written = text ? v8_write_encoded(isolate, to, room, text, encoding) : 0;
     v8_close(isolate, mark);
     return written;
 }
@@ -153,8 +194,10 @@ V8_EXPORT unsigned _ZN4node13ParseEncodingEPN2v87IsolateENS0_5LocalINS0_5ValueEE
     const char *text = JS_IsString(v8_get(value)) ? JS_ToCString(ctx, v8_get(value)) : NULL;
     unsigned found = otherwise;
     for (size_t i = 0; text && i < countof(names); i++) {
-        if (!strcasecmp(text, names[i].name))
+        if (!strcasecmp(text, names[i].name)) {
             found = names[i].encoding;
+            break;
+        }
     }
     JS_FreeCString(ctx, text);
     return found;

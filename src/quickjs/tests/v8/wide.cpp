@@ -438,6 +438,163 @@ void Callbacks(const FunctionCallbackInfo<Value>& info) {
   info.GetReturnValue().Set(Array::New(isolate, results, 3));
 }
 
+std::string record;
+
+void Recorded(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  info.GetReturnValue().Set(text(isolate, record.c_str()));
+  record.clear();
+}
+
+void NoWords(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  Local<Value> results[] = {BigInt::NewFromWords(context, 0, 0, nullptr).ToLocalChecked(),
+                            BigInt::NewFromWords(context, 1, 0, nullptr).ToLocalChecked()};
+  info.GetReturnValue().Set(Array::New(isolate, results, 2));
+}
+
+void TooManyWords(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  static const uint64_t words[1] = {1};
+  TryCatch tried(isolate);
+  bool made = !BigInt::NewFromWords(context, 0, 1 << 30, words).IsEmpty();
+  Local<Value> results[] = {Boolean::New(isolate, made), Boolean::New(isolate, tried.HasCaught()),
+                            tried.HasCaught() ? tried.Exception() : Null(isolate).As<Value>()};
+  tried.Reset();
+  info.GetReturnValue().Set(Array::New(isolate, results, 3));
+}
+
+void WordsWhileThrown(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  static const uint64_t words[1] = {1};
+  isolate->ThrowError("pending");
+  record = BigInt::NewFromWords(context, 0, 1, words).IsEmpty() ? "empty" : "made";
+}
+
+void WordCount(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  int sign = -1, count = 0;
+  info[0].As<BigInt>()->ToWordsArray(&sign, &count, nullptr);
+  uint64_t word[1] = {0};
+  int other = -1, room = 1;
+  info[0].As<BigInt>()->ToWordsArray(&other, &room, word);
+  Local<Value> results[] = {Integer::New(isolate, sign), Integer::New(isolate, count), Integer::New(isolate, other),
+                            Integer::New(isolate, room), BigInt::NewFromUnsigned(isolate, word[0])};
+  info.GetReturnValue().Set(Array::New(isolate, results, 5));
+}
+
+void Flags(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  info.GetReturnValue().Set(Integer::New(isolate, info[0].As<RegExp>()->GetFlags()));
+}
+
+void ProxyParts(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  Local<Value> results[] = {info[0].As<Proxy>()->GetTarget(), info[0].As<Proxy>()->GetHandler()};
+  info.GetReturnValue().Set(Array::New(isolate, results, 2));
+}
+
+void Attributes(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  Maybe<PropertyAttribute> attributes = info[0].As<Object>()->GetPropertyAttributes(context, info[1]);
+  if (attributes.IsNothing()) return;
+  info.GetReturnValue().Set(static_cast<int>(attributes.FromJust()));
+}
+
+void Keys(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  Local<Array> keys;
+  if (info[0].As<Object>()
+          ->GetPropertyNames(context, KeyCollectionMode::kOwnOnly,
+                             static_cast<PropertyFilter>(info[1].As<Int32>()->Value()),
+                             info[2]->IsTrue() ? IndexFilter::kSkipIndices : IndexFilter::kIncludeIndices,
+                             KeyConversionMode::kConvertToString)
+          .ToLocal(&keys))
+    info.GetReturnValue().Set(keys);
+}
+
+void MessageOf(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  TryCatch tried(isolate);
+  if (info[0].As<Function>()->Call(context, Null(isolate), 0, nullptr).IsEmpty())
+    info.GetReturnValue().Set(tried.Message()->Get());
+}
+
+void ThrownInACatcher(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  isolate->ThrowError("pending");
+  TryCatch tried(isolate);
+  isolate->ThrowError("second");
+  record = tried.HasCaught() ? *String::Utf8Value(isolate, tried.Exception()) : "not caught";
+}
+
+void CatcherWhileThrown(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  isolate->ThrowError("pending");
+  TryCatch tried(isolate);
+  record = tried.HasCaught() ? "caught" : "not caught";
+  record += tried.Exception().IsEmpty() ? ", no exception" : ", an exception";
+}
+
+void StoreWhileThrown(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  static uint8_t memory[4] = {1, 2, 3, 4};
+  isolate->ThrowError("pending");
+  std::unique_ptr<BackingStore> store = ArrayBuffer::NewBackingStore(memory, sizeof memory, [](void*, size_t, void*) {}, nullptr);
+  record = std::to_string(store->ByteLength());
+}
+
+void TooLargeBuffer(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  static char lent[4];
+  static int released = 0;
+  released = 0;
+  TryCatch tried(isolate);
+  bool made = !node::Buffer::New(isolate, lent, size_t(1) << 62, [](char*, void* count) { ++*static_cast<int*>(count); }, &released).IsEmpty();
+  Local<Value> results[] = {Boolean::New(isolate, made), Boolean::New(isolate, tried.HasCaught()), Integer::New(isolate, released),
+                            tried.HasCaught() ? tried.Exception() : Null(isolate).As<Value>()};
+  tried.Reset();
+  info.GetReturnValue().Set(Array::New(isolate, results, 4));
+}
+
+void Decode(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  node::encoding encoding = static_cast<node::encoding>(info[1].As<Int32>()->Value());
+  Local<Array> results = Array::New(isolate);
+  results->Set(context, 0, Integer::New(isolate, static_cast<int>(node::DecodeBytes(isolate, info[0], encoding)))).FromJust();
+  if (info[2]->IsInt32()) {
+    size_t room = info[2].As<Int32>()->Value();
+    char bytes[16];
+    memset(bytes, '.', sizeof bytes);
+    ssize_t written = node::DecodeWrite(isolate, bytes, room, info[0], encoding);
+    std::string shown;
+    for (size_t i = 0; i < room + 2; i++) {
+      char hex[3];
+      snprintf(hex, sizeof hex, "%02x", static_cast<uint8_t>(bytes[i]));
+      shown += hex;
+    }
+    results->Set(context, 1, Integer::New(isolate, static_cast<int>(written))).FromJust();
+    results->Set(context, 2, text(isolate, shown.c_str())).FromJust();
+  }
+  info.GetReturnValue().Set(results);
+}
+
+void CallByName(const FunctionCallbackInfo<Value>& info) {
+  ARGUMENTS;
+  Local<Object> object = info[0].As<Object>();
+  TryCatch tried(isolate);
+  MaybeLocal<Value> returned =
+      info[2]->IsTrue() ? node::MakeCallback(isolate, object, *String::Utf8Value(isolate, info[1]), 0, nullptr, {0, 0})
+                        : node::MakeCallback(isolate, object, info[1].As<String>(), 0, nullptr, {0, 0});
+  Local<Value> value;
+  bool made = returned.ToLocal(&value);
+  Local<Value> results[] = {Boolean::New(isolate, made), made ? value : Null(isolate).As<Value>(),
+                            Boolean::New(isolate, tried.HasCaught()),
+                            tried.HasCaught() ? tried.Exception() : Null(isolate).As<Value>()};
+  tried.Reset();
+  info.GetReturnValue().Set(Array::New(isolate, results, 4));
+}
+
 }
 
 NODE_MODULE_INIT() {
@@ -450,6 +607,10 @@ NODE_MODULE_INIT() {
                    {"externalStrings", ExternalStrings}, {"freedStrings", FreedStrings}, {"row", Row}, {"objects", Objects},
                    {"privates", Privates}, {"symbols", Symbols}, {"tryCall", Try}, {"tryNative", TryNative}, {"errors", Errors},
                    {"buffers", Buffers}, {"arrayBuffers", ArrayBuffers}, {"encodings", Encodings}, {"collections", Collections}, {"promises", Promises},
-                   {"scripts", Scripts}, {"values", Values}, {"isolates", Isolates}, {"callbacks", Callbacks}};
+                   {"scripts", Scripts}, {"values", Values}, {"isolates", Isolates}, {"callbacks", Callbacks},
+                   {"recorded", Recorded}, {"noWords", NoWords}, {"tooManyWords", TooManyWords}, {"wordsWhileThrown", WordsWhileThrown},
+                   {"wordCount", WordCount}, {"flags", Flags}, {"proxyParts", ProxyParts}, {"attributes", Attributes}, {"keys", Keys},
+                   {"messageOf", MessageOf}, {"catcherWhileThrown", CatcherWhileThrown}, {"thrownInACatcher", ThrownInACatcher}, {"storeWhileThrown", StoreWhileThrown},
+                   {"tooLargeBuffer", TooLargeBuffer}, {"decode", Decode}, {"callByName", CallByName}};
   for (const auto& function : functions) NODE_SET_METHOD(exports, function.name, function.callback);
 }

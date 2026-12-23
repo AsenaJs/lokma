@@ -6,6 +6,7 @@
 
 #include "v8.h"
 
+#include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -480,9 +481,10 @@ static void v8_failed(V8Isolate *isolate)
         const JSFunctionBytecode *code = JS_IsObject(function) ? JS_GetFunctionBytecode(function) : NULL;
         tried->file = code ? JS_DupAtomRT(rt, code->filename) : JS_ATOM_NULL;
     }
-    V8Cell *previous = tried->has_caught ? v8_cell_of(tried->exception) : NULL;
+    V8Cell *previous = tried->has_caught || tried->holds_earlier ? v8_cell_of(tried->exception) : NULL;
     v8_cell_of_value(isolate, error, &tried->exception);
     tried->has_caught = true;
+    tried->holds_earlier = false;
     if (previous)
         v8_cell_release(isolate, previous);
 }
@@ -592,6 +594,16 @@ static const LkStateOps v8_isolate_ops = {
     .destroy = v8_isolate_destroy,
 };
 
+/// A function of the C library's allocator. `malloc` and `free` of a whole program are its own, and memory that changes
+/// hands has to be freed where it came from.
+static void *v8_addon_allocator(const char *name)
+{
+    void *function = dlsym(RTLD_DEFAULT, name);
+    if (!function)
+        v8_fatal("the allocator of the C library is not there");
+    return function;
+}
+
 /// Without `ctx` the realm is that of the first addon. Null if no addon was loaded.
 static V8Isolate *v8_isolate_ready(JSRuntime *rt, JSContext *ctx)
 {
@@ -603,6 +615,8 @@ static V8Isolate *v8_isolate_ready(JSRuntime *rt, JSContext *ctx)
         return NULL;
     isolate->env = env;
     NapiEnv__ref(env);
+    isolate->allocate = (void *(*)(size_t))v8_addon_allocator("malloc");
+    isolate->deallocate = (void (*)(void *))v8_addon_allocator("free");
     isolate->runtime = lk_runtime_of(rt);
     isolate->dropped_limit = V8_DROPPED_LIMIT;
     isolate->event_loop = Bun__Bindgen__DomContextNative__identifier(Bun__Bindgen__DomContextNative__ofRealm(env->ctx));

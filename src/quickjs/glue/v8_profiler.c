@@ -53,6 +53,7 @@ typedef struct V8Session {
     char *title;
     uint64_t start_ns;
     bool records_samples;
+    uint32_t most_samples;
 } V8Session;
 
 /// `v8::CpuProfiler`.
@@ -180,7 +181,7 @@ static V8Profile *v8_profile_make(const V8Profiler *profiler, const V8Session *s
         nodes[node].hits++;
         if (sample->depth)
             v8_profile_tick(&report, &nodes[node], &log->frames[sample->first]);
-        if (!session->records_samples)
+        if (!session->records_samples || profile->sample_count >= session->most_samples)
             continue;
         profile->samples[profile->sample_count] = node;
         profile->times[profile->sample_count++] = sample->time_ns / 1000;
@@ -278,7 +279,7 @@ V8_EXPORT V8ProfilingResult _ZN2v811CpuProfiler5StartENS_5LocalINS_6StringEEENS_
     this->sessions = profiler_grow(this->sessions, &this->capacity, this->count + 1, sizeof(*this->sessions));
     if (this->isolate->running_profiles++ == 0)
         profiler_log_start(this->isolate->runtime->rt, PROFILER_V8_LOG, this->interval_us);
-    this->sessions[this->count++] = (V8Session){ ++this->last_id, name, js__hrtime_ns(), records_samples };
+    this->sessions[this->count++] = (V8Session){ ++this->last_id, name, js__hrtime_ns(), records_samples, most_samples };
     return (V8ProfilingResult){ this->last_id, V8_PROFILE_STARTED };
 }
 
@@ -292,7 +293,7 @@ V8_EXPORT int _ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEENS_16Cp
 /// `v8::CpuProfiler::StartProfiling(v8::Local<v8::String>, bool)`.
 V8_EXPORT int _ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEEb(V8Profiler *this, V8Local title, bool records_samples)
 {
-    return _ZN2v811CpuProfiler5StartENS_5LocalINS_6StringEEENS_16CpuProfilingModeEbj(this, title, 0, records_samples, 0).status;
+    return _ZN2v811CpuProfiler5StartENS_5LocalINS_6StringEEENS_16CpuProfilingModeEbj(this, title, 0, records_samples, UINT32_MAX).status;
 }
 
 static V8Profile *v8_profile_stop(V8Profiler *profiler, size_t index)

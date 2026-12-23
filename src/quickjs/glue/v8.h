@@ -173,6 +173,9 @@ typedef struct V8Isolate {
     V8Address roots[V8_ROOT_COUNT];
     LkRuntime *runtime;
     napi_env env;
+    /// `malloc` and `free` of the C library, which `new` and `delete` of an addon use.
+    void *(*allocate)(size_t size);
+    void (*deallocate)(void *memory);
     V8Address *slots;
     V8Cell **owners;
     size_t capacity;
@@ -226,6 +229,8 @@ struct V8TryCatch {
     bool has_caught;
     bool is_rethrown;
     bool is_verbose;
+    /// `exception` is the one that was pending when it was made, not one that it caught.
+    bool holds_earlier;
     /// The script that threw, where `line` and `column` are. They are those of the code that runs, not of the program.
     JSAtom file;
 };
