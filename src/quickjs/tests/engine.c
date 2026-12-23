@@ -548,6 +548,45 @@ static void a_plain_promise_is_followed_directly(void)
 }
 
 /// Whatever a script can change about a promise is seen by the next `await`, `then()` and `return`, as in the stock Bun.
+/// Without memory for the reaction the promise that follows is rejected, as when `then` throws, and the job itself does not fail.
+static void a_promise_that_cannot_be_followed_rejects(void)
+{
+    js("globalThis.inner = new Promise(() => {}); globalThis.outer = new Promise(() => {}); globalThis.follow = Promise.prototype.then; undefined");
+    JSValue arguments[3] = { lk_dup(js("outer")), lk_dup(js("inner")), lk_dup(js("follow")) };
+    JS_SetMemoryLimit(rt, 1);
+    JSValue result = js_promise_resolve_thenable_job(ctx, 3, vc(arguments));
+    JS_SetMemoryLimit(rt, 0);
+    CHECK(JS_IsUndefined(result) && !JS_HasException(ctx));
+    CHECK(JS_PromiseState(ctx, arguments[0]) == JS_PROMISE_REJECTED && JS_PromiseState(ctx, arguments[1]) == JS_PROMISE_PENDING);
+    for (int i = 0; i < 3; i++)
+        JS_FreeValue(ctx, arguments[i]);
+    js("delete globalThis.inner; delete globalThis.outer; delete globalThis.follow");
+}
+
+static int64_t blocks_in_use(void)
+{
+    JSMemoryUsage usage;
+    JS_ComputeMemoryUsage(rt, &usage);
+    return usage.memory_used_count;
+}
+
+/// The state of a promise is no block, and its two resolving functions share one.
+static void a_promise_is_counted_as_it_lies(void)
+{
+    for (int first = 0; first < 2; first++) {
+        JSValue settle[2], promise = JS_NewPromiseCapability(ctx, settle);
+        int64_t before = blocks_in_use();
+        js_promise_of(promise)->is_handled = true;
+        int64_t with_both = blocks_in_use();
+        CHECK(with_both == before);
+        JS_FreeValue(ctx, settle[first]);
+        int64_t with_one = blocks_in_use();
+        JS_FreeValue(ctx, settle[1 - first]);
+        CHECK(with_one - blocks_in_use() == with_both - with_one + 1);
+        JS_FreeValue(ctx, promise);
+    }
+}
+
 static void changed_promises_are_asked_again(void)
 {
     static const char *const same[] = { "promise", "Object.freeze(promise)" };
@@ -665,6 +704,8 @@ RUN_TESTS({ "prepare", prepare },
     { "a handler that dies is told last", a_handler_that_dies_is_told_last },
     { "a promise is complete from the start", a_promise_is_complete_from_the_start },
     { "a plain promise is followed directly", a_plain_promise_is_followed_directly },
+    { "a promise that cannot be followed rejects", a_promise_that_cannot_be_followed_rejects },
+    { "a promise is counted as it lies", a_promise_is_counted_as_it_lies },
     { "changed promises are asked again", changed_promises_are_asked_again },
     { "promises settle in the order of Bun", promises_settle_in_the_order_of_bun },
     { "instanceof calls no function of the engine", instanceof_calls_no_function_of_the_engine },

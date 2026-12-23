@@ -8679,6 +8679,18 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
                 }
             }
             break;
+        case JS_CLASS_PROMISE:
+            break;
+        case JS_CLASS_PROMISE_RESOLVE_FUNCTION:
+        case JS_CLASS_PROMISE_REJECT_FUNCTION:
+            {
+                JSPromiseFunctionData *both = p->u.promise_function_data;
+                if (both && (p->class_id == JS_CLASS_PROMISE_RESOLVE_FUNCTION || both->ref_count == 1)) {
+                    s->memory_used_count += 1;
+                    s->memory_used_size += sizeof(*both);
+                }
+            }
+            break;
         case JS_CLASS_GENERATOR:         /* u.generator_data */
         case JS_CLASS_UINT8C_ARRAY:      /* u.typed_array / u.array */
         case JS_CLASS_INT8_ARRAY:        /* u.typed_array / u.array */
@@ -8702,9 +8714,6 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
         case JS_CLASS_ARRAY_ITERATOR:    /* u.array_iterator_data */
         case JS_CLASS_STRING_ITERATOR:   /* u.array_iterator_data */
         case JS_CLASS_PROXY:             /* u.proxy_data */
-        case JS_CLASS_PROMISE:           /* u.promise */
-        case JS_CLASS_PROMISE_RESOLVE_FUNCTION:  /* u.promise_function_data */
-        case JS_CLASS_PROMISE_REJECT_FUNCTION:   /* u.promise_function_data */
         case JS_CLASS_ASYNC_FUNCTION_RESOLVE:    /* u.async_function_data */
         case JS_CLASS_ASYNC_FUNCTION_REJECT:     /* u.async_function_data */
         case JS_CLASS_ASYNC_FROM_SYNC_ITERATOR:  /* u.async_from_sync_iterator_data */
@@ -61107,8 +61116,11 @@ static JSValue js_promise_resolve_thenable_job(JSContext *ctx,
     rt = ctx->rt;
     if (!rt->promise_hook && js_is_std_then(ctx, then) && js_promise_follows_std(ctx, thenable)) {
         JSValueConst pass_on[2] = { JS_UNINITIALIZED, JS_UNINITIALIZED }, settles[2] = { promise, promise };
-        if (perform_promise_then(ctx, thenable, pass_on, settles))
-            return JS_EXCEPTION;
+        if (perform_promise_then(ctx, thenable, pass_on, settles)) {
+            JSValue error = JS_GetException(ctx);
+            fulfill_or_reject_promise(ctx, promise, error, true);
+            JS_FreeValue(ctx, error);
+        }
         return JS_UNDEFINED;
     }
     if (js_create_resolving_functions(ctx, args, promise) < 0)

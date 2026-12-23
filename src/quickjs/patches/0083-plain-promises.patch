@@ -26,7 +26,36 @@
  static JSValue js_promise_resolve_thenable_job(JSContext *ctx,
                                                 int argc, JSValueConst *argv);
  static bool js_string_eq(JSString *p1, JSString *p2);
-@@ -60778,6 +60776,50 @@
+@@ -8668,6 +8666,18 @@
+                 }
+             }
+             break;
++        case JS_CLASS_PROMISE:
++            break;
++        case JS_CLASS_PROMISE_RESOLVE_FUNCTION:
++        case JS_CLASS_PROMISE_REJECT_FUNCTION:
++            {
++                JSPromiseFunctionData *both = p->u.promise_function_data;
++                if (both && (p->class_id == JS_CLASS_PROMISE_RESOLVE_FUNCTION || both->ref_count == 1)) {
++                    s->memory_used_count += 1;
++                    s->memory_used_size += sizeof(*both);
++                }
++            }
++            break;
+         case JS_CLASS_GENERATOR:         /* u.generator_data */
+         case JS_CLASS_UINT8C_ARRAY:      /* u.typed_array / u.array */
+         case JS_CLASS_INT8_ARRAY:        /* u.typed_array / u.array */
+@@ -8691,9 +8701,6 @@
+         case JS_CLASS_ARRAY_ITERATOR:    /* u.array_iterator_data */
+         case JS_CLASS_STRING_ITERATOR:   /* u.array_iterator_data */
+         case JS_CLASS_PROXY:             /* u.proxy_data */
+-        case JS_CLASS_PROMISE:           /* u.promise */
+-        case JS_CLASS_PROMISE_RESOLVE_FUNCTION:  /* u.promise_function_data */
+-        case JS_CLASS_PROMISE_REJECT_FUNCTION:   /* u.promise_function_data */
+         case JS_CLASS_ASYNC_FUNCTION_RESOLVE:    /* u.async_function_data */
+         case JS_CLASS_ASYNC_FUNCTION_REJECT:     /* u.async_function_data */
+         case JS_CLASS_ASYNC_FROM_SYNC_ITERATOR:  /* u.async_from_sync_iterator_data */
+@@ -60778,6 +60785,50 @@
      s->is_handled = true;
  }
  
@@ -77,7 +106,7 @@
  bool JS_IsPromise(JSValueConst val)
  {
      if (JS_VALUE_GET_TAG(val) != JS_TAG_OBJECT)
-@@ -60799,7 +60841,8 @@
+@@ -60799,7 +60850,8 @@
                                           JSValueConst promise);
  
  /// A reaction that waits is the job that it becomes: [0] and [1] resolve and reject, [2] what is called when the promise is
@@ -87,7 +116,7 @@
  static void promise_reaction_free(JSRuntime *rt, JSJobEntry *rd)
  {
      for (int i = 0; i < 5; i++)
-@@ -60836,6 +60879,8 @@
+@@ -60836,6 +60888,8 @@
      JSAsyncFunctionData *waiting = js_async_handler(handler);
      if (waiting)
          return js_async_function_go_on(ctx, waiting, arg, is_reject);
@@ -96,15 +125,18 @@
  
      if (JS_IsUndefined(handler)) {
          if (is_reject) {
-@@ -61041,9 +61086,15 @@
+@@ -61041,9 +61095,18 @@
      promise = argv[0];
      thenable = argv[1];
      then = argv[2];
 +    rt = ctx->rt;
 +    if (!rt->promise_hook && js_is_std_then(ctx, then) && js_promise_follows_std(ctx, thenable)) {
 +        JSValueConst pass_on[2] = { JS_UNINITIALIZED, JS_UNINITIALIZED }, settles[2] = { promise, promise };
-+        if (perform_promise_then(ctx, thenable, pass_on, settles))
-+            return JS_EXCEPTION;
++        if (perform_promise_then(ctx, thenable, pass_on, settles)) {
++            JSValue error = JS_GetException(ctx);
++            fulfill_or_reject_promise(ctx, promise, error, true);
++            JS_FreeValue(ctx, error);
++        }
 +        return JS_UNDEFINED;
 +    }
      if (js_create_resolving_functions(ctx, args, promise) < 0)
@@ -113,7 +145,7 @@
      if (rt->promise_hook) {
          rt->promise_hook(ctx, JS_PROMISE_HOOK_BEFORE, promise, JS_UNDEFINED,
                           rt->promise_hook_opaque);
-@@ -61063,14 +61114,6 @@
+@@ -61063,14 +61126,6 @@
      return res;
  }
  
@@ -128,7 +160,7 @@
  static int js_create_resolving_functions(JSContext *ctx,
                                           JSValue *resolving_funcs,
                                           JSValueConst promise)
-@@ -61078,40 +61121,33 @@
+@@ -61078,40 +61133,33 @@
  {
      JSValue obj;
      JSPromiseFunctionData *s;
@@ -182,7 +214,7 @@
  }
  
  static void js_promise_resolve_function_finalizer(JSRuntime *rt,
-@@ -61119,9 +61155,10 @@
+@@ -61119,9 +61167,10 @@
  {
      JSPromiseFunctionData *s = JS_VALUE_GET_OBJ(val)->u.promise_function_data;
      if (s) {
@@ -196,7 +228,7 @@
      }
  }
  
-@@ -61180,9 +61217,9 @@
+@@ -61180,9 +61229,9 @@
      bool is_reject;
  
      s = p->u.promise_function_data;
@@ -208,7 +240,7 @@
      is_reject = p->class_id - JS_CLASS_PROMISE_RESOLVE_FUNCTION;
      if (argc > 0)
          resolution = argv[0];
-@@ -61411,6 +61448,9 @@
+@@ -61411,6 +61460,9 @@
  
      if (!JS_IsObject(this_val))
          return JS_ThrowTypeError(ctx, "|this| is not an object");
@@ -218,7 +250,7 @@
      if (!is_reject && js_promise_of(argv[0])) {
          JSValue ctor;
          bool is_same;
-@@ -61830,7 +61870,7 @@
+@@ -61830,7 +61882,7 @@
          args[0] = cap_resolving_funcs[0];
          args[1] = cap_resolving_funcs[1];
          args[2] = resolve_reject[i];
@@ -227,7 +259,7 @@
              args[2] = JS_UNDEFINED;
          args[3] = js_bool(i);
          args[4] = s->promise_result;
-@@ -61853,7 +61893,7 @@
+@@ -61853,7 +61905,7 @@
      rd->argv[3] = JS_UNDEFINED;
      for(i = 0; i < 2; i++) {
          JSValueConst handler = resolve_reject[i];
@@ -236,7 +268,7 @@
              handler = JS_UNDEFINED;
          rd->argv[2 + 2 * i] = js_dup(handler);
      }
-@@ -61905,7 +61945,10 @@
+@@ -61905,7 +61957,10 @@
      if (!s)
          return JS_EXCEPTION;
  
