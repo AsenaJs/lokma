@@ -1,0 +1,218 @@
+/**
+ * What `cut-rules.ts` reads from a text alone: the names that the text of a built-in module uses, and the arms of a jump
+ * table in a disassembly. It needs neither a linked executable nor `typescript`.
+ */
+
+export const identifiers = /[A-Za-z_$][A-Za-z0-9_$]*/g;
+
+/** The words that stand where a global can stand: not behind a dot, not the name of a member. */
+export function globalsIn(text: string, words: string[]): Set<string> {
+  const found = new Set<string>();
+  for (const match of text.matchAll(/\{([^{}=]*)\}\s*=\s*\$natives\b/g))
+    for (const word of match[1]!.match(identifiers) ?? []) found.add(word);
+  for (const match of text.matchAll(/\$natives\.([A-Za-z_$][\w$]*)/g)) found.add(match[1]!);
+  for (const name of takenFromGlobalThis(text)) found.add(name);
+  for (const word of words) {
+    if (found.has(word)) continue;
+    const pattern = new RegExp(`(?<![.\\w$])${word.replaceAll("$", "\\$")}(?!\\s*:)(?![\\w$])`, "g");
+    for (const match of text.matchAll(pattern))
+      if (!isNameOfMethod(text, match.index, match.index + word.length)) {
+        found.add(word);
+        break;
+      }
+  }
+  return found;
+}
+
+const namesOfTheGlobalObject = new Set(["globalThis", "global", "self", "window"]);
+
+/**
+ * The names that a text takes from `globalThis`: read behind a dot, with a constant text in brackets, asked for with `in`,
+ * or destructured. `*` stands for every name: the object is indexed with something computed, or is handed on. Asking for
+ * its type and comparing it take nothing.
+ */
+function takenFromGlobalThis(text: string): Set<string> {
+  const found = new Set<string>();
+  const take = (name: string) => found.add(namesOfTheGlobalObject.has(name) ? "*" : name);
+  for (const match of text.matchAll(/(?<![\w$])(?<!(?<!\.\.)\.)globalThis(?![\w$])/g)) {
+    const before = text.slice(Math.max(0, match.index - 400), match.index);
+    const after = text.slice(match.index + match[0].length, match.index + match[0].length + 200);
+    const member =
+      /^\s*\??\.\s*([A-Za-z_$][\w$]*)/.exec(after)?.[1] ??
+      /^\s*(?:\?\.)?\[\s*(["'])([A-Za-z_$][\w$]*)\1\s*\]/.exec(after)?.[2] ??
+      /(["'])([A-Za-z_$][\w$]*)\1\s*\bin\s+$/.exec(before)?.[2];
+    if (member !== undefined) {
+      take(member);
+      continue;
+    }
+    if (!/^\s*(?:\?\.\s*)?[[(]/.test(after)) {
+      if (/(?<![\w$.])typeof\s+$/.test(before) || /[!=]=\s*$/.test(before) || /^\s*[!=]=/.test(after)) continue;
+      const list = /(?<![\w$.])(?:var|let|const)\s*\{([\w$\s,:]*)\}\s*=\s*$/.exec(before)?.[1];
+      if (list !== undefined) {
+        for (const name of list.match(identifiers) ?? []) take(name);
+        continue;
+      }
+    }
+    found.add("*");
+  }
+  return found;
+}
+
+function isNameOfMethod(text: string, start: number, end: number): boolean {
+  if (text[end] !== "(") return false;
+  let depth = 0;
+  let at = end;
+  while (at < text.length) {
+    if (text[at] === "(") depth++;
+    else if (text[at] === ")") depth--;
+    at++;
+    if (depth === 0) break;
+  }
+  return text[at] === "{" && !text.slice(Math.max(0, start - 9), start).endsWith("function ");
+}
+
+const holders = "process|Bun|console";
+
+/** `Bun.serve` for each way to read a member of `Bun`, `process` or `console`, and `Bun.*` where one is handed on. */
+export function pathsIn(text: string): Set<string> {
+  const found = new Set<string>();
+  for (const [, holder, member] of text.matchAll(new RegExp(`\\b(${holders})(?:\\?)?\\.([A-Za-z_$][\\w$]*)`, "g")))
+    found.add(`${holder}.${member}`);
+  for (const [, inner, holder] of text.matchAll(
+    new RegExp(`\\{([^{}=]*)\\}\\s*=\\s*(?:\\$natives\\.)?(${holders})\\b`, "g"),
+  ))
+    for (const word of inner!.match(identifiers) ?? []) found.add(`${holder}.${word}`);
+  for (const [, name, holder] of text.matchAll(/([A-Za-z_$][\w$]*)=globalThis\.(Bun|process)\b(?!\.)/g))
+    for (const [, member] of text.matchAll(
+      new RegExp(`(?<![\\w$.])${name!.replaceAll("$", "\\$")}(?:\\?)?\\.([A-Za-z_$][\\w$]*)`, "g"),
+    ))
+      found.add(`${holder}.${member}`);
+  for (const [, holder] of text.matchAll(/(?<![\w$"'}.])(?<!\}=)(process|Bun)(\[(?!["'])|[,;)])/g))
+    found.add(`${holder}.*`);
+  if (/(?<!\})=console\b(?!\.)/.test(text)) found.add("console.*");
+  return found;
+}
+
+interface Instruction {
+  address: number;
+  text: string;
+}
+
+/** `a`, `b`, `c`, `d`, `si`, `di`, `bp`, `sp` or `r8` to `r15`: the register that a name is a part of. */
+function registerOf(operand: string): string | undefined {
+  const match = /^%(?:[er]?([abcd])[xlh]|[er]?(si|di|bp|sp)l?|(r\d+)[dwb]?)$/.exec(operand);
+  return match?.[1] ?? match?.[2] ?? match?.[3];
+}
+
+/** A write to it sets the whole register. */
+const isWide = (operand: string) => /^%(?:[er](?:[abcd]x|si|di|bp|sp)|r\d+d?)$/.test(operand);
+
+const argumentRegisters = new Set(["di", "si", "d", "c", "r8", "r9"]);
+
+/**
+ * Whether the register that a jump through a table is indexed with holds what was loaded, or what the function was given,
+ * and nothing that was computed from it. It is followed back through the straight code before the jump, over loads,
+ * extensions, copies and comparisons. Anything else that writes it, an instruction that is not known, and a place that is
+ * reached from elsewhere give false.
+ */
+function isIndexUnchanged(instructions: Instruction[], jump: number, index: string, targets: Set<number>): boolean {
+  let register = registerOf(index);
+  if (register === undefined) return false;
+  for (let at = jump - 1; at >= 0; at--) {
+    if (targets.has(instructions[at + 1]!.address)) return false;
+    const [mnemonic = "", ...rest] = instructions[at]!.text.split(/\s+/);
+    if (/^(jmpq?|retq?|ud2|int3|hlt)$/.test(mnemonic)) return false;
+    if (/^(?:(?:cmp|test|bt)[bwlq]?|push[wq]?|nop[wl]?|j[a-z]+|endbr64|cltq|cwtl|cbtw)$/.test(mnemonic)) continue;
+    const operands = rest.join(" ").split(/,\s*(?![^()]*\))/);
+    const target = operands.at(-1)!;
+    if (/^mov(?:abs)?(?:[sz][bwl])?[bwlq]?$/.test(mnemonic) && operands.length === 2) {
+      if (target.startsWith("%es:")) return false;
+      if (registerOf(target) !== register) continue;
+      if (!isWide(target)) return false;
+      const [source] = operands as [string, string];
+      const loaded = /^(-?0x[0-9a-f]+)?\((%\w+)\)$/.exec(source);
+      if (loaded !== null)
+        return Math.abs(Number(loaded[1] ?? 0)) < 0x10000 && !["%rsp", "%rbp", "%rip"].includes(loaded[2]!);
+      if (/^%[abcd]h$/.test(source)) return false;
+      register = registerOf(source);
+      if (register === undefined) return false;
+      continue;
+    }
+    const writesItsLast =
+      /^(?:(?:add|adc|sub|sbb|and|or|xor|inc|dec|neg|not|shl|shr|sar|rol|ror|lea|bsf|bsr|tzcnt|lzcnt|popcnt|pop)[bwlq]?|cmov[a-z]+|set[a-z]+)$/.test(
+        mnemonic,
+      ) ||
+      (/^imul[wlq]?$/.test(mnemonic) && operands.length > 1);
+    if (!writesItsLast || registerOf(target) === register) return false;
+  }
+  return !targets.has(instructions[0]!.address) && argumentRegisters.has(register);
+}
+
+/**
+ * The arms of the one jump table of a function, out of its disassembly: for an address, the tags of the arms that lead to
+ * the instruction there. Undefined for an instruction that is reached without the table, and undefined as a whole when the
+ * function has not one table or when the index of the table cannot be told to be the tag. `entryAt` reads eight bytes of
+ * the executable.
+ */
+export function armsIn(
+  listing: string,
+  start: number,
+  end: number,
+  entryAt: (address: number) => number,
+): ((address: number) => number[] | undefined) | undefined {
+  const instructions: Instruction[] = [];
+  for (const line of listing.split("\n")) {
+    const match = /^\s*([0-9a-f]+):\s+(.*)$/.exec(line);
+    if (match !== null) instructions.push({ address: parseInt(match[1]!, 16), text: match[2]!.split("<")[0]!.trim() });
+  }
+  const indexAt = new Map(instructions.map(({ address }, index) => [address, index]));
+  const jumps = instructions.flatMap(({ text }, at) => {
+    const found = /^jmpq?\s+\*(0x[0-9a-f]+)\(,(%\w+),8\)/.exec(text);
+    return found === null ? [] : [{ at, table: Number(found[1]), index: found[2]! }];
+  });
+  if (jumps.length !== 1) return undefined;
+  const [jump] = jumps as [(typeof jumps)[number]];
+  const bounds = instructions.flatMap(({ text }) => /^cmp[lqb]?\s+\$(0x[0-9a-f]+),/.exec(text)?.[1] ?? []);
+  const limit = bounds.length > 0 ? Math.max(...bounds.map(Number)) : end - start;
+  const entries: number[] = [];
+  for (let at = jump.table; entries.length <= limit; at += 8) {
+    const target = entryAt(at);
+    if (target < start || target >= end) break;
+    entries.push(target);
+  }
+  const directTarget = (text: string) => /^j\w+\s+(0x[0-9a-f]+)$/.exec(text)?.[1];
+  const targets = new Set([...entries, ...instructions.flatMap(({ text }) => Number(directTarget(text) ?? []))]);
+  if (!isIndexUnchanged(instructions, jump.at, jump.index, targets)) return undefined;
+  const reachedFrom = (first: number) => {
+    const reached = new Set<number>();
+    const open = [first];
+    while (open.length > 0) {
+      const address = open.pop()!;
+      const index = indexAt.get(address);
+      if (index === undefined || reached.has(address)) continue;
+      reached.add(address);
+      const { text } = instructions[index]!;
+      const jump = directTarget(text);
+      if (jump !== undefined) open.push(Number(jump));
+      const next = instructions[index + 1];
+      if (next !== undefined && !/^(jmpq?|retq?|ud2)\b/.test(text)) open.push(next.address);
+    }
+    return reached;
+  };
+  const common = reachedFrom(start);
+  const arms = entries.map(reachedFrom);
+  const addresses = instructions.map(({ address }) => address);
+  return address => {
+    let low = 0;
+    let high = addresses.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (addresses[middle]! <= address) low = middle;
+      else high = middle - 1;
+    }
+    const instruction = addresses[low]!;
+    if (common.has(instruction)) return undefined;
+    const tags = arms.flatMap((arm, tag) => (arm.has(instruction) ? [tag] : []));
+    return tags.length > 0 ? tags : undefined;
+  };
+}

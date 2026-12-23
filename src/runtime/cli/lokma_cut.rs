@@ -10,10 +10,10 @@
 //! | `words=` and a path | none: the build ends with the words that the program uses in that file, one in a line, or behind a `!` the reason why everything stays. For a shadow run (`src/lokma/cut/shadow.rs`) |
 
 use bun_bundler::options::{OutputFile, OutputKind, Side};
-use bun_core::{Global, Output, strings};
+use bun_core::{Global, Output};
 use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
-use lokma_cut::{Order, Tables, compact, cut};
+use lokma_cut::{Order, Tables, Words, compact, cut, identifiers};
 
 /// Makes `options` name the runtime that the program is packed into, and takes back the request to trim it, whose table
 /// has the old addresses. Ends the build when the runtime cannot be made.
@@ -26,7 +26,7 @@ pub(crate) fn replace_runtime(options: &mut BundlerOptions, output_files: &[Outp
     }
     if let Some(path) = setting.strip_prefix(b"words=") {
         let written = bun_sys::File::create(bun_sys::Fd::cwd(), path, true)
-            .and_then(|file| file.write_all(&Program::read(output_files).describe()));
+            .and_then(|file| file.write_all(&describe(words_of(output_files))));
         if let Err(reason) = written {
             Output::err_generic("cannot write the words: {}", (reason.to_string().as_str(),));
             Global::exit(1);
@@ -66,11 +66,10 @@ fn make_runtime(
     let new = match setting {
         b"linked" => compact(&runtime, &tables, Order::AsLinked),
         b"mark" => {
-            let program = Program::read(output_files);
-            if let Some(reason) = program.reason_to_keep_all {
-                return Err(format!("the program can use everything: {reason}"));
-            }
-            let kept = rules.keep(&tables, program.words.iter().map(|word| &word[..]));
+            let words = words_of(output_files)
+                .finish()
+                .map_err(|reason| format!("the program can use everything: {reason}"))?;
+            let kept = rules.keep(&tables, words.iter().map(|word| &word[..]));
             let texts = rules
                 .texts(&kept)
                 .map(|(name, text)| match rules.has_bytecode() {
@@ -94,131 +93,63 @@ fn make_runtime(
     keep_in_memory(&new).map_err(|error| error.to_string())
 }
 
-/// What a program uses of the runtime, in the words that `scripts/build/lokma/cut-rules.ts` describes.
-#[derive(Default)]
-struct Program {
-    words: Vec<Vec<u8>>,
-    texts: Vec<Box<[u8]>>,
-    makes_code_from_text: bool,
-    reason_to_keep_all: Option<String>,
+fn words_of(output_files: &[OutputFile]) -> Words {
+    let mut words = Words::default();
+    for file in output_files {
+        add_file(&mut words, file, output_files);
+    }
+    words
 }
 
-impl Program {
-    fn read(output_files: &[OutputFile]) -> Self {
-        let mut program = Self::default();
-        for file in output_files {
-            program.add_file(file, output_files);
+/// The words in lines, or behind a `!` the reason why they say nothing.
+fn describe(words: Words) -> Vec<u8> {
+    match words.finish() {
+        Ok(mut words) => {
+            words.sort_unstable();
+            words.dedup();
+            words.push(Vec::new());
+            words.join(&b'\n')
         }
-        if program.makes_code_from_text {
-            for text in core::mem::take(&mut program.texts) {
-                program.add(b"i:", text.strip_prefix(b"node:").unwrap_or(&text));
-                for name in identifiers(&text) {
-                    for prefix in [
-                        &b"g:"[..],
-                        b"n:",
-                        b"p:Bun.",
-                        b"p:process.",
-                        b"p:console.",
-                        b"i:",
-                    ] {
-                        program.add(prefix, name);
-                    }
-                }
-            }
-        }
-        program
-    }
-
-    /// The words in lines, or the reason why they say nothing.
-    fn describe(mut self) -> Vec<u8> {
-        if let Some(reason) = self.reason_to_keep_all {
-            return [&b"!"[..], reason.as_bytes(), b"\n"].concat();
-        }
-        self.words.sort_unstable();
-        self.words.dedup();
-        self.words.push(Vec::new());
-        self.words.join(&b'\n')
-    }
-
-    fn add(&mut self, prefix: &[u8], name: &[u8]) {
-        self.words.push([prefix, name].concat());
-    }
-
-    fn add_file(&mut self, file: &OutputFile, output_files: &[OutputFile]) {
-        match file.input_loader {
-            bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
-                self.add(b"i:", b"bun:sqlite");
-            }
-            bun_ast::Loader::Napi => self.add(b"p:", b"process.dlopen"),
-            _ => {}
-        }
-        if file.loader == bun_ast::Loader::Html {
-            self.keep_all("it bundles an HTML page".into());
-        }
-        let is_run = matches!(file.output_kind, OutputKind::EntryPoint | OutputKind::Chunk)
-            && file.loader.is_javascript_like()
-            && file.side != Some(Side::Client);
-        if !is_run {
-            return;
-        }
-        for word in identifiers(file.value.as_slice()) {
-            self.add(b"w:", word);
-            self.add(b"q:", word);
-        }
-        let is_read = output_files
-            .get(file.bytecode_index as usize)
-            .is_some_and(|bytecode| self.add_uses(bytecode.value.as_slice()));
-        if !is_read {
-            self.keep_all(format!(
-                "{} has no bytecode to read",
-                bstr::BStr::new(&file.dest_path)
-            ));
-        }
-    }
-
-    fn keep_all(&mut self, reason: String) {
-        self.reason_to_keep_all.get_or_insert(reason);
-    }
-
-    /// The reader only borrows the bytes, and calls [`note_use`] before it returns.
-    fn add_uses(&mut self, bytecode: &[u8]) -> bool {
-        let program = core::ptr::from_mut(self).cast();
-        unsafe { lk_uses_of_compiled(bytecode.as_ptr(), bytecode.len(), note_use, program) }
-    }
-
-    fn add_path(&mut self, path: &[u8]) {
-        let (first, rest) = strings::split_once_char(path, b'.').unwrap_or((path, b""));
-        self.add(b"g:", first);
-        self.add(b"n:", first);
-        self.makes_code_from_text |= matches!(first, b"eval" | b"Function");
-        if !rest.is_empty() && matches!(first, b"Bun" | b"process" | b"console") {
-            let member = strings::split_once_char(rest, b'.').map_or(rest, |(member, _)| member);
-            self.add(b"p:", &[first, b".", member].concat());
-        }
-    }
-
-    fn add_all_of(&mut self, path: &[u8]) {
-        match path {
-            b"" => {
-                self.add(b"g:", b"*");
-                self.add(b"n:", b"*");
-                for holder in [&b"Bun"[..], b"process", b"console"] {
-                    self.add_all_of(holder);
-                }
-            }
-            b"Bun" | b"process" | b"console" => {
-                self.add(b"g:", path);
-                self.add(b"p:", &[path, b".*"].concat());
-            }
-            _ => self.add_path(path),
-        }
+        Err(reason) => format!("!{reason}\n").into_bytes(),
     }
 }
 
-/// The names in a text of a program. A name with a letter outside of ASCII is none of the runtime.
-fn identifiers(text: &[u8]) -> impl Iterator<Item = &[u8]> {
-    text.split(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'_' | b'$'))
-        .filter(|word| word.first().is_some_and(|first| !first.is_ascii_digit()))
+fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
+    match file.input_loader {
+        bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
+            words.add(b"i:", b"bun:sqlite");
+        }
+        bun_ast::Loader::Napi => words.add(b"p:", b"process.dlopen"),
+        _ => {}
+    }
+    if file.loader == bun_ast::Loader::Html {
+        words.keep_all("it bundles an HTML page".into());
+    }
+    let is_run = matches!(file.output_kind, OutputKind::EntryPoint | OutputKind::Chunk)
+        && file.loader.is_javascript_like()
+        && file.side != Some(Side::Client);
+    if !is_run {
+        return;
+    }
+    for word in identifiers(file.value.as_slice()) {
+        words.add(b"w:", word);
+        words.add(b"q:", word);
+    }
+    let is_read = output_files
+        .get(file.bytecode_index as usize)
+        .is_some_and(|bytecode| add_uses(words, bytecode.value.as_slice()));
+    if !is_read {
+        words.keep_all(format!(
+            "{} has no bytecode to read",
+            bstr::BStr::new(&file.dest_path)
+        ));
+    }
+}
+
+/// The reader only borrows the bytes, and calls [`note_use`] before it returns.
+fn add_uses(words: &mut Words, bytecode: &[u8]) -> bool {
+    let words = core::ptr::from_mut(words).cast();
+    unsafe { lk_uses_of_compiled(bytecode.as_ptr(), bytecode.len(), note_use, words) }
 }
 
 unsafe extern "C" {
@@ -226,7 +157,7 @@ unsafe extern "C" {
         bytes: *const u8,
         length: usize,
         report: unsafe extern "C" fn(*mut core::ffi::c_void, u32, *const u8, usize),
-        program: *mut core::ffi::c_void,
+        words: *mut core::ffi::c_void,
     ) -> bool;
 
     fn lokma_cut_compile(
@@ -239,46 +170,40 @@ unsafe extern "C" {
     ) -> *mut u8;
 }
 
-/// The `LkUseFunction` of `src/quickjs/uses.h`, with its kinds in their order there.
+/// The `LkUseFunction` of `src/quickjs/uses.h`.
 ///
 /// # Safety
 ///
-/// `program` is the [`Program`] given to `lk_uses_of_compiled`, and `name` has `length` bytes. Both hold for the length of
-/// the call, as the reader promises.
+/// `words` is the [`Words`] given to `lk_uses_of_compiled`, and `name` has `length` bytes. Both hold for the length of the
+/// call, as the reader promises.
 unsafe extern "C" fn note_use(
-    program: *mut core::ffi::c_void,
+    words: *mut core::ffi::c_void,
     kind: u32,
     name: *const u8,
     length: usize,
 ) {
-    let (program, name) = unsafe {
+    let (words, name) = unsafe {
         (
-            &mut *program.cast::<Program>(),
+            &mut *words.cast::<Words>(),
             core::slice::from_raw_parts(name, length),
         )
     };
-    match kind {
-        0 => program.add_path(name),
-        1 => program.add_all_of(name),
-        2 => program.add(b"i:", name.strip_prefix(b"node:").unwrap_or(name)),
-        3 => program.add(b"i:", b"*"),
-        4 => {}
-        5 => program.texts.push(name.into()),
-        _ => program.keep_all(String::from_utf8_lossy(name).into_owned()),
-    }
+    words.note(kind, name);
 }
 
 /// The bytecode of what is left of a built-in module.
 ///
 /// `lokma_cut_compile` borrows the text and the name, writes `size` when it gives bytes, and ends `error` with a zero when it
-/// gives none. The bytes come from `malloc`.
+/// gives none. The bytes come from `malloc`. The text that it is given has a zero behind its `length` bytes, as `JS_Eval`
+/// requires.
 fn compile(name: &[u8], text: &[u8]) -> Result<Vec<u8>, String> {
     let file = std::ffi::CString::new(name).map_err(|error| error.to_string())?;
+    let terminated = [text, &[0]].concat();
     let mut size = 0;
     let mut error = [0_u8; 256];
     let bytes = unsafe {
         lokma_cut_compile(
-            text.as_ptr(),
+            terminated.as_ptr(),
             text.len(),
             file.as_ptr(),
             &raw mut size,
