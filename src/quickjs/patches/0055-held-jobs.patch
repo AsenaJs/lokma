@@ -16,7 +16,7 @@
  
      /* if NULL, RegExp compilation is not supported */
      JSValue (*compile_regexp)(JSContext *ctx, JSValueConst pattern,
-@@ -2761,17 +2763,36 @@
+@@ -2762,17 +2764,36 @@
      e = js_malloc(ctx, sizeof(*e) + argc * sizeof(JSValue));
      if (!e)
          return -1;
@@ -55,7 +55,7 @@
  int JS_EnqueueJob(JSContext *ctx, JSJobFunc *job_func,
                    int argc, JSValueConst *argv)
  {
-@@ -3171,6 +3192,7 @@
+@@ -3172,6 +3193,7 @@
      ctx->error_prepare_stack = JS_UNDEFINED;
      ctx->error_stack_trace_limit = js_int32(10);
      init_list_head(&ctx->loaded_modules);
@@ -63,7 +63,7 @@
      if (js_random_bytes(rt, &ctx->random_state, sizeof(ctx->random_state))) {
          JS_FreeContext(ctx);
          return NULL;
-@@ -3291,6 +3313,13 @@
+@@ -3292,6 +3314,13 @@
          js_mark_module_def(rt, m, mark_func);
      }
  
@@ -77,7 +77,7 @@
      JS_MarkValue(rt, ctx->global_obj, mark_func);
      JS_MarkValue(rt, ctx->global_var_obj, mark_func);
  
-@@ -3373,6 +3402,15 @@
+@@ -3374,6 +3403,15 @@
  
      js_free_modules(ctx, JS_FREE_MODULE_ALL);
  
@@ -93,7 +93,7 @@
      JS_FreeValue(ctx, ctx->global_obj);
      JS_FreeValue(ctx, ctx->global_var_obj);
  
-@@ -59509,6 +59547,57 @@
+@@ -59723,6 +59761,57 @@
      }
  }
  
@@ -151,7 +151,7 @@
  static void fulfill_or_reject_promise(JSContext *ctx, JSValueConst promise,
                                        JSValueConst value, bool is_reject)
  {
-@@ -59541,7 +59630,8 @@
+@@ -59755,7 +59844,8 @@
          args[2] = rd->handler;
          args[3] = js_bool(is_reject);
          args[4] = value;
@@ -161,7 +161,7 @@
          list_del(&rd->link);
          promise_reaction_data_free(ctx->rt, rd);
      }
-@@ -59709,7 +59799,8 @@
+@@ -59923,7 +60013,8 @@
          args[0] = s->promise;
          args[1] = resolution;
          args[2] = then;
@@ -171,7 +171,7 @@
          JS_FreeValue(ctx, then);
      }
      return JS_UNDEFINED;
-@@ -60371,7 +60462,8 @@
+@@ -60585,7 +60676,8 @@
          args[2] = rd->handler;
          args[3] = js_bool(i);
          args[4] = s->promise_result;
