@@ -1,12 +1,31 @@
 #include "harness.h"
 #include "../glue/napi.c"
+#include "../glue/profiler.c"
 #include "../glue/v8.c"
 #include "../glue/v8_heap.c"
+#include "../glue/v8_profiler.c"
 #include "../glue/v8_template.c"
 #include "../glue/v8_value.c"
+#include "../glue/v8_value_bytes.c"
+#include "../glue/v8_value_kind.c"
+#include "../glue/v8_value_object.c"
+#include "../glue/v8_value_script.c"
+#include "../glue/v8_value_system.c"
 
 #include "expected.h"
 #include "napi/host.h"
+
+void lk_process_each(JSRuntime *engine, void (*each)(void *opaque, JSValueConst process), void *opaque)
+{
+}
+
+void lk_bindgen_each_field(JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque)
+{
+}
+
+void lk_module_each_field(JSRuntime *engine, JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque)
+{
+}
 
 static void *event_loop = &event_loop;
 
@@ -27,6 +46,97 @@ size_t JSC__VM__runGC(JSRuntime *unused, bool sync)
     if (lk_addon_collection_observer)
         lk_addon_collection_observer(rt, true);
     return 0;
+}
+
+size_t JSC__VM__heapSize(JSRuntime *unused)
+{
+    return 1000;
+}
+
+size_t JSC__VM__extraMemorySize(JSRuntime *unused)
+{
+    return 0;
+}
+
+size_t lk_object_memory(const JSObject *object)
+{
+    return 0;
+}
+
+size_t lk_string_memory(const JSString *string)
+{
+    return 0;
+}
+
+bool Bun__mkdirp(JSContext *context, const char *path)
+{
+    return false;
+}
+
+void Bun__VirtualMachine__setSamplingProfilerDirectory(void *bun_vm, const BunString *directory)
+{
+}
+
+size_t Bun__Feature__heap_snapshot;
+
+size_t JSC__VM__heapCapacity(JSRuntime *unused)
+{
+    return 2000;
+}
+
+const char *Bun__reported_node_v8_version = "14.6.202.34-node.40";
+
+static JSPromiseData *promise_of(LkValue promise)
+{
+    return js_promise_of(lk_decode(promise));
+}
+
+LkValue JSC__JSPromise__create(JSContext *context)
+{
+    JSValue functions[2];
+    JSValue promise = JS_NewPromiseCapability(context, functions);
+    JS_DefinePropertyValueStr(context, promise, "resolve", functions[0], 0);
+    JS_DefinePropertyValueStr(context, promise, "reject", functions[1], 0);
+    return lk_own(context, promise);
+}
+
+static void settle_promise(LkValue promise, JSContext *context, LkValue value, const char *name)
+{
+    LkValue function = lk_own(context, JS_GetPropertyStr(context, lk_decode(promise), name));
+    lk_call(context, function, LK_UNDEFINED, 1, &value);
+}
+
+void JSC__JSPromise__resolve(LkValue promise, JSContext *context, LkValue value)
+{
+    settle_promise(promise, context, value, "resolve");
+}
+
+void JSC__JSPromise__reject(LkValue promise, JSContext *context, LkValue reason)
+{
+    settle_promise(promise, context, reason, "reject");
+}
+
+void JSC__JSPromise__setHandled(LkValue promise)
+{
+    promise_of(promise)->is_handled = true;
+}
+
+bool lk_error_throw_site(JSContext *context, JSValueConst error, JSValueConst *function, int *line, int *column)
+{
+    *function = lk_decode(js("globalThis.wide"));
+    *line = 37;
+    *column = 5;
+    return true;
+}
+
+const char *uv_err_name(int error)
+{
+    return error == -2 ? "ENOENT" : "EACCES";
+}
+
+const char *uv_strerror(int error)
+{
+    return error == -2 ? "no such file or directory" : "permission denied";
 }
 
 static LkEventLoopTask *waiting_task;
@@ -97,6 +207,10 @@ static bool evaluate(const char *source, const char *file)
 
 static const char prelude[] =
     "globalThis.global = globalThis;"
+    "globalThis.Buffer = class Buffer extends Uint8Array {"
+    " static from(text, encoding) { return new Buffer(encoding === 'hex' ? (text.match(/../g) ?? []).map(it => parseInt(it, 16))"
+    " : encoding === 'base64' ? Uint8Array.fromBase64(text) : []); }"
+    " toString(encoding) { return encoding === 'hex' ? this.toHex() : String.fromCharCode(...this); } };"
     "globalThis.process = { isBun: true };"
     "globalThis.Bun = { gc: collectGarbage };"
     "globalThis.shown = value => typeof value === 'string' || typeof value === 'symbol' ? String(value)"
@@ -213,9 +327,148 @@ static void does_what_the_addon_of_its_own_asks(void)
     CHECK(evaluate("delete globalThis.rest", "prelude.js"));
 }
 
+static bool finds_node(const V8ProfileNode *node, const char *name, int line)
+{
+    if (!strcmp(node->name, name) && node->line == line && !strcmp(node->file, "/tests/busy.js"))
+        return true;
+    for (int i = 0; i < _ZNK2v814CpuProfileNode16GetChildrenCountEv(node); i++) {
+        if (finds_node(_ZNK2v814CpuProfileNode8GetChildEi(node, i), name, line))
+            return true;
+    }
+    return false;
+}
+
+static unsigned hits_below(const V8ProfileNode *node)
+{
+    unsigned hits = node->hits;
+    for (unsigned i = 0; i < node->child_count; i++)
+        hits += hits_below(node->children[i]);
+    return hits;
+}
+
+/// Two profiles overlap. The first has the samples of both turns of work, the second those of the last.
+static void profiles_a_program(void)
+{
+    V8Isolate *isolate = v8_current();
+    size_t mark = v8_open(isolate);
+    const char *source = "globalThis.busy = turns => { let sum = 0;\nfunction inner(n) { return own.caught(() => n + 1); }\n"
+                         "for (let i = 0; i < turns; i++) sum += inner(i); return sum };";
+    CHECK(evaluate(source, "/tests/busy.js"));
+    V8Profiler *profiler = _ZN2v811CpuProfiler3NewEPNS_7IsolateENS_22CpuProfilingNamingModeENS_23CpuProfilingLoggingModeE(isolate, 0, 0);
+    _ZN2v811CpuProfiler19SetSamplingIntervalEi(profiler, 100);
+    V8Local first = v8_local(isolate, JS_NewString(ctx, "first"));
+    V8Local second = v8_local(isolate, JS_NewString(ctx, "second"));
+    CHECK(_ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEEb(profiler, first, true) == V8_PROFILE_STARTED);
+    CHECK(evaluate("busy(500)", "/tests/busy.js"));
+    CHECK(_ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEEb(profiler, second, true) == V8_PROFILE_STARTED);
+    CHECK(evaluate("busy(500)", "/tests/busy.js"));
+    _ZN2v811CpuProfiler13CollectSampleEPNS_7IsolateESt8optionalImE(isolate);
+    V8Profile *a = _ZN2v811CpuProfiler13StopProfilingENS_5LocalINS_6StringEEE(profiler, first);
+    V8Profile *b = _ZN2v811CpuProfiler13StopProfilingENS_5LocalINS_6StringEEE(profiler, second);
+    CHECK(!strcmp(a->title, "first") && !strcmp(b->title, "second"));
+    CHECK(finds_node(a->nodes, "inner", 2) && finds_node(b->nodes, "inner", 2));
+    CHECK(hits_below(a->nodes) == a->sample_count && hits_below(b->nodes) == b->sample_count);
+    CHECK(a->sample_count > b->sample_count && b->sample_count > 0);
+    CHECK(_ZNK2v810CpuProfile18GetSampleTimestampEi(b, 0) >= b->start && b->start > a->start && b->end >= a->end);
+    CHECK(_ZNK2v810CpuProfile9GetSampleEi(a, a->sample_count) == NULL);
+    CHECK(!lk_sampler && !profiler_state(rt)->logs[PROFILER_V8_LOG].count);
+    _ZN2v810CpuProfile6DeleteEv(a);
+    _ZN2v810CpuProfile6DeleteEv(b);
+    CHECK(_ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEENS_16CpuProfilingModeEbj(profiler, first, 0, true, 1)
+        == V8_PROFILE_STARTED);
+    for (int i = 0; i < 3; i++)
+        _ZN2v811CpuProfiler13CollectSampleEPNS_7IsolateESt8optionalImE(isolate);
+    V8Profile *limited = _ZN2v811CpuProfiler13StopProfilingENS_5LocalINS_6StringEEE(profiler, first);
+    CHECK(limited->sample_count == 1 && hits_below(limited->nodes) >= 3);
+    _ZN2v810CpuProfile6DeleteEv(limited);
+    CHECK(_ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEEb(profiler, first, true) == V8_PROFILE_STARTED);
+    _ZN2v811CpuProfiler7DisposeEv(profiler);
+    CHECK(!lk_sampler);
+    v8_close(isolate, mark);
+}
+
+static void shortens_the_interval_for_a_second_profiler(void)
+{
+    V8Isolate *isolate = v8_current();
+    size_t mark = v8_open(isolate);
+    V8Profiler *slow = _ZN2v811CpuProfiler3NewEPNS_7IsolateENS_22CpuProfilingNamingModeENS_23CpuProfilingLoggingModeE(isolate, 0, 0);
+    V8Profiler *fast = _ZN2v811CpuProfiler3NewEPNS_7IsolateENS_22CpuProfilingNamingModeENS_23CpuProfilingLoggingModeE(isolate, 0, 0);
+    _ZN2v811CpuProfiler19SetSamplingIntervalEi(fast, 100);
+    V8Local first = v8_local(isolate, JS_NewString(ctx, "first"));
+    V8Local second = v8_local(isolate, JS_NewString(ctx, "second"));
+    const ProfilerLog *log = &profiler_state(rt)->logs[PROFILER_V8_LOG];
+    CHECK(_ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEEb(slow, first, true) == V8_PROFILE_STARTED);
+    CHECK(log->interval_ns == 1000000);
+    CHECK(_ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEEb(fast, first, true) == V8_PROFILE_STARTED);
+    CHECK(log->interval_ns == 100000);
+    CHECK(_ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEEb(slow, second, true) == V8_PROFILE_STARTED);
+    CHECK(log->interval_ns == 100000);
+    _ZN2v811CpuProfiler7DisposeEv(fast);
+    _ZN2v811CpuProfiler7DisposeEv(slow);
+    CHECK(!lk_sampler);
+    v8_close(isolate, mark);
+}
+
+static void count_deletion(void *data, size_t length, void *count)
+{
+    ++*(int *)count;
+}
+
+/// The store keeps the bytes of the addon when the buffer is detached, and they are given back once, when the last store
+/// and buffer are gone.
+static void keeps_the_bytes_of_a_detached_store(void)
+{
+    V8Isolate *isolate = v8_current();
+    size_t scope = lk_scope_open(runtime);
+    size_t mark = v8_open(isolate);
+    static uint8_t memory[4];
+    int deleted = 0;
+    V8SharedStore shared = { 0 };
+    _ZN2v811ArrayBuffer15NewBackingStoreEPvmPFvS1_mS1_ES1_(&shared.store, memory, sizeof(memory), count_deletion, &deleted);
+    int before = untransferable;
+    for (int i = 0; i < 3; i++) {
+        V8Local buffer = _ZN2v811ArrayBuffer3NewEPNS_7IsolateESt10shared_ptrINS_12BackingStoreEE(isolate, &shared);
+        _ZN2v811ArrayBuffer6DetachENS_5LocalINS_5ValueEEE(buffer, NULL);
+        CHECK(_ZNK2v812BackingStore4DataEv(shared.store) == memory);
+        CHECK(_ZNK2v812BackingStore10ByteLengthEv(shared.store) == sizeof(memory));
+    }
+    CHECK(untransferable == before + 3);
+    v8_close(isolate, mark);
+    lk_scope_close(runtime, scope);
+    collect_and_finalize();
+    CHECK(deleted == 0);
+    _ZN2v812BackingStoreD1Ev(shared.store);
+    isolate->deallocate(shared.store);
+    collect_and_finalize();
+    CHECK(deleted == 1);
+}
+
+static void run_wide(void)
+{
+    evaluate("globalThis.rest = wide(load(widePath), printLine)", "prelude.js");
+    jobs();
+    evaluate("rest()", "prelude.js");
+}
+
+static void has_the_rest_of_the_interface(void)
+{
+    give("widePath", lk_own(ctx, JS_NewString(ctx, V8_TEST_WIDE_ADDON)));
+    CHECK(evaluate(V8_TEST_WIDE, "/tests/wide.js"));
+    char *found = captured(run_wide);
+    CHECK(is_same_output(found, V8_TEST_WIDE_EXPECTED));
+    free(found);
+    CHECK(evaluate("delete globalThis.rest", "prelude.js"));
+}
+
 static void run_weird_receivers(void)
 {
     evaluate("tests.native_accessor_holder_for_weird_receivers()", "prelude.js");
+}
+
+/// The next file of `bun test --isolate` and a module graph load an addon that is loaded already.
+static void loads_an_addon_again(void)
+{
+    CHECK(program("load(ownPath).Counter !== own.Counter && new (load(ownPath).Counter)(3).add(1) === 4"));
 }
 
 static void gives_accessors_a_sloppy_receiver(void)
@@ -454,6 +707,8 @@ RUN_TESTS(
     { "answers as Node in a release build", answers_as_node_in_a_release_build },
     { "answers as Node in a debug build", answers_as_node_in_a_debug_build },
     { "does what the addon of its own asks", does_what_the_addon_of_its_own_asks },
+    { "has the rest of the interface", has_the_rest_of_the_interface },
+    { "loads an addon again", loads_an_addon_again },
     { "gives accessors a sloppy receiver", gives_accessors_a_sloppy_receiver },
     { "refuses a module that it cannot run", refuses_a_module_that_it_cannot_run },
     { "shares scopes with Node-API", shares_scopes_with_node_api },
@@ -464,5 +719,8 @@ RUN_TESTS(
     { "calls an added callback in the next round", calls_an_added_callback_in_the_next_round },
     { "tells of external strings", tells_of_external_strings },
     { "runs an interrupt from the event loop", runs_an_interrupt_from_the_event_loop },
+    { "profiles a program", profiles_a_program },
+    { "shortens the interval for a second profiler", shortens_the_interval_for_a_second_profiler },
+    { "keeps the bytes of a detached store", keeps_the_bytes_of_a_detached_store },
     { "gives many slots back", gives_many_slots_back },
     { "runs the hooks at the end", runs_the_hooks_at_the_end })

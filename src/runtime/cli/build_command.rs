@@ -718,6 +718,10 @@ impl BuildCommand {
         let opt_public_path: Box<[u8]> = this_transpiler.options.public_path.clone();
         let opt_output_format = this_transpiler.options.output_format;
         let opt_source_map = this_transpiler.options.source_map;
+        let maps = super::lokma_compile::Maps::request(
+            &ctx.bundler_options.trim,
+            &mut this_transpiler.options.source_map,
+        );
         let opt_transform_only = this_transpiler.options.transform_only;
         let env_ptr = this_transpiler.env;
 
@@ -989,11 +993,14 @@ impl BuildCommand {
                     if !ctx.bundler_options.compile_autoload_package_json {
                         flags |= Flags::DISABLE_AUTOLOAD_PACKAGE_JSON;
                     }
-                    flags
+                    flags | super::lokma_compile::flags_of_packing()
                 };
+                let mut trim_lines = Vec::new();
                 let trim_plan = match plan_bundle_trimming(
                     compile_target,
                     output_files,
+                    maps,
+                    ctx.bundler_options.output_format,
                     // SAFETY: `env` is a process-lifetime singleton.
                     unsafe { &mut *env_ptr },
                     ctx.bundler_options.compile_executable_path.as_deref(),
@@ -1003,6 +1010,7 @@ impl BuildCommand {
                         .unwrap_or(b""),
                     flags,
                     &ctx.bundler_options.trim,
+                    &mut trim_lines,
                 ) {
                     Ok(plan) => plan,
                     Err(failure) => super::compile_command::exit_with_failure(
@@ -1012,6 +1020,9 @@ impl BuildCommand {
                         &failure,
                     ),
                 };
+                for line in &trim_lines {
+                    Output::println(format_args!("{line}"));
+                }
                 let mut additions =
                     bun_standalone_module_graph::executable_request::ExecutableAdditions {
                         trim: trim_plan.as_ref(),
@@ -1055,6 +1066,7 @@ impl BuildCommand {
                     Output::print_errorln(format_args!("{}", bstr::BStr::new(err.slice())));
                     Global::exit(1);
                 }
+                super::lokma_compile::pack_if_asked(root_dir.fd, outfile);
 
                 // Write external sourcemap files next to the compiled executable.
                 // With --splitting, there can be multiple .map files (one per chunk).
@@ -1607,12 +1619,15 @@ pub(crate) fn collect_compile_assets(
 /// What `--trim` removes from an executable whose program is bundled and not compiled.
 pub(crate) fn plan_bundle_trimming(
     target: &bun_options_types::compile_target::CompileTarget,
-    output_files: &[options::OutputFile],
+    output_files: &mut [options::OutputFile],
+    maps: super::lokma_compile::Maps,
+    format: options::Format,
     env: &mut bun_dotenv::Loader,
     executable_path: Option<&[u8]>,
     exec_argv: &[u8],
     flags: bun_standalone_module_graph::StandaloneModuleGraph::Flags,
     trim: &bun_options_types::trim::TrimRequest,
+    lines: &mut Vec<String>,
 ) -> Result<Option<bun_trim::TrimPlan>, super::compile_command::CompileFailure> {
     use super::compile_command::{CompileFailure, plan_trimming, trim_settings_of};
     use bun_standalone_module_graph::StandaloneModuleGraph::target_executable;
@@ -1620,119 +1635,23 @@ pub(crate) fn plan_bundle_trimming(
     if !trim.is_enabled() {
         return Ok(None);
     }
-    let embeds_source_maps = output_files
-        .iter()
-        .any(|file| file.output_kind == options::OutputKind::Sourcemap);
+    let sealed =
+        super::lokma_compile::Sealed::of(output_files, maps, format, trim, flags, exec_argv);
+    let embeds_source_maps = output_files.iter().any(|file| {
+        file.output_kind == options::OutputKind::Sourcemap && !file.value.as_slice().is_empty()
+    });
     let settings = trim_settings_of(flags, exec_argv, embeds_source_maps);
-    let sealed = trim.sealed.then(|| read_sealed_program(output_files));
-    let used = match &sealed {
+    let used = match sealed.program() {
         Some(program) => program.used_features(),
         None => bun_trim::UsedFeatures::with_cause(bun_trim::UnseenCodeCause::ProgramNotCompiled),
     };
     let template =
         target_executable(target, env, executable_path).map_err(CompileFailure::Executable)?;
-    let plan = plan_trimming(&used, &settings, trim, &template)?;
-    if let (Some(program), Some(plan)) = (&sealed, &plan) {
-        report_sealed_program(program, plan);
+    let plan = plan_trimming(&used, &settings, &sealed.request(trim), &template)?;
+    if let Some(plan) = &plan {
+        lines.extend(sealed.lines(plan));
     }
     Ok(plan)
-}
-
-/// Reads from the bytecode of every file that the executable runs what the program uses.
-fn read_sealed_program(output_files: &[options::OutputFile]) -> bun_trim::SealedProgram {
-    let mut program = bun_trim::SealedProgram::default();
-    for file in output_files {
-        if file.loader == bun_ast::Loader::Html {
-            program.keep_all("everything (the program bundles an HTML page)".into());
-        }
-        if matches!(
-            file.input_loader,
-            bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded
-        ) {
-            program.add(bun_trim::ProgramUse::Module(b"bun:sqlite"));
-        }
-        let is_run = matches!(
-            file.output_kind,
-            options::OutputKind::EntryPoint | options::OutputKind::Chunk
-        ) && file.loader.is_javascript_like()
-            && file.side != Some(options::Side::Client);
-        if !is_run {
-            continue;
-        }
-        let is_read = output_files
-            .get(file.bytecode_index as usize)
-            .is_some_and(|bytecode| read_uses(bytecode.value.as_slice(), &mut program));
-        if !is_read {
-            program.keep_all(format!(
-                "everything ({} has no bytecode to read)",
-                bstr::BStr::new(&file.dest_path)
-            ));
-        }
-    }
-    program
-}
-
-unsafe extern "C" {
-    fn lk_uses_of_compiled(
-        bytes: *const u8,
-        length: usize,
-        report: unsafe extern "C" fn(*mut core::ffi::c_void, u32, *const u8, usize),
-        program: *mut core::ffi::c_void,
-    ) -> bool;
-}
-
-/// The `LkUseFunction` of `src/quickjs/uses.h`, with its kinds in their order there.
-///
-/// # Safety
-///
-/// `program` is the `SealedProgram` given to `lk_uses_of_compiled`, and `name` has `length` bytes. Both hold for the
-/// length of the call, as the reader promises.
-unsafe extern "C" fn note_use(
-    program: *mut core::ffi::c_void,
-    kind: u32,
-    name: *const u8,
-    length: usize,
-) {
-    use bun_trim::ProgramUse;
-    let (program, name) = unsafe {
-        (
-            &mut *program.cast::<bun_trim::SealedProgram>(),
-            core::slice::from_raw_parts(name, length),
-        )
-    };
-    program.add(match kind {
-        0 => ProgramUse::Path(name),
-        1 => ProgramUse::AllOf(name),
-        2 => ProgramUse::Module(name),
-        3 => ProgramUse::AnyModule,
-        4 | 5 => return,
-        _ => ProgramUse::Everything(name),
-    });
-}
-
-/// The reader only borrows the bytes, and calls `note_use` before it returns.
-fn read_uses(bytecode: &[u8], program: &mut bun_trim::SealedProgram) -> bool {
-    let program = core::ptr::from_mut(program).cast();
-    unsafe { lk_uses_of_compiled(bytecode.as_ptr(), bytecode.len(), note_use, program) }
-}
-
-/// One line: what `--sealed` left out, and what it kept because of an access that it could not read.
-fn report_sealed_program(program: &bun_trim::SealedProgram, plan: &bun_trim::TrimPlan) {
-    let left_out: Vec<&str> = program
-        .unreached()
-        .iter()
-        .filter(|&feature| plan.decision().unused.contains(feature))
-        .map(|feature| feature.name())
-        .collect();
-    let mut line = format!("sealed: left out {}", left_out.join(", "));
-    if left_out.is_empty() {
-        line = "sealed: left out nothing".into();
-    }
-    if !program.unread().is_empty() {
-        line.push_str("; kept because of an access that could not be read: ");
-        line.push_str(&program.unread().join(", "));
-    }
-    Output::println(format_args!("{line}"));
 }
 
 pub(crate) fn collect_trim_log_lines(

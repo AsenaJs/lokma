@@ -123,9 +123,6 @@ pub(crate) mod buffer;
 #[path = "node/node_buffer/mod.rs"]
 pub(crate) mod node_buffer;
 
-#[path = "node/string_decoder.rs"]
-pub(crate) mod string_decoder;
-
 #[path = "node/histogram.rs"]
 pub(crate) mod histogram;
 
@@ -149,6 +146,9 @@ pub(crate) mod node_http_parser;
 
 #[path = "node/MIMEType.rs"]
 pub(crate) mod mime_type;
+
+#[path = "node/StringDecoder.rs"]
+pub(crate) mod string_decoder;
 
 #[path = "node/node_tls_certificates.rs"]
 pub(crate) mod node_tls_certificates;

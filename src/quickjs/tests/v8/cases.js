@@ -77,6 +77,9 @@ const cases = [
   "test_v8_throw_error_empty_message",
   "test_v8_new_values_with_pending_exception",
   "test_v8_aligned_pointer_in_internal_field",
+  "test_v8_cpu_profiler",
+  "test_v8_cpu_profiler_overlapping_sessions",
+  "test_v8_cpu_profiler_title_api",
 ].map(entry => [entry].flat());
 
 function run(tests, index) {

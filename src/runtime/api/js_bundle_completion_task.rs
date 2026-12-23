@@ -543,6 +543,8 @@ impl JSBundleCompletionTask {
         let trim_plan = match bundle_trimming::plan_bundle_trimming(
             compile_options,
             output_files,
+            crate::cli::lokma_compile::Maps::of(&compile_options.trim, config.source_map),
+            config.format,
             env,
             flags,
         ) {
@@ -1045,6 +1047,7 @@ impl JSBundleCompletionTask {
             let executable = executable_path(config, compile);
             transpiler.options.compile_entry_point_name =
                 Box::from(executable_entry_point_name(&executable));
+            crate::cli::lokma_compile::Maps::request(&compile.trim, &mut transpiler.options.source_map);
         }
         // `BundleOptions.{banner,footer}` are `Cow<'static, [u8]>`; clone into
         // Owned so the static bound holds without tying `&mut self` to `'a`.

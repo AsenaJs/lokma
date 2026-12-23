@@ -10,10 +10,12 @@
 //! | `words=` and a path | none: the build ends with the words that the program uses in that file, one in a line, or behind a `!` the reason why everything stays. For a shadow run (`src/lokma/cut/shadow.rs`) |
 
 use bun_bundler::options::{OutputFile, OutputKind, Side};
-use bun_core::{Global, Output};
+use bun_core::{Global, Output, strings};
 use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
-use lokma_cut::{Order, Tables, Words, compact, cut, identifiers};
+use lokma_cut::{
+    Needs, Order, Rules, Tables, Words, compact, cut, identifiers, modules_in_doubt, words_to_keep,
+};
 
 /// Makes `options` name the runtime that the program is packed into, and takes back the request to trim it, whose table
 /// has the old addresses. Ends the build when the runtime cannot be made.
@@ -66,10 +68,18 @@ fn make_runtime(
     let new = match setting {
         b"linked" => compact(&runtime, &tables, Order::AsLinked),
         b"mark" => {
-            let words = words_of(output_files)
+            let mut words = words_of(output_files);
+            for name in &options.trim.keep {
+                words.keep(words_to_keep(&rules, name).ok_or_else(|| {
+                    let name = bstr::BStr::new(name);
+                    format!("--keep={name} names nothing that can be left out")
+                })?);
+            }
+            let needs = words
                 .finish()
                 .map_err(|reason| format!("the program can use everything: {reason}"))?;
-            let kept = rules.keep(&tables, words.iter().map(|word| &word[..]));
+            tell_modules_in_doubt(&rules, &tables, &needs);
+            let kept = rules.keep(&tables, needs.words.iter().map(|word| &word[..]));
             let texts = rules
                 .texts(&kept)
                 .map(|(name, text)| match rules.has_bytecode() {
@@ -93,6 +103,25 @@ fn make_runtime(
     keep_in_memory(&new).map_err(|error| error.to_string())
 }
 
+/// One line on stderr, if the program computes the name of a module and has texts that could be one.
+fn tell_modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) {
+    let (modules, others) = modules_in_doubt(rules, tables, needs);
+    if modules.is_empty() {
+        return;
+    }
+    let modules = bstr::join(",", modules);
+    let others = match others {
+        0 => String::new(),
+        count => format!(" (and {count} more)"),
+    };
+    bun_core::note!(
+        "the program loads a module by a computed name, and some of its texts could be the names of modules that are left out: loading one throws an error. To keep them, build with --keep={}{}",
+        bstr::BStr::new(&modules),
+        others
+    );
+    Output::flush();
+}
+
 fn words_of(output_files: &[OutputFile]) -> Words {
     let mut words = Words::default();
     for file in output_files {
@@ -105,7 +134,7 @@ fn words_of(output_files: &[OutputFile]) -> Words {
 /// words, and matches no rule, so it is left out.
 fn describe(words: Words) -> Vec<u8> {
     match words.finish() {
-        Ok(mut words) => {
+        Ok(Needs { mut words, .. }) => {
             words.retain(|word| bun_core::strings::index_of_any(word, b"\r\n").is_none());
             words.sort_unstable();
             words.dedup();
@@ -116,6 +145,8 @@ fn describe(words: Words) -> Vec<u8> {
     }
 }
 
+/// An entry point that `bun:main` may serve brings what the text of `bun:main` says for it
+/// (`ServerEntryPoint::generate` in `src/bundler/entry_points.rs`), because that text is no file of the program.
 fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
     match file.input_loader {
         bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
@@ -123,6 +154,9 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
         }
         bun_ast::Loader::Napi => words.add(b"p:", b"process.dlopen"),
         _ => {}
+    }
+    if file.source_map_index != u32::MAX {
+        words.add(b"build:", b"sourcemap");
     }
     if file.loader == bun_ast::Loader::Html {
         words.keep_all("it bundles an HTML page".into());
@@ -132,6 +166,21 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
         && file.side != Some(Side::Client);
     if !is_run {
         return;
+    }
+    if file.output_kind == OutputKind::EntryPoint && may_serve(file.value.as_slice()) {
+        let served = [
+            &b"build:serves"[..],
+            b"g:Bun",
+            b"p:Bun.serve",
+            b"g:console",
+            b"p:console.debug",
+            b"g:reportError",
+            b"w:development",
+            b"w:hostname",
+            b"w:port",
+            b"w:protocol",
+        ];
+        words.keep(served.map(<[u8]>::to_vec).into());
     }
     for word in identifiers(file.value.as_slice()) {
         words.add(b"w:", word);
@@ -148,6 +197,26 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
     }
 }
 
+/// Whether `bun:main` may find something to serve in an entry point: it reads the default export and `then`. The wrapper of a
+/// CommonJS bundle names `exports` once, so a second time means that something is exported.
+fn may_serve(text: &[u8]) -> bool {
+    let is_commonjs = strings::contains(&text[..text.len().min(64)], b"@bun-cjs");
+    let (mut exports, mut export, mut named) = (0_usize, false, false);
+    for word in identifiers(text) {
+        match word {
+            b"exports" => exports += 1,
+            b"export" => export = true,
+            b"default" | b"then" => named = true,
+            _ => {}
+        }
+    }
+    if is_commonjs {
+        exports > 1
+    } else {
+        export && named
+    }
+}
+
 /// The reader only borrows the bytes, and calls [`note_use`] before it returns.
 fn add_uses(words: &mut Words, bytecode: &[u8]) -> bool {
     let words = core::ptr::from_mut(words).cast();
@@ -158,7 +227,7 @@ unsafe extern "C" {
     fn lk_uses_of_compiled(
         bytes: *const u8,
         length: usize,
-        report: unsafe extern "C" fn(*mut core::ffi::c_void, u32, *const u8, usize),
+        report: unsafe extern "C" fn(*mut core::ffi::c_void, u32, *const u8, usize, u32, u32),
         words: *mut core::ffi::c_void,
     ) -> bool;
 
@@ -183,6 +252,8 @@ unsafe extern "C" fn note_use(
     kind: u32,
     name: *const u8,
     length: usize,
+    _line: u32,
+    _column: u32,
 ) {
     let (words, name) = unsafe {
         (

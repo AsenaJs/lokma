@@ -1,0 +1,79 @@
+---
+title: "Compiled programs"
+description: "What bun build --compile leaves out by itself, and what --sealed promises"
+---
+
+## What a compiled program leaves out by itself
+
+A compiled program carries no tools. Without a flag, the build leaves out what only Bun's command line uses, `bunfig.toml` at the start and `BUN_BE_BUN=1`. A program that can run a script on disk is the exception, as described below. If it can also prove that no code arrives at run time which it has not seen, it removes what `--sealed` would remove. A part that a method of an object leads to, `image()` of a `Blob`, stays where a file says the word `image`. The first line `bun build` prints says what is out. `--no-trim`, or `compile: { trim: false }` in `Bun.build`, keeps the whole runtime. A runtime that can't be trimmed, such as a debug build or the one of another platform, is copied whole.
+
+```txt
+trim: left out Bun's command line (build, test, install and running a script on disk, also for fork()), bunfig.toml and BUN_BE_BUN=1; --no-trim keeps them
+trim: the parts that the program does not reach stay, because code may arrive that the build has not seen: Function at node_modules/zod/v4/core/util.js:225. --sealed promises that none does and leaves them out
+```
+
+The command line is what runs a script that lies on disk, for `fork()` and for `BUN_BE_BUN=1`. A program that can do that keeps the command line, and nothing that it doesn't reach is removed: only the test runner, the linter, the formatter, the type checker and `bunfig.toml` at the start are out, so it is larger. The test runner stays where the program reaches it, as with `mock` of `node:test`, and the other three stay where it reaches `Bun.build`. A program that names `Bun.build` keeps the command line in the same way, so that `check: true` still works. The build decides by the words in the files that the executable runs: `BUN_BE_BUN`, or `fork` where one of the files also says `child_process` or `cluster`. In doubt it keeps the command line, so a word in a text counts too. `--trim` leaves the command line out of such a program as well, and then `fork()` starts only files that are in the executable.
+
+```txt
+trim: left out the test runner, the linter, the formatter, the type checker and bunfig.toml at the start; the command line stays because the program can run a script on disk: fork at src/jobs.ts:12; --no-trim keeps all of it, --trim leaves the command line out too
+```
+
+The proof fails, and the build names the file and the line, where the program has:
+
+- `eval`, `Function`, `ShadowRealm` or `new Worker`
+- the `constructor` of a function: of one that the program writes, also through `Object.getPrototypeOf`, `Reflect.getPrototypeOf`, `__proto__` or a name that is only known at run time, and a call of the `constructor` of anything that is named from a global, such as `console.log.constructor`, also with `call`, `apply` or `bind`
+- `require()` or `import()` of a name that is only known at run time, or a module that is not part of the program. A file of the program is named by its whole path, and a package is not a data file because its name ends like one
+- `node:vm`, `node:module`, `node:repl`, `node:inspector`, `node:worker_threads`, the module `"bun"` as a whole, `Bun.plugin`, `Bun.build`, `Bun.ModuleGraph` or `process.dlopen`
+- `Bun`, `process` or the global object used as a whole
+- a native addon or an HTML page
+- an option of `--compile-exec-argv` that loads code, or `--compile-autoload-bunfig`
+
+The proof doesn't see a `Function` that is taken from the `constructor` of a value whose kind it doesn't know, such as what a call returns or an element of an array, unless the program asks for `constructor.constructor`. Such text still runs. It gets `ERR_FEATURE_REMOVED` if it names a part that is out.
+
+## A program that loads no code: `--sealed`
+
+```bash terminal icon="terminal"
+bun build --compile --sealed ./server.ts
+```
+
+With `--sealed` you promise that the program loads no code from disk and builds none from text. The build reads from the bytecode of your program which built-in modules, globals and properties of `Bun` it uses, and removes the parts of the runtime that none of them leads to, such as SQLite, sockets or `Bun.build`. It needs no ahead-of-time compiler. `--sealed` implies `--trim` and `--bytecode`.
+
+The build prints one line: what it left out, and what it kept because of an access that it could not read.
+
+```txt
+sealed: left out Sqlite, Sql, Valkey, ...; kept because of an access that could not be read: all of Bun (used as a whole or with a computed name)
+```
+
+| In the program                                                  | What stays                                                        |
+| --------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `Bun[name]`, `Bun` passed on                                    | Every part that a property of `Bun` leads to                      |
+| `require(name)`, `process.getBuiltinModule(name)`               | Every part that a built-in module or a property of `Bun` leads to |
+| `globalThis[name]`, `globalThis` passed on                      | All of them                                                       |
+| `node:vm`, `node:module`, `node:repl`, or a module it can't see | Every part that a built-in module or a property of `Bun` leads to |
+| `import(name)`                                                  | Nothing: it names a file that is part of the program              |
+
+Code that reaches a removed part anyway, such as a string passed to `eval`, gets an `Error` with the code `ERR_FEATURE_REMOVED` that names the part.
+
+## Keep a part that the build doesn't see: `--keep`
+
+```bash terminal icon="terminal"
+bun build --compile --sealed --keep=node:http,Bun.SQL ./server.ts
+```
+
+`--keep` requires `--compile`. It takes a list with commas and can be repeated. A value is a name as the program writes it: a module (`node:http`), a global (`WebSocket`) or a property of `Bun` (`Bun.SQL`). The build treats it as if the program used it. A module that doesn't exist, or a property that `Bun` doesn't have, ends the build with an error. For another name that the build doesn't know, it prints a line that says that it changes nothing.
+
+## A smaller file: `--pack`
+
+```bash terminal icon="terminal"
+bun build --compile --pack ./server.ts
+```
+
+The file holds the program compressed with zstd, behind a small starter. At each start the program is unpacked in memory to the addresses that it was linked for, so `process.execPath`, `fork()`, `cluster` and workers work as without `--pack`. Linux x64 only.
+
+It costs time at every start, and the unpacked program is memory of the process: the system doesn't share it between processes and can't drop it. It does not work where:
+
+- `perf` or `gdb` should read the program: they see only the starter.
+- `/proc` is not mounted.
+- memory must not be made executable, as with the SELinux boolean `deny_execmem`.
+
+A file on a file system that is mounted with `noexec` cannot be started, packed or not.

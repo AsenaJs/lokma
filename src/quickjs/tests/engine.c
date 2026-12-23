@@ -277,6 +277,21 @@ static void prototypes_have_the_member_order_of_bun(void)
     CHECK(holds("names(BigInt.prototype) === 'toString,toLocaleString,valueOf' && names(Symbol.prototype) === 'description,toString,valueOf'"));
     CHECK(holds("names(Iterator.prototype) === 'toArray,forEach,some,every,find,reduce,map,filter,take,drop,flatMap,chunks,windows,includes,join'"));
     CHECK(holds("(12n).toLocaleString(16) === '12' && BigInt.prototype.toLocaleString.length === 0"));
+    CHECK(holds("names(Number.prototype) === 'toLocaleString,valueOf,toFixed,toExponential,toPrecision,toString'"));
+    CHECK(holds("Reflect.ownKeys(Number).join() === 'length,name,isFinite,isNaN,isSafeInteger,prototype,EPSILON,MAX_VALUE,MIN_VALUE,MAX_SAFE_INTEGER,"
+                "MIN_SAFE_INTEGER,NEGATIVE_INFINITY,POSITIVE_INFINITY,NaN,parseInt,parseFloat,isInteger'"));
+    CHECK(holds("Number.parseInt === parseInt && Number.parseFloat === parseFloat && Number.prototype.constructor === Number"));
+    js("globalThis.TypedArray = Object.getPrototypeOf(Uint8Array)");
+    CHECK(holds("names(TypedArray) === 'length,name,prototype,of,from'"));
+    CHECK(holds("names(TypedArray.prototype) === 'toString,buffer,byteLength,byteOffset,copyWithin,sort,every,filter,entries,includes,fill,find,findLast,"
+                "findIndex,findLastIndex,forEach,indexOf,join,keys,lastIndexOf,length,map,reduce,reduceRight,reverse,set,slice,some,subarray,toLocaleString,"
+                "toReversed,toSorted,with,at,values' && TypedArray.prototype.toString === Array.prototype.toString"));
+    CHECK(holds("[Int8Array, Int16Array, Float32Array, BigUint64Array].every(T => names(T) === 'length,name,prototype,BYTES_PER_ELEMENT'"
+                "  && Object.getPrototypeOf(new T(1)) === T.prototype && !Object.getOwnPropertyDescriptor(T, 'prototype').configurable"
+                "  && new T(1).byteLength === T.BYTES_PER_ELEMENT)"));
+    CHECK(holds("Reflect.ownKeys(Uint8Array.prototype).join() === 'BYTES_PER_ELEMENT,constructor' || Reflect.ownKeys(Uint8Array.prototype).join() === "
+                "'BYTES_PER_ELEMENT,setFromBase64,setFromHex,toBase64,toHex,constructor'"));
+    js("delete globalThis.TypedArray");
     js("delete globalThis.names");
 }
 
@@ -848,6 +863,11 @@ static void instanceof_calls_no_function_of_the_engine(void)
                 "  const bound = Base.bind(null), last = new Last();"
                 "  return last instanceof Base && last instanceof bound && !({} instanceof Base) && !(1 instanceof Base) && 7 instanceof Odd && !(last instanceof Odd) })()"));
     CHECK(holds("[{}, 1, () => {}].every(right => { try { ({}) instanceof right } catch (error) { return error instanceof TypeError } })"));
+    CHECK(holds("(() => { const is = new Function('a, b', 'return a instanceof b'); for (let i = 0; i < 400; i++) is({}, class {});"
+                "  const own = { [Symbol.hasInstance]: Function.prototype[Symbol.hasInstance] };"
+                "  return [Object.create(Function.prototype), Object.create(function () {}), own, new Proxy(Object.create(Function.prototype), {})].every(right =>"
+                "    [{}, 1].every(left => { try { is(left, right) } catch (error) { return error instanceof TypeError } return false })"
+                "    && Function.prototype[Symbol.hasInstance].call(right, {}) === false) })()"));
 }
 
 /// How deep the chain may be is a matter of the build: an optimized one follows it in a loop, as the stock Bun does.
@@ -872,6 +892,55 @@ static void a_string_gives_its_characters_to_a_copy_of_properties(void)
     CHECK(holds("(({0: a, length, ...rest}) => a + length + JSON.stringify(rest))('abc') === 'a3{\"1\":\"b\",\"2\":\"c\"}'"));
     CHECK(holds("Object.keys({...1, ...true, ...Symbol('s'), ...10n, ...null, ...undefined}).length === 0"));
     CHECK(holds("JSON.stringify(Object.assign({}, 'ab', 1, null)) === '{\"0\":\"a\",\"1\":\"b\"}'"));
+}
+
+static void a_copy_skips_a_name_that_is_gone(void)
+{
+    js("globalThis.source = () => ({ a: 1, get b() { delete this.c; this.d = 4; return 2 }, c: 3 });"
+       "globalThis.text = JSON.stringify;");
+    CHECK(holds("(() => { for (let i = 0; i < 100; i++)"
+                "  if (text(Object.assign({}, source())) !== '{\"a\":1,\"b\":2}' || text({ ...source() }) !== '{\"a\":1,\"b\":2}') return false; return true })()"));
+    CHECK(holds("(({ a, ...rest }) => text(rest) === '{\"b\":2}')(source())"));
+    CHECK(holds("Object.keys(Object.assign({}, { get b() { Object.defineProperty(this, 'c', { enumerable: false }); return 2 }, c: 3 })).join() === 'b'"));
+    CHECK(holds("Object.keys({ ...Object.defineProperty({ get b() { Object.defineProperty(this, 'c', { enumerable: true }); return 2 } }, 'c',"
+                "  { value: 3, configurable: true }) }).join() === 'b,c'"));
+    CHECK(holds("(() => { const s = { a: 1, b: 2 }; return Object.keys(Object.assign({ set a(v) { delete s.b } }, s)).join() === 'a' })()"));
+    CHECK(holds("(() => { const a = [1, 2, 3]; Object.defineProperty(a, 0, { get() { a.length = 1; return 0 }, enumerable: true }); return text({ ...a }) === '{\"0\":0}' })()"));
+    js("delete globalThis.source; delete globalThis.text");
+}
+
+static void a_write_below_a_namespace_is_refused(void)
+{
+    static const char text[] = "export let x = 1;";
+    JSValue module = JS_Eval(ctx, text, strlen(text), "sealed", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    JSModuleDef *definition = JS_VALUE_GET_PTR(module);
+    JSValue done = JS_EvalFunction(ctx, module);
+    give("ns", lk_own(ctx, JS_GetModuleNamespace(ctx, definition)));
+    JS_FreeValue(ctx, done);
+    js("globalThis.refused = change => { try { change() } catch (e) { return e instanceof TypeError } return false };");
+    CHECK(holds("['x', 'other', 0, Symbol.iterator].every(key => refused(() => { 'use strict'; Object.create(ns)[key] = 5 })"
+                "  && refused(() => { 'use strict'; Object.create(Object.create(ns))[key] = 5 }) && !Reflect.set(Object.create(ns), key, 5))"));
+    CHECK(holds("!Reflect.set(ns, 'x', 5, {}) && !Reflect.set(ns, 'other', 5) && refused(() => Object.assign(Object.create(ns), { x: 1 }))"));
+    CHECK(holds("(() => { const own = Object.create(ns, { y: { value: 1, writable: true } }); own.y = 2; const middle = Object.create(ns, { x: { value: 1, writable: true } });"
+                "  const below = Object.create(middle); below.x = 3; return own.y === 2 && below.x === 3 })()"));
+    CHECK(holds("(() => { const set = new Function('o, v', \"'use strict'; o.added = v\"), keyed = new Function('o, k, v', \"'use strict'; o[k] = v\"),"
+                "  top = {}, middle = Object.create(top);"
+                "  for (let i = 0; i < 400; i++) { set(Object.create(middle), i); keyed(Object.create(middle), 'added', i) }"
+                "  Object.setPrototypeOf(top, ns);"
+                "  for (let i = 0; i < 400; i++) if (!refused(() => set(Object.create(middle), i)) || !refused(() => keyed(Object.create(middle), 'added', i))) return false;"
+                "  return true })()"));
+    js("delete globalThis.ns; delete globalThis.refused");
+}
+
+static void private_elements_go_on_an_object_that_takes_nothing_new(void)
+{
+    js("globalThis.Back = class { constructor(o) { return o } };"
+       "globalThis.Adds = class extends Back { #a = 1; #m() { return 2 } static read(o) { return o.#a + o.#m() } static write(o) { return o.#a = 5 } };");
+    CHECK(holds("(() => { for (let i = 0; i < 300; i++) for (const o of [Object.freeze({}), Object.preventExtensions({ y: 1 }), Object.seal([1]), Object.freeze(() => 1), {}]) {"
+                "  new Adds(o); if (Adds.read(o) !== 3 || Adds.write(o) !== 5) return false; } return true })()"));
+    CHECK(holds("(() => { const o = Object.freeze({}); new Adds(o); try { new Adds(o) } catch (e) { return e instanceof TypeError && Object.isFrozen(o) } })()"));
+    CHECK(holds("(() => { const o = Object.freeze({}); class Field extends Back { y = 1 } try { new Field(o) } catch (e) { return e instanceof TypeError } })()"));
+    js("delete globalThis.Back; delete globalThis.Adds");
 }
 
 static void a_sort_writes_back_what_it_has_read(void)
@@ -899,6 +968,195 @@ static void a_typed_sort_compares_the_values_that_were_there(void)
     CHECK(holds("(() => { const a = new Int32Array([3, 1, 2]), seen = new Set(); a.sort((x, y) => { seen.add(x).add(y); if (a.length) a.buffer.transfer(); return x - y });"
                 "  return a.length === 0 && [...seen].sort().join() === '1,2,3' })()"));
     CHECK(holds("(a => { try { a.sort(() => { throw 1 }) } catch (error) { return error === 1 && String(a) === '3,1,2' } })(new Uint8Array([3, 1, 2]))"));
+}
+
+static int polls, stop_at;
+
+static int count_polls(JSContext *realm, void *opaque)
+{
+    return ++polls == stop_at;
+}
+
+static bool replaces_plainly(const char *text, const char *expression, const char *by)
+{
+    JSValue result = js_regexp_replace_plain(ctx, lk_decode(js(text)), lk_decode(js(expression)), lk_decode(js(by)));
+    bool taken = !JS_IsUninitialized(result);
+    JS_FreeValue(ctx, result);
+    return taken;
+}
+
+static void replace_leaves_out_only_what_nobody_sees(void)
+{
+    CHECK(holds("'warm'.replace(/x/g, 'y') === 'warm' && 'warm'.replace(/x/g, 'y') === 'warm'"));
+    CHECK(replaces_plainly("'bench'", "/\"/g", "'\"\"'") && replaces_plainly("'a\"b'", "/\"/g", "'\"\"'") && replaces_plainly("'\u20ac'", "/a/gu", "''"));
+    CHECK(!replaces_plainly("'bench'", "/b/", "'c'") && !replaces_plainly("'bench'", "/b/gy", "'c'") && !replaces_plainly("'bench'", "/b/g", "'$&'"));
+    CHECK(!replaces_plainly("'bench'", "Object.freeze(/b/g)", "'c'") && !replaces_plainly("'bench'", "Object.assign(/b/g, { exec: null })", "'c'") && !replaces_plainly("'bench'", "new (class extends RegExp {})('b', 'g')", "'c'"));
+    CHECK(holds("var rx = /\"/g; rx.lastIndex = 3; 'bench'.replace(rx, '') === 'bench' && rx.lastIndex === 0"));
+    CHECK(holds("rx.lastIndex = 3; '\"a\"b'.replace(rx, '\"\"') === '\"\"a\"\"b' && rx.lastIndex === 0"));
+    CHECK(holds("'abc'.replace(/x*/g, '-') === '-a-b-c-' && 'axxb'.replace(/x*/g, '-') === '-a--b-' && ''.replace(/x*/g, '-') === '-' && 'abc'.replace(/$/g, '!') === 'abc!'"));
+    CHECK(holds("'\\ud83d\\ude00a'.replace(/x*/gu, '-') === '-\\ud83d\\ude00-a-' && '\\ud83d\\ude00a'.replace(/x*/g, '-') === '-\\ud83d-\\ude00-a-' && '\\ud83d\\ude00a'.replace(/x*/gv, '-') === '-\\ud83d\\ude00-a-'"));
+    CHECK(holds("'\\u20ac,a,b'.replace(/,/g, ';') === '\\u20ac;a;b' && 'a,b'.replace(/,/g, '\\u20ac') === 'a\\u20acb' && '\\u015f\\u00e9'.replace(/\\u00e9/g, '') === '\\u015f'"));
+    CHECK(holds("var called = 0; 'abc'.replace(/x/g, () => called++) === 'abc' && called === 0 && 'abc'.replace(/b/g, m => m + m) === 'abbc'"));
+    CHECK(holds("'aXbX'.replace(/(x)|(b)/gi, '.') === 'a...' && RegExp.lastMatch === 'X' && RegExp.leftContext === 'aXb' && RegExp.$1 === 'X'"));
+    CHECK(holds("/q/.exec('pqr'); 'abc'.replace(/x/g, '') === 'abc' && RegExp.lastMatch === 'q'"));
+    CHECK(holds("'aab'.replace(/(?<=a)a|b/g, '') === 'a' && 'abab'.replace(/a(?=b)/g, 'c') === 'cbcb' && 'a.b.c'.replace(/\\./g, '') === 'abc'"));
+    CHECK(holds("(() => { try { 'abc'.replace(Object.freeze(/x/g), '') } catch (error) { return error.name === 'TypeError' } })()"));
+    CHECK(holds("(() => { const seen = []; const r = 'abc'.replace({ toString() { seen.push('search'); return 'b' }, [Symbol.replace]: undefined }, { toString() { seen.push('by'); return 'x' } }); return r === 'axc' && seen.join() === 'search,by' })()"));
+
+    CHECK(holds("var method = RegExp.prototype.exec, used = method; RegExp.prototype.exec = function (text) { called++; return used.call(this, text) }; 'abab'.replace(/a/g, '') === 'bb' && called === 3"));
+    CHECK(holds("RegExp.prototype.exec = used; 'abab'.replace(/a/g, '') === 'bb' && called === 3"));
+    CHECK(replaces_plainly("'bench'", "/b/g", "'c'"));
+    static const char *const getters[] = { "flags", "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky" };
+    for (size_t i = 0; i < countof(getters); i++) {
+        give("getter", lk_own(ctx, JS_NewString(ctx, getters[i])));
+        CHECK(holds("called = 0; var own = Object.getOwnPropertyDescriptor(RegExp.prototype, getter); Object.defineProperty(RegExp.prototype, getter, { configurable: true, get() { called++; return own.get.call(this) } });"
+                    " 'abab'.replace(/a/g, '') === 'bb' && called === 1"));
+        CHECK(holds("Object.defineProperty(RegExp.prototype, getter, own); 'abab'.replace(/a/g, '') === 'bb' && called === 1"));
+    }
+    CHECK(holds("used = RegExp.prototype[Symbol.replace]; RegExp.prototype[Symbol.replace] = () => 'mine'; 'abab'.replace(/a/g, '') === 'mine'"));
+    CHECK(holds("RegExp.prototype[Symbol.replace] = used; 'abab'.replace(/a/g, '') === 'bb'"));
+    CHECK(holds("Object.defineProperty(RegExp.prototype, 'exec', { configurable: true, get() { called++; return used2 } }); var used2 = /x/.constructor.prototype.test; called = 0; try { 'abab'.replace(/a/g, '') } catch {} called > 0"));
+    js("delete RegExp.prototype.exec");
+    CHECK(holds("called = 0; 'abab'.replace(/a/g, '') === 'bb'"));
+    js("Object.defineProperty(RegExp.prototype, 'exec', { value: method, writable: true, enumerable: false, configurable: true })");
+    ctx->regexp_looks = 0;
+    CHECK(replaces_plainly("'bench'", "/b/g", "'c'") && ctx->regexp_looks == 1);
+    js("delete globalThis.method");
+    js("delete globalThis.rx; delete globalThis.used; delete globalThis.used2; delete globalThis.own; delete globalThis.getter; delete globalThis.called");
+}
+
+/// The usual way must not come after an expression has run: it would run twice, and a request to stop would be lost.
+static void replace_runs_an_expression_once(void)
+{
+    LkValue text = js("'a'.repeat(22) + 'b'"), slow = js("/^(a|a)*$|b/g"), by = js("'c'");
+    CHECK(js_regexp_is_untouched(ctx, JS_VALUE_GET_OBJ(lk_decode(slow))));
+    JS_SetInterruptHandler(rt, count_polls, NULL);
+    ctx->interrupt_counter = 1000000;
+    stop_at = -1;
+    polls = 0;
+    JSValue found = js_regexp_exec(ctx, lk_decode(slow), 1, vc((JSValue[]){ lk_decode(text) }));
+    int once = polls;
+    JS_FreeValue(ctx, found);
+    CHECK(JS_IsObject(found) && once > 10);
+    JS_SetPropertyStr(ctx, lk_decode(slow), "lastIndex", js_int32(0));
+    polls = 0;
+    JSValue replaced = js_string_replace(ctx, lk_decode(text), 2, vc((JSValue[]){ lk_decode(slow), lk_decode(by) }), 0);
+    CHECK(JS_IsString(replaced) && polls >= once && polls <= once + 2);
+    JS_FreeValue(ctx, replaced);
+
+    for (stop_at = 1; stop_at < once; stop_at += once / 5) {
+        polls = 0;
+        CHECK(JS_IsException(js_string_replace(ctx, lk_decode(text), 2, vc((JSValue[]){ lk_decode(slow), lk_decode(by) }), 0)));
+        CHECK(polls == stop_at);
+        JSValue error = JS_GetException(ctx);
+        CHECK(JS_IsUncatchableError(error));
+        JS_FreeValue(ctx, error);
+    }
+    JS_SetInterruptHandler(rt, NULL, NULL);
+}
+
+/// A stop is asked for between two matches, however short they are.
+static void replace_can_be_stopped_between_matches(void)
+{
+    LkValue text = js("'a'.repeat(200000)"), by = js("'b'");
+    static const char *const expressions[] = { "/a/g", "/x*/g", "/(?=a)/gu" };
+    JS_SetInterruptHandler(rt, count_polls, NULL);
+    for (size_t i = 0; i < countof(expressions); i++) {
+        LkValue rx = js(expressions[i]);
+        CHECK(js_regexp_is_untouched(ctx, JS_VALUE_GET_OBJ(lk_decode(rx))));
+        for (stop_at = -1; stop_at < 4; stop_at += 3) {
+            polls = 0;
+            ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+            JSValue replaced = js_string_replace(ctx, lk_decode(text), 2, vc((JSValue[]){ lk_decode(rx), lk_decode(by) }), 0);
+            if (stop_at < 0) {
+                CHECK(JS_IsString(replaced) && polls >= 19);
+            } else {
+                CHECK(JS_IsException(replaced) && polls == stop_at && ctx->legacy_start < 50000);
+                JS_FreeValue(ctx, JS_GetException(ctx));
+            }
+            JS_FreeValue(ctx, replaced);
+        }
+    }
+    JS_SetInterruptHandler(rt, NULL, NULL);
+}
+
+/// Without memory `replace` leaves behind what the usual way does: `lastIndex` is 0 and `RegExp` knows the last match. A
+/// short result of a long text needs little memory.
+static void replace_fails_as_the_usual_way(void)
+{
+    static const struct { const char *text, *expression, *by; size_t memory; int last_match; bool fails; } cases[] = {
+        { "'a'.repeat(200000)", "/a/g", "'b'.repeat(500)", 3000000, 199999, true },
+        { "'b'.padStart(200001, 'a')", "/b/g", "'c'", 100000, 200000, true },
+        { "'a'.repeat(200000)", "/a/g", "''", 100000, 199999, false },
+    };
+    for (size_t i = 0; i < countof(cases); i++) {
+        LkValue text = js(cases[i].text), rx = js(cases[i].expression), by = js(cases[i].by);
+        JSObject *expression = JS_VALUE_GET_OBJ(lk_decode(rx));
+        expression->prop[0].u.value = js_int32(7);
+        CHECK(js_regexp_is_untouched(ctx, expression));
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + cases[i].memory);
+        JSValue replaced = js_string_replace(ctx, lk_decode(text), 2, vc((JSValue[]){ lk_decode(rx), lk_decode(by) }), 0);
+        JS_SetMemoryLimit(rt, 0);
+        CHECK(JS_IsException(replaced) == cases[i].fails && ctx->legacy_start == cases[i].last_match);
+        CHECK(JS_VALUE_GET_INT(expression->prop[0].u.value) == 0);
+        if (cases[i].fails)
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        else
+            CHECK(JS_IsString(replaced) && JS_VALUE_GET_STRING(replaced)->len == 0);
+        JS_FreeValue(ctx, replaced);
+    }
+}
+
+static LkValue from(JSContext *realm, const char *source)
+{
+    return lk_own(ctx, JS_Eval(realm, source, strlen(source), "other.js", JS_EVAL_TYPE_GLOBAL));
+}
+
+/// A function of the engine that belongs to another realm notes its matches there.
+static void replace_knows_the_realm_of_a_function(void)
+{
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    CHECK(replaces_plainly("'aXb'", "/X/g", "'-'"));
+    give("There", from(other, "RegExp"));
+    CHECK(holds("var mine = RegExp.prototype.exec; /first/.exec('first'); RegExp.prototype.exec = There.prototype.exec; 'aXb'.replace(/X/g, '-') === 'a-b' && RegExp.lastMatch === 'first' && There.lastMatch === 'X'"));
+    CHECK(!replaces_plainly("'aXb'", "/X/g", "'-'"));
+    CHECK(holds("RegExp.prototype.exec = mine; mine = RegExp.prototype[Symbol.replace]; RegExp.prototype[Symbol.replace] = There.prototype[Symbol.replace]; 'aXb'.replace(/X/g, '-') === 'a-b'"));
+    CHECK(!replaces_plainly("'aXb'", "/X/g", "'-'"));
+    CHECK(holds("RegExp.prototype[Symbol.replace] = mine; mine = Object.getOwnPropertyDescriptor(RegExp.prototype, 'flags'); Object.defineProperty(RegExp.prototype, 'flags', Object.getOwnPropertyDescriptor(There.prototype, 'flags')); 'aXb'.replace(/X/g, '-') === 'a-b'"));
+    CHECK(!replaces_plainly("'aXb'", "/X/g", "'-'"));
+    CHECK(holds("Object.defineProperty(RegExp.prototype, 'flags', mine); true"));
+    CHECK(replaces_plainly("'aXb'", "/X/g", "'-'") && !replaces_plainly("'aXb'", "new There('X', 'g')", "'-'"));
+    js("delete globalThis.mine; delete globalThis.There");
+    lk_context_destroy(other);
+}
+
+/// The short ways for flat texts against the long ones, which a wrapped text and wrapped arguments take.
+static void flat_texts_are_searched_as_all_others(void)
+{
+    js("globalThis.same = (text, name, ...args) => { const long = args.map(a => typeof a === 'number' || typeof a === 'string' ? { [Symbol.toPrimitive]: () => a } : a);"
+       " const a = text[name](...args), b = String.prototype[name].apply(new String(text), long); if (Object.is(a, b)) return true; throw new Error([text, name, args, a, b].join('|')) };"
+       "globalThis.places = [0, 1, 3, 4, 5, 12, 13, 99, -1, -5, -13, -99, 2147483647, -2147483648, 2.7, NaN, Infinity, -Infinity, '4', undefined, null, -0]; undefined");
+    CHECK(holds("['name=a&page=3', 'name=\\u015f&page=3', '', '&'].every(t => places.every(p => ['&', '=', '', 'page', '3', 'x', '\\u015f', 'name=a&page=3 '].every(w =>"
+                " ['indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith'].every(f => same(t, f, w, p) && same(t, f, w))) && same(t, 'slice', p) && places.every(q => same(t, 'slice', p, q))))"));
+    CHECK(holds("'undefined'.indexOf() === 0 && 'undefined'.includes() && 'undefined'.slice() === 'undefined' && String.prototype.slice.call(12345, 1, 3) === '23'"));
+    CHECK(holds("(() => { try { 'a'.startsWith(/a/) } catch (error) { return error.name === 'TypeError' } })() && (() => { try { ''.indexOf.call(null, 'a') } catch (error) { return error.name === 'TypeError' } })()"));
+    CHECK(holds("(() => { let rope = 'x'.repeat(9000); rope += 'needle' + rope; return rope.indexOf('needle') === 9000 && rope.slice(9000, 9006) === 'needle' && rope.slice(1000, 15000).indexOf('needle', 10) === 8000 })()"));
+    js("delete globalThis.same; delete globalThis.places");
+}
+
+static void one_text_is_joined_to_itself(void)
+{
+    CHECK(holds("['a'].join() === 'a' && ['a'].join('-') === 'a' && ['a'].join(undefined) === 'a' && [['b']].join() === 'b' && [null].join() === '' && [,].join() === '' && [].join('x') === '' && ['a', 'b'].join('') === 'ab'"));
+    CHECK(holds("(() => { const long = ['a']; long.length = 3; return long.join('+') === 'a++' })() && (() => { const kept = ['a']; let s = kept.join(); s += 'b'; return kept[0] === 'a' && s === 'ab' })()"));
+    CHECK(holds("(() => { let seen = 0; ['a'].join({ toString() { seen++; return '' } }); return seen === 1 })() && (() => { try { ['a'].join(Symbol()) } catch (error) { return error.name === 'TypeError' } })()"));
+    CHECK(holds("(() => { const own = ['a']; Object.defineProperty(own, 0, { get: () => 'g' }); return own.join() === 'g' })() && Array.prototype.join.call({ 0: 'o', length: 1 }) === 'o' && ['a'].toLocaleString() === 'a'"));
+}
+
+static void a_few_digits_are_a_number(void)
+{
+    CHECK(holds("[['0', 0], ['7', 7], ['007', 7], ['25', 25], ['999999999', 999999999], ['1234567890', 1234567890], ['', 0], [' 5', 5], ['5 ', 5], ['-5', -5], ['+5', 5], ['-0', -0], ['1e3', 1000], ['0x10', 16], ['1.5', 1.5],"
+                " ['1_0', NaN], ['5n', NaN], ['\\u0663', NaN], ['a', NaN], ['12a', NaN], ['\\u20ac', NaN]].every(([text, number]) => Object.is(Number(text), number) && Object.is(+text, number) && Object.is(text * 1, number * 1))"));
+    CHECK(holds("(() => { let rope = '1'.repeat(9000); rope += '2'; return Number(rope) === Infinity && Number('12345'.slice(1, 3)) === 23 })()"));
 }
 
 RUN_TESTS({ "prepare", prepare },
@@ -943,5 +1201,16 @@ RUN_TESTS({ "prepare", prepare },
     { "instanceof calls no function of the engine", instanceof_calls_no_function_of_the_engine },
     { "instanceof follows a long chain of bound functions", instanceof_follows_a_long_chain_of_bound_functions },
     { "a string gives its characters to a copy of properties", a_string_gives_its_characters_to_a_copy_of_properties },
+    { "a copy skips a name that is gone", a_copy_skips_a_name_that_is_gone },
+    { "a write below a namespace is refused", a_write_below_a_namespace_is_refused },
+    { "private elements go on an object that takes nothing new", private_elements_go_on_an_object_that_takes_nothing_new },
     { "a sort writes back what it has read", a_sort_writes_back_what_it_has_read },
-    { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there })
+    { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there },
+    { "replace leaves out only what nobody sees", replace_leaves_out_only_what_nobody_sees },
+    { "replace runs an expression once", replace_runs_an_expression_once },
+    { "replace can be stopped between matches", replace_can_be_stopped_between_matches },
+    { "replace fails as the usual way", replace_fails_as_the_usual_way },
+    { "replace knows the realm of a function", replace_knows_the_realm_of_a_function },
+    { "flat texts are searched as all others", flat_texts_are_searched_as_all_others },
+    { "one text is joined to itself", one_text_is_joined_to_itself },
+    { "a few digits are a number", a_few_digits_are_a_number })

@@ -36,7 +36,6 @@ static JSValue napi_external_new(JSContext *ctx, napi_env env, void *data, napi_
 static JSValue napi_array_buffer(JSContext *ctx, size_t length, JSClassID class_id, uint8_t **data);
 static JSArrayBuffer *napi_array_buffer_of(JSValueConst value);
 static JSValue napi_new_error(JSContext *ctx, JSErrorEnum type, JSValue message);
-static void napi_put(JSContext *ctx, JSValueConst object, JSAtom key, JSValueConst value);
 
 bool lk_napi_external_value(LkValue value, void **pointer);
 /// The environment that the V8 interface uses for its hooks. Without `ctx` it is in the realm of the addon that was
