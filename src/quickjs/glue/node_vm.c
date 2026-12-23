@@ -520,13 +520,15 @@ static bool node_vm_is_reading_name(JSContext *ctx, JSValueConst global, JSAtom 
     return frame->cur_pc - function->byte_code_buf >= 5 && frame->cur_pc[-5] == OP_get_var && get_u32(frame->cur_pc - 4) == name;
 }
 
-/// Whether what the object of the context inherits does not count as a property of its global: when `Reflect.has()` or a
-/// store in strict mode ask. A name that a program reads and writes in one step has to be found.
+/// Whether what the object of the context inherits does not count as a property of its global: when `in`, `Reflect.has()` or
+/// a store in strict mode ask. A name that a program reads and writes in one step has to be found.
 static bool node_vm_asks_for_own(JSContext *ctx, JSAtom name)
 {
     JSStackFrame *frame = ctx->rt->current_stack_frame;
     JSFunctionBytecode *function = frame ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
     if (!function || !frame->cur_pc)
+        return true;
+    if (frame->cur_pc > function->byte_code_buf && frame->cur_pc[-1] == OP_in)
         return true;
     return frame->cur_pc - function->byte_code_buf >= 5 && frame->cur_pc[-5] == OP_put_var && get_u32(frame->cur_pc - 4) == name;
 }
@@ -793,38 +795,43 @@ static int node_vm_global_set(JSContext *ctx, JSValueConst object, JSAtom name, 
     return node_vm_store_real(ctx, object, name, value, receiver, flags);
 }
 
-static int node_vm_define_both(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags)
+/// A declaration that the global keeps stays as it is there: the object of the context has the new property, which hides it.
+static int node_vm_define_both(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags, int real_flags)
 {
     NodeVmGlobal *global = node_vm_global_of(ctx->rt, object);
     if (!node_vm_forwards(ctx, name))
-        return JS_DefineProperty(ctx, global->real, name, value, getter, setter, flags);
+        return JS_DefineProperty(ctx, global->real, name, value, getter, setter, real_flags);
     JSPropertyDescriptor descriptor;
     int is_built_in = JS_GetOwnProperty(ctx, &descriptor, global->real, name);
     if (is_built_in < 0)
         return is_built_in;
+    bool is_kept = false;
     if (is_built_in) {
         js_free_desc(ctx, &descriptor);
-        if (!(descriptor.flags & (JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE)))
-            return JS_DefineProperty(ctx, global->real, name, value, getter, setter, flags);
+        is_kept = !(descriptor.flags & JS_PROP_CONFIGURABLE);
+        if (is_kept && !(descriptor.flags & JS_PROP_WRITABLE))
+            return JS_DefineProperty(ctx, global->real, name, value, getter, setter, real_flags);
     }
     bool is_accessor;
     int declared = node_vm_is_declared(ctx, global->sandbox, name, &is_accessor);
     if (declared < 0)
         return declared;
     int defined = JS_DefineProperty(ctx, global->sandbox, name, value, getter, setter, flags);
-    if (defined <= 0 || (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) || (declared && !is_built_in))
+    if (defined <= 0 || is_kept || (flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) || (declared && !is_built_in))
         return defined;
-    return JS_DefineProperty(ctx, global->real, name, value, getter, setter, flags);
+    return JS_DefineProperty(ctx, global->real, name, value, getter, setter, real_flags);
 }
 
 /// The engine defines the variables and functions that a script declares from the script itself, `Object.defineProperty` is a
-/// native function. As in Node, a declaration can be deleted again, and an object that refuses it says nothing.
+/// native function. As in Node, the object of the context says that a declaration can be deleted, the global itself keeps it,
+/// and an object that refuses it says nothing.
 static int node_vm_global_define(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags)
 {
     JSStackFrame *frame = ctx->rt->current_stack_frame;
     if (!frame || !JS_GetFunctionBytecode(frame->cur_func))
-        return node_vm_define_both(ctx, object, name, value, getter, setter, flags);
-    int defined = node_vm_define_both(ctx, object, name, value, getter, setter, (flags & ~JS_PROP_THROW) | JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE);
+        return node_vm_define_both(ctx, object, name, value, getter, setter, flags, flags);
+    int quiet = flags & ~JS_PROP_THROW;
+    int defined = node_vm_define_both(ctx, object, name, value, getter, setter, quiet | JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE, quiet);
     return defined < 0 ? -1 : true;
 }
 
@@ -1005,6 +1012,7 @@ static JSContext *node_vm_context_create(JSContext *from, const NodeVmContextOpt
     realm->importer = js_dup(options->importer);
     bool is_made = json_install(ctx) && collation_install(ctx) && intl_format_install(ctx) && node_vm_remove_engine_globals(ctx) && node_vm_define_console(ctx)
         && node_vm_define_shadow_realm(ctx) && lk_vm_define_temporal(ctx) && lk_intl_define(ctx) && lk_coverage_define_counters(ctx);
+    ctx->holds_jobs = options->has_own_queue;
     if (is_made && atomic_load_explicit(&node_vm_new_contexts_have_gc, memory_order_relaxed)) {
         JSC__JSGlobalObject__addGc(ctx);
         is_made = !JS_HasException(ctx);
@@ -1523,20 +1531,7 @@ static bool node_vm_run_finish(JSContext *ctx, NodeVmRun *run)
 static void node_vm_run_own_jobs(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
-    while (!JS_HasException(ctx)) {
-        JSJobEntry *next = NULL;
-        struct list_head *el;
-        list_for_each(el, &rt->job_list) {
-            JSJobEntry *job = list_entry(el, JSJobEntry, link);
-            if (job->ctx == ctx) {
-                next = job;
-                break;
-            }
-        }
-        if (!next)
-            return;
-        list_del(&next->link);
-        list_add(&next->link, &rt->job_list);
+    while (!JS_HasException(ctx) && js_release_held_job(ctx)) {
         JSContext *ran;
         if (JS_ExecutePendingJob(rt, &ran) >= 0 || JSC__JSGlobalObject__hasPendingTerminationException(ctx))
             continue;

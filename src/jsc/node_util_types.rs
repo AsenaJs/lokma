@@ -224,6 +224,10 @@ pub(crate) fn is_crypto_key(value: JsLocal<'_>) -> bool {
     value.as_wrapper::<CryptoKey>().is_some()
 }
 
+pub(crate) fn is_x509_certificate(value: JsLocal<'_>) -> bool {
+    serializable::Class::of(value.to_js()) == Some(serializable::Class::X509Certificate)
+}
+
 pub(crate) fn is_event_target(value: JsLocal<'_>) -> bool {
     value.to_js().is::<EventTarget>()
 }

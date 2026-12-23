@@ -57,6 +57,7 @@
     X(setColumnNameTransform, false)       \
     X(sharedFd, false)                     \
     X(size, false)                         \
+    X(stackName, false)                    \
     X(textDecoderStreamDecoder, false)     \
     X(textEncoderStreamEncoder, false)     \
     X(then, false)                         \

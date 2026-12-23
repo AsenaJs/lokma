@@ -47,6 +47,7 @@ export const isFloat64Array = test("jsFunctionIsFloat64Array");
 export const isBigInt64Array = test("jsFunctionIsBigInt64Array");
 export const isBigUint64Array = test("jsFunctionIsBigUint64Array");
 export const isKeyObject = test("jsFunctionIsKeyObject");
+export const isX509Certificate = test("jsIsX509Certificate");
 export const isCryptoKey = test("jsFunctionIsCryptoKey");
 export const isEventTarget = test("jsFunctionIsEventTarget");
 

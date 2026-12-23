@@ -19,6 +19,16 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
     free(impl);
 }
 
+static LkValue stack_name_symbol;
+
+LkValue lk_private_symbol(JSRuntime *runtime, LkPrivateName name)
+{
+    CHECK(runtime == rt && name == LK_PRIVATE_stackName);
+    if (stack_name_symbol == LK_EMPTY)
+        stack_name_symbol = js("globalThis.stackName ??= Symbol()");
+    return stack_name_symbol;
+}
+
 bool JSC__JSValue__pinArrayBuffer(LkValue value)
 {
     return true;

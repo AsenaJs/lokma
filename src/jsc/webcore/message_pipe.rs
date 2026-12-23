@@ -84,6 +84,8 @@ pub(super) enum Closed {
     /// The port was collected, which Node never does to one that is entangled.
     Collected = 1,
     ByRequest,
+    /// The port arrived where script cannot reach it.
+    Discarded,
 }
 
 #[derive(Default)]
@@ -141,6 +143,10 @@ impl End {
 
     pub(super) fn is_other_closed_by_request(&self) -> bool {
         self.other().closed() == Closed::ByRequest as u8
+    }
+
+    pub(super) fn is_other_collected(&self) -> bool {
+        self.other().closed() == Closed::Collected as u8
     }
 
     fn post(self, to: &VmHandle, news: News) {
@@ -277,7 +283,7 @@ impl TransferredPort {
 
     /// It has arrived where script cannot reach it.
     pub(super) fn abandon(self) {
-        self.into_end().close(Closed::Collected, Queue::default());
+        self.into_end().close(Closed::Discarded, Queue::default());
     }
 
     pub(super) fn is_entangled_with(&self, end: &End) -> bool {

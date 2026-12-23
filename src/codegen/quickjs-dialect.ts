@@ -172,7 +172,11 @@ class Rewriter {
     let at = node.getStart(this.#file);
     ts.forEachChild(node, child => {
       const start = child.getStart(this.#file);
-      result += text.slice(at, start) + this.textOf(child);
+      const before = text.slice(at, start);
+      const replacement = this.textOf(child);
+      result += before;
+      if (/[\w$]$/.test(result) && /^[\w$]/.test(replacement)) result += " ";
+      result += replacement;
       at = child.end;
     });
     return result + text.slice(at, node.end);

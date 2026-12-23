@@ -16,7 +16,7 @@ use bun_crypto::key::SecretKey;
 use bun_crypto::{CryptoErrorStore, OpensslError};
 use bun_jsc::bindgen::{BufferSource, Callable, JsBytes, JsHeap, JsLocal, JsScope, Result};
 use bun_jsc::virtual_machine::synthetic_allocation_limit;
-use bun_jsc::{ArrayBuffer, ErrorCode, JSValue};
+use bun_jsc::{ErrorCode, JSValue};
 use bun_ptr::RefPtr;
 
 use super::byte_source::{ByteSource, StringOrBufferSource};
@@ -122,7 +122,7 @@ fn run_hkdf<'a>(
     let key = prepare_key(cx, key)?;
     let salt = validate_byte_source(cx, salt, &"salt")?;
     let info = validate_byte_source(cx, info, &"info")?;
-    let length = cx.validate_integer(length, &"length", 0..=ArrayBuffer::MAX_SIZE as i64)? as usize;
+    let length = cx.validate_integer(length, &"length", 0..=i64::from(i32::MAX))? as usize;
     let info = info.to_utf8_within_max_string_length(&cx.heap)?;
     check_size_int32(&cx.heap, info.len(), "info is too big")?;
     if info.len() > MAX_INFO_LENGTH {
