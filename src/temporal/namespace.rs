@@ -124,6 +124,15 @@ pub(crate) fn now_plain_date_time_iso<'a>(
     Ok(crate::plain_date_time::PlainDateTime(date_time).to_js(g))
 }
 
+pub(crate) fn now_zoned_date_time_iso<'a>(
+    cx: &mut JsScope<'a>,
+    time_zone: JsLocal<'a>,
+) -> JsResult<JSValue> {
+    let g = cx.global();
+    let zoned = zoned(g, time_zone.to_js())?;
+    Ok(crate::zoned_date_time::ZonedDateTime::new(zoned).to_js(g))
+}
+
 pub(crate) fn now_plain_time_iso<'a>(
     cx: &mut JsScope<'a>,
     time_zone: JsLocal<'a>,

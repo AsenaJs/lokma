@@ -33,6 +33,9 @@ CLASS(Instant)
 CLASS(PlainDate)
 CLASS(PlainDateTime)
 CLASS(PlainTime)
+CLASS(PlainMonthDay)
+CLASS(PlainYearMonth)
+CLASS(ZonedDateTime)
 
 #define NOW(name)                                                        \
     LkValue Bun__Temporal__##name(JSContext *context, LkCallFrame *frame) \
@@ -44,14 +47,15 @@ NOW(nowTimeZoneId)
 NOW(nowPlainDateISO)
 NOW(nowPlainDateTimeISO)
 NOW(nowPlainTimeISO)
+NOW(nowZonedDateTimeISO)
 
 static void the_namespace_has_its_classes(void)
 {
     give("Temporal", lk_temporal_object(ctx));
     CHECK(holds("Object.prototype.toString.call(Temporal) === '[object Temporal]'"));
-    CHECK(holds("Object.getOwnPropertyNames(Temporal).join() === 'Duration,Instant,Now,PlainDate,PlainDateTime,PlainTime'"));
+    CHECK(holds("Object.getOwnPropertyNames(Temporal).join() === 'Duration,Instant,Now,PlainDate,PlainDateTime,PlainTime,PlainMonthDay,PlainYearMonth,ZonedDateTime'"));
     CHECK(holds("Object.keys(Temporal).length === 0 && Temporal.PlainDate.name === 'PlainDate'"));
-    CHECK(holds("Object.getOwnPropertyNames(Temporal.Now).join() === 'instant,timeZoneId,plainDateISO,plainDateTimeISO,plainTimeISO'"));
+    CHECK(holds("Object.getOwnPropertyNames(Temporal.Now).join() === 'instant,timeZoneId,plainDateISO,plainDateTimeISO,plainTimeISO,zonedDateTimeISO'"));
     CHECK(holds("Object.prototype.toString.call(Temporal.Now) === '[object Temporal.Now]'"));
     CHECK(holds("Temporal.Now.instant.name === 'instant' && Temporal.Now.instant.length === 0 && Temporal.Now.instant() === undefined"));
 }
