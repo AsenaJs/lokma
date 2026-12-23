@@ -1,12 +1,13 @@
-//! `FormatDateTime` of ECMA-402 for `en-US`, on the proleptic Gregorian calendar.
+//! `FormatDateTime` of ECMA-402, on the proleptic Gregorian calendar.
 //!
 //! A pattern is text with fields in braces: `{EEEE}, {MMMM} {d}, {y}`.
 
 use crate::parts::Parts;
-use crate::tables;
+use crate::tables::{self, LANGUAGE_COUNT};
 use crate::zone::{NAME_LONG, NAME_SHORT, ZoneAt, name_of};
 use bun_time_zone::{Date, weekday_of_day};
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 
 pub const HOUR_CYCLE_H11: u8 = 1;
 pub const HOUR_CYCLE_H12: u8 = 2;
@@ -35,36 +36,92 @@ pub struct DateOptions {
     pub day_period: u8,
     pub fraction_digits: u8,
     pub zone_name: u8,
-    /// 0 is the one of the language, `h12`.
+    /// 0 is the one of the language.
     pub hour_cycle: u8,
     pub date_style: u8,
     pub time_style: u8,
+    /// A position in the languages of `tables.rs`.
+    pub language: u8,
 }
 
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
+/// The words and patterns of a language. Narrow, short and long stand in this order, as `DateOptions` counts them.
+struct Words {
+    months: [[&'static str; 12]; 3],
+    weekdays: [[&'static str; 7]; 3],
+    /// Before year 1, and from it on.
+    eras: [[&'static str; 2]; 3],
+    /// Of each hour of the day.
+    flexible: [[&'static str; 24]; 3],
+    noon: [&'static str; 3],
+    periods: [&'static str; 2],
+    period_field: &'static str,
+    hour_cycle: u8,
+    /// Full, long, medium, short. A time with a 12-hour clock comes first.
+    date_styles: [&'static str; 4],
+    time_styles: [[&'static str; 4]; 2],
+    /// With `{d}` for the date and `{t}` for the time.
+    style_joins: [&'static str; 4],
+    join_long: &'static str,
+    join_other: &'static str,
+    join_weekday: &'static str,
+}
 
-const WEEKDAYS: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-];
+fn list<const N: usize>(text: &'static str) -> [&'static str; N] {
+    let mut fields = text.split('|');
+    [(); N].map(|()| fields.next().unwrap_or(""))
+}
+
+fn words(language: u8) -> &'static Words {
+    static WORDS: [OnceLock<Words>; LANGUAGE_COUNT] = [const { OnceLock::new() }; LANGUAGE_COUNT];
+    let index = usize::from(language).min(LANGUAGE_COUNT - 1);
+    WORDS[index].get_or_init(|| {
+        let table = tables::language(language);
+        let word = |key: &str| table.word(&format!("date/{key}"));
+        let widths = ["narrow", "short", "long"];
+        let styles = [0, 1, 2, 3];
+        Words {
+            months: widths.map(|width| list(word(&format!("months/{width}")))),
+            weekdays: widths.map(|width| list(word(&format!("weekdays/{width}")))),
+            eras: widths.map(|width| list(word(&format!("eras/{width}")))),
+            flexible: widths.map(|width| list(word(&format!("flexible/{width}")))),
+            noon: widths.map(|width| word(&format!("noon/{width}"))),
+            periods: list(word("periods")),
+            period_field: word("periodField"),
+            hour_cycle: match word("hourCycle") {
+                "h23" => HOUR_CYCLE_H23,
+                _ => HOUR_CYCLE_H12,
+            },
+            date_styles: styles.map(|style| word(&format!("style/{style}"))),
+            time_styles: ["h12", "h23"]
+                .map(|cycle| styles.map(|style| word(&format!("time/{cycle}/{style}")))),
+            style_joins: styles.map(|style| word(&format!("styleJoin/{style}"))),
+            join_long: word("join/long"),
+            join_other: word("join/other"),
+            join_weekday: word("join/weekday"),
+        }
+    })
+}
+
+/// The hour cycle of the options, or that of the language.
+fn hour_cycle(options: &DateOptions) -> u8 {
+    match options.hour_cycle {
+        0 => words(options.language).hour_cycle,
+        cycle => cycle,
+    }
+}
+
+fn is_24(options: &DateOptions) -> bool {
+    matches!(hour_cycle(options), HOUR_CYCLE_H23 | HOUR_CYCLE_H24)
+}
+
+/// The place of a width among narrow, short and long, for the number of letters of a field.
+fn width_of(letters: usize) -> usize {
+    match letters {
+        5 => 0,
+        4 => 2,
+        _ => 1,
+    }
+}
 
 const DATE_PATTERNS: usize = 864;
 
@@ -126,16 +183,6 @@ fn part_kind(field: &str) -> &'static str {
 }
 
 impl Writer<'_> {
-    /// The text of a name in the width of its field: the first letter, the first three or all.
-    fn name(&mut self, name: &str, letters: usize) {
-        let length = match letters {
-            5 => 1,
-            4 => name.len(),
-            _ => 3,
-        };
-        self.value.push_str(&name[..length]);
-    }
-
     fn number(&mut self, value: i64, letters: usize) {
         let _ = write!(self.value, "{value:0letters$}");
     }
@@ -149,26 +196,24 @@ impl Writer<'_> {
             1 - fields.year
         };
         let hour = fields.hour;
+        let words = words(self.options.language);
         match field.as_bytes().first() {
             Some(b'G') => {
-                let is_common = fields.year > 0;
-                self.value.push_str(match letters {
-                    4 if is_common => "Anno Domini",
-                    4 => "Before Christ",
-                    5 if is_common => "A",
-                    5 => "B",
-                    _ if is_common => "AD",
-                    _ => "BC",
-                });
+                let era = words.eras[width_of(letters)][usize::from(fields.year > 0)];
+                self.value.push_str(era);
             }
             Some(b'y') if letters == 2 => self.number(era_year % 100, 2),
             Some(b'y') => self.number(era_year, 1),
             Some(b'M') if letters <= 2 => self.number(fields.month as i64 + 1, letters),
-            Some(b'M') => self.name(MONTHS[fields.month], letters),
+            Some(b'M') => self
+                .value
+                .push_str(words.months[width_of(letters)][fields.month]),
             Some(b'd') => self.number(fields.day, letters),
-            Some(b'E') => self.name(WEEKDAYS[fields.weekday], letters),
+            Some(b'E') => self
+                .value
+                .push_str(words.weekdays[width_of(letters)][fields.weekday]),
             Some(b'h' | b'H') => {
-                let value = match self.options.hour_cycle {
+                let value = match hour_cycle(self.options) {
                     HOUR_CYCLE_H11 => hour % 12,
                     HOUR_CYCLE_H23 => hour,
                     HOUR_CYCLE_H24 if hour == 0 => 24,
@@ -184,18 +229,16 @@ impl Writer<'_> {
                 let value = fields.millisecond / [100, 10, 1][digits - 1];
                 self.number(value, digits);
             }
-            Some(b'a') => self.value.push_str(if hour < 12 { "AM" } else { "PM" }),
+            Some(b'a') => self.value.push_str(words.periods[usize::from(hour >= 12)]),
             Some(b'B') => {
                 let is_noon = hour == 12
                     && (fields.minute == 0 || !pattern.contains("{m"))
                     && (fields.second == 0 || !pattern.contains("{s"));
-                self.value.push_str(match hour {
-                    12 if is_noon && self.options.day_period == 1 => "n",
-                    12 if is_noon => "noon",
-                    0..12 => "in the morning",
-                    12..18 => "in the afternoon",
-                    18..21 => "in the evening",
-                    _ => "at night",
+                let width = usize::from(self.options.day_period.clamp(1, 3) - 1);
+                self.value.push_str(if is_noon {
+                    words.noon[width]
+                } else {
+                    words.flexible[width][usize::try_from(hour).unwrap_or(0).min(23)]
                 });
             }
             Some(b'z') => {
@@ -204,7 +247,8 @@ impl Writer<'_> {
                     4 => NAME_LONG,
                     _ => self.options.zone_name,
                 };
-                self.value.push_str(&name_of(self.zone, kind, self.ms));
+                let name = name_of(self.options.language, self.zone, kind, self.ms);
+                self.value.push_str(&name);
             }
             _ => {}
         }
@@ -227,48 +271,48 @@ impl Writer<'_> {
     }
 }
 
+/// The text of the style `style`, one of `STYLE_*`, or none.
+fn style_of(styles: &[&'static str; 4], style: u8) -> &'static str {
+    match style {
+        STYLE_FULL..=STYLE_SHORT => styles[usize::from(style - STYLE_FULL)],
+        _ => "",
+    }
+}
+
+/// `pattern` with the date and the time in their places.
+fn joined(pattern: &str, date: &str, time: &str) -> String {
+    pattern.replacen("{d}", date, 1).replacen("{t}", time, 1)
+}
+
 fn styled(options: &DateOptions) -> String {
-    let date = match options.date_style {
-        STYLE_FULL => "{EEEE}, {MMMM} {d}, {y}",
-        STYLE_LONG => "{MMMM} {d}, {y}",
-        STYLE_MEDIUM => "{MMM} {d}, {y}",
-        STYLE_SHORT => "{M}/{d}/{yy}",
-        _ => "",
-    };
-    let is_24 = matches!(options.hour_cycle, HOUR_CYCLE_H23 | HOUR_CYCLE_H24);
-    let time = match (options.time_style, is_24) {
-        (STYLE_FULL, false) => "{h}:{mm}:{ss} {a} {zzzz}",
-        (STYLE_FULL, true) => "{HH}:{mm}:{ss} {zzzz}",
-        (STYLE_LONG, false) => "{h}:{mm}:{ss} {a} {z}",
-        (STYLE_LONG, true) => "{HH}:{mm}:{ss} {z}",
-        (STYLE_MEDIUM, false) => "{h}:{mm}:{ss} {a}",
-        (STYLE_MEDIUM, true) => "{HH}:{mm}:{ss}",
-        (STYLE_SHORT, false) => "{h}:{mm} {a}",
-        (STYLE_SHORT, true) => "{HH}:{mm}",
-        _ => "",
-    };
-    let connector = match options.date_style {
-        _ if date.is_empty() || time.is_empty() => "",
-        STYLE_FULL | STYLE_LONG => " at ",
-        _ => ", ",
-    };
-    format!("{date}{connector}{time}")
+    let words = words(options.language);
+    let date = style_of(&words.date_styles, options.date_style);
+    let time = style_of(&words.time_styles[usize::from(is_24(options))], options.time_style);
+    if date.is_empty() || time.is_empty() {
+        return format!("{date}{time}");
+    }
+    joined(style_of(&words.style_joins, options.date_style), date, time)
 }
 
 /// A time pattern with the name of the zone, as the stock Bun puts it next to what it shows in brackets: before a
 /// fraction of a second, and in the place of a day period.
 fn with_zone_name(time: &str) -> String {
-    const FRACTION: &str = " ├F14: {S}┤";
-    if let Some(before) = time.strip_suffix(FRACTION) {
-        return format!("{before} {{z}}{FRACTION}");
+    if let Some(at) = time.rfind(" ├") {
+        let (before, bracket) = time.split_at(at);
+        if bracket.ends_with("{S}┤") {
+            return format!("{before} {{z}}{bracket}");
+        }
+        if bracket.ends_with("{B}┤") {
+            return format!("{before} {{z}}");
+        }
     }
-    let before = time.strip_suffix(" ├AM/PM: {B}┤").unwrap_or(time);
-    format!("{before} {{z}}")
+    format!("{time} {{z}}")
 }
 
 /// The pattern for the fields that are asked for.
 fn composed(options: &DateOptions) -> String {
-    let lines = tables::DATES.lines();
+    let words = words(options.language);
+    let lines = tables::language(options.language).dates.lines();
     let line = |index: usize| lines.get(index).copied().unwrap_or("");
     let index = |parts: &[(u8, usize)]| {
         parts
@@ -282,11 +326,10 @@ fn composed(options: &DateOptions) -> String {
         (options.month, 6),
         (options.day, 3),
     ]));
-    let is_24 = matches!(options.hour_cycle, HOUR_CYCLE_H23 | HOUR_CYCLE_H24);
     let time = line(
         DATE_PATTERNS
             + index(&[
-                (u8::from(is_24), 2),
+                (u8::from(is_24(options)), 2),
                 (options.hour, 3),
                 (options.minute, 3),
                 (options.second, 3),
@@ -297,7 +340,7 @@ fn composed(options: &DateOptions) -> String {
     let time = match time {
         _ if options.zone_name == 0 => time.to_string(),
         "" => "{z}".to_string(),
-        "{B}" => "{z} ├AM/PM: {B}┤".to_string(),
+        "{B}" => format!("{{z}} ├{}: {{B}}┤", words.period_field),
         time => with_zone_name(time),
     };
     if date.is_empty() {
@@ -311,14 +354,14 @@ fn composed(options: &DateOptions) -> String {
         && options.year == 0
         && options.month == 0
         && options.day == 0;
-    let connector = if is_weekday_alone && options.hour != 0 && options.zone_name == 0 {
-        " "
+    let join = if is_weekday_alone && options.hour != 0 && options.zone_name == 0 {
+        words.join_weekday
     } else if options.month == 5 {
-        " at "
+        words.join_long
     } else {
-        ", "
+        words.join_other
     };
-    format!("{date}{connector}{time}")
+    joined(join, date, &time)
 }
 
 fn pattern_of(options: &DateOptions) -> String {
@@ -355,6 +398,7 @@ pub fn resolved(options: &DateOptions) -> DateOptions {
     let pattern = pattern_of(options);
     let is_styled = options.date_style != 0 || options.time_style != 0;
     let mut result = DateOptions {
+        language: options.language,
         date_style: options.date_style,
         time_style: options.time_style,
         ..DateOptions::default()
@@ -395,6 +439,7 @@ pub fn resolved(options: &DateOptions) -> DateOptions {
     if is_styled {
         return DateOptions {
             hour_cycle: result.hour_cycle,
+            language: options.language,
             date_style: options.date_style,
             time_style: options.time_style,
             ..DateOptions::default()

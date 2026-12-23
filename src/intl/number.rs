@@ -1,9 +1,10 @@
-//! `FormatNumeric` of ECMA-402 for `en-US`. The number comes as the text that `ToString` makes of it, so its digits are
+//! `FormatNumeric` of ECMA-402. The number comes as the text that `ToString` makes of it, so its digits are
 //! the shortest ones that give the same double, and all of them for a `BigInt`.
 
 use crate::parts::Parts;
-use crate::tables;
+use crate::tables::{self, LANGUAGE_COUNT};
 use std::cmp::Ordering;
+use std::sync::OnceLock;
 
 pub const STYLE_DECIMAL: u8 = 0;
 pub const STYLE_PERCENT: u8 = 1;
@@ -66,6 +67,59 @@ pub struct NumberOptions {
     pub maximum_significant: u8,
     pub currency: [u8; 3],
     pub rounding_increment: u16,
+    /// A position in the languages of `tables.rs`.
+    pub language: u8,
+}
+
+/// The symbols and patterns of a language. A pattern has `{s}` for the sign, `{c}` for the currency, `{p}` for the sign of
+/// percent and `{n}` for the number.
+struct Symbols {
+    decimal: &'static str,
+    group: &'static str,
+    nan: &'static str,
+    infinity: &'static str,
+    minus: &'static str,
+    plus: &'static str,
+    percent_sign: &'static str,
+    exponent: &'static str,
+    percent: &'static str,
+    compact_percent: &'static str,
+    currency: &'static str,
+    accounting: &'static str,
+    currency_name: &'static str,
+    /// What stands before the word of a power of a thousand, and the word: the short ones, then the long ones.
+    compact: [[(&'static str, &'static str); 4]; 2],
+}
+
+fn symbols(language: u8) -> &'static Symbols {
+    static SYMBOLS: [OnceLock<Symbols>; LANGUAGE_COUNT] = [const { OnceLock::new() }; LANGUAGE_COUNT];
+    let index = usize::from(language).min(LANGUAGE_COUNT - 1);
+    SYMBOLS[index].get_or_init(|| {
+        let table = tables::language(language);
+        let word = |key: &str| table.word(&format!("number/{key}"));
+        Symbols {
+            decimal: word("decimal"),
+            group: word("group"),
+            nan: word("nan"),
+            infinity: word("infinity"),
+            minus: word("minus"),
+            plus: word("plus"),
+            percent_sign: word("percentSign"),
+            exponent: word("exponent"),
+            percent: word("percent"),
+            compact_percent: word("compactPercent"),
+            currency: word("currency"),
+            accounting: word("accounting"),
+            currency_name: word("currencyName"),
+            compact: ["short", "long"].map(|width| {
+                [0, 1, 2, 3].map(|step| {
+                    word(&format!("compact/{width}/{step}"))
+                        .split_once('|')
+                        .unwrap_or_default()
+                })
+            }),
+        }
+    })
 }
 
 /// `0.d1 d2 … × 10^point`. No digit is zero at either end, and zero has none.
@@ -245,8 +299,9 @@ fn round(value: &Decimal, options: &NumberOptions, negative: bool) -> Rounded {
     }
 }
 
-/// The digits of a rounded number as `en-US` writes them. Returns whether it wrote a fraction.
+/// The digits of a rounded number as the language writes them. Returns whether it wrote a fraction.
 fn write_digits(out: &mut Parts, rounded: &Rounded, options: &NumberOptions) -> bool {
+    let symbols = symbols(options.language);
     let value = &rounded.value;
     let digit = |index: i64| {
         usize::try_from(index)
@@ -264,7 +319,7 @@ fn write_digits(out: &mut Parts, rounded: &Rounded, options: &NumberOptions) -> 
     for position in (0..width).rev() {
         out.extend("integer", digit(integer - 1 - position));
         if is_grouped && position > 0 && position % 3 == 0 {
-            out.push("group", ",");
+            out.push("group", symbols.group);
         }
     }
     let mut fraction = (value.digits.len() as i64 - value.point).max(rounded.minimum_fraction);
@@ -272,7 +327,7 @@ fn write_digits(out: &mut Parts, rounded: &Rounded, options: &NumberOptions) -> 
         fraction = 0;
     }
     if fraction > 0 {
-        out.push("decimal", ".");
+        out.push("decimal", symbols.decimal);
         for place in 0..fraction {
             out.extend("fraction", digit(value.point + place));
         }
@@ -316,21 +371,19 @@ fn write_finite(out: &mut Parts, value: &Decimal, options: &NumberOptions, negat
         && rounded.value.point == 1;
     match options.notation {
         NOTATION_SCIENTIFIC | NOTATION_ENGINEERING => {
-            out.push("exponentSeparator", "E");
+            let symbols = symbols(options.language);
+            out.push("exponentSeparator", symbols.exponent);
             if exponent < 0 {
-                out.push("exponentMinusSign", "-");
+                out.push("exponentMinusSign", symbols.minus);
             }
             out.push("exponentInteger", &exponent.unsigned_abs().to_string());
         }
         NOTATION_COMPACT if exponent > 0 => {
             let step = usize::try_from(exponent / 3 - 1).unwrap_or(0).min(3);
             let is_long = options.compact_long != 0 && options.style != STYLE_CURRENCY;
-            if is_long {
-                out.push("literal", " ");
-                out.push("compact", ["thousand", "million", "billion", "trillion"][step]);
-            } else {
-                out.push("compact", ["K", "M", "B", "T"][step]);
-            }
+            let (space, word) = symbols(options.language).compact[usize::from(is_long)][step];
+            out.push("literal", space);
+            out.push("compact", word);
         }
         _ => {}
     }
@@ -339,40 +392,78 @@ fn write_finite(out: &mut Parts, value: &Decimal, options: &NumberOptions, negat
 
 /// The codes of `Intl.supportedValuesOf("currency")`.
 pub fn supported_currencies() -> impl Iterator<Item = &'static str> {
-    tables::CURRENCIES.lines().iter().filter_map(|line| line.split(';').next())
+    tables::language(0).currencies.lines().iter().filter_map(|line| line.split(';').next())
 }
 
 /// The digits that ISO 4217 gives a currency.
 pub fn currency_digits(code: [u8; 3]) -> u8 {
-    currency(code)
+    currency(0, code)
         .and_then(|line| line.split(';').nth(1))
         .and_then(|digits| digits.parse().ok())
         .unwrap_or(2)
 }
 
-fn currency(code: [u8; 3]) -> Option<&'static str> {
-    let lines = tables::CURRENCIES.lines();
+fn currency(language: u8, code: [u8; 3]) -> Option<&'static str> {
+    let lines = tables::language(language).currencies.lines();
     lines
         .binary_search_by(|line| line.as_bytes().get(..3).unwrap_or(&[]).cmp(&code))
         .ok()
         .map(|index| lines[index])
 }
 
-/// The symbol of the currency, or its name, the singular one if `is_one`.
-fn currency_text(code: [u8; 3], display: u8, is_one: bool) -> String {
+/// The symbol of the currency, or its name, the singular one if `is_one`, and whether its accounting form is the usual one.
+fn currency_text(language: u8, code: [u8; 3], display: u8, is_one: bool) -> (String, bool) {
     let code_text: String = code.iter().map(|&letter| char::from(letter)).collect();
-    let Some(line) = currency(code) else {
-        return code_text;
+    let Some(line) = currency(language, code) else {
+        return (code_text, false);
     };
     let mut fields = line.split(';').skip(2);
     let [symbol, narrow, one, other] = [(); 4].map(|()| fields.next().unwrap_or(""));
     let symbol = if symbol.is_empty() { &code_text } else { symbol };
-    match display {
+    let is_plain = fields.next() == Some("plain");
+    let text = match display {
         CURRENCY_NAME => if is_one { one } else { other }.to_string(),
         CURRENCY_CODE => code_text.clone(),
         CURRENCY_NARROW_SYMBOL if !narrow.is_empty() => narrow.to_string(),
         _ => symbol.to_string(),
+    };
+    (text, is_plain)
+}
+
+/// What a pattern is filled with.
+struct Filling<'a> {
+    sign: (&'static str, &'static str),
+    currency: &'a str,
+    percent: (&'static str, &'static str),
+    number: &'a Parts,
+}
+
+/// A currency that ends in a letter is set apart from the digits that follow it.
+fn fill(out: &mut Parts, pattern: &str, filling: &Filling) {
+    let mut rest = pattern;
+    while let Some(start) = rest.find('{') {
+        out.push("literal", &rest[..start]);
+        let token = rest.get(start..start + 3).unwrap_or("");
+        rest = rest.get(start + 3..).unwrap_or("");
+        match token {
+            "{s}" => out.push(filling.sign.0, filling.sign.1),
+            "{p}" => out.push(filling.percent.0, filling.percent.1),
+            "{n}" => out.append(filling.number),
+            "{c}" => {
+                out.push("currency", filling.currency);
+                if rest.starts_with("{n}")
+                    && filling.number.text.starts_with(|first: char| first.is_ascii_digit())
+                    && filling
+                        .currency
+                        .ends_with(|last: char| last.is_alphabetic() || last == '.')
+                {
+                    out.push("literal", "\u{a0}");
+                }
+            }
+            _ => {}
+        }
     }
+    out.push("literal", rest);
 }
 
 fn parse(text: &[u8]) -> (bool, Value) {
@@ -421,20 +512,22 @@ pub fn number_parts(options: &NumberOptions, text: &[u8]) -> Parts {
     write_number(options, text, Parts::default())
 }
 
-/// `number` is empty.
-fn write_number(options: &NumberOptions, text: &[u8], mut number: Parts) -> Parts {
+/// `out` is empty.
+fn write_number(options: &NumberOptions, text: &[u8], mut out: Parts) -> Parts {
+    let symbols = symbols(options.language);
     let (negative, value) = parse(text);
     let neither = Written {
         is_zero: false,
         is_one: false,
     };
+    let mut number = out.empty();
     let Written { is_zero, is_one } = match &value {
         Value::NotANumber => {
-            number.push("nan", "NaN");
+            number.push("nan", symbols.nan);
             neither
         }
         Value::Infinite => {
-            number.push("infinity", "∞");
+            number.push("infinity", symbols.infinity);
             neither
         }
         Value::Finite(value) => {
@@ -447,39 +540,53 @@ fn write_number(options: &NumberOptions, text: &[u8], mut number: Parts) -> Part
         }
     };
     let is_nan = matches!(value, Value::NotANumber);
-    let sign = match options.sign_display {
-        SIGN_NEVER => "",
-        SIGN_ALWAYS if !negative => "+",
-        SIGN_EXCEPT_ZERO if is_zero || is_nan => "",
-        SIGN_EXCEPT_ZERO if !negative => "+",
-        SIGN_NEGATIVE if is_zero => "",
-        _ if negative => "-",
-        _ => "",
+    let is_negative = match options.sign_display {
+        SIGN_NEVER => false,
+        SIGN_EXCEPT_ZERO if is_zero || is_nan => false,
+        SIGN_NEGATIVE if is_zero => false,
+        _ => negative,
     };
-    let sign_kind = if sign == "+" { "plusSign" } else { "minusSign" };
-    if options.style == STYLE_PERCENT {
-        number.push("percentSign", "%");
-    }
-    if options.style == STYLE_CURRENCY {
-        let text = currency_text(options.currency, options.currency_display, is_one);
-        if options.currency_display == CURRENCY_NAME {
-            number.push("literal", " ");
-            number.push("currency", &text);
-            number.prepend(sign_kind, sign);
-            return number;
+    let is_positive = !negative
+        && match options.sign_display {
+            SIGN_ALWAYS => true,
+            SIGN_EXCEPT_ZERO => !is_zero && !is_nan,
+            _ => false,
+        };
+    let sign = match (is_negative, is_positive) {
+        (true, _) => ("minusSign", symbols.minus),
+        (_, true) => ("plusSign", symbols.plus),
+        _ => ("literal", ""),
+    };
+    let is_compact = options.notation == NOTATION_COMPACT;
+    let percent = (if is_compact { "unit" } else { "percentSign" }, symbols.percent_sign);
+    let mut currency = String::new();
+    let pattern = match options.style {
+        STYLE_PERCENT if is_compact => symbols.compact_percent,
+        STYLE_PERCENT => symbols.percent,
+        STYLE_CURRENCY => {
+            let (text, is_plain) = currency_text(
+                options.language,
+                options.currency,
+                options.currency_display,
+                is_one,
+            );
+            currency = text;
+            if options.currency_display == CURRENCY_NAME {
+                symbols.currency_name
+            } else if options.accounting != 0 && is_negative && !is_plain {
+                symbols.accounting
+            } else {
+                symbols.currency
+            }
         }
-        let needs_space = number.text.starts_with(|first: char| first.is_ascii_digit())
-            && text.ends_with(|last: char| last.is_alphabetic() || last == '.');
-        if needs_space {
-            number.prepend("literal", "\u{a0}");
-        }
-        number.prepend("currency", &text);
-        if options.accounting != 0 && sign == "-" {
-            number.prepend("literal", "(");
-            number.push("literal", ")");
-            return number;
-        }
-    }
-    number.prepend(sign_kind, sign);
-    number
+        _ => "{s}{n}",
+    };
+    let filling = Filling {
+        sign,
+        currency: &currency,
+        percent,
+        number: &number,
+    };
+    fill(&mut out, pattern, &filling);
+    out
 }

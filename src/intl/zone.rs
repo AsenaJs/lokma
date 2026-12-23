@@ -1,4 +1,4 @@
-//! What a time zone is called in `en-US`.
+//! What a time zone is called.
 
 use crate::tables;
 
@@ -23,7 +23,7 @@ const LONG: usize = 3;
 const SHORT: usize = 5;
 const SUMMER_OFFSET: usize = 7;
 
-fn row(name: &[u8]) -> Option<&'static str> {
+fn row(name: &[u8]) -> Option<(usize, &'static str)> {
     let lines = tables::ZONES.lines();
     let lower = |text: &[u8]| {
         text.iter()
@@ -40,7 +40,7 @@ fn row(name: &[u8]) -> Option<&'static str> {
                 .cmp(wanted.iter().copied())
         })
         .ok()
-        .map(|index| lines[index])
+        .map(|index| (index, lines[index]))
 }
 
 /// The identifiers of `Intl.supportedValuesOf("timeZone")`.
@@ -50,18 +50,22 @@ pub fn supported_names() -> &'static [&'static str] {
 
 /// The identifier with its letters in the case that the list of zones has them in.
 pub fn canonical_name(name: &[u8]) -> Option<&'static str> {
-    row(name).and_then(|row| row.split(';').next())
+    row(name).and_then(|(_, row)| row.split(';').next())
 }
 
-/// The column of the zone for summer time or not. A line with an offset at its end says summer time by the offset, not
-/// by the flag of the zone file.
-fn field(row: &'static str, column: usize, zone: &ZoneAt) -> &'static str {
-    let is_summer = match row.split(';').nth(SUMMER_OFFSET).map(str::parse::<i32>) {
+/// Whether the zone has its summer time. A line with an offset at its end says it by the offset, not by the flag of the
+/// zone file.
+fn is_summer(row: &str, zone: &ZoneAt) -> bool {
+    match row.split(';').nth(SUMMER_OFFSET).map(str::parse::<i32>) {
         Some(Ok(offset)) => zone.offset == offset,
         _ => zone.is_summer,
-    };
+    }
+}
+
+/// The column of the zone for summer time or not.
+fn field(row: &'static str, column: usize, zone: &ZoneAt) -> &'static str {
     row.split(';')
-        .nth(column + usize::from(is_summer))
+        .nth(column + usize::from(is_summer(row, zone)))
         .unwrap_or("")
 }
 
@@ -84,14 +88,21 @@ fn offset_text(offset: i32, is_long: bool) -> String {
 }
 
 /// The `timeZoneName` of a time, `ms` since 1970. The names are the ones of today: before 1970 only UTC has one.
-pub(crate) fn name_of(zone: &ZoneAt, kind: u8, ms: f64) -> String {
+pub(crate) fn name_of(language: u8, zone: &ZoneAt, kind: u8, ms: f64) -> String {
     let is_long = matches!(kind, NAME_LONG | NAME_LONG_OFFSET);
     if matches!(kind, NAME_SHORT | NAME_LONG)
-        && let Some(row) = row(zone.name)
+        && let Some((index, row)) = row(zone.name)
     {
         let has_no_history = row.split(';').nth(SHORT) == Some("UTC");
         let column = if is_long { LONG } else { SHORT };
-        let name = field(row, column, zone);
+        let name = match &tables::language(language).zone_names {
+            None => field(row, column, zone),
+            Some(names) => names
+                .lines()
+                .get(index)
+                .and_then(|line| line.split(';').nth(column - LONG + usize::from(is_summer(row, zone))))
+                .unwrap_or(""),
+        };
         if !name.is_empty() && (ms >= 0.0 || has_no_history) {
             return name.to_string();
         }
@@ -101,7 +112,7 @@ pub(crate) fn name_of(zone: &ZoneAt, kind: u8, ms: f64) -> String {
 
 /// What `Date.prototype.toString` puts between the parentheses.
 pub fn date_string_zone_name(zone: &ZoneAt) -> std::borrow::Cow<'static, str> {
-    let name = row(zone.name).map_or("", |row| field(row, DATE_STRING, zone));
+    let name = row(zone.name).map_or("", |(_, row)| field(row, DATE_STRING, zone));
     if name.is_empty() {
         offset_text(zone.offset - zone.offset % 60, true).into()
     } else {

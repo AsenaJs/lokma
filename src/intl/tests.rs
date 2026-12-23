@@ -24,6 +24,7 @@ fn decimal() -> NumberOptions {
         maximum_significant: 0,
         currency: *b"\0\0\0",
         rounding_increment: 1,
+        language: 0,
     }
 }
 
@@ -387,10 +388,10 @@ fn the_name_of_a_zone_next_to_what_stands_in_brackets() {
 
 #[test]
 fn english_names() {
-    assert_eq!(display_name(b"region;US"), Some("United States"));
-    assert_eq!(display_name(b"language;en-US"), Some("American English"));
-    assert_eq!(display_name(b"short/region;US"), Some("US"));
-    assert_eq!(display_name(b"calendar;islamic"), Some("Hijri Calendar"));
-    assert_eq!(display_name(b"region;QQ"), None);
-    assert_eq!(display_name(b"region"), None);
+    assert_eq!(display_name(0, b"region;US"), Some("United States"));
+    assert_eq!(display_name(0, b"language;en-US"), Some("American English"));
+    assert_eq!(display_name(0, b"short/region;US"), Some("US"));
+    assert_eq!(display_name(0, b"calendar;islamic"), Some("Hijri Calendar"));
+    assert_eq!(display_name(0, b"region;QQ"), None);
+    assert_eq!(display_name(0, b"region"), None);
 }

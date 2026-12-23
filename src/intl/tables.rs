@@ -26,6 +26,19 @@ impl Table {
             None => &[],
         }
     }
+
+    /// What follows the tab of the line that starts with `key`, in a table of `key`, a tab and a value, ordered by key.
+    pub(crate) fn value(&self, key: &[u8]) -> Option<&'static str> {
+        let lines = self.lines();
+        let split = |line: &'static str| {
+            let end = line.bytes().position(|byte| byte == b'\t').unwrap_or(line.len());
+            (&line.as_bytes()[..end], line.get(end + 1..).unwrap_or(""))
+        };
+        lines
+            .binary_search_by(|line| split(line).0.cmp(key))
+            .ok()
+            .map(|index| split(lines[index]).1)
+    }
 }
 
 fn open(frame: &[u8]) -> Option<Vec<&'static str>> {
@@ -39,15 +52,57 @@ fn open(frame: &[u8]) -> Option<Vec<&'static str>> {
     Some(text.lines().collect())
 }
 
-/// 864 patterns of date fields, then 432 of time fields. `date.rs` has the order.
-pub(crate) static DATES: Table = Table::new(include_bytes!("data/en-dates.zst"));
-/// `code;digits;symbol;narrow symbol;name of one;name of others`, ordered by code. An empty field has the value before it,
-/// the code for the symbol, and 2 for the digits.
-pub(crate) static CURRENCIES: Table = Table::new(include_bytes!("data/en-currencies.zst"));
+/// What a language has of its own.
+pub(crate) struct Language {
+    /// 864 patterns of date fields, then 432 of time fields. `date.rs` has the order.
+    pub(crate) dates: Table,
+    /// `code;digits;symbol;narrow symbol;name of one;name of others`, ordered by code. An empty field has the value
+    /// before it, the code for the symbol, and 2 for the digits. A seventh field `plain` says that the accounting form of
+    /// the currency is the usual one, although that of the language is another.
+    pub(crate) currencies: Table,
+    /// `type;code`, a tab and the name, as `Intl.DisplayNames` says it, ordered by what is before the tab.
+    pub(crate) names: Table,
+    /// A key, a tab and a text: the symbols and patterns of numbers, the words and patterns of dates, relative times,
+    /// lists, durations, the rules of plurals and the letters that the language orders on its own.
+    pub(crate) words: Table,
+    /// `long name;long name in summer;short name;short name in summer` of the zone in the same line of `ZONES`. None for
+    /// English, whose names `ZONES` has itself.
+    pub(crate) zone_names: Option<Table>,
+}
+
+impl Language {
+    pub(crate) fn word(&self, key: &str) -> &'static str {
+        self.words.value(key.as_bytes()).unwrap_or("")
+    }
+}
+
+macro_rules! language {
+    ($code:literal, $zone_names:expr) => {
+        Language {
+            dates: Table::new(include_bytes!(concat!("data/", $code, "-dates.zst"))),
+            currencies: Table::new(include_bytes!(concat!("data/", $code, "-currencies.zst"))),
+            names: Table::new(include_bytes!(concat!("data/", $code, "-names.zst"))),
+            words: Table::new(include_bytes!(concat!("data/", $code, "-words.zst"))),
+            zone_names: $zone_names,
+        }
+    };
+}
+
+pub(crate) const LANGUAGE_COUNT: usize = 2;
+
+/// English first, which stands in for a language that is not there. `intl_options_languages` of `intl_options.h` has the
+/// same order.
+pub(crate) static LANGUAGES: [Language; LANGUAGE_COUNT] = [
+    language!("en", None),
+    language!("tr", Some(Table::new(include_bytes!("data/tr-zones.zst")))),
+];
+
+pub(crate) fn language(index: u8) -> &'static Language {
+    LANGUAGES.get(usize::from(index)).unwrap_or(&LANGUAGES[0])
+}
+
 /// `zone;name;name in summer;long name;long name in summer;short name;short name in summer`, and for some zones the
 /// offset of summer time in seconds. An empty name stands for the offset.
 pub(crate) static ZONES: Table = Table::new(include_bytes!("data/zones.zst"));
 /// The identifiers that `Intl.supportedValuesOf("timeZone")` lists, one to a line.
 pub(crate) static ZONE_LIST: Table = Table::new(include_bytes!("data/zone-list.zst"));
-/// `type;code`, a tab and the name, as `Intl.DisplayNames` says it, ordered by what is before the tab.
-pub(crate) static NAMES: Table = Table::new(include_bytes!("data/en-names.zst"));

@@ -2,7 +2,8 @@
 /// `getCanonicalLocales` and `supportedValuesOf` are here: they read the options as `toLocale…String` and `localeCompare`
 /// do (`intl_format.c`, `collation.c`), and `src/intl` makes the texts. `src/js/internal/intl.ts` has the other classes.
 ///
-/// The language is `en-US`. `resolvedOptions` says so for every other one, and `supportedLocalesOf` keeps only English.
+/// The languages are those of `intl_options_languages`. `resolvedOptions` says `en-US` for every other one, and
+/// `supportedLocalesOf` leaves it out.
 
 #include "../builtins.h"
 #include "intl_options.h"
@@ -38,7 +39,7 @@ size_t Bun__intlDateParts(const IntlFormatDate *options, double ms, int64_t zone
 void Bun__intlResolvedDate(const IntlFormatDate *options, IntlFormatDate *out);
 size_t Bun__intlZoneName(int64_t zone, uint8_t *out, size_t capacity);
 size_t Bun__intlSupported(bool currencies, uint8_t *out, size_t capacity);
-size_t Bun__intlDisplayName(const uint8_t *key, size_t length, uint8_t *out, size_t capacity);
+size_t Bun__intlDisplayName(uint8_t language, const uint8_t *key, size_t length, uint8_t *out, size_t capacity);
 
 static const char *const intl_object_names[] = { "Collator", "DateTimeFormat", "NumberFormat" };
 
@@ -438,11 +439,13 @@ static void intl_object_keyword(char locale[48], const char *key, const char *ty
     snprintf(locale + length, 48 - length, "%s-%s%s%s", strstr(locale, "-u-") ? "" : "-u", key, *type ? "-" : "", type);
 }
 
-/// The locale that a request for `en` with another region than `US` falls back to is `en`. Every other one, also of a
-/// language that is not there, is `en-US`.
-static void intl_object_locale(char locale[48], bool is_other_english)
+/// A request for a language with the region of its own locale gives that locale, one with another region or none the
+/// language alone. A request for a language that is not there gives `en-US`.
+static void intl_object_locale(char locale[48], bool is_found, int language, bool is_home)
 {
-    strcpy(locale, is_other_english ? "en" : "en-US");
+    const char *name = intl_options_languages[is_found ? language : 0][0];
+    const char *region = intl_options_languages[is_found ? language : 0][1];
+    snprintf(locale, 48, !is_found || is_home ? "%s-%s" : "%s", name, region);
 }
 
 static bool intl_object_read_number(JSContext *ctx, JSValueConst locales, JSValueConst options, IntlObject *object)
@@ -450,7 +453,7 @@ static bool intl_object_read_number(JSContext *ctx, JSValueConst locales, JSValu
     IntlFormatLocale locale = { 0 };
     if (!intl_format_read_number(ctx, locales, options, &object->number, &locale))
         return false;
-    intl_object_locale(object->locale, locale.is_found && !locale.is_american);
+    intl_object_locale(object->locale, locale.is_found, locale.language, locale.is_home);
     if (!strcmp(locale.numbering, "latn"))
         intl_object_keyword(object->locale, "nu", "latn");
     return true;
@@ -462,7 +465,7 @@ static bool intl_object_read_date(JSContext *ctx, JSValueConst locales, JSValueC
     IntlFormatLocale locale = { 0 };
     if (!intl_format_read_date(ctx, locales, options, INTL_FORMAT_ANY, INTL_FORMAT_DATE, &object->date.options, &object->date.zone, &locale))
         return false;
-    intl_object_locale(object->locale, locale.is_found && !locale.is_american);
+    intl_object_locale(object->locale, locale.is_found, locale.language, locale.is_home);
     if (!strcmp(locale.calendar, "gregory"))
         intl_object_keyword(object->locale, "ca", "gregory");
     if (locale.hour_cycle && !locale.has_hour12 && object->date.options.hour_cycle == locale.hour_cycle)
@@ -477,7 +480,8 @@ static bool intl_object_read_collator(JSContext *ctx, JSValueConst locales, JSVa
     CollationLocale locale;
     if (!collation_read_locales(ctx, locales, &locale) || !collation_read_options(ctx, options, &locale, &object->collation))
         return false;
-    intl_object_locale(object->locale, locale.is_found && !locale.is_american && !strcmp(locale.language, "en"));
+    int language = locale.is_found ? intl_options_language(locale.language) : -1;
+    intl_object_locale(object->locale, language >= 0, language, locale.is_home);
     int case_first = object->collation & (COLLATION_UPPER_FIRST | COLLATION_LOWER_FIRST);
     if (locale.case_first >= 0 && locale.case_first == case_first)
         intl_object_keyword(object->locale, "kf", case_first == COLLATION_UPPER_FIRST ? "upper" : case_first ? "lower" : "false");
@@ -735,7 +739,7 @@ typedef struct IntlObjectList {
     JSContext *ctx;
     JSValue array;
     uint32_t length;
-    bool is_english_only;
+    bool is_supported_only;
     bool has_failed;
 } IntlObjectList;
 
@@ -744,7 +748,7 @@ static void intl_object_list_tag(void *opaque, const IntlOptionsTag *tag)
 {
     IntlObjectList *list = opaque;
     JSContext *ctx = list->ctx;
-    if (list->has_failed || (list->is_english_only && strcmp(tag->language, "en")))
+    if (list->has_failed || (list->is_supported_only && intl_options_language(tag->language) < 0))
         return;
     DynBuf buffer;
     js_dbuf_init(ctx, &buffer);
@@ -764,9 +768,9 @@ static void intl_object_list_tag(void *opaque, const IntlOptionsTag *tag)
         list->has_failed = true;
 }
 
-static LkValue intl_object_locale_list(JSContext *ctx, JSValueConst locales, bool is_english_only)
+static LkValue intl_object_locale_list(JSContext *ctx, JSValueConst locales, bool is_supported_only)
 {
-    IntlObjectList list = { .ctx = ctx, .array = JS_NewArray(ctx), .is_english_only = is_english_only };
+    IntlObjectList list = { .ctx = ctx, .array = JS_NewArray(ctx), .is_supported_only = is_supported_only };
     if (JS_IsException(list.array))
         return LK_EMPTY;
     if (!intl_options_read_locales(ctx, locales, intl_object_list_tag, &list) || list.has_failed) {
@@ -929,15 +933,20 @@ static bool intl_object_define_constructor(JSContext *ctx, JSValueConst intl, In
     return is_done;
 }
 
-/// The English name under a key of `bun_intl::names`, `undefined` if there is none.
+/// `(language, key)`: the name under a key of `bun_intl::names` in a language, `undefined` if there is none.
 static LkValue intl_object_display_name(JSContext *ctx, LkCallFrame *frame)
 {
-    size_t length;
-    const char *key = intl_options_to_utf8(ctx, frame->argc > 0 ? lk_decode(frame->argv[0]) : JS_UNDEFINED, &length);
+    size_t length, code_length;
+    const char *code = intl_options_to_utf8(ctx, frame->argc > 0 ? lk_decode(frame->argv[0]) : JS_UNDEFINED, &code_length);
+    if (!code)
+        return LK_EMPTY;
+    int language = intl_options_language(code);
+    JS_FreeCString(ctx, code);
+    const char *key = intl_options_to_utf8(ctx, frame->argc > 1 ? lk_decode(frame->argv[1]) : JS_UNDEFINED, &length);
     if (!key)
         return LK_EMPTY;
-    uint8_t name[256];
-    size_t size = Bun__intlDisplayName((const uint8_t *)key, length, name, sizeof(name));
+    uint8_t name[512];
+    size_t size = Bun__intlDisplayName(language < 0 ? 0 : language, (const uint8_t *)key, length, name, sizeof(name));
     JS_FreeCString(ctx, key);
     return size > sizeof(name) ? LK_UNDEFINED : intl_object_give(ctx, JS_NewStringLen(ctx, (const char *)name, size));
 }
@@ -957,7 +966,7 @@ static bool intl_object_define_classes(JSContext *ctx, JSValueConst intl)
     LkValue module = lk_builtin_module(ctx, id);
     if (module == LK_EMPTY)
         return false;
-    JSValue arguments[] = { js_dup(intl), lk_new_host_function(ctx, "displayName", 1, intl_object_display_name, false) };
+    JSValue arguments[] = { js_dup(intl), lk_new_host_function(ctx, "displayName", 2, intl_object_display_name, false) };
     JSValue tag_of = JS_IsException(arguments[1])
         ? JS_EXCEPTION
         : JS_Call(ctx, lk_decode(module), JS_UNDEFINED, countof(arguments), vc(arguments));
