@@ -5,12 +5,13 @@ use std::borrow::Cow;
 
 use bun_ast::Loader;
 use bun_bundler::options::{self, OutputFile, OutputKind};
-use bun_core::{Fd, Global, Ordinal, Output, ZBox};
+use bun_core::{Fd, Global, Ordinal, Output, ZBox, strings};
 use bun_options_types::compile_target::CompileTarget;
 use bun_options_types::trim::{Feature, TrimFeature, TrimRequest};
+use bun_resolve_builtins::Alias;
 use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
 use bun_standalone_graph::with_executable_image;
-use bun_trim::{ProgramUse, RuntimeRequirement, SealedProgram, TrimPlan};
+use bun_trim::{KeptName, ProgramUse, RuntimeRequirement, SealedProgram, TrimPlan, read_kept};
 use lokma_compile_defaults::{
     BUN_BUILD, Choice, Flags, KeptFor, NO_FILE, Obstacle, Proof, Seen, Tools,
 };
@@ -127,6 +128,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
         ),
     ];
     let options = &mut ctx.bundler_options;
+    options.trim.keep = names_to_keep(args, options.compile);
     let flags = Flags {
         compiles: options.compile,
         keeps_all: args.flag(b"--no-trim"),
@@ -153,6 +155,53 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
             }
         }
     }
+}
+
+/// The values of `--keep`, each one name.
+fn names_to_keep(args: &bun_clap::Args<bun_clap::Help>, compiles: bool) -> Vec<Box<[u8]>> {
+    let lists = args.options(b"--keep");
+    if !lists.is_empty() && !compiles {
+        Output::err_generic("--keep requires --compile", ());
+        Global::exit(1);
+    }
+    lists
+        .iter()
+        .flat_map(|list| strings::split(list, b","))
+        .map(|name| Box::from(name.trim_ascii()))
+        .filter(|name: &Box<[u8]>| !name.is_empty())
+        .collect()
+}
+
+/// The values of `--keep` for a build that trims. Ends the build at one that names nothing.
+fn read_names_to_keep(trim: &TrimRequest) -> Vec<KeptName<'_>> {
+    let is_builtin = |name: &[u8]| Alias::has(name, bun_ast::Target::Bun, Default::default());
+    let read = |value| {
+        let kept = read_kept(value, is_builtin);
+        let value = bstr::BStr::new(value);
+        match kept {
+            KeptName::NamesNothing => {
+                Output::err_generic("--keep={} names nothing that can be left out", (value,));
+                Global::exit(1);
+            }
+            KeptName::WordOfACut => {
+                Output::err_generic(
+                    "--keep={} names nothing that can be left out by --trim, which keeps modules and names and no word that starts with w:, q:, x:, b:, task: or timer:",
+                    (value,),
+                );
+                Global::exit(1);
+            }
+            KeptName::Unheard => {
+                bun_core::note!(
+                    "--keep={} changes nothing: --trim leaves out nothing of that name",
+                    value
+                );
+                Output::flush();
+            }
+            KeptName::Module(_) | KeptName::Path(_) | KeptName::AllOfBun => {}
+        }
+        kept
+    };
+    trim.keep.iter().map(|value| read(value)).collect()
 }
 
 /// The same for `compile` of `Bun.build`, where `trim: false` is what `--no-trim` is on the command line. `keeps_all` and
@@ -277,10 +326,11 @@ impl Sealed {
         flags: StandaloneFlags,
         exec_argv: &[u8],
     ) -> Sealed {
+        let kept = read_names_to_keep(trim);
         let sealed = if trim.sealed {
-            Sealed::Promised(read_program(output_files, format, None))
+            Sealed::Promised(read_program(output_files, format, &kept, None))
         } else if trim.seals_if_proven {
-            prove(output_files, format, flags, exec_argv)
+            prove(output_files, format, &kept, flags, exec_argv)
         } else {
             Sealed::No
         };
@@ -407,6 +457,7 @@ fn kept_for(
 fn prove(
     output_files: &[OutputFile],
     format: options::Format,
+    kept: &[KeptName<'_>],
     flags: StandaloneFlags,
     exec_argv: &[u8],
 ) -> Sealed {
@@ -427,7 +478,7 @@ fn prove(
     }) {
         proof.obstruct("an option of --compile-exec-argv that loads code".to_string());
     }
-    let program = read_program(output_files, format, Some(&mut proof));
+    let program = read_program(output_files, format, kept, Some(&mut proof));
     let mut obstacles = proof.into_obstacles();
     obstacles.sort_by_key(|obstacle| (obstacle.file != NO_FILE, obstacle.file, obstacle.line));
     let mut map = None;
@@ -469,9 +520,11 @@ fn is_run(file: &OutputFile) -> bool {
 fn read_program(
     output_files: &[OutputFile],
     format: options::Format,
+    kept: &[KeptName<'_>],
     mut proof: Option<&mut Proof<'_>>,
 ) -> SealedProgram {
     let mut program = SealedProgram::default();
+    kept.iter().for_each(|name| program.keep_name(name));
     for (index, file) in output_files.iter().enumerate() {
         if file.loader == Loader::Html {
             program.keep_all("everything (the program bundles an HTML page)".into());

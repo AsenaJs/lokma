@@ -14,6 +14,8 @@ pub struct TrimRequest {
     pub sealed: bool,
     /// Act as with `sealed` if the build can prove that no code arrives which it has not seen.
     pub seals_if_proven: bool,
+    /// What stays although the build does not see that the program uses it: the values of `--keep`.
+    pub keep: Vec<Box<[u8]>>,
 }
 
 impl TrimRequest {

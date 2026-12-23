@@ -1,4 +1,5 @@
 #include "../builtins.h"
+#include "../module_live.h"
 #include "../realm.h"
 #include "ErrorCode.generated.h"
 
@@ -1270,7 +1271,7 @@ static JSValue node_vm_import_module(JSContext *ctx, JSValueConst module, bool w
 static JSValue node_vm_finish_import(JSContext *ctx, JSValueConst result, int others)
 {
     bool wants_source = others == NODE_VM_WANTS_SOURCE;
-    if (!wants_source && JS_IsObject(result) && js_is_module_ns(JS_VALUE_GET_OBJ(result)))
+    if (!wants_source && JS_IsObject(result) && (js_is_module_ns(JS_VALUE_GET_OBJ(result)) || lk_module_live_is(result)))
         return js_dup(result);
     if (node_vm_is_module(ctx, result))
         return node_vm_import_module(ctx, result, wants_source);

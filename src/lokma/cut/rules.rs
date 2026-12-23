@@ -162,6 +162,8 @@ pub struct Kept {
     pub(crate) lives: Vec<bool>,
     /// For each node that was reached, the one it was first reached from. A guard can keep such a node out.
     reasons: Vec<Option<u32>>,
+    /// For each word of the rules, whether it is known.
+    is_known: Vec<bool>,
     /// For each word, the node that brought it. The program brings those without one.
     sources: Vec<Option<u32>>,
     /// By the index of the built-in module in the rules.
@@ -177,6 +179,19 @@ impl Kept {
     /// The node that brought a word of [`Rules::words`]. The program itself brings those without one.
     pub fn source_of(&self, word: usize) -> Option<usize> {
         self.sources[word].map(|node| node as usize)
+    }
+
+    /// Whether the built-in module `name` can lack some of its exports.
+    pub(crate) fn is_in_part(&self, rules: &Rules, name: &[u8]) -> bool {
+        let mut modules = rules.builtins.iter().filter(|builtin| builtin.is_module);
+        modules.any(|builtin| *builtin.name == *name && self.is_partial(rules, builtin))
+    }
+
+    /// Whether nobody takes the module as a whole, so that exports of it can be missing.
+    pub(crate) fn is_partial(&self, rules: &Rules, builtin: &Builtin) -> bool {
+        let all = [b"x:", &builtin.name[..], b":*"].concat();
+        let mut words = rules.words.iter().zip(&self.is_known);
+        words.any(|(word, is_known)| **word == *all && !is_known)
     }
 
     /// Whether a section, or a further node of the rules, stays.
@@ -202,6 +217,19 @@ impl Rules {
     /// Whether the built-in modules of the runtime are bytecode. If not, it compiles their texts itself.
     pub fn has_bytecode(&self) -> bool {
         self.has_bytecode
+    }
+
+    /// The whole name of a built-in module that a program can write without its prefix: `node:fs` for `fs`.
+    pub(crate) fn module_named(&self, name: &[u8]) -> Vec<u8> {
+        let with_node = [b"node:", name].concat();
+        let has = |name: &[u8]| {
+            let mut modules = self.builtins.iter().filter(|builtin| builtin.is_module);
+            modules.any(|builtin| *builtin.name == *name)
+        };
+        match has(name) && !has(&with_node) {
+            true => name.to_vec(),
+            false => with_node,
+        }
     }
 
     /// The sections come first, then the further nodes.
@@ -426,6 +454,20 @@ impl Rules {
         }
     }
 
+    /// Rules that only know `words`.
+    #[cfg(test)]
+    pub(crate) fn of_words(words: &[&str]) -> Self {
+        let stubs = Stubs {
+            call: 0,
+            throw: 0,
+            nothing: 0,
+            data: 0,
+        };
+        let mut rules = Self::of(&[], &[], stubs);
+        rules.words = words.iter().map(|word| word.as_bytes().into()).collect();
+        rules
+    }
+
     /// Where the row of a built-in module starts in the section of its table.
     pub(crate) fn row_of(&self, tables: &Tables, builtin: &Builtin) -> usize {
         let rows = self.builtins.iter();
@@ -549,6 +591,7 @@ impl Rules {
         marker.run();
         let Marker {
             lives,
+            is_known,
             reasons,
             sources,
             ..
@@ -562,6 +605,7 @@ impl Rules {
             .collect();
         Kept {
             lives,
+            is_known,
             reasons,
             sources,
             texts,
@@ -638,7 +682,7 @@ impl Marker<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{Reference, ReferenceKind};
 
@@ -681,7 +725,7 @@ mod tests {
     /// itself, to 1 with the word `g:fetch`, to the module 8 with `i:fs`, and with `g:fetch` to 9, which is guarded and has no
     /// word. Section 1 refers to 2, which `x:read` guards. The module declares
     /// `read` (10) and `write` (12), its exports (11) have a member for each (13, 14).
-    fn rules() -> (Tables, Vec<u8>) {
+    pub(crate) fn rules() -> (Tables, Vec<u8>) {
         let to = |target| Reference {
             offset: 0,
             kind: ReferenceKind::Mark,
@@ -696,8 +740,15 @@ mod tests {
             .collect();
         let tables = Tables::of(&[".text"], &sections);
         let mut out = Writer::default();
-        out.number(15).number(4);
-        for word in ["g:fetch", "i:fs", "x:read", "x:write"] {
+        out.number(15).number(6);
+        for word in [
+            "g:fetch",
+            "i:fs",
+            "x:read",
+            "x:write",
+            "x:node:fs:*",
+            "w:use",
+        ] {
             out.text(word);
         }
         out.0.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0]);
@@ -706,10 +757,11 @@ mod tests {
         out.number(5).list(13, &[10]);
         out.number(1).list(14, &[12]);
         out.number(1).number(1).list(0, &[3]);
-        out.number(6);
+        out.number(7);
         for (holder, target, words) in [
             (0, 1, &[0_i64][..]),
             (0, 8, &[1]),
+            (0, 8, &[5]),
             (11, 13, &[2]),
             (11, 14, &[3]),
             (3, 4, &[0]),
@@ -789,6 +841,18 @@ mod tests {
                 "(function(){function read(){}\nfunction write(){}\nvar $={read,write};\nhideFromStack(read,write);\nreturn $;})"
             ]
         );
+    }
+
+    #[test]
+    fn a_module_is_partial_until_all_of_it_is_taken() {
+        let (tables, bytes) = rules();
+        let rules = Rules::decode(&bytes, 8).unwrap();
+        let is_partial = |words: &[&'static [u8]]| {
+            let kept = rules.keep(&tables, words.iter().copied());
+            kept.is_partial(&rules, &rules.builtins[0])
+        };
+        assert!(is_partial(&[b"i:fs", b"x:read"]));
+        assert!(!is_partial(&[b"i:fs", b"x:node:fs:*"]));
     }
 
     #[test]
