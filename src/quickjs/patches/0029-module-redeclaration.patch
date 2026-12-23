@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -26488,7 +26488,7 @@
+@@ -26532,7 +26532,7 @@
          if (fd->is_global_var) {
              JSGlobalVar *hf;
              hf = find_global_var(fd, name);

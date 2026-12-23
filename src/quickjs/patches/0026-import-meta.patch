@@ -17,7 +17,7 @@
      bool resolved;
      bool func_created;
      JSModuleStatus status : 8;
-@@ -28918,6 +28921,14 @@
+@@ -28962,6 +28965,14 @@
  }
  
  /* allowed parse_flags: PF_POSTFIX_CALL */
@@ -32,7 +32,7 @@
  static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
  {
      FuncCallType call_type;
-@@ -29188,6 +29199,7 @@
+@@ -29232,6 +29243,7 @@
                  return js_parse_error(s, "import.meta is only valid inside modules.");
              if (next_token(s))
                  return -1;
@@ -40,7 +40,7 @@
              emit_op(s, OP_special_object);
              emit_u8(s, OP_SPECIAL_OBJECT_IMPORT_META);
          } else {
-@@ -32556,6 +32568,12 @@
+@@ -32600,6 +32612,12 @@
      rt->import_call_opaque = opaque;
  }
  
@@ -53,7 +53,7 @@
  void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
                                  JSModuleNormalizeFunc2 *module_normalize)
  {
-@@ -33793,8 +33811,17 @@
+@@ -33837,8 +33855,17 @@
  
  static JSValue js_import_meta(JSContext *ctx)
  {
@@ -71,7 +71,7 @@
  
      filename = JS_GetScriptOrModuleName(ctx, 0);
      if (filename == JS_ATOM_NULL)
-@@ -34308,11 +34335,32 @@
+@@ -34352,11 +34379,32 @@
      return JS_UNDEFINED;
  }
  
@@ -105,7 +105,7 @@
      if (JS_IsException(promise))
          return -1;
      m_obj = JS_NewModuleValue(ctx, m);
-@@ -34339,7 +34387,7 @@
+@@ -34383,7 +34431,7 @@
          JSValue promise;
          JSPromiseStateEnum state;
  

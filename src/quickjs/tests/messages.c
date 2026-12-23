@@ -102,6 +102,12 @@ static void bytecode_with_its_text_quotes_it(void)
     CHECK(holds("(function f(a) { return function g() { return a } })().toString() === 'function g() { return a }'"));
 }
 
+static void a_message_goes_on_after_a_nul(void)
+{
+    CHECK(holds("try { eval(\"let o = {}; o.a('b\\0c')\") } catch (error) { error.message === \"o.a is not a function. (In 'o.a('b\\0c')', 'o.a' is undefined)\" }"));
+    CHECK(holds("var text = 'a\\0b'; try { text() } catch (error) { error.message === \"text is not a function. (In 'text()', 'text' is \\\"a\\0b\\\")\" }"));
+}
+
 static void the_text_goes_with_the_last_function(void)
 {
     js("var kept = eval('var before = 1; (function () { return missing.a })')");
@@ -123,5 +129,6 @@ RUN_TESTS({ "errors say what they say in Bun", errors_say_what_they_say_in_bun }
     { "a builtin is named without running script", a_builtin_is_named_without_running_script },
     { "a program without text names what it can", a_program_without_text_names_what_it_can },
     { "bytecode with its text quotes it", bytecode_with_its_text_quotes_it },
+    { "a message goes on after a NUL", a_message_goes_on_after_a_nul },
     { "the text goes with the last function", the_text_goes_with_the_last_function },
     { "a private setter is found with in", a_private_setter_is_found_with_in })

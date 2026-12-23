@@ -285,6 +285,10 @@ bool Bun__VM__specifierIsEvalEntryPoint(void *bun_vm, LkValue specifier)
     return is_entry;
 }
 
+void Bun__storeWaitingSourceMap(void *bun_vm, const BunString *path)
+{
+}
+
 void Bun__VM__setEntryPointEvalResultCJS(void *bun_vm, LkValue result)
 {
     give("evalResult", result);
@@ -662,6 +666,11 @@ void *Bun__transpileFile(void *bun_vm, JSContext *realm, const BunString *specif
         return NULL;
     }
     File *found = find_file(path);
+    if (is_commonjs_require && found && strstr(path, ".or-esm.")) {
+        *result = (ModuleSourceResult){ .success = true, .result.value = { .is_commonjs_module = true, .source_url = owned(path) } };
+        result->result.value.source_code = owned("(function (exports, require, module, __filename, __dirname) {\nlog.push('as CommonJS')\n})");
+        return NULL;
+    }
     if (found && found->is_async && allow_promise && !type) {
         Delivery *delivery = &deliveries[delivery_count++];
         snprintf(delivery->path, sizeof(delivery->path), "%s", path);
@@ -897,6 +906,8 @@ BunString URL__getHrefJoin(const BunString *base, const BunString *relative, boo
         snprintf(href, sizeof(href), "%.*s/%s", (int)(strrchr(from, '/') - from), from, to + (strncmp(to, "file:", 5) == 0 ? 7 : 2));
     return owned(href);
 }
+
+bool lk_module_define_repl_scope(JSContext *ctx, JSValueConst filename, JSValueConst dirname);
 
 static void reset(void)
 {
@@ -1632,6 +1643,61 @@ static void runs_a_builtin_as_the_program(void)
     js("keep(entry)");
     jobs();
     CHECK(holds("error.message === 'bake'"));
+}
+
+static void defines_the_scope_of_the_repl(void)
+{
+    reset();
+    file("/app/a.cjs", CJS, "exports.a = 7");
+    JSValue filename = JS_NewString(ctx, "/app/[repl]");
+    JSValue dirname = JS_NewString(ctx, "/app");
+    CHECK(lk_module_define_repl_scope(ctx, filename, dirname));
+    JS_FreeValue(ctx, filename);
+    JS_FreeValue(ctx, dirname);
+    CHECK(holds("require('./a.cjs').a === 7 && require.resolve('./a.cjs') === '/app/a.cjs' && require.name === 'bound require'"));
+    CHECK(holds("module.id === '/app/[repl]' && module.filename === '/app/[repl]' && module.loaded && module.require === require"));
+    CHECK(holds("__filename === '/app/[repl]' && __dirname === '/app' && typeof exports === 'undefined'"));
+    js("delete globalThis.require; delete globalThis.module; delete globalThis.__filename; delete globalThis.__dirname");
+}
+
+static void a_required_file_without_exports_does_not_run_again_for_an_import(void)
+{
+    reset();
+    file("/app/x.or-esm.cjs", ESM, "log.push('as an ES module')");
+    file("/app/main.js", ESM, "import * as all from './x.or-esm.cjs'; export const keys = Object.keys(all).length");
+    require_from("/app/y.js");
+    js("require('./x.or-esm.cjs')");
+    load("/app/main.js");
+    CHECK(holds("ns.keys === 0 && log.join() === 'as CommonJS'"));
+    reset();
+    file("/app/x.or-esm.cts", ESM, "");
+    file("/app/x.or-esm.cts?query", ESM, "log.push('as an ES module')");
+    require_from("/app/y.js");
+    js("require('./x.or-esm.cts?query')");
+    load("/app/x.or-esm.cts?query");
+    CHECK(holds("log.join() === 'as CommonJS'"));
+    reset();
+    file("/app/x.or-esm.cjs", ESM, "log.push('as an ES module')");
+    load("/app/x.or-esm.cjs");
+    CHECK(holds("log.join() === 'as an ES module'"));
+    static const struct {
+        const char *path, *text;
+    } runs[] = {
+        { "/app/x.or-esm.cjs", "log.push('as an ES module'); export const value = 2" },
+        { "/app/x.or-esm.cjs", "import './dep.js'; log.push('as an ES module')" },
+        { "/app/x.or-esm.cjs", "await 0; log.push('as an ES module')" },
+        { "/app/x.or-esm.js", "log.push('as an ES module')" },
+    };
+    for (int i = 0; i < countof(runs); i++) {
+        reset();
+        file("/app/dep.js", ESM, "");
+        file(runs[i].path, ESM, runs[i].text);
+        require_from("/app/y.js");
+        give("path", lk_own(ctx, JS_NewString(ctx, runs[i].path)));
+        js("require(path)");
+        load(runs[i].path);
+        CHECK(holds("log.join() === 'as CommonJS,as an ES module'"));
+    }
 }
 
 static void requires(void)
@@ -2499,7 +2565,9 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "a namespace that nobody reads reads nothing", a_namespace_that_nobody_reads_reads_nothing },
     { "reads lazy exports when they are asked for", reads_lazy_exports_when_they_are_asked_for },
     { "runs a builtin as the program", runs_a_builtin_as_the_program },
+    { "defines the scope of the REPL", defines_the_scope_of_the_repl },
     { "requires", requires },
+    { "a required file without exports does not run again for an import", a_required_file_without_exports_does_not_run_again_for_an_import },
     { "requires in a circle", requires_in_a_circle },
     { "a file that throws runs again", a_file_that_throws_runs_again },
     { "checks what require gets", checks_what_require_gets },

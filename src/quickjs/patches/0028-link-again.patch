@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -33526,6 +33526,15 @@
+@@ -33570,6 +33570,15 @@
  
  /* Prepare a module to be executed by resolving all the imported
     variables. */
@@ -16,7 +16,7 @@
  static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
                                     JSModuleDef **pstack_top, int index)
  {
-@@ -33667,7 +33676,7 @@
+@@ -33711,7 +33720,7 @@
                          goto fail;
                      }
                      set_value(ctx, &var_ref->value, val);
@@ -25,7 +25,7 @@
  
                      module_trace(ctx, "namespace from\n");
  
-@@ -33684,7 +33693,7 @@
+@@ -33728,7 +33737,7 @@
                          goto fail;
                      }
                      JS_REF_COUNT_INC(var_ref);
@@ -34,7 +34,7 @@
  
                      module_trace(ctx, "local export (var_ref=%p)\n", (void *)var_ref);
                  }
-@@ -33699,7 +33708,7 @@
+@@ -33743,7 +33752,7 @@
              if (me->export_type == JS_EXPORT_TYPE_LOCAL) {
                  var_ref = var_refs[me->u.local.var_idx];
                  JS_REF_COUNT_INC(var_ref);

@@ -9,7 +9,7 @@
      /* timestamp for internal use in module evaluation */
      int64_t module_async_evaluation_next_timestamp;
  
-@@ -32548,6 +32550,12 @@
+@@ -32592,6 +32594,12 @@
      rt->dynamic_import_opaque = opaque;
  }
  
@@ -22,7 +22,7 @@
  void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
                                  JSModuleNormalizeFunc2 *module_normalize)
  {
-@@ -34048,6 +34056,15 @@
+@@ -34092,6 +34100,15 @@
      args[3] = specifier_str;
      args[4] = attributes;
  
@@ -38,7 +38,7 @@
      /* cannot run JS_LoadModuleInternal synchronously because it would
         cause an unexpected recursion in js_evaluate_module() */
      JS_EnqueueJob(ctx, js_dynamic_import_job, 5, vc(args));
-@@ -34060,6 +34077,11 @@
+@@ -34104,6 +34121,11 @@
      return promise;
   exception:
      JS_FreeValue(ctx, attributes_obj);

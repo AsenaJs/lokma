@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -36614,6 +36614,16 @@
+@@ -36658,6 +36658,16 @@
          }
          break;
      case OP_scope_in_private_field:

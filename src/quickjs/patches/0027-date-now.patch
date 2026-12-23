@@ -9,7 +9,7 @@
  };
  
  typedef union JSFloat64Union {
-@@ -60759,10 +60761,18 @@
+@@ -60807,10 +60809,18 @@
  }
  
  // Returns the current time in milliseconds since the Unix epoch.
@@ -29,7 +29,7 @@
  static JSValue js_date_constructor(JSContext *ctx, JSValueConst new_target,
                                     int argc, JSValueConst *argv)
  {
-@@ -60777,7 +60787,7 @@
+@@ -60825,7 +60835,7 @@
      }
      n = argc;
      if (n == 0) {
@@ -38,7 +38,7 @@
      } else if (n == 1) {
          JSValue v, dv;
          if (JS_VALUE_GET_TAG(argv[0]) == JS_TAG_OBJECT) {
-@@ -61324,7 +61334,7 @@
+@@ -61372,7 +61382,7 @@
                             int argc, JSValueConst *argv)
  {
      // now()
