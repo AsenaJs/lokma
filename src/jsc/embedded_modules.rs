@@ -11,6 +11,7 @@ use bun_core::strings;
 use bun_options_types::standalone_path::is_bun_standalone_file_path;
 use bun_paths::Path;
 use bun_removable_features::{Feature, RemovableFeatureState};
+use bun_resolver::StandaloneModuleGraph as _;
 use bun_resolver::fs::{FileSystem, PathName};
 use bun_sys::{ExistsAtType, Fd};
 
