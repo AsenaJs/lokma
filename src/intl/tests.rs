@@ -59,6 +59,24 @@ fn units_and_compound_units() {
 }
 
 #[test]
+fn a_unit_in_its_parts() {
+    let parts = |options: NumberOptions, text: &str| number_parts(&options, text.as_bytes()).into_list();
+    assert_eq!(
+        parts(unit("meter", "", UNIT_LONG, 0), "-2"),
+        list("minusSign|-|integer|2|literal| |unit|meters|")
+    );
+    assert_eq!(parts(unit("meter", "", UNIT_NARROW, 0), "2"), list("integer|2|unit|m|"));
+    assert_eq!(
+        parts(unit("percent", "", UNIT_LONG, 1), "-2"),
+        list("unit|yüzde|literal| |minusSign|-|integer|2|")
+    );
+    assert_eq!(
+        format_range(&unit("celsius", "", UNIT_LONG, 0), b"2", b"3").into_list(),
+        list("integer|2|startRange|literal|–|shared|integer|3|endRange|literal| |shared|unit|degrees Celsius|shared|")
+    );
+}
+
+#[test]
 fn ranges_of_numbers() {
     for (options, start, end, expected) in [
         (decimal(), "3", "5", "3–5"),

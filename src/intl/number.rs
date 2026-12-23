@@ -440,6 +440,20 @@ struct Filling<'a> {
     currency: &'a str,
     percent: (&'static str, &'static str),
     number: &'a Parts,
+    /// The text of the pattern is the name of a unit.
+    is_unit: bool,
+}
+
+/// What a pattern says itself. The name of a unit is a part without the space at its ends.
+fn push_text(out: &mut Parts, text: &str, is_unit: bool) {
+    if !is_unit {
+        return out.push("literal", text);
+    }
+    let after = text.trim_start();
+    let name = after.trim_end();
+    out.push("literal", &text[..text.len() - after.len()]);
+    out.push("unit", name);
+    out.push("literal", &after[name.len()..]);
 }
 
 /// A currency that ends in a letter is set apart from the digits that follow it. Gives where the sign and where the
@@ -448,7 +462,7 @@ fn fill(out: &mut Parts, pattern: &str, filling: &Filling) -> (usize, usize) {
     let (mut sign_at, mut number_at) = (0, 0);
     let mut rest = pattern;
     while let Some(start) = rest.find('{') {
-        out.push("literal", &rest[..start]);
+        push_text(out, &rest[..start], filling.is_unit);
         let token = rest.get(start..start + 3).unwrap_or("");
         rest = rest.get(start + 3..).unwrap_or("");
         match token {
@@ -476,7 +490,7 @@ fn fill(out: &mut Parts, pattern: &str, filling: &Filling) -> (usize, usize) {
             _ => {}
         }
     }
-    out.push("literal", rest);
+    push_text(out, rest, filling.is_unit);
     (sign_at, number_at)
 }
 
@@ -729,6 +743,7 @@ fn write_number(
         currency: &currency,
         percent,
         number: &number,
+        is_unit: options.style == STYLE_UNIT,
     };
     let (sign_at, number_at) = fill(&mut out, pattern, &filling);
     let affixes = if is_named {
