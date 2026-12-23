@@ -62,7 +62,8 @@ export const arm64: Processor = {
       const isPair = other?.kind === (kind === "page" ? "offset" : "page") && other.what === what && other.addend === addend;
       const register = word & 31;
       if (kind === "branch" || !isPair || other.at !== at + (kind === "page" ? 4 : -4)) throw new Error(`half a number at ${at}`);
-      if (kind === "offset" && ((word >>> 5) & 31) !== register) throw new Error(`a number in two registers at ${at}`);
+      const isOneRegister = (code.readUInt32LE(other.at) & 31) === register && (kind === "page" || ((word >>> 5) & 31) === register);
+      if (!isOneRegister) throw new Error(`a number in two registers at ${at}`);
       code.writeUInt32LE(((kind === "page" ? MOVZ : MOVK_16) | register) >>> 0, at);
       return { at, what, kind: kind === "page" ? 0 : 1, addend };
     });

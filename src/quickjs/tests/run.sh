@@ -75,7 +75,7 @@ modes=${modes:-asan stress}
 translating=
 case $(uname -sm) in
   "Linux x86_64" | "Linux aarch64" | "Darwin arm64" | MINGW*" x86_64" | MSYS*" x86_64")
-    if clang --version | grep -q '^clang version 23\.'; then
+    if clang -dM -E -x c /dev/null | awk '$2 == "__clang_major__" { major = $3 } $2 == "__apple_build_version__" { apple = 1 } END { exit major != 23 || apple }'; then
       translating=${quick:+fast_jit}
       translating=${translating:-asan_jit}
       modes="$modes $translating"

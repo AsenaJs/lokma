@@ -88,8 +88,6 @@ static bool t2_reaches_all(const T2Memory *memory)
     return true;
 }
 
-static void *t2_take_data(size_t size);
-
 /// Memory close to `home`. Where functions are out of reach of it, the code begins with a way to each of them.
 static bool t2_reserve_near(T2Region *region, uintptr_t home)
 {
