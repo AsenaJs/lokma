@@ -754,6 +754,9 @@ pub(crate) const BUILD_ONLY_PARAMS: &[ParamType] = concat_params!(
             "--trim-locales <STR>...          Keep only these locales, such as en,de-AT. Implies --trim"
         ),
         parse_param!(
+            "--keep <STR>...                  Keep these parts in the executable although the build does not see that the program uses them, such as node:fs,Bun.serve. Requires --compile"
+        ),
+        parse_param!(
             "--no-trim                        Keep the whole runtime in the executable, with bunfig.toml and BUN_BE_BUN. Without this flag, --compile trims"
         ),
         parse_param!(

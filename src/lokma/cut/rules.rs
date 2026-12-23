@@ -196,6 +196,19 @@ impl Rules {
         self.has_bytecode
     }
 
+    /// The whole name of a built-in module that a program can write without its prefix: `node:fs` for `fs`.
+    pub(crate) fn module_named(&self, name: &[u8]) -> Vec<u8> {
+        let with_node = [b"node:", name].concat();
+        let has = |name: &[u8]| {
+            let mut modules = self.builtins.iter().filter(|builtin| builtin.is_module);
+            modules.any(|builtin| *builtin.name == *name)
+        };
+        match has(name) && !has(&with_node) {
+            true => name.to_vec(),
+            false => with_node,
+        }
+    }
+
     /// The sections come first, then the further nodes.
     pub fn node_count(&self) -> usize {
         self.node_count
@@ -539,7 +552,7 @@ impl Marker<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{Reference, ReferenceKind};
 
@@ -581,7 +594,7 @@ mod tests {
     /// Eight sections and a module of three pieces. Section 0 is a root with an explicit list: it leads to nothing by
     /// itself, to 1 with the word `g:fetch`, to the module 8 with `i:fs`. Section 1 refers to 2, which `x:read` guards. The module declares
     /// `read` (10) and `write` (12), its exports (11) have a member for each (13, 14).
-    fn rules() -> (Tables, Vec<u8>) {
+    pub(crate) fn rules() -> (Tables, Vec<u8>) {
         let to = |target| Reference {
             offset: 0,
             kind: ReferenceKind::Mark,

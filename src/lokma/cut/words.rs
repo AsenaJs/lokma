@@ -2,14 +2,44 @@
 
 use bun_core::strings;
 
+use crate::code_text;
+
 /// The words of a program, gathered use by use.
 #[derive(Default)]
 pub struct Words {
     words: Vec<Vec<u8>>,
+    globals: Vec<Global>,
     texts: Vec<Box<[u8]>>,
-    makes_code_from_text: bool,
+    runs_text: bool,
+    /// The text runs in the place of the program where it is evaluated, which has a `require`.
+    evaluates_in_place: bool,
+    loads_by_computed_name: bool,
     reason_to_keep_all: Option<String>,
 }
+
+/// What a program uses of the runtime.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Needs {
+    pub words: Vec<Vec<u8>>,
+    /// Texts such as `http` that can be the names of modules, of a program that computes the name of one. Only a name with
+    /// its prefix (`node:http`) counts there: `http`, `url` and `path` are everyday words.
+    pub names_without_prefix: Vec<Box<[u8]>>,
+}
+
+struct Global {
+    name: Vec<u8>,
+    is_made: bool,
+}
+
+const LISTENS: [&[u8]; 5] = [
+    b"p:process.on",
+    b"p:process.once",
+    b"p:process.addListener",
+    b"p:process.prependListener",
+    b"p:process.prependOnceListener",
+];
+/// The events that make a child process open the channel to its parent.
+const CHANNEL_EVENTS: [&[u8]; 3] = [b"message", b"disconnect", b"internalMessage"];
 
 impl Words {
     /// The word of `name` as what `prefix` says, `i:` and `fs` for the module `fs`.
@@ -25,55 +55,135 @@ impl Words {
     /// A use that the reader of the bytecode reports. `kind` is an `LkUseKind` of `src/quickjs/uses.h`, in the order there.
     pub fn note(&mut self, kind: u32, name: &[u8]) {
         match kind {
-            0 | 7 => self.add_path(name),
+            0 => self.add_path(name, false),
             1 => self.add_all_of(name),
-            2 => self.add(b"i:", without_node(name)),
-            3 | 4 => self.add(b"i:", b"*"),
+            2 => self.add_module(name),
+            3 | 4 => self.loads_by_computed_name = true,
             5 => self.texts.push(name.into()),
-            8 => self.makes_code_from_text = true,
+            7 => self.add_path(name, true),
+            8 => {
+                self.runs_text = true;
+                self.evaluates_in_place |= name == b"eval";
+            }
             _ => self.keep_all(String::from_utf8_lossy(name).into_owned()),
         }
     }
 
     /// Every word of the program, or why it can use everything.
     ///
-    /// Code that is made from text (`eval`, `Function`) can name whatever a text of the program says: each name in one
-    /// counts as a global, as a member and as a module, and each run that can be the specifier of a module as that module.
-    pub fn finish(mut self) -> Result<Vec<Vec<u8>>, String> {
+    /// Code that is made from text (`eval`, `Function`) can name what a text of the program says as code would
+    /// (`code_text.rs`). A module whose name is only known at run time can be each one that a text names with its prefix.
+    pub fn finish(mut self) -> Result<Needs, String> {
         if let Some(reason) = self.reason_to_keep_all.take() {
             return Err(reason);
         }
-        if self.makes_code_from_text {
-            for text in core::mem::take(&mut self.texts) {
-                self.add(b"i:", without_node(&text));
-                for name in identifiers(&text) {
-                    for prefix in [
-                        &b"g:"[..],
-                        b"n:",
-                        b"p:Bun.",
-                        b"p:process.",
-                        b"p:console.",
-                        b"i:",
-                    ] {
-                        self.add(prefix, name);
-                    }
+        let texts = core::mem::take(&mut self.texts);
+        if self.runs_text {
+            self.add_code(&texts);
+        }
+        let mut names_without_prefix = Vec::new();
+        if self.loads_by_computed_name {
+            for text in &texts {
+                if !can_be_module(text) {
+                    continue;
                 }
-                for specifier in specifiers(&text) {
-                    self.add(b"i:", without_node(specifier));
+                match has_prefix(text) {
+                    true => self.add(b"i:", without_node(text)),
+                    false => names_without_prefix.push(text.clone()),
+                }
+            }
+            if self.runs_text {
+                let quoted = texts.iter().flat_map(|text| code_text::quoted_names(text));
+                for name in quoted.filter(|name| has_prefix(name)) {
+                    self.add(b"i:", without_node(name));
                 }
             }
         }
-        Ok(self.words)
+        for Global { name, is_made } in core::mem::take(&mut self.globals) {
+            self.add(b"g:", &name);
+            if is_made {
+                self.add(b"n:", &name);
+            }
+        }
+        if self.has_one_of(&LISTENS) && texts.iter().any(|text| CHANNEL_EVENTS.contains(&&**text)) {
+            self.add(b"p:", b"process.channel");
+        }
+        if self.has_one_of(&[b"i:http"]) && self.has_one_of(&[b"q:WebSocket"]) {
+            self.add(b"n:", b"WebSocket");
+        }
+        Ok(Needs {
+            words: self.words,
+            names_without_prefix,
+        })
     }
 
-    fn add_path(&mut self, path: &[u8]) {
+    fn has_one_of(&self, words: &[&[u8]]) -> bool {
+        self.words.iter().any(|word| words.contains(&&word[..]))
+    }
+
+    /// What the texts can name as code. A piece of one that uses `Bun` without saying what it reads from it can be followed
+    /// by a piece that does, so every name in every text counts as a member then.
+    fn add_code(&mut self, texts: &[Box<[u8]>]) {
+        let has_require = self.evaluates_in_place || self.loads_by_computed_name;
+        for text in texts {
+            for name in code_text::globals(text) {
+                self.add_global(name, true);
+            }
+            for module in code_text::loads(text, has_require) {
+                match module {
+                    Some(name) => self.add_module(name),
+                    None => self.loads_by_computed_name = true,
+                }
+            }
+        }
+        for holder in HOLDERS {
+            let mut is_whole = false;
+            for text in texts {
+                for member in code_text::members(text, holder) {
+                    match member {
+                        Some(name) => self.add_member(holder, name),
+                        None => is_whole = true,
+                    }
+                }
+            }
+            if is_whole {
+                for name in texts.iter().flat_map(|text| identifiers(text)) {
+                    self.add_member(holder, name);
+                }
+            }
+        }
+    }
+
+    fn add_member(&mut self, holder: &[u8], name: &[u8]) {
+        self.add(b"p:", &[holder, b".", name].concat());
+    }
+
+    /// `node:vm` and a Worker run text, and `node:module` gives a `require` that the reader does not know as one.
+    fn add_module(&mut self, name: &[u8]) {
+        let name = without_node(name);
+        self.runs_text |= matches!(name, b"vm" | b"worker_threads");
+        self.loads_by_computed_name |= name == b"module";
+        self.add(b"i:", name);
+    }
+
+    /// `is_made`: more happens with it than a look at its constants. The native code of a class is only for that.
+    fn add_global(&mut self, name: &[u8], is_made: bool) {
+        match self.globals.iter_mut().find(|global| global.name == name) {
+            Some(global) => global.is_made |= is_made,
+            None => self.globals.push(Global {
+                name: name.to_vec(),
+                is_made,
+            }),
+        }
+    }
+
+    fn add_path(&mut self, path: &[u8], is_called: bool) {
         let (first, rest) = strings::split_once_char(path, b'.').unwrap_or((path, b""));
-        self.add(b"g:", first);
-        self.add(b"n:", first);
-        self.makes_code_from_text |= matches!(first, b"eval" | b"Function");
-        if !rest.is_empty() && matches!(first, b"Bun" | b"process" | b"console") {
+        self.add_global(first, is_called || !is_constant(rest));
+        self.runs_text |= matches!(first, b"eval" | b"Function");
+        if !rest.is_empty() && HOLDERS.contains(&first) {
             let member = strings::split_once_char(rest, b'.').map_or(rest, |(member, _)| member);
-            self.add(b"p:", &[first, b".", member].concat());
+            self.add_member(first, member);
         }
     }
 
@@ -82,20 +192,43 @@ impl Words {
             b"" => {
                 self.add(b"g:", b"*");
                 self.add(b"n:", b"*");
-                for holder in [&b"Bun"[..], b"process", b"console"] {
+                for holder in HOLDERS {
                     self.add_all_of(holder);
                 }
             }
-            b"Bun" | b"process" | b"console" => {
+            _ if HOLDERS.contains(&path) => {
                 self.add(b"g:", path);
                 self.add(b"p:", &[path, b".*"].concat());
             }
-            _ => self.add_path(path),
+            _ => self.add_path(path, true),
         }
     }
 }
 
-fn without_node(specifier: &[u8]) -> &[u8] {
+/// The globals whose members are cut one by one.
+const HOLDERS: [&[u8]; 3] = [b"Bun", b"process", b"console"];
+
+/// `OPEN` of `WebSocket.OPEN`, or nothing: the reader reports a path with each of its parents.
+fn is_constant(member: &[u8]) -> bool {
+    member
+        .iter()
+        .all(|byte| byte.is_ascii_uppercase() || *byte == b'_')
+}
+
+fn has_prefix(name: &[u8]) -> bool {
+    name.starts_with(b"node:") || name.starts_with(b"bun:")
+}
+
+fn can_be_module(text: &[u8]) -> bool {
+    let name = without_node(text);
+    let name = name.strip_prefix(b"bun:").unwrap_or(name);
+    !name.is_empty()
+        && name
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'/'))
+}
+
+pub(crate) fn without_node(specifier: &[u8]) -> &[u8] {
     specifier.strip_prefix(b"node:").unwrap_or(specifier)
 }
 
@@ -103,15 +236,6 @@ fn without_node(specifier: &[u8]) -> &[u8] {
 pub fn identifiers(text: &[u8]) -> impl Iterator<Item = &[u8]> {
     text.split(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'_' | b'$'))
         .filter(|word| word.first().is_some_and(|first| !first.is_ascii_digit()))
-}
-
-/// The runs of a text that can be the specifier of a module of the runtime, as `bun:sqlite` or `node:fs/promises`.
-fn specifiers(text: &[u8]) -> impl Iterator<Item = &[u8]> {
-    text.split(|byte| {
-        !byte.is_ascii_alphanumeric()
-            && !matches!(byte, b'_' | b'$' | b':' | b'/' | b'.' | b'-' | b'@')
-    })
-    .filter(|run| !run.is_empty())
 }
 
 #[cfg(test)]
@@ -139,14 +263,17 @@ mod tests {
         haystack.iter().position(|&it| it == needle).unwrap_or(len)
     }
 
-    fn words(uses: &[(u32, &str)]) -> Vec<String> {
+    fn needs(uses: &[(u32, &str)]) -> Needs {
         let mut words = Words::default();
         for &(kind, name) in uses {
             words.note(kind, name.as_bytes());
         }
-        words
-            .finish()
-            .unwrap()
+        words.finish().unwrap()
+    }
+
+    fn words(uses: &[(u32, &str)]) -> Vec<String> {
+        needs(uses)
+            .words
             .into_iter()
             .map(|word| String::from_utf8(word).unwrap())
             .collect()
@@ -157,43 +284,121 @@ mod tests {
     }
 
     #[test]
-    fn a_name_that_is_known_only_at_run_time_can_be_every_module() {
-        for kind in [ANY_MODULE, ANY_IMPORT] {
-            assert_eq!(words(&[(kind, "")]), ["i:*"]);
-        }
-    }
-
-    #[test]
-    fn a_text_of_code_names_modules_as_they_are_written() {
-        for eval in ["eval", "Function"] {
-            let words = words(&[
-                (PATH, eval),
-                (TEXT, "require('bun:sqlite').Database"),
-                (TEXT, "await import(\"node:fs/promises\")"),
-                (TEXT, "require(`string_decoder`); require('@scope/a-b')"),
+    fn a_name_that_is_known_only_at_run_time_can_be_each_module_with_its_prefix_in_a_text() {
+        for loads in [(ANY_MODULE, ""), (ANY_IMPORT, ""), (MODULE, "node:module")] {
+            let needs = needs(&[
+                loads,
+                (TEXT, "node:fs"),
+                (TEXT, "bun:sqlite"),
+                (TEXT, "http"),
+                (TEXT, "child_process"),
+                (TEXT, "*"),
+                (TEXT, "node:*"),
+                (TEXT, "see node:os"),
             ]);
-            for word in [
-                "i:bun:sqlite",
-                "i:fs/promises",
-                "i:string_decoder",
-                "i:@scope/a-b",
-                "g:Database",
-                "n:Database",
-                "p:Bun.require",
-            ] {
-                assert!(says(&words, word), "{word} with {eval}");
-            }
+            let modules: Vec<_> = needs
+                .words
+                .iter()
+                .filter(|word| *word != b"i:module")
+                .collect();
+            assert_eq!(modules, [&b"i:fs"[..], b"i:bun:sqlite"]);
+            assert_eq!(
+                needs.names_without_prefix,
+                [Box::from(&b"http"[..]), Box::from(&b"child_process"[..])]
+            );
         }
     }
 
     #[test]
-    fn a_global_counts_as_the_native_one_too() {
-        assert_eq!(
-            words(&[(PATH, "WebSocket")]),
-            ["g:WebSocket", "n:WebSocket"]
-        );
+    fn code_in_a_text_names_modules_where_it_loads_them() {
+        let texts = [
+            (TEXT, "require('bun:sqlite').Database"),
+            (TEXT, "await import(\"node:fs/promises\")"),
+            (TEXT, "require(`string_decoder`)"),
+            (TEXT, "node:os"),
+        ];
+        let with = |runs| words(&[&[runs], &texts[..]].concat());
+        let evaluated = with((RUNS_TEXT, "eval"));
+        for word in ["i:bun:sqlite", "i:fs/promises", "i:string_decoder"] {
+            assert!(says(&evaluated, word), "{word}");
+        }
+        assert!(!says(&evaluated, "i:os"));
+        let made = with((CALL, "Function"));
+        assert!(says(&made, "i:fs/promises"));
+        assert!(!says(&made, "i:string_decoder"));
+        let computed = words(&[
+            (PATH, "Function"),
+            (TEXT, "return import(name) ?? load('bun:sqlite')"),
+            (TEXT, "node:os"),
+        ]);
+        assert!(says(&computed, "i:os"));
+        assert!(says(&computed, "i:bun:sqlite"));
+    }
+
+    #[test]
+    fn code_in_a_text_names_globals_and_their_members() {
+        let words = words(&[
+            (RUNS_TEXT, "eval"),
+            (TEXT, "return new WebSocket(Bun.env.URL)"),
+            (TEXT, "the fetch failed"),
+        ]);
+        for word in ["g:WebSocket", "n:WebSocket", "g:Bun", "p:Bun.env"] {
+            assert!(says(&words, word), "{word}");
+        }
+        assert!(!says(&words, "g:fetch"));
+        assert!(!says(&words, "p:Bun.fetch"));
+    }
+
+    #[test]
+    fn a_piece_of_code_with_a_bare_object_lets_every_name_be_a_member() {
+        let words = words(&[(PATH, "Function"), (TEXT, "return Bun"), (TEXT, ".serve(")]);
+        assert!(says(&words, "p:Bun.serve"));
+        assert!(!says(&words, "p:process.serve"));
+    }
+
+    #[test]
+    fn a_global_counts_as_the_native_one_unless_only_its_constants_are_read() {
+        let constant = [(PATH, "WebSocket"), (PATH, "WebSocket.OPEN")];
+        assert_eq!(words(&constant), ["g:WebSocket"]);
+        for made in [
+            (CALL, "WebSocket"),
+            (ALL_OF, "WebSocket"),
+            (PATH, "WebSocket.prototype"),
+        ] {
+            assert_eq!(
+                words(&[&constant[..], &[made]].concat()),
+                ["g:WebSocket", "n:WebSocket"]
+            );
+        }
         assert!(says(&words(&[(ALL_OF, "")]), "n:*"));
         assert!(!says(&words(&[(ALL_OF, "Bun")]), "n:*"));
+    }
+
+    #[test]
+    fn a_listener_for_messages_opens_the_channel_to_the_parent() {
+        let listens = |event| {
+            let words = words(&[(CALL, "process.on"), (TEXT, event)]);
+            says(&words, "p:process.channel")
+        };
+        assert!(listens("message"));
+        assert!(listens("disconnect"));
+        assert!(!listens("exit"));
+    }
+
+    #[test]
+    fn the_websocket_of_node_http_is_the_native_one() {
+        let has_native = |name: &[u8]| {
+            let mut words = Words::default();
+            words.note(MODULE, b"node:http");
+            words.add(b"q:", name);
+            words
+                .finish()
+                .unwrap()
+                .words
+                .contains(&b"n:WebSocket".to_vec())
+        };
+        assert!(has_native(b"WebSocket"));
+        assert!(!has_native(b"createServer"));
     }
 
     #[test]
@@ -204,16 +409,17 @@ mod tests {
 
     #[test]
     fn a_call_is_a_use_of_its_name() {
-        assert_eq!(words(&[(CALL, "Bun.serve")]), words(&[(PATH, "Bun.serve")]));
+        let words = words(&[(CALL, "Bun.serve")]);
+        assert!(says(&words, "p:Bun.serve"));
     }
 
     #[test]
     fn a_text_counts_where_the_reader_sees_that_text_is_run() {
         let words = words(&[
             (RUNS_TEXT, "the constructor of a function"),
-            (TEXT, "bun:sqlite"),
+            (TEXT, "fetch"),
         ]);
-        assert!(says(&words, "i:bun:sqlite"));
+        assert!(says(&words, "g:fetch"));
         assert!(!says(&words, "g:the"));
     }
 

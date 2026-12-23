@@ -3,12 +3,12 @@
 
 use bun_ast::Loader;
 use bun_bundler::options::{self, OutputFile, OutputKind};
-use bun_core::{Global, Ordinal, Output, ZBox};
+use bun_core::{Global, Ordinal, Output, ZBox, strings};
 use bun_options_types::compile_target::CompileTarget;
 use bun_options_types::trim::TrimRequest;
 use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
 use bun_standalone_graph::with_executable_image;
-use bun_trim::{ProgramUse, RuntimeRequirement, SealedProgram, TrimPlan};
+use bun_trim::{ProgramUse, RuntimeRequirement, SealedProgram, TrimPlan, is_known_module};
 use lokma_compile_defaults::{Choice, Flags, NO_FILE, Obstacle, Proof, Seen};
 
 use crate::api::js_bundler::js_bundler::CompileOptions;
@@ -31,6 +31,7 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
         ),
     ];
     let options = &mut ctx.bundler_options;
+    options.trim.keep = names_to_keep(args, options.compile);
     let flags = Flags {
         compiles: options.compile,
         keeps_all: args.flag(b"--no-trim"),
@@ -56,6 +57,33 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
             }
         }
     }
+}
+
+/// The values of `--keep`, each one name.
+fn names_to_keep(args: &bun_clap::Args<bun_clap::Help>, compiles: bool) -> Vec<Box<[u8]>> {
+    let lists = args.options(b"--keep");
+    if !lists.is_empty() && !compiles {
+        Output::err_generic("--keep requires --compile", ());
+        Global::exit(1);
+    }
+    lists
+        .iter()
+        .flat_map(|list| strings::split(list, b","))
+        .map(|name| Box::from(name.trim_ascii()))
+        .filter(|name: &Box<[u8]>| !name.is_empty())
+        .collect()
+}
+
+/// What a value of `--keep` is for `--trim`, which knows modules and globals and no other word of `src/lokma/cut`.
+fn add_kept(program: &mut SealedProgram, name: &[u8]) {
+    let name = [&b"i:"[..], b"g:", b"p:"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(*prefix))
+        .unwrap_or(name);
+    if is_known_module(name.strip_prefix(b"node:").unwrap_or(name)) {
+        program.add(ProgramUse::Module(name));
+    }
+    program.add(ProgramUse::Path(name));
 }
 
 /// The same for `compile` of `Bun.build`, where `trim: false` is what `--no-trim` is on the command line. `keeps_all` and
@@ -173,13 +201,16 @@ impl Sealed {
         flags: StandaloneFlags,
         exec_argv: &[u8],
     ) -> Sealed {
-        let sealed = if trim.sealed {
+        let mut sealed = if trim.sealed {
             Sealed::Promised(read_program(output_files, format, None))
         } else if trim.seals_if_proven {
             prove(output_files, format, flags, exec_argv)
         } else {
             Sealed::No
         };
+        if let Sealed::Promised(program) | Sealed::Proven(program) = &mut sealed {
+            trim.keep.iter().for_each(|name| add_kept(program, name));
+        }
         maps.forget(output_files);
         sealed
     }

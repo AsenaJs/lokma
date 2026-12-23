@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readBuiltins, type Piece } from "../../../../scripts/build/lokma/cut-pieces.ts";
-import { armsIn, globalsIn, identifiers, pathsIn } from "../../../../scripts/build/lokma/cut-text.ts";
+import { armsIn, globalsIn, identifiers, nameInError, pathsIn } from "../../../../scripts/build/lokma/cut-text.ts";
 
 const globals = (text: string) => globalsIn(text, [...new Set(text.match(identifiers) ?? [])]);
 
@@ -41,10 +41,21 @@ for (const text of [
 ])
   assert.ok(globals(text).has("*"), `* in ${JSON.stringify(text)}`);
 assert.ok(pathsIn("var ffi = globalThis.Bun.FFI;").has("Bun.FFI"));
-for (const text of ["var own=globalThis.console;", "$ = console;", "$={...globalThis.console,context}", "make(console)"])
+for (const text of [
+  "var own=globalThis.console;",
+  "$ = console;",
+  "$={...globalThis.console,context}",
+  "make(console)",
+])
   assert.ok(pathsIn(text).has("console.*"), `console.* in ${JSON.stringify(text)}`);
 for (const text of ["var {log}=console;", "globalThis.console.log(1)", "console.error(1)", "$={console:1}"])
   assert.ok(!pathsIn(text).has("console.*"), `no console.* in ${JSON.stringify(text)}`);
+
+assert.equal(nameInError("fetch", "g:", undefined), "fetch\tg:fetch");
+assert.equal(nameInError("serve", "p:Bun.", ["p:Bun.serve", "p:Bun.*"]), "Bun.serve\tp:Bun.serve");
+assert.equal(nameInError("image", "w:", ["p:Bun.Image", "q:image"]), "image\tw:image,p:Bun.Image");
+assert.equal(nameInError("start", "w:", []), "start");
+assert.equal(nameInError("answer", "", undefined), "answer");
 
 const table = 0x5000;
 const entries = [0x1020, 0x1030];

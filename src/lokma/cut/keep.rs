@@ -1,0 +1,131 @@
+//! What the person who builds a program can say about a cut: `--keep` with the names of parts that have to stay, and the
+//! line that tells which modules a computed name could have meant.
+
+use crate::rules::{Kept, Rules};
+use crate::words::{identifiers, without_node};
+use crate::{Needs, Tables};
+
+/// How many modules the line names.
+const MOST_MODULES: usize = 10;
+
+/// The kinds of words (`scripts/build/lokma/cut-rules.ts`).
+const PREFIXES: [&[u8]; 11] = [
+    b"w:", b"q:", b"g:", b"n:", b"p:", b"b:", b"x:", b"i:", b"m:", b"task:", b"timer:",
+];
+
+/// The words for a value of `--keep`: a word of the conditions as it stands there (`p:Bun.serve`), or a name as a program
+/// writes it (`node:fs`, `fetch`, `Bun.serve`), which counts as every use that the name can have. `None` if nothing that can
+/// be left out has that name.
+pub fn words_to_keep(rules: &Rules, name: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let knows = |word: &Vec<u8>| rules.words().any(|known| known == word);
+    if PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
+        let word = name.to_vec();
+        return knows(&word).then(|| vec![word]);
+    }
+    let module = without_node(name);
+    let mut words = vec![[b"i:", module].concat(), [b"p:", module].concat()];
+    if module.len() == name.len() {
+        let holder = identifiers(name).next().unwrap_or_default();
+        words.extend([&b"g:"[..], b"n:"].map(|prefix| [prefix, holder].concat()));
+        words.push([b"p:", name, b".*"].concat());
+    }
+    let is_member = bun_core::strings::contains_char(name, b'.');
+    let names_something = words
+        .iter()
+        .any(|word| knows(word) && !(is_member && matches!(word[0], b'g' | b'n')));
+    for part in identifiers(module) {
+        words.extend([&b"w:"[..], b"q:"].map(|prefix| [prefix, part].concat()));
+    }
+    words.retain(knows);
+    names_something.then_some(words)
+}
+
+/// The modules that a computed name could have meant and that `needs` does not keep, the largest first, each as `--keep`
+/// takes it, and how many there are beside the ones given.
+pub fn modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) -> (Vec<Vec<u8>>, usize) {
+    let weight = |module: Option<&[u8]>| {
+        let words = needs.words.iter().map(|word| &word[..]).chain(module);
+        weight_of(tables, &rules.keep(tables, words))
+    };
+    let mut names: Vec<_> = needs.names_without_prefix.iter().collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut modules: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut before = None;
+    for name in names {
+        let word = [b"i:", &name[..]].concat();
+        if !rules.words().any(|known| known == word) {
+            continue;
+        }
+        let before = *before.get_or_insert_with(|| weight(None));
+        let more = weight(Some(&word)).saturating_sub(before);
+        if more > 0 {
+            modules.push((more, rules.module_named(name)));
+        }
+    }
+    modules.sort_by(|(one, name), (other, second)| other.cmp(one).then(name.cmp(second)));
+    let others = modules.len().saturating_sub(MOST_MODULES);
+    modules.truncate(MOST_MODULES);
+    let modules = modules.into_iter().map(|(_, name)| name).collect();
+    (modules, others)
+}
+
+fn weight_of(tables: &Tables, kept: &Kept) -> u64 {
+    let sections = tables.sections.iter().enumerate();
+    let sections = sections.filter(|&(index, _)| kept.has_node(index));
+    let texts: usize = kept.texts.iter().map(|(_, text)| text.len()).sum();
+    sections.map(|(_, section)| section.size).sum::<u64>() + texts as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::tests::rules;
+
+    fn keep(name: &str) -> Option<Vec<String>> {
+        let rules = Rules::decode(&rules().1, 8).unwrap();
+        let words = words_to_keep(&rules, name.as_bytes())?;
+        let texts = words.into_iter().map(|word| String::from_utf8(word));
+        Some(texts.map(Result::unwrap).collect())
+    }
+
+    #[test]
+    fn a_name_is_kept_as_a_program_writes_it() {
+        for name in ["node:fs", "fs", "i:fs"] {
+            assert_eq!(keep(name).unwrap(), ["i:fs"], "{name}");
+        }
+        assert_eq!(keep("fetch").unwrap(), ["g:fetch"]);
+        assert_eq!(keep("x:read").unwrap(), ["x:read"]);
+    }
+
+    #[test]
+    fn a_name_that_nothing_has_is_refused() {
+        for name in [
+            "",
+            "node:sf",
+            "node:fetch",
+            "fetch.x",
+            "g:fs",
+            "x:reed",
+            "*",
+        ] {
+            assert_eq!(keep(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_module_is_in_doubt_until_it_is_kept() {
+        let (tables, bytes) = rules();
+        let rules = Rules::decode(&bytes, 8).unwrap();
+        let mut needs = Needs {
+            words: Vec::new(),
+            names_without_prefix: [&b"fs"[..], b"path", b"fs"].map(Box::from).to_vec(),
+        };
+        assert_eq!(
+            modules_in_doubt(&rules, &tables, &needs),
+            (vec![b"node:fs".to_vec()], 0)
+        );
+        needs.words.push(b"i:fs".to_vec());
+        assert_eq!(modules_in_doubt(&rules, &tables, &needs), (vec![], 0));
+    }
+}

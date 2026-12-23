@@ -1,4 +1,5 @@
 #include "../builtins.h"
+#include "../left_out.h"
 
 #define BUILTINS_TUPLE_FIELDS 3
 
@@ -997,7 +998,7 @@ static JSValue builtins_code(JSContext *ctx, const LkBuiltin *builtin, const cha
 static JSValue builtins_evaluate(JSContext *ctx, const LkBuiltin *builtin, const char *file, bool is_module)
 {
     if (!builtin->text)
-        return JS_ThrowTypeError(ctx, "%s was left out of this executable", builtin->name);
+        return is_module ? lk_throw_module_left_out(ctx, builtin->name) : lk_throw_left_out(ctx, builtin->name, (int)strlen(builtin->name), NULL);
     JSValue code = builtins_code(ctx, builtin, file);
     if (JS_IsException(code))
         return code;
@@ -1040,7 +1041,7 @@ static JSValue builtins_function(JSContext *ctx, uint32_t id)
 static JSValue builtins_native_module(JSContext *ctx, const LkNativeModule *native)
 {
     if (!native->create)
-        return JS_ThrowTypeError(ctx, "%s was left out of this executable", native->name);
+        return lk_throw_module_left_out(ctx, native->name);
     return builtins_make(ctx, native->create);
 }
 

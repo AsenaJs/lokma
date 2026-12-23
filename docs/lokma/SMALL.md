@@ -72,6 +72,26 @@ The graph has 117,648 sections and 371,406 references, all resolved. An edge cou
 
 What is cut leaves a stub: a function that a program can name throws an error that can be caught, native code stops with a message, a drop does nothing.
 
+### What the build cannot see, and `--keep`
+
+The build reads the names that a program uses from its bytecode. Three things hide a name. For all of them holds: **nothing is left out silently.** Whoever asks for a part that is not there gets an error that can be caught, and it says how to keep the part:
+
+```txt
+TypeError: node:http was left out of this executable. To keep it, build with --keep=node:http
+```
+
+| In the program | What stays |
+|---|---|
+| A module by a computed name: `import(name)`, `require(name)`, `process.getBuiltinModule(name)` | Each module that a text of the program names **with its prefix**, as `"node:http"` or `"bun:sqlite"`. A bare `"http"` does not count, because `http`, `url` and `path` are everyday words: the AsenaJS example has `scope: "http"`, and `node:http` would cost it 3.2 MB |
+| Code from text: `eval`, `Function`, `node:vm`, a Worker | What the texts of the program name as code would. `new File(` is a global, `File closed` is prose (in code two names never stand side by side), `x.File`, `{ File: 1 }` and `'File'` are a property, a key and a string. A module counts where a text loads it, as in `import("node:fs")`. `src/lokma/cut/code_text.rs` |
+| A class of which only constants are read, such as `WebSocket.OPEN` | The class without the native code behind it, 2.5 MB in the AsenaJS example |
+
+If a program computes the name of a module and has bare names in its texts, the build says so once, on stderr, with the option ready to copy: at most ten modules, the largest first.
+
+`--keep` takes a list with commas, and can be repeated. A value is a name as a program writes it (`node:fs`, `fetch`, `Bun.serve`), or a word of the conditions (`w:emit`, the first lines of `scripts/build/lokma/cut-rules.ts`). A value that names nothing ends the build with an error.
+
+AsenaJS through the reader of the bytecode: 10,738,272 bytes in place of 18,315,872, with the output of the uncut program [M: runtime for size without a JIT, 79 of 79 programs the same].
+
 **Three ways were considered before the work.** (a) Cutting the tables of names alone is right but not enough (19.3 MB). **(b) Laying out the runtime anew is right in both forms:** a real link takes 0.9 seconds, and a compactor of our own does it without linker and object files: it reads the finished runtime with its relocations (`--emit-relocs --no-relax`), moves what stays together and writes 96,000 to 190,000 references anew. It checks itself: each rewritten reference is compared with where the old one pointed. That found the last 8 wrong ones among 96,565. 3 to 6 % larger than lld's result, which also folds equal functions. The runtime needs its relocations for that: **1.34 MB more in `lokma`**, compressed [M]. **(c) Making classes and properties at first use is mostly true already.**
 
 **What went wrong on the way, because it will again:**

@@ -12,7 +12,9 @@ use bun_bundler::options::{OutputFile, OutputKind, Side};
 use bun_core::{Global, Output};
 use bun_options_types::context::BundlerOptions;
 use bun_options_types::trim::TrimRequest;
-use lokma_cut::{Order, Tables, Words, compact, cut, identifiers};
+use lokma_cut::{
+    Needs, Order, Rules, Tables, Words, compact, cut, identifiers, modules_in_doubt, words_to_keep,
+};
 
 /// Makes `options` name the runtime that the program is packed into, and takes back the request to trim it, whose table
 /// has the old addresses. Ends the build when the runtime cannot be made.
@@ -56,10 +58,19 @@ fn make_runtime(
     let new = match setting {
         b"linked" => compact(&runtime, &tables, Order::AsLinked),
         b"mark" => {
-            let words = words_of(output_files)
+            let mut needs = words_of(output_files)
                 .finish()
                 .map_err(|reason| format!("the program can use everything: {reason}"))?;
-            let kept = rules.keep(&tables, words.iter().map(|word| &word[..]));
+            for name in &options.trim.keep {
+                needs
+                    .words
+                    .extend(words_to_keep(&rules, name).ok_or_else(|| {
+                        let name = bstr::BStr::new(name);
+                        format!("--keep={name} names nothing that can be left out")
+                    })?);
+            }
+            tell_modules_in_doubt(&rules, &tables, &needs);
+            let kept = rules.keep(&tables, needs.words.iter().map(|word| &word[..]));
             let texts = rules
                 .texts(&kept)
                 .map(|(name, text)| match rules.has_bytecode() {
@@ -79,6 +90,25 @@ fn make_runtime(
     };
     let new = new.map_err(|error| error.to_string())?;
     keep_in_memory(&new).map_err(|error| error.to_string())
+}
+
+/// One line on stderr, if the program computes the name of a module and has texts that could be one.
+fn tell_modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) {
+    let (modules, others) = modules_in_doubt(rules, tables, needs);
+    if modules.is_empty() {
+        return;
+    }
+    let modules = bstr::join(",", modules);
+    let others = match others {
+        0 => String::new(),
+        count => format!(" (and {count} more)"),
+    };
+    bun_core::note!(
+        "the program loads a module by a computed name, and some of its texts could be the names of modules that are left out: loading one throws an error. To keep them, build with --keep={}{}",
+        bstr::BStr::new(&modules),
+        others
+    );
+    Output::flush();
 }
 
 fn words_of(output_files: &[OutputFile]) -> Words {

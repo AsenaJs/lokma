@@ -60,6 +60,7 @@ const LkNativeModule lk_native_modules[] = {
     { "node:native", make_answer },
     { "node:failing", make_nothing },
     { "node:left-out", NULL },
+    { "internal:left-out", NULL },
 };
 const uint32_t lk_native_module_count = countof(lk_native_modules);
 
@@ -151,7 +152,10 @@ static void reports_rows_that_were_left_out(void)
 {
     CHECK(lk_builtin_module(ctx, id_of("node:left-out")) == LK_EMPTY);
     CHECK(threw("TypeError"));
-    CHECK(holds("thrown.message === 'node:left-out was left out of this executable'"));
+    CHECK(holds("thrown.message === 'node:left-out was left out of this executable. To keep it, build with --keep=node:left-out'"));
+    CHECK(lk_builtin_module(ctx, id_of("internal:left-out")) == LK_EMPTY);
+    CHECK(threw("TypeError"));
+    CHECK(holds("thrown.message === 'internal:left-out was left out of this executable'"));
     js("$lazy(3)");
     CHECK(threw("TypeError"));
     CHECK(holds("thrown.message === 'left out was left out of this executable'"));
