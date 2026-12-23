@@ -163,6 +163,7 @@ BUN_OBJECT_GLUE_FUNCTIONS(BUN_OBJECT_DECLARE_FUNCTION)
 BUN_OBJECT_RUST_GETTERS(BUN_OBJECT_DECLARE_GETTER)
 #undef BUN_OBJECT_DECLARE_GETTER
 
+LkValue lk_jsonl_object(JSContext *ctx);
 LkValue BunObject__createBunStdin(JSContext *ctx);
 LkValue BunObject__createBunStderr(JSContext *ctx);
 LkValue BunObject__createBunStdout(JSContext *ctx);
@@ -565,6 +566,7 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_VALUE("SHA512_256", BUN_OBJECT_DONT_DELETE, getSHA512_256Constructor),
     BUN_VALUE("JSONC", BUN_OBJECT_DONT_DELETE, bindgen_JSONCObject_createJSONC),
     BUN_VALUE("JSON5", BUN_OBJECT_DONT_DELETE, bindgen_JSON5Object_createJSON5),
+    BUN_VALUE("JSONL", BUN_OBJECT_READ_ONLY, lk_jsonl_object),
     BUN_VALUE("markdown", BUN_OBJECT_DONT_DELETE, bindgen_MarkdownObject_createMarkdown),
     BUN_VALUE("TOML", BUN_OBJECT_DONT_DELETE, bindgen_TOMLObject_createTOML),
     BUN_VALUE("XML", BUN_OBJECT_DONT_DELETE, bindgen_XMLObject_createXML),
