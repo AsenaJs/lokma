@@ -1,0 +1,12 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -27622,7 +27622,8 @@
+                 goto fail1;
+             if (s->token.val == ':' || s->token.val == ',' ||
+                 s->token.val == '}' || s->token.val == '(' ||
+-                s->token.val == '=' || s->token.val == ';') {
++                s->token.val == '=' || s->token.val == ';' ||
++                (s->token.val == '*' && s->got_lf)) {
+                 is_non_reserved_ident = true;
+                 goto ident_found;
+             }

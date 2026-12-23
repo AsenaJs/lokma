@@ -24,6 +24,14 @@ static inline void lk_pool_push(LkRuntime *runtime, LkValue v)
         runtime->high_water = runtime->length;
 }
 
+bool lk_quadratic_work_is_too_deep(JSRuntime *rt, uintptr_t *start)
+{
+    uintptr_t here = js_get_stack_pointer();
+    if (!*start)
+        *start = here;
+    return js_check_stack_overflow(rt, 0) || (here < *start && *start - here > LK_STACK_FOR_QUADRATIC_WORK);
+}
+
 LkValue lk_own_runtime(LkRuntime *runtime, JSValue v)
 {
     LkValue encoded = lk_peek(v);
