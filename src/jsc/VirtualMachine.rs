@@ -4857,16 +4857,14 @@ impl VirtualMachine {
             return Ok(Ok(specifier.clone()));
         }
 
-        if bun_removable_features::is_removed(bun_removable_features::Feature::FileResolution)
-            && let Some(answer) = crate::embedded_modules::resolve(
-                global,
-                specifier_utf8.slice(),
-                source_utf8.slice(),
-                query_string.as_deref_mut(),
-                mode,
-                IS_A_FILE_PATH,
-            )
-        {
+        if let Some(answer) = crate::embedded_modules::resolve(
+            global,
+            &specifier_utf8,
+            &source_utf8,
+            query_string.as_deref_mut(),
+            mode,
+            IS_A_FILE_PATH,
+        ) {
             return Ok(answer);
         }
         bun_removable_features::call_removable_or!(

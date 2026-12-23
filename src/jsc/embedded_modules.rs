@@ -15,6 +15,8 @@ use bun_resolver::StandaloneModuleGraph as _;
 use bun_resolver::fs::{FileSystem, PathName};
 use bun_sys::{ExistsAtType, Fd};
 
+use crate::resolver_jsc::path_without_query;
+use crate::uuid::UUID;
 use crate::virtual_machine::{ResolveMode, VirtualMachine, runtime_hooks};
 use crate::web_worker::Unresolved;
 use crate::{JSGlobalObject, JSValue, ResolveMessage};
@@ -36,7 +38,8 @@ const EXTENSIONS: [&[u8]; 9] = [
 ];
 
 /// What `specifier` leads to from the module or, unless `is_a_file_path`, the folder `source`, with the query of the
-/// specifier in `query_string`. `None`: it leads to something on disk that only the resolver finds.
+/// specifier in `query_string`. `None`: the executable has the resolver, or it leads to something on disk that only the
+/// resolver finds.
 pub(crate) fn resolve(
     global: &JSGlobalObject,
     specifier: &[u8],
@@ -45,6 +48,9 @@ pub(crate) fn resolve(
     mode: ResolveMode,
     is_a_file_path: bool,
 ) -> Option<Result<bun_core::String, JSValue>> {
+    if !bun_removable_features::is_removed(Feature::FileResolution) {
+        return None;
+    }
     let name_of = |path: &[u8]| Some(Ok(bun_core::String::clone_utf8(path)));
     let not_found = || {
         let kind = mode.import_kind();
@@ -65,7 +71,7 @@ pub(crate) fn resolve(
     let (name, query) = specifier.split_at(query);
     let importer = source.strip_prefix(b"file://").unwrap_or(source);
     let folder = match is_a_file_path {
-        true => PathName::init(before_query(importer)).dir_with_trailing_slash(),
+        true => PathName::init(path_without_query(importer)).dir_with_trailing_slash(),
         false => importer,
     };
     match find(global.bun_vm(), folder, name, mode) {
@@ -99,15 +105,18 @@ fn find(vm: &VirtualMachine, folder: &[u8], name: &[u8], mode: ResolveMode) -> F
     if is_bun_standalone_file_path(name) {
         return Found::Nothing;
     }
-    let top_level_dir = FileSystem::get().top_level_dir();
+    let is_on_disk = bun_paths::is_absolute(folder) && !is_bun_standalone_file_path(folder);
+    let folder = match is_on_disk {
+        true => folder,
+        false => FileSystem::get().top_level_dir(),
+    };
     if bun_resolver::is_package_path(name) {
-        return match is_installed(top_level_dir, name) {
+        return match is_installed(folder, name) {
             true => Found::ByResolver,
             false => Found::Nothing,
         };
     }
-    let is_on_disk = bun_paths::is_absolute(folder) && !is_bun_standalone_file_path(folder);
-    find_on_disk(if is_on_disk { folder } else { top_level_dir }, name)
+    find_on_disk(folder, name)
 }
 
 /// A file under its whole name. A folder, or a file with one of [`EXTENSIONS`], is left to the resolver.
@@ -150,10 +159,6 @@ fn kind_of(path: &bun_core::ZStr) -> Option<ExistsAtType> {
     bun_sys::exists_at_type(Fd::cwd(), path).ok()
 }
 
-fn before_query(path: &[u8]) -> &[u8] {
-    strings::split_once_char(path, b'?').map_or(path, |(path, _)| path)
-}
-
 /// The file that `Bun.cron` is to run, from the folder of the file that asks for it.
 pub fn find_script(folder: &[u8], name: &[u8]) -> Option<Vec<u8>> {
     let base = FileSystem::get().top_level_dir();
@@ -163,7 +168,8 @@ pub fn find_script(folder: &[u8], name: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// What a Worker of `parent` starts with that no module of the executable answers for as it is written.
+/// What a Worker of `parent` starts with that no module of the executable answers for as it is written. A name behind
+/// `blob:` that is too short for a UUID is the name of a file.
 pub(crate) fn find_entry_point_of_worker<'s>(
     parent: &VirtualMachine,
     specifier: &'s [u8],
@@ -175,7 +181,9 @@ pub(crate) fn find_entry_point_of_worker<'s>(
     {
         return Ok(file);
     }
-    if let Some(id) = specifier.strip_prefix(b"blob:") {
+    if let Some(id) = specifier.strip_prefix(b"blob:")
+        && id.len() >= UUID::STRING_LENGTH
+    {
         return match (runtime_hooks().has_blob_url)(id) {
             true => Ok(specifier),
             false => Err(Unresolved::Because("Blob URL is missing")),

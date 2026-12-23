@@ -99,6 +99,7 @@ impl Words {
         }
         let texts = core::mem::take(&mut self.texts);
         self.add_parts_of_names(&texts);
+        self.runs_text |= self.loads_text_as_module(&texts);
         let has_read_code = self.runs_text;
         if has_read_code {
             self.add_code(&texts);
@@ -107,6 +108,7 @@ impl Words {
             true => self.add_loadable(&texts),
             false => Vec::new(),
         };
+        self.runs_text |= self.loads_text_as_module(&texts);
         if self.runs_text && !has_read_code {
             self.add_code(&texts);
         }
@@ -161,7 +163,7 @@ impl Words {
     }
 
     /// The program starts a Worker or imports a module from a URL that it makes from text, or that has the text. The loader
-    /// reads such a text as it reads a file.
+    /// reads such a text as it reads a file, and what it names counts as what the program names.
     fn loads_text_as_module(&self, texts: &[Box<[u8]>]) -> bool {
         let is_worker = |name: &[u8]| name == b"Worker";
         let starts_worker = self.has_one_of(&[b"i:worker_threads"])
@@ -697,6 +699,21 @@ mod tests {
         ));
         assert!(!needs(&[(PATH, "Worker")], url));
         assert!(!needs(&[(TEXT, "data:")], &["eval"]));
+    }
+
+    #[test]
+    fn the_code_of_a_url_that_is_loaded_as_a_module_counts() {
+        let version = "p:Bun.version";
+        let code = "data:text/javascript,export default Bun.version";
+        assert!(says(&words(&[(ANY_IMPORT, ""), (TEXT, code)]), version));
+        let style = "data:text/css,Bun.version";
+        assert!(!says(&words(&[(ANY_IMPORT, ""), (TEXT, style)]), version));
+        let mut made = Words::default();
+        made.note(ANY_IMPORT, b"");
+        made.note(TEXT, b"export default Bun.version");
+        made.add(b"q:", b"createObjectURL");
+        let made = made.finish().unwrap().words;
+        assert!(made.contains(&version.as_bytes().to_vec()));
     }
 
     #[test]
