@@ -5,6 +5,23 @@
 
 export const identifiers = /[A-Za-z_$][A-Za-z0-9_$]*/g;
 
+/**
+ * What an error says of a function in a table that was left out: what the program calls it and, behind a tab, what `--keep`
+ * takes for it (`src/quickjs/glue/cut.c`). `prefix` is what the words of the table start with. `guard` has the words of
+ * which the function needs one, and is empty for one that no program can have.
+ */
+export function nameInError(name: string, prefix: string, guard: string[] | undefined): string {
+  const shown = prefix.startsWith("p:") ? prefix.slice(2) + name : name;
+  if (prefix === "" || prefix === "b:" || guard?.length === 0 || /[\s,]/.test(name)) return shown;
+  const word = prefix + name;
+  return `${shown}\t${guard === undefined || guard.includes(word) ? word : `${word},${guard[0]}`}`;
+}
+
+/** The class that the generated C function `name` constructs: `bindgen_<file>_construct<class>`. */
+export function classOfConstructor(name: string): string | undefined {
+  return /^bindgen_\w+?_construct([A-Z][A-Za-z0-9]*)(?![\w$])/.exec(name)?.[1];
+}
+
 /** The words that stand where a global can stand: not behind a dot, not the name of a member. */
 export function globalsIn(text: string, words: string[]): Set<string> {
   const found = new Set<string>();
@@ -89,7 +106,8 @@ export function pathsIn(text: string): Set<string> {
       found.add(`${holder}.${member}`);
   for (const [, holder] of text.matchAll(/(?<![\w$"'}.])(?<!\}=)(process|Bun)(\[(?!["'])|[,;)])/g))
     found.add(`${holder}.*`);
-  if (/(?:(?<!\}\s*)=|\.\.\.|[:(])\s*(?:globalThis\.)?console\b(?!\s*(?:\??\.|[:\w\[-]))/.test(text)) found.add("console.*");
+  if (/(?:(?<!\}\s*)=|\.\.\.|[:(])\s*(?:globalThis\.)?console\b(?!\s*(?:\??\.|[:\w\[-]))/.test(text))
+    found.add("console.*");
   return found;
 }
 

@@ -1,6 +1,7 @@
 /// Compared with the headers of Node when it is compiled: the layouts and numbers that `glue/v8.h` repeats, and that the
 /// types which C passes in registers are passed there by C++ too.
 #include <node.h>
+#include <v8-statistics.h>
 
 #include <cstddef>
 #include <type_traits>
@@ -29,6 +30,8 @@ static_assert(I::kNodeStateMask == 3 && I::kNodeStateIsWeakValue == 2);
 static_assert(I::kNativeContextEmbedderDataOffset == 48 && I::kEmbedderDataArrayHeaderSize == 16);
 static_assert(sizeof(v8::internal::HandleScopeData) == 24);
 static_assert(sizeof(v8::HandleScope) == 24 && sizeof(Scope) == 32);
+static_assert(sizeof(v8::TryCatch) == 48 && sizeof(v8::HeapStatistics) == 120);
+static_assert(sizeof(v8::String::Utf8Value) == 16 && sizeof(v8::String::Value) == 16);
 static_assert(sizeof(v8::ScriptOrigin) == 40);
 static_assert(sizeof(v8::Maybe<void>) == 1 && sizeof(v8::Maybe<bool>) == 2 && sizeof(v8::Maybe<int64_t>) == 16);
 static_assert(sizeof(v8::WeakCallbackInfo<void>) == 40);
