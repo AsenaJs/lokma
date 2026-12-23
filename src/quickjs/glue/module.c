@@ -3777,9 +3777,17 @@ static bool module_detour(JSContext *ctx, ModuleState *state, ModuleDetours *det
 }
 
 /// If two `export *` of a module give a name and one of them has it from a mock, the first one wins: the module exports the
-/// name from there on its own. False with an exception.
-static bool module_settle_ambiguous(JSContext *ctx, JSModuleDef *definition)
+/// name from there on its own. The modules behind its `export *` come first: a name that stays ambiguous in one of them is
+/// ambiguous here too. False with an exception.
+static bool module_settle_ambiguous(JSContext *ctx, JSModuleDef *definition, ModuleSeen *seen)
 {
+    if (definition->init_func || definition->status != JS_MODULE_STATUS_UNLINKED)
+        return true;
+    if (!module_seen_add(ctx, seen, definition))
+        return !JS_HasException(ctx);
+    for (int i = 0; i < definition->star_export_entries_count; i++)
+        if (!module_settle_ambiguous(ctx, definition->req_module_entries[definition->star_export_entries[i].req_module_idx].module, seen))
+            return false;
     if (definition->star_export_entries_count < 2)
         return true;
     GetExportNamesState names = { 0 };
@@ -3795,15 +3803,18 @@ static bool module_settle_ambiguous(JSContext *ctx, JSModuleDef *definition)
             continue;
         int first = -1;
         bool is_of_mock = false;
-        for (int k = 0; k < definition->star_export_entries_count; k++) {
+        bool is_settled = true;
+        for (int k = 0; k < definition->star_export_entries_count && is_settled; k++) {
             int request = definition->star_export_entries[k].req_module_idx;
             outcome = js_resolve_export(ctx, &found_in, &found, definition->req_module_entries[request].module, name);
             if (outcome == JS_RESOLVE_RES_NOT_FOUND || outcome == JS_RESOLVE_RES_CIRCULAR)
                 continue;
+            is_settled = outcome == JS_RESOLVE_RES_FOUND;
+            succeeded = outcome != JS_RESOLVE_RES_EXCEPTION;
             first = first < 0 ? request : first;
-            is_of_mock |= outcome == JS_RESOLVE_RES_AMBIGUOUS || (outcome == JS_RESOLVE_RES_FOUND && module_is_live(found_in));
+            is_of_mock |= is_settled && module_is_live(found_in);
         }
-        if (!is_of_mock)
+        if (!is_settled || !is_of_mock)
             continue;
         JSExportEntry *exported = add_export_entry2(ctx, NULL, definition, name, name, JS_EXPORT_TYPE_INDIRECT);
         if (exported)
@@ -4014,9 +4025,10 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
     for (int i = 0; holders && succeeded && i < load->visited_count; i++)
         if (!load->visited[i]->definition->init_func && load->visited[i]->definition->status == JS_MODULE_STATUS_UNLINKED)
             succeeded = module_detour_namespaces(ctx, &detours, load->visited[i]->definition, &holders[i]);
+    ModuleSeen settled = { 0 };
     for (int i = 0; load && state->has_mock_modules && succeeded && i < load->visited_count; i++)
-        if (!load->visited[i]->definition->init_func && load->visited[i]->definition->status == JS_MODULE_STATUS_UNLINKED)
-            succeeded = module_settle_ambiguous(ctx, load->visited[i]->definition);
+        succeeded = module_settle_ambiguous(ctx, load->visited[i]->definition, &settled);
+    js_free(ctx, settled.definitions);
     for (int i = 0; load && state->has_mock_modules && succeeded && i < load->visited_count; i++)
         if (!load->visited[i]->definition->init_func && load->visited[i]->definition->status == JS_MODULE_STATUS_UNLINKED)
             succeeded = module_detour_left_out(ctx, state, &detours, load->visited[i]->definition);
@@ -5110,7 +5122,7 @@ bool lk_module_has_unevaluated_importer(JSContext *ctx, JSValueConst key, JSValu
 }
 
 /// Marks what has yet to run and imports the module `key`, itself or through others, with `walk`. True if one of them is
-/// marked with `other`.
+/// marked with `other`, which is `walk` itself if there is no other.
 static bool module_mark_unfinished_importers(ModuleState *state, JSAtom key, uint32_t walk, uint32_t other)
 {
     for (bool goes_on = true; goes_on;) {
@@ -5141,7 +5153,7 @@ bool lk_module_have_unfinished_importer(JSContext *ctx, JSValueConst one, JSValu
     ModuleState *state = module_state(ctx);
     JSAtom keys[] = { JS_ValueToAtom(ctx, one), JS_ValueToAtom(ctx, other) };
     uint32_t walk = ++state->walks;
-    module_mark_unfinished_importers(state, keys[0], walk, 0);
+    module_mark_unfinished_importers(state, keys[0], walk, walk);
     bool found = module_mark_unfinished_importers(state, keys[1], ++state->walks, walk);
     JS_FreeAtom(ctx, keys[0]);
     JS_FreeAtom(ctx, keys[1]);

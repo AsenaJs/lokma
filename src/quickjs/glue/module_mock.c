@@ -758,8 +758,9 @@ static bool module_mock_is_asked_by_neighbour(JSContext *ctx, LkInstance *instan
     LkInstance *caller = NULL;
     LkValue frame = lk_own(ctx, JS_GetAsyncContext(ctx->rt));
     while (!caller && JS_IsObject(lk_decode(frame))) {
-        caller = module_mock_instance(ctx, lk_decode(lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(frame), "storage"))));
-        frame = lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(frame), "prev"));
+        LkValue storage = lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(frame), "storage"));
+        caller = module_mock_instance(ctx, lk_decode(storage));
+        frame = lk_scope_escape(runtime, mark, caller ? storage : lk_own(ctx, JS_GetPropertyStr(ctx, lk_decode(frame), "prev")));
     }
     bool is_neighbour = caller && caller != instance && JS_IsString(instance->slots[MODULE_MOCK_FILE])
         && js_same_value(ctx, caller->slots[MODULE_MOCK_FILE], instance->slots[MODULE_MOCK_FILE])
@@ -1054,10 +1055,12 @@ static JSValue module_mock_throw_left_out(JSContext *ctx, LkInstance *instance, 
     if (!message)
         return JS_EXCEPTION;
     JSValue error = JS_NewError(ctx);
-    if (!JS_IsException(error))
-        JS_DefinePropertyValueStr(ctx, error, "message", JS_NewString(ctx, message), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+    bool is_made = !JS_IsException(error) && JS_DefinePropertyValueStr(ctx, error, "message", JS_NewString(ctx, message), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) >= 0;
     free(message);
-    return JS_Throw(ctx, error);
+    if (is_made)
+        return JS_Throw(ctx, error);
+    JS_FreeValue(ctx, error);
+    return JS_EXCEPTION;
 }
 
 JSValue lk_module_mock_left_out(JSContext *ctx, JSValueConst mock, JSValueConst exports, JSAtom name, bool is_direct)

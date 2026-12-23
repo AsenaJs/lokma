@@ -622,6 +622,17 @@ static void factories_that_import_each_others_modules(void)
               "const first = import('./first.js'); const second = await import('./second.js'); open(); globalThis.inner = [(await first).name, second.name].join()"));
     CHECK(holds("inner === 'first,second with real first'"));
     end();
+    begin();
+    file("/app/first.js", ESM, "export const name = 'real first'");
+    file("/app/second.js", ESM, "export const name = 'real second'");
+    file("/app/both.js", ESM, "import { name as first } from './first.js'; import { name as second } from './second.js'; export const names = [first, second]");
+    file("/app/page.js", ESM, "import './second.js'; export { names } from './both.js'");
+    CHECK(run("let open; const gate = new Promise(resolve => { open = resolve });"
+              "vi.mock('./first.js', async () => (await gate, { name: 'first' }));"
+              "vi.mock('./second.js', async () => ({ name: 'second with ' + (await import('./first.js')).name }));"
+              "import('./first.js'); const page = import('./page.js'); for (let i = 0; i < 50; i++) await null; open(); globalThis.inner = (await page).names.join()"));
+    CHECK(holds("inner === 'first,second with first'"));
+    end();
 }
 
 static void exports_are_read_when_they_are_read(void)
@@ -680,6 +691,7 @@ static void a_preload_keeps_its_mock_while_files_replace_it(void)
         CHECK(run("API.mock('./dep.js', () => ({ who: 'preload', other: 'preload other' })); globalThis.user = (await import('./helper.js')).viaHelper"));
         is_in_preload = false;
         for (size_t i = 0; i < countof(files); i++) {
+            size_t mark = lk_scope_open(lk_runtime(ctx));
             JSMock__didBeginTestFile(ctx);
             CHECK(run(files[i].source));
             CHECK(run("const dep = await import('./dep.js'), { viaUser } = await import('./uses.js'), { viaHelper } = await import('./helper.js');"
@@ -688,6 +700,7 @@ static void a_preload_keeps_its_mock_while_files_replace_it(void)
             CHECK(holds("(() => { if (inner !== sentence) throw new Error(sentence + ' != ' + inner); return true })()"));
             JSMock__undoModuleMocksOfTestFile(ctx, true);
             CHECK(holds("user() === 'preload'"));
+            lk_scope_close(lk_runtime(ctx), mark);
         }
         js("delete globalThis.API; delete globalThis.sentence");
         end();
@@ -714,6 +727,9 @@ static void writes_go_to_the_mock(void)
     CHECK(holds("(() => { const other = {}; return Reflect.set(inner.all, 'name', 1, other) && other.name === 1 && !Reflect.set(inner.all, 'name', 2, 1) && inner.read() === 'back' && Reflect.set(inner.all, 'name', 'itself', inner.all) && inner.read() === 'itself' })()"));
     CHECK(js("'use strict'; inner.star.name = 1") == LK_EMPTY && threw("TypeError") && js("'use strict'; delete inner.star.name") == LK_EMPTY && threw("TypeError"));
     CHECK(js("Object.defineProperty(inner.star, 'name', { value: 1 })") == LK_EMPTY && threw("TypeError") && holds("inner.read() === 'itself'"));
+    CHECK(holds("Reflect.defineProperty(inner.star, 'name', { value: 'itself', writable: true, enumerable: true, configurable: false }) && !Reflect.defineProperty(inner.star, 'name', { value: 'other' })"));
+    CHECK(holds("!Reflect.defineProperty(inner.star, 'name', { writable: false }) && !Reflect.defineProperty(inner.star, 'name', { value: 'itself', writable: false }) && inner.star.name === 'itself'"));
+    CHECK(js("Object.defineProperty(inner.star, 'name', { writable: false })") == LK_EMPTY && threw("TypeError"));
     CHECK(js("'use strict'; inner.all[Symbol('s')] = 1") == LK_EMPTY && threw("TypeError") && js("'use strict'; inner.all[Symbol.toStringTag] = 1") == LK_EMPTY && threw("TypeError"));
     js("Object.freeze(made)");
     CHECK(js("'use strict'; inner.all.more = 1") == LK_EMPTY && threw("TypeError") && js("'use strict'; delete inner.all.name") == LK_EMPTY && threw("TypeError") && holds("!Reflect.set(inner.all, 'name', 1)"));
@@ -759,6 +775,29 @@ static void the_first_star_that_has_a_name_wins(void)
     file("/app/reads.js", ESM, "import { name as leaf } from './leaf_first.js'; import { name as barrel } from './barrel_first.js'; export const names = [leaf, barrel]");
     CHECK(run("vi.mock('./barrel.js', () => ({ name: 'mocked' })); const { names } = await import('./reads.js'); globalThis.inner = [names, (await import('./leaf_first.js')).name, (await import('./barrel_first.js')).name].join()"));
     CHECK(holds("inner === 'leaf,mocked,leaf,mocked'"));
+    end();
+    begin();
+    file("/app/one.js", ESM, "export const c = 'one'");
+    file("/app/two.js", ESM, "export const c = 'two'");
+    file("/app/three.js", ESM, "export const c = 'three'");
+    file("/app/mocked.js", ESM, "export const c = 'real'");
+    file("/app/real.js", ESM, "export * from './two.js'; export * from './three.js'");
+    file("/app/two_mock.js", ESM, "export * from './two.js'; export * from './mocked.js'");
+    file("/app/mock_two.js", ESM, "export * from './mocked.js'; export * from './two.js'");
+    js("globalThis.expected = { 'one real': 'SyntaxError', 'real mocked': 'SyntaxError', 'mocked real': 'SyntaxError', 'one two_mock': 'SyntaxError', 'two_mock one': 'SyntaxError', 'mock_two one': 'mock', 'one mock_two': 'one' }");
+    static const char *const pairs[][2] = { { "one", "real" }, { "real", "mocked" }, { "mocked", "real" }, { "one", "two_mock" }, { "two_mock", "one" }, { "mock_two", "one" }, { "one", "mock_two" } };
+    static char sources[countof(pairs)][4][160];
+    for (size_t i = 0; i < countof(pairs); i++) {
+        snprintf(sources[i][0], sizeof(sources[i][0]), "/app/%s %s.js", pairs[i][0], pairs[i][1]);
+        snprintf(sources[i][1], sizeof(sources[i][1]), "export * from './%s.js'; export * from './%s.js'", pairs[i][0], pairs[i][1]);
+        file(sources[i][0], ESM, sources[i][1]);
+        snprintf(sources[i][3], sizeof(sources[i][3]), "/app/ask %s %s.js", pairs[i][0], pairs[i][1]);
+        snprintf(sources[i][2], sizeof(sources[i][2]), "export { c } from './%s %s.js'", pairs[i][0], pairs[i][1]);
+        file(sources[i][3], ESM, sources[i][2]);
+    }
+    CHECK(run("vi.mock('./mocked.js', () => ({ c: 'mock' })); await import('./mocked.js'); globalThis.inner = {};"
+              "for (const pair in expected) inner[pair] = await import('./ask ' + pair + '.js').then(module => module.c, error => error.name)"));
+    CHECK(holds("(() => { if (JSON.stringify(inner) !== JSON.stringify(expected)) throw new Error(JSON.stringify(inner)); return true })()"));
     end();
 }
 

@@ -12751,6 +12751,16 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
                     }
                 }
                 if ((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) {
+                    if (p->class_id == JS_CLASS_MODULE_NS && (flags & (JS_PROP_HAS_WRITABLE | JS_PROP_WRITABLE)) == JS_PROP_HAS_WRITABLE)
+                        return JS_ThrowTypeErrorOrFalse(ctx, flags, "Cannot change module namespace object's binding to non-writable attribute");
+                    if ((flags & JS_PROP_HAS_VALUE) && js_is_live_binding(pr->u.var_ref)) {
+                        JSValue current = js_read_uninitialized(ctx, pr->u.var_ref, prop);
+                        if (JS_IsException(current))
+                            return -1;
+                        bool is_same = js_same_value(ctx, val, current);
+                        JS_FreeValue(ctx, current);
+                        return is_same ? true : JS_ThrowTypeErrorOrFalse(ctx, flags, "Cannot replace module namespace object's binding's value");
+                    }
                     if (flags & JS_PROP_HAS_VALUE) {
                         if (p->class_id == JS_CLASS_MODULE_NS) {
                             /* JS_PROP_WRITABLE is always true for variable
