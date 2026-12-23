@@ -146,6 +146,9 @@ A namespace that can itself be called, like `Bun.hash`, names the function that 
 `b.namespace({ wyhash: { .. }, crc32: { .. } }, { call: "wyhash" })`. The object is then a
 function named after the namespace.
 
+With `{ readOnly: true }` as the second argument, its functions can be neither written nor deleted, as those of
+`Bun.secrets`.
+
 A function with [overloads](#overloads) is an array of its signatures. A function of a namespace has no `passThis`, `passCallee`, `export` or `feature`.
 
 ### What a function may do: `capability`

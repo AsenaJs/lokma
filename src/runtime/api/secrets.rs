@@ -116,11 +116,11 @@ impl bun_jsc::JobContext for SecretsJob {
                 let message = bstr::BStr::new(&failure.message);
                 let code = ErrorCode::SECRETS_PLATFORM_ERROR;
                 let error = if failure.code != 0 {
-                    global.err(code, format_args!("{message} (code: {})", failure.code))
+                    code.fmt(global, format_args!("{message} (code: {})", failure.code))
                 } else {
-                    global.err(code, format_args!("{message}"))
+                    code.fmt(global, format_args!("{message}"))
                 };
-                promise.reject(global, Ok(error.to_js()))
+                promise.reject(global, Ok(error))
             }
         }
     }

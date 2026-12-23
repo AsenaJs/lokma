@@ -1,3 +1,4 @@
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +31,7 @@ typedef struct Item {
 } Item;
 
 static Item *items;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local int outstanding;
 
 int standin_outstanding(void)
@@ -97,6 +99,7 @@ int secret_password_store_sync(const Schema *schema, const char *collection, con
         fail(error, 2, "not the label of Bun.secrets");
         return 0;
     }
+    pthread_mutex_lock(&lock);
     Item **item = find(service, account);
     if (!*item) {
         *item = calloc(1, sizeof(**item));
@@ -105,6 +108,7 @@ int secret_password_store_sync(const Schema *schema, const char *collection, con
     }
     free((*item)->password);
     (*item)->password = strdup(password);
+    pthread_mutex_unlock(&lock);
     return 1;
 }
 
@@ -117,11 +121,13 @@ char *secret_password_lookup_sync(const Schema *schema, void *cancellable, GErro
     va_end(list);
     if (!usable || cancellable)
         return NULL;
+    pthread_mutex_lock(&lock);
     Item *item = *find(service, account);
-    if (!item)
-        return NULL;
-    outstanding++;
-    return strdup(item->password);
+    char *password = item ? strdup(item->password) : NULL;
+    pthread_mutex_unlock(&lock);
+    if (password)
+        outstanding++;
+    return password;
 }
 
 int secret_password_clear_sync(const Schema *schema, void *cancellable, GError **error, ...)
@@ -133,11 +139,14 @@ int secret_password_clear_sync(const Schema *schema, void *cancellable, GError *
     va_end(list);
     if (!usable || cancellable)
         return 0;
+    pthread_mutex_lock(&lock);
     Item **place = find(service, account);
     Item *item = *place;
+    if (item)
+        *place = item->next;
+    pthread_mutex_unlock(&lock);
     if (!item)
         return 0;
-    *place = item->next;
     free(item->service);
     free(item->account);
     free(item->password);
