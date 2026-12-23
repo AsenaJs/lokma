@@ -907,6 +907,9 @@ static void an_object_gets_the_text_of_javascriptcore(void)
     give_function("addInfo", adds_error_info);
     IS("(function caller() { const o = {}; [1].map(() => addInfo(o)); return names(o) + ' ' + o.line + ' ' + o.sourceURL + ' ' + o.stack.replace(/:\\d+/g, '').replaceAll('\\n', '|') + flags(o, 'stack') })()",
         "line,column,sourceURL,stack 1 test.js addInfo@[native code]|@test.js|map@[native code]|caller@test.js|@test.jsw-c");
+    js("(async function outer() { await (async function inner() { await 1; const o = {}; addInfo(o); globalThis.made = o.stack })() })()");
+    jobs();
+    IS("made.replace(/:\\d+/g, '').split('\\n').filter(line => line.startsWith('async ')).join('|')", "async outer@test.js");
     js("addInfo = undefined");
 }
 
