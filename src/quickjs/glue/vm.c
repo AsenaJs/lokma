@@ -855,6 +855,7 @@ static VmRuntime *vm_runtime(JSRuntime *rt)
     if (vm->ready)
         return vm;
     vm->ready = true;
+    rt->keeps_shapes = true;
     vm->kept_targets = JS_UNDEFINED;
     lk_register_internal_class(lk_runtime_of(rt), &vm->holder_class, &(JSClassDef){
         .class_name = "Object",
