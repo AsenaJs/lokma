@@ -625,6 +625,8 @@ static LkValue module_mock_require_key(JSContext *ctx, LkValue key, LkValue from
 }
 
 /// What the original of a mocked module exports, if it is known without loading anything. Otherwise `LK_UNDEFINED`.
+static bool module_mock_is_of_package(JSContext *ctx, JSValueConst specifier);
+
 static LkValue module_mock_known_original(JSContext *ctx, LkInstance *instance, bool *is_commonjs)
 {
     JSValueConst specifier = instance->slots[MODULE_MOCK_SPECIFIER];
@@ -639,6 +641,18 @@ static LkValue module_mock_known_original(JSContext *ctx, LkInstance *instance, 
         return saved;
     *is_commonjs = false;
     const ModuleMock *mock = module_mock_of(instance);
+    if (mock->has_left && module_mock_is_of_package(ctx, specifier)) {
+        JSValueConst required = instance->slots[MODULE_MOCK_LEFT];
+        if (JS_IsObject(required)) {
+            LkValue exports = lk_own(ctx, JS_GetPropertyStr(ctx, required, "exports"));
+            if (exports == LK_EMPTY)
+                return LK_EMPTY;
+            *is_commonjs = !module_mock_is_namespace(exports);
+            return exports;
+        }
+        if (mock->left)
+            return lk_own(ctx, JS_GetModuleNamespace(ctx, mock->left));
+    }
     if (!mock->patched || !JS_IsObject(instance->slots[MODULE_MOCK_ORIGINALS]))
         return LK_UNDEFINED;
     if (!JS_IsUndefined(instance->slots[MODULE_MOCK_ACTUAL]))
