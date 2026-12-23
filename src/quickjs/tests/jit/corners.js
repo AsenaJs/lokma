@@ -1,4 +1,5 @@
-/** Places where machine code could think too simply. Prints what is wrong, or that nothing is. Run it with LOKMA_JIT=1 and without. */
+/** Places where machine code could think too simply. Prints what is wrong, or that nothing is. jit.c runs it in the engine alone, without what needs a whole Lokma. */
+const hasHost = typeof Bun !== "undefined";
 const wrong = [];
 const check = (name, value, expected) => { if (!Object.is(value, expected)) wrong.push(`${name}: ${String(value)} instead of ${String(expected)}`); };
 const twice = work => { work(); return work(); };
@@ -112,7 +113,7 @@ const readShared = new Function("return shared"), typeShared = new Function("ret
 for (let i = 0; i < 60; i++) readShared(), typeShared();
 Object.defineProperty(globalThis, "shared", { get: () => 2, configurable: true }); check("a global that becomes a getter", readShared(), 2);
 delete globalThis.shared; check("a global that goes", outcome(readShared), "ReferenceError"); check("and its type", typeShared(), "undefined");
-(await import("node:vm")).runInThisContext("let shared = 3"); check("a global that a script declares", readShared(), 3);
+if (hasHost) { (await import("node:vm")).runInThisContext("let shared = 3"); check("a global that a script declares", readShared(), 3); }
 function calls(o) { return o.run(1); }
 warm(calls, () => ({ run: v => v }));
 check("a method that is none", outcome(() => calls({ run: 1 })), "TypeError");
@@ -132,15 +133,15 @@ check("a template with its own function", twice(() => ((parts, ...v) => parts.ra
 check("for in, with something that goes", twice(() => { const o = { a: 1, b: 2, c: 3 }, seen = []; for (const k in o) { seen.push(k); delete o.b; } return seen.join(); }), "a,c");
 check("a switch of texts", twice(() => ["b", "x", "a"].map(v => { switch (v) { case "a": return 1; case "b": return 2; } return 0; }).join()), "2,0,1");
 check("comma, void and chains", twice(() => { const o = null; return [o?.a.b.c, void 0, (1, 2), o ?? 3].join(); }), ",,2,3");
-process.env.CORNER = "from the environment";
+if (hasHost) { process.env.CORNER = "from the environment"; }
 const reader = () => new Function("o", "return o.CORNER"), writer = () => new Function("o", "'use strict'; o.CORNER = 1; return o.CORNER");
-const readEnv = reader(); warm(readEnv, () => ({})); check("process.env after an empty object", readEnv(process.env), "from the environment");
+if (hasHost) { const readEnv = reader(); warm(readEnv, () => ({})); check("process.env after an empty object", readEnv(process.env), "from the environment"); }
 const readProxy = reader(); warm(readProxy, () => Object.create(null)); check("a proxy after an empty object", readProxy(new Proxy({ CORNER: 1 }, {})), 1);
-const readSpace = reader(); warm(readSpace, () => Object.create(null)); check("a module after an empty object", readSpace(await import("data:text/javascript,export const CORNER = 1")), 1);
+if (hasHost) { const readSpace = reader(); warm(readSpace, () => Object.create(null)); check("a module after an empty object", readSpace(await import("data:text/javascript,export const CORNER = 1")), 1); }
 const writeProxy = writer(); warm(writeProxy, () => Object.create(null)); check("writing through a proxy", (() => { let seen; writeProxy(new Proxy({}, { set(t, k, v) { seen = k; t[k] = v; return true; } })); return seen; })(), "CORNER");
-const writeEnv = writer(); warm(writeEnv, () => ({})); check("writing into process.env", (writeEnv(process.env), process.env.CORNER), "1");
+if (hasHost) { const writeEnv = writer(); warm(writeEnv, () => ({})); check("writing into process.env", (writeEnv(process.env), process.env.CORNER), "1"); }
 const writeParent = writer(); warm(writeParent, () => ({})); check("a property on what became a prototype", (() => { const p = {}, c = Object.create(p), read = reader(); warm(read, () => c); writeParent(p); return read(c); })(), 1);
-const hasIn = new Function("o", "return 'CORNER' in o"); warm(hasIn, () => ({})); check("in process.env after an empty object", hasIn(process.env), true);
+if (hasHost) { const hasIn = new Function("o", "return 'CORNER' in o"); warm(hasIn, () => ({})); check("in process.env after an empty object", hasIn(process.env), true); }
 const readLate = reader(), lateParent = {}, lateChild = {}; warm(readLate, () => lateChild); Object.setPrototypeOf(lateChild, lateParent); warm(readLate, () => lateChild); lateParent.CORNER = 1; check("a prototype given later gets a property", readLate(lateChild), 1);
 const readWrapped = reader(); warm(readWrapped, () => Object.create(String.prototype)); check("a wrapped text after a plain object", (() => { const t = new String("abc"); return new Function("o", "return o[1]")(t) + String(readWrapped(t)); })(), "bundefined");
 const readLength = new Function("o", "return o.length"); warm(readLength, () => Object.create(String.prototype)); check("the length of a wrapped text", readLength(new String("abc")), 3);

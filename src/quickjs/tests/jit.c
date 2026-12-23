@@ -14,6 +14,11 @@ static const char programs[] = {
     , 0
 };
 
+static const char corners[] = {
+#embed "jit/corners.js"
+    , 0
+};
+
 /// A build that is not optimized gets fewer, so that `run.sh --quick` stays quick.
 #ifdef __OPTIMIZE__
 enum { PROGRAMS = 150 };
@@ -29,28 +34,34 @@ static void translate_after(uint32_t calls)
     t2_calls_before = calls == NEVER ? 1 : calls;
 }
 
-/// What random.js prints, in a realm of its own, or NULL.
-static char *seen_by(uint32_t calls, uint32_t first, int count)
+static void show_error(JSContext *realm)
 {
-    char arguments[200];
+    JSValue error = JS_GetException(realm);
+    const char *text = JS_ToCString(realm, error);
+    printf("     threw %s\n", text ? text : "?");
+    JS_FreeCString(realm, text);
+    JS_FreeValue(realm, error);
+}
+
+/// What a script prints, in a realm of its own, or NULL. `first` and `count` are its arguments.
+static char *seen_by(uint32_t calls, const char *script, const char *name, int kind, uint32_t first, int count)
+{
+    char before[256];
+    static const char after[] = "lines.join('\\n')";
     char *seen = NULL;
     translate_after(calls);
     JSContext *realm = JS_NewContext(rt);
-    snprintf(arguments, sizeof(arguments),
+    snprintf(before, sizeof(before),
              "globalThis.lines = []; globalThis.process = { argv: ['', '', '%u', '%d'], env: {} };"
              "globalThis.console = { log: (...words) => { lines.push(words.join(' ')); } };",
              first, count);
-    JSValue made = JS_Eval(realm, arguments, strlen(arguments), "before.js", JS_EVAL_TYPE_GLOBAL);
-    JS_FreeValue(realm, made);
-    JSValue ran = JS_Eval(realm, programs, sizeof(programs) - 1, "random.js", JS_EVAL_TYPE_GLOBAL);
+    JS_FreeValue(realm, JS_Eval(realm, before, strlen(before), "before.js", JS_EVAL_TYPE_GLOBAL));
+    JSValue ran = JS_Eval(realm, script, strlen(script), name, kind);
+    jobs();
     if (JS_IsException(ran)) {
-        JSValue error = JS_GetException(realm);
-        const char *text = JS_ToCString(realm, error);
-        printf("     random.js threw %s\n", text ? text : "?");
-        JS_FreeCString(realm, text);
-        JS_FreeValue(realm, error);
+        show_error(realm);
     } else {
-        JSValue lines = JS_Eval(realm, "lines.join('\\n')", strlen("lines.join('\\n')"), "after.js", JS_EVAL_TYPE_GLOBAL);
+        JSValue lines = JS_Eval(realm, after, strlen(after), "after.js", JS_EVAL_TYPE_GLOBAL);
         const char *text = JS_ToCString(realm, lines);
         seen = text ? strdup(text) : NULL;
         JS_FreeCString(realm, text);
@@ -79,10 +90,10 @@ static void say_difference(const char *a, const char *b)
 static void same_programs(uint32_t first)
 {
     static const uint32_t settings[] = { 1, 2, 7 };
-    char *expected = seen_by(NEVER, first, PROGRAMS);
+    char *expected = seen_by(NEVER, programs, "random.js", JS_EVAL_TYPE_GLOBAL, first, PROGRAMS);
     CHECK(expected != NULL);
     for (size_t i = 0; expected && i < countof(settings); i++) {
-        char *seen = seen_by(settings[i], first, PROGRAMS);
+        char *seen = seen_by(settings[i], programs, "random.js", JS_EVAL_TYPE_GLOBAL, first, PROGRAMS);
         bool is_same = seen && !strcmp(seen, expected);
         CHECK(is_same);
         if (seen && !is_same)
@@ -90,6 +101,20 @@ static void same_programs(uint32_t first)
         free(seen);
     }
     free(expected);
+    translate_after(1);
+}
+
+static void nothing_is_wrong_in_the_corners(void)
+{
+    static const uint32_t settings[] = { NEVER, 1, 2, 7 };
+    for (size_t i = 0; i < countof(settings); i++) {
+        char *seen = seen_by(settings[i], corners, "corners.js", JS_EVAL_TYPE_MODULE, 0, 0);
+        bool is_right = seen && !strcmp(seen, "nothing wrong in the corners");
+        CHECK(is_right);
+        if (seen && !is_right)
+            printf("     translated after %u calls:\n%s\n", settings[i], seen);
+        free(seen);
+    }
     translate_after(1);
 }
 
@@ -169,5 +194,6 @@ RUN_TESTS(
     { "functions and loops are translated", functions_and_loops_are_translated },
     { "code goes with the last function", code_goes_with_the_last_function },
     { "without new code", without_new_code },
+    { "nothing is wrong in the corners", nothing_is_wrong_in_the_corners },
     { "the programs of every run", the_programs_of_every_run },
     { "programs that no run had before", programs_that_no_run_had_before })
