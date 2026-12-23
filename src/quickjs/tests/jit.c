@@ -45,6 +45,11 @@ static const char lent[] = {
     , 0
 };
 
+static const char empty[] = {
+#embed "jit/empty.js"
+    , 0
+};
+
 /// A build that is not optimized gets fewer, so that `run.sh --quick` stays quick.
 #ifdef __OPTIMIZE__
 enum { PROGRAMS = 150, STEPS = 6000 };
@@ -208,6 +213,11 @@ static void a_live_binding_is_read_each_time(void)
     }
     CHECK(holds("reads > 0"));
     translate_after(1);
+}
+
+static void variables_hold_what_they_get(void)
+{
+    says_with_each_setting(empty, "empty.js", "every variable holds its value");
 }
 
 /// The table says where a property lies. Here it is made to say something else, and only who asks it sees that. The bit for "absent"
@@ -549,6 +559,13 @@ static const struct { const char *source, *operations; } becomes[] = {
     { "captured => f => f(captured)", "ref dup call return" },
     { "captured => k => captured + k", "ref add_ss return" },
     { "captured => o => captured === o.x", "ref get seq_ss return" },
+    /// The first result of a variable goes straight there, the second one frees what is there.
+    { "o => { const n = o.x; return n; }", "get return_dup" },
+    { "o => { let n = o.x; n = o.y; return n; }", "get get put return_dup" },
+    { "o => { o = o.x; return o; }", "get put return_dup" },
+    { "o => { let n = o; return n; }", "dup return_dup" },
+    { "o => { let n = o(); return n; }", "dup call move return_dup" },
+    { "o => { let n, m = () => n; n = o.x; return m; }", "put_imm put_imm helper helper move get put return_dup" },
 };
 
 static void functions_become_these_operations(void)
@@ -591,6 +608,7 @@ RUN_TESTS(
     { "no condition goes wrong", no_condition_goes_wrong },
     { "what is lent stays", what_is_lent_stays },
     { "a live binding is read each time", a_live_binding_is_read_each_time },
+    { "variables hold what they get", variables_hold_what_they_get },
     { "the machine code asks the table", the_machine_code_asks_the_table },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
     { "a class earns its room", a_class_earns_its_room },

@@ -48,6 +48,15 @@ typedef struct T2Value {
 enum { T2_IS_START = 1, T2_ONE_JUMP = 2, T2_MANY_JUMPS = 254 };
 #define T2_NO_PLACE UINT32_MAX
 
+/// What holds at an instruction on every way that leads there, a bit for each of the first 64 arguments and variables. Both are facts about the
+/// bytecode, so they hold too where the interpreter has run the part before.
+typedef struct T2Facts {
+    /// The variable has been born: nobody has to ask any more.
+    uint64_t known;
+    /// Nothing has written the variable since the function began, so it holds nothing that has a count.
+    uint64_t empty;
+} T2Facts;
+
 typedef struct T2Builder {
     JSContext *ctx;
     JSFunctionBytecode *b;
@@ -62,9 +71,11 @@ typedef struct T2Builder {
     /// Where the jump that t2_jump_after() has found last leads in the bytecode.
     int was_target;
     uint32_t *places;
-    uint64_t *known;
+    T2Facts *facts;
     uint8_t *checked;
-    uint64_t now_known;
+    T2Facts now;
+    /// Where the words of the block begin that is being made.
+    uint32_t block_word;
     uint64_t *words;
     uint32_t word_count, word_size;
     uint32_t (*jumps)[2];
@@ -240,28 +251,48 @@ static int t2_variable_of(T2Builder *t, const uint8_t *pc)
     }
 }
 
-static uint64_t t2_flow(T2Builder *t, const uint8_t *pc, uint64_t known)
+static T2Facts t2_flow(T2Builder *t, const uint8_t *pc, T2Facts facts)
 {
-    int slot;
+    int slot = t2_variable_of(t, pc);
+    if (slot < 0 || slot >= 64)
+        return facts;
+    uint64_t bit = 1ull << slot;
     switch (*pc) {
-    case OP_set_loc_uninitialized: slot = t2_variable_of(t, pc); return slot < 64 ? known & ~(1ull << slot) : known;
+    case OP_get_loc: case OP_get_loc8: case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3:
+    case OP_get_arg: case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3:
+        break;
+    case OP_set_loc_uninitialized: facts.known &= ~bit; break;
+    case OP_get_loc_check: facts.known |= bit; break;
     case OP_put_loc: case OP_set_loc: case OP_put_loc8: case OP_set_loc8: case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3:
-    case OP_set_loc0: case OP_set_loc1: case OP_set_loc2: case OP_set_loc3: case OP_get_loc_check: case OP_put_loc_check: case OP_put_loc_check_init:
-        slot = t2_variable_of(t, pc);
-        return slot < 64 ? known | 1ull << slot : known;
-    default: return known;
+    case OP_set_loc0: case OP_set_loc1: case OP_set_loc2: case OP_set_loc3: case OP_put_loc_check: case OP_put_loc_check_init:
+        facts.known |= bit;
+        facts.empty &= ~bit;
+        break;
+    default: facts.empty &= ~bit; break;
     }
+    return facts;
 }
 
-static void t2_find_known(T2Builder *t)
+static T2Facts t2_both(T2Facts a, T2Facts b) { return (T2Facts){ a.known & b.known, a.empty & b.empty }; }
+
+/// Adds what holds on one more way to `at`. Tells whether that has changed anything.
+static bool t2_meet(T2Builder *t, int at, T2Facts facts)
 {
+    T2Facts old = t->facts[at], met = t2_both(old, facts);
+    t->facts[at] = met;
+    return met.known != old.known || met.empty != old.empty;
+}
+
+static void t2_find_facts(T2Builder *t)
+{
+    static const T2Facts nothing;
+    const T2Facts first = { ~0ull, t->b->arg_count < 64 ? ~0ull << t->b->arg_count : 0 };
     bool changed = true;
     const uint8_t *code = t->code;
 
-    for (int i = 0; i < t->length; i++)
-        t->known[i] = ~0ull;
+    memset(t->facts, 0xff, sizeof(T2Facts) * t->length);
     for (int round = 0; changed; round++) {
-        uint64_t known = ~0ull;
+        T2Facts facts = first;
         bool falls = true;
         changed = false;
         for (int at = 0; at < t->length; at += t2_size_of(code + at)) {
@@ -270,49 +301,41 @@ static void t2_find_known(T2Builder *t)
                 continue;
             }
             if (t->starts[at]) {
-                uint64_t merged = falls ? t->known[at] & known : t->known[at];
-                if (merged != t->known[at]) {
-                    t->known[at] = merged;
-                    changed = true;
-                }
-                known = merged;
+                if (falls)
+                    changed |= t2_meet(t, at, facts);
+                facts = t->facts[at];
             } else if (!falls) {
-                known = 0;
+                facts = nothing;
             }
             falls = true;
             int target = t2_target_of(code, at);
-            known = t2_flow(t, code + at, known);
-            if (target >= 0) {
-                uint64_t there = t->known[target] & (code[at] == OP_catch ? 0 : known);
-                if (there != t->known[target]) {
-                    t->known[target] = there;
-                    changed = true;
-                }
-            }
+            facts = t2_flow(t, code + at, facts);
+            if (target >= 0)
+                changed |= t2_meet(t, target, code[at] == OP_catch ? nothing : facts);
             if (t2_ends_block(code[at]))
                 falls = false;
             if (code[at] == OP_gosub)
-                known = 0;
+                facts = nothing;
         }
         if (round > 20) {
-            memset(t->known, 0, sizeof(uint64_t) * t->length);
+            memset(t->facts, 0, sizeof(T2Facts) * t->length);
             break;
         }
     }
-    uint64_t known = ~0ull;
+    T2Facts facts = first;
     for (int at = 0; at < t->length; at += t2_size_of(code + at)) {
         if (t->level[at] == 0xffff)
             continue;
         if (t->starts[at])
-            known = t->known[at];
+            facts = t->facts[at];
         if (code[at] == OP_get_loc_check || code[at] == OP_put_loc_check || code[at] == OP_put_loc_check_init) {
             int slot = t2_variable_of(t, code + at);
-            if (slot >= 64 || !(known >> slot & 1) || code[at] == OP_put_loc_check_init)
+            if (slot >= 64 || !(facts.known >> slot & 1) || code[at] == OP_put_loc_check_init)
                 t->checked[slot] = 1;
         }
-        known = t2_flow(t, code + at, known);
+        facts = t2_flow(t, code + at, facts);
         if (code[at] == OP_gosub)
-            known = 0;
+            facts = nothing;
     }
 }
 
@@ -536,6 +559,53 @@ static int t2_jump_after(T2Builder *t, int next, int at, int *target, bool *when
     return next;
 }
 
+/// Whether a variable surely holds nothing that has a count. Others can write a captured one at any time.
+static bool t2_is_empty(T2Builder *t, int slot) { return slot < 64 && !t2_is_captured(t, slot) && t->now.empty >> slot & 1; }
+
+/// Whether an operation reads all that it needs before it stores its one result at `d`, and stores nothing there if it throws.
+static bool t2_gives_value(uint64_t op)
+{
+    switch (op) {
+    case T2O_dup: case T2O_int: case T2O_imm: case T2O_constant: case T2O_string: case T2O_ref: case T2O_ref_check: case T2O_this: case T2O_get: case T2O_get_free:
+    case T2O_get_var: case T2O_get_number: case T2O_length: case T2O_element: case T2O_in: case T2O_instanceof: case T2O_literal: case T2O_new_object: case T2O_not_bool:
+    case T2O_is_true: case T2O_isnt_true: case T2O_is_nullish: case T2O_isnt_nullish: case T2O_is_tag: case T2O_isnt_tag: case T2O_is_text: case T2O_isnt_text:
+    case T2O_is_type: case T2O_isnt_type: case T2O_seq_ss: case T2O_eq_ss: case T2O_lt_ss: case T2O_lte_ss: case T2O_gt_ss: case T2O_gte_ss:
+    case T2O_add_ss: case T2O_add_si: case T2O_sub_ss: case T2O_sub_si: case T2O_mul_ss: case T2O_mul_si: case T2O_div_ss: case T2O_div_si:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// A debug build looks into the variable: as the operation in front has stored nothing yet, the question has to stand before it.
+static void t2_ask_if_empty(T2Builder *t, int32_t to, bool before_last)
+{
+#ifndef NDEBUG
+    uint32_t at = t2_emit(t, OP_WORD(helper), to, T2H_is_empty, 0, 0, t->code);
+    if (t->failed || !before_last)
+        return;
+    for (int i = 0; i < T2_WORDS; i++) {
+        uint64_t word = t->words[at + i];
+        t->words[at + i] = t->words[at + i - T2_WORDS];
+        t->words[at + i - T2_WORDS] = word;
+    }
+#endif
+}
+
+/// Moves the value on top of the stack into an empty variable. If the last operation has just made it, that one stores it there itself.
+static void t2_move_top(T2Builder *t, int32_t to)
+{
+    int32_t from = STACK_AT(t->depth - 1);
+    uint64_t *last = t->words + t->word_count - T2_WORDS;
+    if (t->word_count > t->block_word && t2_gives_value(last[0]) && (int32_t)last[2] == from) {
+        last[2] = (last[2] & ~0xffffffffull) | (uint32_t)to;
+        t2_ask_if_empty(t, to, true);
+    } else {
+        t2_ask_if_empty(t, to, false);
+        t2_emit(t, OP_WORD(move), from, 0, to, 0, NULL);
+    }
+}
+
 static void t2_put(T2Builder *t, int slot)
 {
     T2Value *v = &t->stack[t->depth - 1];
@@ -548,7 +618,18 @@ static void t2_put(T2Builder *t, int slot)
     t->depth--;
     t2_place_names_of(t, slot);
     t->depth++;
-    if (kept.kind == T2_NAMED) {
+    if (t2_is_empty(t, slot)) {
+        if (kept.kind == T2_NAMED) {
+            t2_ask_if_empty(t, to, false);
+            t2_emit(t, OP_WORD(dup), VARIABLE_AT(kept.value), 0, to, 0, NULL);
+        } else if (kept.kind == T2_IMMEDIATE) {
+            t2_ask_if_empty(t, to, false);
+            t2_emit(t, OP_WORD(imm), kept.value, kept.tag, to, 0, NULL);
+        } else {
+            t2_place(t, t->depth - 1);
+            t2_move_top(t, to);
+        }
+    } else if (kept.kind == T2_NAMED) {
         t2_emit(t, OP_WORD(put_dup), VARIABLE_AT(kept.value), 0, to, 0, NULL);
     } else if (kept.kind == T2_IMMEDIATE) {
         t2_emit(t, OP_WORD(put_imm), kept.value, kept.tag, to, 0, NULL);
@@ -789,7 +870,7 @@ static int t2_only_put(T2Builder *t, int next)
     if (next >= t->length || t->starts[next])
         return -1;
     slot = t2_variable_of(t, t->code + next);
-    if (slot < 0 || !t2_is_put_of(t->code + next, slot, t) || (t->code[next] == OP_put_loc_check && (slot >= 64 || !(t->now_known >> slot & 1))))
+    if (slot < 0 || !t2_is_put_of(t->code + next, slot, t) || (t->code[next] == OP_put_loc_check && (slot >= 64 || !(t->now.known >> slot & 1))))
         return -1;
     after = next + t2_size_of(t->code + next);
     return after < t->length && !t->starts[after] && t->code[after] == OP_drop ? after + 1 : -1;
@@ -863,12 +944,12 @@ static int t2_instruction(T2Builder *t, int at)
         t2_name(t, b->arg_count + 1);
         break;
     case OP_get_loc_check:
-        if (slot >= 64 || !(t->now_known >> slot & 1))
+        if (slot >= 64 || !(t->now.known >> slot & 1))
             t2_emit(t, OP_WORD(check), VARIABLE_AT(slot), slot - b->arg_count, 0, t2_exit_at(t, t->depth), pc + 3);
         t2_name(t, slot);
         break;
     case OP_put_loc_check:
-        if (slot >= 64 || !(t->now_known >> slot & 1)) {
+        if (slot >= 64 || !(t->now.known >> slot & 1)) {
             t2_place(t, t->depth - 1);
             t2_emit(t, OP_WORD(check), VARIABLE_AT(slot), slot - b->arg_count, 0, t2_exit_at(t, t->depth), pc + 3);
         }
@@ -1043,7 +1124,7 @@ static int t2_instruction(T2Builder *t, int at)
         T2Value v = t->stack[t->depth - 1];
         if (v.kind == T2_NAMED && !t->starts[next] && t2_is_put_of(t->code + next, v.value, t)) {
             int after = next + t2_size_of(t->code + next);
-            if (after < t->length && !t->starts[after] && t->code[after] == OP_drop && (t->code[next] != OP_put_loc_check || (v.value < 64 && t->now_known >> v.value & 1))) {
+            if (after < t->length && !t->starts[after] && t->code[after] == OP_drop && (t->code[next] != OP_put_loc_check || (v.value < 64 && t->now.known >> v.value & 1))) {
                 t->depth--;
                 t2_place_names_of(t, v.value);
                 t2_emit(t, OP_WORD(increment), VARIABLE_AT(v.value), op == OP_post_inc ? 1 : -1, 0, t2_exit_at(t, t->depth), pc + 1);
@@ -1245,7 +1326,7 @@ static int t2_instruction(T2Builder *t, int at)
         t2_stack_change(pc, &pops, &pushes);
         t->depth += pushes - pops;
         if (next < t->length && t->level[next] != 0xffff)
-            t->starts[next] |= T2_IS_START, t->known[next] = t->now_known, t->depth = t->level[next];
+            t->starts[next] |= T2_IS_START, t->facts[next] = t2_flow(t, pc, t->now), t->depth = t->level[next];
         for (int i = 0; i < t->depth; i++)
             t->stack[i] = (T2Value){ .kind = T2_IN_PLACE };
         break;
@@ -1298,15 +1379,14 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
     t->catch_at = js_malloc_rt(rt, sizeof(int32_t) * n);
     t->starts = js_calloc_rt(rt, 1, n + 8);
     t->places = js_malloc_rt(rt, sizeof(uint32_t) * n);
-    t->known = js_malloc_rt(rt, sizeof(uint64_t) * n);
+    t->facts = js_malloc_rt(rt, sizeof(T2Facts) * n);
     t->checked = js_calloc_rt(rt, 1, t->first_stack + 1);
     t->stack = js_malloc_rt(rt, sizeof(T2Value) * (b->stack_size + 8));
-    if (!t->level || !t->catch_at || !t->starts || !t->places || !t->known || !t->checked || !t->stack || !t2_measure(t))
+    if (!t->level || !t->catch_at || !t->starts || !t->places || !t->facts || !t->checked || !t->stack || !t2_measure(t))
         goto done;
     t->starts[0] |= T2_IS_START;
     memset(t->places, 0xff, sizeof(uint32_t) * n);
-    t2_find_known(t);
-    t->now_known = ~0ull;
+    t2_find_facts(t);
     bool falls = false;
     for (at = 0; at < n && !t->failed;) {
         if (t->level[at] == 0xffff) {
@@ -1320,20 +1400,21 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
             t->depth = t->level[at];
             for (int i = 0; i < t->depth; i++)
                 t->stack[i] = (T2Value){ .kind = T2_IN_PLACE };
-            t->now_known = t->starts[at] ? t->known[at] : 0;
+            t->now = t->starts[at] ? t->facts[at] : (T2Facts){ 0 };
+            t->block_word = t->word_count;
             t->starts[at] |= T2_IS_START;
             entries++;
         }
         t->places[at] = t->word_count;
         int next = t2_instruction(t, at), last = at;
         for (int i = at; i < next; i += t2_size_of(t->code + i)) {
-            t->now_known = t2_flow(t, t->code + i, t->now_known);
+            t->now = t2_flow(t, t->code + i, t->now);
             last = i;
             if (i != at)
                 t->starts[i] = 0;
         }
         if (t->code[last] == OP_gosub)
-            t->now_known = 0;
+            t->now = (T2Facts){ 0 };
         falls = !t2_ends_block(t->code[last]);
         at = next;
     }
@@ -1408,7 +1489,7 @@ done:
     js_free_rt(rt, t->catch_at);
     js_free_rt(rt, t->starts);
     js_free_rt(rt, t->places);
-    js_free_rt(rt, t->known);
+    js_free_rt(rt, t->facts);
     js_free_rt(rt, t->checked);
     js_free_rt(rt, t->stack);
     js_free_rt(rt, t->words);

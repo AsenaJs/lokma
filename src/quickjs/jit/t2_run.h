@@ -2086,6 +2086,15 @@ general:;
 }
 
 #ifndef NDEBUG
+/// Before a debug build stores a value over an empty variable without freeing what is there, it comes here.
+HELPER(is_empty)
+{
+    if (JS_VALUE_HAS_REF_COUNT(*sp)) {
+        fprintf(stderr, "JIT: a variable that should be empty holds something\n");
+        abort();
+    }
+    return 0;
+}
 /// Every use of a lent value comes here first in a debug build: the variable must still hold it.
 HELPER(is_still_lent)
 {
@@ -2105,7 +2114,7 @@ enum {
     T2H_define_private_field, T2H_check_brand, T2H_add_brand, T2H_delete, T2H_instanceof, T2H_private_in, T2H_typeof, T2H_unary, T2H_post, T2H_put_var,
     T2H_shuffle, T2H_close_loc, T2H_check_ctor, T2H_init_ctor, T2H_keep_thrown, T2H_ref_init, T2H_loc_init, T2H_atom_value, T2H_check_ctor_return, T2H_push_spread,
 #ifndef NDEBUG
-    T2H_is_still_lent,
+    T2H_is_still_lent, T2H_is_empty,
 #endif
     T2H_COUNT
 };
@@ -2118,6 +2127,6 @@ static T2Helper *const t2_helpers[] = {
     t2h_define_private_field, t2h_check_brand, t2h_add_brand, t2h_delete, t2h_instanceof, t2h_private_in, t2h_typeof, t2h_unary, t2h_post, t2h_put_var,
     t2h_shuffle, t2h_close_loc, t2h_check_ctor, t2h_init_ctor, t2h_keep_thrown, t2h_ref_init, t2h_loc_init, t2h_atom_value, t2h_check_ctor_return, t2h_push_spread,
 #ifndef NDEBUG
-    t2h_is_still_lent,
+    t2h_is_still_lent, t2h_is_empty,
 #endif
 };
