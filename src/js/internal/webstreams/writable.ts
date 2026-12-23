@@ -57,27 +57,37 @@ interface AbortRequest {
 }
 
 /** The internal part of a WritableStream. */
-class Writable {
-  state: WritableState = "writable";
-  storedError: unknown = undefined;
-  writer: Writer | undefined = undefined;
-  controller: WritableController = undefined as any;
-  readonly writeRequests = new Queue<WriteRequest>();
-  inFlightWriteRequest: Promise<void> | undefined = undefined;
-  closeRequest: Promise<void> | undefined = undefined;
-  inFlightCloseRequest: Promise<void> | undefined = undefined;
-  pendingAbortRequest: AbortRequest | undefined = undefined;
-  hasBackpressure = false;
+/** It is the queue of its write requests. A member that the prototype has, it has of its own once that changes. */
+class Writable extends Queue<WriteRequest> {
+  declare state: WritableState;
+  declare storedError: unknown;
+  declare writer: Writer | undefined;
+  declare controller: WritableController;
+  declare inFlightWriteRequest: Promise<void> | undefined;
+  declare closeRequest: Promise<void> | undefined;
+  declare inFlightCloseRequest: Promise<void> | undefined;
+  declare pendingAbortRequest: AbortRequest | undefined;
+  declare hasBackpressure: boolean;
   /** What `closedPromiseOf` gave out. */
-  closedPromise: Promise<void> | undefined = undefined;
+  declare closedPromise: Promise<void> | undefined;
   /** Only the writable side of a stream with a native codec has it. */
   declare codec: Codec | undefined;
   static {
+    defineMember(this.prototype, "state", "writable");
+    defineMember(this.prototype, "storedError", undefined);
+    defineMember(this.prototype, "writer", undefined);
+    defineMember(this.prototype, "inFlightWriteRequest", undefined);
+    defineMember(this.prototype, "closeRequest", undefined);
+    defineMember(this.prototype, "inFlightCloseRequest", undefined);
+    defineMember(this.prototype, "pendingAbortRequest", undefined);
+    defineMember(this.prototype, "hasBackpressure", false);
+    defineMember(this.prototype, "closedPromise", undefined);
     defineMember(this.prototype, "codec", undefined);
   }
   #facade: object | undefined;
 
   constructor(facade?: object) {
+    super();
     this.#facade = facade;
     if (facade !== undefined) writableBrand.attach(facade, this);
   }
@@ -193,11 +203,11 @@ function startErroring(stream: Writable, reason: unknown): void {
 
 /** WritableStreamFinishErroring */
 function finishErroring(stream: Writable): void {
-  const { storedError, controller, writeRequests } = stream;
+  const { storedError, controller } = stream;
   stream.state = "errored";
   if (stream.closedPromise !== undefined) rejectAsHandled(stream.closedPromise, storedError);
   resetQueue(controller);
-  while (writeRequests.length > 0) $rejectPromise(writeRequests.shift().promise, storedError);
+  while (stream.length > 0) $rejectPromise(stream.shift().promise, storedError);
   const { pendingAbortRequest } = stream;
   if (pendingAbortRequest === undefined) {
     rejectCloseAndClosed(stream);
@@ -371,7 +381,7 @@ class Writer {
     }
     if (state === "erroring") return rejectedWith(stream.storedError);
     const request = new WriteRequest();
-    stream.writeRequests.push(request);
+    stream.push(request);
     controller.write(chunk, size);
     return request.promise;
   }
@@ -381,24 +391,29 @@ class Writer {
 const closeSentinel = {};
 
 /** The internal part of a WritableStreamDefaultController. */
-class WritableController implements QueueWithSizes {
+class WritableController extends Queue<any> implements QueueWithSizes {
   readonly stream: Writable;
   algorithms: SinkAlgorithms;
-  sizeAlgorithm: Strategy["size"];
+  declare sizeAlgorithm: Strategy["size"];
   readonly highWaterMark: number;
-  readonly queue = new Queue<any>();
-  queueTotalSize = 0;
-  isStarted = false;
+  declare queueTotalSize: number;
+  declare isStarted: boolean;
+  static {
+    defineMember(this.prototype, "sizeAlgorithm", undefined);
+    defineMember(this.prototype, "queueTotalSize", 0);
+    defineMember(this.prototype, "isStarted", false);
+  }
   /** Made when `signal` is read. */
   #abortController: AbortController | undefined = undefined;
   #abortRequest: { readonly reason: unknown } | undefined = undefined;
   #facade: object | undefined;
 
   constructor(stream: Writable, algorithms: SinkAlgorithms, highWaterMark: number, size: Strategy["size"]) {
+    super();
     this.stream = stream;
     this.algorithms = algorithms;
     this.highWaterMark = highWaterMark;
-    this.sizeAlgorithm = size;
+    if (size !== undefined) this.sizeAlgorithm = size;
     stream.controller = this;
     updateBackpressure(stream, this.hasBackpressure);
   }
@@ -500,7 +515,7 @@ function advanceQueue(controller: WritableController): void {
     finishErroring(stream);
     return;
   }
-  const { first } = controller.queue;
+  const { first } = controller;
   if (first === undefined) return;
   if (first.value === closeSentinel) processClose(controller);
   else processWrite(controller, first.value);
@@ -520,7 +535,7 @@ function processClose(controller: WritableController): void {
 /** WritableStreamDefaultControllerProcessWrite */
 function processWrite(controller: WritableController, chunk: unknown): void {
   const { stream } = controller;
-  stream.inFlightWriteRequest = stream.writeRequests.shift().promise;
+  stream.inFlightWriteRequest = stream.shift().promise;
   reactToAlgorithm(controller.algorithms.write(chunk, controller), didWrite, failedToWrite, controller);
 }
 

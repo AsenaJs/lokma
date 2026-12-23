@@ -138,15 +138,23 @@ export interface Linked {
   next: any;
 }
 
+/**
+ * An empty queue has no property of its own, so what extends it pays for the queue only once something is in it.
+ */
 class Queue<T extends Linked> {
-  first: T | undefined = undefined;
-  #last: T | undefined = undefined;
-  length = 0;
+  declare first: T | undefined;
+  declare last: T | undefined;
+  declare length: number;
+  static {
+    defineMember(this.prototype, "first", undefined);
+    defineMember(this.prototype, "last", undefined);
+    defineMember(this.prototype, "length", 0);
+  }
 
   push(entry: T): void {
     if (this.first === undefined) this.first = entry;
-    else this.#last!.next = entry;
-    this.#last = entry;
+    else this.last!.next = entry;
+    this.last = entry;
     this.length++;
   }
 
@@ -154,13 +162,13 @@ class Queue<T extends Linked> {
     const entry = this.first!;
     this.first = entry.next;
     entry.next = undefined;
-    if (--this.length === 0) this.#last = undefined;
+    if (--this.length === 0) this.last = undefined;
     return entry;
   }
 
   clear(): void {
     this.first = undefined;
-    this.#last = undefined;
+    this.last = undefined;
     this.length = 0;
   }
 
@@ -168,7 +176,7 @@ class Queue<T extends Linked> {
   takeAll(): Queue<T> {
     const taken = new Queue<T>();
     taken.first = this.first;
-    taken.#last = this.#last;
+    taken.last = this.last;
     taken.length = this.length;
     this.clear();
     return taken;
@@ -178,7 +186,7 @@ class Queue<T extends Linked> {
     const { first } = this;
     if (first === undefined) return;
     first.next = undefined;
-    this.#last = first;
+    this.last = first;
     this.length = 1;
   }
 }
@@ -192,8 +200,7 @@ class ValueWithSize implements Linked {
   ) {}
 }
 
-export interface QueueWithSizes {
-  readonly queue: Queue<ValueWithSize>;
+export interface QueueWithSizes extends Queue<ValueWithSize> {
   queueTotalSize: number;
 }
 
@@ -202,21 +209,21 @@ function enqueueValueWithSize(container: QueueWithSizes, value: unknown, size: n
   if (!(size >= 0) || size === Infinity) {
     $throwRangeError("The queuing strategy's chunk size must be a non-negative, finite number");
   }
-  container.queue.push(new ValueWithSize(value, size));
+  container.push(new ValueWithSize(value, size));
   container.queueTotalSize += size;
 }
 
 /** DequeueValue */
 function dequeueValue(container: QueueWithSizes): unknown {
-  const { value, size } = container.queue.shift();
+  const { value, size } = container.shift();
   container.queueTotalSize -= size;
   if (container.queueTotalSize < 0) container.queueTotalSize = 0;
   return value;
 }
 
 /** ResetQueue */
-function resetQueue(container: { readonly queue: Queue<any>; queueTotalSize: number }): void {
-  container.queue.clear();
+function resetQueue(container: Queue<any> & { queueTotalSize: number }): void {
+  container.clear();
   container.queueTotalSize = 0;
 }
 
