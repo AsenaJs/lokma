@@ -44,79 +44,157 @@ pub extern "C" fn Bun__StackCheck__getMaxStack() -> *mut core::ffi::c_void {
     core::ptr::without_provenance_mut(end())
 }
 
-/// What the main thread may grow to when the limit of the process says nothing.
-#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-const DEFAULT_MAIN_STACK: usize = 8 * 1024 * 1024;
+/// What the main thread gets on Linux when the process has no limit on its stack: the usual
+/// limit. A recursion has to end somewhere before the memory is gone.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const UNLIMITED_MAIN_STACK: usize = 8 * 1024 * 1024;
 
-/// The size the main thread can grow to, which is the limit of the process, not what is mapped.
-/// `limit` is valid for the write that the system makes.
+/// The soft limit `RLIMIT_STACK` of getrlimit(2): what the stack of the main thread may grow to,
+/// of which only a part is mapped. `None` when it is unlimited or cannot be read. `limit` is
+/// valid for the one write that the system makes.
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-fn main_stack_limit() -> usize {
+fn main_stack_limit() -> Option<usize> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
     };
     let read = unsafe { libc::getrlimit(libc::RLIMIT_STACK, &raw mut limit) };
     if read != 0 || limit.rlim_cur == libc::RLIM_INFINITY {
-        return DEFAULT_MAIN_STACK;
+        return None;
     }
-    usize::try_from(limit.rlim_cur).unwrap_or(DEFAULT_MAIN_STACK)
+    usize::try_from(limit.rlim_cur).ok()
+}
+
+/// The mapping that proc(5) calls `[stack]`, the stack of the initial thread, and the address at
+/// which the mapping below it ends.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+struct ProcessStack {
+    mapped: core::ops::Range<usize>,
+    below: usize,
+}
+
+/// Looks for `[stack]` in the text of `/proc/<pid>/maps`, whose lines are sorted by address and
+/// start with `from-to `, both in hexadecimal.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn process_stack(mut maps: impl std::io::BufRead) -> Option<ProcessStack> {
+    fn hex(digits: &mut impl Iterator<Item = u8>, stop: u8) -> Option<usize> {
+        let mut value = 0usize;
+        for byte in digits {
+            if byte == stop {
+                return Some(value);
+            }
+            let digit = char::from(byte).to_digit(16)?;
+            value = value.checked_mul(16)?.checked_add(digit as usize)?;
+        }
+        None
+    }
+
+    let mut line = Vec::new();
+    let mut below = 0;
+    loop {
+        line.clear();
+        if maps.read_until(b'\n', &mut line).ok()? == 0 {
+            return None;
+        }
+        let mut bytes = line.iter().copied();
+        let from = hex(&mut bytes, b'-')?;
+        let to = hex(&mut bytes, b' ')?;
+        if line.ends_with(b" [stack]\n") {
+            return Some(ProcessStack {
+                mapped: from..to,
+                below,
+            });
+        }
+        below = to;
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
 mod system {
-    /// The lowest address and the size of the current thread's stack. The attributes are filled
-    /// in before they are read, destroyed once after whatever initialized them, and `base` and
-    /// `size` are valid for a write.
-    fn attributes() -> Option<(usize, usize)> {
+    use core::mem::MaybeUninit;
+    use core::ops::Range;
+
+    /// The stack that the thread library describes for the calling thread, from the end of its
+    /// guard to its top. A thread that runs on memory of the program's own has no guard, and the
+    /// range is that memory. `attr` is filled before it is read and destroyed once.
+    fn described() -> Option<Range<usize>> {
+        let mut attr = MaybeUninit::<libc::pthread_attr_t>::uninit();
+
+        #[cfg(target_os = "freebsd")]
         unsafe {
-            let mut attributes: libc::pthread_attr_t = core::mem::zeroed();
-            #[cfg(target_os = "freebsd")]
-            if libc::pthread_attr_init(&raw mut attributes) != 0 {
+            if libc::pthread_attr_init(attr.as_mut_ptr()) != 0 {
                 return None;
             }
-            #[cfg(target_os = "freebsd")]
-            let got = libc::pthread_attr_get_np(libc::pthread_self(), &raw mut attributes) == 0;
-            #[cfg(not(target_os = "freebsd"))]
-            let got = libc::pthread_getattr_np(libc::pthread_self(), &raw mut attributes) == 0;
-            let mut base = core::ptr::null_mut();
-            let mut size = 0;
-            let read = got
-                && libc::pthread_attr_getstack(&raw const attributes, &raw mut base, &raw mut size)
-                    == 0;
-            if got || cfg!(target_os = "freebsd") {
-                libc::pthread_attr_destroy(&raw mut attributes);
+            if libc::pthread_attr_get_np(libc::pthread_self(), attr.as_mut_ptr()) != 0 {
+                libc::pthread_attr_destroy(attr.as_mut_ptr());
+                return None;
             }
-            read.then(|| (base.addr(), size))
         }
+        #[cfg(not(target_os = "freebsd"))]
+        if unsafe { libc::pthread_getattr_np(libc::pthread_self(), attr.as_mut_ptr()) } != 0 {
+            return None;
+        }
+
+        let mut lowest = core::ptr::null_mut();
+        let mut size = 0;
+        let mut guard = 0;
+        let (stack_read, guard_read) = unsafe {
+            let stack_read =
+                libc::pthread_attr_getstack(attr.as_ptr(), &raw mut lowest, &raw mut size);
+            let guard_read = libc::pthread_attr_getguardsize(attr.as_ptr(), &raw mut guard);
+            libc::pthread_attr_destroy(attr.as_mut_ptr());
+            (stack_read, guard_read)
+        };
+        if stack_read != 0 || lowest.is_null() || size == 0 {
+            return None;
+        }
+        if guard_read != 0 {
+            guard = 0;
+        }
+        let lowest = lowest.addr();
+        Some(lowest.saturating_add(guard)..lowest.saturating_add(size))
     }
 
     #[cfg(target_os = "freebsd")]
     pub(super) fn current_thread_end() -> Option<usize> {
-        attributes().map(|(base, _)| base)
+        Some(described()?.start)
     }
 
-    /// The main thread's stack grows: musl reports only what is mapped so far, so its end comes
-    /// from the limit of the process, less a guard page. `getpid`, `gettid` and `sysconf` have no
-    /// preconditions.
+    /// The kernel lets no stack grow to within this of the mapping below it.
+    #[cfg(not(target_os = "freebsd"))]
+    const GUARD_GAP: usize = 1024 * 1024;
+
+    /// The stack of the initial thread grows on demand, and what a thread library says about it
+    /// differs: musl reports the part that is mapped. So for that thread the answer is the top of
+    /// `[stack]` less the limit of the process, and not into the gap above the next mapping.
+    ///
+    /// The initial thread is the one whose described stack lies in `[stack]`: after fork(2) from
+    /// another thread the only thread has the process id and still its own stack. Without
+    /// `/proc` there is no telling, and no answer.
     #[cfg(not(target_os = "freebsd"))]
     pub(super) fn current_thread_end() -> Option<usize> {
-        let (base, size) = attributes()?;
-        let is_main = unsafe { libc::getpid() == libc::gettid() };
-        if !is_main {
-            return Some(base);
+        let described = described()?;
+        if unsafe { libc::gettid() != libc::getpid() } {
+            return Some(described.start);
         }
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        let page = usize::try_from(page).unwrap_or(4096);
-        Some((base + size).saturating_sub(super::main_stack_limit().saturating_sub(page)))
+        let maps = std::fs::File::open("/proc/self/maps").ok()?;
+        let stack = super::process_stack(std::io::BufReader::new(maps))?;
+        if described.end <= stack.mapped.start || described.end > stack.mapped.end {
+            return Some(described.start);
+        }
+        let limit = super::main_stack_limit().unwrap_or(super::UNLIMITED_MAIN_STACK);
+        let by_limit = stack.mapped.end.saturating_sub(limit);
+        Some(by_limit.max(stack.below.saturating_add(GUARD_GAP)))
     }
 }
 
 #[cfg(target_vendor = "apple")]
 mod system {
-    /// None of the calls has preconditions.
+    /// `pthread_get_stackaddr_np` is the top of the stack. The main thread grows to the limit of
+    /// the process; what the thread library says about its size is used only without a limit.
+    /// All three calls only read what is known about the calling thread.
     pub(super) fn current_thread_end() -> Option<usize> {
-        let (origin, mut size, is_main) = unsafe {
+        let (top, size, main) = unsafe {
             let thread = libc::pthread_self();
             (
                 libc::pthread_get_stackaddr_np(thread).addr(),
@@ -124,10 +202,11 @@ mod system {
                 libc::pthread_main_np() != 0,
             )
         };
-        if is_main {
-            size = super::main_stack_limit();
-        }
-        origin.checked_sub(size)
+        let size = match super::main_stack_limit() {
+            Some(limit) if main => limit,
+            _ => size,
+        };
+        (top != 0 && size != 0).then(|| top.saturating_sub(size))
     }
 }
 
@@ -135,14 +214,16 @@ mod system {
 mod system {
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+        safe fn GetCurrentThreadStackLimits(low: &mut usize, high: &mut usize);
     }
 
-    /// Both arguments are valid for the write that the system makes.
+    /// The lowest pages of the reservation take the guard page and the overflow exception.
+    const GUARD: usize = 16 * 1024;
+
     pub(super) fn current_thread_end() -> Option<usize> {
         let (mut low, mut high) = (0, 0);
-        unsafe { GetCurrentThreadStackLimits(&raw mut low, &raw mut high) };
-        Some(low)
+        GetCurrentThreadStackLimits(&mut low, &mut high);
+        (low != 0 && high > low).then(|| low.saturating_add(GUARD))
     }
 }
 
