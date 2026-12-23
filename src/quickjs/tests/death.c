@@ -1,0 +1,167 @@
+#include "harness.h"
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+typedef enum Last { DO_NOTHING, FREE_ANOTHER, MAKE_OBJECTS, COLLECT, COLLECT_YOUNG } Last;
+
+/// An object of the host whose finalizer does something, and notes what it saw.
+typedef struct Mortal {
+    Last last;
+    JSValue held;
+    int number;
+} Mortal;
+
+static JSClassID mortal_class;
+static int order[64], died;
+static bool saw_itself_listed, saw_another_phase;
+
+static bool is_listed(JSRuntime *of, const JSGCObjectHeader *object)
+{
+    struct list_head *el;
+    list_for_each(el, &of->gc_obj_list)
+        if (list_entry(el, JSGCObjectHeader, link) == object)
+            return true;
+    list_for_each(el, &of->gc_zero_ref_count_list)
+        if (list_entry(el, JSGCObjectHeader, link) == object)
+            return true;
+    return false;
+}
+
+static void mortal_finalizer(JSRuntime *of, JSValueConst value)
+{
+    Mortal *mortal = JS_GetOpaque(value, mortal_class);
+    saw_itself_listed |= is_listed(of, JS_VALUE_GET_PTR(value));
+    saw_another_phase |= of->gc_phase != JS_GC_PHASE_DECREF;
+    order[died++ % countof(order)] = mortal->number;
+    JS_FreeValueRT(of, mortal->held);
+    switch (mortal->last) {
+    case DO_NOTHING:
+    case FREE_ANOTHER:
+        break;
+    case MAKE_OBJECTS:
+        for (int i = 0; i < 1000; i++)
+            JS_FreeValueRT(of, JS_NewObject(ctx));
+        break;
+    case COLLECT:
+        JS_RunGC(of);
+        break;
+    case COLLECT_YOUNG:
+        js_collect_young(of);
+        break;
+    }
+    free(mortal);
+}
+
+static JSValue new_mortal(Last last, int number, JSValue held)
+{
+    if (!mortal_class) {
+        JS_NewClassID(rt, &mortal_class);
+        JS_NewClass(rt, mortal_class, &(JSClassDef){ .class_name = "Mortal", .finalizer = mortal_finalizer });
+    }
+    JSValue value = JS_NewObjectProtoClass(ctx, JS_NULL, mortal_class);
+    Mortal *mortal = malloc(sizeof(*mortal));
+    *mortal = (Mortal){ last, held, number };
+    JS_SetOpaque(value, mortal);
+    return value;
+}
+
+static void begin(void)
+{
+    died = 0;
+    saw_itself_listed = saw_another_phase = false;
+}
+
+static bool is_quiet(void)
+{
+    return rt->gc_phase == JS_GC_PHASE_NONE && list_empty(&rt->gc_zero_ref_count_list);
+}
+
+/// This is what fails if the object goes through the list of the dead, or stays in the list of all objects while it dies.
+static void the_first_one_stands_in_no_list(void)
+{
+    begin();
+    JS_FreeValue(ctx, new_mortal(DO_NOTHING, 1, JS_UNDEFINED));
+    CHECK(died == 1 && !saw_itself_listed && !saw_another_phase && is_quiet());
+}
+
+static void a_finalizer_that_collects(void)
+{
+    static const Last lasts[] = { MAKE_OBJECTS, COLLECT, COLLECT_YOUNG };
+    for (size_t i = 0; i < countof(lasts); i++) {
+        begin();
+        JSValue cycle = lk_dup(js("(() => { const a = {}, b = { a }; a.b = b; return a })()"));
+        JS_FreeValue(ctx, cycle);
+        JS_FreeValue(ctx, new_mortal(lasts[i], 1, JS_UNDEFINED));
+        CHECK(died == 1 && is_quiet());
+        CHECK(holds("[{ a: 1 }, [2]].length === 2"));
+    }
+}
+
+/// The first one, then what dies with it, the last one first, and none before the finalizer that let go of it is over.
+static void the_order_of_the_dead(void)
+{
+    begin();
+    JSValue list = JS_NewArray(ctx);
+    for (int i = 0; i < 3; i++)
+        JS_SetPropertyUint32(ctx, list, i, new_mortal(DO_NOTHING, i + 2, new_mortal(DO_NOTHING, i + 12, JS_UNDEFINED)));
+    JS_FreeValue(ctx, new_mortal(FREE_ANOTHER, 1, list));
+    static const int expected[] = { 1, 4, 14, 3, 13, 2, 12 };
+    CHECK(died == countof(expected) && memcmp(order, expected, sizeof(expected)) == 0 && is_quiet());
+}
+
+/// A build that collects at each birth walks over all that are there, so its chain is short.
+#ifdef FORCE_GC_AT_MALLOC
+enum { CHAIN = 1000 };
+#else
+enum { CHAIN = 300000 };
+#endif
+
+static void a_long_chain_needs_no_stack(void)
+{
+    begin();
+    size_t before = rt->malloc_state.malloc_count;
+    JSValue chain = JS_UNDEFINED;
+    for (int i = 0; i < CHAIN; i++) {
+        JSValue next = i % 3 == 0 ? JS_NewArray(ctx) : JS_NewObject(ctx);
+        if (i % 3 == 0)
+            JS_SetPropertyUint32(ctx, next, 0, chain);
+        else
+            JS_SetPropertyStr(ctx, next, "next", chain);
+        chain = next;
+    }
+    JS_FreeValue(ctx, chain);
+    CHECK(is_quiet());
+    CHECK(rt->malloc_state.malloc_count <= before + 16);
+}
+
+static JSValue answers_nothing(JSContext *of, JSValueConst self, int argc, JSValueConst *argv)
+{
+    return JS_UNDEFINED;
+}
+
+static void every_kind_of_property_dies(void)
+{
+    begin();
+    JSValue object = JS_NewObject(ctx);
+    JSAtom name = JS_NewAtom(ctx, "getter");
+    JS_SetPropertyStr(ctx, object, "value", new_mortal(DO_NOTHING, 1, JS_UNDEFINED));
+    JSValue getter = JS_NewCFunction(ctx, answers_nothing, "getter", 0);
+    JS_SetPropertyStr(ctx, getter, "mortal", new_mortal(DO_NOTHING, 2, JS_UNDEFINED));
+    JS_DefinePropertyGetSet(ctx, object, name, getter, JS_UNDEFINED, JS_PROP_CONFIGURABLE);
+    JS_FreeAtom(ctx, name);
+    JS_SetPropertyStr(ctx, object, "text", JS_NewString(ctx, "some text"));
+    JS_FreeValue(ctx, object);
+    CHECK(died == 2 && is_quiet());
+    CHECK(holds("var made = 0; for (let i = 0; i < 2000; i++) { const f = function () { return i }; f.x = [f.name, i, { i }]; made += f().valueOf() === f.x[1] } made === 2000"));
+    CHECK(holds("var gone = (function* () { const o = { a: [1, { b: 2 }] }; yield o; })(); gone.next(); gone = null; true"));
+}
+
+RUN_TESTS(
+    { "the first one stands in no list", the_first_one_stands_in_no_list },
+    { "a finalizer that collects", a_finalizer_that_collects },
+    { "the order of the dead", the_order_of_the_dead },
+    { "a long chain needs no stack", a_long_chain_needs_no_stack },
+    { "every kind of property dies", every_kind_of_property_dies })
