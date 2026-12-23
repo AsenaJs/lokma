@@ -1,5 +1,5 @@
 //! Node-compatible on-disk compile cache (`NODE_COMPILE_CACHE`): entries in a
-//! version-tagged subdir store the post-transpile source + JSC bytecode; the
+//! version-tagged subdir store the post-transpile source + quickjs-ng bytecode, which holds that source too; the
 //! stored source is byte-compared on load so stale caches recompile normally.
 
 use crate::resolved_source::ModuleSystem;
@@ -808,15 +808,10 @@ fn generate_bytecode(format: Format, code: &[u8], url: &[u8]) -> Option<Box<[u8]
                 .spawn(move || {
                     for job in rx {
                         let url = BunString::clone_utf8(&job.url);
-                        // No bytecode optimizer: it doubles the write that lands after
-                        // `exit` on every cold start. `bun build --bytecode` pays it once.
-                        let result = crate::cached_bytecode::__bun_jsc_generate_cached_bytecode(
+                        let result = crate::cached_bytecode::generate_with_source(
                             job.format,
                             &job.code,
                             &url,
-                            u32::MAX,
-                            false,
-                            None,
                         );
                         let _ = job.resp.send(result);
                     }

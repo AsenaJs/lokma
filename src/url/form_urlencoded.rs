@@ -14,7 +14,7 @@ pub fn parse(
     input: EncodedSlice<'_>,
     mut each: impl FnMut(WTFString, WTFString) -> Result<(), AllocError>,
 ) -> Result<(), AllocError> {
-    let max_utf8_length = String::max_length() / size_of::<u16>();
+    let max_utf8_length = String::max_buffer_length() / size_of::<u16>();
     let may_be_too_long = input.len * 3 > max_utf8_length;
     let decode = |part: EncodedSlice<'_>| {
         if may_be_too_long

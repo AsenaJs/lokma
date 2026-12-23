@@ -3489,6 +3489,8 @@ ${indent(
 // ───────────────────────────── TypeScript ─────────────────────────────
 
 export function dts(files: readonly SchemaFile[]): string {
+  const reserved = /^(?:break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|false|finally|for|function|if|import|in|instanceof|new|null|return|super|switch|this|throw|true|try|typeof|var|void|while|with)$/;
+  const parameterName = (name: string) => (reserved.test(name) ? `${name}_` : name);
   const parameters = (signature: Signature) => {
     const lastRequired = Math.max(
       signature.args.findLastIndex(arg => !arg.type.takesUndefined),
@@ -3497,8 +3499,8 @@ export function dts(files: readonly SchemaFile[]): string {
     return signature.args
       .map((arg, i) =>
         arg.type instanceof VariadicType || arg.type instanceof RestType
-          ? `...${arg.name}: ${arg.type.tsType}`
-          : `${arg.name}${i <= lastRequired ? "" : "?"}: ${arg.type.tsType}`,
+          ? `...${parameterName(arg.name)}: ${arg.type.tsType}`
+          : `${parameterName(arg.name)}${i <= lastRequired ? "" : "?"}: ${arg.type.tsType}`,
       )
       .join(", ");
   };

@@ -94,7 +94,7 @@ impl Init {
             return Ok(Self::Pairs(Ok(Self::convert_record(cx, object)?)));
         };
         let (mut pairs, mut refusal) = (Converted::new(), None);
-        let limit = String::max_length() / size_of::<Pair>();
+        let limit = String::max_buffer_length() / size_of::<Pair>();
         webidl::convert_sequence_of_pairs(cx, object, method, StringType::Usv, |pair| {
             match pair {
                 _ if refusal.is_some() => {}

@@ -333,6 +333,16 @@ impl String {
         s
     }
 
+    /// The bound of a temporary buffer or a list, which is no text: as many elements as the longest
+    /// `WTF::String` of the stock Bun has characters, which is more than [`Self::max_length`] on
+    /// quickjs-ng. Follows the synthetic allocation limit of tests.
+    #[inline]
+    pub fn max_buffer_length() -> usize {
+        STRING_ALLOCATION_LIMIT
+            .load(Ordering::Relaxed)
+            .min(i32::MAX as usize)
+    }
+
     /// Max `WTF::StringImpl` length (in characters, not bytes):
     /// [`STRING_ALLOCATION_LIMIT`] clamped to [`WTF_STRING_MAX_LENGTH`].
     #[inline]
