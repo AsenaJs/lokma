@@ -769,6 +769,7 @@ static JSContext *lk_context_copy(JSContext *host, JSValueConst scope)
     ctx->rt = rt;
     list_add_tail(&ctx->link, &rt->context_list);
     init_list_head(&ctx->loaded_modules);
+    init_list_head(&ctx->held_jobs);
     ctx->legacy_input = JS_UNDEFINED;
     ctx->legacy_bytecode = JS_UNDEFINED;
     ctx->legacy_assigned_input = JS_UNDEFINED;

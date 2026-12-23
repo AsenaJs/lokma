@@ -585,6 +585,27 @@ static void a_test_file_has_its_graph(void)
     js("hostsNamespace = programs = undefined");
 }
 
+static JSValue held_job(JSContext *context, int argc, JSValueConst *argv)
+{
+    return JS_UNDEFINED;
+}
+
+/// The context of a graph is not made by `JS_NewContext`, and has the list of held jobs all the same.
+static void a_freed_graph_releases_the_jobs_it_holds(void)
+{
+    JSContext *shared = lk_context_share(ctx, JS_UNDEFINED);
+    CHECK(shared);
+    JS_RunGC(rt);
+    shared->holds_jobs = true;
+    JSValue kept = JS_NewObject(shared);
+    CHECK(!JS_EnqueueJob(shared, held_job, 1, (JSValueConst *)&kept));
+    JS_FreeValue(shared, kept);
+    CHECK(!JS_IsJobPending(rt));
+    JS_RunGC(rt);
+    lk_context_release(shared);
+    JS_RunGC(rt);
+}
+
 static void a_graph_that_nobody_holds_is_collected(void)
 {
     graphs();
@@ -615,4 +636,5 @@ RUN_TESTS({ "has the shape of a class", has_the_shape_of_a_class },
     { "each test file has its require cache", each_test_file_has_its_require_cache },
     { "asks nothing of the Symbol of the program", asks_nothing_of_the_symbol_of_the_program },
     { "a test file has its graph", a_test_file_has_its_graph },
-    { "a graph that nobody holds is collected", a_graph_that_nobody_holds_is_collected })
+    { "a graph that nobody holds is collected", a_graph_that_nobody_holds_is_collected },
+    { "a freed graph releases the jobs it holds", a_freed_graph_releases_the_jobs_it_holds })
