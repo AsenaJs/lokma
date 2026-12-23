@@ -496,6 +496,14 @@ static JSAtom value_class_name(JSRuntime *rt, const JSObject *p)
     return rt->class_array[p->class_id].class_name;
 }
 
+/// An external of Node-API is the one object whose prototype is `Object.prototype` and which is still named after its
+/// class.
+static bool value_is_napi_external(JSRuntime *rt, const JSObject *p)
+{
+    const JSString *name = rt->atom_array[value_class_name(rt, p)];
+    return name->len == 12 && !name->is_wide_char && !memcmp(str8((JSString *)name), "NapiExternal", 12);
+}
+
 static JSValue value_calculated_class_name(JSContext *ctx, JSObject *p)
 {
     JSValue name = JS_UNINITIALIZED;
@@ -509,6 +517,10 @@ static JSValue value_calculated_class_name(JSContext *ctx, JSObject *p)
     if (JS_VALUE_GET_TAG(name) == JS_TAG_STRING) {
         JSString *text = JS_VALUE_GET_STRING(name);
         is_object_name = text->len == 6 && !text->is_wide_char && !memcmp(str8(text), "Object", 6);
+    }
+    if (is_object_name && value_is_napi_external(JS_GetRuntime(ctx), p)) {
+        JS_FreeValue(ctx, name);
+        return JS_AtomToString(ctx, value_class_name(JS_GetRuntime(ctx), p));
     }
     if (JS_IsUninitialized(name) || is_object_name) {
         JSValueConst tag = value_peek_data(ctx, p, JS_ATOM_Symbol_toStringTag);

@@ -1098,7 +1098,10 @@ impl Value {
                 new_blob
             }
             Value::WTFStringImpl(wtf) => {
-                let new_blob = Blob::init(wtf.to_utf8().into_vec());
+                let new_blob = blob::store::Bytes::borrow_string(wtf).map_or_else(
+                    || Blob::init(wtf.to_utf8().into_vec()),
+                    Blob::init_with_store,
+                );
                 new_blob.body_facts.set(BodyFacts::STRING);
                 *self = Value::Used;
                 new_blob

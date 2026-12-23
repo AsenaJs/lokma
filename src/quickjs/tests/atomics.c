@@ -113,7 +113,7 @@ static void answers_at_once(void)
 static void a_notification_settles(void)
 {
     js("note(Atomics.waitAsync(a, 0, 0)); note(Atomics.waitAsync(a, 0, 0, Infinity)); note(Atomics.waitAsync(a, 1, 0)); note(Atomics.waitAsync(b, 1, 0n, 1e12))");
-    CHECK(holds("timers.length === 0") && Bun__hasDeferredWorkNotKeepingEventLoopAlive(ctx));
+    CHECK(holds("timers.length === 1 && timers[0].countdown === 2147483647") && Bun__hasDeferredWorkNotKeepingEventLoopAlive(ctx));
     CHECK(holds("Atomics.notify(a, 0, 1) === 1 && Atomics.notify(a, 2) === 0"));
     jobs();
     CHECK(holds("seen.length === 0") && posted_count == 1);
@@ -122,6 +122,7 @@ static void a_notification_settles(void)
     CHECK(holds("Atomics.notify(a, 0) + Atomics.notify(a, 1) + Atomics.notify(b, 1) === 3"));
     run_posted();
     CHECK(holds("seen.splice(0).join() === 'ok,ok,ok'") && !Bun__hasDeferredWorkNotKeepingEventLoopAlive(ctx));
+    CHECK(holds("timers.splice(0)[0].callback === null"));
 }
 
 static void a_timeout_settles(void)
@@ -137,6 +138,21 @@ static void a_timeout_settles(void)
     CHECK(holds("seen.length === 0"));
     run_posted();
     CHECK(holds("seen.splice(0).join() === 'ok' && timers.splice(0)[1].callback === null"));
+}
+
+static void a_long_timeout_takes_more_than_one_timer(void)
+{
+    js("timers = []; note(Atomics.waitAsync(a, 2, 0, 2 * 2147483647 + 5))");
+    CHECK(holds("timers.length === 1 && timers[0].countdown === 2147483647"));
+    js("timers.shift().callback()");
+    CHECK(holds("timers.length === 1 && timers[0].countdown === 2147483647"));
+    js("timers.shift().callback()");
+    jobs();
+    CHECK(holds("timers.length === 1 && timers[0].countdown === 5 && seen.length === 0"));
+    js("timers.shift().callback()");
+    jobs();
+    CHECK(holds("seen.splice(0).join() === 'timed-out' && Atomics.notify(a, 2) === 0"));
+    CHECK(!Bun__hasDeferredWorkNotKeepingEventLoopAlive(ctx));
 }
 
 static void *notify_there(void *opaque)
@@ -331,6 +347,7 @@ RUN_TESTS(
     { "answers at once", answers_at_once },
     { "a notification settles", a_notification_settles },
     { "a timeout settles", a_timeout_settles },
+    { "a long timeout takes more than one timer", a_long_timeout_takes_more_than_one_timer },
     { "another thread notifies", another_thread_notifies },
     { "an interrupt ends a wait", an_interrupt_ends_a_wait },
     { "only the interrupted one of several leaves", only_the_interrupted_one_of_several_leaves },

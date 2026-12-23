@@ -177,6 +177,8 @@ enum {
     BINDGEN_IMMUTABLE_PROTOTYPE = 1 << 4,
     /// The prototype has no `Symbol.toStringTag` of its own.
     BINDGEN_INHERITS_TO_STRING_TAG = 1 << 5,
+    /// The prototype has no `constructor`.
+    BINDGEN_NO_CONSTRUCTOR_PROPERTY = 1 << 6,
 };
 
 enum {
@@ -196,8 +198,10 @@ enum {
 
 /// A generated class. The offsets are those that the generated Rust has: they count from the cell (`bindgen_cell`).
 typedef struct BindgenClass {
-    /// Of the constructor.
+    /// What the class is exported as.
     const char *name;
+    /// Of the constructor, or null for `name`.
+    const char *constructor_name;
     /// Of `Symbol.toStringTag` and of the messages.
     const char *class_name;
     const struct BindgenClass *base;

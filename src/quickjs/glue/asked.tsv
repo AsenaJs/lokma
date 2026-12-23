@@ -137,6 +137,8 @@ loads	parent
 loads	parseHandle
 loads	peek
 loads	peekStatus
+loads	renderRoutesForProdStatic
+loads	requireESM
 loads	restoreAdvancedBuffers
 loads	runOnEndCallbacks
 loads	runOnLoadPlugins

@@ -1,0 +1,215 @@
+//! `lokma build --compile --sealed` with a runtime that was written anew for the program (`src/lokma/cut`).
+//!
+//! It happens only when `LOKMA_CUT` is set, which is for the people who work on it:
+//!
+//! | `LOKMA_CUT` | The runtime of the program |
+//! |---|---|
+//! | `linked` | every section in the order of the linker |
+//! | a number | every section, mixed by the number |
+//! | `mark` | what the program can reach |
+
+use bun_bundler::options::{OutputFile, OutputKind, Side};
+use bun_core::{Global, Output};
+use bun_options_types::context::BundlerOptions;
+use bun_options_types::trim::TrimRequest;
+use lokma_cut::{Order, Tables, Words, compact, cut, identifiers};
+
+/// Makes `options` name the runtime that the program is packed into, and takes back the request to trim it, whose table
+/// has the old addresses. Ends the build when the runtime cannot be made.
+pub(crate) fn replace_runtime(options: &mut BundlerOptions, output_files: &[OutputFile]) {
+    let Some(setting) = bun_core::getenv_z(bun_core::zstr!("LOKMA_CUT")) else {
+        return;
+    };
+    if !options.trim.sealed {
+        return;
+    }
+    match make_runtime(setting, options, output_files) {
+        Ok(path) => {
+            options.compile_executable_path = Some(path);
+            options.trim = TrimRequest::default();
+        }
+        Err(reason) => {
+            Output::err_generic("cannot write the runtime anew: {}", (reason.as_str(),));
+            Global::exit(1);
+        }
+    }
+}
+
+/// Gives the path of the new runtime. It lies in memory, and is gone when the build ends.
+fn make_runtime(
+    setting: &[u8],
+    options: &BundlerOptions,
+    output_files: &[OutputFile],
+) -> Result<Box<[u8]>, String> {
+    let template = match &options.compile_executable_path {
+        Some(path) => &path[..],
+        None if options.compile_target.is_default() => bun_core::self_exe_path()
+            .map_err(|error| error.name().to_owned())?
+            .as_bytes(),
+        None => {
+            return Err("the runtime of another platform needs --compile-executable-path".into());
+        }
+    };
+    let runtime = bun_sys::File::read_from(bun_sys::Fd::cwd(), template)
+        .map_err(|error| error.to_string())?;
+    let (tables, rules) = Tables::read(&runtime).map_err(|error| error.to_string())?;
+    let new = match setting {
+        b"linked" => compact(&runtime, &tables, Order::AsLinked),
+        b"mark" => {
+            let words = words_of(output_files)
+                .finish()
+                .map_err(|reason| format!("the program can use everything: {reason}"))?;
+            let kept = rules.keep(&tables, words.iter().map(|word| &word[..]));
+            let texts = rules
+                .texts(&kept)
+                .map(|(name, text)| match rules.has_bytecode() {
+                    true => compile(name, text),
+                    false => Ok(text.to_vec()),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            cut(&runtime, &tables, &rules, &kept, &texts, Order::AsLinked)
+        }
+        number => {
+            let number = core::str::from_utf8(number)
+                .ok()
+                .and_then(|text| text.parse().ok())
+                .ok_or("LOKMA_CUT is neither `linked`, `mark` nor a number")?;
+            compact(&runtime, &tables, Order::Shuffled(number))
+        }
+    };
+    let new = new.map_err(|error| error.to_string())?;
+    keep_in_memory(&new).map_err(|error| error.to_string())
+}
+
+fn words_of(output_files: &[OutputFile]) -> Words {
+    let mut words = Words::default();
+    for file in output_files {
+        add_file(&mut words, file, output_files);
+    }
+    words
+}
+
+fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
+    match file.input_loader {
+        bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
+            words.add(b"i:", b"bun:sqlite");
+        }
+        bun_ast::Loader::Napi => words.add(b"p:", b"process.dlopen"),
+        _ => {}
+    }
+    if file.loader == bun_ast::Loader::Html {
+        words.keep_all("it bundles an HTML page".into());
+    }
+    let is_run = matches!(file.output_kind, OutputKind::EntryPoint | OutputKind::Chunk)
+        && file.loader.is_javascript_like()
+        && file.side != Some(Side::Client);
+    if !is_run {
+        return;
+    }
+    for word in identifiers(file.value.as_slice()) {
+        words.add(b"w:", word);
+        words.add(b"q:", word);
+    }
+    let is_read = output_files
+        .get(file.bytecode_index as usize)
+        .is_some_and(|bytecode| add_uses(words, bytecode.value.as_slice()));
+    if !is_read {
+        words.keep_all(format!(
+            "{} has no bytecode to read",
+            bstr::BStr::new(&file.dest_path)
+        ));
+    }
+}
+
+/// The reader only borrows the bytes, and calls [`note_use`] before it returns.
+fn add_uses(words: &mut Words, bytecode: &[u8]) -> bool {
+    let words = core::ptr::from_mut(words).cast();
+    unsafe { lk_uses_of_compiled(bytecode.as_ptr(), bytecode.len(), note_use, words) }
+}
+
+unsafe extern "C" {
+    fn lk_uses_of_compiled(
+        bytes: *const u8,
+        length: usize,
+        report: unsafe extern "C" fn(*mut core::ffi::c_void, u32, *const u8, usize),
+        words: *mut core::ffi::c_void,
+    ) -> bool;
+
+    fn lokma_cut_compile(
+        text: *const u8,
+        length: usize,
+        file: *const core::ffi::c_char,
+        size: *mut usize,
+        error: *mut u8,
+        error_size: usize,
+    ) -> *mut u8;
+}
+
+/// The `LkUseFunction` of `src/quickjs/uses.h`.
+///
+/// # Safety
+///
+/// `words` is the [`Words`] given to `lk_uses_of_compiled`, and `name` has `length` bytes. Both hold for the length of the
+/// call, as the reader promises.
+unsafe extern "C" fn note_use(
+    words: *mut core::ffi::c_void,
+    kind: u32,
+    name: *const u8,
+    length: usize,
+) {
+    let (words, name) = unsafe {
+        (
+            &mut *words.cast::<Words>(),
+            core::slice::from_raw_parts(name, length),
+        )
+    };
+    words.note(kind, name);
+}
+
+/// The bytecode of what is left of a built-in module.
+///
+/// `lokma_cut_compile` borrows the text and the name, writes `size` when it gives bytes, and ends `error` with a zero when it
+/// gives none. The bytes come from `malloc`. The text that it is given has a zero behind its `length` bytes, as `JS_Eval`
+/// requires.
+fn compile(name: &[u8], text: &[u8]) -> Result<Vec<u8>, String> {
+    let file = std::ffi::CString::new(name).map_err(|error| error.to_string())?;
+    let terminated = [text, &[0]].concat();
+    let mut size = 0;
+    let mut error = [0_u8; 256];
+    let bytes = unsafe {
+        lokma_cut_compile(
+            terminated.as_ptr(),
+            text.len(),
+            file.as_ptr(),
+            &raw mut size,
+            error.as_mut_ptr(),
+            error.len(),
+        )
+    };
+    if bytes.is_null() {
+        return Err(format!(
+            "what is left of {} does not compile: {}",
+            bstr::BStr::new(name),
+            bstr::BStr::new(bun_core::slice_to_nul(&error))
+        ));
+    }
+    let copy = unsafe { core::slice::from_raw_parts(bytes, size) }.to_vec();
+    unsafe { libc::free(bytes.cast()) };
+    Ok(copy)
+}
+
+#[cfg(target_os = "linux")]
+fn keep_in_memory(runtime: &[u8]) -> bun_sys::Result<Box<[u8]>> {
+    let fd = bun_sys::memfd_create(c"lokma-runtime".into(), bun_sys::MemfdFlags::NonExecutable)?;
+    let file = core::mem::ManuallyDrop::new(bun_sys::File::from_fd(fd));
+    file.write_all(runtime)?;
+    Ok(format!("/proc/self/fd/{}", fd.native()).into_bytes().into())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn keep_in_memory(_: &[u8]) -> bun_sys::Result<Box<[u8]>> {
+    Err(bun_sys::Error::from_code(
+        bun_sys::E::EOPNOTSUPP,
+        bun_sys::Tag::open,
+    ))
+}
