@@ -149,6 +149,107 @@ static int lre_case_conv_entry(uint32_t *res, uint32_t c, int conv_type, uint32_
     return 1;
 }
 
+/// What Unicode 18 adds to the tables of `libunicode-table.h`, which are of Unicode 17, as ICU 79 has it in the stock
+/// Bun. Regular expressions do not look here: theirs are of Unicode 17 there as well.
+typedef struct {
+    uint32_t first, last;
+    uint8_t value;
+} unicode_18_range_t;
+
+/// The place in `ranges` of the one that has `c`, or `NULL`.
+static const unicode_18_range_t *unicode_18_find(const unicode_18_range_t *ranges, size_t count, uint32_t c)
+{
+    size_t low = 0, high = count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (c < ranges[middle].first)
+            high = middle;
+        else if (c > ranges[middle].last)
+            low = middle + 1;
+        else
+            return &ranges[middle];
+    }
+    return NULL;
+}
+
+/// Rows of four: the code point, its upper case in one or two, and its lower case.
+static const uint32_t unicode_18_case[] = {
+    0x277, 0xa7dd, 0, 0x277, 0x27c, 0xa7e2, 0, 0x27c, 0xa7dd, 0xa7dd, 0, 0x277,
+    0xa7e2, 0xa7e2, 0, 0x27c, 0xab4b, 0xab6c, 0, 0xab4b, 0xab4c, 0xab6d, 0, 0xab4c,
+    0xab6c, 0xab6c, 0, 0xab4b, 0xab6d, 0xab6d, 0, 0xab4c, 0x1df40, 0x1df40, 0, 0x1df41,
+    0x1df41, 0x1df40, 0, 0x1df41, 0x1df48, 0x1df48, 0, 0x1df49, 0x1df49, 0x1df48, 0, 0x1df49,
+    0x1df4a, 0x1df4a, 0, 0x1df4b, 0x1df4b, 0x1df4a, 0, 0x1df4b, 0x1df4d, 0x1df4d, 0, 0x1df4e,
+    0x1df4e, 0x1df4d, 0, 0x1df4e, 0x1df51, 0x1df51, 0, 0x1df52, 0x1df52, 0x1df51, 0, 0x1df52,
+    0x1df68, 0x1df68, 0, 0x1df69, 0x1df69, 0x1df68, 0, 0x1df69, 0x1df6a, 0x1df6a, 0, 0x1df6b,
+    0x1df6b, 0x1df6a, 0, 0x1df6b, 0x1df6c, 0x1df6c, 0, 0x1df6d, 0x1df6d, 0x1df6c, 0, 0x1df6d,
+    0x1df6e, 0x1df6e, 0, 0x1df6f, 0x1df6f, 0x1df6e, 0, 0x1df6f, 0x1df72, 0x1df72, 0, 0x1df73,
+    0x1df73, 0x1df72, 0, 0x1df73, 0x1df74, 0x1df74, 0, 0x1df75, 0x1df75, 0x1df74, 0, 0x1df75,
+    0x1df76, 0x1df76, 0, 0x1df77, 0x1df77, 0x1df76, 0, 0x1df77, 0x1df78, 0x1df78, 0, 0x1df79,
+    0x1df79, 0x1df78, 0, 0x1df79, 0x1df7a, 0x1df7a, 0, 0x1df7b, 0x1df7b, 0x1df7a, 0, 0x1df7b,
+    0x1df7c, 0x1df7c, 0, 0x1df7d, 0x1df7d, 0x1df7c, 0, 0x1df7d, 0x1df7e, 0x1df7e, 0, 0x1df7f,
+    0x1df7f, 0x1df7e, 0, 0x1df7f, 0x1df95, 0x53, 0x53, 0x1df95,
+};
+
+/// Rows of three: the code point and what it decomposes to for compatibility, one or two.
+static const uint32_t unicode_18_compat[] = {
+    0x558, 0x567, 0, 0x58b, 0x56b, 0, 0x58c, 0x575, 0, 0x209d, 0x77, 0, 0x209e, 0x79, 0,
+    0x209f, 0x7a, 0, 0x107bb, 0x287, 0, 0x107bc, 0x296, 0, 0x107bd, 0x297, 0,
+    0x107be, 0x29e, 0, 0x107bf, 0x1df0b, 0, 0x1b123, 0x3053, 0x3068, 0x1b124, 0x30c8, 0x30ad,
+    0x1b125, 0x30c8, 0x30c6, 0x1b126, 0x30e8, 0x30ea, 0x1d6a6, 0xdf, 0, 0x1df95, 0xdf, 0,
+    0x1dfcd, 0x1df57, 0, 0x1dfce, 0x1df58, 0, 0x1dfcf, 0x1df59, 0, 0x1dfd0, 0x263, 0,
+    0x1dfd1, 0x1d18, 0, 0x1dfd2, 0x180, 0, 0x1dfd3, 0x111, 0, 0x1dfd4, 0x1e5, 0,
+    0x1dfd5, 0x142, 0, 0x1dfd6, 0x19a, 0, 0x1dfd7, 0x1df50, 0, 0x1dfd8, 0x1df3e, 0,
+    0x1dfd9, 0x249, 0, 0x1dfda, 0x1d7f, 0, 0x1dfdb, 0x1df3f, 0, 0x1dfdc, 0x19e, 0,
+    0x1dfdd, 0x27c, 0, 0x1dfde, 0x238, 0, 0x1dfdf, 0x239, 0, 0x1dfe0, 0x1df2b, 0,
+    0x1dfe1, 0x1df19, 0, 0x1dfe2, 0x286, 0, 0x1dfe3, 0x1d98, 0, 0x1dfe4, 0x1df2c, 0,
+    0x1dfe5, 0x1df1c, 0, 0x1dfe6, 0x293, 0, 0x1dfe7, 0x1d9a, 0, 0x1dfe8, 0x1d05, 0,
+    0x1dfe9, 0x1d00, 0, 0x1dfea, 0x1d07, 0, 0x1dfeb, 0x27f, 0, 0x1dfec, 0x285, 0,
+    0x1dfed, 0x2ae, 0, 0x1dfee, 0x2af, 0, 0x1dfef, 0x221, 0, 0x1dff0, 0x234, 0,
+    0x1dff1, 0x235, 0, 0x1dff2, 0x236, 0, 0x1dff3, 0x3c8, 0, 0x1dff4, 0x3c9, 0,
+    0x1dff5, 0x1d81, 0, 0x1dff6, 0xa795, 0, 0x1dff7, 0x1d87, 0, 0x1dff8, 0x1d8a, 0,
+    0x1dff9, 0x1d8e, 0, 0x1dffa, 0x188, 0, 0x1dffb, 0x199, 0, 0x1dffc, 0x1a5, 0,
+    0x1dffd, 0x2a0, 0, 0x1dffe, 0x1ad, 0, 0x1dfff, 0x1df09, 0,
+};
+
+/// The combining classes.
+static const unicode_18_range_t unicode_18_cc[] = {
+    { 0x5c8, 0x5c8, 10 }, { 0x5c9, 0x5c9, 21 }, { 0x1ade, 0x1adf, 230 }, { 0x1aec, 0x1aed, 230 },
+    { 0x1aee, 0x1aef, 220 }, { 0x1af0, 0x1af0, 230 }, { 0x10ecb, 0x10ecb, 230 }, { 0x10ecc, 0x10ecd, 220 },
+    { 0x10ece, 0x10ecf, 230 }, { 0x10ef0, 0x10ef2, 220 }, { 0x10ef3, 0x10ef3, 230 },
+    { 0x10ef4, 0x10ef4, 220 }, { 0x10ef5, 0x10ef5, 230 }, { 0x10ef6, 0x10ef6, 220 },
+    { 0x10ef7, 0x10ef9, 230 }, { 0x1d127, 0x1d128, 220 }, { 0x1d250, 0x1d252, 216 }, { 0x1d25b, 0x1d25c, 1 },
+    { 0x1d25f, 0x1d25f, 216 }, { 0x1d280, 0x1d281, 216 },
+};
+
+/// What is `Cased` and what is `Case_Ignorable` for the sigma at the end of a word.
+static const unicode_18_range_t unicode_18_cased[] = {
+    { 0xa7dd, 0xa7dd }, { 0xa7e2, 0xa7e2 }, { 0xab6c, 0xab6d }, { 0x1d6a6, 0x1d6a6 }, { 0x1df1f, 0x1df24 },
+    { 0x1df2b, 0x1df7f }, { 0x1df90, 0x1df96 },
+};
+
+static const unicode_18_range_t unicode_18_case_ignorable[] = {
+    { 0x558, 0x558 }, { 0x58b, 0x58c }, { 0x5c8, 0x5c9 }, { 0xb53, 0xb54 }, { 0x1ade, 0x1adf },
+    { 0x1aec, 0x1af0 }, { 0x208f, 0x208f }, { 0x209d, 0x209f }, { 0x107bb, 0x107bf }, { 0x10ec9, 0x10ecf },
+    { 0x10ef0, 0x10ef9 }, { 0x11df0, 0x11df0 }, { 0x1d127, 0x1d128 }, { 0x1d25b, 0x1d25c },
+    { 0x1dfcd, 0x1dfff },
+};
+
+/// The row of `c` in a table of `count` rows, one after the other and ordered by their first number, or `NULL`.
+static const uint32_t *unicode_18_row(const uint32_t *rows, size_t count, size_t width, uint32_t c)
+{
+    size_t low = 0, high = count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (c < rows[middle * width])
+            high = middle;
+        else if (c > rows[middle * width])
+            low = middle + 1;
+        else
+            return &rows[middle * width];
+    }
+    return NULL;
+}
+
 /* conv_type:
    0 = to upper
    1 = to lower
@@ -170,6 +271,14 @@ int lre_case_conv(uint32_t *res, uint32_t c, int conv_type)
         uint32_t v, code, len;
         int idx, idx_min, idx_max;
 
+        if ((c >= 0xa7dd || c == 0x277 || c == 0x27c) && conv_type < 2) {
+            const uint32_t *row = unicode_18_row(unicode_18_case, countof(unicode_18_case) / 4, 4, c);
+            if (row) {
+                res[0] = conv_type ? row[3] : row[1];
+                res[1] = row[2];
+                return !conv_type && row[2] ? 2 : 1;
+            }
+        }
         idx_min = 0;
         idx_max = countof(case_conv_table1) - 1;
         while (idx_min <= idx_max) {
@@ -342,6 +451,9 @@ bool lre_is_cased(uint32_t c)
     uint32_t v, code, len;
     int idx, idx_min, idx_max;
 
+    if (c >= 0xa7dd && unicode_18_find(unicode_18_cased, countof(unicode_18_cased), c))
+        return true;
+
     idx_min = 0;
     idx_max = countof(case_conv_table1) - 1;
     while (idx_min <= idx_max) {
@@ -364,6 +476,8 @@ bool lre_is_cased(uint32_t c)
 
 bool lre_is_case_ignorable(uint32_t c)
 {
+    if (c >= 0x558 && unicode_18_find(unicode_18_case_ignorable, countof(unicode_18_case_ignorable), c))
+        return true;
     return lre_is_in_table(c, unicode_prop_Case_Ignorable_table,
                            unicode_prop_Case_Ignorable_index,
                            sizeof(unicode_prop_Case_Ignorable_index) / 3);
@@ -882,6 +996,14 @@ static int unicode_decomp_char(uint32_t *res, uint32_t c, bool is_compat1)
             return unicode_decomp_entry(res, c, idx, code, len, type);
         }
     }
+    if (is_compat1 && c >= 0x558) {
+        const uint32_t *row = unicode_18_row(unicode_18_compat, countof(unicode_18_compat) / 3, 3, c);
+        if (row) {
+            res[0] = row[1];
+            res[1] = row[2];
+            return row[2] ? 2 : 1;
+        }
+    }
     return 0;
 }
 
@@ -928,6 +1050,11 @@ static int unicode_get_cc(uint32_t c)
     int pos;
     const uint8_t *p;
 
+    if (c >= 0x5c8) {
+        const unicode_18_range_t *added = unicode_18_find(unicode_18_cc, countof(unicode_18_cc), c);
+        if (added)
+            return added->value;
+    }
     pos = get_index_pos(&code, c,
                         unicode_cc_index, sizeof(unicode_cc_index) / 3);
     if (pos < 0)
