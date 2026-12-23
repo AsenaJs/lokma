@@ -425,6 +425,7 @@ struct JSRuntime {
     void *module_loader_opaque;
     JSDynamicImportFunc *dynamic_import;
     void *dynamic_import_opaque;
+    int deferred_evaluations;
     JSImportCallFunc *import_call;
     void *import_call_opaque;
     JSImportMetaFunc *import_meta;
@@ -1015,6 +1016,7 @@ typedef struct JSReqModuleEntry {
     JSAtom module_name;
     JSModuleDef *module; /* used using resolution */
     JSImportPhase phase;
+    bool is_eager;
     JSValue attributes; /* JS_UNDEFINED or an object containing the attributes as key/value */
 } JSReqModuleEntry;
 
@@ -32501,6 +32503,7 @@ static int add_req_module_entry(JSContext *ctx, JSModuleDef *m,
     rme->module_name = JS_DupAtom(ctx, module_name);
     rme->module = NULL;
     rme->phase = phase;
+    rme->is_eager = false;
     rme->attributes = js_dup(attributes);
     return i;
 }
@@ -34525,11 +34528,11 @@ static __exception int js_get_evaluation_list(JSContext *ctx, JSModuleDef *m,
     for(i = 0; i < m->req_module_entries_count; i++) {
         JSReqModuleEntry *rme = &m->req_module_entries[i];
         ret = 0;
-        if (rme->phase == JS_IMPORT_PHASE_DEFER) {
+        if (rme->phase == JS_IMPORT_PHASE_DEFER && !rme->is_eager) {
             ExecModuleList seen = { 0 };
             ret = js_gather_async_dependencies(ctx, rme->module, list, &seen);
             js_free(ctx, seen.tab);
-        } else if (rme->phase == JS_IMPORT_PHASE_EVALUATION &&
+        } else if (rme->phase != JS_IMPORT_PHASE_SOURCE &&
                    !find_in_exec_module_list(list, rme->module)) {
             ret = js_exec_module_list_add(ctx, list, rme->module);
         }
@@ -35006,7 +35009,9 @@ static __exception int js_evaluate_deferred_module(JSContext *ctx, JSModuleDef *
         return -1;
     if (!ret)
         goto not_ready;
+    ctx->rt->deferred_evaluations++;
     promise = js_evaluate_module1(ctx, m, true);
+    ctx->rt->deferred_evaluations--;
     if (JS_IsException(promise))
         return -1;
     state = JS_PromiseState(ctx, promise);

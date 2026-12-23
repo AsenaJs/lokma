@@ -960,6 +960,54 @@ static void loads_a_graph(void)
     CHECK(holds("log.length === 3 && ns.sum === 111"));
 }
 
+static void defers_a_module(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import defer * as ns from './dep.js'; import defer * as failed from './throws.js'; log.push('main', ns[Symbol.toStringTag], 'value' in ns); export { ns, failed }");
+    file("/app/dep.js", ESM, "import './after.js'; import './inner.js'; log.push('dep'); export const value = 1; export const then = 2; export const again = () => import('./dep.js')");
+    file("/app/after.js", ESM, "log.push('wait'); await 1; log.push('end')");
+    file("/app/inner.js", ESM, "log.push('inner')");
+    file("/app/throws.js", ESM, "throw new Error('boom')");
+    load("/app/main.js");
+    CHECK(holds("log.join() === 'wait,end,inner,dep,main,Deferred Module,true'"));
+    CHECK(holds("ns.ns.value === 1 && ns.ns.then === undefined && Reflect.ownKeys(ns.ns).map(String).join() === 'again,then,value,Symbol(Symbol.toStringTag)'"));
+    js("var tries = [1, 2].map(() => { try { return ns.failed.x } catch (e) { return e } })");
+    CHECK(holds("tries[0] === tries[1] && tries[0].message === 'boom'"));
+    js("log.length = 0; var deferred = ns.ns");
+    file("/app/lazy.js", ESM, "log.push('lazy'); export const own = 3");
+    file("/app/asks.js", ESM, "export const a = import.defer('./lazy.js'), b = import.defer('./lazy.js'), c = import.defer('./dep.js')");
+    load("/app/asks.js");
+    js("Promise.all([ns.a, ns.b, ns.c]).then(all => { globalThis.all = all })");
+    jobs();
+    CHECK(holds("log.length === 0 && all[0] === all[1] && all[2] === deferred && all[0].own === 3 && log.join() === 'lazy'"));
+}
+
+static void requires_while_a_deferred_module_runs(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import defer * as ns from './req.js'; export { ns }");
+    file("/app/req.js", ESM, "const other = require('./cycle.js'); export const r = other.z");
+    file("/app/cycle.js", ESM, "import * as q from './req.js'; export const z = 26");
+    require_from("/app/main.js");
+    load("/app/main.js");
+    CHECK(holds("ns.ns.r === 26"));
+}
+
+static void has_no_module_sources(void)
+{
+    reset();
+    file("/app/dep.js", ESM, "log.push('dep')");
+    file("/app/main.js", ESM, "log.push('main'); import source mod from './dep.js'");
+    load("/app/main.js");
+    CHECK(holds("error instanceof SyntaxError && error.code === 'ERR_SOURCE_PHASE_NOT_DEFINED' && log.length === 0"));
+    CHECK(holds("error.message === \"Source phase import object is not defined for module 'file:///app/dep.js'\""));
+    file("/app/asks.js", ESM, "export const p = import.source('./dep.js').catch(e => e)");
+    load("/app/asks.js");
+    js("keep(ns.p)");
+    jobs();
+    CHECK(holds("ns.code === 'ERR_SOURCE_PHASE_NOT_DEFINED' && log.length === 0"));
+}
+
 static void nothing_runs_before_the_jobs(void)
 {
     reset();
@@ -2640,6 +2688,9 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "refuses code from strings", refuses_code_from_strings },
     { "notes that the entry runs", notes_that_the_entry_runs },
     { "gives functions to the builtins", gives_functions_to_the_builtins },
+    { "defers a module", defers_a_module },
+    { "requires while a deferred module runs", requires_while_a_deferred_module_runs },
+    { "has no module sources", has_no_module_sources },
     { "reads text in every encoding", reads_text_in_every_encoding },
     { "deletes from the registry for Rust", deletes_from_the_registry_for_rust },
     { "tells plugins which import is a statement", tells_plugins_which_import_is_a_statement },
