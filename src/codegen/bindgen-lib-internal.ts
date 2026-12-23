@@ -3355,6 +3355,10 @@ export class FunctionDefinition {
         `every overload gives ${key} the same value`,
       );
     assert(
+      !this.signatures[0].rejects || this.signatures.every(({ webIDL }) => webIDL === this.signatures[0].webIDL),
+      "every overload gives webIDL the same value",
+    );
+    assert(
       this.signatures.length === 1 ||
         !this.signatures.some(signature => signature.args.some(arg => isIfPassed(arg.type))),
       ".ifPassed is not for overloads: the kind of an argument chooses one, and an argument that is not passed has none",
@@ -4222,7 +4226,7 @@ export class ClassType extends NamedType {
         assert(options[key] === undefined, `${key}: a class with extends has what its base has`);
       assert(
         typeof options.construct !== "object" ||
-          !(this.webIDL || this.base.refCounted || "passStructure" in options.construct),
+          !(this.webIDL || this.base.refCounted || [options.construct].flat().some(overload => "passStructure" in overload)),
         "construct: a class that has its base's struct returns the struct, and is neither webIDL nor refCounted",
       );
       assert(
