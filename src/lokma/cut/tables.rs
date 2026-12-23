@@ -1,7 +1,7 @@
 //! What the linker knew about the runtime: its sections, and the references between them.
 
 use crate::Error;
-use crate::elf::{u32_at, u64_at};
+use crate::elf::{ADDRESS_LIMIT, ALIGNMENT_LIMIT, is_within, u32_at, u64_at};
 
 const MAGIC: &[u8] = b"LOKMACUT";
 const VERSION: u32 = 1;
@@ -15,7 +15,7 @@ pub fn length_of_tables(executable: &[u8]) -> usize {
         let start = executable.len().checked_sub(TRAILER_BYTES)?;
         let trailer = &executable[start..];
         let packed = usize::try_from(u64_at(trailer, 8).ok()?).ok()?;
-        (trailer.ends_with(MAGIC) && packed <= start).then_some(packed + TRAILER_BYTES)
+        (trailer.ends_with(MAGIC) && packed <= start).then(|| packed + TRAILER_BYTES)
     };
     length().unwrap_or(0)
 }
@@ -78,7 +78,7 @@ pub struct Reference {
     pub target: u32,
 }
 
-/// The sections are in the order of their addresses.
+/// The sections are in the order of their addresses, and no two of them overlap.
 #[derive(Debug, Default)]
 pub struct Tables {
     pub outputs: Vec<Box<[u8]>>,
@@ -106,7 +106,7 @@ impl Tables {
         Self::decode(&unpacked)
     }
 
-    fn decode(bytes: &[u8]) -> Result<Self, Error> {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let mut lengths = Stream(bytes);
         if lengths.number()? != STREAMS as u64 {
             return Err(Error::MalformedTables);
@@ -154,33 +154,35 @@ impl Tables {
                 size: size.number()?,
                 alignment: 1_u64
                     .checked_shl(alignment.length()? as u32)
+                    .filter(|&alignment| alignment <= ALIGNMENT_LIMIT)
                     .ok_or(Error::MalformedTables)?,
                 output: output.length()? as u32,
                 first_reference: tables.references.len() as u32,
             };
-            let is_after = tables
-                .sections
-                .last()
-                .is_none_or(|before| before.address <= section.address);
-            end = section
-                .address
-                .checked_add(section.size)
-                .ok_or(Error::MalformedTables)?;
-            if !is_after || section.output as usize >= output_count {
+            if section.address < end
+                || !is_within(section.address, section.size, ADDRESS_LIMIT)
+                || section.output as usize >= output_count
+            {
                 return Err(Error::MalformedTables);
             }
-            let mut place = 0;
+            end = section.address + section.size;
+            let mut place = 0_u32;
             for _ in 0..count.number()? {
-                place += offset.number()?;
+                place = u32::try_from(offset.number()?)
+                    .ok()
+                    .and_then(|step| place.checked_add(step))
+                    .ok_or(Error::MalformedTables)?;
                 let kind = ReferenceKind::read(kind.take(1)?[0])?;
                 let target = (index as i64)
                     .checked_add(target.signed()?)
                     .filter(|&target| (0..section_count as i64).contains(&target));
-                if place + kind.width() as u64 > section.size && kind != ReferenceKind::Mark {
+                if u64::from(place) + kind.width() as u64 > section.size
+                    && kind != ReferenceKind::Mark
+                {
                     return Err(Error::MalformedTables);
                 }
                 tables.references.push(Reference {
-                    offset: place as u32,
+                    offset: place,
                     kind,
                     target: target.ok_or(Error::MalformedTables)? as u32,
                 });
@@ -283,6 +285,15 @@ mod tests {
         assert_eq!(stream_of(&[3]).signed(), Ok(-2));
         assert_eq!(stream_of(&[4]).signed(), Ok(2));
         assert_eq!(stream_of(&[0x80]).number(), Err(Error::MalformedTables));
+    }
+
+    #[test]
+    fn a_length_beyond_the_file_is_no_table() {
+        let mut trailer = vec![0; 8];
+        trailer.extend_from_slice(&[0xFF; 8]);
+        trailer.extend_from_slice(&[0; 8]);
+        trailer.extend_from_slice(MAGIC);
+        assert_eq!(length_of_tables(&trailer), 0);
     }
 
     #[test]
