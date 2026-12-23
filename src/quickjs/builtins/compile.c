@@ -7,6 +7,12 @@
 
 #include "../builtins.h"
 
+static void fail_out_of_memory(void)
+{
+    fputs("out of memory\n", stderr);
+    exit(1);
+}
+
 /// What `String()` shows of a class, an async function or a generator: its head. `util.inspect` tells them from other functions by it.
 static JSSourceText *head_of_source(JSContext *ctx, const JSFunctionBytecode *code, bool is_class)
 {
@@ -24,10 +30,8 @@ static JSSourceText *head_of_source(JSContext *ctx, const JSFunctionBytecode *co
     dbuf_putstr(&head, is_class ? " { [native code] }" : "() { [native code] }");
     JSSourceText *text = dbuf_error(&head) ? NULL : js_new_source_text(ctx, (const char *)head.buf, head.size);
     dbuf_free(&head);
-    if (!text) {
-        fputs("out of memory\n", stderr);
-        exit(1);
-    }
+    if (!text)
+        fail_out_of_memory();
     return text;
 }
 
@@ -97,6 +101,8 @@ static size_t write_definitions(JSContext *ctx, FILE *out, const char *kind, con
 static void write_table(JSContext *ctx, FILE *out, const char *kind, const LkBuiltin *builtins, uint32_t count, bool is_module)
 {
     size_t *sizes = calloc(count, sizeof(*sizes));
+    if (count && !sizes)
+        fail_out_of_memory();
     for (uint32_t i = 0; i < count; i++)
         sizes[i] = write_definitions(ctx, out, kind, &builtins[i], is_module ? builtins[i].name : "native");
     fprintf(out, "const LkBuiltin lk_builtin_%ss[] = {\n", kind);
@@ -122,7 +128,9 @@ int main(int argc, char **argv)
         return 2;
     }
     JSRuntime *rt = JS_NewRuntime();
-    JSContext *ctx = JS_NewContext(rt);
+    JSContext *ctx = rt ? JS_NewContext(rt) : NULL;
+    if (!ctx)
+        fail_out_of_memory();
     FILE *out = fopen(argv[1], "wb");
     if (!out) {
         perror(argv[1]);
@@ -134,7 +142,8 @@ int main(int argc, char **argv)
     write_table(ctx, out, "function", lk_builtin_functions, lk_builtin_function_count, false);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
-    if (ferror(out) | fclose(out)) {
+    bool has_failed = ferror(out);
+    if (fclose(out) || has_failed) {
         perror(argv[1]);
         return 1;
     }
