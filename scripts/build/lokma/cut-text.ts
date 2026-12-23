@@ -22,6 +22,18 @@ export function classOfConstructor(name: string): string | undefined {
   return /^bindgen_\w+?_construct([A-Z][A-Za-z0-9]*)(?![\w$])/.exec(name)?.[1];
 }
 
+/**
+ * What a declaration of a built-in module takes from another one: `{ id: 35, member: "shared" }` for
+ * `var {shared: own}=$require(35);`, without a member for the exports as a whole. Undefined: it takes nothing.
+ */
+export function takenIn(declaration: string): { id: number; member: string | undefined } | undefined {
+  const [, member, id] =
+    /^(?:var|let|const)\s*(?:\{\s*([\w$]+)\s*(?::\s*[\w$]+\s*)?\}|[\w$]+)\s*=\s*\(*\$require\((\d+)\)\)*;$/.exec(
+      declaration,
+    ) ?? [];
+  return id === undefined ? undefined : { id: Number(id), member };
+}
+
 /** The words that stand where a global can stand: not behind a dot, not the name of a member. */
 export function globalsIn(text: string, words: string[]): Set<string> {
   const found = new Set<string>();

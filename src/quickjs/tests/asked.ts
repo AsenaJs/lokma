@@ -5,7 +5,9 @@
  * module a name stands for. Whoever cuts a program to what it uses reads those names from the table:
  *
  * - `always`: every program keeps the rows of the name (`w:x` any property, `p:process.x`, `g:x`).
- * - `named`: native code asks for it only on the way from something that the program names.
+ * - `named`: native code asks for it only on the way from something that the program names. For a global and for what is
+ *   read from `process` or `Bun`, the third column has the words that lead there, as `scripts/build/lokma/cut-rules.ts`
+ *   describes them: with one of them the name stays. `-`: no program that is cut gets there, or the asker does without it.
  * - `loads`: a built-in module or function that native code loads by this name. It stays while the
  *   code that says the name stays.
  * - `mentions`: the text says the name of a built-in module and loads nothing.
@@ -29,8 +31,12 @@ const table = new Map<string, string>();
 const problems: string[] = [];
 for (const line of readFileSync(join(quickjs, "glue/asked.tsv"), "utf8").split("\n").slice(1)) {
   if (!line) continue;
-  const [kind, name] = line.split("\t");
+  const [kind, name, by] = line.split("\t");
+  const needsWay = kind === "named" && /^[gp]:/.test(name ?? "");
+  const isWay = /^(-|[a-z]+:\S+( [a-z]+:\S+)*)$/.test(by ?? "");
   if (!kinds.includes(kind) || !name) problems.push(`asked.tsv: not a row: ${line}`);
+  else if (needsWay ? !isWay : by !== undefined)
+    problems.push(`asked.tsv: ${name} ${needsWay ? "does not say what leads there" : "has a third column"}`);
   else if (table.has(name)) problems.push(`asked.tsv: twice: ${name}`);
   else table.set(name, kind);
 }

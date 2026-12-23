@@ -3211,6 +3211,7 @@ version = "0.0.0"
 dependencies = [
  "bun_core",
  "bun_highway",
+ "bun_removable_features",
  "bun_zstd",
  "thiserror",
 ]

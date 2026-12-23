@@ -1,4 +1,4 @@
-kind	name
+kind	name	by
 always	p:process.emit
 always	p:process.listenerCount
 always	w:cause
@@ -26,29 +26,29 @@ always	w:toString
 always	w:value
 always	w:valueOf
 always	w:wyhash
-named	g:Bun
-named	g:Error
-named	g:Node
-named	g:WeakSet
-named	g:atob
-named	g:btoa
-named	g:console
-named	g:process
-named	p:Bun.main
-named	p:Bun.redis
-named	p:Bun.sql
-named	p:process._fatalException
-named	p:process._kill
-named	p:process.argv
-named	p:process.dlopen
-named	p:process.env
-named	p:process.execArgv
-named	p:process.nextTick
-named	p:process.noDeprecation
-named	p:process.reallyExit
-named	p:process.stderr
-named	p:process.stdout
-named	p:process.throwDeprecation
+named	g:Bun	-
+named	g:Error	-
+named	g:Node	-
+named	g:WeakSet	-
+named	g:atob	m:node:buffer
+named	g:btoa	m:node:buffer
+named	g:console	-
+named	g:process	q:env
+named	p:Bun.main	p:process.mainModule
+named	p:Bun.redis	-
+named	p:Bun.sql	-
+named	p:process._fatalException	-
+named	p:process._kill	p:process.kill
+named	p:process.argv	p:Bun.argv m:node:util
+named	p:process.dlopen	-
+named	p:process.env	q:env
+named	p:process.execArgv	m:node:util
+named	p:process.nextTick	p:process.emitWarning p:process.on p:process.once
+named	p:process.noDeprecation	-
+named	p:process.reallyExit	p:process.exit
+named	p:process.stderr	p:console._stderr
+named	p:process.stdout	p:console._stdout
+named	p:process.throwDeprecation	-
 named	w:Symbol_asyncDispose
 named	w:Symbol_asyncIterator
 named	w:Symbol_dispose
