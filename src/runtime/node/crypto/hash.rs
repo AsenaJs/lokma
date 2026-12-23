@@ -441,6 +441,9 @@ impl Hmac {
         encoding: JsLocal<'a>,
     ) -> Result<'a, JsLocal<'a>> {
         if self.ctx.get().is_none() {
+            if encoding.to_js().is_symbol() {
+                return encode(&cx.heap, &[], Encoding::Buffer);
+            }
             return match parse_digest_encoding(cx, encoding)? {
                 Encoding::Buffer => encode(&cx.heap, &[], Encoding::Buffer),
                 _ => Ok(cx.heap.empty_string().as_value()),

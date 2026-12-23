@@ -235,7 +235,8 @@ impl DiffieHellmanBase {
         mut generator: JsLocal<'a>,
         mut generator_encoding: JsLocal<'a>,
     ) -> Result<'a, DiffieHellman> {
-        const EXPECTED_NUMBER_STRING_OR_BUFFER_SOURCE: &str = "one of type number or string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView";
+        const EXPECTED_NUMBER_STRING_OR_BUFFER_SOURCE: &str =
+            "of type number, string, ArrayBuffer, Buffer, TypedArray, or DataView";
         const MIN_PRIME_BITS: i32 = 2;
         const MIN_GENERATOR: i32 = 2;
         let bits = if size_or_key.to_js().is_number() {
@@ -640,7 +641,7 @@ impl ECDH {
             .ok_or_else(|| operation_failed(heap, "Failed to convert Buffer to BN"))?;
         let group = self.key.get().group();
         if !ec::is_key_valid_for_curve(group, &scalar) {
-            let message = format_args!("Private key is not valid for specified curve.");
+            let message = format_args!("Private key is not valid for specified curve");
             return Err(heap.error_with_code(ErrorCode::CRYPTO_INVALID_KEYTYPE, message));
         }
         let key = ec::key_pair_from_scalar(group.curve_nid(), &scalar)

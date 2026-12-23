@@ -730,7 +730,7 @@ impl SubtleCrypto {
             }
             SupportsOperation::DeriveBits => {
                 if has_last && !last.value.to_js().is_null() {
-                    length = Some(last.to_unsigned_long(cx)?);
+                    length = Some(last.to_wrapping_unsigned_long(cx)?);
                 }
             }
             SupportsOperation::GetPublicKey => {

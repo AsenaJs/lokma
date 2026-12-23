@@ -261,6 +261,15 @@ impl<'a> ValueToConvert<'a, '_> {
         self.convert_to_int(cx, u32::MAX)
     }
 
+    /// Without `[EnforceRange]`: modulo 2^32, so `undefined` is 0.
+    pub(super) fn to_wrapping_unsigned_long(self, cx: &mut JsScope<'a>) -> Result<'a, u32> {
+        if self.value.to_js().is_big_int() {
+            let message = format_args!("Conversion from 'BigInt' to 'number' is not allowed.");
+            return Err(cx.heap.type_error(message));
+        }
+        Ok(self.value.to_js().coerce_to_i32(cx.global())? as u32)
+    }
+
     fn to_unsigned_short(self, cx: &mut JsScope<'a>) -> Result<'a, u16> {
         Ok(self.convert_to_int(cx, u16::MAX.into())? as u16)
     }
@@ -338,6 +347,9 @@ impl<'a> ValueToConvert<'a, '_> {
     pub(super) fn to_key_usages(self, cx: &mut JsScope<'a>) -> Result<'a, KeyUsages> {
         let mut usages = KeyUsages::empty();
         self.for_each_element(cx, &mut |cx, usage| {
+            if usage.value.to_js().is_symbol() {
+                return Err(cx.heap.type_error(format_args!("value must be a string")));
+            }
             usages |= usage.to_enumeration(cx, "KeyUsage", KeyUsage::from_name)?;
             Ok(())
         })?;
