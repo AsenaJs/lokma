@@ -389,7 +389,7 @@ fn date_of<'a>(
         value.to_js().to_number(cx.global())?
     };
     let date = cx.heap.create_date(time).to_js();
-    if !object.may_be_prototype() {
+    if !object.may_be_prototype() && object.to_js().js_type() != bun_jsc::JSType::ProxyObject {
         object.to_js().put(cx.global(), name, date);
     }
     Ok(date)

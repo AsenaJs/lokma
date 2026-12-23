@@ -69,6 +69,7 @@ void lk_error_install(JSContext *ctx);
 void lk_atomics_install(JSRuntime *rt);
 
 bool json_install(JSContext *ctx);
+bool lk_language_define_keyed_promises(JSContext *ctx);
 bool collation_install(JSContext *ctx);
 bool intl_format_install(JSContext *ctx);
 
@@ -242,6 +243,7 @@ bool lk_intl_define(JSContext *ctx)
 static _Atomic size_t vm_option_stack_usage;
 static _Atomic bool vm_option_keeps_garbage;
 static _Atomic bool vm_option_without_temporal;
+static _Atomic bool vm_option_without_await_dictionary;
 
 bool Bun__Temporal__isDisabled(void)
 {
@@ -2206,7 +2208,7 @@ static bool vm_parse_bool(const char *text, bool *value)
 }
 
 /// Reads the options that mean something to this engine from the environment: `BUN_JSC_maxPerThreadStackUsage`,
-/// `BUN_JSC_useGC` and `BUN_JSC_useTemporal`. The others steer parts of JavaScriptCore that do not exist here and are
+/// `BUN_JSC_useGC`, `BUN_JSC_useTemporal` and `BUN_JSC_useAwaitDictionary`. The others steer parts of JavaScriptCore that do not exist here and are
 /// passed over.
 void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmText entry), bool eval_mode, bool one_shot, bool short_lived_globals, bool runs_compiled_code, bool locks_builtins, bool is_compiler)
 {
@@ -2231,6 +2233,12 @@ void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmTe
             bool uses;
             if (vm_parse_bool(value, &uses))
                 vm_option_without_temporal = !uses;
+            else
+                on_invalid((VmText){ entry, strlen(entry) });
+        } else if (vm_option_value(entry + 8, "useAwaitDictionary", &value)) {
+            bool uses;
+            if (vm_parse_bool(value, &uses))
+                vm_option_without_await_dictionary = !uses;
             else
                 on_invalid((VmText){ entry, strlen(entry) });
         }
@@ -2258,6 +2266,11 @@ static bool vm_remove_engine_globals(JSContext *ctx)
         && JS_DeleteProperty(ctx, ctx->global_obj, JS_ATOM_Symbol_toStringTag, 0) >= 0;
     JS_FreeAtom(ctx, internal_error);
     return removed;
+}
+
+static bool vm_define_keyed_promises(JSContext *ctx)
+{
+    return vm_option_without_await_dictionary || lk_language_define_keyed_promises(ctx);
 }
 
 static LkValue vm_require_map(JSContext *ctx)
@@ -2358,7 +2371,7 @@ static JSContext *vm_create_realm(JSRuntime *rt, uint32_t identifier, bool is_de
     realm->dom_context = Bun__Bindgen__DomContextNative__createForRealm(ctx, identifier);
     if (!vm_runtime(rt)->realm)
         vm_runtime(rt)->realm = ctx;
-    if (!json_install(ctx) || !collation_install(ctx) || !intl_format_install(ctx) || !vm_remove_engine_globals(ctx) || !vm_keep_weak_ref_targets(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx) || !lk_coverage_define_counters(ctx)) {
+    if (!json_install(ctx) || !collation_install(ctx) || !intl_format_install(ctx) || !vm_remove_engine_globals(ctx) || !vm_define_keyed_promises(ctx) || !vm_keep_weak_ref_targets(ctx) || !lk_builtins_init(ctx) || !vm_define_natives(ctx) || !vm_define_globals(ctx) || !lk_coverage_define_counters(ctx)) {
         if (is_default)
             vm_give_up(ctx, "set up the JavaScript global object");
         lk_scope_close(runtime, mark);
