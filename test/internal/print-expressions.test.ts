@@ -53,5 +53,5 @@ test("every expression has an output of the stock Bun", () => {
 
 describe("lokma -p prints what bun -p prints", () => {
   test.concurrent.each(expressions.filter(expression => !open.has(expression)))("%s", printsWhatStockBunPrints);
-  test.todo.each([...open])("%s", printsWhatStockBunPrints);
+  test.failing.each([...open])("%s", printsWhatStockBunPrints);
 });
