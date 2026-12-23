@@ -50454,88 +50454,94 @@ exception:
 
 /* Array sort */
 
+#include "stable-sort.h"
+
 typedef struct ValueSlot {
     JSValue val;
     JSString *str;
     int64_t pos;
 } ValueSlot;
 
-struct array_sort_context {
-    JSContext *ctx;
-    int exception;
-    int has_method;
-    JSValueConst method;
-};
-
-static int js_array_cmp_generic(const void *a, const void *b, void *opaque) {
-    struct array_sort_context *psc = opaque;
-    JSContext *ctx = psc->ctx;
-    JSValueConst argv[2];
-    JSValue res;
-    ValueSlot *ap = (ValueSlot *)(void *)a;
-    ValueSlot *bp = (ValueSlot *)(void *)b;
-    int cmp;
-
-    if (psc->exception)
-        return 0;
-
-    if (psc->has_method) {
-        argv[0] = ap->val;
-        argv[1] = bp->val;
-        res = JS_Call(ctx, psc->method, JS_UNDEFINED, 2, argv);
-        if (JS_IsException(res))
-            goto exception;
-        if (JS_VALUE_GET_TAG(res) == JS_TAG_INT) {
-            int val = JS_VALUE_GET_INT(res);
-            cmp = (val > 0) - (val < 0);
-        } else {
-            double val;
-            if (JS_ToFloat64Free(ctx, &val, res) < 0)
-                goto exception;
-            cmp = (val > 0) - (val < 0);
-        }
-    } else {
-        /* Not supposed to bypass ToString even for identical objects as
-         * tested in test262/test/built-ins/Array/prototype/sort/bug_596_1.js
-         */
-        if (!ap->str) {
-            JSValue str = JS_ToString(ctx, ap->val);
-            if (JS_IsException(str))
-                goto exception;
-            ap->str = JS_VALUE_GET_STRING(str);
-        }
-        if (!bp->str) {
-            JSValue str = JS_ToString(ctx, bp->val);
-            if (JS_IsException(str))
-                goto exception;
-            bp->str = JS_VALUE_GET_STRING(str);
-        }
-        cmp = js_string_compare(ap->str, bp->str);
-    }
+static int js_array_cmp_text(const void *a, const void *b, void *opaque)
+{
+    const ValueSlot *ap = a, *bp = b;
+    int cmp = js_string_compare(ap->str, bp->str);
     if (cmp != 0)
         return cmp;
     /* make sort stable: compare array offsets */
     return (ap->pos > bp->pos) - (ap->pos < bp->pos);
+}
 
-exception:
-    psc->exception = 1;
-    return 0;
+/// What a comparator says: 1 if its first argument belongs before the second, else 0, and -1 for an exception. `false` counts
+/// as less, as in JavaScriptCore, so `(a, b) => a > b` sorts.
+static int js_sort_answer(JSContext *ctx, JSValue answer)
+{
+    double number;
+
+    switch (JS_VALUE_GET_TAG(answer)) {
+    case JS_TAG_INT:
+        return JS_VALUE_GET_INT(answer) < 0;
+    case JS_TAG_BOOL:
+        return !JS_VALUE_GET_BOOL(answer);
+    case JS_TAG_EXCEPTION:
+        return -1;
+    default:
+        if (JS_ToFloat64Free(ctx, &number, answer) < 0)
+            return -1;
+        return number < 0;
+    }
+}
+
+static int js_array_less(JSStableSort *s, JSValueConst a, JSValueConst b)
+{
+    JSValueConst argv[2] = { a, b };
+    return js_sort_answer(s->ctx, JS_Call(s->ctx, s->method, JS_UNDEFINED, 2, argv));
+}
+
+/// Sorts by the texts of the values, which are asked for once each, in their order.
+static int js_array_sort_texts(JSContext *ctx, JSValue *values, size_t count)
+{
+    ValueSlot *slots;
+    size_t i, texts = 0;
+    int ret = -1;
+
+    if (count == 0)
+        return 0;
+    slots = js_malloc(ctx, count * sizeof(*slots));
+    if (!slots)
+        return -1;
+    for (; texts < count; texts++) {
+        JSValue text = JS_ToString(ctx, values[texts]);
+        if (JS_IsException(text))
+            goto done;
+        slots[texts].val = values[texts];
+        slots[texts].str = JS_VALUE_GET_STRING(text);
+        slots[texts].pos = texts;
+    }
+    rqsort(slots, count, sizeof(*slots), js_array_cmp_text, NULL);
+    for (i = 0; i < count; i++)
+        values[i] = slots[i].val;
+    ret = 0;
+done:
+    for (i = 0; i < texts; i++)
+        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, slots[i].str));
+    js_free(ctx, slots);
+    return ret;
 }
 
 static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
                              int argc, JSValueConst *argv)
 {
-    struct array_sort_context asc = { ctx, 0, 0, argv[0] };
-    JSValue obj = JS_UNDEFINED;
-    ValueSlot *array = NULL;
+    JSStableSort sort = { .less = js_array_less, .ctx = ctx, .method = argv[0], .gallops = true };
+    JSValue obj = JS_UNDEFINED, *array = NULL, *elements;
     size_t array_size = 0, pos = 0, n = 0;
     int64_t i, len, undefined_count = 0;
+    uint32_t count;
     int present;
 
-    if (!JS_IsUndefined(asc.method)) {
-        if (js_check_callback(ctx, asc.method, "Array.prototype", "requires the comparator argument to be a function or undefined"))
+    if (!JS_IsUndefined(sort.method)) {
+        if (js_check_callback(ctx, sort.method, "Array.prototype", "requires the comparator argument to be a function or undefined"))
             goto exception;
-        asc.has_method = 1;
     }
     obj = JS_ToObject(ctx, this_val);
     if (js_get_length64(ctx, &len, obj))
@@ -50543,11 +50549,20 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
     if (len < 2)
         return obj;
 
-    /* XXX: should special case fast arrays */
-    for (i = 0; i < len; i++) {
+    if (js_get_fast_array(ctx, obj, &elements, &count) && count == len) {
+        array = js_malloc(ctx, len * sizeof(*array));
+        if (!array)
+            goto exception;
+        for (i = 0; i < len; i++) {
+            if (JS_IsUndefined(elements[i]))
+                undefined_count++;
+            else
+                array[pos++] = js_dup(elements[i]);
+        }
+    } else for (i = 0; i < len; i++) {
         if (pos >= array_size) {
             size_t new_size;
-            ValueSlot *new_array;
+            JSValue *new_array;
             new_size = (array_size + (array_size >> 1) + 31) & ~15;
             new_array = js_realloc(ctx, array, new_size * sizeof(*array));
             if (new_array == NULL)
@@ -50555,28 +50570,23 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
             array = new_array;
             array_size = new_size;
         }
-        present = JS_TryGetPropertyInt64(ctx, obj, i, &array[pos].val);
+        present = JS_TryGetPropertyInt64(ctx, obj, i, &array[pos]);
         if (present < 0)
             goto exception;
         if (present == 0)
             continue;
-        if (JS_IsUndefined(array[pos].val)) {
+        if (JS_IsUndefined(array[pos])) {
             undefined_count++;
             continue;
         }
-        array[pos].str = NULL;
-        array[pos].pos = i;
         pos++;
     }
-    rqsort(array, pos, sizeof(*array), js_array_cmp_generic, &asc);
-    if (asc.exception)
+    if (JS_IsUndefined(sort.method) ? js_array_sort_texts(ctx, array, pos) : js_stable_sort(&sort, array, pos))
         goto exception;
 
     /* XXX: should special case fast arrays */
     while (n < pos) {
-        if (array[n].str)
-            JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, array[n].str));
-        if (JS_SetPropertyInt64(ctx, obj, n, array[n].val) < 0) {
+        if (JS_SetPropertyInt64(ctx, obj, n, array[n]) < 0) {
             n++;
             goto exception;
         }
@@ -50594,11 +50604,8 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
     return obj;
 
 exception:
-    for (; n < pos; n++) {
-        JS_FreeValue(ctx, array[n].val);
-        if (array[n].str)
-            JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, array[n].str));
-    }
+    for (; n < pos; n++)
+        JS_FreeValue(ctx, array[n]);
     js_free(ctx, array);
 fail:
     JS_FreeValue(ctx, obj);
@@ -68252,57 +68259,27 @@ static JSValue js_TA_get_float64(JSContext *ctx, const void *a) {
     return js_float64(*(const double *)a);
 }
 
+/// A sort of a typed array with a comparator: it moves the numbers of the elements, and `values` is a copy of these.
 struct TA_sort_context {
-    JSContext *ctx;
-    int exception;
+    JSStableSort sort;
     const uint8_t *values;
-    JSValueConst cmp;
     JSValue (*getfun)(JSContext *ctx, const void *a);
     int elt_size;
 };
 
-static int js_TA_cmp_generic(const void *a, const void *b, void *opaque) {
-    struct TA_sort_context *psc = opaque;
-    JSContext *ctx = psc->ctx;
-    uint32_t a_idx, b_idx;
+static int js_TA_less(JSStableSort *s, JSValueConst a, JSValueConst b)
+{
+    struct TA_sort_context *psc = (struct TA_sort_context *)s;
+    JSContext *ctx = s->ctx;
     JSValue argv[2];
-    JSValue res;
-    int cmp;
+    int less;
 
-    cmp = 0;
-    if (!psc->exception) {
-        a_idx = *(uint32_t *)a;
-        b_idx = *(uint32_t *)b;
-        argv[0] = psc->getfun(ctx, psc->values +
-                              a_idx * (size_t)psc->elt_size);
-        argv[1] = psc->getfun(ctx, psc->values +
-                              b_idx * (size_t)(psc->elt_size));
-        res = JS_Call(ctx, psc->cmp, JS_UNDEFINED, 2, vc(argv));
-        if (JS_IsException(res)) {
-            psc->exception = 1;
-            goto done;
-        }
-        if (JS_VALUE_GET_TAG(res) == JS_TAG_INT) {
-            int val = JS_VALUE_GET_INT(res);
-            cmp = (val > 0) - (val < 0);
-        } else {
-            double val;
-            if (JS_ToFloat64Free(ctx, &val, res) < 0) {
-                psc->exception = 1;
-                goto done;
-            } else {
-                cmp = (val > 0) - (val < 0);
-            }
-        }
-        if (cmp == 0) {
-            /* make sort stable: compare array offsets */
-            cmp = (a_idx > b_idx) - (a_idx < b_idx);
-        }
-    done:
-        JS_FreeValue(ctx, argv[0]);
-        JS_FreeValue(ctx, argv[1]);
-    }
-    return cmp;
+    argv[0] = psc->getfun(ctx, psc->values + JS_VALUE_GET_INT(a) * (size_t)psc->elt_size);
+    argv[1] = psc->getfun(ctx, psc->values + JS_VALUE_GET_INT(b) * (size_t)psc->elt_size);
+    less = js_sort_answer(ctx, JS_Call(ctx, s->method, JS_UNDEFINED, 2, vc(argv)));
+    JS_FreeValue(ctx, argv[0]);
+    JS_FreeValue(ctx, argv[1]);
+    return less;
 }
 
 static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
@@ -68322,11 +68299,9 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
     if (typed_array_is_oob(p))
         return JS_ThrowTypeErrorArrayBufferOOB(ctx);
 
-    tsc.ctx = ctx;
-    tsc.exception = 0;
-    tsc.cmp = argv[0];
+    tsc.sort = (JSStableSort){ .less = js_TA_less, .ctx = ctx, .method = argv[0] };
 
-    if (!JS_IsUndefined(tsc.cmp) && js_check_callback(ctx, tsc.cmp, "TypedArray.prototype", "requires the comparator argument to be a function or undefined"))
+    if (!JS_IsUndefined(tsc.sort.method) && js_check_callback(ctx, tsc.sort.method, "TypedArray.prototype", "requires the comparator argument to be a function or undefined"))
         return JS_EXCEPTION;
 
     len = p->u.array.count;
@@ -68381,26 +68356,23 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
             abort();
         }
         elt_size = 1 << typed_array_size_log2(p->class_id);
-        if (!JS_IsUndefined(tsc.cmp)) {
-            uint32_t *array_idx;
+        if (!JS_IsUndefined(tsc.sort.method)) {
+            JSValue *array_idx;
             void *array_tmp;
             size_t i;
 
-            /* XXX: a stable sort would use less memory */
-            array_idx = js_calloc(ctx, len, sizeof(array_idx[0]));
+            array_idx = js_malloc(ctx, len * sizeof(array_idx[0]));
             if (!array_idx)
                 return JS_EXCEPTION;
             for(i = 0; i < len; i++)
-                array_idx[i] = i;
+                array_idx[i] = js_int32(i);
             tsc.elt_size = elt_size;
             array_tmp = js_malloc(ctx, len * elt_size);
             if (!array_tmp)
                 goto fail;
             memcpy(array_tmp, p->u.array.u.ptr, len * elt_size);
             tsc.values = array_tmp;
-            rqsort(array_idx, len, sizeof(array_idx[0]),
-                   js_TA_cmp_generic, &tsc);
-            if (tsc.exception) {
+            if (js_stable_sort(&tsc.sort, array_idx, len)) {
             fail:
                 js_free(ctx, array_tmp);
                 js_free(ctx, array_idx);
@@ -68413,19 +68385,19 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
             switch(elt_size) {
             case 1:
                 for(i = 0; i < len; i++)
-                    p->u.array.u.uint8_ptr[i] = ((uint8_t *)array_tmp)[array_idx[i]];
+                    p->u.array.u.uint8_ptr[i] = ((uint8_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
                 break;
             case 2:
                 for(i = 0; i < len; i++)
-                    p->u.array.u.uint16_ptr[i] = ((uint16_t *)array_tmp)[array_idx[i]];
+                    p->u.array.u.uint16_ptr[i] = ((uint16_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
                 break;
             case 4:
                 for(i = 0; i < len; i++)
-                    p->u.array.u.uint32_ptr[i] = ((uint32_t *)array_tmp)[array_idx[i]];
+                    p->u.array.u.uint32_ptr[i] = ((uint32_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
                 break;
             case 8:
                 for(i = 0; i < len; i++)
-                    p->u.array.u.uint64_ptr[i] = ((uint64_t *)array_tmp)[array_idx[i]];
+                    p->u.array.u.uint64_ptr[i] = ((uint64_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
                 break;
             default:
                 abort();
@@ -68434,9 +68406,7 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
             js_free(ctx, array_tmp);
             js_free(ctx, array_idx);
         } else {
-            rqsort(p->u.array.u.ptr, len, elt_size, cmpfun, &tsc);
-            if (tsc.exception)
-                return JS_EXCEPTION;
+            rqsort(p->u.array.u.ptr, len, elt_size, cmpfun, NULL);
         }
     }
     return js_dup(this_val);
