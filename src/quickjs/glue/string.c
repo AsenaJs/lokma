@@ -5,11 +5,10 @@ void mi_free(void *pointer);
 #define string_free_global mi_free
 #endif
 
+#include "ErrorCode.generated.h"
+
 LkValue Bun__createErrorWithCode(JSContext *ctx, uint16_t code, const BunString *message);
 JSValue json_parse(JSContext *ctx, JSValueConst value);
-
-#define STRING_CODE_MEMORY_ALLOCATION_FAILED 141
-#define STRING_CODE_TOO_LONG 223
 
 #define STRING_NEVER_ATOM (1u << 6)
 #define STRING_SHARE_MINIMUM 256
@@ -347,7 +346,7 @@ static JSValue string_throw_code(JSContext *ctx, uint16_t code, const char *text
 
 static JSValue string_throw_too_long(JSContext *ctx)
 {
-    return string_throw_code(ctx, STRING_CODE_TOO_LONG, "Cannot create a string longer than 1073741823 characters");
+    return string_throw_code(ctx, LK_ERR_STRING_TOO_LONG, "Cannot create a string longer than 1073741823 characters");
 }
 
 static JSValue string_new_value(JSContext *ctx, LkStringView view)
@@ -376,7 +375,7 @@ static JSValue string_new_from_bun(JSContext *ctx, const BunString *string)
     case LK_BUN_STRING_DEAD:
         return string_throw_too_long(ctx);
     case LK_BUN_STRING_OUT_OF_MEMORY:
-        return string_throw_code(ctx, STRING_CODE_MEMORY_ALLOCATION_FAILED, "Failed to allocate memory");
+        return string_throw_code(ctx, LK_ERR_MEMORY_ALLOCATION_FAILED, "Failed to allocate memory");
     case LK_BUN_STRING_IMPL:
         return string_new_value(ctx, string_view_of_impl(string->impl.wtf));
     case LK_BUN_STRING_SLICE:
@@ -1095,7 +1094,7 @@ BunString JSC__JSString__view(LkValue string, JSContext *ctx, LkValue *owner)
 bool JSC__JSString__ownsItsCharacters(LkValue string)
 {
     JSString *flat = string_flat(lk_decode(string));
-    return flat && flat->kind != JS_STRING_KIND_SLICE;
+    return flat && flat->kind != JS_STRING_KIND_SLICE && flat->kind != JS_STRING_KIND_EXTERNAL;
 }
 
 LkValue JSC__JSString__createByCopying(JSContext *ctx, const uint8_t *characters, size_t byte_length, bool is_8_bit)

@@ -72,7 +72,7 @@ fn makes_code(mut path: &[u8]) -> Option<&'static str> {
 
 /// A name that is looked up as a file, not as a package.
 fn is_path(name: &[u8]) -> bool {
-    name.starts_with(b".") || name.starts_with(b"/") || name.contains(&b'~')
+    name.starts_with(b".") || name.starts_with(b"/") || name.starts_with(ROOTS[1])
 }
 
 fn whole_object(path: &[u8]) -> Option<&'static str> {
@@ -359,7 +359,12 @@ mod tests {
 
     #[test]
     fn a_package_that_is_named_like_a_data_file_is_code() {
-        for name in [&b"config.json"[..], b"words.txt", b"@scope/base.sqlite"] {
+        for name in [
+            &b"config.json"[..],
+            b"words.txt",
+            b"@scope/base.sqlite",
+            b"pkg/~config.json",
+        ] {
             assert_eq!(
                 obstacles(&[Seen::Module(name)]).len(),
                 1,
@@ -368,7 +373,10 @@ mod tests {
             );
         }
         assert_eq!(
-            obstacles(&[Seen::Module(b"./config.json")]),
+            obstacles(&[
+                Seen::Module(b"./config.json"),
+                Seen::Module(b"B:/~BUN/root/config.json"),
+            ]),
             Vec::<String>::new()
         );
     }

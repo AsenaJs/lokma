@@ -38,18 +38,18 @@ impl Parts {
         }
     }
 
-    pub(crate) fn prepend(&mut self, kind: &'static str, value: &str) {
-        if value.is_empty() {
-            return;
+    pub(crate) fn append(&mut self, other: &Parts) {
+        let length = self.text.len();
+        self.text.push_str(&other.text);
+        self.kinds.extend(other.kinds.iter().map(|&(kind, end)| (kind, length + end)));
+    }
+
+    /// The same kind of text as this one, without a part.
+    pub(crate) fn empty(&self) -> Self {
+        Self {
+            is_text_only: self.is_text_only,
+            ..Self::default()
         }
-        self.text.insert_str(0, value);
-        if self.is_text_only {
-            return;
-        }
-        for part in &mut self.kinds {
-            part.1 += value.len();
-        }
-        self.kinds.insert(0, (kind, value.len()));
     }
 
     pub fn into_text(self) -> String {

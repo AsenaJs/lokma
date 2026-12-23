@@ -1,0 +1,247 @@
+#ifdef FORCE_GC_AT_MALLOC
+#undef FORCE_GC_AT_MALLOC
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wbuiltin-macro-redefined"
+#undef __SANITIZE_ADDRESS__
+#undef __has_feature
+#define __has_feature(feature) 0
+#pragma clang diagnostic pop
+#endif
+#include "harness.h"
+
+/// The heap of the engine between two full collections. No run of this file collects at every allocation, as the runs of the
+/// other units do: nothing would grow old. The second run has the small blocks of the release, which the address sanitizer
+/// replaces by one allocation each.
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+/// How many shapes begin with a property of this name.
+static int shapes_that_begin_with(const char *name)
+{
+    JSAtom atom = JS_NewAtom(ctx, name);
+    int count = 0;
+    for (int i = 0; i < rt->shape_hash_size; i++)
+        for (JSShape *shape = rt->shape_hash[i]; shape; shape = shape->shape_hash_next)
+            count += shape->prop_count > 0 && get_shape_prop(shape)->atom == atom;
+    JS_FreeAtom(ctx, atom);
+    return count;
+}
+
+static void prepare(void)
+{
+    rt->keeps_shapes = true;
+    js("globalThis.kept = null; undefined");
+    collect();
+}
+
+/// The caches of the JIT hold shapes too, so what the kept shapes do is counted with the interpreter alone.
+static void translate(bool does)
+{
+#ifdef LOKMA_JIT
+    t2_enabled = does;
+#endif
+}
+
+static void a_shape_that_comes_again_stays(void)
+{
+    translate(false);
+    static const char make[] = "kept = make()";
+    js("globalThis.make = () => ({ sku: 1, count: 2, price: 3, name: 4, tags: 5, done: 6 }); undefined");
+    size_t mark = lk_scope_open(runtime);
+    js(make);
+    js("kept = null");
+    lk_scope_close(runtime, mark);
+    CHECK(shapes_that_begin_with("sku") == 0);
+
+    mark = lk_scope_open(runtime);
+    js(make);
+    js("kept = null");
+    lk_scope_close(runtime, mark);
+    CHECK(shapes_that_begin_with("sku") == 6);
+
+    mark = lk_scope_open(runtime);
+    js(make);
+    CHECK(shapes_that_begin_with("sku") == 6);
+    JSShape *shape = JS_VALUE_GET_OBJ(lk_decode(js("kept")))->shape;
+    CHECK(shape->prop_count == 6 && shape->prev_shape && shape->prev_shape->next_shape == shape && shape->prev_shape->prop_count == 5);
+    CHECK(holds("JSON.stringify(kept) === '{\"sku\":1,\"count\":2,\"price\":3,\"name\":4,\"tags\":5,\"done\":6}'"));
+    js("kept = null");
+    lk_scope_close(runtime, mark);
+    collect();
+    CHECK(shapes_that_begin_with("sku") == 0);
+    js("delete globalThis.make");
+    translate(true);
+}
+
+/// What the statements of `node:sqlite` do for their rows.
+static void an_object_holds_its_shape_for_others(void)
+{
+    static const char make[] = "(() => { const row = Object.create(null); row.uno = 1; row.dos = 2; row.tres = 3; return row })()";
+    collect();
+    size_t outer = lk_scope_open(runtime);
+    const JSShape *held = JS_VALUE_GET_OBJ(lk_decode(js(make)))->shape;
+    for (int i = 0; i < 4; i++) {
+        size_t mark = lk_scope_open(runtime);
+        CHECK(JS_VALUE_GET_OBJ(lk_decode(js(make)))->shape == held);
+        lk_scope_close(runtime, mark);
+        if (i == 1)
+            collect();
+    }
+    lk_scope_close(runtime, outer);
+}
+
+static void a_kept_shape_is_not_changed(void)
+{
+    CHECK(holds("(() => { const make = () => ({ sku: 1, count: 2, price: 3 }); let last;"
+                "  for (let i = 0; i < 8; i++) {"
+                "    const deleted = make(), frozen = make(), moved = make(), other = make(), grown = make(), hidden = make();"
+                "    delete deleted.count; deleted.late = 4;"
+                "    Object.freeze(frozen);"
+                "    Object.setPrototypeOf(moved, null);"
+                "    other.other = 4; grown.late = 4; grown.later = 5;"
+                "    Object.defineProperty(hidden, 'late', { value: 4, enumerable: false });"
+                "    last = [make(), deleted, frozen, moved, other, grown, hidden].map(o => Object.keys(o).join()"
+                "      + Object.isFrozen(o) + (Object.getPrototypeOf(o) === null)).join(' ');"
+                "    if (last !== 'sku,count,pricefalsefalse sku,price,latefalsefalse sku,count,pricetruefalse sku,count,pricefalsetrue '"
+                "      + 'sku,count,price,otherfalsefalse sku,count,price,late,laterfalsefalse sku,count,pricefalsefalse') return false;"
+                "  } return true })()"));
+    CHECK(holds("(() => { const wide = n => { const o = {}; for (let i = 0; i < n; i++) o['p' + i] = i; return o };"
+                "  for (let i = 0; i < 4; i++) for (const n of [47, 48, 49, 200]) { const o = wide(n);"
+                "    if (Object.keys(o).length !== n || o['p' + (n - 1)] !== n - 1 || o['p' + n] !== undefined) return false }"
+                "  return true })()"));
+    collect();
+}
+
+static void a_freed_block_is_used_again(void)
+{
+    if (JS_ARENA_LARGE_BLOCKS_ONLY)
+        return;
+    js_flush_block_caches(rt);
+    size_t used = rt->malloc_state.malloc_size, blocks = rt->malloc_state.malloc_count;
+    for (size_t size = 1; size <= JS_ARENA_MAX_SMALL_SIZE - sizeof(JSMallocBlockHeader); size++) {
+        uint8_t *first = js_malloc_rt(rt, size), *second = js_malloc_rt(rt, size);
+        JSBlockCache *cache = &rt->arena_state.cache[container_of(first, JSMallocBlockHeader, user_data)->block_size_idx];
+        size_t usable = js_malloc_usable_size_rt(rt, first);
+        uint32_t before = cache->count;
+        js_free_rt(rt, first);
+        js_free_rt(rt, second);
+        if (usable < size || cache->count != before + 2 || cache->head != second || js_malloc_rt(rt, size) != second || js_malloc_rt(rt, size) != first
+            || cache->count != before || js_malloc_usable_size_rt(rt, first) != usable) {
+            CHECK(!"a block of this size comes back");
+            printf("     %zu bytes\n", size);
+        }
+        memset(first, 0xff, size);
+        memset(second, 0xff, size);
+        js_free_rt(rt, first);
+        js_free_rt(rt, second);
+    }
+    CHECK(rt->malloc_state.malloc_size == used && rt->malloc_state.malloc_count == blocks);
+
+    void *many[3 * JS_BLOCK_CACHE_MAX];
+    for (size_t i = 0; i < countof(many); i++)
+        many[i] = js_malloc_rt(rt, 100);
+    for (size_t i = 0; i < countof(many); i++)
+        js_free_rt(rt, many[i]);
+    int full = 0;
+    for (int i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++)
+        full += rt->arena_state.cache[i].count == JS_BLOCK_CACHE_MAX;
+    CHECK(full == 1 && rt->malloc_state.malloc_size == used && rt->malloc_state.malloc_count == blocks);
+    js_flush_block_caches(rt);
+    for (int i = 0; i < JS_ARENA_BLOCK_SIZE_COUNT; i++)
+        CHECK(!rt->arena_state.cache[i].count && !rt->arena_state.cache[i].head);
+    CHECK(rt->malloc_state.malloc_size == used && rt->malloc_state.malloc_count == blocks);
+}
+
+static void prepare_cycles(void)
+{
+    js("globalThis.cycle = more => { const request = { more }, answer = { request }; request.answer = answer; request.done = () => answer; return request };"
+       "globalThis.watch = object => { globalThis.weak = new WeakRef(object); return object };"
+       "globalThis.gone = () => weak.deref() === undefined; undefined");
+    collect();
+    CHECK(rt->young_threshold == rt->malloc_state.malloc_size + JS_YOUNG_STEP);
+}
+
+static void young_garbage_goes_without_a_full_collection(void)
+{
+    js("watch(cycle()); undefined");
+    CHECK(holds("!gone()"));
+    js_collect_young(rt);
+    CHECK(holds("gone()"));
+
+    js("globalThis.held = watch(cycle()); undefined");
+    for (int i = 0; i < 4; i++)
+        js_collect_young(rt);
+    size_t mark = lk_scope_open(runtime);
+    CHECK(JS_GC_AGE(JS_VALUE_GET_PTR(lk_decode(js("held")))) == JS_GC_OLD);
+    lk_scope_close(runtime, mark);
+    CHECK(holds("!gone() && held.answer.request === held && held.done() === held.answer"));
+    js("delete globalThis.held");
+    js_collect_young(rt);
+    CHECK(holds("!gone()"));
+    collect();
+    CHECK(holds("gone()"));
+}
+
+/// What is old and only young garbage holds goes with it: objects, variables, functions that wait, a prototype.
+static void old_objects_go_with_the_young_that_held_them(void)
+{
+    static const char *const old[] = {
+        "({ a: { b: [1, 'two'] } })",
+        "(() => { let count = { n: 1 }; return () => count.n++ })()",
+        "(() => { let go; const wait = new Promise(r => { go = r }); const f = async () => { const o = { wait }; await wait; return o }; return { p: f(), go } })()",
+        "(() => { const steps = (function* () { const o = {}; yield o; yield 2 })(); steps.next(); return steps })()",
+        "new (class Old { #x = [1]; get x() { return this.#x } })()",
+        "new Map([[{}, []], ['a', new Set([{}])]])",
+        "Promise.reject(1).catch(() => {}).then(() => ({}))",
+    };
+    for (size_t i = 0; i < countof(old); i++) {
+        js("globalThis.before = null; undefined");
+        collect();
+        size_t mark = lk_scope_open(runtime);
+        give("before", js(old[i]));
+        js("watch(before); undefined");
+        lk_scope_close(runtime, mark);
+        jobs();
+        for (int j = 0; j < 4; j++)
+            js_collect_young(rt);
+        CHECK(holds("!gone()"));
+        js("cycle(before); before = null; undefined");
+        CHECK(holds("!gone()"));
+        js_collect_young(rt);
+        CHECK(holds("gone()"));
+    }
+    js("delete globalThis.before");
+}
+
+static void a_growing_heap_is_collected_in_small_steps(void)
+{
+    size_t threshold = JS_GetGCThreshold(rt);
+    collect();
+    JS_SetGCThreshold(rt, (size_t)1 << 40);
+    size_t used = rt->malloc_state.malloc_size;
+    js("globalThis.kept = []; for (let i = 0; i < 30000; i++) { const request = cycle(i); if (i % 1000 === 0) kept.push(request) } undefined");
+    CHECK(JS_GetGCThreshold(rt) == (size_t)1 << 40);
+    CHECK(rt->malloc_state.malloc_size < used + 2 * JS_YOUNG_STEP + (64u << 10));
+    CHECK(holds("kept.length === 30 && kept.every((request, i) => request.more === i * 1000 && request.done() === request.answer)"));
+
+    JS_SetGCThreshold(rt, SIZE_MAX);
+    CHECK(rt->young_threshold == SIZE_MAX);
+    js("kept = []; for (let i = 0; i < 10000; i++) cycle(i); undefined");
+    CHECK(rt->malloc_state.malloc_size > used + 2 * JS_YOUNG_STEP);
+    js("kept = null");
+    JS_SetGCThreshold(rt, threshold);
+    collect();
+    CHECK(rt->young_threshold != SIZE_MAX);
+}
+
+RUN_TESTS({ "prepare", prepare },
+    { "a shape that comes again stays", a_shape_that_comes_again_stays },
+    { "an object holds its shape for others", an_object_holds_its_shape_for_others },
+    { "a kept shape is not changed", a_kept_shape_is_not_changed },
+    { "a freed block is used again", a_freed_block_is_used_again },
+    { "prepare cycles", prepare_cycles },
+    { "young garbage goes without a full collection", young_garbage_goes_without_a_full_collection },
+    { "old objects go with the young that held them", old_objects_go_with_the_young_that_held_them },
+    { "a growing heap is collected in small steps", a_growing_heap_is_collected_in_small_steps })

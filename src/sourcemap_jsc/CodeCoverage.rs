@@ -1335,6 +1335,7 @@ fn find_or_insert<'a>(
     let source_contents = source_contents_str.to_utf8();
     let source_hash = bun_wyhash::hash(source_contents.slice());
 
+    // Another text replaces the entry: the line table and the saved source map describe one text.
     if let Some(existing) = map.get_mut(&hash)
         && (existing.source_hash == source_hash || !existing.loads.is_empty())
     {

@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use bstr::ByteSlice;
 use bun_jsc::bindgen::{JsHeap, JsLocal, JsScope, JsWrapper};
-use bun_jsc::{ErrorCode, JsClass};
+use bun_jsc::{ErrorCode, JsClass, Strong};
 
 use crate::jsc::{JSGlobalObject, JSType, JSValue, JsError, JsResult};
 use crate::node_sqlite::database::{Core, read_bool};
@@ -150,6 +150,13 @@ fn null_prototype_object(global: &JSGlobalObject) -> JSValue {
     JSValue::create_empty_object_with_null_prototype(global)
 }
 
+/// The keys of a row, in column order.
+struct RowKeys {
+    names: Vec<bun_core::String>,
+    /// An object with these keys that no script sees. It keeps the shape alive, so all rows share it, the first one too.
+    _shape: Strong,
+}
+
 pub struct StatementSync {
     core: Rc<Core>,
     /// In the list of the database, if there is a statement to finalize.
@@ -159,8 +166,8 @@ pub struct StatementSync {
     flags: Cell<Flags>,
     /// The parameter for each name without its `$`, `:` or `@`.
     bare_names: RefCell<Option<BTreeMap<Vec<u8>, Vec<u8>>>>,
-    /// The keys of a row. SQLite changes the column names only when a step prepares the statement again.
-    keys: RefCell<Option<Rc<[bun_core::String]>>>,
+    /// SQLite changes the column names only when a step prepares the statement again.
+    keys: RefCell<Option<Rc<RowKeys>>>,
 }
 
 impl Drop for StatementSync {
@@ -400,24 +407,45 @@ impl StatementSync {
         Ok(())
     }
 
-    fn keys(&self, statement: *mut ffi::sqlite3_stmt) -> Rc<[bun_core::String]> {
+    /// Names that are the same after the statement was prepared again leave the shape of the rows as it is.
+    fn keys(
+        &self,
+        global: &JSGlobalObject,
+        statement: *mut ffi::sqlite3_stmt,
+    ) -> JsResult<Rc<RowKeys>> {
         let prepared_again =
             unsafe { ffi::sqlite3_stmt_status(statement, ffi::STMTSTATUS_REPREPARE, 1) } != 0;
         let count = column_count(statement);
+        let current = self.keys.borrow().clone();
         if !prepared_again
-            && let Some(keys) = self.keys.borrow().as_ref()
-            && keys.len() == count as usize
+            && let Some(keys) = &current
+            && keys.names.len() == count as usize
         {
-            return keys.clone();
+            return Ok(keys.clone());
         }
-        let keys: Rc<[bun_core::String]> = (0..count)
+        let names: Vec<bun_core::String> = (0..count)
             .map(|column| {
                 let name = unsafe { c_bytes(ffi::sqlite3_column_name(statement, column)) };
                 bun_core::String::create_atom_if_possible(name.to_str_lossy().as_bytes())
             })
             .collect();
+        if let Some(keys) = current
+            && keys.names.len() == names.len()
+            && keys.names.iter().zip(&names).all(|(old, new)| old.eql(new))
+        {
+            return Ok(keys);
+        }
+        *self.keys.borrow_mut() = None;
+        let shape = null_prototype_object(global);
+        for name in &names {
+            shape.put_may_be_index(global, name, JSValue::UNDEFINED)?;
+        }
+        let keys = Rc::new(RowKeys {
+            names,
+            _shape: Strong::create(shape, global),
+        });
         *self.keys.borrow_mut() = Some(keys.clone());
-        keys
+        Ok(keys)
     }
 
     /// The row that the statement is on. Of two columns with one name, the key stays where it first was, and the last
@@ -435,9 +463,9 @@ impl StatementSync {
             }
             return Ok(row);
         }
-        let keys = self.keys(statement);
+        let keys = self.keys(global, statement)?;
         let row = null_prototype_object(global);
-        for (column, key) in (0..count).zip(keys.iter()) {
+        for (column, key) in (0..count).zip(&keys.names) {
             row.put_may_be_index(global, key, value_of(column)?)?;
         }
         Ok(row)
