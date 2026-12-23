@@ -551,6 +551,10 @@ struct Load {
 }
 
 impl Load {
+    fn has_run(&self) -> bool {
+        self.blocks.iter().any(|block| count_of(block.counter) > 0)
+    }
+
     /// Printings of one text differ only in which counters they use, and each counter is printed as wide as any.
     fn is_of_the_same_text(&self, other: &Load) -> bool {
         fn extent(it: &CountedBytes) -> (u32, u32) {
@@ -1114,7 +1118,8 @@ impl ByteRangeMapping {
         }
     }
 
-    /// Another text replaces the entry of its path: the line table and the saved source map describe one text.
+    /// Another text replaces the entry of its path: the line table and the saved source map describe one text. A text
+    /// that has not run does not replace one that has: the ES module text of a .cjs file that has run as CommonJS.
     fn add_instrumented_file(file: InstrumentedFile) {
         let before = units_before(&file.code);
         let in_units = |it: CountedBytes| CountedBytes {
@@ -1133,11 +1138,14 @@ impl ByteRangeMapping {
         let text = bun_core::String::clone_utf8(&file.code);
         MAP.with_borrow_mut(|map| {
             let hash = bun_wyhash::hash(source_url.slice());
-            if let Some(existing) = map.get_mut(&hash)
-                && (existing.loads.last()).is_some_and(|last| last.is_of_the_same_text(&load))
-            {
-                existing.loads.push(load);
-                return;
+            if let Some(existing) = map.get_mut(&hash) {
+                if (existing.loads.last()).is_some_and(|last| last.is_of_the_same_text(&load)) {
+                    existing.loads.push(load);
+                    return;
+                }
+                if !load.has_run() && existing.loads.iter().any(Load::has_run) {
+                    return;
+                }
             }
             let compiled = map.get_mut(&hash).and_then(|existing| existing.compiled.take());
             let mut new_value = ByteRangeMapping::compute(&text, 0, source_url);

@@ -2332,16 +2332,22 @@ pub(crate) mod __gated_printer {
             let exits = self.exits_mark();
             self.add_source_mapping(loc);
             self.print(b"{");
-            if let Some(counter) = counter {
+            let directives = match counter {
+                Some(_) => stmts.iter().take_while(|stmt| matches!(stmt.data, StmtData::SDirective(_))).count(),
+                None => 0,
+            };
+            if let Some(counter) = counter
+                && directives == 0
+            {
+                self.print_count(counter);
+            }
+            if !stmts.is_empty() {
                 self.print_newline();
                 self.indent();
-                self.print_counted_block_body(stmts, counter);
-                self.unindent();
-                self.print_indent();
-            } else if !stmts.is_empty() {
-                self.print_newline();
-                self.indent();
-                self.print_block_body(stmts);
+                match counter {
+                    Some(counter) => self.print_counted_block_body(stmts, directives, counter),
+                    None => self.print_block_body(stmts),
+                }
                 self.unindent();
                 self.print_indent();
             }
@@ -6753,6 +6759,12 @@ pub(crate) mod __gated_printer {
 
                         self.print(b":");
                         let c_body = slice_of(c.body);
+                        let is_block_body = matches!(c_body, [only] if matches!(only.data, StmtData::SBlock(_)));
+                        if let Some((_, counter)) = case
+                            && !is_block_body
+                        {
+                            self.print_count(counter);
+                        }
                         if c_body.len() == 1 {
                             if let StmtData::SBlock(block) = &c_body[0].data {
                                 self.print_space();
@@ -6776,11 +6788,6 @@ pub(crate) mod __gated_printer {
                         self.indent();
                         if must_name_functions && s.cases.len() == 1 {
                             self.print_function_names(c_body);
-                        }
-                        if let Some((_, counter)) = case {
-                            self.print_indent();
-                            self.print_count(counter);
-                            self.print_newline();
                         }
                         let mut list = coverage::StatementList::default();
                         for st in c_body {

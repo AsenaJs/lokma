@@ -385,20 +385,15 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
         self.counting.as_mut()?.body.take()
     }
 
-    /// The directives of a body stay ahead of its counter.
-    pub(crate) fn print_counted_block_body(&mut self, stmts: &[Stmt], counter: u32) {
-        let directives = stmts
-            .iter()
-            .take_while(|stmt| matches!(stmt.data, StmtData::SDirective(_)))
-            .count();
+    /// The statements of a block whose counter is not printed yet: the directives of a body stay ahead of it.
+    pub(crate) fn print_counted_block_body(&mut self, stmts: &[Stmt], directives: usize, counter: u32) {
         for stmt in &stmts[..directives] {
             self.print_semicolon_if_needed();
             self.print_stmt(*stmt);
         }
-        self.print_semicolon_if_needed();
-        self.print_indent();
-        self.print_count(counter);
-        self.print_newline();
+        if directives > 0 {
+            self.print_count(counter);
+        }
         self.print_block_body(&stmts[directives..]);
     }
 
@@ -408,9 +403,7 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
             && let Some(start) = list.left_at.take()
         {
             let counter = self.new_counter();
-            self.print_indent();
             self.print_count(counter);
-            self.print_newline();
             self.add_counted(start, counter);
             let counting = self.counting();
             counting.open_exits.push(counting.blocks.len() - 1);
@@ -450,6 +443,9 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
     }
 
     /// `{ counter; stmt }`, whatever kind of statement `stmt` is. Returns where it starts and the counter.
+    ///
+    /// No counter adds a line to the output, which `coverageIgnoreSourcemaps` reports in: the `}` that a statement
+    /// without braces gets is printed where the next line starts.
     pub(crate) fn print_counted_body(&mut self, stmt: Stmt) -> (usize, u32) {
         let counter = self.new_counter();
         self.print_space();
@@ -458,19 +454,23 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
             self.count_next_block(counter);
             self.print_block(stmt.loc, block.stmts.slice(), Some(block.close_brace_loc));
         } else {
-            self.print(b"{");
-            self.print_count(counter);
-            self.print_newline();
-            self.indent();
-            self.print_stmt(stmt);
-            self.print_semicolon_if_needed();
-            self.unindent();
-            self.print_indent();
-            self.print(b"}");
-            self.needs_semicolon = false;
+            self.print_braced(stmt, counter);
         }
         self.add_counted(start, counter);
         (start, counter)
+    }
+
+    fn print_braced(&mut self, stmt: Stmt, counter: u32) {
+        self.print(b"{");
+        self.print_count(counter);
+        self.print_newline();
+        self.indent();
+        self.print_stmt(stmt);
+        self.print_semicolon_if_needed();
+        self.unindent();
+        self.print_indent();
+        self.print(b"}");
+        self.needs_semicolon = false;
     }
 
     pub(crate) fn print_loop_body(&mut self, body: Stmt, left: Option<(usize, usize)>) {
@@ -485,7 +485,9 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
                 counter,
             });
         }
-        self.print_newline();
+        if matches!(body.data, StmtData::SBlock(_)) {
+            self.print_newline();
+        }
     }
 
     /// A `catch` or `finally` block, counted from `start`.
@@ -526,37 +528,46 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
 
     pub(crate) fn print_counted_if(&mut self, s: &S::If) {
         self.print_counted_body(s.yes);
+        let is_block = matches!(s.yes.data, StmtData::SBlock(_));
         let Some(no) = s.no else {
-            self.print_newline();
+            if is_block {
+                self.print_newline();
+            }
             return;
         };
         let start = self.position();
-        self.print_space();
+        if is_block {
+            self.print_space();
+        }
         self.add_source_mapping(s.else_loc.to_nullable().unwrap_or(no.loc));
         self.print(b"else");
         let counter = self.new_counter();
         self.print_space();
+        let mut ends_line = true;
         match &no.data {
             StmtData::SBlock(block) => {
                 self.count_next_block(counter);
                 let close_brace_loc = self.maps_every_token().then_some(block.close_brace_loc);
                 self.print_block(no.loc, block.stmts.slice(), close_brace_loc);
             }
-            _ => {
+            StmtData::SIf(s_if) => {
                 self.print(b"{");
                 self.print_count(counter);
-                self.print_newline();
-                self.indent();
-                self.print_stmt(no);
-                self.print_semicolon_if_needed();
-                self.unindent();
+                self.print_if(s_if, no.loc);
                 self.print_indent();
                 self.print(b"}");
                 self.needs_semicolon = false;
+                ends_line = false;
+            }
+            _ => {
+                self.print_braced(no, counter);
+                ends_line = false;
             }
         }
         self.add_counted(start, counter);
-        self.print_newline();
+        if ends_line {
+            self.print_newline();
+        }
     }
 
     pub(crate) fn enter_chain(&mut self) -> Chain {
@@ -633,7 +644,6 @@ impl<'a, W: WriterTrait> Printer<'a, W> {
         let counter = self.new_counter();
         self.counting().function = counter;
         self.print_count(counter);
-        self.print_newline();
     }
 
     /// Records the ranges for [`take_instrumented_files`].
