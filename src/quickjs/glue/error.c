@@ -1439,12 +1439,12 @@ static JSValue error_call_site_method(JSContext *ctx, JSValueConst this_value, i
     }
 }
 
-/// The engine's prototype has a part of the methods. It gets all of them in place of those.
 static JSValue error_call_site_constructor(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv)
 {
     return JS_ThrowPlainError(ctx, "Not supported");
 }
 
+/// The engine's prototype has a part of the methods. It gets all of them in place of those.
 static int error_install_call_site_methods(JSContext *ctx)
 {
     ErrorRuntime *state = error_runtime(ctx->rt);

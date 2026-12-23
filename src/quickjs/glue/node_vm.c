@@ -1329,6 +1329,32 @@ static JSValue node_vm_import_settled_once(JSContext *ctx, JSValueConst this_val
     return settled;
 }
 
+/// Calls its first argument, which is bound, with the others.
+static JSValue node_vm_call_bound(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    return JS_Call(ctx, argv[0], JS_UNDEFINED, argc - 1, argv + 1);
+}
+
+/// Has the job in the queue of `queue`, whoever settles the promise. A pending promise only looks at the realm of the handler for
+/// that, and a function with data has none: hence a function of `queue` around it.
+static bool node_vm_wait_in_queue_of(JSContext *queue, JSValueConst promise, JSValueConst finish, JSValueConst fail)
+{
+    JSValue call = JS_NewCFunction(queue, node_vm_call_bound, "", 1);
+    if (JS_IsException(call))
+        return false;
+    JSValueConst finishing[] = { JS_UNDEFINED, finish }, failing[] = { JS_UNDEFINED, fail };
+    JSValueConst nowhere[] = { JS_UNDEFINED, JS_UNDEFINED };
+    JSValue handlers[] = { js_function_bind(queue, call, countof(finishing), finishing), JS_UNDEFINED };
+    if (!JS_IsException(handlers[0]))
+        handlers[1] = js_function_bind(queue, call, countof(failing), failing);
+    bool waits = !JS_IsException(handlers[0]) && !JS_IsException(handlers[1])
+        && perform_promise_then(queue, promise, vc(handlers), nowhere) >= 0;
+    JS_FreeValue(queue, handlers[0]);
+    JS_FreeValue(queue, handlers[1]);
+    JS_FreeValue(queue, call);
+    return waits;
+}
+
 /// A context with its own queue runs the job there during an evaluation, and the main queue does outside of one. For a module it
 /// is always the main queue: that of the context would run it before those that import the module.
 static bool node_vm_wait_in_queues(JSContext *ctx, JSValueConst promise, int others, bool is_of_module, JSValueConst *resolving_functions)
@@ -1336,18 +1362,16 @@ static bool node_vm_wait_in_queues(JSContext *ctx, JSValueConst promise, int oth
     JSValueConst data[NODE_VM_IMPORT_DATA] = { JS_FALSE, ctx->promise_ctor, resolving_functions[0], resolving_functions[1] };
     JSValue finish = JS_NewCFunctionData(ctx, node_vm_import_settled_once, 1, others, countof(data), data);
     JSValue fail = JS_NewCFunctionData(ctx, node_vm_import_settled_once, 1, NODE_VM_IMPORT_FAILED, countof(data), data);
-    JSValueConst handlers[] = { finish, fail };
-    JSValueConst nowhere[] = { JS_UNDEFINED, JS_UNDEFINED };
     bool waits = !JS_IsException(finish) && !JS_IsException(fail)
-        && (is_of_module || perform_promise_then(ctx, promise, handlers, nowhere) >= 0)
-        && perform_promise_then(lk_realm_default(ctx), promise, handlers, nowhere) >= 0;
+        && (is_of_module || node_vm_wait_in_queue_of(ctx, promise, finish, fail))
+        && node_vm_wait_in_queue_of(lk_realm_default(ctx), promise, finish, fail);
     JS_FreeValue(ctx, finish);
     JS_FreeValue(ctx, fail);
     return waits;
 }
 
-/// Whether nobody could tell `await` from a call of the `then` of this promise: it has that of its context, or that of the
-/// main one, also if it was replaced there. A `then` that nobody has read yet is not made. Runs no JavaScript.
+/// Whether nobody could tell `await` from a call of the `then` of this promise: it inherits that of its context, or that of
+/// the main one, also if it was replaced there. A `then` that nobody has read yet is not made. Runs no JavaScript.
 static bool node_vm_is_ordinary_promise(JSContext *ctx, JSValueConst value)
 {
     if (!JS_IsPromise(value))
@@ -1358,6 +1382,8 @@ static bool node_vm_is_ordinary_promise(JSContext *ctx, JSValueConst value)
         JSShapeProperty *found = find_own_property(&property, object, JS_ATOM_then);
         if (!found)
             continue;
+        if (object == JS_VALUE_GET_OBJ(value))
+            return false;
         if (object == main_prototype)
             return true;
         int kind = found->flags & JS_PROP_TMASK;

@@ -509,6 +509,16 @@ static void imports_with_an_own_queue(void)
     js("runInContext('', c)");
     IS("text(c.out)", "[true,\"ERR_VM_MODULE_NOT_MODULE\",true,\"ERR_VM_MODULE_NOT_MODULE\"]");
 
+    js("var settle; var [c, options] = open(() => new Promise(resolve => { settle = resolve })); c.settle = v => settle(v); var got; runInContext('() => { const p = import(\"x\"); Promise.resolve().then(() => settle(1)); return p }', c, options)().then(v => { got = v }); runInContext('', c)");
+    jobs();
+    IS("got", "1");
+    js("got = undefined; var give = runInContext('f => f(2)', c); runInContext('() => import(\"x\")', c, options)().then(v => { got = v }); give(settle)");
+    jobs();
+    IS("got", "2");
+
+    js("got = undefined; runInThisContext('import(\"x\")', { importModuleDynamically: () => { const p = Promise.resolve(3); p.then = Promise.prototype.then; Object.defineProperty(p, 'constructor', { get() { throw 'asked' } }); return p } }).catch(e => { got = e })");
+    jobs();
+    IS("got", "asked");
     js("var lazy = runInNewContext('Promise.prototype.then = resolve => resolve(1); Promise.resolve()'); var out; runInThisContext('import(\"x\")', { importModuleDynamically: () => lazy }).then(v => { out = v })");
     jobs();
     IS("out", "1");
@@ -830,6 +840,11 @@ static void module_imports_with_an_own_queue(void)
     js("var open = () => createContext({ out: [] }, { microtaskMode: 'afterEvaluate' })");
     js("var c = open(); var target = linked(source('export var here = 1')); target.native.evaluate(); var m = linked(source('out.push((await import(\"t\")).here)', { context: c, importer: () => target })); m.native.evaluate()");
     IS("text(c.out)", "[]");
+    jobs();
+    IS("text(c.out)", "[]");
+    js("runInContext('', c)");
+    IS("text(c.out)", "[1]");
+    js("c = open(); c.target = target; m = linked(source('const p = import(\"t\"); Promise.resolve().then(() => settle(target)); out.push((await p).here)', { context: c, importer: () => new Promise(resolve => { c.settle = resolve }) })); m.native.evaluate()");
     jobs();
     IS("text(c.out)", "[]");
     js("runInContext('', c)");
