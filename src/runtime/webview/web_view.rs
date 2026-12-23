@@ -62,7 +62,7 @@ pub(crate) enum Encoding {
     Shmem,
 }
 
-pub struct WebView {
+pub(crate) struct WebView {
     /// Strong while a promise is pending.
     pub(crate) this_value: JsRef,
     pub(crate) id: u32,
@@ -87,7 +87,7 @@ pub struct WebView {
 }
 
 /// What the JavaScript object holds.
-pub struct WebViewRef(Rc<WebView>);
+pub(crate) struct WebViewRef(Rc<WebView>);
 
 impl core::ops::Deref for WebViewRef {
     type Target = WebView;
