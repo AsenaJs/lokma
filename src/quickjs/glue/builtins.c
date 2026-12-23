@@ -856,6 +856,8 @@ static JSValue builtins_lazy(JSContext *ctx, JSValueConst this_value, int argc, 
     if (id >= lk_native_count)
         return JS_ThrowInternalError(ctx, "there is no native value %u", id);
     const LkNative *native = &lk_natives[id];
+    if (!native->create && !native->function)
+        return JS_ThrowTypeError(ctx, "%s was left out of this executable", native->name);
     if (native->create)
         return builtins_make(ctx, native->create);
     return lk_new_host_function(ctx, native->name, native->length, native->function, false);
@@ -922,17 +924,22 @@ static const BuiltinsOperation builtins_operations[LK_ENGINE_BINDING_COUNT] = {
     OPERATION(toLength, 1),
 };
 
+typedef struct BuiltinsHostFunction {
+    const char *name;
+    LkHostFunction *function;
+    int length;
+} BuiltinsHostFunction;
+
+static const BuiltinsHostFunction builtins_host_functions[] = {
+#define X(name, length, symbol) { #name, symbol, length },
+    LK_HOST_BINDINGS(X)
+#undef X
+};
+
 static JSValue builtins_host_function(JSContext *ctx, LkBinding binding)
 {
-    switch (binding) {
-#define X(name, length, symbol)  \
-    case LK_BINDING_##name:      \
-        return lk_new_host_function(ctx, #name, length, symbol, false);
-        LK_HOST_BINDINGS(X)
-#undef X
-    default:
-        abort();
-    }
+    const BuiltinsHostFunction *host = &builtins_host_functions[binding - LK_ENGINE_BINDING_COUNT];
+    return lk_new_host_function(ctx, host->name, host->length, host->function, false);
 }
 
 static JSValueConst builtins_binding(JSContext *ctx, LkBinding binding)
@@ -987,6 +994,8 @@ static JSValue builtins_code(JSContext *ctx, const LkBuiltin *builtin, const cha
 
 static JSValue builtins_evaluate(JSContext *ctx, const LkBuiltin *builtin, const char *file, bool is_module)
 {
+    if (!builtin->text)
+        return JS_ThrowTypeError(ctx, "%s was left out of this executable", builtin->name);
     JSValue code = builtins_code(ctx, builtin, file);
     if (JS_IsException(code))
         return code;

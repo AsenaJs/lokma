@@ -275,6 +275,21 @@ string and number makers, handle scopes, async work, thread-safe functions), `pr
 - `tests/napi` has the addons of the unit test. `checks.js` also runs with the stock bun, which is where its
   expected values come from: `bun checks.js <addon.node>`.
 
+## What no linker sees
+
+`lokma build --compile --sealed` is to cut a program by the references of the link. These are not relocations of their own accord, so they are said:
+
+| Reference | How it is said |
+|---|---|
+| A task or timer tag is made, so its arm in `dispatch.rs` is needed | an empty relocation where the value is made (`src/lokma/marks`): `Task::new`, `EventLoopTimer::init_paused` |
+| Rust asks for a class by its number | an empty relocation against the record of the class, in what `bindgen-emit.ts` writes |
+| Native code asks for a row, a module or a function by name | a row of [glue/asked.tsv](glue/asked.tsv) |
+| A row of a table, a built-in module or a class was left out | it throws a `TypeError` that says so |
+
+`tests/asked.ts` checks the table against the source: the names of `process`, `Bun` and the global object that C and Rust read, the atoms that the engine and the C units look up or call, and every name that reaches a loader of built-in modules. `tests/run.sh` runs it first. `bun src/quickjs/tests/asked.ts --found` shows where each name is asked.
+
+The timer's mark is one for each tag that the compiler cannot rule out: a constructor that passes a tag on has to be inlined, or every tag counts as made.
+
 ## Tests
 
 ```sh

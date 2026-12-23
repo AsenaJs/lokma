@@ -94,7 +94,9 @@ pub enum Clock {
 }
 
 impl EventLoopTimer {
+    #[inline(always)]
     pub fn init_paused(tag: Tag) -> Self {
+        lokma_marks::timer_is_made(tag as u8);
         Self {
             next: Cell::new(Timespec::EPOCH),
             state: Cell::new(State::PENDING),
