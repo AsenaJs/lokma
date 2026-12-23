@@ -57,8 +57,6 @@ const noUnify: readonly string[] = [
 
   "src/boringssl_sys/boringssl_assertions.cpp",
 
-  "src/jsc/bindings/process_startup.cpp",
-
   // Defines extern "C" replacements for platform symbols (environ, the glibc
   // __wrap_* set) and #undefs CRT macros, which would leak into siblings.
   "src/jsc/bindings/workaround-missing-symbols.cpp",

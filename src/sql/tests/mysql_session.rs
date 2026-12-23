@@ -32,6 +32,7 @@ returns! {
     // An `&EVP_MD` is pointer-aligned.
     8: EVP_sha1 EVP_sha256;
     256: RSA_size;
+    0xffff_ffff: JSC__parseIndex;
 }
 
 macro_rules! not_called_by_tests {

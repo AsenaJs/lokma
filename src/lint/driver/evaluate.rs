@@ -147,11 +147,22 @@ fn run(
     let Some(entries) = finish_payload(&printed) else {
         return Err(SILENT.to_vec());
     };
+    let large = entries.iter().find(|it| it.0 == b"large");
+    let large = large.and_then(|it| it.1.as_array()).unwrap_or_default();
+    let large = large.iter().filter_map(Json::as_str).map(<[u8]>::to_vec);
+    environment.js_engine.expect_modules(large.collect(), false);
     let config = entries.into_iter().find(|it| it.0 == b"config");
     Ok(config.map_or(Json::Null, |mut it| {
         restore_nan(&mut it.1);
         it.1
     }))
+}
+
+/// The path that [`run`] has given `script`, unless it has escapes.
+pub fn configuration_read_by(script: &[u8]) -> Option<&[u8]> {
+    let rest = script.strip_prefix(b"const given = {\"path\":\"")?;
+    let end = strings::index_of_any(rest, b"\"\\")?;
+    rest.get(..end).filter(|_| rest.get(end) == Some(&b'"'))
 }
 
 /// Finds the object that the script's `finish` wrote. `printed` is everything the script printed.

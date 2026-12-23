@@ -295,8 +295,8 @@ stack: a `PathBuffer` is 96 KB on Windows.
 
 ## URL Parsing (`bun_url::whatwg`)
 
-WHATWG-compliant, written in Rust, with the results of WebKit's URL parser. `Parsed`
-owns the serialized string and derefs to `URL` for the getters; parsing
+WHATWG-compliant, backed by WebKit's URL parser. `Parsed` owns the C++
+`WTF::URL` (released on `Drop`) and derefs to `URL` for the getters; parsing
 returns `None` for invalid input. `bun_jsc::url` re-exports both; the
 JS-value entry point (`URL::href_from_js`) comes from the `bun_jsc::URLJsc`
 trait.
@@ -314,8 +314,7 @@ url.port()       // u32 (u32::MAX = unset; otherwise u16 range)
 ```
 
 `bun_url::href_from_string`, `file_url_from_string`, `path_from_file_url`,
-`join` do whole-string conversions. `href_from_utf8`, `file_url_from_utf8`,
-`path_from_file_url_utf8` and `join_utf8` do the same for bytes, without a string of the engine.
+`join` do whole-string conversions.
 
 ## MIME Types (`bun_http_types::MimeType`)
 

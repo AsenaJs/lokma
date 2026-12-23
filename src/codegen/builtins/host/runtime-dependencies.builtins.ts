@@ -460,14 +460,7 @@ const eventTargetSources = [
   ...workerConstructors,
 ];
 
-const cryptoKeyUsers = [
-  "native:Bindgen:node_crypto_binding.bind.ts:crypto",
-  "%KeyObject%.from",
-  "%Hmac%",
-  "%Cipher%",
-  "%Sign%.prototype.sign",
-  "%Verify%.prototype.verify",
-];
+const nodeCryptoBinding = ["native:Cpp:node_crypto_binding.cpp:createNodeCryptoBinding"];
 
 // The run time warns of a promise that is rejected without a handler, and of one that gets its handler afterwards, only where `--unhandled-rejections` is set. No text can name this entry: the build names it for the option.
 const warningsOfRejections = "%WarningsOfRejections%";
@@ -625,13 +618,13 @@ const listedWithValues = b.passedTo("Object.entries", 0);
 
 const nativeCalls = [
   b.nativeCalls({
-    through: ["printer_of_warnings"],
+    through: ["ensureOnWarning"],
     calls: warningPrinterFunctions,
-    otherMentions: [{ file: "src/jsc/process.rs" }],
+    otherMentions: [{ file: inBindings("BunProcess.cpp") }, { file: inBindings("BunProcess.h") }],
     callers: [
       {
-        file: "src/jsc/process.rs",
-        caller: "print_warning",
+        file: inBindings("BunProcess.cpp"),
+        caller: "Process_functionDefaultOnWarning",
         onBehalfOf: [
           "%EventEmitter%.prototype.emit",
           "%EventEmitter%.prototype.listeners",
@@ -643,33 +636,46 @@ const nativeCalls = [
   b.nativeCalls({
     through: [
       "Bun__Process__emitWarning",
+      "Bun__promises__emitUnhandledRejectionWarning",
       "emitWarning",
+      "emitWarningErrorInstance",
       "emit_warning",
-      "emit_warning_error",
-      "emit_warning_of_values",
-      "warn_of_unhandled_rejection",
     ],
     calls: warningFunctions,
     otherMentions: [
-      { file: "src/jsc/JSGlobalObject.rs", times: 2 },
-      { file: "src/jsc/process.rs", times: 7 },
-      { file: inBindings("BunProcess.cpp"), times: 3 },
-      { file: inBindings("BunProcess.h") },
+      { file: "src/jsc/JSGlobalObject.rs", times: 3 },
+      { file: "src/jsc/VirtualMachine.rs" },
+      { file: inBindings("BunProcess.cpp"), times: 6 },
+      { file: inBindings("BunProcess.h"), times: 2 },
     ],
     callers: [
       { file: "src/jsc/VirtualMachine.rs", caller: "unhandled_rejection_owned", times: 4, onBehalfOf: promises },
-      { file: "src/jsc/process.rs", caller: "warn_of_unhandled_rejection", times: 2, onBehalfOf: promises },
-      { file: "src/jsc/process.rs", caller: "emit_handled_promise", onBehalfOf: promises },
-      { file: "src/jsc/process.rs", caller: "emit_warning", onBehalfOf: ["process.emitWarning"] },
+      {
+        file: inBindings("BunProcess.cpp"),
+        caller: "Bun__promises__emitUnhandledRejectionWarning",
+        times: 2,
+        onBehalfOf: promises,
+      },
+      { file: inBindings("BunProcess.cpp"), caller: "Bun__emitHandledPromiseEvent", onBehalfOf: promises },
+      { file: inBindings("BunProcess.cpp"), caller: "Process_emitWarning", onBehalfOf: ["process.emitWarning"] },
       { file: inBindings("BunProcess.cpp"), caller: "Process_functionBinding", onBehalfOf: ["process.binding"] },
-      { file: "src/runtime/node/node_process_execve.rs", caller: "begin", onBehalfOf: ["process.execve"] },
+      { file: inBindings("BunProcess.cpp"), caller: "Process_functionExecve", onBehalfOf: ["process.execve"] },
       {
         file: inBindings("JSEnvironmentVariableMap.cpp"),
         caller: "maybeEmitEnvNonstringDeprecation",
         onBehalfOf: environmentObjects,
       },
-      { file: "src/runtime/node/process_binding.rs", caller: "uv_errname", onBehalfOf: ["process.binding"] },
-      { file: "src/jsc/webcore/GlobalScope.rs", caller: "emit_crypto_deprecation_warning", onBehalfOf: cryptoKeyUsers },
+      { file: inBindings("ProcessBindingUV.cpp"), caller: "jsErrname", onBehalfOf: ["process.binding"] },
+      {
+        file: inBindings("node/crypto/JSKeyObjectConstructor.cpp"),
+        caller: "jsKeyObjectConstructor_from",
+        onBehalfOf: nodeCryptoBinding,
+      },
+      {
+        file: inBindings("node/crypto/KeyObject.cpp"),
+        caller: "emitCryptoKeyDeprecationWarning",
+        onBehalfOf: nodeCryptoBinding,
+      },
       {
         file: "src/jsc/webcore/EventTarget.rs",
         caller: "warn_of_missing_listener",
@@ -690,36 +696,35 @@ const nativeCalls = [
     ],
   }),
   b.nativeCalls({
-    through: ["create_next_tick"],
+    through: ["constructNextTickFn"],
     calls: nextTickMaker,
-    otherMentions: [{ file: "src/jsc/process.rs" }],
+    otherMentions: [{ file: inBindings("BunProcess.cpp") }, { file: inBindings("BunProcess.h") }],
     callers: [
-      { file: "src/jsc/process.rs", caller: "Bun__Process__createNextTick", onBehalfOf: ["process.nextTick"] },
+      { file: inBindings("BunProcess.cpp"), caller: "constructProcessNextTickFn", onBehalfOf: ["process.nextTick"] },
     ],
   }),
   b.nativeCalls({
     through: [
-      "Bun__Process__queueNextTick",
+      "Bun__Process__queueNextTick1",
       "Bun__Process__queueNextTick2",
       "call_next_tick_1",
       "call_next_tick_2",
-      "queue_next_tick",
-      "queue_next_tick_in_context",
-      "queue_next_tick_with_two",
+      "emitOnNextTick",
+      "queueNextTick",
     ],
     calls: tickFunctions,
     otherMentions: [
-      { file: "src/jsc/JSValue.rs", times: 2 },
-      { file: "src/jsc/process.rs", times: 10 },
-      { file: inBindings("node/NodeTimers.cpp") },
+      { file: "src/jsc/JSValue.rs", times: 3 },
+      { file: inBindings("BunProcess.cpp"), times: 13 },
+      { file: inBindings("BunProcess.h"), times: 4 },
       { file: inBindings("webcore/streams/JSDirectStreamController.cpp") },
-      { file: "src/runtime/node/node_crypto_binding.rs", times: 3 },
+      { file: "src/runtime/node/node_crypto_binding.rs", times: 4 },
     ],
     callers: [
       // These two queue the operands of the program, as process.nextTick does. The second stands in its place under fake timers: whoever calls it has read that name.
       {
-        file: "src/jsc/process.rs",
-        caller: "next_tick_in_default_realm",
+        file: inBindings("BunProcess.cpp"),
+        caller: "jsFunctionNextTickInDefaultRealm",
         onBehalfOf: ["process.nextTick"],
         calls: nextTickMaker,
       },
@@ -736,8 +741,8 @@ const nativeCalls = [
         calls: queuedByNativeCode(reportsExceptionCell, b.nativeMemory),
       },
       {
-        file: "src/jsc/process.rs",
-        caller: "emit_worker_event",
+        file: inBindings("BunProcess.cpp"),
+        caller: "Bun__Process__emitWorkerEvent",
         onBehalfOf: workerConstructors,
         calls: queuedByNativeCode(emitsProcessEventCell, b.string, b.nativeMemory),
       },
@@ -773,17 +778,13 @@ const nativeCalls = [
   }),
   b.nativeCalls({
     through: [
-      "Bun__Process__environment",
       "createEnvironmentVariablesMap",
-      "environment_object",
       "m_processEnvObject.get",
       "m_processEnvObject.getInitializedOnMainThread",
       "processEnvObject",
     ],
     calls: environmentObjectMade(),
     otherMentions: [
-      { file: "src/jsc/process.rs", times: 3 },
-      { file: inBindings("BunProcess.cpp"), times: 2 },
       { file: inBindings("JSEnvironmentVariableMap.cpp"), times: 2 },
       { file: inBindings("JSEnvironmentVariableMap.h") },
       { file: inBindings("JSPropertyIterator.cpp") },
@@ -792,7 +793,7 @@ const nativeCalls = [
     ],
     callers: [
       { file: inBindings("BunObject.cpp"), caller: "constructEnvObject", onBehalfOf: ["Bun.env"] },
-      { file: "src/runtime/node/node_process_execve.rs", caller: "execve", onBehalfOf: ["process.execve"] },
+      { file: inBindings("BunProcess.cpp"), caller: "Process_functionExecve", onBehalfOf: ["process.execve"] },
       { file: inBindings("BunProcess.cpp"), caller: "constructEnv", onBehalfOf: ["process.env"] },
       {
         file: inBindings("BunProcess.cpp"),
@@ -826,7 +827,7 @@ const nativeCalls = [
         calls: environmentObjectMade(listedWithValues),
       },
       // vi.stubEnv stores into the object. Whoever sees it has read one of the names above.
-      { file: inBindings("JSMockFunction.cpp"), caller: "processEnv", onBehalfOf: ["process.env"] },
+      { file: inBindings("ViUtils.cpp"), caller: "processEnv", onBehalfOf: ["process.env"] },
     ],
   }),
 ];
@@ -965,7 +966,7 @@ export default b.declarations(
     prototype: null,
     internalFields: { 2: [b.calledByHost({ times: "Repeatedly", this: b.undefined, args: [], result: b.dropped })] },
   }),
-  b.hostFunction(drainMicrotasksCell, "GeneratedProcess.cpp", "Bun__Process__drainMicrotasks", {
+  b.hostFunction(drainMicrotasksCell, "BunProcess.cpp", "jsFunctionDrainMicrotaskQueue", {
     returns: b.undefined,
     capability: "js",
     throws: true,
@@ -1011,7 +1012,7 @@ export default b.declarations(
     },
   ),
   // It calls what it finds as process.emit, with its own operands.
-  b.hostFunction(emitsProcessEventCell, "GeneratedProcess.cpp", "Bun__Process__emitThroughScript", {
+  b.hostFunction(emitsProcessEventCell, "BunProcess.cpp", "Process_functionEmitHelper", {
     args: { operands: b.any.rest },
     returns: b.any,
     capability: "js",
@@ -1041,7 +1042,7 @@ export default b.declarations(
     implementation: b.hostCall,
   }),
   // It emits the event: the listeners of the program get the warning like anything that native code holds.
-  b.hostFunction(emitsWarningCell, "GeneratedProcess.cpp", "Bun__Process__emitWarningEvent", {
+  b.hostFunction(emitsWarningCell, "BunProcess.cpp", "jsFunction_emitWarning", {
     args: { warning: b.any.optional },
     returns: b.undefined,
     capability: "js",
@@ -1049,7 +1050,7 @@ export default b.declarations(
     uses: { warning: [b.retained] },
     implementation: b.hostCall,
   }),
-  b.hostFunction(throwsWarningCell, "GeneratedProcess.cpp", "Bun__Process__throwWarning", {
+  b.hostFunction(throwsWarningCell, "BunProcess.cpp", "jsFunction_throwValue", {
     args: { warning: b.any.optional },
     returns: b.never,
     capability: "heap",
@@ -1058,7 +1059,7 @@ export default b.declarations(
     implementation: b.hostCall,
   }),
   // Where it is handed the name of a file it appends to that. Else, until the program has read or replaced process.stderr, it writes to the descriptor itself.
-  b.hostFunction(writeWarningCell, "BunProcess.cpp", "Bun__Process__writeWarning", {
+  b.hostFunction(writeWarningCell, "BunProcess.cpp", "Process_functionWriteWarning", {
     args: { text: b.any.optional, file: b.any.optional },
     returns: b.union(b.bool, b.undefined),
     capability: "js",
