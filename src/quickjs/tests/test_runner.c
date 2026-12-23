@@ -699,6 +699,7 @@ static void asks_the_built_in_matchers(void)
         "!toEqual([1], [any(String)])",
         "toEqual('abc', stringContaining('bc')) && !toEqual('abc', stringContaining('x')) && !toEqual(1, stringContaining('1'))",
         "toEqual('a\\u4e2dbc', stringContaining('bc')) && toEqual('a\\u4e2dbc', stringContaining('\\u4e2db')) && !toEqual('abc', stringContaining('\\u4e2d')) && toEqual('', stringContaining(''))",
+        "toEqual('abc', stringContaining(new String('bc'))) && !toEqual('abc', stringContaining(new String('x')))",
         "toEqual('abc', stringMatching('^a')) && !toEqual('abc', stringMatching('^b')) && toEqual('abc', stringMatching('^b', true)) && !toEqual(1, stringMatching('1'))",
         "toEqual([1, 2, { a: 3 }], arrayContaining([{ a: 3 }, 1])) && !toEqual([1], arrayContaining([2])) && toEqual([], arrayContaining([])) && !toEqual({}, arrayContaining([]))",
         "toEqual({ a: 1, b: { c: 2 } }, objectContaining({ b: { c: 2 } })) && !toEqual({ b: { c: 2, d: 3 } }, objectContaining({ b: { c: 2 } })) && !toEqual(1, objectContaining({}))",

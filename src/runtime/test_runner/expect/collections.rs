@@ -1,10 +1,25 @@
 use bun_core::strings;
 use bun_jsc::bindgen::{JsLocal, JsScope};
+use bun_jsc::webcore::Headers;
 use bun_jsc::{JSGlobalObject, JSPropertyIterator, JSPropertyIteratorOptions, JSValue, JsError, JsResult};
 
 use super::expect_deferred::{Asked, Pass, Question};
 use super::matcher::{EXPECTED, Matcher, NO_PARAMS, This, Verdict, fail};
 use super::{Expect, show};
+use crate::webcore::Blob;
+use crate::webcore::blob::BlobExt as _;
+
+/// What `toHaveLength` and `toBeEmpty` measure: the fields of `Headers`, the bytes of a `Blob` or a file.
+fn length_of(global: &JSGlobalObject, value: JSValue) -> JsResult<f64> {
+    if let Some(headers) = value.as_class_ref::<Headers>() {
+        return Ok(headers.list().len() as f64);
+    }
+    if let Some(blob) = value.as_class_ref::<Blob>() {
+        let size = blob.get_size_for_bindings();
+        return Ok(if size == u64::MAX { f64::MAX } else { size as f64 });
+    }
+    value.get_length_if_property_exists_internal(global)
+}
 
 fn any_item(
     global: &JSGlobalObject,
@@ -94,7 +109,7 @@ impl Expect {
             return Err(throw_no_length(m.global, received));
         }
         let expected = Self::non_negative_integer(m.global, expected.to_js(), f64::MAX)?;
-        let length = received.get_length_if_property_exists_internal(m.global)?;
+        let length = length_of(m.global, received)?;
         if length == f64::INFINITY {
             return Err(throw_no_length(m.global, received));
         }
@@ -129,7 +144,7 @@ impl Expect {
     pub(crate) fn to_be_empty(&self, this: This<'_>, cx: &mut JsScope<'_>) -> Verdict {
         let (m, received) = this.start(cx, "toBeEmpty", NO_PARAMS)?;
         let global = m.global;
-        let length = received.get_length_if_property_exists_internal(global)?;
+        let length = length_of(global, received)?;
         let is_empty = if length.is_nan() {
             return Err(throw_length_is_nan(global));
         } else if length != f64::INFINITY {

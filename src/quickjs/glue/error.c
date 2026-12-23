@@ -713,9 +713,28 @@ static bool error_is_termination(JSRuntime *rt, JSValueConst v)
     return JS_IsObject(v) && (error_same_value(v, state->termination) || error_same_value(v, state->termination_cell));
 }
 
+/// Whether the function that the exception is leaving is one of those that the recorded throw had on the stack. Any
+/// other function has thrown the value anew.
+static bool error_is_on_its_way(JSContext *ctx, JSValueConst holder)
+{
+    const ErrorTrace *trace = error_trace_of(ctx->rt, holder);
+    if (trace->count == ERROR_THROW_LIMIT)
+        return true;
+    ErrorWalk walk = error_walk_here(ctx, false);
+    while (walk.frame && !error_is_shown(walk.frame))
+        error_walk_next(&walk);
+    if (!walk.frame)
+        return true;
+    for (uint32_t i = 0; i < trace->count; i++)
+        if (error_same_value(trace->frames[i].function, walk.frame->cur_func))
+            return true;
+    return false;
+}
+
 static void error_record_throw(JSContext *ctx, JSValueConst thrown)
 {
-    if (JS_IsObject(error_trace_of_throw(ctx->rt, thrown)))
+    JSValueConst recorded = error_trace_of_throw(ctx->rt, thrown);
+    if (JS_IsObject(recorded) && error_is_on_its_way(ctx, recorded))
         return;
     error_forget_throw(ctx->rt);
     JSValue holder = error_trace_create(ctx, error_walk_here(ctx, false), ERROR_THROW_LIMIT);

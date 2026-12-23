@@ -1369,16 +1369,25 @@ static bool value_has_class_constructor_bytecode(const JSFunctionBytecode *bytec
     return false;
 }
 
+/// An interface of the web that is written as a function: like the `prototype` of a class, and unlike that of a
+/// function, its `prototype` cannot be replaced. A frozen function is not one.
+static bool value_is_interface(JSObject *function)
+{
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, function, JS_ATOM_prototype);
+    return shape && !(shape->flags & (JS_PROP_WRITABLE | JS_PROP_TMASK)) && function->extensible;
+}
+
 bool JSC__JSValue__isClass(LkValue value, JSContext *ctx)
 {
     if (!value_is_object(value))
         return false;
     JSObject *p = value_object(value);
     if (value_is_bytecode_function(p))
-        return value_has_class_constructor_bytecode(p->u.func.function_bytecode);
+        return value_has_class_constructor_bytecode(p->u.func.function_bytecode) || value_is_interface(p);
     if (p->class_id == JS_CLASS_BOUND_FUNCTION || !JS_IsFunction(ctx, lk_decode(value)))
         return false;
-    return p->is_constructor;
+    return p->is_constructor && !JS_IsSameValue(ctx, lk_decode(value), ctx->promise_ctor);
 }
 
 bool JSC__JSValue__isCompiledGenerator(LkValue value)

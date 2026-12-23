@@ -964,6 +964,9 @@ static void tests_values(void)
     CHECK(!JSC__JSValue__isClass(js("Math.max"), ctx));
     CHECK(!JSC__JSValue__isClass(js("({})"), ctx));
     CHECK(!JSC__JSValue__isClass(js("1"), ctx));
+    CHECK(JSC__JSValue__isClass(js("(() => { function I() {} Object.defineProperty(I, 'prototype', { writable: false }); return I })()"), ctx));
+    CHECK(!JSC__JSValue__isClass(js("Object.freeze(function () {})"), ctx));
+    CHECK(!JSC__JSValue__isClass(js("Promise"), ctx));
 
     CHECK(JSC__JSValue__isConstructor(js("(function () {})")));
     CHECK(JSC__JSValue__isConstructor(js("Array")));
