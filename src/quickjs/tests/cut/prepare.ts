@@ -156,6 +156,8 @@ for (const name of [
   "lk_module_mock_original_builtin",
   "lk_module_mock_evict_loaded",
   "module_mock_evict_table",
+  "bun_runtime::cli::lokma_start::refuse_options_that_nobody_reads",
+  "bun_runtime::cli::lokma_start::is_cut",
 ])
   assert.notEqual(conditionOf(name), "never", name);
 for (const name of [
