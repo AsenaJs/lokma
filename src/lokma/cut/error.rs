@@ -12,6 +12,12 @@ pub enum Error {
     MalformedTables,
     #[error("the runtime has no {0}")]
     Missing(&'static str),
+    #[error("the headers of the runtime are damaged: {0}")]
+    Damaged(&'static str),
+    #[error("the section {0} of the runtime does not keep its address")]
+    Moves(&'static str),
+    #[error("the runtime that was laid out anew would have {0} bytes")]
+    TooLarge(u64),
     #[error("nothing is known about address {0:#x} of the runtime")]
     UnknownAddress(u64),
     #[error("{0} bytes do not fit in front of the data of the runtime")]
