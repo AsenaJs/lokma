@@ -372,6 +372,8 @@ static void a_tail_call_of_strict_code_leaves_no_frame(void)
     IS("named(leaf => { 'use strict'; const o = { get v() { return leaf() } }; function a() { return o.v } function keep() { const r = a(); return r } keep() })",
         "a,keep");
     IS("named(leaf => { 'use strict'; function A() { return leaf() } function keep() { new A(); return 1 } keep() })", "new,keep");
+    IS("named(leaf => { 'use strict'; class C { constructor() { leaf() } } function a(l) { return new C(...l) } function keep() { const r = a([1]); return r } keep() })",
+        "new,a,keep");
     js("delete globalThis.named");
 }
 

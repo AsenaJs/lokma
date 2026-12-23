@@ -462,16 +462,18 @@ static void error_walk_cut_cycle(ErrorWalk *walk)
     }
 }
 
-/// Whether the instruction at `pc` hands on the value on top, directly or behind jumps.
-static bool error_returns_at(const JSFunctionBytecode *code, int pc)
+/// Whether the instruction at `pc` hands on the value on top, directly or behind jumps. `pc` may be inside of an
+/// instruction: the answer means nothing then, but nothing outside of the code is read.
+static bool error_returns_at(const JSFunctionBytecode *code, int64_t pc)
 {
     const uint8_t *bytes = code->byte_code_buf;
-    for (int jumps = 0; jumps < 8 && pc < code->byte_code_len; jumps++) {
-        if (bytes[pc] == OP_goto)
-            pc += 1 + (int32_t)get_u32(bytes + pc + 1);
-        else if (bytes[pc] == OP_goto16)
+    const int64_t length = code->byte_code_len;
+    for (int jumps = 0; jumps < 8 && pc >= 0 && pc < length; jumps++) {
+        if (bytes[pc] == OP_goto && pc + 5 <= length)
+            pc += 1 + (int64_t)(int32_t)get_u32(bytes + pc + 1);
+        else if (bytes[pc] == OP_goto16 && pc + 3 <= length)
             pc += 1 + (int16_t)get_u16(bytes + pc + 1);
-        else if (bytes[pc] == OP_goto8)
+        else if (bytes[pc] == OP_goto8 && pc + 2 <= length)
             pc += 1 + (int8_t)bytes[pc + 1];
         else
             return bytes[pc] == OP_return;
@@ -480,8 +482,9 @@ static bool error_returns_at(const JSFunctionBytecode *code, int pc)
 }
 
 /// A frame of strict code that waits for a call whose value it returns. JavaScriptCore has removed it from the stack by
-/// then, so the stock Bun shows none. A constructor keeps its frame. Only a frame that has a callee can be asked: the
-/// frame on top runs the instruction that it is at. A call leaves `cur_pc` behind itself, `OP_apply` at its operand.
+/// then, so the stock Bun shows none. A constructor keeps its frame, and so does `return new C(...list)`, which is an
+/// `OP_apply` with an operand that is not 0. Only a frame that has a callee can be asked: the frame on top runs the
+/// instruction that it is at. A call leaves `cur_pc` behind itself, `OP_apply` at its operand.
 static bool error_left_by_a_tail_call(JSStackFrame *frame)
 {
     const JSFunctionBytecode *code = JS_IsObject(frame->cur_func) ? JS_GetFunctionBytecode(frame->cur_func) : NULL;
@@ -504,7 +507,7 @@ static bool error_left_by_a_tail_call(JSStackFrame *frame)
         end = start + short_opcode_info(last).size;
     }
     if (last == OP_apply)
-        return start + 1 == at && error_returns_at(code, end);
+        return start + 1 == at && !get_u16(bytes + at) && error_returns_at(code, end);
     if (end != at)
         return false;
     if (last == OP_tail_call || last == OP_tail_call_method)
