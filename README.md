@@ -11,7 +11,7 @@
 
 _Lokma_ is Turkish for a bite, and for the little ball of fried dough above.
 
-> **Status, 22 December 2026: in development, not ready for use.** Lokma runs TypeScript files, and `Bun.serve` answers requests. Most of the runtime is still being moved to the new engine. There is no release yet.
+> **Status, 23 December 2026: in development, no release yet.** The runtime is on the new engine: 93 % of the 165,305 cases of Bun's test suite pass, and 98 % of those that the stock Bun passes on the same machine. Applications written with [AsenaJS](https://github.com/AsenaJs) run, also as one file. Making that file small has begun.
 
 ## The goal
 
@@ -19,31 +19,29 @@ Turn a JavaScript or TypeScript project into **one executable file that is as sm
 
 Bun can already make such a file, but it carries WebKit's JavaScript engine: in the smallest program Bun makes, WebKit is 10.5 of 19.4 MB. Lokma is Bun with another engine inside, [quickjs-ng](https://github.com/quickjs-ng/quickjs), which takes 1.07 MB with its parser. What makes Bun useful stays: its APIs, its Node.js compatibility, its tools.
 
-| Program in one file                   | Bun, `bun build --compile` | Bun, `bun compile --trim` | Lokma, the goal  |
-| ------------------------------------- | -------------------------- | ------------------------- | ---------------- |
-| `console.log("hello")`                | 161 MB                     | 19.4 MB                   | **3 MB or less** |
-| A server with `Bun.serve` and `fetch` | 161 MB                     | 30.9 MB                   | **8 MB or less** |
+| Program in one file                   | Bun, `bun build --compile` | Bun, `bun compile --trim` | Lokma today, `bun build --compile --sealed` | Lokma, the goal  |
+| ------------------------------------- | -------------------------- | ------------------------- | ------------------------------------------- | ---------------- |
+| `console.log("hello")`                | 161 MB                     | 19.4 MB                   | 23.8 MB                                     | **3 MB or less** |
+| A server with `Bun.serve` and `fetch` | 161 MB                     | 30.9 MB                   | 23.8 MB                                     | **8 MB or less** |
 
-The sizes of Bun are measured, with Bun 1.5.0 on Linux x64, and so is the size of the engine, on its own at `-O2`. The last column is a goal, nothing is measured there yet.
-
-The first real application on Lokma will be one written with [AsenaJS](https://github.com/AsenaJs).
+All sizes but the goals are measured, on Linux x64, those of Bun with Bun 1.5.0. The engine was measured on its own at `-O2`. `--sealed` is a promise: the program neither loads code from disk nor builds code from text. In return the parts that it does not reach stay out.
 
 ## What it will have
 
 Everything that the engine does not prevent.
 
-|                       |                                                                                                                                               | Today                                                   |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| **Modern JavaScript** | `async`, top-level `await`, private fields, `using`, iterator helpers, Set methods, `Proxy`, `WeakRef`, regular expressions with the `v` flag | Runs                                                    |
-| **TypeScript**        | Files run directly, without a build step. JSX and decorators too                                                                              | TypeScript runs, JSX and decorators are not checked yet |
-| **Modules**           | ESM, CommonJS, `import()`, `node_modules`                                                                                                     | Runs                                                    |
-| **Bun's APIs**        | `Bun.serve`, `fetch`, WebSocket, `Bun.file`, `bun:sqlite`, the SQL and Redis clients, plugins                                                 | `Bun.serve` and `fetch` run, the others are in work     |
-| **Node's APIs**       | `fs`, `http`, `crypto`, `stream`, `worker_threads`, `AsyncLocalStorage`, `node:vm`, `node:sqlite` and the rest that Bun has                   | A few run, the others are in work                       |
-| **Web APIs**          | `Request`, `Response`, `URL`, streams, WebCrypto, `structuredClone`                                                                           | The first three run, the others are in work             |
-| **Tools**             | Package manager, test runner, bundler, linter, formatter, type checker                                                                        | In work                                                 |
-| **Small executables** | The program as bytecode, together with only those parts of the runtime that it uses                                                           | After the port                                          |
-| **Native addons**     | N-API, `bun:ffi`                                                                                                                              | After the port                                          |
-| **`Intl`**            | Dates, numbers and sorting for every language                                                                                                 | After the port                                          |
+|                       |                                                                                                                                               | Today                                                                                     |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| **Modern JavaScript** | `async`, top-level `await`, private fields, `using`, iterator helpers, Set methods, `Proxy`, `WeakRef`, regular expressions with the `v` flag | Runs, `Temporal` too                                                                      |
+| **TypeScript**        | Files run directly, without a build step. JSX and decorators too                                                                              | Runs, with JSX and decorators                                                             |
+| **Modules**           | ESM, CommonJS, `import()`, `node_modules`                                                                                                     | Runs                                                                                      |
+| **Bun's APIs**        | `Bun.serve`, `fetch`, WebSocket, `Bun.file`, `bun:sqlite`, the SQL and Redis clients, plugins                                                 | Run. `Bun.WebView` is open                                                                |
+| **Node's APIs**       | `fs`, `http`, `crypto`, `stream`, `worker_threads`, `AsyncLocalStorage`, `node:vm`, `node:sqlite` and the rest that Bun has                   | Run                                                                                       |
+| **Web APIs**          | `Request`, `Response`, `URL`, streams, WebCrypto, `structuredClone`                                                                           | Run                                                                                       |
+| **Tools**             | Package manager, test runner, bundler, linter, formatter, type checker                                                                        | Run. Linter, formatter and type checker need a build with `--code-tools=on`               |
+| **Small executables** | The program as bytecode, together with only those parts of the runtime that it uses                                                           | The program is bytecode, and `--sealed` cuts what it does not use. Smaller parts are next |
+| **Native addons**     | N-API, `bun:ffi`                                                                                                                              | N-API and `bun:ffi` run, V8's C++ API is open                                             |
+| **`Intl`**            | Dates, numbers and sorting for every language                                                                                                 | English is in, the tables of other languages are open                                     |
 
 ## What it will not have
 
@@ -63,10 +61,10 @@ If you need one of these, use [Bun](https://bun.com).
 ## How it is made
 
 - The tree is Bun's, from commit `eb769f9e47d` (1.5.1).
-- `src/quickjs/engine` is quickjs-ng with a few small patches, which are in `src/quickjs/patches`.
+- `src/quickjs/engine` is quickjs-ng with our patches, each of them alone in `src/quickjs/patches`.
 - The C++ that connects Bun with WebKit moves to Rust, or to C next to the engine in `src/quickjs/glue`. [src/quickjs/README.md](src/quickjs/README.md) explains how values, memory and classes work there.
-- Bun's own tests are the measure, 128,636 test cases. They are not changed to make them pass.
-- The build with JavaScriptCore keeps working until the end. It shows how Bun behaves.
+- Bun's own tests are the measure, 165,305 test cases. They are not changed to make them pass.
+- The stock Bun shows how things have to behave: the same program has to print the same. Nothing is built with JavaScriptCore any more.
 
 ## Origin and license
 
