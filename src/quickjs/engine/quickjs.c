@@ -66587,6 +66587,8 @@ static JSValue js_array_buffer_get_maxByteLength(JSContext *ctx,
     JSArrayBuffer *abuf = JS_GetOpaque2(ctx, this_val, class_id);
     if (!abuf)
         return JS_EXCEPTION;
+    if (abuf->detached)
+        return js_int32(0);
     if (array_buffer_is_resizable(abuf))
         return js_uint32(abuf->max_byte_length);
     return js_uint32(abuf->byte_length);

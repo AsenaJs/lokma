@@ -1757,6 +1757,7 @@ static void a_name_after_a_name_is_found(void)
     CHECK(holds("/\\k<n>(?<m>(?<n>a))/.exec('a').groups.n === 'a' && /(?:\\k<n>x)?(?<m>(?<n>a))\\2/.exec('aa')[2] === 'a'"));
     CHECK(holds("(() => { const found = /(?<m>(?<n>a)(b))\\k<n>(c)/.exec('abac'); return found.length === 5 && found.groups.n === 'a' && found[3] === 'b' && found[4] === 'c' })()"));
     CHECK(holds("(() => { try { new RegExp('\\\\k<n>(?<m>(?<o>a))'); return false } catch (error) { return error instanceof SyntaxError } })()"));
+    CHECK(holds("(() => { const old = new ArrayBuffer(8, { maxByteLength: 16 }), other = old.transfer(4); return old.maxByteLength === 0 && old.resizable && other.maxByteLength === 16 })()"));
     CHECK(holds("Array.from({ [Symbol.iterator]: null, length: 2, 0: 'a', 1: 'b' }).join() === 'a,b'"));
 }
 

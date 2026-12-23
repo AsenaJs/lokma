@@ -496,3 +496,6 @@ Bun words many errors differently from quickjs-ng. Where every place that throws
 | `0190-then-from-the-table.patch` | Whether an object that resolves a promise has a `then` comes from the table that machine code reads with (`t2_get_named`). A getter, a proxy and a namespace are asked as before, once. Test: `engine.c` |
 | `0191-await-in-place.patch` | The job of an `await` is part of the state of the async function that waits (`JSAsyncJob`), so waiting asks for no memory. `js_async_handler_of` tells such a job from others, `js_free_job` is the only end of a job that does not run. Tests: `engine.c`, `promise.c` |
 | `0199-whole-numbers-with-a-base.patch` | `toString` with a base writes all digits of a whole number above 2^53, `(1e21).toString(7)` ended in zeros. Test: `engine.c` |
+| `0200-a-name-right-after-a-name.patch` | In `(?<a>(?<b>…))` the inner group is counted when a `\k<…>` looks ahead for its group. Test: `engine.c` |
+| `0201-array-from-without-an-iterator.patch` | `Array.from` takes an object whose `Symbol.iterator` is `null` as a list. Test: `engine.c` |
+| `0202-nothing-left-of-a-detached-buffer.patch` | `maxByteLength` of a detached buffer is 0. Test: `engine.c` |
