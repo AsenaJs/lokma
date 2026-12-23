@@ -313,7 +313,7 @@ An instruction that the translator does not know is left to the interpreter. One
 
 **Targets.** There is machine code for Linux and macOS on arm64 and for Linux and Windows on x64. Only Linux x64 has the JIT in a build so far (`hasJit` in `scripts/build/deps/quickjs.ts`), on the others the code has been compared with what a linker makes of the same pieces, but it has not run. Another target needs an entry in `TARGETS` of `stencils.ts`, a line in `t2_target.h`, and a file for its system or its processor if it is a new one. The pieces are called with a calling convention that a compiler may change (`preserve_none`), so an engine with the JIT compiles with the version of clang that made them and with no other.
 
-- *arm64:* a number is `movz` and `movk`. clang only writes `adrp` and `add` for something unknown, `stencils.ts` turns the pair around.
+- *arm64:* the pieces leave x19 alone, with which a function with a frame of variable size finds its variables. clang does not save it around such a call. A number is `movz` and `movk`. clang only writes `adrp` and `add` for something unknown, `stencils.ts` turns the pair around.
 - *macOS:* a program with a hardened runtime needs the entitlement `com.apple.security.cs.allow-jit`. A thread switches all of its code between writing and running, so the caches, which change while code runs, have a mapping of their own.
 - *Windows:* all pieces move the stack pointer by the same `T2_FRAME` bytes, so one entry of `RtlAddFunctionTable` is enough to walk through the code. A `JSValue` is returned and passed by reference there.
 
@@ -323,6 +323,8 @@ An instruction that the translator does not know is left to the interpreter. One
 bun src/quickjs/tests/jit/run.ts <binary>          # 8,000 random programs, corners, leaks, timeouts, 120 workers
 bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
 ```
+
+Where there is no whole Lokma, `tests/jit/engine.sh <checkout of quickjs-ng with test262>` compares the engine alone: its own tests, test262 and 40,000 random programs, without the JIT and with it.
 
 ## Tests
 
