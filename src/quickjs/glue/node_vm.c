@@ -1094,10 +1094,9 @@ static JSValue node_vm_parse(JSContext *ctx, const char *input, size_t length, c
     js_parse_init(ctx, s, input, length, filename, line);
     skip_shebang(&s->buf_ptr, s->buf_end);
     JSFunctionBytecode *caller = type == JS_EVAL_TYPE_DIRECT ? JS_GetFunctionBytecode(ctx->rt->current_stack_frame->cur_func) : NULL;
-    JSFunctionDef *function = js_new_function_def(ctx, NULL, true, false, filename, line, 1);
+    JSFunctionDef *function = js_new_program_def(s);
     if (!function)
         return JS_EXCEPTION;
-    s->cur_func = function;
     function->eval_type = type;
     function->has_this_binding = !caller;
     function->backtrace_barrier = (flags & JS_EVAL_FLAG_BACKTRACE_BARRIER) != 0;
@@ -2767,10 +2766,9 @@ static JSModuleDef *node_vm_parse_module(JSContext *ctx, const char *input, size
     js_parse_init(ctx, s, input, length, filename, line);
     skip_shebang(&s->buf_ptr, s->buf_end);
     JSModuleDef *definition = js_new_module_def(ctx, JS_DupAtom(ctx, name));
-    JSFunctionDef *function = definition ? js_new_function_def(ctx, NULL, true, false, filename, line, 1) : NULL;
+    JSFunctionDef *function = definition ? js_new_program_def(s) : NULL;
     bool is_compiled = false;
     if (function) {
-        s->cur_func = function;
         s->is_module = true;
         function->eval_type = JS_EVAL_TYPE_MODULE;
         function->has_this_binding = true;

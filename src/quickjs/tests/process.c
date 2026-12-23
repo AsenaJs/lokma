@@ -631,6 +631,11 @@ void JSC__VM__notifyNeedTermination(JSRuntime *rt)
 {
 }
 
+bool lk_module_define_repl_scope(JSContext *ctx, JSValueConst filename, JSValueConst dirname)
+{
+    return true;
+}
+
 void lk_module_forget_file_context(JSContext *ctx)
 {
 }

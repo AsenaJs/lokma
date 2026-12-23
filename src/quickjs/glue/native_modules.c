@@ -32,15 +32,8 @@ LkValue lk_native_module_AbortControllerModule(JSContext *ctx);
 LkValue lk_native_module_NodeProcess(JSContext *ctx);
 LkValue lk_native_module_BunObject(JSContext *ctx);
 LkValue lk_native_module_BunJSC(JSContext *ctx);
-const void *lk_module_graph_context(JSContext *ctx);
 bool Bun__refusesCodeOutsideExecutable(JSContext *ctx);
 bool Bun__isCompiledProgramFile(const BunString *path);
-
-/// `Bun.ModuleGraph` does not exist here, so no script runs in one.
-const void *lk_module_graph_context(JSContext *ctx)
-{
-    return NULL;
-}
 
 /// No executable holds code that was compiled ahead of time.
 bool Bun__refusesCodeOutsideExecutable(JSContext *ctx)
