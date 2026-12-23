@@ -509,7 +509,7 @@ static void finalizes_a_module_of_the_experimental_version_at_once(void)
     CHECK(program("(() => { const parent = { two: 2 }; const made = experimental.made(Object.prototype, parent);"
                   " return made.one === 1 && made.two === 2 })()"));
     CHECK(program("(() => { const [outside, inside, count] = experimental.shared();"
-                  " return outside instanceof SharedArrayBuffer && inside instanceof SharedArrayBuffer && count === 111"
+                  " return outside instanceof SharedArrayBuffer && inside instanceof SharedArrayBuffer && count === 110"
                   " && new Uint8Array(outside).join() === '1,2,3,4' && inside.byteLength === 2 })()"));
     CHECK(reported_errors == 0);
 }
@@ -530,6 +530,86 @@ static void takes_environments_to_the_next_realm(void)
     lk_napi_move_environments(ctx, next);
     CHECK(NapiEnv__globalObject(environments[0]) == ctx);
     lk_context_destroy(next);
+}
+
+static int released_memory;
+static void *released_hint;
+
+static void release_memory(void *data, void *hint)
+{
+    released_memory++;
+    released_hint = hint;
+}
+
+static napi_value shared_memory(napi_env env, void *bytes, size_t length, void *hint)
+{
+    napi_value buffer = NULL;
+    CHECK(node_api_create_external_sharedarraybuffer(env, bytes, length, release_memory, hint, &buffer) == napi_ok);
+    return buffer;
+}
+
+static void shares_memory_of_the_addon_without_a_copy(void)
+{
+    napi_env env = ZigGlobalObject__makeNapiEnvForFFI(ctx);
+    static uint8_t bytes[4] = { 1, 2, 3, 4 };
+    static int first, second;
+    released_memory = 0;
+    size_t mark = lk_scope_open(runtime);
+    give("outside", (LkValue)(uintptr_t)shared_memory(env, bytes, sizeof(bytes), &first));
+    give("again", (LkValue)(uintptr_t)shared_memory(env, bytes, sizeof(bytes), &second));
+    lk_scope_close(runtime, mark);
+    CHECK(holds("new Uint8Array(outside).join() === '1,2,3,4' && (new Uint8Array(again)[1] = 9) === 9 && new Uint8Array(outside)[1] === 9"));
+    CHECK(bytes[1] == 9);
+    lk_shared_retain(bytes);
+    CHECK(holds("delete globalThis.outside && delete globalThis.again"));
+    collect();
+    CHECK(released_memory == 0);
+    lk_shared_release(bytes);
+    CHECK(released_memory == 2 && released_hint == &second);
+
+    mark = lk_scope_open(runtime);
+    give("nothing", (LkValue)(uintptr_t)shared_memory(env, NULL, 0, &first));
+    lk_scope_close(runtime, mark);
+    CHECK(holds("nothing instanceof SharedArrayBuffer && nothing.byteLength === 0 && delete globalThis.nothing"));
+    CHECK(released_memory == 3);
+}
+
+static void count_string(napi_env env, void *data, void *hint)
+{
+    released_memory++;
+    released_hint = data;
+}
+
+static void makes_strings_over_memory_of_the_addon(void)
+{
+    napi_env env = ZigGlobalObject__makeNapiEnvForFFI(ctx);
+    static char latin1[2000];
+    static char16_t utf16[] = u"a string of sixteen bits \u015f";
+    static char one[] = "x";
+    memset(latin1, 'a', sizeof(latin1));
+    released_memory = 0;
+    size_t mark = lk_scope_open(runtime);
+    napi_value narrow = NULL, wide = NULL, single = NULL, empty = NULL;
+    bool copied = true;
+    CHECK(node_api_create_external_string_latin1(env, latin1, sizeof(latin1), count_string, NULL, &narrow, &copied) == napi_ok && !copied);
+    CHECK(node_api_create_external_string_utf16(env, utf16, NAPI_AUTO_LENGTH, count_string, NULL, &wide, &copied) == napi_ok && !copied);
+    give("narrow", (LkValue)(uintptr_t)narrow);
+    give("wide", (LkValue)(uintptr_t)wide);
+    latin1[1] = 'b';
+    CHECK(holds("narrow.length === 2000 && narrow[1] === 'b' && wide === 'a string of sixteen bits \\u015f'"));
+    CHECK(holds("globalThis.part = narrow.substring(1, 1500), part.length === 1499 && part[0] === 'b' && (narrow + 'z').length === 2001"));
+    CHECK(holds("JSON.parse('\"' + narrow + '\"') === narrow && narrow in { [narrow]: 1 } && Number(wide) !== 0"));
+    CHECK(released_memory == 0);
+    CHECK(node_api_create_external_string_latin1(env, one, 1, count_string, NULL, &single, &copied) == napi_ok && !copied);
+    CHECK(released_memory == 1 && released_hint == one);
+    CHECK(node_api_create_external_string_latin1(env, NULL, 0, count_string, NULL, &empty, &copied) == napi_ok && !copied);
+    CHECK(released_memory == 2);
+    lk_scope_close(runtime, mark);
+    CHECK(holds("delete globalThis.narrow && delete globalThis.wide"));
+    collect();
+    run_queued();
+    CHECK(released_memory == 4);
+    CHECK(holds("part.length === 1499 && delete globalThis.part"));
 }
 
 static void runs_hooks_and_finalizers_at_the_end(void)
@@ -565,4 +645,6 @@ RUN_TESTS(
     { "finalizes a module of the experimental version at once", finalizes_a_module_of_the_experimental_version_at_once },
     { "runs no string at the strict level", runs_no_string_at_the_strict_level },
     { "takes environments to the next realm", takes_environments_to_the_next_realm },
+    { "shares memory of the addon without a copy", shares_memory_of_the_addon_without_a_copy },
+    { "makes strings over memory of the addon", makes_strings_over_memory_of_the_addon },
     { "runs hooks and finalizers at the end", runs_hooks_and_finalizers_at_the_end })

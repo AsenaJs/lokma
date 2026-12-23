@@ -84,7 +84,7 @@ void Bun__FFI__releaseCallbackCode(void *code)
 static void define(const char *name, const uint8_t *types, uint32_t count, uint8_t return_type, uintptr_t flags)
 {
     EncodedSlice slice = { (const unsigned char *)name, strlen(name) };
-    LkValue function = Bun__CreateJSCFFIFunction(ctx, &slice, types, count, return_type, (void *)(0x1000 | flags | count), LK_UNDEFINED, false);
+    LkValue function = Bun__CreateJSCFFIFunction(ctx, &slice, types, count, return_type, (void *)(0x1000 | flags | count), LK_UNDEFINED, false, NULL);
     CHECK(function != LK_EMPTY);
     give(name, function);
 }
@@ -111,7 +111,7 @@ static void a_function_of_c_is_a_function(void)
     CHECK(holds("!Object.getOwnPropertyDescriptor(shape, 'ptr').writable && !Object.getOwnPropertyDescriptor(shape, 'ptr').enumerable"));
     js("new shape()");
     CHECK(threw("TypeError"));
-    give("compiled_c", Bun__CreateJSCFFIFunction(ctx, NULL, NULL, 0, FFI_VOID, (void *)0x1000, LK_UNDEFINED, true));
+    give("compiled_c", Bun__CreateJSCFFIFunction(ctx, NULL, NULL, 0, FFI_VOID, (void *)0x1000, LK_UNDEFINED, true, NULL));
     CHECK(holds("Object.getOwnPropertyNames(compiled_c).join() === 'length,name,ptr' && Object.keys(compiled_c).join() === 'ptr'"));
     js("compiled_c.native = compiled_c");
     CHECK(holds("compiled_c.native === compiled_c"));
@@ -183,7 +183,7 @@ static void pointers_take_what_has_an_address(void)
 static void a_function_of_cc_reads_no_getter(void)
 {
     uint8_t types[] = { FFI_PTR };
-    give("strict", Bun__CreateJSCFFIFunction(ctx, NULL, types, 1, FFI_PTR, (void *)(0x1000 | ECHO | 1), LK_UNDEFINED, true));
+    give("strict", Bun__CreateJSCFFIFunction(ctx, NULL, types, 1, FFI_PTR, (void *)(0x1000 | ECHO | 1), LK_UNDEFINED, true, NULL));
     CHECK(holds("strict({ ptr: 7 }) === 7 && strict(8) === 8"));
     CHECK(holds("[{ get ptr() { return 1; } }, Object.create({ ptr: 1 }), new Proxy({ ptr: 1 }, {}), {}].every(v => { try { strict(v); } catch (e) { return e.message === \"bun:ffi cannot convert argument to 'ptr'\"; } return false; })"));
 }
@@ -191,7 +191,7 @@ static void a_function_of_cc_reads_no_getter(void)
 static void a_function_of_cc_takes_no_string(void)
 {
     uint8_t types[] = { FFI_CSTRING };
-    give("compiled_text", Bun__CreateJSCFFIFunction(ctx, NULL, types, 1, FFI_CSTRING, (void *)(0x1000 | ECHO | 1), LK_UNDEFINED, true));
+    give("compiled_text", Bun__CreateJSCFFIFunction(ctx, NULL, types, 1, FFI_CSTRING, (void *)(0x1000 | ECHO | 1), LK_UNDEFINED, true, NULL));
     echo("loaded_text", FFI_CSTRING);
     CHECK(holds("loaded_text('words') === 'words'"));
     CHECK(holds("(() => { try { compiled_text('words'); } catch (e) { return e instanceof TypeError && e.message === \"bun:ffi: a JavaScript string is not valid here; return it from a 'cstring'-returning callback, or pass a pointer/TypedArray\"; } return false; })()"));
@@ -251,13 +251,53 @@ static void results_of_c(void)
     answer = 0;
 }
 
+/// Stand-ins for the handle scopes of Node-API, which count what is open.
+struct NapiEnv {
+    int open;
+    size_t mark;
+};
+
+void *NapiHandleScope__open(struct NapiEnv *env, bool is_escapable)
+{
+    env->open++;
+    env->mark = lk_scope_open(lk_runtime(ctx));
+    return env;
+}
+
+void NapiHandleScope__closeCall(struct NapiEnv *env, void *scope)
+{
+    CHECK(scope == env);
+    env->open--;
+    lk_scope_close(lk_runtime(ctx), env->mark);
+}
+
+static void a_function_of_cc_takes_and_returns_values_of_node_api(void)
+{
+    static struct NapiEnv env;
+    uint8_t types[] = { FFI_NAPI_VALUE, FFI_NAPI_ENV };
+    uintptr_t echo_first = 0x1000 | ECHO | 2;
+    give("value", Bun__CreateJSCFFIFunction(ctx, NULL, types, 2, FFI_NAPI_VALUE, (void *)echo_first, LK_UNDEFINED, true, &env));
+    CHECK(holds("globalThis.object = {}, value(object) === object && value(42) === 42 && value() === undefined && value('a'.repeat(40)) === 'a'.repeat(40)"));
+    CHECK(env.open == 0);
+    CHECK(seen[1] == (uintptr_t)&env);
+
+    uint8_t env_only[] = { FFI_NAPI_ENV };
+    give("nothing", Bun__CreateJSCFFIFunction(ctx, NULL, env_only, 1, FFI_NAPI_VALUE, (void *)0x1001, LK_UNDEFINED, true, &env));
+    answer = 0;
+    CHECK(holds("nothing() === undefined"));
+    CHECK(env.open == 0);
+
+    CHECK(Bun__CreateJSCFFIFunction(ctx, NULL, types, 2, FFI_NAPI_VALUE, (void *)echo_first, LK_UNDEFINED, false, &env) == LK_EMPTY);
+    CHECK(threw("TypeError"));
+}
+
 static void a_signature_that_c_has_not(void)
 {
     uint8_t void_argument[] = { FFI_VOID };
-    CHECK(Bun__CreateJSCFFIFunction(ctx, NULL, void_argument, 1, FFI_VOID, (void *)1, LK_UNDEFINED, false) == LK_EMPTY);
+    CHECK(Bun__CreateJSCFFIFunction(ctx, NULL, void_argument, 1, FFI_VOID, (void *)1, LK_UNDEFINED, false, NULL) == LK_EMPTY);
     CHECK(threw("TypeError"));
     uint8_t napi[] = { FFI_NAPI_VALUE };
-    CHECK(Bun__CreateJSCFFIFunction(ctx, NULL, napi, 1, FFI_VOID, (void *)1, LK_UNDEFINED, false) == LK_EMPTY);
+    CHECK(Bun__CreateJSCFFIFunction(ctx, NULL, napi, 1, FFI_VOID, (void *)1, LK_UNDEFINED, false, NULL) == LK_EMPTY);
     CHECK(threw("TypeError"));
     CHECK(Bun__CreateJSCFFICallback(ctx, js("(() => {})"), void_argument, 1, FFI_VOID, false) == LK_EMPTY);
     CHECK(threw("TypeError"));
@@ -584,6 +624,7 @@ RUN_TESTS(
     { "a later argument cannot free an earlier buffer", a_later_argument_cannot_free_an_earlier_buffer },
     { "text is UTF-8 with a NUL", text_is_utf8_with_a_nul },
     { "results of C", results_of_c },
+    { "a function of cc() takes and returns values of Node-API", a_function_of_cc_takes_and_returns_values_of_node_api },
     { "a signature that C has not", a_signature_that_c_has_not },
     { "closed functions say so", closed_functions_say_so },
     { "a running function is told to keep its code", a_running_function_is_told_to_keep_its_code },

@@ -1095,7 +1095,7 @@ BunString JSC__JSString__view(LkValue string, JSContext *ctx, LkValue *owner)
 bool JSC__JSString__ownsItsCharacters(LkValue string)
 {
     JSString *flat = string_flat(lk_decode(string));
-    return flat && flat->kind != JS_STRING_KIND_SLICE;
+    return flat && flat->kind != JS_STRING_KIND_SLICE && flat->kind != JS_STRING_KIND_EXTERNAL;
 }
 
 LkValue JSC__JSString__createByCopying(JSContext *ctx, const uint8_t *characters, size_t byte_length, bool is_8_bit)
