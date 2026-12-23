@@ -17,6 +17,13 @@ fn to_js(g: &JSGlobalObject, year_month: temporal_rs::PlainYearMonth) -> JSValue
     PlainYearMonth(year_month).to_js(g)
 }
 
+pub(crate) fn out_of_range(g: &JSGlobalObject) -> bun_jsc::JsError {
+    range_error(
+        g,
+        format_args!("PlainYearMonth is out of range of ECMAScript representation"),
+    )
+}
+
 fn difference_to(
     g: &JSGlobalObject,
     year_month: &temporal_rs::PlainYearMonth,
@@ -108,7 +115,10 @@ impl PlainYearMonth {
             calendar,
             temporal_rs::options::Overflow::Reject,
         )
-        .map_err(|_| invalid())?;
+        .map_err(|error| match error.into_message() {
+            "Exceeded valid range." => out_of_range(g),
+            _ => invalid(),
+        })?;
         let structure = new_target.structure(cx)?;
         Ok(structure.create(&cx.heap, PlainYearMonth(year_month)).to_js())
     }

@@ -27,16 +27,26 @@ pub(crate) struct Wanted {
     time: bool,
     offset: bool,
     zone: bool,
+    needs_zone: bool,
 }
 
 impl Wanted {
-    const NOTHING: Self =
-        Self { day: false, month: false, year: false, time: false, offset: false, zone: false };
+    const NOTHING: Self = Self {
+        day: false,
+        month: false,
+        year: false,
+        time: false,
+        offset: false,
+        zone: false,
+        needs_zone: false,
+    };
     pub(crate) const DATE: Self = Self { day: true, month: true, year: true, ..Self::NOTHING };
     pub(crate) const TIME: Self = Self { time: true, ..Self::NOTHING };
     pub(crate) const DATE_TIME: Self = Self { time: true, ..Self::DATE };
     pub(crate) const DATE_TIME_OFFSET: Self = Self { offset: true, ..Self::DATE_TIME };
     pub(crate) const ZONED: Self = Self { zone: true, ..Self::DATE_TIME_OFFSET };
+    /// [`Self::ZONED`] where the time zone is required: nothing is read after a missing one.
+    pub(crate) const ZONED_REQUIRED: Self = Self { needs_zone: true, ..Self::ZONED };
     pub(crate) const YEAR_MONTH: Self = Self { month: true, year: true, ..Self::NOTHING };
     pub(crate) const YEAR: Self = Self { year: true, ..Self::NOTHING };
     pub(crate) const DAY: Self = Self { day: true, ..Self::NOTHING };
@@ -143,6 +153,8 @@ pub(crate) fn read(
     if wanted.zone {
         if let Some(value) = value_of(g, item, "timeZone")? {
             fields.time_zone = Some(convert::time_zone(g, value)?);
+        } else if wanted.needs_zone {
+            return Ok(fields);
         }
     }
     if wanted.year {
@@ -644,7 +656,7 @@ pub(crate) fn zoned_date_time(
             return Ok(zoned);
         }
         let calendar = convert::calendar_of(g, item)?;
-        let fields = read(g, item, Some(&calendar), Wanted::ZONED)?;
+        let fields = read(g, item, Some(&calendar), Wanted::ZONED_REQUIRED)?;
         let Some(time_zone) = fields.time_zone else {
             return Err(type_error(
                 g,
@@ -708,7 +720,10 @@ pub(crate) fn year_month(
         ));
     }
     let text = convert::text(g, item)?;
-    let year_month = PlainYearMonth::from_utf8(&text).or_else(|_| {
+    let year_month = PlainYearMonth::from_utf8(&text).or_else(|error| {
+        if error.into_message() == "Exceeded valid range." {
+            return Err(crate::plain_year_month::out_of_range(g));
+        }
         let message = format!("Temporal.PlainYearMonth.from: invalid year-month string {}", lossy(&text));
         Err(convert::unparsed(g, &text, &message))
     })?;

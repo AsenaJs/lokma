@@ -53,7 +53,14 @@ pub(crate) fn lib<T>(g: &JSGlobalObject, result: Result<T, TemporalError>) -> Js
             "Month out of range." | "day value is not in a valid range." => {
                 "date time is out of range of ECMAScript representation"
             }
-            "Month does not match monthCode." => "month does not match monthCode",
+            "Month does not match monthCode." | "Inconsistent month/monthCode." => {
+                "month does not match monthCode"
+            }
+            "Month out of range" => "month is out of range for this calendar year",
+            "Month code not in calendar." => "monthCode is not valid for this calendar",
+            "Day out of range" => "Day is out of range for the given month in this calendar",
+            "Inconsistent year." => "year is inconsistent with era and eraYear",
+            "Exceeded valid range." => "YearMonth is not within representable range",
             "MonthCode was not valid for the current calendar." => {
                 "month must be 1-12 for iso8601 calendar"
             }
@@ -675,14 +682,22 @@ pub(crate) fn rounding_options(
 
 /// What `with` takes: an object with fields, which is no object of `Temporal` and names no calendar and no zone.
 pub(crate) fn partial_object(g: &JSGlobalObject, value: JSValue, class: &str) -> JsResult<()> {
-    let refused = || {
-        type_error(
-            g,
-            format_args!(
-                "First argument to Temporal.{class}.prototype.with must be a partial Temporal object"
-            ),
-        )
-    };
+    partial_object_or(
+        g,
+        value,
+        format_args!(
+            "First argument to Temporal.{class}.prototype.with must be a partial Temporal object"
+        ),
+    )
+}
+
+/// [`partial_object`] with the message of the caller.
+pub(crate) fn partial_object_or(
+    g: &JSGlobalObject,
+    value: JSValue,
+    message: Arguments<'_>,
+) -> JsResult<()> {
+    let refused = || type_error(g, message);
     if !value.is_object()
         || calendar_slot(value).is_some()
         || value.as_class_ref::<crate::plain_time::PlainTime>().is_some()

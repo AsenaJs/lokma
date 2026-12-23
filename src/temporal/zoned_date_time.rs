@@ -41,25 +41,6 @@ pub(crate) fn at(
     )
 }
 
-/// `ToBigInt` of the argument of the constructor, which is in the range of an instant.
-fn epoch_nanoseconds(g: &JSGlobalObject, value: JSValue) -> JsResult<i128> {
-    let value = convert::to_big_int(g, value)?;
-    let digits = convert::text(g, value)?;
-    let nanoseconds = core::str::from_utf8(&digits)
-        .ok()
-        .and_then(|digits| digits.parse::<i128>().ok())
-        .filter(|nanoseconds| temporal_rs::Instant::try_new(*nanoseconds).is_ok());
-    nanoseconds.ok_or_else(|| {
-        range_error(
-            g,
-            format_args!(
-                "{} epoch nanoseconds is outside of the supported range for Temporal.ZonedDateTime",
-                lossy(&digits)
-            ),
-        )
-    })
-}
-
 fn identifier_of(g: &JSGlobalObject, value: JSValue) -> JsResult<TimeZone> {
     if !value.is_string() {
         return Err(type_error(
@@ -175,7 +156,8 @@ impl ZonedDateTime {
         calendar: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let nanoseconds = epoch_nanoseconds(g, nanoseconds.to_js())?;
+        let nanoseconds =
+            crate::instant::from_big_int(g, nanoseconds.to_js(), "ZonedDateTime")?.as_i128();
         let time_zone = identifier_of(g, time_zone.to_js())?;
         let calendar = calendar_argument(g, calendar.to_js())?;
         let zoned = at(g, nanoseconds, time_zone, calendar)?;
@@ -213,25 +195,13 @@ impl ZonedDateTime {
         let g = cx.global();
         let zoned = Self::this(g, this, "with")?.0.as_ref().clone();
         let fields = fields.to_js();
-        let refused = || {
-            type_error(
-                g,
-                format_args!(
-                    "Temporal.ZonedDateTime.prototype.with requires a partial Temporal object of field overrides"
-                ),
-            )
-        };
-        if !fields.is_object()
-            || convert::calendar_slot(fields).is_some()
-            || fields.as_class_ref::<crate::plain_time::PlainTime>().is_some()
-        {
-            return Err(refused());
-        }
-        for name in ["calendar", "timeZone"] {
-            if !convert::get(g, fields, name)?.is_undefined() {
-                return Err(refused());
-            }
-        }
+        convert::partial_object_or(
+            g,
+            fields,
+            format_args!(
+                "Temporal.ZonedDateTime.prototype.with requires a partial Temporal object of field overrides"
+            ),
+        )?;
         let fields = from::read(g, fields, Some(zoned.calendar()), from::Wanted::DATE_TIME_OFFSET)?;
         if !fields.has_date() && !fields.has_time() && !fields.has_offset() {
             return Err(type_error(
