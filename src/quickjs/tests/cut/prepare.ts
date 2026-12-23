@@ -235,6 +235,7 @@ for (const name of [
   "bun_runtime::api::js_transpiler::clone_macro_map",
   "<bun_runtime::cli::test_command::TestCommand>::exec",
   "Bun__preExecutionBootstrap",
+  "lokma_command_line_use",
   "lk_module_mock_redirect",
   "module_mock_install",
 ])
@@ -283,6 +284,7 @@ for (const [condition, names] of [
     ],
   ],
   ["never", ["bun_runtime::cli::arguments::parse_build_command_options"]],
+  ["p:process.stderr", ["lk_stream_of_errors_use"]],
 ] as const)
   for (const name of names) assert.equal(conditionOf(name), condition, name);
 for (const name of ["Zig__GlobalObject__utilInspectFunction", "mod:internal:util/inspect", "mod:stylizeWithNoColor"]) {

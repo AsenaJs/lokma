@@ -1269,7 +1269,10 @@ static void warnings_are_written(void)
     can_append = true;
     CHECK(write_warning("'kept'", "'/log'") == LK_UNDEFINED);
     CHECK(noted("append(/log,kept);"));
+    CHECK(!lk_process_writes_warnings_itself());
     can_append = false;
+    CHECK(write_warning("'to the file of errors\\n'", "true") == LK_UNDEFINED && noted(""));
+    CHECK(write_warning("Symbol()", "true") == LK_EMPTY && threw("TypeError"));
     CHECK(write_warning("'text'", "'/log'") == LK_UNDEFINED);
     CHECK(noted("append(/log,text);"));
     CHECK(write_warning("'more'", "''") == LK_UNDEFINED && write_warning("'\\u4e16'", NULL) == LK_UNDEFINED);

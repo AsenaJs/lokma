@@ -37,6 +37,8 @@ never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalon
 never	^<?bun_runtime::(jsc_hooks::transpile_|bake::|test_runner::(?!timers)|api::(js_bundler|js_bundle_completion_task|js_transpiler))
 never	^<?bun_resolver::(tsconfig_json|node_fallbacks)|^<bun_resolver::resolver::Resolver>::(get_package_manager|enqueue)|^bun_resolver.__bun_resolver_init_package
 never	^Bun__preExecutionBootstrap$
+never	^lokma_command_line_use$
+p:process.stderr	^lk_stream_of_errors_use$
 never	^<bun_jsc::debugger::Debugger>::(create|start)|^<?bun_runtime::jsc_hooks::ensure_debugger|^Bun__loadBuiltinEntryPoint$|^module_mock|^lk_module_mock
 #
 # What only some programs use.
@@ -63,7 +65,7 @@ w:localeCompare g:Intl	^collation_|^<?&?\[?bun_icu::(bun_collation|i18n::(ruleba
 q:asyncIterator p:console.*	^mod:asyncIterator$
 g:Blob g:File g:Response g:Request p:Bun.file g:fetch m:node:fs p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client p:Bun.spawnSync p:Bun.$ p:Bun.Shell m:node:child_process p:Bun.serve p:Bun.spawn p:Bun.write p:Bun.stdin p:Bun.stdout p:Bun.stderr p:Bun.Archive p:Bun.Image p:Bun.embeddedFiles q:blob g:FormData g:HTMLRewriter n:WebSocket m:ws m:undici m:node:buffer	^<?bun_runtime::webcore::(blob|body|response|request)
 q:nodejs p:Bun.inspect q:styleText m:node:util m:node:assert m:node:child_process m:node:diagnostics_channel m:node:events m:node:perf_hooks m:node:worker_threads i:url p:Bun.pathToFileURL g:URL g:URLSearchParams g:CryptoKey q:subtle g:BroadcastChannel g:MessageChannel g:MessagePort q:mark q:measure q:getEntries q:getEntriesByName q:getEntriesByType g:PerformanceObserver q:body g:ReadableStream g:WritableStream g:TransformStream g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream g:CountQueuingStrategy g:ByteLengthQueuingStrategy	^Zig__GlobalObject__utilInspect|^mod:(internal:util/inspect|stylizeWithNoColor|getStylizeWithColor)$
-p:process.nextTick p:process.on p:process.once p:process.emitWarning	^Bun__Process__internalFunction$|^mod:initializeNextTickQueue$
+p:process.nextTick p:process.on p:process.once p:process.emitWarning g:setTimeout g:setInterval m:node:timers m:node:timers/promises q:addEventListener g:MessageChannel g:MessagePort g:Worker m:node:worker_threads m:node:crypto m:node:child_process p:Bun.redis p:Bun.RedisClient p:process.binding p:process.execve build:options	^Bun__Process__internalFunction$|^mod:initializeNextTickQueue$
 g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream m:node:zlib m:node:stream/web	^mod:internal:webstreams/codec$
 g:Intl w:toLocaleString w:toLocaleDateString w:toLocaleTimeString w:localeCompare w:DateTimeFormat w:NumberFormat	^mod:internal:intl$
 p:Bun.color	^<?&?\[?bun_css::
