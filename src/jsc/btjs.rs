@@ -104,24 +104,8 @@ mod tty {
 #[cfg(debug_assertions)]
 use tty::Color;
 
-#[cfg(all(debug_assertions, not(bun_engine_quickjs)))]
-unsafe extern "C" {
-    // safe: link-time section markers — only their *addresses* are taken
-    // (`&raw const … as usize`), never dereferenced; no Rust-side precondition.
-    safe static jsc_llint_begin: u8;
-    safe static jsc_llint_end: u8;
-}
-
-#[cfg(all(debug_assertions, not(bun_engine_quickjs)))]
-fn is_probably_llint(address: usize) -> bool {
-    // jsc_llint_begin/end are link-time symbols; `&raw const` avoids creating a reference to extern static
-    let llint_begin = (&raw const jsc_llint_begin) as usize;
-    let llint_end = (&raw const jsc_llint_end) as usize;
-    address > llint_begin && address < llint_end
-}
-
 /// quickjs-ng interprets in C, whose frames are like any other.
-#[cfg(all(debug_assertions, bun_engine_quickjs))]
+#[cfg(debug_assertions)]
 fn is_probably_llint(_address: usize) -> bool {
     false
 }

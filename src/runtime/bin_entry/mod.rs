@@ -43,8 +43,6 @@ use bun_platform as _;
 // Likewise, for the allocator, for ICU and for what its hook calls.
 use bun_global_allocator as _;
 use bun_icu as _;
-#[cfg(not(bun_engine_quickjs))]
-use bun_icu_data as _;
 
 use bun_core::CStrRef;
 use bun_core::StackCheck;
@@ -141,22 +139,6 @@ pub(crate) extern "C" fn __lsan_default_suppressions() -> *const core::ffi::c_ch
 /// the entire process — guaranteed by the C runtime that calls this symbol.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn main(argc: c_int, argv: *const CStrRef<'static>) -> c_int {
-    // Before the first allocation. With glibc that one comes before `main`, and so does this call.
-    #[cfg(all(
-        not(bun_engine_quickjs),
-        any(
-            target_os = "android",
-            all(target_os = "linux", not(target_env = "gnu"))
-        )
-    ))]
-    {
-        unsafe extern "C" {
-            fn Bun__askForAddressSpaceToStart(argc: c_int, argv: *const CStrRef<'static>);
-        }
-        // SAFETY: they come from the C runtime.
-        unsafe { Bun__askForAddressSpaceToStart(argc, argv) };
-    }
-
     #[cfg(windows)]
     bun_sys::windows::configure_error_handling();
 

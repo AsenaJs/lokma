@@ -159,6 +159,10 @@ const diffieHellmanBase = {
   ...cryptoClass,
   own: { verifyError: { getter: b.i32, invalidThis: "throwAsNode", configurable: true } },
 } as const;
+const refusedAsMember = <Methods extends Record<string, object>>(methods: Methods) =>
+  Object.fromEntries(
+    Object.entries(methods).map(([name, method]) => [name, { ...method, invalidThis: "throwAsMember" }]),
+  ) as Methods;
 const diffieHellmanBaseMethods = {
   generateKeys: jsMethod(anyParameters("encoding"), stringOrBufferResult, 0),
   computeSecret: jsMethod(computeSecretParameters, stringOrBufferResult, 1),
@@ -174,7 +178,7 @@ export const DiffieHellman = b.class({
   ...diffieHellmanBase,
   construct: { ...jsFunction(diffieHellmanParameters), length: 2, rustName: "construct_diffie_hellman" },
   call: { ...jsFunction(diffieHellmanParameters, b.self), rustName: "call_diffie_hellman" },
-  proto: { ...diffieHellmanBaseMethods, setPublicKey: keySetter(1), setPrivateKey: keySetter(1) },
+  proto: refusedAsMember({ ...diffieHellmanBaseMethods, setPublicKey: keySetter(1), setPrivateKey: keySetter(1) }),
 });
 
 export const DiffieHellmanGroup = b.class({
@@ -182,7 +186,7 @@ export const DiffieHellmanGroup = b.class({
   ...diffieHellmanBase,
   construct: { ...jsFunction(anyParameters("name")), rustName: "construct_group" },
   call: { ...jsFunction(anyParameters("name"), b.self), rustName: "call_group" },
-  proto: diffieHellmanBaseMethods,
+  proto: refusedAsMember(diffieHellmanBaseMethods),
 });
 
 export const ECDH = b.class({
@@ -196,14 +200,14 @@ export const ECDH = b.class({
       length: 3,
     },
   },
-  proto: {
+  proto: refusedAsMember({
     getPublicKey: jsMethod(anyParameters("encoding", "format"), stringOrBufferResult),
     getPrivateKey: jsMethod(anyParameters("encoding"), stringOrBufferResult),
     setPublicKey: { ...keySetter(2), args: variadic },
     setPrivateKey: { ...keySetter(2), args: variadic },
     generateKeys: jsMethod(anyParameters("encoding", "format"), stringOrBufferResult, 0),
     computeSecret: jsMethod(variadic, stringOrBufferResult, 3),
-  },
+  }),
 });
 
 export const CipherInfo = b.dictionary(

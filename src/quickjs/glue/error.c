@@ -359,6 +359,14 @@ static JSValueConst error_promise_of(JSValueConst resolve)
     return data ? data->promise : JS_UNDEFINED;
 }
 
+/// What resolves the promise of a combinator: `finish`, or for `Promise.allKeyed()` and `allSettledKeyed()` the last value
+/// that `finish` holds.
+static JSValueConst error_resolve_of_combinator(JSValueConst finish)
+{
+    JSCFunctionDataRecord *record = JS_GetOpaque(finish, JS_CLASS_C_FUNCTION_DATA);
+    return record && record->data_len ? record->data[record->data_len - 1] : finish;
+}
+
 static bool error_is_module_body(JSValueConst function)
 {
     const JSFunctionBytecode *code = JS_GetFunctionBytecode(function);
@@ -384,7 +392,7 @@ static JSStackFrame *error_awaiting_frame(JSValueConst promise)
             if (handler->class_id == JS_CLASS_PROMISE_RESOLVE_FUNCTION)
                 next = reaction->handler;
             else if (handler->class_id == JS_CLASS_C_FUNCTION_DATA && handler->u.c_function_data_record->func == js_promise_all_resolve_element)
-                next = handler->u.c_function_data_record->data[3];
+                next = error_resolve_of_combinator(handler->u.c_function_data_record->data[3]);
         }
         promise = error_promise_of(next);
     }
@@ -3680,7 +3688,8 @@ static bool error_is_builtin_file(const BunString *file)
     if (file->tag == LK_BUN_STRING_EMPTY)
         return true;
     LkStringView view = { file->impl.wtf->characters, file->impl.wtf->length, !(atomic_load(&file->impl.wtf->hash_and_flags) & LK_IMPL_8_BIT) };
-    return error_starts_with(&view, 0, view.length, "node:") || error_starts_with(&view, 0, view.length, "internal:") || error_starts_with(&view, 0, view.length, "bun:");
+    return error_starts_with(&view, 0, view.length, "node:") || error_starts_with(&view, 0, view.length, "internal:") || error_starts_with(&view, 0, view.length, "bun:")
+        || (view.length == 6 && error_starts_with(&view, 0, view.length, "native"));
 }
 
 /// An error that a program keeps, and throws somewhere else, is printed with the frames of that throw as well.

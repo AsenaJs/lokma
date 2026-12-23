@@ -4,8 +4,6 @@ use crate::{
     ErrorInstance, GetterSetter, JSArray, JSArrayBuffer, JSArrayBufferView, JSBigInt,
     JSCompiledObject, JSFinalObject, JSMap, JSObject, JSSet, JSString, JSType, JSWrapperObject,
 };
-#[cfg(not(bun_engine_quickjs))]
-use crate::{JSWebAssemblyMemory, JSWebAssemblyModule};
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind<'a> {
@@ -82,10 +80,6 @@ pub(super) enum Class<'a> {
     Error(JsLocal<'a, ErrorInstance>),
     Port(JsWrapper<'a, MessagePortRef>),
     CryptoKey(JsWrapper<'a, CryptoKey>),
-    #[cfg(not(bun_engine_quickjs))]
-    WasmModule(JsLocal<'a, JSWebAssemblyModule>),
-    #[cfg(not(bun_engine_quickjs))]
-    WasmMemory(JsLocal<'a, JSWebAssemblyMemory>),
     DomException(JsWrapper<'a, DOMException>),
 }
 
@@ -106,10 +100,6 @@ impl<'a> Class<'a> {
             .or_else(|| object.as_wrapper().map(Self::Port))
             .or_else(|| object.as_wrapper().map(Self::DomException))
             .or_else(|| object.as_wrapper().map(Self::CryptoKey));
-        #[cfg(not(bun_engine_quickjs))]
-        let class = class
-            .or_else(|| object.downcast().map(Self::WasmModule))
-            .or_else(|| object.downcast().map(Self::WasmMemory));
         class.unwrap_or(Self::Other)
     }
 }

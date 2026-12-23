@@ -13,7 +13,7 @@ use crate::webcore::blob::{
     write_file_with_source_destination,
 };
 use crate::webcore::s3::credentials_jsc::copy_options;
-use crate::webcore::{Blob, BlobExt as _, EncodingLabel, TextDecoder};
+use crate::webcore::{Blob, BlobExt as _, EncodingLabel, ReadableStream, TextDecoder};
 use bun_archive::input::{FilePath, FileRange, Input, Location, SharedBytes, View};
 use bun_archive::pack::{self, NewFile, Origin, Recipe};
 use bun_archive::{Failure, extract, tar, zip};
@@ -724,7 +724,7 @@ impl Contents {
                 target.js_type(),
                 JSType::CompiledObject | JSType::ModuleNamespaceObject
             )
-            || target.get_class_info_name() == Some(b"Object");
+            || (target.get_class_info_name() == Some(b"Object") && !ReadableStream::is_readable_stream(target));
         let contents = (data.get_object()).map(|object| Self::from_object(global, object, recipe));
         match contents.transpose()? {
             Some(Self::Loose { files, .. }) if files.is_empty() && !has_properties => None,

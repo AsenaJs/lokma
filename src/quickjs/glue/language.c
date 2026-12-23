@@ -468,3 +468,161 @@ LkValue lk_shadow_realm_constructor(JSContext *ctx)
     JS_SetClassProto(ctx, state->shadow_realm_class, prototype);
     return lk_own(ctx, constructor);
 }
+
+/// `data`: the keys, and what resolves the promise of `Promise.allKeyed()` or `allSettledKeyed()`. The argument has the
+/// values in the order of the keys. The walk of the async callers in `error.c` expects the resolving function at the end.
+static JSValue language_keyed_finish(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    int64_t length;
+    if (JS_GetLength(ctx, data[0], &length) < 0)
+        return JS_EXCEPTION;
+    JSValue object = JS_NewObjectProto(ctx, JS_NULL);
+    for (uint32_t i = 0; !JS_IsException(object) && i < length; i++) {
+        JSValue key = JS_GetPropertyUint32(ctx, data[0], i);
+        JSAtom atom = JS_ValueToAtom(ctx, key);
+        JS_FreeValue(ctx, key);
+        if (atom == JS_ATOM_NULL || JS_DefinePropertyValue(ctx, object, atom, JS_GetPropertyUint32(ctx, argv[0], i), JS_PROP_C_W_E) < 0) {
+            JS_FreeValue(ctx, object);
+            object = JS_EXCEPTION;
+        }
+        JS_FreeAtom(ctx, atom);
+    }
+    if (JS_IsException(object))
+        return object;
+    JSValue result = JS_Call(ctx, data[1], JS_UNDEFINED, 1, vc(&object));
+    JS_FreeValue(ctx, object);
+    return result;
+}
+
+/// What `Promise.allSettledKeyed()` gives to `then()` for a rejection. `data` is the function for the fulfillment, whose data
+/// it uses, so that only the first call of the two counts.
+static JSValue language_keyed_reject_element(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    JSCFunctionDataRecord *element = JS_GetOpaque(data[0], JS_CLASS_C_FUNCTION_DATA);
+    return js_promise_all_resolve_element(ctx, this_value, argc, argv, magic, vc(element->data));
+}
+
+/// Takes one property of the argument: `data` is that of the engine's element function of `Promise.all()`.
+static bool language_keyed_add(JSContext *ctx, JSValueConst constructor, JSValueConst promise_resolve, JSValueConst value, JSValueConst *data, JSValueConst reject, int magic)
+{
+    JSValue promise = JS_Call(ctx, promise_resolve, constructor, 1, vc(&value));
+    if (JS_IsException(promise))
+        return false;
+    JSValue handlers[2];
+    handlers[0] = JS_NewCFunctionData(ctx, js_promise_all_resolve_element, 1, magic, 5, data);
+    handlers[1] = magic == PROMISE_MAGIC_allSettled ? JS_NewCFunctionData(ctx, language_keyed_reject_element, 1, magic | 4, 1, vc(handlers)) : js_dup(reject);
+    bool is_added = !JS_IsException(handlers[0]) && !JS_IsException(handlers[1]) && remainingElementsCount_add(ctx, data[4], 1) >= 0;
+    if (is_added) {
+        JSValue result = JS_Invoke(ctx, promise, JS_ATOM_then, 2, vc(handlers));
+        is_added = !JS_IsException(result);
+        JS_FreeValue(ctx, result);
+    }
+    JS_FreeValue(ctx, handlers[0]);
+    JS_FreeValue(ctx, handlers[1]);
+    JS_FreeValue(ctx, promise);
+    return is_added;
+}
+
+/// PerformPromiseAllKeyed of the proposal "await dictionary". False with an exception that has to reject the promise.
+static bool language_keyed_perform(JSContext *ctx, JSValueConst constructor, JSValueConst promises, JSValueConst resolve, JSValueConst reject, int magic)
+{
+    JSValue promise_resolve = JS_GetProperty(ctx, constructor, JS_ATOM_resolve);
+    JSValue keys = JS_UNDEFINED, values = JS_UNDEFINED, remaining = JS_UNDEFINED, finish = JS_UNDEFINED;
+    JSPropertyEnum *names = NULL;
+    uint32_t count = 0;
+    bool succeeded = false;
+    if (JS_IsException(promise_resolve))
+        goto end;
+    if (!JS_IsFunction(ctx, promise_resolve)) {
+        JS_ThrowTypeError(ctx, "Promise resolve is not a function");
+        goto end;
+    }
+    if (!JS_IsObject(promises)) {
+        JS_ThrowTypeError(ctx, "Keyed promise combinators require that the first argument be an object");
+        goto end;
+    }
+    keys = JS_NewArray(ctx);
+    values = JS_NewArray(ctx);
+    remaining = JS_NewArray(ctx);
+    if (JS_IsException(keys) || JS_IsException(values) || JS_IsException(remaining))
+        goto end;
+    JSValueConst finish_data[] = { keys, resolve };
+    finish = JS_NewCFunctionData(ctx, language_keyed_finish, 1, 0, 2, finish_data);
+    if (JS_IsException(finish) || JS_DefinePropertyValueUint32(ctx, remaining, 0, js_int32(1), JS_PROP_C_W_E) < 0
+        || JS_GetOwnPropertyNames(ctx, &names, &count, promises, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK) < 0)
+        goto end;
+    for (uint32_t i = 0, index = 0; i < count; i++) {
+        JSPropertyDescriptor descriptor;
+        int found = JS_GetOwnProperty(ctx, &descriptor, promises, names[i].atom);
+        if (found < 0)
+            goto end;
+        if (!found)
+            continue;
+        js_free_desc(ctx, &descriptor);
+        if (!(descriptor.flags & JS_PROP_ENUMERABLE))
+            continue;
+        JSValue value = JS_GetProperty(ctx, promises, names[i].atom);
+        if (JS_IsException(value))
+            goto end;
+        JSValueConst data[] = { JS_FALSE, js_int32(index), values, finish, remaining };
+        bool is_added = JS_DefinePropertyValueUint32(ctx, keys, index, JS_AtomToValue(ctx, names[i].atom), JS_PROP_C_W_E) >= 0
+            && JS_DefinePropertyValueUint32(ctx, values, index, JS_UNDEFINED, JS_PROP_C_W_E) >= 0
+            && language_keyed_add(ctx, constructor, promise_resolve, value, data, reject, magic);
+        JS_FreeValue(ctx, value);
+        if (!is_added)
+            goto end;
+        index++;
+    }
+    int is_done = remainingElementsCount_add(ctx, remaining, -1);
+    if (is_done > 0) {
+        JSValue result = JS_Call(ctx, finish, JS_UNDEFINED, 1, vc(&values));
+        succeeded = !JS_IsException(result);
+        JS_FreeValue(ctx, result);
+    } else {
+        succeeded = !is_done;
+    }
+end:
+    JS_FreePropertyEnum(ctx, names, count);
+    JS_FreeValue(ctx, finish);
+    JS_FreeValue(ctx, remaining);
+    JS_FreeValue(ctx, values);
+    JS_FreeValue(ctx, keys);
+    JS_FreeValue(ctx, promise_resolve);
+    return succeeded;
+}
+
+static JSValue language_keyed(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic)
+{
+    if (!JS_IsObject(this_value))
+        return JS_ThrowTypeError(ctx, "|this| is not an object");
+    JSValue functions[2];
+    JSValue promise = js_new_promise_capability(ctx, functions, this_value);
+    if (JS_IsException(promise))
+        return promise;
+    if (!language_keyed_perform(ctx, this_value, argv[0], functions[0], functions[1], magic)) {
+        JSValue error = JS_GetException(ctx);
+        JSValue result = JS_Call(ctx, functions[1], JS_UNDEFINED, 1, vc(&error));
+        JS_FreeValue(ctx, error);
+        if (JS_IsException(result)) {
+            JS_FreeValue(ctx, promise);
+            promise = JS_EXCEPTION;
+        }
+        JS_FreeValue(ctx, result);
+    }
+    JS_FreeValue(ctx, functions[0]);
+    JS_FreeValue(ctx, functions[1]);
+    return promise;
+}
+
+/// `Promise.allKeyed()` and `Promise.allSettledKeyed()`, which the engine does not have.
+bool lk_language_define_keyed_promises(JSContext *ctx)
+{
+    static const char *const names[] = { "allKeyed", "allSettledKeyed" };
+    for (int magic = PROMISE_MAGIC_all; magic <= PROMISE_MAGIC_allSettled; magic++) {
+        JSValue function = JS_NewCFunctionMagic(ctx, language_keyed, names[magic], 1, JS_CFUNC_generic_magic, magic);
+        if (JS_IsException(function)
+            || JS_DefinePropertyValueStr(ctx, ctx->promise_ctor, names[magic], function, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
+            return false;
+    }
+    return true;
+}

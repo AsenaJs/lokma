@@ -10,3 +10,4 @@ export const trimExecutable = b.fn({
   ...answersJSON,
 });
 export const readTrimTable = b.fn({ args: { path: text }, ...answersJSON });
+export const declaredFeatureUses = b.fn({ args: {}, ...answersJSON });

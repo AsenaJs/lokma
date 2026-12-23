@@ -636,6 +636,11 @@ impl FetchHeaders {
         self.list.borrow().len() == 0
     }
 
+    /// The number of fields, where each `Set-Cookie` counts.
+    pub fn len(&self) -> usize {
+        self.list.borrow().len()
+    }
+
     pub fn fast_has(&self, name: HTTPHeaderName) -> bool {
         self.list.borrow().has_known(name)
     }

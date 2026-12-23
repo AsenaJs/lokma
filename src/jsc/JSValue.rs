@@ -41,7 +41,6 @@ const _: () = assert!(
 );
 
 /// The part of `src/quickjs/lokma.h` that differs from JavaScriptCore's encoding, under the same names without `LK_`.
-#[cfg(bun_engine_quickjs)]
 mod quickjs_bits {
     pub(super) const SMALLEST_POINTER: usize = 0x1000;
     pub(super) const BIGINT32: usize = 1 << 48;
@@ -52,7 +51,6 @@ mod quickjs_bits {
     pub(super) const KIND_BIGINT: usize = 4;
 }
 
-#[cfg(bun_engine_quickjs)]
 const _: () = {
     const fn is_cell(bits: usize) -> bool {
         JSValue::from_encoded(bits).is_cell()
@@ -269,17 +267,9 @@ impl JSValue {
     /// quickjs-ng keeps a small BigInt in the value itself, from `1 << 48` on. It is a cell here as every BigInt is one to
     /// JavaScriptCore: whoever asks goes on to [`js_type`](Self::js_type), and takes what is no cell for a number, a boolean,
     /// `null` or `undefined`.
-    #[cfg(bun_engine_quickjs)]
     #[inline]
     pub const fn is_cell(self) -> bool {
         self.0 >= quickjs_bits::SMALLEST_POINTER && self.0 < DOUBLE_ENCODE_OFFSET as usize
-    }
-    #[cfg(not(bun_engine_quickjs))]
-    #[inline]
-    pub fn is_cell(self) -> bool {
-        // NotCellMask = NumberTag | OtherTag (0xfffe_0000_0000_0000 | 0x2).
-        const NOT_CELL_MASK: usize = 0xfffe_0000_0000_0002;
-        !self.is_empty() && (self.0 & NOT_CELL_MASK) == 0
     }
     /// False for a cell the last completed GC found dead but the sweeper has not destroyed yet.
     #[inline]
@@ -457,33 +447,8 @@ impl JSValue {
         self.to_boolean()
     }
 
-    /// `jsType()` — only valid when `is_cell()`. Reads the JSCell type byte.
-    ///
-    /// Implemented in Rust rather than through a C++ FFI shim so the 2-insn
-    /// fast path survives no-LTO targets (e.g. aarch64-musl, where
-    /// cross-language LTO is disabled — config.ts:631). Through an FFI shim the
-    /// call cannot inline into Rust callers and shows up as a separate symbol;
-    /// the real body is just `movzbl 0x5(%rdi),%eax` after the cell check.
-    #[cfg(not(bun_engine_quickjs))]
-    #[inline]
-    pub fn js_type(self) -> JSType {
-        if self.is_cell() {
-            // `JSCell::m_type` lives at byte offset 5 of every cell header
-            // (StructureID:u32, indexingTypeAndMisc:u8, type:u8, …) — see
-            // JSType.rs module doc and `JSCell::typeInfoTypeOffset()`.
-            // SAFETY: `is_cell()` proved `self.0` is a non-null GC-heap cell
-            // pointer; the header byte at +5 is always initialized. `JSType`
-            // is `#[repr(transparent)] u8`, so any byte is a valid value.
-            unsafe { JSType(*(self.0 as *const u8).add(5)) }
-        } else {
-            // C++ returns 0 (`CellType`) for non-cells.
-            JSType::Cell
-        }
-    }
-
     /// The number that JavaScriptCore would have in the cell. The bits tell it for all but objects, whose class the engine
     /// is asked for.
-    #[cfg(bun_engine_quickjs)]
     #[inline]
     pub fn js_type(self) -> JSType {
         unsafe extern "C" {
@@ -496,7 +461,6 @@ impl JSValue {
     }
 
     /// `None` for an object.
-    #[cfg(bun_engine_quickjs)]
     #[inline]
     const fn quickjs_primitive_type(self) -> Option<JSType> {
         if !self.is_cell() {
@@ -514,7 +478,6 @@ impl JSValue {
     }
 
     /// Of a string: its characters are still in pieces.
-    #[cfg(bun_engine_quickjs)]
     #[inline]
     pub(crate) const fn is_rope(self) -> bool {
         self.is_cell()

@@ -104,13 +104,33 @@ int32_t Bun__collatorCompareUTF16(uint32_t settings, const uint16_t *a, size_t a
     return 16;
 }
 
+size_t Bun__intlDisplayName(const uint8_t *key, size_t length, uint8_t *out, size_t capacity)
+{
+    return length == 9 && !memcmp(key, "region;US", 9) ? answer("United States", out, capacity) : SIZE_MAX;
+}
+
+bool lk_builtins_init(JSContext *context)
+{
+    return true;
+}
+
+int32_t lk_builtin_module_id(const char *name, size_t length)
+{
+    return length == 13 && !memcmp(name, "internal:intl", 13) ? 0 : -1;
+}
+
+LkValue lk_builtin_module(JSContext *context, uint32_t id)
+{
+    return js("((intl, displayName) => { intl.Named = { of: displayName }; return value => value.isLocale; })");
+}
+
 static void makes_the_object(void)
 {
     LkValue intl = lk_intl_object(ctx);
     CHECK(intl != LK_EMPTY);
     give("Intl", intl);
     CHECK(holds("globalThis.failure = f => { try { f(); } catch (e) { return `${e.name}: ${e.message}`; } return 'nothing'; }; true"));
-    CHECK(holds("Reflect.ownKeys(Intl).map(String).join() === 'getCanonicalLocales,supportedValuesOf,Collator,DateTimeFormat,NumberFormat,Symbol(Symbol.toStringTag)'"));
+    CHECK(holds("Reflect.ownKeys(Intl).map(String).join() === 'getCanonicalLocales,supportedValuesOf,Collator,DateTimeFormat,NumberFormat,Named,Symbol(Symbol.toStringTag)'"));
     CHECK(holds("String(Intl) === '[object Intl]' && [Intl.Collator, Intl.DateTimeFormat, Intl.NumberFormat].map(f => f.name + f.length).join() === 'Collator0,DateTimeFormat0,NumberFormat0'"));
     CHECK(holds("var d = Object.getOwnPropertyDescriptor(Intl.NumberFormat, 'prototype'); !d.writable && !d.enumerable && !d.configurable"));
     CHECK(holds("Intl.NumberFormat.prototype.constructor === Intl.NumberFormat && String(new Intl.NumberFormat()) === '[object Intl.NumberFormat]'"));
@@ -182,6 +202,13 @@ static void canonicalizes_locales(void)
     CHECK(holds("Intl.NumberFormat.supportedLocalesOf('en', { localeMatcher: 'lookup' }).length === 1 && failure(() => Intl.Collator.supportedLocalesOf('en', { localeMatcher: 'x' })).startsWith('RangeError')"));
 }
 
+static void asks_the_module(void)
+{
+    CHECK(holds("Intl.Named.of('region;US') === 'United States' && Intl.Named.of('region;XX') === undefined"));
+    CHECK(holds("Intl.getCanonicalLocales({ isLocale: 'en-gb' }).join() === 'en-GB' && Intl.getCanonicalLocales({ length: 1, 0: 'de' }).join() === 'de'"));
+    CHECK(holds("Intl.getCanonicalLocales(['tr', { isLocale: 'en-gb', toString() { throw new Error('asked'); } }]).join() === 'tr,en-GB'"));
+}
+
 static void lists_supported_values(void)
 {
     CHECK(holds("Intl.supportedValuesOf('currency').join() === 'EUR,USD' && Intl.supportedValuesOf('timeZone').join() === 'Europe/Istanbul'"));
@@ -197,4 +224,5 @@ RUN_TESTS(
     { "works without new", works_without_new },
     { "takes the prototype of the other realm", takes_the_prototype_of_the_other_realm },
     { "canonicalizes locales", canonicalizes_locales },
+    { "asks the module", asks_the_module },
     { "lists supported values", lists_supported_values })

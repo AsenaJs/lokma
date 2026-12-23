@@ -19,12 +19,6 @@ use crate::node::fs::{
 // `async_::*` aliases) and reused here via the `node_fs_bindings!` macro at
 // the bottom of this file.
 
-#[cfg(not(bun_engine_quickjs))]
-unsafe extern "C" {
-    /// Only ever true in a compiled program.
-    safe fn Bun__AOT__tryThrowWithoutError(global: &JSGlobalObject) -> bool;
-}
-
 /// Returns bindings to call jsc.Node.fs.NodeFS.<function>.
 /// Async calls use a thread pool.
 
@@ -39,8 +33,6 @@ fn run_sync_with<R: FsReturn, A: FsArgument>(
     let args = <A as FsArgument>::from_js(global, &mut slice)?;
     move_waiting_descriptors();
     match dispatch(&args) {
-        #[cfg(not(bun_engine_quickjs))]
-        Err(_) if Bun__AOT__tryThrowWithoutError(global) => Err(bun_jsc::JsError::Thrown),
         Err(err) => Err(global.throw_value(err.to_js(global))),
         Ok(res) => res.fs_to_js(global),
     }

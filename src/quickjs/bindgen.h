@@ -460,6 +460,7 @@ LkValue bindgen_receiver(LkCallFrame *frame, const BindgenClass *type);
 LkValue bindgen_throw_invalid_this(JSContext *ctx, LkCallFrame *frame, const BindgenClass *type);
 LkValue bindgen_throw_invalid_this_as_node(JSContext *ctx, const BindgenClass *type);
 LkValue bindgen_throw_invalid_this_as_webidl(JSContext *ctx, const BindgenClass *type, const char *member);
+LkValue bindgen_throw_incompatible_receiver(JSContext *ctx, const char *member);
 LkValue bindgen_throw_invalid_getter_this(JSContext *ctx, const BindgenClass *type, const char *member);
 LkValue bindgen_throw_invalid_setter_this(JSContext *ctx, const BindgenClass *type, const char *member);
 LkValue bindgen_get_field(JSContext *ctx, LkCallFrame *frame, const BindgenClass *type, const char *member, uint32_t offset, LkValue if_empty);

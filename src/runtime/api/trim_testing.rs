@@ -69,6 +69,11 @@ fn named_use_of(feature: Feature) -> UsedFeature {
     }
 }
 
+/// `src/codegen/trim-declared-uses.ts` wrote it from the features files.
+pub(crate) fn declared_feature_uses(_cx: &mut JsScope<'_>) -> JsResult<Vec<u8>> {
+    Ok(bun_zstd::embed_compressed!(codegen "trim-declared-uses.json").to_vec())
+}
+
 pub(crate) fn read_trim_table(cx: &mut JsScope<'_>, path: &[u8]) -> JsResult<Vec<u8>> {
     let global = cx.global();
     let bytes = read_executable(global, path)?;

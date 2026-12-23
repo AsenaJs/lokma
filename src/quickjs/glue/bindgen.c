@@ -2257,6 +2257,11 @@ LkValue bindgen_throw_invalid_this_as_node(JSContext *ctx, const BindgenClass *t
     return bindgen_throw_code(ctx, bindgen_tables.invalid_this, "Value of \"this\" must be of type ", type->class_name, "");
 }
 
+LkValue bindgen_throw_incompatible_receiver(JSContext *ctx, const char *member)
+{
+    return bindgen_throw_code(ctx, bindgen_tables.invalid_this, "", member, " called on incompatible receiver");
+}
+
 LkValue bindgen_throw_invalid_this_as_webidl(JSContext *ctx, const BindgenClass *type, const char *member)
 {
     if (type->prototype_base == BINDGEN_BASE_ITERATOR)

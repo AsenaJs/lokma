@@ -85,7 +85,6 @@ impl<'l, H: JsHandle> MarkedList<'l, H> {
     }
 
     /// What is read outlives a change of the list. The value is copied at once, and the list holds what `into_raw` made.
-    #[cfg(bun_engine_quickjs)]
     #[inline]
     pub fn get(self, index: usize) -> Option<H> {
         let value = *unsafe { self.0.as_slice() }.get(index)?;
@@ -93,7 +92,6 @@ impl<'l, H: JsHandle> MarkedList<'l, H> {
     }
 
     /// Each slot holds a reference. It is one of the list, and what is stored comes out as an `H` only.
-    #[cfg(bun_engine_quickjs)]
     #[inline]
     pub fn set(self, index: usize, value: H) {
         assert!(index < self.len());
@@ -101,24 +99,6 @@ impl<'l, H: JsHandle> MarkedList<'l, H> {
             let slot = &mut *Bun__MarkedList__data(self.0).add(index);
             crate::held_value::replace_reference(slot, value.into_raw());
         }
-    }
-
-    #[cfg(not(bun_engine_quickjs))]
-    #[inline]
-    pub fn get(self, index: usize) -> Option<H> {
-        // SAFETY: the value is copied at once, and the list holds what `into_raw` made.
-        unsafe {
-            let value = *self.0.as_slice().get(index)?;
-            (!value.is_empty()).then(|| H::from_raw(value))
-        }
-    }
-
-    #[cfg(not(bun_engine_quickjs))]
-    #[inline]
-    pub fn set(self, index: usize, value: H) {
-        assert!(index < self.len());
-        // SAFETY: as in `push`. The collector reads the list while this thread is stopped.
-        unsafe { *Bun__MarkedList__data(self.0).add(index) = value.into_raw() };
     }
 
     #[inline]

@@ -49,3 +49,5 @@ pub(crate) static CURRENCIES: Table = Table::new(include_bytes!("data/en-currenc
 pub(crate) static ZONES: Table = Table::new(include_bytes!("data/zones.zst"));
 /// The identifiers that `Intl.supportedValuesOf("timeZone")` lists, one to a line.
 pub(crate) static ZONE_LIST: Table = Table::new(include_bytes!("data/zone-list.zst"));
+/// `type;code`, a tab and the name, as `Intl.DisplayNames` says it, ordered by what is before the tab.
+pub(crate) static NAMES: Table = Table::new(include_bytes!("data/en-names.zst"));

@@ -828,8 +828,16 @@ static int test_runner_match_builtin(JSContext *ctx, LkValue matcher, LkValue ot
         return other != LK_UNDEFINED && other != LK_NULL;
     if (type == &bindgen_class_ExpectAny)
         return test_runner_match_any(ctx, matcher, constructor_type, other);
-    if (type == &bindgen_class_ExpectStringContaining)
-        return JS_IsString(received) && test_runner_text_includes(ctx, other, test_runner_field(matcher, type, 0));
+    if (type == &bindgen_class_ExpectStringContaining) {
+        if (!JS_IsString(received))
+            return false;
+        JSValue part = JS_ToString(ctx, lk_decode(test_runner_field(matcher, type, 0)));
+        if (JS_IsException(part))
+            return TEST_RUNNER_THREW;
+        int found = test_runner_text_includes(ctx, other, lk_peek(part));
+        JS_FreeValue(ctx, part);
+        return found;
+    }
     if (type == &bindgen_class_ExpectStringMatching) {
         JSValueConst pattern = lk_decode(test_runner_field(matcher, type, 1));
         if (!JS_IsString(received) || !test_runner_has_class(pattern, JS_CLASS_REGEXP))

@@ -1,7 +1,8 @@
 import * as b from "../../../codegen/bindgen-lib.ts";
 import { KeyObject } from "./key_object.bind.ts";
 
-const brandCheck = { invalidThis: "throwAsNode" } as const;
+const brandCheck = { invalidThis: "throwAsMember" } as const;
+const receiverCheck = { invalidThis: "throwAsReceiver" } as const;
 const js = { capability: "js", throws: true } as const;
 const heapMethod = { capability: "heap", throws: true, ...brandCheck } as const;
 const cached = { cache: true, ...heapMethod } as const;
@@ -40,9 +41,9 @@ export const X509Certificate = b.class({
       args: { otherCert: b.self },
       expected: { otherCert: ["X509Certificate"] },
       returns: b.bool,
-      ...brandCheck,
+      ...receiverCheck,
     },
-    checkPrivateKey: keyPredicate,
+    checkPrivateKey: { ...keyPredicate, ...receiverCheck },
     fingerprint,
     fingerprint256: fingerprint,
     fingerprint512: fingerprint,
@@ -57,7 +58,7 @@ export const X509Certificate = b.class({
     signatureAlgorithmOid: { getter: text.optional, ...heapMethod },
     subject: { getter: text.optional, ...cached },
     subjectAltName: { getter: text.optional, ...cached },
-    toJSON: toPem,
+    toJSON: { ...toPem, ...receiverCheck },
     toLegacyObject: { returns: b.any.returning("object"), passThis: true, ...js, ...brandCheck },
     toString: toPem,
     validFrom: { getter: text, ...cached },
