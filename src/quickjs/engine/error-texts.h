@@ -9,6 +9,10 @@ static const struct {
     const char *from;
     const char *to;
 } js_error_texts[] = {
+    { "'for await' loop should be used with 'of'",
+      "Unexpected keyword 'in'. Expected 'of' in for-await syntax." },
+    { "'let' is not a valid lexical identifier",
+      "Unexpected keyword 'let'. Cannot use 'let' as an identifier name for a LexicalDeclaration." },
     { "'super' is only valid in a method",
       "super is not valid in this context." },
     { "'this' can be initialized only once",
@@ -97,6 +101,8 @@ static const struct {
       "@@dispose must be callable" },
     { "duplicate __proto__ property name",
       "Attempted to redefine __proto__ property." },
+    { "duplicate default",
+      "Unexpected keyword 'default'. Expected '}' to end a body of a 'switch'." },
     { "empty iterator",
       "Iterator.prototype.reduce requires an initial value or an iterator that is not done." },
     { "expecting %%",

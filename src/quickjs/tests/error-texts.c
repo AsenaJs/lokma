@@ -90,6 +90,9 @@ static void errors_have_the_words_of_bun(void)
     CHECK(holds("message(() => new class { constructor(o) { return o } }) === undefined"));
     CHECK(holds("message(() => { class A { constructor(o) { return o } } class B extends A { #x = 1 } const o = {}; new B(o); new B(o) }) === 'TypeError: Cannot redefine existing private field'"));
     CHECK(holds("message(() => Atomics.load(new Int32Array(1), 1)) === 'RangeError: Access index out of bounds for atomic access.'"));
+    CHECK(holds("syntax('let let = 1') === `SyntaxError: Unexpected keyword 'let'. Cannot use 'let' as an identifier name for a LexicalDeclaration.`"));
+    CHECK(holds("syntax('switch (1) { default: default: }') === `SyntaxError: Unexpected keyword 'default'. Expected '}' to end a body of a 'switch'.`"));
+    CHECK(holds("syntax('async () => { for await (a in b); }') === `SyntaxError: Unexpected keyword 'in'. Expected 'of' in for-await syntax.`"));
     CHECK(holds("syntax('break') === \"SyntaxError: 'break' is only valid inside a switch or loop statement.\""));
     CHECK(holds("syntax('a.#b') === 'SyntaxError: Cannot reference undeclared private names: \"#b\"'"));
     CHECK(holds("message(() => [1].with(5, 1)) === 'RangeError: Array index out of range'"));

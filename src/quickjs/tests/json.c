@@ -342,6 +342,22 @@ static void writes_every_character(void)
                 "&& JSON.parse(JSON.stringify(all)) === all; })()"));
 }
 
+static void raw_json_refuses_in_the_words_of_bun(void)
+{
+    js("globalThis.refused = (text) => { try { JSON.rawJSON(text); return 'accepted' } catch (error) { return error.name + ': ' + error.message } }");
+    CHECK(holds("refused('') === 'SyntaxError: JSON.rawJSON cannot accept empty string'"));
+    CHECK(holds("refused(' 1 ') === `SyntaxError: JSON.rawJSON cannot accept string starting with ' '`"));
+    CHECK(holds("refused('1\\n') === `SyntaxError: JSON.rawJSON cannot accept string ending with '\\n'`"));
+    CHECK(holds("['{', '{}', '[1]', {}].every((text) => refused(text) === 'SyntaxError: JSON Parse error: Could not parse value expression')"));
+    CHECK(holds("['1x', '1 2', '01', '1e', '1,', 'nullx'].every((text) => refused(text) === 'SyntaxError: JSON Parse error: Unexpected content at end of JSON literal')"));
+    CHECK(holds("refused(undefined) === `SyntaxError: JSON Parse error: Unexpected identifier \"undefined\"`"));
+    CHECK(holds("refused('\\u044f') === `SyntaxError: JSON Parse error: Unrecognized token '\\u044f'`"));
+    CHECK(holds("refused('\\\"a') === 'SyntaxError: JSON Parse error: Unterminated string'"));
+    CHECK(holds("refused({ toString() { throw new RangeError('mine') } }) === 'RangeError: mine'"));
+    CHECK(holds("['1', '-1e5', 'true', 'null', `\"\\u0100\"`].every((text) => JSON.stringify(JSON.rawJSON(text)) === text && JSON.isRawJSON(JSON.rawJSON(text)))"));
+    js("delete globalThis.refused");
+}
+
 /// The words are those of the stock Bun 1.5.0.
 static void mistakes_have_the_words_of_bun(void)
 {
@@ -488,6 +504,7 @@ RUN_TESTS({ "prepare", prepare },
     { "parses as the engine does", parses_as_the_engine_does },
     { "finds the same mistakes", finds_the_same_mistakes },
     { "mistakes have the words of Bun", mistakes_have_the_words_of_bun },
+    { "JSON.rawJSON refuses in the words of Bun", raw_json_refuses_in_the_words_of_bun },
     { "reads numbers exactly", reads_numbers_exactly },
     { "gives objects that work on", gives_objects_that_work_on },
     { "leaves the collector as it was", leaves_the_collector_as_it_was },
