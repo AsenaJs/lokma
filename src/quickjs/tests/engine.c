@@ -714,6 +714,62 @@ static void a_typed_sort_compares_the_values_that_were_there(void)
     CHECK(holds("(a => { try { a.sort(() => { throw 1 }) } catch (error) { return error === 1 && String(a) === '3,1,2' } })(new Uint8Array([3, 1, 2]))"));
 }
 
+static void a_join_inside_itself_gives_an_empty_text(void)
+{
+    CHECK(holds("(() => { const a = [1]; a.push(a, 2); return a.join() === '1,,2' && String(a) === '1,,2' && a.toLocaleString() === '1,,2' && a.join('-') === '1--2'"
+                "  && a.join() === '1,,2' })()"));
+    CHECK(holds("(() => { const b = [], c = [b, 1]; b.push(c, 2); return b.join() === ',1,2' && c.join() === ',2,1' && b.toLocaleString() === ',1,2' })()"));
+    CHECK(holds("(() => { const like = { length: 2, 0: 'x', join: Array.prototype.join, toString: Array.prototype.toString }; like[1] = like; return like.join() === 'x,' })()"));
+    CHECK(holds("(() => { const o = [1, { toString: () => o.join('+') }], twice = [1]; return o.join() === '1,' && [twice, twice].join() === '1,1' })()"));
+    CHECK(holds("(() => { const t = []; t.push(t, { toString() { throw 1 } }); try { t.join() } catch (e) { return e === 1 && [t.length, t[0] === t].join() === '2,true' } })()"));
+    CHECK(holds("(() => { const t = [0]; t.push(t); let n = 0; const odd = [t, { toString() { if (!n++) throw 1; return 'y' } }];"
+                "  try { odd.join() } catch (e) {} return odd.join() === '0,,y' })()"));
+#ifndef FORCE_GC_AT_MALLOC
+    CHECK(holds("(() => { let deep = [1]; for (let i = 0; i < 100000; i++) deep = [deep]; try { deep.join() } catch (e) { return e instanceof RangeError } })()"));
+#endif
+}
+
+static void a_date_of_one_number_is_read_as_in_bun(void)
+{
+    js("globalThis.day = text => { const d = new Date(text); return Number.isNaN(d.getTime()) ? '-' : [d.getFullYear(), d.getMonth() + 1, d.getDate()].join('.') };");
+    CHECK(holds("['-0', '+1', '.1', '000000000', '-00', '+000', 'abc -0'].map(day).join() === '2000.1.1,2001.1.1,2001.1.1,2000.1.1,2000.1.1,2000.1.1,2000.1.1'"));
+    CHECK(holds("['001', '-012', '013', '031', '032', '-50', '+100', '-5', '..5', 'jan +1'].map(day).join()"
+                "  === '2001.1.1,2001.12.1,-,-,2032.1.1,1950.1.1,100.1.1,2001.5.1,2001.5.1,2001.1.1'"));
+    CHECK(holds("day('-000001') === '-1.1.1' && day('+000000') === '0.1.1' && day('-000000') === '-' && day('Jan 1 0001') === '1.1.1' && day('Jan 5 2000') === '2000.1.5'"));
+    js("delete globalThis.day");
+}
+
+static int stops_at_once(JSContext *context, void *opaque)
+{
+    return 1;
+}
+
+static void last_index_is_zero_after_a_stop(void)
+{
+    static const char *const calls[] = { "text.replace(rx, 'b')", "text.replaceAll(rx, 'bb')", "text.match(rx)" };
+    js("globalThis.rx = /a/g; globalThis.text = 'a'.repeat(3000);");
+    for (size_t i = 0; i < countof(calls); i++) {
+        JS_SetInterruptHandler(rt, stops_at_once, NULL);
+        ctx->interrupt_counter = 100;
+        JSValue done = JS_Eval(ctx, calls[i], strlen(calls[i]), "stop.js", JS_EVAL_TYPE_GLOBAL);
+        JS_SetInterruptHandler(rt, NULL, NULL);
+        CHECK(JS_IsException(done));
+        JSValue error = JS_GetException(ctx);
+        CHECK(JS_IsUncatchableError(error));
+        JS_FreeValue(ctx, error);
+        CHECK(holds("rx.lastIndex === 0"));
+    }
+    CHECK(holds("(() => { rx.lastIndex = 7; try { text.replace(rx, () => { throw 1 }) } catch (e) { return e === 1 && rx.lastIndex === 0 } })()"));
+    js("delete globalThis.rx; delete globalThis.text");
+}
+
+static void with_resolvers_names_its_properties_as_bun(void)
+{
+    CHECK(holds("Reflect.ownKeys(Promise.withResolvers()).join() === 'resolve,reject,promise'"));
+    CHECK(holds("(() => { class Mine extends Promise {} const made = Promise.withResolvers.call(Mine); made.resolve(1);"
+                "  return made.promise instanceof Mine && typeof made.reject === 'function' })()"));
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -748,4 +804,8 @@ RUN_TESTS({ "prepare", prepare },
     { "instanceof follows a long chain of bound functions", instanceof_follows_a_long_chain_of_bound_functions },
     { "a string gives its characters to a copy of properties", a_string_gives_its_characters_to_a_copy_of_properties },
     { "a sort writes back what it has read", a_sort_writes_back_what_it_has_read },
-    { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there })
+    { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there },
+    { "a join inside itself gives an empty text", a_join_inside_itself_gives_an_empty_text },
+    { "a date of one number is read as in Bun", a_date_of_one_number_is_read_as_in_bun },
+    { "lastIndex is zero after a stop", last_index_is_zero_after_a_stop },
+    { "withResolvers names its properties as Bun", with_resolvers_names_its_properties_as_bun })

@@ -49304,7 +49304,7 @@ static JSValue js_array_toString(JSContext *ctx, JSValueConst this_val,
     return ret;
 }
 
-static JSValue js_array_join(JSContext *ctx, JSValueConst this_val,
+static JSValue js_array_join_elements(JSContext *ctx, JSValueConst this_val,
                              int argc, JSValueConst *argv, int toLocaleString)
 {
     JSValue obj, sep = JS_UNDEFINED, el;
@@ -49359,6 +49359,31 @@ fail:
 exception:
     JS_FreeValue(ctx, obj);
     return JS_EXCEPTION;
+}
+
+/// An object that this thread is joining, and the one around it.
+typedef struct JSJoin {
+    const JSObject *object;
+    struct JSJoin *outer;
+} JSJoin;
+
+static _Thread_local JSJoin *js_joins;
+
+/// `join` and `toLocaleString` of an array. One that is met again while it is being joined gives the empty text, as in
+/// JavaScriptCore.
+static JSValue js_array_join(JSContext *ctx, JSValueConst this_val,
+                             int argc, JSValueConst *argv, int toLocaleString)
+{
+    if (JS_VALUE_GET_TAG(this_val) != JS_TAG_OBJECT)
+        return js_array_join_elements(ctx, this_val, argc, argv, toLocaleString);
+    JSJoin join = { JS_VALUE_GET_OBJ(this_val), js_joins };
+    for (const JSJoin *around = join.outer; around; around = around->outer)
+        if (around->object == join.object)
+            return js_empty_string(ctx->rt);
+    js_joins = &join;
+    JSValue result = js_array_join_elements(ctx, this_val, argc, argv, toLocaleString);
+    js_joins = join.outer;
+    return result;
 }
 
 static JSValue js_array_pop(JSContext *ctx, JSValueConst this_val,
@@ -55446,13 +55471,25 @@ static JSValue js_regexp_test(JSContext *ctx, JSValueConst this_val,
     return js_bool(ret);
 }
 
+/// After a timeout or a termination inside of a global `match` or `replace`, `lastIndex` is 0: JavaScriptCore writes it
+/// before the first match and not at each one.
+static void js_regexp_rewind(JSContext *ctx, JSValueConst rx)
+{
+    if (!JS_IsUncatchableError(ctx->rt->current_exception) || !js_get_regexp(ctx, rx, false))
+        return;
+    JSValue error = JS_GetException(ctx);
+    if (JS_SetProperty(ctx, rx, JS_ATOM_lastIndex, js_int32(0)) < 0)
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_Throw(ctx, error);
+}
+
 static JSValue js_regexp_Symbol_match(JSContext *ctx, JSValueConst this_val,
                                       int argc, JSValueConst *argv)
 {
     // [Symbol.match](str)
     JSValueConst rx = this_val;
     JSValue A, S, flags, result, matchStr;
-    int global, n, fullUnicode, isEmpty;
+    int global = 0, n, fullUnicode, isEmpty;
     JSString *p;
 
     if (!JS_IsObject(rx))
@@ -55523,6 +55560,8 @@ static JSValue js_regexp_Symbol_match(JSContext *ctx, JSValueConst this_val,
     return A;
 
 exception:
+    if (global)
+        js_regexp_rewind(ctx, rx);
     JS_FreeValue(ctx, A);
     JS_FreeValue(ctx, result);
     JS_FreeValue(ctx, flags);
@@ -55788,7 +55827,7 @@ static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
     JSString *p, *sp, *rp;
     StringBuffer b_s, *b = &b_s;
     ValueBuffer v_b, *results = &v_b;
-    int nextSourcePosition, n, j, functionalReplace, is_global, fullUnicode;
+    int nextSourcePosition, n, j, functionalReplace, is_global = 0, fullUnicode;
     uint32_t nCaptures;
     int64_t position;
 
@@ -55967,6 +56006,8 @@ static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
     goto done1;
 
 exception:
+    if (is_global)
+        js_regexp_rewind(ctx, rx);
     res = JS_EXCEPTION;
 done:
     string_buffer_free(b);
@@ -61878,14 +61919,14 @@ static JSValue js_promise_resolve(JSContext *ctx, JSValueConst this_val,
 static JSValue js_promise_withResolvers(JSContext *ctx, JSValueConst this_val,
                                         int argc, JSValueConst *argv)
 {
-    static const JSAtom atoms[] = {JS_ATOM_promise, JS_ATOM_resolve, JS_ATOM_reject};
+    static const JSAtom atoms[] = {JS_ATOM_resolve, JS_ATOM_reject, JS_ATOM_promise};
     JSValue values[3], obj, *pval;
     int i, ret;
 
     if (!JS_IsObject(this_val))
         return JS_ThrowTypeError(ctx, "argument is not a constructor");
-    values[0] = js_new_promise_capability(ctx, &values[1], this_val);
-    if (JS_IsException(values[0]))
+    values[2] = js_new_promise_capability(ctx, &values[0], this_val);
+    if (JS_IsException(values[2]))
         return JS_EXCEPTION;
     obj = JS_NewObject(ctx);
     if (JS_IsException(obj))
@@ -63912,6 +63953,27 @@ static bool string_get_tzabbr(const uint8_t *sp, int *pp, int *offset) {
     return false;
 }
 
+/// Whether there is one number in the whole string. Signs and dots before such a number do not count and only its value says
+/// what it is, as in JavaScriptCore. A sign with six digits is left alone, that is an expanded year of the ISO form.
+static bool js_date_has_one_number(const uint8_t *sp)
+{
+    int numbers = 0, digits = 0;
+    bool is_signed_year = false;
+    for (int i = 0; sp[i]; i++) {
+        if (sp[i] >= '0' && sp[i] <= '9') {
+            if (!digits++) {
+                numbers++;
+                is_signed_year = i > 0 && (sp[i - 1] == '+' || sp[i - 1] == '-');
+            }
+        } else {
+            if (digits && is_signed_year && digits == 6)
+                return false;
+            digits = 0;
+        }
+    }
+    return numbers == 1 && !(is_signed_year && digits == 6);
+}
+
 /* parse toString, toUTCString and other formats */
 static bool js_date_parse_otherstring(const uint8_t *sp,
                                       int fields[minimum_length(9)],
@@ -63922,6 +63984,7 @@ static bool js_date_parse_otherstring(const uint8_t *sp,
     bool has_mon = false;
     bool has_time = false;
     int num_index = 0;
+    bool has_one_number = js_date_has_one_number(sp);
 
     /* initialize fields to the beginning of 2001-01-01 */
     fields[0] = 2001;
@@ -63934,7 +63997,11 @@ static bool js_date_parse_otherstring(const uint8_t *sp,
 
     while (string_skip_spaces(sp, &p)) {
         p_start = p;
-        if ((c = sp[p]) == '+' || c == '-') {
+        c = sp[p];
+        if (has_one_number && (c == '+' || c == '-' || c == '.')) {
+            p++;
+        } else
+        if (c == '+' || c == '-') {
             if (has_time && string_get_tzoffset(sp, &p, &fields[8], false)) {
                 *is_local = false;
             } else {
@@ -63965,7 +64032,7 @@ static bool js_date_parse_otherstring(const uint8_t *sp,
                     return false;
                 has_time = true;
             } else {
-                if (p - p_start > 2) {
+                if (p - p_start > 2 && (!has_one_number || val >= 100)) {
                     fields[0] = val;
                     has_year = true;
                 } else
