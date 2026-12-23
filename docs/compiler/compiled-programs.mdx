@@ -14,14 +14,15 @@ trim: the parts that the program does not reach stay, because code may arrive th
 
 The proof fails, and the build names the file and the line, where the program has:
 
-- `eval`, `Function`, `ShadowRealm`, `new Worker`, or the `constructor` of a function
-- `require()` or `import()` of a name that is only known at run time, or a module that is not part of the program
-- `node:vm`, `node:module`, `node:repl`, `node:inspector`, `node:worker_threads`, the module `"bun"` as a whole, `Bun.plugin` or `process.dlopen`
+- `eval`, `Function`, `ShadowRealm` or `new Worker`
+- the `constructor` of a function: of one that the program writes, also through `Object.getPrototypeOf`, `Reflect.getPrototypeOf`, `__proto__` or a name that is only known at run time, and a call of the `constructor` of anything that is named from a global, such as `console.log.constructor`, also with `call`, `apply` or `bind`
+- `require()` or `import()` of a name that is only known at run time, or a module that is not part of the program. A file of the program is named by its whole path, and a package is not a data file because its name ends like one
+- `node:vm`, `node:module`, `node:repl`, `node:inspector`, `node:worker_threads`, the module `"bun"` as a whole, `Bun.plugin`, `Bun.build`, `Bun.ModuleGraph` or `process.dlopen`
 - `Bun`, `process` or the global object used as a whole
 - a native addon or an HTML page
 - an option of `--compile-exec-argv` that loads code, or `--compile-autoload-bunfig`
 
-The proof doesn't see a `Function` that is taken from the `constructor` of a value whose kind it doesn't know, unless the program asks for `constructor.constructor`. Such text still runs. It gets `ERR_FEATURE_REMOVED` if it names a part that is out.
+The proof doesn't see a `Function` that is taken from the `constructor` of a value whose kind it doesn't know, such as what a call returns or an element of an array, unless the program asks for `constructor.constructor`. Such text still runs. It gets `ERR_FEATURE_REMOVED` if it names a part that is out.
 
 ## A program that loads no code: `--sealed`
 

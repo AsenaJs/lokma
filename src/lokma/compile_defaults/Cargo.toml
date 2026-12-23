@@ -10,6 +10,7 @@ path = "lib.rs"
 workspace = true
 
 [dependencies]
+bun_paths = { path = "../../paths" }
 bun_trim = { path = "../../trim" }
 
 [dev-dependencies]

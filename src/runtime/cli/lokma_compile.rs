@@ -4,7 +4,6 @@
 use bun_ast::Loader;
 use bun_bundler::options::{self, OutputFile, OutputKind};
 use bun_core::{Global, Ordinal, Output, ZBox};
-use bun_jsc::{JSGlobalObject, JSValue, JsResult};
 use bun_options_types::compile_target::CompileTarget;
 use bun_options_types::trim::TrimRequest;
 use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
@@ -22,8 +21,14 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
         ("--trim", args.flag(b"--trim")),
         ("--sealed", args.flag(b"--sealed")),
         ("--trim-template", args.flag(b"--trim-template")),
-        ("--trim-locales", !args.options(b"--trim-locales").is_empty()),
-        ("--trim-without", !args.options(b"--trim-without").is_empty()),
+        (
+            "--trim-locales",
+            !args.options(b"--trim-locales").is_empty(),
+        ),
+        (
+            "--trim-without",
+            !args.options(b"--trim-without").is_empty(),
+        ),
     ];
     let options = &mut ctx.bundler_options;
     let flags = Flags {
@@ -53,24 +58,16 @@ pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context
     }
 }
 
-/// The same for `compile` of `Bun.build`, where `trim: false` is what `--no-trim` is on the command line.
+/// The same for `compile` of `Bun.build`, where `trim: false` is what `--no-trim` is on the command line. `keeps_all` and
+/// `says_bunfig` are what the one reading of the object saw, so that a getter runs once.
 pub(crate) fn apply_api_defaults(
-    global: &JSGlobalObject,
-    config: JSValue,
     compile: Option<&mut CompileOptions>,
-) -> JsResult<()> {
+    keeps_all: bool,
+    says_bunfig: bool,
+) {
     let Some(compile) = compile else {
-        return Ok(());
+        return;
     };
-    let written = match config.get(global, "compile")? {
-        Some(value) if value.is_object() => Some(value),
-        _ => None,
-    };
-    let (mut keeps_all, mut says_bunfig) = (false, false);
-    if let Some(written) = written {
-        keeps_all = written.get(global, "trim")? == Some(JSValue::FALSE);
-        says_bunfig = written.get(global, "autoloadBunfig")?.is_some();
-    }
     let flags = Flags {
         compiles: true,
         keeps_all,
@@ -87,7 +84,6 @@ pub(crate) fn apply_api_defaults(
             compile.autoload_bunfig = false;
         }
     }
-    Ok(())
 }
 
 /// The request of a build that compiles and says nothing about what to cut.
@@ -107,8 +103,10 @@ fn can_be_cut(target: &CompileTarget, executable_path: Option<&[u8]>) -> bool {
         },
         None => return false,
     };
-    with_executable_image(&path, |image| bun_trim::table::read_trim_table(image).is_ok())
-        .unwrap_or(false)
+    with_executable_image(&path, |image| {
+        bun_trim::table::read_trim_table(image).is_ok()
+    })
+    .unwrap_or(false)
 }
 
 /// The source maps that the proof needs to name a place, when the build asked for none.
@@ -158,8 +156,12 @@ pub(crate) enum Sealed {
     Promised(SealedProgram),
     /// No code arrives that the build has not seen.
     Proven(SealedProgram),
-    /// Code may arrive, for these reasons, and for `others` more.
-    InTheWay { shown: Vec<String>, others: usize },
+    /// Code may arrive, for these reasons, and for `others` more. `reads_bunfig`: the executable reads `bunfig.toml`.
+    InTheWay {
+        shown: Vec<String>,
+        others: usize,
+        reads_bunfig: bool,
+    },
 }
 
 impl Sealed {
@@ -195,12 +197,17 @@ impl Sealed {
             Sealed::No => Vec::new(),
             Sealed::Promised(program) => vec![promised_line(program, plan)],
             Sealed::Proven(program) => {
-                let mut line = lokma_compile_defaults::left_out_line(Some(&left_out(program, plan)));
+                let parts = left_out(program, plan);
+                let mut line = lokma_compile_defaults::left_out_line(Some(&parts), false);
                 push_unread(&mut line, program);
                 vec![line]
             }
-            Sealed::InTheWay { shown, others } => vec![
-                lokma_compile_defaults::left_out_line(None),
+            Sealed::InTheWay {
+                shown,
+                others,
+                reads_bunfig,
+            } => vec![
+                lokma_compile_defaults::left_out_line(None, *reads_bunfig),
                 lokma_compile_defaults::in_the_way_line(shown, *others),
             ],
         }
@@ -240,12 +247,11 @@ fn prove(
     flags: StandaloneFlags,
     exec_argv: &[u8],
 ) -> Sealed {
-    let names: Vec<&[u8]> = output_files
+    let paths: Vec<Option<&[u8]>> = output_files
         .iter()
-        .filter(|file| is_run(file))
-        .map(|file| bun_paths::basename(&file.dest_path))
+        .map(|file| is_run(file).then(|| bun_paths::without_leading_dot_slash(&file.dest_path)))
         .collect();
-    let mut proof = Proof::new(&names);
+    let mut proof = Proof::new(&paths);
     let settings = crate::cli::compile_command::trim_settings_of(flags, exec_argv, false);
     if settings.autoloads_bunfig {
         proof.obstruct("bunfig.toml at the start, which may load files".to_string());
@@ -271,14 +277,16 @@ fn prove(
         .map(|obstacle| describe(obstacle, output_files, &mut map))
         .collect();
     let others = obstacles.len() - shown.len();
-    Sealed::InTheWay { shown, others }
+    Sealed::InTheWay {
+        shown,
+        others,
+        reads_bunfig: settings.autoloads_bunfig,
+    }
 }
 
 fn is_run(file: &OutputFile) -> bool {
-    matches!(
-        file.output_kind,
-        OutputKind::EntryPoint | OutputKind::Chunk
-    ) && file.loader.is_javascript_like()
+    matches!(file.output_kind, OutputKind::EntryPoint | OutputKind::Chunk)
+        && file.loader.is_javascript_like()
         && file.side != Some(options::Side::Client)
 }
 
@@ -423,13 +431,17 @@ fn describe(
         (0, None) => None,
         (line, _) => Some((line, obstacle.column)),
     };
-    if map.as_ref().is_none_or(|(index, _)| *index != obstacle.file) {
+    if map
+        .as_ref()
+        .is_none_or(|(index, _)| *index != obstacle.file)
+    {
         let read = output_files
             .get(file.source_map_index as usize)
             .and_then(|map| ChunkMap::read(map.value.as_slice()));
         *map = Some((obstacle.file, read));
     }
-    let original = place.and_then(|(line, column)| map.as_ref()?.1.as_ref()?.original(line, column));
+    let original =
+        place.and_then(|(line, column)| map.as_ref()?.1.as_ref()?.original(line, column));
     match original {
         Some((path, line)) => format!("{what} at {}:{line}", bstr::BStr::new(path)),
         None => format!("{what} in {}", bstr::BStr::new(&file.dest_path)),
@@ -442,7 +454,8 @@ fn place_of_text(text: &[u8], name: &[u8]) -> Option<(u32, u32)> {
     let start = bun_core::strings::index_of(text, &quoted)?;
     let before = &text[..start];
     let line = bun_core::strings::count_char(before, b'\n') + 1;
-    let column = start - bun_core::strings::last_index_of_char(before, b'\n').map_or(0, |end| end + 1) + 1;
+    let column =
+        start - bun_core::strings::last_index_of_char(before, b'\n').map_or(0, |end| end + 1) + 1;
     Some((u32::try_from(line).ok()?, u32::try_from(column).ok()?))
 }
 
@@ -489,7 +502,9 @@ impl ChunkMap {
             .into_iter()
             .filter_map(|column| self.mappings.mappings.find(generated, column))
             .find(|mapping| mapping.generated.lines == generated)?;
-        let path = self.sources.get(usize::try_from(found.source_index).ok()?)?;
+        let path = self
+            .sources
+            .get(usize::try_from(found.source_index).ok()?)?;
         let line = u32::try_from(found.original.lines.zero_based()).ok()? + 1;
         Some((path, line))
     }

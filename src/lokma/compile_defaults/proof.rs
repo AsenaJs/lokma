@@ -2,6 +2,7 @@
 //! name is only known then, or native code. The reader of the bytecode (`src/quickjs/glue/uses.c`) says what each file
 //! of the program does. **In doubt, it can.**
 
+use bun_paths::Path;
 use bun_trim::{is_data_file, is_known_module};
 
 /// One thing that the reader saw in a file of the program.
@@ -37,9 +38,12 @@ pub struct Obstacle {
 /// An obstacle that is in no file of the program, such as an option of the build.
 pub const NO_FILE: usize = usize::MAX;
 
+/// Where the files of an executable are, as the bundler writes it into the program.
+const ROOTS: [&[u8]; 2] = [b"/$bunfs/root/", b"B:/~BUN/root/"];
+
 /// The files of a program, seen one after the other.
 pub struct Proof<'a> {
-    program_files: &'a [&'a [u8]],
+    program_files: &'a [Option<&'a [u8]>],
     obstacles: Vec<Obstacle>,
 }
 
@@ -47,17 +51,28 @@ fn text_of(name: &[u8]) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(name)
 }
 
-/// What calling `path`, or handing it on, makes of a text or a file.
-fn makes_code(path: &[u8]) -> Option<&'static str> {
+/// What calling `path`, or handing it on, makes of a text or a file. The bare name `constructor` is not the constructor of
+/// a function: `this.constructor` of a sloppy function reads as that.
+fn makes_code(mut path: &[u8]) -> Option<&'static str> {
+    while let Some(function) = [&b".call"[..], b".apply", b".bind"]
+        .iter()
+        .find_map(|suffix| path.strip_suffix(*suffix))
+    {
+        path = function;
+    }
     Some(match path {
-        b"eval" | b"eval.call" | b"eval.apply" | b"eval.bind" => "eval",
-        b"Function" | b"Function.call" | b"Function.apply" | b"Function.bind" => "Function",
+        b"eval" => "eval",
+        b"Function" => "Function",
         b"ShadowRealm" => "ShadowRealm",
         b"Worker" => "new Worker",
-        _ if path.starts_with(b"Function.") && path.ends_with(b".constructor") => "Function",
-        _ if path.ends_with(b".constructor.constructor") => "the constructor of a function",
+        _ if path.ends_with(b".constructor") => "the constructor of a function",
         _ => return None,
     })
+}
+
+/// A name that is looked up as a file, not as a package.
+fn is_path(name: &[u8]) -> bool {
+    name.starts_with(b".") || name.starts_with(b"/") || name.contains(&b'~')
 }
 
 fn whole_object(path: &[u8]) -> Option<&'static str> {
@@ -83,8 +98,9 @@ fn loading_module(name: &[u8]) -> Option<&'static str> {
 }
 
 impl<'a> Proof<'a> {
-    /// `program_files`: the names of the files that are in the executable, without their folders.
-    pub fn new(program_files: &'a [&'a [u8]]) -> Proof<'a> {
+    /// `program_files`: at the index that [`Proof::see`] takes for a file, its path below the root of the executable, or
+    /// `None` for a file that is not run.
+    pub fn new(program_files: &'a [Option<&'a [u8]>]) -> Proof<'a> {
         Proof {
             program_files,
             obstacles: Vec::new(),
@@ -103,11 +119,17 @@ impl<'a> Proof<'a> {
         self.note(what, NO_FILE, 0, 0, None);
     }
 
-    fn note(&mut self, what: String, file: usize, line: u32, column: u32, module: Option<Box<[u8]>>) {
-        let is_known = self
-            .obstacles
-            .iter()
-            .any(|obstacle| obstacle.what == what && obstacle.file == file && obstacle.line == line);
+    fn note(
+        &mut self,
+        what: String,
+        file: usize,
+        line: u32,
+        column: u32,
+        module: Option<Box<[u8]>>,
+    ) {
+        let is_known = self.obstacles.iter().any(|obstacle| {
+            obstacle.what == what && obstacle.file == file && obstacle.line == line
+        });
         if !is_known {
             self.obstacles.push(Obstacle {
                 what,
@@ -122,10 +144,12 @@ impl<'a> Proof<'a> {
     pub fn see(&mut self, file: usize, seen: Seen<'_>, line: u32, column: u32) {
         let what = match seen {
             Seen::Path(path) => match path {
-                b"Bun.plugin" => "Bun.plugin".to_string(),
-                b"process.dlopen" | b"process.binding" | b"process._linkedBinding" => {
-                    text_of(path).into_owned()
-                }
+                b"Bun.plugin"
+                | b"Bun.ModuleGraph"
+                | b"Bun.build"
+                | b"process.dlopen"
+                | b"process.binding"
+                | b"process._linkedBinding" => text_of(path).into_owned(),
                 _ => return,
             },
             Seen::Call(path) => match makes_code(path) {
@@ -151,17 +175,37 @@ impl<'a> Proof<'a> {
             let module = Some(Box::from(name));
             return self.note(what.to_string(), file, line, column, module);
         }
-        if is_known_module(plain) || self.is_program_file(name) || is_data_file(name) {
+        if is_known_module(plain)
+            || self.is_program_file(file, name)
+            || (is_path(name) && is_data_file(name))
+        {
             return;
         }
-        let what = format!("the module \"{}\", which is not in the program", text_of(name));
+        let what = format!(
+            "the module \"{}\", which is not in the program",
+            text_of(name)
+        );
         self.note(what, file, line, column, Some(Box::from(name)));
     }
 
-    fn is_program_file(&self, name: &[u8]) -> bool {
-        let is_path = name.starts_with(b".") || name.starts_with(b"/") || name.contains(&b'~');
-        let base = name.rsplit(|&byte| byte == b'/' || byte == b'\\').next().unwrap_or(name);
-        is_path && self.program_files.contains(&base)
+    /// Whether `name`, as `file` writes it, is the whole path of a file of the program: below the root of the executable,
+    /// or beside `file`.
+    fn is_program_file(&self, file: usize, name: &[u8]) -> bool {
+        let root = ROOTS[0];
+        let path = match ROOTS.iter().find_map(|root| name.strip_prefix(*root)) {
+            Some(below) => Path::resolve(&[root, below]),
+            None if name.starts_with(b"./") || name.starts_with(b"../") => {
+                let Some(&Some(containing)) = self.program_files.get(file) else {
+                    return false;
+                };
+                let folder = bun_paths::dirname(containing).unwrap_or(b"");
+                Path::resolve(&[root, folder, name])
+            }
+            None => return false,
+        };
+        let path: &[u8] = &path;
+        path.strip_prefix(root)
+            .is_some_and(|below| self.program_files.contains(&Some(below)))
     }
 }
 
@@ -169,13 +213,28 @@ impl<'a> Proof<'a> {
 mod tests {
     use super::*;
 
+    const FILES: &[Option<&[u8]>] = &[
+        Some(b"main.js"),
+        None,
+        Some(b"chunk-1.js"),
+        Some(b"sub/worker.js"),
+        Some(b"sub/deep/lazy.js"),
+    ];
+
     fn obstacles(seen: &[Seen<'_>]) -> Vec<String> {
-        let files: &[&[u8]] = &[b"chunk-1.js"];
-        let mut proof = Proof::new(files);
+        obstacles_in(0, seen)
+    }
+
+    fn obstacles_in(file: usize, seen: &[Seen<'_>]) -> Vec<String> {
+        let mut proof = Proof::new(FILES);
         for &seen in seen {
-            proof.see(0, seen, 1, 1);
+            proof.see(file, seen, 1, 1);
         }
-        proof.into_obstacles().into_iter().map(|obstacle| obstacle.what).collect()
+        proof
+            .into_obstacles()
+            .into_iter()
+            .map(|obstacle| obstacle.what)
+            .collect()
     }
 
     #[test]
@@ -213,6 +272,8 @@ mod tests {
             Seen::AllOf(b"Bun"),
             Seen::AllOf(b"process"),
             Seen::Path(b"Bun.plugin"),
+            Seen::Path(b"Bun.ModuleGraph"),
+            Seen::Path(b"Bun.build"),
             Seen::Path(b"process.dlopen"),
             Seen::Module(b"node:vm"),
             Seen::Module(b"worker_threads"),
@@ -229,7 +290,94 @@ mod tests {
     }
 
     #[test]
+    fn the_constructor_of_a_name_makes_code() {
+        for path in [
+            &b"console.log.constructor"[..],
+            b"Object.constructor",
+            b"Function.prototype.constructor",
+            b"Function.prototype.constructor.call",
+            b"eval.bind.call",
+            b"constructor.constructor",
+        ] {
+            assert_eq!(obstacles(&[Seen::Call(path)]).len(), 1, "{}", text_of(path));
+            assert_eq!(
+                obstacles(&[Seen::AllOf(path)]).len(),
+                1,
+                "{}",
+                text_of(path)
+            );
+        }
+        assert_eq!(
+            obstacles(&[
+                Seen::Call(b"constructor"),
+                Seen::Call(b"constructor.call"),
+                Seen::AllOf(b"constructor"),
+                Seen::Path(b"Foo.constructor"),
+                Seen::Path(b"Foo.constructor.name"),
+                Seen::Call(b"Foo.call"),
+            ]),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_file_of_the_program_is_named_by_its_whole_path() {
+        for (file, name) in [
+            (0, &b"./sub/worker.js"[..]),
+            (3, b"../chunk-1.js"),
+            (3, b"./deep/lazy.js"),
+            (4, b"../../main.js"),
+            (4, b"/$bunfs/root/sub/worker.js"),
+            (4, b"B:/~BUN/root/sub/worker.js"),
+        ] {
+            assert_eq!(
+                obstacles_in(file, &[Seen::Module(name)]),
+                Vec::<String>::new(),
+                "{}",
+                text_of(name)
+            );
+        }
+        for (file, name) in [
+            (0, &b"./plugins/worker.js"[..]),
+            (0, b"./worker.js"),
+            (3, b"./chunk-1.js"),
+            (3, b"./plugins/worker.js"),
+            (0, b"../main.js"),
+            (4, b"../../../main.js"),
+            (0, b"/elsewhere/main.js"),
+            (0, b"/$bunfs/root/sub/chunk-1.js"),
+            (1, b"./main.js"),
+        ] {
+            assert_eq!(
+                obstacles_in(file, &[Seen::Module(name)]).len(),
+                1,
+                "{}",
+                text_of(name)
+            );
+        }
+    }
+
+    #[test]
+    fn a_package_that_is_named_like_a_data_file_is_code() {
+        for name in [&b"config.json"[..], b"words.txt", b"@scope/base.sqlite"] {
+            assert_eq!(
+                obstacles(&[Seen::Module(name)]).len(),
+                1,
+                "{}",
+                text_of(name)
+            );
+        }
+        assert_eq!(
+            obstacles(&[Seen::Module(b"./config.json")]),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
     fn the_same_obstacle_at_the_same_line_is_named_once() {
-        assert_eq!(obstacles(&[Seen::Call(b"eval"), Seen::AllOf(b"eval")]).len(), 1);
+        assert_eq!(
+            obstacles(&[Seen::Call(b"eval"), Seen::AllOf(b"eval")]).len(),
+            1
+        );
     }
 }
