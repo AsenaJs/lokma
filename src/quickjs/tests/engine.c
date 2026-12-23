@@ -963,6 +963,28 @@ static void a_sort_writes_back_what_it_has_read(void)
     js("delete globalThis.sorted");
 }
 
+static void a_sort_asks_like_bun(void)
+{
+    js("globalThis.asked = (array, answer) => { const calls = []; const sorted = array.sort((x, y) => { calls.push(x + ',' + y); return answer(x, y) }); return calls.join(' ') + ' > ' + sorted.join() };"
+       "globalThis.long = (length, less) => { let state = 7, calls = 0, seen = 0; const values = Array.from({ length }, (_, i) => ({ key: (state = state * 16807 % 2147483647) % 50, i }));"
+       "  values.sort((x, y) => { calls++; seen = Math.imul(seen, 31) + x.i * 1009 + y.i | 0; return less(x.key, y.key) }); return calls + ',' + seen + ',' + values.every((x, i) => !i || values[i - 1].key < x.key || values[i - 1].key === x.key && values[i - 1].i < x.i) };");
+    CHECK(holds("asked([0, 1], () => 0) === '1,0 > 0,1' && asked([0, 1, 2], () => 0) === '1,0 2,1 > 0,1,2'"));
+    CHECK(holds("asked([0, 1, 2], () => -1) === '1,0 2,0 2,1 > 2,1,0' && asked([0, 1, 2], () => 1) === '1,0 2,1 > 0,1,2'"));
+    CHECK(holds("asked([0, 1, 2], () => false) === '1,0 2,0 2,1 > 2,1,0' && asked([0, 1, 2], () => true) === '1,0 2,1 > 0,1,2'"));
+    CHECK(holds("[NaN, undefined, null, '', '1', {}].every(answer => asked([0, 1, 2], () => answer) === '1,0 2,1 > 0,1,2')"));
+    CHECK(holds("asked(Int32Array.of(5, 3, 8, 1, 9, 2, 7), (x, y) => x - y) === '3,5 8,5 1,5 1,3 9,5 9,8 2,5 2,3 2,1 7,5 7,9 7,8 > 1,2,3,5,7,8,9'"));
+    CHECK(holds("[{ k: 1, i: 0 }, { k: 0, i: 1 }, { k: 1, i: 2 }, { k: 0, i: 3 }].sort((x, y) => x.k < y.k ? -1 : 1).map(x => x.i).join() === '1,3,0,2'"));
+    CHECK(holds("[3, 1, 2].sort((x, y) => x > y).join() === '1,2,3' && [3, 1, 2].toSorted((x, y) => x > y).join() === '1,2,3'"));
+    CHECK(holds("long(300, (x, y) => x - y) === '2111,230212353,true' && long(300, (x, y) => x < y ? -1 : 1) === '2111,230212353,true'"));
+    CHECK(holds("long(5000, (x, y) => x - y) === '46639,-853432025,true'"));
+    CHECK(holds("(() => { const values = Array.from({ length: 500 }, (_, i) => ({ i: i * 7 % 500 })); let left = 1500; try { values.sort((x, y) => { if (!left--) throw 'enough'; return x.i - y.i }) } catch (error) {"
+                "  return error === 'enough' && values.every((x, i) => x.i === i * 7 % 500) } })()"));
+    CHECK(holds("(() => { try { [2, 1].sort(() => 1n) } catch (error) { return error instanceof TypeError } })()"));
+    CHECK(holds("(calls => { [3, , undefined, 1, 2].map(k => k && { toString() { calls.push(k); return String(k) } }).sort(); return calls.join() === '3,1,2' })([])"));
+    CHECK(holds("['b', 'a', undefined, 'c', , 'a'].sort().join() === 'a,a,b,c,,'"));
+    js("delete globalThis.asked; delete globalThis.long");
+}
+
 static void a_typed_sort_compares_the_values_that_were_there(void)
 {
     CHECK(holds("(a => { a.sort((x, y) => { a.fill(9); return x - y }); return String(a) === '1,2,3' })(new Int32Array([3, 1, 2]))"));
@@ -1271,6 +1293,278 @@ static void a_text_beyond_every_bigint_is_compared_by_its_sign(void)
     js("delete globalThis.big; delete globalThis.all");
 }
 
+/// Each pair is the body of a function and what it returns, as JSON, in the stock Bun.
+static const char *const shared_parameters[][2] = {
+    { "function f(a = 1, g = () => a) { a = 2; return g(); } return f()", "2" },
+    { "function f(a = 1, set = () => { a = 2; }) { set(); return a; } return f()", "2" },
+    { "function f(a, g = () => a, set = v => { a = v; }) { a = 2; const x = g(); set(3); return x * 10 + a; } return f(1)", "23" },
+    { "function f(a, { g = () => a } = {}) { a = 2; return g(); } return f(1)", "2" },
+    { "function f({ a } = { a: 1 }, g = () => a) { a = 2; return g(); } return f()", "2" },
+    { "function f([a, ...b] = [1, 2, 3], g = () => [a, b]) { a = 2; b = 9; return g(); } return f()", "[2,9]" },
+    { "function f({ a = 5, ...r }, g = () => [a, r]) { a = 2; r = 0; return g(); } return f({ z: 1 })", "[2,0]" },
+    { "function f(a = 1, g = () => rest, ...rest) { rest = 5; return g(); } return f(1, undefined, 2, 3)", "5" },
+    { "function f(a = 1, g = () => rest, ...rest) { var rest; rest.push(1); rest = 5; return g(); } return f(1, undefined, 2, 3)", "[2,3,1]" },
+    { "function f(a = 1, g = () => [x, y], ...[x, y]) { x = 5; return g(); } return f(1, undefined, 2, 3)", "[5,3]" },
+    { "return ((a = 1, g = () => a) => { a = 2; return g(); })()", "2" },
+    { "return ((a = 1, g = () => a) => (a = 2, g()))()", "2" },
+    { "return ({ f(a = 1, g = () => a) { a++; return g(); } }).f()", "2" },
+    { "class C { constructor(a = 1, g = () => a) { a = 2; this.v = g(); } } return new C().v", "2" },
+    { "class B {} class C extends B { constructor(a = 1, g = () => [a, typeof this]) { a = 2; super(); this.v = g(); } } return new C().v", "[2,\"object\"]" },
+    { "class C { #p = 3; f(a = this.#p, g = () => a + this.#p) { a = 2; return g(); } } return new C().f()", "5" },
+    { "class C { static f(a = 1, g = () => a) { a = 2; return g(); } } return C.f()", "2" },
+    { "function* f(a = 1, g = () => a) { a = 2; yield g(); a = 3; yield g(); } return [...f()]", "[2,3]" },
+    { "function* f(o, a = 1, s = o.s = v => { a = v; }) { yield a; } const o = {}; const i = f(o); o.s(7); return i.next().value", "7" },
+    { "\"use strict\"; const f = (a = 1, g = () => a) => { a = 2; return g(); }; return f()", "2" },
+    { "function f(a = 1, g = () => a) { var a = 2; return [g(), a]; } return f()", "[1,2]" },
+    { "function f(a = 1, g = () => a) { var a; return [g(), a]; } return f()", "[1,1]" },
+    { "function f(a = 1, g = () => a) { var a; a = 5; return [g(), a]; } return f()", "[1,5]" },
+    { "function f({ a } = { a: 1 }, g = () => a) { var a; const b = a; a = 5; return [g(), a, b]; } return f()", "[1,5,1]" },
+    { "function f(a = 1, g = () => a) { { var a = 2; } return [g(), a]; } return f()", "[1,2]" },
+    { "function f(a = 1, g = () => a) { for (var a = 2; a < 5; a++); return [g(), a]; } return f()", "[1,5]" },
+    { "function f(a = 1, g = () => a) { for (var a of [7, 8]); return [g(), a]; } return f()", "[1,8]" },
+    { "function f(a = 1, g = () => a) { for (a of [7, 8]); return [g(), a]; } return f()", "[8,8]" },
+    { "function f(a = 1, s = v => { a = v; }) { var a; s(9); return a; } return f()", "1" },
+    { "function f(a = 1, b = a) { a = 2; return a * 10 + b; } return f()", "21" },
+    { "function f(a = 1, b = (a = 5)) { return [a, b]; } return f()", "[5,5]" },
+    { "function f(a = 1, b = (a = 5)) { var a; return [a, b]; } return f()", "[5,5]" },
+    { "function f(a = 1, b = a++) { return [a, b]; } return f()", "[2,1]" },
+    { "function f(a, b = a += 5) { return [a, b]; } return f(1)", "[6,6]" },
+    { "function f(a, s = () => { a = 9; }, c = s()) { return a; } return f(1)", "9" },
+    { "function f(a, s = () => { a = 9; }, c = s()) { var a; return a; } return f(1)", "9" },
+    { "function f({ a }, b = (a = 5)) { return [a, b]; } return f({ a: 1 })", "[5,5]" },
+    { "function f(a = 1, g = () => a) { function a() {} return [g(), typeof a]; } return f()", "[1,\"function\"]" },
+    { "function f(a = 1, g = () => a) { { function a() {} } return [g(), typeof a]; } return f()", "[1,\"number\"]" },
+    { "function f({ a } = { a: 1 }, g = () => a) { { function a() {} } return [g(), typeof a]; } return f()", "[1,\"number\"]" },
+    { "function f({ a } = { a: 1 }, g = () => a) { function a() {} return [g(), typeof a]; } return f()", "[1,\"function\"]" },
+    { "function f({ a }, b) { { function a() {} } return typeof a; } return f({ a: 1 })", "\"number\"" },
+    { "function f(a = 1, g = () => a) { function a() { return a; } return [g(), typeof a()]; } return f()", "[1,\"function\"]" },
+    { "function f(a = 1, g = () => a) { function a() {} a = 3; return [g(), a]; } return f()", "[1,3]" },
+    { "function f(a = 1, g = () => a) { return [() => { a = 5; }, () => a, g]; } const [s, r, g] = f(); s(); return [r(), g()]", "[5,5]" },
+    { "function f(a = 1, g = () => a) { return [() => { a++; }, () => a, g]; } const x = f(), y = f(10); x[0](); y[0](); y[0](); return [x[1](), x[2](), y[1](), y[2]()]", "[2,2,12,12]" },
+    { "function f(a = 1, s = v => { a = v; }) { const r = []; for (let i = 0; i < 3; i++) r.push(() => a + i); s(10); return r.map(x => x()); } return f()", "[10,11,12]" },
+    { "function f(a = 1, g = () => arguments) { arguments[0] = 9; return [a, g()[0], arguments.length]; } return f(3)", "[3,9,1]" },
+    { "function f(a = 1, g = () => a) { a = 2; return [arguments[0], arguments.length, g()]; } return f(5)", "[5,1,2]" },
+    { "function f(a, g = () => arguments) { arguments = 4; return g(); } return f(5)", "4" },
+    { "function f(a, g = () => arguments) { var arguments = 4; return [g().length, arguments]; } return f(5)", "[1,4]" },
+    { "function f(a, g = () => arguments) { var arguments; return [g().length, arguments.length]; } return f(5)", "[1,1]" },
+    { "function f(a, g = () => arguments) { var arguments; return g() === arguments; } return f(5)", "true" },
+    { "function f(a, g = () => arguments) { function arguments() {} return [typeof g(), typeof arguments]; } return f(5)", "[\"object\",\"function\"]" },
+    { "function f(a = 1) { var arguments; return arguments.length; } return f(5, 6)", "2" },
+    { "function f(a = 1) { function arguments() {} return typeof arguments; } return f(5, 6)", "\"function\"" },
+    { "function f(a = 1) { let arguments = 3; return arguments; } return f(5, 6)", "3" },
+    { "function f(arguments = 1, g = () => arguments) { arguments = 2; return g(); } return f()", "2" },
+    { "function f(arguments, g = () => arguments) { return [arguments, g()]; } return f(7)", "[7,7]" },
+    { "function f(arguments, g = () => arguments) { eval(\"\"); arguments = 3; return [arguments, g()]; } return f(7)", "[3,3]" },
+    { "function f({ arguments }, g = () => arguments) { return [arguments, g()]; } return f({ arguments: 7 })", "[7,7]" },
+    { "function f(a, b = (arguments = 3)) { return [arguments, b]; } return f(7)", "[3,3]" },
+    { "function f(a, b = (arguments = 3)) { var arguments; return [arguments, b]; } return f(7)", "[3,3]" },
+    { "function f(a, b = arguments.length) { return [arguments.length, b]; } return f(7)", "[1,1]" },
+    { "function f(a = 1, g = () => a) { eval(\"a = 2\"); return [g(), a]; } return f()", "[2,2]" },
+    { "function f(a = 1, g = () => a) { eval(\"var a = 2\"); return [g(), a]; } return f()", "[1,2]" },
+    { "function f(a = 1, g = () => a) { eval(\"var a\"); return [g(), a]; } return f()", "[1,\"undefined\"]" },
+    { "function f(a = 1, g = () => a) { const h = () => a; eval(\"var a = 2\"); return [g(), a, h()]; } return f()", "[1,2,2]" },
+    { "function f(a = 1, g = () => a) { var a; eval(\"var a = 2\"); return [g(), a]; } return f()", "[1,2]" },
+    { "function f(a = 1, g = () => a) { eval(\"function a() {}\"); return [typeof g(), typeof a]; } return f()", "[\"number\",\"function\"]" },
+    { "function f(a = 1, g = () => a) { eval(\"let a = 2\"); return [g(), a]; } return f()", "[1,1]" },
+    { "function f(a = 1, g = () => a) { \"x\"; return eval(\"a = 2; g()\"); } return f()", "2" },
+    { "function f(a = 1, g = () => a) { return eval(\"(() => { a = 2; return g(); })()\"); } return f()", "2" },
+    { "function f(a = 1, g = () => a) { return eval(\"eval('a = 2; g()')\"); } return f()", "2" },
+    { "function f(a = 1, g = () => a) { return (() => eval(\"a = 2; g()\"))(); } return f()", "2" },
+    { "function f(a = 1, g = eval(\"() => a\")) { a = 2; return g(); } return f()", "2" },
+    { "function f(a = 1, g = () => eval(\"a\")) { a = 2; return g(); } return f()", "2" },
+    { "function f(a = 1, g = s => eval(s)) { g(\"a = 4\"); return a; } return f()", "4" },
+    { "function f(a = 1, g = s => eval(s)) { var a; g(\"a = 4\"); return [a, g(\"a\")]; } return f()", "[1,4]" },
+    { "function f(a = 1, g = eval(\"() => a\")) { var a = 2; return [g(), a]; } return f()", "[1,2]" },
+    { "function f(a = 1, b = eval(\"var z = 3; z\")) { return [typeof z, b]; } return f()", "[\"number\",3]" },
+    { "function f(a = 1, b = eval(\"var z = 3; () => z\")) { var z = 4; return [b(), z]; } return f()", "[3,4]" },
+    { "function f(a = 1, b = eval(\"var z = 3; () => z\")) { z = 4; return [b(), z]; } return f()", "[4,4]" },
+    { "function f(a = eval(\"var z = 3; () => z\"), b = () => z) { z = 4; return [a(), b()]; } return f()", "[4,4]" },
+    { "function f(a = 1) { eval(\"var arguments = 3\"); return arguments; } return f()", "3" },
+    { "function f(a = 1, g = () => arguments) { eval(\"var arguments = 3\"); return [typeof g(), arguments]; } return f()", "[\"object\",3]" },
+    { "function f(a = 1, g = () => arguments) { eval(\"arguments = 3\"); return [g(), arguments]; } return f()", "[3,3]" },
+    { "function f(a = 1, g = () => arguments) { eval(\"\"); arguments = 3; return [g(), arguments]; } return f()", "[3,3]" },
+    { "function f(a = 1, g = eval(\"() => arguments\")) { arguments = 3; return [g(), arguments]; } return f()", "[3,3]" },
+    { "function f(a = 1, g = eval(\"() => arguments\")) { var arguments = 3; return [typeof g(), arguments]; } return f()", "[\"object\",3]" },
+    { "\"use strict\"; function f(a = 1, g = () => a) { eval(\"var a = 2\"); return [g(), a]; } return f()", "[1,1]" },
+    { "\"use strict\"; function f(a = 1, g = () => a) { eval(\"a = 2\"); return [g(), a]; } return f()", "[2,2]" },
+    { "\"use strict\"; function f(a = 1, g = eval(\"() => a\")) { a = 2; return [g(), a]; } return f()", "[2,2]" },
+    { "\"use strict\"; function f(a = 1, g = eval(\"() => arguments\")) { return [g().length, eval(\"arguments\").length, g() === arguments]; } return f(1)", "[1,1,true]" },
+    { "\"use strict\"; function f(a = 1, g = eval(\"() => arguments\")) { return eval(\"(() => { return [a, g() === arguments]; })()\"); } return f(1)", "[1,true]" },
+    { "return (function f(f = 1) { return f; })()", "1" },
+    { "return (function f(f = 1) { eval(\"\"); return f; })()", "1" },
+    { "return (function f(f) { eval(\"\"); return f; })(1)", "1" },
+    { "return (function f(f) { return eval(\"f\"); })(1)", "1" },
+    { "return (function f(f = 1, g = () => f) { eval(\"f = 2\"); return g(); })()", "2" },
+    { "return typeof (function f(a = f) { return a; })()", "\"function\"" },
+    { "return typeof (function f(a = () => f) { var f = 3; return a(); })()", "\"function\"" },
+    { "return typeof (function f(a = () => f) { var f; return f; })()", "\"undefined\"" },
+    { "return (function f(a = () => f) { f = 1; return typeof a(); })()", "\"function\"" },
+    { "function f(a = () => b, b = 1) { return a(); } return f()", "1" },
+    { "var x = 0; function f(a = () => x) { var x = 1; return [a(), x]; } return f()", "[0,1]" },
+    { "var x = 0; function f(a = () => x) { x = 1; return [a(), x]; } return f()", "[1,1]" },
+    { "var x = 0; function f(a = () => x) { let x = 1; return [a(), x]; } return f()", "[0,1]" },
+    { "var x = 0; function f(a = eval(\"() => x\")) { var x = 1; return [a(), x]; } return f()", "[0,1]" },
+    { "var x = 0; function f(a = 1, b = () => x) { eval(\"var x = 1\"); return [b(), x]; } return f()", "[0,1]" },
+    { "function f(a = 1) { { let a = 5; } return a; } return f()", "1" },
+    { "function f(a = 1) { try { throw 4; } catch (a) { var a = 3; } return a; } return f()", "1" },
+    { "function f(a = 1, g = () => a) { try { throw 4; } catch (a) { var a = 3; } return [a, g()]; } return f()", "[1,1]" },
+    { "function f(a = 1, g = () => a) { with ({ a: 5 }) { a = 6; } return [a, g()]; } return f()", "[1,1]" },
+    { "function f(a = 1, g = () => a) { with ({}) { a = 6; } return [a, g()]; } return f()", "[6,6]" },
+    { "function f(a = 1, g = () => a) { with ({ a: 5 }) { var a = 6; } return [a, g()]; } return f()", "[1,1]" },
+    { "function f(o, a = 1, g = () => { with (o) return a; }) { a = 2; return g(); } return [f({}), f({ a: 9 })]", "[2,9]" },
+    { "function f(a = 1, g = () => a) { ({ a } = { a: 3 }); return g(); } return f()", "3" },
+    { "function f(a = 1, g = () => a) { [a] = [3]; a += 2; a **= 2; a ??= 1; return g(); } return f()", "25" },
+    { "function f(a = 1, g = () => a) { return [a++, ++a, a--, g(), typeof a, delete a]; } return f()", "[1,3,3,2,\"number\",false]" },
+    { "function f(a = 1, g = () => a) { try { a = 2; throw 0; } catch { return g(); } finally { a = 8; } } return f()", "2" },
+    { "function f(a = 1, g = () => a) { return () => () => { a = 4; return g(); }; } return f()()()", "4" },
+    { "function f(a = 1, g = (b = () => a) => { a = 3; return b(); }) { a = 2; return [g(), a]; } return f()", "[3,3]" },
+    { "function f(a = 1, g = class { static m() { return a; } }) { a = 2; return g.m(); } return f()", "2" },
+    { "function f(a = 1, g = class { x = a; }) { a = 2; return new g().x; } return f()", "2" },
+    { "function f(a = 1, g = { get x() { return a; } }) { a = 2; return g.x; } return f()", "2" },
+    { "function f(a = 1, g = function () { return a; }) { a = 2; return g(); } return f()", "2" },
+    { "function f(a = 1, g = function* () { yield a; }) { a = 2; return [...g()]; } return f()", "[2]" },
+    { "return Function(\"a = 1, g = () => a\", \"a = 2; return g();\")()", "2" },
+    { "return Function(\"a = 1\", \"g = () => a\", \"var a = 2; return [a, g()];\")()", "[2,1]" },
+    { "return Function(\"{ a } = { a: 1 }\", \"g = () => a\", \"a = 2; return [a, g()];\")()", "[2,2]" },
+    { "return Object.getPrototypeOf(function* () {}).constructor(\"a = 1, g = () => a\", \"a = 2; yield g();\")().next().value", "2" },
+    { "function f(a, b = 1) {} function g(a = 1, b) {} function h({ a }, [b], ...c) {} return [f.length, g.length, h.length]", "[1,0,2]" },
+    { "function f(n, g = () => n) { if (n === 0) return g(); n--; return f(n) + g(); } return f(4)", "6" },
+    { "function f(a = 1, g = () => a) { return a; } return [f(), f(undefined), f(null), f(0)]", "[1,1,null,0]" },
+    { "function f(a = 1, g = () => a) { a = {}; const w = a; return g() === w; } return f()", "true" },
+    { "function f(a, b = 1) { a = 5; return [a, arguments[0]]; } return f(1)", "[5,1]" },
+    { "function f(a, b = () => a) { delete arguments[0]; return [a, b()]; } return f(1)", "[1,1]" },
+    { "function f(this_ = this, g = () => this) { return g() === this_; } return f.call({})", "true" },
+    { "function f(t = new.target, g = () => new.target) { return [typeof t, typeof g()]; } return [f(), new f()]", "[[\"undefined\",\"undefined\"],[\"function\",\"function\"]]" },
+    { "return ({ __proto__: { m() { return 4; } }, m(a = super.m(), g = () => super.m() + a) { a = 1; return g(); } }).m()", "5" },
+    { "function f(a = 1, g = () => a) { switch (1) { case 1: a = 2; } label: { a = 3; break label; } return g(); } return f()", "3" },
+    { "function f(a = 1, g = () => a) { if (a) var b = a; a = 7; return [b, g()]; } return f()", "[1,7]" },
+    { "function f(a = 1) { if (true) function a() {} return typeof a; } return f()", "\"number\"" },
+    { "function f(a = 1) { a: for (;;) { break a; } return a; } return f()", "1" },
+    { "function f(a = 1, g = () => a) { var { a } = { a: 4 }; return [a, g()]; } return f()", "[4,1]" },
+    { "function f(a = 1, g = () => a) { var [a, b = a] = [4]; return [a, b, g()]; } return f()", "[4,4,1]" },
+    { "function f(yield_ = 1, g = () => yield_) { yield_ = 3; return g(); } return f()", "3" },
+    { "function* f(a = 1, g = () => a) { function a() {} yield typeof g(); } return f().next().value", "\"number\"" },
+    { "function* f(a = 1, g = () => arguments) { var arguments = 3; yield typeof g(); } return f().next().value", "\"object\"" },
+    { "var x = 0; function* f(a = 1, g = () => x) { var x = 2; yield g(); } return f().next().value", "0" },
+    { "var x = 0; function* f(a = 1, g = () => x) { x = 2; yield g(); } return f().next().value", "2" },
+    { "function* f(a = 1, g = () => a) { eval(\"var a = 2\"); yield g(); yield a; } return [...f()]", "[1,2]" },
+    { "function f(a, { [keep(() => a)]: y }) { var a = 2; return k(); } var k; function keep(g) { k = g; return \"y\"; } return f(1, {})", "1" },
+    { "function f(a, { [keep(() => a)]: y }) { a = 2; return k(); } var k; function keep(g) { k = g; return \"y\"; } return f(1, {})", "2" },
+    { "function f({ [keep(() => x)]: y }) { var x = 2; return k(); } var x = 1; var k; function keep(g) { k = g; return \"y\"; } return f({})", "1" },
+    { "class A { static { var a = 1; } f(a = 1, g = () => a) { return (() => { var b = a; a = 4; return [b, g()]; })(); } } return new A().f()", "[1,4]" },
+    { "function f(a = 1, g = () => a) { var o = { a }; ({ a = 3 } = {}); return [o.a, g(), a]; } return f()", "[1,3,3]" },
+    { "function f(a = 1, g = () => a) { eval(\"var a = 2; var b = () => a\"); a = 3; return [g(), a, b(), delete a, a]; } return f()", "[1,3,3,true,1]" },
+    { "function f(a = 1, g = () => a) { eval(\"var a = 2\"); return (() => { a = 7; return [g(), a]; })(); } return f()", "[1,7]" },
+    { "function f(a = 1, g = () => a) { eval(\"var a = 2\"); return eval(\"(() => { a = 7; return [g(), a]; })()\"); } return f()", "[1,7]" },
+    { "function f(a = 1, g = () => a) { eval(\"var a = 2\"); a++; typeof a; return [g(), a]; } return f()", "[1,3]" },
+    { "function f(a = 1, g = () => a) { return (() => { eval(\"var a = 2\"); return [g(), a]; })().concat(a); } return f()", "[1,2,1]" },
+    { "function f(a = 1, g = () => a) { eval(\"eval('var a = 2')\"); return [g(), a]; } return f()", "[1,2]" },
+    { "function f(a = 1, g = () => a) { eval(\"function h() { return a; }\"); a = 2; return [g(), h()]; } return f()", "[2,2]" },
+    { "function f(a = 1, g = () => a) { eval(\"for (var a of [4, 5]);\"); return [g(), a]; } return f()", "[1,5]" },
+    { "function f(a = 1, g = () => a) { eval(\"{ function a() {} }\"); return [typeof g(), typeof a]; } return f()", "[\"number\",\"function\"]" },
+    { "function f({ a } = { a: 1 }, g = () => a) { eval(\"var a = 2\"); return [g(), a]; } return f()", "[1,2]" },
+    { "\"use strict\"; function f(b) { var r = eval(\"var b = 5; eval('() => b')\"); return r(); } return f(1)", "5" },
+    { "\"use strict\"; function f(b) { var r = eval(\"var b = 5; eval('b')\"); return r; } return f(1)", "5" },
+    { "\"use strict\"; function f(b) { var r = eval(\"var b = 5; () => b\"); return r(); } return f(1)", "5" },
+    { "\"use strict\"; function f(b, c = 1) { var r = eval(\"var b = 5; eval('() => b')\"); return r(); } return f(1)", "5" },
+    { "\"use strict\"; function f(b, c = 1) { var r = eval(\"let b = 5; eval('() => b')\"); return r(); } return f(1)", "5" },
+    { "\"use strict\"; function f() { var b = 1; var r = eval(\"var b = 5; eval('() => b')\"); return r(); } return f(1)", "5" },
+    { "\"use strict\"; function f() { let b = 1; var r = eval(\"var b = 5; eval('() => b')\"); return r(); } return f(1)", "5" },
+    { "\"use strict\"; function f(b) { var r = eval(\"var b = 5; b\"); return r; } return f(1)", "5" },
+    { "function f(b) { \"use strict\"; return eval(\"var b = eval('() => b'); b\"); } return typeof f(1)", "\"function\"" },
+    { "function f(arguments) { eval(\"\"); return typeof arguments; } return f(1)", "\"number\"" },
+    { "function f({ arguments }) { eval(\"\"); return typeof arguments; } return f({ arguments: 1 })", "\"number\"" },
+    { "function f(arguments) { return (() => eval(\"typeof arguments\"))(); } return f(1)", "\"number\"" },
+    { "function f(arguments) { arguments = 2; return eval(\"arguments\"); } return f(1)", "2" },
+    { "function f(a, b) { eval(\"\"); arguments[0] = 5; b = 6; return [a, arguments[1]]; } return f(1, 2)", "[5,6]" },
+    { "function f(a, b) { arguments[0] = 5; b = 6; return [a, arguments[1]]; } return f(1, 2)", "[5,6]" },
+};
+
+static void a_parameter_is_one_variable(void)
+{
+    js("globalThis.told = (key, value) => value === undefined ? 'undefined' : typeof value === 'function' ? 'function ' + value.name : value;"
+       "globalThis.seen = text => { try { return JSON.stringify((0, eval)('(function () { ' + text + '\\n})')(), told) } catch (error) { return error.name } }; 0");
+    for (size_t i = 0; i < countof(shared_parameters); i++) {
+        give("form", lk_own(ctx, JS_NewString(ctx, shared_parameters[i][0])));
+        give("right", lk_own(ctx, JS_NewString(ctx, shared_parameters[i][1])));
+        bool is_right = holds("seen(form) === right");
+        if (!is_right)
+            printf("     %s\n", shared_parameters[i][0]);
+        CHECK(is_right);
+    }
+}
+
+static void a_waiting_function_shares_its_parameters(void)
+{
+    js("globalThis.answers = [];"
+       "(async (a = 1, g = () => a) => { a = 2; await 0; answers.push(g()); a = 3; answers.push(g()) })();"
+       "(async function ({ a } = { a: 1 }, g = () => a) { await 0; a = 4; await 0; answers.push(g()) })();"
+       "(async () => { for await (const x of (async function* (a = 1, g = () => a) { a = 5; yield g(); a = 6; yield g() })()) answers.push(x) })();"
+       "(async (a = 1, g = () => a) => { var a = 7; await 0; answers.push(g() + 10 * a) })(); 0");
+    jobs();
+    CHECK(holds("answers.sort().join() === '2,3,4,5,6,71'"));
+    CHECK(holds("(() => { const o = {}, i = (function* (a = 1, s = o.s = v => { a = v }) { yield a })(); o.s(7); return i.next().value })() === 7"));
+    CHECK(holds("(() => { const o = {}, i = (function* (a = 1, s = o.s = v => { a = v }) { var a; yield a })(); o.s(7); return i.next().value })() === 1"));
+    js("delete globalThis.answers");
+}
+
+static void a_parameter_is_not_declared_again(void)
+{
+    CHECK(holds("['{ a }, b = 1', '{ a }', 'b = 1, ...[a]', 'a = 1', 'a', '[a]', '{ b: a }', '...a'].every(list => ['let a', 'const a = 1', 'class a {}'].every(body => seen(`function f(${list}) { ${body} }`) === 'SyntaxError'))"));
+    CHECK(holds("['{ a }, b = 1', '{ a }', 'a = 1', 'a'].every(list => seen(`function f(${list}) { { let a } { class a {} } var a; return 1 } return f({ a: 2 })`) === '1')"));
+    CHECK(holds("seen('function f({ [(() => a)()]: y }, a) {} f({}, 1)') === 'ReferenceError' && seen('function f(a = a) {} f()') === 'ReferenceError' && seen('function f(a = () => b, b = a()) {} f()') === 'ReferenceError'"));
+    CHECK(holds("['a = 1, b = eval(\"var a\")', 'b = eval(\"var a\"), a', 'a = eval(\"var arguments\")'].every(list => seen(`function f(${list}) {} f()`) === 'SyntaxError')"));
+    js("delete globalThis.told; delete globalThis.seen; delete globalThis.form; delete globalThis.right");
+}
+
+static void eval_keeps_a_var_that_is_there(void)
+{
+    CHECK(holds("(0, eval)(\"(function () { eval('var q = 1'); eval('var q, r'); return q === 1 && r === undefined })()\")"));
+    CHECK(holds("(0, eval)(\"(function () { eval('var q = 1'); eval('var q = q + 1'); return q === 2 })()\")"));
+    CHECK(holds("(0, eval)(\"(function (a = 1) { eval('var a = 2'); eval('var a'); return a === 2 })()\")"));
+    CHECK(holds("(0, eval)(\"(function () { eval('var q = 1'); delete q; eval('var q'); return q === undefined })()\")"));
+}
+
+static void a_number_is_ordered_beside_a_bigint(void)
+{
+    js("globalThis.wrong = () => {"
+       "  const numbers = [-Infinity, -Number.MAX_VALUE, -1e300, -(2 ** 64), -(2 ** 63), -(2 ** 53), -2147483649, -2147483648, -3, -2, -1.5, -1, -0.5, -5e-324];"
+       "  numbers.push(-0, ...numbers.map(n => -n), NaN);"
+       "  const sizes = [0n, 1n, 2n, 3n, 2147483647n, 2147483649n, 2n ** 53n + 1n, 2n ** 63n - 1n, 2n ** 63n, 2n ** 64n, 2n ** 64n + 1n, 2n ** 1023n, 2n ** 1100n, 10n ** 300n];"
+       "  const order = (n, b) => { if (n !== n) return NaN; if (!isFinite(n)) return n > 0 ? 1 : -1; const i = BigInt(Math.floor(n)); return i < b ? -1 : i > b ? 1 : n > Math.floor(n) ? 1 : 0 };"
+       "  for (const n of numbers) for (const b of [...sizes, ...sizes.map(x => -x)]) { const o = order(n, b), got = [n < b, n <= b, n > b, n >= b, n == b, b < n, b <= n, b > n, b >= n, b == n];"
+       "    const want = [o < 0, o <= 0, o > 0, o >= 0, o === 0, o > 0, o >= 0, o < 0, o <= 0, o === 0]; if (got.join() !== want.join()) return n + ' ' + b } return '' }; undefined");
+    CHECK(holds("wrong() === ''"));
+    CHECK(holds("!(-0.5 < -1n) && -2147483649 < -1n && !(-1n < -2147483649) && -1n < -0.5 && '-0.5' > -1n === false"));
+    js("delete globalThis.wrong");
+}
+
+static void a_next_of_another_realm_makes_its_pairs_there(void)
+{
+    JSContext *other = JS_NewContext(rt);
+    const char *text = "({ map: new Map([[1, 2]]), set: new Set([1]), list: [1], Array, TypeError })";
+    JSValue made = JS_Eval(other, text, strlen(text), "other.js", JS_EVAL_TYPE_GLOBAL);
+    give("other", lk_own(ctx, made));
+    CHECK(holds("(() => { const first = from => { for (const value of from) return value }, { Array: Theirs } = other;"
+                "  return [other.map, other.map.entries(), other.set.entries(), other.list.entries()].every(from => first(from) instanceof Theirs)"
+                "    && [...other.map][0] instanceof Theirs && Array.from(other.map)[0] instanceof Theirs && first(new Map([[1, 2]])) instanceof Array })()"));
+    CHECK(holds("(() => { const next = other.map[Symbol.iterator]().next;"
+                "  try { for (const value of { [Symbol.iterator]: () => ({ next }) }) value } catch (e) { return e instanceof other.TypeError } })()"));
+    js("delete globalThis.other");
+    JS_FreeContext(other);
+}
+
+static void nothing_does_not_ask_its_key(void)
+{
+    js("globalThis.asked = code => { const log = [], key = { toString() { log.push('key'); return 'x' } }, value = () => { log.push('value'); return 1 };"
+       "  try { new Function('key', 'value', code)(key, value) } catch (e) { return e.constructor.name + ' ' + log.join() } return 'ran ' + log.join() }; undefined");
+    CHECK(holds("['null', 'undefined'].every(base => ['B[key] = value()', \"'use strict'; B[key] = value()\", '[B[key]] = [value()]', 'for (B[key] of [value()]);']"
+                "  .every(code => asked(code.replace('B', base)) === 'TypeError value'))"));
+    CHECK(holds("['null', 'undefined'].every(base => ['delete B[key]', 'B[key] += 1', 'B[key]++', 'return B[key]'].every(code => asked(code.replace('B', base)) === 'TypeError '))"));
+    CHECK(holds("asked(\"'s'[key] = value()\") === 'ran value,key' && asked('const o = {}; o[key] = value(); delete o[key]') === 'ran value,key,key'"));
+    js("delete globalThis.asked");
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -1317,6 +1611,7 @@ RUN_TESTS({ "prepare", prepare },
     { "a write below a namespace is refused", a_write_below_a_namespace_is_refused },
     { "private elements go on an object that takes nothing new", private_elements_go_on_an_object_that_takes_nothing_new },
     { "a sort writes back what it has read", a_sort_writes_back_what_it_has_read },
+    { "a sort asks like Bun", a_sort_asks_like_bun },
     { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there },
     { "a join inside itself gives an empty text", a_join_inside_itself_gives_an_empty_text },
     { "a date of one number is read as in Bun", a_date_of_one_number_is_read_as_in_bun },
@@ -1332,4 +1627,11 @@ RUN_TESTS({ "prepare", prepare },
     { "a few digits are a number", a_few_digits_are_a_number },
     { "a cut array with holes keeps no element", a_cut_array_with_holes_keeps_no_element },
     { "a refused property leaves the length of an array", a_refused_property_leaves_the_length_of_an_array },
-    { "a text beyond every BigInt is compared by its sign", a_text_beyond_every_bigint_is_compared_by_its_sign })
+    { "a text beyond every BigInt is compared by its sign", a_text_beyond_every_bigint_is_compared_by_its_sign },
+    { "a parameter is one variable", a_parameter_is_one_variable },
+    { "a waiting function shares its parameters", a_waiting_function_shares_its_parameters },
+    { "a parameter is not declared again", a_parameter_is_not_declared_again },
+    { "eval keeps a var that is there", eval_keeps_a_var_that_is_there },
+    { "a number is ordered beside a BigInt", a_number_is_ordered_beside_a_bigint },
+    { "a next of another realm makes its pairs there", a_next_of_another_realm_makes_its_pairs_there },
+    { "nothing does not ask its key", nothing_does_not_ask_its_key })

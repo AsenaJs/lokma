@@ -1,8 +1,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/// A decoder of one zstd frame (RFC 8878) without dictionary, for the starter of a packed program. It needs no libc. `dst`
-/// has 64 bytes of room behind `dst_size`, and 32 bytes can be read behind `src_size`, as short copies may run over.
+/// A decoder of one zstd frame (RFC 8878) without dictionary, for the starter of a packed program. It needs no libc.
+/// 32 bytes can be read behind `src_size`, as short copies may run over. Nothing is written behind `dst_size`, so frames
+/// that stand one behind the other can be decoded at the same time. Each call needs a `Unzstd` of its own.
 
 #define UNZSTD_BLOCK (128 * 1024)
 
@@ -24,13 +25,15 @@ typedef struct {
     Cell cell[512];
 } Table;
 
-static struct {
+typedef struct {
     Table ll, of, ml, weights;
     uint16_t huffman[1 << 11];
     unsigned huffman_bits;
     uint32_t repeat[3];
+    uint32_t of_base[32];
+    uint8_t of_extra[32];
     uint8_t literals[UNZSTD_BLOCK + 64];
-} unzstd_state;
+} Unzstd;
 
 static inline uint32_t le16(const uint8_t *at)
 {
@@ -213,16 +216,6 @@ static const uint8_t ml_extra[53] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
 
 static int set_table(Table *table, unsigned mode, const uint8_t **src, const uint8_t *end, const int16_t *fallback, unsigned fallback_symbols, unsigned fallback_log, unsigned most_symbols, unsigned most_log, const uint32_t *base, const uint8_t *extra)
 {
-    static uint32_t of_base[32];
-    static uint8_t of_extra[32];
-    if (!base) {
-        for (unsigned code = 0; code < 32; code++) {
-            of_base[code] = 1u << code;
-            of_extra[code] = code;
-        }
-        base = of_base;
-        extra = of_extra;
-    }
     if (mode == 0) {
         build_table(table, fallback, fallback_symbols, fallback_log, base, extra);
     } else if (mode == 1) {
@@ -245,7 +238,7 @@ static int set_table(Table *table, unsigned mode, const uint8_t **src, const uin
 }
 
 /// Reads the description of a Huffman tree and builds its table. Returns the bytes that it takes, or 0.
-static size_t read_tree(const uint8_t *src, size_t size)
+static size_t read_tree(Unzstd *state, const uint8_t *src, size_t size)
 {
     uint8_t weight[256];
     unsigned count = 0;
@@ -269,7 +262,7 @@ static size_t read_tree(const uint8_t *src, size_t size)
         Back back;
         if (!header || !back_init(&back, src + 1 + header, src[0] - header))
             return 0;
-        Table *table = &unzstd_state.weights;
+        Table *table = &state->weights;
         build_table(table, norm, symbols, log, NULL, NULL);
         unsigned state[2];
         state[0] = back_read(&back, log);
@@ -309,22 +302,23 @@ static size_t read_tree(const uint8_t *src, size_t size)
                 continue;
             uint16_t entry = s | (bits + 1 - w) << 8;
             for (uint32_t i = 0; i < 1u << (w - 1); i++)
-                unzstd_state.huffman[at++] = entry;
+                state->huffman[at++] = entry;
         }
-    unzstd_state.huffman_bits = bits;
+    state->huffman_bits = bits;
     return used;
 }
 
-static inline void huffman_symbol(Back *back, uint8_t **out, unsigned bits)
+static inline void huffman_symbol(const uint16_t *huffman, Back *back, uint8_t **out, unsigned bits)
 {
-    uint16_t entry = unzstd_state.huffman[back_peek(back, bits)];
+    uint16_t entry = huffman[back_peek(back, bits)];
     *(*out)++ = entry;
     back->consumed += entry >> 8;
 }
 
-static int huffman_streams(const uint8_t *src, size_t size, uint8_t *out, size_t count, int is_four)
+static int huffman_streams(const Unzstd *state, const uint8_t *src, size_t size, uint8_t *out, size_t count, int is_four)
 {
-    unsigned bits = unzstd_state.huffman_bits;
+    const uint16_t *huffman = state->huffman;
+    unsigned bits = state->huffman_bits;
     Back back[4];
     uint8_t *at[4], *end[4];
     int streams = is_four ? 4 : 1;
@@ -347,10 +341,10 @@ static int huffman_streams(const uint8_t *src, size_t size, uint8_t *out, size_t
             for (int i = 0; i < 4; i++)
                 back_reload(&back[i]);
             for (int k = 0; k < 5; k++) {
-                huffman_symbol(&back[0], &at[0], bits);
-                huffman_symbol(&back[1], &at[1], bits);
-                huffman_symbol(&back[2], &at[2], bits);
-                huffman_symbol(&back[3], &at[3], bits);
+                huffman_symbol(huffman, &back[0], &at[0], bits);
+                huffman_symbol(huffman, &back[1], &at[1], bits);
+                huffman_symbol(huffman, &back[2], &at[2], bits);
+                huffman_symbol(huffman, &back[3], &at[3], bits);
             }
         }
     } else {
@@ -362,7 +356,7 @@ static int huffman_streams(const uint8_t *src, size_t size, uint8_t *out, size_t
     for (int i = 0; i < streams; i++) {
         while (at[i] < end[i]) {
             back_reload(&back[i]);
-            huffman_symbol(&back[i], &at[i], bits);
+            huffman_symbol(huffman, &back[i], &at[i], bits);
         }
         back_reload(&back[i]);
         if (!back_is_done(&back[i]))
@@ -372,7 +366,7 @@ static int huffman_streams(const uint8_t *src, size_t size, uint8_t *out, size_t
 }
 
 /// Reads the literals of a block. Returns the bytes that the section takes, or 0.
-static size_t read_literals(const uint8_t *src, size_t size, const uint8_t **literals, size_t *count)
+static size_t read_literals(Unzstd *state, const uint8_t *src, size_t size, const uint8_t **literals, size_t *count)
 {
     if (size < 3)
         return 0;
@@ -392,8 +386,8 @@ static size_t read_literals(const uint8_t *src, size_t size, const uint8_t **lit
         }
         if (header >= size)
             return 0;
-        fill(unzstd_state.literals, src[header], regenerated);
-        *literals = unzstd_state.literals;
+        fill(state->literals, src[header], regenerated);
+        *literals = state->literals;
         return header + 1;
     }
     if (format < 2) {
@@ -414,17 +408,17 @@ static size_t read_literals(const uint8_t *src, size_t size, const uint8_t **lit
     const uint8_t *from = src + header;
     size_t left = compressed;
     if (kind == 2) {
-        size_t used = read_tree(from, left);
+        size_t used = read_tree(state, from, left);
         if (!used)
             return 0;
         from += used;
         left -= used;
-    } else if (!unzstd_state.huffman_bits) {
+    } else if (!state->huffman_bits) {
         return 0;
     }
-    if (!huffman_streams(from, left, unzstd_state.literals, regenerated, format != 0))
+    if (!huffman_streams(state, from, left, state->literals, regenerated, format != 0))
         return 0;
-    *literals = unzstd_state.literals;
+    *literals = state->literals;
     *count = regenerated;
     return header + compressed;
 }
@@ -445,6 +439,13 @@ static inline int execute(Output *output, Sequence sequence)
     size_t length = sequence.length, match = sequence.match, offset = sequence.offset;
     if (length > (size_t)(output->literal_end - literals) || length + match > (size_t)(output->limit - to) || !offset || offset > (size_t)(to - output->start) + length)
         return 0;
+    if (__builtin_expect((size_t)(output->limit - to) - length - match < 32, 0)) {
+        move(to, literals, length);
+        output->literals = literals + length;
+        move(to + length, to + length - offset, match);
+        output->to = to + length + match;
+        return 1;
+    }
     copy16(to, literals);
     if (__builtin_expect(length > 16, 0))
         for (size_t done = 16; done < length; done += 16)
@@ -471,7 +472,7 @@ static inline int execute(Output *output, Sequence sequence)
 /// How many sequences are decoded before the first is executed, so that what a match copies from can be fetched early.
 #define UNZSTD_AHEAD 8
 
-static int run_sequences(const uint8_t *src, size_t size, const uint8_t *literals, size_t literal_count, uint8_t *start, uint8_t **out, uint8_t *limit)
+static int run_sequences(Unzstd *state, const uint8_t *src, size_t size, const uint8_t *literals, size_t literal_count, uint8_t *start, uint8_t **out, uint8_t *limit)
 {
     const uint8_t *end = src + size;
     Output output = { literals, literals + literal_count, start, *out, limit };
@@ -490,22 +491,22 @@ static int run_sequences(const uint8_t *src, size_t size, const uint8_t *literal
         if (src >= end)
             return 0;
         unsigned modes = *src++;
-        if (!set_table(&unzstd_state.ll, modes >> 6, &src, end, default_ll, 36, 6, 36, 9, ll_base, ll_extra)
-            || !set_table(&unzstd_state.of, modes >> 4 & 3, &src, end, default_of, 29, 5, 32, 8, NULL, NULL)
-            || !set_table(&unzstd_state.ml, modes >> 2 & 3, &src, end, default_ml, 53, 6, 53, 9, ml_base, ml_extra))
+        if (!set_table(&state->ll, modes >> 6, &src, end, default_ll, 36, 6, 36, 9, ll_base, ll_extra)
+            || !set_table(&state->of, modes >> 4 & 3, &src, end, default_of, 29, 5, 32, 8, state->of_base, state->of_extra)
+            || !set_table(&state->ml, modes >> 2 & 3, &src, end, default_ml, 53, 6, 53, 9, ml_base, ml_extra))
             return 0;
         Back back;
         if (!back_init(&back, src, end - src))
             return 0;
-        uint32_t ll_state = back_read(&back, unzstd_state.ll.log);
-        uint32_t of_state = back_read(&back, unzstd_state.of.log);
-        uint32_t ml_state = back_read(&back, unzstd_state.ml.log);
+        uint32_t ll_state = back_read(&back, state->ll.log);
+        uint32_t of_state = back_read(&back, state->of.log);
+        uint32_t ml_state = back_read(&back, state->ml.log);
         back_reload(&back);
-        uint32_t first = unzstd_state.repeat[0], second = unzstd_state.repeat[1], third = unzstd_state.repeat[2];
+        uint32_t first = state->repeat[0], second = state->repeat[1], third = state->repeat[2];
         Sequence queue[UNZSTD_AHEAD];
         size_t ahead = output.to - start;
         for (uint32_t i = 0; i < sequences; i++) {
-            const Cell ll = unzstd_state.ll.cell[ll_state], of = unzstd_state.of.cell[of_state], ml = unzstd_state.ml.cell[ml_state];
+            const Cell ll = state->ll.cell[ll_state], of = state->of.cell[of_state], ml = state->ml.cell[ml_state];
             uint32_t offset_value = of.base + back_read(&back, of.extra);
             back_reload(&back);
             size_t match = ml.base + back_read(&back, ml.extra);
@@ -547,9 +548,9 @@ static int run_sequences(const uint8_t *src, size_t size, const uint8_t *literal
                 return 0;
         if (!back_is_done(&back))
             return 0;
-        unzstd_state.repeat[0] = first;
-        unzstd_state.repeat[1] = second;
-        unzstd_state.repeat[2] = third;
+        state->repeat[0] = first;
+        state->repeat[1] = second;
+        state->repeat[2] = third;
     }
     size_t rest = output.literal_end - output.literals;
     if (rest > (size_t)(limit - output.to))
@@ -560,7 +561,7 @@ static int run_sequences(const uint8_t *src, size_t size, const uint8_t *literal
 }
 
 /// 0 if `src` does not decode to exactly `dst_size` bytes.
-static int unzstd(const uint8_t *src, size_t src_size, uint8_t *dst, size_t dst_size)
+static int unzstd(Unzstd *state, const uint8_t *src, size_t src_size, uint8_t *dst, size_t dst_size)
 {
     const uint8_t *end = src + src_size;
     uint8_t *to = dst, *limit = dst + dst_size;
@@ -569,11 +570,15 @@ static int unzstd(const uint8_t *src, size_t src_size, uint8_t *dst, size_t dst_
     unsigned descriptor = src[4], single = descriptor >> 5 & 1, content = descriptor >> 6;
     unsigned dictionary = (descriptor & 3) == 3 ? 4 : descriptor & 3;
     src += 5 + !single + dictionary + (content == 0 ? single : 1u << content);
-    unzstd_state.repeat[0] = 1;
-    unzstd_state.repeat[1] = 4;
-    unzstd_state.repeat[2] = 8;
-    unzstd_state.huffman_bits = 0;
-    unzstd_state.ll.is_set = unzstd_state.of.is_set = unzstd_state.ml.is_set = 0;
+    for (unsigned code = 0; code < 32; code++) {
+        state->of_base[code] = 1u << code;
+        state->of_extra[code] = code;
+    }
+    state->repeat[0] = 1;
+    state->repeat[1] = 4;
+    state->repeat[2] = 8;
+    state->huffman_bits = 0;
+    state->ll.is_set = state->of.is_set = state->ml.is_set = 0;
     for (int last = 0; !last;) {
         if (end - src < 3)
             return 0;
@@ -598,8 +603,8 @@ static int unzstd(const uint8_t *src, size_t src_size, uint8_t *dst, size_t dst_
             size_t count;
             if (size > (size_t)(end - src) || size > UNZSTD_BLOCK)
                 return 0;
-            size_t used = read_literals(src, size, &literals, &count);
-            if (!used || !run_sequences(src + used, size - used, literals, count, dst, &to, limit))
+            size_t used = read_literals(state, src, size, &literals, &count);
+            if (!used || !run_sequences(state, src + used, size - used, literals, count, dst, &to, limit))
                 return 0;
             src += size;
         } else {
