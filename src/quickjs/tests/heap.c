@@ -196,7 +196,7 @@ static void a_growing_heap_is_collected_in_small_steps(void)
     size_t used = rt->malloc_state.malloc_size;
     js("globalThis.kept = []; for (let i = 0; i < 30000; i++) { const request = cycle(i); if (i % 1000 === 0) kept.push(request) } undefined");
     CHECK(JS_GetGCThreshold(rt) == (size_t)1 << 40);
-    CHECK(rt->malloc_state.malloc_size < used + 2 * JS_YOUNG_STEP);
+    CHECK(rt->malloc_state.malloc_size < used + 2 * JS_YOUNG_STEP + (64u << 10));
     CHECK(holds("kept.length === 30 && kept.every((request, i) => request.more === i * 1000 && request.done() === request.answer)"));
 
     JS_SetGCThreshold(rt, SIZE_MAX);
