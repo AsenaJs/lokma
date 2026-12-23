@@ -1588,7 +1588,7 @@ ${
     if (!thisObject) [[unlikely]] {
         ${getter.invalidThis === "undefined" ? "return JSC::JSValue::encode(JSC::jsUndefined());" : `${cppThrowAccessorThisTypeError(type, getter)};\n        return {};`}
     }`
-        : `    // DOMAttribute: JSC has checked the receiver's ClassInfo.
+      : `    // DOMAttribute: JSC has checked the receiver's ClassInfo.
     auto* thisObject = uncheckedDowncast<${type.cpp}>(JSC::JSValue::decode(thisValue));`
 }
 ${

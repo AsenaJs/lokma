@@ -462,7 +462,7 @@ declare var AbortController: {
   prototype: AbortController;
 };
 
-// src/js/internal/webstreams/readable.ts
+// src/jsc/bindings/webcore/streams/JSReadableStreamDefaultController.cpp
 interface ReadableStreamDefaultController<R = any> {
   readonly desiredSize: number | null;
   close(): void;
@@ -473,14 +473,14 @@ declare var ReadableStreamDefaultController: {
   prototype: ReadableStreamDefaultController;
 };
 
-// src/js/internal/webstreams/bytes.ts. builtins.d.ts declares the class.
+// src/jsc/bindings/webcore/streams/JSReadableStreamBYOBRequest.cpp. builtins.d.ts declares the class.
 interface ReadableStreamBYOBRequest {
   readonly view: ArrayBufferView | null;
   respond(bytesWritten: number): void;
   respondWithNewView(view: ArrayBufferView): void;
 }
 
-// src/js/internal/webstreams/bytes.ts. builtins.d.ts declares the class.
+// src/jsc/bindings/webcore/streams/JSReadableByteStreamController.cpp. builtins.d.ts declares the class.
 interface ReadableByteStreamController {
   readonly byobRequest: ReadableStreamBYOBRequest | null;
   readonly desiredSize: number | null;
@@ -489,7 +489,7 @@ interface ReadableByteStreamController {
   error(reason?: unknown): void;
 }
 
-// src/js/internal/webstreams/writable.ts
+// src/jsc/bindings/webcore/streams/JSWritableStream.cpp
 interface WritableStream<W = any> {
   readonly locked: boolean;
   abort(reason?: unknown): Promise<void>;
@@ -511,7 +511,7 @@ declare var WritableStream: {
   prototype: WritableStream;
 };
 
-// src/js/internal/webstreams/writable.ts
+// src/jsc/bindings/webcore/streams/JSWritableStreamDefaultWriter.cpp
 interface WritableStreamDefaultWriter<W = any> {
   readonly closed: Promise<void>;
   readonly desiredSize: number | null;
@@ -526,7 +526,7 @@ declare var WritableStreamDefaultWriter: {
   prototype: WritableStreamDefaultWriter;
 };
 
-// src/js/internal/webstreams/writable.ts
+// src/jsc/bindings/webcore/streams/JSWritableStreamDefaultController.cpp
 interface WritableStreamDefaultController {
   readonly signal: AbortSignal;
   error(reason?: unknown): void;
@@ -535,7 +535,7 @@ declare var WritableStreamDefaultController: {
   prototype: WritableStreamDefaultController;
 };
 
-// src/js/internal/webstreams/transform.ts
+// src/jsc/bindings/webcore/streams/JSTransformStream.cpp
 interface TransformStream<I = any, O = any> {
   readonly readable: ReadableStream<O>;
   readonly writable: WritableStream<I>;
@@ -568,7 +568,7 @@ declare module "node:string_decoder" {
   };
 }
 
-// The Web Streams classes are in src/js/internal/webstreams. The members Bun's own modules call:
+// The Web Streams classes are native (src/jsc/bindings/webcore/streams). The members Bun's own modules call:
 interface ReadableStream<R = any> {
   readonly locked: boolean;
   getReader(options: { mode: "byob" }): import("node:stream/web").ReadableStreamBYOBReader;
@@ -577,7 +577,7 @@ interface ReadableStream<R = any> {
   [Symbol.asyncIterator](): AsyncIteratorObject<R, undefined, unknown>;
 }
 
-// src/js/internal/webstreams/readable.ts
+// src/jsc/bindings/webcore/streams/JSReadableStreamDefaultReader.cpp
 interface ReadableStreamDefaultReader<R = any> {
   readonly closed: Promise<void>;
   read(): Promise<{ done: false; value: R } | { done: true; value: undefined }>;
@@ -915,9 +915,9 @@ declare namespace $Node {
     dgramType?: "udp4" | "udp6";
   }
 
-  // src/sql_jsc/sqlite.bind.ts. `bun:sqlite` wraps them.
+  // src/jsc/bindings/sqlite/JSSQLStatement.cpp. `bun:sqlite` wraps them.
 
-  /** SQLDatabase: what `SQLStatementConstructor.open` answers. It has no members. */
+  /** JSSQLDatabase: what `SQLStatementConstructor.open` answers. It has no members. */
   interface SQLDatabase {}
   /** Where `run` leaves `changes` and `lastInsertRowid`. */
   type SQLChangesTuple = [changes: number, lastInsertRowid: number | bigint];
@@ -1659,7 +1659,7 @@ declare function require(id: string): any;
 
 // Native classes that the `node:` modules receive and create. The members are read off the native sources.
 declare namespace $Node {
-  // `node:util/types`: src/jsc/node_util_types.rs
+  // `node:util/types`: src/jsc/modules/NodeUtilTypesModule.cpp
   interface UtilTypes {
     isExternal(value: unknown): boolean;
     isDate(value: unknown): value is Date;
@@ -1727,7 +1727,7 @@ declare namespace $Node {
     _getFd(): number;
   }
 
-  // node:fs. src/runtime/node/node_fs_binding.bind.ts (NodeJSFS), node_fs.rs, Stat.rs, StatFS.rs, node_dirent.rs
+  // node:fs. src/runtime/node/node_fs_binding.bind.ts (NodeJSFS), node_fs.rs, Stat.rs, StatFS.rs; src/jsc/bindings/NodeFSStatBinding.cpp, NodeDirent.cpp
 
   /** Any view, with `Buffer` said apart from `Uint8Array`: the compiler does not yet take a value of the class `Buffer` at a position that names only its parent. */
   type AnyView = Buffer | ArrayBufferView;
@@ -2483,7 +2483,7 @@ declare namespace $Node {
     readonly writableLength?: number;
   }
 
-  /** The native class `NodeHTTPServerSocket` (src/runtime/server/node_http_server_socket.rs): one connection. */
+  /** The native class `NodeHTTPServerSocket` (src/jsc/bindings/node/JSNodeHTTPServerSocket.cpp): one connection. */
   interface NodeHTTPServerSocket {
     /** With the socket: the connection is open, and it's the socket's from here on. */
     onclose: ((left?: HttpServerSocket, head?: Buffer) => void) | undefined;

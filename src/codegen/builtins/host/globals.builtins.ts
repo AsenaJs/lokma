@@ -1278,6 +1278,7 @@ const mainModulePath = {
   },
 } satisfies b.GetterField;
 
+// JSX509Certificate::toLegacyObject()
 const legacyCertificate = b.anyMadeOf("Object", "Array", "Buffer", "ArrayBuffer");
 
 const sentWithRequest = [
@@ -1370,7 +1371,7 @@ const readingSignatures = (made: b.TableType) =>
     writes: externalState,
     implementation: b.generic,
   }) satisfies Partial<b.FunctionField>;
-// `ffi_string.c`: called or constructed it answers a text and no object: the bytes at the address, up to a zero or `byteLength` of them. Without an address the text is empty.
+// JSFFICString.cpp: called or constructed it answers a text and no object: the bytes at the address, up to a zero or `byteLength` of them. Without an address the text is empty.
 const textAtPointer = {
   args: { ptr: b.any.optional, byteOffset: b.any.optional, byteLength: b.any.optional },
   returns: b.string,
@@ -1757,7 +1758,7 @@ export default b.declarations(
         ],
       },
     },
-    // `ffi.c`: a function that enters the machine code at `ptr`.
+    // JSFFIFunction.cpp of JavaScriptCore: a function that enters the machine code at `ptr`.
     cfunction: {
       ...readingSignatures(b.callable),
       args: { options: b.any.optional, name: b.any.optional },

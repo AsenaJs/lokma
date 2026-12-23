@@ -42,7 +42,7 @@ const functionsWithUndeclaredMembers = [
 
 const functionsBelowOtherObjects = ["%ModuleRequire%.resolve", "%ModuleRequirePrototype%.resolve", "Bun.$", "Bun.sql"];
 
-// src/jsc/node_util_types.rs. Each looks at the type or the C++ class of a cell, isAsyncFunction also at what lies above a function.
+// src/jsc/modules/NodeUtilTypesModule.cpp. Each looks at the type or the C++ class of a cell, isAsyncFunction also at what lies above a function.
 const typeTestsOfNode = [
   "isAnyArrayBuffer",
   "isArgumentsObject",
@@ -197,6 +197,7 @@ export default b.declarations(
       { actual: comparedDeeply, expected: comparedDeeply, skipsPrototypes: b.inspected },
     ),
   ),
+  // compareBranch(): of two KeyObjects, wherever it meets them, it calls `equals` of the one in `actual` with the one in `expected`.
   b.static(
     cpp("NodeUtilTypesModule.cpp", "jsFunctionPartialDeepStrictEqual"),
     deepComparison(

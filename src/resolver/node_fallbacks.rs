@@ -37,8 +37,8 @@ pub(crate) struct FallbackModule {
 // written by the codegen step (src/node-fallbacks/build-fallbacks.ts) and
 // decompress it lazily on first access; these polyfills are only ever read when
 // bundling with `--target=browser`, so everything else stops paying ~1 MB of
-// .rodata for the plain text. Debug builds with JavaScriptCore load the uncompressed
-// `.js` from `BUN_CODEGEN_DIR` at runtime so JS-only edits don't need a native rebuild.
+// .rodata for the plain text. Debug builds keep loading the uncompressed `.js`
+// from `BUN_CODEGEN_DIR` at runtime so JS-only edits don't need a native rebuild.
 macro_rules! create_source_code_getter {
     ($code_path:literal) => {{
         // `$code_path` is relative to `BUN_CODEGEN_DIR` (codegen output, not

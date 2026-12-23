@@ -424,7 +424,7 @@ function checkServerIdentity(hostname, cert) {
   }
 }
 
-// Native SSL_CTX wrapper. `intern()` is memoised weakly by config digest
+// Native SSL_CTX wrapper. `intern()` is WeakGCMap-memoised by config digest
 // (the native `SSLContextCache` underneath is shared with every native consumer
 // — Postgres, Valkey, `Bun.connect`, …), so identical options return the same
 // native handle and the same `SSL_CTX*`. Replaces the SHA-256/WeakRef cache

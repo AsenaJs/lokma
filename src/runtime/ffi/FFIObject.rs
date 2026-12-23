@@ -7,7 +7,7 @@ use bun_jsc::{self as jsc, ArrayBuffer, JSFunction, JSGlobalObject, JSObject, JS
 use crate::generated_bindgen::{ffi, ffi_object};
 
 /// Reinterpret a user-supplied raw address (from `bun:ffi` JS land) as a
-/// typed-array bytes deallocator. Centralized so the `usize → fn ptr`
+/// JSC typed-array bytes deallocator. Centralized so the `usize → fn ptr`
 /// reinterpretation lives in one place.
 #[inline(always)]
 fn deallocator_from_addr(addr: usize) -> jsc::JSTypedArrayBytesDeallocator {
@@ -166,6 +166,7 @@ pub(crate) mod reader {
     /// `bun:ffi` contract (an unaligned read of `T` at `addr`).
     #[inline(always)]
     unsafe fn read_unaligned_at<T: Copy>(addr: usize) -> T {
+        // SAFETY: precondition delegated to caller (see fn-level Safety doc).
         unsafe { (addr as *const T).read_unaligned() }
     }
 

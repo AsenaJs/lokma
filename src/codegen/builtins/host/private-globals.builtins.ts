@@ -196,7 +196,7 @@ const asksRegistry = (returns: b.TableType): b.FunctionField => ({
   implementation: b.hostCall,
 });
 
-// node_native_modules.rs create_binding_constants: objects without a prototype. Which names one has differs between platforms. `objects`: the names under which it holds another of them.
+// ProcessBindingConstants.cpp: objects without a prototype. Which names one has differs between platforms. `objects`: the names under which it holds another of them.
 const constantsOfBinding = (cell: string, values: readonly b.TableType[], objects: readonly string[] = []) =>
   b.hostObject(cell, {
     prototype: null,

@@ -17,6 +17,7 @@ const { writeSync } = fs;
 // `path`: as it is given, with `/` on every system: what is answered has it as a key, by which it is looked up. `argument`: what
 // some scripts take.
 const { path, marker, argument } = given;
+// src/runtime/defer_require.js. If this fails from now on, the other side runs it again without.
 if (typeof $Bun_lazy === "function") $Bun_lazy.onFirst = () => writeAll(marker);
 // A configuration sees the command line of the command, as in ESLint, Prettier and oxlint, which run it in their own process, and
 // as a plugin does here.
