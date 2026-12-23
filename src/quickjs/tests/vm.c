@@ -151,6 +151,10 @@ void Bun__Bindgen__DomContextNative__markTerminating(const void *context)
     ((DomContext *)context)->is_terminating = true;
 }
 
+void Lokma__WebView__retireForTestIsolation(JSContext *ctx)
+{
+}
+
 void Bun__Bindgen__DomContextNative__prepareForDestruction(JSContext *ctx, const void *context)
 {
     ((DomContext *)context)->is_stopped = ((DomContext *)context)->realm == ctx;

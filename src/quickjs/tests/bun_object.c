@@ -80,6 +80,15 @@ BUN_OBJECT_GENERATED_VALUES(STAND_IN_VALUE)
 BUN_OBJECT_GENERATED_FUNCTIONS(STAND_IN_FUNCTION)
 BUN_OBJECT_GLUE_FUNCTIONS(STAND_IN_FUNCTION)
 
+LkValue getWebViewConstructor(JSContext *context)
+{
+    static const char source[] = "const made = function WebView() {};"
+                                 "const prototype = { constructor: made, close() {}, [Symbol.dispose]() {},"
+                                 "  [Symbol.toStringTag]: 'WebView' };"
+                                 "made.prototype = prototype; made";
+    return lk_own(context, JS_Eval(context, source, sizeof(source) - 1, "web-view.js", JS_EVAL_TYPE_GLOBAL));
+}
+
 LkValue lk_module_graph_constructor(JSContext *context)
 {
     return object_from(context, "moduleGraph");
@@ -187,7 +196,7 @@ static void install(void)
 }
 
 /// The table of src/jsc/bindings/BunObject.cpp as Bun shows it (`e`numerable, `c`onfigurable, `w`ritable), without
-/// what no unit provides: ModuleGraph and WebView.
+/// what no unit provides: ModuleGraph.
 static void test_properties_order_and_attributes(void)
 {
     install();
@@ -212,10 +221,22 @@ static void test_properties_order_and_attributes(void)
                 "'resolveSync e-w', 'revision e--', 'semver e--', 'sql e-w', 'postgres e-w', 'SQL e-w', 'serve e-w', 'sha e-w',"
                 "'shrink e-w', 'sliceAnsi e-w', 'sleep e-w', 'sleepSync e-w', 'spawn e-w', 'spawnSync e-w', 'stderr e-w',"
                 "'stdin e-w', 'stdout e-w', 'stringWidth e-w', 'stripANSI e-w', 'wrapAnsi e-w', 'Terminal e-w', 'unsafe e-w',"
-                "'version e--', 'which e-w', 'RedisClient e-w', 'redis e-w', 'secrets e-w', 'write e-w', 'zstdCompressSync e-w',"
+                "'version e--', 'WebView e--', 'which e-w', 'RedisClient e-w', 'redis e-w', 'secrets e-w', 'write e-w', 'zstdCompressSync e-w',"
                 "'zstdDecompressSync e-w', 'zstdCompress e-w', 'zstdDecompress e-w', 'Symbol(Symbol.toStringTag) -c-'"
                 "].join(', ')"));
     CHECK(holds("Object.prototype.toString.call(Bun) === '[object Bun]' && Object.getPrototypeOf(Bun) === Object.prototype"));
+}
+
+static void test_web_view_prototype_is_as_in_bun(void)
+{
+    install();
+    CHECK(holds("Reflect.ownKeys(Bun.WebView.prototype).map(String).join() === 'close,constructor,"
+                "Symbol(Symbol.toStringTag),Symbol(Symbol.dispose),Symbol(Symbol.asyncDispose)'"));
+    CHECK(holds("Bun.WebView.prototype[Symbol.dispose] === Bun.WebView.prototype[Symbol.asyncDispose]"));
+    CHECK(holds("[Symbol.dispose, Symbol.asyncDispose].every(key => {"
+                "  const d = Object.getOwnPropertyDescriptor(Bun.WebView.prototype, key);"
+                "  return !d.writable && !d.enumerable && d.configurable && typeof d.value === 'function';"
+                "})"));
 }
 
 static void test_every_property_leads_to_its_function(void)
@@ -426,6 +447,7 @@ static void test_has_property_value(void)
 
 RUN_TESTS(
     { "properties, their order and attributes", test_properties_order_and_attributes },
+    { "the prototype of WebView is as in Bun", test_web_view_prototype_is_as_in_bun },
     { "every property leads to its function", test_every_property_leads_to_its_function },
     { "names and lengths", test_names_and_lengths },
     { "dns and fetch", test_dns_and_fetch },

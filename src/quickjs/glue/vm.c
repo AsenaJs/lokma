@@ -49,6 +49,7 @@ const void *Bun__Bindgen__DomContextNative__createForRealm(JSContext *ctx, uint3
 uint32_t Bun__Bindgen__DomContextNative__giveUpIdentifier(const void *context);
 void Bun__Bindgen__DomContextNative__markTerminating(const void *context);
 void Bun__Bindgen__DomContextNative__prepareForDestruction(JSContext *ctx, const void *context);
+void Lokma__WebView__retireForTestIsolation(JSContext *ctx);
 void Bun__Bindgen__DomContextNative__globalObjectDestroyed(const void *context);
 
 LK_JS_CALL LkValue Bun__Bindgen__GlobalScopeMemberFunction__onmessage(JSContext *ctx);
@@ -2541,6 +2542,7 @@ static void vm_retire(JSContext *ctx)
 
 void Zig__GlobalObject__retireDerivedRealmsForTestIsolation(JSContext *ctx)
 {
+    Lokma__WebView__retireForTestIsolation(ctx);
     uint32_t serial = vm_realm(ctx)->serial;
     struct list_head *el;
     list_for_each(el, &ctx->rt->context_list) {
@@ -2562,6 +2564,7 @@ void Zig__GlobalObject__retireForTestIsolation(JSContext *ctx)
 
 void Zig__GlobalObject__stopActiveDOMObjectsForTestIsolation(JSContext *ctx)
 {
+    Lokma__WebView__retireForTestIsolation(ctx);
     Bun__Bindgen__DomContextNative__prepareForDestruction(ctx, vm_realm(ctx)->dom_context);
 }
 

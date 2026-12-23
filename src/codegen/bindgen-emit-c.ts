@@ -1404,6 +1404,9 @@ ${
 }`;
 }
 
+/** Bun wrote these constructors by hand: a call without `new` throws what a class of JavaScript throws. */
+const calledAsClass = new Set(["WebView"]);
+
 function constructorSource(type: ClassType, elements: ElementFunctions, ofModule?: string): string {
   const { construct } = type;
   if (!construct) return "";
@@ -1414,7 +1417,9 @@ function constructorSource(type: ClassType, elements: ElementFunctions, ofModule
     ? `return ${methodName(type, type.call)}(ctx, frame);`
     : type.webIDL && type.illegalConstructor
       ? `return bindgen_throw_illegal_constructor(ctx, ${self});`
-      : `return bindgen_throw_called_without_new(ctx, ${self});`;
+      : calledAsClass.has(type.name)
+        ? `return bindgen_throw_called_as_class(ctx, ${self});`
+        : `return bindgen_throw_called_without_new(ctx, ${self});`;
   const takeThis = `    if (frame->new_target == LK_UNDEFINED)\n        ${called}\n`;
   if (type.illegalConstructor)
     return `
