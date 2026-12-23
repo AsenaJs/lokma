@@ -147,7 +147,7 @@ export interface CodegenOutputs {
   /**
    * The generated TypeScript a typecheck needs: phony target `generated-types`. The type declarations
    * `src/js/builtins.d.ts` references, in cfg.typesDir, and `src/runtime/bake/generated.ts`. Made from
-   * source alone, so every profile's graph for one engine declares the same files (like a dep's `vendor/<name>/.ref`).
+   * source alone, so every profile's graph declares the same files (like a dep's `vendor/<name>/.ref`).
    */
   generatedTypes: string[];
 

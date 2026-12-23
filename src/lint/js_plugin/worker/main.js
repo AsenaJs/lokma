@@ -23,7 +23,7 @@
 // ------------- the program -------------
 //
 // It is the body of a function of `require`, of `load`, which is `import()`, and of `native`: the functions of
-// src/quickjs/glue/lint_plugins.c, to which host.js adds the rest. With `native.askText(kind, details, start, end)` and `native.askWords(kind, details, count)` it asks the
+// src/jsc/bindings/Lint*.cpp. With `native.askText(kind, details, start, end)` and `native.askWords(kind, details, count)` it asks the
 // other side for something and reads the answer where it is.
 //
 // It returns `handle`, which the other side calls. See `wire.rs` for what is said. All of it is synchronous but for loading
@@ -518,7 +518,7 @@ function readTypes() {
 
 // The text of the file, without the byte order mark.
 let text = "";
-// ESLint's `SourceCode`: see host.js. What a `sourceCode` says is about the file that is being linted.
+// ESLint's `SourceCode`: src/jsc/bindings/LintSourceCode.cpp. What a `sourceCode` says is about the file that is being linted.
 const SourceCode = native.sourceCode(native.TokenStore, [
   program,
   scopeManager,
@@ -978,7 +978,7 @@ function configure(id, position) {
   // A function is a rule without `meta`, as for ESLint until version 8.
   const rule = typeof found === "function" ? { create: found } : found;
   // `once`: what oxlint's `createOnce` has returned, which is called the first time the rule runs.
-  // `reporter`: `{ position, meta, report }`, where `report` is `context.report`. See host.js.
+  // `reporter`: `{ position, meta, report }`, where `report` is `context.report`. See src/jsc/bindings/LintReport.cpp.
   const entry = { rule, ruleId, own: null, position: 0, once: null, reporter: native.reporter(rule.meta) };
   entry.own = {
     id: ruleId,

@@ -1,7 +1,7 @@
 import * as b from "bun-builtins-table";
 import { datesOfStatsCell } from "./native-cells.ts";
 
-// Stat.rs date_of(): it reads `<name>Ms` off the object that it is entered with, makes a Date of it and puts the Date on that object under its own name, whatever the object is.
+// NodeFSStatBinding.cpp getDateField(): it reads `<name>Ms` off the object that it is entered with, makes a Date of it and puts the Date on that object under its own name, whatever the object is.
 const date = (name: string) =>
   ({
     this: b.any,
@@ -18,7 +18,7 @@ const date = (name: string) =>
       ],
     },
     implementation: b.generic,
-    // Stat.rs set_date().
+    // jsStatsPrototypeFunction_DatePutter.
     setter: {
       this: b.any,
       value: b.any,
@@ -44,7 +44,7 @@ const declareEach = <Declared>(names: readonly string[], declared: Declared) =>
 
 const passedOrUndefined = (name: string) => b.union(b.operand(name), b.undefined);
 
-// Stat.rs is_file_type(): it reads `mode` off the object that it is entered with and converts that to a number. What is no object gets undefined.
+// modeStatFunction(): it reads `mode` off the object that it is entered with and converts that to a number. What is no object gets undefined.
 const testsMode = {
   this: b.any,
   returns: b.union(b.bool, b.undefined),
@@ -59,7 +59,7 @@ const times = ["atime", "mtime", "ctime", "birthtime"];
 // In the order in which the two constructors take them. The times follow.
 const countsOfStats = ["dev", "mode", "nlink", "uid", "gid", "rdev", "blksize", "ino", "size", "blocks"];
 
-// Stat.rs push_fields() puts numbers of one kind under every name. What a constructor puts there is in its row:
+// Bun__createJSStatsObject() and Bun__createJSBigIntStatsObject() put numbers of one kind under every name. What a constructor puts there is in its row:
 // its operands as they are, and that of BigIntStats converts the four times, which it takes in nanoseconds, and puts numbers under the names that end in `Ms`.
 const stats = (name: string, unitOfOperands: "Ms" | "Ns") => {
   const inUnit = (unit: string) => times.map(time => `${time}${unit}`);
@@ -97,7 +97,7 @@ const stats = (name: string, unitOfOperands: "Ms" | "Ns") => {
   });
 };
 
-// node_dirent.rs is_kind(): it looks for the kind of the entry under a private name, on whatever it is entered with and on the objects above that, and looks at what it finds.
+// NodeDirent.cpp getType(): it looks for the kind of the entry under a private name, on whatever it is entered with and on the objects above that, and looks at what it finds.
 const testsKindOfEntry = {
   this: b.any,
   returns: b.bool,
@@ -113,7 +113,7 @@ export default b.declarations(
   stats("BigIntStats", "Ns"),
   b.class("%Dirent%", {
     usesFeature: "FsStats",
-    // Dirent::into_js() puts strings there. What the constructor puts there is in its row.
+    // Bun__Dirent__toJS() puts strings there. What the constructor puts there is in its row.
     namesDefinedOnNewInstances: ["name", "path", "parentPath"],
     constructorOnlyReadsPrototypeOfNewTarget: true,
     prototypeListsAllMembers: true,

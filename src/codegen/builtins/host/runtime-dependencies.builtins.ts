@@ -871,7 +871,7 @@ export default b.declarations(
       callsFunctions: whenAskedForMore.flatMap(when => functions.map(called => ({ ...called, when }))),
     }),
   ),
-  // getWindowSize of the functions that node:tty has from node_tty.rs: what native-bindings.builtins.ts says of it.
+  // getWindowSize of the functions that node:tty has from ProcessBindingTTYWrap.cpp: what native-bindings.builtins.ts says of it.
   b.hostFunction(readsWindowSizeCell, "BunProcess.cpp", "Process_functionInternalGetWindowSize", {
     args: { fd: b.any, size: b.any },
     returns: b.bool,
@@ -977,7 +977,7 @@ export default b.declarations(
     fields: { length: b.int(0, 2 ** 32 - 1) },
     otherNames: b.string,
   }),
-  // emit_warning() of process.rs makes an Error and defines the name, and the code and the detail where it has them.
+  // Process::emitWarning makes an Error and defines the name, and the code and the detail where it has them.
   b.hostObject(madeWarningsCell, {
     prototype: "Error.prototype",
     fields: {

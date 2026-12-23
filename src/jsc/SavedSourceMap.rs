@@ -41,7 +41,7 @@ impl SourceMap::SourceProvider for BundledFile {
 enum Value {
     /// The `InternalSourceMap` blob of a module that the runtime transpiled.
     Internal(Box<[u8]>),
-    /// A lazy external source provider. The handle in it is borrowed.
+    /// A lazy external source provider. The FFI handle in it is borrowed.
     Provider(AnySourceProvider),
     /// A lazy source provider that this table shares the ownership of. Every registration has its own.
     Bundled(Arc<BundledFile>),

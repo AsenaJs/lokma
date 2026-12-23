@@ -913,8 +913,6 @@ impl BuiltinName {
 
 /// RAII guard that keeps a `JSValue` reachable across an FFI call by emitting
 /// a use of the value at scope exit. Mirrors `JSC::EnsureStillAliveScope`.
-///
-/// It holds no reference: under quickjs-ng the innermost [`ValueScope`] keeps the value.
 #[repr(transparent)]
 pub struct EnsureStillAlive(pub JSValue);
 impl Drop for EnsureStillAlive {

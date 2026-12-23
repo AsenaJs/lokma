@@ -618,8 +618,8 @@ HWY_AFTER_NAMESPACE();
 // This TU intentionally includes no JSC/WebKit headers of its own — in
 // particular not ZigGlobalObject.h, which would drag the whole JSC type
 // universe in and balloon the object's debug info. The
-// `bun:internal-for-testing` function in src/quickjs/glue/testing.c calls the
-// C symbol below.
+// `bun:internal-for-testing` host wrapper that needs JSC types lives in
+// xxhash3_testing.cpp and calls the C symbol below.
 // ---------------------------------------------------------------------------
 #if HWY_ONCE
 
