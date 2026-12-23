@@ -184,7 +184,8 @@ export function postgres() {
           pending = pending.subarray(length);
         }
         session.pending = Buffer.from(pending);
-        if (out.length) socket.write(Buffer.concat(out));
+        const reply = Buffer.concat(out);
+        if (reply.length && socket.write(reply) !== reply.length) throw new Error("postgres: an answer was cut off");
       },
     },
   });

@@ -7,7 +7,7 @@ import type { Flag } from "./flags.ts";
 
 /**
  * In millionths of everything that the recording counted: the code that makes up this share is compiled for speed where
- * the call is hot, the rest is compiled for size. A higher number makes a faster and larger executable.
+ * the call is hot, the rest is compiled for size. A higher number makes more code hot.
  */
 export const hotCutoff = 999_000;
 

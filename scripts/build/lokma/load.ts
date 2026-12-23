@@ -122,6 +122,7 @@ async function serve() {
   const columns = "id, name, email, age, city";
   const chain = [requestId, timing, guard];
   const server: Bun.Server<undefined> = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     routes: {
       "/": new Response("hello"),
@@ -260,11 +261,12 @@ async function serve() {
     });
   }
   const socket = new WebSocket(base.replace("http", "ws") + "/socket");
-  await new Promise(done => (socket.onopen = done));
-  await new Promise<void>(done => {
+  await new Promise<void>((done, failed) => {
     let left = 3000;
+    socket.onerror = () => failed(new Error("the load is wrong: the WebSocket failed"));
+    socket.onclose = () => failed(new Error("the load is wrong: the WebSocket closed too early"));
     socket.onmessage = () => (--left ? socket.send(JSON.stringify({ event: "ping", left })) : done());
-    socket.send(JSON.stringify({ event: "ping", left }));
+    socket.onopen = () => socket.send(JSON.stringify({ event: "ping", left }));
   });
   socket.close();
   await sql.close();

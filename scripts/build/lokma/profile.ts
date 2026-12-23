@@ -11,7 +11,7 @@
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 /** The share of each phase of the load in everything that is counted. */
 const shares = { serve: 50, node: 10, engine: 25, tools: 15 };
@@ -53,8 +53,13 @@ const build = (words: string[]) =>
 
 build([`--build-dir=${recordDir}`, "--trimmable=off", `--pgo-generate=${join(recorded, "during-build")}`]);
 
-rmSync(recorded, { recursive: true, force: true });
+/** Deletes what earlier recordings left in the folder, except what `keep` names. */
+function clean(keep: (name: string) => boolean) {
+  for (const name of readdirSync(recorded)) if (!keep(name)) rmSync(join(recorded, name), { recursive: true });
+}
+
 mkdirSync(recorded, { recursive: true });
+clean(name => /^lokma-\w+\.profdata$/.test(name));
 const phases = Object.keys(shares) as (keyof typeof shares)[];
 for (const phase of phases) {
   const began = performance.now();
@@ -99,4 +104,5 @@ console.log(`profile: ${profile}, ${(statSync(profile).size / 1e6).toFixed(1)} M
 
 if (!recordOnly) {
   build([...(buildDir ? [`--build-dir=${buildDir}`] : []), ...(trimmable ? [trimmable] : []), `--pgo-use=${profile}`]);
+  clean(name => name === basename(profile));
 }

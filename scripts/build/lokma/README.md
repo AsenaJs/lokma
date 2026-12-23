@@ -24,7 +24,7 @@ Words that the script does not know go to `scripts/build.ts`. Without `--build-t
 | `engine` | 25 | loops over calls, objects, arrays, text, regular expressions, `Map`, JSON, exceptions, promises |
 | `tools` | 15 | `build --compile`, with and without bytecode, `build`, running TypeScript, `Bun.Transpiler` |
 
-The load needs no network and no database, so whoever builds can record.
+The load needs no network and no database, so whoever builds can record. One build folder takes one recording at a time.
 
 `--wrap="<command>"` stands in front of every run of the instrumented runtime, for a memory limit.
 `--record-only` stops after the profile. `LLVM_PROFDATA` names another `llvm-profdata`.
@@ -37,6 +37,11 @@ no profile. The file's name carries a hash of its content, so a new one compiles
 
 A build without `--pgo-generate`, `--pgo-use` and `--build-type=MinSizeRel` is what it was. `MinSizeRel` gave C and
 C++ `-Os` before, it now gives Rust `opt-level` s as well.
+
+## What it costs
+
+A sealed program (`build --compile --sealed`) keeps mostly hot code, and hot code grows. With `hotCutoff` 999000 the
+runtime is 8.1 MB smaller than without a profile, a sealed program is about 1.1 MB larger.
 
 ## The flags
 
