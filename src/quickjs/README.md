@@ -331,7 +331,7 @@ An instruction that the translator does not know is left to the interpreter. One
 **Tests.** A mistake of a JIT shows the second time something runs, after something else has changed, so tests that run each line once do not find it. `run.sh` runs every unit without the JIT and with it, each function translated at its first call. `tests/jit.c` runs the places where a cache could think too simply (`tests/jit/corners.js`, `tests/jit/properties.js`), and random programs (`tests/jit/random.js`), some always the same and some new each time, with the interpreter and with three settings of the JIT. `tests/calls.c` counts which way each call takes, because a short way that nobody takes changes no result, and runs `tests/jit/calls.js`. `tests/jit/sizes.js` calls functions around the size up to which a frame is small. After a change of the JIT, with a whole Lokma:
 
 ```sh
-bun src/quickjs/tests/jit/run.ts <binary>          # 8,000 random programs, calls, corners, properties, edges, leaks, timeouts, 120 workers
+bun src/quickjs/tests/jit/run.ts <binary>          # 8,000 random programs, names, calls, corners, properties, edges, leaks, timeouts, 120 workers
 bun src/quickjs/tests/jit/run.ts <binary> 40000    # 80,000 programs
 ```
 ## What no linker sees
