@@ -39376,7 +39376,15 @@ static int add_module_variables(JSContext *ctx, JSFunctionDef *fd)
                                         me->local_name);
                 return -1;
             }
-            me->u.local.var_idx = idx;
+            if (fd->closure_var[idx].closure_type == JS_CLOSURE_MODULE_IMPORT) {
+                JSImportEntry *mi = &m->import_entries[fd->closure_var[idx].var_idx];
+                me->export_type = JS_EXPORT_TYPE_INDIRECT;
+                JS_FreeAtom(ctx, me->local_name);
+                me->local_name = JS_DupAtom(ctx, mi->import_name);
+                me->u.req_module_idx = mi->req_module_idx;
+            } else {
+                me->u.local.var_idx = idx;
+            }
         }
     }
     return 0;
