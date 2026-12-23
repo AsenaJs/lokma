@@ -4730,6 +4730,35 @@ void lk_module_restore(JSContext *ctx, JSModuleDef *definition)
         module_entry_bring_back(ctx, state, entry);
 }
 
+/// Whether a module is linked to one that is gone and that the preloads did not load.
+static bool module_entry_imports_evicted(const ModuleEntry *entry)
+{
+    if (!entry->definition)
+        return false;
+    for (int i = 0; i < entry->definition->req_module_entries_count; i++) {
+        const ModuleEntry *dependency = entry->dependencies[i];
+        if (dependency && dependency->is_evicted && !dependency->is_of_preload)
+            return true;
+    }
+    return false;
+}
+
+static void module_evict_importers_of_evicted(JSContext *ctx, ModuleState *state)
+{
+    bool has_evicted = true;
+    while (has_evicted) {
+        has_evicted = false;
+        struct list_head *el, *next;
+        list_for_each_safe(el, next, &state->entries) {
+            ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+            if (!entry->is_of_preload && module_entry_imports_evicted(entry)) {
+                module_entry_evict(ctx, state, entry);
+                has_evicted = true;
+            }
+        }
+    }
+}
+
 void lk_module_restore_loaded(JSContext *ctx)
 {
     ctx = module_file_ctx(ctx);
@@ -4746,6 +4775,7 @@ void lk_module_restore_loaded(JSContext *ctx)
         if (!current || !current->is_of_preload)
             module_entry_bring_back(ctx, state, entry);
     }
+    module_evict_importers_of_evicted(ctx, state);
     JSValueConst kept = state->values[MODULE_REQUIRED_BY_PRELOADS];
     int64_t length = 0;
     if (!JS_IsObject(kept) || JS_GetLength(ctx, kept, &length))
