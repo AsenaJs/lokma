@@ -113,6 +113,15 @@ unsafe extern "C" {
         external_strings: Option<NonNull<EncoderStringTable>>,
     ) -> bool;
 
+    fn lk_compiled_with_source(
+        source_provider_url: &BunString,
+        input_code: &BunString,
+        is_module: bool,
+        output_byte_code: *mut Option<NonNull<u8>>,
+        output_byte_code_size: *mut usize,
+        cached_bytecode: *mut Option<NonNull<CachedBytecode>>,
+    ) -> bool;
+
     fn CachedBytecode__deref(this: NonNull<CachedBytecode>);
 
     /// InternalModuleRegistry.cpp: bytecode for internal JS module `id`, as the registry will consume it.
@@ -272,6 +281,25 @@ pub(crate) fn __bun_jsc_generate_cached_bytecode(
         optimize,
         external_strings,
     )?;
+    Some(Box::from(&*bytecode))
+}
+
+/// For Node's compile cache: the bytecode holds the source text, see `lk_compiled_with_source`.
+pub(crate) fn generate_with_source(format: Format, input: &[u8], url: &BunString) -> Option<Box<[u8]>> {
+    crate::initialize(crate::InitializeOptions::default());
+    let is_module = match format {
+        Format::Esm => true,
+        Format::Cjs => false,
+        _ => return None,
+    };
+    let source = match bun_core::strings::first_non_ascii(input) {
+        Some(first_non_ascii) => utf16_source(input, first_non_ascii as usize),
+        None => BunString::clone_latin1(input),
+    };
+    // SAFETY: `source` is live for the call.
+    let bytecode = Generated::new(|bytes, size, handle| unsafe {
+        lk_compiled_with_source(url, &source, is_module, bytes, size, handle)
+    })?;
     Some(Box::from(&*bytecode))
 }
 
