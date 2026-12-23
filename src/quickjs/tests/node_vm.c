@@ -211,6 +211,19 @@ static bool js_is(const char *expression, const char *expected)
 
 #define IS(expression, expected) CHECK(js_is(expression, expected))
 
+static void scripts_are_counted_while_blocks_are(void)
+{
+    JS_SetBlockCounting(rt, true);
+    IS("runInThisContext('function counted() { return 1 } counted(); counted()', { filename: 'file:///counted-script.js' })", "1");
+    JS_SetBlockCounting(rt, false);
+    const JSCountedScript *script = NULL;
+    for (int i = 0; JS_GetCountedScript(rt, i); i++)
+        if (!strcmp(JS_GetCountedScript(rt, i)->filename, "file:///counted-script.js"))
+            script = JS_GetCountedScript(rt, i);
+    CHECK(script && script->range_count == 2);
+    CHECK(script && script->range_count == 2 && script->ranges[1].kind == JS_COUNTED_FUNCTION && script->ranges[1].count == 2);
+}
+
 static void names(void)
 {
     js("var sandbox = { a: 1, Math: 'mine' }; sandbox.peek = name => sandbox[name]; var c = createContext(sandbox)");
@@ -788,7 +801,8 @@ static void garbage(void)
     JS_FreeValue(ctx, buffer_prototype);
 }
 
-RUN_TESTS({ "setup", setup }, { "names", names }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
+RUN_TESTS({ "setup", setup }, { "names", names },
+    { "scripts are counted while blocks are", scripts_are_counted_while_blocks_are }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "shadow realms of contexts", shadow_realms_of_contexts },
     { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "own queue", own_queue },
     { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },

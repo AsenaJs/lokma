@@ -42228,7 +42228,7 @@ static __exception int js_parse_function_decl(JSParseState *s,
                                    JS_PARSE_EXPORT_NONE, NULL);
 }
 
-static __exception int js_parse_program(JSParseState *s)
+static __exception int js_parse_statements_of_program(JSParseState *s)
 {
     JSFunctionDef *fd = s->cur_func;
     int idx;
@@ -42329,6 +42329,14 @@ static __exception int js_parse_program(JSParseState *s)
     }
 
     return 0;
+}
+
+static __exception int js_parse_program(JSParseState *s)
+{
+    js_count_script(s, s->cur_func->eval_type);
+    int err = js_parse_statements_of_program(s);
+    js_count_finish(s, !err);
+    return err;
 }
 
 #endif // QJS_DISABLE_PARSER
@@ -42490,9 +42498,7 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     push_scope(s); /* body scope */
     fd->body_scope = fd->scope_level;
 
-    js_count_script(s, eval_type);
     err = js_parse_program(s);
-    js_count_finish(s, !err);
     if (err) {
     fail:
         free_token(s, &s->token);
