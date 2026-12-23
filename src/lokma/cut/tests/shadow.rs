@@ -66,14 +66,7 @@ impl Built {
         );
         output_of(
             Command::new(&compiler)
-                .args([
-                    "-O0",
-                    "-no-pie",
-                    "-fno-pic",
-                    "-pthread",
-                    &with_engine,
-                    "-o",
-                ])
+                .args(["-O0", "-no-pie", "-fno-pic", "-pthread", &with_engine, "-o"])
                 .args([&program, &here.join("tests/shadow_program.c")]),
         );
         Self {
@@ -177,11 +170,11 @@ fn a_signal_during_a_stepped_instruction_waits() {
 fn a_blocked_trap_that_the_program_inherits_does_not_end_it() {
     let built = Built::new("blocked");
     let (list, _) = built.list("list");
-    let output = output_of(
-        Command::new(&built.program)
-            .arg("blocked")
-            .args([&built.library, &list, &built.folder.join("report")]),
-    );
+    let output = output_of(Command::new(&built.program).arg("blocked").args([
+        &built.library,
+        &list,
+        &built.folder.join("report"),
+    ]));
     assert_eq!(output, "7\n");
     let lines = built.report("report");
     assert!(lines.contains("call "), "{lines}");
