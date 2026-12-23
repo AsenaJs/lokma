@@ -780,7 +780,7 @@ impl ExitHandler {
     ) -> bun_core::StringView<'_> {
         if !vm.disables_transpilation()
             && vm.main_entry_point.get() == MainEntryPoint::File
-            && !Lokma__runsWithoutParser()
+            && !Lokma__runsWithoutParser(vm.global())
         {
             bun_core::StringView::static_(MAIN_FILE_NAME)
         } else {
@@ -2688,7 +2688,7 @@ unsafe extern "C" {
         global: &JSGlobalObject,
         entry_point: BuiltinEntryPoint,
     ) -> Option<&JSInternalPromise>;
-    safe fn Lokma__runsWithoutParser() -> bool;
+    safe fn Lokma__runsWithoutParser(global: &JSGlobalObject) -> bool;
     safe fn NodeModuleModule__callOverriddenRunMain(
         global: &JSGlobalObject,
         argv1: JSValue,
@@ -3213,7 +3213,8 @@ impl VirtualMachine {
             }
             jsc::from_js_host_call_generic(global, || Bun__loadBuiltinEntryPoint(global, builtin))?
                 .ok_or(crate::CrateError::JSError)?
-        } else if (self.main_entry_point.get() != MainEntryPoint::File || Lokma__runsWithoutParser())
+        } else if (self.main_entry_point.get() != MainEntryPoint::File
+            || Lokma__runsWithoutParser(global))
             && !self.disables_transpilation()
         {
             // The path is the key of the module: there is nothing to resolve.

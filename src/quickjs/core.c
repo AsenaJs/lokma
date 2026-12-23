@@ -737,20 +737,17 @@ static JSValue lk_parser_missing(JSContext *ctx, JSValueConst this_value, const 
     return JS_ThrowTypeError(ctx, "the JavaScript parser was left out of this executable");
 }
 
-static _Atomic bool lk_parser_given;
-
 /// Gives the engine its parser. A program that was cut without it has nothing in the place of this function
 /// (`src/lokma/cut/conditions.txt`).
 __attribute__((noinline)) static void lk_parser_use(JSContext *ctx)
 {
     ctx->eval_internal = __JS_EvalInternal;
-    lk_parser_given = true;
 }
 
 /// Whether this program was cut without the parser. Such a program runs its entry point itself, without the text of `bun:main`.
-bool Lokma__runsWithoutParser(void)
+bool Lokma__runsWithoutParser(JSContext *ctx)
 {
-    return !lk_parser_given;
+    return ctx->eval_internal == lk_parser_missing;
 }
 
 JSContext *lk_context_create(JSRuntime *rt, void *bun_vm)
