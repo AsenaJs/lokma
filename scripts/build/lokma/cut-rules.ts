@@ -18,6 +18,7 @@
  * | `i:fs`, `i:*` | the program imports the module |
  * | `m:node:fs` | the built-in module stays |
  * | `task:12`, `timer:3` | code that stays makes a task or a timer with the tag (`src/lokma/marks`) |
+ * | `build:sourcemap` | the program was built with it (`src/runtime/cli/lokma_cut.rs`) |
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";

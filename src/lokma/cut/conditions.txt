@@ -31,6 +31,7 @@ never	^<?bun_resolver::(tsconfig_json|node_fallbacks)|^<bun_resolver::resolver::
 never	^<bun_jsc::debugger::Debugger>::(create|start)|^<?bun_runtime::jsc_hooks::ensure_debugger|^Bun__preExecutionBootstrap$|^Bun__loadBuiltinEntryPoint$|^module_mock|^lk_module_mock
 #
 # What only some programs use.
+build:sourcemap w:SourceMap w:findSourceMap	^<?&?\[?bun_sourcemap(_jsc)?::(?!SavedSourceMap::MissingSourceMapNoteInfo)|::ParseMappingsImpl|^highway_parse_mappings
 p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sqlite m:node:sqlite m:bun:sql	^<?&?\[?bun_sql(_jsc|_types)?::|^sqlite3|obj:.*sqlite3\.c
 p:Bun.Image	^<?&?\[?bun_(webp|image|png|jpeg|resize)[a-z_]*::|^<?bun_runtime::image::
 p:Bun.$ p:Bun.Shell	^<?&?\[?bun_shell[a-z_]*::|^<?bun_runtime::shell::

@@ -129,6 +129,9 @@ impl Program {
             bun_ast::Loader::Napi => self.add(b"p:", b"process.dlopen"),
             _ => {}
         }
+        if file.source_map_index != u32::MAX {
+            self.add(b"build:", b"sourcemap");
+        }
         if file.loader == bun_ast::Loader::Html {
             self.keep_all("it bundles an HTML page".into());
         }
