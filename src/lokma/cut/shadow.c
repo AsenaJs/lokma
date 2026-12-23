@@ -3,8 +3,9 @@
 ///     clang -O2 -shared -fPIC -o shadow.so shadow.c
 ///     LD_PRELOAD=./shadow.so LOKMA_SHADOW=<list> LOKMA_SHADOW_OUT=<report> <runtime> ...
 ///
-/// The list comes from `LOKMA_CUT=shadow=<list> lokma build --compile --sealed` with the same runtime (`shadow.rs`). Every
-/// function in it gets a breakpoint. When one is called, the return address says from where:
+/// `LOKMA_CUT=words=<words> lokma build --compile --sealed` writes the words of the program, and
+/// `shadow list <runtime> <words> <list>` (`examples/shadow.rs`) makes the list from them, both with the same runtime. Every
+/// function in the list gets a breakpoint. When one is called, the return address says from where:
 ///
 /// - Code that stays called it. A cut program would have ended here, so this is a line of the report, once for each caller.
 /// - Code that would be gone itself called it. This proves nothing.
