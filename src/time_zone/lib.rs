@@ -82,10 +82,13 @@ impl Zone {
     }
 
     /// A zone that is only a rule: a `TZ` string of POSIX. As for the C library, a name of summer time without dates has
-    /// those of the United States. `None` if `text` is no such rule.
+    /// those of the United States. One that is always at UTC is `UTC`. `None` if `text` is no such rule.
     pub fn of_rule(text: &[u8]) -> Option<Self> {
         let rule = Rule::parse(text)
             .or_else(|| Rule::parse(&[text, b",M3.2.0,M11.1.0"].concat()))?;
+        if rule.standard == 0 && rule.summer.is_none() {
+            return Some(Self::UTC);
+        }
         Some(Self {
             first: rule.standard,
             rule: Some(rule),

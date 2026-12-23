@@ -158,6 +158,7 @@ pub(crate) fn at(id: u32, time: i64) -> (&'static [u8], i32, bool) {
     let known: &'static Known = KNOWN.read()[id as usize];
     let name = match known.name.as_slice() {
         b"" => system_name(),
+        rule if rule.starts_with(b":") && known.zone == Zone::UTC => b"utc",
         rule if rule.starts_with(b":") => b"",
         path if path.starts_with(b"/") => name_in_path(path).unwrap_or(b""),
         name => name,

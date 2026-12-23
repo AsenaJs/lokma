@@ -144,6 +144,7 @@ fn zones_of_a_rule_alone() {
         found("EST5EDT,M3.2.0,M11.1.0"),
         [(-5 * 3600, false), (-4 * 3600, true)]
     );
+    assert_eq!(Zone::of_rule(b"UTC0"), Some(Zone::UTC));
     for rule in ["Nope", "", "Europe/Nope", "CET-1CEST,M3.5.0"] {
         assert_eq!(Zone::of_rule(rule.as_bytes()), None, "{rule}");
     }
