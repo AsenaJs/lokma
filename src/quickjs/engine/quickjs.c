@@ -922,6 +922,8 @@ typedef struct JSVarScope {
     int first;   /* index into fd->vars of the last variable in this scope */
     uint8_t has_using : 1; /* scope has using declarations */
     uint8_t is_await_using : 1; /* scope has await using declarations */
+    /// Whether a loop of the same function is around it, so that it can be entered again.
+    uint8_t in_loop : 1;
     int using_label_catch; /* label for catch handler (-1 if none) */
     int using_label_end;   /* label for end of disposal block (-1 if none) */
 } JSVarScope;
@@ -12585,6 +12587,16 @@ int JS_SetProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValue v
     return JS_SetPropertyInternal(ctx, this_obj, prop, val, JS_PROP_THROW);
 }
 
+/// `null[key] = value` and `delete null[key]` throw before an object that is the key is asked for its name. Throws and
+/// returns true for such a use of `key` on `base`.
+static bool js_key_of_nothing(JSContext *ctx, JSValueConst base, JSValueConst key)
+{
+    if (!JS_IsObject(key) || !(JS_IsNull(base) || JS_IsUndefined(base)))
+        return false;
+    js_throw_not_an_object(ctx, base, JS_ATOM_NULL);
+    return true;
+}
+
 /* flags can be JS_PROP_THROW or JS_PROP_THROW_STRICT */
 int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
                         JSValue prop, JSValue val, int flags)
@@ -12728,6 +12740,11 @@ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
         JSAtom atom;
         int ret;
     slow_path:
+        if (unlikely(js_key_of_nothing(ctx, this_obj, prop))) {
+            JS_FreeValue(ctx, prop);
+            JS_FreeValue(ctx, val);
+            return -1;
+        }
         atom = JS_ValueToAtom(ctx, prop);
         JS_FreeValue(ctx, prop);
         if (unlikely(atom == JS_ATOM_NULL)) {
@@ -15283,9 +15300,9 @@ static int js_bigint_float64_cmp(JSContext *ctx, const JSBigInt *a,
         a_mant = js_bigint_get_mant_exp(ctx, &f, a);
         if (f != e) {
             if (f < e)
-                return -1;
+                return 2 * a_sign - 1;
             else
-                return 1;
+                return 1 - 2 * a_sign;
         } else {
             mant = (mant | ((uint64_t)1 << 52)) << 11; /* align to a_mant */
             if (a_mant < mant)
@@ -18583,6 +18600,8 @@ static __exception int js_operator_delete(JSContext *ctx, JSValue *sp)
 
     op1 = sp[-2];
     op2 = sp[-1];
+    if (unlikely(js_key_of_nothing(ctx, op1, op2)))
+        return -1;
     atom = JS_ValueToAtom(ctx, op2);
     if (unlikely(atom == JS_ATOM_NULL))
         return -1;
@@ -19040,7 +19059,7 @@ static JSValue JS_IteratorNext2(JSContext *ctx, JSValueConst enum_obj,
                 argv = args;
             }
             func = p->u.cfunc.c_function;
-            return func.iterator_next(ctx, enum_obj, argc, argv,
+            return func.iterator_next(p->u.cfunc.realm, enum_obj, argc, argv,
                                       pdone, p->u.cfunc.magic);
         }
     }
@@ -24813,6 +24832,8 @@ typedef struct BlockEnv {
     int drop_count; /* number of stack elements to drop */
     int label_finally; /* -1 if none */
     int scope_level;
+    /// The scope to which a `continue` closes. Outside of `scope_level` for a loop whose own variables are new in each turn.
+    int cont_scope_level;
     uint8_t has_iterator : 1;
     uint8_t is_async_iterator : 1;
     uint8_t is_regular_stmt : 1; // i.e. not a loop statement
@@ -24924,6 +24945,8 @@ typedef struct JSFunctionDef {
     // Most callers in the variable resolver cannot report a failure, so
     // js_create_function() checks this instead.
     bool has_compile_error : 1;
+    /// Whether it has a `try`: only then it goes on after an error or a `return` has left a scope without closing it.
+    bool has_try : 1;
 
     JSFunctionKindEnum func_kind : 8;
     JSParseFunctionEnum func_type : 7;
@@ -24942,6 +24965,8 @@ typedef struct JSFunctionDef {
     int var_object_idx; /* -1 if none */
     int arg_var_object_idx; /* -1 if none (var object for the argument scope) */
     int arguments_var_idx; /* -1 if none */
+    /// Variables that the parameter list has defined.
+    int parameter_var_count;
     int arguments_arg_idx; /* argument variable definition in argument scope,
                               -1 if none */
     int func_var_idx; /* variable containing the current function (-1
@@ -28107,6 +28132,23 @@ static int find_arg(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
     return -1;
 }
 
+/// Whether the parameter list binds `name`, by itself or in a pattern.
+static bool is_parameter(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
+{
+    int level = fd->has_parameter_expressions ? ARG_SCOPE_INDEX : 0;
+
+    if (find_arg(ctx, fd, name) >= 0)
+        return true;
+    for (int i = 0; i < fd->parameter_var_count; i++) {
+        if (fd->vars[i].var_name == name && fd->vars[i].scope_level == level)
+            return true;
+    }
+    return false;
+}
+
+/// A variable of the whole function. With parameter expressions these are only the names that the body declares: its arguments are the values
+/// that came in, and the parameters are variables of the argument scope (`find_parameter`). The name of a function expression is not found
+/// here, everything else goes before it.
 static int find_var(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
 {
     JSVarDef *vd;
@@ -28117,17 +28159,17 @@ static int find_var(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
         if (i == -1)
             goto not_found;
         vd = &fd->vars[i];
-        if (vd->scope_level == 0)
+        if (vd->scope_level == 0 && vd->var_kind != JS_VAR_FUNCTION_NAME)
             return i;
     }
     for(i = fd->var_count; i-- > 0;) {
         vd = &fd->vars[i];
         if (vd->var_name == name)
-            if (vd->scope_level == 0)
+            if (vd->scope_level == 0 && vd->var_kind != JS_VAR_FUNCTION_NAME)
                 return i;
     }
 not_found:
-    return find_arg(ctx, fd, name);
+    return fd->has_parameter_expressions ? -1 : find_arg(ctx, fd, name);
 }
 
 /* find a variable declaration in a given scope */
@@ -28143,6 +28185,13 @@ static int find_var_in_scope(JSContext *ctx, JSFunctionDef *fd,
             return scope_idx;
     }
     return -1;
+}
+
+/// The parameter `name` of a function with parameter expressions, or -1. The body and the functions of the parameter list share it. The body
+/// looks here after its own variables, when all parameters have their values.
+static int find_parameter(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
+{
+    return fd->has_parameter_expressions ? find_var_in_scope(ctx, fd, name, ARG_SCOPE_INDEX) : -1;
 }
 
 /* return true if scope == parent_scope or if scope is a child of
@@ -28215,6 +28264,14 @@ static int find_lexical_decl(JSContext *ctx, JSFunctionDef *fd, JSAtom name,
     return -1;
 }
 
+static bool is_in_loop(JSFunctionDef *fd)
+{
+    for (BlockEnv *top = fd->top_break; top; top = top->prev)
+        if (top->label_cont != -1)
+            return true;
+    return false;
+}
+
 static int push_scope(JSParseState *s) {
     if (s->cur_func) {
         JSFunctionDef *fd = s->cur_func;
@@ -28243,6 +28300,7 @@ static int push_scope(JSParseState *s) {
         fd->scopes[scope].first = fd->scope_first;
         fd->scopes[scope].has_using = 0;
         fd->scopes[scope].is_await_using = 0;
+        fd->scopes[scope].in_loop = is_in_loop(fd);
         fd->scopes[scope].using_label_catch = -1;
         fd->scopes[scope].using_label_end = -1;
         emit_op(s, OP_enter_scope);
@@ -28338,38 +28396,31 @@ static int add_func_var(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
     return idx;
 }
 
-static int add_arguments_var(JSContext *ctx, JSFunctionDef *fd)
+/// `arguments` of a function with parameter expressions: a variable next to the parameters, or the parameter of that name.
+static int add_arguments_arg(JSContext *ctx, JSFunctionDef *fd)
 {
-    int idx = fd->arguments_var_idx;
+    int idx = find_var_in_scope(ctx, fd, JS_ATOM_arguments, ARG_SCOPE_INDEX);
+
     if (idx < 0 && (idx = add_var(ctx, fd, JS_ATOM_arguments)) >= 0) {
-        fd->arguments_var_idx = idx;
+        fd->vars[idx].scope_next = fd->scopes[ARG_SCOPE_INDEX].first;
+        fd->scopes[ARG_SCOPE_INDEX].first = idx;
+        fd->vars[idx].scope_level = ARG_SCOPE_INDEX;
+        fd->arguments_arg_idx = idx;
     }
     return idx;
 }
 
-/* add an argument definition in the argument scope. Only needed when
-   "eval()" may be called in the argument scope. Return 0 if OK. */
-static int add_arguments_arg(JSContext *ctx, JSFunctionDef *fd)
+static int add_arguments_var(JSContext *ctx, JSFunctionDef *fd)
 {
-    int idx;
-    if (fd->arguments_arg_idx < 0) {
-        idx = find_var_in_scope(ctx, fd, JS_ATOM_arguments, ARG_SCOPE_INDEX);
-        if (idx < 0) {
-            /* XXX: the scope links are not fully updated. May be an
-               issue if there are child scopes of the argument
-               scope */
-            idx = add_var(ctx, fd, JS_ATOM_arguments);
-            if (idx < 0)
-                return -1;
-            fd->vars[idx].scope_next = fd->scopes[ARG_SCOPE_INDEX].first;
-            fd->scopes[ARG_SCOPE_INDEX].first = idx;
-            fd->vars[idx].scope_level = ARG_SCOPE_INDEX;
-            fd->vars[idx].is_lexical = true;
-
-            fd->arguments_arg_idx = idx;
-        }
+    int idx = fd->arguments_var_idx;
+    if (fd->has_parameter_expressions)
+        return add_arguments_arg(ctx, fd);
+    if (idx < 0 && (idx = find_arg(ctx, fd, JS_ATOM_arguments)) >= 0)
+        return idx;
+    if (idx < 0 && (idx = add_var(ctx, fd, JS_ATOM_arguments)) >= 0) {
+        fd->arguments_var_idx = idx;
     }
-    return 0;
+    return idx;
 }
 
 static int add_arg(JSContext *ctx, JSFunctionDef *fd, JSAtom name)
@@ -28502,7 +28553,7 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
         if (var_def_type != JS_VAR_DEF_FUNCTION_DECL &&
             var_def_type != JS_VAR_DEF_NEW_FUNCTION_DECL &&
             fd->scope_level == fd->body_scope &&
-            find_arg(ctx, fd, name) >= 0) {
+            is_parameter(ctx, fd, name)) {
             /* lexical variable redefines a parameter name */
             return js_parse_error_redefinition(s, name, var_def_type);
         }
@@ -28582,8 +28633,12 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
                 break;
             idx = add_var(ctx, fd, name);
             if (idx >= 0) {
-                if (name == JS_ATOM_arguments && fd->has_arguments_binding)
-                    fd->arguments_var_idx = idx;
+                if (name == JS_ATOM_arguments && fd->has_arguments_binding) {
+                    if (!fd->has_parameter_expressions)
+                        fd->arguments_var_idx = idx;
+                    else if (add_arguments_arg(ctx, fd) < 0)
+                        return -1;
+                }
                 fd->vars[idx].scope_next = fd->scope_level;
             }
         }
@@ -28996,6 +29051,7 @@ static bool is_regexp_allowed(int tok)
 #define SKIP_HAS_SEMI       (1 << 0)
 #define SKIP_HAS_ELLIPSIS   (1 << 1)
 #define SKIP_HAS_ASSIGNMENT (1 << 2)
+#define SKIP_HAS_COMPUTED_KEY (1 << 3)
 
 /* XXX: improve speed with early bailout */
 /* XXX: no longer works if regexps are present. Could use previous
@@ -29020,6 +29076,8 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
         case '{':
             if (level >= sizeof(state))
                 goto done;
+            if (s->token.val == '[' && state[level - 1] == '{' && (last_tok == '{' || last_tok == ','))
+                bits |= SKIP_HAS_COMPUTED_KEY;
             state[level++] = s->token.val;
             break;
         case ')':
@@ -32736,6 +32794,7 @@ static void push_break_entry(JSFunctionDef *fd, BlockEnv *be,
     be->drop_count = drop_count;
     be->label_finally = -1;
     be->scope_level = fd->scope_level;
+    be->cont_scope_level = fd->scope_level;
     be->has_iterator = false;
     be->is_async_iterator = false;
     be->is_regular_stmt = false;
@@ -32845,7 +32904,7 @@ static __exception int emit_break(JSParseState *s, JSAtom name, int is_cont)
         if (is_cont &&
             top->label_cont != -1 &&
             (name == JS_ATOM_NULL || top->label_name == name)) {
-            /* continue stays inside the same block */
+            close_scopes(s, scope_level, top->cont_scope_level);
             emit_goto(s, OP_goto, top->label_cont);
             return 0;
         }
@@ -34038,6 +34097,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
 
             push_break_entry(s->cur_func, &break_entry,
                              label_name, label_break, label_cont, 0);
+            break_entry.cont_scope_level = block_scope_level;
             if (s->cur_func->scopes[for_scope_level].has_using) {
                 break_entry.has_using = true;
                 break_entry.using_scope_level = for_scope_level;
@@ -34084,7 +34144,6 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             js_count_end(s, body, s->last_ptr);
 
             /* close the closures before the next iteration */
-            /* XXX: check continue case */
             close_scopes(s, s->cur_func->scope_level, block_scope_level);
 
             if (label_test != label_body && label_cont != label_test) {
@@ -34307,6 +34366,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             JSAtom name;
             BlockEnv block_env;
 
+            s->cur_func->has_try = true;
             set_eval_ret_undefined(s);
             if (next_token(s))
                 goto fail;
@@ -34342,8 +34402,8 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 if (next_token(s))
                     goto fail;
 
-                push_scope(s);  /* catch variable */
                 emit_label(s, label_catch);
+                push_scope(s);  /* catch variable */
 
                 if (s->token.val == '{') {
                     /* support optional-catch-binding feature */
@@ -38023,6 +38083,7 @@ static JSFunctionDef *js_new_function_def(JSContext *ctx,
     fd->scopes[0].parent = -1;
     fd->scopes[0].has_using = 0;
     fd->scopes[0].is_await_using = 0;
+    fd->scopes[0].in_loop = 0;
     fd->scopes[0].using_label_catch = -1;
     fd->scopes[0].using_label_end = -1;
     fd->scope_level = 0;  /* 0: var/arg scope */
@@ -38904,6 +38965,18 @@ static inline void capture_var(JSFunctionDef *s, JSVarDef *vd)
     }
 }
 
+/// The same for the variable object of `fd`, a function around `s`.
+static void outer_var_object_test(JSContext *ctx, JSFunctionDef *s, JSFunctionDef *fd, int var_idx, JSAtom var_name, int op, DynBuf *bc,
+                                  int *plabel_done)
+{
+    JSVarDef *vd = &fd->vars[var_idx];
+    capture_var(fd, vd);
+    int idx = get_closure_var(ctx, s, fd, JS_CLOSURE_LOCAL, var_idx, vd->var_name, false, false, JS_VAR_NORMAL);
+    dbuf_putc(bc, OP_get_var_ref);
+    dbuf_put_u16(bc, idx);
+    var_object_test(ctx, s, var_name, op, bc, plabel_done, 0);
+}
+
 /* return the position of the next opcode */
 static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                              JSAtom var_name, int scope_level, int op,
@@ -38914,7 +38987,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
     int label_done;
     JSFunctionDef *fd;
     JSVarDef *vd;
-    bool is_pseudo_var, is_arg_scope;
+    bool is_pseudo_var, is_arg_scope, is_shared = false;
 
     label_done = -1;
 
@@ -38954,6 +39027,14 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
            variables are visible */
         if (!is_arg_scope) {
             var_idx = find_var(ctx, s, var_name);
+            if (var_idx < 0 && (var_idx = find_parameter(ctx, s, var_name)) >= 0) {
+                is_shared = true;
+                if (s->var_object_idx >= 0) {
+                    dbuf_putc(bc, OP_get_loc);
+                    dbuf_put_u16(bc, s->var_object_idx);
+                    var_object_test(ctx, s, var_name, op, bc, &label_done, 0);
+                }
+            }
         }
 
         if (var_idx < 0 && is_pseudo_var)
@@ -39002,7 +39083,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                     get_op = OP_get_arg;
                     var_idx -= ARGUMENT_VAR_OFFSET;
                 } else {
-                    if (s->vars[var_idx].is_lexical)
+                    if (s->vars[var_idx].is_lexical && !is_shared)
                         get_op = OP_get_loc_check;
                     else
                         get_op = OP_get_loc;
@@ -39046,7 +39127,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                 dbuf_put_u16(bc, var_idx - ARGUMENT_VAR_OFFSET);
             } else {
                 if (is_put) {
-                    if (s->vars[var_idx].is_lexical) {
+                    if (s->vars[var_idx].is_lexical && !is_shared) {
                         if (op == OP_scope_put_var_init) {
                             /* 'this' can only be initialized once */
                             if (var_name == JS_ATOM_this)
@@ -39060,7 +39141,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                         dbuf_putc(bc, OP_put_loc);
                     }
                 } else {
-                    if (s->vars[var_idx].is_lexical) {
+                    if (s->vars[var_idx].is_lexical && !is_shared) {
                         dbuf_putc(bc, OP_get_loc_check);
                     } else {
                         dbuf_putc(bc, OP_get_loc);
@@ -39124,6 +39205,13 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
             var_idx = find_var(ctx, fd, var_name);
             if (var_idx >= 0)
                 break;
+            var_idx = find_parameter(ctx, fd, var_name);
+            if (var_idx >= 0) {
+                is_shared = true;
+                if (fd->var_object_idx >= 0)
+                    outer_var_object_test(ctx, s, fd, fd->var_object_idx, var_name, op, bc, &label_done);
+                break;
+            }
         }
         if (is_pseudo_var) {
             var_idx = resolve_pseudo_var(ctx, fd, var_name);
@@ -39220,7 +39308,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
                                   JS_CLOSURE_LOCAL, var_idx,
                                   var_name,
                                   fd->vars[var_idx].is_const,
-                                  fd->vars[var_idx].is_lexical,
+                                  fd->vars[var_idx].is_lexical && !is_shared,
                                   fd->vars[var_idx].var_kind);
         }
         if (idx >= 0) {
@@ -39627,13 +39715,12 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
     has_arguments_binding = s->has_arguments_binding;
     if (has_arguments_binding) {
         add_arguments_var(ctx, s);
-        /* also add an arguments binding in the argument scope to
-           raise an error if a direct eval in the argument scope tries
+        /* raise an error if a direct eval in the argument scope tries
            to redefine it */
-        if (s->has_parameter_expressions && !s->is_strict_mode)
-            add_arguments_arg(ctx, s);
+        if (s->arguments_arg_idx >= 0 && !s->is_strict_mode)
+            s->vars[s->arguments_arg_idx].is_lexical = true;
     }
-    if (s->is_func_expr && s->func_name != JS_ATOM_NULL)
+    if (s->is_func_expr && s->func_name != JS_ATOM_NULL && find_parameter(ctx, s, s->func_name) < 0)
         add_func_var(ctx, s, s->func_name);
 
     /* eval can use all the variables of the enclosing functions, so
@@ -39677,7 +39764,7 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
             has_arguments_binding = true;
         }
         /* add function name */
-        if (fd->is_func_expr && fd->func_name != JS_ATOM_NULL)
+        if (fd->is_func_expr && fd->func_name != JS_ATOM_NULL && find_parameter(ctx, fd, fd->func_name) < 0)
             add_func_var(ctx, fd, fd->func_name);
 
         /* add lexical variables */
@@ -39693,7 +39780,7 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
         if (!is_arg_scope) {
             /* add unscoped variables */
             /* XXX: propagate is_const and var_kind too ? */
-            for(i = 0; i < fd->arg_count; i++) {
+            for(i = 0; i < fd->arg_count && !fd->has_parameter_expressions; i++) {
                 vd = &fd->args[i];
                 if (vd->var_name != JS_ATOM_NULL) {
                     capture_var(fd, vd);
@@ -39712,6 +39799,13 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
                     get_closure_var(ctx, s, fd,
                                     JS_CLOSURE_LOCAL, i, vd->var_name, false,
                                     vd->is_lexical, JS_VAR_NORMAL);
+                }
+            }
+            for (i = 0; i < fd->var_count && fd->has_parameter_expressions; i++) {
+                vd = &fd->vars[i];
+                if (vd->scope_level == ARG_SCOPE_INDEX) {
+                    capture_var(fd, vd);
+                    get_closure_var(ctx, s, fd, JS_CLOSURE_LOCAL, i, vd->var_name, false, false, JS_VAR_NORMAL);
                 }
             }
         } else {
@@ -39752,6 +39846,17 @@ static void set_closure_from_var(JSContext *ctx, JSClosureVar *cv,
     cv->var_name = JS_DupAtom(ctx, vd->var_name);
 }
 
+/// Whether the parameters of `b` are variables of the argument scope, as `has_parameter_expressions` says while it is compiled.
+static bool has_argument_scope(const JSFunctionBytecode *b)
+{
+    for (int i = 0; i < b->var_count; i++) {
+        const JSVarDef *vd = &b->vardefs[b->arg_count + i];
+        if (vd->scope_level == ARG_SCOPE_INDEX && vd->scope_next == ARG_SCOPE_END)
+            return true;
+    }
+    return false;
+}
+
 /* for direct eval compilation: add references to the variables of the
    calling function */
 static __exception int add_closure_variables(JSContext *ctx, JSFunctionDef *s,
@@ -39781,8 +39886,9 @@ static __exception int add_closure_variables(JSContext *ctx, JSFunctionDef *s,
     }
     is_arg_scope = (i == ARG_SCOPE_END);
     if (!is_arg_scope) {
+        bool has_shared = has_argument_scope(b);
         /* Add argument variables */
-        for(i = 0; i < b->arg_count; i++) {
+        for(i = 0; i < b->arg_count && !has_shared; i++) {
             JSClosureVar *cv = &s->closure_var[s->closure_var_count++];
             vd = &b->vardefs[i];
             cv->closure_type = JS_CLOSURE_ARG;
@@ -39798,6 +39904,14 @@ static __exception int add_closure_variables(JSContext *ctx, JSFunctionDef *s,
             if (vd->scope_level == 0 && vd->var_name != JS_ATOM__ret_) {
                 JSClosureVar *cv = &s->closure_var[s->closure_var_count++];
                 set_closure_from_var(ctx, cv, vd, i);
+            }
+        }
+        for (i = 0; i < b->var_count && has_shared; i++) {
+            vd = &b->vardefs[b->arg_count + i];
+            if (vd->scope_level == ARG_SCOPE_INDEX) {
+                JSClosureVar *cv = &s->closure_var[s->closure_var_count++];
+                set_closure_from_var(ctx, cv, vd, i);
+                cv->is_lexical = false;
             }
         }
     } else {
@@ -39978,6 +40092,22 @@ static bool code_match(CodeContext *s, int pos, ...)
     return ret;
 }
 
+/// At the end of the parameter list: a variable of the body with the name of a parameter starts with its value.
+static void copy_redeclared_parameters(JSContext *ctx, JSFunctionDef *s, DynBuf *bc)
+{
+    for (int i = 0; i < s->var_count; i++) {
+        if (s->vars[i].scope_level != ARG_SCOPE_INDEX)
+            continue;
+        int idx = find_var(ctx, s, s->vars[i].var_name);
+        if (idx >= 0 && s->vars[idx].func_pool_idx < 0) {
+            dbuf_putc(bc, OP_get_loc);
+            dbuf_put_u16(bc, i);
+            dbuf_putc(bc, OP_put_loc);
+            dbuf_put_u16(bc, idx);
+        }
+    }
+}
+
 static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, DynBuf *bc)
 {
     int i, idx, label_next = -1;
@@ -40073,7 +40203,21 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
                 dbuf_putc(bc, flags);
             }
         }
-        if (hf->cpool_idx >= 0 || force_init) {
+        if (has_closure == 1 && hf->cpool_idx < 0) {
+            int label_done = -1;
+            var_object_test(ctx, s, hf->var_name, OP_scope_get_var, bc, &label_done, 0);
+            if (label_done < 0)
+                return;
+            dbuf_putc(bc, OP_get_var_ref);
+            dbuf_put_u16(bc, idx);
+            dbuf_putc(bc, OP_undefined);
+            dbuf_putc(bc, OP_define_field);
+            dbuf_put_u32(bc, JS_DupAtom(ctx, hf->var_name));
+            dbuf_putc(bc, OP_label);
+            dbuf_put_u32(bc, label_done);
+            s->label_slots[label_done].pos2 = bc->size;
+            dbuf_putc(bc, OP_drop);
+        } else if (hf->cpool_idx >= 0 || force_init) {
             if (hf->cpool_idx >= 0) {
                 dbuf_putc(bc, OP_fclosure);
                 dbuf_put_u32(bc, hf->cpool_idx);
@@ -40194,6 +40338,19 @@ static int get_label_pos(JSFunctionDef *s, int label)
 // scope that has no variable of its own; see eval_scope_operand_decode().
 // Return -1 if the index cannot be encoded.
 #define EVAL_SCOPE_ARG_END 0xFFFF
+
+/// Closes the variables of a scope that closures have taken. When a scope is entered again after an error, a `return` or
+/// the `throw()` of a generator has left it, they are still open, and the new turn would write into the old ones. All of
+/// them are closed before the first is initialized: a function that is hoisted there takes the new ones.
+static void close_captured_variables(JSFunctionDef *s, int scope, DynBuf *bc)
+{
+    for (int i = s->scopes[scope].first; i >= 0 && s->vars[i].scope_level == scope; i = s->vars[i].scope_next) {
+        if (s->vars[i].is_captured) {
+            dbuf_putc(bc, OP_close_loc);
+            dbuf_put_u16(bc, i);
+        }
+    }
+}
 
 static int eval_scope_operand(JSContext *ctx, int first)
 {
@@ -40443,6 +40600,8 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
                     instantiate_hoisted_definitions(ctx, s, &bc_out);
                 }
 
+                if (s->has_try && s->scopes[scope].in_loop)
+                    close_captured_variables(s, scope, &bc_out);
                 for(scope_idx = s->scopes[scope].first; scope_idx >= 0;) {
                     JSVarDef *vd = &s->vars[scope_idx];
                     if (vd->scope_level == scope) {
@@ -40473,6 +40632,10 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
             {
                 int scope_idx, scope = get_u16(bc_buf + pos + 1);
 
+                if (scope == ARG_SCOPE_INDEX && s->has_parameter_expressions) {
+                    copy_redeclared_parameters(ctx, s, &bc_out);
+                    break;
+                }
                 for(scope_idx = s->scopes[scope].first; scope_idx >= 0;) {
                     JSVarDef *vd = &s->vars[scope_idx];
                     if (vd->scope_level == scope) {
@@ -41027,7 +41190,8 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
         }
     }
     /* initialize the 'arguments' variable if needed */
-    if (s->arguments_var_idx >= 0) {
+    int arguments_idx = s->has_parameter_expressions ? s->arguments_arg_idx : s->arguments_var_idx;
+    if (arguments_idx >= 0) {
         if (s->is_strict_mode || !s->has_simple_parameter_list) {
             dbuf_putc(&bc_out, OP_special_object);
             dbuf_putc(&bc_out, OP_SPECIAL_OBJECT_ARGUMENTS);
@@ -41039,9 +41203,7 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
             dbuf_putc(&bc_out, OP_special_object);
             dbuf_putc(&bc_out, OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS);
         }
-        if (s->arguments_arg_idx >= 0)
-            put_short_code(&bc_out, OP_set_loc, s->arguments_arg_idx);
-        put_short_code(&bc_out, OP_put_loc, s->arguments_var_idx);
+        put_short_code(&bc_out, OP_put_loc, arguments_idx);
     }
     /* initialize a reference to the current function if needed */
     if (s->func_var_idx >= 0) {
@@ -42742,7 +42904,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
         if (!fd->is_strict_mode
         && func_kind == JS_FUNC_NORMAL
         &&  find_lexical_decl(ctx, fd, func_name, fd->scope_first, false) < 0
-        &&  !((func_idx = find_var(ctx, fd, func_name)) >= 0 && (func_idx & ARGUMENT_VAR_OFFSET))
+        &&  !is_parameter(ctx, fd, func_name)
         &&  !(func_name == JS_ATOM_arguments && fd->has_arguments_binding)) {
             create_func_var = true;
         }
@@ -42852,10 +43014,10 @@ static __exception int js_parse_function_decl2(JSParseState *s,
     } else if (func_type != JS_PARSE_FUNC_CLASS_STATIC_INIT) {
         if (s->token.val == '(') {
             int skip_bits;
-            /* if there is an '=' inside the parameter list, we
-               consider there is a parameter expression inside */
+            /* if there is an '=' or a computed key inside the parameter list,
+               we consider there is a parameter expression inside */
             js_parse_skip_parens_token(s, &skip_bits, false);
-            if (skip_bits & SKIP_HAS_ASSIGNMENT)
+            if (skip_bits & (SKIP_HAS_ASSIGNMENT | SKIP_HAS_COMPUTED_KEY))
                 fd->has_parameter_expressions = true;
             if (next_token(s))
                 goto fail;
@@ -42928,13 +43090,13 @@ static __exception int js_parse_function_decl2(JSParseState *s,
                     emit_op(s, OP_rest);
                     emit_u16(s, idx);
                     if (fd->has_parameter_expressions) {
-                        emit_op(s, OP_dup);
                         emit_op(s, OP_scope_put_var_init);
                         emit_atom(s, name);
                         emit_u16(s, fd->scope_level);
+                    } else {
+                        emit_op(s, OP_put_arg);
+                        emit_u16(s, idx);
                     }
-                    emit_op(s, OP_put_arg);
-                    emit_u16(s, idx);
                     fd->has_simple_parameter_list = false;
                     has_opt_arg = true;
                 } else if (s->token.val == '=') {
@@ -42959,9 +43121,6 @@ static __exception int js_parse_function_decl2(JSParseState *s,
                         goto fail;
                     js_count_end(s, fallback, s->last_ptr);
                     set_object_name(s, name);
-                    emit_op(s, OP_dup);
-                    emit_op(s, OP_put_arg);
-                    emit_u16(s, idx);
                     emit_label(s, label);
                     emit_op(s, OP_scope_put_var_init);
                     emit_atom(s, name);
@@ -42999,32 +43158,8 @@ static __exception int js_parse_function_decl2(JSParseState *s,
         }
     }
 
+    fd->parameter_var_count = fd->var_count;
     if (fd->has_parameter_expressions) {
-        int idx;
-
-        /* Copy the variables in the argument scope to the variable
-           scope (see FunctionDeclarationInstantiation() in spec). The
-           normal arguments are already present, so no need to copy
-           them. */
-        idx = fd->scopes[fd->scope_level].first;
-        while (idx >= 0) {
-            JSVarDef *vd = &fd->vars[idx];
-            if (vd->scope_level != fd->scope_level)
-                break;
-            if (find_var(ctx, fd, vd->var_name) < 0) {
-                if (add_var(ctx, fd, vd->var_name) < 0)
-                    goto fail;
-                vd = &fd->vars[idx]; /* fd->vars may have been reallocated */
-                emit_op(s, OP_scope_get_var);
-                emit_atom(s, vd->var_name);
-                emit_u16(s, fd->scope_level);
-                emit_op(s, OP_scope_put_var);
-                emit_atom(s, vd->var_name);
-                emit_u16(s, 0);
-            }
-            idx = vd->scope_next;
-        }
-
         /* the argument scope has no parent, hence we don't use pop_scope(s) */
         emit_op(s, OP_leave_scope);
         emit_u16(s, fd->scope_level);
@@ -43907,7 +44042,7 @@ typedef enum BCTagEnum {
     BC_TAG_BLOCK_COUNTER,
 } BCTagEnum;
 
-#define BC_VERSION 32
+#define BC_VERSION 33
 
 typedef struct BCWriterState {
     JSContext *ctx;
@@ -50559,88 +50694,94 @@ exception:
 
 /* Array sort */
 
+#include "stable-sort.h"
+
 typedef struct ValueSlot {
     JSValue val;
     JSString *str;
     int64_t pos;
 } ValueSlot;
 
-struct array_sort_context {
-    JSContext *ctx;
-    int exception;
-    int has_method;
-    JSValueConst method;
-};
-
-static int js_array_cmp_generic(const void *a, const void *b, void *opaque) {
-    struct array_sort_context *psc = opaque;
-    JSContext *ctx = psc->ctx;
-    JSValueConst argv[2];
-    JSValue res;
-    ValueSlot *ap = (ValueSlot *)(void *)a;
-    ValueSlot *bp = (ValueSlot *)(void *)b;
-    int cmp;
-
-    if (psc->exception)
-        return 0;
-
-    if (psc->has_method) {
-        argv[0] = ap->val;
-        argv[1] = bp->val;
-        res = JS_Call(ctx, psc->method, JS_UNDEFINED, 2, argv);
-        if (JS_IsException(res))
-            goto exception;
-        if (JS_VALUE_GET_TAG(res) == JS_TAG_INT) {
-            int val = JS_VALUE_GET_INT(res);
-            cmp = (val > 0) - (val < 0);
-        } else {
-            double val;
-            if (JS_ToFloat64Free(ctx, &val, res) < 0)
-                goto exception;
-            cmp = (val > 0) - (val < 0);
-        }
-    } else {
-        /* Not supposed to bypass ToString even for identical objects as
-         * tested in test262/test/built-ins/Array/prototype/sort/bug_596_1.js
-         */
-        if (!ap->str) {
-            JSValue str = JS_ToString(ctx, ap->val);
-            if (JS_IsException(str))
-                goto exception;
-            ap->str = JS_VALUE_GET_STRING(str);
-        }
-        if (!bp->str) {
-            JSValue str = JS_ToString(ctx, bp->val);
-            if (JS_IsException(str))
-                goto exception;
-            bp->str = JS_VALUE_GET_STRING(str);
-        }
-        cmp = js_string_compare(ap->str, bp->str);
-    }
+static int js_array_cmp_text(const void *a, const void *b, void *opaque)
+{
+    const ValueSlot *ap = a, *bp = b;
+    int cmp = js_string_compare(ap->str, bp->str);
     if (cmp != 0)
         return cmp;
     /* make sort stable: compare array offsets */
     return (ap->pos > bp->pos) - (ap->pos < bp->pos);
+}
 
-exception:
-    psc->exception = 1;
-    return 0;
+/// What a comparator says: 1 if its first argument belongs before the second, else 0, and -1 for an exception. `false` counts
+/// as less, as in JavaScriptCore, so `(a, b) => a > b` sorts.
+static int js_sort_answer(JSContext *ctx, JSValue answer)
+{
+    double number;
+
+    switch (JS_VALUE_GET_TAG(answer)) {
+    case JS_TAG_INT:
+        return JS_VALUE_GET_INT(answer) < 0;
+    case JS_TAG_BOOL:
+        return !JS_VALUE_GET_BOOL(answer);
+    case JS_TAG_EXCEPTION:
+        return -1;
+    default:
+        if (JS_ToFloat64Free(ctx, &number, answer) < 0)
+            return -1;
+        return number < 0;
+    }
+}
+
+static int js_array_less(JSStableSort *s, JSValueConst a, JSValueConst b)
+{
+    JSValueConst argv[2] = { a, b };
+    return js_sort_answer(s->ctx, JS_Call(s->ctx, s->method, JS_UNDEFINED, 2, argv));
+}
+
+/// Sorts by the texts of the values, which are asked for once each, in their order.
+static int js_array_sort_texts(JSContext *ctx, JSValue *values, size_t count)
+{
+    ValueSlot *slots;
+    size_t i, texts = 0;
+    int ret = -1;
+
+    if (count == 0)
+        return 0;
+    slots = js_malloc(ctx, count * sizeof(*slots));
+    if (!slots)
+        return -1;
+    for (; texts < count; texts++) {
+        JSValue text = JS_ToString(ctx, values[texts]);
+        if (JS_IsException(text))
+            goto done;
+        slots[texts].val = values[texts];
+        slots[texts].str = JS_VALUE_GET_STRING(text);
+        slots[texts].pos = texts;
+    }
+    rqsort(slots, count, sizeof(*slots), js_array_cmp_text, NULL);
+    for (i = 0; i < count; i++)
+        values[i] = slots[i].val;
+    ret = 0;
+done:
+    for (i = 0; i < texts; i++)
+        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, slots[i].str));
+    js_free(ctx, slots);
+    return ret;
 }
 
 static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
                              int argc, JSValueConst *argv)
 {
-    struct array_sort_context asc = { ctx, 0, 0, argv[0] };
-    JSValue obj = JS_UNDEFINED;
-    ValueSlot *array = NULL;
+    JSStableSort sort = { .less = js_array_less, .ctx = ctx, .method = argv[0], .gallops = true };
+    JSValue obj = JS_UNDEFINED, *array = NULL, *elements;
     size_t array_size = 0, pos = 0, n = 0;
     int64_t i, len, undefined_count = 0;
+    uint32_t count;
     int present;
 
-    if (!JS_IsUndefined(asc.method)) {
-        if (js_check_callback(ctx, asc.method, "Array.prototype", "requires the comparator argument to be a function or undefined"))
+    if (!JS_IsUndefined(sort.method)) {
+        if (js_check_callback(ctx, sort.method, "Array.prototype", "requires the comparator argument to be a function or undefined"))
             goto exception;
-        asc.has_method = 1;
     }
     obj = JS_ToObject(ctx, this_val);
     if (js_get_length64(ctx, &len, obj))
@@ -50648,11 +50789,20 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
     if (len < 2)
         return obj;
 
-    /* XXX: should special case fast arrays */
-    for (i = 0; i < len; i++) {
+    if (js_get_fast_array(ctx, obj, &elements, &count) && count == len) {
+        array = js_malloc(ctx, len * sizeof(*array));
+        if (!array)
+            goto exception;
+        for (i = 0; i < len; i++) {
+            if (JS_IsUndefined(elements[i]))
+                undefined_count++;
+            else
+                array[pos++] = js_dup(elements[i]);
+        }
+    } else for (i = 0; i < len; i++) {
         if (pos >= array_size) {
             size_t new_size;
-            ValueSlot *new_array;
+            JSValue *new_array;
             new_size = (array_size + (array_size >> 1) + 31) & ~15;
             new_array = js_realloc(ctx, array, new_size * sizeof(*array));
             if (new_array == NULL)
@@ -50660,28 +50810,23 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
             array = new_array;
             array_size = new_size;
         }
-        present = JS_TryGetPropertyInt64(ctx, obj, i, &array[pos].val);
+        present = JS_TryGetPropertyInt64(ctx, obj, i, &array[pos]);
         if (present < 0)
             goto exception;
         if (present == 0)
             continue;
-        if (JS_IsUndefined(array[pos].val)) {
+        if (JS_IsUndefined(array[pos])) {
             undefined_count++;
             continue;
         }
-        array[pos].str = NULL;
-        array[pos].pos = i;
         pos++;
     }
-    rqsort(array, pos, sizeof(*array), js_array_cmp_generic, &asc);
-    if (asc.exception)
+    if (JS_IsUndefined(sort.method) ? js_array_sort_texts(ctx, array, pos) : js_stable_sort(&sort, array, pos))
         goto exception;
 
     /* XXX: should special case fast arrays */
     while (n < pos) {
-        if (array[n].str)
-            JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, array[n].str));
-        if (JS_SetPropertyInt64(ctx, obj, n, array[n].val) < 0) {
+        if (JS_SetPropertyInt64(ctx, obj, n, array[n]) < 0) {
             n++;
             goto exception;
         }
@@ -50699,11 +50844,8 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
     return obj;
 
 exception:
-    for (; n < pos; n++) {
-        JS_FreeValue(ctx, array[n].val);
-        if (array[n].str)
-            JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, array[n].str));
-    }
+    for (; n < pos; n++)
+        JS_FreeValue(ctx, array[n]);
     js_free(ctx, array);
 fail:
     JS_FreeValue(ctx, obj);
@@ -68358,57 +68500,27 @@ static JSValue js_TA_get_float64(JSContext *ctx, const void *a) {
     return js_float64(*(const double *)a);
 }
 
+/// A sort of a typed array with a comparator: it moves the numbers of the elements, and `values` is a copy of these.
 struct TA_sort_context {
-    JSContext *ctx;
-    int exception;
+    JSStableSort sort;
     const uint8_t *values;
-    JSValueConst cmp;
     JSValue (*getfun)(JSContext *ctx, const void *a);
     int elt_size;
 };
 
-static int js_TA_cmp_generic(const void *a, const void *b, void *opaque) {
-    struct TA_sort_context *psc = opaque;
-    JSContext *ctx = psc->ctx;
-    uint32_t a_idx, b_idx;
+static int js_TA_less(JSStableSort *s, JSValueConst a, JSValueConst b)
+{
+    struct TA_sort_context *psc = (struct TA_sort_context *)s;
+    JSContext *ctx = s->ctx;
     JSValue argv[2];
-    JSValue res;
-    int cmp;
+    int less;
 
-    cmp = 0;
-    if (!psc->exception) {
-        a_idx = *(uint32_t *)a;
-        b_idx = *(uint32_t *)b;
-        argv[0] = psc->getfun(ctx, psc->values +
-                              a_idx * (size_t)psc->elt_size);
-        argv[1] = psc->getfun(ctx, psc->values +
-                              b_idx * (size_t)(psc->elt_size));
-        res = JS_Call(ctx, psc->cmp, JS_UNDEFINED, 2, vc(argv));
-        if (JS_IsException(res)) {
-            psc->exception = 1;
-            goto done;
-        }
-        if (JS_VALUE_GET_TAG(res) == JS_TAG_INT) {
-            int val = JS_VALUE_GET_INT(res);
-            cmp = (val > 0) - (val < 0);
-        } else {
-            double val;
-            if (JS_ToFloat64Free(ctx, &val, res) < 0) {
-                psc->exception = 1;
-                goto done;
-            } else {
-                cmp = (val > 0) - (val < 0);
-            }
-        }
-        if (cmp == 0) {
-            /* make sort stable: compare array offsets */
-            cmp = (a_idx > b_idx) - (a_idx < b_idx);
-        }
-    done:
-        JS_FreeValue(ctx, argv[0]);
-        JS_FreeValue(ctx, argv[1]);
-    }
-    return cmp;
+    argv[0] = psc->getfun(ctx, psc->values + JS_VALUE_GET_INT(a) * (size_t)psc->elt_size);
+    argv[1] = psc->getfun(ctx, psc->values + JS_VALUE_GET_INT(b) * (size_t)psc->elt_size);
+    less = js_sort_answer(ctx, JS_Call(ctx, s->method, JS_UNDEFINED, 2, vc(argv)));
+    JS_FreeValue(ctx, argv[0]);
+    JS_FreeValue(ctx, argv[1]);
+    return less;
 }
 
 static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
@@ -68428,11 +68540,9 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
     if (typed_array_is_oob(p))
         return JS_ThrowTypeErrorArrayBufferOOB(ctx);
 
-    tsc.ctx = ctx;
-    tsc.exception = 0;
-    tsc.cmp = argv[0];
+    tsc.sort = (JSStableSort){ .less = js_TA_less, .ctx = ctx, .method = argv[0] };
 
-    if (!JS_IsUndefined(tsc.cmp) && js_check_callback(ctx, tsc.cmp, "TypedArray.prototype", "requires the comparator argument to be a function or undefined"))
+    if (!JS_IsUndefined(tsc.sort.method) && js_check_callback(ctx, tsc.sort.method, "TypedArray.prototype", "requires the comparator argument to be a function or undefined"))
         return JS_EXCEPTION;
 
     len = p->u.array.count;
@@ -68487,26 +68597,23 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
             abort();
         }
         elt_size = 1 << typed_array_size_log2(p->class_id);
-        if (!JS_IsUndefined(tsc.cmp)) {
-            uint32_t *array_idx;
+        if (!JS_IsUndefined(tsc.sort.method)) {
+            JSValue *array_idx;
             void *array_tmp;
             size_t i;
 
-            /* XXX: a stable sort would use less memory */
-            array_idx = js_calloc(ctx, len, sizeof(array_idx[0]));
+            array_idx = js_malloc(ctx, len * sizeof(array_idx[0]));
             if (!array_idx)
                 return JS_EXCEPTION;
             for(i = 0; i < len; i++)
-                array_idx[i] = i;
+                array_idx[i] = js_int32(i);
             tsc.elt_size = elt_size;
             array_tmp = js_malloc(ctx, len * elt_size);
             if (!array_tmp)
                 goto fail;
             memcpy(array_tmp, p->u.array.u.ptr, len * elt_size);
             tsc.values = array_tmp;
-            rqsort(array_idx, len, sizeof(array_idx[0]),
-                   js_TA_cmp_generic, &tsc);
-            if (tsc.exception) {
+            if (js_stable_sort(&tsc.sort, array_idx, len)) {
             fail:
                 js_free(ctx, array_tmp);
                 js_free(ctx, array_idx);
@@ -68519,19 +68626,19 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
             switch(elt_size) {
             case 1:
                 for(i = 0; i < len; i++)
-                    p->u.array.u.uint8_ptr[i] = ((uint8_t *)array_tmp)[array_idx[i]];
+                    p->u.array.u.uint8_ptr[i] = ((uint8_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
                 break;
             case 2:
                 for(i = 0; i < len; i++)
-                    p->u.array.u.uint16_ptr[i] = ((uint16_t *)array_tmp)[array_idx[i]];
+                    p->u.array.u.uint16_ptr[i] = ((uint16_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
                 break;
             case 4:
                 for(i = 0; i < len; i++)
-                    p->u.array.u.uint32_ptr[i] = ((uint32_t *)array_tmp)[array_idx[i]];
+                    p->u.array.u.uint32_ptr[i] = ((uint32_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
                 break;
             case 8:
                 for(i = 0; i < len; i++)
-                    p->u.array.u.uint64_ptr[i] = ((uint64_t *)array_tmp)[array_idx[i]];
+                    p->u.array.u.uint64_ptr[i] = ((uint64_t *)array_tmp)[JS_VALUE_GET_INT(array_idx[i])];
                 break;
             default:
                 abort();
@@ -68540,9 +68647,7 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
             js_free(ctx, array_tmp);
             js_free(ctx, array_idx);
         } else {
-            rqsort(p->u.array.u.ptr, len, elt_size, cmpfun, &tsc);
-            if (tsc.exception)
-                return JS_EXCEPTION;
+            rqsort(p->u.array.u.ptr, len, elt_size, cmpfun, NULL);
         }
     }
     return js_dup(this_val);
