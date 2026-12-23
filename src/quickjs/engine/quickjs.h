@@ -558,8 +558,9 @@ JS_EXTERN JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options);
 JS_EXTERN void JS_FreeRuntime(JSRuntime *rt);
 JS_EXTERN void *JS_GetRuntimeOpaque(JSRuntime *rt);
 JS_EXTERN void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque);
-/// Without one `Date.prototype.toString` names no time zone.
-JS_EXTERN void JS_SetTimeZoneNameFunc(JSRuntime *rt, JSTimeZoneNameFunc *func);
+/// For a host that implements the locale arguments of ECMA-402. `Date.prototype.toString` names the time zone with
+/// `time_zone_name`, and `Array.prototype.toLocaleString` passes `locales` and `options` on to the elements.
+JS_EXTERN void JS_SetLocaleSupport(JSRuntime *rt, JSTimeZoneNameFunc *time_zone_name);
 JS_EXTERN int JS_AddRuntimeFinalizer(JSRuntime *rt,
                                      JSRuntimeFinalizer *finalizer, void *arg);
 typedef void JS_MarkFunc(JSRuntime *rt, JSGCObjectHeader *gp);

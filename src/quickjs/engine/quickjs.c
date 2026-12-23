@@ -2493,7 +2493,7 @@ void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque)
     rt->user_opaque = opaque;
 }
 
-void JS_SetTimeZoneNameFunc(JSRuntime *rt, JSTimeZoneNameFunc *func)
+void JS_SetLocaleSupport(JSRuntime *rt, JSTimeZoneNameFunc *func)
 {
     rt->time_zone_name = func;
 }
@@ -45404,7 +45404,8 @@ static JSValue js_element_toLocaleString(JSContext *ctx, JSValue element,
 
     args[0] = argc > 0 ? argv[0] : JS_UNDEFINED;
     args[1] = argc > 1 ? argv[1] : JS_UNDEFINED;
-    return JS_InvokeFree(ctx, element, JS_ATOM_toLocaleString, 2, args);
+    return JS_InvokeFree(ctx, element, JS_ATOM_toLocaleString,
+                         ctx->rt->time_zone_name ? 2 : 0, args);
 }
 
 static JSValue js_array_toString(JSContext *ctx, JSValueConst this_val,

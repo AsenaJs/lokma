@@ -796,7 +796,7 @@ static bool intl_format_add_to_bigint(JSContext *ctx)
 /// For a realm that has not read these properties yet. False if it was called before.
 bool intl_format_install(JSContext *ctx)
 {
-    JS_SetTimeZoneNameFunc(JS_GetRuntime(ctx), intl_format_zone_name);
+    JS_SetLocaleSupport(JS_GetRuntime(ctx), intl_format_zone_name);
     return intl_format_replace(ctx, JS_CLASS_NUMBER, intl_format_number_functions, countof(intl_format_number_functions))
         && intl_format_add_to_bigint(ctx)
         && intl_format_replace(ctx, JS_CLASS_DATE, intl_format_date_functions, countof(intl_format_date_functions))
