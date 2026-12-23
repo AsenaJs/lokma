@@ -2154,6 +2154,7 @@ void *js_realloc_rt(JSRuntime *rt, void *ptr, size_t size)
 {
     size_t old_size;
     JSMallocState *s;
+    void *old_ptr = ptr;
 
     if (!ptr) {
         if (size == 0)
@@ -2175,6 +2176,8 @@ void *js_realloc_rt(JSRuntime *rt, void *ptr, size_t size)
         return NULL;
 
     s->malloc_size += js_arena_usable_size(rt, ptr) - old_size;
+    if (unlikely(rt->free_hook) && ptr != old_ptr)
+        rt->free_hook(rt, old_ptr);
     return ptr;
 }
 
@@ -34730,6 +34733,7 @@ static __exception int js_gather_async_dependencies(JSContext *ctx, JSModuleDef 
 static __exception int js_get_evaluation_list(JSContext *ctx, JSModuleDef *m,
                                               ExecModuleList *list)
 {
+    bool has_gathered = false;
     int i, ret;
 
     memset(list, 0, sizeof(*list));
@@ -34738,10 +34742,11 @@ static __exception int js_get_evaluation_list(JSContext *ctx, JSModuleDef *m,
         ret = 0;
         if (rme->phase == JS_IMPORT_PHASE_DEFER && !rme->is_eager) {
             ExecModuleList seen = { 0 };
+            has_gathered = true;
             ret = js_gather_async_dependencies(ctx, rme->module, list, &seen);
             js_free(ctx, seen.tab);
         } else if (rme->phase != JS_IMPORT_PHASE_SOURCE &&
-                   !find_in_exec_module_list(list, rme->module)) {
+                   !(has_gathered && find_in_exec_module_list(list, rme->module))) {
             ret = js_exec_module_list_add(ctx, list, rme->module);
         }
         if (ret) {
@@ -35718,7 +35723,7 @@ static __exception int js_parse_import(JSParseState *s)
             import_name = JS_ATOM_default;
             if (next_token(s))
                 goto fail;
-            if (is_source && token_is_ident(s->token.val) &&
+            if (is_source && s->token.val == TOK_IDENT &&
                 !(token_is_pseudo_keyword(s, JS_ATOM_from) &&
                   peek_token(s, false) != TOK_IDENT)) {
                 phase = JS_IMPORT_PHASE_SOURCE;

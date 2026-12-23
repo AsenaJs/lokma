@@ -174,7 +174,12 @@ static void a_call_takes_many_arguments(void)
     CHECK(holds("[...(function* (...all) { yield all.at(-1) })(...many)][0] === 199999"));
     js("Math.max(...Array(700000))");
     CHECK(threw("RangeError"));
-    CHECK(holds("(() => { try { return (() => 7).bind(null, ...many)(...many) } catch (e) { return e instanceof RangeError ? 7 : e } })() === 7"));
+    js("(() => 7).bind(null, ...many)(...many)");
+    CHECK(threw("RangeError"));
+    JS_SetMaxStackSize(rt, 6 * 1024 * 1024);
+    CHECK(holds("((...all) => [all.length, all[0], all[99999], all[100000], all[199999]].join())"
+                ".bind(null, ...many.slice(0, 100000))(...many.slice(100000)) === '200000,0,99999,100000,199999'"));
+    JS_SetMaxStackSize(rt, JS_DEFAULT_STACK_SIZE);
     js("delete globalThis.many");
 }
 

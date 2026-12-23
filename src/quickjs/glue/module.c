@@ -3182,9 +3182,11 @@ static void module_throw_no_source(JSContext *ctx, JSValueConst specifier, JSAto
     JS_ThrowSyntaxError(ctx, "Source phase import object is not defined for module '%s'", text);
     JS_FreeCString(ctx, text);
     JSValue error = JS_GetException(ctx);
-    if (JS_IsObject(error))
-        JS_DefinePropertyValueStr(ctx, error, "code", JS_NewString(ctx, "ERR_SOURCE_PHASE_NOT_DEFINED"), JS_PROP_C_W_E);
-    JS_Throw(ctx, error);
+    JSValue code = JS_NewString(ctx, "ERR_SOURCE_PHASE_NOT_DEFINED");
+    if (JS_IsException(code) || JS_DefinePropertyValueStr(ctx, error, "code", code, JS_PROP_C_W_E) < 0)
+        JS_FreeValue(ctx, error);
+    else
+        JS_Throw(ctx, error);
 }
 
 static ModuleEntry *module_entry_dependency(JSContext *ctx, ModuleState *state, ModuleEntry *entry, int index)

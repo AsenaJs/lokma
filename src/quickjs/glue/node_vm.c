@@ -1211,8 +1211,11 @@ static JSValue node_vm_throw_no_source(JSContext *ctx, JSValue identifier)
     JS_ThrowSyntaxError(ctx, "Source phase import object is not defined for module '%s'", text);
     JS_FreeCString(ctx, text);
     JSValue error = JS_GetException(ctx);
-    if (JS_IsObject(error))
-        JS_DefinePropertyValueStr(ctx, error, "code", JS_NewString(ctx, "ERR_SOURCE_PHASE_NOT_DEFINED"), JS_PROP_C_W_E);
+    JSValue code = JS_NewString(ctx, "ERR_SOURCE_PHASE_NOT_DEFINED");
+    if (JS_IsException(code) || JS_DefinePropertyValueStr(ctx, error, "code", code, JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, error);
+        return JS_EXCEPTION;
+    }
     return JS_Throw(ctx, error);
 }
 

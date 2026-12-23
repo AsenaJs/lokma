@@ -566,7 +566,7 @@ JS_EXTERN void JS_RunGC(JSRuntime *rt);
 /// Called before and after each collection that the engine starts by itself while it allocates. It must not run or make anything of JavaScript.
 typedef void JSCollectionHook(JSRuntime *rt, bool is_done);
 JS_EXTERN void JS_SetCollectionHook(JSRuntime *rt, JSCollectionHook *hook);
-/// Called before a cell, a text or any other memory of the runtime is freed, with its address.
+/// Called with the address of a cell, a text or any other memory of the runtime that is about to be freed, or that has just moved elsewhere. It must not read what is there.
 typedef void JSFreeHook(JSRuntime *rt, void *ptr);
 JS_EXTERN void JS_SetFreeHook(JSRuntime *rt, JSFreeHook *hook);
 JS_EXTERN bool JS_IsLiveObject(JSRuntime *rt, JSValueConst obj);

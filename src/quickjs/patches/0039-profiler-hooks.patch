@@ -45,6 +45,23 @@
  
      s = &rt->malloc_state;
      size_t free_size = js_arena_usable_size(rt, ptr) + MALLOC_OVERHEAD;
+@@ -2135,6 +2153,7 @@
+ {
+     size_t old_size;
+     JSMallocState *s;
++    void *old_ptr = ptr;
+ 
+     if (!ptr) {
+         if (size == 0)
+@@ -2156,6 +2175,8 @@
+         return NULL;
+ 
+     s->malloc_size += js_arena_usable_size(rt, ptr) - old_size;
++    if (unlikely(rt->free_hook) && ptr != old_ptr)
++        rt->free_hook(rt, old_ptr);
+     return ptr;
+ }
+ 
 --- a/quickjs.h
 +++ b/quickjs.h
 @@ -563,6 +563,12 @@
@@ -54,7 +71,7 @@
 +/// Called before and after each collection that the engine starts by itself while it allocates. It must not run or make anything of JavaScript.
 +typedef void JSCollectionHook(JSRuntime *rt, bool is_done);
 +JS_EXTERN void JS_SetCollectionHook(JSRuntime *rt, JSCollectionHook *hook);
-+/// Called before a cell, a text or any other memory of the runtime is freed, with its address.
++/// Called with the address of a cell, a text or any other memory of the runtime that is about to be freed, or that has just moved elsewhere. It must not read what is there.
 +typedef void JSFreeHook(JSRuntime *rt, void *ptr);
 +JS_EXTERN void JS_SetFreeHook(JSRuntime *rt, JSFreeHook *hook);
  JS_EXTERN bool JS_IsLiveObject(JSRuntime *rt, JSValueConst obj);
