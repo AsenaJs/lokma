@@ -1,0 +1,341 @@
+#include "harness.h"
+
+#include <time.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#endif
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+static const char programs[] = {
+#embed "jit/random.js"
+    , 0
+};
+
+static const char corners[] = {
+#embed "jit/corners.js"
+    , 0
+};
+
+/// A build that is not optimized gets fewer, so that `run.sh --quick` stays quick.
+#ifdef __OPTIMIZE__
+enum { PROGRAMS = 150 };
+#else
+enum { PROGRAMS = 25 };
+#endif
+enum { NEVER = 0 };
+
+/// Translates what is made from now on after so many calls.
+static void translate_after(uint32_t calls)
+{
+    t2_enabled = calls != NEVER;
+    t2_calls_before = calls == NEVER ? 1 : calls;
+}
+
+static void show_error(JSContext *realm)
+{
+    JSValue error = JS_GetException(realm);
+    const char *text = JS_ToCString(realm, error);
+    printf("     threw %s\n", text ? text : "?");
+    JS_FreeCString(realm, text);
+    JS_FreeValue(realm, error);
+}
+
+/// What a script prints, in a realm of its own, or NULL. `first` and `count` are its arguments.
+static char *seen_by(uint32_t calls, const char *script, const char *name, int kind, uint32_t first, int count)
+{
+    char before[256];
+    static const char after[] = "lines.join('\\n')";
+    char *seen = NULL;
+    translate_after(calls);
+    JSContext *realm = JS_NewContext(rt);
+    snprintf(before, sizeof(before),
+             "globalThis.lines = []; globalThis.process = { argv: ['', '', '%u', '%d'], env: {} };"
+             "globalThis.console = { log: (...words) => { lines.push(words.join(' ')); } };",
+             first, count);
+    JS_FreeValue(realm, JS_Eval(realm, before, strlen(before), "before.js", JS_EVAL_TYPE_GLOBAL));
+    JSValue ran = JS_Eval(realm, script, strlen(script), name, kind);
+    jobs();
+    if (JS_IsException(ran)) {
+        show_error(realm);
+    } else {
+        JSValue lines = JS_Eval(realm, after, strlen(after), "after.js", JS_EVAL_TYPE_GLOBAL);
+        const char *text = JS_ToCString(realm, lines);
+        seen = text ? strdup(text) : NULL;
+        JS_FreeCString(realm, text);
+        JS_FreeValue(realm, lines);
+    }
+    JS_FreeValue(realm, ran);
+    JS_FreeContext(realm);
+    JS_RunGC(rt);
+    return seen;
+}
+
+/// The first line that differs. `random.js <number> 1` with SHOW=1 prints the program of that line.
+static void say_difference(const char *a, const char *b)
+{
+    while (*a && *b) {
+        size_t m = strcspn(a, "\n"), n = strcspn(b, "\n");
+        if (m != n || memcmp(a, b, m)) {
+            printf("     interpreter: %.*s, translated: %.*s\n", (int)m, a, (int)n, b);
+            return;
+        }
+        a += m + (a[m] != 0);
+        b += n + (b[n] != 0);
+    }
+}
+
+static void same_programs(uint32_t first)
+{
+    static const uint32_t settings[] = { 1, 2, 7 };
+    char *expected = seen_by(NEVER, programs, "random.js", JS_EVAL_TYPE_GLOBAL, first, PROGRAMS);
+    CHECK(expected != NULL);
+    for (size_t i = 0; expected && i < countof(settings); i++) {
+        char *seen = seen_by(settings[i], programs, "random.js", JS_EVAL_TYPE_GLOBAL, first, PROGRAMS);
+        bool is_same = seen && !strcmp(seen, expected);
+        CHECK(is_same);
+        if (seen && !is_same)
+            say_difference(expected, seen);
+        free(seen);
+    }
+    free(expected);
+    translate_after(1);
+}
+
+static void nothing_is_wrong_in_the_corners(void)
+{
+    static const uint32_t settings[] = { NEVER, 1, 2, 7 };
+    for (size_t i = 0; i < countof(settings); i++) {
+        char *seen = seen_by(settings[i], corners, "corners.js", JS_EVAL_TYPE_MODULE, 0, 0);
+        bool is_right = seen && !strcmp(seen, "nothing wrong in the corners");
+        CHECK(is_right);
+        if (seen && !is_right)
+            printf("     translated after %u calls:\n%s\n", settings[i], seen);
+        free(seen);
+    }
+    translate_after(1);
+}
+
+static void the_programs_of_every_run(void)
+{
+    same_programs(0);
+}
+
+static void programs_that_no_run_had_before(void)
+{
+    uint32_t first = (uint32_t)time(NULL) % 1000000000;
+    int before = failures;
+    same_programs(first);
+    if (failures != before)
+        printf("     programs from %u on\n", first);
+}
+
+#ifdef __linux__
+static bool maps_have(const char *rights)
+{
+    FILE *maps = fopen("/proc/self/maps", "r");
+    char line[512];
+    bool found = false;
+    while (maps && fgets(line, sizeof(line), maps))
+        found |= strstr(line, rights) != NULL;
+    if (maps)
+        fclose(maps);
+    return found;
+}
+#endif
+
+static const char *const hot = "globalThis.add = (a, b) => a + b; let sum = 0; for (let i = 0; i < 2000; i++) sum = add(sum, i); sum === 1999000";
+
+static void functions_and_loops_are_translated(void)
+{
+    JS_SetMaxStackSize(rt, 6 << 20);
+    CHECK(holds(hot));
+    JSFunctionBytecode *add = JS_VALUE_GET_OBJ(lk_decode(js("add")))->u.func.function_bytecode;
+    CHECK(add->t2 != NULL && t2_is_on());
+#ifdef __linux__
+    CHECK(!maps_have("rwx"));
+#endif
+}
+
+static void code_goes_with_the_last_function(void)
+{
+    for (int i = 0; i < 40; i++) {
+        T2Region ours = t2_region;
+        t2_region = (T2Region){ 0 };
+        JSRuntime *other = JS_NewRuntime();
+        JSContext *realm = JS_NewContext(other);
+        JSValue is_right = JS_Eval(realm, "let f = n => n + 1; f(1) + f(2) === 5", strlen("let f = n => n + 1; f(1) + f(2) === 5"), "other.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_VALUE_GET_TAG(is_right) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(is_right));
+        CHECK(t2_region.memory.code != NULL);
+        JS_FreeContext(realm);
+        JS_FreeRuntime(other);
+        CHECK(t2_region.memory.code == NULL);
+        t2_region = ours;
+    }
+}
+
+/// Threads one after the other fill the addresses that calls reach. The code of later ones is somewhere else and does the same.
+static void code_out_of_reach_calls_the_same_functions(void)
+{
+    enum { BITS_FAR_AWAY = 42 };
+    T2Region ours = t2_region;
+    if (T2_REACH >> 30)
+        CHECK(!ours.has_ways);
+    t2_region = (T2Region){ 0 };
+    CHECK(t2_reserve_near(&t2_region, (uintptr_t)1 << BITS_FAR_AWAY));
+    CHECK(t2_region.has_ways && !t2_reaches_all(&t2_region.memory));
+    JSRuntime *other = JS_NewRuntime(), *before = rt;
+    JS_SetMaxStackSize(other, 6 << 20);
+    rt = other;
+    translate_after(1);
+    JSContext *realm = JS_NewContext(other);
+    static const char keeps[] = "globalThis.kept = n => n + 1; kept(1) + kept(2)";
+    JSValue sum = JS_Eval(realm, keeps, strlen(keeps), "kept.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(JS_VALUE_GET_TAG(sum) == JS_TAG_INT && JS_VALUE_GET_INT(sum) == 5);
+    char *seen = seen_by(1, corners, "corners.js", JS_EVAL_TYPE_MODULE, 0, 0);
+    CHECK(seen && !strcmp(seen, "nothing wrong in the corners"));
+    CHECK(t2_region.has_ways && t2_region.live > 0);
+    free(seen);
+    rt = before;
+    JS_FreeContext(realm);
+    JS_FreeRuntime(other);
+    CHECK(t2_region.memory.code == NULL);
+    t2_region = ours;
+}
+
+/// A system or a processor more is a file more, and a line in t2_target.h.
+static void only_the_files_of_a_system_know_it(void)
+{
+    static const char *const files[] = { "t2.h", "t2_build.h", "t2_end.h", "t2_far.h", "t2_layout.h", "t2_native.h", "t2_ops.h", "t2_run.h" };
+    static const char *const names[] = { "__linux__", "__APPLE__", "_WIN32", "__x86_64__", "_M_X64", "__aarch64__", "_M_ARM64", "sys/mman.h", "windows.h" };
+    for (size_t i = 0; i < countof(files); i++) {
+        char path[1024], line[4096];
+        snprintf(path, sizeof(path), "%.*s/../jit/%s", (int)(strrchr(__FILE__, '/') - __FILE__), __FILE__, files[i]);
+        FILE *file = fopen(path, "r");
+        CHECK(file != NULL);
+        while (file && fgets(line, sizeof(line), file))
+            for (size_t n = 0; n < countof(names); n++)
+                if (strstr(line, names[n])) {
+                    CHECK(false);
+                    printf("     %s has %s\n", files[i], names[n]);
+                }
+        if (file)
+            fclose(file);
+    }
+}
+
+#ifdef __linux__
+/// Where a system refuses to make memory executable, the interpreter does all of it.
+static void without_new_code(void)
+{
+    enum { SET_MDWE = 65, REFUSE_EXEC_GAIN = 1, CANNOT = 2 };
+    fflush(stdout);
+    pid_t child = fork();
+    if (child == 0) {
+        t2_region = (T2Region){ 0 };
+        if (prctl(SET_MDWE, REFUSE_EXEC_GAIN, 0, 0, 0))
+            _exit(CANNOT);
+        bool is_off = !t2_is_on() && holds("(function later(n) { return n ? later(n - 1) + 1 : 0 })(50) === 50") && !t2_region.memory.code;
+        _exit(is_off ? 0 : 1);
+    }
+    int status = 0;
+    CHECK(waitpid(child, &status, 0) == child);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) != 1);
+}
+#endif
+
+static int stop(JSContext *realm, void *opaque)
+{
+    return 1;
+}
+
+/// The engine asks whether to stop at every place it can. Wherever the answer is yes, the frames that were there before are the ones that are left.
+static void a_stop_leaves_no_frame(void)
+{
+    js("globalThis.fails = (a, b) => { const held = { a, b }; if (a) throw held; return held }; globalThis.tries = () => { fails({}, []); }; undefined");
+    for (int i = 0; i < 4; i++)
+        js("try { tries() } catch {}");
+    JSValue tries = JS_GetPropertyStr(ctx, ctx->global_obj, "tries");
+    JSStackFrame *before = rt->current_stack_frame;
+    JS_SetInterruptHandler(rt, stop, NULL);
+    for (int polls = 1; polls < 12; polls++) {
+        ctx->interrupt_counter = polls;
+        JSValue ret = JS_Call(ctx, tries, JS_UNDEFINED, 0, NULL);
+        CHECK(JS_IsException(ret) && rt->current_stack_frame == before);
+        rt->current_stack_frame = before;
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    }
+    JS_SetInterruptHandler(rt, NULL, NULL);
+    JS_FreeValue(ctx, tries);
+    js("delete globalThis.fails; delete globalThis.tries");
+}
+
+/// The interpreter asks at each jump, and a loop can end with a conditional one. Each loop is translated before anybody wants to stop it.
+static void every_loop_can_be_stopped(void)
+{
+    static const char *const loops[] = {
+        "n => { while (n > 0) n--; }",
+        "n => { for (; n; ) n--; }",
+        "n => { do { n--; } while (n); }",
+        "n => { do { n--; } while (n > 0); }",
+        "n => { do { n--; } while (!(n <= 0)); }",
+        "n => { let zero = 0; do { n--; } while (n !== zero); }",
+        "n => { do { n--; } while (n === 0 ? null : n); }",
+        "n => { do { n--; if (n & 1) continue; } while (typeof (n || undefined) !== 'undefined'); }",
+    };
+    for (size_t i = 0; i < countof(loops); i++) {
+        JSValue loop = JS_Eval(ctx, loops[i], strlen(loops[i]), "loop.js", JS_EVAL_TYPE_GLOBAL);
+        JSValue few = js_int32(3), many = js_int32(200000);
+        CHECK(JS_IsUndefined(JS_Call(ctx, loop, JS_UNDEFINED, 1, vc(&few))));
+        CHECK(JS_IsUndefined(JS_Call(ctx, loop, JS_UNDEFINED, 1, vc(&few))));
+        CHECK(JS_VALUE_GET_OBJ(loop)->u.func.function_bytecode->t2 != NULL);
+        JS_SetInterruptHandler(rt, stop, NULL);
+        bool is_stopped = JS_IsException(JS_Call(ctx, loop, JS_UNDEFINED, 1, vc(&many)));
+        JS_SetInterruptHandler(rt, NULL, NULL);
+        CHECK(is_stopped);
+        if (!is_stopped)
+            printf("     %s\n", loops[i]);
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        JS_FreeValue(ctx, loop);
+    }
+}
+
+/// One call is not enough for a translation here, so only the turns of the loop can cause it.
+static void a_loop_is_translated_while_it_runs(void)
+{
+    static const char *const loops[] = {
+        "() => { let n = 0; while (n < 2000) n++; return n; }",
+        "() => { let n = 0; do { n++; } while (n < 2000); return n; }",
+        "() => { let n = 0; do { n++; } while (!(n === 2000)); return n; }",
+        "() => { let n = 0; do { n++; } while (!(n >= 2000 && n)); return n; }",
+    };
+    translate_after(1000);
+    for (size_t i = 0; i < countof(loops); i++) {
+        JSValue loop = JS_Eval(ctx, loops[i], strlen(loops[i]), "loop.js", JS_EVAL_TYPE_GLOBAL);
+        JSFunctionBytecode *b = JS_VALUE_GET_OBJ(loop)->u.func.function_bytecode;
+        JSValue ret = JS_Call(ctx, loop, JS_UNDEFINED, 0, NULL);
+        CHECK(JS_VALUE_GET_TAG(ret) == JS_TAG_INT && JS_VALUE_GET_INT(ret) == 2000);
+        CHECK(b->t2 != NULL && b->t2_calls == 1 && b->t2_loops == T2_LOOPS_BEFORE);
+        JS_FreeValue(ctx, loop);
+    }
+    translate_after(1);
+}
+
+RUN_TESTS(
+    { "every loop can be stopped", every_loop_can_be_stopped },
+    { "a loop is translated while it runs", a_loop_is_translated_while_it_runs },
+    { "a stop leaves no frame", a_stop_leaves_no_frame },
+    { "functions and loops are translated", functions_and_loops_are_translated },
+    { "code goes with the last function", code_goes_with_the_last_function },
+    { "code out of reach calls the same functions", code_out_of_reach_calls_the_same_functions },
+    { "only the files of a system know it", only_the_files_of_a_system_know_it },
+#ifdef __linux__
+    { "without new code", without_new_code },
+#endif
+    { "nothing is wrong in the corners", nothing_is_wrong_in_the_corners },
+    { "the programs of every run", the_programs_of_every_run },
+    { "programs that no run had before", programs_that_no_run_had_before })

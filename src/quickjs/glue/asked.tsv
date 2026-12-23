@@ -38,11 +38,16 @@ named	p:Bun.redis
 named	p:Bun.sql
 named	p:process._fatalException
 named	p:process._kill
+named	p:process.argv
 named	p:process.dlopen
 named	p:process.env
+named	p:process.execArgv
 named	p:process.nextTick
 named	p:process.noDeprecation
 named	p:process.reallyExit
+named	p:process.stderr
+named	p:process.stdout
+named	p:process.throwDeprecation
 named	w:Symbol_asyncDispose
 named	w:Symbol_asyncIterator
 named	w:Symbol_dispose
@@ -179,6 +184,7 @@ mentions	node:vm
 mentions	node:wasi
 mentions	node:zlib
 given	glue/bindgen.c:bindgen_property_value
+given	glue/builtins.c:builtins_global
 given	glue/module.c:Bun__loadBuiltinEntryPoint
 given	glue/module_mock.c:module_mock_builtin_id
 given	glue/module_mock.c:module_mock_original_builtin_id
