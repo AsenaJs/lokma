@@ -119,6 +119,12 @@
     X(literal) \
     X(new_object) \
     X(for_of_next) \
+    X(jdone) \
+    X(jndone) \
     X(increment) \
     X(in) \
-    X(instanceof)
+    X(jin) \
+    X(jnin) \
+    X(instanceof) \
+    X(jinstanceof) \
+    X(jninstanceof)

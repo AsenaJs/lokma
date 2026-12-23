@@ -1956,7 +1956,7 @@ HELPER(loc_init)
 }
 
 /// `key in object`. Returns -1 after an exception.
-static no_inline int t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key, const JSValue *object, JSValue *to, uint32_t x, const uint8_t *pc)
+static no_inline int t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key, const JSValue *object, uint32_t x, const uint8_t *pc)
 {
     JSValue left = *key, right = *object;
     JSAtom atom = t2_name_of_key(ctx, left);
@@ -1967,8 +1967,7 @@ static no_inline int t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key,
             JS_FreeValue(ctx, left);
         if (x & T2_X_OWNS_B)
             JS_FreeValue(ctx, right);
-        *to = js_bool(way.holder != &t2_nothing);
-        return 0;
+        return way.holder != &t2_nothing;
     }
     JSValue pair[2];
     sf->cur_pc = (uint8_t *)pc;
@@ -1979,8 +1978,7 @@ static no_inline int t2_in(JSContext *ctx, JSStackFrame *sf, const JSValue *key,
         JS_FreeValue(ctx, pair[1]);
         return -1;
     }
-    *to = pair[0];
-    return 0;
+    return T2_INT(pair[0]);
 }
 
 HELPER(atom_value)
@@ -2042,7 +2040,7 @@ static JSValue *t2_prototype_of(JSContext *ctx, JSObject *type, T2IC *ic)
 }
 
 /// `value instanceof type`.
-static no_inline int t2_instanceof(JSContext *ctx, JSStackFrame *sf, const JSValue *value, const JSValue *type_val, JSValue *to, uint32_t x, T2IC *ic)
+static no_inline int t2_instanceof(JSContext *ctx, JSStackFrame *sf, const JSValue *value, const JSValue *type_val, uint32_t x, T2IC *ic)
 {
     JSValue left = *value, right = *type_val;
     if (T2_TAG(right) == JS_TAG_OBJECT) {
@@ -2070,8 +2068,7 @@ static no_inline int t2_instanceof(JSContext *ctx, JSStackFrame *sf, const JSVal
                 JS_FreeValue(ctx, left);
             if (x & T2_X_OWNS_B)
                 JS_FreeValue(ctx, right);
-            *to = js_bool(result);
-            return 0;
+            return result;
         }
     }
 general:;
@@ -2084,8 +2081,7 @@ general:;
         JS_FreeValue(ctx, pair[1]);
         return -1;
     }
-    *to = pair[0];
-    return 0;
+    return T2_INT(pair[0]);
 }
 
 enum {

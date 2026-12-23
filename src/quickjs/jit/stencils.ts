@@ -86,6 +86,7 @@ const FAMILIES: Record<string, (name: string) => string[]> = {
   ARITHMETIC: name => [`${name}_ss`, `${name}_si`],
   INTEGERS: name => [`${name}_ss`, `${name}_si`],
   COMPARE: name => [`j${name}_ss`, `jn${name}_ss`, `j${name}_si`, `jn${name}_si`, `${name}_ss`],
+  QUESTION: name => [name, `j${name}`, `jn${name}`],
   TEST: name => [`j${name}`, `jn${name}`, `is_${name}`, `isnt_${name}`],
 };
 
@@ -93,7 +94,7 @@ function operations(): string[] {
   const names: string[] = [];
   for (const line of readFileSync(at("t2_ops.h"), "utf8").split("\n")) {
     const single = /^T2_OP\((\w+)\)/.exec(line);
-    const family = /^T2_(ARITHMETIC|INTEGERS|COMPARE|TEST)\((\w+), /.exec(line);
+    const family = /^T2_(ARITHMETIC|INTEGERS|COMPARE|QUESTION|TEST)\((\w+), /.exec(line);
     if (single) names.push(single[1]);
     else if (family) names.push(...FAMILIES[family[1]](family[2]));
   }

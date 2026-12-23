@@ -1,3 +1,7 @@
+static char operations[1024];
+struct T2Builder;
+static void note_operations(const struct T2Builder *t);
+#define T2_MAKES(builder) note_operations(builder)
 #include "harness.h"
 
 #include <time.h>
@@ -28,6 +32,11 @@ static const char properties[] = {
 
 static const char names[] = {
 #embed "jit/names.js"
+    , 0
+};
+
+static const char conditions[] = {
+#embed "jit/conditions.js"
     , 0
 };
 
@@ -150,6 +159,11 @@ static void nothing_is_wrong_in_the_corners(void)
 static void nothing_is_wrong_with_the_properties(void)
 {
     says_with_each_setting(properties, "properties.js", "nothing wrong with the properties");
+}
+
+static void no_condition_goes_wrong(void)
+{
+    says_with_each_setting(conditions, "conditions.js", "every condition is right");
 }
 
 /// The table says where a property lies. Here it is made to say something else, and only who asks it sees that. The bit for "absent"
@@ -454,9 +468,64 @@ static void a_loop_is_translated_while_it_runs(void)
     translate_after(1);
 }
 
+/// Keeps the operations of the last function that was translated, without the questions that only a debug build asks.
+static void note_operations(const T2Builder *t)
+{
+    static const char *const names[] = {
+#define X_(name) [T2O_##name] = #name,
+        T2_LIST(X_)
+#undef X_
+    };
+    char *at = operations;
+    *at = 0;
+    for (uint32_t i = 0; i + T2_WORDS < t->word_count; i += T2_WORDS) {
+        const uint64_t *word = t->words + i;
+        if (word[0] == T2O_helper && word[1] >> 32 > T2H_push_spread)
+            continue;
+        at += snprintf(at, operations + sizeof(operations) - at, "%s%s", at == operations ? "" : " ", names[word[0]]);
+        if (at >= operations + sizeof(operations))
+            break;
+    }
+}
+
+/// Which operations a function becomes. A thought of the translator that is no longer taken changes nothing that a script could see.
+static const struct { const char *source, *operations; } becomes[] = {
+    /// Conditions of several parts and questions about two values are jumps, and nothing is kept to be asked again.
+    { "(a, b) => { if (a || b) return 1; return 2; }", "jtrue jntrue return_imm return_imm" },
+    { "(a, b) => { if (!a || typeof a !== 'object') return 1; return 2; }", "jntrue jtype return_imm return_imm" },
+    { "(k, o) => { if (k in o) return 1; return 2; }", "jnin return_imm return_imm" },
+    { "(v, C) => { if (!(v instanceof C)) return 1; return 2; }", "jinstanceof return_imm return_imm" },
+    { "(k, o) => k in o", "in return" },
+    { "() => !0", "return_imm" },
+    { "(a, b, c) => { if ((c = a) && b) return c; return b; }", "put_dup jntrue jntrue return_dup return_dup" },
+};
+
+static void functions_become_these_operations(void)
+{
+    translate_after(NEVER);
+    for (size_t i = 0; i < countof(becomes); i++) {
+        JSValue function = JS_Eval(ctx, becomes[i].source, strlen(becomes[i].source), "becomes.js", JS_EVAL_TYPE_GLOBAL);
+        if (!strncmp(becomes[i].source, "captured", 8)) {
+            JSValue inner = JS_Call(ctx, function, JS_UNDEFINED, 0, NULL);
+            JS_FreeValue(ctx, function);
+            function = inner;
+        }
+        t2_enabled = true;
+        t2_translate(ctx, JS_VALUE_GET_OBJ(function)->u.func.function_bytecode);
+        t2_enabled = false;
+        bool is_right = !strcmp(operations, becomes[i].operations);
+        CHECK(is_right);
+        if (!is_right)
+            printf("     %s\n     becomes %s\n     and not %s\n", becomes[i].source, operations, becomes[i].operations);
+        JS_FreeValue(ctx, function);
+    }
+    translate_after(1);
+}
+
 RUN_TESTS(
     { "every loop can be stopped", every_loop_can_be_stopped },
     { "a loop is translated while it runs", a_loop_is_translated_while_it_runs },
+    { "functions become these operations", functions_become_these_operations },
     { "a stop leaves no frame", a_stop_leaves_no_frame },
     { "functions and loops are translated", functions_and_loops_are_translated },
     { "code goes with the last function", code_goes_with_the_last_function },
@@ -468,6 +537,7 @@ RUN_TESTS(
     { "nothing is wrong in the corners", nothing_is_wrong_in_the_corners },
     { "nothing is wrong with the properties", nothing_is_wrong_with_the_properties },
     { "a symbol is not its text", a_symbol_is_not_its_text },
+    { "no condition goes wrong", no_condition_goes_wrong },
     { "the machine code asks the table", the_machine_code_asks_the_table },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
     { "a class earns its room", a_class_earns_its_room },
