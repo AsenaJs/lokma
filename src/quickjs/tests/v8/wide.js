@@ -63,7 +63,7 @@ function wide(addon, printLine) {
 
   const texts = ["", "ascii", "a longer text that is ascii only", "\u00e9\u00ff", "\u015f\u0131\ud83d\ude00", "a\ud800b", 12, null];
   for (const value of texts) line(`strings ${show(value)}`, () => addon.strings(value));
-  line("external strings", () => { const [one, two] = addon.externalStrings(); return [one.length, one.slice(0, 10), two]; });
+  line("external strings", () => { const [one, two, ...is] = addon.externalStrings(); return [one.length, one.slice(0, 10), two, ...is]; });
 
   line("row", () => addon.row(Object.prototype));
   line("row without a prototype", () => addon.row(null));

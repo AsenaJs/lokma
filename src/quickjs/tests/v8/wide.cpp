@@ -131,11 +131,13 @@ struct Units : String::ExternalStringResource {
 
 void ExternalStrings(const FunctionCallbackInfo<Value>& info) {
   ARGUMENTS;
+  Local<String> one = String::NewExternalOneByte(isolate, new Bytes("one byte " + std::string(2000, 'x'))).ToLocalChecked();
+  Local<String> two = String::NewExternalTwoByte(isolate, new Units).ToLocalChecked();
   Local<Value> strings[] = {
-      String::NewExternalOneByte(isolate, new Bytes("one byte " + std::string(2000, 'x'))).ToLocalChecked(),
-      String::NewExternalTwoByte(isolate, new Units).ToLocalChecked(),
+      one, two, Boolean::New(isolate, one->IsExternalOneByte() && !one->IsExternalTwoByte()),
+      Boolean::New(isolate, !text(isolate, "own")->IsExternal()),
   };
-  info.GetReturnValue().Set(Array::New(isolate, strings, 2));
+  info.GetReturnValue().Set(Array::New(isolate, strings, 4));
 }
 
 void FreedStrings(const FunctionCallbackInfo<Value>& info) { info.GetReturnValue().Set(Bytes::freed); }
