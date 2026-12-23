@@ -365,6 +365,12 @@ static void the_original_runs_ahead_of_a_factory_that_names_it(void)
               "globalThis.user = [(await import('./a.js')).a, (await import('./b.js')).seen(), calls].join()"));
     CHECK(holds("inner === 'failed' && user === 'mock,mock,2'"));
     end();
+    begin();
+    file("/app/a.js", ESM, "import './b.js'; export const a = () => 'real'");
+    file("/app/b.js", ESM, "import { a } from './a.js'; export const seen = () => a()");
+    CHECK(run("vi.mock('./a.js'); globalThis.inner = (await import('./b.js')).seen()"));
+    CHECK(holds("String(inner).startsWith('mocked')"));
+    end();
 }
 
 static void require_keeps_the_default_of_the_original(void)

@@ -4252,12 +4252,23 @@ static bool module_load_wants_no_source(JSContext *ctx, const ModuleLoad *load)
     return true;
 }
 
+/// Whether a mock that has yet to call its factory, or to have its exports, waits for this module as its original.
+static bool module_is_awaited_original(ModuleState *state, const ModuleEntry *original)
+{
+    struct list_head *el;
+    list_for_each(el, &state->entries) {
+        const ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        if (entry->definition && module_is_ahead_of_factory(entry->definition) && entry->dependencies[0] == original)
+            return true;
+    }
+    return false;
+}
+
 static JSValue module_load_evaluate(JSContext *ctx, ModuleLoad *load)
 {
     if (!module_load_wants_no_source(ctx, load))
         return JS_EXCEPTION;
-    if (JS_IsObject(load->context) && load->root->definition && module_is_in_unfinished_cycle(load->root->definition)
-        && module_is_original_of_a_mock(ctx, load->root->key))
+    if (load->root->definition && module_is_in_unfinished_cycle(load->root->definition) && module_is_awaited_original(module_state(ctx), load->root))
         return JS_UNDEFINED;
     for (int i = 0; i < load->visited_count; i++) {
         ModuleEntry *entry = load->visited[i];
