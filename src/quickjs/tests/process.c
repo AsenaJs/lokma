@@ -774,11 +774,6 @@ bool collation_install(JSContext *ctx)
     return true;
 }
 
-bool lk_module_define_repl_scope(JSContext *ctx, JSValueConst filename, JSValueConst dirname)
-{
-    return true;
-}
-
 bool intl_format_install(JSContext *ctx)
 {
     return true;
