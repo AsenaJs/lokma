@@ -1275,7 +1275,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
       hint: "The stubs for missing functions are found with options of lld for ELF",
     });
     assert(webkit === "prebuilt", "engine=quickjs links no WebKit: it can't be combined with webkit=local");
-    for (const option of ["jit", "webAssembly", "shadowRealm", "trimmable", "hardened", "fuzzilli"] as const) {
+    for (const option of ["jit", "webAssembly", "shadowRealm", "hardened", "fuzzilli"] as const) {
       assert(!(partial[option] ?? false), `engine=quickjs can't be combined with ${option}=true`);
     }
   }
@@ -1285,7 +1285,10 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
     "jit=false requires webkit=local: there is no prebuilt WebKit without the JIT tiers",
   );
   assert(jit || engine === "quickjs" || (linux && x64), "jit=false requires os=linux and arch=x64");
-  assert(jit || !(partial.trimmable ?? false), "jit=false can't be combined with trimmable=true");
+  assert(
+    jit || engine === "quickjs" || !(partial.trimmable ?? false),
+    "jit=false can't be combined with trimmable=true",
+  );
   assert(
     !hardened ||
       webkit === "local" ||
