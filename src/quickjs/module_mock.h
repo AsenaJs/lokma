@@ -8,11 +8,22 @@
 /// Whether a value that is registered as a virtual module is a mock, not the function of a `build.module()`.
 bool lk_module_mock_is(JSContext *ctx, JSValueConst value);
 
-/// What a mock answers to an import, or to a `require()`, as `lk_plugin_load` gives it. The caller owns the value.
+/// What a mock answers to a `require()`, as `lk_plugin_load` gives it, or to an import: itself, once its factory has settled.
+/// The caller owns the value.
 JSValue lk_module_mock_answer(JSContext *ctx, JSValueConst mock, bool is_import);
 
 /// What `require()` of a builtin gets from its mock, `JS_UNINITIALIZED` if it has none. The caller owns the value.
 JSValue lk_module_mock_require(JSContext *ctx, JSValueConst name);
+
+/// Whether fetching this key would call a factory that nobody has called yet. The loader decides when.
+bool lk_module_mock_is_uncalled_factory(JSContext *ctx, JSValueConst key);
+
+/// The object that the exports of a mock are read from, `JS_UNDEFINED` if its factory has not settled. The caller owns it.
+JSValue lk_module_mock_exports(JSContext *ctx, JSValueConst mock);
+
+/// What an importer gets for a name that `exports`, the object of a mock, has not. `JS_UNINITIALIZED` for nothing. With
+/// `is_direct`, `JS_EXCEPTION` if the function that has made the mock refuses that. The caller owns the value.
+JSValue lk_module_mock_left_out(JSContext *ctx, JSValueConst mock, JSValueConst exports, JSAtom name, bool is_direct);
 
 /// The key that the loader takes in place of `key`, which it has just resolved: a factory that imports or requires the
 /// module it mocks gets the original. `importer` is the module whose `import` statement asks, `undefined` for `import()` and

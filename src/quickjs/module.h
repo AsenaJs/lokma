@@ -49,6 +49,37 @@ void lk_module_restore_loaded(JSContext *ctx);
 /// Whether the ES module `key` was loaded when `lk_module_keep_loaded` was called.
 bool lk_module_is_of_preload(JSContext *ctx, JSValueConst key);
 
+/// Counts the test files, in each set of modules for itself. What is loaded before the first call belongs to the
+/// preloads, which have the number 0.
+void lk_module_begin_test_file(JSContext *ctx);
+
+/// The number of the test file that runs, 0 while none has begun.
+uint32_t lk_module_test_file(JSContext *ctx);
+
+/// The number of the test file that loaded what is under a key, 0 for a preload and for nothing.
+uint32_t lk_module_loaded_by(JSContext *ctx, JSValueConst key);
+
+/// Whether an ES module that is linked to the one under `key` has yet to run, apart from the file `caller` and from what
+/// lies in `node_modules`.
+bool lk_module_has_unevaluated_importer(JSContext *ctx, JSValueConst key, JSValueConst caller);
+
+/// Forgets the module under a key, but not what imports it: those keep what they have, and whoever asks next gets a new
+/// one. Gives what was in `require.cache` under the key, which the caller owns.
+JSValue lk_module_leave(JSContext *ctx, JSValueConst key);
+
+/// Puts back what `lk_module_leave` took: the ES module, if there was one, and what it gave. False if the ES module is
+/// linked to one that is gone meanwhile: then nothing is put back.
+bool lk_module_rejoin(JSContext *ctx, JSValueConst key, JSModuleDef *definition, JSValueConst required);
+
+/// Evicts what imports or requires the module under a key, and what imports those, but nothing that a preload has loaded.
+/// With `keeps_module` the module stays, and so do its importers of the running test file. Otherwise it goes too, and if
+/// a preload has loaded it, `lk_module_restore_loaded` brings it back. Importers that are still loading are noted in
+/// `waiting`.
+void lk_module_evict_importers(JSContext *ctx, JSValueConst key, bool keeps_module, JSValueConst waiting);
+
+/// Whether a module that has yet to run imports both of these keys, itself or through others.
+bool lk_module_have_unfinished_importer(JSContext *ctx, JSValueConst one, JSValueConst other);
+
 /// Whether a load is at work on the ES module `key`.
 bool lk_module_is_loading(JSContext *ctx, JSValueConst key);
 
@@ -60,7 +91,8 @@ JSModuleDef *lk_module_linked(JSContext *ctx, JSValueConst key, bool *is_stale);
 bool lk_module_has_to_run(JSModuleDef *definition);
 
 /// The value of an export, `JS_UNINITIALIZED` before its declaration has run. An export of a builtin that nobody has read
-/// is read now. The caller owns the value. False if there is no such export, or with an exception.
+/// is read now. The caller owns the value. False if there is no such export, if it is one of a mock that the module exports
+/// again, or with an exception.
 bool lk_module_read_export(JSContext *ctx, JSModuleDef *definition, JSAtom name, JSValue *value);
 
 /// Writes to the variable behind an export, which every importer reads. Takes `value` over. False if there is none.
@@ -70,19 +102,24 @@ bool lk_module_write_export(JSContext *ctx, JSModuleDef *definition, JSAtom name
 /// the value.
 JSValue lk_module_commonjs_object(JSContext *ctx, JSValueConst key, JSValueConst exports);
 
-/// Puts a module that was evicted back under its key, in the place of one that has been made since.
+/// Puts a module that was evicted back under its key, in the place of one that has been made since. What is built on that
+/// one goes with it.
 void lk_module_restore(JSContext *ctx, JSModuleDef *definition);
 
 /// `change` is 1 when a factory of a mock begins to run and -1 when it ends. Only while one runs does an import look for
 /// a module that waits for the factory that asks for it.
 void lk_module_count_factory(JSContext *ctx, int change);
 
-/// Whether the module was made from what a mock has returned.
+/// Whether the module was made from a mock, and reads its exports from what the factory has returned.
 bool lk_module_is_mock(JSContext *ctx, JSModuleDef *definition);
 
-/// Gives a module of a mock the export `name`, unless it has it. Those who have asked for the name and got `undefined`
-/// read the same variable. False with an exception.
-bool lk_module_add_export(JSContext *ctx, JSModuleDef *definition, JSAtom name);
+/// Whether the module of a namespace object exports again something of the module under `key`, with `export *` or
+/// `export from`, itself or through others, also through a mock that was made from such a namespace.
+bool lk_module_re_exports(JSContext *ctx, JSValueConst namespace, JSValueConst key);
+
+/// Makes the module of a mock, and everything that is linked to it, read from another mock. It has the names of both. False
+/// with an exception.
+bool lk_module_set_mock(JSContext *ctx, JSModuleDef *definition, JSValueConst mock);
 
 /// Imports a key without resolving it. Gives a promise for the namespace object, or `JS_EXCEPTION`.
 JSValue lk_module_import(JSContext *ctx, JSValueConst key);

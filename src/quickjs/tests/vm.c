@@ -151,6 +151,10 @@ void Bun__Bindgen__DomContextNative__markTerminating(const void *context)
     ((DomContext *)context)->is_terminating = true;
 }
 
+void Lokma__WebView__retireForTestIsolation(JSContext *ctx)
+{
+}
+
 void Bun__Bindgen__DomContextNative__prepareForDestruction(JSContext *ctx, const void *context)
 {
     ((DomContext *)context)->is_stopped = ((DomContext *)context)->realm == ctx;
@@ -507,6 +511,17 @@ void lk_plugins_clear(JSContext *ctx)
 void lk_process_share_env(JSContext *to, JSContext *from)
 {
     note("env;");
+}
+
+static const JSObject *measured_instance;
+
+size_t lk_instance_memory(const JSObject *object)
+{
+    return object == measured_instance ? 1000 : 0;
+}
+
+void lk_profiler_sample_from_start(JSContext *ctx, const char *directory, uint32_t interval_us)
+{
 }
 
 void lk_napi_move_environments(JSContext *to, JSContext *from)
@@ -1321,21 +1336,57 @@ static void a_request_for_a_small_collection_gets_one(void)
 static void native_memory_counts(void)
 {
     JSC__VM__runGC(rt, true);
-    CHECK(JSC__VM__extraMemorySize(rt) == 0);
+    CHECK(vm_current_cycle(rt)->extra == 0);
+    size_t external = JSC__VM__extraMemorySize(rt);
+    CHECK(holds("(globalThis.held = [new ArrayBuffer(1000), new Uint8Array(24)], true)") && JSC__VM__extraMemorySize(rt) == external + 1024);
+    JSC__VM__runGC(rt, true);
+    CHECK(JSC__VM__extraMemorySize(rt) == external + 1024);
+    CHECK(holds("(globalThis.held = undefined, true)") && JSC__VM__extraMemorySize(rt) == external);
+    JSC__VM__runGC(rt, true);
+    CHECK(vm_current_cycle(rt)->extra == 0);
     size_t threshold = JS_GetGCThreshold(rt);
     size_t size = JSC__VM__heapSize(rt);
     JSC__VM__reportExtraMemory(rt, 1000);
     JSC__VM__reportExtraMemoryAllocated(rt, LK_UNDEFINED, 24);
-    CHECK(JSC__VM__extraMemorySize(rt) == 1024 && JSC__VM__heapSize(rt) == size + 1024 && JSC__VM__blockBytesAllocated(rt) == size + 1024);
+    CHECK(vm_current_cycle(rt)->extra == 1024 && JSC__VM__heapSize(rt) == size + 1024 && JSC__VM__blockBytesAllocated(rt) == size + 1024);
     CHECK(JS_GetGCThreshold(rt) == threshold - 1024);
     make_cycle();
     JSC__VM__reportExtraMemory(rt, 64u << 20);
     CHECK(holds("weak.deref() === undefined"));
-    CHECK(JSC__VM__extraMemorySize(rt) == 0 && vm_runtime(rt)->patience == 1);
+    CHECK(vm_current_cycle(rt)->extra == 0 && vm_runtime(rt)->patience == 1);
     JSC__VM__reportExtraMemory(rt, VM_CYCLE_MINIMUM + 1000);
-    CHECK(JSC__VM__extraMemorySize(rt) > 0);
+    CHECK(vm_current_cycle(rt)->extra > 0);
     JSC__VM__reportExtraMemory(rt, SIZE_MAX);
-    CHECK(JSC__VM__extraMemorySize(rt) == 0 && vm_runtime(rt)->patience == 2);
+    CHECK(vm_current_cycle(rt)->extra == 0 && vm_runtime(rt)->patience == 2);
+}
+
+static void the_heap_size_has_the_external_memory_once(void)
+{
+    static uint8_t foreign[4096];
+    static JSClassID instance_class;
+    JS_NewClassID(rt, &instance_class);
+    JS_NewClass(rt, instance_class, &(JSClassDef){ .class_name = "Measured" });
+    JSC__VM__runGC(rt, true);
+    size_t outside = lk_vm_heap_size(rt) - vm_used(rt), external = JSC__VM__extraMemorySize(rt);
+    js("globalThis.ofEngine = new ArrayBuffer(1 << 20); 0");
+    CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside && JSC__VM__extraMemorySize(rt) == external + (1 << 20));
+    js("globalThis.shared = new SharedArrayBuffer(512); 0");
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue instance = JS_NewObjectClass(ctx, instance_class);
+    measured_instance = JS_VALUE_GET_OBJ(instance);
+    JS_SetPropertyStr(ctx, global, "instance", instance);
+    JS_SetPropertyStr(ctx, global, "foreign", JS_NewArrayBuffer(ctx, foreign, sizeof(foreign), 0, NULL, NULL, false));
+    JS_FreeValue(ctx, global);
+    size_t added = 512 + 1000 + sizeof(foreign);
+    CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside + added);
+    CHECK(JSC__VM__extraMemorySize(rt) == external + (1 << 20) + added);
+    CHECK(lk_vm_heap_size(rt) >= JSC__VM__extraMemorySize(rt));
+    JSC__VM__runGC(rt, true);
+    CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside + added);
+    CHECK(lk_vm_heap_size(rt) >= JSC__VM__extraMemorySize(rt));
+    measured_instance = NULL;
+    js("delete globalThis.ofEngine; delete globalThis.shared; delete globalThis.instance; delete globalThis.foreign");
+    CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside);
 }
 
 static void the_first_cycle_can_be_given_a_budget(void)
@@ -1694,6 +1745,15 @@ static void options_come_from_the_environment(void)
     static const char *const usual[] = { "BUN_JSC_useGC=1", "BUN_JSC_maxPerThreadStackUsage=0" };
     JSCInitialize(usual, countof(usual), note_invalid, false, false, false, false, false, false);
     CHECK(!vm_option_keeps_garbage && vm_option_stack_usage == 0);
+    static const char *const sampling[] = { "BUN_JSC_useSamplingProfiler=1", "BUN_JSC_samplingProfilerPath=some/where", "BUN_JSC_sampleInterval=250" };
+    invalid = 0;
+    JSCInitialize(sampling, countof(sampling), note_invalid, false, false, false, false, false, false);
+    CHECK(!invalid && vm_option_samples && vm_option_sample_interval_us == 250 && !strcmp(vm_option_samples_directory, "some/where"));
+    static const char *const unsampled[] = { "BUN_JSC_useSamplingProfiler=0", "BUN_JSC_sampleInterval=x", "BUN_JSC_samplingProfilerPath=" };
+    JSCInitialize(unsampled, countof(unsampled), note_invalid, false, false, false, false, false, false);
+    CHECK(invalid == strlen(unsampled[1]) && !vm_option_samples && !*vm_option_samples_directory);
+    free(vm_option_samples_directory);
+    vm_option_samples_directory = NULL;
 }
 
 static const LkTest tests[] = {
@@ -1727,6 +1787,7 @@ static const LkTest tests[] = {
     { "memory is collected", memory_is_collected },
     { "a request for a small collection gets one", a_request_for_a_small_collection_gets_one },
     { "native memory counts", native_memory_counts },
+    { "the heap size has the external memory once", the_heap_size_has_the_external_memory_once },
     { "the first cycle can be given a budget", the_first_cycle_can_be_given_a_budget },
     { "the translation of the JIT can be put off", the_translation_of_the_jit_can_be_put_off },
     { "the pool gives its memory back", the_pool_gives_its_memory_back },

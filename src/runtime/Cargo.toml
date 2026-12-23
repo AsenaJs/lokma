@@ -115,6 +115,7 @@ bun_threading.workspace = true
 lokma_cut = { path = "../lokma/cut" }
 lokma_marks = { path = "../lokma/marks" }
 bun_trim.workspace = true
+lokma_compile_defaults = { path = "../lokma/compile_defaults" }
 bun_url.workspace = true
 bun_uws.workspace = true
 bun_uws_sys.workspace = true

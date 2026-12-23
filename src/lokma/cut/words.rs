@@ -25,11 +25,12 @@ impl Words {
     /// A use that the reader of the bytecode reports. `kind` is an `LkUseKind` of `src/quickjs/uses.h`, in the order there.
     pub fn note(&mut self, kind: u32, name: &[u8]) {
         match kind {
-            0 => self.add_path(name),
+            0 | 7 => self.add_path(name),
             1 => self.add_all_of(name),
             2 => self.add_module(name),
             3 | 4 => self.add(b"i:", b"*"),
             5 => self.texts.push(name.into()),
+            8 => self.makes_code_from_text = true,
             _ => self.keep_all(String::from_utf8_lossy(name).into_owned()),
         }
     }
@@ -151,6 +152,8 @@ mod tests {
     const ANY_IMPORT: u32 = 4;
     const TEXT: u32 = 5;
     const EVERYTHING: u32 = 6;
+    const CALL: u32 = 7;
+    const RUNS_TEXT: u32 = 8;
 
     /// Stands for the kernel of `bun_highway`, which this crate's test binary does not have. `bun_highway` passes a slice.
     #[unsafe(no_mangle)]
@@ -262,6 +265,21 @@ mod tests {
     fn a_text_counts_only_where_code_is_made_from_text() {
         let words = words(&[(MODULE, "node:fs"), (TEXT, "bun:sqlite")]);
         assert_eq!(words, ["i:fs"]);
+    }
+
+    #[test]
+    fn a_call_is_a_use_of_its_name() {
+        assert_eq!(words(&[(CALL, "Bun.serve")]), words(&[(PATH, "Bun.serve")]));
+    }
+
+    #[test]
+    fn a_text_counts_where_the_reader_sees_that_text_is_run() {
+        let words = words(&[
+            (RUNS_TEXT, "the constructor of a function"),
+            (TEXT, "bun:sqlite"),
+        ]);
+        assert!(says(&words, "i:bun:sqlite"));
+        assert!(!says(&words, "g:the"));
     }
 
     #[test]

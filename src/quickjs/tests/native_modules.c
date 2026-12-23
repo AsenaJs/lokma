@@ -78,14 +78,16 @@ static int collections, weak_refs_released;
 static JSContext *drained;
 static bool draining_stops;
 
-size_t JSC__VM__heapSize(JSRuntime *engine)
+size_t lk_vm_heap_size(JSRuntime *engine)
 {
     return 100 + collections;
 }
 
+static size_t heap_capacity = 200;
+
 size_t JSC__VM__heapCapacity(JSRuntime *engine)
 {
-    return 200;
+    return heap_capacity;
 }
 
 size_t JSC__VM__extraMemorySize(JSRuntime *engine)
@@ -358,7 +360,7 @@ static void estimates_what_a_value_holds(void)
     CHECK(size_of("new Set([1, 2])") > size_of("new Set"));
     CHECK(size_of("(function () { let a = 1, b = 2; return () => a + b })()") > size_of("() => 1"));
     CHECK(size_of("plain.bind(null, 1, 2, 3)") > size_of("plain.bind(null)"));
-    CHECK(size_of("Promise.resolve()") > size_of("({})") && size_of("Math.max") >= sizeof(JSObject));
+    CHECK(size_of("Promise.resolve()") >= sizeof(JSObject) && size_of("Promise.resolve()") <= size_of("({})") && size_of("Math.max") >= sizeof(JSObject));
     CHECK(size_of("(function () { return arguments })(1, 2, 3)") > size_of("(function () { return arguments })()"));
 }
 
@@ -384,6 +386,20 @@ static void adds_what_a_generated_class_reports(void)
     CHECK(size_of("reporting") == plain + instance + 100 + 1000);
     instance_has_no_payload = true;
     CHECK(size_of("reporting") == plain + instance + 100);
+    instance_has_no_payload = false;
+    const JSObject *cell = JS_VALUE_GET_OBJ(object);
+    instance_type = NULL;
+    CHECK(lk_instance_memory(cell) == 0);
+    instance_type = &silent_type;
+    CHECK(lk_instance_memory(cell) == 0);
+    instance_type = &base_type;
+    CHECK(lk_instance_memory(cell) == 40 + 1000);
+    instance_type = &both_type;
+    CHECK(lk_instance_memory(cell) == 40 + 2000);
+    instance_type = &derived_type;
+    CHECK(lk_instance_memory(cell) == 1000);
+    instance_has_no_payload = true;
+    CHECK(lk_instance_memory(cell) == 0);
     instance_has_no_payload = false;
     instance_type = &base_type;
     JS_SetOpaque(object, NULL);
@@ -476,6 +492,9 @@ static void counts_the_heap(void)
     CHECK(holds("Object.keys(stats.protectedObjectTypeCounts)[0] === 'Map' && stats.protectedObjectCount === 7"));
     CHECK(holds("stats.globalObjectCount === 1 && stats.protectedGlobalObjectCount === 1"));
     CHECK(holds("stats.heapCapacity === 200 && stats.extraMemorySize === 5000000000 && stats.mimalloc.pages === 3 && !('mimallocDump' in stats)"));
+    heap_capacity = 50;
+    CHECK(holds("jsc.heapStats().heapCapacity === jsc.heapStats().heapSize"));
+    heap_capacity = 200;
     CHECK(holds("jsc.heapStats({ dump: true }).mimallocDump === 'without' && jsc.heapStats({ dump: 'blocks' }).mimallocDump === 'with blocks'"));
     CHECK(holds("jsc.heapStats({ dump: 'blocks\\0extra' }).mimallocDump === 'without'"));
     CHECK(holds("!('mimallocDump' in jsc.heapStats({ dump: 0 }))"));

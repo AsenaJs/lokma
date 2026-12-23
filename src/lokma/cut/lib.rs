@@ -7,17 +7,21 @@
 //! [`Rules`] say what lets a part of the runtime stay (`scripts/build/lokma/cut-rules.ts`), and [`Rules::keep`] follows them
 //! for the words that a program uses. [`cut`] is [`compact`] with only that.
 //!
+//! [`shadow`] writes down what a cut would leave out, for a run that shows whether anything needs it.
+//!
 //! x86-64 ELF only.
 
 mod compact;
 mod elf;
 mod error;
 mod rules;
+mod shadow;
 mod tables;
 mod words;
 
 pub use compact::{Order, compact, cut};
 pub use error::Error;
-pub use rules::{Kept, Rules};
+pub use rules::{Backwards, Kept, Missing, Rules};
+pub use shadow::shadow;
 pub use tables::{Reference, ReferenceKind, Section, Tables, length_of_tables};
 pub use words::{Words, identifiers, takes_constructor_of_function};

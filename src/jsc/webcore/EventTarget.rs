@@ -630,7 +630,7 @@ impl EventTarget {
         Ok(state.get_return_value())
     }
 
-    pub(crate) fn has_listeners_for<'a>(
+    pub fn has_listeners_for<'a>(
         &self,
         cx: &mut JsScope<'a>,
         kind: JsLocal<'a>,
@@ -638,7 +638,7 @@ impl EventTarget {
         Ok(JsLocal::boolean(self.count(kind.to_atom_string(cx)?) > 0))
     }
 
-    pub(crate) fn fire_message_event<'a>(
+    pub fn fire_message_event<'a>(
         &self,
         this: Target<'a>,
         cx: &mut JsScope<'a>,

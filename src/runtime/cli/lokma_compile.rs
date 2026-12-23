@@ -1,0 +1,595 @@
+//! What `lokma build --compile` leaves out by itself, from the side of the build: the flags of the command line, and the
+//! files that the bundler wrote. The decisions are those of `lokma_compile_defaults`.
+
+use std::borrow::Cow;
+
+use bun_ast::Loader;
+use bun_bundler::options::{self, OutputFile, OutputKind};
+use bun_core::{Global, Ordinal, Output, ZBox};
+use bun_options_types::compile_target::CompileTarget;
+use bun_options_types::trim::{Feature, TrimFeature, TrimRequest};
+use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
+use bun_standalone_graph::with_executable_image;
+use bun_trim::{ProgramUse, RuntimeRequirement, SealedProgram, TrimPlan};
+use lokma_compile_defaults::{
+    BUN_BUILD, Choice, Flags, KeptFor, NO_FILE, Obstacle, Proof, Seen, Tools,
+};
+
+use crate::api::js_bundler::js_bundler::CompileOptions;
+use crate::cli::command::Context;
+
+/// Called when every flag of `bun build` is read. Without a flag that says what to cut, a build that compiles trims, and
+/// cuts what the program does not reach if it can prove that no code arrives.
+pub(crate) fn apply_defaults(args: &bun_clap::Args<bun_clap::Help>, ctx: Context<'_>) {
+    let asks_for_a_cut = [
+        ("--trim", args.flag(b"--trim")),
+        ("--sealed", args.flag(b"--sealed")),
+        ("--trim-template", args.flag(b"--trim-template")),
+        (
+            "--trim-locales",
+            !args.options(b"--trim-locales").is_empty(),
+        ),
+        (
+            "--trim-without",
+            !args.options(b"--trim-without").is_empty(),
+        ),
+    ];
+    let options = &mut ctx.bundler_options;
+    let flags = Flags {
+        compiles: options.compile,
+        keeps_all: args.flag(b"--no-trim"),
+        asks_for_a_cut: asks_for_a_cut
+            .into_iter()
+            .find(|&(_, is_written)| is_written)
+            .map(|(flag, _)| flag),
+        compiles_ahead_of_time: options.aot.is_some(),
+        targets_browser: args.option(b"--target") == Some(b"browser"),
+    };
+    let executable_path = options.compile_executable_path.as_deref();
+    let target = &options.compile_target;
+    match lokma_compile_defaults::choose(flags, || can_be_cut(target, executable_path)) {
+        Err(refusal) => {
+            Output::err_generic("{}", format_args!("{}", refusal.message()));
+            Global::exit(1);
+        }
+        Ok(Choice::AsWritten) => {}
+        Ok(Choice::Trims) => {
+            trim_by_default(&mut options.trim);
+            if !args.flag(b"--compile-autoload-bunfig") {
+                options.compile_autoload_bunfig = false;
+            }
+        }
+    }
+}
+
+/// The same for `compile` of `Bun.build`, where `trim: false` is what `--no-trim` is on the command line. `keeps_all` and
+/// `says_bunfig` are what the one reading of the object saw, so that a getter runs once.
+pub(crate) fn apply_api_defaults(
+    compile: Option<&mut CompileOptions>,
+    keeps_all: bool,
+    says_bunfig: bool,
+) {
+    let Some(compile) = compile else {
+        return;
+    };
+    let flags = Flags {
+        compiles: true,
+        keeps_all,
+        asks_for_a_cut: compile.trim.is_enabled().then_some("compile.trim"),
+        compiles_ahead_of_time: compile.aot.is_some(),
+        targets_browser: false,
+    };
+    let path = compile.executable_path.list.as_slice();
+    let path = (!path.is_empty()).then_some(path);
+    let target = &compile.compile_target;
+    if lokma_compile_defaults::choose(flags, || can_be_cut(target, path)) == Ok(Choice::Trims) {
+        trim_by_default(&mut compile.trim);
+        if !says_bunfig {
+            compile.autoload_bunfig = false;
+        }
+    }
+}
+
+/// The request of a build that compiles and says nothing about what to cut.
+fn trim_by_default(trim: &mut TrimRequest) {
+    trim.removes_unused = true;
+    trim.seals_if_proven = true;
+}
+
+/// Whether the runtime that the executable is built from has a table of its parts. The one of another platform, which the
+/// build would have to fetch first, counts as having none.
+fn can_be_cut(target: &CompileTarget, executable_path: Option<&[u8]>) -> bool {
+    let path = match executable_path {
+        Some(path) => ZBox::from_bytes(path),
+        None if target.is_default() => match bun_core::self_exe_path() {
+            Ok(path) => ZBox::from_bytes(path.as_bytes()),
+            Err(_) => return false,
+        },
+        None => return false,
+    };
+    with_executable_image(&path, |image| {
+        bun_trim::table::read_trim_table(image).is_ok()
+    })
+    .unwrap_or(false)
+}
+
+/// The source maps that the proof needs to name a place, when the build asked for none.
+#[derive(Clone, Copy)]
+pub(crate) struct Maps {
+    are_ours: bool,
+}
+
+impl Maps {
+    /// `asked_for`: what the build asked for.
+    pub(crate) fn of(trim: &TrimRequest, asked_for: options::SourceMapOption) -> Maps {
+        Maps {
+            are_ours: trim.seals_if_proven && asked_for == options::SourceMapOption::None,
+        }
+    }
+
+    /// Makes the bundler write them, if they are ours.
+    pub(crate) fn request(trim: &TrimRequest, source_map: &mut options::SourceMapOption) -> Maps {
+        let maps = Maps::of(trim, *source_map);
+        if maps.are_ours {
+            *source_map = options::SourceMapOption::External;
+        }
+        maps
+    }
+
+    /// Leaves the build without them: nothing of them goes into the executable or beside it.
+    fn forget(self, output_files: &mut [OutputFile]) {
+        if !self.are_ours {
+            return;
+        }
+        for file in output_files {
+            file.source_map_index = u32::MAX;
+            if file.output_kind == OutputKind::Sourcemap {
+                file.value = options::OutputFileValue::Buffer {
+                    bytes: Box::default(),
+                };
+            }
+        }
+    }
+}
+
+/// What the build knows about the parts that the program reaches.
+pub(crate) enum Sealed {
+    /// The build asked for neither `--sealed` nor the proof.
+    No,
+    /// The build trims by itself, and the program keeps the command line, for `why`. `tools` leave all the same.
+    /// `reads_bunfig`: the executable reads `bunfig.toml`.
+    KeepsCommandLine {
+        why: KeptFor,
+        tools: Tools,
+        reads_bunfig: bool,
+    },
+    /// `--sealed`.
+    Promised(SealedProgram),
+    /// No code arrives that the build has not seen.
+    Proven(SealedProgram),
+    /// Code may arrive, for these reasons, and for `others` more. `reads_bunfig`: the executable reads `bunfig.toml`.
+    InTheWay {
+        shown: Vec<String>,
+        others: usize,
+        reads_bunfig: bool,
+    },
+}
+
+impl Sealed {
+    pub(crate) fn of(
+        output_files: &mut [OutputFile],
+        maps: Maps,
+        format: options::Format,
+        trim: &TrimRequest,
+        flags: StandaloneFlags,
+        exec_argv: &[u8],
+    ) -> Sealed {
+        let sealed = if trim.sealed {
+            Sealed::Promised(read_program(output_files, format, None))
+        } else if trim.seals_if_proven {
+            prove(output_files, format, flags, exec_argv)
+        } else {
+            Sealed::No
+        };
+        maps.forget(output_files);
+        sealed
+    }
+
+    pub(crate) fn program(&self) -> Option<&SealedProgram> {
+        match self {
+            Sealed::Promised(program) | Sealed::Proven(program) => Some(program),
+            Sealed::No | Sealed::KeepsCommandLine { .. } | Sealed::InTheWay { .. } => None,
+        }
+    }
+
+    /// What is planned with in place of `asked`. A program that keeps the command line loses only its tools, as with
+    /// `trim: { allow: ["cli"], remove: ["test", "lint", "fmt", "check"] }` without those that it reaches.
+    pub(crate) fn request<'a>(&self, asked: &'a TrimRequest) -> Cow<'a, TrimRequest> {
+        let Sealed::KeepsCommandLine { tools, .. } = self else {
+            return Cow::Borrowed(asked);
+        };
+        let mut remove = Vec::new();
+        if tools.test_runner {
+            remove.push(TrimFeature::Test);
+        }
+        if tools.code_tools {
+            remove.extend([TrimFeature::Lint, TrimFeature::Fmt, TrimFeature::Check]);
+        }
+        Cow::Owned(TrimRequest {
+            allow: vec![TrimFeature::Cli],
+            remove,
+            ..asked.clone()
+        })
+    }
+
+    /// The lines that the build prints about `plan`.
+    pub(crate) fn lines(&self, plan: &TrimPlan) -> Vec<String> {
+        match self {
+            Sealed::No => Vec::new(),
+            Sealed::KeepsCommandLine {
+                why,
+                tools,
+                reads_bunfig,
+            } => vec![lokma_compile_defaults::kept_command_line_line(
+                why,
+                *tools,
+                *reads_bunfig,
+            )],
+            Sealed::Promised(program) => vec![promised_line(program, plan)],
+            Sealed::Proven(program) => {
+                let parts = left_out(program, plan);
+                let mut line = lokma_compile_defaults::left_out_line(Some(&parts), false);
+                push_unread(&mut line, program);
+                vec![line]
+            }
+            Sealed::InTheWay {
+                shown,
+                others,
+                reads_bunfig,
+            } => vec![
+                lokma_compile_defaults::left_out_line(None, *reads_bunfig),
+                lokma_compile_defaults::in_the_way_line(shown, *others),
+            ],
+        }
+    }
+}
+
+fn left_out(program: &SealedProgram, plan: &TrimPlan) -> Vec<&'static str> {
+    program
+        .unreached()
+        .iter()
+        .filter(|&feature| plan.decision().unused.contains(feature))
+        .map(|feature| feature.name())
+        .collect()
+}
+
+fn push_unread(line: &mut String, program: &SealedProgram) {
+    if !program.unread().is_empty() {
+        line.push_str("; kept because of an access that could not be read: ");
+        line.push_str(&program.unread().join(", "));
+    }
+}
+
+/// One line: what `--sealed` left out, and what it kept because of an access that it could not read.
+fn promised_line(program: &SealedProgram, plan: &TrimPlan) -> String {
+    let left_out = left_out(program, plan);
+    let mut line = match left_out.is_empty() {
+        true => "sealed: left out nothing".to_string(),
+        false => format!("sealed: left out {}", left_out.join(", ")),
+    };
+    push_unread(&mut line, program);
+    line
+}
+
+/// A program that can run a script on disk keeps the command line, and so does one that names `Bun.build`, which the
+/// proof has among its `obstacles`.
+fn kept_for(
+    output_files: &[OutputFile],
+    obstacles: &[Obstacle],
+    map: &mut Option<(usize, Option<ChunkMap>)>,
+) -> Option<KeptFor> {
+    let run: Vec<usize> = (0..output_files.len())
+        .filter(|&index| is_run(&output_files[index]))
+        .collect();
+    let script = lokma_compile_defaults::runs_scripts_on_disk(
+        run.iter()
+            .map(|&index| output_files[index].value.as_slice()),
+    );
+    if let Some(found) = script {
+        let place = Obstacle {
+            what: found.word.to_string(),
+            file: run[found.text],
+            line: found.line,
+            column: found.column,
+            module: None,
+        };
+        return Some(KeptFor::RunsScripts(describe(&place, output_files, map)));
+    }
+    let build = obstacles
+        .iter()
+        .find(|obstacle| obstacle.what == BUN_BUILD)?;
+    Some(KeptFor::BuildsAtRunTime(describe(build, output_files, map)))
+}
+
+fn prove(
+    output_files: &[OutputFile],
+    format: options::Format,
+    flags: StandaloneFlags,
+    exec_argv: &[u8],
+) -> Sealed {
+    let paths: Vec<Option<&[u8]>> = output_files
+        .iter()
+        .map(|file| is_run(file).then(|| bun_paths::without_leading_dot_slash(&file.dest_path)))
+        .collect();
+    let mut proof = Proof::new(&paths);
+    let settings = crate::cli::compile_command::trim_settings_of(flags, exec_argv, false);
+    if settings.autoloads_bunfig {
+        proof.obstruct("bunfig.toml at the start, which may load files".to_string());
+    }
+    if settings.exec_argv.iter().any(|option| {
+        matches!(
+            option.requirement,
+            RuntimeRequirement::WholeRuntime | RuntimeRequirement::RuntimeCode
+        )
+    }) {
+        proof.obstruct("an option of --compile-exec-argv that loads code".to_string());
+    }
+    let program = read_program(output_files, format, Some(&mut proof));
+    let mut obstacles = proof.into_obstacles();
+    obstacles.sort_by_key(|obstacle| (obstacle.file != NO_FILE, obstacle.file, obstacle.line));
+    let mut map = None;
+    if let Some(why) = kept_for(output_files, &obstacles, &mut map) {
+        let unreached = program.unreached();
+        return Sealed::KeepsCommandLine {
+            why,
+            tools: lokma_compile_defaults::tools_that_leave(
+                !unreached.contains(Feature::Test),
+                !unreached.contains(Feature::Bundler),
+            ),
+            reads_bunfig: settings.autoloads_bunfig,
+        };
+    }
+    if obstacles.is_empty() {
+        return Sealed::Proven(program);
+    }
+    let shown: Vec<String> = obstacles
+        .iter()
+        .take(lokma_compile_defaults::SHOWN_OBSTACLES)
+        .map(|obstacle| describe(obstacle, output_files, &mut map))
+        .collect();
+    let others = obstacles.len() - shown.len();
+    Sealed::InTheWay {
+        shown,
+        others,
+        reads_bunfig: settings.autoloads_bunfig,
+    }
+}
+
+fn is_run(file: &OutputFile) -> bool {
+    matches!(file.output_kind, OutputKind::EntryPoint | OutputKind::Chunk)
+        && file.loader.is_javascript_like()
+        && file.side != Some(options::Side::Client)
+}
+
+/// Reads from the bytecode of every file that the executable runs what the program uses. A file that the build wrote
+/// without bytecode is compiled for this alone.
+fn read_program(
+    output_files: &[OutputFile],
+    format: options::Format,
+    mut proof: Option<&mut Proof<'_>>,
+) -> SealedProgram {
+    let mut program = SealedProgram::default();
+    for (index, file) in output_files.iter().enumerate() {
+        if file.loader == Loader::Html {
+            program.keep_all("everything (the program bundles an HTML page)".into());
+            if let Some(proof) = proof.as_deref_mut() {
+                proof.obstruct("an HTML page in the program".to_string());
+            }
+        }
+        if file.loader == Loader::Napi
+            && let Some(proof) = proof.as_deref_mut()
+        {
+            proof.obstruct(format!(
+                "the native addon {}",
+                bstr::BStr::new(&file.dest_path)
+            ));
+        }
+        if matches!(file.input_loader, Loader::Sqlite | Loader::SqliteEmbedded) {
+            program.add(ProgramUse::Module(b"bun:sqlite"));
+        }
+        if !is_run(file) {
+            continue;
+        }
+        for word in lokma_cut::identifiers(file.value.as_slice()) {
+            program.add(ProgramUse::Word(word));
+        }
+        let written = output_files
+            .get(file.bytecode_index as usize)
+            .filter(|bytecode| bytecode.output_kind == OutputKind::Bytecode);
+        let compiled;
+        let bytecode = match written {
+            Some(bytecode) => Some(bytecode.value.as_slice()),
+            None => {
+                compiled = bun_jsc::cached_bytecode::generate(
+                    format,
+                    file.value.as_slice(),
+                    &bun_core::String::clone_utf8(&file.dest_path),
+                    u32::MAX,
+                );
+                compiled.as_deref()
+            }
+        };
+        let mut reading = Reading {
+            program: &mut program,
+            proof: proof.as_deref_mut(),
+            file: index,
+        };
+        if !bytecode.is_some_and(|bytecode| read_uses(bytecode, &mut reading)) {
+            let why = format!(
+                "everything ({} has no bytecode to read)",
+                bstr::BStr::new(&file.dest_path)
+            );
+            program.keep_all(why.clone());
+            if let Some(proof) = proof.as_deref_mut() {
+                proof.obstruct(why);
+            }
+        }
+    }
+    program
+}
+
+struct Reading<'a, 'p> {
+    program: &'a mut SealedProgram,
+    proof: Option<&'a mut Proof<'p>>,
+    file: usize,
+}
+
+unsafe extern "C" {
+    fn lk_uses_of_compiled(
+        bytes: *const u8,
+        length: usize,
+        report: unsafe extern "C" fn(*mut core::ffi::c_void, u32, *const u8, usize, u32, u32),
+        reading: *mut core::ffi::c_void,
+    ) -> bool;
+}
+
+/// The `LkUseFunction` of `src/quickjs/uses.h`, with its kinds in their order there.
+///
+/// # Safety
+///
+/// `reading` is the `Reading` given to `lk_uses_of_compiled`, and `name` has `length` bytes. Both hold for the length of
+/// the call, as the reader promises.
+unsafe extern "C" fn note_use(
+    reading: *mut core::ffi::c_void,
+    kind: u32,
+    name: *const u8,
+    length: usize,
+    line: u32,
+    column: u32,
+) {
+    let (reading, name) = unsafe {
+        (
+            &mut *reading.cast::<Reading<'_, '_>>(),
+            core::slice::from_raw_parts(name, length),
+        )
+    };
+    let (used, seen) = match kind {
+        0 => (Some(ProgramUse::Path(name)), Some(Seen::Path(name))),
+        1 => (Some(ProgramUse::AllOf(name)), Some(Seen::AllOf(name))),
+        2 => (Some(ProgramUse::Module(name)), Some(Seen::Module(name))),
+        3 => (Some(ProgramUse::AnyModule), Some(Seen::AnyModule)),
+        4 => (None, Some(Seen::AnyImport)),
+        5 => (None, None),
+        7 => (None, Some(Seen::Call(name))),
+        8 => (None, Some(Seen::RunsText(name))),
+        _ => (Some(ProgramUse::Everything(name)), Some(Seen::Lost(name))),
+    };
+    if let Some(used) = used {
+        reading.program.add(used);
+    }
+    if let (Some(proof), Some(seen)) = (reading.proof.as_deref_mut(), seen) {
+        proof.see(reading.file, seen, line, column);
+    }
+}
+
+/// The reader only borrows the bytes, and calls `note_use` before it returns.
+fn read_uses(bytecode: &[u8], reading: &mut Reading<'_, '_>) -> bool {
+    let reading = core::ptr::from_mut(reading).cast();
+    unsafe { lk_uses_of_compiled(bytecode.as_ptr(), bytecode.len(), note_use, reading) }
+}
+
+/// The obstacle with its place in the file that it was written in. `map` keeps the source map of the last file that was
+/// asked about.
+fn describe(
+    obstacle: &Obstacle,
+    output_files: &[OutputFile],
+    map: &mut Option<(usize, Option<ChunkMap>)>,
+) -> String {
+    let what = &obstacle.what;
+    if obstacle.file == NO_FILE {
+        return what.clone();
+    }
+    let file = &output_files[obstacle.file];
+    let place = match (obstacle.line, &obstacle.module) {
+        (0, Some(module)) => place_of_text(file.value.as_slice(), module),
+        (0, None) => None,
+        (line, _) => Some((line, obstacle.column)),
+    };
+    if map
+        .as_ref()
+        .is_none_or(|(index, _)| *index != obstacle.file)
+    {
+        let read = output_files
+            .get(file.source_map_index as usize)
+            .and_then(|map| ChunkMap::read(map.value.as_slice()));
+        *map = Some((obstacle.file, read));
+    }
+    let original =
+        place.and_then(|(line, column)| map.as_ref()?.1.as_ref()?.original(line, column));
+    match original {
+        Some((path, line)) => format!("{what} at {}:{line}", bstr::BStr::new(path)),
+        None => format!("{what} in {}", bstr::BStr::new(&file.dest_path)),
+    }
+}
+
+/// The line and column of the first `"name"` in `text`, which is where a static `import` of it stands.
+fn place_of_text(text: &[u8], name: &[u8]) -> Option<(u32, u32)> {
+    let quoted = [&b"\""[..], name, b"\""].concat();
+    let start = bun_core::strings::index_of(text, &quoted)?;
+    let before = &text[..start];
+    let line = bun_core::strings::count_char(before, b'\n') + 1;
+    let column =
+        start - bun_core::strings::last_index_of_char(before, b'\n').map_or(0, |end| end + 1) + 1;
+    Some((u32::try_from(line).ok()?, u32::try_from(column).ok()?))
+}
+
+/// The source map of one file of the program.
+struct ChunkMap {
+    mappings: bun_sourcemap::ParsedSourceMap,
+    sources: Vec<Vec<u8>>,
+}
+
+impl ChunkMap {
+    fn read(json: &[u8]) -> Option<ChunkMap> {
+        let source = bun_ast::Source::init_path_string("sourcemap.json", json);
+        let log = bun_ast::Log::init();
+        bun_ast::initialize_store();
+        let _store = bun_ast::StoreResetGuard::new();
+        let json = bun_parsers::json::ParsedJson::parse_json(&source, &log).ok()?;
+        let bun_ast::ExprData::EArrayJSON(sources) = json.root.get(b"sources")?.data else {
+            return None;
+        };
+        let sources = sources
+            .get()
+            .items()
+            .iter()
+            .map(|source| source.as_str().map(<[u8]>::to_vec))
+            .collect::<Option<Vec<_>>>()?;
+        let mappings = bun_sourcemap::mapping::parse(
+            json.root.get(b"mappings")?.as_utf8_string_literal()?,
+            None,
+            i32::try_from(sources.len()).ok()?,
+            bun_sourcemap::mapping::ParseOptions {
+                allow_names: false,
+                sort: false,
+            },
+        )
+        .ok()?;
+        Some(ChunkMap { mappings, sources })
+    }
+
+    /// The source file and line of the place, both counted from 1.
+    fn original(&self, line: u32, column: u32) -> Option<(&[u8], u32)> {
+        let generated = Ordinal::from_zero_based(i32::try_from(line.checked_sub(1)?).ok()?);
+        let column = Ordinal::from_zero_based(i32::try_from(column.saturating_sub(1)).ok()?);
+        let found = [column, Ordinal::from_zero_based(i32::MAX)]
+            .into_iter()
+            .filter_map(|column| self.mappings.mappings.find(generated, column))
+            .find(|mapping| mapping.generated.lines == generated)?;
+        let path = self
+            .sources
+            .get(usize::try_from(found.source_index).ok()?)?;
+        let line = u32::try_from(found.original.lines.zero_based()).ok()? + 1;
+        Some((path, line))
+    }
+}

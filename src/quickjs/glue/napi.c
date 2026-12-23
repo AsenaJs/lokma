@@ -1,9 +1,5 @@
-#ifndef NAPI_VERSION
-#define NAPI_VERSION 10
-#endif
-
 #include "../builtins.h"
-#include "../../runtime/napi/node_api.h"
+#include "napi.h"
 
 #include <dlfcn.h>
 #include <limits.h>
@@ -47,7 +43,6 @@ extern _Atomic(size_t) Bun__process_dlopen_count;
 bool Bun__JSValue__isAsyncContextFrame(LkValue value);
 LkValue lk_call_with_async_context(JSContext *ctx, LkValue function, LkValue this_value, uint32_t argc, const LkValue *argv);
 
-bool lk_napi_external_value(LkValue value, void **pointer);
 void lk_napi_move_environments(JSContext *to, JSContext *from);
 
 /// The order of the encodings in `Encoding` (`src/runtime/node/types.rs`).
@@ -90,14 +85,6 @@ typedef struct NapiHook {
 struct napi_async_cleanup_hook_handle__ {
     napi_env env;
 };
-
-/// What tells when an object is gone: a record that the engine takes out of `record` when the target dies, and a
-/// notice whose native part is run once the collection is over.
-typedef struct NapiWatch {
-    JSMapState map;
-    JSMapRecord *record;
-    LkInstance *notice;
-} NapiWatch;
 
 typedef struct NapiRef {
     struct list_head link;
@@ -147,6 +134,7 @@ struct NapiEnv {
 
 typedef struct NapiScope {
     size_t mark;
+    size_t v8_mark;
     JSValue escaped;
     bool is_escapable;
     bool has_escaped;
@@ -189,12 +177,6 @@ typedef struct NapiExternal {
     void *hint;
 } NapiExternal;
 
-typedef struct NapiStash {
-    JSContext *ctx;
-    JSValue exception;
-    bool is_held;
-} NapiStash;
-
 /// Memory of an addon behind an `ArrayBuffer`. `is_moved`: a transfer has copied it into memory of the engine, which
 /// is then what the buffer of this block has.
 typedef struct NapiBytes {
@@ -221,7 +203,7 @@ static NapiLibrary *napi_libraries;
 static void napi_env_deref(napi_env env);
 static void napi_env_finalize_in_collection(napi_env env, napi_finalize callback, void *data, void *hint);
 static void napi_ref_delete(NapiRef *ref);
-static void napi_ref_collected(NapiRef *ref);
+static void napi_ref_collected(NapiWatch *watch);
 
 static JSValue napi_get(napi_value value)
 {
@@ -417,7 +399,7 @@ static void napi_scope_open_runtime(LkRuntime *runtime, bool is_escapable)
         state->scopes = scopes;
         state->scope_capacity = capacity;
     }
-    state->scopes[state->scope_count++] = (NapiScope){ .mark = lk_scope_open(runtime), .escaped = JS_UNDEFINED, .is_escapable = is_escapable };
+    state->scopes[state->scope_count++] = (NapiScope){ .mark = lk_scope_open(runtime), .v8_mark = lk_v8_open(runtime), .escaped = JS_UNDEFINED, .is_escapable = is_escapable };
 }
 
 static void *napi_scope_open(LkRuntime *runtime, bool is_escapable)
@@ -437,6 +419,7 @@ static void napi_scope_close(LkRuntime *runtime, void *handle)
         abort();
     }
     NapiScope scope = state->scopes[--state->scope_count];
+    lk_v8_close(runtime, scope.v8_mark);
     lk_scope_close(runtime, scope.mark);
     if (!scope.has_escaped)
         return;
@@ -452,6 +435,7 @@ static void napi_scope_truncate(LkRuntime *runtime, size_t count)
     NapiState *state = napi_state_of(runtime->rt);
     while (state->scope_count > count) {
         NapiScope scope = state->scopes[--state->scope_count];
+        lk_v8_close(runtime, scope.v8_mark);
         lk_scope_close(runtime, scope.mark);
         if (scope.has_escaped)
             JS_FreeValueRT(runtime->rt, scope.escaped);
@@ -588,16 +572,17 @@ static void napi_watch_stop(LkRuntime *runtime, NapiWatch *watch)
         map_delete_record(runtime->rt, &watch->map, watch->record);
 }
 
-static void napi_watch_start(JSContext *ctx, NapiWatch *watch, JSValueConst target, void *native)
+static void napi_watch_start(JSContext *ctx, NapiWatch *watch, JSValueConst target, void (*collected)(NapiWatch *watch))
 {
     JSRuntime *rt = ctx->rt;
     NapiState *state = napi_state_with_classes(rt);
     JSMapRecord *record = js_mallocz_rt(rt, sizeof(*record));
     JSWeakRefRecord *reference = js_malloc_rt(rt, sizeof(*reference));
-    JSValue notice = lk_instance_create(ctx, state->notice_class, JS_NULL, native);
+    JSValue notice = lk_instance_create(ctx, state->notice_class, JS_NULL, watch);
     if (!record || !reference || JS_IsException(notice))
         abort();
     watch->notice = lk_instance_of(notice, state->notice_class);
+    watch->collected = collected;
     watch->map.is_weak = true;
     watch->map.hash_table = &watch->record;
     watch->map.hash_size = 1;
@@ -626,11 +611,11 @@ static bool napi_watch_is_alive(const JSRuntime *rt, const NapiWatch *watch)
 
 static void napi_notice_finalize(void *native)
 {
-    NapiRef *ref = native;
-    if (!ref)
+    NapiWatch *watch = native;
+    if (!watch)
         return;
-    ref->watch.notice = NULL;
-    napi_ref_collected(ref);
+    watch->notice = NULL;
+    watch->collected(watch);
 }
 
 /// Where an object keeps what Node-API adds to it: a property under a private symbol, which is added and read without
@@ -749,8 +734,9 @@ static void napi_drain_one_ref_finalizer(napi_env env, void *data, void *hint)
     napi_ref_finalize(ref);
 }
 
-static void napi_ref_collected(NapiRef *ref)
+static void napi_ref_collected(NapiWatch *watch)
 {
+    NapiRef *ref = list_entry(watch, NapiRef, watch);
     napi_env env = ref->env;
     if (ref->is_owned_by_runtime) {
         napi_finalize callback = ref->callback;
@@ -872,6 +858,15 @@ static napi_env napi_env_new(JSContext *ctx, const napi_module *module, const ch
     list_add_tail(&env->link, &state->envs);
     Bun__napi_register_cleanup_zig(env);
     return env;
+}
+
+napi_env lk_napi_env_for_v8(JSContext *ctx)
+{
+    NapiState *state = napi_state_of(ctx ? ctx->rt : lk_thread_runtime->rt);
+    if (!ctx && !list_empty(&state->envs))
+        ctx = list_entry(state->envs.next, struct NapiEnv, link)->ctx;
+    const napi_module module = { .nm_version = NAPI_VERSION_OF_PLAIN_MODULE, .nm_modname = "v8" };
+    return ctx ? napi_env_new(ctx, &module, "") : NULL;
 }
 
 static void napi_env_release_hooks(napi_env env)
@@ -1271,6 +1266,7 @@ static JSValue napi_function_call(JSContext *caller, JSValueConst callee, JSValu
     bool constructing = flags & JS_CALL_FLAG_CONSTRUCTOR;
     size_t scopes = napi_state_of(runtime->rt)->scope_count;
     size_t mark = lk_scope_open(runtime);
+    size_t v8_mark = lk_v8_open(runtime);
     NapiCall call = { .argc = argc, .argv = arguments, .this_value = lk_peek(this_value), .data = function->data };
     JSStackFrame frame = { .prev_frame = ctx->rt->current_stack_frame, .cur_func = unsafe_unconst(callee), .is_constructor = constructing };
     JSValue result = JS_EXCEPTION;
@@ -1295,6 +1291,7 @@ static JSValue napi_function_call(JSContext *caller, JSValueConst callee, JSValu
         }
     }
     ctx->rt->current_stack_frame = frame.prev_frame;
+    lk_v8_close(runtime, v8_mark);
     lk_pool_drain(runtime, mark);
     lk_settle(runtime, mark);
     runtime->depth--;
@@ -2718,7 +2715,7 @@ napi_status napi_wrap(napi_env env, napi_value js_object, void *native_object, n
     napi_bound_add(env, &ref->bound, napi_wrap_cleanup, native_object, ref);
     napi_hidden_set(ctx, object, napi_private_key(ctx, LK_PRIVATE_napiWrappedContents),
         JS_NewFloat64(ctx, (double)(uintptr_t)ref));
-    napi_watch_start(ctx, &ref->watch, object, ref);
+    napi_watch_start(ctx, &ref->watch, object, napi_ref_collected);
     if (result)
         *result = (napi_ref)ref;
     NAPI_OK(env);
@@ -2767,7 +2764,7 @@ napi_status napi_create_reference(napi_env env, napi_value value, uint32_t count
     if (count > 0)
         napi_ref_hold(ref);
     if (can_be_weak && is_valid_weakref_target(v)) {
-        napi_watch_start(env->ctx, &ref->watch, v, ref);
+        napi_watch_start(env->ctx, &ref->watch, v, napi_ref_collected);
     } else if (can_be_weak) {
         ref->is_eternal = true;
         napi_ref_hold(ref);
@@ -2844,7 +2841,7 @@ napi_status napi_add_finalizer(napi_env env, napi_value js_object, void *native_
     ref->callback = callback;
     ref->hint = hint;
     ref->data = native_object;
-    napi_watch_start(env->ctx, &ref->watch, object, ref);
+    napi_watch_start(env->ctx, &ref->watch, object, napi_ref_collected);
     if (result)
         *result = (napi_ref)ref;
     NAPI_OK(env);
@@ -3089,7 +3086,7 @@ static void napi_finalize_with(napi_env env, JSValueConst object, napi_finalize 
     ref->callback = callback;
     ref->data = data;
     ref->hint = hint;
-    napi_watch_start(env->ctx, &ref->watch, object, ref);
+    napi_watch_start(env->ctx, &ref->watch, object, napi_ref_collected);
 }
 
 /// Node gives a detached buffer for no memory, and runs the finalizer when the view is gone.
@@ -3629,7 +3626,8 @@ static bool napi_run_pending(JSContext *ctx, NapiState *state, void *handle, JSV
         }
         bool ran = true;
         for (size_t i = 0; i < count && ran; i++)
-            ran = napi_run_module(ctx, &modules[i], handle, object);
+            ran = modules[i].nm_flags & NAPI_MODULE_OF_V8 ? lk_v8_run_module(ctx, modules[i].nm_priv, object)
+                                                          : napi_run_module(ctx, &modules[i], handle, object);
         free(modules);
         if (!ran)
             return false;

@@ -111,7 +111,7 @@ static JSContext *collections_any_context(void)
 
 static LkValue collections_keep(JSValueConst v)
 {
-    return lk_own_runtime(lk_thread_runtime, js_dup(v));
+    return lk_own_again(lk_thread_runtime, lk_peek(v));
 }
 
 static LkValue collections_give_up(JSContext *ctx)

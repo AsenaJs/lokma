@@ -1404,6 +1404,9 @@ ${
 }`;
 }
 
+/** Bun wrote these constructors by hand: a call without `new` throws what a class of JavaScript throws. */
+const calledAsClass = new Set(["WebView"]);
+
 function constructorSource(type: ClassType, elements: ElementFunctions, ofModule?: string): string {
   const { construct } = type;
   if (!construct) return "";
@@ -1414,7 +1417,9 @@ function constructorSource(type: ClassType, elements: ElementFunctions, ofModule
     ? `return ${methodName(type, type.call)}(ctx, frame);`
     : type.webIDL && type.illegalConstructor
       ? `return bindgen_throw_illegal_constructor(ctx, ${self});`
-      : `return bindgen_throw_called_without_new(ctx, ${self});`;
+      : calledAsClass.has(type.name)
+        ? `return bindgen_throw_called_as_class(ctx, ${self});`
+        : `return bindgen_throw_called_without_new(ctx, ${self});`;
   const takeThis = `    if (frame->new_target == LK_UNDEFINED)\n        ${called}\n`;
   if (type.illegalConstructor)
     return `
@@ -1566,7 +1571,11 @@ function classSource(type: ClassType, elements: ElementFunctions, ofModule?: str
     `.prototype_base = BINDGEN_BASE_${prototypeBase}`,
     `.type = ${jsTypes[type.jsType]}`,
     ...(type.internalFields.length > 0
-      ? [`.fields_offset = ${offsetOfInternalField(type, 0)}`, `.field_count = ${type.internalFields.length}`]
+      ? [
+          `.fields_offset = ${offsetOfInternalField(type, 0)}`,
+          `.field_count = ${type.internalFields.length}`,
+          `.field_names = ${tableName("field_names")}`,
+        ]
       : []),
     `.payload_offset = ${offsetOfPayload(type)}`,
     `.cell_size = ${type.addsFieldsOnly ? offsetOfInternalField(type, type.internalFields.length) : offsetAfterStruct(type)}`,
@@ -1598,7 +1607,11 @@ ${hasStructSize ? `extern const size_t ${structSize};\n` : ""}${type.hasOwnStruc
     .join(
       "",
     )}${type.internalFieldAccessors.map(accessor => internalFieldAccessorSource(type, accessor)).join("")}${ownClocksSource(type)}
-${table(tableName("prototype"), prototypeRows)}${table(tableName("constructor"), constructorRows)}${table(tableName("own"), ownRows)}const BindgenClass ${self} = {
+${
+  type.internalFields.length > 0
+    ? `static const char *const ${tableName("field_names")}[] = { ${type.internalFields.map(cString).join(", ")} };\n`
+    : ""
+}${table(tableName("prototype"), prototypeRows)}${table(tableName("constructor"), constructorRows)}${table(tableName("own"), ownRows)}const BindgenClass ${self} = {
 ${fields.map(field => `    ${field},`).join("\n")}
 };
 ${type.methods
