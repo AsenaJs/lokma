@@ -369,7 +369,10 @@ static no_inline int t2_set_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst 
         prs = find_own_property(&pr, p, ic->atom);
         if (prs) {
             if ((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE) {
-                t2_remember(ctx->rt, ic, p->shape, NULL, NULL, (char *)pr - (char *)p->prop, ic->atom);
+                if (unlikely(p->is_prototype) && js_is_iteration_name(ic->atom))
+                    js_check_std_array_iterator(ctx, p, ic->atom);
+                else
+                    t2_remember(ctx->rt, ic, p->shape, NULL, NULL, (char *)pr - (char *)p->prop, ic->atom);
                 set_value(ctx, &pr->u.value, value);
                 return 0;
             }
@@ -818,13 +821,41 @@ static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *s
         if (iterator->class_id == JS_CLASS_ARRAY_ITERATOR && next->class_id == JS_CLASS_C_FUNCTION
             && next->u.cfunc.c_function.iterator_next == js_array_iterator_next && next->u.cfunc.magic == 0) {
             JSArrayIteratorData *it = iterator->u.array_iterator_data;
-            if (it->kind == JS_ITERATOR_KIND_VALUE && T2_TAG(it->obj) == JS_TAG_OBJECT) {
+            if (T2_TAG(it->obj) == JS_TAG_OBJECT) {
                 JSObject *list = JS_VALUE_GET_OBJ(it->obj);
-                if (list->class_id == JS_CLASS_ARRAY && it->idx < list->u.array.count && T2_TAG(list->prop[0].u.value) == JS_TAG_INT
-                    && it->idx < (uint32_t)T2_INT(list->prop[0].u.value)) {
-                    sp[0] = js_dup(list->u.array.u.values[it->idx++]);
-                    sp[1] = JS_FALSE;
-                    return 0;
+                if (list->class_id == JS_CLASS_ARRAY && T2_TAG(list->prop[0].u.value) == JS_TAG_INT) {
+                    uint32_t len = (uint32_t)T2_INT(list->prop[0].u.value);
+                    if (it->kind == JS_ITERATOR_KIND_VALUE) {
+                        if (it->idx < list->u.array.count && it->idx < len) {
+                            sp[0] = js_dup(list->u.array.u.values[it->idx++]);
+                            sp[1] = JS_FALSE;
+                            return 0;
+                        }
+                    } else if (it->kind == JS_ITERATOR_KIND_KEY_AND_VALUE) {
+                        if (it->idx < list->u.array.count && it->idx < len) {
+                            JSValue pair[2] = { js_int32(it->idx), js_dup(list->u.array.u.values[it->idx]) };
+                            JSValue tup = JS_NewArrayFrom(ctx, 2, pair);
+                            if (unlikely(JS_IsException(tup))) {
+                                JS_FreeValue(ctx, sp[offset]);
+                                sp[offset] = JS_UNDEFINED;
+                                sf->cur_pc = (uint8_t *)pc;
+                                return -1;
+                            }
+                            it->idx++;
+                            sp[0] = tup;
+                            sp[1] = JS_FALSE;
+                            return 0;
+                        }
+                        if (it->idx >= len) {
+                            JS_FreeValue(ctx, it->obj);
+                            it->obj = JS_UNDEFINED;
+                            JS_FreeValue(ctx, sp[offset]);
+                            sp[offset] = JS_UNDEFINED;
+                            sp[0] = JS_UNDEFINED;
+                            sp[1] = JS_TRUE;
+                            return 0;
+                        }
+                    }
                 }
             }
         }
@@ -1164,7 +1195,7 @@ HELPER(for_in_next) { AFTER(0); return js_for_in_next(ctx, sp) != 0; }
 HELPER(for_of_start)
 {
     AFTER(0);
-    if (js_for_of_start(ctx, sp, pc[0] == OP_for_await_of_start))
+    if (pc[0] == OP_for_await_of_start ? js_for_of_start(ctx, sp, true) : js_for_of_start_lazy(ctx, sp))
         return 1;
     sp[1] = JS_NewCatchOffset(ctx, 0);
     return 0;
@@ -1173,9 +1204,27 @@ HELPER(iterator_get_value_done) { AFTER(0); return js_iterator_get_value_done(ct
 HELPER(iterator_close)
 {
     JSValue object = sp[-3];
+    JSValue next = sp[-2];
     AFTER(0);
-    JS_FreeValue(ctx, sp[-2]);
     sp[-1] = sp[-2] = JS_UNDEFINED;
+    if (T2_TAG(next) == JS_TAG_UNINITIALIZED) {
+        if (likely(ctx->std_array_iterator)) {
+            JS_FreeValue(ctx, object);
+            sp[-3] = JS_UNDEFINED;
+            return 0;
+        }
+        JSValue rec[2] = { object, next };
+        if (js_for_of_materialize(ctx, rec)) {
+            sp[-3] = rec[0];
+            JS_FreeValue(ctx, rec[1]);
+            return 1;
+        }
+        JS_FreeValue(ctx, rec[1]);
+        object = rec[0];
+        sp[-3] = object;
+    } else {
+        JS_FreeValue(ctx, next);
+    }
     if (!JS_IsUndefined(object)) {
         if (JS_IteratorClose(ctx, object, false))
             return 1;
@@ -1188,6 +1237,8 @@ HELPER(iterator_next)
 {
     JSValue v;
     AFTER(0);
+    if (unlikely(T2_TAG(sp[-3]) == JS_TAG_UNINITIALIZED) && js_for_of_materialize(ctx, sp - 4))
+        return 1;
     v = JS_Call(ctx, sp[-3], sp[-4], 1, vc(sp - 1));
     if (FAILED(v))
         return 1;
@@ -1199,6 +1250,8 @@ HELPER(iterator_call)
     JSValue method, v;
     int flags = pc[1];
     AFTER(1);
+    if (unlikely(T2_TAG(sp[-3]) == JS_TAG_UNINITIALIZED) && js_for_of_materialize(ctx, sp - 4))
+        return 1;
     method = JS_GetProperty(ctx, sp[-4], (flags & 1) ? JS_ATOM_throw : JS_ATOM_return);
     if (FAILED(method))
         return 1;

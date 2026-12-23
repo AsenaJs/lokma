@@ -354,7 +354,22 @@ T2_OP(catch) { SD = JS_NewCatchOffset(ctx, A); NEXT; }
 T2_OP(helper) { if (unlikely(CALL_HELPER)) THROW; NEXT; }
 T2_OP(new_object) { if (unlikely(FAR(t2_far_object)(ctx, &SD))) THROW; NEXT; }
 T2_OP(for_of_next) {
-    int r = FAR(t2_for_of_next)(ctx, sf, &SA, B, PTR);
+    JSValue *sp = &SA;
+    JSValue *rec = sp + B;
+    if (likely(T2_TAG(rec[1]) == JS_TAG_UNINITIALIZED)) {
+        JSObject *list = JS_VALUE_GET_OBJ(rec[0]);
+        uint32_t idx = (uint32_t)T2_INT(rec[1]);
+        if (likely(idx < list->u.array.count && T2_TAG(list->prop[0].u.value) == JS_TAG_INT)) {
+            uint32_t len = (uint32_t)T2_INT(list->prop[0].u.value);
+            if (likely(idx < len)) {
+                rec[1] = JS_MKVAL(JS_TAG_UNINITIALIZED, idx + 1);
+                sp[0] = js_dup(list->u.array.u.values[idx]);
+                sp[1] = JS_FALSE;
+                NEXT;
+            }
+        }
+    }
+    int r = FAR(t2_for_of_next)(ctx, sf, sp, B, PTR);
     if (unlikely(r < 0)) THROW;
     NEXT;
 }
