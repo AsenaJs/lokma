@@ -25,6 +25,7 @@ export const HandshakeResponse = b.dictionary(
 );
 
 export const WebSocket = b.class({
+  removable: "WebSocket",
   rustPath: "crate::webcore::WebSocketRef",
   rustTarget: "crate::webcore::WebSocket",
   extends: EventTarget,

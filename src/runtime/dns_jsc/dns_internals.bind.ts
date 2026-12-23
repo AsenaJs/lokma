@@ -18,6 +18,7 @@ const takesRequest = { ...method, returns: b.i32, uses: { req: [table.everything
 const query = { ...takesRequest, args: { req: ReqWrap.withValue, name: b.string.utf8 } } as const;
 
 export const ChannelWrap = b.class({
+  removable: "Dns",
   rustPath: "crate::dns_jsc::Resolver",
   refCounted: true,
   construct: { capability: "js", args: { timeout: b.i32, tries: b.i32, maxTimeout: b.u32 } },

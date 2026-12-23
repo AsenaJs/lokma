@@ -59,6 +59,7 @@ const byName = <const T extends object>(members: T) =>
 /** What `Bun.connect()` resolves to and the `open` handler of `Bun.listen()` takes. */
 function socket<SSL extends boolean>(ssl: SSL) {
   return b.class({
+    removable: "Sockets",
     rustPath: ssl ? "crate::socket::TLSSocket" : "crate::socket::TCPSocket",
     refCounted: true,
     finalize: true,
