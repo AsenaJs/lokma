@@ -1,6 +1,7 @@
 //! `FormatNumeric` of ECMA-402 for `en-US`. The number comes as the text that `ToString` makes of it, so its digits are
 //! the shortest ones that give the same double, and all of them for a `BigInt`.
 
+use crate::parts::Parts;
 use crate::tables;
 use std::cmp::Ordering;
 
@@ -245,7 +246,7 @@ fn round(value: &Decimal, options: &NumberOptions, negative: bool) -> Rounded {
 }
 
 /// The digits of a rounded number as `en-US` writes them. Returns whether it wrote a fraction.
-fn write_digits(out: &mut String, rounded: &Rounded, options: &NumberOptions) -> bool {
+fn write_digits(out: &mut Parts, rounded: &Rounded, options: &NumberOptions) -> bool {
     let value = &rounded.value;
     let digit = |index: i64| {
         usize::try_from(index)
@@ -261,9 +262,9 @@ fn write_digits(out: &mut String, rounded: &Rounded, options: &NumberOptions) ->
         _ => width >= 4,
     };
     for position in (0..width).rev() {
-        out.push(digit(integer - 1 - position));
+        out.extend("integer", digit(integer - 1 - position));
         if is_grouped && position > 0 && position % 3 == 0 {
-            out.push(',');
+            out.push("group", ",");
         }
     }
     let mut fraction = (value.digits.len() as i64 - value.point).max(rounded.minimum_fraction);
@@ -271,9 +272,9 @@ fn write_digits(out: &mut String, rounded: &Rounded, options: &NumberOptions) ->
         fraction = 0;
     }
     if fraction > 0 {
-        out.push('.');
+        out.push("decimal", ".");
         for place in 0..fraction {
-            out.push(digit(value.point + place));
+            out.extend("fraction", digit(value.point + place));
         }
     }
     fraction > 0
@@ -297,7 +298,7 @@ struct Written {
 }
 
 /// The number without its sign, its symbol of a percentage or its currency.
-fn write_finite(out: &mut String, value: &Decimal, options: &NumberOptions, negative: bool) -> Written {
+fn write_finite(out: &mut Parts, value: &Decimal, options: &NumberOptions, negative: bool) -> Written {
     let magnitude = value.magnitude();
     let mut exponent = exponent_of(options.notation, magnitude);
     if options.notation != NOTATION_STANDARD {
@@ -315,21 +316,30 @@ fn write_finite(out: &mut String, value: &Decimal, options: &NumberOptions, nega
         && rounded.value.point == 1;
     match options.notation {
         NOTATION_SCIENTIFIC | NOTATION_ENGINEERING => {
-            out.push('E');
-            out.push_str(&exponent.to_string());
+            out.push("exponentSeparator", "E");
+            if exponent < 0 {
+                out.push("exponentMinusSign", "-");
+            }
+            out.push("exponentInteger", &exponent.unsigned_abs().to_string());
         }
         NOTATION_COMPACT if exponent > 0 => {
             let step = usize::try_from(exponent / 3 - 1).unwrap_or(0).min(3);
             let is_long = options.compact_long != 0 && options.style != STYLE_CURRENCY;
-            out.push_str(if is_long {
-                [" thousand", " million", " billion", " trillion"][step]
+            if is_long {
+                out.push("literal", " ");
+                out.push("compact", ["thousand", "million", "billion", "trillion"][step]);
             } else {
-                ["K", "M", "B", "T"][step]
-            });
+                out.push("compact", ["K", "M", "B", "T"][step]);
+            }
         }
         _ => {}
     }
     Written { is_zero, is_one }
+}
+
+/// The codes of `Intl.supportedValuesOf("currency")`.
+pub fn supported_currencies() -> impl Iterator<Item = &'static str> {
+    tables::CURRENCIES.lines().iter().filter_map(|line| line.split(';').next())
 }
 
 /// The digits that ISO 4217 gives a currency.
@@ -403,19 +413,24 @@ fn parse(text: &[u8]) -> (bool, Value) {
 
 /// `text` is `ToString` of the number, with `-0` for negative zero.
 pub fn format_number(options: &NumberOptions, text: &[u8]) -> String {
+    number_parts(options, text).into_text()
+}
+
+/// What `format_number` writes, in its parts.
+pub fn number_parts(options: &NumberOptions, text: &[u8]) -> Parts {
     let (negative, value) = parse(text);
-    let mut number = String::new();
+    let mut number = Parts::default();
     let neither = Written {
         is_zero: false,
         is_one: false,
     };
     let Written { is_zero, is_one } = match &value {
         Value::NotANumber => {
-            number.push_str("NaN");
+            number.push("nan", "NaN");
             neither
         }
         Value::Infinite => {
-            number.push('∞');
+            number.push("infinity", "∞");
             neither
         }
         Value::Finite(value) => {
@@ -437,21 +452,30 @@ pub fn format_number(options: &NumberOptions, text: &[u8]) -> String {
         _ if negative => "-",
         _ => "",
     };
+    let sign_kind = if sign == "+" { "plusSign" } else { "minusSign" };
     if options.style == STYLE_PERCENT {
-        number.push('%');
+        number.push("percentSign", "%");
     }
     if options.style == STYLE_CURRENCY {
         let text = currency_text(options.currency, options.currency_display, is_one);
         if options.currency_display == CURRENCY_NAME {
-            return format!("{sign}{number} {text}");
+            number.push("literal", " ");
+            number.push("currency", &text);
+            number.prepend(sign_kind, sign);
+            return number;
         }
-        let needs_space = number.starts_with(|first: char| first.is_ascii_digit())
+        let needs_space = number.text.starts_with(|first: char| first.is_ascii_digit())
             && text.ends_with(|last: char| last.is_alphabetic() || last == '.');
-        let space = if needs_space { "\u{a0}" } else { "" };
-        number = format!("{text}{space}{number}");
+        if needs_space {
+            number.prepend("literal", "\u{a0}");
+        }
+        number.prepend("currency", &text);
         if options.accounting != 0 && sign == "-" {
-            return format!("({number})");
+            number.prepend("literal", "(");
+            number.push("literal", ")");
+            return number;
         }
     }
-    format!("{sign}{number}")
+    number.prepend(sign_kind, sign);
+    number
 }

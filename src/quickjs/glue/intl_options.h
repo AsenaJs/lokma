@@ -24,6 +24,11 @@ typedef struct IntlOptionsKeyword {
 typedef struct IntlOptionsTag {
     /// Its code of two or three letters, the current one, or empty.
     char language[4];
+    /// The whole tag in lower case, as long as the visit lasts.
+    const char *text;
+    size_t length;
+    /// Nothing but a language before the extensions.
+    bool is_bare;
     bool has_script;
     bool is_canadian;
     IntlOptionsKeyword kn, kf, co, nu, ca, hc;
@@ -182,8 +187,10 @@ static bool intl_options_parse_tag(const char *tag, size_t length, IntlOptionsTa
     if (s.length <= 3)
         memcpy(locale->language, s.start, s.length);
     intl_options_advance(&s);
+    const char *rest = s.start;
     if (!intl_options_parse_language_rest(&s, &locale->has_script, &locale->is_canadian))
         return false;
+    locale->is_bare = s.start == rest;
     uint64_t singletons = 0;
     while (s.length == 1 && intl_options_is_alphanumeric(&s, 1, 1)) {
         char singleton = s.start[0];
@@ -253,6 +260,8 @@ static bool intl_options_add_tag(JSContext *ctx, JSValueConst value, IntlOptions
             lower[i] = tag[i] >= 'A' && tag[i] <= 'Z' ? tag[i] - 'A' + 'a' : tag[i];
         IntlOptionsTag parsed;
         is_valid = intl_options_parse_tag(lower, length, &parsed);
+        parsed.text = lower;
+        parsed.length = length;
         if (is_valid)
             visit(opaque, &parsed);
         else

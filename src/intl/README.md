@@ -10,6 +10,7 @@ The texts of `toLocaleString`, `toLocaleDateString`, `toLocaleTimeString` and of
 | --- | --- | --- |
 | `en-dates.zst` | 1296 | A pattern for one set of fields. `date.rs` has the order: 864 for era, weekday, year, month, day, then 432 for hour cycle, hour, minute, second, day period, fraction digits |
 | `en-currencies.zst` | 307 | `code;digits;symbol;narrow symbol;name of one;name of others` |
+| `zone-list.zst` | 445 | A zone of `Intl.supportedValuesOf("timeZone")` |
 | `zones.zst` | 597 | `zone;name;summer;long name;summer;short name;summer[;offset]`, sorted without regard to case. "Summer" is what the flag `isdst` of the system's zone file says, or in a line with an offset (in seconds) that the zone has this offset |
 
 ## What differs from the stock `bun`

@@ -51,6 +51,11 @@ LkValue lk_temporal_object(JSContext *ctx);
 /// Unit `temporal`. Gives `Date.prototype` of this realm its `toTemporalInstant`.
 bool lk_temporal_define_date(JSContext *ctx);
 
+/// Unit `intl_object`. `globalThis.Intl` of this realm.
+LkValue lk_intl_object(JSContext *ctx);
+/// Unit `vm`. Gives the global of `ctx` its `Intl`, made at the first read. False with an exception.
+bool lk_intl_define(JSContext *ctx);
+
 /// Notes that script of `from` has made `derived`, a context of `node:vm`: it is retired together with `from`.
 void lk_realm_derive(JSContext *derived, JSContext *from);
 
