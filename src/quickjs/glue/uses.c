@@ -298,12 +298,17 @@ static bool uses_is_main_module(const UsesReader *reader, uint32_t path)
         && uses_path_is(reader, uses_path(reader->paths[path].parent), USES_ROOT, "process");
 }
 
-/// Whoever has the value at `path` can get a module object from it, and with that load any module.
+/// Whoever has the value at `path` can get a module object from it, and with that load any module. An entry of
+/// `require.cache` or `module.children` is one.
 static bool uses_hands_out_modules(const UsesReader *reader, uint32_t path)
 {
     if (path < USES_FIRST_NAMED)
         return false;
     if (uses_is_main_module(reader, path))
+        return true;
+    uint32_t holder = reader->paths[path].parent;
+    if (holder >= USES_FIRST_NAMED && (uses_atom_is(reader->ctx, reader->paths[holder].name, "cache") || uses_atom_is(reader->ctx, reader->paths[holder].name, "children"))
+        && uses_hands_out_modules(reader, holder))
         return true;
     JSAtom name = reader->paths[path].name;
     if (!uses_atom_is(reader->ctx, name, "constructor") && !uses_atom_is(reader->ctx, name, "parent") && !uses_atom_is(reader->ctx, name, "main")
@@ -414,6 +419,8 @@ static void uses_read_computed(UsesWalk *walk, UsesValue object, UsesValue key, 
 {
     *value = uses_other();
     if (object.kind == USES_FUNCTION)
+        uses_let_go(walk->reader, object);
+    if (object.kind == USES_PATH && key.kind == USES_PLAIN && uses_hands_out_modules(walk->reader, object.index))
         uses_let_go(walk->reader, object);
     if (object.kind != USES_PATH || key.kind == USES_NOTHING || key.kind == USES_PLAIN)
         return;

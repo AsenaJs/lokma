@@ -350,11 +350,15 @@ static void a_module_object_that_gets_away_can_load_any(void)
         { "?", "exports.a = module.children" },
         { "?", "exports.a = require.main" },
         { "?", "require.cache[exports.x]" },
+        { "?", "exports.a = require.cache['/app/plugin.js']" },
+        { "?", "module.children[0].require('node:net')" },
         { "?", "exports.a = process.mainModule" },
         { "?", "exports.a = process.mainModule.constructor" },
     };
     EXPECT_EACH(uses_of_wrapped, scripts);
     uses_of_wrapped("if (require.main === module) exports.a = require.main.filename + module.parent.id");
+    HAS_NOT("?");
+    uses_of_wrapped("exports.a = module.paths[0] + require.cache['/app/plugin.js'].id");
     HAS_NOT("?");
     uses_of("log(import.meta.main)");
     HAS_NOT("?");
