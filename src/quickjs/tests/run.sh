@@ -33,6 +33,7 @@ within() {
 }
 
 bun "$sources/codegen/generate-node-errors.ts" --codegen-path="$out/codegen" --types-path="$out/codegen"
+bun "$here/asked.ts"
 
 prepare() {
   mode=$1
