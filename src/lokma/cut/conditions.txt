@@ -28,7 +28,7 @@ always	^bun_runtime::cli::test_command::handle_top_level_test_error_before_javas
 always	^lk_module_mock_(is|original_builtin|evict_loaded)$|^module_mock_(instance|class|view_of_commonjs|has|copy_exports|original_builtin_id|evict_table|take_table|state|evict_keys|table)$
 #
 # Options are read for `--compile-exec-argv` of the build, and with `--keep=build:options` for `BUN_OPTIONS`.
-build:options	^lokma_options_use$|^<?&?\[?bun_clap::|<bun_clap::|^<?bun_runtime::cli::(command::create_context_data|arguments::(?!parse_)|run_compiled::exit_with_decoded|compile_options::(apply_runtime_flags|checks_before_each_run|reject_unknown_flags)|getcwd_or_exe_dir$|print_(version|revision)_and_exit$)
+build:options	^lokma_options_use$|^<?&?\[?bun_clap::|<bun_clap::|^<?bun_runtime::cli::(command::create_context_data|arguments::(?!parse_)|run_compiled::exit_with_decoded|compile_options::(apply_runtime_flags|checks_before_each_run|reject_unknown_flags|suggest$|exit_with_message$|exit_for_misplaced_program_file_flag$)|compile_command::printing::print_error_and_notes$|apply_watch_mode_flags$|getcwd_or_exe_dir$|print_(version|revision)_and_exit$)
 #
 # `src/lokma/cut/features.rs` tells the runtime that these are gone, and Bun asks before it enters them.
 never	^<*bun_runtime::server::html_bundle::(?!\w+\sas\sbun_jsc::JsClass>)|::(apply_static_route|route_raw::cb)::<bun_runtime::server::html_bundle::Route,|ServePlugins>::(get_or_start_load|init_pending|load_and_resolve_plugins)

@@ -199,6 +199,10 @@ for (const [condition, names] of [
       "bun_runtime::cli::arguments::parse",
       "<bun_clap::streaming::StreamingClap>::next",
       "bun_runtime::cli::compile_options::reject_unknown_flags",
+      "bun_runtime::cli::compile_options::suggest",
+      "bun_runtime::cli::compile_options::exit_with_message",
+      "bun_runtime::cli::compile_command::printing::print_error_and_notes",
+      "bun_runtime::cli::apply_watch_mode_flags",
     ],
   ],
   [
