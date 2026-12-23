@@ -27,8 +27,24 @@ import { readFileSync } from "node:fs";
 import { BuildError } from "../error.ts";
 import type { SectionGraph } from "../trim/graph.ts";
 import { readBuiltins, type Builtin, type Member, type Uses } from "./cut-pieces.ts";
-import { armsIn, classOfConstructor, globalsIn, identifiers, nameInError, pathsIn, takenIn } from "./cut-text.ts";
+import {
+  armsIn,
+  classOfConstructor,
+  globalsIn,
+  identifiers,
+  nameInError,
+  otherNamesIn,
+  pathsIn,
+  takenIn,
+  takersIn,
+} from "./cut-text.ts";
 import type { Linked, Reference } from "./cut-tables.ts";
+
+/**
+ * What a function reads only if something else has brought it. The printer of warnings asks first: without `process.stderr`,
+ * which has all streams behind it, a warning goes to the file of errors (`lk_process_writes_warnings_itself`).
+ */
+const notBroughtBy = new Map([["process.stderr", /\bcreateOnWarning\(processObject,/]]);
 
 /** Bits of a section. The numbers are those of `src/lokma/cut/rules.rs`. */
 export const SectionFlag = {
@@ -136,7 +152,9 @@ const glue = /(^|\/)lokma(\.c)?\.o$/;
 const asksForClass =
   /^Bun__Bindgen__\w+__(fromJS|fromJSDirect|isInstance|memoryCost|estimatedSize|finalize|visit\w*)$|^bindgen_\w+_js\w+Prototype(Function|Getter|Setter)_|^jsFunctionInherits$|^bindgen_(class_of|is_instance)/;
 const releases =
-  /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_(simdutf_use_fast|options_use)$|^lk_parser_use$|::fix_dead_code_elimination$/;
+  /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_(simdutf_use_fast|options_use|command_line_use)$|^lk_(parser|stream_of_errors)_use$|::fix_dead_code_elimination$/;
+/** Functions that only say that a part is there. One that shares its code with another function would not be left out. */
+const saysThatPartIsThere = /^lokma_\w+_use(_fast)?$|^lk_\w+_use$/;
 /** An executable with a program in it runs no command. */
 const start = "bun_runtime::cli::command::start";
 const commands =
@@ -204,6 +222,8 @@ class RuleBuilder {
   readonly #guards = new Map<number, number[]>();
   readonly #names = new Map<number, { name: string; prefix: string }>();
   readonly #builtins = new Map<string, BuiltinRule>();
+  /** Functions of the built-in modules that take `process` or `Bun` as a parameter of that name. */
+  readonly #takers = new Set<string>();
   readonly #builtinByName = new Map<string, BuiltinRule>();
   #nodeCount: number;
 
@@ -237,6 +257,9 @@ class RuleBuilder {
       if (graph.output[node] === ".got") this.#flags[node]! |= SectionFlag.Explicit | SectionFlag.Zeroed;
       if (this.#isCode(node) && this.#allNames[node]!.every(name => releases.test(name)))
         this.#flags[node]! |= SectionFlag.Release;
+      const own = new Set(this.#allNames[node]);
+      if (own.size > 1 && [...own].some(name => saysThatPartIsThere.test(name)))
+        this.#fail(`one function has the names ${[...own].join(", ")}: the linker found the same code`);
       if (graph.isExported[node] && !graph.isRoot[node])
         this.#when(this.#always(), ["p:process.dlopen", "p:process.*", "g:*", "i:bun:ffi", "i:*"], node);
       for (const { mark } of this.#references[node]!) {
@@ -439,6 +462,7 @@ class RuleBuilder {
         })),
       };
       this.#builtins.set(`${builtin.kind} ${builtin.id}`, rule);
+      for (const name of takersIn(builtin.text)) this.#takers.add(name);
       if (!this.#builtinByName.has(builtin.name)) this.#builtinByName.set(builtin.name, rule);
     }
     for (const rule of this.#builtins.values()) this.#addPieces(rule);
@@ -478,8 +502,9 @@ class RuleBuilder {
         ? []
         : [...piece.text.matchAll(/\$require\((\d+)\)\)*(?!\)*\??\.)/g)].map(match => Number(match[1])),
     );
+    const otherNames = otherNamesIn(builtin.text);
     const use = (node: number, text: string, uses: Uses) => {
-      this.#learnText(node, text, uses);
+      this.#learnText(node, text, uses, otherNames);
       const isHandedOn = text.includes("$={...") || /\$=\(?\$require\(\d+\)\)?;/.test(text);
       const take = (id: number) => {
         const module = this.#builtins.get(`module ${id}`)?.builtin.name;
@@ -560,7 +585,7 @@ class RuleBuilder {
   }
 
   /** The words that a text of a built-in module brings. */
-  #learnText(node: number, text: string, uses: Uses): void {
+  #learnText(node: number, text: string, uses: Uses, otherNames: Map<string, string>): void {
     for (const word of uses.words) {
       this.#learn(node, "w:" + word);
       if (word.startsWith("$")) this.#learn(node, "b:" + word.slice(1));
@@ -570,7 +595,8 @@ class RuleBuilder {
     if (globals.has("*")) this.#learn(node, "n:*");
     for (const [, name] of text.matchAll(/(?:\$natives|(?<![\w$.])globalThis)\??\.([A-Za-z_$][\w$]*)/g))
       this.#learn(node, "n:" + name);
-    for (const path of pathsIn(text)) this.#learn(node, "p:" + path);
+    for (const path of pathsIn(text, otherNames, this.#takers))
+      if (notBroughtBy.get(path)?.test(text) !== true) this.#learn(node, "p:" + path);
   }
 
   /**

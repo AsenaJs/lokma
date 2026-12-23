@@ -64,7 +64,7 @@ const identifiers = /[A-Za-z_$][A-Za-z0-9_$]*/g;
 const pureCalls =
   /^(\$require|\$lazy|\$builtin|\$?Symbol(\.for|For)?|SymbolFor|\$?(Safe)?(Weak)?(Map|Set|Ref)|\$?RegExp|\$?Object\.(freeze|create|keys)|Object(Freeze|Create|Keys)|\$?Array|\$?Array\.from|\$toClass|uncurryThis|hideFromStack|\$natives[\w.]*|\$?BigInt|\$?Error|\$?Uint8Array|Buffer\.(alloc|from)|\$?FinalizationRegistry|\$call|\$apply|\$getByIdDirect|\$?Promise|makeSafe)$/;
 const preparingCalls =
-  /^(ObjectDefineProperty|ObjectDefineProperties|ObjectSetPrototypeOf|\$?Object\.(defineProperty|defineProperties|setPrototypeOf|assign)|\$toClass|inherits|\$inherits)$/;
+  /^(ObjectDefineProperty|ObjectDefineProperties|ObjectSetPrototypeOf|\$?Object\.(defineProperty|defineProperties|setPrototypeOf|assign)|\$assignPrototype|\$toClass|inherits|\$inherits)$/;
 /** The engine and `await` ask for them without a name in any text. */
 const membersThatStay = new Set(["constructor", "then"]);
 
