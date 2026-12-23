@@ -277,6 +277,23 @@ often(i => {
   check("a class", JSON.stringify(new Wide(i % 2)), JSON.stringify({ a: 1, b: 2, c: 3, d: 4, e: 5, ...(i % 2 ? { f: 6, g: 7, h: 8, i: 9, j: 10 } : {}) }));
   check("a class above it", Object.keys(new Wider(i % 3)).join(""), i % 3 ? "abcdefghijkl" : "abcdekl");
 });
+const sameBlock = make("o,k", "return o[k]"), hasBlock = make("o,k", "return k in o"), ownBlock = make("o,k", "return Object.prototype.hasOwnProperty.call(o, k)");
+const putBlock = make("o,k,v", "o[k] = v"), fieldBlock = make("k,v", "return class { [k] = v; }"), literalBlock = make("k,v", "return { [k]: v }");
+for (const [what, turn] of [["a symbol", t => Symbol(t)], ["a symbol for all", t => Symbol.for(t)]]) {
+  const letters = `<one block, ${what}>`.slice(1, -1), symbol = turn(letters), given = symbol.description, texts = [letters, given, [...letters].join("")];
+  const some = shape => Array.from({ length: 6 }, (_, n) => { const o = {}; for (let i = 0; i < n; i++) o[`s${i}`] = i; if (shape) o[symbol] = "symbol"; return o; });
+  const objects = some(true), Field = fieldBlock(symbol, "field");
+  often(() => { for (const o of objects) { sameBlock(o, symbol); hasBlock(o, symbol); ownBlock(o, symbol); putBlock(o, symbol, "symbol"); } for (const o of some(false)) putBlock(o, symbol, "new"); new Field(); literalBlock(symbol, "literal"); }, 300);
+  for (const text of texts) {
+    check(`${what}: its text is another name`, objects.map(o => [sameBlock(o, text), hasBlock(o, text), ownBlock(o, text)]).join(), Array(6).fill(",false,false").join());
+    for (const o of some(true)) { putBlock(o, text, "text"); check(`${what}: a write under its text`, [sameBlock(o, symbol), sameBlock(o, text), o[letters], Object.keys(o).at(-1), Reflect.ownKeys(o).at(-1) === symbol].join(), `symbol,text,text,${letters},true`); }
+    for (const o of some(false)) { putBlock(o, text, "text"); check(`${what}: a new property under its text`, [hasBlock(o, symbol), sameBlock(o, text), Object.keys(o).at(-1)].join(), `false,text,${letters}`); }
+    check(`${what}: a field and a literal`, [new (fieldBlock(text, 1))()[letters], symbol in new (fieldBlock(text, 1))(), literalBlock(text, 2)[letters], symbol in literalBlock(text, 2)].join(), "1,false,2,false");
+  }
+  const first = `<text first, ${what}>`.slice(1, -1), named = some(false); for (const o of named) o[first] = "text";
+  often(() => { for (const o of named) { sameBlock(o, first); hasBlock(o, first); putBlock(o, first, "text"); } }, 300);
+  const second = turn(first); for (const o of named) { check(`${what} of a name`, [sameBlock(o, second), hasBlock(o, second)].join(), ",false"); putBlock(o, second, "symbol"); check(`${what} of a name, written`, [o[first], o[second]].join(), "text,symbol"); }
+}
 class Phase { constructor(n) { for (let i = 0; i < n; i++) this[`p${i}`] = i; } }
 class Fixed { a = 1; b = 2; c = 3; d = 4; e = 5; constructor(more) { if (more) { this.f = 6; this.g = 7; } } }
 const kept = [], readLast = make("o,k", "return o[k]"), readThird = make("o", "return o.p2");

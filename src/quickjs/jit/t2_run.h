@@ -24,6 +24,8 @@ static inline __attribute__((always_inline)) void t2_check_flags(void)
     T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_EXTENSIBLE, extensible = 1);
     T2_CHECK_FLAG(JSObject, uint16_t, T2_FLAGS_AT, T2_IS_HTMLDDA, is_HTMLDDA = 1);
     T2_CHECK_FLAG(JSString, uint32_t, 0, T2_LENGTH, len = T2_LENGTH);
+    T2_CHECK_FLAG(JSString, uint32_t, T2_NAME_AT, T2_NAME, atom_type = 3);
+    T2_CHECK_FLAG(JSString, uint32_t, T2_NAME_AT, T2_TEXT_NAME, atom_type = JS_ATOM_TYPE_STRING);
 #undef T2_CHECK_FLAG
 }
 
@@ -176,8 +178,12 @@ static inline void *t2_key(void *name, int kind)
     return (char *)name + kind;
 }
 
-/// Whether the address of a key can be that of a name, which the table knows: a text that is no name has an address that no entry has.
-static inline bool t2_can_be_name(JSValueConst key) { return T2_TAG(key) == JS_TAG_SYMBOL || T2_TAG(key) == JS_TAG_STRING; }
+/// Whether the address of a key is that of a name, which the table may know. A text has to be one itself: `Symbol(text)` makes the block of
+/// the text the symbol, and `description` gives it back as a text. The kind of a block does not change as long as it is a name.
+static inline bool t2_can_be_name(JSValueConst key)
+{
+    return T2_TAG(key) == JS_TAG_SYMBOL || (T2_TAG(key) == JS_TAG_STRING && T2_IS_NAME(JS_VALUE_GET_PTR(key)));
+}
 
 /// Where the table has room for what a name leads to in a shape.
 static inline T2Known *t2_known(const JSRuntime *rt, const JSShape *shape, const void *key)
