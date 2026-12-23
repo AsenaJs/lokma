@@ -15,6 +15,18 @@
 #include "expected.h"
 #include "napi/host.h"
 
+void lk_process_each(JSRuntime *engine, void (*each)(void *opaque, JSValueConst process), void *opaque)
+{
+}
+
+void lk_bindgen_each_field(JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque)
+{
+}
+
+void lk_module_each_field(JSRuntime *engine, JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque)
+{
+}
+
 static void *event_loop = &event_loop;
 
 void *Bun__VirtualMachine__uvLoop(void *bun_vm)

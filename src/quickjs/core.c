@@ -1,8 +1,6 @@
 #include "engine/quickjs.c"
 #include "lokma.h"
 
-#include <pthread.h>
-
 _Static_assert(JS_ARENA_ALIGN == 8, "three bits of a heap pointer are free");
 
 _Thread_local LkRuntime *lk_thread_runtime;
@@ -615,9 +613,21 @@ typedef struct LkForeignMemory {
     void *hint;
 } LkForeignMemory;
 
-static pthread_mutex_t lk_foreign_lock = PTHREAD_MUTEX_INITIALIZER;
+static js_mutex_t lk_foreign_mutex;
+static js_once_t lk_foreign_once = JS_ONCE_INIT;
 static LkForeignMemory *lk_foreign;
 static _Atomic(size_t) lk_foreign_count;
+
+static void lk_foreign_init(void)
+{
+    js_mutex_init(&lk_foreign_mutex);
+}
+
+static void lk_foreign_lock(void)
+{
+    js_once(&lk_foreign_once, lk_foreign_init);
+    js_mutex_lock(&lk_foreign_mutex);
+}
 
 /// The pointer to the first record of `bytes`, which is null if there is none. The lock is held.
 static LkForeignMemory **lk_foreign_find(const void *bytes)
@@ -634,27 +644,27 @@ bool lk_shared_adopt(void *bytes, void (*release)(void *bytes, void *hint), void
     if (!record)
         return false;
     *record = (LkForeignMemory){ .bytes = bytes, .release = release, .hint = hint };
-    pthread_mutex_lock(&lk_foreign_lock);
+    lk_foreign_lock();
     LkForeignMemory **end = &lk_foreign;
     while (*end)
         end = &(*end)->next;
     *end = record;
     (*lk_foreign_find(bytes))->references++;
     atomic_fetch_add(&lk_foreign_count, 1);
-    pthread_mutex_unlock(&lk_foreign_lock);
+    js_mutex_unlock(&lk_foreign_mutex);
     return true;
 }
 
 void lk_shared_disown(void *bytes, void (*release)(void *bytes, void *hint), void *hint)
 {
-    pthread_mutex_lock(&lk_foreign_lock);
+    lk_foreign_lock();
     LkForeignMemory *found = NULL;
     for (LkForeignMemory *record = lk_foreign; record; record = record->next)
         if (record->bytes == bytes && record->release == release && record->hint == hint)
             found = record;
     if (found)
         found->release = NULL;
-    pthread_mutex_unlock(&lk_foreign_lock);
+    js_mutex_unlock(&lk_foreign_mutex);
     lk_shared_release(bytes);
 }
 
@@ -663,7 +673,7 @@ static bool lk_foreign_count_reference(void *bytes, bool is_new)
 {
     if (!atomic_load(&lk_foreign_count))
         return false;
-    pthread_mutex_lock(&lk_foreign_lock);
+    lk_foreign_lock();
     LkForeignMemory *first = *lk_foreign_find(bytes), *gone = NULL;
     if (first) {
         if (is_new) {
@@ -680,7 +690,7 @@ static bool lk_foreign_count_reference(void *bytes, bool is_new)
             }
         }
     }
-    pthread_mutex_unlock(&lk_foreign_lock);
+    js_mutex_unlock(&lk_foreign_mutex);
     while (gone) {
         LkForeignMemory *record = gone;
         gone = record->next;

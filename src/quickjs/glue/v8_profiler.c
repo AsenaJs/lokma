@@ -104,7 +104,7 @@ static uint32_t v8_profile_walk(const ProfilerState *state, const ProfilerLog *l
 static void v8_profile_tick(ProfilerReport *report, ProfilerTreeNode *node, const ProfilerFrame *top)
 {
     const ProfilerFunction *function = &report->state->functions[top->function];
-    if (function->is_native || !top->is_at_a_call || top->line <= 0)
+    if (function->is_native || !top->is_placed || top->line <= 0)
         return;
     ProfilerPlace at = profiler_place(report, top->function, top->line, top->column);
     if (at.url != profiler_place(report, top->function, function->line, function->column).url || at.line <= 0)
