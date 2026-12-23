@@ -88,7 +88,7 @@ TypeError: node:http was left out of this executable. To keep it, build with --k
 
 The exception: a child process that takes the names of its events from the keys of an object, as `for (const k in handlers) process.on(k, handlers[k])` with `{ message() {} }`. A key is no text of the program, so the channel to the parent is left out and the child hears nothing. `--keep=process.channel` keeps it.
 
-A module can also be there in part, because another built-in module uses a piece of it. The program does not get such a module: an object without some of its exports would say nothing about what is missing. It gets the same error.
+A module can also be there in part, because another built-in module uses a piece of it. The program does not get such a module: an object without some of its exports would say nothing about what is missing. It gets the same error, and `--keep` with the module makes it whole.
 
 If a program computes the name of a module and has bare names in its texts, the build says so once, on stderr, with the option ready to copy: at most ten modules, the largest first.
 

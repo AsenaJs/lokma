@@ -42,12 +42,12 @@ pub fn words_to_keep(rules: &Rules, name: &[u8]) -> Option<Vec<Vec<u8>>> {
     Some(words)
 }
 
-/// The modules that a computed name could have meant and that `needs` does not keep, the largest first, each as `--keep`
-/// takes it, and how many there are beside the ones given.
+/// The modules that a computed name could have meant and that `needs` does not keep as a whole, the largest first, each as
+/// `--keep` takes it, and how many there are beside the ones given.
 pub fn modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) -> (Vec<Vec<u8>>, usize) {
-    let weight = |module: Option<&[u8]>| {
+    let keep = |module: Option<&[u8]>| {
         let words = needs.words.iter().map(|word| &word[..]).chain(module);
-        weight_of(tables, &rules.keep(tables, words))
+        rules.keep(tables, words)
     };
     let mut names: Vec<_> = needs.names_without_prefix.iter().collect();
     names.sort_unstable();
@@ -56,13 +56,18 @@ pub fn modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) -> (Vec<V
     let mut before = None;
     for name in names {
         let word = [b"i:", &name[..]].concat();
-        if !rules.words().any(|known| known == word) {
+        if !rules.words().any(|known| known == word) || needs.words.contains(&word) {
             continue;
         }
-        let before = *before.get_or_insert_with(|| weight(None));
-        let more = weight(Some(&word)).saturating_sub(before);
-        if more > 0 {
-            modules.push((more, rules.module_named(name)));
+        let (kept, weight) = before.get_or_insert_with(|| {
+            let kept = keep(None);
+            let weight = weight_of(tables, &kept);
+            (kept, weight)
+        });
+        let module = rules.module_named(name);
+        let more = weight_of(tables, &keep(Some(&word))).saturating_sub(*weight);
+        if more > 0 || kept.is_in_part(rules, &module) {
+            modules.push((more, module));
         }
     }
     modules.sort_by(|(one, name), (other, second)| other.cmp(one).then(name.cmp(second)));
@@ -166,5 +171,21 @@ mod tests {
         );
         needs.words.push(b"i:fs".to_vec());
         assert_eq!(modules_in_doubt(&rules, &tables, &needs), (vec![], 0));
+    }
+
+    #[test]
+    fn a_module_that_is_there_in_part_is_in_doubt() {
+        let (tables, bytes) = rules();
+        let rules = Rules::decode(&bytes, 8).unwrap();
+        let needs = Needs {
+            words: [&b"w:use"[..], b"x:read", b"x:write"]
+                .map(<[u8]>::to_vec)
+                .into(),
+            names_without_prefix: [Box::from(&b"fs"[..])].into(),
+        };
+        assert_eq!(
+            modules_in_doubt(&rules, &tables, &needs),
+            (vec![b"node:fs".to_vec()], 0)
+        );
     }
 }

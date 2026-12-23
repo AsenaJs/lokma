@@ -173,6 +173,12 @@ impl Kept {
         self.sources[word].map(|node| node as usize)
     }
 
+    /// Whether the built-in module `name` can lack some of its exports.
+    pub(crate) fn is_in_part(&self, rules: &Rules, name: &[u8]) -> bool {
+        let mut modules = rules.builtins.iter().filter(|builtin| builtin.is_module);
+        modules.any(|builtin| *builtin.name == *name && self.is_partial(rules, builtin))
+    }
+
     /// Whether nobody takes the module as a whole, so that exports of it can be missing.
     pub(crate) fn is_partial(&self, rules: &Rules, builtin: &Builtin) -> bool {
         let all = [b"x:", &builtin.name[..], b":*"].concat();
@@ -634,8 +640,8 @@ pub(crate) mod tests {
             .collect();
         let tables = Tables::of(&[".text"], &sections);
         let mut out = Writer::default();
-        out.number(15).number(5);
-        for word in ["g:fetch", "i:fs", "x:read", "x:write", "x:node:fs:*"] {
+        out.number(15).number(6);
+        for word in ["g:fetch", "i:fs", "x:read", "x:write", "x:node:fs:*", "w:use"] {
             out.text(word);
         }
         out.0.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0]);
@@ -644,10 +650,11 @@ pub(crate) mod tests {
         out.number(5).list(13, &[10]);
         out.number(1).list(14, &[12]);
         out.number(1).number(1).list(0, &[3]);
-        out.number(5);
+        out.number(6);
         for (holder, target, words) in [
             (0, 1, &[0_i64][..]),
             (0, 8, &[1]),
+            (0, 8, &[5]),
             (11, 13, &[2]),
             (11, 14, &[3]),
             (3, 4, &[0]),
