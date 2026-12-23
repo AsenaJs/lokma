@@ -843,6 +843,21 @@ JSValue lk_module_mock_require(JSContext *realm, JSValueConst name)
     return answer == LK_UNDEFINED ? JS_UNINITIALIZED : lk_dup(answer);
 }
 
+bool lk_module_mock_is_uncalled_factory(JSContext *realm, JSValueConst key)
+{
+    return false;
+}
+
+JSValue lk_module_mock_result(JSContext *realm, JSValueConst key)
+{
+    return JS_UNDEFINED;
+}
+
+bool lk_module_mock_hides_default(JSContext *realm, JSValueConst key)
+{
+    return false;
+}
+
 JSValue lk_module_mock_redirect(JSContext *realm, JSValue key, JSValueConst importer)
 {
     return key;

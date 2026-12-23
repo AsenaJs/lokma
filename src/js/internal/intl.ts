@@ -7,18 +7,18 @@ function define(object, name, value) {
   ObjectDefineProperty(object, name, { __proto__: null, value, writable: true, configurable: true });
 }
 
-function defineIntl(intl, displayName) {
+function defineIntl(intl, displayName, brand) {
   const { getCanonicalLocales, NumberFormat } = intl;
   const supported = NumberFormat.supportedLocalesOf;
   const { formatToParts, resolvedOptions } = NumberFormat.prototype;
-  const formatOf = Object.getOwnPropertyDescriptor(NumberFormat.prototype, "format").get;
+  const formatOf = Object.getOwnPropertyDescriptor(NumberFormat.prototype, "format")!.get!;
   const homes = { __proto__: null, en: "US", tr: "TR" };
 
   function resolveLocale(locales) {
     for (const tag of getCanonicalLocales(locales)) {
       const found = /^([a-z]{2,3})(-[A-Z][a-z]{3})?(-[A-Z]{2})?(-|$)/.exec(tag);
       const home = found && homes[found[1]];
-      if (home !== undefined && home !== null) return found[3] === `-${home}` ? `${found[1]}-${home}` : found[1];
+      if (home !== undefined && home !== null) return found![3] === `-${home}` ? `${found![1]}-${home}` : found![1];
     }
     return "en-US";
   }
@@ -135,8 +135,8 @@ function defineIntl(intl, displayName) {
 
     resolvedOptions() {
       const type = this.#type;
-      const digits = apply(resolvedOptions, this.#numbers, []);
-      const result = { locale: this.#locale, type, notation: digits.notation };
+      const digits: any = apply(resolvedOptions, this.#numbers, []);
+      const result: any = { locale: this.#locale, type, notation: digits.notation };
       if (digits.compactDisplay !== undefined) result.compactDisplay = digits.compactDisplay;
       for (const name of digitOptions) if (digits[name] !== undefined) result[name] = digits[name];
       result.pluralCategories = this.#rules.map(rule => rule.category);
@@ -147,7 +147,7 @@ function defineIntl(intl, displayName) {
   add(PluralRules, "PluralRules", true);
 
   function stringList(list) {
-    const strings = [];
+    const strings: string[] = [];
     if (list === undefined) return strings;
     for (const item of list) {
       if (typeof item !== "string") throw new TypeError("Intl.ListFormat takes strings only");
@@ -157,7 +157,7 @@ function defineIntl(intl, displayName) {
   }
 
   function listParts(list, [pair, middle, end]) {
-    const parts = [];
+    const parts: any[] = [];
     for (let i = 0; i < list.length; i++) {
       if (i > 0)
         parts.push({ type: "literal", value: list.length === 2 ? pair : i === list.length - 1 ? end : middle });
@@ -239,7 +239,7 @@ function defineIntl(intl, displayName) {
       if (!Number.isFinite(number)) throw new RangeError("the value of a relative time must be finite");
       const isPast = number < 0 || Object.is(number, -0);
       const absolute = Math.abs(number);
-      const parts = apply(formatToParts, this.#numbers, [absolute]);
+      const parts: any = apply(formatToParts, this.#numbers, [absolute]);
       const isOne = parts.length === 1 && parts[0].value === "1";
       const lookUp = wordsOf(this.#locale);
       if (this.#numeric === "auto" && parts.length === 1) {
@@ -327,12 +327,12 @@ function defineIntl(intl, displayName) {
     }
 
     #language(code) {
-      const found = languageTag.exec(code);
+      const found = languageTag.exec(code)!;
       if (found[4]) return undefined;
       const isDialect = this.#languageDisplay === "dialect";
       const base = found[1];
-      let script = found[2]?.slice(1);
-      let region = found[3]?.slice(1);
+      let script: string | undefined = found[2]?.slice(1);
+      let region: string | undefined = found[3]?.slice(1);
       let name;
       if (isDialect) {
         if (script !== undefined && region !== undefined) name = this.#name("language", `${base}-${script}-${region}`);
@@ -344,7 +344,7 @@ function defineIntl(intl, displayName) {
       }
       name ??= this.#name("language", base);
       if (name === undefined) return undefined;
-      const rest = [];
+      const rest: any[] = [];
       if (script !== undefined) rest.push(this.#name("script", script));
       if (region !== undefined) rest.push(this.#name("region", region));
       if (rest.includes(undefined)) return undefined;
@@ -357,7 +357,7 @@ function defineIntl(intl, displayName) {
       let text = given;
       let name;
       if (type === "language") {
-        if (text.includes("_") || !languageTag.test((text = getCanonicalLocales(text)[0])) || languageTag.exec(text)[5])
+        if (text.includes("_") || !languageTag.test((text = getCanonicalLocales(text)[0])) || languageTag.exec(text)![5])
           throw new RangeError(`invalid language code "${given}"`);
         name = this.#language(text);
       } else if (type === "dateTimeField") {
@@ -374,7 +374,7 @@ function defineIntl(intl, displayName) {
     }
 
     resolvedOptions() {
-      const result = { locale: this.#locale, style: this.#style, type: this.#type, fallback: this.#fallback };
+      const result: any = { locale: this.#locale, style: this.#style, type: this.#type, fallback: this.#fallback };
       if (this.#type === "language") result.languageDisplay = this.#languageDisplay;
       return result;
     }
@@ -416,7 +416,7 @@ function defineIntl(intl, displayName) {
   }
 
   let wordClasses;
-  const knownWordClasses = [];
+  const knownWordClasses: any[] = [];
 
   function wordClass(code) {
     return code < 0x800 ? (knownWordClasses[code] ??= findWordClass(code)) : findWordClass(code);
@@ -579,7 +579,7 @@ function defineIntl(intl, displayName) {
 
   function segmentData(text, start, end, granularity) {
     const segment = text.slice(start, end);
-    const data = { segment, index: start, input: text };
+    const data: any = { segment, index: start, input: text };
     if (granularity === "word")
       data.isWordLike = /[\p{Alphabetic}\p{N}\u066b\u0600-\u0605\u06dd\u0890\u0891\u08e2]/u.test(segment);
     return data;
@@ -622,7 +622,7 @@ function defineIntl(intl, displayName) {
       return makeIterator(this.#text, this.#granularity);
     }
   }
-  delete Segments.prototype.constructor;
+  delete (Segments.prototype as any).constructor;
 
   let makeIterator;
 
@@ -650,7 +650,7 @@ function defineIntl(intl, displayName) {
       return { value: segmentData(text, start, end, this.#granularity), done: false };
     }
   }
-  delete SegmentIterator.prototype.constructor;
+  delete (SegmentIterator.prototype as any).constructor;
   const arrayIteratorPrototype = Object.getPrototypeOf([][Symbol.iterator]());
   Object.setPrototypeOf(SegmentIterator.prototype, Object.getPrototypeOf(arrayIteratorPrototype));
   ObjectDefineProperty(SegmentIterator.prototype, Symbol.toStringTag, {
@@ -753,10 +753,10 @@ function defineIntl(intl, displayName) {
   const keywordType = /^[a-z\d]{3,8}(-[a-z\d]{3,8})*$/i;
 
   function parseTag(tag) {
-    const found = languageTag.exec(tag);
-    const extensions = [];
+    const found = languageTag.exec(tag)!;
+    const extensions: string[] = [];
     const keywords = new Map();
-    let attributes = [];
+    let attributes: string[] = [];
     let privateUse = "";
     let rest = found[5] ?? "";
     const private_ = rest.indexOf("-x-");
@@ -800,15 +800,9 @@ function defineIntl(intl, displayName) {
     return tag + privateUse;
   }
 
-  let tagOf;
-
   class Locale {
     #tag;
     #fields;
-
-    static {
-      tagOf = value => (#tag in value ? value.#tag : undefined);
-    }
 
     constructor(tag, options = undefined) {
       if (typeof tag !== "string" && (tag === null || (typeof tag !== "object" && typeof tag !== "function")))
@@ -843,6 +837,7 @@ function defineIntl(intl, displayName) {
       }
       this.#tag = getCanonicalLocales(writeTag(fields))[0];
       this.#fields = parseTag(this.#tag);
+      brand(this, this.#tag);
     }
 
     #keyword(key) {
@@ -988,7 +983,7 @@ function defineIntl(intl, displayName) {
       const found = weeks.find(week => has(week[2], region));
       const day = this.#keyword("fw");
       const firstDay = day === undefined || !days.includes(day) ? (found?.[0] ?? 1) : days.indexOf(day) + 1;
-      return { firstDay, weekend: found ? [...found[1]] : [6, 7] };
+      return { firstDay, weekend: found ? [...(found[1] as number[])] : [6, 7] };
     }
   }
   add(Locale, "Locale", false);
@@ -996,7 +991,7 @@ function defineIntl(intl, displayName) {
   const durationUnits = "years months weeks days hours minutes seconds milliseconds microseconds nanoseconds".split(" ");
 
   function durationOptions(given, baseStyle) {
-    const result = [];
+    const result: any[] = [];
     let previous = "";
     for (let i = 0; i < durationUnits.length; i++) {
       const name = durationUnits[i];
@@ -1038,7 +1033,7 @@ function defineIntl(intl, displayName) {
       if (typeof duration === "string") throw new RangeError("Lokma does not read durations from text");
       throw new TypeError("a duration must be an object");
     }
-    const values = [];
+    const values: any[] = [];
     let isThere = false;
     let isMixed = false;
     let sign = 0;
@@ -1103,7 +1098,7 @@ function defineIntl(intl, displayName) {
       const units = this.#units;
       const { values, isNegative } = durationRecord(duration);
       const word = wordsOf(this.#locale);
-      const groups = [];
+      const groups: any[] = [];
       let isSignWritten = false;
       let clock;
       for (let i = 0; i < 10; i++) {
@@ -1120,7 +1115,7 @@ function defineIntl(intl, displayName) {
           isShown ||= later || units[6].display === "always";
         }
         if (isShown) {
-          const format = { __proto__: null };
+          const format: any = { __proto__: null };
           if (style === "2-digit") format.minimumIntegerDigits = 2;
           if (isNumeric) format.useGrouping = false;
           if (absorbs) {
@@ -1132,7 +1127,7 @@ function defineIntl(intl, displayName) {
             value = typeof value === "string" ? `-${value}` : -value;
           } else if (isSignWritten) format.signDisplay = "never";
           isSignWritten = true;
-          const parts = apply(formatToParts, new NumberFormat(this.#locale, format), [value]);
+          const parts: any = apply(formatToParts, new NumberFormat(this.#locale, format), [value]);
           for (const part of parts) part.unit = singular;
           if (isNumeric) {
             if (clock === undefined) groups.push((clock = parts));
@@ -1150,7 +1145,7 @@ function defineIntl(intl, displayName) {
       }
       const style = this.#style === "digital" ? "short" : this.#style;
       const [pair, middle, end] = word(`list/unit/${style}`).split("|");
-      const result = [];
+      const result: any[] = [];
       for (let i = 0; i < groups.length; i++) {
         if (i > 0)
           result.push({ type: "literal", value: groups.length === 2 ? pair : i === groups.length - 1 ? end : middle });
@@ -1168,7 +1163,7 @@ function defineIntl(intl, displayName) {
     }
 
     resolvedOptions() {
-      const result = { locale: this.#locale, numberingSystem: "latn", style: this.#style };
+      const result: any = { locale: this.#locale, numberingSystem: "latn", style: this.#style };
       for (let i = 0; i < 10; i++) {
         const name = durationUnits[i];
         const { style, display } = this.#units[i];
@@ -1187,8 +1182,6 @@ function defineIntl(intl, displayName) {
     delete intl[name];
     define(intl, name, value);
   }
-
-  return value => tagOf(value);
 }
 
 export default defineIntl;

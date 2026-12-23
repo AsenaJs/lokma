@@ -9,6 +9,7 @@
 #endif
 #ifdef __linux__
 #include <sched.h>
+#include <sys/mman.h>
 #endif
 
 #define VM_CALLABLE (JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE | JS_PROP_ENUMERABLE)
@@ -21,6 +22,8 @@
 #define VM_MOST_PATIENCE 6
 #define VM_SMALL_COLLECTIONS 8
 #define VM_ROOM_FOR_YOUNG (512u << 10)
+#define VM_STACK_KEPT ((size_t)8 << 20)
+#define VM_STACK_ABOVE_THE_MEASURED ((size_t)1 << 20)
 #define VM_STACK_RESERVE_FOR_SANITIZER (512u << 10)
 #ifdef _WIN32
 #define VM_STACK_RESERVE (256u << 10)
@@ -907,6 +910,9 @@ int lk_lazy_define(JSContext *ctx, JSValueConst object, const LkLazyProperty *pr
     VmRuntime *vm = vm_runtime(ctx->rt);
     if (target->class_id != vm->holder_class) {
         assert(target->class_id == JS_CLASS_OBJECT && !target->is_exotic);
+        if (js_shape_prepare_update(ctx, target, NULL))
+            return -1;
+        target->shape->answers_names = 1;
         VmHolder *made = js_mallocz(ctx, sizeof(*made));
         if (!made)
             return -1;
@@ -959,6 +965,23 @@ bool lk_lazy_is_accessor(JSContext *ctx, JSValueConst object, JSAtom name)
     return slot && (slot->flags & JS_PROP_GETSET);
 }
 
+/// Gives back the memory that a deep recursion has touched, all but the next 8 MB below the caller. A caller that is on a
+/// stack of its own, as the coroutines of an addon are, gives back nothing: what lies between the two stacks is not ours.
+/// Neither does a stack that the kernel has not mapped down to its end yet: something else can lie in the gap. msync(2) says
+/// so, it fails where a part of the range is not mapped, and does nothing else to memory without a file.
+static void vm_give_back_stack(JSRuntime *rt)
+{
+#ifdef __linux__
+    uintptr_t end = (uintptr_t)Bun__StackCheck__getMaxStack(), here = js_get_stack_pointer();
+    if (!end || here <= end || here - end <= VM_STACK_KEPT || here > rt->stack_top + VM_STACK_ABOVE_THE_MEASURED)
+        return;
+    uintptr_t page = sysconf(_SC_PAGESIZE), lowest = (end + page - 1) & ~(page - 1);
+    uintptr_t kept = (here - VM_STACK_KEPT) & ~(page - 1);
+    if (lowest < kept && msync((void *)lowest, kept - lowest, MS_ASYNC) == 0)
+        madvise((void *)lowest, kept - lowest, MADV_DONTNEED);
+#endif
+}
+
 static void vm_collect(JSRuntime *rt)
 {
     VmRuntime *vm = vm_runtime(rt);
@@ -970,6 +993,7 @@ static void vm_collect(JSRuntime *rt)
         lk_collection_observer(rt, false);
     JS_RunGC(rt);
     lk_scope_close(runtime, mark);
+    vm_give_back_stack(rt);
     vm_begin_cycle(rt, vm);
     if (unlikely(lk_collection_observer))
         lk_collection_observer(rt, true);
@@ -1034,6 +1058,34 @@ void JSC__VM__reportExtraMemory(JSRuntime *rt, size_t size)
 void JSC__VM__reportExtraMemoryAllocated(JSRuntime *rt, LkValue owner, size_t size)
 {
     vm_report_extra(rt, size);
+}
+
+/// An executable with much to load asks for its first cycle to hold that much before anything is collected. Only that cycle.
+void JSC__Heap__setInitialAllocationBudget(JSRuntime *rt, size_t bytes)
+{
+    VmRuntime *vm = vm_current_cycle(rt);
+    if (vm_option_keeps_garbage || bytes <= vm->allowance)
+        return;
+    vm->allowance = bytes;
+    vm->threshold = vm->used_after_collection + vm->allowance;
+    JS_SetGCThreshold(rt, vm->threshold);
+}
+
+#ifdef LOKMA_JIT
+/// The calls before a translation as `LOKMA_JIT` or the build set them. The threshold that it scales is one for all threads.
+static uint32_t vm_calls_before_translation;
+#endif
+
+/// `scale` times as many calls before the JIT translates a function; 1 is as it was. Without the JIT there is nothing to put off. The number of
+/// turns of a loop that translates its function stays.
+void JSC__VM__setStartupJITDeferralScale(JSRuntime *rt, double scale)
+{
+#ifdef LOKMA_JIT
+    if (!vm_calls_before_translation)
+        vm_calls_before_translation = t2_calls_before;
+    double calls = vm_calls_before_translation * scale;
+    t2_calls_before = calls < UINT32_MAX / 2 ? (uint32_t)calls : UINT32_MAX / 2;
+#endif
 }
 
 size_t JSC__VM__heapSize(JSRuntime *rt)

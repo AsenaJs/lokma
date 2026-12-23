@@ -129,12 +129,11 @@ const byobRequestBrand: Brand<BYOBRequest> = createBrand();
 const byobReaderBrand: Brand<BYOBReader> = createBrand();
 
 /** The internal part of a ReadableByteStreamController. */
-class ByteController implements PullingController {
+class ByteController extends Queue<ByteChunk> implements PullingController {
   readonly stream: Readable;
   algorithms: SourceAlgorithms;
   readonly highWaterMark: number;
   readonly autoAllocateChunkSize: number | undefined;
-  readonly queue = new Queue<ByteChunk>();
   queueTotalSize = 0;
   readonly pendingPullIntos = new Queue<PullInto>();
   isStarted = false;
@@ -158,6 +157,7 @@ class ByteController implements PullingController {
     highWaterMark: number,
     autoAllocateChunkSize: number | undefined,
   ) {
+    super();
     this.stream = stream;
     this.algorithms = algorithms;
     this.highWaterMark = highWaterMark;
@@ -175,7 +175,7 @@ class ByteController implements PullingController {
   }
 
   get queueLength(): number {
-    return this.queue.length;
+    return this.length;
   }
 
   /** ReadableByteStreamControllerGetDesiredSize */
@@ -238,7 +238,7 @@ class ByteController implements PullingController {
         return;
       }
     }
-    this.stream.reader!.requests.push(request);
+    this.stream.reader!.push(request);
     if (pullInto !== undefined) this.pendingPullIntos.push(pullInto);
     pullIfNeeded(this, true);
   }
@@ -320,8 +320,7 @@ class ByteController implements PullingController {
       this.#enqueueBytes(transferred, byteOffset, byteLength);
       this.#commitAll(this.#fillPullIntos());
     } else {
-      const { requests } = reader;
-      while (requests.length > 0 && this.queueTotalSize > 0) this.#fulfillFromQueue(requests.shift());
+      while (reader.length > 0 && this.queueTotalSize > 0) this.#fulfillFromQueue(reader.shift());
       if (readRequestCount(stream) === 0) {
         this.#enqueueBytes(transferred, byteOffset, byteLength);
       } else {
@@ -334,7 +333,7 @@ class ByteController implements PullingController {
 
   /** ReadableByteStreamControllerEnqueueChunkToQueue */
   #enqueueBytes(buffer: ArrayBuffer, byteOffset: number, byteLength: number): void {
-    this.queue.push(new ByteChunk(buffer, byteOffset, byteLength));
+    this.push(new ByteChunk(buffer, byteOffset, byteLength));
     this.queueTotalSize += byteLength;
   }
 
@@ -358,7 +357,7 @@ class ByteController implements PullingController {
 
   /** ReadableByteStreamControllerFillReadRequestFromQueue */
   #fulfillFromQueue(request: ReadRequest): void {
-    const { buffer, byteOffset, byteLength } = this.queue.shift();
+    const { buffer, byteOffset, byteLength } = this.shift();
     this.queueTotalSize -= byteLength;
     this.#afterRead();
     request.chunk(new Uint8Array(buffer, byteOffset, byteLength));
@@ -376,18 +375,17 @@ class ByteController implements PullingController {
 
   /** ReadableByteStreamControllerFillPullIntoDescriptorFromQueue. Returns whether the descriptor is ready. */
   #fill(pullInto: PullInto): boolean {
-    const { queue } = this;
     const maximum = $min(this.queueTotalSize, pullInto.byteLength - pullInto.bytesFilled);
     const filled = pullInto.bytesFilled + maximum;
     const aligned = filled - (filled % pullInto.kind.elementSize);
     const isReady = aligned >= pullInto.minimumFill;
     let remaining = isReady ? aligned - pullInto.bytesFilled : maximum;
     while (remaining > 0) {
-      const head = queue.first!;
+      const head = this.first!;
       const count = $min(remaining, head.byteLength);
       copyBytes(pullInto.buffer, pullInto.byteOffset + pullInto.bytesFilled, head.buffer, head.byteOffset, count);
       if (head.byteLength === count) {
-        queue.shift();
+        this.shift();
       } else {
         head.byteOffset += count;
         head.byteLength -= count;
@@ -432,7 +430,7 @@ class ByteController implements PullingController {
     }
     const pullInto = new PullInto(buffer, byteOffset, byteLength, min * kind.elementSize, kind, "byob");
     if (pendingPullIntos.length > 0) {
-      stream.reader!.requests.push(request);
+      stream.reader!.push(request);
       pendingPullIntos.push(pullInto);
       return;
     }
@@ -456,7 +454,7 @@ class ByteController implements PullingController {
         return;
       }
     }
-    stream.reader!.requests.push(request);
+    stream.reader!.push(request);
     pendingPullIntos.push(pullInto);
     pullIfNeeded(this, true);
   }
@@ -542,9 +540,9 @@ class ByteController implements PullingController {
   }
 
   drainInto(chunks: unknown[]): number {
-    const { queue, queueTotalSize: size } = this;
-    while (queue.length > 0) {
-      const { buffer, byteOffset, byteLength } = queue.shift();
+    const size = this.queueTotalSize;
+    while (this.length > 0) {
+      const { buffer, byteOffset, byteLength } = this.shift();
       $putByValDirect(chunks, chunks.length, new Uint8Array(buffer, byteOffset, byteLength));
     }
     resetQueue(this);
@@ -754,7 +752,7 @@ defineInterface(ReadableStreamBYOBReader, byobReaderPrototype, value => {
   return (
     reader && {
       stream: reader.stream?.facade,
-      readIntoRequests: reader.requests.length,
+      readIntoRequests: reader.length,
       close: reader.closedPromise,
     }
   );

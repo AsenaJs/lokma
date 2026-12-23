@@ -27,6 +27,9 @@ typedef struct IntlFormatNumber {
     uint8_t currency[3];
     uint16_t rounding_increment;
     uint8_t language;
+    uint8_t unit_display;
+    uint8_t unit;
+    uint8_t per_unit;
 } IntlFormatNumber;
 
 enum { INTL_FORMAT_STYLE_DECIMAL, INTL_FORMAT_STYLE_PERCENT, INTL_FORMAT_STYLE_CURRENCY, INTL_FORMAT_STYLE_UNIT };
@@ -219,13 +222,36 @@ static int intl_format_grouping(JSContext *ctx, JSValueConst options)
     return grouping;
 }
 
-static bool intl_format_is_unit(const char *unit, size_t length)
+/// One more than the position of a unit in `intl_format_units`, 0 if it is not there.
+static int intl_format_unit(const char *name, size_t length)
+{
+    int place = 0;
+    for (const char *found = intl_format_units; (found = strchr(found, ' ')) && found[1];) {
+        found++;
+        place++;
+        const char *end = strchr(found, ' ');
+        if (end && (size_t)(end - found) == length && !memcmp(found, name, length))
+            return place;
+    }
+    return 0;
+}
+
+/// Writes the name of the unit at a position that `intl_format_unit` gave, and returns its length.
+static int intl_format_unit_name(int place, char *out, size_t capacity)
+{
+    const char *start = intl_format_units + 1;
+    for (int i = 1; i < place; i++)
+        start = strchr(start, ' ') + 1;
+    return snprintf(out, capacity, "%.*s", (int)strcspn(start, " "), start);
+}
+
+/// Reads a unit identifier: one unit, or two with `-per-` between them.
+static bool intl_format_read_unit(const char *unit, size_t length, IntlFormatNumber *out)
 {
     const char *per = strstr(unit, "-per-");
-    if (!per)
-        return intl_format_listed(intl_format_units, unit, length);
-    return intl_format_listed(intl_format_units, unit, per - unit)
-        && intl_format_listed(intl_format_units, per + 5, length - (per - unit) - 5);
+    out->unit = intl_format_unit(unit, per ? (size_t)(per - unit) : length);
+    out->per_unit = per ? intl_format_unit(per + 5, length - (per - unit) - 5) : 0;
+    return out->unit && (!per || out->per_unit);
 }
 
 /// `SetNumberFormatUnitOptions`. `*style` is one of `INTL_FORMAT_STYLE_*`.
@@ -275,7 +301,7 @@ static bool intl_format_unit_options(JSContext *ctx, JSValueConst options, IntlF
     if (found < 0)
         return false;
     if (found) {
-        bool is_unit = strlen(text) == length && intl_format_is_unit(text, length);
+        bool is_unit = strlen(text) == length && intl_format_read_unit(text, length, out);
         JS_FreeCString(ctx, text);
         if (!is_unit) {
             JS_ThrowRangeError(ctx, "unit is not a well-formed unit identifier");
@@ -285,7 +311,13 @@ static bool intl_format_unit_options(JSContext *ctx, JSValueConst options, IntlF
         JS_ThrowTypeError(ctx, "unit must be a string");
         return false;
     }
-    return intl_format_choice(ctx, options, "unitDisplay", unit_displays, countof(unit_displays), "unitDisplay must be either \"short\", \"narrow\", or \"long\"", 0) >= 0;
+    int unit_display = intl_format_choice(ctx, options, "unitDisplay", unit_displays, countof(unit_displays), "unitDisplay must be either \"short\", \"narrow\", or \"long\"", 0);
+    if (unit_display < 0)
+        return false;
+    out->unit_display = unit_display;
+    if (*style != INTL_FORMAT_STYLE_UNIT)
+        out->unit = out->per_unit = out->unit_display = 0;
+    return true;
 }
 
 /// `SetNumberFormatDigitOptions`. `fraction` has the digits that the style gives without options.
@@ -448,10 +480,6 @@ static bool intl_format_number_fields(JSContext *ctx, JSValueConst options, cons
     if (sign < 0)
         return false;
     out->sign_display = sign;
-    if (style == INTL_FORMAT_STYLE_UNIT) {
-        JS_ThrowRangeError(ctx, "Lokma has no unit style yet");
-        return false;
-    }
     return true;
 }
 

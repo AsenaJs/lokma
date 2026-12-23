@@ -1,0 +1,499 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -352,6 +352,9 @@
+ #define JS_KEEPS_SHAPES false
+ #endif
+ 
++static void t2_read_switches(void);
++static void t2_forget(JSRuntime *rt, bool only_prototypes);
++
+ struct JSRuntime {
+     JSMallocFunctions mf;
+     JSMallocState malloc_state;
+@@ -475,6 +478,9 @@
+     int shape_hash_size;
+     int shape_hash_count; /* number of hashed shapes */
+     JSShape **shape_hash;
++    struct list_head t2_codes;
++    struct T2Way *t2_lookups;
++    bool t2_uses_prototypes;
+     JSShape *kept_shapes[JS_KEPT_SHAPES];
+     uint32_t kept_shape_index;
+     uint32_t seen_shapes[JS_KEPT_SHAPES];
+@@ -501,6 +507,13 @@
+     JSValue *cur_sp;
+     // GC object that owns the frame of a generator or async function, else NULL
+     struct JSGCObjectHeader *cur_gc_obj;
++    struct JSVarRef **closure_refs;
++    JSValueConst t2_this;
++    JSValueConst t2_new_target;
++    JSValueConst *t2_argv;
++    JSContext *t2_caller;
++    int t2_argc;
++    uint8_t t2_status;
+ } JSStackFrame;
+ 
+ typedef enum {
+@@ -971,6 +984,9 @@
+     uint8_t *pc2line_buf;
+     const char *source;
+     JSSourceText *text;
++    struct T2Code *t2;
++    uint32_t t2_calls;
++    uint32_t t2_loops;
+ } JSFunctionBytecode;
+ 
+ typedef struct JSBoundFunction {
+@@ -1212,7 +1228,9 @@
+     uint32_t prop_hash_mask;
+     int prop_size; /* allocated properties */
+     int prop_count; /* include deleted properties */
+-    int deleted_prop_count;
++    int deleted_prop_count : 31;
++    /// Objects that answer for names which they have no property for, as a proxy does, share no shape with others.
++    uint32_t answers_names : 1;
+     JSShape *shape_hash_next; /* in JSRuntime.shape_hash[h] list */
+     JSObject *proto;
+     JSShape *next_shape;
+@@ -2599,6 +2617,8 @@
+     init_list_head(&rt->string_list);
+ #endif
+     init_list_head(&rt->job_list);
++    init_list_head(&rt->t2_codes);
++    t2_read_switches();
+     rt->async_context = JS_UNDEFINED;
+ 
+     rt->random_bytes = random_bytes;
+@@ -3065,6 +3085,9 @@
+     int i;
+ 
+     rt->in_free = true;
++    t2_forget(rt, false);
++    js_free_rt(rt, rt->t2_lookups);
++    rt->t2_lookups = NULL;
+     JS_FreeValueRT(rt, rt->current_exception);
+     JS_FreeValueRT(rt, rt->exception_async_context);
+     rt->exception_async_context = JS_UNDEFINED;
+@@ -6334,6 +6357,7 @@
+ 
+ static void js_drop_kept_shapes(JSRuntime *rt)
+ {
++    t2_forget(rt, false);
+     for (int i = 0; i < JS_KEPT_SHAPES; i++) {
+         JSShape *sh = rt->kept_shapes[i];
+         rt->kept_shapes[i] = NULL;
+@@ -6367,6 +6391,7 @@
+     sh->prop_size = prop_size;
+     sh->prop_count = 0;
+     sh->deleted_prop_count = 0;
++    sh->answers_names = 0;
+     sh->is_hashed = false;
+     sh->prop_hash_seed = rt->prop_hash_seed;
+     sh->next_shape = NULL;
+@@ -6713,9 +6738,14 @@
+     return 0;
+ }
+ 
++static bool js_class_answers_names(JSRuntime *rt, JSClassID class_id)
++{
++    return rt->class_array[class_id].exotic != NULL || is_typed_array(class_id);
++}
++
+ /* find a hashed empty shape matching the prototype. Return NULL if
+    not found */
+-static JSShape *find_hashed_shape_proto(JSRuntime *rt, JSObject *proto)
++static JSShape *find_hashed_shape_proto(JSRuntime *rt, JSObject *proto, bool answers_names)
+ {
+     JSShape *sh1;
+     uint32_t h, h1;
+@@ -6725,6 +6755,7 @@
+     for(sh1 = rt->shape_hash[h1]; sh1 != NULL; sh1 = sh1->shape_hash_next) {
+         if (sh1->hash == h &&
+             sh1->proto == proto &&
++            sh1->answers_names == answers_names &&
+             sh1->prop_count == 0) {
+             return sh1;
+         }
+@@ -6747,6 +6778,7 @@
+            shapes really match */
+         if (sh1->hash == h &&
+             sh1->proto == sh->proto &&
++            sh1->answers_names == sh->answers_names &&
+             sh1->prop_count == ((n = sh->prop_count) + 1)) {
+             for(i = 0; i < n; i++) {
+                 if (unlikely(get_shape_prop(sh1)[i].atom != get_shape_prop(sh)[i].atom) ||
+@@ -6937,14 +6969,17 @@
+     JSShape *sh;
+     JSObject *proto;
+ 
++    bool answers_names = js_class_answers_names(ctx->rt, class_id);
++
+     proto = object_or_null(proto_val);
+-    sh = find_hashed_shape_proto(ctx->rt, proto);
++    sh = find_hashed_shape_proto(ctx->rt, proto, answers_names);
+     if (likely(sh)) {
+         sh = js_dup_shape(sh);
+     } else {
+         sh = js_new_shape(ctx, proto);
+         if (!sh)
+             return JS_EXCEPTION;
++        sh->answers_names = answers_names;
+         if (js_shape_comes_again(ctx->rt, sh->hash))
+             js_keep_shape(ctx->rt, sh);
+     }
+@@ -11326,6 +11361,8 @@
+             ctx->std_array_prototype = false;
+         }
+     }
++    if (unlikely(p->is_prototype && rt->t2_uses_prototypes))
++        t2_forget(rt, true);
+     sh = p->shape;
+     if (sh->is_hashed) {
+         JSShapeProperty *last;
+@@ -11377,7 +11414,8 @@
+             }
+         }
+     }
+-    assert(JS_REF_COUNT(p->shape) == 1);
++    if (JS_REF_COUNT(p->shape) != 1 && js_shape_prepare_update(ctx, p, NULL))
++        return NULL;
+     if (add_shape_property(ctx, &p->shape, p, prop, prop_flags))
+         return NULL;
+     return &p->prop[p->shape->prop_count - 1];
+@@ -12418,8 +12456,10 @@
+     JSShape *sh;
+     uint32_t idx = 0;    /* prevent warning */
+ 
++    if (unlikely(p->is_prototype && ctx->rt->t2_uses_prototypes))
++        t2_forget(ctx->rt, true);
+     sh = p->shape;
+-    if (sh->is_hashed) {
++    if (sh->is_hashed || JS_REF_COUNT(sh) != 1) {
+         if (JS_REF_COUNT(sh) != 1) {
+             if (pprs)
+                 idx = *pprs - get_shape_prop(sh);
+@@ -19202,6 +19242,27 @@
+ 
+ #define JS_CALL_FLAG_COPY_ARGV   (1 << 1)
+ #define JS_CALL_FLAG_GENERATOR   (1 << 2)
++#define JS_CALL_FLAG_T2_FRAME    (1 << 3)
++
++#ifdef LOKMA_JIT
++#include "../jit/t2.h"
++#else
++/// Without the JIT the engine is one file and needs nothing of ../jit.
++#define T2_IS_BUILT 0
++#define T2_ROOM 0
++#define T2_LOOPS_BEFORE 0
++enum { T2_THROWN = 1 };
++typedef struct T2Code { bool uses_arguments; } T2Code;
++static const uint32_t t2_calls_before = 0;
++static void t2_read_switches(void) {}
++static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
++static void t2_made(JSContext *ctx, JSFunctionBytecode *b) {}
++static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves) { return JS_UNDEFINED; }
++static void t2_translate(JSContext *ctx, JSFunctionBytecode *b) {}
++static const uint64_t *t2_entry(T2Code *code, uint32_t pc) { return NULL; }
++static void t2_free_code(JSRuntime *rt, T2Code *code) {}
++static JSValue t2_go(const T2Code *code, const void *at, JSValue *fp, JSContext *ctx, JSStackFrame *sf) { return JS_UNDEFINED; }
++#endif
+ 
+ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
+                                   JSValueConst this_obj,
+@@ -19435,9 +19496,26 @@
+ #define BREAK           SWITCH(pc)
+ #endif
+ 
+-    if (js_poll_interrupts(caller_ctx))
++    if (!(T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) && js_poll_interrupts(caller_ctx))
+         return JS_EXCEPTION;
+     if (unlikely(JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)) {
++        if (T2_IS_BUILT && (flags & JS_CALL_FLAG_T2_FRAME)) {
++            sf = JS_VALUE_GET_PTR(func_obj);
++            func_obj = sf->cur_func;
++            p = JS_VALUE_GET_OBJ(func_obj);
++            b = p->u.func.function_bytecode;
++            ctx = b->realm;
++            var_refs = p->u.func.var_refs;
++            local_buf = arg_buf = sf->arg_buf;
++            var_buf = sf->var_buf;
++            stack_buf = var_buf + b->var_count;
++            sp = sf->cur_sp;
++            sf->cur_sp = NULL;
++            pc = sf->cur_pc;
++            if (sf->t2_status == T2_THROWN)
++                goto exception;
++            goto restart;
++        }
+         if (flags & JS_CALL_FLAG_GENERATOR) {
+             JSAsyncFunctionState *s = JS_VALUE_GET_PTR(func_obj);
+             /* func_obj get contains a pointer to JSFuncAsyncState */
+@@ -19455,10 +19533,12 @@
+             pc = sf->cur_pc;
+             sf->prev_frame = rt->current_stack_frame;
+             rt->current_stack_frame = sf;
++            func_obj = sf->cur_func;
+             if (s->throw_flag)
+                 goto exception;
+-            else
+-                goto restart;
++            if (T2_IS_BUILT && !b->t2 && ++b->t2_calls == t2_calls_before)
++                t2_translate(ctx, b);
++            goto enter;
+         } else {
+             goto not_a_function;
+         }
+@@ -19475,6 +19555,13 @@
+                          argv, flags);
+     }
+     b = p->u.func.function_bytecode;
++    if (T2_IS_BUILT && b->t2)
++        return t2_call(caller_ctx, p, this_obj, new_target, argc, (JSValue *)argv, flags, false);
++    if (T2_IS_BUILT && unlikely(++b->t2_calls == t2_calls_before)) {
++        t2_translate(caller_ctx, b);
++        if (b->t2)
++            return t2_call(caller_ctx, p, this_obj, new_target, argc, (JSValue *)argv, flags, false);
++    }
+ 
+     if (unlikely(argc < b->arg_count || (flags & JS_CALL_FLAG_COPY_ARGV))) {
+         arg_allocated_size = b->arg_count;
+@@ -19483,7 +19570,7 @@
+     }
+ 
+     alloca_size = sizeof(JSValue) * (arg_allocated_size + b->var_count +
+-                                     b->stack_size) +
++                                     b->stack_size + T2_ROOM) +
+         sizeof(JSVarRef *) * b->var_ref_count;
+     if (js_check_stack_overflow(rt, alloca_size))
+         return JS_ThrowStackOverflow(caller_ctx);
+@@ -19513,7 +19600,7 @@
+         var_buf[i] = JS_UNDEFINED;
+ 
+     stack_buf = var_buf + b->var_count;
+-    sf->var_refs = (JSVarRef **)(stack_buf + b->stack_size);
++    sf->var_refs = (JSVarRef **)(stack_buf + b->stack_size + T2_ROOM);
+     sf->var_ref_count = b->var_ref_count;
+     for(i = 0; i < b->var_ref_count; i++)
+         sf->var_refs[i] = NULL;
+@@ -19532,6 +19619,38 @@
+         print_func_name(b);
+ #endif
+ 
++    goto restart;
++
++ turned:
++    if (T2_IS_BUILT && unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
++        t2_translate(ctx, b);
++ enter:
++    if (T2_IS_BUILT && b->t2 && (b->arg_count == 0 || var_buf == arg_buf + b->arg_count)) {
++        const void *code = t2_entry(b->t2, pc - b->byte_code_buf);
++        if (code) {
++            sf->closure_refs = var_refs;
++            sf->t2_this = this_obj;
++            sf->t2_new_target = new_target;
++            sf->t2_argc = argc;
++            sf->t2_argv = argv;
++            sf->t2_caller = caller_ctx;
++            ret_val = t2_go(b->t2, code, var_buf - b->arg_count, ctx, sf);
++            if (likely(!JS_IsException(ret_val))) {
++                if (b->func_kind != JS_FUNC_NORMAL) {
++                    rt->current_stack_frame = sf->prev_frame;
++                    return ret_val;
++                }
++                sp = stack_buf;
++                goto done;
++            }
++            sp = sf->cur_sp;
++            sf->cur_sp = NULL;
++            pc = sf->cur_pc;
++            if (sf->t2_status == T2_THROWN)
++                goto exception;
++        }
++    }
++
+  restart:
+     for(;;) {
+         int call_argc;
+@@ -20535,22 +20654,50 @@
+             BREAK;
+ 
+         CASE(OP_goto):
+-            pc += (int32_t)get_u32(pc);
+-            if (unlikely(js_poll_interrupts(ctx)))
+-                goto exception;
++            {
++                const uint8_t *from = pc;
++                pc += (int32_t)get_u32(pc);
++                if (unlikely(js_poll_interrupts(ctx)))
++                    goto exception;
++                if (T2_IS_BUILT && pc < from) {
++                    if (unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
++                        t2_translate(ctx, b);
++                    if (b->t2)
++                        goto enter;
++                }
++            }
+             BREAK;
+         CASE(OP_goto16):
+-            pc += (int16_t)get_u16(pc);
+-            if (unlikely(js_poll_interrupts(ctx)))
+-                goto exception;
++            {
++                const uint8_t *from = pc;
++                pc += (int16_t)get_u16(pc);
++                if (unlikely(js_poll_interrupts(ctx)))
++                    goto exception;
++                if (T2_IS_BUILT && pc < from) {
++                    if (unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
++                        t2_translate(ctx, b);
++                    if (b->t2)
++                        goto enter;
++                }
++            }
+             BREAK;
+         CASE(OP_goto8):
+-            pc += (int8_t)pc[0];
+-            if (unlikely(js_poll_interrupts(ctx)))
+-                goto exception;
++            {
++                const uint8_t *from = pc;
++                pc += (int8_t)pc[0];
++                if (unlikely(js_poll_interrupts(ctx)))
++                    goto exception;
++                if (T2_IS_BUILT && pc < from) {
++                    if (unlikely(++b->t2_loops == T2_LOOPS_BEFORE) && !b->t2)
++                        t2_translate(ctx, b);
++                    if (b->t2)
++                        goto enter;
++                }
++            }
+             BREAK;
+         CASE(OP_if_true):
+             {
++                const uint8_t *from = pc;
+                 int res;
+                 JSValue op1;
+ 
+@@ -20567,10 +20714,13 @@
+                 }
+                 if (unlikely(js_poll_interrupts(ctx)))
+                     goto exception;
++                if (T2_IS_BUILT && res && pc < from)
++                    goto turned;
+             }
+             BREAK;
+         CASE(OP_if_false):
+             {
++                const uint8_t *from = pc;
+                 int res;
+                 JSValue op1;
+ 
+@@ -20587,10 +20737,13 @@
+                 }
+                 if (unlikely(js_poll_interrupts(ctx)))
+                     goto exception;
++                if (T2_IS_BUILT && !res && pc < from)
++                    goto turned;
+             }
+             BREAK;
+         CASE(OP_if_true8):
+             {
++                const uint8_t *from = pc;
+                 int res;
+                 JSValue op1;
+ 
+@@ -20607,10 +20760,13 @@
+                 }
+                 if (unlikely(js_poll_interrupts(ctx)))
+                     goto exception;
++                if (T2_IS_BUILT && res && pc < from)
++                    goto turned;
+             }
+             BREAK;
+         CASE(OP_if_false8):
+             {
++                const uint8_t *from = pc;
+                 int res;
+                 JSValue op1;
+ 
+@@ -20627,6 +20783,8 @@
+                 }
+                 if (unlikely(js_poll_interrupts(ctx)))
+                     goto exception;
++                if (T2_IS_BUILT && !res && pc < from)
++                    goto turned;
+             }
+             BREAK;
+         CASE(OP_catch):
+@@ -22330,7 +22488,7 @@
+                     pc = b->byte_code_buf + pos;
+                     if (*pc != OP_keep_thrown)
+                         set_value(ctx, &rt->exception_async_context, JS_UNDEFINED);
+-                    goto restart;
++                    goto enter;
+                 }
+             }
+         }
+@@ -22551,8 +22709,10 @@
+     sf->is_strict_mode = b->is_strict_mode;
+     sf->is_constructor = false;
+     sf->cur_pc = b->byte_code_buf;
++    if (T2_IS_BUILT && b->t2 && !b->t2->uses_arguments)
++        argc = min_int(argc, b->arg_count);
+     arg_buf_len = max_int(b->arg_count, argc);
+-    local_count = arg_buf_len + b->var_count + b->stack_size;
++    local_count = arg_buf_len + b->var_count + b->stack_size + T2_ROOM;
+     alloc_size = sizeof(JSValue) * max_int(local_count, 1) +
+         sizeof(JSVarRef *) * b->var_ref_count;
+     sf->arg_buf = js_malloc(ctx, alloc_size);
+@@ -22566,7 +22726,7 @@
+     sf->cur_sp = sf->var_buf + b->var_count;
+     /* set by the caller once the owning coroutine GC object exists */
+     sf->cur_gc_obj = NULL;
+-    sf->var_refs = (JSVarRef **)(sf->cur_sp + b->stack_size);
++    sf->var_refs = (JSVarRef **)(sf->cur_sp + b->stack_size + T2_ROOM);
+     sf->var_ref_count = b->var_ref_count;
+     for(i = 0; i < b->var_ref_count; i++)
+         sf->var_refs[i] = NULL;
+@@ -40860,6 +41020,7 @@
+     }
+ 
+     js_free(ctx, fd);
++    t2_made(ctx, b);
+     return JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b);
+  fail:
+     js_free_function_def(ctx, fd);
+@@ -40870,6 +41031,8 @@
+ 
+ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
+ {
++    if (T2_IS_BUILT && b->t2)
++        t2_free_code(rt, b->t2);
+     int i;
+ 
+     if (b->byte_code_buf)
+@@ -43824,6 +43987,7 @@
+ 
+  nodebug:
+     b->realm = JS_DupContext(ctx);
++    t2_made(ctx, b);
+     return obj;
+ 
+  fail:
+@@ -63426,6 +63590,8 @@
+                           countof(mapped_arguments_props), mapped_arguments_props)) {
+         return -1;
+     }
++    ctx->arguments_shape->answers_names = 1;
++    ctx->mapped_arguments_shape->answers_names = 1;
+ 
+     return 0;
+ }
+@@ -69745,3 +69911,7 @@
+ #undef malloc
+ #undef free
+ #undef realloc
++
++#ifdef LOKMA_JIT
++#include "../jit/t2_end.h"
++#endif

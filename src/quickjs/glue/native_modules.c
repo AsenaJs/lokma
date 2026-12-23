@@ -552,6 +552,8 @@ static size_t native_modules_string_size(const JSString *string)
         return sizeof(JSString) + sizeof(JSStringSlice);
     if (string->kind == JS_STRING_KIND_INDIRECT)
         return sizeof(JSString) + sizeof(void *) + characters;
+    if (string->kind == JS_STRING_KIND_EXTERNAL)
+        return sizeof(JSString) + sizeof(JSStringExternal) + characters;
     return sizeof(JSString) + characters;
 }
 

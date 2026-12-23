@@ -1,6 +1,8 @@
 #include "engine/quickjs.c"
 #include "lokma.h"
 
+#include <pthread.h>
+
 _Static_assert(JS_ARENA_ALIGN == 8, "three bits of a heap pointer are free");
 
 _Thread_local LkRuntime *lk_thread_runtime;
@@ -22,6 +24,14 @@ static inline void lk_pool_push(LkRuntime *runtime, LkValue v)
     runtime->pool[runtime->length++] = v;
     if (runtime->length > runtime->high_water)
         runtime->high_water = runtime->length;
+}
+
+bool lk_quadratic_work_is_too_deep(JSRuntime *rt, uintptr_t *start)
+{
+    uintptr_t here = js_get_stack_pointer();
+    if (!*start)
+        *start = here;
+    return js_check_stack_overflow(rt, 0) || (here < *start && *start - here > LK_STACK_FOR_QUADRATIC_WORK);
 }
 
 LkValue lk_own_runtime(LkRuntime *runtime, JSValue v)
@@ -573,6 +583,107 @@ static void lk_register_internal_class(LkRuntime *runtime, JSClassID *id, const 
         abort();
 }
 
+JSValue lk_new_external_string(JSContext *ctx, void *characters, size_t length, bool is_16_bit,
+    void (*release)(JSRuntime *rt, void *characters, void *opaque), void *opaque)
+{
+    if (length > JS_STRING_LEN_MAX)
+        return JS_ThrowRangeError(ctx, "invalid string length");
+    JSString *string = js_alloc_string_rt(ctx->rt, sizeof(JSStringExternal) - 1, 0);
+    if (!string)
+        return JS_ThrowOutOfMemory(ctx);
+    string->kind = JS_STRING_KIND_EXTERNAL;
+    string->is_wide_char = is_16_bit;
+    string->len = length;
+    *(JSStringExternal *)&string[1] = (JSStringExternal){ characters, release, opaque };
+    return JS_MKPTR(JS_TAG_STRING, string);
+}
+
+/// Memory of somebody else that has become a shared buffer. The first record of an address counts the references for all
+/// of them, and each has a function of its own to run when there are none.
+typedef struct LkForeignMemory {
+    struct LkForeignMemory *next;
+    void *bytes;
+    size_t references;
+    void (*release)(void *bytes, void *hint);
+    void *hint;
+} LkForeignMemory;
+
+static pthread_mutex_t lk_foreign_lock = PTHREAD_MUTEX_INITIALIZER;
+static LkForeignMemory *lk_foreign;
+static _Atomic(size_t) lk_foreign_count;
+
+/// The pointer to the first record of `bytes`, which is null if there is none. The lock is held.
+static LkForeignMemory **lk_foreign_find(const void *bytes)
+{
+    LkForeignMemory **link = &lk_foreign;
+    while (*link && (*link)->bytes != bytes)
+        link = &(*link)->next;
+    return link;
+}
+
+bool lk_shared_adopt(void *bytes, void (*release)(void *bytes, void *hint), void *hint)
+{
+    LkForeignMemory *record = malloc(sizeof(*record));
+    if (!record)
+        return false;
+    *record = (LkForeignMemory){ .bytes = bytes, .release = release, .hint = hint };
+    pthread_mutex_lock(&lk_foreign_lock);
+    LkForeignMemory **end = &lk_foreign;
+    while (*end)
+        end = &(*end)->next;
+    *end = record;
+    (*lk_foreign_find(bytes))->references++;
+    atomic_fetch_add(&lk_foreign_count, 1);
+    pthread_mutex_unlock(&lk_foreign_lock);
+    return true;
+}
+
+void lk_shared_disown(void *bytes, void (*release)(void *bytes, void *hint), void *hint)
+{
+    pthread_mutex_lock(&lk_foreign_lock);
+    LkForeignMemory *found = NULL;
+    for (LkForeignMemory *record = lk_foreign; record; record = record->next)
+        if (record->bytes == bytes && record->release == release && record->hint == hint)
+            found = record;
+    if (found)
+        found->release = NULL;
+    pthread_mutex_unlock(&lk_foreign_lock);
+    lk_shared_release(bytes);
+}
+
+/// Changes the count of `bytes` if they are memory of somebody else, and runs their functions when it gets to zero.
+static bool lk_foreign_count_reference(void *bytes, bool is_new)
+{
+    if (!atomic_load(&lk_foreign_count))
+        return false;
+    pthread_mutex_lock(&lk_foreign_lock);
+    LkForeignMemory *first = *lk_foreign_find(bytes), *gone = NULL;
+    if (first) {
+        if (is_new) {
+            first->references++;
+        } else if (!--first->references) {
+            LkForeignMemory **end = &gone, **link;
+            while (*(link = lk_foreign_find(bytes))) {
+                LkForeignMemory *record = *link;
+                *link = record->next;
+                record->next = NULL;
+                *end = record;
+                end = &record->next;
+                atomic_fetch_sub(&lk_foreign_count, 1);
+            }
+        }
+    }
+    pthread_mutex_unlock(&lk_foreign_lock);
+    while (gone) {
+        LkForeignMemory *record = gone;
+        gone = record->next;
+        if (record->release)
+            record->release(record->bytes, record->hint);
+        free(record);
+    }
+    return first != NULL;
+}
+
 typedef struct LkSharedHeader {
     _Alignas(16) _Atomic(size_t) ref_count;
 } LkSharedHeader;
@@ -590,12 +701,16 @@ void *lk_shared_alloc(size_t size)
 
 void lk_shared_retain(void *bytes)
 {
+    if (lk_foreign_count_reference(bytes, true))
+        return;
     LkSharedHeader *header = (LkSharedHeader *)bytes - 1;
     atomic_fetch_add_explicit(&header->ref_count, 1, memory_order_relaxed);
 }
 
 void lk_shared_release(void *bytes)
 {
+    if (lk_foreign_count_reference(bytes, false))
+        return;
     LkSharedHeader *header = (LkSharedHeader *)bytes - 1;
     if (atomic_fetch_sub_explicit(&header->ref_count, 1, memory_order_acq_rel) == 1)
         free(header);

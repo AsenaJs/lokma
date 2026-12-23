@@ -38,6 +38,7 @@ import { isSmallDebugBuild, type Abi, type Arch, type Config, type OS } from "./
 import { assert } from "./error.ts";
 import { computeCpuTargetFlags, rustLtoInLink, usesBranchProtection, usesIcuOfLinuxSystem } from "./flags.ts";
 import type { Graph } from "./graph.ts";
+import { addLokmaRustFlags } from "./lokma.ts";
 import { envify } from "./rust/cargo-env.ts";
 import { emitGeneratedInputsCheck, emitRustPlan, emitRustUnits, registerRustUnitRules } from "./rust/emit.ts";
 import { type PlanInput, planEnv, readPlan } from "./rust/plan.ts";
@@ -535,6 +536,7 @@ export function cargoBuildInvocation(cfg: Config): CargoInvocation {
     // stale/partial profile degrades gracefully rather than failing the build.
     rustflags.push(`-Cprofile-use=${cfg.pgoUse}`);
   }
+  addLokmaRustFlags(cfg, args, rustflags);
   // Force lld for any target link rustc itself performs. None exists today
   // (`bun_runtime` is a staticlib with no link step; `lol_html` is a plain rlib
   // path dep), so this is defensive — see the Windows note below. The

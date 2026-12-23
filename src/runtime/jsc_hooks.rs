@@ -409,6 +409,10 @@ fn configure_debugger(
         return None;
     }
     let asked_by = flag.unwrap_or("BUN_INSPECT");
+    if cfg!(bun_engine_quickjs) {
+        crate::lokma_absent::refuse_debugger(&debugger, asked_by);
+        return None;
+    }
     if bun_removable_features::is_removed(bun_removable_features::Feature::Inspector) {
         if debugger.mode != Mode::Connect {
             bun_core::warn!(

@@ -18,6 +18,7 @@ libc.workspace = true
 bun_core.workspace = true
 bun_sha_hmac.workspace = true
 bun_sys.workspace = true
+lokma_cut = { path = "../lokma/cut" }
 
 [dev-dependencies]
 bun_sema_standalone = { path = "../sema/standalone" }
