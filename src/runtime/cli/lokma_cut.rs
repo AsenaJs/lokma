@@ -122,12 +122,14 @@ impl Program {
     }
 
     fn add_file(&mut self, file: &OutputFile, output_files: &[OutputFile]) {
-        match file.input_loader {
-            bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
-                self.add(b"i:", b"bun:sqlite");
+        for loader in [file.input_loader, file.loader] {
+            match loader {
+                bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
+                    self.add(b"i:", b"bun:sqlite");
+                }
+                bun_ast::Loader::Napi => self.add(b"p:", b"process.dlopen"),
+                _ => {}
             }
-            bun_ast::Loader::Napi => self.add(b"p:", b"process.dlopen"),
-            _ => {}
         }
         if file.source_map_index != u32::MAX {
             self.add(b"build:", b"sourcemap");
@@ -263,7 +265,12 @@ unsafe extern "C" fn note_use(
     match kind {
         0 => program.add_path(name),
         1 => program.add_all_of(name),
-        2 => program.add(b"i:", name.strip_prefix(b"node:").unwrap_or(name)),
+        2 => {
+            if name.ends_with(b".node") {
+                program.add(b"p:", b"process.dlopen");
+            }
+            program.add(b"i:", name.strip_prefix(b"node:").unwrap_or(name));
+        }
         3 => program.add(b"i:", b"*"),
         4 => {}
         5 => program.texts.push(name.into()),
