@@ -907,6 +907,9 @@ int lk_lazy_define(JSContext *ctx, JSValueConst object, const LkLazyProperty *pr
     VmRuntime *vm = vm_runtime(ctx->rt);
     if (target->class_id != vm->holder_class) {
         assert(target->class_id == JS_CLASS_OBJECT && !target->is_exotic);
+        if (js_shape_prepare_update(ctx, target, NULL))
+            return -1;
+        target->shape->answers_names = 1;
         VmHolder *made = js_mallocz(ctx, sizeof(*made));
         if (!made)
             return -1;

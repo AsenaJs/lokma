@@ -17,6 +17,9 @@ sources=$here/../..
 fast="-O0 -g1 -fsanitize=address"
 asan="-O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=undefined"
 stress="-O1 -g1 -fsanitize=address -DFORCE_GC_AT_MALLOC"
+translated="-DLOKMA_JIT -DT2_CALLS_BEFORE=1 -fno-pic -no-pie"
+fast_jit="$fast $translated"
+asan_jit="$asan $translated"
 key=$(cat "$here"/../engine/*.c "$here"/../engine/*.h | cksum | cut -d' ' -f1)
 library=$cache/$key
 out=$(mktemp -d)
@@ -50,8 +53,10 @@ unit() {
   name=$1
   mode=$2
   eval "flags=\$$mode"
-  lane=glue-$mode
-  [ "$mode" = fast ] && lane=free
+  case $mode in
+    fast*) lane=free ;;
+    *) lane=glue-${mode%_jit} ;;
+  esac
   include=
   [ -d "$here/$name" ] && include="-I$here/.. -I$here/$name -I$out/$name"
   [ -f "$here/$name/flags" ] && include="$include $(cat "$here/$name/flags")"
@@ -68,6 +73,19 @@ unit() {
 
 modes=${quick:+fast}
 modes=${modes:-asan stress}
+translating=
+if [ "$(uname -sm)" = "Linux x86_64" ]; then
+  translating=${quick:+fast_jit}
+  translating=${translating:-asan_jit}
+  modes="$modes $translating"
+fi
+if [ -n "$translating" ] && [ -z "$quick" ]; then
+  if clang --version | grep -q 'version 23\.'; then
+    (bun "$here/../jit/stencils.ts" --check || : > "$out/failed") &
+  else
+    echo "skip  the machine code of the JIT is compared with its operations by clang 23 only"
+  fi
+fi
 for mode in $modes; do prepare "$mode"; done
 for name in "$@"; do
   if [ -f "$here/$name/prepare.ts" ] && ! within free bun "$here/$name/prepare.ts" "$out/$name" > "$out/$name.out" 2>&1; then
@@ -76,7 +94,9 @@ for name in "$@"; do
     : > "$out/failed"
     continue
   fi
-  for mode in $modes; do unit "$name" "$mode" & done
+  only=$modes
+  [ "$name" = jit ] && only=$translating
+  for mode in $only; do unit "$name" "$mode" & done
   wait
 done
 [ ! -f "$out/failed" ]

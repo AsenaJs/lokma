@@ -1,0 +1,106 @@
+/**
+ * Runs a Lokma binary with the JIT and without it. The programs of random.js have to see the same each time: always the first ones, and as many
+ * that no run had before. corners.js, leaks.js, timeout.js and workers.js say themselves whether they are right.
+ *
+ *     . "$LOKMA/tools/env.sh" && bun src/quickjs/tests/jit/run.ts <binary> [programs] [first of the new ones]
+ *
+ * `SHOW=1 <binary> random.js <number> 1` prints one program and what it saw.
+ */
+import { join, resolve } from "node:path";
+
+const INTERPRETER = "0";
+const TRANSLATED = ["1", "2", "7"];
+const DEFAULT = undefined;
+const AT_ONCE = 4;
+const MEMORY_OF_PROGRAMS = "300M";
+const GROUP = 250;
+
+const [path, programs = "4000", first] = process.argv.slice(2);
+if (!path) throw new Error("usage: run.ts <binary> [programs] [first of the new ones]");
+const binary = resolve(path);
+const limited = Bun.which("limited");
+let failures = 0;
+
+const waiting: (() => void)[] = [];
+let running = 0;
+
+/** What a script prints with this setting of LOKMA_JIT, on both streams. */
+async function output(setting: string | undefined, script: string, ...rest: string[]): Promise<string> {
+  if (running >= AT_ONCE) await new Promise<void>(go => waiting.push(go));
+  running++;
+  const { LOKMA_JIT: _, ...env } = process.env;
+  const command = [binary, ...(script === "-e" ? [script] : [join(import.meta.dirname, script)]), ...rest];
+  const program = Bun.spawn(limited ? [limited, "run", ...command] : command, {
+    env: {
+      ...env,
+      BUN_DEBUG_QUIET_LOGS: "1",
+      ...(script === "random.js" ? { LIMIT_MEMORY: MEMORY_OF_PROGRAMS } : {}),
+      ...(setting === undefined ? {} : { LOKMA_JIT: setting }),
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [out, err, status] = await Promise.all([program.stdout.text(), program.stderr.text(), program.exited]);
+  running--;
+  waiting.shift()?.();
+  return out + err + (status === 0 ? "" : `ended with ${status}\n`);
+}
+
+function report(isRight: boolean, what: string, seen: string) {
+  if (!isRight) failures++;
+  console.log(isRight ? `ok    ${what}` : `FAIL  ${what}\n${seen.slice(0, 2000)}`);
+}
+
+/** Without a JIT in the binary, or with switches that do nothing, everything below would be the same and say nothing. */
+async function hasSwitches() {
+  for (const [setting, expected] of [[INTERPRETER, "off"], ...TRANSLATED.map(calls => [calls, "on"]), [DEFAULT, "on"]]) {
+    const seen = await output(setting, "-e", "console.log(process.versions.jit)");
+    report(seen.trim() === expected, `the JIT is ${expected}, LOKMA_JIT=${setting ?? ""}`, seen);
+  }
+}
+
+/** The first program that saw something else, from two outputs of random.js. */
+function difference(expected: string, seen: string): string {
+  const lines = seen.split("\n");
+  const at = expected.split("\n").findIndex((line, i) => line !== lines[i]);
+  return `interpreter: ${expected.split("\n")[at]}\ntranslated:  ${lines[at]}\n`;
+}
+
+async function randomPrograms(from: number, count: number) {
+  const groups = Array.from({ length: Math.ceil(count / GROUP) }, (_, i) => from + i * GROUP);
+  const wrong = await Promise.all(
+    groups.map(async start => {
+      const [expected, ...seen] = await Promise.all(
+        [INTERPRETER, ...TRANSLATED].map(setting => output(setting, "random.js", String(start), String(GROUP))),
+      );
+      if (expected.trimEnd().split("\n").length !== GROUP) return `the interpreter alone stopped:\n${expected.slice(-500)}`;
+      return seen
+        .map((text, i) => (text === expected ? "" : `LOKMA_JIT=${TRANSLATED[i]}\n${difference(expected, text)}`))
+        .join("");
+    }),
+  );
+  report(wrong.every(text => !text), `${groups.length * GROUP} random programs from ${from} on`, wrong.join(""));
+}
+
+const EXPECTED: Record<string, RegExp> = {
+  "corners.js": /^nothing wrong in the corners\n$/,
+  "leaks.js": /^no leaks in \d+ constructs\n$/,
+  "timeout.js": /^(ERR_SCRIPT_EXECUTION_TIMEOUT true\n){5}worker stopped\n$/,
+  "workers.js": /: the same\n$/,
+};
+
+async function says(script: string, setting: string | undefined) {
+  const seen = await output(setting, script);
+  report(EXPECTED[script].test(seen), `${script}, LOKMA_JIT=${setting ?? ""}`, seen);
+}
+
+const count = Number(programs);
+const fresh = first === undefined ? Math.floor(Date.now() / 1000) % 1_000_000_000 : Number(first);
+await Promise.all([
+  hasSwitches(),
+  ...Object.keys(EXPECTED).flatMap(script => [INTERPRETER, "1", DEFAULT].map(setting => says(script, setting))),
+  randomPrograms(0, count),
+  randomPrograms(fresh, count),
+]);
+console.log(failures ? `${failures} of the checks failed` : "the same with the JIT and without it");
+process.exitCode = failures ? 1 : 0;
