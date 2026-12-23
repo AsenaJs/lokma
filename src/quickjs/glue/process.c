@@ -157,7 +157,7 @@ LkValue createNodeTTYWrapObject(JSContext *ctx);
 LkValue lk_builtins_natives(JSContext *ctx);
 
 int32_t lk_builtin_module_id(const char *name, size_t length);
-LkValue lk_builtin_module(JSContext *ctx, uint32_t id);
+LkValue lk_builtin_module_for_program(JSContext *ctx, uint32_t id);
 LkValue lk_builtin_function(JSContext *ctx, const char *name);
 extern const uint32_t lk_builtin_module_count;
 JSValue lk_module_require_map(JSContext *ctx);
@@ -1454,7 +1454,7 @@ static LkValue process_get_builtin_module(JSContext *ctx, LkCallFrame *frame)
     if (!is_found || !(fetched.tag & BUILTIN_FLAG))
         return LK_UNDEFINED;
     uint32_t id = fetched.tag & (BUILTIN_FLAG - 1);
-    return id < lk_builtin_module_count ? lk_builtin_module(ctx, id) : process_require(ctx, name);
+    return id < lk_builtin_module_count ? lk_builtin_module_for_program(ctx, id) : process_require(ctx, name);
 }
 
 /// What `process.binding(name)` gives is made once in a realm.

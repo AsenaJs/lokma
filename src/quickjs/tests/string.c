@@ -916,6 +916,39 @@ static void a_text_that_gets_too_long_can_be_caught(void)
     js("delete globalThis.long; delete globalThis.edge; delete globalThis.fails");
 }
 
+/// A long text that was put together is a rope. It has another tag than a flat text and is equal to it all the same.
+static void a_rope_is_equal_to_its_text(void)
+{
+    CHECK(holds("const long = 'x'.repeat(9000), flat = (long + 'b').split('').join(''); long + 'b' == flat"));
+    CHECK(JS_VALUE_GET_TAG(lk_decode(js("long + 'b'"))) == JS_TAG_STRING_ROPE && JS_VALUE_GET_TAG(lk_decode(js("flat"))) == JS_TAG_STRING);
+    CHECK(holds("globalThis.joins = [(a, m, b) => a + m + b, (a, m, b) => `${a}${m}${b}`, (a, m, b) => a.concat(m, b), (a, m, b) => { let s = a; s += m; s += b; return s }];"
+                "globalThis.wrong = (a, m, b, c) => { const text = [a, m, b].join(''), other = [a, m, c].join(''); return joins.filter(join => { const make = () => join(a, m, b); for (let i = 0; i < 60; i++) {"
+                " if (!(make() == text) || !(text == make()) || !(make() == make()) || make() != text || text != make() || make() != make()) return true;"
+                " if (make() == other || other == make() || !(make() != other) || !(other != make()) || (make() === text) !== (make() == text) || (make() === other) !== (make() == other)) return true;"
+                " if (make() == null || make() == undefined || make() == Symbol.iterator || make() == {} || make() == 5 || make() == true) return true;"
+                " if (make() != { toString: () => text } || !(new String(text) == make()) || !(make() == new String(text))) return true } return false }).length }; true"));
+    CHECK(holds("wrong('a', 'm'.repeat(9000), 'b', 'c') === 0 && wrong('', 'm'.repeat(9000), 'b', 'c') === 0 && wrong('a', 'm'.repeat(9000), '', 'c') === 0"));
+    CHECK(holds("wrong('\\u20ac', 'm'.repeat(9000), 'b', 'c') === 0 && wrong('a', '\\u20ac'.repeat(9000), 'b', '\\u20ac') === 0 && wrong('a', 'm'.repeat(600), 'b', 'c') === 0"));
+    js("delete globalThis.joins; delete globalThis.wrong");
+}
+
+/// Digits are read as a BigInt when they meet one, not as a number that rounds them.
+static void a_rope_of_digits_meets_a_bigint(void)
+{
+    CHECK(holds("const zeros = '0'.repeat(9000), digits = () => zeros + '9007199254740993', word = () => zeros + 'x'; [2n ** 53n + 1n].every(big => {"
+                " for (let i = 0; i < 60; i++) if (digits() < big || digits() > big || big < digits() || big > digits() || !(digits() <= big) || !(digits() >= big) || !(big <= digits()) || !(big >= digits()) || !(digits() == big) || digits() != big) return false;"
+                " return digits() > big - 1n && !(digits() <= big - 1n) && big - 1n < digits() && digits() < big + 1n && !(big + 1n <= digits()) })"));
+    CHECK(holds("!(word() < 1n) && !(word() > 1n) && !(word() <= 1n) && !(word() >= 1n) && !(1n < word()) && !(1n >= word()) && word() != 1n && !(1n == word())"));
+}
+
+/// The engine has a limit for the size of a BigInt. A text with more digits throws where it is compared.
+static void too_many_digits_for_a_bigint_can_be_caught(void)
+{
+    CHECK(holds("const nines = '9'.repeat(400000), one = (nines + '1').split('').join(''); [() => nines + '1', () => one].every(make =>"
+                " [() => make() < 1n, () => make() > 1n, () => make() <= 1n, () => make() >= 1n, () => 1n < make(), () => 1n > make(), () => make() == 1n, () => make() != 1n, () => 1n == make()].every(compare => {"
+                " try { compare() } catch (error) { return error instanceof RangeError } return false }))"));
+}
+
 RUN_TESTS(
     { "strings are made from bytes", strings_are_made_from_bytes },
     { "utf-8 is decoded as the standard says", utf8_is_decoded_as_the_standard_says },
@@ -942,4 +975,7 @@ RUN_TESTS(
     { "ropes are read in place", ropes_are_read_in_place },
     { "a builder collects text", a_builder_collects_text },
     { "a text that gets too long can be caught", a_text_that_gets_too_long_can_be_caught },
-    { "the realm of another context works", the_realm_of_another_context_works })
+    { "the realm of another context works", the_realm_of_another_context_works },
+    { "a rope is equal to its text", a_rope_is_equal_to_its_text },
+    { "a rope of digits meets a BigInt", a_rope_of_digits_meets_a_bigint },
+    { "too many digits for a BigInt can be caught", too_many_digits_for_a_bigint_can_be_caught })

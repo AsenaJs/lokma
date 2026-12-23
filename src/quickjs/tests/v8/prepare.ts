@@ -43,16 +43,18 @@ async function library(source: string, name: string, flags: string[]): Promise<s
 }
 
 const moduleName = "-DNODE_GYP_MODULE_NAME=v8tests";
-const [release, debug, own] = await Promise.all([
+const [release, debug, own, wide] = await Promise.all([
   library(path.join(suite, "main.cpp"), "release.node", ["-O2", moduleName]),
   library(path.join(suite, "main.cpp"), "debug.node", ["-O0", "-DDEBUG", moduleName]),
   library(path.join(import.meta.dir, "addon.cpp"), "own.node", ["-O2", "-DNODE_GYP_MODULE_NAME=own"]),
+  library(path.join(import.meta.dir, "wide.cpp"), "wide.node", ["-O2", "-DNODE_GYP_MODULE_NAME=wide"]),
   library(path.join(import.meta.dir, "layout.cpp"), "layout.o", ["-c"]),
 ]);
 
 const scripts = {
   V8_TEST_MODULE: readFileSync(path.join(suite, "module.js"), "utf8"),
   V8_TEST_CASES: readFileSync(path.join(import.meta.dir, "cases.js"), "utf8"),
+  V8_TEST_WIDE: readFileSync(path.join(import.meta.dir, "wide.js"), "utf8"),
   V8_TEST_CHECKS: readFileSync(path.join(import.meta.dir, "checks.js"), "utf8"),
 };
 
@@ -83,6 +85,11 @@ setTimeout(() => { globalThis.gc(); setTimeout(rest, 10); }, 10);
 `,
 );
 
+writeFileSync(
+  path.join(output, "wide.js"),
+  `setImmediate(require(${JSON.stringify(path.join(import.meta.dir, "wide.js"))})(require(${JSON.stringify(wide)}), line => console.log(line)));\n`,
+);
+
 const host = nodeWithAbi();
 
 async function printed(script: string): Promise<string> {
@@ -94,21 +101,26 @@ async function printed(script: string): Promise<string> {
   return file.text();
 }
 
-const [expected, checked] = await Promise.all([printed("main.js"), printed("own.js")]);
+const [expected, checked, widely] = await Promise.all([printed("main.js"), printed("own.js"), printed("wide.js")]);
 
 const texts = {
   V8_TEST_RELEASE: release,
   V8_TEST_DEBUG: debug,
   V8_TEST_OWN: own,
+  V8_TEST_WIDE_ADDON: wide,
+  V8_TEST_WIDE_EXPECTED: widely,
   V8_TEST_EXPECTED: expected,
   V8_TEST_CHECKED: checked,
   ...scripts,
 };
 
+/** A C string of the UTF-8 bytes, one literal for each line. */
 function literal(text: string): string {
+  const escaped = (byte: number) => `\\${byte.toString(8).padStart(3, "0")}`;
+  const plain = (byte: number) => byte >= 0x20 && byte < 0x7f && byte !== 0x22 && byte !== 0x5c && byte !== 0x3f;
   return text
     .split(/(?<=\n)/)
-    .map(line => JSON.stringify(line).replace(/[^\x20-\x7e]/g, unit => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`))
+    .map(line => `"${Array.from(Buffer.from(line), it => (plain(it) ? String.fromCharCode(it) : escaped(it))).join("")}"`)
     .join(" ");
 }
 

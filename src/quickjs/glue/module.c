@@ -1475,6 +1475,14 @@ static JSValue module_builtin(JSContext *ctx, uint32_t id)
     return lk_dup(lk_builtin_module(ctx, id));
 }
 
+/// The same for the program, which gets a module only as a whole.
+static JSValue module_builtin_for_program(JSContext *ctx, uint32_t id)
+{
+    if (id >= lk_builtin_module_count)
+        return module_builtin(ctx, id);
+    return lk_dup(lk_builtin_module_for_program(lk_context_host(ctx), id));
+}
+
 static JSValue module_builtin_named(JSContext *ctx, const char *name)
 {
     int32_t id = lk_builtin_module_id(name, strlen(name));
@@ -2615,7 +2623,7 @@ static bool module_builtin_exports(JSContext *ctx, ModuleExports *exports, JSVal
 /// becomes of this one.
 static bool module_entry_set_builtin(JSContext *ctx, ModuleEntry *entry, uint32_t id)
 {
-    JSValue object = module_builtin(ctx, id);
+    JSValue object = module_builtin_for_program(ctx, id);
     if (JS_IsException(object))
         return false;
     ModuleBuiltinKind kind = module_builtin_kind(id);
@@ -5992,7 +6000,7 @@ static JSValue module_require_builtin(JSContext *ctx, JSValueConst id)
         return JS_Throw(ctx, lk_dup(result.result.error));
     JSValue exports = JS_UNINITIALIZED;
     if (is_found && result.result.value.tag & MODULE_TAG_BUILTIN)
-        exports = module_builtin(ctx, result.result.value.tag & (MODULE_TAG_BUILTIN - 1));
+        exports = module_builtin_for_program(ctx, result.result.value.tag & (MODULE_TAG_BUILTIN - 1));
     module_result_free(&result);
     return JS_IsUninitialized(exports) ? JS_ThrowPlainError(ctx, "Failed to fetch builtin module") : exports;
 }
@@ -6216,7 +6224,7 @@ static ModuleRequired module_fetch_for_require(JSContext *ctx, ModuleState *stat
     if (!is_answered && Bun__fetchBuiltinModule(bun_vm, ctx, &name, true, &result)) {
         is_answered = true;
         if (result.success && result.result.value.tag & MODULE_TAG_BUILTIN) {
-            JSValue exports = module_builtin(ctx, result.result.value.tag & (MODULE_TAG_BUILTIN - 1));
+            JSValue exports = module_builtin_for_program(ctx, result.result.value.tag & (MODULE_TAG_BUILTIN - 1));
             module_result_free(&result);
             required = module_finish_required(ctx, target, exports, false);
         } else {

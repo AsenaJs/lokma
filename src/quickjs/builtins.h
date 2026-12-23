@@ -194,6 +194,8 @@ typedef struct LkBuiltin {
     const uint16_t *uses;
     uint32_t use_count;
     bool is_bytecode;
+    /// A cut (`src/lokma/cut`) left out exports of the module: it is there for other built-in modules alone.
+    bool is_partial;
 } LkBuiltin;
 
 /// What `$bindgen`, `$cpp` and `$newCppFunction` name. Either `create` makes the value, or `function` is wrapped in a
@@ -231,6 +233,10 @@ LkValue lk_builtins_natives(JSContext *ctx);
 int32_t lk_builtin_module_id(const char *name, size_t length);
 /// The exports of a built-in module, loaded at the first call. LK_EMPTY: it threw.
 LkValue lk_builtin_module(JSContext *ctx, uint32_t id);
+
+/// The same for code of the program that loads the module. It throws if a cut left only a part of the module: an object without
+/// some of its exports would say nothing about what is missing.
+LkValue lk_builtin_module_for_program(JSContext *ctx, uint32_t id);
 
 /// How many times this process has compiled a built-in module from its text, in any thread. One that throws when it runs
 /// counts too.

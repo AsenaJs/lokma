@@ -1,4 +1,5 @@
 #include "../lokma.h"
+#include "../left_out.h"
 #include "../builtins/bytecode.h"
 #include <stdlib.h>
 #include <unistd.h>
@@ -24,10 +25,12 @@ typedef struct CutThrown {
 
 _Static_assert(sizeof(CutThrown) == sizeof(JSValue) && offsetof(CutThrown, tag) == offsetof(JSValue, tag), "a thrown value fits both callers");
 
-/// The program used `name`, a function or a value in a table of names.
+/// The program used a function or a value in a table of names. `name` is what the program calls it. Behind a tab stands what
+/// `--keep` takes for it, if there is something (`scripts/build/lokma/cut-rules.ts`).
 CUT_KEPT CutThrown lokma_cut_throw(JSContext *ctx, void *frame, const char *name)
 {
-    JS_ThrowTypeError(ctx, "%s was left out of this executable", name);
+    const char *tab = strchr(name, '\t');
+    lk_throw_left_out(ctx, name, (int)(tab ? tab - name : strlen(name)), tab ? tab + 1 : NULL);
     return (CutThrown) { LK_EMPTY, JS_TAG_EXCEPTION };
 }
 
