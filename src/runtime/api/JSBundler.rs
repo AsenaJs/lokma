@@ -2086,6 +2086,11 @@ pub(crate) mod js_bundler {
                         "Cannot use compile.assets with target 'browser' for standalone HTML"
                     )));
                 }
+                if has_all_html && this.compile.as_ref().is_some_and(|c| c.pack) {
+                    return Err(global_this.throw_invalid_arguments(format_args!(
+                        "Cannot use compile.pack with target 'browser' for standalone HTML"
+                    )));
+                }
             }
 
             Ok(this)
