@@ -481,6 +481,55 @@ static void own_queue(void)
     jobs();
 }
 
+static void imports_with_an_own_queue(void)
+{
+    js("var ns = { namespace: 1 }; var open = importModuleDynamically => [createContext({ out: [] }, { microtaskMode: 'afterEvaluate' }), { importModuleDynamically }]");
+    js("var [c, options] = open(async () => ns); runInContext('import(\"x\").then(v => out.push(v))', c, options)");
+    CHECK(holds("c.out[0] === ns"));
+
+    js("var [c, options] = open(() => Promise.reject('no')); runInContext('() => { import(\"x\").catch(e => out.push(e)) }', c, options)()");
+    jobs();
+    IS("text(c.out)", "[]");
+    js("runInContext('', c)");
+    IS("text(c.out)", "[\"no\"]");
+
+    js("var [c, options] = open(name => name === 'b' ? ns : Promise.reject(name)); runInContext('() => { for (const n of \"abc\") import(n).catch(() => 0).then(() => out.push(n)) }', c, options)()");
+    jobs();
+    js("runInContext('', c)");
+    IS("text(c.out)", "[\"a\",\"b\",\"c\"]");
+
+    js("var asked = 0; var [c, options] = open(async () => ({ get namespace() { asked++ } })); runInContext('import(\"x\")', c, options)");
+    jobs();
+    js("runInContext('', c)");
+    IS("asked", "0");
+
+    js("var [c, options] = open(() => {}); runInContext('import(\"x\").catch(e => out.push(e instanceof Error, e.code))', c, options)");
+    js("runInContext('() => { import(\"x\").catch(e => out.push(e instanceof Error, e.code)) }', c, options)()");
+    jobs();
+    js("runInContext('', c)");
+    IS("text(c.out)", "[true,\"ERR_VM_MODULE_NOT_MODULE\",true,\"ERR_VM_MODULE_NOT_MODULE\"]");
+
+    js("var lazy = runInNewContext('Promise.prototype.then = resolve => resolve(1); Promise.resolve()'); var out; runInThisContext('import(\"x\")', { importModuleDynamically: () => lazy }).then(v => { out = v })");
+    jobs();
+    IS("out", "1");
+    js("var plain = runInNewContext('Promise.resolve(2)'); runInThisContext('import(\"x\")', { importModuleDynamically: () => plain }).then(v => { out = v })");
+    jobs();
+    IS("out", "2");
+}
+
+static void errors_without_frames(void)
+{
+    js("var c = createContext({}); runInContext('Error.stackTraceLimit = 0', c)");
+    IS("var e = failure(() => compileFunction('a b', [], { parsingContext: c, filename: 'plugin.js' })); e.stack === 'plugin.js:1\\na b\\n  ^\\n\\nSyntaxError: ' + e.message", "true");
+    js("var out = []; runInContext('import(\"x\")', c).catch(e => out.push(e.stack)); runInContext('eval', c)('import(\"x\")').catch(e => out.push(e.stack))");
+    jobs();
+    IS("text(out)", "[\"TypeError: A dynamic import callback was not specified.\",\"Error: Could not import the module 'x'.\"]");
+    js("out = []; runInNewContext('delete Error.stackTraceLimit; import(\"x\")').catch(e => out.push(e.code, 'stack' in e))");
+    js("runInNewContext('import(\"x\")', {}, { importModuleDynamically() {} }).catch(e => out.push(e.stack.split('\\n')[0]))");
+    jobs();
+    IS("text(out)", "[\"ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING\",false,\"Error: Provided module is not an instance of Module\"]");
+}
+
 static void functions(void)
 {
     IS("var f = compileFunction('return a+b', ['a', 'b']); text([f(1, 2), String(f), f.name, f.length])", "[3,\"function (a, b) {\\nreturn a+b\\n}\",\"\",2]");
@@ -564,7 +613,7 @@ static void imports(void)
     IS("text(out.then)", "{\"k\":1}");
     js("runInThisContext('import(\"z\")', { importModuleDynamically: () => Object.defineProperty(Promise.resolve({ k: 2 }), 'then', { get() { throw 'own' } }) }).then(...keep('own'))");
     jobs();
-    IS("text(out.own)", "{\"k\":2}");
+    IS("out.own", "own");
     js("var kinds = { value: () => 1, promise: () => Promise.resolve(1), nothing() {}, rejected: () => Promise.reject(2), throws() { throw 3 }, thenable: () => ({ then(r, j) { j(4) } }) }; var counts = {}");
     js("for (const name in kinds) (async () => { let n = 0, end; runInThisContext('import(\"z\")', { importModuleDynamically: kinds[name] }).then(v => end = 'ok ' + v, e => end = 'error ' + (e.code ?? e)); while (!end) { await 0; n++ } counts[name] = n + ' ' + end })()");
     jobs();
@@ -776,6 +825,19 @@ static void module_imports_and_cache(void)
     IS("text(c.order) + (p instanceof Promise)", "[0,1]true");
 }
 
+static void module_imports_with_an_own_queue(void)
+{
+    js("var open = () => createContext({ out: [] }, { microtaskMode: 'afterEvaluate' })");
+    js("var c = open(); var target = linked(source('export var here = 1')); target.native.evaluate(); var m = linked(source('out.push((await import(\"t\")).here)', { context: c, importer: () => target })); m.native.evaluate()");
+    IS("text(c.out)", "[]");
+    jobs();
+    IS("text(c.out)", "[]");
+    js("runInContext('', c)");
+    IS("text(c.out)", "[1]");
+    js("c = createContext({}); runInContext('Error.stackTraceLimit = 0', c)");
+    IS("var e = failure(() => source('a b', { context: c })); e.stack === 'SyntaxError: ' + e.message", "true");
+}
+
 static void garbage(void)
 {
     Bun__NodeVM__setNewContextsHaveGC(true);
@@ -791,5 +853,6 @@ static void garbage(void)
 RUN_TESTS({ "setup", setup }, { "names", names }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "shadow realms of contexts", shadow_realms_of_contexts },
     { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "own queue", own_queue },
+    { "imports with an own queue", imports_with_an_own_queue }, { "errors without frames", errors_without_frames },
     { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },
-    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "garbage", garbage })
+    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "import phases", import_phases }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "module imports with an own queue", module_imports_with_an_own_queue }, { "garbage", garbage })
