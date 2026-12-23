@@ -54,6 +54,8 @@ A property whose maker throws is reported and `undefined` from then on, as with 
 
 `src/js` is written for a parser that only JavaScriptCore has. `bundle-modules.ts --engine=quickjs` turns it into plain JavaScript and writes two files into the codegen directory: `lokma_builtin_texts.c` (the texts) and `lokma_builtin_natives.c` (what `$bindgen`, `$cpp`, `$newCppFunction` and the native modules name). They are compiled on their own, with `src/quickjs` as an include directory. `builtins.h` declares both, `glue/builtins.c` loads them. The generator needs no file of WebKit. It reads its lists from `builtins.h`:
 
+A build does not compile the texts. `builtins/compile.c`, linked with them and with the engine for the machine that builds, compiles each one and writes the same tables with bytecode (`lokma_builtin_bytecode.c`, `LkBuiltin.is_bytecode`), so a program that imports a built-in module parses nothing. The steps are in `scripts/build/deps/quickjs-bytecode.ts`, and every file of the engine is an input of them: the engine refuses another `BC_VERSION` but cannot see a changed meaning. The bytecode keeps the positions for stack traces and no source: `String()` of a function shows `[native code]`, of a class, an async function or a generator the head in front of it, where Bun shows the whole text. `LOKMA_BUILTIN_TEXTS=1` builds with the texts.
+
 | List                 | Who defines the values                                                                      |
 | -------------------- | ------------------------------------------------------------------------------------------- |
 | `LK_PRIVATE_NAMES`   | `object.$name`. One private symbol per runtime, `lk_private_symbol` gives it to native code |
@@ -285,7 +287,7 @@ With `LOKMA_REPORT_LEFT_OBJECTS` in the environment, a binary that destroys its 
 `tests/bindgen.c` runs `test/internal/bindgen.test.ts` as it is, on the generated C and on `src/jsc/bindgen_test.rs` written in C. `tests/bindgen/not-applicable.ts` lists the cases that need more than the engine.
 
 ```sh
-bun src/quickjs/tests/builtins/run.ts     # compiles every module of src/js, runs some of them, compares with the stock bun
+bun src/quickjs/tests/builtins/run.ts     # compiles every module of src/js, runs some of them from the texts and from bytecode, compares with the stock bun
 ```
 
 ## Changing the engine

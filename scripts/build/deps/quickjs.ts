@@ -4,6 +4,7 @@ import type { Config } from "../config.ts";
 import { defineFlag, depBuildDir, groupCompileFlags, type Dependency } from "../source.ts";
 import { boringssl } from "./boringssl.ts";
 import { lolhtml } from "./lolhtml.ts";
+import { bytecodeSteps } from "./quickjs-bytecode.ts";
 import { tinycc } from "./tinycc.ts";
 
 const directory = "src/quickjs";
@@ -63,6 +64,7 @@ export const quickjs: Dependency = {
     headers: { "units.h": includesOfUnits(cfg) },
     defines: definesOf(cfg),
     cflags: ["-funsigned-char", "-w"],
+    steps: bytecodeSteps(cfg),
   }),
 
   provides: () => ({ libs: [], includes: [], defines: ["LOKMA_QUICKJS=1"] }),
