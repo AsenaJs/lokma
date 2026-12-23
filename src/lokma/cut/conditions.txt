@@ -35,6 +35,8 @@ never	^<?&?\[?bun_(react_compiler|js_printer|bundler|install|install_jsc|install
 never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|run_compiled::(is|decode)|open_full::)
 never	^<?bun_runtime::(jsc_hooks::transpile_|bake::|test_runner::(?!timers)|api::(js_bundler|js_bundle_completion_task|js_transpiler))
 never	^<?bun_resolver::(tsconfig_json|node_fallbacks)|^<bun_resolver::resolver::Resolver>::(get_package_manager|enqueue)|^bun_resolver.__bun_resolver_init_package
+# `src/lokma/cut/features.rs` refuses the options that would lead to it.
+never	^Bun__preExecutionBootstrap$
 never	^<bun_jsc::debugger::Debugger>::(create|start)|^<?bun_runtime::jsc_hooks::ensure_debugger|^Bun__loadBuiltinEntryPoint$|^module_mock|^lk_module_mock
 #
 # What only some programs use.

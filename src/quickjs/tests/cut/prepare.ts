@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readBuiltins, type Piece } from "../../../../scripts/build/lokma/cut-pieces.ts";
-import { armsIn, globalsIn, identifiers, pathsIn } from "../../../../scripts/build/lokma/cut-text.ts";
+import { armsIn, globalsIn, identifiers, pathsIn, takenIn } from "../../../../scripts/build/lokma/cut-text.ts";
 
 const globals = (text: string) => globalsIn(text, [...new Set(text.match(identifiers) ?? [])]);
 
@@ -41,10 +41,29 @@ for (const text of [
 ])
   assert.ok(globals(text).has("*"), `* in ${JSON.stringify(text)}`);
 assert.ok(pathsIn("var ffi = globalThis.Bun.FFI;").has("Bun.FFI"));
-for (const text of ["var own=globalThis.console;", "$ = console;", "$={...globalThis.console,context}", "make(console)"])
+for (const text of [
+  "var own=globalThis.console;",
+  "$ = console;",
+  "$={...globalThis.console,context}",
+  "make(console)",
+])
   assert.ok(pathsIn(text).has("console.*"), `console.* in ${JSON.stringify(text)}`);
 for (const text of ["var {log}=console;", "globalThis.console.log(1)", "console.error(1)", "$={console:1}"])
   assert.ok(!pathsIn(text).has("console.*"), `no console.* in ${JSON.stringify(text)}`);
+
+for (const [text, member] of [
+  ["var {shared}=$require(35);", "shared"],
+  ["var { shared: own } = ($require(35));", "shared"],
+  ["const exports = $require(35);", undefined],
+] as const)
+  assert.deepEqual(takenIn(text), { id: 35, member }, text);
+for (const text of [
+  "var {a}=$require(35).b;",
+  "var a = make($require(35));",
+  "$require(35);",
+  "function a() { $require(35); }",
+])
+  assert.equal(takenIn(text), undefined, text);
 
 const table = 0x5000;
 const entries = [0x1020, 0x1030];
@@ -108,7 +127,6 @@ for (const name of [
   "<bun_bundler::HTMLScanner::OutputBuffer>::grow",
   "bun_runtime::jsc_hooks::console_print_runtime_object",
   "bun_runtime::jsc_hooks::load_preloads",
-  "Bun__preExecutionBootstrap",
   "bun_runtime::api::filesystem_router::load_router",
   "<bun_runtime::cli::open_full::EditorContext>::detect_editor",
   "bun_runtime::cli::test_command::handle_top_level_test_error_before_javascript_start",
@@ -125,6 +143,7 @@ for (const name of [
   "bun_runtime::jsc_hooks::transpile_file::<false>",
   "bun_runtime::api::js_transpiler::clone_macro_map",
   "<bun_runtime::cli::test_command::TestCommand>::exec",
+  "Bun__preExecutionBootstrap",
   "lk_module_mock_redirect",
   "module_mock_install",
 ])

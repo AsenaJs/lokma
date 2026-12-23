@@ -24,7 +24,7 @@ import { readFileSync } from "node:fs";
 import { BuildError } from "../error.ts";
 import type { SectionGraph } from "../trim/graph.ts";
 import { readBuiltins, type Builtin, type Member, type Uses } from "./cut-pieces.ts";
-import { armsIn, globalsIn, identifiers, pathsIn } from "./cut-text.ts";
+import { armsIn, globalsIn, identifiers, pathsIn, takenIn } from "./cut-text.ts";
 import type { Linked, Reference } from "./cut-tables.ts";
 
 /** Bits of a section. The numbers are those of `src/lokma/cut/rules.rs`. */
@@ -399,6 +399,7 @@ class RuleBuilder {
       if (!this.#builtinByName.has(builtin.name)) this.#builtinByName.set(builtin.name, rule);
     }
     for (const rule of this.#builtins.values()) this.#addPieces(rule);
+    for (const rule of this.#builtins.values()) this.#addFillings(rule);
     for (const rule of this.#builtins.values()) {
       const { kind, name } = rule.builtin;
       this.#learn(rule.node, "m:" + name);
@@ -471,6 +472,37 @@ class RuleBuilder {
       if (piece.hides !== undefined)
         hidden.push((declaring.get("hideFromStack") ?? []).map(other => pieces[other]!.node));
     });
+  }
+
+  /**
+   * A module can fill an object that it takes from another one: `_http_server` sets members of `httpServerParts`, which
+   * `internal:http` exports and `node:https` reads. Whoever takes the object needs the statement that fills it, and the
+   * declarations that load the module with the statement, in each module that stays.
+   */
+  #addFillings(rule: BuiltinRule): void {
+    const { builtin, pieces } = rule;
+    const taken = new Map(
+      builtin.pieces.flatMap(({ text, declares }) => {
+        const from = takenIn(text);
+        return from === undefined ? [] : declares.map(name => [name, from] as const);
+      }),
+    );
+    const words = new Set<string>();
+    builtin.pieces.forEach((piece, index) => {
+      for (const name of piece.prepares) {
+        const from = taken.get(name);
+        const module = from && this.#builtins.get(`module ${from.id}`)?.builtin.name;
+        if (module === undefined) continue;
+        const takes = from!.member === undefined ? ["m:" + module] : [from!.member, "*"].map(it => `x:${module}:${it}`);
+        this.#when(rule.node, takes, pieces[index]!.node);
+        for (const word of takes) words.add(word);
+      }
+    });
+    if (words.size === 0 || builtin.kind !== "module") return;
+    for (const other of this.#builtins.values())
+      other.builtin.pieces.forEach(({ text }, index) => {
+        if (takenIn(text)?.id === builtin.id) this.#when(other.node, [...words], other.pieces[index]!.node);
+      });
   }
 
   #numbered(of: Uses["numbered"][number]["of"], id: number): number {

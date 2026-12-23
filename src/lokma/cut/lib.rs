@@ -14,6 +14,7 @@
 mod compact;
 mod elf;
 mod error;
+mod features;
 mod rules;
 mod shadow;
 mod tables;
@@ -21,6 +22,7 @@ mod words;
 
 pub use compact::{Order, compact, cut};
 pub use error::Error;
+pub use features::mark_features;
 pub use rules::{Backwards, Kept, Missing, Rules};
 pub use shadow::shadow;
 pub use tables::{Reference, ReferenceKind, Section, Tables, length_of_tables};

@@ -5,6 +5,18 @@
 
 export const identifiers = /[A-Za-z_$][A-Za-z0-9_$]*/g;
 
+/**
+ * What a declaration of a built-in module takes from another one: `{ id: 35, member: "shared" }` for
+ * `var {shared: own}=$require(35);`, without a member for the exports as a whole. Undefined: it takes nothing.
+ */
+export function takenIn(declaration: string): { id: number; member: string | undefined } | undefined {
+  const [, member, id] =
+    /^(?:var|let|const)\s*(?:\{\s*([\w$]+)\s*(?::\s*[\w$]+\s*)?\}|[\w$]+)\s*=\s*\(*\$require\((\d+)\)\)*;$/.exec(
+      declaration,
+    ) ?? [];
+  return id === undefined ? undefined : { id: Number(id), member };
+}
+
 /** The words that stand where a global can stand: not behind a dot, not the name of a member. */
 export function globalsIn(text: string, words: string[]): Set<string> {
   const found = new Set<string>();
@@ -89,7 +101,8 @@ export function pathsIn(text: string): Set<string> {
       found.add(`${holder}.${member}`);
   for (const [, holder] of text.matchAll(/(?<![\w$"'}.])(?<!\}=)(process|Bun)(\[(?!["'])|[,;)])/g))
     found.add(`${holder}.*`);
-  if (/(?:(?<!\}\s*)=|\.\.\.|[:(])\s*(?:globalThis\.)?console\b(?!\s*(?:\??\.|[:\w\[-]))/.test(text)) found.add("console.*");
+  if (/(?:(?<!\}\s*)=|\.\.\.|[:(])\s*(?:globalThis\.)?console\b(?!\s*(?:\??\.|[:\w\[-]))/.test(text))
+    found.add("console.*");
   return found;
 }
 
