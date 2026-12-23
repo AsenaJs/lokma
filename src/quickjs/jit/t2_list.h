@@ -102,6 +102,8 @@
     X(set_element) \
     X(call) \
     X(call_method) \
+    X(prototype_of) \
+    X(has_own) \
     X(construct) \
     X(return) \
     X(return_dup) \

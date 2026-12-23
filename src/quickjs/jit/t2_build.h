@@ -37,6 +37,8 @@ typedef struct T2Value {
     int8_t tag;
     int32_t value;
     JSString *text;
+    /// Under which name a value in its place was read last, if that is known. Only a hint.
+    JSAtom name;
 } T2Value;
 
 typedef struct T2Builder {
@@ -656,6 +658,18 @@ static int t2_spread_of(const T2Builder *t, int at)
     return t->starts[next + 1] || t->starts[next + 2] || t->starts[next + 3] ? -1 : next;
 }
 
+/// The operation for a call of a method with `argc` arguments. Two functions of the engine have one of their own, which asks at run time whether
+/// it is called for them.
+static uint64_t t2_method_op(const T2Builder *t, int argc)
+{
+    const T2Value *func = &t->stack[t->depth - argc - 1];
+    if (argc == 1 && func->name == JS_ATOM_getPrototypeOf)
+        return OP_WORD(prototype_of);
+    if (argc == 2 && func->name == JS_ATOM_call && func[-1].name == JS_ATOM_hasOwnProperty)
+        return OP_WORD(has_own);
+    return OP_WORD(call_method);
+}
+
 static int t2_instruction(T2Builder *t, int at)
 {
     const uint8_t *pc = t->code + at;
@@ -888,8 +902,10 @@ static int t2_instruction(T2Builder *t, int at)
         break;
     }
 
-    case OP_get_field: t2_field(t, get_u32(pc + 1), false, pc + 5); break;
-    case OP_get_field2: t2_field(t, get_u32(pc + 1), true, pc + 5); break;
+    case OP_get_field: case OP_get_field2:
+        t2_field(t, get_u32(pc + 1), op == OP_get_field2, pc + 5);
+        t->stack[t->depth - 1].name = get_u32(pc + 1);
+        break;
     case OP_get_length: t2_field(t, JS_ATOM_length, false, pc + 1); break;
     case OP_put_field: {
         int object = t->depth - 2;
@@ -948,10 +964,10 @@ static int t2_instruction(T2Builder *t, int at)
 
     case OP_call0: case OP_call1: case OP_call2: case OP_call3: t2_call_op(t, OP_WORD(call), op - OP_call0, 1, pc + 1); break;
     case OP_call: t2_call_op(t, OP_WORD(call), get_u16(pc + 1), 1, pc + 3); break;
-    case OP_call_method: t2_call_op(t, OP_WORD(call_method), get_u16(pc + 1), 2, pc + 3); break;
+    case OP_call_method: t2_call_op(t, t2_method_op(t, get_u16(pc + 1)), get_u16(pc + 1), 2, pc + 3); break;
     case OP_call_constructor: t2_call_op(t, OP_WORD(construct), get_u16(pc + 1), 2, pc + 1); break;
     case OP_tail_call: t2_call_op(t, OP_WORD(call), get_u16(pc + 1), 1, pc + 3); t2_return(t); break;
-    case OP_tail_call_method: t2_call_op(t, OP_WORD(call_method), get_u16(pc + 1), 2, pc + 3); t2_return(t); break;
+    case OP_tail_call_method: t2_call_op(t, t2_method_op(t, get_u16(pc + 1)), get_u16(pc + 1), 2, pc + 3); t2_return(t); break;
     case OP_return: t2_return(t); break;
     case OP_return_undef: t2_free_below(t, t->depth); t2_emit(t, OP_WORD(return_imm), 0, JS_TAG_UNDEFINED, 0, 0, NULL); break;
     case OP_object:
@@ -1075,7 +1091,7 @@ static int t2_instruction(T2Builder *t, int at)
         if (next < t->length && t->level[next] != 0xffff)
             t->starts[next] = 1, t->known[next] = t->now_known, t->depth = t->level[next];
         for (int i = 0; i < t->depth; i++)
-            t->stack[i].kind = T2_IN_PLACE;
+            t->stack[i] = (T2Value){ .kind = T2_IN_PLACE };
         break;
     }
     }
@@ -1146,7 +1162,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
                 t2_place_all(t);
             t->depth = t->level[at];
             for (int i = 0; i < t->depth; i++)
-                t->stack[i].kind = T2_IN_PLACE;
+                t->stack[i] = (T2Value){ .kind = T2_IN_PLACE };
             t->now_known = t->starts[at] ? t->known[at] : 0;
             t->starts[at] = 1;
             entries++;

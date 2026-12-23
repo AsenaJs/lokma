@@ -78,6 +78,43 @@ const kept = Object.getPrototypeOf; Object.getPrototypeOf = () => "mine"; const 
 check("a replaced function is asked", mine + (proto({}) === Object.prototype), "minetrue");
 check("what is pushed is let go with the array", often(() => { const l = []; for (let i = 0; i < 20; i++) l.push({ i }, i); for (let i = 0; i < 20; i++) l.push({ i }); return l.length; }), 60);
 
+const same = (a, b) => a === b, differ = (a, b) => a !== b, mark = Symbol("bench"), word = ["bench", ""][0];
+often(same, "one", "two"); often(differ, "one", "two");
+check("a text that describes a symbol", [same(mark.description, word), same(word, mark.description), differ(mark.description, word), same(Symbol.for("bench").description, word), mark.description === "bench"].join(), "true,true,false,true,true");
+check("texts that are no names", [same("ben" + word.slice(3), word), same("a bench b".slice(2, 7), word), same(String(12), ["12", ""][0]), same(["\u0131x", ""].join(""), "\u0131x"), same("ben" + word.slice(3), "other")].join(), "true,true,true,true,false");
+check("values of one kind", [same(mark, mark), same(mark, Symbol("bench")), same(few, few), same({}, {}), same(true, true), same(1n, 1n), same(NaN, NaN), same(0, -0), same(1.5, 1.5)].join(), "true,false,true,false,true,true,false,true,true");
+check("values of two kinds", [same(undefined, null), same(null, undefined), same(undefined, word), same(word, undefined), same(null, 0), same(null, {}), same(undefined, {}), same(1, "1"), same(1, 1n), differ(undefined, few)].join(), "false,false,false,false,false,false,false,false,false,true");
+check("undefined and null with themselves", same(undefined, undefined) && same(null, null) && !differ(undefined, undefined), true);
+check("compared values are let go", often(() => { const l = []; for (let i = 0; i < 5; i++) l.push({} === {}, [i] === undefined, undefined === [i], ("a" + i) === "a1"); return l.filter(Boolean).length; }), 1);
+const bare = Object.create(null), kind = Symbol("kind");
+for (let i = 0; i < 60; i++) { own(bare, "zz"); own(bare, kind); proto(bare); "zz" in bare; bare[kind]; }
+const shown = new Proxy({ zz: 1, [kind]: 2 }, {});
+check("a proxy beside an object of the same form", [own(shown, "zz"), own(shown, kind), own(bare, "zz"), proto(shown) === Object.prototype].join(), "true,true,false,true");
+const letters = ["ki", "nd of"].join(""), made = Symbol(letters), byText = {}, bySymbol = { [made]: 1 };
+byText[made.description] = 1;
+for (let i = 0; i < 60; i++) for (const o of [byText, bySymbol]) for (const k of i % 2 ? [made] : ["kind of", made]) { own(o, k); k in o; o[k]; }
+check("a key that is the text of a symbol", [letters, made.description, "kind of", made].map(k => +own(byText, k) + "" + +own(bySymbol, k)).join(), "10,10,10,01");
+const ended = Proxy.revocable({}, {}); ended.revoke();
+check("a proxy that has ended", outcome(() => own(ended.proxy, "zz")) + outcome(() => proto(ended.proxy)), "TypeErrorTypeError");
+class Base { static get x() { return 1; } static y = 1; static m() {} static [kind] = "Base"; } class Derived extends Base {}
+for (let i = 0; i < 60; i++) for (const c of [Base, Derived]) for (const k of ["x", "y", "m", "z", kind]) { own(c, k); c[k]; }
+check("own statics of a class", ["x", "y", "m", "z", kind].map(k => +own(Base, k) + "" + +own(Derived, k)).join(), "10,10,10,00,10");
+Base.z = 1; delete Base.y; Derived.y = 2; Object.setPrototypeOf(Derived, null);
+check("own statics after changes", ["x", "y", "m", "z", kind].map(k => +own(Base, k) + "" + +own(Derived, k)).join(), "10,01,10,10,10");
+const grows = []; for (let i = 0; i < 60; i++) { own(grows, "0"); own(grows, "length"); } grows.push(1);
+check("an array that grows", [own(grows, "0"), own(grows, "length"), own([, 1], "0"), own(new String("abc"), "1")].join(), "true,true,false,true");
+const moved = { a: 1 }, seenFirst = often(proto, moved) === Object.prototype; Object.setPrototypeOf(moved, Base);
+check("prototype that has just changed", [seenFirst, proto(moved) === Base, own(moved, "a"), own(moved, "m")].join(), "true,true,true,false");
+Object.setPrototypeOf(moved, { a: 2 }); delete moved.a;
+check("own property that has just gone", own(moved, "a") + "" + moved.a, "false2");
+const elsewhere = (globalThis.inAnotherRealm ?? (source => require("node:vm").runInNewContext(source)))("({ Object, Array, TypeError, item: { a: 1 }, list: [1], mark: Symbol.for('kind'), proto: o => Object.getPrototypeOf(o), own: (o, k) => Object.prototype.hasOwnProperty.call(o, k) })");
+check("another realm", [often(proto, elsewhere.item) === elsewhere.Object.prototype, often(elsewhere.proto, moved) === proto(moved), often(elsewhere.proto, []) === Array.prototype, often(own, elsewhere.item, "a"), often(own, elsewhere.item, "b"),
+  often(elsewhere.own, { b: 1 }, "b"), often(own, elsewhere.Object.prototype, "hasOwnProperty"), often(same, elsewhere.mark, Symbol.for("kind")), often(same, elsewhere.Object, Object), often(isArray, elsewhere.list)].join(), "true,true,true,true,false,true,true,true,false,true");
+check("an error of another realm", often(() => { try { elsewhere.proto(null); } catch (error) { return (error instanceof elsewhere.TypeError) + "" + (error instanceof TypeError); } }), "truefalse");
+check("a primitive on the left", [proto("a") === String.prototype, proto(1n) === BigInt.prototype, proto(true) === Boolean.prototype, proto(mark) === Symbol.prototype, own(5, "a"), own("abc", "length"), own(true, "a"), own(mark, "description"), same("a", {}), same(5, "5"), same(true, 1), same(mark, "bench"), same("bench", mark)].join(), "true,true,true,true,false,true,false,false,false,false,false,false,false");
+check("getPrototypeOf of something else", often(() => ({ getPrototypeOf: v => "mine" + v }).getPrototypeOf(1)) + often(() => outcome(() => Reflect.getPrototypeOf(1))), "mine1TypeError");
+check("call of something else", often(() => ({ hasOwnProperty: { call: (a, b) => a + b } }).hasOwnProperty.call(1, 2)), 3);
+
 const all = (to, o) => { const size = to.push(...o.list); return size + ":" + to.join(); }, given = { list: [] };
 check("spread of nothing", often(() => all([1], given)), "1:1");
 check("spread of values", often(() => all([1], { list: [2, "a", 3.5] })), "4:1,2,a,3.5");
