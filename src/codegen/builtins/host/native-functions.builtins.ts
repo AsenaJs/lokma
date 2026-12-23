@@ -197,7 +197,6 @@ export default b.declarations(
       { actual: comparedDeeply, expected: comparedDeeply, skipsPrototypes: b.inspected },
     ),
   ),
-  // compareBranch(): of two KeyObjects, wherever it meets them, it calls `equals` of the one in `actual` with the one in `expected`.
   b.static(
     cpp("NodeUtilTypesModule.cpp", "jsFunctionPartialDeepStrictEqual"),
     deepComparison(

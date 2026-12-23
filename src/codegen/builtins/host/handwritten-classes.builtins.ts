@@ -273,7 +273,6 @@ export default b.declarations(
     uses: { input: [b.readsContents(), b.runs("ToPrimitive")], boundary: convertedToCharacters },
     reads: ["TypedArrayStorage", "TypedArrayElements", ...externalState],
   }),
-  // JSSubtleCrypto.cpp: it reads the members of the algorithms as the methods of crypto.subtle do.
   b.static("SubtleCrypto.supports", {
     ...runsCodeOfOperands,
     this: b.any,

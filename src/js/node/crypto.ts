@@ -380,7 +380,6 @@ function Hash(this: $Node.Hash, algorithm: string | $Bindgen.Hash, options?: Has
   this[kHandle] = new NativeHash(algorithm, options);
 
   if (typeof algorithm === "string") {
-    // They are for cSHAKE, which BoringSSL does not have.
     if (options != null && (options.functionName !== undefined || options.customization !== undefined)) {
       throw new Error("Digest method not supported");
     }
@@ -640,10 +639,6 @@ crypto_exports.createECDH = function createECDH(curve: string) {
       if (normalizedEncoding === undefined) {
         throw $ERR_UNKNOWN_ENCODING(encoding);
       }
-
-      // there's a test for this
-      // https://github.com/nodejs/node/blob/6b4255434226491449b7d925038008439e5586b2/lib/internal/crypto/cipher.js#L100
-      // https://github.com/nodejs/node/blob/6b4255434226491449b7d925038008439e5586b2/test/parallel/test-crypto-encoding-validation-error.js#L31
       throw $ERR_INTERNAL_ASSERTION("Cannot change encoding");
     }
     return decoder;

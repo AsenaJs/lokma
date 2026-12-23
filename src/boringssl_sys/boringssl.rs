@@ -586,13 +586,12 @@ pub struct CommonNames<'a> {
 impl Iterator for CommonNames<'_> {
     type Item = OpensslBytes;
 
+    /// The subject and its entries are owned by the certificate that is borrowed for `'a`, and every accessor is guarded
+    /// against null.
     fn next(&mut self) -> Option<OpensslBytes> {
         if self.subject.is_null() {
             return None;
         }
-        // SAFETY: the subject and its entries are owned by the certificate
-        // borrowed for `'a`; every accessor is guarded against null returns
-        // and `ASN1_STRING_to_UTF8` allocates `len` bytes or leaves `out` null.
         unsafe {
             loop {
                 let entry_idx = X509_NAME_get_index_by_NID(self.subject, NID_commonName, self.last);

@@ -105,7 +105,6 @@ const findsOrMakesEmitter = [
   b.definesName(["_events"], b.instance("EventEmitter").fresh),
 ];
 
-// JSEventEmitterCustom.cpp jsEventEmitterCastFast(): the emitter under `_events` of the receiver, or a new one that it lays there. The body is the same from there on, and so is what it answers.
 const onOtherReceiver = (firstParameter: string, returns: b.SignatureOptions["returns"]): b.FunctionField => ({
   this: b.any,
   args: { [firstParameter]: b.any.optional, operands: b.any.rest },
@@ -726,7 +725,6 @@ export default b.declarations(
       listenerCount: readsListenerLists({ args: { event: b.propertyKey.loose }, returns: b.f64 }),
       listeners: listsListeners,
       rawListeners: listsListeners,
-      // JSEventEmitter.cpp JSEventEmitter::getConstructor(): the function that native code keeps for the class.
       constructor: b.property(b.callable),
     },
   }),

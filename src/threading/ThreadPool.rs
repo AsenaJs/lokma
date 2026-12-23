@@ -1397,12 +1397,6 @@ impl Thread {
             } else {
                 bun_core::zstr!("Bun Pool")
             };
-            // Pools whose tasks never consult `StackCheck` (install, HTTP) opt
-            // out via `needs_stack_bounds = false` so we don't pull in
-            // `Bun__StackCheck__initialize` → `WTF::StackBounds` and fault the
-            // JSC `.text` pages on the `bun install` cold path. Bundler/parser
-            // pools leave it `true` (the parser's recursion guard reads the
-            // WTF stack-end this initializes).
             if thread_pool.get().needs_stack_bounds {
                 Output::Source::configure_named_thread(named);
             } else {

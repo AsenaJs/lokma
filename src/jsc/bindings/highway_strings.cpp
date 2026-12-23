@@ -135,9 +135,8 @@ static inline bool IsAnsiIntroducer(uint8_t c)
 // Index just past the escape sequence starting at `pos`, `pos + 1` when
 // `input[pos]` introduces nothing (a stray byte in 0x90-0x9F), or the index of
 // an ESC that aborted the sequence (that ESC starts the next one). Scalar mirror
-// of ANSI::consumeANSI() in ANSIHelpers.h — this TU is re-included once per SIMD
-// target, so it cannot include that header; stringWidth.test.ts cross-checks
-// the two on random escape-heavy input.
+// of consume_ansi() in src/text/ansi.rs, which C++ cannot call;
+// stringWidth.test.ts cross-checks the two on random escape-heavy input.
 static size_t AnsiSequenceEnd(const uint8_t* input, size_t len, size_t pos)
 {
     switch (input[pos]) {

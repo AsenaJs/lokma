@@ -1,4 +1,3 @@
-// See src/js_parser/lower/defer_requires.rs. A `let` of a script is no property of the global object.
 let $Bun_defer, $Bun_lazy;
 (function (
   isLoadingChanged,
@@ -17,15 +16,11 @@ let $Bun_defer, $Bun_lazy;
   const { prototype, _cache: cache } = Module;
   const { require: ownRequire } = prototype;
   const { defineProperty, getOwnPropertyDescriptor, hasOwn, isExtensible } = Object;
-  // Packages replace the members of these.
   const patched = /^(?:node:)?(?:fs|module|path|process)$/;
-  // What these do while they load matters to code that does not require them.
   const patches =
     /^(?:@colors\/colors|colors|core-js|dotenv|graceful-fs|reflect-metadata|regenerator-runtime|should|sugar)(?:\/|$)|install|patch|polyfill|register|setup|shim|\/auto$/i;
   let lastRequire, wouldBeCaught;
 
-  // By directory of a package, whether all is installed that it leaves to others to install, or else all of that which it
-  // cannot do without.
   const installed = new Map();
   function hasPeers(root, withOptional) {
     const key = withOptional + root;
@@ -37,7 +32,6 @@ let $Bun_defer, $Bun_lazy;
     const directories = Module._nodeModulePaths(root);
     answer = Object.keys({ ...optionalDependencies, ...peerDependencies, ...peerDependenciesMeta }).every(name => {
       const isOptional = peerDependencies?.[name] === undefined || peerDependenciesMeta?.[name]?.optional;
-      // ESLint imports `jiti` for a configuration in TypeScript.
       if (isOptional && (!withOptional || name === "jiti")) return true;
       return directories.some(it => existsSync(`${it}/${name}/package.json`));
     });
@@ -45,36 +39,29 @@ let $Bun_defer, $Bun_lazy;
     return answer;
   }
 
-  // Who catches what `require` throws wants to know whether a package is installed. What a package starts with can be
-  // loaded without what is optional.
   function canBeLoaded(specifier, file) {
     const root = /^.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+/.exec(file)?.[0];
     if (root === undefined) return Module.isBuiltin(file);
     return hasPeers(root, !/^(?:@[^/]+\/)?[^./][^/]*$/.test(specifier));
   }
 
-  // What to require later. `undefined`: it cannot wait.
   function resolved(require, specifier, isMember) {
     if ((isMember && patched.test(specifier)) || patches.test(specifier)) return undefined;
     try {
       const file = require.resolve(specifier);
       return file in cache || (wouldBeCaught && !canBeLoaded(specifier, file)) ? undefined : file;
     } catch {
-      // To require it says why.
       return undefined;
     }
   }
 
-  // In the order in which they would have been loaded. `null`: nothing waits any more.
   let deferred = new Set();
   let loaded = 0;
   const lazy = new WeakMap();
   const refusal = Symbol();
   let refuses = false;
-  // To leave a function by an exception leaves nothing half done if it only loads, remembers by `??=`, and reads one property last.
   const loads = /\([\w$]+\?\.\(\)\)|\brequire\("[^"\\]*"\)/g;
   const onlyRemembers = /^[^(]*\(\)(?!.*(?:[(`]|\+\+|--|\b(?:delete|new)\b|[.[].*[.[\0]))(?:[^=]|=>|\?\?=|\|\|=)*$/s;
-  // @typescript-eslint/eslint-plugin, where `load` is `() => require("./rule")`
   const lazyRule = /^\(\) => \{\s*rule \?\?= load\(\)\.default;\s*return rule;\s*\}$/;
   const canBeLeft = text => lazyRule.test(text) || onlyRemembers.test(text.replace(loads, "\0"));
   function refuse() {
@@ -96,7 +83,6 @@ let $Bun_defer, $Bun_lazy;
     }
   }
 
-  // By file. They are read as soon as the module is loaded, by whomever, before anything can change them.
   const membersOf = new Map();
   const { toString: sourceOf } = Function.prototype;
   const onlyReturns = /^[^(]*\(\)(?!.*(?:\+\+|--|\bnew\b))\s*(?:\{\s*return\s[^(.[=`;{}]+;?\s*\}|=>[^(.[=`;{}]+)$/s;
@@ -115,7 +101,6 @@ let $Bun_defer, $Bun_lazy;
       const source = found.get === undefined ? "" : sourceOf.call(found.get);
       if (!onlyReturns.test(source)) return false;
       if (left === 0) return true;
-      // To make the member calls it again.
       if (!convertsNothing.test(source)) return false;
       object = object[key];
     }
@@ -130,7 +115,6 @@ let $Bun_defer, $Bun_lazy;
     }
   }
 
-  // Without `require`, `pick` makes the value of others like it. `member`: it picks one, and the keys that lead to it from the module.
   $Bun_defer = function (require, specifier, pick, member) {
     if (require !== undefined && require !== lastRequire) {
       lastRequire = require;
@@ -147,7 +131,6 @@ let $Bun_defer, $Bun_lazy;
       const make = () => {
         if (isMade) return value;
         refuse();
-        // In a cycle. What there is so far is not to be kept.
         if (file !== undefined && file in cache && isLoading(file)) return pick ? pick(require(file)) : require(file);
         if (isBeingMade) return undefined;
         isBeingMade = true;
@@ -176,7 +159,6 @@ let $Bun_defer, $Bun_lazy;
     return () => value;
   };
 
-  // What `object` has at `keys` is from `$Bun_defer`.
   $Bun_lazy = function (object, ...keys) {
     for (const key of keys) {
       const make = object[key];
@@ -189,7 +171,6 @@ let $Bun_defer, $Bun_lazy;
     return object;
   };
 
-  // `object[key] = make()`
   $Bun_lazy.set = function (object, key, make, isStrict) {
     const isNew = () => !(key in object) && isExtensible(object);
     if (isPlain(object) && (isNew() || getOwnPropertyDescriptor(object, key)?.writable)) {
@@ -199,9 +180,7 @@ let $Bun_defer, $Bun_lazy;
     else Reflect.set(Object(object), key, make(), object);
   };
 
-  // src/runtime/typescript_front.rs
   $Bun_lazy.front = function (require, file, names, known) {
-    // src/lint/driver/evaluate-stand-ins.js leaves alone what it has seen loaded.
     require.resolve(file);
     let whole;
     function load() {
@@ -230,7 +209,6 @@ let $Bun_defer, $Bun_lazy;
     return exports;
   };
 
-  // Something has failed, maybe for want of what loading a module does. Returns whether anything was left to load.
   $Bun_lazy.loadAll = function () {
     if (deferred === null) return false;
     const all = deferred;
@@ -247,7 +225,6 @@ let $Bun_defer, $Bun_lazy;
   };
 
   const { __lookupGetter__: getterOf } = Object.prototype;
-  // For Bun's own scripts, which go through all that is loaded: the property, or `otherwise` if to read it loads a module.
   $Bun_lazy.ifLoaded = (object, key, otherwise) => {
     if (isLazy(object, key)) return otherwise;
     const getter = getterOf.call(object, key);
@@ -270,7 +247,6 @@ let $Bun_defer, $Bun_lazy;
     }
   };
 
-  // The value, and whether it is for good
   function valueOfLazy(object, key) {
     const make = lazy.get(object).get(key);
     return [make(), made.has(make)];

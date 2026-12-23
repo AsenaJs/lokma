@@ -257,7 +257,6 @@ async function findPlugin([directory, specifier, alias]) {
   return { name, isAlias: alias !== null, plugin, file, path, hasNothing };
 }
 
-// src/runtime/defer_require.js
 const lazy = typeof $Bun_lazy === "function" ? $Bun_lazy : undefined;
 const ifLoaded = lazy?.ifLoaded ?? ((object, key) => object[key]);
 
