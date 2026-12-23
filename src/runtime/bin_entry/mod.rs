@@ -148,6 +148,11 @@ pub(crate) unsafe extern "C" fn main(argc: c_int, argv: *const CStrRef<'static>)
     //    for the entire process.
     unsafe { bun_core::init_argv(argc, argv) };
 
+    unsafe extern "C" {
+        safe fn lokma_simdutf_start();
+    }
+    lokma_simdutf_start();
+
     // Everything below calls into simdutf, including the crash handler.
     if !bun_simdutf_sys::simdutf::has_any_implementation() {
         unsafe extern "C" {
