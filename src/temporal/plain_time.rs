@@ -28,15 +28,19 @@ fn key(time: &temporal_rs::PlainTime) -> (u8, u8, u8, u16, u16, u16) {
 }
 
 /// The six parts of a time of day as arguments of a constructor.
-pub(crate) fn parts(
-    g: &JSGlobalObject,
-    given: [JSValue; 6],
-    class: &str,
-) -> JsResult<(u8, u8, u8, u16, u16, u16)> {
+pub(crate) fn numbers(g: &JSGlobalObject, given: [JSValue; 6], class: &str) -> JsResult<[f64; 6]> {
     let mut numbers = [0.0; 6];
     for (number, value) in numbers.iter_mut().zip(given) {
         *number = convert::argument(g, value, class)?;
     }
+    Ok(numbers)
+}
+
+/// The same parts, each in the range that a clock shows.
+pub(crate) fn in_range(
+    g: &JSGlobalObject,
+    numbers: [f64; 6],
+) -> JsResult<(u8, u8, u8, u16, u16, u16)> {
     let [hour, minute, second, millisecond, microsecond, nanosecond] = numbers;
     Ok((
         convert::part(g, hour, 0.0..=23.0, "hour")? as u8,
@@ -66,7 +70,7 @@ impl PlainTime {
         let g = cx.global();
         let given = [hour, minute, second, millisecond, microsecond, nanosecond];
         let (hour, minute, second, millisecond, microsecond, nanosecond) =
-            parts(g, given.map(JsLocal::to_js), "PlainTime")?;
+            in_range(g, numbers(g, given.map(JsLocal::to_js), "PlainTime")?)?;
         let time = lib(
             g,
             temporal_rs::PlainTime::try_new(hour, minute, second, millisecond, microsecond, nanosecond),

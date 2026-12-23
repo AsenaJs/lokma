@@ -230,3 +230,15 @@ fn a_local_time_can_be_shown_twice_or_never() {
         [Some(7200), Some(3600)]
     );
 }
+
+#[test]
+fn changes_closer_together_than_two_days() {
+    let zone = Zone::parse(&file(&[(0, 1), (7200, 0)], &[0, 3600], "")).unwrap();
+    assert_eq!(zone.offsets_of_local(8000), [Some(3600), Some(0)]);
+    assert_eq!(zone.offsets_of_local(1000), [None, None]);
+    assert_eq!(zone.gap_of_local(1000), Some((0, 0, 3600)));
+    assert_eq!(zone.gap_of_local(8000), None);
+    assert_eq!(zone.offsets_of_local(-1), [Some(0), None]);
+    assert_eq!(zone.offsets_of_local(3600), [Some(3600), None]);
+    assert_eq!(zone.offsets_of_local(10800), [Some(0), None]);
+}

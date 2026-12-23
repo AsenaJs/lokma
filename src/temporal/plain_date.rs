@@ -49,16 +49,22 @@ impl PlainDate {
         calendar: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        for (value, name) in [(month, "month"), (day, "day")] {
-            if value.to_js().is_undefined() {
-                return Err(range_error(g, format_args!("{name} is out of range")));
+        let given = [year, month, day, calendar].map(JsLocal::to_js);
+        let count = given
+            .iter()
+            .rposition(|value| !value.is_undefined())
+            .map_or(0, |last| last + 1);
+        let number = |index: usize, name: &str| {
+            if index < count {
+                convert::truncated(g, given[index], name)
+            } else {
+                Ok(0.0)
             }
-        }
-        let number = |value: JsLocal<'a>, name: &str| convert::truncated(g, value.to_js(), name);
-        let year = number(year, "Temporal.PlainDate year property")?;
-        let month = number(month, "Temporal.PlainDate month property")?;
-        let day = number(day, "Temporal.PlainDate day property")?;
-        let calendar = convert::constructor_calendar(g, calendar.to_js())?;
+        };
+        let year = number(0, "Temporal.PlainDate year property")?;
+        let month = number(1, "Temporal.PlainDate month property")?;
+        let day = number(2, "Temporal.PlainDate day property")?;
+        let calendar = convert::constructor_calendar(g, given[3])?;
         let (year, month, day) = convert::iso_date(g, year, month, day)?;
         let date = lib(g, temporal_rs::PlainDate::try_new(year, month, day, calendar))?;
         let structure = new_target.structure(cx)?;
@@ -144,6 +150,7 @@ impl PlainDate {
         }
         let options = convert::options(g, options.to_js())?;
         let overflow = convert::overflow_option(g, options)?;
+        fields.check_era(g)?;
         Ok(to_js(g, lib(g, date.with(fields.date(), Some(overflow)))?))
     }
 

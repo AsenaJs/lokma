@@ -9,7 +9,7 @@ use temporal_rs::{Calendar, Instant, TimeZone, ZonedDateTime};
 use timezone_provider::CompiledNormalizer;
 use timezone_provider::provider::TimeZoneNormalizer;
 
-use crate::convert::{self, lib};
+use crate::convert::{self, lib, lossy, range_error};
 use crate::provider::Zones;
 
 unsafe extern "C" {
@@ -55,18 +55,27 @@ pub(crate) fn system_time_zone(g: &JSGlobalObject) -> JsResult<TimeZone> {
     lib(g, TimeZone::try_from_identifier_str_with_provider(&name, &Zones))
 }
 
-fn epoch_nanoseconds(g: &JSGlobalObject) -> i128 {
-    let mocked = Bun__FakeTimers__overriddenDateNow(g);
-    if !mocked.is_nan() {
-        return mocked as i128 * 1_000_000;
-    }
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos() as i128)
-}
-
 fn now(g: &JSGlobalObject) -> JsResult<Instant> {
-    lib(g, Instant::try_new(epoch_nanoseconds(g)))
+    let mocked = Bun__FakeTimers__overriddenDateNow(g);
+    if mocked.is_nan() {
+        let since = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos() as i128);
+        return lib(g, Instant::try_new(since));
+    }
+    match Instant::try_new((mocked as i128).saturating_mul(1_000_000)) {
+        Ok(instant) => Ok(instant),
+        Err(_) => {
+            let shown = convert::text(g, JSValue::js_number(mocked))?;
+            Err(range_error(
+                g,
+                format_args!(
+                    "Overridden current time {} ms is outside of supported range for Temporal.Now",
+                    lossy(&shown)
+                ),
+            ))
+        }
+    }
 }
 
 /// The time now in the zone that `time_zone` names, or in the one of the system.

@@ -99,20 +99,34 @@ impl Zone {
     /// The offsets with which clocks showed `local`, the one of the earlier time first. Both are `None` if the clocks
     /// skipped it.
     pub fn offsets_of_local(&self, local: i64) -> [Option<i32>; 2] {
-        let around = [-2 * DAY, 0, 2 * DAY].map(|step| self.offset_at(local.saturating_add(step)));
-        let mut found = [None; 2];
-        for offset in around {
-            let time = local.saturating_sub(i64::from(offset));
-            if self.offset_at(time) != offset || found.contains(&Some(offset)) {
-                continue;
-            }
-            match found {
-                [None, _] => found[0] = Some(offset),
-                [Some(first), _] if first < offset => found = [Some(offset), Some(first)],
-                _ => found[1] = Some(offset),
+        let start = self.offset_at(local.saturating_sub(2 * DAY));
+        let after_changes = self.changes_around_local(local).map(|change| self.offset_at(change));
+        let (mut most, mut least) = (None, None);
+        for offset in core::iter::once(start).chain(after_changes) {
+            if self.offset_at(local.saturating_sub(i64::from(offset))) == offset {
+                most = most.max(Some(offset));
+                least = Some(least.map_or(offset, |least: i32| least.min(offset)));
             }
         }
-        found
+        [most, least.filter(|&least| Some(least) != most)]
+    }
+
+    /// The change at which clocks skipped `local`: its time, the offset before it and the one after it.
+    pub fn gap_of_local(&self, local: i64) -> Option<(i64, i32, i32)> {
+        self.changes_around_local(local).find_map(|change| {
+            let before = self.offset_at(change.saturating_sub(1));
+            let after = self.offset_at(change);
+            let skipped = change.saturating_add(i64::from(before))..change.saturating_add(i64::from(after));
+            skipped.contains(&local).then_some((change, before, after))
+        })
+    }
+
+    /// The changes that can decide what clocks showed at `local`, in ascending order. No offset is as large as two days.
+    fn changes_around_local(&self, local: i64) -> impl Iterator<Item = i64> + '_ {
+        let end = local.saturating_add(2 * DAY);
+        let first = self.change_after(local.saturating_sub(2 * DAY));
+        core::iter::successors(first, |&change| self.change_after(change))
+            .take_while(move |&change| change <= end)
     }
 
     fn is_change(&self, time: i64) -> bool {

@@ -40,8 +40,13 @@ pub(crate) fn lib<T>(g: &JSGlobalObject, result: Result<T, TemporalError>) -> Js
             "Date is not within ISO date time limits." => {
                 "date time is out of range of ECMAScript representation"
             }
-            "Instant nanoseconds are not within a valid epoch range." => {
+            "Instant nanoseconds are not within a valid epoch range."
+            | "not a valid ISO date."
+            | "epoch days exceed maximum range." => {
                 "date time is out of range of ECMAScript representation"
+            }
+            "dividend is not divisible by roundingIncrement" => {
+                "roundingIncrement does not divide evenly"
             }
             "Month code not in year." => "Invalid monthCode",
             "Month out of range." | "day value is not in a valid range." => {
@@ -378,15 +383,6 @@ pub(crate) fn part(
     Err(range_error(g, format_args!("{name} is out of range")))
 }
 
-fn calendar_id(g: &JSGlobalObject, id: &[u8]) -> JsResult<Calendar> {
-    Calendar::try_from_utf8(id).or_else(|_| {
-        Err(range_error(
-            g,
-            format_args!("'{}' is not a valid calendar identifier", lossy(id)),
-        ))
-    })
-}
-
 /// The calendar in the slot of an object of `Temporal`.
 pub(crate) fn calendar_slot(value: JSValue) -> Option<Calendar> {
     if let Some(date) = value.as_class_ref::<crate::plain_date::PlainDate>() {
@@ -398,7 +394,7 @@ pub(crate) fn calendar_slot(value: JSValue) -> Option<Calendar> {
     None
 }
 
-/// The calendar of a string that names one, or of a date that has one as annotation.
+/// The calendar of a string that names one, or of a date, time or instant that has one as annotation.
 fn calendar_of_text(value: &[u8]) -> Option<Calendar> {
     if let Ok(calendar) = Calendar::try_from_utf8(value) {
         return Some(calendar);
@@ -415,9 +411,12 @@ fn calendar_of_text(value: &[u8]) -> Option<Calendar> {
     if let Ok(month_day) = temporal_rs::PlainMonthDay::from_utf8(value) {
         return Some(month_day.calendar().clone());
     }
-    temporal_rs::PlainTime::from_utf8(value)
-        .is_ok()
-        .then(Calendar::default)
+    if temporal_rs::PlainTime::from_utf8(value).is_err()
+        && temporal_rs::Instant::from_utf8(value).is_err()
+    {
+        return None;
+    }
+    core::str::from_utf8(value).ok()?.parse().ok()
 }
 
 /// `ToTemporalCalendarIdentifier`.
@@ -434,7 +433,10 @@ pub(crate) fn calendar_like(g: &JSGlobalObject, value: JSValue) -> JsResult<Cale
     let id = text(g, value)?;
     match calendar_of_text(&id) {
         Some(calendar) => Ok(calendar),
-        None => calendar_id(g, &id),
+        None => {
+            let message = format!("'{}' is not a valid calendar identifier", lossy(&id));
+            Err(unparsed(g, &id, &message))
+        }
     }
 }
 
@@ -570,8 +572,11 @@ pub(crate) fn rounding_options(
     check_units(g, None, Some(smallest), Unit::Nanosecond..=largest_allowed)?;
     let increment = u64::from(rounding.increment.map_or(1, |increment| increment.get()));
     let (divides, limit) = match (smallest, whole) {
-        (Unit::Day, _) => (increment == 1, true),
-        (_, Some(whole)) => (whole % (nanoseconds_in(smallest) * increment) == 0, true),
+        (Unit::Day, _) => (true, increment == 1),
+        (_, Some(whole)) => {
+            let units = whole / nanoseconds_in(smallest);
+            (units % increment == 0, increment <= units)
+        }
         (_, None) => {
             let next = match smallest {
                 Unit::Hour => 24,
@@ -582,15 +587,10 @@ pub(crate) fn rounding_options(
         }
     };
     if !limit {
-        return Err(range_error(g, format_args!("roundingIncrement is out of range")));
+        return Err(range_error(g, format_args!("rounding increment is out of range")));
     }
     if !divides {
-        let message = if smallest == Unit::Day {
-            "rounding increment is out of range"
-        } else {
-            "roundingIncrement does not divide evenly"
-        };
-        return Err(range_error(g, format_args!("{message}")));
+        return Err(range_error(g, format_args!("roundingIncrement does not divide evenly")));
     }
     Ok(rounding)
 }

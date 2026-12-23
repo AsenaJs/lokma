@@ -15,7 +15,10 @@ LkValue Bun__Temporal__nowPlainTimeISO(JSContext *ctx, LkCallFrame *frame);
 
 static bool temporal_define_tag(JSContext *ctx, JSValueConst object, const char *tag)
 {
-    return JS_DefinePropertyValue(ctx, object, JS_ATOM_Symbol_toStringTag, JS_NewString(ctx, tag), JS_PROP_CONFIGURABLE) >= 0;
+    JSValue name = JS_NewString(ctx, tag);
+    if (JS_IsException(name))
+        return false;
+    return JS_DefinePropertyValue(ctx, object, JS_ATOM_Symbol_toStringTag, name, JS_PROP_CONFIGURABLE) >= 0;
 }
 
 static LkValue temporal_now(JSContext *ctx)
@@ -35,6 +38,8 @@ static LkValue temporal_now(JSContext *ctx)
         return LK_EMPTY;
     for (uint32_t i = 0; i < countof(temporal_now_functions); i++) {
         JSValue function = lk_new_host_function(ctx, temporal_now_functions[i].name, 0, temporal_now_functions[i].function, false);
+        if (JS_IsException(function))
+            goto fail;
         if (JS_DefinePropertyValueStr(ctx, now, temporal_now_functions[i].name, function, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
             goto fail;
     }

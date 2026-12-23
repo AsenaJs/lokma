@@ -54,10 +54,11 @@ impl PlainDateTime {
         };
         let (year, month, day) = (required(year)?, required(month)?, required(day)?);
         let time = [hour, minute, second, millisecond, microsecond, nanosecond];
-        let (hour, minute, second, millisecond, microsecond, nanosecond) =
-            crate::plain_time::parts(g, time.map(JsLocal::to_js), "PlainDateTime")?;
+        let time = crate::plain_time::numbers(g, time.map(JsLocal::to_js), "PlainDateTime")?;
         let calendar = convert::constructor_calendar(g, calendar.to_js())?;
         let (year, month, day) = convert::iso_date(g, year, month, day)?;
+        let (hour, minute, second, millisecond, microsecond, nanosecond) =
+            crate::plain_time::in_range(g, time)?;
         let date_time = lib(
             g,
             temporal_rs::PlainDateTime::try_new(
@@ -172,6 +173,7 @@ impl PlainDateTime {
             ));
         }
         let overflow = overflow_of(g, options.to_js())?;
+        fields.check_era(g)?;
         Ok(to_js(g, lib(g, date_time.with(fields.date_time(g, overflow)?, Some(overflow)))?))
     }
 

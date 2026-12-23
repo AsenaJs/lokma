@@ -39,6 +39,7 @@ pub(crate) struct Fields {
     nanosecond: Option<f64>,
     second: Option<f64>,
     year: Option<f64>,
+    is_era_invalid: bool,
 }
 
 fn has_eras(calendar: &Calendar) -> bool {
@@ -78,16 +79,6 @@ fn month_code(g: &JSGlobalObject, item: JSValue) -> JsResult<Option<MonthCode>> 
     }
 }
 
-fn era(g: &JSGlobalObject, item: JSValue) -> JsResult<Option<TinyAsciiStr<19>>> {
-    let Some(value) = value_of(g, item, "era")? else {
-        return Ok(None);
-    };
-    match TinyAsciiStr::<19>::try_from_utf8(&convert::text(g, value)?) {
-        Ok(era) => Ok(Some(era)),
-        Err(_) => Err(range_error(g, format_args!("era is not valid for this calendar"))),
-    }
-}
-
 /// `PrepareCalendarFields`: the properties are read and converted in alphabetical order.
 pub(crate) fn read(
     g: &JSGlobalObject,
@@ -101,7 +92,12 @@ pub(crate) fn read(
         fields.day = positive_integer(g, item, "day")?;
     }
     if eras {
-        fields.era = era(g, item)?;
+        if let Some(value) = value_of(g, item, "era")? {
+            match TinyAsciiStr::<19>::try_from_utf8(&convert::text(g, value)?) {
+                Ok(era) => fields.era = Some(era),
+                Err(_) => fields.is_era_invalid = true,
+            }
+        }
         fields.era_year = integer(g, item, "eraYear")?;
     }
     if wanted.time {
@@ -128,6 +124,7 @@ impl Fields {
     pub(crate) fn has_date(&self) -> bool {
         self.day.is_some()
             || self.era.is_some()
+            || self.is_era_invalid
             || self.era_year.is_some()
             || self.month.is_some()
             || self.month_code.is_some()
@@ -147,16 +144,27 @@ impl Fields {
         .any(Option::is_some)
     }
 
+    /// An `era` that no calendar has is refused only here, after all properties have been read.
+    pub(crate) fn check_era(&self, g: &JSGlobalObject) -> JsResult<()> {
+        if self.is_era_invalid {
+            return Err(range_error(g, format_args!("era is not valid for this calendar")));
+        }
+        Ok(())
+    }
+
     pub(crate) fn require_date(&self, g: &JSGlobalObject) -> JsResult<()> {
-        let missing = if self.year.is_none() && self.era.is_none() && self.era_year.is_none() {
+        let has_era = self.era.is_some() || self.is_era_invalid;
+        let missing = if self.year.is_none() && !(has_era && self.era_year.is_some()) {
             "year"
         } else if self.day.is_none() {
             "day"
         } else if self.month.is_none() && self.month_code.is_none() {
             "month or monthCode"
-        } else if self.year.is_some_and(|year| year.abs() > 300_000.0) {
-            return Err(range_error(g, format_args!("Date is not within representable range")));
         } else {
+            self.check_era(g)?;
+            if self.year.is_some_and(|year| year.abs() > 300_000.0) {
+                return Err(range_error(g, format_args!("Date is not within representable range")));
+            }
             return Ok(());
         };
         Err(type_error(g, format_args!("{missing} property must be present")))

@@ -18,7 +18,6 @@ use timezone_provider::provider::{
 
 const FOLDER: &[u8] = b"/usr/share/zoneinfo";
 const SECOND: i128 = 1_000_000_000;
-const DAY: i64 = 24 * 60 * 60;
 
 type Result<T> = core::result::Result<T, TimeZoneProviderError>;
 
@@ -107,10 +106,8 @@ impl TimeZoneProvider for Zones {
             [Some(first), Some(second)] => CandidateEpochNanoseconds::Two([at(first), at(second)]),
             [Some(only), None] | [None, Some(only)] => CandidateEpochNanoseconds::One(at(only)),
             [None, None] => {
-                let before = zone.offset_at(seconds - 2 * DAY);
-                let after = zone.offset_at(seconds + 2 * DAY);
-                let change = zone
-                    .change_after(seconds - i64::from(after) - 1)
+                let (change, before, after) = zone
+                    .gap_of_local(seconds)
                     .ok_or(TimeZoneProviderError::Assert("a gap without a change"))?;
                 CandidateEpochNanoseconds::Zero(GapEntryOffsets {
                     offset_before: UtcOffsetSeconds(i64::from(before)),
