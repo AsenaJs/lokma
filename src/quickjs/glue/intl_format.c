@@ -99,7 +99,7 @@ static bool intl_format_listed(const char *list, const char *word, size_t length
 /// What the first requested locale of the language that there is says in its keywords.
 typedef struct IntlFormatLocale {
     bool is_found;
-    bool is_bare;
+    bool is_american;
     bool has_hour12;
     int hour_cycle;
     char numbering[24];
@@ -113,7 +113,7 @@ static void intl_format_add_tag(void *opaque, const IntlOptionsTag *tag)
     if (locale->is_found || strcmp(tag->language, "en"))
         return;
     locale->is_found = true;
-    locale->is_bare = tag->is_bare;
+    locale->is_american = tag->is_american;
     strcpy(locale->numbering, tag->nu.type);
     strcpy(locale->calendar, tag->ca.type);
     for (size_t i = 0; i < countof(hour_cycles); i++)

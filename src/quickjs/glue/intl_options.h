@@ -5,7 +5,7 @@
 
 /// Other codes of these languages, as the stock Bun reads them.
 static const char intl_options_language_aliases[] =
-    " iw>he in>id ji>yi mo>ro adp>dz afr>af amh>am ara>ar asm>as aze>az bel>be ben>bn bod>bo bos>bs bre>br bul>bg"
+    " iw>he in>id ji>yi mo>ro adp>dz aar>aa afr>af amh>am ara>ar asm>as aze>az bel>be ben>bn bod>bo bos>bs bre>br bul>bg"
     " cat>ca ces>cs cym>cy dan>da deu>de dzo>dz ell>el eng>en epo>eo est>et ewe>ee fao>fo fas>fa fin>fi fra>fr fry>fy"
     " ful>ff gle>ga glg>gl guj>gu hau>ha heb>he hin>hi hrv>hr hun>hu hye>hy ibo>ig ind>id isl>is ita>it jpn>ja kal>kl"
     " kan>kn kat>ka kaz>kk khm>km kir>ky kor>ko kur>ku lao>lo lav>lv lin>ln lit>lt ltz>lb mal>ml mar>mr mkd>mk mlt>mt"
@@ -27,10 +27,9 @@ typedef struct IntlOptionsTag {
     /// The whole tag in lower case, as long as the visit lasts.
     const char *text;
     size_t length;
-    /// Nothing but a language before the extensions.
-    bool is_bare;
     bool has_script;
     bool is_canadian;
+    bool is_american;
     IntlOptionsKeyword kn, kf, co, nu, ca, hc;
 } IntlOptionsTag;
 
@@ -90,7 +89,7 @@ static bool intl_options_is_variant(const IntlOptionsSubtags *s)
 }
 
 /// Reads the script, the region and the variants after a language. `false` for a variant that is there twice.
-static bool intl_options_parse_language_rest(IntlOptionsSubtags *s, bool *has_script, bool *is_canadian)
+static bool intl_options_parse_language_rest(IntlOptionsSubtags *s, bool *has_script, bool *is_canadian, bool *is_american)
 {
     if (intl_options_is_alpha(s, 4, 4)) {
         if (has_script)
@@ -100,6 +99,8 @@ static bool intl_options_parse_language_rest(IntlOptionsSubtags *s, bool *has_sc
     if (intl_options_is_alpha(s, 2, 2) || (s->length == 3 && is_digit(s->start[0]) && is_digit(s->start[1]) && is_digit(s->start[2]))) {
         if (is_canadian)
             *is_canadian = intl_options_is(s, "ca");
+        if (is_american)
+            *is_american = intl_options_is(s, "us");
         intl_options_advance(s);
     }
     IntlOptionsSubtags first = *s;
@@ -161,7 +162,7 @@ static bool intl_options_parse_transformed_extension(IntlOptionsSubtags *s)
     bool has_language = intl_options_is_language(s);
     if (has_language) {
         intl_options_advance(s);
-        if (!intl_options_parse_language_rest(s, NULL, NULL))
+        if (!intl_options_parse_language_rest(s, NULL, NULL, NULL))
             return false;
     }
     size_t fields = 0;
@@ -187,10 +188,8 @@ static bool intl_options_parse_tag(const char *tag, size_t length, IntlOptionsTa
     if (s.length <= 3)
         memcpy(locale->language, s.start, s.length);
     intl_options_advance(&s);
-    const char *rest = s.start;
-    if (!intl_options_parse_language_rest(&s, &locale->has_script, &locale->is_canadian))
+    if (!intl_options_parse_language_rest(&s, &locale->has_script, &locale->is_canadian, &locale->is_american))
         return false;
-    locale->is_bare = s.start == rest;
     uint64_t singletons = 0;
     while (s.length == 1 && intl_options_is_alphanumeric(&s, 1, 1)) {
         char singleton = s.start[0];

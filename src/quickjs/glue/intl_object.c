@@ -460,10 +460,11 @@ static void intl_object_keyword(char locale[48], const char *key, const char *ty
     snprintf(locale + length, 48 - length, "%s-%s%s%s", strstr(locale, "-u-") ? "" : "-u", key, *type ? "-" : "", type);
 }
 
-/// `en` if that is what was asked for, else `en-US`.
-static void intl_object_locale(char locale[48], bool is_bare_english)
+/// The locale that a request for `en` with another region than `US` falls back to is `en`. Every other one, also of a
+/// language that is not there, is `en-US`.
+static void intl_object_locale(char locale[48], bool is_other_english)
 {
-    strcpy(locale, is_bare_english ? "en" : "en-US");
+    strcpy(locale, is_other_english ? "en" : "en-US");
 }
 
 static bool intl_object_read_number(JSContext *ctx, JSValueConst locales, JSValueConst options, IntlObject *object)
@@ -471,7 +472,7 @@ static bool intl_object_read_number(JSContext *ctx, JSValueConst locales, JSValu
     IntlFormatLocale locale = { 0 };
     if (!intl_format_read_number(ctx, locales, options, &object->number, &locale))
         return false;
-    intl_object_locale(object->locale, locale.is_bare);
+    intl_object_locale(object->locale, locale.is_found && !locale.is_american);
     if (!strcmp(locale.numbering, "latn"))
         intl_object_keyword(object->locale, "nu", "latn");
     return true;
@@ -483,7 +484,7 @@ static bool intl_object_read_date(JSContext *ctx, JSValueConst locales, JSValueC
     IntlFormatLocale locale = { 0 };
     if (!intl_format_read_date(ctx, locales, options, INTL_FORMAT_ANY, INTL_FORMAT_DATE, &object->date.options, &object->date.zone, &locale))
         return false;
-    intl_object_locale(object->locale, locale.is_bare);
+    intl_object_locale(object->locale, locale.is_found && !locale.is_american);
     if (!strcmp(locale.calendar, "gregory"))
         intl_object_keyword(object->locale, "ca", "gregory");
     if (locale.hour_cycle && !locale.has_hour12 && object->date.options.hour_cycle == locale.hour_cycle)
@@ -498,7 +499,7 @@ static bool intl_object_read_collator(JSContext *ctx, JSValueConst locales, JSVa
     CollationLocale locale;
     if (!collation_read_locales(ctx, locales, &locale) || !collation_read_options(ctx, options, &locale, &object->collation))
         return false;
-    intl_object_locale(object->locale, locale.is_found && locale.is_bare && !strcmp(locale.language, "en"));
+    intl_object_locale(object->locale, locale.is_found && !locale.is_american && !strcmp(locale.language, "en"));
     int case_first = object->collation & (COLLATION_UPPER_FIRST | COLLATION_LOWER_FIRST);
     if (locale.case_first >= 0 && locale.case_first == case_first)
         intl_object_keyword(object->locale, "kf", case_first == COLLATION_UPPER_FIRST ? "upper" : case_first ? "lower" : "false");

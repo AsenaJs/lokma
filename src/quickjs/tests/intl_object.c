@@ -139,6 +139,8 @@ static void resolves_options(void)
     CHECK(holds("JSON.stringify(new Intl.Collator().resolvedOptions()) === '{\"locale\":\"en-US\",\"usage\":\"sort\",\"sensitivity\":\"variant\",\"ignorePunctuation\":false,\"collation\":\"default\",\"numeric\":false,\"caseFirst\":\"false\"}'"));
     CHECK(holds("var o = new Intl.Collator('de-u-kn-kf-upper', { sensitivity: 'base' }).resolvedOptions(); o.locale === 'en-US-u-kf-upper-kn' && o.numeric && o.caseFirst === 'upper' && o.sensitivity === 'base'"));
     CHECK(holds("new Intl.Collator('en-u-kn', { numeric: false }).resolvedOptions().locale === 'en'"));
+    CHECK(holds("['en-GB', 'en-Latn', 'EN', 'en-US-x-a', 'tr-US'].map(l => new Intl.NumberFormat(l).resolvedOptions().locale).join() === 'en,en,en,en-US,en-US'"));
+    CHECK(holds("Intl.getCanonicalLocales('aar-x-private')[0] === 'aa-x-private'"));
 }
 
 static void works_without_new(void)

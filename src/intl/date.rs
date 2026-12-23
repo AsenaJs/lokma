@@ -255,6 +255,17 @@ fn styled(options: &DateOptions) -> String {
     format!("{date}{connector}{time}")
 }
 
+/// A time pattern with the name of the zone, as the stock Bun puts it next to what it shows in brackets: before a
+/// fraction of a second, and in the place of a day period.
+fn with_zone_name(time: &str) -> String {
+    const FRACTION: &str = " ├F14: {S}┤";
+    if let Some(before) = time.strip_suffix(FRACTION) {
+        return format!("{before} {{z}}{FRACTION}");
+    }
+    let before = time.strip_suffix(" ├AM/PM: {B}┤").unwrap_or(time);
+    format!("{before} {{z}}")
+}
+
 /// The pattern for the fields that are asked for.
 fn composed(options: &DateOptions) -> String {
     let lines = tables::DATES.lines();
@@ -287,7 +298,7 @@ fn composed(options: &DateOptions) -> String {
         _ if options.zone_name == 0 => time.to_string(),
         "" => "{z}".to_string(),
         "{B}" => "{z} ├AM/PM: {B}┤".to_string(),
-        time => format!("{time} {{z}}"),
+        time => with_zone_name(time),
     };
     if date.is_empty() {
         return time;
@@ -375,7 +386,7 @@ pub fn resolved(options: &DateOptions) -> DateOptions {
             }
             Some(b'm') => result.minute = number,
             Some(b's') => result.second = number,
-            Some(b'S') => result.fraction_digits = letters,
+            Some(b'S') => result.fraction_digits = options.fraction_digits,
             Some(b'B') => result.day_period = options.day_period,
             Some(b'z') => result.zone_name = options.zone_name,
             _ => {}

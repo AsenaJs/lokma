@@ -23,7 +23,7 @@ int32_t Bun__collatorCompareUTF16(uint32_t settings, const uint16_t *a, size_t a
 /// What the first of the requested locales that there is a collator for says about it.
 typedef struct CollationLocale {
     bool is_found;
-    bool is_bare;
+    bool is_american;
     bool is_french_canadian;
     char language[4];
     /// `kn`: -1 if it is not said.
@@ -56,7 +56,7 @@ static void collation_add_tag(void *opaque, const IntlOptionsTag *tag)
     snprintf(spaced, sizeof(spaced), " %s ", tag->language);
     if (chosen->is_found || !tag->language[0] || !strstr(collation_languages, spaced))
         return;
-    *chosen = (CollationLocale){ .is_found = true, .is_bare = tag->is_bare, .numeric = -1, .case_first = -1 };
+    *chosen = (CollationLocale){ .is_found = true, .is_american = tag->is_american, .numeric = -1, .case_first = -1 };
     memcpy(chosen->language, tag->language, sizeof(chosen->language));
     const char *numeric = tag->kn.type;
     if (tag->kn.is_there && (!*numeric || !strcmp(numeric, "true") || !strcmp(numeric, "yes")))
