@@ -153,6 +153,8 @@ const asksForClass =
   /^Bun__Bindgen__\w+__(fromJS|fromJSDirect|isInstance|memoryCost|estimatedSize|finalize|visit\w*)$|^bindgen_\w+_js\w+Prototype(Function|Getter|Setter)_|^jsFunctionInherits$|^bindgen_(class_of|is_instance)/;
 const releases =
   /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_(simdutf_use_fast|options_use|command_line_use)$|^lk_(parser|stream_of_errors)_use$|::fix_dead_code_elimination$/;
+/** Functions that only say that a part is there. One that shares its code with another function would not be left out. */
+const saysThatPartIsThere = /^lokma_\w+_use(_fast)?$|^lk_\w+_use$/;
 /** An executable with a program in it runs no command. */
 const start = "bun_runtime::cli::command::start";
 const commands =
@@ -255,6 +257,9 @@ class RuleBuilder {
       if (graph.output[node] === ".got") this.#flags[node]! |= SectionFlag.Explicit | SectionFlag.Zeroed;
       if (this.#isCode(node) && this.#allNames[node]!.every(name => releases.test(name)))
         this.#flags[node]! |= SectionFlag.Release;
+      const own = new Set(this.#allNames[node]);
+      if (own.size > 1 && [...own].some(name => saysThatPartIsThere.test(name)))
+        this.#fail(`one function has the names ${[...own].join(", ")}: the linker found the same code`);
       if (graph.isExported[node] && !graph.isRoot[node])
         this.#when(this.#always(), ["p:process.dlopen", "p:process.*", "g:*", "i:bun:ffi", "i:*"], node);
       for (const { mark } of this.#references[node]!) {
