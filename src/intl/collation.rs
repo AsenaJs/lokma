@@ -10,15 +10,13 @@ fn letters(language: u8) -> &'static [(Vec<u16>, Vec<u16>)] {
     static LETTERS: [OnceLock<Letters>; LANGUAGE_COUNT] = [const { OnceLock::new() }; LANGUAGE_COUNT];
     let index = usize::from(language).min(LANGUAGE_COUNT - 1);
     LETTERS[index].get_or_init(|| {
-        let mut letters: Letters = tables::language(language)
+        tables::language(language)
             .words
             .lines()
             .iter()
             .filter_map(|line| line.strip_prefix("collation/")?.split_once('\t'))
             .map(|(from, to)| (from.encode_utf16().collect(), to.encode_utf16().collect()))
-            .collect();
-        letters.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
-        letters
+            .collect()
     })
 }
 
@@ -31,7 +29,11 @@ pub fn key(language: u8, text: &[u16]) -> Option<Vec<u16>> {
     let mut key = Vec::with_capacity(text.len() + 8);
     let mut rest = text;
     while let Some((&first, after)) = rest.split_first() {
-        match letters.iter().find(|(from, _)| rest.starts_with(from)) {
+        let longest = letters
+            .iter()
+            .filter(|(from, _)| rest.starts_with(from))
+            .max_by_key(|(from, _)| from.len());
+        match longest {
             Some((from, to)) => {
                 key.extend_from_slice(to);
                 rest = &rest[from.len()..];
