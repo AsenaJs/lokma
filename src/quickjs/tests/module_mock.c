@@ -409,6 +409,19 @@ static void the_original_runs_ahead_of_a_factory_that_names_it(void)
     end();
 }
 
+static void a_factory_that_replaces_its_mock_leaves_no_module(void)
+{
+    begin();
+    file("/app/k.js", ESM, "export const x = 'real'");
+    CHECK(run("vi.doMock('./k.js', () => (vi.doMock('./k.js', () => ({ x: 'second' })), { x: 'first' }));"
+              "globalThis.inner = [(await import('./k.js')).x, (await import('./k.js')).x].join()"));
+    CHECK(holds("inner === 'first,second'"));
+    CHECK(run("vi.doMock('./k.js', async () => { await 0; vi.doUnmock('./k.js'); return { x: 'gone' } });"
+              "globalThis.inner = [(await import('./k.js')).x, (await import('./k.js')).x].join()"));
+    CHECK(holds("inner === 'gone,real'"));
+    end();
+}
+
 static void require_keeps_the_default_of_the_original(void)
 {
     begin();
@@ -1812,6 +1825,7 @@ RUN_TESTS(
     { "packages get what was patched in place", packages_get_what_was_patched_in_place },
     { "gives the original", gives_the_original },
     { "require keeps the default of the original", require_keeps_the_default_of_the_original },
+    { "a factory that replaces its mock leaves no module", a_factory_that_replaces_its_mock_leaves_no_module },
     { "the original runs ahead of a factory that names it", the_original_runs_ahead_of_a_factory_that_names_it },
     { "mocks the exports without a factory", mocks_the_exports_without_a_factory },
     { "jest gives the object as default", jest_gives_the_object_as_default },

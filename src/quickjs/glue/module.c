@@ -3015,6 +3015,16 @@ static bool module_entry_set_mock_ahead(JSContext *ctx, ModuleState *state, Modu
     return true;
 }
 
+/// Whether `mock` still stands for the key. The factory may have removed or replaced it while it ran: what it has returned
+/// is for those who wait, and whoever asks next gets the module anew.
+static bool module_is_current_mock(JSContext *ctx, JSAtom key, JSValueConst mock)
+{
+    JSValue name = JS_AtomToString(ctx, key);
+    bool is_current = !JS_IsException(name) && lk_module_mock_is_current(ctx, name, mock);
+    JS_FreeValue(ctx, name);
+    return is_current;
+}
+
 static void module_entry_answered(JSContext *ctx, ModuleState *state, ModuleEntry *entry, JSValueConst value, bool is_mock, bool is_synchronous)
 {
     BunString key = module_string_of_atom(ctx, entry->key);
@@ -3028,6 +3038,7 @@ static void module_entry_answered(JSContext *ctx, ModuleState *state, ModuleEntr
         return;
     }
     bool is_live = succeeded && is_mock && lk_module_mock_is(ctx, answer.object);
+    bool is_left = is_live && !module_is_current_mock(ctx, entry->key, answer.object);
     succeeded = succeeded && (is_live ? module_entry_set_mock(ctx, entry, answer.object) : module_entry_set_object(ctx, entry, answer.object));
     JS_FreeValue(ctx, answer.object);
     entry->is_mock = succeeded && is_mock;
@@ -3036,6 +3047,8 @@ static void module_entry_answered(JSContext *ctx, ModuleState *state, ModuleEntr
         entry->status = MODULE_READY;
     else
         module_entry_forget(ctx, entry);
+    if (succeeded && is_left)
+        module_entry_evict(ctx, state, entry);
 }
 
 static void module_entry_transpile(JSContext *ctx, ModuleState *state, ModuleEntry *entry, bool is_synchronous)
@@ -3660,9 +3673,32 @@ static bool module_load_holds(JSContext *ctx, const ModuleLoad *load, const Modu
     return is_held;
 }
 
+/// Whether the load waits for a file that is not mocked. As in the stock Bun a factory is called once what is beside it
+/// has arrived.
+static bool module_load_awaits_file(JSContext *ctx, const ModuleLoad *load)
+{
+    if (!load->pending)
+        return false;
+    bool awaits = false;
+    struct list_head *el;
+    list_for_each(el, &module_state(ctx)->entries) {
+        const ModuleEntry *entry = list_entry(el, ModuleEntry, link);
+        for (int i = 0; entry->status == MODULE_FETCHING && i < entry->waiting_count && !awaits; i++) {
+            if (entry->waiting[i] != load)
+                continue;
+            JSValue name = JS_AtomToString(ctx, entry->key);
+            awaits = !JS_IsException(name) && !lk_module_mock_is_registered(ctx, name);
+            JS_FreeValue(ctx, name);
+        }
+    }
+    return awaits;
+}
+
 static bool module_load_take_turn(JSContext *ctx, ModuleLoad *load)
 {
     ModuleEntry *entry = NULL;
+    if (load->holds_mocks && module_load_awaits_file(ctx, load))
+        return false;
     if (load->holds_mocks && !module_load_first_missing(ctx, load, &entry)) {
         module_load_fail(ctx, load);
         return false;

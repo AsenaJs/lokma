@@ -1503,6 +1503,16 @@ JSValue lk_module_mock_answer(JSContext *ctx, JSValueConst value, bool is_import
     return result;
 }
 
+bool lk_module_mock_is_current(JSContext *ctx, JSValueConst key, JSValueConst mock)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkInstance *instance = module_mock_registered(ctx, key);
+    bool is_current = instance && instance == module_mock_instance(ctx, mock);
+    lk_scope_close(runtime, mark);
+    return is_current;
+}
+
 bool lk_module_mock_is_registered(JSContext *ctx, JSValueConst key)
 {
     LkRuntime *runtime = lk_runtime(ctx);
@@ -1562,7 +1572,9 @@ static JSValue module_mock_call_behind_original(JSContext *ctx, JSValueConst thi
         lk_module_live_set_mock(ctx, data[1], lk_decode(wrapper));
         LkValue answer = module_mock_run(ctx, instance, false);
         result = answer == LK_EMPTY ? JS_EXCEPTION : lk_dup(answer);
-        if (answer == LK_EMPTY) {
+        if (answer == LK_UNDEFINED && module_mock_registered(ctx, data[0]) != instance) {
+            lk_module_evict(ctx, data[0]);
+        } else if (answer == LK_EMPTY) {
             module_mock_forget_failed_module(ctx, data[0]);
         } else if (answer != LK_UNDEFINED) {
             JSValue handlers[] = { JS_UNDEFINED, JS_NewCFunctionData(ctx, module_mock_behind_original_failed, 0, 0, 1, data) };
