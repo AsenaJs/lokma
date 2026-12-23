@@ -12,17 +12,13 @@ const UCASE_IX_EXC_LENGTH: usize = 3;
 const UCASE_IX_TOP: usize = 16;
 
 /// The parts of `ucase.icu` that are read. Layout: indexes[16], trie, exceptions[], unfold[]
+#[derive(Default)]
 struct Tables {
     trie: UTrie2<'static>,
     exceptions: U16s<'static>,
 }
 
 impl Tables {
-    const EMPTY: Self = Self {
-        trie: UTrie2::EMPTY,
-        exceptions: U16s::EMPTY,
-    };
-
     fn open() -> Option<Self> {
         let ucase = decompress_compiled_in(compiled_in_frame!("ucase.icu.zst"), b"cASE", 4).ok()?;
         let indexes = U32s::of(ucase.get(..UCASE_IX_TOP * 4)?);
@@ -41,7 +37,7 @@ impl Tables {
 #[inline(always)]
 fn tables() -> &'static Tables {
     static TABLES: CompressedTable<Tables> = CompressedTable::new();
-    TABLES.get(Tables::open).unwrap_or(&Tables::EMPTY)
+    TABLES.get(Tables::open)
 }
 
 const UCASE_TYPE_MASK: u16 = 3;

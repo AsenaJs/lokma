@@ -30,6 +30,7 @@ const UBIDI_ESC_MIRROR_DELTA: i32 = -4;
 const UBIDI_MIRROR_INDEX_SHIFT: u32 = 21;
 
 /// The parts of `ubidi.icu`. Layout: indexes[16], the trie, mirrors[], jgArray[], jgArray2[]
+#[derive(Default)]
 struct Tables {
     trie: UTrie2<'static>,
     mirrors: U32s<'static>,
@@ -38,12 +39,6 @@ struct Tables {
 }
 
 impl Tables {
-    const EMPTY: Self = Self {
-        trie: UTrie2::EMPTY,
-        mirrors: U32s::EMPTY,
-        jg_arrays: [(0, &[]), (0, &[])],
-    };
-
     fn open() -> Option<Self> {
         let ubidi =
             decompress_compiled_in(compiled_in_frame!("ubidi.icu.zst"), b"BiDi", 2).ok()?;
@@ -66,7 +61,7 @@ impl Tables {
 #[inline(always)]
 fn tables() -> &'static Tables {
     static TABLES: CompressedTable<Tables> = CompressedTable::new();
-    TABLES.get(Tables::open).unwrap_or(&Tables::EMPTY)
+    TABLES.get(Tables::open)
 }
 
 pub(crate) fn ubidi_add_property_starts(sa: &mut UnicodeSet) {

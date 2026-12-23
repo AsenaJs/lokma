@@ -45,17 +45,6 @@ pub(crate) struct UTrie2<'a> {
 }
 
 impl<'a> UTrie2<'a> {
-    /// Reads 0 everywhere, for a table that memory was refused for.
-    pub(crate) const EMPTY: Self = Self {
-        index: U16s::EMPTY,
-        data32: U32s::EMPTY,
-        index_length: 0,
-        index2_null_offset: 0,
-        data_null_offset: 0,
-        high_start: 0,
-        high_value_index: 0,
-    };
-
     /// `data` may extend past the trie.
     pub(crate) const fn open_from_serialized(
         value_bits: UTrie2ValueBits,
