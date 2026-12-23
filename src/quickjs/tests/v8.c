@@ -409,6 +409,12 @@ static void run_weird_receivers(void)
     evaluate("tests.native_accessor_holder_for_weird_receivers()", "prelude.js");
 }
 
+/// The next file of `bun test --isolate` and a module graph load an addon that is loaded already.
+static void loads_an_addon_again(void)
+{
+    CHECK(program("load(ownPath).Counter !== own.Counter && new (load(ownPath).Counter)(3).add(1) === 4"));
+}
+
 static void gives_accessors_a_sloppy_receiver(void)
 {
     char *found = captured(run_weird_receivers);
@@ -646,6 +652,7 @@ RUN_TESTS(
     { "answers as Node in a debug build", answers_as_node_in_a_debug_build },
     { "does what the addon of its own asks", does_what_the_addon_of_its_own_asks },
     { "has the rest of the interface", has_the_rest_of_the_interface },
+    { "loads an addon again", loads_an_addon_again },
     { "gives accessors a sloppy receiver", gives_accessors_a_sloppy_receiver },
     { "refuses a module that it cannot run", refuses_a_module_that_it_cannot_run },
     { "shares scopes with Node-API", shares_scopes_with_node_api },
