@@ -1,9 +1,12 @@
 /// Writes what `src/codegen/builtins/host/features-*.builtins.ts` declare as `BuiltinEntry[]` of `scripts/build/trim/types.ts`, for
 /// `builtinFeatureUses()` of `bun:internal-for-testing`. The files are written for the generator of WebKit, which this tree does
 /// not have: they run here against a stand-in for `bun-builtins-table` that keeps the paths and the features only.
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BuiltinEntry, BuiltinKind } from "../../scripts/build/trim/types.ts";
+import { readOptions, writeOutputs } from "./generator.ts";
+
+const { output } = readOptions({ output: "path" });
 
 const host = join(import.meta.dir, "builtins", "host");
 const transpiler = new Bun.Transpiler({ loader: "ts" });
@@ -57,6 +60,9 @@ const shared = { ...names, ...evaluate("external-values.ts", names) };
 const uses = new Map<string, Map<string, boolean>>();
 for (const file of ["bun", "node", "process", "web"]) {
   for (const line of evaluate(`features-${file}.builtins.ts`, shared).default as Line[]) {
+    if (typeof line.path !== "string" || line.uses.some(use => typeof use.feature !== "string")) {
+      throw new Error(`features-${file}.builtins.ts declares a line that the stand-in for bun-builtins-table does not know`);
+    }
     let features = uses.get(line.path);
     if (features === undefined) uses.set(line.path, (features = new Map()));
     for (const { feature, isConditional } of line.uses) {
@@ -86,6 +92,10 @@ function addBindingsOfModulesForTests() {
 
 addBindingsOfModulesForTests();
 
+/**
+ * Tells modules, native bindings and prototype objects apart, as the tests do. The path alone does not say what else an
+ * entry is: a constructor, a namespace or an accessor is a `Function` here.
+ */
 function kindOf(path: string): BuiltinKind {
   if (path.startsWith("native:")) return "NativeBinding";
   if (path.startsWith("internal/")) return "InternalModule";
@@ -100,9 +110,7 @@ const entries: BuiltinEntry[] = Array.from(uses, ([path, features], id) => ({
   kind: kindOf(path),
   uses: Array.from(features, ([feature, isConditional]) => ({ feature, isConditional }) as BuiltinEntry["uses"][number]),
   nativeSymbols: [],
-  hasHiddenRoot: path.startsWith("%") || path.startsWith("native:"),
+  hasHiddenRoot: /^(%|native:|node:|bun:)/.test(path),
 }));
 
-const output = process.argv.find(argument => argument.startsWith("--output="))?.slice("--output=".length);
-if (!output) throw new Error("usage: trim-declared-uses.ts --output=<file>");
-writeFileSync(output, JSON.stringify(entries) + "\n");
+writeOutputs(new Map([[output, JSON.stringify(entries)]]));
