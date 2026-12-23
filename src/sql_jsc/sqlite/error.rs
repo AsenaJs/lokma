@@ -28,7 +28,12 @@ pub(crate) fn text_to_js(global: &JSGlobalObject, bytes: &[u8]) -> JsResult<JSVa
 }
 
 /// Puts a property that is enumerable, not writable and not configurable.
-fn put_permanent(global: &JSGlobalObject, object: JSValue, name: &'static str, value: JSValue) {
+pub(crate) fn put_permanent(
+    global: &JSGlobalObject,
+    object: JSValue,
+    name: &'static str,
+    value: JSValue,
+) {
     unsafe extern "C" {
         safe fn Bun__JSValue__putPermanent(
             object: JSValue,
