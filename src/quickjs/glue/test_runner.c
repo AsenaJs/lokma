@@ -1728,8 +1728,15 @@ static int test_runner_same_origin(JSContext *ctx, JSValueConst a, JSValueConst 
     JSValue constructor = JS_GetProperty(ctx, a, JS_ATOM_constructor);
     if (JS_IsException(constructor))
         return TEST_RUNNER_THREW;
-    int is_shared = test_runner_is_well_known_constructor(constructor)
-        || (JS_IsFunction(ctx, constructor) && lk_peek(constructor) == lk_node_buffer_constructor(ctx));
+    int is_shared = test_runner_is_well_known_constructor(constructor);
+    if (!is_shared && (has_own || is_proxy) && JS_IsFunction(ctx, constructor)) {
+        LkValue buffer = lk_node_buffer_constructor(ctx);
+        if (buffer == LK_EMPTY) {
+            JS_FreeValue(ctx, constructor);
+            return TEST_RUNNER_THREW;
+        }
+        is_shared = lk_peek(constructor) == buffer;
+    }
     if (!is_shared && !JS_IsUndefined(constructor)) {
         if (is_proxy)
             has_own = test_runner_has_own(ctx, a, JS_ATOM_constructor);

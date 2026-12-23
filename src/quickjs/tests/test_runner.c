@@ -497,6 +497,9 @@ static void compares_classes_by_name(void)
     CHECK(holds("!node({ constructor: Map, a: 1 }, { a: 1 })"));
     js("globalThis.Buffer = function Buffer() {}; globalThis.owning = own => Object.create(own, { constructor: { value: Buffer } });");
     CHECK(holds("node(owning({ q: 1 }), owning({ w: 2 }))"));
+    js("Object.defineProperty(globalThis, 'Buffer', { configurable: true, get() { throw new RangeError('no Buffer') } }); globalThis.Own = function () {};");
+    CHECK(holds("(() => { const own = { constructor: Own }; try { node(own, { constructor: Own }); return false } catch (error) { return error instanceof RangeError } })()"));
+    js("delete globalThis.Buffer; delete globalThis.Own; delete globalThis.owning");
     CHECK(holds("node(Object.defineProperty({}, 'constructor', { configurable: true, get() { delete this.constructor; return function X() {} } }), {})"));
     js("Same.prototype.listed = 1");
     CHECK(holds("toEqual(new Same(1), new Other(1))"));

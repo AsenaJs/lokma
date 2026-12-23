@@ -27239,8 +27239,10 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
                 s->got_lf = false;
                 s->last_line_num = s->token.line_num;
                 s->last_col_num = s->token.col_num;
-                if (js_parse_template_part(s, s->buf_ptr))
+                if (js_parse_template_part(s, s->buf_ptr)) {
+                    JS_FreeValue(s->ctx, JS_GetException(s->ctx));
                     goto done;
+                }
                 goto handle_template;
             } else if (c != '{') {
                 goto done;
@@ -27289,7 +27291,8 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
             break;
         }
         /* last_tok is only used to recognize regexps */
-        if (last_tok == '.' || last_tok == TOK_QUESTION_MARK_DOT ||
+        if (last_tok == '.' ||
+            (last_tok == TOK_QUESTION_MARK_DOT && s->token.val != '(' && s->token.val != '[') ||
             (s->token.val == TOK_TEMPLATE && s->token.u.str.sep == '`')) {
             last_tok = TOK_IDENT;
         } else if (s->token.val == TOK_IDENT &&
