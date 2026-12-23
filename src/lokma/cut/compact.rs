@@ -703,7 +703,7 @@ impl<'c> Layout<'c> {
                     _ => matches!(u32_at(entry, 8)?, RELATIVE | INDIRECT_RELATIVE),
                 };
                 if has_address {
-                    rewrite(start + index * entry_bytes + value_at, name == b".dynsym")?;
+                    rewrite(start + index * entry_bytes + value_at, name == ".dynsym")?;
                 }
             }
         }
