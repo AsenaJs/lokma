@@ -172,7 +172,10 @@ function ccacheEnv(cfg: Config): Record<string, string> {
 
 /** Expand profile → PartialConfig. Overrides win. */
 function partialOf(input: ConfigureInput): PartialConfig {
-  return { ...getProfile(input.profile), ...input.overrides };
+  const partial = { ...getProfile(input.profile), ...input.overrides };
+  const releaseOfQuickjs = input.profile === "release" && (partial.engine ?? "quickjs") === "quickjs";
+  if (releaseOfQuickjs && partial.rustLto !== false) partial.trimmable ??= true;
+  return partial;
 }
 
 /** The mode an input asks for. `codegen` is configured by configureCodegen(), `full` by configure(). */
