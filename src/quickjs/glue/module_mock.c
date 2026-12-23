@@ -2061,8 +2061,10 @@ void JSMock__undoModuleMocksOfTestFile(JSContext *ctx, bool next_load_shares_mod
         JS_FreeValue(ctx, list.mocks[i]);
     }
     js_free(ctx, list.mocks);
-    if (goes_on && next_load_shares_modules)
+    if (goes_on && next_load_shares_modules) {
+        lk_module_restore_loaded(ctx);
         module_mock_give_back(ctx);
+    }
     lk_scope_close(runtime, mark);
 }
 
