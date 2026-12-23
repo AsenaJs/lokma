@@ -1,0 +1,63 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -912,6 +912,8 @@ typedef struct JSVarScope {
+     int first;   /* index into fd->vars of the last variable in this scope */
+     uint8_t has_using : 1; /* scope has using declarations */
+     uint8_t is_await_using : 1; /* scope has await using declarations */
++    /// The scope holds the names of `catch ({ name })`.
++    uint8_t is_catch_pattern : 1;
+     /// Whether a loop of the same function is around it, so that it can be entered again.
+     uint8_t in_loop : 1;
+     int using_label_catch; /* label for catch handler (-1 if none) */
+@@ -28234,6 +28236,7 @@ static int push_scope(JSParseState *s) {
+         fd->scopes[scope].first = fd->scope_first;
+         fd->scopes[scope].has_using = 0;
+         fd->scopes[scope].is_await_using = 0;
++        fd->scopes[scope].is_catch_pattern = 0;
+         fd->scopes[scope].in_loop = is_in_loop(fd);
+         fd->scopes[scope].using_label_catch = -1;
+         fd->scopes[scope].using_label_end = -1;
+@@ -28473,7 +28476,8 @@ static int define_var(JSParseState *s, J
+                           fd->vars[idx].var_kind == JS_VAR_FUNCTION_DECL)) {
+                         goto redef_lex_error;
+                     }
+-                } else if (fd->vars[idx].var_kind == JS_VAR_CATCH && (fd->vars[idx].scope_level + 2) == fd->scope_level) {
++                } else if ((fd->vars[idx].var_kind == JS_VAR_CATCH || fd->scopes[fd->vars[idx].scope_level].is_catch_pattern) &&
++                           fd->vars[idx].scope_level == fd->scopes[fd->scopes[fd->scope_level].parent].parent) {
+                     goto redef_lex_error;
+                 }
+             } else {
+@@ -29628,7 +29632,7 @@ static __exception int js_parse_class(JS
+                 continue;
+             }
+             /* allow "static" field name */
+-            if (s->token.val == ';' || s->token.val == '=') {
++            if (s->token.val == ';' || s->token.val == '=' || s->token.val == '}') {
+                 is_static = false;
+                 name = JS_DupAtom(ctx, JS_ATOM_static);
+                 prop_type = PROP_TYPE_IDENT;
+@@ -30682,7 +30686,7 @@ static int js_parse_destructuring_elemen
+             label_lvalue = -1;
+             depth_lvalue = 0;
+             if (prop_type == PROP_TYPE_IDENT) {
+-                if (next_token(s))
++                if (js_parse_expect(s, ':'))
+                     goto prop_error;
+                 if ((s->token.val == '[' || s->token.val == '{')
+                     &&  ((tok1 = js_parse_skip_parens_token(s, &skip_bits, false)) == ',' ||
+@@ -34348,6 +34352,7 @@ static __exception int js_parse_statemen
+                     if (!(s->token.val == TOK_IDENT && !s->token.u.ident.is_reserved)) {
+                         if (s->token.val == '[' || s->token.val == '{') {
+                             /* XXX: TOK_LET is not completely correct */
++                            s->cur_func->scopes[s->cur_func->scope_level].is_catch_pattern = true;
+                             if (js_parse_destructuring_element(s, TOK_LET, false, true, -1, true, false) < 0)
+                                 goto fail;
+                         } else {
+@@ -38017,6 +38022,7 @@ static JSFunctionDef *js_new_function_de
+     fd->scopes[0].parent = -1;
+     fd->scopes[0].has_using = 0;
+     fd->scopes[0].is_await_using = 0;
++    fd->scopes[0].is_catch_pattern = 0;
+     fd->scopes[0].in_loop = 0;
+     fd->scopes[0].using_label_catch = -1;
+     fd->scopes[0].using_label_end = -1;
