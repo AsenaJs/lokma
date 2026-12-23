@@ -147,9 +147,23 @@ static void bake_provider_add(JSContext *ctx, const BunString *specifier, const 
     list_add_tail(&provider->link, &state->providers);
 }
 
+/// The text of a provider for Rust to borrow, which reads it only as an `EncodedSlice`.
+static BunString bake_source_slice(const BakeProvider *provider)
+{
+    const BunString *source = &provider->source;
+    if (source->tag == LK_BUN_STRING_SLICE || source->tag == LK_BUN_STRING_STATIC)
+        return (BunString){ .tag = LK_BUN_STRING_SLICE, .impl.encoded = source->impl.encoded };
+    if (source->tag != LK_BUN_STRING_IMPL)
+        return (BunString){ .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const unsigned char *)"", 0 } };
+    const LkStringImpl *impl = source->impl.wtf;
+    bool is_16_bit = !(atomic_load_explicit(&impl->hash_and_flags, memory_order_relaxed) & LK_IMPL_8_BIT);
+    uintptr_t bits = (uintptr_t)impl->characters | (is_16_bit ? LK_SLICE_UTF16 : 0);
+    return (BunString){ .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const unsigned char *)bits, impl->length } };
+}
+
 BunString BakeSourceProvider__getSourceSlice(BakeProvider *provider)
 {
-    return provider->source;
+    return bake_source_slice(provider);
 }
 
 void *BakeSourceProvider__getBunVM(BakeProvider *provider)
@@ -159,7 +173,7 @@ void *BakeSourceProvider__getBunVM(BakeProvider *provider)
 
 BunString DevServerSourceProvider__getSourceSlice(BakeProvider *provider)
 {
-    return provider->source;
+    return bake_source_slice(provider);
 }
 
 BakeSourceMapJson DevServerSourceProvider__getSourceMapJSON(BakeProvider *provider)

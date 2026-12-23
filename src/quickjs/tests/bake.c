@@ -135,6 +135,16 @@ static void the_server_bundle_is_called_with_its_meta(void)
     CHECK(threw("SyntaxError"));
 }
 
+static bool is_slice(BunString string, const char *expected)
+{
+    JSValue text = lk_from_bun(ctx, &string);
+    const char *found = JS_ToCString(ctx, text);
+    bool same = string.tag == LK_BUN_STRING_SLICE && strcmp(found, expected) == 0;
+    JS_FreeCString(ctx, found);
+    JS_FreeValue(ctx, text);
+    return same;
+}
+
 static void a_patch_is_a_script(void)
 {
     LkValue result = BakeLoadServerHmrPatch(ctx, owned_text("({ 'ä€': 1 })"));
@@ -150,7 +160,7 @@ static void a_patch_is_a_script(void)
     CHECK(dev_sources_added == added + 1);
     BakeSourceMapJson json = DevServerSourceProvider__getSourceMapJSON(last_provider);
     CHECK(json.length == strlen(map) && memcmp(json.ptr, map, json.length) == 0);
-    CHECK(DevServerSourceProvider__getSourceSlice(last_provider).tag != LK_BUN_STRING_DEAD);
+    CHECK(is_slice(DevServerSourceProvider__getSourceSlice(last_provider), "40 + 2"));
     uint8_t *second = (uint8_t *)strdup(map);
     result = BakeLoadServerHmrPatchWithSourceMap(ctx, owned_text("1"), second, strlen(map));
     CHECK(dev_sources_removed == removed + 1);
@@ -158,7 +168,8 @@ static void a_patch_is_a_script(void)
     result = BakeLoadServerHmrPatch(ctx, owned_text("2"));
     CHECK(dev_sources_removed == removed + 2);
     CHECK(__asan_address_is_poisoned(second));
-    result = BakeLoadServerHmrPatchWithSourceMap(ctx, owned_text("3"), (const uint8_t *)1, 0);
+    result = BakeLoadServerHmrPatchWithSourceMap(ctx, owned_text("'€'"), (const uint8_t *)1, 0);
+    CHECK(is_slice(DevServerSourceProvider__getSourceSlice(last_provider), "'€'"));
     CHECK(DevServerSourceProvider__getSourceMapJSON(last_provider).length == 0);
     result = BakeLoadServerHmrPatchWithSourceMap(ctx, owned_text("4"), (uint8_t *)strdup(map), strlen(map));
     CHECK(dev_sources_removed == removed + 3);
@@ -235,6 +246,7 @@ static void only_a_production_build_has_bake_keys(void)
     CHECK(source.tag == LK_BUN_STRING_SLICE);
     CHECK(sources_added == added + 1);
     CHECK(BakeSourceProvider__getBunVM(last_provider) == lk_context(ctx)->bun_vm);
+    CHECK(is_slice(BakeSourceProvider__getSourceSlice(last_provider), "export default 1"));
     BunString other = slice_of("bake:/x/y.js");
     CHECK(!lk_bake_fetch(ctx, &other, &source));
     BunString file = owned_text("bake:/x/y.js");
