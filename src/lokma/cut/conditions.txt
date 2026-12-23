@@ -46,7 +46,7 @@ p:Bun.Archive	^<?bun_runtime::api::archive
 g:HTMLRewriter	^<?lol_html::|^<?bun_runtime::api::html_rewriter
 q:h3 q:http3 m:node:quic	obj:.*(lsquic|lsqpack)|^<?bun_http::h3_client|^<?bun_runtime::node::quic|^<?&?\[?bun_quic::|^us_quic|^uws_h3|^<?bun_uws_sys::h3
 q:h2 q:http2 m:node:http2	^<?bun_http::h2_client|^<?bun_runtime::api::h2|uWS::Http2
-n:WebSocket m:ws m:undici	^<?bun_runtime::webcore::websocket::|^<?&?\[?bun_http::websocket_client
+n:WebSocket m:ws m:undici	^<?bun_runtime::webcore::websocket::|^<?&?\[?bun_http::websocket_client|^bindgen_WebSocket_constructWebSocket\b
 p:Bun.spawn p:Bun.spawnSync p:Bun.$ p:Bun.Shell m:node:child_process m:node:cluster p:process.send p:Bun.Terminal p:Bun.cron p:Bun.openInEditor p:process.disconnect p:process.connected p:process.channel	^<?bun_runtime::api::(bun_subprocess|js_bun_spawn_bindings|subprocess)|^<?bun_runtime::ipc::|^<?&?\[?bun_spawn::
 g:structuredClone g:postMessage g:MessageChannel g:Worker g:BroadcastChannel m:node:worker_threads m:node:v8 i:bun:jsc q:ipc q:serialization q:detail	^<?bun_jsc::webcore::structured_clone
 q:tls g:fetch n:WebSocket m:node:tls m:node:https p:Bun.fetch p:Bun.FetchSession q:s3 q:S3Client p:Bun.SQL p:Bun.sql p:Bun.postgres m:bun:sql p:Bun.redis p:Bun.RedisClient m:ws m:undici m:node:crypto	^X509|bssl::X509|^<?bun_runtime::api::bun_x509

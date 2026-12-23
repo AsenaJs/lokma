@@ -417,6 +417,20 @@ impl Rules {
         }
     }
 
+    /// Rules that only know `words`.
+    #[cfg(test)]
+    pub(crate) fn of_words(words: &[&str]) -> Self {
+        let stubs = Stubs {
+            call: 0,
+            throw: 0,
+            nothing: 0,
+            data: 0,
+        };
+        let mut rules = Self::of(&[], &[], stubs);
+        rules.words = words.iter().map(|word| word.as_bytes().into()).collect();
+        rules
+    }
+
     pub(crate) fn has_flag(&self, section: usize, flag: u8) -> bool {
         self.flags[section] & flag != 0
     }

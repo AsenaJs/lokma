@@ -74,7 +74,7 @@ What is cut leaves a stub: a function that a program can name throws an error th
 
 ### What the build cannot see, and `--keep`
 
-The build reads the names that a program uses from its bytecode. Three things hide a name. For all of them holds: **nothing is left out silently.** Whoever asks for a part that is not there gets an error that can be caught, and it says how to keep the part:
+The build reads the names that a program uses from its bytecode. Three things hide a name. For all of them holds: **nothing is left out silently**, with the one exception below. Whoever asks for a part that is not there gets an error that can be caught, and it says how to keep the part:
 
 ```txt
 TypeError: node:http was left out of this executable. To keep it, build with --keep=node:http
@@ -83,12 +83,16 @@ TypeError: node:http was left out of this executable. To keep it, build with --k
 | In the program | What stays |
 |---|---|
 | A module by a computed name: `import(name)`, `require(name)`, `process.getBuiltinModule(name)` | Each module that a text of the program names **with its prefix**, as `"node:http"` or `"bun:sqlite"`. A bare `"http"` does not count, because `http`, `url` and `path` are everyday words: the AsenaJS example has `scope: "http"`, and `node:http` would cost it 3.2 MB |
-| Code from text: `eval`, `Function`, `node:vm`, a Worker | What the texts of the program name as code would. `new File(` is a global, `File closed` is prose (in code two names never stand side by side), `x.File`, `{ File: 1 }` and `'File'` are a property, a key and a string. A module counts where a text loads it, as in `import("node:fs")`. `src/lokma/cut/code_text.rs` |
-| A class of which only constants are read, such as `WebSocket.OPEN` | The class without the native code behind it, 2.5 MB in the AsenaJS example |
+| Code from text: `eval`, `Function`, `node:vm`, `node:worker_threads` (also when a computed name is what loads them), a `Worker` that is made or handed on | What the texts of the program name as code would. `new File(` and `case File:` are a global, `File closed` is prose (in code two names never stand side by side), `x.File`, `{ File: 1 }` and `'File'` are a property, a key and a string. A module counts where a text loads it, as in `import("node:fs")`; a text such as `import('' + name)` loads by a computed name. A quoted `'message'` or `'disconnect'` keeps the channel to the parent. `src/lokma/cut/code_text.rs` |
+| A class of which only constants are read, such as `WebSocket.OPEN` | The class without the native code behind it, 2.5 MB in the AsenaJS example. Its constructor throws the error above, with `--keep=n:WebSocket` |
+
+The exception: a child process that takes the names of its events from the keys of an object, as `for (const k in handlers) process.on(k, handlers[k])` with `{ message() {} }`. A key is no text of the program, so the channel to the parent is left out and the child hears nothing. `--keep=process.channel` keeps it.
 
 If a program computes the name of a module and has bare names in its texts, the build says so once, on stderr, with the option ready to copy: at most ten modules, the largest first.
 
-`--keep` takes a list with commas, and can be repeated. A value is a name as a program writes it (`node:fs`, `fetch`, `Bun.serve`), or a word of the conditions (`w:emit`, the first lines of `scripts/build/lokma/cut-rules.ts`). A value that names nothing ends the build with an error.
+`--keep` takes a list with commas, and can be repeated. A value is a name as a program writes it (`node:fs`, `fetch`, `Bun.serve`), or a word of the conditions (`w:emit`, the first lines of `scripts/build/lokma/cut-rules.ts`). The whole value has to name a module, a global or a member, and behind `node:` only a module. A value that names nothing ends the build with an error. What is kept counts as used: what follows from a use follows from it too.
+
+`--trim` leaves out whole features, so it knows modules and names, with `i:`, `m:`, `g:`, `n:` or `p:` in front or without. It ends the build at a module that there is not, at a `Bun.x` that `Bun` does not have, and at a word that starts with `w:`, `q:`, `x:`, `b:`, `task:` or `timer:`. A name that it never leaves out, such as `fetch` or `Bun.file`, is accepted. A name that it has in no list gets one line on stderr that it changes nothing.
 
 AsenaJS through the reader of the bytecode: 10,738,272 bytes in place of 18,315,872, with the output of the uncut program [M: runtime for size without a JIT, 79 of 79 programs the same].
 

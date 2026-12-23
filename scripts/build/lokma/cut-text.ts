@@ -17,6 +17,11 @@ export function nameInError(name: string, prefix: string, guard: string[] | unde
   return `${shown}\t${guard === undefined || guard.includes(word) ? word : `${word},${guard[0]}`}`;
 }
 
+/** The class that the generated C function `name` constructs: `bindgen_<file>_construct<class>`. */
+export function classOfConstructor(name: string): string | undefined {
+  return /^bindgen_\w+?_construct([A-Z][A-Za-z0-9]*)(?![\w$])/.exec(name)?.[1];
+}
+
 /** The words that stand where a global can stand: not behind a dot, not the name of a member. */
 export function globalsIn(text: string, words: string[]): Set<string> {
   const found = new Set<string>();

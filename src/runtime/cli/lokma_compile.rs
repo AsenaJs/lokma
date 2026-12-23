@@ -6,9 +6,10 @@ use bun_bundler::options::{self, OutputFile, OutputKind};
 use bun_core::{Global, Ordinal, Output, ZBox, strings};
 use bun_options_types::compile_target::CompileTarget;
 use bun_options_types::trim::TrimRequest;
+use bun_resolve_builtins::Alias;
 use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
 use bun_standalone_graph::with_executable_image;
-use bun_trim::{ProgramUse, RuntimeRequirement, SealedProgram, TrimPlan, is_known_module};
+use bun_trim::{KeptName, ProgramUse, RuntimeRequirement, SealedProgram, TrimPlan, read_kept};
 use lokma_compile_defaults::{Choice, Flags, NO_FILE, Obstacle, Proof, Seen};
 
 use crate::api::js_bundler::js_bundler::CompileOptions;
@@ -74,16 +75,37 @@ fn names_to_keep(args: &bun_clap::Args<bun_clap::Help>, compiles: bool) -> Vec<B
         .collect()
 }
 
-/// What a value of `--keep` is for `--trim`, which knows modules and globals and no other word of `src/lokma/cut`.
-fn add_kept(program: &mut SealedProgram, name: &[u8]) {
-    let name = [&b"i:"[..], b"g:", b"p:"]
-        .iter()
-        .find_map(|prefix| name.strip_prefix(*prefix))
-        .unwrap_or(name);
-    if is_known_module(name.strip_prefix(b"node:").unwrap_or(name)) {
-        program.add(ProgramUse::Module(name));
-    }
-    program.add(ProgramUse::Path(name));
+/// The values of `--keep` for a build that trims. Ends the build at one that names nothing.
+fn read_names_to_keep(trim: &TrimRequest) -> Vec<KeptName<'_>> {
+    let is_builtin =
+        |name: &[u8]| Alias::has(name, bun_ast::Target::Bun, Default::default());
+    let read = |value| {
+        let kept = read_kept(value, is_builtin);
+        let value = bstr::BStr::new(value);
+        match kept {
+            KeptName::NamesNothing => {
+                Output::err_generic("--keep={} names nothing that can be left out", (value,));
+                Global::exit(1);
+            }
+            KeptName::WordOfACut => {
+                Output::err_generic(
+                    "--keep={} names nothing that can be left out by --trim, which keeps modules and names and no word that starts with w:, q:, x:, b:, task: or timer:",
+                    (value,),
+                );
+                Global::exit(1);
+            }
+            KeptName::Unheard => {
+                bun_core::note!(
+                    "--keep={} changes nothing: --trim leaves out nothing of that name",
+                    value
+                );
+                Output::flush();
+            }
+            KeptName::Module(_) | KeptName::Path(_) | KeptName::AllOfBun => {}
+        }
+        kept
+    };
+    trim.keep.iter().map(|value| read(value)).collect()
 }
 
 /// The same for `compile` of `Bun.build`, where `trim: false` is what `--no-trim` is on the command line. `keeps_all` and
@@ -201,6 +223,7 @@ impl Sealed {
         flags: StandaloneFlags,
         exec_argv: &[u8],
     ) -> Sealed {
+        let kept = read_names_to_keep(trim);
         let mut sealed = if trim.sealed {
             Sealed::Promised(read_program(output_files, format, None))
         } else if trim.seals_if_proven {
@@ -209,7 +232,7 @@ impl Sealed {
             Sealed::No
         };
         if let Sealed::Promised(program) | Sealed::Proven(program) = &mut sealed {
-            trim.keep.iter().for_each(|name| add_kept(program, name));
+            kept.iter().for_each(|name| program.keep_name(name));
         }
         maps.forget(output_files);
         sealed

@@ -6,7 +6,14 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readBuiltins, type Piece } from "../../../../scripts/build/lokma/cut-pieces.ts";
-import { armsIn, globalsIn, identifiers, nameInError, pathsIn } from "../../../../scripts/build/lokma/cut-text.ts";
+import {
+  armsIn,
+  classOfConstructor,
+  globalsIn,
+  identifiers,
+  nameInError,
+  pathsIn,
+} from "../../../../scripts/build/lokma/cut-text.ts";
 
 const globals = (text: string) => globalsIn(text, [...new Set(text.match(identifiers) ?? [])]);
 
@@ -56,6 +63,13 @@ assert.equal(nameInError("serve", "p:Bun.", ["p:Bun.serve", "p:Bun.*"]), "Bun.se
 assert.equal(nameInError("image", "w:", ["p:Bun.Image", "q:image"]), "image\tw:image,p:Bun.Image");
 assert.equal(nameInError("start", "w:", []), "start");
 assert.equal(nameInError("answer", "", undefined), "answer");
+assert.equal(nameInError("WebSocket", "n:", ["n:WebSocket", "n:*", "m:ws"]), "WebSocket\tn:WebSocket");
+
+assert.equal(classOfConstructor("bindgen_WebSocket_constructWebSocket"), "WebSocket");
+assert.equal(classOfConstructor("bindgen_WebSocket_constructWebSocket.llvm.123"), "WebSocket");
+assert.equal(classOfConstructor("bindgen_Server_constructServerWebSocket"), "ServerWebSocket");
+for (const other of ["bindgen_WebSocket_jsWebSocketPrototypeFunction_send", "bindgen_construct", "constructWebSocket"])
+  assert.equal(classOfConstructor(other), undefined, other);
 
 const table = 0x5000;
 const entries = [0x1020, 0x1030];
@@ -145,6 +159,13 @@ for (const name of [
   "<bun_js_printer::__gated_printer::Printer<&mut bun_js_printer::Writer<bun_js_printer::BufferWriter>>>::print_expr",
 ])
   assert.equal(conditionOf(name), "p:Bun.serve", name);
+for (const name of [
+  "bindgen_WebSocket_constructWebSocket",
+  "bindgen_WebSocket_constructWebSocket.llvm.123",
+  "<bun_runtime::webcore::websocket::WebSocket>::create",
+])
+  assert.equal(conditionOf(name), "n:WebSocket m:ws m:undici", name);
+assert.equal(conditionOf("bindgen_WebSocket_jsWebSocketPrototypeFunction_send"), "always");
 
 const output = process.argv[2]!;
 mkdirSync(output, { recursive: true });

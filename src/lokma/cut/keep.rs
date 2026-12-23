@@ -15,7 +15,8 @@ const PREFIXES: [&[u8]; 11] = [
 
 /// The words for a value of `--keep`: a word of the conditions as it stands there (`p:Bun.serve`), or a name as a program
 /// writes it (`node:fs`, `fetch`, `Bun.serve`), which counts as every use that the name can have. `None` if nothing that can
-/// be left out has that name.
+/// be left out has that name. It is the whole value that has to be a module, a global or a member, and behind `node:` only
+/// a module.
 pub fn words_to_keep(rules: &Rules, name: &[u8]) -> Option<Vec<Vec<u8>>> {
     let knows = |word: &Vec<u8>| rules.words().any(|known| known == word);
     if PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
@@ -23,21 +24,22 @@ pub fn words_to_keep(rules: &Rules, name: &[u8]) -> Option<Vec<Vec<u8>>> {
         return knows(&word).then(|| vec![word]);
     }
     let module = without_node(name);
-    let mut words = vec![[b"i:", module].concat(), [b"p:", module].concat()];
+    let mut words = vec![[b"i:", module].concat()];
     if module.len() == name.len() {
-        let holder = identifiers(name).next().unwrap_or_default();
-        words.extend([&b"g:"[..], b"n:"].map(|prefix| [prefix, holder].concat()));
+        words.push([b"p:", name].concat());
         words.push([b"p:", name, b".*"].concat());
-    }
-    let is_member = bun_core::strings::contains_char(name, b'.');
-    let names_something = words
-        .iter()
-        .any(|word| knows(word) && !(is_member && matches!(word[0], b'g' | b'n')));
-    for part in identifiers(module) {
-        words.extend([&b"w:"[..], b"q:"].map(|prefix| [prefix, part].concat()));
+        if identifiers(name).next() == Some(name) {
+            words.extend([&b"g:"[..], b"n:"].map(|prefix| [prefix, name].concat()));
+        }
     }
     words.retain(knows);
-    names_something.then_some(words)
+    if words.is_empty() {
+        return None;
+    }
+    let parts = identifiers(module)
+        .flat_map(|part| [&b"w:"[..], b"q:"].map(|prefix| [prefix, part].concat()));
+    words.extend(parts.filter(knows));
+    Some(words)
 }
 
 /// The modules that a computed name could have meant and that `needs` does not keep, the largest first, each as `--keep`
@@ -108,6 +110,43 @@ mod tests {
             "g:fs",
             "x:reed",
             "*",
+        ] {
+            assert_eq!(keep(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_whole_value_has_to_name_something() {
+        let rules = Rules::of_words(&[
+            "g:fetch",
+            "g:Bun",
+            "p:Bun.serve",
+            "p:Bun.*",
+            "p:process.channel",
+            "p:console.*",
+            "i:fs",
+            "w:serve",
+        ]);
+        let keep = |name: &str| words_to_keep(&rules, name.as_bytes());
+        for name in [
+            "fetch",
+            "Bun",
+            "Bun.serve",
+            "process.channel",
+            "console",
+            "node:fs",
+        ] {
+            assert!(keep(name).is_some(), "{name}");
+        }
+        for name in [
+            "fetch-typo",
+            "fetch typo",
+            "node:Bun.serve",
+            "node:fetch",
+            "node:Bun",
+            "Bun.serve.x",
+            "Bun.srve",
+            "serve",
         ] {
             assert_eq!(keep(name), None, "{name}");
         }

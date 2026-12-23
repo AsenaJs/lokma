@@ -87,12 +87,15 @@ pub(crate) fn quoted_names(text: &[u8]) -> impl Iterator<Item = &[u8]> {
     text.split(|&byte| is_quote(byte)).skip(1)
 }
 
-/// What stands between quotes at the start of `text`.
+/// The argument of a call that is `text`, if it is one string and nothing else: `)` or `,` follows it. Anything else, such
+/// as `'' + name` or a text that ends here, is a name that the text does not have.
 fn quoted(text: &[u8]) -> Option<&[u8]> {
     let (&quote, rest) = text.split_first()?;
     let end = strings::index_of_char_usize(rest, quote)?;
     let name = &rest[..end];
-    (is_quote(quote) && !strings::contains_char(name, b'$')).then_some(name)
+    let behind = rest[end + 1..].trim_ascii_start();
+    let is_whole = matches!(behind.first(), Some(b')' | b','));
+    (is_quote(quote) && is_whole && !strings::contains_char(name, b'$')).then_some(name)
 }
 
 fn is_quote(byte: u8) -> bool {
@@ -119,9 +122,12 @@ struct Place<'a> {
     before: &'a [u8],
     name: &'a [u8],
     behind: &'a [u8],
+    /// A `?` stands somewhere before the name.
+    follows_question: bool,
 }
 
 fn places(text: &[u8]) -> impl Iterator<Item = Place<'_>> {
+    let question = strings::index_of_char_usize(text, b'?');
     let mut at = 0;
     core::iter::from_fn(move || {
         loop {
@@ -134,6 +140,7 @@ fn places(text: &[u8]) -> impl Iterator<Item = Place<'_>> {
                     before: &text[..start],
                     name,
                     behind: &text[at..],
+                    follows_question: question.is_some_and(|first| first < start),
                 });
             }
         }
@@ -175,7 +182,7 @@ impl Place<'_> {
             });
         }
         let is_key = self.behind.trim_ascii_start().starts_with(b":");
-        !is_key || strings::contains_char(self.before, b'?')
+        !is_key || self.follows_question || trailing_name(before) == b"case"
     }
 }
 
@@ -211,6 +218,8 @@ mod tests {
             "f(File)",
             "[...File]",
             "x =\nFile\nnext()",
+            "switch (x) { case File: }",
+            "case File :",
             "{ File, x }",
             " File(",
             "globalThis.File",
@@ -264,8 +273,15 @@ mod tests {
         assert_eq!(read("await import('node:fs')"), [Some(&b"node:fs"[..])]);
         assert_eq!(read("require ( `fs` )"), [Some(&b"fs"[..])]);
         assert_eq!(read("process.getBuiltinModule(\"os\")"), [Some(&b"os"[..])]);
+        assert_eq!(
+            read("import( 'node:fs' , { with: {} })"),
+            [Some(&b"node:fs"[..])]
+        );
         for text in [
             "import(name)",
+            "import('' + name)",
+            "require('node:' + name)",
+            "import('node:fs'",
             "import(`node:${name}`)",
             "return import(",
             "require",

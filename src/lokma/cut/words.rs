@@ -1,5 +1,7 @@
 //! What a program uses of the runtime, in the words that `scripts/build/lokma/cut-rules.ts` describes.
 
+use std::collections::BTreeMap;
+
 use bun_core::strings;
 
 use crate::code_text;
@@ -8,7 +10,8 @@ use crate::code_text;
 #[derive(Default)]
 pub struct Words {
     words: Vec<Vec<u8>>,
-    globals: Vec<Global>,
+    /// Each global by its name, and whether more happens with it than a look at its constants.
+    globals: BTreeMap<Vec<u8>, bool>,
     texts: Vec<Box<[u8]>>,
     runs_text: bool,
     /// The text runs in the place of the program where it is evaluated, which has a `require`.
@@ -26,11 +29,6 @@ pub struct Needs {
     pub names_without_prefix: Vec<Box<[u8]>>,
 }
 
-struct Global {
-    name: Vec<u8>,
-    is_made: bool,
-}
-
 const LISTENS: [&[u8]; 5] = [
     b"p:process.on",
     b"p:process.once",
@@ -45,6 +43,17 @@ impl Words {
     /// The word of `name` as what `prefix` says, `i:` and `fs` for the module `fs`.
     pub fn add(&mut self, prefix: &[u8], name: &[u8]) {
         self.words.push([prefix, name].concat());
+    }
+
+    /// The words for a value of `--keep` (`keep.rs`), as if the program used them. To be called before [`Words::finish`],
+    /// which draws from a word what follows from it.
+    pub fn keep(&mut self, words: Vec<Vec<u8>>) {
+        for word in words {
+            match word.strip_prefix(b"i:") {
+                Some(module) => self.add_module(module),
+                None => self.words.push(word),
+            }
+        }
     }
 
     /// The program can use everything, and `reason` says why. The first reason is the one that is told.
@@ -78,34 +87,24 @@ impl Words {
             return Err(reason);
         }
         let texts = core::mem::take(&mut self.texts);
-        if self.runs_text {
+        let has_read_code = self.runs_text;
+        if has_read_code {
             self.add_code(&texts);
         }
-        let mut names_without_prefix = Vec::new();
-        if self.loads_by_computed_name {
-            for text in &texts {
-                if !can_be_module(text) {
-                    continue;
-                }
-                match has_prefix(text) {
-                    true => self.add(b"i:", without_node(text)),
-                    false => names_without_prefix.push(text.clone()),
-                }
-            }
-            if self.runs_text {
-                let quoted = texts.iter().flat_map(|text| code_text::quoted_names(text));
-                for name in quoted.filter(|name| has_prefix(name)) {
-                    self.add(b"i:", without_node(name));
-                }
-            }
+        let names_without_prefix = match self.loads_by_computed_name {
+            true => self.add_loadable(&texts),
+            false => Vec::new(),
+        };
+        if self.runs_text && !has_read_code {
+            self.add_code(&texts);
         }
-        for Global { name, is_made } in core::mem::take(&mut self.globals) {
+        for (name, is_made) in core::mem::take(&mut self.globals) {
             self.add(b"g:", &name);
             if is_made {
                 self.add(b"n:", &name);
             }
         }
-        if self.has_one_of(&LISTENS) && texts.iter().any(|text| CHANNEL_EVENTS.contains(&&**text)) {
+        if self.has_one_of(&LISTENS) && self.names_a_channel_event(&texts) {
             self.add(b"p:", b"process.channel");
         }
         if self.has_one_of(&[b"i:http"]) && self.has_one_of(&[b"q:WebSocket"]) {
@@ -115,6 +114,32 @@ impl Words {
             words: self.words,
             names_without_prefix,
         })
+    }
+
+    /// Adds each module that a text names with its prefix, and gives the texts that could be names of modules without one.
+    /// One of those modules can be `node:vm`, which runs text: then what a text quotes counts as well.
+    fn add_loadable(&mut self, texts: &[Box<[u8]>]) -> Vec<Box<[u8]>> {
+        let mut names_without_prefix = Vec::new();
+        for text in texts.iter().filter(|text| can_be_module(text)) {
+            match has_prefix(text) {
+                true => self.add_module(text),
+                false => names_without_prefix.push(text.clone()),
+            }
+        }
+        if self.runs_text {
+            let quoted = texts.iter().flat_map(|text| code_text::quoted_names(text));
+            for name in quoted.filter(|name| has_prefix(name)) {
+                self.add_module(name);
+            }
+        }
+        names_without_prefix
+    }
+
+    /// A text is the name of such an event, or code that is made from text quotes one.
+    fn names_a_channel_event(&self, texts: &[Box<[u8]>]) -> bool {
+        let is_event = |name: &[u8]| CHANNEL_EVENTS.contains(&name);
+        let mut quoted = texts.iter().flat_map(|text| code_text::quoted_names(text));
+        texts.iter().any(|text| is_event(text)) || self.runs_text && quoted.any(is_event)
     }
 
     fn has_one_of(&self, words: &[&[u8]]) -> bool {
@@ -168,19 +193,18 @@ impl Words {
 
     /// `is_made`: more happens with it than a look at its constants. The native code of a class is only for that.
     fn add_global(&mut self, name: &[u8], is_made: bool) {
-        match self.globals.iter_mut().find(|global| global.name == name) {
-            Some(global) => global.is_made |= is_made,
-            None => self.globals.push(Global {
-                name: name.to_vec(),
-                is_made,
-            }),
+        match self.globals.get_mut(name) {
+            Some(before) => *before |= is_made,
+            None => {
+                self.globals.insert(name.to_vec(), is_made);
+            }
         }
     }
 
     fn add_path(&mut self, path: &[u8], is_called: bool) {
         let (first, rest) = strings::split_once_char(path, b'.').unwrap_or((path, b""));
         self.add_global(first, is_called || !is_constant(rest));
-        self.runs_text |= matches!(first, b"eval" | b"Function");
+        self.runs_text |= matches!(first, b"eval" | b"Function") || (first == b"Worker" && is_called);
         if !rest.is_empty() && HOLDERS.contains(&first) {
             let member = strings::split_once_char(rest, b'.').map_or(rest, |(member, _)| member);
             self.add_member(first, member);
@@ -307,6 +331,78 @@ mod tests {
                 [Box::from(&b"http"[..]), Box::from(&b"child_process"[..])]
             );
         }
+    }
+
+    #[test]
+    fn a_computed_load_of_a_module_that_runs_text_makes_the_texts_count() {
+        for module in ["node:vm", "node:worker_threads"] {
+            let words = words(&[
+                (ANY_MODULE, ""),
+                (TEXT, "new File([], 'x')"),
+                (TEXT, module),
+            ]);
+            assert!(says(&words, "g:File"), "{module}");
+            assert!(says(&words, "n:File"), "{module}");
+        }
+        let quoted = words(&[
+            (ANY_MODULE, ""),
+            (TEXT, "node:vm"),
+            (TEXT, "return import(flag ? 'node:os' : name)"),
+        ]);
+        assert!(says(&quoted, "i:os"));
+        let from_a_text = words(&[
+            (ANY_MODULE, ""),
+            (TEXT, "node:vm"),
+            (TEXT, "new File(import(name))"),
+        ]);
+        assert!(says(&from_a_text, "g:File"));
+    }
+
+    #[test]
+    fn a_worker_that_is_made_runs_text() {
+        let text = (TEXT, "new File([], 'x')");
+        for made in [(CALL, "Worker"), (ALL_OF, "Worker")] {
+            assert!(says(&words(&[(PATH, "Worker"), made, text]), "g:File"));
+        }
+        assert!(!says(&words(&[(PATH, "Worker"), text]), "g:File"));
+    }
+
+    fn kept_words(uses: &[(u32, &str)], kept: &[&str]) -> Vec<Vec<u8>> {
+        let mut words = Words::default();
+        for &(kind, name) in uses {
+            words.note(kind, name.as_bytes());
+        }
+        words.keep(kept.iter().map(|word| word.as_bytes().to_vec()).collect());
+        words.finish().unwrap().words
+    }
+
+    #[test]
+    fn what_is_kept_has_what_follows_from_it() {
+        let mut words = Words::default();
+        words.add(b"q:", b"WebSocket");
+        words.keep(vec![b"i:http".to_vec()]);
+        let words = words.finish().unwrap().words;
+        assert!(words.contains(&b"n:WebSocket".to_vec()));
+        let words = kept_words(&[(TEXT, "new File([], 'x')")], &["i:vm"]);
+        assert!(words.contains(&b"g:File".to_vec()));
+        let words = kept_words(&[(TEXT, "message")], &["p:process.on"]);
+        assert!(words.contains(&b"p:process.channel".to_vec()));
+    }
+
+    #[test]
+    fn code_in_a_text_listens_for_messages_of_the_parent() {
+        let code = (TEXT, "process.on('message', f)");
+        let channel = "p:process.channel";
+        assert!(says(&words(&[(RUNS_TEXT, "eval"), code]), channel));
+        assert!(!says(&words(&[(CALL, "process.on"), code]), channel));
+        let other = (TEXT, "process.on('exit', f)");
+        assert!(!says(&words(&[(RUNS_TEXT, "eval"), other]), channel));
+    }
+
+    #[test]
+    fn each_global_is_told_once_in_an_order_that_the_uses_do_not_give() {
+        let uses = [(PATH, "b"), (PATH, "a"), (CALL, "b"), (PATH, "a")];
+        assert_eq!(words(&uses)[..3], ["g:a", "g:b", "n:b"]);
     }
 
     #[test]

@@ -58,17 +58,16 @@ fn make_runtime(
     let new = match setting {
         b"linked" => compact(&runtime, &tables, Order::AsLinked),
         b"mark" => {
-            let mut needs = words_of(output_files)
+            let mut words = words_of(output_files);
+            for name in &options.trim.keep {
+                words.keep(words_to_keep(&rules, name).ok_or_else(|| {
+                    let name = bstr::BStr::new(name);
+                    format!("--keep={name} names nothing that can be left out")
+                })?);
+            }
+            let needs = words
                 .finish()
                 .map_err(|reason| format!("the program can use everything: {reason}"))?;
-            for name in &options.trim.keep {
-                needs
-                    .words
-                    .extend(words_to_keep(&rules, name).ok_or_else(|| {
-                        let name = bstr::BStr::new(name);
-                        format!("--keep={name} names nothing that can be left out")
-                    })?);
-            }
             tell_modules_in_doubt(&rules, &tables, &needs);
             let kept = rules.keep(&tables, needs.words.iter().map(|word| &word[..]));
             let texts = rules

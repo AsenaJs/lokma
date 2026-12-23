@@ -24,7 +24,7 @@ import { readFileSync } from "node:fs";
 import { BuildError } from "../error.ts";
 import type { SectionGraph } from "../trim/graph.ts";
 import { readBuiltins, type Builtin, type Member, type Uses } from "./cut-pieces.ts";
-import { armsIn, globalsIn, identifiers, nameInError, pathsIn } from "./cut-text.ts";
+import { armsIn, classOfConstructor, globalsIn, identifiers, nameInError, pathsIn } from "./cut-text.ts";
 import type { Linked, Reference } from "./cut-tables.ts";
 
 /** Bits of a section. The numbers are those of `src/lokma/cut/rules.rs`. */
@@ -57,7 +57,7 @@ export interface Rules {
   conditions: Condition[];
   /** A node that stays only when one of the words is known, whatever refers to it. Without a word it never stays. */
   guards: Map<number, number[]>;
-  /** For a function in a table, what an error says of it: `nameInError` of its first row. */
+  /** For a function that a program can name, what an error says of it: `nameInError` of it. */
   names: Map<number, string>;
   builtins: BuiltinRule[];
   /** Whether the rows of the built-in modules have bytecode, and not the texts that LOKMA_BUILTIN_TEXTS=1 keeps. */
@@ -630,9 +630,20 @@ class RuleBuilder {
         return released === undefined ? `${name}\nobj:${object}` : released.replace(containers, "");
       });
       add(node, subjects.map(conditionOf));
+      this.#nameConstructor(node);
     }
     for (const { pattern, matches } of guards)
       if (matches === 0) console.log(`rules for a cut: nothing fits the condition ${pattern.source.slice(0, 80)}`);
+  }
+
+  /**
+   * A class whose constants are read stays without its native code, and its constructor can still be reached: it throws
+   * with the name of the class where a `n:` word keeps it.
+   */
+  #nameConstructor(node: number): void {
+    const name = this.#allNames[node]!.map(classOfConstructor).find(name => name !== undefined);
+    if (name !== undefined && this.#guards.get(node)?.includes(this.#word("n:" + name)))
+      this.#names.set(node, { name, prefix: "n:" });
   }
 
   #finish(): Rules {
