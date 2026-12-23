@@ -5,11 +5,17 @@ description: "What bun build --compile leaves out by itself, and what --sealed p
 
 ## What a compiled program leaves out by itself
 
-A compiled program carries no tools. Without a flag, the build leaves out what only Bun's command line uses, `bunfig.toml` at the start and `BUN_BE_BUN=1`. The command line is also what runs a script that lies on disk, so `fork()` starts only files that are in the executable. If it can also prove that no code arrives at run time which it has not seen, it removes what `--sealed` would remove. The first line `bun build` prints says what is out. `--no-trim`, or `compile: { trim: false }` in `Bun.build`, keeps the whole runtime. A runtime that can't be trimmed, such as a debug build or the one of another platform, is copied whole.
+A compiled program carries no tools. Without a flag, the build leaves out what only Bun's command line uses, `bunfig.toml` at the start and `BUN_BE_BUN=1`. A program that can run a script on disk is the exception, as described below. If it can also prove that no code arrives at run time which it has not seen, it removes what `--sealed` would remove. A part that a method of an object leads to, `image()` of a `Blob`, stays where a file says the word `image`. The first line `bun build` prints says what is out. `--no-trim`, or `compile: { trim: false }` in `Bun.build`, keeps the whole runtime. A runtime that can't be trimmed, such as a debug build or the one of another platform, is copied whole.
 
 ```txt
 trim: left out Bun's command line (build, test, install and running a script on disk, also for fork()), bunfig.toml and BUN_BE_BUN=1; --no-trim keeps them
 trim: the parts that the program does not reach stay, because code may arrive that the build has not seen: Function at node_modules/zod/v4/core/util.js:225. --sealed promises that none does and leaves them out
+```
+
+The command line is what runs a script that lies on disk, for `fork()` and for `BUN_BE_BUN=1`. A program that can do that keeps the command line, and nothing that it doesn't reach is removed: only the test runner, the linter, the formatter, the type checker and `bunfig.toml` at the start are out, so it is larger. The test runner stays where the program reaches it, as with `mock` of `node:test`, and the other three stay where it reaches `Bun.build`. A program that names `Bun.build` keeps the command line in the same way, so that `check: true` still works. The build decides by the words in the files that the executable runs: `BUN_BE_BUN`, or `fork` where one of the files also says `child_process` or `cluster`. In doubt it keeps the command line, so a word in a text counts too. `--trim` leaves the command line out of such a program as well, and then `fork()` starts only files that are in the executable.
+
+```txt
+trim: left out the test runner, the linter, the formatter, the type checker and bunfig.toml at the start; the command line stays because the program can run a script on disk: fork at src/jobs.ts:12; --no-trim keeps all of it, --trim leaves the command line out too
 ```
 
 The proof fails, and the build names the file and the line, where the program has:
