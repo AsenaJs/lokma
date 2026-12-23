@@ -1820,6 +1820,7 @@ dependencies = [
  "libc",
  "lokma_compile_defaults",
  "lokma_cut",
+ "lokma_marks",
  "lokma_pack",
  "lol_html",
  "rust-argon2",

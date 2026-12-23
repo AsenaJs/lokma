@@ -148,12 +148,14 @@ fn describe(words: Words) -> Vec<u8> {
 /// An entry point that `bun:main` may serve brings what the text of `bun:main` says for it
 /// (`ServerEntryPoint::generate` in `src/bundler/entry_points.rs`), because that text is no file of the program.
 fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
-    match file.input_loader {
-        bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
-            words.add(b"i:", b"bun:sqlite");
+    for loader in [file.input_loader, file.loader] {
+        match loader {
+            bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
+                words.add(b"i:", b"bun:sqlite");
+            }
+            bun_ast::Loader::Napi => words.add(b"p:", b"process.dlopen"),
+            _ => {}
         }
-        bun_ast::Loader::Napi => words.add(b"p:", b"process.dlopen"),
-        _ => {}
     }
     if file.source_map_index != u32::MAX {
         words.add(b"build:", b"sourcemap");
