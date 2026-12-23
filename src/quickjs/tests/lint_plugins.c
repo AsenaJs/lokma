@@ -29,6 +29,76 @@ LintPluginsSpan Bun__Lint__ask(JSContext *context, uint32_t kind, const uint8_t 
     return (LintPluginsSpan){ NULL, 0 };
 }
 
+static const LkModuleObserver *observed;
+
+void lk_module_set_observer(JSContext *context, const LkModuleObserver *observer)
+{
+    (void)context;
+    observed = observer;
+}
+
+bool lk_module_is_wrapped(JSContext *context)
+{
+    (void)context;
+    return false;
+}
+
+static bool extensions_changed;
+static bool wants_whole;
+
+bool Bun__hasChangedRequireExtensions(JSContext *context)
+{
+    (void)context;
+    return extensions_changed;
+}
+
+bool Bun__Lint__isInKnownPackage(const uint8_t *path, size_t path_length)
+{
+    static const char known[] = "/known/";
+    return path_length >= sizeof(known) - 1 && !memcmp(path, known, sizeof(known) - 1);
+}
+
+void Bun__Lint__setWantsWhole(bool value)
+{
+    wants_whole = value;
+}
+
+static const char hooks[] =
+    "(function (isLoadingChanged, isCaught, isLoading, isOfKnownPackage, textsOfCallees, makeLazy, isLazy, isPlain, makeAllLazy, setWantsWhole) {\n"
+    "  globalThis.natives = { isLoadingChanged, isCaught, isLoading, isOfKnownPackage, textsOfCallees, makeLazy, isLazy, isPlain, makeAllLazy, setWantsWhole };\n"
+    "  globalThis.made = 0;\n"
+    "  return [(object, key) => { made++; return [key + made, key !== 'again']; }, (object, key, otherwise) => isLazy(object, key) ? otherwise : object[key], () => {}];\n"
+    "})";
+
+static void defers_requires(void)
+{
+    CHECK(Bun__Lint__deferRequires(ctx, (const uint8_t *)hooks, sizeof(hooks) - 1));
+    CHECK(observed != NULL);
+    CHECK(holds("natives.isLoadingChanged() === false"));
+    extensions_changed = true;
+    CHECK(holds("natives.isLoadingChanged() === true"));
+    extensions_changed = false;
+    js("natives.setWantsWhole(true)");
+    CHECK(wants_whole);
+    js("globalThis.object = { a: 1, b: 2 }; Object.defineProperty(object, 'fixed', { value: 3, enumerable: true })");
+    CHECK(holds("natives.makeLazy(object, 'a') && !natives.makeLazy(object, 'fixed') && !natives.makeLazy(object, 'none') && !natives.makeLazy([1], '0')"));
+    CHECK(holds("natives.isLazy(object, 'a') && !natives.isLazy(object, 'b') && made === 0"));
+    CHECK(holds("Object.keys(object).join() === 'a,b,fixed'"));
+    LkValue object = js("object");
+    JSAtom a = JS_NewAtom(ctx, "a"), b = JS_NewAtom(ctx, "b");
+    JSValue waiting = observed->exported(ctx, lk_decode(object), a);
+    CHECK(JS_IsUninitialized(waiting));
+    CHECK(observed->is_deferred(ctx, lk_decode(object), a) && !observed->is_deferred(ctx, lk_decode(object), b));
+    JS_FreeAtom(ctx, a);
+    JS_FreeAtom(ctx, b);
+    CHECK(holds("object.a === 'a1' && object.a === 'a1' && !natives.isLazy(object, 'a') && made === 1"));
+    CHECK(holds("(d => d.value === 'a1' && d.writable && d.enumerable && d.configurable)(Object.getOwnPropertyDescriptor(object, 'a'))"));
+    CHECK(holds("natives.isPlain({}) && !natives.isPlain([]) && !natives.isPlain(null)"));
+    CHECK(holds("(natives.makeAllLazy(object), natives.isLazy(object, 'b'))"));
+    CHECK(holds("(() => { try { return natives.isCaught(); } catch {} })() === false"));
+    collect();
+}
+
 static void give_native(void)
 {
     give("native", Bun__Lint__nodeFunctions(ctx));
@@ -91,4 +161,5 @@ static void has_lazy_properties(void)
 
 RUN_TESTS({ "reads text", reads_text },
     { "reads words and bytes", reads_words_and_bytes },
-    { "has lazy properties", has_lazy_properties })
+    { "has lazy properties", has_lazy_properties },
+    { "defers requires", defers_requires })

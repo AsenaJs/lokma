@@ -183,6 +183,7 @@ pub(crate) unsafe extern "C" fn Bun__Lint__ask(
 /// Runs the program in this thread's new VM.
 fn start_program(vm: &VirtualMachine) -> Result<LintVm, Vec<u8>> {
     let global = vm.global();
+    crate::defer_require::enable(vm);
     // Strict, so that a plugin's function can't reach the program's functions through `caller`.
     let mut source = b"(function (native) {\n\
         \"use strict\";\n\

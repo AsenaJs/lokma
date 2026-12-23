@@ -63,6 +63,10 @@ pub(crate) mod hw_exports;
 pub(crate) mod imported_class_test;
 pub(crate) mod ipc;
 pub(crate) mod ipc_host;
+#[cfg(not(bun_no_code_tools))]
+pub(crate) mod defer_require;
+#[cfg(not(bun_no_code_tools))]
+pub(crate) mod typescript_front;
 pub(crate) mod jsc_hooks;
 #[path = "JSONLineBuffer.rs"]
 pub(crate) mod json_line_buffer;

@@ -1459,7 +1459,7 @@ function describeLoadError(error) {
   try {
     if (error instanceof AggregateError) for (const it of error.errors) lines.push(`  ${messageOf(it, String)}`);
   } catch {}
-  return lines.filter(it => !/^\s+at .*(?:\bbun-lint-plugins\.js|\(native):\d+/.test(it)).join("\n");
+  return lines.filter(it => !/^\s+at .*(?:\bbun-lint-plugins\.js:\d+|\(native(?::\d+|\)))/.test(it)).join("\n");
 }
 
 // What the engine says, as opposed to a plugin that throws on purpose.
