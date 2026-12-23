@@ -9,7 +9,7 @@ LkValue Bun__NativeModule__abortController(JSContext *ctx);
 LkValue bindgen_StructuredClone_jsSerialize(JSContext *ctx, LkCallFrame *frame);
 LkValue bindgen_StructuredClone_jsDeserialize(JSContext *ctx, LkCallFrame *frame);
 BunString URL__getFileURLString(const BunString *path);
-size_t JSC__VM__heapSize(JSRuntime *rt);
+size_t lk_vm_heap_size(JSRuntime *rt);
 size_t JSC__VM__heapCapacity(JSRuntime *rt);
 size_t JSC__VM__extraMemorySize(JSRuntime *rt);
 size_t JSC__VM__runGC(JSRuntime *rt, bool sync);
@@ -142,7 +142,7 @@ static LkValue native_modules_drain_microtasks(JSContext *ctx, LkCallFrame *fram
 
 static LkValue native_modules_heap_size(JSContext *ctx, LkCallFrame *frame)
 {
-    return lk_own(ctx, JS_NewInt64(ctx, JSC__VM__heapSize(ctx->rt)));
+    return lk_own(ctx, JS_NewInt64(ctx, lk_vm_heap_size(ctx->rt)));
 }
 
 static LkValue native_modules_collect(JSContext *ctx, LkCallFrame *frame)
@@ -357,8 +357,11 @@ static LkValue native_modules_heap_stats(JSContext *ctx, LkCallFrame *frame)
     if (stats == LK_EMPTY)
         return LK_EMPTY;
     JSValueConst object = lk_decode(stats);
+    size_t size = lk_vm_heap_size(rt), capacity = JSC__VM__heapCapacity(rt);
+    if (capacity < size)
+        capacity = size;
     if (!native_modules_put(ctx, object, "objectTypeCounts", lk_dup(types)) || !native_modules_put(ctx, object, "protectedObjectTypeCounts", lk_dup(protected_types))
-        || !native_modules_put_size(ctx, object, "heapSize", JSC__VM__heapSize(rt)) || !native_modules_put_size(ctx, object, "heapCapacity", JSC__VM__heapCapacity(rt))
+        || !native_modules_put_size(ctx, object, "heapSize", size) || !native_modules_put_size(ctx, object, "heapCapacity", capacity)
         || !native_modules_put_size(ctx, object, "extraMemorySize", JSC__VM__extraMemorySize(rt)) || !native_modules_put_size(ctx, object, "objectCount", heap.objects)
         || !native_modules_put_size(ctx, object, "protectedObjectCount", heap.protected_values) || !native_modules_put_size(ctx, object, "globalObjectCount", heap.globals)
         || !native_modules_put_size(ctx, object, "protectedGlobalObjectCount", heap.protected_globals))

@@ -78,14 +78,16 @@ static int collections, weak_refs_released;
 static JSContext *drained;
 static bool draining_stops;
 
-size_t JSC__VM__heapSize(JSRuntime *engine)
+size_t lk_vm_heap_size(JSRuntime *engine)
 {
     return 100 + collections;
 }
 
+static size_t heap_capacity = 200;
+
 size_t JSC__VM__heapCapacity(JSRuntime *engine)
 {
-    return 200;
+    return heap_capacity;
 }
 
 size_t JSC__VM__extraMemorySize(JSRuntime *engine)
@@ -490,6 +492,9 @@ static void counts_the_heap(void)
     CHECK(holds("Object.keys(stats.protectedObjectTypeCounts)[0] === 'Map' && stats.protectedObjectCount === 7"));
     CHECK(holds("stats.globalObjectCount === 1 && stats.protectedGlobalObjectCount === 1"));
     CHECK(holds("stats.heapCapacity === 200 && stats.extraMemorySize === 5000000000 && stats.mimalloc.pages === 3 && !('mimallocDump' in stats)"));
+    heap_capacity = 50;
+    CHECK(holds("jsc.heapStats().heapCapacity === jsc.heapStats().heapSize"));
+    heap_capacity = 200;
     CHECK(holds("jsc.heapStats({ dump: true }).mimallocDump === 'without' && jsc.heapStats({ dump: 'blocks' }).mimallocDump === 'with blocks'"));
     CHECK(holds("jsc.heapStats({ dump: 'blocks\\0extra' }).mimallocDump === 'without'"));
     CHECK(holds("!('mimallocDump' in jsc.heapStats({ dump: 0 }))"));

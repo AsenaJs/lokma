@@ -44,6 +44,14 @@ size_t lk_string_memory(const JSString *string)
     return sizeof(*string) + (string->len << string->is_wide_char);
 }
 
+static JSValue realm_process;
+
+void lk_process_each(JSRuntime *engine, void (*each)(void *opaque, JSValueConst process), void *opaque)
+{
+    if (JS_IsObject(realm_process))
+        each(opaque, realm_process);
+}
+
 void lk_error_remap_position(JSContext *context, BunString *source_url, int32_t *line, int32_t *column)
 {
     JSValue url = lk_from_bun(context, source_url);
@@ -209,11 +217,18 @@ static void fields_of_native_code_have_names(void)
     js("delete globalThis.owner; delete globalThis.held; delete globalThis.fields");
 }
 
-static void process_has_its_own_class(void)
+static void the_process_of_a_realm_has_its_own_class(void)
 {
-    js("globalThis.process = new (class EventEmitter {})()");
-    CHECK(holds("globalThis.p = read(snapshot('v8')), p.follow(p.named('GlobalObject')[0], 'process').name === 'Process'"));
-    js("delete globalThis.process; delete globalThis.p");
+    js("globalThis.real = new (class EventEmitter {})(); globalThis.process = new (class Mine {})()");
+    JSValue global = JS_GetGlobalObject(ctx);
+    realm_process = JS_GetPropertyStr(ctx, global, "real");
+    JS_FreeValue(ctx, global);
+    js("globalThis.p = read(snapshot('v8')); 0");
+    CHECK(holds("p.follow(p.named('GlobalObject')[0], 'real').name === 'Process'"));
+    CHECK(holds("p.follow(p.named('GlobalObject')[0], 'process').name === 'Mine'"));
+    JS_FreeValue(ctx, realm_process);
+    realm_process = JS_UNDEFINED;
+    js("delete globalThis.real; delete globalThis.process; delete globalThis.p");
 }
 
 static void a_stack_trace_shows_whole_and_displayed_names(void)
@@ -225,6 +240,21 @@ static void a_stack_trace_shows_whole_and_displayed_names(void)
     js("function outer() { work() } outer.displayName = 'n'.repeat(5000); outer()");
     CHECK(holds("samplingProfilerStackTraces().traces.some(t => t.frames.some(f => f.name === 'n'.repeat(5000)))"));
     profiler_log_stop(rt, PROFILER_JSC_LOG);
+}
+
+static void closures_of_one_function_show_their_own_displayed_names(void)
+{
+    define("startSamplingProfiler", lk_profiler_start_sampling, 1);
+    define("samplingProfilerStackTraces", lk_profiler_stack_traces, 0);
+    define("work", spin, 0);
+    js("startSamplingProfiler(undefined, 200)");
+    js("function make() { return function closure() { work() } }"
+       "globalThis.closures = [make(), make(), make()]; closures[0].displayName = 'first'; closures[1].displayName = 'second';"
+       "for (const run of closures) run(); closures[0].displayName = 'renamed'; closures[0](); 0");
+    CHECK(holds("(names => ['first', 'second', 'closure', 'renamed'].every(name => names.has(name)))"
+                "(new Set(samplingProfilerStackTraces().traces.flatMap(t => t.frames.map(f => f.name))))"));
+    profiler_log_stop(rt, PROFILER_JSC_LOG);
+    js("delete globalThis.closures");
 }
 
 static void numbers_stay_from_one_snapshot_to_the_next(void)
@@ -502,7 +532,7 @@ static void ends_with_a_profiler_running(void)
 RUN_TESTS({ "the V8 form is consistent", v8_form_is_consistent },
     { "the V8 form names what holds what", v8_form_names_what_holds_what },
     { "numbers stay from one snapshot to the next", numbers_stay_from_one_snapshot_to_the_next },
-    { "process has its own class", process_has_its_own_class },
+    { "the process of a realm has its own class", the_process_of_a_realm_has_its_own_class },
     { "fields of native code have names", fields_of_native_code_have_names },
     { "arguments and counting", arguments_and_counting },
     { "the Inspector form", inspector_form },
@@ -513,6 +543,7 @@ RUN_TESTS({ "the V8 form is consistent", v8_form_is_consistent },
     { "inspector bindings", inspector_bindings },
     { "sampling profiler of bun:jsc", sampling_profiler_of_bun_jsc },
     { "a stack trace shows whole and displayed names", a_stack_trace_shows_whole_and_displayed_names },
+    { "closures of one function show their own displayed names", closures_of_one_function_show_their_own_displayed_names },
     { "collections of node:v8", collections_of_node_v8 },
     { "collections of the engine", collections_of_the_engine },
     { "ends with a profiler running", ends_with_a_profiler_running })

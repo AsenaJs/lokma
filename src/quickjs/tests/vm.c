@@ -509,9 +509,11 @@ void lk_process_share_env(JSContext *to, JSContext *from)
     note("env;");
 }
 
+static const JSObject *measured_instance;
+
 size_t lk_instance_memory(const JSObject *object)
 {
-    return 0;
+    return object == measured_instance ? 1000 : 0;
 }
 
 void lk_profiler_sample_from_start(JSContext *ctx, const char *directory, uint32_t interval_us)
@@ -1354,6 +1356,35 @@ static void native_memory_counts(void)
     CHECK(vm_current_cycle(rt)->extra == 0 && vm_runtime(rt)->patience == 2);
 }
 
+static void the_heap_size_has_the_external_memory_once(void)
+{
+    static uint8_t foreign[4096];
+    static JSClassID instance_class;
+    JS_NewClassID(rt, &instance_class);
+    JS_NewClass(rt, instance_class, &(JSClassDef){ .class_name = "Measured" });
+    JSC__VM__runGC(rt, true);
+    size_t outside = lk_vm_heap_size(rt) - vm_used(rt), external = JSC__VM__extraMemorySize(rt);
+    js("globalThis.ofEngine = new ArrayBuffer(1 << 20); 0");
+    CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside && JSC__VM__extraMemorySize(rt) == external + (1 << 20));
+    js("globalThis.shared = new SharedArrayBuffer(512); 0");
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue instance = JS_NewObjectClass(ctx, instance_class);
+    measured_instance = JS_VALUE_GET_OBJ(instance);
+    JS_SetPropertyStr(ctx, global, "instance", instance);
+    JS_SetPropertyStr(ctx, global, "foreign", JS_NewArrayBuffer(ctx, foreign, sizeof(foreign), 0, NULL, NULL, false));
+    JS_FreeValue(ctx, global);
+    size_t added = 512 + 1000 + sizeof(foreign);
+    CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside + added);
+    CHECK(JSC__VM__extraMemorySize(rt) == external + (1 << 20) + added);
+    CHECK(lk_vm_heap_size(rt) >= JSC__VM__extraMemorySize(rt));
+    JSC__VM__runGC(rt, true);
+    CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside + added);
+    CHECK(lk_vm_heap_size(rt) >= JSC__VM__extraMemorySize(rt));
+    measured_instance = NULL;
+    js("delete globalThis.ofEngine; delete globalThis.shared; delete globalThis.instance; delete globalThis.foreign");
+    CHECK(lk_vm_heap_size(rt) - vm_used(rt) == outside);
+}
+
 static void the_pool_gives_its_memory_back(void)
 {
     size_t mark = lk_scope_open(runtime);
@@ -1688,6 +1719,7 @@ static const LkTest tests[] = {
     { "memory is collected", memory_is_collected },
     { "a request for a small collection gets one", a_request_for_a_small_collection_gets_one },
     { "native memory counts", native_memory_counts },
+    { "the heap size has the external memory once", the_heap_size_has_the_external_memory_once },
     { "the pool gives its memory back", the_pool_gives_its_memory_back },
     { "a dead object is not live", a_dead_object_is_not_live },
     { "buffers that can shrink", buffers_that_can_shrink },
