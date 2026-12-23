@@ -93,6 +93,7 @@ typedef struct ModuleMock {
 enum {
     MODULE_MOCK_DISPLACED,
     MODULE_MOCK_MOCKING,
+    MODULE_MOCK_REQUIRERS,
     MODULE_MOCK_WAITING,
     MODULE_MOCK_UNSETTLED,
     MODULE_MOCK_VALUES,
@@ -102,6 +103,7 @@ enum {
 ///
 /// - `DISPLACED`: the mocks of preloads that the running test file has replaced or removed, by specifier.
 /// - `MOCKING`: the files that have mocked a module since the running test file began.
+/// - `REQUIRERS`: the CommonJS files that have required one of the test file's mocks.
 /// - `WAITING`: the modules that have to go once their load has ended.
 /// - `UNSETTLED`: an array of the mocks whose factory has given a promise that was pending, also those that have been
 ///   replaced or removed since.
@@ -760,6 +762,16 @@ bool lk_module_mock_is_uncalled_factory(JSContext *ctx, JSValueConst key)
     return is_uncalled;
 }
 
+JSValue lk_module_mock_result(JSContext *ctx, JSValueConst key)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkInstance *instance = module_mock_registered(ctx, key);
+    JSValue result = instance && module_mock_of(instance)->stage == MODULE_MOCK_SETTLED ? js_dup(instance->slots[MODULE_MOCK_RESULT]) : JS_UNDEFINED;
+    lk_scope_close(runtime, mark);
+    return result;
+}
+
 bool lk_module_mock_hides_default(JSContext *ctx, JSValueConst key)
 {
     LkRuntime *runtime = lk_runtime(ctx);
@@ -828,8 +840,21 @@ static bool module_mock_is_only_instance(JSContext *ctx, LkInstance *instance)
     return lk_view(ctx, instance->slots[MODULE_MOCK_SPECIFIER], &specifier) && !module_mock_contains(&specifier, "/node_modules/");
 }
 
+/// Notes a CommonJS file that asks for a mock of the test file: it holds what it was given, so it goes with the file.
+static void module_mock_note_requirer(JSContext *ctx, JSValueConst key, JSValueConst importer)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkInstance *instance = module_mock_registered(ctx, key);
+    if (instance && !module_mock_of(instance)->is_of_preload && !module_mock_note(ctx, MODULE_MOCK_REQUIRERS, importer, JS_TRUE))
+        module_mock_swallow(ctx);
+    lk_scope_close(runtime, mark);
+}
+
 JSValue lk_module_mock_package_import(JSContext *ctx, JSValue key, JSValueConst importer, bool is_esm)
 {
+    if (!is_esm && !JS_IsException(key) && JS_IsString(importer))
+        module_mock_note_requirer(ctx, key, importer);
     LkStringView view;
     if (JS_IsException(key) || !JS_IsString(importer) || !lk_view(ctx, importer, &view) || !module_mock_contains(&view, "/node_modules/"))
         return key;
@@ -949,6 +974,11 @@ static bool module_mock_settle(JSContext *ctx, LkInstance *instance, LkValue res
     bool as_view = is_commonjs;
     if (!is_commonjs && !JS_IsObject(lk_decode(result))) {
         module_mock_refuse(ctx, "mock(module, fn) requires a function that returns an object");
+        return false;
+    }
+    if (!is_commonjs && JS_IsFunction(ctx, instance->slots[MODULE_MOCK_FACTORY]) && module_mock_is_namespace(result)
+        && lk_module_re_exports(ctx, lk_decode(result), instance->slots[MODULE_MOCK_SPECIFIER])) {
+        module_mock_refuse(ctx, "mock(module, fn): the factory can't return the namespace object of a module that re-exports the mocked module");
         return false;
     }
     if (!is_commonjs && module_mock_is_of_jest(mock)) {
@@ -2137,6 +2167,7 @@ void JSMock__undoModuleMocksOfTestFile(JSContext *ctx, bool next_load_shares_mod
     }
     js_free(ctx, list.mocks);
     if (goes_on && next_load_shares_modules) {
+        module_mock_evict_table(ctx, MODULE_MOCK_REQUIRERS, MODULE_MOCK_WAITING);
         lk_module_restore_loaded(ctx);
         module_mock_give_back(ctx);
     }

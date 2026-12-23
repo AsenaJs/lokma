@@ -676,6 +676,34 @@ static void a_second_factory_that_imports_its_module_gets_the_first_mock(void)
     end();
 }
 
+static void a_factory_cannot_return_what_re_exports_its_module(void)
+{
+    begin();
+    file("/app/star.js", ESM, "export * from './leaf.js'");
+    file("/app/named.js", ESM, "export { fixed } from './leaf.js'");
+    file("/app/star2.js", ESM, "export * from './star.js'");
+    CHECK(run("mockModule('./leaf.js', () => ({ fixed: 'first' })); await import('./leaf.js'); const messages = [];"
+              "for (const name of ['./star.js', './named.js', './star2.js']) { const all = await import(name); try { mockModule('./leaf.js', () => all); messages.push('none') } catch (error) { messages.push(error.constructor.name) } }"
+              "const star = await import('./star.js'); mockModule('virtual', () => star); const virtual = await import('virtual'); try { mockModule('./leaf.js', () => virtual); messages.push('none') } catch (error) { messages.push(error.constructor.name) }"
+              "globalThis.inner = [...messages, (await import('./leaf.js')).fixed].join()"));
+    CHECK(holds("inner === 'TypeError,TypeError,TypeError,TypeError,first'"));
+    end();
+}
+
+static void a_commonjs_file_that_required_a_mock_leaves_with_the_test_file(void)
+{
+    begin();
+    file("/app/takes.cjs", CJS, "log.push('takes'); exports.seen = require('./leaf.js').name");
+    require_from("/app/x.js");
+    js("globalThis.requireFrom = require");
+    CHECK(run("vi.mock('./leaf.js', () => ({ name: 'mock' })); globalThis.inner = requireFrom('./takes.cjs').seen"));
+    CHECK(holds("inner === 'mock'"));
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    CHECK(holds("requireFrom('./takes.cjs').seen === 'leaf' && log.join() === 'takes,takes'"));
+    js("delete globalThis.requireFrom");
+    end();
+}
+
 static void a_namespace_of_a_builtin_that_nobody_has_read(void)
 {
     begin();
@@ -1248,6 +1276,8 @@ RUN_TESTS(
     { "a factory gets the original when files arrive later", a_factory_gets_the_original_when_files_arrive_later },
     { "a namespace of a builtin that nobody has read", a_namespace_of_a_builtin_that_nobody_has_read },
     { "a circle is reported", a_circle_is_reported },
+    { "a factory cannot return what re-exports its module", a_factory_cannot_return_what_re_exports_its_module },
+    { "a CommonJS file that required a mock leaves with the test file", a_commonjs_file_that_required_a_mock_leaves_with_the_test_file },
     { "what a preload loaded is left to those who had it", what_a_preload_loaded_is_left_to_those_who_had_it },
     { "the default that Jest gives is not listed", the_default_that_jest_gives_is_not_listed },
     { "the original of a patched module is one object", the_original_of_a_patched_module_is_one_object },

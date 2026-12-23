@@ -21,6 +21,9 @@ bool lk_module_mock_is_uncalled_factory(JSContext *ctx, JSValueConst key);
 /// gets when its factory gives none.
 bool lk_module_mock_hides_default(JSContext *ctx, JSValueConst key);
 
+/// What the factory of the mock under a key has returned, `JS_UNDEFINED` if there is no settled mock. The caller owns it.
+JSValue lk_module_mock_result(JSContext *ctx, JSValueConst key);
+
 /// The key that the loader takes in place of `key`, which it has just resolved: a factory that imports or requires the
 /// module it mocks gets the original. `importer` is the module whose `import` statement asks, `undefined` for `import()` and
 /// `require()`: it is forgotten when the factory ends. Takes `key` over, the caller owns the result.

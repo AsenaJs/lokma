@@ -90,6 +90,10 @@ void lk_module_count_factory(JSContext *ctx, int change);
 /// Whether the module was made from what a mock has returned.
 bool lk_module_is_mock(JSContext *ctx, JSModuleDef *definition);
 
+/// Whether the module of a namespace object exports again something of the module under `key`, with `export *` or
+/// `export from`, itself or through others, also through a mock that was made from such a namespace.
+bool lk_module_re_exports(JSContext *ctx, JSValueConst namespace, JSValueConst key);
+
 /// Gives a module of a mock the export `name`, unless it has it. Those who have asked for the name and got `undefined`
 /// read the same variable. False with an exception.
 bool lk_module_add_export(JSContext *ctx, JSModuleDef *definition, JSAtom name);

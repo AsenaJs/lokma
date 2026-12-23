@@ -833,6 +833,11 @@ bool lk_module_mock_is_uncalled_factory(JSContext *realm, JSValueConst key)
     return false;
 }
 
+JSValue lk_module_mock_result(JSContext *realm, JSValueConst key)
+{
+    return JS_UNDEFINED;
+}
+
 bool lk_module_mock_hides_default(JSContext *realm, JSValueConst key)
 {
     return false;

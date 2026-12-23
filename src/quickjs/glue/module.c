@@ -5051,6 +5051,45 @@ void lk_module_restore_loaded(JSContext *ctx)
     JS_FreeValue(ctx, JS_GetException(ctx));
 }
 
+static bool module_definition_re_exports(JSContext *ctx, ModuleState *state, const JSModuleDef *definition, JSAtom key, ModuleSeen *seen)
+{
+    if (!module_seen_add(ctx, seen, definition))
+        return false;
+    const ModuleEntry *own = module_entry_of_definition(state, definition);
+    if (own && own->is_mock) {
+        JSValue name = JS_AtomToString(ctx, own->key);
+        JSValue result = JS_IsException(name) ? JS_UNDEFINED : lk_module_mock_result(ctx, name);
+        const ModuleEntry *source = JS_IsObject(result) ? module_entry_of_namespace(state, result) : NULL;
+        JS_FreeValue(ctx, result);
+        JS_FreeValue(ctx, name);
+        return source && module_definition_re_exports(ctx, state, source->definition, key, seen);
+    }
+    int stars = definition->star_export_entries_count;
+    for (int i = 0; i < stars + definition->export_entries_count; i++) {
+        if (i >= stars && definition->export_entries[i - stars].export_type != JS_EXPORT_TYPE_INDIRECT)
+            continue;
+        int request = i < stars ? definition->star_export_entries[i].req_module_idx : definition->export_entries[i - stars].u.req_module_idx;
+        const JSModuleDef *from = definition->req_module_entries[request].module;
+        const ModuleEntry *source = from ? module_entry_of_definition(state, from) : NULL;
+        if (source && (source->key == key || module_definition_re_exports(ctx, state, from, key, seen)))
+            return true;
+    }
+    return false;
+}
+
+bool lk_module_re_exports(JSContext *ctx, JSValueConst namespace, JSValueConst key)
+{
+    ctx = module_file_ctx(ctx);
+    ModuleState *state = module_state(ctx);
+    const ModuleEntry *entry = module_entry_of_namespace(state, namespace);
+    JSAtom atom = entry ? JS_ValueToAtom(ctx, key) : JS_ATOM_NULL;
+    ModuleSeen seen = { 0 };
+    bool re_exports = atom != JS_ATOM_NULL && module_definition_re_exports(ctx, state, entry->definition, atom, &seen);
+    js_free(ctx, seen.definitions);
+    JS_FreeAtom(ctx, atom);
+    return re_exports;
+}
+
 bool lk_module_is_mock(JSContext *ctx, JSModuleDef *definition)
 {
     ctx = module_file_ctx(ctx);
