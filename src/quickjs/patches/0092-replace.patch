@@ -47,7 +47,7 @@
      // replace(rx, rep)
      JSValueConst O = this_val, searchValue = argv[0], replaceValue = argv[1];
      JSValueConst args[6];
-@@ -55416,6 +55431,137 @@
+@@ -55416,6 +55431,133 @@
  }
  
  static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
@@ -118,7 +118,8 @@
 +
 +/// `text.replace(rx, by)` for a global expression and a replacement without `$`, when no script can see how it is done.
 +/// Otherwise `JS_UNINITIALIZED`, and nothing has happened. Each match is looked for only once. `lre_exec` begins to count
-+/// anew each time, so the loop has to ask for itself whether to stop.
++/// anew each time, so the loop has to ask for itself whether to stop. When the result fails, the matching goes on without it:
++/// `RegExp` remembers the last match, as in the usual way. The buffer grows with the result, which can be far shorter than the text.
 +static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by)
 +{
 +    JSObject *p = JS_VALUE_GET_OBJ(rx);
@@ -136,13 +137,14 @@
 +    uint8_t *characters = str8(string);
 +    int shift = string->is_wide_char, copied = 0, rc;
 +    int64_t from = 0;
++    p->prop[0].u.value = js_int32(0);
 +    for (;;) {
 +        rc = from > string->len ? 0 : lre_exec(capture, code, characters, from, string->len, shift, ctx);
 +        if (rc != 1)
 +            break;
 +        int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
-+        if (!found && string_buffer_init(ctx, b, string->len))
-+            return JS_EXCEPTION;
++        if (!found)
++            string_buffer_init(ctx, b, max_int(start, min_int(string->len, 1024)));
 +        found = true;
 +        js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, p->u.regexp.bytecode), start);
 +        if (start >= copied) {
@@ -152,10 +154,6 @@
 +        }
 +        from = end > start ? end : string_advance_index(string, end, by_code_points);
 +        p->prop[0].u.value = js_int32(from);
-+        if (unlikely(b->error_status)) {
-+            p->prop[0].u.value = js_int32(0);
-+            return JS_EXCEPTION;
-+        }
 +        if (js_poll_interrupts(ctx)) {
 +            string_buffer_free(b);
 +            return JS_EXCEPTION;
@@ -164,8 +162,6 @@
 +    if (rc < 0) {
 +        if (found)
 +            string_buffer_free(b);
-+        else
-+            p->prop[0].u.value = js_int32(0);
 +        if (rc == LRE_RET_TIMEOUT)
 +            JS_ThrowInterrupted(ctx);
 +        else if (rc == LRE_RET_MEMORY_ERROR)

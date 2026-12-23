@@ -799,7 +799,7 @@ static void replace_runs_an_expression_once(void)
     JS_SetInterruptHandler(rt, NULL, NULL);
 }
 
-/// A stop is asked for between two matches, however short they are, and nothing goes on after the result has failed.
+/// A stop is asked for between two matches, however short they are.
 static void replace_can_be_stopped_between_matches(void)
 {
     LkValue text = js("'a'.repeat(200000)"), by = js("'b'");
@@ -822,14 +822,33 @@ static void replace_can_be_stopped_between_matches(void)
         }
     }
     JS_SetInterruptHandler(rt, NULL, NULL);
+}
 
-    LkValue rx = js("/a/g"), long_by = js("'b'.repeat(500)");
-    JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + 3000000);
-    JSValue replaced = js_string_replace(ctx, lk_decode(text), 2, vc((JSValue[]){ lk_decode(rx), lk_decode(long_by) }), 0);
-    JS_SetMemoryLimit(rt, 0);
-    CHECK(JS_IsException(replaced) && ctx->legacy_start < 10000);
-    JS_FreeValue(ctx, JS_GetException(ctx));
-    CHECK(JS_VALUE_GET_INT(JS_VALUE_GET_OBJ(lk_decode(rx))->prop[0].u.value) == 0);
+/// Without memory `replace` leaves behind what the usual way does: `lastIndex` is 0 and `RegExp` knows the last match. A
+/// short result of a long text needs little memory.
+static void replace_fails_as_the_usual_way(void)
+{
+    static const struct { const char *text, *expression, *by; size_t memory; int last_match; bool fails; } cases[] = {
+        { "'a'.repeat(200000)", "/a/g", "'b'.repeat(500)", 3000000, 199999, true },
+        { "'b'.padStart(200001, 'a')", "/b/g", "'c'", 100000, 200000, true },
+        { "'a'.repeat(200000)", "/a/g", "''", 100000, 199999, false },
+    };
+    for (size_t i = 0; i < countof(cases); i++) {
+        LkValue text = js(cases[i].text), rx = js(cases[i].expression), by = js(cases[i].by);
+        JSObject *expression = JS_VALUE_GET_OBJ(lk_decode(rx));
+        expression->prop[0].u.value = js_int32(7);
+        CHECK(js_regexp_is_untouched(ctx, expression));
+        JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + cases[i].memory);
+        JSValue replaced = js_string_replace(ctx, lk_decode(text), 2, vc((JSValue[]){ lk_decode(rx), lk_decode(by) }), 0);
+        JS_SetMemoryLimit(rt, 0);
+        CHECK(JS_IsException(replaced) == cases[i].fails && ctx->legacy_start == cases[i].last_match);
+        CHECK(JS_VALUE_GET_INT(expression->prop[0].u.value) == 0);
+        if (cases[i].fails)
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        else
+            CHECK(JS_IsString(replaced) && JS_VALUE_GET_STRING(replaced)->len == 0);
+        JS_FreeValue(ctx, replaced);
+    }
 }
 
 static LkValue from(JSContext *realm, const char *source)
@@ -922,6 +941,7 @@ RUN_TESTS({ "prepare", prepare },
     { "replace leaves out only what nobody sees", replace_leaves_out_only_what_nobody_sees },
     { "replace runs an expression once", replace_runs_an_expression_once },
     { "replace can be stopped between matches", replace_can_be_stopped_between_matches },
+    { "replace fails as the usual way", replace_fails_as_the_usual_way },
     { "replace knows the realm of a function", replace_knows_the_realm_of_a_function },
     { "flat texts are searched as all others", flat_texts_are_searched_as_all_others },
     { "one text is joined to itself", one_text_is_joined_to_itself },
