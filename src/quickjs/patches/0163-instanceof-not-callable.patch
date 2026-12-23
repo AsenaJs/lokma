@@ -1,0 +1,19 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -10164,7 +10164,7 @@
+             if (p->class_id == JS_CLASS_C_FUNCTION && p->u.cfunc.realm == ctx &&
+                 p->u.cfunc.c_function.generic == js_function_hasInstance) {
+                 JS_FreeValue(ctx, method);
+-                return JS_OrdinaryIsInstanceOf(ctx, val, obj);
++                goto ordinary;
+             }
+         }
+         if (!JS_IsFunction(ctx, method)) {
+@@ -10178,6 +10178,7 @@
+     }
+ 
+     /* legacy case */
++ordinary:
+     if (!JS_IsFunction(ctx, obj)) {
+         js_throw_invalid_right_side(ctx, obj, "instanceof", "is not a function.");
+         return -1;
