@@ -1,0 +1,99 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -16957,6 +16957,56 @@
+     return val;
+ }
+ 
++/// For a text that could not be read. An integer that is larger in magnitude than every `BigInt` that can exist orders and
++/// compares like the infinity of its sign. Returns that infinity, NaN for a text that is no integer, and `JS_UNINITIALIZED`
++/// for one that a `BigInt` might hold.
++static JSValue js_text_beyond_bigint(JSContext *ctx, JSValueConst val)
++{
++    size_t len, digits = 0;
++    int radix = 10, sign = 1, thousandths_of_bits = 3321;
++    const char *str = JS_ToCStringLen(ctx, &len, val);
++    if (!str)
++        return JS_UNINITIALIZED;
++    const char *p = str + skip_spaces(str);
++    if (*p == '+' || *p == '-') {
++        sign = *p++ == '-' ? -1 : 1;
++    } else if (p[0] == '0' && (p[1] | 32) == 'x') {
++        radix = 16, thousandths_of_bits = 4000, p += 2;
++    } else if (p[0] == '0' && (p[1] | 32) == 'o') {
++        radix = 8, thousandths_of_bits = 3000, p += 2;
++    } else if (p[0] == '0' && (p[1] | 32) == 'b') {
++        radix = 2, thousandths_of_bits = 1000, p += 2;
++    }
++    while (*p == '0')
++        p++;
++    for (; js_to_digit((uint8_t)*p) < radix; p++)
++        digits++;
++    p += skip_spaces(p);
++    bool is_integer = (size_t)(p - str) == len;
++    JS_FreeCString(ctx, str);
++    if (!is_integer)
++        return JS_NAN;
++    if (digits && (uint64_t)(digits - 1) * thousandths_of_bits / 1000 >= (uint64_t)JS_BIGINT_MAX_SIZE * JS_LIMB_BITS)
++        return js_float64(sign * INFINITY);
++    return JS_UNINITIALIZED;
++}
++
++/// `JS_StringToBigInt` for a comparison, which needs no `BigInt` of a text to say that it is beyond the other side.
++static JSValue js_string_to_compared_bigint(JSContext *ctx, JSValue val)
++{
++    JSValue text = js_dup(val);
++    JSValue result = JS_StringToBigInt(ctx, val);
++    if (JS_IsException(result)) {
++        JSValue beyond = js_text_beyond_bigint(ctx, text);
++        if (!JS_IsUninitialized(beyond)) {
++            JS_FreeValue(ctx, JS_GetException(ctx));
++            result = beyond;
++        }
++    }
++    JS_FreeValue(ctx, text);
++    return result;
++}
++
+ static JSValue JS_StringToBigIntErr(JSContext *ctx, JSValue val)
+ {
+     val = JS_StringToBigInt(ctx, val);
+@@ -17913,15 +17963,13 @@
+              ((tag2 == JS_TAG_BIG_INT || tag2 == JS_TAG_SHORT_BIG_INT) &&
+               tag_is_string(tag1)))) {
+             if (tag_is_string(tag1)) {
+-                op1 = JS_StringToBigInt(ctx, op1);
+-                if (JS_VALUE_GET_TAG(op1) != JS_TAG_BIG_INT &&
+-                    JS_VALUE_GET_TAG(op1) != JS_TAG_SHORT_BIG_INT)
++                op1 = js_string_to_compared_bigint(ctx, op1);
++                if (JS_IsException(op1) || JS_VALUE_IS_NAN(op1))
+                     goto invalid_bigint_string;
+             }
+             if (tag_is_string(tag2)) {
+-                op2 = JS_StringToBigInt(ctx, op2);
+-                if (JS_VALUE_GET_TAG(op2) != JS_TAG_BIG_INT &&
+-                    JS_VALUE_GET_TAG(op2) != JS_TAG_SHORT_BIG_INT) {
++                op2 = js_string_to_compared_bigint(ctx, op2);
++                if (JS_IsException(op2) || JS_VALUE_IS_NAN(op2)) {
+                 invalid_bigint_string:
+                     JS_FreeValue(ctx, op1);
+                     JS_FreeValue(ctx, op2);
+@@ -18047,15 +18095,13 @@
+         if (tag1 == JS_TAG_BIG_INT || tag1 == JS_TAG_SHORT_BIG_INT ||
+             tag2 == JS_TAG_BIG_INT || tag2 == JS_TAG_SHORT_BIG_INT) {
+             if (tag_is_string(tag1)) {
+-                op1 = JS_StringToBigInt(ctx, op1);
+-                if (JS_VALUE_GET_TAG(op1) != JS_TAG_BIG_INT &&
+-                    JS_VALUE_GET_TAG(op1) != JS_TAG_SHORT_BIG_INT)
++                op1 = js_string_to_compared_bigint(ctx, op1);
++                if (JS_IsException(op1) || JS_VALUE_IS_NAN(op1))
+                     goto invalid_bigint_string;
+             }
+             if (tag_is_string(tag2)) {
+-                op2 = JS_StringToBigInt(ctx, op2);
+-                if (JS_VALUE_GET_TAG(op2) != JS_TAG_BIG_INT &&
+-                    JS_VALUE_GET_TAG(op2) != JS_TAG_SHORT_BIG_INT ) {
++                op2 = js_string_to_compared_bigint(ctx, op2);
++                if (JS_IsException(op2) || JS_VALUE_IS_NAN(op2)) {
+                 invalid_bigint_string:
+                     JS_FreeValue(ctx, op1);
+                     JS_FreeValue(ctx, op2);

@@ -1233,6 +1233,43 @@ static void a_few_digits_are_a_number(void)
     CHECK(holds("(() => { let rope = '1'.repeat(9000); rope += '2'; return Number(rope) === Infinity && Number('12345'.slice(1, 3)) === 23 })()"));
 }
 
+static void a_cut_array_with_holes_keeps_no_element(void)
+{
+    js("globalThis.holes = () => { const list = []; for (let i = 3; i < 12; i++) list[i] = i; return list };"
+       "globalThis.cut = (list, length) => { list.length = length; return list.length + ':' + Object.keys(list).join() };");
+    CHECK(holds("[0, 1, 4, 7, 11, 100].map(n => cut(holes(), n)).join(' ') === '0: 1: 4:3 7:3,4,5,6 11:3,4,5,6,7,8,9,10 100:3,4,5,6,7,8,9,10,11'"));
+    CHECK(holds("(() => { const far = []; for (let i = 0; i < 2000; i += 3) far[i] = i; return cut(far, 5) === '5:0,3' && cut(far, 0) === '0:' })()"));
+    CHECK(holds("(() => { const list = holes(); list.a = 1; list[1.5] = 2; list[-1] = 3; return cut(list, 2) === '2:a,1.5,-1' })()"));
+    CHECK(holds("(() => { const list = holes(); Object.defineProperty(list, 6, { value: 6, configurable: false }); return cut(list, 1) === '7:3,4,5,6' })()"));
+    CHECK(holds("(() => { 'use strict'; const list = holes(); Object.defineProperty(list, 6, { value: 6, configurable: false });"
+                "  try { list.length = 1 } catch (e) { return e instanceof TypeError && list.length === 7 && Object.keys(list).join() === '3,4,5,6' } })()"));
+    js("delete globalThis.holes; delete globalThis.cut");
+}
+
+static void a_refused_property_leaves_the_length_of_an_array(void)
+{
+    CHECK(holds("[Object.preventExtensions, Object.seal, Object.freeze].every(close => { const list = close([1, 2]);"
+                "  if (Reflect.defineProperty(list, 7, { value: 1 }) || Reflect.defineProperty(list, 4, { get() {} }) || list.length !== 2) return false;"
+                "  try { Object.defineProperty(list, 4, { value: 1 }) } catch (e) { return e instanceof TypeError && list.length === 2 && !(4 in list) } })"));
+    CHECK(holds("(() => { const list = Object.preventExtensions([1, , 3]); return !Reflect.defineProperty(list, 1, { value: 2 }) && !Reflect.defineProperty(list, 3, { value: 2 })"
+                "  && list.length === 3 && Reflect.defineProperty(list, 0, { value: 9 }) && list[0] === 9 })()"));
+    CHECK(holds("(() => { const list = Object.preventExtensions([]); list[0] = 1; return !Reflect.defineProperty(list, 0, { value: 2 }) && list.length === 0 })()"));
+    CHECK(holds("(() => { const list = [1]; return Reflect.defineProperty(list, 4, { value: 5 }) && list.length === 5 && list[4] === 5 })()"));
+}
+
+static void a_text_beyond_every_bigint_is_compared_by_its_sign(void)
+{
+    js("globalThis.big = '9'.repeat(400000);"
+       "globalThis.all = (text, b) => [text == b, b == text, text < b, text > b, b <= text, b >= text].map(Number).join('');");
+    CHECK(holds("all(big, 1n) === '000110' && all('  +' + big + ' ', -1n) === '000110' && all('-' + big, 1n) === '001001'"));
+    CHECK(holds("all('0x' + 'f'.repeat(300000), 1n) === '000110' && all('0b' + '1'.repeat(1100000), 1n) === '000110' && all('0o' + '7'.repeat(360000), 1n) === '000110'"));
+    CHECK(holds("[big + 'x', '-0x' + 'f'.repeat(300000), big + ' 1', big + '.5'].every(text => all(text, 1n) === '000000')"));
+    CHECK(holds("all('0'.repeat(400000) + '1', 1n) === '110011' && all('9'.repeat(100), 10n ** 100n - 1n) === '110011'"));
+    CHECK(holds("big != 1n && !(big === 1n) && ![1n].includes(big)"));
+    CHECK(holds("(() => { try { BigInt(big) } catch (e) { return e instanceof RangeError } })()"));
+    js("delete globalThis.big; delete globalThis.all");
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -1291,4 +1328,7 @@ RUN_TESTS({ "prepare", prepare },
     { "replace knows the realm of a function", replace_knows_the_realm_of_a_function },
     { "flat texts are searched as all others", flat_texts_are_searched_as_all_others },
     { "one text is joined to itself", one_text_is_joined_to_itself },
-    { "a few digits are a number", a_few_digits_are_a_number })
+    { "a few digits are a number", a_few_digits_are_a_number },
+    { "a cut array with holes keeps no element", a_cut_array_with_holes_keeps_no_element },
+    { "a refused property leaves the length of an array", a_refused_property_leaves_the_length_of_an_array },
+    { "a text beyond every BigInt is compared by its sign", a_text_beyond_every_bigint_is_compared_by_its_sign })
