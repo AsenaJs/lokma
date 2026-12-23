@@ -127,6 +127,7 @@ static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst thi
 static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b);
 static void t2_made(JSContext *ctx, JSFunctionBytecode *b);
 static const uint64_t *t2_entry(T2Code *code, uint32_t pc);
+static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name);
 static void t2_free_code(JSRuntime *rt, T2Code *code);
 
 /// Runs the second form from `at`, which is machine code or a list of operations. A sanitizer would look for a mark in front of it.

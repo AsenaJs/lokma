@@ -479,6 +479,27 @@ static JSJobEntry *reaction_of(const char *promise)
     return data ? js_promise_first(data) : NULL;
 }
 
+/// Whether an object has a `then` is remembered for its layout. Whoever adds one later is seen by the next promise, and a getter or a
+/// proxy is asked once for each promise, at the moment when it is settled. Comes last: a written `then` closes short ways for good.
+static void then_is_asked_as_before(void)
+{
+    js("globalThis.told = []; globalThis.say = x => told.push(x); globalThis.settle = value => Promise.resolve(value).then(x => say(typeof x === 'object' ? 'object' : x));"
+       "class Late { x = 1 } class Below extends Late {} globalThis.next = async () => { for (let i = 0; i < 9; i++) await null };"
+       "globalThis.result = (async () => {"
+       "for (let i = 0; i < 4; i++) { settle({ a: i }); settle(new Late); settle(new Below); settle([i]); settle(Object.create(null)) } await next(); say(told.length); told.length = 0;"
+       "Late.prototype.then = go => go('late'); settle(new Late); settle(new Below); settle({ a: 1 }); await next(); delete Late.prototype.then; settle(new Below); await next(); say('|');"
+       "Object.prototype.then = go => go('all'); settle({ a: 1 }); settle([1]); settle(new Below); settle(Object.create(null)); await next(); delete Object.prototype.then; settle({ a: 1 }); await next(); say('|');"
+       "for (let i = 0; i < 3; i++) settle({ get then() { say('get'); return i ? go => go('got' + i) : 5 } }); say('sync'); await next(); say('|');"
+       "for (const then of [undefined, null, 5, {}, 'text']) settle({ then }); await next(); say('|');"
+       "for (let i = 0; i < 2; i++) settle(new Proxy({}, { get(target, name) { say(String(name)); return name === 'then' ? go => go('proxy') : undefined } })); await next(); say('|');"
+       "const own = {}; settle(own); own.then = go => go('own'); settle(own); await next(); settle(Object.setPrototypeOf({ a: 1 }, { then: go => go('given') })); await next(); say('|');"
+       "for (let i = 0; i < 2; i++) await (async () => ({ get then() { throw 'thrown' } }))().catch(say);"
+       "})(); undefined");
+    jobs();
+    CHECK(holds("told.join(' ') === 'object late late object | object all all all object | get get get sync object got1 got2 | object object object object object | then then proxy proxy | object own given | thrown thrown'"));
+    js("delete globalThis.told; delete globalThis.say; delete globalThis.settle; delete globalThis.next; delete globalThis.result");
+}
+
 static void a_waiting_function_needs_no_resolving_functions(void)
 {
     js("globalThis.waited = new Promise(go => { globalThis.go = go }); globalThis.result = (async () => await waited + 1)(); undefined");
@@ -1375,4 +1396,5 @@ RUN_TESTS({ "prepare", prepare },
     { "a text beyond every BigInt is compared by its sign", a_text_beyond_every_bigint_is_compared_by_its_sign },
     { "a number is ordered beside a BigInt", a_number_is_ordered_beside_a_bigint },
     { "a next of another realm makes its pairs there", a_next_of_another_realm_makes_its_pairs_there },
-    { "nothing does not ask its key", nothing_does_not_ask_its_key })
+    { "nothing does not ask its key", nothing_does_not_ask_its_key },
+    { "then is asked as before", then_is_asked_as_before })

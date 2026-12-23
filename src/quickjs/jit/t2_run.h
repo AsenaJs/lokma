@@ -397,6 +397,19 @@ static JSValue *t2_find_shared(JSContext *ctx, JSObject *p, JSAtom atom, void *k
     return found;
 }
 
+/// JS_GetProperty() for a name that C asks of ever the same kinds of objects: what the chain has or has not comes from the table, a
+/// getter or an object that answers by itself is asked as always, once.
+static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name)
+{
+    if (likely(ctx->rt->t2_lookups != NULL)) {
+        T2Way way;
+        JSValue *found = t2_find_shared(ctx, JS_VALUE_GET_OBJ(object), name, ctx->rt->atom_array[name], &way, true);
+        if (found)
+            return js_dup(*found);
+    }
+    return JS_GetPropertyInternal(ctx, object, name, object, false);
+}
+
 /// The getter that a read finds, NULL if there is something else. It is read from its place each time: a script can replace it, and
 /// the shape stays the same.
 static JSProperty *t2_find_getter(JSContext *ctx, JSObject *p, JSAtom atom, void *key, bool learns)

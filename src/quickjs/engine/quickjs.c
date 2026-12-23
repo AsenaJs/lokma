@@ -20110,6 +20110,7 @@ static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst thi
 static uint8_t t2_answer_of(JSCFunction *func, int magic) { return 0; }
 static void t2_translate(JSContext *ctx, JSFunctionBytecode *b) {}
 static const uint64_t *t2_entry(T2Code *code, uint32_t pc) { return NULL; }
+static JSValue t2_get_named(JSContext *ctx, JSValueConst object, JSAtom name) { return JS_GetPropertyInternal(ctx, object, name, object, false); }
 static void t2_free_code(JSRuntime *rt, T2Code *code) {}
 static JSValue t2_go(const T2Code *code, const void *at, JSValue *fp, JSContext *ctx, JSStackFrame *sf) { return JS_UNDEFINED; }
 #endif
@@ -62310,11 +62311,11 @@ static JSValue js_promise_settle(JSContext *ctx, JSValueConst promise, JSValueCo
 
     if (is_reject || !JS_IsObject(resolution)) {
         goto done;
-    } else if (js_same_value(ctx, resolution, promise)) {
+    } else if (JS_VALUE_GET_PTR(resolution) == JS_VALUE_GET_PTR(promise)) {
         JS_ThrowTypeError(ctx, "Cannot resolve a promise with itself");
         goto fail_reject;
     }
-    then = JS_GetProperty(ctx, resolution, JS_ATOM_then);
+    then = t2_get_named(ctx, resolution, JS_ATOM_then);
     if (JS_IsException(then)) {
         JSValue error;
     fail_reject:
