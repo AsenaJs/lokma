@@ -1,0 +1,11 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -26532,7 +26532,7 @@
+         if (fd->is_global_var) {
+             JSGlobalVar *hf;
+             hf = find_global_var(fd, name);
+-            if (hf && hf->is_lexical && hf->scope_level == fd->scope_level &&
++            if (hf && (hf->is_lexical || hf->cpool_idx >= 0) &&
+                 fd->eval_type == JS_EVAL_TYPE_MODULE) {
+                 goto invalid_lexical_redefinition;
+             }

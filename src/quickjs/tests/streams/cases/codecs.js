@@ -188,6 +188,18 @@
     log("all four", shown(await text));
   }
 
+  for (const side of ["readable", "writable"]) {
+    const get = Object.getOwnPropertyDescriptor(TransformStream.prototype, side).get;
+    for (const stream of [
+      new CompressionStream("gzip"),
+      new DecompressionStream("gzip"),
+      new TextEncoderStream(),
+      new TextDecoderStream(),
+    ]) {
+      log("getter of TransformStream", side, stream.constructor.name, await outcome(() => get.call(stream)));
+    }
+  }
+
   await new Promise(resolve => setTimeout(resolve, 1));
   for (const error of globalThis.takeUncaughtErrors?.() ?? []) log("uncaught", shown(error));
   console.log(lines.join("\n"));

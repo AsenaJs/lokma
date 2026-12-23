@@ -1080,6 +1080,9 @@ static void names_functions(void)
     CHECK(name_is("Object.assign(function f() {}, { displayName: 5 })", "f"));
     CHECK(name_is("(function foo() {}).bind(null)", "foo"));
     CHECK(name_is("Math.max", "max"));
+    CHECK(name_is("Object.defineProperty(Math.clz32, 'name', { value: 'bound join' })", "join"));
+    CHECK(name_property_is("Math.clz32", "join"));
+    CHECK(name_is("(() => Object.defineProperty(function () {}, 'name', { value: 'bound kept' }))()", "bound kept"));
     CHECK(name_is("Array", "Array"));
     CHECK(name_is("(class Named {})", "Named"));
     CHECK(name_is("({ [Symbol.toStringTag]: 'Tag' })", "Tag"));
