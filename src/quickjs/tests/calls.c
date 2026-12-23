@@ -138,7 +138,7 @@ static JSValue says_seven_with_magic(JSContext *realm, JSValueConst this_val, in
 /// vm.c puts another function into an object that the engine made. The short answer must not come from the one before.
 static void a_function_that_is_replaced(void)
 {
-    static const char *const calls_of[] = { "[1].push(...[1].slice())", "Object.getPrototypeOf({})", "Array.isArray([])", "[1].push(2)", "(function () {}).call({}, 'a')" };
+    static const char *const calls_of[] = { "[1].push(...[1].slice())", "Object.getPrototypeOf({})", "Array.isArray([])", "[1].push(2)", "Object.prototype.hasOwnProperty.call({ a: 1 }, 'a')" };
     static const char *const objects[] = { "Array.prototype.push", "Object.getPrototypeOf", "Array.isArray", "Array.prototype.push", "Function.prototype.call" };
     translate_after(1);
     for (size_t i = 0; i < countof(objects); i++) {

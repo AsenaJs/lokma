@@ -22,20 +22,19 @@ Promise.all([a(5), 1, p]).then(v => say("all " + v)); Promise.race([p, a(6)]).th
 Promise.reject(new Error("lost")); (async () => { throw new Error("lost2"); })(); Promise.reject(new Error("d")).then(() => 1);
 (async function* () { yield 1; yield Promise.resolve(2); })().next().then(v => say("gen " + v.value));
 (async () => { for await (const x of [1, Promise.resolve(2)]) say("fa " + x); })();
+const restored = Promise.withResolvers();
 setTimeout(() => { const own = Promise.prototype.constructor; Promise.prototype.constructor = function Foo() {}; (async () => { say("ctor " + await Promise.resolve(1)); Promise.prototype.constructor = own; })();
-  setTimeout(() => { const t = Promise.prototype.then; Promise.prototype.then = function (...x) { say("patched"); return t.apply(this, x); }; (async () => { say("pt " + await (async () => Promise.resolve(7))()); Promise.prototype.then = t; })(); }, 1); }, 1);
-const wait = ms => new Promise(done => setTimeout(done, ms));
-await wait(40);
-(() => { const l = []; const P = Promise.reject(new Error("n1")); P.then(() => 1, null); P.then(null); 
+  setTimeout(() => { const t = Promise.prototype.then; Promise.prototype.then = function (...x) { say("patched"); return t.apply(this, x); }; (async () => { say("pt " + await (async () => Promise.resolve(7))()); Promise.prototype.then = t; restored.resolve(); })(); }, 1); }, 1);
+await restored.promise;
+await (() => { const l = []; const P = Promise.reject(new Error("n1")); P.then(() => 1, null); P.then(null); 
   (async () => { const inner = Promise.reject(new Error("n2")); return inner; })();
-  (async () => { l.push(await (async () => { return new Promise(r => setTimeout(r, 1, "deep")); })()); l.push(await new Promise(r => r(Promise.resolve("in"))));
+  return (async () => { l.push(await (async () => { return new Promise(r => setTimeout(r, 1, "deep")); })()); l.push(await new Promise(r => r(Promise.resolve("in"))));
     try { await (async () => Promise.reject(new Error("n3")))(); } catch (e) { l.push(e.message, e.stack.split("\n").length); } 
     class S extends Promise {} ; l.push(await (async () => new S(r => r(1)))()); const o = Promise.resolve(5); o.constructor = 5; l.push(await (async () => o)().catch(e => e.message)); try { l.push(await o); } catch (e) { l.push(e.message); }
     const sp = Object.getOwnPropertyDescriptor(Promise, Symbol.species); Object.defineProperty(Promise, Symbol.species, { configurable: true, get() { l.push("sp"); return Promise; } }); await (async () => Promise.resolve(1))(); Promise.resolve(1).then(() => 1); Object.defineProperty(Promise, Symbol.species, sp);
     const fz = Object.freeze(Promise.resolve(8)); l.push(await fz); const px = new Proxy(Promise.resolve(9), {}); try { l.push(await px); } catch (e) { l.push(e.constructor.name); }
     const vm = require("node:vm"); l.push(await vm.runInNewContext("Promise.resolve(10)"), await vm.runInNewContext("(async () => Promise.resolve(11))()"));
     say(l.join("|")); })(); })();
-await wait(40);
 const context = createContext({}, { microtaskMode: "afterEvaluate" });
 try { runInContext("(async () => { for (;;) await 0 })()", context, { timeout: 30 }); } catch (e) { say(e.code); }
 runInContext("globalThis.seen = []; const steps = async n => { for (let i = 0; i < n; i++) seen.push(await i) }; steps(3); Promise.resolve('p').then(v => seen.push(v))", context);
