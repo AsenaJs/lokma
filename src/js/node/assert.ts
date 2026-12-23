@@ -795,6 +795,8 @@ const kQualifiedStackNames = {
     expectsNoError(kQualifiedStackNames["assert.doesNotReject"], await waitForActual(fn), ...args);
   },
 };
+kQualifiedStackNames["assert.rejects"].$stackName = "assert.rejects";
+kQualifiedStackNames["assert.doesNotReject"].$stackName = "assert.doesNotReject";
 Assert.prototype.rejects = kQualifiedStackNames["assert.rejects"];
 Object.defineProperty(Assert.prototype.rejects, "name", { value: "rejects", configurable: true });
 

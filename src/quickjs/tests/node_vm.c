@@ -271,7 +271,8 @@ static void descriptors(void)
     IS("text([runInContext('a = 2; a', c), runInContext('b = 2; typeof b', c)])", "[1,\"undefined\"]");
     IS("failure(() => runInContext('\"use strict\"; a = 2', c)).name", "TypeError");
     IS("runInContext('var q = 2; typeof q', c)", "undefined");
-    IS("runInContext('var gone = 1; function f() {} delete gone && delete f && typeof gone + typeof f', createContext({}))", "undefinedundefined");
+    IS("text(runInContext('var gone = 1; function f() {} [delete gone, delete f, typeof gone, typeof f]', createContext({})))", "[false,false,\"number\",\"function\"]");
+    IS("var k = createContext({}); runInContext('var gone = 1', k); text(Object.getOwnPropertyDescriptor(k, 'gone'))", "{\"value\":1,\"writable\":true,\"enumerable\":true,\"configurable\":true}");
     js("var o = createContext({})");
     IS("runInContext('Object.defineProperty(globalThis, \"x\", { value: 1, configurable: true }); JSON.stringify(Object.getOwnPropertyDescriptor(globalThis, \"x\"))', o)",
         "{\"value\":1,\"writable\":false,\"enumerable\":false,\"configurable\":true}");
@@ -279,6 +280,8 @@ static void descriptors(void)
     IS("runInContext('Object.defineProperty(globalThis, \"g\", { get() { return 9 }, configurable: true }); g', o) * o.g", "81");
     IS("failure(() => runInContext('Object.defineProperty(globalThis, \"undefined\", { value: 1 })', o)).name", "TypeError");
     IS("runInContext('Array = 5; Array', o) * o.Array", "25");
+    js("var inherits = createContext(Object.create({ p: 1 }))");
+    IS("text(runInContext('[\"p\" in this, p, Reflect.has(this, \"p\")]', inherits))", "[false,1,false]");
 }
 
 static void whole_globals(void)
@@ -428,6 +431,25 @@ static void own_queue(void)
     IS("failure(() => runInContext('Promise.resolve().then(() => { for (;;) {} }); 1', c, { timeout: 5 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
     jobs();
     IS("text(c.order)", "[0,1,2,\"outside\"]");
+
+    js("var seen = []; var d = createContext({}, { microtaskMode: 'afterEvaluate' });"
+       "var inner = runInContext('Promise.resolve(1)', d); (async () => { await inner; seen.push('outer') })()");
+    jobs();
+    IS("text(seen)", "[]");
+    js("runInContext('', d)");
+    jobs();
+    IS("text(seen)", "[\"outer\"]");
+
+    js("var release; d.wait = new Promise(resolve => { release = resolve }); d.seen = seen;"
+       "runInContext('wait.then(() => seen.push(\"then\")); (async () => { await wait; seen.push(\"await\") })()', d); release()");
+    jobs();
+    IS("text(seen)", "[\"outer\"]");
+    js("runInContext('', d)");
+    IS("text(seen)", "[\"outer\",\"then\",\"await\"]");
+
+    js("runInContext('Promise.resolve().then(() => seen.push(\"never\"))', createContext({ seen }, { microtaskMode: 'afterEvaluate' }));"
+       "var e = createContext({ seen }, { microtaskMode: 'afterEvaluate' }); runInContext('var p = Promise.resolve()', e); e.p.then(() => 0); e = null");
+    jobs();
 }
 
 static void functions(void)

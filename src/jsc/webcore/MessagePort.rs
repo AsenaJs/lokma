@@ -497,10 +497,17 @@ impl MessagePort {
         }
     }
 
+    /// A peer that was only collected is no `close`: when it goes depends on the collector, and Node never does it. This
+    /// port stops keeping the process alive and can still be closed.
     pub(super) fn other_closed(&self) -> Completion {
+        let is_collected = self.end.is_other_collected();
         let result = self.context.with_scope(|cx| {
-            let result =
-                (self.dispatch_what_has_arrived(cx)).and_then(|()| self.dispatch_close_event(cx));
+            let result = (self.dispatch_what_has_arrived(cx)).and_then(|()| {
+                if is_collected {
+                    return Ok(());
+                }
+                self.dispatch_close_event(cx)
+            });
             self.do_unref();
             self.keep_object_if_needed();
             result

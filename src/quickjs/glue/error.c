@@ -1,3 +1,4 @@
+#include "../builtins.h"
 #include "ErrorCode.generated.h"
 
 typedef struct ErrorZigPosition {
@@ -329,16 +330,16 @@ static JSValue error_function_name(JSContext *ctx, JSValueConst function)
     JSObject *object = JS_VALUE_GET_OBJ(function);
     if (object->class_id == JS_CLASS_PROXY)
         return JS_UNDEFINED;
-    JSValueConst name = error_own_data(object, JS_ATOM_name);
-    if (error_has_text(name))
-        return js_dup(name);
     JSAtom display_name = JS_NewAtom(ctx, "displayName");
     if (display_name == JS_ATOM_NULL) {
         error_drop_pending(ctx);
         return JS_UNDEFINED;
     }
-    name = error_own_data(object, display_name);
+    JSValueConst name = error_own_data(object, display_name);
     JS_FreeAtom(ctx, display_name);
+    if (error_has_text(name))
+        return js_dup(name);
+    name = error_own_data(object, JS_ATOM_name);
     if (error_has_text(name))
         return js_dup(name);
     JSFunctionBytecode *code = JS_GetFunctionBytecode(function);
@@ -350,6 +351,26 @@ static JSValue error_function_name(JSContext *ctx, JSValueConst function)
         return JS_UNDEFINED;
     }
     return text;
+}
+
+/// The name of a function that waits in a stack: as in the stock Bun, the one in its source, whatever `name` says now. The
+/// engine keeps none for a method, src/js writes it to the private name `stackName` where that matters.
+static JSValue error_waiting_name(JSContext *ctx, JSValueConst function)
+{
+    if (JS_VALUE_GET_TAG(function) == JS_TAG_OBJECT) {
+        JSValueConst symbol = lk_decode(lk_private_symbol(ctx->rt, LK_PRIVATE_stackName));
+        JSValueConst name = error_own_data(JS_VALUE_GET_OBJ(function), js_symbol_to_atom(ctx, symbol));
+        if (error_has_text(name))
+            return js_dup(name);
+    }
+    const JSFunctionBytecode *code = JS_GetFunctionBytecode(function);
+    if (code && code->func_name != JS_ATOM_NULL && code->func_name != JS_ATOM_empty_string && code->func_name != JS_ATOM__eval_) {
+        JSValue name = JS_AtomToString(ctx, code->func_name);
+        if (!JS_IsException(name))
+            return name;
+        error_drop_pending(ctx);
+    }
+    return error_function_name(ctx, function);
 }
 
 static JSValueConst error_promise_of(JSValueConst resolve)
@@ -863,7 +884,7 @@ static JSValue error_name_of(JSContext *ctx, const ErrorFrame *frame)
 {
     if (frame->code_type == ERROR_CODE_EVAL || frame->code_type == ERROR_CODE_MODULE || frame->code_type == ERROR_CODE_GLOBAL)
         return JS_UNDEFINED;
-    return error_function_name(ctx, frame->function);
+    return frame->is_async ? error_waiting_name(ctx, frame->function) : error_function_name(ctx, frame->function);
 }
 
 static void error_sites_free(JSContext *ctx, ErrorSites *sites)

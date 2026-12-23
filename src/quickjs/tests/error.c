@@ -14,6 +14,16 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
     free(impl);
 }
 
+static LkValue stack_name_symbol;
+
+LkValue lk_private_symbol(JSRuntime *runtime, LkPrivateName name)
+{
+    CHECK(runtime == rt && name == LK_PRIVATE_stackName);
+    if (stack_name_symbol == LK_EMPTY)
+        stack_name_symbol = js("globalThis.stackName ??= Symbol()");
+    return stack_name_symbol;
+}
+
 static BunString text_of(const char *text)
 {
     return (BunString){ .tag = LK_BUN_STRING_IMPL, .impl.wtf = lk_impl_create(text, strlen(text), false) };
@@ -417,6 +427,17 @@ static void a_stack_shows_who_awaits(void)
        "a5().catch(e => { result = e.stack.replace(/:\\d+/g, '') })");
     jobs();
     IS("result", "Error: as\n    at a1 (test.js)\n    at async a2 (test.js)\n    at async a3 (test.js)\n    at async a5 (test.js)");
+
+    lk_private_symbol(rt, LK_PRIVATE_stackName);
+    js("const named = { async 'a.one'() { await null; await null; throw new Error('n') } }['a.one'];"
+       "const tagged = { async m() { await named() } }.m; tagged[stackName] = 'from.stackName';"
+       "async function source() { await tagged() } Object.defineProperty(source, 'name', { value: 'renamed' });"
+       "const shown = () => { throw new Error('s') }; shown.displayName = 'displayed';"
+       "source().catch(e => { result = e.stack.replace(/:\\d+/g, '') + ' ' });"
+       "try { shown() } catch (e) { result2 = e.stack.split('\\n')[1].trim().replace(/:\\d+/g, '') }");
+    jobs();
+    IS("result", "Error: n\n    at a.one (test.js)\n    at async from.stackName (test.js)\n    at async source (test.js) ");
+    IS("result2", "at displayed (test.js)");
 }
 
 static LkValue make_pending_promise(void)

@@ -1,0 +1,155 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -593,6 +593,7 @@
+        - the prototype of Object.prototype is null (always true as it is immutable)
+     */
+     uint8_t std_array_prototype : 1;
++    uint8_t holds_jobs : 1;
+ 
+     JSShape *array_shape;   /* initial shape for Array objects */
+     JSShape *arguments_shape;  /* shape for arguments objects */
+@@ -635,6 +636,7 @@
+     int interrupt_counter;
+ 
+     struct list_head loaded_modules; /* list of JSModuleDef.link */
++    struct list_head held_jobs; /* list of JSJobEntry.link */
+ 
+     /* if NULL, RegExp compilation is not supported */
+     JSValue (*compile_regexp)(JSContext *ctx, JSValueConst pattern,
+@@ -2760,17 +2762,36 @@
+     e = js_malloc(ctx, sizeof(*e) + argc * sizeof(JSValue));
+     if (!e)
+         return -1;
+-    e->ctx = JS_DupContext(ctx);
+     e->job_func = job_func;
+     e->async_context = js_dup(async_context);
+     e->argc = argc;
+     for(i = 0; i < argc; i++) {
+         e->argv[i] = js_dup(argv[i]);
+     }
+-    list_add_tail(&e->link, &rt->job_list);
++    if (ctx->holds_jobs) {
++        e->ctx = ctx;
++        list_add_tail(&e->link, &ctx->held_jobs);
++    } else {
++        e->ctx = JS_DupContext(ctx);
++        list_add_tail(&e->link, &rt->job_list);
++    }
+     return 0;
+ }
+ 
++/// Puts the oldest job that `ctx` holds in front of all that wait. False if it holds none.
++static bool js_release_held_job(JSContext *ctx)
++{
++    JSJobEntry *e;
++
++    if (list_empty(&ctx->held_jobs))
++        return false;
++    e = list_entry(ctx->held_jobs.next, JSJobEntry, link);
++    list_del(&e->link);
++    JS_DupContext(ctx);
++    list_add(&e->link, &ctx->rt->job_list);
++    return true;
++}
++
+ int JS_EnqueueJob(JSContext *ctx, JSJobFunc *job_func,
+                   int argc, JSValueConst *argv)
+ {
+@@ -3170,6 +3191,7 @@
+     ctx->error_prepare_stack = JS_UNDEFINED;
+     ctx->error_stack_trace_limit = js_int32(10);
+     init_list_head(&ctx->loaded_modules);
++    init_list_head(&ctx->held_jobs);
+     if (js_random_bytes(rt, &ctx->random_state, sizeof(ctx->random_state))) {
+         JS_FreeContext(ctx);
+         return NULL;
+@@ -3290,6 +3312,13 @@
+         js_mark_module_def(rt, m, mark_func);
+     }
+ 
++    list_for_each(el, &ctx->held_jobs) {
++        JSJobEntry *e = list_entry(el, JSJobEntry, link);
++        JS_MarkValue(rt, e->async_context, mark_func);
++        for(i = 0; i < e->argc; i++)
++            JS_MarkValue(rt, e->argv[i], mark_func);
++    }
++
+     JS_MarkValue(rt, ctx->global_obj, mark_func);
+     JS_MarkValue(rt, ctx->global_var_obj, mark_func);
+ 
+@@ -3372,6 +3401,15 @@
+ 
+     js_free_modules(ctx, JS_FREE_MODULE_ALL);
+ 
++    while (!list_empty(&ctx->held_jobs)) {
++        JSJobEntry *e = list_entry(ctx->held_jobs.next, JSJobEntry, link);
++        list_del(&e->link);
++        for(i = 0; i < e->argc; i++)
++            JS_FreeValueRT(rt, e->argv[i]);
++        JS_FreeValueRT(rt, e->async_context);
++        js_free_rt(rt, e);
++    }
++
+     JS_FreeValue(ctx, ctx->global_obj);
+     JS_FreeValue(ctx, ctx->global_var_obj);
+ 
+@@ -59493,6 +59531,29 @@
+     }
+ }
+ 
++/// The context whose queue a job that calls `func` belongs to. It is another than `ctx` only if
++/// one of the two holds its jobs back.
++static JSContext *js_job_context(JSContext *ctx, JSValueConst func)
++{
++    JSContext *realm;
++    JSObject *p;
++
++    if (JS_VALUE_GET_TAG(func) != JS_TAG_OBJECT)
++        return ctx;
++    p = JS_VALUE_GET_OBJ(func);
++    if (p->class_id == JS_CLASS_PROXY)
++        return ctx;
++    if (p->class_id == JS_CLASS_ASYNC_FUNCTION_RESOLVE ||
++        p->class_id == JS_CLASS_ASYNC_FUNCTION_REJECT)
++        func = p->u.async_function_data->func_state.frame.cur_func;
++    realm = JS_GetFunctionRealm(ctx, func);
++    if (!realm) {
++        JS_FreeValue(ctx, JS_GetException(ctx));
++        return ctx;
++    }
++    return realm->holds_jobs || ctx->holds_jobs ? realm : ctx;
++}
++
+ static void fulfill_or_reject_promise(JSContext *ctx, JSValueConst promise,
+                                       JSValueConst value, bool is_reject)
+ {
+@@ -59525,7 +59586,8 @@
+         args[2] = rd->handler;
+         args[3] = js_bool(is_reject);
+         args[4] = value;
+-        js_enqueue_job(ctx, promise_reaction_job, 5, args, rd->async_context);
++        js_enqueue_job(js_job_context(ctx, rd->handler), promise_reaction_job,
++                       5, args, rd->async_context);
+         list_del(&rd->link);
+         promise_reaction_data_free(ctx->rt, rd);
+     }
+@@ -59693,7 +59755,8 @@
+         args[0] = s->promise;
+         args[1] = resolution;
+         args[2] = then;
+-        JS_EnqueueJob(ctx, js_promise_resolve_thenable_job, 3, args);
++        JS_EnqueueJob(js_job_context(ctx, then), js_promise_resolve_thenable_job,
++                      3, args);
+         JS_FreeValue(ctx, then);
+     }
+     return JS_UNDEFINED;
+@@ -60355,7 +60418,8 @@
+         args[2] = rd->handler;
+         args[3] = js_bool(i);
+         args[4] = s->promise_result;
+-        js_enqueue_job(ctx, promise_reaction_job, 5, args, rd->async_context);
++        js_enqueue_job(js_job_context(ctx, rd->handler), promise_reaction_job,
++                       5, args, rd->async_context);
+         for(i = 0; i < 2; i++)
+             promise_reaction_data_free(ctx->rt, rd_array[i]);
+     }
