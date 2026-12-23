@@ -211,6 +211,64 @@ pub enum ProgramUse<'a> {
     Word(&'a [u8]),
 }
 
+/// What a value of `--keep` is to a build that trims.
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeptName<'a> {
+    Module(&'a [u8]),
+    /// A global, or a property of `Bun`.
+    Path(&'a [u8]),
+    AllOfBun,
+    /// No list above has the name, so keeping it changes nothing.
+    Unheard,
+    /// A module that there is not, or a property that `Bun` does not have.
+    NamesNothing,
+    /// A word of `src/lokma/cut` that is neither a module nor a name.
+    WordOfACut,
+}
+
+const WORDS_OF_A_CUT: [&[u8]; 6] = [b"w:", b"q:", b"x:", b"b:", b"task:", b"timer:"];
+
+/// Reads a value of `--keep`: a name as a program writes it, or `i:`, `m:`, `g:`, `n:` or `p:` in front of one.
+/// `is_builtin` says whether a name is that of a built-in module which the tables above do not list, such as `node:vm`.
+pub fn read_kept(value: &[u8], is_builtin: impl Fn(&[u8]) -> bool) -> KeptName<'_> {
+    if WORDS_OF_A_CUT.iter().any(|word| value.starts_with(word)) {
+        return KeptName::WordOfACut;
+    }
+    let after = |prefixes: &[&[u8]]| {
+        prefixes
+            .iter()
+            .find_map(|&prefix| value.strip_prefix(prefix))
+    };
+    let as_module = after(&[b"i:", b"m:"]);
+    let as_name = after(&[b"g:", b"n:", b"p:"]);
+    let name = as_module.or(as_name).unwrap_or(value);
+    let is_module = is_builtin(name) || !name.starts_with(b"node:") && is_known_module(name);
+    if as_module.is_some() || name.starts_with(b"node:") || name.starts_with(b"bun:") {
+        return match is_module {
+            true => KeptName::Module(name),
+            false => KeptName::NamesNothing,
+        };
+    }
+    if name == b"Bun" || name == b"Bun.*" {
+        return KeptName::AllOfBun;
+    }
+    if let Some(member) = name.strip_prefix(b"Bun.") {
+        let is_listed =
+            features_of(BUN_WITH_FEATURES, member).is_some() || lists(BUN_WITHOUT_FEATURES, member);
+        return match is_listed {
+            true => KeptName::Path(name),
+            false => KeptName::NamesNothing,
+        };
+    }
+    if as_name.is_none() && is_module {
+        return KeptName::Module(name);
+    }
+    match features_of(GLOBALS, name).is_some() || lists(BUN_WITHOUT_FEATURES, name) {
+        true => KeptName::Path(name),
+        false => KeptName::Unheard,
+    }
+}
+
 /// The uses of all files of a sealed program.
 #[derive(Default)]
 pub struct SealedProgram {
@@ -279,6 +337,16 @@ impl SealedProgram {
                     self.need(features);
                 }
             }
+        }
+    }
+
+    /// Keeps what a value of `--keep` stands for, as if the program used it.
+    pub fn keep_name(&mut self, kept: &KeptName<'_>) {
+        match *kept {
+            KeptName::Module(name) => self.add_module(name),
+            KeptName::Path(path) => self.add_path(path),
+            KeptName::AllOfBun => self.needed.union_with(&union_of(BUN_WITH_FEATURES)),
+            KeptName::Unheard | KeptName::NamesNothing | KeptName::WordOfACut => {}
         }
     }
 
@@ -391,6 +459,88 @@ mod tests {
             program.add(used);
         }
         program
+    }
+
+    fn read(value: &str) -> KeptName<'_> {
+        read_kept(value.as_bytes(), |name| {
+            matches!(
+                name,
+                b"vm" | b"node:vm" | b"node:sea" | b"node:http" | b"node:http2"
+            )
+        })
+    }
+
+    #[test]
+    fn a_value_of_keep_names_a_module_a_name_or_nothing() {
+        for value in [
+            "node:http",
+            "http",
+            "i:http",
+            "m:node:http",
+            "node:vm",
+            "vm",
+            "m:node:sea",
+            "bun:sqlite",
+        ] {
+            assert!(matches!(read(value), KeptName::Module(_)), "{value}");
+        }
+        for value in [
+            "WebSocket",
+            "g:WebSocket",
+            "n:WebSocket",
+            "fetch",
+            "Bun.file",
+            "p:Bun.SQL",
+        ] {
+            assert!(matches!(read(value), KeptName::Path(_)), "{value}");
+        }
+        for value in ["Bun", "Bun.*", "p:Bun.*"] {
+            assert_eq!(read(value), KeptName::AllOfBun, "{value}");
+        }
+        for value in [
+            "node:htp",
+            "node:ws",
+            "node:bun:sqlite",
+            "node:*",
+            "bun:sqlit",
+            "node:Bun.serve",
+            "node:fetch",
+            "i:htp",
+            "m:node:htp",
+            "Bun.srve",
+            "p:Bun.srve",
+        ] {
+            assert_eq!(read(value), KeptName::NamesNothing, "{value}");
+        }
+        for value in [
+            "w:emit",
+            "q:http2",
+            "x:node:fs:readFile",
+            "b:toClass",
+            "task:12",
+            "timer:3",
+        ] {
+            assert_eq!(read(value), KeptName::WordOfACut, "{value}");
+        }
+        for value in ["htp", "g:htp", "SQL", "fetch-typo", "*", "process.channel"] {
+            assert_eq!(read(value), KeptName::Unheard, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_kept_name_is_reached() {
+        for (value, feature) in [
+            ("n:WebSocket", Feature::WebSocket),
+            ("m:node:http2", Feature::NodeHttp2),
+            ("p:Bun.SQL", Feature::Sql),
+            ("bun:sqlite", Feature::Sqlite),
+            ("Bun", Feature::Glob),
+        ] {
+            let mut program = SealedProgram::default();
+            program.keep_name(&read(value));
+            assert!(!program.unreached().contains(feature), "{value}");
+            assert!(program.unread().is_empty(), "{value}");
+        }
     }
 
     #[test]

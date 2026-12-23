@@ -339,6 +339,11 @@ LkValue lk_builtin_module(JSContext *ctx, uint32_t id)
     return evaluate(ctx, "({ loaded: true })");
 }
 
+LkValue lk_builtin_module_for_program(JSContext *ctx, uint32_t id)
+{
+    return lk_builtin_module(ctx, id);
+}
+
 bool Bun__resolveAndFetchBuiltinModule(const BunString *specifier, ProcessFetchedModule *result)
 {
     if (specifier->tag != LK_BUN_STRING_IMPL || specifier->impl.wtf->length < 2)

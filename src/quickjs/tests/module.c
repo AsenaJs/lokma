@@ -463,6 +463,11 @@ LkValue lk_builtin_module(JSContext *realm, uint32_t id)
     return lk_own(realm, loaded);
 }
 
+LkValue lk_builtin_module_for_program(JSContext *realm, uint32_t id)
+{
+    return lk_builtin_module(realm, id);
+}
+
 LkValue Bun__JSValue__call(JSContext *realm, LkValue function, LkValue this_value, size_t args_len, const LkValue *args)
 {
     return lk_call(realm, function, this_value, (uint32_t)args_len, args);

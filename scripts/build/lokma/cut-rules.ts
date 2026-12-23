@@ -11,7 +11,7 @@
  * | `w:emit` | the program or JavaScript that stays has the word anywhere |
  * | `q:http2` | the program itself has the word anywhere |
  * | `g:fetch`, `g:*` | it is used as a global |
- * | `n:WebSocket`, `n:*` | the same, but in a built-in module only where it reads the native one |
+ * | `n:WebSocket`, `n:*` | the same, but in a built-in module only where it reads the native one, and in the program only if more than its constants are read |
  * | `p:Bun.serve`, `p:Bun.*` | it is read from `Bun`, `process` or `console` |
  * | `b:toClass` | a built-in module uses `$toClass` |
  * | `x:node:fs:readFile`, `x:node:fs:*` | it is taken from what a built-in module exports |
@@ -24,7 +24,7 @@ import { readFileSync } from "node:fs";
 import { BuildError } from "../error.ts";
 import type { SectionGraph } from "../trim/graph.ts";
 import { readBuiltins, type Builtin, type Member, type Uses } from "./cut-pieces.ts";
-import { armsIn, globalsIn, identifiers, pathsIn } from "./cut-text.ts";
+import { armsIn, classOfConstructor, globalsIn, identifiers, nameInError, pathsIn } from "./cut-text.ts";
 import type { Linked, Reference } from "./cut-tables.ts";
 
 /** Bits of a section. The numbers are those of `src/lokma/cut/rules.rs`. */
@@ -57,7 +57,7 @@ export interface Rules {
   conditions: Condition[];
   /** A node that stays only when one of the words is known, whatever refers to it. Without a word it never stays. */
   guards: Map<number, number[]>;
-  /** For a function in a table, the name of its first row: an error can say it. */
+  /** For a function that a program can name, what an error says of it: `nameInError` of it. */
   names: Map<number, string>;
   builtins: BuiltinRule[];
   /** Whether the rows of the built-in modules have bytecode, and not the texts that LOKMA_BUILTIN_TEXTS=1 keeps. */
@@ -182,7 +182,7 @@ class RuleBuilder {
   readonly #learns = new Map<number, Set<number>>();
   readonly #conditions: Condition[] = [];
   readonly #guards = new Map<number, number[]>();
-  readonly #names = new Map<number, string>();
+  readonly #names = new Map<number, { name: string; prefix: string }>();
   readonly #builtins = new Map<string, BuiltinRule>();
   readonly #builtinByName = new Map<string, BuiltinRule>();
   #nodeCount: number;
@@ -345,7 +345,7 @@ class RuleBuilder {
         if (kind === "class list" || isText) continue;
         this.#edge(text === undefined ? row.node : table, reference.target);
         if (row.name !== undefined && this.#isCode(reference.target) && !this.#names.has(reference.target))
-          this.#names.set(reference.target, row.name);
+          this.#names.set(reference.target, { name: row.name, prefix });
       }
       if (kind === "properties" || kind === "functions" || kind === "bindings" || kind === "classes") {
         const isAlways =
@@ -631,9 +631,20 @@ class RuleBuilder {
         return released === undefined ? `${name}\nobj:${object}` : released.replace(containers, "");
       });
       add(node, subjects.map(conditionOf));
+      this.#nameConstructor(node);
     }
     for (const { pattern, matches } of guards)
       if (matches === 0) console.log(`rules for a cut: nothing fits the condition ${pattern.source.slice(0, 80)}`);
+  }
+
+  /**
+   * A class whose constants are read stays without its native code, and its constructor can still be reached: it throws
+   * with the name of the class where a `n:` word keeps it.
+   */
+  #nameConstructor(node: number): void {
+    const name = this.#allNames[node]!.map(classOfConstructor).find(name => name !== undefined);
+    if (name !== undefined && this.#guards.get(node)?.includes(this.#word("n:" + name)))
+      this.#names.set(node, { name, prefix: "n:" });
   }
 
   #finish(): Rules {
@@ -641,6 +652,7 @@ class RuleBuilder {
       ...this.#conditions.flatMap(condition => condition.words),
       ...[...this.#guards.values()].flat(),
     ]);
+    const words = [...this.#words.keys()];
     const kept = [...this.#words].filter(([, number]) => heard.has(number));
     const renumbered = new Map(kept.map(([, old], number) => [old, number]));
     const renumber = (words: Iterable<number>) => [...words].flatMap(word => renumbered.get(word) ?? []);
@@ -653,7 +665,12 @@ class RuleBuilder {
       learns: new Map([...this.#learns].map(([node, words]) => [node, new Set(renumber(words))])),
       conditions: this.#conditions.map(condition => ({ ...condition, words: renumber(condition.words) })),
       guards: new Map([...this.#guards].map(([node, words]) => [node, renumber(words)])),
-      names: this.#names,
+      names: new Map(
+        [...this.#names].map(([node, { name, prefix }]) => {
+          const guard = this.#guards.get(node)?.map(number => words[number]!);
+          return [node, nameInError(name, prefix, guard)];
+        }),
+      ),
       builtins: [...this.#builtins.values()],
       hasBytecode: this.#hasBytecode(),
       stubs: {
