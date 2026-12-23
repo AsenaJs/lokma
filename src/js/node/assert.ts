@@ -231,7 +231,6 @@ Assert.prototype.fail = fail;
 
 // The AssertionError is defined in internal/error.
 Object.defineProperty(assert, "AssertionError", {
-  __proto__: null,
   get() {
     loadAssertionError();
     return AssertionError;
@@ -945,7 +944,6 @@ Assert.prototype.doesNotMatch = function doesNotMatch(string, regexp, message) {
 
 var CallTracker;
 Object.defineProperty(assert, "CallTracker", {
-  __proto__: null,
   get() {
     if (CallTracker === undefined) {
       const { deprecate } = require("internal/util/deprecate");
