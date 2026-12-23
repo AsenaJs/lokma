@@ -310,6 +310,15 @@ static void protect(const Elf64_Phdr *part, int parts)
     }
 }
 
+/// Whether the `size` bytes at `at` are file bytes of one segment, which are the only ones that a chunk may write.
+static int in_segment(const Elf64_Phdr *part, int parts, uint64_t at, uint64_t size)
+{
+    for (int i = 0; i < parts; i++)
+        if (part[i].p_type == PT_LOAD && part[i].p_filesz <= part[i].p_memsz && size <= part[i].p_filesz && at >= part[i].p_vaddr && at - part[i].p_vaddr <= part[i].p_filesz - size)
+            return 1;
+    return 0;
+}
+
 /// The next `size` bytes at `*from`, which is moved behind them.
 static const uint8_t *take(const uint8_t **from, const uint8_t *end, size_t size)
 {
@@ -345,7 +354,7 @@ __attribute__((used)) uint64_t start(long *stack)
     work.chunks = chunks;
     reserve(part, parts, &low, &high);
     for (uint64_t i = 0; i < chunks; i++) {
-        if (work.chunk[i].at < low || work.chunk[i].plain > high - low || work.chunk[i].at > high - work.chunk[i].plain)
+        if (work.chunk[i].at < low || work.chunk[i].plain > high - low || work.chunk[i].at > high - work.chunk[i].plain || !in_segment(part, parts, work.chunk[i].at, work.chunk[i].plain))
             fail("it is damaged");
         work.frame[i] = take(&from, end, work.chunk[i].packed);
     }

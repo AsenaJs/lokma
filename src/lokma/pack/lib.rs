@@ -18,12 +18,15 @@ const MOST_BYTES: u32 = 1 << 31;
 const MOST_HEADERS: usize = 128;
 const HEADER: usize = 56;
 const MOST_CHUNKS: usize = 4096;
+const PAGE: u64 = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {
     /// Not an executable of Linux for x86-64 that is linked for fixed addresses.
     NotAProgram,
     TooLarge,
+    /// The segments, or the name of the dynamic linker, lie in a way that the starter cannot load.
+    Layout,
     Compression,
 }
 
@@ -33,7 +36,12 @@ impl Error {
             Error::NotAProgram => {
                 "only an executable for Linux x64 with fixed addresses can be packed"
             }
-            Error::TooLarge => "a program of more than 2 GB, or with more parts than the starter takes, cannot be packed",
+            Error::TooLarge => {
+                "a program of more than 2 GB, or with more parts than the starter takes, cannot be packed"
+            }
+            Error::Layout => {
+                "the program cannot be packed: a segment overlaps another or is longer than its memory, or the name of the dynamic linker is not inside a segment"
+            }
             Error::Compression => "the program cannot be compressed",
         }
     }
@@ -52,6 +60,7 @@ struct Segment {
     offset: usize,
     length: usize,
     address: u64,
+    memory: u64,
     is_code: bool,
 }
 
@@ -95,6 +104,7 @@ fn read_program(program: &[u8]) -> Option<Program<'_>> {
             offset,
             length,
             address,
+            memory: number::<8>(header, 40)?,
             is_code: number::<4>(header, 4)? & CODE != 0,
         });
     }
@@ -104,6 +114,63 @@ fn read_program(program: &[u8]) -> Option<Program<'_>> {
         entry: number::<8>(program, 24)?,
         headers_address: headers_address?,
     })
+}
+
+/// Whether two segments have a byte of memory in common.
+fn share_bytes(one: &Segment, other: &Segment) -> bool {
+    one.memory != 0
+        && other.memory != 0
+        && one.address < other.address.saturating_add(other.memory)
+        && other.address < one.address.saturating_add(one.memory)
+}
+
+/// Refuses what the starter would load in another way than the kernel. It decodes the segments at the same time, so none
+/// may have bytes of another, reserves one span of addresses for all of them, and reads the name of the dynamic linker
+/// from memory, so it has to be among the bytes that are loaded.
+fn check_layout(program: &Program) -> Result<(), Error> {
+    const INTERPRETER: u64 = 3;
+    let mut low = u64::MAX;
+    let mut high = 0;
+    for (index, segment) in program.segments.iter().enumerate() {
+        let end = segment
+            .address
+            .checked_add(segment.memory)
+            .and_then(|end| end.checked_next_multiple_of(PAGE))
+            .ok_or(Error::TooLarge)?;
+        low = low.min(segment.address - segment.address % PAGE);
+        high = high.max(end);
+        if segment.length as u64 > segment.memory
+            || program.segments[..index]
+                .iter()
+                .any(|other| share_bytes(segment, other))
+        {
+            return Err(Error::Layout);
+        }
+    }
+    if high.saturating_sub(low) > u64::from(MOST_BYTES) * 2 {
+        return Err(Error::TooLarge);
+    }
+    for header in program.headers.chunks_exact(HEADER) {
+        if number::<4>(header, 0) != Some(INTERPRETER) {
+            continue;
+        }
+        let field = |at| number::<8>(header, at).ok_or(Error::NotAProgram);
+        let (offset, address, length) = (field(8)?, field(16)?, field(32)?);
+        let is_loaded = program.segments.iter().any(|segment| {
+            offset
+                .checked_sub(segment.offset as u64)
+                .is_some_and(|within| {
+                    address.checked_sub(segment.address) == Some(within)
+                        && within
+                            .checked_add(length)
+                            .is_some_and(|end| end <= segment.length as u64)
+                })
+        });
+        if !is_loaded {
+            return Err(Error::Layout);
+        }
+    }
+    Ok(())
 }
 
 /// What stands at `operand` in a file of `size` bytes instead of `distance`.
@@ -160,6 +227,7 @@ pub fn pack(program: &[u8], starter: &[u8]) -> Result<Vec<u8>, Error> {
     if loaded > u64::from(MOST_BYTES) || read.headers.len() > MOST_HEADERS * HEADER {
         return Err(Error::TooLarge);
     }
+    check_layout(&read)?;
     let mut chunks = Vec::new();
     let mut frames = Vec::new();
     let mut count = 0;
@@ -222,8 +290,140 @@ mod tests {
         bytes.extend_from_slice(code);
         let loaded = bytes.len() as u64;
         bytes[64 + 32..64 + 40].copy_from_slice(&loaded.to_le_bytes());
+        bytes[64 + 40..64 + 48].copy_from_slice(&loaded.to_le_bytes());
         bytes.extend_from_slice(extra);
         bytes
+    }
+
+    const LOADED: u32 = 1;
+    const INTERPRETER: u32 = 3;
+
+    /// A header of a program: `file` bytes at `offset` of the file that stand at `address` and take `memory` bytes there.
+    struct Header {
+        kind: u32,
+        offset: u64,
+        address: u64,
+        file: u64,
+        memory: u64,
+    }
+
+    fn loaded(offset: u64, address: u64, file: u64, memory: u64) -> Header {
+        Header {
+            kind: LOADED,
+            offset,
+            address,
+            file,
+            memory,
+        }
+    }
+
+    /// An executable of 0x3000 bytes with these headers, the first of which has to hold them.
+    fn program_of(headers: &[Header]) -> Vec<u8> {
+        let mut bytes = program(&[0; 0x3000 - 64 - HEADER], b"");
+        bytes[56] = headers.len() as u8;
+        for (index, header) in headers.iter().enumerate() {
+            let at = 64 + index * HEADER;
+            bytes[at..at + HEADER].fill(0);
+            bytes[at..at + 4].copy_from_slice(&header.kind.to_le_bytes());
+            let fields = [
+                (8, header.offset),
+                (16, header.address),
+                (32, header.file),
+                (40, header.memory),
+            ];
+            for (field, value) in fields {
+                bytes[at + field..at + field + 8].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        bytes
+    }
+
+    fn packing(headers: &[Header]) -> Result<(), Error> {
+        pack(&program_of(headers), b"starter").map(drop)
+    }
+
+    #[test]
+    fn a_normal_layout_is_packed() {
+        let interpreter = Header {
+            kind: INTERPRETER,
+            offset: 0x800,
+            address: ADDRESS + 0x800,
+            file: 28,
+            memory: 28,
+        };
+        assert_eq!(
+            packing(&[
+                loaded(0, ADDRESS, 0x1000, 0x1000),
+                interpreter,
+                loaded(0x2000, ADDRESS + 0x20_0000, 0x1000, 0x8000),
+                loaded(0x1000, ADDRESS + 0x1000, 0x800, 0x800),
+                loaded(0x1800, ADDRESS + 0x1800, 0x800, 0x800),
+                loaded(0, ADDRESS + 0x1400, 0, 0),
+            ]),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn segments_that_share_bytes_are_refused() {
+        let first = || loaded(0, ADDRESS, 0x1000, 0x1000);
+        for other in [
+            loaded(0x1000, ADDRESS + 0xfff, 0x100, 0x100),
+            loaded(0x1000, ADDRESS + 0x100, 0x100, 0x100),
+            loaded(0x1000, ADDRESS - 0x1000, 0x100, 0x3000),
+        ] {
+            assert_eq!(packing(&[first(), other]), Err(Error::Layout));
+        }
+        assert_eq!(
+            packing(&[first(), loaded(0x1000, ADDRESS + 0x2000, 0x200, 0x100)]),
+            Err(Error::Layout)
+        );
+    }
+
+    #[test]
+    fn addresses_too_far_apart_are_refused() {
+        let first = || loaded(0, ADDRESS, 0x1000, 0x1000);
+        let most = u64::from(MOST_BYTES) * 2;
+        assert_eq!(
+            packing(&[
+                first(),
+                loaded(0x1000, ADDRESS + most - 0x1000, 0x100, 0x1000)
+            ]),
+            Ok(())
+        );
+        for other in [
+            loaded(0x1000, ADDRESS + most - 0x1000, 0x100, 0x1001),
+            loaded(0x1000, ADDRESS + most, 0x100, 0x100),
+            loaded(0x1000, ADDRESS + 0x1000, 0x100, most),
+            loaded(0x1000, ADDRESS + 0x1000, 0x100, u64::MAX),
+            loaded(0x1000, u64::MAX - 0x200, 0x100, 0x100),
+        ] {
+            assert_eq!(packing(&[first(), other]), Err(Error::TooLarge));
+        }
+    }
+
+    #[test]
+    fn the_name_of_the_linker_has_to_be_loaded() {
+        for (offset, address, length) in [
+            (0x1800, ADDRESS + 0x1800, 28),
+            (0x800, ADDRESS + 0x900, 28),
+            (0xff0, ADDRESS + 0xff0, 28),
+            (0x800, ADDRESS - 0x800, 28),
+            (0x800, ADDRESS + 0x800, u64::MAX),
+        ] {
+            let interpreter = Header {
+                kind: INTERPRETER,
+                offset,
+                address,
+                file: length,
+                memory: length,
+            };
+            assert_eq!(
+                packing(&[loaded(0, ADDRESS, 0x1000, 0x2000), interpreter]),
+                Err(Error::Layout),
+                "{offset:#x} {address:#x}"
+            );
+        }
     }
 
     fn distance_of(value: u32, operand: u32, size: u32) -> u32 {
