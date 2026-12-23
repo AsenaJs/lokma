@@ -98,7 +98,7 @@ fn pack_file(folder: Fd, outfile: &[u8]) -> Result<(usize, usize), Vec<u8>> {
     let mut buffer = [0u8; 64];
     let written =
         bun_paths::fs::FileSystem::tmpname(b"packed", &mut buffer, bun_core::fast_random())
-            .map_err(|error| error.name().as_bytes().to_vec())?;
+            .map_err(|error| bun_core::output::ErrName::name(&error).to_vec())?;
     let temporary = bun_sys::Tmpfile::create_with_mode(folder, written, 0o755).map_err(failed)?;
     bun_sys::File::borrow(&temporary.file.fd()).write_all(&packed).map_err(failed)?;
     bun_sys::fchmod(temporary.file.fd(), 0o755).map_err(failed)?;
