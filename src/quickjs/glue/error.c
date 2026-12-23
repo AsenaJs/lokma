@@ -1767,10 +1767,12 @@ LkValue JSC__VM__terminationException(JSRuntime *rt)
 }
 
 /// Other threads call this one. A script that asks for its own end does not get to its next statement: with the counters
-/// at zero, `lk_call_native` looks for an interrupt when the function that asked returns.
+/// at zero, `lk_call_native` looks for an interrupt when the function that asked returns. A thread that is blocked in
+/// `Atomics.wait` reaches no counter, so the engine is told to wake it.
 void JSC__VM__notifyNeedTermination(JSRuntime *rt)
 {
     atomic_store_explicit(&error_runtime(rt)->trap, true, memory_order_release);
+    JS_InterruptAtomicsWait(rt);
     if (!lk_thread_runtime || lk_thread_runtime->rt != rt)
         return;
     struct list_head *element;

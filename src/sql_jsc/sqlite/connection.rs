@@ -48,7 +48,7 @@ impl Drop for Flag<'_> {
     }
 }
 
-fn while_script_is_forbidden<R>(forbidden: bool, run: impl FnOnce() -> R) -> R {
+pub(crate) fn while_script_is_forbidden<R>(forbidden: bool, run: impl FnOnce() -> R) -> R {
     let previous = SCRIPT_IS_FORBIDDEN.replace(forbidden);
     let result = run();
     SCRIPT_IS_FORBIDDEN.set(previous);

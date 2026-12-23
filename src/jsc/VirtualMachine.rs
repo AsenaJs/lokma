@@ -476,7 +476,7 @@ pub struct TestIsolationState {
 // mutating VM/process state through it is interior mutation invisible to Rust.
 unsafe extern "C" {
     safe fn Bun__ModuleGraph__leaveEnteredContexts(global: &JSGlobalObject) -> JSValue;
-    /// ModuleGraph.cpp: deliver an uncaught exception to the `onError` of the `Bun.ModuleGraph` in
+    /// module_graph.c: deliver an uncaught exception to the `onError` of the `Bun.ModuleGraph` in
     /// whose context it was thrown (the `Exception` carries it; a bare value: the context that is
     /// current), or an unhandled rejection whose owner promiseRejectionTracker decided. true:
     /// delivered (no test failure, exit code or `--unhandled-rejections` policy); false: not a
@@ -495,7 +495,6 @@ unsafe extern "C" {
     ) -> bool;
 
     safe fn Bun__closeAllSQLiteDatabasesForTermination(global: &JSGlobalObject);
-    #[cfg(not(bun_engine_quickjs))]
     safe fn Bun__closeAllNodeSqliteDatabasesForTermination(global: &JSGlobalObject);
     safe fn Bun__WebView__closeAllForTermination();
     safe fn Zig__GlobalObject__prepareForDestruction(global: &JSGlobalObject);
@@ -2084,7 +2083,6 @@ impl VirtualMachine {
             Bun__closeAllSQLiteDatabasesForTermination,
             self.global()
         );
-        #[cfg(not(bun_engine_quickjs))]
         bun_removable_features::call_removable!(
             Sqlite,
             ReturnDefault,

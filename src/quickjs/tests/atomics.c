@@ -180,6 +180,129 @@ static void another_thread_notifies(void)
     CHECK(Bun__hasDeferredWorkNotKeepingEventLoopAlive(ctx));
 }
 
+static atomic_bool is_wanted;
+static int asked;
+
+static int stops_if_wanted(JSContext *context, void *opaque)
+{
+    asked++;
+    return atomic_load(&is_wanted);
+}
+
+static void wait_until_blocked(JSRuntime *blocked)
+{
+    for (bool is_blocked = false; !is_blocked;) {
+        js_mutex_lock(&js_atomics_mutex);
+        is_blocked = blocked->atomics_waiter != NULL;
+        js_mutex_unlock(&js_atomics_mutex);
+    }
+}
+
+static void *interrupt_once_blocked(void *opaque)
+{
+    wait_until_blocked(opaque);
+    atomic_store(&is_wanted, true);
+    JS_InterruptAtomicsWait(opaque);
+    return NULL;
+}
+
+static bool is_thrown(const char *source)
+{
+    if (js(source) != LK_EMPTY)
+        return false;
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    return true;
+}
+
+static void an_interrupt_ends_a_wait(void)
+{
+    static const char *const waits[] = {
+        "Atomics.wait(a, 0, 0)",
+        "Atomics.wait(a, 0, 0, 60000)",
+        "Atomics.wait(a, 0, 0, 1e15)",
+        "Atomics.wait(b, 0, 0n, Infinity)",
+    };
+    JS_SetCanBlock(rt, true);
+    JS_SetInterruptHandler(rt, stops_if_wanted, NULL);
+    for (size_t i = 0; i < countof(waits); i++) {
+        pthread_t thread;
+        atomic_store(&is_wanted, false);
+        CHECK(pthread_create(&thread, NULL, interrupt_once_blocked, rt) == 0);
+        CHECK(is_thrown(waits[i]));
+        CHECK(pthread_join(thread, NULL) == 0 && list_empty(&js_atomics_waiter_list) && !rt->atomics_waiter);
+    }
+    atomic_store(&is_wanted, true);
+    JS_InterruptAtomicsWait(rt);
+    CHECK(is_thrown("Atomics.wait(a, 0, 0)") && list_empty(&js_atomics_waiter_list));
+    atomic_store(&is_wanted, false);
+    asked = 0;
+    JS_InterruptAtomicsWait(rt);
+    CHECK(holds("Atomics.wait(a, 0, 0, 5) === 'timed-out'") && asked == 1);
+    CHECK(holds("Atomics.wait(a, 0, 1) === 'not-equal' && Atomics.wait(a, 0, 0, 0) === 'timed-out' && Atomics.wait(a, 0, 0, 2) === 'timed-out'"));
+    JS_SetInterruptHandler(rt, NULL, NULL);
+}
+
+typedef struct Sleeper {
+    uint8_t *bytes;
+    _Atomic(JSRuntime *) runtime;
+    atomic_bool is_wanted;
+    char outcome[16];
+} Sleeper;
+
+static int stops_this_sleeper(JSContext *context, void *opaque)
+{
+    Sleeper *sleeper = opaque;
+    return atomic_load(&sleeper->is_wanted);
+}
+
+static void *sleep_there(void *opaque)
+{
+    Sleeper *sleeper = opaque;
+    JSRuntime *own = lk_runtime_create(NULL);
+    JSContext *other = lk_context_create(own, NULL);
+    JS_SetCanBlock(own, true);
+    JS_SetInterruptHandler(own, stops_this_sleeper, sleeper);
+    JSValue global = JS_GetGlobalObject(other);
+    JS_SetPropertyStr(other, global, "a", JS_NewArrayBuffer(other, sleeper->bytes, 16, 16, NULL, NULL, true));
+    JS_FreeValue(other, global);
+    atomic_store(&sleeper->runtime, own);
+    const char *source = "Atomics.wait(new Int32Array(a), 2, 0)";
+    JSValue result = JS_Eval(other, source, strlen(source), "other", JS_EVAL_TYPE_GLOBAL);
+    const char *text = JS_IsException(result) ? NULL : JS_ToCString(other, result);
+    snprintf(sleeper->outcome, sizeof(sleeper->outcome), "%s", text ? text : "thrown");
+    JS_FreeCString(other, text);
+    JS_FreeValue(other, result);
+    if (JS_HasException(other))
+        JS_FreeValue(other, JS_GetException(other));
+    atomic_store(&sleeper->runtime, NULL);
+    lk_context_destroy(other);
+    lk_runtime_destroy(own);
+    return NULL;
+}
+
+static void only_the_interrupted_one_of_several_leaves(void)
+{
+    size_t size;
+    LkValue buffer = js("a.buffer");
+    uint8_t *bytes = JS_GetArrayBuffer(ctx, &size, lk_decode(buffer));
+    Sleeper sleepers[3] = { { .bytes = bytes }, { .bytes = bytes }, { .bytes = bytes } };
+    pthread_t threads[3];
+    for (int i = 0; i < 3; i++) {
+        CHECK(pthread_create(&threads[i], NULL, sleep_there, &sleepers[i]) == 0);
+        while (!atomic_load(&sleepers[i].runtime))
+            ;
+        wait_until_blocked(atomic_load(&sleepers[i].runtime));
+    }
+    atomic_store(&sleepers[1].is_wanted, true);
+    JS_InterruptAtomicsWait(atomic_load(&sleepers[1].runtime));
+    CHECK(pthread_join(threads[1], NULL) == 0 && strcmp(sleepers[1].outcome, "thrown") == 0);
+    CHECK(holds("Atomics.notify(a, 2, 1) === 1"));
+    CHECK(pthread_join(threads[0], NULL) == 0 && strcmp(sleepers[0].outcome, "ok") == 0);
+    CHECK(holds("Atomics.notify(a, 2) === 1"));
+    CHECK(pthread_join(threads[2], NULL) == 0 && strcmp(sleepers[2].outcome, "ok") == 0);
+    CHECK(list_empty(&js_atomics_waiter_list));
+}
+
 static void nothing_runs_when_script_is_over(void)
 {
     js("note(Atomics.waitAsync(a, 0, 0)); Atomics.notify(a, 0)");
@@ -209,5 +332,7 @@ RUN_TESTS(
     { "a notification settles", a_notification_settles },
     { "a timeout settles", a_timeout_settles },
     { "another thread notifies", another_thread_notifies },
+    { "an interrupt ends a wait", an_interrupt_ends_a_wait },
+    { "only the interrupted one of several leaves", only_the_interrupted_one_of_several_leaves },
     { "nothing runs when script is over", nothing_runs_when_script_is_over },
     { "the runtime frees what waits", the_runtime_frees_what_waits }, )

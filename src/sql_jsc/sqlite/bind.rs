@@ -16,6 +16,22 @@ use crate::sqlite::error::{c_bytes, throw_error_of};
 use crate::sqlite::ffi;
 use crate::sqlite::value::{Converted, Sink, from_js};
 
+/// `object[name]`, for an `object` that is one.
+pub(crate) fn get_by_name(
+    global: &JSGlobalObject,
+    object: JSValue,
+    name: &bun_core::String,
+) -> JsResult<JSValue> {
+    let name =
+        WTFString::try_from_string(name.clone()).map_err(|_| global.throw_out_of_memory())?;
+    JsScope::of(global, |cx| {
+        let Some(object) = JsLocal::new(&cx.heap, object).as_object() else {
+            return Ok(JSValue::UNDEFINED);
+        };
+        object.get_by_impl(cx, &name).map(JsLocal::to_js)
+    })
+}
+
 pub(crate) struct ParameterName {
     /// "$a", ":a", "@a", "?2". `None` for a plain "?".
     prefixed: Option<bun_core::String>,
@@ -200,7 +216,7 @@ impl Binder<'_> {
         let value = match name {
             Some(name) if target.js_type() == JSType::ProxyObject => {
                 if target.has_own_property_value(self.global, name.to_js(self.global)?)? {
-                    Some(self.get_by_name(target, name)?)
+                    Some(get_by_name(self.global, target, name)?)
                 } else {
                     None
                 }
@@ -213,18 +229,6 @@ impl Binder<'_> {
         };
         self.check_still_alive(db)?;
         Ok(value)
-    }
-
-    /// `object[name]`, for an `object` that is one.
-    fn get_by_name(&self, object: JSValue, name: &bun_core::String) -> JsResult<JSValue> {
-        let name = WTFString::try_from_string(name.clone())
-            .map_err(|_| self.global.throw_out_of_memory())?;
-        JsScope::of(self.global, |cx| {
-            let Some(object) = JsLocal::new(&cx.heap, object).as_object() else {
-                return Ok(JSValue::UNDEFINED);
-            };
-            object.get_by_impl(cx, &name).map(JsLocal::to_js)
-        })
     }
 
     fn bind_named(&self, db: *mut ffi::sqlite3, target: JSValue) -> JsResult<()> {
