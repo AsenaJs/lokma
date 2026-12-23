@@ -392,6 +392,8 @@ struct JSRuntime {
 
     JSHostBacktraceFunc *host_backtrace;
     JSCFunction *atomics_wait_async;
+    bool atomics_interrupted;
+    struct JSAtomicsWaiter *atomics_waiter;
 
     JSPromiseHook *promise_hook;
     void *promise_hook_opaque;
@@ -65919,10 +65921,11 @@ static JSValue js_atomics_wait(JSContext *ctx,
     int32_t v32;
     void *ptr;
     int64_t timeout;
-    uint64_t idx;
+    uint64_t idx, now, deadline;
     JSObject *p;
     JSAtomicsWaiter waiter_s, *waiter;
     int ret, size_log2, res;
+    bool interrupted;
     double d;
 
     p = js_atomics_get_buf(ctx, argv[0], argv[1], NULL, &idx, 2);
@@ -65973,18 +65976,44 @@ static JSValue js_atomics_wait(JSContext *ctx,
     js_cond_init(&waiter->cond);
     waiter->linked = true;
     list_add_tail(&waiter->link, &js_atomics_waiter_list);
+    ctx->rt->atomics_waiter = waiter;
 
-    if (timeout == INT64_MAX) {
-        js_cond_wait(&waiter->cond, &js_atomics_mutex);
-        ret = 0;
-    } else {
-        ret = js_cond_timedwait(&waiter->cond, &js_atomics_mutex, timeout * 1e6 /* to ns */);
+    deadline = UINT64_MAX;
+    if (timeout < INT64_MAX / 2000000)
+        deadline = js__hrtime_ns() + timeout * 1000000;
+    ret = 0;
+    interrupted = false;
+    for (;;) {
+        if (ctx->rt->atomics_interrupted) {
+            ctx->rt->atomics_interrupted = false;
+            js_mutex_unlock(&js_atomics_mutex);
+            interrupted = __js_poll_interrupts(ctx);
+            js_mutex_lock(&js_atomics_mutex);
+            if (interrupted)
+                break;
+            continue;
+        }
+        if (!waiter->linked)
+            break;
+        if (deadline == UINT64_MAX) {
+            js_cond_wait(&waiter->cond, &js_atomics_mutex);
+            continue;
+        }
+        now = js__hrtime_ns();
+        if (now >= deadline) {
+            ret = -1;
+            break;
+        }
+        js_cond_timedwait(&waiter->cond, &js_atomics_mutex, deadline - now);
     }
+    ctx->rt->atomics_waiter = NULL;
     if (waiter->linked)
         list_del(&waiter->link);
     js_mutex_unlock(&js_atomics_mutex);
     js_cond_destroy(&waiter->cond);
-    if (ret == -1) {
+    if (interrupted) {
+        return JS_EXCEPTION;
+    } else if (ret == -1) {
         return JS_AtomToString(ctx, JS_ATOM_timed_out);
     } else {
         return JS_AtomToString(ctx, JS_ATOM_ok);
@@ -66095,6 +66124,18 @@ static int JS_AddIntrinsicAtomics(JSContext *ctx)
 }
 
 #endif /* CONFIG_ATOMICS */
+
+void JS_InterruptAtomicsWait(JSRuntime *rt)
+{
+#ifdef CONFIG_ATOMICS
+    js_once(&js_atomics_once, js__atomics_init);
+    js_mutex_lock(&js_atomics_mutex);
+    rt->atomics_interrupted = true;
+    if (rt->atomics_waiter)
+        js_cond_signal(&rt->atomics_waiter->cond);
+    js_mutex_unlock(&js_atomics_mutex);
+#endif
+}
 
 static int js_uint8array_funcs_init(JSContext *ctx);
 

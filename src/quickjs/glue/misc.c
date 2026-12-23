@@ -63,12 +63,6 @@ void Bun__JSValue__setPrototypeDirect(LkValue value, LkValue prototype, JSContex
         ctx->std_array_prototype = false;
 }
 
-/// `JSC::TemporalType` of a value. quickjs-ng has no `Temporal`, so no value is one of its objects.
-uint8_t Bun__JSValue__temporalType(LkValue value)
-{
-    return 0;
-}
-
 static JSObject *misc_object(LkValue value)
 {
     JSValueConst object = lk_decode(value);
@@ -555,10 +549,4 @@ __attribute__((noreturn)) void Bun__abortForRemovedFeature(uint16_t feature)
     }
     misc_write_error_text("\n");
     _exit(70);
-}
-
-/// quickjs-ng has no profiler, and nothing here samples a program yet.
-LkValue jsFunction_isCPUProfilerRunning(JSContext *ctx, LkCallFrame *frame)
-{
-    return LK_FALSE;
 }

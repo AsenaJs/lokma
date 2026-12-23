@@ -354,7 +354,7 @@ function stopPerf(target: object, key: symbol, context?: { detail?: object }) {
  * wrapper in node:perf_hooks owns one of these when it observes such a type.
  */
 const isFrameOfStoppedModuleGraph: (frame: unknown) => boolean = $newCppFunction(
-  "ModuleGraph.cpp",
+  "glue/module_graph.c",
   "jsFunctionIsFrameOfStoppedModuleGraph",
   1,
 );
