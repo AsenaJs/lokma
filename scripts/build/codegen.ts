@@ -199,7 +199,7 @@ export interface CodegenOutputs {
 
   /**
    * Stamp output from `bun install` at repo root.
-   * The esbuild tool and the cppbind lezer parser live here. Any
+   * The esbuild tool lives here. Any
    * step that uses esbuild (or imports node_modules deps at configure
    * time) depends on this.
    */
@@ -212,7 +212,7 @@ export interface CodegenOutputs {
  * Call after registerCodegenRules().
  */
 export function emitCodegen(n: Graph, cfg: CodegenFields, sources: Sources, engine?: EngineSources): CodegenOutputs {
-  // ─── Root install (provides esbuild + lezer-cpp for cppbind) ───
+  // ─── Root install (provides esbuild) ───
   const rootInstall = emitPackageInstall(n, cfg, cfg.cwd);
 
   const o: CodegenOutputs = {
@@ -256,7 +256,6 @@ export function emitCodegen(n: Graph, cfg: CodegenFields, sources: Sources, engi
   emitNodeFallbacks(ctx);
   emitErrorCode(ctx);
   emitHostExports(ctx);
-  emitCppBind(ctx);
   emitJsModules(ctx);
   emitBake(ctx);
   emitBindgen(ctx);
@@ -643,24 +642,6 @@ function emitHostExports(ctx: Ctx): void {
     outputs: [output],
     inputs: sources.rust.filter(path => path.endsWith(".rs") && scanned.some(dir => path.startsWith(dir))),
     options: { output },
-  });
-
-  o.rustInputs.push(output);
-}
-
-function emitCppBind(ctx: Ctx): void {
-  const { cfg, o } = ctx;
-  const output = resolve(cfg.codegenDir, "cpp.rs");
-  // The files to look through for [[ZIG_EXPORT]].
-  const list = cxxSourcesFile(ctx);
-
-  generate(ctx, {
-    script: "src/codegen/cppbind.ts",
-    desc: "cpp.rs (cppbind)",
-    outputs: [output],
-    // The install has @lezer/cpp.
-    inputs: [list, o.rootInstall],
-    options: { sources: list, output },
   });
 
   o.rustInputs.push(output);

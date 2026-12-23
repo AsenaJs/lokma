@@ -46,7 +46,7 @@ const sourceFiles = () =>
   (foundSourceFiles ??= readdirRecursiveWithExclusionsAndExtensionsSync(
     srcDir,
     ["deps", "node_modules", "WebKit"],
-    [".cpp", ".c", ".bind.ts"],
+    [".bind.ts"],
   ));
 
 function callBaseName(x: string) {
@@ -64,10 +64,8 @@ function resolveNativeFileId(call_type: NativeCallType, filename: string) {
 
   filename = filename.replaceAll("/", sep);
 
-  const resolved = sourceFiles().find(file => file.endsWith(sep + filename));
-  if (!resolved) {
-    const fnName = call_type === "bind" ? "bindgen" : call_type;
-    throw new Error(`Could not find file ${filename} in $${fnName} call`);
+  if (call_type === "bind" && !sourceFiles().some(file => file.endsWith(sep + filename))) {
+    throw new Error(`Could not find file ${filename} in $bindgen call`);
   }
 
   return filename;

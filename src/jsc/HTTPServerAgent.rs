@@ -88,8 +88,8 @@ bun_opaque::opaque_handle! {
 }
 
 // `Bun__HTTPServerAgent__notifyServer{Started,Stopped,RoutesUpdated}` are
-// `[[ZIG_EXPORT(nothrow)]]` — declared once in `crate::cpp::raw` (cppbind),
-// called below with explicit casts to the codegen's opaque param types.
+// declared once in `crate::cpp::raw`, called below with explicit casts to the
+// opaque param types.
 impl InspectorHTTPServerAgent {
     pub fn notify_server_started(
         &self,
