@@ -2,6 +2,8 @@
 
 use core::cell::Cell;
 
+use strum::VariantArray as _;
+
 use super::event::{Event, EventType};
 use super::event_target::{Change, EventTarget, Overrides, Target};
 use super::message_port::MessagePortRef;
@@ -15,12 +17,19 @@ use crate::generated_bindgen::global_scope::js_GlobalScope as js;
 use crate::js_final_object::{PlainObjectStructure, Shape};
 use crate::js_object::Writable;
 use crate::process::ProcessState;
-use crate::{JSObject, Stopped, WeakDomContext};
+use crate::{JSObject, JSValue, JsResult, Stopped, WeakDomContext};
 
 #[derive(Default)]
 pub struct GlobalScope {
     has_entry_settled: Cell<bool>,
     has_warned_of_uv_errname: Cell<bool>,
+    emitted_crypto_deprecations: [Cell<bool>; CryptoDeprecation::VARIANTS.len()],
+}
+
+#[derive(Clone, Copy, strum::VariantArray)]
+pub enum CryptoDeprecation {
+    CryptoKeyInNodeCrypto,
+    KeyObjectFromNonExtractableKey,
 }
 
 /// A function that an adapter of `bun:sql` hands to native code when it loads in a realm.
@@ -95,6 +104,31 @@ impl GlobalScope {
             heap.set_global_scope_object(this.as_value());
             this
         })
+    }
+
+    /// Once for each realm.
+    #[cold]
+    pub fn emit_crypto_deprecation_warning(
+        cx: &mut JsScope<'_>,
+        deprecation: CryptoDeprecation,
+    ) -> JsResult<()> {
+        let this = Self::of(cx.heap.default_realm()).payload_guard();
+        if this.emitted_crypto_deprecations[deprecation as usize].replace(true) {
+            return Ok(());
+        }
+        let (code, message) = match deprecation {
+            CryptoDeprecation::CryptoKeyInNodeCrypto => (
+                "DEP0203",
+                "Passing a CryptoKey to node:crypto functions is deprecated.",
+            ),
+            CryptoDeprecation::KeyObjectFromNonExtractableKey => (
+                "DEP0204",
+                "Passing a non-extractable CryptoKey to KeyObject.from() is deprecated.",
+            ),
+        };
+        let [message, kind, code] = [message, "DeprecationWarning", code]
+            .map(|it| cx.heap.create_latin1_string(it.as_bytes()).to_js());
+        (cx.global()).emit_warning(message, kind, code, JSValue::UNDEFINED)
     }
 
     // ── events ──

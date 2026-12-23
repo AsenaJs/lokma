@@ -365,6 +365,15 @@ pub fn import_key(
         {
             return Err(Error::unrecognized_algorithm_name());
         }
+        KeyData::KeyObject(key)
+            if matches!(
+                algorithm.key_class(),
+                KeyClass::Rsa | KeyClass::Ec | KeyClass::Okp(_)
+            ) && key.asymmetric_key_type() == Some(AsymmetricKeyType::Dh) =>
+        {
+            const MESSAGE: &str = "The operation failed for an operation-specific reason.";
+            return Err(ErrorKind::OperationError.with_message(MESSAGE));
+        }
         KeyData::KeyObject(key) if !matches!(algorithm.key_class(), KeyClass::Akp(_)) => {
             let encoded = match key {
                 KeyObjectData::Public(key) => Some((KeyFormat::Spki, key.marshal_spki())),

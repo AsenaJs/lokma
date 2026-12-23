@@ -950,12 +950,6 @@ impl<'a> JsScope<'a> {
         )
     }
 
-    /// `validateObject()` of the same.
-    pub fn validate_object(&mut self, value: JsLocal<'a>, name: &'static CStr) -> JsResult<()> {
-        let global = self.default_realm().global();
-        plain_object(global, value.to_js(), Name::Literal(name.to_bytes()))
-    }
-
     /// `throw new ERR_INVALID_ARG_TYPE(name, expected, value)`
     #[cold]
     pub fn throw_invalid_arg_type(

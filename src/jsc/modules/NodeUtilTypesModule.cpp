@@ -2,10 +2,6 @@
 
 #include "ZigGlobalObject.h"
 #include "napi_external.h"
-#include "JSKeyObject.h"
-#include "node/crypto/KeyObject.h"
-#include "webcrypto/JSCryptoKey.h"
-
 #include <JavaScriptCore/AOTHost.h>
 #include <JavaScriptCore/AsyncFunctionPrototype.h>
 #include <JavaScriptCore/BigIntObject.h>
@@ -146,11 +142,6 @@ extern "C" EncodedJSValue Bun__JSValue__objectPrototypeToString(JSGlobalObject* 
     JSString* tag = JSC::objectPrototypeToString(globalObject, JSValue::decode(encodedValue));
     RETURN_IF_EXCEPTION(scope, {});
     return JSValue::encode(tag);
-}
-
-extern "C" bool Bun__CryptoKey__equals(WebCore::JSCryptoKey* a, WebCore::JSCryptoKey* b)
-{
-    return Bun::KeyObject::cryptoKeysEqual(a->wrapped(), b->wrapped());
 }
 
 extern "C" void Bun__JSValue__freeze(JSGlobalObject* globalObject, EncodedJSValue encodedValue)

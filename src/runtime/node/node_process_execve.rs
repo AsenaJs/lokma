@@ -185,7 +185,7 @@ mod posix {
         } else {
             environment
         };
-        cx.validate_object(environment, c"env")?;
+        cx.default_realm().validate_object(environment, &"env")?;
         let mut variables = read_environment(cx.global(), environment.to_js())?;
         if let Some(hook) = bun_jsc::process::hook_of_execve(&cx.heap) {
             let global = cx.global();

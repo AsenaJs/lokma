@@ -19,7 +19,7 @@ unsafe extern "C" {
         info: *const u8,
         info_len: usize,
     ) -> c_int;
-    pub fn EVP_PBE_validate_scrypt_params(
+    fn EVP_PBE_validate_scrypt_params(
         password: *const u8,
         password_len: usize,
         salt: *const u8,
@@ -31,7 +31,7 @@ unsafe extern "C" {
         out_key: *mut u8,
         key_len: usize,
     ) -> c_int;
-    pub fn EVP_PBE_scrypt(
+    fn EVP_PBE_scrypt(
         password: *const u8,
         password_len: usize,
         salt: *const u8,
