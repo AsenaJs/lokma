@@ -468,6 +468,13 @@ void NapiHandleScope__close(napi_env env, void *scope)
     napi_scope_close(env->runtime, scope);
 }
 
+/// Closes the scope of a call of `cc()` with whatever the C code has left open in it.
+void NapiHandleScope__closeCall(napi_env env, void *scope)
+{
+    napi_scope_truncate(env->runtime, (uintptr_t)scope);
+    napi_scope_close(env->runtime, scope);
+}
+
 void *HandleScopeImpl__open(JSContext *ctx)
 {
     return napi_scope_open(lk_runtime(ctx), false);
@@ -2383,9 +2390,26 @@ napi_status napi_get_value_string_utf16(napi_env env, napi_value value, char16_t
     return napi_get_string(env, value, buffer, size, written, NAPI_ENCODING_UTF16LE);
 }
 
-/// The engine has no strings over memory of somebody else: the characters are copied, and the addon gets them back at
-/// once, as Node does when V8 copies.
-static napi_status napi_create_copied_string(napi_env env, void *characters, size_t length, bool is_16_bit,
+typedef struct NapiString {
+    napi_env env;
+    napi_finalize callback;
+    void *hint;
+} NapiString;
+
+/// The engine frees an external string in the middle of whatever lets go of it, so the finalizer waits for the event
+/// loop.
+static void napi_string_release(JSRuntime *rt, void *characters, void *opaque)
+{
+    NapiString *string = opaque;
+    if (string->callback && !string->env->is_dead)
+        Bun__napi_enqueue_finalizer(string->env, string->callback, characters, string->hint);
+    napi_env_deref(string->env);
+    free(string);
+}
+
+/// The addon keeps its memory if this fails. A string of at most one character is a copy, and the addon gets its memory
+/// back at once; `copied` stays false there as in Bun.
+static napi_status napi_create_external_string(napi_env env, void *characters, size_t length, bool is_16_bit,
     napi_finalize callback, void *hint, napi_value *result, bool *copied)
 {
     NAPI_UNGATED(env);
@@ -2401,28 +2425,43 @@ static napi_status napi_create_copied_string(napi_env env, void *characters, siz
             length = strlen(characters);
         }
     }
-    JSValue text = is_16_bit ? lk_new_utf16(env->ctx, characters, length) : lk_new_latin1(env->ctx, characters, length);
+    bool is_copy = length <= 1;
+    JSValue text;
+    if (is_copy) {
+        text = is_16_bit ? lk_new_utf16(env->ctx, characters, length) : lk_new_latin1(env->ctx, characters, length);
+    } else {
+        NapiString *string = malloc(sizeof(*string));
+        if (!string)
+            return napi_set_last_error(env, napi_generic_failure);
+        *string = (NapiString){ .env = env, .callback = callback, .hint = hint };
+        text = lk_new_external_string(env->ctx, characters, length, is_16_bit, napi_string_release, string);
+        if (JS_IsException(text))
+            free(string);
+        else
+            env->ref_count++;
+    }
     if (JS_IsException(text)) {
         napi_discard_exception(env->ctx);
         return napi_set_last_error(env, napi_generic_failure);
     }
     *result = napi_hand(env, text);
     if (copied)
-        *copied = true;
-    napi_env_call_finalizer(env, callback, characters, hint);
+        *copied = false;
+    if (is_copy)
+        napi_env_call_finalizer(env, callback, characters, hint);
     NAPI_OK(env);
 }
 
 napi_status node_api_create_external_string_latin1(napi_env env, char *characters, size_t length, napi_finalize callback,
     void *hint, napi_value *result, bool *copied)
 {
-    return napi_create_copied_string(env, characters, length, false, callback, hint, result, copied);
+    return napi_create_external_string(env, characters, length, false, callback, hint, result, copied);
 }
 
 napi_status node_api_create_external_string_utf16(napi_env env, char16_t *characters, size_t length, napi_finalize callback,
     void *hint, napi_value *result, bool *copied)
 {
-    return napi_create_copied_string(env, characters, length, true, callback, hint, result, copied);
+    return napi_create_external_string(env, characters, length, true, callback, hint, result, copied);
 }
 
 napi_status node_api_create_property_key_latin1(napi_env env, const char *characters, size_t length, napi_value *result)
@@ -3120,8 +3159,8 @@ napi_status napi_create_external_arraybuffer(napi_env env, void *data, size_t le
     NAPI_OK(env);
 }
 
-/// Memory of a `SharedArrayBuffer` has a count in front of it, which memory of an addon has not. So the bytes are
-/// copied, and the addon gets its own back at once.
+/// The buffer is over the memory of the addon, and the finalizer runs on the thread that lets go of it last. A null
+/// pointer gets an empty buffer of the engine.
 napi_status node_api_create_external_sharedarraybuffer(napi_env env, void *data, size_t length, node_api_noenv_finalize callback,
     void *hint, napi_value *result)
 {
@@ -3130,13 +3169,21 @@ napi_status node_api_create_external_sharedarraybuffer(napi_env env, void *data,
     NAPI_CHECK_ARG(env, result);
     NAPI_REQUIRE(env, !napi_is_too_large(env, length), napi_generic_failure);
     JSContext *ctx = env->ctx;
-    uint8_t *bytes;
-    JSValue buffer = napi_array_buffer(ctx, length, JS_CLASS_SHARED_ARRAY_BUFFER, &bytes);
+    JSValue buffer;
+    if (data) {
+        NAPI_REQUIRE(env, lk_shared_adopt(data, callback, hint), napi_generic_failure);
+        buffer = JS_NewArrayBuffer(ctx, data, length, 0, NULL, NULL, true);
+        if (JS_IsException(buffer))
+            lk_shared_disown(data, callback, hint);
+        else
+            lk_shared_release(data);
+    } else {
+        uint8_t *bytes;
+        buffer = napi_array_buffer(ctx, length, JS_CLASS_SHARED_ARRAY_BUFFER, &bytes);
+    }
     NAPI_RETURN_IF_EXCEPTION(env);
-    if (data && length)
-        memcpy(bytes, data, length);
     *result = napi_hand(env, buffer);
-    if (callback)
+    if (!data && callback)
         callback(data, hint);
     NAPI_OK(env);
 }
