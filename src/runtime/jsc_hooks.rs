@@ -3495,6 +3495,16 @@ fn package_json_of<'a>(
     }
 }
 
+/// [`package_json_of`] as an entry point of its own, which the link leaves out with its feature. The callers that every
+/// program keeps go on calling [`package_json_of`].
+#[inline(never)]
+fn package_json_of_mocked_module<'a>(
+    jsc_vm: &'a VirtualMachine,
+    path: &Fs::Path<'_>,
+) -> Option<&'a bun_resolver::package_json::PackageJSON> {
+    package_json_of(jsc_vm, path)
+}
+
 pub(crate) fn module_type_of(
     path: &Fs::Path<'_>,
     package_json: Option<&bun_resolver::package_json::PackageJSON>,
@@ -3541,7 +3551,7 @@ pub(crate) extern "C" fn Bun__isESModuleByExtensionOrPackageType(
     let package_json = bun_removable_features::call_removable!(
         FileResolution,
         ReturnDefault,
-        package_json_of,
+        package_json_of_mocked_module,
         global.bun_vm(),
         &path,
     );
