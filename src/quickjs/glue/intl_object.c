@@ -32,6 +32,7 @@ typedef struct IntlObjectRuntime {
 
 typedef struct IntlObjectRealm {
     bool is_made;
+    JSValue object;
     JSValue constructors[INTL_OBJECT_KINDS];
     /// `%Intl%.[[FallbackSymbol]]`: where a format called without `new` on an object of its own class stays.
     JSValue fallback;
@@ -53,6 +54,7 @@ static void intl_object_mark(JSRuntime *rt, void *state, JS_MarkFunc *mark)
     for (int i = 0; i < INTL_OBJECT_KINDS; i++)
         JS_MarkValue(rt, realm->constructors[i], mark);
     JS_MarkValue(rt, realm->fallback, mark);
+    JS_MarkValue(rt, realm->object, mark);
 }
 
 static void intl_object_release(JSRuntime *rt, void *state)
@@ -64,6 +66,7 @@ static void intl_object_release(JSRuntime *rt, void *state)
     for (int i = 0; i < INTL_OBJECT_KINDS; i++)
         JS_FreeValueRT(rt, realm->constructors[i]);
     JS_FreeValueRT(rt, realm->fallback);
+    JS_FreeValueRT(rt, realm->object);
 }
 
 static const LkStateOps intl_object_realm_ops = {
@@ -97,13 +100,17 @@ static bool intl_object_add_text(JSContext *ctx, JSValueConst object, const char
     return intl_object_add(ctx, object, name, JS_NewString(ctx, text));
 }
 
-/// `text` is a list of entries that each end with a NUL.
-static JSValue intl_object_split(JSContext *ctx, const char *text, size_t length)
+/// `text` is a list of entries with `separator` after each one.
+static JSValue intl_object_split(JSContext *ctx, const char *text, size_t length, char separator)
 {
     JSValue array = JS_NewArray(ctx);
     uint32_t index = 0;
-    for (const char *entry = text; !JS_IsException(array) && entry < text + length; entry += strlen(entry) + 1) {
-        if (JS_DefinePropertyValueUint32(ctx, array, index++, JS_NewString(ctx, entry), JS_PROP_C_W_E) < 0) {
+    for (const char *entry = text, *end; !JS_IsException(array) && entry < text + length; entry = end + 1) {
+        end = memchr(entry, separator, text + length - entry);
+        if (!end)
+            end = text + length;
+        JSValue value = JS_NewStringLen(ctx, entry, end - entry);
+        if (JS_IsException(value) || JS_DefinePropertyValueUint32(ctx, array, index++, value, JS_PROP_C_W_E) < 0) {
             JS_FreeValue(ctx, array);
             array = JS_EXCEPTION;
         }
@@ -163,7 +170,8 @@ static bool intl_object_is_decimal(const char *text, size_t length)
     return text == end;
 }
 
-/// `ToIntlMathematicalValue`: a Number, a `BigInt`, or the text of a decimal literal, which keeps all its digits.
+/// `ToIntlMathematicalValue`: a Number, a `BigInt`, or the text of a decimal literal, which keeps all its digits. The
+/// text of a literal with another base gives a `BigInt`.
 static JSValue intl_object_mathematical_value(JSContext *ctx, JSValueConst value)
 {
     JSValue primitive = JS_ToPrimitive(ctx, value, HINT_NUMBER);
@@ -183,13 +191,21 @@ static JSValue intl_object_mathematical_value(JSContext *ctx, JSValueConst value
     }
     size_t length;
     const char *text = JS_ToCStringLen(ctx, &length, trimmed);
-    JS_FreeValue(ctx, trimmed);
-    if (!text)
+    if (!text) {
+        JS_FreeValue(ctx, trimmed);
         return JS_EXCEPTION;
-    JSValue result = number != 0 && isfinite(number) && intl_object_is_decimal(text, length)
-        ? JS_NewString(ctx, *text == '+' ? text + 1 : text)
-        : __JS_NewFloat64(number);
+    }
+    JSValue result;
+    if (number == 0 || isnan(number))
+        result = __JS_NewFloat64(number);
+    else if (length > 1 && text[0] == '0' && (text[1] | 0x20) >= 'b' && (text[1] | 0x20) != 'e')
+        result = JS_StringToBigInt(ctx, js_dup(trimmed));
+    else if (isfinite(number) && intl_object_is_decimal(text, length))
+        result = JS_NewString(ctx, *text == '+' ? text + 1 : text);
+    else
+        result = __JS_NewFloat64(number);
     JS_FreeCString(ctx, text);
+    JS_FreeValue(ctx, trimmed);
     return result;
 }
 
@@ -509,6 +525,8 @@ static bool intl_object_read_collator(JSContext *ctx, JSValueConst locales, JSVa
     return true;
 }
 
+static bool intl_object_make(JSContext *ctx);
+
 /// `new Intl.X(locales, options)`. A format that is called without `new` on an object of its class stays on it.
 static LkValue intl_object_construct(JSContext *ctx, LkCallFrame *frame, IntlObjectKind kind)
 {
@@ -523,7 +541,10 @@ static LkValue intl_object_construct(JSContext *ctx, LkCallFrame *frame, IntlObj
     }
     if (!JS_IsObject(prototype)) {
         JS_FreeValue(ctx, prototype);
-        prototype = JS_GetProperty(ctx, realm->constructors[kind], JS_ATOM_prototype);
+        JSContext *home = is_new ? JS_GetFunctionRealm(ctx, new_target) : ctx;
+        if (!home || !intl_object_make(home))
+            return LK_EMPTY;
+        prototype = JS_GetProperty(ctx, intl_object_realm(home)->constructors[kind], JS_ATOM_prototype);
         if (JS_IsException(prototype))
             return LK_EMPTY;
     }
@@ -581,7 +602,7 @@ INTL_OBJECT_METHOD(intl_object_number_options, intl_object_resolved_options, INT
 /// The region and language codes that have a successor, and the types of keywords that have one.
 static const char intl_object_regions[] = " bu>MM dd>DE fx>FR tp>TL yd>YE zr>CD ";
 static const char intl_object_types[] =
-    " ca:islamicc>islamic-civil ca:ethiopic-amete-alem>ethioaa ca:gregorian>gregory ks:primary>level1 ks:tertiary>level3"
+    " ca:islamicc>islamic-civil ca:ethiopic-amete-alem>ethioaa ks:primary>level1 ks:tertiary>level3"
     " ms:imperial>uksystem tz:cnckg>cnsha tz:eire>iedub tz:est>papty tz:gmt0>gmt tz:uct>utc tz:zulu>utc ";
 
 typedef struct IntlObjectSubtag {
@@ -669,26 +690,17 @@ static bool intl_object_canonicalize(const char *tag, size_t length, DynBuf *out
 
     size_t i = 0;
     IntlObjectSubtag language = subtags[i++];
-    const char *script = NULL;
     size_t successor_length;
     const char *successor = intl_object_successor(intl_options_language_aliases, "", language.start, language.length, &successor_length);
     if (successor)
         language = (IntlObjectSubtag){ successor, successor_length };
-    else if (language.length == 2 && !memcmp(language.start, "sh", 2)) {
-        language = (IntlObjectSubtag){ "sr", 2 };
-        script = "Latn";
-    } else if (language.length == 2 && !memcmp(language.start, "tl", 2))
-        language = (IntlObjectSubtag){ "fil", 3 };
-    else if (language.length == 3 && !memcmp(language.start, "cmn", 3))
-        language = (IntlObjectSubtag){ "zh", 2 };
     intl_object_write(out, language.start, language.length);
     if (i < count && subtags[i].length == 4 && !is_digit(subtags[i].start[0])) {
         char title[4];
         memcpy(title, subtags[i++].start, 4);
         title[0] -= 'a' - 'A';
         intl_object_write(out, title, 4);
-    } else if (script)
-        intl_object_write(out, script, 4);
+    }
     if (i < count && (subtags[i].length == 2 || (subtags[i].length == 3 && is_digit(subtags[i].start[0])))) {
         IntlObjectSubtag region = subtags[i++];
         char upper[3];
@@ -742,7 +754,8 @@ static bool intl_object_canonicalize(const char *tag, size_t length, DynBuf *out
         }
         qsort(attributes, attribute_count, sizeof(*attributes), intl_object_compare_text);
         for (size_t a = 0; a < attribute_count; a++)
-            intl_object_write(out, attributes[a].start, attributes[a].length);
+            if (!a || intl_object_compare_text(&attributes[a], &attributes[a - 1]))
+                intl_object_write(out, attributes[a].start, attributes[a].length);
         qsort(keywords, keyword_count, sizeof(*keywords), intl_object_compare_extension);
         for (size_t k = 0; k < keyword_count; k++)
             if (!k || strcmp(keywords[k].key, keywords[k - 1].key))
@@ -831,7 +844,7 @@ static LkValue intl_object_supported_values_of(JSContext *ctx, LkCallFrame *fram
     JSValue result = JS_EXCEPTION;
     bool is_currency = !strcmp(key, "currency");
     if (strlen(key) != length)
-        JS_ThrowRangeError(ctx, "unknown key");
+        JS_ThrowRangeError(ctx, "Unknown key for Intl.supportedValuesOf");
     else if (is_currency || !strcmp(key, "timeZone")) {
         JSValue list;
         INTL_FORMAT_TEXT(list, Bun__intlSupported(is_currency, out, capacity));
@@ -839,25 +852,19 @@ static LkValue intl_object_supported_values_of(JSContext *ctx, LkCallFrame *fram
         const char *text = JS_IsException(list) ? NULL : JS_ToCStringLen(ctx, &size, list);
         JS_FreeValue(ctx, list);
         if (text) {
-            result = intl_object_split(ctx, text, size);
+            result = intl_object_split(ctx, text, size, 0);
             JS_FreeCString(ctx, text);
         }
     } else if (!strcmp(key, "calendar"))
-        result = intl_object_split(ctx, gregory, sizeof(gregory));
+        result = intl_object_split(ctx, gregory, sizeof(gregory), 0);
     else if (!strcmp(key, "numberingSystem"))
-        result = intl_object_split(ctx, latn, sizeof(latn));
+        result = intl_object_split(ctx, latn, sizeof(latn), 0);
     else if (!strcmp(key, "collation"))
         result = JS_NewArray(ctx);
-    else if (!strcmp(key, "unit")) {
-        result = JS_NewArray(ctx);
-        uint32_t index = 0;
-        for (const char *unit = intl_format_units + 1; !JS_IsException(result) && *unit; unit += strcspn(unit, " ") + 1)
-            if (JS_DefinePropertyValueUint32(ctx, result, index++, JS_NewStringLen(ctx, unit, strcspn(unit, " ")), JS_PROP_C_W_E) < 0) {
-                JS_FreeValue(ctx, result);
-                result = JS_EXCEPTION;
-            }
-    } else
-        JS_ThrowRangeError(ctx, "unknown key: %s", key);
+    else if (!strcmp(key, "unit"))
+        result = intl_object_split(ctx, intl_format_units + 1, strlen(intl_format_units + 1), ' ');
+    else
+        JS_ThrowRangeError(ctx, "Unknown key for Intl.supportedValuesOf");
     JS_FreeCString(ctx, key);
     return intl_object_give(ctx, result);
 }
@@ -960,28 +967,37 @@ static bool intl_object_define_constructor(JSContext *ctx, JSValueConst intl, In
     return is_done;
 }
 
-/// `globalThis.Intl` of this realm.
-LkValue lk_intl_object(JSContext *ctx)
+/// Makes the `Intl` of this realm if it is not there. False with an exception.
+static bool intl_object_make(JSContext *ctx)
 {
     IntlObjectRealm *realm = intl_object_realm(ctx);
     if (!realm->is_made) {
+        realm->object = JS_UNDEFINED;
         for (int i = 0; i < INTL_OBJECT_KINDS; i++)
             realm->constructors[i] = JS_UNDEFINED;
         realm->fallback = JS_NewSymbol(ctx, "IntlLegacyConstructedSymbol", false);
         if (JS_IsException(realm->fallback))
-            return LK_EMPTY;
+            return false;
         realm->is_made = true;
     }
+    if (!JS_IsUndefined(realm->object))
+        return true;
     JSValue intl = JS_NewObject(ctx);
     if (JS_IsException(intl))
-        return LK_EMPTY;
+        return false;
     bool is_done = intl_object_define_functions(ctx, intl, intl_object_functions, countof(intl_object_functions));
     for (int i = 0; is_done && i < INTL_OBJECT_KINDS; i++)
         is_done = intl_object_define_constructor(ctx, intl, i);
     is_done = is_done && intl_object_define_tag(ctx, intl, "Intl");
-    if (!is_done) {
+    if (is_done)
+        realm->object = intl;
+    else
         JS_FreeValue(ctx, intl);
-        return LK_EMPTY;
-    }
-    return lk_own(ctx, intl);
+    return is_done;
+}
+
+/// `globalThis.Intl` of this realm.
+LkValue lk_intl_object(JSContext *ctx)
+{
+    return intl_object_make(ctx) ? lk_own(ctx, js_dup(intl_object_realm(ctx)->object)) : LK_EMPTY;
 }

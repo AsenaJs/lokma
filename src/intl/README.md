@@ -20,6 +20,7 @@ The texts of `toLocaleString`, `toLocaleDateString`, `toLocaleTimeString`, of th
 - The zone files are those of the system. ICU has its own, of another release.
 - `toLocaleString()` and its sisters without arguments follow a later change of `process.env.TZ`. The stock `bun` keeps the zone that it first saw.
 - `resolvedOptions` says `en-US` (or `en`) for every language, and `supportedLocalesOf` keeps only tags of English.
+- `Intl.Collator` takes the keywords `kn` and `kf` of every language that the stock `bun` collates, though it says `en-US`.
 - A POSIX rule in `TZ` (`UTC-3`, `CET-1CEST`) is followed as the C library does. The stock `bun` takes most of them as the zone of the system.
 - `Date` has whole minutes of offset, so before the time zones `toString` is off by the seconds of local mean time. `toLocaleString` has them.
 

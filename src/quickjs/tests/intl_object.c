@@ -30,7 +30,7 @@ size_t Bun__intlFormatNumber(const IntlFormatNumber *o, const uint8_t *text, siz
 size_t Bun__intlNumberParts(const IntlFormatNumber *o, const uint8_t *text, size_t length, uint8_t *out, size_t capacity)
 {
     char line[512];
-    int size = snprintf(line, sizeof(line), "integer%c%.*s%cliteral%cé%c", 0, (int)length, text, 0, 0, 0);
+    int size = snprintf(line, sizeof(line), "integer%c%.*s%cliteral%cé%c", 0, min_int(length, 400), text, 0, 0, 0);
     return answer_bytes(line, size, out, capacity);
 }
 
@@ -122,6 +122,7 @@ static void formats(void)
     CHECK(holds("var n = new Intl.NumberFormat('en-US'); n.format === n.format && n.format.name === '' && n.format.length === 1"));
     CHECK(holds("[1, -0, 10n ** 25n, ' 1.50 ', '+2.5e3', '0x10', '', '1_000', 'Infinity', '1e400', '-1e-400', null, undefined, {}].map(v => n.format(v).split('|')[0]).join() === '1,-0,10000000000000000000000000,1.50,2.5e3,16,0,NaN,Infinity,Infinity,-0,0,NaN,NaN'"));
     CHECK(holds("JSON.stringify(n.formatToParts('12345678901234567890.5')) === '[{\"type\":\"integer\",\"value\":\"12345678901234567890.5\"},{\"type\":\"literal\",\"value\":\"é\"}]'"));
+    CHECK(holds("['0x20000000000001', ' 0b100000000000000000000000000000000000000000000000000001 ', '0o400000000000000001', '0xg', '-0x10'].map(v => n.format(v).split('|')[0]).join() === '9007199254740993,9007199254740993,9007199254740993,NaN,NaN' && n.format('0x' + 'f'.repeat(300)).split('|')[0].length === 362 && n.formatToParts('0X20000000000001')[0].value === '9007199254740993'"));
     CHECK(holds("failure(() => n.format(Symbol())).startsWith('TypeError') && failure(() => n.format({ valueOf() { throw new RangeError('x'); } })) === 'RangeError: x'"));
     CHECK(holds("var d = new Intl.DateTimeFormat('en', { timeZone: 'utc' }); d.format(5.9) === '5 zone=7' && d.format(new Date(7)) === '7 zone=7' && d.format('8') === '8 zone=7' && d.format.length === 1"));
     CHECK(holds("Number(d.format().split(' ')[0]) > 1.7e12 && d.formatToParts(3)[0].value === '3'"));
@@ -153,10 +154,27 @@ static void works_without_new(void)
     CHECK(holds("failure(() => Intl.DateTimeFormat.prototype.resolvedOptions.call({})).startsWith('TypeError') && failure(() => Object.getOwnPropertyDescriptor(Intl.Collator.prototype, 'compare').get.call(new Intl.NumberFormat())).startsWith('TypeError')"));
 }
 
+static void takes_the_prototype_of_the_other_realm(void)
+{
+    JSContext *other = lk_context_create(rt, NULL);
+    CHECK(other != NULL);
+    JSValue target = JS_Eval(other, "(function () {})", 16, "other.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(!JS_IsException(target) && JS_SetPropertyStr(ctx, target, "prototype", JS_NewInt32(ctx, 1)) >= 0);
+    give("target", lk_own(ctx, target));
+    CHECK(holds("globalThis.made = Reflect.construct(Intl.NumberFormat, [], target); !(made instanceof Intl.NumberFormat)"));
+    LkValue intl = lk_intl_object(other);
+    CHECK(intl != LK_EMPTY && intl == lk_intl_object(other));
+    give("other", intl);
+    CHECK(holds("made instanceof other.NumberFormat && made.constructor === other.NumberFormat && other !== Intl"));
+    CHECK(holds("delete globalThis.made && delete globalThis.target && delete globalThis.other"));
+    lk_context_destroy(other);
+}
+
 static void canonicalizes_locales(void)
 {
-    CHECK(holds("Intl.getCanonicalLocales(['EN-us', 'iw', 'sh', 'en-u-kn-true-ca-gregory', 'und-x-a', 'de-DD', 'en-us']).join() === 'en-US,he,sr-Latn,en-u-ca-gregory-kn,und-x-a,de-DE'"));
+    CHECK(holds("Intl.getCanonicalLocales(['EN-us', 'iw', 'sh', 'tl', 'cmn', 'en-u-kn-true-ca-gregory', 'und-x-a', 'de-DD', 'en-us']).join() === 'en-US,he,sh,tl,cmn,en-u-ca-gregory-kn,und-x-a,de-DE'"));
     CHECK(holds("Intl.getCanonicalLocales('en-US-u-ca-islamicc-tz-cnckg-ms-imperial-ks-primary')[0] === 'en-US-u-ca-islamic-civil-ks-level1-ms-uksystem-tz-cnsha'"));
+    CHECK(holds("Intl.getCanonicalLocales(['en-u-foo-foo', 'en-u-foo', 'en-u-foo-bar-foo']).join() === 'en-u-foo,en-u-bar-foo'"));
     CHECK(holds("Intl.getCanonicalLocales('ZH-hant-tw-u-foo-nu-latn-a-bb-x-U-CC')[0] === 'zh-Hant-TW-a-bb-u-foo-nu-latn-x-u-cc'"));
     CHECK(holds("Intl.getCanonicalLocales('de-1996-1901-t-en-h0-hybrid')[0] === 'de-1901-1996-t-en-h0-hybrid' && Intl.getCanonicalLocales().length === 0"));
     CHECK(holds("failure(() => Intl.getCanonicalLocales('x')) === 'RangeError: invalid language tag: x' && failure(() => Intl.getCanonicalLocales([1])).startsWith('TypeError')"));
@@ -169,7 +187,7 @@ static void lists_supported_values(void)
     CHECK(holds("Intl.supportedValuesOf('currency').join() === 'EUR,USD' && Intl.supportedValuesOf('timeZone').join() === 'Europe/Istanbul'"));
     CHECK(holds("Intl.supportedValuesOf('calendar').join() === 'gregory' && Intl.supportedValuesOf('numberingSystem').join() === 'latn' && Intl.supportedValuesOf('collation').length === 0"));
     CHECK(holds("var u = Intl.supportedValuesOf('unit'); u.length === 45 && u[0] === 'acre' && u[44] === 'year'"));
-    CHECK(holds("failure(() => Intl.supportedValuesOf('x')) === 'RangeError: unknown key: x' && failure(() => Intl.supportedValuesOf()).startsWith('RangeError')"));
+    CHECK(holds("failure(() => Intl.supportedValuesOf('x')) === 'RangeError: Unknown key for Intl.supportedValuesOf' && failure(() => Intl.supportedValuesOf()).startsWith('RangeError')"));
 }
 
 RUN_TESTS(
@@ -177,5 +195,6 @@ RUN_TESTS(
     { "formats", formats },
     { "resolves options", resolves_options },
     { "works without new", works_without_new },
+    { "takes the prototype of the other realm", takes_the_prototype_of_the_other_realm },
     { "canonicalizes locales", canonicalizes_locales },
     { "lists supported values", lists_supported_values })

@@ -413,13 +413,17 @@ fn parse(text: &[u8]) -> (bool, Value) {
 
 /// `text` is `ToString` of the number, with `-0` for negative zero.
 pub fn format_number(options: &NumberOptions, text: &[u8]) -> String {
-    number_parts(options, text).into_text()
+    write_number(options, text, Parts::text_only()).into_text()
 }
 
 /// What `format_number` writes, in its parts.
 pub fn number_parts(options: &NumberOptions, text: &[u8]) -> Parts {
+    write_number(options, text, Parts::default())
+}
+
+/// `number` is empty.
+fn write_number(options: &NumberOptions, text: &[u8], mut number: Parts) -> Parts {
     let (negative, value) = parse(text);
-    let mut number = Parts::default();
     let neither = Written {
         is_zero: false,
         is_one: false,

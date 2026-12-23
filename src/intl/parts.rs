@@ -4,20 +4,34 @@
 pub struct Parts {
     pub(crate) text: String,
     kinds: Vec<(&'static str, usize)>,
+    is_text_only: bool,
 }
 
 impl Parts {
+    /// Keeps the text alone, without where its parts are.
+    pub(crate) fn text_only() -> Self {
+        Self {
+            is_text_only: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn push(&mut self, kind: &'static str, value: &str) {
         if value.is_empty() {
             return;
         }
         self.text.push_str(value);
-        self.kinds.push((kind, self.text.len()));
+        if !self.is_text_only {
+            self.kinds.push((kind, self.text.len()));
+        }
     }
 
     /// Adds to the last part if it has this type, so that digits make one part.
     pub(crate) fn extend(&mut self, kind: &'static str, value: char) {
         self.text.push(value);
+        if self.is_text_only {
+            return;
+        }
         match self.kinds.last_mut() {
             Some(last) if last.0 == kind => last.1 = self.text.len(),
             _ => self.kinds.push((kind, self.text.len())),
@@ -29,6 +43,9 @@ impl Parts {
             return;
         }
         self.text.insert_str(0, value);
+        if self.is_text_only {
+            return;
+        }
         for part in &mut self.kinds {
             part.1 += value.len();
         }
