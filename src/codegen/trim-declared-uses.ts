@@ -49,8 +49,7 @@ function evaluate(file: string, names: Record<string, unknown>): Record<string, 
 
 const names = {
   b: table,
-  pathOfNativeBinding: (_kind: string, file: string, symbol: string) => `binding:${file}:${symbol}`,
-  pathOfNativeFunction: (file: string, symbol: string) => `binding:${file}:${symbol}`,
+  pathOfNativeBinding: (kind: string, file: string, symbol: string) => `native:${kind}:${file}:${symbol}`,
   TLSOptions: { names: [] },
 };
 const shared = { ...names, ...evaluate("external-values.ts", names) };
@@ -66,8 +65,29 @@ for (const file of ["bun", "node", "process", "web"]) {
   }
 }
 
+/** A binding that only the modules for Bun's own tests name uses their feature, whether a line lists it or not. */
+function addBindingsOfModulesForTests() {
+  const modules = join(import.meta.dir, "..", "js");
+  const kinds: Record<string, string> = { cpp: "Cpp", newCppFunction: "NewCppFunction", bindgen: "Bindgen" };
+  const nativeCall = /\$(cpp|newCppFunction|bindgen)\(\s*"([^"\n]+)"\s*,\s*"([^"\n]+)"/g;
+  const namedByOthers = new Set<string>();
+  const namedByTests = new Set<string>();
+  for (const file of new Bun.Glob("**/*.ts").scanSync({ cwd: modules })) {
+    const isForTests = file === "internal-for-testing.ts" || file === "internal/test/binding.ts";
+    for (const [, macro, nativeFile, symbol] of readFileSync(join(modules, file), "utf8").matchAll(nativeCall)) {
+      if (nativeFile!.endsWith("_test.bind.ts")) continue;
+      (isForTests ? namedByTests : namedByOthers).add(`native:${kinds[macro!]}:${nativeFile}:${symbol}`);
+    }
+  }
+  for (const path of [...namedByTests].sort()) {
+    if (!namedByOthers.has(path) && !uses.has(path)) uses.set(path, new Map([["InternalForTesting", false]]));
+  }
+}
+
+addBindingsOfModulesForTests();
+
 function kindOf(path: string): BuiltinKind {
-  if (path.startsWith("binding:")) return "NativeBinding";
+  if (path.startsWith("native:")) return "NativeBinding";
   if (path.startsWith("internal/")) return "InternalModule";
   if (/^(node|bun):[^.]*$/.test(path) || path === "undici" || path === "node-fetch") return "Module";
   if (path.startsWith("%")) return "Prototype";
@@ -80,7 +100,7 @@ const entries: BuiltinEntry[] = Array.from(uses, ([path, features], id) => ({
   kind: kindOf(path),
   uses: Array.from(features, ([feature, isConditional]) => ({ feature, isConditional }) as BuiltinEntry["uses"][number]),
   nativeSymbols: [],
-  hasHiddenRoot: path.startsWith("%") || path.startsWith("binding:"),
+  hasHiddenRoot: path.startsWith("%") || path.startsWith("native:"),
 }));
 
 const output = process.argv.find(argument => argument.startsWith("--output="))?.slice("--output=".length);
