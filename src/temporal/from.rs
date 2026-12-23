@@ -1,28 +1,45 @@
 //! `ToTemporalDate` and its relatives: an object of `Temporal`, an object with fields, or a string.
 
-use bun_jsc::{JSGlobalObject, JSValue, JsResult};
-use temporal_rs::fields::{CalendarFields, DateTimeFields};
-use temporal_rs::options::{Overflow, RelativeTo};
-use temporal_rs::partial::{PartialDate, PartialDateTime, PartialDuration, PartialTime};
+use bun_jsc::{JSGlobalObject, JSValue, JsClass, JsResult};
+use temporal_rs::fields::{
+    CalendarFields, DateTimeFields, YearMonthCalendarFields, ZonedDateTimeFields,
+};
+use temporal_rs::options::{Disambiguation, OffsetDisambiguation, Overflow, RelativeTo};
+use temporal_rs::parsed_intermediates::ParsedZonedDateTime;
+use temporal_rs::partial::{
+    PartialDate, PartialDateTime, PartialDuration, PartialTime, PartialYearMonth,
+    PartialZonedDateTime,
+};
 use temporal_rs::{
-    Calendar, Duration, Instant, MonthCode, PlainDate, PlainDateTime, PlainTime, TinyAsciiStr,
+    Calendar, Duration, Instant, MonthCode, PlainDate, PlainDateTime, PlainMonthDay, PlainTime,
+    PlainYearMonth, TimeZone, TinyAsciiStr, UtcOffset, ZonedDateTime,
 };
 
 use crate::convert::{self, lib, lossy, range_error, type_error};
 use crate::provider::Zones;
 
-/// Which properties [`read`] looks at.
+/// Which properties [`read`] looks at. `year` stands for `era` and `eraYear` too, `month` for `monthCode`.
 #[derive(Clone, Copy)]
 pub(crate) struct Wanted {
-    pub(crate) day: bool,
-    pub(crate) date: bool,
-    pub(crate) time: bool,
+    day: bool,
+    month: bool,
+    year: bool,
+    time: bool,
+    offset: bool,
+    zone: bool,
 }
 
 impl Wanted {
-    pub(crate) const DATE: Self = Self { day: true, date: true, time: false };
-    pub(crate) const TIME: Self = Self { day: false, date: false, time: true };
-    pub(crate) const DATE_TIME: Self = Self { day: true, date: true, time: true };
+    const NOTHING: Self =
+        Self { day: false, month: false, year: false, time: false, offset: false, zone: false };
+    pub(crate) const DATE: Self = Self { day: true, month: true, year: true, ..Self::NOTHING };
+    pub(crate) const TIME: Self = Self { time: true, ..Self::NOTHING };
+    pub(crate) const DATE_TIME: Self = Self { time: true, ..Self::DATE };
+    pub(crate) const DATE_TIME_OFFSET: Self = Self { offset: true, ..Self::DATE_TIME };
+    pub(crate) const ZONED: Self = Self { zone: true, ..Self::DATE_TIME_OFFSET };
+    pub(crate) const YEAR_MONTH: Self = Self { month: true, year: true, ..Self::NOTHING };
+    pub(crate) const YEAR: Self = Self { year: true, ..Self::NOTHING };
+    pub(crate) const DAY: Self = Self { day: true, ..Self::NOTHING };
 }
 
 #[derive(Default)]
@@ -39,6 +56,8 @@ pub(crate) struct Fields {
     nanosecond: Option<f64>,
     second: Option<f64>,
     year: Option<f64>,
+    offset: Option<UtcOffset>,
+    time_zone: Option<TimeZone>,
     is_era_invalid: bool,
 }
 
@@ -86,7 +105,7 @@ pub(crate) fn read(
     calendar: Option<&Calendar>,
     wanted: Wanted,
 ) -> JsResult<Fields> {
-    let eras = wanted.date && calendar.is_some_and(has_eras);
+    let eras = wanted.year && calendar.is_some_and(has_eras);
     let mut fields = Fields::default();
     if wanted.day {
         fields.day = positive_integer(g, item, "day")?;
@@ -106,15 +125,27 @@ pub(crate) fn read(
         fields.millisecond = integer(g, item, "millisecond")?;
         fields.minute = integer(g, item, "minute")?;
     }
-    if wanted.date {
+    if wanted.month {
         fields.month = positive_integer(g, item, "month")?;
         fields.month_code = month_code(g, item)?;
     }
     if wanted.time {
         fields.nanosecond = integer(g, item, "nanosecond")?;
+    }
+    if wanted.offset {
+        if let Some(value) = value_of(g, item, "offset")? {
+            fields.offset = Some(convert::offset_string(g, value)?);
+        }
+    }
+    if wanted.time {
         fields.second = integer(g, item, "second")?;
     }
-    if wanted.date {
+    if wanted.zone {
+        if let Some(value) = value_of(g, item, "timeZone")? {
+            fields.time_zone = Some(convert::time_zone(g, value)?);
+        }
+    }
+    if wanted.year {
         fields.year = integer(g, item, "year")?;
     }
     Ok(fields)
@@ -131,6 +162,10 @@ impl Fields {
             || self.year.is_some()
     }
 
+    pub(crate) fn has_offset(&self) -> bool {
+        self.offset.is_some()
+    }
+
     pub(crate) fn has_time(&self) -> bool {
         [
             self.hour,
@@ -144,28 +179,94 @@ impl Fields {
         .any(Option::is_some)
     }
 
+    fn has_era(&self) -> bool {
+        self.era.is_some() || self.is_era_invalid
+    }
+
+    fn check_era_pair(&self, g: &JSGlobalObject) -> JsResult<()> {
+        if self.has_era() != self.era_year.is_some() {
+            return Err(type_error(
+                g,
+                format_args!("era and eraYear must both be present or both absent"),
+            ));
+        }
+        Ok(())
+    }
+
     /// An `era` that no calendar has is refused only here, after all properties have been read.
-    pub(crate) fn check_era(&self, g: &JSGlobalObject) -> JsResult<()> {
+    fn check_era_name(&self, g: &JSGlobalObject) -> JsResult<()> {
         if self.is_era_invalid {
             return Err(range_error(g, format_args!("era is not valid for this calendar")));
         }
         Ok(())
     }
 
+    /// For `with`, where one of `era` and `eraYear` alone takes the year of the receiver away.
+    pub(crate) fn check_era(&self, g: &JSGlobalObject) -> JsResult<()> {
+        if self.has_era() != self.era_year.is_some() && self.year.is_none() {
+            return Err(type_error(g, format_args!("year property must be present")));
+        }
+        self.check_era_pair(g)?;
+        self.check_era_name(g)
+    }
+
+    fn lacks_year(&self) -> bool {
+        self.year.is_none() && !(self.has_era() && self.era_year.is_some())
+    }
+
+    fn lacks_month(&self) -> bool {
+        self.month.is_none() && self.month_code.is_none()
+    }
+
+    /// What is checked after all of the required properties are there.
+    fn check_year(&self, g: &JSGlobalObject) -> JsResult<()> {
+        self.check_era_pair(g)?;
+        self.check_era_name(g)?;
+        if self.year.is_some_and(|year| year.abs() > 300_000.0) {
+            return Err(range_error(g, format_args!("Date is not within representable range")));
+        }
+        Ok(())
+    }
+
+    fn require_year_month(&self, g: &JSGlobalObject) -> JsResult<()> {
+        let missing = if self.lacks_year() {
+            "year"
+        } else if self.lacks_month() {
+            "month or monthCode"
+        } else {
+            return self.check_year(g);
+        };
+        Err(type_error(g, format_args!("{missing} property must be present")))
+    }
+
+    fn require_month_day(&self, g: &JSGlobalObject, calendar: &Calendar) -> JsResult<()> {
+        let needs_year = !calendar.identifier().eq("iso8601")
+            && self.month_code.is_none()
+            && self.lacks_year();
+        let missing = if self.day.is_none() {
+            "day"
+        } else if self.lacks_month() {
+            "month or monthCode"
+        } else {
+            self.check_era_pair(g)?;
+            if needs_year {
+                "year"
+            } else {
+                return self.check_year(g);
+            }
+        };
+        Err(type_error(g, format_args!("{missing} property must be present")))
+    }
+
     pub(crate) fn require_date(&self, g: &JSGlobalObject) -> JsResult<()> {
-        let has_era = self.era.is_some() || self.is_era_invalid;
-        let missing = if self.year.is_none() && !(has_era && self.era_year.is_some()) {
+        let missing = if self.lacks_year() {
             "year"
         } else if self.day.is_none() {
             "day"
-        } else if self.month.is_none() && self.month_code.is_none() {
+        } else if self.lacks_month() {
             "month or monthCode"
         } else {
-            self.check_era(g)?;
-            if self.year.is_some_and(|year| year.abs() > 300_000.0) {
-                return Err(range_error(g, format_args!("Date is not within representable range")));
-            }
-            return Ok(());
+            return self.check_year(g);
         };
         Err(type_error(g, format_args!("{missing} property must be present")))
     }
@@ -178,6 +279,27 @@ impl Fields {
             .with_optional_day(self.day.map(convert::clamp_u8))
             .with_era(self.era)
             .with_era_year(self.era_year.map(convert::clamp_i32))
+    }
+
+    pub(crate) fn year_month(&self) -> YearMonthCalendarFields {
+        YearMonthCalendarFields::new()
+            .with_optional_year(self.year.map(convert::clamp_i32))
+            .with_optional_month(self.month.map(convert::clamp_u8))
+            .with_optional_month_code(self.month_code)
+            .with_era(self.era)
+            .with_era_year(self.era_year.map(convert::clamp_i32))
+    }
+
+    pub(crate) fn zoned(
+        &self,
+        g: &JSGlobalObject,
+        overflow: Overflow,
+    ) -> JsResult<ZonedDateTimeFields> {
+        let mut fields = ZonedDateTimeFields::default();
+        fields.calendar_fields = self.date();
+        fields.time = self.time_for(g, overflow)?;
+        fields.offset = self.offset;
+        Ok(fields)
     }
 
     pub(crate) fn time(&self) -> PartialTime {
@@ -257,6 +379,11 @@ pub(crate) fn date(g: &JSGlobalObject, item: JSValue, options: JSValue) -> JsRes
             overflow(g, options)?;
             return Ok(date);
         }
+        if let Some(zoned) = item.as_class_ref::<crate::zoned_date_time::ZonedDateTime>() {
+            let date = zoned.0.to_plain_date();
+            overflow(g, options)?;
+            return Ok(date);
+        }
         let calendar = convert::calendar_of(g, item)?;
         let fields = read(g, item, Some(&calendar), Wanted::DATE)?;
         let overflow = overflow(g, options)?;
@@ -293,6 +420,11 @@ pub(crate) fn date_time(
             overflow(g, options)?;
             return lib(g, date.to_plain_date_time(None));
         }
+        if let Some(zoned) = item.as_class_ref::<crate::zoned_date_time::ZonedDateTime>() {
+            let date_time = zoned.0.to_plain_date_time();
+            overflow(g, options)?;
+            return Ok(date_time);
+        }
         let calendar = convert::calendar_of(g, item)?;
         let fields = read(g, item, Some(&calendar), Wanted::DATE_TIME)?;
         let overflow = overflow(g, options)?;
@@ -322,6 +454,11 @@ pub(crate) fn time(g: &JSGlobalObject, item: JSValue, options: JSValue) -> JsRes
         }
         if let Some(date_time) = item.as_class_ref::<crate::plain_date_time::PlainDateTime>() {
             let time = date_time.0.to_plain_time();
+            overflow(g, options)?;
+            return Ok(time);
+        }
+        if let Some(zoned) = item.as_class_ref::<crate::zoned_date_time::ZonedDateTime>() {
+            let time = zoned.0.to_plain_time();
             overflow(g, options)?;
             return Ok(time);
         }
@@ -355,6 +492,9 @@ pub(crate) fn require_time(g: &JSGlobalObject, fields: &Fields) -> JsResult<()> 
 pub(crate) fn instant(g: &JSGlobalObject, item: JSValue) -> JsResult<Instant> {
     if let Some(instant) = item.as_class_ref::<crate::instant::Instant>() {
         return Ok(instant.get());
+    }
+    if let Some(zoned) = item.as_class_ref::<crate::zoned_date_time::ZonedDateTime>() {
+        return Ok(zoned.0.to_instant());
     }
     let item = convert::to_primitive_string(g, item)?;
     if !item.is_string() {
@@ -472,6 +612,135 @@ pub(crate) fn duration(g: &JSGlobalObject, item: JSValue) -> JsResult<Duration> 
     })
 }
 
+/// The options of `ToTemporalZonedDateTime`.
+fn zoned_options(
+    g: &JSGlobalObject,
+    options: JSValue,
+) -> JsResult<(Disambiguation, OffsetDisambiguation, Overflow)> {
+    let options = convert::options(g, options)?;
+    let disambiguation = convert::disambiguation_option(g, options)?;
+    let offset = convert::offset_option(g, options, OffsetDisambiguation::Reject)?;
+    let overflow = convert::overflow_option(g, options)?;
+    Ok((disambiguation, offset, overflow))
+}
+
+pub(crate) fn zoned_date_time(
+    g: &JSGlobalObject,
+    item: JSValue,
+    options: JSValue,
+) -> JsResult<ZonedDateTime> {
+    if item.is_object() {
+        if let Some(zoned) = item.as_class_ref::<crate::zoned_date_time::ZonedDateTime>() {
+            let zoned = zoned.0.as_ref().clone();
+            zoned_options(g, options)?;
+            return Ok(zoned);
+        }
+        let calendar = convert::calendar_of(g, item)?;
+        let fields = read(g, item, Some(&calendar), Wanted::ZONED)?;
+        let Some(time_zone) = fields.time_zone else {
+            return Err(type_error(
+                g,
+                format_args!("Temporal.ZonedDateTime.from: timeZone property is required"),
+            ));
+        };
+        let (disambiguation, offset, overflow) = zoned_options(g, options)?;
+        fields.require_date(g)?;
+        let mut partial = PartialZonedDateTime::new();
+        partial.fields = fields.zoned(g, overflow)?;
+        partial.timezone = Some(time_zone);
+        partial.calendar = calendar;
+        return lib(
+            g,
+            ZonedDateTime::from_partial_with_provider(
+                partial,
+                Some(overflow),
+                Some(disambiguation),
+                Some(offset),
+                &Zones,
+            ),
+        );
+    }
+    if !item.is_string() {
+        return Err(type_error(
+            g,
+            format_args!("Temporal.ZonedDateTime.from: argument must be a ZonedDateTime, string, or object"),
+        ));
+    }
+    let text = convert::text(g, item)?;
+    let parsed = ParsedZonedDateTime::from_utf8_with_provider(&text, &Zones).or_else(|_| {
+        let message = format!("'{}' is not a valid Temporal.ZonedDateTime string", lossy(&text));
+        Err(convert::unparsed(g, &text, &message))
+    })?;
+    let (disambiguation, offset, _) = zoned_options(g, options)?;
+    lib(g, ZonedDateTime::from_parsed_with_provider(parsed, disambiguation, offset, &Zones))
+}
+
+pub(crate) fn year_month(
+    g: &JSGlobalObject,
+    item: JSValue,
+    options: JSValue,
+) -> JsResult<PlainYearMonth> {
+    if item.is_object() {
+        if let Some(year_month) = item.as_class_ref::<crate::plain_year_month::PlainYearMonth>() {
+            let year_month = year_month.0.clone();
+            overflow(g, options)?;
+            return Ok(year_month);
+        }
+        let calendar = convert::calendar_of(g, item)?;
+        let fields = read(g, item, Some(&calendar), Wanted::YEAR_MONTH)?;
+        let overflow = overflow(g, options)?;
+        fields.require_year_month(g)?;
+        let partial = PartialYearMonth { calendar_fields: fields.year_month(), calendar };
+        return lib(g, PlainYearMonth::from_partial(partial, Some(overflow)));
+    }
+    if !item.is_string() {
+        return Err(type_error(
+            g,
+            format_args!("can only convert to PlainYearMonth from object or string values"),
+        ));
+    }
+    let text = convert::text(g, item)?;
+    let year_month = PlainYearMonth::from_utf8(&text).or_else(|_| {
+        let message = format!("Temporal.PlainYearMonth.from: invalid year-month string {}", lossy(&text));
+        Err(convert::unparsed(g, &text, &message))
+    })?;
+    overflow(g, options)?;
+    Ok(year_month)
+}
+
+pub(crate) fn month_day(
+    g: &JSGlobalObject,
+    item: JSValue,
+    options: JSValue,
+) -> JsResult<PlainMonthDay> {
+    if item.is_object() {
+        if let Some(month_day) = item.as_class_ref::<crate::plain_month_day::PlainMonthDay>() {
+            let month_day = month_day.0.clone();
+            overflow(g, options)?;
+            return Ok(month_day);
+        }
+        let calendar = convert::calendar_of(g, item)?;
+        let fields = read(g, item, Some(&calendar), Wanted::DATE)?;
+        let overflow = overflow(g, options)?;
+        fields.require_month_day(g, &calendar)?;
+        let partial = PartialDate { calendar_fields: fields.date(), calendar };
+        return lib(g, PlainMonthDay::from_partial(partial, Some(overflow)));
+    }
+    if !item.is_string() {
+        return Err(type_error(
+            g,
+            format_args!("can only convert to PlainMonthDay from object or string values"),
+        ));
+    }
+    let text = convert::text(g, item)?;
+    let month_day = PlainMonthDay::from_utf8(&text).or_else(|_| {
+        let message = format!("Temporal.PlainMonthDay.from: invalid date string {}", lossy(&text));
+        Err(convert::unparsed(g, &text, &message))
+    })?;
+    overflow(g, options)?;
+    Ok(month_day)
+}
+
 /// `GetTemporalRelativeToOption`.
 pub(crate) fn relative_to(
     g: &JSGlobalObject,
@@ -484,6 +753,9 @@ pub(crate) fn relative_to(
         return Ok(None);
     };
     if value.is_object() {
+        if let Some(zoned) = value.as_class_ref::<crate::zoned_date_time::ZonedDateTime>() {
+            return Ok(Some(RelativeTo::ZonedDateTime(zoned.0.as_ref().clone())));
+        }
         if let Some(date) = value.as_class_ref::<crate::plain_date::PlainDate>() {
             return Ok(Some(RelativeTo::PlainDate(date.0.clone())));
         }
@@ -491,11 +763,28 @@ pub(crate) fn relative_to(
             return Ok(Some(RelativeTo::PlainDate(date_time.0.to_plain_date())));
         }
         let calendar = convert::calendar_of(g, value)?;
-        let fields = read(g, value, Some(&calendar), Wanted::DATE_TIME)?;
+        let fields = read(g, value, Some(&calendar), Wanted::ZONED)?;
         fields.require_date(g)?;
-        let partial = PartialDate { calendar_fields: fields.date(), calendar };
-        let date = lib(g, PlainDate::from_partial(partial, Some(Overflow::Constrain)))?;
-        return Ok(Some(RelativeTo::PlainDate(date)));
+        let Some(time_zone) = fields.time_zone else {
+            let partial = PartialDate { calendar_fields: fields.date(), calendar };
+            let date = lib(g, PlainDate::from_partial(partial, Some(Overflow::Constrain)))?;
+            return Ok(Some(RelativeTo::PlainDate(date)));
+        };
+        let mut partial = PartialZonedDateTime::new();
+        partial.fields = fields.zoned(g, Overflow::Constrain)?;
+        partial.timezone = Some(time_zone);
+        partial.calendar = calendar;
+        let zoned = lib(
+            g,
+            ZonedDateTime::from_partial_with_provider(
+                partial,
+                Some(Overflow::Constrain),
+                Some(Disambiguation::Compatible),
+                Some(OffsetDisambiguation::Reject),
+                &Zones,
+            ),
+        )?;
+        return Ok(Some(RelativeTo::ZonedDateTime(zoned)));
     }
     if !value.is_string() {
         return Err(type_error(

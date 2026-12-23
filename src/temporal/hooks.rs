@@ -9,8 +9,11 @@ use crate::duration::Duration;
 use crate::instant::Instant;
 use crate::plain_date::PlainDate as PlainDateObject;
 use crate::plain_date_time::PlainDateTime as PlainDateTimeObject;
+use crate::plain_month_day::PlainMonthDay as PlainMonthDayObject;
 use crate::plain_time::PlainTime as PlainTimeObject;
+use crate::plain_year_month::PlainYearMonth as PlainYearMonthObject;
 use crate::provider::Zones;
+use crate::zoned_date_time::ZonedDateTime as ZonedDateTimeObject;
 
 /// `JSC::TemporalType` of a value.
 #[unsafe(no_mangle)]
@@ -25,6 +28,12 @@ pub extern "C" fn Bun__JSValue__temporalType(value: JSValue) -> TemporalType {
         TemporalType::PlainDate
     } else if value.is::<PlainTimeObject>() {
         TemporalType::PlainTime
+    } else if value.is::<ZonedDateTimeObject>() {
+        TemporalType::ZonedDateTime
+    } else if value.is::<PlainYearMonthObject>() {
+        TemporalType::PlainYearMonth
+    } else if value.is::<PlainMonthDayObject>() {
+        TemporalType::PlainMonthDay
     } else if value.is::<Duration>() {
         TemporalType::Duration
     } else {
@@ -116,6 +125,16 @@ fn toml_text(g: &JSGlobalObject, value: JSValue) -> JsResult<Option<String>> {
     if let Some(time) = value.as_class_ref::<PlainTimeObject>() {
         return lib(g, time.0.to_ixdtf_string(ToStringRoundingOptions::default())).map(Some);
     }
+    if let Some(zoned) = value.as_class_ref::<ZonedDateTimeObject>() {
+        let zone_offset = i128::from(zoned.0.offset_nanoseconds());
+        let is_whole = zone_offset % 60_000_000_000 == 0;
+        let nanoseconds = zoned.0.epoch_nanoseconds().as_i128();
+        let Some(offset) = toml_offset(nanoseconds, if is_whole { zone_offset } else { 0 }) else {
+            return Ok(None);
+        };
+        let offset = (is_whole || offset != 0).then_some(offset);
+        return instant_text(g, zoned.0.to_instant(), offset).map(Some);
+    }
     Err(convert::type_error(g, format_args!("Type error")))
 }
 
@@ -185,7 +204,23 @@ pub extern "C" fn Bun__Temporal__deepEquals(one: JSValue, two: JSValue) -> i32 {
             let (one, two) = (one.as_class_ref::<Duration>(), two.as_class_ref::<Duration>());
             one.zip(two).is_some_and(|(one, two)| one.get() == two.get())
         }
-        _ => return -1,
+        TemporalType::ZonedDateTime => {
+            let one = one.as_class_ref::<ZonedDateTimeObject>();
+            let two = two.as_class_ref::<ZonedDateTimeObject>();
+            one.zip(two).is_some_and(|(one, two)| {
+                crate::zoned_date_time::identity(&one.0) == crate::zoned_date_time::identity(&two.0)
+            })
+        }
+        TemporalType::PlainYearMonth => {
+            let one = one.as_class_ref::<PlainYearMonthObject>();
+            let two = two.as_class_ref::<PlainYearMonthObject>();
+            one.zip(two).is_some_and(|(one, two)| one.0 == two.0)
+        }
+        TemporalType::PlainMonthDay => {
+            let one = one.as_class_ref::<PlainMonthDayObject>();
+            let two = two.as_class_ref::<PlainMonthDayObject>();
+            one.zip(two).is_some_and(|(one, two)| one.0 == two.0)
+        }
     };
     i32::from(equal)
 }

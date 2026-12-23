@@ -220,6 +220,18 @@ impl Instant {
         Ok(JSValue::js_boolean(instant.as_i128() == other.as_i128()))
     }
 
+    pub(crate) fn to_zoned_date_time_iso<'a>(
+        this: JsLocal<'a>,
+        cx: &mut JsScope<'a>,
+        time_zone: JsLocal<'a>,
+    ) -> JsResult<JSValue> {
+        let g = cx.global();
+        let instant = Self::this(g, this, "toZonedDateTimeISO")?.get();
+        let time_zone = convert::time_zone(g, time_zone.to_js())?;
+        let zoned = lib(g, instant.to_zoned_date_time_iso_with_provider(time_zone, &Zones))?;
+        Ok(crate::zoned_date_time::ZonedDateTime::new(zoned).to_js(g))
+    }
+
     pub(crate) fn to_string<'a>(
         this: JsLocal<'a>,
         cx: &mut JsScope<'a>,

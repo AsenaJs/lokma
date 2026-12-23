@@ -7,6 +7,7 @@ use temporal_rs::Calendar;
 
 use crate::convert::{self, lib, range_error, type_error};
 use crate::from;
+use crate::provider::Zones;
 use crate::receiver::{calendar_getters, receiver, value_of};
 
 pub(crate) struct PlainDate(pub(crate) temporal_rs::PlainDate);
@@ -240,6 +241,57 @@ impl PlainDate {
         let g = cx.global();
         let date = Self::this(g, this, "toLocaleString")?.0.clone();
         convert::string(g, &locale_date(&date))
+    }
+
+    pub(crate) fn to_plain_month_day<'a>(
+        this: JsLocal<'a>,
+        cx: &mut JsScope<'a>,
+    ) -> JsResult<JSValue> {
+        let g = cx.global();
+        let date = Self::this(g, this, "toPlainMonthDay")?.0.clone();
+        let month_day = lib(g, date.to_plain_month_day())?;
+        Ok(crate::plain_month_day::PlainMonthDay(month_day).to_js(g))
+    }
+
+    pub(crate) fn to_plain_year_month<'a>(
+        this: JsLocal<'a>,
+        cx: &mut JsScope<'a>,
+    ) -> JsResult<JSValue> {
+        let g = cx.global();
+        let date = Self::this(g, this, "toPlainYearMonth")?.0.clone();
+        let year_month = lib(g, date.to_plain_year_month())?;
+        Ok(crate::plain_year_month::PlainYearMonth(year_month).to_js(g))
+    }
+
+    pub(crate) fn to_zoned_date_time<'a>(
+        this: JsLocal<'a>,
+        cx: &mut JsScope<'a>,
+        item: JsLocal<'a>,
+    ) -> JsResult<JSValue> {
+        let g = cx.global();
+        let date = Self::this(g, this, "toZonedDateTime")?.0.clone();
+        let item = item.to_js();
+        let named = if item.is_object()
+            && item.as_class_ref::<crate::zoned_date_time::ZonedDateTime>().is_none()
+        {
+            Some(convert::get(g, item, "timeZone")?).filter(|zone| !zone.is_undefined())
+        } else {
+            None
+        };
+        let (time_zone, time) = match named {
+            Some(zone) => {
+                let time_zone = convert::time_zone(g, zone)?;
+                (time_zone, convert::get(g, item, "plainTime")?)
+            }
+            None => (convert::time_zone(g, item)?, JSValue::UNDEFINED),
+        };
+        let time = if time.is_undefined() {
+            None
+        } else {
+            Some(from::time(g, time, JSValue::UNDEFINED)?)
+        };
+        let zoned = lib(g, date.to_zoned_date_time_with_provider(time_zone, time, &Zones))?;
+        Ok(crate::zoned_date_time::ZonedDateTime::new(zoned).to_js(g))
     }
 
     calendar_getters!();
