@@ -278,7 +278,7 @@ string and number makers, handle scopes, async work, thread-safe functions), `pr
 
 ## The JIT
 
-On Linux (`LOKMA_JIT` in `scripts/build/deps/quickjs.ts`) a function that was called 40 times, or whose loops went around 400 times, is translated once from bytecode into machine code. Everywhere else nothing of it is in the executable, and the interpreter runs everything.
+On Linux and on Windows x64 (`LOKMA_JIT` in `scripts/build/deps/quickjs.ts`) a function that was called 40 times, or whose loops went around 400 times, is translated once from bytecode into machine code. Everywhere else nothing of it is in the executable, and the interpreter runs everything.
 
 The code is made of ready pieces, the stencils. Each operation is written once in C (`jit/t2_ops.h`). clang compiled it with an unknown address for every operand, and a file `jit/t2_stencils_*.h` for each target has the result as a table. The translator copies the pieces one after the other and fills the operands in. It optimizes nothing and assumes nothing that can turn out wrong: a value of another type goes the slow way inside of the same operation. The frame is the interpreter's, so the interpreter can take over at every instruction. Exceptions, `finally`, generators and everything rare end up there.
 
@@ -311,7 +311,7 @@ bun src/quickjs/jit/stencils.ts --check   # only says whether they are up to dat
 
 An instruction that the translator does not know is left to the interpreter. One that changes its meaning needs a change of `t2_build.h` and of the operation. A crash and `perf` show no names inside of the code.
 
-**Targets.** There is machine code for Linux and macOS on arm64 and for Linux and Windows on x64. Linux has the JIT in a build (`hasJit` in `scripts/build/deps/quickjs.ts`). macOS and Windows get it when `tests/jit/engine.sh` gives the same there with the JIT and without it. So far the code for them has been compared with what a linker makes of the same pieces. Another target needs an entry in `TARGETS` of `stencils.ts`, a line in `t2_target.h`, and a file for its system or its processor if it is a new one. The pieces are called with a calling convention that a compiler may change (`preserve_none`), so an engine with the JIT compiles with the version of clang that made them and with no other.
+**Targets.** There is machine code for Linux and macOS on arm64 and for Linux and Windows on x64. All but macOS have the JIT in a build (`hasJit` in `scripts/build/deps/quickjs.ts`): `tests/jit/engine.sh` gives the same there with the JIT and without it. For macOS that is still to be shown, so far its code has been compared with what a linker makes of the same pieces. Another target needs an entry in `TARGETS` of `stencils.ts`, a line in `t2_target.h`, and a file for its system or its processor if it is a new one. The pieces are called with a calling convention that a compiler may change (`preserve_none`), so an engine with the JIT compiles with the version of clang that made them and with no other.
 
 - *arm64:* the pieces leave x19 alone, with which a function with a frame of variable size finds its variables. clang does not save it around such a call. A number is `movz` and `movk`. clang only writes `adrp` and `add` for something unknown, `stencils.ts` turns the pair around.
 - *macOS:* a program with a hardened runtime needs the entitlement `com.apple.security.cs.allow-jit`. A thread switches all of its code between writing and running, so the caches, which change while code runs, have a mapping of their own.
