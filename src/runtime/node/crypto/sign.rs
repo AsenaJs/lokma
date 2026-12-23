@@ -245,7 +245,7 @@ impl SignBase {
         let _clear = ClearErrorOnReturn::new();
         let is_valid = {
             let heap = &cx.heap;
-            let signature = signature.throw_if_detached(heap)?.to_byte_source(heap)?;
+            let signature = signature.to_byte_source(heap)?;
             let mut signature = signature.as_slice();
             let der;
             if let Some(bytes_of_rs) = options.dsa_encoding.p1363_bytes_of_rs(&key) {

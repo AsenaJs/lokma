@@ -122,7 +122,7 @@ impl Cipher {
         };
         let name = cx.validate_string(name, &"cipher")?;
         let encoding = get_string_option(cx, options, "encoding")?;
-        let key = PreparedSecretKey::from_js(cx, key, encoding)?;
+        let key = PreparedSecretKey::from_js(cx, key, encoding)?.into_secret_key(&cx.heap)?;
         let iv = if iv.to_js().is_null() {
             None
         } else {
@@ -132,7 +132,6 @@ impl Cipher {
 
         let heap = &cx.heap;
         let _clear = ClearErrorOnReturn::new();
-        let key = key.to_byte_source(heap)?;
         let iv_bytes = StringOrBufferSource::to_byte_source_or_empty(iv, heap)?;
         check_size_int32(heap, iv_bytes.len(), "iv is too big")?;
         let cipher = cipher_by_name(heap, name)?;
@@ -146,7 +145,7 @@ impl Cipher {
         let ctx = if iv.len() > MAX_GCM_IV_LENGTH {
             Err(CipherInitError::InvalidIvLength)
         } else {
-            CipherCtx::new(cipher, direction, key.as_racy_bytes(), iv)
+            CipherCtx::new(cipher, direction, RacyBytes::from(&key[..]), iv)
         };
         drop((key, iv_bytes));
         let is_gcm = cipher.mode() == EVP_CIPH_GCM_MODE;

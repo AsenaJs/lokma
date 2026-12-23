@@ -15,9 +15,7 @@ use bun_core::time::MS_PER_S;
 use bun_crypto::key::KeyObjectData;
 use bun_crypto::{CryptoErrorStore, x509};
 use bun_jsc::ErrorCode;
-use bun_jsc::bindgen::{
-    BufferSource, Error, JsHeap, JsLocal, JsPayload as _, JsScope, JsWrapper, Result,
-};
+use bun_jsc::bindgen::{Error, JsHeap, JsLocal, JsPayload as _, JsScope, JsWrapper, Result};
 use bun_jsc::js_object::Identifier;
 
 use super::byte_source::StringOrBufferSource;
@@ -310,8 +308,30 @@ impl X509Certificate {
         Ok(key.as_value().as_value())
     }
 
-    pub(crate) fn get_raw<'a>(&self, heap: &JsHeap<'a>) -> Result<'a, JsLocal<'a, BufferSource>> {
-        heap.create_buffer(&self.x509.to_der().ok_or(AllocError)?)
+    /// The `Buffer` that every read of `raw` answers, made by the first one.
+    fn cached_raw<'a>(
+        &self,
+        this: JsWrapper<'a, Self>,
+        heap: &JsHeap<'a>,
+    ) -> Result<'a, JsLocal<'a>> {
+        if let Some(raw) = js_X509Certificate::raw(this, heap) {
+            return Ok(raw);
+        }
+        let der = self.x509.to_der().ok_or(AllocError)?;
+        let raw = heap.create_buffer(&der)?.as_value();
+        js_X509Certificate::set_raw(this, heap, raw);
+        Ok(raw)
+    }
+
+    /// `undefined` once the buffer has been detached, as for an empty one.
+    pub(crate) fn get_raw<'a>(
+        &self,
+        this: JsWrapper<'a, Self>,
+        heap: &JsHeap<'a>,
+    ) -> Result<'a, JsLocal<'a>> {
+        let raw = self.cached_raw(this, heap)?;
+        let is_detached = (raw.as_buffer_source()).is_some_and(|it| it.is_detached());
+        Ok(if is_detached { JsLocal::UNDEFINED } else { raw })
     }
 
     pub(crate) fn get_serial_number<'a>(&self, heap: &JsHeap<'a>) -> Result<'a, Text<'a>> {
@@ -347,16 +367,8 @@ impl X509Certificate {
         this: JsWrapper<'a, Self>,
         cx: &mut JsScope<'a>,
     ) -> Result<'a, JsLocal<'a>> {
-        let raw = match js_X509Certificate::raw(this, &cx.heap) {
-            Some(raw) => raw,
-            None => {
-                let raw = self.get_raw(&cx.heap)?.as_value();
-                js_X509Certificate::set_raw(this, &cx.heap, raw);
-                raw
-            }
-        };
-        let object = bun_x509::to_js(&self.x509, cx.global())?;
-        object.put(cx.global(), "raw", raw.to_js());
+        let raw = self.cached_raw(this, &cx.heap)?;
+        let object = bun_x509::to_js_with_raw(&self.x509, cx.global(), Some(raw.to_js()))?;
         Ok(JsLocal::new(&cx.heap, object))
     }
 

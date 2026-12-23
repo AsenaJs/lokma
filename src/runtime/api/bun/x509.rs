@@ -1,9 +1,7 @@
 //! The certificate object of `node:tls`, which `fetch`, `WebSocket` and SQL hand out too.
 
 use bun_boringssl::certificate::{self, KeyFields};
-use bun_boringssl_sys::{
-    ERR_clear_error, EVP_sha1, EVP_sha256, EVP_sha512, X509, X509_NAME,
-};
+use bun_boringssl_sys::{ERR_clear_error, EVP_sha1, EVP_sha256, EVP_sha512, X509, X509_NAME};
 use bun_core::{EncodedSlice, String as BunString};
 use bun_jsc::{
     ArrayBuffer, EncodedSliceJsc as _, ErrorCode, JSGlobalObject, JSValue, JsError, JsResult,
@@ -12,6 +10,15 @@ use bun_jsc::{
 
 /// The object of `getPeerCertificate()`. Its property names and their order are Node's.
 pub(crate) fn to_js(cert: &X509, global: &JSGlobalObject) -> JsResult<JSValue> {
+    to_js_with_raw(cert, global, None)
+}
+
+/// [`to_js`] with a `raw` that exists already, so the certificate is not encoded again.
+pub(crate) fn to_js_with_raw(
+    cert: &X509,
+    global: &JSGlobalObject,
+    raw: Option<JSValue>,
+) -> JsResult<JSValue> {
     let object = JSValue::create_empty_object(global, 0);
     object.put(global, "subject", name_object(global, cert.subject_name())?);
     object.put(global, "issuer", name_object(global, cert.issuer_name())?);
@@ -46,8 +53,14 @@ pub(crate) fn to_js(cert: &X509, global: &JSGlobalObject) -> JsResult<JSValue> {
     object.put(global, "ext_key_usage", usage);
     let serial = certificate::serial_number(cert).ok_or_else(|| failed(global))?;
     object.put(global, "serialNumber", undefined_if_empty(global, &serial)?);
-    let der = cert.to_der().ok_or_else(|| failed(global))?;
-    object.put(global, "raw", ArrayBuffer::create_buffer(global, &der)?);
+    let raw = match raw {
+        Some(raw) => raw,
+        None => {
+            let der = cert.to_der().ok_or_else(|| failed(global))?;
+            ArrayBuffer::create_buffer(global, &der)?
+        }
+    };
+    object.put(global, "raw", raw);
     object.put(global, "ca", JSValue::from(certificate::is_authority(cert)));
     ERR_clear_error();
     Ok(object)

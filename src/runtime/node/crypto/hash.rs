@@ -228,7 +228,7 @@ impl Hash {
             });
         })?;
         if has_failed {
-            return caller.fail_update(heap, hash_update_failed);
+            return Err(hash_update_failed(heap));
         }
         Ok(true)
     }
@@ -441,12 +441,13 @@ impl Hmac {
         encoding: JsLocal<'a>,
     ) -> Result<'a, JsLocal<'a>> {
         if self.ctx.get().is_none() {
-            if encoding.to_js().is_symbol() {
-                return encode(&cx.heap, &[], Encoding::Buffer);
-            }
-            return match parse_digest_encoding(cx, encoding)? {
-                Encoding::Buffer => encode(&cx.heap, &[], Encoding::Buffer),
-                _ => Ok(cx.heap.empty_string().as_value()),
+            let named = match encoding.as_string() {
+                Some(name) => encoding_by_name(&cx.heap, name)?,
+                None => None,
+            };
+            return match named {
+                None | Some(Encoding::Buffer) => encode(&cx.heap, &[], Encoding::Buffer),
+                Some(_) => Ok(cx.heap.empty_string().as_value()),
             };
         }
         let encoding = parse_digest_encoding(cx, encoding)?;

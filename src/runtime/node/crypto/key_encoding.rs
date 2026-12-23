@@ -273,7 +273,6 @@ pub(super) fn parse_private_key_encoding<'a>(
     let unencryptable_type = match encoding {
         KeyEncoding::DerOrPem(DerOrPem::Der, PkEncodingType::Pkcs1) => Some("pkcs1"),
         KeyEncoding::DerOrPem(DerOrPem::Der, PkEncodingType::Sec1) => Some("sec1"),
-        KeyEncoding::Jwk => Some("jwk"),
         _ => None,
     };
     if let Some(type_name) = unencryptable_type {

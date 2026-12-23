@@ -6,6 +6,7 @@ const method = { enumerable: false, invalidThis: "throwAsNode", ...js } as const
 const accessor = { invalidThis: "accept", capability: "heap", throws: true } as const;
 const subclass = { configurable: true, inheritsToStringTag: true } as const;
 const construct = { args: { handle: b.any }, rustName: "constructor_with_handle", ...js } as const;
+const typedConstruct = { args: { type: b.any, handle: b.any }, rustName: "constructor", ...js } as const;
 const exportMethod = (rustName: string) =>
   ({ args: { options: b.any }, returns: b.any.returning("string", "object"), rustName, ...method }) as const;
 
@@ -83,13 +84,13 @@ export const AsymmetricKeyObject = b.class({
 export const PublicKeyObject = b.class({
   extends: AsymmetricKeyObject,
   ...subclass,
-  construct,
+  construct: typedConstruct,
   proto: { export: exportMethod("export_public") },
 });
 
 export const PrivateKeyObject = b.class({
   extends: AsymmetricKeyObject,
   ...subclass,
-  construct,
+  construct: typedConstruct,
   proto: { export: exportMethod("export_private") },
 });

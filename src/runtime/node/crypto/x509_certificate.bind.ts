@@ -29,6 +29,7 @@ export const X509Certificate = b.class({
   jsType: "JSC::ObjectType",
   configurable: true,
   estimatedSize: true,
+  internalFields: { raw: b.any },
   construct: { args: { buffer: b.any }, ...js },
   proto: {
     ca: { getter: b.bool, ...brandCheck },
@@ -50,7 +51,7 @@ export const X509Certificate = b.class({
     issuerCertificate: { getter: b.any, ...heapMethod, throws: false },
     keyUsage: { getter: b.any, ...heapMethod },
     publicKey: { getter: b.any, cache: true, ...js, ...brandCheck },
-    raw: { getter: b.bufferSource, ...cached },
+    raw: { getter: b.any, passThis: true, ...heapMethod },
     serialNumber: { getter: text, ...cached },
     signatureAlgorithm: { getter: text.optional, ...heapMethod, throws: false },
     signatureAlgorithmOid: { getter: text.optional, ...heapMethod },

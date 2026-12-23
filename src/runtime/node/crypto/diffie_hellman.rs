@@ -508,7 +508,7 @@ impl ECDH {
                 return Ok(heap.empty_string().as_value());
             }
             let group = EC_GROUP::from_curve_nid(curve_nid_by_short_name(heap, curve)?)
-                .ok_or_else(|| operation_failed(heap, "Failed to get EC_GROUP"))?;
+                .ok_or_else(|| heap.error(format_args!("Failed to get EC_GROUP")))?;
             let point = group.decode_point(key.as_racy_bytes());
             let point = point.ok_or_else(|| operation_failed(heap, DECODE_POINT_FAILED))?;
             (group.encode_point(&point, form))
