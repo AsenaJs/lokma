@@ -17,6 +17,10 @@ int32_t Bun__onLoadNamespaceLength(const BunString *key)
 
 static bool is_in_preload;
 
+void Bun__Mock__forgetDynamicImports(JSContext *realm)
+{
+}
+
 bool JSMock__isInPreload(JSContext *realm)
 {
     return is_in_preload;

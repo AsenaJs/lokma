@@ -368,6 +368,11 @@ JSValue lk_process_env(JSContext *realm)
     return env;
 }
 
+LkValue Bun__Mock__didStartDynamicImport(JSContext *realm, LkValue import, LkValue key)
+{
+    return LK_UNDEFINED;
+}
+
 JSValue lk_test_module(JSContext *realm, JSValueConst filename)
 {
     JSValue module = JS_NewObject(realm);

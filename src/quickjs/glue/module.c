@@ -14,6 +14,7 @@
 #endif
 
 JSValue json_parse(JSContext *ctx, JSValueConst text);
+LkValue Bun__Mock__didStartDynamicImport(JSContext *ctx, LkValue import, LkValue key);
 
 #define MODULE_PLACEHOLDER "\x01"
 /// `DiagnosticsHook::ModuleRequire` and `ModuleImport` of src/jsc/diagnostics_channel.rs.
@@ -3892,6 +3893,43 @@ static JSValue module_import_settled(JSContext *ctx, JSValueConst this_value, in
     return JS_UNDEFINED;
 }
 
+/// `data`: what settles the promise of an `import()`, and what fulfills the one that the test runner watches.
+static JSValue module_import_watched(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv, int magic, JSValueConst *data)
+{
+    JS_FreeValue(ctx, JS_Call(ctx, data[1], JS_UNDEFINED, 0, NULL));
+    return JS_Call(ctx, data[0], JS_UNDEFINED, argc, argv);
+}
+
+/// For `vi.dynamicImportSettled()`: tells the test runner of an `import()`. It gets a promise beside the one of the program,
+/// which is fulfilled just before that one settles either way, so the program's promise behaves as without it.
+static void module_watch_import(JSContext *ctx, JSAtom key, JSValue *resolve, JSValue *reject)
+{
+    JSValue own[2];
+    JSValue watched = JS_NewPromiseCapability(ctx, own);
+    if (JS_IsException(watched)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return;
+    }
+    JSValue *settlers[] = { resolve, reject };
+    for (int i = 0; i < 2; i++) {
+        JSValueConst data[] = { *settlers[i], own[0] };
+        JSValue wrapper = JS_NewCFunctionData(ctx, module_import_watched, 1, 0, 2, data);
+        if (JS_IsException(wrapper)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            continue;
+        }
+        JS_FreeValue(ctx, *settlers[i]);
+        *settlers[i] = wrapper;
+    }
+    JSValue name = JS_AtomToString(ctx, key);
+    if (Bun__Mock__didStartDynamicImport(ctx, lk_peek(watched), lk_peek(name)) == LK_EMPTY)
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    JS_FreeValue(ctx, name);
+    JS_FreeValue(ctx, own[0]);
+    JS_FreeValue(ctx, own[1]);
+    JS_FreeValue(ctx, watched);
+}
+
 static void module_dynamic_import_in_context(JSContext *ctx, const char *basename, const char *filename, JSValue token, JSValueConst attributes, void *opaque)
 {
     LkRuntime *runtime = lk_runtime(ctx);
@@ -3924,6 +3962,8 @@ static void module_dynamic_import_in_context(JSContext *ctx, const char *basenam
     bool is_traced_off = JS_IsException(finish);
     ModuleEntry *entry = is_traced_off || JS_IsException(specifier) || referrer == JS_ATOM_NULL ? NULL : module_entry_resolve(ctx, state, specifier, attributes, referrer, false);
     JSValue error = entry ? JS_UNDEFINED : JS_GetException(ctx);
+    if (entry && isBunTest)
+        module_watch_import(ctx, entry->key, &resolve, &reject);
     bool is_loading = entry && module_load_into(ctx, state, entry, resolve, js_dup(reject));
     if (entry && !is_loading)
         error = JS_GetException(ctx);

@@ -216,6 +216,18 @@ static void check_definitions(void)
     js("Reflect.set({ X: 1 }, 'X', 9, env)");
     CHECK(threw("TypeError"));
     CHECK(holds("Reflect.set({}, 'X2', 9, env) && env.X2 === '9'"));
+    LkValue object = Bun__ProcessEnv__ifCreated(ctx);
+    JSAtom name = JS_NewAtom(ctx, "SPIED");
+    int data = JS_PROP_C_W_E | JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_ENUMERABLE | JS_PROP_HAS_WRITABLE | JS_PROP_HAS_VALUE;
+    int accessor = JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE | JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_ENUMERABLE | JS_PROP_HAS_GET;
+    JSValue getter = lk_decode(js("(() => 'spied')"));
+    CHECK(!lk_process_env_force(ctx, lk_decode(object), name, js_int32(1), JS_UNDEFINED, JS_UNDEFINED, data));
+    CHECK(lk_process_env_force(ctx, lk_decode(object), name, JS_UNDEFINED, getter, JS_UNDEFINED, accessor));
+    CHECK(holds("env.SPIED === 'spied'"));
+    CHECK(lk_process_env_force(ctx, lk_decode(object), name, lk_decode(js("'back'")), JS_UNDEFINED, JS_UNDEFINED, data));
+    CHECK(holds("env.SPIED === 'back' && delete env.SPIED"));
+    CHECK(!lk_process_env_force(ctx, lk_decode(js("({})")), name, JS_UNDEFINED, getter, JS_UNDEFINED, accessor));
+    JS_FreeAtom(ctx, name);
     js("Object.freeze(env)");
     CHECK(threw("TypeError"));
     CHECK(holds("!Reflect.set(env, 'NEW', 1) && !('NEW' in env) && Reflect.set(env, 'X', 2) && env.X === '2'"));

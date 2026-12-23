@@ -16,6 +16,8 @@ EncodedSlice URL__queryWithLeadingQuestionMark(const void *url);
 BunString URL__getFileURLString(const BunString *path);
 BunString URL__getHrefJoin(const BunString *base, const BunString *relative, bool exclude_fragment);
 
+void Bun__Mock__forgetDynamicImports(JSContext *ctx);
+
 #ifdef _WIN32
 #define MODULE_MOCK_SEPARATOR '\\'
 #else
@@ -722,6 +724,18 @@ static bool module_mock_is_called_by(JSContext *ctx, LkValue factory_of)
     }
     lk_scope_close(runtime, mark);
     return is_called;
+}
+
+/// `vi.dynamicImportSettled()` does not wait for the import of a module whose factory is running: the factory may be what
+/// calls it.
+bool JSMock__isModuleMockWaitingForFactory(JSContext *ctx, LkValue key)
+{
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkInstance *instance = module_mock_registered(ctx, lk_decode(key));
+    bool is_waiting = instance && module_mock_of(instance)->stage == MODULE_MOCK_RUNNING;
+    lk_scope_close(runtime, mark);
+    return is_waiting;
 }
 
 JSValue lk_module_mock_redirect(JSContext *ctx, JSValue key, JSValueConst importer)
@@ -1812,6 +1826,7 @@ static bool module_mock_renew(JSContext *ctx, LkInstance *instance, void *opaque
 
 static LkValue module_mock_vi_reset_modules(JSContext *ctx, LkCallFrame *frame)
 {
+    Bun__Mock__forgetDynamicImports(ctx);
     lk_module_evict_all(ctx, true);
     return JS_HasException(ctx) ? LK_EMPTY : frame->this_value;
 }
@@ -1821,6 +1836,7 @@ static LkValue module_mock_jest_reset_modules(JSContext *ctx, LkCallFrame *frame
 {
     if (!module_mock_each(ctx, module_mock_renew, NULL))
         return LK_EMPTY;
+    Bun__Mock__forgetDynamicImports(ctx);
     lk_module_evict_all(ctx, false);
     return JS_HasException(ctx) ? LK_EMPTY : frame->this_value;
 }

@@ -278,6 +278,28 @@ static ProcessEnv *process_env_of(JSRuntime *rt, JSValueConst object)
     return state->ready ? JS_GetOpaque(object, state->class_id) : NULL;
 }
 
+/// `process.env` takes no accessor from a program, but `spyOn()` puts one on a variable and takes it away again. True if
+/// this wrote the property: `object` is the `process.env` of a thread that shares no variables, and the property is an
+/// accessor or becomes one.
+bool lk_process_env_force(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags)
+{
+    ProcessEnv *env = process_env_of(ctx->rt, object);
+    if (!env || env->store)
+        return false;
+    JSPropertyDescriptor descriptor;
+    int found = JS_GetOwnProperty(ctx, &descriptor, env->values, name);
+    if (found < 0)
+        return true;
+    bool was_accessor = found && (descriptor.flags & JS_PROP_GETSET);
+    if (found)
+        js_free_desc(ctx, &descriptor);
+    if (!was_accessor && !(flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)))
+        return false;
+    if (JS_DeleteProperty(ctx, env->values, name, 0) >= 0)
+        JS_DefineProperty(ctx, env->values, name, value, getter, setter, flags);
+    return true;
+}
+
 /// The place in `process_env_followed`, or PROCESS_ENV_FOLLOWED_COUNT.
 static int process_env_followed_index(JSRuntime *rt, JSAtom name)
 {

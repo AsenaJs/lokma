@@ -4,6 +4,8 @@
 LkValue Bun__Mock__call(JSContext *ctx, LkValue state, LkValue this_value, const LkValue *arguments, size_t count);
 LkValue Bun__Mock__construct(JSContext *ctx, LkValue state, LkValue new_target, const LkValue *arguments, size_t count);
 bool JSC__JSValue__isClass(LkValue value, JSContext *ctx);
+JSValue lk_node_vm_spy_target(JSContext *ctx, JSValueConst object, JSAtom name);
+bool lk_process_env_force(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags);
 
 /// The bits of a property's attributes, as `test_runner/mock/engine.rs` has them.
 enum {
@@ -415,6 +417,13 @@ static bool test_mock_is_slot_of_engine(JSContext *ctx, JSObject *p, JSAtom atom
 /// JavaScriptCore does.
 static void test_mock_force(JSContext *ctx, JSValueConst object, JSAtom atom, JSValueConst value, JSValueConst getter, JSValueConst setter, uint32_t attributes)
 {
+    int flags = test_mock_flags(attributes) | JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_ENUMERABLE;
+    if (attributes & TEST_MOCK_ACCESSOR)
+        flags = (flags & ~JS_PROP_WRITABLE) | JS_PROP_HAS_GET | JS_PROP_HAS_SET;
+    else
+        flags |= JS_PROP_HAS_WRITABLE | JS_PROP_HAS_VALUE;
+    if (lk_process_env_force(ctx, object, atom, value, getter, setter, flags))
+        return;
     JSObject *p = JS_VALUE_GET_OBJ(object);
     JSProperty *property;
     JSShapeProperty *shape = find_own_property(&property, p, atom);
@@ -537,7 +546,12 @@ LkValue JSMock__construct(JSContext *ctx, LkValue constructor, const LkValue *ar
 
 LkValue JSMock__spyTarget(JSContext *ctx, LkValue object, LkValue key)
 {
-    return lk_own(ctx, lk_dup(object));
+    JSAtom name = JS_ValueToAtom(ctx, lk_decode(key));
+    if (name == JS_ATOM_NULL)
+        return LK_EMPTY;
+    JSValue target = lk_node_vm_spy_target(ctx, lk_decode(object), name);
+    JS_FreeAtom(ctx, name);
+    return JS_IsException(target) ? LK_EMPTY : lk_own(ctx, target);
 }
 
 static bool test_mock_is_builtin_function(JSValueConst value)

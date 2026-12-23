@@ -353,6 +353,29 @@ static void option_errors(void)
     IS("failure(() => new Script('1', { get filename() { throw 7 } }))", "7");
 }
 
+static void spy_targets(void)
+{
+    js("var sandbox = Object.create({ inherited: 1 }); sandbox.own = 2; var c = createContext(sandbox); var g = runInContext('this', c)");
+    JSValue global = lk_decode(js("g"));
+    JSValue sandbox = lk_decode(js("sandbox"));
+    static const char *const names[] = { "own", "inherited", "parseInt", "missing" };
+    for (size_t i = 0; i < countof(names); i++) {
+        JSAtom name = JS_NewAtom(ctx, names[i]);
+        JSValue target = lk_node_vm_spy_target(ctx, global, name);
+        if (i == 0)
+            CHECK(lk_peek(target) == lk_peek(global));
+        else if (i == 1)
+            CHECK(lk_peek(target) == lk_peek(sandbox));
+        else
+            CHECK(lk_peek(target) != lk_peek(global) && lk_peek(target) != lk_peek(sandbox));
+        JS_FreeValue(ctx, target);
+        JSValue other = lk_node_vm_spy_target(ctx, sandbox, name);
+        CHECK(lk_peek(other) == lk_peek(sandbox));
+        JS_FreeValue(ctx, other);
+        JS_FreeAtom(ctx, name);
+    }
+}
+
 static void strings(void)
 {
     IS("failure(() => runInContext('eval(\"1\")', createContext({}, { codeGeneration: { strings: false } }))).message", "Code generation from strings disallowed for this context");
@@ -641,6 +664,6 @@ static void garbage(void)
 
 RUN_TESTS({ "setup", setup }, { "names", names }, { "inherited", inherited }, { "proxies", proxies }, { "descriptors", descriptors }, { "whole globals", whole_globals }, { "realms", realms },
     { "shadow realms of contexts", shadow_realms_of_contexts },
-    { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "time limits", time_limits }, { "own queue", own_queue },
+    { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "spy targets", spy_targets }, { "time limits", time_limits }, { "own queue", own_queue },
     { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },
     { "module contexts", module_contexts }, { "module meta", module_meta }, { "synthetic modules", synthetic_modules }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "garbage", garbage })
