@@ -1,6 +1,7 @@
 #include "promise.h"
 #include "../module.h"
 
+LkValue JSGlobalObject__tryTakeException(JSContext *ctx);
 void Bun__reportUnhandledError(JSContext *ctx, LkValue error);
 void Bun__handleRejectedPromise(JSContext *ctx, LkValue promise, LkValue rejection_owner);
 void Bun__handleHandledPromise(JSContext *ctx, LkValue promise);
@@ -202,11 +203,13 @@ static bool promise_vm_is_stopped(JSContext *ctx)
     return !Bun__VmHandle__scriptAllowed(state->vm_handle) || JSC__VM__executionForbidden(runtime->rt);
 }
 
+/// The report is of the exception, not of the bare value: it keeps where the value was thrown.
 static void promise_report(JSContext *ctx, JSValue error)
 {
     LkRuntime *runtime = lk_runtime(ctx);
     size_t mark = lk_scope_open(runtime);
-    Bun__reportUnhandledError(ctx, lk_own(ctx, error));
+    JS_Throw(ctx, error);
+    Bun__reportUnhandledError(ctx, JSGlobalObject__tryTakeException(ctx));
     lk_scope_close(runtime, mark);
 }
 

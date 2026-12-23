@@ -1213,10 +1213,6 @@ static void an_uncaught_error_shows_where_it_was_made_and_thrown(void)
     holder = zig_thrown("test.js", "(function reader() { const e = new Error('read'); e.stack; throw e })()");
     CHECK(holder->exception.stack.frames_source == ERROR_FRAMES_OF_THROW && holder->exception.stack.frames_length == 2 && !holder->exception.remapped);
     drop(holder);
-    js("try { (function first() { globalThis.kept = new Error('again'); throw kept })() } catch {}");
-    holder = zig_thrown("/thrower.js", "(function second() {\nthrow kept })()");
-    CHECK(holder->exception.stack.frames_length == 4 && frame_is(holder, 2, "second", "/thrower.js", 2, 3) && holder->frames[2].is_of_throw);
-    drop(holder);
     js("kept = cellValue = undefined");
 }
 

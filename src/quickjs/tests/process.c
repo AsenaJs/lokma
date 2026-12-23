@@ -305,6 +305,11 @@ bool Bun__Node__appendToFile(const uint8_t *path, size_t path_length, const uint
     return can_append;
 }
 
+LkValue JSGlobalObject__tryTakeException(JSContext *asked)
+{
+    return lk_own(asked, JS_GetException(asked));
+}
+
 void Bun__reportUnhandledError(JSContext *ctx, LkValue error)
 {
     note("report(");
