@@ -391,6 +391,24 @@ static void resets_modules(void)
     end();
 }
 
+static void a_reset_keeps_what_the_preloads_loaded_for_the_next_file(void)
+{
+    begin();
+    require_from("/app/x.js");
+    file("/app/stored.cjs", CJS, "exports.value = {}");
+    js("globalThis.inner = require('./stored.cjs')");
+    load("/app/user.js");
+    js("user = ns");
+    JSMock__didBeginTestFile(ctx);
+    js("vi.resetModules()");
+    load("/app/user.js");
+    CHECK(holds("ns !== user && require('./stored.cjs') !== inner"));
+    JSMock__undoModuleMocksOfTestFile(ctx, true);
+    load("/app/user.js");
+    CHECK(holds("ns === user && require('./stored.cjs') === inner"));
+    end();
+}
+
 static void mocks_builtins(void)
 {
     begin();
@@ -1022,6 +1040,7 @@ RUN_TESTS(
     { "a disposable mock ends", a_disposable_mock_ends },
     { "a hoisted factory may run too early", a_hoisted_factory_may_run_too_early },
     { "resets modules", resets_modules },
+    { "a reset keeps what the preloads loaded for the next file", a_reset_keeps_what_the_preloads_loaded_for_the_next_file },
     { "mocks builtins", mocks_builtins },
     { "a factory gets the original of its own module", a_factory_gets_the_original_of_its_own_module },
     { "what a factory loads does not keep the original", what_a_factory_loads_does_not_keep_the_original },
