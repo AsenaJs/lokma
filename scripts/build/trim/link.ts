@@ -553,7 +553,7 @@ export function layOut(session: LinkSession): Layout {
   writeReviewFiles(session.reviewDirectory, analysis.context, analysis.entries.entryPoints);
   writeSectionsFile(join(linker.work, "sections.txt"), analysis.context);
   writeRetainedFile(join(linker.work, "retained.txt"), analysis.context);
-  writeCutTables(analysis.reading.graph, layout.link.executable, layout.link.log);
+  writeCutTables(layout.link, analysis.reading.graph, session);
   format.tidyUp();
   rmSync(plan.firstExecutable, { force: true });
   for (const folder of ["split", "named"]) rmSync(join(linker.work, folder), { recursive: true, force: true });

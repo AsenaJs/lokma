@@ -1,10 +1,10 @@
 //! What the linker knew about the runtime: its sections, and the references between them.
 
-use crate::Error;
 use crate::elf::{ADDRESS_LIMIT, ALIGNMENT_LIMIT, is_within, u32_at, u64_at};
+use crate::{Error, Rules};
 
 const MAGIC: &[u8] = b"LOKMACUT";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const TRAILER_BYTES: usize = 32;
 const STREAMS: usize = 9;
 
@@ -87,8 +87,8 @@ pub struct Tables {
 }
 
 impl Tables {
-    /// Reads the tables that stand behind the end of `runtime`.
-    pub fn read(runtime: &[u8]) -> Result<Self, Error> {
+    /// Reads the tables that stand behind the end of `runtime`, and the rules for a cut that come with them.
+    pub fn read(runtime: &[u8]) -> Result<(Self, Rules), Error> {
         let length = length_of_tables(runtime);
         if length == 0 {
             return Err(Error::NoTables);
@@ -103,7 +103,14 @@ impl Tables {
         if unpacked.len() as u64 != u64_at(trailer, 0)? {
             return Err(Error::MalformedTables);
         }
-        Self::decode(&unpacked)
+        let length = u64_at(&unpacked, 0).map_err(|_| Error::MalformedTables)?;
+        let (tables, rules) = usize::try_from(length)
+            .ok()
+            .and_then(|length| unpacked[8..].split_at_checked(length))
+            .ok_or(Error::MalformedTables)?;
+        let tables = Self::decode(tables)?;
+        let rules = Rules::decode(rules, tables.sections.len())?;
+        Ok((tables, rules))
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Error> {
@@ -234,10 +241,10 @@ impl Tables {
 
 /// Numbers of seven bits a byte, the lowest first.
 #[derive(Clone, Copy)]
-struct Stream<'a>(&'a [u8]);
+pub(crate) struct Stream<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Stream<'a> {
-    fn take(&mut self, length: usize) -> Result<&'a [u8], Error> {
+    pub(crate) fn take(&mut self, length: usize) -> Result<&'a [u8], Error> {
         let (taken, rest) = self
             .0
             .split_at_checked(length)
@@ -246,7 +253,7 @@ impl<'a> Stream<'a> {
         Ok(taken)
     }
 
-    fn number(&mut self) -> Result<u64, Error> {
+    pub(crate) fn number(&mut self) -> Result<u64, Error> {
         let mut value = 0;
         for shift in (0..63).step_by(7) {
             let byte = self.take(1)?[0];
@@ -258,13 +265,13 @@ impl<'a> Stream<'a> {
         Err(Error::MalformedTables)
     }
 
-    fn length(&mut self) -> Result<usize, Error> {
+    pub(crate) fn length(&mut self) -> Result<usize, Error> {
         u32::try_from(self.number()?)
             .map(|value| value as usize)
             .map_err(|_| Error::MalformedTables)
     }
 
-    fn signed(&mut self) -> Result<i64, Error> {
+    pub(crate) fn signed(&mut self) -> Result<i64, Error> {
         let value = self.number()?;
         Ok((value >> 1) as i64 ^ -((value & 1) as i64))
     }

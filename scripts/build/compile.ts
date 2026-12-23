@@ -15,7 +15,7 @@ import { missingFunctionsFile, type StubInputs } from "./engine-stubs.ts";
 import { assert } from "./error.ts";
 import { btiScriptPath, usesBranchProtection } from "./flags.ts";
 import type { BuildNode, Graph, Rule } from "./graph.ts";
-import { cutTablesOf } from "./lokma/cut-tables.ts";
+import { cutLinkInputs, cutTablesOf } from "./lokma/link-inputs.ts";
 import { quote } from "./shell.ts";
 import { machoPostlinkCommand } from "./shims.ts";
 import { toolIdentityFile } from "./tools.ts";
@@ -612,6 +612,7 @@ function linkEdge(n: Graph, cfg: Config, absOut: string, objects: string[], opts
     ...(usesBranchProtection(cfg) ? [btiScriptPath(cfg)] : []),
     ...(opts.implicitInputs ?? []),
     ...(trimmable ? [...trimScripts(cfg), removableFeaturesJson(cfg), builtinUsesJson(cfg)] : []),
+    ...(trimmable ? cutLinkInputs(cfg.cwd) : []),
     ...lazyInputs,
   ];
   if (opts.nice !== undefined) node.nice = opts.nice;

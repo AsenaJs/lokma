@@ -39,7 +39,7 @@ import {
   versionScriptPaths,
 } from "./flags.ts";
 import type { Graph } from "./graph.ts";
-import { addCutTables, cutTablesOf } from "./lokma/cut-tables.ts";
+import { addCutTables, cutTablesOf } from "./lokma/link-inputs.ts";
 import { emitRust, windowsShimPath, type RustOutputs } from "./rust.ts";
 import { quote, slash } from "./shell.ts";
 import { emitShims, machoPostlinkCommand, machoPostlinkImplicitInputs } from "./shims.ts";
