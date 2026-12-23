@@ -90,6 +90,8 @@ LkValue lk_plugin_function(JSContext *context)
     return object_from(context, "plugin");
 }
 
+STAND_IN_FUNCTION(lk_profiler_heap_snapshot)
+
 LkValue lk_jsonl_object(JSContext *context)
 {
     return object_from(context, "jsonl");
@@ -185,7 +187,7 @@ static void install(void)
 }
 
 /// The table of src/jsc/bindings/BunObject.cpp as Bun shows it (`e`numerable, `c`onfigurable, `w`ritable), without
-/// what no unit provides: ModuleGraph, generateHeapSnapshot, WebView and secrets.
+/// what no unit provides: ModuleGraph, WebView and secrets.
 static void test_properties_order_and_attributes(void)
 {
     install();
@@ -199,7 +201,7 @@ static void test_properties_order_and_attributes(void)
                 "'markdown e-w', 'TOML e-w', 'XML e-w', 'YAML e-w', 'Transpiler e-w', 'embeddedFiles e-w', 'S3Client e-w',"
                 "'s3 e-w', 'CSRF e-w', 'allocUnsafe e-w', 'argv e-w', 'build e-w', 'concatArrayBuffers e-w', 'connect e-w',"
                 "'cron e-w', 'cwd --w', 'color e-w', 'deepEquals e-w', 'deepMatch e-w', 'deflateSync e-w', 'diff e-w', 'dns e--', 'enableANSIColors e-w',"
-                "'env e--', 'escapeHTML e-w', 'fetch e--', 'file e-w', 'fileURLToPath e-w', 'gc e-w', 'gunzipSync e-w',"
+                "'env e--', 'escapeHTML e-w', 'fetch e--', 'file e-w', 'fileURLToPath e-w', 'gc e-w', 'generateHeapSnapshot e-w', 'gunzipSync e-w',"
                 "'gzipSync e-w', 'hash e-w', 'indexOfLine e-w', 'inflateSync e-w', 'inspect e-w', 'isMainThread e--',"
                 "'isStandaloneExecutable e--', 'jest --w', 'listen e-w', 'udpSocket e-w', 'main e--', 'mmap e-w',"
                 "'nanoseconds e-w', 'openInEditor e-w', 'origin ---', 'version_with_sha ---', 'password e-w',"

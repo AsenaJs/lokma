@@ -1,0 +1,434 @@
+#include "harness.h"
+#include "../glue/profiler.c"
+
+void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
+{
+    free(impl);
+}
+
+size_t Bun__Feature__heap_snapshot;
+
+static size_t collections;
+
+size_t JSC__VM__runGC(JSRuntime *engine, bool sync)
+{
+    JS_RunGC(engine);
+    return 0;
+}
+
+size_t JSC__VM__heapSize(JSRuntime *engine)
+{
+    return 1000 + collections;
+}
+
+size_t JSC__VM__heapCapacity(JSRuntime *engine)
+{
+    return 2000;
+}
+
+size_t JSC__VM__extraMemorySize(JSRuntime *engine)
+{
+    return 30;
+}
+
+size_t lk_object_memory(const JSObject *object)
+{
+    size_t size = sizeof(*object) + object->shape->prop_size * sizeof(JSProperty);
+    if (object->class_id == JS_CLASS_ARRAY_BUFFER)
+        size += object->u.array_buffer->byte_length;
+    return size;
+}
+
+size_t lk_string_memory(const JSString *string)
+{
+    return sizeof(*string) + (string->len << string->is_wide_char);
+}
+
+void lk_error_remap_position(JSContext *context, BunString *source_url, int32_t *line, int32_t *column)
+{
+    JSValue url = lk_from_bun(context, source_url);
+    const char *text = JS_ToCString(context, url);
+    if (strstr(text, "mapped")) {
+        JSValue original = JS_NewString(context, "/original dir/source.ts");
+        lk_impl_deref(source_url->impl.wtf);
+        *source_url = lk_to_bun(context, original);
+        JS_FreeValue(context, original);
+        *line += 100;
+    }
+    JS_FreeCString(context, text);
+    JS_FreeValue(context, url);
+}
+
+static char made_directory[64];
+static char given_directory[64];
+
+bool Bun__mkdirp(JSContext *context, const char *path)
+{
+    snprintf(made_directory, sizeof(made_directory), "%s", path);
+    return strcmp(path, "refused") != 0;
+}
+
+void Bun__VirtualMachine__setSamplingProfilerDirectory(void *bun_vm, const BunString *directory)
+{
+    snprintf(given_directory, sizeof(given_directory), "%.*s", (int)directory->impl.wtf->length, (const char *)directory->impl.wtf->characters);
+}
+
+JSValue lk_error_with_code(JSContext *context, const char *code, const char *message)
+{
+    JSValue error = JS_NewError(context);
+    JS_DefinePropertyValueStr(context, error, "message", JS_NewString(context, message), JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
+    JS_DefinePropertyValueStr(context, error, "code", JS_NewString(context, code), JS_PROP_C_W_E);
+    return error;
+}
+
+static int on_interrupt(JSContext *context, void *opaque)
+{
+    if (lk_sampler)
+        lk_sampler(context, false);
+    return 0;
+}
+
+static LkValue spin(JSContext *context, LkCallFrame *frame)
+{
+    uint64_t end = js__hrtime_ns() + 30000000;
+    while (js__hrtime_ns() < end)
+        ;
+    return LK_UNDEFINED;
+}
+
+static void define(const char *name, LkHostFunction *function, int length)
+{
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, name, lk_new_host_function(ctx, name, length, function, false));
+    JS_FreeValue(ctx, global);
+}
+
+static void run_file(const char *source, const char *file)
+{
+    JSValue result = JS_Eval(ctx, source, strlen(source), file, JS_EVAL_TYPE_GLOBAL);
+    CHECK(!JS_IsException(result));
+    JS_FreeValue(ctx, result);
+}
+
+static const char *const reader =
+    "globalThis.read = text => {"
+    "  const s = JSON.parse(text), fields = 7, meta = s.snapshot.meta, types = meta.node_types[0], edgeTypes = meta.edge_types[0];"
+    "  const nodes = []; let first = 0;"
+    "  for (let i = 0; i < s.nodes.length; i += fields) {"
+    "    const node = { type: types[s.nodes[i]], name: s.strings[s.nodes[i + 1]], id: s.nodes[i + 2], size: s.nodes[i + 3], count: s.nodes[i + 4], edges: [] };"
+    "    nodes.push(node);"
+    "  }"
+    "  for (const node of nodes) {"
+    "    for (let k = 0; k < node.count; k++, first += 3) {"
+    "      const type = edgeTypes[s.edges[first]];"
+    "      node.edges.push({ type, name: type === 'element' ? s.edges[first + 1] : s.strings[s.edges[first + 1]], to: nodes[s.edges[first + 2] / fields] });"
+    "    }"
+    "  }"
+    "  return { s, nodes, edgesRead: first / 3, named: name => nodes.filter(n => n.name === name),"
+    "    follow: (node, ...names) => names.reduce((n, name) => n?.edges.find(e => e.name === name)?.to, node) };"
+    "};";
+
+static void install(void)
+{
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "snapshot", lk_new_host_function(ctx, "generateHeapSnapshot", 2, lk_profiler_heap_snapshot, false));
+    JS_FreeValue(ctx, global);
+    js(reader);
+    JS_SetInterruptHandler(rt, on_interrupt, NULL);
+}
+
+static void v8_form_is_consistent(void)
+{
+    install();
+    js("globalThis.text = snapshot('v8'); globalThis.heap = read(text); 0");
+    CHECK(holds("typeof text === 'string' && /^[\\x00-\\x7f]*$/.test(text)"));
+    CHECK(holds("Object.keys(heap.s).join() === 'snapshot,nodes,edges,trace_function_infos,trace_tree,samples,locations,strings'"));
+    CHECK(holds("heap.s.snapshot.meta.node_fields.join() === 'type,name,id,self_size,edge_count,trace_node_id,detachedness'"));
+    CHECK(holds("heap.s.nodes.length === heap.s.snapshot.node_count * 7 && heap.s.edges.length === heap.s.snapshot.edge_count * 3"));
+    CHECK(holds("heap.edgesRead === heap.s.snapshot.edge_count && heap.nodes.every(n => n.edges.every(e => e.to && typeof e.name !== 'undefined'))"));
+    CHECK(holds("heap.nodes[0].type === 'synthetic' && heap.nodes[0].name === '' && heap.nodes[0].edges[0].to === heap.nodes[1]"));
+    CHECK(holds("heap.nodes[1].name === '(GC roots)' && heap.nodes[1].edges.length > 0 && heap.nodes[0].edges.some(e => e.type === 'shortcut' && e.to.name === 'GlobalObject')"));
+    CHECK(holds("new Set(heap.nodes.map(n => n.id)).size === heap.nodes.length && heap.nodes.every(n => n.id % 2 === 1)"));
+    CHECK(holds("(() => { const seen = new Set([heap.nodes[0]]), queue = [heap.nodes[0]];"
+                " for (const node of queue) for (const e of node.edges) if (!seen.has(e.to)) seen.add(e.to), queue.push(e.to);"
+                " return heap.nodes.length - seen.size <= 2; })()"));
+}
+
+static void v8_form_names_what_holds_what(void)
+{
+    js("globalThis.text = undefined; globalThis.heap = undefined;"
+       "class Leak { constructor() { this.payload = 'needle' + 1; this['ünïcode 16 \\u{1F600}'] = [new Leak.Item]; this[Symbol('tag')] = 10n ** 40n; } }"
+       "Leak.Item = class Item {};"
+       "globalThis.kept = new Leak;"
+       "globalThis.closure = (() => { const captured = new Map([[{ key: 1 }, 'mapped value']]); return function reader() { return captured; }; })();"
+       "globalThis.bound = function target() {}.bind({ of: 'bound' }, 'argument');"
+       "globalThis.pattern = /ab+/gi; globalThis.surrogate = 'lone \\ud800 half';"
+       "globalThis.part = 'backing'.repeat(20000).slice(1, 100000);"
+       "Object.defineProperty(globalThis, 'access', { get: function fetch() { return 1; }, enumerable: true, configurable: true }); 0");
+    js("globalThis.heap = read(snapshot('v8')); globalThis.leak = heap.named('Leak').find(n => n.type === 'object'); 0");
+    CHECK(holds("leak && heap.follow(leak, 'payload').name === 'needle1' && heap.follow(leak, 'payload').type === 'string'"));
+    CHECK(holds("heap.follow(leak, 'ünïcode 16 \\u{1F600}').name === 'Array'"));
+    CHECK(holds("heap.follow(leak, 'ünïcode 16 \\u{1F600}', 0).name === 'Item'"));
+    CHECK(holds("heap.follow(leak, 'Symbol(tag)').type === 'bigint'"));
+    CHECK(holds("heap.follow(leak, '__proto__', 'constructor').type === 'closure' && heap.follow(leak, 'map').type === 'object shape'"));
+    CHECK(holds("heap.named('lone \\ud800 half').length === 1"));
+    CHECK(holds("heap.named('/ab+/gi').some(n => n.type === 'regexp')"));
+    CHECK(holds("heap.follow(heap.named('GlobalObject')[0], 'part').type === 'sliced string'"));
+    CHECK(holds("heap.follow(heap.named('GlobalObject')[0], 'part', 'parent').size > 140000"));
+    CHECK(holds("(() => { const reader = heap.named('reader').find(n => n.type === 'closure');"
+                " const map = heap.follow(reader, 'captured', 'captured'); return map.name === 'Map' && map.edges.some(e => e.name === 'value' && e.to.name === 'mapped value'); })()"));
+    CHECK(holds("heap.named('bound target').some(n => heap.follow(n, 'bound_this') && heap.follow(n, 'bound_argument').name === 'argument')"));
+    CHECK(holds("heap.named('GlobalObject')[0].edges.some(e => e.name === 'get access' && e.to.name === 'fetch')"));
+    CHECK(holds("heap.follow(heap.named('GlobalObject')[0], 'kept') === leak"));
+}
+
+static void numbers_stay_from_one_snapshot_to_the_next(void)
+{
+    js("globalThis.heap = undefined; globalThis.leak = undefined; globalThis.stable = new class Stable { };"
+       "globalThis.idOf = () => read(snapshot('v8')).named('Stable').find(n => n.type === 'object').id; 0");
+    js("globalThis.first = idOf(); globalThis.more = Array.from({ length: 100 }, () => ({})); globalThis.second = idOf(); 0");
+    CHECK(holds("first === second && first > 3"));
+}
+
+static void arguments_and_counting(void)
+{
+    size_t before = Bun__Feature__heap_snapshot;
+    CHECK(holds("snapshot('v8', 'arraybuffer') instanceof ArrayBuffer"));
+    CHECK(holds("String.fromCharCode(...new Uint8Array(snapshot('v8', 'arraybuffer'), 0, 11)) === '{\"snapshot\"'"));
+    CHECK(Bun__Feature__heap_snapshot == before + 2);
+    js("snapshot('x')");
+    CHECK(threw("TypeError"));
+    js("snapshot('v8', 'x')");
+    CHECK(threw("TypeError"));
+    js("snapshot('v8\\0junk')");
+    CHECK(threw("TypeError"));
+    js("snapshot('v8', 'arraybuffer\\0junk')");
+    CHECK(threw("TypeError"));
+    CHECK(holds("snapshot(1).type === 'Inspector' && snapshot().type === 'Inspector'"));
+}
+
+static void inspector_form(void)
+{
+    js("globalThis.held = new Map([['name', { inner: [new Set] }]]); globalThis.jsc = snapshot('jsc'); 0");
+    CHECK(holds("Object.keys(jsc).join() === 'version,type,nodes,nodeClassNames,edges,edgeTypes,edgeNames' && jsc.version === 3"));
+    CHECK(holds("jsc.nodes.length % 4 === 0 && jsc.edges.length % 4 === 0 && jsc.edgeTypes.join() === 'Internal,Property,Index,Variable'"));
+    CHECK(holds("jsc.nodes[0] === 0 && jsc.nodeClassNames[0] === '<root>' && jsc.nodes.every((v, i) => i % 4 || i === 0 || v > jsc.nodes[i - 4])"));
+    CHECK(holds("['Map', 'Set', 'Array', 'Object', 'Function', 'string'].every(name => jsc.nodeClassNames.includes(name))"));
+    CHECK(holds("(() => { const ids = new Set(jsc.nodes.filter((v, i) => i % 4 === 0));"
+                " return jsc.edges.every((v, i) => i % 4 > 1 || ids.has(v)); })()"));
+    CHECK(holds("jsc.edgeNames.includes('inner') && !jsc.edgeNames.includes('__proto__') && jsc.edges.some((v, i) => i % 4 === 2 && v === 2)"));
+    LkValue object = JSC__JSGlobalObject__generateHeapSnapshot(ctx);
+    CHECK(object != LK_EMPTY);
+    give("console", object);
+    CHECK(holds("console.type === 'Inspector'"));
+    js("held = jsc = console = undefined");
+}
+
+static void gives_strings_to_bun(void)
+{
+    BunString json = Bun__generateHeapSnapshotV8(rt);
+    CHECK(json.tag == LK_BUN_STRING_IMPL);
+    LkValue text = lk_own(ctx, lk_from_bun(ctx, &json));
+    lk_impl_deref(json.impl.wtf);
+    give("text", text);
+    CHECK(holds("JSON.parse(text).snapshot.node_count > 10"));
+    js("globalThis.big = new Uint8Array(1 << 20); globalThis.wide = { 'ключ': 'значение' }; text = undefined");
+    BunString markdown = Bun__generateHeapProfile(rt);
+    CHECK(markdown.tag == LK_BUN_STRING_IMPL);
+    give("md", lk_own(ctx, lk_from_bun(ctx, &markdown)));
+    lk_impl_deref(markdown.impl.wtf);
+    CHECK(holds("['# Bun Heap Profile', '## Summary', '## Top 50 Types by Retained Size', '## Top 50 Largest Objects', '## Retainer Chains',"
+                " '## GC Roots', '## All Objects', '## All Edges', '## String Values', '## Complete Type Statistics'].every(h => md.includes('\\n' + h) || md.startsWith(h))"));
+    CHECK(holds("md.includes('значение') && md.includes('ключ') && md.includes('| `ArrayBuffer` |') && md.includes('.0 MB')"));
+    CHECK(holds("/### 1\\. Object #\\d+ - `[^`]+` \\(.+ retained\\)\\n\\n```\\n.*\\[ROOT\\]/.test(md)"));
+    CHECK(holds("/\\| GC Roots \\| [1-9]\\d* \\|/.test(md) && md.includes(' -> ')"));
+    js("md = big = wide = undefined");
+}
+
+static LkValue profile_json(const char *source, const char *file, BunString *markdown)
+{
+    Bun__setSamplingInterval(500);
+    Bun__startCPUProfiler(rt);
+    run_file(source, file);
+    BunString json = { .tag = LK_BUN_STRING_EMPTY };
+    Bun__stopCPUProfiler(rt, &json, markdown);
+    LkValue text = lk_own(ctx, lk_from_bun(ctx, &json));
+    lk_impl_deref(json.impl.wtf);
+    return text;
+}
+
+static const char *const busy =
+    "function hot(n) {\n"
+    "  let x = 0;\n"
+    "  for (let i = 0; i < n; i++) x += i % 7 + Math.abs(0);\n"
+    "  return x;\n"
+    "}\n"
+    "const end = Date.now() + 60;\n"
+    "while (Date.now() < end) hot(20000);\n"
+    "spin();\n";
+
+static void cpu_profile(void)
+{
+    define("spin", spin, 0);
+    CHECK(!Bun__isCPUProfilerRunning() && lk_sampler == NULL);
+    BunString markdown = { .tag = LK_BUN_STRING_EMPTY };
+    give("json", profile_json(busy, "/dir with space/mapped.js", &markdown));
+    CHECK(!Bun__isCPUProfilerRunning() && lk_sampler == NULL);
+    give("md", lk_own(ctx, lk_from_bun(ctx, &markdown)));
+    lk_impl_deref(markdown.impl.wtf);
+    js("globalThis.p = JSON.parse(json); globalThis.of = name => p.nodes.filter(n => n.callFrame.functionName === name);"
+       "globalThis.hits = name => of(name).reduce((a, n) => a + n.hitCount, 0); 0");
+    CHECK(holds("Object.keys(p).join() === 'nodes,startTime,endTime,samples,timeDeltas'"));
+    CHECK(holds("p.samples.length === p.timeDeltas.length && p.samples.length > 20 && p.endTime > p.startTime && p.startTime > 1e15"));
+    CHECK(holds("p.nodes[0].callFrame.functionName === '(root)' && p.nodes.every((n, i) => n.id === i + 1)"));
+    CHECK(holds("p.samples.every(id => p.nodes[id - 1]) && p.nodes.reduce((a, n) => a + n.hitCount, 0) === p.samples.length"));
+    CHECK(holds("hits('hot') > p.samples.length / 4 && hits('spin') >= 1 && of('(module)').length === 1"));
+    CHECK(holds("of('hot')[0].callFrame.url === 'file:///original%20dir/source.ts' && of('hot')[0].callFrame.lineNumber === 100"));
+    CHECK(holds("of('spin')[0].callFrame.url === '' && of('spin')[0].callFrame.lineNumber === -1 && of('spin')[0].callFrame.scriptId === '0'"));
+    CHECK(holds("of('(module)')[0].children.includes(of('hot')[0].id)"));
+    CHECK(holds("of('hot')[0].positionTicks.length > 0 && of('hot')[0].positionTicks.every(t => t.line > 100 && t.line <= 105 && t.ticks > 0)"));
+    CHECK(holds("md.startsWith('# CPU Profile\\n\\n| Duration | Samples | Interval | Functions |') && md.includes('| 500us |')"));
+    CHECK(holds("['**Top 10:** `', '## Hot Functions (Self Time)', '## Call Tree (Total Time)', '## Function Details', '**Called by:**', '**Calls:**', '## Files'].every(h => md.includes(h))"));
+    CHECK(holds("md.includes('`/original dir/source.ts:10') && md.includes('`[native code]`') && md.includes('### `hot`')"));
+    js("json = md = p = undefined");
+}
+
+static void cpu_profile_without_samples_and_idle_time(void)
+{
+    Bun__setSamplingInterval(1000);
+    Bun__startCPUProfiler(rt);
+    BunString json = { .tag = LK_BUN_STRING_EMPTY };
+    Bun__stopCPUProfiler(rt, &json, NULL);
+    give("json", lk_own(ctx, lk_from_bun(ctx, &json)));
+    lk_impl_deref(json.impl.wtf);
+    CHECK(holds("JSON.parse(json).samples.length === 0 && JSON.parse(json).nodes.length === 1"));
+
+    Bun__startCPUProfiler(rt);
+    struct timespec pause = { .tv_nsec = 40000000 };
+    nanosleep(&pause, NULL);
+    run_file("for (let i = 0; i < 1000; i++);", "idle.js");
+    for (int i = 0; i < 200; i++)
+        run_file("for (let i = 0; i < 1000; i++);", "idle.js");
+    Bun__stopCPUProfiler(rt, &json, NULL);
+    give("json", lk_own(ctx, lk_from_bun(ctx, &json)));
+    lk_impl_deref(json.impl.wtf);
+    CHECK(holds("(p => { const idle = p.nodes.find(n => n.callFrame.functionName === '(idle)');"
+                " return idle && p.samples.reduce((a, s, i) => a + (s === idle.id ? p.timeDeltas[i] : 0), 0) > 30000; })(JSON.parse(json))"));
+}
+
+static void inspector_bindings(void)
+{
+    define("start", jsFunction_startCPUProfiler, 0);
+    define("stop", jsFunction_stopCPUProfiler, 0);
+    define("running", jsFunction_isCPUProfilerRunning, 0);
+    define("setInterval", jsFunction_setCPUSamplingInterval, 1);
+    CHECK(holds("setInterval(200); !running() && (start(), running())"));
+    CHECK(holds("for (let i = 0; i < 3e6; i++); JSON.parse(stop()).samples.length > 0 && !running()"));
+    js("setInterval('1')");
+    CHECK(threw("Error"));
+    js("setInterval(0)");
+    CHECK(threw("Error"));
+    js("setInterval(1.5)");
+    CHECK(threw("Error"));
+    CHECK(holds("setInterval(1000) === undefined"));
+}
+
+static void sampling_profiler_of_bun_jsc(void)
+{
+    define("startSamplingProfiler", lk_profiler_start_sampling, 1);
+    define("samplingProfilerStackTraces", lk_profiler_stack_traces, 1);
+    define("profile", lk_profiler_profile, 1);
+    define("startRemoteDebugger", lk_profiler_start_remote_debugger, 1);
+    BunString report = { .tag = LK_BUN_STRING_EMPTY };
+    Bun__SamplingProfiler__report(rt, &report);
+    CHECK(report.tag == LK_BUN_STRING_EMPTY);
+    js("samplingProfilerStackTraces()");
+    CHECK(threw("Error"));
+    js("startRemoteDebugger()");
+    CHECK(threw("Error"));
+    js("profile(1)");
+    CHECK(threw("TypeError"));
+    js("profile(() => { throw new RangeError('inside') })");
+    CHECK(threw("RangeError"));
+    CHECK(lk_sampler == NULL);
+
+    run_file("globalThis.work = function work(n) { let x = 0; const end = Date.now() + n; while (Date.now() < end) x++; return x; }", "/work.js");
+    js("globalThis.result = profile((a, b) => { work(a + b) }, 200, 20, 10); 0");
+    CHECK(lk_sampler == NULL);
+    CHECK(holds("Object.keys(result).join() === 'functions,bytecodes,stackTraces'"));
+    CHECK(holds("result.functions.includes('Sampling rate: 200.000000 microseconds. Total samples: ') && /\\d+    'work:\\/work\\.js:1'/.test(result.functions)"));
+    CHECK(holds("result.bytecodes.includes(\"'work:/work.js:\")"));
+    CHECK(holds("Object.keys(result.stackTraces).join() === 'interval,traces,sources' && result.stackTraces.interval === 0.0002"));
+    CHECK(holds("result.stackTraces.traces.some(t => t.frames[0].name === 'work' || t.frames.some(f => f.name === 'work'))"));
+    CHECK(holds("result.stackTraces.sources.some(s => s.url === '/work.js')"));
+
+    js("globalThis.later = 'pending'; profile(async ms => { await 0; work(ms); return 1 }, 200, 20).then(r => later = r); 0");
+    CHECK(lk_sampler != NULL);
+    jobs();
+    CHECK(lk_sampler == NULL);
+    CHECK(holds("Object.keys(later).join() === 'functions,bytecodes,stackTraces' && later.functions.includes('work')"));
+    js("globalThis.failed = 'pending'; profile(async () => { await 0; throw new RangeError('later') }).catch(e => failed = e.message); 0");
+    jobs();
+    CHECK(holds("failed === 'later'"));
+    CHECK(lk_sampler == NULL);
+
+    CHECK(holds("Object.keys(samplingProfilerStackTraces()).join() === 'interval,traces,sources' && samplingProfilerStackTraces().traces.length === 0"));
+    js("startSamplingProfiler(undefined, 5000)");
+    js("startSamplingProfiler()");
+    CHECK(holds("samplingProfilerStackTraces().interval === 0.005"));
+
+    js("startSamplingProfiler('dir', 200)");
+    CHECK(!strcmp(made_directory, "dir") && !strcmp(given_directory, "dir"));
+    js("startSamplingProfiler('refused')");
+    CHECK(threw("TypeError"));
+    js("startSamplingProfiler('a\\0b')");
+    CHECK(threw("TypeError"));
+    CHECK(holds("work(20), samplingProfilerStackTraces().traces.length > 0"));
+    CHECK(holds("samplingProfilerStackTraces().traces.length < 3"));
+    js("work(20)");
+    Bun__SamplingProfiler__report(rt, &report);
+    CHECK(report.tag == LK_BUN_STRING_IMPL);
+    give("report", lk_own(ctx, lk_from_bun(ctx, &report)));
+    lk_impl_deref(report.impl.wtf);
+    CHECK(holds("report.includes('Top functions') && report.includes('Hottest lines') && report.includes('work')"));
+    js("result = later = report = undefined");
+}
+
+static void collections_of_node_v8(void)
+{
+    LkValue binding = createNodeV8Binding(ctx);
+    CHECK(binding != LK_EMPTY);
+    give("v8", binding);
+    CHECK(holds("Object.keys(v8).join() === 'startGCProfiler,stopGCProfiler,discardGCProfiler' && Object.getPrototypeOf(v8) === null"));
+    CHECK(lk_collection_observer == NULL);
+    js("globalThis.a = v8.startGCProfiler(); globalThis.b = v8.startGCProfiler(); 0");
+    CHECK(lk_collection_observer != NULL);
+    lk_collection_observer(rt, false);
+    collections = 5;
+    lk_collection_observer(rt, true);
+    js("globalThis.events = v8.stopGCProfiler(a); v8.discardGCProfiler(b); 0");
+    CHECK(lk_collection_observer == NULL);
+    CHECK(holds("events.length === 1 && events[0].isFullCollection === true && events[0].usedBefore === 1000 && events[0].usedAfter === 1005"));
+    CHECK(holds("events[0].cost >= 0 && events[0].capacityBefore === 2000 && events[0].externalAfter === 30"));
+    CHECK(holds("v8.stopGCProfiler(a) === undefined && v8.stopGCProfiler(99) === undefined && v8.discardGCProfiler(99) === undefined"));
+    collections = 0;
+}
+
+static void ends_with_a_profiler_running(void)
+{
+    Bun__startCPUProfiler(rt);
+    js("globalThis.c = v8.startGCProfiler(); for (let i = 0; i < 1e6; i++); v8 = events = undefined");
+}
+
+RUN_TESTS({ "the V8 form is consistent", v8_form_is_consistent },
+    { "the V8 form names what holds what", v8_form_names_what_holds_what },
+    { "numbers stay from one snapshot to the next", numbers_stay_from_one_snapshot_to_the_next },
+    { "arguments and counting", arguments_and_counting },
+    { "the Inspector form", inspector_form },
+    { "gives strings to Bun", gives_strings_to_bun },
+    { "CPU profile", cpu_profile },
+    { "CPU profile without samples and idle time", cpu_profile_without_samples_and_idle_time },
+    { "inspector bindings", inspector_bindings },
+    { "sampling profiler of bun:jsc", sampling_profiler_of_bun_jsc },
+    { "collections of node:v8", collections_of_node_v8 },
+    { "ends with a profiler running", ends_with_a_profiler_running })
