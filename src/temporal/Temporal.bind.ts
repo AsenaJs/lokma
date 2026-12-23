@@ -1,6 +1,6 @@
 import * as b from "../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::namespace" });
+export default b.module({ rustPath: "crate::namespace", removable: "Temporal" });
 
 const js = { returns: b.any, capability: "js", throws: true } as const;
 const named = (names: string) => Object.fromEntries(names.split(" ").filter(Boolean).map(name => [name, b.any]));
@@ -17,6 +17,7 @@ const temporalClass = (name: string, module: string, definition: object) =>
   ({
     rustPath: `crate::${module}::${name}`,
     className: `Temporal.${name}`,
+    removable: "Temporal",
     configurable: true,
     enumerable: false,
     ...definition,

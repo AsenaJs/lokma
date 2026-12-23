@@ -1,6 +1,7 @@
 //! What the rest of the runtime asks `Temporal`. The callers declare these functions with the types of `bun_jsc`.
 
 use bun_jsc::{JSGlobalObject, JSValue, JsClass, JsError, JsResult, TemporalType};
+use bun_removable_features::Feature;
 use temporal_rs::options::{DisplayCalendar, ToStringRoundingOptions};
 use temporal_rs::{PlainDate, PlainDateTime, PlainTime, TimeZone, UtcOffset};
 
@@ -43,6 +44,7 @@ pub extern "C" fn Bun__JSValue__temporalType(value: JSValue) -> TemporalType {
 
 unsafe extern "C" {
     safe fn Bun__Temporal__isDisabled() -> bool;
+    safe fn Bun__throwForRemovedFeature(global: &JSGlobalObject, feature: u16) -> JSValue;
 }
 
 /// The object of a date or a time of TOML. `kind` is a `bun_ast::E::TomlDateTimeKind`.
@@ -74,12 +76,17 @@ pub unsafe extern "C" fn Bun__Temporal__fromDateTimeLiteral(
     length: usize,
     kind: u8,
 ) -> JSValue {
+    if bun_removable_features::is_removed(Feature::Temporal) {
+        return Bun__throwForRemovedFeature(global, Feature::Temporal.index());
+    }
     let text = unsafe { bun_core::ffi::slice(text, length) };
-    from_literal(global, text, kind).unwrap_or_else(|error| {
-        if matches!(error, JsError::OutOfMemory) {
-            let _ = global.throw_out_of_memory();
-        }
-        JSValue::ZERO
+    bun_removable_features::removable_body!(Temporal, ReturnDefault, {
+        from_literal(global, text, kind).unwrap_or_else(|error| {
+            if matches!(error, JsError::OutOfMemory) {
+                let _ = global.throw_out_of_memory();
+            }
+            JSValue::ZERO
+        })
     })
 }
 
@@ -162,16 +169,18 @@ pub unsafe extern "C" fn Bun__Temporal__toTOMLDateTime(
     buffer: *mut u8,
     capacity: usize,
 ) -> i32 {
-    let Ok(text) = toml_text(global, value) else {
-        return 0;
-    };
-    match text {
-        Some(text) if text.starts_with(|first: char| first.is_ascii_digit()) && text.len() <= capacity => {
-            unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), buffer, text.len()) };
-            text.len() as i32
+    bun_removable_features::removable_body!(Temporal, ReturnDefault, {
+        match toml_text(global, value) {
+            Ok(Some(text))
+                if text.starts_with(|first: char| first.is_ascii_digit()) && text.len() <= capacity =>
+            {
+                unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), buffer, text.len()) };
+                text.len() as i32
+            }
+            Ok(_) => -1,
+            Err(_) => 0,
         }
-        _ => -1,
-    }
+    })
 }
 
 /// `Bun.deepEquals` of two values of which one is an object of `Temporal`: they have no properties of their own, so what
@@ -182,55 +191,60 @@ pub extern "C" fn Bun__Temporal__deepEquals(one: JSValue, two: JSValue) -> i32 {
     if kind != Bun__JSValue__temporalType(two) {
         return 0;
     }
-    let equal = match kind {
-        TemporalType::None => return -1,
-        TemporalType::Instant => {
-            let (one, two) = (one.as_class_ref::<Instant>(), two.as_class_ref::<Instant>());
-            one.zip(two).is_some_and(|(one, two)| one.get().as_i128() == two.get().as_i128())
-        }
-        TemporalType::PlainDate => {
-            let (one, two) = (one.as_class_ref::<PlainDateObject>(), two.as_class_ref::<PlainDateObject>());
-            one.zip(two).is_some_and(|(one, two)| {
-                one.0.compare_iso(&two.0).is_eq()
-                    && one.0.calendar().identifier() == two.0.calendar().identifier()
-            })
-        }
-        TemporalType::PlainDateTime => {
-            let one = one.as_class_ref::<PlainDateTimeObject>();
-            let two = two.as_class_ref::<PlainDateTimeObject>();
-            one.zip(two).is_some_and(|(one, two)| {
-                one.0.compare_iso(&two.0).is_eq()
-                    && one.0.calendar().identifier() == two.0.calendar().identifier()
-            })
-        }
-        TemporalType::PlainTime => {
-            let (one, two) = (one.as_class_ref::<PlainTimeObject>(), two.as_class_ref::<PlainTimeObject>());
-            one.zip(two).is_some_and(|(one, two)| {
-                one.0.to_ixdtf_string(ToStringRoundingOptions::default()).ok()
-                    == two.0.to_ixdtf_string(ToStringRoundingOptions::default()).ok()
-            })
-        }
-        TemporalType::Duration => {
-            let (one, two) = (one.as_class_ref::<Duration>(), two.as_class_ref::<Duration>());
-            one.zip(two).is_some_and(|(one, two)| one.get() == two.get())
-        }
-        TemporalType::ZonedDateTime => {
-            let one = one.as_class_ref::<ZonedDateTimeObject>();
-            let two = two.as_class_ref::<ZonedDateTimeObject>();
-            one.zip(two).is_some_and(|(one, two)| {
-                crate::zoned_date_time::identity(&one.0) == crate::zoned_date_time::identity(&two.0)
-            })
-        }
-        TemporalType::PlainYearMonth => {
-            let one = one.as_class_ref::<PlainYearMonthObject>();
-            let two = two.as_class_ref::<PlainYearMonthObject>();
-            one.zip(two).is_some_and(|(one, two)| one.0 == two.0)
-        }
-        TemporalType::PlainMonthDay => {
-            let one = one.as_class_ref::<PlainMonthDayObject>();
-            let two = two.as_class_ref::<PlainMonthDayObject>();
-            one.zip(two).is_some_and(|(one, two)| one.0 == two.0)
-        }
-    };
-    i32::from(equal)
+    if matches!(kind, TemporalType::None) {
+        return -1;
+    }
+    bun_removable_features::removable_body!(Temporal, ReturnDefault, {
+        let equal = match kind {
+            TemporalType::None => return -1,
+            TemporalType::Instant => {
+                let (one, two) = (one.as_class_ref::<Instant>(), two.as_class_ref::<Instant>());
+                one.zip(two).is_some_and(|(one, two)| one.get().as_i128() == two.get().as_i128())
+            }
+            TemporalType::PlainDate => {
+                let (one, two) = (one.as_class_ref::<PlainDateObject>(), two.as_class_ref::<PlainDateObject>());
+                one.zip(two).is_some_and(|(one, two)| {
+                    one.0.compare_iso(&two.0).is_eq()
+                        && one.0.calendar().identifier() == two.0.calendar().identifier()
+                })
+            }
+            TemporalType::PlainDateTime => {
+                let one = one.as_class_ref::<PlainDateTimeObject>();
+                let two = two.as_class_ref::<PlainDateTimeObject>();
+                one.zip(two).is_some_and(|(one, two)| {
+                    one.0.compare_iso(&two.0).is_eq()
+                        && one.0.calendar().identifier() == two.0.calendar().identifier()
+                })
+            }
+            TemporalType::PlainTime => {
+                let (one, two) = (one.as_class_ref::<PlainTimeObject>(), two.as_class_ref::<PlainTimeObject>());
+                one.zip(two).is_some_and(|(one, two)| {
+                    one.0.to_ixdtf_string(ToStringRoundingOptions::default()).ok()
+                        == two.0.to_ixdtf_string(ToStringRoundingOptions::default()).ok()
+                })
+            }
+            TemporalType::Duration => {
+                let (one, two) = (one.as_class_ref::<Duration>(), two.as_class_ref::<Duration>());
+                one.zip(two).is_some_and(|(one, two)| one.get() == two.get())
+            }
+            TemporalType::ZonedDateTime => {
+                let one = one.as_class_ref::<ZonedDateTimeObject>();
+                let two = two.as_class_ref::<ZonedDateTimeObject>();
+                one.zip(two).is_some_and(|(one, two)| {
+                    crate::zoned_date_time::identity(&one.0) == crate::zoned_date_time::identity(&two.0)
+                })
+            }
+            TemporalType::PlainYearMonth => {
+                let one = one.as_class_ref::<PlainYearMonthObject>();
+                let two = two.as_class_ref::<PlainYearMonthObject>();
+                one.zip(two).is_some_and(|(one, two)| one.0 == two.0)
+            }
+            TemporalType::PlainMonthDay => {
+                let one = one.as_class_ref::<PlainMonthDayObject>();
+                let two = two.as_class_ref::<PlainMonthDayObject>();
+                one.zip(two).is_some_and(|(one, two)| one.0 == two.0)
+            }
+        };
+        i32::from(equal)
+    })
 }

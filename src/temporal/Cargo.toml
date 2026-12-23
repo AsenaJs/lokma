@@ -13,6 +13,7 @@ workspace = true
 bun_core.workspace = true
 bun_jsc.workspace = true
 bun_paths.workspace = true
+bun_removable_features.workspace = true
 bun_sys.workspace = true
 bun_threading.workspace = true
 bun_time_zone.workspace = true

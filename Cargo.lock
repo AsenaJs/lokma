@@ -2203,6 +2203,7 @@ dependencies = [
  "bun_core",
  "bun_jsc",
  "bun_paths",
+ "bun_removable_features",
  "bun_sys",
  "bun_threading",
  "bun_time_zone",
