@@ -51,9 +51,13 @@ export interface Rules {
   edges: Map<number, Set<number>>;
   learns: Map<number, Set<number>>;
   conditions: Condition[];
+  /** A node that stays only when one of the words is known, whatever refers to it. Without a word it never stays. */
+  guards: Map<number, number[]>;
   /** For a function in a table, the name of its first row: an error can say it. */
   names: Map<number, string>;
   builtins: BuiltinRule[];
+  /** Whether the rows of the built-in modules have bytecode, and not the texts that LOKMA_BUILTIN_TEXTS=1 keeps. */
+  hasBytecode: boolean;
   /** What stands in the place of what is left out: `src/quickjs/glue/cut.c`. */
   stubs: { call: number; throw: number; nothing: number; data: number };
 }
@@ -138,10 +142,8 @@ function shapeOf(label: string, size: number): TableShape | undefined {
   if (label === "builtins_host_functions") return { kind: "bindings", stride: 24, prefix: "b:" };
   if (label === "lk_natives") return { kind: "natives", stride: 32, prefix: "" };
   if (label === "lk_native_modules") return { kind: "native modules", stride: 16, prefix: "" };
-  if (label === "lk_builtin_modules" || label === "lk_builtin_functions") {
-    const stride = size % 48 === 0 ? 48 : 40;
-    return { kind: "builtins", stride, prefix: label === "lk_builtin_modules" ? "module" : "function" };
-  }
+  if (label === "lk_builtin_modules" || label === "lk_builtin_functions")
+    return { kind: "builtins", stride: 40, prefix: "" };
   if (label === "bindgen_generated_classes") return { kind: "class list", stride: 8, prefix: "" };
   return undefined;
 }
@@ -155,6 +157,8 @@ export interface RuleInput {
   texts: string;
   /** `src/quickjs/glue/asked.tsv`. */
   asked: string;
+  /** `src/lokma/cut/conditions.txt`. */
+  guards: string;
   demangle: (names: string[]) => string[];
   disassembler: string;
 }
@@ -172,6 +176,7 @@ class RuleBuilder {
   readonly #edges = new Map<number, Set<number>>();
   readonly #learns = new Map<number, Set<number>>();
   readonly #conditions: Condition[] = [];
+  readonly #guards = new Map<number, number[]>();
   readonly #names = new Map<number, string>();
   readonly #builtins = new Map<string, BuiltinRule>();
   readonly #builtinByName = new Map<string, BuiltinRule>();
@@ -212,6 +217,7 @@ class RuleBuilder {
     this.#addNativeLoads(loads);
     this.#addStart();
     for (const [name, prefix] of dispatchers) this.#addDispatcher(name, prefix);
+    this.#addGuards();
     return this.#finish();
   }
 
@@ -561,8 +567,46 @@ class RuleBuilder {
         );
   }
 
+  /** `is_bytecode` of the first `LkBuiltin`. */
+  #hasBytecode(): boolean {
+    const address = this.#graph.address[this.#byLabel.get("lk_builtin_modules")!]! + 36;
+    const section = this.#linked.at(address);
+    return section?.bytes?.[address - section.address] === 1;
+  }
+
+  #addGuards(): void {
+    const lines = readFileSync(this.input.guards, "utf8").split("\n");
+    const guards = lines.flatMap(line => {
+      if (line === "" || line.startsWith("#")) return [];
+      const [condition, pattern] = line.split("\t");
+      if (!condition || !pattern) this.#fail(`not a condition: ${line}`);
+      return [{ condition, pattern: new RegExp(pattern, "m"), matches: 0 }];
+    });
+    for (let node = 0; node < this.#graph.count; node++) {
+      if (!this.#isCode(node)) continue;
+      const name = this.#demangled[node]!;
+      const released = /^(?:core::ptr::drop_glue|core::mem::drop)::<(.*)/.exec(name)?.[1];
+      const object = this.#graph.object[node]!.replace(/^.*\/obj\//, "");
+      const subject = released === undefined ? `${name}\nobj:${object}` : released.replace(containers, "");
+      const guard = guards.find(({ pattern }) => pattern.test(subject));
+      if (guard === undefined) continue;
+      guard.matches++;
+      if (guard.condition === "always") continue;
+      const words = guard.condition === "never" ? [] : guard.condition.split(" ");
+      this.#guards.set(
+        node,
+        [...new Set(words.flatMap(word => [word, ...allOf(word)]))].map(word => this.#word(word)),
+      );
+    }
+    for (const { pattern, matches } of guards)
+      if (matches === 0) console.log(`rules for a cut: no function fits the condition ${pattern.source.slice(0, 80)}`);
+  }
+
   #finish(): Rules {
-    const heard = new Set(this.#conditions.flatMap(condition => condition.words));
+    const heard = new Set([
+      ...this.#conditions.flatMap(condition => condition.words),
+      ...[...this.#guards.values()].flat(),
+    ]);
     const kept = [...this.#words].filter(([, number]) => heard.has(number));
     const renumbered = new Map(kept.map(([, old], number) => [old, number]));
     const renumber = (words: Iterable<number>) => [...words].flatMap(word => renumbered.get(word) ?? []);
@@ -574,8 +618,10 @@ class RuleBuilder {
       edges: this.#edges,
       learns: new Map([...this.#learns].map(([node, words]) => [node, new Set(renumber(words))])),
       conditions: this.#conditions.map(condition => ({ ...condition, words: renumber(condition.words) })),
+      guards: new Map([...this.#guards].map(([node, words]) => [node, renumber(words)])),
       names: this.#names,
       builtins: [...this.#builtins.values()],
+      hasBytecode: this.#hasBytecode(),
       stubs: {
         call: stub("lokma_cut_call"),
         throw: stub("lokma_cut_throw"),
@@ -615,6 +661,16 @@ function isNameOfMethod(text: string, start: number, end: number): boolean {
     if (depth === 0) break;
   }
   return text[at] === "{" && !text.slice(Math.max(0, start - 9), start).endsWith("function ");
+}
+
+/** What a value is released with that lies in one of these is released with it. */
+const containers =
+  /^((core::option::Option|alloc::boxed::Box|alloc::rcs::(rc::Rc|arc::Arc)|bun_ptr::[a-z_:]+[A-Za-z]+|alloc::vec::Vec)<)+/;
+
+/** `p:Bun.*` for `p:Bun.serve`, `g:*` for `g:fetch`: a program that can read every member can read this one. */
+function allOf(word: string): string[] {
+  const path = /^(p:\w+\.|g:|i:)/.exec(word)?.[1];
+  return path === undefined ? [] : [path + "*"];
 }
 
 const holders = "process|Bun|console";

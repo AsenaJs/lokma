@@ -63,7 +63,10 @@ fn make_runtime(
             let kept = rules.keep(&tables, program.words.iter().map(|word| &word[..]));
             let texts = rules
                 .texts(&kept)
-                .map(|(name, text)| compile(name, text))
+                .map(|(name, text)| match rules.has_bytecode() {
+                    true => compile(name, text),
+                    false => Ok(text.to_vec()),
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             cut(&runtime, &tables, &rules, &kept, &texts, Order::AsLinked)
         }

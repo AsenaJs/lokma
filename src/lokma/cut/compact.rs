@@ -839,7 +839,7 @@ fn shuffle(items: &mut [usize], seed: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Reference;
+    use crate::rules::Stubs;
 
     const BASE: u64 = 0x20_0000;
     const DATA: u64 = 0x20_1000;
@@ -990,6 +990,75 @@ mod tests {
         }
         entries.dedup();
         assert!(entries.len() > 1);
+    }
+
+    /// Cuts [`runtime`] with `extra` flags for the second function, which nothing lets stay. The first function stands in
+    /// for all stubs, and the bytes of nobody for data that is left out.
+    fn without_second_function(extra: u8, names: &[(u32, &str)], order: Order) -> Vec<u8> {
+        let (file, tables) = runtime();
+        let explicit = flag::ROOT | flag::EXPLICIT;
+        let stubs = Stubs {
+            call: 2,
+            throw: 2,
+            nothing: 2,
+            data: 1,
+        };
+        let rules = Rules::of(&[explicit, 0, explicit, extra, flag::ROOT], names, stubs);
+        let kept = rules.keep(&tables, []);
+        let stays: Vec<bool> = (0..5).map(|section| kept.has_node(section)).collect();
+        assert_eq!(stays, [true, true, true, false, true]);
+        cut(&file, &tables, &rules, &kept, &[], order).unwrap()
+    }
+
+    #[test]
+    fn a_function_that_is_left_out_has_one_address_and_says_its_name() {
+        for order in [Order::AsLinked, Order::Shuffled(3)] {
+            let result = without_second_function(0, &[(3, "Bun.second")], order);
+            let image = Image::read(&result).unwrap();
+            let first = image.entry;
+            let stub = word(&image, follow(&image, first));
+            assert_eq!(follow(&image, first + 4) + 4, stub);
+            let code = image.offset_of(stub).unwrap();
+            assert_eq!((result[code], result[code + 5]), (0xBA, 0xE9));
+            let name = u64::from(word(&image, stub + 1) as u32);
+            let name = image.offset_of(name).unwrap();
+            assert_eq!(&result[name..name + 11], b"Bun.second\0");
+            assert_eq!(follow(&image, stub + 6) + 4, first);
+        }
+    }
+
+    #[test]
+    fn a_function_without_a_name_only_jumps() {
+        let result = without_second_function(0, &[], Order::AsLinked);
+        let image = Image::read(&result).unwrap();
+        let stub = word(&image, follow(&image, image.entry));
+        assert_eq!(result[image.offset_of(stub).unwrap()], 0xE9);
+        assert_eq!(follow(&image, stub + 1) + 4, image.entry);
+    }
+
+    #[test]
+    fn a_release_that_is_left_out_does_nothing() {
+        let result = without_second_function(flag::RELEASE, &[], Order::AsLinked);
+        let image = Image::read(&result).unwrap();
+        assert_eq!(word(&image, follow(&image, image.entry)), image.entry);
+    }
+
+    #[test]
+    fn a_table_can_have_zeros_for_what_is_left_out() {
+        let (file, tables) = runtime();
+        let explicit = flag::ROOT | flag::EXPLICIT;
+        let stubs = Stubs {
+            call: 2,
+            throw: 2,
+            nothing: 2,
+            data: 1,
+        };
+        let flags = [explicit | flag::ZEROED, 0, explicit, 0, flag::ROOT];
+        let rules = Rules::of(&flags, &[], stubs);
+        let kept = rules.keep(&tables, []);
+        let result = cut(&file, &tables, &rules, &kept, &[], Order::AsLinked).unwrap();
+        let image = Image::read(&result).unwrap();
+        assert_eq!(word(&image, follow(&image, image.entry)), 0);
     }
 
     #[test]

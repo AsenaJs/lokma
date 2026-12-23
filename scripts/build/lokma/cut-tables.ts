@@ -563,12 +563,18 @@ function encodeRules(rules: Rules): Buffer {
     out.signed(target - holder);
     list(words);
   }
+  out.number(rules.guards.size);
+  for (const [node, words] of rules.guards) {
+    out.number(node);
+    list(words);
+  }
   out.number(rules.names.size);
   for (const [node, name] of rules.names) {
     out.number(node);
     out.text(name);
   }
   for (const stub of [rules.stubs.call, rules.stubs.throw, rules.stubs.nothing, rules.stubs.data]) out.number(stub);
+  out.byte(rules.hasBytecode ? 1 : 0);
   out.number(rules.builtins.length);
   for (const { builtin, node, table, row, pieces } of rules.builtins) {
     out.byte(builtin.kind === "module" ? 1 : 0);
@@ -602,13 +608,16 @@ function encodeRules(rules: Rules): Buffer {
   return out.finish();
 }
 
-/** Writes the tables of a linked executable beside it. The linker printed `log`, with `--print-icf-sections`. */
+/**
+ * Writes the tables of a linked executable beside it, and gives what is in them. The linker printed `log`, with
+ * `--print-icf-sections`.
+ */
 export function writeCutTables(
   { executable, log }: Pick<Link, "executable" | "log">,
   graph: SectionGraph,
   { linker, demangler }: { linker: Pick<Linker, "output">; demangler: string | undefined },
-): void {
-  if (graph.format !== "elf" || graph.isArm64) return;
+): { rules: Rules; references: Reference[][] } | undefined {
+  if (graph.format !== "elf" || graph.isArm64) return undefined;
   const elf = openElf(executable, "r");
   if (elf === undefined) throw new BuildError(`${executable} is not an ELF file`);
   const linked = new Linked(elf, executable);
@@ -637,6 +646,7 @@ export function writeCutTables(
     executable,
     texts: join(dirname(linker.output), "codegen", "lokma_builtin_texts.c"),
     asked: resolve(import.meta.dirname, "../../../src/quickjs/glue/asked.tsv"),
+    guards: resolve(import.meta.dirname, "../../../src/lokma/cut/conditions.txt"),
     demangle: list => names.demangle(list),
     disassembler: demangler.replace(/llvm-cxxfilt(?=[^/]*$)/, "llvm-objdump"),
   });
@@ -653,7 +663,8 @@ export function writeCutTables(
   writeFileSync(tablesOf(executable), Buffer.concat([packed, trailer]));
   const count = builder.references.reduce((sum, list) => sum + list.length, 0);
   console.log(
-    `rules for a cut: ${rules.nodeCount - graph.count} further nodes, ${rules.words.length} words, ${rules.conditions.length} conditions, ${parts[1]!.length} bytes`,
+    `rules for a cut: ${rules.nodeCount - graph.count} further nodes, ${rules.words.length} words, ${rules.conditions.length} conditions, ${rules.guards.size} guarded functions, ${parts[1]!.length} bytes`,
   );
   console.log(`tables for a cut: ${graph.count} sections, ${count} references, ${packed.length + trailerBytes} bytes`);
+  return { rules, references: builder.references };
 }

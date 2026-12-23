@@ -138,9 +138,13 @@ pub struct Rules {
     conditions: Vec<Condition>,
     conditions_of_holder: Lists,
     conditions_of_word: Lists,
+    /// Whether a node stays only when one of some words is known.
+    is_guarded: Vec<bool>,
+    guarded_by_word: Lists,
     /// By section, the name of a function that a program can name.
     names: Vec<(u32, Box<[u8]>)>,
     pub(crate) stubs: Stubs,
+    has_bytecode: bool,
     pub(crate) builtins: Vec<Builtin>,
 }
 
@@ -148,14 +152,28 @@ pub struct Rules {
 #[derive(Debug)]
 pub struct Kept {
     pub(crate) lives: Vec<bool>,
+    /// For each node that stays, the one that let it stay first.
+    reasons: Vec<u32>,
+    /// For each word, the node that brought it. The program brings those without one.
+    sources: Vec<Option<u32>>,
     /// By the index of the built-in module in the rules.
     pub(crate) texts: Vec<(usize, Vec<u8>)>,
 }
 
 impl Kept {
-    /// Whether a section of the tables stays.
-    pub fn has_section(&self, section: usize) -> bool {
-        self.lives[section]
+    /// The node that let `node` stay first, a section or a further node of the rules. A root is its own reason.
+    pub fn reason_of(&self, node: usize) -> usize {
+        self.reasons[node] as usize
+    }
+
+    /// The node that brought a word of [`Rules::words`]. The program itself brings those without one.
+    pub fn source_of(&self, word: usize) -> Option<usize> {
+        self.sources[word].map(|node| node as usize)
+    }
+
+    /// Whether a section, or a further node of the rules, stays.
+    pub fn has_node(&self, node: usize) -> bool {
+        self.lives[node]
     }
 }
 
@@ -171,6 +189,16 @@ impl Rules {
             };
             (name, &text[..])
         })
+    }
+
+    /// Whether the built-in modules of the runtime are bytecode. If not, it compiles their texts itself.
+    pub fn has_bytecode(&self) -> bool {
+        self.has_bytecode
+    }
+
+    /// The sections come first, then the further nodes.
+    pub fn node_count(&self) -> usize {
+        self.node_count
     }
 
     /// Every word that a condition of the rules has: those that a program can add are among them.
@@ -288,6 +316,15 @@ impl Rules {
                 of_word.push((word, index as u32));
             }
         }
+        let mut is_guarded = vec![false; node_count];
+        let mut guarded = Vec::new();
+        for _ in 0..reader.stream.length()? {
+            let node = reader.node()?;
+            is_guarded[node] = true;
+            for word in reader.list(0, words.len())? {
+                guarded.push((word, node as u32));
+            }
+        }
         let mut names = (0..reader.stream.length()?)
             .map(|_| {
                 let node = reader.node()?;
@@ -305,6 +342,7 @@ impl Rules {
             nothing: stub()?,
             data: stub()?,
         };
+        let has_bytecode = reader.stream.take(1)?[0] != 0;
         let mut builtins = Vec::new();
         for _ in 0..reader.stream.length()? {
             builtins.push(Builtin {
@@ -326,6 +364,8 @@ impl Rules {
         Ok(Self {
             conditions_of_holder: Lists::from_pairs(node_count, &of_holder),
             conditions_of_word: Lists::from_pairs(words.len(), &of_word),
+            is_guarded,
+            guarded_by_word: Lists::from_pairs(words.len(), &guarded),
             words,
             flags,
             node_count,
@@ -334,8 +374,34 @@ impl Rules {
             conditions,
             names,
             stubs,
+            has_bytecode,
             builtins,
         })
+    }
+
+    /// Rules without words, for sections with `flags`.
+    #[cfg(test)]
+    pub(crate) fn of(flags: &[u8], names: &[(u32, &str)], stubs: Stubs) -> Self {
+        let lists = |count| Lists::from_pairs(count, &[]);
+        Self {
+            words: Vec::new(),
+            flags: flags.to_vec(),
+            node_count: flags.len(),
+            edges: lists(flags.len()),
+            learned: lists(flags.len()),
+            conditions: Vec::new(),
+            conditions_of_holder: lists(flags.len()),
+            conditions_of_word: lists(0),
+            is_guarded: vec![false; flags.len()],
+            guarded_by_word: lists(0),
+            names: names
+                .iter()
+                .map(|&(node, name)| (node, name.as_bytes().into()))
+                .collect(),
+            stubs,
+            has_bytecode: false,
+            builtins: Vec::new(),
+        }
     }
 
     pub(crate) fn has_flag(&self, section: usize, flag: u8) -> bool {
@@ -358,13 +424,16 @@ impl Rules {
             lives: vec![false; self.node_count],
             is_known: vec![false; self.words.len()],
             is_fulfilled: vec![false; self.conditions.len()],
+            is_closed: self.is_guarded.clone(),
+            reasons: vec![None; self.node_count],
+            sources: vec![None; self.words.len()],
             open: Vec::new(),
         };
         let mut used: Vec<&[u8]> = words.into_iter().collect();
         used.sort_unstable();
         for (number, word) in self.words.iter().enumerate() {
             if used.binary_search(&&word[..]).is_ok() {
-                marker.learn(number);
+                marker.learn(number, None);
             }
         }
         let Stubs {
@@ -375,10 +444,16 @@ impl Rules {
         } = self.stubs;
         let roots = (0..self.flags.len()).filter(|&section| self.has_flag(section, flag::ROOT));
         for section in roots.chain([call, throw, nothing, data]) {
-            marker.add(section);
+            marker.add(section, section);
         }
         marker.run();
-        let lives = marker.lives;
+        let Marker {
+            lives,
+            reasons,
+            sources,
+            ..
+        } = marker;
+        let reasons = reasons.into_iter().map(Option::unwrap_or_default).collect();
         let texts = self
             .builtins
             .iter()
@@ -386,7 +461,12 @@ impl Rules {
             .filter(|(_, builtin)| lives[builtin.node])
             .map(|(index, builtin)| (index, builtin.text(&lives)))
             .collect();
-        Kept { lives, texts }
+        Kept {
+            lives,
+            reasons,
+            sources,
+            texts,
+        }
     }
 }
 
@@ -397,26 +477,39 @@ struct Marker<'a> {
     is_known: Vec<bool>,
     /// For each condition, whether one of its words is known.
     is_fulfilled: Vec<bool>,
+    /// The guarded nodes of whose words none is known yet.
+    is_closed: Vec<bool>,
+    /// For each node that was reached, closed or not, from where it was first.
+    reasons: Vec<Option<u32>>,
+    sources: Vec<Option<u32>>,
     open: Vec<usize>,
 }
 
 impl Marker<'_> {
-    fn add(&mut self, node: usize) {
-        if !core::mem::replace(&mut self.lives[node], true) {
+    fn add(&mut self, node: usize, reason: usize) {
+        self.reasons[node].get_or_insert(reason as u32);
+        if !self.is_closed[node] && !core::mem::replace(&mut self.lives[node], true) {
             self.open.push(node);
         }
     }
 
-    fn learn(&mut self, word: usize) {
+    fn learn(&mut self, word: usize, source: Option<usize>) {
         if core::mem::replace(&mut self.is_known[word], true) {
             return;
         }
+        self.sources[word] = source.map(|node| node as u32);
         let rules = self.rules;
+        for &node in rules.guarded_by_word.of(word) {
+            self.is_closed[node as usize] = false;
+            if let Some(reason) = self.reasons[node as usize] {
+                self.add(node as usize, reason as usize);
+            }
+        }
         for &index in rules.conditions_of_word.of(word) {
             let condition = &rules.conditions[index as usize];
             self.is_fulfilled[index as usize] = true;
             if self.lives[condition.holder as usize] {
-                self.add(condition.target as usize);
+                self.add(condition.target as usize, condition.holder as usize);
             }
         }
     }
@@ -425,20 +518,20 @@ impl Marker<'_> {
         let rules = self.rules;
         while let Some(node) = self.open.pop() {
             for &target in rules.edges.of(node) {
-                self.add(target as usize);
+                self.add(target as usize, node);
             }
             let is_section = node < rules.flags.len();
             if is_section && !rules.has_flag(node, flag::EXPLICIT) {
                 for reference in self.tables.references_of(node) {
-                    self.add(reference.target as usize);
+                    self.add(reference.target as usize, node);
                 }
             }
             for &word in rules.learned.of(node) {
-                self.learn(word as usize);
+                self.learn(word as usize, Some(node));
             }
             for &index in rules.conditions_of_holder.of(node) {
                 if self.is_fulfilled[index as usize] {
-                    self.add(rules.conditions[index as usize].target as usize);
+                    self.add(rules.conditions[index as usize].target as usize, node);
                 }
             }
         }
@@ -486,7 +579,7 @@ mod tests {
     }
 
     /// Eight sections and a module of three pieces. Section 0 is a root with an explicit list: it leads to nothing by
-    /// itself, to 1 with the word `g:fetch`, to the module 8 with `i:fs`. Section 1 refers to 2. The module declares
+    /// itself, to 1 with the word `g:fetch`, to the module 8 with `i:fs`. Section 1 refers to 2, which `x:read` guards. The module declares
     /// `read` (10) and `write` (12), its exports (11) have a member for each (13, 14).
     fn rules() -> (Tables, Vec<u8>) {
         let to = |target| Reference {
@@ -525,8 +618,12 @@ mod tests {
                 .signed(target - holder as i64)
                 .list(0, words);
         }
+        out.number(2);
+        out.number(2).list(0, &[2]);
+        out.number(9).list(0, &[]);
         out.number(1).number(1).text("fetch");
         out.number(4).number(5).number(6).number(7);
+        out.0.push(1);
         out.number(1);
         out.0.push(1);
         out.text("node:fs").number(8).number(3).number(0);
@@ -564,8 +661,14 @@ mod tests {
     #[test]
     fn a_condition_needs_its_holder_and_a_word() {
         assert_eq!(kept(&[]).0, [0, 4, 5, 6, 7]);
-        assert_eq!(kept(&["g:fetch"]).0, [0, 1, 2, 4, 5, 6, 7]);
+        assert_eq!(kept(&["g:fetch"]).0, [0, 1, 4, 5, 6, 7]);
         assert_eq!(kept(&["g:unknown"]).0, [0, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn a_guarded_node_needs_a_reference_and_a_word() {
+        assert_eq!(kept(&["x:read"]).0, [0, 4, 5, 6, 7]);
+        assert_eq!(kept(&["g:fetch", "x:read"]).0, [0, 1, 2, 4, 5, 6, 7]);
     }
 
     #[test]
