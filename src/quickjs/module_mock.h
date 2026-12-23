@@ -18,6 +18,7 @@ JSValue lk_module_mock_require(JSContext *ctx, JSValueConst name);
 /// module it mocks gets the original. `importer` is the module whose `import` statement asks, `undefined` for `import()` and
 /// `require()`: it is forgotten when the factory ends. Takes `key` over, the caller owns the result.
 JSValue lk_module_mock_redirect(JSContext *ctx, JSValue key, JSValueConst importer);
+JSValue lk_module_mock_package_import(JSContext *ctx, JSValue key, JSValueConst importer, bool is_esm);
 
 /// The exports of a builtin that is imported as the original of its mock. `JS_UNINITIALIZED` if `key` is no such key. The
 /// caller owns the value.

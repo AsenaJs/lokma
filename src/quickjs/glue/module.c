@@ -3076,6 +3076,11 @@ static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom refe
         resolved = lk_module_mock_redirect(ctx, resolved, asking);
         JS_FreeValue(ctx, asking);
     }
+    if (isBunTest && referrer != JS_ATOM_NULL && !JS_HasException(ctx)) {
+        JSValue from = JS_AtomToString(ctx, referrer);
+        resolved = lk_module_mock_package_import(ctx, resolved, from, true);
+        JS_FreeValue(ctx, from);
+    }
     JSAtom key = JS_HasException(ctx) || JS_IsException(resolved) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, resolved);
     if (key != JS_ATOM_NULL && is_statement) {
         BunString name = lk_to_bun(ctx, resolved);
@@ -5532,6 +5537,8 @@ static JSValue module_require(JSContext *ctx, ModuleState *state, JSValueConst p
     JS_FreeValue(ctx, paths);
     if (state->factories && !JS_IsException(id) && (isBunTest || !module_is_builtin_name(ctx, id)))
         id = lk_module_mock_redirect(ctx, id, JS_UNDEFINED);
+    if (isBunTest && !JS_IsException(id))
+        id = lk_module_mock_package_import(ctx, id, parent_filename, false);
     LkStringView view;
     JSValue exports = JS_EXCEPTION;
     if (!JS_IsException(id) && lk_view(ctx, id, &view)) {

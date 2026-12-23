@@ -17,6 +17,11 @@ int32_t Bun__onLoadNamespaceLength(const BunString *key)
 
 static bool is_in_preload;
 
+bool Bun__isESModuleByExtensionOrPackageType(JSContext *realm, const BunString *path)
+{
+    return true;
+}
+
 void Bun__Mock__forgetDynamicImports(JSContext *realm)
 {
 }
@@ -150,6 +155,8 @@ static void mocks_what_is_not_loaded(void)
     CHECK(holds("inner === 'url'"));
     CHECK(run("mockModule('async-package', async () => { await 0; return { a: 'late' } }); globalThis.inner = (await import('async-package')).a"));
     CHECK(holds("inner === 'late' && require('async-package').a === 'late'"));
+    CHECK(run("mockModule('at-once', async () => ({ a: 'now', later: async () => await 1 }))"));
+    CHECK(holds("require('at-once').a === 'now'"));
     end();
 }
 
@@ -243,6 +250,15 @@ static void a_factory_that_fails_is_called_again(void)
     CHECK(holds("inner === 2"));
     CHECK(run("mockModule('not-an-object', async () => { await 0 }); await import('not-an-object').catch(error => { globalThis.inner = error.message })"));
     CHECK(holds("inner === 'mock(module, fn) requires a function that returns an object'"));
+    end();
+}
+
+static void packages_get_the_original(void)
+{
+    begin();
+    file("/app/node_modules/lib.js", ESM, "import { name } from '/app/leaf.js'; export const seen = name");
+    CHECK(run("vi.mock('./leaf.js', () => ({ name: 'mock' })); const { seen } = await import('./node_modules/lib.js'); globalThis.inner = [seen, (await import('./leaf.js')).name].join()"));
+    CHECK(holds("inner === 'leaf,mock'"));
     end();
 }
 
@@ -967,6 +983,7 @@ RUN_TESTS(
     { "a getter that throws changes nothing", a_getter_that_throws_changes_nothing },
     { "a pending factory patches later", a_pending_factory_patches_later },
     { "a factory that fails is called again", a_factory_that_fails_is_called_again },
+    { "packages get the original", packages_get_the_original },
     { "gives the original", gives_the_original },
     { "mocks the exports without a factory", mocks_the_exports_without_a_factory },
     { "jest gives the object as default", jest_gives_the_object_as_default },
