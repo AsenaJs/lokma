@@ -8,9 +8,14 @@ struct JSFunctionBytecode;
 /// The files of a program as bytecode, for `bun build --compile` and `--bytecode`. `glue/compiled.c` makes and reads them.
 ///
 /// The bytes are a `CompiledHeader`, the import attributes of the file, which the engine does not write, and what
-/// `JS_WriteObject` gives. They hold no source text. The header names the instruction set and the names that the engine
+/// `JS_WriteObject` gives. Those of `bun build` hold no source text, those of `lk_compiled_with_source` do. The header names the instruction set and the names that the engine
 /// is built with, so bytes of another engine are refused with a `SyntaxError`, not run. It also has the length and a
 /// hash of the text that they were made from, so bytes that are older than their text are found.
+
+/// The bytes for Node's compile cache. They hold the text, so that a function read from them has the same `toString()`
+/// and its errors the same messages as one compiled from the file. `handle` is for `CachedBytecode__deref`. False if the
+/// text does not compile.
+bool lk_compiled_with_source(const BunString *url, const BunString *source, bool is_module, uint8_t **bytes, size_t *length, void **handle);
 
 /// Reads an ES module. Every request points at what the module loader of the realm answers, with the attributes of the
 /// import. NULL with an exception if the bytes are of another engine or damaged.
