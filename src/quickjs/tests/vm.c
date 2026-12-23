@@ -1338,6 +1338,37 @@ static void native_memory_counts(void)
     CHECK(JSC__VM__extraMemorySize(rt) == 0 && vm_runtime(rt)->patience == 2);
 }
 
+static void the_first_cycle_can_be_given_a_budget(void)
+{
+    vm_collect(rt);
+    size_t before = vm_current_cycle(rt)->allowance;
+    JSC__Heap__setInitialAllocationBudget(rt, before + (64u << 20));
+    CHECK(vm_current_cycle(rt)->allowance == before + (64u << 20));
+    CHECK(rt->malloc_gc_threshold == vm_runtime(rt)->used_after_collection + vm_runtime(rt)->allowance);
+    JSC__Heap__setInitialAllocationBudget(rt, 1);
+    CHECK(vm_current_cycle(rt)->allowance == before + (64u << 20));
+    vm_collect(rt);
+    CHECK(vm_current_cycle(rt)->allowance < before + (64u << 20));
+}
+
+static void the_translation_of_the_jit_can_be_put_off(void)
+{
+#ifdef LOKMA_JIT
+    uint32_t calls = t2_calls_before;
+    JSC__VM__setStartupJITDeferralScale(rt, 10);
+    CHECK(t2_calls_before == calls * 10);
+    JSC__VM__setStartupJITDeferralScale(rt, 10);
+    CHECK(t2_calls_before == calls * 10);
+    JSC__VM__setStartupJITDeferralScale(rt, 1e300);
+    CHECK(t2_calls_before == UINT32_MAX / 2);
+    JSC__VM__setStartupJITDeferralScale(rt, 1);
+    CHECK(t2_calls_before == calls);
+#else
+    JSC__VM__setStartupJITDeferralScale(rt, 10);
+    CHECK(t2_calls_before == 0);
+#endif
+}
+
 static void the_pool_gives_its_memory_back(void)
 {
     size_t mark = lk_scope_open(runtime);
@@ -1696,6 +1727,8 @@ static const LkTest tests[] = {
     { "memory is collected", memory_is_collected },
     { "a request for a small collection gets one", a_request_for_a_small_collection_gets_one },
     { "native memory counts", native_memory_counts },
+    { "the first cycle can be given a budget", the_first_cycle_can_be_given_a_budget },
+    { "the translation of the JIT can be put off", the_translation_of_the_jit_can_be_put_off },
     { "the pool gives its memory back", the_pool_gives_its_memory_back },
     { "a dead object is not live", a_dead_object_is_not_live },
     { "buffers that can shrink", buffers_that_can_shrink },

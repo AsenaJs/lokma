@@ -46,7 +46,14 @@ impl Words {
             for text in core::mem::take(&mut self.texts) {
                 self.add(b"i:", without_node(&text));
                 for name in identifiers(&text) {
-                    for prefix in [&b"g:"[..], b"p:Bun.", b"p:process.", b"p:console.", b"i:"] {
+                    for prefix in [
+                        &b"g:"[..],
+                        b"n:",
+                        b"p:Bun.",
+                        b"p:process.",
+                        b"p:console.",
+                        b"i:",
+                    ] {
                         self.add(prefix, name);
                     }
                 }
@@ -61,6 +68,7 @@ impl Words {
     fn add_path(&mut self, path: &[u8]) {
         let (first, rest) = strings::split_once_char(path, b'.').unwrap_or((path, b""));
         self.add(b"g:", first);
+        self.add(b"n:", first);
         self.makes_code_from_text |= matches!(first, b"eval" | b"Function");
         if !rest.is_empty() && matches!(first, b"Bun" | b"process" | b"console") {
             let member = strings::split_once_char(rest, b'.').map_or(rest, |(member, _)| member);
@@ -72,6 +80,7 @@ impl Words {
         match path {
             b"" => {
                 self.add(b"g:", b"*");
+                self.add(b"n:", b"*");
                 for holder in [&b"Bun"[..], b"process", b"console"] {
                     self.add_all_of(holder);
                 }
@@ -109,6 +118,7 @@ mod tests {
     use super::*;
 
     const PATH: u32 = 0;
+    const ALL_OF: u32 = 1;
     const MODULE: u32 = 2;
     const ANY_MODULE: u32 = 3;
     const ANY_IMPORT: u32 = 4;
@@ -165,11 +175,22 @@ mod tests {
                 "i:string_decoder",
                 "i:@scope/a-b",
                 "g:Database",
+                "n:Database",
                 "p:Bun.require",
             ] {
                 assert!(says(&words, word), "{word} with {eval}");
             }
         }
+    }
+
+    #[test]
+    fn a_global_counts_as_the_native_one_too() {
+        assert_eq!(
+            words(&[(PATH, "WebSocket")]),
+            ["g:WebSocket", "n:WebSocket"]
+        );
+        assert!(says(&words(&[(ALL_OF, "")]), "n:*"));
+        assert!(!says(&words(&[(ALL_OF, "Bun")]), "n:*"));
     }
 
     #[test]

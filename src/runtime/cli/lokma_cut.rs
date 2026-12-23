@@ -108,6 +108,7 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
     }
     for word in identifiers(file.value.as_slice()) {
         words.add(b"w:", word);
+        words.add(b"q:", word);
     }
     let is_read = output_files
         .get(file.bytecode_index as usize)
