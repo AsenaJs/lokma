@@ -202,11 +202,16 @@ unsafe extern "C" {
     safe static FEATURES: RemovableFeatureState;
 }
 
-/// For the error about a feature that is gone: the value of `--keep` that a cut program is built with to have it, or an
-/// empty text if none brings it back. Null where the executable was not cut to its program.
+/// For the error about a feature that a cut left out: the value of `--keep` that brings it back, or an empty text if none
+/// does. Null for a feature that is there or that something else removed. `u16::MAX` stands for code from disk.
 #[unsafe(no_mangle)]
 extern "C" fn Lokma__valueThatKeeps(feature: u16) -> *const c_char {
-    if FEATURES.is_trimmed != RemovableFeatureState::CUT_TO_PROGRAM {
+    let feature = match feature {
+        u16::MAX => Feature::RuntimeTranspiler.index(),
+        feature => feature,
+    };
+    let mark = FEATURES.removal.get(usize::from(feature));
+    if mark != Some(&RemovableFeatureState::LEFT_OUT_BY_CUT) {
         return core::ptr::null();
     }
     let value: &CStr = match Feature::from_index(feature) {

@@ -527,6 +527,9 @@ static void says_that_a_module_is_not_in_the_executable(void)
     static const uint16_t wide[] = { '/', 0x11f };
     BunString string = { .tag = LK_BUN_STRING_SLICE, .impl.encoded = { (const unsigned char *)((uintptr_t)wide | LK_SLICE_UTF16), 2 } };
     CHECK(answers("result.message.startsWith(\"Cannot load '/\\u011f': it isn't\")", Bun__createModuleNotCompiledInError(ctx, 11, &string)));
+    value_that_keeps = "build:transpiler";
+    CHECK(answers("result.message.endsWith('build with --keep=build:transpiler to load code from disk.')", Bun__createModuleNotCompiledInError(ctx, 11, &string)));
+    value_that_keeps = NULL;
     code_generation_is_strict = true;
     CHECK(answers("result === 'no code from strings'", not_compiled_in("/a/b.js")));
     CHECK(answers("result.message.includes('Import it by name')", not_compiled_in("left-pad")));

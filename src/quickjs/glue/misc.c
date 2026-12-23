@@ -34,8 +34,8 @@ enum {
 
 MiscFeature Bun__RemovableFeature__describe(uint16_t feature);
 extern intptr_t Bun__placeInRemovedCode[2];
-/// `src/jsc/embedded_modules.rs`. For an executable that was cut to its program, the value of `--keep` that brings a feature
-/// back, or an empty text. NULL for any other executable.
+/// `src/jsc/embedded_modules.rs`. For a feature that a cut left out, the value of `--keep` that brings it back, or an empty
+/// text. NULL for any other feature. `UINT16_MAX` stands for code from disk.
 const char *Lokma__valueThatKeeps(uint16_t feature);
 
 LkValue Bun__JSBoundFunction__boundThis(LkValue value)
@@ -500,7 +500,7 @@ LkValue Bun__createModuleNotCompiledInError(JSContext *ctx, uint16_t code, const
         JS_FreeValue(ctx, name);
         return Bun__createCodeGenerationFromStringsError(ctx);
     }
-    if (Lokma__valueThatKeeps(0))
+    if (Lokma__valueThatKeeps(UINT16_MAX))
         return misc_error_about(ctx, code, "Cannot load '", name,
             "': it isn't in this executable, which only runs code that was compiled into it. Pass the file to the build as another entry point, or build with --keep=build:transpiler to load code from disk.");
     return misc_error_about(ctx, code, "Cannot load '", name,

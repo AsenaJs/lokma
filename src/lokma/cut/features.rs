@@ -8,7 +8,7 @@
 //! The runtime does not count as trimmed. A trimmed one reads the `execArgv` of each Worker with the parser of options,
 //! which no cut program has.
 
-use bun_removable_features::{Feature, RemovableFeatureState, Removal};
+use bun_removable_features::{Feature, RemovableFeatureState};
 
 use crate::Error;
 use crate::rules::{Kept, Rules};
@@ -34,7 +34,7 @@ pub fn mark_features(runtime: &mut [u8], rules: &Rules, kept: &Kept) -> Result<(
     let gone = rules.gone_features(kept).map(Feature::from_name);
     for feature in gone.chain(NEVER_THERE.map(Some)) {
         let feature = feature.ok_or(Error::MalformedTables)?;
-        runtime[removal + usize::from(feature.index())] = Removal::Unused as u8;
+        runtime[removal + usize::from(feature.index())] = RemovableFeatureState::LEFT_OUT_BY_CUT;
     }
     Ok(())
 }
@@ -43,6 +43,7 @@ pub fn mark_features(runtime: &mut [u8], rules: &Rules, kept: &Kept) -> Result<(
 mod tests {
     use super::*;
     use crate::rules::tests::rules;
+    use bun_removable_features::RuntimeRequirement;
 
     fn table() -> Vec<u8> {
         let mut table = vec![0; size_of::<RemovableFeatureState>()];
@@ -80,12 +81,16 @@ mod tests {
                 .map(|feature| removal + usize::from(feature.index()))
                 .collect();
             expected.sort_unstable();
-            assert_eq!(marked[1..], expected);
-            assert!((expected.iter()).all(|&at| runtime[at] == Removal::Unused as u8));
-            let is_trimmed = place(core::mem::offset_of!(RemovableFeatureState, is_trimmed));
-            let mark = RemovableFeatureState::CUT_TO_PROGRAM as u8;
-            assert_eq!((marked[0], runtime[is_trimmed]), (is_trimmed, mark));
+            assert_eq!(marked, expected);
+            let mark = RemovableFeatureState::LEFT_OUT_BY_CUT;
+            assert!((expected.iter()).all(|&at| runtime[at] == mark));
         }
+    }
+
+    #[test]
+    fn a_marked_runtime_is_not_whole() {
+        let is_gone = |feature| NEVER_THERE.contains(&feature);
+        assert!(!RuntimeRequirement::WholeRuntime.is_available_with(is_gone));
     }
 
     #[test]
