@@ -44,11 +44,41 @@ static void translate(bool does)
 #endif
 }
 
+/// Chooses the multipliers of the shape hash so that each shape that an object goes through, when it gets these properties one
+/// by one, has a slot of its own among the shapes that were seen once. With random ones, and with addresses in the hash, two of
+/// them share a slot now and then: then each takes the slot from the other and neither is seen to come again.
+static void give_each_shape_a_slot(const char *const *names, size_t count)
+{
+    JSValue prototype = JS_GetClassProto(ctx, JS_CLASS_OBJECT);
+    for (uint64_t odd = 1;; odd += 2) {
+        rt->shape_hash_mul[0] = odd * 0x9E3779B97F4A7C15u;
+        rt->shape_hash_mul[1] = odd * 0xC2B2AE3D27D4EB4Fu;
+        uint32_t hash = shape_initial_hash(JS_VALUE_GET_OBJ(prototype)), taken[16];
+        size_t placed = 0;
+        for (; placed < count; placed++) {
+            JSAtom atom = JS_NewAtom(ctx, names[placed]);
+            hash = shape_hash(rt, hash, atom, JS_PROP_C_W_E);
+            JS_FreeAtom(ctx, atom);
+            taken[placed] = hash % JS_KEPT_SHAPES;
+            size_t other = 0;
+            while (other < placed && taken[other] != taken[placed])
+                other++;
+            if (other < placed)
+                break;
+        }
+        if (placed == count)
+            break;
+    }
+    JS_FreeValue(ctx, prototype);
+}
+
 static void a_shape_that_comes_again_stays(void)
 {
     translate(false);
     static const char make[] = "kept = make()";
     js("globalThis.make = () => ({ sku: 1, count: 2, price: 3, name: 4, tags: 5, done: 6 }); undefined");
+    static const char *const names[] = { "sku", "count", "price", "name", "tags", "done" };
+    give_each_shape_a_slot(names, countof(names));
     size_t mark = lk_scope_open(runtime);
     js(make);
     js("kept = null");
