@@ -17,7 +17,7 @@ libraries="-lm -lpthread"
 suffix=
 case $(uname -s) in
   MINGW* | MSYS*)
-    libraries=
+    libraries=-Wl,-stack:16777216
     suffix=.exe
     common="$common -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_WARNINGS"
     ;;

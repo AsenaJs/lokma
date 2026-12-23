@@ -16,7 +16,7 @@ within() {
 threads=$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 4)
 [ "$threads" -le 12 ] || threads=12
 libraries="-lm -lpthread"
-case $(uname -s) in MINGW* | MSYS*) libraries= ;; esac
+case $(uname -s) in MINGW* | MSYS*) libraries=-Wl,-stack:16777216 ;; esac
 
 mkdir -p "$out/engine"
 cp "$upstream"/*.[ch] "$out/engine/"
