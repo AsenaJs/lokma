@@ -97,7 +97,7 @@ export function emitRemovableFeatures(ctx: Ctx): void {
 
 /** What the features files declare, for `builtinFeatureUses()` of `bun:internal-for-testing`. */
 function emitDeclaredUses(ctx: Ctx): void {
-  const { cfg, o } = ctx;
+  const { cfg, sources, o } = ctx;
   const host = resolve(cfg.cwd, "src", "codegen", "builtins", "host");
   const json = resolve(cfg.codegenDir, "trim-declared-uses.json");
 
@@ -108,7 +108,7 @@ function emitDeclaredUses(ctx: Ctx): void {
     outputs: [json],
     inputs: ["bun", "node", "process", "web"]
       .map(name => resolve(host, `features-${name}.builtins.ts`))
-      .concat(resolve(host, "external-values.ts")),
+      .concat(resolve(host, "external-values.ts"), sources.js),
     options: { output: json },
   });
 
