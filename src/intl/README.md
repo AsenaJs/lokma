@@ -20,7 +20,7 @@ For all languages: `zone-list.zst`, a zone of `Intl.supportedValuesOf("timeZone"
 
 ### Another language
 
-One entry of `languages` in `generate.ts` (its tag, plural rules and the letters that it orders), one of `LANGUAGES` in `tables.rs` and one of `intl_options_languages` in `intl_options.h`, then run `generate.ts`. What the entry cannot express, and therefore needs code: a calendar or digits other than Gregorian and Latin, month names that differ between a date and on their own, grouping other than by thousands, a minimum grouping of its own, and a collation that is more than letters that go after or before others.
+One entry of `languages` in `generate.ts` (its tag, plural rules and the letters that it orders), one of `LANGUAGES` in `tables.rs` and one of `intl_options_languages` in `intl_options.h`, then run `generate.ts`. A word that `date.rs` or `number.rs` asks for also stands in `KEYS` of `tables.rs`: a name that is not there does not compile, and a test fails for a table without a line for it. What the entry cannot express, and therefore needs code: a calendar or digits other than Gregorian and Latin, month names that differ between a date and on their own, grouping other than by thousands, a minimum grouping of its own, and a collation that is more than letters that go after or before others.
 
 ## Order of letters
 

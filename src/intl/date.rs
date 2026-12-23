@@ -3,7 +3,7 @@
 //! A pattern is text with fields in braces: `{EEEE}, {MMMM} {d}, {y}`.
 
 use crate::parts::Parts;
-use crate::tables;
+use crate::tables::{self, Key, key};
 use crate::zone::{NAME_LONG, NAME_SHORT, NAME_SHORT_OFFSET, ZoneAt, name_of};
 use bun_time_zone::{Date, weekday_of_day};
 use std::fmt::Write as _;
@@ -44,37 +44,37 @@ pub struct DateOptions {
 }
 
 /// Narrow, short and long stand in this order, as `DateOptions` counts them.
-const MONTHS: [&str; 3] = ["date/months/narrow", "date/months/short", "date/months/long"];
-const WEEKDAYS: [&str; 3] = ["date/weekdays/narrow", "date/weekdays/short", "date/weekdays/long"];
-const ERAS: [&str; 3] = ["date/eras/narrow", "date/eras/short", "date/eras/long"];
-const FLEXIBLE: [&str; 3] = ["date/flexible/narrow", "date/flexible/short", "date/flexible/long"];
-const NOONS: [&str; 3] = ["date/noon/narrow", "date/noon/short", "date/noon/long"];
+const MONTHS: [Key; 3] = [key("date/months/narrow"), key("date/months/short"), key("date/months/long")];
+const WEEKDAYS: [Key; 3] = [key("date/weekdays/narrow"), key("date/weekdays/short"), key("date/weekdays/long")];
+const ERAS: [Key; 3] = [key("date/eras/narrow"), key("date/eras/short"), key("date/eras/long")];
+const FLEXIBLE: [Key; 3] = [key("date/flexible/narrow"), key("date/flexible/short"), key("date/flexible/long")];
+const NOONS: [Key; 3] = [key("date/noon/narrow"), key("date/noon/short"), key("date/noon/long")];
 /// Full, long, medium, short, and for a time the 12-hour clock first.
-const DATE_STYLES: [&str; 4] = ["date/style/0", "date/style/1", "date/style/2", "date/style/3"];
-const TIME_STYLES: [[&str; 4]; 2] = [
-    ["date/time/h12/0", "date/time/h12/1", "date/time/h12/2", "date/time/h12/3"],
-    ["date/time/h23/0", "date/time/h23/1", "date/time/h23/2", "date/time/h23/3"],
+const DATE_STYLES: [Key; 4] = [key("date/style/0"), key("date/style/1"), key("date/style/2"), key("date/style/3")];
+const TIME_STYLES: [[Key; 4]; 2] = [
+    [key("date/time/h12/0"), key("date/time/h12/1"), key("date/time/h12/2"), key("date/time/h12/3")],
+    [key("date/time/h23/0"), key("date/time/h23/1"), key("date/time/h23/2"), key("date/time/h23/3")],
 ];
-const STYLE_JOINS: [&str; 4] = [
-    "date/styleJoin/0",
-    "date/styleJoin/1",
-    "date/styleJoin/2",
-    "date/styleJoin/3",
+const STYLE_JOINS: [Key; 4] = [
+    key("date/styleJoin/0"),
+    key("date/styleJoin/1"),
+    key("date/styleJoin/2"),
+    key("date/styleJoin/3"),
 ];
 
-fn word(options: &DateOptions, key: &str) -> &'static str {
+fn word(options: &DateOptions, key: Key) -> &'static str {
     tables::language(options.language).word(key)
 }
 
 /// The word at `index` of a list whose words have `|` between them.
-fn item(options: &DateOptions, key: &str, index: usize) -> &'static str {
+fn item(options: &DateOptions, key: Key, index: usize) -> &'static str {
     word(options, key).split('|').nth(index).unwrap_or("")
 }
 
 /// The hour cycle of the options, or that of the language.
 fn hour_cycle(options: &DateOptions) -> u8 {
     match options.hour_cycle {
-        0 if word(options, "date/hourCycle") == "h23" => HOUR_CYCLE_H23,
+        0 if word(options, const { key("date/hourCycle") }) == "h23" => HOUR_CYCLE_H23,
         0 => HOUR_CYCLE_H12,
         cycle => cycle,
     }
@@ -201,7 +201,7 @@ impl Writer<'_> {
             }
             Some(b'a') => self
                 .value
-                .push_str(item(options, "date/periods", usize::from(hour >= 12))),
+                .push_str(item(options, const { key("date/periods") }, usize::from(hour >= 12))),
             Some(b'B') => {
                 let is_noon = hour == 12
                     && (fields.minute == 0 || !pattern.contains("{m"))
@@ -244,7 +244,7 @@ impl Writer<'_> {
 }
 
 /// The text of the style `style`, one of `STYLE_*`, or none.
-fn style_of(options: &DateOptions, keys: &[&str; 4], style: u8) -> &'static str {
+fn style_of(options: &DateOptions, keys: &[Key; 4], style: u8) -> &'static str {
     match style {
         STYLE_FULL..=STYLE_SHORT => word(options, keys[usize::from(style - STYLE_FULL)]),
         _ => "",
@@ -314,12 +314,12 @@ fn composed(options: &DateOptions) -> String {
     let time = match time {
         _ if options.zone_name == 0 => time.to_string(),
         "" => "{z}".to_string(),
-        "{B}" => format!("{{z}} ├{}: {{B}}┤", word(options, "date/periodField")),
+        "{B}" => format!("{{z}} ├{}: {{B}}┤", word(options, const { key("date/periodField") })),
         time if options.hour == 1 && is_24(options) && time.contains("{mm}") => {
             let is_offset = options.zone_name >= NAME_SHORT_OFFSET;
             let has_seconds = time.contains("{ss}") || time.contains("{S}");
             let index = usize::from(is_offset) * 2 + usize::from(!has_seconds);
-            let hour = item(options, "date/zonedHours", index);
+            let hour = item(options, const { key("date/zonedHours") }, index);
             with_zone_name(&time.replacen("{HH}", "{H}", 1).replacen("{H}", hour, 1))
         }
         time => with_zone_name(time),
@@ -336,11 +336,11 @@ fn composed(options: &DateOptions) -> String {
         && options.month == 0
         && options.day == 0;
     let key = if is_weekday_alone && options.hour != 0 && options.zone_name == 0 {
-        "date/join/weekday"
+        const { key("date/join/weekday") }
     } else if options.month == 5 {
-        "date/join/long"
+        const { key("date/join/long") }
     } else {
-        "date/join/other"
+        const { key("date/join/other") }
     };
     let join = word(options, key);
     joined(join, date, &time)

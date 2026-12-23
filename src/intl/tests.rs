@@ -3,6 +3,7 @@
 use crate::date::{DateOptions, date_parts, format_date, resolved};
 use crate::names::display_name;
 use crate::number::*;
+use crate::tables::{KEYS, LANGUAGES};
 use crate::zone::{NAME_LONG, NAME_SHORT, ZoneAt, date_string_zone_name};
 
 fn decimal() -> NumberOptions {
@@ -446,4 +447,13 @@ fn turkish_letters_have_their_own_places() {
     assert_eq!(key("çı"), Some("c\u{ffff}h\u{ffff}".encode_utf16().collect()));
     assert_eq!(key("I\u{307}I"), Some("IH\u{ffff}".encode_utf16().collect()));
     assert_eq!(crate::collation::key(0, &[0x63]), None);
+}
+
+#[test]
+fn every_language_has_a_line_for_every_key() {
+    for (index, language) in LANGUAGES.iter().enumerate() {
+        for name in KEYS {
+            assert!(language.words.value(name.as_bytes()).is_some(), "language {index}: {name}");
+        }
+    }
 }

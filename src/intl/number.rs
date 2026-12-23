@@ -2,7 +2,7 @@
 //! the shortest ones that give the same double, and all of them for a `BigInt`.
 
 use crate::parts::Parts;
-use crate::tables;
+use crate::tables::{self, Key, key};
 use std::cmp::Ordering;
 
 pub const STYLE_DECIMAL: u8 = 0;
@@ -72,23 +72,23 @@ pub struct NumberOptions {
 
 /// A symbol or a pattern of the language. A pattern has `{s}` for the sign, `{c}` for the currency, `{p}` for the sign of
 /// percent and `{n}` for the number.
-fn symbol(options: &NumberOptions, key: &str) -> &'static str {
+fn symbol(options: &NumberOptions, key: Key) -> &'static str {
     tables::language(options.language).word(key)
 }
 
 /// What stands before the word of a power of a thousand, and the word: the short ones, then the long ones.
-const COMPACT: [[&str; 4]; 2] = [
+const COMPACT: [[Key; 4]; 2] = [
     [
-        "number/compact/short/0",
-        "number/compact/short/1",
-        "number/compact/short/2",
-        "number/compact/short/3",
+        key("number/compact/short/0"),
+        key("number/compact/short/1"),
+        key("number/compact/short/2"),
+        key("number/compact/short/3"),
     ],
     [
-        "number/compact/long/0",
-        "number/compact/long/1",
-        "number/compact/long/2",
-        "number/compact/long/3",
+        key("number/compact/long/0"),
+        key("number/compact/long/1"),
+        key("number/compact/long/2"),
+        key("number/compact/long/3"),
     ],
 ];
 
@@ -285,7 +285,7 @@ fn write_digits(out: &mut Parts, rounded: &Rounded, options: &NumberOptions) -> 
         GROUPING_MIN2 => width >= 5,
         _ => width >= 4,
     };
-    let group = if is_grouped { symbol(options, "number/group") } else { "" };
+    let group = if is_grouped { symbol(options, const { key("number/group") }) } else { "" };
     for position in (0..width).rev() {
         out.extend("integer", digit(integer - 1 - position));
         if is_grouped && position > 0 && position % 3 == 0 {
@@ -297,7 +297,7 @@ fn write_digits(out: &mut Parts, rounded: &Rounded, options: &NumberOptions) -> 
         fraction = 0;
     }
     if fraction > 0 {
-        out.push("decimal", symbol(options, "number/decimal"));
+        out.push("decimal", symbol(options, const { key("number/decimal") }));
         for place in 0..fraction {
             out.extend("fraction", digit(value.point + place));
         }
@@ -341,9 +341,9 @@ fn write_finite(out: &mut Parts, value: &Decimal, options: &NumberOptions, negat
         && rounded.value.point == 1;
     match options.notation {
         NOTATION_SCIENTIFIC | NOTATION_ENGINEERING => {
-            out.push("exponentSeparator", symbol(options, "number/exponent"));
+            out.push("exponentSeparator", symbol(options, const { key("number/exponent") }));
             if exponent < 0 {
-                out.push("exponentMinusSign", symbol(options, "number/minus"));
+                out.push("exponentMinusSign", symbol(options, const { key("number/minus") }));
             }
             out.push("exponentInteger", &exponent.unsigned_abs().to_string());
         }
@@ -494,11 +494,11 @@ fn write_number(options: &NumberOptions, text: &[u8], mut out: Parts) -> Parts {
     let mut number = out.empty();
     let Written { is_zero, is_one } = match &value {
         Value::NotANumber => {
-            number.push("nan", symbol(options, "number/nan"));
+            number.push("nan", symbol(options, const { key("number/nan") }));
             neither
         }
         Value::Infinite => {
-            number.push("infinity", symbol(options, "number/infinity"));
+            number.push("infinity", symbol(options, const { key("number/infinity") }));
             neither
         }
         Value::Finite(value) => {
@@ -524,21 +524,21 @@ fn write_number(options: &NumberOptions, text: &[u8], mut out: Parts) -> Parts {
             _ => false,
         };
     let sign = match (is_negative, is_positive) {
-        (true, _) => ("minusSign", symbol(options, "number/minus")),
-        (_, true) => ("plusSign", symbol(options, "number/plus")),
+        (true, _) => ("minusSign", symbol(options, const { key("number/minus") })),
+        (_, true) => ("plusSign", symbol(options, const { key("number/plus") })),
         _ => ("literal", ""),
     };
     let is_compact = options.notation == NOTATION_COMPACT;
     let percent = if options.style == STYLE_PERCENT {
         let kind = if is_compact { "unit" } else { "percentSign" };
-        (kind, symbol(options, "number/percentSign"))
+        (kind, symbol(options, const { key("number/percentSign") }))
     } else {
         ("literal", "")
     };
     let mut currency = String::new();
     let pattern = match options.style {
-        STYLE_PERCENT if is_compact => symbol(options, "number/compactPercent"),
-        STYLE_PERCENT => symbol(options, "number/percent"),
+        STYLE_PERCENT if is_compact => symbol(options, const { key("number/compactPercent") }),
+        STYLE_PERCENT => symbol(options, const { key("number/percent") }),
         STYLE_CURRENCY => {
             let (text, is_plain) = currency_text(
                 options.language,
@@ -548,15 +548,18 @@ fn write_number(options: &NumberOptions, text: &[u8], mut out: Parts) -> Parts {
             );
             currency = text;
             if options.currency_display == CURRENCY_NAME {
-                symbol(options, "number/currencyName")
+                symbol(options, const { key("number/currencyName") })
             } else if options.accounting != 0 && is_negative && !is_plain {
-                symbol(options, "number/accounting")
+                symbol(options, const { key("number/accounting") })
             } else {
-                symbol(options, "number/currency")
+                symbol(options, const { key("number/currency") })
             }
         }
         _ => "{s}{n}",
     };
+    if pattern == "{s}{n}" && sign.1.is_empty() {
+        return number;
+    }
     let filling = Filling {
         sign,
         currency: &currency,

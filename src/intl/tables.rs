@@ -23,7 +23,7 @@ impl Table {
             return lines;
         }
         match open(self.frame) {
-            Some(lines) => self.lines.get_or_init(|| lines),
+            Some(lines) => keep(&self.lines, lines),
             None => &[],
         }
     }
@@ -45,6 +45,11 @@ impl Table {
     }
 }
 
+/// Puts `lines` into a cell that nothing has filled yet. The cells of this module share it, so its code is there once.
+fn keep<'a>(cell: &'a OnceLock<Vec<&'static str>>, lines: Vec<&'static str>) -> &'a [&'static str] {
+    cell.get_or_init(|| lines)
+}
+
 fn open(frame: &[u8]) -> Option<Vec<&'static str>> {
     let ContentSize::Known(size) = frame_content_size(frame) else {
         return None;
@@ -54,6 +59,92 @@ fn open(frame: &[u8]) -> Option<Vec<&'static str>> {
     decompress(frame, &mut Output::slice(&mut text), None).ok()?;
     let text: &'static str = std::str::from_utf8(text.leak()).ok()?;
     Some(text.lines().collect())
+}
+
+/// The words that `date.rs` and `number.rs` ask for. Each language finds them in its table once.
+pub(crate) const KEYS: [&str; 59] = [
+    "date/eras/long",
+    "date/eras/narrow",
+    "date/eras/short",
+    "date/flexible/long",
+    "date/flexible/narrow",
+    "date/flexible/short",
+    "date/hourCycle",
+    "date/join/long",
+    "date/join/other",
+    "date/join/weekday",
+    "date/months/long",
+    "date/months/narrow",
+    "date/months/short",
+    "date/noon/long",
+    "date/noon/narrow",
+    "date/noon/short",
+    "date/periodField",
+    "date/periods",
+    "date/style/0",
+    "date/style/1",
+    "date/style/2",
+    "date/style/3",
+    "date/styleJoin/0",
+    "date/styleJoin/1",
+    "date/styleJoin/2",
+    "date/styleJoin/3",
+    "date/time/h12/0",
+    "date/time/h12/1",
+    "date/time/h12/2",
+    "date/time/h12/3",
+    "date/time/h23/0",
+    "date/time/h23/1",
+    "date/time/h23/2",
+    "date/time/h23/3",
+    "date/weekdays/long",
+    "date/weekdays/narrow",
+    "date/weekdays/short",
+    "date/zonedHours",
+    "number/accounting",
+    "number/compact/long/0",
+    "number/compact/long/1",
+    "number/compact/long/2",
+    "number/compact/long/3",
+    "number/compact/short/0",
+    "number/compact/short/1",
+    "number/compact/short/2",
+    "number/compact/short/3",
+    "number/compactPercent",
+    "number/currency",
+    "number/currencyName",
+    "number/decimal",
+    "number/exponent",
+    "number/group",
+    "number/infinity",
+    "number/minus",
+    "number/nan",
+    "number/percent",
+    "number/percentSign",
+    "number/plus",
+];
+
+/// The place of a word in `KEYS`.
+#[derive(Clone, Copy)]
+pub(crate) struct Key(u8);
+
+/// Panics for a name that `KEYS` does not have, so in a constant a mistyped one does not compile.
+pub(crate) const fn key(name: &str) -> Key {
+    let mut index = 0;
+    while index < KEYS.len() {
+        let (one, other) = (KEYS[index].as_bytes(), name.as_bytes());
+        if one.len() == other.len() {
+            let mut at = 0;
+            while at < one.len() && one[at] == other[at] {
+                at += 1;
+            }
+            if at == one.len() {
+                return Key(index as u8);
+            }
+        }
+        index += 1;
+    }
+    panic!("no such key")
 }
 
 /// What a language has of its own.
@@ -72,11 +163,23 @@ pub(crate) struct Language {
     /// `long name;long name in summer;short name;short name in summer` of the zone in the same line of `ZONES`. None for
     /// English, whose names `ZONES` has itself.
     pub(crate) zone_names: Option<Table>,
+    /// The words of `KEYS`, in their order.
+    known: OnceLock<Vec<&'static str>>,
 }
 
 impl Language {
-    pub(crate) fn word(&self, key: &str) -> &'static str {
-        self.words.value(key.as_bytes()).unwrap_or("")
+    #[inline(never)]
+    pub(crate) fn word(&self, key: Key) -> &'static str {
+        let known = match self.known.get() {
+            Some(known) => known,
+            None => keep(
+                &self.known,
+                KEYS.iter()
+                    .map(|name| self.words.value(name.as_bytes()).unwrap_or(""))
+                    .collect(),
+            ),
+        };
+        known[usize::from(key.0)]
     }
 }
 
@@ -88,6 +191,7 @@ macro_rules! language {
             names: Table::new(include_bytes!(concat!("data/", $code, "-names.zst"))),
             words: Table::new(include_bytes!(concat!("data/", $code, "-words.zst"))),
             zone_names: $zone_names,
+            known: OnceLock::new(),
         }
     };
 }
