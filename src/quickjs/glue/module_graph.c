@@ -744,19 +744,13 @@ static bool module_graph_define_class(JSContext *ctx, ModuleGraphRealm *realm)
     JSValue constructor = JS_NewCFunction2(ctx, (JSCFunction *)module_graph_construct, "ModuleGraph", 1, JS_CFUNC_constructor_or_func, 0);
     bool is_made = !JS_IsException(prototype) && !JS_IsException(constructor)
         && JS_SetPropertyFunctionList(ctx, prototype, module_graph_prototype_properties, countof(module_graph_prototype_properties)) >= 0
-        && module_graph_define_current(ctx, constructor)
         && JS_DefinePropertyValueStr(ctx, prototype, "constructor", js_dup(constructor), JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE) >= 0
-        && JS_DefinePropertyValueStr(ctx, constructor, "prototype", js_dup(prototype), 0) >= 0;
+        && JS_DefinePropertyValueStr(ctx, constructor, "prototype", js_dup(prototype), 0) >= 0
+        && module_graph_define_current(ctx, constructor);
     JSValue dispose = is_made ? JS_GetPropertyStr(ctx, prototype, "dispose") : JS_EXCEPTION;
-    JSValue symbols = is_made ? JS_GetPropertyStr(ctx, ctx->global_obj, "Symbol") : JS_EXCEPTION;
-    JSValue symbol = JS_IsException(symbols) ? JS_EXCEPTION : JS_GetPropertyStr(ctx, symbols, "dispose");
-    JSAtom name = JS_IsException(symbol) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, symbol);
-    is_made = !JS_IsException(dispose) && name != JS_ATOM_NULL
-        && JS_DefinePropertyValue(ctx, prototype, name, js_dup(dispose), JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE) >= 0
+    is_made = !JS_IsException(dispose)
+        && JS_DefinePropertyValue(ctx, prototype, JS_ATOM_Symbol_dispose, js_dup(dispose), JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE) >= 0
         && JS_DefinePropertyValue(ctx, prototype, JS_ATOM_Symbol_toStringTag, JS_NewString(ctx, "ModuleGraph"), JS_PROP_CONFIGURABLE) >= 0;
-    JS_FreeAtom(ctx, name);
-    JS_FreeValue(ctx, symbol);
-    JS_FreeValue(ctx, symbols);
     JS_FreeValue(ctx, dispose);
     if (!is_made) {
         JS_FreeValue(ctx, prototype);
@@ -832,6 +826,7 @@ uint32_t Bun__TestFile__enterModuleGraph(JSContext *ctx)
     JS_FreeValue(ctx, realm->test_file);
     realm->test_file = graph;
     lk_module_set_file_realm(ctx, native->ctx);
+    lk_node_module_set_cache(ctx);
     uint32_t identifier = Bun__Bindgen__DomContextNative__identifier(native->dom_context);
     lk_scope_close(runtime, mark);
     return identifier;
@@ -849,6 +844,7 @@ void Bun__TestFile__leaveModuleGraph(JSContext *ctx)
     JSValue graph = realm->test_file;
     realm->test_file = JS_UNDEFINED;
     lk_module_set_file_realm(ctx, NULL);
+    lk_node_module_set_cache(ctx);
     ModuleGraph *native = module_graph_native(JS_GetRuntime(ctx), graph);
     module_graph_dispose(ctx, native);
     if (JS_HasException(ctx))

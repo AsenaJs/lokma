@@ -207,6 +207,7 @@ The engine writes to an ordinary property without asking the class of the object
 - A module of `vm.Module` is taken out of the list that the engine keeps for each realm, and belongs to an object. So it goes when its importers, its namespace and its code are gone. `import.meta` is found by the name of the module, which therefore ends with `\x01` and a number. `error_file_of` cuts that off.
 - A `timeout` and `breakOnSigint` replace the interrupt handler for the run and ask the one before. The engine asks after some thousand steps, never in the middle of a native wait.
 - The hooks for `import()`, `eval` and promises are set when `node:vm` is loaded.
+
 ## Module graphs
 
 `glue/module_graph.c` has `Bun.ModuleGraph` and the graph of each test file of `bun test --isolate=modules`.
@@ -215,7 +216,11 @@ The engine writes to an ordinary property without asking the class of the object
 - `lk_state` gives a graph's context the state of the host, but for `LK_UNIT_MODULE` and `LK_UNIT_MODULE_GRAPH`. A unit that keeps a `JSContext *` takes `lk_context_host(ctx)`. `lk_realm_default` does so too.
 - Which graph's script is running is what the async context says, as with `AsyncLocalStorage`: a frame whose `storage` is the graph.
 - A loader function that the host calls about "the modules of the program" means those of the running test file under `--isolate=modules`. `createRequire`, `new Module` and `module._compile` mean those of the current graph.
+- A test file has a `require.cache` of its own, which stays with its graph. `Module._cache` is that of the running file, and the host's between files and after the last one.
+- What `Module.prototype.require` gives by default works in the context that the module object belongs to, whoever calls it.
+- `dispose()` rejects the loads that still wait for their module to be evaluated, but not one whose own CommonJS code or module body is running at that moment.
 - What differs from Bun: a graph transpiles on the thread of the program; `Error.stackTraceLimit` and `Error.prepareStackTrace` that are set after a graph was made do not reach errors that the engine makes in its code; a graph with `globals` does not see `let` and `const` that a script of the host declared globally. Since the prototypes are shared, the engine's fast path for appending to an array is off once a graph exists.
+
 ## `ShadowRealm`
 
 `glue/language.c`. The realm of a `ShadowRealm` is a realm of Bun with all of its globals (`lk_realm_create_shadow`, `glue/vm.c`), or a context of `node:vm` when a context makes it, with the same rule for code from strings and no callback for `import()`. Making one while the program runs leaves the hooks of the engine as they are.

@@ -761,6 +761,9 @@ static JSContext *lk_context_copy(JSContext *host, JSValueConst scope)
     ctx->rt = rt;
     list_add_tail(&ctx->link, &rt->context_list);
     init_list_head(&ctx->loaded_modules);
+    ctx->legacy_input = JS_UNDEFINED;
+    ctx->legacy_bytecode = JS_UNDEFINED;
+    ctx->legacy_assigned_input = JS_UNDEFINED;
     for (int i = 0; i < rt->class_count; i++)
         ctx->class_proto[i] = js_dup(host->class_proto[i]);
     for (int i = 0; i < JS_NATIVE_ERROR_COUNT; i++)

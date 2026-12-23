@@ -130,6 +130,11 @@ JSValue lk_module_import_meta(JSContext *ctx, JSValueConst key);
 /// What `require()` runs, as `Module.prototype.require` shows it. The caller owns the value.
 JSValue lk_module_overridable_require(JSContext *ctx);
 
+/// Makes `Module._cache` the `require.cache` of the test file that runs, or that of the realm between files and after
+/// the last one. While there is no `node:module` this does nothing: it takes the right one when it is made. Defined
+/// with `node:module`.
+void lk_node_module_set_cache(JSContext *ctx);
+
 /// `Module.prototype.require = function`.
 void lk_module_set_overridable_require(JSContext *ctx, JSValueConst function);
 
