@@ -1017,6 +1017,7 @@ static void a_rope_of_a_template_is_equal_to_its_text(void)
 {
     CHECK(holds("(() => { const long = 'm'.repeat(9000), flat = ['a', long, 'b'].join('');"
                 " return [() => `a${long}b`, () => 'a'.concat(long, 'b'), () => ('a' + long).concat('b')].every(make => { for (let i = 0; i < 20; i++) if (!(make() == flat && flat == make() && make() === flat && !(make() != flat) && !(make() < flat))) return false; return true }) })()"));
+    CHECK(holds("(() => { const x = 'x'.repeat(9000); return ['bound '.concat(x), 'bound ' + x, `bound ${x}`].every(value => Object.defineProperty(function () {}.bind(), 'name', { value }).toString().startsWith('function xxx')) })()"));
     LkValue grown = js("(() => { let s = 'x'.repeat(9000); for (let i = 0; i < 5000; i++) s = s.concat('a', 'b'); return s })()");
     bool found = false;
     CHECK(JS_VALUE_GET_TAG(lk_decode(grown)) == JS_TAG_STRING_ROPE && pieces_of(lk_decode(grown), NULL, &found) < 2 * 19000 / 512 + 20);

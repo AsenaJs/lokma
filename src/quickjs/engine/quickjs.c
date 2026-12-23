@@ -47787,6 +47787,8 @@ static JSValue js_name_without_bound(JSContext *ctx, JSValue name)
     JSString *text;
     JSValue rest;
 
+    if (JS_VALUE_GET_TAG(name) == JS_TAG_STRING_ROPE)
+        name = JS_ToStringFree(ctx, name);
     if (JS_VALUE_GET_TAG(name) != JS_TAG_STRING)
         return name;
     text = JS_VALUE_GET_STRING(name);

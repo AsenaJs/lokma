@@ -169,7 +169,16 @@
              case JS_TAG_SYMBOL:
                  break;
              default:
-@@ -52457,11 +52485,13 @@
+@@ -47759,6 +47787,8 @@
+     JSString *text;
+     JSValue rest;
+ 
++    if (JS_VALUE_GET_TAG(name) == JS_TAG_STRING_ROPE)
++        name = JS_ToStringFree(ctx, name);
+     if (JS_VALUE_GET_TAG(name) != JS_TAG_STRING)
+         return name;
+     text = JS_VALUE_GET_STRING(name);
+@@ -52457,11 +52487,13 @@
      p = JS_VALUE_GET_STRING(this_val);
      len = p->len;
      is_wide_char = p->is_wide_char;
@@ -184,7 +193,7 @@
              goto slow_path;
          len += p->len;
      }
-@@ -52487,7 +52517,7 @@
+@@ -52487,7 +52519,7 @@
          *d = '\0';
      return JS_MKPTR(JS_TAG_STRING, q);
  slow_path:
