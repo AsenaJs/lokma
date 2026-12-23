@@ -199,6 +199,7 @@ typedef struct V8Isolate {
     JSClassID accessor_class;
     JSClassID object_class;
     uint32_t event_loop;
+    uint32_t running_profiles;
     bool is_ready;
     bool is_ending;
     bool samples_heap;

@@ -1,7 +1,9 @@
 #include "harness.h"
 #include "../glue/napi.c"
+#include "../glue/profiler.c"
 #include "../glue/v8.c"
 #include "../glue/v8_heap.c"
+#include "../glue/v8_profiler.c"
 #include "../glue/v8_template.c"
 #include "../glue/v8_value.c"
 #include "../glue/v8_value_bytes.c"
@@ -37,6 +39,32 @@ size_t JSC__VM__heapSize(JSRuntime *unused)
 {
     return 1000;
 }
+
+size_t JSC__VM__extraMemorySize(JSRuntime *unused)
+{
+    return 0;
+}
+
+size_t lk_object_memory(const JSObject *object)
+{
+    return 0;
+}
+
+size_t lk_string_memory(const JSString *string)
+{
+    return 0;
+}
+
+bool Bun__mkdirp(JSContext *context, const char *path)
+{
+    return false;
+}
+
+void Bun__VirtualMachine__setSamplingProfilerDirectory(void *bun_vm, const BunString *directory)
+{
+}
+
+size_t Bun__Feature__heap_snapshot;
 
 size_t JSC__VM__heapCapacity(JSRuntime *unused)
 {
@@ -272,6 +300,59 @@ static void does_what_the_addon_of_its_own_asks(void)
     CHECK(is_same_output(found, V8_TEST_CHECKED));
     free(found);
     CHECK(evaluate("delete globalThis.rest", "prelude.js"));
+}
+
+static bool finds_node(const V8ProfileNode *node, const char *name, int line)
+{
+    if (!strcmp(node->name, name) && node->line == line && !strcmp(node->file, "/tests/busy.js"))
+        return true;
+    for (int i = 0; i < _ZNK2v814CpuProfileNode16GetChildrenCountEv(node); i++) {
+        if (finds_node(_ZNK2v814CpuProfileNode8GetChildEi(node, i), name, line))
+            return true;
+    }
+    return false;
+}
+
+static unsigned hits_below(const V8ProfileNode *node)
+{
+    unsigned hits = node->hits;
+    for (unsigned i = 0; i < node->child_count; i++)
+        hits += hits_below(node->children[i]);
+    return hits;
+}
+
+/// Two profiles overlap. The first has the samples of both turns of work, the second those of the last.
+static void profiles_a_program(void)
+{
+    V8Isolate *isolate = v8_current();
+    size_t mark = v8_open(isolate);
+    const char *source = "globalThis.busy = turns => { let sum = 0;\nfunction inner(n) { return own.caught(() => n + 1); }\n"
+                         "for (let i = 0; i < turns; i++) sum += inner(i); return sum };";
+    CHECK(evaluate(source, "/tests/busy.js"));
+    V8Profiler *profiler = _ZN2v811CpuProfiler3NewEPNS_7IsolateENS_22CpuProfilingNamingModeENS_23CpuProfilingLoggingModeE(isolate, 0, 0);
+    _ZN2v811CpuProfiler19SetSamplingIntervalEi(profiler, 100);
+    V8Local first = v8_local(isolate, JS_NewString(ctx, "first"));
+    V8Local second = v8_local(isolate, JS_NewString(ctx, "second"));
+    CHECK(_ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEEb(profiler, first, true) == V8_PROFILE_STARTED);
+    CHECK(evaluate("busy(500)", "/tests/busy.js"));
+    CHECK(_ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEEb(profiler, second, true) == V8_PROFILE_STARTED);
+    CHECK(evaluate("busy(500)", "/tests/busy.js"));
+    _ZN2v811CpuProfiler13CollectSampleEPNS_7IsolateESt8optionalImE(isolate);
+    V8Profile *a = _ZN2v811CpuProfiler13StopProfilingENS_5LocalINS_6StringEEE(profiler, first);
+    V8Profile *b = _ZN2v811CpuProfiler13StopProfilingENS_5LocalINS_6StringEEE(profiler, second);
+    CHECK(!strcmp(a->title, "first") && !strcmp(b->title, "second"));
+    CHECK(finds_node(a->nodes, "inner", 2) && finds_node(b->nodes, "inner", 2));
+    CHECK(hits_below(a->nodes) == a->sample_count && hits_below(b->nodes) == b->sample_count);
+    CHECK(a->sample_count > b->sample_count && b->sample_count > 0);
+    CHECK(_ZNK2v810CpuProfile18GetSampleTimestampEi(b, 0) >= b->start && b->start > a->start && b->end >= a->end);
+    CHECK(_ZNK2v810CpuProfile9GetSampleEi(a, a->sample_count) == NULL);
+    CHECK(!lk_sampler && !profiler_state(rt)->logs[PROFILER_V8_LOG].count);
+    _ZN2v810CpuProfile6DeleteEv(a);
+    _ZN2v810CpuProfile6DeleteEv(b);
+    CHECK(_ZN2v811CpuProfiler14StartProfilingENS_5LocalINS_6StringEEEb(profiler, first, true) == V8_PROFILE_STARTED);
+    _ZN2v811CpuProfiler7DisposeEv(profiler);
+    CHECK(!lk_sampler);
+    v8_close(isolate, mark);
 }
 
 static void run_wide(void)
@@ -540,5 +621,6 @@ RUN_TESTS(
     { "calls an added callback in the next round", calls_an_added_callback_in_the_next_round },
     { "tells of external strings", tells_of_external_strings },
     { "runs an interrupt from the event loop", runs_an_interrupt_from_the_event_loop },
+    { "profiles a program", profiles_a_program },
     { "gives many slots back", gives_many_slots_back },
     { "runs the hooks at the end", runs_the_hooks_at_the_end })

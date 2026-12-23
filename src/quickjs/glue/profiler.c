@@ -27,7 +27,8 @@ enum {
     PROFILER_LONGEST_NAME = 1024,
     PROFILER_CPU_LOG = 0,
     PROFILER_JSC_LOG = 1,
-    PROFILER_LOGS = 2,
+    PROFILER_V8_LOG = 2,
+    PROFILER_LOGS = 3,
 };
 
 static void *profiler_grow(void *items, size_t *capacity, size_t needed, size_t size)
