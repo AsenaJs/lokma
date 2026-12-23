@@ -9,9 +9,9 @@
 // "frame" is the raw internal-field value (an even-length [ALS, value, ...]
 // array or undefined) — see the comment at the top of node/async_hooks.ts.
 // The Bun.ModuleGraph a frame chain is inside of, and the frame that entered its context:
-// ModuleGraph.cpp walks the chain (AsyncLocalStorage's frames say nothing about graphs).
-const moduleGraphOfFrame = $newCppFunction("ModuleGraph.cpp", "jsFunctionModuleGraphOfFrame", 1);
-const moduleGraphFrameOfFrame = $newCppFunction("ModuleGraph.cpp", "jsFunctionModuleGraphFrameOfFrame", 1);
+// module_graph.c walks the chain (AsyncLocalStorage's frames say nothing about graphs).
+const moduleGraphOfFrame = $newCppFunction("glue/module_graph.c", "jsFunctionModuleGraphOfFrame", 1);
+const moduleGraphFrameOfFrame = $newCppFunction("glue/module_graph.c", "jsFunctionModuleGraphFrameOfFrame", 1);
 
 const AsyncContextFrame = {
   enabled: true,
