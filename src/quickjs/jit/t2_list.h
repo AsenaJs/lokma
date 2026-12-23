@@ -93,6 +93,7 @@
     X(loop) \
     X(get) \
     X(get_free) \
+    X(get_number) \
     X(length) \
     X(set) \
     X(define) \
@@ -113,6 +114,7 @@
     X(this) \
     X(close_loc) \
     X(helper) \
+    X(literal) \
     X(new_object) \
     X(for_of_next) \
     X(increment) \
