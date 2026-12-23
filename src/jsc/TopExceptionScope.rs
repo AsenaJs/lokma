@@ -465,9 +465,7 @@ impl ExceptionValidationScope {
 
 // ──────────────── per-mode FFI-call wrappers ────────────────
 //
-// `src/codegen/cppbind.ts` parses C++ `[[ZIG_EXPORT(mode)]]` attributes and emits
-// typed wrappers into `cpp.rs` (see `generateRustFn` in cppbind.ts), which
-// `bun_jsc::cpp` `include!`s. Each throwing FFI gets a wrapper that
+// `bun_jsc::cpp` has typed wrappers. Each throwing FFI has a wrapper that
 // (a) opens an `ExceptionValidationScope`/`TopExceptionScope` *before* the call,
 // (b) asserts the return-value sentinel agrees with the scope's exception state, and
 // (c) converts to `JsResult`.
@@ -601,7 +599,7 @@ pub fn call_check_slow_at<R>(
     {
         let _ = src;
         let r = f();
-        // `[[ZIG_EXPORT(nothrow)]]` — cppbind emits a safe `&JSGlobalObject`
+        // `crate::cpp` has a safe `&JSGlobalObject`
         // wrapper (reads `vm.m_exception` with trap check; same body as
         // `RETURN_IF_EXCEPTION` in C++).
         if crate::cpp::Bun__RETURN_IF_EXCEPTION(global) {

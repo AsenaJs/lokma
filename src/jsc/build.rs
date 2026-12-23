@@ -4,10 +4,10 @@
     clippy::disallowed_types,
     clippy::disallowed_macros
 )]
-//! Set BUN_CODEGEN_DIR for `include!(concat!(env!("BUN_CODEGEN_DIR"), "/cpp.rs"))`.
+//! Set BUN_CODEGEN_DIR for the `include!`s of this crate.
 //!
 //! The codegen output lives at `<repo>/build/<profile>/codegen/` and is produced by
-//! `src/codegen/cppbind.ts` (run as part of `bun bd`). This build script just
+//! the generators of the build (run as part of `bun bd`). This build script just
 //! resolves and exports the path; it does NOT run the generator (that would
 //! create a Bun→cargo→Bun bootstrap loop).
 //!
@@ -30,14 +30,6 @@ fn main() {
     let codegen_dir = env::var("BUN_CODEGEN_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| repo.join("build/debug/codegen"));
-
-    let cpp_rs = codegen_dir.join("cpp.rs");
-    if !cpp_rs.exists() {
-        panic!(
-            "cpp.rs not found at {} — run `bun bd` (cppbind codegen) first",
-            cpp_rs.display()
-        );
-    }
 
     println!(
         "cargo:rerun-if-changed={}",
@@ -62,7 +54,6 @@ fn main() {
     }
 
     println!("cargo:rustc-env=BUN_CODEGEN_DIR={}", codegen_dir.display());
-    println!("cargo:rerun-if-changed={}", cpp_rs.display());
     println!(
         "cargo:rerun-if-changed={}",
         resolved_source_tag_rs.display()
