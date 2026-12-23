@@ -12551,6 +12551,16 @@ int JS_SetProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValue v
     return JS_SetPropertyInternal(ctx, this_obj, prop, val, JS_PROP_THROW);
 }
 
+/// `null[key] = value` and `delete null[key]` throw before an object that is the key is asked for its name. Throws and
+/// returns true for such a use of `key` on `base`.
+static bool js_key_of_nothing(JSContext *ctx, JSValueConst base, JSValueConst key)
+{
+    if (!JS_IsObject(key) || !(JS_IsNull(base) || JS_IsUndefined(base)))
+        return false;
+    js_throw_not_an_object(ctx, base, JS_ATOM_NULL);
+    return true;
+}
+
 /* flags can be JS_PROP_THROW or JS_PROP_THROW_STRICT */
 int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
                         JSValue prop, JSValue val, int flags)
@@ -12694,6 +12704,11 @@ int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
         JSAtom atom;
         int ret;
     slow_path:
+        if (unlikely(js_key_of_nothing(ctx, this_obj, prop))) {
+            JS_FreeValue(ctx, prop);
+            JS_FreeValue(ctx, val);
+            return -1;
+        }
         atom = JS_ValueToAtom(ctx, prop);
         JS_FreeValue(ctx, prop);
         if (unlikely(atom == JS_ATOM_NULL)) {
@@ -15220,9 +15235,9 @@ static int js_bigint_float64_cmp(JSContext *ctx, const JSBigInt *a,
         a_mant = js_bigint_get_mant_exp(ctx, &f, a);
         if (f != e) {
             if (f < e)
-                return -1;
+                return 2 * a_sign - 1;
             else
-                return 1;
+                return 1 - 2 * a_sign;
         } else {
             mant = (mant | ((uint64_t)1 << 52)) << 11; /* align to a_mant */
             if (a_mant < mant)
@@ -18520,6 +18535,8 @@ static __exception int js_operator_delete(JSContext *ctx, JSValue *sp)
 
     op1 = sp[-2];
     op2 = sp[-1];
+    if (unlikely(js_key_of_nothing(ctx, op1, op2)))
+        return -1;
     atom = JS_ValueToAtom(ctx, op2);
     if (unlikely(atom == JS_ATOM_NULL))
         return -1;
@@ -18977,7 +18994,7 @@ static JSValue JS_IteratorNext2(JSContext *ctx, JSValueConst enum_obj,
                 argv = args;
             }
             func = p->u.cfunc.c_function;
-            return func.iterator_next(ctx, enum_obj, argc, argv,
+            return func.iterator_next(p->u.cfunc.realm, enum_obj, argc, argv,
                                       pdone, p->u.cfunc.magic);
         }
     }
