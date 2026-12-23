@@ -435,6 +435,18 @@ static no_inline JSValue t2_get_var_slow(JSContext *ctx, JSStackFrame *sf, T2IC 
             ic->way[0] = (T2Way){ .shape = js_dup_shape(global->shape), .next_shape = js_dup_shape(vars->shape), .offset = (char *)pr - (char *)global->prop };
             return js_dup(pr->u.value);
         }
+        if (!prs && global->is_exotic) {
+            const JSClassExoticMethods *em = ctx->rt->class_array[global->class_id].exotic;
+            if (em && em->get_own_value_slot) {
+                JSValue *slot = em->get_own_value_slot(ctx, ctx->global_obj, ic->atom);
+                if (slot) {
+                    t2_empty_way(ctx->rt, &ic->way[0]);
+                    ctx->rt->t2_uses_prototypes = true;
+                    ic->way[0] = (T2Way){ .shape = js_dup_shape(global->shape), .holder = (JSObject *)slot, .next_shape = js_dup_shape(vars->shape) };
+                    return js_dup(*slot);
+                }
+            }
+        }
     }
     sf->cur_pc = (uint8_t *)ic->pc;
     return JS_GetGlobalVar(ctx, ic->atom, throws);

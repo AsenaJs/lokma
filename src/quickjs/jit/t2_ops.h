@@ -299,7 +299,9 @@ T2_OP(define) {
 T2_OP(get_var) {
     T2IC *ic = IC;
     if (likely(JS_VALUE_GET_OBJ(ctx->global_obj)->shape == ic->way[0].shape) && likely(JS_VALUE_GET_OBJ(ctx->global_var_obj)->shape == ic->way[0].next_shape)) {
-        SD = js_dup(*(JSValue *)((char *)JS_VALUE_GET_OBJ(ctx->global_obj)->prop + ic->way[0].offset));
+        JSValue *at = ic->way[0].holder ? (JSValue *)ic->way[0].holder
+                                        : (JSValue *)((char *)JS_VALUE_GET_OBJ(ctx->global_obj)->prop + ic->way[0].offset);
+        SD = js_dup(*at);
         NEXT;
     }
     if (unlikely(FAR(t2_far_get_var)(ctx, sf, &SD, ic, B))) THROW;
