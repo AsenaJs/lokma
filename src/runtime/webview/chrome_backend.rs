@@ -10,7 +10,7 @@ use std::ffi::CString;
 use std::rc::Rc;
 
 use bun_collections::HashMap;
-use bun_core::{CStrRef, ffi::FfiSlice};
+use bun_core::{CStrRef, ffi::FfiSlice, strings};
 use bun_jsc::console_object::{MessageLevel, MessageType, message_with_type_and_level};
 use bun_jsc::event_loop::EventLoopKeepAlive;
 use bun_jsc::virtual_machine::VirtualMachine;
@@ -150,13 +150,17 @@ impl uws::vtable::Handler for PipeSocket {
         transport().on_pipe_closed();
     }
 
+    /// `fail` closes the socket before a callback of the user can spawn the next browser: `on_close` of this socket
+    /// must not come to the transport when it holds another one.
     fn on_end(_: &SocketWithExt<usize>) {
-        transport().on_pipe_closed();
+        if !transport().dead.get() {
+            transport().fail("Chrome process closed the pipe");
+        }
     }
 }
 
 fn c_bytes(bytes: &[u8]) -> CString {
-    let end = bytes.iter().position(|&byte| byte == 0).unwrap_or(bytes.len());
+    let end = strings::index_of_char_usize(bytes, 0).unwrap_or(bytes.len());
     CString::new(&bytes[..end]).unwrap_or_default()
 }
 
@@ -223,8 +227,11 @@ fn error_of_exception(global: &JSGlobalObject, details: &[u8]) -> JsResult<JSVal
     if stack.is_empty() {
         stack = "JavaScript exception".to_owned();
     }
-    let first_line = stack.split('\n').next().unwrap_or_default();
-    let message = match first_line.find(": ") {
+    let first_line = match strings::index_of_char_usize(stack.as_bytes(), b'\n') {
+        Some(end) => &stack[..end],
+        None => &stack[..],
+    };
+    let message = match strings::index_of(first_line.as_bytes(), b": ") {
         Some(colon) if colon < 32 => &first_line[colon + 2..],
         _ => first_line,
     };
@@ -439,11 +446,9 @@ impl Transport {
         }
         let messages: Vec<u8> = {
             let mut received = self.received.borrow_mut();
+            let end = strings::last_index_of_char(data, 0)
+                .map_or(0, |nul| received.len() + nul + 1);
             received.extend_from_slice(data);
-            let end = received
-                .iter()
-                .rposition(|&byte| byte == 0)
-                .map_or(0, |nul| nul + 1);
             received.drain(..end).collect()
         };
         self.on_writable();
@@ -453,10 +458,12 @@ impl Transport {
         self.with_scope(|cx| {
             let vm = cx.global().bun_vm();
             let _turn = vm.event_loop().enter_scope();
-            for message in messages.split_inclusive(|&byte| byte == 0) {
-                if !self.handle_and_report(cx, &message[..message.len() - 1]) {
+            let mut rest = &messages[..];
+            while let Some(nul) = strings::index_of_char_usize(rest, 0) {
+                if !self.handle_and_report(cx, &rest[..nul]) {
                     break;
                 }
+                rest = &rest[nul + 1..];
             }
         });
     }
@@ -534,12 +541,20 @@ impl Transport {
         }
     }
 
-    /// `bun test --isolate` retires `global`: its views close, their promises reject, a spawned Chrome dies.
+    /// `bun test --isolate` retires `global`: its views close, their promises reject, a spawned Chrome dies. The caller
+    /// runs the microtasks, once the file has stopped.
     fn retire(&self, global: &JSGlobalObject) {
         if !core::ptr::eq(self.global.get(), global) {
             return;
         }
-        self.fail("WebView closed: its test file finished");
+        self.with_scope(|cx| {
+            let vm = cx.global().bun_vm();
+            let _turn = vm.event_loop().enter_scope_without_checkpoint();
+            self.reject_all_and_mark_dead(cx, "WebView closed: its test file finished");
+        });
+        if !self.dead.get() {
+            self.mark_dead();
+        }
         chrome_process::Bun__Chrome__retire();
         self.global.set(core::ptr::null());
         *self.context.borrow_mut() = None;
@@ -869,9 +884,8 @@ impl Transport {
                     return Ok(());
                 };
                 if view.has_listeners(cx, name)? {
-                    if let Some(data) = parse(cx.global(), params) {
-                        view.fire(cx, name, data)?;
-                    }
+                    let data = parse(cx.global(), params).unwrap_or(JSValue::UNDEFINED);
+                    view.fire(cx, name, data)?;
                 }
             }
         }
@@ -926,21 +940,18 @@ pub(crate) fn mouse_event(
 
 /// Writes `bytes` to a new POSIX shared memory object, which the caller of `screenshot()` unlinks. Before glibc 2.34
 /// `shm_open` is in librt, which Bun does not link, and it opens a file in `/dev/shm`.
-///
-/// SAFETY: `getpid` cannot fail, and `strerror` returns a string that lives until its next call on this thread.
 fn write_shared_memory(bytes: &[u8]) -> Result<String, String> {
     thread_local!(static LAST: Cell<u32> = const { Cell::new(0) });
     let sequence = LAST.with(|last| {
         last.set(last.get() + 1);
         last.get()
     });
-    let name = format!("/bun-chrome-{}-{sequence}", unsafe { libc::getpid() });
+    let name = format!("/bun-chrome-{}-{sequence}", std::process::id());
     let path = format!("/dev/shm{name}\0");
     let path = bun_core::ZStr::from_slice_with_nul(path.as_bytes());
     let flags = bun_sys::O::CREAT | bun_sys::O::RDWR | bun_sys::O::EXCL | bun_sys::O::NOFOLLOW;
     let describe = |step: &str, error: bun_sys::Error| {
-        let text = unsafe { bun_core::ffi::cstr(libc::strerror(i32::from(error.errno))) };
-        format!("{step}: {}", text.to_string_lossy())
+        format!("{step}: {}", bun_core::coreutils_error_map::Described(error.name()))
     };
     let file = bun_sys::File::openat(bun_sys::Fd::cwd(), path.as_bytes(), flags, 0o600)
         .map_err(|error| describe("shm_open", error))?;

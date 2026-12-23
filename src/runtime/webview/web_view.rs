@@ -322,10 +322,10 @@ impl Options {
             return Ok(read);
         }
         if let Some(width) = options.get(global, "width")?.filter(|it| it.is_number()) {
-            read.width = width.to_int32() as u32;
+            read.width = width.coerce_to_i32(global)? as u32;
         }
         if let Some(height) = options.get(global, "height")?.filter(|it| it.is_number()) {
-            read.height = height.to_int32() as u32;
+            read.height = height.coerce_to_i32(global)? as u32;
         }
         if options.get(global, "headless")? == Some(JSValue::FALSE) {
             return Err(thrown(
@@ -577,7 +577,7 @@ impl Click {
             .get(global, "clickCount")?
             .filter(|it| it.is_number())
         {
-            click.count = count.to_int32().clamp(1, 3) as u8;
+            click.count = count.coerce_to_i32(global)?.clamp(1, 3) as u8;
         }
         click.timeout = read_timeout(global, options)?;
         Ok(click)
