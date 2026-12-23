@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::cli::pack_command::bindings" });
+export default b.module({ rustPath: "crate::cli::pack_command::bindings", removable: "InternalForTesting" });
 
 export const TarballEntryKind = b.enumeration([
   "block_device",

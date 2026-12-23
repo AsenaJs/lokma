@@ -3,7 +3,7 @@ import * as b from "../codegen/bindgen-lib.ts";
 import { BlockList } from "./node/net/BlockList.bind.ts";
 import { SocketAddress } from "./socket/SocketAddress.bind.ts";
 
-export default b.module({ rustPath: "crate::imported_class_test" });
+export default b.module({ rustPath: "crate::imported_class_test", removable: "InternalForTesting" });
 
 export const portOf = b.fn({ args: { address: SocketAddress }, returns: b.u16 });
 export const portOfOrNull = b.fn({ args: { address: SocketAddress.nullable }, returns: b.u16.nullable });

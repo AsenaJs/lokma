@@ -1,6 +1,6 @@
 import * as b from "../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::error_jsc::testing_apis" });
+export default b.module({ rustPath: "crate::error_jsc::testing_apis", removable: "InternalForTesting" });
 
 export const translateNtStatusToE = b.fn({ args: { status: b.f64 }, returns: b.string.utf8.optional });
 

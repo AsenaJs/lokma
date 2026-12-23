@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::api::diff_object" });
+export default b.module({ rustPath: "crate::api::diff_object", removable: "Diff" });
 
 /** A whole number from 0 on, or `Infinity`. */
 const limit = b.f64;
