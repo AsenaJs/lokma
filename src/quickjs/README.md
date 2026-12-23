@@ -363,6 +363,25 @@ With `LOKMA_REPORT_LEFT_OBJECTS` in the environment, a binary that destroys its 
 bun src/quickjs/tests/builtins/run.ts     # compiles every module of src/js, runs some of them from the texts and from bytecode, compares with the stock bun
 ```
 
+## The C++ interface of V8
+
+Addons that include `v8.h` are compiled against the headers of Node 26 (`NODE_MODULE_VERSION` 147). Inline code of these headers reads memory, so `glue/v8.h` has V8's layouts, and `tests/v8/layout.cpp` compares them with the real headers. The functions are C under the names that a C++ compiler gives them. `linker.lds` exports `v8::*` and `node::*` by pattern, `V8_EXPORT` keeps them without a caller.
+
+| File | Content |
+|---|---|
+| `glue/v8.c` | The isolate, handles, scopes, `Global`, contexts, modules, the functions of `node` |
+| `glue/v8_template.c` | Templates, and the calls from JavaScript into an addon |
+| `glue/v8_value.c` | Values, strings, objects, arrays, buffers, functions, exceptions |
+| `glue/napi.h` | What the two interfaces share: the watch over an object, an exception that is set aside, externals |
+
+- A `Local` is the address of a slot. A slot holds a small integer or the address of a cell plus 1, and a cell is what V8 takes for the object: a map with a type, then our `LkValue`. A value has one cell while the cell lives.
+- All slots of a thread are one reserved block. The inline `HandleScope` moves `next` and tells nobody, so `owners[i]` has the reference of `slots[i]`, and whatever lies above `next` is released at the next handle or at the end of the callback (`v8_trim`).
+- The words of a callback frame are slots too. What the return value names survives the scope that it was made in.
+- `Reset()` and `SetWeak()` do not release at once: inline code copies the word of a `Global` into a slot. `v8_drop` keeps the cell until no slot names it.
+- A weak cell holds nothing. The first function that reads the value holds it again for the rest of the call.
+- A method of the interface that is called while an exception is pending works, and the exception stays (`V8_UNGATED`).
+- Callbacks and scopes of Node-API call `lk_v8_open` and `lk_v8_close`, so an addon may use both interfaces.
+
 ## Changing the engine
 
 A change is one patch in `patches/`, made against the original files, with a test that fails without it. `engine/` is always the original plus all patches in order. A patch adds nothing to `quickjs-atom.h`: the bytecode of `Iterator.zip` and the other functions that come compiled refers to atoms by number. A function of a table can have a plain string for its name.
