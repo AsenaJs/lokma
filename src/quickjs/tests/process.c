@@ -631,6 +631,11 @@ void JSC__VM__notifyNeedTermination(JSRuntime *rt)
 {
 }
 
+bool lk_module_define_repl_scope(JSContext *ctx, JSValueConst filename, JSValueConst dirname)
+{
+    return true;
+}
+
 void lk_module_forget_file_context(JSContext *ctx)
 {
 }
@@ -803,6 +808,10 @@ void lk_plugins_clear(JSContext *ctx)
 }
 
 void lk_process_share_env(JSContext *to, JSContext *from)
+{
+}
+
+void lk_napi_move_environments(JSContext *to, JSContext *from)
 {
 }
 

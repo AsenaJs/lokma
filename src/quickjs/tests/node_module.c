@@ -179,6 +179,9 @@ static void creates_require(void)
     CHECK(holds("Module.createRequire('/app/y.js')('./b.cjs').b === 2"));
     CHECK(holds("Module.createRequire('/app/y.js').resolve('./b.cjs') === '/app/b.cjs'"));
     CHECK(holds("Module._cache === Module.createRequire('/app/y.js').cache && Module._extensions === require.extensions"));
+    js("Module._cache = 1");
+    lk_node_module_set_cache(ctx);
+    CHECK(holds("Module._cache === Module.createRequire('/app/y.js').cache"));
 }
 
 static void lets_a_program_resolve_names(void)
@@ -272,6 +275,76 @@ static void runs_the_main_file(void)
     js("original = result = runMainPromise = undefined");
 }
 
+static void syncs_a_builtin_that_no_importer_has_initialized(void)
+{
+    open_module();
+    file("/app/patch.cjs", CJS, "require('node:fs').readFile = () => 'patched'; require('node:module').syncBuiltinESMExports()");
+    file("/app/main.js", ESM, "import { readFile } from 'node:fs'; import './patch.cjs'; export const read = () => readFile()");
+    load("/app/main.js");
+    CHECK(holds("ns.read() === 'patched'"));
+    js("require('node:fs').readFile = () => 'read'; require('node:module').syncBuiltinESMExports()");
+}
+
+static void a_sync_of_a_builtin_that_waits_to_be_initialized_reads_no_export_that_waits(void)
+{
+    open_module();
+    file("/app/patch.cjs", CJS, "require('node:module').syncBuiltinESMExports(); log.push('synced')");
+    file("/app/main.js", ESM, "import 'node:lazy'; import './patch.cjs'");
+    load("/app/main.js");
+    CHECK(holds("error === undefined && log.join() === 'synced'"));
+}
+
+static void a_sync_of_a_builtin_that_waits_to_be_initialized_follows_what_is_gone(void)
+{
+    js("delete globalThis.builtin0");
+    open_module();
+    file("/app/patch.cjs", CJS, "delete require('node:fs').readFile; const proto = Object.getPrototypeOf(require('node:process'));"
+                                " globalThis.original = proto.on; proto.on = function (name) { return [name, this === require('node:process')] };"
+                                " require('node:module').syncBuiltinESMExports()");
+    file("/app/main.js", ESM, "import { readFile } from 'node:fs'; import { on } from 'node:process'; import './patch.cjs';"
+                              " export const read = () => typeof readFile; export const call = () => on('y').join()");
+    load("/app/main.js");
+    CHECK(holds("ns.read() === 'undefined' && ns.call() === 'y,true'"));
+    js("Object.getPrototypeOf(made_process).on = original; delete globalThis.original; delete globalThis.builtin0");
+}
+
+static void a_sync_of_a_builtin_that_waits_to_be_initialized_reads_the_default_export(void)
+{
+    js("delete globalThis.builtin0");
+    open_module();
+    give("fs", lk_own(ctx, lk_dup(lk_builtin_module(ctx, 0))));
+    js("other = fs.default = { constants: 'from default' }");
+    file("/app/patch.cjs", CJS, "require('node:fs').default = { constants: 'reassigned' }; other.constants = 'changed'; require('node:module').syncBuiltinESMExports()");
+    file("/app/main.js", ESM, "import * as fs from 'node:fs'; import './patch.cjs'; export const names = fs");
+    load("/app/main.js");
+    CHECK(holds("ns.names.constants === 'changed' && ns.names.default === other"));
+    js("delete globalThis.builtin0");
+    open_module();
+    give("fs", lk_own(ctx, lk_dup(lk_builtin_module(ctx, 0))));
+    js("fs.default = 5");
+    file("/app/patch.cjs", CJS, "require('node:fs').constants = 'own'; require('node:module').syncBuiltinESMExports()");
+    file("/app/main.js", ESM, "import * as fs from 'node:fs'; import './patch.cjs'; export const names = fs");
+    load("/app/main.js");
+    CHECK(holds("ns.names.default === 5 && ns.names.constants.O === 1"));
+    js("fs = other = undefined; delete globalThis.builtin0");
+}
+
+static void a_sync_that_initializes_a_builtin_midway_writes_to_its_exports(void)
+{
+    js("delete globalThis.builtin0");
+    open_module();
+    give("fs", lk_own(ctx, lk_dup(lk_builtin_module(ctx, 0))));
+    file("/app/inner.js", ESM, "import 'node:fs'");
+    file("/app/patch.cjs", CJS, "const fs = require('node:fs'); const patched = () => 'patched';"
+                                " Object.defineProperty(fs, 'readFile', { configurable: true, get() { require('/app/inner.js'); return patched } });"
+                                " fs.constants = 'after'; require('node:module').syncBuiltinESMExports()");
+    file("/app/main.js", ESM, "import * as fs from 'node:fs'; import './patch.cjs'; export const names = fs");
+    load("/app/main.js");
+    CHECK(holds("ns.names.readFile() === 'patched' && ns.names.constants === 'after'"));
+    CHECK(holds("!Object.hasOwn(fs, '0') && !Object.hasOwn(fs, '1')"));
+    js("fs = undefined; delete globalThis.builtin0");
+}
+
 static void syncs_the_exports_of_builtins(void)
 {
     open_module();
@@ -356,6 +429,11 @@ RUN_TESTS({ "lists the members in order", lists_the_members_in_order },
     { "lets a program replace require", lets_a_program_replace_require },
     { "changes the wrapper", changes_the_wrapper },
     { "runs the main file", runs_the_main_file },
+    { "syncs a builtin that no importer has initialized", syncs_a_builtin_that_no_importer_has_initialized },
+    { "a sync before initialization reads no export that waits", a_sync_of_a_builtin_that_waits_to_be_initialized_reads_no_export_that_waits },
+    { "a sync before initialization follows what is gone", a_sync_of_a_builtin_that_waits_to_be_initialized_follows_what_is_gone },
+    { "a sync before initialization reads the default export", a_sync_of_a_builtin_that_waits_to_be_initialized_reads_the_default_export },
+    { "a sync that initializes a builtin midway writes to its exports", a_sync_that_initializes_a_builtin_midway_writes_to_its_exports },
     { "syncs the exports of builtins", syncs_the_exports_of_builtins },
     { "syncs from the default export", syncs_from_the_default_export },
     { "leaves the exports of a primitive default", leaves_the_exports_of_a_primitive_default },

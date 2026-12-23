@@ -92,13 +92,6 @@ static bool misc_is_prototype_of_a_realm(JSObject *object, JSClassID class_id)
     return false;
 }
 
-/// Only `napi_create_external` makes such a value, and there is no Node-API on quickjs yet. The unit that
-/// brings it takes this function over.
-bool Bun__JSValue__isNapiExternal(LkValue value)
-{
-    return false;
-}
-
 bool Bun__JSValue__isBigIntObject(LkValue value)
 {
     return misc_has_class(value, JS_CLASS_BIG_INT);

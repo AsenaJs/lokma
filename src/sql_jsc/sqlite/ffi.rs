@@ -177,6 +177,7 @@ sqlite_api! {
     fn sqlite3_result_text64 = lazy_sqlite3_result_text64(context: *mut sqlite3_context, text: *const c_char, length: u64, destructor: Destructor, encoding: c_uchar);
     fn sqlite3_result_blob64 = lazy_sqlite3_result_blob64(context: *mut sqlite3_context, bytes: *const c_void, length: u64, destructor: Destructor);
     fn sqlite3_result_error = lazy_sqlite3_result_error(context: *mut sqlite3_context, message: *const c_char, length: c_int);
+    fn sqlite3_libversion = lazy_sqlite3_libversion() -> *const c_char;
 }
 
 macro_rules! variadic {

@@ -156,7 +156,6 @@ static void tells_the_kind_of_a_wrapper(void)
     CHECK(Bun__JSValue__isSymbolObject(js("Object(Symbol())")));
     CHECK(!Bun__JSValue__isSymbolObject(js("Symbol()")));
     CHECK(!Bun__JSValue__isSymbolObject(js("Symbol.prototype")));
-    CHECK(!Bun__JSValue__isNapiExternal(js("({})")));
 }
 
 static void tells_the_kind_of_a_function(void)

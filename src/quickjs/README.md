@@ -207,6 +207,20 @@ The engine writes to an ordinary property without asking the class of the object
 - A module of `vm.Module` is taken out of the list that the engine keeps for each realm, and belongs to an object. So it goes when its importers, its namespace and its code are gone. `import.meta` is found by the name of the module, which therefore ends with `\x01` and a number. `error_file_of` cuts that off.
 - A `timeout` and `breakOnSigint` replace the interrupt handler for the run and ask the one before. The engine asks after some thousand steps, never in the middle of a native wait.
 - The hooks for `import()`, `eval` and promises are set when `node:vm` is loaded.
+
+## Module graphs
+
+`glue/module_graph.c` has `Bun.ModuleGraph` and the graph of each test file of `bun test --isolate=modules`.
+
+- A graph runs in a context of its own, `lk_context_share`: the same global object and intrinsics as the host, but its own registry of modules, and for the names of `globals` its own lexical variables. So a function can be called with the `ctx` of a graph.
+- `lk_state` gives a graph's context the state of the host, but for `LK_UNIT_MODULE` and `LK_UNIT_MODULE_GRAPH`. A unit that keeps a `JSContext *` takes `lk_context_host(ctx)`. `lk_realm_default` does so too.
+- Which graph's script is running is what the async context says, as with `AsyncLocalStorage`: a frame whose `storage` is the graph.
+- A loader function that the host calls about "the modules of the program" means those of the running test file under `--isolate=modules`. `createRequire`, `new Module` and `module._compile` mean those of the current graph.
+- A test file has a `require.cache` of its own, which stays with its graph. `Module._cache` is that of the running file, and the host's between files and after the last one.
+- What `Module.prototype.require` gives by default works in the context that the module object belongs to, whoever calls it.
+- `dispose()` rejects the loads that still wait for their module to be evaluated, but not one whose own CommonJS code or module body is running at that moment.
+- What differs from Bun: a graph transpiles on the thread of the program; `Error.stackTraceLimit` and `Error.prepareStackTrace` that are set after a graph was made do not reach errors that the engine makes in its code; a graph with `globals` does not see `let` and `const` that a script of the host declared globally. Since the prototypes are shared, the engine's fast path for appending to an array is off once a graph exists.
+
 ## `ShadowRealm`
 
 `glue/language.c`. The realm of a `ShadowRealm` is a realm of Bun with all of its globals (`lk_realm_create_shadow`, `glue/vm.c`), or a context of `node:vm` when a context makes it, with the same rule for code from strings and no callback for `import()`. Making one while the program runs leaves the hooks of the engine as they are.
@@ -231,6 +245,28 @@ The engine writes to an ordinary property without asking the class of the object
 - A test file that replaces or removes the mock of a preload writes into the module that the preload's mock has made. At the end of the file that module is put back under its key with what the preload's mock exports, so that what the preload has loaded follows the mocks of later files as well.
 - After a test file, `JSMock__undoModuleMocksOfTestFile` ends its mocks and forgets what has imported them. What is still loading goes as soon as it has loaded. A factory that has not settled is given up: its module and what waits for it go at once, and their promises stay pending.
 - `tests/module_mock.c` runs the real loader, plugins and mocks together, on the files of `tests/module.c`.
+
+## Node-API
+
+`glue/napi.c` has the functions of Node-API that are not written in Rust (`src/runtime/napi/napi_body.rs`: most
+string and number makers, handle scopes, async work, thread-safe functions), `process.dlopen` and
+`napi_module_register`.
+
+- A `napi_value` is the handle of the value. A handle scope of Node-API is a scope of the pool.
+- A strong `napi_ref` is a reference of the engine. A weak one is a record in the engine's list of weak references,
+  whose value is a notice: when the target is gone, the notice is queued like any dead instance. So no finalizer
+  runs in the middle of a collection, and one of a module of a numbered version runs as a task of the event loop.
+  Only a module of the experimental version has its finalizer run straight from the queue.
+- What `napi_wrap`, `napi_type_tag_object` and the loader add to an object is a property under a private symbol,
+  added without asking the object.
+- An environment is created for each load and lives in the state of the engine instance, not of a realm.
+  `bun test --isolate` moves it to the next realm.
+- An external buffer is an `ArrayBuffer` whose reallocate function belongs to the unit: its free is the death of
+  the contents, a transfer to another length copies them into memory of the engine.
+- The engine has no strings and no shared memory over bytes of somebody else: `node_api_create_external_string_*`
+  and `node_api_create_external_sharedarraybuffer` copy and give the addon its bytes back at once.
+- `tests/napi` has the addons of the unit test. `checks.js` also runs with the stock bun, which is where its
+  expected values come from: `bun checks.js <addon.node>`.
 
 ## Tests
 
@@ -271,7 +307,9 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0015-for-await-close.patch` | A `for await` loop whose body throws waits for `return()` of the iterator before the error goes on, so `finally` of an async generator has run by then. The result of the call was dropped, and if it rejected, that was reported as unhandled. An iterator whose `next()` failed is not closed. One without `Symbol.asyncIterator` is closed when a value of it rejects |
 | `0016-refused-writes.patch` | A refused assignment, definition or deletion has the message of JavaScriptCore: `Attempted to assign to readonly property.` Programs and Node's tests compare it |
 | `0022-regexp-legacy.patch` | `RegExp.$1` to `$9`, `lastMatch`, `lastParen`, `leftContext`, `rightContext`, `input` and `multiline`, per realm, as in Bun. A match keeps only the text, the pattern and where it began. The captures are found again when a property is read |
-| `0017-error-texts.patch` | Errors of the engine say what they say in Bun: `Cannot convert a symbol to a string`, `Attempted to assign to readonly property.`, `Array.prototype.map callback must be a function`. Bun's tests and other programs compare them. Texts that quote the source (`evaluating 'a.b'`) are still those of quickjs-ng |
+| `0023-error-names.patch` | Errors name what they speak of, with the texts of Bun: `o.a is not a function. (In 'o.a()', 'o.a' is undefined)`. A program keeps one copy of its text for all its functions, and beside the line table a table of the ranges of the expressions that can fail. Both are left out with `JS_WRITE_OBJ_STRIP_SOURCE`, then names are read from the instructions: `o.a(...)`. A `JSFunctionBytecode` has `text` (counted) and `source` points into it. Tests: `messages.c` |
+| `0024-private-setter-in.patch` | `#x in object` finds a private accessor that has only a setter. Test: `messages.c` |
+| `0017-error-texts.patch` | Errors of the engine say what they say in Bun: `Cannot convert a symbol to a string`, `Attempted to assign to readonly property.`, `Array.prototype.map callback must be a function`. Bun's tests and other programs compare them. Texts that quote the source came with `0023` |
 | `0018-module-completion.patch` | A module that is compiled with `JS_EVAL_FLAG_COMPLETION` keeps the value of its last statement, as a script does. `bun -p` prints it |
 | `0019-atomics-wait-async.patch` | `Atomics.waitAsync` asks the host (`JS_SetAtomicsWaitAsync`), and `Atomics.notify` can wake a waiter that is no blocked thread. `glue/atomics.c` does the rest |
 | `0020-normalization.patch` | `normalize()` keeps U+11A7 after a Hangul syllable. It was taken for a trailing consonant and dropped in NFC and NFKC. Refused memory leaves no buffer behind |
