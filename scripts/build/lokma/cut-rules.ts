@@ -598,7 +598,7 @@ class RuleBuilder {
     });
     for (let node = 0; node < this.#graph.count; node++) {
       if (!this.#isCode(node)) continue;
-      const object = this.#graph.object[node]!.replace(/^.*\/obj\//, "");
+      const object = this.#graph.object[node]!.replace(/^.*[/]obj[/]/, "");
       const found = this.#allNames[node]!.map(name => {
         const released = /^(?:core::ptr::drop_glue|core::mem::drop)::<(.*)/.exec(name)?.[1];
         const subject = released === undefined ? `${name}\nobj:${object}` : released.replace(containers, "");

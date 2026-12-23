@@ -1,5 +1,5 @@
-#include "lokma.h"
-#include "builtins/bytecode.h"
+#include "../lokma.h"
+#include "../builtins/bytecode.h"
 #include <stdlib.h>
 #include <unistd.h>
 
