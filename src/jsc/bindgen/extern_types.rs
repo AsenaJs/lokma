@@ -260,12 +260,8 @@ unsafe extern "C" {
         cell: *mut c_void,
         extra_memory_size: usize,
     );
-    #[cfg(bun_engine_quickjs)]
     pub(super) fn Bun__Bindgen__cellMemory(object: JSValue) -> NonNull<c_void>;
-    #[cfg(bun_engine_quickjs)]
     pub(super) fn Bun__Bindgen__internalField(object: JSValue, offset: u32) -> JSValue;
-    #[cfg(not(bun_engine_quickjs))]
-    pub(super) fn Bun__Bindgen__defineOwnAccessors(global: *mut JSGlobalObject, cell: *mut c_void);
     pub(super) fn Bun__Bindgen__setInternalField(
         global: *mut JSGlobalObject,
         cell: *mut c_void,

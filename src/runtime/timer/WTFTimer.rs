@@ -20,17 +20,7 @@ bun_opaque::opaque_handle! {
 }
 
 impl RunLoopTimer {
-    /// Takes `NonNull` (not `&self`) so callers holding the raw FFI handle
-    /// don't need an `unsafe { as_ref() }` just to forward it — `NonNull<T>`
-    /// is ABI-identical to `*mut T` and the extern is `safe fn`.
-    #[inline]
-    #[cfg(not(bun_engine_quickjs))]
-    fn fire(this: NonNull<RunLoopTimer>) {
-        WTFTimer__fire(this)
-    }
-
     /// Only WTF makes such a timer ([`WTFTimer__create`]), and quickjs-ng has no WTF.
-    #[cfg(bun_engine_quickjs)]
     fn fire(_: NonNull<RunLoopTimer>) {
         unreachable!("a timer of WTF without WTF")
     }
@@ -207,9 +197,4 @@ unsafe extern "C" fn WTFTimer__create(
 #[unsafe(no_mangle)]
 extern "C" fn WTFTimer__deinit(this: AliasableBox<WTFTimer>) {
     this.cancel();
-}
-
-#[cfg(not(bun_engine_quickjs))]
-unsafe extern "C" {
-    safe fn WTFTimer__fire(this: NonNull<RunLoopTimer>);
 }

@@ -497,7 +497,6 @@ pub(crate) struct ReadableSinkController {
     /// The destination went away (peer abort, write error) before the source closed the controller.
     destination_closed: Cell<bool>,
     /// For an [`UnrootedController`].
-    #[cfg(bun_engine_quickjs)]
     wrapper: bun_jsc::UnrootedValue,
 }
 
@@ -507,42 +506,8 @@ pub(crate) struct ReadableSinkController {
 /// Under quickjs-ng the JS object is gone some time before its finalizer runs. This holds the Rust struct, which lives
 /// until then and knows whether its JS object does.
 #[derive(Copy, Clone)]
-pub struct UnrootedController(
-    #[cfg(not(bun_engine_quickjs))] JSValue,
-    #[cfg(bun_engine_quickjs)] bun_ptr::BackRef<ReadableSinkController>,
-);
+pub struct UnrootedController(bun_ptr::BackRef<ReadableSinkController>);
 
-#[cfg(not(bun_engine_quickjs))]
-impl UnrootedController {
-    #[inline]
-    fn new(controller: JSValue) -> Self {
-        Self(controller)
-    }
-
-    #[inline]
-    pub(crate) fn get(self) -> Option<JSValue> {
-        Some(self.0)
-    }
-
-    /// See [`ReadableSinkController::detach`].
-    #[inline]
-    pub(crate) fn detach(self, global: &JSGlobalObject) -> JsResult<()> {
-        ReadableSinkController::detach(self.0, global)
-    }
-
-    /// See [`ReadableSinkController::on_close`].
-    #[inline]
-    pub(crate) fn on_close(self, global: &JSGlobalObject, reason: JSValue) -> JsResult<()> {
-        ReadableSinkController::on_close(self.0, global, reason)
-    }
-
-    #[inline]
-    fn is(self, controller: &ReadableSinkController) -> bool {
-        self.0 == controller.this_value()
-    }
-}
-
-#[cfg(bun_engine_quickjs)]
 impl UnrootedController {
     fn new(controller: JSValue) -> Self {
         let this = controller
@@ -593,7 +558,6 @@ impl ReadableSinkController {
             sink: T::to_any_sink(sink),
             is_detached: Cell::new(false),
             destination_closed: Cell::new(false),
-            #[cfg(bun_engine_quickjs)]
             wrapper: bun_jsc::UnrootedValue::new(JSValue::ZERO),
         }
         .to_js(global)

@@ -22,7 +22,6 @@ use crate::{
 mod argument_validators;
 #[path = "bindgen/cells.rs"]
 mod cells;
-#[cfg(bun_engine_quickjs)]
 pub(crate) use cells::OwnedWeakImpl;
 pub use cells::{
     Collection, DirectValue, Fillable, Fresh, FreshIfFillable, HiddenSlots, Inherits, JsCellClass,
@@ -1592,22 +1591,10 @@ pub unsafe trait JsPayload: Sized + 'static {
         self.into_js(JsHeap::from_global(global))
     }
 
-    /// The JS object that owns `self`. In `Drop` the cell is dead: compare it by identity only.
-    ///
-    /// # Safety
-    /// `self` was given to [`into_js`](Self::into_js).
-    #[inline]
-    #[cfg(not(bun_engine_quickjs))]
-    unsafe fn wrapper_value(&self) -> JSValue {
-        // SAFETY: the payload is at this offset in its cell.
-        JSValue::from_cell(unsafe { core::ptr::from_ref(self).byte_sub(Self::PAYLOAD_OFFSET) })
-    }
-
     /// The JS object that owns `self`. In `Drop` the object is gone: compare it by identity only.
     ///
     /// # Safety
     /// `self` was given to [`into_js`](Self::into_js).
-    #[cfg(bun_engine_quickjs)]
     #[inline]
     unsafe fn wrapper_value(&self) -> JSValue {
         unsafe {
@@ -1724,9 +1711,6 @@ pub unsafe fn constructor_for_class(global: &JSGlobalObject, class_index: u32) -
 #[doc(hidden)]
 #[inline(always)]
 pub unsafe fn address_in_object(object: NonNull<c_void>, offset: usize) -> NonNull<c_void> {
-    #[cfg(not(bun_engine_quickjs))]
-    return unsafe { object.byte_add(offset) };
-    #[cfg(bun_engine_quickjs)]
     unsafe {
         extern_types::Bun__Bindgen__cellMemory(JSValue::from_cell(object.as_ptr())).byte_add(offset)
     }
@@ -1734,7 +1718,6 @@ pub unsafe fn address_in_object(object: NonNull<c_void>, offset: usize) -> NonNu
 
 /// # Safety
 /// `this_value` is the JS object of a generated class that has an internal field at `offset`.
-#[cfg(bun_engine_quickjs)]
 #[doc(hidden)]
 #[inline]
 pub unsafe fn internal_field_at(this_value: JSValue, offset: usize) -> Option<JSValue> {
@@ -1744,7 +1727,6 @@ pub unsafe fn internal_field_at(this_value: JSValue, offset: usize) -> Option<JS
 
 /// # Safety
 /// As [`internal_field_at`].
-#[cfg(bun_engine_quickjs)]
 #[doc(hidden)]
 #[inline]
 pub unsafe fn clear_internal_field_at(this_value: JSValue, offset: usize) {
@@ -1756,21 +1738,6 @@ pub unsafe fn clear_internal_field_at(this_value: JSValue, offset: usize) {
             JSValue::ZERO,
         )
     }
-}
-
-/// # Safety
-/// `this_value` is the JS object of a generated class that has an internal field at `offset`.
-#[cfg(not(bun_engine_quickjs))]
-#[doc(hidden)]
-#[inline(always)]
-pub unsafe fn internal_field_at(this_value: JSValue, offset: usize) -> Option<JSValue> {
-    // SAFETY: a cell value is its pointer, and the offset is inside the cell.
-    let value = unsafe {
-        (this_value.encoded() as *const JSValue)
-            .byte_add(offset)
-            .read()
-    };
-    if value.is_empty() { None } else { Some(value) }
 }
 
 /// # Safety
@@ -1792,17 +1759,6 @@ pub unsafe fn set_internal_field_at(
             value,
         )
     }
-}
-
-/// # Safety
-/// As [`internal_field_at`].
-#[cfg(not(bun_engine_quickjs))]
-#[doc(hidden)]
-#[inline]
-pub unsafe fn clear_internal_field_at(this_value: JSValue, offset: usize) {
-    let cell = this_value.encoded() as *mut JSValue;
-    // SAFETY: as above. What is no cell takes no barrier.
-    unsafe { cell.byte_add(offset).write(JSValue::ZERO) }
 }
 
 /// # Safety
@@ -1925,10 +1881,6 @@ impl<'a, T: JsPayload> JsWrapper<'a, T> {
                     self.0.as_ptr(),
                     size,
                 );
-            }
-            #[cfg(not(bun_engine_quickjs))]
-            if T::DEFINES_OWN_ACCESSORS_AT_CREATION {
-                extern_types::Bun__Bindgen__defineOwnAccessors(heap.global_ptr(), self.0.as_ptr());
             }
         }
         self

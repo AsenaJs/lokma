@@ -30,10 +30,6 @@
 #![no_std]
 
 #[doc(hidden)]
-#[cfg(not(bun_engine_quickjs))]
-pub type TaggedAlignment = usize;
-#[doc(hidden)]
-#[cfg(bun_engine_quickjs)]
 pub type TaggedAlignment = u8;
 
 /// Declare one or more opaque FFI handle types. See the [crate] docs for the

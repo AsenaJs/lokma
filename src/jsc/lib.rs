@@ -88,9 +88,6 @@ pub mod script_execution_status;
 pub mod source_provider;
 mod time_zone;
 mod unsettled_top_level_await;
-#[cfg(not(bun_engine_quickjs))]
-#[path = "WebAssembly.rs"]
-pub mod web_assembly;
 #[path = "WTF.rs"]
 pub mod wtf;
 #[path = "ZigStackFrameCode.rs"]
@@ -395,8 +392,6 @@ pub use self::marked_list::{MarkedList, MarkedValues};
 pub use self::regular_expression::RegularExpression;
 pub use self::script_execution_status::ScriptExecutionStatus;
 pub use self::source_provider::SourceProvider;
-#[cfg(not(bun_engine_quickjs))]
-pub use self::web_assembly::{JSWebAssemblyMemory, JSWebAssemblyModule};
 pub use self::zig_stack_frame_code::ZigStackFrameCode;
 pub use self::zig_stack_frame_position::ZigStackFramePosition;
 
@@ -410,9 +405,9 @@ pub mod garbage_collection_controller;
 #[path = "AbortSignalTimeout.rs"]
 mod abort_signal_timeout;
 pub use abort_signal_timeout::AbortSignalTimeout;
+pub mod process;
 #[path = "ProcessEnv.rs"]
 mod process_env;
-pub mod process;
 pub mod process_signals;
 #[path = "WorkerRoomTimer.rs"]
 mod worker_room_timer;
@@ -931,9 +926,6 @@ impl Drop for EnsureStillAlive {
     }
 }
 
-#[cfg(not(bun_engine_quickjs))]
-type WrapperOwner = EnsureStillAlive;
-#[cfg(bun_engine_quickjs)]
 type WrapperOwner = HeldValue;
 
 /// What a JS wrapper owns. Keeps the wrapper visible to the conservative stack scan until dropped. No root on the heap.
@@ -958,9 +950,6 @@ impl<'a, T> WrapperGuard<'a, T> {
     pub unsafe fn from_parts(wrapper: JSValue, native: core::ptr::NonNull<T>) -> Self {
         Self {
             native,
-            #[cfg(not(bun_engine_quickjs))]
-            wrapper: EnsureStillAlive(wrapper),
-            #[cfg(bun_engine_quickjs)]
             wrapper: HeldValue::new(wrapper),
             _value: core::marker::PhantomData,
         }
@@ -980,9 +969,6 @@ impl<'a, T, const MAPPED: bool> WrapperGuard<'a, T, MAPPED> {
     }
 
     pub fn to_js(&self) -> JSValue {
-        #[cfg(not(bun_engine_quickjs))]
-        return self.wrapper.0;
-        #[cfg(bun_engine_quickjs)]
         self.wrapper.get()
     }
 
