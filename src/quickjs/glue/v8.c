@@ -713,10 +713,12 @@ V8_EXPORT void node_module_register(void *module)
     napi_module_register(&queued);
 }
 
-/// `node::AddEnvironmentCleanupHook(v8::Isolate*, void (*)(void*), void*)`.
+/// `node::AddEnvironmentCleanupHook(v8::Isolate*, void (*)(void*), void*)`. An addon that another realm or module graph
+/// loads again adds the same hook again. All of them share the isolate, so it runs once.
 V8_EXPORT void _ZN4node25AddEnvironmentCleanupHookEPN2v87IsolateEPFvPvES3_(V8Isolate *isolate, void (*hook)(void *), void *data)
 {
-    napi_add_env_cleanup_hook(isolate->env, hook, data);
+    if (!napi_env_find_hook(isolate->env, hook, NULL, data))
+        napi_add_env_cleanup_hook(isolate->env, hook, data);
 }
 
 /// `node::RemoveEnvironmentCleanupHook(v8::Isolate*, void (*)(void*), void*)`.
