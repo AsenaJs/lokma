@@ -2104,7 +2104,10 @@ LkValue bindgen_constructor(JSContext *ctx, const BindgenClass *type)
 
 LkValue Bun__Bindgen__constructorForClass(JSContext *ctx, uint32_t class_index)
 {
-    return bindgen_constructor(ctx, bindgen_tables.classes[class_index]);
+    const BindgenClass *type = bindgen_tables.classes[class_index];
+    if (!type)
+        return JS_ThrowTypeError(ctx, "a class was left out of this executable"), LK_EMPTY;
+    return bindgen_constructor(ctx, type);
 }
 
 static JSContext *bindgen_function_realm(JSContext *ctx, LkValue function)
