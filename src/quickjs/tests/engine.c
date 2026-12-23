@@ -1550,6 +1550,9 @@ static void a_next_of_another_realm_makes_its_pairs_there(void)
                 "    && [...other.map][0] instanceof Theirs && Array.from(other.map)[0] instanceof Theirs && first(new Map([[1, 2]])) instanceof Array })()"));
     CHECK(holds("(() => { const next = other.map[Symbol.iterator]().next;"
                 "  try { for (const value of { [Symbol.iterator]: () => ({ next }) }) value } catch (e) { return e instanceof other.TypeError } })()"));
+    CHECK(holds("(() => { const first = from => { for (const value of from) return value }, { Array: Theirs } = other; let right = 0;"
+                "  for (let i = 0; i < 5000; i++) right += first(other.map) instanceof Theirs && first(other.set.entries()) instanceof Theirs && first(new Map([[1, 2]])) instanceof Array;"
+                "  return right === 5000 })()"));
     js("delete globalThis.other");
     JS_FreeContext(other);
 }

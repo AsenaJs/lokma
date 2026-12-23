@@ -985,7 +985,7 @@ static no_inline int t2_for_of_next(JSContext *ctx, JSStackFrame *sf, JSValue *s
                    && iterator->class_id == JS_CLASS_MAP_ITERATOR + next->u.cfunc.magic) {
             int done;
             sf->cur_pc = (uint8_t *)pc;
-            JSValue value = js_map_iterator_next(ctx, sp[offset], 0, NULL, &done, next->u.cfunc.magic);
+            JSValue value = js_map_iterator_next(next->u.cfunc.realm, sp[offset], 0, NULL, &done, next->u.cfunc.magic);
             bool failed = JS_IsException(value);
             if (unlikely(done || failed)) {
                 JS_FreeValue(ctx, sp[offset]);
