@@ -18,6 +18,11 @@ struct Tables {
 }
 
 impl Tables {
+    const EMPTY: Self = Self {
+        trie: UTrie2::EMPTY,
+        exceptions: U16s::EMPTY,
+    };
+
     fn open() -> Option<Self> {
         let ucase = decompress_compiled_in(compiled_in_frame!("ucase.icu.zst"), b"cASE", 4).ok()?;
         let indexes = U32s::of(ucase.get(..UCASE_IX_TOP * 4)?);
@@ -36,7 +41,7 @@ impl Tables {
 #[inline(always)]
 fn tables() -> &'static Tables {
     static TABLES: CompressedTable<Tables> = CompressedTable::new();
-    TABLES.get(Tables::open)
+    TABLES.get(Tables::open).unwrap_or(&Tables::EMPTY)
 }
 
 const UCASE_TYPE_MASK: u16 = 3;

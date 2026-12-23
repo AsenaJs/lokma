@@ -38,6 +38,12 @@ struct Tables {
 }
 
 impl Tables {
+    const EMPTY: Self = Self {
+        trie: UTrie2::EMPTY,
+        mirrors: U32s::EMPTY,
+        jg_arrays: [(0, &[]), (0, &[])],
+    };
+
     fn open() -> Option<Self> {
         let ubidi =
             decompress_compiled_in(compiled_in_frame!("ubidi.icu.zst"), b"BiDi", 2).ok()?;
@@ -60,7 +66,7 @@ impl Tables {
 #[inline(always)]
 fn tables() -> &'static Tables {
     static TABLES: CompressedTable<Tables> = CompressedTable::new();
-    TABLES.get(Tables::open)
+    TABLES.get(Tables::open).unwrap_or(&Tables::EMPTY)
 }
 
 pub(crate) fn ubidi_add_property_starts(sa: &mut UnicodeSet) {
