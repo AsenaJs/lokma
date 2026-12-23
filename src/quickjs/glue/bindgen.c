@@ -460,6 +460,11 @@ LkValue bindgen_throw_called_without_new(JSContext *ctx, const BindgenClass *typ
     return LK_EMPTY;
 }
 
+LkValue bindgen_throw_called_as_class(JSContext *ctx, const BindgenClass *type)
+{
+    return bindgen_throw_code(ctx, type->error_code_if_called, "Class constructor ", type->name, " cannot be invoked without 'new'");
+}
+
 LkValue bindgen_throw_illegal_constructor(JSContext *ctx, const BindgenClass *type)
 {
     bool is_invalid_call = type->error_code_if_called == bindgen_tables.construct_call_invalid;
