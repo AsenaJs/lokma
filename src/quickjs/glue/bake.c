@@ -369,6 +369,7 @@ JSValue lk_bake_resolve(JSContext *ctx, JSValueConst specifier, JSValueConst ref
     bake_string_release(&resolved);
     return key;
 }
+
 bool lk_bake_fetch(JSContext *ctx, const BunString *key, BunString *source)
 {
     void *per_thread = BakeGlobalObject__getPerThreadData(ctx);
