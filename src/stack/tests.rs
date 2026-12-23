@@ -17,6 +17,12 @@ fn a_thread_has_no_end_until_it_is_asked_for() {
     .unwrap();
 }
 
+/// The most that a thread can have which asked for `size`: glibc gives it the stack of an ended
+/// thread if that is at most four times as large.
+fn at_most(size: usize) -> usize {
+    4 * size + 64 * 1024
+}
+
 #[test]
 fn the_end_is_below_the_caller_by_about_the_size_of_the_stack() {
     for size in [256 * 1024, 2 * 1024 * 1024, 16 * 1024 * 1024] {
@@ -25,7 +31,7 @@ fn the_end_is_below_the_caller_by_about_the_size_of_the_stack() {
             .spawn(move || {
                 initialize();
                 let left = address_of_a_local() - end();
-                assert!(left < size + 64 * 1024, "{left} of {size}");
+                assert!(left < at_most(size), "{left} of {size}");
                 assert!(left > size / 2, "{left} of {size}");
             })
             .unwrap()
@@ -179,7 +185,7 @@ fn a_child_forked_from_a_thread_still_has_the_stack_of_that_thread() {
             if child == 0 {
                 initialize();
                 let left = address_of_a_local().wrapping_sub(end());
-                libc::_exit(i32::from(!(SIZE / 2..SIZE + 64 * 1024).contains(&left)));
+                libc::_exit(i32::from(!(SIZE / 2..at_most(SIZE)).contains(&left)));
             }
             let mut status = 0;
             assert_eq!(libc::waitpid(child, &raw mut status, 0), child);
