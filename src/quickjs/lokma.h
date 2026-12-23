@@ -77,6 +77,12 @@ typedef enum LkUnit {
     LK_UNIT_COUNT,
 } LkUnit;
 
+/// Work whose time grows with the square of the depth ends after this much stack: that is where it ends in the stock Bun.
+#define LK_STACK_FOR_QUADRATIC_WORK ((size_t)8 << 20)
+
+/// Whether the stack is used up, or what quadratic work may use of it. `start` is 0 at first and keeps where the work began.
+bool lk_quadratic_work_is_too_deep(JSRuntime *rt, uintptr_t *start);
+
 typedef struct LkInstance LkInstance;
 typedef struct LkClass LkClass;
 
@@ -365,10 +371,23 @@ LkValue lk_construct(JSContext *ctx, LkValue function, uint32_t argc, const LkVa
 
 /// Memory of a `SharedArrayBuffer`: zeroed, reference counted, freed by whichever thread drops the last reference.
 /// The engine calls retain on every pointer that becomes a shared buffer, also through `JS_NewArrayBuffer`,
-/// so such a pointer has to come from here.
+/// so such a pointer has to come from here or be given to `lk_shared_adopt`.
 void *lk_shared_alloc(size_t size);
 void lk_shared_retain(void *bytes);
 void lk_shared_release(void *bytes);
+
+/// Gives memory of somebody else to the three functions above, with one reference, which belongs to the caller until
+/// `lk_shared_release` or `lk_shared_disown`. `release` runs when the last reference goes, on the thread that drops it.
+/// False without memory.
+bool lk_shared_adopt(void *bytes, void (*release)(void *bytes, void *hint), void *hint);
+/// Drops the reference of `lk_shared_adopt` and never runs `release`: the buffer was not made.
+void lk_shared_disown(void *bytes, void (*release)(void *bytes, void *hint), void *hint);
+
+/// A string over `length` characters of somebody else, Latin-1 or with `is_16_bit` UTF-16, which are not copied.
+/// `release` runs when the engine frees the string, which is in the middle of whatever lets go of it: it must not call
+/// the engine.
+JSValue lk_new_external_string(JSContext *ctx, void *characters, size_t length, bool is_16_bit,
+    void (*release)(JSRuntime *rt, void *characters, void *opaque), void *opaque);
 
 const LkClass *lk_class_register(JSRuntime *rt, const char *name, uint32_t slots, LkFinalizeNative *finalize);
 JSValue lk_instance_create(JSContext *ctx, const LkClass *class_info, JSValueConst prototype, void *native);

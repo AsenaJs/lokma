@@ -581,7 +581,7 @@ impl<D: core::ops::DerefMut<Target = [u8]>> ElfFile<D> {
 
     fn find_tail(&self, ehdr: Elf64_Ehdr, rw_phdr: &Elf64_Phdr) -> Result<Range<u64>, ElfError> {
         // The tail behind the RW segment's file-backed bytes moves past the payload, and the gap is filled with zeros to keep BSS semantics.
-        let tail_end: u64 = self.data.len() as u64;
+        let tail_end = (self.data.len() - lokma_cut::length_of_tables(&self.data)) as u64;
         let tail_start = rw_phdr
             .p_offset
             .checked_add(rw_phdr.p_filesz)

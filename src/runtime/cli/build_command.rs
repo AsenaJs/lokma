@@ -933,6 +933,7 @@ impl BuildCommand {
 
                 Output::flush();
 
+                super::lokma_cut::replace_runtime(&mut ctx.bundler_options, output_files);
                 let compile_target = &ctx.bundler_options.compile_target;
                 let is_cross_compile = !compile_target.is_default();
 

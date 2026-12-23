@@ -770,6 +770,7 @@ typedef enum {
     JS_STRING_KIND_NORMAL,
     JS_STRING_KIND_SLICE,
     JS_STRING_KIND_INDIRECT,
+    JS_STRING_KIND_EXTERNAL,
 } JSStringKind;
 
 #define JS_ATOM_HASH_MASK  ((1 << 28) - 1)
@@ -789,6 +790,12 @@ struct JSString {
     struct list_head link; /* string list */
 #endif
 };
+
+typedef struct JSStringExternal {
+    void *characters;
+    void (*release)(JSRuntime *rt, void *characters, void *opaque);
+    void *opaque;
+} JSStringExternal;
 
 typedef struct JSStringSlice {
     JSString *parent;
@@ -815,6 +822,7 @@ static inline void *strv(JSString *p)
         slice = (void *)&p[1];
         return (char *)&slice->parent[1] + slice->start;
     case JS_STRING_KIND_INDIRECT:
+    case JS_STRING_KIND_EXTERNAL:
         indirect = (void *)&p[1];
         return *indirect;
     }
@@ -3067,6 +3075,11 @@ static inline void js_free_string0(JSRuntime *rt, JSString *str)
         case JS_STRING_KIND_INDIRECT:
             js_free_rt(rt, strv(str));
             break;
+        case JS_STRING_KIND_EXTERNAL: {
+            JSStringExternal *external = (void *)&str[1];
+            external->release(rt, external->characters, external->opaque);
+            break;
+        }
         }
         js_free_rt(rt, str);
     }
@@ -4927,7 +4940,7 @@ static JSValue js_sub_string(JSContext *ctx, JSString *p, int start, int end)
     if (len <= 0) {
         return js_empty_string(ctx->rt);
     }
-    if (len > (JS_STRING_SLICE_LEN_MAX >> p->is_wide_char)) {
+    if (len > (JS_STRING_SLICE_LEN_MAX >> p->is_wide_char) && p->kind != JS_STRING_KIND_EXTERNAL) {
         if (p->kind == JS_STRING_KIND_SLICE) {
             slice = (void *)&p[1];
             p = slice->parent;
@@ -6075,7 +6088,7 @@ static JSValue JS_ConcatString2(JSContext *ctx, JSValue op1, JSValue op2)
         goto ret_op1;
     }
     // not if p1 is an atom: the atom table finds it by its characters
-    if (JS_REF_COUNT(p1) == 1 && p1->atom_type == 0
+    if (JS_REF_COUNT(p1) == 1 && p1->atom_type == 0 && p1->kind != JS_STRING_KIND_EXTERNAL
     &&  p1->is_wide_char == p2->is_wide_char
     &&  js_malloc_usable_size(ctx, p1) >= sizeof(*p1) + ((p1->len + p2->len) << p2->is_wide_char) + 1 - p1->is_wide_char) {
         /* Concatenate in place in available space at the end of p1 */
@@ -25129,6 +25142,8 @@ int JS_PRINTF_FORMAT_ATTR(2, 3) js_parse_error(JSParseState *s, JS_PRINTF_FORMAT
     va_list ap;
     int backtrace_flags;
 
+    if (JS_HasException(ctx))
+        return -1;
     va_start(ap, fmt);
     JS_ThrowError2(ctx, JS_SYNTAX_ERROR, false, fmt, ap);
     va_end(ap);
@@ -40675,7 +40690,7 @@ static __exception int ss_check(JSContext *ctx, StackSizeState *s,
     if (stack_len > s->stack_len_max) {
         s->stack_len_max = stack_len;
         if (s->stack_len_max > JS_STACK_SIZE_MAX) {
-            JS_ThrowInternalError(ctx, "stack overflow (op=%d, pc=%d)", op, pos);
+            JS_ThrowStackOverflow(ctx);
             return -1;
         }
     }
@@ -40772,7 +40787,7 @@ static __exception int compute_stack_size(JSContext *ctx,
         if (stack_len > s->stack_len_max) {
             s->stack_len_max = stack_len;
             if (s->stack_len_max > JS_STACK_SIZE_MAX) {
-                JS_ThrowInternalError(ctx, "stack overflow (op=%d, pc=%d)", op, pos);
+                JS_ThrowStackOverflow(ctx);
                 goto fail;
             }
         }
