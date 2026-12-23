@@ -1,6 +1,8 @@
-//! `Bun.WebView`: the class is in `web_view.rs`, the DevTools protocol of Chrome in `chrome_backend.rs`, and the
-//! processes of the browsers are spawned and watched by `ChromeProcess.rs`. The `WKWebView` host of macOS has no
-//! backend here.
+//! WebView host-process management. macOS uses a `WKWebView`-backed host
+//! subprocess; other platforms drive Chrome over the CDP
+//! pipe. The C++ backends (WebKitBackend.cpp /
+//! ChromeBackend.cpp) own the usockets client and frame protocol; this module
+//! only spawns/watches the child.
 
 pub(crate) mod cdp_json;
 pub(crate) mod chrome_backend;
