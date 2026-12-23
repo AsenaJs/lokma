@@ -20,6 +20,7 @@ import type { SectionGraph } from "../trim/graph.ts";
 import type { Link, Linker } from "../trim/linker.ts";
 import { Demangler } from "../trim/report.ts";
 import { buildRules, type Rules } from "./cut-rules.ts";
+import { tablesOf } from "./link-inputs.ts";
 
 const tablesVersion = 2;
 const magic = "LOKMACUT";
