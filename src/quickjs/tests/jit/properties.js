@@ -1,4 +1,4 @@
-/** What the table of shapes and names could get wrong: reads, `in` and `instanceof` at places that see many kinds of objects. Prints what is wrong, or that nothing is. jit.c runs it in the engine alone. */
+/** What the table of shapes and names could get wrong: reads, writes, `in`, `instanceof` and private names at places that see many kinds of objects. Prints what is wrong, or that nothing is. jit.c runs it in the engine alone. */
 const wrong = [];
 const check = (name, value, expected) => { if (!Object.is(value, expected)) wrong.push(`${name}: ${String(value)} instead of ${String(expected)}`); };
 const often = (work, rounds = 60) => { for (let i = 0; i < rounds; i++) work(i); };
@@ -125,5 +125,82 @@ for (let i = 0; i < 300; i++) { growing[`g${i}`] = i; if (element(growing, `g${i
 check("an object that grows", right, 300);
 for (let i = 0; i < 300; i += 2) delete growing[`g${i}`];
 check("and shrinks", Array.from({ length: 300 }, (_, i) => Number(has(`g${i}`, growing))).join(""), "01".repeat(150));
+
+const put = make("o,k,v", "'use strict'; o[k] = v; return o[k]"), loose = make("o,k,v", "o[k] = v; return o[k]");
+const keys = [mark, "plain"], fresh = () => ({ a: 1 });
+const told = [];
+const ways = () => {
+  told.length = 0;
+  for (const k of keys) {
+    const say = work => told.push(outcome(work));
+    say(() => { const o = fresh(); return put(o, k, 1) + put(o, k, 2) + Reflect.ownKeys(o).length; });
+    say(() => { const o = Object.create({ set [k](v) { told.push(`setter ${v}`); }, get [k]() { return "read"; } }); return put(o, k, 1) + Reflect.ownKeys(o).length; });
+    say(() => { const o = Object.create(Object.freeze({ [k]: "above" })); return put(o, k, 1); });
+    say(() => { const o = Object.create(Object.freeze({ [k]: "above" })); return loose(o, k, 1) + Reflect.ownKeys(o).length; });
+    say(() => put(Object.preventExtensions(fresh()), k, 1));
+    say(() => { const o = Object.preventExtensions(fresh()); return String(loose(o, k, 1)) + Reflect.ownKeys(o).length; });
+    say(() => put(Object.freeze({ a: 1, [k]: 3 }), k, 1));
+    say(() => put(Object.seal({ a: 1, [k]: 3 }), k, 1));
+    say(() => { const o = Object.defineProperty(fresh(), k, { value: 1, writable: false, configurable: true }); return put(o, k, 2); });
+    say(() => { let seen; const o = Object.create(new Proxy({}, { set(t, name, v, receiver) { seen = [name === k, v, receiver === o].join(); return true; } })); o.b = 0; seen = ""; o[k] = 5; return seen; });
+    say(() => { const o = [1, 2]; put(o, k, 3); return [o.length, o[k]].join(); });
+    say(() => { const o = Object.assign(Object.create({ [k]: "above" }), fresh()); return put(o, k, "own") + Object.hasOwn(o, k); });
+  }
+  return told.join("|");
+};
+const expected = keys.map(() => "5|setter 1|read0|TypeError|above0|TypeError|undefined1|TypeError|1|TypeError|true,5,true|2,3|owntrue").join("|");
+often(() => check("o[name] = v", ways(), expected));
+often(() => {
+  const a = [1, 2, 3];
+  put(a, "1", "one"); put(a, "5", 6);
+  check("an array and a number in letters", [a.length, a[1], a[4], a[5]].join(), "6,one,,6");
+  put(a, "length", 2);
+  check("an array and its length", [a.length, a[1], a[2]].join(), "2,one,");
+  check("a length that is none", outcome(() => put(a, "length", -1)), "RangeError");
+  const t = new Uint8Array(2); put(t, "1", 300); loose(t, "7", 1); put(t, "name", "n");
+  check("a typed array and names", [t[1], t.length, 7 in t, t.name].join(), "44,2,false,n");
+  put(a, "4294967294", 1); put(a, "4294967295", 2);
+  check("names near the longest array", [a.length, Object.keys(a).slice(-2)].join(), "4294967295,4294967294,4294967295");
+});
+const later = make("o,k", "o[k] = 'v'"), parent = {}, wrote = [];
+often(() => { const o = Object.create(parent); later(o, other); later(o, "newer"); });
+Object.defineProperty(parent, other, { set(v) { wrote.push(v); }, configurable: true });
+Object.defineProperty(parent, "newer", { value: "fixed", configurable: true });
+{ const o = Object.create(parent); later(o, other); later(o, "newer"); check("a setter and a fixed value that come later", [wrote.join(), Reflect.ownKeys(o).length, o.newer].join(), "v,0,fixed"); }
+delete parent[other]; delete parent.newer;
+{ const o = Object.create(parent); later(o, other); later(o, "newer"); check("and go again", Reflect.ownKeys(o).length, 2); }
+const heir = Object.create(parent); often(() => element(heir, "given"));
+put(parent, "given", 1); check("a write to a prototype", element(heir, "given"), 1);
+often(i => { const o = {}; for (let j = 0; j < 12; j++) put(o, `n${(i * 7 + j) % 40}`, j); check("names in every order", Object.keys(o).join(), Array.from({ length: 12 }, (_, j) => `n${(i * 7 + j) % 40}`).join()); });
+const iterable = []; put(Object.getPrototypeOf([][Symbol.iterator]()), "next", Object.getPrototypeOf([][Symbol.iterator]()).next);
+often(() => put({ next: 1 }, "next", 2)); check("an array still walks", [...[1, 2]].join(), "1,2");
+
+const field = Symbol("field");
+class Fields { [field] = 1; ["b"] = 2; ["7"] = 3; [mark] = 4; }
+class Again extends Fields { [field] = 5; }
+class Given extends (function (o) { return o; }) { [field] = 6; }
+often(() => {
+  check("fields with names in brackets", Reflect.ownKeys(new Fields()).map(String).join(), "7,b,Symbol(field),Symbol(mark)");
+  check("a field that is there", new Again()[field], 5);
+  check("a field on a frozen object", outcome(() => new Given(Object.freeze({}))), "TypeError");
+  check("a field on an object that takes nothing new", outcome(() => new Given(Object.preventExtensions({}))), "TypeError");
+  check("a field over a setter", Object.hasOwn(new Given(Object.create({ set [field](v) { throw new Error("called"); } })), field), true);
+  check("a field on a proxy", (() => { let seen; new Given(new Proxy({}, { defineProperty(t, k, d) { seen = k; return Reflect.defineProperty(t, k, d); } })); return seen; })(), field);
+});
+
+const newClass = () => class Own { #value = 1; #count = 0; #method() { return ++this.#count; } get #both() { return this.#value; } set #both(v) { this.#value = v * 2; } static ask(o) { return o.#method(); } static read(o) { return o.#value; } static write(o, v) { o.#value = v; return o.#value; } static pass(o, v) { o.#both = v; return o.#both; } static has(o) { return #value in o; } };
+const One = newClass(), Two = newClass(), one = new One(), two = new Two();
+class Holder extends (function (o) { return o; }) { #held = 1; #m() { return 2; } static read(o) { return o.#held + o.#m(); } static has(o) { return #held in o; } }
+const alone = String(outcome(() => new Holder(Object.preventExtensions({}))));
+let asked = 0;
+often(() => {
+  check("private names", [One.ask(one), One.read(one), One.write(one, 3), One.pass(one, 2), One.write(one, 1), One.has(one), One.has(two)].join(), `${++asked},1,3,4,1,true,false`);
+  for (const wrongOne of [two, {}, Object.create(one), [], 1, null, new Proxy(one, {})])
+    check("private names of others", [outcome(() => One.ask(wrongOne)), outcome(() => One.read(wrongOne)), outcome(() => One.write(wrongOne, 1))].join(), "TypeError,TypeError,TypeError");
+  const o = {}; new Holder(o);
+  check("private names for a given object", [Holder.read(o), Holder.has(o), outcome(() => new Holder(o))].join(), "3,true,TypeError");
+  check("private names for one that takes nothing new", String(outcome(() => new Holder(Object.preventExtensions({})))), alone);
+  check("private names and freezing", (() => { const f = new One(); Object.freeze(f); return One.write(f, 8); })(), 8);
+});
 
 console.log(wrong.length ? wrong.slice(0, 40).join("\n") : "nothing wrong with the properties");

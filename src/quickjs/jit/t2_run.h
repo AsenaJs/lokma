@@ -583,6 +583,18 @@ static no_inline JSValue t2_element_slow(JSContext *ctx, JSStackFrame *sf, JSVal
     return JS_GetPropertyValue(ctx, object, x & T2_X_OWNS_B ? key : js_dup(key));
 }
 
+/// `object[key] = value` or the definition of a field with such a name. Returns 2 if the key is no name, otherwise takes over `value`.
+static int t2_write_by_key(JSContext *ctx, JSValueConst object, JSValueConst key, int kind, JSValue value)
+{
+    int ret = t2_write_known(ctx, JS_VALUE_GET_OBJ(object), t2_key(JS_VALUE_GET_PTR(key), kind), value, NULL);
+    if (ret == 2) {
+        JSAtom atom = t2_name_of_key(ctx, key);
+        if (atom != JS_ATOM_NULL)
+            ret = t2_write_named(ctx, object, atom, JS_VALUE_GET_PTR(key), kind, value, NULL);
+    }
+    return ret;
+}
+
 static no_inline int t2_set_element_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValue key, JSValue value, uint32_t x, const uint8_t *pc)
 {
     if (T2_TAG(object) == JS_TAG_OBJECT && T2_TAG(key) == JS_TAG_INT) {
@@ -600,6 +612,14 @@ static no_inline int t2_set_element_slow(JSContext *ctx, JSStackFrame *sf, JSVal
         }
     }
     sf->cur_pc = (uint8_t *)pc;
+    if (T2_TAG(object) == JS_TAG_OBJECT && t2_can_be_name(key)) {
+        int ret = t2_write_by_key(ctx, object, key, T2_WRITE, value);
+        if (ret != 2) {
+            if (x & T2_X_OWNS_B)
+                JS_FreeValue(ctx, key);
+            return ret;
+        }
+    }
     return JS_SetPropertyValue(ctx, object, x & T2_X_OWNS_B ? key : js_dup(key), value, JS_PROP_THROW_STRICT);
 }
 
@@ -1447,8 +1467,12 @@ HELPER(define_array_el)
             }
         }
     }
-    int ret = JS_DefinePropertyValueValue(ctx, sp[-3], js_dup(sp[-2]), sp[-1], JS_PROP_C_W_E | JS_PROP_THROW);
+    int ret = 2;
     AFTER(0);
+    if (T2_TAG(sp[-3]) == JS_TAG_OBJECT && t2_can_be_name(sp[-2]))
+        ret = t2_write_by_key(ctx, sp[-3], sp[-2], T2_DEFINE, sp[-1]);
+    if (ret == 2)
+        ret = JS_DefinePropertyValueValue(ctx, sp[-3], js_dup(sp[-2]), sp[-1], JS_PROP_C_W_E | JS_PROP_THROW);
     sp[-1] = JS_UNDEFINED;
     return ret < 0;
 }

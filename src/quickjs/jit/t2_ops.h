@@ -355,15 +355,28 @@ T2_OP(element) {
     NEXT;
 }
 T2_OP(set_element) {
-    if (likely(T2_TAG(SA) == JS_TAG_OBJECT && T2_TAG(SB) == JS_TAG_INT)) {
+    if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(SA);
-        uint32_t index = T2_INT(SB);
-        if (likely(p->class_id == JS_CLASS_ARRAY && index < p->u.array.count)) {
-            JSValue old = p->u.array.u.values[index];
-            p->u.array.u.values[index] = SD;
-            FREE(old);
-            if (OWNED_A) FREE(SA);
-            NEXT;
+        if (likely(T2_TAG(SB) == JS_TAG_INT)) {
+            uint32_t index = T2_INT(SB);
+            if (likely(p->class_id == JS_CLASS_ARRAY && index < p->u.array.count)) {
+                JSValue old = p->u.array.u.values[index];
+                p->u.array.u.values[index] = SD;
+                FREE(old);
+                if (OWNED_A) FREE(SA);
+                NEXT;
+            }
+        } else if (likely(t2_can_be_name(SB))) {
+            const void *writes = (char *)JS_VALUE_GET_PTR(SB) + T2_WRITE;
+            const T2Known *known = t2_known(ctx->rt, p->shape, writes);
+            if (likely(t2_is_known(known, p->shape, writes) && !known->holder)) {
+                JSValue *at = t2_found_at(NULL, known->offset, p), old = *at;
+                *at = SD;
+                FREE(old);
+                if (X & T2_X_OWNS_B) FREE(SB);
+                if (OWNED_A) FREE(SA);
+                NEXT;
+            }
         }
     }
     if (unlikely(FAR(t2_far_set_element)(ctx, sf, &SA, &SB, &SD, X, PTR))) THROW;
