@@ -8,6 +8,8 @@ check("description of a symbol", twice(() => Symbol("length").description === "l
 check("description in a switch", twice(() => { switch (Symbol("name").description) { case "name": return 1; default: return 2; } }), 1);
 check("a rope and a name", twice(() => { let s = "len"; s += "gth"; return s === "length"; }), true);
 check("a long rope", twice(() => { let s = ""; for (let i = 0; i < 5000; i++) s += "ab"; return s === "ab".repeat(5000); }), true);
+check("a rope is equal to its text", twice(() => { const long = "x".repeat(9000), flat = [long, "b"].join(""); for (let i = 0; i < 500; i++) if (!(long + "b" == flat) || flat != long + "b") return i; return true; }), true);
+check("a rope of digits and a BigInt", twice(() => { const digits = "0".repeat(9000) + "9007199254740993"; for (let i = 0; i < 500; i++) if (digits < 9007199254740993n || !(digits <= 9007199254740993n)) return i; return true; }), true);
 check("a wide text", twice(() => "\u00e9t\u00e9" === ["\u00e9", "t", "\u00e9"].join("")), true);
 check("minus zero", twice(() => -0 * 1), -0);
 check("zero times minus one", twice(() => { let a = 0, b = -1; return a * b; }), -0);
