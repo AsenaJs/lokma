@@ -10419,6 +10419,11 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
                         JS_FreeValue(ctx, obj1);
                         return retval;
                     }
+                    if (em->get_own_value_slot) {
+                        JSValue *slot = em->get_own_value_slot(ctx, JS_MKPTR(JS_TAG_OBJECT, p), prop);
+                        if (slot)
+                            return js_dup(*slot);
+                    }
                     if (em->get_own_property) {
                         JSPropertyDescriptor desc;
                         int ret;
@@ -10457,6 +10462,16 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
 JSValue JS_GetProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop)
 {
     return JS_GetPropertyInternal(ctx, this_obj, prop, this_obj, false);
+}
+
+void JS_InvalidatePropertyCaches(JSRuntime *rt)
+{
+#ifdef LOKMA_JIT
+    if (rt->t2_uses_prototypes)
+        t2_forget(rt, true);
+#else
+    (void)rt;
+#endif
 }
 
 static JSValue JS_ThrowTypeErrorPrivateNotFound(JSContext *ctx, JSAtom atom)
