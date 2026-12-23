@@ -7,7 +7,8 @@
 use core::ops::Range;
 
 use crate::elf::{self, Image, ProgramHeader, SectionHeader, put, u32_at, u64_at};
-use crate::{Error, ReferenceKind, Tables};
+use crate::rules::{Builtin, Kept, Rules, flag};
+use crate::{Error, Reference, ReferenceKind, Tables};
 
 const PAGE: u64 = 4096;
 const LINE: u64 = 64;
@@ -19,6 +20,11 @@ const RELOCATION_BYTES: usize = 24;
 const RELATIVE: u32 = 8;
 const INDIRECT_RELATIVE: u32 = 37;
 const THREAD_LOCAL: u8 = 6;
+const STUB_BYTES: usize = 10;
+const ADDED_ALIGNMENT: u64 = 16;
+/// `LkBuiltin` in `src/quickjs/builtins.h`.
+const LENGTH_IN_ROW: usize = 12;
+const TEXT_IN_ROW: usize = 16;
 
 /// The order in which the sections of `.rodata` and of `.text` follow each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,14 +40,80 @@ pub enum Order {
 /// Reads every reference of the result once more, through its headers, and compares where it leads with where the old one
 /// led. One that differs is an error, and there is no result.
 pub fn compact(runtime: &[u8], tables: &Tables, order: Order) -> Result<Vec<u8>, Error> {
-    let image = Image::read(runtime)?;
-    let layout = Layout::plan(&image, tables, order)?;
-    let mut file = layout.copy(&image, tables)?;
-    layout.write_references(&image, tables, &mut file)?;
-    layout.write_dynamic_tables(&image, tables, &mut file)?;
-    layout.write_headers(&image, tables, &mut file)?;
-    layout.check(&image, tables, &file)?;
+    write(&Image::read(runtime)?, tables, None, order)
+}
+
+/// The runtime with what `kept` names. `texts` are what the built-in modules in it became, in the order in which
+/// [`Kept::texts`] gives them: bytecode, or the texts themselves where the runtime has texts.
+///
+/// In the place of what is left out stands one of the functions of `src/quickjs/glue/cut.c`: what a program can name
+/// throws an error, what releases a value does nothing, and everything else ends the process with a message. The result is
+/// checked as in [`compact`].
+pub fn cut(
+    runtime: &[u8],
+    tables: &Tables,
+    rules: &Rules,
+    kept: &Kept,
+    texts: &[Vec<u8>],
+    order: Order,
+) -> Result<Vec<u8>, Error> {
+    if texts.len() != kept.texts.len() {
+        return Err(Error::MalformedTables);
+    }
+    let choice = Choice { rules, kept, texts };
+    write(&Image::read(runtime)?, tables, Some(choice), order)
+}
+
+fn write(
+    image: &Image<'_>,
+    tables: &Tables,
+    choice: Option<Choice<'_>>,
+    order: Order,
+) -> Result<Vec<u8>, Error> {
+    let layout = Layout::plan(image, tables, choice, order)?;
+    let mut file = layout.copy(image, tables)?;
+    layout.write_references(image, tables, &mut file)?;
+    layout.write_builtins(tables, &mut file)?;
+    layout.write_dynamic_tables(image, tables, &mut file)?;
+    layout.write_headers(image, tables, &mut file)?;
+    layout.check(image, tables, &file)?;
     Ok(file)
+}
+
+/// What stays of the runtime in one program.
+#[derive(Clone, Copy)]
+struct Choice<'a> {
+    rules: &'a Rules,
+    kept: &'a Kept,
+    texts: &'a [Vec<u8>],
+}
+
+impl Choice<'_> {
+    /// Where the row of a built-in module starts in the section of its table.
+    fn row_of(&self, tables: &Tables, builtin: &Builtin) -> usize {
+        let rows = self.rules.builtins.iter();
+        let count = rows.filter(|other| other.table == builtin.table).count();
+        builtin.row * (tables.sections[builtin.table].size as usize / count)
+    }
+}
+
+/// Where a reference leads in the new file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Aim {
+    /// To the same place in its target.
+    Target,
+    /// To what stands in the place of its target.
+    Stub(u64),
+    Nothing,
+}
+
+/// The row of a built-in module that stays, and where its new text stands.
+struct NewText {
+    table: usize,
+    /// Where the row starts in the section of the table.
+    row: usize,
+    address: u64,
+    length: u32,
 }
 
 fn align_up(value: u64, alignment: u64) -> u64 {
@@ -79,20 +151,35 @@ struct Block {
     new: Range<u64>,
 }
 
-struct Layout {
+struct Layout<'c> {
+    choice: Option<Choice<'c>>,
     segments: Segments,
     /// The new address of each section of the tables.
     addresses: Vec<u64>,
     /// `.rodata`, `.text`, and every other section of their segments that does not keep its address.
     blocks: Vec<Block>,
+    /// The address of the stub that a section has for itself.
+    stubs: Vec<Option<u64>>,
+    /// What is new in `.rodata`: the texts of built-in modules, and the names that errors say.
+    data: Vec<u8>,
+    data_start: u64,
+    /// What is new in `.text`.
+    stub_code: Vec<u8>,
+    stub_start: u64,
+    texts: Vec<NewText>,
     read_only_end: u64,
     code: Range<u64>,
     code_offset: u64,
     writable_offset: u64,
 }
 
-impl Layout {
-    fn plan(image: &Image<'_>, tables: &Tables, order: Order) -> Result<Self, Error> {
+impl<'c> Layout<'c> {
+    fn plan(
+        image: &Image<'_>,
+        tables: &Tables,
+        choice: Option<Choice<'c>>,
+        order: Order,
+    ) -> Result<Self, Error> {
         let segments = Segments::of(image)?;
         let data = image
             .section(b".rodata")
@@ -101,6 +188,13 @@ impl Layout {
             .section(b".text")
             .ok_or(Error::Missing("section .text"))?;
         let mut layout = Self {
+            choice,
+            stubs: vec![None; tables.sections.len()],
+            data: Vec::new(),
+            data_start: 0,
+            stub_code: Vec::new(),
+            stub_start: 0,
+            texts: Vec::new(),
             addresses: tables
                 .sections
                 .iter()
@@ -121,21 +215,36 @@ impl Layout {
         let is_behind_data = |section: &&SectionHeader| {
             section.address > data.address && *section.name != *b".eh_frame"
         };
-        layout.read_only_end = layout.place(
+        let wanted = layout.wanted_stubs(image, tables);
+        let names = layout.collect_data(tables, &wanted);
+        (layout.data_start, layout.read_only_end) = layout.place(
             image,
             tables,
             order,
             data,
             data.address,
+            layout.data.len() as u64,
             &read_only,
             is_behind_data,
-        )?;
+        );
         let base = read_only.address;
         layout.code_offset = align_up(layout.read_only_end - base, LINE);
         let start = base + layout.code_offset + PAGE;
         let is_not_text = |section: &&SectionHeader| section.address != text.address;
-        let end = layout.place(image, tables, order, text, start, &code, is_not_text)?;
+        let stub_bytes = (wanted.len() * STUB_BYTES) as u64;
+        let end;
+        (layout.stub_start, end) = layout.place(
+            image,
+            tables,
+            order,
+            text,
+            start,
+            stub_bytes,
+            &code,
+            is_not_text,
+        );
         layout.code = start..end;
+        layout.write_stubs(&wanted, &names)?;
         let room = writable.address / PAGE * PAGE;
         if align_up(end, PAGE) > room {
             return Err(Error::NoRoom(end - room));
@@ -146,8 +255,115 @@ impl Layout {
         Ok(layout)
     }
 
-    /// Places the parts of `main` from `start` on, and behind them the other sections of `segment` that `is_moved`
-    /// names. Gives the end.
+    /// Whether a section is in the new file. What can be written always is, but what only that refers to is not.
+    fn stays(&self, section: usize) -> bool {
+        self.choice.is_none_or(|choice| choice.kept.lives[section])
+    }
+
+    /// Where a reference leads that stands in `source`. `is_call`: it is the target of a call or a jump.
+    fn aim(&self, tables: &Tables, source: usize, reference: &Reference, is_call: bool) -> Aim {
+        let target = reference.target as usize;
+        let Some(choice) = self.choice.filter(|choice| !choice.kept.lives[target]) else {
+            return Aim::Target;
+        };
+        let rules = choice.rules;
+        let at = |section: usize| Aim::Stub(self.addresses[section]);
+        let is_code = *tables.outputs[tables.sections[target].output as usize] == *b".text";
+        if rules.has_flag(source, flag::ZEROED) || !self.stays(source) {
+            Aim::Nothing
+        } else if !is_code {
+            at(rules.stubs.data)
+        } else if rules.has_flag(target, flag::RELEASE) {
+            at(rules.stubs.nothing)
+        } else if is_call {
+            at(rules.stubs.call)
+        } else {
+            Aim::Stub(self.stubs[target].unwrap_or(0))
+        }
+    }
+
+    /// The functions that are left out and whose addresses are still stored or compared: each needs one of its own.
+    fn wanted_stubs(&self, image: &Image<'_>, tables: &Tables) -> Vec<usize> {
+        let mut wanted = Vec::new();
+        for (source, start) in self.sources(image, tables) {
+            for reference in tables.references_of(source) {
+                let is_call = is_call(image.data, start, reference);
+                if self.aim(tables, source, reference, is_call) == Aim::Stub(0) {
+                    wanted.push(reference.target as usize);
+                }
+            }
+        }
+        wanted.sort_unstable();
+        wanted.dedup();
+        wanted
+    }
+
+    /// Fills `data`. Gives for each stub where in it the name stands that its error says.
+    fn collect_data(&mut self, tables: &Tables, wanted: &[usize]) -> Vec<Option<usize>> {
+        let Some(choice) = self.choice else {
+            return Vec::new();
+        };
+        for (&(index, _), text) in choice.kept.texts.iter().zip(choice.texts) {
+            let builtin = &choice.rules.builtins[index];
+            self.texts.push(NewText {
+                table: builtin.table,
+                row: choice.row_of(tables, builtin),
+                address: self.data.len() as u64,
+                length: text.len() as u32,
+            });
+            self.data.extend_from_slice(text);
+            self.data.push(0);
+        }
+        wanted
+            .iter()
+            .map(|&target| {
+                let name = choice.rules.name_of(target)?;
+                let at = self.data.len();
+                self.data.extend_from_slice(name);
+                self.data.push(0);
+                Some(at)
+            })
+            .collect()
+    }
+
+    /// `mov edx, <name>` in front of a jump to the function that throws, or only a jump to the one that ends the process.
+    fn write_stubs(&mut self, wanted: &[usize], names: &[Option<usize>]) -> Result<(), Error> {
+        let Some(choice) = self.choice else {
+            return Ok(());
+        };
+        for (&target, name) in wanted.iter().zip(names) {
+            let start = self.stub_start + self.stub_code.len() as u64;
+            self.stubs[target] = Some(start);
+            let mut stub = Vec::with_capacity(STUB_BYTES);
+            let aim = match name {
+                Some(at) => {
+                    let name = self.data_start + *at as u64;
+                    let name = i32::try_from(name).map_err(|_| Error::OutOfReach(start))?;
+                    stub.push(0xBA);
+                    stub.extend_from_slice(&name.to_le_bytes());
+                    choice.rules.stubs.throw
+                }
+                None => choice.rules.stubs.call,
+            };
+            stub.push(0xE9);
+            let end = start + stub.len() as u64 + 4;
+            let distance = i32::try_from(self.addresses[aim] as i64 - end as i64);
+            stub.extend_from_slice(
+                &distance
+                    .map_err(|_| Error::OutOfReach(start))?
+                    .to_le_bytes(),
+            );
+            stub.resize(STUB_BYTES, 0xCC);
+            self.stub_code.extend_from_slice(&stub);
+        }
+        for text in &mut self.texts {
+            text.address += self.data_start;
+        }
+        Ok(())
+    }
+
+    /// Places the parts of `main` that stay from `start` on, then `added` new bytes, and behind them the other sections of
+    /// `segment` that `is_moved` names. Gives the start of the new bytes and the end of everything.
     fn place(
         &mut self,
         image: &Image<'_>,
@@ -155,11 +371,12 @@ impl Layout {
         order: Order,
         main: &SectionHeader,
         start: u64,
+        added: u64,
         segment: &ProgramHeader,
         is_moved: impl Fn(&&SectionHeader) -> bool,
-    ) -> Result<u64, Error> {
+    ) -> (u64, u64) {
         let mut parts: Vec<usize> = (0..tables.sections.len())
-            .filter(|&index| main.contains(tables.sections[index].address))
+            .filter(|&index| main.contains(tables.sections[index].address) && self.stays(index))
             .collect();
         if let Order::Shuffled(seed) = order {
             shuffle(&mut parts, seed);
@@ -171,6 +388,9 @@ impl Layout {
             self.addresses[part] = end;
             end += section.size;
         }
+        end = align_up(end, ADDED_ALIGNMENT);
+        let added_start = end;
+        end += added;
         self.blocks.push(Block {
             old: main.address..main.address + main.size,
             new: start..end,
@@ -195,7 +415,7 @@ impl Layout {
             });
             end += section.size;
         }
-        Ok(end)
+        (added_start, end)
     }
 
     /// Where the byte at the new `address` stands in the new file.
@@ -213,7 +433,10 @@ impl Layout {
 
     /// The new address of what stood at `address`: a place in a section, or one that never moves.
     fn moved(&self, image: &Image<'_>, tables: &Tables, address: u64) -> Result<u64, Error> {
-        if let Some(index) = tables.section_at(address) {
+        if let Some(index) = tables
+            .section_at(address)
+            .filter(|&index| self.stays(index))
+        {
             return Ok(address - tables.sections[index].address + self.addresses[index]);
         }
         let is_moved = self
@@ -251,22 +474,31 @@ impl Layout {
             self.writable_offset as usize,
             writable.file_size,
         )?;
-        for (section, &address) in tables.sections.iter().zip(&self.addresses) {
-            if self
-                .blocks
-                .iter()
-                .any(|block| block.old.contains(&section.address))
-            {
+        for (index, (section, &address)) in tables.sections.iter().zip(&self.addresses).enumerate()
+        {
+            if self.is_moved(section.address) && self.stays(index) {
                 let from = image
                     .offset_of(section.address)
                     .ok_or(Error::UnknownAddress(section.address))?;
                 copy(from, self.offset_of(address), section.size)?;
             }
         }
+        for (bytes, start) in [
+            (&self.data, self.data_start),
+            (&self.stub_code, self.stub_start),
+        ] {
+            let at = self.offset_of(start);
+            file[at..at + bytes.len()].copy_from_slice(bytes);
+        }
         Ok(file)
     }
 
-    /// The sections with their references that have bytes in the file.
+    /// Whether `address` lies in a section of the old file that does not keep its place.
+    fn is_moved(&self, address: u64) -> bool {
+        self.blocks.iter().any(|block| block.old.contains(&address))
+    }
+
+    /// The sections of the new file that have references, with where they stand in the old one.
     fn sources<'t>(
         &'t self,
         image: &'t Image<'_>,
@@ -277,6 +509,9 @@ impl Layout {
             .iter()
             .enumerate()
             .filter(|&(index, _)| !tables.references_of(index).is_empty())
+            .filter(|&(index, section)| {
+                self.stays(index) || section.address >= self.segments.writable.address
+            })
             .filter_map(|(index, section)| Some((index, image.offset_of(section.address)?)))
     }
 
@@ -288,32 +523,60 @@ impl Layout {
     ) -> Result<(), Error> {
         let shift_of =
             |index: usize| self.addresses[index] as i64 - tables.sections[index].address as i64;
-        for (source, _) in self.sources(image, tables) {
+        for (source, old_start) in self.sources(image, tables) {
             let start = self.offset_of(self.addresses[source]);
             for reference in tables.references_of(source) {
                 let at = start + reference.offset as usize;
                 let place = self.addresses[source] + u64::from(reference.offset);
+                let is_call = is_call(image.data, old_start, reference);
+                let aim = self.aim(tables, source, reference, is_call);
                 let shift = shift_of(reference.target as usize);
-                match reference.kind {
-                    ReferenceKind::Mark => {}
-                    ReferenceKind::Absolute64 => {
-                        let value = u64_at(file, at)?.wrapping_add_signed(shift);
-                        put(file, at, value.to_le_bytes());
+                let value = match (reference.kind, aim) {
+                    (ReferenceKind::Mark, _) => continue,
+                    (ReferenceKind::ToUnmoved32, _) => {
+                        i64::from(u32_at(file, at)?.cast_signed()) - shift_of(source)
                     }
-                    ReferenceKind::Absolute32
-                    | ReferenceKind::Relative32
-                    | ReferenceKind::ToUnmoved32 => {
-                        let by = match reference.kind {
-                            ReferenceKind::Absolute32 => shift,
-                            ReferenceKind::Relative32 => shift - shift_of(source),
-                            _ => -shift_of(source),
-                        };
-                        let value = i64::from(u32_at(file, at)?.cast_signed()) + by;
-                        let value = i32::try_from(value).map_err(|_| Error::OutOfReach(place))?;
-                        put(file, at, value.to_le_bytes());
+                    (_, Aim::Nothing) => 0,
+                    (ReferenceKind::Absolute64, Aim::Target) => {
+                        u64_at(file, at)?.wrapping_add_signed(shift).cast_signed()
                     }
+                    (ReferenceKind::Absolute32, Aim::Target) => {
+                        i64::from(u32_at(file, at)?.cast_signed()) + shift
+                    }
+                    (ReferenceKind::Relative32, Aim::Target) => {
+                        i64::from(u32_at(file, at)?.cast_signed()) + shift - shift_of(source)
+                    }
+                    (ReferenceKind::Relative32, Aim::Stub(address)) => {
+                        address as i64 - (place as i64 + 4)
+                    }
+                    (_, Aim::Stub(address)) => address as i64,
+                };
+                if reference.kind == ReferenceKind::Absolute64 {
+                    put(file, at, value.to_le_bytes());
+                } else {
+                    let value = i32::try_from(value).map_err(|_| Error::OutOfReach(place))?;
+                    put(file, at, value.to_le_bytes());
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Gives the rows of `lk_builtin_modules` and `lk_builtin_functions` their new texts, and those without one no
+    /// length.
+    fn write_builtins(&self, tables: &Tables, file: &mut [u8]) -> Result<(), Error> {
+        let Some(choice) = self.choice else {
+            return Ok(());
+        };
+        for builtin in &choice.rules.builtins {
+            let table = self.offset_of(self.addresses[builtin.table]);
+            let row = table + choice.row_of(tables, builtin);
+            put(file, row + LENGTH_IN_ROW, 0_u32.to_le_bytes());
+        }
+        for text in &self.texts {
+            let row = self.offset_of(self.addresses[text.table]) + text.row;
+            put(file, row + LENGTH_IN_ROW, text.length.to_le_bytes());
+            put(file, row + TEXT_IN_ROW, text.address.to_le_bytes());
         }
         Ok(())
     }
@@ -326,8 +589,16 @@ impl Layout {
         tables: &Tables,
         file: &mut [u8],
     ) -> Result<(), Error> {
-        let mut rewrite = |at: usize| -> Result<(), Error> {
+        let mut rewrite = |at: usize, is_symbol: bool| -> Result<(), Error> {
             let address = u64_at(file, at)?;
+            let is_left_out = tables
+                .section_at(address)
+                .is_some_and(|section| !self.stays(section) && self.is_moved(address));
+            if is_symbol && is_left_out {
+                put(file, at, 0_u64.to_le_bytes());
+                put(file, at - 2, 0_u16.to_le_bytes());
+                return Ok(());
+            }
             put(file, at, self.moved(image, tables, address)?.to_le_bytes());
             Ok(())
         };
@@ -356,7 +627,7 @@ impl Layout {
                     _ => matches!(u32_at(entry, 8)?, RELATIVE | INDIRECT_RELATIVE),
                 };
                 if has_address {
-                    rewrite(start + index * entry_bytes + value_at)?;
+                    rewrite(start + index * entry_bytes + value_at, name == b".dynsym")?;
                 }
             }
         }
@@ -512,13 +783,22 @@ impl Layout {
                 };
                 let before = led_to(image.data, old_start, old_address)?;
                 let actual = led_to(file, new_start, new_address)?;
-                let expected = match reference.kind {
-                    ReferenceKind::Mark | ReferenceKind::ToUnmoved32 => before,
-                    _ => before
+                let is_call = is_call(image.data, old_start, reference);
+                let expected = match (reference.kind, self.aim(tables, source, reference, is_call))
+                {
+                    (ReferenceKind::Mark | ReferenceKind::ToUnmoved32, _) => before,
+                    (_, Aim::Target) => before
                         .wrapping_sub(tables.sections[target].address)
                         .wrapping_add(self.addresses[target]),
+                    (ReferenceKind::Relative32, Aim::Stub(address)) => address - 4,
+                    (_, Aim::Stub(address)) => address,
+                    (_, Aim::Nothing) => 0,
                 };
-                if actual != expected {
+                let is_new_text = self
+                    .texts
+                    .iter()
+                    .any(|text| text.table == source && text.row + TEXT_IN_ROW == offset);
+                if actual != expected && !is_new_text {
                     return Err(Error::WrongReference {
                         place: new_address + offset as u64,
                         actual,
@@ -529,6 +809,17 @@ impl Layout {
         }
         Ok(())
     }
+}
+
+/// Whether the four bytes of a reference are the distance of a call or a jump.
+fn is_call(data: &[u8], start: usize, reference: &Reference) -> bool {
+    let before = |bytes: usize| {
+        let at = (start + reference.offset as usize).checked_sub(bytes)?;
+        data.get(at).copied()
+    };
+    let is_far_jump = before(2) == Some(0x0F) && before(1).is_some_and(|byte| byte & 0xF0 == 0x80);
+    reference.kind == ReferenceKind::Relative32
+        && (matches!(before(1), Some(0xE8 | 0xE9)) || is_far_jump)
 }
 
 /// Fisher and Yates' exchange, with the numbers of the SplitMix64 generator: seeds that are close to each other give

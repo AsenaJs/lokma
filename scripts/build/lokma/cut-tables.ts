@@ -8,6 +8,7 @@
  * the linker wrote, and one that differs fails the build.
  */
 import { closeSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { zstdCompressSync, constants } from "node:zlib";
 import type { Config } from "../config.ts";
 import { BuildError } from "../error.ts";
@@ -16,8 +17,11 @@ import { readAt, stringAt } from "../trim/binary-reader.ts";
 import { openElf, type ElfFile, type SectionHeader } from "../trim/elf-file.ts";
 import { foldedSections } from "../trim/elf-objects.ts";
 import type { SectionGraph } from "../trim/graph.ts";
+import type { Link, Linker } from "../trim/linker.ts";
+import { Demangler } from "../trim/report.ts";
+import { buildRules, type Rules } from "./cut-rules.ts";
 
-const tablesVersion = 1;
+const tablesVersion = 2;
 const magic = "LOKMACUT";
 const trailerBytes = 32;
 const compressionLevel = 19;
@@ -39,10 +43,12 @@ const Kind = {
 
 type Kind = (typeof Kind)[keyof typeof Kind];
 
-interface Reference {
+export interface Reference {
   offset: number;
   kind: Kind;
   target: number;
+  /** Of a mark: what it says about the target. */
+  addend?: number;
 }
 
 interface LoadedSection extends SectionHeader {
@@ -67,7 +73,7 @@ const X64 = {
 } as const;
 
 /** The linked executable: the bytes at an address, and the addresses of a name. */
-class Linked {
+export class Linked {
   readonly sections: LoadedSection[];
   readonly #addresses = new Map<string, number[]>();
 
@@ -295,7 +301,8 @@ class TableBuilder {
       };
       switch (type) {
         case X64.None: {
-          if (known >= 0) list.push({ offset, kind: Kind.Mark, target: known });
+          const target = known >= 0 ? known : candidates.length > 0 ? this.nodeAt(candidates[0]!) : -1;
+          if (target >= 0) list.push({ offset, kind: Kind.Mark, target, addend });
           break;
         }
         case X64.Absolute64:
@@ -463,7 +470,7 @@ class ByteWriter {
   }
 }
 
-/** Read by `Tables::read` in `src/lokma/cut/tables.rs`. Each kind of number is a stream of its own, which compresses better. */
+/** Read by `Tables::decode` in `src/lokma/cut/tables.rs`. Each kind of number is a stream of its own, which compresses better. */
 function encode(graph: SectionGraph, references: Reference[][]): Buffer {
   const outputs = [...new Set(graph.output)];
   const numberOfOutput = new Map(outputs.map((output, number) => [output, number]));
@@ -522,8 +529,85 @@ export function addCutTables(cfg: Pick<Config, "trimmable" | "linux" | "x64">): 
   return cfg.trimmable && cfg.linux && cfg.x64 ? ` && cat ${tablesOf("$in")} >> $out` : "";
 }
 
-/** Writes the tables of the linked `executable` beside it. `log` is what the linker printed, with `--print-icf-sections`. */
-export function writeCutTables(graph: SectionGraph, executable: string, log: string): void {
+/** Read by `Rules::decode` in `src/lokma/cut/rules.rs`. */
+function encodeRules(rules: Rules): Buffer {
+  const out = new ByteWriter();
+  const list = (numbers: Iterable<number>, near = 0) => {
+    const sorted = [...numbers].sort((a, b) => a - b);
+    out.number(sorted.length);
+    let before = near;
+    for (const number of sorted) {
+      out.signed(number - before);
+      before = number;
+    }
+  };
+  const byNode = (lists: Map<number, Set<number>>, isNear: boolean) => {
+    const filled = [...lists].filter(([, numbers]) => numbers.size > 0).sort(([a], [b]) => a - b);
+    out.number(filled.length);
+    let before = 0;
+    for (const [node, numbers] of filled) {
+      out.number(node - before);
+      before = node;
+      list(numbers, isNear ? node : 0);
+    }
+  };
+  out.number(rules.nodeCount);
+  out.number(rules.words.length);
+  for (const word of rules.words) out.text(word);
+  for (const flags of rules.flags) out.byte(flags);
+  byNode(rules.edges, true);
+  byNode(rules.learns, false);
+  out.number(rules.conditions.length);
+  for (const { holder, words, target } of rules.conditions) {
+    out.number(holder);
+    out.signed(target - holder);
+    list(words);
+  }
+  out.number(rules.names.size);
+  for (const [node, name] of rules.names) {
+    out.number(node);
+    out.text(name);
+  }
+  for (const stub of [rules.stubs.call, rules.stubs.throw, rules.stubs.nothing, rules.stubs.data]) out.number(stub);
+  out.number(rules.builtins.length);
+  for (const { builtin, node, table, row, pieces } of rules.builtins) {
+    out.byte(builtin.kind === "module" ? 1 : 0);
+    out.text(builtin.name);
+    out.number(node);
+    out.number(table);
+    out.number(row);
+    out.text(builtin.open);
+    out.text(builtin.close);
+    out.number(pieces.length);
+    builtin.pieces.forEach((piece, index) => {
+      const { node: own, members, hidden } = pieces[index]!;
+      out.number(own);
+      out.text(piece.text);
+      out.number(members.length);
+      if (members.length > 0) {
+        out.text(piece.separator!);
+        out.text(piece.end!);
+      }
+      piece.members?.forEach((member, number) => {
+        out.number(members[number]!);
+        out.text(member.text);
+      });
+      out.number(hidden.length);
+      hidden.forEach((declaring, number) => {
+        out.text(piece.hides![number] ?? "");
+        list(declaring);
+      });
+    });
+  }
+  return out.finish();
+}
+
+/** Writes the tables of a linked executable beside it. The linker printed `log`, with `--print-icf-sections`. */
+export function writeCutTables(
+  { executable, log }: Pick<Link, "executable" | "log">,
+  graph: SectionGraph,
+  { linker, demangler }: { linker: Pick<Linker, "output">; demangler: string | undefined },
+): void {
   if (graph.format !== "elf" || graph.isArm64) return;
   const elf = openElf(executable, "r");
   if (elf === undefined) throw new BuildError(`${executable} is not an ELF file`);
@@ -544,7 +628,22 @@ export function writeCutTables(graph: SectionGraph, executable: string, log: str
   builder.readLinkerSections();
   builder.checkSections();
   builder.failures.throwIfAny();
-  const tables = encode(graph, builder.references);
+  if (demangler === undefined) throw new BuildError("the tables for a cut need llvm-cxxfilt");
+  const names = new Demangler(demangler);
+  const rules = buildRules({
+    graph,
+    linked,
+    references: builder.references,
+    executable,
+    texts: join(dirname(linker.output), "codegen", "lokma_builtin_texts.c"),
+    asked: resolve(import.meta.dirname, "../../../src/quickjs/glue/asked.tsv"),
+    demangle: list => names.demangle(list),
+    disassembler: demangler.replace(/llvm-cxxfilt(?=[^/]*$)/, "llvm-objdump"),
+  });
+  const parts = [encode(graph, builder.references), encodeRules(rules)];
+  const lengths = Buffer.alloc(8);
+  lengths.writeBigUInt64LE(BigInt(parts[0]!.length));
+  const tables = Buffer.concat([lengths, ...parts]);
   const packed = zstdCompressSync(tables, { params: { [constants.ZSTD_c_compressionLevel]: compressionLevel } });
   const trailer = Buffer.alloc(trailerBytes);
   trailer.writeBigUInt64LE(BigInt(tables.length), 0);
@@ -553,5 +652,8 @@ export function writeCutTables(graph: SectionGraph, executable: string, log: str
   trailer.write(magic, trailerBytes - magic.length, "latin1");
   writeFileSync(tablesOf(executable), Buffer.concat([packed, trailer]));
   const count = builder.references.reduce((sum, list) => sum + list.length, 0);
+  console.log(
+    `rules for a cut: ${rules.nodeCount - graph.count} further nodes, ${rules.words.length} words, ${rules.conditions.length} conditions, ${parts[1]!.length} bytes`,
+  );
   console.log(`tables for a cut: ${graph.count} sections, ${count} references, ${packed.length + trailerBytes} bytes`);
 }

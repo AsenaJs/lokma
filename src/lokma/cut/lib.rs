@@ -4,13 +4,18 @@
 //! section it placed, and every reference from one to another. [`compact`] lays the sections of `.rodata` and `.text`
 //! out anew and writes each reference to them again. Data that can be written keeps its address.
 //!
-//! x86-64 ELF only. Nothing here decides yet what may be left out: every section stays.
+//! [`Rules`] say what lets a part of the runtime stay (`scripts/build/lokma/cut-rules.ts`), and [`Rules::keep`] follows them
+//! for the words that a program uses. [`cut`] is [`compact`] with only that.
+//!
+//! x86-64 ELF only.
 
 mod compact;
 mod elf;
 mod error;
+mod rules;
 mod tables;
 
-pub use compact::{Order, compact};
+pub use compact::{Order, compact, cut};
 pub use error::Error;
+pub use rules::{Kept, Rules};
 pub use tables::{Reference, ReferenceKind, Section, Tables, length_of_tables};

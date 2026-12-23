@@ -1,0 +1,708 @@
+/**
+ * What a program needs of the runtime, as rules that hold for every program: `src/lokma/cut` only follows them.
+ *
+ * There are nodes and words. A node is a section of the runtime, a row of a table of names, a built-in module, or a piece
+ * of one. A node that stays lets others stay, and brings words with it. A word is a name with what it is a name of, and a
+ * condition lets a node stay when another one stays **and** one of some words is known. A program adds the words that it
+ * uses itself.
+ *
+ * | Word | Known when |
+ * |---|---|
+ * | `w:emit` | the program or JavaScript that stays has the word anywhere |
+ * | `g:fetch`, `g:*` | it is used as a global |
+ * | `p:Bun.serve`, `p:Bun.*` | it is read from `Bun`, `process` or `console` |
+ * | `b:toClass` | a built-in module uses `$toClass` |
+ * | `x:node:fs:readFile`, `x:node:fs:*` | it is taken from what a built-in module exports |
+ * | `i:fs`, `i:*` | the program imports the module |
+ * | `task:12`, `timer:3` | code that stays makes a task or a timer with the tag (`src/lokma/marks`) |
+ */
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { BuildError } from "../error.ts";
+import type { SectionGraph } from "../trim/graph.ts";
+import { readBuiltins, type Builtin, type Member, type Uses } from "./cut-pieces.ts";
+import type { Linked, Reference } from "./cut-tables.ts";
+
+/** Bits of a section. The numbers are those of `src/lokma/cut/rules.rs`. */
+export const SectionFlag = {
+  /** Every program has it. */
+  Root: 1,
+  /** Its references let nothing stay by themselves, only the rules do. */
+  Explicit: 2,
+  /** A reference from it to what is left out becomes zero. */
+  Zeroed: 4,
+  /** A function that it refers to and that is left out throws an error that can be caught. */
+  Named: 8,
+  /** It releases a value. Where no such value can be, it has nothing to do. */
+  Release: 16,
+} as const;
+
+export interface Condition {
+  holder: number;
+  words: number[];
+  target: number;
+}
+
+export interface Rules {
+  words: string[];
+  flags: Uint8Array;
+  nodeCount: number;
+  /** What a node lets stay, beside the references of a section that is not explicit. */
+  edges: Map<number, Set<number>>;
+  learns: Map<number, Set<number>>;
+  conditions: Condition[];
+  /** For a function in a table, the name of its first row: an error can say it. */
+  names: Map<number, string>;
+  builtins: BuiltinRule[];
+  /** What stands in the place of what is left out: `src/quickjs/glue/cut.c`. */
+  stubs: { call: number; throw: number; nothing: number; data: number };
+}
+
+export interface BuiltinRule {
+  builtin: Builtin;
+  node: number;
+  /** The table and the number of the row in it. */
+  table: number;
+  row: number;
+  pieces: { node: number; members: number[]; hidden: number[][] }[];
+}
+
+type TableKind =
+  | "properties"
+  | "classes"
+  | "functions"
+  | "bindings"
+  | "natives"
+  | "native modules"
+  | "builtins"
+  | "class list"
+  | "repl";
+
+interface TableShape {
+  kind: TableKind;
+  stride: number;
+  /** What the words of its rows start with. */
+  prefix: string;
+}
+
+interface Row {
+  node: number;
+  name: string | undefined;
+  /** `kind` of an `LkLazyProperty` or a `BindgenProperty`. */
+  kind: number;
+  /** `key` of a `BindgenProperty`: the property has a symbol. */
+  key: number;
+  fields: { at: number; reference: Reference; text: string | undefined }[];
+}
+
+const lazyBuiltinModule = 4;
+const lazyBuiltinFunctions = [5, 6];
+const bindgenBuiltin = 5;
+const bindgenAlias = 6;
+
+const objectOf: Record<string, string> = {
+  bun_object_table: "p:Bun.",
+  process_table: "p:process.",
+  process_of_main_thread: "p:process.",
+  vm_console_properties: "p:console.",
+  vm_console_functions: "p:console.",
+  vm_globals: "g:",
+  vm_more_globals: "g:",
+  "vm_define_natives.natives": "g:",
+};
+
+const glue = /(^|\/)lokma(\.c)?\.o$/;
+/** They only ask whether a value has a class. No value has one that nothing makes. */
+const asksForClass =
+  /^Bun__Bindgen__\w+__(fromJS|fromJSDirect|isInstance|memoryCost|estimatedSize|finalize|visit\w*)$|^bindgen_\w+_js\w+Prototype(Function|Getter|Setter)_|^jsFunctionInherits$|^bindgen_(class_of|is_instance)/;
+const releases = /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop/;
+/** An executable with a program in it runs no command. */
+const start = "bun_runtime::cli::command::start";
+const commands =
+  /::exec_|bun_create|bun_info|getcompletes|print_version|print_revision|HelpCommand|::which|load_program_file/;
+const dispatchers: [name: string, word: string][] = [
+  ["bun_runtime::dispatch::run_task", "task:"],
+  ["bun_jsc.__bun_release_task_unrun", "task:"],
+  ["bun_runtime::dispatch::fire_timer", "timer:"],
+];
+const marks: Record<string, string> = { lokma_made_task: "task:", lokma_made_timer: "timer:" };
+const identifiers = /[A-Za-z_$][A-Za-z0-9_$]*/g;
+
+function shapeOf(label: string, size: number): TableShape | undefined {
+  const prefix = objectOf[label];
+  if (label === "vm_console_functions") return { kind: "functions", stride: 16, prefix: prefix! };
+  if (prefix !== undefined) return { kind: "properties", stride: 32, prefix };
+  if (label === "vm_module_globals") return { kind: "repl", stride: 32, prefix: "" };
+  if (/^bindgen_.*_(prototype|constructor|functions|own|properties)$/.test(label) && size % 32 === 0)
+    return { kind: "classes", stride: 32, prefix: "w:" };
+  if (label === "builtins_host_functions") return { kind: "bindings", stride: 24, prefix: "b:" };
+  if (label === "lk_natives") return { kind: "natives", stride: 32, prefix: "" };
+  if (label === "lk_native_modules") return { kind: "native modules", stride: 16, prefix: "" };
+  if (label === "lk_builtin_modules" || label === "lk_builtin_functions") {
+    const stride = size % 48 === 0 ? 48 : 40;
+    return { kind: "builtins", stride, prefix: label === "lk_builtin_modules" ? "module" : "function" };
+  }
+  if (label === "bindgen_generated_classes") return { kind: "class list", stride: 8, prefix: "" };
+  return undefined;
+}
+
+export interface RuleInput {
+  graph: SectionGraph;
+  linked: Linked;
+  references: Reference[][];
+  executable: string;
+  /** `lokma_builtin_texts.c` of the build. */
+  texts: string;
+  /** `src/quickjs/glue/asked.tsv`. */
+  asked: string;
+  demangle: (names: string[]) => string[];
+  disassembler: string;
+}
+
+class RuleBuilder {
+  readonly #graph: SectionGraph;
+  readonly #linked: Linked;
+  readonly #references: Reference[][];
+  readonly #label: string[];
+  readonly #demangled: string[];
+  readonly #tables = new Map<number, { shape: TableShape; rows: Row[] }>();
+  readonly #byLabel = new Map<string, number>();
+  readonly #words = new Map<string, number>();
+  readonly #flags: Uint8Array;
+  readonly #edges = new Map<number, Set<number>>();
+  readonly #learns = new Map<number, Set<number>>();
+  readonly #conditions: Condition[] = [];
+  readonly #names = new Map<number, string>();
+  readonly #builtins = new Map<string, BuiltinRule>();
+  readonly #builtinByName = new Map<string, BuiltinRule>();
+  #nodeCount: number;
+
+  constructor(readonly input: RuleInput) {
+    const { graph, linked, references, demangle } = input;
+    this.#graph = graph;
+    this.#linked = linked;
+    this.#references = references;
+    this.#nodeCount = graph.count;
+    this.#flags = new Uint8Array(graph.count);
+    this.#label = graph.names.map((names, node) => names[0] ?? graph.section[node]!);
+    this.#demangled = demangle(this.#label);
+    graph.names.forEach((names, node) => {
+      for (const name of names) if (!this.#byLabel.has(name)) this.#byLabel.set(name, node);
+    });
+  }
+
+  build(): Rules {
+    const { graph } = this;
+    this.#readTables();
+    this.#addBuiltins(readBuiltins(this.input.texts));
+    const loads = this.#readAsked();
+    for (let node = 0; node < graph.count; node++) {
+      if (graph.isRoot[node]) this.#flags[node]! |= SectionFlag.Root;
+      if (graph.output[node] === ".got") this.#flags[node]! |= SectionFlag.Explicit | SectionFlag.Zeroed;
+      if (this.#isCode(node) && releases.test(this.#demangled[node]!)) this.#flags[node]! |= SectionFlag.Release;
+      if (graph.isExported[node] && !graph.isRoot[node])
+        this.#when(this.#always(), ["p:process.dlopen", "p:process.*", "g:*", "i:bun:ffi", "i:*"], node);
+      for (const { target, addend } of this.#references[node]!) {
+        const mark = marks[this.#label[target]!];
+        if (mark !== undefined && addend !== undefined) this.#learn(node, mark + addend);
+      }
+    }
+    for (const [node, table] of this.#tables) this.#addRows(node, table.shape, table.rows);
+    this.#addQuestionsForClasses();
+    this.#addNativeLoads(loads);
+    this.#addStart();
+    for (const [name, prefix] of dispatchers) this.#addDispatcher(name, prefix);
+    return this.#finish();
+  }
+
+  get graph(): SectionGraph {
+    return this.#graph;
+  }
+
+  #isCode(node: number): boolean {
+    return this.#graph.output[node] === ".text";
+  }
+
+  #node(): number {
+    return this.#nodeCount++;
+  }
+
+  #word(word: string): number {
+    let number = this.#words.get(word);
+    if (number === undefined) this.#words.set(word, (number = this.#words.size));
+    return number;
+  }
+
+  #edge(from: number, to: number): void {
+    const targets = this.#edges.get(from);
+    if (targets === undefined) this.#edges.set(from, new Set([to]));
+    else targets.add(to);
+  }
+
+  #learn(node: number, word: string): void {
+    const words = this.#learns.get(node);
+    if (words === undefined) this.#learns.set(node, new Set([this.#word(word)]));
+    else words.add(this.#word(word));
+  }
+
+  #when(holder: number, words: string[], target: number): void {
+    this.#conditions.push({ holder, words: words.map(word => this.#word(word)), target });
+  }
+
+  /** A node that every program has. */
+  #always(): number {
+    return this.#byLabel.get("main") ?? this.#fail("the runtime has no function `main`");
+  }
+
+  #fail(message: string): never {
+    throw new BuildError(`rules for a cut: ${message}`);
+  }
+
+  /** The text at an address, if one stands there. */
+  #textAt(address: number): string | undefined {
+    const section = this.#linked.at(address);
+    if (section?.bytes === undefined || (section.flags & 4) !== 0) return undefined;
+    const start = address - section.address;
+    const end = section.bytes.indexOf(0, start);
+    const text = end < 0 ? "" : section.bytes.toString("latin1", start, end);
+    return /^[\x20-\x7e]+$/.test(text) ? text : undefined;
+  }
+
+  /** Where a reference leads. For a distance, as an instruction means it that ends behind its four bytes. */
+  #addressOf(node: number, { offset, kind }: Reference): number | undefined {
+    const place = this.#graph.address[node]! + offset;
+    const section = this.#linked.at(place);
+    if (section?.bytes === undefined) return undefined;
+    const at = place - section.address;
+    if (kind === 0) return Number(section.bytes.readBigUInt64LE(at));
+    if (kind === 1) return section.bytes.readUInt32LE(at);
+    if (kind === 2) return place + 4 + section.bytes.readInt32LE(at);
+    return undefined;
+  }
+
+  #readTables(): void {
+    const { graph } = this;
+    for (let node = 0; node < graph.count; node++) {
+      if (this.#isCode(node)) continue;
+      const shape = shapeOf(this.#label[node]!, graph.size[node]!);
+      if (shape === undefined) continue;
+      const rows = Array.from({ length: Math.floor(graph.size[node]! / shape.stride) }, (_, row): Row => {
+        const start = graph.address[node]! + row * shape.stride;
+        const section = this.#linked.at(start)!;
+        const byte = (at: number) => section.bytes?.[start - section.address + at] ?? 0;
+        return { node: this.#node(), name: undefined, kind: byte(8), key: byte(9), fields: [] };
+      });
+      for (const reference of this.#references[node]!) {
+        const row = rows[Math.floor(reference.offset / shape.stride)];
+        if (row === undefined) this.#fail(`${this.#label[node]} has a reference behind its rows`);
+        const at = reference.offset % shape.stride;
+        const text = this.#textAt(this.#addressOf(node, reference) ?? 0);
+        if (at === 0 && shape.kind !== "class list") {
+          row.name = text;
+          this.#edge(node, reference.target);
+        } else row.fields.push({ at, reference, text });
+      }
+      const isList = shape.kind === "class list" || shape.kind === "builtins";
+      this.#flags[node]! |= SectionFlag.Explicit | (isList ? SectionFlag.Zeroed : SectionFlag.Named);
+      this.#tables.set(node, { shape, rows });
+    }
+    for (const label of [
+      "lk_builtin_modules",
+      "lk_builtin_functions",
+      "lk_natives",
+      "lk_native_modules",
+      "bun_object_table",
+    ])
+      if (!this.#tables.has(this.#byLabel.get(label) ?? -1)) this.#fail(`the runtime has no table ${label}`);
+  }
+
+  #rowsOf(label: string): Row[] {
+    return this.#tables.get(this.#byLabel.get(label)!)!.rows;
+  }
+
+  #addRows(table: number, { kind, prefix }: TableShape, rows: Row[]): void {
+    for (const row of rows) {
+      for (const { reference, text } of row.fields) {
+        const isText = kind === "builtins" && reference.kind === 0 && row.fields[0]!.reference === reference;
+        if (kind === "class list" || isText) continue;
+        this.#edge(text === undefined ? row.node : table, reference.target);
+        if (row.name !== undefined && this.#isCode(reference.target) && !this.#names.has(reference.target))
+          this.#names.set(reference.target, row.name);
+      }
+      if (kind === "properties" || kind === "functions" || kind === "bindings" || kind === "classes") {
+        const isAlways =
+          row.name === undefined ||
+          row.name.startsWith("[Symbol.") ||
+          (kind === "classes" && (row.key !== 0 || row.kind === bindgenBuiltin));
+        if (isAlways) this.#edge(table, row.node);
+        else
+          this.#when(
+            table,
+            prefix === "w:" || prefix === "b:" ? [prefix + row.name] : [prefix + row.name, prefix + "*"],
+            row.node,
+          );
+      }
+      const text = row.fields.find(field => field.text !== undefined)?.text;
+      if (text === undefined) continue;
+      if (kind === "properties" && (row.kind === lazyBuiltinModule || lazyBuiltinFunctions.includes(row.kind)))
+        this.#load(row.node, text, ["*"]);
+      if (kind === "classes" && row.kind === bindgenBuiltin) this.#load(row.node, text, ["*"]);
+      if (kind === "classes" && row.kind === bindgenAlias)
+        for (const other of rows) if (other.name === text) this.#edge(row.node, other.node);
+    }
+  }
+
+  /** `from` loads a built-in module or function by its name and takes `members` of what it exports. */
+  #load(from: number, name: string, members: string[]): void {
+    const rule = this.#builtinByName.get(name);
+    if (rule === undefined) return;
+    this.#edge(from, rule.node);
+    if (rule.builtin.kind === "module") for (const member of members) this.#learn(from, `x:${name}:${member}`);
+  }
+
+  #addBuiltins(builtins: Builtin[]): void {
+    for (const builtin of builtins) {
+      const label = `lk_builtin_${builtin.kind}s`;
+      const row = this.#rowsOf(label)[builtin.id];
+      if (row?.name !== builtin.name)
+        this.#fail(`row ${builtin.id} of ${label} is ${row?.name} and not ${builtin.name}`);
+      const rule: BuiltinRule = {
+        builtin,
+        node: row.node,
+        table: this.#byLabel.get(label)!,
+        row: builtin.id,
+        pieces: builtin.pieces.map(piece => ({
+          node: this.#node(),
+          members: (piece.members ?? []).map(() => this.#node()),
+          hidden: [],
+        })),
+      };
+      this.#builtins.set(`${builtin.kind} ${builtin.id}`, rule);
+      if (!this.#builtinByName.has(builtin.name)) this.#builtinByName.set(builtin.name, rule);
+    }
+    for (const rule of this.#builtins.values()) this.#addPieces(rule);
+    for (const rule of this.#builtins.values()) {
+      const { kind, name } = rule.builtin;
+      if (kind !== "module" || name.startsWith("internal:")) continue;
+      const word = "i:" + name.replace(/^node:/, "");
+      this.#when(this.#always(), [word, "i:*"], rule.node);
+      const taken = this.#node();
+      this.#when(this.#always(), [word, "i:*"], taken);
+      this.#learn(taken, `x:${name}:*`);
+    }
+    for (const row of this.#rowsOf("lk_native_modules"))
+      if (row.name !== undefined) this.#when(this.#always(), ["i:" + row.name.replace(/^node:/, ""), "i:*"], row.node);
+  }
+
+  #addPieces(rule: BuiltinRule): void {
+    const { builtin, pieces } = rule;
+    const declaring = new Map<string, number[]>();
+    builtin.pieces.forEach((piece, index) => {
+      for (const name of piece.declares) declaring.set(name, [...(declaring.get(name) ?? []), index]);
+    });
+    /** The modules whose exports a variable holds as a whole: what is read from it is taken from them. */
+    const heldBy = builtin.pieces.map(piece =>
+      piece.declares.length === 0 || /^(?:var|let|const) ?\{[^=]*\}=\(?\$require\(\d+\)\)?;$/.test(piece.text)
+        ? []
+        : [...piece.text.matchAll(/\$require\((\d+)\)\)*(?!\)*\??\.)/g)].map(match => Number(match[1])),
+    );
+    const use = (node: number, text: string, uses: Uses) => {
+      this.#learnText(node, text, uses);
+      const isHandedOn = text.includes("$={...") || /\$=\(?\$require\(\d+\)\)?;/.test(text);
+      const take = (id: number) => {
+        const module = this.#builtins.get(`module ${id}`)?.builtin.name;
+        if (module === undefined) return;
+        if (isHandedOn) this.#learn(node, `x:${module}:*`);
+        for (const word of uses.words) this.#learn(node, `x:${module}:${word}`);
+      };
+      for (const { of, id } of uses.numbered) {
+        this.#edge(node, this.#numbered(of, id));
+        if (of === "require") take(id);
+      }
+      for (const name of uses.own)
+        for (const index of declaring.get(name) ?? []) {
+          this.#edge(node, pieces[index]!.node);
+          heldBy[index]!.forEach(take);
+        }
+    };
+    builtin.pieces.forEach((piece, index) => {
+      const { node, members, hidden } = pieces[index]!;
+      if (piece.always) this.#edge(rule.node, node);
+      use(node, piece.text, piece);
+      for (const name of piece.prepares)
+        for (const other of declaring.get(name) ?? []) this.#edge(pieces[other]!.node, node);
+      piece.members?.forEach((member: Member, number) => {
+        const words =
+          member.exported === undefined
+            ? ["w:" + member.name]
+            : [`x:${builtin.name}:${member.exported}`, `x:${builtin.name}:*`];
+        this.#when(node, words, members[number]!);
+        use(members[number]!, member.text, member);
+      });
+      for (const name of piece.hides ?? []) hidden.push((declaring.get(name) ?? []).map(other => pieces[other]!.node));
+      if (piece.hides !== undefined)
+        hidden.push((declaring.get("hideFromStack") ?? []).map(other => pieces[other]!.node));
+    });
+  }
+
+  #numbered(of: Uses["numbered"][number]["of"], id: number): number {
+    const node =
+      of === "builtin"
+        ? this.#builtins.get(`function ${id}`)?.node
+        : of === "lazy"
+          ? this.#rowsOf("lk_natives")[id]?.node
+          : (this.#builtins.get(`module ${id}`)?.node ??
+            this.#rowsOf("lk_native_modules")[id - this.#rowsOf("lk_builtin_modules").length]?.node);
+    return node ?? this.#fail(`a built-in module uses $${of}(${id}), which is in no table`);
+  }
+
+  /** The words that a text of a built-in module brings. */
+  #learnText(node: number, text: string, uses: Uses): void {
+    for (const word of uses.words) {
+      this.#learn(node, "w:" + word);
+      if (word.startsWith("$")) this.#learn(node, "b:" + word.slice(1));
+    }
+    for (const word of globalsIn(text, uses.words)) this.#learn(node, "g:" + word);
+    for (const path of pathsIn(text)) this.#learn(node, "p:" + path);
+  }
+
+  /** The names of modules and functions that native code loads, and words that every program knows. */
+  #readAsked(): Set<string> {
+    const loads = new Set<string>();
+    for (const line of readFileSync(this.input.asked, "utf8").split("\n").slice(1)) {
+      const [kind, name] = line.split("\t");
+      if (!name) continue;
+      if (kind === "always") this.#learn(this.#always(), name);
+      if (kind === "loads") loads.add(name);
+    }
+    return loads;
+  }
+
+  #textsNear(node: number): Set<string> {
+    const texts = new Set<string>();
+    const read = (from: number) => {
+      for (const reference of this.#references[from]!) {
+        const text = this.#isCode(reference.target) ? undefined : this.#textAt(this.#addressOf(from, reference) ?? 0);
+        if (text !== undefined) texts.add(text);
+      }
+    };
+    read(node);
+    for (const { target } of this.#references[node]!)
+      if (!this.#isCode(target) && !this.#tables.has(target) && this.#graph.output[target] === ".rodata") read(target);
+    return texts;
+  }
+
+  /** What our C code loads: the names of modules in it that `asked.tsv` calls loaded, with every other text as a member. */
+  #addNativeLoads(loads: Set<string>): void {
+    for (let node = 0; node < this.#graph.count; node++) {
+      if (!this.#isCode(node) || !glue.test(this.#graph.object[node]!)) continue;
+      const texts = this.#textsNear(node);
+      const loaded = [...texts].filter(text => loads.has(text));
+      if (loaded.length === 0) continue;
+      const members = [...texts].flatMap(text => text.match(identifiers) ?? []);
+      for (const name of loaded) {
+        if (this.#label[node] !== "jsFunctionInherits") this.#load(node, name, texts.size === 1 ? ["*"] : members);
+        else if (this.#builtinByName.get(name)?.builtin.kind === "module")
+          for (const member of members) this.#learn(node, `x:${name}:${member}`);
+      }
+    }
+  }
+
+  /** Takes a section out of those whose references count by themselves, and gives it those that `counts` names. */
+  #makeExplicit(node: number, counts: (reference: Reference) => boolean): void {
+    this.#flags[node]! |= SectionFlag.Explicit;
+    for (const reference of this.#references[node]!) if (counts(reference)) this.#edge(node, reference.target);
+  }
+
+  #addQuestionsForClasses(): void {
+    for (let node = 0; node < this.#graph.count; node++)
+      if (this.#isCode(node) && asksForClass.test(this.#label[node]!))
+        this.#makeExplicit(node, ({ target }) => !this.#label[target]!.startsWith("bindgen_class_"));
+  }
+
+  #functionNamed(name: string): number {
+    const found = this.#demangled.flatMap((demangled, node) =>
+      demangled === name && this.#isCode(node) ? [node] : [],
+    );
+    if (found.length !== 1) this.#fail(`${found.length} functions have the name ${name}`);
+    return found[0]!;
+  }
+
+  #addStart(): void {
+    this.#makeExplicit(this.#functionNamed(start), ({ target }) => !commands.test(this.#demangled[target]!));
+  }
+
+  /**
+   * An arm of a central `match` over a tag counts when something that stays makes the tag. Which references are an arm's is
+   * read from the machine code. One that is not reached from a single arm counts always, and so do all of them where the
+   * code does not have the shape that is known.
+   */
+  #addDispatcher(name: string, prefix: string): void {
+    const node = this.#functionNamed(name);
+    const arms = armsOf(this.input, this.#linked, this.#graph.address[node]!, this.#graph.size[node]!);
+    if (arms === undefined) {
+      console.log(`rules for a cut: the arms of ${name} are not known, all of them stay`);
+      return;
+    }
+    const tagsOf = new Map<number, Set<number> | "always">();
+    for (const { offset, target } of this.#references[node]!) {
+      const tags = arms(this.#graph.address[node]! + offset);
+      const before = tagsOf.get(target);
+      if (tags === undefined || before === "always") tagsOf.set(target, "always");
+      else tagsOf.set(target, new Set([...(before ?? []), ...tags]));
+    }
+    this.#makeExplicit(node, ({ target }) => tagsOf.get(target) === "always");
+    for (const [target, tags] of tagsOf)
+      if (tags !== "always")
+        this.#when(
+          node,
+          [...tags].map(tag => prefix + tag),
+          target,
+        );
+  }
+
+  #finish(): Rules {
+    const heard = new Set(this.#conditions.flatMap(condition => condition.words));
+    const kept = [...this.#words].filter(([, number]) => heard.has(number));
+    const renumbered = new Map(kept.map(([, old], number) => [old, number]));
+    const renumber = (words: Iterable<number>) => [...words].flatMap(word => renumbered.get(word) ?? []);
+    const stub = (name: string) => this.#byLabel.get(name) ?? this.#fail(`the runtime has no ${name}`);
+    return {
+      words: kept.map(([word]) => word),
+      flags: this.#flags,
+      nodeCount: this.#nodeCount,
+      edges: this.#edges,
+      learns: new Map([...this.#learns].map(([node, words]) => [node, new Set(renumber(words))])),
+      conditions: this.#conditions.map(condition => ({ ...condition, words: renumber(condition.words) })),
+      names: this.#names,
+      builtins: [...this.#builtins.values()],
+      stubs: {
+        call: stub("lokma_cut_call"),
+        throw: stub("lokma_cut_throw"),
+        nothing: stub("lokma_cut_nothing"),
+        data: stub("lokma_cut_data"),
+      },
+    };
+  }
+}
+
+/** The words that stand where a global can stand: not behind a dot, not the name of a member. */
+function globalsIn(text: string, words: string[]): Set<string> {
+  const found = new Set<string>();
+  for (const match of text.matchAll(/\{([^{}=]*)\}\s*=\s*\$natives\b/g))
+    for (const word of match[1]!.match(identifiers) ?? []) found.add(word);
+  for (const match of text.matchAll(/\$natives\.([A-Za-z_$][\w$]*)/g)) found.add(match[1]!);
+  for (const word of words) {
+    if (found.has(word)) continue;
+    const pattern = new RegExp(`(?<![.\\w$])${word.replaceAll("$", "\\$")}(?!\\s*:)(?![\\w$])`, "g");
+    for (const match of text.matchAll(pattern))
+      if (!isNameOfMethod(text, match.index, match.index + word.length)) {
+        found.add(word);
+        break;
+      }
+  }
+  return found;
+}
+
+function isNameOfMethod(text: string, start: number, end: number): boolean {
+  if (text[end] !== "(") return false;
+  let depth = 0;
+  let at = end;
+  while (at < text.length) {
+    if (text[at] === "(") depth++;
+    else if (text[at] === ")") depth--;
+    at++;
+    if (depth === 0) break;
+  }
+  return text[at] === "{" && !text.slice(Math.max(0, start - 9), start).endsWith("function ");
+}
+
+const holders = "process|Bun|console";
+
+/** `Bun.serve` for each way to read a member of `Bun`, `process` or `console`, and `Bun.*` where one is handed on. */
+function pathsIn(text: string): Set<string> {
+  const found = new Set<string>();
+  for (const [, holder, member] of text.matchAll(new RegExp(`\\b(${holders})(?:\\?)?\\.([A-Za-z_$][\\w$]*)`, "g")))
+    found.add(`${holder}.${member}`);
+  for (const [, inner, holder] of text.matchAll(
+    new RegExp(`\\{([^{}=]*)\\}\\s*=\\s*(?:\\$natives\\.)?(${holders})\\b`, "g"),
+  ))
+    for (const word of inner!.match(identifiers) ?? []) found.add(`${holder}.${word}`);
+  for (const [, name, holder] of text.matchAll(/([A-Za-z_$][\w$]*)=globalThis\.(Bun|process)\b(?!\.)/g))
+    for (const [, member] of text.matchAll(
+      new RegExp(`(?<![\\w$.])${name!.replaceAll("$", "\\$")}(?:\\?)?\\.([A-Za-z_$][\\w$]*)`, "g"),
+    ))
+      found.add(`${holder}.${member}`);
+  for (const [, holder] of text.matchAll(/(?<![\w$"'}.])(?<!\}=)(process|Bun)(\[(?!["'])|[,;)])/g))
+    found.add(`${holder}.*`);
+  return found;
+}
+
+/** For the address of a reference, the tags of the arms that lead to it. Undefined: code outside of the arms does. */
+function armsOf(
+  { disassembler, executable }: RuleInput,
+  linked: Linked,
+  start: number,
+  size: number,
+): ((address: number) => number[] | undefined) | undefined {
+  const end = start + size;
+  const listing = spawnSync(
+    disassembler,
+    ["-d", "--no-show-raw-insn", `--start-address=${start}`, `--stop-address=${end}`, executable],
+    { encoding: "utf8", maxBuffer: 1 << 28 },
+  );
+  if (listing.status !== 0) throw new BuildError(`${disassembler} failed`, { cause: listing.error ?? listing.stderr });
+  const instructions: { address: number; text: string }[] = [];
+  for (const line of listing.stdout.split("\n")) {
+    const match = /^\s*([0-9a-f]+):\s+(.*)$/.exec(line);
+    if (match !== null) instructions.push({ address: parseInt(match[1]!, 16), text: match[2]!.split("<")[0]!.trim() });
+  }
+  const indexAt = new Map(instructions.map(({ address }, index) => [address, index]));
+  const tables = instructions.flatMap(({ text }) => /^jmpq?\s+\*(0x[0-9a-f]+)\(,%\w+,8\)/.exec(text)?.[1] ?? []);
+  if (tables.length !== 1) return undefined;
+  const bounds = instructions.flatMap(({ text }) => /^cmp[lqb]?\s+\$(0x[0-9a-f]+),/.exec(text)?.[1] ?? []);
+  const limit = bounds.length > 0 ? Math.max(...bounds.map(Number)) : size;
+  const entries: number[] = [];
+  for (let at = Number(tables[0]); entries.length <= limit; at += 8) {
+    const section = linked.at(at);
+    const target = section?.bytes === undefined ? 0 : Number(section.bytes.readBigUInt64LE(at - section.address));
+    if (target < start || target >= end) break;
+    entries.push(target);
+  }
+  const reachedFrom = (first: number) => {
+    const reached = new Set<number>();
+    const open = [first];
+    while (open.length > 0) {
+      const address = open.pop()!;
+      const index = indexAt.get(address);
+      if (index === undefined || reached.has(address)) continue;
+      reached.add(address);
+      const { text } = instructions[index]!;
+      const jump = /^j\w+\s+(0x[0-9a-f]+)$/.exec(text)?.[1];
+      if (jump !== undefined) open.push(Number(jump));
+      const next = instructions[index + 1];
+      if (next !== undefined && !/^(jmpq?|retq?|ud2)\b/.test(text)) open.push(next.address);
+    }
+    return reached;
+  };
+  const common = reachedFrom(start);
+  const arms = entries.map(reachedFrom);
+  const addresses = instructions.map(({ address }) => address);
+  return address => {
+    let low = 0;
+    let high = addresses.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (addresses[middle]! <= address) low = middle;
+      else high = middle - 1;
+    }
+    const instruction = addresses[low]!;
+    if (common.has(instruction)) return undefined;
+    const tags = arms.flatMap((arm, tag) => (arm.has(instruction) ? [tag] : []));
+    return tags.length > 0 ? tags : undefined;
+  };
+}
+
+export function buildRules(input: RuleInput): Rules {
+  return new RuleBuilder(input).build();
+}
