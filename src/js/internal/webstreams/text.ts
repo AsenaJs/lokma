@@ -1,7 +1,7 @@
 /** `textStream()` of a body: a stream of strings that reads a stream of bytes. */
 import type { ReadableController, ReadRequest, SourceAlgorithms } from "./readable";
 
-const { native, resolvedWith, isView, isArrayBuffer, markAsHandled, defineMember } =
+const { native, resolvedWith, isView, isArrayBuffer, markAsHandled, defineMember, originalDecoding } =
   require("internal/webstreams/shared") as typeof import("./shared").default;
 const { createStream, acquireReader, cancelStreamLater, startLazySource, pullIfNeeded } =
   require("internal/webstreams/readable") as typeof import("./readable").default;
@@ -12,13 +12,12 @@ type Readable = InstanceType<typeof import("./readable").default.Readable>;
 type DefaultController = InstanceType<typeof import("./readable").default.DefaultController>;
 type DefaultReader = InstanceType<typeof import("./readable").default.DefaultReader>;
 
-const { decode } = TextDecoder.prototype;
 const unfinished = { stream: true };
 
 /** Decodes UTF-8 and leaves out one byte order mark at the start. */
 class TextSource implements SourceAlgorithms {
   readonly #reader: DefaultReader;
-  readonly #decoder = new TextDecoder();
+  readonly #decoder = new (originalDecoding().Decoder)();
   declare readonly linksAnotherStream: true;
   static {
     defineMember(this.prototype, "linksAnotherStream", true);
@@ -55,14 +54,14 @@ class TextSource implements SourceAlgorithms {
       this.release();
       return;
     }
-    const text = decode.$call(this.#decoder, chunk, unfinished);
+    const text = originalDecoding().decode.$call(this.#decoder, chunk, unfinished);
     if (text.length > 0) controller.enqueue(text);
     else pullIfNeeded(controller, true);
   }
 
   close(controller: DefaultController): void {
     if (!controller.canCloseOrEnqueue) return;
-    const text = decode.$call(this.#decoder);
+    const text = originalDecoding().decode.$call(this.#decoder);
     if (text.length > 0) controller.enqueue(text);
     controller.close();
     this.release();
@@ -106,6 +105,10 @@ class TextRequest implements ReadRequest {
   next: ReadRequest | undefined = undefined;
   readonly #source: TextSource;
   readonly #controller: DefaultController;
+  declare readonly awaited: undefined;
+  static {
+    defineMember(this.prototype, "awaited", undefined);
+  }
 
   constructor(source: TextSource, controller: DefaultController) {
     this.#source = source;

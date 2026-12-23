@@ -140,6 +140,7 @@ ReadableStream, WritableStream and TransformStream are JavaScript, `src/js/inter
 | `entry`                               | The functions that `glue/streams_bun.c` calls                                                    |
 
 - A public object has an internal part, and the algorithms know only internal parts: `readableBrand.of(value)` gives it, `stream.facade` is the way back and makes the public object at the first use. A stream that no program sees has none.
+- A constructor that a program calls is `constructorOf(body)`, `glue/streams.c`: `body` gets `new.target` as `this`, converts its arguments and only then makes the object with `createFrom`, which reads `newTarget.prototype`. A body that names itself has to be a method, so that the name means the constructor.
 - A controller calls an object with `pull` and `cancel` (`SourceAlgorithms`), `write`, `close` and `abort` (`SinkAlgorithms`) or `transform`, `flush` and `cancel` (`TransformAlgorithms`). A new kind of source is a new class with these methods, `createStream` makes a stream of it.
 - A stream that starts at its first use has a `lazySource`. `isLockedWithoutReader` is the lock of native code that reads without a reader. `bodyFacts` are those of Rust. A stream that fails drops it: the consumers of a direct stream that failed before anyone read it reject with its error, the stock bun leaves them pending.
 - `lk_streams_export(ctx, "internal:webstreams/readable", "readableBrand")` gives C what a module exports.

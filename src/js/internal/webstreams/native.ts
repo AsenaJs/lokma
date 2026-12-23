@@ -41,13 +41,13 @@ const {
   isView,
   ViewFacts,
   defineMember,
+  originalDecoding,
 } = require("internal/webstreams/shared") as typeof import("./shared").default;
 const { Readable, DefaultController, nothingToRead, isTaken, pullIfNeeded, controllerStarted, controllerFailed } =
   require("internal/webstreams/readable") as typeof import("./readable").default;
 
 const { react, defer } = streams;
 const { min, max, clz32 } = Math;
-const { decode } = TextDecoder.prototype;
 const unfinished = { stream: true };
 
 type Readable = InstanceType<typeof Readable>;
@@ -63,6 +63,7 @@ const roundUpToPowerOfTwo = (size: number): number => 2 ** (32 - clz32(size - 1)
 
 /** Gives the text of `bytes` to the stream. Without bytes: of what the decoder has kept. */
 function enqueueText(controller: DefaultController | undefined, decoder: TextDecoder, bytes?: Uint8Array): void {
+  const { decode } = originalDecoding();
   const text = bytes === undefined ? decode.$call(decoder) : decode.$call(decoder, bytes, unfinished);
   if (controller === undefined) return;
   if (text.length > 0) controller.enqueue(text);
@@ -116,7 +117,8 @@ class NativeSource implements NativeSourceOfStream {
     const controller = createController(stream, nothingToRead);
     if (native.byteLengthOf(buffered) > 0) {
       if (isText) {
-        const text = decode.$call(new TextDecoder(), buffered);
+        const { Decoder, decode } = originalDecoding();
+        const text = decode.$call(new Decoder(), buffered);
         if (text.length > 0) controller.enqueue(text);
       } else {
         controller.enqueue(buffered);
@@ -169,7 +171,7 @@ class NativeAdapter implements SourceAlgorithms {
 
   constructor(handle: Handle, isText: boolean, chunkSize: number) {
     this.#handle = handle;
-    this.#decoder = isText ? new TextDecoder() : undefined;
+    this.#decoder = isText ? new (originalDecoding().Decoder)() : undefined;
     this.#chunkSize = chunkSize;
     this.#usesFirstSlab = chunkSize > firstSlabSize && native.isByteStream(handle);
   }
