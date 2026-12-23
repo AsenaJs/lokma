@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -23677,6 +23677,8 @@
+@@ -23679,6 +23679,8 @@
  typedef struct JSAsyncGeneratorData {
      JSObject *generator; /* back pointer to the object (const) */
      JSAsyncGeneratorStateEnum state;
@@ -9,7 +9,7 @@
      JSAsyncFunctionState func_state;
      struct list_head queue; /* list of JSAsyncGeneratorRequest.link */
  } JSAsyncGeneratorData;
-@@ -23795,6 +23797,15 @@
+@@ -23797,6 +23799,15 @@
      return -1;
  }
  
@@ -25,7 +25,7 @@
  static void js_async_generator_resolve_or_reject(JSContext *ctx,
                                                   JSAsyncGeneratorData *s,
                                                   JSValueConst result,
-@@ -23855,14 +23866,8 @@
+@@ -23857,14 +23868,8 @@
                                   /*is_reject*/0);
      // A poisoned .constructor property is observable and the resulting
      // exception should be delivered to the catch handler.
@@ -42,7 +42,7 @@
      if (js_async_generator_resolve_function_create(ctx,
                                                     JS_MKPTR(JS_TAG_OBJECT, s->generator),
                                                     resolving_funcs1,
-@@ -23909,8 +23914,15 @@
+@@ -23911,8 +23916,15 @@
                  // the rest of the queue is served once the value has
                  // been awaited, see js_async_generator_resolve_function()
                  s->state = JS_ASYNC_GENERATOR_STATE_AWAITING_RETURN;
@@ -50,9 +50,9 @@
 -                goto done;
 +                if (js_async_generator_completed_return(ctx, s, next->result) == 0)
 +                    goto done;
++                s->state = JS_ASYNC_GENERATOR_STATE_COMPLETED;
 +                if (js_is_stopped(ctx))
 +                    goto done;
-+                s->state = JS_ASYNC_GENERATOR_STATE_COMPLETED;
 +                value = JS_GetException(ctx);
 +                js_async_generator_reject(ctx, s, value);
 +                JS_FreeValue(ctx, value);
@@ -60,15 +60,16 @@
              }
              if (next->completion_type == GEN_MAGIC_NEXT) {
                  js_async_generator_resolve(ctx, s, JS_UNDEFINED, true);
-@@ -23925,6 +23937,21 @@
+@@ -23927,6 +23939,22 @@
                  s->state == JS_ASYNC_GENERATOR_STATE_SUSPENDED_YIELD) {
                  JS_Throw(ctx, value);
                  s->func_state.throw_flag = true;
 +            } else if (next->completion_type == GEN_MAGIC_RETURN &&
 +                       s->state == JS_ASYNC_GENERATOR_STATE_SUSPENDED_YIELD_STAR) {
-+                int ret = js_async_generator_await(ctx, s, value);
-+                JS_FreeValue(ctx, value);
++                int ret;
 +                s->state = JS_ASYNC_GENERATOR_STATE_EXECUTING;
++                ret = js_async_generator_await(ctx, s, value);
++                JS_FreeValue(ctx, value);
 +                if (ret == 0) {
 +                    s->awaits_return = true;
 +                    goto done;
@@ -82,7 +83,7 @@
              } else {
                  /* 'yield' returns a value. 'yield *' also returns a value
                     in case the 'throw' method is called */
-@@ -24019,7 +24046,10 @@
+@@ -24021,7 +24049,10 @@
      } else if (s->state == JS_ASYNC_GENERATOR_STATE_EXECUTING) {
          /* restart function execution after await() */
          s->func_state.throw_flag = is_reject;
@@ -94,7 +95,7 @@
              JS_Throw(ctx, js_dup(arg));
          } else {
              /* return value of await */
-@@ -28678,6 +28708,7 @@
+@@ -28680,6 +28711,7 @@
  }
  
  static void emit_return(JSParseState *s, bool hasval);
@@ -102,7 +103,7 @@
  
  static JSFunctionDef *js_new_function_def(JSContext *ctx,
                                            JSFunctionDef *parent,
-@@ -31712,8 +31743,6 @@
+@@ -31714,8 +31746,6 @@
              label_throw = emit_goto(s, OP_if_true, -1);
  
              /* return handling */
@@ -111,7 +112,7 @@
              emit_op(s, OP_iterator_call);
              emit_u8(s, 0);
              label_return1 = emit_goto(s, OP_if_true, -1);
-@@ -31726,6 +31755,12 @@
+@@ -31728,6 +31758,12 @@
  
              emit_op(s, OP_get_field);
              emit_atom(s, JS_ATOM_value);
@@ -124,7 +125,7 @@
  
              emit_label(s, label_return1);
              emit_op(s, OP_nip);
-@@ -32135,6 +32170,13 @@
+@@ -32137,6 +32173,13 @@
              emit_op(s, OP_await);
          }
      }

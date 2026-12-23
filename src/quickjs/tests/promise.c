@@ -611,6 +611,42 @@ static void an_outcome_that_is_passed_on_leaves_the_context(void)
     js("delete globalThis.bad");
 }
 
+/// The same ways where Bun leaves the context to the job: another constructor or `resolve()` than those of the engine, a `then()` that
+/// somebody wrote to, a realm that holds its jobs back.
+static void an_outcome_keeps_the_context(void)
+{
+    static const char *const ways[][3] = {
+        { "", "Promise.all.call(Other, [bad()])", "" },
+        { "", "Promise.race.call(Other, [bad()])", "" },
+        { "Promise.resolve = Promise.resolve", "Promise.all([bad()])", "" },
+        { "Promise.resolve = Promise.resolve", "Promise.race([bad()])", "" },
+        { "Promise.prototype.then = Promise.prototype.then", "Promise.resolve().then(() => bad())", "" },
+        { "Promise.prototype.then = Promise.prototype.then", "bad().finally(() => Promise.resolve())", "" },
+        { "", "bad().then()", "held" },
+        { "", "bad().finally(() => Promise.resolve())", "held" },
+        { "", "Promise.all([bad()])", "held" },
+        { "", "Promise.resolve().then(() => bad())", "held" },
+    };
+    js("globalThis.bad = () => { const promise = Promise.reject(1); promise.catch(() => {}); return promise };"
+       "globalThis.Other = function (run) { return new Promise(run) }; Other.resolve = value => value; undefined");
+    for (size_t i = 0; i < countof(ways); i++) {
+        char text[300];
+        js(ways[i][0]);
+        if (*ways[i][2])
+            js_hold_jobs(ctx);
+        snprintf(text, sizeof(text), "within('S', () => { %s }); undefined", ways[i][1]);
+        js(text);
+        while (js_release_held_job(ctx))
+            drain();
+        ctx->holds_jobs = false;
+        drain();
+        lk_report_rejections(ctx);
+        CHECK(noted("unhandled:1/S/null"));
+        ctx->std_promise_then = ctx->std_promise_species = ctx->std_promise_resolve = true;
+    }
+    js("delete globalThis.bad; delete globalThis.Other");
+}
+
 /// Bun tells of no late handler for a promise that `then()` or `finally()` made, whatever has rejected it.
 static void a_promise_of_then_is_derived(void)
 {
@@ -1221,6 +1257,7 @@ RUN_TESTS({ "set up", set_up },
     { "reading a derived rejection handles it", reading_a_derived_rejection_handles_it },
     { "only then() derives a promise", only_then_derives_a_promise },
     { "an outcome that is passed on leaves the context", an_outcome_that_is_passed_on_leaves_the_context },
+    { "an outcome keeps the context", an_outcome_keeps_the_context },
     { "a promise of then is derived", a_promise_of_then_is_derived },
     { "a report can read the next rejection", a_report_can_read_the_next_rejection },
     { "another realm can go away", another_realm_can_go_away },

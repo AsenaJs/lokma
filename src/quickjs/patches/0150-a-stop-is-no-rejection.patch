@@ -1,9 +1,9 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -18603,6 +18603,13 @@
+@@ -18602,6 +18602,13 @@
+     return JS_IteratorNext1(ctx, enum_obj, method, argc, argv, pdone, 0);
  }
  
- /* return < 0 in case of exception */
 +/// Whether a stop is on its way out. It is thrown once, so who takes the exception to reject a promise with it asks this first:
 +/// what is left of the jobs would run on otherwise, and nothing would stop it again.
 +static bool js_is_stopped(JSContext *ctx)
@@ -11,10 +11,19 @@
 +    return JS_IsUncatchableError(ctx->rt->current_exception);
 +}
 +
+ /* return < 0 in case of exception */
  static int JS_IteratorClose(JSContext *ctx, JSValueConst enum_obj,
                              bool is_exception_pending)
- {
-@@ -18637,7 +18644,10 @@
+@@ -18609,6 +18616,8 @@
+     JSValue method, ret, ex_obj, ex_context = JS_UNDEFINED;
+     int res;
+ 
++    if (is_exception_pending && js_is_stopped(ctx))
++        return -1;
+     if (is_exception_pending) {
+         ex_context = JS_GetExceptionAsyncContext(ctx->rt);
+         ex_obj = ctx->rt->current_exception;
+@@ -18637,7 +18646,10 @@
      }
      JS_FreeValue(ctx, ret);
   done:
@@ -26,7 +35,7 @@
          js_throw_from(ctx, ex_obj, ex_context);
      }
      return res;
-@@ -23928,7 +23938,10 @@
+@@ -23928,7 +23940,10 @@
              s->state = JS_ASYNC_GENERATOR_STATE_EXECUTING;
          resume_exec:
              func_ret = async_func_resume(ctx, &s->func_state);
@@ -38,7 +47,7 @@
                  value = JS_GetException(ctx);
                  js_async_generator_complete(ctx, s);
                  js_async_generator_reject(ctx, s, value);
-@@ -24014,7 +24027,7 @@
+@@ -24014,7 +24029,7 @@
          }
          js_async_generator_resume_next(ctx, s);
      }
@@ -47,7 +56,7 @@
  }
  
  /* magic = GEN_MAGIC_x */
-@@ -24052,6 +24065,10 @@
+@@ -24052,6 +24067,10 @@
      list_add_tail(&req->link, &s->queue);
      if (s->state != JS_ASYNC_GENERATOR_STATE_EXECUTING) {
          js_async_generator_resume_next(ctx, s);
@@ -58,7 +67,7 @@
      }
      return promise;
   fail:
-@@ -61143,7 +61160,7 @@
+@@ -61143,7 +61162,7 @@
          rt->promise_hook(ctx, JS_PROMISE_HOOK_AFTER, promise, JS_UNDEFINED,
                           rt->promise_hook_opaque);
      }
@@ -67,7 +76,7 @@
          JSValue error = JS_GetException(ctx);
          res = JS_Call(ctx, args[1], JS_UNDEFINED, 1, vc(&error));
          JS_FreeValue(ctx, error);
-@@ -61226,6 +61243,8 @@
+@@ -61226,6 +61245,8 @@
      if (JS_IsException(then)) {
          JSValue error;
      fail_reject:
@@ -76,7 +85,7 @@
          error = JS_GetException(ctx);
          fulfill_or_reject_promise(ctx, promise, error, true);
          JS_FreeValue(ctx, error);
-@@ -61358,6 +61377,8 @@
+@@ -61358,6 +61379,8 @@
      ret = JS_Call(ctx, executor, JS_UNDEFINED, 2, vc(args));
      if (JS_IsException(ret)) {
          JSValue ret2, error;
@@ -85,7 +94,7 @@
          error = JS_GetException(ctx);
          ret2 = JS_Call(ctx, args[1], JS_UNDEFINED, 1, vc(&error));
          JS_FreeValue(ctx, error);
-@@ -61566,6 +61587,8 @@
+@@ -61566,6 +61589,8 @@
          return JS_ThrowTypeError(ctx, "|this| is not an object");
      ret = JS_Call(ctx, argv[0], JS_UNDEFINED, argc - 1, argv + 1);
      if (JS_IsException(ret)) {
@@ -94,7 +103,7 @@
          is_reject = 1;
          ret = JS_GetException(ctx);
      }
-@@ -61704,6 +61727,8 @@
+@@ -61704,6 +61729,8 @@
      if (JS_IsException(iter)) {
          JSValue error;
      fail_reject:
@@ -103,7 +112,7 @@
          error = JS_GetException(ctx);
          ret = JS_Call(ctx, resolving_funcs[1], JS_UNDEFINED, 1, vc(&error));
          JS_FreeValue(ctx, error);
-@@ -61846,6 +61871,8 @@
+@@ -61846,6 +61873,8 @@
      if (JS_IsException(iter)) {
          JSValue error;
      fail_reject:
@@ -112,7 +121,7 @@
          error = JS_GetException(ctx);
          ret = JS_Call(ctx, resolving_funcs[1], JS_UNDEFINED, 1, vc(&error));
          JS_FreeValue(ctx, error);
-@@ -62275,8 +62302,7 @@
+@@ -62275,8 +62304,7 @@
                  err = js_create_iterator_result(ctx, js_dup(argv[0]), true);
                  is_reject = 0;
              } else if (JS_IteratorClose(ctx, s->sync_iter, false)) {
@@ -122,7 +131,7 @@
              } else {
                  err = JS_MakeError2(ctx, JS_TYPE_ERROR, /*add_backtrace*/true,
                                      "throw is not a method");
-@@ -62301,6 +62327,10 @@
+@@ -62301,6 +62329,10 @@
      if (JS_IsException(value)) {
          JSValue res2;
      reject:

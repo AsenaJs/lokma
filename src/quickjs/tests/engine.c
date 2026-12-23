@@ -733,6 +733,62 @@ static void a_generator_awaits_what_return_brings_to_its_delegate(void)
     js("delete globalThis.log");
 }
 
+static JSValue stops(JSContext *realm, JSValueConst self, int argc, JSValueConst *argv)
+{
+    JS_ThrowInternalError(realm, "stopped");
+    JS_SetUncatchableError(realm, realm->rt->current_exception);
+    return JS_EXCEPTION;
+}
+
+/// `return()` of a generator inside of `yield *` asks a promise for its constructor, which can call the generator again: such a call waits.
+/// The order is that of the stock Bun.
+static void a_delegate_is_not_entered_twice(void)
+{
+    js("(() => {\n"
+       "globalThis.log = [];\n"
+       "const inner = { [Symbol.asyncIterator]() { return this }, next() { return { value: 1 } }, return(v) { log.push('return' + v); return { value: v, done: true } } };\n"
+       "const it = (async function* () { yield* inner })(), value = Promise.resolve(5);\n"
+       "let asked = 0;\n"
+       "Object.defineProperty(value, 'constructor', { get() { log.push('asked'); if (asked++ < 3) it.next().then(r => log.push('next' + r.value + r.done)); return Promise } });\n"
+       "it.next().then(() => it.return(value)).then(r => log.push('returned' + r.value + r.done), e => log.push(e.name));\n"
+       "})()");
+    jobs();
+    CHECK(holds("log.join(' ') === 'asked return5 nextundefinedtrue returned5true'"));
+    js("delete globalThis.log");
+}
+
+/// Once a stop has gone by, a generator that it hit answers again.
+static void a_stopped_return_does_not_block_a_generator(void)
+{
+    give("stop", lk_own(ctx, JS_NewCFunction(ctx, stops, "stop", 0)));
+    js("globalThis.log = []; globalThis.it = (async function* () {})(); it.next(); undefined");
+    jobs();
+    static const char hit[] = "{ let asked = 0; it.return(Object.defineProperty(Promise.resolve(1), 'constructor', { get() { return asked++ ? Promise : stop() } })) }";
+    JSValue result = JS_Eval(ctx, hit, strlen(hit), "stop.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(JS_IsException(result) && JS_IsUncatchableError(rt->current_exception));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    js("it.next().then(r => log.push(r.done)); undefined");
+    jobs();
+    CHECK(holds("log.join() === 'true'"));
+    js("delete globalThis.log; delete globalThis.it; delete globalThis.stop");
+}
+
+/// A stop on its way out runs no `return()` of an iterator.
+static void a_stop_closes_no_iterator(void)
+{
+    give("stop", lk_own(ctx, JS_NewCFunction(ctx, stops, "stop", 0)));
+    js("globalThis.closed = 0; globalThis.endless = { [Symbol.iterator]() { return this }, next() { return { value: 1 } }, return() { closed++; return {} } };"
+       "globalThis.Stops = class extends Promise { static resolve() { return stop() } }; undefined");
+    static const char *const ways[] = { "Stops.all(endless)", "Stops.race(endless)", "Array.from(endless, stop)" };
+    for (size_t i = 0; i < countof(ways); i++) {
+        JSValue result = JS_Eval(ctx, ways[i], strlen(ways[i]), "stop.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_IsException(result) && JS_IsUncatchableError(rt->current_exception));
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    }
+    CHECK(holds("closed === 0"));
+    js("delete globalThis.closed; delete globalThis.endless; delete globalThis.Stops; delete globalThis.stop");
+}
+
 /// A plain promise of a realm that nobody has changed is followed without a question. Later a promise that was given is asked once, and
 /// again by its own `then()` when it names another constructor. The numbers are those of the stock Bun.
 static void promise_all_asks_for_the_species_like_bun(void)
@@ -749,13 +805,6 @@ static void promise_all_asks_for_the_species_like_bun(void)
     jobs();
     js("Object.defineProperty(Promise, Symbol.species, first); delete globalThis.asked; delete globalThis.first; delete globalThis.species; delete globalThis.ask");
     ctx->std_promise_species = true;
-}
-
-static JSValue stops(JSContext *realm, JSValueConst self, int argc, JSValueConst *argv)
-{
-    JS_ThrowInternalError(realm, "stopped");
-    JS_SetUncatchableError(realm, realm->rt->current_exception);
-    return JS_EXCEPTION;
 }
 
 /// A stop is thrown once. A promise that is rejected with it would keep it from whoever ends the jobs.
@@ -886,6 +935,9 @@ RUN_TESTS({ "prepare", prepare },
     { "finally without a species makes a plain promise", finally_without_a_species_makes_a_plain_promise },
     { "whoever writes to the promise loses the short way", whoever_writes_to_the_promise_loses_the_short_way },
     { "a generator awaits what return brings to its delegate", a_generator_awaits_what_return_brings_to_its_delegate },
+    { "a delegate is not entered twice", a_delegate_is_not_entered_twice },
+    { "a stopped return does not block a generator", a_stopped_return_does_not_block_a_generator },
+    { "a stop closes no iterator", a_stop_closes_no_iterator },
     { "Promise.all asks for the species like Bun", promise_all_asks_for_the_species_like_bun },
     { "no promise takes a stop", no_promise_takes_a_stop },
     { "instanceof calls no function of the engine", instanceof_calls_no_function_of_the_engine },

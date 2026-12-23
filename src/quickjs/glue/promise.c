@@ -15,7 +15,6 @@ bool JSC__VM__executionForbidden(JSRuntime *rt);
 
 typedef LkValue PromiseProducer(void *opaque, JSContext *ctx);
 
-
 typedef struct PromiseHandler {
     JSContext *realm;
     LkHostFunction *function;

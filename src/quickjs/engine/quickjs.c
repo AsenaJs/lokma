@@ -651,6 +651,8 @@ struct JSContext {
     uint8_t std_promise_then : 1;
     /// Nobody has written to `Promise.prototype.constructor` or `Promise[Symbol.species]`.
     uint8_t std_promise_species : 1;
+    /// Nobody has written to `Promise.resolve`.
+    uint8_t std_promise_resolve : 1;
     uint8_t holds_jobs : 1;
 
     JSShape *array_shape;   /* initial shape for Array objects */
@@ -2948,10 +2950,14 @@ static bool js_release_held_job(JSContext *ctx)
     return true;
 }
 
-/// `ctx` keeps its jobs until js_release_held_job(). Said before a script of it runs.
+/// `ctx` keeps its jobs until js_release_held_job(). Said before a script of it runs. Its promises take the way of the specification,
+/// as in Bun, where only the jobs of the common queue have a shorter one.
 static inline void js_hold_jobs(JSContext *ctx)
 {
     ctx->holds_jobs = true;
+    ctx->std_promise_then = false;
+    ctx->std_promise_species = false;
+    ctx->std_promise_resolve = false;
     ctx->rt->has_held_jobs = true;
 }
 
@@ -9903,17 +9909,18 @@ static inline __exception int js_poll_interrupts(JSContext *ctx)
     }
 }
 
-/// `finally()`, `Promise.all()` and its like take a shorter way while `then`, `constructor` and `Symbol.species` of the built-in promise
-/// are what they were at the start. Whoever wrote to one of them has lost that for good, also when the old value comes back, as in Bun.
+/// `finally()`, `Promise.all()` and its like take a shorter way while `then`, `constructor`, `Symbol.species` and `resolve` of the
+/// built-in promise are what they were at the start. Whoever wrote to one of them has lost that for good, also when the old value comes
+/// back, as in Bun.
 static no_inline __attribute__((cold)) void js_lose_std_promise(JSRuntime *rt, JSObject *p, JSAtom prop)
 {
     struct list_head *el;
 
-    if (prop != JS_ATOM_then && prop != JS_ATOM_constructor && prop != JS_ATOM_Symbol_species)
+    if (prop != JS_ATOM_then && prop != JS_ATOM_constructor && prop != JS_ATOM_Symbol_species && prop != JS_ATOM_resolve)
         return;
     list_for_each(el, &rt->context_list) {
         JSContext *c = list_entry(el, JSContext, link);
-        if (!c->std_promise_then && !c->std_promise_species)
+        if (!c->std_promise_then && !c->std_promise_species && !c->std_promise_resolve)
             continue;
         if (p == JS_VALUE_GET_OBJ(c->class_proto[JS_CLASS_PROMISE])) {
             if (prop == JS_ATOM_then)
@@ -9922,8 +9929,11 @@ static no_inline __attribute__((cold)) void js_lose_std_promise(JSRuntime *rt, J
                 c->std_promise_species = false;
         } else if (prop == JS_ATOM_then && p == JS_VALUE_GET_OBJ(c->class_proto[JS_CLASS_OBJECT])) {
             c->std_promise_then = false;
-        } else if (prop == JS_ATOM_Symbol_species && p == JS_VALUE_GET_OBJ(c->promise_ctor)) {
-            c->std_promise_species = false;
+        } else if (p == JS_VALUE_GET_OBJ(c->promise_ctor)) {
+            if (prop == JS_ATOM_Symbol_species)
+                c->std_promise_species = false;
+            else if (prop == JS_ATOM_resolve)
+                c->std_promise_resolve = false;
         }
     }
 }
@@ -9931,7 +9941,7 @@ static no_inline __attribute__((cold)) void js_lose_std_promise(JSRuntime *rt, J
 static inline bool js_is_iteration_name(JSAtom prop)
 {
     return prop == JS_ATOM_Symbol_iterator || prop == JS_ATOM_constructor || prop == JS_ATOM_next || prop == JS_ATOM_return ||
-        prop == JS_ATOM_then || prop == JS_ATOM_Symbol_species;
+        prop == JS_ATOM_then || prop == JS_ATOM_Symbol_species || prop == JS_ATOM_resolve;
 }
 
 /// Loops over arrays and copies of arrays take a short cut while the four prototypes that an iteration of an array asks have what they
@@ -9942,7 +9952,7 @@ static no_inline __attribute__((cold)) void js_check_std_array_iterator(JSContex
     if (prop != JS_ATOM_NULL && !js_is_iteration_name(prop))
         return;
     js_lose_std_promise(ctx->rt, p, prop);
-    if (prop == JS_ATOM_then || prop == JS_ATOM_Symbol_species)
+    if (prop == JS_ATOM_then || prop == JS_ATOM_Symbol_species || prop == JS_ATOM_resolve)
         return;
     struct list_head *el;
     list_for_each(el, &ctx->rt->context_list) {
@@ -18645,7 +18655,6 @@ static JSValue JS_IteratorNext(JSContext *ctx, JSValueConst enum_obj,
     return JS_IteratorNext1(ctx, enum_obj, method, argc, argv, pdone, 0);
 }
 
-/* return < 0 in case of exception */
 /// Whether a stop is on its way out. It is thrown once, so who takes the exception to reject a promise with it asks this first:
 /// what is left of the jobs would run on otherwise, and nothing would stop it again.
 static bool js_is_stopped(JSContext *ctx)
@@ -18653,12 +18662,15 @@ static bool js_is_stopped(JSContext *ctx)
     return JS_IsUncatchableError(ctx->rt->current_exception);
 }
 
+/* return < 0 in case of exception */
 static int JS_IteratorClose(JSContext *ctx, JSValueConst enum_obj,
                             bool is_exception_pending)
 {
     JSValue method, ret, ex_obj, ex_context = JS_UNDEFINED;
     int res;
 
+    if (is_exception_pending && js_is_stopped(ctx))
+        return -1;
     if (is_exception_pending) {
         ex_context = JS_GetExceptionAsyncContext(ctx->rt);
         ex_obj = ctx->rt->current_exception;
@@ -23959,9 +23971,9 @@ static void js_async_generator_resume_next(JSContext *ctx,
                 s->state = JS_ASYNC_GENERATOR_STATE_AWAITING_RETURN;
                 if (js_async_generator_completed_return(ctx, s, next->result) == 0)
                     goto done;
+                s->state = JS_ASYNC_GENERATOR_STATE_COMPLETED;
                 if (js_is_stopped(ctx))
                     goto done;
-                s->state = JS_ASYNC_GENERATOR_STATE_COMPLETED;
                 value = JS_GetException(ctx);
                 js_async_generator_reject(ctx, s, value);
                 JS_FreeValue(ctx, value);
@@ -23982,9 +23994,10 @@ static void js_async_generator_resume_next(JSContext *ctx,
                 s->func_state.throw_flag = true;
             } else if (next->completion_type == GEN_MAGIC_RETURN &&
                        s->state == JS_ASYNC_GENERATOR_STATE_SUSPENDED_YIELD_STAR) {
-                int ret = js_async_generator_await(ctx, s, value);
-                JS_FreeValue(ctx, value);
+                int ret;
                 s->state = JS_ASYNC_GENERATOR_STATE_EXECUTING;
+                ret = js_async_generator_await(ctx, s, value);
+                JS_FreeValue(ctx, value);
                 if (ret == 0) {
                     s->awaits_return = true;
                     goto done;
@@ -60978,10 +60991,11 @@ static void promise_reaction_free(JSRuntime *rt, JSJobEntry *rd)
 #endif
 
 /// For the rest of a job in which no function of a script runs. What it rejects or passes on belongs to nobody's async context: the job
-/// goes on in that of whoever runs the jobs, as in Bun.
-static void js_leave_async_context(JSRuntime *rt)
+/// goes on in that of whoever runs the jobs, as in Bun. The jobs that a context holds back keep theirs.
+static void js_leave_async_context(JSContext *ctx)
 {
-    JS_SetAsyncContext(rt, js_dup(rt->async_context_of_jobs));
+    if (!ctx->holds_jobs)
+        JS_SetAsyncContext(ctx->rt, js_dup(ctx->rt->async_context_of_jobs));
 }
 
 static JSValue promise_reaction_job(JSContext *ctx, int argc,
@@ -61003,7 +61017,7 @@ static JSValue promise_reaction_job(JSContext *ctx, int argc,
     if (waiting)
         return js_async_function_go_on(ctx, waiting, arg, is_reject);
     if (JS_IsUninitialized(handler) || JS_IsUndefined(handler) || JS_IsNull(argv[0]))
-        js_leave_async_context(ctx->rt);
+        js_leave_async_context(ctx);
     if (JS_IsUninitialized(handler))
         return js_promise_settle(ctx, argv[0], arg, is_reject);
 
@@ -61211,6 +61225,7 @@ static JSValue js_promise_resolve_thenable_job(JSContext *ctx,
     JSValueConst promise, thenable, then;
     JSValue args[2], res;
     JSRuntime *rt;
+    bool is_std;
 
     promise_trace(ctx, "js_promise_resolve_thenable_job\n");
 
@@ -61219,7 +61234,10 @@ static JSValue js_promise_resolve_thenable_job(JSContext *ctx,
     thenable = argv[1];
     then = argv[2];
     rt = ctx->rt;
-    if (!rt->promise_hook && js_is_std_then(ctx, then) && js_promise_follows_std(ctx, thenable)) {
+    is_std = !rt->promise_hook && js_is_std_then(ctx, then) && js_promise_has_std_then(ctx, thenable);
+    if (is_std)
+        js_leave_async_context(ctx);
+    if (is_std && js_promise_follows_std(ctx, thenable)) {
         JSValueConst pass_on[2] = { JS_UNINITIALIZED, JS_UNINITIALIZED }, settles[2] = { promise, promise };
         if (perform_promise_then(ctx, thenable, pass_on, settles)) {
             JSValue error = JS_GetException(ctx);
@@ -61781,15 +61799,16 @@ static JSValue js_promise_all_resolve_element(JSContext *ctx,
     return JS_UNDEFINED;
 }
 
-/* magic = 0: Promise.all 1: Promise.allSettled */
 /// `promise`, which is freed, is a member of `Promise.all()`, `allSettled()`, `any()` or `race()`: calls its `then()`. The promise
-/// that a `then()` of the engine would make is seen by nobody, so it is not made, as in Bun. `was_given` says that the script gave the
-/// promise itself. Then its species is asked for, unless it is known, and another one gets its `then()`. `null` in place of the functions
-/// that take the result tells promise_reaction_job() that the handlers are of the engine.
-static JSValue js_promise_follow_member(JSContext *ctx, JSValue promise, bool was_given, JSValueConst *handlers)
+/// that a `then()` of the engine would make is seen by nobody, so it is not made, as in Bun. That holds for the constructor `ctor_of_all`
+/// of the engine with its own `resolve()`: another one brings functions of the script. `was_given` says that the script gave the promise
+/// itself. Then its species is asked for, unless it is known, and another one gets its `then()`. `null` in place of the functions that
+/// take the result tells promise_reaction_job() that the handlers are of the engine.
+static JSValue js_promise_follow_member(JSContext *ctx, JSValueConst ctor_of_all, JSValue promise, bool was_given, JSValueConst *handlers)
 {
     JSValueConst nowhere[2] = { JS_NULL, JS_NULL };
-    bool is_direct = !ctx->rt->promise_hook && js_promise_has_std_then(ctx, promise);
+    bool is_direct = !ctx->rt->promise_hook && ctx->std_promise_resolve &&
+        JS_VALUE_GET_OBJ(ctor_of_all) == JS_VALUE_GET_OBJ(ctx->promise_ctor) && js_promise_has_std_then(ctx, promise);
     int ret;
 
     if (is_direct && !js_promise_follows_std(ctx, promise) &&
@@ -61809,6 +61828,7 @@ static JSValue js_promise_follow_member(JSContext *ctx, JSValue promise, bool wa
     return ret ? JS_EXCEPTION : JS_UNDEFINED;
 }
 
+/* magic = 0: Promise.all 1: Promise.allSettled */
 static JSValue js_promise_all(JSContext *ctx, JSValueConst this_val,
                               int argc, JSValueConst *argv, int magic)
 {
@@ -61916,7 +61936,7 @@ static JSValue js_promise_all(JSContext *ctx, JSValueConst this_val,
 
             then_args[0] = resolve_element;
             then_args[1] = reject_element;
-            ret = js_promise_follow_member(ctx, next_promise, was_given, then_args);
+            ret = js_promise_follow_member(ctx, this_val, next_promise, was_given, then_args);
             JS_FreeValue(ctx, resolve_element);
             JS_FreeValue(ctx, reject_element);
             if (check_exception_free(ctx, ret))
@@ -62010,7 +62030,7 @@ static JSValue js_promise_race(JSContext *ctx, JSValueConst this_val,
                 JS_IteratorClose(ctx, iter, true);
                 goto fail_reject;
             }
-            ret = js_promise_follow_member(ctx, next_promise, was_given, vc(resolving_funcs));
+            ret = js_promise_follow_member(ctx, this_val, next_promise, was_given, vc(resolving_funcs));
             if (check_exception_free(ctx, ret))
                 goto fail_reject1;
         }
@@ -62190,7 +62210,7 @@ static JSValue js_promise_finally_value_thunk(JSContext *ctx, JSValueConst this_
                                               int magic, JSValueConst *func_data)
 {
     if (magic)
-        js_leave_async_context(ctx->rt);
+        js_leave_async_context(ctx);
     return js_dup(func_data[0]);
 }
 
@@ -62199,7 +62219,7 @@ static JSValue js_promise_finally_thrower(JSContext *ctx, JSValueConst this_val,
                                           int magic, JSValueConst *func_data)
 {
     if (magic)
-        js_leave_async_context(ctx->rt);
+        js_leave_async_context(ctx);
     return JS_Throw(ctx, js_dup(func_data[0]));
 }
 
@@ -62687,6 +62707,7 @@ int JS_AddIntrinsicPromise(JSContext *ctx)
     JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE])->is_prototype = true;
     ctx->std_promise_then = true;
     ctx->std_promise_species = true;
+    ctx->std_promise_resolve = true;
 
     /* AsyncFunction */
     ft.generic_magic = js_function_constructor;

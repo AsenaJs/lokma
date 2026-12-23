@@ -449,6 +449,12 @@ static void own_queue(void)
     jobs();
     IS("text(c.order)", "[0,1,2,\"outside\"]");
 
+    js("var ticks = 'Promise.resolve().finally(() => {}).then(() => order.push(\"finally\")); { let c = Promise.resolve(); for (let i = 1; i < 6; i++) c = c.then(() => order.push(i)) }';"
+       "var f = createContext({ order: [] }, { microtaskMode: 'afterEvaluate' }); runInContext(ticks, f); var g = createContext({ order: [] }); runInContext(ticks, g)");
+    jobs();
+    IS("text(f.order)", "[1,2,3,\"finally\",4,5]");
+    IS("text(g.order)", "[1,\"finally\",2,3,4,5]");
+
     js("var seen = []; var d = createContext({}, { microtaskMode: 'afterEvaluate' });"
        "var inner = runInContext('Promise.resolve(1)', d); (async () => { await inner; seen.push('outer') })()");
     jobs();
