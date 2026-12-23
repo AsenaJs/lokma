@@ -42,8 +42,10 @@ function finish(config, stringify = JSON.stringify) {
   const isDoctor = given.commandLine.includes("--doctor");
   // Skip cache entries that aren't files. A script can put those there to stand in for a module.
   const modules = isDoctor ? Object.keys(require.cache).filter(file => fs.existsSync(file)) : undefined;
+  const isLarge = file => /[\\/]typescript[\\/]lib[\\/]typescript\.js$/.test(file) && require.cache[file]?.paths;
+  const large = Object.keys(require.cache).filter(isLarge);
   // `process.stdout` takes long to load. What the config has left in it is written after the last marker, if at all.
-  writeAll(marker + stringify({ config, modules }) + marker);
+  writeAll(marker + stringify({ config, modules, large }) + marker);
   process.exit(0);
 }
 

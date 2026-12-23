@@ -1,15 +1,5 @@
 #pragma once
 
-#if !defined(LOKMA_QUICKJS)
-#include <wtf/Vector.h>
-
-namespace uWS {
-template<typename T, size_t inlineCapacity = 0>
-using Vector = WTF::Vector<T, inlineCapacity>;
-
-using WTF::map;
-}
-#else
 #include <algorithm>
 #include <cstddef>
 #include <iterator>
@@ -20,7 +10,7 @@ using WTF::map;
 
 #include "engine_free.h"
 
-namespace uWS {
+namespace lokma_wtf {
 
 template<typename T, size_t inlineCapacity = 0>
 class Vector {
@@ -96,4 +86,5 @@ auto map(Vector<T, inlineCapacity> &source, const Mapper &mapper) {
 }
 
 }
-#endif
+
+namespace WTF = lokma_wtf;

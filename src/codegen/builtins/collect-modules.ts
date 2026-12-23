@@ -41,9 +41,9 @@ export interface ListedModule {
 type NativeValue = "Function" | "Number";
 
 interface NativeExports {
-  /** What the module passes to put() and putNativeFn(). For a table in Rust, its functions, and of its constants only the texts. */
+  /** What the module passes to put() and putNativeFn(). */
   names: readonly string[];
-  /** What the source says of the value: putNativeFn() and a table of functions make a function of its own, a row of a table of constants is a number. */
+  /** What the C++ says of the value: putNativeFn() makes a function of its own, a row of a NumericConstant table is put as a number. */
   values: ReadonlyMap<string, NativeValue>;
 }
 
@@ -74,25 +74,9 @@ export const ownPropertiesFile = "src/codegen/builtins/data/own-properties.txt";
 const importableModulesFile = "src/resolve_builtins/HardcodedModule.rs";
 const nativeModulesDirectory = "src/jsc/modules";
 const nativeModulePattern = /macro\("([^"]+)"_s, (\w+)\)/g;
-const nativeModuleBodyPattern = /^DEFINE_NATIVE_MODULE\((\w+)\)\n\{\n(.*?)^\}/gms;
+const nativeModuleBodyPattern = /^DEFINE_NATIVE_MODULE(?:_NOINLINE)?\((\w+)\)\n\{\n(.*?)^\}/gms;
 const nativeExportPattern = /\bput(NativeFn)?\(\s*(?:JSC::)?Identifier::fromString\(vm, "([^"]+)"_s\)/g;
 const numericConstantPattern = /\{ "(\w+)", static_cast<double>\(/g;
-const rustTables = [
-  {
-    specifier: "node:constants",
-    file: "src/jsc/node_constants.rs",
-    listed: /\btext!\(\s*(\w+)/g,
-    typed: /\b(?:number|from_libc|winsock)!\(\s*(\w+)/g,
-    value: "Number",
-  },
-  {
-    specifier: "node:util/types",
-    file: "src/jsc/node_native_modules.rs",
-    listed: /\(\s*"(\w+)",\s*util_types::\w+,?\s*\)/g,
-    typed: /\(\s*"(\w+)",\s*util_types::\w+,?\s*\)/g,
-    value: "Function",
-  },
-] as const satisfies readonly object[];
 // putNativeFn() in src/jsc/modules/_NativeModule.h.
 const lengthOfNativeFunction = 1;
 const readOfNumber: SignatureDeclaration = {
@@ -204,7 +188,7 @@ export function parseModuleExports(text: string, file: string): Map<string, List
   return modules;
 }
 
-/** What the source of a native module says of its exports, by specifier. */
+/** What the C++ of a native module says of its exports, by specifier. */
 function findNativeExports(bunRoot: string): Map<string, NativeExports> {
   const read = (file: string) => readFileSync(path.join(bunRoot, nativeModulesDirectory, file), "utf8");
   const specifiers = new Map(
@@ -227,14 +211,6 @@ function findNativeExports(bunRoot: string): Map<string, NativeExports> {
         ]),
       });
     }
-  }
-  for (const { specifier, file, listed, typed, value } of rustTables) {
-    const text = readFileSync(path.join(bunRoot, file), "utf8");
-    const namesMatching = (pattern: RegExp) => [...new Set(Array.from(text.matchAll(pattern), ([, name]) => name))];
-    found.set(specifier, {
-      names: namesMatching(listed),
-      values: new Map(namesMatching(typed).map(name => [name, value])),
-    });
   }
   return found;
 }

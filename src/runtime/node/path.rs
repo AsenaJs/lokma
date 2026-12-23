@@ -744,6 +744,11 @@ fn relative_utf8<'a, const STYLE: Style>(
 }
 by_form_of_operands!(relative, relative_other, relative_latin1, relative_utf8, (from: Text<'a>, to: Text<'a>) -> Text<'a>);
 
+#[cfg(unix)]
+unsafe extern "C" {
+    safe fn Process__getCachedCwd(global: &crate::jsc::JSGlobalObject) -> crate::jsc::JSValue;
+}
+
 /// `None` unless the paths that count are 8-bit strings and [`SHORT`] together.
 #[inline(always)]
 fn resolve_latin1<'a, const STYLE: Style, const FLAT_ONLY: bool>(
@@ -841,7 +846,11 @@ fn resolve_utf8<'a, const STYLE: Style>(
         && (parts.is_empty() || (parts.len() == 1 && (parts[0] == b"." || parts[0] == b"./")))
     {
         // `process.cwd()`, which throws when `getcwd` fails (for example, a deleted working directory).
-        return Ok(crate::node::node_process::cached_cwd(global, heap)?);
+        let cwd = crate::jsc::call_zero_is_throw(global, || Process__getCachedCwd(global))?;
+        let Some(cwd) = JsLocal::new(heap, cwd).as_string() else {
+            unreachable!("process.cwd() is a string");
+        };
+        return Ok(cwd);
     }
 
     let buf_len = resolve_buf_len(STYLE, &parts);

@@ -4,7 +4,7 @@
 #include "AsyncSocketData.h"
 #include "Hpack.h"
 
-#include "InlineVector.h"
+#include <wtf/Vector.h>
 #include <cstdint>
 #include <cstring>
 
@@ -44,8 +44,8 @@ struct Http2ResponseData {
     /* Outgoing headers buffered until the first body write/end so they go
      * out as one HEADERS frame. Names are lowercased on append (RFC 9113
      * §8.2.1). */
-    Vector<char, 256> hdrBuf;
-    Vector<HeaderRef, 16> hdrs;
+    WTF::Vector<char, 256> hdrBuf;
+    WTF::Vector<HeaderRef, 16> hdrs;
 
     /* Body bytes the stream/connection window or socket couldn't take yet. */
     BackPressure backpressure;
