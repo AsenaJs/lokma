@@ -31,6 +31,16 @@ static const char names[] = {
     , 0
 };
 
+static const char loops_and_closures[] = {
+#embed "jit/loops.js"
+    , 0
+};
+
+static const char random_loops[] = {
+#embed "jit/loops-random.js"
+    , 0
+};
+
 /// A build that is not optimized gets fewer, so that `run.sh --quick` stays quick.
 #ifdef __OPTIMIZE__
 enum { PROGRAMS = 150, STEPS = 6000 };
@@ -150,6 +160,26 @@ static void nothing_is_wrong_in_the_corners(void)
 static void nothing_is_wrong_with_the_properties(void)
 {
     says_with_each_setting(properties, "properties.js", "nothing wrong with the properties");
+}
+
+static void nothing_is_wrong_in_the_loops(void)
+{
+    says_with_each_setting(loops_and_closures, "loops.js", "nothing wrong in the loops");
+}
+
+/// The number is the digest of what `bun loops-random.js 1 200` of the stock Bun prints, without the newline at its end.
+static void closures_see_the_variables_of_bun(void)
+{
+    static const uint32_t settings[] = { NEVER, 1, 7 };
+    for (size_t i = 0; i < countof(settings); i++) {
+        char *seen = seen_by(settings[i], random_loops, "loops-random.js", JS_EVAL_TYPE_GLOBAL, 1, 200);
+        uint32_t digest = 2166136261u;
+        for (const char *p = seen; p && *p; p++)
+            digest = (digest ^ (uint8_t)*p) * 16777619u;
+        CHECK(digest == 208182744u);
+        free(seen);
+    }
+    translate_after(1);
 }
 
 /// The table says where a property lies. Here it is made to say something else, and only who asks it sees that. The bit for "absent"
@@ -467,6 +497,8 @@ RUN_TESTS(
 #endif
     { "nothing is wrong in the corners", nothing_is_wrong_in_the_corners },
     { "nothing is wrong with the properties", nothing_is_wrong_with_the_properties },
+    { "nothing is wrong in the loops", nothing_is_wrong_in_the_loops },
+    { "closures see the variables of Bun", closures_see_the_variables_of_bun },
     { "a symbol is not its text", a_symbol_is_not_its_text },
     { "the machine code asks the table", the_machine_code_asks_the_table },
     { "a literal is born with its shape", a_literal_is_born_with_its_shape },
