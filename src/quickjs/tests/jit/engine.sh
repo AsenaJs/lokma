@@ -1,0 +1,98 @@
+#!/bin/sh
+set -eu
+[ $# -ge 1 ] || {
+  echo "usage: engine.sh <checkout of quickjs-ng with test262> [programs]   runs the engine's own tests, test262 and random programs (default 40000), without the JIT and with every function translated at its first call. They have to give the same" >&2
+  exit 2
+}
+here=$(cd "$(dirname "$0")" && pwd)
+upstream=$(cd "$1" && pwd)
+programs=${2:-40000}
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+within() {
+  if command -v limited > /dev/null; then limited free "$@"; else "$@"; fi
+}
+
+threads=$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 4)
+[ "$threads" -le 12 ] || threads=12
+libraries="-lm -lpthread"
+case $(uname -s) in MINGW* | MSYS*) libraries= ;; esac
+
+mkdir -p "$out/engine"
+cp "$upstream"/*.[ch] "$out/engine/"
+cp -r "$upstream/gen" "$out/engine/gen"
+cp "$here"/../../engine/*.[ch] "$out/engine/"
+cp -r "$here/../../jit" "$out/jit"
+build() {
+  name=$1
+  shift
+  within clang -O2 -w -std=gnu17 -D_GNU_SOURCE -funsigned-char -mno-implicit-float -DQUICKJS_NG_BUILD -DLOKMA_JIT \
+    "-DJS_KEEPS_SHAPES=true" "-DJS_YOUNG_STEP=4096" -I"$out/engine" -o "$out/$name" "$@" \
+    "$out/engine/quickjs.c" "$out/engine/quickjs-libc.c" "$out/engine/libregexp.c" "$out/engine/libunicode.c" "$out/engine/dtoa.c" $libraries
+}
+build test262.exe "$out/engine/run-test262.c" &
+build shell.exe "$out/engine/qjs.c" "$out/engine/gen/repl.c" "$out/engine/gen/standalone.c" &
+wait
+[ -x "$out/test262.exe" ] && [ -x "$out/shell.exe" ]
+
+status=0
+compare() {
+  if cmp -s "$out/$1.0" "$out/$1.1"; then
+    echo "ok    $1: $(tail -1 "$out/$1.1")"
+  else
+    echo "FAIL  $1, without the JIT and with it:"
+    diff "$out/$1.0" "$out/$1.1" | head -20
+    status=1
+  fi
+}
+
+suite() {
+  name=$1
+  shift
+  for jit in 0 1; do
+    (cd "$upstream" && LOKMA_JIT=$jit within "$out/test262.exe" "$@") > "$out/$name.log.$jit" 2>&1 || :
+    grep -a '^test.*js:' "$out/$name.log.$jit" | sort > "$out/$name.$jit" || :
+    grep -a -o 'Result: [0-9]*/[0-9]* errors' "$out/$name.log.$jit" | tail -1 >> "$out/$name.$jit" || tail -5 "$out/$name.log.$jit"
+    grep -q '^Result' "$out/$name.$jit" || status=1
+  done
+  compare "$name"
+}
+
+cat > "$out/before.js" << 'END'
+globalThis.process = { argv: ["", "", ...scriptArgs.slice(-2)], env: {} };
+END
+random() {
+  first=0
+  : > "$out/random.$1"
+  while [ "$first" -lt "$programs" ]; do
+    lane=0
+    while [ "$lane" -lt "$threads" ] && [ "$first" -lt "$programs" ]; do
+      LOKMA_JIT=$2 within "$out/shell.exe" -I "$out/before.js" "$here/random.js" "$first" 250 > "$out/part.$lane" 2>&1 &
+      first=$((first + 250))
+      lane=$((lane + 1))
+    done
+    wait
+    i=0
+    while [ "$i" -lt "$lane" ]; do
+      cat "$out/part.$i" >> "$out/random.$1"
+      i=$((i + 1))
+    done
+  done
+  echo "$(grep -c '^[0-9]* [0-9]' "$out/random.$1") programs" >> "$out/random.$1"
+}
+
+LOKMA_JIT=1 LOKMA_JIT_LOG="$out/translated" within "$out/shell.exe" -e 'let f = n => n + 1; f(1); f(2);'
+[ -s "$out/translated" ] || {
+  echo "FAIL  no function was translated, everything below would be the same and say nothing"
+  exit 1
+}
+echo "ok    functions are translated: $(wc -l < "$out/translated" | tr -d ' ')"
+suite own -c tests.conf
+random 0 0
+for calls in 1 2 7; do
+  random 1 "$calls"
+  echo "      LOKMA_JIT=$calls"
+  compare random
+done
+suite test262 -m -c test262.conf -t "$threads" -a
+exit $status

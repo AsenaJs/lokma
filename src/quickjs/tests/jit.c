@@ -1,8 +1,10 @@
 #include "harness.h"
 
+#include <time.h>
+#ifdef __linux__
 #include <sys/prctl.h>
 #include <sys/wait.h>
-#include <time.h>
+#endif
 
 void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 {
@@ -132,6 +134,7 @@ static void programs_that_no_run_had_before(void)
         printf("     programs from %u on\n", first);
 }
 
+#ifdef __linux__
 static bool maps_have(const char *rights)
 {
     FILE *maps = fopen("/proc/self/maps", "r");
@@ -143,6 +146,7 @@ static bool maps_have(const char *rights)
         fclose(maps);
     return found;
 }
+#endif
 
 static const char *const hot = "globalThis.add = (a, b) => a + b; let sum = 0; for (let i = 0; i < 2000; i++) sum = add(sum, i); sum === 1999000";
 
@@ -152,7 +156,9 @@ static void functions_and_loops_are_translated(void)
     CHECK(holds(hot));
     JSFunctionBytecode *add = JS_VALUE_GET_OBJ(lk_decode(js("add")))->u.func.function_bytecode;
     CHECK(add->t2 != NULL && t2_is_on());
+#ifdef __linux__
     CHECK(!maps_have("rwx"));
+#endif
 }
 
 static void code_goes_with_the_last_function(void)
@@ -164,14 +170,65 @@ static void code_goes_with_the_last_function(void)
         JSContext *realm = JS_NewContext(other);
         JSValue is_right = JS_Eval(realm, "let f = n => n + 1; f(1) + f(2) === 5", strlen("let f = n => n + 1; f(1) + f(2) === 5"), "other.js", JS_EVAL_TYPE_GLOBAL);
         CHECK(JS_VALUE_GET_TAG(is_right) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(is_right));
-        CHECK(t2_region.start != NULL);
+        CHECK(t2_region.memory.code != NULL);
         JS_FreeContext(realm);
         JS_FreeRuntime(other);
-        CHECK(t2_region.start == NULL);
+        CHECK(t2_region.memory.code == NULL);
         t2_region = ours;
     }
 }
 
+/// Threads one after the other fill the addresses that calls reach. The code of later ones is somewhere else and does the same.
+static void code_out_of_reach_calls_the_same_functions(void)
+{
+    enum { BITS_FAR_AWAY = 42 };
+    T2Region ours = t2_region;
+    if (T2_REACH >> 30)
+        CHECK(!ours.has_ways);
+    t2_region = (T2Region){ 0 };
+    CHECK(t2_reserve_near(&t2_region, (uintptr_t)1 << BITS_FAR_AWAY));
+    CHECK(t2_region.has_ways && !t2_reaches_all(&t2_region.memory));
+    JSRuntime *other = JS_NewRuntime(), *before = rt;
+    JS_SetMaxStackSize(other, 6 << 20);
+    rt = other;
+    translate_after(1);
+    JSContext *realm = JS_NewContext(other);
+    static const char keeps[] = "globalThis.kept = n => n + 1; kept(1) + kept(2)";
+    JSValue sum = JS_Eval(realm, keeps, strlen(keeps), "kept.js", JS_EVAL_TYPE_GLOBAL);
+    CHECK(JS_VALUE_GET_TAG(sum) == JS_TAG_INT && JS_VALUE_GET_INT(sum) == 5);
+    char *seen = seen_by(1, corners, "corners.js", JS_EVAL_TYPE_MODULE, 0, 0);
+    CHECK(seen && !strcmp(seen, "nothing wrong in the corners"));
+    CHECK(t2_region.has_ways && t2_region.live > 0);
+    free(seen);
+    rt = before;
+    JS_FreeContext(realm);
+    JS_FreeRuntime(other);
+    CHECK(t2_region.memory.code == NULL);
+    t2_region = ours;
+}
+
+/// A system or a processor more is a file more, and a line in t2_target.h.
+static void only_the_files_of_a_system_know_it(void)
+{
+    static const char *const files[] = { "t2.h", "t2_build.h", "t2_end.h", "t2_far.h", "t2_layout.h", "t2_native.h", "t2_ops.h", "t2_run.h" };
+    static const char *const names[] = { "__linux__", "__APPLE__", "_WIN32", "__x86_64__", "_M_X64", "__aarch64__", "_M_ARM64", "sys/mman.h", "windows.h" };
+    for (size_t i = 0; i < countof(files); i++) {
+        char path[1024], line[4096];
+        snprintf(path, sizeof(path), "%.*s/../jit/%s", (int)(strrchr(__FILE__, '/') - __FILE__), __FILE__, files[i]);
+        FILE *file = fopen(path, "r");
+        CHECK(file != NULL);
+        while (file && fgets(line, sizeof(line), file))
+            for (size_t n = 0; n < countof(names); n++)
+                if (strstr(line, names[n])) {
+                    CHECK(false);
+                    printf("     %s has %s\n", files[i], names[n]);
+                }
+        if (file)
+            fclose(file);
+    }
+}
+
+#ifdef __linux__
 /// Where a system refuses to make memory executable, the interpreter does all of it.
 static void without_new_code(void)
 {
@@ -182,13 +239,14 @@ static void without_new_code(void)
         t2_region = (T2Region){ 0 };
         if (prctl(SET_MDWE, REFUSE_EXEC_GAIN, 0, 0, 0))
             _exit(CANNOT);
-        bool is_off = !t2_is_on() && holds("(function later(n) { return n ? later(n - 1) + 1 : 0 })(50) === 50") && !t2_region.start;
+        bool is_off = !t2_is_on() && holds("(function later(n) { return n ? later(n - 1) + 1 : 0 })(50) === 50") && !t2_region.memory.code;
         _exit(is_off ? 0 : 1);
     }
     int status = 0;
     CHECK(waitpid(child, &status, 0) == child);
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) != 1);
 }
+#endif
 
 static int stop(JSContext *realm, void *opaque)
 {
@@ -273,7 +331,11 @@ RUN_TESTS(
     { "a stop leaves no frame", a_stop_leaves_no_frame },
     { "functions and loops are translated", functions_and_loops_are_translated },
     { "code goes with the last function", code_goes_with_the_last_function },
+    { "code out of reach calls the same functions", code_out_of_reach_calls_the_same_functions },
+    { "only the files of a system know it", only_the_files_of_a_system_know_it },
+#ifdef __linux__
     { "without new code", without_new_code },
+#endif
     { "nothing is wrong in the corners", nothing_is_wrong_in_the_corners },
     { "the programs of every run", the_programs_of_every_run },
     { "programs that no run had before", programs_that_no_run_had_before })

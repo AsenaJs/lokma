@@ -19,7 +19,7 @@ extern int T2_HOLE_CALL(JSContext *ctx, JSStackFrame *sf, JSValue *sp, const uin
 #ifdef T2_MAKE_STENCILS
 #include "t2_layout.h"
 #define X_(expression) (int32_t)(expression),
-__attribute__((section(".t2layout"), used)) static const int32_t t2_layout[] = { T2_LAYOUT(X_) };
+__attribute__((used)) static const int32_t t2_layout[] = { T2_LAYOUT(X_) };
 #undef X_
 #endif
 #undef S
