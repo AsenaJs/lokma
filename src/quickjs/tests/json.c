@@ -456,6 +456,27 @@ static void reads_lines(void)
         "[{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"0\":3,\"b\":2,\"__proto__\":4}]");
     IS("JSONL.parse('[\"0123456789012345678901234567890123456789\",{\"é\":[]}]\\n'.repeat(2000)).length", "2000");
     IS("(() => { const d = 50000, r = JSONL.parseChunk('['.repeat(d) + ']'.repeat(d) + ']'); return r.values.length + ',' + r.read + ',' + r.error.name })()", "1,100000,SyntaxError");
+
+    js("globalThis.batched = text => { const a = JSONL.parseChunk(text), b = JSONL.parseChunk(bytes(text)), e = bytes(text.slice(0, a.read)).length; return JSON.stringify(a.values) === JSON.stringify(b.values) && a.done === b.done && !a.error === !b.error && b.read === e ? a.values.length + (a.done ? 'D' : a.error ? 'S' : 'M') : 'bytes differ: ' + [a.values.length, a.done, !!a.error, a.read, '/', b.values.length, b.done, !!b.error, b.read, e].join(' ') }");
+    js("globalThis.ascii = ('{\"a\":1,\"b\":[true,\"' + 'c'.repeat(500) + '\"]}\\n').repeat(80); globalThis.other = ('{\"é\":\"' + '漢🎉'.repeat(100) + '\",\"b\":[1]}\\n').repeat(80)");
+    js("globalThis.long = (word, n) => '{\"a\":[\\n' + ('{\"' + word + '\":[\\n{},\\n\"' + word.repeat(300) + '\"],\\n\"n\":[[1,\\n2]]},\\n').repeat(n) + '{}]}'");
+    IS("[ascii, other].map(t => [batched(t), batched(t + '  \\n \\n'), batched(t.repeat(3))].join()).join()", "80D,80D,240D,80D,80D,240D");
+    IS("['x', 'é🎉'].map(w => batched(long(w, 80)) + batched('1\\n' + long(w, 80) + '\\n2\\n' + long(w, 30) + '\\n3')).join()", "1D5D,1D5D");
+    IS("['x', 'é🎉'].map(w => batched('\"' + w + '\"\\n' + long(w, 50).slice(0, -2)) + batched(long(w, 50).slice(0, -2))).join()", "1M0M,1M0M");
+    IS("[ascii, other].map(t => [batched(t + 'x\\n' + t), batched(t + '1 2\\n' + t), batched(t + '[1,}\\n' + t), batched(t + '{\"a\":[1,\\n')].join()).join()",
+        "80S,81S,80S,80M,80S,81S,80S,80M");
+    IS("['x', 'é🎉'].map(w => batched(long(w, 50).slice(0, -2) + ',}\\n' + ascii)).join()", "0S,0S");
+    IS("(() => { const out = new Set(); for (const c of ['é', '漢', '🎉']) for (let pad = 16370; pad < 16390; pad++) out.add(batched('\"' + 'a'.repeat(pad) + '\"\\n[\"' + c.repeat(5) + '\",\\n\"' + c.repeat(20) + '\"]\\n\"' + c + '\"\\n')); return [...out].join() })()", "3D");
+    IS("(() => { const input = new Uint8Array([...bytes('\"'), 0xff, 0xe2, 0x82, ...bytes('\"\\n' + other)]), r = JSONL.parseChunk(input); return [r.values.length, r.values[0] === '\\ufffd\\ufffd', r.read - input.length, r.done].join() })()", "81,true,2,true");
+    IS("(() => { const r = JSONL.parseChunk(new Uint8Array([...bytes('\"'), 0xff, ...bytes('\"\\n[\\n' + '1,\\n'.repeat(20000) + '1')])); return [r.values.length, r.read, r.done, r.error].join() })()", "1,5,false,");
+
+    CHECK(js("globalThis.big = new Uint8Array(4 << 20).fill(10); big.set(bytes('x é\\n'))") != LK_EMPTY);
+    JS_RunGC(rt);
+    JS_SetMemoryLimit(rt, rt->malloc_state.malloc_size + (1 << 20));
+    LkValue parsed = js("JSONL.parse(big)");
+    JS_SetMemoryLimit(rt, 0);
+    CHECK(parsed == LK_EMPTY);
+    CHECK(threw("SyntaxError"));
 }
 
 RUN_TESTS({ "prepare", prepare },
