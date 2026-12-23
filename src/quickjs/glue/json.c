@@ -2267,7 +2267,7 @@ static bool json_is_space(int c)
 /// Throws what the stock Bun says about a text that `JSON.rawJSON` refuses, in place of the engine's one sentence.
 static void json_refuse_raw(JSContext *ctx, JSValueConst text)
 {
-    const JSString *string = JS_VALUE_GET_STRING(text);
+    JSString *string = JS_VALUE_GET_STRING(text);
     JSValue thrown = JS_GetException(ctx);
     int first = string->len ? string_get(string, 0) : 0;
     int last = string->len ? string_get(string, string->len - 1) : 0;
