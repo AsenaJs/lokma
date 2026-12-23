@@ -1,6 +1,6 @@
 /**
- * Bundles src/js for quickjs-ng, compiles every text in the engine of this tree, runs the files of `cases` there and in
- * the bun that runs this script, and compares what they print.
+ * Bundles src/js for quickjs-ng, compiles every text in the engine of this tree, runs the files of `cases` there, from the
+ * texts and from their bytecode, and in the bun that runs this script, and compares what they print.
  *
  *     . "$LOKMA/tools/env.sh" && bun src/quickjs/tests/builtins/run.ts [--debug] [--keep] [case…]
  */
@@ -69,24 +69,36 @@ async function generate(): Promise<void> {
   writeFileSync(at("standins.js"), `globalThis.errorCodes = ${JSON.stringify(errorCodes)};\n${standins}`);
 }
 
-async function compile(): Promise<string> {
-  const sources = [
-    join(here, "modules.c"),
-    at("codegen", "lokma_builtin_texts.c"),
-    at("codegen", "lokma_builtin_natives.c"),
-    ...["libregexp.c", "libunicode.c", "dtoa.c"].map(file => join(quickjs, "engine", file)),
-  ];
+/** Two programs that differ in their table of built-ins only: the texts, and what builtins/compile.c makes of them. */
+async function compile(): Promise<Record<"text" | "bytecode", string>> {
   const common = ["-std=gnu17", "-D_GNU_SOURCE", "-funsigned-char", "-O0", "-g1", "-w", "-fsanitize=address"];
-  const objects = await Promise.all(
-    sources.map(async source => {
-      const object = at(`${basename(source, ".c")}.o`);
-      await must(["clang", ...common, "-I", at("include"), "-I", quickjs, "-c", source, "-o", object]);
-      return object;
-    }),
+  const objectOf = async (source: string) => {
+    const object = at(`${basename(source, ".c")}.o`);
+    await must(["clang", ...common, "-I", at("include"), "-I", quickjs, "-c", source, "-o", object]);
+    return object;
+  };
+  const link = async (name: string, objects: string[]) => {
+    const program = at(name);
+    await must(["clang", "-fsanitize=address", ...objects, "-lm", "-lpthread", "-o", program]);
+    return program;
+  };
+  const parts = ["libregexp.c", "libunicode.c", "dtoa.c"].map(file => join(quickjs, "engine", file));
+  const [modules, compiler, texts, ...shared] = await Promise.all(
+    [
+      join(here, "modules.c"),
+      join(quickjs, "builtins", "compile.c"),
+      at("codegen", "lokma_builtin_texts.c"),
+      at("codegen", "lokma_builtin_natives.c"),
+      ...parts,
+    ].map(objectOf),
   );
-  const program = at("modules");
-  await must(["clang", "-fsanitize=address", ...objects, "-lm", "-lpthread", "-o", program]);
-  return program;
+  const [, ...libraries] = shared;
+  await must([await link("compile", [compiler!, texts!, ...libraries]), at("codegen", "lokma_builtin_bytecode.c")], "run");
+  const bytecode = await objectOf(at("codegen", "lokma_builtin_bytecode.c"));
+  return {
+    text: await link("modules", [modules!, texts!, ...shared]),
+    bytecode: await link("modules-bytecode", [modules!, bytecode, ...shared]),
+  };
 }
 
 function differences(expected: string, actual: string): string[] {
@@ -98,7 +110,7 @@ function differences(expected: string, actual: string): string[] {
 }
 
 /** Whether the file prints the same in both engines. */
-async function compare(program: string, name: string): Promise<boolean> {
+async function compare(program: string, table: string, name: string): Promise<boolean> {
   const file = join(here, "cases", `${name}.js`);
   const [expected, { status, stdout, stderr }] = await Promise.all([
     must([process.execPath, join(here, "stock.js"), out, file]),
@@ -107,7 +119,7 @@ async function compare(program: string, name: string): Promise<boolean> {
   const different = differences(expected, stdout);
   const isFine = status === 0 && different.length === 0;
   const lines = expected.split("\n").length - 1;
-  console.log(`${isFine ? "ok   " : "FAIL "} ${name}: ${lines} lines, ${different.length} differ`);
+  console.log(`${isFine ? "ok   " : "FAIL "} ${name} (${table}): ${lines} lines, ${different.length} differ`);
   if (!isFine) console.log(`${different.slice(0, 60).join("\n")}\n${stderr.slice(0, 4000)}`);
   return isFine;
 }
@@ -115,13 +127,15 @@ async function compare(program: string, name: string): Promise<boolean> {
 let isFine = true;
 try {
   await generate();
-  const program = await compile();
-  console.log((await must([program], "run")).trim());
+  const programs = await compile();
+  for (const [table, program] of Object.entries(programs)) console.log(`${table}: ${(await must([program], "run")).trim()}`);
   const cases = readdirSync(join(here, "cases")).map(file => basename(file, ".js"));
   const unknown = wanted.filter(name => !cases.includes(name));
   if (unknown.length > 0) throw new Error(`there is no case ${unknown.join(", ")}: ${cases.sort().join(", ")}`);
   const chosen = cases.filter(name => wanted.length === 0 || wanted.includes(name)).sort();
-  const results = await Promise.all(chosen.map(name => compare(program, name)));
+  const results = await Promise.all(
+    Object.entries(programs).flatMap(([table, program]) => chosen.map(name => compare(program, table, name))),
+  );
   isFine = results.every(Boolean);
 } catch (error) {
   console.error((error as Error).message);
