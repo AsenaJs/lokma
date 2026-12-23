@@ -205,6 +205,11 @@ static bool same_field(LkValue a, LkValue b)
     return js_strict_eq(ctx, lk_decode(bindgen_field(a, FIELDS_AT)), lk_decode(bindgen_field(b, FIELDS_AT)));
 }
 
+LkValue lk_node_buffer_constructor(JSContext *realm)
+{
+    return lk_own(realm, JS_Eval(realm, "globalThis.Buffer", strlen("globalThis.Buffer"), "test.js", JS_EVAL_TYPE_GLOBAL));
+}
+
 LkValue Bun__Bindgen__URLMemberFunction__hasSameHrefAs(JSContext *realm, LkValue self, LkValue other)
 {
     return lk_bool(same_field(self, other));
@@ -490,6 +495,8 @@ static void compares_classes_by_name(void)
     CHECK(holds("node(new Same(1), new Same(1)) && !node(new Same(1), new Other(1)) && nodeLoosePrototype(new Same(1), new Other(1))"));
     CHECK(holds("node({ constructor: 1 }, { constructor: 1 }) && !node({ constructor: 1 }, Object.create(null, { constructor: { value: 1, enumerable: true } }))"));
     CHECK(holds("!node({ constructor: Map, a: 1 }, { a: 1 })"));
+    js("globalThis.Buffer = function Buffer() {}; globalThis.owning = own => Object.create(own, { constructor: { value: Buffer } });");
+    CHECK(holds("node(owning({ q: 1 }), owning({ w: 2 }))"));
     CHECK(holds("node(Object.defineProperty({}, 'constructor', { configurable: true, get() { delete this.constructor; return function X() {} } }), {})"));
     js("Same.prototype.listed = 1");
     CHECK(holds("toEqual(new Same(1), new Other(1))"));
