@@ -16,7 +16,8 @@ type Line = { path: string; uses: { feature: string; isConditional: boolean }[] 
 
 function anything(): any {
   const stub: any = new Proxy(function () {}, {
-    get: (_, key) => (key === Symbol.toPrimitive ? () => "" : key === Symbol.iterator ? [][Symbol.iterator].bind([]) : stub),
+    get: (_, key) =>
+      key === Symbol.toPrimitive ? () => "" : key === Symbol.iterator ? [][Symbol.iterator].bind([]) : stub,
     apply: () => stub,
   });
   return stub;
@@ -61,7 +62,9 @@ const uses = new Map<string, Map<string, boolean>>();
 for (const file of ["bun", "node", "process", "web"]) {
   for (const line of evaluate(`features-${file}.builtins.ts`, shared).default as Line[]) {
     if (typeof line.path !== "string" || line.uses.some(use => typeof use.feature !== "string")) {
-      throw new Error(`features-${file}.builtins.ts declares a line that the stand-in for bun-builtins-table does not know`);
+      throw new Error(
+        `features-${file}.builtins.ts declares a line that the stand-in for bun-builtins-table does not know`,
+      );
     }
     let features = uses.get(line.path);
     if (features === undefined) uses.set(line.path, (features = new Map()));
@@ -108,7 +111,10 @@ const entries: BuiltinEntry[] = Array.from(uses, ([path, features], id) => ({
   id,
   path,
   kind: kindOf(path),
-  uses: Array.from(features, ([feature, isConditional]) => ({ feature, isConditional }) as BuiltinEntry["uses"][number]),
+  uses: Array.from(
+    features,
+    ([feature, isConditional]) => ({ feature, isConditional }) as BuiltinEntry["uses"][number],
+  ),
   nativeSymbols: [],
   hasHiddenRoot: /^(%|native:|node:|bun:)/.test(path),
 }));
