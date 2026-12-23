@@ -74,6 +74,14 @@ LkValue lk_streams_export(JSContext *asked, const char *module, const char *name
     return js("if (globalThis.brokenEntry) throw new SyntaxError('broken module'); entry(entryName)");
 }
 
+JSValue lk_error_with_code(JSContext *context, const char *code, const char *message)
+{
+    JSValue error = JS_NewError(context);
+    JS_DefinePropertyValueStr(context, error, "message", JS_NewString(context, message), JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
+    JS_DefinePropertyValueStr(context, error, "code", JS_NewString(context, code), JS_PROP_C_W_E);
+    return error;
+}
+
 static void remembers_the_brand(void)
 {
     js("var stamp = function (object) { return object };"
@@ -344,7 +352,13 @@ static void joins_chunks(void)
     CHECK(holds("chunks.concatenate([]) instanceof ArrayBuffer && bytesOf([]) === ''"));
     CHECK(holds("bytesOf(['a\\xe4', '\\u20ac', u8(1, 2).subarray(1), u8(3).buffer, new DataView(u8(4, 5).buffer, 1), '']) === '97,195,164,226,130,172,2,3,5'"));
     CHECK(holds("bytesOf(['\\ud83d\\ude00', '\\ud83d']) === '240,159,152,128,239,191,189'"));
-    CHECK(holds("bytesOf([gone, goneBuffer, u8(7)]) === '7'"));
+    CHECK(holds("bytesOf([gone]) === '' && bytesOf([goneBuffer]) === '' && bytesOf(['a', gone, goneBuffer]) === '97'"));
+    const char *detached[] = { "[gone, u8(7)]", "[u8(7), goneBuffer]", "[gone, goneBuffer]" };
+    for (size_t i = 0; i < countof(detached); i++) {
+        give("detached", js(detached[i]));
+        js("chunks.concatenate(detached)");
+        CHECK(threw("Error") && holds("thrown.code === 'ERR_INVALID_STATE'"));
+    }
     CHECK(holds("var rope = 'x'.repeat(5000) + '\\u20ac'.repeat(5000); chunks.concatenate([rope, rope]).byteLength === 40000"));
     CHECK(holds("var source = u8(1); chunks.concatenate([source]) !== source.buffer"));
     js("chunks.concatenate(['a', 5])");

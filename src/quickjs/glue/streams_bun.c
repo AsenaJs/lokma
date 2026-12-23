@@ -773,6 +773,16 @@ static bool streams_bun_bytes_of(LkValue value, const uint8_t **bytes, size_t *l
     return true;
 }
 
+static bool streams_bun_is_detached(LkValue value)
+{
+    JSObject *object = streams_bun_object(value);
+    if (!object)
+        return false;
+    if (is_typed_array(object->class_id) || object->class_id == JS_CLASS_DATAVIEW)
+        object = object->u.typed_array->buffer;
+    return (object->class_id == JS_CLASS_ARRAY_BUFFER || object->class_id == JS_CLASS_SHARED_ARRAY_BUFFER) && object->u.array_buffer->detached;
+}
+
 /// -1 for a value without bytes.
 static LkValue streams_bun_byte_length_of(JSContext *ctx, LkCallFrame *frame)
 {
@@ -944,6 +954,17 @@ static LkValue streams_bun_concatenate(JSContext *ctx, LkCallFrame *frame)
     StreamsBunChunk *chunks = streams_bun_read_chunks(ctx, elements, count, "Expected an ArrayBuffer, ArrayBufferView, or string chunk");
     if (!chunks)
         return LK_EMPTY;
+    bool all_binary = true;
+    bool is_detached = false;
+    for (uint32_t i = 0; i < count; i++) {
+        all_binary = all_binary && !chunks[i].is_text;
+        is_detached = is_detached || streams_bun_is_detached(lk_peek(elements[i]));
+    }
+    if (count > 1 && all_binary && is_detached) {
+        js_free_rt(ctx->rt, chunks);
+        JS_Throw(ctx, lk_error_with_code(ctx, "ERR_INVALID_STATE", "Invalid state: Cannot validate on a detached buffer"));
+        return LK_EMPTY;
+    }
     uint8_t *memory;
     JSValue buffer = streams_bun_new_buffer(ctx, streams_bun_measure(chunks, count), &memory);
     if (!JS_IsException(buffer))

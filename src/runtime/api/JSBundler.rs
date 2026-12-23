@@ -2883,8 +2883,7 @@ pub(crate) use bun_bundler::options::OutputKind;
 /// with `declare_linked!` in `bun_jsc::webcore_types`; link-time resolved.
 #[bun_core::define_linked(bun_jsc)]
 fn __bun_blob_from_build_artifact(value: JSValue) -> *mut Blob {
-    // The caller makes the guard.
-    core::mem::ManuallyDrop::new(<BuildArtifact as bun_jsc::JsClass>::from_js(&value))
+    <BuildArtifact as bun_jsc::JsClass>::from_js(&value)
         .as_deref()
         .map_or(core::ptr::null_mut(), |artifact| {
             (&raw const artifact.blob).cast_mut()

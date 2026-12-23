@@ -1895,6 +1895,45 @@ static void an_import_that_throws_is_not_run_again(void)
     CHECK(holds("log.length === 1 && Object.keys(require.cache).length === 0"));
 }
 
+static void a_required_import_that_has_thrown_is_not_run_again(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import './one.cjs'; import * as two from './two.cjs'; log.push(typeof two.value)");
+    file("/app/one.cjs", CJS, "log.push('one'); try { require('./two.cjs') } catch {}");
+    file("/app/two.cjs", CJS, "log.push('two'); if (log.length < 3) throw 1; exports.value = 2");
+    require_from("/app/x.js");
+    js("require('./main.js')");
+    CHECK(holds("log.join() === 'one,two,undefined'"));
+    reset();
+    file("/app/main.js", ESM, "import './one.cjs'; import './two.cjs'");
+    file("/app/one.cjs", CJS, "try { require('./two.cjs') } catch {} throw new Error('one')");
+    file("/app/two.cjs", CJS, "log.push('two'); if (log.length < 2) throw 1");
+    require_from("/app/x.js");
+    js("require('./main.js')");
+    CHECK(threw("Error"));
+    load("/app/two.cjs");
+    CHECK(holds("log.join() === 'two,two' && error === undefined"));
+    reset();
+    file("/app/main.js", ESM, "import './one.cjs'; import './two.cjs'");
+    file("/app/one.cjs", CJS, "throw new Error('one')");
+    file("/app/two.cjs", CJS, "log.push('two'); if (log.length < 2) throw 1; exports.value = 2");
+    require_from("/app/x.js");
+    js("require('./main.js')");
+    CHECK(threw("Error"));
+    js("try { require('./two.cjs') } catch {}");
+    load("/app/two.cjs");
+    CHECK(holds("log.join() === 'two,two' && ns.value === 2"));
+    reset();
+    file("/app/main.js", ESM, "import './one.cjs'; import './two.cjs'");
+    file("/app/one.cjs", CJS, "try { require('./two.cjs') } catch {} try { require('./inner.js') } catch { log.push('inner') }");
+    file("/app/inner.js", ESM, "import './bad.cjs'; import './two.cjs'");
+    file("/app/bad.cjs", CJS, "throw new Error('bad')");
+    file("/app/two.cjs", CJS, "log.push('two'); if (log.length < 2) throw 1");
+    require_from("/app/x.js");
+    js("require('./main.js')");
+    CHECK(holds("log.join() === 'two,inner'"));
+}
+
 static void holds_commonjs_files_back(void)
 {
     reset();
@@ -2565,6 +2604,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "evicts the importers too", evicts_the_importers_too },
     { "keeps the importers outside of a test", keeps_the_importers_outside_of_a_test },
     { "an import that throws is not run again", an_import_that_throws_is_not_run_again },
+    { "a required import that has thrown is not run again", a_required_import_that_has_thrown_is_not_run_again },
     { "holds CommonJS files back", holds_commonjs_files_back },
     { "requires ES modules", requires_es_modules },
     { "refuses a module that waits", refuses_a_module_that_waits },
