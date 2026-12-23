@@ -325,21 +325,20 @@ impl Transport {
 
     /// Takes over `fd`.
     ///
-    /// The group is leaked, so it outlives its socket, and `on_close` leaves nothing that reads the ext.
+    /// SAFETY: the group is leaked, so it is never freed and outlives its socket. `PipeSocket` is its only handler and
+    /// reads no ext. `on_pipe_closed` detaches the cell before uSockets frees the socket.
     fn adopt(&self, fd: i32) -> bool {
         let fd = bun_sys::Fd::from_native(fd);
         let group = GROUP.with(|it| *it);
         let group = group.initialized().unwrap_or_else(|| {
             let vtable = uws::vtable::make::<PipeSocket>();
             let event_loop = VirtualMachine::get().uws_loop();
-            // SAFETY: the group is never freed.
             unsafe { group.init(event_loop, Some(vtable), core::ptr::null_mut()) }
         });
         let target = uws::ConnectTarget::Fd {
             fd: fd.native(),
             ipc: false,
         };
-        // SAFETY: only `PipeSocket` is this group's handler, and it reads no ext.
         let socket = unsafe {
             group.connect_with_ext::<usize, false>(uws::SocketKind::Dynamic, None, target, 0, 0)
         };
@@ -348,7 +347,6 @@ impl Transport {
             return false;
         };
         socket.set_timeout(0);
-        // SAFETY: `on_pipe_closed` detaches the cell before uSockets frees the socket.
         self.socket
             .set(unsafe { uws::SocketCell::new(socket) });
         true
@@ -574,7 +572,6 @@ impl Transport {
         {
             let mut sessions = self.sessions.borrow_mut();
             let session = view.session.borrow();
-            // A browser spawned after a retire can use the id of a session again.
             if sessions.get(&session[..]) == Some(&view.id) {
                 sessions.remove(&session[..]);
             }
@@ -586,7 +583,6 @@ impl Transport {
     pub(crate) fn close(&self, cx: &mut JsScope<'_>, view: &WebView) {
         let error = error(cx.global(), "WebView closed");
         view.reject_all(cx, error, true);
-        // The chain that attaches goes on with each response, so it must not find its next step.
         self.pending
             .borrow_mut()
             .retain(|_, pending| pending.view != view.id);
@@ -684,7 +680,6 @@ impl Transport {
             }
             Method::TargetAttachToTarget => {
                 let session = json::string(json::field(result, "sessionId"));
-                // A session id is ASCII, and goes into each command of the page as it is.
                 if session.is_empty() || !session.is_ascii() {
                     let error = error(cx.global(), "malformed attach response");
                     return self.settle_failure(cx, &view, slot, method, error);
@@ -717,7 +712,6 @@ impl Transport {
                     return self.settle_failure(cx, &view, slot, method, error);
                 }
             }
-            // `Page.loadEventFired` settles these.
             Method::PageReload | Method::PageNavigateToHistoryEntry => {}
             Method::PageTitle => {
                 let inner = json::field(result, "result");
@@ -932,19 +926,19 @@ pub(crate) fn mouse_event(
 
 /// Writes `bytes` to a new POSIX shared memory object, which the caller of `screenshot()` unlinks. Before glibc 2.34
 /// `shm_open` is in librt, which Bun does not link, and it opens a file in `/dev/shm`.
+///
+/// SAFETY: `getpid` cannot fail, and `strerror` returns a string that lives until its next call on this thread.
 fn write_shared_memory(bytes: &[u8]) -> Result<String, String> {
     thread_local!(static LAST: Cell<u32> = const { Cell::new(0) });
     let sequence = LAST.with(|last| {
         last.set(last.get() + 1);
         last.get()
     });
-    // SAFETY: takes no arguments and cannot fail.
     let name = format!("/bun-chrome-{}-{sequence}", unsafe { libc::getpid() });
     let path = format!("/dev/shm{name}\0");
     let path = bun_core::ZStr::from_slice_with_nul(path.as_bytes());
     let flags = bun_sys::O::CREAT | bun_sys::O::RDWR | bun_sys::O::EXCL | bun_sys::O::NOFOLLOW;
     let describe = |step: &str, error: bun_sys::Error| {
-        // SAFETY: `strerror` returns a string that lives until the next call on this thread.
         let text = unsafe { bun_core::ffi::cstr(libc::strerror(i32::from(error.errno))) };
         format!("{step}: {}", text.to_string_lossy())
     };
@@ -1072,7 +1066,7 @@ extern "C" fn Lokma__WebView__retireForTestIsolation(global: &JSGlobalObject) {
     transport().retire(global);
 }
 
-/// The WebSocket of [`ChromeSocket`] is open.
+/// The WebSocket of [`ChromeSocket`] is open: send what waited for it. A view that was closed meanwhile creates no tab.
 #[unsafe(export_name = "Bun__Bindgen__ChromeSocketNative__didOpen")]
 extern "C" fn socket_did_open(global: &JSGlobalObject) {
     let transport = transport();
@@ -1080,7 +1074,6 @@ extern "C" fn socket_did_open(global: &JSGlobalObject) {
     let waiting = core::mem::take(&mut *transport.ws_pending.borrow_mut());
     JsScope::of(global, |cx| {
         for (id, frame) in waiting {
-            // A view that was closed before the handshake ended creates no tab.
             if id != 0 && !transport.pending.borrow().contains_key(&id) {
                 continue;
             }
@@ -1095,7 +1088,6 @@ unsafe extern "C" fn socket_did_receive(global: &JSGlobalObject, utf8: *const u8
     let message: &[u8] = if len == 0 {
         &[]
     } else {
-        // SAFETY: the contract of this function.
         unsafe { core::slice::from_raw_parts(utf8, len) }
     };
     JsScope::of(global, |cx| {
@@ -1103,6 +1095,8 @@ unsafe extern "C" fn socket_did_receive(global: &JSGlobalObject, utf8: *const u8
     });
 }
 
+/// A connection to the Chrome of an auto-detected URL that never opened means a stale file: spawn a Chrome, and send it
+/// what waited for the connection.
 #[unsafe(export_name = "Bun__Bindgen__ChromeSocketNative__didClose")]
 extern "C" fn socket_did_close(global: &JSGlobalObject, code: u16) {
     let transport = transport();
@@ -1111,7 +1105,6 @@ extern "C" fn socket_did_close(global: &JSGlobalObject, code: u16) {
     transport.ws_open.set(false);
     transport.ws.take();
     JsScope::of(global, |cx| {
-        // The file was stale: spawn a Chrome, and send it what waited for the connection.
         if was_auto_detected && never_opened {
             transport.mode.set(Mode::None);
             let waiting = core::mem::take(&mut *transport.ws_pending.borrow_mut());

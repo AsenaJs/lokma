@@ -497,7 +497,6 @@ fn navigate_to<'a>(
     let view = object.payload_guard();
     let id = transport().next_id();
     let (method, command) = if view.session.borrow().is_empty() {
-        // `newWindow` is what makes Chrome take `width` and `height`.
         let command = Command::new(id, "Target.createTarget", b"")
             .str("url", "about:blank")
             .boolean("newWindow", true)
@@ -728,7 +727,6 @@ impl WebView {
         if let Some(console) = options.console {
             js::on_console_set_cached(object.to_js(), cx.global(), console);
         }
-        // No code of the user holds this promise, so a rejection of it is handled.
         if !options.url.is_empty() {
             let promise = navigate_to(object, cx, options.url)?;
             if let Some(promise) = promise.to_js().as_promise() {
@@ -797,7 +795,6 @@ impl WebView {
     pub(crate) fn reject_all(&self, cx: &mut JsScope<'_>, error: JSValue, handled: bool) {
         self.loading.set(false);
         for slot in Slot::ALL {
-            // Only a termination of the script fails here.
             let _ = self.finish(cx, slot, Err(error), handled);
         }
     }
@@ -948,7 +945,6 @@ impl WebView {
                 };
             }
         }
-        // A getter of `options` can have closed the view.
         check_slot(object, global, Slot::Screenshot)?;
         let view = object.payload_guard();
         if view.closed.get() {
@@ -991,7 +987,6 @@ impl WebView {
             }
             json
         };
-        // A `toJSON` of `params` can have closed the view.
         if view.closed.get() {
             return Err(thrown(global, ErrorCode::INVALID_STATE, "WebView is closed"));
         }
@@ -1031,7 +1026,6 @@ impl WebView {
         let y = second.to_js().to_number(global)?;
         let click = Click::read(global, third.to_js())?;
         check_slot(object, global, Slot::Misc)?;
-        // The position of an event of the page has the precision of a float.
         let point = (f64::from(x as f32), f64::from(y as f32));
         let session = object.payload_guard().session.borrow().clone();
         let transport = transport();
