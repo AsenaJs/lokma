@@ -132,7 +132,6 @@ class Transform {
     readableHighWaterMark: number,
     readableSize: Strategy["size"],
   ) {
-    transformBrand.attach(facade, this);
     this.facade = facade;
     this.writable = writables.createStream(new TransformSink(this), started, writableHighWaterMark, writableSize);
     this.readable = readables.createStream(new TransformSource(this), started, readableHighWaterMark, readableSize);
@@ -407,7 +406,7 @@ function TransformStream(
   const readableHighWaterMark = highWaterMarkOf(forReadable, 0);
   const writableHighWaterMark = highWaterMarkOf(forWritable, 1);
   const started = $newPromise();
-  const { controller } = new Transform(
+  const stream = new Transform(
     this,
     converted === undefined ? identity : new ScriptTransformer(converted),
     started,
@@ -416,7 +415,8 @@ function TransformStream(
     readableHighWaterMark,
     forReadable.size,
   );
-  $resolvePromise(started, callStart(converted, controller));
+  transformBrand.attach(this, stream);
+  $resolvePromise(started, callStart(converted, stream.controller));
 }
 
 function toTransform(value: unknown): Transform {
