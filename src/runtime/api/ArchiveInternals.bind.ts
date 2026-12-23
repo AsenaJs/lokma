@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::api::archive::testing" });
+export default b.module({ rustPath: "crate::api::archive::testing", removable: "InternalForTesting" });
 
 export const ReadTarSkip = b.enumeration(["none", "all", "odd", "otherThanFiles"]);
 

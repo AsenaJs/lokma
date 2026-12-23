@@ -4,6 +4,7 @@ import * as table from "../../codegen/builtins/lib.ts";
 export default b.module({ rustPath: "crate::ffi::FFI" });
 
 export const FFI = b.class({
+  removable: "Ffi",
   rustPath: "crate::ffi::FFI",
   internalFields: ["symbolsValue", "functionsValue"],
   proto: {

@@ -3059,6 +3059,10 @@ export interface SignatureOptions extends SignatureColumns, EntryColumns {
   /** Its own `name` property says `bound join` where it prints and is traced as `join`, as a bound function does. */
   namedAsBound?: boolean;
   replacesBoundFunction?: boolean;
+  /** The feature of `src/trim/features` that the body belongs to: `--trim` can leave the body out, and a call then throws `ERR_FEATURE_REMOVED`. Defaults to the class's, and that to the module's. */
+  removable?: string;
+  /** With `removable`: a call of a removed function does nothing and answers `undefined`, for one that the runtime calls by itself. */
+  ignoredWhenRemoved?: boolean;
 }
 
 /** What `b.fn` takes. */
@@ -3099,6 +3103,8 @@ export class Signature {
   readonly cppSymbol: string | undefined;
   readonly cppInlineBody: { name: string; header: string } | undefined;
   readonly length: number | undefined;
+  readonly removable: string | undefined;
+  readonly ignoredWhenRemoved: boolean;
   readonly columns: SignatureColumns & EntryColumns;
   /** `hasThisValue`: the body is also handed its own JS object. `isProperty`: JS can call it, so each argument is converted from a JS value. */
   constructor(
@@ -3142,7 +3148,11 @@ export class Signature {
       "fresh",
       "calledFromCpp",
       "static",
+      "removable",
+      "ignoredWhenRemoved",
     ]);
+    this.removable = options.removable;
+    this.ignoredWhenRemoved = options.ignoredWhenRemoved ?? false;
     this.length = options.length;
     this.givenName = options.name;
     this.namedAsBound = options.namedAsBound ?? false;
@@ -3651,6 +3661,8 @@ export interface ClassOptions extends ClassTableColumns {
   errorCodeIfCalled?: string;
   /** With `webIDL`: the prototype of the prototype cannot be changed. */
   immutablePrototype?: boolean;
+  /** The feature of `src/trim/features` that every member belongs to, unless a member says another one. */
+  removable?: string;
   /** Code that `--trim` leaves makes instances, so only the constructor goes, and the methods of the prototype that the table of built-ins gives a feature. With `"accessorsOnly"`, every function goes. */
   outlivesFeature?: boolean | "accessorsOnly";
   /** The class inherits from this one, which has `final: false`, as one WebIDL interface does from another. See "extends" in the docs. */
@@ -4094,6 +4106,7 @@ export class ClassType extends NamedType {
   readonly inheritsToStringTag: boolean;
   readonly immutablePrototype: boolean;
   readonly outlivesFeature: boolean | "accessorsOnly";
+  readonly removable: string | undefined;
   readonly refCounted: boolean;
   /** No member has `mutates`, so every member takes `&self`. */
   readonly sharedThis: boolean;
@@ -4156,6 +4169,7 @@ export class ClassType extends NamedType {
       "errorCodeIfCalled",
       "immutablePrototype",
       "outlivesFeature",
+      "removable",
       "extends",
       "refCounted",
       "finalize",
@@ -4261,6 +4275,7 @@ export class ClassType extends NamedType {
     this.errorCodeIfCalled = options.errorCodeIfCalled;
     this.immutablePrototype = options.immutablePrototype ?? false;
     this.outlivesFeature = options.outlivesFeature ?? false;
+    this.removable = options.removable;
     assert(this.webIDL || !Array.isArray(options.construct), "construct: overloads are for a webIDL class");
     assert(this.base || options.rustPath !== undefined, "a class has a rustPath");
     this.rustPath = options.rustPath ?? this.base!.rustPath;
@@ -4887,7 +4902,10 @@ export class NamespaceDefinition {
 export class ModuleDefinition {
   /** Rust path the file's functions live under, e.g. `crate::node::node_os`. */
   readonly rustPath: string;
-  constructor(options: { rustPath: string }) {
+  /** The feature of every function and class of the file that names none itself. */
+  readonly removable: string | undefined;
+  constructor(options: { rustPath: string; removable?: string }) {
     this.rustPath = options.rustPath;
+    this.removable = options.removable;
   }
 }

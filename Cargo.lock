@@ -2090,6 +2090,7 @@ dependencies = [
  "bun_io",
  "bun_jsc",
  "bun_ptr",
+ "bun_removable_features",
  "bun_sql",
  "bun_uws",
  "scopeguard",

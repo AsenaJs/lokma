@@ -1,6 +1,6 @@
 import * as b from "../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::css_internals" });
+export default b.module({ rustPath: "crate::css_internals", removable: "InternalForTesting" });
 
 const version = b.u32.emptyStringAsNull;
 export const BrowserTargets = b.dictionary({

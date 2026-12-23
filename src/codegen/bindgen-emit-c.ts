@@ -6,6 +6,8 @@
  */
 
 import assert from "node:assert";
+import { featureNamed } from "../../scripts/build/trim/features.ts";
+import { removableFeatures } from "./removable-entry-points.ts";
 import {
   banner,
   classesNamedByResults,
@@ -878,6 +880,38 @@ interface Call {
   failure?: string;
   /** Statements that can run JavaScript, given what to run if they fail. */
   afterConversions?: (failure: string) => string[];
+  removal?: Removal;
+}
+
+/** The feature that a call into Rust is behind, if `--trim` can leave it out. */
+interface Removal {
+  feature: number;
+  isIgnored: boolean;
+}
+
+function removalOf(feature: string | undefined, isIgnored = false): Removal | undefined {
+  if (feature === undefined) return undefined;
+  return { feature: featureNamed(removableFeatures(), feature).index, isIgnored };
+}
+
+/** What runs in front of a call of `symbol`: the check, and the record that tells the link about it. */
+function guardStatements(removal: Removal | undefined, symbol: string, failure = "return LK_EMPTY;"): string[] {
+  if (!removal) return [];
+  const { feature, isIgnored } = removal;
+  const check = isIgnored
+    ? `if (Bun__RemovableFeature__isRemoved(${feature}))\n    return LK_UNDEFINED;`
+    : `if (!bindgen_includes(ctx, ${feature}))\n    ${failure}`;
+  const stub = isIgnored ? "BINDGEN_STUB_IGNORE" : "BINDGEN_STUB_THROW";
+  return [check, `BINDGEN_RECORD_REMOVABLE(${feature}, ${stub}, ${symbol});`];
+}
+
+const guardText = (removal: Removal | undefined, symbol: string, failure?: string) =>
+  guardStatements(removal, symbol, failure)
+    .map(statement => `${indent(statement, 4)}\n`)
+    .join("");
+
+function removalOfMember(type: ClassType, declared?: Signature, ofModule?: string): Removal | undefined {
+  return removalOf(declared?.removable ?? type.removable ?? ofModule, declared?.ignoredWhenRemoved);
 }
 
 /** Statements that convert the arguments and call the function. */
@@ -939,6 +973,8 @@ function callBody(signature: Signature, call: Call, elements: ElementFunctions):
     lines.push(`${externType(type)} passed${i} = { converted${i}, argument${i} };`);
     return isPassedByPointer(type) ? `&passed${i}` : `passed${i}`;
   });
+  assert(!call.removal?.isIgnored || !owned.some(Boolean), `${symbol}: an ignored call takes nothing that is owned`);
+  lines.push(...guardStatements(call.removal, symbol, fails));
   lines.push(...finish(`${symbol}(${["ctx", ...leading, ...passed].join(", ")})`));
   if (owned.some(Boolean)) {
     const releases = args.flatMap(({ type }, i) => releaseStatement(type, `converted${i}`, elements) || []);
@@ -1019,8 +1055,10 @@ ${body(signature)}
 
 const jsToNativeSymbol = (stem: string, name: string) => `js2native_bindgen_${stem}_${name}`;
 
-function sourceForFunction(fn: FunctionDefinition, elements: ElementFunctions): string {
+function sourceForFunction(fn: FunctionDefinition, elements: ElementFunctions, ofModule?: string): string {
   const { stem } = fn.origin!;
+  const [first] = fn.signatures;
+  const removal = removalOf(first.removable ?? ofModule, first.ignoredWhenRemoved);
   const definitions = definitionsFor(fn.signatures.flatMap(signature => signature.args.map(arg => arg.type)));
   if (fn.isValue) {
     const [signature] = fn.signatures;
@@ -1028,7 +1066,7 @@ function sourceForFunction(fn: FunctionDefinition, elements: ElementFunctions): 
     return `
 ${definitions}${externDeclaration(symbol, signature, [])}BINDGEN_HOST_CALL LkValue ${jsToNativeSymbol(stem, fn.name)}(JSContext *ctx)
 {
-${callBody(signature, { symbol }, elements)}
+${callBody(signature, { symbol, removal }, elements)}
 }
 `;
   }
@@ -1048,7 +1086,7 @@ ${definitions}${declarations.join("")}${hostFunction(
     name,
     "",
     fn,
-    signature => callBody(signature, { symbol: thunkSymbol(fn, signature), leading }, elements),
+    signature => callBody(signature, { symbol: thunkSymbol(fn, signature), leading, removal }, elements),
     "",
     name.startsWith("bindgen_") ? name : staticName(fn.origin!, name),
   )}
@@ -1197,7 +1235,13 @@ function getterRow(type: ClassType, getter: Getter | InternalFieldAccessor): Row
 
 const lkReturn = "    return LK_EMPTY;";
 
-function methodSource(type: ClassType, declared: FunctionDefinition, elements: ElementFunctions): string {
+function methodSource(
+  type: ClassType,
+  declared: FunctionDefinition,
+  elements: ElementFunctions,
+  ofModule?: string,
+): string {
+  const removal = removalOfMember(type, declared.signatures[0], ofModule);
   const throughCaller = isCalledByProtoCaller(type, declared);
   const { standInForThis, receiver, invalidThis } = declared.signatures[0] as Method;
   const isStatic = isStaticFunction(declared);
@@ -1231,8 +1275,9 @@ ${standIn ? `    if (self == LK_EMPTY)\n        self = ${standIn}(ctx, frame->th
 `;
   const body = (method: Signature) => {
     const symbol = methodSymbolName(type, method as Method);
-    if (throughCaller) return `    return ${symbol}(ctx, self, frame->callee, bindgen_arguments_from(frame, 0));`;
-    return callBody(method, { symbol, leading: isStatic ? [] : ["self"] }, elements);
+    if (throughCaller)
+      return `${guardText(removal, symbol)}    return ${symbol}(ctx, self, frame->callee, bindgen_arguments_from(frame, 0));`;
+    return callBody(method, { symbol, leading: isStatic ? [] : ["self"], removal }, elements);
   };
   return `
 ${definitionsFor(declared.signatures.flatMap(signature => signature.args.map(arg => arg.type)))}${declarations.join("")}${
@@ -1260,15 +1305,17 @@ function accessorReceiver(type: ClassType, getter: Getter, access: "getter" | "s
 `;
 }
 
-function getterSource(type: ClassType, getter: Getter, elements: ElementFunctions): string {
+function getterSource(type: ClassType, getter: Getter, elements: ElementFunctions, ofModule?: string): string {
+  const removal = removalOfMember(type, undefined, ofModule);
   const get = getterSymbolName(type, getter);
+  const guard = guardText(removal, get);
   const field = getter.internalField && fieldOffset(type, getter.internalField);
   const compute = !getter.internalField
-    ? `    return ${get}(ctx, self);`
+    ? `${guard}    return ${get}(ctx, self);`
     : `    LkValue cached = bindgen_field(self, ${field});
     if (cached != LK_EMPTY)
         return cached;
-    LkValue result = ${get}(ctx, self);
+${guard}    LkValue result = ${get}(ctx, self);
     if (result != LK_EMPTY)
         bindgen_set_field(self, ${field}, result);
     return result;`;
@@ -1276,7 +1323,7 @@ function getterSource(type: ClassType, getter: Getter, elements: ElementFunction
     ? `BINDGEN_HOST_CALL LkValue ${get}(JSContext *, LkValue, const void *);
 static ${hostFunctionPrototype(getterName(type, getter))}
 {
-    return ${get}(ctx, frame->this_value, NULL);
+${guard}    return ${get}(ctx, frame->this_value, NULL);
 }
 `
     : `BINDGEN_HOST_CALL LkValue ${get}(JSContext *, LkValue);
@@ -1285,10 +1332,10 @@ static ${hostFunctionPrototype(getterName(type, getter))}
 ${accessorReceiver(type, getter, "getter")}${compute}
 }
 `;
-  return `\n${read}${setterSource(type, getter, elements)}`;
+  return `\n${read}${setterSource(type, getter, elements, removal)}`;
 }
 
-function setterSource(type: ClassType, getter: Getter, elements: ElementFunctions): string {
+function setterSource(type: ClassType, getter: Getter, elements: ElementFunctions, removal?: Removal): string {
   const name = `static ${hostFunctionPrototype(setterName(type, getter))}`;
   if (getter.writable)
     return `${name}
@@ -1317,7 +1364,7 @@ ${name}
 ${getter.isStatic ? "" : accessorReceiver(type, getter, "setter")}    LkValue assigned = bindgen_argument(frame, 0);
     ${declare(convertedType(getter.type), "converted")} = { 0 };
 ${indent(`${context.definition}${convert}`, 4)}
-    return ${symbol}(${["ctx", ...(getter.isStatic ? [] : ["self"]), "converted"].join(", ")}) ? LK_UNDEFINED : LK_EMPTY;${release}
+${guardText(removal, symbol, failure)}    return ${symbol}(${["ctx", ...(getter.isStatic ? [] : ["self"]), "converted"].join(", ")}) ? LK_UNDEFINED : LK_EMPTY;${release}
 }
 `;
 }
@@ -1350,9 +1397,10 @@ ${
 }`;
 }
 
-function constructorSource(type: ClassType, elements: ElementFunctions): string {
+function constructorSource(type: ClassType, elements: ElementFunctions, ofModule?: string): string {
   const { construct } = type;
   if (!construct) return "";
+  const removal = removalOfMember(type, construct.signatures[0], ofModule);
   const self = `&${classVariable(type)}`;
   const name = staticName(type.origin!, `construct${type.name}`);
   const called = type.call
@@ -1381,13 +1429,14 @@ ${takeThis}    return bindgen_throw_illegal_constructor(ctx, ${self});
   const takePrototype = `LkValue prototype = bindgen_prototype_for_new_target(ctx, frame, ${self});`;
   const body = (signature: Signature) => {
     const symbol = constructSymbolName(type, signature);
-    if (onDemand) return callBody(signature, { symbol, leading: ["frame"] }, elements);
+    if (onDemand) return callBody(signature, { symbol, leading: ["frame"], removal }, elements);
     if (type.webIDL)
       return `    LkValue prototype;
 ${callBody(
   signature,
   {
     symbol,
+    removal,
     leading: ["prototype"],
     afterConversions: failure => [
       `prototype = bindgen_prototype_for_new_target(ctx, frame, ${self});\nif (prototype == LK_EMPTY)\n    ${failure}`,
@@ -1402,7 +1451,7 @@ ${callBody(
     return `    ${takePrototype}
     if (prototype == LK_EMPTY)
     ${lkReturn}
-${callBody(signature, returnsPointer ? { symbol, finish } : { symbol, leading: ["prototype"] }, elements)}`;
+${callBody(signature, returnsPointer ? { symbol, finish, removal } : { symbol, leading: ["prototype"], removal }, elements)}`;
   };
   const text = hostFunctionBody(name, "static ", construct, body, "");
   const open = `static ${hostFunctionPrototype(name)}\n{\n`;
@@ -1443,12 +1492,16 @@ void ${symbolName(type, "putOwnClocks")}(JSContext *ctx, LkValue object)
 const calledFromCName = (type: ClassType, method: Method) => `bindgen_${type.name}_${method.name}`;
 const calledFromCPrototype = (type: ClassType, method: Method) =>
   `LkValue ${calledFromCName(type, method)}(${["JSContext *ctx", "LkValue self", ...method.args.map((_, i) => `LkValue parameter${i}`)].join(", ")})`;
-const calledFromCSource = (type: ClassType, method: Method, elements: ElementFunctions) => `
+function calledFromCSource(type: ClassType, method: Method, elements: ElementFunctions, ofModule?: string): string {
+  const removal = removalOfMember(type, method, ofModule);
+  const call = { symbol: methodSymbolName(type, method), leading: ["self"], fromParameters: true, removal };
+  return `
 ${calledFromCPrototype(type, method)}
 {
-${callBody(method, { symbol: methodSymbolName(type, method), leading: ["self"], fromParameters: true }, elements)}
+${callBody(method, call, elements)}
 }
 `;
+}
 
 const jsTypes = {
   "JSC::ObjectType": "BINDGEN_TYPE_OBJECT",
@@ -1457,8 +1510,22 @@ const jsTypes = {
   "WebCore::JSAsJSONType": "BINDGEN_TYPE_AS_JSON",
 };
 
-function classSource(type: ClassType, elements: ElementFunctions): string {
+/** `.finalize` of a class that can be removed: nothing makes an instance then, so it has nothing to do. */
+function guardedFinalizeSource(type: ClassType, removal: Removal): string {
+  const symbol = classSymbolName(type, "finalize");
+  return `static void ${staticName(type.origin!, `${type.name}_finalize`)}(void *payload)
+{
+    if (Bun__RemovableFeature__isRemoved(${removal.feature}))
+        return;
+    BINDGEN_RECORD_REMOVABLE(${removal.feature}, BINDGEN_STUB_IGNORE, ${symbol});
+    ${symbol}(payload);
+}
+`;
+}
+
+function classSource(type: ClassType, elements: ElementFunctions, ofModule?: string): string {
   const { name } = type;
+  const removalOfClass = type.hasOwnStruct ? removalOfMember(type, undefined, ofModule) : undefined;
   const self = classVariable(type);
   const prototypeRows = rowsOf(type, type.protoMembers);
   const constructorRows = rowsOf(type, type.staticMembers);
@@ -1494,7 +1561,11 @@ function classSource(type: ClassType, elements: ElementFunctions): string {
     `.payload_offset = ${offsetOfPayload(type)}`,
     `.cell_size = ${type.addsFieldsOnly ? offsetOfInternalField(type, type.internalFields.length) : offsetAfterStruct(type)}`,
     ...(hasStructSize ? [`.struct_size = &${structSize}`] : []),
-    ...(type.hasOwnStruct ? [`.finalize = ${classSymbolName(type, "finalize")}`] : []),
+    ...(type.hasOwnStruct
+      ? [
+          `.finalize = ${removalOfClass ? staticName(type.origin!, `${name}_finalize`) : classSymbolName(type, "finalize")}`,
+        ]
+      : []),
     ...(type.memoryCost ? [`.memory_cost = ${symbolName(type, "memoryCost")}`] : []),
     ...(type.estimatedSize ? [`.estimated_size = ${symbolName(type, "estimatedSize")}`] : []),
     ...(type.construct
@@ -1510,13 +1581,10 @@ function classSource(type: ClassType, elements: ElementFunctions): string {
   return `
 ${hasStructSize ? `extern const size_t ${structSize};\n` : ""}${type.hasOwnStruct ? `void ${classSymbolName(type, "finalize")}(void *);\n` : ""}${sizes
     .map(key => `size_t ${symbolName(type, key)}(const void *);\n`)
-    .join(
-      "",
-    )}${type.nativeFunctions.map(fn => methodSource(type, fn, elements)).join("")}${constructorSource(type, elements)}${[
-    ...type.getters,
-    ...type.staticGetters,
-  ]
-    .map(getter => getterSource(type, getter, elements))
+    .join("")}${removalOfClass ? guardedFinalizeSource(type, removalOfClass) : ""}${type.nativeFunctions
+    .map(fn => methodSource(type, fn, elements, ofModule))
+    .join("")}${constructorSource(type, elements, ofModule)}${[...type.getters, ...type.staticGetters]
+    .map(getter => getterSource(type, getter, elements, ofModule))
     .join(
       "",
     )}${type.internalFieldAccessors.map(accessor => internalFieldAccessorSource(type, accessor)).join("")}${ownClocksSource(type)}
@@ -1525,7 +1593,7 @@ ${fields.map(field => `    ${field},`).join("\n")}
 };
 ${type.methods
   .filter(method => method.calledFromCpp && method.isProperty)
-  .map(method => calledFromCSource(type, method, elements))
+  .map(method => calledFromCSource(type, method, elements, ofModule))
   .join("")}${
     type.refCounted
       ? `
@@ -1756,6 +1824,7 @@ ${classes.map(type => `extern const BindgenClass ${classVariable(type)};\n`).joi
 
 export function cSource(file: SchemaFile): string {
   const elements = new ElementFunctions(file.origin);
+  const ofModule = file.moduleDefinition?.removable;
   const classes = file.types.filter(isClass);
   const used = [
     ...file.types,
@@ -1779,8 +1848,8 @@ export function cSource(file: SchemaFile): string {
       if (!isAccepted(type)) return "";
       return type instanceof UnionType ? sourceForUnion(type, elements) : sourceForDictionary(type, elements);
     }),
-    ...classes.map(type => classSource(type, elements)),
-    ...file.functions.map(fn => sourceForFunction(fn, elements)),
+    ...classes.map(type => classSource(type, elements, ofModule)),
+    ...file.functions.map(fn => sourceForFunction(fn, elements, ofModule)),
     ...file.namespaces.map(namespaceSource),
   ].join("");
   const usesPrivateNames = /\bLK_PRIVATE_/.test(parts);

@@ -1,6 +1,6 @@
 import * as b from "../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::checker_queries_testing" });
+export default b.module({ rustPath: "crate::checker_queries_testing", removable: "InternalForTesting" });
 
 /** `undefined` in a Bun without the compiler. */
 export const describeCheckerQueries = b.fn({
