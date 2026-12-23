@@ -188,9 +188,10 @@ impl Layout {
         let end = layout.place(image, tables, order, text, start, &code, is_not_text)?;
         layout.code = start..end;
         let is_cut_off = tables.sections.iter().any(|section| {
-            layout.blocks.iter().any(|block| {
-                block.old.contains(&section.address)
-                    && section.size > block.old.end - section.address
+            let part = section.address..section.address + section.size;
+            layout.blocks.iter().any(|Block { old, .. }| {
+                let is_inside = old.start <= part.start && part.end <= old.end;
+                !is_inside && part.start < old.end && old.start < part.end
             })
         });
         if is_cut_off {
@@ -411,6 +412,9 @@ impl Layout {
             });
             if !section.is_loaded() || is_moved {
                 return Err(Error::Moves(name));
+            }
+            if !section.has_bytes() {
+                return Err(Error::Damaged("a dynamic table has no bytes"));
             }
             let start = self.offset_of(section.address);
             for (index, entry) in image
@@ -904,6 +908,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_dynamic_table_whose_header_does_not_lead_to_its_bytes_is_an_error() {
+        let (file, tables) = runtime_with_dynamic_tables();
+        let headers = 0x3000;
+        for (number, field, value) in [(1, 4, elf::NO_BITS), (3, 24, 0x600)] {
+            let mut damaged = file.clone();
+            let at = headers + number * elf::SECTION_HEADER_BYTES + field;
+            put(&mut damaged, at, value.to_le_bytes());
+            assert!(matches!(
+                compact(&damaged, &tables, Order::Shuffled(1)),
+                Err(Error::Damaged(_))
+            ));
+        }
+    }
+
     /// The nine streams of numbers that the build writes, those of `gap` and `target` with their signs folded in.
     fn streams_of(tables: &Tables) -> [Vec<u64>; 9] {
         let folded = |value: i64| ((value << 1) ^ (value >> 63)).cast_unsigned();
@@ -1100,12 +1119,13 @@ mod tests {
                 "{at:#x} {value:#x}"
             );
         }
-        let beyond_the_code =
-            Tables::of(&[".rodata", ".text"], &[(CODE + 0x20, 0x1000, 16, 1, &[])]);
-        assert_eq!(
-            compact(&file, &beyond_the_code, Order::AsLinked),
-            Err(Error::MalformedTables)
-        );
+        for (address, size) in [(CODE + 0x20, 0x1000), (DATA - 1, 0x10)] {
+            let across_an_end = Tables::of(&[".rodata", ".text"], &[(address, size, 1, 1, &[])]);
+            assert_eq!(
+                compact(&file, &across_an_end, Order::AsLinked),
+                Err(Error::MalformedTables)
+            );
+        }
         let mut far = file.clone();
         let data_far_away = (1_u64 << 40) + 0x80;
         put(&mut far, 64 + 2 * 56 + 16, data_far_away.to_le_bytes());

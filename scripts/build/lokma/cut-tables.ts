@@ -69,14 +69,22 @@ const X64 = {
 /** The dynamic relocation that writes the address of a symbol into an entry of the global offset table. */
 const globalData = 6;
 
+/** The names that the linker can take for `name`: `--wrap` and versions of symbols give a name another definition. */
+const spellingsOf = (name: string) => [
+  name,
+  "__wrap_" + name,
+  name.replace(/^__real_/, ""),
+  name.replace(/@.*$/, ""),
+];
+
 /** The linked executable: the bytes at an address, and the addresses of a name. */
 class Linked {
   readonly sections: LoadedSection[];
   /**
-   * What the dynamic linker writes into an entry of the global offset table that the file has no address for, by the
-   * address of the entry. Such a symbol can still be in the executable: a variable of a library that was copied into it.
+   * The symbol whose address the dynamic linker writes into an entry of the global offset table, by the address of the
+   * entry. It can still be in the executable, and has a value then: a variable of a library that was copied into it.
    */
-  readonly filledByLoader = new Map<number, number>();
+  readonly filledByLoader = new Map<number, { name: string; value: number }>();
   readonly #addresses = new Map<string, number[]>();
 
   constructor(elf: ElfFile, path: string) {
@@ -104,10 +112,13 @@ class Linked {
     if (relocations === undefined || exported === undefined) return;
     const entries = readAt(elf.fd, relocations.offset, relocations.size);
     const values = readAt(elf.fd, exported.offset, exported.size);
+    const names = readAt(elf.fd, elf.sections[exported.link]!.offset, elf.sections[exported.link]!.size);
     for (let at = 0; at < entries.length; at += 24) {
       if (entries.readUInt32LE(at + 8) !== globalData) continue;
-      const value = values.readBigUInt64LE(entries.readUInt32LE(at + 12) * 24 + 8);
-      this.filledByLoader.set(Number(entries.readBigUInt64LE(at)), Number(value));
+      const symbol = entries.readUInt32LE(at + 12) * 24;
+      const name = stringAt(names, values.readUInt32LE(symbol));
+      const value = Number(values.readBigUInt64LE(symbol + 8));
+      this.filledByLoader.set(Number(entries.readBigUInt64LE(at)), { name, value });
     }
   }
 
@@ -119,10 +130,9 @@ class Linked {
     return this.sections.find(section => address >= section.address && address < section.address + section.size);
   }
 
-  /** The addresses that a reference to `name` can have: `--wrap` and versions of symbols give a name another definition. */
+  /** The addresses that a reference to `name` can have. */
   addressesOf(name: string): number[] {
-    const spellings = [name, "__wrap_" + name, name.replace(/^__real_/, ""), name.replace(/@.*$/, "")];
-    return spellings.flatMap(spelling => this.#addresses.get(spelling) ?? []);
+    return spellingsOf(name).flatMap(spelling => this.#addresses.get(spelling) ?? []);
   }
 }
 
@@ -130,6 +140,7 @@ interface ObjectSymbols {
   section: (symbol: number) => number;
   value: (symbol: number) => number;
   isLocal: (symbol: number) => boolean;
+  isWeak: (symbol: number) => boolean;
   name: (symbol: number) => string;
 }
 
@@ -148,6 +159,7 @@ function readSymbols(elf: ElfFile): ObjectSymbols | undefined {
     },
     value: symbol => Number(symbols.readBigUInt64LE(symbol * 24 + 8)),
     isLocal: symbol => symbols[symbol * 24 + 4]! >> 4 === 0,
+    isWeak: symbol => symbols[symbol * 24 + 4]! >> 4 === 2,
     name: symbol => stringAt(strings, symbols.readUInt32LE(symbol * 24)),
   };
 }
@@ -358,7 +370,11 @@ class TableBuilder {
           if (this.#isInTable(entry)) {
             const table = this.#table!;
             let held = Number(table.bytes!.readBigUInt64LE(entry - table.address));
-            if (held === 0 && candidates.length > 0) held = this.#linked.filledByLoader.get(entry) ?? 0;
+            const filled = held === 0 ? this.#linked.filledByLoader.get(entry) : undefined;
+            if (filled !== undefined && !spellingsOf(symbols.name(symbol)).includes(filled.name))
+              fail(`the dynamic linker writes the address of ${filled.name} into the table`);
+            if (held === 0 && filled === undefined && !symbols.isWeak(symbol)) fail("nothing fills its entry of the table");
+            if (candidates.length > 0) held ||= filled?.value ?? 0;
             let target = -1;
             if (matches(held)) {
               target = targetAt(held);

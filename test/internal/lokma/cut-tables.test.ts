@@ -263,6 +263,29 @@ describe.concurrent.skipIf(!canLink)("tables for a cut", () => {
     program.writeTables();
   });
 
+  test("a reference that leads to the entry of another import fails", async () => {
+    using dir = tempDir("cut-tables-imports", {
+      "main.c": `
+        void _start(void) {
+          void *first, *second;
+          __asm__ volatile("movq first_import@GOTPCREL(%%rip), %0" : "=r"(first));
+          __asm__ volatile("movq second_import@GOTPCREL(%%rip), %0" : "=r"(second));
+          for (;;) __asm__ volatile("" : : "r"(first), "r"(second));
+        }
+      `,
+      "shared.c": "void first_import(void) {} void second_import(void) {}",
+    });
+    const program = await link(String(dir), { objects: ["main"], shared: "shared" });
+    program.writeTables();
+    const elf = openElf(program.executable, "r")!;
+    closeSync(elf.fd);
+    const { address } = elf.sections.find(section => section.name === ".rela.dyn")!;
+    const [first, second] = [address, address + 24].map(place => wordAt(program.executable, place));
+    patch(program.executable, address, second!);
+    patch(program.executable, address + 24, first!);
+    expect(() => program.writeTables()).toThrow(/the dynamic linker writes the address of \w+_import into the table/);
+  });
+
   test("a thread local that the linker made initial-exec fails", async () => {
     using dir = tempDir("cut-tables-thread-local", {
       "main.c": `
