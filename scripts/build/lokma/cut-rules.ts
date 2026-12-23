@@ -18,6 +18,9 @@
  * | `i:fs`, `i:*` | the program imports the module |
  * | `m:node:fs` | the built-in module stays |
  * | `task:12`, `timer:3` | code that stays makes a task or a timer with the tag (`src/lokma/marks`) |
+ * | `build:sourcemap` | the program was built with it (`src/runtime/cli/lokma_cut.rs`) |
+ * | `build:texts` | the built-in modules of the runtime are texts |
+ * | `build:serves` | an entry point exports something that `bun:main` may serve |
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -84,6 +87,7 @@ type TableKind =
   | "native modules"
   | "builtins"
   | "class list"
+  | "members"
   | "repl";
 
 interface TableShape {
@@ -116,14 +120,20 @@ const objectOf: Record<string, string> = {
   vm_console_functions: "p:console.",
   vm_globals: "g:",
   vm_more_globals: "g:",
+  "lk_intl_define.intl": "g:",
   "vm_define_natives.natives": "g:",
 };
+
+const engineFunctionLists =
+  /^(intl_format_(number|bigint|date|string)_functions|lk_temporal_define_date\.temporal_date_functions)$/;
+
+const calledMembers = new Set(["inspect", "toLocaleString", "toString"]);
 
 const glue = /(^|\/)lokma(\.c)?\.o$/;
 /** They only ask whether a value has a class. No value has one that nothing makes. */
 const asksForClass =
   /^Bun__Bindgen__\w+__(fromJS|fromJSDirect|isInstance|memoryCost|estimatedSize|finalize|visit\w*)$|^bindgen_\w+_js\w+Prototype(Function|Getter|Setter)_|^jsFunctionInherits$|^bindgen_(class_of|is_instance)/;
-const releases = /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop/;
+const releases = /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_simdutf_use_fast$|^lk_parser_use$/;
 /** An executable with a program in it runs no command. */
 const start = "bun_runtime::cli::command::start";
 const commands =
@@ -138,6 +148,8 @@ const marks: Record<string, string> = { lokma_made_task: "task:", lokma_made_tim
 function shapeOf(label: string, size: number): TableShape | undefined {
   const prefix = objectOf[label];
   if (label === "vm_console_functions") return { kind: "functions", stride: 16, prefix: prefix! };
+  if (engineFunctionLists.test(label)) return { kind: "functions", stride: 32, prefix: "w:" };
+  if (/^node_buffer_(prototype|constructor)_members$/.test(label)) return { kind: "members", stride: 32, prefix: "w:" };
   if (prefix !== undefined) return { kind: "properties", stride: 32, prefix };
   if (label === "vm_module_globals") return { kind: "repl", stride: 32, prefix: "" };
   if (/^bindgen_.*_(prototype|constructor|functions|own|properties)$/.test(label) && size % 32 === 0)
@@ -227,6 +239,8 @@ class RuleBuilder {
     for (const [node, table] of this.#tables) this.#addRows(node, table.shape, table.rows);
     this.#addQuestionsForClasses();
     this.#addNativeLoads(loads);
+    this.#addAliases();
+    if (!this.#hasBytecode()) this.#learn(this.#always(), "build:texts");
     this.#addStart();
     for (const [name, prefix] of dispatchers) this.#addDispatcher(name, prefix);
     this.#addGuards();
@@ -347,6 +361,12 @@ class RuleBuilder {
         if (row.name !== undefined && this.#isCode(reference.target) && !this.#names.has(reference.target))
           this.#names.set(reference.target, { name: row.name, prefix });
       }
+      if (kind === "members") {
+        const isBuiltin = !row.fields.some(field => field.at === 16);
+        if (row.name === undefined || isBuiltin || calledMembers.has(row.name)) this.#edge(table, row.node);
+        else this.#when(table, [prefix + row.name], row.node);
+        if (isBuiltin && row.name !== undefined) this.#load(row.node, row.name, ["*"]);
+      }
       if (kind === "properties" || kind === "functions" || kind === "bindings" || kind === "classes") {
         const isAlways =
           row.name === undefined ||
@@ -367,6 +387,21 @@ class RuleBuilder {
       if (kind === "classes" && row.kind === bindgenBuiltin) this.#load(row.node, text, ["*"]);
       if (kind === "classes" && row.kind === bindgenAlias)
         for (const other of rows) if (other.name === text) this.#edge(row.node, other.node);
+    }
+  }
+
+  #addAliases(): void {
+    const table = this.#byLabel.get("node_buffer_aliases");
+    if (table === undefined) return;
+    const texts = [...this.#references[table]!]
+      .sort((a, b) => a.offset - b.offset)
+      .map(reference => this.#textAt(this.#addressOf(table, reference) ?? 0));
+    for (let at = 0; at + 1 < texts.length; at += 2) {
+      const [alias, original] = [texts[at], texts[at + 1]];
+      if (alias === undefined || original === undefined) this.#fail("an alias of `Buffer` has no text");
+      const node = this.#node();
+      this.#when(this.#always(), ["w:" + alias], node);
+      this.#learn(node, "w:" + original);
     }
   }
 
