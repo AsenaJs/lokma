@@ -100,6 +100,8 @@ describe("parseArguments", () => {
       demangler: "/usr/bin/llvm-cxxfilt",
     });
     expect(parse("work", "--demangler=filt", ...paths.slice(1), ...command)).toEqual({ ...parsed, demangler: "filt" });
+    expect(parse(...paths, "--without-minimums", ...command)).toEqual({ ...parsed, withoutMinimums: true });
+    expect(parse(...paths, "--without-declared-uses", ...command)).toEqual({ ...parsed, withoutDeclaredUses: true });
   });
 
   test("leaves every word after the first separator to the command", () => {

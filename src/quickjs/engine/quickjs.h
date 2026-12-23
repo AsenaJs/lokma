@@ -1265,6 +1265,9 @@ JS_EXTERN void JS_SetHostBacktrace(JSRuntime *rt, JSHostBacktraceFunc *func);
 JS_EXTERN void JS_SetAtomicsWaitAsync(JSRuntime *rt, JSCFunction *func);
 /* if can_block is true, Atomics.wait() can be used */
 JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);
+/// Any thread. The `Atomics.wait` that blocks `rt`, or else the next one, calls the interrupt handler, and throws if the
+/// handler says so.
+JS_EXTERN void JS_InterruptAtomicsWait(JSRuntime *rt);
 /* set the [IsHTMLDDA] internal slot */
 JS_EXTERN void JS_SetIsHTMLDDA(JSContext *ctx, JSValueConst obj);
 JS_EXTERN int JS_SetIgnoresAssignment(JSContext *ctx, JSValueConst obj, JSAtom prop);

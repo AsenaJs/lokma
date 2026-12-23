@@ -108,13 +108,12 @@ impl LazyTranspiler {
         };
         let Some(deferred) = defers else {
             if self.made.get().is_none() {
-                bun_removable_features::call_removable_or!(
-                    FileResolution,
-                    ReturnDefault,
-                    { return false },
-                    Self::make,
-                    self,
-                );
+                if bun_removable_features::is_removed(
+                    bun_removable_features::Feature::FileResolution,
+                ) {
+                    return false;
+                }
+                self.make();
             }
             return bun_removable_features::removable_body!(FileResolution, ReturnDefault, {
                 self.with_mut(|transpiler| {
@@ -213,7 +212,6 @@ impl LazyTranspiler {
         unsafe { &mut *self.env.as_ptr() }
     }
 
-    /// The program needs [`Feature::FileResolution`](bun_removable_features::Feature::FileResolution) wherever it may come here.
     #[cold]
     #[inline(never)]
     pub fn make(&self) {
