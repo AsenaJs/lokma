@@ -113,6 +113,8 @@ typedef struct LkRuntime {
     LkInstance *dead;
     LkInstance *ending;
     LkClass *classes;
+    /// Set for good by lk_context_retire(): until then nobody asks whether the realm of a job is retired.
+    bool has_retired_realm;
     LkStateSlot states[LK_UNIT_COUNT];
 } LkRuntime;
 
@@ -338,6 +340,8 @@ JSRuntime *lk_runtime_create(void *bun_vm);
 int64_t lk_runtime_destroy(JSRuntime *rt);
 JSContext *lk_context_create(JSRuntime *rt, void *bun_vm);
 void lk_context_destroy(JSContext *ctx);
+/// From here on no job goes on with script of this realm.
+void lk_context_retire(JSContext *ctx);
 
 /// A second context for the program of `host`: the same global object, intrinsics and state of the units, but its own
 /// registry of modules, its own `LK_UNIT_MODULE` and `LK_UNIT_MODULE_GRAPH` state, and `scope` as the object that holds

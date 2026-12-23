@@ -1012,7 +1012,8 @@ static JSContext *node_vm_context_create(JSContext *from, const NodeVmContextOpt
     realm->importer = js_dup(options->importer);
     bool is_made = json_install(ctx) && collation_install(ctx) && intl_format_install(ctx) && node_vm_remove_engine_globals(ctx) && node_vm_define_console(ctx)
         && node_vm_define_shadow_realm(ctx) && lk_vm_define_temporal(ctx) && lk_intl_define(ctx) && lk_coverage_define_counters(ctx);
-    ctx->holds_jobs = options->has_own_queue;
+    if (options->has_own_queue)
+        js_hold_jobs(ctx);
     if (is_made && atomic_load_explicit(&node_vm_new_contexts_have_gc, memory_order_relaxed)) {
         JSC__JSGlobalObject__addGc(ctx);
         is_made = !JS_HasException(ctx);

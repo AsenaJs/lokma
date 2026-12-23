@@ -88,7 +88,8 @@ size_t lk_scope_open(LkRuntime *runtime)
 
 void lk_scope_close(LkRuntime *runtime, size_t mark)
 {
-    lk_pool_drain(runtime, mark);
+    if (runtime->length > mark)
+        lk_pool_drain(runtime, mark);
     if (runtime->depth == 1 && unlikely(runtime->dead != NULL))
         lk_settle(runtime, mark);
     runtime->depth--;
@@ -964,6 +965,12 @@ JSContext *lk_context_share(JSContext *host, JSValueConst scope)
 void lk_context_release(JSContext *ctx)
 {
     JS_FreeContext(ctx);
+}
+
+void lk_context_retire(JSContext *ctx)
+{
+    lk_context(ctx)->is_retired = true;
+    lk_runtime(ctx)->has_retired_realm = true;
 }
 
 void lk_context_destroy(JSContext *ctx)

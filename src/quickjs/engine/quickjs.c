@@ -441,6 +441,8 @@ struct JSRuntime {
     void *dynamic_code_hooks_opaque;
 
     struct list_head job_list; /* list of JSJobEntry.link */
+    /// Set for good by the first context that holds its jobs back: until then nobody asks whose queue a job belongs to.
+    bool has_held_jobs;
     JSValue async_context;
 
     bool module_normalize_has_attr;
@@ -2930,6 +2932,13 @@ static bool js_release_held_job(JSContext *ctx)
     JS_DupContext(ctx);
     list_add(&e->link, &ctx->rt->job_list);
     return true;
+}
+
+/// `ctx` keeps its jobs until js_release_held_job(). Said before a script of it runs.
+static inline void js_hold_jobs(JSContext *ctx)
+{
+    ctx->holds_jobs = true;
+    ctx->rt->has_held_jobs = true;
 }
 
 int JS_EnqueueJob(JSContext *ctx, JSJobFunc *job_func,
@@ -60941,7 +60950,7 @@ void JS_SetDynamicCodeHooks(JSRuntime *rt, const JSDynamicCodeHooks *hooks,
 /// The context whose queue a job that calls `func` belongs to. It is another than `ctx` only if
 /// one of the two holds its jobs back. Looks behind proxies, bound functions and what an `await`
 /// leaves as its handler, in a loop: a program can bind a function any number of times.
-static JSContext *js_job_context(JSContext *ctx, JSValueConst func)
+static no_inline JSContext *js_job_context_of_many(JSContext *ctx, JSValueConst func)
 {
     JSAsyncFunctionData *waiting = js_async_handler(func);
     if (waiting) {
@@ -60993,6 +61002,11 @@ static JSContext *js_job_context(JSContext *ctx, JSValueConst func)
         }
     }
     return ctx;
+}
+
+static inline JSContext *js_job_context(JSContext *ctx, JSValueConst func)
+{
+    return likely(!ctx->rt->has_held_jobs) ? ctx : js_job_context_of_many(ctx, func);
 }
 
 /// Turns the ring of reactions into jobs. A handler that the outcome does not need can be the last reference to a function, and its
