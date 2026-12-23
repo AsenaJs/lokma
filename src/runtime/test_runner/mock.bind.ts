@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::test_runner::mock" });
+export default b.module({ rustPath: "crate::test_runner::mock", removable: "Test" });
 
 /** What a mock function keeps. JavaScript never sees it. */
 export const MockState = b.class({

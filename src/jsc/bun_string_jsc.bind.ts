@@ -1,6 +1,6 @@
 import * as b from "../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::bun_string_jsc" });
+export default b.module({ rustPath: "crate::bun_string_jsc", removable: "InternalForTesting" });
 
 export const escapeRegExp = b.fn({ args: { input: b.string.allowStringObject }, returns: b.string.utf8, throws: true });
 export const escapeRegExpForPackageNameMatching = b.fn({

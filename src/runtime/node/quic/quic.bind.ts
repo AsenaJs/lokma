@@ -10,6 +10,7 @@ const writesState = { writes: ["TypedArrayElements", "ExternalState"] } as const
 
 /** `internalBinding("quic").Endpoint` of Node. */
 export const QuicEndpoint = b.class({
+  removable: "NodeQuic",
   rustPath: "crate::node::quic::QuicEndpoint",
   thisValue: "this_value",
   construct: { passStructure: true, args: { options: b.any }, capability: "js", throws: true, length: 0 },
@@ -29,6 +30,7 @@ export const QuicEndpoint = b.class({
 });
 
 export const QuicSession = b.class({
+  removable: "NodeQuic",
   rustPath: "crate::node::quic::QuicSession",
   thisValue: "this_value",
   proto: {
@@ -49,6 +51,7 @@ export const QuicSession = b.class({
 });
 
 export const QuicStream = b.class({
+  removable: "NodeQuic",
   rustPath: "crate::node::quic::QuicStream",
   thisValue: "this_value",
   proto: {

@@ -1,7 +1,7 @@
 // Functions that exist to test the binding generator: test/internal/bindgen.test.ts
 import * as b from "../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::bindgen_test" });
+export default b.module({ rustPath: "crate::bindgen_test", removable: "InternalForTesting" });
 
 export const add = b.fn({
   args: {

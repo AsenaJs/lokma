@@ -550,25 +550,29 @@ impl Drop for Core {
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub extern "C" fn Bun__closeAllNodeSqliteDatabasesForTermination(_: &JSGlobalObject) {
-    for core in open_databases() {
-        if core.is_busy() {
-            continue;
+    bun_removable_features::removable_body!(Sqlite, ReturnDefault, {
+        for core in open_databases() {
+            if core.is_busy() {
+                continue;
+            }
+            if core.is_open() {
+                crate::sqlite::connection::Bun__sqliteCheckpointForTermination(core.handle().cast());
+            }
+            core.close(false);
         }
-        if core.is_open() {
-            crate::sqlite::connection::Bun__sqliteCheckpointForTermination(core.handle().cast());
-        }
-        core.close(false);
-    }
+    })
 }
 
 /// The databases that script of a `Bun.ModuleGraph` opened, when that graph is disposed. Runs no JavaScript.
 #[unsafe(no_mangle)]
 pub extern "C" fn Bun__closeNodeSqliteDatabasesOfGraphContext(graph_context: u32) {
-    for core in open_databases() {
-        if core.graph_context.get() == graph_context {
-            core.close(false);
+    bun_removable_features::removable_body!(Sqlite, ReturnDefault, {
+        for core in open_databases() {
+            if core.graph_context.get() == graph_context {
+                core.close(false);
+            }
         }
-    }
+    })
 }
 
 /// A value that is an integer in the range of `int`.

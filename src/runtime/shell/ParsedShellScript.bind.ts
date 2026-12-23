@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::shell::parsed_shell_script" });
+export default b.module({ rustPath: "crate::shell::parsed_shell_script", removable: "Shell" });
 
 export const ParsedShellScript = b.class({
   rustPath: "crate::shell::ParsedShellScript",

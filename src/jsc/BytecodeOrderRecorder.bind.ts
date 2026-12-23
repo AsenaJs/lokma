@@ -1,6 +1,6 @@
 import * as b from "../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::bytecode_order_recorder" });
+export default b.module({ rustPath: "crate::bytecode_order_recorder", removable: "InternalForTesting" });
 
 export const BytecodeOrderTextKind = b.enumeration(["module", "script", "builtin", "internal"]);
 
