@@ -1,3 +1,4 @@
+#define JS_PRIVATE_ON_NON_EXTENSIBLE true
 #include "engine/quickjs.c"
 #include "lokma.h"
 

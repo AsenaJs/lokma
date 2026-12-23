@@ -180,9 +180,9 @@ static void installs(void)
 
 static void errors_have_the_properties_of_javascriptcore(void)
 {
-    IS("names(new Error('x'))", "message,line,column,sourceURL,stack");
-    IS("names(new Error('x', { cause: 1 }))", "message,cause,line,column,sourceURL,stack");
-    IS("names(new AggregateError([1], 'm', { cause: 3 }))", "message,cause,errors,line,column,sourceURL,stack");
+    IS("names(new Error('x'))", "message,originalLine,originalColumn,line,column,sourceURL,stack");
+    IS("names(new Error('x', { cause: 1 }))", "message,cause,originalLine,originalColumn,line,column,sourceURL,stack");
+    IS("names(new AggregateError([1], 'm', { cause: 3 }))", "message,cause,errors,originalLine,originalColumn,line,column,sourceURL,stack");
     IS("flags(new Error('x'), 'stack')", "w-c");
     IS("flags(new Error('x'), 'line')", "w-c");
     IS("(() => { const e = new Error('x'); return [e.line, typeof e.column, e.sourceURL].join() })()", "1,number,test.js");
@@ -190,8 +190,21 @@ static void errors_have_the_properties_of_javascriptcore(void)
     CHECK(holds("/^Error: x\\n    at outer \\(test\\.js:1:\\d+\\)\\n    at test\\.js:2:\\d+$/.test((function outer() { return new Error('x') })\n().stack)"));
     IS("(() => { const e = new Error('m'); e.stack = 5; return e.stack + flags(e, 'stack') })()", "5w-c");
     IS("(() => { const e = new Error('m'); e.stack = undefined; return String(e.stack) })()", "undefined");
-    IS("(() => { const e = new Error('m'); delete e.stack; e.line; return names(e) })()", "message,line,column,sourceURL");
+    IS("(() => { const e = new Error('m'); delete e.stack; e.line; return names(e) })()", "message,originalLine,originalColumn,line,column,sourceURL");
     IS("(() => { const e = Object.freeze(new Error('m')); return head(e) })()", "Error: m");
+}
+
+static void the_position_stands_where_it_is_first_asked_for(void)
+{
+    IS("(() => { class Row extends Error { c0 = 1 } const e = new Row('m'); const first = names(e); e.stack; e.later = 2; return [first, names(e)].join(' ') })()",
+        "message,c0,originalLine,originalColumn,line,column,sourceURL,stack message,c0,originalLine,originalColumn,line,column,sourceURL,stack,later");
+    IS("(() => { const e = new Error('m'); e.added = 1; e.stack; return names(e) })()", "message,added,originalLine,originalColumn,line,column,sourceURL,stack");
+    IS("(() => { const e = new Error('m'); e.line; e.added = 1; return names(e) })()", "message,originalLine,originalColumn,line,column,sourceURL,stack,added");
+    IS("(() => { const e = new (class extends TypeError { c0 = 1 })('m'); return Reflect.ownKeys(e).join() })()",
+        "message,c0,originalLine,originalColumn,line,column,sourceURL,stack");
+    IS("(() => { class Row extends Error { c0 = 1 } const e = new Row('m'); return [Object.keys(e), e.originalLine === e.line, flags(e, 'originalLine')].join() })()", "c0,true,w-c");
+    IS("(() => { const e = new Error('m'); e.added = 1; Object.preventExtensions(e); e.stack; return names(e) })()",
+        "message,originalLine,originalColumn,line,column,sourceURL,stack,added");
 }
 
 static void the_header_is_made_when_the_stack_is_read(void)
@@ -321,7 +334,7 @@ static void positions_are_those_of_the_original_file(void)
     run("/mapped.js", "\nglobalThis.mapped = function mapped() { return new Error('x') }\n");
     CHECK(holds("/^Error: x\\n    at mapped \\(\\/src\\/original\\.ts:102:10\\d\\d\\)\\n    at test\\.js:1:\\d+$/.test(mapped().stack)"));
     IS("(() => { const e = mapped(); return [names(e), e.line, e.originalLine, e.column - e.originalColumn, e.sourceURL, names(e), flags(e, 'originalLine')].join(' ') })()",
-        "message,line,column,sourceURL,stack 102 2 1000 /src/original.ts message,line,column,sourceURL,stack,originalLine,originalColumn w-c");
+        "message,originalLine,originalColumn,line,column,sourceURL,stack 102 2 1000 /src/original.ts message,originalLine,originalColumn,line,column,sourceURL,stack w-c");
 }
 
 static void remaps_a_place_for_other_units(void)
@@ -345,7 +358,7 @@ static void captures_a_stack_for_any_object(void)
     IS("(() => { const o = { name: 'N', message: 'M' }; const r = Error.captureStackTrace(o); return [r, head(o), flags(o, 'stack'), names(o)].join(' ') })()", " Error w-c name,message,stack");
     IS("(() => { const o = {}; (function a() { (function b() { Error.captureStackTrace(o, b) })() })(); return at(o.stack) })()", "at a (test.js)");
     IS("(() => { const o = new TypeError('T'); (function a() { (function b() { Error.captureStackTrace(o, b) })() })(); return [head(o), at(o.stack), names(o)].join(' ') })()",
-        "TypeError: T at a (test.js) message,line,column,sourceURL,stack");
+        "TypeError: T at a (test.js) message,originalLine,originalColumn,line,column,sourceURL,stack");
     IS("(() => { const o = new TypeError('T'); o.stack; Error.captureStackTrace(o); return at(o.stack) })()", "at <anonymous> (test.js)");
     IS("(() => { const o = new TypeError('T'); Error.captureStackTrace(o, () => {}); return o.stack })()", "TypeError: T");
     IS("(() => { const o = {}; Error.captureStackTrace(o, () => {}); return o.stack })()", "Error");
@@ -1112,7 +1125,7 @@ static void writes_the_messages_of_node(void)
 
 static void makes_abort_errors(void)
 {
-    IS("(e => [e.name, e.code, e.message, names(e)].join())(makeAbort())", "AbortError,ABORT_ERR,The operation was aborted,message,line,column,sourceURL,stack");
+    IS("(e => [e.name, e.code, e.message, names(e)].join())(makeAbort())", "AbortError,ABORT_ERR,The operation was aborted,message,originalLine,originalColumn,line,column,sourceURL,stack");
     IS("(e => [e.message, e.cause, flags(e, 'cause')].join())(makeAbort('m', { cause: 5 }))", "m,5,w-c");
     IS("makeAbort(undefined, {}).message", "The operation was aborted");
     IS("makeAbort('m', { get cause() { throw new RangeError('getter') } }).message", "getter");
@@ -1725,6 +1738,7 @@ RUN_TESTS(
     { "installs", installs },
     { "throws for an argument of the wrong type", throws_for_an_argument_of_the_wrong_type },
     { "errors have the properties of JavaScriptCore", errors_have_the_properties_of_javascriptcore },
+    { "the position stands where it is first asked for", the_position_stands_where_it_is_first_asked_for },
     { "the header is made when the stack is read", the_header_is_made_when_the_stack_is_read },
     { "the limit is read when an error is made", the_limit_is_read_when_an_error_is_made },
     { "a thrown error keeps the stack it was made with", a_thrown_error_keeps_the_stack_it_was_made_with },

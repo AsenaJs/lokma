@@ -277,6 +277,21 @@ static void prototypes_have_the_member_order_of_bun(void)
     CHECK(holds("names(BigInt.prototype) === 'toString,toLocaleString,valueOf' && names(Symbol.prototype) === 'description,toString,valueOf'"));
     CHECK(holds("names(Iterator.prototype) === 'toArray,forEach,some,every,find,reduce,map,filter,take,drop,flatMap,chunks,windows,includes,join'"));
     CHECK(holds("(12n).toLocaleString(16) === '12' && BigInt.prototype.toLocaleString.length === 0"));
+    CHECK(holds("names(Number.prototype) === 'toLocaleString,valueOf,toFixed,toExponential,toPrecision,toString'"));
+    CHECK(holds("Reflect.ownKeys(Number).join() === 'length,name,isFinite,isNaN,isSafeInteger,prototype,EPSILON,MAX_VALUE,MIN_VALUE,MAX_SAFE_INTEGER,"
+                "MIN_SAFE_INTEGER,NEGATIVE_INFINITY,POSITIVE_INFINITY,NaN,parseInt,parseFloat,isInteger'"));
+    CHECK(holds("Number.parseInt === parseInt && Number.parseFloat === parseFloat && Number.prototype.constructor === Number"));
+    js("globalThis.TypedArray = Object.getPrototypeOf(Uint8Array)");
+    CHECK(holds("names(TypedArray) === 'length,name,prototype,of,from'"));
+    CHECK(holds("names(TypedArray.prototype) === 'toString,buffer,byteLength,byteOffset,copyWithin,sort,every,filter,entries,includes,fill,find,findLast,"
+                "findIndex,findLastIndex,forEach,indexOf,join,keys,lastIndexOf,length,map,reduce,reduceRight,reverse,set,slice,some,subarray,toLocaleString,"
+                "toReversed,toSorted,with,at,values' && TypedArray.prototype.toString === Array.prototype.toString"));
+    CHECK(holds("[Int8Array, Int16Array, Float32Array, BigUint64Array].every(T => names(T) === 'length,name,prototype,BYTES_PER_ELEMENT'"
+                "  && Object.getPrototypeOf(new T(1)) === T.prototype && !Object.getOwnPropertyDescriptor(T, 'prototype').configurable"
+                "  && new T(1).byteLength === T.BYTES_PER_ELEMENT)"));
+    CHECK(holds("Reflect.ownKeys(Uint8Array.prototype).join() === 'BYTES_PER_ELEMENT,constructor' || Reflect.ownKeys(Uint8Array.prototype).join() === "
+                "'BYTES_PER_ELEMENT,setFromBase64,setFromHex,toBase64,toHex,constructor'"));
+    js("delete globalThis.TypedArray");
     js("delete globalThis.names");
 }
 
@@ -516,6 +531,11 @@ static void instanceof_calls_no_function_of_the_engine(void)
                 "  const bound = Base.bind(null), last = new Last();"
                 "  return last instanceof Base && last instanceof bound && !({} instanceof Base) && !(1 instanceof Base) && 7 instanceof Odd && !(last instanceof Odd) })()"));
     CHECK(holds("[{}, 1, () => {}].every(right => { try { ({}) instanceof right } catch (error) { return error instanceof TypeError } })"));
+    CHECK(holds("(() => { const is = new Function('a, b', 'return a instanceof b'); for (let i = 0; i < 400; i++) is({}, class {});"
+                "  const own = { [Symbol.hasInstance]: Function.prototype[Symbol.hasInstance] };"
+                "  return [Object.create(Function.prototype), Object.create(function () {}), own, new Proxy(Object.create(Function.prototype), {})].every(right =>"
+                "    [{}, 1].every(left => { try { is(left, right) } catch (error) { return error instanceof TypeError } return false })"
+                "    && Function.prototype[Symbol.hasInstance].call(right, {}) === false) })()"));
 }
 
 /// How deep the chain may be is a matter of the build: an optimized one follows it in a loop, as the stock Bun does.
@@ -540,6 +560,55 @@ static void a_string_gives_its_characters_to_a_copy_of_properties(void)
     CHECK(holds("(({0: a, length, ...rest}) => a + length + JSON.stringify(rest))('abc') === 'a3{\"1\":\"b\",\"2\":\"c\"}'"));
     CHECK(holds("Object.keys({...1, ...true, ...Symbol('s'), ...10n, ...null, ...undefined}).length === 0"));
     CHECK(holds("JSON.stringify(Object.assign({}, 'ab', 1, null)) === '{\"0\":\"a\",\"1\":\"b\"}'"));
+}
+
+static void a_copy_skips_a_name_that_is_gone(void)
+{
+    js("globalThis.source = () => ({ a: 1, get b() { delete this.c; this.d = 4; return 2 }, c: 3 });"
+       "globalThis.text = JSON.stringify;");
+    CHECK(holds("(() => { for (let i = 0; i < 100; i++)"
+                "  if (text(Object.assign({}, source())) !== '{\"a\":1,\"b\":2}' || text({ ...source() }) !== '{\"a\":1,\"b\":2}') return false; return true })()"));
+    CHECK(holds("(({ a, ...rest }) => text(rest) === '{\"b\":2}')(source())"));
+    CHECK(holds("Object.keys(Object.assign({}, { get b() { Object.defineProperty(this, 'c', { enumerable: false }); return 2 }, c: 3 })).join() === 'b'"));
+    CHECK(holds("Object.keys({ ...Object.defineProperty({ get b() { Object.defineProperty(this, 'c', { enumerable: true }); return 2 } }, 'c',"
+                "  { value: 3, configurable: true }) }).join() === 'b,c'"));
+    CHECK(holds("(() => { const s = { a: 1, b: 2 }; return Object.keys(Object.assign({ set a(v) { delete s.b } }, s)).join() === 'a' })()"));
+    CHECK(holds("(() => { const a = [1, 2, 3]; Object.defineProperty(a, 0, { get() { a.length = 1; return 0 }, enumerable: true }); return text({ ...a }) === '{\"0\":0}' })()"));
+    js("delete globalThis.source; delete globalThis.text");
+}
+
+static void a_write_below_a_namespace_is_refused(void)
+{
+    static const char text[] = "export let x = 1;";
+    JSValue module = JS_Eval(ctx, text, strlen(text), "sealed", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    JSModuleDef *definition = JS_VALUE_GET_PTR(module);
+    JSValue done = JS_EvalFunction(ctx, module);
+    give("ns", lk_own(ctx, JS_GetModuleNamespace(ctx, definition)));
+    JS_FreeValue(ctx, done);
+    js("globalThis.refused = change => { try { change() } catch (e) { return e instanceof TypeError } return false };");
+    CHECK(holds("['x', 'other', 0, Symbol.iterator].every(key => refused(() => { 'use strict'; Object.create(ns)[key] = 5 })"
+                "  && refused(() => { 'use strict'; Object.create(Object.create(ns))[key] = 5 }) && !Reflect.set(Object.create(ns), key, 5))"));
+    CHECK(holds("!Reflect.set(ns, 'x', 5, {}) && !Reflect.set(ns, 'other', 5) && refused(() => Object.assign(Object.create(ns), { x: 1 }))"));
+    CHECK(holds("(() => { const own = Object.create(ns, { y: { value: 1, writable: true } }); own.y = 2; const middle = Object.create(ns, { x: { value: 1, writable: true } });"
+                "  const below = Object.create(middle); below.x = 3; return own.y === 2 && below.x === 3 })()"));
+    CHECK(holds("(() => { const set = new Function('o, v', \"'use strict'; o.added = v\"), keyed = new Function('o, k, v', \"'use strict'; o[k] = v\"),"
+                "  top = {}, middle = Object.create(top);"
+                "  for (let i = 0; i < 400; i++) { set(Object.create(middle), i); keyed(Object.create(middle), 'added', i) }"
+                "  Object.setPrototypeOf(top, ns);"
+                "  for (let i = 0; i < 400; i++) if (!refused(() => set(Object.create(middle), i)) || !refused(() => keyed(Object.create(middle), 'added', i))) return false;"
+                "  return true })()"));
+    js("delete globalThis.ns; delete globalThis.refused");
+}
+
+static void private_elements_go_on_an_object_that_takes_nothing_new(void)
+{
+    js("globalThis.Back = class { constructor(o) { return o } };"
+       "globalThis.Adds = class extends Back { #a = 1; #m() { return 2 } static read(o) { return o.#a + o.#m() } static write(o) { return o.#a = 5 } };");
+    CHECK(holds("(() => { for (let i = 0; i < 300; i++) for (const o of [Object.freeze({}), Object.preventExtensions({ y: 1 }), Object.seal([1]), Object.freeze(() => 1), {}]) {"
+                "  new Adds(o); if (Adds.read(o) !== 3 || Adds.write(o) !== 5) return false; } return true })()"));
+    CHECK(holds("(() => { const o = Object.freeze({}); new Adds(o); try { new Adds(o) } catch (e) { return e instanceof TypeError && Object.isFrozen(o) } })()"));
+    CHECK(holds("(() => { const o = Object.freeze({}); class Field extends Back { y = 1 } try { new Field(o) } catch (e) { return e instanceof TypeError } })()"));
+    js("delete globalThis.Back; delete globalThis.Adds");
 }
 
 static void a_sort_writes_back_what_it_has_read(void)
@@ -595,5 +664,8 @@ RUN_TESTS({ "prepare", prepare },
     { "instanceof calls no function of the engine", instanceof_calls_no_function_of_the_engine },
     { "instanceof follows a long chain of bound functions", instanceof_follows_a_long_chain_of_bound_functions },
     { "a string gives its characters to a copy of properties", a_string_gives_its_characters_to_a_copy_of_properties },
+    { "a copy skips a name that is gone", a_copy_skips_a_name_that_is_gone },
+    { "a write below a namespace is refused", a_write_below_a_namespace_is_refused },
+    { "private elements go on an object that takes nothing new", private_elements_go_on_an_object_that_takes_nothing_new },
     { "a sort writes back what it has read", a_sort_writes_back_what_it_has_read },
     { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there })
