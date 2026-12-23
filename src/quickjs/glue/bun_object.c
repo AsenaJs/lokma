@@ -44,7 +44,8 @@
     X(bindgen_SemverObject_createSemver)                              \
     X(getTerminalConstructor)                                         \
     X(bindgen_UnsafeObject_createUnsafe)                              \
-    X(getRedisClientConstructor)
+    X(getRedisClientConstructor)                                      \
+    X(bindgen_Secrets_createSecrets)
 
 /// The functions that the generated bindings define.
 #define BUN_OBJECT_GENERATED_FUNCTIONS(X)             \
@@ -163,6 +164,7 @@ BUN_OBJECT_GLUE_FUNCTIONS(BUN_OBJECT_DECLARE_FUNCTION)
 BUN_OBJECT_RUST_GETTERS(BUN_OBJECT_DECLARE_GETTER)
 #undef BUN_OBJECT_DECLARE_GETTER
 
+LkValue lk_profiler_heap_snapshot(JSContext *ctx, LkCallFrame *frame);
 LkValue lk_jsonl_object(JSContext *ctx);
 LkValue BunObject__createBunStdin(JSContext *ctx);
 LkValue BunObject__createBunStderr(JSContext *ctx);
@@ -599,6 +601,7 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_FUNCTION("file", BUN_OBJECT_DONT_DELETE, 1, bindgen_Blob_jsFile),
     BUN_FUNCTION("fileURLToPath", BUN_OBJECT_DONT_DELETE, 1, bindgen_DOMURL_jsFileURLToPath),
     BUN_FUNCTION("gc", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsGc),
+    BUN_FUNCTION("generateHeapSnapshot", BUN_OBJECT_DONT_DELETE, 2, lk_profiler_heap_snapshot),
     BUN_FUNCTION("gunzipSync", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsGunzipSync),
     BUN_FUNCTION("gzipSync", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsGzipSync),
     BUN_VALUE("hash", BUN_OBJECT_DONT_DELETE, bindgen_HashObject_createHash),
@@ -657,6 +660,7 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_FUNCTION("which", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsWhich),
     BUN_VALUE("RedisClient", BUN_OBJECT_DONT_DELETE, getRedisClientConstructor),
     BUN_RUST("redis", BUN_OBJECT_DONT_DELETE, valkey),
+    BUN_VALUE("secrets", BUN_OBJECT_DONT_DELETE, bindgen_Secrets_createSecrets),
     BUN_FUNCTION("write", BUN_OBJECT_DONT_DELETE, 1, bindgen_Blob_jsWrite),
     BUN_FUNCTION("zstdCompressSync", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsZstdCompressSync),
     BUN_FUNCTION("zstdDecompressSync", BUN_OBJECT_DONT_DELETE, 1, bindgen_BunObject_jsZstdDecompressSync),

@@ -1,7 +1,7 @@
 // The native functions that Bun's own modules make with $newCppFunction, each from the code of the function.
 import * as b from "bun-builtins-table";
 import { framesOfModuleGraphsCell, linkAboveNativeEmitterCell, moduleGraphsCell } from "./native-cells.ts";
-import { answering, comparedDeeply, comparedDeeplyCalling, deepComparison } from "./native-code.ts";
+import { answering, comparedDeeply, deepComparison } from "./native-code.ts";
 
 const cpp = (file: string, symbol: string): b.BuiltinPath => `native:NewCppFunction:${file}:${symbol}`;
 
@@ -197,15 +197,11 @@ export default b.declarations(
       { actual: comparedDeeply, expected: comparedDeeply, skipsPrototypes: b.inspected },
     ),
   ),
-  // compareBranch(): of two KeyObjects, wherever it meets them, it calls `equals` of the one in `actual` with the one in `expected`.
   b.static(
     cpp("NodeUtilTypesModule.cpp", "jsFunctionPartialDeepStrictEqual"),
     deepComparison(
       { actual: b.any.optional, expected: b.any.optional },
-      {
-        actual: comparedDeeplyCalling("equals"),
-        expected: [...comparedDeeply, b.retained, b.reachableValuesStoredIn(b.nativeMemory)],
-      },
+      { actual: comparedDeeply, expected: comparedDeeply },
     ),
   ),
   // src/runtime/node/node_assert.rs, emit(): what printMyersDiff of node_assert_binding.bind.ts answers.
@@ -334,11 +330,11 @@ export default b.declarations(
     implementation: b.hostCall,
   }),
 
-  b.static(cpp("ModuleGraph.cpp", "jsFunctionIsFrameOfStoppedModuleGraph"), looksForModuleGraph(b.bool, b.inspected)),
+  b.static(cpp("glue/module_graph.c", "jsFunctionIsFrameOfStoppedModuleGraph"), looksForModuleGraph(b.bool, b.inspected)),
   // The graph need not be one that this program has made: where the programs of a test run share a realm, the library is in one and
   // `new Bun.ModuleGraph()` in another. So the answer is an object whoever reads Bun.ModuleGraph.
   b.static(
-    cpp("ModuleGraph.cpp", "jsFunctionModuleGraphOfFrame"),
+    cpp("glue/module_graph.c", "jsFunctionModuleGraphOfFrame"),
     looksForModuleGraph(b.union(b.object, b.undefined), [
       b.createdIn(b.object, b.nativeCell(moduleGraphsCell)),
       b.returnedFrom(moduleGraphsCell),
@@ -346,7 +342,7 @@ export default b.declarations(
   ),
   // The frame it answers is the operand or one below it: one that native code has made, or the copy of one that node:async_hooks has made.
   b.static(
-    cpp("ModuleGraph.cpp", "jsFunctionModuleGraphFrameOfFrame"),
+    cpp("glue/module_graph.c", "jsFunctionModuleGraphFrameOfFrame"),
     looksForModuleGraph(b.union(b.object, b.undefined), [
       b.returned,
       b.reachableValuesStoredIn(b.result),

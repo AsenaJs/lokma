@@ -475,37 +475,15 @@ impl JSGlobalObject {
         Ok(str)
     }
 
-    pub fn throw_incompatible_option_pair(&self, opt1: &[u8], opt2: &[u8]) -> JsError {
-        self.err(
-            JscError::INCOMPATIBLE_OPTION_PAIR,
-            format_args!(
-                "Option \"{}\" cannot be used in combination with option \"{}\"",
-                bstr::BStr::new(opt1),
-                bstr::BStr::new(opt2)
-            ),
-        )
-        .throw()
-    }
-
-    pub fn throw_invalid_scrypt_params(&self) -> JsError {
-        let err = bun_boringssl::c::ERR_peek_last_error();
-        bun_boringssl::c::ERR_clear_error();
-        if err != 0 {
-            let mut buf = [0u8; 256];
-            let msg = bun_boringssl::c::error_string(err, &mut buf);
-            return self
-                .err(
-                    JscError::CRYPTO_INVALID_SCRYPT_PARAMS,
-                    format_args!("Invalid scrypt params: {}", bstr::BStr::new(msg)),
-                )
-                .throw();
-        }
-
-        self.err(
-            JscError::CRYPTO_INVALID_SCRYPT_PARAMS,
-            format_args!("Invalid scrypt params"),
-        )
-        .throw()
+    /// Renders `value` the way Node's `ERR_OUT_OF_RANGE` does.
+    pub(crate) fn inspect_for_out_of_range_message(
+        global: &Self,
+        value: JSValue,
+    ) -> JsResult<bun_core::String> {
+        crate::top_scope!(scope, global);
+        let str = Bun__ErrorCode__inspectForOutOfRangeMessage(global, value);
+        scope.return_if_exception()?;
+        Ok(str)
     }
 
     /// "The {argname} argument must be of type {typename}. Received {value}"
@@ -1372,6 +1350,11 @@ unsafe extern "C" {
     ) -> BunString;
 
     safe fn Bun__ErrorCode__inspectForErrorMessage(
+        global: &JSGlobalObject,
+        value: JSValue,
+    ) -> BunString;
+
+    safe fn Bun__ErrorCode__inspectForOutOfRangeMessage(
         global: &JSGlobalObject,
         value: JSValue,
     ) -> BunString;

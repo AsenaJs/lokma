@@ -285,6 +285,31 @@ fn oaep() -> NormalizedAlgorithm {
 }
 
 #[test]
+fn zero_iterations_are_found_by_the_job() {
+    let key = kdf_key(Pbkdf2, &[0; 4]);
+    for length in [0, 128] {
+        let operation = DeriveBitsOperation::new(pbkdf2(0), &key, Some(length)).unwrap();
+        assert!(operation.run().is_err(), "length {length}");
+    }
+}
+
+#[test]
+fn gcm_decryption_shorter_than_the_tag_is_refused_before_it_runs() {
+    let key = secret(AesGcm);
+    for (tag_length, data_len, is_refused) in [
+        (None, 3, true),
+        (None, 15, true),
+        (None, 16, false),
+        (Some(96), 11, true),
+        (Some(96), 12, false),
+    ] {
+        let normalized = aead(AesGcm, &[0; 12], &[], tag_length);
+        let operation = CipherOperation::new(CipherDirection::Decrypt, normalized, &key, data_len);
+        assert_eq!(operation.is_err(), is_refused, "{tag_length:?} {data_len}");
+    }
+}
+
+#[test]
 fn cipher_errors() {
     use CipherDirection::{Decrypt as Dec, Encrypt as Enc};
     const IV16: Expect = operation("algorithm.iv must contain exactly 16 bytes");

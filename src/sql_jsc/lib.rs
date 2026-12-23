@@ -19,6 +19,7 @@ pub use jsc::{JSGlobalObject, JSValue};
 pub enum LinkedSignatures {}
 
 pub mod mysql;
+pub mod node_sqlite;
 pub mod postgres;
 pub mod sqlite;
 

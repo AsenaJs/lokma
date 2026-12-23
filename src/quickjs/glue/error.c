@@ -1533,6 +1533,8 @@ static int error_define_function(JSContext *ctx, JSValueConst object, const char
 static int error_on_interrupt(JSContext *ctx, void *opaque)
 {
     ErrorRuntime *state = opaque;
+    if (unlikely(lk_sampler))
+        lk_sampler(ctx, false);
     if (!atomic_exchange_explicit(&state->trap, false, memory_order_acq_rel))
         return 0;
     JSC__JSGlobalObject__throwTerminationException(ctx);
@@ -1765,10 +1767,12 @@ LkValue JSC__VM__terminationException(JSRuntime *rt)
 }
 
 /// Other threads call this one. A script that asks for its own end does not get to its next statement: with the counters
-/// at zero, `lk_call_native` looks for an interrupt when the function that asked returns.
+/// at zero, `lk_call_native` looks for an interrupt when the function that asked returns. A thread that is blocked in
+/// `Atomics.wait` reaches no counter, so the engine is told to wake it.
 void JSC__VM__notifyNeedTermination(JSRuntime *rt)
 {
     atomic_store_explicit(&error_runtime(rt)->trap, true, memory_order_release);
+    JS_InterruptAtomicsWait(rt);
     if (!lk_thread_runtime || lk_thread_runtime->rt != rt)
         return;
     struct list_head *element;
@@ -2682,6 +2686,14 @@ static bool error_append_out_of_range(StringBuffer *text, LkValue value)
         string_buffer_putc8(text, 'n');
     JS_FreeValue(ctx, string);
     return true;
+}
+
+BunString Bun__ErrorCode__inspectForOutOfRangeMessage(JSContext *ctx, LkValue value)
+{
+    StringBuffer text;
+    string_buffer_init(ctx, &text, 32);
+    bool is_whole = error_append_out_of_range(&text, value);
+    return error_text_end(&text, is_whole);
 }
 
 static LkValue error_argument(const LkCallFrame *frame, uint32_t i)

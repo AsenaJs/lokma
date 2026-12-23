@@ -96,6 +96,9 @@ int32_t Bun__StringDecoder__encoding(JSContext *ctx, LkValue value);
 LkValue Bun__makeArrayBufferWithBytesNoCopy(JSContext *ctx, const void *bytes, size_t length,
     void (*release)(void *bytes, void *context), void *context);
 
+struct BufferNative;
+LkValue JSC__ArrayBuffer__toJS(struct BufferNative *native, JSContext *ctx);
+
 LkValue JSBuffer__prototype(JSContext *ctx);
 LkValue lk_node_buffer_constructor(JSContext *ctx);
 LkValue lk_node_buffer_string_decoder(JSContext *ctx);
@@ -605,6 +608,16 @@ LkValue JSBuffer__bufferOfArrayBuffer(JSContext *ctx, LkValue array_buffer, size
     if (track)
         count = byte_offset <= (size_t)storage->byte_length ? storage->byte_length - byte_offset : 0;
     return lk_own(ctx, node_buffer_view(ctx, lk_dup(array_buffer), byte_offset, count, track));
+}
+
+/// The bytes of `backing_store` stay where they are.
+LkValue JSBuffer__createWithArrayBuffer(JSContext *ctx, struct BufferNative *backing_store)
+{
+    LkValue buffer = JSC__ArrayBuffer__toJS(backing_store, ctx);
+    if (buffer == LK_EMPTY)
+        return LK_EMPTY;
+    size_t length = JS_VALUE_GET_OBJ(lk_decode(buffer))->u.array_buffer->byte_length;
+    return lk_own(ctx, node_buffer_view(ctx, lk_dup(buffer), 0, length, false));
 }
 
 LkValue JSBuffer__bufferOfView(JSContext *ctx, LkValue view, size_t byte_offset, size_t length)

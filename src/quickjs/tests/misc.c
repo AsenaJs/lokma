@@ -26,14 +26,6 @@ char *__cxa_demangle(const char *name, char *buffer, size_t *length, int *status
     return strcmp(name, "getppid") ? NULL : strdup("demangled_getppid()");
 }
 
-size_t simdutf__base64_encode(const char *input, size_t length, char *output, int is_urlsafe)
-{
-    if (!is_urlsafe || length != 2 || memcmp(input, "hi", 2))
-        return 0;
-    memcpy(output, "aGk", 3);
-    return 3;
-}
-
 static MiscFeature feature_described = { .text = (const uint8_t *)"a part of Bun", .text_length = 13 };
 static uint16_t feature_asked;
 
@@ -146,13 +138,6 @@ static void sets_a_prototype_without_asking(void)
     Bun__JSValue__setPrototypeDirect(js("Array.prototype"), js("Object.prototype"), ctx);
     CHECK(!JS_HasException(ctx));
     js("delete globalThis.object; delete globalThis.proto; delete globalThis.first; delete globalThis.second");
-}
-
-static void has_no_temporal_objects(void)
-{
-    CHECK(Bun__JSValue__temporalType(js("new Date()")) == 0);
-    CHECK(Bun__JSValue__temporalType(js("5")) == 0);
-    CHECK(holds("typeof Temporal === 'undefined'"));
 }
 
 static void tells_the_kind_of_a_wrapper(void)
@@ -361,13 +346,6 @@ static void asks_what_class_a_value_is_of(void)
     js("delete globalThis.brands; delete globalThis.blob; delete globalThis.stream; delete globalThis.sink; delete globalThis.pair");
 }
 
-static void encodes_base64_for_urls(void)
-{
-    char output[8] = { 0 };
-    CHECK(WTF__base64URLEncode("hi", 2, output, sizeof(output)) == 3);
-    CHECK(!memcmp(output, "aGk", 3));
-}
-
 static size_t captured_error_output(void (*write_to_error)(void), char *output, size_t capacity)
 {
     int ends[2];
@@ -567,7 +545,6 @@ static void ends_a_program_that_needs_removed_code(void)
 
 RUN_TESTS({ "reads what a function is bound to", reads_what_a_function_is_bound_to },
     { "sets a prototype without asking", sets_a_prototype_without_asking },
-    { "has no Temporal objects", has_no_temporal_objects },
     { "tells the kind of a wrapper", tells_the_kind_of_a_wrapper },
     { "tells the kind of a function", tells_the_kind_of_a_function },
     { "knows the prototypes of every realm", knows_the_prototypes_of_every_realm },
@@ -578,7 +555,6 @@ RUN_TESTS({ "reads what a function is bound to", reads_what_a_function_is_bound_
     { "freezes", freezes },
     { "defines a property that stays", defines_a_property_that_stays },
     { "asks what class a value is of", asks_what_class_a_value_is_of },
-    { "encodes base64 for URLs", encodes_base64_for_urls },
     { "dumps a stack", dumps_a_stack },
     { "sets the mode of a terminal", sets_the_mode_of_a_terminal },
     { "throws for a removed feature", throws_for_a_removed_feature },

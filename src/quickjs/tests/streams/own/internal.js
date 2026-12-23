@@ -400,11 +400,11 @@
   }
 
   {
-    const values = [new ReadableStream(), new WritableStream(), new TransformStream(), {}];
+    const values = [new ReadableStream(), new WritableStream(), new TransformStream(), {}, new TextEncoderStream()];
     for (const [index, name] of ["readable", "writable", "transform"].entries()) {
       const brand = load(`internal:webstreams/${name}`)[`${name}Brand`];
       const known = values.map(value => brand?.of(value) !== undefined);
-      same(known, values.map((_, i) => i === index), `the brand that $inherits of native code asks for, ${name}`);
+      same(known, values.map((_, i) => i === index || (index === 2 && i === 4)), `the brand that $inherits of native code asks for, ${name}`);
     }
   }
 

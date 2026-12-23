@@ -223,7 +223,7 @@ pub(crate) fn thread_cpu_usage<'a>(
 ) -> bindgen::Result<'a, JsLocal<'a>> {
     let mut numbers = [0.0; 2];
     if !previous.is_undefined() {
-        cx.validate_object(previous, c"prevValue")?;
+        cx.default_realm().validate_object(previous, &"prevValue")?;
         let global = cx.global();
         let values = read_previous_usage(global, previous.to_js())?;
         for ((name, value), number) in

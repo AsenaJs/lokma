@@ -8,28 +8,23 @@ use std::borrow::Cow;
 use bun_core::{StackCheck, String as BunString};
 
 use crate::bindgen::{BufferSource, JsLocal, JsScope, JsWrapper, RegExpObject};
-use crate::crypto_key::{JSCryptoKey, JSKeyObject};
 use crate::js_array_buffer::{JSArrayBuffer, JSArrayBufferView};
 use crate::js_map::{JSMap, JSSet};
 use crate::js_object::{Identifier, PropertyNameArray};
 use crate::node_util_types::boxed_primitive_value;
 use crate::typed_elements::{ElementKind, contains_in_order};
-use crate::webcore::DOMURL;
+use crate::webcore::{CryptoKey, DOMURL};
+use crate::webcore_types::serializable;
 use crate::{
     ArrayBuffer, JSGlobalObject, JSObject, JSType, JSValue, JsResult, MarkedValues, StringJsc,
     host_fn,
 };
 
 unsafe extern "C" {
-    safe fn SnapshotFormat__isArray(global: &JSGlobalObject, value: JSValue) -> bool;
     safe fn Bun__JSValue__objectPrototypeToString(
         global: &JSGlobalObject,
         value: JSValue,
     ) -> JSValue;
-    safe fn Bun__CryptoKey__equals(
-        a: JsLocal<'_, JSCryptoKey>,
-        b: JsLocal<'_, JSCryptoKey>,
-    ) -> bool;
     safe fn JSC__JSValue__strictDeepEquals(a: JSValue, b: JSValue, global: &JSGlobalObject)
     -> bool;
     safe fn JSC__JSObject__ownEnumerableKeys(
@@ -163,11 +158,11 @@ impl<'a, 'cx> Walk<'a, 'cx> {
         }
 
         match (
-            actual.downcast::<JSKeyObject>(),
-            expected.downcast::<JSKeyObject>(),
+            serializable::is_key_object(actual.to_js()),
+            serializable::is_key_object(expected.to_js()),
         ) {
-            (None, None) => {}
-            (Some(_), Some(_)) => {
+            (false, false) => {}
+            (true, true) => {
                 if !self.key_objects_equal(actual, expected)? {
                     return Ok(false);
                 }
@@ -177,12 +172,15 @@ impl<'a, 'cx> Walk<'a, 'cx> {
         }
 
         match (
-            actual.downcast::<JSCryptoKey>(),
-            expected.downcast::<JSCryptoKey>(),
+            actual.as_value().as_wrapper::<CryptoKey>(),
+            expected.as_value().as_wrapper::<CryptoKey>(),
         ) {
             (None, None) => {}
             (Some(actual_key), Some(expected_key)) => {
-                if !Bun__CryptoKey__equals(actual_key, expected_key) {
+                if !actual_key
+                    .payload_guard()
+                    .equals(expected_key.as_value().as_value())
+                {
                     return Ok(false);
                 }
                 return self.guarded(actual, expected, Self::object_subset);
@@ -270,10 +268,8 @@ impl<'a, 'cx> Walk<'a, 'cx> {
         }
 
         let global = self.cx.global();
-        let actual_is_array =
-            host_fn::from_js_host_call_generic(global, || SnapshotFormat__isArray(global, a))?;
-        let expected_is_array =
-            host_fn::from_js_host_call_generic(global, || SnapshotFormat__isArray(global, b))?;
+        let actual_is_array = crate::JSArray::is_array(global, a)?;
+        let expected_is_array = crate::JSArray::is_array(global, b)?;
         if actual_is_array != expected_is_array {
             return Ok(false);
         }

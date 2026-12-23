@@ -151,6 +151,11 @@ bool lk_lazy_has_waiting(JSContext *context, JSValueConst object)
     return result;
 }
 
+uint32_t lk_builtin_modules_from_bytecode(void)
+{
+    return 3;
+}
+
 uint32_t lk_builtin_modules_compiled(void)
 {
     return 5;
@@ -356,6 +361,7 @@ static void answers_for_the_process(void)
     offer("snapshot", jsFunction_heapProfilerHasSnapshot);
     offer("stack", jsFunction_nativeStackTrace);
     offer("compiled", jsInternalModulesCompiledFromSource);
+    offer("from_bytecode", jsInternalModulesLoadedFromBytecode);
     CHECK(holds("emit('warning') === undefined && emit('critical') === undefined"));
     CHECK(emitted == 24);
     js("emit(Symbol())");
@@ -363,7 +369,7 @@ static void answers_for_the_process(void)
     CHECK(holds("emit('warning\\0extra') === undefined") && emitted == 244);
     CHECK(holds("!watched()"));
     is_watched = true;
-    CHECK(holds("watched() && snapshot() === false && compiled() === 5"));
+    CHECK(holds("watched() && snapshot() === false && compiled() === 5 && from_bytecode() === 3"));
     is_snapshot_kept = true;
     CHECK(holds("snapshot() === true"));
     is_snapshot_kept = false;

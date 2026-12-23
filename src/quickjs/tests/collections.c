@@ -97,6 +97,10 @@ static void knows_the_length_and_the_holes(void)
 {
     CHECK(JSC__JSArray__length(js("[1, 2, 3]")) == 3);
     CHECK(JSC__JSArray__length(js("new Array(4294967295)")) == 4294967295u);
+    CHECK(JSC__JSArray__isArray(ctx, js("[]")) && JSC__JSArray__isArray(ctx, js("new Proxy([], {})")));
+    CHECK(!JSC__JSArray__isArray(ctx, js("({ length: 0 })")) && !JSC__JSArray__isArray(ctx, js("'text'")));
+    LkValue revoked = js("const { proxy, revoke } = Proxy.revocable([], {}); revoke(); proxy");
+    CHECK(!JSC__JSArray__isArray(ctx, revoked) && threw("TypeError"));
     CHECK(JSC__JSArray__vectorLength(js("[1, 2, 3]")) >= 3);
     CHECK(JSC__JSArray__vectorLength(js("const s = []; s[9] = 1; s")) == 0);
 

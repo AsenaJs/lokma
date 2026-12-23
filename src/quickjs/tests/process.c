@@ -575,6 +575,15 @@ void Bun__FetchResponse_finalize(void *context)
 
 const char *Bun__userAgent = "Bun";
 
+uint32_t *Bun__coverageCounters(size_t *length)
+{
+    return NULL;
+}
+
+void Bun__enableCoverageCounters(void)
+{
+}
+
 void *Bun__getVM(void)
 {
     return the_vm;
@@ -673,6 +682,16 @@ uint32_t Bun__Bindgen__DomContextNative__generateIdentifier(void)
 JSContext *lk_node_vm_create_shadow(JSContext *from)
 {
     return NULL;
+}
+
+LkValue lk_temporal_object(JSContext *ctx)
+{
+    return LK_UNDEFINED;
+}
+
+bool lk_temporal_define_date(JSContext *ctx)
+{
+    return true;
 }
 
 LkValue lk_shadow_realm_constructor(JSContext *ctx)

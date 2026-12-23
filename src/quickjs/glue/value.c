@@ -437,9 +437,9 @@ static JSValue value_function_name(JSContext *ctx, JSObject *p)
     JSValueConst name = value_own_data(ctx, p, JS_ATOM_name, &found);
     if (!JS_IsString(name))
         return js_empty_string(JS_GetRuntime(ctx));
-    if (p->class_id == JS_CLASS_BOUND_FUNCTION)
-        return value_without_bound_prefix(ctx, name);
-    return js_dup(name);
+    if (value_is_bytecode_function(p))
+        return js_dup(name);
+    return value_without_bound_prefix(ctx, name);
 }
 
 static bool value_is_empty_text(JSValueConst text)

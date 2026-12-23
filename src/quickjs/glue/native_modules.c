@@ -16,6 +16,10 @@ size_t JSC__VM__runGC(JSRuntime *rt, bool sync);
 void JSC__VM__releaseWeakRefs(JSRuntime *rt);
 uint8_t JSC__JSGlobalObject__drainMicrotasks(JSContext *ctx);
 LkValue lk_heap_snapshot(JSContext *ctx, LkCallFrame *frame);
+LkValue lk_profiler_start_sampling(JSContext *ctx, LkCallFrame *frame);
+LkValue lk_profiler_stack_traces(JSContext *ctx, LkCallFrame *frame);
+LkValue lk_profiler_profile(JSContext *ctx, LkCallFrame *frame);
+LkValue lk_profiler_start_remote_debugger(JSContext *ctx, LkCallFrame *frame);
 LkValue *lk_strong_values(JSRuntime *rt, size_t *count);
 int getRSS(size_t *rss);
 int getPeakRSS(size_t *peak);
@@ -597,6 +601,19 @@ static size_t native_modules_instance_size(LkValue value, const BindgenClass *ty
     return size + (type->memory_cost ? type->memory_cost : type->estimated_size)(payload);
 }
 
+/// What a heap snapshot gives as the size of an object, the struct of a generated class included.
+size_t lk_object_memory(const JSObject *object)
+{
+    LkValue value = lk_peek(JS_MKPTR(JS_TAG_OBJECT, (JSObject *)object));
+    const BindgenClass *type = bindgen_class_of(value);
+    return native_modules_object_size(object) + (type && object->u.opaque ? native_modules_instance_size(value, type) : 0);
+}
+
+size_t lk_string_memory(const JSString *string)
+{
+    return native_modules_string_size(string);
+}
+
 static LkValue native_modules_estimate_shallow_memory_usage(JSContext *ctx, LkCallFrame *frame)
 {
     JSValueConst value = frame->argc ? lk_decode(frame->argv[0]) : JS_UNDEFINED;
@@ -702,6 +719,25 @@ static LkValue native_modules_set_time_zone(JSContext *ctx, LkCallFrame *frame)
     return lk_own(ctx, result);
 }
 
+LkValue ByteRangeMapping__findExecutedLines(JSContext *ctx, const BunString *source_url, bool ignore_source_map);
+
+/// The row that the table of `bun test --coverage` has for a file so far.
+static LkValue native_modules_code_coverage_for_file(JSContext *ctx, LkCallFrame *frame)
+{
+    BunString name = lk_to_bun(ctx, frame->argc ? lk_decode(frame->argv[0]) : JS_UNDEFINED);
+    if (name.tag == LK_BUN_STRING_DEAD)
+        return LK_EMPTY;
+    bool ignores_source_map = frame->argc > 1 && JS_ToBool(ctx, lk_decode(frame->argv[1])) > 0;
+    LkValue row = ByteRangeMapping__findExecutedLines(ctx, &name, ignores_source_map);
+    if (name.tag == LK_BUN_STRING_IMPL)
+        lk_impl_deref(name.impl.wtf);
+    if (row == LK_NULL)
+        return lk_own(ctx, JS_ThrowPlainError(ctx, "No source for file"));
+    if (row == LK_UNDEFINED)
+        return lk_own(ctx, JS_NewArray(ctx));
+    return row;
+}
+
 /// What quickjs-ng can answer, in the order of Bun. A missing name is `undefined` to `require` and a `SyntaxError` to `import`.
 LkValue lk_native_module_BunJSC(JSContext *ctx)
 {
@@ -720,6 +756,8 @@ LkValue lk_native_module_BunJSC(JSContext *ctx)
         { "getRandomSeed", native_modules_get_random_seed },
         { "heapSize", native_modules_heap_size },
         { "heapStats", native_modules_heap_stats },
+        { "startSamplingProfiler", lk_profiler_start_sampling },
+        { "samplingProfilerStackTraces", lk_profiler_stack_traces },
         { "noInline", native_modules_leave_the_compiler },
         { "isRope", native_modules_is_rope },
         { "memoryUsage", native_modules_memory_usage },
@@ -730,9 +768,11 @@ LkValue lk_native_module_BunJSC(JSContext *ctx)
         { "releaseWeakRefs", native_modules_release_weak_refs },
         { "reoptimizationRetryCount", native_modules_reoptimization_retry_count },
         { "setRandomSeed", native_modules_set_random_seed },
+        { "startRemoteDebugger", lk_profiler_start_remote_debugger },
         { "totalCompileTime", native_modules_total_compile_time },
         { "getProtectedObjects", native_modules_protected_objects },
         { "generateHeapSnapshotForDebugging", lk_heap_snapshot },
+        { "profile", lk_profiler_profile },
         { "setTimeZone", native_modules_set_time_zone },
         { "serialize", bindgen_StructuredClone_jsSerialize },
         { "deserialize", bindgen_StructuredClone_jsDeserialize },
@@ -741,6 +781,7 @@ LkValue lk_native_module_BunJSC(JSContext *ctx)
         { "describe", native_modules_describe },
         { "describeArray", native_modules_describe_array },
         { "setTimezone", native_modules_set_time_zone },
+        { "codeCoverageForFile", native_modules_code_coverage_for_file },
     };
     LkValue exports = lk_own(ctx, JS_NewObject(ctx));
     for (size_t i = 0; i < countof(functions) && exports != LK_EMPTY; i++) {

@@ -61,6 +61,15 @@ static const char *text_of(JSContext *ctx, LkValue value)
     return text;
 }
 
+uint32_t *Bun__coverageCounters(size_t *length)
+{
+    return NULL;
+}
+
+void Bun__enableCoverageCounters(void)
+{
+}
+
 void *Bun__getVM(void)
 {
     return (void *)0x1234567890ull;
@@ -541,14 +550,19 @@ LkValue CryptoObject__create(JSContext *ctx)
     return lk_own(ctx, JS_Eval(ctx, "new (class Crypto { kind = 'crypto' })", 38, "crypto", JS_EVAL_TYPE_GLOBAL));
 }
 
-LkValue createSubtleCrypto(JSContext *ctx)
-{
-    return make_object(ctx, "subtle");
-}
-
 LkValue createJSDOMFileConstructor(JSContext *ctx)
 {
     return make_object(ctx, "File");
+}
+
+LkValue lk_temporal_object(JSContext *ctx)
+{
+    return LK_UNDEFINED;
+}
+
+bool lk_temporal_define_date(JSContext *ctx)
+{
+    return true;
 }
 
 LkValue lk_shadow_realm_constructor(JSContext *ctx)
@@ -1022,13 +1036,10 @@ static void navigator_describes_the_machine(void)
     CHECK(holds("Object.getOwnPropertyDescriptor(navigator, 'platform').get.name === 'get platform' && Object.getPrototypeOf(navigator) === Object.prototype"));
 }
 
-static void crypto_checks_its_receiver(void)
+static void crypto_is_what_rust_makes(void)
 {
-    CHECK(holds("crypto.kind === 'crypto' && crypto.subtle.kind === 'subtle' && crypto.subtle === crypto.subtle"));
-    js("crypto.subtle = 5");
-    CHECK(holds("crypto.subtle.kind === 'subtle' && shape('subtle', Object.getPrototypeOf(crypto)) === 'AE-'"));
-    CHECK(holds("(d => d.get.name === 'get subtle' && d.set.name === 'set subtle' && d.set.length === 1)(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(crypto), 'subtle'))"));
-    CHECK(holds("(() => { try { Object.getPrototypeOf(crypto).subtle } catch (error) { return error.code === 'ERR_INVALID_THIS' } })()"));
+    CHECK(holds("crypto.kind === 'crypto' && crypto === crypto"));
+    CHECK(holds("Reflect.ownKeys(Object.getPrototypeOf(crypto)).join() === 'constructor'"));
 }
 
 static void objects_of_the_realm_outlive_their_names(void)
@@ -1402,20 +1413,20 @@ static void each_test_file_gets_a_realm(void)
     CHECK(holds("typeof leftover === 'undefined' && Bun.kind === 'Bun'"));
 }
 
-static void import_nothing(JSContext *context, const char *referrer, const char *specifier, JSValue token, JSValueConst attributes, void *opaque)
+static int import_nothing(JSContext *context, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSValueConst *resolving_functions, void *opaque)
 {
-    JS_FreeValue(context, token);
+    return 0;
 }
 
 static void a_shadow_realm_is_a_realm_of_its_own(void)
 {
     CHECK(holds("Object.getOwnPropertyNames(globalThis).includes('ShadowRealm') && !Object.keys(globalThis).includes('ShadowRealm')"));
-    JS_SetDynamicImportFunc(rt, import_nothing, NULL);
+    JS_SetImportCallFunc(rt, import_nothing, NULL);
     int contexts = dom_contexts;
     calls[0] = 0;
     JSContext *shadow = lk_realm_create_shadow(ctx);
     CHECK(shadow && shadow != ctx && noted("json;error;module;"));
-    CHECK(rt->dynamic_import == import_nothing && default_global == ctx && vm_runtime(rt)->realm == ctx);
+    CHECK(rt->import_call == import_nothing && default_global == ctx && vm_runtime(rt)->realm == ctx);
     CHECK(lk_realm_default(shadow) == shadow && vm_realm(shadow)->derived_from == vm_realm(ctx)->serial);
     const DomContext *dom = Bun__Bindgen__DomContextNative__ofRealm(shadow);
     CHECK(dom->realm == shadow && dom->identifier >= 100 && dom_contexts == contexts + 1);
@@ -1431,7 +1442,7 @@ static void a_shadow_realm_is_a_realm_of_its_own(void)
     json_fails = true;
     CHECK(!lk_realm_create_shadow(ctx) && threw("TypeError"));
     json_fails = false;
-    CHECK(rt->dynamic_import == import_nothing && default_global == ctx && vm_runtime(rt)->realm == ctx);
+    CHECK(rt->import_call == import_nothing && default_global == ctx && vm_runtime(rt)->realm == ctx);
     calls[0] = 0;
     JSContext *plain = lk_context_create(rt, lk_context(ctx)->bun_vm);
     CHECK(!lk_realm_create_shadow(plain) && noted("shadow of a context;") && threw("TypeError"));
@@ -1440,16 +1451,16 @@ static void a_shadow_realm_is_a_realm_of_its_own(void)
     lk_context_destroy(shadow);
     collect();
     CHECK(dom_contexts == contexts);
-    JS_SetDynamicImportFunc(rt, NULL, NULL);
+    JS_SetImportCallFunc(rt, NULL, NULL);
 }
 
 static void one_realm_lasts_through_the_test_files(void)
 {
     JSContext *first = ctx;
-    JS_SetDynamicImportFunc(rt, import_nothing, NULL);
+    JS_SetImportCallFunc(rt, import_nothing, NULL);
     JSContext *lasting = lk_realm_lasting(ctx);
-    CHECK(rt->dynamic_import == import_nothing);
-    JS_SetDynamicImportFunc(rt, NULL, NULL);
+    CHECK(rt->import_call == import_nothing);
+    JS_SetImportCallFunc(rt, NULL, NULL);
     CHECK(lasting != ctx && default_global == ctx && vm_runtime(rt)->realm == ctx && lk_realm_lasting(ctx) == lasting);
     CHECK(lk_realm_default(lasting) == lasting && dom_contexts == 2);
     ctx = Zig__GlobalObject__createForTestIsolation(first);
@@ -1592,7 +1603,7 @@ static const LkTest tests[] = {
     { "base64", base64 },
     { "microtasks and errors", microtasks_and_errors },
     { "navigator describes the machine", navigator_describes_the_machine },
-    { "crypto checks its receiver", crypto_checks_its_receiver },
+    { "crypto is what Rust makes", crypto_is_what_rust_makes },
     { "objects of the realm outlive their names", objects_of_the_realm_outlive_their_names },
     { "console calls", console_calls },
     { "console is an object", console_is_an_object },

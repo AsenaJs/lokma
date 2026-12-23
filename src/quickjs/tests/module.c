@@ -82,13 +82,16 @@ static BunString owned(const char *text)
     return string;
 }
 
-static void read_text(const BunString *string, char *out, size_t size)
+static bool read_text(const BunString *string, char *out, size_t size)
 {
     JSValue value = lk_from_bun(ctx, string);
-    const char *text = JS_ToCString(ctx, value);
+    size_t length;
+    const char *text = JS_ToCStringLen(ctx, &length, value);
+    bool is_whole = strlen(text) == length;
     snprintf(out, size, "%s", text);
     JS_FreeCString(ctx, text);
     JS_FreeValue(ctx, value);
+    return is_whole;
 }
 
 static LkValue error_with(const char *code, const char *message)
@@ -171,11 +174,11 @@ static char statements[256];
 void Zig__GlobalObject__resolve(ModuleStringResult *result, JSContext *realm, const BunString *specifier, const BunString *referrer, BunString *query)
 {
     char name[512], from[512], path[1100], search[512];
-    read_text(specifier, name, sizeof(name));
+    bool is_whole = read_text(specifier, name, sizeof(name));
     read_text(referrer, from, sizeof(from));
     if (resolves_statement)
         snprintf(statements + strlen(statements), sizeof(statements) - strlen(statements), "%s ", name);
-    result->success = resolve_path(name, from, path, sizeof(path), search, sizeof(search));
+    result->success = is_whole && resolve_path(name, from, path, sizeof(path), search, sizeof(search));
     if (result->success) {
         result->result.value = owned(path);
         *query = owned(search);
@@ -1895,6 +1898,45 @@ static void an_import_that_throws_is_not_run_again(void)
     CHECK(holds("log.length === 1 && Object.keys(require.cache).length === 0"));
 }
 
+static void a_required_import_that_has_thrown_is_not_run_again(void)
+{
+    reset();
+    file("/app/main.js", ESM, "import './one.cjs'; import * as two from './two.cjs'; log.push(typeof two.value)");
+    file("/app/one.cjs", CJS, "log.push('one'); try { require('./two.cjs') } catch {}");
+    file("/app/two.cjs", CJS, "log.push('two'); if (log.length < 3) throw 1; exports.value = 2");
+    require_from("/app/x.js");
+    js("require('./main.js')");
+    CHECK(holds("log.join() === 'one,two,undefined'"));
+    reset();
+    file("/app/main.js", ESM, "import './one.cjs'; import './two.cjs'");
+    file("/app/one.cjs", CJS, "try { require('./two.cjs') } catch {} throw new Error('one')");
+    file("/app/two.cjs", CJS, "log.push('two'); if (log.length < 2) throw 1");
+    require_from("/app/x.js");
+    js("require('./main.js')");
+    CHECK(threw("Error"));
+    load("/app/two.cjs");
+    CHECK(holds("log.join() === 'two,two' && error === undefined"));
+    reset();
+    file("/app/main.js", ESM, "import './one.cjs'; import './two.cjs'");
+    file("/app/one.cjs", CJS, "throw new Error('one')");
+    file("/app/two.cjs", CJS, "log.push('two'); if (log.length < 2) throw 1; exports.value = 2");
+    require_from("/app/x.js");
+    js("require('./main.js')");
+    CHECK(threw("Error"));
+    js("try { require('./two.cjs') } catch {}");
+    load("/app/two.cjs");
+    CHECK(holds("log.join() === 'two,two' && ns.value === 2"));
+    reset();
+    file("/app/main.js", ESM, "import './one.cjs'; import './two.cjs'");
+    file("/app/one.cjs", CJS, "try { require('./two.cjs') } catch {} try { require('./inner.js') } catch { log.push('inner') }");
+    file("/app/inner.js", ESM, "import './bad.cjs'; import './two.cjs'");
+    file("/app/bad.cjs", CJS, "throw new Error('bad')");
+    file("/app/two.cjs", CJS, "log.push('two'); if (log.length < 2) throw 1");
+    require_from("/app/x.js");
+    js("require('./main.js')");
+    CHECK(holds("log.join() === 'two,inner'"));
+}
+
 static void holds_commonjs_files_back(void)
 {
     reset();
@@ -2071,6 +2113,17 @@ static void publishes_the_files_of_an_import_to_module_require(void)
     js("evaluate = undefined; log.length = 0");
 }
 
+static void imports_the_whole_specifier(void)
+{
+    reset();
+    file("/app/i.js", ESM, "export const v = 'v'");
+    file("/app/zero.js", ESM, "import('./i.js\\0x').then(() => log.push('loaded'), e => log.push(e.code))");
+    load("/app/zero.js");
+    jobs();
+    CHECK(holds("log.join() === 'ERR_MODULE_NOT_FOUND'"));
+    js("log.length = 0");
+}
+
 static void publishes_the_import_call(void)
 {
     reset();
@@ -2079,7 +2132,7 @@ static void publishes_the_import_call(void)
     file("/app/main.js", ESM, "log.push('before'); import('./i.js').then(() => log.push('caller')); log.push('after')");
     load("/app/main.js");
     jobs();
-    CHECK(holds("log.join() === 'before,after,start file:///app/main.js ./i.js,loaded v,caller'"));
+    CHECK(holds("log.join() === 'before,start file:///app/main.js ./i.js,after,loaded v,caller'"));
     js("log.length = 0");
     file("/app/gone.js", ESM, "import('./no.js').catch(() => log.push('caught'))");
     load("/app/gone.js");
@@ -2565,6 +2618,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "evicts the importers too", evicts_the_importers_too },
     { "keeps the importers outside of a test", keeps_the_importers_outside_of_a_test },
     { "an import that throws is not run again", an_import_that_throws_is_not_run_again },
+    { "a required import that has thrown is not run again", a_required_import_that_has_thrown_is_not_run_again },
     { "holds CommonJS files back", holds_commonjs_files_back },
     { "requires ES modules", requires_es_modules },
     { "refuses a module that waits", refuses_a_module_that_waits },
@@ -2573,7 +2627,7 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "carries the async context", carries_the_async_context },
     { "traces the files of an import", traces_the_files_of_an_import },
     { "publishes the files of an import to module.require", publishes_the_files_of_an_import_to_module_require },
-    { "publishes the import call", publishes_the_import_call },
+    { "imports the whole specifier", imports_the_whole_specifier }, { "publishes the import call", publishes_the_import_call },
     { "makes one more require", makes_one_more_require },
     { "require overtakes an import", require_overtakes_an_import },
     { "has extensions", has_extensions },

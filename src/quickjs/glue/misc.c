@@ -13,7 +13,6 @@ void *Bun__Bindgen__Blob__fromJS(LkValue value);
 LkValue Bun__createErrorWithCode(JSContext *ctx, uint16_t code, const BunString *message);
 LkValue Bun__createCodeGenerationFromStringsError(JSContext *ctx);
 bool Bun__isCodeGenerationFromStringsStrictByFlags(void);
-size_t simdutf__base64_encode(const char *input, size_t length, char *output, int is_urlsafe);
 char *__cxa_demangle(const char *name, char *buffer, size_t *length, int *status);
 void Bun__atexit(void (*function)(void));
 extern volatile sig_atomic_t bun_stdio_modified[3];
@@ -63,12 +62,6 @@ void Bun__JSValue__setPrototypeDirect(LkValue value, LkValue prototype, JSContex
         ctx->std_array_prototype = false;
 }
 
-/// `JSC::TemporalType` of a value. quickjs-ng has no `Temporal`, so no value is one of its objects.
-uint8_t Bun__JSValue__temporalType(LkValue value)
-{
-    return 0;
-}
-
 static JSObject *misc_object(LkValue value)
 {
     JSValueConst object = lk_decode(value);
@@ -91,13 +84,6 @@ static bool misc_is_prototype_of_a_realm(JSObject *object, JSClassID class_id)
             return true;
     }
     return false;
-}
-
-/// A KeyObject and a CryptoKey can only be made by the units crypto-key and webcrypto-core, which are not on quickjs yet. The
-/// first of them takes this function over: false if one of the two is a key and the other is not one that equals it.
-bool lk_crypto_keys_equal(LkValue a, LkValue b)
-{
-    return true;
 }
 
 bool Bun__JSValue__isBigIntObject(LkValue value)
@@ -286,11 +272,6 @@ LkValue jsFunctionInherits(JSContext *ctx, LkCallFrame *frame)
     default:
         abort();
     }
-}
-
-size_t WTF__base64URLEncode(const char *input, size_t length, char *output, size_t output_length)
-{
-    return simdutf__base64_encode(input, length, output, 1);
 }
 
 /// Writes one line per address to the standard error, numbered from 1, with the name of its symbol if the
@@ -555,10 +536,4 @@ __attribute__((noreturn)) void Bun__abortForRemovedFeature(uint16_t feature)
     }
     misc_write_error_text("\n");
     _exit(70);
-}
-
-/// quickjs-ng has no profiler, and nothing here samples a program yet.
-LkValue jsFunction_isCPUProfilerRunning(JSContext *ctx, LkCallFrame *frame)
-{
-    return LK_FALSE;
 }

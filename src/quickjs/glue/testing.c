@@ -518,6 +518,11 @@ LkValue jsFunction_nativeStackTrace(JSContext *ctx, LkCallFrame *frame)
     return lk_own(ctx, result);
 }
 
+LkValue jsInternalModulesLoadedFromBytecode(JSContext *ctx, LkCallFrame *frame)
+{
+    return lk_own(ctx, JS_NewUint32(ctx, lk_builtin_modules_from_bytecode()));
+}
+
 LkValue jsInternalModulesCompiledFromSource(JSContext *ctx, LkCallFrame *frame)
 {
     return lk_own(ctx, JS_NewUint32(ctx, lk_builtin_modules_compiled()));

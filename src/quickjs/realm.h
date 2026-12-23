@@ -18,7 +18,6 @@ typedef enum LkRealmObject {
     LK_REALM_BUN,
     LK_REALM_FILE,
     LK_REALM_CRYPTO,
-    LK_REALM_SUBTLE_CRYPTO,
     LK_REALM_NAVIGATOR,
     LK_REALM_PERFORMANCE,
     LK_REALM_PROCESS,
@@ -47,9 +46,17 @@ bool lk_realm_is_main(JSContext *ctx);
 
 /// Unit `language`. `globalThis.ShadowRealm` of this realm.
 LkValue lk_shadow_realm_constructor(JSContext *ctx);
+/// Unit `temporal`. `globalThis.Temporal` of this realm.
+LkValue lk_temporal_object(JSContext *ctx);
+/// Unit `temporal`. Gives `Date.prototype` of this realm its `toTemporalInstant`.
+bool lk_temporal_define_date(JSContext *ctx);
 
 /// Notes that script of `from` has made `derived`, a context of `node:vm`: it is retired together with `from`.
 void lk_realm_derive(JSContext *derived, JSContext *from);
+
+/// Gives `ctx` the global array that the code of `bun test --coverage` counts in, if coverage is on. False with an
+/// exception.
+bool lk_coverage_define_counters(JSContext *ctx);
 
 /// `bun -e` and `bun -p`: the value of the last statement of the entry point is kept.
 bool lk_realm_is_for_eval(JSContext *ctx);

@@ -187,6 +187,10 @@ impl NulTerminated {
         self.0.len() - 1
     }
 
+    pub(crate) fn as_ptr(&self) -> *const c_char {
+        self.at(0)
+    }
+
     /// The text from `offset`, which is at most `len()`.
     fn at(&self, offset: usize) -> *const c_char {
         self.0[offset..].as_ptr().cast()
@@ -341,7 +345,7 @@ pub(crate) fn run_statements(
 }
 
 /// Loads SQLite, which the first call with `dlopen` does, and configures it. Before the first `sqlite3_open_v2`.
-fn load_sqlite(global: &JSGlobalObject) -> JsResult<()> {
+pub(crate) fn load_sqlite(global: &JSGlobalObject) -> JsResult<()> {
     #[cfg(bun_dlopen_sqlite)]
     {
         unsafe extern "C" {
@@ -367,10 +371,10 @@ fn configure(db: *mut ffi::sqlite3) {
 }
 
 /// Closes a connection that no `Connection` owns yet, when dropped.
-struct Opening(*mut ffi::sqlite3);
+pub(crate) struct Opening(pub(crate) *mut ffi::sqlite3);
 
 impl Opening {
-    fn finish(mut self) -> *mut ffi::sqlite3 {
+    pub(crate) fn finish(mut self) -> *mut ffi::sqlite3 {
         core::mem::replace(&mut self.0, core::ptr::null_mut())
     }
 }

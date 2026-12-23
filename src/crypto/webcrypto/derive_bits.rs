@@ -21,14 +21,7 @@ fn require_kdf_length(length: Option<u32>) -> Result<u32> {
 
 fn check_kdf_derive_bits(params: &Params, length: Option<u32>) -> Result<()> {
     match *params {
-        Params::Hkdf { .. } => require_kdf_length(length).map(drop),
-        Params::Pbkdf2 { iterations, .. } => {
-            require_kdf_length(length)?;
-            if iterations == 0 {
-                return Err(Error::operation_failed());
-            }
-            Ok(())
-        }
+        Params::Hkdf { .. } | Params::Pbkdf2 { .. } => require_kdf_length(length).map(drop),
         _ => Ok(()),
     }
 }
@@ -125,7 +118,7 @@ impl DeriveBitsOperation {
                     salt,
                 },
                 Some(bits),
-            ) => SensitiveBytes::try_new_with(bits as usize / 8, |out| {
+            ) if *iterations != 0 => SensitiveBytes::try_new_with(bits as usize / 8, |out| {
                 pbkdf2_hmac_buf(key, salt, *iterations, hash.md(), out)
             }),
             _ => None,

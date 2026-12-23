@@ -243,3 +243,48 @@ fn names() {
         assert!(!is_name(name.as_bytes()), "{name}");
     }
 }
+
+#[test]
+fn changes_of_a_rule_are_found_in_both_directions() {
+    let zone = ruled("CET-1CEST,M3.5.0,M10.5.0/3");
+    let spring = at(2024, 3, 31, 1);
+    let autumn = at(2024, 10, 27, 1);
+    assert_eq!(zone.change_after(at(2024, 1, 1, 0)), Some(spring));
+    assert_eq!(zone.change_after(spring), Some(autumn));
+    assert_eq!(zone.change_after(spring - 1), Some(spring));
+    assert_eq!(zone.change_before(autumn), Some(spring));
+    assert_eq!(zone.change_before(spring + 1), Some(spring));
+    assert_eq!(zone.change_before(spring), Some(at(2023, 10, 29, 1)));
+    assert_eq!(Zone::UTC.change_after(0), None);
+    assert_eq!(Zone::UTC.change_before(0), None);
+}
+
+#[test]
+fn a_change_of_name_alone_is_no_change() {
+    let zone = Zone::parse(&file(&[(1000, 1), (2000, 0)], &[3600, 3600], "XYZ-1")).unwrap();
+    assert_eq!(zone.change_after(0), None);
+    assert_eq!(zone.change_before(5000), None);
+}
+
+#[test]
+fn a_local_time_can_be_shown_twice_or_never() {
+    let zone = ruled("CET-1CEST,M3.5.0,M10.5.0/3");
+    assert_eq!(zone.offsets_of_local(at(2024, 6, 1, 0)), [Some(7200), None]);
+    assert_eq!(zone.offsets_of_local(at(2024, 3, 31, 2) + 1800), [None, None]);
+    assert_eq!(
+        zone.offsets_of_local(at(2024, 10, 27, 2) + 1800),
+        [Some(7200), Some(3600)]
+    );
+}
+
+#[test]
+fn changes_closer_together_than_two_days() {
+    let zone = Zone::parse(&file(&[(0, 1), (7200, 0)], &[0, 3600], "")).unwrap();
+    assert_eq!(zone.offsets_of_local(8000), [Some(3600), Some(0)]);
+    assert_eq!(zone.offsets_of_local(1000), [None, None]);
+    assert_eq!(zone.gap_of_local(1000), Some((0, 0, 3600)));
+    assert_eq!(zone.gap_of_local(8000), None);
+    assert_eq!(zone.offsets_of_local(-1), [Some(0), None]);
+    assert_eq!(zone.offsets_of_local(3600), [Some(3600), None]);
+    assert_eq!(zone.offsets_of_local(10800), [Some(0), None]);
+}

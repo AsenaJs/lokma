@@ -65,7 +65,7 @@ class Frame {
 function assertValidFrame(frame: unknown): boolean {
   for (var f = frame, n = 0; f !== undefined; f = (f as Frame).prev, n++) {
     // A Bun.ModuleGraph's context is a frame whose storage is the graph, and a module mock's
-    // factory runs in one whose storage is the mock: made in ModuleGraph.cpp (null prototype),
+    // factory runs in one whose storage is the mock: made in module_graph.c (null prototype),
     // or a copy of one made here. BundlerPlugin.ts makes one like them for each request.
     $assert(
       f instanceof Frame || Object.getPrototypeOf(f) === null,
