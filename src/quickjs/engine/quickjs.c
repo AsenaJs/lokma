@@ -5896,13 +5896,12 @@ static int js_string_rope_compare(JSValueConst op1,
 static int string_buffer_concat_value(StringBuffer *s, JSValueConst v);
 static JSValue js_rebalance_string_rope(JSContext *ctx, JSValueConst rope);
 
-/* op1 and op2 must be strings or string ropes */
-static JSValue js_new_string_rope(JSContext *ctx, JSValue op1, JSValue op2)
+/// A rope of two texts, however deep it gets. Takes over both of them, also when it fails.
+static inline __attribute__((always_inline)) JSValue js_join_rope(JSContext *ctx, JSValue op1, JSValue op2)
 {
     uint32_t len;
     int is_wide_char, depth;
     JSStringRope *r;
-    JSValue res;
 
     if (JS_VALUE_GET_TAG(op1) == JS_TAG_STRING) {
         JSString *p1 = JS_VALUE_GET_STRING(op1);
@@ -5939,26 +5938,29 @@ static JSValue js_new_string_rope(JSContext *ctx, JSValue op1, JSValue op2)
     r->depth = depth + 1;
     r->left = op1;
     r->right = op2;
-    res = JS_MKPTR(JS_TAG_STRING_ROPE, r);
-    if (r->depth > JS_STRING_ROPE_MAX_DEPTH) {
-        JSValue res2;
-#ifdef DUMP_ROPE_REBALANCE
-        printf("rebalance: initial depth=%d\n", r->depth);
-#endif
-        res2 = js_rebalance_string_rope(ctx, res);
-#ifdef DUMP_ROPE_REBALANCE
-        if (JS_VALUE_GET_TAG(res2) == JS_TAG_STRING_ROPE)
-            printf("rebalance: final depth=%d\n", JS_VALUE_GET_STRING_ROPE(res2)->depth);
-#endif
-        JS_FreeValue(ctx, res);
-        return res2;
-    } else {
-        return res;
-    }
+    return JS_MKPTR(JS_TAG_STRING_ROPE, r);
  fail:
     JS_FreeValue(ctx, op1);
     JS_FreeValue(ctx, op2);
     return JS_EXCEPTION;
+}
+
+static inline bool js_rope_is_too_deep(JSValueConst val)
+{
+    return JS_VALUE_GET_TAG(val) == JS_TAG_STRING_ROPE && JS_VALUE_GET_STRING_ROPE(val)->depth > JS_STRING_ROPE_MAX_DEPTH;
+}
+
+/* op1 and op2 must be strings or string ropes */
+static JSValue js_new_string_rope(JSContext *ctx, JSValue op1, JSValue op2)
+{
+    JSValue res = js_join_rope(ctx, op1, op2);
+
+    if (unlikely(js_rope_is_too_deep(res))) {
+        JSValue res2 = js_rebalance_string_rope(ctx, res);
+        JS_FreeValue(ctx, res);
+        return res2;
+    }
+    return res;
 }
 
 #define ROPE_N_BUCKETS 44
@@ -5978,15 +5980,23 @@ static const uint32_t rope_bucket_len[ROPE_N_BUCKETS] = {
   267914296,  433494437,  701408733, 1134903170, /* > JS_STRING_LEN_MAX */
 };
 
+/// Whether a rope is long enough for its depth. Such a one is moved as a whole when the rope around it is rearranged: what was put
+/// in order once costs nothing the next time.
+static inline bool js_rope_is_balanced(JSStringRope *r)
+{
+    return r->depth < ROPE_N_BUCKETS && r->len >= rope_bucket_len[r->depth];
+}
+
+static JSValue js_linearize_string_rope(JSContext *ctx, JSValueConst rope);
+
 static int js_rebalance_string_rope_rec(JSContext *ctx, JSValue *buckets,
                                         JSValueConst val)
 {
-    if (JS_VALUE_GET_TAG(val) == JS_TAG_STRING) {
-        JSString *p = JS_VALUE_GET_STRING(val);
+    if (JS_VALUE_GET_TAG(val) == JS_TAG_STRING || js_rope_is_balanced(JS_VALUE_GET_STRING_ROPE(val))) {
         uint32_t len, i;
         JSValue a, b;
 
-        len = p->len;
+        len = string_rope_get_len(val);
         if (len == 0)
             return 0; /* nothing to do */
         /* find the bucket i so that rope_bucket_len[i] <= len <
@@ -6001,7 +6011,7 @@ static int js_rebalance_string_rope_rec(JSContext *ctx, JSValue *buckets,
                 if (JS_IsNull(a)) {
                     a = b;
                 } else {
-                    a = js_new_string_rope(ctx, b, a);
+                    a = js_join_rope(ctx, b, a);
                     if (JS_IsException(a))
                         return -1;
                 }
@@ -6009,14 +6019,14 @@ static int js_rebalance_string_rope_rec(JSContext *ctx, JSValue *buckets,
             i++;
         }
         if (!JS_IsNull(a)) {
-            a = js_new_string_rope(ctx, a, js_dup(val));
+            a = js_join_rope(ctx, a, js_dup(val));
             if (JS_IsException(a))
                 return -1;
         } else {
             a = js_dup(val);
         }
         while (!JS_IsNull(buckets[i])) {
-            a = js_new_string_rope(ctx, buckets[i], a);
+            a = js_join_rope(ctx, buckets[i], a);
             buckets[i] = JS_NULL;
             if (JS_IsException(a))
                 return -1;
@@ -6053,7 +6063,7 @@ static JSValue js_rebalance_string_rope(JSContext *ctx, JSValueConst rope)
             if (JS_IsNull(a)) {
                 a = b;
             } else {
-                a = js_new_string_rope(ctx, b, a);
+                a = js_join_rope(ctx, b, a);
                 if (JS_IsException(a))
                     goto fail;
             }
@@ -6062,8 +6072,12 @@ static JSValue js_rebalance_string_rope(JSContext *ctx, JSValueConst rope)
     /* fail safe */
     if (JS_IsNull(a))
         return JS_AtomToString(ctx, JS_ATOM_empty_string);
-    else
-        return a;
+    if (unlikely(js_rope_is_too_deep(a))) {
+        b = js_linearize_string_rope(ctx, a);
+        JS_FreeValue(ctx, a);
+        return b;
+    }
+    return a;
  fail:
     for(i = 0; i < ROPE_N_BUCKETS; i++) {
         JS_FreeValue(ctx, buckets[i]);
@@ -6240,6 +6254,19 @@ static JSValue JS_ConcatString(JSContext *ctx, JSValue op1, JSValue op2)
             ret = js_new_string_rope(ctx, val, js_dup(r2->right));
             JS_FreeValue(ctx, op2);
             return ret;
+        }
+        if (p1->len <= JS_STRING_ROPE_SHORT_LEN && JS_VALUE_GET_TAG(r2->left) == JS_TAG_STRING_ROPE) {
+            JSStringRope *inner = JS_VALUE_GET_STRING_ROPE(r2->left);
+            if (JS_VALUE_GET_TAG(inner->left) == JS_TAG_STRING &&
+                JS_VALUE_GET_STRING(inner->left)->len <= JS_STRING_ROPE_SHORT_LEN) {
+                JSValue val = JS_ConcatString2(ctx, op1, js_dup(inner->left));
+                if (!JS_IsException(val))
+                    val = js_new_string_rope(ctx, val, js_dup(inner->right));
+                if (!JS_IsException(val))
+                    val = js_new_string_rope(ctx, val, js_dup(r2->right));
+                JS_FreeValue(ctx, op2);
+                return val;
+            }
         }
     }
     return js_new_string_rope(ctx, op1, op2);
@@ -22742,6 +22769,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             switch (JS_VALUE_GET_TAG(sp[-1])) {
             case JS_TAG_INT:
             case JS_TAG_STRING:
+            case JS_TAG_STRING_ROPE:
             case JS_TAG_SYMBOL:
                 break;
             default:
@@ -47814,6 +47842,8 @@ static JSValue js_name_without_bound(JSContext *ctx, JSValue name)
     JSString *text;
     JSValue rest;
 
+    if (JS_VALUE_GET_TAG(name) == JS_TAG_STRING_ROPE)
+        name = JS_ToStringFree(ctx, name);
     if (JS_VALUE_GET_TAG(name) != JS_TAG_STRING)
         return name;
     text = JS_VALUE_GET_STRING(name);
@@ -52521,11 +52551,13 @@ static JSValue js_string_concat(JSContext *ctx, JSValueConst this_val,
     p = JS_VALUE_GET_STRING(this_val);
     len = p->len;
     is_wide_char = p->is_wide_char;
+    if (len > JS_STRING_ROPE_SHORT2_LEN)
+        goto slow_path;
     for (i = 0; i < argc; i++) {
         if (JS_TAG_STRING != JS_VALUE_GET_TAG(argv[i]))
             goto slow_path;
         p = JS_VALUE_GET_STRING(argv[i]);
-        if (p->is_wide_char ^ is_wide_char)
+        if ((p->is_wide_char ^ is_wide_char) || p->len > JS_STRING_ROPE_SHORT2_LEN)
             goto slow_path;
         len += p->len;
     }
@@ -52551,7 +52583,7 @@ static JSValue js_string_concat(JSContext *ctx, JSValueConst this_val,
         *d = '\0';
     return JS_MKPTR(JS_TAG_STRING, q);
 slow_path:
-    r = js_to_string_receiver(ctx, this_val);
+    r = JS_VALUE_GET_TAG(this_val) == JS_TAG_STRING_ROPE ? js_dup(this_val) : js_to_string_receiver(ctx, this_val);
     for (i = 0; i < argc; i++) {
         if (JS_IsException(r))
             break;
