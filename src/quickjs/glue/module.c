@@ -205,6 +205,7 @@ struct ModuleEntry {
     bool can_retry;
     bool has_failed;
     bool is_mock;
+    bool hides_default;
     bool is_of_preload;
     /// `bun -p` prints the value of its last statement.
     bool keeps_completion;
@@ -1268,6 +1269,18 @@ static void module_fill_captured(JSContext *ctx, ModuleEntry *entry)
     set_value(ctx, &definition->private_value, JS_GetPropertyUint32(ctx, definition->private_value, count));
 }
 
+static int module_hide_default(JSContext *ctx, ModuleEntry *entry)
+{
+    JSValue namespace = module_lazy_namespace(ctx, entry);
+    if (JS_IsException(namespace))
+        return -1;
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, JS_VALUE_GET_OBJ(namespace), JS_ATOM_default);
+    int result = shape ? js_update_property_flags(ctx, JS_VALUE_GET_OBJ(namespace), &shape, shape->flags & ~JS_PROP_ENUMERABLE) : 0;
+    JS_FreeValue(ctx, namespace);
+    return result;
+}
+
 static int module_prepare_synthetic(JSContext *ctx, ModuleEntry *entry)
 {
     if (entry->is_prepared || !entry->definition->init_func)
@@ -1275,6 +1288,8 @@ static int module_prepare_synthetic(JSContext *ctx, ModuleEntry *entry)
     entry->is_prepared = true;
     for (int i = 0; i < entry->definition->export_entries_count; i++)
         *entry->definition->export_entries[i].u.local.var_ref->pvalue = JS_UNINITIALIZED;
+    if (entry->hides_default)
+        return module_fill_all(ctx, entry) < 0 ? -1 : module_hide_default(ctx, entry);
     if (!entry->is_lazy)
         return module_fill_all(ctx, entry);
     module_fill_captured(ctx, entry);
@@ -2864,6 +2879,11 @@ static void module_entry_answered(JSContext *ctx, ModuleState *state, ModuleEntr
     JS_FreeValue(ctx, answer.object);
     entry->is_mock = succeeded && is_mock;
     state->has_mock_modules |= entry->is_mock;
+    if (entry->is_mock) {
+        JSValue name = JS_AtomToString(ctx, entry->key);
+        entry->hides_default = !JS_IsException(name) && lk_module_mock_hides_default(ctx, name);
+        JS_FreeValue(ctx, name);
+    }
     if (succeeded)
         entry->status = MODULE_READY;
     else
@@ -3958,6 +3978,8 @@ static JSValue module_load_evaluated(JSContext *ctx, JSValueConst this_value, in
         value = JS_GetException(ctx);
         is_rejected = true;
     }
+    if (!isBunTest && module_state(ctx)->has_mock_modules)
+        lk_module_mock_evict_loaded(ctx);
     JS_FreeValue(ctx, JS_Call(ctx, data[is_rejected ? 1 : 0], JS_UNDEFINED, 1, vc(&value)));
     JS_FreeValue(ctx, value);
     return JS_UNDEFINED;
@@ -4720,6 +4742,28 @@ void lk_module_keep_loaded(JSContext *ctx)
     module_keep_required(ctx, state);
 }
 
+JSValue lk_module_leave(JSContext *ctx, JSValueConst key)
+{
+    ctx = module_file_ctx(ctx);
+    ModuleState *state = module_state(ctx);
+    JSValueConst map = module_require_map(ctx, state);
+    JSValue required = module_map_has(ctx, map, key) ? module_map_get(ctx, map, key) : JS_UNDEFINED;
+    module_map_delete(ctx, map, key);
+    lk_module_evict(ctx, key);
+    return required;
+}
+
+void lk_module_rejoin(JSContext *ctx, JSValueConst key, JSModuleDef *definition, JSValue required)
+{
+    ctx = module_file_ctx(ctx);
+    ModuleState *state = module_state(ctx);
+    if (definition)
+        lk_module_restore(ctx, definition);
+    if (!JS_IsUndefined(required))
+        module_map_set(ctx, module_require_map(ctx, state), key, required);
+    JS_FreeValue(ctx, required);
+}
+
 bool lk_module_is_of_preload(JSContext *ctx, JSValueConst key)
 {
     ctx = module_file_ctx(ctx);
@@ -5030,10 +5074,23 @@ static bool module_add_to_namespace(JSContext *ctx, JSModuleDef *definition, JSA
     return true;
 }
 
+bool lk_module_hide_export(JSContext *ctx, JSModuleDef *definition, JSAtom name)
+{
+    if (JS_IsUndefined(definition->module_ns))
+        return true;
+    JSObject *namespace = JS_VALUE_GET_OBJ(definition->module_ns);
+    JSProperty *property;
+    JSShapeProperty *shape = find_own_property(&property, namespace, name);
+    if (!shape)
+        return true;
+    return js_update_property_flags(ctx, namespace, &shape, shape->flags | JS_PROP_CONFIGURABLE) >= 0 && delete_property(ctx, namespace, name) >= 0;
+}
+
 bool lk_module_add_export(JSContext *ctx, JSModuleDef *definition, JSAtom name)
 {
-    if (find_export_entry(ctx, definition, name))
-        return true;
+    const JSExportEntry *known = find_export_entry(ctx, definition, name);
+    if (known)
+        return known->export_type != JS_EXPORT_TYPE_LOCAL || module_add_to_namespace(ctx, definition, name, known->u.local.var_ref);
     const ModuleEntry *entry = module_entry_of_definition(module_state(ctx), definition);
     JSExportEntry *left_out = entry && entry->left_out ? find_export_entry(ctx, entry->left_out, name) : NULL;
     JSVarRef *variable = left_out ? left_out->u.local.var_ref : js_create_module_var(ctx, false);

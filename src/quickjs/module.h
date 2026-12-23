@@ -49,6 +49,16 @@ void lk_module_restore_loaded(JSContext *ctx);
 /// Whether the ES module `key` was loaded when `lk_module_keep_loaded` was called.
 bool lk_module_is_of_preload(JSContext *ctx, JSValueConst key);
 
+/// Forgets the module under a key, but not what imports it: those keep what they have, and whoever asks next gets a new
+/// one. Gives what was in `require.cache` under the key, which the caller owns.
+JSValue lk_module_leave(JSContext *ctx, JSValueConst key);
+
+/// Puts back what `lk_module_leave` took: the ES module, if there was one, and what it gave. Takes `required` over.
+void lk_module_rejoin(JSContext *ctx, JSValueConst key, JSModuleDef *definition, JSValue required);
+
+/// Takes a name out of the namespace of a module, if that is made already. `lk_module_add_export` puts it back.
+bool lk_module_hide_export(JSContext *ctx, JSModuleDef *definition, JSAtom name);
+
 /// Whether a load is at work on the ES module `key`.
 bool lk_module_is_loading(JSContext *ctx, JSValueConst key);
 
