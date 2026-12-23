@@ -39,9 +39,9 @@ const languages: Language[] = [
         ["other", ""],
       ],
       ordinal: [
-        ["one", "(^|[^1])1$|^1$"],
-        ["two", "(^|[^1])2$|^2$"],
-        ["few", "(^|[^1])3$|^3$"],
+        ["one", "^(1|\\d*[02-9]1)([.]0+)?$"],
+        ["two", "^(2|\\d*[02-9]2)([.]0+)?$"],
+        ["few", "^(3|\\d*[02-9]3)([.]0+)?$"],
         ["other", ""],
       ],
     },
@@ -103,7 +103,7 @@ function calendarNames(tag: string): Names {
   return { months, weekdays, eras };
 }
 
-function letters(type: string, value: string, flexible: boolean, names: Names): string {
+function letters(type: string, value: string, asked: Intl.DateTimeFormatOptions, names: Names): string {
   const number = (letter: string) => `{${value.length === 2 && value.startsWith("0") ? letter + letter : letter}}`;
   switch (type) {
     case "literal":
@@ -111,7 +111,7 @@ function letters(type: string, value: string, flexible: boolean, names: Names): 
       return value;
     case "era":
       if (value === names.eras.long[1]) return "{GGGG}";
-      return value === names.eras.short[1] ? "{G}" : "{GGGGG}";
+      return value === names.eras.short[1] && asked.era !== "narrow" ? "{G}" : "{GGGGG}";
     case "year":
       return value === "2024" ? "{y}" : "{yy}";
     case "month":
@@ -125,7 +125,7 @@ function letters(type: string, value: string, flexible: boolean, names: Names): 
       if (value === names.weekdays.long[5]) return "{EEEE}";
       return value === names.weekdays.short[5] ? "{E}" : "{EEEEE}";
     case "dayPeriod":
-      return flexible ? "{B}" : "{a}";
+      return asked.dayPeriod ? "{B}" : "{a}";
     case "hour":
       return number("h");
     case "minute":
@@ -142,7 +142,7 @@ function letters(type: string, value: string, flexible: boolean, names: Names): 
 
 function pattern(tag: string, names: Names, options: Intl.DateTimeFormatOptions): string {
   const parts = new Intl.DateTimeFormat(tag, { timeZone: "UTC", ...options }).formatToParts(probe);
-  return parts.map(part => letters(part.type, part.value, options.dayPeriod !== undefined, names)).join("");
+  return parts.map(part => letters(part.type, part.value, options, names)).join("");
 }
 
 /** `Intl.DateTimeFormat` adds a date to an era that comes alone, `toLocaleTimeString` does not. */
@@ -449,6 +449,13 @@ function dateWords(tag: string, names: Names): [string, string][] {
   found.push(["date/periodField", new Intl.DisplayNames(tag, { type: "dateTimeField" }).of("dayPeriod")!]);
   const cycle = new Intl.DateTimeFormat(tag, { hour: "numeric" }).resolvedOptions().hourCycle!;
   found.push(["date/hourCycle", cycle]);
+  const zonedHours = (["short", "shortOffset"] as const).flatMap(timeZoneName =>
+    (["numeric", undefined] as const).map(second => {
+      const time = pattern(tag, names, { hour: "numeric", minute: "numeric", second, hourCycle: "h23", timeZoneName });
+      return /\{hh?\}/i.exec(time)![0].length === 4 ? "{HH}" : "{H}";
+    }),
+  );
+  found.push(["date/zonedHours", zonedHours.join("|")]);
 
   const zoned = (options: Intl.DateTimeFormatOptions) => pattern(tag, names, options);
   const styles = ["full", "long", "medium", "short"] as const;

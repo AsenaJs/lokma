@@ -481,7 +481,7 @@ static bool intl_object_read_collator(JSContext *ctx, JSValueConst locales, JSVa
     if (!collation_read_locales(ctx, locales, &locale) || !collation_read_options(ctx, options, &locale, &object->collation))
         return false;
     int language = locale.is_found ? intl_options_language(locale.language) : -1;
-    intl_object_locale(object->locale, language >= 0, language, locale.is_home);
+    intl_object_locale(object->locale, language >= 0, language, language == 0 && locale.is_home);
     int case_first = object->collation & (COLLATION_UPPER_FIRST | COLLATION_LOWER_FIRST);
     if (locale.case_first >= 0 && locale.case_first == case_first)
         intl_object_keyword(object->locale, "kf", case_first == COLLATION_UPPER_FIRST ? "upper" : case_first ? "lower" : "false");

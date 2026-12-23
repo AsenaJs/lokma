@@ -4,7 +4,7 @@
 
 use crate::parts::Parts;
 use crate::tables::{self, LANGUAGE_COUNT};
-use crate::zone::{NAME_LONG, NAME_SHORT, ZoneAt, name_of};
+use crate::zone::{NAME_LONG, NAME_SHORT, NAME_SHORT_OFFSET, ZoneAt, name_of};
 use bun_time_zone::{Date, weekday_of_day};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
@@ -64,6 +64,9 @@ struct Words {
     join_long: &'static str,
     join_other: &'static str,
     join_weekday: &'static str,
+    /// What a numeric hour of 24 is next to the name of a zone: with seconds and without them, then the same next to an
+    /// offset.
+    zoned_hours: [&'static str; 4],
 }
 
 fn list<const N: usize>(text: &'static str) -> [&'static str; N] {
@@ -98,6 +101,7 @@ fn words(language: u8) -> &'static Words {
             join_long: word("join/long"),
             join_other: word("join/other"),
             join_weekday: word("join/weekday"),
+            zoned_hours: list(word("zonedHours")),
         }
     })
 }
@@ -294,8 +298,8 @@ fn styled(options: &DateOptions) -> String {
     joined(style_of(&words.style_joins, options.date_style), date, time)
 }
 
-/// A time pattern with the name of the zone, as the stock Bun puts it next to what it shows in brackets: before a
-/// fraction of a second, and in the place of a day period.
+/// A time pattern with the name of the zone, as the stock Bun puts it next to what it shows in brackets: before seconds
+/// and fractions of them, and in the place of a day period.
 fn with_zone_name(time: &str) -> String {
     if let Some(at) = time.rfind(" ├") {
         let (before, bracket) = time.split_at(at);
@@ -305,6 +309,10 @@ fn with_zone_name(time: &str) -> String {
         if bracket.ends_with("{B}┤") {
             return format!("{before} {{z}}");
         }
+    }
+    if let Some(at) = time.rfind(" (").filter(|_| time.ends_with("{s})")) {
+        let (before, bracket) = time.split_at(at);
+        return format!("{before} {{z}}{bracket}");
     }
     format!("{time} {{z}}")
 }
@@ -341,6 +349,12 @@ fn composed(options: &DateOptions) -> String {
         _ if options.zone_name == 0 => time.to_string(),
         "" => "{z}".to_string(),
         "{B}" => format!("{{z}} ├{}: {{B}}┤", words.period_field),
+        time if options.hour == 1 && is_24(options) && time.contains("{mm}") => {
+            let is_offset = options.zone_name >= NAME_SHORT_OFFSET;
+            let has_seconds = time.contains("{ss}") || time.contains("{S}");
+            let hour = words.zoned_hours[usize::from(is_offset) * 2 + usize::from(!has_seconds)];
+            with_zone_name(&time.replacen("{HH}", "{H}", 1).replacen("{H}", hour, 1))
+        }
         time => with_zone_name(time),
     };
     if date.is_empty() {

@@ -395,3 +395,55 @@ fn english_names() {
     assert_eq!(display_name(0, b"region;QQ"), None);
     assert_eq!(display_name(0, b"region"), None);
 }
+
+const TURKISH: u8 = 1;
+
+#[test]
+fn turkish_numbers() {
+    let turkish = NumberOptions { language: TURKISH, ..decimal() };
+    assert_eq!(number(turkish, "-1234567.891"), "-1.234.567,891");
+    assert_eq!(number(NumberOptions { style: STYLE_PERCENT, maximum_fraction: 0, ..turkish }, "-0.25"), "-%25");
+    let lira = NumberOptions {
+        style: STYLE_CURRENCY,
+        minimum_fraction: 2,
+        maximum_fraction: 2,
+        currency: *b"TRY",
+        ..turkish
+    };
+    assert_eq!(number(lira, "1234.5"), "₺1.234,50");
+    assert_eq!(number(NumberOptions { accounting: 1, ..lira }, "-5"), "-₺5,00");
+    let dollar = NumberOptions { currency: *b"USD", accounting: 1, ..lira };
+    assert_eq!(number(dollar, "-5"), "($5,00)");
+    let short = NumberOptions { language: TURKISH, ..compact() };
+    assert_eq!(number(short, "1500"), "1,5\u{a0}B");
+    assert_eq!(number(NumberOptions { compact_long: 1, ..short }, "2000000"), "2 milyon");
+}
+
+#[test]
+fn turkish_dates_and_zones() {
+    let styled = DateOptions {
+        date_style: 1,
+        time_style: 3,
+        language: TURKISH,
+        ..DateOptions::default()
+    };
+    let istanbul = ZoneAt { name: b"Europe/Istanbul", offset: 10800, is_summer: false };
+    assert_eq!(format_date(&styled, 1_704_423_849_000.0, &istanbul), "5 Ocak 2024 Cuma 06:04:09");
+    let named = DateOptions {
+        hour: 1,
+        zone_name: NAME_LONG,
+        language: TURKISH,
+        ..DateOptions::default()
+    };
+    assert_eq!(format_date(&named, 1_704_423_849_000.0, &istanbul), "06 Türkiye Standart Saati");
+    let short = DateOptions { zone_name: NAME_SHORT, ..named };
+    assert_eq!(format_date(&short, 1_704_423_849_000.0, &istanbul), "06 TSİ");
+}
+
+#[test]
+fn turkish_letters_have_their_own_places() {
+    let key = |text: &str| crate::collation::key(TURKISH, &text.encode_utf16().collect::<Vec<u16>>());
+    assert_eq!(key("çı"), Some("c\u{ffff}h\u{ffff}".encode_utf16().collect()));
+    assert_eq!(key("I\u{307}I"), Some("IH\u{ffff}".encode_utf16().collect()));
+    assert_eq!(crate::collation::key(0, &[0x63]), None);
+}

@@ -380,7 +380,8 @@ fn write_finite(out: &mut Parts, value: &Decimal, options: &NumberOptions, negat
         }
         NOTATION_COMPACT if exponent > 0 => {
             let step = usize::try_from(exponent / 3 - 1).unwrap_or(0).min(3);
-            let is_long = options.compact_long != 0 && options.style != STYLE_CURRENCY;
+            let is_long = options.compact_long != 0
+                && (options.style != STYLE_CURRENCY || options.currency_display == CURRENCY_NAME);
             let (space, word) = symbols(options.language).compact[usize::from(is_long)][step];
             out.push("literal", space);
             out.push("compact", word);
