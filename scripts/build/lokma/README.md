@@ -40,16 +40,20 @@ C++ `-Os` before, it now gives Rust `opt-level` s as well.
 
 ## What it costs
 
-A sealed program (`build --compile --sealed`) keeps mostly hot code, and hot code grows. With `hotCutoff` 999000 the
-runtime is 8.1 MB smaller than without a profile, a sealed program is about 1.1 MB larger.
+A sealed program (`build --compile --sealed`) keeps mostly hot code, and hot code grows with `hotCutoff`. Against a
+release without a profile:
+
+| `hotCutoff` | Runtime | Sealed program | Requests a second, AsenaJS example |
+|---|---|---|---|
+| 900000 (in use) | 13.1 MB smaller | 4 MB smaller | 100 to 110 % |
+| 999000 | 8.1 MB smaller | 1.1 MB larger | 105 to 111 % |
 
 ## The flags
 
 They stand in [`../lokma.ts`](../lokma.ts).
 
-- `hotCutoff` is the one number to turn. Code that runs a few times in every request is far below the loops of the
-  engine: in a recorded profile, 900000 makes code hot that ran 4 million times and more, 999000 goes down to
-  24,000.
+- `hotCutoff` is the one number to turn. In a recorded profile, 900000 makes code hot that ran 4 million times and
+  more, 999000 goes down to 24,000.
 - The runtime ends without exit handlers, so the counters are written while it runs (`-runtime-counter-relocation`,
   `%c` in `LLVM_PROFILE_FILE`). Such a profile cannot hold values, so there is no promotion of indirect calls
   (`-disable-vp`).
