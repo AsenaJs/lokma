@@ -134,7 +134,6 @@ pub fn is_trimmed() -> bool {
     state().is_trimmed != 0
 }
 
-#[cfg(bun_engine_quickjs)]
 #[unsafe(no_mangle)]
 extern "C" fn Bun__RemovableFeature__isRemoved(index: u16) -> bool {
     state()
