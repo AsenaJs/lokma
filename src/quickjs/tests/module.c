@@ -886,7 +886,7 @@ static BunString impl_string(LkStringImpl *impl)
 
 void JSC__JSPromise__setHandled(LkValue promise)
 {
-    ((JSPromiseData *)JS_GetOpaque(lk_decode(promise), JS_CLASS_PROMISE))->is_handled = true;
+    js_promise_of(lk_decode(promise))->is_handled = true;
 }
 
 bool URL__fromString(void *storage, const BunString *text, const void *base)
@@ -1210,7 +1210,7 @@ static void keeps_the_importers_outside_of_a_test(void)
 
 static bool is_handled(LkValue promise)
 {
-    return ((JSPromiseData *)JS_GetOpaque(lk_decode(promise), JS_CLASS_PROMISE))->is_handled;
+    return js_promise_of(lk_decode(promise))->is_handled;
 }
 
 static void reports_what_fails(void)
@@ -1635,7 +1635,7 @@ static void tells_the_test_runner_of_an_import(void)
     }
     js("globalThis.program = ns.load('/app/waits.js'); undefined");
     jobs();
-    JSPromiseData *program = JS_GetOpaque(lk_decode(js("program")), JS_CLASS_PROMISE);
+    JSPromiseData *program = js_promise_of(lk_decode(js("program")));
     CHECK(watched_is(JS_PROMISE_PENDING) && !program->is_handled);
     js("program.catch(() => {}); settle(1)");
     jobs();

@@ -564,6 +564,22 @@ static void reading_a_derived_rejection_handles_it(void)
     CHECK(noted("handled:direct"));
 }
 
+/// A job that hands an outcome on to a promise which somebody holds derives none. `then(f, null)` of a script does.
+static void only_then_derives_a_promise(void)
+{
+    js("globalThis.derived = Promise.reject('derived').then(() => {}, null);"
+       "globalThis.outer = (async () => Promise.reject('outer'))();"
+       "globalThis.plain = Promise.reject('plain').then(() => {}); undefined");
+    drain();
+    CHECK(JSC__JSPromise__result(js("derived"), rt) != LK_EMPTY && JSC__JSPromise__result(js("outer"), rt) != LK_EMPTY && JSC__JSPromise__result(js("plain"), rt) != LK_EMPTY);
+    lk_report_rejections(ctx);
+    CHECK(noted("unhandled:outer/undefined/null"));
+    js("derived.catch(() => {}); outer.catch(() => {}); plain.catch(() => {})");
+    drain();
+    CHECK(noted("handled:outer"));
+    js("delete globalThis.derived; delete globalThis.outer; delete globalThis.plain");
+}
+
 static void reads_the_next_one(void)
 {
     during_rejection = NULL;
@@ -747,6 +763,65 @@ static void ticks_of_a_new_queue_run_after_the_job(void)
     CHECK(noted("p1 p2 tick"));
     lk_context_destroy(ctx);
     ctx = main;
+}
+
+/// A drain with nothing to run leaves a rejection to its report, and finds what came between two drains.
+static void a_drain_without_jobs_forgets_nothing(void)
+{
+    CHECK(drain() == 0 && noted(""));
+    js("globalThis.left = Promise.reject('left')");
+    CHECK(!JS_IsJobPending(rt) && Bun__hasJobsForCheckpoint(ctx));
+    CHECK(drain() == 0 && drain() == 0 && noted("") && Bun__hasJobsForCheckpoint(ctx));
+    lk_report_rejections(ctx);
+    CHECK(noted("unhandled:left/undefined/null") && !Bun__hasJobsForCheckpoint(ctx));
+    js("left.catch(() => {}); globalThis.registry = new FinalizationRegistry(name => note('gone ' + name)); globalThis.object = {}; registry.register(object, 'object'); undefined");
+    CHECK(drain() == 0 && noted("handled:left"));
+    js("delete globalThis.object");
+    CHECK(drain() == 0 && noted("gone object"));
+    js("setContext('outer')");
+    CHECK(drain() == 0 && holds("getContext() === undefined"));
+    js("nextTick(() => note('tick'))");
+    CHECK(drain() == 0 && noted("tick"));
+    js("delete globalThis.left; delete globalThis.registry");
+}
+
+/// A context begins to hold its jobs while its functions wait already.
+static void a_context_that_holds_its_jobs_gets_them(void)
+{
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    JSValue global = JS_GetGlobalObject(other);
+    give("other", lk_peek(global));
+    JS_FreeValue(other, global);
+    static const char late[] = "var ran = [], noting = what => () => { ran.push(what) }, waits = promise => (async () => { await promise; ran.push('await') })()";
+    JS_FreeValue(other, JS_Eval(other, late, strlen(late), "late", JS_EVAL_TYPE_GLOBAL));
+    js("globalThis.settling = Promise.withResolvers(); const { promise } = settling;"
+       "promise.then(other.noting('arrow')); promise.then(() => note('here')); promise.then(other.noting('bound').bind(1)); promise.then(new Proxy(other.noting('proxy'), {})); other.waits(promise); undefined");
+    js_hold_jobs(other);
+    js("settling.resolve(); undefined");
+    drain();
+    CHECK(noted("here") && holds("other.ran.join() === ''"));
+    while (js_release_held_job(other))
+        drain();
+    CHECK(holds("other.ran.join() === 'arrow,bound,proxy,await'"));
+    js("delete globalThis.other; delete globalThis.settling");
+    lk_context_destroy(other);
+}
+
+static void a_stop_in_the_middle_of_a_job_keeps_the_others(void)
+{
+    js("Promise.resolve().then(() => { checkpoint(); terminate() }).then(() => note('never')); Promise.resolve().then(() => note('later')); queueMicrotask(() => note('last'))");
+    CHECK(drain() == 1);
+    CHECK(noted("later last"));
+    js("Promise.resolve().then(() => terminate()).then(() => note('never')); Promise.resolve().then(() => note('later')); undefined");
+    CHECK(drain() == 1 && noted("") && drain() == 0 && noted("later"));
+    CHECK(promise_state(rt)->running_jobs == 0 && !promise_state(rt)->job && !rt->current_stack_frame && runtime->depth == 1);
+    js("globalThis.derived = Promise.resolve().then(() => { checkpoint(); throw 'derived' }); undefined");
+    drain();
+    CHECK(JSC__JSPromise__result(js("derived"), rt) != LK_EMPTY);
+    lk_report_rejections(ctx);
+    CHECK(noted(""));
+    js("derived.catch(() => {}); delete globalThis.derived");
+    drain();
 }
 
 static void a_checkpoint_waits_for_an_exception(void)
@@ -1062,7 +1137,7 @@ static void a_retired_realm_runs_no_jobs(void)
                                "promise.then(noting('arrow')); promise.then(noting('bound').bind(1)); promise.then(noting('early'));"
                                "(async () => { await promise; ran.push('await') })(); Promise.resolve().then(noting('queued'))";
     JS_FreeValue(other, JS_Eval(other, late, strlen(late), "late", JS_EVAL_TYPE_GLOBAL));
-    lk_context(other)->is_retired = true;
+    lk_context_retire(other);
     js("var here = 0; Promise.resolve().then(() => here++); other.settle(); Promise.resolve().then(() => here++)");
     lk_queue_microtask(ctx, js("other.noting('microtask')"), 0, NULL);
     js("Promise.resolve({ then: other.noting('thenable') }); other.promise.then(() => here++)");
@@ -1090,6 +1165,7 @@ RUN_TESTS({ "set up", set_up },
     { "destroys what nobody took", destroys_what_nobody_took },
     { "reports rejections after the drain", reports_rejections_after_the_drain },
     { "reading a derived rejection handles it", reading_a_derived_rejection_handles_it },
+    { "only then() derives a promise", only_then_derives_a_promise },
     { "a report can read the next rejection", a_report_can_read_the_next_rejection },
     { "another realm can go away", another_realm_can_go_away },
     { "a retired realm runs no jobs", a_retired_realm_runs_no_jobs },
@@ -1101,6 +1177,9 @@ RUN_TESTS({ "set up", set_up },
     { "jobs that throw do not stop the drain", jobs_that_throw_do_not_stop_the_drain },
     { "ticks run in node order", ticks_run_in_node_order },
     { "ticks of a new queue run after the job", ticks_of_a_new_queue_run_after_the_job },
+    { "a drain without jobs forgets nothing", a_drain_without_jobs_forgets_nothing },
+    { "a context that holds its jobs gets them", a_context_that_holds_its_jobs_gets_them },
+    { "a stop in the middle of a job keeps the others", a_stop_in_the_middle_of_a_job_keeps_the_others },
     { "a checkpoint waits for an exception", a_checkpoint_waits_for_an_exception },
     { "a checkpoint under script keeps the context", a_checkpoint_under_script_keeps_the_context },
     { "a checkpoint forgets the context of the last file", a_checkpoint_forgets_the_context_of_the_last_file },

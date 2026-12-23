@@ -1012,7 +1012,8 @@ static JSContext *node_vm_context_create(JSContext *from, const NodeVmContextOpt
     realm->importer = js_dup(options->importer);
     bool is_made = json_install(ctx) && collation_install(ctx) && intl_format_install(ctx) && node_vm_remove_engine_globals(ctx) && node_vm_define_console(ctx)
         && node_vm_define_shadow_realm(ctx) && lk_vm_define_temporal(ctx) && lk_intl_define(ctx) && lk_coverage_define_counters(ctx);
-    ctx->holds_jobs = options->has_own_queue;
+    if (options->has_own_queue)
+        js_hold_jobs(ctx);
     if (is_made && atomic_load_explicit(&node_vm_new_contexts_have_gc, memory_order_relaxed)) {
         JSC__JSGlobalObject__addGc(ctx);
         is_made = !JS_HasException(ctx);
@@ -3051,9 +3052,9 @@ static bool node_vm_keep_while_waiting(JSContext *ctx, LkInstance *instance, JSV
     JSValue handler = JS_NewCFunctionData(owner, node_vm_module_settled, 1, 0, 1, vc(&wrapper));
     JSValueConst handlers[] = { handler, handler };
     JSValueConst nowhere[] = { JS_UNDEFINED, JS_UNDEFINED };
-    bool was_handled = JS_VALUE_GET_OBJ(promise)->u.promise_data->is_handled;
+    bool was_handled = JS_VALUE_GET_OBJ(promise)->u.promise.is_handled;
     bool waits = !JS_IsException(added) && !JS_IsException(handler) && perform_promise_then(owner, promise, handlers, nowhere) >= 0;
-    JS_VALUE_GET_OBJ(promise)->u.promise_data->is_handled = was_handled;
+    JS_VALUE_GET_OBJ(promise)->u.promise.is_handled = was_handled;
     JS_FreeValue(ctx, added);
     JS_FreeValue(ctx, handler);
     JS_FreeValue(ctx, wrapper);

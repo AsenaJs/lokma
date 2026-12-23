@@ -1,0 +1,35 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1305,6 +1305,7 @@
+             uint8_t length;
+             uint8_t cproto;
+             int16_t magic;
++            uint8_t t2_answer;
+         } cfunc;
+         /* array part for fast arrays and typed arrays */
+         struct { /* JS_CLASS_ARRAY, JS_CLASS_ARGUMENTS, JS_CLASS_MAPPED_ARGUMENTS, JS_CLASS_UINT8C_ARRAY..JS_CLASS_FLOAT64_ARRAY */
+@@ -7256,6 +7257,8 @@
+     return 0;
+ }
+ 
++static uint8_t t2_answer_of(JSCFunction *func, int magic);
++
+ // Note: at least |length| arguments will be readable in |argv|
+ static JSValue JS_NewCFunction4(JSContext *ctx, JSCFunction *func,
+                                 JSAtom name, int length,
+@@ -7278,6 +7281,7 @@
+     p->u.cfunc.length = length;
+     p->u.cfunc.cproto = cproto;
+     p->u.cfunc.magic = magic;
++    p->u.cfunc.t2_answer = t2_answer_of(func, magic);
+     p->is_constructor = (cproto == JS_CFUNC_constructor ||
+                          cproto == JS_CFUNC_constructor_magic ||
+                          cproto == JS_CFUNC_constructor_or_func ||
+@@ -19569,6 +19573,7 @@
+ static void t2_made(JSContext *ctx, JSFunctionBytecode *b) {}
+ static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves) { return JS_UNDEFINED; }
+ static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv) { return JS_UNDEFINED; }
++static uint8_t t2_answer_of(JSCFunction *func, int magic) { return 0; }
+ static void t2_translate(JSContext *ctx, JSFunctionBytecode *b) {}
+ static const uint64_t *t2_entry(T2Code *code, uint32_t pc) { return NULL; }
+ static void t2_free_code(JSRuntime *rt, T2Code *code) {}

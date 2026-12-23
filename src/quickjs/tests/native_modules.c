@@ -360,7 +360,7 @@ static void estimates_what_a_value_holds(void)
     CHECK(size_of("new Set([1, 2])") > size_of("new Set"));
     CHECK(size_of("(function () { let a = 1, b = 2; return () => a + b })()") > size_of("() => 1"));
     CHECK(size_of("plain.bind(null, 1, 2, 3)") > size_of("plain.bind(null)"));
-    CHECK(size_of("Promise.resolve()") > size_of("({})") && size_of("Math.max") >= sizeof(JSObject));
+    CHECK(size_of("Promise.resolve()") >= sizeof(JSObject) && size_of("Promise.resolve()") <= size_of("({})") && size_of("Math.max") >= sizeof(JSObject));
     CHECK(size_of("(function () { return arguments })(1, 2, 3)") > size_of("(function () { return arguments })()"));
 }
 
