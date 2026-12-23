@@ -285,6 +285,10 @@ for (const [condition, names] of [
   ],
   ["never", ["bun_runtime::cli::arguments::parse_build_command_options"]],
   ["p:process.stderr", ["lk_stream_of_errors_use"]],
+  [
+    "q:perMessageDeflate n:WebSocket m:ws m:undici",
+    ["lokma_compression_use", "<bun_websocket::deflate::Deflate>::new"],
+  ],
 ] as const)
   for (const name of names) assert.equal(conditionOf(name), condition, name);
 for (const name of ["Zig__GlobalObject__utilInspectFunction", "mod:internal:util/inspect", "mod:stylizeWithNoColor"]) {

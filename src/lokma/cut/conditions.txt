@@ -69,7 +69,7 @@ p:process.nextTick p:process.on p:process.once p:process.emitWarning g:setTimeou
 g:CompressionStream g:DecompressionStream g:TextDecoderStream g:TextEncoderStream m:node:zlib m:node:stream/web	^mod:internal:webstreams/codec$
 g:Intl w:toLocaleString w:toLocaleDateString w:toLocaleTimeString w:localeCompare w:DateTimeFormat w:NumberFormat	^mod:internal:intl$
 p:Bun.color	^<?&?\[?bun_css::
-q:perMessageDeflate n:WebSocket m:ws m:undici	^<?bun_websocket::deflate::
+q:perMessageDeflate n:WebSocket m:ws m:undici	^<?bun_websocket::deflate::|^lokma_compression_use$
 q:compress q:compression q:perMessageDeflate g:CompressionStream p:Bun.gzipSync p:Bun.deflateSync p:Bun.zstdCompress p:Bun.zstdCompressSync m:node:zlib n:WebSocket m:ws m:undici p:Bun.Archive p:Bun.Image q:image	^<?&?\[?bun_(brotli::encoder|zstd_encoder|deflate)::|^bun_zstd::compress|highway_zstd|bun::zstd::N_
 g:Response g:Request g:FormData g:fetch p:Bun.fetch p:Bun.FetchSession q:formData p:Bun.readableStreamToFormData m:undici	^<?bun_runtime::webcore::form_data
 g:TextDecoder g:TextDecoderStream g:HTMLRewriter p:Bun.Archive	^getTextDecoderConstructor$|^<?encoding_rs::

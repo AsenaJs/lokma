@@ -150,7 +150,7 @@ const glue = /(^|\/)lokma(\.c)?\.o$/;
 const asksForClass =
   /^Bun__Bindgen__\w+__(fromJS|fromJSDirect|isInstance|memoryCost|estimatedSize|finalize|visit\w*)$|^bindgen_\w+_js\w+Prototype(Function|Getter|Setter)_|^jsFunctionInherits$|^bindgen_(class_of|is_instance)/;
 const releases =
-  /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_(simdutf_use_fast|options_use|command_line_use)$|^lk_(parser|stream_of_errors)_use$|::fix_dead_code_elimination$/;
+  /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_(simdutf_use_fast|options_use|command_line_use|compression_use)$|^lk_(parser|stream_of_errors)_use$|::fix_dead_code_elimination$/;
 /** An executable with a program in it runs no command. */
 const start = "bun_runtime::cli::command::start";
 const commands =
