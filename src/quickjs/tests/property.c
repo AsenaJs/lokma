@@ -449,8 +449,8 @@ static void reads_builtin_names(void)
     CHECK(threw("EvalError"));
     for (uint8_t name = 0; name < PROPERTY_BUILTIN_COUNT; name++)
         CHECK(property_builtin_atom(ctx, name) != JS_ATOM_NULL);
-    static const uint8_t private_names[] = { PROPERTY_INTERNAL, PROPERTY_SHARED_FD, PROPERTY_DEFAULT_TIMEOUT, PROPERTY_FD_IS_WRITE_ONLY, PROPERTY_DETAIL };
-    static const LkPrivateName shared[] = { LK_PRIVATE_internal, LK_PRIVATE_sharedFd, LK_PRIVATE_defaultTimeout, LK_PRIVATE_fdIsWriteOnly, LK_PRIVATE_detail };
+    static const uint8_t private_names[] = { PROPERTY_INTERNAL, PROPERTY_SHARED_FD, PROPERTY_DEFAULT_TIMEOUT, PROPERTY_FD_IS_WRITE_ONLY, PROPERTY_DETAIL, PROPERTY_DECODE };
+    static const LkPrivateName shared[] = { LK_PRIVATE_internal, LK_PRIVATE_sharedFd, LK_PRIVATE_defaultTimeout, LK_PRIVATE_fdIsWriteOnly, LK_PRIVATE_detail, LK_PRIVATE_decode };
     for (size_t i = 0; i < sizeof(private_names); i++) {
         size_t mark = lk_scope_open(runtime);
         JSValue target = JS_NewObject(ctx);
@@ -609,6 +609,36 @@ static void writes_properties(void)
     CHECK(!JSC__JSValue__deleteProperty(js("Object.freeze({ own: 1 })"), ctx, &own) && !JS_HasException(ctx));
     CHECK(!JSC__JSValue__deleteProperty(js("new Proxy({}, { deleteProperty() { throw new EvalError('no') } })"), ctx, &own));
     CHECK(threw("EvalError"));
+}
+
+static void defines_or_throws(void)
+{
+    LkValue object = js("globalThis.object = {}; object");
+    JSC__JSObject__defineOwnByBuiltinName(object, ctx, PROPERTY_ENCODING, text("hex"), false);
+    JSC__JSObject__defineOwnByBuiltinName(object, ctx, PROPERTY_DECODE, number(1), false);
+    CHECK(holds("const d = Object.getOwnPropertyDescriptor(object, 'encoding'); d.value === 'hex' && d.writable && d.configurable && !d.enumerable"));
+    CHECK(holds("Reflect.ownKeys(object).join() === 'encoding'"));
+    CHECK(JSC__JSObject__getIfExistsByBuiltinName(object, ctx, PROPERTY_DECODE) == number(1));
+    CHECK(JSC__JSObject__getIfExistsByBuiltinName(js("Object.create(object)"), ctx, PROPERTY_DECODE) == number(1));
+    CHECK(JSC__JSObject__getIfExistsByBuiltinName(js("({})"), ctx, PROPERTY_DECODE) == LK_EMPTY && !JS_HasException(ctx));
+    JSC__JSObject__defineOwnByBuiltinName(object, ctx, PROPERTY_DECODE, number(2), false);
+    CHECK(JSC__JSObject__getIfExistsByBuiltinName(object, ctx, PROPERTY_DECODE) == number(2));
+
+    LkValue frozen = js("Object.freeze({ encoding: 1 })");
+    JSC__JSObject__defineOwnByBuiltinName(frozen, ctx, PROPERTY_ENCODING, text("hex"), false);
+    CHECK(threw("TypeError"));
+    JSC__JSObject__defineOwnByBuiltinName(frozen, ctx, PROPERTY_DECODE, number(1), false);
+    CHECK(threw("TypeError"));
+
+    LkValue proxy = js("globalThis.heard = []; const hear = name => (...args) => (heard.push(name + ' ' + String(args[1])), Reflect[name](...args));"
+                       "new Proxy(object, { get: hear('get'), has: hear('has'), defineProperty: hear('defineProperty'), getPrototypeOf: hear('getPrototypeOf') })");
+    JSC__JSObject__defineOwnByBuiltinName(proxy, ctx, PROPERTY_ENCODING, text("utf8"), false);
+    CHECK(holds("heard.join() === 'defineProperty encoding' && object.encoding === 'utf8'"));
+    JSC__JSObject__defineOwnByBuiltinName(proxy, ctx, PROPERTY_DECODE, number(3), false);
+    CHECK(JSC__JSObject__getIfExistsByBuiltinName(proxy, ctx, PROPERTY_DECODE) == LK_EMPTY);
+    CHECK(JSC__JSObject__getIfExistsByBuiltinName(object, ctx, PROPERTY_DECODE) == number(2));
+    CHECK(holds("heard.length === 1"));
+    CHECK(!JS_HasException(ctx));
 }
 
 static void writes_to_new_objects(void)
@@ -1038,6 +1068,7 @@ int main(void)
         { "reads own properties", reads_own_properties },
         { "asks for the prototype and the iterator", asks_for_the_prototype_and_the_iterator },
         { "writes properties", writes_properties },
+        { "defines or throws", defines_or_throws },
         { "writes to new objects", writes_to_new_objects },
         { "replaces what a property was", replaces_what_a_property_was },
         { "sets properties as code does", sets_properties_as_code_does },
