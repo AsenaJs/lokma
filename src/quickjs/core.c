@@ -45,6 +45,17 @@ LkValue lk_own_runtime(LkRuntime *runtime, JSValue v)
     return encoded;
 }
 
+__attribute__((noinline)) LkValue lk_own_again(LkRuntime *runtime, LkValue v)
+{
+    if (lk_is_heap(v)) {
+        assert(runtime->depth > 0 && "a value was made with no open scope");
+        void *p = (void *)(uintptr_t)(v & ~LK_KIND_MASK);
+        JS_REF_COUNT_INC(p);
+        lk_pool_push(runtime, v);
+    }
+    return v;
+}
+
 static void lk_pool_drain(LkRuntime *runtime, size_t mark)
 {
     JSRuntime *rt = runtime->rt;

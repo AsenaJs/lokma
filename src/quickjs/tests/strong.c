@@ -406,6 +406,73 @@ static void a_finalizer_is_called_off(void)
     Bun__WeakRef__delete(of_another_kind);
 }
 
+/// The record of a weak handle is part of the handle: the engine is asked for no memory, and its list ends with the handle.
+static void a_weak_handle_costs_the_engine_nothing(void)
+{
+    size_t mark = lk_scope_open(runtime);
+    LkValue object = js("globalThis.kept = {}; kept");
+    JSObject *target = JS_VALUE_GET_OBJ(lk_decode(object));
+    size_t before = rt->malloc_state.malloc_count;
+    StrongWeak *weaks[3];
+    for (int i = 0; i < 3; i++)
+        weaks[i] = JSC__WeakImpl__allocate(object);
+    CHECK(rt->malloc_state.malloc_count == before);
+    static const int order[] = { 1, 2, 0 };
+    for (int i = 0; i < 3; i++) {
+        CHECK(target->first_weak_ref);
+        JSC__WeakImpl__deallocate(weaks[order[i]]);
+    }
+    CHECK(!target->first_weak_ref);
+    lk_scope_close(runtime, mark);
+    js("delete globalThis.kept");
+}
+
+static JSClassID ender_class;
+static int ended;
+
+static void ender_finalizer(JSRuntime *engine, JSValueConst v)
+{
+    StrongWeak **weaks = JS_GetOpaque(v, ender_class);
+    for (int i = 0; i < 3; i++)
+        JSC__WeakImpl__deallocate(weaks[i]);
+    ended++;
+}
+
+/// The value that a WeakMap holds for the object dies while the engine walks the weak references of that object, and ends some of them.
+static void weak_handles_end_while_their_object_dies(void)
+{
+    if (!ender_class) {
+        JS_NewClassID(rt, &ender_class);
+        JS_NewClass(rt, ender_class, &(JSClassDef){ .class_name = "Ender", .finalizer = ender_finalizer });
+    }
+    for (int way = 0; way < 3; way++) {
+        ended = 0;
+        size_t mark = lk_scope_open(runtime);
+        LkValue object = js("globalThis.map = new WeakMap(); globalThis.kept = {}; kept");
+        StrongWeak *weaks[3], *last;
+        weaks[0] = JSC__WeakImpl__allocate(object);
+        weaks[1] = JSC__WeakImpl__allocate(object);
+        JSValue ender = JS_NewObjectClass(ctx, ender_class);
+        JS_SetOpaque(ender, weaks);
+        give("ender", lk_peek(ender));
+        JS_FreeValue(ctx, ender);
+        js("map.set(kept, ender); globalThis.weak = new WeakRef(kept); delete globalThis.ender");
+        weaks[2] = JSC__WeakImpl__allocate(object);
+        last = JSC__WeakImpl__allocate(object);
+        if (way)
+            js("kept.itself = kept");
+        js("delete globalThis.kept");
+        lk_scope_close(runtime, mark);
+        if (way == 1)
+            js_collect_young(rt);
+        if (way == 2)
+            collect();
+        CHECK(ended == 1 && is_gone(last) && holds("weak.deref() === undefined"));
+        JSC__WeakImpl__deallocate(last);
+        js("delete globalThis.map; delete globalThis.weak");
+    }
+}
+
 static JSClassID probe_class;
 static int probes_that_saw_death;
 static int probes_that_saw_life;
@@ -639,6 +706,8 @@ RUN_TESTS({ "keeps its value", keeps_its_value },
     { "a finalizer runs from the queue", a_finalizer_runs_from_the_queue },
     { "a finalizer of a cycle runs after the collection", a_finalizer_of_a_cycle_runs_after_the_collection },
     { "a finalizer is called off", a_finalizer_is_called_off },
+    { "a weak handle costs the engine nothing", a_weak_handle_costs_the_engine_nothing },
+    { "weak handles end while their object dies", weak_handles_end_while_their_object_dies },
     { "a reader inside the engine sees the death", a_reader_inside_the_engine_sees_the_death },
     { "a weak handle can outlive its engine", a_weak_handle_can_outlive_its_engine },
     { "a list keeps its values", a_list_keeps_its_values },

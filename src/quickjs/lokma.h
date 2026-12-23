@@ -326,6 +326,9 @@ static inline LkValue lk_bool(bool value)
 
 LkValue lk_own_runtime(LkRuntime *runtime, JSValue v);
 
+/// Hands out a value that a field or a slot holds.
+LkValue lk_own_again(LkRuntime *runtime, LkValue v);
+
 static inline LkValue lk_own(JSContext *ctx, JSValue v)
 {
     return lk_own_runtime(lk_runtime(ctx), v);
