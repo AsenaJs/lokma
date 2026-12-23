@@ -303,9 +303,13 @@ T2_OP(define) {
     if (likely(T2_TAG(SA) == JS_TAG_OBJECT)) {
         JSObject *p = JS_VALUE_GET_OBJ(SA);
         JSShape *old = p->shape;
-        if (likely(old == ic->way.shape) && likely((T2_FLAGS_OF(p) & (T2_IS_EXTENSIBLE | T2_IS_PROTOTYPE)) == T2_IS_EXTENSIBLE)) {
+        if (likely(old == ic->way.shape)) {
             JSShape *next = ic->way.next_shape;
-            if (likely(next->prop_size == old->prop_size)) {
+            if (likely(!next)) {
+                *(JSValue *)((char *)p->prop + ic->way.offset) = SB;
+                NEXT;
+            }
+            if (likely((T2_FLAGS_OF(p) & (T2_IS_EXTENSIBLE | T2_IS_PROTOTYPE)) == T2_IS_EXTENSIBLE && next->prop_size == old->prop_size)) {
                 p->prop[next->prop_count - 1].u.value = SB;
                 JS_REF_COUNT_INC(next);
                 p->shape = next;
@@ -402,6 +406,7 @@ T2_OP(catch) { SD = JS_NewCatchOffset(ctx, A); NEXT; }
 T2_OP(this) { SD = js_dup(sf->t2_this); NEXT; }
 T2_OP(close_loc) { if (unlikely(*(JSVarRef **)((char *)sf->var_refs + (uint32_t)D) != NULL) && unlikely(CALL_HELPER)) THROW; NEXT; }
 T2_OP(helper) { if (unlikely(CALL_HELPER)) THROW; NEXT; }
+T2_OP(literal) { if (unlikely(FAR(t2_far_literal)(ctx, &SD, IC))) THROW; NEXT; }
 T2_OP(new_object) { if (unlikely(FAR(t2_far_object)(ctx, &SD))) THROW; NEXT; }
 T2_OP(for_of_next) {
     JSValue *sp = &SA;

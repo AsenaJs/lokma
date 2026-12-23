@@ -454,6 +454,8 @@ static int t2_add_known(JSContext *ctx, JSObject *p, JSShape *next, JSValue valu
     p->prop[next->prop_count - 1].u.value = value;
     JS_REF_COUNT_INC(next);
     p->shape = next;
+    if (unlikely(next->prop_size > old->prop_size))
+        js_count_growth(ctx->rt, p, old->prop_size);
     js_free_shape(ctx->rt, old);
     return 0;
 }
@@ -534,10 +536,32 @@ static no_inline int t2_write_named(JSContext *ctx, JSValueConst object, JSAtom 
     return ret;
 }
 
+/// Defines a property of a literal, whose object nobody else has seen yet. If it was born with the shape that the literal ends with, the
+/// name is there and only the value is missing. Otherwise the last definition tells the place of the literal what it ended with.
+static int t2_define_in_literal(JSContext *ctx, JSObject *p, JSValue value, T2IC *ic)
+{
+    T2IC *literal = ic - ic->back;
+    JSProperty *pr;
+    int ret;
+
+    if (p->shape == literal->way.shape && find_own_property(&pr, p, ic->atom)) {
+        t2_place_way(ctx->rt, ic, p->shape, NULL, NULL, (char *)pr - (char *)p->prop);
+        set_value(ctx, &pr->u.value, value);
+        return 0;
+    }
+    ret = p->shape == ic->way.shape && ic->way.next_shape ? t2_add_known(ctx, p, ic->way.next_shape, value)
+                                                          : t2_write_named(ctx, JS_MKPTR(JS_TAG_OBJECT, p), ic->atom, ic->key, T2_DEFINE, value, ic);
+    if (ret >= 0 && ic->ends && !literal->way.shape && p->shape->is_hashed && (uint32_t)p->shape->prop_count == literal->way.offset)
+        literal->way.shape = js_dup_shape(p->shape);
+    return ret;
+}
+
 /// Takes over `value`.
 static no_inline int t2_set_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst object, JSValue value, T2IC *ic, int kind)
 {
     sf->cur_pc = (uint8_t *)ic->pc;
+    if (ic->back)
+        return t2_define_in_literal(ctx, JS_VALUE_GET_OBJ(object), value, ic);
     if (T2_TAG(object) == JS_TAG_OBJECT && ic->key) {
         JSObject *p = JS_VALUE_GET_OBJ(object);
         if (p->shape == ic->way.shape) {
@@ -1293,6 +1317,22 @@ static no_inline int t2_far_object(JSContext *ctx, JSValue *to)
     JSValue v = JS_NewObject(ctx);
     if (unlikely(JS_IsException(v)))
         return 1;
+    *to = v;
+    return 0;
+}
+/// An object for a literal, with all the names that it will get and room for them. Until its last definition only the stack of the
+/// function holds it, so no script can see that a name is there too early.
+static no_inline int t2_far_literal(JSContext *ctx, JSValue *to, T2IC *ic)
+{
+    JSShape *shape = ic->way.shape;
+    if (!shape || unlikely(shape->proto != JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT])))
+        return t2_far_object(ctx, to);
+    JSValue v = JS_NewObjectFromShape(ctx, js_dup_shape(shape), JS_CLASS_OBJECT, NULL);
+    if (unlikely(JS_IsException(v)))
+        return 1;
+    JSProperty *pr = JS_VALUE_GET_OBJ(v)->prop;
+    for (int i = 0; i < shape->prop_count; i++)
+        pr[i].u.value = JS_UNDEFINED;
     *to = v;
     return 0;
 }

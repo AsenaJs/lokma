@@ -114,6 +114,7 @@
     X(this) \
     X(close_loc) \
     X(helper) \
+    X(literal) \
     X(new_object) \
     X(for_of_next) \
     X(increment) \

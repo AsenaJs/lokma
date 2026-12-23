@@ -12,6 +12,7 @@ extern int T2_FAR_t2_far_get(JSContext *ctx, JSStackFrame *sf, const JSValue *ob
 extern int T2_FAR_t2_far_get_free(JSContext *ctx, JSStackFrame *sf, const JSValue *at, JSValue *to, T2IC *ic);
 extern int T2_FAR_t2_far_get_var(JSContext *ctx, JSStackFrame *sf, JSValue *to, T2IC *ic, int throws);
 extern int T2_FAR_t2_far_length(JSContext *ctx, JSStackFrame *sf, const JSValue *at, JSValue *to, T2IC *ic, bool frees);
+extern int T2_FAR_t2_far_literal(JSContext *ctx, JSValue *to, T2IC *ic);
 extern int T2_FAR_t2_far_object(JSContext *ctx, JSValue *to);
 extern int T2_FAR_t2_far_set(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *value, T2IC *ic, bool frees);
 extern int T2_FAR_t2_far_set_element(JSContext *ctx, JSStackFrame *sf, const JSValue *at, const JSValue *key, const JSValue *value, uint32_t x, const uint8_t *pc);

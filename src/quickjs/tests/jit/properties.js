@@ -1,4 +1,4 @@
-/** What the table of shapes and names could get wrong: reads, writes, `in`, `instanceof` and private names at places that see many kinds of objects. Prints what is wrong, or that nothing is. jit.c runs it in the engine alone. */
+/** What the table of shapes and names could get wrong: reads, writes, `in`, `instanceof` and private names at places that see many kinds of objects, and the literals and classes that are born with the shape or the room that they need. Prints what is wrong, or that nothing is. jit.c runs it in the engine alone. */
 const wrong = [];
 const check = (name, value, expected) => { if (!Object.is(value, expected)) wrong.push(`${name}: ${String(value)} instead of ${String(expected)}`); };
 const often = (work, rounds = 60) => { for (let i = 0; i < rounds; i++) work(i); };
@@ -231,4 +231,84 @@ const above = {}, below = Object.create(above), below2 = Object.create(below);
 often(() => element(below2, "lent")); assign(above, { lent: 1 }); check("assign to a prototype", element(below2, "lent"), 1);
 often(() => element(below2, "taken")); assign(below, { taken: 2 }); check("assign to one in the middle", element(below2, "taken"), 2);
 
-console.log(wrong.length ? wrong.slice(0, 40).join("\n") : "nothing wrong with the properties");
+const five = make("a,b,c,d,e", "return { a, b, c, d, e }"), show = o => JSON.stringify(o) + Object.keys(o);
+often(i => check("a literal", show(five(i, 1, 2, 3, 4)), `{"a":${i},"b":1,"c":2,"d":3,"e":4}a,b,c,d,e`));
+collect();
+often(i => check("a literal after a collection", show(five(i, 1, 2, 3, 4)), `{"a":${i},"b":1,"c":2,"d":3,"e":4}a,b,c,d,e`));
+const apart = [five(1, 2, 3, 4, 5), five(1, 2, 3, 4, 5)]; delete apart[0].b; apart[0].z = 0;
+check("literals have nothing in common", show(apart[1]) + show(five(1, 2, 3, 4, 5)), show({ a: 1, b: 2, c: 3, d: 4, e: 5 }).repeat(2));
+const broken = make("f", "return { a: 1, b: f(), c: 3, d: 4 }"), inside = make("f", "let o = { a: 1, b: (() => { try { return f(); } catch { return 'caught'; } })(), c: 3 }; try { o = { x: o, y: f(), z: 1 }; } catch { o.d = 4; } return o");
+often(i => {
+  const throws = () => { if (i % 3 === 0) throw new RangeError("no"); return i; };
+  check("an error in the middle of a literal", i % 3 ? show(broken(throws)) : outcome(() => broken(throws)), i % 3 ? show({ a: 1, b: i, c: 3, d: 4 }) : "RangeError");
+  check("an error that is caught inside", show(inside(throws)), i % 3 ? show({ x: { a: 1, b: i, c: 3 }, y: i, z: 1 }) : show({ a: 1, b: "caught", c: 3, d: 4 }));
+});
+const deeper = make("n,f", "return { n, below: n ? f(n - 1, f) : null, after: n * 2, last: [n] }"), tower = n => ({ n, below: n ? tower(n - 1) : null, after: n * 2, last: [n] });
+often(i => check("a literal in itself", JSON.stringify(deeper(i % 6, deeper)), JSON.stringify(tower(i % 6))));
+const collects = make("f", "return { a: [1], b: f(), c: [3], d: { e: f() } }"); often(() => check("a collection in the middle", show(collects(() => { const ring = {}; ring.ring = ring; collect(); return ring && 2; })), show({ a: [1], b: 2, c: [3], d: { e: 2 } })), 20);
+function* pausing() { for (;;) yield { a: 1, b: yield "b", ["c"]: 2, d: yield "d", e: 5 }; }
+const paused = pausing(); let last; paused.next();
+often(i => { check("a pause in the middle", paused.next(`b${i}`).value, "d"); last = paused.next(`d${i}`).value; check("what a pause leaves", show(last), show({ a: 1, b: `b${i}`, c: 2, d: `d${i}`, e: 5 })); paused.next(); });
+function* leaving(seen) { try { const o = { a: 1, b: yield, c: 3 }; seen.push(o); } finally { seen.push("left"); } }
+often(() => { const seen = [], g = leaving(seen); g.next(); g.return(); check("a pause that nobody ends", seen.join(), "left"); });
+const other5 = make("q", "return { a: 1, ...q, b: 2, get c() { return 3; }, d: 4, [q.k]: 5, e: 6, f() { return super.toString === Object.prototype.toString; }, g: 7 }");
+often(() => { const o = other5({ k: "kk", b: 0 }); check("a literal of all kinds", show(o) + o.f(), '{"a":1,"k":"kk","b":2,"c":3,"d":4,"kk":5,"e":6,"g":7}a,k,b,c,d,kk,e,f,gtrue'); });
+const spreads = make("q", "return { a: 1, ...q, b: 2 }"), computes = make("k", "return { a: 1, [k]: 9, b: 2 }"), methods = make("k", "return { a: 1, [k]() {}, b: 2 }"), copies = make("k", "const o = { a: 1 }; o[k] = 9; return o");
+often(() => check("an empty spread", [Object.keys(spreads({})), Object.keys(spreads({ b: 0 })), Object.keys(computes("b")), Object.keys(methods("b"))].join(";"), "a,b;a,b;a,b;a,b"));
+often(() => check("a spread in the middle comes in the middle", [Object.keys(spreads({ x: 1 })), Object.keys(computes("x")), Object.keys(methods("x")), Object.keys(copies("x"))].join(";"), "a,x,b;a,x,b;a,x,b;a,x"));
+class Results extends Array { constructor() { super(); this.count = null; this.command = null; this.rows = 0; } }
+often(i => { const r = new Results(); r.push(i, 2); r.rows = i; check("an array with fields of its own", [r.length, r[0], Object.keys(r), r.rows].join(), `2,${i},0,1,count,command,rows,${i}`); });
+const twiceSame = make("v", "return { a: v, b: 2, a: v + 1, c: 3 }"), withProto = make("q", "return { a: 1, __proto__: q, b: 2 }"), numbered = make("v", "return { b: v, 2: 2, a: 3, 1: 1 }");
+often(i => {
+  check("a name that comes twice", show(twiceSame(i)), show({ a: i + 1, b: 2, c: 3 }));
+  check("a literal with a prototype", show(withProto(base)) + (Object.getPrototypeOf(withProto(base)) === base), '{"a":1,"b":2}a,btrue');
+  check("a literal with numbers", show(numbered(i)), `{"1":1,"2":2,"b":${i},"a":3}1,2,b,a`);
+});
+const branches = make("c", "return { a: c ? { x: 1, y: 2 } : [c], b: c && 1, c: c || { z: 1 }, d: c ?? 4 }"); often(i => check("branches in a literal", JSON.stringify(branches(i % 2)), JSON.stringify(i % 2 ? { a: { x: 1, y: 2 }, b: 1, c: 1, d: 1 } : { a: [0], b: 0, c: { z: 1 }, d: 0 })));
+Object.defineProperty(Object.prototype, "b", { set() { throw new Error("called"); }, get() { return "above"; }, configurable: true });
+check("a literal does not ask the prototype", show(five(1, 2, 3, 4, 5)), show({ a: 1, ["b"]: 2, c: 3, d: 4, e: 5 }));
+delete Object.prototype.b;
+
+class Row { constructor(n) { for (let i = 0; i < n; i++) this[`c${i}`] = i; } }
+class Wide { a = 1; b = 2; c = 3; constructor(more) { this.d = 4; this.e = 5; if (more) { this.f = 6; this.g = 7; this.h = 8; this.i = 9; this.j = 10; } } }
+class Wider extends Wide { k = 11; constructor(more) { super(more); this.l = 12; } }
+often(i => {
+  check("an object grows", Object.keys(new Row(i % 25)).length, i % 25);
+  check("a class", JSON.stringify(new Wide(i % 2)), JSON.stringify({ a: 1, b: 2, c: 3, d: 4, e: 5, ...(i % 2 ? { f: 6, g: 7, h: 8, i: 9, j: 10 } : {}) }));
+  check("a class above it", Object.keys(new Wider(i % 3)).join(""), i % 3 ? "abcdefghijkl" : "abcdekl");
+});
+class Phase { constructor(n) { for (let i = 0; i < n; i++) this[`p${i}`] = i; } }
+class Fixed { a = 1; b = 2; c = 3; d = 4; e = 5; constructor(more) { if (more) { this.f = 6; this.g = 7; } } }
+const kept = [], readLast = make("o,k", "return o[k]"), readThird = make("o", "return o.p2");
+for (const [births, size] of [[200, 10], [200, 2], [5000, 5], [150, 14], [4300, 3], [300, 12]])
+  for (let i = 0; i < births; i++) {
+    const n = i % 9 ? size : size + 2, o = new Phase(n), f = new Fixed(i % 11 === 0);
+    if (Object.keys(o).length !== n || readLast(o, `p${n - 1}`) !== n - 1 || readThird(o) !== (n > 2 ? 2 : undefined)) check("an object of a phase", JSON.stringify(o), n);
+    if (f.a + f.e + (f.g ?? 0) !== (i % 11 ? 6 : 13)) check("a class beside it", JSON.stringify(f), i);
+    if (i % 50 === 7) { o.later = i; const cut = i % 100 === 7 && n > 2; if (cut) delete o.p1; kept.push([o, n, i, cut]); }
+    if (i % 2000 === 1999) collect();
+  }
+check("objects of all phases", kept.filter(([o, n, i, cut]) => o.later !== i || o[`p${n - 1}`] !== n - 1 || Object.keys(o).length !== n + (cut ? 0 : 1)).length, 0);
+let lost = 0;
+for (let n = 1010; n < 1035; n++) {
+  class Grows { }
+  const grow = v => { const o = new Grows(); o.a = v; o.b = v; o.c = v; return o; };
+  grow(1); grow(1);
+  const held = [new Grows(), new Grows(), new Grows()];
+  held[1].a = 1; held[2].a = 1; held[2].b = 1;
+  for (let i = 0; i < n; i++) for (let j = 0; j < 2; j++) { const o = {}; o[`f${n}_${i}`] = 1; }
+  if (JSON.stringify(grow(n)) !== `{"a":${n},"b":${n},"c":${n}}`) lost++;
+}
+check("a class makes room while shapes are thrown away", lost, 0);
+const full = new Wide(1), names12 = Array.from({ length: 12 }, (_, i) => `new${i}`);
+often(() => { const o = new Wide(1); for (const k of "bdfhjace") delete o[k]; collects(() => 1); for (const k of names12) o[k] = k; check("an object that loses and gains", JSON.stringify(o), JSON.stringify(Object.fromEntries([["g", 7], ["i", 9], ...names12.map(k => [k, k])]))); });
+check("and the others stay", Object.values(full).join(), "1,2,3,4,5,6,7,8,9,10");
+later2();
+async function later2() {
+  for (let i = 0; i < 60; i++) {
+    const o = { a: 1, b: await i, c: await Promise.reject(new Error("x")).catch(e => e.message), d: 4 };
+    check("a literal that waits", show(o), show({ a: 1, b: i, c: "x", d: 4 }));
+  }
+  finish();
+}
+function finish() { console.log(wrong.length ? wrong.slice(0, 40).join("\n") : "nothing wrong with the properties"); }

@@ -62,6 +62,8 @@ typedef struct T2Builder {
     int depth;
     bool failed, uses_arguments, writes_arg;
     int spread;
+    /// For each definition of a literal the number of its cache and, in the last bit, whether it is the last one.
+    uint32_t *literals;
 } T2Builder;
 
 static FILE *t2_log;
@@ -322,6 +324,45 @@ static const void *t2_new_ic(T2Builder *t, JSAtom atom, const uint8_t *pc)
         return NULL;
     t->ics[t->ic_count] = (T2IC){ .pc = pc, .key = __JS_AtomIsTaggedInt(atom) || atom == JS_ATOM_NULL ? NULL : t->ctx->rt->atom_array[atom], .atom = atom, .patience = 1 };
     return (const void *)(uintptr_t)++t->ic_count;
+}
+
+/// Which definitions belong to the literal that begins `at`: those that follow, until something else touches its object. A spread, a
+/// method, a name in brackets or `__proto__` ends it, and so does a name that comes twice at run time, because the numbers differ then.
+/// Makes the place of the literal, the last one in the list.
+static bool t2_find_literal(T2Builder *t, int at)
+{
+    enum { MOST = 64 };
+    int depth = t->level[at], count = 0, last = 0;
+
+    if (!t->literals && !(t->literals = js_calloc_rt(t->ctx->rt, t->length, sizeof(uint32_t))))
+        return false;
+    for (int i = at + t2_size_of(t->code + at); i < t->length && t->level[i] != 0xffff && t->level[i] > depth && count < MOST; i += t2_size_of(t->code + i)) {
+        int pops, pushes;
+        t2_stack_change(t->code + i, &pops, &pushes);
+        if (t->code[i] == OP_define_field && t->level[i] == depth + 2) {
+            t->literals[i] = (t->ic_count + 1) << 1;
+            last = i;
+            count++;
+        } else if (t->level[i] - pops <= depth || t->code[i] == OP_copy_data_properties) {
+            break;
+        }
+    }
+    if (!count || !t2_new_ic(t, JS_ATOM_NULL, t->code + at))
+        return false;
+    t->ics[t->ic_count - 1].way.offset = count;
+    t->literals[last] |= 1;
+    return true;
+}
+
+/// The definition at `at` has the last place in the list. Tells it whether it belongs to a literal.
+static void t2_join_literal(T2Builder *t, int at)
+{
+    uint32_t mark = t->literals ? t->literals[at] : 0, back = t->ic_count - (mark >> 1);
+
+    if (mark && back <= UINT16_MAX && !t->failed) {
+        t->ics[t->ic_count - 1].back = back;
+        t->ics[t->ic_count - 1].ends = mark & 1;
+    }
 }
 
 static void t2_place(T2Builder *t, int index)
@@ -863,6 +904,7 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_define_field: {
         int object = t->depth - 2;
         const void *ic = t2_new_ic(t, get_u32(pc + 1), pc + 5);
+        t2_join_literal(t, pc - t->code);
         t2_place(t, object + 1);
         t2_place(t, object);
         t->depth--;
@@ -913,6 +955,11 @@ static int t2_instruction(T2Builder *t, int at)
     case OP_return: t2_return(t); break;
     case OP_return_undef: t2_free_below(t, t->depth); t2_emit(t, OP_WORD(return_imm), 0, JS_TAG_UNDEFINED, 0, 0, NULL); break;
     case OP_object:
+        if (t2_find_literal(t, pc - t->code)) {
+            t2_emit(t, OP_WORD(literal), 0, 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), (const void *)(uintptr_t)t->ic_count);
+            t2_push_placed(t);
+            break;
+        }
         t2_emit(t, OP_WORD(new_object), 0, 0, STACK_AT(t->depth), t2_exit_at(t, t->depth), NULL);
         t2_push_placed(t);
         break;
@@ -1037,7 +1084,7 @@ static int t2_instruction(T2Builder *t, int at)
 
 static bool t2_takes_cache(uint64_t op)
 {
-    return op == OP_WORD(get) || op == OP_WORD(get_free) || op == OP_WORD(length) || op == OP_WORD(set) || op == OP_WORD(define) || op == OP_WORD(get_var)
+    return op == OP_WORD(literal) || op == OP_WORD(get) || op == OP_WORD(get_free) || op == OP_WORD(length) || op == OP_WORD(set) || op == OP_WORD(define) || op == OP_WORD(get_var)
         || op == OP_WORD(get_number) || op == OP_WORD(instanceof);
 }
 
@@ -1177,6 +1224,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
         fflush(t2_log);
     }
 done:
+    js_free_rt(rt, t->literals);
     js_free_rt(rt, t->level);
     js_free_rt(rt, t->catch_at);
     js_free_rt(rt, t->starts);
