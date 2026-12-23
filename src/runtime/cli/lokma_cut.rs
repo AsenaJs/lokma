@@ -101,10 +101,12 @@ fn words_of(output_files: &[OutputFile]) -> Words {
     words
 }
 
-/// The words in lines, or behind a `!` the reason why they say nothing.
+/// The words in lines, or behind a `!` the reason why they say nothing. A word with a line break would be read as several
+/// words, and matches no rule, so it is left out.
 fn describe(words: Words) -> Vec<u8> {
     match words.finish() {
         Ok(mut words) => {
+            words.retain(|word| bun_core::strings::index_of_any(word, b"\r\n").is_none());
             words.sort_unstable();
             words.dedup();
             words.push(Vec::new());
