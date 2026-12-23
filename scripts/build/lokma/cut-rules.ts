@@ -784,6 +784,7 @@ const featureFunctions: [name: string, pattern: RegExp][] = [
   ["DataFileLoaders", /^bun_runtime::jsc_hooks::transpile_file::<true>/],
   ["BunInfo", /^<bun_runtime::server::NewServer<.*>>::on_bun_info_request\b/],
   ["Bundler", /^Bun__Bindgen__JSBundler__build$/],
+  ["Test", /^<bun_runtime::test_runner::pretty_format::JestPrettyFormat>::print_asymmetric_matcher\b/],
 ];
 
 /** What a value is released with that lies in one of these is released with it. */

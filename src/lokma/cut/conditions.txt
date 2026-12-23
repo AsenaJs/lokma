@@ -42,7 +42,8 @@ never	^<?&?\[?bun_(react_compiler|install|install_jsc|install_types|patch|patch_
 never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|run_compiled::(is|decode)|open_full::)
 never	^<?bun_runtime::(bake::|test_runner::(?!timers))
 never	^Bun__preExecutionBootstrap$
-never	^<bun_jsc::debugger::Debugger>::(create|start)|^<?bun_runtime::jsc_hooks::ensure_debugger|^Bun__loadBuiltinEntryPoint$|^module_mock|^lk_module_mock
+never	^<bun_jsc::debugger::Debugger>::(create|start)|^<?bun_runtime::jsc_hooks::ensure_debugger|^Bun__loadBuiltinEntryPoint$
+p:Bun.plugin	^module_mock|^lk_module_mock
 #
 # What only some programs use.
 build:transpiler p:Bun.Transpiler p:Bun.build p:Bun.plugin build:sourcemap w:SourceMap w:findSourceMap	^<?&?\[?bun_sourcemap(_jsc)?::(?!SavedSourceMap::MissingSourceMapNoteInfo)|::ParseMappingsImpl|^highway_parse_mappings
