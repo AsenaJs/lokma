@@ -122,6 +122,10 @@ static void constructs(void)
     js("var failing = binding.constructorOf(function Failing() { throw new RangeError('no'); });"
        "var caught; try { new failing(); } catch (error) { caught = error; }");
     CHECK(holds("caught instanceof RangeError"));
+    js("var caught; var unreadable = key => new Proxy(function () {}, { get(target, asked) { if (asked === key) throw new RangeError(key); return target[asked]; } });"
+       "for (const key of ['name', 'length']) { caught = undefined; try { binding.constructorOf(unreadable(key)); } catch (error) { caught = error; }"
+       " if (!(caught instanceof RangeError)) throw caught; }");
+    CHECK(holds("caught.message === 'length'"));
 }
 
 static void binds_functions(void)

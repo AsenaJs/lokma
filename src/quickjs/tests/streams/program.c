@@ -70,8 +70,11 @@ void Bun__NativePromiseContext__destroy(void *native, uint8_t tag)
     abort();
 }
 
+/// `standins.awaited` is the last promise.
 void Bun__attachAsyncStackFromPromise(JSContext *asked, LkValue error, LkValue promise)
 {
+    if (JS_SetPropertyStr(asked, standins, "awaited", lk_dup(promise)) < 0)
+        abort();
 }
 
 static void drop_exception(void)

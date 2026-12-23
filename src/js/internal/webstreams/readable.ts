@@ -50,8 +50,8 @@ export interface ReadRequest extends Linked {
   chunk(chunk: any): void;
   close(chunk?: ArrayBufferView): void;
   error(reason: unknown): void;
-  /** What the program awaits while this read waits, if that is a promise. */
-  readonly awaited?: Promise<unknown>;
+  /** What the program awaits while this read waits. Every class has it: an inherited one would be of the program. */
+  readonly awaited: Promise<unknown> | undefined;
 }
 
 /** [[pullAlgorithm]] and [[cancelAlgorithm]] of a controller. */
@@ -302,8 +302,7 @@ function failStream(stream: Readable, reason: unknown): void {
   if (stream.closedPromise !== undefined) rejectAsHandled(stream.closedPromise, reason);
   const { reader } = stream;
   if (reader === undefined) return;
-  const awaited = reader.requests.first?.awaited;
-  if (awaited !== undefined) native.attachAsyncStack(reason, awaited);
+  native.attachAsyncStack(reason, reader.requests.first?.awaited ?? reader.closedPromise);
   rejectAsHandled(reader.closedPromise, reason);
   errorRequests(reader, reason);
 }
@@ -474,14 +473,15 @@ class DefaultReader extends Reader {
     if (stream.state === "closed" || controller?.refusesReads) return { value: [], size: 0, done: true };
     if (controller === undefined) throw $ERR_INVALID_STATE_TypeError("This ReadableStream has no controller");
     const promise = $newPromise<any>();
-    controller.pullSteps(new PromiseRequest(promise));
-    return chain(promise, (result: IteratorResult<unknown>) => {
+    const request = new ManyRequest(promise);
+    controller.pullSteps(request);
+    return (request.result = chain(promise, (result: IteratorResult<unknown>) => {
       if (!$isObject(result)) return { value: [], size: 0, done: true };
       const { done, value } = result;
       if (done) return { value: value ? [value] : [], size: 0, done: true };
       const current = this.stream?.controller;
       return current === undefined ? { value: [value], size: 1, done: false } : takeQueue(current, [value]);
-    });
+    }));
   }
 }
 
@@ -505,7 +505,7 @@ class PromiseRequest implements ReadRequest {
     this.#promise = promise;
   }
 
-  get awaited(): Promise<any> {
+  get awaited(): Promise<any> | undefined {
     return this.#promise;
   }
 
@@ -519,6 +519,15 @@ class PromiseRequest implements ReadRequest {
 
   error(reason: unknown): void {
     $rejectPromise(this.#promise, reason);
+  }
+}
+
+/** The read of `readMany()`, whose program waits for `result`. */
+class ManyRequest extends PromiseRequest {
+  result: Promise<ReadManyResult> | undefined = undefined;
+
+  get awaited(): Promise<ReadManyResult> | undefined {
+    return this.result;
   }
 }
 

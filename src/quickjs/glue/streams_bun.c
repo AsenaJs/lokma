@@ -1039,8 +1039,8 @@ static JSValue streams_bun_decode(JSContext *ctx, const uint8_t *bytes, size_t l
     return length ? lk_new_utf8(ctx, (const char *)bytes, length) : js_empty_string(ctx->rt);
 }
 
-/// The text of chunks of which no buffer is empty. Strings that follow each other are joined before they become UTF-8.
-/// It writes over `chunks`.
+/// The text of chunks. A buffer keeps the strings around it apart, also one without bytes. Strings that follow each other
+/// are joined before they become UTF-8. It writes over `chunks`.
 static JSValue streams_bun_text_of_chunks(JSContext *ctx, StreamsBunChunk *chunks, uint32_t count)
 {
     uint32_t strings = 0;

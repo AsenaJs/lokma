@@ -49,8 +49,7 @@ type Readable = InstanceType<typeof Readable>;
 type Facts = InstanceType<typeof ViewFacts>;
 type Queue<T extends Linked> = InstanceType<typeof Queue<T>>;
 
-const { create, getOwnPropertyDescriptor } = Object;
-const byteLengthOfSharedBuffer = getOwnPropertyDescriptor(SharedArrayBuffer.prototype, "byteLength")!.get!;
+const { create } = Object;
 
 /** An entry of the queue: a part of a buffer that belongs to the stream alone. */
 class ByteChunk implements Linked {
@@ -559,9 +558,9 @@ function viewOf({ buffer, byteOffset, bytesFilled, kind }: PullInto): ArrayBuffe
   return new kind.constructor(transferBuffer(buffer), byteOffset, bytesFilled / kind.elementSize);
 }
 
-/** Of a buffer that a program chose. A SharedArrayBuffer has no length that fits. */
+/** Of a buffer that a program chose. A view tells the length of a shared one: its class may be deleted. */
 const byteLengthOfAny = (buffer: ArrayBuffer): number =>
-  isSharedBuffer(buffer) ? byteLengthOfSharedBuffer.$call(buffer) : byteLengthOfBuffer(buffer);
+  isSharedBuffer(buffer) ? new ViewFacts(new Uint8Array(buffer)).byteLength : byteLengthOfBuffer(buffer);
 
 const emptyChunk = () => $ERR_INVALID_STATE_TypeError("chunk ArrayBuffer is zero-length or detached");
 

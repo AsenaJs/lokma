@@ -1580,9 +1580,13 @@ bool bindgen_is_instance(LkValue v, const BindgenClass *type)
 LkValue jsBindgenClassMember(JSContext *ctx, LkCallFrame *frame)
 {
     const BindgenClass *type = frame->argc == 2 ? bindgen_class_of(frame->argv[0]) : NULL;
-    const char *name = type ? JS_ToCString(ctx, lk_decode(frame->argv[1])) : NULL;
+    if (!type)
+        return JS_ThrowTypeError(ctx, "not an instance and a name"), LK_EMPTY;
+    const char *name = JS_ToCString(ctx, lk_decode(frame->argv[1]));
+    if (!name)
+        return LK_EMPTY;
     JSValue member = JS_UNDEFINED;
-    for (uint16_t i = 0; name && i < type->prototype_count; i++) {
+    for (uint16_t i = 0; i < type->prototype_count; i++) {
         const BindgenProperty *property = &type->prototype_properties[i];
         if (property->key != BINDGEN_KEY_STRING || strcmp(property->name, name))
             continue;

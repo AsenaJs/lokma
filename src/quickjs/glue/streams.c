@@ -149,18 +149,20 @@ static JSValue streams_construct(JSContext *ctx, JSValueConst this_value, int ar
 /// `constructorOf(body)`: a constructor with the name and the length of `body`, which gets `new.target` as `this`.
 static JSValue streams_constructor_of(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv)
 {
-    int32_t length = 0;
+    int64_t length;
+    if (js_get_length64(ctx, &length, argv[0]) < 0)
+        return JS_EXCEPTION;
     JSValue name_value = JS_GetPropertyStr(ctx, argv[0], "name");
-    JSValue length_value = JS_GetPropertyStr(ctx, argv[0], "length");
+    if (JS_IsException(name_value))
+        return JS_EXCEPTION;
     const char *name = JS_ToCString(ctx, name_value);
-    JSValue constructor = JS_EXCEPTION;
-    if (name && !JS_ToInt32(ctx, &length, length_value))
-        constructor = JS_NewCFunctionData2(ctx, streams_construct, name, length, 0, 1, argv);
+    JS_FreeValue(ctx, name_value);
+    if (!name)
+        return JS_EXCEPTION;
+    JSValue constructor = JS_NewCFunctionData2(ctx, streams_construct, name, (int)length, 0, 1, argv);
+    JS_FreeCString(ctx, name);
     if (!JS_IsException(constructor))
         JS_SetConstructorBit(ctx, constructor, true);
-    JS_FreeCString(ctx, name);
-    JS_FreeValue(ctx, name_value);
-    JS_FreeValue(ctx, length_value);
     return constructor;
 }
 

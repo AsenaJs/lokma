@@ -105,6 +105,10 @@ class TextRequest implements ReadRequest {
   next: ReadRequest | undefined = undefined;
   readonly #source: TextSource;
   readonly #controller: DefaultController;
+  declare readonly awaited: undefined;
+  static {
+    defineMember(this.prototype, "awaited", undefined);
+  }
 
   constructor(source: TextSource, controller: DefaultController) {
     this.#source = source;
