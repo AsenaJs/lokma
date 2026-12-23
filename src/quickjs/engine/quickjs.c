@@ -19549,12 +19549,13 @@ static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
 #define T2_ROOM 0
 #define T2_LOOPS_BEFORE 0
 enum { T2_THROWN = 1 };
-typedef struct T2Code { bool uses_arguments; } T2Code;
+typedef struct T2Code { const char *start; bool uses_arguments; bool small_frame; } T2Code;
 static const uint32_t t2_calls_before = 0;
 static void t2_read_switches(void) {}
 static void t2_forget(JSRuntime *rt, bool only_prototypes) {}
 static void t2_made(JSContext *ctx, JSFunctionBytecode *b) {}
 static JSValue t2_call(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, JSValueConst new_target, int argc, JSValue *argv, int flags, bool moves) { return JS_UNDEFINED; }
+static JSValue t2_call_copy(JSContext *caller_ctx, JSObject *p, JSValueConst this_obj, int argc, JSValue *argv) { return JS_UNDEFINED; }
 static void t2_translate(JSContext *ctx, JSFunctionBytecode *b) {}
 static const uint64_t *t2_entry(T2Code *code, uint32_t pc) { return NULL; }
 static void t2_free_code(JSRuntime *rt, T2Code *code) {}
@@ -19706,6 +19707,8 @@ static JSValue js_call_bound_function(JSContext *ctx, JSValueConst func_obj,
     arg_count = bf->argc + argc;
     if (js_check_stack_overflow(ctx->rt, sizeof(JSValue) * arg_count))
         return JS_ThrowStackOverflow(ctx);
+    if (bf->argc == 0 && !(flags & JS_CALL_FLAG_CONSTRUCTOR))
+        return JS_Call(ctx, bf->func_obj, bf->this_val, argc, argv);
     arg_buf = alloca(sizeof(JSValue) * arg_count);
     for(i = 0; i < bf->argc; i++) {
         arg_buf[i] = bf->argv[i];
@@ -19853,11 +19856,15 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     }
     b = p->u.func.function_bytecode;
     if (T2_IS_BUILT && b->t2)
-        return t2_call(caller_ctx, p, this_obj, new_target, argc, (JSValue *)argv, flags, false);
+        return (!(flags & JS_CALL_FLAG_CONSTRUCTOR) && b->t2->small_frame)
+            ? t2_call_copy(caller_ctx, p, this_obj, argc, (JSValue *)argv)
+            : t2_call(caller_ctx, p, this_obj, new_target, argc, (JSValue *)argv, flags, false);
     if (T2_IS_BUILT && unlikely(++b->t2_calls == t2_calls_before)) {
         t2_translate(caller_ctx, b);
         if (b->t2)
-            return t2_call(caller_ctx, p, this_obj, new_target, argc, (JSValue *)argv, flags, false);
+            return (!(flags & JS_CALL_FLAG_CONSTRUCTOR) && b->t2->small_frame)
+                ? t2_call_copy(caller_ctx, p, this_obj, argc, (JSValue *)argv)
+                : t2_call(caller_ctx, p, this_obj, new_target, argc, (JSValue *)argv, flags, false);
     }
 
     if (unlikely(argc < b->arg_count || (flags & JS_CALL_FLAG_COPY_ARGV))) {
@@ -22852,6 +22859,17 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 JSValue JS_Call(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
                 int argc, JSValueConst *argv)
 {
+    if (likely(JS_VALUE_GET_TAG(func_obj) == JS_TAG_OBJECT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(func_obj);
+        if (T2_IS_BUILT && p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
+            T2Code *code = p->u.func.function_bytecode->t2;
+            if (likely(code != NULL) && likely(--ctx->interrupt_counter > 0))
+                return code->small_frame ? t2_call_copy(ctx, p, this_obj, argc, (JSValue *)argv)
+                                         : t2_call(ctx, p, this_obj, JS_UNDEFINED, argc, (JSValue *)argv, 0, false);
+        } else if (p->class_id == JS_CLASS_C_FUNCTION && likely(--ctx->interrupt_counter > 0)) {
+            return js_call_c_function(ctx, func_obj, this_obj, argc, argv, JS_CALL_FLAG_COPY_ARGV);
+        }
+    }
     return JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED,
                            argc, argv, JS_CALL_FLAG_COPY_ARGV);
 }
@@ -22859,8 +22877,7 @@ JSValue JS_Call(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
 static JSValue JS_CallFree(JSContext *ctx, JSValue func_obj, JSValueConst this_obj,
                            int argc, JSValueConst *argv)
 {
-    JSValue res = JS_CallInternal(ctx, func_obj, this_obj, JS_UNDEFINED,
-                                  argc, argv, JS_CALL_FLAG_COPY_ARGV);
+    JSValue res = JS_Call(ctx, func_obj, this_obj, argc, argv);
     JS_FreeValue(ctx, func_obj);
     return res;
 }
@@ -22924,6 +22941,15 @@ static JSValue js_create_from_ctor(JSContext *ctx, JSValueConst ctor,
     if (JS_IsUndefined(ctor)) {
         proto = js_dup(ctx->class_proto[class_id]);
     } else {
+        if (likely(JS_VALUE_GET_TAG(ctor) == JS_TAG_OBJECT)) {
+            JSObject *p = JS_VALUE_GET_OBJ(ctor);
+            if (likely(!p->is_exotic)) {
+                JSProperty *pr;
+                JSShapeProperty *prs = find_own_property(&pr, p, JS_ATOM_prototype);
+                if (likely(prs != NULL && !(prs->flags & JS_PROP_TMASK) && JS_IsObject(pr->u.value)))
+                    return JS_NewObjectProtoClass(ctx, pr->u.value, class_id);
+            }
+        }
         proto = JS_GetProperty(ctx, ctor, JS_ATOM_prototype);
         if (JS_IsException(proto))
             return proto;
@@ -23144,6 +23170,36 @@ static JSValue async_func_resume(JSContext *ctx, JSAsyncFunctionState *s)
 
     if (js_check_stack_overflow(ctx->rt, 0))
         return JS_ThrowStackOverflow(ctx);
+
+    if (T2_IS_BUILT && !s->throw_flag) {
+        JSStackFrame *sf = &s->frame;
+        JSObject *p = JS_VALUE_GET_OBJ(sf->cur_func);
+        JSFunctionBytecode *b = p->u.func.function_bytecode;
+        if (b->t2 && (b->arg_count == 0 || sf->var_buf == sf->arg_buf + b->arg_count)) {
+            uint32_t offset = sf->cur_pc - b->byte_code_buf;
+            const void *code = offset == 0 ? (const void *)b->t2->start : t2_entry(b->t2, offset);
+            if (likely(code != NULL) && likely(--ctx->interrupt_counter > 0)) {
+                JSRuntime *rt = ctx->rt;
+                JSValue ret_val;
+                sf->cur_sp = NULL;
+                sf->prev_frame = rt->current_stack_frame;
+                rt->current_stack_frame = sf;
+                sf->closure_refs = p->u.func.var_refs;
+                sf->t2_this = s->this_val;
+                sf->t2_new_target = JS_UNDEFINED;
+                sf->t2_argc = s->argc;
+                sf->t2_argv = vc(sf->arg_buf);
+                sf->t2_caller = ctx;
+                ret_val = t2_go(b->t2, code, sf->var_buf - b->arg_count, b->realm, sf);
+                if (likely(!JS_IsException(ret_val))) {
+                    rt->current_stack_frame = sf->prev_frame;
+                    return ret_val;
+                }
+                return JS_CallInternal(ctx, JS_MKPTR(JS_TAG_INT, sf), s->this_val, JS_UNDEFINED,
+                                       s->argc, vc(sf->arg_buf), JS_CALL_FLAG_T2_FRAME);
+            }
+        }
+    }
 
     /* the tag does not matter provided it is not an object */
     func_obj = JS_MKPTR(JS_TAG_INT, s);

@@ -60,7 +60,7 @@ typedef struct T2Builder {
     uint32_t ic_count, ic_size;
     T2Value *stack;
     int depth;
-    bool failed, uses_arguments;
+    bool failed, uses_arguments, writes_arg;
 } T2Builder;
 
 static FILE *t2_log;
@@ -147,6 +147,13 @@ static bool t2_measure(T2Builder *t)
         if (t2_is_refused(code + at)) {
             js_free_rt(t->ctx->rt, work);
             return false;
+        }
+        switch (op) {
+        case OP_put_arg: case OP_set_arg:
+        case OP_put_arg0: case OP_put_arg1: case OP_put_arg2: case OP_put_arg3:
+        case OP_set_arg0: case OP_set_arg1: case OP_set_arg2: case OP_set_arg3:
+            t->writes_arg = true;
+            break;
         }
         t2_stack_change(code + at, &pops, &pushes);
         depth += pushes - pops;
@@ -1057,7 +1064,7 @@ static no_inline void t2_translate(JSContext *ctx, JSFunctionBytecode *b)
 #endif
     if (!code)
         goto done;
-    *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments };
+    *code = (T2Code){ .b = b, .ics = t->ics, .ic_count = t->ic_count, .word_count = t->word_count, .uses_arguments = t->uses_arguments, .pure_args = !b->var_ref_count && !t->writes_arg, .small_frame = !b->var_ref_count && b->arg_count + b->var_count + b->stack_size + T2_ROOM <= 16 };
     code->entries = js_malloc_rt(rt, sizeof(T2Entry) * (entries + 1));
     if (!code->entries) {
         js_free_rt(rt, code);
