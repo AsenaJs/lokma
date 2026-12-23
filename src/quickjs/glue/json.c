@@ -3,6 +3,12 @@
 #define JSON_TEXTS 64
 #define JSON_SHORT_TEXT 16
 #define JSON_NUMBER_TEXT 128
+#define JSON_TEMPLATES 128
+#define JSON_TEMPLATE_LIMIT 96
+#define JSON_TEMPLATE_NAMES 48
+#define JSON_TEMPLATE_SIZE 1024
+#define JSON_SEEN 32
+#define JSON_SEEN_WAYS 4
 #define JSON_MANY_KEYS 1024
 #define JSON_LINES_BATCH ((size_t)16 * 1024)
 #define JSON_LINES_GROWTH 8
@@ -165,6 +171,129 @@ static double json_scale_down(uint64_t digits, int power)
         mantissa++;
     JSFloat64Union scale = { .u64 = (uint64_t)(exponent + 11 + 1023) << 52 };
     return (double)mantissa * scale.d;
+}
+
+/// The names of a layout as `JSON.stringify` writes them, each with the comma in front and the colon behind. A layout that
+/// somebody holds never changes, and a template holds its own. It counts who uses it: a `toJSON` can run a full
+/// collection, which forgets all templates, while one of them is being written from.
+typedef struct JsonTemplate {
+    JSShape *shape;
+    /// The layout of the prototype while neither it nor the object has a `toJSON`, otherwise NULL.
+    JSShape *proto_shape;
+    uint32_t ref_count;
+    int count;
+    struct {
+        uint32_t at;
+        uint32_t length;
+    } names[];
+} JsonTemplate;
+
+/// What JSON keeps from one document to the next. It hangs on the runtime until the next full collection. No template pushes
+/// another one out: where two layouts share a place, the second one takes the next free place, and a quarter stays free.
+typedef struct JsonMemory {
+    JsonTemplate *templates[JSON_TEMPLATES];
+    uint32_t seen[JSON_SEEN][JSON_SEEN_WAYS];
+    uint32_t templates_made;
+} JsonMemory;
+
+static void json_template_free(JSRuntime *rt, JsonTemplate *t)
+{
+    if (t && --t->ref_count == 0) {
+        js_free_shape(rt, t->shape);
+        js_free_shape_null(rt, t->proto_shape);
+        js_free_rt(rt, t);
+    }
+}
+
+static void json_forget(JSRuntime *rt)
+{
+    JsonMemory *memory = rt->json_memory;
+    rt->json_memory = NULL;
+    for (int i = 0; i < JSON_TEMPLATES; i++)
+        json_template_free(rt, memory->templates[i]);
+    js_free_rt(rt, memory);
+}
+
+/// NULL if there is no room for it. Everything works without it.
+static inline JsonMemory *json_memory(JSRuntime *rt)
+{
+    if (unlikely(!rt->json_memory)) {
+        rt->json_memory = js_mallocz_rt(rt, sizeof(JsonMemory));
+        rt->forget_json = json_forget;
+    }
+    return rt->json_memory;
+}
+
+/// The place of the template of a layout, or the free one where it belongs.
+static inline JsonTemplate **json_template_place(JsonMemory *memory, JSShape *shape)
+{
+    uint32_t place = (uint32_t)(shape->hash * 0x9e3779b1u) >> 25;
+    while (memory->templates[place] && memory->templates[place]->shape != shape)
+        place = (place + 1) % JSON_TEMPLATES;
+    return &memory->templates[place];
+}
+
+static inline JsonTemplate *json_template_of(JSRuntime *rt, JSShape *shape)
+{
+    return rt->json_memory ? *json_template_place(rt->json_memory, shape) : NULL;
+}
+
+/// Whether a layout with this hash was here not long ago. One that comes only once needs no template.
+static bool json_comes_again(JsonMemory *memory, uint32_t hash)
+{
+    uint32_t *seen = memory->seen[(uint32_t)(hash * 0x9e3779b1u) >> 27];
+    for (int i = 0; i < JSON_SEEN_WAYS; i++)
+        if (seen[i] == hash)
+            return true;
+    memmove(seen + 1, seen, sizeof(seen[0]) * (JSON_SEEN_WAYS - 1));
+    seen[0] = hash;
+    return false;
+}
+
+/// Makes the template of a layout that comes for the second time. NULL if it has to be written name by name.
+static no_inline JsonTemplate *json_template_make(JSRuntime *rt, JSObject *p)
+{
+    JsonMemory *memory = json_memory(rt);
+    JSShape *shape = p->shape;
+    JSShapeProperty *properties = get_shape_prop(shape);
+    size_t size = 0;
+    int count = shape->prop_count;
+    if (!memory || count > JSON_TEMPLATE_NAMES || memory->templates_made >= JSON_TEMPLATE_LIMIT || !json_comes_again(memory, shape->hash))
+        return NULL;
+    for (int i = 0; i < count; i++) {
+        JSAtom atom = properties[i].atom;
+        if (atom == JS_ATOM_NULL || __JS_AtomIsTaggedInt(atom) || (properties[i].flags & (JS_PROP_TMASK | JS_PROP_ENUMERABLE)) != JS_PROP_ENUMERABLE)
+            return NULL;
+        JSString *name = rt->atom_array[atom];
+        if (name->atom_type != JS_ATOM_TYPE_STRING || name->is_wide_char || json_scan8(str8(name), str8(name) + name->len) != str8(name) + name->len)
+            return NULL;
+        size += name->len + 4;
+    }
+    if (size > JSON_TEMPLATE_SIZE)
+        return NULL;
+    JsonTemplate *t = js_malloc_rt(rt, sizeof(*t) + sizeof(t->names[0]) * count + size + 16);
+    if (!t)
+        return NULL;
+    *t = (JsonTemplate){ .shape = js_dup_shape(shape), .ref_count = 1, .count = count };
+    uint8_t *to = (uint8_t *)&t->names[count];
+    for (int i = 0; i < count; i++) {
+        JSString *name = rt->atom_array[properties[i].atom];
+        t->names[i].at = to - (uint8_t *)t;
+        t->names[i].length = name->len + 4;
+        *to++ = ',';
+        *to++ = '"';
+        memcpy(to, str8(name), name->len);
+        to += name->len;
+        *to++ = '"';
+        *to++ = ':';
+    }
+    memset(to, 0, 16);
+    JSObject *proto = shape->proto;
+    if (proto && !proto->is_exotic && !proto->shape->proto && !find_own_property1(proto, JS_ATOM_toJSON) && !find_own_property1(p, JS_ATOM_toJSON))
+        t->proto_shape = js_dup_shape(proto->shape);
+    *json_template_place(memory, shape) = t;
+    memory->templates_made++;
+    return t;
 }
 
 typedef enum JsonStatus {
@@ -1671,6 +1800,16 @@ static bool json_put_quoted8(JsonWriter *w, const uint8_t *p, size_t length)
             if (found)
                 goto escape;
         }
+        size_t left = end - p;
+        if (left >= 4) {
+            uint32_t first = json_load32(p), last = json_load32(end - 4);
+            if (!json_special_bytes(first | (uint64_t)last << 32)) {
+                memcpy(to, &first, 4);
+                memcpy(to + left - 4, &last, 4);
+                to += left;
+                break;
+            }
+        }
         while (p < end && !json_is_special(*p))
             *to++ = *p++;
         if (p == end)
@@ -1794,8 +1933,11 @@ static bool json_put_line(JsonWriter *w)
 }
 
 /// Whether reading `toJSON` finds nothing and runs nothing.
-static inline bool json_has_no_method(JSObject *p)
+static inline bool json_has_no_method(JSRuntime *rt, JSObject *p)
 {
+    JsonTemplate *t = json_template_of(rt, p->shape);
+    if (t && t->proto_shape && !p->is_exotic && !p->shape->proto->is_exotic && p->shape->proto->shape == t->proto_shape)
+        return true;
     for (; p; p = p->shape->proto) {
         if ((p->is_exotic && p->class_id != JS_CLASS_ARRAY) || find_own_property1(p, JS_ATOM_toJSON))
             return false;
@@ -1809,7 +1951,7 @@ static JSValue json_replace(JsonWriter *w, JSValueConst holder, JSValue v, JsonK
 {
     JSContext *ctx = w->ctx;
     JSValue text = JS_UNDEFINED;
-    if ((JS_IsObject(v) && !json_has_no_method(JS_VALUE_GET_OBJ(v))) || JS_IsBigInt(v)) {
+    if ((JS_IsObject(v) && !json_has_no_method(ctx->rt, JS_VALUE_GET_OBJ(v))) || JS_IsBigInt(v)) {
         JSValue method = JS_GetProperty(ctx, v, JS_ATOM_toJSON);
         if (JS_IsException(method))
             goto fail;
@@ -1983,6 +2125,8 @@ static bool json_is_plain_shape(JsonWriter *w, JSShape *shape)
 {
     if (!shape->is_hashed)
         return false;
+    if (json_template_of(w->ctx->rt, shape))
+        return true;
     JSShape **slot = &w->plain_shapes[((uintptr_t)shape >> 5) % countof(w->plain_shapes)];
     if (*slot == shape)
         return true;
@@ -2002,13 +2146,65 @@ static bool json_is_plain_shape(JsonWriter *w, JSShape *shape)
     return true;
 }
 
+/// Writes properties with the names of a template. Returns the first one that is left, because a script gave the object
+/// another layout or the text became 16 bits wide, or -1 with an exception.
+static int json_put_known(JsonWriter *w, JSValueConst v, JsonTemplate *t, const JsonParent *self, bool *has_content)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(v);
+    int i = 0;
+    for (; i < t->count && p->shape == t->shape && !w->buffer.is_wide_char; i++) {
+        JSValue member = p->prop[i].u.value;
+        bool simple = json_is_simple(w, member);
+        if (!simple) {
+            if (JS_IsUndefined(member))
+                continue;
+            member = json_replace(w, v, js_dup(member), (JsonKey){ .atom = get_shape_prop(t->shape)[i].atom });
+            if (JS_IsException(member))
+                return -1;
+            if (JS_IsUndefined(member))
+                continue;
+        }
+        size_t skipped = !*has_content, length = t->names[i].length - skipped;
+        bool written = json_reserve(w, length + 32);
+        if (written) {
+            const uint8_t *from = (const uint8_t *)t + t->names[i].at + skipped;
+            uint8_t *to = json_end8(w);
+            memcpy(to, from, 16);
+            if (unlikely(length > 16))
+                memcpy(to + 16, from + 16, length - 16);
+            w->buffer.len += length;
+            *has_content = true;
+            if (JS_VALUE_GET_TAG(member) == JS_TAG_INT)
+                w->buffer.len += i32toa((char *)to + length, JS_VALUE_GET_INT(member));
+            else
+                written = json_put_value(w, member, self);
+        }
+        if (!simple)
+            JS_FreeValue(w->ctx, member);
+        if (!written)
+            return -1;
+    }
+    return i;
+}
+
 static bool json_put_shape(JsonWriter *w, JSValueConst v, const JsonParent *self, bool *has_content)
 {
     JSContext *ctx = w->ctx;
     JSObject *p = JS_VALUE_GET_OBJ(v);
     JSShape *shape = js_dup_shape(p->shape);
-    bool written = true;
-    for (int i = 0; written && i < shape->prop_count; i++) {
+    int i = 0;
+    if (JS_IsUndefined(w->replacer) && JS_VALUE_GET_STRING(w->gap)->len == 0) {
+        JsonTemplate *t = json_template_of(ctx->rt, shape);
+        if (!t)
+            t = json_template_make(ctx->rt, p);
+        if (t) {
+            t->ref_count++;
+            i = json_put_known(w, v, t, self, has_content);
+            json_template_free(ctx->rt, t);
+        }
+    }
+    bool written = i >= 0;
+    for (; written && i < shape->prop_count; i++) {
         JSShapeProperty property = get_shape_prop(shape)[i];
         if (property.atom == JS_ATOM_NULL || !(property.flags & JS_PROP_ENUMERABLE))
             continue;
