@@ -11,7 +11,8 @@ import { join, resolve } from "node:path";
 const INTERPRETER = "0";
 const TRANSLATED = ["1", "2", "7"];
 const DEFAULT = undefined;
-const AT_ONCE = 6;
+const AT_ONCE = 4;
+const MEMORY_OF_PROGRAMS = "300M";
 const GROUP = 250;
 
 const [path, programs = "4000", first] = process.argv.slice(2);
@@ -30,7 +31,12 @@ async function output(setting: string | undefined, script: string, ...rest: stri
   const { LOKMA_JIT: _, ...env } = process.env;
   const command = [binary, ...(script === "-e" ? [script] : [join(import.meta.dirname, script)]), ...rest];
   const program = Bun.spawn(limited ? [limited, "run", ...command] : command, {
-    env: { ...env, BUN_DEBUG_QUIET_LOGS: "1", ...(setting === undefined ? {} : { LOKMA_JIT: setting }) },
+    env: {
+      ...env,
+      BUN_DEBUG_QUIET_LOGS: "1",
+      ...(script === "random.js" ? { LIMIT_MEMORY: MEMORY_OF_PROGRAMS } : {}),
+      ...(setting === undefined ? {} : { LOKMA_JIT: setting }),
+    },
     stdout: "pipe",
     stderr: "pipe",
   });
