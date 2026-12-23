@@ -32,6 +32,11 @@
     X(offsetof(JSContext, rt)) \
     X(offsetof(JSRuntime, atom_array)) \
     X(offsetof(JSShape, proto)) \
+    X(offsetof(JSShape, prop_size)) \
+    X(offsetof(JSShape, prop_count)) \
+    X(offsetof(JSContext, class_proto)) \
+    X(offsetof(JSString, hash_next)) \
+    X(JS_CLASS_STRING) \
     X(JS_CLASS_PROXY) \
     X(JS_TAG_SYMBOL) \
     X(JS_CLASS_ARRAY) \

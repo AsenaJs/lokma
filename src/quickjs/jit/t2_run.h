@@ -168,7 +168,7 @@ static no_inline void t2_forget(JSRuntime *rt, bool only_prototypes)
             if (!only_prototypes)
                 code->ics[i].refills = 0;
             for (int w = 0; w < T2_WAYS; w++)
-                if (code->ics[i].way[w].shape && (!only_prototypes || code->ics[i].way[w].holder))
+                if ((code->ics[i].way[w].shape || code->ics[i].way[w].next_shape) && (!only_prototypes || code->ics[i].way[w].holder))
                     t2_empty_way(rt, &code->ics[i].way[w]);
         }
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
@@ -184,10 +184,11 @@ static void t2_remember(JSRuntime *rt, T2IC *ic, JSShape *shape, JSObject *holde
     if (ic->refills > 200)
         return;
     ic->refills++;
-    for (way = ic->way; way < ic->way + T2_WAYS && way->shape; way++);
+    for (way = ic->way; way < ic->way + T2_WAYS && (way->shape || way->next_shape); way++);
     if (way == ic->way + T2_WAYS)
         way = &ic->way[ic->next++ % T2_WAYS];
-    JS_REF_COUNT_INC(shape);
+    if (shape)
+        JS_REF_COUNT_INC(shape);
     if (next)
         JS_REF_COUNT_INC(next);
     t2_empty_way(rt, way);
@@ -294,6 +295,25 @@ static no_inline JSValue t2_get_slow(JSContext *ctx, JSStackFrame *sf, JSValueCo
             if (found)
                 return js_dup(*found);
         }
+    } else if ((T2_TAG(object) == JS_TAG_STRING || T2_TAG(object) == JS_TAG_STRING_ROPE)
+               && !__JS_AtomIsTaggedInt(ic->atom) && ic->atom != JS_ATOM_length) {
+        JSObject *sp_obj = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_STRING]);
+        for (int w = 0; w < T2_WAYS; w++)
+            if (!ic->way[w].shape && ic->way[w].next_shape == sp_obj->shape)
+                return js_dup(*(JSValue *)((char *)ic->way[w].holder->prop + ic->way[w].offset));
+        JSObject *holder;
+        uint32_t offset;
+        bool is_absent;
+        JSValue *found = t2_find(sp_obj, ic->atom, &holder, &offset, &is_absent);
+        if (found) {
+            holder = holder ? holder : sp_obj;
+            t2_remember(ctx->rt, ic, NULL, holder, sp_obj->shape, offset, ic->atom);
+            return js_dup(*found);
+        }
+        if (is_absent) {
+            t2_remember(ctx->rt, ic, NULL, &t2_nothing, sp_obj->shape, 0, ic->atom);
+            return JS_UNDEFINED;
+        }
     }
     sf->cur_pc = (uint8_t *)ic->pc;
     return JS_GetPropertyInternal(ctx, object, ic->atom, object, false);
@@ -353,10 +373,11 @@ static no_inline int t2_set_slow(JSContext *ctx, JSStackFrame *sf, JSValueConst 
                 set_value(ctx, &pr->u.value, value);
                 return 0;
             }
-        } else if (p->extensible && !p->is_exotic && !p->is_prototype && p->shape->is_hashed && !__JS_AtomIsTaggedInt(ic->atom)) {
-            uint32_t offset;
+        } else if (p->extensible && t2_passes_names(p) && !p->is_prototype && p->shape->is_hashed && !__JS_AtomIsTaggedInt(ic->atom)) {
+            uint32_t offset, tmp_idx;
             bool is_absent;
-            if (!t2_find(p, ic->atom, &holder, &offset, &is_absent) && is_absent) {
+            if ((!p->is_exotic || (ic->atom != JS_ATOM_length && !JS_AtomIsArrayIndex(ctx, &tmp_idx, ic->atom)))
+                && !t2_find(p, ic->atom, &holder, &offset, &is_absent) && is_absent) {
                 JSShape *old = js_dup_shape(p->shape);
                 js_dup(object);
                 sf->cur_pc = (uint8_t *)ic->pc;
@@ -384,13 +405,16 @@ static no_inline int t2_define_slow(JSContext *ctx, JSStackFrame *sf, JSValueCon
         for (int w = 1; w < T2_WAYS; w++)
             if (p->shape == ic->way[w].shape && likely(p->extensible && !p->is_prototype))
                 return t2_add_known(ctx, p, &ic->way[w], value);
-        if (p->extensible && !p->is_exotic && !p->is_prototype && p->shape->is_hashed && !__JS_AtomIsTaggedInt(ic->atom)) {
-            JSShape *old = js_dup_shape(p->shape);
-            ret = JS_DefinePropertyValue(ctx, object, ic->atom, value, JS_PROP_C_W_E | JS_PROP_THROW);
-            if (ret >= 0 && t2_leads_to(old, p->shape, ic->atom, JS_PROP_C_W_E))
-                t2_remember(ctx->rt, ic, old, NULL, p->shape, 0, ic->atom);
-            js_free_shape(ctx->rt, old);
-            return ret;
+        if (p->extensible && t2_passes_names(p) && !p->is_prototype && p->shape->is_hashed && !__JS_AtomIsTaggedInt(ic->atom)) {
+            uint32_t tmp_idx;
+            if (!p->is_exotic || (ic->atom != JS_ATOM_length && !JS_AtomIsArrayIndex(ctx, &tmp_idx, ic->atom))) {
+                JSShape *old = js_dup_shape(p->shape);
+                ret = JS_DefinePropertyValue(ctx, object, ic->atom, value, JS_PROP_C_W_E | JS_PROP_THROW);
+                if (ret >= 0 && t2_leads_to(old, p->shape, ic->atom, JS_PROP_C_W_E))
+                    t2_remember(ctx->rt, ic, old, NULL, p->shape, 0, ic->atom);
+                js_free_shape(ctx->rt, old);
+                return ret;
+            }
         }
     }
     return JS_DefinePropertyValue(ctx, object, ic->atom, value, JS_PROP_C_W_E | JS_PROP_THROW);
@@ -1097,6 +1121,25 @@ HELPER(define_class)
 }
 HELPER(define_array_el)
 {
+    if (likely(T2_TAG(sp[-3]) == JS_TAG_OBJECT && T2_TAG(sp[-2]) == JS_TAG_INT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(sp[-3]);
+        int32_t raw = T2_INT(sp[-2]);
+        if (likely(raw >= 0 && p->class_id == JS_CLASS_ARRAY && p->fast_array)) {
+            uint32_t idx = (uint32_t)raw;
+            if (idx == p->u.array.count && likely(p->extensible && idx < INT32_MAX)) {
+                int ret = add_fast_array_element(ctx, p, sp[-1], JS_PROP_C_W_E | JS_PROP_THROW);
+                AFTER(0);
+                sp[-1] = JS_UNDEFINED;
+                return ret < 0;
+            }
+            if (idx < p->u.array.count) {
+                set_value(ctx, &p->u.array.u.values[idx], sp[-1]);
+                AFTER(0);
+                sp[-1] = JS_UNDEFINED;
+                return 0;
+            }
+        }
+    }
     int ret = JS_DefinePropertyValueValue(ctx, sp[-3], js_dup(sp[-2]), sp[-1], JS_PROP_C_W_E | JS_PROP_THROW);
     AFTER(0);
     sp[-1] = JS_UNDEFINED;
