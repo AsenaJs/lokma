@@ -533,6 +533,15 @@ static void instanceof_follows_a_long_chain_of_bound_functions(void)
 #endif
 }
 
+static void a_string_gives_its_characters_to_a_copy_of_properties(void)
+{
+    CHECK(holds("JSON.stringify({...'ab'}) === '{\"0\":\"a\",\"1\":\"b\"}' && Object.keys({...''}).length === 0"));
+    CHECK(holds("Object.keys({...('ab' + 'c'.repeat(9000))}).length === 9002 && {...'\\u20ac'}[0] === '\\u20ac'"));
+    CHECK(holds("(({0: a, length, ...rest}) => a + length + JSON.stringify(rest))('abc') === 'a3{\"1\":\"b\",\"2\":\"c\"}'"));
+    CHECK(holds("Object.keys({...1, ...true, ...Symbol('s'), ...10n, ...null, ...undefined}).length === 0"));
+    CHECK(holds("JSON.stringify(Object.assign({}, 'ab', 1, null)) === '{\"0\":\"a\",\"1\":\"b\"}'"));
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -557,4 +566,5 @@ RUN_TESTS({ "prepare", prepare },
     { "a waiting function needs no resolving functions", a_waiting_function_needs_no_resolving_functions },
     { "promises settle in the order of Bun", promises_settle_in_the_order_of_bun },
     { "instanceof calls no function of the engine", instanceof_calls_no_function_of_the_engine },
-    { "instanceof follows a long chain of bound functions", instanceof_follows_a_long_chain_of_bound_functions })
+    { "instanceof follows a long chain of bound functions", instanceof_follows_a_long_chain_of_bound_functions },
+    { "a string gives its characters to a copy of properties", a_string_gives_its_characters_to_a_copy_of_properties })
