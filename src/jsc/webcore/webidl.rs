@@ -37,7 +37,7 @@ pub fn try_make_room<T>(list: &mut BabyVec<T>) -> core::result::Result<(), Alloc
 
 /// Fails where a `WTF::Vector<T>` would.
 pub fn try_push<T>(list: &mut BabyVec<T>, element: T) -> core::result::Result<(), T> {
-    if list.len() >= bun_core::String::max_length() / size_of::<T>() || try_make_room(list).is_err()
+    if list.len() >= bun_core::String::max_buffer_length() / size_of::<T>() || try_make_room(list).is_err()
     {
         return Err(element);
     }

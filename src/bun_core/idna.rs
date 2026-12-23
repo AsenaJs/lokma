@@ -43,7 +43,7 @@ fn convert(form: Form, name: EncodedSlice<'_>) -> Result<(WTFString, u32), Error
     let mut out = &mut stack[..];
     let mut outcome = convert_name(form, &name, out);
     if let Outcome::NeedsRoomFor(length) = outcome {
-        if length > String::max_length() / size_of::<u16>() {
+        if length > String::max_buffer_length() / size_of::<u16>() {
             return Err(Error::OutOfMemory);
         }
         out = heap.insert(crate::vec::try_zeroed(length)?);
