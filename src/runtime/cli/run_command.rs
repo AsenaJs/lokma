@@ -966,9 +966,6 @@ Full documentation is available at <magenta>https://bun.com/docs/cli/run<r>
             locks_builtins: crate::cli::run_compiled::is_checked(),
             ..Default::default()
         });
-        if ctx.runtime_options.eval.reads_configuration {
-            bun_jsc::expect_configuration();
-        }
         bun_ast::initialize_store();
 
         let options = VmInitOptions {
@@ -1351,16 +1348,6 @@ impl Run<'_> {
 
         Self::add_conditional_globals(global, ctx);
 
-        #[cfg(not(bun_no_code_tools))]
-        if ctx.runtime_options.eval.reads_configuration {
-            bun_removable_features::removable_body_behind_value!(Tools, {
-                crate::read_ahead::enable(vm, true);
-                let script = ctx.runtime_options.eval.script;
-                let configuration = bun_lint_driver::configuration_read_by(script);
-                crate::read_ahead::expect(configuration.into_iter());
-            });
-        }
-
         // ── redis preconnect (must run under the API lock) ─────────────────
         'do_redis_preconnect: {
             if !ctx.runtime_options.redis_preconnect {
@@ -1397,10 +1384,7 @@ impl Run<'_> {
             if !ctx.runtime_options.sql_preconnect {
                 break 'do_postgres_preconnect;
             }
-            unsafe extern "C" {
-                safe fn Bun__canReadSqlAtStart(global: &JSGlobalObject) -> bool;
-            }
-            if !Bun__canReadSqlAtStart(global) {
+            if bun_removable_features::is_removed(bun_removable_features::Feature::Sql) {
                 crate::cli::startup_options::exit_for_sql_preconnect_without_sql();
             }
             let preconnect = || -> bun_jsc::JsResult<()> {

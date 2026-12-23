@@ -80,9 +80,19 @@ BUN_OBJECT_GENERATED_VALUES(STAND_IN_VALUE)
 BUN_OBJECT_GENERATED_FUNCTIONS(STAND_IN_FUNCTION)
 BUN_OBJECT_GLUE_FUNCTIONS(STAND_IN_FUNCTION)
 
+LkValue lk_module_graph_constructor(JSContext *context)
+{
+    return object_from(context, "moduleGraph");
+}
+
 LkValue lk_plugin_function(JSContext *context)
 {
     return object_from(context, "plugin");
+}
+
+LkValue lk_jsonl_object(JSContext *context)
+{
+    return object_from(context, "jsonl");
 }
 
 #define STAND_IN_GETTER(name)                                                \
@@ -175,7 +185,7 @@ static void install(void)
 }
 
 /// The table of src/jsc/bindings/BunObject.cpp as Bun shows it (`e`numerable, `c`onfigurable, `w`ritable), without
-/// what no unit provides: ModuleGraph, JSONL, generateHeapSnapshot, WebView and secrets.
+/// what no unit provides: ModuleGraph, generateHeapSnapshot, WebView and secrets.
 static void test_properties_order_and_attributes(void)
 {
     install();
@@ -184,8 +194,8 @@ static void test_properties_order_and_attributes(void)
                 "  return String(k) + ' ' + (d.enumerable ? 'e' : '-') + (d.configurable ? 'c' : '-') + (d.writable ? 'w' : '-');"
                 "}).join(', ') === ["
                 "'$ e-w', 'Archive e-w', 'ArrayBufferSink e-w', 'Cookie e--', 'CookieMap e--', 'CryptoHasher e-w', 'FFI e-w',"
-                "'FetchSession e-w', 'FileSystemRouter e-w', 'Glob e-w', 'Image e-w', 'MD4 e-w', 'MD5 e-w', 'SHA1 e-w',"
-                "'SHA224 e-w', 'SHA256 e-w', 'SHA384 e-w', 'SHA512 e-w', 'SHA512_256 e-w', 'JSONC e-w', 'JSON5 e-w',"
+                "'FetchSession e-w', 'FileSystemRouter e-w', 'Glob e-w', 'Image e-w', 'MD4 e-w', 'MD5 e-w', 'ModuleGraph e--', 'SHA1 e-w',"
+                "'SHA224 e-w', 'SHA256 e-w', 'SHA384 e-w', 'SHA512 e-w', 'SHA512_256 e-w', 'JSONC e-w', 'JSON5 e-w', 'JSONL e--',"
                 "'markdown e-w', 'TOML e-w', 'XML e-w', 'YAML e-w', 'Transpiler e-w', 'embeddedFiles e-w', 'S3Client e-w',"
                 "'s3 e-w', 'CSRF e-w', 'allocUnsafe e-w', 'argv e-w', 'build e-w', 'concatArrayBuffers e-w', 'connect e-w',"
                 "'cron e-w', 'cwd --w', 'color e-w', 'deepEquals e-w', 'deepMatch e-w', 'deflateSync e-w', 'diff e-w', 'dns e--', 'enableANSIColors e-w',"
@@ -252,7 +262,7 @@ static void test_every_property_leads_to_its_function(void)
     CHECK(holds("Bun.deepEquals() === 'functionBunDeepEquals' && Bun.deepMatch() === 'functionBunDeepMatch'"));
     CHECK(holds("['Array', 'ArrayBuffer', 'Bytes', 'Blob', 'FormData', 'JSON', 'Text'].every(kind =>"
                 "  Bun['readableStreamTo' + kind]() === 'jsFunctionReadableStreamTo' + kind)"));
-    CHECK(holds("Bun.plugin.from === 'plugin'"));
+    CHECK(holds("Bun.plugin.from === 'plugin' && Bun.ModuleGraph.from === 'moduleGraph'"));
     CHECK(holds("Bun.stdin === 'stdin' && Bun.stdout === 'stdout' && Bun.stderr === 'stderr'"));
     CHECK(holds("Bun.env.from === 'environment'"));
 }

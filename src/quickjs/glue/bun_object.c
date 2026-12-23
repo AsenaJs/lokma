@@ -163,6 +163,7 @@ BUN_OBJECT_GLUE_FUNCTIONS(BUN_OBJECT_DECLARE_FUNCTION)
 BUN_OBJECT_RUST_GETTERS(BUN_OBJECT_DECLARE_GETTER)
 #undef BUN_OBJECT_DECLARE_GETTER
 
+LkValue lk_jsonl_object(JSContext *ctx);
 LkValue BunObject__createBunStdin(JSContext *ctx);
 LkValue BunObject__createBunStderr(JSContext *ctx);
 LkValue BunObject__createBunStdout(JSContext *ctx);
@@ -543,6 +544,8 @@ bool JSC__JSValue__hasPropertyValue(LkValue value, JSContext *ctx, LkValue key)
 #define BUN_FUNCTION(name, flags, length, call) { name, LK_LAZY_FUNCTION, flags, length, .function = call }
 #define BUN_RUST(name, flags, getter) { name, LK_LAZY_VALUE_OF_HOLDER, flags, 0, .value_of_holder = bun_object_rust_##getter }
 
+LkValue lk_module_graph_constructor(JSContext *ctx);
+
 static const LkLazyProperty bun_object_table[] = {
     BUN_VALUE("$", BUN_OBJECT_DONT_DELETE, bun_object_shell),
     BUN_VALUE("Archive", BUN_OBJECT_DONT_DELETE, getArchiveConstructor),
@@ -557,6 +560,7 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_VALUE("Image", BUN_OBJECT_DONT_DELETE, getImageConstructor),
     BUN_VALUE("MD4", BUN_OBJECT_DONT_DELETE, getMD4Constructor),
     BUN_VALUE("MD5", BUN_OBJECT_DONT_DELETE, getMD5Constructor),
+    BUN_VALUE("ModuleGraph", BUN_OBJECT_READ_ONLY, lk_module_graph_constructor),
     BUN_VALUE("SHA1", BUN_OBJECT_DONT_DELETE, getSHA1Constructor),
     BUN_VALUE("SHA224", BUN_OBJECT_DONT_DELETE, getSHA224Constructor),
     BUN_VALUE("SHA256", BUN_OBJECT_DONT_DELETE, getSHA256Constructor),
@@ -565,6 +569,7 @@ static const LkLazyProperty bun_object_table[] = {
     BUN_VALUE("SHA512_256", BUN_OBJECT_DONT_DELETE, getSHA512_256Constructor),
     BUN_VALUE("JSONC", BUN_OBJECT_DONT_DELETE, bindgen_JSONCObject_createJSONC),
     BUN_VALUE("JSON5", BUN_OBJECT_DONT_DELETE, bindgen_JSON5Object_createJSON5),
+    BUN_VALUE("JSONL", BUN_OBJECT_READ_ONLY, lk_jsonl_object),
     BUN_VALUE("markdown", BUN_OBJECT_DONT_DELETE, bindgen_MarkdownObject_createMarkdown),
     BUN_VALUE("TOML", BUN_OBJECT_DONT_DELETE, bindgen_TOMLObject_createTOML),
     BUN_VALUE("XML", BUN_OBJECT_DONT_DELETE, bindgen_XMLObject_createXML),

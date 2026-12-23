@@ -902,3 +902,590 @@ Object.defineProperty(new Proxy(Object.defineProperty({}, 'a', { value: 1, writa
 Object.defineProperty(new String('abc'), 0, { value: 'a', configurable: true })	TypeError: Attempting to change configurable attribute of unconfigurable property.
 Object.defineProperty(new String('abc'), 0, { value: 'a', writable: true })	TypeError: Attempting to change writable attribute of unconfigurable property.
 Object.defineProperty(new String('abc'), 0, { value: 'a', enumerable: false })	TypeError: Attempting to change enumerable attribute of unconfigurable property.
+sloppyVariable = 1	no error
+(() => { 'use strict'; undefinedVariable = 1 })()	ReferenceError: undefinedVariable is not defined
+(() => { 'use strict'; undefined.foo = 'x' })()	TypeError: undefined is not an object (evaluating 'undefined.foo = 'x'')
+Object.defineProperties({}, undefined)	TypeError: undefined is not an object (evaluating 'Object.defineProperties({}, undefined)')
+Object.create({}, null)	TypeError: null is not an object (evaluating 'Object.create({}, null)')
+Object.getPrototypeOf(null)	TypeError: null is not an object (evaluating 'Object.getPrototypeOf(null)')
+Object.keys(null)	TypeError: null is not an object (evaluating 'Object.keys(null)')
+Object.keys(undefined)	TypeError: undefined is not an object (evaluating 'Object.keys(undefined)')
+Object.getOwnPropertyNames(null)	TypeError: null is not an object (evaluating 'Object.getOwnPropertyNames(null)')
+Object.getOwnPropertyDescriptor(null, 'a')	TypeError: null is not an object (evaluating 'Object.getOwnPropertyDescriptor(null, 'a')')
+Object.getOwnPropertyDescriptors(undefined)	TypeError: undefined is not an object (evaluating 'Object.getOwnPropertyDescriptors(undefined)')
+Object.fromEntries(5)	TypeError: number is not iterable
+Object.hasOwn(null)	TypeError: null is not an object (evaluating 'Object.hasOwn(null)')
+Object.prototype.hasOwnProperty.call(null, 'a')	TypeError: null is not an object (evaluating 'Object.prototype.hasOwnProperty.call(null, 'a')')
+Object.prototype.toLocaleString.call(null)	TypeError: null is not an object (evaluating 'Object.prototype.toLocaleString.call(null)')
+Object.prototype.valueOf.call(null)	TypeError: null is not an object (evaluating 'Object.prototype.valueOf.call(null)')
+Object.prototype.isPrototypeOf.call(null, {})	TypeError: null is not an object (evaluating 'Object.prototype.isPrototypeOf.call(null, {})')
+Object.prototype.propertyIsEnumerable.call(null, 'a')	TypeError: null is not an object (evaluating 'Object.prototype.propertyIsEnumerable.call(null, 'a')')
+Object.prototype.__lookupGetter__.call(null, 'a')	TypeError: null is not an object (evaluating 'Object.prototype.__lookupGetter__.call(null, 'a')')
+'a' in 1	TypeError: 1 is not an Object. (evaluating ''a' in 1')
+'a' in 'abc'	TypeError: 'abc' is not an Object. (evaluating ''a' in 'abc'')
+'a' in undefined	TypeError: undefined is not an Object. (evaluating ''a' in undefined')
+({}) instanceof {}	TypeError: {} is not a function. (evaluating '({}) instanceof {}')
+({}) instanceof { [Symbol.hasInstance]: 1 }	TypeError: { [Symbol.hasInstance]: 1 }[Symbol.hasInstance] is not a function, undefined, or null. (evaluating '({}) instanceof { [Symbol.hasInstance]: 1 }')
+Function.prototype.call.call(1)	TypeError: 1 is not a function
+Function.prototype.apply.call(1)	TypeError: 1 is not a function
+(() => {}).apply(null, 1)	TypeError: second argument to Function.prototype.apply must be an Array-like object (evaluating '(() => {}).apply(null, 1)')
+(() => {}).apply(null, 'ab')	TypeError: second argument to Function.prototype.apply must be an Array-like object (evaluating '(() => {}).apply(null, 'ab')')
+Array.from({ [Symbol.iterator]() { return {} } })	TypeError: undefined is not a function
+[1].toSpliced(0, 0, ...[])	no error
+Array.prototype.push.call(null)	TypeError: null is not an object (evaluating 'Array.prototype.push.call(null)')
+Array.prototype.join.call(null)	TypeError: null is not an object (evaluating 'Array.prototype.join.call(null)')
+Array.prototype.slice.call(undefined)	TypeError: undefined is not an object (evaluating 'Array.prototype.slice.call(undefined)')
+Array.prototype.indexOf.call(null)	TypeError: null is not an object (evaluating 'Array.prototype.indexOf.call(null)')
+Array.prototype.sort.call(null)	TypeError: null is not an object (evaluating 'Array.prototype.sort.call(null)')
+Array.prototype.keys.call(null)	TypeError: null is not an object (evaluating 'Array.prototype.keys.call(null)')
+Array.prototype.toString.call(null)	TypeError: null is not an object (evaluating 'Array.prototype.toString.call(null)')
+new Symbol()	TypeError: function is not a constructor (evaluating 'new Symbol()')
+new BigInt(1)	TypeError: function is not a constructor (evaluating 'new BigInt(1)')
+new RegExp('\\\\')	no error
+new Map(1)	TypeError: Type error
+new Map({})	TypeError: Type error
+new Set(1)	TypeError: Type error
+Map.prototype.set.call(1, 1)	TypeError: 1 is not an object (evaluating 'Map.prototype.set.call(1, 1)')
+Map.prototype.has.call(undefined, 1)	TypeError: undefined is not an object (evaluating 'Map.prototype.has.call(undefined, 1)')
+new (new Proxy({}, {}))()	TypeError: ProxyObject is not a constructor (evaluating 'new (new Proxy({}, {}))()')
+new Proxy({}, {})()	TypeError: new Proxy({}, {}) is not a function. (In 'new Proxy({}, {})()', 'new Proxy({}, {})' is an instance of ProxyObject)
+new Uint8Array(1).reduce((a, b) => a, ...[])	no error
+class A2 { constructor() { this.a() } }; new A2()	TypeError: this.a is not a function. (In 'this.a()', 'this.a' is undefined)
+class B1 { #a = 1; static g(o) { return o.#a } }; B1.g({})	TypeError: Cannot access invalid private field (evaluating 'o.#a')
+class B2 { #a = 1; static g(o) { o.#a = 1 } }; B2.g({})	TypeError: Cannot access invalid private field (evaluating 'o.#a = 1')
+class B3 { #a() {} static g(o) { o.#a() } }; B3.g({})	TypeError: Cannot access private method or acessor (evaluating 'o.#a')
+class B7 { #a; static g(o) { return #a in o } }; B7.g(1)	TypeError: 1 is not an Object.
+null.a	TypeError: null is not an object (evaluating 'null.a')
+undefined.a	TypeError: undefined is not an object (evaluating 'undefined.a')
+null[0]	TypeError: null is not an object (evaluating 'null[0]')
+undefined['a b']	TypeError: undefined is not an object (evaluating 'undefined['a b']')
+undefined[Symbol('q')]	TypeError: undefined is not an object (evaluating 'undefined[Symbol('q')]')
+null.a = 1	TypeError: null is not an object (evaluating 'null.a = 1')
+undefined[0] = 1	TypeError: undefined is not an object (evaluating 'undefined[0] = 1')
+let u1; u1.foo	TypeError: undefined is not an object (evaluating 'u1.foo')
+let u2; u2.foo.bar	TypeError: undefined is not an object (evaluating 'u2.foo')
+let u3 = {}; u3.foo.bar	TypeError: undefined is not an object (evaluating 'u3.foo.bar')
+let u4 = {}; u4.foo()	TypeError: u4.foo is not a function. (In 'u4.foo()', 'u4.foo' is undefined)
+let u5 = {}; u5.foo.bar()	TypeError: undefined is not an object (evaluating 'u5.foo.bar')
+let u6 = {}; u6.foo.bar.baz()	TypeError: undefined is not an object (evaluating 'u6.foo.bar')
+let u7; u7()	TypeError: u7 is not a function. (In 'u7()', 'u7' is undefined)
+let u8; u8.foo()	TypeError: undefined is not an object (evaluating 'u8.foo')
+let u9 = { a: { b: 1 } }; u9.a.b()	TypeError: u9.a.b is not a function. (In 'u9.a.b()', 'u9.a.b' is 1)
+let v1 = {}; v1['foo']()	TypeError: v1['foo'] is not a function. (In 'v1['foo']()', 'v1['foo']' is undefined)
+let v2 = {}; v2[0]()	TypeError: v2[0] is not a function. (In 'v2[0]()', 'v2[0]' is undefined)
+let v3 = []; v3[0]()	TypeError: v3[0] is not a function. (In 'v3[0]()', 'v3[0]' is undefined)
+let v4 = {}, k4 = 'x'; v4[k4]()	TypeError: v4[k4] is not a function. (In 'v4[k4]()', 'v4[k4]' is undefined)
+let v5 = {}, k5 = 'x'; v5[k5].y	TypeError: undefined is not an object (evaluating 'v5[k5].y')
+let v6 = 1; v6()	TypeError: v6 is not a function. (In 'v6()', 'v6' is 1)
+let v7 = 'str'; v7()	TypeError: v7 is not a function. (In 'v7()', 'v7' is "str")
+let v8 = {}; v8()	TypeError: v8 is not a function. (In 'v8()', 'v8' is an instance of Object)
+let v9 = []; v9()	TypeError: v9 is not a function. (In 'v9()', 'v9' is an instance of Array)
+let w1 = null; w1()	TypeError: w1 is not a function. (In 'w1()', 'w1' is null)
+let w2 = Symbol('s'); w2()	TypeError: w2 is not a function. (In 'w2()', 'w2' is a Symbol)
+let w3 = 1n; w3()	TypeError: w3 is not a function. (In 'w3()', 'w3' is 1)
+let w4 = /a/; w4()	TypeError: w4 is not a function. (In 'w4()', 'w4' is an instance of RegExp)
+(1)()	TypeError: (1) is not a function. (In '(1)()', '(1)' is 1)
+'a'()	TypeError: 'a' is not a function. (In ''a'()', ''a'' is "a")
+({})()	TypeError: ({}) is not a function. (In '({})()', '({})' is an instance of Object)
+(() => {})()()	TypeError: (() => {})() is not a function. (In '(() => {})()()', '(() => {})()' is undefined)
+(function () { return 1 })()()	TypeError: (function () { return 1 })() is not a function. (In '(function () { return 1 })()()', '(function () { return 1 })()' is 1)
+new 1	TypeError: 1 is not a constructor (evaluating 'new 1')
+new (() => {})	TypeError: function is not a constructor (evaluating 'new (() => {})')
+new undefined	TypeError: undefined is not a constructor (evaluating 'new undefined')
+new ({})	TypeError: Object is not a constructor (evaluating 'new ({})')
+let x1 = 1; new x1()	TypeError: 1 is not a constructor (evaluating 'new x1()')
+let x2 = {}; new x2.y()	TypeError: undefined is not a constructor (evaluating 'new x2.y()')
+let x3 = {}; new x3.y.z()	TypeError: undefined is not an object (evaluating 'new x3.y.z')
+new Math.max()	TypeError: function is not a constructor (evaluating 'new Math.max()')
+new parseInt()	TypeError: function is not a constructor (evaluating 'new parseInt()')
+new ({ m() {} }).m()	TypeError: function is not a constructor (evaluating 'new ({ m() {} }).m()')
+new (async () => {})	TypeError: function is not a constructor (evaluating 'new (async () => {})')
+new (function* () {})	TypeError: function is not a constructor (evaluating 'new (function* () {})')
+let y1; y1.a.b.c	TypeError: undefined is not an object (evaluating 'y1.a')
+let y2 = { a: null }; y2.a.b = 1	TypeError: null is not an object (evaluating 'y2.a.b = 1')
+let y3 = { a: null }; delete y3.a.b	TypeError: null is not an object (evaluating 'delete y3.a.b')
+let y4; delete y4.b	TypeError: undefined is not an object (evaluating 'delete y4.b')
+let y5; y5.a++	TypeError: undefined is not an object (evaluating 'y5.a')
+let y6; y6.a += 1	TypeError: undefined is not an object (evaluating 'y6.a')
+let y7; y7[0]++	TypeError: undefined is not an object (evaluating 'y7[0]')
+let y8; ({ a: 1 }).b.c.d	TypeError: undefined is not an object (evaluating '({ a: 1 }).b.c')
+let y9 = () => undefined; y9().foo	TypeError: undefined is not an object (evaluating 'y9().foo')
+let z1 = () => undefined; z1().foo()	TypeError: undefined is not an object (evaluating 'z1().foo')
+let z2 = () => 1; z2().foo()	TypeError: z2().foo is not a function. (In 'z2().foo()', 'z2().foo' is undefined)
+this.foo()	TypeError: this.foo is not a function. (In 'this.foo()', 'this.foo' is undefined)
+this.foo.bar	TypeError: undefined is not an object (evaluating 'this.foo.bar')
+Math.foo()	TypeError: Math.foo is not a function. (In 'Math.foo()', 'Math.foo' is undefined)
+Math.foo.bar()	TypeError: undefined is not an object (evaluating 'Math.foo.bar')
+JSON.foo.bar.baz	TypeError: undefined is not an object (evaluating 'JSON.foo.bar')
+[].foo()	TypeError: [].foo is not a function. (In '[].foo()', '[].foo' is undefined)
+'abc'.foo()	TypeError: 'abc'.foo is not a function. (In ''abc'.foo()', ''abc'.foo' is undefined)
+(5).foo()	TypeError: (5).foo is not a function. (In '(5).foo()', '(5).foo' is undefined)
+[1, 2].map(undefinedVariable)	ReferenceError: undefinedVariable is not defined
+let { a: a1 } = null	TypeError: Cannot destructure property 'a' from null or undefined value
+let { a: a2 } = undefined	TypeError: Cannot destructure property 'a' from null or undefined value
+let { } = null	TypeError: Cannot destructure null or undefined value
+let [b1] = null	TypeError: null is not an object (evaluating '[b1]')
+let [b2] = undefined	TypeError: undefined is not an object (evaluating '[b2]')
+let [b3] = {}	TypeError: {} is not iterable
+let [b4] = 1	TypeError: number is not iterable
+let o1 = {}; let [b5] = o1	TypeError: {} is not iterable
+let o2 = {}; let { c: { d } } = o2	TypeError: Cannot destructure property 'd' from null or undefined value
+let o3; let { c: c3 } = o3	TypeError: Cannot destructure property 'c' from null or undefined value
+(({ a }) => a)()	TypeError: Cannot destructure property 'a' from null or undefined value
+(({ a }) => a)(null)	TypeError: Cannot destructure property 'a' from null or undefined value
+(([a]) => a)()	TypeError: undefined is not an object (evaluating '[a]')
+(([a]) => a)({})	TypeError: {} is not iterable
+({ ...null }).a.b	TypeError: undefined is not an object (evaluating '({ ...null }).a.b')
+[...null]	TypeError: Spread syntax requires ...iterable not be null or undefined
+[...undefined]	TypeError: Spread syntax requires ...iterable not be null or undefined
+[...1]	TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+[...{}]	TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+let s1 = {}; [...s1]	TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+Math.max(...1)	TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+Math.max(...undefined)	TypeError: Spread syntax requires ...iterable not be null or undefined
+let s2; Math.max(...s2)	TypeError: Spread syntax requires ...iterable not be null or undefined
+new Set(...1)	TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+for (const a of 1);	TypeError: number is not iterable
+for (const a of undefined);	TypeError: undefined is not an object (evaluating 'a of undefined')
+for (const a of null);	TypeError: null is not an object (evaluating 'a of null')
+for (const a of {});	TypeError: {} is not iterable
+let i1 = {}; for (const a of i1);	TypeError: {} is not iterable
+let i2; for (const a of i2);	TypeError: undefined is not an object (evaluating 'a of i2')
+for (const a of { [Symbol.iterator]: 1 });	TypeError: {} is not iterable
+for (const a of { [Symbol.iterator]() { return {} } });	TypeError: undefined is not a function (near '...a of { [Symbol.iterator]() { return {} } }...')
+(function* () { yield* 1 })().next()	TypeError: undefined is not a function (near '...yield* 1...')
+(function* () { yield* undefined })().next()	TypeError: undefined is not an object (evaluating 'yield* undefined')
+Iterator.from({})	no error
+Iterator.prototype.map.call({}, x => x)	no error
+new AggregateError()	TypeError: undefined is not an object (evaluating 'new AggregateError()')
+new AggregateError(1)	TypeError: Type error
+with (null) {}	TypeError: null is not an object (evaluating 'null')
+with (undefined) {}	TypeError: undefined is not an object (evaluating 'undefined')
+eval('new.target')	no error
+Symbol.prototype.description = 1	no error
+(() => { 'use strict'; const a = [1, 2]; Object.defineProperty(a, 0, { value: 1 }); a.length = 0 })()	no error
+({}).__proto__ = 1	no error
+Object.getOwnPropertyDescriptor(Object.prototype, '__proto__').get.call(null)	TypeError: null is not an object (evaluating 'Object.getOwnPropertyDescriptor(Object.prototype, '__proto__').get.call(null)')
+Object.prototype.toString.call(Object.assign(Object.create(null)))	no error
+{ class M extends Map { set = 1 }; new M([[1, 1]]) }	no error
+Set.groupBy	no error
+new RegExp('a{99999999999999}')	no error
+Function.prototype[Symbol.hasInstance].call(1, 1)	no error
+Function.prototype.apply.call({}, null, [])	TypeError: Object is not a function
+Array.from({ length: -1 })	no error
+[1].with(NaN, 1).length	no error
+[].entries.call(null)	TypeError: null is not an object (evaluating '[].entries.call(null)')
+[].values.call(null)	TypeError: null is not an object (evaluating '[].values.call(null)')
+[].lastIndexOf.call(null)	TypeError: null is not an object (evaluating '[].lastIndexOf.call(null)')
+[].pop.call(null)	TypeError: null is not an object (evaluating '[].pop.call(null)')
+[].shift.call(null)	TypeError: null is not an object (evaluating '[].shift.call(null)')
+[].unshift.call(null)	TypeError: null is not an object (evaluating '[].unshift.call(null)')
+[].splice.call(null)	TypeError: null is not an object (evaluating '[].splice.call(null)')
+[].reverse.call(null)	TypeError: null is not an object (evaluating '[].reverse.call(null)')
+[].toLocaleString.call(null)	TypeError: null is not an object (evaluating '[].toLocaleString.call(null)')
+Array.fromAsync.call	no error
+new Uint8Array(1).set(null)	TypeError: null is not an object (evaluating 'new Uint8Array(1).set(null)')
+new Uint8Array(1).set(1)	no error
+new Uint8Array({ length: -1 })	no error
+Date.prototype.toJSON.call(null)	TypeError: null is not an object (evaluating 'Date.prototype.toJSON.call(null)')
+new Date(NaN).toString()	no error
+Object.getOwnPropertyDescriptor(Error.prototype, 'stack')	no error
+new AggregateError([], 'a').errors	no error
+Error.stackTraceLimit	no error
+Iterator.from({ [Symbol.iterator]: 1 })	TypeError: 1 is not a function
+[1].values().includes	no error
+Promise.try()	no error
+JSON.parse('1', 1)	no error
+Object.defineProperties({}, null)	TypeError: null is not an object (evaluating 'Object.defineProperties({}, null)')
+Object.is.call(null)	no error
+Object.getOwnPropertySymbols(null)	TypeError: null is not an object (evaluating 'Object.getOwnPropertySymbols(null)')
+Object.getOwnPropertyDescriptor()	TypeError: undefined is not an object (evaluating 'Object.getOwnPropertyDescriptor()')
+Object.isExtensible.call(null)	no error
+class C1 { constructor() {} static m() { super.x() } }; C1.m()	TypeError: super.x is not a function. (In 'super.x()', 'super.x' is undefined)
+class C4 { constructor() { return 1 } }; new C4().x	no error
+class C6 { static #p = 1; static get(o) { return o.#p } }; C6.get(1)	TypeError: Cannot access invalid private field (evaluating 'o.#p')
+class D3 { get #a() { return 1 }; static t(o) { return o.#a } }; D3.t({})	TypeError: Cannot access private method or acessor (evaluating 'o.#a')
+let o = {}; o.a(1, 2)	TypeError: o.a is not a function. (In 'o.a(1, 2)', 'o.a' is undefined)
+let o = {}; o.a (1, 2)	TypeError: o.a  is not a function. (In 'o.a (1, 2)', 'o.a ' is undefined)
+let o = {}; o.a.b.c(1)	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; o /* c */ . a /* d */ (1 /* (e */)	TypeError: o /* c */ . a /* d */  is not a function. (In 'o /* c */ . a /* d */ (1 /* (e */)', 'o /* c */ . a /* d */ ' is undefined)
+let o = {}; o.a(")")	TypeError: undefined is not a function (near '...o.a(")")...')
+let o = {}; o.a("(")	TypeError: o.a(" is not a function. (In 'o.a("(")', 'o.a("' is undefined)
+let o = {}; o.a((1), [2], {b: ")"})	TypeError: undefined is not a function (near '...o.a((1), [2], {b: ")"})...')
+let o = {}; o.a`x${1}y`	TypeError: undefined is not a function (near '...o.a`x${1}y`...')
+let o = {}; o?.a()	TypeError: o?.a is not a function. (In 'o?.a()', 'o?.a' is undefined)
+let o = {}; o.a?.b()	no error
+let o = {}; o.a.b?.()	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = { a: 1 }; o.a?.()	TypeError: o.a is not a function. (In 'o.a?.()', 'o.a' is 1)
+let o = { a: 1 }; o?.a(2)	TypeError: o?.a is not a function. (In 'o?.a(2)', 'o?.a' is 1)
+let o = null; o?.a; o.b	TypeError: null is not an object (evaluating 'o.b')
+let o = {}; o.a?.b.c; o.a.b?.c	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; o['a'].b	TypeError: undefined is not an object (evaluating 'o['a'].b')
+let o = {}; o['a']['b']()	TypeError: undefined is not an object (evaluating 'o['a']['b']')
+let o = {}, k = 'zz'; o[k](k)	TypeError: o[k] is not a function. (In 'o[k](k)', 'o[k]' is undefined)
+let o = {}, k = 'zz'; o[k][k]	TypeError: undefined is not an object (evaluating 'o[k][k]')
+let o = {}, k = 'zz'; o[k][k] = 5	TypeError: undefined is not an object (evaluating 'o[k][k] = 5')
+let o = {}; o.a.b += 1	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; o.a.b ??= 1	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; o.a.b ||= f()	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; ++o.a.b	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; o.a.b--	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; o.a[0]--	TypeError: undefined is not an object (evaluating 'o.a[0]')
+let o = {}; o.a['x y'] = 1	TypeError: undefined is not an object (evaluating 'o.a['x y'] = 1')
+let o = {}; ({ x: o.a.b } = { x: 1 })	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; for (o.a.b of [1]);	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; for (o.a.b in { x: 1 });	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; for (let x of o.a);	TypeError: undefined is not an object (evaluating 'x of o.a')
+let o = {}; for (var x of o.a) { }	TypeError: undefined is not an object (evaluating 'x of o.a')
+let o = {}; let x; for (x of o.a) { }	TypeError: undefined is not an object (evaluating 'x of o.a')
+let o = {}; for (const { a, b } of o.a) { }	TypeError: undefined is not an object (evaluating 'const { a, b } of o.a')
+let o = {}; for (const { a, b } of [o.a]) { }	TypeError: Cannot destructure property 'a' from null or undefined value
+let o = {}; for (const [a, b] of [o.a]) { }	TypeError: undefined is not an object (evaluating '[a, b]')
+let o = {}; for (const [a, b] of [1]) { }	TypeError: number is not iterable
+let o = {}; for (const x of o.toString) { }	TypeError: {} is not iterable
+let o = {}; for (const x of Symbol('a')) { }	TypeError: value is not iterable
+let o = {}; for (const x of 5n) { }	TypeError: value is not iterable
+let o = {}; for (const x of true) { }	TypeError: true is not iterable
+let o = {}; for (const x of new Date(0)) { }	TypeError: {} is not iterable
+let o = {}; for (const x of { [Symbol.iterator]() { return 1 } }) { }	TypeError: Iterator result interface is not an object.
+let o = {}; for (const x of { [Symbol.iterator]() { return { next: 1 } } }) { }	TypeError: 1 is not a function (near '...x of { [Symbol.iterator]() { return { next: 1 } } }...')
+let o = {}; for (const x of { [Symbol.iterator]() { return { next() { return 1 } } } }) { }	TypeError: Iterator result interface is not an object.
+let o = {}; const { a: { b } } = o	TypeError: Cannot destructure property 'b' from null or undefined value
+let o = {}; const { a: [b] } = o	TypeError: undefined is not an object (evaluating '[b]')
+let o = {}; const { 'a b': c } = undefined	TypeError: Cannot destructure property 'a b' from null or undefined value
+let o = {}; const { ['a']: c } = undefined	TypeError: Cannot destructure null or undefined value
+let o = {}; const { 0: c } = undefined	TypeError: Cannot destructure property '0' from null or undefined value
+let o = {}; const { a, ...r } = undefined	TypeError: Cannot destructure property 'a' from null or undefined value
+let o = {}; const { ...r } = undefined	TypeError: Cannot destructure null or undefined value
+let o = {}; const { length } = undefined	TypeError: Cannot destructure property 'length' from null or undefined value
+let o = {}; const { a = 5 } = null	TypeError: Cannot destructure property 'a' from null or undefined value
+let o = {}; ({ a: o.x } = null)	TypeError: Cannot destructure property 'a' from null or undefined value
+let o = {}; ({ } = null)	TypeError: Cannot destructure null or undefined value
+let o = {}; [] = null	TypeError: null is not an object (evaluating '[]')
+let o = {}; [o.x] = undefined	TypeError: undefined is not an object (evaluating '[o.x]')
+let o = {}; const [ x, y ] = o.z	TypeError: undefined is not an object (evaluating '[ x, y ]')
+let o = {}; const [x = 1] = 5	TypeError: number is not iterable
+let o = {}; (function ({ a }) { })()	TypeError: Cannot destructure property 'a' from null or undefined value
+let o = {}; (function (x, [ y ]) { })(1)	TypeError: undefined is not an object (evaluating '[ y ]')
+let o = {}; (({ a: { b } }) => b)({})	TypeError: Cannot destructure property 'b' from null or undefined value
+let o = {}; delete o.a.b	TypeError: undefined is not an object (evaluating 'delete o.a.b')
+let o = {}; delete o.a['b']	TypeError: undefined is not an object (evaluating 'delete o.a['b']')
+let o = {}; delete o.a.b.c	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; delete null[0]	TypeError: null is not an object (evaluating 'delete null[0]')
+let o = {}; 'x' in o.a	TypeError: o.a is not an Object. (evaluating ''x' in o.a')
+let o = {}; 'x' in 'min'	TypeError: "min" is not an Object. (evaluating ''x' in 'min'')
+let o = {}, min = 1; 'x' in min	TypeError: 1 is not an Object. (evaluating ''x' in min')
+let o = {}; o.a in 5	TypeError: 5 is not an Object. (evaluating 'o.a in 5')
+let o = {}; 1 in o.b	TypeError: o.b is not an Object. (evaluating '1 in o.b')
+let o = {}; Symbol('x') in null	TypeError: null is not an Object. (evaluating 'Symbol('x') in null')
+let o = {}; o instanceof o	TypeError: o is not a function. (evaluating 'o instanceof o')
+let o = {}; o instanceof o.a	TypeError: Right hand side of instanceof is not an object
+let o = {}; o instanceof 5	TypeError: Right hand side of instanceof is not an object
+let o = {}; o instanceof null	TypeError: Right hand side of instanceof is not an object
+let o = {}; o instanceof (() => {})	TypeError: instanceof called on an object with an invalid prototype property.
+let o = {}; o instanceof Math	TypeError: Math is not a function. (evaluating 'o instanceof Math')
+let o = {}; o instanceof 'instanceof'	TypeError: Right hand side of instanceof is not an object
+let o = {}; new o	TypeError: Object is not a constructor (evaluating 'new o')
+let o = {}; new o.a	TypeError: undefined is not a constructor (evaluating 'new o.a')
+let o = {}; new o.a.b	TypeError: undefined is not an object (evaluating 'new o.a.b')
+let o = {}; new o.a()	TypeError: undefined is not a constructor (evaluating 'new o.a()')
+let o = {}; new (o.a)()	TypeError: undefined is not a constructor (evaluating 'new (o.a)()')
+let o = {}; new (o.a.b)()	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; new o.a.b(1)	TypeError: undefined is not an object (evaluating 'new o.a.b')
+let o = {}; new (o.a(1))	TypeError: o.a is not a function. (In 'o.a(1)', 'o.a' is undefined)
+let o = {}; new o['a'](1).c	TypeError: undefined is not a constructor (evaluating 'new o['a'](1)')
+let o = {}; new o(1, 2).x	TypeError: Object is not a constructor (evaluating 'new o(1, 2)')
+let o = {}; new (() => {})()	TypeError: function is not a constructor (evaluating 'new (() => {})()')
+let o = {}; new (class { constructor() { this.a.b } })	TypeError: undefined is not an object (evaluating 'this.a.b')
+let o = {}; new Object.keys(o)	TypeError: function is not a constructor (evaluating 'new Object.keys(o)')
+let o = {}; new Math()	TypeError: Math is not a constructor (evaluating 'new Math()')
+let o = {}; new 'a'()	TypeError: "a" is not a constructor (evaluating 'new 'a'()')
+let o = {}; new (Symbol('x'))()	TypeError: Symbol(x) is not a constructor (evaluating 'new (Symbol('x'))()')
+let o = {}; new null	TypeError: null is not a constructor (evaluating 'new null')
+let o = {}; new (Object.create(null))	TypeError: Object is not a constructor (evaluating 'new (Object.create(null))')
+let o = {}; Reflect.construct(1, [])	TypeError: Reflect.construct requires the first argument be a constructor
+let o = {}; Reflect.construct(o.toString, [])	TypeError: Reflect.construct requires the first argument be a constructor
+let o = {}; Reflect.apply(1, null, [])	TypeError: Reflect.apply requires the first argument be a function
+let o = {}; (o.a)()	TypeError: (o.a) is not a function. (In '(o.a)()', '(o.a)' is undefined)
+let o = {}; (o.a)(1)	TypeError: (o.a) is not a function. (In '(o.a)(1)', '(o.a)' is undefined)
+let o = {}; (0, o.a)()	TypeError: (0, o.a) is not a function. (In '(0, o.a)()', '(0, o.a)' is undefined)
+let o = {}; (o.a || o.b)()	TypeError: (o.a || o.b) is not a function. (In '(o.a || o.b)()', '(o.a || o.b)' is undefined)
+let o = {}; o.a()()	TypeError: o.a is not a function. (In 'o.a()', 'o.a' is undefined)
+let o = { f() { return 1 } }; o.f()()	TypeError: o.f() is not a function. (In 'o.f()()', 'o.f()' is 1)
+let o = { f() { return 1 } }; o.f()(2)	TypeError: o.f() is not a function. (In 'o.f()(2)', 'o.f()' is 1)
+let o = { f() { return 1 } }; o.f().g()	TypeError: o.f().g is not a function. (In 'o.f().g()', 'o.f().g' is undefined)
+let o = { f() { return 1 } }; o.f().g.h	TypeError: undefined is not an object (evaluating 'o.f().g.h')
+let o = { f() { } }; o.f().g	TypeError: undefined is not an object (evaluating 'o.f().g')
+let o = { f() { } }; o.f(1, 'a', { b: 1 }).g	TypeError: undefined is not an object (evaluating 'o.f(1, 'a', { b: 1 }).g')
+let o = {}; o.a(...[1, 2])	TypeError: o.a is not a function. (In 'o.a(...[1, 2])', 'o.a' is undefined)
+let o = {}; o.a(1, ...[1, 2])	TypeError: o.a is not a function. (In 'o.a(1, ...[1, 2])', 'o.a' is undefined)
+let o = {}; new o.a(...[1, 2])	TypeError: undefined is not a constructor (evaluating 'new o.a(...[1, 2])')
+let o = {}; o.a(...undefined)	TypeError: Spread syntax requires ...iterable not be null or undefined
+let o = {}; o(...[1])	TypeError: o is not a function. (In 'o(...[1])', 'o' is an instance of Object)
+let o = {}; o.a(() => { return ")" })	TypeError: undefined is not a function (near '...o.a(() => { return ")" })...')
+let o = {}; o.a(function () { (1) })	TypeError: o.a is not a function. (In 'o.a(function () { (1) })', 'o.a' is undefined)
+let o = {}; o.a(o.b.c)	TypeError: undefined is not an object (evaluating 'o.b.c')
+let o = {}; o.a(o.toString())	TypeError: o.a is not a function. (In 'o.a(o.toString())', 'o.a' is undefined)
+let o = {}; if (o.a.b) { }	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; if (o.a()) { }	TypeError: o.a is not a function. (In 'o.a()', 'o.a' is undefined)
+let o = {}; while (o.a()) { }	TypeError: o.a is not a function. (In 'o.a()', 'o.a' is undefined)
+let o = {}; (async () => { }).a.b	TypeError: undefined is not an object (evaluating '(async () => { }).a.b')
+let o = {}; (function f() { }).a.b()	TypeError: undefined is not an object (evaluating '(function f() { }).a.b')
+let o = {}; (class A { }).a.b()	TypeError: undefined is not an object (evaluating '(class A { }).a.b')
+let o = {}; ({ a: 1, b: 2 }).c.d	TypeError: undefined is not an object (evaluating '({ a: 1, b: 2 }).c.d')
+let o = {}; [1, 2, 3].x.y	TypeError: undefined is not an object (evaluating '[1, 2, 3].x.y')
+let o = {}; /a/g.x.y	TypeError: undefined is not an object (evaluating '/a/g.x.y')
+let o = {}; 'str'.x.y	TypeError: undefined is not an object (evaluating ''str'.x.y')
+let o = {}; `t${1}`.x.y	TypeError: undefined is not an object (evaluating '`t${1}`.x.y')
+let o = {}; (1 + 2).x.y	TypeError: undefined is not an object (evaluating '(1 + 2).x.y')
+let o = {}; !o.a.b	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; -o.a.b	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; typeof o.a.b	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; void o.a.b	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; 1 + o.a.b	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; o.a.b + 1	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; o.a.b ? 1 : 2	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; o.c ? 1 : o.a.b	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; [o.a.b]	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; ({ x: o.a.b })	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; `${o.a.b}`	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; throw o.a.b	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; undefined.length	TypeError: undefined is not an object (evaluating 'undefined.length')
+let o = {}; o.a.length	TypeError: undefined is not an object (evaluating 'o.a.length')
+let o = {}; o.a.length()	TypeError: undefined is not an object (evaluating 'o.a.length')
+let o = {}; o.length()	TypeError: o.length is not a function. (In 'o.length()', 'o.length' is undefined)
+let o = {}; o.a.length = 1	TypeError: undefined is not an object (evaluating 'o.a.length = 1')
+let o = {}; eval(1)(2)	TypeError: eval(1) is not a function. (In 'eval(1)(2)', 'eval(1)' is 1)
+let o = {}; { let eval1 = eval; eval1.x.y }	TypeError: undefined is not an object (evaluating 'eval1.x.y')
+let o = {}; { const f = 5; f() }	TypeError: f is not a function. (In 'f()', 'f' is 5)
+let o = {}; { const f = 'long string long string long string long string long string long string long string long string long string long string long string'; f() }	TypeError: f is not a function. (In 'f()', 'f' is "long string long string long string long string long string long string long string long string long string long string long string")
+let o = {}; { const f = [1, 2]; f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Array)
+let o = {}; { const f = new Date(0); f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Date)
+let o = {}; { const f = new Map; f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Map)
+let o = {}; { const f = new Uint8Array(2); f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Uint8Array)
+let o = {}; { const f = Promise.resolve(); f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Promise)
+let o = {}; { class Foo { }; const f = new Foo; f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Foo)
+let o = {}; { class Foo { }; const f = Foo.prototype; f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Foo)
+let o = {}; { class Foo { }; Foo() }	TypeError: Cannot call a class constructor Foo without |new|
+let o = {}; { class Foo { }; class Bar extends Foo { }; const f = new Bar; f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Bar)
+let o = {}; { const f = Object.create(null); f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Object)
+let o = {}; { const f = { [Symbol.toStringTag]: 'Tag' }; f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Tag)
+let o = {}; { const f = { constructor: 1 }; f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Object)
+let o = {}; { const f = { constructor: { name: 'x' } }; f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Object)
+let o = {}; { const f = Object.create({ constructor: function Named() { } }); f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Named)
+let o = {}; { const f = Math; f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Math)
+let o = {}; { const f = JSON; f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of JSON)
+let o = {}; { const f = globalThis.Atomics; f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Atomics)
+let o = {}; { const f = new Error('x'); f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Error)
+let o = {}; { const f = new TypeError('x'); f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of TypeError)
+let o = {}; { const f = (function* () { })(); f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Generator)
+let o = {}; { const f = (function () { return arguments })(); f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Arguments)
+let o = {}; { const f = [][Symbol.iterator](); f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Array Iterator)
+let o = {}; { const f = new Proxy({}, {}); f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of ProxyObject)
+let o = {}; { const f = Object(1); f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Number)
+let o = {}; { const f = Object('a'); f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of String)
+let o = {}; { const f = Object(Symbol()); f() }	TypeError: f is not a function. (In 'f()', 'f' is an instance of Symbol)
+let o = {}; { const f = -0; f() }	TypeError: f is not a function. (In 'f()', 'f' is 0)
+let o = {}; { const f = NaN; f() }	TypeError: f is not a function. (In 'f()', 'f' is NaN)
+let o = {}; { const f = 1.5e300; f() }	TypeError: f is not a function. (In 'f()', 'f' is 1.5e+300)
+let o = {}; { const f = true; f() }	TypeError: f is not a function. (In 'f()', 'f' is true)
+let o = {}; { const f = ''; f() }	TypeError: f is not a function. (In 'f()', 'f' is "")
+let o = {}; { const f = 'ü€😀'; f() }	TypeError: f is not a function. (In 'f()', 'f' is "ü€😀")
+let o = {}; o.ü.b	TypeError: undefined is not an object (evaluating 'o.ü.b')
+let o = {}; o['😀'].b	TypeError: undefined is not an object (evaluating 'o['😀'].b')
+let o = {}; o['😀']['é']()	TypeError: undefined is not an object (evaluating 'o['😀']['é']')
+let o = {}; Object.keys(o.a)	TypeError: undefined is not an object (evaluating 'Object.keys(o.a)')
+let o = {}; Object.keys(o.a).map(x => x)	TypeError: undefined is not an object (evaluating 'Object.keys(o.a)')
+let o = {}; Object.assign(null, {})	TypeError: Object.assign requires that input parameter not be null or undefined
+let o = {}; Object.entries()	TypeError: Object.entries requires that input parameter not be null or undefined
+let o = {}; Object.setPrototypeOf(undefined, null)	TypeError: Cannot set prototype of undefined or null
+let o = {}; [].map.call(null, x => x)	TypeError: Array.prototype.map requires that |this| not be null or undefined
+let o = {}; [1].map(o.a)	TypeError: Array.prototype.map callback must be a function
+let o = {}; [1].forEach()	TypeError: Array.prototype.forEach callback must be a function
+let o = {}; [1].map(x => x.a.b)	TypeError: undefined is not an object (evaluating 'x.a.b')
+let o = {}; [1].map(x => o.a(x))	TypeError: o.a is not a function. (In 'o.a(x)', 'o.a' is undefined)
+let o = {}; [3, 1].sort(1)	TypeError: Array.prototype.sort requires the comparator argument to be a function or undefined
+let o = {}; [1].reduce(1)	TypeError: Array.prototype.reduce callback must be a function
+let o = {}; [].reduce((a, b) => a)	TypeError: reduce of empty array with no initial value
+let o = {}; new Promise()	TypeError: Promise constructor takes a function argument
+let o = {}; new Promise(1)	TypeError: Promise constructor takes a function argument
+let o = {}; Promise.resolve.call(1)	TypeError: |this| is not an object
+let o = {}; 'a'.replace.call(null)	TypeError: String.prototype.replace requires that |this| not be null or undefined
+let o = {}; o.toString.call.call(1)	TypeError: 1 is not a function
+let o = {}; o.a.call(1)	TypeError: undefined is not an object (evaluating 'o.a.call')
+let o = {}; o.a.apply(1)	TypeError: undefined is not an object (evaluating 'o.a.apply')
+let o = {}; o.a.bind(1)	TypeError: undefined is not an object (evaluating 'o.a.bind')
+let o = {}; Function.prototype.call.call(1)	TypeError: 1 is not a function
+let o = {}; Function.prototype.bind.call(1)	TypeError: |this| is not a function inside Function.prototype.bind
+let o = {}; setTimeoutX()	ReferenceError: setTimeoutX is not defined
+let o = {}; this.a.b	TypeError: undefined is not an object (evaluating 'this.a.b')
+let o = {}; this.a()	TypeError: this.a is not a function. (In 'this.a()', 'this.a' is undefined)
+let o = {}; globalThis.a.b	TypeError: undefined is not an object (evaluating 'globalThis.a.b')
+let o = {}; globalThis.a()	TypeError: globalThis.a is not a function. (In 'globalThis.a()', 'globalThis.a' is undefined)
+let o = {}; ({ get a() { return this.b.c } }).a	TypeError: undefined is not an object (evaluating 'this.b.c')
+let o = {}; ({ set a(v) { this.b.c } }).a = 1	TypeError: undefined is not an object (evaluating 'this.b.c')
+let o = {}; ({ toString() { return this.b.c } }) + ''	TypeError: undefined is not an object (evaluating 'this.b.c')
+let o = {}; ({ toString() { return this.b() } }) + ''	TypeError: this.b is not a function. (In 'this.b()', 'this.b' is undefined)
+let o = {}; (function () { return o.a() })()	TypeError: o.a is not a function. (In 'o.a()', 'o.a' is undefined)
+let o = {}; (function () { o.a() })()	TypeError: o.a is not a function. (In 'o.a()', 'o.a' is undefined)
+let o = {}; (() => o.a())()	TypeError: o.a is not a function. (In 'o.a()', 'o.a' is undefined)
+let o = {}; (() => o.a.b)()	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; ((x = o.a.b) => x)()	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; ((x = o.a()) => x)()	TypeError: o.a is not a function. (In 'o.a()', 'o.a' is undefined)
+let o = {}; class A { static x = o.a() }	TypeError: o.a is not a function. (In 'o.a()', 'o.a' is undefined)
+let o = {}; class A { x = this.a() }; new A	TypeError: this.a is not a function. (In 'this.a()', 'this.a' is undefined)
+let o = {}; class A { static { o.a.b } }	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; class A { static { o.a() } }	TypeError: o.a is not a function. (In 'o.a()', 'o.a' is undefined)
+let o = {}; class A { [o.a.b]() { } }	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; class A extends o.a.b { }	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; class A extends o.a { }	TypeError: The superclass is not a constructor.
+let o = {}; class A extends o { }	TypeError: The superclass is not a constructor.
+let o = {}; class A { #p; static t(x) { return x.#p } }; A.t(null)	TypeError: null is not an object (evaluating 'x.#p')
+let o = {}; class A { #p; static t(x) { return x.#p } }; A.t(1)	TypeError: Cannot access invalid private field (evaluating 'x.#p')
+let o = {}; class A { #p; static t(x) { return x.#p.q } }; A.t(new A)	TypeError: undefined is not an object (evaluating 'x.#p.q')
+let o = {}; class A { #p; static t(x) { x.#p() } }; A.t(new A)	TypeError: x.#p is not a function. (In 'x.#p()', 'x.#p' is undefined)
+let o = {}; class A { #p; static t(x) { x.#p = 1 } }; A.t(null)	TypeError: null is not an object (evaluating 'x.#p = 1')
+let o = {}; class A { #p; static t(x) { x.#p += 1 } }; A.t({})	TypeError: Cannot access invalid private field (evaluating 'x.#p')
+let o = {}; class A { #p() { } static t(x) { x.#p() } }; A.t(null)	TypeError: null is not an object (evaluating 'x.#p')
+let o = {}; class A { #p() { } static t(x) { x.#p() } }; A.t(5)	TypeError: Cannot access private method or acessor (evaluating 'x.#p')
+let o = {}; class A { set #p(v) { } static t(x) { x.#p = 1 } }; A.t({})	TypeError: Cannot access private method or acessor (evaluating 'x.#p = 1')
+let o = {}; class A { set #p(v) { } static t(x) { x.#p } }; A.t(new A)	TypeError: Trying to access an undefined private getter
+let o = {}; class A { get #p() { } static t(x) { x.#p = 1 } }; A.t(new A)	TypeError: Trying to access an undefined private setter
+let o = {}; class A { #p; static t(x) { return #p in x } }; A.t(null)	TypeError: null is not an Object.
+let o = {}; class A { m() { super.x() } }; new A().m()	TypeError: super.x is not a function. (In 'super.x()', 'super.x' is undefined)
+let o = {}; class A { m() { super.x.y } }; new A().m()	TypeError: undefined is not an object (evaluating 'super.x.y')
+let o = {}; class A { m() { super['x'].y() } }; new A().m()	TypeError: undefined is not an object (evaluating 'super['x'].y')
+let o = {}; class A { m() { super['x']() } }; new A().m()	TypeError: super['x'] is not a function. (In 'super['x']()', 'super['x']' is undefined)
+let o = {}; class A extends Object { constructor() { super(); this.a.b() } }; new A()	TypeError: undefined is not an object (evaluating 'this.a.b')
+let o = {}; class A extends Object { constructor() { super().a.b } }; new A()	TypeError: undefined is not an object (evaluating 'super().a.b')
+let o = {}; with ({ a: 1 }) { a() }	TypeError: a is not a function. (In 'a()', 'a' is 1)
+let o = {}; with ({ a: 1 }) { a.b.c }	TypeError: undefined is not an object (evaluating 'a.b.c')
+let o = {}; with ({ a: 1 }) { a.b() }	TypeError: a.b is not a function. (In 'a.b()', 'a.b' is undefined)
+let o = {}; with (o.a) { }	TypeError: undefined is not an object (evaluating 'o.a')
+let o = {}; with ( o.a ) { }	TypeError: undefined is not an object (evaluating 'o.a')
+let o = {}; (function* () { yield* o.a })().next()	TypeError: undefined is not an object (evaluating 'yield* o.a')
+let o = {}; (function* () { yield* 5 })().next()	TypeError: undefined is not a function (near '...yield* 5...')
+let o = {}; (function* () { yield o.a.b })().next()	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; (function* () { yield o.a() })().next()	TypeError: o.a is not a function. (In 'o.a()', 'o.a' is undefined)
+let o = {}; (function* () { const x = yield; x.a.b })().next()	no error
+let o = {}; { const g = (function* () { const x = yield; x.a.b })(); g.next(); g.next({}) }	TypeError: undefined is not an object (evaluating 'x.a.b')
+let o = {}; [...o.a]	TypeError: Spread syntax requires ...iterable not be null or undefined
+let o = {}; [1, ...o]	TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+let o = {}; Math.max(...o)	TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+let o = {}; ({ ...o.a.b })	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; Array.from(o.a)	TypeError: Array.from requires an array-like object - not null or undefined
+let o = {}; Array.from({ length: 1 }, 5)	TypeError: Array.from requires that the second argument, when provided, be a function
+let o = {}; new Map(o)	TypeError: Type error
+let o = {}; new Set(5)	TypeError: Type error
+let o = {}; new WeakMap([1])	TypeError: WeakMap requires that an entry be an Object.
+let o = {}; new Array(1).fill().map(x => x.y)	TypeError: undefined is not an object (evaluating 'x.y')
+let o = {}; JSON.parse('{}').a.b	TypeError: undefined is not an object (evaluating 'JSON.parse('{}').a.b')
+let o = {}; JSON.parse('{}').a()	TypeError: JSON.parse('{}').a is not a function. (In 'JSON.parse('{}').a()', 'JSON.parse('{}').a' is undefined)
+let o = {}; JSON.stringify({ toJSON() { return o.a.b } })	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; Reflect.get(1, 'a')	TypeError: Reflect.get requires the first argument be an object
+let o = {}; Reflect.ownKeys(1)	TypeError: Reflect.ownKeys requires the first argument be an object
+let o = {}; new Proxy(1, {})	TypeError: A Proxy's 'target' should be an Object
+let o = {}; new Proxy({}, { get: 1 }).x	TypeError: 'get' property of a Proxy's handler should be callable
+let o = {}; new Proxy({}, { get() { return o.a.b } }).x	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; new Proxy(() => { }, { apply: 1 })()	TypeError: 'apply' property of a Proxy's handler should be callable
+let o = {}; Object.defineProperty(1, 'a', {})	TypeError: Properties can only be defined on Objects.
+let o = {}; Object.defineProperty({}, 'a', 1)	TypeError: Property description must be an object.
+let o = {}; Object.defineProperty({}, 'a', { get: 1 })	TypeError: Getter must be a function.
+let o = {}; Object.getOwnPropertyNames()	TypeError: undefined is not an object (evaluating 'Object.getOwnPropertyNames()')
+let o = {}; Symbol.keyFor(1)	TypeError: Symbol.keyFor requires that the first argument be a symbol
+let o = {}; structuredCloneX.a	ReferenceError: structuredCloneX is not defined
+let o = {}; o.a = o.b.c = 1	TypeError: undefined is not an object (evaluating 'o.b.c = 1')
+let o = {}; o.b.c = o.d.e	TypeError: undefined is not an object (evaluating 'o.d.e')
+let o = {}; o.b.c = o.d()	TypeError: o.d is not a function. (In 'o.d()', 'o.d' is undefined)
+let o = {}; var y = o.b.c = 5	TypeError: undefined is not an object (evaluating 'o.b.c = 5')
+let o = {}; o.b[o.c] = 5	TypeError: undefined is not an object (evaluating 'o.b[o.c] = 5')
+let o = {}; o.b[o.c.d] = 5	TypeError: undefined is not an object (evaluating 'o.c.d')
+let o = {}; null.foo.bar	TypeError: null is not an object (evaluating 'null.foo')
+let o = {}; null.foo()	TypeError: null is not an object (evaluating 'null.foo')
+let o = {}; null()	TypeError: null is not a function. (In 'null()', 'null' is null)
+let o = {}; undefined()	TypeError: undefined is not a function. (In 'undefined()', 'undefined' is undefined)
+let o = {}; (null)()	TypeError: (null) is not a function. (In '(null)()', '(null)' is null)
+let o = {}; (void 0)()	TypeError: (void 0) is not a function. (In '(void 0)()', '(void 0)' is undefined)
+let o = {}; ({}).x()	TypeError: ({}).x is not a function. (In '({}).x()', '({}).x' is undefined)
+let o = {}; ({})()	TypeError: ({}) is not a function. (In '({})()', '({})' is an instance of Object)
+let o = {}; []()	TypeError: [] is not a function. (In '[]()', '[]' is an instance of Array)
+let o = {}; 1()	TypeError: 1 is not a function. (In '1()', '1' is 1)
+let o = {}; 1.5.a()	TypeError: 1.5.a is not a function. (In '1.5.a()', '1.5.a' is undefined)
+let o = {}; "a"()	TypeError: "a" is not a function. (In '"a"()', '"a"' is "a")
+let o = {}; true()	TypeError: true is not a function. (In 'true()', 'true' is true)
+let o = {}; (true)()	TypeError: (true) is not a function. (In '(true)()', '(true)' is true)
+let o = {}; (a => a)(1)(2)	TypeError: (a => a)(1) is not a function. (In '(a => a)(1)(2)', '(a => a)(1)' is 1)
+let o = {}; new Date().foo()	TypeError: new Date().foo is not a function. (In 'new Date().foo()', 'new Date().foo' is undefined)
+let o = {}; new Date(0).foo.bar()	TypeError: undefined is not an object (evaluating 'new Date(0).foo.bar')
+let o = {}; new (class Foo { })().bar()	TypeError: new (class Foo { })().bar is not a function. (In 'new (class Foo { })().bar()', 'new (class Foo { })().bar' is undefined)
+let o = {}; o.if.while	TypeError: undefined is not an object (evaluating 'o.if.while')
+let o = {}; o.a.#b	SyntaxError: Cannot reference undeclared private names: "#b"
+let o = {}; label: o.a.b	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; o.a.b; o.c	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; o.c, o.a.b	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; o.a . b	TypeError: undefined is not an object (evaluating 'o.a . b')
+let o = {}; ((o.a)).b	TypeError: undefined is not an object (evaluating '((o.a)).b')
+let o = {}; ((o.a).b)	TypeError: undefined is not an object (evaluating '(o.a).b')
+let o = {}; (o.a).b()	TypeError: undefined is not an object (evaluating '(o.a).b')
+let o = {}; (o.toString).x()	TypeError: (o.toString).x is not a function. (In '(o.toString).x()', '(o.toString).x' is undefined)
+let o = {}; o.a.b.c.d.e	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; try { o.a.b } finally { }	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; try { throw 1 } catch (e) { e.a.b }	TypeError: undefined is not an object (evaluating 'e.a.b')
+let o = {}; try { throw 1 } catch ({ a: { b } }) { }	TypeError: Cannot destructure property 'b' from null or undefined value
+let o = {}; switch (o.a.b) { }	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; switch (1) { case o.a(): }	TypeError: o.a is not a function. (In 'o.a()', 'o.a' is undefined)
+let o = {}; for (const x in o.a.b);	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; for (let i = o.a.b; ;);	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; for (; o.a(););	TypeError: o.a is not a function. (In 'o.a()', 'o.a' is undefined)
+let o = {}; for (; ; o.a());	TypeError: o.a is not a function. (In 'o.a()', 'o.a' is undefined)
+let o = {}; do { } while (o.a.b)	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; return o.a()	TypeError: o.a is not a function. (In 'o.a()', 'o.a' is undefined)
+let o = {}; return o.a.b	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; return new o.a()	TypeError: undefined is not a constructor (evaluating 'new o.a()')
+let o = {}; return o.a.b.c()	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; import.meta	SyntaxError: import.meta is only valid inside modules.
+let o = {}; Array.prototype.concat.call(undefined)	TypeError: Array.prototype.concat requires that |this| not be null or undefined
+let o = {}; Array.prototype.map.call([1], 5)	TypeError: Array.prototype.map callback must be a function
+let o = {}; ''.at.call()	TypeError: Type error
+let o = {}; Number.prototype.toFixed.call('a')	TypeError: thisNumberValue called on incompatible string
+let o = {}; new Uint8Array(o.a.b)	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; new DataView(1)	TypeError: Expected ArrayBuffer for the first argument.
+let o = {}; ArrayBuffer.prototype.slice.call(1)	TypeError: Receiver must be ArrayBuffer
+let o = {}; Set.prototype.add.call(1, 1)	TypeError: 1 is not an object (evaluating 'Set.prototype.add.call(1, 1)')
+let o = {}; Set.prototype.add.call({}, 1)	TypeError: Set operation called on non-Set object
+let o = {}; WeakMap.prototype.get.call(1, 1)	TypeError: Called WeakMap function on non-object
+let o = {}; WeakRef.prototype.deref.call(1)	TypeError: Called WeakRef function on non-object
+let o = {}; new WeakRef(1)	TypeError: First argument to WeakRef should be an object or a non-registered symbol
+let o = {}; Promise.prototype.then.call(1)	TypeError: |this| is not a Promise
+let o = {}; Promise.all.call(1)	TypeError: |this| is not an object
+let o = {}; RegExp.prototype.exec.call(1)	TypeError: Builtin RegExp exec can only be called on a RegExp object
+let o = {}; RegExp.prototype.test.call(1)	TypeError: RegExp.prototype.test requires that |this| be an Object
+let o = {}; Date.prototype.getTime.call(1)	TypeError: Type error
+let o = {}; Map.prototype.get.call(null, 1)	TypeError: null is not an object (evaluating 'Map.prototype.get.call(null, 1)')
+let o = {}; Map.prototype.forEach.call(new Map, 1)	TypeError: Map.prototype.forEach callback must be a function
+let o = {}; new Map().forEach()	TypeError: Map.prototype.forEach callback must be a function
+let o = {}; Map.groupBy(null, 1)	TypeError: Map.groupBy requires that the first argument not be null or undefined
+let o = {}; [].flatMap()	TypeError: Array.prototype.flatMap callback must be a function
+let o = {}; [].at.call()	TypeError: Array.prototype.at requires that |this| not be null or undefined
+let o = {}; Iterator.prototype.map.call(1)	TypeError: Iterator.prototype.map requires that |this| be an Object.
+let o = {}; [1].values().map(1)	TypeError: Iterator.prototype.map callback must be a function.
+let o = {}; [1].values().next.call({})	TypeError: %ArrayIteratorPrototype%.next requires that |this| be an Array Iterator instance
+let o = {}; (function* () { })().next.call({})	TypeError: |this| should be a generator
+let o = {}; (async function () { })().then(1).x.y	TypeError: undefined is not an object (evaluating '(async function () { })().then(1).x.y')
+let o = {}; let x = 1; { o.a.b; x.y.z } let y = 2	TypeError: undefined is not an object (evaluating 'o.a.b')
+let o = {}; ({ a: o.b.c, d: 1 })	TypeError: undefined is not an object (evaluating 'o.b.c')
+let o = {}; { class C { static #a = 1; static set #s(v) { } static t(x) { return #s in x } }; if (!C.t(C)) throw Error('no'); if (C.t({})) throw Error('yes') }	no error
+let o = {}; { class C { set #s(v) { } static t(x) { return #s in x } }; if (!C.t(new C)) throw Error('no'); if (C.t({})) throw Error('yes') }	no error
+let o = {}; { class C { get #s() { } set #s(v) { } static t(x) { return #s in x } }; if (!C.t(new C)) throw Error('no'); if (C.t({})) throw Error('yes') }	no error
+let o = {}; { class C { get #s() { } static t(x) { return #s in x } }; if (!C.t(new C)) throw Error('no'); if (C.t({})) throw Error('yes') }	no error
+let o = {}; { class C { #s() { } static t(x) { return #s in x } }; if (!C.t(new C)) throw Error('no'); if (C.t({})) throw Error('yes') }	no error
+let o = {}; { class C { static set #s(v) { } static t(x) { return () => #s in x } }; if (!C.t(C)()) throw Error('no'); if (C.t({})()) throw Error('yes') }	no error
+let o = {}; { class C { set #s(v) { } static t(x) { return eval('#s in x') } }; if (!C.t(new C)) throw Error('no'); if (C.t({})) throw Error('yes') }	no error
+let o = {}; ({ q: o.a.b } = null)	TypeError: Cannot destructure property 'q' from null or undefined value
+let o = { a: {} }; ({ q: o.a.b, r: o.c } = null)	TypeError: Cannot destructure property 'q' from null or undefined value
+let o = {}; ({ [o.a]: o.b } = null)	TypeError: Cannot destructure null or undefined value
+let o = {}; var { [o.a]: r } = null	TypeError: Cannot destructure null or undefined value
+let o = {}; const {} = null; return o.unrelated	TypeError: Cannot destructure null or undefined value
+let o = {}, k = 0; ({ q: o[k], ...o.r } = null)	TypeError: Cannot destructure property 'q' from null or undefined value
+let o = {}, x = {}; if (x.q) { x.a = 1; x.b = 2; x.c = 3; x.d = 4; x.e = 5; x.f = 6 } else { x.r = 1 } o.a(7)	TypeError: o.a is not a function. (In 'o.a(7)', 'o.a' is undefined)
+let o = {}, x = {}; for (let i = 0; i < 2; i++) { if (x.q) { x.a = 1; x.b = 2; x.c = 3; x.d = 4; continue } x.s; o.a.b = 7 }	TypeError: undefined is not an object (evaluating 'o.a.b = 7')

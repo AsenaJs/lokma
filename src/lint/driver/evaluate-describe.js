@@ -15,7 +15,6 @@ function look(find) {
   }
 }
 
-// src/runtime/defer_require.js
 const notLoaded = Symbol();
 const ifLoaded =
   typeof $Bun_lazy === "function"
