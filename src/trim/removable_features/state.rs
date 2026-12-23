@@ -17,6 +17,8 @@ pub struct RemovableFeatureState {
 
 impl RemovableFeatureState {
     pub const MAGIC: [u8; 8] = *b"BUNFEAT\0";
+    /// In `removal`, and read as [`Removal::Unused`]: `src/lokma/cut` left the feature out of the executable of a program.
+    pub const LEFT_OUT_BY_CUT: u8 = 3;
 }
 
 #[repr(C)]
