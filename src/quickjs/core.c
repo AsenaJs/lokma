@@ -4,6 +4,8 @@
 _Static_assert(JS_ARENA_ALIGN == 8, "three bits of a heap pointer are free");
 
 _Thread_local LkRuntime *lk_thread_runtime;
+_Thread_local void (*lk_sampler)(JSContext *ctx, bool after_native);
+_Thread_local void (*lk_collection_observer)(JSRuntime *rt, bool is_done);
 
 static __attribute__((noinline)) void lk_pool_grow(LkRuntime *runtime)
 {
@@ -189,8 +191,12 @@ static JSValue lk_call_native(JSContext *realm, LkHostFunction *function, JSValu
     };
     size_t mark = lk_scope_open(runtime);
     JSStackFrame stack_frame = { .prev_frame = realm->rt->current_stack_frame, .cur_func = unsafe_unconst(callee), .is_constructor = constructing };
+    if (unlikely(lk_sampler))
+        lk_sampler(realm, false);
     realm->rt->current_stack_frame = &stack_frame;
     LkValue returned = function(realm, &frame);
+    if (unlikely(lk_sampler))
+        lk_sampler(realm, true);
     realm->rt->current_stack_frame = stack_frame.prev_frame;
     JSValue result = returned == LK_EMPTY && !JS_HasException(realm) ? JS_UNDEFINED : lk_dup(returned);
     lk_pool_drain(runtime, mark);

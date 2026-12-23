@@ -59,6 +59,16 @@ LkValue lk_heap_snapshot(JSContext *realm, LkCallFrame *frame)
     return js("'snapshot'");
 }
 
+#define STAND_IN_PROFILER(name)                          \
+    LkValue name(JSContext *realm, LkCallFrame *frame)   \
+    {                                                    \
+        return js("'" #name "'");                        \
+    }
+STAND_IN_PROFILER(lk_profiler_start_sampling)
+STAND_IN_PROFILER(lk_profiler_stack_traces)
+STAND_IN_PROFILER(lk_profiler_profile)
+STAND_IN_PROFILER(lk_profiler_start_remote_debugger)
+
 static int collections, weak_refs_released;
 static JSContext *drained;
 static bool draining_stops;
@@ -236,8 +246,8 @@ static void nothing_was_compiled_ahead_of_time(void)
 static void gives_what_the_engine_can_answer(void)
 {
     give("jsc", lk_native_module_BunJSC(ctx));
-    CHECK(holds("Object.keys(jsc).length === 32 && Object.entries(jsc).every(([name, f]) => f.name === name && f.length === 1)"));
-    CHECK(holds("Object.keys(jsc).join(' ') === 'bytecodeOrderStats callerSourceOrigin jscDescribe jscDescribeArray drainMicrotasks edenGC fullGC gcAndSweep getRandomSeed heapSize heapStats noInline isRope memoryUsage noFTL noOSRExitFuzzing numberOfDFGCompiles optimizeNextInvocation releaseWeakRefs reoptimizationRetryCount setRandomSeed totalCompileTime getProtectedObjects generateHeapSnapshotForDebugging setTimeZone serialize deserialize estimateShallowMemoryUsageOf percentAvailableMemoryInUse describe describeArray setTimezone'"));
+    CHECK(holds("Object.keys(jsc).length === 36 && Object.entries(jsc).every(([name, f]) => f.name === name && f.length === 1)"));
+    CHECK(holds("Object.keys(jsc).join(' ') === 'bytecodeOrderStats callerSourceOrigin jscDescribe jscDescribeArray drainMicrotasks edenGC fullGC gcAndSweep getRandomSeed heapSize heapStats startSamplingProfiler samplingProfilerStackTraces noInline isRope memoryUsage noFTL noOSRExitFuzzing numberOfDFGCompiles optimizeNextInvocation releaseWeakRefs reoptimizationRetryCount setRandomSeed startRemoteDebugger totalCompileTime getProtectedObjects generateHeapSnapshotForDebugging profile setTimeZone serialize deserialize estimateShallowMemoryUsageOf percentAvailableMemoryInUse describe describeArray setTimezone'"));
     CHECK(holds("jsc.serialize() === 'serialized' && jsc.deserialize() === 'deserialized' && jsc.generateHeapSnapshotForDebugging() === 'snapshot'"));
     CHECK(holds("jsc.percentAvailableMemoryInUse() === null && jsc.heapSize() === 100"));
     CHECK(holds("jsc.gcAndSweep() === 101 && jsc.fullGC() === 102 && jsc.edenGC() === 103"));

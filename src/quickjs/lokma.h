@@ -68,6 +68,7 @@ typedef enum LkUnit {
     LK_UNIT_ATOMICS,
     LK_UNIT_FFI_CALLS,
     LK_UNIT_LANGUAGE,
+    LK_UNIT_PROFILER,
     LK_UNIT_COUNT,
 } LkUnit;
 
@@ -195,6 +196,11 @@ _Static_assert(sizeof(LkStringImpl) == 24, "the layout of WTFStringImplStruct in
 _Static_assert(sizeof(BunString) == 24, "the layout of String in src/bun_core/string/mod.rs");
 
 extern _Thread_local LkRuntime *lk_thread_runtime;
+
+/// Set by the profiler while it samples this thread: called at each poll for interrupts and around native functions.
+extern _Thread_local void (*lk_sampler)(JSContext *ctx, bool after_native);
+/// Set by the profiler while somebody watches the collections that Bun starts: called before and after each.
+extern _Thread_local void (*lk_collection_observer)(JSRuntime *rt, bool is_done);
 
 static inline LkRuntime *lk_runtime_of(JSRuntime *rt)
 {
