@@ -12,6 +12,7 @@ const settlingWith = (value: table.TableType) => ({
 });
 
 export const Image = b.class({
+  removable: "Image",
   rustPath: "crate::image::Image",
   thisValue: "this_ref",
   estimatedSize: true,

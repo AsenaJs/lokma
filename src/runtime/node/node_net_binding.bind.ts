@@ -6,6 +6,7 @@ import { SocketHandle } from "../socket/socket_body.bind.ts";
 export default b.module({ rustPath: "crate::node::node_net_binding" });
 
 export const newDetachedSocket = b.fn({
+  removable: "Sockets",
   args: { isSSL: b.bool },
   returns: b.any.returning(newSocket.spec),
   capability: "js",
@@ -15,6 +16,7 @@ const promiseOfSocket = table
   .holding({ value: table.union(table.instance("TCPSocket"), table.instance("TLSSocket")), reason: table.any }).fresh;
 /** `Bun.connect()` with a socket that is there already: `Listener::connect_inner`. The handlers of the options get that socket. Undefined if the socket can't drop the connection it has. */
 export const doConnect = b.fn({
+  removable: "Sockets",
   args: { socket: SocketHandle, options: b.any },
   returns: b.any.returning(table.union(promiseOfSocket, table.undefined).spec),
   capability: "js",

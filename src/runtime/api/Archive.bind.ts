@@ -9,6 +9,7 @@ const settlingWith = (value: table.TableType, throws = false) => ({
 });
 
 export const Archive = b.class({
+  removable: "Archive",
   rustPath: "crate::api::archive::Archive",
   estimatedSize: true,
   construct: { args: { data: b.any, options: b.any }, capability: "js", throws: true, length: 0 },

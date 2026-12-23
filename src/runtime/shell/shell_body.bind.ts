@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::shell::shell_body::testing_apis" });
+export default b.module({ rustPath: "crate::shell::shell_body::testing_apis", removable: "InternalForTesting" });
 
 /** `strings` and `templateArgs` are array-likes that are read in turn, one element of each at a time. */
 const template = {

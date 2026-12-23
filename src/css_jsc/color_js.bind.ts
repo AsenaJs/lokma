@@ -1,6 +1,6 @@
 import * as b from "../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::color_js" });
+export default b.module({ rustPath: "crate::color_js", removable: "Color" });
 
 export const ColorChannels = b.dictionary(
   {

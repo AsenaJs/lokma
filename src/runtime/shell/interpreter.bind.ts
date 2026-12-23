@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::shell::interpreter" });
+export default b.module({ rustPath: "crate::shell::interpreter", removable: "Shell" });
 
 export const ShellInterpreter = b.class({
   rustPath: "crate::shell::ShellInterpreter",

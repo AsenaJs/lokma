@@ -27,6 +27,7 @@ export const atob = b.fn({
 });
 
 export const escapeHTML = b.fn({
+  removable: "EscapeHtml",
   args: { input: b.string.loose.local },
   returns: b.string.local,
   capability: "heap",
@@ -34,6 +35,7 @@ export const escapeHTML = b.fn({
 });
 
 export const sliceAnsi = b.fn({
+  removable: "Ansi",
   args: { input: b.string.loose.local, start: b.any, end: b.any, ellipsisOrOptions: b.any, ambiguousIsNarrow: b.any },
   returns: b.string.local,
   capability: "js",
@@ -55,6 +57,7 @@ export const stripANSI = b.fn({
 });
 
 export const wrapAnsi = b.fn({
+  removable: "Ansi",
   args: { input: b.string.loose.local, columns: b.any, options: b.any },
   returns: b.string.local,
   capability: "js",

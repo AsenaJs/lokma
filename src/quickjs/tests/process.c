@@ -803,6 +803,11 @@ bool collation_install(JSContext *ctx)
     return true;
 }
 
+bool intl_format_install(JSContext *ctx)
+{
+    return true;
+}
+
 bool json_install(JSContext *ctx)
 {
     return true;

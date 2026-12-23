@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::api::js_bundler" });
+export default b.module({ rustPath: "crate::api::js_bundler", removable: "Bundler" });
 
 const js = { capability: "js", throws: true } as const;
 const read = { returns: b.any.returning("Promise"), ...js } as const;

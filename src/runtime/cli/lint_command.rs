@@ -160,12 +160,27 @@ fn run_script(script: &Script) -> Result<Vec<u8>, Vec<u8>> {
     argv.push(Box::from(PROGRAM_IS_ON_STDIN));
     let parts = script.source.iter().map(|it| it.text());
     let input: Vec<&[u8]> = std::iter::once(script.head).chain(parts).collect();
-    let adapt = |variables: &mut bun_dotenv::Map| {
-        Script::NOT_INHERITED
-            .iter()
-            .for_each(|name| variables.remove(name));
+    let run = |loads_all: bool| {
+        let adapt = |variables: &mut bun_dotenv::Map| {
+            Script::NOT_INHERITED
+                .iter()
+                .for_each(|name| variables.remove(name));
+            if loads_all {
+                variables.put(b"BUN_FEATURE_FLAG_DISABLE_DEFERRED_REQUIRE", b"1");
+            }
+        };
+        run_to_end(argv.clone(), script.cwd, &adapt, &input)
     };
-    match run_to_end(argv, script.cwd, &adapt, &input)? {
+    let mut result = run(script.loads_all)?;
+    let has = bun_core::strings::contains;
+    let errors: [&[u8]; 3] = [b"TypeError: ", b"ReferenceError: ", b"Cannot find "];
+    if !result.is_ok()
+        && has(&result.stdout, Script::MARKER)
+        && errors.iter().any(|it| has(&result.stderr, it))
+    {
+        result = run(true)?;
+    }
+    match result {
         result if result.is_ok() => Ok(result.stdout),
         result => Err(result.stderr),
     }

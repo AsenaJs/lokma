@@ -25,6 +25,7 @@ export const HandshakeResponse = b.dictionary(
 );
 
 export const WebSocket = b.class({
+  removable: "WebSocket",
   rustPath: "crate::webcore::WebSocketRef",
   rustTarget: "crate::webcore::WebSocket",
   extends: EventTarget,
@@ -121,6 +122,7 @@ const kept = [table.everything];
 const called = [...kept, table.createdIn(table.any, table.nativeMemory)];
 /** As `new WebSocket(url, options)`, but it calls `handlers` in place of firing events. */
 export const createWebSocket = b.fn({
+  removable: "WebSocket",
   args: { url: b.string.usv, options: b.object, owner: b.object, handlers: b.object },
   uses: { options: kept, owner: kept, handlers: called },
   returns: b.instance(() => WebSocket),
@@ -128,6 +130,7 @@ export const createWebSocket = b.fn({
 });
 /** It is open, gets its bytes from `feed()` and hands those to send to `handlers.write()`. */
 export const createWebSocketOverStream = b.fn({
+  removable: "WebSocket",
   args: { options: WsStreamOptions, owner: b.object, handlers: b.object },
   uses: { owner: kept, handlers: called },
   returns: b.instance(() => WebSocket),

@@ -3841,6 +3841,8 @@ fn transpile_file<const DATA_ONLY: bool>(
     let type_attribute_str: Option<&[u8]> = type_attribute.and_then(|s| s.as_utf8());
 
     let mut virtual_source_to_use: Option<bun_ast::Source> = None;
+    #[cfg(not(bun_no_code_tools))]
+    let stand_in: Option<bun_ast::Source>;
     let mut source_blob: Option<crate::webcore::Blob> = None;
     let mut lr = match get_loader_and_virtual_source(
         _specifier.slice(),
@@ -3907,6 +3909,18 @@ fn transpile_file<const DATA_ONLY: bool>(
     {
         let files = &jsc_vm.module_loader.source_files;
         files.note_load(_specifier.slice(), lr.path.text);
+    }
+
+    #[cfg(not(bun_no_code_tools))]
+    if !DATA_ONLY && lr.virtual_source.is_none() {
+        stand_in = crate::defer_require::stand_in_of(jsc_vm, lr.path.text).map(|code| {
+            bun_ast::Source {
+                path: Fs::Path::init(lr.path.text),
+                contents: std::borrow::Cow::Owned(code),
+                ..Default::default()
+            }
+        });
+        lr.virtual_source = stand_in.as_ref();
     }
 
     let module_type = module_type_of(&lr.path, lr.package_json);

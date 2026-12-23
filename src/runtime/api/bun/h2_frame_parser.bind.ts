@@ -52,6 +52,7 @@ const queuesEntry = {
 
 /** The session of `node:http2`. */
 export const H2FrameParser = b.class({
+  removable: "NodeHttp2",
   rustPath: "crate::api::H2FrameParser",
   refCounted: true,
   finalize: true,

@@ -290,6 +290,7 @@ typedef struct ModuleState {
     uint32_t graph;
     bool is_disposed;
     JSValue (*enter_graph)(JSContext *ctx);
+    const LkModuleObserver *observer;
     JSModuleDef *placeholder;
     JSValue values[MODULE_VALUE_COUNT];
 } ModuleState;
@@ -871,6 +872,21 @@ static JSValue *module_settings(JSContext *ctx)
     return module_state(lk_context_host(ctx))->values;
 }
 
+static const LkModuleObserver *module_observer(JSContext *ctx)
+{
+    return module_state(lk_context_host(ctx))->observer;
+}
+
+void lk_module_set_observer(JSContext *ctx, const LkModuleObserver *observer)
+{
+    module_state(lk_context_host(ctx))->observer = observer;
+}
+
+bool lk_module_is_wrapped(JSContext *ctx)
+{
+    return !JS_IsUndefined(module_settings(ctx)[MODULE_WRAPPER_BEFORE]);
+}
+
 static char *module_normalize_to_placeholder(JSContext *ctx, const char *base, const char *name, void *opaque)
 {
     return js_strdup(ctx, MODULE_PLACEHOLDER);
@@ -1060,9 +1076,12 @@ static bool module_is_plain_object(JSContext *ctx, JSValueConst object, const JS
 {
     if (JS_VALUE_GET_OBJ(object)->is_exotic || JS_IsFunction(ctx, object) || JS_IsArray(object))
         return false;
+    const LkModuleObserver *observer = module_observer(ctx);
     for (uint32_t i = 0; i < count; i++) {
         if (__JS_AtomIsTaggedInt(names[i].atom))
             return false;
+        if (observer && observer->is_deferred(ctx, object, names[i].atom))
+            continue;
         JSPropertyDescriptor property;
         if (JS_GetOwnProperty(ctx, &property, object, names[i].atom) <= 0)
             return false;
@@ -1087,11 +1106,12 @@ static bool module_exports_of_commonjs(JSContext *ctx, ModuleExports *exports, J
     uint32_t count = 0;
     bool succeeded = JS_GetOwnPropertyNames(ctx, &names, &count, value, JS_GPN_STRING_MASK) >= 0;
     bool is_plain = succeeded && module_is_plain_object(ctx, value, names, count);
+    const LkModuleObserver *observer = module_observer(ctx);
     for (uint32_t i = 0; i < count && succeeded; i++) {
         JSAtom name = names[i].atom;
         if (name == skipped || (!is_plain && name == JS_ATOM_constructor))
             continue;
-        if (!is_plain) {
+        if (!is_plain && !(observer && observer->is_deferred(ctx, value, name))) {
             JSPropertyDescriptor property;
             int exists = JS_GetOwnProperty(ctx, &property, value, name);
             if (exists < 0)
@@ -1103,7 +1123,7 @@ static bool module_exports_of_commonjs(JSContext *ctx, ModuleExports *exports, J
             if (is_hidden)
                 continue;
         }
-        JSValue exported = JS_GetProperty(ctx, value, name);
+        JSValue exported = observer ? observer->exported(ctx, value, name) : JS_GetProperty(ctx, value, name);
         if (JS_IsException(exported)) {
             if (!module_swallow(ctx)) {
                 succeeded = false;
@@ -1948,6 +1968,8 @@ static bool module_object_evaluate(JSContext *ctx, ModuleState *state, JSValueCo
         succeeded = is_eval_entry ? module_run_as_eval_entry(ctx, module, code, filename, dirname, require)
                                   : module_call_wrapper(ctx, module, function, filename, dirname, require);
         native->is_running = false;
+        const LkModuleObserver *observer = module_observer(ctx);
+        succeeded = succeeded && (!observer || observer->loaded(ctx, filename, module));
     }
     JS_FreeValue(ctx, require);
     JS_FreeValue(ctx, function);
@@ -2225,8 +2247,11 @@ static bool module_entry_set_commonjs(JSContext *ctx, ModuleEntry *entry, JSValu
     if (JS_IsException(exported))
         return false;
     ModuleExports exports = { 0 };
-    bool succeeded = module_exports_of_commonjs(ctx, &exports, exported, module_native(module_instance(ctx, module))->ignores_marker)
-        && module_entry_synthesize(ctx, entry, &exports, JS_UNDEFINED);
+    bool succeeded = module_exports_of_commonjs(ctx, &exports, exported, module_native(module_instance(ctx, module))->ignores_marker);
+    bool has_waiting = false;
+    for (int i = 0; succeeded && i < exports.count; i++)
+        has_waiting = has_waiting || JS_IsUninitialized(exports.values[i]);
+    succeeded = succeeded && module_entry_synthesize(ctx, entry, &exports, has_waiting ? exported : JS_UNDEFINED);
     module_exports_free(ctx, &exports);
     JS_FreeValue(ctx, exported);
     return succeeded;
@@ -4020,6 +4045,9 @@ static int module_import_call_in_context(JSContext *ctx, JSValueConst basename, 
         return -1;
     }
     const char *key = JS_ToCString(ctx, basename);
+    const LkModuleObserver *observer = module_observer(ctx);
+    if (key && observer)
+        observer->imports(ctx, key);
     JSValue referrer = key ? JS_NewStringLen(ctx, key, lk_module_key_length(key, strlen(key))) : JS_EXCEPTION;
     JS_FreeCString(ctx, key);
     if (JS_IsException(referrer))

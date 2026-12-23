@@ -4,6 +4,7 @@ import { PostgresSQLConnection } from "./PostgresSQLConnection.bind.ts";
 const js = { capability: "js", throws: true } as const;
 
 export const PostgresSQLQuery = b.class({
+  removable: "Sql",
   rustPath: "crate::postgres::PostgresSQLQuery",
   refCounted: true,
   thisValue: "this_value",

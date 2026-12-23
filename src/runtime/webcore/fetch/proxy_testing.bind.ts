@@ -1,6 +1,6 @@
 import * as b from "../../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::webcore::fetch::proxy_testing" });
+export default b.module({ rustPath: "crate::webcore::fetch::proxy_testing", removable: "InternalForTesting" });
 
 export const noProxyMatches = b.fn({
   args: { list: b.string.loose.utf8, hostname: b.string.loose.utf8, port: b.u16 },

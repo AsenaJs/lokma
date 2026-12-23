@@ -392,6 +392,7 @@ struct JSRuntime {
     JSClockFunc *realtime_clock;            // NULL: ask the operating system
     JSClockFunc *monotonic_clock;           // NULL: ask the operating system
     JSTimezoneOffsetFunc *timezone_offset;  // NULL: ask the operating system
+    JSTimeZoneNameFunc *time_zone_name;
     void *clock_opaque;
 
     JSHostBacktraceFunc *host_backtrace;
@@ -2545,6 +2546,11 @@ void *JS_GetRuntimeOpaque(JSRuntime *rt)
 void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque)
 {
     rt->user_opaque = opaque;
+}
+
+void JS_SetLocaleSupport(JSRuntime *rt, JSTimeZoneNameFunc *func)
+{
+    rt->time_zone_name = func;
 }
 
 int JS_AddRuntimeFinalizer(JSRuntime *rt, JSRuntimeFinalizer *finalizer,
@@ -47493,6 +47499,17 @@ exception:
     return JS_EXCEPTION;
 }
 
+static JSValue js_element_toLocaleString(JSContext *ctx, JSValue element,
+                                         int argc, JSValueConst *argv)
+{
+    JSValueConst args[2];
+
+    args[0] = argc > 0 ? argv[0] : JS_UNDEFINED;
+    args[1] = argc > 1 ? argv[1] : JS_UNDEFINED;
+    return JS_InvokeFree(ctx, element, JS_ATOM_toLocaleString,
+                         ctx->rt->time_zone_name ? 2 : 0, args);
+}
+
 static JSValue js_array_toString(JSContext *ctx, JSValueConst this_val,
                                  int argc, JSValueConst *argv)
 {
@@ -47555,7 +47572,7 @@ static JSValue js_array_join(JSContext *ctx, JSValueConst this_val,
             goto fail;
         if (!JS_IsNull(el) && !JS_IsUndefined(el)) {
             if (toLocaleString) {
-                el = JS_ToLocaleStringFree(ctx, el);
+                el = js_element_toLocaleString(ctx, el, argc, argv);
             }
             if (string_buffer_concat_value_free(b, el))
                 goto fail;
@@ -61434,7 +61451,7 @@ static JSValue get_date_string(JSContext *ctx, JSValueConst this_val,
                                int argc, JSValueConst *argv, int magic)
 {
     // _string(obj, fmt, part)
-    char buf[64];
+    char buf[128];
     double fields[9];
     int res, fmt, part, pos;
     int y, mon, d, h, m, s, ms, wd, tz;
@@ -61520,7 +61537,17 @@ static JSValue get_date_string(JSContext *ctx, JSValueConst this_val,
             /* tz is >= 0, can use % */
             pos += snprintf(buf + pos, sizeof(buf) - pos,
                             "%02d%02d", tz / 60, tz % 60);
-            /* XXX: tack the time zone code? */
+            if (ctx->rt->time_zone_name) {
+                char name[64];
+                double time;
+                size_t length;
+                if (JS_ThisTimeValue(ctx, &time, this_val))
+                    return JS_EXCEPTION;
+                length = ctx->rt->time_zone_name(time, name, sizeof(name));
+                if (length)
+                    pos += snprintf(buf + pos, sizeof(buf) - pos, " (%.*s)",
+                                    (int)length, name);
+            }
             break;
         case 2:
             pos += snprintf(buf + pos, sizeof(buf) - pos,
@@ -61537,7 +61564,7 @@ static JSValue get_date_string(JSContext *ctx, JSValueConst this_val,
         // XXX: should throw exception?
         return js_empty_string(ctx->rt);
     }
-    return js_new_string8_len(ctx, buf, pos);
+    return JS_NewStringLen(ctx, buf, pos);
 }
 
 // Returns the current time in milliseconds since the Unix epoch.
@@ -64918,7 +64945,7 @@ static JSValue js_typed_array_join(JSContext *ctx, JSValueConst this_val,
             if (JS_IsException(el))
                 goto fail;
             if (toLocaleString) {
-                el = JS_ToLocaleStringFree(ctx, el);
+                el = js_element_toLocaleString(ctx, el, argc, argv);
             }
             if (string_buffer_concat_value_free(b, el))
                 goto fail;

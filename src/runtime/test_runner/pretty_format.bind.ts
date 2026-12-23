@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::test_runner::pretty_format::JestPrettyFormat" });
+export default b.module({ rustPath: "crate::test_runner::pretty_format::JestPrettyFormat", removable: "Test" });
 
 const js = { returns: b.any, capability: "js", throws: true } as const;
 

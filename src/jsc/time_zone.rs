@@ -2,7 +2,7 @@
 //!
 //! A `TimeZoneID` counts the zones in the order in which they were asked for. The zones stay for as long as the process
 //! runs. `Date` does not come here: it asks the C library, which goes by `TZ`. The zone of the process is the one that the
-//! C library would take.
+//! C library would take, also where `TZ` is a POSIX rule and names no file.
 
 use bun_core::strings;
 use bun_paths::Path;
@@ -29,7 +29,8 @@ const NOT_ZONES: [&[u8]; 5] = [b"posix", b"right", b"posixrules", b"localtime", 
 const UTC_NAMES: [&[u8]; 6] = [b"utc", b"z", b"gmt", b"etc/utc", b"etc/gmt", b"zulu"];
 
 struct Known {
-    /// In lower case. Empty for the zone that the system is set to.
+    /// In lower case. Empty for the zone that the system is set to. A path is as it was asked for, and so is a POSIX rule
+    /// of `TZ`, which has a `:` before it.
     name: Vec<u8>,
     id: u32,
     zone: Zone,
@@ -71,30 +72,36 @@ fn read_named(name: &[u8]) -> Option<Zone> {
     read(&path)
 }
 
+fn known_in(zones: &[&'static Known], name: &[u8]) -> Option<&'static Known> {
+    zones.iter().copied().find(|known| known.name == name)
+}
+
 /// `None` for a name that no zone has. An empty one stands for the zone that the system is set to, a path for the zone in
-/// that file.
+/// that file, and one with a `:` before it for the zone of that POSIX rule.
 fn find(name: &[u8]) -> Option<&'static Known> {
     let is_path = name.starts_with(b"/");
-    let name = if is_path {
+    let rule = name.strip_prefix(b":");
+    let name = if is_path || rule.is_some() {
         name.to_vec()
     } else {
         name.to_ascii_lowercase()
     };
-    let known = |zones: &[&'static Known]| zones.iter().copied().find(|known| known.name == name);
-    if let Some(known) = known(&KNOWN.read()) {
+    if let Some(known) = known_in(&KNOWN.read(), &name) {
         return Some(known);
     }
     let zone = if name.is_empty() {
         read(SYSTEM_ZONE).unwrap_or(Zone::UTC)
     } else if is_path {
         read(&name)?
+    } else if let Some(rule) = rule {
+        Zone::of_rule(rule)?
     } else if UTC_NAMES.contains(&name.as_slice()) {
         Zone::UTC
     } else {
         read_named(&name)?
     };
     let mut zones = KNOWN.write();
-    if let Some(known) = known(&zones) {
+    if let Some(known) = known_in(&zones, &name) {
         return Some(known);
     }
     let id = u32::try_from(zones.len()).ok()?;
@@ -108,18 +115,59 @@ fn zone(id: u32) -> &'static Zone {
     &KNOWN.read()[id as usize].zone
 }
 
-/// The zone of `TZ`, or without it the one that the system is set to. UTC for a `TZ` that names no zone.
+/// The zone of `TZ`, or without it the one that the system is set to. Where no zone file has the name, `TZ` is read as a
+/// POSIX rule, and it is UTC if it is none.
 fn of_process() -> Option<&'static Known> {
     let Some(name) = bun_core::getenv_z(bun_core::zstr!("TZ")) else {
         return find(b"");
     };
     let name = name.strip_prefix(b":").unwrap_or(name);
-    let known = if name.is_empty() { None } else { find(name) };
+    let known = if name.is_empty() {
+        None
+    } else {
+        let rule = [b":", name].concat();
+        let known_rule = known_in(&KNOWN.read(), &rule);
+        known_rule
+            .or_else(|| find(name))
+            .or_else(|| find(&rule))
+    };
     known.or_else(|| find(b"utc"))
 }
 
+/// The part of the path of a zone file that is the name of the zone, `None` for a path that leads elsewhere.
+fn name_in_path(path: &[u8]) -> Option<&[u8]> {
+    const FOLDER_NAME: &[u8] = b"zoneinfo/";
+    strings::index_of(path, FOLDER_NAME).map(|at| &path[at + FOLDER_NAME.len()..])
+}
+
+/// The name of the zone that the system is set to, empty if `/etc/localtime` does not say it.
+fn system_name() -> &'static [u8] {
+    static NAME: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let mut buffer = [0u8; 512];
+        let target = bun_sys::readlink(bun_core::zstr!("/etc/localtime"), &mut buffer)
+            .ok()
+            .and_then(|length| name_in_path(&buffer[..length]));
+        target.map_or_else(Vec::new, <[u8]>::to_vec)
+    })
+}
+
+/// The name of the zone, its offset from UTC and whether it has summer time, at `time` in seconds since 1970. The name
+/// is in lower case if it was asked for, and empty if the zone has none.
+pub(crate) fn at(id: u32, time: i64) -> (&'static [u8], i32, bool) {
+    let known: &'static Known = KNOWN.read()[id as usize];
+    let name = match known.name.as_slice() {
+        b"" => system_name(),
+        rule if rule.starts_with(b":") && known.zone == Zone::UTC => b"utc",
+        rule if rule.starts_with(b":") => b"",
+        path if path.starts_with(b"/") => name_in_path(path).unwrap_or(b""),
+        name => name,
+    };
+    (name, known.zone.offset_at(time), known.zone.is_summer_at(time))
+}
+
 pub(crate) fn resolve(name: &[u8]) -> Option<u32> {
-    if name.is_empty() || name.starts_with(b"/") {
+    if name.is_empty() || name.starts_with(b"/") || name.starts_with(b":") {
         return None;
     }
     find(name).map(|known| known.id)
