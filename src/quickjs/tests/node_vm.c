@@ -84,6 +84,11 @@ bool lk_coverage_define_counters(JSContext *context)
     return true;
 }
 
+bool lk_intl_define(JSContext *context)
+{
+    return true;
+}
+
 JSContext *lk_realm_default(JSContext *context)
 {
     return ctx;

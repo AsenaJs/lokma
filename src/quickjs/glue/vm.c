@@ -232,6 +232,12 @@ static const LkLazyProperty vm_more_globals[] = {
 };
 #undef L
 
+bool lk_intl_define(JSContext *ctx)
+{
+    static const LkLazyProperty intl = { "Intl", LK_LAZY_VALUE, VM_HIDDEN, 0, .value = lk_intl_object };
+    return lk_lazy_define(ctx, ctx->global_obj, &intl, 1) >= 0;
+}
+
 /// Options of the process: `BUN_JSC_*` is read once, before the first engine instance is made.
 static _Atomic size_t vm_option_stack_usage;
 static _Atomic bool vm_option_keeps_garbage;
@@ -2295,6 +2301,7 @@ static bool vm_define_globals(JSContext *ctx)
     JSValue setter = lk_new_host_function(ctx, "set", 0, vm_set_self, false);
     return !JS_IsException(vm_define_accessor(ctx, global, "self", getter, setter, JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE))
         && lk_lazy_define(ctx, global, vm_globals, countof(vm_globals)) >= 0
+        && lk_intl_define(ctx)
         && lk_lazy_define(ctx, global, vm_more_globals, countof(vm_more_globals)) >= 0
         && vm_define_temporal_date(ctx);
 }

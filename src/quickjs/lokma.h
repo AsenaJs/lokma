@@ -72,6 +72,7 @@ typedef enum LkUnit {
     LK_UNIT_PROFILER,
     LK_UNIT_NODE_SQLITE,
     LK_UNIT_LINT_PLUGINS,
+    LK_UNIT_INTL,
     LK_UNIT_COUNT,
 } LkUnit;
 

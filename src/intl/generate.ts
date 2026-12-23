@@ -212,4 +212,5 @@ write("en-dates.zst", datePatterns().concat(timePatterns()));
 write("en-currencies.zst", currencies());
 const lower = (zone: string) => zone.toLowerCase();
 const zones = zoneNames("/usr/share/zoneinfo").sort((a, b) => (lower(a) < lower(b) ? -1 : 1));
+write("zone-list.zst", Intl.supportedValuesOf("timeZone"));
 write("zones.zst", zones.map(zoneLine));
