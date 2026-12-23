@@ -2470,7 +2470,12 @@ static void has_import_meta(void)
     CHECK(holds("[meta.dir, meta.dirname, meta.file, meta.filename, meta.path, meta.url, meta.main].join() === '/app/src,/app/src,main.js,/app/src/main.js,/app/src/main.js,file:///app/src/main.js?x=1,true'"));
     CHECK(holds("Reflect.ownKeys(meta).length === 0 && 'dir' in meta && meta.hot === undefined && meta.env === process.env && String(meta) === '[object ImportMeta]'"));
     CHECK(holds("meta.require('./b.js').b === 1 && meta.require === meta.require"));
-    CHECK(holds("meta.require = 3, typeof meta.require === 'function' && (meta.require = () => 4, meta.require() === 4)"));
+    CHECK(holds("meta.require = 3, meta.require === 3 && (meta.require = () => 4, meta.require() === 4)"));
+    CHECK(holds("Object.getPrototypeOf(meta) === null && meta.__proto__ === null && !(meta instanceof Object) && !Object.prototype.isPrototypeOf(meta)"));
+    CHECK(holds("(() => { for (const key in meta) if (key !== 'require') return false; return ['url', 'env', 'toString', 'hasOwnProperty'].every(key => key in meta) && !('nope' in meta) })()"));
+    CHECK(holds("['url', 'dir', 'env', 'resolve'].every(key => (meta[key] = 3, meta[key] === 3 && Object.hasOwn(meta, key)))"));
+    CHECK(holds("(() => { const own = { fresh: 1 }; Object.setPrototypeOf(meta, own); return Object.getPrototypeOf(meta) === own && meta.fresh === 1 && meta.file === undefined })()"));
+    CHECK(holds("Object.setPrototypeOf(meta, null), ['url', 'dir', 'env', 'require', 'resolve'].every(key => delete meta[key]) && meta.url === 'file:///app/src/main.js?x=1'"));
     CHECK(holds("meta.resolve('./zz.js') === 'file:///app/src/zz.js' && meta.resolve('/q') === 'file:///q' && meta.resolve('node:zork') === 'node:zork' && meta.resolve('fs') === 'node:fs'"));
     CHECK(holds("meta.resolve('./x.js', '/z/y.js') === 'file:///z/x.js'"));
     CHECK(holds("meta.resolveSync('./b.js') === '/app/src/b.js' && meta.resolveSync('./b.js', '/other/zz') === '/other/b.js'"));
