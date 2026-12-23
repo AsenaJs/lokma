@@ -325,7 +325,7 @@ static int t2_add_known(JSContext *ctx, JSObject *p, const T2Way *way, JSValue v
     JSShape *old = p->shape, *next = way->next_shape;
 
     if (next->prop_size != old->prop_size) {
-        JSProperty *props = js_realloc(ctx, p->prop, sizeof(JSProperty) * next->prop_size);
+        JSProperty *props = js_resize_props(ctx, p, old->prop_size, next->prop_size);
         if (!props) {
             JS_FreeValue(ctx, value);
             return -1;

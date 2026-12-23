@@ -284,6 +284,9 @@ typedef struct JSMallocState {
 #define JS_ARENA_LARGE_BLOCKS_ONLY 0
 #endif
 
+/// The `block_size_idx` in front of memory that lies inside of a block, in a debug build.
+#define JS_NOT_A_BLOCK 0xee
+
 // precedes every allocation; holds the GC fields, not the object itself
 typedef struct JSMallocBlockHeader {
     union {
@@ -2239,6 +2242,7 @@ void js_free_rt(JSRuntime *rt, void *ptr)
     if (unlikely(rt->free_hook))
         rt->free_hook(rt, ptr);
     b = container_of(ptr, JSMallocBlockHeader, user_data);
+    assert(b->block_size_idx != JS_NOT_A_BLOCK);
     if (likely(b->u.block_idx != JS_ARENA_FREE_NIL)) {
         int index = b->block_size_idx;
         JSBlockCache *cache = &rt->arena_state.cache[index];
@@ -2309,6 +2313,7 @@ void *js_realloc_rt(JSRuntime *rt, void *ptr, size_t size)
         js_free_rt(rt, ptr);
         return NULL;
     }
+    assert(container_of(ptr, JSMallocBlockHeader, user_data)->block_size_idx != JS_NOT_A_BLOCK);
     if (likely(container_of(ptr, JSMallocBlockHeader, user_data)->u.block_idx != JS_ARENA_FREE_NIL))
         return js_realloc_small(rt, ptr, size);
     old_size = js_arena_usable_size(rt, ptr);
@@ -6499,6 +6504,32 @@ static int js_new_shape_with(JSContext *ctx, JSShape **psh, JSValueConst proto,
     return -1;
 }
 
+/// Up to so many properties that the shape of an object has room for at its birth stand in the block of the object, behind it.
+/// They stay there until the object needs more. So `p->prop` is either that place or a block of its own, never the beginning of
+/// a block that somebody else may free: js_resize_props() and free_object() are the only ones that give it back.
+#define JS_PROPS_INSIDE_MAX 8
+
+#ifdef NDEBUG
+#define JS_PROPS_AT sizeof(JSObject)
+#else
+/// A header that no block has, so that js_free() and js_realloc() of such properties stop.
+#define JS_PROPS_AT (sizeof(JSObject) + sizeof(JSMallocBlockHeader))
+#endif
+
+static inline JSProperty *js_props_inside(JSObject *p)
+{
+    JSProperty *props = (JSProperty *)((uint8_t *)p + JS_PROPS_AT);
+#ifndef NDEBUG
+    js_rc(props)->block_size_idx = JS_NOT_A_BLOCK;
+#endif
+    return props;
+}
+
+static inline bool js_props_are_inside(const JSObject *p)
+{
+    return (const uint8_t *)p->prop == (const uint8_t *)p + JS_PROPS_AT;
+}
+
 /* The shape is cloned. The new shape is not inserted in the shape
    hash table */
 static JSShape *js_clone_shape(JSContext *ctx, JSShape *sh1)
@@ -6571,6 +6602,21 @@ static void js_free_shape_null(JSRuntime *rt, JSShape *sh)
         js_free_shape(rt, sh);
 }
 
+/// Room for the properties of `new_size`, those that `old_size` has room for are kept. NULL without memory, then nothing changes.
+static JSProperty *js_resize_props(JSContext *ctx, JSObject *p, uint32_t old_size, uint32_t new_size)
+{
+    JSProperty *props;
+
+    if (!js_props_are_inside(p))
+        return js_realloc(ctx, p->prop, sizeof(JSProperty) * new_size);
+    if (new_size <= old_size)
+        return p->prop;
+    props = js_malloc(ctx, sizeof(JSProperty) * new_size);
+    if (likely(props))
+        memcpy(props, p->prop, sizeof(JSProperty) * old_size);
+    return props;
+}
+
 /* make space to hold at least 'count' properties */
 static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
                                        JSObject *p, uint32_t count)
@@ -6588,7 +6634,7 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
        in case of memory allocation failure */
     if (p) {
         JSProperty *new_prop;
-        new_prop = js_realloc(ctx, p->prop, sizeof(new_prop[0]) * new_size);
+        new_prop = js_resize_props(ctx, p, sh->prop_size, new_size);
         if (unlikely(!new_prop))
             return -1;
         p->prop = new_prop;
@@ -6720,7 +6766,7 @@ static int compact_properties(JSContext *ctx, JSObject *p)
     js_free(ctx, get_alloc_from_shape(old_sh));
 
     /* reduce the size of the object properties */
-    new_prop = js_realloc(ctx, p->prop, sizeof(new_prop[0]) * new_size);
+    new_prop = js_resize_props(ctx, p, new_size, new_size);
     if (new_prop)
         p->prop = new_prop;
     return 0;
@@ -6896,30 +6942,29 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
                                      JSProperty *props)
 {
     JSObject *p;
+    uint32_t prop_size = sh->prop_size;
     int i;
 
-    js_trigger_gc(ctx->rt, sizeof(JSObject) + sizeof(JSProperty) * sh->prop_size);
-    p = js_malloc(ctx, sizeof(JSObject));
-    if (unlikely(!p))
-        goto fail;
+    js_trigger_gc(ctx->rt, sizeof(JSObject) + sizeof(JSProperty) * prop_size);
+    if (likely(prop_size <= JS_PROPS_INSIDE_MAX)) {
+        p = js_malloc(ctx, JS_PROPS_AT + sizeof(JSProperty) * prop_size);
+        if (unlikely(!p))
+            goto fail;
+        p->prop = js_props_inside(p);
+    } else {
+        p = js_malloc(ctx, sizeof(JSObject));
+        if (unlikely(!p))
+            goto fail;
+        p->prop = js_malloc(ctx, sizeof(JSProperty) * prop_size);
+        if (unlikely(!p->prop)) {
+            js_free(ctx, p);
+            goto fail;
+        }
+    }
     js_init_object_head(p, class_id);
     p->first_weak_ref = NULL;
     p->u.opaque = NULL;
     p->shape = sh;
-    p->prop = js_malloc(ctx, sizeof(JSProperty) * sh->prop_size);
-    if (unlikely(!p->prop)) {
-        js_free(ctx, p);
-    fail:
-        if (props) {
-            JSShapeProperty *prs = get_shape_prop(sh);
-            for(i = 0; i < sh->prop_count; i++) {
-                free_property(ctx->rt, &props[i], prs->flags);
-                prs++;
-            }
-        }
-        js_free_shape(ctx->rt, sh);
-        return JS_EXCEPTION;
-    }
 
     switch(class_id) {
     case JS_CLASS_OBJECT:
@@ -7003,6 +7048,17 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
             p->prop[i] = props[i];
     }
     return JS_MKPTR(JS_TAG_OBJECT, p);
+
+fail:
+    if (props) {
+        JSShapeProperty *prs = get_shape_prop(sh);
+        for(i = 0; i < sh->prop_count; i++) {
+            free_property(ctx->rt, &props[i], prs->flags);
+            prs++;
+        }
+    }
+    js_free_shape(ctx->rt, sh);
+    return JS_EXCEPTION;
 }
 
 /* WARNING: proto must be an object or JS_NULL */
@@ -7843,7 +7899,8 @@ static void free_object(JSRuntime *rt, JSObject *p)
         free_property(rt, &p->prop[i], pr->flags);
         pr++;
     }
-    js_free_rt(rt, p->prop);
+    if (!js_props_are_inside(p))
+        js_free_rt(rt, p->prop);
     /* as an optimization we destroy the shape immediately without
        putting it in gc_zero_ref_count_list */
     js_free_shape(rt, sh);
@@ -8554,7 +8611,7 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
         sh = p->shape;
         s->obj_count++;
         if (p->prop) {
-            s->memory_used_count++;
+            s->memory_used_count += !js_props_are_inside(p);
             s->prop_size += sh->prop_size * sizeof(*p->prop);
             s->prop_count += sh->prop_count;
             prs = get_shape_prop(sh);
@@ -11511,8 +11568,7 @@ static JSProperty *add_property(JSContext *ctx,
             /*  the property array may need to be resized */
             if (new_sh->prop_size != sh->prop_size) {
                 JSProperty *new_prop;
-                new_prop = js_realloc(ctx, p->prop, sizeof(p->prop[0]) *
-                                      new_sh->prop_size);
+                new_prop = js_resize_props(ctx, p, sh->prop_size, new_sh->prop_size);
                 if (!new_prop)
                     return NULL;
                 p->prop = new_prop;
@@ -19146,7 +19202,7 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
             if (likely(plain_order)) {
                 if (exact_cwe) {
                     if (t->shape->prop_size < sh->prop_size) {
-                        JSProperty *new_prop = js_realloc(ctx, t->prop, sizeof(JSProperty) * sh->prop_size);
+                        JSProperty *new_prop = js_resize_props(ctx, t, t->shape->prop_size, sh->prop_size);
                         if (unlikely(!new_prop))
                             return -1;
                         t->prop = new_prop;
