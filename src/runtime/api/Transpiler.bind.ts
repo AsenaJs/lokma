@@ -58,6 +58,7 @@ const listOfNames = b.any.returning(table.plainData.fresh.spec);
 const promiseOfText = table.instance("Promise").holding({ value: table.string, reason: table.any }).fresh;
 
 export const Transpiler = b.class({
+  removable: "RuntimeTranspiler",
   rustPath: "crate::api::js_transpiler::JSTranspiler",
   refCounted: true,
   construct: {

@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::api::yaml_object" });
+export default b.module({ rustPath: "crate::api::yaml_object", removable: "Yaml" });
 
 export const YAML = b.namespace({
   parse: {

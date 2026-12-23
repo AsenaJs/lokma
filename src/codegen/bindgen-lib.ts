@@ -151,4 +151,4 @@ export const namespace = (
 ) => new NamespaceDefinition(functions, options);
 
 /** `export default b.module({ rustPath: "crate::node::os" })`: where the file's Rust functions are. */
-export const module = (options: { rustPath: string }) => new ModuleDefinition(options);
+export const module = (options: { rustPath: string; removable?: string }) => new ModuleDefinition(options);

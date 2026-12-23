@@ -219,6 +219,7 @@ const promise = b.any.returning("Promise");
 const eventHandler = { getter: b.any, setter: { capability: "js" }, passThis: true } as const;
 
 export const RedisClient = b.class({
+  removable: "Valkey",
   rustPath: "crate::valkey_jsc::JSValkeyClient",
   refCounted: true,
   finalize: true,

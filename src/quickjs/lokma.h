@@ -71,6 +71,7 @@ typedef enum LkUnit {
     LK_UNIT_MODULE_GRAPH,
     LK_UNIT_PROFILER,
     LK_UNIT_NODE_SQLITE,
+    LK_UNIT_LINT_PLUGINS,
     LK_UNIT_INTL,
     LK_UNIT_COUNT,
 } LkUnit;
@@ -343,6 +344,17 @@ static inline JSContext *lk_context_host(JSContext *ctx)
 }
 void *lk_state(JSContext *ctx, LkUnit unit, const LkStateOps *ops);
 void *lk_runtime_state(JSRuntime *rt, LkUnit unit, const LkStateOps *ops);
+
+/// What is told about the modules of a context whose `require`s can wait. See `glue/lint_plugins.c`.
+typedef struct LkModuleObserver {
+    bool (*loaded)(JSContext *ctx, JSValueConst file, JSValueConst module);
+    void (*imports)(JSContext *ctx, const char *referrer);
+    bool (*is_deferred)(JSContext *ctx, JSValueConst object, JSAtom name);
+    JSValue (*exported)(JSContext *ctx, JSValueConst object, JSAtom name);
+} LkModuleObserver;
+
+void lk_module_set_observer(JSContext *ctx, const LkModuleObserver *observer);
+bool lk_module_is_wrapped(JSContext *ctx);
 
 JSValue lk_new_host_function(JSContext *ctx, const char *name, int length, LkHostFunction *function, bool constructor);
 LkValue lk_call(JSContext *ctx, LkValue function, LkValue this_value, uint32_t argc, const LkValue *argv);

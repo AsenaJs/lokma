@@ -5,6 +5,7 @@ import { MySQLConnection } from "./JSMySQLConnection.bind.ts";
 const js = { capability: "js", throws: true } as const;
 
 export const MySQLQuery = b.class({
+  removable: "Sql",
   rustPath: "crate::mysql::js_my_sql_query::JSMySQLQuery",
   refCounted: true,
   thisValue: "this_value",

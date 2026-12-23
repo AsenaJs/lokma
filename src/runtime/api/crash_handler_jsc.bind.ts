@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::api::crash_handler_jsc" });
+export default b.module({ rustPath: "crate::api::crash_handler_jsc", removable: "InternalForTesting" });
 
 export const FeatureData = b.dictionary({
   features: b.array(b.string),

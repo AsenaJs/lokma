@@ -52,7 +52,8 @@ pub fn add<'a>(heap: &JsHeap<'a>, a: i32, b: i32) -> bindgen::Result<'a, i32> {
 ```
 
 `b.module` says where the file's functions are: an export named `requiredAndOptionalArg` is
-`required_and_optional_arg` there. A `rustPath` key on a function gives its full path instead.
+`required_and_optional_arg` there. A `rustPath` key on a function gives its full path instead. It can also say that all
+of the file is [`removable`](#features-that---trim-can-leave-out-removable).
 
 TypeScript lets a caller leave out the trailing arguments that take `undefined`: one written `.optional`, `.nullable`,
 `.falsyAsNull`, `.emptyStringAsNull`, `.otherAsNull`, `.ifPassed` or `.default()`, a `b.any`, or a union with
@@ -235,6 +236,21 @@ engine interrupts the thread until it finds it in that code, which can take long
 function. With `checksTermination: true` the function looks, once the arguments are converted, and the body is not
 called. It is the default next to `webIDL: true`, and in a [`webIDL`](#webidl) class for the constructor and the
 functions that have arguments. A body looks with `heap.check_termination()?`.
+
+### Features that `--trim` can leave out: `removable`
+
+`removable: "X"` says that a function belongs to the feature `X` of `src/trim/features`. In an executable that
+`--trim` leaves the feature out of, a call throws `ERR_FEATURE_REMOVED` and the body is not linked. It goes on a
+function, on `b.class` and on `b.module`: a member's own feature wins over the class's, and the class's over the
+module's. With `b.overloads`, that of the first signature counts.
+
+The check comes before any argument is converted and before a constructor reads the `prototype` of `new.target`, so no
+JavaScript of the caller runs. The receiver, the number of arguments and the choice of an overload are looked at first,
+and a cached getter still returns the value that it has.
+
+A removed class does nothing when an instance is collected. So whatever makes instances of a removable class needs the
+same guard: a `b.fn`, a static function, or a member of another class, as `image` of `Blob` does. Rust that makes one
+without going through a guarded function has to ask `bun_removable_features::is_removed` itself.
 
 ### Overloads
 
@@ -769,6 +785,7 @@ is collected, make the class [`refCounted`](#refcounted).
 | `ownClocks`      | [functions that read a clock](#ownclocks), which are properties of each instance                                               |
 | `calledFromCpp`  | [member functions of `JSName`](#calls-between-c-and-rust) that are defined in Rust                                             |
 | `calledFromRust` | [member functions of `JSName`](#calls-between-c-and-rust) that hand-written C++ defines                                        |
+| `removable`      | the [feature](#features-that---trim-can-leave-out-removable) that the class belongs to                                         |
 
 `--trim` removes a class with the feature that it belongs to. With `outlivesFeature: true` it removes the constructor, and the
 methods of the prototype that the table of built-ins gives a feature, because code that stays makes instances. With

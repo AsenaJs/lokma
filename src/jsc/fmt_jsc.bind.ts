@@ -1,6 +1,6 @@
 import * as b from "../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::fmt_jsc::js_bindings" });
+export default b.module({ rustPath: "crate::fmt_jsc::js_bindings", removable: "InternalForTesting" });
 
 export const Formatter = b.enumeration(["highlight-javascript", "highlight-javascript-redacted", "escape-powershell"]);
 

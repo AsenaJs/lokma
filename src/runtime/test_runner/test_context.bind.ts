@@ -1,7 +1,7 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 import { CallbackOrOptions, DescriptionOrCallback } from "./ScopeFunctions.bind.ts";
 
-export default b.module({ rustPath: "crate::test_runner::test_context" });
+export default b.module({ rustPath: "crate::test_runner::test_context", removable: "Test" });
 
 const js = { capability: "js", throws: true } as const;
 const member = { getter: b.any, cache: true, passThis: true, capability: "js", throws: true } as const;

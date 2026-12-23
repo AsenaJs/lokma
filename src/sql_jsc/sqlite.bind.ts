@@ -3,6 +3,7 @@ import * as b from "../codegen/bindgen-lib.ts";
 const js = { capability: "js", throws: true } as const;
 
 export const SQLDatabase = b.class({
+  removable: "Sqlite",
   rustPath: "crate::sqlite::database::Database",
   estimatedSize: true,
   internalFields: ["callbacks", "insertHook", "updateHook", "deleteHook", "wrapper"],
@@ -11,6 +12,7 @@ export const SQLDatabase = b.class({
 const bindings = { ...js, args: { bindings: b.any }, returns: b.any, length: 1 } as const;
 
 export const SQLStatement = b.class({
+  removable: "Sqlite",
   rustPath: "crate::sqlite::statement::Statement",
   estimatedSize: true,
   configurable: true,
@@ -51,6 +53,7 @@ const handle = { handle: b.any } as const;
 
 export const SQL = b.namespace({
   open: {
+    removable: "Sqlite",
     ...js,
     args: { path: b.any, flags: b.any.ifPassed },
     returns: b.any,
@@ -58,12 +61,14 @@ export const SQL = b.namespace({
     rustPath: "crate::sqlite::database::open",
   },
   close: {
+    removable: "Sqlite",
     ...js,
     args: { ...handle, force: b.bool.loose },
     length: 1,
     rustPath: "crate::sqlite::database::close",
   },
   prepare: {
+    removable: "Sqlite",
     ...js,
     args: { ...handle, sql: b.any, bindings: b.any, prepareFlags: b.any, internalFlags: b.any },
     returns: b.any,
@@ -71,12 +76,14 @@ export const SQL = b.namespace({
     rustPath: "crate::sqlite::database::prepare",
   },
   run: {
+    removable: "Sqlite",
     ...js,
     args: { ...handle, internalFlags: b.any, changes: b.any, sql: b.any, bindings: b.any },
     length: 3,
     rustPath: "crate::sqlite::database::run",
   },
   isInTransaction: {
+    removable: "Sqlite",
     ...js,
     args: handle,
     returns: b.bool,
@@ -84,12 +91,14 @@ export const SQL = b.namespace({
     rustPath: "crate::sqlite::database::is_in_transaction",
   },
   loadExtension: {
+    removable: "Sqlite",
     ...js,
     args: { ...handle, extension: b.any, entryPoint: b.any },
     length: 2,
     rustPath: "crate::sqlite::database::load_extension",
   },
   setCustomSQLite: {
+    removable: "Sqlite",
     ...js,
     args: { path: b.any },
     returns: b.bool,
@@ -97,6 +106,7 @@ export const SQL = b.namespace({
     rustPath: "crate::sqlite::database::set_custom_sqlite",
   },
   serialize: {
+    removable: "Sqlite",
     ...js,
     args: { ...handle, name: b.any },
     returns: b.any,
@@ -104,6 +114,7 @@ export const SQL = b.namespace({
     rustPath: "crate::sqlite::database::serialize",
   },
   deserialize: {
+    removable: "Sqlite",
     ...js,
     args: { serialized: b.any, deserializeFlags: b.any },
     returns: b.any,
@@ -111,6 +122,7 @@ export const SQL = b.namespace({
     rustPath: "crate::sqlite::database::deserialize",
   },
   fcntl: {
+    removable: "Sqlite",
     ...js,
     args: { ...handle, name: b.any, op: b.any, argument: b.any },
     returns: b.any,
@@ -118,6 +130,7 @@ export const SQL = b.namespace({
     rustPath: "crate::sqlite::database::file_control",
   },
   handleNumber: {
+    removable: "Sqlite",
     ...js,
     args: handle,
     returns: b.any,
@@ -125,6 +138,7 @@ export const SQL = b.namespace({
     rustPath: "crate::sqlite::database::handle_number",
   },
   defineFunction: {
+    removable: "Sqlite",
     ...js,
     args: {
       ...handle,
@@ -141,6 +155,7 @@ export const SQL = b.namespace({
     rustPath: "crate::sqlite::database::define_function",
   },
   updateHook: {
+    removable: "Sqlite",
     ...js,
     args: { ...handle, operation: b.any },
     returns: b.any,
@@ -148,6 +163,7 @@ export const SQL = b.namespace({
     rustPath: "crate::sqlite::database::update_hook",
   },
   setUpdateHook: {
+    removable: "Sqlite",
     ...js,
     args: { ...handle, operation: b.any, hook: b.any, wrapper: b.any, internalFlags: b.any },
     length: 5,

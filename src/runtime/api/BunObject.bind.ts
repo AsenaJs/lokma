@@ -53,8 +53,13 @@ export const ZlibDecompressionOptions = b.dictionary(
   { allowArray: true },
 );
 
-const zlib = (rustName: string, options: typeof ZlibCompressionOptions | typeof ZlibDecompressionOptions) =>
+const zlib = (
+  rustName: string,
+  options: typeof ZlibCompressionOptions | typeof ZlibDecompressionOptions,
+  removable: string,
+) =>
   b.fn({
+    removable,
     args: { data: b.bytes({ from: ["string", "buffer"], shared: "copied" }), options: options.default({}) },
     returns: b.bufferSource,
     capability: "heap",
@@ -62,7 +67,7 @@ const zlib = (rustName: string, options: typeof ZlibCompressionOptions | typeof 
     rustPath: `crate::api::bun_object::JSZlib::${rustName}`,
   });
 
-export const deflateSync = zlib("deflate_sync", ZlibCompressionOptions);
+export const deflateSync = zlib("deflate_sync", ZlibCompressionOptions, "BunDeflate");
 
 export const gc = b.fn({
   args: {
@@ -73,8 +78,8 @@ export const gc = b.fn({
   rustPath: "crate::api::bun_object::gc_from_js",
 });
 
-export const gunzipSync = zlib("gunzip_sync", ZlibDecompressionOptions);
-export const gzipSync = zlib("gzip_sync", ZlibCompressionOptions);
+export const gunzipSync = zlib("gunzip_sync", ZlibDecompressionOptions, "CompressionFunctions");
+export const gzipSync = zlib("gzip_sync", ZlibCompressionOptions, "BunDeflate");
 
 export const indexOfLine = b.fn({
   args: {
@@ -84,7 +89,7 @@ export const indexOfLine = b.fn({
   returns: b.f64,
 });
 
-export const inflateSync = zlib("inflate_sync", ZlibDecompressionOptions);
+export const inflateSync = zlib("inflate_sync", ZlibDecompressionOptions, "CompressionFunctions");
 
 export const InspectOptions = b.dictionary(
   {
@@ -224,6 +229,7 @@ export const ZstdCompressionOptions = b.dictionary({ level: b.f64.loose.allowBig
 const pinned = b.bytes({ from: ["string", "buffer"], held: "pinned" });
 
 export const zstdCompress = b.fn({
+  removable: "BunZstdCompress",
   args: { data: pinned, options: ZstdCompressionOptions.default({}) },
   returns: b.any,
   capability: "js",
@@ -232,6 +238,7 @@ export const zstdCompress = b.fn({
 });
 
 export const zstdCompressSync = b.fn({
+  removable: "BunZstdCompress",
   args: { data: stringOrBuffer, options: ZstdCompressionOptions.default({}) },
   returns: b.bufferSource,
   capability: "heap",
@@ -240,6 +247,7 @@ export const zstdCompressSync = b.fn({
 });
 
 export const zstdDecompress = b.fn({
+  removable: "CompressionFunctions",
   args: { data: pinned },
   returns: b.any,
   capability: "js",
@@ -247,6 +255,7 @@ export const zstdDecompress = b.fn({
 });
 
 export const zstdDecompressSync = b.fn({
+  removable: "CompressionFunctions",
   args: { data: stringOrBuffer },
   returns: b.bufferSource,
   capability: "heap",

@@ -142,6 +142,7 @@ export const Element = b.class({
 });
 
 export const HTMLRewriter = b.class({
+  removable: "HtmlRewriter",
   rustPath: "crate::api::html_rewriter::HTMLRewriter",
   construct: {},
   /** The `on()` / `onDocument()` callbacks: `HandlerList` in html_rewriter.rs. */
