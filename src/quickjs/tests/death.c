@@ -100,6 +100,21 @@ static void a_finalizer_that_collects(void)
     }
 }
 
+/// The dead that wait for their turn hold others. A collection in between leaves that to them, and does not free the one
+/// whose finalizer is running either.
+static void a_collection_leaves_the_waiting_alone(void)
+{
+    static const Last lasts[] = { COLLECT, COLLECT_YOUNG };
+    for (size_t i = 0; i < countof(lasts); i++) {
+        begin();
+        JSValue list = JS_NewArray(ctx);
+        for (int j = 0; j < 3; j++)
+            JS_SetPropertyUint32(ctx, list, j, new_mortal(lasts[i], j + 2, JS_UNDEFINED));
+        JS_FreeValue(ctx, new_mortal(lasts[i], 1, list));
+        CHECK(died == 4 && !saw_another_phase && is_quiet());
+    }
+}
+
 /// The first one, then what dies with it, the last one first, and none before the finalizer that let go of it is over.
 static void the_order_of_the_dead(void)
 {
@@ -162,6 +177,7 @@ static void every_kind_of_property_dies(void)
 RUN_TESTS(
     { "the first one stands in no list", the_first_one_stands_in_no_list },
     { "a finalizer that collects", a_finalizer_that_collects },
+    { "a collection leaves the waiting alone", a_collection_leaves_the_waiting_alone },
     { "the order of the dead", the_order_of_the_dead },
     { "a long chain needs no stack", a_long_chain_needs_no_stack },
     { "every kind of property dies", every_kind_of_property_dies })

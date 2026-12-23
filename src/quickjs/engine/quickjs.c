@@ -8304,14 +8304,31 @@ static void gc_scan(JSRuntime *rt)
     }
 }
 
+/// Puts all of `from` behind the last one of `to`.
+static void list_move_all(struct list_head *from, struct list_head *to)
+{
+    if (list_empty(from))
+        return;
+    from->next->prev = to->prev;
+    to->prev->next = from->next;
+    from->prev->next = to;
+    to->prev = from->prev;
+    init_list_head(from);
+}
+
+/// A finalizer can start a collection while objects that are dead already wait for their turn. They wait on: whoever empties their list
+/// lets go of what they hold.
 static void gc_free_cycles(JSRuntime *rt)
 {
-    struct list_head *el, *el1;
+    struct list_head *el, *el1, waiting;
     JSGCObjectHeader *p;
+    JSGCPhaseEnum phase = rt->gc_phase;
 #ifdef ENABLE_DUMPS // JS_DUMP_GC_FREE
     bool header_done = false;
 #endif
 
+    init_list_head(&waiting);
+    list_move_all(&rt->gc_zero_ref_count_list, &waiting);
     rt->gc_phase = JS_GC_PHASE_REMOVE_CYCLES;
 
     for(;;) {
@@ -8343,7 +8360,7 @@ static void gc_free_cycles(JSRuntime *rt)
             break;
         }
     }
-    rt->gc_phase = JS_GC_PHASE_NONE;
+    rt->gc_phase = phase;
 
     list_for_each_safe(el, el1, &rt->gc_zero_ref_count_list) {
         p = list_entry(el, JSGCObjectHeader, link);
@@ -8353,18 +8370,7 @@ static void gc_free_cycles(JSRuntime *rt)
     }
 
     init_list_head(&rt->gc_zero_ref_count_list);
-}
-
-/// Puts all of `from` behind the last one of `to`.
-static void list_move_all(struct list_head *from, struct list_head *to)
-{
-    if (list_empty(from))
-        return;
-    from->next->prev = to->prev;
-    to->prev->next = from->next;
-    from->prev->next = to;
-    to->prev = from->prev;
-    init_list_head(from);
+    list_move_all(&waiting, &rt->gc_zero_ref_count_list);
 }
 
 static void js_plan_young(JSRuntime *rt)
@@ -8450,7 +8456,8 @@ static no_inline void js_collect_young(JSRuntime *rt)
     rt->collects_young = false;
     if (!list_empty(&rt->left_by_young)) {
         list_move_all(&rt->left_by_young, &rt->gc_zero_ref_count_list);
-        free_zero_refcount(rt);
+        if (rt->gc_phase == JS_GC_PHASE_NONE)
+            free_zero_refcount(rt);
     }
     js_flush_block_caches(rt);
     js_plan_young(rt);
