@@ -1243,6 +1243,9 @@ static void an_uncaught_error_shows_where_it_was_made_and_thrown(void)
     holder = zig_thrown("node:thing", "(function thrower() {\nthrow kept })()");
     CHECK(holder->exception.stack.frames_length == 2);
     drop(holder);
+    holder = zig_thrown("native", "(function thrower() {\nthrow kept })()");
+    CHECK(holder->exception.stack.frames_length == 2);
+    drop(holder);
     holder = zig_thrown("test.js", "(function outer() { const e = (function helper() { return new Error('made further down') })(); throw e })()");
     CHECK(holder->exception.stack.frames_length == 3 && frame_is(holder, 0, "helper", "test.js", 1, 3) && !holder->frames[2].is_of_throw);
     drop(holder);

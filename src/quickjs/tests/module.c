@@ -269,6 +269,12 @@ LkValue BunObject_getter_main(JSContext *realm)
     return lk_own(realm, JS_NewString(realm, main_path));
 }
 
+bool Bun__AOT__isFileInExecutable(const BunString *path)
+{
+    char name[512];
+    return read_text(path, name, sizeof(name)) && strncmp(name, "/held/", 6) == 0;
+}
+
 bool Bun__isMainThreadVM(void)
 {
     return true;
@@ -2707,6 +2713,27 @@ static void loads_a_file_url_with_a_query(void)
     CHECK(path_length_of("/app/a.cjs?w=1/2") == 0 && path_length_of("/app/b.js") == 0);
 }
 
+static void an_import_call_comes_from_the_file_without_its_query(void)
+{
+    reset();
+    file("/app/a.js", ESM, "export const { n } = await import('./b.js')");
+    file("/app/b.js", ESM, "export const n = 1");
+    load("/app/a.js?v=1/2");
+    CHECK(holds("ns.n === 1"));
+    load("file:///app/a.js?w=1/2");
+    CHECK(holds("ns.n === 1"));
+}
+
+static void a_file_of_the_executable_is_one_module(void)
+{
+    reset();
+    file("/held/a.js", ESM, "export const o = {}");
+    file("/app/a.js", ESM, "export const o = {}");
+    file("/app/main.js", ESM, "const all = await Promise.all(['/held/a.js', '/held/a.js?1', '/app/a.js', '/app/a.js?1'].map(it => import('file://' + it))); export const same = [all[0] === all[1], all[2] === all[3]].join()");
+    load("/app/main.js");
+    CHECK(holds("ns.same === 'true,false'"));
+}
+
 static void leaves_loads_unfinished_at_exit(void)
 {
     reset();
@@ -2796,6 +2823,8 @@ RUN_TESTS({ "loads a graph", loads_a_graph },
     { "deletes from the registry for Rust", deletes_from_the_registry_for_rust },
     { "tells plugins which import is a statement", tells_plugins_which_import_is_a_statement },
     { "loads a file URL with a query", loads_a_file_url_with_a_query },
+    { "an import call comes from the file without its query", an_import_call_comes_from_the_file_without_its_query },
+    { "a file of the executable is one module", a_file_of_the_executable_is_one_module },
     { "tells the test runner of an import", tells_the_test_runner_of_an_import },
     TEST_MODULE_MORE_TESTS
     { "leaves loads unfinished at exit", leaves_loads_unfinished_at_exit })

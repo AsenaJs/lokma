@@ -3623,7 +3623,8 @@ static bool error_is_builtin_file(const BunString *file)
     if (file->tag == LK_BUN_STRING_EMPTY)
         return true;
     LkStringView view = { file->impl.wtf->characters, file->impl.wtf->length, !(atomic_load(&file->impl.wtf->hash_and_flags) & LK_IMPL_8_BIT) };
-    return error_starts_with(&view, 0, view.length, "node:") || error_starts_with(&view, 0, view.length, "internal:") || error_starts_with(&view, 0, view.length, "bun:");
+    return error_starts_with(&view, 0, view.length, "node:") || error_starts_with(&view, 0, view.length, "internal:") || error_starts_with(&view, 0, view.length, "bun:")
+        || (view.length == 6 && error_starts_with(&view, 0, view.length, "native"));
 }
 
 /// An error that a program keeps, and throws somewhere else, is printed with the frames of that throw as well.
