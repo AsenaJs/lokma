@@ -27,7 +27,14 @@ export const Blob = b.class({
     exists: method,
     formData: method,
     /** `new Bun.Image(this, options)` */
-    image: { ...js, args: { options: b.any }, returns: b.any.returning("Image"), passThis: true, length: 0 },
+    image: {
+      ...js,
+      args: { options: b.any },
+      returns: b.any.returning("Image"),
+      passThis: true,
+      length: 0,
+      removable: "Image",
+    },
     json: { ...method, typedResultForm: { form: "ParsedBody", source: "this" } },
     lastModified: { getter: b.f64 },
     /** `file.name = new String("a")` keeps the object. */

@@ -46,7 +46,7 @@ export const ChannelWrap = b.class({
 });
 
 /** The VM's global resolver, which `Bun.dns` uses too. */
-export const globalChannel = b.fn({ capability: "js", returns: ChannelWrap });
+export const globalChannel = b.fn({ capability: "js", returns: ChannelWrap, removable: "Dns" });
 export const getaddrinfo = b.fn({
   ...takesRequest,
   args: { req: ReqWrap.withValue, hostname: b.string.utf8, family: b.i32, hints: b.i32, order: b.i32 },

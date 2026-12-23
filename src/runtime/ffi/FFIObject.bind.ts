@@ -1,6 +1,6 @@
 import * as b from "../../codegen/bindgen-lib.ts";
 
-export default b.module({ rustPath: "crate::ffi::ffi_object_draft" });
+export default b.module({ rustPath: "crate::ffi::ffi_object_draft", removable: "Ffi" });
 
 /** With four arguments the last is the deallocator. */
 const view = {

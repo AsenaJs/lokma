@@ -129,6 +129,7 @@ const upgradeOptions = [...socketOptions, table.runs(table.named("isServer", "in
 const newListOf = (element: table.TableType) => table.instance("Array").holding({ element }).fresh;
 /** `upgradeTLS()` for node:tls: `upgrade_tls_impl`. Returns the raw socket and the `TLSSocket`, or undefined for a socket that is detached. */
 export const upgradeTLSDeferred = b.fn({
+  removable: "Sockets",
   args: { socket: BunSocket, options: b.any },
   returns: b.any.returning(
     table.union(newListOf(table.union(table.instance("TCPSocket"), table.instance("TLSSocket"))), table.undefined).spec,
@@ -147,6 +148,7 @@ export const upgradeTLSDeferred = b.fn({
  * Without `halfOpen`, the peer's close_notify closes the `TLSSocket`.
  */
 export const upgradeDuplexToTLS = b.fn({
+  removable: "Sockets",
   args: { duplex: b.any, options: b.any, halfOpen: b.bool },
   returns: b.any.returning(
     newListOf(table.union(table.instance("TLSSocket"), table.instance("Array").holding({ element: table.callable })))
