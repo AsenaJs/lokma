@@ -65,6 +65,23 @@ static void a_shape_that_comes_again_stays(void)
     js("delete globalThis.make");
 }
 
+/// What the statements of `node:sqlite` do for their rows.
+static void an_object_holds_its_shape_for_others(void)
+{
+    static const char make[] = "(() => { const row = Object.create(null); row.uno = 1; row.dos = 2; row.tres = 3; return row })()";
+    collect();
+    size_t outer = lk_scope_open(runtime);
+    const JSShape *held = JS_VALUE_GET_OBJ(lk_decode(js(make)))->shape;
+    for (int i = 0; i < 4; i++) {
+        size_t mark = lk_scope_open(runtime);
+        CHECK(JS_VALUE_GET_OBJ(lk_decode(js(make)))->shape == held);
+        lk_scope_close(runtime, mark);
+        if (i == 1)
+            collect();
+    }
+    lk_scope_close(runtime, outer);
+}
+
 static void a_kept_shape_is_not_changed(void)
 {
     CHECK(holds("(() => { const make = () => ({ sku: 1, count: 2, price: 3 }); let last;"
@@ -211,6 +228,7 @@ static void a_growing_heap_is_collected_in_small_steps(void)
 
 RUN_TESTS({ "prepare", prepare },
     { "a shape that comes again stays", a_shape_that_comes_again_stays },
+    { "an object holds its shape for others", an_object_holds_its_shape_for_others },
     { "a kept shape is not changed", a_kept_shape_is_not_changed },
     { "a freed block is used again", a_freed_block_is_used_again },
     { "prepare cycles", prepare_cycles },

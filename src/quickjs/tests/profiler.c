@@ -23,12 +23,12 @@ size_t JSC__VM__heapSize(JSRuntime *engine)
 
 size_t JSC__VM__heapCapacity(JSRuntime *engine)
 {
-    return 2000;
+    return 2000 + collections;
 }
 
 size_t JSC__VM__extraMemorySize(JSRuntime *engine)
 {
-    return 30;
+    return 30 + collections;
 }
 
 size_t lk_object_memory(const JSObject *object)
@@ -411,7 +411,7 @@ static void collections_of_node_v8(void)
     js("globalThis.events = v8.stopGCProfiler(a); v8.discardGCProfiler(b); 0");
     CHECK(lk_collection_observer == NULL);
     CHECK(holds("events = events.filter(e => e.usedBefore === 1000 && e.usedAfter === 1005), events.length === 1 && events[0].isFullCollection === true"));
-    CHECK(holds("events[0].cost >= 0 && events[0].capacityBefore === 2000 && events[0].externalAfter === 30"));
+    CHECK(holds("events[0].cost >= 0 && events[0].capacityBefore === 2005 && events[0].capacityAfter === 2005 && events[0].externalBefore === 35 && events[0].externalAfter === 35"));
     CHECK(holds("v8.stopGCProfiler(a) === undefined && v8.stopGCProfiler(99) === undefined && v8.discardGCProfiler(99) === undefined"));
     collections = 0;
 }
