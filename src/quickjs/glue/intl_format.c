@@ -757,6 +757,10 @@ static const JSCFunctionListEntry intl_format_number_functions[] = {
     JS_CFUNC_DEF("toLocaleString", 0, intl_format_number_to_locale_string),
 };
 
+static const JSCFunctionListEntry intl_format_bigint_functions[] = {
+    JS_CFUNC_DEF("toLocaleString", 0, intl_format_bigint_to_locale_string),
+};
+
 static const JSCFunctionListEntry intl_format_date_functions[] = {
     JS_CFUNC_MAGIC_DEF("toLocaleString", 0, intl_format_date_to_locale_string, INTL_FORMAT_ANY),
     JS_CFUNC_MAGIC_DEF("toLocaleDateString", 0, intl_format_date_to_locale_string, INTL_FORMAT_DATE),
@@ -788,24 +792,12 @@ static bool intl_format_replace(JSContext *ctx, JSClassID class_id, const JSCFun
     return true;
 }
 
-/// The engine's `BigInt.prototype` has no `toLocaleString` of its own.
-static bool intl_format_add_to_bigint(JSContext *ctx)
-{
-    JSValueConst prototype = ctx->class_proto[JS_CLASS_BIG_INT];
-    JSProperty *slot;
-    if (find_own_property(&slot, JS_VALUE_GET_OBJ(prototype), JS_ATOM_toLocaleString))
-        return false;
-    JSValue function = JS_NewCFunction(ctx, intl_format_bigint_to_locale_string, "toLocaleString", 0);
-    return !JS_IsException(function)
-        && JS_DefinePropertyValue(ctx, prototype, JS_ATOM_toLocaleString, function, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) > 0;
-}
-
 /// For a realm that has not read these properties yet. False if it was called before.
 bool intl_format_install(JSContext *ctx)
 {
     JS_SetLocaleSupport(JS_GetRuntime(ctx), intl_format_zone_name);
     return intl_format_replace(ctx, JS_CLASS_NUMBER, intl_format_number_functions, countof(intl_format_number_functions))
-        && intl_format_add_to_bigint(ctx)
+        && intl_format_replace(ctx, JS_CLASS_BIG_INT, intl_format_bigint_functions, countof(intl_format_bigint_functions))
         && intl_format_replace(ctx, JS_CLASS_DATE, intl_format_date_functions, countof(intl_format_date_functions))
         && intl_format_replace(ctx, JS_CLASS_STRING, intl_format_string_functions, countof(intl_format_string_functions));
 }

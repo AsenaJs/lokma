@@ -991,6 +991,7 @@ typedef struct JSArrayBuffer {
     uint8_t immutable;
     uint8_t shared; /* if shared, the array buffer cannot be detached */
     uint8_t *data; /* NULL if detached */
+    uint32_t pin_count;
     struct list_head array_list;
     void *opaque;
     JSReallocArrayBufferDataFunc *realloc_func;
@@ -6185,8 +6186,10 @@ static inline JSShape *js_new_shape_nohash(JSContext *ctx, JSObject *proto,
     sh = get_shape_from_alloc(sh_alloc, hash_size);
     JS_REF_COUNT(sh) = 1;
     add_gc_object(rt, &sh->header, JS_GC_OBJ_TYPE_SHAPE);
-    if (proto)
+    if (proto) {
         js_dup(JS_MKPTR(JS_TAG_OBJECT, proto));
+        proto->is_prototype = true;
+    }
     sh->proto = proto;
     // prop_hash_end() depends on prop_hash_mask
     sh->prop_hash_mask = hash_size - 1;
@@ -8692,6 +8695,7 @@ static void js_free_source_text(JSRuntime *rt, JSSourceText *text)
         js_free_rt(rt, text);
 }
 
+/// The position of an instruction. What comes before the first position of a function has that one, as in JavaScriptCore.
 static int find_line_num(JSContext *ctx, JSFunctionBytecode *b,
                          uint32_t pc_value, int *col)
 {
@@ -8699,8 +8703,9 @@ static int find_line_num(JSContext *ctx, JSFunctionBytecode *b,
     int new_line_num, new_col_num, line_num, col_num, pc, ret;
     int32_t v;
     unsigned int op;
+    bool is_first = true;
 
-    *col = 1;
+    *col = b->col_num;
     p = b->pc2line_buf;
     if (!p)
         goto fail;
@@ -8732,16 +8737,32 @@ static int find_line_num(JSContext *ctx, JSFunctionBytecode *b,
             goto fail;
         p += ret;
         new_col_num = col_num + v;
-        if (pc_value < pc)
+        if (pc_value < pc && !is_first)
             break;
         line_num = new_line_num;
         col_num = new_col_num;
+        if (pc_value < pc)
+            break;
+        is_first = false;
     }
     *col = col_num;
     return line_num;
 fail:
     /* should never happen */
     return b->line_num;
+}
+
+/// Where a call begins that `pc` is in: `new` of a `new X()`, whose own position is the one of `X`.
+static int js_find_call_start(JSContext *ctx, JSFunctionBytecode *b,
+                              uint32_t pc, int *col)
+{
+    const uint8_t *code = b->byte_code_buf;
+
+    if (pc + 2 < b->byte_code_len &&
+        (code[pc] == OP_call_constructor ||
+         (code[pc] == OP_apply && get_u16(code + pc + 1) == 1)))
+        pc++;
+    return find_line_num(ctx, b, pc, col);
 }
 
 /* in order to avoid executing arbitrary code during the stack trace
@@ -15967,6 +15988,7 @@ static int js_is_array(JSContext *ctx, JSValueConst val)
     }
 }
 
+/// The digits of JavaScriptCore: a whole exponent up to 1000 is repeated squaring, one half a square root.
 static double js_math_pow(double a, double b)
 {
     double d;
@@ -15974,6 +15996,17 @@ static double js_math_pow(double a, double b)
     if (unlikely(!isfinite(b)) && fabs(a) == 1) {
         /* not compatible with IEEE 754 */
         d = NAN;
+    } else if (b >= 0 && b <= 1000 && b == (int)b) {
+        int n = (int)b;
+        d = 1;
+        while (n) {
+            if (n & 1)
+                d *= a;
+            a *= a;
+            n >>= 1;
+        }
+    } else if (fabs(b) == 0.5 && a > 0) {
+        d = b < 0 ? 1 / sqrt(a) : sqrt(a);
     } else {
         JS_X87_FPCW_SAVE_AND_ADJUST(fpcw);
         d = pow(a, b);
@@ -19541,7 +19574,6 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         CASE(OP_call_constructor):
             {
                 call_argc = get_u16(pc);
-                pc += 2;
                 call_argv = sp - call_argc;
                 sf->cur_pc = pc;
                 ret_val = JS_CallConstructorInternal(ctx, call_argv[-2],
@@ -19549,6 +19581,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                                                      vc(call_argv), 0);
                 if (unlikely(JS_IsException(ret_val)))
                     goto exception;
+                pc += 2;
                 for(i = -2; i < call_argc; i++)
                     JS_FreeValue(ctx, call_argv[i]);
                 sp -= call_argc + 2;
@@ -19592,12 +19625,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             {
                 int magic;
                 magic = get_u16(pc);
-                pc += 2;
                 sf->cur_pc = pc;
 
                 ret_val = js_function_apply(ctx, sp[-3], 2, vc(&sp[-2]), magic);
                 if (unlikely(JS_IsException(ret_val)))
                     goto exception;
+                pc += 2;
                 JS_FreeValue(ctx, sp[-3]);
                 JS_FreeValue(ctx, sp[-2]);
                 JS_FreeValue(ctx, sp[-1]);
@@ -20808,6 +20841,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 
                 is_computed = (opcode == OP_define_method_computed);
                 if (is_computed) {
+                    sf->cur_pc = pc;
                     atom = JS_ValueToAtom(ctx, sp[-2]);
                     if (unlikely(atom == JS_ATOM_NULL))
                         goto exception;
@@ -23253,6 +23287,11 @@ enum {
 #define CP_LS   0x2028
 #define CP_PS   0x2029
 
+typedef struct JSSourceLoc {
+    int line_num;
+    int col_num;
+} JSSourceLoc;
+
 typedef struct BlockEnv {
     struct BlockEnv *prev;
     JSAtom label_name; /* JS_ATOM_NULL if none */
@@ -23266,6 +23305,7 @@ typedef struct BlockEnv {
     uint8_t is_regular_stmt : 1; // i.e. not a loop statement
     uint8_t has_using : 1; /* scope has using declarations needing disposal */
     int using_scope_level; /* scope level for OP_dispose_scope (-1 if none) */
+    JSSourceLoc iterator_loc;
 } BlockEnv;
 
 typedef struct JSGlobalVar {
@@ -23413,6 +23453,7 @@ typedef struct JSFunctionDef {
 
     DynBuf byte_code;
     int last_opcode_pos; /* -1 if no last opcode */
+    JSSourceLoc last_source_loc;
 
     LabelSlot *label_slots;
     int label_size; /* allocated size for label_slots[] */
@@ -23504,6 +23545,7 @@ typedef struct JSParseState {
     const uint8_t *col_ptr;
     int col_surplus;
     const uint8_t *new_ptr;
+    JSSourceLoc binary_loc;
 
     /* current function code */
     JSFunctionDef *cur_func;
@@ -26105,6 +26147,42 @@ static void emit_source_loc_at(JSParseState *s, int line_num, int col_num)
     dbuf_putc(bc, OP_source_loc);
     dbuf_put_u32(bc, line_num);
     dbuf_put_u32(bc, col_num);
+    fd->last_source_loc = (JSSourceLoc){ line_num, col_num };
+}
+
+static JSSourceLoc js_token_loc(JSParseState *s)
+{
+    return (JSSourceLoc){ s->token.line_num, s->token.col_num };
+}
+
+/// Writes a position that `set_source_loc` gives its value. Returns where it is.
+static int emit_open_source_loc(JSParseState *s, JSSourceLoc loc)
+{
+    int pos = s->cur_func->byte_code.size;
+
+    emit_source_loc_at(s, loc.line_num, loc.col_num);
+    s->cur_func->last_source_loc = (JSSourceLoc){ 0 };
+    return pos;
+}
+
+static void set_source_loc(JSParseState *s, int pos, JSSourceLoc loc)
+{
+    DynBuf *bc = &s->cur_func->byte_code;
+
+    if (!dbuf_error(bc)) {
+        put_u32(bc->buf + pos + 1, loc.line_num);
+        put_u32(bc->buf + pos + 5, loc.col_num);
+    }
+}
+
+/// Goes back to a position from before an operand that had some of its own.
+static void emit_source_loc_again(JSParseState *s, JSSourceLoc loc)
+{
+    JSSourceLoc last = s->cur_func->last_source_loc;
+
+    if (loc.line_num &&
+        (last.line_num != loc.line_num || last.col_num != loc.col_num))
+        emit_source_loc_at(s, loc.line_num, loc.col_num);
 }
 
 static void emit_source_range(JSParseState *s, const uint8_t *start,
@@ -27491,6 +27569,8 @@ static __exception int js_parse_object_literal(JSParseState *s)
         } else {
             if (js_parse_expect(s, ':'))
                 goto fail;
+            if (name == JS_ATOM_NULL)
+                emit_op(s, OP_to_propkey);
             if (js_parse_assign_expr(s))
                 goto fail;
             if (name == JS_ATOM_NULL) {
@@ -27732,6 +27812,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
     const uint8_t *class_start_ptr = s->token.ptr;
     const uint8_t *start_ptr;
     ClassFieldsDef class_fields[2];
+    JSSourceLoc class_loc = js_token_loc(s), heritage_loc = { 0 };
 
     /* classes are parsed and executed in strict mode */
     is_strict_mode = fd->is_strict_mode;
@@ -27764,6 +27845,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
         class_flags = JS_DEFINE_CLASS_HAS_HERITAGE;
         if (next_token(s))
             goto fail;
+        heritage_loc = js_token_loc(s);
         if (js_parse_left_hand_side_expr(s))
             goto fail;
     } else {
@@ -27796,6 +27878,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
         class_name1 = class_name;
     }
 
+    emit_source_loc_again(s, heritage_loc);
     emit_op(s, OP_define_class);
     emit_atom(s, class_name1);
     emit_u8(s, class_flags);
@@ -28188,6 +28271,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
         ClassFieldsDef *cf = &class_fields[1];
         emit_op(s, OP_dup);
         emit_class_init_end(s, cf);
+        emit_source_loc_again(s, class_loc);
         emit_op(s, OP_call_method);
         emit_u16(s, 0);
         emit_op(s, OP_drop);
@@ -28308,10 +28392,13 @@ static __exception int js_parse_array_literal(JSParseState *s)
     /* stack has array, index */
     while (s->token.val != ']') {
         if (s->token.val == TOK_ELLIPSIS) {
+            JSSourceLoc loc;
             if (next_token(s))
                 return -1;
+            loc = js_token_loc(s);
             if (js_parse_assign_expr(s))
                 return -1;
+            emit_source_loc_again(s, loc);
             emit_op(s, OP_append);
         } else {
             need_length = true;
@@ -28763,6 +28850,8 @@ fail:
 
 /* Return -1 if error, 0 if no initializer, 1 if an initializer is
    present at the top level. */
+/// An object pattern has the position that its value ends with. The value of `= value` is known after the pattern was compiled. Its
+/// callers leave no value, or `undefined`, on the stack in that case.
 static int js_parse_destructuring_element(JSParseState *s, int tok,
                                           bool is_arg, bool hasval,
                                           int has_ellipsis, // tri-state
@@ -28775,6 +28864,9 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
     int opcode, scope, tok1, skip_bits;
     bool has_initializer;
     const uint8_t *target_start = NULL, *target_end = NULL;
+    int value_loc_pos = -1;
+    JSSourceLoc pattern_loc, target_loc = { 0 };
+    bool is_initialized = !hasval || get_prev_opcode(s->cur_func) == OP_undefined;
 
     label_lvalue = -1;
 
@@ -28802,7 +28894,10 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
         emit_op(s, OP_dup);
     }
     assign_addr = s->cur_func->byte_code.size;
+    pattern_loc = js_token_loc(s);
     if (s->token.val == '{') {
+        if (is_initialized)
+            value_loc_pos = emit_open_source_loc(s, s->cur_func->last_source_loc);
         if (next_token(s))
             return -1;
         /* throw an exception if the value cannot be converted to an object */
@@ -28834,6 +28929,7 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
                     if (js_parse_left_hand_side_expr(s))
                         return -1;
                     target_end = s->last_ptr;
+                    target_loc = pattern_loc;
 
                     if (get_lvalue(s, &opcode, &scope, &var_name,
                                    &label_lvalue, &depth_lvalue, false, '{'))
@@ -28929,6 +29025,7 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
                     if (js_parse_left_hand_side_expr(s))
                         goto prop_error;
                     target_end = s->last_ptr;
+                    target_loc = (JSSourceLoc){ s->last_line_num, s->last_col_num };
                 lvalue:
                     if (get_lvalue(s, &opcode, &scope, &var_name,
                                    &label_lvalue, &depth_lvalue, false, '{'))
@@ -29045,8 +29142,10 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
                 emit_label(s, label_hasval);
             }
             /* store value into lvalue object */
-            if (target_end)
+            if (target_end) {
+                emit_source_loc_again(s, target_loc);
                 emit_source_range(s, target_start, target_end);
+            }
             put_lvalue(s, opcode, scope, var_name, label_lvalue,
                        PUT_LVALUE_NOKEEP_DEPTH,
                        (tok == TOK_CONST || tok == TOK_LET));
@@ -29066,12 +29165,11 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
     } else if (s->token.val == '[') {
         bool has_spread;
         int enum_depth;
-        int source_line_num, source_col_num, range_pos;
+        int range_pos;
         const uint8_t *start_ptr = s->token.ptr;
         BlockEnv block_env;
 
-        source_line_num = s->token.line_num;
-        source_col_num = s->token.col_num;
+        emit_source_loc_again(s, pattern_loc);
         if (next_token(s))
             return -1;
         /* the block environment is only needed in generators in case
@@ -29079,6 +29177,7 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
         push_break_entry(s->cur_func, &block_env,
                          JS_ATOM_NULL, -1, -1, 2);
         block_env.has_iterator = true;
+        block_env.iterator_loc = pattern_loc;
         range_pos = s->cur_func->byte_code.size;
         emit_source_range(s, start_ptr, start_ptr);
         emit_op(s, OP_for_of_start);
@@ -29162,6 +29261,7 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
                     emit_label(s, label_hasval);
                 }
                 /* store value into lvalue object */
+                emit_source_loc_again(s, pattern_loc);
                 if (target_end)
                     emit_source_range(s, target_start, target_end);
                 put_lvalue(s, opcode, scope, var_name,
@@ -29178,7 +29278,7 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
         }
         /* close iterator object:
            if completed, enum_obj has been replaced by undefined */
-        emit_source_loc_at(s, source_line_num, source_col_num);
+        emit_source_loc_again(s, pattern_loc);
         set_source_range_end(s, range_pos, s->buf_ptr);
         emit_op(s, OP_iterator_close);
         pop_break_entry(s->cur_func);
@@ -29194,8 +29294,14 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
         emit_label(s, label_parse);
         if (hasval)
             emit_op(s, OP_drop);
+        pattern_loc = s->cur_func->last_source_loc;
+        s->cur_func->last_source_loc = (JSSourceLoc){ 0 };
         if (js_parse_assign_expr(s))
             return -1;
+        if (!s->cur_func->last_source_loc.line_num)
+            s->cur_func->last_source_loc = pattern_loc;
+        else if (value_loc_pos >= 0)
+            set_source_loc(s, value_loc_pos, s->cur_func->last_source_loc);
         emit_goto(s, OP_goto, label_assign);
         emit_label(s, label_done);
         has_initializer = true;
@@ -29262,7 +29368,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
     int import_line_num, import_col_num;
     JSImportPhase import_phase;
     bool is_meta;
-    int new_line_num, new_col_num;
+    int new_line_num = 0, new_col_num = 0;
     bool accept_lparen = (parse_flags & PF_POSTFIX_CALL) != 0;
     const uint8_t *start_ptr = s->new_ptr ? s->new_ptr : s->token.ptr;
 
@@ -29764,10 +29870,13 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 /* on stack: array idx */
                 while (s->token.val != ')') {
                     if (s->token.val == TOK_ELLIPSIS) {
+                        JSSourceLoc loc;
                         if (next_token(s))
                             return -1;
+                        loc = js_token_loc(s);
                         if (js_parse_assign_expr(s))
                             return -1;
+                        emit_source_loc_again(s, loc);
                         /* XXX: could pass is_last indicator? */
                         emit_op(s, OP_append);
                     } else {
@@ -29789,6 +29898,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 emit_op(s, OP_drop);
 
                 /* apply function call */
+                if (call_type == FUNC_CALL_NEW)
+                    emit_source_loc_at(s, new_line_num, new_col_num);
                 emit_source_loc_at(s, line_num, col_num);
                 emit_source_range(s, start_ptr, s->last_ptr);
                 switch(opcode) {
@@ -29835,6 +29946,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 if (next_token(s))
                     return -1;
             emit_func_call:
+                if (call_type == FUNC_CALL_NEW)
+                    emit_source_loc_at(s, new_line_num, new_col_num);
                 emit_source_loc_at(s, line_num, col_num);
                 emit_source_range(s, start_ptr, s->last_ptr);
                 switch(opcode) {
@@ -29992,6 +30105,7 @@ static __exception int js_parse_delete(JSParseState *s)
             JS_FreeAtom(s->ctx, name);
             if (ret)
                 return ret;
+            emit_source_loc_at(s, s->last_line_num, s->last_col_num);
             emit_source_range(s, start_ptr, s->last_ptr);
             emit_op(s, OP_delete);
             if (opt_chain_label >= 0) {
@@ -30008,6 +30122,7 @@ static __exception int js_parse_delete(JSParseState *s)
     case OP_get_array_el:
         fd->byte_code.size = fd->last_opcode_pos;
         fd->last_opcode_pos = -1;
+        emit_source_loc_at(s, s->last_line_num, s->last_col_num);
         emit_source_range(s, start_ptr, s->last_ptr);
         emit_op(s, OP_delete);
         break;
@@ -30017,6 +30132,7 @@ static __exception int js_parse_delete(JSParseState *s)
             opt_chain_label = get_u32(fd->byte_code.buf +
                                       fd->last_opcode_pos + 1 + 1);
             fd->byte_code.size = fd->last_opcode_pos;
+            emit_source_loc_at(s, s->last_line_num, s->last_col_num);
             emit_source_range(s, start_ptr, s->last_ptr);
             emit_op(s, OP_delete);
             next_label = emit_goto(s, OP_goto, -1);
@@ -30060,11 +30176,18 @@ static __exception int js_parse_delete(JSParseState *s)
 static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
                                     bool export_flag);
 
+static bool js_is_member_lvalue(int opcode)
+{
+    return opcode == OP_get_field || opcode == OP_get_array_el ||
+        opcode == OP_scope_get_private_field || opcode == OP_get_super_value;
+}
+
 /* allowed parse_flags: PF_POW_ALLOWED, PF_POW_FORBIDDEN */
 static __exception int js_parse_unary(JSParseState *s, int parse_flags)
 {
     int await_line_num, await_col_num;
     int op;
+    JSSourceLoc start = { s->token.line_num, s->token.col_num };
 
     switch(s->token.val) {
     case '+':
@@ -30079,15 +30202,18 @@ static __exception int js_parse_unary(JSParseState *s, int parse_flags)
             return -1;
         switch(op) {
         case '-':
+            emit_source_loc_again(s, start);
             emit_op(s, OP_neg);
             break;
         case '+':
+            emit_source_loc_again(s, start);
             emit_op(s, OP_plus);
             break;
         case '!':
             emit_op(s, OP_lnot);
             break;
         case '~':
+            emit_source_loc_again(s, start);
             emit_op(s, OP_not);
             break;
         case TOK_VOID:
@@ -30107,11 +30233,14 @@ static __exception int js_parse_unary(JSParseState *s, int parse_flags)
             op = s->token.val;
             if (next_token(s))
                 return -1;
+            start = (JSSourceLoc){ s->token.line_num, s->token.col_num };
             if (js_parse_unary(s, 0))
                 return -1;
             if (get_lvalue(s, &opcode, &scope, &name, &label, NULL, true, op))
                 return -1;
             emit_op(s, OP_dec + op - TOK_DEC);
+            if (js_is_member_lvalue(opcode))
+                emit_source_loc_again(s, start);
             put_lvalue(s, opcode, scope, name, label, PUT_LVALUE_KEEP_TOP,
                        false);
         }
@@ -30166,6 +30295,8 @@ static __exception int js_parse_unary(JSParseState *s, int parse_flags)
             if (get_lvalue(s, &opcode, &scope, &name, &label, NULL, true, op))
                 return -1;
             emit_op(s, OP_post_dec + op - TOK_DEC);
+            if (js_is_member_lvalue(opcode))
+                emit_source_loc_at(s, s->last_line_num, s->last_col_num);
             put_lvalue(s, opcode, scope, name, label, PUT_LVALUE_KEEP_SECOND,
                        false);
             if (next_token(s))
@@ -30186,18 +30317,29 @@ static __exception int js_parse_unary(JSParseState *s, int parse_flags)
                 return -1;
             if (js_parse_unary(s, PF_POW_ALLOWED))
                 return -1;
+            emit_source_loc_again(s, s->binary_loc);
             emit_op(s, OP_pow);
         }
     }
     return 0;
 }
 
+static bool js_is_string_token(int tok)
+{
+    return tok == TOK_STRING || tok == TOK_TEMPLATE;
+}
+
+/// The operators of an expression without parentheses share the position where it starts, whatever their precedence. A chain of
+/// additions that makes a string has the positions of its operands.
 /* allowed parse_flags: PF_IN_ACCEPTED */
 static __exception int js_parse_expr_binary(JSParseState *s, int level,
                                             int parse_flags)
 {
-    int op, opcode;
+    int op, opcode, add_count = 0;
     const uint8_t *start_ptr = s->token.ptr;
+    const uint8_t *end_ptr = s->buf_ptr;
+    int first_token = s->token.val;
+    bool is_string;
 
     if (level == 0) {
         return js_parse_unary(s, PF_POW_ALLOWED);
@@ -30227,7 +30369,9 @@ static __exception int js_parse_expr_binary(JSParseState *s, int level,
         if (js_parse_expr_binary(s, level - 1, parse_flags))
             return -1;
     }
+    is_string = js_is_string_token(first_token) && s->last_ptr == end_ptr;
     for(;;) {
+        JSSourceLoc loc = s->binary_loc;
         op = s->token.val;
         switch(level) {
         case 1:
@@ -30350,9 +30494,28 @@ static __exception int js_parse_expr_binary(JSParseState *s, int level,
         }
         if (next_token(s))
             return -1;
-        emit_source_loc(s);
+        if (opcode == OP_in || opcode == OP_instanceof)
+            loc = (JSSourceLoc){ s->token.line_num, s->token.col_num };
+        first_token = s->token.val;
+        end_ptr = s->buf_ptr;
         if (js_parse_expr_binary(s, level - 1, parse_flags))
             return -1;
+        if (opcode == OP_add) {
+            bool was_string = is_string;
+            if (js_is_string_token(first_token) && s->last_ptr == end_ptr)
+                is_string = true;
+            if ((is_string && s->token.val == '+') ||
+                (was_string && add_count > 0))
+                loc.line_num = 0;
+            add_count++;
+        } else {
+            is_string = false;
+            add_count = 0;
+        }
+        if (opcode == OP_eq || opcode == OP_neq || opcode == OP_strict_eq ||
+            opcode == OP_strict_neq)
+            loc.line_num = 0;
+        emit_source_loc_again(s, loc);
         if (opcode == OP_in || opcode == OP_instanceof)
             emit_source_range(s, start_ptr, s->last_ptr);
         emit_op(s, opcode);
@@ -30405,7 +30568,9 @@ static __exception int js_parse_logical_and_or(JSParseState *s, int op,
 static __exception int js_parse_coalesce_expr(JSParseState *s, int parse_flags)
 {
     int label1;
+    JSSourceLoc outer = s->binary_loc;
 
+    s->binary_loc = (JSSourceLoc){ s->token.line_num, s->token.col_num };
     if (js_parse_logical_and_or(s, TOK_LOR, parse_flags))
         return -1;
     if (s->token.val == TOK_DOUBLE_QUESTION_MARK) {
@@ -30426,6 +30591,7 @@ static __exception int js_parse_coalesce_expr(JSParseState *s, int parse_flags)
         }
         emit_label(s, label1);
     }
+    s->binary_loc = outer;
     return 0;
 }
 
@@ -30468,6 +30634,7 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
 
     if (s->token.val == TOK_YIELD) {
         bool is_star = false, is_async;
+        JSSourceLoc loc;
 
         if (!(s->cur_func->func_kind & JS_FUNC_GENERATOR))
             return js_parse_error(s, "unexpected 'yield' keyword");
@@ -30485,8 +30652,11 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
                 if (next_token(s))
                     return -1;
             }
+            loc = js_token_loc(s);
             if (js_parse_assign_expr2(s, parse_flags))
                 return -1;
+            if (is_star)
+                emit_source_loc_again(s, loc);
         } else {
             emit_op(s, OP_undefined);
         }
@@ -30658,6 +30828,8 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
     op = s->token.val;
     if (op == '=' || (op >= TOK_MUL_ASSIGN && op <= TOK_POW_ASSIGN)) {
         int label;
+        JSSourceLoc loc = s->cur_func->last_source_loc;
+        JSSourceLoc op_loc = { s->token.line_num, s->token.col_num };
         if (next_token(s))
             return -1;
         if (get_lvalue(s, &opcode, &scope, &name, &label, NULL, (op != '='), op) < 0)
@@ -30675,10 +30847,15 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
         } else {
             emit_op(s, op - TOK_MUL_ASSIGN + OP_mul);
         }
+        if (op == '=')
+            emit_source_loc_again(s, loc);
+        else if (js_is_member_lvalue(opcode))
+            emit_source_loc_again(s, op_loc);
         emit_source_range(s, start_ptr, s->last_ptr);
         put_lvalue(s, opcode, scope, name, label, PUT_LVALUE_KEEP_TOP, false);
     } else if (op >= TOK_LAND_ASSIGN && op <= TOK_DOUBLE_QUESTION_MARK_ASSIGN) {
         int label, label1, depth_lvalue, label2;
+        JSSourceLoc op_loc = js_token_loc(s);
 
         if (next_token(s))
             return -1;
@@ -30719,6 +30896,8 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
             abort();
         }
 
+        if (js_is_member_lvalue(opcode))
+            emit_source_loc_again(s, op_loc);
         emit_source_range(s, start_ptr, s->last_ptr);
         /* XXX: we disable the OP_put_ref_value optimization by not
            using put_lvalue() otherwise depth_lvalue is not correct */
@@ -30792,6 +30971,7 @@ static void push_break_entry(JSFunctionDef *fd, BlockEnv *be,
     be->is_regular_stmt = false;
     be->has_using = false;
     be->using_scope_level = -1;
+    be->iterator_loc = (JSSourceLoc){ 0 };
 }
 
 static void pop_break_entry(JSFunctionDef *fd)
@@ -30908,6 +31088,7 @@ static __exception int emit_break(JSParseState *s, JSAtom name, int is_cont)
         }
         i = 0;
         if (top->has_iterator) {
+            emit_source_loc_again(s, top->iterator_loc);
             emit_iterator_close(s, top->is_async_iterator, false);
             i += 3;
         }
@@ -30969,6 +31150,7 @@ static void emit_return(JSParseState *s, bool hasval)
             emit_op(s, OP_nip_catch);
             /* stack: iter_obj next ret_val */
             if (top->has_iterator) {
+                emit_source_loc_again(s, top->iterator_loc);
                 if (top->is_async_iterator) {
                     emit_iterator_close(s, true, true);
                 } else {
@@ -31328,8 +31510,7 @@ static int is_using(JSParseState *s, bool is_for_of)
    enumeration is done */
 static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
                                           bool is_async,
-                                          int source_line_num,
-                                          int source_col_num)
+                                          JSSourceLoc start_loc)
 {
     JSContext *ctx = s->ctx;
     JSFunctionDef *fd = s->cur_func;
@@ -31338,7 +31519,8 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
     int tok, tok1, opcode, scope, block_scope_level;
     int label_next, label_expr, label_cont, label_body, label_break;
     int label_throw = -1, label_end, var_open = -1;
-    int pos_next, pos_expr;
+    int pos_next, pos_expr, target_loc_pos = -1;
+    JSSourceLoc of_loc;
     BlockEnv break_entry;
     const uint8_t *start_ptr, *end_ptr;
 
@@ -31410,6 +31592,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
 
         if (!(s->token.val == TOK_IDENT && !s->token.u.ident.is_reserved)) {
             if (s->token.val == '[' || s->token.val == '{') {
+                target_loc_pos = emit_open_source_loc(s, js_token_loc(s));
                 if (js_parse_destructuring_element(s, tok, false, true, -1, false, false) < 0)
                     return -1;
                 has_destructuring = true;
@@ -31467,6 +31650,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
         int skip_bits;
         if ((s->token.val == '[' || s->token.val == '{')
         &&  ((tok1 = js_parse_skip_parens_token(s, &skip_bits, false)) == TOK_IN || tok1 == TOK_OF)) {
+            target_loc_pos = emit_open_source_loc(s, js_token_loc(s));
             if (js_parse_destructuring_element(s, 0, false, true, skip_bits & SKIP_HAS_ELLIPSIS, true, false) < 0)
                 return -1;
         } else {
@@ -31476,6 +31660,9 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
             if (get_lvalue(s, &opcode, &scope, &var_name, &lvalue_label,
                            NULL, false, TOK_FOR))
                 return -1;
+            if (opcode == OP_scope_get_var) {
+                target_loc_pos = emit_open_source_loc(s, js_token_loc(s));
+            }
             put_lvalue(s, opcode, scope, var_name, lvalue_label,
                        PUT_LVALUE_NOKEEP_BOTTOM, false);
         }
@@ -31503,8 +31690,12 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
     }
     JS_FreeAtom(ctx, var_name);
 
+    of_loc = js_token_loc(s);
+    if (target_loc_pos >= 0)
+        set_source_loc(s, target_loc_pos, of_loc);
     if (token_is_pseudo_keyword(s, JS_ATOM_of)) {
         is_for_of = true;
+        break_entry.iterator_loc = of_loc;
         if (has_initializer)
             goto initializer_error;
     } else if (s->token.val == TOK_IN) {
@@ -31545,11 +31736,13 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
             var_open = add_var(ctx, fd, JS_ATOM__ret_);
             if (var_open < 0)
                 return -1;
+            emit_source_loc_again(s, of_loc);
             emit_source_range(s, start_ptr, s->last_ptr);
             emit_op(s, OP_for_await_of_start);
             emit_op(s, OP_drop);
             label_throw = emit_goto(s, OP_catch, -1);
         } else {
+            emit_source_loc_again(s, of_loc);
             emit_source_range(s, start_ptr, s->last_ptr);
             emit_op(s, OP_for_of_start);
         }
@@ -31581,6 +31774,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
             if (ls->pos >= pos_next && ls->pos < pos_expr)
                 ls->pos += offset;
         }
+        fd->last_source_loc = (JSSourceLoc){ 0 };
     }
 
     emit_label(s, label_body);
@@ -31630,6 +31824,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
 
     emit_label(s, label_cont);
     if (is_for_of) {
+        emit_source_loc_again(s, of_loc);
         if (is_async) {
             emit_op(s, OP_push_false);
             emit_op(s, OP_put_loc);
@@ -31642,8 +31837,9 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
             emit_u16(s, 0);
             /* get the result of the promise */
             if (s->cur_func->module)
-                emit_source_loc_at(s, source_line_num, source_col_num);
+                emit_source_loc_again(s, start_loc);
             emit_op(s, OP_await);
+            emit_source_loc_again(s, of_loc);
             /* unwrap the value and done values */
             emit_op(s, OP_iterator_get_value_done);
             emit_op(s, OP_push_true);
@@ -31665,7 +31861,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
     emit_label(s, label_break);
     if (is_for_of) {
         /* close and drop enum_rec */
-        emit_source_loc_at(s, source_line_num, source_col_num);
+        emit_source_loc_again(s, of_loc);
         emit_iterator_close(s, is_async, false);
         if (is_async) {
             label_end = emit_goto(s, OP_goto, -1);
@@ -31937,11 +32133,9 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             int for_scope_level;
             BlockEnv break_entry;
             int tok, bits;
-            int source_line_num, source_col_num;
             bool is_async;
+            JSSourceLoc start_loc = js_token_loc(s);
 
-            source_line_num = s->token.line_num;
-            source_col_num = s->token.col_num;
             if (next_token(s))
                 goto fail;
 
@@ -31965,8 +32159,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
 
             if (!(bits & SKIP_HAS_SEMI)) {
                 /* parse for/in or for/of */
-                if (js_parse_for_in_of(s, label_name, is_async,
-                                       source_line_num, source_col_num))
+                if (js_parse_for_in_of(s, label_name, is_async, start_loc))
                     goto fail;
                 break;
             }
@@ -32110,6 +32303,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 memset(bc->buf + pos_cont, OP_nop, chunk_size);
                 /* increment part ends with a goto */
                 s->cur_func->last_opcode_pos = bc->size - 5;
+                s->cur_func->last_source_loc = (JSSourceLoc){ 0 };
                 /* relocate labels */
                 for (i = label_cont; i < s->cur_func->label_count; i++) {
                     LabelSlot *ls = &s->cur_func->label_slots[i];
@@ -32471,6 +32665,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             start_ptr = s->token.ptr + 1;
             if (js_parse_expr_paren(s))
                 goto fail;
+            emit_source_loc_at(s, s->last_line_num, s->last_col_num);
             end_ptr = s->last_ptr - 1;
             while (start_ptr < end_ptr && lre_is_space_byte(*start_ptr))
                 start_ptr++;
@@ -38584,7 +38779,7 @@ static void add_pc2line_info(JSFunctionDef *s, uint32_t pc,
         return;
     if (s->source_loc_count >= s->source_loc_size)
         return;
-    if (pc < s->line_number_last_pc)
+    if (pc < s->line_number_last_pc || !line_num)
         return;
     if (line_num == s->line_number_last)
         if (col_num == s->col_number_last)
@@ -38605,6 +38800,7 @@ static void compute_pc2line_info(JSFunctionDef *s)
         int last_col_num = s->col_num;
         uint32_t last_pc = 0;
         int i;
+        bool is_first = true;
 
         js_dbuf_init(s->ctx, &s->pc2line);
         for (i = 0; i < s->source_loc_count; i++) {
@@ -38622,8 +38818,9 @@ static void compute_pc2line_info(JSFunctionDef *s)
 
             diff_line = line_num - last_line_num;
             diff_col = col_num - last_col_num;
-            if (diff_line == 0 && diff_col == 0)
+            if (diff_line == 0 && diff_col == 0 && !is_first)
                 continue;
+            is_first = false;
 
             if (diff_line >= PC2LINE_BASE &&
                 diff_line < PC2LINE_BASE + PC2LINE_RANGE &&
@@ -38895,13 +39092,14 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
     RelocEntry *re, *re_next;
     CodeContext cc;
     uint32_t range_start = 0, range_end = 0;
+    int start_line_num = -1, start_col_num = -1, source_loc_end = -1;
     int label;
     JumpSlot *jp;
 
     label_slots = s->label_slots;
 
-    line_num = s->line_num;
-    col_num = s->col_num;
+    line_num = 0;
+    col_num = 0;
 
     cc.bc_buf = bc_buf = s->byte_code.buf;
     cc.bc_len = bc_len = s->byte_code.size;
@@ -38917,8 +39115,8 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
         s->source_loc_slots = js_mallocz(s->ctx, sizeof(*s->source_loc_slots) * s->source_loc_size);
         if (s->source_loc_slots == NULL)
             return -1;
-        s->line_number_last = s->line_num;
-        s->col_number_last = s->col_num;
+        s->line_number_last = 0;
+        s->col_number_last = 0;
         s->line_number_last_pc = 0;
     }
 
@@ -39010,8 +39208,23 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
             /* line number info (for debug). We put it in a separate
                compressed table to reduce memory usage and get better
                performance */
+            start_line_num = pos == source_loc_end ? line_num : -1;
+            start_col_num = col_num;
+            source_loc_end = pos_next;
             line_num = get_u32(bc_buf + pos + 1);
             col_num = get_u32(bc_buf + pos + 5);
+            break;
+
+        case OP_apply:
+        case OP_call_constructor:
+            add_pc2line_info(s, bc_out.size, line_num, col_num);
+            if (start_line_num >= 0 &&
+                (op == OP_call_constructor || get_u16(bc_buf + pos + 1) == 1)) {
+                line_num = start_line_num;
+                col_num = start_col_num;
+                add_pc2line_info(s, bc_out.size + 1, line_num, col_num);
+            }
+            dbuf_put(&bc_out, bc_buf + pos, len);
             break;
 
         case OP_source_range:
@@ -40740,6 +40953,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
     if (func_type == JS_PARSE_FUNC_CLASS_CONSTRUCTOR ||
         func_type == JS_PARSE_FUNC_DERIVED_CLASS_CONSTRUCTOR) {
         /* error if not invoked as a constructor */
+        emit_source_loc(s);
         emit_op(s, OP_check_ctor);
     }
 
@@ -49909,24 +50123,24 @@ static const JSCFunctionListEntry js_iterator_funcs[] = {
 };
 
 static const JSCFunctionListEntry js_iterator_proto_funcs[] = {
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_chunks], 1, js_create_iterator_helper, JS_ITERATOR_HELPER_KIND_CHUNKS ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_drop], 1, js_create_iterator_helper, JS_ITERATOR_HELPER_KIND_DROP ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_filter], 1, js_create_iterator_helper, JS_ITERATOR_HELPER_KIND_FILTER ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_flatMap], 1, js_create_iterator_helper, JS_ITERATOR_HELPER_KIND_FLAT_MAP ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_map], 1, js_create_iterator_helper, JS_ITERATOR_HELPER_KIND_MAP ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_take], 1, js_create_iterator_helper, JS_ITERATOR_HELPER_KIND_TAKE ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_windows], 1, js_create_iterator_helper, JS_ITERATOR_HELPER_KIND_WINDOWS ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_every], 1, js_iterator_proto_func, JS_ITERATOR_HELPER_KIND_EVERY ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_find], 1, js_iterator_proto_func, JS_ITERATOR_HELPER_KIND_FIND),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_toArray], 0, js_iterator_proto_toArray ),
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_forEach], 1, js_iterator_proto_func, JS_ITERATOR_HELPER_KIND_FOR_EACH ),
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_some], 1, js_iterator_proto_func, JS_ITERATOR_HELPER_KIND_SOME ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_every], 1, js_iterator_proto_func, JS_ITERATOR_HELPER_KIND_EVERY ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_find], 1, js_iterator_proto_func, JS_ITERATOR_HELPER_KIND_FIND),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_reduce], 1, js_iterator_proto_reduce ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_map], 1, js_create_iterator_helper, JS_ITERATOR_HELPER_KIND_MAP ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_filter], 1, js_create_iterator_helper, JS_ITERATOR_HELPER_KIND_FILTER ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_take], 1, js_create_iterator_helper, JS_ITERATOR_HELPER_KIND_TAKE ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_drop], 1, js_create_iterator_helper, JS_ITERATOR_HELPER_KIND_DROP ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_flatMap], 1, js_create_iterator_helper, JS_ITERATOR_HELPER_KIND_FLAT_MAP ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_chunks], 1, js_create_iterator_helper, JS_ITERATOR_HELPER_KIND_CHUNKS ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_windows], 1, js_create_iterator_helper, JS_ITERATOR_HELPER_KIND_WINDOWS ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_includes], 1, js_iterator_proto_includes ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_join], 1, js_iterator_proto_join ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_reduce], 1, js_iterator_proto_reduce ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_toArray], 0, js_iterator_proto_toArray ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_Symbol_dispose], 0, js_iterator_proto_dispose ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_Symbol_iterator], 0, js_iterator_proto_iterator ),
     JS_CGETSET_DEF(&builtin[JS_ATOM_Symbol_toStringTag], js_iterator_proto_get_toStringTag, js_iterator_proto_set_toStringTag),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_Symbol_dispose], 0, js_iterator_proto_dispose ),
 };
 
 static const JSCFunctionListEntry js_iterator_helper_proto_funcs[] = {
@@ -57024,12 +57238,12 @@ static JSValue js_symbol_get_description(JSContext *ctx, JSValueConst this_val)
 }
 
 static const JSCFunctionListEntry js_symbol_proto_funcs[] = {
+    JS_CGETSET_DEF(&builtin[JS_ATOM_description], js_symbol_get_description, NULL ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_toString], 0, js_symbol_toString ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_valueOf], 0, js_symbol_valueOf ),
     // XXX: should have writable: false
     JS_CFUNC_DEF(&builtin[JS_ATOM_Symbol_toPrimitive], 1, js_symbol_valueOf ),
     JS_PROP_STRING_DEF(&builtin[JS_ATOM_Symbol_toStringTag], "Symbol", JS_PROP_CONFIGURABLE ),
-    JS_CGETSET_DEF(&builtin[JS_ATOM_description], js_symbol_get_description, NULL ),
 };
 
 static JSValue js_symbol_for(JSContext *ctx, JSValueConst this_val,
@@ -62705,8 +62919,15 @@ static const JSCFunctionListEntry js_bigint_funcs[] = {
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_asIntN], 2, js_bigint_asUintN, 1 ),
 };
 
+static JSValue js_bigint_toLocaleString(JSContext *ctx, JSValueConst this_val,
+                                        int argc, JSValueConst *argv)
+{
+    return js_bigint_toString(ctx, this_val, 0, NULL);
+}
+
 static const JSCFunctionListEntry js_bigint_proto_funcs[] = {
     JS_CFUNC_DEF(&builtin[JS_ATOM_toString], 0, js_bigint_toString ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_toLocaleString], 0, js_bigint_toLocaleString ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_valueOf], 0, js_bigint_valueOf ),
     JS_PROP_STRING_DEF(&builtin[JS_ATOM_Symbol_toStringTag], "BigInt", JS_PROP_CONFIGURABLE ),
 };
@@ -63178,6 +63399,7 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
     abuf = js_malloc(ctx, sizeof(*abuf));
     if (!abuf)
         goto fail;
+    abuf->pin_count = 0;
     abuf->byte_length = len;
     abuf->max_byte_length = max_len ? *max_len : -1;
     if (alloc_flag) {
@@ -63461,6 +63683,15 @@ static JSValue js_array_buffer_get_resizable(JSContext *ctx,
     return js_bool(array_buffer_is_resizable(abuf));
 }
 
+int JS_PinArrayBuffer(JSValueConst obj, int delta)
+{
+    JSArrayBuffer *abuf = JS_GetOpaque(obj, JS_CLASS_ARRAY_BUFFER);
+    if (!abuf)
+        return -1;
+    abuf->pin_count += delta;
+    return abuf->pin_count;
+}
+
 void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
 {
     JSArrayBuffer *abuf = JS_GetOpaque(obj, JS_CLASS_ARRAY_BUFFER);
@@ -63626,6 +63857,15 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
                 return JS_ThrowRangeError(ctx, "invalid array buffer length");
             pmax_len = &max_len;
         }
+    }
+    if (abuf->pin_count) {
+        ret = js_array_buffer_constructor2(ctx, JS_UNDEFINED, new_len, pmax_len,
+                                           JS_CLASS_ARRAY_BUFFER);
+        if (!JS_IsException(ret) && new_len) {
+            JSArrayBuffer *copy = JS_GetOpaque(ret, JS_CLASS_ARRAY_BUFFER);
+            memcpy(copy->data, abuf->data, min_int64(new_len, abuf->byte_length));
+        }
+        goto fini;
     }
     /* create an empty AB */
     if (new_len == 0) {

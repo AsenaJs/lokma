@@ -1,0 +1,243 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -23319,6 +23319,11 @@
+     JS_PARSE_EXPORT_DEFAULT,
+ } JSParseExportEnum;
+ 
++typedef struct JSSourceLoc {
++    int line_num;
++    int col_num;
++} JSSourceLoc;
++
+ typedef struct JSFunctionDef {
+     JSContext *ctx;
+     struct JSFunctionDef *parent;
+@@ -23402,6 +23407,7 @@
+ 
+     DynBuf byte_code;
+     int last_opcode_pos; /* -1 if no last opcode */
++    JSSourceLoc last_source_loc;
+ 
+     LabelSlot *label_slots;
+     int label_size; /* allocated size for label_slots[] */
+@@ -23493,6 +23499,7 @@
+     const uint8_t *col_ptr;
+     int col_surplus;
+     const uint8_t *new_ptr;
++    JSSourceLoc binary_loc;
+ 
+     /* current function code */
+     JSFunctionDef *cur_func;
+@@ -26094,6 +26101,17 @@
+     dbuf_putc(bc, OP_source_loc);
+     dbuf_put_u32(bc, line_num);
+     dbuf_put_u32(bc, col_num);
++    fd->last_source_loc = (JSSourceLoc){ line_num, col_num };
++}
++
++/// Goes back to a position from before an operand that had some of its own.
++static void emit_source_loc_again(JSParseState *s, JSSourceLoc loc)
++{
++    JSSourceLoc last = s->cur_func->last_source_loc;
++
++    if (loc.line_num &&
++        (last.line_num != loc.line_num || last.col_num != loc.col_num))
++        emit_source_loc_at(s, loc.line_num, loc.col_num);
+ }
+ 
+ static void emit_source_range(JSParseState *s, const uint8_t *start,
+@@ -29978,6 +29996,7 @@
+             JS_FreeAtom(s->ctx, name);
+             if (ret)
+                 return ret;
++            emit_source_loc_at(s, s->last_line_num, s->last_col_num);
+             emit_source_range(s, start_ptr, s->last_ptr);
+             emit_op(s, OP_delete);
+             if (opt_chain_label >= 0) {
+@@ -29994,6 +30013,7 @@
+     case OP_get_array_el:
+         fd->byte_code.size = fd->last_opcode_pos;
+         fd->last_opcode_pos = -1;
++        emit_source_loc_at(s, s->last_line_num, s->last_col_num);
+         emit_source_range(s, start_ptr, s->last_ptr);
+         emit_op(s, OP_delete);
+         break;
+@@ -30003,6 +30023,7 @@
+             opt_chain_label = get_u32(fd->byte_code.buf +
+                                       fd->last_opcode_pos + 1 + 1);
+             fd->byte_code.size = fd->last_opcode_pos;
++            emit_source_loc_at(s, s->last_line_num, s->last_col_num);
+             emit_source_range(s, start_ptr, s->last_ptr);
+             emit_op(s, OP_delete);
+             next_label = emit_goto(s, OP_goto, -1);
+@@ -30046,11 +30067,18 @@
+ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
+                                     bool export_flag);
+ 
++static bool js_is_member_lvalue(int opcode)
++{
++    return opcode == OP_get_field || opcode == OP_get_array_el ||
++        opcode == OP_scope_get_private_field || opcode == OP_get_super_value;
++}
++
+ /* allowed parse_flags: PF_POW_ALLOWED, PF_POW_FORBIDDEN */
+ static __exception int js_parse_unary(JSParseState *s, int parse_flags)
+ {
+     int await_line_num, await_col_num;
+     int op;
++    JSSourceLoc start = { s->token.line_num, s->token.col_num };
+ 
+     switch(s->token.val) {
+     case '+':
+@@ -30065,15 +30093,18 @@
+             return -1;
+         switch(op) {
+         case '-':
++            emit_source_loc_again(s, start);
+             emit_op(s, OP_neg);
+             break;
+         case '+':
++            emit_source_loc_again(s, start);
+             emit_op(s, OP_plus);
+             break;
+         case '!':
+             emit_op(s, OP_lnot);
+             break;
+         case '~':
++            emit_source_loc_again(s, start);
+             emit_op(s, OP_not);
+             break;
+         case TOK_VOID:
+@@ -30093,11 +30124,14 @@
+             op = s->token.val;
+             if (next_token(s))
+                 return -1;
++            start = (JSSourceLoc){ s->token.line_num, s->token.col_num };
+             if (js_parse_unary(s, 0))
+                 return -1;
+             if (get_lvalue(s, &opcode, &scope, &name, &label, NULL, true, op))
+                 return -1;
+             emit_op(s, OP_dec + op - TOK_DEC);
++            if (js_is_member_lvalue(opcode))
++                emit_source_loc_again(s, start);
+             put_lvalue(s, opcode, scope, name, label, PUT_LVALUE_KEEP_TOP,
+                        false);
+         }
+@@ -30152,6 +30186,8 @@
+             if (get_lvalue(s, &opcode, &scope, &name, &label, NULL, true, op))
+                 return -1;
+             emit_op(s, OP_post_dec + op - TOK_DEC);
++            if (js_is_member_lvalue(opcode))
++                emit_source_loc_at(s, s->last_line_num, s->last_col_num);
+             put_lvalue(s, opcode, scope, name, label, PUT_LVALUE_KEEP_SECOND,
+                        false);
+             if (next_token(s))
+@@ -30172,18 +30208,29 @@
+                 return -1;
+             if (js_parse_unary(s, PF_POW_ALLOWED))
+                 return -1;
++            emit_source_loc_again(s, s->binary_loc);
+             emit_op(s, OP_pow);
+         }
+     }
+     return 0;
+ }
+ 
++static bool js_is_string_token(int tok)
++{
++    return tok == TOK_STRING || tok == TOK_TEMPLATE;
++}
++
++/// The operators of an expression without parentheses share the position where it starts, whatever their precedence. A chain of
++/// additions that makes a string has the positions of its operands.
+ /* allowed parse_flags: PF_IN_ACCEPTED */
+ static __exception int js_parse_expr_binary(JSParseState *s, int level,
+                                             int parse_flags)
+ {
+-    int op, opcode;
++    int op, opcode, add_count = 0;
+     const uint8_t *start_ptr = s->token.ptr;
++    const uint8_t *end_ptr = s->buf_ptr;
++    int first_token = s->token.val;
++    bool is_string;
+ 
+     if (level == 0) {
+         return js_parse_unary(s, PF_POW_ALLOWED);
+@@ -30213,7 +30260,9 @@
+         if (js_parse_expr_binary(s, level - 1, parse_flags))
+             return -1;
+     }
++    is_string = js_is_string_token(first_token) && s->last_ptr == end_ptr;
+     for(;;) {
++        JSSourceLoc loc = s->binary_loc;
+         op = s->token.val;
+         switch(level) {
+         case 1:
+@@ -30336,9 +30385,28 @@
+         }
+         if (next_token(s))
+             return -1;
+-        emit_source_loc(s);
++        if (opcode == OP_in || opcode == OP_instanceof)
++            loc = (JSSourceLoc){ s->token.line_num, s->token.col_num };
++        first_token = s->token.val;
++        end_ptr = s->buf_ptr;
+         if (js_parse_expr_binary(s, level - 1, parse_flags))
+             return -1;
++        if (opcode == OP_add) {
++            bool was_string = is_string;
++            if (js_is_string_token(first_token) && s->last_ptr == end_ptr)
++                is_string = true;
++            if ((is_string && s->token.val == '+') ||
++                (was_string && add_count > 0))
++                loc.line_num = 0;
++            add_count++;
++        } else {
++            is_string = false;
++            add_count = 0;
++        }
++        if (opcode == OP_eq || opcode == OP_neq || opcode == OP_strict_eq ||
++            opcode == OP_strict_neq)
++            loc.line_num = 0;
++        emit_source_loc_again(s, loc);
+         if (opcode == OP_in || opcode == OP_instanceof)
+             emit_source_range(s, start_ptr, s->last_ptr);
+         emit_op(s, opcode);
+@@ -30391,7 +30459,9 @@
+ static __exception int js_parse_coalesce_expr(JSParseState *s, int parse_flags)
+ {
+     int label1;
++    JSSourceLoc outer = s->binary_loc;
+ 
++    s->binary_loc = (JSSourceLoc){ s->token.line_num, s->token.col_num };
+     if (js_parse_logical_and_or(s, TOK_LOR, parse_flags))
+         return -1;
+     if (s->token.val == TOK_DOUBLE_QUESTION_MARK) {
+@@ -30412,6 +30482,7 @@
+         }
+         emit_label(s, label1);
+     }
++    s->binary_loc = outer;
+     return 0;
+ }
+ 
+@@ -30644,6 +30715,8 @@
+     op = s->token.val;
+     if (op == '=' || (op >= TOK_MUL_ASSIGN && op <= TOK_POW_ASSIGN)) {
+         int label;
++        JSSourceLoc loc = s->cur_func->last_source_loc;
++        JSSourceLoc op_loc = { s->token.line_num, s->token.col_num };
+         if (next_token(s))
+             return -1;
+         if (get_lvalue(s, &opcode, &scope, &name, &label, NULL, (op != '='), op) < 0)
+@@ -30661,6 +30734,10 @@
+         } else {
+             emit_op(s, op - TOK_MUL_ASSIGN + OP_mul);
+         }
++        if (op == '=')
++            emit_source_loc_again(s, loc);
++        else if (js_is_member_lvalue(opcode))
++            emit_source_loc_again(s, op_loc);
+         emit_source_range(s, start_ptr, s->last_ptr);
+         put_lvalue(s, opcode, scope, name, label, PUT_LVALUE_KEEP_TOP, false);
+     } else if (op >= TOK_LAND_ASSIGN && op <= TOK_DOUBLE_QUESTION_MARK_ASSIGN) {

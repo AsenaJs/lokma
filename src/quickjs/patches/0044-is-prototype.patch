@@ -1,0 +1,14 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -6107,8 +6107,10 @@
+     sh = get_shape_from_alloc(sh_alloc, hash_size);
+     JS_REF_COUNT(sh) = 1;
+     add_gc_object(rt, &sh->header, JS_GC_OBJ_TYPE_SHAPE);
+-    if (proto)
++    if (proto) {
+         js_dup(JS_MKPTR(JS_TAG_OBJECT, proto));
++        proto->is_prototype = true;
++    }
+     sh->proto = proto;
+     // prop_hash_end() depends on prop_hash_mask
+     sh->prop_hash_mask = hash_size - 1;
