@@ -44,7 +44,7 @@ fn from_literal(g: &JSGlobalObject, text: &[u8], kind: u8) -> JsResult<JSValue> 
     })
 }
 
-/// Returns `JSValue::ZERO` with the exception pending.
+/// Returns `JSValue::ZERO` with the exception pending. The `unsafe` block reads the bytes that the caller lends.
 ///
 /// # Safety
 /// `text` points at `length` bytes.
@@ -55,7 +55,6 @@ pub unsafe extern "C" fn Bun__Temporal__fromDateTimeLiteral(
     length: usize,
     kind: u8,
 ) -> JSValue {
-    // SAFETY: the caller's.
     let text = unsafe { bun_core::ffi::slice(text, length) };
     from_literal(global, text, kind).unwrap_or_else(|error| {
         if matches!(error, JsError::OutOfMemory) {
@@ -121,7 +120,8 @@ fn toml_text(g: &JSGlobalObject, value: JSValue) -> JsResult<Option<String>> {
 }
 
 /// Writes a date or a time of TOML into `buffer` and returns its length, or -1 if its year is outside of 0000 to 9999.
-/// The annotations of a calendar and of a zone, which TOML cannot carry, are left out.
+/// The annotations of a calendar and of a zone, which TOML cannot carry, are left out. The `unsafe` block copies into
+/// the buffer of the caller after its length has been checked.
 ///
 /// # Safety
 /// `buffer` points at `capacity` writable bytes.
@@ -138,7 +138,6 @@ pub unsafe extern "C" fn Bun__Temporal__toTOMLDateTime(
     };
     match text {
         Some(text) if text.starts_with(|first: char| first.is_ascii_digit()) && text.len() <= capacity => {
-            // SAFETY: the caller's, and the length is checked.
             unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), buffer, text.len()) };
             text.len() as i32
         }

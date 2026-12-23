@@ -70,15 +70,14 @@ fn checked(g: &JSGlobalObject, value: JSValue) -> JsResult<JSValue> {
     Ok(value)
 }
 
-/// `[[Get]]`, up the whole prototype chain.
+/// `[[Get]]`, up the whole prototype chain. `object` is an object. The `unsafe` call borrows `name` and `object`, which
+/// are live for its length, as the values of the two conversions below are.
 pub(crate) fn get(g: &JSGlobalObject, object: JSValue, name: &str) -> JsResult<JSValue> {
-    // SAFETY: `name` lives for the call, `object` is an object.
     let value = unsafe { Bun__Temporal__get(g.as_ptr(), object, name.as_ptr(), name.len()) };
     checked(g, value)
 }
 
 pub(crate) fn to_big_int(g: &JSGlobalObject, value: JSValue) -> JsResult<JSValue> {
-    // SAFETY: the two are live for the call.
     let value = unsafe { Bun__Temporal__toBigInt(g.as_ptr(), value) };
     checked(g, value)
 }
@@ -87,7 +86,6 @@ pub(crate) fn to_primitive_string(g: &JSGlobalObject, value: JSValue) -> JsResul
     if !value.is_object() {
         return Ok(value);
     }
-    // SAFETY: the two are live for the call.
     let value = unsafe { Bun__Temporal__toPrimitiveString(g.as_ptr(), value) };
     checked(g, value)
 }
