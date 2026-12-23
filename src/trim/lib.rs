@@ -9,6 +9,7 @@ mod icu_data;
 mod locales;
 mod model;
 mod plan;
+mod sealed;
 mod settings;
 mod summary;
 pub mod table;
@@ -26,6 +27,7 @@ pub use model::{
     UnseenCode, UnseenCodeCause, UsedFeature, UsedFeatures, UsedLocales, WitnessIndex,
 };
 pub use plan::{can_run_unseen_code, plan, read_feature_edges};
+pub use sealed::{CUTTABLE, ProgramUse, SealedProgram};
 pub use settings::collect_requirements;
 pub use summary::{write_log_lines, write_warning_lines};
 
