@@ -165,6 +165,19 @@ static void syntax_errors_speak_as_in_bun(void)
     CHECK(holds("String(new Proxy(function x() {}, {})) === 'function ProxyObject() { [native code] }'"));
 }
 
+static void a_call_takes_many_arguments(void)
+{
+    js("globalThis.many = Array.from({ length: 200000 }, (v, i) => i); 0");
+    CHECK(holds("Math.max(...many) === 199999 && ((...rest) => rest.length)(...many) === 200000"));
+    CHECK(holds("(function (a, b) { return arguments.length + b }).apply(null, many) === 200001"));
+    CHECK(holds("new (class { constructor(...all) { this.n = all.length } })(...many).n === 200000 && [].push(...many) === 200000"));
+    CHECK(holds("[...(function* (...all) { yield all.at(-1) })(...many)][0] === 199999"));
+    js("Math.max(...Array(700000))");
+    CHECK(threw("RangeError"));
+    CHECK(holds("(() => { try { return (() => 7).bind(null, ...many)(...many) } catch (e) { return e instanceof RangeError ? 7 : e } })() === 7"));
+    js("delete globalThis.many");
+}
+
 static void precompiled_builtins_can_be_read(void)
 {
     CHECK(holds("[...Iterator.zip([[1, 2], [3, 4]])].join('|') === '1,3|2,4'"));
@@ -231,5 +244,6 @@ RUN_TESTS({ "prepare", prepare },
     { "a module is linked again", a_module_is_linked_again },
     { "a var does not hide a binding of the module", a_var_does_not_hide_a_binding_of_the_module },
     { "syntax errors speak as in Bun", syntax_errors_speak_as_in_bun },
+    { "a call takes many arguments", a_call_takes_many_arguments },
     { "precompiled builtins can be read", precompiled_builtins_can_be_read },
     { "an error keeps its async context", an_error_keeps_its_async_context })

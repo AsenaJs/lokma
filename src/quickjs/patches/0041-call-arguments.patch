@@ -1,0 +1,32 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -220,6 +220,7 @@
+ } JSErrorEnum;
+ 
+ #define JS_MAX_LOCAL_VARS 65535
++#define JS_MAX_CALL_ARGUMENTS (640 * 1024)
+ #define JS_STACK_SIZE_MAX 65534
+ #define JS_STRING_LEN_MAX ((1 << 30) - 1)
+ // 1,024 bytes is about the cutoff point where it starts getting
+@@ -462,7 +463,7 @@
+     uint8_t *cur_pc; /* only used in bytecode functions : PC of the
+                         instruction after the call */
+     uint16_t var_ref_count; /* number of var refs */
+-    uint16_t arg_count;
++    uint32_t arg_count;
+     bool is_strict_mode;
+     bool is_constructor; /* true if invoked as a constructor (new) */
+     /* only used in generators. Current stack pointer value. NULL if
+@@ -45854,10 +45855,8 @@
+     }
+     if (js_get_length32(ctx, &len, array_arg))
+         return NULL;
+-    if (len > JS_MAX_LOCAL_VARS) {
+-        // XXX: check for stack overflow?
+-        JS_ThrowRangeError(ctx, "too many arguments in function call (only %d allowed)",
+-                           JS_MAX_LOCAL_VARS);
++    if (len > JS_MAX_CALL_ARGUMENTS) {
++        JS_ThrowStackOverflow(ctx);
+         return NULL;
+     }
+     /* avoid allocating 0 bytes */
