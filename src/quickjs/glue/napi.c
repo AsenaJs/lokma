@@ -866,7 +866,7 @@ napi_env lk_napi_env_for_v8(JSContext *ctx)
     if (!ctx && !list_empty(&state->envs))
         ctx = list_entry(state->envs.next, struct NapiEnv, link)->ctx;
     const napi_module module = { .nm_version = NAPI_VERSION_OF_PLAIN_MODULE, .nm_modname = "v8" };
-    return ctx ? napi_env_new(ctx, &module, "") : NULL;
+    return ctx ? napi_env_new(lk_context_host(ctx), &module, "") : NULL;
 }
 
 static void napi_env_release_hooks(napi_env env)
