@@ -47,8 +47,11 @@ export interface Reference {
   offset: number;
   kind: Kind;
   target: number;
-  /** Of a mark: what it says about the target. */
-  addend?: number;
+  /**
+   * Of a mark: the name that it refers to, and the number that it adds. The name says more than the target, since the
+   * linker makes one section of two that are equal.
+   */
+  mark?: { name: string; number: number };
 }
 
 interface LoadedSection extends SectionHeader {
@@ -302,7 +305,8 @@ class TableBuilder {
       switch (type) {
         case X64.None: {
           const target = known >= 0 ? known : candidates.length > 0 ? this.nodeAt(candidates[0]!) : -1;
-          if (target >= 0) list.push({ offset, kind: Kind.Mark, target, addend });
+          if (target >= 0)
+            list.push({ offset, kind: Kind.Mark, target, mark: { name: symbols.name(symbol), number: addend } });
           break;
         }
         case X64.Absolute64:

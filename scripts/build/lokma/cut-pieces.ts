@@ -183,6 +183,10 @@ class Splitter {
 
   #add(text: string, more: Partial<Piece> = {}): void {
     const declares = more.declares ?? [];
+    if (more.members?.length === 0) {
+      const { members: _, separator: __, end = "", ...rest } = more;
+      return this.#add(text + end, rest);
+    }
     this.pieces.push({ ...this.#uses(text, declares), text, declares, always: false, prepares: [], ...more });
   }
 
@@ -259,7 +263,7 @@ class Splitter {
     if (ts.isCallExpression(expression)) {
       const callee = this.#text(expression.expression);
       if (callee === "hideFromStack" && expression.arguments.every(ts.isIdentifier))
-        return this.#add("", { hides: expression.arguments.map(argument => argument.text) });
+        return this.#add("", { hides: expression.arguments.map(argument => this.#text(argument)) });
       const [first] = expression.arguments;
       const target = first && /^([A-Za-z_$][\w$]*)(\.prototype)?$/.exec(this.#text(first))?.[1];
       if (preparingCalls.test(callee) && target && this.#own.has(target))

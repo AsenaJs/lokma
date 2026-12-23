@@ -605,7 +605,7 @@ mod tests {
         out.number(8).list(8, &[11]);
         out.number(5).list(13, &[10]);
         out.number(1).list(14, &[12]);
-        out.number(1).number(2).list(0, &[3]);
+        out.number(1).number(1).list(0, &[3]);
         out.number(5);
         for (holder, target, words) in [
             (0, 1, &[0_i64][..]),

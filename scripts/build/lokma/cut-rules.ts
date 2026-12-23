@@ -169,6 +169,8 @@ class RuleBuilder {
   readonly #references: Reference[][];
   readonly #label: string[];
   readonly #demangled: string[];
+  /** Every name of a section: the linker makes one of functions that are equal, and it is what all of them were. */
+  readonly #allNames: string[][];
   readonly #tables = new Map<number, { shape: TableShape; rows: Row[] }>();
   readonly #byLabel = new Map<string, number>();
   readonly #words = new Map<string, number>();
@@ -191,6 +193,11 @@ class RuleBuilder {
     this.#flags = new Uint8Array(graph.count);
     this.#label = graph.names.map((names, node) => names[0] ?? graph.section[node]!);
     this.#demangled = demangle(this.#label);
+    const names = graph.names.map((own, node) => [
+      ...new Set([this.#label[node]!, ...own, ...(graph.aliases.get(node) ?? []).map(([, name]) => name)]),
+    ]);
+    demangle(names.flat());
+    this.#allNames = names.map(list => demangle(list).map(name => name.replace(/ \(\.llvm\.\d+\)$/, "")));
     graph.names.forEach((names, node) => {
       for (const name of names) if (!this.#byLabel.has(name)) this.#byLabel.set(name, node);
     });
@@ -204,12 +211,13 @@ class RuleBuilder {
     for (let node = 0; node < graph.count; node++) {
       if (graph.isRoot[node]) this.#flags[node]! |= SectionFlag.Root;
       if (graph.output[node] === ".got") this.#flags[node]! |= SectionFlag.Explicit | SectionFlag.Zeroed;
-      if (this.#isCode(node) && releases.test(this.#demangled[node]!)) this.#flags[node]! |= SectionFlag.Release;
+      if (this.#isCode(node) && this.#allNames[node]!.every(name => releases.test(name)))
+        this.#flags[node]! |= SectionFlag.Release;
       if (graph.isExported[node] && !graph.isRoot[node])
         this.#when(this.#always(), ["p:process.dlopen", "p:process.*", "g:*", "i:bun:ffi", "i:*"], node);
-      for (const { target, addend } of this.#references[node]!) {
-        const mark = marks[this.#label[target]!];
-        if (mark !== undefined && addend !== undefined) this.#learn(node, mark + addend);
+      for (const { mark } of this.#references[node]!) {
+        const prefix = mark && marks[mark.name];
+        if (prefix !== undefined) this.#learn(node, prefix + mark!.number);
       }
     }
     for (const [node, table] of this.#tables) this.#addRows(node, table.shape, table.rows);
@@ -584,15 +592,16 @@ class RuleBuilder {
     });
     for (let node = 0; node < this.#graph.count; node++) {
       if (!this.#isCode(node)) continue;
-      const name = this.#demangled[node]!;
-      const released = /^(?:core::ptr::drop_glue|core::mem::drop)::<(.*)/.exec(name)?.[1];
       const object = this.#graph.object[node]!.replace(/^.*\/obj\//, "");
-      const subject = released === undefined ? `${name}\nobj:${object}` : released.replace(containers, "");
-      const guard = guards.find(({ pattern }) => pattern.test(subject));
-      if (guard === undefined) continue;
-      guard.matches++;
-      if (guard.condition === "always") continue;
-      const words = guard.condition === "never" ? [] : guard.condition.split(" ");
+      const found = this.#allNames[node]!.map(name => {
+        const released = /^(?:core::ptr::drop_glue|core::mem::drop)::<(.*)/.exec(name)?.[1];
+        const subject = released === undefined ? `${name}\nobj:${object}` : released.replace(containers, "");
+        const guard = guards.find(({ pattern }) => pattern.test(subject));
+        if (guard !== undefined) guard.matches++;
+        return guard?.condition ?? "always";
+      });
+      if (found.includes("always")) continue;
+      const words = found.filter(condition => condition !== "never").flatMap(condition => condition.split(" "));
       this.#guards.set(
         node,
         [...new Set(words.flatMap(word => [word, ...allOf(word)]))].map(word => this.#word(word)),
@@ -691,6 +700,7 @@ function pathsIn(text: string): Set<string> {
       found.add(`${holder}.${member}`);
   for (const [, holder] of text.matchAll(/(?<![\w$"'}.])(?<!\}=)(process|Bun)(\[(?!["'])|[,;)])/g))
     found.add(`${holder}.*`);
+  if (/(?<!\})=console\b(?!\.)/.test(text)) found.add("console.*");
   return found;
 }
 

@@ -7,10 +7,18 @@
 #   never     no sealed program has it
 #   words     one of the words is known, as the first lines of cut-rules.ts describe them
 #
-# A sealed program loads no code from disk: without parser, bundler, package manager, debugger and command line.
+# Every start makes a transpiler with its options, also of a program that never uses one.
+always	^<?bun_bundler::(options_impl|analyze_transpiled_module)::|^<bun_bundler::entry_points::ServerEntryPoint>::generate$
+always	^<bun_bundler::transpiler::Transpiler>::(init|prepare|configure_defines|text_of_defined_node_env|run_env_loader|note_stated_jsx)$|^bun_bundler::transpiler::resolver_bundle_options_subset$
+always	^<?bun_js_parser::defines::|^<bun_js_parser::parser::Runtime::Features>::init_bundler_feature_flags$
+always	^bun_runtime::jsc_hooks::ensure_debugger$
+#
+# These lie in crates that a line below leaves out.
 always	^bun_js_printer::can_print|bun_js_printer::error::|PendingConnect>::drain_resolved|^<?bun_jsc::posix_signal_handle|as bun_jsc::JsClass>::from_js|^<?bun_http::header|^createProcessObject$|^sqlite3_libversion$
 always	^(bssl::)?(RAND_|OPENSSL_|CRYPTO_|ERR_|BCM_|SHA[0-9]|HMAC|SSL_(library_init|load_error_strings)|EVP_cleanup|EVP_(sha|md[45]|Digest|blake))
 always	^(bun_resolver::(fs|fs_full|dir_info|options|data_url|esm_failure)::|<bun_resolver::(fs|fs_full|dir_info|options|data_url)::)
+#
+# A sealed program loads no code from disk: without parser, bundler, package manager, debugger and command line.
 never	^<?&?\[?bun_(react_compiler|js_printer|bundler|install|install_jsc|install_types|patch|patch_jsc|js_parser|exe_format|ini|lint|format|sema|clap|tar|zip|watcher)::
 never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|run_compiled::(is|decode))
 never	^<?bun_runtime::(jsc_hooks::(transpile_|load_preloads|console_print_runtime)|bake::|test_runner::(?!timers)|api::(js_bundler|js_bundle_completion_task|js_transpiler|filesystem_router))
