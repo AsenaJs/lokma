@@ -881,37 +881,39 @@ interface Call {
   /** Statements that can run JavaScript, given what to run if they fail. */
   afterConversions?: (failure: string) => string[];
   removal?: Removal;
+  /** The caller has written the check of `removal` itself, to have it before what it does in front of the body. */
+  isChecked?: boolean;
 }
 
 /** The feature that a call into Rust is behind, if `--trim` can leave it out. */
 interface Removal {
   feature: number;
-  isIgnored: boolean;
 }
 
-function removalOf(feature: string | undefined, isIgnored = false): Removal | undefined {
+function removalOf(feature: string | undefined): Removal | undefined {
   if (feature === undefined) return undefined;
-  return { feature: featureNamed(removableFeatures(), feature).index, isIgnored };
+  return { feature: featureNamed(removableFeatures(), feature).index };
 }
 
-/** What runs in front of a call of `symbol`: the check, and the record that tells the link about it. */
-function guardStatements(removal: Removal | undefined, symbol: string, failure = "return LK_EMPTY;"): string[] {
-  if (!removal) return [];
-  const { feature, isIgnored } = removal;
-  const check = isIgnored
-    ? `if (Bun__RemovableFeature__isRemoved(${feature}))\n    return LK_UNDEFINED;`
-    : `if (!bindgen_includes(ctx, ${feature}))\n    ${failure}`;
-  const stub = isIgnored ? "BINDGEN_STUB_IGNORE" : "BINDGEN_STUB_THROW";
-  return [check, `BINDGEN_RECORD_REMOVABLE(${feature}, ${stub}, ${symbol});`];
+/** Throws `ERR_FEATURE_REMOVED` if the feature is not in the executable. It comes before anything that runs JavaScript. */
+function checkStatements(removal: Removal | undefined, failure = "return LK_EMPTY;"): string[] {
+  return removal ? [`if (!bindgen_includes(ctx, ${removal.feature}))\n    ${failure}`] : [];
 }
 
-const guardText = (removal: Removal | undefined, symbol: string, failure?: string) =>
-  guardStatements(removal, symbol, failure)
-    .map(statement => `${indent(statement, 4)}\n`)
-    .join("");
+/** Tells the link that the call of `symbol` behind it is behind the check. */
+function recordStatements(removal: Removal | undefined, symbol: string): string[] {
+  return removal ? [`BINDGEN_RECORD_REMOVABLE(${removal.feature}, BINDGEN_STUB_THROW, ${symbol});`] : [];
+}
+
+const statementsText = (statements: readonly string[]) =>
+  statements.map(statement => `${indent(statement, 4)}\n`).join("");
+
+/** Both, for a call that nothing has to be converted for. */
+const guardText = (removal: Removal | undefined, symbol: string) =>
+  statementsText([...checkStatements(removal), ...recordStatements(removal, symbol)]);
 
 function removalOfMember(type: ClassType, declared?: Signature, ofModule?: string): Removal | undefined {
-  return removalOf(declared?.removable ?? type.removable ?? ofModule, declared?.ignoredWhenRemoved);
+  return removalOf(declared?.removable ?? type.removable ?? ofModule);
 }
 
 /** Statements that convert the arguments and call the function. */
@@ -927,7 +929,7 @@ function callBody(signature: Signature, call: Call, elements: ElementFunctions):
   const owned = args.map(({ type }) => isOwned(type));
   const fails = owned.some(Boolean) ? "goto failed;" : failure;
   const declarations: string[] = [];
-  const lines: string[] = [];
+  const lines = call.isChecked ? [] : checkStatements(call.removal, failure);
   const last: string[] = [];
   args.forEach(({ type }, i) => {
     if (type instanceof VariadicType) return;
@@ -973,8 +975,7 @@ function callBody(signature: Signature, call: Call, elements: ElementFunctions):
     lines.push(`${externType(type)} passed${i} = { converted${i}, argument${i} };`);
     return isPassedByPointer(type) ? `&passed${i}` : `passed${i}`;
   });
-  assert(!call.removal?.isIgnored || !owned.some(Boolean), `${symbol}: an ignored call takes nothing that is owned`);
-  lines.push(...guardStatements(call.removal, symbol, fails));
+  lines.push(...recordStatements(call.removal, symbol));
   lines.push(...finish(`${symbol}(${["ctx", ...leading, ...passed].join(", ")})`));
   if (owned.some(Boolean)) {
     const releases = args.flatMap(({ type }, i) => releaseStatement(type, `converted${i}`, elements) || []);
@@ -1058,7 +1059,7 @@ const jsToNativeSymbol = (stem: string, name: string) => `js2native_bindgen_${st
 function sourceForFunction(fn: FunctionDefinition, elements: ElementFunctions, ofModule?: string): string {
   const { stem } = fn.origin!;
   const [first] = fn.signatures;
-  const removal = removalOf(first.removable ?? ofModule, first.ignoredWhenRemoved);
+  const removal = removalOf(first.removable ?? ofModule);
   const definitions = definitionsFor(fn.signatures.flatMap(signature => signature.args.map(arg => arg.type)));
   if (fn.isValue) {
     const [signature] = fn.signatures;
@@ -1354,6 +1355,8 @@ function setterSource(type: ClassType, getter: Getter, elements: ElementFunction
   const context = StaticContext.of("context", `${type.name}.${getter.name}`, undefined);
   const owned = isOwned(getter.type);
   const failure = owned ? "goto failed;" : "return LK_EMPTY;";
+  const check = statementsText(checkStatements(removal));
+  const record = statementsText(recordStatements(removal, symbol));
   const convert = convertInto(getter.type, "converted", "assigned", context, getter.name, failure, elements);
   const release = owned
     ? `\nfailed:\n${indent(releaseStatement(getter.type, "converted", elements), 4)}\n${lkReturn}`
@@ -1361,10 +1364,10 @@ function setterSource(type: ClassType, getter: Getter, elements: ElementFunction
   return `${definitionsFor([getter.type])}BINDGEN_HOST_CALL bool ${symbol}(${["JSContext *", ...(getter.isStatic ? [] : ["LkValue"]), externType(getter.type)].join(", ")});
 ${name}
 {
-${getter.isStatic ? "" : accessorReceiver(type, getter, "setter")}    LkValue assigned = bindgen_argument(frame, 0);
+${getter.isStatic ? "" : accessorReceiver(type, getter, "setter")}${check}    LkValue assigned = bindgen_argument(frame, 0);
     ${declare(convertedType(getter.type), "converted")} = { 0 };
 ${indent(`${context.definition}${convert}`, 4)}
-${guardText(removal, symbol, failure)}    return ${symbol}(${["ctx", ...(getter.isStatic ? [] : ["self"]), "converted"].join(", ")}) ? LK_UNDEFINED : LK_EMPTY;${release}
+${record}    return ${symbol}(${["ctx", ...(getter.isStatic ? [] : ["self"]), "converted"].join(", ")}) ? LK_UNDEFINED : LK_EMPTY;${release}
 }
 `;
 }
@@ -1448,10 +1451,11 @@ ${callBody(
       `void *wrapped = ${call};`,
       `return wrapped ? bindgen_create(ctx, ${self}, prototype, wrapped) : LK_EMPTY;`,
     ];
-    return `    ${takePrototype}
+    const call = returnsPointer ? { symbol, finish } : { symbol, leading: ["prototype"] };
+    return `${statementsText(checkStatements(removal))}    ${takePrototype}
     if (prototype == LK_EMPTY)
     ${lkReturn}
-${callBody(signature, returnsPointer ? { symbol, finish, removal } : { symbol, leading: ["prototype"], removal }, elements)}`;
+${callBody(signature, { ...call, removal, isChecked: true }, elements)}`;
   };
   const text = hostFunctionBody(name, "static ", construct, body, "");
   const open = `static ${hostFunctionPrototype(name)}\n{\n`;

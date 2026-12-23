@@ -3061,8 +3061,6 @@ export interface SignatureOptions extends SignatureColumns, EntryColumns {
   replacesBoundFunction?: boolean;
   /** The feature of `src/trim/features` that the body belongs to: `--trim` can leave the body out, and a call then throws `ERR_FEATURE_REMOVED`. Defaults to the class's, and that to the module's. */
   removable?: string;
-  /** With `removable`: a call of a removed function does nothing and answers `undefined`, for one that the runtime calls by itself. */
-  ignoredWhenRemoved?: boolean;
 }
 
 /** What `b.fn` takes. */
@@ -3104,7 +3102,6 @@ export class Signature {
   readonly cppInlineBody: { name: string; header: string } | undefined;
   readonly length: number | undefined;
   readonly removable: string | undefined;
-  readonly ignoredWhenRemoved: boolean;
   readonly columns: SignatureColumns & EntryColumns;
   /** `hasThisValue`: the body is also handed its own JS object. `isProperty`: JS can call it, so each argument is converted from a JS value. */
   constructor(
@@ -3149,10 +3146,8 @@ export class Signature {
       "calledFromCpp",
       "static",
       "removable",
-      "ignoredWhenRemoved",
     ]);
     this.removable = options.removable;
-    this.ignoredWhenRemoved = options.ignoredWhenRemoved ?? false;
     this.length = options.length;
     this.givenName = options.name;
     this.namedAsBound = options.namedAsBound ?? false;

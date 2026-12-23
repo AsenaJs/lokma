@@ -19,16 +19,17 @@ const web = [
   "src/jsc/webcore/FetchHeaders.bind.ts",
   "src/runtime/node/MIMEType.bind.ts",
 ];
-const blob = path.join(output, "Blob.bind.ts");
 const library = path.join(root, "src/codegen/bindgen-lib.ts");
-writeFileSync(
-  blob,
-  readFileSync(path.join(import.meta.dir, "blob-schema.ts"), "utf8").replace(
-    /"[^"]*bindgen-lib\.ts"/,
-    JSON.stringify(library),
-  ),
-);
-const sources = [path.join(root, "src/jsc/bindgen_test.bind.ts"), blob, ...web.map(file => path.join(root, file))];
+const own = [
+  ["blob-schema.ts", "Blob.bind.ts"],
+  ["removable-schema.ts", "Removable.bind.ts"],
+].map(([source, name]) => {
+  const written = path.join(output, name!);
+  const text = readFileSync(path.join(import.meta.dir, source!), "utf8");
+  writeFileSync(written, text.replace(/"[^"]*bindgen-lib\.ts"/, JSON.stringify(library)));
+  return written;
+});
+const sources = [path.join(root, "src/jsc/bindgen_test.bind.ts"), ...own, ...web.map(file => path.join(root, file))];
 const generator = Bun.spawnSync({
   cmd: [
     process.execPath,
