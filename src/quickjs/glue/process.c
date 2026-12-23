@@ -1600,7 +1600,7 @@ enum {
 #define PROCESS_FUNCTION(key, count, body) { key, LK_LAZY_FUNCTION, PROCESS_ANY, count, .function = body }
 #define PROCESS_NATIVE(key, count, body) PROCESS_FUNCTION(key, count, bindgen_NodeProcess_js##body)
 #define PROCESS_VALUE(key, make) { key, LK_LAZY_VALUE, PROCESS_ANY, 0, .value = make }
-#define PROCESS_BUILTIN(key, export) { key, LK_LAZY_BUILTIN_FUNCTION, PROCESS_ANY, 0, .text = export }
+#define PROCESS_BUILTIN(key, export) { key, LK_LAZY_UNNAMED_BUILTIN_FUNCTION, PROCESS_ANY, 0, .text = export }
 #define PROCESS_STRING(key, value) { key, LK_LAZY_TEXT, PROCESS_ANY, 0, .text = value }
 #define PROCESS_ACCESSOR(key, flags, getter, setter) { key, LK_LAZY_ACCESSOR, flags, 0, .accessor = { getter, setter } }
 
