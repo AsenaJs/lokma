@@ -401,6 +401,11 @@ static void a_disposed_graph_loads_nothing(void)
     jobs();
     CHECK(contexts[first].is_stopped);
     CHECK(holds("failed.code === 'ERR_INVALID_STATE' && late.code === 'ERR_INVALID_STATE'"));
+    js("globalThis.b = make(); load(b, '/app/d.mjs')");
+    jobs();
+    js("globalThis.late = undefined; loaded.dyn().catch(reason => { late = reason }); b.dispose()");
+    jobs();
+    CHECK(holds("late.code === 'ERR_INVALID_STATE' && ModuleGraph.current === undefined"));
     CHECK(holds("[() => a.run(() => 1), () => r.req()].every(call => { try { call(); return false } catch (error) { return error.code === 'ERR_INVALID_STATE' } })"));
 }
 

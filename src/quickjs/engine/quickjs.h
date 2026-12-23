@@ -1352,17 +1352,18 @@ JS_EXTERN void JS_SetDynamicImportFunc(JSRuntime *rt, JSDynamicImportFunc *func,
 JS_EXTERN void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
                                           JSModuleNormalizeFunc2 *module_normalize);
 
-// pass promise=JS_EXCEPTION and exception=<something> if an exception
-// occurred during module loading; pass exception=JS_UNDEFINED otherwise
 /// Gives `import.meta` for the code of `function`, a new reference, or undefined for the object that the engine makes. It is asked at each
-/// `import.meta`, and once before the body of a module that contains one runs, after its dependencies. An exception then fails the module.
+/// `import.meta`, and once with `is_before_body` right before the body of a module that contains one runs, after its dependencies. An exception
+/// then fails the module. A module that was read from bytecode is not known to contain one, so only its reads are asked for.
 typedef JSValue JSImportMetaFunc(JSContext *ctx, JSValueConst function,
-                                 void *opaque);
+                                 bool is_before_body, void *opaque);
 JS_EXTERN void JS_SetImportMetaFunc(JSRuntime *rt, JSImportMetaFunc *func,
                                     void *opaque);
 /// Goes before `JS_SetDynamicImportFunc`.
 JS_EXTERN void JS_SetImportCallFunc(JSRuntime *rt, JSImportCallFunc *func,
                                     void *opaque);
+// pass promise=JS_EXCEPTION and exception=<something> if an exception
+// occurred during module loading; pass exception=JS_UNDEFINED otherwise
 JS_EXTERN int JS_FinishDynamicImport(JSContext *ctx, JSValue token,
                                      JSValue promise, JSValue exception);
 

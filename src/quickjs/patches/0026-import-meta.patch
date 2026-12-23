@@ -17,10 +17,10 @@
      bool resolved;
      bool func_created;
      JSModuleStatus status : 8;
-@@ -28962,6 +28965,14 @@
+@@ -28961,6 +28964,14 @@
+     emit_label(s, label_next);
  }
  
- /* allowed parse_flags: PF_POSTFIX_CALL */
 +static void js_note_import_meta(JSFunctionDef *fd)
 +{
 +    while (fd->parent)
@@ -29,9 +29,9 @@
 +        fd->module->has_import_meta = true;
 +}
 +
+ /* allowed parse_flags: PF_POSTFIX_CALL */
  static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
  {
-     FuncCallType call_type;
 @@ -29232,6 +29243,7 @@
                  return js_parse_error(s, "import.meta is only valid inside modules.");
              if (next_token(s))
@@ -64,7 +64,7 @@
 +
 +    if (rt->import_meta) {
 +        meta = rt->import_meta(ctx, rt->current_stack_frame->cur_func,
-+                               rt->import_meta_opaque);
++                               false, rt->import_meta_opaque);
 +        if (!JS_IsUndefined(meta))
 +            return meta;
 +    }
@@ -81,7 +81,7 @@
 +    JSValue meta;
 +
 +    if (rt->import_meta && m->has_import_meta) {
-+        meta = rt->import_meta(ctx, m->func_obj, rt->import_meta_opaque);
++        meta = rt->import_meta(ctx, m->func_obj, true, rt->import_meta_opaque);
 +        if (JS_IsException(meta)) {
 +            JSValue error, promise;
 +            if (JS_IsUncatchableError(rt->current_exception))
@@ -116,14 +116,15 @@
          state = JS_PromiseState(ctx, promise);
 --- a/quickjs.h
 +++ b/quickjs.h
-@@ -1352,6 +1352,12 @@
+@@ -1350,6 +1350,13 @@
+ JS_EXTERN void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
+                                           JSModuleNormalizeFunc2 *module_normalize);
  
- // pass promise=JS_EXCEPTION and exception=<something> if an exception
- // occurred during module loading; pass exception=JS_UNDEFINED otherwise
 +/// Gives `import.meta` for the code of `function`, a new reference, or undefined for the object that the engine makes. It is asked at each
-+/// `import.meta`, and once before the body of a module that contains one runs, after its dependencies. An exception then fails the module.
++/// `import.meta`, and once with `is_before_body` right before the body of a module that contains one runs, after its dependencies. An exception
++/// then fails the module. A module that was read from bytecode is not known to contain one, so only its reads are asked for.
 +typedef JSValue JSImportMetaFunc(JSContext *ctx, JSValueConst function,
-+                                 void *opaque);
++                                 bool is_before_body, void *opaque);
 +JS_EXTERN void JS_SetImportMetaFunc(JSRuntime *rt, JSImportMetaFunc *func,
 +                                    void *opaque);
  /// Goes before `JS_SetDynamicImportFunc`.

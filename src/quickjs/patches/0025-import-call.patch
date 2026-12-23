@@ -67,13 +67,13 @@
  /* module loader with import attributes support */
  typedef JSModuleDef *JSModuleLoaderFunc2(JSContext *ctx,
                                           const char *module_name, void *opaque,
-@@ -1344,6 +1352,9 @@
+@@ -1342,6 +1350,9 @@
+ JS_EXTERN void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
+                                           JSModuleNormalizeFunc2 *module_normalize);
  
- // pass promise=JS_EXCEPTION and exception=<something> if an exception
- // occurred during module loading; pass exception=JS_UNDEFINED otherwise
 +/// Goes before `JS_SetDynamicImportFunc`.
 +JS_EXTERN void JS_SetImportCallFunc(JSRuntime *rt, JSImportCallFunc *func,
 +                                    void *opaque);
+ // pass promise=JS_EXCEPTION and exception=<something> if an exception
+ // occurred during module loading; pass exception=JS_UNDEFINED otherwise
  JS_EXTERN int JS_FinishDynamicImport(JSContext *ctx, JSValue token,
-                                      JSValue promise, JSValue exception);
- 

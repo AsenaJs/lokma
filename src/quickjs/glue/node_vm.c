@@ -926,7 +926,7 @@ static bool node_vm_put_sandbox_first(JSContext *ctx, JSValueConst sandbox)
 
 static JSValue node_vm_eval(JSContext *ctx, JSValueConst this_value, const char *input, size_t length, const char *filename, int line, int flags, int scope);
 static int node_vm_import_call(JSContext *ctx, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSValueConst *resolving_functions, void *opaque);
-static JSValue node_vm_import_meta(JSContext *ctx, JSValueConst function, void *opaque);
+static JSValue node_vm_import_meta(JSContext *ctx, JSValueConst function, bool is_before_body, void *opaque);
 static int node_vm_ensure_can_compile(JSContext *ctx, const JSCompileInfo *info, void *opaque);
 
 /// Stands in front of the module loader for `import()` and `eval`. Nothing of this costs a program that never uses `node:vm`.
@@ -2780,23 +2780,24 @@ static JSFunctionBytecode *node_vm_module_bytecode(const JSModuleDef *definition
     return JS_GetFunctionBytecode(definition->func_obj);
 }
 
-/// The `import.meta` of a `vm.Module`, for the code of one. It is made when the engine first asks: before the body of the module runs and
-/// after its dependencies have run.
-static JSValue node_vm_import_meta(JSContext *ctx, JSValueConst function, void *opaque)
+/// The `import.meta` of a `vm.Module`, for the code of one. `initializeImportMeta` fills it in once, right before the body of the module
+/// runs. Who reads it earlier, through the namespace or in a cycle, gets the same object and it is empty, as in Bun.
+static JSValue node_vm_import_meta(JSContext *ctx, JSValueConst function, bool is_before_body, void *opaque)
 {
     LkInstance *code = node_vm_code_of(ctx->rt, JS_GetFunctionBytecode(function));
     LkInstance *instance = code && JS_IsObject(code->slots[NODE_VM_CODE_MODULE]) ? node_vm_module_of(ctx->rt, code->slots[NODE_VM_CODE_MODULE]) : NULL;
     if (!instance)
         return JS_UNDEFINED;
-    if (JS_IsObject(instance->slots[NODE_VM_MODULE_META]))
-        return js_dup(instance->slots[NODE_VM_MODULE_META]);
     JSContext *realm = node_vm_module_realm(ctx, instance);
-    JSValue meta = JS_NewObjectProto(realm, JS_NULL);
-    if (JS_IsException(meta))
-        return meta;
-    node_vm_module_put(ctx, instance, NODE_VM_MODULE_META, js_dup(meta));
+    if (!JS_IsObject(instance->slots[NODE_VM_MODULE_META])) {
+        JSValue made = JS_NewObjectProto(realm, JS_NULL);
+        if (JS_IsException(made))
+            return made;
+        node_vm_module_put(ctx, instance, NODE_VM_MODULE_META, made);
+    }
+    JSValue meta = js_dup(instance->slots[NODE_VM_MODULE_META]);
     JSValueConst initialize = instance->slots[NODE_VM_MODULE_INITIALIZE_META];
-    if (JS_IsFunction(ctx, initialize)) {
+    if (is_before_body && JS_IsFunction(ctx, initialize)) {
         JSValueConst arguments[] = { meta, instance->slots[NODE_VM_MODULE_WRAPPER] };
         JSValue result = JS_Call(realm, initialize, JS_UNDEFINED, countof(arguments), arguments);
         if (JS_IsException(result)) {

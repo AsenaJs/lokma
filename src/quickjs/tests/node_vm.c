@@ -567,6 +567,13 @@ static void import_meta_is_made_before_the_body(void)
     js("log.length = 0; var broken = linked(source('log.push(\"body\"); await 1; import.meta', { meta() { throw 5 } })), over = linked(source('import \"bad\"; log.push(\"over\")'), broken); over.native.evaluate().catch(e => log.push(e))");
     jobs();
     IS("log.join() + broken.status + over.status", "5errorederrored");
+    js("log.length = 0; var early = linked(source('export const f = () => import.meta; export function g() { return import.meta } log.push(import.meta === seen)', noted('early'))), seen = early.namespace.g()");
+    IS("log.length + text(seen) + (Object.getPrototypeOf(seen) === null)", "0{}true");
+    js("early.native.evaluate()");
+    IS("log.join() + seen.name", "meta of early,trueearly");
+    js("log.length = 0; var refused = linked(source('export function f() { return import.meta } log.push(\"body\")', { meta(meta) { log.push('asked'); throw 6 } }))");
+    js("log.push(typeof refused.namespace.f()); log.push(failure(() => refused.native.evaluate()))");
+    IS("log.join() + refused.status", "object,asked,6errored");
     js("var gone; (() => { const own = linked(source('import.meta.x', { meta(meta, module) { meta.module = module } })); own.native.evaluate(); gone = new WeakRef(own) })()");
     jobs();
     collect();

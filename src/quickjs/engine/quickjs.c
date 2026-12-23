@@ -28966,7 +28966,6 @@ static void optional_chain_test(JSParseState *s, int *poptional_chaining_label,
     emit_label(s, label_next);
 }
 
-/* allowed parse_flags: PF_POSTFIX_CALL */
 static void js_note_import_meta(JSFunctionDef *fd)
 {
     while (fd->parent)
@@ -28975,6 +28974,7 @@ static void js_note_import_meta(JSFunctionDef *fd)
         fd->module->has_import_meta = true;
 }
 
+/* allowed parse_flags: PF_POSTFIX_CALL */
 static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
 {
     FuncCallType call_type;
@@ -33568,8 +33568,6 @@ static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
 }
 
 
-/* Prepare a module to be executed by resolving all the imported
-   variables. */
 static void js_replace_var_ref(JSContext *ctx, JSVarRef **slot, JSVarRef *var_ref)
 {
     JSVarRef *old = *slot;
@@ -33579,6 +33577,8 @@ static void js_replace_var_ref(JSContext *ctx, JSVarRef **slot, JSVarRef *var_re
         free_var_ref(ctx->rt, old);
 }
 
+/* Prepare a module to be executed by resolving all the imported
+   variables. */
 static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
                                    JSModuleDef **pstack_top, int index)
 {
@@ -33873,7 +33873,7 @@ static JSValue js_import_meta(JSContext *ctx)
 
     if (rt->import_meta) {
         meta = rt->import_meta(ctx, rt->current_stack_frame->cur_func,
-                               rt->import_meta_opaque);
+                               false, rt->import_meta_opaque);
         if (!JS_IsUndefined(meta))
             return meta;
     }
@@ -34396,7 +34396,7 @@ static JSValue js_run_module_body(JSContext *ctx, JSModuleDef *m)
     JSValue meta;
 
     if (rt->import_meta && m->has_import_meta) {
-        meta = rt->import_meta(ctx, m->func_obj, rt->import_meta_opaque);
+        meta = rt->import_meta(ctx, m->func_obj, true, rt->import_meta_opaque);
         if (JS_IsException(meta)) {
             JSValue error, promise;
             if (JS_IsUncatchableError(rt->current_exception))
