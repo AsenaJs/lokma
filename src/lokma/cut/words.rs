@@ -170,7 +170,7 @@ impl Words {
             || (self.globals.iter()).any(|(name, is_made)| *is_made && is_worker(name));
         let is_code = |text: &[u8]| {
             text.strip_prefix(b"data:").is_some_and(|rest| {
-                let mut parts = rest.split(|byte| matches!(byte, b',' | b';'));
+                let mut parts = bun_core::strings::split_any(rest, b",;");
                 parts.next().is_some_and(|kind| kind.ends_with(b"script"))
             })
         };

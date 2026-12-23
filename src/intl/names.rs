@@ -3,12 +3,12 @@
 
 use crate::tables;
 
-/// The name under `type;code`, or `style/type;code`. A key without `;` is one of the words of the language.
+/// The name under `type;code`, or `style/type;code`. A key without `;` is one of the words of the language, the two
+/// tables share no key.
 pub fn display_name(language: u8, key: &[u8]) -> Option<&'static str> {
     let language = tables::language(language);
-    if key.contains(&b';') {
-        language.names.value(key)
-    } else {
-        language.words.value(key)
-    }
+    language
+        .names
+        .value(key)
+        .or_else(|| language.words.value(key))
 }

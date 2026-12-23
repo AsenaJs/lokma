@@ -15,6 +15,14 @@ use std::time::Instant;
 
 use lokma_cut::{Order, Tables, compact, cut};
 
+fn say(device: &str, line: std::fmt::Arguments<'_>) {
+    use std::io::Write as _;
+    let stream = std::fs::OpenOptions::new().append(true).open(device);
+    stream
+        .and_then(|mut stream| writeln!(stream, "{line}"))
+        .expect("cannot write");
+}
+
 fn main() {
     let mut arguments: Vec<String> = std::env::args().skip(1).collect();
     let words = arguments
@@ -40,11 +48,14 @@ fn main() {
             assert!(!rules.has_bytecode(), "nothing here compiles bytecode");
             let kept = rules.keep(&tables, words.lines().map(str::as_bytes));
             let texts: Vec<Vec<u8>> = rules.texts(&kept).map(|(_, text)| text.to_vec()).collect();
-            println!(
-                "{} built-in modules and functions with {} bytes, marked after {:?}",
-                texts.len(),
-                texts.iter().map(Vec::len).sum::<usize>(),
-                started.elapsed()
+            say(
+                "/dev/stdout",
+                format_args!(
+                    "{} built-in modules and functions with {} bytes, marked after {:?}",
+                    texts.len(),
+                    texts.iter().map(Vec::len).sum::<usize>(),
+                    started.elapsed()
+                ),
             );
             let nodes = (0..rules.node_count()).filter(|&node| kept.has_node(node));
             let mut lines: String = nodes
@@ -61,11 +72,14 @@ fn main() {
         None => compact(&bytes, &tables, order),
     }
     .unwrap_or_else(|error| panic!("{error}"));
-    println!(
-        "{} sections, tables read in {read:?}, all in {:?}, {} bytes",
-        tables.sections.len(),
-        started.elapsed(),
-        result.len()
+    say(
+        "/dev/stdout",
+        format_args!(
+            "{} sections, tables read in {read:?}, all in {:?}, {} bytes",
+            tables.sections.len(),
+            started.elapsed(),
+            result.len()
+        ),
     );
     std::fs::write(output, result).expect("cannot write the output");
     std::fs::set_permissions(output, std::fs::Permissions::from_mode(0o755)).expect("chmod");

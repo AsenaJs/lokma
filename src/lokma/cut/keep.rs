@@ -4,6 +4,7 @@
 use crate::rules::{Kept, Rules};
 use crate::words::{Parts, identifiers, without_node};
 use crate::{Needs, Tables};
+use bun_sort::SharedSort as _;
 
 /// How many modules the line names.
 const MOST_MODULES: usize = 10;
@@ -61,7 +62,7 @@ pub fn modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) -> (Vec<V
         rules.keep(tables, words)
     };
     let mut names: Vec<_> = needs.names_without_prefix.iter().collect();
-    names.sort_unstable();
+    names.shared_sort_unstable();
     names.dedup();
     let mut modules: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut before = None;
@@ -81,7 +82,7 @@ pub fn modules_in_doubt(rules: &Rules, tables: &Tables, needs: &Needs) -> (Vec<V
             modules.push((more, module));
         }
     }
-    modules.sort_by(|(one, name), (other, second)| other.cmp(one).then(name.cmp(second)));
+    modules.shared_sort_by(|(one, name), (other, second)| other.cmp(one).then(name.cmp(second)));
     let others = modules.len().saturating_sub(MOST_MODULES);
     modules.truncate(MOST_MODULES);
     let modules = modules.into_iter().map(|(_, name)| name).collect();

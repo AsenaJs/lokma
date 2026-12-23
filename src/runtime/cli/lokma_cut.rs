@@ -9,6 +9,7 @@
 //! | `mark` | what the program can reach |
 //! | `words=` and a path | none: the build ends with the words that the program uses in that file, one in a line, or behind a `!` the reason why everything stays. For a shadow run (`src/lokma/cut/shadow.rs`) |
 
+use bun_sort::SharedSort as _;
 use bun_bundler::options::{OutputFile, OutputKind, Side};
 use bun_core::{Global, Output, strings};
 use bun_options_types::context::BundlerOptions;
@@ -154,7 +155,7 @@ fn describe(words: Words) -> Vec<u8> {
     match words.finish() {
         Ok(Needs { mut words, .. }) => {
             words.retain(|word| bun_core::strings::index_of_any(word, b"\r\n").is_none());
-            words.sort_unstable();
+            words.shared_sort_unstable();
             words.dedup();
             words.push(Vec::new());
             words.join(&b'\n')

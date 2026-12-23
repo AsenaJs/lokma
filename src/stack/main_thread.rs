@@ -84,6 +84,14 @@ mod linux {
         unsafe { libc::_exit(0) }
     }
 
+    fn say(device: &str, line: std::fmt::Arguments<'_>) {
+        use std::io::Write as _;
+        let stream = std::fs::OpenOptions::new().append(true).open(device);
+        stream
+            .and_then(|mut stream| writeln!(stream, "{line}"))
+            .expect("cannot write");
+    }
+
     fn run_for_javascript() {
         const MIB: usize = 1024 * 1024;
         let hard = stack_limit().rlim_max;
@@ -94,7 +102,10 @@ mod linux {
             (120 * MIB, None, 120 * MIB),
         ] {
             if hard < 120 * MIB as libc::rlim_t {
-                println!("main thread for JavaScript: left out, the hard limit is {hard}");
+                say(
+                    "/dev/stdout",
+                    format_args!("main thread for JavaScript: left out, the hard limit is {hard}"),
+                );
                 return;
             }
             let mut status = 0;
@@ -108,7 +119,10 @@ mod linux {
             }
             assert_eq!(status, 0, "limit of {soft} bytes, at most {most:?}");
         }
-        println!("main thread for JavaScript: ok");
+        say(
+            "/dev/stdout",
+            format_args!("main thread for JavaScript: ok"),
+        );
     }
 
     pub(crate) fn run() {
@@ -129,9 +143,12 @@ mod linux {
             (libc::RLIM_INFINITY, 8 * MIB),
         ] {
             if limit > own.rlim_max {
-                println!(
-                    "main thread: limit of {limit} bytes left out, the hard limit is {}",
-                    own.rlim_max
+                say(
+                    "/dev/stdout",
+                    format_args!(
+                        "main thread: limit of {limit} bytes left out, the hard limit is {}",
+                        own.rlim_max
+                    ),
                 );
                 continue;
             }
@@ -148,7 +165,7 @@ mod linux {
             ran += 1;
         }
         assert_ne!(ran, 0, "no limit was run");
-        println!("main thread: ok");
+        say("/dev/stdout", format_args!("main thread: ok"));
     }
 }
 
