@@ -127,6 +127,11 @@ const lazyBuiltinModule = 4;
 const lazyBuiltinFunctions = [5, 6];
 const bindgenBuiltin = 5;
 const bindgenAlias = 6;
+/**
+ * Properties with a getter. `console.log` of an object reads them all, and no text of the program has their names. It takes
+ * a getter that throws for `undefined`, so one that was left out would print a wrong value without an error.
+ */
+const bindgenAccessors = [1, 2];
 
 const objectOf: Record<string, string> = {
   bun_object_table: "p:Bun.",
@@ -395,7 +400,8 @@ class RuleBuilder {
         const isAlways =
           row.name === undefined ||
           row.name.startsWith("[Symbol.") ||
-          (kind === "classes" && (row.key !== 0 || row.kind === bindgenBuiltin));
+          (kind === "classes" && (row.key !== 0 || row.kind === bindgenBuiltin)) ||
+          (kind === "classes" && bindgenAccessors.includes(row.kind) && !this.#label[table]!.endsWith("_constructor"));
         if (isAlways) this.#edge(table, row.node);
         else
           this.#when(
