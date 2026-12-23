@@ -7,6 +7,7 @@ LkStringImpl *JSC__Identifier__create(JSContext *ctx, const EncodedSlice *name);
 #define PROPERTY_PROTOTYPE_LIMIT 40000
 #define PROPERTY_HEADER_SHAPES 4
 #define PROPERTY_STRUCTURE_LIMIT 4096
+#define PROPERTY_IMPL_CACHE 256
 
 typedef enum PropertyBuiltin {
     PROPERTY_METHOD,
@@ -98,6 +99,9 @@ typedef struct PropertyCache {
     uint32_t count;
     uint32_t limit;
     JSAtom builtins[PROPERTY_BUILTIN_COUNT];
+    /// The atoms of names that Rust keeps, for example those of columns. Each entry holds both until the next sweep that finds the
+    /// name with no other owner.
+    PropertyName impl_atoms[PROPERTY_IMPL_CACHE];
 } PropertyCache;
 
 typedef struct PropertyHeaderShape {
@@ -177,6 +181,13 @@ static void property_cache_clear(JSRuntime *rt, void *opaque)
             JS_FreeAtomRT(rt, cache->builtins[i]);
         cache->builtins[i] = JS_ATOM_NULL;
     }
+    for (int i = 0; i < PROPERTY_IMPL_CACHE; i++) {
+        if (!cache->impl_atoms[i].atom)
+            continue;
+        JS_FreeAtomRT(rt, cache->impl_atoms[i].atom);
+        lk_impl_deref(cache->impl_atoms[i].impl);
+        cache->impl_atoms[i] = (PropertyName){ 0 };
+    }
 }
 
 static const LkStateOps property_cache_ops = {
@@ -223,6 +234,14 @@ static void property_cache_rebuild(JSRuntime *rt, PropertyCache *cache, uint32_t
 static void property_sweep(JSRuntime *rt)
 {
     PropertyCache *cache = property_cache(rt);
+    for (int i = 0; i < PROPERTY_IMPL_CACHE; i++) {
+        PropertyName *entry = &cache->impl_atoms[i];
+        if (entry->atom && atomic_load_explicit(&entry->impl->ref_count, memory_order_relaxed) == LK_IMPL_REF) {
+            JS_FreeAtomRT(rt, entry->atom);
+            lk_impl_deref(entry->impl);
+            *entry = (PropertyName){ 0 };
+        }
+    }
     if (!cache->limit)
         cache->limit = PROPERTY_CACHE_START;
     if (cache->count < cache->limit)
@@ -320,12 +339,38 @@ static JSAtom property_atom_of_impl(JSContext *ctx, const LkStringImpl *impl)
 
 static JSAtom property_atom_of_bun(JSContext *ctx, const BunString *string)
 {
-    JSValue text = lk_from_bun(ctx, string);
-    if (JS_IsException(text))
-        return JS_ATOM_NULL;
-    JSAtom atom = JS_ValueToAtom(ctx, text);
-    JS_FreeValue(ctx, text);
-    return atom;
+    switch (string->tag) {
+    case LK_BUN_STRING_IMPL: {
+        LkStringImpl *impl = string->impl.wtf;
+        uint32_t flags = atomic_load_explicit(&impl->hash_and_flags, memory_order_relaxed);
+        if (unlikely(flags & LK_IMPL_SYMBOL))
+            return property_atom_of_impl(ctx, impl);
+        if (!(flags & LK_IMPL_ATOM))
+            return property_atom_of_characters(ctx, impl->characters, impl->length, !(flags & LK_IMPL_8_BIT));
+        JSRuntime *rt = JS_GetRuntime(ctx);
+        PropertyCache *cache = property_cache(rt);
+        uint32_t slot = (uint32_t)(((uintptr_t)impl >> 4) ^ ((uintptr_t)impl >> 12)) & (PROPERTY_IMPL_CACHE - 1);
+        PropertyName *entry = &cache->impl_atoms[slot];
+        if (likely(entry->atom && entry->impl == impl))
+            return JS_DupAtom(ctx, entry->atom);
+        JSAtom atom = property_atom_of_characters(ctx, impl->characters, impl->length, !(flags & LK_IMPL_8_BIT));
+        if (unlikely(atom == JS_ATOM_NULL))
+            return JS_ATOM_NULL;
+        if (entry->atom) {
+            JS_FreeAtomRT(rt, entry->atom);
+            lk_impl_deref(entry->impl);
+        }
+        lk_impl_ref(impl);
+        entry->impl = impl;
+        entry->atom = JS_DupAtom(ctx, atom);
+        return atom;
+    }
+    case LK_BUN_STRING_SLICE:
+    case LK_BUN_STRING_STATIC:
+        return property_atom_of_slice(ctx, &string->impl.encoded);
+    default:
+        return JS_ATOM_empty_string;
+    }
 }
 
 static bool property_atom_is_index(JSContext *ctx, JSAtom atom)
@@ -427,7 +472,8 @@ static JSShape *property_pin(JSContext *ctx, JSShape *sh)
 static JSValue property_from_shape(JSContext *ctx, JSShape *sh, const JSObject *source)
 {
     uint32_t count = sh->prop_count;
-    JSProperty *props = js_malloc(ctx, sizeof(*props) * (count ? count : 1));
+    JSProperty small[32];
+    JSProperty *props = count <= 32 ? small : js_malloc(ctx, sizeof(*props) * count);
     if (!props)
         return JS_EXCEPTION;
     JSShapeProperty *prs = get_shape_prop(sh);
@@ -438,7 +484,8 @@ static JSValue property_from_shape(JSContext *ctx, JSShape *sh, const JSObject *
             props[i].u.value = source ? js_dup(source->prop[i].u.value) : JS_UNDEFINED;
     }
     JSValue object = JS_NewObjectFromShape(ctx, js_dup_shape(sh), JS_CLASS_OBJECT, props);
-    js_free(ctx, props);
+    if (props != small)
+        js_free(ctx, props);
     return object;
 }
 
@@ -470,6 +517,13 @@ static int property_put_direct(JSContext *ctx, JSValueConst object, JSAtom atom,
             free_property(ctx->rt, &old, kind);
             return 0;
         }
+    }
+    if (!prs && !p->is_exotic && p->class_id == JS_CLASS_OBJECT) {
+        JSProperty *added = add_property(ctx, p, atom, flags & JS_PROP_C_W_E);
+        if (!added)
+            return -1;
+        added->u.value = js_dup(value);
+        return 0;
     }
     bool extensible = p->extensible;
     bool creates = !prs && !is_typed_array(p->class_id) && p->class_id != JS_CLASS_PROXY;
