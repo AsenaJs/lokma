@@ -3131,6 +3131,9 @@ static bool module_load_visit(JSContext *ctx, ModuleLoad *load, ModuleEntry *ent
 static void module_load_settle(JSContext *ctx, ModuleLoad *load, bool succeeded, JSValue value)
 {
     load->is_done = true;
+    if (!succeeded)
+        for (int i = 0; i < load->stack_count; i++)
+            load->stack[i].entry->threw_in_require = false;
     if (load->is_synchronous) {
         load->error = succeeded ? JS_UNDEFINED : value;
         return;
@@ -5039,7 +5042,7 @@ static void module_forget_after_throw(JSContext *ctx, ModuleState *state, JSValu
     module_map_delete(ctx, module_require_map(ctx, state), id);
     JSAtom atom = JS_ValueToAtom(ctx, id);
     ModuleEntry *entry = atom == JS_ATOM_NULL ? NULL : module_entry_find(state, atom, JS_ATOM_empty_string);
-    if (entry && entry->status == MODULE_FETCHING && entry->has_arrived && entry->source.is_commonjs)
+    if (entry && (entry->status == MODULE_NEW || (entry->status == MODULE_FETCHING && entry->has_arrived && entry->source.is_commonjs)))
         entry->threw_in_require = true;
     JS_FreeAtom(ctx, atom);
 }
