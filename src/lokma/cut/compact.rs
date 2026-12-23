@@ -531,14 +531,17 @@ impl Layout {
     }
 }
 
-/// Fisher and Yates' exchange, with the numbers of a xorshift generator.
+/// Fisher and Yates' exchange, with the numbers of the SplitMix64 generator: seeds that are close to each other give
+/// orders that have nothing in common.
 fn shuffle(items: &mut [usize], seed: u64) {
-    let mut state = seed | 1;
+    let mut state = seed;
     for end in (1..items.len()).rev() {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        items.swap(end, (state % (end as u64 + 1)) as usize);
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut number = state;
+        number = (number ^ (number >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        number = (number ^ (number >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        number ^= number >> 31;
+        items.swap(end, (number % (end as u64 + 1)) as usize);
     }
 }
 
@@ -622,7 +625,8 @@ mod tests {
             names.push(0);
         }
         file[0x2010..0x2010 + names.len()].copy_from_slice(&names);
-        put(&mut file, 0x28, (file.len() as u64).to_le_bytes());
+        let headers_at = file.len() as u64;
+        put(&mut file, 0x28, headers_at.to_le_bytes());
         put(&mut file, 0x3C, 6_u16.to_le_bytes());
         put(&mut file, 0x3E, 5_u16.to_le_bytes());
         file.extend_from_slice(&headers);
@@ -698,6 +702,25 @@ mod tests {
     }
 
     #[test]
+    fn every_seed_gives_another_order() {
+        let mut orders: Vec<Vec<usize>> = (0..64)
+            .map(|seed| {
+                let mut items: Vec<usize> = (0..100).collect();
+                shuffle(&mut items, seed);
+                items
+            })
+            .collect();
+        for order in &orders {
+            let mut items = order.clone();
+            items.sort_unstable();
+            assert!(items.into_iter().eq(0..100));
+        }
+        orders.sort_unstable();
+        orders.dedup();
+        assert_eq!(orders.len(), 64);
+    }
+
+    #[test]
     fn only_loaded_sections_and_their_names_stay() {
         let (file, tables) = runtime();
         let result = compact(&file, &tables, Order::AsLinked).unwrap();
@@ -733,7 +756,7 @@ mod tests {
         );
         let large = Tables::of(
             &[".rodata"],
-            &[(DATA, 8, 8, 0, &[]), (DATA + 8, 0x28, 0x4000, 0, &[])],
+            &[(DATA, 8, 8, 0, &[]), (DATA + 8, 0x28, 0x1_0000, 0, &[])],
         );
         assert!(matches!(
             compact(&file, &large, Order::AsLinked),
