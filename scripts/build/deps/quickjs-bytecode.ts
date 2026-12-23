@@ -30,6 +30,7 @@ export function bytecodeSteps(cfg: Config): GenStep[] {
     .map(name => resolve(engine, name));
   const header = resolve(directory, "builtins.h");
   const source = resolve(directory, "builtins", "compile.c");
+  const shared = resolve(directory, "builtins", "bytecode.h");
   const table = resolve(cfg.codegenDir, texts);
   const object = resolve(depBuildDir(cfg, "quickjs"), "compile-builtins.o");
   const tool = resolve(depBuildDir(cfg, "quickjs"), `compile-builtins${cfg.host.exeSuffix}`);
@@ -39,7 +40,7 @@ export function bytecodeSteps(cfg: Config): GenStep[] {
   return [
     {
       outputs: [object],
-      inputs: [source, header, identity, ...engineFiles],
+      inputs: [source, shared, header, identity, ...engineFiles],
       cmd: [...compiler, "-O1", "-r", "-nostdlib", source, ...parts, "-o", object],
       cwd: cfg.cwd,
       desc: "engine for the compiler of built-in modules",

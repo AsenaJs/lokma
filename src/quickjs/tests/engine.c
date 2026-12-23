@@ -232,6 +232,45 @@ static void a_computed_key_is_converted_before_its_value(void)
     CHECK(holds("({ [1]: 'a', ['b' + 1]: 'b', [Symbol.iterator]: 'c' })[Symbol.iterator] === 'c' && ({ ['f']: () => 1 }).f.name === 'f'"));
 }
 
+static int completion_of(const char *text)
+{
+    JSValue module = JS_Eval(ctx, text, strlen(text), "print", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPLETION | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(module))
+        return -2;
+    JSModuleDef *definition = JS_VALUE_GET_PTR(module);
+    JS_FreeValue(ctx, JS_EvalFunction(ctx, module));
+    jobs();
+    int number = -3;
+    if (!JS_IsUndefined(definition->completion) && JS_ToInt32(ctx, &number, definition->completion))
+        number = -4;
+    return number;
+}
+
+static void a_default_export_is_the_completion_value(void)
+{
+    CHECK(completion_of("export default 7") == 7);
+    CHECK(completion_of("5; export default 7") == 5);
+    CHECK(completion_of("export default 7; 5") == 5);
+    CHECK(completion_of("5; export default \"s\"") == 5);
+    CHECK(completion_of("1; export default (2, 3)") == 3);
+    CHECK(completion_of("5; export default -1") == -1);
+    CHECK(completion_of("5; export default function () {}") == 5);
+    CHECK(completion_of("export default 7; var x = 2") == 7);
+}
+
+static void promise_has_the_members_of_bun(void)
+{
+    CHECK(holds("Reflect.ownKeys(Promise).filter(key => typeof key === 'string').join() === "
+        "'length,name,resolve,reject,race,all,allSettled,any,withResolvers,prototype,try'"));
+    js("var seen = [], given = [];"
+       "function Made(run) { run(value => { seen.push(JSON.stringify(value)) }, () => {}) }"
+       "Made.resolve = () => ({ then(a, b) { given.push([a, b]) } });"
+       "Promise.allSettled.call(Made, [1, 2]); given[0][0](1); given[0][1](2); given[0][0](3)");
+    CHECK(holds("seen.length === 0"));
+    CHECK(holds("given[1][1](9) === undefined && seen.join() === "
+        "'[{\"status\":\"fulfilled\",\"value\":1},{\"status\":\"rejected\",\"reason\":9}]'"));
+}
+
 static void prototypes_have_the_member_order_of_bun(void)
 {
     js("globalThis.names = object => Reflect.ownKeys(object).filter(key => typeof key === 'string' && key !== 'constructor').join()");
@@ -341,6 +380,21 @@ static void a_call_takes_many_arguments(void)
     js("delete globalThis.many");
 }
 
+static void a_text_that_nests_too_deep_is_a_range_error(void)
+{
+    js("var nested = '()=>'.repeat(20000) + '1', wide = 'Math.max(' + '1,'.repeat(65533) + '1)'; 0");
+    js("var outcome = text => { try { (0, eval)(text); return 'ran' } catch (e) { return e.name + ': ' + e.message } }; 0");
+    CHECK(holds("outcome(wide) === 'RangeError: Maximum call stack size exceeded.'"));
+    bool agrees = true;
+    for (int i = 0; i < 400 && agrees; i++) {
+        JS_SetMaxStackSize(rt, (128 << 10) + i * 16);
+        agrees = holds("outcome(nested) === 'RangeError: Maximum call stack size exceeded.'");
+    }
+    JS_SetMaxStackSize(rt, JS_DEFAULT_STACK_SIZE);
+    CHECK(agrees);
+    js("delete globalThis.nested; delete globalThis.wide; delete globalThis.outcome");
+}
+
 static void precompiled_builtins_can_be_read(void)
 {
     CHECK(holds("[...Iterator.zip([[1, 2], [3, 4]])].join('|') === '1,3|2,4'"));
@@ -404,6 +458,81 @@ static void an_error_keeps_its_async_context(void)
     js("delete globalThis.frame; delete globalThis.inside; delete globalThis.other");
 }
 
+static JSPromiseReactionData *reaction_of(const char *promise)
+{
+    JSPromiseData *data = JS_GetOpaque(lk_decode(js(promise)), JS_CLASS_PROMISE);
+    return data && !list_empty(&data->promise_reactions[0]) ? list_entry(data->promise_reactions[0].next, JSPromiseReactionData, link) : NULL;
+}
+
+static void a_waiting_function_needs_no_resolving_functions(void)
+{
+    js("globalThis.waited = new Promise(go => { globalThis.go = go }); globalThis.result = (async () => await waited + 1)(); undefined");
+    JSPromiseReactionData *reaction = reaction_of("waited");
+    CHECK(reaction && js_async_handler(reaction->handler) && JS_IsUndefined(reaction->resolving_funcs[0]));
+    js("globalThis.other = new Promise(() => {}); globalThis.derived = other.then(x => x); undefined");
+    reaction = reaction_of("other");
+    CHECK(reaction && JS_IsStrictEqual(ctx, reaction->resolving_funcs[0], lk_decode(js("derived"))));
+    js("go(1)");
+    jobs();
+    CHECK(JS_PromiseState(ctx, lk_decode(js("result"))) == JS_PROMISE_FULFILLED);
+    js("result.then(value => { result = value }); undefined");
+    jobs();
+    CHECK(holds("result === 2"));
+    js("delete globalThis.waited; delete globalThis.go; delete globalThis.result; delete globalThis.other; delete globalThis.derived");
+}
+
+/// The expected order is that of the stock Bun.
+static void promises_settle_in_the_order_of_bun(void)
+{
+    js("(() => {\n"
+       "globalThis.log = [];\n"
+       "const say = x => log.push(x);\n"
+       "const thenable = { then(r) { say(\"t\"); r(\"th\") } };\n"
+       "const failing = { get then() { throw \"g\" } };\n"
+       "class Own extends Promise {}\n"
+       "(async () => { say(\"a1\"); await 1; say(\"a2\"); await null; say(\"a3\"); say(await Promise.resolve(\"a4\")); say(await thenable); try { await failing } catch (e) { say(e) } })();\n"
+       "(async () => { try { await Promise.reject(\"b1\") } catch (e) { say(e) } finally { say(\"b2\") } return \"b3\" })().then(say);\n"
+       "(async () => Promise.resolve(\"c1\"))().then(say);\n"
+       "Promise.resolve(\"d1\").then(say).then(() => { throw \"d2\" }).then(say, e => { say(e); return thenable }).then(say);\n"
+       "Promise.reject(\"e1\").then(say).catch(say).finally(() => say(\"e2\"));\n"
+       "Own.resolve(\"f1\").then(say);\n"
+       "say(Own.resolve(1).then(x => x) instanceof Own);\n"
+       "const self = Promise.resolve().then(() => self); self.catch(e => say(e.name));\n"
+       "const own = (async () => { await 0; return own })(); own.catch(e => say(e.name + 2));\n"
+       "(async () => { for await (const x of [1, Promise.resolve(2)]) say(\"g\" + x) })();\n"
+       "Promise.all([1, (async () => 2)(), thenable]).then(x => say(x.join(\"+\")));\n"
+       "new Promise((r, j) => { r(\"h1\"); j(\"h2\"); r(\"h3\") }).then(say);\n"
+       "})()");
+    jobs();
+    CHECK(holds("log.join(' ') === 'a1 true a2 b1 b2 d1 f1 t h1 a3 b3 e1 TypeError TypeError2 g1 a4 c1 d2 e2 1+2+th t t g2 th th g'"));
+    js("delete globalThis.log");
+}
+
+static void instanceof_calls_no_function_of_the_engine(void)
+{
+    CHECK(holds("(() => { const target = new Proxy(function f() {}, { get(t, k) { if (k === 'prototype') throw new Error('p'); return t[k] } });"
+                "  try { ({}) instanceof target } catch (error) { return error.message === 'p' && !error.stack.includes('hasInstance') } })()"));
+    CHECK(holds("(() => { class Base {} class Last extends Base {} class Odd { static [Symbol.hasInstance](v) { return v === 7 } }"
+                "  const bound = Base.bind(null), last = new Last();"
+                "  return last instanceof Base && last instanceof bound && !({} instanceof Base) && !(1 instanceof Base) && 7 instanceof Odd && !(last instanceof Odd) })()"));
+    CHECK(holds("[{}, 1, () => {}].every(right => { try { ({}) instanceof right } catch (error) { return error instanceof TypeError } })"));
+}
+
+/// How deep the chain may be is a matter of the build: an optimized one follows it in a loop, as the stock Bun does.
+static void instanceof_follows_a_long_chain_of_bound_functions(void)
+{
+#ifndef FORCE_GC_AT_MALLOC
+    static const char *const bare[] = { "", "Object.setPrototypeOf(bound, null);" };
+    for (size_t i = 0; i < countof(bare); i++) {
+        char text[600];
+        snprintf(text, sizeof(text), "(() => { const { bind } = Function.prototype, target = function () {}, object = new target(); let bound = target;"
+            "  for (let i = 0; i < 20000; i++) { bound = bind.call(bound, null); Object.defineProperty(bound, 'name', { value: '' }); %s }"
+            "  try { return object instanceof bound } catch (error) { return error instanceof RangeError } })()", bare[i]);
+        CHECK(holds(text));
+    }
+#endif
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -414,11 +543,18 @@ RUN_TESTS({ "prepare", prepare },
     { "powers have the digits of Bun", powers_have_the_digits_of_bun },
     { "errors have the positions of Bun", errors_have_the_positions_of_bun },
     { "a computed key is converted before its value", a_computed_key_is_converted_before_its_value },
+    { "a default export is the completion value", a_default_export_is_the_completion_value },
+    { "Promise has the members of Bun", promise_has_the_members_of_bun },
     { "prototypes have the member order of Bun", prototypes_have_the_member_order_of_bun },
     { "a look ahead leaves no error behind", a_look_ahead_leaves_no_error_behind },
     { "an instance has a field named prototype", an_instance_has_a_field_named_prototype },
     { "an import that is exported is found in a cycle", an_import_that_is_exported_is_found_in_a_cycle },
     { "syntax errors speak as in Bun", syntax_errors_speak_as_in_bun },
     { "a call takes many arguments", a_call_takes_many_arguments },
+    { "a text that nests too deep is a range error", a_text_that_nests_too_deep_is_a_range_error },
     { "precompiled builtins can be read", precompiled_builtins_can_be_read },
-    { "an error keeps its async context", an_error_keeps_its_async_context })
+    { "an error keeps its async context", an_error_keeps_its_async_context },
+    { "a waiting function needs no resolving functions", a_waiting_function_needs_no_resolving_functions },
+    { "promises settle in the order of Bun", promises_settle_in_the_order_of_bun },
+    { "instanceof calls no function of the engine", instanceof_calls_no_function_of_the_engine },
+    { "instanceof follows a long chain of bound functions", instanceof_follows_a_long_chain_of_bound_functions })

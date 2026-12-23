@@ -681,6 +681,7 @@ dependencies = [
  "bun_ptr",
  "bun_threading",
  "bun_uws",
+ "lokma_marks",
  "strum",
 ]
 
@@ -695,6 +696,7 @@ dependencies = [
  "bun_sort",
  "bun_sys",
  "libc",
+ "lokma_cut",
  "strum",
  "thiserror",
 ]
@@ -1817,6 +1819,7 @@ dependencies = [
  "getrandom",
  "libc",
  "lokma_compile_defaults",
+ "lokma_cut",
  "lol_html",
  "rust-argon2",
  "scopeguard",
@@ -3199,6 +3202,20 @@ dependencies = [
  "bun_sema_standalone",
  "bun_trim",
 ]
+
+[[package]]
+name = "lokma_cut"
+version = "0.0.0"
+dependencies = [
+ "bun_core",
+ "bun_highway",
+ "bun_zstd",
+ "thiserror",
+]
+
+[[package]]
+name = "lokma_marks"
+version = "0.0.0"
 
 [[package]]
 name = "lol_html"

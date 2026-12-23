@@ -21,11 +21,6 @@
       "ArrayBufferContents"
     ]
   },
-  "src/jsc/JSSecrets.rs": {
-    "unsafe impl Send": [
-      "SecretsOptions"
-    ]
-  },
   "src/jsc/NodeCompileCache.rs": {
     "thread spawn": 1
   },
