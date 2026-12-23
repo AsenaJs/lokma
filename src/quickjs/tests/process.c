@@ -988,6 +988,12 @@ static void plain_values(void)
 {
     CHECK(holds("process.version === 'v26.12.1' && process.versions.node === '26.12.1' && process.versions.bun === '1.5.0' && process.versions.modules === '147'"));
     CHECK(holds("process.versions === process.versions && process.versions.sqlite === '3.54.1' && process.versions.tinycc === '05f0fafa' && process.versions.usockets === '0123abcd' && !('webkit' in process.versions)"));
+#ifdef LOKMA_JIT
+    CHECK(holds("process.versions.jit === 'on'"));
+#else
+    CHECK(holds("!('jit' in process.versions)"));
+#endif
+    CHECK(holds("(() => { const other = Object.create(Object.getPrototypeOf(process)), reads = o => o.version; for (let i = 0; i < 3; i++) reads(other); return reads(process) === 'v26.12.1' })()"));
     CHECK(holds("process.release.name === 'node' && process.release.headersUrl === 'https://nodejs.org/download/release/v26.12.1/node-v26.12.1-headers.tar.gz'"));
     CHECK(holds("process.features.typescript === 'transform' && Object.keys(process.features).length === 13 && process.isBun && !process.browser"));
     CHECK(holds("Object.isFrozen(process.config) && process.config.variables.node_module_version === 147 && Array.isArray(process.config.variables.node_builtin_shareable_builtins)"));

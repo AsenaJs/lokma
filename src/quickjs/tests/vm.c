@@ -793,6 +793,25 @@ static void a_live_property_stays_live(void)
     js("delete globalThis.kept");
 }
 
+/// The JIT knows a form of objects by its shape, and the object had the shape of an ordinary one before.
+static void a_lazy_property_is_found_after_an_ordinary_object(void)
+{
+    static const LkLazyProperty properties[] = {
+        { "late", LK_LAZY_LIVE, JS_PROP_WRITABLE | JS_PROP_ENUMERABLE, 0, .live = { read_live_value, write_live_value } },
+    };
+    live_value = 7;
+    js("globalThis.reads = o => o.late; globalThis.plain = {}; globalThis.parent = {}; globalThis.child = Object.create(parent); globalThis.kept = {}; undefined");
+    LkValue kept = js("kept"), parent = js("parent");
+    static const char *const warm = "for (let i = 0; i < 3; i++) reads(plain), reads(child); reads(plain) === undefined && reads(child) === undefined";
+    CHECK(holds(warm));
+    CHECK(lk_lazy_define(ctx, lk_decode(kept), properties, countof(properties)) == 0);
+    CHECK(holds("reads(plain) === undefined && reads(kept) === 7"));
+    CHECK(holds(warm));
+    CHECK(lk_lazy_define(ctx, lk_decode(parent), properties, countof(properties)) == 0);
+    CHECK(holds("reads(child) === 7 && reads(plain) === undefined"));
+    js("delete globalThis.reads; delete globalThis.plain; delete globalThis.parent; delete globalThis.child; delete globalThis.kept");
+}
+
 static LkValue define_one_more(JSContext *ctx)
 {
     return lk_own(ctx, JS_Eval(ctx, "lazy.more = 1; lazy.second = 'set'; delete lazy.third; 'made'", 61, "more", JS_EVAL_TYPE_GLOBAL));
@@ -1627,6 +1646,7 @@ static const LkTest tests[] = {
     { "handlers of the scope are live", handlers_of_the_scope_are_live },
     { "self is an accessor", self_is_an_accessor },
     { "a live property stays live", a_live_property_stays_live },
+    { "a lazy property is found after an ordinary object", a_lazy_property_is_found_after_an_ordinary_object },
     { "making a property may change the object", making_a_property_may_change_the_object },
     { "tells whether a value is made", tells_whether_a_value_is_made },
     { "accessors show their functions", accessors_show_their_functions },
