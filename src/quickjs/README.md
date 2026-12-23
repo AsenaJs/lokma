@@ -316,6 +316,10 @@ A change is one patch in `patches/`, made against the original files, with a tes
 | `0033-date-now.patch` | `JS_SetDateNow` sets the time of one realm, in milliseconds with their fraction, for `jest.setSystemTime()` |
 | `0034-link-again.patch` | A module that is linked again after a failure frees the bindings of the first try. Test: `engine.c` |
 | `0035-module-redeclaration.patch` | `let a; { var a }` is a `SyntaxError` in a module at every depth. Only the outermost block was checked. Test: `engine.c` |
+| `0045-lookahead-regexp.patch` | The look-ahead for arrow functions and patterns takes a `/` behind a template or behind `.in` as a division, and a wrong guess leaves no `SyntaxError` pending. Test: `engine.c` |
+| `0046-field-named-prototype.patch` | An instance field may be named `prototype`, only a static one may not. Test: `engine.c` |
+| `0047-export-of-an-import.patch` | `export { x }` of an imported `x` is a re-export of the binding it comes from, so it resolves in a cycle. Test: `engine.c` |
+| `0048-atomics-wait-deadline.patch` | `Atomics.wait` wakes when the time of a run of `node:vm` is over and asks the interrupt handler. Test: `node_vm.c` |
 | `0017-error-texts.patch` | Errors of the engine say what they say in Bun: `Cannot convert a symbol to a string`, `Attempted to assign to readonly property.`, `Array.prototype.map callback must be a function`. Bun's tests and other programs compare them. Texts that quote the source came with `0023` |
 | `0018-module-completion.patch` | A module that is compiled with `JS_EVAL_FLAG_COMPLETION` keeps the value of its last statement, as a script does. `bun -p` prints it |
 | `0019-atomics-wait-async.patch` | `Atomics.waitAsync` asks the host (`JS_SetAtomicsWaitAsync`), and `Atomics.notify` can wake a waiter that is no blocked thread. `glue/atomics.c` does the rest |
