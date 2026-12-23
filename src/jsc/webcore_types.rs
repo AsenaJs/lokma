@@ -506,6 +506,8 @@ pub mod store {
 
     use super::*;
 
+    mod borrowed_string;
+
     /// Intrusively-refcounted; always
     /// heap-allocated.
     #[derive(bun_ptr::ThreadSafeRefCounted)]
@@ -623,21 +625,6 @@ pub mod store {
             Self::new(Storage::Static(bytes))
         }
 
-        /// A store that reads the bytes of `string` without a copy, or `None` if there are none,
-        /// they would have to be converted, or the string belongs to its thread.
-        pub fn borrow_string(string: &bun_core::WTFString) -> Option<RefPtr<Store>> {
-            use bun_core::WTFStringImplExt as _;
-            let is_shared =
-                string.length() != 0 && string.can_use_as_utf8() && string.is_thread_isolated();
-            is_shared.then(|| {
-                let bytes = Self::new(Storage::String(string.clone()));
-                RefPtr::new(Store::new(
-                    Data::Bytes(bytes),
-                    bun_http_types::MimeType::NONE,
-                ))
-            })
-        }
-
         /// # Safety
         /// As [`bun_sys::Mmap::as_mut_slice`], until `mapping` is dropped.
         #[cfg(unix)]
@@ -676,7 +663,7 @@ pub mod store {
             }
         }
 
-        /// `None` for the bytes of [`Self::init_static`] and [`Self::borrow_string`], which are read-only.
+        /// `None` for the bytes of [`Self::init_static`], which are read-only.
         pub fn as_mut_ptr(&mut self) -> Option<*mut u8> {
             match &mut self.storage {
                 Storage::Heap(bytes) => Some(bytes.as_mut_ptr()),
