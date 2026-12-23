@@ -128,10 +128,59 @@ static void a_var_does_not_hide_a_binding_of_the_module(void)
     }
 }
 
+static JSValue run_inside(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JSValue previous = JS_GetAsyncContext(rt);
+    JS_SetAsyncContext(rt, js_dup(argv[0]));
+    JSValue result = JS_Call(context, argv[1], JS_UNDEFINED, 0, NULL);
+    JS_SetAsyncContext(rt, previous);
+    return result;
+}
+
+static void an_error_keeps_its_async_context(void)
+{
+    static const struct {
+        const char *text;
+        bool is_inside;
+    } programs[] = {
+        { "inside(frame, () => { throw 1 })", true },
+        { "try { inside(frame, () => { throw 1 }) } finally { inside(other, () => { try { throw 2 } catch {} }) }", true },
+        { "try { try { inside(frame, () => { throw 1 }) } finally { [1].map(x => x) } } finally { try { throw 2 } catch {} }", true },
+        { "try { null.x } catch { try { inside(frame, () => { throw 1 }) } finally {} }", true },
+        { "for (const x of [1]) inside(frame, () => { throw 1 })", true },
+        { "for (const x of (function* () { try { yield 1 } finally { inside(other, () => 1) } })()) inside(frame, () => { throw 1 })", true },
+        { "inside(other, () => { try { inside(frame, () => { null.x }) } finally {} })", true },
+        { "try { inside(frame, () => { throw 1 }) } catch (e) { throw e }", false },
+        { "try { throw 1 } finally { inside(frame, () => 1) }", false },
+        { "try { inside(frame, () => { throw 1 }) } finally { null.x }", false },
+        { "let kept; try { inside(frame, () => { throw 1 }) } catch (e) { kept = e } throw kept", false },
+    };
+    JSValue frame = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, ctx->global_obj, "frame", js_dup(frame));
+    JS_SetPropertyStr(ctx, ctx->global_obj, "inside", JS_NewCFunction(ctx, run_inside, "inside", 2));
+    js("globalThis.other = {}");
+    for (size_t i = 0; i < countof(programs); i++) {
+        JSValue result = JS_Eval(ctx, programs[i].text, strlen(programs[i].text), "thrown.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_IsException(result));
+        JSValue context = JS_GetExceptionAsyncContext(rt);
+        CHECK(JS_IsStrictEqual(ctx, context, programs[i].is_inside ? frame : JS_UNDEFINED));
+        JS_FreeValue(ctx, context);
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    }
+    JSValue left = JS_GetExceptionAsyncContext(rt);
+    CHECK(JS_IsUndefined(left));
+    CHECK(holds("(() => { try { try { inside(frame, () => { throw 7 }) } finally {} } catch (e) { return e } })() === 7"));
+    CHECK(holds("(() => { for (;;) { try { inside(frame, () => { throw 7 }) } finally { break } } return 8 })() === 8"));
+    CHECK(holds("[...(function* () { try { inside(frame, () => { throw 7 }) } finally { yield 9; return 1 } })()][0] === 9"));
+    JS_FreeValue(ctx, frame);
+    js("delete globalThis.frame; delete globalThis.inside; delete globalThis.other");
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
     { "local time is right around a change", local_time_is_right_around_a_change },
     { "nan is an index of a typed array", nan_is_an_index_of_a_typed_array },
     { "a module is linked again", a_module_is_linked_again },
-    { "a var does not hide a binding of the module", a_var_does_not_hide_a_binding_of_the_module })
+    { "a var does not hide a binding of the module", a_var_does_not_hide_a_binding_of_the_module },
+    { "an error keeps its async context", an_error_keeps_its_async_context })

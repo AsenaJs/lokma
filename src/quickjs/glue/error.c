@@ -148,6 +148,7 @@ typedef struct ErrorRealm {
 enum {
     ERROR_EXCEPTION_VALUE,
     ERROR_EXCEPTION_TRACE,
+    ERROR_EXCEPTION_ASYNC_CONTEXT,
     ERROR_EXCEPTION_SLOTS,
 };
 
@@ -736,6 +737,7 @@ static void error_on_backtrace(JSContext *ctx, JSValueConst error, const char *f
         return;
     state->is_capturing = true;
     JSValue pending = rt->current_exception;
+    JSValue async_context = JS_GetExceptionAsyncContext(rt);
     rt->current_exception = JS_UNINITIALIZED;
     JSObject *object = error_object(error);
     if (object && JS_IsUndefined(object->u.object_data) && !error_has_own(object, JS_ATOM_stack))
@@ -743,6 +745,8 @@ static void error_on_backtrace(JSContext *ctx, JSValueConst error, const char *f
     if (!JS_IsUninitialized(pending) && error_same_value(pending, error))
         error_record_throw(ctx, error);
     rt->current_exception = pending;
+    JS_FreeValue(ctx, rt->exception_async_context);
+    rt->exception_async_context = async_context;
     state->is_capturing = false;
 }
 
@@ -1573,6 +1577,7 @@ static JSValue error_exception_create(JSContext *ctx, JSValueConst value, JSValu
     LkInstance *instance = lk_instance_of(cell, error_runtime(ctx->rt)->exception_class);
     instance->slots[ERROR_EXCEPTION_VALUE] = js_dup(value);
     instance->slots[ERROR_EXCEPTION_TRACE] = js_dup(trace);
+    instance->slots[ERROR_EXCEPTION_ASYNC_CONTEXT] = JS_UNINITIALIZED;
     return cell;
 }
 
@@ -1592,6 +1597,14 @@ static JSValueConst error_unwrap(LkValue v)
 LkValue lk_exception_value(LkValue v)
 {
     return error_exception_of(v) ? lk_own_runtime(lk_thread_runtime, js_dup(error_unwrap(v))) : v;
+}
+
+LkValue lk_exception_async_context(LkValue v)
+{
+    LkInstance *cell = error_exception_of(v);
+    if (!cell || JS_IsUninitialized(cell->slots[ERROR_EXCEPTION_ASYNC_CONTEXT]))
+        return LK_EMPTY;
+    return lk_own_runtime(lk_thread_runtime, js_dup(cell->slots[ERROR_EXCEPTION_ASYNC_CONTEXT]));
 }
 
 static JSValueConst error_termination(JSRuntime *rt)
@@ -1638,13 +1651,18 @@ static LkValue error_pending_cell(JSContext *ctx)
     if (error_termination_is_pending(rt))
         return lk_own(ctx, js_dup(error_runtime(rt)->termination_cell));
     JSValue pending = rt->current_exception;
+    JSValue async_context = JS_GetExceptionAsyncContext(rt);
     rt->current_exception = JS_UNINITIALIZED;
     JSValue cell = error_exception_create(ctx, pending, error_trace_of_throw(rt, pending));
     if (JS_IsException(cell)) {
         error_drop_pending(ctx);
         cell = js_dup(pending);
+    } else {
+        lk_instance_of(cell, error_runtime(rt)->exception_class)->slots[ERROR_EXCEPTION_ASYNC_CONTEXT] = js_dup(async_context);
     }
     rt->current_exception = pending;
+    JS_FreeValue(ctx, rt->exception_async_context);
+    rt->exception_async_context = async_context;
     return lk_own(ctx, cell);
 }
 

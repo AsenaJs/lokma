@@ -139,6 +139,7 @@ enum {
     JS_CLASS_DATE,              /* u.object_data */
     JS_CLASS_MODULE_NS,
     JS_CLASS_DEFERRED_MODULE_NS,
+    JS_CLASS_THROWN,
     JS_CLASS_C_FUNCTION,        /* u.cfunc */
     JS_CLASS_BYTECODE_FUNCTION, /* u.func */
     JS_CLASS_BOUND_FUNCTION,    /* u.bound_function */
@@ -371,6 +372,7 @@ struct JSRuntime {
     uintptr_t stack_limit; /* lower stack limit */
 
     JSValue current_exception;
+    JSValue exception_async_context;
     /* true if inside an out of memory error, to avoid recursing */
     bool in_out_of_memory;
     /* true if inside build_backtrace, to avoid recursing */
@@ -1110,6 +1112,7 @@ struct JSModuleDef {
     bool eval_has_exception;
     JSValue eval_exception;
     JSValue completion;
+    JSAsyncFunctionData *body;
     JSValue meta_obj; /* for import.meta */
     JSValue private_value; /* private value for C modules */
 };
@@ -1657,6 +1660,8 @@ static const JSClassExoticMethods js_proxy_exotic_methods;
 static const JSClassExoticMethods js_module_ns_exotic_methods;
 static const JSClassExoticMethods js_deferred_module_ns_exotic_methods;
 static void js_deferred_module_ns_finalizer(JSRuntime *rt, JSValueConst val);
+static void js_thrown_finalizer(JSRuntime *rt, JSValueConst val);
+static void js_thrown_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func);
 
 static inline bool double_is_int32(double d)
 {
@@ -2309,6 +2314,7 @@ static JSClassShortDef const js_std_class_def[] = {
     { JS_ATOM_Date, js_object_data_finalizer, js_object_data_mark }, /* JS_CLASS_DATE */
     { JS_ATOM_Object, NULL, NULL },                             /* JS_CLASS_MODULE_NS */
     { JS_ATOM_Object, js_deferred_module_ns_finalizer, NULL },
+    { JS_ATOM_Object, js_thrown_finalizer, js_thrown_mark },
     { JS_ATOM_Function, js_c_function_finalizer, js_c_function_mark }, /* JS_CLASS_C_FUNCTION */
     { JS_ATOM_Function, js_bytecode_function_finalizer, js_bytecode_function_mark }, /* JS_CLASS_BYTECODE_FUNCTION */
     { JS_ATOM_Function, js_bound_function_finalizer, js_bound_function_mark }, /* JS_CLASS_BOUND_FUNCTION */
@@ -2501,6 +2507,7 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
     JS_UpdateStackTop(rt);
 
     rt->current_exception = JS_UNINITIALIZED;
+    rt->exception_async_context = JS_UNDEFINED;
 
     return rt;
  fail:
@@ -2895,6 +2902,8 @@ void JS_FreeRuntime(JSRuntime *rt)
 
     rt->in_free = true;
     JS_FreeValueRT(rt, rt->current_exception);
+    JS_FreeValueRT(rt, rt->exception_async_context);
+    rt->exception_async_context = JS_UNDEFINED;
 
     list_for_each_safe(el, el1, &rt->job_list) {
         JSJobEntry *e = list_entry(el, JSJobEntry, link);
@@ -8435,7 +8444,88 @@ JSValue JS_Throw(JSContext *ctx, JSValue obj)
     JSRuntime *rt = ctx->rt;
     JS_FreeValue(ctx, rt->current_exception);
     rt->current_exception = obj;
+    set_value(ctx, &rt->exception_async_context,
+              JS_IsUninitialized(obj) ? JS_UNDEFINED : js_dup(rt->async_context));
     return JS_EXCEPTION;
+}
+
+JSValue JS_GetExceptionAsyncContext(JSRuntime *rt)
+{
+    return js_dup(rt->exception_async_context);
+}
+
+/// Throws on what was thrown in another async context, which stays the one of the error.
+static JSValue js_throw_from(JSContext *ctx, JSValue obj, JSValue async_context)
+{
+    JS_Throw(ctx, obj);
+    set_value(ctx, &ctx->rt->exception_async_context, async_context);
+    return JS_EXCEPTION;
+}
+
+typedef struct JSThrown {
+    JSValue value;
+    JSValue async_context;
+} JSThrown;
+
+static void js_thrown_finalizer(JSRuntime *rt, JSValueConst val)
+{
+    JSThrown *thrown = JS_VALUE_GET_OBJ(val)->u.opaque;
+    if (thrown) {
+        JS_FreeValueRT(rt, thrown->value);
+        JS_FreeValueRT(rt, thrown->async_context);
+        js_free_rt(rt, thrown);
+    }
+}
+
+static void js_thrown_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func)
+{
+    JSThrown *thrown = JS_VALUE_GET_OBJ(val)->u.opaque;
+    if (thrown) {
+        JS_MarkValue(rt, thrown->value, mark_func);
+        JS_MarkValue(rt, thrown->async_context, mark_func);
+    }
+}
+
+/// What a `finally` block keeps on the stack while it runs: the error, with its async context if that is another one. No script sees the pair.
+static JSValue js_keep_thrown(JSContext *ctx, JSValue value)
+{
+    JSRuntime *rt = ctx->rt;
+    JSThrown *thrown;
+    JSValue pair;
+
+    if (JS_VALUE_GET_TAG(rt->exception_async_context) == JS_VALUE_GET_TAG(rt->async_context) &&
+        (!JS_IsObject(rt->async_context) ||
+         JS_VALUE_GET_PTR(rt->exception_async_context) == JS_VALUE_GET_PTR(rt->async_context)))
+        return value;
+    pair = JS_NewObjectProtoClass(ctx, JS_NULL, JS_CLASS_THROWN);
+    if (JS_IsException(pair))
+        goto fail;
+    thrown = js_malloc(ctx, sizeof(*thrown));
+    JS_VALUE_GET_OBJ(pair)->u.opaque = thrown;
+    if (!thrown) {
+        JS_FreeValue(ctx, pair);
+        goto fail;
+    }
+    thrown->value = value;
+    thrown->async_context = js_dup(rt->exception_async_context);
+    return pair;
+ fail:
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    return value;
+}
+
+static JSValue js_throw_kept(JSContext *ctx, JSValue kept)
+{
+    JSThrown *thrown;
+    JSValue value, async_context;
+
+    if (!JS_IsObject(kept) || JS_VALUE_GET_OBJ(kept)->class_id != JS_CLASS_THROWN)
+        return JS_Throw(ctx, kept);
+    thrown = JS_VALUE_GET_OBJ(kept)->u.opaque;
+    value = js_dup(thrown->value);
+    async_context = js_dup(thrown->async_context);
+    JS_FreeValue(ctx, kept);
+    return js_throw_from(ctx, value, async_context);
 }
 
 /* return the pending exception (cannot be called twice). */
@@ -8445,6 +8535,7 @@ JSValue JS_GetException(JSContext *ctx)
     JSRuntime *rt = ctx->rt;
     val = rt->current_exception;
     rt->current_exception = JS_UNINITIALIZED;
+    set_value(ctx, &rt->exception_async_context, JS_UNDEFINED);
     return val;
 }
 
@@ -8707,7 +8798,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
                             int line_num, int col_num, int backtrace_flags)
 {
     JSStackFrame *sf, *sf_start, *sf_next, *sf_async;
-    JSValue stack, prepare, saved_exception, error_obj;
+    JSValue stack, prepare, saved_exception, saved_context, error_obj;
     DynBuf dbuf;
     const char *func_name_str;
     const char *str1;
@@ -8733,6 +8824,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
     error_obj = js_dup(error_val);
 
     // Save exception because conversion to double may fail.
+    saved_context = JS_GetExceptionAsyncContext(rt);
     saved_exception = JS_GetException(ctx);
 
     // Extract stack trace limit.
@@ -8747,7 +8839,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
         stack_trace_limit = fabs(d);
 
     // Restore current exception.
-    JS_Throw(ctx, saved_exception);
+    js_throw_from(ctx, saved_exception, saved_context);
     saved_exception = JS_UNINITIALIZED;
 
     stack_trace_limit = min_int(stack_trace_limit, countof(csd));
@@ -8763,6 +8855,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
     }
 
     if (has_prepare) {
+        saved_context = JS_GetExceptionAsyncContext(rt);
         saved_exception = JS_GetException(ctx);
         if (stack_trace_limit == 0)
             goto done;
@@ -8903,7 +8996,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
         else
             stack = stack2;
         JS_FreeValue(ctx, prepare);
-        JS_Throw(ctx, saved_exception);
+        js_throw_from(ctx, saved_exception, saved_context);
     } else {
         if (dbuf_error(&dbuf))
             stack = JS_NULL;
@@ -17905,10 +17998,11 @@ static JSValue JS_IteratorNext(JSContext *ctx, JSValueConst enum_obj,
 static int JS_IteratorClose(JSContext *ctx, JSValueConst enum_obj,
                             bool is_exception_pending)
 {
-    JSValue method, ret, ex_obj;
+    JSValue method, ret, ex_obj, ex_context = JS_UNDEFINED;
     int res;
 
     if (is_exception_pending) {
+        ex_context = JS_GetExceptionAsyncContext(ctx->rt);
         ex_obj = ctx->rt->current_exception;
         ctx->rt->current_exception = JS_UNINITIALIZED;
         res = -1;
@@ -17936,7 +18030,7 @@ static int JS_IteratorClose(JSContext *ctx, JSValueConst enum_obj,
     JS_FreeValue(ctx, ret);
  done:
     if (is_exception_pending) {
-        JS_Throw(ctx, ex_obj);
+        js_throw_from(ctx, ex_obj, ex_context);
     }
     return res;
 }
@@ -19517,8 +19611,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
 
         CASE(OP_throw):
-            JS_Throw(ctx, *--sp);
+            js_throw_kept(ctx, *--sp);
             goto exception;
+
+        CASE(OP_keep_thrown):
+            sp[-1] = js_keep_thrown(ctx, sp[-1]);
+            set_value(ctx, &rt->exception_async_context, JS_UNDEFINED);
+            BREAK;
 
         CASE(OP_throw_error):
 #define JS_THROW_VAR_RO             0
@@ -21791,6 +21890,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     JS_FreeValueRT(rt, ctx->error_back_trace);
                     ctx->error_back_trace = JS_UNDEFINED;
                     pc = b->byte_code_buf + pos;
+                    if (*pc != OP_keep_thrown)
+                        set_value(ctx, &rt->exception_async_context, JS_UNDEFINED);
                     goto restart;
                 }
             }
@@ -22467,9 +22568,11 @@ static JSValue js_async_function_resolve_call(JSContext *ctx,
     return JS_UNDEFINED;
 }
 
-static JSValue js_async_function_call(JSContext *ctx, JSValueConst func_obj,
-                                      JSValueConst this_obj,
-                                      int argc, JSValueConst *argv, int flags)
+/// `suspended` gets a reference to the state of a function that has not ended. Without one only what the function waits for keeps it.
+static JSValue js_async_function_call1(JSContext *ctx, JSValueConst func_obj,
+                                       JSValueConst this_obj,
+                                       int argc, JSValueConst *argv,
+                                       JSAsyncFunctionData **suspended)
 {
     JSValue promise;
     JSAsyncFunctionData *s;
@@ -22500,9 +22603,19 @@ static JSValue js_async_function_call(JSContext *ctx, JSValueConst func_obj,
     if (!js_async_function_resume(ctx, s))
         goto fail;
 
-    js_async_function_free(ctx->rt, s);
+    if (suspended && s->is_active)
+        *suspended = s;
+    else
+        js_async_function_free(ctx->rt, s);
 
     return promise;
+}
+
+static JSValue js_async_function_call(JSContext *ctx, JSValueConst func_obj,
+                                      JSValueConst this_obj,
+                                      int argc, JSValueConst *argv, int flags)
+{
+    return js_async_function_call1(ctx, func_obj, this_obj, argc, argv, NULL);
 }
 
 /* AsyncGenerator */
@@ -32148,6 +32261,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 /* catch exceptions thrown in the catch block to execute the
                  * finally clause and rethrow the exception */
                 emit_label(s, label_catch2);
+                emit_op(s, OP_keep_thrown);
                 /* catch value is at TOS, no need to push undefined */
                 emit_goto(s, OP_gosub, label_finally);
                 emit_op(s, OP_throw);
@@ -32156,6 +32270,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 /* finally without catch : execute the finally clause
                  * and rethrow the exception */
                 emit_label(s, label_catch);
+                emit_op(s, OP_keep_thrown);
                 /* catch value is at TOS, no need to push undefined */
                 emit_goto(s, OP_gosub, label_finally);
                 emit_op(s, OP_throw);
@@ -32411,12 +32526,24 @@ static void js_mark_module_def(JSRuntime *rt, JSModuleDef *m,
     JS_MarkValue(rt, m->func_obj, mark_func);
     JS_MarkValue(rt, m->eval_exception, mark_func);
     JS_MarkValue(rt, m->completion, mark_func);
+    if (m->body)
+        mark_func(rt, &m->body->header);
     JS_MarkValue(rt, m->meta_obj, mark_func);
     JS_MarkValue(rt, m->promise, mark_func);
     JS_MarkValue(rt, m->resolving_funcs[0], mark_func);
     JS_MarkValue(rt, m->resolving_funcs[1], mark_func);
     JS_MarkValue(rt, m->private_value, mark_func);
     JS_MarkValue(rt, m->attributes, mark_func);
+}
+
+/// Lets go of the suspended body of a module that waited at a top-level `await`.
+static void js_free_module_body(JSContext *ctx, JSModuleDef *m)
+{
+    JSAsyncFunctionData *body = m->body;
+
+    m->body = NULL;
+    if (body)
+        js_async_function_free(ctx->rt, body);
 }
 
 static void js_free_module_def(JSContext *ctx, JSModuleDef *m)
@@ -32450,6 +32577,7 @@ static void js_free_module_def(JSContext *ctx, JSModuleDef *m)
     js_free(ctx, m->import_entries);
     js_free(ctx, m->async_parent_modules);
 
+    js_free_module_body(ctx, m);
     JS_FreeValue(ctx, m->module_ns);
     JS_FreeValue(ctx, m->deferred_ns);
     JS_FreeValue(ctx, m->func_obj);
@@ -34627,6 +34755,7 @@ static JSValue js_async_module_execution_rejected(JSContext *ctx, JSValueConst t
     JSValueConst error = argv[0];
     int i;
 
+    js_free_module_body(ctx, module);
     if (js_check_stack_overflow(ctx->rt, 0))
         return JS_ThrowStackOverflow(ctx);
 
@@ -34678,6 +34807,7 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
     ExecModuleList exec_list_s, *exec_list = &exec_list_s;
     int i;
 
+    js_free_module_body(ctx, module);
     if (module->status == JS_MODULE_STATUS_EVALUATED) {
         assert(module->eval_has_exception);
         return JS_UNDEFINED;
@@ -34744,7 +34874,8 @@ static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
 {
     JSValue promise, m_obj;
     JSValue resolve_funcs[2], ret_val;
-    promise = js_async_function_call(ctx, m->func_obj, JS_UNDEFINED, 0, NULL, 0);
+    promise = js_async_function_call1(ctx, m->func_obj, JS_UNDEFINED, 0, NULL,
+                                      &m->body);
     if (JS_IsException(promise))
         return -1;
     m_obj = JS_NewModuleValue(ctx, m);

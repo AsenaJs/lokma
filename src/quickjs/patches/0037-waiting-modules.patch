@@ -1,0 +1,108 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1110,6 +1110,7 @@
+     bool eval_has_exception;
+     JSValue eval_exception;
+     JSValue completion;
++    JSAsyncFunctionData *body;
+     JSValue meta_obj; /* for import.meta */
+     JSValue private_value; /* private value for C modules */
+ };
+@@ -22467,9 +22468,11 @@
+     return JS_UNDEFINED;
+ }
+ 
+-static JSValue js_async_function_call(JSContext *ctx, JSValueConst func_obj,
+-                                      JSValueConst this_obj,
+-                                      int argc, JSValueConst *argv, int flags)
++/// `suspended` gets a reference to the state of a function that has not ended. Without one only what the function waits for keeps it.
++static JSValue js_async_function_call1(JSContext *ctx, JSValueConst func_obj,
++                                       JSValueConst this_obj,
++                                       int argc, JSValueConst *argv,
++                                       JSAsyncFunctionData **suspended)
+ {
+     JSValue promise;
+     JSAsyncFunctionData *s;
+@@ -22500,11 +22503,21 @@
+     if (!js_async_function_resume(ctx, s))
+         goto fail;
+ 
+-    js_async_function_free(ctx->rt, s);
++    if (suspended && s->is_active)
++        *suspended = s;
++    else
++        js_async_function_free(ctx->rt, s);
+ 
+     return promise;
+ }
+ 
++static JSValue js_async_function_call(JSContext *ctx, JSValueConst func_obj,
++                                      JSValueConst this_obj,
++                                      int argc, JSValueConst *argv, int flags)
++{
++    return js_async_function_call1(ctx, func_obj, this_obj, argc, argv, NULL);
++}
++
+ /* AsyncGenerator */
+ 
+ typedef enum JSAsyncGeneratorStateEnum {
+@@ -32411,6 +32424,8 @@
+     JS_MarkValue(rt, m->func_obj, mark_func);
+     JS_MarkValue(rt, m->eval_exception, mark_func);
+     JS_MarkValue(rt, m->completion, mark_func);
++    if (m->body)
++        mark_func(rt, &m->body->header);
+     JS_MarkValue(rt, m->meta_obj, mark_func);
+     JS_MarkValue(rt, m->promise, mark_func);
+     JS_MarkValue(rt, m->resolving_funcs[0], mark_func);
+@@ -32419,6 +32434,16 @@
+     JS_MarkValue(rt, m->attributes, mark_func);
+ }
+ 
++/// Lets go of the suspended body of a module that waited at a top-level `await`.
++static void js_free_module_body(JSContext *ctx, JSModuleDef *m)
++{
++    JSAsyncFunctionData *body = m->body;
++
++    m->body = NULL;
++    if (body)
++        js_async_function_free(ctx->rt, body);
++}
++
+ static void js_free_module_def(JSContext *ctx, JSModuleDef *m)
+ {
+     int i;
+@@ -32450,6 +32475,7 @@
+     js_free(ctx, m->import_entries);
+     js_free(ctx, m->async_parent_modules);
+ 
++    js_free_module_body(ctx, m);
+     JS_FreeValue(ctx, m->module_ns);
+     JS_FreeValue(ctx, m->deferred_ns);
+     JS_FreeValue(ctx, m->func_obj);
+@@ -34627,6 +34653,7 @@
+     JSValueConst error = argv[0];
+     int i;
+ 
++    js_free_module_body(ctx, module);
+     if (js_check_stack_overflow(ctx->rt, 0))
+         return JS_ThrowStackOverflow(ctx);
+ 
+@@ -34678,6 +34705,7 @@
+     ExecModuleList exec_list_s, *exec_list = &exec_list_s;
+     int i;
+ 
++    js_free_module_body(ctx, module);
+     if (module->status == JS_MODULE_STATUS_EVALUATED) {
+         assert(module->eval_has_exception);
+         return JS_UNDEFINED;
+@@ -34744,7 +34772,8 @@
+ {
+     JSValue promise, m_obj;
+     JSValue resolve_funcs[2], ret_val;
+-    promise = js_async_function_call(ctx, m->func_obj, JS_UNDEFINED, 0, NULL, 0);
++    promise = js_async_function_call1(ctx, m->func_obj, JS_UNDEFINED, 0, NULL,
++                                      &m->body);
+     if (JS_IsException(promise))
+         return -1;
+     m_obj = JS_NewModuleValue(ctx, m);

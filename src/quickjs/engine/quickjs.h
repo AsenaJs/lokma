@@ -1398,6 +1398,8 @@ typedef JSValue JSJobFunc(JSContext *ctx, int argc, JSValueConst *argv);
 JS_EXTERN int JS_EnqueueJob(JSContext *ctx, JSJobFunc *job_func,
                             int argc, JSValueConst *argv);
 JS_EXTERN JSValue JS_GetAsyncContext(JSRuntime *rt);
+/// The async context in which the pending exception was thrown, also when a `finally` block has thrown it on.
+JS_EXTERN JSValue JS_GetExceptionAsyncContext(JSRuntime *rt);
 JS_EXTERN void JS_SetAsyncContext(JSRuntime *rt, JSValue async_context);
 
 JS_EXTERN bool JS_IsJobPending(JSRuntime *rt);

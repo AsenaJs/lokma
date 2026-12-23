@@ -1300,7 +1300,14 @@ static void lists_what_never_ends(void)
     file("/app/waits.js", ESM, "await new Promise(() => {})");
     load("/app/main.js");
     Bun__forEachSuspendedTopLevelAwait(ctx, &suspended_count, note_suspended);
-    CHECK(suspended_count == 2 && suspended_line == 0);
+    CHECK(suspended_count == 2 && suspended_line == 101);
+    reset();
+    file("/app/waits.js", ESM, "export const f = () => new FinalizationRegistry(() => {});\nconst held = {}, call = async () => { await new Promise(() => {}) };\nglobalThis.weak = new WeakRef(held);\nawait call(); held");
+    load("/app/waits.js");
+    collect();
+    Bun__forEachSuspendedTopLevelAwait(ctx, &suspended_count, note_suspended);
+    CHECK(suspended_count == 3 && suspended_line == 104);
+    CHECK(holds("weak.deref() !== undefined"));
 }
 
 static bool notes_are(const char *expected)
