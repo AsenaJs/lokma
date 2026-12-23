@@ -395,6 +395,7 @@ struct JSRuntime {
     JSCFunction *atomics_wait_async;
     bool atomics_interrupted;
     struct JSAtomicsWaiter *atomics_waiter;
+    uint64_t atomics_wake_at;
 
     JSPromiseHook *promise_hook;
     void *promise_hook_opaque;
@@ -65958,7 +65959,7 @@ static JSValue js_atomics_wait(JSContext *ctx,
     int32_t v32;
     void *ptr;
     int64_t timeout;
-    uint64_t idx, now, deadline;
+    uint64_t idx, now, deadline, wake_at;
     JSObject *p;
     JSAtomicsWaiter waiter_s, *waiter;
     int ret, size_log2, res;
@@ -66020,6 +66021,7 @@ static JSValue js_atomics_wait(JSContext *ctx,
         deadline = js__hrtime_ns() + timeout * 1000000;
     ret = 0;
     interrupted = false;
+    wake_at = ctx->rt->atomics_wake_at ? ctx->rt->atomics_wake_at : UINT64_MAX;
     for (;;) {
         if (ctx->rt->atomics_interrupted) {
             ctx->rt->atomics_interrupted = false;
@@ -66032,7 +66034,7 @@ static JSValue js_atomics_wait(JSContext *ctx,
         }
         if (!waiter->linked)
             break;
-        if (deadline == UINT64_MAX) {
+        if (deadline == UINT64_MAX && wake_at == UINT64_MAX) {
             js_cond_wait(&waiter->cond, &js_atomics_mutex);
             continue;
         }
@@ -66041,7 +66043,12 @@ static JSValue js_atomics_wait(JSContext *ctx,
             ret = -1;
             break;
         }
-        js_cond_timedwait(&waiter->cond, &js_atomics_mutex, deadline - now);
+        if (now >= wake_at) {
+            wake_at = UINT64_MAX;
+            ctx->rt->atomics_interrupted = true;
+            continue;
+        }
+        js_cond_timedwait(&waiter->cond, &js_atomics_mutex, (deadline < wake_at ? deadline : wake_at) - now);
     }
     ctx->rt->atomics_waiter = NULL;
     if (waiter->linked)

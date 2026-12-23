@@ -96,6 +96,7 @@ struct NodeVmRun {
     NodeVmListener *listener;
     int64_t timeout;
     uint64_t deadline;
+    uint64_t enclosing_wake_at;
     bool is_late;
     bool is_interrupted;
 };
@@ -1436,6 +1437,9 @@ static void node_vm_run_begin(JSRuntime *rt, NodeVmRun *run, const NodeVmOptions
         uint64_t most = (UINT64_MAX - now) / 1000000;
         run->deadline = now + ((uint64_t)options->timeout < most ? options->timeout : most) * 1000000;
     }
+    run->enclosing_wake_at = rt->atomics_wake_at;
+    if (run->deadline && (!rt->atomics_wake_at || run->deadline < rt->atomics_wake_at))
+        rt->atomics_wake_at = run->deadline;
     if (!state->innermost) {
         state->enclosing_handler = rt->interrupt_handler;
         state->enclosing_handler_opaque = rt->interrupt_opaque;
@@ -1453,6 +1457,7 @@ static bool node_vm_run_finish(JSContext *ctx, NodeVmRun *run)
     if (run->listener && node_vm_stop_listening(run->listener))
         run->is_interrupted = true;
     state->innermost = run->enclosing;
+    rt->atomics_wake_at = run->enclosing_wake_at;
     if (!state->innermost)
         JS_SetInterruptHandler(rt, state->enclosing_handler, state->enclosing_handler_opaque);
     if ((!run->is_late && !run->is_interrupted) || JSC__VM__executionForbidden(rt))
