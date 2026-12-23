@@ -1,0 +1,142 @@
+/** The object files of clang, as far as `stencils.ts` needs them. Every format gives the same sections, symbols and relocations. */
+
+export interface Section {
+  name: string;
+  bytes: Buffer;
+}
+
+export interface ObjectSymbol {
+  name: string;
+  /** Not there if another file defines the symbol. */
+  section?: number;
+  value: number;
+}
+
+/**
+ * - `number`: 32 bits, the value itself.
+ * - `distance`: 32 bits, from the hole to the value.
+ * - `page`, `offset`: arm64, `adrp` and the 12 bits that `add` puts on top.
+ * - `branch`: arm64, a jump or a call.
+ */
+export type RelocationKind = "number" | "distance" | "page" | "offset" | "branch";
+
+export interface Relocation {
+  at: number;
+  kind: RelocationKind;
+  symbol: ObjectSymbol;
+  addend: number;
+  /** A distance counts from the end of the instruction, this many bytes behind the hole. The addend has it already. */
+  behind: number;
+}
+
+export abstract class ObjectFile {
+  sections: Section[] = [];
+  symbols: ObjectSymbol[] = [];
+
+  /** With offsets from the start of the section. */
+  abstract relocations(section: number): Relocation[];
+
+  /** The size of one constant in a section that has nothing else, 0 for every other section. */
+  abstract sizeOfConstants(section: number): number;
+
+  functionAt(section: number, offset: number): string | undefined {
+    if (!/text/.test(this.sections[section].name)) return undefined;
+    const symbol = this.symbols.find(
+      symbol => symbol.section === section && symbol.value === offset && /^[A-Za-z_]\w*$/.test(symbol.name),
+    );
+    if (!symbol) throw new Error(`no function at ${offset} in ${this.sections[section].name}`);
+    return symbol.name;
+  }
+
+  /** A function or a table: from its symbol to the next one, or to the end of the section. */
+  part(name: string): { bytes: Buffer; relocations: Relocation[] } {
+    const symbol = this.symbols.find(symbol => symbol.name === name && symbol.section !== undefined);
+    if (!symbol) throw new Error(`no symbol ${name}`);
+    const { bytes } = this.sections[symbol.section!];
+    const start = symbol.value;
+    const behind = this.symbols.filter(other => other.section === symbol.section && other.value > start);
+    const end = Math.min(bytes.length, ...behind.map(other => other.value));
+    return {
+      bytes: bytes.subarray(start, end),
+      relocations: this.relocations(symbol.section!)
+        .filter(({ at }) => at >= start && at < end)
+        .map(relocation => ({ ...relocation, at: relocation.at - start })),
+    };
+  }
+}
+
+export function textAt(data: Buffer, start: number): string {
+  return data.toString("latin1", start, data.indexOf(0, start));
+}
+
+const u64 = (data: Buffer, offset: number) => Number(data.readBigUInt64LE(offset));
+
+const SHT_SYMTAB = 2;
+const SHT_RELA = 4;
+const SHT_NOBITS = 8;
+const SHT_SYMTAB_SHNDX = 18;
+const SHN_UNDEF = 0;
+const SHN_XINDEX = 0xffff;
+
+const ELF_KINDS: Record<number, Record<number, RelocationKind>> = {
+  62: { 2: "distance", 4: "distance", 10: "number", 11: "number" },
+};
+
+/** ELF, 64 bits. */
+export class ElfFile extends ObjectFile {
+  readonly #headers: { type: number; info: number; link: number }[] = [];
+  readonly #machine: number;
+
+  constructor(readonly data: Buffer) {
+    super();
+    const headers = u64(data, 0x28);
+    const count = data.readUInt16LE(0x3c);
+    const names = data.readUInt16LE(0x3e);
+    this.#machine = data.readUInt16LE(0x12);
+    if (count === 0 || names === SHN_XINDEX) throw new Error("the object has too many sections");
+    const startOf = (section: number) => u64(data, headers + 64 * section + 24);
+    for (let i = 0; i < count; i++) {
+      const o = headers + 64 * i;
+      const type = data.readUInt32LE(o + 4);
+      this.#headers.push({ type, link: data.readUInt32LE(o + 40), info: data.readUInt32LE(o + 44) });
+      this.sections.push({
+        name: textAt(data, startOf(names) + data.readUInt32LE(o)),
+        bytes: data.subarray(startOf(i), type === SHT_NOBITS ? startOf(i) : startOf(i) + u64(data, o + 32)),
+      });
+    }
+    const table = this.#headers.findIndex(header => header.type === SHT_SYMTAB);
+    if (table < 0) throw new Error("the object has no symbols");
+    const more = this.#headers.findIndex(header => header.type === SHT_SYMTAB_SHNDX);
+    const { bytes } = this.sections[table];
+    for (let o = 0; o < bytes.length; o += 24) {
+      const index = bytes.readUInt16LE(o + 6);
+      this.symbols.push({
+        name: textAt(data, startOf(this.#headers[table].link) + bytes.readUInt32LE(o)),
+        section:
+          index === SHN_UNDEF ? undefined : index === SHN_XINDEX ? this.sections[more].bytes.readUInt32LE(o / 6) : index,
+        value: u64(bytes, o + 8),
+      });
+    }
+  }
+
+  relocations(section: number): Relocation[] {
+    const table = this.#headers.findIndex(header => header.type === SHT_RELA && header.info === section);
+    const bytes = table < 0 ? Buffer.alloc(0) : this.sections[table].bytes;
+    return Array.from({ length: bytes.length / 24 }, (_, i) => {
+      const type = bytes.readUInt32LE(24 * i + 8);
+      const kind = ELF_KINDS[this.#machine]?.[type];
+      if (!kind) throw new Error(`relocation ${type} in ${this.sections[section].name}`);
+      return {
+        at: u64(bytes, 24 * i),
+        kind,
+        symbol: this.symbols[bytes.readUInt32LE(24 * i + 12)],
+        addend: Number(bytes.readBigInt64LE(24 * i + 16)),
+        behind: kind === "distance" ? 4 : 0,
+      };
+    });
+  }
+
+  sizeOfConstants(section: number): number {
+    return Number(/^\.rodata\.cst(\d+)$/.exec(this.sections[section].name)?.[1] ?? 0);
+  }
+}

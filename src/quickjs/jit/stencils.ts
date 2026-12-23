@@ -1,19 +1,64 @@
 /**
- * Makes `t2_list.h` and `t2_stencils.h` out of `t2_ops.h`: the numbered list of the operations, and the machine code of each one, which clang
- * compiles with an unknown address for every operand. Both files are checked in, a build of Lokma does not run this.
+ * Makes `t2_list.h` and the files `t2_stencils_*.h` out of `t2_ops.h`: the numbered list of the operations, and for each target the machine
+ * code of each operation, which clang compiles with an unknown address for every operand. All of them are checked in, a build of Lokma does
+ * not run this.
  *
- *     . "$LOKMA/tools/env.sh" && bun src/quickjs/jit/stencils.ts [--check]
+ *     . "$LOKMA/tools/env.sh" && bun src/quickjs/jit/stencils.ts [--check] [target ...]
  *
- * `--check` changes nothing and fails if the files are not what this would write. It needs clang 23, as another compiler makes other code.
+ * `--check` changes nothing and fails if the files are not what this would write. It needs clang 23 and `opt` of the same LLVM, as another
+ * compiler makes other code. The C headers of the other systems come from Zig, of which nothing else is used.
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { type Hole, type Processor, x64 } from "./stencils/processors.ts";
+import { ElfFile, type ObjectFile, type Relocation } from "./stencils/objects.ts";
 
 const COMPILER = 23;
 const here = import.meta.dirname;
 const at = (name: string) => join(here, name);
-const checks = process.argv.includes("--check");
+
+interface Target {
+  processor: Processor;
+  read: (data: Buffer) => ObjectFile;
+  flags: string[];
+  /** Folders of `libc/include` in Zig, for a system that is not this one. */
+  headers?: string[];
+  /** Every operation that moves the stack pointer moves it by the same number of bytes, `T2_FRAME`. */
+  hasOneFrame?: boolean;
+}
+
+const TARGETS: Record<string, Target> = {
+  linux_x64: {
+    processor: x64,
+    read: data => new ElfFile(data),
+    flags: ["--target=x86_64-linux-gnu", "-march=nehalem", "-fpie"],
+  },
+};
+
+const FLAGS = [
+  "-O3",
+  "-w",
+  "-ffunction-sections",
+  "-fdata-sections",
+  "-fno-addrsig",
+  "-fno-jump-tables",
+  "-fno-exceptions",
+  "-fno-unwind-tables",
+  "-fno-asynchronous-unwind-tables",
+];
+
+const FLAGS_OF_C = [
+  "-std=gnu17",
+  "-D_GNU_SOURCE",
+  "-DLOKMA_JIT",
+  "-DT2_MAKE_STENCILS",
+  "-funsigned-char",
+  "-fno-stack-protector",
+  "-fomit-frame-pointer",
+  "-momit-leaf-frame-pointer",
+  "-mno-implicit-float",
+];
 
 /** What each macro of `t2_ops.h` that defines several operations makes of its first argument. */
 const FAMILIES: Record<string, (name: string) => string[]> = {
@@ -54,157 +99,90 @@ function layoutExpressions(): string[] {
   return found;
 }
 
-const FLAGS = [
-  "-std=gnu17",
-  "-O3",
-  "-march=nehalem",
-  "-D_GNU_SOURCE",
-  "-DLOKMA_JIT",
-  "-DT2_MAKE_STENCILS",
-  "-funsigned-char",
-  "-w",
-  "-fno-pic",
-  "-fno-exceptions",
-  "-fno-stack-protector",
-  "-fno-unwind-tables",
-  "-fno-asynchronous-unwind-tables",
-  "-ffunction-sections",
-  "-fdata-sections",
-  "-fomit-frame-pointer",
-  "-momit-leaf-frame-pointer",
-  "-fno-jump-tables",
-  "-fno-addrsig",
-  "-mno-implicit-float",
-];
+function majorOf(tool: string): number {
+  return Number(/version (\d+)\./.exec(Bun.spawnSync([tool, "--version"]).stdout.toString())?.[1]);
+}
 
-async function compile(list: string): Promise<Buffer> {
-  const version = Bun.spawnSync(["clang", "--version"]).stdout.toString();
-  const major = Number(/version (\d+)\./.exec(version)?.[1]);
-  if (major !== COMPILER) throw new Error(`clang ${COMPILER} is needed, this is ${version.split("\n")[0] || "no clang"}`);
+function foldersOfHeaders({ headers }: Target): string[] {
+  if (!headers) return [];
+  const zig = Bun.which("zig");
+  const library = zig && /lib_dir"?\s*[=:]\s*"([^"]+)"/.exec(Bun.spawnSync([zig, "env"]).stdout.toString())?.[1];
+  if (!library) throw new Error("the C headers of other systems come from Zig, which is not here");
+  return ["-nostdlibinc", ...headers.flatMap(name => ["-isystem", join(library, "libc/include", name)])];
+}
+
+async function run(command: string[]) {
+  const limited = Bun.which("limited");
+  const program = Bun.spawn(limited ? [limited, "free", ...command] : command, { stdout: "inherit", stderr: "inherit" });
+  if ((await program.exited) !== 0) throw new Error(`${command[0]} failed: the operations do not compile`);
+}
+
+const NUMBERS = /^(@T2_HOLE_[ABDX] = external )(?:dso_local )?(global .*)$/gm;
+const PLACE = /^(@T2_HOLE_P = external )(?:dso_local )?(global .*)$/gm;
+const FUNCTIONS = /^declare (?:dso_local )?(.*@T2_(?:HOLE|FAR)_)/gm;
+
+/**
+ * Tells LLVM what C cannot say: the operands are numbers of 32 bits, so they may stand in an instruction even in code that can lie anywhere,
+ * and everything else is close by, so a distance is enough for it.
+ */
+function withHoles(program: string): string {
+  const id = 1 + Math.max(...Array.from(program.matchAll(/^!(\d+) = /gm), found => Number(found[1])));
+  return (
+    program
+      .replace(NUMBERS, `$1dso_local $2, !absolute_symbol !${id}`)
+      .replace(PLACE, "$1dso_local $2")
+      .replace(FUNCTIONS, "declare dso_local $1") + `\n!${id} = !{i64 0, i64 4294967296}\n`
+  );
+}
+
+interface Compiled {
+  object: ObjectFile;
+  frame?: number;
+}
+
+/** Gives all operations the largest frame of them. What an operation keeps in its frame lies at the lower end, so it stays where it is. */
+function withOneFrame(assembly: string): { assembly: string; frame: number } {
+  const moves = Array.from(assembly.matchAll(/^\t(\w+)\t(.*, )?%rsp$/gm));
+  const sizes = Array.from(assembly.matchAll(/^\tsubq\t\$(\d+), %rsp$/gm), found => Number(found[1]));
+  const isPlain = moves.every(([line]) => /^\t(subq|addq)\t\$\d+, %rsp$/.test(line));
+  if (!isPlain || /^\t(push|pop)/m.test(assembly)) throw new Error("an operation moves the stack pointer in another way");
+  const frame = Math.max(...sizes);
+  return { assembly: assembly.replace(/^(\t(?:subq|addq)\t\$)\d+(, %rsp)$/gm, `$1${frame}$2`), frame };
+}
+
+/** Only the operations are compiled to the end, the engine around them is needed for its declarations. */
+async function compile(target: Target, list: string): Promise<Compiled> {
   const folder = mkdtempSync(join(tmpdir(), "stencils-"));
   try {
-    writeFileSync(join(folder, "t2_list.h"), list);
-    const object = join(folder, "stencils.o");
-    const limited = Bun.which("limited");
+    const [listFile, whole, small, assembly, object] = ["t2_list.h", "whole.ll", "small.ll", "stencils.s", "stencils.o"].map(name => join(folder, name));
+    writeFileSync(listFile, list);
     const engine = resolve(here, "../engine/quickjs.c");
-    const command = ["clang", ...FLAGS, `-DT2_LIST_FILE="${join(folder, "t2_list.h")}"`, "-c", engine, "-o", object];
-    const program = Bun.spawn(limited ? [limited, "free", ...command] : command, { stdout: "inherit", stderr: "inherit" });
-    if ((await program.exited) !== 0) throw new Error("the operations do not compile");
-    return readFileSync(object);
+    const flags = [...FLAGS, ...target.flags];
+    const source = [...FLAGS_OF_C, ...foldersOfHeaders(target), `-DT2_LIST_FILE="${listFile}"`, engine];
+    await run(["clang", ...flags, "-Xclang", "-disable-llvm-passes", "-S", "-emit-llvm", ...source, "-o", whole]);
+    writeFileSync(whole, withHoles(readFileSync(whole, "utf8")));
+    await run(["opt", "-passes=internalize,globaldce", "-S", whole, "-o", small]);
+    await run(["clang", ...flags, "-x", "ir", "-S", small, "-o", assembly]);
+    if (/^\.?L_?\.str/m.test(readFileSync(assembly, "utf8"))) throw new Error("an operation has a text in it");
+    let frame: number | undefined;
+    if (target.hasOneFrame) {
+      const changed = withOneFrame(readFileSync(assembly, "utf8"));
+      writeFileSync(assembly, changed.assembly);
+      frame = changed.frame;
+    }
+    await run(["clang", ...flags, "-c", assembly, "-o", object]);
+    return { object: target.read(readFileSync(object)), frame };
   } finally {
     rmSync(folder, { recursive: true });
   }
 }
 
-interface Section {
-  name: string;
-  type: number;
-  offset: number;
-  size: number;
-  link: number;
-  info: number;
-}
-
-interface ObjectSymbol {
-  name: string;
-  isSection: boolean;
-  section: number;
-  value: number;
-}
-
-/** `what` is one of `T2_IS_A` and the names after it in `t2_native.h`, or 16 and more for an address of the runtime. */
-interface Hole {
-  at: number;
-  what: number;
-  isRelative: boolean;
-  addend: number;
-}
-
-const HOLES = ["A", "B", "D", "X", "P", "NEXT", "JUMP", "CALL"].map(name => `T2_HOLE_${name}`);
+/** The names after `T2_HOLE_`, in the order of `T2_IS_A` and those after it in `t2_native.h`. */
+const OPERANDS = ["A", "B", "D", "X", "P", "NEXT", "JUMP", "CALL"].map(name => `T2_HOLE_${name}`);
+const IS_NUMBER = 4;
 const IS_NEXT = 5;
 const IS_CONSTANT = 8;
 const FIRST_ADDRESS = 16;
-const SHT_SYMTAB = 2;
-const SHT_RELA = 4;
-const SHT_SYMTAB_SHNDX = 18;
-const STT_SECTION = 3;
-const R_X86_64_64 = 1;
-const RELATIVE = [2, 4];
-const ABSOLUTE = [10, 11];
-const JMP = 0xe9;
-
-/** The parts of a 64-bit ELF object file that stencils need. */
-class ObjectFile {
-  sections: Section[] = [];
-  symbols: ObjectSymbol[] = [];
-
-  constructor(readonly data: Buffer) {
-    const headers = this.u64(0x28);
-    const count = data.readUInt16LE(0x3c);
-    const names = data.readUInt16LE(0x3e);
-    if (count === 0 || names === 0xffff) throw new Error("the object has too many sections");
-    const nameAt: number[] = [];
-    for (let i = 0; i < count; i++) {
-      const o = headers + 64 * i;
-      nameAt.push(data.readUInt32LE(o));
-      this.sections.push({
-        name: "",
-        type: data.readUInt32LE(o + 4),
-        offset: this.u64(o + 24),
-        size: this.u64(o + 32),
-        link: data.readUInt32LE(o + 40),
-        info: data.readUInt32LE(o + 44),
-      });
-    }
-    this.sections.forEach((section, i) => (section.name = this.text(this.sections[names], nameAt[i])));
-    const table = this.sections.find(section => section.type === SHT_SYMTAB);
-    if (!table) throw new Error("the object has no symbols");
-    const more = this.sections.find(section => section.type === SHT_SYMTAB_SHNDX);
-    for (let i = 0; i < table.size / 24; i++) {
-      const o = table.offset + 24 * i;
-      const index = data.readUInt16LE(o + 6);
-      this.symbols.push({
-        name: this.text(this.sections[table.link], data.readUInt32LE(o)),
-        isSection: (data[o + 4] & 15) === STT_SECTION,
-        section: index === 0xffff && more ? data.readUInt32LE(more.offset + 4 * i) : index,
-        value: this.u64(o + 8),
-      });
-    }
-  }
-
-  u64(offset: number): number {
-    return Number(this.data.readBigUInt64LE(offset));
-  }
-
-  text(table: Section, offset: number): string {
-    const start = table.offset + offset;
-    return this.data.toString("latin1", start, this.data.indexOf(0, start));
-  }
-
-  bytes(section: Section): Buffer {
-    return this.data.subarray(section.offset, section.offset + section.size);
-  }
-
-  named(name: string): Section {
-    const section = this.sections.find(section => section.name === name);
-    if (!section) throw new Error(`no section ${name}`);
-    return section;
-  }
-
-  relocations(section: Section) {
-    const index = this.sections.indexOf(section);
-    const table = this.sections.find(other => other.type === SHT_RELA && other.info === index);
-    return Array.from({ length: (table?.size ?? 0) / 24 }, (_, i) => {
-      const o = table!.offset + 24 * i;
-      return {
-        at: this.u64(o),
-        kind: this.data.readUInt32LE(o + 8),
-        symbol: this.symbols[this.data.readUInt32LE(o + 12)],
-        addend: Number(this.data.readBigInt64LE(o + 16)),
-      };
-    });
-  }
-}
 
 /** Collects the stencils of all operations. Equal ones, and equal constants, are there once. */
 class Stencils {
@@ -215,56 +193,61 @@ class Stencils {
   readonly #constantAt = new Map<string, number>();
   readonly #seen = new Map<string, { start: number; firstHole: number }>();
 
-  constructor(readonly object: ObjectFile) {}
+  constructor(
+    readonly object: ObjectFile,
+    readonly processor: Processor,
+  ) {}
 
   #address(name: string): number {
     if (!this.addresses.includes(name)) this.addresses.push(name);
     return FIRST_ADDRESS + this.addresses.indexOf(name);
   }
 
-  #constant(index: number, start: number, size: number): number {
-    const key = `${index}:${start}`;
+  #constant(section: number, start: number, size: number): number {
+    const key = `${section}:${start}`;
     let offset = this.#constantAt.get(key);
     if (offset === undefined) {
       while (this.constants.length % 16) this.constants.push(0);
       offset = this.constants.length;
       this.#constantAt.set(key, offset);
-      this.constants.push(...this.object.bytes(this.object.sections[index]).subarray(start, start + size));
+      this.constants.push(...this.object.sections[section].bytes.subarray(start, start + size));
     }
     return offset;
   }
 
-  #hole(operation: string, { at, kind, symbol, addend }: ReturnType<ObjectFile["relocations"]>[number]): Hole {
-    const target = symbol.name.replace(/^T2_FAR_/, "");
-    const isRelative = RELATIVE.includes(kind);
-    if (kind === R_X86_64_64) throw new Error(`${operation}: a hole of 8 bytes for ${target}`);
-    if (!isRelative && !ABSOLUTE.includes(kind)) throw new Error(`${operation}: relocation ${kind}`);
-    if (HOLES.includes(target)) return { at, what: HOLES.indexOf(target), isRelative, addend };
-    if (!symbol.isSection && !target.startsWith(".L")) return { at, what: this.#address(target), isRelative, addend };
-    const { name } = this.object.sections[symbol.section];
-    if (name.startsWith(".text.") && (isRelative || !symbol.isSection)) {
-      const what = this.#address(name.slice(".text.".length).replace(/^(unlikely|hot)\./, ""));
-      return { at, what, isRelative, addend: addend + symbol.value };
-    }
-    if (name.startsWith(".rodata.cst")) {
-      const size = Number(name.slice(".rodata.cst".length));
-      const behind = isRelative ? 4 : 0;
-      const start = symbol.value + addend + behind;
-      const offset = this.#constant(symbol.section, start - (start % size), size);
-      return { at, what: IS_CONSTANT, isRelative, addend: offset + (start % size) - behind };
-    }
-    throw new Error(`${operation}: refers to ${name}`);
+  /** What belongs into a hole, and what is added to it. */
+  #value(operation: string, { symbol, addend, behind }: Relocation): { what: number; addend: number } {
+    const name = symbol.name.replace(/^T2_FAR_/, "");
+    if (OPERANDS.includes(name)) return { what: OPERANDS.indexOf(name), addend };
+    if (symbol.section === undefined) return { what: this.#address(name), addend };
+    const offset = symbol.value + addend + behind;
+    const callee = this.object.functionAt(symbol.section, offset);
+    if (callee) return { what: this.#address(callee), addend: -behind };
+    const size = this.object.sizeOfConstants(symbol.section);
+    if (!size) throw new Error(`${operation}: refers to ${this.object.sections[symbol.section].name}`);
+    const inside = offset % size;
+    return { what: IS_CONSTANT, addend: this.#constant(symbol.section, offset - inside, size) + inside - behind };
   }
 
-  /** The row of `t2_stencils` for the operation in this section. A jump to the next operation at the very end is left out. */
-  add(operation: string, section: string): string {
-    const from = this.object.named(section);
-    let code = this.object.bytes(from);
-    const holes = this.object.relocations(from).map(relocation => this.#hole(operation, relocation));
-    holes.sort((a, b) => a.at - b.at);
+  /** The row of `t2_stencils` for the operation that is this function. A jump to the next operation at the very end is left out. */
+  add(operation: string, name: string): string {
+    const part = this.object.part(name);
+    const values = part.relocations.map(relocation => ({ ...relocation, ...this.#value(operation, relocation) }));
+    values.sort((a, b) => a.at - b.at);
+    let code = Buffer.from(part.bytes);
+    let holes: Hole[];
+    try {
+      holes = this.processor.holes(
+        code,
+        values.map(value => ({ ...value, isNumber: value.what < IS_NUMBER })),
+      );
+    } catch (error) {
+      throw new Error(`${operation}: ${(error as Error).message}`);
+    }
     const last = holes.at(-1);
-    if (last?.what === IS_NEXT && last.at === code.length - 4 && code.at(-5) === JMP) {
-      code = code.subarray(0, -5);
+    const jump = last?.what === IS_NEXT ? this.processor.sizeOfLastJump(code, last) : 0;
+    if (jump) {
+      code = code.subarray(0, -jump);
       holes.pop();
     }
     const key = `${code.toString("hex")} ${JSON.stringify(holes)}`;
@@ -285,24 +268,27 @@ function inRows<T>(items: T[], width: number, print: (item: T) => string, betwee
   return rows.join("\n");
 }
 
-function stencilsOf(object: ObjectFile, names: string[]): string {
-  const stencils = new Stencils(object);
-  const tables = [".t2.", ".t2own."].map(prefix =>
+function stencilsOf({ object, frame }: Compiled, name: string, { processor }: Target, names: string[]): string {
+  const stencils = new Stencils(object, processor);
+  const tables = ["t2_st_", "t2_own_"].map(prefix =>
     names.map(name => `        [T2O_${name}] = ${stencils.add(name, prefix + name)},`).join("\n"),
   );
-  const layout = object.bytes(object.named(".t2layout"));
+  const layout = object.part("t2_layout").bytes;
   const expressions = layoutExpressions();
   if (layout.length !== 4 * expressions.length) throw new Error("t2_layout.h was not read right");
   const { code, holes, addresses, constants } = stencils;
-  return `/// Written by stencils.ts. The machine code of the operations in t2_ops.h, x86-64, with the places that are filled in.
-#define T2_SAME(expression, value) _Static_assert((expression) == (value), "the engine has changed: run src/quickjs/jit/stencils.ts")
+  return `/// Written by stencils.ts. The machine code of the operations in t2_ops.h for ${name}, with the places that are filled in.
+#if __clang_major__ != ${COMPILER} || defined(__apple_build_version__)
+#error "the code of clang ${COMPILER} is called by a compiler that may pass arguments in other registers"
+#endif
+${frame ? `#define T2_FRAME ${frame}\n` : ""}#define T2_SAME(expression, value) _Static_assert((expression) == (value), "the engine has changed: run src/quickjs/jit/stencils.ts")
 ${expressions.map((expression, i) => `T2_SAME(${expression}, ${layout.readInt32LE(4 * i)});`).join("\n")}
 static const uint8_t t2_stencil_code[${code.length}] = {
 ${inRows(code, 32, byte => `${byte},`)}
 };
-/// Offset in the operation, what goes there (below 16: an operand, above: an address of the runtime), relative or not, what is added.
+/// Offset in the operation, what goes there (below 16: an operand, above: an address of the runtime), how it is written, what is added.
 static const T2Hole t2_stencil_holes[${holes.length}] = {
-${inRows(holes, 6, hole => `{ ${hole.at}, ${hole.what}, ${Number(hole.isRelative)}, ${hole.addend} },`, " ")}
+${inRows(holes, 6, hole => `{ ${hole.at}, ${hole.what}, ${hole.kind}, ${hole.addend} },`, " ")}
 };
 static const _Alignas(16) uint8_t t2_stencil_constants[${Math.max(1, constants.length)}] = { ${constants.join(", ") || 0} };
 static const void *const t2_stencil_addresses[] = {
@@ -314,11 +300,25 @@ ${tables.map(rows => `    {\n${rows}\n    },`).join("\n")}
 `;
 }
 
+const words = process.argv.slice(2);
+const checks = words.includes("--check");
+const chosen = words.filter(word => word !== "--check");
+for (const name of chosen) if (!TARGETS[name]) throw new Error(`no target ${name}, there are ${Object.keys(TARGETS).join(", ")}`);
+for (const tool of ["clang", "opt"]) if (majorOf(tool) !== COMPILER) throw new Error(`${tool} ${COMPILER} is needed`);
+const targets = chosen.length ? chosen : Object.keys(TARGETS);
 const names = operations();
 const list = listOf(names);
-const files = { "t2_list.h": list, "t2_stencils.h": stencilsOf(new ObjectFile(await compile(list)), names) };
+const files = [
+  ["t2_list.h", list],
+  ...(await Promise.all(
+    targets.map(async name => [
+      `t2_stencils_${name}.h`,
+      stencilsOf(await compile(TARGETS[name], list), name, TARGETS[name], names),
+    ]),
+  )),
+];
 let stale = false;
-for (const [name, text] of Object.entries(files)) {
+for (const [name, text] of files) {
   const isSame = (await Bun.file(at(name)).exists()) && readFileSync(at(name), "utf8") === text;
   if (isSame) continue;
   stale = true;
@@ -328,5 +328,5 @@ for (const [name, text] of Object.entries(files)) {
     console.log(`${name} written`);
   }
 }
-if (!stale) console.log(`${names.length} operations, ${Object.keys(files).join(" and ")} are up to date`);
+if (!stale) console.log(`${names.length} operations for ${targets.join(", ")} are up to date`);
 process.exitCode = checks && stale ? 1 : 0;

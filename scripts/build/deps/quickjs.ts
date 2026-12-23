@@ -37,7 +37,7 @@ function versionsOfDependencies(cfg: Config): Record<string, string> {
   return versions;
 }
 
-/** `src/quickjs/jit/t2_stencils.h` is machine code for this system only. Elsewhere the interpreter runs everything. */
+/** `src/quickjs/jit/t2_stencils_linux_x64.h` is machine code for this system only. Elsewhere the interpreter runs everything. */
 function hasJit(cfg: Config): boolean {
   return cfg.linux && cfg.x64 && cfg.abi !== "android";
 }

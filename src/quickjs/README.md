@@ -280,7 +280,7 @@ string and number makers, handle scopes, async work, thread-safe functions), `pr
 
 On Linux x64 (`LOKMA_JIT` in `scripts/build/deps/quickjs.ts`) a function that was called 40 times, or whose loops went around 400 times, is translated once from bytecode into machine code. Everywhere else nothing of it is in the executable, and the interpreter runs everything.
 
-The code is made of ready pieces, the stencils. Each operation is written once in C (`jit/t2_ops.h`). clang compiled it with an unknown address for every operand, and `jit/t2_stencils.h` has the result as a table. The translator copies the pieces one after the other and fills the operands in. It optimizes nothing and assumes nothing that can turn out wrong: a value of another type goes the slow way inside of the same operation. The frame is the interpreter's, so the interpreter can take over at every instruction. Exceptions, `finally`, generators and everything rare end up there.
+The code is made of ready pieces, the stencils. Each operation is written once in C (`jit/t2_ops.h`). clang compiled it with an unknown address for every operand, and a file `jit/t2_stencils_*.h` for each target has the result as a table. The translator copies the pieces one after the other and fills the operands in. It optimizes nothing and assumes nothing that can turn out wrong: a value of another type goes the slow way inside of the same operation. The frame is the interpreter's, so the interpreter can take over at every instruction. Exceptions, `finally`, generators and everything rare end up there.
 
 | File in `jit/` | Content |
 |---|---|
@@ -288,24 +288,34 @@ The code is made of ready pieces, the stencils. Each operation is written once i
 | `t2_ops.h` | The operations, written once |
 | `t2_run.h` | The caches of properties, calls, the slow half of the operations, the instructions that have no operation |
 | `t2_build.h` | The translator from bytecode, and the switches |
-| `t2_native.h` | Copies stencils and fills them in |
+| `t2_native.h` | Copies stencils and fills them in. Its first lines say what a system and a processor have to offer |
+| `t2_target.h` | Chooses the three files of a target. The only one that asks for a system or a processor |
+| `t2_memory_linux.h`, `_macos.h`, `_windows.h` | Memory for code: finding it, writing it, running it, giving it back |
+| `t2_code_x64.h`, `t2_code_arm64.h` | How a value gets into an instruction, and a jump that reaches every address |
 | `t2_layout.h` | What the machine code knows about the engine |
 | `t2_far.h` | The functions that stencils call, under other names |
 | `t2_end.h` | What `quickjs.c` includes at its end |
-| `t2_list.h`, `t2_stencils.h` | Written by `stencils.ts`: the list of operations and their machine code |
+| `t2_list.h`, `t2_stencils_*.h` | Written by `stencils.ts`: the list of operations, and their machine code for each target |
+| `stencils/` | What `stencils.ts` knows of object files (ELF, Mach-O, COFF) and of processors |
 
-**Switches.** `LOKMA_JIT=0` turns it off. `LOKMA_JIT=1` translates each function at its first call, another number after so many calls. `LOKMA_JIT_LOG=<file>` adds a line for each translated function: name, bytes of bytecode, operations, bytes of code, caches, entries, line, nanoseconds. It turns itself off where the system allows no new code (`PR_SET_MDWE`) and in an executable that was loaded above 2 GB. `process.versions.jit` is `"on"` or `"off"`, and is not there in a build without it.
+**Switches.** `LOKMA_JIT=0` turns it off. `LOKMA_JIT=1` translates each function at its first call, another number after so many calls. `LOKMA_JIT_LOG=<file>` adds a line for each translated function: name, bytes of bytecode, operations, bytes of code, caches, entries, line, nanoseconds. It turns itself off where the system allows no new code (`PR_SET_MDWE`). `process.versions.jit` is `"on"` or `"off"`, and is not there in a build without it.
 
-**Memory.** The code of a thread lies in a region of 32 MB below 2 GB and is never writable while it can be executed. A single function does not give its place back, only the last one of a thread does. A program that makes functions with `new Function` for hours fills the region, and then new functions stay with the interpreter. So do functions of more than 60,000 bytes of bytecode.
+**Memory.** The code of a thread lies in a region of 32 MB and is never writable while it can be executed. In the code there are only numbers of 32 bits and distances, so the region can lie anywhere. It is looked for close to the engine, where a call reaches the functions of the engine (2 GB on x64, 128 MB on arm64). Where nothing is free there, the region begins with a table of jumps, and the calls go through it. A single function does not give its place back, only the last one of a thread does. A program that makes functions with `new Function` for hours fills the region, and then new functions stay with the interpreter. So do functions of more than 60,000 bytes of bytecode.
 
 **When the engine changes.** The machine code has offsets of structures and numbers of instructions in it. `t2_layout.h` lists them, and a build stops with "the engine has changed" when one is another. Then, and after every change of `t2_ops.h`:
 
 ```sh
-bun src/quickjs/jit/stencils.ts           # writes t2_list.h and t2_stencils.h, needs clang 23
+bun src/quickjs/jit/stencils.ts           # writes t2_list.h and all t2_stencils_*.h, needs clang 23, opt, and the C headers that Zig has
 bun src/quickjs/jit/stencils.ts --check   # only says whether they are up to date, run.sh does this too
 ```
 
 An instruction that the translator does not know is left to the interpreter. One that changes its meaning needs a change of `t2_build.h` and of the operation. A crash and `perf` show no names inside of the code.
+
+**Targets.** There is machine code for Linux and macOS on arm64 and for Linux and Windows on x64. Only Linux x64 has the JIT in a build so far (`hasJit` in `scripts/build/deps/quickjs.ts`), on the others the code has been compared with what a linker makes of the same pieces, but it has not run. Another target needs an entry in `TARGETS` of `stencils.ts`, a line in `t2_target.h`, and a file for its system or its processor if it is a new one. The pieces are called with a calling convention that a compiler may change (`preserve_none`), so an engine with the JIT compiles with the version of clang that made them and with no other.
+
+- *arm64:* a number is `movz` and `movk`. clang only writes `adrp` and `add` for something unknown, `stencils.ts` turns the pair around.
+- *macOS:* a program with a hardened runtime needs the entitlement `com.apple.security.cs.allow-jit`. A thread switches all of its code between writing and running, so the caches, which change while code runs, have a mapping of their own.
+- *Windows:* all pieces move the stack pointer by the same `T2_FRAME` bytes, so one entry of `RtlAddFunctionTable` is enough to walk through the code. A `JSValue` is returned and passed by reference there.
 
 **Tests.** A mistake of a JIT shows the second time something runs, after something else has changed, so tests that run each line once do not find it. `run.sh` runs every unit without the JIT and with it, each function translated at its first call. `tests/jit.c` runs the places where a cache could think too simply (`tests/jit/corners.js`), and random programs (`tests/jit/random.js`), some always the same and some new each time, with the interpreter and with three settings of the JIT. After a change of the JIT, with a whole Lokma:
 
