@@ -26,18 +26,14 @@ always	^bun_js_printer::(write_json_string|write_pre_quoted_string_inner)::|^bun
 always	^<?bun_watcher::inotify_watcher::Event(Iterator)?\b|^<bun_watcher::watcher_impl::Watcher>::get_hash$
 always	^bun_runtime::cli::test_command::handle_top_level_test_error_before_javascript_start$
 always	^lk_module_mock_(is|original_builtin|evict_loaded)$|^module_mock_(instance|class|view_of_commonjs|has|copy_exports|original_builtin_id|evict_table|take_table|state|evict_keys|table)$
-#
-# Options are read for `--compile-exec-argv` of the build, and with `--keep=build:options` for `BUN_OPTIONS`.
-build:options	^lokma_options_use$|^<?&?\[?bun_clap::|<bun_clap::|^<?bun_runtime::cli::(command::create_context_data|arguments::(?!parse_)|run_compiled::exit_with_decoded|compile_options::(apply_runtime_flags|checks_before_each_run|reject_unknown_flags)|getcwd_or_exe_dir$|print_(version|revision)_and_exit$)
-#
-# `src/lokma/cut/features.rs` tells the runtime that these are gone, and Bun asks before it enters them.
+build:options	^lokma_options_use$|^<?&?\[?bun_clap::|<bun_clap::|^<?bun_runtime::cli::(command::create_context_data|arguments::(?!parse_)|run_compiled::exit_with_decoded|compile_options::(apply_runtime_flags|checks_before_each_run|reject_unknown_flags|suggest$|exit_with_message$|exit_for_misplaced_program_file_flag$)|compile_command::printing::print_error_and_notes$|apply_watch_mode_flags$|getcwd_or_exe_dir$|print_(version|revision)_and_exit$)
 never	^<*bun_runtime::server::html_bundle::(?!\w+\sas\sbun_jsc::JsClass>)|::(apply_static_route|route_raw::cb)::<bun_runtime::server::html_bundle::Route,|ServePlugins>::(get_or_start_load|init_pending|load_and_resolve_plugins)
 never	^<?bun_runtime::server::.*::(on_bun_info_request$|BunInfo::)|^<bun_runtime::server::NewServer<\w+>>::on_bun_info_request$
 p:Bun.s3 p:Bun.S3Client q:s3 q:S3Client	^(<*|<bun_ptr::ref_count::RefCount<)bun_s3_signing::(credentials|upload|acl|storage_class)::|::get_optional_enum_from_map::<bun_s3_signing::|^<*bun_runtime::webcore::__s3_(client|credentials_jsc|multipart|simple_request|download_stream)::
 #
 # A sealed program loads no code from disk: without parser, bundler, package manager, debugger and command line.
 never	^<?&?\[?bun_(react_compiler|js_printer|bundler|install|install_jsc|install_types|patch|patch_jsc|js_parser|exe_format|ini|lint|format|sema|clap|watcher)::
-never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|run_compiled::(is|decode)|open_full::)
+never	^<?bun_runtime::cli::(?!run_command::|cli::|command::(start|boot_standalone|write_context_no_parse)|startup_options|lokma_start::|run_compiled::(is|decode)|open_full::)
 never	^<?bun_runtime::(jsc_hooks::transpile_|bake::|test_runner::(?!timers)|api::(js_bundler|js_bundle_completion_task|js_transpiler))
 never	^<?bun_resolver::(tsconfig_json|node_fallbacks)|^<bun_resolver::resolver::Resolver>::(get_package_manager|enqueue)|^bun_resolver.__bun_resolver_init_package
 never	^Bun__preExecutionBootstrap$
