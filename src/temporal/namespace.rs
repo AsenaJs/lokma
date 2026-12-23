@@ -90,7 +90,7 @@ fn zoned(g: &JSGlobalObject, time_zone: JSValue) -> JsResult<ZonedDateTime> {
 
 pub(crate) fn now_instant<'a>(cx: &mut JsScope<'a>) -> JsResult<JSValue> {
     let g = cx.global();
-    Ok(crate::instant::Instant(now(g)?).to_js(g))
+    Ok(crate::instant::Instant::new(now(g)?).to_js(g))
 }
 
 pub(crate) fn now_time_zone_id<'a>(cx: &mut JsScope<'a>) -> JsResult<JSValue> {

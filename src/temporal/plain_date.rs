@@ -7,9 +7,9 @@ use temporal_rs::Calendar;
 
 use crate::convert::{self, lib, range_error, type_error};
 use crate::from;
-use crate::receiver::{calendar_getters, getters, receiver, value_of};
+use crate::receiver::{calendar_getters, receiver, value_of};
 
-pub struct PlainDate(pub(crate) temporal_rs::PlainDate);
+pub(crate) struct PlainDate(pub(crate) temporal_rs::PlainDate);
 
 const DIFFERENCE: core::ops::RangeInclusive<Unit> = Unit::Day..=Unit::Year;
 
@@ -49,13 +49,12 @@ impl PlainDate {
         calendar: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let number = |value: JsLocal<'a>, name: &str| {
-            let value = value.to_js();
-            if value.is_undefined() {
-                return Ok(0.0);
+        for (value, name) in [(month, "month"), (day, "day")] {
+            if value.to_js().is_undefined() {
+                return Err(range_error(g, format_args!("{name} is out of range")));
             }
-            convert::truncated(g, value, name)
-        };
+        }
+        let number = |value: JsLocal<'a>, name: &str| convert::truncated(g, value.to_js(), name);
         let year = number(year, "Temporal.PlainDate year property")?;
         let month = number(month, "Temporal.PlainDate month property")?;
         let day = number(day, "Temporal.PlainDate day property")?;
@@ -160,7 +159,7 @@ impl PlainDate {
         same_calendar(g, date.calendar(), other.calendar())?;
         let settings = convert::difference_within(g, options.to_js(), DIFFERENCE)?;
         let duration = lib(g, date.until(&other, settings))?;
-        Ok(crate::duration::Duration(duration).to_js(g))
+        Ok(crate::duration::Duration::new(duration).to_js(g))
     }
 
     pub(crate) fn since<'a>(
@@ -175,7 +174,7 @@ impl PlainDate {
         same_calendar(g, date.calendar(), other.calendar())?;
         let settings = convert::difference_within(g, options.to_js(), DIFFERENCE)?;
         let duration = lib(g, date.since(&other, settings))?;
-        Ok(crate::duration::Duration(duration).to_js(g))
+        Ok(crate::duration::Duration::new(duration).to_js(g))
     }
 
     pub(crate) fn equals<'a>(

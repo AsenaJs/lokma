@@ -14,15 +14,15 @@ use crate::provider::Zones;
 /// Which properties [`read`] looks at.
 #[derive(Clone, Copy)]
 pub(crate) struct Wanted {
-    pub day: bool,
-    pub date: bool,
-    pub time: bool,
+    pub(crate) day: bool,
+    pub(crate) date: bool,
+    pub(crate) time: bool,
 }
 
 impl Wanted {
-    pub const DATE: Self = Self { day: true, date: true, time: false };
-    pub const TIME: Self = Self { day: false, date: false, time: true };
-    pub const DATE_TIME: Self = Self { day: true, date: true, time: true };
+    pub(crate) const DATE: Self = Self { day: true, date: true, time: false };
+    pub(crate) const TIME: Self = Self { day: false, date: false, time: true };
+    pub(crate) const DATE_TIME: Self = Self { day: true, date: true, time: true };
 }
 
 #[derive(Default)]
@@ -148,12 +148,14 @@ impl Fields {
     }
 
     pub(crate) fn require_date(&self, g: &JSGlobalObject) -> JsResult<()> {
-        let missing = if self.day.is_none() {
+        let missing = if self.year.is_none() && self.era.is_none() && self.era_year.is_none() {
+            "year"
+        } else if self.day.is_none() {
             "day"
         } else if self.month.is_none() && self.month_code.is_none() {
             "month or monthCode"
-        } else if self.year.is_none() && self.era.is_none() && self.era_year.is_none() {
-            "year"
+        } else if self.year.is_some_and(|year| year.abs() > 300_000.0) {
+            return Err(range_error(g, format_args!("Date is not within representable range")));
         } else {
             return Ok(());
         };
@@ -187,10 +189,29 @@ impl Fields {
         time
     }
 
+    /// With `reject`, the first part that no clock shows.
+    fn check_time(&self, g: &JSGlobalObject) -> JsResult<()> {
+        let parts = [
+            (self.hour, 23.0, "hour"),
+            (self.minute, 59.0, "minute"),
+            (self.second, 59.0, "second"),
+            (self.millisecond, 999.0, "millisecond"),
+            (self.microsecond, 999.0, "microsecond"),
+            (self.nanosecond, 999.0, "nanosecond"),
+        ];
+        for (value, most, name) in parts {
+            if let Some(value) = value {
+                convert::part(g, value, 0.0..=most, name)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The same, with what is below zero drawn up to zero, as `constrain` does.
-    pub(crate) fn time_for(&self, overflow: Overflow) -> PartialTime {
+    pub(crate) fn time_for(&self, g: &JSGlobalObject, overflow: Overflow) -> JsResult<PartialTime> {
         if overflow == Overflow::Reject {
-            return self.time();
+            self.check_time(g)?;
+            return Ok(self.time());
         }
         let mut constrained = Fields::default();
         let floor = |value: Option<f64>| value.map(|value| value.max(0.0));
@@ -200,14 +221,14 @@ impl Fields {
         constrained.millisecond = floor(self.millisecond);
         constrained.microsecond = floor(self.microsecond);
         constrained.nanosecond = floor(self.nanosecond);
-        constrained.time()
+        Ok(constrained.time())
     }
 
-    pub(crate) fn date_time(&self, overflow: Overflow) -> DateTimeFields {
+    pub(crate) fn date_time(&self, g: &JSGlobalObject, overflow: Overflow) -> JsResult<DateTimeFields> {
         let mut fields = DateTimeFields::default();
         fields.calendar_fields = self.date();
-        fields.time = self.time_for(overflow);
-        fields
+        fields.time = self.time_for(g, overflow)?;
+        Ok(fields)
     }
 }
 
@@ -241,8 +262,9 @@ pub(crate) fn date(g: &JSGlobalObject, item: JSValue, options: JSValue) -> JsRes
             format_args!("can only convert to PlainDate from object or string values"),
         ));
     }
-    let date = PlainDate::from_utf8(&convert::text(g, item)?)
-        .or_else(|_| Err(range_error(g, format_args!("invalid date string"))))?;
+    let text = convert::text(g, item)?;
+    let date = PlainDate::from_utf8(&text)
+        .or_else(|_| Err(convert::unparsed(g, &text, "invalid date string")))?;
     overflow(g, options)?;
     Ok(date)
 }
@@ -267,7 +289,7 @@ pub(crate) fn date_time(
         let fields = read(g, item, Some(&calendar), Wanted::DATE_TIME)?;
         let overflow = overflow(g, options)?;
         fields.require_date(g)?;
-        let partial = PartialDateTime { fields: fields.date_time(overflow), calendar };
+        let partial = PartialDateTime { fields: fields.date_time(g, overflow)?, calendar };
         return lib(g, PlainDateTime::from_partial(partial, Some(overflow)));
     }
     if !item.is_string() {
@@ -276,8 +298,9 @@ pub(crate) fn date_time(
             format_args!("can only convert to PlainDateTime from object or string values"),
         ));
     }
-    let date_time = PlainDateTime::from_utf8(&convert::text(g, item)?)
-        .or_else(|_| Err(range_error(g, format_args!("invalid date string"))))?;
+    let text = convert::text(g, item)?;
+    let date_time = PlainDateTime::from_utf8(&text)
+        .or_else(|_| Err(convert::unparsed(g, &text, "invalid date string")))?;
     overflow(g, options)?;
     Ok(date_time)
 }
@@ -297,7 +320,7 @@ pub(crate) fn time(g: &JSGlobalObject, item: JSValue, options: JSValue) -> JsRes
         let fields = read(g, item, None, Wanted::TIME)?;
         require_time(g, &fields)?;
         let overflow = overflow(g, options)?;
-        return lib(g, PlainTime::from_partial(fields.time_for(overflow), Some(overflow)));
+        return lib(g, PlainTime::from_partial(fields.time_for(g, overflow)?, Some(overflow)));
     }
     if !item.is_string() {
         return Err(type_error(
@@ -323,7 +346,7 @@ pub(crate) fn require_time(g: &JSGlobalObject, fields: &Fields) -> JsResult<()> 
 
 pub(crate) fn instant(g: &JSGlobalObject, item: JSValue) -> JsResult<Instant> {
     if let Some(instant) = item.as_class_ref::<crate::instant::Instant>() {
-        return Ok(instant.0);
+        return Ok(instant.get());
     }
     let item = convert::to_primitive_string(g, item)?;
     if !item.is_string() {
@@ -420,7 +443,7 @@ pub(crate) fn duration_of(g: &JSGlobalObject, parts: [Option<f64>; 10]) -> JsRes
 
 pub(crate) fn duration(g: &JSGlobalObject, item: JSValue) -> JsResult<Duration> {
     if let Some(duration) = item.as_class_ref::<crate::duration::Duration>() {
-        return Ok(duration.0);
+        return Ok(duration.get());
     }
     if item.is_object() {
         let parts = partial_duration(g, item)?;

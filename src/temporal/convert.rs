@@ -44,6 +44,13 @@ pub(crate) fn lib<T>(g: &JSGlobalObject, result: Result<T, TemporalError>) -> Js
                 "date time is out of range of ECMAScript representation"
             }
             "Month code not in year." => "Invalid monthCode",
+            "Month out of range." | "day value is not in a valid range." => {
+                "date time is out of range of ECMAScript representation"
+            }
+            "Month does not match monthCode." => "month does not match monthCode",
+            "MonthCode was not valid for the current calendar." => {
+                "month must be 1-12 for iso8601 calendar"
+            }
             "Unknown era." => "era is not valid for this calendar",
             "" => "date time is out of range of ECMAScript representation",
             message => message,
@@ -83,6 +90,20 @@ pub(crate) fn to_primitive_string(g: &JSGlobalObject, value: JSValue) -> JsResul
     // SAFETY: the two are live for the call.
     let value = unsafe { Bun__Temporal__toPrimitiveString(g.as_ptr(), value) };
     checked(g, value)
+}
+
+/// A string that does not parse: it can name a calendar that there is none of.
+pub(crate) fn unparsed(g: &JSGlobalObject, text: &[u8], message: &str) -> JsError {
+    let mark: &[u8] = b"u-ca=";
+    let named = bun_core::strings::index_of(text, mark).map(|at| &text[at + mark.len()..]);
+    let named = named.and_then(|rest| Some(&rest[..bun_core::strings::index_of_char_usize(rest, b']')?]));
+    match named {
+        Some(id) if Calendar::try_from_utf8(id).is_err() => range_error(
+            g,
+            format_args!("'{}' is not a valid calendar identifier", lossy(id)),
+        ),
+        _ => range_error(g, format_args!("{message}")),
+    }
 }
 
 /// `ToString`, as UTF-8.

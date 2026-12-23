@@ -6,9 +6,9 @@ use temporal_rs::options::{ToStringRoundingOptions, Unit};
 
 use crate::convert::{self, lib};
 use crate::from;
-use crate::receiver::{getters, receiver, time_getters, value_of};
+use crate::receiver::{receiver, time_getters, value_of};
 
-pub struct PlainTime(pub(crate) temporal_rs::PlainTime);
+pub(crate) struct PlainTime(pub(crate) temporal_rs::PlainTime);
 
 const DIFFERENCE: core::ops::RangeInclusive<Unit> = Unit::Nanosecond..=Unit::Hour;
 
@@ -132,7 +132,7 @@ impl PlainTime {
         from::require_time(g, &fields)?;
         let options = convert::options(g, options.to_js())?;
         let overflow = convert::overflow_option(g, options)?;
-        Ok(to_js(g, lib(g, time.with(fields.time_for(overflow), Some(overflow)))?))
+        Ok(to_js(g, lib(g, time.with(fields.time_for(g, overflow)?, Some(overflow)))?))
     }
 
     pub(crate) fn until<'a>(
@@ -146,7 +146,7 @@ impl PlainTime {
         let other = from::time(g, other.to_js(), JSValue::UNDEFINED)?;
         let settings = convert::difference_within(g, options.to_js(), DIFFERENCE)?;
         let duration = lib(g, time.until(&other, settings))?;
-        Ok(crate::duration::Duration(duration).to_js(g))
+        Ok(crate::duration::Duration::new(duration).to_js(g))
     }
 
     pub(crate) fn since<'a>(
@@ -160,7 +160,7 @@ impl PlainTime {
         let other = from::time(g, other.to_js(), JSValue::UNDEFINED)?;
         let settings = convert::difference_within(g, options.to_js(), DIFFERENCE)?;
         let duration = lib(g, time.since(&other, settings))?;
-        Ok(crate::duration::Duration(duration).to_js(g))
+        Ok(crate::duration::Duration::new(duration).to_js(g))
     }
 
     pub(crate) fn round<'a>(

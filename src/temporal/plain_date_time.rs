@@ -7,9 +7,9 @@ use temporal_rs::options::{DisplayCalendar, ToStringRoundingOptions, Unit};
 use crate::convert::{self, lib, range_error, type_error};
 use crate::from;
 use crate::plain_date::same_calendar;
-use crate::receiver::{calendar_getters, getters, receiver, time_getters, value_of};
+use crate::receiver::{calendar_getters, receiver, time_getters, value_of};
 
-pub struct PlainDateTime(pub(crate) temporal_rs::PlainDateTime);
+pub(crate) struct PlainDateTime(pub(crate) temporal_rs::PlainDateTime);
 
 const DIFFERENCE: core::ops::RangeInclusive<Unit> = Unit::Nanosecond..=Unit::Year;
 
@@ -136,7 +136,7 @@ impl PlainDateTime {
         same_calendar(g, date_time.calendar(), other.calendar())?;
         let settings = convert::difference_within(g, options.to_js(), DIFFERENCE)?;
         let duration = lib(g, date_time.until(&other, settings))?;
-        Ok(crate::duration::Duration(duration).to_js(g))
+        Ok(crate::duration::Duration::new(duration).to_js(g))
     }
 
     pub(crate) fn since<'a>(
@@ -151,7 +151,7 @@ impl PlainDateTime {
         same_calendar(g, date_time.calendar(), other.calendar())?;
         let settings = convert::difference_within(g, options.to_js(), DIFFERENCE)?;
         let duration = lib(g, date_time.since(&other, settings))?;
-        Ok(crate::duration::Duration(duration).to_js(g))
+        Ok(crate::duration::Duration::new(duration).to_js(g))
     }
 
     pub(crate) fn with_fields<'a>(
@@ -172,7 +172,7 @@ impl PlainDateTime {
             ));
         }
         let overflow = overflow_of(g, options.to_js())?;
-        Ok(to_js(g, lib(g, date_time.with(fields.date_time(overflow), Some(overflow)))?))
+        Ok(to_js(g, lib(g, date_time.with(fields.date_time(g, overflow)?, Some(overflow)))?))
     }
 
     pub(crate) fn with_calendar<'a>(

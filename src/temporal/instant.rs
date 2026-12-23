@@ -10,12 +10,23 @@ use crate::from;
 use crate::provider::Zones;
 use crate::receiver::{getters, receiver, value_of};
 
-pub struct Instant(pub(crate) temporal_rs::Instant);
+/// Boxed: a JS object holds nothing that is aligned to more than 8 bytes.
+pub(crate) struct Instant(Box<temporal_rs::Instant>);
+
+impl Instant {
+    pub(crate) fn new(value: temporal_rs::Instant) -> Self {
+        Instant(Box::new(value))
+    }
+
+    pub(crate) fn get(&self) -> temporal_rs::Instant {
+        *self.0
+    }
+}
 
 const DIFFERENCE: core::ops::RangeInclusive<Unit> = Unit::Nanosecond..=Unit::Hour;
 
 fn to_js(g: &JSGlobalObject, instant: temporal_rs::Instant) -> JSValue {
-    Instant(instant).to_js(g)
+    Instant::new(instant).to_js(g)
 }
 
 fn at(g: &JSGlobalObject, nanoseconds: i128) -> JsResult<temporal_rs::Instant> {
@@ -76,7 +87,7 @@ impl Instant {
     ) -> JsResult<JSValue> {
         let instant = from_big_int(cx.global(), epoch_nanoseconds.to_js())?;
         let structure = new_target.structure(cx)?;
-        Ok(structure.create(&cx.heap, Instant(instant)).to_js())
+        Ok(structure.create(&cx.heap, Instant::new(instant)).to_js())
     }
 
     pub(crate) fn from<'a>(cx: &mut JsScope<'a>, item: JsLocal<'a>) -> JsResult<JSValue> {
@@ -131,9 +142,12 @@ impl Instant {
         duration: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let instant = Self::this(g, this, "add")?.0;
+        let instant = Self::this(g, this, "add")?.get();
         let duration = exact_duration(g, duration.to_js())?;
-        Ok(to_js(g, lib(g, instant.add(&duration))?))
+        let sum = instant.add(&duration).or_else(|_| {
+            Err(range_error(g, format_args!("Addition is outside of supported range for Temporal.Instant")))
+        })?;
+        Ok(to_js(g, sum))
     }
 
     pub(crate) fn subtract<'a>(
@@ -142,9 +156,12 @@ impl Instant {
         duration: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let instant = Self::this(g, this, "subtract")?.0;
+        let instant = Self::this(g, this, "subtract")?.get();
         let duration = exact_duration(g, duration.to_js())?;
-        Ok(to_js(g, lib(g, instant.subtract(&duration))?))
+        let difference = instant.subtract(&duration).or_else(|_| {
+            Err(range_error(g, format_args!("Subtraction is outside of supported range for Temporal.Instant")))
+        })?;
+        Ok(to_js(g, difference))
     }
 
     pub(crate) fn until<'a>(
@@ -154,11 +171,11 @@ impl Instant {
         options: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let instant = Self::this(g, this, "until")?.0;
+        let instant = Self::this(g, this, "until")?.get();
         let other = from::instant(g, other.to_js())?;
         let settings = convert::difference_within(g, options.to_js(), DIFFERENCE)?;
         let duration = lib(g, instant.until(&other, settings))?;
-        Ok(crate::duration::Duration(duration).to_js(g))
+        Ok(crate::duration::Duration::new(duration).to_js(g))
     }
 
     pub(crate) fn since<'a>(
@@ -168,11 +185,11 @@ impl Instant {
         options: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let instant = Self::this(g, this, "since")?.0;
+        let instant = Self::this(g, this, "since")?.get();
         let other = from::instant(g, other.to_js())?;
         let settings = convert::difference_within(g, options.to_js(), DIFFERENCE)?;
         let duration = lib(g, instant.since(&other, settings))?;
-        Ok(crate::duration::Duration(duration).to_js(g))
+        Ok(crate::duration::Duration::new(duration).to_js(g))
     }
 
     pub(crate) fn round<'a>(
@@ -181,7 +198,7 @@ impl Instant {
         round_to: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let instant = Self::this(g, this, "round")?.0;
+        let instant = Self::this(g, this, "round")?.get();
         let options = convert::rounding_options(
             g,
             round_to.to_js(),
@@ -198,7 +215,7 @@ impl Instant {
         other: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let instant = Self::this(g, this, "equals")?.0;
+        let instant = Self::this(g, this, "equals")?.get();
         let other = from::instant(g, other.to_js())?;
         Ok(JSValue::js_boolean(instant.as_i128() == other.as_i128()))
     }
@@ -209,7 +226,7 @@ impl Instant {
         options: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let instant = Self::this(g, this, "toString")?.0;
+        let instant = Self::this(g, this, "toString")?.get();
         let options = convert::options(g, options.to_js())?;
         let precision = convert::fraction_digits_option(g, options)?;
         let rounding_mode = convert::rounding_mode_option(g, options)?;
@@ -240,7 +257,7 @@ impl Instant {
 
     pub(crate) fn to_json<'a>(this: JsLocal<'a>, cx: &mut JsScope<'a>) -> JsResult<JSValue> {
         let g = cx.global();
-        let instant = Self::this(g, this, "toJSON")?.0;
+        let instant = Self::this(g, this, "toJSON")?.get();
         let text = lib(
             g,
             instant.to_ixdtf_string_with_provider(None, ToStringRoundingOptions::default(), &Zones),
@@ -253,7 +270,7 @@ impl Instant {
         cx: &mut JsScope<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let instant = Self::this(g, this, "toLocaleString")?.0;
+        let instant = Self::this(g, this, "toLocaleString")?.get();
         let zone = crate::namespace::system_time_zone(g)?;
         let zoned = lib(g, instant.to_zoned_date_time_iso_with_provider(zone, &Zones))?;
         let date = zoned.to_plain_date();

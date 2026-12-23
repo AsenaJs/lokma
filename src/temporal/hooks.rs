@@ -36,7 +36,7 @@ pub extern "C" fn Bun__JSValue__temporalType(value: JSValue) -> TemporalType {
 fn from_literal(g: &JSGlobalObject, text: &[u8], kind: u8) -> JsResult<JSValue> {
     let invalid = || range_error(g, format_args!("'{}' is not a valid date or time", lossy(text)));
     Ok(match kind {
-        1 => Instant(temporal_rs::Instant::from_utf8(text).map_err(|_| invalid())?).to_js(g),
+        1 => Instant::new(temporal_rs::Instant::from_utf8(text).map_err(|_| invalid())?).to_js(g),
         2 => PlainDateTimeObject(PlainDateTime::from_utf8(text).map_err(|_| invalid())?).to_js(g),
         3 => PlainDateObject(PlainDate::from_utf8(text).map_err(|_| invalid())?).to_js(g),
         4 => PlainTimeObject(PlainTime::from_utf8(text).map_err(|_| invalid())?).to_js(g),
@@ -102,10 +102,10 @@ fn instant_text(
 
 fn toml_text(g: &JSGlobalObject, value: JSValue) -> JsResult<Option<String>> {
     if let Some(instant) = value.as_class_ref::<Instant>() {
-        let Some(offset) = toml_offset(instant.0.as_i128(), 0) else {
+        let Some(offset) = toml_offset(instant.get().as_i128(), 0) else {
             return Ok(None);
         };
-        return instant_text(g, instant.0, (offset != 0).then_some(offset)).map(Some);
+        return instant_text(g, instant.get(), (offset != 0).then_some(offset)).map(Some);
     }
     if let Some(date_time) = value.as_class_ref::<PlainDateTimeObject>() {
         let options = ToStringRoundingOptions::default();
@@ -158,7 +158,7 @@ pub extern "C" fn Bun__Temporal__deepEquals(one: JSValue, two: JSValue) -> i32 {
         TemporalType::None => return -1,
         TemporalType::Instant => {
             let (one, two) = (one.as_class_ref::<Instant>(), two.as_class_ref::<Instant>());
-            one.zip(two).is_some_and(|(one, two)| one.0.as_i128() == two.0.as_i128())
+            one.zip(two).is_some_and(|(one, two)| one.get().as_i128() == two.get().as_i128())
         }
         TemporalType::PlainDate => {
             let (one, two) = (one.as_class_ref::<PlainDateObject>(), two.as_class_ref::<PlainDateObject>());
@@ -184,7 +184,7 @@ pub extern "C" fn Bun__Temporal__deepEquals(one: JSValue, two: JSValue) -> i32 {
         }
         TemporalType::Duration => {
             let (one, two) = (one.as_class_ref::<Duration>(), two.as_class_ref::<Duration>());
-            one.zip(two).is_some_and(|(one, two)| one.0 == two.0)
+            one.zip(two).is_some_and(|(one, two)| one.get() == two.get())
         }
         _ => return -1,
     };

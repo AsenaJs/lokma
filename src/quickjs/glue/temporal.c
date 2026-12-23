@@ -1,6 +1,6 @@
 /// `Temporal`. The classes are what bindgen makes of `src/temporal/Temporal.bind.ts`, the rest of the namespace is here.
 #include <math.h>
-#include "realm.h"
+#include "../realm.h"
 
 LkValue getDurationConstructor(JSContext *ctx);
 LkValue getInstantConstructor(JSContext *ctx);

@@ -9,10 +9,21 @@ use crate::from;
 use crate::provider::Zones;
 use crate::receiver::{getters, receiver, value_of};
 
-pub struct Duration(pub(crate) temporal_rs::Duration);
+/// Boxed: a JS object holds nothing that is aligned to more than 8 bytes.
+pub(crate) struct Duration(Box<temporal_rs::Duration>);
+
+impl Duration {
+    pub(crate) fn new(value: temporal_rs::Duration) -> Self {
+        Duration(Box::new(value))
+    }
+
+    pub(crate) fn get(&self) -> temporal_rs::Duration {
+        *self.0
+    }
+}
 
 fn to_js(g: &JSGlobalObject, duration: temporal_rs::Duration) -> JSValue {
-    Duration(duration).to_js(g)
+    Duration::new(duration).to_js(g)
 }
 
 fn has_calendar_units(duration: &temporal_rs::Duration) -> bool {
@@ -109,7 +120,7 @@ impl Duration {
         }
         let duration = from::duration_of(g, parts)?;
         let structure = new_target.structure(cx)?;
-        Ok(structure.create(&cx.heap, Duration(duration)).to_js())
+        Ok(structure.create(&cx.heap, Duration::new(duration)).to_js())
     }
 
     pub(crate) fn from<'a>(cx: &mut JsScope<'a>, item: JsLocal<'a>) -> JsResult<JSValue> {
@@ -144,7 +155,7 @@ impl Duration {
         fields: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let duration = Self::this(g, this, "with")?.0;
+        let duration = Self::this(g, this, "with")?.get();
         let fields = fields.to_js();
         if !fields.is_object() {
             return Err(type_error(
@@ -161,13 +172,13 @@ impl Duration {
 
     pub(crate) fn negated<'a>(this: JsLocal<'a>, cx: &mut JsScope<'a>) -> JsResult<JSValue> {
         let g = cx.global();
-        let duration = Self::this(g, this, "negated")?.0;
+        let duration = Self::this(g, this, "negated")?.get();
         Ok(to_js(g, duration.negated()))
     }
 
     pub(crate) fn abs<'a>(this: JsLocal<'a>, cx: &mut JsScope<'a>) -> JsResult<JSValue> {
         let g = cx.global();
-        let duration = Self::this(g, this, "abs")?.0;
+        let duration = Self::this(g, this, "abs")?.get();
         Ok(to_js(g, duration.abs()))
     }
 
@@ -177,7 +188,7 @@ impl Duration {
         other: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let duration = Self::this(g, this, "add")?.0;
+        let duration = Self::this(g, this, "add")?.get();
         let other = from::duration(g, other.to_js())?;
         exact(g, &duration, &other)?;
         Ok(to_js(g, duration.add(&other).map_err(|_| from::duration_range(g))?))
@@ -189,7 +200,7 @@ impl Duration {
         other: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let duration = Self::this(g, this, "subtract")?.0;
+        let duration = Self::this(g, this, "subtract")?.get();
         let other = from::duration(g, other.to_js())?;
         exact(g, &duration, &other)?;
         Ok(to_js(g, duration.subtract(&other).map_err(|_| from::duration_range(g))?))
@@ -201,7 +212,7 @@ impl Duration {
         round_to: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let duration = Self::this(g, this, "round")?.0;
+        let duration = Self::this(g, this, "round")?.get();
         let mut rounding = RoundingOptions::default();
         rounding.largest_unit = None;
         let mut relative_to = None;
@@ -255,7 +266,7 @@ impl Duration {
         total_of: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let duration = Self::this(g, this, "total")?.0;
+        let duration = Self::this(g, this, "total")?.get();
         let total_of = total_of.to_js();
         if total_of.is_undefined() {
             return Err(type_error(
@@ -288,7 +299,7 @@ impl Duration {
         options: JsLocal<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let duration = Self::this(g, this, "toString")?.0;
+        let duration = Self::this(g, this, "toString")?.get();
         let options = convert::options(g, options.to_js())?;
         let precision = convert::fraction_digits_option(g, options)?;
         let rounding_mode = convert::rounding_mode_option(g, options)?;
@@ -309,7 +320,7 @@ impl Duration {
 
     pub(crate) fn to_json<'a>(this: JsLocal<'a>, cx: &mut JsScope<'a>) -> JsResult<JSValue> {
         let g = cx.global();
-        let duration = Self::this(g, this, "toJSON")?.0;
+        let duration = Self::this(g, this, "toJSON")?.get();
         let text = lib(g, duration.as_temporal_string(ToStringRoundingOptions::default()))?;
         convert::string(g, &text)
     }
@@ -319,7 +330,7 @@ impl Duration {
         cx: &mut JsScope<'a>,
     ) -> JsResult<JSValue> {
         let g = cx.global();
-        let duration = Self::this(g, this, "toLocaleString")?.0;
+        let duration = Self::this(g, this, "toLocaleString")?.get();
         let text = lib(g, duration.as_temporal_string(ToStringRoundingOptions::default()))?;
         convert::string(g, &text)
     }
