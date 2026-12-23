@@ -681,6 +681,7 @@ dependencies = [
  "bun_ptr",
  "bun_threading",
  "bun_uws",
+ "lokma_marks",
  "strum",
 ]
 
@@ -3200,6 +3201,10 @@ dependencies = [
  "bun_zstd",
  "thiserror",
 ]
+
+[[package]]
+name = "lokma_marks"
+version = "0.0.0"
 
 [[package]]
 name = "lol_html"

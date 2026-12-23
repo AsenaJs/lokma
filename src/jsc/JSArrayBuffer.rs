@@ -345,6 +345,7 @@ impl<'a> JsLocal<'a, BufferSource> {
     #[inline]
     pub fn bytes_guard<'h>(self, _: &'h JsHeap<'a>) -> BufferBytesGuard<'h, 'a> {
         let mut bytes = RacyBytes::from(&[][..]);
+        // SAFETY: as in `with_bytes`. Another thread can only add to the memory.
         unsafe { JSC__BufferSource__contents(self, &mut bytes) };
         BufferBytesGuard { owner: self, bytes }
     }

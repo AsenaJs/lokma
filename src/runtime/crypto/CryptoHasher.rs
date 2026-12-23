@@ -117,6 +117,8 @@ pub(crate) enum CryptoHasher {
 }
 
 impl CryptoHasher {
+    // ── JS ─────────────────────────────────────────────────────────────────
+
     #[cold]
     fn hmac_consumed<'a>(heap: &JsHeap<'a>) -> bindgen::Error<'a> {
         heap.error(format_args!(
