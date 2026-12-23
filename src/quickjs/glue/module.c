@@ -915,6 +915,18 @@ static int module_initialize_synthetic(JSContext *ctx, JSModuleDef *definition)
     return 0;
 }
 
+/// Whether a module has nothing that is left to run once it is linked. The module of a mock that calls its factory behind
+/// the original is one of C too, and has: the engine runs it like a module with a top-level `await`.
+static bool module_is_synthetic(const JSModuleDef *definition)
+{
+    return definition->init_func && !definition->has_tla;
+}
+
+static bool module_is_ahead_of_factory(const JSModuleDef *definition)
+{
+    return definition->init_func && definition->has_tla && definition->status < JS_MODULE_STATUS_EVALUATED;
+}
+
 static JSModuleDef *module_placeholder(JSContext *ctx, ModuleState *state)
 {
     if (state->placeholder)
@@ -2942,6 +2954,80 @@ static bool module_entry_set_mock(JSContext *ctx, ModuleEntry *entry, JSValueCon
     return true;
 }
 
+/// The function that the engine runs for the module of a mock once the original has: it calls `run` and awaits it.
+static JSValue module_mock_body_function(JSContext *ctx, JSValueConst run)
+{
+    static const char text[] = "(run => async () => { await run(); })";
+    JSValue wrapper = JS_Eval(ctx, text, sizeof(text) - 1, "native", JS_EVAL_TYPE_GLOBAL);
+    JSValue body = JS_IsException(wrapper) ? JS_EXCEPTION : JS_Call(ctx, wrapper, JS_UNDEFINED, 1, &run);
+    JS_FreeValue(ctx, wrapper);
+    return body;
+}
+
+/// The module of a mock whose factory asks for the original. As in the stock Bun it depends on the original, whose names it
+/// exports too, and calls the factory once that has run.
+static bool module_entry_set_mock_ahead(JSContext *ctx, ModuleState *state, ModuleEntry *entry, JSValueConst mock, JSValueConst original)
+{
+    JSAtom key = JS_ValueToAtom(ctx, original);
+    ModuleEntry *dependency = key == JS_ATOM_NULL ? NULL : module_entry_get(ctx, state, key, entry->type);
+    JSModuleDef *definition = dependency ? js_new_module_def(ctx, JS_DupAtom(ctx, entry->key)) : NULL;
+    if (!definition) {
+        JS_FreeAtom(ctx, key);
+        return false;
+    }
+    definition->init_func = module_initialize_synthetic;
+    definition->resolved = true;
+    definition->func_created = true;
+    definition->has_tla = true;
+    definition->req_module_entries = js_mallocz(ctx, sizeof(*definition->req_module_entries));
+    ModuleEntry **dependencies = js_mallocz(ctx, sizeof(*dependencies) * 2);
+    bool succeeded = definition->req_module_entries && dependencies;
+    if (succeeded) {
+        definition->req_module_entries_count = definition->req_module_entries_size = 1;
+        definition->req_module_entries[0] = (JSReqModuleEntry){
+            .module_name = JS_DupAtom(ctx, key),
+            .attributes = JS_UNDEFINED,
+            .phase = JS_IMPORT_PHASE_EVALUATION,
+        };
+        dependencies[0] = dependency;
+        succeeded = add_star_export_entry(ctx, definition, 0) >= 0;
+    }
+    JS_FreeAtom(ctx, key);
+    JSValue name = succeeded ? JS_AtomToString(ctx, entry->key) : JS_EXCEPTION;
+    JSValue namespace = JS_IsException(name) ? JS_EXCEPTION : lk_module_live_namespace(ctx, mock);
+    JSValue run = JS_IsException(namespace) ? JS_EXCEPTION : lk_module_mock_behind_original(ctx, name, namespace);
+    JSValue body = JS_IsException(run) ? JS_EXCEPTION : module_mock_body_function(ctx, run);
+    JS_FreeValue(ctx, run);
+    JS_FreeValue(ctx, name);
+    if (JS_IsException(body)) {
+        JS_FreeValue(ctx, namespace);
+        js_free(ctx, dependencies);
+        js_free_module_def(ctx, definition);
+        return false;
+    }
+    definition->module_ns = namespace;
+    definition->func_obj = body;
+    js_free(ctx, entry->dependencies);
+    entry->dependencies = dependencies;
+    entry->definition = definition;
+    entry->is_prepared = true;
+    return true;
+}
+
+/// The module of a mock that runs behind the original exports the names of that one, read from the mock: they are only
+/// known once it is loaded. False with an exception.
+static bool module_add_original_names(JSContext *ctx, JSModuleDef *definition)
+{
+    GetExportNamesState names = { 0 };
+    bool succeeded = !get_exported_names(ctx, &names, definition->req_module_entries[0].module, false);
+    js_free(ctx, names.modules);
+    for (int i = 0; i < names.exported_names_count && succeeded; i++)
+        if (names.exported_names[i].export_name != JS_ATOM_default)
+            succeeded = module_add_live_export(ctx, definition, names.exported_names[i].export_name);
+    js_free(ctx, names.exported_names);
+    return succeeded;
+}
+
 static void module_entry_answered(JSContext *ctx, ModuleState *state, ModuleEntry *entry, JSValueConst value, bool is_mock, bool is_synchronous)
 {
     BunString key = module_string_of_atom(ctx, entry->key);
@@ -3022,6 +3108,24 @@ static bool module_entry_ask_plugins(JSContext *ctx, ModuleState *state, ModuleE
 {
     if (!Bun__hasPlugins(ctx) && !isBunTest)
         return false;
+    if (!is_synchronous) {
+        JSValue name = JS_AtomToString(ctx, entry->key);
+        JSValue original = JS_UNDEFINED;
+        JSValue mock = JS_IsException(name) ? JS_EXCEPTION : lk_module_mock_ahead_of_factory(ctx, name, &original);
+        JS_FreeValue(ctx, name);
+        if (!JS_IsUndefined(mock)) {
+            bool succeeded = !JS_IsException(mock) && module_entry_set_mock_ahead(ctx, state, entry, mock, original);
+            JS_FreeValue(ctx, mock);
+            JS_FreeValue(ctx, original);
+            entry->is_mock = succeeded;
+            state->has_mock_modules |= succeeded;
+            if (succeeded)
+                entry->status = MODULE_READY;
+            else
+                module_entry_forget(ctx, entry);
+            return true;
+        }
+    }
     BunString type = module_string_of_atom(ctx, entry->type);
     bool is_mock = false;
     entry->status = MODULE_FETCHING;
@@ -3296,17 +3400,37 @@ static bool module_is_asked_by_its_factory(JSContext *ctx, JSAtom key)
     return is_redirected;
 }
 
+static bool module_is_original_of_a_mock(JSContext *ctx, JSAtom key)
+{
+    const char *name = JS_AtomToCString(ctx, key);
+    bool is_original = name && (strstr(name, "?actual") || strstr(name, "&actual"));
+    JS_FreeCString(ctx, name);
+    return is_original;
+}
+
+/// Whether the body of a module has run in one cycle with a mock that still waits for its factory: whoever evaluates the
+/// module waits for the factory.
+static bool module_is_in_cycle_of_a_mock(const JSModuleDef *definition)
+{
+    return definition->status == JS_MODULE_STATUS_EVALUATED && !definition->eval_has_exception && definition->cycle_root
+        && definition->cycle_root != definition && module_is_ahead_of_factory(definition->cycle_root);
+}
+
 /// Whether a module cannot be linked before the factory that asks for it has ended: what it imports, directly or not,
 /// is the module that the factory mocks.
 static bool module_entry_waits_for_caller(JSContext *ctx, const ModuleEntry *entry, ModuleSeen *seen)
 {
-    if (!entry->definition || entry->definition->init_func || entry->definition->status != JS_MODULE_STATUS_UNLINKED || !module_seen_add(ctx, seen, entry->definition))
+    if (!entry->definition || module_is_synthetic(entry->definition) || module_is_original_of_a_mock(ctx, entry->key)
+        || (entry->definition->status == JS_MODULE_STATUS_EVALUATED && !module_is_in_cycle_of_a_mock(entry->definition))
+        || !module_seen_add(ctx, seen, entry->definition))
         return false;
     for (int i = 0; i < entry->definition->req_module_entries_count; i++) {
         const ModuleEntry *dependency = entry->dependencies[i];
         if (!dependency)
             continue;
-        if (dependency->status == MODULE_FETCHING && !dependency->definition && module_is_asked_by_its_factory(ctx, dependency->key))
+        bool is_of_a_factory = (dependency->status == MODULE_FETCHING && !dependency->definition)
+            || (dependency->definition && module_is_ahead_of_factory(dependency->definition));
+        if (is_of_a_factory && module_is_asked_by_its_factory(ctx, dependency->key))
             return true;
         if (module_entry_waits_for_caller(ctx, dependency, seen))
             return true;
@@ -3454,7 +3578,7 @@ static void module_load_fail(JSContext *ctx, ModuleLoad *load)
 
 static bool module_entry_is_linked(const ModuleEntry *entry)
 {
-    return entry->definition && !entry->definition->init_func && entry->definition->status >= JS_MODULE_STATUS_LINKED;
+    return entry->definition && !module_is_synthetic(entry->definition) && entry->definition->status >= JS_MODULE_STATUS_LINKED;
 }
 
 static bool module_load_has_visited(const ModuleLoad *load, const ModuleEntry *entry)
@@ -4039,8 +4163,14 @@ static JSValue module_link_and_evaluate(JSContext *ctx, JSModuleDef *definition,
     ModuleSuspended *suspended = module_suspend_running(ctx, state, &count);
     JSValue promise = JS_EXCEPTION;
     bool succeeded = js_create_module_function(ctx, definition) >= 0;
+    for (int i = 0; load && state->has_mock_modules && succeeded && i < load->visited_count; i++)
+        if (module_is_ahead_of_factory(load->visited[i]->definition))
+            succeeded = js_create_module_function(ctx, load->visited[i]->definition->req_module_entries[0].module) >= 0;
     for (int i = 0; load && succeeded && i < load->visited_count; i++)
         succeeded = module_prepare_synthetic(ctx, load->visited[i]) >= 0;
+    for (int i = 0; load && state->has_mock_modules && succeeded && i < load->visited_count; i++)
+        if (module_is_ahead_of_factory(load->visited[i]->definition) && load->visited[i]->definition->status == JS_MODULE_STATUS_UNLINKED)
+            succeeded = module_add_original_names(ctx, load->visited[i]->definition);
     for (int i = 0; load && succeeded && i < load->visited_count; i++)
         if (!load->visited[i]->definition->init_func && load->visited[i]->definition->status == JS_MODULE_STATUS_UNLINKED)
             succeeded = module_fill_requested(ctx, load->visited[i]) >= 0;
@@ -4126,6 +4256,8 @@ static JSValue module_load_evaluate(JSContext *ctx, ModuleLoad *load)
 {
     if (!module_load_wants_no_source(ctx, load))
         return JS_EXCEPTION;
+    if (JS_IsObject(load->context) && load->root->definition && module_is_in_cycle_of_a_mock(load->root->definition))
+        return JS_UNDEFINED;
     for (int i = 0; i < load->visited_count; i++) {
         ModuleEntry *entry = load->visited[i];
         for (int j = 0; j < entry->definition->req_module_entries_count; j++)
@@ -4264,7 +4396,7 @@ static bool module_entry_is_evaluated(ModuleEntry *entry)
 {
     if (!entry || !entry->definition)
         return false;
-    if (entry->definition->init_func)
+    if (module_is_synthetic(entry->definition))
         return entry->definition->status >= JS_MODULE_STATUS_LINKED;
     return entry->definition->status == JS_MODULE_STATUS_EVALUATED && !entry->definition->eval_has_exception;
 }
@@ -4977,7 +5109,10 @@ JSModuleDef *lk_module_linked(JSContext *ctx, JSValueConst key, bool *is_stale)
         }
     }
     JS_FreeAtom(ctx, atom);
-    JSModuleDef *definition = count == 1 && found->definition && found->definition->status >= JS_MODULE_STATUS_LINKED ? found->definition : NULL;
+    JSModuleDef *definition = count == 1 && found->definition && found->definition->status >= JS_MODULE_STATUS_LINKED
+            && !module_is_ahead_of_factory(found->definition)
+        ? found->definition
+        : NULL;
     *is_stale = count && !definition;
     return definition;
 }
@@ -5136,7 +5271,7 @@ bool lk_module_has_unevaluated_importer(JSContext *ctx, JSValueConst key, JSValu
     struct list_head *el;
     list_for_each(el, &state->entries) {
         const ModuleEntry *entry = list_entry(el, ModuleEntry, link);
-        if (found || entry->key == running || !entry->definition || entry->definition->init_func || entry->definition->status < JS_MODULE_STATUS_LINKED
+        if (found || entry->key == running || !entry->definition || module_is_synthetic(entry->definition) || entry->definition->status < JS_MODULE_STATUS_LINKED
             || entry->definition->status > JS_MODULE_STATUS_EVALUATING || !module_entry_imports_key(entry, imported))
             continue;
         const char *name = JS_AtomToCString(ctx, entry->key);
@@ -5158,7 +5293,7 @@ static bool module_mark_unfinished_importers(ModuleState *state, JSAtom key, uin
         list_for_each(el, &state->entries) {
             ModuleEntry *entry = list_entry(el, ModuleEntry, link);
             const JSModuleDef *definition = entry->definition;
-            if (entry->walk == walk || !definition || definition->init_func || !entry->dependencies || definition->status >= JS_MODULE_STATUS_EVALUATED)
+            if (entry->walk == walk || !definition || module_is_synthetic(definition) || !entry->dependencies || definition->status >= JS_MODULE_STATUS_EVALUATED)
                 continue;
             bool imports = false;
             for (int i = 0; i < definition->req_module_entries_count && !imports; i++)
@@ -5677,7 +5812,7 @@ static bool module_entry_is_settled(ModuleEntry *entry)
         return true;
     if (entry->status != MODULE_READY)
         return false;
-    return entry->definition->init_func || entry->definition->status == JS_MODULE_STATUS_EVALUATED;
+    return module_is_synthetic(entry->definition) || entry->definition->status == JS_MODULE_STATUS_EVALUATED;
 }
 
 /// The modules that wait on an `await` of their own, not on one that they import, in the order they came to it. The caller

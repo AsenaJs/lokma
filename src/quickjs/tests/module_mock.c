@@ -316,6 +316,49 @@ static void gives_the_original(void)
     end();
 }
 
+static void the_original_runs_ahead_of_a_factory_that_names_it(void)
+{
+    begin();
+    file("/app/logged.js", ESM, "log.push('original'); export const value = 'real'; export const extra = 'extra'; export default 'dflt'");
+    file("/app/barrel.js", ESM, "export * from './logged.js'");
+    file("/app/asks.js", ESM, "import * as barrel from './barrel.js'; import { value } from './logged.js'; export const look = () => [value, barrel.value, barrel.extra, Object.keys(barrel).sort().join('+')].join()");
+    CHECK(run("vi.mock('./logged.js', async importOriginal => { log.push('factory'); return { value: 'mock', added: 1 } });"
+              "globalThis.inner = (await import('./asks.js')).look(); globalThis.user = log.splice(0).join()"));
+    CHECK(holds("inner === 'mock,mock,,extra+value' && user === 'original,factory'"));
+    end();
+    begin();
+    file("/app/logged.js", ESM, "log.push('original'); export const value = 'real'");
+    CHECK(run("vi.mock('./logged.js', async () => { log.push('factory'); return { value: 'mock' } }); globalThis.inner = [(await import('./logged.js')).value, ...log.splice(0)].join()"));
+    CHECK(holds("inner === 'mock,factory'"));
+    end();
+    begin();
+    file("/app/logged.js", ESM, "log.push('original'); export const value = 'real'");
+    CHECK(run("mockModule('./logged.js', () => { log.push('factory'); return { ...jest.requireActual('./logged.js'), other: 1 } });"
+              "const all = await import('./logged.js'); globalThis.inner = [all.value, all.other, ...log.splice(0)].join()"));
+    CHECK(holds("inner === 'real,1,original,factory,original'") || holds("inner === 'real,1,original,factory'"));
+    end();
+    begin();
+    file("/app/cycle.js", ESM, "import { seen } from './cycle-user.js'; export const value = 'real'; export const saw = () => seen");
+    file("/app/cycle-user.js", ESM, "import { value } from './cycle.js'; export let seen; try { seen = value } catch (error) { seen = error.name }");
+    CHECK(run("vi.mock('./cycle.js', async importOriginal => ({ ...(await importOriginal()), value: 'mock' })); const cycle = await import('./cycle.js'); globalThis.inner = [cycle.value, cycle.saw()].join()"));
+    CHECK(holds("inner === 'mock,ReferenceError'"));
+    end();
+    begin();
+    file("/app/logged.js", ESM, "export const value = 'real'");
+    file("/app/imports-it.js", ESM, "import { value } from './logged.js'; export const seen = value");
+    file("/app/both.js", ESM, "import { value } from './logged.js'; import { seen } from './imports-it.js'; export const look = () => [value, seen].join()");
+    CHECK(run("vi.mock('./logged.js', async importOriginal => { await 0; const { seen } = await import('./imports-it.js'); return { ...(await importOriginal()), value: 'mock ' + seen } });"
+              "globalThis.inner = (await import('./both.js')).look()"));
+    CHECK(holds("inner === 'mock real,mock real'"));
+    end();
+    begin();
+    file("/app/logged.js", ESM, "export const value = 'real'");
+    CHECK(run("let calls = 0; vi.doMock('./logged.js', async importOriginal => { await 0; if (!calls++) throw new RangeError('first'); return { value: 'second' } });"
+              "await import('./logged.js').catch(error => { globalThis.inner = error.message }); globalThis.user = (await import('./logged.js')).value"));
+    CHECK(holds("inner === 'first' && user === 'second'"));
+    end();
+}
+
 static void mocks_the_exports_without_a_factory(void)
 {
     begin();
@@ -1665,6 +1708,7 @@ RUN_TESTS(
     { "packages get the original", packages_get_the_original },
     { "packages get what was patched in place", packages_get_what_was_patched_in_place },
     { "gives the original", gives_the_original },
+    { "the original runs ahead of a factory that names it", the_original_runs_ahead_of_a_factory_that_names_it },
     { "mocks the exports without a factory", mocks_the_exports_without_a_factory },
     { "jest gives the object as default", jest_gives_the_object_as_default },
     { "a disposable mock ends", a_disposable_mock_ends },

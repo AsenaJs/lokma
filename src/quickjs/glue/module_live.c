@@ -20,6 +20,8 @@ static JSValue module_live_exports(JSContext *ctx, JSValueConst mock)
 static JSValue module_live_read(JSContext *ctx, JSValueConst mock, JSAtom name, bool is_direct)
 {
     JSValue exports = module_live_exports(ctx, mock);
+    if (JS_IsUndefined(exports) && lk_module_mock_has_no_exports_yet(ctx, mock))
+        return JS_ThrowReferenceErrorUninitialized(ctx, name);
     JSValue value = JS_IsException(exports) ? JS_EXCEPTION : JS_UNINITIALIZED;
     JSValue holder = js_dup(exports);
     while (JS_IsObject(holder) && JS_IsUninitialized(value)) {
@@ -90,6 +92,8 @@ static int module_live_get_own_property_flags(JSContext *ctx, int *flags, JSValu
     JSValue exports = module_live_exports(ctx, module_live_source(namespace));
     if (JS_IsException(exports))
         return -1;
+    if (!JS_IsObject(exports))
+        return module_live_has(ctx, namespace, name);
     int own;
     int has = JS_GetOwnPropertyFlagsInternal(ctx, &own, JS_VALUE_GET_OBJ(exports), name);
     JS_FreeValue(ctx, exports);
@@ -101,7 +105,11 @@ static int module_live_get_own_property_flags(JSContext *ctx, int *flags, JSValu
 static int module_live_get_own_property_names(JSContext *ctx, JSPropertyEnum **names, uint32_t *count, JSValueConst namespace)
 {
     JSValue exports = module_live_exports(ctx, module_live_source(namespace));
-    int result = JS_IsException(exports) ? -1 : JS_GetOwnPropertyNames(ctx, names, count, exports, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY);
+    int result = 0;
+    *names = NULL;
+    *count = 0;
+    if (!JS_IsUndefined(exports))
+        result = JS_IsException(exports) ? -1 : JS_GetOwnPropertyNames(ctx, names, count, exports, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY);
     JS_FreeValue(ctx, exports);
     if (result < 0)
         return -1;
