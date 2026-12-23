@@ -374,7 +374,7 @@ impl Handlers {
 
     /// Validates the user-supplied callbacks without constructing or storing
     /// anything. Callbacks the user did not provide come back as
-    /// `JSValue::ZERO`. Array order matches the fields of [`JSSocketHandlers`].
+    /// `JSValue::ZERO`. Array order matches `Bun::JSSocketHandlers::Field`.
     fn validate_callbacks(
         global_object: &JSGlobalObject,
         generated: &SocketHandler<'_>,

@@ -199,11 +199,12 @@ impl AtomicSync {
 
 pub struct ThreadPool {
     /// When `true` (default), each worker calls
-    /// [`Output::Source::configure_named_thread`] on startup, which reads the
-    /// thread's stack bounds for `StackCheck`.
+    /// [`Output::Source::configure_named_thread`] on startup, which initializes
+    /// the WTF `StackBounds` thread-local via `Bun__StackCheck__initialize`.
     /// Pools whose tasks never recurse through `StackCheck` (e.g. the package
     /// manager's network/extract pool, the HTTP client) should clear this so
-    /// their workers use the `_no_js` variant.
+    /// their workers use the `_no_js` variant and avoid faulting in the
+    /// otherwise-cold WTF/JSC `.text` pages on paths like `bun install`.
     ///
     /// Left as a public field (not in [`Config`]) so existing
     /// `Config { max_threads, stack_size }` literals keep compiling; callers

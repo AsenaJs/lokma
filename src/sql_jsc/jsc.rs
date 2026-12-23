@@ -41,7 +41,7 @@ pub(crate) fn js_error_to_mysql(e: JsError) -> bun_sql::mysql::protocol::any_mys
     }
 }
 
-/// `error_class` of `Bun__SQLError__create` in src/quickjs/glue/sql.c.
+/// `SQLErrorClass` in SQLError.cpp.
 #[repr(u8)]
 #[derive(Clone, Copy)]
 pub(crate) enum SQLErrorClass {

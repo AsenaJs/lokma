@@ -601,7 +601,7 @@ macro_rules! impl_abort_handle_owner {
     };
 }
 
-/// module_graph.c: the context native code entered becomes
+/// ModuleGraph.cpp's `ErrorHandlerContextScope`: the context native code entered becomes
 /// `context` ([`ContextId::NONE`]: none). Returns the one to put back.
 #[unsafe(no_mangle)]
 extern "C" fn Bun__VirtualMachine__replaceEnteredContext(

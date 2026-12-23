@@ -599,7 +599,7 @@ pub fn call_check_slow_at<R>(
     {
         let _ = src;
         let r = f();
-        // `crate::cpp` has a safe `&JSGlobalObject`
+        // `[[ZIG_EXPORT(nothrow)]]` — cppbind emits a safe `&JSGlobalObject`
         // wrapper (reads `vm.m_exception` with trap check; same body as
         // `RETURN_IF_EXCEPTION` in C++).
         if crate::cpp::Bun__RETURN_IF_EXCEPTION(global) {

@@ -15,6 +15,7 @@ import { webkitVersionName, type CodegenFields } from "./config.ts";
 import { BuildError, assert } from "./error.ts";
 import type { Graph } from "./graph.ts";
 import { isQuickjsOnly } from "./js-modules.ts";
+import { builtinTable } from "./deps/quickjs-bytecode.ts";
 import { generateJsonByteClass } from "./jsonByteClass.ts";
 import { quote, quoteArgs, slash } from "./shell.ts";
 import { generateXmlByteClass } from "./xmlByteClass.ts";
@@ -147,7 +148,7 @@ export interface CodegenOutputs {
   /**
    * The generated TypeScript a typecheck needs: phony target `generated-types`. The type declarations
    * `src/js/builtins.d.ts` references, in cfg.typesDir, and `src/runtime/bake/generated.ts`. Made from
-   * source alone, so every profile's graph for one engine declares the same files (like a dep's `vendor/<name>/.ref`).
+   * source alone, so every profile's graph declares the same files (like a dep's `vendor/<name>/.ref`).
    */
   generatedTypes: string[];
 
@@ -726,7 +727,7 @@ function emitJsModules(ctx: Ctx): void {
   o.generatedTypes.push(...types);
   o.rustInputs.push(...rust);
   o.cppSources.push(...cpp);
-  if (isQuickjs) (o.cSources ??= []).push(...c);
+  if (isQuickjs) (o.cSources ??= []).push(...c.map(source => builtinTable(cfg, source)));
   o.cppHeaders.push(...headers);
 }
 

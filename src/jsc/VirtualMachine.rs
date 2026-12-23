@@ -476,7 +476,7 @@ pub struct TestIsolationState {
 // mutating VM/process state through it is interior mutation invisible to Rust.
 unsafe extern "C" {
     safe fn Bun__ModuleGraph__leaveEnteredContexts(global: &JSGlobalObject) -> JSValue;
-    /// module_graph.c: deliver an uncaught exception to the `onError` of the `Bun.ModuleGraph` in
+    /// ModuleGraph.cpp: deliver an uncaught exception to the `onError` of the `Bun.ModuleGraph` in
     /// whose context it was thrown (the `Exception` carries it; a bare value: the context that is
     /// current), or an unhandled rejection whose owner promiseRejectionTracker decided. true:
     /// delivered (no test failure, exit code or `--unhandled-rejections` policy); false: not a
