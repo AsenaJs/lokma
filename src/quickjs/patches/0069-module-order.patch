@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -35652,14 +35652,7 @@
+@@ -35654,14 +35654,7 @@
      module->eval_has_exception = true;
      module->eval_exception = js_dup(error);
      module->status = JS_MODULE_STATUS_EVALUATED;
@@ -16,7 +16,7 @@
  
      if (!JS_IsUndefined(module->promise)) {
          JSValue ret_val;
-@@ -35668,6 +35661,14 @@
+@@ -35670,6 +35663,14 @@
                            1, &error);
          JS_FreeValue(ctx, ret_val);
      }
@@ -31,7 +31,7 @@
      return JS_UNDEFINED;
  }
  
-@@ -35729,6 +35730,7 @@
+@@ -35731,6 +35732,7 @@
                  JS_FreeValue(ctx, m_obj);
                  JS_FreeValue(ctx, error);
              } else {

@@ -94,6 +94,13 @@ static void an_assignment_in_with_asks_for_the_name_again(void)
     CHECK(holds("traps('p = 1') === 'has:p,get:Symbol(Symbol.unscopables),has:p,set:p,getOwnPropertyDescriptor:p,defineProperty:p 1'"));
     CHECK(holds("traps('p += 2') === 'has:p,get:Symbol(Symbol.unscopables),get:p,has:p,set:p,getOwnPropertyDescriptor:p,defineProperty:p 2'"));
     CHECK(holds("run('with ({ get a() { return 1 }, b: 1 }) { b = 5; b }') === '5'"));
+    js("globalThis.strictly = (scope, value) => { new Function('scope', 'value', `with (scope) { (function () { 'use strict'; p = value(scope) })() }`)(scope, value); return JSON.stringify(scope) }");
+    CHECK(holds("strictly({ p: 1 }, () => 2) === '{\"p\":2}' && strictly({ __proto__: { p: 1 } }, () => 2) === '{\"p\":2}'"));
+    CHECK(holds("strictly({ __proto__: new Proxy({ p: 1 }, {}) }, () => 2) === '{\"p\":2}'"));
+    CHECK(holds("(() => { try { strictly({ p: 1 }, scope => delete scope.p) } catch (error) { return `${error.name}: ${error.message}` } })() === run('(() => { \"use strict\"; p = 1 })()')"));
+    CHECK(holds("(() => { let asked = 0, set = 0; const scope = new Proxy({}, { has: (_, name) => name === 'p' && asked++ === 0, set: () => ++set });"
+                "  try { strictly(scope, () => 1) } catch (error) { return error.name + asked + set } })() === 'ReferenceError20'"));
+    js("delete globalThis.strictly");
     js("delete globalThis.traps");
 }
 

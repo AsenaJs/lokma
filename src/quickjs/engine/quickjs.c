@@ -21581,11 +21581,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     if (atom == JS_ATOM_NULL)
                         goto exception;
                     ret = JS_HasProperty(ctx, sp[-3], atom);
+                    if (!ret && is_strict_mode(ctx)) {
+                        JS_ThrowReferenceErrorNotDefined(ctx, atom);
+                        ret = -1;
+                    }
                     JS_FreeAtom(ctx, atom);
                     if (ret < 0)
                         goto exception;
-                    if (is_strict_mode(ctx))
-                        flags |= JS_PROP_NO_ADD;
                 }
                 ret = JS_SetPropertyValue(ctx, sp[-3], sp[-2], sp[-1], flags);
                 JS_FreeValue(ctx, sp[-3]);

@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -34003,6 +34003,34 @@
+@@ -34005,6 +34005,34 @@
      JS_RESOLVE_RES_AMBIGUOUS,
  } JSResolveResultEnum;
  
@@ -35,7 +35,7 @@
  static JSResolveResultEnum js_resolve_export1(JSContext *ctx,
                                                JSModuleDef **pmodule,
                                                JSExportEntry **pme,
-@@ -34058,8 +34086,7 @@
+@@ -34060,8 +34088,7 @@
                      return ret;
                  } else if (ret == JS_RESOLVE_RES_FOUND) {
                      if (*pme != NULL) {
