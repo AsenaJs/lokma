@@ -1,0 +1,16 @@
+//! `Temporal` on `temporal_rs`. The classes are described in `Temporal.bind.ts`, `src/quickjs/glue/temporal.c` makes the
+//! namespace.
+
+mod convert;
+mod duration;
+mod format;
+mod from;
+pub(crate) mod generated_bindgen;
+pub mod hooks;
+mod instant;
+mod namespace;
+mod plain_date;
+mod plain_date_time;
+mod plain_time;
+mod provider;
+mod receiver;

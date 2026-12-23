@@ -225,6 +225,11 @@ LkValue bindgen_Jest_jsJest(JSContext *realm, LkCallFrame *frame)
     return module;
 }
 
+int Bun__Temporal__deepEquals(LkValue one, LkValue two)
+{
+    return -1;
+}
+
 bool lk_crypto_keys_equal(LkValue a, LkValue b)
 {
     bool is_key = bindgen_is_instance(a, &bindgen_class_KeyObject), is_other_key = bindgen_is_instance(b, &bindgen_class_KeyObject);
