@@ -184,12 +184,13 @@ pub(crate) fn decompress_compiled_in(
         .ok_or(U_INVALID_FORMAT_ERROR)
 }
 
-/// A table that is decompressed when it is first asked for. Its readers cannot fail, so refused memory ends the process.
-pub(crate) struct CompressedTable<T>(OnceLock<T>);
+/// A table that is decompressed when it is first asked for. Its readers cannot fail: refused memory leaves the flag set,
+/// they read the empty table that `T::default()` is, and the next call asks again.
+pub(crate) struct CompressedTable<T>(OnceLock<T>, OnceLock<T>);
 
-impl<T> CompressedTable<T> {
+impl<T: Default> CompressedTable<T> {
     pub(crate) const fn new() -> Self {
-        Self(OnceLock::new())
+        Self(OnceLock::new(), OnceLock::new())
     }
 
     #[inline(always)]
@@ -203,8 +204,10 @@ impl<T> CompressedTable<T> {
     #[cold]
     #[inline(never)]
     fn load(&self, load: impl FnOnce() -> Option<T>) -> &T {
-        self.0
-            .get_or_init(|| load().unwrap_or_else(|| bun_core::out_of_memory()))
+        match load() {
+            Some(table) => self.0.get_or_init(|| table),
+            None => self.1.get_or_init(T::default),
+        }
     }
 }
 

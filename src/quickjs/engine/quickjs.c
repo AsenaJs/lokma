@@ -490,6 +490,8 @@ struct JSRuntime {
     uint32_t kept_shape_index;
     uint32_t seen_shapes[JS_KEPT_SHAPES];
     bool keeps_shapes;
+    struct JsonMemory *json_memory;
+    void (*forget_json)(JSRuntime *rt);
     void *user_opaque;
     void *libc_opaque;
     JSRuntimeFinalizerState *finalizers;
@@ -706,6 +708,9 @@ struct JSContext {
     JSValue array_iterator_next;
     JSShape *object_shape;
     JSShape *function_shape;
+    JSShape *regexp_proto_shape;
+    uint8_t regexp_places[11];
+    uint8_t regexp_looks;
 };
 
 typedef union JSFloat64Union {
@@ -3555,6 +3560,9 @@ static void JS_MarkContext(JSRuntime *rt, JSContext *ctx,
 
     if (ctx->regexp_result_shape)
         mark_func(rt, &ctx->regexp_result_shape->header);
+
+    if (ctx->regexp_proto_shape)
+        mark_func(rt, &ctx->regexp_proto_shape->header);
 }
 
 void JS_FreeContext(JSContext *ctx)
@@ -3644,6 +3652,7 @@ void JS_FreeContext(JSContext *ctx)
     js_free_shape_null(ctx->rt, ctx->mapped_arguments_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_result_shape);
+    js_free_shape_null(ctx->rt, ctx->regexp_proto_shape);
 
     list_del(&ctx->link);
     remove_gc_object(&ctx->header);
@@ -6419,6 +6428,8 @@ static void js_keep_shape(JSRuntime *rt, JSShape *sh)
 static void js_drop_kept_shapes(JSRuntime *rt)
 {
     t2_forget(rt, false);
+    if (rt->json_memory)
+        rt->forget_json(rt);
     for (int i = 0; i < JS_KEPT_SHAPES; i++) {
         JSShape *sh = rt->kept_shapes[i];
         rt->kept_shapes[i] = NULL;
@@ -15449,6 +15460,23 @@ typedef enum JSToNumberHintEnum {
     TON_FLAG_NUMERIC,
 } JSToNumberHintEnum;
 
+/// The number that a text of one to nine decimal digits stands for.
+static bool js_short_integer(JSString *p, JSValue *result)
+{
+    uint32_t len = p->len, number = 0;
+
+    if (len == 0 || len > 9 || p->is_wide_char)
+        return false;
+    const uint8_t *digits = str8(p);
+    for (uint32_t i = 0; i < len; i++) {
+        if (!is_digit(digits[i]))
+            return false;
+        number = number * 10 + (digits[i] - '0');
+    }
+    *result = js_int32(number);
+    return true;
+}
+
 static JSValue JS_ToNumberHintFree(JSContext *ctx, JSValue val,
                                    JSToNumberHintEnum flag)
 {
@@ -15490,6 +15518,10 @@ static JSValue JS_ToNumberHintFree(JSContext *ctx, JSValue val,
             const char *p;
             size_t len;
 
+            if (tag == JS_TAG_STRING && js_short_integer(JS_VALUE_GET_STRING(val), &ret)) {
+                JS_FreeValue(ctx, val);
+                break;
+            }
             str = JS_ToCStringLen(ctx, &len, val);
             JS_FreeValue(ctx, val);
             if (!str)
@@ -49313,6 +49345,14 @@ static JSValue js_array_join(JSContext *ctx, JSValueConst this_val,
     int64_t i, n;
     int c;
 
+    if (!toLocaleString && JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT
+        && (argc < 1 || JS_IsUndefined(argv[0]) || JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING)) {
+        JSObject *array = JS_VALUE_GET_OBJ(this_val);
+        if (array->class_id == JS_CLASS_ARRAY && array->fast_array && array->u.array.count == 1
+            && JS_VALUE_GET_TAG(array->prop[0].u.value) == JS_TAG_INT && JS_VALUE_GET_INT(array->prop[0].u.value) == 1
+            && JS_VALUE_GET_TAG(array->u.array.u.values[0]) == JS_TAG_STRING)
+            return js_dup(array->u.array.u.values[0]);
+    }
     obj = JS_ToObject(ctx, this_val);
     if (js_get_length64(ctx, &n, obj))
         goto exception;
@@ -52533,6 +52573,8 @@ static int string_indexof(JSString *p1, JSString *p2, int from)
     int c, i, j, len1 = p1->len, len2 = p2->len;
     if (len2 == 0)
         return from;
+    if (len2 == 1)
+        return string_indexof_char(p1, string_get(p2, 0), from);
     for (i = from, c = string_get(p2, 0); i + len2 <= len1; i = j + 1) {
         j = string_indexof_char(p1, c, i);
         if (j < 0 || j + len2 > len1)
@@ -52630,6 +52672,17 @@ static JSValue js_string_toWellFormed(JSContext *ctx, JSValueConst this_val,
     return ret;
 }
 
+/// Two texts without a rope. Turning them into texts gives them back and runs nothing, and the caller holds both of them.
+static inline bool js_are_flat(JSValueConst a, JSValueConst b)
+{
+    return JS_VALUE_GET_TAG(a) == JS_TAG_STRING && JS_VALUE_GET_TAG(b) == JS_TAG_STRING;
+}
+
+static inline int js_place_in(int place, int len)
+{
+    return place < 0 ? 0 : min_int(place, len);
+}
+
 static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
                                  int argc, JSValueConst *argv, int lastIndexOf)
 {
@@ -52638,6 +52691,11 @@ static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
     JSString *p;
     JSString *p1;
 
+    if (!lastIndexOf && js_are_flat(this_val, argv[0]) && (argc < 2 || JS_VALUE_GET_TAG(argv[1]) == JS_TAG_INT)) {
+        p = JS_VALUE_GET_STRING(this_val);
+        pos = argc < 2 ? 0 : js_place_in(JS_VALUE_GET_INT(argv[1]), p->len);
+        return js_int32(string_indexof(p, JS_VALUE_GET_STRING(argv[0]), pos));
+    }
     str = JS_ToStringCheckObject(ctx, this_val);
     if (JS_IsException(str))
         return str;
@@ -52709,6 +52767,14 @@ static JSValue js_string_includes(JSContext *ctx, JSValueConst this_val,
     JSString *p;
     JSString *p1;
 
+    if (magic < 2 && js_are_flat(this_val, argv[0]) && (argc < 2 || JS_VALUE_GET_TAG(argv[1]) == JS_TAG_INT)) {
+        p = JS_VALUE_GET_STRING(this_val);
+        p1 = JS_VALUE_GET_STRING(argv[0]);
+        pos = argc < 2 ? 0 : js_place_in(JS_VALUE_GET_INT(argv[1]), p->len);
+        if (magic == 0)
+            return js_bool(string_indexof(p, p1, pos) >= 0);
+        return js_bool(p1->len <= p->len - pos && !string_cmp(p, p1, pos, 0, p1->len));
+    }
     str = JS_ToStringCheckObject(ctx, this_val);
     if (JS_IsException(str))
         return str;
@@ -52950,10 +53016,18 @@ exception:
     return JS_EXCEPTION;
 }
 
+static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by);
+
 static JSValue js_string_replace(JSContext *ctx, JSValueConst this_val,
                                  int argc, JSValueConst *argv,
                                  int is_replaceAll)
 {
+    if (!is_replaceAll && JS_VALUE_GET_TAG(this_val) == JS_TAG_STRING && JS_VALUE_GET_TAG(argv[0]) == JS_TAG_OBJECT
+        && JS_VALUE_GET_TAG(argv[1]) == JS_TAG_STRING) {
+        JSValue replaced = js_regexp_replace_plain(ctx, this_val, argv[0], argv[1]);
+        if (!JS_IsUninitialized(replaced))
+            return replaced;
+    }
     // replace(rx, rep)
     JSValueConst O = this_val, searchValue = argv[0], replaceValue = argv[1];
     JSValueConst args[6];
@@ -53223,6 +53297,16 @@ static JSValue js_string_slice(JSContext *ctx, JSValueConst this_val,
     int len, start, end;
     JSString *p;
 
+    if (JS_VALUE_GET_TAG(this_val) == JS_TAG_STRING && JS_VALUE_GET_TAG(argv[0]) == JS_TAG_INT
+        && (JS_VALUE_GET_TAG(argv[1]) == JS_TAG_INT || JS_IsUndefined(argv[1]))) {
+        p = JS_VALUE_GET_STRING(this_val);
+        len = p->len;
+        start = JS_VALUE_GET_INT(argv[0]);
+        end = JS_IsUndefined(argv[1]) ? len : JS_VALUE_GET_INT(argv[1]);
+        start = js_place_in(start < 0 ? start + len : start, len);
+        end = js_place_in(end < 0 ? end + len : end, len);
+        return js_sub_string(ctx, p, start, max_int(end, start));
+    }
     str = JS_ToStringCheckObject(ctx, this_val);
     if (JS_IsException(str))
         return str;
@@ -55776,6 +55860,133 @@ static bool js_regexp_has_own_matches(JSContext *ctx, JSValueConst rx)
     prs = find_own_property(&pr, proto, JS_ATOM_exec);
     return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
         JS_IsCFunction(ctx, pr->u.value, js_regexp_exec, 0);
+}
+
+static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
+                                        int argc, JSValueConst *argv);
+
+/// What `replace` reads of `RegExp.prototype`: two methods, the getter of `flags` and the eight getters which that one asks.
+static const struct { JSAtom name; int flag; } js_regexp_asked[] = {
+    { JS_ATOM_Symbol_replace, 0 }, { JS_ATOM_exec, 0 }, { JS_ATOM_flags, 0 },
+    { JS_ATOM_hasIndices, LRE_FLAG_INDICES }, { JS_ATOM_global, LRE_FLAG_GLOBAL }, { JS_ATOM_ignoreCase, LRE_FLAG_IGNORECASE },
+    { JS_ATOM_multiline, LRE_FLAG_MULTILINE }, { JS_ATOM_dotAll, LRE_FLAG_DOTALL }, { JS_ATOM_unicode, LRE_FLAG_UNICODE },
+    { JS_ATOM_unicodeSets, LRE_FLAG_UNICODE_SETS }, { JS_ATOM_sticky, LRE_FLAG_STICKY },
+};
+
+/// Finds the places of these properties. A method that is not made yet is left to the usual way, which makes it.
+static no_inline bool js_regexp_find_places(JSContext *ctx, JSObject *proto)
+{
+    if (ctx->regexp_looks >= 16 || proto->is_exotic)
+        return false;
+    ctx->regexp_looks++;
+    js_free_shape_null(ctx->rt, ctx->regexp_proto_shape);
+    ctx->regexp_proto_shape = NULL;
+    for (int i = 0; i < countof(js_regexp_asked); i++) {
+        JSProperty *pr;
+        JSShapeProperty *prs = find_own_property(&pr, proto, js_regexp_asked[i].name);
+        if (!prs || (prs->flags & JS_PROP_TMASK) != (i < 2 ? 0 : JS_PROP_GETSET) || pr - proto->prop > UINT8_MAX)
+            return false;
+        ctx->regexp_places[i] = pr - proto->prop;
+    }
+    ctx->regexp_proto_shape = js_dup_shape(proto->shape);
+    return true;
+}
+
+/// A function of the engine and of this realm: the one of another realm notes its matches and throws its errors there.
+static inline bool js_is_own_builtin(JSContext *ctx, const JSObject *p)
+{
+    return p && p->class_id == JS_CLASS_C_FUNCTION && p->u.cfunc.realm == ctx;
+}
+
+static inline bool js_is_own_method(JSContext *ctx, JSValueConst v, JSCFunction *function)
+{
+    return JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && js_is_own_builtin(ctx, JS_VALUE_GET_OBJ(v))
+        && JS_VALUE_GET_OBJ(v)->u.cfunc.c_function.generic == function;
+}
+
+/// Whether `replace` with this expression runs nothing but the engine. The layouts say that every property is where it was
+/// and of the same kind, but nothing about values: those are compared at each call.
+static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
+{
+    if (p->class_id != JS_CLASS_REGEXP || p->shape != ctx->regexp_shape)
+        return false;
+    JSObject *proto = p->shape->proto;
+    if (unlikely(proto->shape != ctx->regexp_proto_shape) && !js_regexp_find_places(ctx, proto))
+        return false;
+    const JSProperty *at = proto->prop;
+    const uint8_t *places = ctx->regexp_places;
+    if (!js_is_own_method(ctx, at[places[0]].u.value, js_regexp_Symbol_replace) || !js_is_own_method(ctx, at[places[1]].u.value, js_regexp_exec))
+        return false;
+    for (int i = 2; i < countof(js_regexp_asked); i++) {
+        JSObject *getter = at[places[i]].u.getset.getter;
+        if (!js_is_own_builtin(ctx, getter))
+            return false;
+        if (i == 2 ? getter->u.cfunc.c_function.getter != js_regexp_get_flags
+                   : getter->u.cfunc.c_function.getter_magic != js_regexp_get_flag || getter->u.cfunc.magic != js_regexp_asked[i].flag)
+            return false;
+    }
+    return true;
+}
+
+/// `text.replace(rx, by)` for a global expression and a replacement without `$`, when no script can see how it is done.
+/// Otherwise `JS_UNINITIALIZED`, and nothing has happened. Each match is looked for only once. `lre_exec` begins to count
+/// anew each time, so the loop has to ask for itself whether to stop. When the result fails, the matching goes on without it:
+/// `RegExp` remembers the last match, as in the usual way. The buffer grows with the result, which can be far shorter than the text.
+static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(rx);
+    uint8_t *capture[16];
+    StringBuffer b_s, *b = &b_s;
+    if (!js_regexp_is_untouched(ctx, p))
+        return JS_UNINITIALIZED;
+    const uint8_t *code = str8(p->u.regexp.bytecode);
+    int flags = lre_get_flags(code);
+    JSString *string = JS_VALUE_GET_STRING(text), *with = JS_VALUE_GET_STRING(by);
+    if ((flags & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) != LRE_FLAG_GLOBAL || lre_get_alloc_count(code) > countof(capture)
+        || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || string_indexof_char(with, '$', 0) >= 0)
+        return JS_UNINITIALIZED;
+    bool by_code_points = flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS), found = false;
+    uint8_t *characters = str8(string);
+    int shift = string->is_wide_char, copied = 0, rc;
+    int64_t from = 0;
+    p->prop[0].u.value = js_int32(0);
+    for (;;) {
+        rc = from > string->len ? 0 : lre_exec(capture, code, characters, from, string->len, shift, ctx);
+        if (rc != 1)
+            break;
+        int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
+        if (!found)
+            string_buffer_init(ctx, b, max_int(start, min_int(string->len, 1024)));
+        found = true;
+        js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, p->u.regexp.bytecode), start);
+        if (start >= copied) {
+            string_buffer_concat(b, string, copied, start);
+            string_buffer_concat(b, with, 0, with->len);
+            copied = end;
+        }
+        from = end > start ? end : string_advance_index(string, end, by_code_points);
+        p->prop[0].u.value = js_int32(from);
+        if (js_poll_interrupts(ctx)) {
+            string_buffer_free(b);
+            return JS_EXCEPTION;
+        }
+    }
+    if (rc < 0) {
+        if (found)
+            string_buffer_free(b);
+        if (rc == LRE_RET_TIMEOUT)
+            JS_ThrowInterrupted(ctx);
+        else if (rc == LRE_RET_MEMORY_ERROR)
+            JS_ThrowOutOfMemory(ctx);
+        else
+            JS_ThrowInternalError(ctx, "corrupted bytecode in regexp execution");
+        return JS_EXCEPTION;
+    }
+    p->prop[0].u.value = js_int32(0);
+    if (!found)
+        return js_dup(text);
+    string_buffer_concat(b, string, copied, string->len);
+    return string_buffer_end(b);
 }
 
 static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,

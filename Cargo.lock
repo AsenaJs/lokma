@@ -1821,6 +1821,7 @@ dependencies = [
  "lokma_compile_defaults",
  "lokma_cut",
  "lokma_marks",
+ "lokma_pack",
  "lol_html",
  "rust-argon2",
  "scopeguard",
@@ -3219,6 +3220,14 @@ dependencies = [
 [[package]]
 name = "lokma_marks"
 version = "0.0.0"
+
+[[package]]
+name = "lokma_pack"
+version = "0.0.0"
+dependencies = [
+ "bun_highway",
+ "bun_zstd",
+]
 
 [[package]]
 name = "lol_html"

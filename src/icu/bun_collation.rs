@@ -51,20 +51,23 @@ fn open(settings: u32) -> Result<RuleBasedCollator, UErrorCode> {
 }
 
 /// The collator of `settings`, which is made at its first use and never freed. The tables are compiled in, so only refused
-/// memory can keep it from being made.
-fn collator(settings: u32) -> &'static RuleBasedCollator {
-    let Some(cell) = COLLATORS.get(settings as usize % COLLATORS.len()) else {
-        bun_core::out_of_memory()
+/// memory can keep it from being made, and then the next call asks again.
+fn collator(settings: u32) -> Option<&'static RuleBasedCollator> {
+    let cell = COLLATORS.get(settings as usize % COLLATORS.len())?;
+    if let Some(collator) = cell.get() {
+        return Some(collator);
+    }
+    let (Ok(collator), false) = catch_oom_at_entry(|| open(settings)) else {
+        return None;
     };
-    cell.get_or_init(|| match catch_oom_at_entry(|| open(settings)) {
-        (Ok(collator), false) => collator,
-        _ => bun_core::out_of_memory(),
-    })
+    Some(cell.get_or_init(|| collator))
 }
 
 /// Less than, equal to or greater than 0. After a failure the code units decide, so that only identical texts are equal.
 fn compare<U: Unit + Ord>(settings: u32, a: &[U], b: &[U]) -> i32 {
-    let collator = collator(settings);
+    let Some(collator) = collator(settings) else {
+        return a.cmp(b) as i32;
+    };
     match catch_oom_at_entry(|| collator.compare(a, b)) {
         (Ok(order), false) => order,
         _ => a.cmp(b) as i32,

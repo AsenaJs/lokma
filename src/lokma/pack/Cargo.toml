@@ -1,0 +1,16 @@
+[package]
+name = "lokma_pack"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+bun_zstd = { path = "../../zstd" }
+
+[dev-dependencies]
+bun_highway = { path = "../../highway", features = ["test_support"] }
