@@ -67,5 +67,5 @@ export const quickjs: Dependency = {
     steps: bytecodeSteps(cfg),
   }),
 
-  provides: () => ({ libs: [], includes: [], defines: ["LOKMA_QUICKJS=1"] }),
+  provides: () => ({ libs: [], includes: ["compat"], defines: ["LOKMA_QUICKJS=1"] }),
 };

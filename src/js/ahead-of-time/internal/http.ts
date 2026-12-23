@@ -5,7 +5,7 @@
 const { isIPv4 } = require("internal/net/isIP");
 const { queueTick1, queueTick2 } = require("internal/process/next_tick_queue");
 
-const drainMicrotasks = $bindgen("hw_exports.bind.ts", "drainMicrotasks");
+const { drainMicrotasks } = $cpp("NodeHTTP.cpp", "createNodeHTTPInternalBinding") as { drainMicrotasks: () => void };
 
 const abortedSymbol = Symbol("aborted");
 const fakeSocketSymbol = Symbol("fakeSocket");

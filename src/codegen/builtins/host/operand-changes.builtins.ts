@@ -64,7 +64,9 @@ const methodTakingObjects = (path: b.BuiltinPath, taken: readonly number[]) => {
 };
 // What the code of the function answers.
 const resultsOfBindingsChangingNothing: Readonly<Record<b.BuiltinPath, b.TableType>> = {
-  "native:Bindgen:TextObject.bind.ts:stringWidth": b.f64,
+  "native:NewCppFunction:NodeTLS.cpp:loadExtraCACertificates": b.undefined,
+  "native:NewCppFunction:NodeTLS.cpp:parseCACertificates": b.instance("Array").holding({ element: b.string }).fresh,
+  "native:NewCppFunction:stringWidth.cpp:jsFunctionBunStringWidth": b.f64,
 };
 const bindingTakingObjects = (path: b.BuiltinPath, taken: readonly number[]) => {
   const returns = resultsOfBindingsChangingNothing[path];
@@ -103,11 +105,8 @@ const bindingAnswering = (path: b.BuiltinPath, answers: b.TableType, uses: reado
 const constructorsRequiringNew = [
   "%BlockList%",
   "%ChannelWrap%",
-  "%Cipher%",
   "%FrameworkFileSystemRouter%",
   "%H2FrameParser%",
-  "%Hash%",
-  "%Hmac%",
   "%Immediate%",
   "%NativeBrotli%",
   "%NativeZlib%",
@@ -116,11 +115,8 @@ const constructorsRequiringNew = [
   "%S3Stat%",
   "%SecureContext%",
   "%ServerWebSocket%",
-  "%Sign%",
   "%SocketAddress%",
   "%Timeout%",
-  "%Verify%",
-  "%X509Certificate%",
   "AbortSignal",
   "Blob",
   "BuildMessage",
@@ -262,7 +258,7 @@ export default b.declarations(
   ),
   // getWindowSize stores the columns and the rows into the array it is handed.
   bindingAnswering(
-    "native:Bindgen:NodeTTY.bind.ts:createBunTTYFunctions",
+    "native:Cpp:ProcessBindingTTYWrap.cpp:createBunTTYFunctions",
     b.builtin(ttyFunctions),
     filledWithBytes,
   ),

@@ -921,7 +921,7 @@ declare namespace $Node {
   interface SQLDatabase {}
   /** Where `run` leaves `changes` and `lastInsertRowid`. */
   type SQLChangesTuple = [changes: number, lastInsertRowid: number | bigint];
-  /** The arguments of the public method, as an array: Binder::bind in src/sql_jsc/sqlite/bind.rs decides what they are. */
+  /** The arguments of the public method, as an array: SQLiteBinder::bind decides what they are. */
   type SQLBindings = unknown[];
   type SQLValue = string | bigint | number | Uint8Array | null;
 
@@ -2758,6 +2758,41 @@ interface Worker extends EventTarget {
   startCpuProfileInternal(): Promise<void>;
   stopCpuProfileInternal(): Promise<string>;
   cpuUsageInternal(): Promise<{ user: number; system: number }>;
+}
+
+declare namespace $Node {
+  type CryptoData = string | AnyView;
+
+  interface NativeSign {
+    init(algorithm: string): void;
+    /** Answers `self`. */
+    update<T>(self: T, data: CryptoData, encoding?: string): T;
+    sign(options: unknown, encoding?: string): Buffer | string;
+  }
+  interface NativeVerify {
+    init(algorithm: string): void;
+    update<T>(self: T, data: CryptoData, encoding?: string): T;
+    verify(options: unknown, signature: CryptoData, signatureEncoding?: string): boolean;
+  }
+  interface NativeHash {
+    /** `throwIfFinalized` false: a chunk that comes after `digest()` is dropped, and the answer is `undefined`. */
+    update<T>(self: T, data: CryptoData, encoding?: string): T;
+    update<T>(self: T, data: CryptoData, encoding: string | undefined, throwIfFinalized: false): T | undefined;
+    digest(outputEncoding?: string | null, finalize?: boolean): Buffer | string;
+  }
+  interface NativeHmac {
+    update<T>(self: T, data: CryptoData, encoding?: string): T;
+    update<T>(self: T, data: CryptoData, encoding: string | undefined, throwIfFinalized: false): T | undefined;
+    digest(outputEncoding?: string | null): Buffer | string;
+  }
+  interface NativeCipher {
+    update(data: CryptoData, inputEncoding?: string): Buffer;
+    final(): Buffer;
+    setAutoPadding(autoPadding?: boolean): void;
+    getAuthTag(): Buffer;
+    setAuthTag(tag: CryptoData, encoding?: string): void;
+    setAAD(data: CryptoData, options?: { plaintextLength?: number; encoding?: string }): void;
+  }
 }
 
 // The native handles of `node:quic`: src/runtime/node/quic/quic.bind.ts, endpoint.rs, session.rs, stream.rs

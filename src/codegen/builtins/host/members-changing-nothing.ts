@@ -32,11 +32,6 @@ export const membersChangingNothing: Readonly<Record<string, Members>> = {
     getters: {},
     accessors: {},
   },
-  "%NodeHTTPServerSocket%": {
-    methods: {},
-    getters: {},
-    accessors: {},
-  },
   "%NodeJSFS%": {
     methods: {},
     getters: {},
@@ -129,7 +124,21 @@ export const bindingsChangingNothing: Readonly<Record<string, Binding>> = {
     taken: [],
     refused: [],
   },
-  "native:Bindgen:TextObject.bind.ts:stringWidth": {
+  "native:NewCppFunction:NodeTLS.cpp:loadExtraCACertificates": {
+    functions: 1,
+    sets: 192,
+    returned: 192,
+    taken: [],
+    refused: [],
+  },
+  "native:NewCppFunction:NodeTLS.cpp:parseCACertificates": {
+    functions: 1,
+    sets: 316,
+    returned: 5,
+    taken: [0],
+    refused: [],
+  },
+  "native:NewCppFunction:stringWidth.cpp:jsFunctionBunStringWidth": {
     functions: 1,
     sets: 342,
     returned: 340,

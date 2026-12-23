@@ -2088,4 +2088,10 @@ void Bun__reportOwnCrash(int number, siginfo_t *info, void *context)
 {
 }
 
+/// Runs `function` here: no thread of the engine is ever suspended, so there is nothing to hold back.
+int Bun__callWithoutThreadSuspension(int (*function)(void *), void *context)
+{
+    return function(context);
+}
+
 #endif
