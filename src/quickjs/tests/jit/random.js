@@ -80,6 +80,9 @@ const show = (value, level = 0) => {
   let keys; try { keys = Reflect.ownKeys(value); } catch { return "no keys"; }
   return `${Array.isArray(value) ? "[" : "{"}${keys.slice(0, 12).map(k => { let d; try { d = Object.getOwnPropertyDescriptor(value, k); } catch { return "?"; } return `${String(k)}${d ? (d.get ? "g" : d.set ? "s" : "") + (d.writable ? "w" : "") + (d.enumerable ? "e" : "") + (d.configurable ? "c" : "") : "?"}:${d && "value" in d ? show(d.value, level + 1) : ""}`; }).join()}${Object.isExtensible(value) ? "" : "!"}`;
 };
+/** A program can write to the index 2147483647 of an array and then ask for its text, which takes all the memory there is in every engine. */
+const join = Array.prototype.join;
+Object.defineProperty(Array.prototype, "join", { value: function (...separator) { if (this.length > 1e6) throw new RangeError("too long"); return join.apply(this, separator); }, writable: true, configurable: true });
 function* G(n) { try { for (let i = 0; i < n; i++) yield i; } finally { G.ended = (G.ended ?? 0) + 1; } }
 
 for (let program = first; program < first + count; program++) {
