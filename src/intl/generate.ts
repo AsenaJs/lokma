@@ -376,7 +376,7 @@ function displayNames(tag: string): string[] {
   return [...names].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, name]) => `${key}\t${name}`);
 }
 
-type Part = { type: string; value: string };
+type Part = { type: string; value: string; source?: string };
 
 /** A number pattern: `{s}` the sign, `{c}` the currency, `{p}` the sign of percent, `{n}` the number. */
 function shape(tag: string, options: Intl.NumberFormatOptions, value: number): string {
@@ -423,6 +423,71 @@ function numberWords(tag: string): [string, string][] {
       const space = written[at - 1].type === "literal" ? written[at - 1].value : "";
       found.push([`number/compact/${width}/${step}`, `${space}|${written[at].value}`]);
     }
+  const decimal = new Intl.NumberFormat(tag).formatRangeToParts(3, 5);
+  found.push(["number/range", decimal.find(part => part.source === "shared")!.value]);
+  found.push(["number/approximately", new Intl.NumberFormat(tag).formatRangeToParts(1, 1)[0].value]);
+  const plurals = new Intl.PluralRules(tag, { minimumFractionDigits: 1 });
+  found.push(["number/pluralZeros", plurals.select(1) === "one" ? "1" : "0"]);
+  found.push(["number/rangeCategory", new Intl.PluralRules(tag).selectRange(0, 1) === "one" ? "end" : "other"]);
+  return found;
+}
+
+const units =
+  "acre bit byte celsius centimeter day degree fahrenheit fluid-ounce foot gallon gigabit gigabyte gram hectare hour inch kilobit kilobyte kilogram kilometer liter megabit megabyte meter microsecond mile mile-scandinavian milliliter millimeter millisecond minute month nanosecond ounce percent petabyte pound second stone terabit terabyte week yard year".split(
+    " ",
+  );
+
+/** A unit pattern: `{s}` the sign, `{n}` the number. What is around them is the unit, without the space at its ends. */
+function unitShape(tag: string, unit: string, unitDisplay: "short" | "narrow" | "long", value: number): string {
+  const parts: Part[] = new Intl.NumberFormat(tag, { style: "unit", unit, unitDisplay }).formatToParts(value);
+  let text = "";
+  for (const { type, value } of parts) {
+    if (type === "minusSign") text += "{s}";
+    else if (type === "literal" || type === "unit") text += value;
+    else if (!text.endsWith("{n}")) text += "{n}";
+  }
+  const split = text
+    .split(/(\{[sn]\})/)
+    .flatMap(piece => {
+      if (piece === "{s}") return [["minusSign", "-"]];
+      if (piece === "{n}") return [["integer", String(-value)]];
+      const [, before, word, after] = /^(\s*)(.*?)(\s*)$/s.exec(piece)!;
+      return [["literal", before], ["unit", word], ["literal", after]];
+    })
+    .filter(([, value]) => value);
+  if (JSON.stringify(split) !== JSON.stringify(parts.map(part => [part.type, part.value])))
+    throw new Error(`a unit that the pattern cannot carry: ${tag} ${unit} ${unitDisplay} ${JSON.stringify(parts)}`);
+  return text;
+}
+
+/** The patterns of a unit for one and for others. */
+function unitShapes(tag: string, unit: string, width: "short" | "narrow" | "long"): [string, string] {
+  return [unitShape(tag, unit, width, -1), unitShape(tag, unit, width, -5)];
+}
+
+const joinedPlurals = ([one, other]: [string, string]) => (one === other ? one : `${one}|${other}`);
+
+/**
+ * The units, and what a unit becomes before `-per-` each of them (`{0}` is the pattern of the first one). A compound unit
+ * that this does not give has a line of its own.
+ */
+function unitWords(tag: string): [string, string][] {
+  const found: [string, string][] = [];
+  for (const width of widths) {
+    const simple = new Map(units.map(unit => [unit, unitShapes(tag, unit, width)]));
+    for (const [unit, shapes] of simple) found.push([`unit/${width}/${unit}`, joinedPlurals(shapes)]);
+    for (const per of units) {
+      const template = unitShapes(tag, `acre-per-${per}`, width).map((shape, i) =>
+        shape.replace(simple.get("acre")![i], "{0}"),
+      ) as [string, string];
+      found.push([`unitPer/${width}/${per}`, joinedPlurals(template)]);
+      for (const unit of units) {
+        const actual = unitShapes(tag, `${unit}-per-${per}`, width);
+        if (actual.some((shape, i) => shape !== template[i].replace("{0}", simple.get(unit)![i])))
+          found.push([`unit/${width}/${unit}-per-${per}`, joinedPlurals(actual)]);
+      }
+    }
+  }
   return found;
 }
 
@@ -449,11 +514,13 @@ function dateWords(tag: string, names: Names): [string, string][] {
   found.push(["date/periodField", new Intl.DisplayNames(tag, { type: "dateTimeField" }).of("dayPeriod")!]);
   const cycle = new Intl.DateTimeFormat(tag, { hour: "numeric" }).resolvedOptions().hourCycle!;
   found.push(["date/hourCycle", cycle]);
-  const zonedHours = (["short", "shortOffset"] as const).flatMap(timeZoneName =>
-    (["numeric", undefined] as const).map(second => {
-      const time = pattern(tag, names, { hour: "numeric", minute: "numeric", second, hourCycle: "h23", timeZoneName });
-      return /\{hh?\}/i.exec(time)![0].length === 4 ? "{HH}" : "{H}";
-    }),
+  const zonedHours = (["short", "long", "shortOffset", "longOffset"] as const).flatMap(timeZoneName =>
+    (["numeric", "2-digit"] as const).flatMap(minute =>
+      ([undefined, "numeric", "2-digit"] as const).map(second => {
+        const time = pattern(tag, names, { hour: "numeric", minute, second, hourCycle: "h23", timeZoneName });
+        return /\{hh?\}/i.exec(time)![0].length === 4 ? "{HH}" : "{H}";
+      }),
+    ),
   );
   found.push(["date/zonedHours", zonedHours.join("|")]);
 
@@ -480,7 +547,151 @@ function dateWords(tag: string, names: Names): [string, string][] {
   found.push(["date/join/long", join({ month: "long", day: "numeric" }, clock)]);
   found.push(["date/join/other", join({ month: "short", day: "numeric" }, clock)]);
   found.push(["date/join/weekday", join({ weekday: "long" }, { hour: "numeric" })]);
+
+  const range = new Intl.DateTimeFormat(tag, { timeZone: "UTC", ...clock, year: "numeric", month: "long", day: "numeric" });
+  const hours = range.formatRangeToParts(probe, Number(probe) + 12 * 3_600_000);
+  const shared = hours.slice(0, hours.findIndex(part => part.source !== "shared"));
+  const dateAlone = zoned({ year: "numeric", month: "long", day: "numeric" });
+  found.push([
+    "date/range/join",
+    shared
+      .map(part => letters(part.type, part.value, {}, names))
+      .join("")
+      .replace(dateAlone, ""),
+  ]);
+  const days = new Intl.DateTimeFormat(tag, { timeZone: "UTC" }).formatRangeToParts(probe, Number(probe) + 86_400_000);
+  found.push(["date/range/separator", days.find(part => part.type === "literal" && part.source === "shared")!.value]);
   return found;
+}
+
+/** The patterns of the fields that a part of a range has: a zone name says which of the four it is. */
+function rangeLetters(tag: string, part: Part, asked: Intl.DateTimeFormatOptions, names: Names): string {
+  const { type, value } = part;
+  const at = (lists: Record<string, string[]>, field: string) => {
+    const found = widths.find(width => lists[width].includes(value));
+    if (!found) throw new Error(`no ${field} is called ${value}`);
+    return found;
+  };
+  switch (type) {
+    case "era":
+      return { long: "{GGGG}", short: "{G}", narrow: "{GGGGG}" }[at(names.eras, "era")];
+    case "year":
+      return value.length === 2 && asked.dateStyle !== "full" && asked.year !== "numeric" ? "{yy}" : "{y}";
+    case "month":
+      if (/^\d+$/.test(value)) return value.length === 2 && value.startsWith("0") ? "{MM}" : "{M}";
+      return { long: "{MMMM}", short: "{MMM}", narrow: "{MMMMM}" }[at(names.months, "month")];
+    case "weekday":
+      return { long: "{EEEE}", short: "{E}", narrow: "{EEEEE}" }[at(names.weekdays, "weekday")];
+    case "timeZoneName": {
+      const kind = zoneNameKinds(tag).find(([, name]) => name === value);
+      if (!kind) throw new Error("a zone name of no kind: " + value);
+      return kind[0];
+    }
+  }
+  return letters(type, value, asked, names);
+}
+
+const zoneNameOptions = [undefined, "short", "long", "shortOffset", "longOffset"] as const;
+const rangeZone = "America/New_York";
+const zoneNameKinds = (tag: string) =>
+  (["short", "long", "shortOffset", "longOffset"] as const).map((timeZoneName, i) => [
+    ["{Z}", "{ZZZZ}", "{O}", "{OOOO}"][i],
+    partOf(tag, { timeZone: rangeZone, timeZoneName }, "timeZoneName", Date.UTC(2024, 0, 5, 12)),
+  ]);
+
+/**
+ * How a range of two instants is written: nothing if it is written as the first one alone, `f` if it is the two of them
+ * with the separator between, or what stands before both, the first, what stands between, the second and what stands
+ * after both, with a tab between these.
+ */
+function rangeLine(
+  tag: string,
+  names: Names,
+  options: Intl.DateTimeFormatOptions,
+  a: number,
+  b: number,
+  separator: string,
+): string {
+  const format = new Intl.DateTimeFormat(tag, options);
+  const parts = format.formatRangeToParts(a, b);
+  if (parts.every(part => part.source === "shared")) return "";
+  const clock = (text: string) => (options.hourCycle === "h23" ? text.replace(/\{(hh?)\}/g, (_, h) => `{${h.toUpperCase()}}`) : text);
+  const written = (list: Part[]) => clock(list.map(part => rangeLetters(tag, part, options, names)).join(""));
+  const segments: Part[][] = [[], [], [], [], []];
+  let seen = 0;
+  for (const part of parts) {
+    const source = (part as Part & { source: string }).source;
+    const next = source === "startRange" ? 1 : source === "endRange" ? 3 : seen === 0 ? 0 : seen <= 2 ? 2 : 4;
+    if (next < seen) throw new Error("a range in an order that the line cannot carry: " + JSON.stringify(parts));
+    segments[(seen = next)].push(part);
+  }
+  let lines = segments.map(written);
+  for (const padded of ["{hh}", "{HH}"])
+    if (lines.some(line => line.includes(padded))) lines = lines.map(line => line.replaceAll(padded.slice(1, 3) + "}", padded.slice(2)).replaceAll(padded[1] === "h" ? "{h}" : "{H}", padded));
+  const [before, first, between, second, after] = lines;
+  const alone = (time: number) => written(format.formatToParts(time));
+  if (!before && !after && between === separator && first === alone(a) && second === alone(b)) return "f";
+  return lines.join("\t");
+}
+
+/** The instants of the ranges with another date, the greatest field that differs first: era, year, month, day. */
+const dateRanges = (() => {
+  const first = Date.UTC(2024, 0, 5, 3, 4, 7);
+  return [
+    [new Date(first).setUTCFullYear(-5, 2, 7), first],
+    [first, Date.UTC(2025, 1, 6, 4, 5, 8)],
+    [first, Date.UTC(2024, 1, 6, 4, 5, 8)],
+    [first, Date.UTC(2024, 0, 6, 4, 5, 8)],
+  ];
+})();
+
+/** The same for the ranges of one day in `rangeZone`: half of the day, hour, minute, second, fraction of a second. */
+const timeRanges = (() => {
+  const first = Date.UTC(2024, 0, 5, 8, 4, 7, 100);
+  return [
+    [first, Date.UTC(2024, 0, 5, 20, 5, 8, 200)],
+    [first, Date.UTC(2024, 0, 5, 9, 5, 8, 200)],
+    [first, Date.UTC(2024, 0, 5, 8, 5, 8, 200)],
+    [first, Date.UTC(2024, 0, 5, 8, 4, 8, 200)],
+    [first, Date.UTC(2024, 0, 5, 8, 4, 7, 200)],
+  ];
+})();
+
+/**
+ * The lines of the ranges, in the order of `ranges` in `date.rs`: the dates of each set of date fields, the times of
+ * each set of time fields with each kind of zone name, then the date styles and the time styles.
+ */
+function rangeLines(tag: string, names: Names, separator: string): string[] {
+  const texts = [undefined, "narrow", "short", "long"] as const;
+  const numbers = [undefined, "numeric", "2-digit"] as const;
+  const months = [undefined, "numeric", "2-digit", "narrow", "short", "long"] as const;
+  const styles = ["full", "long", "medium", "short"] as const;
+  const lines: string[] = [];
+  const add = (options: Intl.DateTimeFormatOptions, timeZone: string, ranges: number[][], empty: boolean) => {
+    for (const [a, b] of ranges) lines.push(empty ? "" : rangeLine(tag, names, { timeZone, ...options }, a, b, separator));
+  };
+  for (const era of texts)
+    for (const weekday of texts)
+      for (const year of numbers)
+        for (const month of months)
+          for (const day of numbers)
+            add({ era, weekday, year, month, day }, "UTC", dateRanges, !era && !weekday && !year && !month && !day);
+  for (const hourCycle of ["h12", "h23"] as const)
+    for (const hour of numbers)
+      for (const minute of numbers)
+        for (const second of numbers)
+          for (const dayPeriod of [undefined, "short"] as const)
+            for (const fractionalSecondDigits of [undefined, 1, 2, 3] as const) {
+              const empty = !hour && !minute && !second && !dayPeriod && !fractionalSecondDigits;
+              for (const timeZoneName of zoneNameOptions) {
+                const options = { hourCycle, hour, minute, second, dayPeriod, fractionalSecondDigits, timeZoneName };
+                add(options, rangeZone, timeRanges, empty);
+              }
+            }
+  for (const dateStyle of styles) add({ dateStyle }, "UTC", dateRanges, false);
+  for (const timeStyle of styles)
+    for (const hourCycle of ["h12", "h23"] as const) add({ timeStyle, hourCycle }, rangeZone, timeRanges, false);
+  return lines;
 }
 
 function relativeWords(tag: string): [string, string][] {
@@ -567,6 +778,7 @@ function words(language: Language, names: Names): string[] {
   const { tag, plural, collation } = language;
   const found = [
     ...numberWords(tag),
+    ...unitWords(tag),
     ...dateWords(tag, names),
     ...relativeWords(tag),
     ...listWords(tag),
@@ -582,13 +794,28 @@ function words(language: Language, names: Names): string[] {
     .map(([key, value]) => `${key}\t${value}`);
 }
 
+/**
+ * Lines that repeat a lot, as a first line with two characters for each of them, which count from `0` in base 64, and
+ * each different line once.
+ */
+function numbered(lines: string[]): string[] {
+  const found = [...new Set(lines)];
+  if (found.length > 64 * 64) throw new Error("more lines than two characters count");
+  const places = new Map(found.map((line, place) => [line, place]));
+  const index = lines.map(line => String.fromCharCode(48 + (places.get(line)! >> 6), 48 + (places.get(line)! & 63)));
+  return [index.join(""), ...found];
+}
+
 for (const language of languages) {
   const { code, tag } = language;
   const names = calendarNames(tag);
   write(`${code}-names.zst`, displayNames(tag));
   write(`${code}-dates.zst`, datePatterns(tag, names).concat(timePatterns(tag, names)));
   write(`${code}-currencies.zst`, currencies(tag));
-  write(`${code}-words.zst`, words(language, names));
+  const found = words(language, names);
+  write(`${code}-words.zst`, found);
+  const separator = found.find(line => line.startsWith("date/range/separator\t"))!.split("\t")[1];
+  write(`${code}-ranges.zst`, numbered(rangeLines(tag, names, separator)));
 }
 const lower = (zone: string) => zone.toLowerCase();
 const zones = zoneNames("/usr/share/zoneinfo").sort((a, b) => (lower(a) < lower(b) ? -1 : 1));

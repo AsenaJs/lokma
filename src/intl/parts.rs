@@ -44,6 +44,17 @@ impl Parts {
         self.kinds.extend(other.kinds.iter().map(|&(kind, end)| (kind, length + end)));
     }
 
+    /// Adds the parts of `other` that stand between these two places of its text.
+    pub(crate) fn append_between(&mut self, other: &Parts, (from, to): (usize, usize)) {
+        let mut start = 0;
+        for &(kind, end) in &other.kinds {
+            if start >= from && end <= to {
+                self.push(kind, &other.text[start..end]);
+            }
+            start = end;
+        }
+    }
+
     /// The same kind of text as this one, without a part.
     pub(crate) fn empty(&self) -> Self {
         Self {
@@ -65,6 +76,57 @@ impl Parts {
             list.push('\0');
             list.push_str(&self.text[start..end]);
             list.push('\0');
+            start = end;
+        }
+        list
+    }
+}
+
+/// Which end of a range a part belongs to.
+#[derive(Clone, Copy)]
+pub(crate) enum Source {
+    Shared,
+    Start,
+    End,
+}
+
+/// The parts of a range, as `formatRangeToParts` gives them.
+#[derive(Default)]
+pub struct Ranged {
+    parts: Parts,
+    /// The number of parts after each stretch of one source.
+    sources: Vec<(Source, usize)>,
+}
+
+impl Ranged {
+    pub(crate) fn add(&mut self, source: Source, write: impl FnOnce(&mut Parts)) {
+        write(&mut self.parts);
+        self.sources.push((source, self.parts.kinds.len()));
+    }
+
+    pub fn into_text(self) -> String {
+        self.parts.text
+    }
+
+    /// The type, the text and the source of every part, each followed by a NUL.
+    pub fn into_list(self) -> String {
+        let mut list = String::with_capacity(self.parts.text.len() + self.parts.kinds.len() * 24);
+        let mut sources = self.sources.iter();
+        let mut current = sources.next();
+        let mut start = 0;
+        for (index, &(kind, end)) in self.parts.kinds.iter().enumerate() {
+            while current.is_some_and(|&(_, count)| count <= index) {
+                current = sources.next();
+            }
+            let source = match current {
+                Some((Source::Start, _)) => "startRange",
+                Some((Source::End, _)) => "endRange",
+                _ => "shared",
+            };
+            for text in [kind, &self.parts.text[start..end], source] {
+                list.push_str(text);
+                list.push('\0');
+            }
             start = end;
         }
         list

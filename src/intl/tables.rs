@@ -62,7 +62,7 @@ fn open(frame: &[u8]) -> Option<Vec<&'static str>> {
 }
 
 /// The words that `date.rs` and `number.rs` ask for. Each language finds them in its table once.
-pub(crate) const KEYS: [&str; 59] = [
+pub(crate) const KEYS: [&str; 65] = [
     "date/eras/long",
     "date/eras/narrow",
     "date/eras/short",
@@ -81,6 +81,8 @@ pub(crate) const KEYS: [&str; 59] = [
     "date/noon/short",
     "date/periodField",
     "date/periods",
+    "date/range/join",
+    "date/range/separator",
     "date/style/0",
     "date/style/1",
     "date/style/2",
@@ -102,6 +104,7 @@ pub(crate) const KEYS: [&str; 59] = [
     "date/weekdays/short",
     "date/zonedHours",
     "number/accounting",
+    "number/approximately",
     "number/compact/long/0",
     "number/compact/long/1",
     "number/compact/long/2",
@@ -122,6 +125,9 @@ pub(crate) const KEYS: [&str; 59] = [
     "number/percent",
     "number/percentSign",
     "number/plus",
+    "number/pluralZeros",
+    "number/range",
+    "number/rangeCategory",
 ];
 
 /// The place of a word in `KEYS`.
@@ -163,6 +169,8 @@ pub(crate) struct Language {
     /// `long name;long name in summer;short name;short name in summer` of the zone in the same line of `ZONES`. None for
     /// English, whose names `ZONES` has itself.
     pub(crate) zone_names: Option<Table>,
+    /// How `formatRange` writes the dates and times of `date.rs`, which has the order.
+    pub(crate) ranges: Table,
     /// The words of `KEYS`, in their order.
     known: OnceLock<Vec<&'static str>>,
 }
@@ -191,6 +199,7 @@ macro_rules! language {
             names: Table::new(include_bytes!(concat!("data/", $code, "-names.zst"))),
             words: Table::new(include_bytes!(concat!("data/", $code, "-words.zst"))),
             zone_names: $zone_names,
+            ranges: Table::new(include_bytes!(concat!("data/", $code, "-ranges.zst"))),
             known: OnceLock::new(),
         }
     };

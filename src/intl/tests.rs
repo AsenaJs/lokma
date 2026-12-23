@@ -1,6 +1,6 @@
 //! The expected texts are what the stock `bun` 1.5.0 prints for the same input.
 
-use crate::date::{DateOptions, date_parts, format_date, resolved};
+use crate::date::{DateOptions, date_parts, date_range, format_date, resolved};
 use crate::names::display_name;
 use crate::number::*;
 use crate::tables::{KEYS, LANGUAGES};
@@ -26,7 +26,59 @@ fn decimal() -> NumberOptions {
         currency: *b"\0\0\0",
         rounding_increment: 1,
         language: 0,
+        unit_display: UNIT_SHORT,
+        unit: 0,
+        per_unit: 0,
     }
+}
+
+fn unit(name: &str, per: &str, unit_display: u8, language: u8) -> NumberOptions {
+    let place = |name: &str| UNITS.iter().position(|&unit| unit == name).map_or(0, |at| at as u8 + 1);
+    NumberOptions {
+        style: STYLE_UNIT,
+        unit: place(name),
+        per_unit: place(per),
+        unit_display,
+        language,
+        ..decimal()
+    }
+}
+
+fn range(options: NumberOptions, start: &str, end: &str) -> String {
+    format_range(&options, start.as_bytes(), end.as_bytes()).into_text()
+}
+
+#[test]
+fn units_and_compound_units() {
+    assert_eq!(number(unit("kilometer", "hour", UNIT_LONG, 0), "1"), "1 kilometer per hour");
+    assert_eq!(number(unit("kilometer", "hour", UNIT_NARROW, 0), "-2.5"), "-2.5km/h");
+    assert_eq!(number(unit("acre", "day", UNIT_SHORT, 0), "5"), "5 ac/d");
+    assert_eq!(number(unit("celsius", "", UNIT_SHORT, 1), "1"), "1 °C");
+    assert_eq!(number(unit("celsius", "", UNIT_SHORT, 1), "-2.5"), "-2,5°C");
+    assert_eq!(number(unit("percent", "", UNIT_LONG, 1), "-2.5"), "yüzde -2,5");
+}
+
+#[test]
+fn ranges_of_numbers() {
+    for (options, start, end, expected) in [
+        (decimal(), "3", "5", "3–5"),
+        (decimal(), "3", "3.0001", "~3"),
+        (decimal(), "-5", "-3", "-5 – -3"),
+        (decimal(), "-0", "0", "-0 – 0"),
+        (dollars(), "3", "5", "$3.00 – $5.00"),
+        (dollars(), "-5", "-3", "-$5.00–3.00"),
+        (compact(), "500", "1500", "500–1.5K"),
+        (compact(), "1500", "500", "1.5K – 500"),
+        (unit("liter", "", UNIT_LONG, 0), "0", "1", "0–1 liters"),
+        (unit("liter", "", UNIT_LONG, 0), "1", "1", "~1 liter"),
+        (unit("celsius", "", UNIT_SHORT, 1), "0", "1", "0–1 °C"),
+    ] {
+        assert_eq!(range(options, start, end), expected, "{start} {end}");
+    }
+    assert_eq!(
+        format_range(&decimal(), b"1", b"2").into_list(),
+        list("integer|1|startRange|literal|–|shared|integer|2|endRange|")
+    );
 }
 
 fn dollars() -> NumberOptions {
@@ -340,6 +392,34 @@ fn a_number_in_its_parts() {
         number_parts(&compact(), b"1234567").into_list(),
         list("integer|1|decimal|.|fraction|2|compact|M|")
     );
+}
+
+fn date_range_of(options: DateOptions, start: i64, end: i64) -> String {
+    let utc = zone("Etc/UTC", 0, false);
+    date_range(&options, (start as f64, &utc), (end as f64, &utc)).into_text()
+}
+
+#[test]
+fn ranges_of_dates() {
+    const FIRST: i64 = 1_704_423_849_000;
+    const HOUR: i64 = 3_600_000;
+    let medium = DateOptions {
+        year: 1,
+        month: 4,
+        day: 1,
+        ..DateOptions::default()
+    };
+    let clock = DateOptions {
+        hour: 1,
+        minute: 1,
+        ..DateOptions::default()
+    };
+    let both = DateOptions { hour: 1, minute: 2, ..medium };
+    assert_eq!(date_range_of(medium, FIRST, FIRST + HOUR), "Jan 5, 2024");
+    assert_eq!(date_range_of(medium, FIRST, FIRST + 24 * HOUR), "Jan 5 – 6, 2024");
+    assert_eq!(date_range_of(clock, FIRST, FIRST + HOUR), "3:04 – 4:04 AM");
+    assert_eq!(date_range_of(both, FIRST, FIRST + HOUR), "Jan 5, 2024, 3:04 – 4:04 AM");
+    assert_eq!(date_range_of(clock, FIRST, FIRST + 24 * HOUR), "1/5/2024, 3:04 AM – 1/6/2024, 3:04 AM");
 }
 
 #[test]
