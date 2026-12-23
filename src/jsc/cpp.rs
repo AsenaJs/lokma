@@ -26,7 +26,7 @@
     clippy::too_many_arguments
 )]
 
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub mod raw {
     #[allow(unused_imports)]
     use super::*;
@@ -429,27 +429,27 @@ pub mod raw {
     }
 }
 
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSMock__hasPendingModulePatches(globalObject: &crate::JSGlobalObject) -> bool {
     unsafe { raw::JSMock__hasPendingModulePatches(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSMock__forgetPendingModulePatches(globalObject: &crate::JSGlobalObject) {
     unsafe { raw::JSMock__forgetPendingModulePatches(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSMock__clearPendingVitestPatches(globalObject: &crate::JSGlobalObject) {
     unsafe { raw::JSMock__clearPendingVitestPatches(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSMock__didBeginTestFile(globalObject: &crate::JSGlobalObject) {
     unsafe { raw::JSMock__didBeginTestFile(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSMock__undoModuleMocksOfTestFile(
     globalObject: &crate::JSGlobalObject,
@@ -462,24 +462,24 @@ pub fn JSMock__undoModuleMocksOfTestFile(
         )
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSMock__hasModulesToEvict(globalObject: &crate::JSGlobalObject) -> bool {
     unsafe { raw::JSMock__hasModulesToEvict(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSMock__hasHeldImports(globalObject: &crate::JSGlobalObject) -> bool {
     unsafe { raw::JSMock__hasHeldImports(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSMock__releaseHeldImports(globalObject: &crate::JSGlobalObject) {
     unsafe { raw::JSMock__releaseHeldImports(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::Bun__WTFStringImpl__destroy;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn BunString__fromJS(
     globalObject: &crate::JSGlobalObject,
@@ -494,11 +494,11 @@ pub fn BunString__fromJS(
         )
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::BunString__createAtom;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::BunString__tryCreateAtom;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn BunString__createUTF8ForJS(
     globalObject: &crate::JSGlobalObject,
@@ -519,7 +519,7 @@ pub fn BunString__createUTF8ForJS(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn BunString__transferToJS(
     bunString: &mut bun_core::String,
@@ -536,11 +536,11 @@ pub fn BunString__transferToJS(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::BunString__makeThreadShareable;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::BunString__threadIsolatedCopy;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn BunString__toJS(
     globalObject: &crate::JSGlobalObject,
@@ -556,25 +556,25 @@ pub fn BunString__toJS(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn BunString__fromUTF16Unitialized(length: usize) -> bun_core::String {
     unsafe { raw::BunString__fromUTF16Unitialized(length) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn BunString__fromLatin1Unitialized(length: usize) -> bun_core::String {
     unsafe { raw::BunString__fromLatin1Unitialized(length) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::BunString__fromBytes;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::BunString__fromLatin1;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::BunString__fromUTF16;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::BunString__fromUTF16ToLatin1;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn BunString__toJSON(
     globalObject: &crate::JSGlobalObject,
@@ -590,7 +590,7 @@ pub fn BunString__toJSON(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn BunString__createArray(
     globalObject: &crate::JSGlobalObject,
@@ -611,28 +611,28 @@ pub fn BunString__createArray(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::Bun__WTFStringImpl__ensureHash;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::WTFStringImpl__isThreadIsolated;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::WTFStringImpl__isThreadShareable;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__ExposeNodeModuleGlobals(globalObject: &crate::JSGlobalObject) {
     unsafe { raw::Bun__ExposeNodeModuleGlobals(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__preExecutionBootstrap(globalObject: &crate::JSGlobalObject) {
     unsafe { raw::Bun__preExecutionBootstrap(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__applyStackTraceLimitOption(globalObject: &crate::JSGlobalObject) {
     unsafe { raw::Bun__applyStackTraceLimitOption(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__REPL__setupGlobalRequire(
     globalObject: &crate::JSGlobalObject,
@@ -649,7 +649,7 @@ pub fn Bun__REPL__setupGlobalRequire(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn IPCSerialize(
     global: &crate::JSGlobalObject,
@@ -673,7 +673,7 @@ pub fn IPCSerialize(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn IPCParse(
     global: &crate::JSGlobalObject,
@@ -697,7 +697,7 @@ pub fn IPCParse(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn IPCTagAdvancedBuffers(
     global: &crate::JSGlobalObject,
@@ -713,7 +713,7 @@ pub fn IPCTagAdvancedBuffers(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn IPCRestoreAdvancedBuffers(
     global: &crate::JSGlobalObject,
@@ -729,13 +729,13 @@ pub fn IPCRestoreAdvancedBuffers(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::Bun__HTTPServerAgent__notifyServerRoutesUpdated;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::Bun__HTTPServerAgent__notifyServerStarted;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::Bun__HTTPServerAgent__notifyServerStopped;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__hasDeferredWorkNotKeepingEventLoopAlive(globalObject: &crate::JSGlobalObject) -> bool {
     unsafe {
@@ -744,7 +744,7 @@ pub fn Bun__hasDeferredWorkNotKeepingEventLoopAlive(globalObject: &crate::JSGlob
         )
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__addToWeakMap(
     globalObject: &crate::JSGlobalObject,
@@ -761,7 +761,7 @@ pub fn Bun__addToWeakMap(
         )
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub unsafe fn Bun__callInAsyncLocalStores(
     lexicalGlobalObject: &crate::JSGlobalObject,
@@ -787,7 +787,7 @@ pub unsafe fn Bun__callInAsyncLocalStores(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub unsafe fn JSC__JSValue__toZigException(
     jsException: crate::JSValue,
@@ -805,17 +805,17 @@ pub unsafe fn JSC__JSValue__toZigException(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__evictUnfinishedModules(globalObject: &crate::JSGlobalObject) -> bun_core::String {
     unsafe { raw::Bun__evictUnfinishedModules(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__hasJobsForCheckpoint(globalObject: &crate::JSGlobalObject) -> bool {
     unsafe { raw::Bun__hasJobsForCheckpoint(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__createArrayBufferForCopy(
     globalObject: &crate::JSGlobalObject,
@@ -836,7 +836,7 @@ pub fn Bun__createArrayBufferForCopy(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__createUint8ArrayForCopy(
     globalObject: &crate::JSGlobalObject,
@@ -859,17 +859,17 @@ pub fn Bun__createUint8ArrayForCopy(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSGlobalObject__addGc(globalObject: &crate::JSGlobalObject) {
     unsafe { raw::JSC__JSGlobalObject__addGc(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSGlobalObject__jsDateNow(globalObject: &crate::JSGlobalObject) -> f64 {
     unsafe { raw::JSC__JSGlobalObject__jsDateNow(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSGlobalObject__reload(arg0: &crate::JSGlobalObject) -> crate::JsResult<()> {
     crate::top_scope!(__scope, arg0);
@@ -877,7 +877,7 @@ pub fn JSC__JSGlobalObject__reload(arg0: &crate::JSGlobalObject) -> crate::JsRes
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn EncodedSlice__toJSONObject(
     strPtr: &bun_core::EncodedSlice,
@@ -894,9 +894,9 @@ pub fn EncodedSlice__toJSONObject(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::EncodedSlice__toExternalValue;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSPromise__reject(
     arg0: &crate::JSPromise,
@@ -914,7 +914,7 @@ pub fn JSC__JSPromise__reject(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSPromise__rejectAsHandled(
     arg0: &crate::JSPromise,
@@ -932,7 +932,7 @@ pub fn JSC__JSPromise__rejectAsHandled(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSPromise__resolve(
     arg0: &crate::JSPromise,
@@ -950,7 +950,7 @@ pub fn JSC__JSPromise__resolve(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSPromise__result(promise: &crate::JSPromise, arg1: &crate::VM) -> crate::JSValue {
     unsafe {
@@ -960,17 +960,17 @@ pub fn JSC__JSPromise__result(promise: &crate::JSPromise, arg1: &crate::VM) -> c
         )
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSPromise__status(arg0: &crate::JSPromise) -> u32 {
     unsafe { raw::JSC__JSPromise__status(core::ptr::from_ref(arg0)) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSPromise__setHandled(promise: &crate::JSPromise) {
     unsafe { raw::JSC__JSPromise__setHandled(core::ptr::from_ref(promise).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSPromise__pipeFrom(
     promise: &crate::JSPromise,
@@ -985,22 +985,22 @@ pub fn JSC__JSPromise__pipeFrom(
         )
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSValue__isAnyInt(JSValue0: crate::JSValue) -> bool {
     unsafe { raw::JSC__JSValue__isAnyInt(JSValue0) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSValue__isBigInt(JSValue0: crate::JSValue) -> bool {
     unsafe { raw::JSC__JSValue__isBigInt(JSValue0) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSValue__isLiveCell(JSValue0: crate::JSValue) -> bool {
     unsafe { raw::JSC__JSValue__isLiveCell(JSValue0) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub unsafe fn JSC__JSValue__putMayBeIndex(
     target: crate::JSValue,
@@ -1020,42 +1020,42 @@ pub unsafe fn JSC__JSValue__putMayBeIndex(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSValue__isCallable(JSValue0: crate::JSValue) -> bool {
     unsafe { raw::JSC__JSValue__isCallable(JSValue0) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSValue__isHeapBigInt(JSValue0: crate::JSValue) -> bool {
     unsafe { raw::JSC__JSValue__isHeapBigInt(JSValue0) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSValue__isPrimitive(JSValue0: crate::JSValue) -> bool {
     unsafe { raw::JSC__JSValue__isPrimitive(JSValue0) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSValue__isSymbol(JSValue0: crate::JSValue) -> bool {
     unsafe { raw::JSC__JSValue__isSymbol(JSValue0) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSValue__isUInt32AsAnyInt(JSValue0: crate::JSValue) -> bool {
     unsafe { raw::JSC__JSValue__isUInt32AsAnyInt(JSValue0) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSValue__jsEmptyString(arg0: &crate::JSGlobalObject) -> crate::JSValue {
     unsafe { raw::JSC__JSValue__jsEmptyString(core::ptr::from_ref(arg0).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSValue__toInt64(val: crate::JSValue) -> i64 {
     unsafe { raw::JSC__JSValue__toInt64(val) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub unsafe fn JSC__JSValue__getIfPropertyExistsImpl(
     JSValue0: crate::JSValue,
@@ -1079,7 +1079,7 @@ pub unsafe fn JSC__JSValue__getIfPropertyExistsImpl(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSValue__coerceToInt32(
     JSValue0: crate::JSValue,
@@ -1091,7 +1091,7 @@ pub fn JSC__JSValue__coerceToInt32(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSValue__coerceToInt64(
     JSValue0: crate::JSValue,
@@ -1103,7 +1103,7 @@ pub fn JSC__JSValue__coerceToInt64(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSValue__toStringOrNull(
     JSValue0: crate::JSValue,
@@ -1120,7 +1120,7 @@ pub fn JSC__JSValue__toStringOrNull(
         Ok(unsafe { core::ptr::NonNull::new_unchecked(__v) })
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSValue__toMatch(
     regexValue: crate::JSValue,
@@ -1134,7 +1134,7 @@ pub fn JSC__JSValue__toMatch(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub unsafe fn JSC__JSValue__getName(
     JSValue0: crate::JSValue,
@@ -1148,7 +1148,7 @@ pub unsafe fn JSC__JSValue__getName(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSGlobalObject__throwTerminationException(
     globalObject: &crate::JSGlobalObject,
@@ -1162,7 +1162,7 @@ pub fn JSC__JSGlobalObject__throwTerminationException(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSGlobalObject__hasPendingTerminationException(
     globalObject: &crate::JSGlobalObject,
@@ -1173,22 +1173,22 @@ pub fn JSC__JSGlobalObject__hasPendingTerminationException(
         )
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__isBigIntInUInt64Range(value: crate::JSValue, max: u64, min: u64) -> bool {
     unsafe { raw::JSC__isBigIntInUInt64Range(value, max, min) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__isBigIntInInt64Range(value: crate::JSValue, max: i64, min: i64) -> bool {
     unsafe { raw::JSC__isBigIntInInt64Range(value, max, min) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSValue__isConstructor(JSValue0: crate::JSValue) -> bool {
     unsafe { raw::JSC__JSValue__isConstructor(JSValue0) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__parseDate(
     globalObject: &crate::JSGlobalObject,
@@ -1199,7 +1199,7 @@ pub fn Bun__parseDate(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__gregorianDateTimeToMS(
     globalObject: &crate::JSGlobalObject,
@@ -1229,7 +1229,7 @@ pub fn Bun__gregorianDateTimeToMS(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__msToGregorianDateTime(
     globalObject: &crate::JSGlobalObject,
@@ -1258,29 +1258,29 @@ pub fn Bun__msToGregorianDateTime(
         )
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__resolveTimeZoneID(name: &[u8]) -> u32 {
     unsafe { raw::Bun__resolveTimeZoneID(name.as_ptr().cast(), name.len()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__localTimeZoneID(globalObject: &crate::JSGlobalObject) -> u32 {
     unsafe { raw::Bun__localTimeZoneID(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__processTimeZoneID() -> u32 {
     unsafe { raw::Bun__processTimeZoneID() }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__utcOffsetNanosecondsInZone(ms: i64, tzID: u32) -> i64 {
     unsafe { raw::Bun__utcOffsetNanosecondsInZone(ms, tzID) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::Bun__msToGregorianDateTimeInZone;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__gregorianDateTimeToMSInZone(
     globalObject: &crate::JSGlobalObject,
@@ -1307,7 +1307,7 @@ pub fn Bun__gregorianDateTimeToMSInZone(
         )
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__Temporal__fromDateTimeLiteral(
     globalObject: &crate::JSGlobalObject,
@@ -1330,12 +1330,12 @@ pub fn Bun__Temporal__fromDateTimeLiteral(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__JSValue__temporalType(encodedValue: crate::JSValue) -> crate::TemporalType {
     unsafe { raw::Bun__JSValue__temporalType(encodedValue) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub unsafe fn Bun__Temporal__toTOMLDateTime(
     globalObject: &crate::JSGlobalObject,
@@ -1357,12 +1357,12 @@ pub unsafe fn Bun__Temporal__toTOMLDateTime(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSMap__create(arg0: &crate::JSGlobalObject) -> crate::JSValue {
     unsafe { raw::JSC__JSMap__create(core::ptr::from_ref(arg0).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSMap__get(
     map: &crate::JSMap,
@@ -1384,7 +1384,7 @@ pub fn JSC__JSMap__get(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSMap__has(
     map: &crate::JSMap,
@@ -1402,7 +1402,7 @@ pub fn JSC__JSMap__has(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSMap__remove(
     map: &crate::JSMap,
@@ -1420,7 +1420,7 @@ pub fn JSC__JSMap__remove(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSMap__clear(map: &crate::JSMap, arg1: &crate::JSGlobalObject) -> crate::JsResult<()> {
     crate::top_scope!(__scope, arg1);
@@ -1433,7 +1433,7 @@ pub fn JSC__JSMap__clear(map: &crate::JSMap, arg1: &crate::JSGlobalObject) -> cr
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSMap__set(
     map: &crate::JSMap,
@@ -1453,33 +1453,33 @@ pub fn JSC__JSMap__set(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSMap__size(map: &crate::JSMap) -> u32 {
     unsafe { raw::JSC__JSMap__size(core::ptr::from_ref(map).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__CustomGetterSetter__isGetterNull(gettersetter: &crate::CustomGetterSetter) -> bool {
     unsafe {
         raw::JSC__CustomGetterSetter__isGetterNull(core::ptr::from_ref(gettersetter).cast_mut())
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__CustomGetterSetter__isSetterNull(gettersetter: &crate::CustomGetterSetter) -> bool {
     unsafe {
         raw::JSC__CustomGetterSetter__isSetterNull(core::ptr::from_ref(gettersetter).cast_mut())
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 pub use self::raw::JSC__SourceProvider__deref;
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__RETURN_IF_EXCEPTION(globalObject: &crate::JSGlobalObject) -> bool {
     unsafe { raw::Bun__RETURN_IF_EXCEPTION(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub unsafe fn Bun__JSValue__bind(
     functionToBindEncoded: crate::JSValue,
@@ -1509,12 +1509,12 @@ pub unsafe fn Bun__JSValue__bind(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__JSBoundFunction__boundThis(value: crate::JSValue) -> crate::JSValue {
     unsafe { raw::Bun__JSBoundFunction__boundThis(value) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__JSValue__setPrototypeDirect(
     valueEncoded: crate::JSValue,
@@ -1532,7 +1532,7 @@ pub fn Bun__JSValue__setPrototypeDirect(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn JSC__JSGlobalObject__getCallerLineNumber(
     globalObject: &crate::JSGlobalObject,
@@ -1541,7 +1541,7 @@ pub fn JSC__JSGlobalObject__getCallerLineNumber(
         raw::JSC__JSGlobalObject__getCallerLineNumber(core::ptr::from_ref(globalObject).cast_mut())
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__REPL__evaluate(
     globalObject: &crate::JSGlobalObject,
@@ -1560,7 +1560,7 @@ pub fn Bun__REPL__evaluate(
         )
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__REPL__getCompletions(
     globalObject: &crate::JSGlobalObject,
@@ -1576,7 +1576,7 @@ pub fn Bun__REPL__getCompletions(
         )
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__REPL__getProperty(
     globalObject: &crate::JSGlobalObject,
@@ -1592,12 +1592,12 @@ pub fn Bun__REPL__getProperty(
         )
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__ramSize() -> usize {
     unsafe { raw::Bun__ramSize() }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__FakeTimers__createFunction(
     globalObject: &crate::JSGlobalObject,
@@ -1614,7 +1614,7 @@ pub fn Bun__FakeTimers__createFunction(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__FakeTimers__createPerformance(
     globalObject: &crate::JSGlobalObject,
@@ -1636,7 +1636,7 @@ pub fn Bun__FakeTimers__createPerformance(
         Ok(__v)
     }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__FakeTimers__loadNodeTimers(
     globalObject: &crate::JSGlobalObject,
@@ -1648,22 +1648,22 @@ pub fn Bun__FakeTimers__loadNodeTimers(
     __scope.return_if_exception()?;
     Ok(__r)
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__FakeTimers__processObject(globalObject: &crate::JSGlobalObject) -> crate::JSValue {
     unsafe { raw::Bun__FakeTimers__processObject(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__FakeTimers__dateConstructor(globalObject: &crate::JSGlobalObject) -> crate::JSValue {
     unsafe { raw::Bun__FakeTimers__dateConstructor(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__FakeTimers__overriddenDateNow(globalObject: &crate::JSGlobalObject) -> f64 {
     unsafe { raw::Bun__FakeTimers__overriddenDateNow(core::ptr::from_ref(globalObject).cast_mut()) }
 }
-#[allow(dead_code, unreachable_pub, unused)]
+#[allow(unreachable_pub, unused)]
 #[inline]
 pub fn Bun__FakeTimers__postStep(globalObject: &crate::JSGlobalObject, id: u32) {
     unsafe { raw::Bun__FakeTimers__postStep(core::ptr::from_ref(globalObject).cast_mut(), id) }

@@ -281,13 +281,7 @@ export function getJS2NativeCPP(guards: Guards) {
 
 export function getJS2NativeDTS() {
   return [
-    "declare type NativeBasenameCPP = " +
-      sourceFiles()
-        .filter(x => x.endsWith(".cpp") || x.endsWith(".c"))
-        .map(x => JSON.stringify(basename(x)))
-        .join("|"),
-    // resolveNativeFileId matches any path suffix of a source file, e.g. "glue/streams_bun.c".
-    "declare type NativeFilenameCPP = NativeBasenameCPP | `${string}/${NativeBasenameCPP}`",
+    "declare type NativeFilenameCPP = `${string}.cpp` | `${string}.c`",
     "",
   ].join("\n");
 }
