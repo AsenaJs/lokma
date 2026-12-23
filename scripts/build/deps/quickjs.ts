@@ -37,7 +37,10 @@ function versionsOfDependencies(cfg: Config): Record<string, string> {
   return versions;
 }
 
-/** `src/quickjs/jit/t2_stencils_linux_x64.h` is machine code for this system only. Elsewhere the interpreter runs everything. */
+/**
+ * Where the JIT is part of a build. `src/quickjs/jit` has machine code for Linux and macOS on arm64 and for Windows on x64 as well, but it has
+ * not run there yet. Until it has, the interpreter runs everything there.
+ */
 function hasJit(cfg: Config): boolean {
   return cfg.linux && cfg.x64 && cfg.abi !== "android";
 }

@@ -80,6 +80,7 @@ const SHN_XINDEX = 0xffff;
 
 const ELF_KINDS: Record<number, Record<number, RelocationKind>> = {
   62: { 2: "distance", 4: "distance", 10: "number", 11: "number" },
+  183: { 275: "page", 277: "offset", 282: "branch", 283: "branch" },
 };
 
 /** ELF, 64 bits. */

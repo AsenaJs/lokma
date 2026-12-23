@@ -11,7 +11,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { type Hole, type Processor, x64 } from "./stencils/processors.ts";
+import { arm64, type Hole, type Processor, x64 } from "./stencils/processors.ts";
 import { ElfFile, type ObjectFile, type Relocation } from "./stencils/objects.ts";
 
 const COMPILER = 23;
@@ -33,6 +33,12 @@ const TARGETS: Record<string, Target> = {
     processor: x64,
     read: data => new ElfFile(data),
     flags: ["--target=x86_64-linux-gnu", "-march=nehalem", "-fpie"],
+  },
+  linux_arm64: {
+    processor: arm64,
+    read: data => new ElfFile(data),
+    flags: ["--target=aarch64-linux-gnu", "-fpie"],
+    headers: ["aarch64-linux-gnu", "generic-glibc", "aarch64-linux-any", "any-linux-any"],
   },
 };
 
