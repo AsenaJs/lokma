@@ -165,6 +165,36 @@ console constants crypto domain events isomorphic-fetch node-fetch os perf_hooks
 querystring readline readline/promises stream stream/consumers stream/promises stream/web string_decoder sys timers \
 timers/promises trace_events tty url util util/types v8 wasi worker_threads zlib";
 
+/// The files that the runtime reads and does not run, by their extension, and what reading one leads to.
+const DATA_FILES: &[(&str, &[Feature])] = &[
+    (".json", &[]),
+    (".txt", &[]),
+    (".jsonc", &[Feature::Jsonc]),
+    (".json5", &[Feature::Json5]),
+    (".toml", &[Feature::Toml, Feature::Temporal]),
+    (".yaml", &[Feature::Yaml]),
+    (".yml", &[Feature::Yaml]),
+    (".sqlite", &[Feature::Sqlite]),
+    (".db", &[Feature::Sqlite]),
+];
+
+fn features_of_data_file(name: &[u8]) -> Option<&'static [Feature]> {
+    DATA_FILES
+        .iter()
+        .find(|(extension, _)| name.ends_with(extension.as_bytes()))
+        .map(|&(_, features)| features)
+}
+
+/// Whether the module `name` is a file of data.
+pub fn is_data_file(name: &[u8]) -> bool {
+    features_of_data_file(name).is_some()
+}
+
+/// Whether `name`, without `node:`, is a built-in module of which the tables above say what it leads to.
+pub fn is_known_module(name: &[u8]) -> bool {
+    features_of(MODULES, name).is_some() || lists(MODULES_WITHOUT_FEATURES, name)
+}
+
 /// One thing that a file of the program uses, as the reader of its bytecode reports it.
 #[derive(Clone, Copy, Debug)]
 pub enum ProgramUse<'a> {
@@ -281,7 +311,7 @@ impl SealedProgram {
 
     fn add_module(&mut self, name: &[u8]) {
         let name = name.strip_prefix(b"node:").unwrap_or(name);
-        if let Some(features) = features_of(MODULES, name) {
+        if let Some(features) = features_of(MODULES, name).or_else(|| features_of_data_file(name)) {
             self.need(features);
             return;
         }
@@ -407,6 +437,20 @@ mod tests {
             assert_eq!(program.unreached(), expected, "{used:?}");
             assert!(program.unread().is_empty(), "{used:?}");
         }
+    }
+
+    #[test]
+    fn a_data_file_reaches_what_reads_it() {
+        let program = program(&[
+            ProgramUse::Module(b"/$bunfs/root/notes.txt"),
+            ProgramUse::Module(b"./base.sqlite"),
+            ProgramUse::Module(b"./settings.yaml"),
+        ]);
+        let unreached = program.unreached();
+        assert!(!unreached.contains(Feature::Sqlite));
+        assert!(!unreached.contains(Feature::Yaml));
+        assert!(unreached.contains(Feature::Toml));
+        assert!(program.unread().is_empty());
     }
 
     #[test]

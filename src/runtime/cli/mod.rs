@@ -115,6 +115,7 @@ pub(crate) mod bunx_command;
 pub(crate) mod compile_command;
 #[path = "compile_options.rs"]
 pub(crate) mod compile_options;
+pub(crate) mod lokma_compile;
 #[path = "create_command.rs"]
 pub(crate) mod create_command;
 #[path = "exec_command.rs"]

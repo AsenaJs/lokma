@@ -366,6 +366,11 @@ Builds [a package to publish](/compiler/libraries#publish-a-package-with-its-typ
   Experimental
 </ParamField>
 
+<ParamField path="--no-trim" type="boolean">
+  Keep the whole runtime in the executable, with <code>bunfig.toml</code> and <code>BUN_BE_BUN=1</code>. Without this
+  flag, <code>--compile</code> trims
+</ParamField>
+
 <ParamField path="--sealed" type="boolean">
   The program loads no code from disk and builds none from text, so the parts of the runtime that it does not use are
   removed. Implies <code>--trim</code> and <code>--bytecode</code>. Experimental
