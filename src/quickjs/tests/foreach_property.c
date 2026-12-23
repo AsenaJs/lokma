@@ -304,6 +304,15 @@ static void test_not_indexed(void)
     CHECK(shows("(function () { arguments.x = 1; return arguments; })(1, 2)", each, "x=value"));
 }
 
+static void test_description_of_a_symbol(void)
+{
+    TestWalk *each = JSC__JSValue__forEachProperty;
+    CHECK(shows("Object(Symbol('b'))", each, "description=value toString=value valueOf=value [Symbol(Symbol.toPrimitive)]=value"));
+    CHECK(holds("values[0] === 'b'"));
+    CHECK(shows("Object.create(Object(Symbol('b')))", each, "description=value toString=value valueOf=value [Symbol(Symbol.toPrimitive)]=value"));
+    CHECK(holds("values[0] === undefined"));
+}
+
 static void test_calling_getters(void)
 {
     TestWalk *each = JSC__JSValue__forEachPropertyCallingOwnGetters;
@@ -473,7 +482,8 @@ static void test_globals(void)
 }
 
 RUN_TESTS({ "start", test_start }, { "shapes that Bun prints", test_shapes_of_bun }, { "without indices", test_not_indexed },
-    { "getters are called", test_calling_getters }, { "sure to have no hidden property", test_sure_of_hidden },
+    { "getters are called", test_calling_getters }, { "a symbol shows its description", test_description_of_a_symbol },
+   { "sure to have no hidden property", test_sure_of_hidden },
     { "hidden properties", test_with_hidden }, { "accessors of native classes", test_native_accessor },
     { "the object changes", test_changes_while_walking }, { "an exception stops the walk", test_exception_stops },
     { "the termination stays", test_termination_stays }, { "what is no object", test_not_objects }, { "global objects", test_globals })

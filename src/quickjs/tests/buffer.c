@@ -653,7 +653,9 @@ static void pins_keep_the_memory(void)
     BufferContents *contents = JSC__JSArrayBuffer__tryTransferContents(buffer, ctx);
     CHECK(contents && holds("!pinned.buffer.detached"));
     JSC__ArrayBufferContents__delete(contents);
-    js("pinned.buffer.transfer(0)");
+    CHECK(holds("pinned.buffer.transfer(0).byteLength === 0 && !pinned.buffer.detached && pinned.length === 3"));
+    JS_DetachArrayBuffer(ctx, lk_decode(buffer));
+    CHECK(holds("pinned.buffer.detached"));
     collect();
     CHECK(out.ptr[0] == 1 && out.ptr[2] == 3);
     out.ptr[0] = 9;
@@ -668,10 +670,13 @@ static void pins_keep_the_memory(void)
     give("pinned", view);
     JSC__JSValue__asArrayBuffer(view, ctx, &out);
     CHECK(JSC__JSValue__pinArrayBuffer(view));
-    js("globalThis.destination = pinned.buffer.transfer()");
-    LkValue destination = js("destination");
+    js("globalThis.destination = pinned.buffer.transfer(64)");
+    CHECK(holds("!pinned.buffer.detached && destination.byteLength === 64 && new Uint8Array(destination).join().startsWith('4,5,0')"));
+    CHECK(holds("pinned[0] = 8, new Uint8Array(destination)[0] === 4"));
+    LkValue destination = js("pinned.buffer");
     CHECK(JSC__JSValue__pinArrayBuffer(destination));
-    js("destination = destination.transfer(64), destination = undefined");
+    JS_DetachArrayBuffer(ctx, lk_decode(destination));
+    js("destination = undefined");
     collect();
     CHECK(releases == 0 && out.ptr[1] == 5);
     JSC__JSValue__unpinArrayBuffer(view);
@@ -684,9 +689,16 @@ static void pins_keep_the_memory(void)
 
     view = js("globalThis.pinned = new Uint8Array([6, 7]); pinned");
     CHECK(JSC__JSValue__pinArrayBuffer(view));
-    js("globalThis.destination = pinned.buffer.transfer()");
+    CHECK(holds("[pinned.buffer.transfer(), pinned.buffer.transferToFixedLength(1), pinned.buffer.transferToImmutable()].map(b => new Uint8Array(b).join()).join('|') === '6,7|6|6,7'"));
+    CHECK(holds("!pinned.buffer.detached && !pinned.buffer.immutable"));
     JSC__JSValue__unpinArrayBuffer(view);
-    CHECK(holds("destination.transfer(4), destination.detached"));
+    CHECK(holds("globalThis.destination = pinned.buffer.transfer(), pinned.buffer.detached && new Uint8Array(destination).join() === '6,7'"));
+    view = js("globalThis.pinned = new Uint8Array(new ArrayBuffer(2, { maxByteLength: 8 })); pinned");
+    CHECK(JSC__JSValue__pinArrayBuffer(view));
+    CHECK(holds("(b => b.resizable && b.maxByteLength === 8 && b.byteLength === 5)(pinned.buffer.transfer(5)) && pinned.length === 2"));
+    js("pinned.buffer.transfer(9)");
+    CHECK(threw("RangeError"));
+    JSC__JSValue__unpinArrayBuffer(view);
     LkValue again = js("globalThis.kept = new Uint8Array([8]); kept");
     CHECK(JSC__JSValue__pinArrayBuffer(again));
     JSC__JSValue__unpinArrayBuffer(again);
@@ -703,6 +715,8 @@ static void pins_keep_the_memory(void)
     js("wrapped.transfer(16)");
     CHECK(releases == 0 && external[0] == 'o');
     JSC__JSValue__unpinArrayBuffer(wrapped);
+    CHECK(releases == 0 && holds("!wrapped.detached"));
+    js("wrapped.transfer(16)");
     CHECK(releases == 1);
 
     CHECK(!JSC__JSValue__pinArrayBuffer(js("({})")));
@@ -875,8 +889,9 @@ static void extents_and_borrows(void)
     CHECK(JSC__JSValue__borrowBytesForOffThread(view, &borrowed, &length) == 2);
     CHECK(length == 3 && borrowed[2] == 3);
     js("lent.buffer.transfer(0)");
-    CHECK(borrowed[2] == 3);
+    CHECK(borrowed[2] == 3 && holds("lent.length === 3"));
     JSC__JSValue__unpinArrayBuffer(view);
+    js("lent.buffer.transfer(0)");
     CHECK(JSC__JSValue__borrowBytesForOffThread(view, &borrowed, &length) == 0);
     LkValue buffer = js("new ArrayBuffer(2)");
     CHECK(JSC__JSValue__borrowBytesForOffThread(buffer, &borrowed, &length) == 2 && length == 2);

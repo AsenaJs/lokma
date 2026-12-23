@@ -204,6 +204,14 @@ static int foreach_property_find(JSContext *ctx, JSValueConst object, JSAtom ato
     return result;
 }
 
+/// Whether it is the getter of `Symbol.prototype.description`, the one of the language that JavaScriptCore makes a custom accessor.
+static bool foreach_property_is_description(JSValueConst getter)
+{
+    if (!JS_IsObject(getter) || JS_VALUE_GET_OBJ(getter)->class_id != JS_CLASS_C_FUNCTION)
+        return false;
+    return JS_VALUE_GET_OBJ(getter)->u.cfunc.c_function.getter == js_symbol_get_description;
+}
+
 /// What is shown for a property that was found. A getter of a native class counts as a value: JavaScriptCore calls it
 /// a custom accessor and reads it. Of other accessors the pair of functions is shown, unless `calls_getter`.
 /// `JS_EXCEPTION`: the termination is pending.
@@ -212,7 +220,8 @@ static JSValue foreach_property_value(JSContext *ctx, JSValueConst object, const
     if (!(found->flags & JS_PROP_GETSET))
         return js_dup(found->value);
     JSClassID class_id;
-    bool is_native = JS_GetAnyOpaque(found->getter, &class_id) && class_id == lk_runtime(ctx)->host_function_class;
+    bool is_native = (JS_GetAnyOpaque(found->getter, &class_id) && class_id == lk_runtime(ctx)->host_function_class)
+        || foreach_property_is_description(found->getter);
     if (is_native || calls_getter) {
         if (JS_IsUndefined(found->getter))
             return JS_UNDEFINED;

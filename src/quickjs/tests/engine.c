@@ -128,6 +128,116 @@ static void a_var_does_not_hide_a_binding_of_the_module(void)
     }
 }
 
+static void powers_have_the_digits_of_bun(void)
+{
+    CHECK(holds("[10 ** 23, 10 ** 200, 1.1 ** 999, 1.1 ** 1001, 7.3 ** 0.5, 7.3 ** -0.5, 10 ** -5].join() === "
+        "'1e+23,1.0000000000000005e+200,2.24539356182363e+41,2.7169262098066285e+41,2.701851217221259,0.3701166050988026,0.00001'"));
+    CHECK(holds("Object.is((-0) ** 3, -0) && (-0) ** 0.5 === 0 && Object.is((-0) ** 0.5, 0) && (-Infinity) ** 0.5 === Infinity"));
+    CHECK(holds("Number.isNaN(1 ** Infinity) && NaN ** 0 === 1 && 2 ** -1 === 0.5 && Math.pow(0, 0) === 1"));
+}
+
+static void errors_have_the_positions_of_bun(void)
+{
+    static const struct { const char *program, *columns; } places[] = {
+        { "for (const x of 5);", "14" },
+        { "[...{}]", "5" },
+        { "Math.max(...5)", "13" },
+        { "let s=Symbol('q'); s+1", "20" },
+        { "let s=Symbol(); +s", "17" },
+        { "1n+1", "1" },
+        { "'use strict'; delete Object.freeze({a:1}).a", "43" },
+        { "class E extends 5{}", "17" },
+        { "let [a]=null", "5" },
+        { "let {a}=undefined", "9" },
+        { "for (const {a} of 5) {}", "16" },
+        { "for (const [a] of [1]) {}", "12" },
+        { "for (const {a} of [null]) {}", "16" },
+        { "function* g() { yield* 5 } [...g()]", "24 32" },
+        { "const { x: [a] } = {}", "12" },
+        { "let { a = q } = {}", "11" },
+        { "'use strict'; let o = { b: Object.freeze({ a: 1 }) }; delete o.b.a", "66" },
+        { "let s = Symbol(); 'a' + s", "19" },
+        { "let s = Symbol(); 'a' + s + 'b'", "25" },
+        { "let s = Symbol(); s < 1", "19" },
+        { "let o = { set x(v) { null.x } }; [o.x] = [1]", "26 34" },
+        { "let o = { set x(v) { null.x } }; ({ a: o.x } = { a: 1 })", "26 42" },
+        { "class A { constructor() { null.x } } new A", "31 38" },
+        { "class A { constructor() { } } A()", "22 31" },
+        { "let q = 1; q.x; class A { static { null.y } }", "40 17" },
+        { "Math.max(1, ...5)", "16" },
+        { "with (null) { }", "11" },
+        { "let o = { p: { valueOf() { null.x } } }; o.p++", "32 43" },
+        { "let x = 1; x && 1n + 1", "12" },
+        { "let x = 0; Math.abs(1 + 1n + 1)", "21" },
+        { "let x = 0; 2 + -x + 1n", "12" },
+        { "let x = {}; x instanceof x.b + 1", "26" },
+        { "let x = { valueOf() { null.x } }; x == 1", "27 35" },
+        { "let x = { toString() { null.x } }; x + 'b' + 1", "28 36" },
+        { "let o = {}; delete o.a[o]", "25" },
+        { "'use strict'; const f = Object.freeze; delete f({ a: 1 }).a; ", "59" },
+        { "let o = { [Symbol.iterator]() { return { next() { return 1 } } } }; for (let x of o) { Math.abs(1) }", "80" },
+        { "let o = { [Symbol.iterator]() { return { next() { return {} }, return() { null.x } } } }; for (let x of o) { break }", "79 102" },
+        { "let o = { [Symbol.iterator]() { return { next() { null.x } } } }; let [a] = o", "55 71" },
+        { "let o = {}; let { a: { b } } = o", "32" },
+        { "let o = {}; let { b } = o.a", "26" },
+        { "let o = {}; let { b, ...c } = o.a", "32" },
+        { "let o = {}; ({ ...o.a.b } = {})", "14" },
+        { "const o = { m({ a: { b } }) { } }; o.m({})", "13 38" },
+        { "for (const [k, { v }] of [[1]]) { }", "12" },
+        { "for (const { k: [v] } of [{}]) { }", "17" },
+        { "let x = {}; class E extends x.y { }", "29" },
+        { "let x = {}; new Map(1, ...x.y)", "27" },
+        { "function* g(o) { yield* o.a } g({}).next()", "25 37" },
+        { "let o = {}; with (o.a) { }", "22" },
+        { "let o = { toString() { null.x } }; ({ a: 1, [o]: 1 })", "28 46" },
+        { "let o = { toString() { null.x } }; class A { [o]() { } }", "28 47" },
+        { "const f = ({ a }) => { return a }; f()", "31 36" },
+        { "const f = ({ a }) => a.b.c; f()", "22 29" },
+        { "const f = function ({ a }) { return a }; f()", "37 42" },
+        { "const f = (x, { a }) => { if (x) { return a } }; f()", "31 50" },
+        { "let a, c = { d: 1 }; a.b = Math.abs(c.d)", "23" },
+        { "const a = 1, c = { d: 1 }; a = c.d", "28" },
+        { "'use strict'; const o = Object.freeze({ a: 1 }); o.a++", "52" },
+        { "'use strict'; const o = Object.freeze({ a: 1 }); ++o.a", "52" },
+        { "let o = { b: { set a(v) { null.x } } }, c = { d: 1 }; o.b.a = 1 + c.d", "31 58" },
+        { "let o = {}, k = { toString() { null.x } }, c = { d: 1 }; o[k] = c.d", "36 59" },
+        { "let c = { d: 1 }; class A { #p; t(o) { o.#p = c.d } } new A().t({})", "41 63" },
+        { "let { a } = null; Math.abs(1)", "19" },
+        { "class A { constructor() { Math.abs(1) } } A()", "22 43" },
+        { "let o = { [Symbol.iterator]() { return { next() { return {} }, return() { null.x } } } }; (function () { for (let x of o) { return Math.abs(1) } })()", "79 117 148" },
+        { "let o = { [Symbol.iterator]() { return { next() { return {} }, return() { null.x } } } }; a: for (; ;) for (let x of o) { Math.abs(1); continue a }", "79 115" },
+        { "let o = {}, k = { toString() { null.x } }; for (o[k] of [1]) { }", "36 50" },
+        { "let { a: { c } = {}, b: { d } } = { b: undefined }", "40" },
+        { "let o = { set x(v) { null.x } }; ({ a: o.x, b: o.y } = { a: 1 })", "26 42" },
+        { "'use strict'; ({\\n  a: 1n +\\n    1 })", "2:6" },
+        { "new\\n  Map(5)", "2:3" },
+        { "let { a } =\\n  null; function f({ a }) {\\n  return a } f()", "3:14" },
+    };
+    js("globalThis.columns = program => { try { (0, eval)(program) } catch (error) {"
+       "  return error.stack.split('\\n').map(line => /<input>:([1-9]\\d*:\\d+)/.exec(line)?.[1].replace(/^1:/, '')).filter(Boolean).join(' ') } }; undefined");
+    for (size_t i = 0; i < countof(places); i++) {
+        char check[1024];
+        snprintf(check, sizeof(check), "columns(\"%s\") === '%s'", places[i].program, places[i].columns);
+        CHECK(holds(check));
+    }
+    js("delete globalThis.columns");
+}
+
+static void a_computed_key_is_converted_before_its_value(void)
+{
+    CHECK(holds("var order = []; ({ [{ toString() { order.push('key'); return 'k' } }]: order.push('value') }).k === 2 && order.join() === 'key,value'"));
+    CHECK(holds("({ [1]: 'a', ['b' + 1]: 'b', [Symbol.iterator]: 'c' })[Symbol.iterator] === 'c' && ({ ['f']: () => 1 }).f.name === 'f'"));
+}
+
+static void prototypes_have_the_member_order_of_bun(void)
+{
+    js("globalThis.names = object => Reflect.ownKeys(object).filter(key => typeof key === 'string' && key !== 'constructor').join()");
+    CHECK(holds("names(BigInt.prototype) === 'toString,toLocaleString,valueOf' && names(Symbol.prototype) === 'description,toString,valueOf'"));
+    CHECK(holds("names(Iterator.prototype) === 'toArray,forEach,some,every,find,reduce,map,filter,take,drop,flatMap,chunks,windows,includes,join'"));
+    CHECK(holds("(12n).toLocaleString(16) === '12' && BigInt.prototype.toLocaleString.length === 0"));
+    js("delete globalThis.names");
+}
+
 static void syntax_errors_speak_as_in_bun(void)
 {
     static const char *const programs[][2] = {
@@ -258,6 +368,10 @@ RUN_TESTS({ "prepare", prepare },
     { "nan is an index of a typed array", nan_is_an_index_of_a_typed_array },
     { "a module is linked again", a_module_is_linked_again },
     { "a var does not hide a binding of the module", a_var_does_not_hide_a_binding_of_the_module },
+    { "powers have the digits of Bun", powers_have_the_digits_of_bun },
+    { "errors have the positions of Bun", errors_have_the_positions_of_bun },
+    { "a computed key is converted before its value", a_computed_key_is_converted_before_its_value },
+    { "prototypes have the member order of Bun", prototypes_have_the_member_order_of_bun },
     { "syntax errors speak as in Bun", syntax_errors_speak_as_in_bun },
     { "a call takes many arguments", a_call_takes_many_arguments },
     { "precompiled builtins can be read", precompiled_builtins_can_be_read },

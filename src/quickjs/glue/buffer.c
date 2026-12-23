@@ -1064,6 +1064,7 @@ bool JSC__JSValue__pinArrayBuffer(LkValue value)
         pin->guard = guard;
     }
     pin->count++;
+    JS_PinArrayBuffer(JS_MKPTR(JS_TAG_OBJECT, buffer), 1);
     if (pin->guard) {
         pin->guard->pins++;
         pin->guard->lent = true;
@@ -1082,6 +1083,7 @@ void JSC__JSValue__unpinArrayBuffer(LkValue value)
     BufferPin *pin = buffer_find_pin(state, value);
     if (!pin)
         return;
+    JS_PinArrayBuffer(JS_MKPTR(JS_TAG_OBJECT, buffer_underlying(value)), -1);
     BufferGuard *guard = pin->guard;
     if (guard && !--guard->pins) {
         buffer_guard_flush(runtime->rt, guard);

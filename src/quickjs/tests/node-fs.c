@@ -72,6 +72,8 @@ static void knows_what_may_be_a_prototype(void)
 {
     CHECK(!JSC__JSObject__mayBePrototype(js("({ atimeMs: 1 })")));
     CHECK(JSC__JSObject__mayBePrototype(js("(class A {}).prototype")));
+    CHECK(JSC__JSObject__mayBePrototype(js("(() => { const p = {}; Object.create(p); return p })()")));
+    CHECK(JSC__JSObject__mayBePrototype(js("(() => { const p = {}; ({ __proto__: p }); return p })()")));
     CHECK(JSC__JSObject__mayBePrototype(js("(() => { const p = {}; Object.setPrototypeOf({}, p); return p })()")));
 }
 
