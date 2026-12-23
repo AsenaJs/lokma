@@ -84,6 +84,14 @@ void *Bun__Bindgen__Blob__fromJS(LkValue value)
     return value == blob ? (void *)&blob : NULL;
 }
 
+static const char *left_out_module;
+const LkBuiltin lk_builtin_modules[] = { { .name = "a module that was left out" } };
+
+int32_t lk_builtin_module_id(const char *name, size_t length)
+{
+    return left_out_module && strlen(left_out_module) == length && !memcmp(left_out_module, name, length) ? 0 : -1;
+}
+
 LkValue lk_streams_export(JSContext *context, const char *module, const char *name)
 {
     char source[256];
@@ -330,6 +338,11 @@ static void asks_what_class_a_value_is_of(void)
     CHECK(holds("asked === 6"));
     CHECK(inherits(function, 1, "null") == LK_FALSE);
     CHECK(holds("asked === 6"));
+
+    left_out_module = "internal:webstreams/readable";
+    CHECK(inherits(function, 1, "stream") == LK_FALSE);
+    CHECK(inherits(function, 2, "sink") == LK_TRUE);
+    left_out_module = NULL;
     js("brands['internal:webstreams/transform'] = {}");
     CHECK(inherits(function, 3, "pair") == LK_EMPTY);
     CHECK(threw("TypeError"));
