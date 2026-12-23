@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -55471,6 +55471,21 @@
+@@ -55579,6 +55579,21 @@
      return js_bool(ret);
  }
  
@@ -22,7 +22,7 @@
  static JSValue js_regexp_Symbol_match(JSContext *ctx, JSValueConst this_val,
                                        int argc, JSValueConst *argv)
  {
-@@ -55516,8 +55531,10 @@
+@@ -55624,8 +55639,10 @@
          for(;;) {
              JS_FreeValue(ctx, result);
              result = JS_RegExpExec(ctx, rx, S);
@@ -34,7 +34,28 @@
              if (JS_IsNull(result))
                  break;
              matchStr = JS_ToStringFree(ctx, JS_GetPropertyInt64(ctx, result, 0));
-@@ -55871,8 +55888,11 @@
+@@ -56016,6 +56033,7 @@
+         from = end > start ? end : string_advance_index(string, end, by_code_points);
+         p->prop[0].u.value = js_int32(from);
+         if (js_poll_interrupts(ctx)) {
++            p->prop[0].u.value = js_int32(0);
+             string_buffer_free(b);
+             return JS_EXCEPTION;
+         }
+@@ -56023,9 +56041,10 @@
+     if (rc < 0) {
+         if (found)
+             string_buffer_free(b);
+-        if (rc == LRE_RET_TIMEOUT)
++        if (rc == LRE_RET_TIMEOUT) {
++            p->prop[0].u.value = js_int32(0);
+             JS_ThrowInterrupted(ctx);
+-        else if (rc == LRE_RET_MEMORY_ERROR)
++        } else if (rc == LRE_RET_MEMORY_ERROR)
+             JS_ThrowOutOfMemory(ctx);
+         else
+             JS_ThrowInternalError(ctx, "corrupted bytecode in regexp execution");
+@@ -56106,8 +56125,11 @@
      for(;;) {
          JSValue result;
          result = JS_RegExpExec(ctx, rx, str);

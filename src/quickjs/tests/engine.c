@@ -831,6 +831,7 @@ static void last_index_is_zero_after_a_stop(void)
         { "'aa'.replace(rx, () => { rx.lastIndex = 7; for (;;); })", "rx.lastIndex === 7" },
         { "rx.exec = function () { this.lastIndex = 42; for (;;); }; text.replace(rx, 'b')", "rx.lastIndex === 42" },
         { "text.match(rx)", "rx.lastIndex === 42" },
+        { "rx = /a|(?:b+)+c/g; ('aa' + 'b'.repeat(40)).replace(rx, 'x')", "rx.lastIndex === 0" },
     };
     js("globalThis.rx = /a/g; globalThis.text = 'a'.repeat(3000);");
     for (size_t i = 0; i < countof(calls); i++) {
@@ -844,7 +845,7 @@ static void last_index_is_zero_after_a_stop(void)
         JS_FreeValue(ctx, error);
         CHECK(holds(calls[i].after));
     }
-    js("delete rx.exec");
+    js("rx = /a/g; undefined");
     CHECK(holds("(() => { rx.lastIndex = 7; try { text.replace(rx, () => { throw 1 }) } catch (e) { return e === 1 && rx.lastIndex === 0 } })()"));
     js("delete globalThis.rx; delete globalThis.text");
 }

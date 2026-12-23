@@ -56041,6 +56041,7 @@ static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValu
         from = end > start ? end : string_advance_index(string, end, by_code_points);
         p->prop[0].u.value = js_int32(from);
         if (js_poll_interrupts(ctx)) {
+            p->prop[0].u.value = js_int32(0);
             string_buffer_free(b);
             return JS_EXCEPTION;
         }
@@ -56048,9 +56049,10 @@ static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValu
     if (rc < 0) {
         if (found)
             string_buffer_free(b);
-        if (rc == LRE_RET_TIMEOUT)
+        if (rc == LRE_RET_TIMEOUT) {
+            p->prop[0].u.value = js_int32(0);
             JS_ThrowInterrupted(ctx);
-        else if (rc == LRE_RET_MEMORY_ERROR)
+        } else if (rc == LRE_RET_MEMORY_ERROR)
             JS_ThrowOutOfMemory(ctx);
         else
             JS_ThrowInternalError(ctx, "corrupted bytecode in regexp execution");
