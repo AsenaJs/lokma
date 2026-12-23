@@ -158,7 +158,7 @@ impl KeyObject {
         self.data.key_type().into()
     }
 
-    pub(crate) fn to_crypto_key<'a>(
+    fn to_crypto_key<'a>(
         &self,
         cx: &mut JsScope<'a>,
         algorithm: JsLocal<'a>,
@@ -167,6 +167,36 @@ impl KeyObject {
     ) -> Result<'a, JsLocal<'a, JSObject>> {
         let key = CryptoKey::from_key_object(cx, &self.data, algorithm, extractable, key_usages)?;
         Ok(key.as_value())
+    }
+
+    pub(crate) fn secret_to_crypto_key<'a>(
+        &self,
+        cx: &mut JsScope<'a>,
+        algorithm: JsLocal<'a>,
+        extractable: JsLocal<'a>,
+        key_usages: JsLocal<'a>,
+    ) -> Result<'a, JsLocal<'a, JSObject>> {
+        self.to_crypto_key(cx, algorithm, extractable, key_usages)
+    }
+
+    pub(crate) fn public_to_crypto_key<'a>(
+        &self,
+        cx: &mut JsScope<'a>,
+        algorithm: JsLocal<'a>,
+        extractable: JsLocal<'a>,
+        key_usages: JsLocal<'a>,
+    ) -> Result<'a, JsLocal<'a, JSObject>> {
+        self.to_crypto_key(cx, algorithm, extractable, key_usages)
+    }
+
+    pub(crate) fn private_to_crypto_key<'a>(
+        &self,
+        cx: &mut JsScope<'a>,
+        algorithm: JsLocal<'a>,
+        extractable: JsLocal<'a>,
+        key_usages: JsLocal<'a>,
+    ) -> Result<'a, JsLocal<'a, JSObject>> {
+        self.to_crypto_key(cx, algorithm, extractable, key_usages)
     }
 
     pub(crate) fn get_symmetric_key_size<'a>(
