@@ -528,6 +528,7 @@ static int32_t uses_offset(const uint8_t *at, int format)
 }
 
 /// Runs the instruction at `position` on the model. False if the next one in the text is not reached from it.
+/// Whoever writes to the `arguments` of a sloppy function writes to its parameters.
 static bool uses_step(UsesWalk *walk, int position)
 {
     UsesReader *reader = walk->reader;
@@ -595,6 +596,8 @@ static bool uses_step(UsesWalk *walk, int position)
     case OP_special_object:
         if (at[1] == OP_SPECIAL_OBJECT_THIS_FUNC)
             uses_open(reader, walk->frame);
+        for (int i = 0; at[1] == OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS && i < code->arg_count; i++)
+            uses_assign(reader, uses_local(walk, i, true), uses_other());
         uses_push(walk, at[1] == OP_SPECIAL_OBJECT_IMPORT_META ? uses_path(USES_META) : uses_other());
         return true;
 

@@ -368,6 +368,12 @@ static void a_wrapper_that_reads_its_arguments_hands_on_require(void)
     HAS("?");
 }
 
+static void a_write_to_the_arguments_of_a_sloppy_function_reaches_its_parameters(void)
+{
+    uses_of_wrapped("function pick(key) { arguments[0] = String(1); return Bun[key] } pick('SQL')");
+    HAS("*Bun");
+}
+
 static void value_of_returns_its_object(void)
 {
     uses_of("export default x => globalThis.valueOf().Bun[x]");
@@ -428,6 +434,7 @@ RUN_TESTS({ "constant names are paths", constant_names_are_paths },
     { "whatever is named like require loads modules", whatever_is_named_like_require_loads_modules },
     { "a module object that gets away can load any", a_module_object_that_gets_away_can_load_any },
     { "a wrapper that reads its arguments hands on require", a_wrapper_that_reads_its_arguments_hands_on_require },
+    { "a write to the arguments of a sloppy function reaches its parameters", a_write_to_the_arguments_of_a_sloppy_function_reaches_its_parameters },
     { "value of returns its object", value_of_returns_its_object },
     { "an assignment inside with is not followed", an_assignment_inside_with_is_not_followed },
     { "an empty name is still a text", an_empty_name_is_still_a_text },
