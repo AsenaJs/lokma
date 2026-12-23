@@ -530,12 +530,21 @@ class RuleBuilder {
     for (const path of pathsIn(text)) this.#learn(node, "p:" + path);
   }
 
-  /** The names of modules and functions that native code loads, and words that every program knows. */
+  /**
+   * The names of modules and functions that native code loads, and words that every program knows. A name that native code
+   * asks for on the way from others is known with one of those: `process.exit` calls `process.reallyExit`.
+   */
   #readAsked(): Set<string> {
     const loads = new Set<string>();
     for (const line of readFileSync(this.input.asked, "utf8").split("\n").slice(1)) {
-      const [kind, name] = line.split("\t");
+      const [kind, name, by] = line.split("\t");
       if (!name) continue;
+      if (by !== undefined && by !== "-") {
+        const asker = this.#node();
+        const words = by.split(" ").flatMap(word => [word, ...allOf(word)]);
+        this.#when(this.#always(), words, asker);
+        this.#learn(asker, name);
+      }
       if (kind === "always") this.#learn(this.#always(), name);
       if (kind === "loads") loads.add(name);
     }
