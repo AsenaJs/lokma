@@ -1,5 +1,5 @@
-/// What quickjs.c includes at its end: the second form needs the whole engine above it. T2_MAKE_STENCILS compiles the operations twice
-/// more with unknown operands: four times, for each of the first two operands borrowed or taken over.
+/// What quickjs.c includes at its end: the second form needs the whole engine above it. T2_MAKE_STENCILS compiles the operations four
+/// times more with unknown operands, for each of the first two operands borrowed or taken over.
 #include "t2_run.h"
 #ifndef T2_NATIVE
 #include "t2_ops.h"

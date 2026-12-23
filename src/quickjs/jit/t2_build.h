@@ -596,8 +596,8 @@ static void t2_ask_if_empty(T2Builder *t, int32_t to, bool before_last)
 static void t2_move_top(T2Builder *t, int32_t to)
 {
     int32_t from = STACK_AT(t->depth - 1);
-    uint64_t *last = t->words + t->word_count - T2_WORDS;
-    if (t->word_count > t->block_word && t2_gives_value(last[0]) && (int32_t)last[2] == from) {
+    uint64_t *last = t->word_count > t->block_word ? t->words + t->word_count - T2_WORDS : NULL;
+    if (last && t2_gives_value(last[0]) && (int32_t)last[2] == from) {
         last[2] = (last[2] & ~0xffffffffull) | (uint32_t)to;
         t2_ask_if_empty(t, to, true);
     } else {
@@ -1325,8 +1325,12 @@ static int t2_instruction(T2Builder *t, int at)
         t2_emit(t, OP_WORD(leave), STACK_AT(t->depth), 0, 0, 0, pc);
         t2_stack_change(pc, &pops, &pushes);
         t->depth += pushes - pops;
-        if (next < t->length && t->level[next] != 0xffff)
-            t->starts[next] |= T2_IS_START, t->facts[next] = t2_flow(t, pc, t->now), t->depth = t->level[next];
+        if (next < t->length && t->level[next] != 0xffff) {
+            if (!t->starts[next])
+                t->facts[next] = t2_flow(t, pc, t->now);
+            t->starts[next] |= T2_IS_START;
+            t->depth = t->level[next];
+        }
         for (int i = 0; i < t->depth; i++)
             t->stack[i] = (T2Value){ .kind = T2_IN_PLACE };
         break;

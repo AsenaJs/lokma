@@ -1,9 +1,9 @@
-/** Captured variables whose value is only looked at, and everything that can take the value away meanwhile. Prints what is wrong, or that nothing is. jit.c runs it in the engine alone, under a sanitizer. */
+/** Captured variables whose value is only looked at, and everything that can take the value away meanwhile. Prints what is wrong, or that nothing is. They are declared with `var`, because a `let` could be unborn and is never lent. jit.c runs it in the engine alone, under a sanitizer. */
 const wrong = [];
 const check = (name, value, expected) => { if (!Object.is(value, expected)) wrong.push(`${name}: ${String(value)} instead of ${String(expected)}`); };
 const churn = () => { const all = []; for (let i = 0; i < 50; i++) all.push({ id: -1, a: i, b: i }); return all; };
 const turns = 60;
-let held = null, key = null, number = 0;
+var held = null, key = null, number = 0;
 const drop = () => { held = null; churn(); };
 /** Makes a new value for the variable at each turn, and looks at it once. */
 const rounds = (name, make, look, expected) => { for (let i = 0; i < turns; i++) { make(i); check(name, look(i), expected(i)); } };
@@ -48,6 +48,9 @@ rounds("not equal", makeNumber, i => { if (key != i) return false; return true; 
 rounds("written in between", i => { key = "k" + i; }, i => key in (key = "other", { ["k" + i]: i }), yes);
 rounds("written by a call in between", i => { held = { id: i }; }, i => { const me = held; return held === (drop(), me); }, yes);
 rounds("written by a getter in between", i => { held = { id: i }; }, i => { const me = held; return held === { get next() { drop(); return me; } }.next; }, yes);
+var other = { get next() { const me = held; drop(); return me; }, get 5() { return this.next; } };
+rounds("written by a getter that was there before", i => { held = { id: i }; }, () => held === other.next, yes);
+rounds("written by a getter that was there before, whose name is a number", i => { held = { id: i }; }, () => held === other[5], yes);
 Object.defineProperty(globalThis, "throughGlobal", { configurable: true, get() { const me = held; drop(); return me; } });
 rounds("written by a global getter in between", i => { held = { id: i }; }, () => held === throughGlobal, yes);
 rounds("written by itself", i => { held = { id: i }; }, i => { const me = held; return held === (held = me, me); }, yes);
@@ -61,8 +64,8 @@ rounds("thrown by what is lent", i => { held = undefined; }, () => { try { retur
 rounds("before its birth", () => {}, () => { try { const look = () => late in {}; const seen = look(); let late = "a"; return seen; } catch (error) { return error.name; } }, () => "ReferenceError");
 
 {
-  const wait = async i => { let mine = { id: i }; const look = async () => mine === (await (mine = null, churn(), Promise.resolve(1)), mine); const seen = await look(); return seen; };
-  function* parts(i) { let mine = { id: i }; const look = function* () { return mine === (yield i, mine); }; return yield* look(); }
+  const wait = async i => { var mine = { id: i }; const look = async () => mine === (await (mine = null, churn(), Promise.resolve(1)), mine); const seen = await look(); return seen; };
+  function* parts(i) { var mine = { id: i }; const look = function* () { return mine === (yield i, mine); }; return yield* look(); }
   for (let i = 0; i < turns; i++) { const steps = parts(i); check("a generator", steps.next().value, i); check("a generator that goes on", steps.next().value, true); }
   const all = Array.from({ length: turns }, (_, i) => wait(i));
   Promise.all(all).then(seen => {

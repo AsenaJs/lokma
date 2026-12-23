@@ -185,10 +185,10 @@ static void what_is_lent_stays(void)
 static void a_live_binding_is_read_each_time(void)
 {
     static const uint32_t settings[] = { NEVER, 1 };
-    static const struct { const char *use, *expected; } uses[] = {
-        { "() => bound.id", "number" }, { "() => 'id' in bound", "true" }, { "() => { if ('id' in bound) return 1; return 2; }", "1" },
-        { "() => bound === bound", "false" }, { "() => typeof bound", "object" }, { "() => (bound ? 1 : 2)", "1" }, { "() => (bound == null ? 1 : 2)", "2" },
-        { "() => bound['i' + 'd'] > 0", "true" }, { "() => bound instanceof Object", "true" }, { "() => [bound, bound].length", "2" }, { "() => { const mine = bound; return mine === mine; }", "true" },
+    static const struct { const char *use, *expected; int reads; } uses[] = {
+        { "() => bound.id", "number", 1 }, { "() => 'id' in bound", "true", 1 }, { "() => { if ('id' in bound) return 1; return 2; }", "1", 1 },
+        { "() => bound === bound", "false", 2 }, { "() => typeof bound", "object", 1 }, { "() => (bound ? 1 : 2)", "1", 1 }, { "() => (bound == null ? 1 : 2)", "2", 1 },
+        { "() => bound['i' + 'd'] > 0", "true", 1 }, { "() => bound instanceof Object", "true", 1 }, { "() => [bound, bound].length", "2", 2 }, { "() => { const mine = bound; return mine === mine; }", "true", 1 },
     };
     for (size_t i = 0; i < countof(uses) * countof(settings); i++) {
         const char *use = uses[i / countof(settings)].use, *expected = uses[i / countof(settings)].expected;
@@ -207,11 +207,12 @@ static void a_live_binding_is_read_each_time(void)
             CHECK(text && (!strcmp(expected, "number") ? JS_IsNumber(ret) && atoi(text) == turn : !strcmp(text, expected)));
             JS_FreeCString(ctx, text);
             JS_FreeValue(ctx, ret);
+            snprintf(source, sizeof(source), "reads === %d", turn * uses[i / countof(settings)].reads);
+            CHECK(holds(source));
         }
         CHECK((JS_VALUE_GET_OBJ(function)->u.func.function_bytecode->t2 != NULL) == (settings[i % countof(settings)] != NEVER));
         JS_FreeValue(ctx, function);
     }
-    CHECK(holds("reads > 0"));
     translate_after(1);
 }
 
@@ -536,9 +537,11 @@ static void note_operations(const T2Builder *t)
         const uint64_t *word = t->words + i;
         if (word[0] == T2O_helper && word[1] >> 32 > T2H_push_spread)
             continue;
-        at += snprintf(at, operations + sizeof(operations) - at, "%s%s", at == operations ? "" : " ", names[word[0]]);
-        if (at >= operations + sizeof(operations))
+        size_t room = operations + sizeof(operations) - at;
+        int length = snprintf(at, room, "%s%s", at == operations ? "" : " ", names[word[0]]);
+        if (length < 0 || (size_t)length >= room)
             break;
+        at += length;
     }
 }
 
