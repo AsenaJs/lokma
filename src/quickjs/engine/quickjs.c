@@ -11979,6 +11979,14 @@ static int js_throw_not_extensible(JSContext *ctx, JSObject *p, JSAtom prop,
    */
 static bool js_is_module_ns(JSObject *p);
 
+/// Whether a write of `prop` that meets `p` on the way from `obj` is refused because `p` is a module namespace. Below a
+/// namespace JavaScriptCore writes an array index as if the namespace were not there.
+static bool js_namespace_refuses(JSContext *ctx, JSObject *p, JSValueConst obj, JSAtom prop)
+{
+    uint32_t index;
+    return js_is_module_ns(p) && (p == JS_VALUE_GET_OBJ(obj) || !JS_AtomIsArrayIndex(ctx, &index, prop));
+}
+
 static int JS_SetPropertyInternal2(JSContext *ctx, JSValueConst obj, JSAtom prop,
                                    JSValue val, JSValueConst this_obj, int flags)
 {
@@ -12054,7 +12062,7 @@ retry:
 
     for(;;) {
         if (p1->is_exotic) {
-            if (unlikely(js_is_module_ns(p1)))
+            if (unlikely(js_namespace_refuses(ctx, p1, obj, prop)))
                 goto read_only_prop;
             if (p1->fast_array) {
                 if (__JS_AtomIsTaggedInt(prop)) {
@@ -12156,7 +12164,7 @@ retry:
             break;
 
     retry2:
-        if (unlikely(js_is_module_ns(p1)))
+        if (unlikely(js_namespace_refuses(ctx, p1, obj, prop)))
             goto read_only_prop;
         prs = find_own_property(&pr, p1, prop);
         if (prs) {

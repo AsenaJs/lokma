@@ -731,7 +731,7 @@ static void a_write_below_a_namespace_is_refused(void)
     give("ns", lk_own(ctx, JS_GetModuleNamespace(ctx, definition)));
     JS_FreeValue(ctx, done);
     js("globalThis.refused = change => { try { change() } catch (e) { return e instanceof TypeError } return false };");
-    CHECK(holds("['x', 'other', 0, Symbol.iterator].every(key => refused(() => { 'use strict'; Object.create(ns)[key] = 5 })"
+    CHECK(holds("['x', 'other', Symbol.iterator].every(key => refused(() => { 'use strict'; Object.create(ns)[key] = 5 })"
                 "  && refused(() => { 'use strict'; Object.create(Object.create(ns))[key] = 5 }) && !Reflect.set(Object.create(ns), key, 5))"));
     CHECK(holds("!Reflect.set(ns, 'x', 5, {}) && !Reflect.set(ns, 'other', 5) && refused(() => Object.assign(Object.create(ns), { x: 1 }))"));
     CHECK(holds("(() => { const own = Object.create(ns, { y: { value: 1, writable: true } }); own.y = 2; const middle = Object.create(ns, { x: { value: 1, writable: true } });"
@@ -742,6 +742,11 @@ static void a_write_below_a_namespace_is_refused(void)
                 "  Object.setPrototypeOf(top, ns);"
                 "  for (let i = 0; i < 400; i++) if (!refused(() => set(Object.create(middle), i)) || !refused(() => keyed(Object.create(middle), 'added', i))) return false;"
                 "  return true })()"));
+    CHECK(holds("['0', 1, '4294967294'].every(key => { const below = Object.create(Object.create(ns)); below[key] = 5;"
+                "  return below[key] === 5 && Reflect.set(Object.create(ns), key, 5) && !Reflect.set(ns, key, 5) && !Reflect.set(ns, key, 5, {})"
+                "    && refused(() => { 'use strict'; ns[key] = 5 }) })"));
+    CHECK(holds("['4294967295', '-1', '01', '1.5'].every(key => !Reflect.set(Object.create(ns), key, 5))"));
+    CHECK(holds("Array.prototype.push.call(Object.setPrototypeOf([], ns), 1) === 1 && Object.keys(Object.assign(Object.create(ns), { 0: 1 })).join() === '0'"));
     js("delete globalThis.ns; delete globalThis.refused");
 }
 
