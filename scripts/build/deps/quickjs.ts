@@ -5,6 +5,7 @@ import { defineFlag, depBuildDir, groupCompileFlags, type Dependency } from "../
 import { boringssl } from "./boringssl.ts";
 import { lolhtml } from "./lolhtml.ts";
 import { bytecodeSteps } from "./quickjs-bytecode.ts";
+import { packs, packStarter, packSteps } from "./quickjs-pack.ts";
 import { tinycc } from "./tinycc.ts";
 
 const directory = "src/quickjs";
@@ -67,13 +68,14 @@ export const quickjs: Dependency = {
     sources: [
       { path: "lokma.c", implicitInputs: [join(cfg.codegenDir, "ErrorCode.generated.h")] },
       "regexp.c",
+      { path: "pack_starter.c", implicitInputs: packs(cfg) ? [packStarter(cfg)] : [] },
       ...["dtoa.c", "libregexp.c", "libunicode.c"].map(name => join("engine", name)),
     ],
     includes: [".", cfg.codegenDir],
     headers: { "units.h": includesOfUnits(cfg) },
-    defines: definesOf(cfg),
+    defines: { ...definesOf(cfg), ...(packs(cfg) ? { LOKMA_PACK_STARTER: packStarter(cfg) } : {}) },
     cflags: ["-funsigned-char", "-w"],
-    steps: bytecodeSteps(cfg),
+    steps: [...bytecodeSteps(cfg), ...packSteps(cfg)],
   }),
 
   provides: () => ({ libs: [], includes: ["compat"], defines: ["LOKMA_QUICKJS=1"] }),

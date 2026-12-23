@@ -1,0 +1,29 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -11885,6 +11885,8 @@
+    the new property is not added and an error is raised.
+    'obj' must be an object when obj != this_obj.
+    */
++static bool js_is_module_ns(JSObject *p);
++
+ static int JS_SetPropertyInternal2(JSContext *ctx, JSValueConst obj, JSAtom prop,
+                                    JSValue val, JSValueConst this_obj, int flags)
+ {
+@@ -11960,6 +11962,8 @@
+ 
+     for(;;) {
+         if (p1->is_exotic) {
++            if (unlikely(js_is_module_ns(p1)))
++                goto read_only_prop;
+             if (p1->fast_array) {
+                 if (__JS_AtomIsTaggedInt(prop)) {
+                     uint32_t idx = __JS_AtomToUInt32(prop);
+@@ -12060,6 +12064,8 @@
+             break;
+ 
+     retry2:
++        if (unlikely(js_is_module_ns(p1)))
++            goto read_only_prop;
+         prs = find_own_property(&pr, p1, prop);
+         if (prs) {
+             if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {

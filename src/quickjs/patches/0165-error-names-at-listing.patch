@@ -1,0 +1,52 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -46122,6 +46122,8 @@
+     return JS_EXCEPTION;
+ }
+ 
++static int js_init_host_names(JSContext *ctx, JSObject *p);
++
+ static JSValue js_object_getOwnPropertyDescriptors(JSContext *ctx, JSValueConst this_val,
+                                                    int argc, JSValueConst *argv)
+ {
+@@ -46137,6 +46139,10 @@
+         return JS_EXCEPTION;
+ 
+     p = JS_VALUE_GET_OBJ(obj);
++    if (p->class_id == JS_CLASS_ERROR && js_init_host_names(ctx, p)) {
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
++    }
+     if (JS_GetOwnPropertyNamesInternal(ctx, &props, &len, p,
+                                JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK))
+         goto exception;
+@@ -46173,6 +46179,18 @@
+     return JS_EXCEPTION;
+ }
+ 
++/// Makes the first property that the host fills in later, and with it those that the host makes in one go. Where they stand
++/// among the names is where they were first asked for. Returns -1 with an exception pending.
++static int js_init_host_names(JSContext *ctx, JSObject *p)
++{
++    JSShapeProperty *prs = get_shape_prop(p->shape);
++    for (int i = 0; i < p->shape->prop_count; i++) {
++        if ((prs[i].flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(&p->prop[i]) == JS_AUTOINIT_ID_HOST)
++            return JS_AutoInitProperty(ctx, p, prs[i].atom, &p->prop[i], &prs[i]);
++    }
++    return 0;
++}
++
+ static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
+                                        int flags, int kind)
+ {
+@@ -46187,6 +46205,10 @@
+     if (JS_IsException(obj))
+         return JS_EXCEPTION;
+     p = JS_VALUE_GET_OBJ(obj);
++    if (p->class_id == JS_CLASS_ERROR && !(flags & JS_GPN_ENUM_ONLY) && js_init_host_names(ctx, p)) {
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
++    }
+     if (JS_GetOwnPropertyNamesInternal(ctx, &atoms, &len, p, flags & ~JS_GPN_ENUM_ONLY))
+         goto exception;
+     r = JS_NewArray(ctx);

@@ -50,6 +50,7 @@ typedef enum PropertyBuiltin {
     PROPERTY_DEFAULT_TIMEOUT,
     PROPERTY_FD_IS_WRITE_ONLY,
     PROPERTY_DETAIL,
+    PROPERTY_DECODE,
     PROPERTY_BUILTIN_COUNT,
 } PropertyBuiltin;
 
@@ -62,6 +63,7 @@ static const char *const property_builtin_names[PROPERTY_INTERNAL] = {
 
 static const LkPrivateName property_private_names[PROPERTY_BUILTIN_COUNT - PROPERTY_INTERNAL] = {
     LK_PRIVATE_internal, LK_PRIVATE_sharedFd, LK_PRIVATE_defaultTimeout, LK_PRIVATE_fdIsWriteOnly, LK_PRIVATE_detail,
+    LK_PRIVATE_decode,
 };
 
 enum {
@@ -915,9 +917,35 @@ LkValue JSC__JSObject__getByBuiltinName(LkValue object, JSContext *ctx, uint8_t 
     return property_get_and_free(ctx, object, JS_DupAtom(ctx, property_builtin_atom(ctx, name)));
 }
 
+/// A proxy answers for no private name, and its handler does not hear of one.
+static LkValue property_get_private_if_exists(JSContext *ctx, LkValue object, JSAtom atom)
+{
+    for (JSObject *p = property_object(object); p && p->class_id != JS_CLASS_PROXY; p = p->shape->proto) {
+        JSProperty *property;
+        JSShapeProperty *found = find_own_property(&property, p, atom);
+        if (!found)
+            continue;
+        if (found->flags & JS_PROP_TMASK)
+            return lk_own(ctx, JS_GetPropertyInternal(ctx, JS_MKPTR(JS_TAG_OBJECT, p), atom, lk_decode(object), false));
+        return lk_own(ctx, js_dup(property->u.value));
+    }
+    return LK_EMPTY;
+}
+
 LkValue JSC__JSObject__getIfExistsByBuiltinName(LkValue object, JSContext *ctx, uint8_t name)
 {
+    if (name >= PROPERTY_INTERNAL)
+        return property_get_private_if_exists(ctx, object, property_builtin_atom(ctx, name));
     return property_get_if_exists_and_free(ctx, object, JS_DupAtom(ctx, property_builtin_atom(ctx, name)));
+}
+
+/// `[[DefineOwnProperty]]`, and an object that refuses throws. A proxy ignores a private name.
+void JSC__JSObject__defineOwnByBuiltinName(LkValue object, JSContext *ctx, uint8_t name, LkValue value, bool is_enumerable)
+{
+    if (name >= PROPERTY_INTERNAL && property_object(object)->class_id == JS_CLASS_PROXY)
+        return;
+    int flags = JS_PROP_THROW | JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE | (is_enumerable ? JS_PROP_ENUMERABLE : 0);
+    JS_DefinePropertyValue(ctx, lk_decode(object), property_builtin_atom(ctx, name), lk_dup(value), flags);
 }
 
 void JSC__JSObject__putDirectByBuiltinName(LkValue object, JSContext *ctx, uint8_t name, LkValue value, bool is_enumerable)

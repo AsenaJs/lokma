@@ -490,6 +490,8 @@ struct JSRuntime {
     uint32_t kept_shape_index;
     uint32_t seen_shapes[JS_KEPT_SHAPES];
     bool keeps_shapes;
+    struct JsonMemory *json_memory;
+    void (*forget_json)(JSRuntime *rt);
     void *user_opaque;
     void *libc_opaque;
     JSRuntimeFinalizerState *finalizers;
@@ -706,6 +708,9 @@ struct JSContext {
     JSValue array_iterator_next;
     JSShape *object_shape;
     JSShape *function_shape;
+    JSShape *regexp_proto_shape;
+    uint8_t regexp_places[11];
+    uint8_t regexp_looks;
 };
 
 typedef union JSFloat64Union {
@@ -3555,6 +3560,9 @@ static void JS_MarkContext(JSRuntime *rt, JSContext *ctx,
 
     if (ctx->regexp_result_shape)
         mark_func(rt, &ctx->regexp_result_shape->header);
+
+    if (ctx->regexp_proto_shape)
+        mark_func(rt, &ctx->regexp_proto_shape->header);
 }
 
 void JS_FreeContext(JSContext *ctx)
@@ -3644,6 +3652,7 @@ void JS_FreeContext(JSContext *ctx)
     js_free_shape_null(ctx->rt, ctx->mapped_arguments_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_result_shape);
+    js_free_shape_null(ctx->rt, ctx->regexp_proto_shape);
 
     list_del(&ctx->link);
     remove_gc_object(&ctx->header);
@@ -6419,6 +6428,8 @@ static void js_keep_shape(JSRuntime *rt, JSShape *sh)
 static void js_drop_kept_shapes(JSRuntime *rt)
 {
     t2_forget(rt, false);
+    if (rt->json_memory)
+        rt->forget_json(rt);
     for (int i = 0; i < JS_KEPT_SHAPES; i++) {
         JSShape *sh = rt->kept_shapes[i];
         rt->kept_shapes[i] = NULL;
@@ -10240,7 +10251,7 @@ int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
             if (p->class_id == JS_CLASS_C_FUNCTION && p->u.cfunc.realm == ctx &&
                 p->u.cfunc.c_function.generic == js_function_hasInstance) {
                 JS_FreeValue(ctx, method);
-                return JS_OrdinaryIsInstanceOf(ctx, val, obj);
+                goto ordinary;
             }
         }
         if (!JS_IsFunction(ctx, method)) {
@@ -10254,6 +10265,7 @@ int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
     }
 
     /* legacy case */
+ordinary:
     if (!JS_IsFunction(ctx, obj)) {
         js_throw_invalid_right_side(ctx, obj, "instanceof", "is not a function.");
         return -1;
@@ -10630,6 +10642,10 @@ static JSValue JS_ThrowTypeErrorPrivateNotFound(JSContext *ctx, JSAtom atom)
     return js_throw_evaluating(ctx, "Cannot access invalid private field");
 }
 
+#ifndef JS_PRIVATE_ON_NON_EXTENSIBLE
+#define JS_PRIVATE_ON_NON_EXTENSIBLE false
+#endif
+
 // nonextensible-applies-to-private proposal; note that proxy objects are
 // always extensible
 static int JS_DefinePrivateField(JSContext *ctx, JSValueConst obj,
@@ -10651,7 +10667,7 @@ static int JS_DefinePrivateField(JSContext *ctx, JSValueConst obj,
     }
     prop = js_symbol_to_atom(ctx, name);
     p = JS_VALUE_GET_OBJ(obj);
-    if (unlikely(!p->extensible)) {
+    if (unlikely(!p->extensible && !JS_PRIVATE_ON_NON_EXTENSIBLE)) {
         JS_ThrowTypeError(ctx, "object is not extensible");
         goto fail;
     }
@@ -10765,7 +10781,7 @@ static int JS_AddBrand(JSContext *ctx, JSValueConst obj, JSValueConst home_obj)
 
     if (JS_IsObject(obj)) {
         p1 = JS_VALUE_GET_OBJ(obj);
-        if (unlikely(!p1->extensible)) {
+        if (unlikely(!p1->extensible && !JS_PRIVATE_ON_NON_EXTENSIBLE)) {
             JS_FreeAtom(ctx, brand_atom);
             JS_ThrowTypeError(ctx, "object is not extensible");
             return -1;
@@ -11961,6 +11977,8 @@ static int js_throw_not_extensible(JSContext *ctx, JSObject *p, JSAtom prop,
    the new property is not added and an error is raised.
    'obj' must be an object when obj != this_obj.
    */
+static bool js_is_module_ns(JSObject *p);
+
 static int JS_SetPropertyInternal2(JSContext *ctx, JSValueConst obj, JSAtom prop,
                                    JSValue val, JSValueConst this_obj, int flags)
 {
@@ -12036,6 +12054,8 @@ retry:
 
     for(;;) {
         if (p1->is_exotic) {
+            if (unlikely(js_is_module_ns(p1)))
+                goto read_only_prop;
             if (p1->fast_array) {
                 if (__JS_AtomIsTaggedInt(prop)) {
                     uint32_t idx = __JS_AtomToUInt32(prop);
@@ -12136,6 +12156,8 @@ retry:
             break;
 
     retry2:
+        if (unlikely(js_is_module_ns(p1)))
+            goto read_only_prop;
         prs = find_own_property(&pr, p1, prop);
         if (prs) {
             if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
@@ -15449,6 +15471,23 @@ typedef enum JSToNumberHintEnum {
     TON_FLAG_NUMERIC,
 } JSToNumberHintEnum;
 
+/// The number that a text of one to nine decimal digits stands for.
+static bool js_short_integer(JSString *p, JSValue *result)
+{
+    uint32_t len = p->len, number = 0;
+
+    if (len == 0 || len > 9 || p->is_wide_char)
+        return false;
+    const uint8_t *digits = str8(p);
+    for (uint32_t i = 0; i < len; i++) {
+        if (!is_digit(digits[i]))
+            return false;
+        number = number * 10 + (digits[i] - '0');
+    }
+    *result = js_int32(number);
+    return true;
+}
+
 static JSValue JS_ToNumberHintFree(JSContext *ctx, JSValue val,
                                    JSToNumberHintEnum flag)
 {
@@ -15490,6 +15529,10 @@ static JSValue JS_ToNumberHintFree(JSContext *ctx, JSValue val,
             const char *p;
             size_t len;
 
+            if (tag == JS_TAG_STRING && js_short_integer(JS_VALUE_GET_STRING(val), &ret)) {
+                JS_FreeValue(ctx, val);
+                break;
+            }
             str = JS_ToCStringLen(ctx, &len, val);
             JS_FreeValue(ctx, val);
             if (!str)
@@ -19220,15 +19263,7 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
         }
     }
 
-    gpn_flags = JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK | JS_GPN_ENUM_ONLY;
-    if (p->is_exotic) {
-        const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
-        /* cannot use JS_GPN_ENUM_ONLY with e.g. proxies because it
-           introduces a visible change */
-        if (em && em->get_own_property_names) {
-            gpn_flags &= ~JS_GPN_ENUM_ONLY;
-        }
-    }
+    gpn_flags = JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK;
     if (JS_GetOwnPropertyNamesInternal(ctx, &tab_atom, &tab_atom_count, p,
                                        gpn_flags))
         return -1;
@@ -19242,17 +19277,15 @@ static __exception int JS_CopyDataProperties(JSContext *ctx,
                 continue;
             }
         }
-        if (!(gpn_flags & JS_GPN_ENUM_ONLY)) {
-            /* test if the property is enumerable */
-            ret = JS_GetOwnPropertyFlagsInternal(ctx, &desc_flags, p, tab_atom[i].atom);
-            if (ret < 0)
-                goto exception;
-            if (!ret)
-                continue;
-            is_enumerable = (desc_flags & JS_PROP_ENUMERABLE) != 0;
-            if (!is_enumerable)
-                continue;
-        }
+        /* test if the property is still there and enumerable */
+        ret = JS_GetOwnPropertyFlagsInternal(ctx, &desc_flags, p, tab_atom[i].atom);
+        if (ret < 0)
+            goto exception;
+        if (!ret)
+            continue;
+        is_enumerable = (desc_flags & JS_PROP_ENUMERABLE) != 0;
+        if (!is_enumerable)
+            continue;
         val = JS_GetProperty(ctx, source, tab_atom[i].atom);
         if (JS_IsException(val))
             goto exception;
@@ -46504,6 +46537,8 @@ exception:
     return JS_EXCEPTION;
 }
 
+static int js_init_host_names(JSContext *ctx, JSObject *p);
+
 static JSValue js_object_getOwnPropertyDescriptors(JSContext *ctx, JSValueConst this_val,
                                                    int argc, JSValueConst *argv)
 {
@@ -46519,6 +46554,10 @@ static JSValue js_object_getOwnPropertyDescriptors(JSContext *ctx, JSValueConst 
         return JS_EXCEPTION;
 
     p = JS_VALUE_GET_OBJ(obj);
+    if (p->class_id == JS_CLASS_ERROR && js_init_host_names(ctx, p)) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
     if (JS_GetOwnPropertyNamesInternal(ctx, &props, &len, p,
                                JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK))
         goto exception;
@@ -46555,6 +46594,18 @@ exception:
     return JS_EXCEPTION;
 }
 
+/// Makes the first property that the host fills in later, and with it those that the host makes in one go. Where they stand
+/// among the names is where they were first asked for. Returns -1 with an exception pending.
+static int js_init_host_names(JSContext *ctx, JSObject *p)
+{
+    JSShapeProperty *prs = get_shape_prop(p->shape);
+    for (int i = 0; i < p->shape->prop_count; i++) {
+        if ((prs[i].flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && js_autoinit_get_id(&p->prop[i]) == JS_AUTOINIT_ID_HOST)
+            return JS_AutoInitProperty(ctx, p, prs[i].atom, &p->prop[i], &prs[i]);
+    }
+    return 0;
+}
+
 static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
                                        int flags, int kind)
 {
@@ -46569,6 +46620,10 @@ static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
     if (JS_IsException(obj))
         return JS_EXCEPTION;
     p = JS_VALUE_GET_OBJ(obj);
+    if (p->class_id == JS_CLASS_ERROR && !(flags & JS_GPN_ENUM_ONLY) && js_init_host_names(ctx, p)) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
     if (JS_GetOwnPropertyNamesInternal(ctx, &atoms, &len, p, flags & ~JS_GPN_ENUM_ONLY))
         goto exception;
     r = JS_NewArray(ctx);
@@ -49313,6 +49368,14 @@ static JSValue js_array_join(JSContext *ctx, JSValueConst this_val,
     int64_t i, n;
     int c;
 
+    if (!toLocaleString && JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT
+        && (argc < 1 || JS_IsUndefined(argv[0]) || JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING)) {
+        JSObject *array = JS_VALUE_GET_OBJ(this_val);
+        if (array->class_id == JS_CLASS_ARRAY && array->fast_array && array->u.array.count == 1
+            && JS_VALUE_GET_TAG(array->prop[0].u.value) == JS_TAG_INT && JS_VALUE_GET_INT(array->prop[0].u.value) == 1
+            && JS_VALUE_GET_TAG(array->u.array.u.values[0]) == JS_TAG_STRING)
+            return js_dup(array->u.array.u.values[0]);
+    }
     obj = JS_ToObject(ctx, this_val);
     if (js_get_length64(ctx, &n, obj))
         goto exception;
@@ -51793,22 +51856,23 @@ static JSValue js_number_isSafeInteger(JSContext *ctx, JSValueConst this_val,
 
 static const JSCFunctionListEntry js_number_funcs[] = {
     /* global ParseInt and parseFloat should be defined already or delayed */
-    JS_ALIAS_BASE_DEF(&builtin[JS_ATOM_parseInt], &builtin[JS_ATOM_parseInt], 0 ),
-    JS_ALIAS_BASE_DEF(&builtin[JS_ATOM_parseFloat], &builtin[JS_ATOM_parseFloat], 0 ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_isNaN], 1, js_number_isNaN ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_isFinite], 1, js_number_isFinite ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_isInteger], 1, js_number_isInteger ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_isNaN], 1, js_number_isNaN ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_isSafeInteger], 1, js_number_isSafeInteger ),
+    JS_PROP_UNDEFINED_DEF(&builtin[JS_ATOM_prototype], JS_PROP_CONFIGURABLE ),
+    JS_PROP_DOUBLE_DEF(&builtin[JS_ATOM_EPSILON], 2.220446049250313e-16, 0 ), /* ES6 */
     JS_PROP_DOUBLE_DEF(&builtin[JS_ATOM_MAX_VALUE], 1.7976931348623157e+308, 0 ),
     JS_PROP_DOUBLE_DEF(&builtin[JS_ATOM_MIN_VALUE], 5e-324, 0 ),
-    JS_PROP_DOUBLE_DEF(&builtin[JS_ATOM_EPSILON], 2.220446049250313e-16, 0 ), /* ES6 */
     JS_PROP_DOUBLE_DEF(&builtin[JS_ATOM_MAX_SAFE_INTEGER], 9007199254740991.0, 0 ), /* ES6 */
     JS_PROP_DOUBLE_DEF(&builtin[JS_ATOM_MIN_SAFE_INTEGER], -9007199254740991.0, 0 ), /* ES6 */
     // workarounds for msvc & djgpp where NAN and INFINITY
     // are not compile-time expressions
-    JS_PROP_U2D_DEF(&builtin[JS_ATOM_NaN],               0x7FF8ull<<48, 0 ),
     JS_PROP_U2D_DEF(&builtin[JS_ATOM_NEGATIVE_INFINITY], 0xFFF0ull<<48, 0 ),
     JS_PROP_U2D_DEF(&builtin[JS_ATOM_POSITIVE_INFINITY], 0x7FF0ull<<48, 0 ),
+    JS_PROP_U2D_DEF(&builtin[JS_ATOM_NaN],               0x7FF8ull<<48, 0 ),
+    JS_ALIAS_BASE_DEF(&builtin[JS_ATOM_parseInt], &builtin[JS_ATOM_parseInt], 0 ),
+    JS_ALIAS_BASE_DEF(&builtin[JS_ATOM_parseFloat], &builtin[JS_ATOM_parseFloat], 0 ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_isInteger], 1, js_number_isInteger ),
 };
 
 static JSValue js_thisNumberValue(JSContext *ctx, JSValueConst this_val)
@@ -51957,12 +52021,12 @@ static JSValue js_number_toPrecision(JSContext *ctx, JSValueConst this_val,
 }
 
 static const JSCFunctionListEntry js_number_proto_funcs[] = {
-    JS_CFUNC_DEF(&builtin[JS_ATOM_toExponential], 1, js_number_toExponential ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_toFixed], 1, js_number_toFixed ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_toPrecision], 1, js_number_toPrecision ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_toString], 1, js_number_toString, 0 ),
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_toLocaleString], 0, js_number_toString, 1 ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_valueOf], 0, js_number_valueOf ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_toFixed], 1, js_number_toFixed ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_toExponential], 1, js_number_toExponential ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_toPrecision], 1, js_number_toPrecision ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_toString], 1, js_number_toString, 0 ),
 };
 
 static JSValue js_parseInt(JSContext *ctx, JSValueConst this_val,
@@ -52533,6 +52597,8 @@ static int string_indexof(JSString *p1, JSString *p2, int from)
     int c, i, j, len1 = p1->len, len2 = p2->len;
     if (len2 == 0)
         return from;
+    if (len2 == 1)
+        return string_indexof_char(p1, string_get(p2, 0), from);
     for (i = from, c = string_get(p2, 0); i + len2 <= len1; i = j + 1) {
         j = string_indexof_char(p1, c, i);
         if (j < 0 || j + len2 > len1)
@@ -52630,6 +52696,17 @@ static JSValue js_string_toWellFormed(JSContext *ctx, JSValueConst this_val,
     return ret;
 }
 
+/// Two texts without a rope. Turning them into texts gives them back and runs nothing, and the caller holds both of them.
+static inline bool js_are_flat(JSValueConst a, JSValueConst b)
+{
+    return JS_VALUE_GET_TAG(a) == JS_TAG_STRING && JS_VALUE_GET_TAG(b) == JS_TAG_STRING;
+}
+
+static inline int js_place_in(int place, int len)
+{
+    return place < 0 ? 0 : min_int(place, len);
+}
+
 static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
                                  int argc, JSValueConst *argv, int lastIndexOf)
 {
@@ -52638,6 +52715,11 @@ static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
     JSString *p;
     JSString *p1;
 
+    if (!lastIndexOf && js_are_flat(this_val, argv[0]) && (argc < 2 || JS_VALUE_GET_TAG(argv[1]) == JS_TAG_INT)) {
+        p = JS_VALUE_GET_STRING(this_val);
+        pos = argc < 2 ? 0 : js_place_in(JS_VALUE_GET_INT(argv[1]), p->len);
+        return js_int32(string_indexof(p, JS_VALUE_GET_STRING(argv[0]), pos));
+    }
     str = JS_ToStringCheckObject(ctx, this_val);
     if (JS_IsException(str))
         return str;
@@ -52709,6 +52791,14 @@ static JSValue js_string_includes(JSContext *ctx, JSValueConst this_val,
     JSString *p;
     JSString *p1;
 
+    if (magic < 2 && js_are_flat(this_val, argv[0]) && (argc < 2 || JS_VALUE_GET_TAG(argv[1]) == JS_TAG_INT)) {
+        p = JS_VALUE_GET_STRING(this_val);
+        p1 = JS_VALUE_GET_STRING(argv[0]);
+        pos = argc < 2 ? 0 : js_place_in(JS_VALUE_GET_INT(argv[1]), p->len);
+        if (magic == 0)
+            return js_bool(string_indexof(p, p1, pos) >= 0);
+        return js_bool(p1->len <= p->len - pos && !string_cmp(p, p1, pos, 0, p1->len));
+    }
     str = JS_ToStringCheckObject(ctx, this_val);
     if (JS_IsException(str))
         return str;
@@ -52950,10 +53040,18 @@ exception:
     return JS_EXCEPTION;
 }
 
+static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by);
+
 static JSValue js_string_replace(JSContext *ctx, JSValueConst this_val,
                                  int argc, JSValueConst *argv,
                                  int is_replaceAll)
 {
+    if (!is_replaceAll && JS_VALUE_GET_TAG(this_val) == JS_TAG_STRING && JS_VALUE_GET_TAG(argv[0]) == JS_TAG_OBJECT
+        && JS_VALUE_GET_TAG(argv[1]) == JS_TAG_STRING) {
+        JSValue replaced = js_regexp_replace_plain(ctx, this_val, argv[0], argv[1]);
+        if (!JS_IsUninitialized(replaced))
+            return replaced;
+    }
     // replace(rx, rep)
     JSValueConst O = this_val, searchValue = argv[0], replaceValue = argv[1];
     JSValueConst args[6];
@@ -53223,6 +53321,16 @@ static JSValue js_string_slice(JSContext *ctx, JSValueConst this_val,
     int len, start, end;
     JSString *p;
 
+    if (JS_VALUE_GET_TAG(this_val) == JS_TAG_STRING && JS_VALUE_GET_TAG(argv[0]) == JS_TAG_INT
+        && (JS_VALUE_GET_TAG(argv[1]) == JS_TAG_INT || JS_IsUndefined(argv[1]))) {
+        p = JS_VALUE_GET_STRING(this_val);
+        len = p->len;
+        start = JS_VALUE_GET_INT(argv[0]);
+        end = JS_IsUndefined(argv[1]) ? len : JS_VALUE_GET_INT(argv[1]);
+        start = js_place_in(start < 0 ? start + len : start, len);
+        end = js_place_in(end < 0 ? end + len : end, len);
+        return js_sub_string(ctx, p, start, max_int(end, start));
+    }
     str = JS_ToStringCheckObject(ctx, this_val);
     if (JS_IsException(str))
         return str;
@@ -55776,6 +55884,133 @@ static bool js_regexp_has_own_matches(JSContext *ctx, JSValueConst rx)
     prs = find_own_property(&pr, proto, JS_ATOM_exec);
     return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
         JS_IsCFunction(ctx, pr->u.value, js_regexp_exec, 0);
+}
+
+static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
+                                        int argc, JSValueConst *argv);
+
+/// What `replace` reads of `RegExp.prototype`: two methods, the getter of `flags` and the eight getters which that one asks.
+static const struct { JSAtom name; int flag; } js_regexp_asked[] = {
+    { JS_ATOM_Symbol_replace, 0 }, { JS_ATOM_exec, 0 }, { JS_ATOM_flags, 0 },
+    { JS_ATOM_hasIndices, LRE_FLAG_INDICES }, { JS_ATOM_global, LRE_FLAG_GLOBAL }, { JS_ATOM_ignoreCase, LRE_FLAG_IGNORECASE },
+    { JS_ATOM_multiline, LRE_FLAG_MULTILINE }, { JS_ATOM_dotAll, LRE_FLAG_DOTALL }, { JS_ATOM_unicode, LRE_FLAG_UNICODE },
+    { JS_ATOM_unicodeSets, LRE_FLAG_UNICODE_SETS }, { JS_ATOM_sticky, LRE_FLAG_STICKY },
+};
+
+/// Finds the places of these properties. A method that is not made yet is left to the usual way, which makes it.
+static no_inline bool js_regexp_find_places(JSContext *ctx, JSObject *proto)
+{
+    if (ctx->regexp_looks >= 16 || proto->is_exotic)
+        return false;
+    ctx->regexp_looks++;
+    js_free_shape_null(ctx->rt, ctx->regexp_proto_shape);
+    ctx->regexp_proto_shape = NULL;
+    for (int i = 0; i < countof(js_regexp_asked); i++) {
+        JSProperty *pr;
+        JSShapeProperty *prs = find_own_property(&pr, proto, js_regexp_asked[i].name);
+        if (!prs || (prs->flags & JS_PROP_TMASK) != (i < 2 ? 0 : JS_PROP_GETSET) || pr - proto->prop > UINT8_MAX)
+            return false;
+        ctx->regexp_places[i] = pr - proto->prop;
+    }
+    ctx->regexp_proto_shape = js_dup_shape(proto->shape);
+    return true;
+}
+
+/// A function of the engine and of this realm: the one of another realm notes its matches and throws its errors there.
+static inline bool js_is_own_builtin(JSContext *ctx, const JSObject *p)
+{
+    return p && p->class_id == JS_CLASS_C_FUNCTION && p->u.cfunc.realm == ctx;
+}
+
+static inline bool js_is_own_method(JSContext *ctx, JSValueConst v, JSCFunction *function)
+{
+    return JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && js_is_own_builtin(ctx, JS_VALUE_GET_OBJ(v))
+        && JS_VALUE_GET_OBJ(v)->u.cfunc.c_function.generic == function;
+}
+
+/// Whether `replace` with this expression runs nothing but the engine. The layouts say that every property is where it was
+/// and of the same kind, but nothing about values: those are compared at each call.
+static bool js_regexp_is_untouched(JSContext *ctx, JSObject *p)
+{
+    if (p->class_id != JS_CLASS_REGEXP || p->shape != ctx->regexp_shape)
+        return false;
+    JSObject *proto = p->shape->proto;
+    if (unlikely(proto->shape != ctx->regexp_proto_shape) && !js_regexp_find_places(ctx, proto))
+        return false;
+    const JSProperty *at = proto->prop;
+    const uint8_t *places = ctx->regexp_places;
+    if (!js_is_own_method(ctx, at[places[0]].u.value, js_regexp_Symbol_replace) || !js_is_own_method(ctx, at[places[1]].u.value, js_regexp_exec))
+        return false;
+    for (int i = 2; i < countof(js_regexp_asked); i++) {
+        JSObject *getter = at[places[i]].u.getset.getter;
+        if (!js_is_own_builtin(ctx, getter))
+            return false;
+        if (i == 2 ? getter->u.cfunc.c_function.getter != js_regexp_get_flags
+                   : getter->u.cfunc.c_function.getter_magic != js_regexp_get_flag || getter->u.cfunc.magic != js_regexp_asked[i].flag)
+            return false;
+    }
+    return true;
+}
+
+/// `text.replace(rx, by)` for a global expression and a replacement without `$`, when no script can see how it is done.
+/// Otherwise `JS_UNINITIALIZED`, and nothing has happened. Each match is looked for only once. `lre_exec` begins to count
+/// anew each time, so the loop has to ask for itself whether to stop. When the result fails, the matching goes on without it:
+/// `RegExp` remembers the last match, as in the usual way. The buffer grows with the result, which can be far shorter than the text.
+static JSValue js_regexp_replace_plain(JSContext *ctx, JSValueConst text, JSValueConst rx, JSValueConst by)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(rx);
+    uint8_t *capture[16];
+    StringBuffer b_s, *b = &b_s;
+    if (!js_regexp_is_untouched(ctx, p))
+        return JS_UNINITIALIZED;
+    const uint8_t *code = str8(p->u.regexp.bytecode);
+    int flags = lre_get_flags(code);
+    JSString *string = JS_VALUE_GET_STRING(text), *with = JS_VALUE_GET_STRING(by);
+    if ((flags & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) != LRE_FLAG_GLOBAL || lre_get_alloc_count(code) > countof(capture)
+        || JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT || string_indexof_char(with, '$', 0) >= 0)
+        return JS_UNINITIALIZED;
+    bool by_code_points = flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS), found = false;
+    uint8_t *characters = str8(string);
+    int shift = string->is_wide_char, copied = 0, rc;
+    int64_t from = 0;
+    p->prop[0].u.value = js_int32(0);
+    for (;;) {
+        rc = from > string->len ? 0 : lre_exec(capture, code, characters, from, string->len, shift, ctx);
+        if (rc != 1)
+            break;
+        int start = (capture[0] - characters) >> shift, end = (capture[1] - characters) >> shift;
+        if (!found)
+            string_buffer_init(ctx, b, max_int(start, min_int(string->len, 1024)));
+        found = true;
+        js_regexp_note_match(ctx, text, JS_MKPTR(JS_TAG_STRING, p->u.regexp.bytecode), start);
+        if (start >= copied) {
+            string_buffer_concat(b, string, copied, start);
+            string_buffer_concat(b, with, 0, with->len);
+            copied = end;
+        }
+        from = end > start ? end : string_advance_index(string, end, by_code_points);
+        p->prop[0].u.value = js_int32(from);
+        if (js_poll_interrupts(ctx)) {
+            string_buffer_free(b);
+            return JS_EXCEPTION;
+        }
+    }
+    if (rc < 0) {
+        if (found)
+            string_buffer_free(b);
+        if (rc == LRE_RET_TIMEOUT)
+            JS_ThrowInterrupted(ctx);
+        else if (rc == LRE_RET_MEMORY_ERROR)
+            JS_ThrowOutOfMemory(ctx);
+        else
+            JS_ThrowInternalError(ctx, "corrupted bytecode in regexp execution");
+        return JS_EXCEPTION;
+    }
+    p->prop[0].u.value = js_int32(0);
+    if (!found)
+        return js_dup(text);
+    string_buffer_concat(b, string, copied, string->len);
+    return string_buffer_end(b);
 }
 
 static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
@@ -67543,55 +67778,61 @@ static JSValue js_typed_array_toSorted(JSContext *ctx, JSValueConst this_val,
 }
 
 static const JSCFunctionListEntry js_typed_array_base_funcs[] = {
-    JS_CFUNC_DEF(&builtin[JS_ATOM_from], 1, js_typed_array_from ),
+    JS_PROP_UNDEFINED_DEF(&builtin[JS_ATOM_prototype], JS_PROP_CONFIGURABLE ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_of], 0, js_typed_array_of ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_from], 1, js_typed_array_from ),
     JS_CGETSET_DEF(&builtin[JS_ATOM_Symbol_species], js_get_this, NULL ),
 };
 
 static const JSCFunctionListEntry js_typed_array_base_proto_funcs[] = {
-    JS_CGETSET_DEF(&builtin[JS_ATOM_length], js_typed_array_get_length, NULL ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_at], 1, js_typed_array_at ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_with], 2, js_typed_array_with ),
+    JS_PROP_UNDEFINED_DEF(&builtin[JS_ATOM_toString], JS_PROP_CONFIGURABLE ),
     JS_CGETSET_DEF(&builtin[JS_ATOM_buffer], js_typed_array_get_buffer, NULL ),
     JS_CGETSET_DEF(&builtin[JS_ATOM_byteLength], js_typed_array_get_byteLength, NULL ),
     JS_CGETSET_DEF(&builtin[JS_ATOM_byteOffset], js_typed_array_get_byteOffset, NULL ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_set], 1, js_typed_array_set ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_values], 0, js_create_typed_array_iterator, JS_ITERATOR_KIND_VALUE ),
-    JS_ALIAS_DEF(&builtin[JS_ATOM_Symbol_iterator], &builtin[JS_ATOM_values] ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_keys], 0, js_create_typed_array_iterator, JS_ITERATOR_KIND_KEY ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_entries], 0, js_create_typed_array_iterator, JS_ITERATOR_KIND_KEY_AND_VALUE ),
-    JS_CGETSET_DEF(&builtin[JS_ATOM_Symbol_toStringTag], js_typed_array_get_toStringTag, NULL ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_copyWithin], 2, js_typed_array_copyWithin ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_sort], 1, js_typed_array_sort ),
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_every], 1, js_array_every, special_every | special_TA ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_some], 1, js_array_every, special_some | special_TA ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_forEach], 1, js_array_every, special_forEach | special_TA ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_map], 1, js_array_every, special_map | special_TA ),
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_filter], 1, js_array_every, special_filter | special_TA ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_reduce], 1, js_array_reduce, special_reduce | special_TA ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_reduceRight], 1, js_array_reduce, special_reduceRight | special_TA ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_entries], 0, js_create_typed_array_iterator, JS_ITERATOR_KIND_KEY_AND_VALUE ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_includes], 1, js_typed_array_indexOf, special_includes ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_fill], 1, js_typed_array_fill ),
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_find], 1, js_typed_array_find, ArrayFind ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_findIndex], 1, js_typed_array_find, ArrayFindIndex ),
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_findLast], 1, js_typed_array_find, ArrayFindLast ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_findIndex], 1, js_typed_array_find, ArrayFindIndex ),
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_findLastIndex], 1, js_typed_array_find, ArrayFindLastIndex ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_reverse], 0, js_typed_array_reverse ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_toReversed], 0, js_typed_array_toReversed ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_slice], 2, js_typed_array_slice ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_subarray], 2, js_typed_array_subarray ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_sort], 1, js_typed_array_sort ),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_toSorted], 1, js_typed_array_toSorted ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_join], 1, js_typed_array_join, 0 ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_toLocaleString], 0, js_typed_array_join, 1 ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_forEach], 1, js_array_every, special_forEach | special_TA ),
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_indexOf], 1, js_typed_array_indexOf, special_indexOf ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_join], 1, js_typed_array_join, 0 ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_keys], 0, js_create_typed_array_iterator, JS_ITERATOR_KIND_KEY ),
     JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_lastIndexOf], 1, js_typed_array_indexOf, special_lastIndexOf ),
-    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_includes], 1, js_typed_array_indexOf, special_includes ),
+    JS_CGETSET_DEF(&builtin[JS_ATOM_length], js_typed_array_get_length, NULL ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_map], 1, js_array_every, special_map | special_TA ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_reduce], 1, js_array_reduce, special_reduce | special_TA ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_reduceRight], 1, js_array_reduce, special_reduceRight | special_TA ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_reverse], 0, js_typed_array_reverse ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_set], 1, js_typed_array_set ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_slice], 2, js_typed_array_slice ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_some], 1, js_array_every, special_some | special_TA ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_subarray], 2, js_typed_array_subarray ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_toLocaleString], 0, js_typed_array_join, 1 ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_toReversed], 0, js_typed_array_toReversed ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_toSorted], 1, js_typed_array_toSorted ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_with], 2, js_typed_array_with ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_at], 1, js_typed_array_at ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_values], 0, js_create_typed_array_iterator, JS_ITERATOR_KIND_VALUE ),
+    JS_CGETSET_DEF(&builtin[JS_ATOM_Symbol_toStringTag], js_typed_array_get_toStringTag, NULL ),
+    JS_ALIAS_DEF(&builtin[JS_ATOM_Symbol_iterator], &builtin[JS_ATOM_values] ),
     //JS_ALIAS_BASE_DEF(&builtin[JS_ATOM_toString], &builtin[JS_ATOM_toString], 2 /* Array.prototype. */), @@@
 };
 
 static const JSCFunctionListEntry js_typed_array_funcs[] = {
+    JS_PROP_UNDEFINED_DEF(&builtin[JS_ATOM_prototype], JS_PROP_CONFIGURABLE ),
     JS_PROP_INT32_DEF(&builtin[JS_ATOM_BYTES_PER_ELEMENT], 1, 0),
+    JS_PROP_UNDEFINED_DEF(&builtin[JS_ATOM_prototype], JS_PROP_CONFIGURABLE ),
     JS_PROP_INT32_DEF(&builtin[JS_ATOM_BYTES_PER_ELEMENT], 2, 0),
+    JS_PROP_UNDEFINED_DEF(&builtin[JS_ATOM_prototype], JS_PROP_CONFIGURABLE ),
     JS_PROP_INT32_DEF(&builtin[JS_ATOM_BYTES_PER_ELEMENT], 4, 0),
+    JS_PROP_UNDEFINED_DEF(&builtin[JS_ATOM_prototype], JS_PROP_CONFIGURABLE ),
     JS_PROP_INT32_DEF(&builtin[JS_ATOM_BYTES_PER_ELEMENT], 8, 0),
 };
 
@@ -68974,12 +69215,12 @@ int JS_AddIntrinsicTypedArrays(JSContext *ctx)
 
         name = JS_AtomGetStr(ctx, buf, sizeof(buf),
                              JS_ATOM_Uint8ClampedArray + i - JS_CLASS_UINT8C_ARRAY);
-        bpe = js_typed_array_funcs + typed_array_size_log2(i);
+        bpe = js_typed_array_funcs + 2 * typed_array_size_log2(i);
         obj = JS_NewCConstructor(ctx, i, name,
                                  ft.generic, 3, JS_CFUNC_constructor_magic, i,
                                  typed_array_base_func,
-                                 bpe, 1,
-                                 bpe, 1,
+                                 bpe, 2,
+                                 bpe + 1, 1,
                                  0);
         if (JS_IsException(obj)) {
         fail:
@@ -70913,10 +71154,10 @@ static JSValue js_uint8array_set_from_hex(JSContext *ctx,
 }
 
 static const JSCFunctionListEntry js_uint8array_proto_funcs[] = {
-    JS_CFUNC_DEF(&builtin[JS_ATOM_toBase64], 0, js_uint8array_to_base64),
-    JS_CFUNC_DEF(&builtin[JS_ATOM_toHex], 0, js_uint8array_to_hex),
     JS_CFUNC_DEF(&builtin[JS_ATOM_setFromBase64], 1, js_uint8array_set_from_base64),
     JS_CFUNC_DEF(&builtin[JS_ATOM_setFromHex], 1, js_uint8array_set_from_hex),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_toBase64], 0, js_uint8array_to_base64),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_toHex], 0, js_uint8array_to_hex),
 };
 
 static const JSCFunctionListEntry js_uint8array_funcs[] = {
@@ -70939,6 +71180,13 @@ static int js_uint8array_funcs_init(JSContext *ctx)
     JS_SetPropertyFunctionList(ctx, proto,
                                js_uint8array_proto_funcs,
                                countof(js_uint8array_proto_funcs));
+    if (JS_DeleteProperty(ctx, proto, JS_ATOM_constructor, 0) < 0 ||
+        JS_DefinePropertyValue(ctx, proto, JS_ATOM_constructor, js_dup(ctor),
+                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0) {
+        JS_FreeValue(ctx, proto);
+        JS_FreeValue(ctx, ctor);
+        return -1;
+    }
     JS_FreeValue(ctx, proto);
     JS_SetPropertyFunctionList(ctx, ctor,
                                js_uint8array_funcs,

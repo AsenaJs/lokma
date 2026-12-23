@@ -12,6 +12,7 @@ const UCASE_IX_EXC_LENGTH: usize = 3;
 const UCASE_IX_TOP: usize = 16;
 
 /// The parts of `ucase.icu` that are read. Layout: indexes[16], trie, exceptions[], unfold[]
+#[derive(Default)]
 struct Tables {
     trie: UTrie2<'static>,
     exceptions: U16s<'static>,

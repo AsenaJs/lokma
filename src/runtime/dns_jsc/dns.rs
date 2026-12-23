@@ -1836,6 +1836,7 @@ impl bun_dns::os::Poll for DnsPoll {
     type Owner = PollOwner;
 
     fn open(owner: &PollOwner, socket: Fd) -> Option<Self> {
+        lokma_marks::poll_is_made!(bun_io::PollTag::DnsResolver as u8);
         let owner = bun_io::Owner::new(bun_io::PollTag::DnsResolver, owner.0.cast());
         // SAFETY: the poll becomes a part of its owner.
         let poll = unsafe { bun_io::OwnedFilePoll::new(bun_io::js_vm_ctx(), socket, owner) };

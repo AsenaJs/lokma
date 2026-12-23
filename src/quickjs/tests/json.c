@@ -8,10 +8,12 @@ void Bun__WTFStringImpl__destroy(LkStringImpl *impl)
 
 #ifdef FORCE_GC_AT_MALLOC
 #define ROUNDS "60"
+#define FEW "3"
 #define MEMORY_STEP 4000
 #define LINE_DEPTH "5000"
 #else
 #define ROUNDS "4000"
+#define FEW "20"
 #define MEMORY_STEP 64
 #define LINE_DEPTH "50000"
 #endif
@@ -437,6 +439,113 @@ static bool js_is(const char *expression, const char *expected)
 
 #define IS(expression, expected) CHECK(js_is(expression, expected))
 
+static JSValue collect_now(JSContext *context, JSValueConst this_value, int argc, JSValueConst *argv)
+{
+    JS_RunGC(context->rt);
+    return JS_UNDEFINED;
+}
+
+static JsonTemplate *template_of(const char *object)
+{
+    return json_template_of(rt, JS_VALUE_GET_OBJ(lk_decode(js(object)))->shape);
+}
+
+/// The names of a layout are written in one piece from the third time on. Whatever a script does in between has to be seen.
+static void remembers_the_names_of_a_layout(void)
+{
+    JSValue function = JS_NewCFunction(ctx, collect_now, "collectNow", 0);
+    give("collectNow", lk_peek(function));
+    JS_FreeValue(ctx, function);
+    js("globalThis.all = o => { for (let i = 0; i < 4; i++) agree('stringify', o); return true }; undefined");
+#ifndef FORCE_GC_AT_MALLOC
+    collect();
+    CHECK(rt->json_memory == NULL);
+    js("globalThis.plain = { id: 1, name: 'n', nothing: undefined, inner: { deep: [1.5, null, true] } }; JSON.stringify(plain); undefined");
+    CHECK(template_of("plain") == NULL && rt->json_memory->templates_made == 0);
+    js("JSON.stringify(plain)");
+    CHECK(template_of("plain") && template_of("plain.inner") && template_of("plain")->proto_shape);
+    CHECK(rt->json_memory->templates_made == 2);
+    CHECK(holds("for (let i = 0; i < 50; i++) JSON.stringify({ id: i, name: 'm', nothing: 1, inner: plain.inner }); true"));
+    CHECK(rt->json_memory->templates_made == 2);
+#endif
+    CHECK(holds("all({ first: undefined, second: 2 }) && all({ first: undefined }) && all({ a: 'x', b: -2147483648, c: 2147483647, d: 0, e: -1, f: 10, g: 99999 })"));
+    CHECK(holds("all({ a_name_of_more_than_sixteen: 1, 'another one that is far longer than that': { a_name_of_twelv: '', a_name_of_twelve: '' } })"));
+    CHECK(holds("all({ 'caf\u00e9': 1 }) && all({ '\u20ac': 1 }) && all({ 'q\"': 1 }) && all({ b: 1, 0: 2, '01': 3 }) && all({ '': 1 }) && all({ __proto__: null, a: 1 })"));
+    CHECK(holds("all({ a: '\u20ac', b: 'narrow', c: { d: '\u015f', e: 1 }, f: 'x' }) && all({ s: Symbol(), f() {}, u: undefined, z: 1 }) && all({ get a() { return 1 }, b: 2 })"));
+    CHECK(holds("Array.from({ length: " FEW " }, (_, n) => 'abcdefghijklmnopqrst'.slice(0, 7 * n % 20)).every(t => [t, t + Q, Q + t, t + '\\n', B + t, t + '\\u0000' + t, t + '\u00e9'].every(v => all({ v, w: v })))"));
+    CHECK(holds("all({ a: 1, b: { toJSON() { collectNow(); return 'x' } }, c: { d: { toJSON() { collectNow() } }, e: 1 }, f: 2 })"));
+    CHECK(holds("(() => { const made = () => { const o = { a: 1, b: { toJSON() { delete o.c; o.z = 5; collectNow(); return 'J' } }, c: 3, d: 'end' }; return o };"
+                " for (let i = 0; i < 5; i++) if (engine.stringify(made()) !== JSON.stringify(made())) return false; return JSON.stringify(made()) === '{\"a\":1,\"b\":\"J\",\"d\":\"end\"}' })()"));
+    CHECK(holds("(() => { const made = () => { const o = { a: 1, b: { toJSON() { o.d = 'changed' } }, d: 3 }; return o }; for (let i = 0; i < 5; i++) if (JSON.stringify(made()) !== '{\"a\":1,\"d\":\"changed\"}') return false; return true })()"));
+    CHECK(holds("(() => { const made = () => { const o = { a: 1, b: { toJSON() { delete o.c; delete o.d; o.d = 'late'; o.c = 'later' } }, c: 3, d: 4 }; return o };"
+                " for (let i = 0; i < 5; i++) if (JSON.stringify(made()) !== '{\"a\":1,\"c\":\"later\",\"d\":\"late\"}') return false; return true })()"));
+    CHECK(holds("(() => { const made = () => { const o = { a: 1, b: { toJSON() { Object.defineProperty(o, 'c', { get: () => 'got' }) } }, c: 3 }; return o };"
+                " for (let i = 0; i < 5; i++) if (JSON.stringify(made()) !== '{\"a\":1,\"c\":\"got\"}') return false; return true })()"));
+    CHECK(holds("(() => { const o = { p: 1, q: { r: 2 } }; all(o); Object.prototype.toJSON = function () { return 'P' }; try { return all(o) && JSON.stringify(o) === '\"P\"' } finally { delete Object.prototype.toJSON } })()"));
+    CHECK(holds("(() => { const o = { p: 1, q: { r: 2 } }; all(o); Object.defineProperty(Object.prototype, 'toJSON', { configurable: true, get() { return () => 'G' } }); try { return JSON.stringify(o) === '\"G\"' && JSON.stringify([o]) === '\"G\"' } finally { delete Object.prototype.toJSON } })()"));
+    CHECK(holds("(() => { const o = { p: 1, q: 2 }; all(o); const other = { p: 1, q: 2 }; Object.setPrototypeOf(other, { toJSON: () => 'other' }); return JSON.stringify([other, o]) === '[\"other\",{\"p\":1,\"q\":2}]' })()"));
+    CHECK(holds("(() => { const o = { p: 1, q: 2 }; all(o); Object.defineProperty(o, 'p', { enumerable: false }); return all(o) && JSON.stringify(o) === '{\"q\":2}' })()"));
+    CHECK(holds("(() => { const o = { p: 1, q: { toJSON() { throw new RangeError('no') } } }; return all(o) })()"));
+    CHECK(holds("(() => { const o = { a: 1 }; o.self = o; for (let i = 0; i < 4; i++) try { JSON.stringify(o); return false } catch (e) { if (e.name !== 'TypeError') return false } return true })()"));
+    CHECK(holds("agree('stringify', Object.fromEntries(Array.from({ length: 200 }, (_, i) => ['n' + i, i]))) && all(Object.fromEntries(Array.from({ length: 48 }, (_, i) => ['name of property ' + i, i])))"));
+    CHECK(holds("all(new (class { a = 1; b = 2 })) && all(new (class { a = 1; toJSON() { return [this.a] } })) && all(new Date(0)) && all([new Number(1), new String('s'), new Boolean(false)])"));
+#ifndef FORCE_GC_AT_MALLOC
+    JSObject *objects[2] = { JS_VALUE_GET_OBJ(lk_decode(js("globalThis.one = { x0: 1 }"))), NULL };
+    for (int i = 1; i < 4000 && !objects[1]; i++) {
+        char source[64];
+        snprintf(source, sizeof(source), "globalThis.two = { x%d: 1 }", i);
+        JSObject *p = JS_VALUE_GET_OBJ(lk_decode(js(source)));
+        if ((uint32_t)(p->shape->hash * 0x9e3779b1u) >> 25 == (uint32_t)(objects[0]->shape->hash * 0x9e3779b1u) >> 25)
+            objects[1] = p;
+    }
+    CHECK(objects[1] != NULL);
+    collect();
+    js("for (let i = 0; i < 100; i++) { JSON.stringify(one); JSON.stringify(two) }");
+    CHECK(template_of("one") && template_of("two") && template_of("one") != template_of("two") && rt->json_memory->templates_made == 2);
+    js("delete globalThis.one; delete globalThis.two");
+    js("for (let i = 0; i < 1000; i++) { const o = { ['k' + i]: 1 }; JSON.stringify(o); JSON.stringify(o) }");
+    CHECK(rt->json_memory->templates_made == JSON_TEMPLATE_LIMIT);
+#endif
+    js("delete globalThis.plain; delete globalThis.all; delete globalThis.collectNow");
+    collect();
+    CHECK(rt->json_memory == NULL);
+}
+
+/// The layouts of one document are the guess for the next one. A guess is compared, and it must not hold much.
+static void remembers_layouts_between_documents(void)
+{
+    CHECK(holds("['{\"a\":1,\"b\":[{\"c\":1,\"d\":2}]}', '{\"a\":1,\"b\":[{\"d\":1,\"c\":2},{\"c\":1}]}', '{\"b\":1}', '{\"a\":1,\"a\":2}', '{}', '{\"a\":1,\"b\":2,\"c\":3}', '{\"a\":{\"a\":{\"a\":{}}}}', '{\"\\\\u0061\":1,\"b\":2}', '{\"0\":1,\"a\":2}', '{\"\\u20ac\":1,\"a\":2}']"
+                ".slice(-" FEW ").every((t, i, all) => all.every(u => agree('parse', t) && agree('parse', u) && agree('parse', t)))"));
+    CHECK(holds("(() => { const t = '{\"p\":1,\"q\":{\"r\":2}}'; for (let i = 0; i < 5; i++) { const o = JSON.parse(t); if (Object.isFrozen(o) || Object.keys(o).join() !== 'p,q') return false;"
+                " o.extra = 1; delete o.p; Object.freeze(o.q); Object.defineProperty(o, 'q', { enumerable: false }) } return agree('parse', t) })()"));
+    CHECK(holds("['{\"p\":1,\"q\":}', '{\"p\":1,\"q\":{\"r\":2', '{\"p\":1 \"q\"', '{\"p\":1,\"q\":{\"r\":2}}'].every(t => agree('parse', t))"));
+#ifndef FORCE_GC_AT_MALLOC
+    collect();
+    LkValue one = js("JSON.parse('{\"p\":1,\"q\":{\"r\":2}}')"), two = js("JSON.parse('{\"p\":3,\"q\":{\"r\":4}}')");
+    JSObject *first = JS_VALUE_GET_OBJ(lk_decode(one));
+    CHECK(rt->json_memory && rt->json_memory->sites[json_site(JS_ATOM_NULL)] == first->shape && JS_VALUE_GET_OBJ(lk_decode(two))->shape == first->shape);
+
+    size_t before = rt->malloc_state.malloc_size, threshold = rt->malloc_gc_threshold;
+    rt->malloc_gc_threshold = SIZE_MAX;
+    js("globalThis.size = Object.keys(JSON.parse('{' + Array.from({ length: 100000 }, (_, i) => Q + 'a name of its own ' + i + Q + ':1').join() + '}')).length; undefined");
+    CHECK(holds("size === 100000") && rt->json_memory->sites[json_site(JS_ATOM_NULL)] == NULL);
+    CHECK(rt->malloc_state.malloc_size < before + 2000000);
+    rt->malloc_gc_threshold = threshold;
+
+    JSContext *other = lk_context_create(rt, (void *)0x1234567890ull);
+    CHECK(json_install(other));
+    static const char text[] = "Object.getPrototypeOf(JSON.parse('{\"p\":1,\"q\":{\"r\":2}}').q) === Object.prototype";
+    for (int i = 0; i < 3; i++) {
+        CHECK(holds(text));
+        JSValue result = JS_Eval(other, text, strlen(text), "other.js", JS_EVAL_TYPE_GLOBAL);
+        CHECK(JS_VALUE_GET_TAG(result) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(result));
+        JS_FreeValue(other, result);
+    }
+    lk_context_destroy(other);
+#endif
+    js("delete globalThis.size");
+}
+
 static void reads_lines(void)
 {
     give("JSONL", lk_jsonl_object(ctx));
@@ -517,4 +626,6 @@ RUN_TESTS({ "prepare", prepare },
     { "writes as the engine does", writes_as_the_engine_does },
     { "writes numbers as the engine does", writes_numbers_as_the_engine_does },
     { "writes every character", writes_every_character },
+    { "remembers the names of a layout", remembers_the_names_of_a_layout },
+    { "remembers layouts between documents", remembers_layouts_between_documents },
     { "reads lines", reads_lines })

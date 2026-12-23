@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-  "src/lokma/*",
   "src/opaque",
   "src/pod",
   "src/analytics",
@@ -145,7 +144,9 @@ members = [
   "src/zstd",
   "src/zstd/decoder",
   "src/zstd/encoder",
-  "src/lokma/*",
+  "src/lokma/compile_defaults",
+  "src/lokma/cut",
+  "src/lokma/marks",
   "src/options_types",
   "src/output",
   "src/runtime",

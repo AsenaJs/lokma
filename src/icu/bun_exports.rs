@@ -146,10 +146,11 @@ unsafe extern "C" fn Bun__mapCaseUTF16(
     })
 }
 
+/// False if memory is refused.
 #[unsafe(no_mangle)]
 extern "C" fn Bun__isRightToLeftOrArabicNumber(code_point: u32) -> bool {
     matches!(
-        ubidi_get_class(code_point),
+        catch_oom_at_entry(|| ubidi_get_class(code_point)).0,
         U_RIGHT_TO_LEFT | U_RIGHT_TO_LEFT_ARABIC | U_ARABIC_NUMBER
     )
 }
