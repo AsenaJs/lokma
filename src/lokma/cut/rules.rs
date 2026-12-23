@@ -160,8 +160,8 @@ pub struct Rules {
 #[derive(Debug)]
 pub struct Kept {
     pub(crate) lives: Vec<bool>,
-    /// For each node that stays, the one that let it stay first.
-    reasons: Vec<u32>,
+    /// For each node that was reached, the one it was first reached from. A guard can keep such a node out.
+    reasons: Vec<Option<u32>>,
     /// For each word, the node that brought it. The program brings those without one.
     sources: Vec<Option<u32>>,
     /// By the index of the built-in module in the rules.
@@ -171,7 +171,7 @@ pub struct Kept {
 impl Kept {
     /// The node that let `node` stay first, a section or a further node of the rules. A root is its own reason.
     pub fn reason_of(&self, node: usize) -> usize {
-        self.reasons[node] as usize
+        self.reasons[node].unwrap_or_default() as usize
     }
 
     /// The node that brought a word of [`Rules::words`]. The program itself brings those without one.
@@ -467,12 +467,13 @@ impl Rules {
 
     /// Why a node is left out. Goes back from it over others that are left out, to the first that miss only a word.
     pub fn missing(&self, backwards: &Backwards, kept: &Kept, node: usize) -> Missing<'_> {
-        let mut seen = vec![node];
+        let mut queue = vec![node];
+        let mut seen = vec![false; self.node_count];
+        seen[node] = true;
         let mut at = 0;
-        while let Some(&node) = seen.get(at) {
+        while let Some(&node) = queue.get(at) {
             at += 1;
-            let before = backwards.0.of(node);
-            if self.is_guarded[node] && before.iter().any(|&from| kept.lives[from as usize]) {
+            if kept.reasons[node].is_some() && !kept.lives[node] {
                 let words = self.guarded_by_word.having(node as u32);
                 return Missing::Guard(self.texts_of(words));
             }
@@ -483,16 +484,17 @@ impl Rules {
                 }
                 if kept.lives[condition.holder as usize] {
                     words.extend(self.conditions_of_word.having(index as u32));
-                } else if !seen.contains(&(condition.holder as usize)) {
-                    seen.push(condition.holder as usize);
+                } else if !core::mem::replace(&mut seen[condition.holder as usize], true) {
+                    queue.push(condition.holder as usize);
                 }
             }
             if !words.is_empty() {
                 return Missing::Words(self.texts_of(words));
             }
-            for &from in before {
-                if !kept.lives[from as usize] && !seen.contains(&(from as usize)) {
-                    seen.push(from as usize);
+            for &from in backwards.0.of(node) {
+                if !kept.lives[from as usize] && !core::mem::replace(&mut seen[from as usize], true)
+                {
+                    queue.push(from as usize);
                 }
             }
         }
@@ -551,7 +553,6 @@ impl Rules {
             sources,
             ..
         } = marker;
-        let reasons = reasons.into_iter().map(Option::unwrap_or_default).collect();
         let texts = self
             .builtins
             .iter()
@@ -677,7 +678,8 @@ mod tests {
     }
 
     /// Eight sections and a module of three pieces. Section 0 is a root with an explicit list: it leads to nothing by
-    /// itself, to 1 with the word `g:fetch`, to the module 8 with `i:fs`. Section 1 refers to 2, which `x:read` guards. The module declares
+    /// itself, to 1 with the word `g:fetch`, to the module 8 with `i:fs`, and with `g:fetch` to 9, which is guarded and has no
+    /// word. Section 1 refers to 2, which `x:read` guards. The module declares
     /// `read` (10) and `write` (12), its exports (11) have a member for each (13, 14).
     fn rules() -> (Tables, Vec<u8>) {
         let to = |target| Reference {
@@ -704,13 +706,14 @@ mod tests {
         out.number(5).list(13, &[10]);
         out.number(1).list(14, &[12]);
         out.number(1).number(1).list(0, &[3]);
-        out.number(5);
+        out.number(6);
         for (holder, target, words) in [
             (0, 1, &[0_i64][..]),
             (0, 8, &[1]),
             (11, 13, &[2]),
             (11, 14, &[3]),
             (3, 4, &[0]),
+            (0, 9, &[0]),
         ] {
             out.number(holder)
                 .signed(target - holder as i64)
@@ -810,6 +813,7 @@ mod tests {
         assert_eq!(missing(&nothing, 3), Missing::Reference);
         let fetch = rules.keep(&tables, [&b"g:fetch"[..]]);
         assert_eq!(missing(&fetch, 2), Missing::Guard(vec![b"x:read"]));
+        assert_eq!(missing(&fetch, 9), Missing::Guard(vec![]));
     }
 
     #[test]
