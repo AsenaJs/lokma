@@ -92,12 +92,12 @@ static int module_live_get_own_property_flags(JSContext *ctx, int *flags, JSValu
     JSValue exports = module_live_exports(ctx, module_live_source(namespace));
     if (JS_IsException(exports))
         return -1;
+    *flags = JS_PROP_C_W_E;
     if (!JS_IsObject(exports))
         return module_live_has(ctx, namespace, name);
     int own;
     int has = JS_GetOwnPropertyFlagsInternal(ctx, &own, JS_VALUE_GET_OBJ(exports), name);
     JS_FreeValue(ctx, exports);
-    *flags = JS_PROP_C_W_E;
     return has ? has : module_live_has(ctx, namespace, name);
 }
 

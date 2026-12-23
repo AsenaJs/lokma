@@ -1379,22 +1379,25 @@ static bool module_mock_waits_for_import(LkInstance *instance)
     return module_mock_of(instance)->stage == MODULE_MOCK_NOT_CALLED && module_mock_awaits(instance->slots[MODULE_MOCK_FACTORY]);
 }
 
-/// Whether the factory's object has every property that `value` has, if that is an object that is no function.
+/// Whether the factory's object has every property that `value` has, if that is an object that is no function. An exception
+/// may be pending afterwards. A proxy can be its own prototype, so the walk is limited, as in JavaScriptCore.
 static bool module_mock_has_all_of(JSContext *ctx, JSValueConst object, JSValueConst value)
 {
     if (!JS_IsObject(value) || JS_IsFunction(ctx, value))
         return true;
     JSValue holder = js_dup(value);
     bool has_all = true;
-    while (has_all && JS_IsObject(holder)) {
+    for (int depth = 0; has_all && JS_IsObject(holder); depth++) {
         JSPropertyEnum *names;
         uint32_t count;
-        if (JS_GetOwnPropertyNames(ctx, &names, &count, holder, JS_GPN_STRING_MASK) < 0) {
+        if (depth == 40000)
+            JS_ThrowStackOverflow(ctx);
+        if (depth == 40000 || JS_GetOwnPropertyNames(ctx, &names, &count, holder, JS_GPN_STRING_MASK) < 0) {
             has_all = false;
             break;
         }
         JSValue prototype = JS_GetPrototype(ctx, holder);
-        for (uint32_t i = 0; i < count && has_all && !(JS_IsNull(prototype)); i++) {
+        for (uint32_t i = 0; i < count && has_all; i++) {
             const char *name = JS_AtomToCString(ctx, names[i].atom);
             has_all = name && (!strcmp(name, "__esModule") || JS_HasProperty(ctx, object, names[i].atom) > 0);
             JS_FreeCString(ctx, name);
@@ -1445,7 +1448,7 @@ bool lk_module_mock_keeps_default(JSContext *ctx, JSValueConst key, JSValueConst
         JS_FreePropertyEnum(ctx, names, count);
     }
     bool is_same = false;
-    if (has_other && module_mock_has_all_of(ctx, object, value)) {
+    if (has_other && module_mock_has_all_of(ctx, object, value) && !JS_HasException(ctx)) {
         bool is_function = false;
         bool is_commonjs;
         is_same = module_mock_is_default_of(ctx, module_mock_known_original(ctx, instance, &is_commonjs), value, &is_function);
@@ -2148,7 +2151,7 @@ static bool module_mock_names_original(JSContext *ctx, LkValue factory, LkValue 
     if (id != JS_CLASS_BYTECODE_FUNCTION && id != JS_CLASS_ASYNC_FUNCTION && id != JS_CLASS_GENERATOR_FUNCTION && id != JS_CLASS_ASYNC_GENERATOR_FUNCTION)
         return false;
     const JSFunctionBytecode *bytecode = JS_VALUE_GET_OBJ(function)->u.func.function_bytecode;
-    if (bytecode->defined_arg_count)
+    if (bytecode->arg_count)
         return true;
     if (!bytecode->source)
         return false;

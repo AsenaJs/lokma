@@ -3014,20 +3014,6 @@ static bool module_entry_set_mock_ahead(JSContext *ctx, ModuleState *state, Modu
     return true;
 }
 
-/// The module of a mock that runs behind the original exports the names of that one, read from the mock: they are only
-/// known once it is loaded. False with an exception.
-static bool module_add_original_names(JSContext *ctx, JSModuleDef *definition)
-{
-    GetExportNamesState names = { 0 };
-    bool succeeded = !get_exported_names(ctx, &names, definition->req_module_entries[0].module, false);
-    js_free(ctx, names.modules);
-    for (int i = 0; i < names.exported_names_count && succeeded; i++)
-        if (names.exported_names[i].export_name != JS_ATOM_default)
-            succeeded = module_add_live_export(ctx, definition, names.exported_names[i].export_name);
-    js_free(ctx, names.exported_names);
-    return succeeded;
-}
-
 static void module_entry_answered(JSContext *ctx, ModuleState *state, ModuleEntry *entry, JSValueConst value, bool is_mock, bool is_synchronous)
 {
     BunString key = module_string_of_atom(ctx, entry->key);
@@ -3416,8 +3402,6 @@ static bool module_is_in_unfinished_cycle(const JSModuleDef *definition)
         && definition->cycle_root->status == JS_MODULE_STATUS_EVALUATING_ASYNC;
 }
 
-/// Whether a module cannot be linked before the factory that asks for it has ended: what it imports, directly or not,
-/// is the module that the factory mocks.
 /// Whether a load that no factory has asked for is fetching a file of the project that is not mocked: it may import the mock,
 /// which nobody can tell before it has arrived. As in the stock Bun a factory does not wait for it then.
 static bool module_is_fetched_for_others(JSContext *ctx, const ModuleEntry *entry)
@@ -3436,6 +3420,8 @@ static bool module_is_fetched_for_others(JSContext *ctx, const ModuleEntry *entr
     return is_for_others;
 }
 
+/// Whether a module cannot be linked before the factory that asks for it has ended: what it imports, directly or not,
+/// is the module that the factory mocks.
 static bool module_entry_waits_for_caller(JSContext *ctx, const ModuleEntry *entry, ModuleSeen *seen)
 {
     if (!entry->definition || module_is_synthetic(entry->definition) || module_is_original_of_a_mock(ctx, entry->key)
@@ -3991,6 +3977,31 @@ static bool module_settle_ambiguous(JSContext *ctx, JSModuleDef *definition, Mod
         if (exported)
             exported->u.req_module_idx = first;
         succeeded = exported;
+    }
+    js_free(ctx, names.exported_names);
+    return succeeded;
+}
+
+/// The module of a mock that runs behind the original exports the names of that one, read from the mock: they are only
+/// known once it is loaded. A name that is ambiguous in the original is none of its exports. False with an exception.
+static bool module_add_original_names(JSContext *ctx, JSModuleDef *definition)
+{
+    JSModuleDef *original = definition->req_module_entries[0].module;
+    ModuleSeen settled = { 0 };
+    GetExportNamesState names = { 0 };
+    bool succeeded = module_settle_ambiguous(ctx, original, &settled) && !get_exported_names(ctx, &names, original, false);
+    js_free(ctx, settled.definitions);
+    js_free(ctx, names.modules);
+    for (int i = 0; i < names.exported_names_count && succeeded; i++) {
+        JSAtom name = names.exported_names[i].export_name;
+        if (name == JS_ATOM_default)
+            continue;
+        JSModuleDef *found_in;
+        JSExportEntry *found;
+        JSResolveResultEnum outcome = js_resolve_export(ctx, &found_in, &found, original, name);
+        succeeded = outcome != JS_RESOLVE_RES_EXCEPTION;
+        if (succeeded && outcome != JS_RESOLVE_RES_AMBIGUOUS)
+            succeeded = module_add_live_export(ctx, definition, name);
     }
     js_free(ctx, names.exported_names);
     return succeeded;
@@ -6349,9 +6360,14 @@ static JSValue module_exports_of_answer(JSContext *ctx, JSValueConst key, JSValu
         return marker;
     if (JS_ToBoolFree(ctx, marker) > 0) {
         JSValue exported = JS_GetProperty(ctx, object, JS_ATOM_default);
-        if (!JS_IsUndefined(exported) && !(is_mock && lk_module_mock_keeps_default(ctx, key, object, exported)))
+        if (JS_IsException(exported))
+            return exported;
+        bool is_of_original = is_mock && !JS_IsUndefined(exported) && lk_module_mock_keeps_default(ctx, key, object, exported);
+        if (!JS_IsUndefined(exported) && !is_of_original && !JS_HasException(ctx))
             return exported;
         JS_FreeValue(ctx, exported);
+        if (JS_HasException(ctx))
+            return JS_EXCEPTION;
     }
     return is_mock ? js_dup(object) : JS_UNINITIALIZED;
 }

@@ -394,6 +394,19 @@ static void the_original_runs_ahead_of_a_factory_that_names_it(void)
     CHECK(run("vi.mock('./index.js', async importOriginal => ({ ...(await importOriginal()), util: () => 'mock' })); globalThis.inner = (await import('./component.js')).component()"));
     CHECK(holds("inner === 'mock'"));
     end();
+    begin();
+    file("/app/logged.js", ESM, "log.push('original'); export const value = 'real'");
+    CHECK(run("vi.mock('./logged.js', async (...given) => { log.push('factory'); return { value: 'mock' } }); globalThis.inner = [(await import('./logged.js')).value, ...log.splice(0)].join()"));
+    CHECK(holds("inner === 'mock,original,factory'"));
+    end();
+    begin();
+    file("/app/one.js", ESM, "export const x = 1; export const y = 1");
+    file("/app/two.js", ESM, "export const x = 2");
+    file("/app/both-stars.js", ESM, "export * from './one.js'; export * from './two.js'");
+    file("/app/above-both.js", ESM, "export * from './both-stars.js'");
+    CHECK(run("vi.mock('./both-stars.js', async importOriginal => ({ ...(await importOriginal()) })); globalThis.inner = Object.keys(await import('./above-both.js')).join()"));
+    CHECK(holds("inner === 'y'"));
+    end();
 }
 
 static void require_keeps_the_default_of_the_original(void)
@@ -411,6 +424,36 @@ static void require_keeps_the_default_of_the_original(void)
     file("/app/other.cjs", CJS, "exports.__esModule = true; exports.default = () => 'real'; exports.name = 'real'");
     CHECK(run("mockModule('./other.cjs', () => ({ __esModule: true, default: () => 'mock', name: 'mocked' }))"));
     CHECK(holds("require('./other.cjs')() === 'mock'"));
+    end();
+    begin();
+    require_from("/app/x.js");
+    file("/app/bare.cjs", CJS, "exports.__esModule = true; exports.name = 'real'; exports.default = Object.assign(Object.create(null), { only: 'default' })");
+    CHECK(run("mockModule('./bare.cjs', () => ({ __esModule: true, name: 'mocked', default: jest.requireActual('./bare.cjs').default }))"));
+    CHECK(holds("require('./bare.cjs').only === 'default'"));
+    end();
+    begin();
+    require_from("/app/x.js");
+    file("/app/getter.cjs", CJS, "exports.name = 'real'");
+    CHECK(run("mockModule('./getter.cjs', () => ({ __esModule: true, name: 'mocked', get default() { throw new RangeError('getter') } }))"));
+    CHECK(holds("(() => { try { require('./getter.cjs') } catch (error) { return error.message } })() === 'getter'"));
+    end();
+    begin();
+    require_from("/app/x.js");
+    file("/app/keys.cjs", CJS, "exports.name = 'real'");
+    CHECK(run("mockModule('./keys.cjs', () => ({ __esModule: true, name: 'mocked', default: new Proxy({}, { ownKeys() { throw new RangeError('keys') } }) }))"));
+    CHECK(holds("(() => { try { require('./keys.cjs') } catch (error) { return error.message } })() === 'keys'"));
+    end();
+    begin();
+    require_from("/app/x.js");
+    file("/app/above.cjs", CJS, "exports.name = 'real'");
+    CHECK(run("mockModule('./above.cjs', () => ({ __esModule: true, name: 'mocked', default: new Proxy({}, { getPrototypeOf() { throw new RangeError('above') } }) }))"));
+    CHECK(holds("(() => { try { require('./above.cjs') } catch (error) { return error.message } })() === 'above'"));
+    end();
+    begin();
+    require_from("/app/x.js");
+    file("/app/round.cjs", CJS, "exports.name = 'real'");
+    CHECK(run("const round = new Proxy({}, { getPrototypeOf: () => round }); mockModule('./round.cjs', () => ({ __esModule: true, name: 'mocked', default: round }))"));
+    CHECK(holds("(() => { try { require('./round.cjs') } catch (error) { return error.name } })() === 'RangeError'"));
     end();
 }
 

@@ -30,7 +30,8 @@ JSValue lk_module_mock_behind_original(JSContext *ctx, JSValueConst key, JSValue
 bool lk_module_mock_has_no_exports_yet(JSContext *ctx, JSValueConst mock);
 
 /// Whether `value`, the `default` of the `object` that the factory of the mock of `key` has returned, is that of the original,
-/// and the object has other exports: `require()` gets the object then, not its `default`.
+/// and the object has other exports: `require()` gets the object then, not its `default`. False with an exception if a proxy
+/// among them throws.
 bool lk_module_mock_keeps_default(JSContext *ctx, JSValueConst key, JSValueConst object, JSValueConst value);
 
 /// Whether a mock stands for this key.
