@@ -285,6 +285,8 @@ pub(crate) fn __bun_jsc_generate_cached_bytecode(
 }
 
 /// For Node's compile cache: the bytecode holds the source text, see `lk_compiled_with_source`.
+///
+/// SAFETY of the call: `source` outlives it.
 pub(crate) fn generate_with_source(format: Format, input: &[u8], url: &BunString) -> Option<Box<[u8]>> {
     crate::initialize(crate::InitializeOptions::default());
     let is_module = match format {
@@ -296,7 +298,6 @@ pub(crate) fn generate_with_source(format: Format, input: &[u8], url: &BunString
         Some(first_non_ascii) => utf16_source(input, first_non_ascii as usize),
         None => BunString::clone_latin1(input),
     };
-    // SAFETY: `source` is live for the call.
     let bytecode = Generated::new(|bytes, size, handle| unsafe {
         lk_compiled_with_source(url, &source, is_module, bytes, size, handle)
     })?;
