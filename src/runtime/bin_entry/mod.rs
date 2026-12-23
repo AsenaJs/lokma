@@ -199,7 +199,7 @@ pub(crate) unsafe extern "C" fn main(argc: c_int, argv: *const CStrRef<'static>)
     bti::enable();
 
     // 5. Per-thread stack-limit cache for the JS recursion guard.
-    StackCheck::configure_thread();
+    StackCheck::configure_initial_thread();
     bun_io::ParentDeathWatchdog::install();
 
     // 7. CLI dispatch.

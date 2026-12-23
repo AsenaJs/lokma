@@ -1556,6 +1556,23 @@ static LkValue exits(JSContext *ctx, LkCallFrame *frame)
     pthread_exit(NULL);
 }
 
+static size_t touched_pages_of_stack(void)
+{
+#ifdef __linux__
+    size_t page = sysconf(_SC_PAGESIZE);
+    uintptr_t lowest = ((uintptr_t)Bun__StackCheck__getMaxStack() + page - 1) & ~(page - 1);
+    size_t count = ((uintptr_t)__builtin_frame_address(0) - (VM_STACK_KEPT + (1u << 20)) - lowest) / page, touched = 0;
+    unsigned char *pages = malloc(count);
+    CHECK(mincore((void *)lowest, count * page, pages) == 0);
+    for (size_t i = 0; i < count; i++)
+        touched += pages[i] & 1;
+    free(pages);
+    return touched;
+#else
+    return 0;
+#endif
+}
+
 static void *a_worker(void *argument)
 {
     start(7, true, true);
@@ -1566,6 +1583,11 @@ static void *a_worker(void *argument)
     JS_FreeValue(ctx, JS_GetException(ctx));
     CHECK(holds("deepest > 1000"));
     CHECK(rt->stack_size > 60u << 20 && rt->stack_size < 64u << 20);
+#ifdef __linux__
+    CHECK(touched_pages_of_stack() > 1000);
+#endif
+    JSC__VM__runGC(rt, true);
+    CHECK(touched_pages_of_stack() == 0);
     CHECK(holds("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1) === 'timed-out'"));
     js("onmessage = null");
     lk_scope_close(runtime, mark);

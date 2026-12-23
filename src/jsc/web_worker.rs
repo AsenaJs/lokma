@@ -476,14 +476,18 @@ impl WorkerThread {
             return StartOutcome::NoRoom;
         };
         let needs_room = !table_pages.is_empty();
-        let worker = Arc::clone(&self.worker);
-        let spawn = std::thread::Builder::new()
-            .stack_size(bun_threading::thread_pool::DEFAULT_THREAD_STACK_SIZE as usize)
-            .spawn(move || {
-                let start = worker.thread_start.lock().take().expect("not started");
-                worker.thread_main(start.init);
-                // The parent ticket drops here.
-            });
+        let spawn = |stack_size| {
+            let worker = Arc::clone(&self.worker);
+            std::thread::Builder::new()
+                .stack_size(stack_size)
+                .spawn(move || {
+                    let start = worker.thread_start.lock().take().expect("not started");
+                    worker.thread_main(start.init);
+                    // The parent ticket drops here.
+                })
+        };
+        let spawn = spawn(bun_core::StackCheck::FOR_JAVASCRIPT)
+            .or_else(|_| spawn(bun_threading::thread_pool::DEFAULT_THREAD_STACK_SIZE as usize));
         match spawn {
             Ok(handle) => {
                 self.join_handle.set(Some(handle));

@@ -102,6 +102,7 @@ typedef struct TestRunnerPairs {
     } *items;
     size_t length;
     size_t capacity;
+    uintptr_t stack_start;
 } TestRunnerPairs;
 
 typedef struct TestRunnerValues {
@@ -1934,7 +1935,7 @@ static int test_runner_compare_objects(JSContext *ctx, const TestRunnerMode *mod
 /// `Bun__deepEquals`. An uninitialized value stands for a hole. `stack` has the objects that are being compared.
 static int test_runner_compare(JSContext *ctx, const TestRunnerMode *mode, TestRunnerPairs *stack, JSValueConst a, JSValueConst b, bool is_tracked)
 {
-    if (js_check_stack_overflow(ctx->rt, 0)) {
+    if (lk_quadratic_work_is_too_deep(ctx->rt, &stack->stack_start)) {
         JS_ThrowStackOverflow(ctx);
         return TEST_RUNNER_THREW;
     }

@@ -1772,6 +1772,15 @@ impl StackCheck {
     pub fn configure_thread() {
         bun_stack::initialize()
     }
+    /// What a thread that runs JavaScript gets.
+    pub const FOR_JAVASCRIPT: usize = bun_stack::FOR_JAVASCRIPT;
+    /// For [`with_at_most`](Self::with_at_most), where the time or the output grows with the square of the depth.
+    pub const FOR_QUADRATIC_WORK: usize = 8 * 1024 * 1024;
+    /// [`configure_thread`](Self::configure_thread) for the initial thread, before there is another one.
+    #[inline]
+    pub fn configure_initial_thread() {
+        bun_stack::initialize_for_javascript()
+    }
     #[inline]
     pub fn init() -> Self {
         Self {

@@ -9,6 +9,7 @@
 #endif
 #ifdef __linux__
 #include <sched.h>
+#include <sys/mman.h>
 #endif
 
 #define VM_CALLABLE (JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE | JS_PROP_ENUMERABLE)
@@ -21,6 +22,7 @@
 #define VM_MOST_PATIENCE 6
 #define VM_SMALL_COLLECTIONS 8
 #define VM_ROOM_FOR_YOUNG (512u << 10)
+#define VM_STACK_KEPT ((size_t)8 << 20)
 #define VM_STACK_RESERVE_FOR_SANITIZER (512u << 10)
 #ifdef _WIN32
 #define VM_STACK_RESERVE (256u << 10)
@@ -962,6 +964,20 @@ bool lk_lazy_is_accessor(JSContext *ctx, JSValueConst object, JSAtom name)
     return slot && (slot->flags & JS_PROP_GETSET);
 }
 
+/// Gives back the memory that a deep recursion has touched, all but the next 8 MB below the caller.
+static void vm_give_back_stack(void)
+{
+#ifdef __linux__
+    uintptr_t end = (uintptr_t)Bun__StackCheck__getMaxStack(), here = js_get_stack_pointer();
+    if (!end || here <= end || here - end <= VM_STACK_KEPT)
+        return;
+    uintptr_t page = sysconf(_SC_PAGESIZE), lowest = (end + page - 1) & ~(page - 1);
+    uintptr_t kept = (here - VM_STACK_KEPT) & ~(page - 1);
+    if (lowest < kept)
+        madvise((void *)lowest, kept - lowest, MADV_DONTNEED);
+#endif
+}
+
 static void vm_collect(JSRuntime *rt)
 {
     VmRuntime *vm = vm_runtime(rt);
@@ -973,6 +989,7 @@ static void vm_collect(JSRuntime *rt)
         lk_collection_observer(rt, false);
     JS_RunGC(rt);
     lk_scope_close(runtime, mark);
+    vm_give_back_stack();
     vm_begin_cycle(rt, vm);
     if (unlikely(lk_collection_observer))
         lk_collection_observer(rt, true);

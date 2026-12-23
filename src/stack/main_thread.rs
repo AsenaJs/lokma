@@ -39,7 +39,75 @@ mod linux {
         unsafe { libc::_exit(i32::from(!right)) }
     }
 
+    fn stack_limit() -> libc::rlimit {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_STACK, &raw mut limit) };
+        assert_eq!(read, 0);
+        limit
+    }
+
+    /// The memory of the stack, in kilobytes.
+    fn resident_stack() -> usize {
+        let text = std::fs::read_to_string("/proc/self/smaps").unwrap();
+        let stack = text.split_once("[stack]\n").unwrap().1;
+        let line = stack.lines().find(|line| line.starts_with("Rss:"));
+        let mut words = line.unwrap().split_ascii_whitespace();
+        words.nth(1).unwrap().parse().unwrap()
+    }
+
+    /// Runs in a forked child: with the soft limit `soft` and the hard limit `hard` the stack for JavaScript has `expected`
+    /// bytes, all of them can be used, untouched it takes no memory, and the limit is what it was.
+    fn child_for_javascript(soft: usize, hard: Option<usize>, expected: usize) -> ! {
+        let limit = libc::rlimit {
+            rlim_cur: soft as libc::rlim_t,
+            rlim_max: hard.map_or(stack_limit().rlim_max, |hard| hard as libc::rlim_t),
+        };
+        assert_eq!(
+            unsafe { libc::setrlimit(libc::RLIMIT_STACK, &raw const limit) },
+            0
+        );
+        let before = resident_stack();
+        bun_stack::initialize_for_javascript();
+        assert!(resident_stack() < before + 64);
+        let left = address_of_a_local().wrapping_sub(bun_stack::end());
+        assert!(left < expected && left > expected - 1024 * 1024, "{left}");
+        assert_eq!(stack_limit().rlim_cur, limit.rlim_cur);
+        assert!(descend(64 * 1024) > 1);
+        unsafe { libc::_exit(0) }
+    }
+
+    fn run_for_javascript() {
+        const MIB: usize = 1024 * 1024;
+        let hard = stack_limit().rlim_max;
+        for (soft, most, expected) in [
+            (8 * MIB, None, bun_stack::FOR_JAVASCRIPT),
+            (2 * MIB, None, bun_stack::FOR_JAVASCRIPT),
+            (8 * MIB, Some(32 * MIB), 32 * MIB),
+            (120 * MIB, None, 120 * MIB),
+        ] {
+            if hard < 120 * MIB as libc::rlim_t {
+                println!("main thread for JavaScript: left out, the hard limit is {hard}");
+                return;
+            }
+            let mut status = 0;
+            unsafe {
+                let forked = libc::fork();
+                assert!(forked >= 0);
+                if forked == 0 {
+                    child_for_javascript(soft, most, expected);
+                }
+                assert_eq!(libc::waitpid(forked, &raw mut status, 0), forked);
+            }
+            assert_eq!(status, 0, "limit of {soft} bytes, at most {most:?}");
+        }
+        println!("main thread for JavaScript: ok");
+    }
+
     pub(crate) fn run() {
+        run_for_javascript();
         const MIB: usize = 1024 * 1024;
         let mut own = libc::rlimit {
             rlim_cur: 0,
