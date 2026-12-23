@@ -92,11 +92,9 @@ function defineIntl(intl, displayName) {
       const given = coerceOptions(options);
       readMatcher(given);
       const type = choice(given, "type", ["cardinal", "ordinal"], "cardinal");
-      const passed = {
-        __proto__: null,
-        useGrouping: false,
-        notation: choice(given, "notation", ["standard", "scientific", "engineering", "compact"], "standard"),
-      };
+      const notation = choice(given, "notation", ["standard", "scientific", "engineering", "compact"], "standard");
+      const compactDisplay = choice(given, "compactDisplay", ["short", "long"], "short");
+      const passed = { __proto__: null, useGrouping: false, notation, compactDisplay };
       for (const name of digitOptions) passed[name] = given[name];
       for (const name of roundingOptions) passed[name] = given[name];
       this.#locale = locale;
@@ -252,12 +250,11 @@ function defineIntl(intl, displayName) {
       const locale = resolveLocale(locales);
       const given = coerceOptions(options);
       readMatcher(given);
-      const system = given.numberingSystem;
-      if (system !== undefined && `${system}` !== "latn") throw new RangeError(`Lokma has no numbering system "${system}"`);
+      const numberingSystem = given.numberingSystem;
       this.#style = choice(given, "style", styles, "long");
       this.#numeric = choice(given, "numeric", ["always", "auto"], "always");
       this.#locale = locale;
-      this.#numbers = new NumberFormat("en-US");
+      this.#numbers = new NumberFormat("en-US", { __proto__: null, numberingSystem });
     }
 
     #parts(value, unit) {
@@ -308,7 +305,7 @@ function defineIntl(intl, displayName) {
     region: /^([a-z]{2}|\d{3})$/i,
     script: /^[a-z]{4}$/i,
     currency: /^[a-z]{3}$/i,
-    calendar: /^[a-z\d]{3,8}([-_][a-z\d]{3,8})*$/i,
+    calendar: /^[a-z\d]{3,8}(-[a-z\d]{3,8})*$/i,
   };
   const dateTimeFields = [
     "era",
@@ -1090,8 +1087,7 @@ function defineIntl(intl, displayName) {
       const locale = resolveLocale(locales);
       const given = objectOptions(options);
       readMatcher(given);
-      const system = given.numberingSystem;
-      if (system !== undefined && `${system}` !== "latn") throw new RangeError(`Lokma has no numbering system "${system}"`);
+      new NumberFormat("en-US", { __proto__: null, numberingSystem: given.numberingSystem });
       this.#style = choice(given, "style", [...styles, "digital"], "short");
       this.#units = durationOptions(given, this.#style);
       let digits = given.fractionalDigits;
