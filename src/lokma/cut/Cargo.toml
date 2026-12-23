@@ -1,0 +1,17 @@
+[package]
+name = "lokma_cut"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+bun_zstd.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+bun_highway = { workspace = true, features = ["test_support"] }
