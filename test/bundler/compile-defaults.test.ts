@@ -92,6 +92,49 @@ describe.skipIf(!canTrim)("build --compile without a flag", () => {
     expect(result.exitCode).toBe(0);
   });
 
+  test("mock of node:test stays in a program that forks", async () => {
+    const result = await buildAndRun({
+      "app.ts": `${guard}
+        import { fork } from "node:child_process";
+        import { mock } from "node:test";
+        const spy = mock.fn(() => 1);
+        spy();
+        console.log(spy.mock.callCount());
+        fork("./child.js", [], { env: ${childEnv} }).on("exit", code => console.log("exit", code));
+      `,
+      "child.js": `console.log("child");`,
+    });
+    expect(result.stdout).toBe("1\nchild\nexit 0\n");
+    expect(result.line).toContain("trim: left out the linter, the formatter, the type checker and bunfig.toml");
+    expect(result.exitCode).toBe(0);
+  });
+
+  test("mock of bun:test stays", async () => {
+    const result = await buildAndRun({
+      "app.ts": `${guard}
+        import { mock } from "bun:test";
+        const spy = mock(() => 42);
+        console.log(spy(), spy.mock.calls.length);
+      `,
+    });
+    expect(result.stdout).toBe("42 1\n");
+    expect(result.line).toContain("Bun's command line");
+    expect(result.exitCode).toBe(0);
+  });
+
+  test("Bun.build with check finds a type error", async () => {
+    const result = await buildAndRun({
+      "app.ts": `${guard}
+        const built = await Bun.build({ entrypoints: ["./broken.ts"], check: true, throw: false });
+        console.log(built.success, built.logs.map(log => log.message).join("\\n").includes("TS2322"));
+      `,
+      "broken.ts": `const count: number = "text";\nexport default count;`,
+    });
+    expect(result.stdout).toBe("false true\n");
+    expect(result.line).toContain("the command line stays because the program builds at run time: Bun.build at ");
+    expect(result.exitCode).toBe(0);
+  });
+
   test("image() of a Blob", async () => {
     const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     const result = await buildAndRun({

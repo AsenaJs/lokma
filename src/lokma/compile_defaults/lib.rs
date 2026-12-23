@@ -93,17 +93,55 @@ pub fn left_out_line(parts: Option<&[&str]>, reads_bunfig: bool) -> String {
     }
 }
 
-/// The line of a build whose program can run a script on disk, and therefore keeps the command line. `what` names the word
-/// that says so, and its place.
-pub fn kept_command_line_line(what: &str, reads_bunfig: bool) -> String {
-    let parts = match reads_bunfig {
-        true => "the test runner, the linter, the formatter and the type checker",
-        false => {
-            "the test runner, the linter, the formatter, the type checker and bunfig.toml at the start"
-        }
+/// The name of `Bun.build`, as the proof names what stands in its way.
+pub const BUN_BUILD: &str = "Bun.build";
+
+/// Why a build that trims by itself keeps the command line. Each holds the word or the name that says so, and its place.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum KeptFor {
+    RunsScripts(String),
+    BuildsAtRunTime(String),
+}
+
+/// The tools that leave a program which keeps the command line.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Tools {
+    pub test_runner: bool,
+    /// The linter, the formatter and the type checker.
+    pub code_tools: bool,
+}
+
+/// A tool leaves only where the program does not reach it. The bundler is what runs the type checker and its neighbours.
+pub fn tools_that_leave(reaches_test_runner: bool, reaches_bundler: bool) -> Tools {
+    Tools {
+        test_runner: !reaches_test_runner,
+        code_tools: !reaches_bundler,
+    }
+}
+
+/// The line of a build whose program keeps the command line. `reads_bunfig`: the executable still reads `bunfig.toml`.
+pub fn kept_command_line_line(why: &KeptFor, tools: Tools, reads_bunfig: bool) -> String {
+    let mut parts = Vec::new();
+    if tools.test_runner {
+        parts.push("the test runner");
+    }
+    if tools.code_tools {
+        parts.extend(["the linter", "the formatter", "the type checker"]);
+    }
+    if !reads_bunfig {
+        parts.push("bunfig.toml at the start");
+    }
+    let left_out = match parts.split_last() {
+        None => "nothing".to_string(),
+        Some((only, [])) => (*only).to_string(),
+        Some((last, others)) => format!("{} and {last}", others.join(", ")),
+    };
+    let reason = match why {
+        KeptFor::RunsScripts(what) => format!("the program can run a script on disk: {what}"),
+        KeptFor::BuildsAtRunTime(what) => format!("the program builds at run time: {what}"),
     };
     format!(
-        "trim: left out {parts}; the command line stays because the program can run a script on disk: {what}; --no-trim keeps all of it, --trim leaves the command line out too"
+        "trim: left out {left_out}; the command line stays because {reason}; --no-trim keeps all of it, --trim leaves the command line out too"
     )
 }
 
@@ -202,15 +240,72 @@ mod tests {
     }
 
     #[test]
-    fn a_program_that_runs_scripts_is_told_what_stays() {
-        let line = kept_command_line_line("fork at a.js:1", false);
-        assert!(
-            line.contains("the type checker and bunfig.toml at the start; the command line stays")
+    fn a_tool_leaves_only_where_the_program_does_not_reach_it() {
+        for (reaches_test_runner, reaches_bundler) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let tools = tools_that_leave(reaches_test_runner, reaches_bundler);
+            assert_eq!(tools.test_runner, !reaches_test_runner);
+            assert_eq!(tools.code_tools, !reaches_bundler);
+        }
+    }
+
+    #[test]
+    fn the_line_of_a_kept_command_line_lists_what_left() {
+        let scripts = KeptFor::RunsScripts("fork at a.js:1".to_string());
+        let line = |test_runner, code_tools, reads_bunfig| {
+            kept_command_line_line(
+                &scripts,
+                Tools {
+                    test_runner,
+                    code_tools,
+                },
+                reads_bunfig,
+            )
+        };
+        for (got, left_out) in [
+            (
+                line(true, true, false),
+                "the test runner, the linter, the formatter, the type checker and bunfig.toml at the start",
+            ),
+            (
+                line(true, true, true),
+                "the test runner, the linter, the formatter and the type checker",
+            ),
+            (
+                line(false, true, false),
+                "the linter, the formatter, the type checker and bunfig.toml at the start",
+            ),
+            (
+                line(true, false, false),
+                "the test runner and bunfig.toml at the start",
+            ),
+            (line(true, false, true), "the test runner"),
+            (line(false, false, false), "bunfig.toml at the start"),
+            (line(false, false, true), "nothing"),
+        ] {
+            let start = format!("trim: left out {left_out}; the command line stays because ");
+            assert!(got.starts_with(&start), "{got}");
+        }
+    }
+
+    #[test]
+    fn the_line_of_a_kept_command_line_says_why() {
+        let tools = tools_that_leave(false, false);
+        let line = kept_command_line_line(
+            &KeptFor::RunsScripts("fork at a.js:1".to_string()),
+            tools,
+            false,
         );
-        assert!(line.contains(
-            "a script on disk: fork at a.js:1; --no-trim keeps all of it, --trim leaves"
-        ));
-        assert!(!kept_command_line_line("fork at a.js:1", true).contains("bunfig"));
+        assert!(line.contains("because the program can run a script on disk: fork at a.js:1; --no-trim keeps all of it, --trim leaves"));
+        let line = kept_command_line_line(
+            &KeptFor::BuildsAtRunTime("Bun.build at b.js:2".to_string()),
+            tools,
+            false,
+        );
+        assert!(
+            line.contains("because the program builds at run time: Bun.build at b.js:2; --no-trim")
+        );
     }
 
     #[test]
