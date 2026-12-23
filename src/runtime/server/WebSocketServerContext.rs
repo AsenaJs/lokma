@@ -304,6 +304,10 @@ pub(crate) fn on_create(
         }
     }
 
+    if server.compression != 0 {
+        super::lokma_compression::refuse_without_compression(global_object)?;
+    }
+
     if let Some(value) = object.get(global_object, "maxPayloadLength")? {
         if !value.is_undefined_or_null() {
             if !value.is_any_int() {

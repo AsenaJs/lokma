@@ -289,6 +289,17 @@ for (const [condition, names] of [
   ],
   ["never", ["bun_runtime::cli::arguments::parse_build_command_options"]],
   ["p:process.stderr", ["lk_stream_of_errors_use"]],
+  ["always", ["<bun_uws_sys::h3::Endpoint>::stop"]],
+  ["q:h3 q:http3 m:node:quic", ["<bun_uws_sys::h3::Endpoint>::listen", "uws_h3_app_close"]],
+  [
+    "p:Bun.Archive m:node:zlib",
+    ["bun_runtime::api::archive::error_to_js", "bun_runtime::api::archive::dos_time_to_ms"],
+  ],
+  ["p:Bun.Archive", ["<bun_runtime::api::archive::Archive>::write_to_blob"]],
+  [
+    "q:perMessageDeflate n:WebSocket m:ws m:undici",
+    ["lokma_compression_use", "<bun_websocket::deflate::Deflate>::new"],
+  ],
 ] as const)
   for (const name of names) assert.equal(conditionOf(name), condition, name);
 for (const name of ["Zig__GlobalObject__utilInspectFunction", "mod:internal:util/inspect", "mod:stylizeWithNoColor"]) {
@@ -296,6 +307,10 @@ for (const name of ["Zig__GlobalObject__utilInspectFunction", "mod:internal:util
   for (const word of ["g:URL", "m:node:events", "p:Bun.inspect"]) assert.ok(words.includes(word), `${word} of ${name}`);
   for (const word of ["q:on", "q:once", "q:custom"]) assert.ok(!words.includes(word), `${word} of ${name}`);
 }
+
+for (const name of ["<bun_http::ssl_config::Builder>::build", "<bun_http::ssl_config::SSLConfig>::as_usockets"])
+  for (const word of ["q:tls", "m:node:tls", "m:node:https", "g:fetch"])
+    assert.ok(conditionOf(name)?.split(" ").includes(word), `${word} of ${name}`);
 
 const output = process.argv[2]!;
 mkdirSync(output, { recursive: true });

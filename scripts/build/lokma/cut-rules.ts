@@ -129,6 +129,11 @@ const lazyBuiltinModule = 4;
 const lazyBuiltinFunctions = [5, 6];
 const bindgenBuiltin = 5;
 const bindgenAlias = 6;
+/**
+ * Properties with a getter. `console.log` of an object reads them all, and no text of the program has their names. It takes
+ * a getter that throws for `undefined`, so one that was left out would print a wrong value without an error.
+ */
+const bindgenAccessors = [1, 2];
 
 const objectOf: Record<string, string> = {
   bun_object_table: "p:Bun.",
@@ -152,7 +157,7 @@ const glue = /(^|\/)lokma(\.c)?\.o$/;
 const asksForClass =
   /^Bun__Bindgen__\w+__(fromJS|fromJSDirect|isInstance|memoryCost|estimatedSize|finalize|visit\w*)$|^bindgen_\w+_js\w+Prototype(Function|Getter|Setter)_|^jsFunctionInherits$|^bindgen_(class_of|is_instance)/;
 const releases =
-  /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_(simdutf_use_fast|options_use|command_line_use)$|^lk_(parser|stream_of_errors)_use$|::fix_dead_code_elimination$/;
+  /^core::ptr::drop_glue::<|^core::mem::drop::<| as core::ops::drop::Drop>::drop|^lokma_(simdutf_use_fast|options_use|command_line_use|compression_use)$|^lk_(parser|stream_of_errors)_use$|::fix_dead_code_elimination$/;
 /** Functions that only say that a part is there. One that shares its code with another function would not be left out. */
 const saysThatPartIsThere = /^lokma_\w+_use(_fast)?$|^lk_\w+_use$/;
 /** An executable with a program in it runs no command. */
@@ -402,7 +407,8 @@ class RuleBuilder {
         const isAlways =
           row.name === undefined ||
           row.name.startsWith("[Symbol.") ||
-          (kind === "classes" && (row.key !== 0 || row.kind === bindgenBuiltin));
+          (kind === "classes" && (row.key !== 0 || row.kind === bindgenBuiltin)) ||
+          (kind === "classes" && bindgenAccessors.includes(row.kind) && !this.#label[table]!.endsWith("_constructor"));
         if (isAlways) this.#edge(table, row.node);
         else
           this.#when(
