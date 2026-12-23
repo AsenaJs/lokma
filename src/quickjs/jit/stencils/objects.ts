@@ -141,3 +141,69 @@ export class ElfFile extends ObjectFile {
     return Number(/^\.rodata\.cst(\d+)$/.exec(this.sections[section].name)?.[1] ?? 0);
   }
 }
+
+const LC_SYMTAB = 0x2;
+const LC_SEGMENT_64 = 0x19;
+const N_SECT = 0x0e;
+const ARM64_RELOC_ADDEND = 10;
+const MACH_KINDS: Record<number, RelocationKind> = { 2: "branch", 3: "page", 4: "offset" };
+
+/** Mach-O for arm64. Symbols have an underscore in front, which is taken away. `ltmp0` and so on are marks of the assembler. */
+export class MachFile extends ObjectFile {
+  readonly #relocations: { offset: number; count: number }[] = [];
+
+  constructor(readonly data: Buffer) {
+    super();
+    const addresses: number[] = [];
+    let table = 0;
+    for (let o = 32, i = data.readUInt32LE(16); i > 0; i--, o += data.readUInt32LE(o + 4)) {
+      const command = data.readUInt32LE(o);
+      if (command === LC_SYMTAB) table = o;
+      if (command !== LC_SEGMENT_64) continue;
+      for (let s = o + 72, n = data.readUInt32LE(o + 64); n > 0; n--, s += 80) {
+        const start = data.readUInt32LE(s + 48);
+        this.sections.push({
+          name: data.toString("latin1", s, s + 16).replace(/\0.*$/s, ""),
+          bytes: data.subarray(start, start === 0 ? 0 : start + u64(data, s + 40)),
+        });
+        addresses.push(u64(data, s + 32));
+        this.#relocations.push({ offset: data.readUInt32LE(s + 56), count: data.readUInt32LE(s + 60) });
+      }
+    }
+    if (!table) throw new Error("the object has no symbols");
+    const strings = data.readUInt32LE(table + 16);
+    for (let o = data.readUInt32LE(table + 8), n = data.readUInt32LE(table + 12); n > 0; n--, o += 16) {
+      const section = (data[o + 4] & N_SECT) === N_SECT ? data[o + 5] - 1 : undefined;
+      this.symbols.push({
+        name: textAt(data, strings + data.readUInt32LE(o)).replace(/^_|^ltmp\d+$/, ""),
+        section,
+        value: section === undefined ? 0 : u64(data, o + 8) - addresses[section],
+      });
+    }
+  }
+
+  relocations(section: number): Relocation[] {
+    const { offset, count } = this.#relocations[section];
+    const found: Relocation[] = [];
+    let addend = 0;
+    for (let o = offset; o < offset + 8 * count; o += 8) {
+      const word = this.data.readUInt32LE(o + 4);
+      const type = word >>> 28;
+      const number = word & 0xffffff;
+      if (type === ARM64_RELOC_ADDEND) {
+        addend = (number << 8) >> 8;
+        continue;
+      }
+      const kind = MACH_KINDS[type];
+      const isOfSymbol = (word >>> 27) & 1;
+      if (!kind || !isOfSymbol) throw new Error(`relocation ${type} in ${this.sections[section].name}`);
+      found.push({ at: this.data.readUInt32LE(o), kind, symbol: this.symbols[number], addend, behind: 0 });
+      addend = 0;
+    }
+    return found;
+  }
+
+  sizeOfConstants(section: number): number {
+    return Number(/^__literal(\d+)$/.exec(this.sections[section].name)?.[1] ?? 0);
+  }
+}

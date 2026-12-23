@@ -12,7 +12,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { arm64, type Hole, type Processor, x64 } from "./stencils/processors.ts";
-import { ElfFile, type ObjectFile, type Relocation } from "./stencils/objects.ts";
+import { ElfFile, MachFile, type ObjectFile, type Relocation } from "./stencils/objects.ts";
 
 const COMPILER = 23;
 const here = import.meta.dirname;
@@ -39,6 +39,12 @@ const TARGETS: Record<string, Target> = {
     read: data => new ElfFile(data),
     flags: ["--target=aarch64-linux-gnu", "-fpie"],
     headers: ["aarch64-linux-gnu", "generic-glibc", "aarch64-linux-any", "any-linux-any"],
+  },
+  macos_arm64: {
+    processor: arm64,
+    read: data => new MachFile(data),
+    flags: ["--target=arm64-apple-macos13"],
+    headers: ["any-darwin-any"],
   },
 };
 
