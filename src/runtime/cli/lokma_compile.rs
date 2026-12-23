@@ -1,11 +1,13 @@
 //! What `lokma build --compile` leaves out by itself, from the side of the build: the flags of the command line, and the
 //! files that the bundler wrote. The decisions are those of `lokma_compile_defaults`.
 
+use std::borrow::Cow;
+
 use bun_ast::Loader;
 use bun_bundler::options::{self, OutputFile, OutputKind};
 use bun_core::{Global, Ordinal, Output, ZBox};
 use bun_options_types::compile_target::CompileTarget;
-use bun_options_types::trim::TrimRequest;
+use bun_options_types::trim::{TrimFeature, TrimRequest};
 use bun_standalone_graph::StandaloneModuleGraph::Flags as StandaloneFlags;
 use bun_standalone_graph::with_executable_image;
 use bun_trim::{ProgramUse, RuntimeRequirement, SealedProgram, TrimPlan};
@@ -152,6 +154,9 @@ impl Maps {
 pub(crate) enum Sealed {
     /// The build asked for neither `--sealed` nor the proof.
     No,
+    /// The build trims by itself, and the program can run a script on disk, as `what` says. `reads_bunfig`: the
+    /// executable reads `bunfig.toml`.
+    RunsScripts { what: String, reads_bunfig: bool },
     /// `--sealed`.
     Promised(SealedProgram),
     /// No code arrives that the build has not seen.
@@ -176,7 +181,8 @@ impl Sealed {
         let sealed = if trim.sealed {
             Sealed::Promised(read_program(output_files, format, None))
         } else if trim.seals_if_proven {
-            prove(output_files, format, flags, exec_argv)
+            runs_scripts(output_files, flags, exec_argv)
+                .unwrap_or_else(|| prove(output_files, format, flags, exec_argv))
         } else {
             Sealed::No
         };
@@ -187,7 +193,25 @@ impl Sealed {
     pub(crate) fn program(&self) -> Option<&SealedProgram> {
         match self {
             Sealed::Promised(program) | Sealed::Proven(program) => Some(program),
-            Sealed::No | Sealed::InTheWay { .. } => None,
+            Sealed::No | Sealed::RunsScripts { .. } | Sealed::InTheWay { .. } => None,
+        }
+    }
+
+    /// What is planned with in place of `asked`. A script on disk may need any part of the command line, so only what it is
+    /// not expected to need leaves, as with `trim: { allow: ["cli"], remove: ["test", "lint", "fmt", "check"] }`.
+    pub(crate) fn request<'a>(&self, asked: &'a TrimRequest) -> Cow<'a, TrimRequest> {
+        match self {
+            Sealed::RunsScripts { .. } => Cow::Owned(TrimRequest {
+                allow: vec![TrimFeature::Cli],
+                remove: vec![
+                    TrimFeature::Test,
+                    TrimFeature::Lint,
+                    TrimFeature::Fmt,
+                    TrimFeature::Check,
+                ],
+                ..asked.clone()
+            }),
+            _ => Cow::Borrowed(asked),
         }
     }
 
@@ -195,6 +219,12 @@ impl Sealed {
     pub(crate) fn lines(&self, plan: &TrimPlan) -> Vec<String> {
         match self {
             Sealed::No => Vec::new(),
+            Sealed::RunsScripts { what, reads_bunfig } => {
+                vec![lokma_compile_defaults::kept_command_line_line(
+                    what,
+                    *reads_bunfig,
+                )]
+            }
             Sealed::Promised(program) => vec![promised_line(program, plan)],
             Sealed::Proven(program) => {
                 let parts = left_out(program, plan);
@@ -239,6 +269,33 @@ fn promised_line(program: &SealedProgram, plan: &TrimPlan) -> String {
     };
     push_unread(&mut line, program);
     line
+}
+
+/// Decided from the text of the files that are run, before their bytecode is read.
+fn runs_scripts(
+    output_files: &[OutputFile],
+    flags: StandaloneFlags,
+    exec_argv: &[u8],
+) -> Option<Sealed> {
+    let run: Vec<usize> = (0..output_files.len())
+        .filter(|&index| is_run(&output_files[index]))
+        .collect();
+    let found = lokma_compile_defaults::runs_scripts_on_disk(
+        run.iter()
+            .map(|&index| output_files[index].value.as_slice()),
+    )?;
+    let place = Obstacle {
+        what: found.word.to_string(),
+        file: run[found.text],
+        line: found.line,
+        column: found.column,
+        module: None,
+    };
+    let settings = crate::cli::compile_command::trim_settings_of(flags, exec_argv, false);
+    Some(Sealed::RunsScripts {
+        what: describe(&place, output_files, &mut None),
+        reads_bunfig: settings.autoloads_bunfig,
+    })
 }
 
 fn prove(

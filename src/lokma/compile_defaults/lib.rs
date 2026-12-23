@@ -1,13 +1,16 @@
 //! What `lokma build --compile` leaves out by itself. Without a flag the command line of the runtime leaves, as with
 //! `--trim`. The parts that the program does not reach leave too, as with `--sealed`, where the build can prove that no
-//! code arrives which it has not seen. `--no-trim` keeps all of it. What the build reads from its own output and from
-//! the command line is in `src/runtime/cli/lokma_compile.rs`.
+//! code arrives which it has not seen. A program that can run a script on disk keeps the command line, and loses only
+//! what such a script is not expected to need. `--no-trim` keeps all of it. What the build reads from its own output and
+//! from the command line is in `src/runtime/cli/lokma_compile.rs`.
 
 #![forbid(unsafe_code)]
 
 mod proof;
+mod scripts;
 
 pub use proof::{NO_FILE, Obstacle, Proof, Seen};
+pub use scripts::{ScriptRunner, runs_scripts_on_disk};
 
 #[cfg(test)]
 use bun_sema_standalone as _;
@@ -88,6 +91,20 @@ pub fn left_out_line(parts: Option<&[&str]>, reads_bunfig: bool) -> String {
         ),
         _ => format!("trim: left out {COMMAND_LINE}{others}; --no-trim keeps them"),
     }
+}
+
+/// The line of a build whose program can run a script on disk, and therefore keeps the command line. `what` names the word
+/// that says so, and its place.
+pub fn kept_command_line_line(what: &str, reads_bunfig: bool) -> String {
+    let parts = match reads_bunfig {
+        true => "the test runner, the linter, the formatter and the type checker",
+        false => {
+            "the test runner, the linter, the formatter, the type checker and bunfig.toml at the start"
+        }
+    };
+    format!(
+        "trim: left out {parts}; the command line stays because the program can run a script on disk: {what}; --no-trim keeps all of it, --trim leaves the command line out too"
+    )
 }
 
 /// How many obstacles the line names.
@@ -182,6 +199,18 @@ mod tests {
             assert!(!left_out_line(parts, true).contains("bunfig"));
             assert!(left_out_line(parts, true).contains("fork()) and BUN_BE_BUN=1"));
         }
+    }
+
+    #[test]
+    fn a_program_that_runs_scripts_is_told_what_stays() {
+        let line = kept_command_line_line("fork at a.js:1", false);
+        assert!(
+            line.contains("the type checker and bunfig.toml at the start; the command line stays")
+        );
+        assert!(line.contains(
+            "a script on disk: fork at a.js:1; --no-trim keeps all of it, --trim leaves"
+        ));
+        assert!(!kept_command_line_line("fork at a.js:1", true).contains("bunfig"));
     }
 
     #[test]
