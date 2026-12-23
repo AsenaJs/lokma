@@ -1,0 +1,539 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -444,6 +444,8 @@
+     /// Set for good by the first context that holds its jobs back: until then nobody asks whose queue a job belongs to.
+     bool has_held_jobs;
+     JSValue async_context;
++    /// That of whoever runs the jobs. Borrowed, the loop of the jobs holds it.
++    JSValueConst async_context_of_jobs;
+ 
+     bool module_normalize_has_attr;
+     union {
+@@ -645,6 +647,10 @@
+     */
+     uint8_t std_array_prototype : 1;
+     uint8_t std_array_iterator : 1;
++    /// Nobody has written to `Promise.prototype.then` or given `Object.prototype` a `then`.
++    uint8_t std_promise_then : 1;
++    /// Nobody has written to `Promise.prototype.constructor` or `Promise[Symbol.species]`.
++    uint8_t std_promise_species : 1;
+     uint8_t holds_jobs : 1;
+ 
+     JSShape *array_shape;   /* initial shape for Array objects */
+@@ -1261,7 +1267,9 @@
+ typedef struct JSPromiseData {
+     uint64_t promise_state : 2;
+     uint64_t is_handled : 1;
+-    uint64_t reactions : 61;
++    /// Made by `then()`, `catch()` or `finally()`: no script has functions that settle it.
++    uint64_t is_derived : 1;
++    uint64_t reactions : 60;
+     JSValue promise_result;
+ } JSPromiseData;
+ 
+@@ -1652,6 +1660,7 @@
+                                             JSValueConst promise,
+                                             JSValueConst *resolve_reject,
+                                             JSValueConst *cap_resolving_funcs);
++static int js_promise_wait_for(JSContext *ctx, JSValueConst promise, JSValueConst *handlers);
+ static JSValue js_promise_resolve(JSContext *ctx, JSValueConst this_val,
+                                   int argc, JSValueConst *argv, int magic);
+ static JSValue js_promise_then(JSContext *ctx, JSValueConst this_val,
+@@ -2631,6 +2640,7 @@
+     init_list_head(&rt->t2_codes);
+     t2_read_switches();
+     rt->async_context = JS_UNDEFINED;
++    rt->async_context_of_jobs = JS_UNDEFINED;
+ 
+     rt->random_bytes = random_bytes;
+     rt->random_opaque = random_opaque;
+@@ -9893,9 +9903,35 @@
+     }
+ }
+ 
++/// `finally()`, `Promise.all()` and its like take a shorter way while `then`, `constructor` and `Symbol.species` of the built-in promise
++/// are what they were at the start. Whoever wrote to one of them has lost that for good, also when the old value comes back, as in Bun.
++static no_inline __attribute__((cold)) void js_lose_std_promise(JSRuntime *rt, JSObject *p, JSAtom prop)
++{
++    struct list_head *el;
++
++    if (prop != JS_ATOM_then && prop != JS_ATOM_constructor && prop != JS_ATOM_Symbol_species)
++        return;
++    list_for_each(el, &rt->context_list) {
++        JSContext *c = list_entry(el, JSContext, link);
++        if (!c->std_promise_then && !c->std_promise_species)
++            continue;
++        if (p == JS_VALUE_GET_OBJ(c->class_proto[JS_CLASS_PROMISE])) {
++            if (prop == JS_ATOM_then)
++                c->std_promise_then = false;
++            else if (prop == JS_ATOM_constructor)
++                c->std_promise_species = false;
++        } else if (prop == JS_ATOM_then && p == JS_VALUE_GET_OBJ(c->class_proto[JS_CLASS_OBJECT])) {
++            c->std_promise_then = false;
++        } else if (prop == JS_ATOM_Symbol_species && p == JS_VALUE_GET_OBJ(c->promise_ctor)) {
++            c->std_promise_species = false;
++        }
++    }
++}
++
+ static inline bool js_is_iteration_name(JSAtom prop)
+ {
+-    return prop == JS_ATOM_Symbol_iterator || prop == JS_ATOM_constructor || prop == JS_ATOM_next || prop == JS_ATOM_return;
++    return prop == JS_ATOM_Symbol_iterator || prop == JS_ATOM_constructor || prop == JS_ATOM_next || prop == JS_ATOM_return ||
++        prop == JS_ATOM_then || prop == JS_ATOM_Symbol_species;
+ }
+ 
+ /// Loops over arrays and copies of arrays take a short cut while the four prototypes that an iteration of an array asks have what they
+@@ -9905,6 +9941,9 @@
+ {
+     if (prop != JS_ATOM_NULL && !js_is_iteration_name(prop))
+         return;
++    js_lose_std_promise(ctx->rt, p, prop);
++    if (prop == JS_ATOM_then || prop == JS_ATOM_Symbol_species)
++        return;
+     struct list_head *el;
+     list_for_each(el, &ctx->rt->context_list) {
+         JSContext *c = list_entry(el, JSContext, link);
+@@ -12614,6 +12653,8 @@
+         if (js_shape_prepare_update(ctx, p, pprs))
+             return -1;
+         (*pprs)->flags = flags;
++        if (unlikely(p->is_prototype))
++            js_lose_std_promise(ctx->rt, p, (*pprs)->atom);
+     }
+     return 0;
+ }
+@@ -12729,7 +12770,9 @@
+                         }
+                     }
+                 }
+-                if (unlikely(p->is_prototype))
++                if (unlikely(p->is_prototype) &&
++                    (((flags & JS_PROP_HAS_GET) && new_getter != pr->u.getset.getter) ||
++                     ((flags & JS_PROP_HAS_SET) && new_setter != pr->u.getset.setter)))
+                     js_check_std_array_iterator(ctx, p, prop);
+                 if (flags & JS_PROP_HAS_GET) {
+                     if (pr->u.getset.getter)
+@@ -12813,7 +12856,7 @@
+                     return res;
+                 } else {
+                     if (flags & JS_PROP_HAS_VALUE) {
+-                        if (unlikely(p->is_prototype))
++                        if (unlikely(p->is_prototype) && !js_same_value(ctx, pr->u.value, val))
+                             js_check_std_array_iterator(ctx, p, prop);
+                         JS_FreeValue(ctx, pr->u.value);
+                         pr->u.value = js_dup(val);
+@@ -32157,8 +32200,6 @@
+ /* execute the finally blocks before return */
+ static void emit_return(JSParseState *s, bool hasval)
+ {
+-    BlockEnv *top;
+-
+     if (s->cur_func->func_kind != JS_FUNC_NORMAL) {
+         if (!hasval) {
+             /* no value: direct return in case of async generator */
+@@ -35735,8 +35776,7 @@
+     evaluate_resolving_funcs[0] = JS_NewCFunctionData(ctx, js_load_module_fulfilled, 0, phase, 3, func_data);
+     evaluate_resolving_funcs[1] = JS_NewCFunctionData(ctx, js_load_module_rejected, 0, 0, 3, func_data);
+     JS_FreeValue(ctx, func_obj);
+-    ret = js_promise_then(ctx, evaluate_promise, 2, vc(evaluate_resolving_funcs));
+-    JS_FreeValue(ctx, ret);
++    js_promise_wait_for(ctx, evaluate_promise, vc(evaluate_resolving_funcs));
+     JS_FreeValue(ctx, evaluate_resolving_funcs[0]);
+     JS_FreeValue(ctx, evaluate_resolving_funcs[1]);
+     JS_FreeValue(ctx, evaluate_promise);
+@@ -36278,7 +36318,7 @@
+ static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
+ {
+     JSValue promise, m_obj;
+-    JSValue resolve_funcs[2], ret_val;
++    JSValue resolve_funcs[2];
+     promise = js_async_function_call1(ctx, m->func_obj, JS_UNDEFINED, 0, NULL,
+                                       &m->body);
+     if (JS_IsException(promise))
+@@ -36286,8 +36326,7 @@
+     m_obj = JS_NewModuleValue(ctx, m);
+     resolve_funcs[0] = JS_NewCFunctionData(ctx, js_async_module_execution_fulfilled, 0, 0, 1, vc(&m_obj));
+     resolve_funcs[1] = JS_NewCFunctionData(ctx, js_async_module_execution_rejected, 1, 0, 1, vc(&m_obj));
+-    ret_val = js_promise_then(ctx, promise, 2, vc(resolve_funcs));
+-    JS_FreeValue(ctx, ret_val);
++    js_promise_wait_for(ctx, promise, vc(resolve_funcs));
+     JS_FreeValue(ctx, m_obj);
+     JS_FreeValue(ctx, resolve_funcs[0]);
+     JS_FreeValue(ctx, resolve_funcs[1]);
+@@ -60866,39 +60905,26 @@
+     s->is_handled = true;
+ }
+ 
+-/// Whether `v` is a promise without properties of its own whose prototype is that of `ctx`.
+-static inline bool js_promise_is_plain(JSContext *ctx, JSValueConst v)
++/// Whether `v` is a promise that asks Promise.prototype of `ctx` for `name`, which nobody has given to the promise itself.
++static inline bool js_promise_inherits(JSContext *ctx, JSValueConst v, JSAtom name)
+ {
+     if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
+         return false;
+     JSObject *p = JS_VALUE_GET_OBJ(v);
+-    return p->class_id == JS_CLASS_PROMISE && p->shape->prop_count == 0 && p->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE]);
+-}
+-
+-/// Whether a plain promise answers `constructor` with the constructor of `ctx`. Asks the property itself, runs no script.
+-static inline bool js_promise_has_std_ctor(JSContext *ctx)
+-{
+-    JSProperty *pr;
+-    JSShapeProperty *prs = find_own_property(&pr, JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE]), JS_ATOM_constructor);
+-    return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_OBJECT &&
+-        JS_VALUE_GET_OBJ(pr->u.value) == JS_VALUE_GET_OBJ(ctx->promise_ctor);
++    return p->class_id == JS_CLASS_PROMISE && p->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE]) &&
++        (p->shape->prop_count == 0 || !find_own_property1(p, name));
+ }
+ 
+-/// Whether the constructor of `ctx` answers `Symbol.species` with itself, by a getter of the engine.
+-static inline bool js_promise_has_std_species(JSContext *ctx)
++/// Whether `then()` of the promise `v` would neither run script nor make anything but a promise of `ctx`.
++static inline bool js_promise_follows_std(JSContext *ctx, JSValueConst v)
+ {
+-    JSProperty *pr;
+-    JSShapeProperty *prs = find_own_property(&pr, JS_VALUE_GET_OBJ(ctx->promise_ctor), JS_ATOM_Symbol_species);
+-    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_GETSET || !pr->u.getset.getter)
+-        return false;
+-    JSObject *getter = pr->u.getset.getter;
+-    return getter->class_id == JS_CLASS_C_FUNCTION && getter->u.cfunc.c_function.getter == js_get_this;
++    return ctx->std_promise_species && js_promise_inherits(ctx, v, JS_ATOM_constructor);
+ }
+ 
+-/// Whether `then()` of the promise `v` would neither run script nor make anything but a promise of `ctx`.
+-static inline bool js_promise_follows_std(JSContext *ctx, JSValueConst v)
++/// Whether `then` of `v` is the function that promises of `ctx` have at the start. Runs no script.
++static inline bool js_promise_has_std_then(JSContext *ctx, JSValueConst v)
+ {
+-    return js_promise_is_plain(ctx, v) && js_promise_has_std_ctor(ctx) && js_promise_has_std_species(ctx);
++    return ctx->std_promise_then && js_promise_inherits(ctx, v, JS_ATOM_then);
+ }
+ 
+ /// Whether `then` is the function that Promise.prototype of `ctx` has at the start.
+@@ -60951,6 +60977,13 @@
+ #define promise_trace(...)
+ #endif
+ 
++/// For the rest of a job in which no function of a script runs. What it rejects or passes on belongs to nobody's async context: the job
++/// goes on in that of whoever runs the jobs, as in Bun.
++static void js_leave_async_context(JSRuntime *rt)
++{
++    JS_SetAsyncContext(rt, js_dup(rt->async_context_of_jobs));
++}
++
+ static JSValue promise_reaction_job(JSContext *ctx, int argc,
+                                     JSValueConst *argv)
+ {
+@@ -60969,6 +61002,8 @@
+     JSAsyncFunctionData *waiting = js_async_handler(handler);
+     if (waiting)
+         return js_async_function_go_on(ctx, waiting, arg, is_reject);
++    if (JS_IsUninitialized(handler) || JS_IsUndefined(handler) || JS_IsNull(argv[0]))
++        js_leave_async_context(ctx->rt);
+     if (JS_IsUninitialized(handler))
+         return js_promise_settle(ctx, argv[0], arg, is_reject);
+ 
+@@ -60987,13 +61022,15 @@
+             return JS_EXCEPTION;
+         res = JS_GetException(ctx);
+     }
++    if (JS_IsUninitialized(res))
++        return JS_UNDEFINED;
+     func = argv[is_reject];
+     /* as an extension, we support undefined as value to avoid
+        creating a dummy promise in the 'await' implementation of async
+        functions */
+     if (js_promise_of(func)) {
+         res2 = js_promise_settle(ctx, func, res, is_reject);
+-    } else if (!JS_IsUndefined(func)) {
++    } else if (JS_IsObject(func)) {
+         res2 = JS_Call(ctx, func, JS_UNDEFINED, 1, vc(&res));
+     } else {
+         res2 = JS_UNDEFINED;
+@@ -61550,7 +61587,7 @@
+ 
+     if (!JS_IsObject(this_val))
+         return JS_ThrowTypeError(ctx, "|this| is not an object");
+-    if (!is_reject && js_promise_is_plain(ctx, argv[0]) && js_promise_has_std_ctor(ctx) &&
++    if (!is_reject && js_promise_follows_std(ctx, argv[0]) &&
+         JS_VALUE_GET_OBJ(this_val) == JS_VALUE_GET_OBJ(ctx->promise_ctor))
+         return js_dup(argv[0]);
+     if (!is_reject && js_promise_of(argv[0])) {
+@@ -61745,6 +61782,33 @@
+ }
+ 
+ /* magic = 0: Promise.all 1: Promise.allSettled */
++/// `promise`, which is freed, is a member of `Promise.all()`, `allSettled()`, `any()` or `race()`: calls its `then()`. The promise
++/// that a `then()` of the engine would make is seen by nobody, so it is not made, as in Bun. `was_given` says that the script gave the
++/// promise itself. Then its species is asked for, unless it is known, and another one gets its `then()`. `null` in place of the functions
++/// that take the result tells promise_reaction_job() that the handlers are of the engine.
++static JSValue js_promise_follow_member(JSContext *ctx, JSValue promise, bool was_given, JSValueConst *handlers)
++{
++    JSValueConst nowhere[2] = { JS_NULL, JS_NULL };
++    bool is_direct = !ctx->rt->promise_hook && js_promise_has_std_then(ctx, promise);
++    int ret;
++
++    if (is_direct && !js_promise_follows_std(ctx, promise) &&
++        (was_given || js_promise_of(promise)->promise_state != JS_PROMISE_FULFILLED)) {
++        JSValue ctor = JS_SpeciesConstructor(ctx, promise, ctx->promise_ctor);
++        if (JS_IsException(ctor)) {
++            JS_FreeValue(ctx, promise);
++            return ctor;
++        }
++        is_direct = js_same_value(ctx, ctor, ctx->promise_ctor);
++        JS_FreeValue(ctx, ctor);
++    }
++    if (!is_direct)
++        return JS_InvokeFree(ctx, promise, JS_ATOM_then, 2, handlers);
++    ret = perform_promise_then(ctx, promise, handlers, nowhere);
++    JS_FreeValue(ctx, promise);
++    return ret ? JS_EXCEPTION : JS_UNDEFINED;
++}
++
+ static JSValue js_promise_all(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv, int magic)
+ {
+@@ -61754,6 +61818,7 @@
+     JSValue promise_resolve = JS_UNDEFINED, iter = JS_UNDEFINED;
+     JSValueConst then_args[2], resolve_element_data[5];
+     int done, index, is_zero, is_promise_any = (magic == PROMISE_MAGIC_any);
++    bool was_given;
+ 
+     if (!JS_IsObject(this_val))
+         return JS_ThrowTypeError(ctx, "|this| is not an object");
+@@ -61802,6 +61867,7 @@
+                 goto fail_reject;
+             if (done)
+                 break;
++            was_given = JS_IsPromise(item);
+             next_promise = JS_Call(ctx, promise_resolve,
+                                    this_val, 1, vc(&item));
+             JS_FreeValue(ctx, item);
+@@ -61850,7 +61916,7 @@
+ 
+             then_args[0] = resolve_element;
+             then_args[1] = reject_element;
+-            ret = JS_InvokeFree(ctx, next_promise, JS_ATOM_then, 2, then_args);
++            ret = js_promise_follow_member(ctx, next_promise, was_given, then_args);
+             JS_FreeValue(ctx, resolve_element);
+             JS_FreeValue(ctx, reject_element);
+             if (check_exception_free(ctx, ret))
+@@ -61898,6 +61964,7 @@
+     JSValue next_method = JS_UNDEFINED, iter = JS_UNDEFINED;
+     JSValue promise_resolve = JS_UNDEFINED;
+     int done;
++    bool was_given;
+ 
+     if (!JS_IsObject(this_val))
+         return JS_ThrowTypeError(ctx, "|this| is not an object");
+@@ -61934,6 +62001,7 @@
+                 goto fail_reject;
+             if (done)
+                 break;
++            was_given = JS_IsPromise(item);
+             next_promise = JS_Call(ctx, promise_resolve,
+                                    this_val, 1, vc(&item));
+             JS_FreeValue(ctx, item);
+@@ -61942,8 +62010,7 @@
+                 JS_IteratorClose(ctx, iter, true);
+                 goto fail_reject;
+             }
+-            ret = JS_InvokeFree(ctx, next_promise, JS_ATOM_then, 2,
+-                                vc(resolving_funcs));
++            ret = js_promise_follow_member(ctx, next_promise, was_given, vc(resolving_funcs));
+             if (check_exception_free(ctx, ret))
+                 goto fail_reject1;
+         }
+@@ -62016,6 +62083,13 @@
+     return 0;
+ }
+ 
++/// As `then()`, for the engine itself: makes no promise and asks no property that script can see.
++static int js_promise_wait_for(JSContext *ctx, JSValueConst promise, JSValueConst *handlers)
++{
++    JSValueConst nowhere[2] = { JS_UNDEFINED, JS_UNDEFINED };
++    return perform_promise_then(ctx, promise, handlers, nowhere);
++}
++
+ /// Lets the async function go on when `value`, which is freed, has settled.
+ static int js_promise_await(JSContext *ctx, JSAsyncFunctionData *s, JSValue value)
+ {
+@@ -62043,7 +62117,7 @@
+                                int argc, JSValueConst *argv)
+ {
+     JSValue ctor, result_promise, resolving_funcs[2];
+-    bool have_promise_hook;
++    bool have_promise_hook, is_derived;
+     JSValueLink link;
+     JSPromiseData *s;
+     JSRuntime *rt;
+@@ -62053,10 +62127,8 @@
+     if (!s)
+         return JS_EXCEPTION;
+ 
+-    if (js_promise_follows_std(ctx, this_val))
+-        ctor = JS_UNDEFINED;
+-    else
+-        ctor = JS_SpeciesConstructor(ctx, this_val, JS_UNDEFINED);
++    is_derived = js_promise_follows_std(ctx, this_val);
++    ctor = is_derived ? JS_UNDEFINED : JS_SpeciesConstructor(ctx, this_val, JS_UNDEFINED);
+     if (JS_IsException(ctor))
+         return ctor;
+     rt = ctx->rt;
+@@ -62069,6 +62141,7 @@
+     if (JS_IsUndefined(ctor) || js_same_value(ctx, ctor, ctx->promise_ctor)) {
+         result_promise = js_promise_new_plain(ctx);
+         if (!JS_IsException(result_promise)) {
++            js_promise_of(result_promise)->is_derived = is_derived;
+             resolving_funcs[0] = js_dup(result_promise);
+             resolving_funcs[1] = js_dup(result_promise);
+         }
+@@ -62116,6 +62189,8 @@
+                                               int argc, JSValueConst *argv,
+                                               int magic, JSValueConst *func_data)
+ {
++    if (magic)
++        js_leave_async_context(ctx->rt);
+     return js_dup(func_data[0]);
+ }
+ 
+@@ -62123,6 +62198,8 @@
+                                           int argc, JSValueConst *argv,
+                                           int magic, JSValueConst *func_data)
+ {
++    if (magic)
++        js_leave_async_context(ctx->rt);
+     return JS_Throw(ctx, js_dup(func_data[0]));
+ }
+ 
+@@ -62157,6 +62234,103 @@
+     return ret;
+ }
+ 
++/// The handler of a `finally()` that nobody can tell from its promise: calls the function and settles the promise in the
++/// same job, as Bun does. The specification has two more promises there, and three more jobs. `func_data` is the
++/// function and the promise. Gives JS_UNINITIALIZED when the promise has to wait for what the function returned.
++static JSValue js_promise_finally_job(JSContext *ctx, JSValueConst this_val,
++                                      int argc, JSValueConst *argv,
++                                      int magic, JSValueConst *func_data)
++{
++    JSValueConst handlers[2], results[2] = { func_data[1], func_data[1] };
++    JSValue res, then = JS_UNDEFINED, waited = JS_UNDEFINED, thunk, funcs[2];
++    int ret;
++
++    res = JS_Call(ctx, func_data[0], JS_UNDEFINED, 0, NULL);
++    if (JS_IsException(res))
++        return res;
++    if (JS_IsObject(res)) {
++        if (js_promise_has_std_then(ctx, res)) {
++            waited = js_dup(res);
++        } else {
++            then = JS_GetProperty(ctx, res, JS_ATOM_then);
++            if (JS_IsException(then)) {
++                JS_FreeValue(ctx, res);
++                return JS_EXCEPTION;
++            }
++            if (JS_IsFunction(ctx, then)) {
++                waited = js_promise_new_plain(ctx);
++                if (JS_IsException(waited))
++                    goto fail;
++            }
++        }
++    }
++    if (JS_IsUndefined(waited)) {
++        JS_FreeValue(ctx, then);
++        JS_FreeValue(ctx, res);
++        return magic ? JS_Throw(ctx, js_dup(argv[0])) : js_dup(argv[0]);
++    }
++    thunk = JS_NewCFunctionData(ctx, magic ? js_promise_finally_thrower : js_promise_finally_value_thunk, 0, 1, 1, argv);
++    if (JS_IsException(thunk))
++        goto fail;
++    handlers[0] = thunk;
++    handlers[1] = JS_UNDEFINED;
++    ret = perform_promise_then(ctx, waited, handlers, results);
++    JS_FreeValue(ctx, thunk);
++    if (ret)
++        goto fail;
++    if (JS_IsFunction(ctx, then)) {
++        JSValue called;
++        if (js_create_resolving_functions(ctx, funcs, waited) < 0)
++            goto fail;
++        called = JS_Call(ctx, then, res, 2, vc(funcs));
++        if (JS_IsException(called) && !js_is_stopped(ctx)) {
++            JSValue error = JS_GetException(ctx);
++            called = JS_Call(ctx, funcs[1], JS_UNDEFINED, 1, vc(&error));
++            JS_FreeValue(ctx, error);
++        }
++        JS_FreeValue(ctx, funcs[0]);
++        JS_FreeValue(ctx, funcs[1]);
++        if (JS_IsException(called))
++            goto fail;
++        JS_FreeValue(ctx, called);
++    }
++    JS_FreeValue(ctx, then);
++    JS_FreeValue(ctx, waited);
++    JS_FreeValue(ctx, res);
++    return JS_UNINITIALIZED;
++ fail:
++    JS_FreeValue(ctx, then);
++    JS_FreeValue(ctx, waited);
++    JS_FreeValue(ctx, res);
++    return JS_EXCEPTION;
++}
++
++static JSValue js_promise_finally_directly(JSContext *ctx, JSValueConst promise, JSValueConst on_finally)
++{
++    JSValueConst data[2], results[2];
++    JSValue result = js_promise_new_plain(ctx), handlers[2] = { JS_UNDEFINED, JS_UNDEFINED };
++    int i, ret = -1;
++
++    if (JS_IsException(result))
++        return result;
++    js_promise_of(result)->is_derived = true;
++    data[0] = on_finally;
++    data[1] = results[0] = results[1] = result;
++    for(i = 0; i < 2; i++) {
++        handlers[i] = JS_NewCFunctionData(ctx, js_promise_finally_job, 1, i, 2, data);
++        if (JS_IsException(handlers[i]))
++            goto done;
++    }
++    ret = perform_promise_then(ctx, promise, vc(handlers), results);
++ done:
++    JS_FreeValue(ctx, handlers[0]);
++    JS_FreeValue(ctx, handlers[1]);
++    if (ret == 0)
++        return result;
++    JS_FreeValue(ctx, result);
++    return JS_EXCEPTION;
++}
++
+ static JSValue js_promise_finally(JSContext *ctx, JSValueConst this_val,
+                                   int argc, JSValueConst *argv)
+ {
+@@ -62168,7 +62342,13 @@
+ 
+     if (!JS_IsObject(this_val))
+         return JS_ThrowTypeError(ctx, "|this| is not an object");
+-    ctor = JS_SpeciesConstructor(ctx, this_val, JS_UNDEFINED);
++    if (!ctx->rt->promise_hook && js_promise_has_std_then(ctx, this_val)) {
++        if (!JS_IsFunction(ctx, onFinally))
++            return js_promise_then(ctx, this_val, 2, (JSValueConst[]){ onFinally, onFinally });
++        if (js_promise_follows_std(ctx, this_val))
++            return js_promise_finally_directly(ctx, this_val, onFinally);
++    }
++    ctor = JS_SpeciesConstructor(ctx, this_val, ctx->promise_ctor);
+     if (JS_IsException(ctor))
+         return ctor;
+     if (!JS_IsFunction(ctx, onFinally)) {
+@@ -62503,6 +62683,10 @@
+     ctx->promise_ctor = obj1;
+     if (JS_SetPropertyFunctionList(ctx, obj1, js_promise_late_funcs, countof(js_promise_late_funcs)))
+         return -1;
++    JS_VALUE_GET_OBJ(obj1)->is_prototype = true;
++    JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_PROMISE])->is_prototype = true;
++    ctx->std_promise_then = true;
++    ctx->std_promise_species = true;
+ 
+     /* AsyncFunction */
+     ft.generic_magic = js_function_constructor;
