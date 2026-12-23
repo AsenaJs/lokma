@@ -290,7 +290,9 @@ typedef struct JSMallocBlockHeader {
         uint16_t free_next;   /* next free block index while on a free list */
     } u;
     uint8_t  block_size_idx;
-    uint8_t  gc_obj_type : 7; /* JSGCObjectTypeEnum for GC objects */
+    uint8_t  gc_obj_type : 4; /* JSGCObjectTypeEnum for GC objects */
+    uint8_t  gc_age : 2;
+    uint8_t  gc_in_set : 1;
     uint8_t  mark : 1;        /* used by the cycle collector */
     int      ref_count;
     _Alignas(JS_ARENA_ALIGN) uint8_t user_data[];
@@ -381,6 +383,11 @@ struct JSRuntime {
     struct list_head tmp_obj_list; /* used during GC */
     JSGCPhaseEnum gc_phase : 8;
     size_t malloc_gc_threshold;
+    /// The size of the heap at which the young objects are looked at, SIZE_MAX before the first full collection.
+    size_t young_threshold;
+    /// What only young garbage held, during a small collection: older objects, which it does not free by itself.
+    struct list_head left_by_young;
+    bool collects_young;
 #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
     struct list_head string_list; /* list of JSString.link */
 #endif
@@ -540,6 +547,13 @@ static inline JSMallocBlockHeader *js_rc(const void *p) {
 #define JS_REF_COUNT(p) (js_rc(p)->ref_count)
 #define JS_GC_TYPE(p)   (js_rc(p)->gc_obj_type)
 #define JS_GC_MARK(p)   (js_rc(p)->mark)
+#define JS_GC_AGE(p)    (js_rc(p)->gc_age)
+#define JS_GC_IN_SET(p) (js_rc(p)->gc_in_set)
+#define JS_GC_OLD       2
+/// The heap grows by this much from one small collection to the next. A test build sets it to a few kilobytes.
+#ifndef JS_YOUNG_STEP
+#define JS_YOUNG_STEP   ((size_t)1 << 20)
+#endif
 
 // With QJS_ENABLE_REF_COUNT_SATURATION, counts that reach INT_MAX stay there.
 #ifdef QJS_ENABLE_REF_COUNT_SATURATION
@@ -1800,6 +1814,8 @@ JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
     return js_dup(v);
 }
 
+static no_inline void js_collect_young(JSRuntime *rt);
+
 static void js_trigger_gc(JSRuntime *rt, size_t size)
 {
     bool force_gc;
@@ -1822,6 +1838,8 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
             (rt->malloc_state.malloc_size >> 1);
         if (unlikely(rt->collection_hook))
             rt->collection_hook(rt, true);
+    } else if (unlikely(rt->malloc_state.malloc_size + size > rt->young_threshold) && rt->malloc_gc_threshold != SIZE_MAX) {
+        js_collect_young(rt);
     }
 }
 
@@ -2066,6 +2084,8 @@ static void *js_arena_realloc(JSRuntime *rt, void *ptr, size_t size)
             /* carry the merged GC/refcount fields to the relocated block */
             JSMallocBlockHeader *nb = container_of(new_ptr, JSMallocBlockHeader, user_data);
             nb->gc_obj_type = b->gc_obj_type;
+            nb->gc_age = b->gc_age;
+            nb->gc_in_set = b->gc_in_set;
             nb->mark = b->mark;
             nb->ref_count = b->ref_count;
         }
@@ -2566,10 +2586,12 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
     rt->malloc_state = ms;
     js_arena_init(rt);
     rt->malloc_gc_threshold = 256 * 1024;
+    rt->young_threshold = SIZE_MAX;
 
     init_list_head(&rt->context_list);
     init_list_head(&rt->gc_obj_list);
     init_list_head(&rt->gc_zero_ref_count_list);
+    init_list_head(&rt->left_by_young);
     rt->gc_phase = JS_GC_PHASE_NONE;
     rt->keeps_shapes = JS_KEEPS_SHAPES;
 
@@ -2816,6 +2838,8 @@ size_t JS_GetGCThreshold(JSRuntime *rt) {
 void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold)
 {
     rt->malloc_gc_threshold = gc_threshold;
+    if (gc_threshold == SIZE_MAX)
+        rt->young_threshold = SIZE_MAX;
 }
 
 #define malloc(s) malloc_is_forbidden(s)
@@ -6520,6 +6544,8 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
         sh = get_shape_from_alloc(sh_alloc, new_hash_size);
         list_del(&old_sh->header.link);
         memcpy(sh, old_sh, sizeof(JSShape));
+        JS_GC_AGE(sh) = 0;
+        JS_GC_IN_SET(sh) = 0;
         list_add_tail(&sh->header.link, &ctx->rt->gc_obj_list);
         // memcpy() doesn't copy the block header
         JS_REF_COUNT(sh) = JS_REF_COUNT(old_sh);
@@ -6546,10 +6572,14 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
                               get_shape_size(new_hash_size, new_size));
         if (unlikely(!sh_alloc)) {
             /* insert again in the GC list */
+            JS_GC_AGE(sh) = 0;
+            JS_GC_IN_SET(sh) = 0;
             list_add_tail(&sh->header.link, &ctx->rt->gc_obj_list);
             return -1;
         }
         sh = get_shape_from_alloc(sh_alloc, new_hash_size);
+        JS_GC_AGE(sh) = 0;
+        JS_GC_IN_SET(sh) = 0;
         list_add_tail(&sh->header.link, &ctx->rt->gc_obj_list);
     }
     *psh = sh;
@@ -6588,6 +6618,8 @@ static int compact_properties(JSContext *ctx, JSObject *p)
     sh = get_shape_from_alloc(sh_alloc, new_hash_size);
     list_del(&old_sh->header.link);
     memcpy(sh, old_sh, sizeof(JSShape));
+    JS_GC_AGE(sh) = 0;
+    JS_GC_IN_SET(sh) = 0;
     list_add_tail(&sh->header.link, &ctx->rt->gc_obj_list);
     // memcpy() doesn't copy the block header
     JS_REF_COUNT(sh) = JS_REF_COUNT(old_sh);
@@ -7833,6 +7865,9 @@ static void js_free_value_rt(JSRuntime *rt, JSValue v)
                 if (rt->gc_phase == JS_GC_PHASE_NONE) {
                     free_zero_refcount(rt);
                 }
+            } else if (rt->collects_young && !JS_GC_IN_SET(p)) {
+                list_del(&p->link);
+                list_add(&p->link, &rt->left_by_young);
             }
         }
         break;
@@ -7886,6 +7921,8 @@ static void add_gc_object(JSRuntime *rt, JSGCObjectHeader *h,
                           JSGCObjectTypeEnum type)
 {
     JS_GC_MARK(h) = 0;
+    JS_GC_AGE(h) = 0;
+    JS_GC_IN_SET(h) = 0;
     JS_GC_TYPE(h) = type;
     list_add_tail(&h->link, &rt->gc_obj_list);
 }
@@ -8150,6 +8187,107 @@ static void gc_free_cycles(JSRuntime *rt)
     init_list_head(&rt->gc_zero_ref_count_list);
 }
 
+/// Puts all of `from` behind the last one of `to`.
+static void list_move_all(struct list_head *from, struct list_head *to)
+{
+    if (list_empty(from))
+        return;
+    from->next->prev = to->prev;
+    to->prev->next = from->next;
+    from->prev->next = to;
+    to->prev = from->prev;
+    init_list_head(from);
+}
+
+static void js_plan_young(JSRuntime *rt)
+{
+    rt->young_threshold = rt->malloc_gc_threshold == SIZE_MAX ? SIZE_MAX : rt->malloc_state.malloc_size + JS_YOUNG_STEP;
+}
+
+static void young_decref_child(JSRuntime *rt, JSGCObjectHeader *p)
+{
+    if (JS_GC_IN_SET(p))
+        gc_decref_child(rt, p);
+}
+
+static void young_incref_child(JSRuntime *rt, JSGCObjectHeader *p)
+{
+    if (JS_GC_IN_SET(p))
+        gc_scan_incref_child(rt, p);
+}
+
+static void young_incref_child2(JSRuntime *rt, JSGCObjectHeader *p)
+{
+    if (JS_GC_IN_SET(p))
+        gc_scan_incref_child2(rt, p);
+}
+
+/// Frees the cycles among the objects that were made lately, which are the end of `gc_obj_list`. The passes are those of
+/// JS_RunGC(), but nobody asks older objects what they refer to: such a reference stays in the count, so what it leads to
+/// counts as held from outside. `gc_age` is the number of small collections that an object has survived, up to JS_GC_OLD,
+/// `gc_in_set` marks the objects that the running one looks at. At its end those that have become old stand before the others.
+static no_inline void js_collect_young(JSRuntime *rt)
+{
+    struct list_head *el, *el1, *first, set, younger;
+    JSGCObjectHeader *p;
+
+    init_list_head(&set);
+    init_list_head(&younger);
+    init_list_head(&rt->tmp_obj_list);
+    for (el = rt->gc_obj_list.prev; el != &rt->gc_obj_list; el = el1) {
+        el1 = el->prev;
+        p = list_entry(el, JSGCObjectHeader, link);
+        if (JS_GC_AGE(p) >= JS_GC_OLD)
+            break;
+        JS_GC_IN_SET(p) = 1;
+        list_del(el);
+        list_add(el, &set);
+    }
+
+    list_for_each_safe(el, el1, &set) {
+        p = list_entry(el, JSGCObjectHeader, link);
+        mark_children(rt, p, young_decref_child);
+        JS_GC_MARK(p) = 1;
+        if (JS_REF_COUNT(p) == 0) {
+            list_del(&p->link);
+            list_add_tail(&p->link, &rt->tmp_obj_list);
+        }
+    }
+
+    first = list_empty(&set) ? &rt->gc_obj_list : set.next;
+    list_move_all(&set, &rt->gc_obj_list);
+    for (el = first; el != &rt->gc_obj_list; el = el->next) {
+        p = list_entry(el, JSGCObjectHeader, link);
+        JS_GC_MARK(p) = 0;
+        mark_children(rt, p, young_incref_child);
+    }
+    list_for_each(el, &rt->tmp_obj_list) {
+        p = list_entry(el, JSGCObjectHeader, link);
+        mark_children(rt, p, young_incref_child2);
+    }
+
+    for (el = first; el != &rt->gc_obj_list; el = el1) {
+        el1 = el->next;
+        p = list_entry(el, JSGCObjectHeader, link);
+        JS_GC_IN_SET(p) = 0;
+        if (++JS_GC_AGE(p) < JS_GC_OLD) {
+            list_del(el);
+            list_add_tail(el, &younger);
+        }
+    }
+    list_move_all(&younger, &rt->gc_obj_list);
+
+    rt->collects_young = true;
+    gc_free_cycles(rt);
+    rt->collects_young = false;
+    if (!list_empty(&rt->left_by_young)) {
+        list_move_all(&rt->left_by_young, &rt->gc_zero_ref_count_list);
+        free_zero_refcount(rt);
+    }
+    js_flush_block_caches(rt);
+    js_plan_young(rt);
+}
+
 void JS_RunGC(JSRuntime *rt)
 {
     js_drop_kept_shapes(rt);
@@ -8163,6 +8301,7 @@ void JS_RunGC(JSRuntime *rt)
     /* free the GC objects in a cycle */
     gc_free_cycles(rt);
     js_flush_block_caches(rt);
+    js_plan_young(rt);
 }
 
 /* Return false if not an object or if the object has already been

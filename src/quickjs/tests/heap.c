@@ -127,7 +127,93 @@ static void a_freed_block_is_used_again(void)
     CHECK(rt->malloc_state.malloc_size == used && rt->malloc_state.malloc_count == blocks);
 }
 
+static void prepare_cycles(void)
+{
+    js("globalThis.cycle = more => { const request = { more }, answer = { request }; request.answer = answer; request.done = () => answer; return request };"
+       "globalThis.watch = object => { globalThis.weak = new WeakRef(object); return object };"
+       "globalThis.gone = () => weak.deref() === undefined; undefined");
+    collect();
+    CHECK(rt->young_threshold == rt->malloc_state.malloc_size + JS_YOUNG_STEP);
+}
+
+static void young_garbage_goes_without_a_full_collection(void)
+{
+    js("watch(cycle()); undefined");
+    CHECK(holds("!gone()"));
+    js_collect_young(rt);
+    CHECK(holds("gone()"));
+
+    js("globalThis.held = watch(cycle()); undefined");
+    for (int i = 0; i < 4; i++)
+        js_collect_young(rt);
+    size_t mark = lk_scope_open(runtime);
+    CHECK(JS_GC_AGE(JS_VALUE_GET_PTR(lk_decode(js("held")))) == JS_GC_OLD);
+    lk_scope_close(runtime, mark);
+    CHECK(holds("!gone() && held.answer.request === held && held.done() === held.answer"));
+    js("delete globalThis.held");
+    js_collect_young(rt);
+    CHECK(holds("!gone()"));
+    collect();
+    CHECK(holds("gone()"));
+}
+
+/// What is old and only young garbage holds goes with it: objects, variables, functions that wait, a prototype.
+static void old_objects_go_with_the_young_that_held_them(void)
+{
+    static const char *const old[] = {
+        "({ a: { b: [1, 'two'] } })",
+        "(() => { let count = { n: 1 }; return () => count.n++ })()",
+        "(() => { let go; const wait = new Promise(r => { go = r }); const f = async () => { const o = { wait }; await wait; return o }; return { p: f(), go } })()",
+        "(() => { const steps = (function* () { const o = {}; yield o; yield 2 })(); steps.next(); return steps })()",
+        "new (class Old { #x = [1]; get x() { return this.#x } })()",
+        "new Map([[{}, []], ['a', new Set([{}])]])",
+        "Promise.reject(1).catch(() => {}).then(() => ({}))",
+    };
+    for (size_t i = 0; i < countof(old); i++) {
+        js("globalThis.before = null; undefined");
+        collect();
+        size_t mark = lk_scope_open(runtime);
+        give("before", js(old[i]));
+        js("watch(before); undefined");
+        lk_scope_close(runtime, mark);
+        jobs();
+        for (int j = 0; j < 4; j++)
+            js_collect_young(rt);
+        CHECK(holds("!gone()"));
+        js("cycle(before); before = null; undefined");
+        CHECK(holds("!gone()"));
+        js_collect_young(rt);
+        CHECK(holds("gone()"));
+    }
+    js("delete globalThis.before");
+}
+
+static void a_growing_heap_is_collected_in_small_steps(void)
+{
+    size_t threshold = JS_GetGCThreshold(rt);
+    collect();
+    JS_SetGCThreshold(rt, (size_t)1 << 40);
+    size_t used = rt->malloc_state.malloc_size;
+    js("globalThis.kept = []; for (let i = 0; i < 30000; i++) { const request = cycle(i); if (i % 1000 === 0) kept.push(request) } undefined");
+    CHECK(JS_GetGCThreshold(rt) == (size_t)1 << 40);
+    CHECK(rt->malloc_state.malloc_size < used + 2 * JS_YOUNG_STEP);
+    CHECK(holds("kept.length === 30 && kept.every((request, i) => request.more === i * 1000 && request.done() === request.answer)"));
+
+    JS_SetGCThreshold(rt, SIZE_MAX);
+    CHECK(rt->young_threshold == SIZE_MAX);
+    js("kept = []; for (let i = 0; i < 10000; i++) cycle(i); undefined");
+    CHECK(rt->malloc_state.malloc_size > used + 2 * JS_YOUNG_STEP);
+    js("kept = null");
+    JS_SetGCThreshold(rt, threshold);
+    collect();
+    CHECK(rt->young_threshold != SIZE_MAX);
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "a shape that comes again stays", a_shape_that_comes_again_stays },
     { "a kept shape is not changed", a_kept_shape_is_not_changed },
-    { "a freed block is used again", a_freed_block_is_used_again })
+    { "a freed block is used again", a_freed_block_is_used_again },
+    { "prepare cycles", prepare_cycles },
+    { "young garbage goes without a full collection", young_garbage_goes_without_a_full_collection },
+    { "old objects go with the young that held them", old_objects_go_with_the_young_that_held_them },
+    { "a growing heap is collected in small steps", a_growing_heap_is_collected_in_small_steps })
