@@ -1,0 +1,113 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -8708,6 +8708,19 @@
+     return b->line_num;
+ }
+ 
++/// Where a call begins that `pc` is in: `new` of a `new X()`, whose own position is the one of `X`.
++static int js_find_call_start(JSContext *ctx, JSFunctionBytecode *b,
++                              uint32_t pc, int *col)
++{
++    const uint8_t *code = b->byte_code_buf;
++
++    if (pc + 2 < b->byte_code_len &&
++        (code[pc] == OP_call_constructor ||
++         (code[pc] == OP_apply && get_u16(code + pc + 1) == 1)))
++        pc++;
++    return find_line_num(ctx, b, pc, col);
++}
++
+ /* in order to avoid executing arbitrary code during the stack trace
+    generation, we only look at simple 'name' properties containing a
+    string. */
+@@ -19517,7 +19530,6 @@
+         CASE(OP_call_constructor):
+             {
+                 call_argc = get_u16(pc);
+-                pc += 2;
+                 call_argv = sp - call_argc;
+                 sf->cur_pc = pc;
+                 ret_val = JS_CallConstructorInternal(ctx, call_argv[-2],
+@@ -19525,6 +19537,7 @@
+                                                      vc(call_argv), 0);
+                 if (unlikely(JS_IsException(ret_val)))
+                     goto exception;
++                pc += 2;
+                 for(i = -2; i < call_argc; i++)
+                     JS_FreeValue(ctx, call_argv[i]);
+                 sp -= call_argc + 2;
+@@ -19568,12 +19581,12 @@
+             {
+                 int magic;
+                 magic = get_u16(pc);
+-                pc += 2;
+                 sf->cur_pc = pc;
+ 
+                 ret_val = js_function_apply(ctx, sp[-3], 2, vc(&sp[-2]), magic);
+                 if (unlikely(JS_IsException(ret_val)))
+                     goto exception;
++                pc += 2;
+                 JS_FreeValue(ctx, sp[-3]);
+                 JS_FreeValue(ctx, sp[-2]);
+                 JS_FreeValue(ctx, sp[-1]);
+@@ -29231,7 +29244,7 @@
+     int import_line_num, import_col_num;
+     JSImportPhase import_phase;
+     bool is_meta;
+-    int new_line_num, new_col_num;
++    int new_line_num = 0, new_col_num = 0;
+     bool accept_lparen = (parse_flags & PF_POSTFIX_CALL) != 0;
+     const uint8_t *start_ptr = s->new_ptr ? s->new_ptr : s->token.ptr;
+ 
+@@ -29758,6 +29771,8 @@
+                 emit_op(s, OP_drop);
+ 
+                 /* apply function call */
++                if (call_type == FUNC_CALL_NEW)
++                    emit_source_loc_at(s, new_line_num, new_col_num);
+                 emit_source_loc_at(s, line_num, col_num);
+                 emit_source_range(s, start_ptr, s->last_ptr);
+                 switch(opcode) {
+@@ -29804,6 +29819,8 @@
+                 if (next_token(s))
+                     return -1;
+             emit_func_call:
++                if (call_type == FUNC_CALL_NEW)
++                    emit_source_loc_at(s, new_line_num, new_col_num);
+                 emit_source_loc_at(s, line_num, col_num);
+                 emit_source_range(s, start_ptr, s->last_ptr);
+                 switch(opcode) {
+@@ -38864,6 +38881,7 @@
+     RelocEntry *re, *re_next;
+     CodeContext cc;
+     uint32_t range_start = 0, range_end = 0;
++    int start_line_num = -1, start_col_num = -1, source_loc_end = -1;
+     int label;
+     JumpSlot *jp;
+ 
+@@ -38979,10 +38997,25 @@
+             /* line number info (for debug). We put it in a separate
+                compressed table to reduce memory usage and get better
+                performance */
++            start_line_num = pos == source_loc_end ? line_num : -1;
++            start_col_num = col_num;
++            source_loc_end = pos_next;
+             line_num = get_u32(bc_buf + pos + 1);
+             col_num = get_u32(bc_buf + pos + 5);
+             break;
+ 
++        case OP_apply:
++        case OP_call_constructor:
++            add_pc2line_info(s, bc_out.size, line_num, col_num);
++            if (start_line_num >= 0 &&
++                (op == OP_call_constructor || get_u16(bc_buf + pos + 1) == 1)) {
++                line_num = start_line_num;
++                col_num = start_col_num;
++                add_pc2line_info(s, bc_out.size + 1, line_num, col_num);
++            }
++            dbuf_put(&bc_out, bc_buf + pos, len);
++            break;
++
+         case OP_source_range:
+             range_start = get_u32(bc_buf + pos + 1);
+             range_end = get_u32(bc_buf + pos + 5);

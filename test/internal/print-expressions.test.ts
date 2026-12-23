@@ -7,12 +7,6 @@ const fixtures = path.join(import.meta.dir, "print-expressions");
 const expressions = readFileSync(path.join(fixtures, "expressions.txt"), "utf8").split("\n").filter(Boolean);
 const stockOutput: Record<string, string> = JSON.parse(readFileSync(path.join(fixtures, "stock-output.json"), "utf8"));
 
-const open = new Set([
-  `[new String("ab"), new Boolean(false), Object(1n), Object(Symbol("b"))]`,
-  `[..."abc"].entries()`,
-  `[1, 2, 3].values()`,
-]);
-
 async function print(expression: string) {
   using dir = tempDir("print-expressions", {});
   await using proc = Bun.spawn({
@@ -47,10 +41,8 @@ async function printsWhatStockBunPrints(expression: string) {
 
 test("every expression has an output of the stock Bun", () => {
   expect(Object.keys(stockOutput)).toEqual(expressions);
-  expect([...open].filter(expression => !(expression in stockOutput))).toEqual([]);
 });
 
 describe("lokma -p prints what bun -p prints", () => {
-  test.concurrent.each(expressions.filter(expression => !open.has(expression)))("%s", printsWhatStockBunPrints);
-  test.failing.each([...open])("%s", printsWhatStockBunPrints);
+  test.concurrent.each(expressions)("%s", printsWhatStockBunPrints);
 });

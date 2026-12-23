@@ -115,6 +115,7 @@ typedef struct ErrorFrame {
     bool is_constructor;
     bool is_async;
     bool is_host;
+    bool is_implicit;
 } ErrorFrame;
 
 typedef struct ErrorTrace {
@@ -478,6 +479,25 @@ static uint8_t error_code_type(JSContext *ctx, JSStackFrame *frame, JSFunctionBy
     return error_atom_is(ctx, code->filename, "<input>") ? ERROR_CODE_EVAL : ERROR_CODE_GLOBAL;
 }
 
+/// The constructor of a class that writes none is code of Bun, with a column of its own and no file. 0 for every other function.
+/// What makes a constructor one is behind the variables that the engine sets first.
+static int error_implicit_column(const JSFunctionBytecode *code)
+{
+    enum { FIRST_INSTRUCTIONS = 8 };
+    if (code->func_kind != JS_FUNC_NORMAL || code->pc2line_len)
+        return 0;
+    uint32_t pc = 0;
+    for (int i = 0; i < FIRST_INSTRUCTIONS && pc < code->byte_code_len; i++) {
+        int op = code->byte_code_buf[pc];
+        if (op == OP_init_ctor)
+            return 28;
+        if (op == OP_check_ctor)
+            return 11;
+        pc += short_opcode_info(op).size;
+    }
+    return 0;
+}
+
 static JSValue error_trace_create(JSContext *ctx, ErrorWalk start, size_t limit)
 {
     size_t count = 0;
@@ -505,8 +525,12 @@ static JSValue error_trace_create(JSContext *ctx, ErrorWalk start, size_t limit)
             continue;
         frame->code_type = error_code_type(ctx, walk.frame, code);
         frame->is_constructor = frame->code_type == ERROR_CODE_CONSTRUCTOR;
-        frame->has_position = walk.frame->cur_pc && (code->line_num > 0 || code->pc2line_len);
-        if (frame->has_position)
+        int column = error_implicit_column(code);
+        frame->is_implicit = column > 0;
+        frame->has_position = frame->is_implicit || (walk.frame->cur_pc && (code->line_num > 0 || code->pc2line_len));
+        if (frame->is_implicit)
+            frame->pc = column;
+        else if (frame->has_position)
             frame->pc = walk.frame->cur_pc - code->byte_code_buf - 1;
     }
     JS_SetOpaque(holder, trace);
@@ -694,6 +718,31 @@ void lk_error_give_empty_stack(JSContext *ctx, JSValueConst error)
     error_set_trace(ctx, error, holder, true);
 }
 
+/// Where the stack of an error begins. When `Error` makes one for a class that extends it, that is the place that has the `new`, and
+/// the constructors between the two have no frame. `TypeError` and the others keep them.
+static ErrorWalk error_walk_of_new(JSContext *ctx, const JSObject *error, bool skip_first)
+{
+    ErrorWalk start = error_walk_here(ctx, skip_first);
+    JSStackFrame *maker = ctx->rt->current_stack_frame;
+    if (!skip_first || !maker || !JS_IsObject(maker->cur_func) || !error->shape->proto)
+        return start;
+    const JSObject *function = JS_VALUE_GET_OBJ(maker->cur_func);
+    if (function->class_id != JS_CLASS_C_FUNCTION || function->u.cfunc.c_function.constructor_magic != js_error_constructor
+        || function->u.cfunc.magic >= 0)
+        return start;
+    for (ErrorWalk walk = start; walk.frame && !walk.is_async; error_walk_next(&walk)) {
+        const JSFunctionBytecode *code = JS_GetFunctionBytecode(walk.frame->cur_func);
+        if (!walk.frame->is_constructor || !code || !code->is_derived_class_constructor)
+            continue;
+        JSValueConst prototype = error_own_data(JS_VALUE_GET_OBJ(walk.frame->cur_func), JS_ATOM_prototype);
+        if (!JS_IsObject(prototype) || JS_VALUE_GET_OBJ(prototype) != error->shape->proto)
+            continue;
+        error_walk_next(&walk);
+        return walk;
+    }
+    return start;
+}
+
 static void error_give_stack(JSContext *ctx, JSValueConst error, const char *file, int line, int column, bool skip_first)
 {
     JSObject *object = JS_VALUE_GET_OBJ(error);
@@ -701,7 +750,7 @@ static void error_give_stack(JSContext *ctx, JSValueConst error, const char *fil
     JSValue holder = JS_NULL;
     object->u.object_data = js_int32(error_type_when_made(ctx, object, skip_first));
     if (error_stack_limit(ctx, &limit) && limit) {
-        holder = error_trace_create(ctx, error_walk_here(ctx, skip_first), limit);
+        holder = error_trace_create(ctx, error_walk_of_new(ctx, object, skip_first), limit);
         if (JS_IsException(holder)) {
             error_drop_pending(ctx);
             holder = JS_NULL;
@@ -831,7 +880,7 @@ static JSValue error_without_query(JSContext *ctx, const JSFunctionBytecode *cod
 static JSValue error_file_of(JSContext *ctx, const ErrorFrame *frame)
 {
     JSFunctionBytecode *code = JS_GetFunctionBytecode(frame->function);
-    if (!code || code->filename == JS_ATOM_NULL)
+    if (!code || code->filename == JS_ATOM_NULL || frame->is_implicit)
         return js_empty_string(ctx->rt);
     JSValue text = error_shown_file(ctx, JS_AtomToString(ctx, code->filename));
     if (JS_IsException(text)) {
@@ -850,8 +899,20 @@ static void error_position_of(JSContext *ctx, const ErrorFrame *frame, int *line
 {
     *line = 0;
     *column = 0;
-    if (frame->has_position)
+    if (frame->is_implicit) {
+        *line = 1;
+        *column = frame->pc;
+    } else if (frame->has_position)
         *line = find_line_num(ctx, JS_GetFunctionBytecode(frame->function), frame->pc, column);
+}
+
+/// The same for a call site and for a frame that is printed. They show the `new` of a `new X()`, the text of `stack` its `X`.
+static void error_shown_position_of(JSContext *ctx, const ErrorFrame *frame, int *line, int *column)
+{
+    if (frame->is_implicit || !frame->has_position)
+        error_position_of(ctx, frame, line, column);
+    else
+        *line = js_find_call_start(ctx, JS_GetFunctionBytecode(frame->function), frame->pc, column);
 }
 
 bool lk_error_throw_site(JSContext *ctx, JSValueConst error, JSValueConst *function, int *line, int *column)
@@ -926,8 +987,10 @@ void lk_error_remap_position(JSContext *ctx, BunString *source_url, int32_t *lin
     *column = frame.position.column + 1;
 }
 
+typedef void ErrorPosition(JSContext *ctx, const ErrorFrame *frame, int *line, int *column);
+
 /// Where the frames are in the program's own files. Null with an exception pending if there is no memory for it.
-static ErrorSites *error_sites_create(JSContext *ctx, const ErrorTrace *trace)
+static ErrorSites *error_sites_create(JSContext *ctx, const ErrorTrace *trace, ErrorPosition *position_of)
 {
     ErrorSites *sites = js_mallocz(ctx, sizeof(*sites) + sizeof(ErrorSite) * trace->count);
     ErrorZigFrame *remapped = js_malloc(ctx, sizeof(*remapped) * (trace->count + 1));
@@ -942,7 +1005,7 @@ static ErrorSites *error_sites_create(JSContext *ctx, const ErrorTrace *trace)
         ErrorSite *site = &sites->frames[i];
         site->name = error_name_of(ctx, &trace->frames[i]);
         site->url = error_file_of(ctx, &trace->frames[i]);
-        error_position_of(ctx, &trace->frames[i], &site->line, &site->column);
+        position_of(ctx, &trace->frames[i], &site->line, &site->column);
         site->original_line = site->line;
         site->original_column = site->column;
         remapped[i] = error_zig_frame_empty();
@@ -1347,13 +1410,15 @@ static JSValue error_prepare_function(JSContext *ctx)
     return JS_UNDEFINED;
 }
 
-static JSValue error_prepare(JSContext *ctx, JSValueConst target, JSValueConst prepare, const ErrorTrace *trace, const ErrorSites *sites)
+static JSValue error_prepare(JSContext *ctx, JSValueConst target, JSValueConst prepare, const ErrorTrace *trace)
 {
+    ErrorSites *sites = error_sites_create(ctx, trace, error_shown_position_of);
+    if (!sites)
+        return JS_EXCEPTION;
     JSValue call_sites = error_call_sites(ctx, trace, sites);
-    if (JS_IsException(call_sites))
-        return call_sites;
-    JSValue header = error_describe_header(ctx, target);
+    JSValue header = JS_IsException(call_sites) ? JS_EXCEPTION : error_describe_header(ctx, target);
     JSValue text = JS_IsException(header) ? JS_EXCEPTION : error_format(ctx, header, trace, sites, true);
+    error_sites_free(ctx, sites);
     JS_FreeValue(ctx, header);
     JSValue result = JS_EXCEPTION;
     if (!JS_IsException(text) && JS_DefinePropertyValue(ctx, target, JS_ATOM_stack, text, ERROR_HIDDEN | JS_PROP_THROW) >= 0) {
@@ -1367,7 +1432,7 @@ static JSValue error_prepare(JSContext *ctx, JSValueConst target, JSValueConst p
 /// The value of `stack`. If the frames are the error's own, the properties with its position are set first.
 static JSValue error_compute_stack(JSContext *ctx, JSValueConst target, const ErrorTrace *trace, bool sets_position)
 {
-    ErrorSites *sites = error_sites_create(ctx, trace);
+    ErrorSites *sites = error_sites_create(ctx, trace, error_position_of);
     if (!sites)
         return JS_EXCEPTION;
     if (sets_position) {
@@ -1409,7 +1474,7 @@ static JSValue error_compute_stack(JSContext *ctx, JSValueConst target, const Er
     } else {
         ErrorRuntime *state = error_runtime(ctx->rt);
         state->is_preparing = true;
-        result = error_prepare(ctx, target, prepare, trace, sites);
+        result = error_prepare(ctx, target, prepare, trace);
         state->is_preparing = false;
         JS_FreeValue(ctx, prepare);
     }
@@ -1425,7 +1490,7 @@ JSValue lk_error_call_stack(JSContext *ctx)
     if (JS_IsException(holder))
         return holder;
     const ErrorTrace *trace = error_trace_of(ctx->rt, holder);
-    ErrorSites *sites = error_sites_create(ctx, trace);
+    ErrorSites *sites = error_sites_create(ctx, trace, error_position_of);
     JSValue text = JS_EXCEPTION;
     if (sites) {
         JSValue header = js_empty_string(ctx->rt);
@@ -3338,7 +3403,7 @@ static void error_zig_frame_fill(JSContext *ctx, const ErrorTrace *trace, uint32
 {
     const ErrorFrame *frame = &trace->frames[index];
     int line, column;
-    error_position_of(ctx, frame, &line, &column);
+    error_shown_position_of(ctx, frame, &line, &column);
     JSValue file = error_file_of(ctx, frame);
     JSValue name = error_name_of(ctx, frame);
     error_replace_bun_string(&to->source_url, error_text_for_rust(ctx, file));
@@ -3579,7 +3644,7 @@ static bool error_is_top_in_text(JSContext *ctx, const ErrorTrace *thrown, uint3
     size_t offset = 0;
     if (!error_parse_frame(text, &offset, &first))
         return false;
-    ErrorSites *sites = error_sites_create(ctx, thrown);
+    ErrorSites *sites = error_sites_create(ctx, thrown, error_position_of);
     if (!sites) {
         error_drop_pending(ctx);
         return false;
@@ -3937,7 +4002,7 @@ void ZigException__collectSourceLines(LkValue value, JSContext *ctx, ErrorZigExc
         if (frame->index < 0 || (uint32_t)frame->index >= trace->count)
             continue;
         int line, column;
-        error_position_of(ctx, &trace->frames[frame->index], &line, &column);
+        error_shown_position_of(ctx, &trace->frames[frame->index], &line, &column);
         frame->position = (ErrorZigPosition){ line - 1, column - 1, -1 };
         if (!i)
             error_collect_lines(ctx, &trace->frames[frame->index], line, &to->stack);

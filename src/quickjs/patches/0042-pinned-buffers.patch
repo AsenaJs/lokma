@@ -1,0 +1,62 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -981,6 +981,7 @@
+     uint8_t immutable;
+     uint8_t shared; /* if shared, the array buffer cannot be detached */
+     uint8_t *data; /* NULL if detached */
++    uint32_t pin_count;
+     struct list_head array_list;
+     void *opaque;
+     JSReallocArrayBufferDataFunc *realloc_func;
+@@ -62337,6 +62338,7 @@
+     abuf = js_malloc(ctx, sizeof(*abuf));
+     if (!abuf)
+         goto fail;
++    abuf->pin_count = 0;
+     abuf->byte_length = len;
+     abuf->max_byte_length = max_len ? *max_len : -1;
+     if (alloc_flag) {
+@@ -62620,6 +62622,15 @@
+     return js_bool(array_buffer_is_resizable(abuf));
+ }
+ 
++int JS_PinArrayBuffer(JSValueConst obj, int delta)
++{
++    JSArrayBuffer *abuf = JS_GetOpaque(obj, JS_CLASS_ARRAY_BUFFER);
++    if (!abuf)
++        return -1;
++    abuf->pin_count += delta;
++    return abuf->pin_count;
++}
++
+ void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
+ {
+     JSArrayBuffer *abuf = JS_GetOpaque(obj, JS_CLASS_ARRAY_BUFFER);
+@@ -62786,6 +62797,15 @@
+             pmax_len = &max_len;
+         }
+     }
++    if (abuf->pin_count) {
++        ret = js_array_buffer_constructor2(ctx, JS_UNDEFINED, new_len, pmax_len,
++                                           JS_CLASS_ARRAY_BUFFER);
++        if (!JS_IsException(ret) && new_len) {
++            JSArrayBuffer *copy = JS_GetOpaque(ret, JS_CLASS_ARRAY_BUFFER);
++            memcpy(copy->data, abuf->data, min_int64(new_len, abuf->byte_length));
++        }
++        goto fini;
++    }
+     /* create an empty AB */
+     if (new_len == 0) {
+         JS_DetachArrayBuffer(ctx, this_val);
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1135,6 +1135,9 @@
+                                     void *opaque, bool is_shared);
+ JS_EXTERN JSValue JS_NewArrayBufferCopy(JSContext *ctx, const uint8_t *buf, size_t len);
+ JS_EXTERN void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj);
++/// Adds `delta` to the number of native users of the memory. While there is one, `transfer()` and its relatives give a copy and leave the
++/// buffer as it is. Gives the new number, or -1 if `obj` is no `ArrayBuffer`.
++JS_EXTERN int JS_PinArrayBuffer(JSValueConst obj, int delta);
+ JS_EXTERN uint8_t *JS_GetArrayBuffer(JSContext *ctx, size_t *psize, JSValueConst obj);
+ JS_EXTERN bool JS_IsArrayBuffer(JSValueConst obj);
+ // returns true or false if obj is an ArrayBuffer, -1 otherwise

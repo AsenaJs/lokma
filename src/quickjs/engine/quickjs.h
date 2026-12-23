@@ -1141,6 +1141,9 @@ JS_EXTERN JSValue JS_NewArrayBuffer(JSContext *ctx, uint8_t *buf, size_t len,
                                     void *opaque, bool is_shared);
 JS_EXTERN JSValue JS_NewArrayBufferCopy(JSContext *ctx, const uint8_t *buf, size_t len);
 JS_EXTERN void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj);
+/// Adds `delta` to the number of native users of the memory. While there is one, `transfer()` and its relatives give a copy and leave the
+/// buffer as it is. Gives the new number, or -1 if `obj` is no `ArrayBuffer`.
+JS_EXTERN int JS_PinArrayBuffer(JSValueConst obj, int delta);
 JS_EXTERN uint8_t *JS_GetArrayBuffer(JSContext *ctx, size_t *psize, JSValueConst obj);
 JS_EXTERN bool JS_IsArrayBuffer(JSValueConst obj);
 // returns true or false if obj is an ArrayBuffer, -1 otherwise

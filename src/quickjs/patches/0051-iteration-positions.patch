@@ -1,0 +1,500 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -8656,6 +8656,7 @@
+         js_free_rt(rt, text);
+ }
+ 
++/// The position of an instruction. What comes before the first position of a function has that one, as in JavaScriptCore.
+ static int find_line_num(JSContext *ctx, JSFunctionBytecode *b,
+                          uint32_t pc_value, int *col)
+ {
+@@ -8663,8 +8664,9 @@
+     int new_line_num, new_col_num, line_num, col_num, pc, ret;
+     int32_t v;
+     unsigned int op;
++    bool is_first = true;
+ 
+-    *col = 1;
++    *col = b->col_num;
+     p = b->pc2line_buf;
+     if (!p)
+         goto fail;
+@@ -8696,10 +8698,13 @@
+             goto fail;
+         p += ret;
+         new_col_num = col_num + v;
+-        if (pc_value < pc)
++        if (pc_value < pc && !is_first)
+             break;
+         line_num = new_line_num;
+         col_num = new_col_num;
++        if (pc_value < pc)
++            break;
++        is_first = false;
+     }
+     *col = col_num;
+     return line_num;
+@@ -23242,6 +23247,11 @@
+ #define CP_LS   0x2028
+ #define CP_PS   0x2029
+ 
++typedef struct JSSourceLoc {
++    int line_num;
++    int col_num;
++} JSSourceLoc;
++
+ typedef struct BlockEnv {
+     struct BlockEnv *prev;
+     JSAtom label_name; /* JS_ATOM_NULL if none */
+@@ -23255,6 +23265,7 @@
+     uint8_t is_regular_stmt : 1; // i.e. not a loop statement
+     uint8_t has_using : 1; /* scope has using declarations needing disposal */
+     int using_scope_level; /* scope level for OP_dispose_scope (-1 if none) */
++    JSSourceLoc iterator_loc;
+ } BlockEnv;
+ 
+ typedef struct JSGlobalVar {
+@@ -23319,11 +23330,6 @@
+     JS_PARSE_EXPORT_DEFAULT,
+ } JSParseExportEnum;
+ 
+-typedef struct JSSourceLoc {
+-    int line_num;
+-    int col_num;
+-} JSSourceLoc;
+-
+ typedef struct JSFunctionDef {
+     JSContext *ctx;
+     struct JSFunctionDef *parent;
+@@ -26104,6 +26110,31 @@
+     fd->last_source_loc = (JSSourceLoc){ line_num, col_num };
+ }
+ 
++static JSSourceLoc js_token_loc(JSParseState *s)
++{
++    return (JSSourceLoc){ s->token.line_num, s->token.col_num };
++}
++
++/// Writes a position that `set_source_loc` gives its value. Returns where it is.
++static int emit_open_source_loc(JSParseState *s, JSSourceLoc loc)
++{
++    int pos = s->cur_func->byte_code.size;
++
++    emit_source_loc_at(s, loc.line_num, loc.col_num);
++    s->cur_func->last_source_loc = (JSSourceLoc){ 0 };
++    return pos;
++}
++
++static void set_source_loc(JSParseState *s, int pos, JSSourceLoc loc)
++{
++    DynBuf *bc = &s->cur_func->byte_code;
++
++    if (!dbuf_error(bc)) {
++        put_u32(bc->buf + pos + 1, loc.line_num);
++        put_u32(bc->buf + pos + 5, loc.col_num);
++    }
++}
++
+ /// Goes back to a position from before an operand that had some of its own.
+ static void emit_source_loc_again(JSParseState *s, JSSourceLoc loc)
+ {
+@@ -28308,10 +28339,13 @@
+     /* stack has array, index */
+     while (s->token.val != ']') {
+         if (s->token.val == TOK_ELLIPSIS) {
++            JSSourceLoc loc;
+             if (next_token(s))
+                 return -1;
++            loc = js_token_loc(s);
+             if (js_parse_assign_expr(s))
+                 return -1;
++            emit_source_loc_again(s, loc);
+             emit_op(s, OP_append);
+         } else {
+             need_length = true;
+@@ -28763,6 +28797,8 @@
+ 
+ /* Return -1 if error, 0 if no initializer, 1 if an initializer is
+    present at the top level. */
++/// An object pattern has the position that its value ends with. The value of `= value` is known after the pattern was compiled. Its
++/// callers leave no value, or `undefined`, on the stack in that case.
+ static int js_parse_destructuring_element(JSParseState *s, int tok,
+                                           bool is_arg, bool hasval,
+                                           int has_ellipsis, // tri-state
+@@ -28775,6 +28811,9 @@
+     int opcode, scope, tok1, skip_bits;
+     bool has_initializer;
+     const uint8_t *target_start = NULL, *target_end = NULL;
++    int value_loc_pos = -1;
++    JSSourceLoc pattern_loc, target_loc = { 0 };
++    bool is_initialized = !hasval || get_prev_opcode(s->cur_func) == OP_undefined;
+ 
+     label_lvalue = -1;
+ 
+@@ -28802,7 +28841,10 @@
+         emit_op(s, OP_dup);
+     }
+     assign_addr = s->cur_func->byte_code.size;
++    pattern_loc = js_token_loc(s);
+     if (s->token.val == '{') {
++        if (is_initialized)
++            value_loc_pos = emit_open_source_loc(s, s->cur_func->last_source_loc);
+         if (next_token(s))
+             return -1;
+         /* throw an exception if the value cannot be converted to an object */
+@@ -28834,6 +28876,7 @@
+                     if (js_parse_left_hand_side_expr(s))
+                         return -1;
+                     target_end = s->last_ptr;
++                    target_loc = pattern_loc;
+ 
+                     if (get_lvalue(s, &opcode, &scope, &var_name,
+                                    &label_lvalue, &depth_lvalue, false, '{'))
+@@ -28929,6 +28972,7 @@
+                     if (js_parse_left_hand_side_expr(s))
+                         goto prop_error;
+                     target_end = s->last_ptr;
++                    target_loc = (JSSourceLoc){ s->last_line_num, s->last_col_num };
+                 lvalue:
+                     if (get_lvalue(s, &opcode, &scope, &var_name,
+                                    &label_lvalue, &depth_lvalue, false, '{'))
+@@ -29045,8 +29089,10 @@
+                 emit_label(s, label_hasval);
+             }
+             /* store value into lvalue object */
+-            if (target_end)
++            if (target_end) {
++                emit_source_loc_again(s, target_loc);
+                 emit_source_range(s, target_start, target_end);
++            }
+             put_lvalue(s, opcode, scope, var_name, label_lvalue,
+                        PUT_LVALUE_NOKEEP_DEPTH,
+                        (tok == TOK_CONST || tok == TOK_LET));
+@@ -29066,12 +29112,11 @@
+     } else if (s->token.val == '[') {
+         bool has_spread;
+         int enum_depth;
+-        int source_line_num, source_col_num, range_pos;
++        int range_pos;
+         const uint8_t *start_ptr = s->token.ptr;
+         BlockEnv block_env;
+ 
+-        source_line_num = s->token.line_num;
+-        source_col_num = s->token.col_num;
++        emit_source_loc_again(s, pattern_loc);
+         if (next_token(s))
+             return -1;
+         /* the block environment is only needed in generators in case
+@@ -29079,6 +29124,7 @@
+         push_break_entry(s->cur_func, &block_env,
+                          JS_ATOM_NULL, -1, -1, 2);
+         block_env.has_iterator = true;
++        block_env.iterator_loc = pattern_loc;
+         range_pos = s->cur_func->byte_code.size;
+         emit_source_range(s, start_ptr, start_ptr);
+         emit_op(s, OP_for_of_start);
+@@ -29162,6 +29208,7 @@
+                     emit_label(s, label_hasval);
+                 }
+                 /* store value into lvalue object */
++                emit_source_loc_again(s, pattern_loc);
+                 if (target_end)
+                     emit_source_range(s, target_start, target_end);
+                 put_lvalue(s, opcode, scope, var_name,
+@@ -29178,7 +29225,7 @@
+         }
+         /* close iterator object:
+            if completed, enum_obj has been replaced by undefined */
+-        emit_source_loc_at(s, source_line_num, source_col_num);
++        emit_source_loc_again(s, pattern_loc);
+         set_source_range_end(s, range_pos, s->buf_ptr);
+         emit_op(s, OP_iterator_close);
+         pop_break_entry(s->cur_func);
+@@ -29194,8 +29241,14 @@
+         emit_label(s, label_parse);
+         if (hasval)
+             emit_op(s, OP_drop);
++        pattern_loc = s->cur_func->last_source_loc;
++        s->cur_func->last_source_loc = (JSSourceLoc){ 0 };
+         if (js_parse_assign_expr(s))
+             return -1;
++        if (!s->cur_func->last_source_loc.line_num)
++            s->cur_func->last_source_loc = pattern_loc;
++        else if (value_loc_pos >= 0)
++            set_source_loc(s, value_loc_pos, s->cur_func->last_source_loc);
+         emit_goto(s, OP_goto, label_assign);
+         emit_label(s, label_done);
+         has_initializer = true;
+@@ -29764,10 +29817,13 @@
+                 /* on stack: array idx */
+                 while (s->token.val != ')') {
+                     if (s->token.val == TOK_ELLIPSIS) {
++                        JSSourceLoc loc;
+                         if (next_token(s))
+                             return -1;
++                        loc = js_token_loc(s);
+                         if (js_parse_assign_expr(s))
+                             return -1;
++                        emit_source_loc_again(s, loc);
+                         /* XXX: could pass is_last indicator? */
+                         emit_op(s, OP_append);
+                     } else {
+@@ -30525,6 +30581,7 @@
+ 
+     if (s->token.val == TOK_YIELD) {
+         bool is_star = false, is_async;
++        JSSourceLoc loc;
+ 
+         if (!(s->cur_func->func_kind & JS_FUNC_GENERATOR))
+             return js_parse_error(s, "unexpected 'yield' keyword");
+@@ -30542,8 +30599,11 @@
+                 if (next_token(s))
+                     return -1;
+             }
++            loc = js_token_loc(s);
+             if (js_parse_assign_expr2(s, parse_flags))
+                 return -1;
++            if (is_star)
++                emit_source_loc_again(s, loc);
+         } else {
+             emit_op(s, OP_undefined);
+         }
+@@ -30742,6 +30802,7 @@
+         put_lvalue(s, opcode, scope, name, label, PUT_LVALUE_KEEP_TOP, false);
+     } else if (op >= TOK_LAND_ASSIGN && op <= TOK_DOUBLE_QUESTION_MARK_ASSIGN) {
+         int label, label1, depth_lvalue, label2;
++        JSSourceLoc op_loc = js_token_loc(s);
+ 
+         if (next_token(s))
+             return -1;
+@@ -30782,6 +30843,8 @@
+             abort();
+         }
+ 
++        if (js_is_member_lvalue(opcode))
++            emit_source_loc_again(s, op_loc);
+         emit_source_range(s, start_ptr, s->last_ptr);
+         /* XXX: we disable the OP_put_ref_value optimization by not
+            using put_lvalue() otherwise depth_lvalue is not correct */
+@@ -30855,6 +30918,7 @@
+     be->is_regular_stmt = false;
+     be->has_using = false;
+     be->using_scope_level = -1;
++    be->iterator_loc = (JSSourceLoc){ 0 };
+ }
+ 
+ static void pop_break_entry(JSFunctionDef *fd)
+@@ -30971,6 +31035,7 @@
+         }
+         i = 0;
+         if (top->has_iterator) {
++            emit_source_loc_again(s, top->iterator_loc);
+             emit_iterator_close(s, top->is_async_iterator, false);
+             i += 3;
+         }
+@@ -31032,6 +31097,7 @@
+             emit_op(s, OP_nip_catch);
+             /* stack: iter_obj next ret_val */
+             if (top->has_iterator) {
++                emit_source_loc_again(s, top->iterator_loc);
+                 if (top->is_async_iterator) {
+                     emit_iterator_close(s, true, true);
+                 } else {
+@@ -31391,8 +31457,7 @@
+    enumeration is done */
+ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
+                                           bool is_async,
+-                                          int source_line_num,
+-                                          int source_col_num)
++                                          JSSourceLoc start_loc)
+ {
+     JSContext *ctx = s->ctx;
+     JSFunctionDef *fd = s->cur_func;
+@@ -31401,7 +31466,8 @@
+     int tok, tok1, opcode, scope, block_scope_level;
+     int label_next, label_expr, label_cont, label_body, label_break;
+     int label_throw = -1, label_end, var_open = -1;
+-    int pos_next, pos_expr;
++    int pos_next, pos_expr, target_loc_pos = -1;
++    JSSourceLoc of_loc;
+     BlockEnv break_entry;
+     const uint8_t *start_ptr, *end_ptr;
+ 
+@@ -31473,6 +31539,7 @@
+ 
+         if (!(s->token.val == TOK_IDENT && !s->token.u.ident.is_reserved)) {
+             if (s->token.val == '[' || s->token.val == '{') {
++                target_loc_pos = emit_open_source_loc(s, js_token_loc(s));
+                 if (js_parse_destructuring_element(s, tok, false, true, -1, false, false) < 0)
+                     return -1;
+                 has_destructuring = true;
+@@ -31530,6 +31597,7 @@
+         int skip_bits;
+         if ((s->token.val == '[' || s->token.val == '{')
+         &&  ((tok1 = js_parse_skip_parens_token(s, &skip_bits, false)) == TOK_IN || tok1 == TOK_OF)) {
++            target_loc_pos = emit_open_source_loc(s, js_token_loc(s));
+             if (js_parse_destructuring_element(s, 0, false, true, skip_bits & SKIP_HAS_ELLIPSIS, true, false) < 0)
+                 return -1;
+         } else {
+@@ -31539,6 +31607,9 @@
+             if (get_lvalue(s, &opcode, &scope, &var_name, &lvalue_label,
+                            NULL, false, TOK_FOR))
+                 return -1;
++            if (opcode == OP_scope_get_var) {
++                target_loc_pos = emit_open_source_loc(s, js_token_loc(s));
++            }
+             put_lvalue(s, opcode, scope, var_name, lvalue_label,
+                        PUT_LVALUE_NOKEEP_BOTTOM, false);
+         }
+@@ -31566,8 +31637,12 @@
+     }
+     JS_FreeAtom(ctx, var_name);
+ 
++    of_loc = js_token_loc(s);
++    if (target_loc_pos >= 0)
++        set_source_loc(s, target_loc_pos, of_loc);
+     if (token_is_pseudo_keyword(s, JS_ATOM_of)) {
+         is_for_of = true;
++        break_entry.iterator_loc = of_loc;
+         if (has_initializer)
+             goto initializer_error;
+     } else if (s->token.val == TOK_IN) {
+@@ -31608,11 +31683,13 @@
+             var_open = add_var(ctx, fd, JS_ATOM__ret_);
+             if (var_open < 0)
+                 return -1;
++            emit_source_loc_again(s, of_loc);
+             emit_source_range(s, start_ptr, s->last_ptr);
+             emit_op(s, OP_for_await_of_start);
+             emit_op(s, OP_drop);
+             label_throw = emit_goto(s, OP_catch, -1);
+         } else {
++            emit_source_loc_again(s, of_loc);
+             emit_source_range(s, start_ptr, s->last_ptr);
+             emit_op(s, OP_for_of_start);
+         }
+@@ -31644,6 +31721,7 @@
+             if (ls->pos >= pos_next && ls->pos < pos_expr)
+                 ls->pos += offset;
+         }
++        fd->last_source_loc = (JSSourceLoc){ 0 };
+     }
+ 
+     emit_label(s, label_body);
+@@ -31693,6 +31771,7 @@
+ 
+     emit_label(s, label_cont);
+     if (is_for_of) {
++        emit_source_loc_again(s, of_loc);
+         if (is_async) {
+             emit_op(s, OP_push_false);
+             emit_op(s, OP_put_loc);
+@@ -31705,8 +31784,9 @@
+             emit_u16(s, 0);
+             /* get the result of the promise */
+             if (s->cur_func->module)
+-                emit_source_loc_at(s, source_line_num, source_col_num);
++                emit_source_loc_again(s, start_loc);
+             emit_op(s, OP_await);
++            emit_source_loc_again(s, of_loc);
+             /* unwrap the value and done values */
+             emit_op(s, OP_iterator_get_value_done);
+             emit_op(s, OP_push_true);
+@@ -31728,7 +31808,7 @@
+     emit_label(s, label_break);
+     if (is_for_of) {
+         /* close and drop enum_rec */
+-        emit_source_loc_at(s, source_line_num, source_col_num);
++        emit_source_loc_again(s, of_loc);
+         emit_iterator_close(s, is_async, false);
+         if (is_async) {
+             label_end = emit_goto(s, OP_goto, -1);
+@@ -32000,11 +32080,9 @@
+             int for_scope_level;
+             BlockEnv break_entry;
+             int tok, bits;
+-            int source_line_num, source_col_num;
+             bool is_async;
++            JSSourceLoc start_loc = js_token_loc(s);
+ 
+-            source_line_num = s->token.line_num;
+-            source_col_num = s->token.col_num;
+             if (next_token(s))
+                 goto fail;
+ 
+@@ -32028,8 +32106,7 @@
+ 
+             if (!(bits & SKIP_HAS_SEMI)) {
+                 /* parse for/in or for/of */
+-                if (js_parse_for_in_of(s, label_name, is_async,
+-                                       source_line_num, source_col_num))
++                if (js_parse_for_in_of(s, label_name, is_async, start_loc))
+                     goto fail;
+                 break;
+             }
+@@ -32173,6 +32250,7 @@
+                 memset(bc->buf + pos_cont, OP_nop, chunk_size);
+                 /* increment part ends with a goto */
+                 s->cur_func->last_opcode_pos = bc->size - 5;
++                s->cur_func->last_source_loc = (JSSourceLoc){ 0 };
+                 /* relocate labels */
+                 for (i = label_cont; i < s->cur_func->label_count; i++) {
+                     LabelSlot *ls = &s->cur_func->label_slots[i];
+@@ -32534,6 +32612,7 @@
+             start_ptr = s->token.ptr + 1;
+             if (js_parse_expr_paren(s))
+                 goto fail;
++            emit_source_loc_at(s, s->last_line_num, s->last_col_num);
+             end_ptr = s->last_ptr - 1;
+             while (start_ptr < end_ptr && lre_is_space_byte(*start_ptr))
+                 start_ptr++;
+@@ -38647,7 +38726,7 @@
+         return;
+     if (s->source_loc_count >= s->source_loc_size)
+         return;
+-    if (pc < s->line_number_last_pc)
++    if (pc < s->line_number_last_pc || !line_num)
+         return;
+     if (line_num == s->line_number_last)
+         if (col_num == s->col_number_last)
+@@ -38668,6 +38747,7 @@
+         int last_col_num = s->col_num;
+         uint32_t last_pc = 0;
+         int i;
++        bool is_first = true;
+ 
+         js_dbuf_init(s->ctx, &s->pc2line);
+         for (i = 0; i < s->source_loc_count; i++) {
+@@ -38685,8 +38765,9 @@
+ 
+             diff_line = line_num - last_line_num;
+             diff_col = col_num - last_col_num;
+-            if (diff_line == 0 && diff_col == 0)
++            if (diff_line == 0 && diff_col == 0 && !is_first)
+                 continue;
++            is_first = false;
+ 
+             if (diff_line >= PC2LINE_BASE &&
+                 diff_line < PC2LINE_BASE + PC2LINE_RANGE &&
+@@ -38964,8 +39045,8 @@
+ 
+     label_slots = s->label_slots;
+ 
+-    line_num = s->line_num;
+-    col_num = s->col_num;
++    line_num = 0;
++    col_num = 0;
+ 
+     cc.bc_buf = bc_buf = s->byte_code.buf;
+     cc.bc_len = bc_len = s->byte_code.size;
+@@ -38981,8 +39062,8 @@
+         s->source_loc_slots = js_mallocz(s->ctx, sizeof(*s->source_loc_slots) * s->source_loc_size);
+         if (s->source_loc_slots == NULL)
+             return -1;
+-        s->line_number_last = s->line_num;
+-        s->col_number_last = s->col_num;
++        s->line_number_last = 0;
++        s->col_number_last = 0;
+         s->line_number_last_pc = 0;
+     }
+ 
