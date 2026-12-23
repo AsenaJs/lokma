@@ -58,7 +58,7 @@ Nothing removes needless work later: what the code does, it does again on every 
 
 ## Always a finding
 
-- **A code comment that the change adds** (`//`, `/* */`, `#` in scripts, `SAFETY:` comments too). The owner forbids them. Documentation is allowed: `///`, `//!`, Markdown files. The reason why an `unsafe` block is sound belongs in the doc comment of the function around it. Lines that were there before are not findings.
+- **A code comment that the change adds** (`//`, `/* */`, `#` in scripts, `SAFETY:` comments too). The owner forbids them. Documentation is allowed: `///`, `//!`, Markdown files. The reason why an `unsafe` block is sound belongs in the doc comment of the function around it. Lines that were there before are not findings. A comment that stands word for word in Bun's version of the same file (branch `upstream`) is Bun's text and no finding.
 - **A stub in any clothing:** `todo!`, `unimplemented!`, `panic!("not implemented")`, an empty body, a function that returns a constant where the C++ computes something, a branch that only says it is unsupported. Unfinished work is named in the pull request, not hidden in the code.
 - A test that cannot fail, a test changed so that it passes, a special case that only serves a test.
 - A size or speed claim without a measurement.

@@ -61,7 +61,7 @@
          return NULL;
      return &s->func_state.frame;
  }
-@@ -22753,6 +22756,10 @@
+@@ -22756,6 +22759,10 @@
      return 0;
  }
  
@@ -72,7 +72,7 @@
  static bool js_async_function_resume(JSContext *ctx, JSAsyncFunctionData *s)
  {
      bool is_success = true;
-@@ -22765,8 +22772,7 @@
+@@ -22768,8 +22775,7 @@
              is_success = false;
          } else {
              JSValue error = JS_GetException(ctx);
@@ -82,7 +82,7 @@
              JS_FreeValue(ctx, error);
          resolved:
              if (unlikely(JS_IsException(ret2))) {
-@@ -22785,58 +22791,22 @@
+@@ -22788,58 +22794,22 @@
          s->func_state.frame.cur_sp[-1] = JS_UNDEFINED;
          if (JS_IsUndefined(func_ret)) {
              /* function returned */
@@ -145,7 +145,7 @@
      s->func_state.throw_flag = is_reject;
      if (is_reject) {
          JS_Throw(ctx, js_dup(arg));
-@@ -22849,6 +22819,18 @@
+@@ -22852,6 +22822,18 @@
      return JS_UNDEFINED;
  }
  
@@ -164,7 +164,7 @@
  /// `suspended` gets a reference to the state of a function that has not ended. Without one only what the function waits for keeps it.
  static JSValue js_async_function_call1(JSContext *ctx, JSValueConst func_obj,
                                         JSValueConst this_obj,
-@@ -22867,9 +22849,10 @@
+@@ -22870,9 +22852,10 @@
      s->resolving_funcs[0] = JS_UNDEFINED;
      s->resolving_funcs[1] = JS_UNDEFINED;
  
@@ -176,7 +176,7 @@
  
      if (async_func_init(ctx, &s->func_state, func_obj, this_obj, argc, argv)) {
      fail:
-@@ -59887,6 +59870,10 @@
+@@ -59890,6 +59873,10 @@
  
      promise_trace(ctx, "promise_reaction_job: is_reject=%d\n", is_reject);
  
@@ -187,7 +187,7 @@
      if (JS_IsUndefined(handler)) {
          if (is_reject) {
              res = JS_Throw(ctx, js_dup(arg));
-@@ -59906,7 +59893,9 @@
+@@ -59909,7 +59896,9 @@
      /* as an extension, we support undefined as value to avoid
         creating a dummy promise in the 'await' implementation of async
         functions */
@@ -198,7 +198,7 @@
          res2 = JS_Call(ctx, func, JS_UNDEFINED, 1, vc(&res));
      } else {
          res2 = JS_UNDEFINED;
-@@ -59946,6 +59935,12 @@
+@@ -59949,6 +59938,12 @@
  /// leaves as its handler, in a loop: a program can bind a function any number of times.
  static JSContext *js_job_context(JSContext *ctx, JSValueConst func)
  {
@@ -211,7 +211,7 @@
      while (JS_VALUE_GET_TAG(func) == JS_TAG_OBJECT) {
          JSObject *p = JS_VALUE_GET_OBJ(func);
          switch(p->class_id) {
-@@ -60143,6 +60138,40 @@
+@@ -60146,6 +60141,40 @@
      }
  }
  
@@ -252,7 +252,7 @@
  static JSValue js_promise_resolve_function_call(JSContext *ctx,
                                                  JSValueConst func_obj,
                                                  JSValueConst this_val,
-@@ -60151,9 +60180,7 @@
+@@ -60154,9 +60183,7 @@
  {
      JSObject *p = JS_VALUE_GET_OBJ(func_obj);
      JSPromiseFunctionData *s;
@@ -262,14 +262,14 @@
      bool is_reject;
  
      s = p->u.promise_function_data;
-@@ -60172,32 +60199,7 @@
+@@ -60175,32 +60202,7 @@
          printf("\n");
      }
  #endif
 -    if (is_reject || !JS_IsObject(resolution)) {
 -        goto done;
 -    } else if (js_same_value(ctx, resolution, s->promise)) {
--        JS_ThrowTypeError(ctx, "Cannot resolve a promise with itself");
+-        JS_ThrowTypeError(ctx, "promise self resolution");
 -        goto fail_reject;
 -    }
 -    then = JS_GetProperty(ctx, resolution, JS_ATOM_then);
@@ -296,7 +296,7 @@
  }
  
  static void js_promise_finalizer(JSRuntime *rt, JSValueConst val)
-@@ -60263,7 +60265,7 @@
+@@ -60266,7 +60268,7 @@
      init_list_head(&s->promise_reactions[1]);
      s->promise_result = JS_UNDEFINED;
      JS_SetOpaqueInternal(obj, s);
@@ -305,7 +305,7 @@
          JS_FreeValue(ctx, obj);
          return JS_EXCEPTION;
      }
-@@ -60278,6 +60280,12 @@
+@@ -60281,6 +60283,12 @@
      return obj;
  }
  
@@ -318,7 +318,7 @@
  static JSValue js_promise_constructor(JSContext *ctx, JSValueConst new_target,
                                        int argc, JSValueConst *argv)
  {
-@@ -60434,6 +60442,17 @@
+@@ -60437,6 +60445,17 @@
          if (is_same)
              return js_dup(argv[0]);
      }
@@ -336,7 +336,7 @@
      result_promise = js_new_promise_capability(ctx, resolving_funcs, this_val);
      if (JS_IsException(result_promise))
          return result_promise;
-@@ -60823,6 +60842,24 @@
+@@ -60826,6 +60845,24 @@
      JSPromiseReactionData *rd_array[2], *rd;
      int i, j;
  
@@ -361,7 +361,7 @@
      rd_array[0] = NULL;
      rd_array[1] = NULL;
      for(i = 0; i < 2; i++) {
-@@ -60836,35 +60873,42 @@
+@@ -60839,35 +60876,42 @@
          for(j = 0; j < 2; j++)
              rd->resolving_funcs[j] = js_dup(cap_resolving_funcs[j]);
          handler = resolve_reject[i];
@@ -423,7 +423,7 @@
  static JSValue js_promise_then(JSContext *ctx, JSValueConst this_val,
                                 int argc, JSValueConst *argv)
  {
-@@ -60889,7 +60933,15 @@
+@@ -60892,7 +60936,15 @@
          link = (JSValueLink){rt->parent_promise, this_val};
          rt->parent_promise = &link;
      }

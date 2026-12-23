@@ -52,12 +52,14 @@ const uint32_t lk_builtin_module_count = countof(lk_builtin_modules);
 
 const LkBuiltin lk_builtin_functions[] = {
     { "createFIFO", 0, TEXT("(function(){\"use strict\";return{createFIFO(a,b){return this}}.createFIFO})"), NULL, 0 },
+    { "leftOutFunction", 0, 0, NULL, NULL, 0 },
 };
 const uint32_t lk_builtin_function_count = countof(lk_builtin_functions);
 
 const LkNativeModule lk_native_modules[] = {
     { "node:native", make_answer },
     { "node:failing", make_nothing },
+    { "node:left-out", NULL },
 };
 const uint32_t lk_native_module_count = countof(lk_native_modules);
 
@@ -65,6 +67,7 @@ const LkNative lk_natives[] = {
     { "answer.bind.ts answer", make_answer, NULL, 0 },
     { "add", NULL, add, 2 },
     { "failing", make_nothing, NULL, 0 },
+    { "left out", NULL, NULL, 0 },
 };
 const uint32_t lk_native_count = countof(lk_natives);
 
@@ -142,6 +145,19 @@ static void reports_a_module_that_fails(void)
     CHECK(threw("InternalError"));
     js("$builtin(1000)");
     CHECK(threw("InternalError"));
+}
+
+static void reports_rows_that_were_left_out(void)
+{
+    CHECK(lk_builtin_module(ctx, id_of("node:left-out")) == LK_EMPTY);
+    CHECK(threw("TypeError"));
+    CHECK(holds("thrown.message === 'node:left-out was left out of this executable'"));
+    js("$lazy(3)");
+    CHECK(threw("TypeError"));
+    CHECK(holds("thrown.message === 'left out was left out of this executable'"));
+    CHECK(lk_builtin_function(ctx, "leftOutFunction") == LK_EMPTY);
+    CHECK(threw("TypeError"));
+    CHECK(holds("thrown.message === 'leftOutFunction was left out of this executable'"));
 }
 
 static void gives_what_other_units_define(void)
@@ -467,6 +483,7 @@ RUN_TESTS(
     { "loads a module once", loads_a_module_once },
     { "loads a native module", loads_a_native_module },
     { "reports a module that fails", reports_a_module_that_fails },
+    { "reports rows that were left out", reports_rows_that_were_left_out },
     { "gives what other units define", gives_what_other_units_define },
     { "makes a function once", makes_a_function_once },
     { "hides its text", hides_its_text },

@@ -50,7 +50,7 @@ static bool builtin_shorten_sources(JSContext *ctx, JSValueConst function)
     return true;
 }
 
-/// The bytecode of a text, for `js_free`. NULL with an exception.
+/// The bytecode of a text, for `js_free`. NULL with an exception. `text[length]` has to be zero, as `JS_Eval` requires.
 static uint8_t *builtin_bytecode(JSContext *ctx, const char *text, size_t length, const char *file, size_t *size)
 {
     JSValue code = JS_Eval(ctx, text, length, file, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);

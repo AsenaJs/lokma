@@ -939,6 +939,8 @@ static const BuiltinsHostFunction builtins_host_functions[] = {
 static JSValue builtins_host_function(JSContext *ctx, LkBinding binding)
 {
     const BuiltinsHostFunction *host = &builtins_host_functions[binding - LK_ENGINE_BINDING_COUNT];
+    if (!host->function)
+        return JS_ThrowTypeError(ctx, "a host function was left out of this executable");
     return lk_new_host_function(ctx, host->name, host->length, host->function, false);
 }
 
@@ -1035,6 +1037,13 @@ static JSValue builtins_function(JSContext *ctx, uint32_t id)
     return js_dup(*slot);
 }
 
+static JSValue builtins_native_module(JSContext *ctx, const LkNativeModule *native)
+{
+    if (!native->create)
+        return JS_ThrowTypeError(ctx, "%s was left out of this executable", native->name);
+    return builtins_make(ctx, native->create);
+}
+
 static JSValue builtins_module(JSContext *ctx, uint32_t id)
 {
     BuiltinsContext *state = builtins_context(ctx);
@@ -1043,7 +1052,7 @@ static JSValue builtins_module(JSContext *ctx, uint32_t id)
     if (JS_IsUninitialized(state->modules[id])) {
         JSValue made = id < lk_builtin_module_count
             ? builtins_evaluate(ctx, &lk_builtin_modules[id], lk_builtin_modules[id].name, true)
-            : builtins_make(ctx, lk_native_modules[id - lk_builtin_module_count].create);
+            : builtins_native_module(ctx, &lk_native_modules[id - lk_builtin_module_count]);
         if (JS_IsException(made))
             return made;
         JSValue before = state->modules[id];

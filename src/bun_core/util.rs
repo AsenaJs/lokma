@@ -1747,6 +1747,7 @@ fn thread_id() -> u64 {
 
 // ─── StackCheck ────────────────────────────────────────────────────────────
 // Over `bun_stack`; configure_thread() is all output.rs needs.
+pub use bun_stack as thread_stack;
 #[derive(Clone, Copy)]
 pub struct StackCheck {
     cached_stack_end: usize,
@@ -1775,12 +1776,12 @@ impl StackCheck {
     #[inline]
     pub fn init() -> Self {
         Self {
-            cached_stack_end: bun_stack::end(),
+            cached_stack_end: bun_stack::end_for_native(Self::frame_address()),
         }
     }
     #[inline]
     pub fn update(&mut self) {
-        self.cached_stack_end = bun_stack::end();
+        self.cached_stack_end = bun_stack::end_for_native(Self::frame_address());
     }
     /// Stack reserved for the work a frame does before the next check. One
     /// `WTF::StringBuilder` growth reallocates through libpas, a ~35 frame

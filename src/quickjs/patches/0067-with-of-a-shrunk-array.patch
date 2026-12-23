@@ -1,0 +1,37 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -65082,11 +65082,7 @@
+     if (JS_IsException(val))
+         return JS_EXCEPTION;
+     /* re-validate after user code (spec step 9: IsValidIntegerIndex) */
+-    if (typed_array_is_oob(p)) {
+-        JS_FreeValue(ctx, val);
+-        return JS_ThrowTypeErrorArrayBufferOOB(ctx);
+-    }
+-    newlen = p->u.array.count;
++    newlen = typed_array_is_oob(p) ? 0 : p->u.array.count;
+     if (idx < 0 || idx >= newlen) {
+         JS_FreeValue(ctx, val);
+         return JS_ThrowRangeError(ctx, "invalid typed array index");
+@@ -65122,13 +65118,20 @@
+         return JS_EXCEPTION;
+     }
+ 
+-    /* copy min(len, newlen) elements from source; rest stays zero */
++    /* copy min(len, newlen) elements from source */
+     if (copy_len > 0) {
+         ta = p->u.typed_array;
+         src_abuf = ta->buffer->u.array_buffer;
+         memcpy(abuf->data, src_abuf->data + ta->offset,
+                (size_t)copy_len << size_log2);
+     }
++    for (; copy_len < len; copy_len++) {
++        if (JS_SetPropertyInt64(ctx, arr, copy_len, JS_UNDEFINED) < 0) {
++            JS_FreeValue(ctx, val);
++            JS_FreeValue(ctx, arr);
++            return JS_EXCEPTION;
++        }
++    }
+ 
+     if (JS_SetPropertyInt64(ctx, arr, idx, val) < 0) {
+         JS_FreeValue(ctx, arr);

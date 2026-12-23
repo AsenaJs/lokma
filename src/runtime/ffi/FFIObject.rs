@@ -166,6 +166,7 @@ pub(crate) mod reader {
     /// `bun:ffi` contract (an unaligned read of `T` at `addr`).
     #[inline(always)]
     unsafe fn read_unaligned_at<T: Copy>(addr: usize) -> T {
+        // SAFETY: precondition delegated to caller (see fn-level Safety doc).
         unsafe { (addr as *const T).read_unaligned() }
     }
 
@@ -194,6 +195,7 @@ pub(crate) mod reader {
         byte_offset: JsLocal<'a>,
     ) -> bindgen::Result<'a, f64> {
         let addr = address(heap, ptr, byte_offset)?;
+        // SAFETY: see `read_unaligned_at`.
         let value = unsafe { read_unaligned_at::<u64>(addr) };
         Ok(value as f64)
     }

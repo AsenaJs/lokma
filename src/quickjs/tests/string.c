@@ -430,45 +430,13 @@ static void a_bun_string_becomes_a_value(void)
 
     BunString dead = { .tag = LK_BUN_STRING_DEAD };
     CHECK(BunString__toJS(ctx, &dead) == LK_EMPTY);
-    CHECK(threw_code(STRING_CODE_TOO_LONG));
+    CHECK(threw_code(LK_ERR_STRING_TOO_LONG));
     BunString failed = { .tag = LK_BUN_STRING_OUT_OF_MEMORY };
     CHECK(BunString__transferToJS(&failed, ctx) == LK_EMPTY && failed.tag == LK_BUN_STRING_OUT_OF_MEMORY);
-    CHECK(threw_code(STRING_CODE_MEMORY_ALLOCATION_FAILED));
+    CHECK(threw_code(LK_ERR_MEMORY_ALLOCATION_FAILED));
     BunString huge = slice("x", (size_t)JS_STRING_LEN_MAX + 1, 0);
     CHECK(BunString__toJS(ctx, &huge) == LK_EMPTY);
-    CHECK(threw_code(STRING_CODE_TOO_LONG));
-}
-
-static int code_in_the_error_table(const char *wanted)
-{
-    char path[1024];
-    snprintf(path, sizeof(path), "%.*s../../jsc/bindings/ErrorCode.ts", (int)(strrchr(__FILE__, '/') + 1 - __FILE__), __FILE__);
-    FILE *file = fopen(path, "r");
-    if (!file)
-        return -1;
-    char line[512];
-    int code = 0;
-    int found = -1;
-    while (fgets(line, sizeof(line), file)) {
-        if (strncmp(line, "  [\"", 4))
-            continue;
-        if (!strncmp(line + 4, wanted, strlen(wanted)) && line[4 + strlen(wanted)] == '"') {
-            found = code;
-            break;
-        }
-        int commas = 0;
-        for (const char *at = line; *at && *at != ']'; at++)
-            commas += *at == ',';
-        code += 1 + (commas > 2 ? commas - 2 : 0);
-    }
-    fclose(file);
-    return found;
-}
-
-static void error_codes_match_the_table(void)
-{
-    CHECK(code_in_the_error_table("ERR_STRING_TOO_LONG") == STRING_CODE_TOO_LONG);
-    CHECK(code_in_the_error_table("ERR_MEMORY_ALLOCATION_FAILED") == STRING_CODE_MEMORY_ALLOCATION_FAILED);
+    CHECK(threw_code(LK_ERR_STRING_TOO_LONG));
 }
 
 static void json_is_parsed(void)
@@ -505,7 +473,7 @@ static void arrays_and_properties(void)
     CHECK(holds("Array.isArray(made) && made.length === 0"));
     BunString broken[] = { { .tag = LK_BUN_STRING_DEAD } };
     CHECK(BunString__createArray(ctx, broken, 1) == LK_EMPTY);
-    CHECK(threw_code(STRING_CODE_TOO_LONG));
+    CHECK(threw_code(LK_ERR_STRING_TOO_LONG));
 
     LkValue target = js("globalThis.target = { set key(v) { throw new Error('setter') } }");
     BunString key = slice("key", 3, 0);
@@ -962,7 +930,6 @@ RUN_TESTS(
     { "uninitialized impls and well-formed text", uninitialized_impls_and_well_formed_text },
     { "a value becomes a bun string", a_value_becomes_a_bun_string },
     { "a bun string becomes a value", a_bun_string_becomes_a_value },
-    { "error codes match the table", error_codes_match_the_table },
     { "json is parsed", json_is_parsed },
     { "arrays and properties", arrays_and_properties },
     { "values become js strings", values_become_js_strings },

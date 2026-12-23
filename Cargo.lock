@@ -3197,6 +3197,7 @@ checksum = "5e5032e24019045c762d3c0f28f5b6b8bbf38563a65908389bf7978758920897"
 name = "lokma_cut"
 version = "0.0.0"
 dependencies = [
+ "bun_core",
  "bun_highway",
  "bun_zstd",
  "thiserror",

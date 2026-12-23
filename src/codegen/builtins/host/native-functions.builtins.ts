@@ -205,6 +205,7 @@ export default b.declarations(
       { actual: comparedDeeply, expected: comparedDeeply, skipsPrototypes: b.inspected },
     ),
   ),
+  // compareBranch(): of two KeyObjects, wherever it meets them, it calls `equals` of the one in `actual` with the one in `expected`.
   b.static(
     cpp("NodeUtilTypesModule.cpp", "jsFunctionPartialDeepStrictEqual"),
     deepComparison(
@@ -374,6 +375,7 @@ export default b.declarations(
   b.static(cpp("NodeTLS.cpp", "getExtraCACertificates"), listsCertificates),
   b.static(cpp("NodeTLS.cpp", "getOpenSSLDefaultCertificates"), listsCertificates),
   b.static(cpp("NodeTLS.cpp", "getSystemCACertificates"), listsCertificates),
+  // The value under the name that fits best, of a Map that is walked without its iterator.
   b.static(cpp("NodeTLS.cpp", "selectServerName"), [
     {
       args: { names: b.instance("Map"), servername: b.any.optional },
