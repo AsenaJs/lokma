@@ -11,10 +11,12 @@
 //!
 //! `not released` in front of what is missing: a value would stay in memory, and the program goes on.
 //!
-//! Two sorts of calls are only counted:
+//! `perhaps a jump` in front of what is missing: the same place called another function that would be gone before, and
+//! that one refers to this one. When a function ends with a jump to another one, the return address is still that of its
+//! own caller. It may as well be a place that calls many functions, as the one that calls all native ones.
 //!
-//! - A built-in module asked while it loads. The whole module prepares what a module that was cut has no use for.
-//! - A function that would be gone ends with a jump to another one. The return address is still that of its own caller.
+//! The calls of a built-in module asked while it loads are only counted. The whole module prepares what a module that was
+//! cut has no use for. A function without a name in such a module is in the table as `<module>|:<line>:<column>`.
 
 #![allow(
     clippy::disallowed_methods,
@@ -114,6 +116,9 @@ impl Symbols {
     }
 }
 
+/// Where the function around the text of a built-in module stands. It has no name, and no other function starts there.
+const WRAPPER: &str = ":1:2";
+
 /// Where the call stands, and what it calls. The first use of a built-in module has no place.
 type Call = (u64, u64);
 
@@ -144,7 +149,7 @@ impl<'a> Asker<'a> {
             {
                 Self::Program
             }
-            Some((_, "")) => Self::Load,
+            Some((_, WRAPPER)) => Self::Load,
             Some(_) => Self::Module(text),
         }
     }
@@ -242,6 +247,7 @@ fn print_table(
             asker,
         } in lines_of(&report)
         {
+            let mut perhaps_jump = false;
             let node = match kind {
                 "unwatched" => {
                     *counts.unwatched.entry(to).or_default() += 1;
@@ -254,10 +260,8 @@ fn print_table(
                         .iter()
                         .any(|&(caller, gone)| caller == from && refers(gone, target));
                     before.push((from, target));
-                    if is_jump {
-                        counts.jumps += 1;
-                        continue;
-                    }
+                    counts.jumps += usize::from(is_jump);
+                    perhaps_jump = is_jump;
                     Some(target)
                 }
                 _ => continue,
@@ -267,14 +271,14 @@ fn print_table(
             } else if of_baseline.contains(&(from, to)) {
                 counts.of_baseline += 1;
             } else {
-                found.push((from, to, node, asker.name()));
+                found.push((from, to, node, asker.name(), perhaps_jump));
             }
         }
         if found.is_empty() {
             continue;
         }
         let kept = rules.keep(&tables, words.lines().map(str::as_bytes));
-        for (from, to, node, asker) in found {
+        for (from, to, node, asker, perhaps_jump) in found {
             let missing = node.map_or(Missing::Reference, |node| {
                 rules.missing(&backwards, &kept, node)
             });
@@ -288,8 +292,9 @@ fn print_table(
             } else {
                 ""
             };
+            let jump = if perhaps_jump { "perhaps a jump, " } else { "" };
             let row = [
-                format!("{harmless}{}", describe(&missing)),
+                format!("{jump}{harmless}{}", describe(&missing)),
                 part,
                 caller.to_owned(),
                 asker.to_owned(),
@@ -313,7 +318,7 @@ fn print_table(
         counts.own_children
     );
     eprintln!(
-        "{} lines in the table. Only counted: {} calls of the test runner, {} of a built-in module that loads, {} jumps out of a part that would be gone",
+        "{} lines in the table. Only counted: {} calls of the test runner, {} of a built-in module that loads. {} calls are perhaps a jump out of a part that would be gone",
         rows.len(),
         counts.of_baseline,
         counts.loads,
