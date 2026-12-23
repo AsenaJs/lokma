@@ -5,7 +5,6 @@
 #include "JavaScriptCore/ExceptionScope.h"
 #include "ZigGlobalObject.h"
 #include "JSDOMOperation.h"
-#include "JSDOMAttribute.h"
 #include "JSDOMConvertEnumeration.h"
 #include "JSBufferEncodingType.h"
 #include "GeneratedStringDecoder.h"

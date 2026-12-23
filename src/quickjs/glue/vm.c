@@ -65,7 +65,6 @@ LK_JS_CALL void Bun__ConsoleObject__timeEnd(JSContext *ctx, const BunString *lab
 LK_JS_CALL void Bun__ConsoleObject__takeHeapSnapshot(JSContext *ctx);
 
 void JSC__VM__notifyNeedTermination(JSRuntime *rt);
-JSValue lk_error_with_code(JSContext *ctx, const char *code, const char *message);
 void lk_error_install(JSContext *ctx);
 void lk_atomics_install(JSRuntime *rt);
 
@@ -96,7 +95,6 @@ LkValue createBunObject(JSContext *ctx);
 LkValue createProcessObject(JSContext *ctx);
 LkValue ProcessBindingConstants__create(JSContext *ctx);
 LkValue CryptoObject__create(JSContext *ctx);
-LkValue createSubtleCrypto(JSContext *ctx);
 LkValue createJSDOMFileConstructor(JSContext *ctx);
 uint32_t Bun__Bindgen__DomContextNative__generateIdentifier(void);
 JSContext *lk_node_vm_create_shadow(JSContext *from);
@@ -236,6 +234,12 @@ static const LkLazyProperty vm_more_globals[] = {
 /// Options of the process: `BUN_JSC_*` is read once, before the first engine instance is made.
 static _Atomic size_t vm_option_stack_usage;
 static _Atomic bool vm_option_keeps_garbage;
+static _Atomic bool vm_option_without_temporal;
+
+bool Bun__Temporal__isDisabled(void)
+{
+    return vm_option_without_temporal;
+}
 
 typedef struct VmRuntime {
     bool ready;
@@ -1587,44 +1591,6 @@ fail:
     return JS_EXCEPTION;
 }
 
-static LkValue vm_crypto_subtle(JSContext *ctx, LkCallFrame *frame)
-{
-    JSContext *realm = lk_realm_default(ctx);
-    JSValue crypto = lk_realm_object(realm, LK_REALM_CRYPTO);
-    if (JS_IsException(crypto))
-        return LK_EMPTY;
-    bool is_crypto = lk_peek(crypto) == frame->this_value;
-    JS_FreeValue(ctx, crypto);
-    if (is_crypto)
-        return lk_own(ctx, lk_realm_object(realm, LK_REALM_SUBTLE_CRYPTO));
-    JSValue error = lk_error_with_code(ctx, "ERR_INVALID_THIS", "Value of \"this\" must be of type Crypto");
-    if (!JS_IsException(error))
-        JS_Throw(ctx, error);
-    return LK_EMPTY;
-}
-
-/// As in Node.js an assignment does nothing: a library that wants to fill in `crypto.subtle` does not fail.
-static LkValue vm_crypto_set_subtle(JSContext *ctx, LkCallFrame *frame)
-{
-    return LK_UNDEFINED;
-}
-
-static JSValue vm_create_crypto(JSContext *ctx)
-{
-    JSValue crypto = vm_take(ctx, CryptoObject__create);
-    if (JS_IsException(crypto))
-        return crypto;
-    JSValue prototype = JS_GetPrototype(ctx, crypto);
-    JSValue getter = lk_new_host_function(ctx, "get subtle", 0, vm_crypto_subtle, false);
-    JSValue setter = lk_new_host_function(ctx, "set subtle", 1, vm_crypto_set_subtle, false);
-    JSValue defined = vm_define_accessor(ctx, prototype, "subtle", getter, setter, JS_PROP_ENUMERABLE);
-    JS_FreeValue(ctx, prototype);
-    if (!JS_IsException(defined))
-        return crypto;
-    JS_FreeValue(ctx, crypto);
-    return defined;
-}
-
 enum { VM_CONSOLE_LOG, VM_CONSOLE_WARNING, VM_CONSOLE_ERROR, VM_CONSOLE_DEBUG, VM_CONSOLE_INFO };
 
 enum {
@@ -1915,9 +1881,7 @@ static JSValue vm_create_object(JSContext *ctx, LkRealmObject object)
     case LK_REALM_FILE:
         return vm_take(ctx, createJSDOMFileConstructor);
     case LK_REALM_CRYPTO:
-        return vm_create_crypto(ctx);
-    case LK_REALM_SUBTLE_CRYPTO:
-        return vm_take(ctx, createSubtleCrypto);
+        return vm_take(ctx, CryptoObject__create);
     case LK_REALM_NAVIGATOR:
         return vm_create_navigator(ctx);
     case LK_REALM_PERFORMANCE: {
@@ -2225,8 +2189,9 @@ static bool vm_parse_bool(const char *text, bool *value)
     return *value || !strcasecmp(text, "false") || !strcasecmp(text, "no") || !strcmp(text, "0");
 }
 
-/// Reads the options that mean something to this engine from the environment: `BUN_JSC_maxPerThreadStackUsage` and
-/// `BUN_JSC_useGC`. The others steer parts of JavaScriptCore that do not exist here and are passed over.
+/// Reads the options that mean something to this engine from the environment: `BUN_JSC_maxPerThreadStackUsage`,
+/// `BUN_JSC_useGC` and `BUN_JSC_useTemporal`. The others steer parts of JavaScriptCore that do not exist here and are
+/// passed over.
 void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmText entry), bool eval_mode, bool one_shot, bool short_lived_globals, bool runs_compiled_code, bool locks_builtins, bool is_compiler)
 {
     for (size_t i = 0; i < envc; i++) {
@@ -2244,6 +2209,12 @@ void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmTe
             bool collects;
             if (vm_parse_bool(value, &collects))
                 vm_option_keeps_garbage = !collects;
+            else
+                on_invalid((VmText){ entry, strlen(entry) });
+        } else if (vm_option_value(entry + 8, "useTemporal", &value)) {
+            bool uses;
+            if (vm_parse_bool(value, &uses))
+                vm_option_without_temporal = !uses;
             else
                 on_invalid((VmText){ entry, strlen(entry) });
         }
@@ -2297,6 +2268,16 @@ static bool vm_define_natives(JSContext *ctx)
     return object != LK_EMPTY && lk_lazy_define(ctx, lk_decode(object), natives, countof(natives)) >= 0;
 }
 
+static bool vm_define_temporal_date(JSContext *ctx)
+{
+    if (!vm_option_without_temporal)
+        return lk_temporal_define_date(ctx);
+    JSAtom temporal = JS_NewAtom(ctx, "Temporal");
+    bool removed = JS_DeleteProperty(ctx, ctx->global_obj, temporal, 0) >= 0;
+    JS_FreeAtom(ctx, temporal);
+    return removed;
+}
+
 static bool vm_define_globals(JSContext *ctx)
 {
     JSValueConst global = ctx->global_obj;
@@ -2305,7 +2286,7 @@ static bool vm_define_globals(JSContext *ctx)
     return !JS_IsException(vm_define_accessor(ctx, global, "self", getter, setter, JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE))
         && lk_lazy_define(ctx, global, vm_globals, countof(vm_globals)) >= 0
         && lk_lazy_define(ctx, global, vm_more_globals, countof(vm_more_globals)) >= 0
-        && lk_temporal_define_date(ctx);
+        && vm_define_temporal_date(ctx);
 }
 
 /// Without the default realm there is no program, so a failure ends the process. Any other realm is NULL then, with the

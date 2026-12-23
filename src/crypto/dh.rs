@@ -4,7 +4,7 @@ use core::ffi::c_int;
 
 use bun_boringssl_sys::{
     BIGNUM, ClearErrorOnReturn, DH, DH_CHECK_PUBKEY_TOO_LARGE, DH_CHECK_PUBKEY_TOO_SMALL,
-    OwnedBignum, Rfc3526Prime,
+    Rfc3526Prime,
 };
 
 pub const STANDARD_GENERATOR: u64 = 2;
@@ -24,20 +24,9 @@ pub fn find_group(name: &[u8]) -> Option<Rfc3526Prime> {
         .map(|(_, prime)| prime)
 }
 
-fn is_rfc3526_group(dh: &DH) -> bool {
-    dh.g().to_u64() == Some(STANDARD_GENERATOR)
-        && (MODP_GROUPS.into_iter())
-            .find(|&(_, prime)| prime as u32 == dh.p().num_bits())
-            .and_then(|(_, prime)| OwnedBignum::rfc3526_prime(prime))
-            .is_some_and(|prime| prime.cmp(dh.p()).is_eq())
-}
-
 /// `DH_CHECK_*` flags. `None` if the check cannot run.
 pub fn verify_error(dh: &DH) -> Option<c_int> {
     let _clear = ClearErrorOnReturn::new();
-    if is_rfc3526_group(dh) {
-        return Some(0);
-    }
     dh.check()
 }
 

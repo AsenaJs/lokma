@@ -113,6 +113,10 @@ unsafe extern "C" {
         global: &JSGlobalObject,
         len: usize,
     ) -> Option<ExternalShared<JSCArrayBuffer>>;
+    pub(crate) fn JSC__ArrayBuffer__tryCreateUninitialized(
+        length: usize,
+        start: &mut *mut u8,
+    ) -> Option<ExternalShared<JSCArrayBuffer>>;
     safe fn JSC__ArrayBuffer__toJS(self_: &JSCArrayBuffer, global: &JSGlobalObject) -> JSValue;
     fn JSC__ArrayBuffer__asBunArrayBuffer(self_: &JSCArrayBuffer, out: *mut ArrayBuffer);
     // safe: `JSCArrayBuffer` is an `opaque_handle!` ZST handle (`!Freeze` via
@@ -294,6 +298,7 @@ impl ArrayBuffer {
 
     /// Ownership of `bytes` transfers to JSC either way: above
     /// `MAX_ARRAY_BUFFER_SIZE` the C++ side frees them and throws a RangeError.
+    /// Leak checks are off on the thread of the macro VM, but another thread can have allocated this.
     pub fn from_default_allocator(
         global: &JSGlobalObject,
         typed_array_type: JSType,
@@ -310,6 +315,9 @@ impl ArrayBuffer {
         } else {
             bytes.leak()
         };
+        if bun_core::env::ENABLE_ASAN && global.bun_vm().runs_macros() {
+            bun_core::asan::ignore_object(bytes.as_ptr().cast());
+        }
         // SAFETY: a buffer of the default allocator, whose ownership transfers to JSC.
         crate::call_zero_is_throw(global, || unsafe {
             adopt(global, bytes.as_mut_ptr(), bytes.len())

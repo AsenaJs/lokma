@@ -12,6 +12,7 @@ use bun_uws as uws;
 use bun_uws_sys::SniAnswer;
 
 use crate::api::bun_x509 as X509;
+use crate::node::crypto::x509_certificate::X509Certificate;
 
 // ──────────────────────────────────────────────────────────────────────────
 // Local BoringSSL FFI surface not yet in bun_boringssl_sys.
@@ -216,7 +217,7 @@ impl Members<'_> {
             return Ok(JSValue::UNDEFINED);
         };
         match ssl.peer_certificate() {
-            Some(cert) => Ok(X509::to_js_object(cert, cx.global())),
+            Some(cert) => Ok(X509Certificate::create(&cx.heap, cert).to_js()),
             None => Ok(JSValue::UNDEFINED),
         }
     }
@@ -227,10 +228,9 @@ impl Members<'_> {
             return Ok(JSValue::UNDEFINED);
         };
         match ffi::us_ssl_get_certificate(ssl) {
-            Some(cert) => Ok(X509::to_js_object(
-                boringssl::OwnedX509::retain(cert),
-                cx.global(),
-            )),
+            Some(cert) => {
+                Ok(X509Certificate::create(&cx.heap, boringssl::OwnedX509::retain(cert)).to_js())
+            }
             None => Ok(JSValue::UNDEFINED),
         }
     }

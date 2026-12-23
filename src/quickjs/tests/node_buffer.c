@@ -195,6 +195,25 @@ static void allocates_buffers(void)
     forget("made");
 }
 
+struct BufferNative {
+    LkValue wrapper;
+};
+
+LkValue JSC__ArrayBuffer__toJS(struct BufferNative *native, JSContext *context)
+{
+    return native->wrapper == LK_EMPTY ? LK_EMPTY : lk_own(context, lk_dup(native->wrapper));
+}
+
+static void makes_buffers_of_native_stores(void)
+{
+    struct BufferNative native = { js("store = new Uint8Array([7, 8]).buffer") };
+    give_buffer("over_store", JSBuffer__createWithArrayBuffer(ctx, &native));
+    CHECK(holds("over_store.buffer === store && over_store.join() === '7,8'"));
+    CHECK(holds("Object.getPrototypeOf(over_store) === Buffer.prototype"));
+    native.wrapper = LK_EMPTY;
+    CHECK(JSBuffer__createWithArrayBuffer(ctx, &native) == LK_EMPTY);
+}
+
 static void makes_views_of_array_buffers(void)
 {
     LkValue source = js("source = new Uint8Array([1, 2, 3, 4, 5]).buffer");
@@ -474,6 +493,7 @@ RUN_TESTS({ "the prototype is that of node", the_prototype_is_that_of_node },
     { "every method calls its function", every_method_calls_its_function },
     { "the constructor is that of node", the_constructor_is_that_of_node },
     { "allocates buffers", allocates_buffers },
+    { "makes views of array buffers", makes_buffers_of_native_stores },
     { "makes views of array buffers", makes_views_of_array_buffers },
     { "makes views of views", makes_views_of_views },
     { "copies array likes", copies_array_likes },

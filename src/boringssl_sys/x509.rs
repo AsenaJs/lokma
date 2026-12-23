@@ -323,8 +323,13 @@ impl X509 {
         X509_verify(self, key) == 1
     }
 
+    /// An empty `email` matches nothing: a length of 0 would make BoringSSL look for a NUL.
+    ///
     /// SAFETY: BoringSSL reads `email.len()` bytes at most.
     pub fn check_email(&self, email: &[u8], flags: c_uint) -> CheckMatch {
+        if email.is_empty() {
+            return CheckMatch::NoMatch;
+        }
         let result = unsafe { X509_check_email(self, email.as_ptr().cast(), email.len(), flags) };
         CheckMatch::from_return_value(result)
     }

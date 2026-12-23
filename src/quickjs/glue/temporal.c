@@ -7,11 +7,15 @@ LkValue getInstantConstructor(JSContext *ctx);
 LkValue getPlainDateConstructor(JSContext *ctx);
 LkValue getPlainDateTimeConstructor(JSContext *ctx);
 LkValue getPlainTimeConstructor(JSContext *ctx);
+LkValue getPlainMonthDayConstructor(JSContext *ctx);
+LkValue getPlainYearMonthConstructor(JSContext *ctx);
+LkValue getZonedDateTimeConstructor(JSContext *ctx);
 LkValue Bun__Temporal__nowInstant(JSContext *ctx, LkCallFrame *frame);
 LkValue Bun__Temporal__nowTimeZoneId(JSContext *ctx, LkCallFrame *frame);
 LkValue Bun__Temporal__nowPlainDateISO(JSContext *ctx, LkCallFrame *frame);
 LkValue Bun__Temporal__nowPlainDateTimeISO(JSContext *ctx, LkCallFrame *frame);
 LkValue Bun__Temporal__nowPlainTimeISO(JSContext *ctx, LkCallFrame *frame);
+LkValue Bun__Temporal__nowZonedDateTimeISO(JSContext *ctx, LkCallFrame *frame);
 
 static bool temporal_define_tag(JSContext *ctx, JSValueConst object, const char *tag)
 {
@@ -32,6 +36,7 @@ static LkValue temporal_now(JSContext *ctx)
         { "plainDateISO", Bun__Temporal__nowPlainDateISO },
         { "plainDateTimeISO", Bun__Temporal__nowPlainDateTimeISO },
         { "plainTimeISO", Bun__Temporal__nowPlainTimeISO },
+        { "zonedDateTimeISO", Bun__Temporal__nowZonedDateTimeISO },
     };
     JSValue now = JS_NewObject(ctx);
     if (JS_IsException(now))
@@ -59,6 +64,9 @@ LkValue lk_temporal_object(JSContext *ctx)
         { "PlainDate", LK_LAZY_VALUE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, 0, .value = getPlainDateConstructor },
         { "PlainDateTime", LK_LAZY_VALUE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, 0, .value = getPlainDateTimeConstructor },
         { "PlainTime", LK_LAZY_VALUE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, 0, .value = getPlainTimeConstructor },
+        { "PlainMonthDay", LK_LAZY_VALUE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, 0, .value = getPlainMonthDayConstructor },
+        { "PlainYearMonth", LK_LAZY_VALUE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, 0, .value = getPlainYearMonthConstructor },
+        { "ZonedDateTime", LK_LAZY_VALUE, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, 0, .value = getZonedDateTimeConstructor },
     };
     JSValue temporal = JS_NewObject(ctx);
     if (JS_IsException(temporal))

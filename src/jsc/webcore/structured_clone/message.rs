@@ -95,9 +95,10 @@ impl Attachment {
             Self::String(string) => string.byte_length(),
             #[cfg(not(bun_engine_quickjs))]
             Self::Memory(memory) => memory.as_ref().map_or(0, SharedWasmMemory::byte_length),
+            Self::Native(shared) => shared.memory_cost(),
             #[cfg(not(bun_engine_quickjs))]
             Self::Module(_) => 0,
-            Self::Native(_) | Self::Nothing => 0,
+            Self::Nothing => 0,
         }
     }
 }
