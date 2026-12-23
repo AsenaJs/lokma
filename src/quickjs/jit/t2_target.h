@@ -12,6 +12,10 @@
 #include "t2_stencils_macos_arm64.h"
 #include "t2_code_arm64.h"
 #include "t2_memory_macos.h"
+#elif defined(_WIN32) && defined(__x86_64__)
+#include "t2_stencils_windows_x64.h"
+#include "t2_code_x64.h"
+#include "t2_memory_windows.h"
 #else
 #error "there is no machine code for this system: build it without LOKMA_JIT"
 #endif

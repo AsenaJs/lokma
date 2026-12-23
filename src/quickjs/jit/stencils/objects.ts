@@ -207,3 +207,60 @@ export class MachFile extends ObjectFile {
     return Number(/^__literal(\d+)$/.exec(this.sections[section].name)?.[1] ?? 0);
   }
 }
+
+const IMAGE_REL_AMD64_ADDR32 = 2;
+const IMAGE_REL_AMD64_REL32 = 4;
+const IMAGE_REL_AMD64_REL32_5 = 9;
+const TOO_MANY_RELOCATIONS = 0xffff;
+
+/** COFF for x64. What is added to an address stands in the hole itself. */
+export class CoffFile extends ObjectFile {
+  readonly #relocations: { offset: number; count: number }[] = [];
+
+  constructor(readonly data: Buffer) {
+    super();
+    const table = data.readUInt32LE(8);
+    const count = data.readUInt32LE(12);
+    const strings = table + 18 * count;
+    for (let i = 0, o = 20 + data.readUInt16LE(16); i < data.readUInt16LE(2); i++, o += 40) {
+      const name = data.toString("latin1", o, o + 8).replace(/\0.*$/s, "");
+      const start = data.readUInt32LE(o + 20);
+      this.sections.push({
+        name: name.startsWith("/") ? textAt(data, strings + Number(name.slice(1))) : name,
+        bytes: data.subarray(start, start === 0 ? 0 : start + data.readUInt32LE(o + 16)),
+      });
+      this.#relocations.push({ offset: data.readUInt32LE(o + 24), count: data.readUInt16LE(o + 32) });
+    }
+    for (let i = 0; i < count; i++) {
+      const o = table + 18 * i;
+      const section = data.readInt16LE(o + 12);
+      const isLong = data.readUInt32LE(o) === 0;
+      this.symbols.push({
+        name: isLong ? textAt(data, strings + data.readUInt32LE(o + 4)) : data.toString("latin1", o, o + 8).replace(/\0.*$/s, ""),
+        section: section > 0 ? section - 1 : undefined,
+        value: data.readUInt32LE(o + 8),
+      });
+      for (let more = data[o + 17]; more > 0; more--, i++) this.symbols.push({ name: "", value: 0 });
+    }
+  }
+
+  relocations(section: number): Relocation[] {
+    const { offset, count } = this.#relocations[section];
+    const { name, bytes } = this.sections[section];
+    if (count === TOO_MANY_RELOCATIONS) throw new Error(`too many relocations in ${name}`);
+    return Array.from({ length: count }, (_, i) => {
+      const at = this.data.readUInt32LE(offset + 10 * i);
+      const symbol = this.symbols[this.data.readUInt32LE(offset + 10 * i + 4)];
+      const type = this.data.readUInt16LE(offset + 10 * i + 8);
+      const isDistance = type >= IMAGE_REL_AMD64_REL32 && type <= IMAGE_REL_AMD64_REL32_5;
+      if (!isDistance && type !== IMAGE_REL_AMD64_ADDR32) throw new Error(`relocation ${type} in ${name}`);
+      const behind = isDistance ? 4 + type - IMAGE_REL_AMD64_REL32 : 0;
+      return { at, kind: isDistance ? "distance" : "number", symbol, addend: bytes.readInt32LE(at) - behind, behind };
+    });
+  }
+
+  /** Constants of 4, 8 and 16 bytes lie side by side, each at a multiple of its size, so 16 bytes always have a whole one. */
+  sizeOfConstants(section: number): number {
+    return this.sections[section].name === ".rdata" ? 16 : 0;
+  }
+}
