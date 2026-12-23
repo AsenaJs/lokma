@@ -10028,6 +10028,9 @@ done:
     return ret;
 }
 
+static JSValue js_function_hasInstance(JSContext *ctx, JSValueConst this_val,
+                                       int argc, JSValueConst *argv);
+
 /* return true, false or (-1) in case of exception */
 int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
 {
@@ -10042,6 +10045,14 @@ int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
         return -1;
     if (!JS_IsNull(method) && !JS_IsUndefined(method)) {
         JSValue ret;
+        if (JS_VALUE_GET_TAG(method) == JS_TAG_OBJECT) {
+            const JSObject *p = JS_VALUE_GET_OBJ(method);
+            if (p->class_id == JS_CLASS_C_FUNCTION && p->u.cfunc.realm == ctx &&
+                p->u.cfunc.c_function.generic == js_function_hasInstance) {
+                JS_FreeValue(ctx, method);
+                return JS_OrdinaryIsInstanceOf(ctx, val, obj);
+            }
+        }
         if (!JS_IsFunction(ctx, method)) {
             JS_FreeValue(ctx, method);
             js_throw_invalid_right_side(ctx, obj, "instanceof",

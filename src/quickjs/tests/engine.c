@@ -454,6 +454,16 @@ static void promises_settle_in_the_order_of_bun(void)
     js("delete globalThis.log");
 }
 
+static void instanceof_calls_no_function_of_the_engine(void)
+{
+    CHECK(holds("(() => { const target = new Proxy(function f() {}, { get(t, k) { if (k === 'prototype') throw new Error('p'); return t[k] } });"
+                "  try { ({}) instanceof target } catch (error) { return error.message === 'p' && !error.stack.includes('hasInstance') } })()"));
+    CHECK(holds("(() => { class Base {} class Last extends Base {} class Odd { static [Symbol.hasInstance](v) { return v === 7 } }"
+                "  const bound = Base.bind(null), last = new Last();"
+                "  return last instanceof Base && last instanceof bound && !({} instanceof Base) && !(1 instanceof Base) && 7 instanceof Odd && !(last instanceof Odd) })()"));
+    CHECK(holds("[{}, 1, () => {}].every(right => { try { ({}) instanceof right } catch (error) { return error instanceof TypeError } })"));
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
@@ -473,4 +483,5 @@ RUN_TESTS({ "prepare", prepare },
     { "precompiled builtins can be read", precompiled_builtins_can_be_read },
     { "an error keeps its async context", an_error_keeps_its_async_context },
     { "a waiting function needs no resolving functions", a_waiting_function_needs_no_resolving_functions },
-    { "promises settle in the order of Bun", promises_settle_in_the_order_of_bun })
+    { "promises settle in the order of Bun", promises_settle_in_the_order_of_bun },
+    { "instanceof calls no function of the engine", instanceof_calls_no_function_of_the_engine })
