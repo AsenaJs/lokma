@@ -71,6 +71,7 @@ pub(crate) mod jsc_hooks;
 #[path = "JSONLineBuffer.rs"]
 pub(crate) mod json_line_buffer;
 pub(crate) mod linear_fifo_testing;
+pub(crate) mod lokma_absent;
 pub(crate) mod napi;
 pub(crate) mod removed_feature;
 #[path = "../bun.js.rs"]

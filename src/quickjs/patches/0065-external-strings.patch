@@ -1,0 +1,61 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -757,6 +757,7 @@
+     JS_STRING_KIND_NORMAL,
+     JS_STRING_KIND_SLICE,
+     JS_STRING_KIND_INDIRECT,
++    JS_STRING_KIND_EXTERNAL,
+ } JSStringKind;
+ 
+ #define JS_ATOM_HASH_MASK  ((1 << 28) - 1)
+@@ -777,6 +778,12 @@
+ #endif
+ };
+ 
++typedef struct JSStringExternal {
++    void *characters;
++    void (*release)(JSRuntime *rt, void *characters, void *opaque);
++    void *opaque;
++} JSStringExternal;
++
+ typedef struct JSStringSlice {
+     JSString *parent;
+     uint32_t start; // in bytes, not characters
+@@ -802,6 +809,7 @@
+         slice = (void *)&p[1];
+         return (char *)&slice->parent[1] + slice->start;
+     case JS_STRING_KIND_INDIRECT:
++    case JS_STRING_KIND_EXTERNAL:
+         indirect = (void *)&p[1];
+         return *indirect;
+     }
+@@ -3047,6 +3055,11 @@
+         case JS_STRING_KIND_INDIRECT:
+             js_free_rt(rt, strv(str));
+             break;
++        case JS_STRING_KIND_EXTERNAL: {
++            JSStringExternal *external = (void *)&str[1];
++            external->release(rt, external->characters, external->opaque);
++            break;
++        }
+         }
+         js_free_rt(rt, str);
+     }
+@@ -4904,7 +4917,7 @@
+     if (len <= 0) {
+         return js_empty_string(ctx->rt);
+     }
+-    if (len > (JS_STRING_SLICE_LEN_MAX >> p->is_wide_char)) {
++    if (len > (JS_STRING_SLICE_LEN_MAX >> p->is_wide_char) && p->kind != JS_STRING_KIND_EXTERNAL) {
+         if (p->kind == JS_STRING_KIND_SLICE) {
+             slice = (void *)&p[1];
+             p = slice->parent;
+@@ -6052,7 +6065,7 @@
+         goto ret_op1;
+     }
+     // not if p1 is an atom: the atom table finds it by its characters
+-    if (JS_REF_COUNT(p1) == 1 && p1->atom_type == 0
++    if (JS_REF_COUNT(p1) == 1 && p1->atom_type == 0 && p1->kind != JS_STRING_KIND_EXTERNAL
+     &&  p1->is_wide_char == p2->is_wide_char
+     &&  js_malloc_usable_size(ctx, p1) >= sizeof(*p1) + ((p1->len + p2->len) << p2->is_wide_char) + 1 - p1->is_wide_char) {
+         /* Concatenate in place in available space at the end of p1 */
