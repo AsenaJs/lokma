@@ -4,7 +4,6 @@ const js = { capability: "js", throws: true } as const;
 const brandCheck = { invalidThis: "throwAsNode" } as const;
 const cached = { cache: true, passThis: true, capability: "heap", throws: true, ...brandCheck } as const;
 
-/** This one and those that follow are here for their cached strings. */
 export const KeyTypeName = b.enumeration(["public", "private", "secret"]);
 const toJS = { toJS: true } as const;
 export const KeyUsageName = b.enumeration(
@@ -73,11 +72,9 @@ export const CryptoKeyPair = b.dictionary({ privateKey: key, publicKey: key }, t
 export const EncapsulatedBits = b.dictionary({ sharedKey: b.bufferSource, ciphertext: b.bufferSource }, toJS);
 export const EncapsulatedKey = b.dictionary({ ciphertext: b.bufferSource, sharedKey: key }, toJS);
 
-/** The body converts the arguments, because Node's messages say which one it is. */
 const args = { args: b.any.variadic };
 const method = (length: number) => ({ args, length, returns: b.any, rejects: true, ...brandCheck, ...js }) as const;
 
-/** Of no instance: the body refuses every receiver but the constructor. */
 export const supports = b.fn({
   rustPath: "crate::webcore::subtle_crypto::supports",
   args,

@@ -1,6 +1,5 @@
 //! https://w3c.github.io/webcrypto/#subtlecrypto-interface
 
-use bstr::BStr;
 use bun_base64::url_safe_encode_len;
 use bun_boringssl_sys::{AES_KEY_WRAP_BLOCK_SIZE, CipherDirection};
 use bun_core::{EncodedSlice, RacyBytes, SensitiveBytes};
@@ -8,8 +7,8 @@ use bun_crypto::jwk::Members;
 use bun_crypto::sign::SignMode;
 use bun_crypto::webcrypto::{
     self, Algorithm, CipherOperation, DeriveBitsOperation, ExportedKey, GenerateKeyOperation,
-    GeneratedKey, HashAlgorithm, ImportKeyOperation, JsonWebKey, KeyFormat, KeyUsage, KeyUsages,
-    NormalizedAlgorithm, Operation, SignOperation,
+    GeneratedKey, HashAlgorithm, ImportKeyOperation, JsonWebKey, KeyClass, KeyFormat, KeyUsage,
+    KeyUsages, NormalizedAlgorithm, Operation, SignOperation,
 };
 
 use super::crypto_webidl::{
@@ -17,13 +16,12 @@ use super::crypto_webidl::{
     webcrypto_error, with_bytes_within_allocation_limit,
 };
 use super::{CryptoKey, DomContext};
-use crate::bindgen::{BufferSource, Error, JsHeap, JsLocal, JsScope, Result};
+use crate::bindgen::{BufferSource, JsHeap, JsLocal, JsScope, Result};
 use crate::generated_bindgen::subtle_crypto::{
     CryptoKeyPair, EncapsulatedBits, EncapsulatedKey, js_SubtleCrypto,
 };
 use crate::{
-    Completion, ErrorCode, JSObject, JSPromise, JSPromiseStrong, Job, JobContext, JsResult,
-    JsThread,
+    Completion, ErrorCode, JSObject, JSPromiseStrong, Job, JobContext, JsResult, JsThread,
 };
 
 pub struct SubtleCrypto;
@@ -174,10 +172,7 @@ impl JobContext for SubtleCryptoJob {
                 .map_err(|error| webcrypto_error(cx, error))
                 .and_then(|it| it.into_js(cx))
             {
-                Ok(value) => {
-                    promise.fulfill(cx.global(), value.to_js());
-                    Ok(())
-                }
+                Ok(value) => promise.resolve(cx.global(), value.to_js()),
                 Err(error) => {
                     let error = error.into_value(cx)?.to_js();
                     promise.reject_with_async_stack(cx.global(), Ok(error))
@@ -188,14 +183,18 @@ impl JobContext for SubtleCryptoJob {
 }
 
 /// Stays pending in a context that has stopped.
-fn fulfilled_promise_unless_stopped<'a>(cx: &mut JsScope<'a>, value: JsLocal<'a>) -> JsLocal<'a> {
+fn resolved_promise_unless_stopped<'a>(
+    cx: &mut JsScope<'a>,
+    value: JsLocal<'a>,
+) -> Result<'a, JsLocal<'a>> {
     let context = DomContext::current(&cx.heap);
-    let promise = if context.is_stopped() || context.is_js_execution_forbidden() {
-        JSPromise::create(cx.global()).to_js()
-    } else {
-        JSPromise::resolved_promise_value(cx.global(), value.to_js())
-    };
-    JsLocal::new(&cx.heap, promise)
+    let is_stopped = context.is_stopped() || context.is_js_execution_forbidden();
+    let mut promise = JSPromiseStrong::init(cx.global());
+    let result = JsLocal::new(&cx.heap, promise.value());
+    if !is_stopped {
+        promise.resolve(cx.global(), value.to_js())?;
+    }
+    Ok(result)
 }
 
 fn promise_from_output<'a>(
@@ -205,18 +204,7 @@ fn promise_from_output<'a>(
     let value = output
         .map_err(|error| webcrypto_error(cx, error))?
         .into_js(cx)?;
-    Ok(fulfilled_promise_unless_stopped(cx, value))
-}
-
-/// Never inspects the value, so key material cannot leak into the message.
-#[cold]
-fn not_a_json_web_key<'a>(heap: &JsHeap<'a>, class: &BStr) -> Error<'a> {
-    heap.error_with_code(
-        ErrorCode::INVALID_ARG_TYPE,
-        format_args!(
-            "The \"keyData\" argument must be an instance of JsonWebKey. Received an instance of {class}"
-        ),
-    )
+    resolved_promise_unless_stopped(cx, value)
 }
 
 enum KeyDataArgument<'a, 'k> {
@@ -258,9 +246,9 @@ fn normalize_wrap_algorithm<'a>(
     cx: &mut JsScope<'a>,
     algorithm: AlgorithmIdentifier<'a>,
 ) -> Result<'a, NormalizedAlgorithm> {
-    match algorithm.normalize_or_none(cx, Operation::WrapOrUnwrapKey)? {
-        Some(normalized) => Ok(normalized),
-        None => algorithm.normalize(cx, Operation::EncryptOrDecrypt),
+    match algorithm.normalize_deferring_error(cx, Operation::WrapOrUnwrapKey)? {
+        Ok(normalized) => Ok(normalized),
+        Err(_) => algorithm.normalize(cx, Operation::EncryptOrDecrypt),
     }
 }
 
@@ -283,13 +271,11 @@ fn cipher_or_wrap<'a>(
     direction: CipherDirection,
     algorithm: NormalizedAlgorithm,
     key: &webcrypto::CryptoKey,
-    data: JsLocal<'a, BufferSource>,
+    data: SensitiveBytes,
     import_operation: Option<ImportKeyOperation>,
 ) -> Result<'a, JsLocal<'a>> {
-    let len = data.with_racy_bytes(&cx.heap, |it| it.len());
-    let operation = CipherOperation::new(direction, algorithm, key, len)
+    let operation = CipherOperation::new(direction, algorithm, key, data.len())
         .map_err(|error| webcrypto_error(cx, error))?;
-    let data = copy_bytes(&cx.heap, data)?;
     run_or_schedule_cipher(cx, operation, data, import_operation)
 }
 
@@ -307,6 +293,7 @@ fn encrypt_or_decrypt<'a>(
     let key = args.next().to_crypto_key(&cx.heap)?;
     let data = args.next().to_buffer_source(&cx.heap)?;
     let algorithm = algorithm.normalize(cx, Operation::EncryptOrDecrypt)?;
+    let data = copy_bytes(&cx.heap, data)?;
     key.check_algorithm_and_usage(algorithm.identifier, usage)
         .map_err(|error| webcrypto_error(cx, error))?;
     cipher_or_wrap(cx, direction, algorithm, &key, data, None)
@@ -345,9 +332,10 @@ impl SubtleCrypto {
         let key = args.next().to_crypto_key(&cx.heap)?;
         let data = args.next().to_buffer_source(&cx.heap)?;
         let algorithm = algorithm.normalize(cx, Operation::SignOrVerify)?;
+        let data = copy_bytes(&cx.heap, data)?;
         let operation = SignOperation::new(SignMode::Sign, algorithm, &key)
             .map_err(|error| webcrypto_error(cx, error))?;
-        Ok(SubtleCryptoJob::Sign(operation, copy_bytes(&cx.heap, data)?).schedule(cx))
+        Ok(SubtleCryptoJob::Sign(operation, data).schedule(cx))
     }
 
     pub(crate) fn verify<'a>(
@@ -361,11 +349,13 @@ impl SubtleCrypto {
         let signature = args.next().to_buffer_source(&cx.heap)?;
         let data = args.next().to_buffer_source(&cx.heap)?;
         let algorithm = algorithm.normalize(cx, Operation::SignOrVerify)?;
+        let signature = copy_bytes(&cx.heap, signature)?;
+        let data = copy_bytes(&cx.heap, data)?;
         let job = SubtleCryptoJob::Verify {
             operation: SignOperation::new(SignMode::Verify, algorithm, &key)
                 .map_err(|error| webcrypto_error(cx, error))?,
-            signature: copy_bytes(&cx.heap, signature)?,
-            data: copy_bytes(&cx.heap, data)?,
+            signature,
+            data,
         };
         Ok(job.schedule(cx))
     }
@@ -380,7 +370,12 @@ impl SubtleCrypto {
         const MIN_DIGEST_BYTES_OFF_THREAD: usize = 64;
         let mut args = ArgumentReader::new(&cx.heap, "digest", args, 2)?;
         let algorithm = args.next().to_algorithm_identifier(cx)?;
-        let data = args.next().to_buffer_source(&cx.heap)?;
+        let data = args.next();
+        if !data.is_fixed_unshared_buffer_source() {
+            let expected = "of type ArrayBuffer, Buffer, TypedArray, or DataView";
+            return Err(cx.invalid_arg_type(&"data", expected, data.value));
+        }
+        let data = data.to_buffer_source(&cx.heap)?;
         let hash = algorithm.normalize_hash(cx)?;
         let digest = data.with_racy_bytes(&cx.heap, |data| {
             webcrypto::check_data_length(data.len())?;
@@ -466,6 +461,12 @@ impl SubtleCrypto {
         let format = args.next().to_key_format(cx)?;
         let key_data = args.next();
         let mut jwk = None;
+        if format != KeyFormat::Jwk && !key_data.is_array_buffer_or_view() {
+            let message = EncodedSlice::latin1(
+                b"Failed to execute 'importKey' on 'SubtleCrypto': 2nd argument is not instance of ArrayBuffer, Buffer, TypedArray, or DataView.",
+            );
+            return Err((cx.heap).coded_type_error(ErrorCode::INVALID_ARG_TYPE, [message]));
+        }
         let key_data = if format != KeyFormat::Jwk || key_data.is_buffer_source() {
             KeyDataArgument::Bytes(key_data.to_buffer_source(&cx.heap)?)
         } else {
@@ -475,13 +476,8 @@ impl SubtleCrypto {
             NewKeyArguments::parse(cx, &mut args)?.to_import_operation(cx, format)?;
         let key = match key_data {
             KeyDataArgument::Jwk(jwk) => import_operation.import_jwk(jwk),
-            KeyDataArgument::Bytes(buffer) if format == KeyFormat::Jwk => {
-                let class = BStr::new(if buffer.to_js().is_buffer(cx.global()) {
-                    &b"Buffer"[..]
-                } else {
-                    buffer.to_js().get_class_info_name().unwrap_or_default()
-                });
-                return Err(not_a_json_web_key(&cx.heap, class));
+            KeyDataArgument::Bytes(_) if format == KeyFormat::Jwk => {
+                return Err(cx.heap.type_error(format_args!("Type error")));
             }
             KeyDataArgument::Bytes(buffer) => {
                 with_bytes_within_allocation_limit(&cx.heap, buffer, |bytes| {
@@ -507,7 +503,7 @@ impl SubtleCrypto {
             ExportedKey::Bytes(bytes) => OperationOutput::Bytes(bytes).into_js(cx)?,
             ExportedKey::Jwk(members) => create_jwk_within_allocation_limit(&cx.heap, &members)?,
         };
-        Ok(fulfilled_promise_unless_stopped(cx, exported))
+        resolved_promise_unless_stopped(cx, exported)
     }
 
     /// The note in step 13 of <https://w3c.github.io/webcrypto/#SubtleCrypto-method-wrapKey> is why a JWK is padded.
@@ -562,9 +558,11 @@ impl SubtleCrypto {
         let unwrapping_key = args.next().to_crypto_key(&cx.heap)?;
         let algorithm = args.next().to_algorithm_identifier(cx)?;
         let key_args = NewKeyArguments::parse(cx, &mut args)?;
+        let wrapped_key = copy_bytes(&cx.heap, wrapped_key)?;
         let algorithm = normalize_wrap_algorithm(cx, algorithm)?;
         let import_operation = key_args.to_import_operation(cx, format)?;
         (unwrapping_key.check_algorithm_and_usage(algorithm.identifier, KeyUsage::UnwrapKey))
+            .and_then(|()| import_operation.check_format())
             .map_err(|error| webcrypto_error(cx, error))?;
         cipher_or_wrap(
             cx,
@@ -608,7 +606,7 @@ impl SubtleCrypto {
             ciphertext: cx.heap.create_array_buffer_from_vec(ciphertext)?,
         }
         .into_js(&cx.heap)?;
-        Ok(fulfilled_promise_unless_stopped(cx, bits))
+        resolved_promise_unless_stopped(cx, bits)
     }
 
     pub(crate) fn encapsulate_key<'a>(
@@ -635,7 +633,7 @@ impl SubtleCrypto {
             shared_key: CryptoKey::create(&cx.heap, shared_key),
         }
         .into_js(&cx.heap)?;
-        Ok(fulfilled_promise_unless_stopped(cx, encapsulated))
+        resolved_promise_unless_stopped(cx, encapsulated)
     }
 
     pub(crate) fn decapsulate_bits<'a>(
@@ -683,64 +681,100 @@ impl SubtleCrypto {
     }
 
     /// https://wicg.github.io/webcrypto-modern-algos/#SubtleCrypto-method-supports
+    ///
+    /// Operation by operation as `SubtleCrypto::supports` of the C++ did it: an algorithm is only
+    /// normalized, nothing is validated.
     fn supports<'a>(cx: &mut JsScope<'a>, args: Args<'a>) -> Result<'a, bool> {
         let mut args = ArgumentReader::new(&cx.heap, "supports", args, 2)?;
         let operation = args.next().to_dom_string(cx)?;
         let algorithm = args.next().to_algorithm_identifier(cx)?;
-        let (length, additional_algorithm) = match args.next() {
-            last if last.value.is_undefined_or_null() => (None, None),
-            last if last.value.to_js().is_number() => (Some(last.to_unsigned_long(cx)?), None),
-            last => (None, Some(last.to_algorithm_identifier(cx)?)),
-        };
+        let has_last = args.has_next();
+        let last = args.next();
         let Some(operation) =
             operation.with_first_characters(&cx.heap, SupportsOperation::from_name)?
         else {
             return Ok(false);
         };
-        let is_supported = |cx: &mut JsScope<'a>, algorithm, operation| -> Result<'a, bool> {
-            Ok(normalize_if_valid(cx, algorithm, operation)?.is_some())
-        };
-        match (operation, additional_algorithm) {
-            (SupportsOperation::Digest, _) => Ok(algorithm.normalize_hash_or_none(cx)?.is_some()),
-            (SupportsOperation::GetPublicKey, _) => {
-                let algorithm = algorithm.normalize_or_none(cx, Operation::ExportKey)?;
-                Ok(algorithm.is_some_and(|it| it.identifier.is_asymmetric()))
-            }
-            (SupportsOperation::DeriveBits, _) => supports_derive_bits(cx, algorithm, length),
-            (SupportsOperation::DeriveKey, None) => Ok(false),
-            (SupportsOperation::DeriveKey, Some(derived_key_algorithm)) => {
-                if !is_supported(cx, derived_key_algorithm, Operation::ImportKey)? {
+        let mut length = None;
+        match operation {
+            SupportsOperation::DeriveKey => {
+                let derived_key_algorithm = last.to_algorithm_identifier(cx)?;
+                if derived_key_algorithm
+                    .normalize_or_none(cx, Operation::ImportKey)?
+                    .is_none()
+                {
                     return Ok(false);
                 }
                 let derived_key_algorithm =
                     derived_key_algorithm.normalize_or_none(cx, Operation::GetKeyLength)?;
-                let Some(Ok(length)) = derived_key_algorithm.map(|it| it.get_key_length()) else {
+                let Some(Ok(key_length)) = derived_key_algorithm.map(|it| it.get_key_length())
+                else {
                     return Ok(false);
                 };
-                supports_derive_bits(cx, algorithm, length)
+                return supports_derive_bits(cx, algorithm, key_length);
             }
-            (SupportsOperation::WrapOrUnwrapKey(key_operation), wrapped_key_algorithm) => {
-                if let Some(wrapped_key_algorithm) = wrapped_key_algorithm
-                    && !is_supported(cx, wrapped_key_algorithm, key_operation)?
+            SupportsOperation::WrapKey => {
+                let wrapped_key_algorithm = last.to_algorithm_identifier(cx)?;
+                if !supports_export_key(cx, wrapped_key_algorithm)? {
+                    return Ok(false);
+                }
+            }
+            SupportsOperation::UnwrapKey => {
+                let wrapped_key_algorithm = last.to_algorithm_identifier(cx)?;
+                if wrapped_key_algorithm
+                    .normalize_or_none(cx, Operation::ImportKey)?
+                    .is_none()
                 {
                     return Ok(false);
                 }
-                Ok(is_supported(cx, algorithm, Operation::WrapOrUnwrapKey)?
-                    || is_supported(cx, algorithm, Operation::EncryptOrDecrypt)?)
             }
-            (SupportsOperation::EncapsulateOrDecapsulateKey, shared_key_algorithm) => {
-                if let Some(shared_key_algorithm) = shared_key_algorithm
-                    && !(algorithm
-                        .normalize_or_none(cx, Operation::EncapsulateOrDecapsulate)?
-                        .is_some()
-                        && normalize_if_valid(cx, shared_key_algorithm, Operation::ImportKey)?
-                            .is_some_and(|it| it.can_import_raw_secret()))
-                {
+            SupportsOperation::DeriveBits => {
+                if has_last && !last.value.to_js().is_null() {
+                    length = Some(last.to_unsigned_long(cx)?);
+                }
+            }
+            SupportsOperation::GetPublicKey => {
+                let algorithm = algorithm.normalize_or_none(cx, Operation::ImportKey)?;
+                return Ok(algorithm.is_some_and(|it| it.identifier.is_asymmetric()));
+            }
+            SupportsOperation::EncapsulateOrDecapsulateKey => {
+                let shared_key_algorithm = last.to_algorithm_identifier(cx)?;
+                let shared_key_algorithm =
+                    shared_key_algorithm.normalize_or_none(cx, Operation::ImportKey)?;
+                if !shared_key_algorithm.is_some_and(|it| it.can_import_raw_secret()) {
                     return Ok(false);
                 }
-                is_supported(cx, algorithm, Operation::EncapsulateOrDecapsulate)
             }
-            (SupportsOperation::Other(operation), _) => is_supported(cx, algorithm, operation),
+            SupportsOperation::Digest
+            | SupportsOperation::ExportKey
+            | SupportsOperation::Normalize(_) => {}
+        }
+        match operation {
+            SupportsOperation::Digest => Ok(algorithm.normalize_hash_or_none(cx)?.is_some()),
+            SupportsOperation::ExportKey => supports_export_key(cx, algorithm),
+            SupportsOperation::DeriveBits => supports_derive_bits(cx, algorithm, length),
+            SupportsOperation::WrapKey | SupportsOperation::UnwrapKey => Ok(algorithm
+                .normalize_or_none(cx, Operation::WrapOrUnwrapKey)?
+                .is_some()
+                || algorithm
+                    .normalize_or_none(cx, Operation::EncryptOrDecrypt)?
+                    .is_some()),
+            SupportsOperation::EncapsulateOrDecapsulateKey => Ok(algorithm
+                .normalize_or_none(cx, Operation::EncapsulateOrDecapsulate)?
+                .is_some()),
+            SupportsOperation::Normalize(operation) => {
+                let Some(normalized) = algorithm.normalize_or_none(cx, operation)? else {
+                    return Ok(false);
+                };
+                if !matches!(operation, Operation::GenerateKey)
+                    || normalized.identifier != Algorithm::Hmac
+                {
+                    return Ok(true);
+                }
+                let with_length = algorithm.normalize_or_none(cx, Operation::GetKeyLength)?;
+                Ok(with_length.is_some_and(|it| it.get_key_length().is_ok()))
+            }
+            SupportsOperation::DeriveKey | SupportsOperation::GetPublicKey => unreachable!(),
         }
     }
 }
@@ -759,15 +793,17 @@ pub(crate) fn supports<'a>(
     SubtleCrypto::supports(cx, args)
 }
 
+#[derive(Clone, Copy)]
 enum SupportsOperation {
     Digest,
     GetPublicKey,
     DeriveBits,
     DeriveKey,
-    /// The operation on the inner key: export for wrap, import for unwrap.
-    WrapOrUnwrapKey(Operation),
+    WrapKey,
+    UnwrapKey,
     EncapsulateOrDecapsulateKey,
-    Other(Operation),
+    ExportKey,
+    Normalize(Operation),
 }
 
 impl SupportsOperation {
@@ -777,20 +813,29 @@ impl SupportsOperation {
             b"getPublicKey" => Self::GetPublicKey,
             b"deriveBits" => Self::DeriveBits,
             b"deriveKey" => Self::DeriveKey,
-            b"wrapKey" => Self::WrapOrUnwrapKey(Operation::ExportKey),
-            b"unwrapKey" => Self::WrapOrUnwrapKey(Operation::ImportKey),
+            b"wrapKey" => Self::WrapKey,
+            b"unwrapKey" => Self::UnwrapKey,
             b"encapsulateKey" | b"decapsulateKey" => Self::EncapsulateOrDecapsulateKey,
             b"encapsulateBits" | b"decapsulateBits" => {
-                Self::Other(Operation::EncapsulateOrDecapsulate)
+                Self::Normalize(Operation::EncapsulateOrDecapsulate)
             }
-            b"encrypt" | b"decrypt" => Self::Other(Operation::EncryptOrDecrypt),
-            b"sign" | b"verify" => Self::Other(Operation::SignOrVerify),
-            b"generateKey" => Self::Other(Operation::GenerateKey),
-            b"importKey" => Self::Other(Operation::ImportKey),
-            b"exportKey" => Self::Other(Operation::ExportKey),
+            b"encrypt" | b"decrypt" => Self::Normalize(Operation::EncryptOrDecrypt),
+            b"sign" | b"verify" => Self::Normalize(Operation::SignOrVerify),
+            b"generateKey" => Self::Normalize(Operation::GenerateKey),
+            b"importKey" => Self::Normalize(Operation::ImportKey),
+            b"exportKey" => Self::ExportKey,
             _ => return None,
         })
     }
+}
+
+/// Every algorithm that imports a key exports it too, except the key derivation functions.
+fn supports_export_key<'a>(
+    cx: &mut JsScope<'a>,
+    algorithm: AlgorithmIdentifier<'a>,
+) -> Result<'a, bool> {
+    let algorithm = algorithm.normalize_or_none(cx, Operation::ImportKey)?;
+    Ok(algorithm.is_some_and(|it| !matches!(it.identifier.key_class(), KeyClass::Kdf)))
 }
 
 fn supports_derive_bits<'a>(
@@ -798,16 +843,6 @@ fn supports_derive_bits<'a>(
     algorithm: AlgorithmIdentifier<'a>,
     length: Option<u32>,
 ) -> Result<'a, bool> {
-    let algorithm = normalize_if_valid(cx, algorithm, Operation::DeriveBits)?;
+    let algorithm = algorithm.normalize_or_none(cx, Operation::DeriveBits)?;
     Ok(algorithm.is_some_and(|it| webcrypto::can_derive_bits(&it, length)))
-}
-
-fn normalize_if_valid<'a>(
-    cx: &mut JsScope<'a>,
-    algorithm: AlgorithmIdentifier<'a>,
-    operation: Operation,
-) -> Result<'a, Option<NormalizedAlgorithm>> {
-    Ok(algorithm
-        .normalize_or_none(cx, operation)?
-        .filter(|it| it.validate().is_ok()))
 }

@@ -176,12 +176,12 @@ impl CryptoKey {
         depth: JsLocal<'a>,
         options: JsLocal<'a>,
     ) -> Result<'a, JsLocal<'a>> {
-        if depth.to_js().to_number(cx.global())? < 0.0 {
-            return Ok(this);
-        }
         let Some(key) = this.as_class_ref::<Self>() else {
             return Ok(this);
         };
+        if depth.to_js().to_number(cx.global())? < 0.0 {
+            return Ok(this);
+        }
         let heap = &cx.heap;
         let data = CryptoKeyForInspect {
             r#type: key.get_type(),

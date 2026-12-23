@@ -598,19 +598,6 @@ static void another_realm_can_go_away(void)
     CHECK(noted("unhandled:shared/undefined/null handled:shared"));
 }
 
-static void fulfils_with_what_has_a_then(void)
-{
-    LkValue promise = JSC__JSPromise__create(ctx);
-    give("promise", promise);
-    js("promise.then(value => note(`fulfilled:${value.name}`))");
-    JSC__JSPromise__fulfill(promise, ctx, js("({ name: 'thenable', get then() { note('asked'); } })"));
-    CHECK(JSC__JSPromise__status(promise) == 1);
-    JSC__JSPromise__fulfill(promise, ctx, js("({ name: 'late' })"));
-    CHECK(noted(""));
-    CHECK(drain() == 0);
-    CHECK(noted("fulfilled:thenable"));
-}
-
 static void a_handled_promise_is_not_reported(void)
 {
     LkValue promise = JSC__JSPromise__create(ctx);
@@ -1074,7 +1061,6 @@ static void a_retired_realm_runs_no_jobs(void)
 RUN_TESTS({ "set up", set_up },
     { "creates settled promises", creates_settled_promises },
     { "settles once", settles_once },
-    { "fulfils with what has a then", fulfils_with_what_has_a_then },
     { "resolves like the language", resolves_like_the_language },
     { "pipes", pipes },
     { "wraps a native call", wraps_a_native_call },

@@ -20,10 +20,8 @@ use crate::js_final_object::DEFAULT_INLINE_CAPACITY;
 use crate::virtual_machine::synthetic_allocation_limit;
 use crate::{
     BuiltinName, DOMExceptionCode, ErrorCode, JSArray, JSArrayBuffer, JSArrayBufferView, JSObject,
-    JSString, JSType, StringJsc as _, WrapperGuard,
+    JSString, JSType, JSValue, StringJsc as _, WrapperGuard,
 };
-
-const NOT_A_DICTIONARY: &str = "cannot be converted to a dictionary";
 
 #[cold]
 pub(super) fn webcrypto_error<'a>(cx: &mut JsScope<'a>, error: webcrypto::Error) -> Error<'a> {
@@ -51,6 +49,32 @@ pub(super) fn webcrypto_error<'a>(cx: &mut JsScope<'a>, error: webcrypto::Error)
         Some(Cause::OutOfRange(reason)) => error_with_code(ErrorCode::OUT_OF_RANGE, reason),
     };
     cx.dom_exception_with_cause(code, format_args!("{message}"), cause)
+}
+
+/// The `TypeError` that `throwTypeError` of the C++ throws without a message.
+#[cold]
+fn plain_type_error<'a>(heap: &JsHeap<'a>) -> Error<'a> {
+    heap.type_error(format_args!("Type error"))
+}
+
+#[cold]
+fn not_a_sequence<'a>(heap: &JsHeap<'a>) -> Error<'a> {
+    let message = EncodedSlice::latin1(b"Value is not a sequence");
+    heap.coded_type_error(ErrorCode::INVALID_ARG_TYPE, [message])
+}
+
+#[cold]
+fn missing_member<'a>(
+    heap: &JsHeap<'a>,
+    dictionary: &str,
+    member: &str,
+    member_type: &str,
+) -> Error<'a> {
+    let message = format!(
+        "Member {dictionary}.{member} is required and must be an instance of {member_type}"
+    );
+    let message = EncodedSlice::latin1(message.as_bytes());
+    heap.coded_type_error(ErrorCode::MISSING_OPTION, [message])
 }
 
 /// `None` for a caught exception. A termination still propagates.
@@ -192,9 +216,8 @@ impl<'a> ValueToConvert<'a, '_> {
             return Ok(string);
         }
         if self.value.to_js().is_symbol() {
-            return Err(
-                self.make_exception(&cx.heap, "is a Symbol and cannot be converted to a string.")
-            );
+            let message = format_args!("Cannot convert a symbol to a string");
+            return Err(cx.heap.type_error(message));
         }
         if self.is_parsed_json() && self.value.to_js().is_object() {
             let message = format_args!("Cannot convert object to primitive value");
@@ -207,28 +230,31 @@ impl<'a> ValueToConvert<'a, '_> {
         Ok(self.to_dom_string(cx)?.to_js().to_bun_string(cx.global())?)
     }
 
-    /// With `[EnforceRange]`.
+    /// With `[EnforceRange]`, as `convertToIntegerEnforceRange` of the C++ did it: a non-negative
+    /// 32-bit integer that is too large gets a `TypeError` without a range.
     fn convert_to_int(self, cx: &mut JsScope<'a>, max: u32) -> Result<'a, u32> {
         let value = self.value.to_js();
         if value.is_big_int() {
-            return Err(
-                self.make_exception(&cx.heap, "is a BigInt and cannot be converted to a number.")
-            );
+            let message = format_args!("Conversion from 'BigInt' to 'number' is not allowed.");
+            return Err(cx.heap.type_error(message));
         }
         if value.is_symbol() {
-            return Err(
-                self.make_exception(&cx.heap, "is a Symbol and cannot be converted to a number.")
-            );
+            let message = format_args!("Cannot convert a symbol to a number");
+            return Err(cx.heap.type_error(message));
         }
-        let number = value.to_number(cx.global())?.trunc();
-        if (0.0..=f64::from(max)).contains(&number) {
-            return Ok(number as u32);
+        if value.is_int32() && value.as_int32() >= 0 && value.as_int32().unsigned_abs() > max {
+            return Err(plain_type_error(&cx.heap));
         }
-        if !number.is_finite() {
-            return Err(self.make_exception(&cx.heap, "is not a finite number."));
+        let number = value.to_number(cx.global())?;
+        let integer = number.trunc();
+        if number.is_finite() && (0.0..=f64::from(max)).contains(&integer) {
+            return Ok(integer as u32);
         }
-        let reason = format_args!("is outside the expected range of 0 to {max}.");
-        Err(self.make_exception_with_code(&cx.heap, ErrorCode::OUT_OF_RANGE, &reason))
+        let shown = if number.is_finite() { integer } else { number };
+        let shown = JsLocal::new(&cx.heap, JSValue::js_number(shown)).to_string(cx)?;
+        let shown = shown.to_js().to_bun_string(cx.global())?;
+        let message = format_args!("Value {shown} is outside the range [0, {max}]");
+        Err(cx.heap.type_error(message))
     }
 
     pub(super) fn to_unsigned_long(self, cx: &mut JsScope<'a>) -> Result<'a, u32> {
@@ -288,8 +314,7 @@ impl<'a> ValueToConvert<'a, '_> {
         };
         if self.is_parsed_json() {
             let Some(array) = self.value.downcast::<JSArray>() else {
-                let message = EncodedSlice::latin1(b"Value is not a sequence");
-                return Err((cx.heap).coded_type_error(ErrorCode::INVALID_ARG_TYPE, [message]));
+                return Err(not_a_sequence(&cx.heap));
             };
             for index in 0..array.length() {
                 let value = JSObject::get_index(array.to_js(), cx.global(), index)?;
@@ -307,7 +332,7 @@ impl<'a> ValueToConvert<'a, '_> {
                 Ok(())
             })?);
         }
-        Err(self.make_exception(&cx.heap, "cannot be converted to sequence."))
+        Err(not_a_sequence(&cx.heap))
     }
 
     pub(super) fn to_key_usages(self, cx: &mut JsScope<'a>) -> Result<'a, KeyUsages> {
@@ -327,9 +352,30 @@ impl<'a> ValueToConvert<'a, '_> {
             .ok_or_else(|| self.make_exception(heap, "is not of type CryptoKey."))
     }
 
+    /// Whether the value takes the buffer branch of the union `(ArrayBufferView or ArrayBuffer or
+    /// dictionary)`. A shared buffer that cannot grow falls through to the dictionary, a resizable
+    /// one is refused by [`to_buffer_source`](Self::to_buffer_source).
     pub(super) fn is_buffer_source(self) -> bool {
+        if let Some(view) = self.value.downcast::<JSArrayBufferView>() {
+            return !view.is_shared() || view.is_resizable();
+        }
+        (self.value.downcast::<JSArrayBuffer>())
+            .is_some_and(|it| !it.is_shared() || it.max_byte_length().is_some())
+    }
+
+    /// Whether the value is an `ArrayBuffer` or a view of one, shared and resizable ones included.
+    pub(super) fn is_array_buffer_or_view(self) -> bool {
         self.value.downcast::<JSArrayBufferView>().is_some()
-            || (self.value.downcast::<JSArrayBuffer>()).is_some_and(|it| !it.is_shared())
+            || self.value.downcast::<JSArrayBuffer>().is_some()
+    }
+
+    /// Whether [`to_buffer_source`](Self::to_buffer_source) takes the value.
+    pub(super) fn is_fixed_unshared_buffer_source(self) -> bool {
+        if let Some(view) = self.value.downcast::<JSArrayBufferView>() {
+            return !view.is_shared() && !view.is_resizable();
+        }
+        (self.value.downcast::<JSArrayBuffer>())
+            .is_some_and(|it| !it.is_shared() && it.max_byte_length().is_none())
     }
 
     /// Neither shared nor resizable.
@@ -337,32 +383,32 @@ impl<'a> ValueToConvert<'a, '_> {
         self,
         heap: &JsHeap<'a>,
     ) -> Result<'a, JsLocal<'a, BufferSource>> {
-        let (buffer, is_resizable) = if let Some(view) = self.value.downcast::<JSArrayBufferView>()
-        {
-            if view.is_shared() {
-                let reason = "is a view on a SharedArrayBuffer, which is not allowed.";
-                return Err(self.make_exception(heap, reason));
+        if let Some(view) = self.value.downcast::<JSArrayBufferView>() {
+            if view.is_resizable() {
+                let message = format_args!("ArrayBufferView cannot be resizable");
+                return Err(heap.type_error(message));
             }
-            (view.upcast(), view.is_resizable())
-        } else if let Some(buffer) = self.value.downcast::<JSArrayBuffer>()
-            && !buffer.is_shared()
-        {
-            (buffer.upcast(), buffer.max_byte_length().is_some())
-        } else {
-            let reason = "is not instance of ArrayBuffer, Buffer, TypedArray, or DataView.";
-            return Err(self.make_exception(heap, reason));
-        };
-        if is_resizable {
-            let reason = "is backed by a resizable ArrayBuffer, which is not allowed.";
-            return Err(self.make_exception(heap, reason));
+            if !view.is_shared() {
+                return Ok(view.upcast());
+            }
+        } else if let Some(buffer) = self.value.downcast::<JSArrayBuffer>() {
+            if buffer.max_byte_length().is_some() {
+                let message = format_args!("ArrayBuffer cannot be resizable");
+                return Err(heap.type_error(message));
+            }
+            if !buffer.is_shared() {
+                return Ok(buffer.upcast());
+            }
         }
-        Ok(buffer)
+        Err(plain_type_error(heap))
     }
 
     fn to_uint8_array(self, heap: &JsHeap<'a>) -> Result<'a, JsLocal<'a, BufferSource>> {
         match self.value.to_js().js_type() {
-            JSType::Uint8Array => self.to_buffer_source(heap),
-            _ => Err(self.make_exception(heap, "is not an Uint8Array object.")),
+            JSType::Uint8Array if self.is_fixed_unshared_buffer_source() => {
+                self.to_buffer_source(heap)
+            }
+            _ => Err(plain_type_error(heap)),
         }
     }
 
@@ -397,28 +443,11 @@ impl<'a> ValueToConvert<'a, '_> {
             }))
     }
 
-    #[cold]
-    fn missing_member(
-        self,
-        heap: &JsHeap<'a>,
-        dictionary_type: DictionaryType,
-        key: &str,
-    ) -> Error<'a> {
-        let name = dictionary_type.name();
-        self.make_exception_with_code(
-            heap,
-            ErrorCode::MISSING_OPTION,
-            &format_args!(
-                "cannot be converted to '{name}' because '{key}' is required in '{name}'."
-            ),
-        )
-    }
-
     fn check_dictionary(self, heap: &JsHeap<'a>) -> Result<'a, ()> {
         if self.value.is_undefined_or_null() || self.value.to_js().is_object() {
             return Ok(());
         }
-        Err(self.make_exception(heap, NOT_A_DICTIONARY))
+        Err(plain_type_error(heap))
     }
 
     fn get_string_member(
@@ -457,12 +486,12 @@ impl<'a> ValueToConvert<'a, '_> {
                 None => false,
                 Some(primes) => {
                     primes.for_each_element(cx, &mut |cx, prime| {
-                        if prime.value.is_undefined() {
-                            return Err(prime.make_exception(&cx.heap, NOT_A_DICTIONARY));
-                        }
                         prime.check_dictionary(&cx.heap)?;
                         for key in ["d", "r", "t"] {
-                            prime.get_string_member(cx, key)?;
+                            if prime.get_string_member(cx, key)?.is_none() {
+                                let dictionary = "RsaOtherPrimesInfo";
+                                return Err(missing_member(&cx.heap, dictionary, key, "DOMString"));
+                            }
                         }
                         Ok(())
                     })?;
@@ -580,10 +609,12 @@ impl<'a> ArgumentReader<'a> {
                 index: 0,
             });
         }
-        let (prefix, present) = (ValueSource::Method(method), args.len());
-        let message = format!("{prefix}{required} arguments required, but only {present} present.");
-        let message = EncodedSlice::latin1(message.as_bytes());
+        let message = EncodedSlice::latin1(b"Not enough arguments");
         Err(heap.coded_type_error(ErrorCode::MISSING_ARGS, [message]))
+    }
+
+    pub(super) fn has_next(&self) -> bool {
+        self.index < self.args.len()
     }
 
     pub(super) fn next(&mut self) -> ValueToConvert<'a, 'static> {
@@ -600,6 +631,7 @@ impl<'a> ArgumentReader<'a> {
 /// <https://w3c.github.io/webcrypto/#algorithm-normalization>
 struct AlgorithmDictionary<'a> {
     value: ValueToConvert<'a, 'static>,
+    identifier: Option<Algorithm>,
     dictionary_type: DictionaryType,
 }
 
@@ -612,14 +644,45 @@ impl<'a> AlgorithmDictionary<'a> {
         self.value.get_member(cx, key)
     }
 
+    /// The name of the dictionary in the IDL of the C++.
+    fn webidl_name(&self) -> &'static str {
+        match self.dictionary_type {
+            DictionaryType::Algorithm => "CryptoAlgorithmParameters",
+            DictionaryType::EcKeyGenParams | DictionaryType::EcKeyImportParams => "EcKeyParams",
+            DictionaryType::EcdhKeyDeriveParams if self.identifier == Some(Algorithm::X25519) => {
+                "X25519Params"
+            }
+            DictionaryType::AesKeyGenParams | DictionaryType::AesDerivedKeyParams => "AesKeyParams",
+            DictionaryType::AesCbcParams | DictionaryType::AesCfbParams => "AesCbcCfbParams",
+            DictionaryType::AeadParams if self.identifier == Some(Algorithm::AesGcm) => {
+                "AesGcmParams"
+            }
+            DictionaryType::HmacKeyGenParams | DictionaryType::HmacImportParams => "HmacKeyParams",
+            other => other.name(),
+        }
+    }
+
     fn required_member(
         &self,
         cx: &mut JsScope<'a>,
         key: &'static str,
     ) -> Result<'a, ValueToConvert<'a, '_>> {
         (self.value.get_member(cx, key)?).ok_or_else(|| {
-            self.value
-                .missing_member(&cx.heap, self.dictionary_type, key)
+            let member = match key {
+                "public" => "publicKey",
+                key => key,
+            };
+            let member_type = match key {
+                "hash" => "(object or DOMString)",
+                "iv" | "counter" | "info" | "salt" => "(ArrayBufferView or ArrayBuffer)",
+                "length" if matches!(self.dictionary_type, DictionaryType::AesCtrParams) => "octet",
+                "length" => "unsigned short",
+                "modulusLength" | "saltLength" | "iterations" => "unsigned long",
+                "publicExponent" => "Uint8Array",
+                "public" => "CryptoKey",
+                _ => "DOMString",
+            };
+            missing_member(&cx.heap, self.webidl_name(), member, member_type)
         })
     }
 
@@ -655,6 +718,11 @@ impl<'a> AlgorithmDictionary<'a> {
                 |buffer| copy_bytes(heap, buffer),
             )
         };
+        if !matches!(self.dictionary_type, DictionaryType::Algorithm)
+            && self.value.value.to_js().is_object()
+        {
+            self.required_member(cx, "name")?.to_dom_string(cx)?;
+        }
         Ok(match self.dictionary_type {
             DictionaryType::Algorithm => Params::None,
             DictionaryType::RsaHashedKeyGenParams => {
@@ -773,7 +841,11 @@ impl<'a> AlgorithmDictionary<'a> {
 }
 
 impl<'a> AlgorithmIdentifier<'a> {
-    fn to_dictionary(self, dictionary_type: DictionaryType) -> AlgorithmDictionary<'a> {
+    fn to_dictionary(
+        self,
+        identifier: Option<Algorithm>,
+        dictionary_type: DictionaryType,
+    ) -> AlgorithmDictionary<'a> {
         let value = ValueToConvert {
             value: match self {
                 Self::Object(object) => object.as_value(),
@@ -784,6 +856,7 @@ impl<'a> AlgorithmIdentifier<'a> {
         };
         AlgorithmDictionary {
             value,
+            identifier,
             dictionary_type,
         }
     }
@@ -792,7 +865,7 @@ impl<'a> AlgorithmIdentifier<'a> {
         match self {
             Self::Name(name) => Ok(name),
             Self::Object(_) => {
-                let dictionary = self.to_dictionary(DictionaryType::Algorithm);
+                let dictionary = self.to_dictionary(None, DictionaryType::Algorithm);
                 dictionary.required_member(cx, "name")?.to_dom_string(cx)
             }
         }
@@ -822,7 +895,7 @@ impl<'a> AlgorithmIdentifier<'a> {
     }
 
     /// The inner `Err` is not a JavaScript error yet.
-    fn normalize_deferring_error(
+    pub(super) fn normalize_deferring_error(
         self,
         cx: &mut JsScope<'a>,
         operation: Operation,
@@ -832,7 +905,8 @@ impl<'a> AlgorithmIdentifier<'a> {
             .with_first_characters(&cx.heap, |name| Algorithm::find_registered(name, operation))?
         {
             Ok((identifier, dictionary_type)) => {
-                let params = self.to_dictionary(dictionary_type).to_params(cx)?;
+                let dictionary = self.to_dictionary(Some(identifier), dictionary_type);
+                let params = dictionary.to_params(cx)?;
                 Ok(Ok(NormalizedAlgorithm { identifier, params }))
             }
             Err(error) => Ok(Err(error)),
