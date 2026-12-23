@@ -113,7 +113,10 @@ for (const file of cFiles) {
   }
 }
 
-/** The string literals that `argument` is, or that the variable or array that it names in `f` starts with. */
+/**
+ * The string literals that `argument` is, or that the variable or array that it names in `f` starts with. None if a part
+ * of that array is no literal.
+ */
 function written(argument: string, f: Function) {
   const literal = /^((?:"[^"]*"\s*)+)$/.exec(argument);
   const variable = /^(\w+)(?:\[[^\]]*\])?$/.exec(argument)?.[1];
@@ -123,6 +126,7 @@ function written(argument: string, f: Function) {
       new RegExp(`^static[^\\n;=]*\\b${variable}(?:\\[\\w*\\])*\\s*=\\s*(\\{[^;]*\\}|"[^"]*")\\s*;`, "m").exec(
         f.file.text,
       )?.[1]);
+  if (initial && /\w/.test(initial.replace(/"[^"]*"|\[\w+\]\s*=/g, ""))) return [];
   const names = literal ? [literal[1]] : initial ? [...initial.matchAll(/"[^"]*"/g)].map(m => m[0]) : [];
   return names.map(n => n.replaceAll(/"\s*"/g, "").slice(1, -1));
 }
