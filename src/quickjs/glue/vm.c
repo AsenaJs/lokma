@@ -52,6 +52,7 @@ const void *Bun__Bindgen__DomContextNative__createForRealm(JSContext *ctx, uint3
 uint32_t Bun__Bindgen__DomContextNative__giveUpIdentifier(const void *context);
 void Bun__Bindgen__DomContextNative__markTerminating(const void *context);
 void Bun__Bindgen__DomContextNative__prepareForDestruction(JSContext *ctx, const void *context);
+void Lokma__WebView__retireForTestIsolation(JSContext *ctx);
 void Bun__Bindgen__DomContextNative__globalObjectDestroyed(const void *context);
 
 LK_JS_CALL LkValue Bun__Bindgen__GlobalScopeMemberFunction__onmessage(JSContext *ctx);
@@ -95,6 +96,8 @@ void lk_napi_move_environments(JSContext *to, JSContext *from);
 void lk_process_share_env(JSContext *to, JSContext *from);
 const void *lk_module_graph_context(JSContext *ctx);
 bool lk_buffer_is_inspect_function(LkValue value);
+size_t lk_instance_memory(const JSObject *object);
+void lk_profiler_sample_from_start(JSContext *ctx, const char *directory, uint32_t interval_us);
 
 bool publishConsoleCall(JSContext *ctx, uint32_t *type, uint32_t level, const LkValue *values, size_t count, LkValue *printed, size_t *printed_count);
 
@@ -249,6 +252,9 @@ static _Atomic size_t vm_option_stack_usage;
 static _Atomic bool vm_option_keeps_garbage;
 static _Atomic bool vm_option_without_temporal;
 static _Atomic bool vm_option_without_await_dictionary;
+static _Atomic bool vm_option_samples;
+static _Atomic uint32_t vm_option_sample_interval_us;
+static char *vm_option_samples_directory;
 
 bool Bun__Temporal__isDisabled(void)
 {
@@ -1125,9 +1131,45 @@ size_t JSC__VM__heapSize(JSRuntime *rt)
     return vm_used(rt) + vm_current_cycle(rt)->extra;
 }
 
+/// The bytes of the `ArrayBuffer`s that live, and what the generated classes report. `*counted` gets those that the
+/// engine's allocator holds, which `vm_used` has, `*uncounted` all others. Shared memory is never the allocator's, see
+/// `lk_engine_shared_alloc`. It walks the heap.
+static void vm_external_memory(JSRuntime *rt, size_t *counted, size_t *uncounted)
+{
+    *counted = *uncounted = 0;
+    struct list_head *el;
+    list_for_each(el, &rt->gc_obj_list) {
+        JSGCObjectHeader *header = list_entry(el, JSGCObjectHeader, link);
+        if (JS_GC_TYPE(header) != JS_GC_OBJ_TYPE_JS_OBJECT)
+            continue;
+        const JSObject *object = (const JSObject *)header;
+        if (object->class_id == JS_CLASS_ARRAY_BUFFER || object->class_id == JS_CLASS_SHARED_ARRAY_BUFFER) {
+            const JSArrayBuffer *buffer = object->u.array_buffer;
+            if (!buffer)
+                continue;
+            bool is_of_engine = buffer->realloc_func == js_array_buffer_realloc && !(buffer->shared && rt->sab_funcs.sab_alloc);
+            *(is_of_engine ? counted : uncounted) += (size_t)buffer->byte_length;
+        } else if (object->class_id >= JS_CLASS_INIT_COUNT) {
+            *uncounted += lk_instance_memory(object);
+        }
+    }
+}
+
+/// The memory outside of the engine's cells that live objects hold. `vm_report_extra` counts something else, what is new
+/// since the last collection.
 size_t JSC__VM__extraMemorySize(JSRuntime *rt)
 {
-    return vm_current_cycle(rt)->extra;
+    size_t counted, uncounted;
+    vm_external_memory(rt, &counted, &uncounted);
+    return counted + uncounted;
+}
+
+/// `heapSize` as Bun reports it to a program: it contains the external memory. It walks the heap.
+size_t lk_vm_heap_size(JSRuntime *rt)
+{
+    size_t counted, uncounted;
+    vm_external_memory(rt, &counted, &uncounted);
+    return vm_used(rt) + uncounted;
 }
 
 size_t JSC__VM__blockBytesAllocated(JSRuntime *rt)
@@ -2319,7 +2361,8 @@ static bool vm_parse_bool(const char *text, bool *value)
 }
 
 /// Reads the options that mean something to this engine from the environment: `BUN_JSC_maxPerThreadStackUsage`,
-/// `BUN_JSC_useGC`, `BUN_JSC_useTemporal` and `BUN_JSC_useAwaitDictionary`. The others steer parts of JavaScriptCore that do not exist here and are
+/// `BUN_JSC_useGC`, `BUN_JSC_useTemporal`, `BUN_JSC_useAwaitDictionary`, `BUN_JSC_useSamplingProfiler`,
+/// `BUN_JSC_samplingProfilerPath` and `BUN_JSC_sampleInterval`. The others steer parts of JavaScriptCore that do not exist here and are
 /// passed over.
 void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmText entry), bool eval_mode, bool one_shot, bool short_lived_globals, bool runs_compiled_code, bool locks_builtins, bool is_compiler)
 {
@@ -2350,6 +2393,21 @@ void JSCInitialize(const char *const *envp, size_t envc, void (*on_invalid)(VmTe
             bool uses;
             if (vm_parse_bool(value, &uses))
                 vm_option_without_await_dictionary = !uses;
+            else
+                on_invalid((VmText){ entry, strlen(entry) });
+        } else if (vm_option_value(entry + 8, "useSamplingProfiler", &value)) {
+            bool uses;
+            if (vm_parse_bool(value, &uses))
+                vm_option_samples = uses;
+            else
+                on_invalid((VmText){ entry, strlen(entry) });
+        } else if (vm_option_value(entry + 8, "samplingProfilerPath", &value)) {
+            free(vm_option_samples_directory);
+            vm_option_samples_directory = strdup(value);
+        } else if (vm_option_value(entry + 8, "sampleInterval", &value)) {
+            size_t microseconds;
+            if (vm_parse_size(value, &microseconds) && microseconds <= UINT32_MAX)
+                vm_option_sample_interval_us = microseconds;
             else
                 on_invalid((VmText){ entry, strlen(entry) });
         }
@@ -2598,7 +2656,10 @@ JSContext *Zig__GlobalObject__create(int32_t context_id, bool mini_mode, bool ev
     JS_SetCanBlock(rt, true);
     lk_promise_install(rt);
     lk_atomics_install(rt);
-    return vm_create_realm(rt, context_id == VM_CONTEXT_OF_MACROS || context_id > 1 ? context_id : 1, true);
+    JSContext *ctx = vm_create_realm(rt, context_id == VM_CONTEXT_OF_MACROS || context_id > 1 ? context_id : 1, true);
+    if (vm_option_samples)
+        lk_profiler_sample_from_start(ctx, vm_option_samples_directory, vm_option_sample_interval_us);
+    return ctx;
 }
 
 /// The realm of the next test file of `bun test --isolate`, in place of `old`. Addons outlive a realm, so their
@@ -2625,6 +2686,7 @@ static void vm_retire(JSContext *ctx)
 
 void Zig__GlobalObject__retireDerivedRealmsForTestIsolation(JSContext *ctx)
 {
+    Lokma__WebView__retireForTestIsolation(ctx);
     uint32_t serial = vm_realm(ctx)->serial;
     struct list_head *el;
     list_for_each(el, &ctx->rt->context_list) {
@@ -2646,6 +2708,7 @@ void Zig__GlobalObject__retireForTestIsolation(JSContext *ctx)
 
 void Zig__GlobalObject__stopActiveDOMObjectsForTestIsolation(JSContext *ctx)
 {
+    Lokma__WebView__retireForTestIsolation(ctx);
     Bun__Bindgen__DomContextNative__prepareForDestruction(ctx, vm_realm(ctx)->dom_context);
 }
 

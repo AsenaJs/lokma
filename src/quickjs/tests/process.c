@@ -724,6 +724,10 @@ void Bun__Bindgen__DomContextNative__markTerminating(const void *context)
 {
 }
 
+void Lokma__WebView__retireForTestIsolation(JSContext *ctx)
+{
+}
+
 void Bun__Bindgen__DomContextNative__prepareForDestruction(JSContext *ctx, const void *context)
 {
 }
@@ -850,6 +854,15 @@ void lk_process_share_env(JSContext *to, JSContext *from)
 {
 }
 
+size_t lk_instance_memory(const JSObject *object)
+{
+    return 0;
+}
+
+void lk_profiler_sample_from_start(JSContext *ctx, const char *directory, uint32_t interval_us)
+{
+}
+
 void lk_napi_move_environments(JSContext *to, JSContext *from)
 {
 }
@@ -951,6 +964,26 @@ static void it_is_made_once(void)
     CHECK(Bun__Process__object(ctx) == js("process") && Bun__Process__objectIfCreated(ctx) == js("process"));
     CHECK(holds("Object.getPrototypeOf(process) === process.constructor.prototype && process.constructor.name === 'EventEmitter'"));
     CHECK(holds("Object.prototype.toString.call(process) === '[object process]' && !('_events' in process)"));
+}
+
+static int listed_processes;
+
+static void count_process(void *opaque, JSValueConst process)
+{
+    listed_processes += JS_VALUE_GET_PTR(process) == opaque ? 1 : 100;
+}
+
+static void every_realm_lists_its_process_and_makes_none(void)
+{
+    listed_processes = 0;
+    lk_process_each(rt, count_process, NULL);
+    CHECK(!listed_processes && Bun__Process__objectIfCreated(ctx) == LK_EMPTY && noted(""));
+    CHECK(holds("globalThis.real = process; globalThis.process = {}; true"));
+    void *real = JS_VALUE_GET_PTR(lk_decode(Bun__Process__object(ctx)));
+    lk_process_each(rt, count_process, real);
+    CHECK(listed_processes == 1);
+    js("globalThis.process = real; delete globalThis.real");
+    calls[0] = 0;
 }
 
 static void define_describe(void)
@@ -1558,6 +1591,7 @@ int main(void)
     GROUP("constants that fail", it_is_made_once, constants_that_throw_are_read_again);
     GROUP("what Rust calls", it_is_made_once, members_and_equality, memory_is_counted, handlers_run_in_the_realm, signals_go_to_the_kernel);
     GROUP("replaced before it is read", it_is_made_once, define_describe, the_program_can_change_it);
+    GROUP("listed for each realm", every_realm_lists_its_process_and_makes_none);
     GROUP("frozen", it_can_be_frozen);
     GROUP("sealed", a_refused_change_leaves_exit_code_live);
     GROUP("creation fails", it_can_fail_to_be_made);

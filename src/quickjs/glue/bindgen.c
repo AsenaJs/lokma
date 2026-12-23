@@ -472,6 +472,11 @@ LkValue bindgen_throw_called_without_new(JSContext *ctx, const BindgenClass *typ
     return LK_EMPTY;
 }
 
+LkValue bindgen_throw_called_as_class(JSContext *ctx, const BindgenClass *type)
+{
+    return bindgen_throw_code(ctx, type->error_code_if_called, "Class constructor ", type->name, " cannot be invoked without 'new'");
+}
+
 LkValue bindgen_throw_illegal_constructor(JSContext *ctx, const BindgenClass *type)
 {
     bool is_invalid_call = type->error_code_if_called == bindgen_tables.construct_call_invalid;
@@ -1703,6 +1708,20 @@ static void bindgen_instance_mark(JSRuntime *rt, JSValueConst v, JS_MarkFunc *ma
             JS_MarkValue(rt, lk_decode(fields[i]), mark);
     }
     mark(rt, &((JSContext *)cell->realm)->header);
+}
+
+/// Calls `edge` for each value that a generated object keeps, under the name of its field.
+void lk_bindgen_each_field(JSValueConst value, void (*edge)(void *opaque, const char *name, JSValueConst value), void *opaque)
+{
+    const BindgenClass *type = bindgen_class_of(lk_peek(value));
+    if (!type || !JS_VALUE_GET_OBJ(value)->u.opaque)
+        return;
+    BindgenCell *cell = bindgen_cell_of(JS_VALUE_GET_OBJ(value)->u.opaque);
+    for (; type; type = type->base) {
+        const LkValue *fields = (const LkValue *)(const void *)((char *)cell + type->fields_offset);
+        for (uint32_t i = 0; type->field_names && i < type->field_count; i++)
+            edge(opaque, type->field_names[i], lk_decode(fields[i]));
+    }
 }
 
 /// Drops the struct of the class, then that of its base.
