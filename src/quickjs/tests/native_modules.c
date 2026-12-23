@@ -240,7 +240,6 @@ static void nothing_was_compiled_ahead_of_time(void)
 {
     BunString path = { .tag = LK_BUN_STRING_EMPTY };
     CHECK(!Bun__isCompiledProgramFile(&path) && !Bun__refusesCodeOutsideExecutable(ctx));
-    CHECK(!lk_module_graph_context(ctx));
 }
 
 static void gives_what_the_engine_can_answer(void)

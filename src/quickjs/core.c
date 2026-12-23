@@ -132,14 +132,20 @@ static void lk_realm_finalizer(JSRuntime *rt, JSValueConst v)
         return;
     lk_states_release(rt, context->states);
     lk_states_destroy(rt, context->states);
+    JSContext *host = context->host_ctx;
     free(context);
+    if (host)
+        JS_FreeContext(host);
 }
 
 static void lk_realm_mark(JSRuntime *rt, JSValueConst v, JS_MarkFunc *mark)
 {
     LkContext *context = JS_GetOpaque(v, lk_runtime_of(rt)->realm_class);
-    if (context)
-        lk_states_mark(rt, context->states, mark);
+    if (!context)
+        return;
+    lk_states_mark(rt, context->states, mark);
+    if (context->host_ctx)
+        mark(rt, &context->host_ctx->header);
 }
 
 static void *lk_state_get(LkStateSlot *slot, const LkStateOps *ops)
@@ -156,7 +162,10 @@ static void *lk_state_get(LkStateSlot *slot, const LkStateOps *ops)
 
 void *lk_state(JSContext *ctx, LkUnit unit, const LkStateOps *ops)
 {
-    return lk_state_get(&lk_context(ctx)->states[unit], ops);
+    LkContext *context = lk_context(ctx);
+    if (context->host && unit != LK_UNIT_MODULE && unit != LK_UNIT_MODULE_GRAPH)
+        context = context->host;
+    return lk_state_get(&context->states[unit], ops);
 }
 
 void *lk_runtime_state(JSRuntime *rt, LkUnit unit, const LkStateOps *ops)
@@ -738,6 +747,94 @@ JSContext *lk_context_create(JSRuntime *rt, void *bun_vm)
     JS_SetClassProto(ctx, context->runtime->realm_class, realm);
     JS_SetContextOpaque(ctx, context);
     return ctx;
+}
+
+/// The engine notes per context whether `Array.prototype` and `Object.prototype` have no indexed properties, and only in
+/// the context that adds one. With shared prototypes neither context can rely on that from here on.
+static JSContext *lk_context_copy(JSContext *host, JSValueConst scope)
+{
+    JSRuntime *rt = host->rt;
+    JSContext *ctx = js_mallocz_rt(rt, sizeof(*ctx));
+    if (!ctx)
+        return NULL;
+    ctx->class_proto = js_malloc_rt(rt, sizeof(ctx->class_proto[0]) * rt->class_count);
+    if (!ctx->class_proto) {
+        js_free_rt(rt, ctx);
+        return NULL;
+    }
+    JS_REF_COUNT(ctx) = 1;
+    add_gc_object(rt, &ctx->header, JS_GC_OBJ_TYPE_JS_CONTEXT);
+    ctx->rt = rt;
+    list_add_tail(&ctx->link, &rt->context_list);
+    init_list_head(&ctx->loaded_modules);
+    ctx->legacy_input = JS_UNDEFINED;
+    ctx->legacy_bytecode = JS_UNDEFINED;
+    ctx->legacy_assigned_input = JS_UNDEFINED;
+    for (int i = 0; i < rt->class_count; i++)
+        ctx->class_proto[i] = js_dup(host->class_proto[i]);
+    for (int i = 0; i < JS_NATIVE_ERROR_COUNT; i++)
+        ctx->native_error_proto[i] = js_dup(host->native_error_proto[i]);
+    host->std_array_prototype = ctx->std_array_prototype = false;
+    ctx->array_shape = host->array_shape ? js_dup_shape(host->array_shape) : NULL;
+    ctx->arguments_shape = host->arguments_shape ? js_dup_shape(host->arguments_shape) : NULL;
+    ctx->mapped_arguments_shape = host->mapped_arguments_shape ? js_dup_shape(host->mapped_arguments_shape) : NULL;
+    ctx->regexp_shape = host->regexp_shape ? js_dup_shape(host->regexp_shape) : NULL;
+    ctx->regexp_result_shape = host->regexp_result_shape ? js_dup_shape(host->regexp_result_shape) : NULL;
+    ctx->function_proto = js_dup(host->function_proto);
+    ctx->function_ctor = js_dup(host->function_ctor);
+    ctx->array_ctor = js_dup(host->array_ctor);
+    ctx->regexp_ctor = js_dup(host->regexp_ctor);
+    ctx->promise_ctor = js_dup(host->promise_ctor);
+    ctx->error_ctor = js_dup(host->error_ctor);
+    ctx->error_back_trace = js_dup(host->error_back_trace);
+    ctx->error_prepare_stack = js_dup(host->error_prepare_stack);
+    ctx->error_stack_trace_limit = js_dup(host->error_stack_trace_limit);
+    ctx->iterator_ctor = js_dup(host->iterator_ctor);
+    ctx->iterator_ctor_getset = js_dup(host->iterator_ctor_getset);
+    ctx->async_iterator_proto = js_dup(host->async_iterator_proto);
+    ctx->array_proto_values = js_dup(host->array_proto_values);
+    ctx->throw_type_error = js_dup(host->throw_type_error);
+    ctx->eval_obj = js_dup(host->eval_obj);
+    ctx->global_obj = js_dup(host->global_obj);
+    ctx->global_var_obj = js_dup(JS_IsUndefined(scope) ? host->global_var_obj : scope);
+    ctx->monotonic_origin = host->monotonic_origin;
+    ctx->random_state = host->random_state;
+    ctx->interrupt_counter = host->interrupt_counter;
+    ctx->compile_regexp = host->compile_regexp;
+    ctx->eval_internal = host->eval_internal;
+    return ctx;
+}
+
+JSContext *lk_context_share(JSContext *host, JSValueConst scope)
+{
+    host = lk_context_host(host);
+    LkContext *shared = lk_context(host);
+    JSContext *ctx = lk_context_copy(host, scope);
+    if (!ctx)
+        return NULL;
+    LkContext *context = calloc(1, sizeof(*context));
+    if (!context)
+        abort();
+    context->ctx = ctx;
+    context->runtime = shared->runtime;
+    context->bun_vm = shared->bun_vm;
+    JSValue realm = JS_NewObjectProtoClass(ctx, JS_NULL, context->runtime->realm_class);
+    if (JS_IsException(realm)) {
+        free(context);
+        JS_FreeContext(ctx);
+        return NULL;
+    }
+    context->host = shared;
+    context->host_ctx = JS_DupContext(host);
+    JS_SetOpaque(realm, context);
+    JS_SetClassProto(ctx, context->runtime->realm_class, realm);
+    JS_SetContextOpaque(ctx, context);
+    return ctx;
+}
+
+void lk_context_release(JSContext *ctx)
+{
+    JS_FreeContext(ctx);
 }
 
 void lk_context_destroy(JSContext *ctx)

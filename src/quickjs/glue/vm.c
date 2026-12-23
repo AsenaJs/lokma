@@ -1262,7 +1262,8 @@ bool JSC__JSValue__canBeFreedWhilePinned(LkValue value)
 
 JSContext *lk_realm_default(JSContext *ctx)
 {
-    return vm_realm(ctx)->is_bun ? ctx : vm_runtime(ctx->rt)->realm;
+    VmRealm *realm = vm_realm(ctx);
+    return realm->is_bun ? realm->ctx : vm_runtime(ctx->rt)->realm;
 }
 
 bool lk_realm_is_main(JSContext *ctx)
@@ -1273,7 +1274,8 @@ bool lk_realm_is_main(JSContext *ctx)
 
 bool lk_realm_is_retired(JSContext *ctx)
 {
-    return lk_context(ctx)->is_retired;
+    LkContext *context = lk_context(ctx);
+    return context->host ? context->host->is_retired : context->is_retired;
 }
 
 void lk_realm_derive(JSContext *derived, JSContext *from)
@@ -1338,7 +1340,7 @@ JSContext *Zig__GlobalObject__fromValue(LkValue value)
 JSContext *Zig__GlobalObject__fromReceiver(JSContext *ctx, LkValue receiver)
 {
     if (receiver == LK_UNDEFINED || receiver == LK_NULL)
-        return vm_realm(ctx)->is_bun ? ctx : NULL;
+        return vm_realm(ctx)->is_bun ? vm_realm(ctx)->ctx : NULL;
     return Zig__GlobalObject__fromValue(receiver);
 }
 
@@ -2463,7 +2465,11 @@ void Zig__GlobalObject__retireDerivedRealmsForTestIsolation(JSContext *ctx)
     struct list_head *el;
     list_for_each(el, &ctx->rt->context_list) {
         JSContext *derived = list_entry(el, JSContext, link);
-        if (lk_context(derived) && vm_realm(derived)->derived_from == serial)
+        if (!lk_context(derived))
+            continue;
+        if (lk_context_host(derived) == ctx && derived != ctx)
+            lk_drop_jobs_of(ctx->rt, derived);
+        else if (vm_realm(derived)->derived_from == serial)
             vm_retire(derived);
     }
 }
