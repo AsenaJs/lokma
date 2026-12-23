@@ -963,6 +963,28 @@ static void a_sort_writes_back_what_it_has_read(void)
     js("delete globalThis.sorted");
 }
 
+static void a_sort_asks_like_bun(void)
+{
+    js("globalThis.asked = (array, answer) => { const calls = []; const sorted = array.sort((x, y) => { calls.push(x + ',' + y); return answer(x, y) }); return calls.join(' ') + ' > ' + sorted.join() };"
+       "globalThis.long = (length, less) => { let state = 7, calls = 0, seen = 0; const values = Array.from({ length }, (_, i) => ({ key: (state = state * 16807 % 2147483647) % 50, i }));"
+       "  values.sort((x, y) => { calls++; seen = Math.imul(seen, 31) + x.i * 1009 + y.i | 0; return less(x.key, y.key) }); return calls + ',' + seen + ',' + values.every((x, i) => !i || values[i - 1].key < x.key || values[i - 1].key === x.key && values[i - 1].i < x.i) };");
+    CHECK(holds("asked([0, 1], () => 0) === '1,0 > 0,1' && asked([0, 1, 2], () => 0) === '1,0 2,1 > 0,1,2'"));
+    CHECK(holds("asked([0, 1, 2], () => -1) === '1,0 2,0 2,1 > 2,1,0' && asked([0, 1, 2], () => 1) === '1,0 2,1 > 0,1,2'"));
+    CHECK(holds("asked([0, 1, 2], () => false) === '1,0 2,0 2,1 > 2,1,0' && asked([0, 1, 2], () => true) === '1,0 2,1 > 0,1,2'"));
+    CHECK(holds("[NaN, undefined, null, '', '1', {}].every(answer => asked([0, 1, 2], () => answer) === '1,0 2,1 > 0,1,2')"));
+    CHECK(holds("asked(Int32Array.of(5, 3, 8, 1, 9, 2, 7), (x, y) => x - y) === '3,5 8,5 1,5 1,3 9,5 9,8 2,5 2,3 2,1 7,5 7,9 7,8 > 1,2,3,5,7,8,9'"));
+    CHECK(holds("[{ k: 1, i: 0 }, { k: 0, i: 1 }, { k: 1, i: 2 }, { k: 0, i: 3 }].sort((x, y) => x.k < y.k ? -1 : 1).map(x => x.i).join() === '1,3,0,2'"));
+    CHECK(holds("[3, 1, 2].sort((x, y) => x > y).join() === '1,2,3' && [3, 1, 2].toSorted((x, y) => x > y).join() === '1,2,3'"));
+    CHECK(holds("long(300, (x, y) => x - y) === '2111,230212353,true' && long(300, (x, y) => x < y ? -1 : 1) === '2111,230212353,true'"));
+    CHECK(holds("long(5000, (x, y) => x - y) === '46639,-853432025,true'"));
+    CHECK(holds("(() => { const values = Array.from({ length: 500 }, (_, i) => ({ i: i * 7 % 500 })); let left = 1500; try { values.sort((x, y) => { if (!left--) throw 'enough'; return x.i - y.i }) } catch (error) {"
+                "  return error === 'enough' && values.every((x, i) => x.i === i * 7 % 500) } })()"));
+    CHECK(holds("(() => { try { [2, 1].sort(() => 1n) } catch (error) { return error instanceof TypeError } })()"));
+    CHECK(holds("(calls => { [3, , undefined, 1, 2].map(k => k && { toString() { calls.push(k); return String(k) } }).sort(); return calls.join() === '3,1,2' })([])"));
+    CHECK(holds("['b', 'a', undefined, 'c', , 'a'].sort().join() === 'a,a,b,c,,'"));
+    js("delete globalThis.asked; delete globalThis.long");
+}
+
 static void a_typed_sort_compares_the_values_that_were_there(void)
 {
     CHECK(holds("(a => { a.sort((x, y) => { a.fill(9); return x - y }); return String(a) === '1,2,3' })(new Int32Array([3, 1, 2]))"));
@@ -1357,6 +1379,7 @@ RUN_TESTS({ "prepare", prepare },
     { "a write below a namespace is refused", a_write_below_a_namespace_is_refused },
     { "private elements go on an object that takes nothing new", private_elements_go_on_an_object_that_takes_nothing_new },
     { "a sort writes back what it has read", a_sort_writes_back_what_it_has_read },
+    { "a sort asks like Bun", a_sort_asks_like_bun },
     { "a typed sort compares the values that were there", a_typed_sort_compares_the_values_that_were_there },
     { "a join inside itself gives an empty text", a_join_inside_itself_gives_an_empty_text },
     { "a date of one number is read as in Bun", a_date_of_one_number_is_read_as_in_bun },
