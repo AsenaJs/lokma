@@ -74,8 +74,64 @@ static void nan_is_an_index_of_a_typed_array(void)
     js("delete parent.NaN; delete parent.NaNa; delete globalThis.parent; delete globalThis.bytes");
 }
 
+static JSModuleDef *load_module(JSContext *context, const char *name, void *opaque)
+{
+    const char *text = "export let x = 1; export * as again from 'b'; export let y = 2";
+    JSValue module = JS_Eval(context, text, strlen(text), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    JSModuleDef *definition = JS_IsException(module) ? NULL : JS_VALUE_GET_PTR(module);
+    JS_FreeValue(context, module);
+    return definition;
+}
+
+static JSValue compile_module(const char *text)
+{
+    return JS_Eval(ctx, text, strlen(text), "a", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+}
+
+static void a_module_is_linked_again(void)
+{
+    JS_SetModuleLoaderFunc(rt, NULL, load_module, NULL);
+    JSValue module = compile_module("import { x, again, y } from 'b'; export let own = 1; export { x as same }; import { missing } from 'b'");
+    CHECK(!JS_IsException(module));
+    CHECK(js_create_module_function(ctx, JS_VALUE_GET_PTR(module)) == 0);
+    for (int i = 0; i < 3; i++) {
+        CHECK(js_link_module(ctx, JS_VALUE_GET_PTR(module)) < 0);
+        CHECK(threw("SyntaxError"));
+    }
+    JS_FreeValue(ctx, module);
+    JS_SetModuleLoaderFunc(rt, NULL, NULL, NULL);
+}
+
+static void a_var_does_not_hide_a_binding_of_the_module(void)
+{
+    static const struct { const char *text; bool is_refused; } modules[] = {
+        { "let a = null; { var a }", true },
+        { "const a = null; { { var a } }", true },
+        { "using a = null; { var a }", true },
+        { "class a {} { var a }", true },
+        { "function a() {} { var a }", true },
+        { "let a = null; for (var a of []);", true },
+        { "let a = null; for (var a = 1; false;);", true },
+        { "let a = null; try {} catch { var a }", true },
+        { "{ var a } let a", true },
+        { "let a = null; function f() { var a }", false },
+        { "let a = null; { function a() {} }", false },
+        { "var a = null; { var a }", false },
+        { "var a = null; { let a }", false },
+    };
+    for (size_t i = 0; i < countof(modules); i++) {
+        JSValue module = compile_module(modules[i].text);
+        CHECK(JS_IsException(module) == modules[i].is_refused);
+        if (JS_IsException(module))
+            CHECK(threw("SyntaxError"));
+        JS_FreeValue(ctx, module);
+    }
+}
+
 RUN_TESTS({ "prepare", prepare },
     { "rules of a class end with the class", rules_of_a_class_end_with_the_class },
     { "groups that take part together have different names", groups_that_take_part_together_have_different_names },
     { "local time is right around a change", local_time_is_right_around_a_change },
-    { "nan is an index of a typed array", nan_is_an_index_of_a_typed_array })
+    { "nan is an index of a typed array", nan_is_an_index_of_a_typed_array },
+    { "a module is linked again", a_module_is_linked_again },
+    { "a var does not hide a binding of the module", a_var_does_not_hide_a_binding_of_the_module })

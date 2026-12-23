@@ -3898,96 +3898,118 @@ static JSValue module_import_settled(JSContext *ctx, JSValueConst this_value, in
     return JS_UNDEFINED;
 }
 
-static void module_dynamic_import_in_context(JSContext *ctx, const char *basename, const char *filename, JSValue token, JSValueConst attributes, void *opaque)
+/// Settles the caller's promise once `observed` is settled.
+static bool module_forward_import(JSContext *ctx, JSValueConst observed, JSValueConst resolve)
+{
+    JSValue *promise = &JS_VALUE_GET_OBJ(resolve)->u.promise_function_data->promise;
+    JSValue handlers[] = {
+        JS_NewCFunctionData(ctx, module_import_settled, 1, 0, 1, vc(promise)),
+        JS_NewCFunctionData(ctx, module_import_settled, 1, 1, 1, vc(promise)),
+    };
+    bool is_done = module_react(ctx, observed, handlers);
+    JS_FreeValue(ctx, handlers[0]);
+    JS_FreeValue(ctx, handlers[1]);
+    return is_done;
+}
+
+/// Makes the async context of the graph the current one and returns the one before, uninitialized without a graph.
+static JSValue module_enter_graph(JSContext *ctx, ModuleState *state)
+{
+    return state->enter_graph ? state->enter_graph(ctx) : JS_UNINITIALIZED;
+}
+
+static void module_leave_graph(JSContext *ctx, JSValue previous)
+{
+    if (!JS_IsUninitialized(previous))
+        JS_SetAsyncContext(JS_GetRuntime(ctx), previous);
+}
+
+/// Loads what an `import()` asked for. The engine cannot do that while the code that asks is running.
+static JSValue module_import_job(JSContext *ctx, int argc, JSValueConst *argv)
 {
     LkRuntime *runtime = lk_runtime(ctx);
     size_t mark = lk_scope_open(runtime);
     ModuleState *state = module_state(ctx);
-    JSAtom referrer = JS_NewAtomLen(ctx, basename, lk_module_key_length(basename, strlen(basename)));
-    JSValue specifier = JS_NewString(ctx, filename);
-    JSValue resolve = JS_GetProperty(ctx, token, JS_ATOM_resolve);
-    JSValue reject = JS_GetProperty(ctx, token, JS_ATOM_reject);
-    JS_FreeValue(ctx, token);
-    JSValue finish = JS_UNDEFINED;
-    JSValue observed = JS_UNDEFINED;
-    JSValue callers[2] = { JS_UNDEFINED, JS_UNDEFINED };
-    LkValue traced = Bun__diagnosticsHook(ctx, MODULE_HOOK_IMPORT);
-    if (traced != LK_EMPTY && !JS_IsException(specifier) && referrer != JS_ATOM_NULL) {
-        JSValue settlers[2];
-        observed = JS_NewPromiseCapability(ctx, settlers);
-        if (JS_IsException(observed)) {
-            finish = JS_EXCEPTION;
-        } else {
-            callers[0] = resolve;
-            callers[1] = reject;
-            resolve = settlers[0];
-            reject = settlers[1];
-            JSValue referrer_name = JS_AtomToValue(ctx, referrer);
-            finish = JS_IsException(referrer_name) ? JS_EXCEPTION : module_trace_import(ctx, traced, referrer_name, specifier);
-            JS_FreeValue(ctx, referrer_name);
-        }
-    }
-    bool is_traced_off = JS_IsException(finish);
-    ModuleEntry *entry = is_traced_off || JS_IsException(specifier) || referrer == JS_ATOM_NULL ? NULL : module_entry_resolve(ctx, state, specifier, attributes, referrer, false);
-    JSValue error = entry ? JS_UNDEFINED : JS_GetException(ctx);
-    bool is_loading = entry && module_load_into(ctx, state, entry, resolve, js_dup(reject));
-    if (entry && !is_loading)
-        error = JS_GetException(ctx);
-    if (!entry)
-        JS_FreeValue(ctx, resolve);
-    if (JS_IsFunction(ctx, finish)) {
-        JSValue done = JS_Call(ctx, finish, JS_UNDEFINED, 1, vc(&observed));
-        if (JS_IsException(done)) {
-            JSValue thrown = JS_GetException(ctx);
-            JS_FreeValue(ctx, JS_Call(ctx, callers[1], JS_UNDEFINED, 1, vc(&thrown)));
-            JS_FreeValue(ctx, thrown);
-        }
-        JS_FreeValue(ctx, done);
-    }
-    if (!is_loading)
-        JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&error)));
-    if (!JS_IsUndefined(callers[0])) {
-        JSValue *promise = &JS_VALUE_GET_OBJ(callers[0])->u.promise_function_data->promise;
-        JSValue handlers[] = {
-            JS_NewCFunctionData(ctx, module_import_settled, 1, 0, 1, vc(promise)),
-            JS_NewCFunctionData(ctx, module_import_settled, 1, 1, 1, vc(promise)),
-        };
-        if (!module_react(ctx, observed, handlers)) {
-            JSValue failure = JS_GetException(ctx);
-            JS_FreeValue(ctx, JS_Call(ctx, callers[1], JS_UNDEFINED, 1, vc(&failure)));
-            JS_FreeValue(ctx, failure);
-        }
-        JS_FreeValue(ctx, handlers[0]);
-        JS_FreeValue(ctx, handlers[1]);
-    }
-    JS_FreeValue(ctx, callers[0]);
-    JS_FreeValue(ctx, callers[1]);
-    JS_FreeValue(ctx, finish);
-    JS_FreeValue(ctx, observed);
-    JS_FreeValue(ctx, reject);
-    JS_FreeValue(ctx, error);
-    JS_FreeValue(ctx, specifier);
-    JS_FreeAtom(ctx, referrer);
-    lk_scope_close(runtime, mark);
-}
-
-static void module_dynamic_import(JSContext *ctx, const char *basename, const char *filename, JSValue token, JSValueConst attributes, void *opaque)
-{
-    ModuleState *state = module_state(ctx);
-    if (state->is_disposed) {
-        JSValue reject = JS_GetProperty(ctx, token, JS_ATOM_reject);
-        JS_FreeValue(ctx, token);
+    JSValueConst reject = argv[1];
+    JSAtom referrer = JS_ValueToAtom(ctx, argv[2]);
+    JSValue previous = module_enter_graph(ctx, state);
+    ModuleEntry *entry = NULL;
+    if (state->is_disposed)
         module_throw_disposed(ctx);
+    else if (referrer != JS_ATOM_NULL)
+        entry = module_entry_resolve(ctx, state, argv[3], argv[4], referrer, false);
+    if (!entry || !module_load_into(ctx, state, entry, js_dup(argv[0]), js_dup(reject))) {
         JSValue error = JS_GetException(ctx);
         JS_FreeValue(ctx, JS_Call(ctx, reject, JS_UNDEFINED, 1, vc(&error)));
         JS_FreeValue(ctx, error);
-        JS_FreeValue(ctx, reject);
-        return;
     }
-    JSValue previous = state->enter_graph ? state->enter_graph(ctx) : JS_UNINITIALIZED;
-    module_dynamic_import_in_context(ctx, basename, filename, token, attributes, opaque);
-    if (!JS_IsUninitialized(previous))
-        JS_SetAsyncContext(JS_GetRuntime(ctx), previous);
+    module_leave_graph(ctx, previous);
+    JS_FreeAtom(ctx, referrer);
+    lk_scope_close(runtime, mark);
+    return JS_UNDEFINED;
+}
+
+/// The subscribers of `module.import` hear of an `import()` during the call, the load follows in a job.
+static int module_import_call_in_context(JSContext *ctx, JSValueConst basename, JSValueConst specifier, JSValueConst attributes, JSValueConst *resolving_functions)
+{
+    if (!JS_IsString(basename)) {
+        JS_ThrowTypeError(ctx, "no function filename for import()");
+        return -1;
+    }
+    const char *key = JS_ToCString(ctx, basename);
+    JSValue referrer = key ? JS_NewStringLen(ctx, key, lk_module_key_length(key, strlen(key))) : JS_EXCEPTION;
+    JS_FreeCString(ctx, key);
+    if (JS_IsException(referrer))
+        return -1;
+    LkRuntime *runtime = lk_runtime(ctx);
+    size_t mark = lk_scope_open(runtime);
+    LkValue traced = Bun__diagnosticsHook(ctx, MODULE_HOOK_IMPORT);
+    JSValue finish = JS_UNDEFINED;
+    JSValue observed = JS_UNDEFINED;
+    JSValue settlers[2] = { js_dup(resolving_functions[0]), js_dup(resolving_functions[1]) };
+    if (traced != LK_EMPTY) {
+        finish = module_trace_import(ctx, traced, referrer, specifier);
+        if (!JS_IsException(finish)) {
+            JS_FreeValue(ctx, settlers[0]);
+            JS_FreeValue(ctx, settlers[1]);
+            observed = JS_NewPromiseCapability(ctx, settlers);
+            if (JS_IsException(observed))
+                settlers[0] = settlers[1] = JS_UNDEFINED;
+        }
+    }
+    bool is_started = !JS_IsException(finish) && !JS_IsException(observed);
+    if (is_started) {
+        JSValueConst arguments[] = { settlers[0], settlers[1], referrer, specifier, attributes };
+        is_started = JS_EnqueueJob(ctx, module_import_job, countof(arguments), arguments) >= 0;
+    }
+    if (is_started && JS_IsFunction(ctx, finish)) {
+        JSValue done = JS_Call(ctx, finish, JS_UNDEFINED, 1, vc(&observed));
+        is_started = !JS_IsException(done);
+        JS_FreeValue(ctx, done);
+    }
+    if (is_started && JS_IsObject(observed))
+        is_started = module_forward_import(ctx, observed, resolving_functions[0]);
+    JS_FreeValue(ctx, settlers[0]);
+    JS_FreeValue(ctx, settlers[1]);
+    JS_FreeValue(ctx, observed);
+    JS_FreeValue(ctx, finish);
+    JS_FreeValue(ctx, referrer);
+    lk_scope_close(runtime, mark);
+    return is_started ? 0 : -1;
+}
+
+/// The host's part of `import()`. A module of a disposed graph imports nothing any more.
+static int module_import_call(JSContext *ctx, JSValueConst function, JSValueConst basename, JSValueConst specifier, JSValueConst attributes, JSValueConst *resolving_functions, void *opaque)
+{
+    ModuleState *state = module_state(ctx);
+    if (state->is_disposed) {
+        module_throw_disposed(ctx);
+        return -1;
+    }
+    JSValue previous = module_enter_graph(ctx, state);
+    int result = module_import_call_in_context(ctx, basename, specifier, attributes, resolving_functions);
+    module_leave_graph(ctx, previous);
+    return result;
 }
 
 void lk_module_set_graph(JSContext *ctx, uint32_t identifier, JSValue (*enter)(JSContext *ctx))
@@ -4114,7 +4136,7 @@ void lk_module_install(JSContext *ctx)
     if (!module_placeholder(ctx, module_state(ctx)))
         abort();
     JS_SetModuleLoaderFunc(rt, module_normalize_to_placeholder, module_load_placeholder, NULL);
-    JS_SetDynamicImportFunc(rt, module_dynamic_import, NULL);
+    JS_SetImportCallFunc(rt, module_import_call, NULL);
     JS_SetDynamicCodeHooks(rt, &(JSDynamicCodeHooks){ .ensure_can_compile = module_ensure_can_compile }, NULL);
 }
 

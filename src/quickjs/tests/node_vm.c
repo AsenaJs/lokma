@@ -131,15 +131,13 @@ void Bun__ensureSignalHandler(void)
 {
 }
 
-static void test_import(JSContext *context, const char *referrer, const char *specifier, JSValue token, JSValueConst attributes, void *opaque)
+static int test_import(JSContext *context, JSValueConst function, JSValueConst referrer, JSValueConst specifier, JSValueConst attributes, JSValueConst *resolving_functions, void *opaque)
 {
-    JSValue resolve = JS_GetProperty(context, token, JS_ATOM_resolve);
     JSValue text = JS_NewString(context, "default loader");
     CHECK(context == ctx);
-    JS_FreeValue(context, JS_Call(context, resolve, JS_UNDEFINED, 1, vc(&text)));
+    JS_FreeValue(context, JS_Call(context, resolving_functions[0], JS_UNDEFINED, 1, vc(&text)));
     JS_FreeValue(context, text);
-    JS_FreeValue(context, resolve);
-    JS_FreeValue(context, token);
+    return 0;
 }
 
 static LkValue interrupt(JSContext *context, LkCallFrame *frame)
@@ -167,7 +165,7 @@ static const char prelude[] =
 static void setup(void)
 {
     lk_error_install(ctx);
-    JS_SetDynamicImportFunc(rt, test_import, NULL);
+    JS_SetImportCallFunc(rt, test_import, NULL);
     buffer_prototype = lk_dup(js("Object.create(Uint8Array.prototype)"));
     LkValue binding = createNodeVMBinding(ctx);
     CHECK(binding != LK_EMPTY);
@@ -471,10 +469,20 @@ static void imports(void)
     collect();
     IS("weak.deref()", "undefined");
     js("var then = Object.getOwnPropertyDescriptor(Promise.prototype, 'then')");
-    js("runInThisContext('import(\"z\")', { importModuleDynamically() { const made = Promise.resolve({ k: 1 }); Object.defineProperty(Promise.prototype, 'then', { get() { throw 'replaced' }, configurable: true }); return made } }).then(...keep('then'))");
+    js("then.value.call(runInThisContext('import(\"z\")', { importModuleDynamically() { const made = Promise.resolve({ k: 1 }); Object.defineProperty(Promise.prototype, 'then', { get() { throw 'replaced' }, configurable: true }); return made } }), ...keep('then'))");
     jobs();
     js("Object.defineProperty(Promise.prototype, 'then', then)");
-    IS("out.then", "replaced");
+    IS("text(out.then)", "{\"k\":1}");
+    js("runInThisContext('import(\"z\")', { importModuleDynamically: () => Object.defineProperty(Promise.resolve({ k: 2 }), 'then', { get() { throw 'own' } }) }).then(...keep('own'))");
+    jobs();
+    IS("text(out.own)", "{\"k\":2}");
+    js("var kinds = { value: () => 1, promise: () => Promise.resolve(1), nothing() {}, rejected: () => Promise.reject(2), throws() { throw 3 }, thenable: () => ({ then(r, j) { j(4) } }) }; var counts = {}");
+    js("for (const name in kinds) (async () => { let n = 0, end; runInThisContext('import(\"z\")', { importModuleDynamically: kinds[name] }).then(v => end = 'ok ' + v, e => end = 'error ' + (e.code ?? e)); while (!end) { await 0; n++ } counts[name] = n + ' ' + end })()");
+    jobs();
+    IS("text(counts)", "{\"throws\":\"1 error 3\",\"value\":\"3 ok 1\",\"promise\":\"3 ok 1\",\"nothing\":\"3 error ERR_VM_MODULE_NOT_MODULE\",\"rejected\":\"3 error 2\",\"thenable\":\"4 error 4\"}");
+    js("var log = []; runInThisContext('log.push(1); import(\"x\\\\0y\"); log.push(3)', { importModuleDynamically(name) { log.push(name); return {} } })");
+    IS("text(log)", "[1,\"x\\u0000y\",3]");
+    IS("failure(() => runInNewContext('import({ toString() { for (;;); } })', {}, { timeout: 5 })).code", "ERR_SCRIPT_EXECUTION_TIMEOUT");
 }
 
 static const char module_prelude[] =
@@ -549,6 +557,39 @@ static void module_contexts(void)
 static void count_unhandled(JSContext *context, JSValueConst promise, JSValueConst reason, bool is_handled, void *opaque)
 {
     *(int *)opaque += is_handled ? -1 : 1;
+}
+
+static void import_meta_is_made_before_the_body(void)
+{
+    js("var log = [], noted = name => ({ identifier: name, meta(meta, module) { log.push('meta of ' + name); meta.name = name; meta.module = module } })");
+    js("var first = linked(source('log.push(\"dep \" + import.meta.name)', noted('dep'))), quiet = linked(source('log.push(\"quiet\")', noted('quiet')))");
+    js("var root = linked(source('import \"dep\"; import \"quiet\"; log.push(\"top\"); export const f = () => import.meta; log.push(import.meta === f())', noted('top')), first, quiet)");
+    js("log.push('linked'); root.native.evaluate()");
+    IS("log.join()", "linked,meta of dep,dep dep,quiet,meta of top,top,true");
+    js("log.length = 0; var late = linked(source('log.push(\"late\"); export const f = () => import.meta', noted('late'))); late.native.evaluate(); log.push('evaluated'); late.namespace.f()");
+    IS("log.join() + (late.namespace.f().module === late)", "meta of late,late,evaluatedtrue");
+    js("log.length = 0; var broken = linked(source('log.push(\"body\"); await 1; import.meta', { meta() { throw 5 } })), over = linked(source('import \"bad\"; log.push(\"over\")'), broken); log.push(failure(() => over.native.evaluate()))");
+    IS("broken.status + over.status", "errorederrored");
+    jobs();
+    IS("log.join() + broken.status + over.status", "5errorederrored");
+    js("log.length = 0; var slow = linked(source('log.push(\"slow\"); await 1; log.push(\"end\")')), after = linked(source('import \"slow\"; log.push(\"after\"); import.meta', { meta() { log.push('meta'); throw 5 } }), slow); log.push(failure(() => after.native.evaluate()))");
+    IS("log.join() + after.status + slow.status", "slow,meta,5erroredevaluating");
+    jobs();
+    IS("log.join() + after.status + slow.status", "slow,meta,5,enderroredevaluated");
+    js("log.length = 0; var stuck = linked(source('await 1; import.meta', { meta() { for (;;); } })); log.push(failure(() => stuck.native.evaluate(5))?.code)");
+    jobs();
+    IS("log.join() + stuck.status", "ERR_SCRIPT_EXECUTION_TIMEOUTerrored");
+    js("log.length = 0; var early = linked(source('export const f = () => import.meta; export function g() { return import.meta } log.push(import.meta === seen)', noted('early'))), seen = early.namespace.g()");
+    IS("log.length + text(seen) + (Object.getPrototypeOf(seen) === null)", "0{}true");
+    js("early.native.evaluate()");
+    IS("log.join() + seen.name", "meta of early,trueearly");
+    js("log.length = 0; var refused = linked(source('export function f() { return import.meta } log.push(\"body\")', { meta(meta) { log.push('asked'); throw 6 } }))");
+    js("log.push(typeof refused.namespace.f()); log.push(failure(() => refused.native.evaluate()))");
+    IS("log.join() + refused.status", "object,asked,6errored");
+    js("var gone; (() => { const own = linked(source('import.meta.x', { meta(meta, module) { meta.module = module } })); own.native.evaluate(); gone = new WeakRef(own) })()");
+    jobs();
+    collect();
+    IS("gone.deref()", "undefined");
 }
 
 static void module_meta(void)
@@ -643,4 +684,4 @@ RUN_TESTS({ "setup", setup }, { "names", names }, { "inherited", inherited }, { 
     { "shadow realms of contexts", shadow_realms_of_contexts },
     { "errors of scripts", errors_of_scripts }, { "option errors", option_errors }, { "strings", strings }, { "time limits", time_limits }, { "own queue", own_queue },
     { "functions", functions }, { "cached data", cached_data }, { "imports", imports }, { "modules", modules }, { "module cycles", module_cycles },
-    { "module contexts", module_contexts }, { "module meta", module_meta }, { "synthetic modules", synthetic_modules }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "garbage", garbage })
+    { "module contexts", module_contexts }, { "module meta", module_meta }, { "import.meta is made before the body", import_meta_is_made_before_the_body }, { "synthetic modules", synthetic_modules }, { "waiting modules", waiting_modules }, { "module imports and cache", module_imports_and_cache }, { "garbage", garbage })

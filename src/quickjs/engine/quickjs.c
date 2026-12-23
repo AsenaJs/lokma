@@ -424,6 +424,10 @@ struct JSRuntime {
     void *module_loader_opaque;
     JSDynamicImportFunc *dynamic_import;
     void *dynamic_import_opaque;
+    JSImportCallFunc *import_call;
+    void *import_call_opaque;
+    JSImportMetaFunc *import_meta;
+    void *import_meta_opaque;
     /* timestamp for internal use in module evaluation */
     int64_t module_async_evaluation_next_timestamp;
 
@@ -632,6 +636,8 @@ struct JSContext {
                              const char *input, size_t input_len,
                              const char *filename, int line, int flags, int scope_idx);
     void *user_opaque;
+    double date_now;
+    bool has_date_now;
 };
 
 typedef union JSFloat64Union {
@@ -1077,6 +1083,7 @@ struct JSModuleDef {
     JSValue func_obj; /* only used for JS modules */
     JSModuleInitFunc *init_func; /* only used for C modules */
     bool has_tla; /* true if func_obj contains await */
+    bool has_import_meta;
     bool resolved;
     bool func_created;
     JSModuleStatus status : 8;
@@ -26527,7 +26534,7 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
         if (fd->is_global_var) {
             JSGlobalVar *hf;
             hf = find_global_var(fd, name);
-            if (hf && hf->is_lexical && hf->scope_level == fd->scope_level &&
+            if (hf && (hf->is_lexical || hf->cpool_idx >= 0) &&
                 fd->eval_type == JS_EVAL_TYPE_MODULE) {
                 goto invalid_lexical_redefinition;
             }
@@ -28961,6 +28968,14 @@ static void optional_chain_test(JSParseState *s, int *poptional_chaining_label,
     emit_label(s, label_next);
 }
 
+static void js_note_import_meta(JSFunctionDef *fd)
+{
+    while (fd->parent)
+        fd = fd->parent;
+    if (fd->module)
+        fd->module->has_import_meta = true;
+}
+
 /* allowed parse_flags: PF_POSTFIX_CALL */
 static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
 {
@@ -29232,6 +29247,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 return js_parse_error(s, "import.meta is only valid inside modules.");
             if (next_token(s))
                 return -1;
+            js_note_import_meta(s->cur_func);
             emit_op(s, OP_special_object);
             emit_u8(s, OP_SPECIAL_OBJECT_IMPORT_META);
         } else {
@@ -32594,6 +32610,18 @@ void JS_SetDynamicImportFunc(JSRuntime *rt, JSDynamicImportFunc *func,
     rt->dynamic_import_opaque = opaque;
 }
 
+void JS_SetImportCallFunc(JSRuntime *rt, JSImportCallFunc *func, void *opaque)
+{
+    rt->import_call = func;
+    rt->import_call_opaque = opaque;
+}
+
+void JS_SetImportMetaFunc(JSRuntime *rt, JSImportMetaFunc *func, void *opaque)
+{
+    rt->import_meta = func;
+    rt->import_meta_opaque = opaque;
+}
+
 void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
                                 JSModuleNormalizeFunc2 *module_normalize)
 {
@@ -33542,6 +33570,15 @@ static int js_create_module_function(JSContext *ctx, JSModuleDef *m)
 }
 
 
+static void js_replace_var_ref(JSContext *ctx, JSVarRef **slot, JSVarRef *var_ref)
+{
+    JSVarRef *old = *slot;
+
+    *slot = var_ref;
+    if (old)
+        free_var_ref(ctx->rt, old);
+}
+
 /* Prepare a module to be executed by resolving all the imported
    variables. */
 static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
@@ -33685,7 +33722,7 @@ static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
                         goto fail;
                     }
                     set_value(ctx, &var_ref->value, val);
-                    var_refs[mi->var_idx] = var_ref;
+                    js_replace_var_ref(ctx, &var_refs[mi->var_idx], var_ref);
 
                     module_trace(ctx, "namespace from\n");
 
@@ -33702,7 +33739,7 @@ static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
                         goto fail;
                     }
                     JS_REF_COUNT_INC(var_ref);
-                    var_refs[mi->var_idx] = var_ref;
+                    js_replace_var_ref(ctx, &var_refs[mi->var_idx], var_ref);
 
                     module_trace(ctx, "local export (var_ref=%p)\n", (void *)var_ref);
                 }
@@ -33717,7 +33754,7 @@ static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
             if (me->export_type == JS_EXPORT_TYPE_LOCAL) {
                 var_ref = var_refs[me->u.local.var_idx];
                 JS_REF_COUNT_INC(var_ref);
-                me->u.local.var_ref = var_ref;
+                js_replace_var_ref(ctx, &me->u.local.var_ref, var_ref);
             }
         }
 
@@ -33831,8 +33868,17 @@ JSValue JS_GetImportMeta(JSContext *ctx, JSModuleDef *m)
 
 static JSValue js_import_meta(JSContext *ctx)
 {
+    JSRuntime *rt = ctx->rt;
     JSAtom filename;
     JSModuleDef *m;
+    JSValue meta;
+
+    if (rt->import_meta) {
+        meta = rt->import_meta(ctx, rt->current_stack_frame->cur_func,
+                               false, rt->import_meta_opaque);
+        if (!JS_IsUndefined(meta))
+            return meta;
+    }
 
     filename = JS_GetScriptOrModuleName(ctx, 0);
     if (filename == JS_ATOM_NULL)
@@ -34094,6 +34140,15 @@ static JSValue js_dynamic_import(JSContext *ctx, JSValueConst specifier,
     args[3] = specifier_str;
     args[4] = attributes;
 
+    if (ctx->rt->import_call) {
+        if (ctx->rt->import_call(ctx, ctx->rt->current_stack_frame->cur_func,
+                                 basename_val, specifier_str, attributes,
+                                 vc(resolving_funcs),
+                                 ctx->rt->import_call_opaque) < 0)
+            goto exception;
+        goto done;
+    }
+
     /* cannot run JS_LoadModuleInternal synchronously because it would
        cause an unexpected recursion in js_evaluate_module() */
     JS_EnqueueJob(ctx, js_dynamic_import_job, 5, vc(args));
@@ -34106,6 +34161,11 @@ done:
     return promise;
  exception:
     JS_FreeValue(ctx, attributes_obj);
+    if (JS_IsUncatchableError(ctx->rt->current_exception)) {
+        JS_FreeValue(ctx, promise);
+        promise = JS_EXCEPTION;
+        goto done;
+    }
     err = JS_GetException(ctx);
     ret = JS_Call(ctx, resolving_funcs[1], JS_UNDEFINED, 1, vc(&err));
     JS_FreeValue(ctx, ret);
@@ -34332,6 +34392,20 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst 
     return JS_UNDEFINED;
 }
 
+static __exception int js_make_import_meta(JSContext *ctx, JSModuleDef *m)
+{
+    JSRuntime *rt = ctx->rt;
+    JSValue meta;
+
+    if (!rt->import_meta || !m->has_import_meta)
+        return 0;
+    meta = rt->import_meta(ctx, m->func_obj, true, rt->import_meta_opaque);
+    if (JS_IsException(meta))
+        return -1;
+    JS_FreeValue(ctx, meta);
+    return 0;
+}
+
 static int js_execute_async_module(JSContext *ctx, JSModuleDef *m)
 {
     JSValue promise, m_obj;
@@ -34467,6 +34541,11 @@ static int js_inner_module_evaluation(JSContext *ctx, JSModuleDef *m,
             }
             m1->async_parent_modules[m1->async_parent_modules_count++] = m;
         }
+    }
+
+    if (js_make_import_meta(ctx, m)) {
+        *pvalue = JS_GetException(ctx);
+        return -1;
     }
 
     if (m->pending_async_dependencies > 0) {
@@ -60739,8 +60818,16 @@ static JSValue get_date_string(JSContext *ctx, JSValueConst this_val,
 }
 
 // Returns the current time in milliseconds since the Unix epoch.
-static int64_t date_now(JSContext *ctx) {
+static double date_now(JSContext *ctx) {
+    if (ctx->has_date_now)
+        return ctx->date_now;
     return floor_div_int64(js_realtime_ns(ctx->rt), 1000000);
+}
+
+void JS_SetDateNow(JSContext *ctx, double epoch_ms)
+{
+    ctx->has_date_now = !isnan(epoch_ms);
+    ctx->date_now = epoch_ms;
 }
 
 static JSValue js_date_constructor(JSContext *ctx, JSValueConst new_target,
@@ -60757,7 +60844,7 @@ static JSValue js_date_constructor(JSContext *ctx, JSValueConst new_target,
     }
     n = argc;
     if (n == 0) {
-        val = date_now(ctx);
+        val = time_clip(date_now(ctx));
     } else if (n == 1) {
         JSValue v, dv;
         if (JS_VALUE_GET_TAG(argv[0]) == JS_TAG_OBJECT) {
@@ -61304,7 +61391,7 @@ static JSValue js_Date_now(JSContext *ctx, JSValueConst this_val,
                            int argc, JSValueConst *argv)
 {
     // now()
-    return js_int64(date_now(ctx));
+    return js_number(date_now(ctx));
 }
 
 static JSValue js_date_Symbol_toPrimitive(JSContext *ctx, JSValueConst this_val,

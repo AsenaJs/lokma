@@ -393,7 +393,7 @@ static LkValue timers_fake_request_animation_frame(JSContext *ctx, LkCallFrame *
 
 static LkValue timers_fake_date_now(JSContext *ctx, LkCallFrame *frame)
 {
-    return lk_peek(js_int64(date_now(ctx)));
+    return lk_peek(js_number(date_now(ctx)));
 }
 
 static LkValue timers_fake_performance_now(JSContext *ctx, LkCallFrame *frame)
@@ -617,40 +617,14 @@ void Bun__FakeTimers__postStep(JSContext *ctx, uint32_t id)
     Bun__Bindgen__DomContextNative__postTaskAfterYield(Bun__Bindgen__DomContextNative__ofRealm(ctx), task);
 }
 
-typedef struct TimersClock {
-    bool is_set;
-    double milliseconds;
-} TimersClock;
-
-static const LkStateOps timers_clock_ops = { .size = sizeof(TimersClock) };
-
-static TimersClock *timers_clock(void)
-{
-    return lk_runtime_state(lk_thread_runtime->rt, LK_UNIT_TIMERS, &timers_clock_ops);
-}
-
-/// What the engine reads while `setSystemTime()` has set a time, in nanoseconds: it can be at most the year 2262.
-static int64_t timers_read_clock(void *opaque)
-{
-    static const double most = 9223372036854.0;
-    double milliseconds = trunc(timers_clock()->milliseconds);
-    if (milliseconds > most)
-        milliseconds = most;
-    if (milliseconds < -most)
-        milliseconds = -most;
-    return (int64_t)milliseconds * 1000000;
-}
-
 /// The time that `Date` has from now on. NaN gives it back the real one.
 void JSMock__setOverridenDateNow(JSContext *ctx, double milliseconds)
 {
-    *timers_clock() = (TimersClock){ !isnan(milliseconds), milliseconds };
-    ctx->rt->realtime_clock = isnan(milliseconds) ? NULL : timers_read_clock;
+    JS_SetDateNow(ctx, milliseconds);
 }
 
 /// NaN if no time was set.
 double Bun__FakeTimers__overriddenDateNow(JSContext *ctx)
 {
-    const TimersClock *clock = timers_clock();
-    return clock->is_set ? clock->milliseconds : NAN;
+    return ctx->has_date_now ? ctx->date_now : NAN;
 }

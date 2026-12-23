@@ -4527,7 +4527,8 @@ impl VirtualMachine {
                     {
                         continue;
                     }
-                    if !retry_on_not_found {
+                    let has_nul = bun_core::strings::contains_char(normalized_specifier, 0);
+                    if !retry_on_not_found || has_nul {
                         if let Some(chai) = self.resolve_chai_next_to_vitest(
                             normalized_specifier,
                             source_to_use,
