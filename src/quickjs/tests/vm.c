@@ -1173,6 +1173,10 @@ static void the_repl_evaluates_completes_and_reads(void)
     give("result", Bun__REPL__getProperty(ctx, js("({ get value() { throw 1 } })"), (const unsigned char *)"value", 5));
     CHECK(holds("result === undefined"));
     CHECK(Bun__REPL__getProperty(ctx, LK_NULL, (const unsigned char *)"value", 5) == LK_UNDEFINED);
+    js("Object.defineProperty(String.prototype, 'kindOfThis', { configurable: true, get() { 'use strict'; return typeof this } })");
+    give("result", Bun__REPL__getProperty(ctx, js("'text'"), (const unsigned char *)"kindOfThis", 10));
+    CHECK(holds("result === 'object'"));
+    js("delete String.prototype.kindOfThis");
 
     Bun__REPL__setupGlobalRequire(ctx, (const unsigned char *)"/work", 5);
     CHECK(holds("replDirname === '/work' && replFilename === '/work/[repl]'"));

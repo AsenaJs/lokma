@@ -2087,7 +2087,10 @@ static bool vm_repl_completion(JSContext *ctx, JSValueConst completions, uint32_
         return false;
     bool is_wanted = length >= prefix_length && !memcmp(name, prefix, prefix_length);
     JS_FreeCString(ctx, name);
-    return !is_wanted || JS_DefinePropertyValueUint32(ctx, completions, (*count)++, JS_AtomToString(ctx, atom), JS_PROP_C_W_E) >= 0;
+    if (!is_wanted)
+        return true;
+    JSValue text = JS_AtomToString(ctx, atom);
+    return !JS_IsException(text) && JS_DefinePropertyValueUint32(ctx, completions, (*count)++, text, JS_PROP_C_W_E) >= 0;
 }
 
 static bool vm_repl_own_completions(JSContext *ctx, JSValueConst completions, uint32_t *count, JSValueConst seen, JSValueConst object, const uint8_t *prefix, size_t prefix_length)
@@ -2152,7 +2155,9 @@ LkValue Bun__REPL__getProperty(JSContext *ctx, LkValue base, const unsigned char
     if (JS_IsUndefined(target) || JS_IsNull(target) || JS_IsUninitialized(target))
         return LK_UNDEFINED;
     JSAtom atom = JS_NewAtomLen(ctx, (const char *)name, name_length);
-    JSValue value = atom == JS_ATOM_NULL ? JS_EXCEPTION : JS_GetProperty(ctx, target, atom);
+    JSValue object = atom == JS_ATOM_NULL ? JS_EXCEPTION : JS_ToObject(ctx, target);
+    JSValue value = JS_IsException(object) ? JS_EXCEPTION : JS_GetProperty(ctx, object, atom);
+    JS_FreeValue(ctx, object);
     JS_FreeAtom(ctx, atom);
     if (!JS_IsException(value))
         return lk_own(ctx, value);
