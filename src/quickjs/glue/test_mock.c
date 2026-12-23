@@ -648,7 +648,7 @@ static void test_mock_write_export(JSContext *ctx, LkValue object, LkValue key, 
         test_mock_free_descriptor(ctx, &descriptor);
         JSProperty *property;
         JSShapeProperty *shape = find_own_property(&property, test_mock_object(object), atom);
-        if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_VARREF)
+        if (shape && (shape->flags & JS_PROP_TMASK) == JS_PROP_VARREF && !js_is_live_binding(property->u.var_ref))
             set_value(ctx, property->u.var_ref->pvalue, lk_dup(value));
         else
             JS_ThrowTypeError(ctx, "Cannot replace an export of the module namespace object");

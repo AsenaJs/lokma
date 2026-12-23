@@ -327,6 +327,8 @@ static int test_runner_peek_own(JSContext *ctx, JSObject *object, JSAtom name, J
     case JS_PROP_GETSET:
         return TEST_RUNNER_ACCESSOR;
     case JS_PROP_VARREF:
+        if (js_is_live_binding(property->u.var_ref))
+            return TEST_RUNNER_ACCESSOR;
         if (JS_IsUninitialized(*property->u.var_ref->pvalue))
             return TEST_RUNNER_ABSENT;
         *value = js_dup(*property->u.var_ref->pvalue);

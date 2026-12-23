@@ -1,0 +1,243 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -699,6 +699,8 @@
+     double date_now;
+     bool has_date_now;
+     JSValue array_iterator_next;
++    JSShape *object_shape;
++    JSShape *function_shape;
+ };
+ 
+ typedef union JSFloat64Union {
+@@ -3489,6 +3491,12 @@
+     if (ctx->array_shape)
+         mark_func(rt, &ctx->array_shape->header);
+ 
++    if (ctx->object_shape)
++        mark_func(rt, &ctx->object_shape->header);
++
++    if (ctx->function_shape)
++        mark_func(rt, &ctx->function_shape->header);
++
+     if (ctx->arguments_shape)
+         mark_func(rt, &ctx->arguments_shape->header);
+ 
+@@ -3583,6 +3591,8 @@
+     JS_FreeValue(ctx, ctx->function_proto);
+ 
+     js_free_shape_null(ctx->rt, ctx->array_shape);
++    js_free_shape_null(ctx->rt, ctx->object_shape);
++    js_free_shape_null(ctx->rt, ctx->function_shape);
+     js_free_shape_null(ctx->rt, ctx->arguments_shape);
+     js_free_shape_null(ctx->rt, ctx->mapped_arguments_shape);
+     js_free_shape_null(ctx->rt, ctx->regexp_shape);
+@@ -7138,7 +7148,8 @@
+ 
+ JSValue JS_NewObject(JSContext *ctx)
+ {
+-    /* inline JS_NewObjectClass(ctx, JS_CLASS_OBJECT); */
++    if (likely(ctx->object_shape))
++        return JS_NewObjectFromShape(ctx, js_dup_shape(ctx->object_shape), JS_CLASS_OBJECT, NULL);
+     return JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_OBJECT], JS_CLASS_OBJECT);
+ }
+ 
+@@ -19315,21 +19326,39 @@
+     JSAtom name_atom;
+ 
+     b = JS_VALUE_GET_PTR(bfunc);
+-    func_obj = JS_NewObjectClass(ctx, func_kind_to_class_id[b->func_kind]);
+-    if (JS_IsException(func_obj)) {
+-        JS_FreeValue(ctx, bfunc);
+-        return JS_EXCEPTION;
+-    }
+-    func_obj = js_closure2(ctx, func_obj, b, cur_var_refs, sf);
+-    if (JS_IsException(func_obj)) {
+-        /* bfunc has been freed */
+-        goto fail;
+-    }
+     name_atom = b->func_name;
+     if (name_atom == JS_ATOM_NULL)
+         name_atom = JS_ATOM_empty_string;
+-    js_function_set_properties(ctx, func_obj, name_atom,
+-                               b->defined_arg_count);
++    if (likely(b->func_kind == JS_FUNC_NORMAL && ctx->function_shape)) {
++        JSProperty props[2];
++        props[0].u.value = js_int32(b->defined_arg_count);
++        props[1].u.value = JS_AtomToString(ctx, name_atom);
++        if (unlikely(JS_IsException(props[1].u.value))) {
++            JS_FreeValue(ctx, bfunc);
++            return JS_EXCEPTION;
++        }
++        func_obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->function_shape),
++                                         JS_CLASS_BYTECODE_FUNCTION, props);
++        if (unlikely(JS_IsException(func_obj))) {
++            JS_FreeValue(ctx, bfunc);
++            return JS_EXCEPTION;
++        }
++        func_obj = js_closure2(ctx, func_obj, b, cur_var_refs, sf);
++        if (unlikely(JS_IsException(func_obj)))
++            goto fail;
++    } else {
++        func_obj = JS_NewObjectClass(ctx, func_kind_to_class_id[b->func_kind]);
++        if (JS_IsException(func_obj)) {
++            JS_FreeValue(ctx, bfunc);
++            return JS_EXCEPTION;
++        }
++        func_obj = js_closure2(ctx, func_obj, b, cur_var_refs, sf);
++        if (JS_IsException(func_obj)) {
++            goto fail;
++        }
++        js_function_set_properties(ctx, func_obj, name_atom,
++                                   b->defined_arg_count);
++    }
+ 
+     if (b->func_kind & JS_FUNC_GENERATOR) {
+         JSValue proto;
+@@ -48240,6 +48269,16 @@
+         break;
+     }
+     n = 0;
++    if (special == special_map && len > 0 && len <= 1048576 &&
++        JS_VALUE_GET_TAG(ret) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT) {
++        JSObject *p = JS_VALUE_GET_OBJ(obj);
++        JSObject *r = JS_VALUE_GET_OBJ(ret);
++        if (p->class_id == JS_CLASS_ARRAY && p->fast_array && p->u.array.count >= (uint32_t)len &&
++            r->class_id == JS_CLASS_ARRAY && r->fast_array && r->u.array.u1.size < (uint32_t)len) {
++            if (expand_fast_array(ctx, r, (uint32_t)len))
++                goto exception;
++        }
++    }
+ 
+     for(k = 0; k < len; k++) {
+         if (js_poll_interrupts(ctx))
+@@ -48249,18 +48288,25 @@
+             if (JS_IsException(val))
+                 goto exception;
+             present = true;
++        } else if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
++                          JS_VALUE_GET_OBJ(obj)->class_id == JS_CLASS_ARRAY &&
++                          JS_VALUE_GET_OBJ(obj)->fast_array &&
++                          (uint64_t)k < JS_VALUE_GET_OBJ(obj)->u.array.count)) {
++            val = js_dup(JS_VALUE_GET_OBJ(obj)->u.array.u.values[k]);
++            present = true;
+         } else {
+             present = JS_TryGetPropertyInt64(ctx, obj, k, &val);
+             if (present < 0)
+                 goto exception;
+         }
+         if (present) {
+-            index_val = js_int64(k);
++            index_val = likely(k <= INT32_MAX) ? js_int32(k) : js_int64(k);
+             args[0] = val;
+             args[1] = index_val;
+             args[2] = obj;
+             res = JS_Call(ctx, func, this_arg, 3, args);
+-            JS_FreeValue(ctx, index_val);
++            if (unlikely(k > INT32_MAX))
++                JS_FreeValue(ctx, index_val);
+             if (JS_IsException(res))
+                 goto exception;
+             switch (special) {
+@@ -48278,11 +48324,23 @@
+                     goto done;
+                 }
+                 break;
+-            case special_map:
+-                if (JS_DefinePropertyValueInt64(ctx, ret, k, res,
+-                                                JS_PROP_C_W_E | JS_PROP_THROW) < 0)
++            case special_map: {
++                JSObject *r = JS_VALUE_GET_TAG(ret) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(ret) : NULL;
++                if (likely(r && r->class_id == JS_CLASS_ARRAY && r->fast_array && r->extensible &&
++                           k == (int64_t)r->u.array.count)) {
++                    if (likely(r->u.array.count < r->u.array.u1.size &&
++                               JS_VALUE_GET_TAG(r->prop[0].u.value) == JS_TAG_INT &&
++                               (uint32_t)JS_VALUE_GET_INT(r->prop[0].u.value) > r->u.array.count)) {
++                        r->u.array.u.values[r->u.array.count++] = res;
++                    } else if (add_fast_array_element(ctx, r, res, JS_PROP_C_W_E | JS_PROP_THROW) < 0) {
++                        goto exception;
++                    }
++                } else if (JS_DefinePropertyValueInt64(ctx, ret, k, res,
++                                                       JS_PROP_C_W_E | JS_PROP_THROW) < 0) {
+                     goto exception;
++                }
+                 break;
++            }
+             case special_map | special_TA:
+                 if (JS_SetPropertyValue(ctx, ret, js_int32(k), res, JS_PROP_THROW) < 0)
+                     goto exception;
+@@ -48290,9 +48348,16 @@
+             case special_filter:
+             case special_filter | special_TA:
+                 if (JS_ToBoolFree(ctx, res)) {
+-                    if (JS_DefinePropertyValueInt64Const(ctx, ret, n++, val,
+-                                                         JS_PROP_C_W_E | JS_PROP_THROW) < 0)
++                    JSObject *r = JS_VALUE_GET_TAG(ret) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(ret) : NULL;
++                    if (likely(r && r->class_id == JS_CLASS_ARRAY && r->fast_array && r->extensible &&
++                               n == (int64_t)r->u.array.count)) {
++                        if (add_fast_array_element(ctx, r, js_dup(val), JS_PROP_C_W_E | JS_PROP_THROW) < 0)
++                            goto exception;
++                        n++;
++                    } else if (JS_DefinePropertyValueInt64Const(ctx, ret, n++, val,
++                                                                JS_PROP_C_W_E | JS_PROP_THROW) < 0) {
+                         goto exception;
++                    }
+                 }
+                 break;
+             default:
+@@ -48398,19 +48463,26 @@
+             if (JS_IsException(val))
+                 goto exception;
+             present = true;
++        } else if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
++                          JS_VALUE_GET_OBJ(obj)->class_id == JS_CLASS_ARRAY &&
++                          JS_VALUE_GET_OBJ(obj)->fast_array &&
++                          (uint64_t)k1 < JS_VALUE_GET_OBJ(obj)->u.array.count)) {
++            val = js_dup(JS_VALUE_GET_OBJ(obj)->u.array.u.values[k1]);
++            present = true;
+         } else {
+             present = JS_TryGetPropertyInt64(ctx, obj, k1, &val);
+             if (present < 0)
+                 goto exception;
+         }
+         if (present) {
+-            index_val = js_int64(k1);
++            index_val = likely(k1 <= INT32_MAX) ? js_int32(k1) : js_int64(k1);
+             args[0] = acc;
+             args[1] = val;
+             args[2] = index_val;
+             args[3] = obj;
+             acc1 = JS_Call(ctx, func, JS_UNDEFINED, 4, args);
+-            JS_FreeValue(ctx, index_val);
++            if (unlikely(k1 > INT32_MAX))
++                JS_FreeValue(ctx, index_val);
+             JS_FreeValue(ctx, val);
+             val = JS_UNDEFINED;
+             if (JS_IsException(acc1))
+@@ -64075,6 +64147,27 @@
+         return -1;
+     ctx->function_ctor = obj1;
+ 
++    if (!ctx->object_shape) {
++        JSValue sample = JS_NewObjectProtoClass(ctx, ctx->class_proto[JS_CLASS_OBJECT], JS_CLASS_OBJECT);
++        if (JS_IsException(sample))
++            return -1;
++        ctx->object_shape = js_dup_shape(JS_VALUE_GET_OBJ(sample)->shape);
++        if (!ctx->object_shape->is_hashed)
++            js_keep_shape(ctx->rt, ctx->object_shape);
++        JS_FreeValue(ctx, sample);
++    }
++    if (!ctx->function_shape) {
++        static const JSShapeProperty function_props[] = {
++            {.atom=JS_ATOM_length,          .flags=JS_PROP_CONFIGURABLE},
++            {.atom=JS_ATOM_name,            .flags=JS_PROP_CONFIGURABLE},
++        };
++        if (js_new_shape_with(ctx, &ctx->function_shape,
++                              ctx->function_proto,
++                              countof(function_props), function_props)) {
++            return -1;
++        }
++    }
++
+     /* Error */
+     ft.generic_magic = js_error_constructor;
+     ctx->error_ctor = JS_NewCFunctionMagic(ctx, js_error_constructor,

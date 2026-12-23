@@ -1,3 +1,4 @@
+#include "../bake.h"
 #include "../builtins.h"
 #include "../compiled.h"
 #include "../module.h"
@@ -2940,6 +2941,11 @@ static void module_entry_answered(JSContext *ctx, ModuleState *state, ModuleEntr
 static void module_entry_transpile(JSContext *ctx, ModuleState *state, ModuleEntry *entry, bool is_synchronous)
 {
     BunString key = module_string_of_atom(ctx, entry->key);
+    if (!lk_bake_file_of(ctx, &key)) {
+        module_string_free(&key);
+        module_entry_forget(ctx, entry);
+        return;
+    }
     BunString type = module_string_of_atom(ctx, entry->type);
     BunString referrer = module_string_static("undefined");
     ModuleSourceResult result = { 0 };
@@ -3046,6 +3052,14 @@ static void module_entry_ask_everyone(JSContext *ctx, ModuleState *state, Module
     if (isBunTest && module_entry_ask_plugins(ctx, state, entry, key, is_synchronous))
         return;
     ModuleSourceResult result = { 0 };
+    BunString built = { 0 };
+    if (lk_bake_fetch(ctx, key, &built)) {
+        result.success = true;
+        result.result.value.source_code = built;
+        result.result.value.source_url = module_string_of_atom(ctx, entry->key);
+        module_entry_accept(ctx, state, entry, &result, is_synchronous, false);
+        return;
+    }
     if (Bun__fetchBuiltinModule(lk_context(ctx)->bun_vm, ctx, key, false, &result)) {
         module_entry_accept(ctx, state, entry, &result, is_synchronous, false);
         return;
@@ -3134,6 +3148,14 @@ static bool module_is_source_text(JSContext *ctx, JSAtom key)
 static JSAtom module_resolve(JSContext *ctx, JSValueConst specifier, JSAtom referrer, bool is_statement, uint32_t *path_length)
 {
     *path_length = 0;
+    JSValue from_key = referrer == JS_ATOM_NULL ? JS_UNDEFINED : JS_AtomToString(ctx, referrer);
+    JSValue baked = lk_bake_resolve(ctx, specifier, from_key, is_statement);
+    JS_FreeValue(ctx, from_key);
+    if (!JS_IsUndefined(baked)) {
+        JSAtom key = JS_IsException(baked) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, baked);
+        JS_FreeValue(ctx, baked);
+        return key;
+    }
     LkStringView view;
     JSValue text = JS_ToString(ctx, specifier);
     if (JS_IsException(text) || !lk_view(ctx, text, &view)) {
@@ -4180,6 +4202,23 @@ static JSValue module_load_start(JSContext *ctx, ModuleState *state, ModuleEntry
 static JSValue module_namespace(JSContext *ctx, ModuleEntry *entry)
 {
     return entry->is_lazy ? module_lazy_namespace(ctx, entry) : JS_GetModuleNamespace(ctx, entry->definition);
+}
+
+LkValue lk_module_namespace_of(JSContext *ctx, JSValueConst key)
+{
+    ctx = module_file_ctx(ctx);
+    JSAtom atom = JS_ValueToAtom(ctx, key);
+    if (atom == JS_ATOM_NULL)
+        return LK_EMPTY;
+    ModuleEntry *entry = module_entry_of_key(module_state(ctx), atom);
+    JS_FreeAtom(ctx, atom);
+    if (entry && entry->definition)
+        return lk_own(ctx, module_namespace(ctx, entry));
+    const char *name = JS_ToCString(ctx, key);
+    if (name)
+        JS_ThrowTypeError(ctx, "Module \"%s\" is not in the module registry", name);
+    JS_FreeCString(ctx, name);
+    return LK_EMPTY;
 }
 
 static bool module_entry_is_evaluated(ModuleEntry *entry)

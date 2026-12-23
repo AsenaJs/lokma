@@ -1757,6 +1757,8 @@ static int error_on_interrupt(JSContext *ctx, void *opaque)
     ErrorRuntime *state = opaque;
     if (unlikely(lk_sampler))
         lk_sampler(ctx, false);
+    if (likely(!atomic_load_explicit(&state->trap, memory_order_acquire)))
+        return 0;
     if (!atomic_exchange_explicit(&state->trap, false, memory_order_acq_rel))
         return 0;
     JSC__JSGlobalObject__throwTerminationException(ctx);
@@ -1913,23 +1915,38 @@ LkValue TopExceptionScope__pureException(JSContext **scope)
     return error_pending_cell(*scope);
 }
 
-/// A request to stop that has come from another thread becomes the pending exception here.
-static void error_take_trap(JSContext *ctx)
+static no_inline void error_take_trap_slow(JSContext *ctx)
 {
     if (!JS_HasException(ctx) && atomic_exchange_explicit(&error_runtime(ctx->rt)->trap, false, memory_order_acq_rel))
         JSC__JSGlobalObject__throwTerminationException(ctx);
 }
 
+/// A request to stop that has come from another thread becomes the pending exception here.
+static inline bool error_has_trap(JSRuntime *rt)
+{
+    ErrorRuntime *state = lk_runtime_of(rt)->states[LK_UNIT_ERROR].state;
+    return unlikely(state && atomic_load_explicit(&state->trap, memory_order_acquire));
+}
+
 LkValue TopExceptionScope__exceptionIncludingTraps(JSContext **scope)
 {
-    error_take_trap(*scope);
-    return error_pending_cell(*scope);
+    JSContext *ctx = *scope;
+    if (likely(!JS_HasException(ctx))) {
+        if (likely(!error_has_trap(ctx->rt)))
+            return LK_EMPTY;
+        error_take_trap_slow(ctx);
+    }
+    return error_pending_cell(ctx);
 }
 
 /// What a release build asks after a call into the engine, in place of a `TopExceptionScope`.
 bool Bun__RETURN_IF_EXCEPTION(JSContext *ctx)
 {
-    error_take_trap(ctx);
+    if (likely(!JS_HasException(ctx))) {
+        if (likely(!error_has_trap(ctx->rt)))
+            return false;
+        error_take_trap_slow(ctx);
+    }
     return JS_HasException(ctx);
 }
 

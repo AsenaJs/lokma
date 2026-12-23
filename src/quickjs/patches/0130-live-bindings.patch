@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -8079,7 +8079,7 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
+@@ -8099,7 +8099,7 @@
              JSVarRef *var_ref = (JSVarRef *)gp;
              if (var_ref->is_detached) {
                  /* the var_ref owns its value */
@@ -9,7 +9,7 @@
              } else {
                  // the coroutine marks the value
                  assert(var_ref->is_coro);
-@@ -9760,6 +9760,21 @@ static JSValue JS_ThrowReferenceErrorUninitialized2(JSContext *ctx,
+@@ -9780,6 +9780,21 @@
      return JS_ThrowReferenceErrorUninitialized(ctx, atom);
  }
  
@@ -31,7 +31,7 @@
  static JSValue JS_ThrowTypeErrorInvalidClass(JSContext *ctx, int class_id)
  {
      JSRuntime *rt = ctx->rt;
-@@ -10386,7 +10401,7 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
+@@ -10448,7 +10463,7 @@
                  } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) {
                      JSValue val = *pr->u.var_ref->pvalue;
                      if (unlikely(JS_IsUninitialized(val)))
@@ -40,7 +40,7 @@
                      return js_dup(val);
                  } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
                      /* Instantiate property and retry */
-@@ -10763,7 +10778,7 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
+@@ -10840,7 +10855,7 @@
                  if (unlikely((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) &&
                      (flags & (JS_GPN_SET_ENUM | JS_GPN_ENUM_ONLY))) {
                      JSVarRef *var_ref = p->prop[i].u.var_ref;
@@ -49,7 +49,7 @@
                          JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
                          return -1;
                      }
-@@ -10958,8 +10973,8 @@ retry:
+@@ -11035,8 +11050,8 @@
                  } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) {
                      JSValue val = *pr->u.var_ref->pvalue;
                      if (unlikely(JS_IsUninitialized(val))) {
@@ -60,7 +60,7 @@
                      }
                      desc->value = js_dup(val);
                  } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
-@@ -10979,7 +10994,7 @@ retry:
+@@ -11056,7 +11071,7 @@
              }
              /* for consistency, send the exception even if desc is NULL */
              if (unlikely((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF)) {
@@ -69,7 +69,7 @@
                      JS_ThrowReferenceErrorUninitialized(ctx, prs->atom);
                      return -1;
                  }
-@@ -20538,10 +20553,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -20839,10 +20854,13 @@
                  pc += 2;
                  val = *var_refs[idx]->pvalue;
                  if (unlikely(JS_IsUninitialized(val))) {
