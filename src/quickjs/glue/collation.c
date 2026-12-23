@@ -1,6 +1,8 @@
 
 /// `String.prototype.localeCompare` with the arguments of ECMA-402, on the collator of `src/icu/bun_collation.rs`. It has
-/// CLDR's root collation only, which is the order of `en-US` and of every language without a table of its own.
+/// CLDR's root collation only, which is the order of `en-US` and of every language without a table of its own. A language
+/// of `intl_options_languages` with letters of its own has them rewritten by `bun_intl::collation` before they are
+/// compared.
 
 #include "intl_options.h"
 
@@ -15,10 +17,13 @@ enum {
     COLLATION_IGNORES_PUNCTUATION = 0x40,
     COLLATION_BACKWARDS_ACCENTS = 0x80,
     COLLATION_SEARCH = 0x100,
+    /// Above the bits of the collator: the position of the language in `intl_options_languages`.
+    COLLATION_LANGUAGE = 9,
 };
 
 int32_t Bun__collatorCompareUTF8(uint32_t settings, const uint8_t *a, size_t a_length, const uint8_t *b, size_t b_length);
 int32_t Bun__collatorCompareUTF16(uint32_t settings, const uint16_t *a, size_t a_length, const uint16_t *b, size_t b_length);
+size_t Bun__intlCollationKey(uint8_t language, const uint16_t *text, size_t length, uint16_t *out, size_t capacity);
 
 /// What the first of the requested locales that there is a collator for says about it.
 typedef struct CollationLocale {
@@ -26,6 +31,7 @@ typedef struct CollationLocale {
     bool is_american;
     bool is_french_canadian;
     char language[4];
+    bool is_home;
     /// `kn`: -1 if it is not said.
     int numeric;
     /// `kf`: `COLLATION_UPPER_FIRST`, `COLLATION_LOWER_FIRST`, 0 for "false", -1 if it is not said.
@@ -58,6 +64,8 @@ static void collation_add_tag(void *opaque, const IntlOptionsTag *tag)
         return;
     *chosen = (CollationLocale){ .is_found = true, .is_american = tag->is_american, .numeric = -1, .case_first = -1 };
     memcpy(chosen->language, tag->language, sizeof(chosen->language));
+    int known = intl_options_language(tag->language);
+    chosen->is_home = known >= 0 && intl_options_is_home(known, tag);
     const char *numeric = tag->kn.type;
     if (tag->kn.is_there && (!*numeric || !strcmp(numeric, "true") || !strcmp(numeric, "yes")))
         chosen->numeric = 1;
@@ -169,6 +177,9 @@ static bool collation_read_options(JSContext *ctx, JSValueConst options_value, c
         *settings |= COLLATION_IGNORES_PUNCTUATION;
     if (locale->is_french_canadian)
         *settings |= COLLATION_BACKWARDS_ACCENTS;
+    int language = intl_options_language(locale->language);
+    if (language > 0)
+        *settings |= (uint32_t)language << COLLATION_LANGUAGE;
     return true;
 }
 
@@ -195,15 +206,54 @@ static const uint16_t *collation_utf16(JSContext *ctx, JSString *text, uint16_t 
     return *copy;
 }
 
+/// What `bun_intl::collation::key` writes for `text`, which the caller frees. NULL if the language has the root order,
+/// and with an exception, which `*is_failed` says.
+static uint16_t *collation_key(JSContext *ctx, uint8_t language, const uint16_t *text, size_t length, size_t *key_length, bool *is_failed)
+{
+    size_t capacity = length + 16;
+    uint16_t *key = js_malloc(ctx, capacity * sizeof(*key));
+    size_t needed = key ? Bun__intlCollationKey(language, text, length, key, capacity) : 0;
+    if (key && needed != SIZE_MAX && needed > capacity) {
+        js_free(ctx, key);
+        capacity = needed;
+        key = js_malloc(ctx, capacity * sizeof(*key));
+        if (key)
+            needed = Bun__intlCollationKey(language, text, length, key, capacity);
+    }
+    *is_failed = !key;
+    if (key && needed == SIZE_MAX) {
+        js_free(ctx, key);
+        return NULL;
+    }
+    *key_length = needed;
+    return key;
+}
+
 static JSValue collation_compare(JSContext *ctx, uint32_t settings, JSString *a, JSString *b)
 {
-    if (collation_is_ascii(a) && collation_is_ascii(b))
+    uint8_t language = settings >> COLLATION_LANGUAGE;
+    settings &= (1u << COLLATION_LANGUAGE) - 1;
+    if (!language && collation_is_ascii(a) && collation_is_ascii(b))
         return js_int32(Bun__collatorCompareUTF8(settings, str8(a), a->len, str8(b), b->len));
     uint16_t *a_copy;
     uint16_t *b_copy = NULL;
     const uint16_t *a_units = collation_utf16(ctx, a, &a_copy);
     const uint16_t *b_units = a_units ? collation_utf16(ctx, b, &b_copy) : NULL;
-    JSValue result = b_units ? js_int32(Bun__collatorCompareUTF16(settings, a_units, a->len, b_units, b->len)) : JS_EXCEPTION;
+    size_t a_length = a->len, b_length = b->len;
+    uint16_t *a_key = NULL;
+    uint16_t *b_key = NULL;
+    bool is_failed = !b_units;
+    if (language && !is_failed) {
+        a_key = collation_key(ctx, language, a_units, a_length, &a_length, &is_failed);
+        if (a_key) {
+            a_units = a_key;
+            b_key = collation_key(ctx, language, b_units, b_length, &b_length, &is_failed);
+            b_units = b_key;
+        }
+    }
+    JSValue result = is_failed ? JS_EXCEPTION : js_int32(Bun__collatorCompareUTF16(settings, a_units, a_length, b_units, b_length));
+    js_free(ctx, a_key);
+    js_free(ctx, b_key);
     js_free(ctx, a_copy);
     js_free(ctx, b_copy);
     return result;
