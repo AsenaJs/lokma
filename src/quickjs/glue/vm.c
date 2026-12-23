@@ -402,6 +402,7 @@ static int vm_holder_reserve(JSContext *ctx, VmHolder *holder, uint32_t more)
     if (!slots)
         return -1;
     holder->slots = slots;
+    JS_InvalidatePropertyCaches(ctx->rt);
     uint32_t bits = 4;
     while ((1u << bits) < count * 2)
         bits++;
@@ -546,11 +547,23 @@ static int vm_slot_read(JSContext *ctx, VmHolder *holder, JSValueConst object, V
 /// For who lists an object: its names and flags, without making a value.
 static int vm_lazy_flags(JSContext *ctx, int *flags, JSValueConst object, JSAtom name)
 {
-    VmSlot *slot = vm_slot(vm_holder(ctx->rt, object), name);
+    VmSlot *slot = vm_slot(JS_VALUE_GET_OBJ(object)->u.opaque, name);
     if (!slot)
         return false;
     *flags = slot->flags;
     return true;
+}
+
+static JSValue *vm_lazy_value_slot(JSContext *ctx, JSValueConst object, JSAtom name)
+{
+    (void)ctx;
+    VmHolder *holder = JS_VALUE_GET_OBJ(object)->u.opaque;
+    if (!holder)
+        return NULL;
+    VmSlot *slot = vm_slot(holder, name);
+    if (!slot || slot->state != VM_SLOT_MADE || (slot->flags & JS_PROP_GETSET))
+        return NULL;
+    return &slot->value;
 }
 
 static JSValue vm_make_accessor(JSContext *ctx, const LkLazyProperty *property, bool is_setter)
@@ -580,7 +593,7 @@ static bool vm_slot_make_accessor(VmHolder *holder, VmSlot *slot)
 
 static int vm_lazy_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSValueConst object, JSAtom name)
 {
-    VmHolder *holder = vm_holder(ctx->rt, object);
+    VmHolder *holder = JS_VALUE_GET_OBJ(object)->u.opaque;
     VmSlot *slot = vm_slot(holder, name);
     if (!slot)
         return false;
@@ -606,7 +619,7 @@ static int vm_lazy_get_own(JSContext *ctx, JSPropertyDescriptor *descriptor, JSV
 
 static int vm_lazy_names(JSContext *ctx, JSPropertyEnum **names, uint32_t *length, JSValueConst object)
 {
-    VmHolder *holder = vm_holder(ctx->rt, object);
+    VmHolder *holder = JS_VALUE_GET_OBJ(object)->u.opaque;
     JSPropertyEnum *list = js_mallocz(ctx, sizeof(JSPropertyEnum) * max_int(holder->count, 1));
     if (!list)
         return -1;
@@ -625,12 +638,13 @@ static void vm_slot_remove(JSContext *ctx, VmSlot *slot)
     slot->setter = JS_UNDEFINED;
     vm_slot_replace(ctx, slot, JS_UNDEFINED);
     slot->state = VM_SLOT_GONE;
+    JS_InvalidatePropertyCaches(ctx->rt);
     JS_FreeValue(ctx, setter);
 }
 
 static int vm_lazy_delete(JSContext *ctx, JSValueConst object, JSAtom name)
 {
-    VmSlot *slot = vm_slot(vm_holder(ctx->rt, object), name);
+    VmSlot *slot = vm_slot(JS_VALUE_GET_OBJ(object)->u.opaque, name);
     if (!slot)
         return true;
     if (!(slot->flags & JS_PROP_CONFIGURABLE))
@@ -725,7 +739,7 @@ static int vm_slot_settle(JSContext *ctx, VmHolder *holder, JSValueConst object,
 
 static int vm_lazy_define(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst getter, JSValueConst setter, int flags)
 {
-    VmHolder *holder = vm_holder(ctx->rt, object);
+    VmHolder *holder = JS_VALUE_GET_OBJ(object)->u.opaque;
     VmSlot *slot = vm_slot(holder, name);
     if (slot) {
         if ((slot->flags & (JS_PROP_GETSET | JS_PROP_CONFIGURABLE)) == JS_PROP_GETSET)
@@ -777,7 +791,7 @@ static int vm_set_on_receiver(JSContext *ctx, JSValueConst receiver, JSAtom name
 
 static int vm_lazy_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValueConst value, JSValueConst receiver, int flags)
 {
-    VmHolder *holder = vm_holder(ctx->rt, object);
+    VmHolder *holder = JS_VALUE_GET_OBJ(object)->u.opaque;
     VmSlot *slot = vm_slot(holder, name);
     if (!slot) {
         JSObject *parent = JS_VALUE_GET_OBJ(object)->shape->proto;
@@ -805,9 +819,10 @@ static int vm_lazy_set(JSContext *ctx, JSValueConst object, JSAtom name, JSValue
 
 static void vm_holder_finalizer(JSRuntime *rt, JSValueConst object)
 {
-    VmHolder *holder = vm_holder(rt, object);
+    VmHolder *holder = JS_VALUE_GET_OBJ(object)->u.opaque;
     if (!holder)
         return;
+    JS_InvalidatePropertyCaches(rt);
     for (uint32_t i = 0; i < holder->count; i++) {
         JS_FreeAtomRT(rt, holder->slots[i].name);
         JS_FreeValueRT(rt, holder->slots[i].value);
@@ -821,7 +836,7 @@ static void vm_holder_finalizer(JSRuntime *rt, JSValueConst object)
 
 static void vm_holder_mark(JSRuntime *rt, JSValueConst object, JS_MarkFunc *mark)
 {
-    VmHolder *holder = vm_holder(rt, object);
+    VmHolder *holder = JS_VALUE_GET_OBJ(object)->u.opaque;
     if (!holder)
         return;
     for (uint32_t i = 0; i < holder->count; i++) {
@@ -834,6 +849,7 @@ static void vm_holder_mark(JSRuntime *rt, JSValueConst object, JS_MarkFunc *mark
 static const JSClassExoticMethods vm_lazy_methods = {
     .get_own_property = vm_lazy_get_own,
     .get_own_property_flags = vm_lazy_flags,
+    .get_own_value_slot = vm_lazy_value_slot,
     .get_own_property_names = vm_lazy_names,
     .delete_property = vm_lazy_delete,
     .define_own_property = vm_lazy_define,
@@ -1062,6 +1078,34 @@ void JSC__VM__reportExtraMemory(JSRuntime *rt, size_t size)
 void JSC__VM__reportExtraMemoryAllocated(JSRuntime *rt, LkValue owner, size_t size)
 {
     vm_report_extra(rt, size);
+}
+
+/// An executable with much to load asks for its first cycle to hold that much before anything is collected. Only that cycle.
+void JSC__Heap__setInitialAllocationBudget(JSRuntime *rt, size_t bytes)
+{
+    VmRuntime *vm = vm_current_cycle(rt);
+    if (vm_option_keeps_garbage || bytes <= vm->allowance)
+        return;
+    vm->allowance = bytes;
+    vm->threshold = vm->used_after_collection + vm->allowance;
+    JS_SetGCThreshold(rt, vm->threshold);
+}
+
+#ifdef LOKMA_JIT
+/// The calls before a translation as `LOKMA_JIT` or the build set them. The threshold that it scales is one for all threads.
+static uint32_t vm_calls_before_translation;
+#endif
+
+/// `scale` times as many calls before the JIT translates a function; 1 is as it was. Without the JIT there is nothing to put off. The number of
+/// turns of a loop that translates its function stays.
+void JSC__VM__setStartupJITDeferralScale(JSRuntime *rt, double scale)
+{
+#ifdef LOKMA_JIT
+    if (!vm_calls_before_translation)
+        vm_calls_before_translation = t2_calls_before;
+    double calls = vm_calls_before_translation * scale;
+    t2_calls_before = calls < UINT32_MAX / 2 ? (uint32_t)calls : UINT32_MAX / 2;
+#endif
 }
 
 size_t JSC__VM__heapSize(JSRuntime *rt)
