@@ -89,6 +89,8 @@ fn words_of(output_files: &[OutputFile]) -> Words {
     words
 }
 
+/// An entry point that `bun:main` may serve brings what the text of `bun:main` says for it
+/// (`ServerEntryPoint::generate` in `src/bundler/entry_points.rs`), because that text is no file of the program.
 fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
     match file.input_loader {
         bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded => {
@@ -111,6 +113,12 @@ fn add_file(words: &mut Words, file: &OutputFile, output_files: &[OutputFile]) {
     }
     if file.output_kind == OutputKind::EntryPoint && may_serve(file.value.as_slice()) {
         words.add(b"build:", b"serves");
+        for path in [&b"Bun.serve"[..], b"console.debug", b"reportError"] {
+            words.add_path(path);
+        }
+        for member in [&b"development"[..], b"hostname", b"port", b"protocol"] {
+            words.add(b"w:", member);
+        }
     }
     if takes_constructor_of_function(file.value.as_slice()) {
         words.add_path(b"Function");
