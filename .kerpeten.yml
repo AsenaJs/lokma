@@ -8,7 +8,7 @@ models:
     model: gpt-6-luna
     effort: max
 ignore:
-  - "src/quickjs/engine/**"
+  - "src/quickjs/patches/**"
   - "src/quickjs/units.h"
   - "test/**/fixtures/**"
 limits:

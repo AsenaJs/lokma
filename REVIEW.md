@@ -17,7 +17,7 @@ The units are written side by side and joined later. These are therefore **not**
 - Glue that nothing links yet, and a `units.h` that does not list the new file.
 - A test that defines a small stand-in for a function of another unit.
 - Names such as `JSC__JSValue__get` or `Bun__StrongRef__new`: Rust already calls them, they stay.
-- No JIT, no `WebAssembly`, no step debugging, buffers up to 2^31 − 1 bytes, strings up to 2^30 − 1 characters: accepted limits.
+- Slower CPU-heavy code than Bun, no `WebAssembly`, no step debugging, buffers up to 2^31 − 1 bytes, strings up to 2^30 − 1 characters: accepted limits.
 
 ## The specification
 
@@ -46,8 +46,15 @@ The C++ on this branch is the specification of behaviour: what the caller sees, 
 - A bare `JSValue` is not stored in memory that outlives the call. It goes to `internalFields` of the `.bind.ts`, or to a `Strong` with a clear owner.
 - Allocation failure goes through `bun_core::handle_oom`. Input from users never reaches `unwrap`, `expect`, `unreachable!` or an unchecked index.
 - Strings from JavaScript are Latin-1 or UTF-16, never UTF-8. Byte-level code branches on the encoding.
-- The C++ files that the unit replaces are deleted in the same pull request, together with their last callers, unless the description names what still needs them.
 - A helper that exists in the tree is used, not written again.
+
+## Changes to the engine
+
+`src/quickjs/engine` is quickjs-ng with our patches. Every change to it also lies as a patch in `src/quickjs/patches`, a script checks that both say the same: review it in the engine, where its surroundings are. Code of quickjs-ng that the change does not touch is not under review, its comments and its style stay.
+
+## Speed
+
+Nothing removes needless work later: what the code does, it does again on every request. A change to code that runs per request, call, property, promise or chunk is also reviewed for work that is repeated without need. The skill `hot-path` says which code that is, what things cost and what is a finding: read it whenever the change touches one of its folders. Such a finding is wanted, it does not count as a "consider" suggestion. That the engine is slower than JavaScriptCore is none.
 
 ## Always a finding
 
@@ -55,6 +62,8 @@ The C++ on this branch is the specification of behaviour: what the caller sees, 
 - **A stub in any clothing:** `todo!`, `unimplemented!`, `panic!("not implemented")`, an empty body, a function that returns a constant where the C++ computes something, a branch that only says it is unsupported. Unfinished work is named in the pull request, not hidden in the code.
 - A test that cannot fail, a test changed so that it passes, a special case that only serves a test.
 - A size or speed claim without a measurement.
+- **A change in a file of Bun that the engine does not need**: tidying, renaming, another order, a changed comment, or a new block of more than ten lines that could stand in a file of ours with one call left in Bun's. Each such place can collide with the next update from Bun. Files of Bun are all files that stand in the branch `upstream`.
+- **A deleted file of Bun.** It stays in the tree and out of the build.
 
 ## Not worth a finding
 
