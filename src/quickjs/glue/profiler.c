@@ -2393,6 +2393,59 @@ void Bun__stopCPUProfiler(JSRuntime *rt, BunString *out_json, BunString *out_tex
     profiler_log_stop(rt, PROFILER_CPU_LOG);
 }
 
+LkValue jsFunction_startPreciseCoverage(JSContext *ctx, LkCallFrame *frame)
+{
+    JS_SetBlockCounting(ctx->rt, true);
+    return LK_UNDEFINED;
+}
+
+LkValue jsFunction_stopPreciseCoverage(JSContext *ctx, LkCallFrame *frame)
+{
+    JS_SetBlockCounting(ctx->rt, false);
+    return LK_UNDEFINED;
+}
+
+/// The ranges of a script as `[start, end, count]`, or those of its functions as `[start, end, has_run]`. The block of a
+/// function that is the whole script ends one before it: `node:inspector` takes a block that spans all of it for the
+/// script's own.
+static void profiler_put_counted(DynBuf *out, const JSCountedScript *script, bool functions)
+{
+    bool has_one = false;
+    for (int i = 0; i < script->range_count; i++) {
+        const JSCountedRange *range = &script->ranges[i];
+        if (range->start >= range->end || (functions && range->kind != JS_COUNTED_FUNCTION))
+            continue;
+        bool is_whole_script = !functions && range->kind == JS_COUNTED_FUNCTION && !range->start && range->end == script->length;
+        dbuf_printf(out, "%s[%" PRIu32 ",%" PRIu32 ",%" PRIu32 "]", has_one ? "," : "", range->start, range->end - is_whole_script,
+            functions ? range->count > 0 : range->count);
+        has_one = true;
+    }
+}
+
+/// The JSON that `node:inspector` makes the answer of `Profiler.takePreciseCoverage` of, `null` if nothing was counted.
+LkValue jsFunction_collectPreciseCoverage(JSContext *ctx, LkCallFrame *frame)
+{
+    if (!JS_GetCountedScript(ctx->rt, 0))
+        return LK_NULL;
+    DynBuf out;
+    dbuf_init(&out);
+    dbuf_putc(&out, '[');
+    const JSCountedScript *script;
+    for (int i = 0; (script = JS_GetCountedScript(ctx->rt, i)); i++) {
+        dbuf_printf(&out, "%s{\"url\":", i ? "," : "");
+        profiler_put_json_text(&out, script->filename);
+        dbuf_printf(&out, ",\"scriptId\":%d,\"sourceLength\":%" PRIu32 ",\"blocks\":[", i + 1, script->length);
+        profiler_put_counted(&out, script, false);
+        dbuf_putstr(&out, "],\"functions\":[");
+        profiler_put_counted(&out, script, true);
+        dbuf_putstr(&out, "]}");
+    }
+    dbuf_putc(&out, ']');
+    JSValue result = dbuf_error(&out) ? JS_ThrowOutOfMemory(ctx) : JS_NewStringLen(ctx, (const char *)out.buf, out.size);
+    dbuf_free(&out);
+    return lk_own(ctx, result);
+}
+
 LkValue jsFunction_startCPUProfiler(JSContext *ctx, LkCallFrame *frame)
 {
     Bun__startCPUProfiler(ctx->rt);
