@@ -181,12 +181,12 @@ static void code_goes_with_the_last_function(void)
 /// Threads one after the other fill the addresses that calls reach. The code of later ones is somewhere else and does the same.
 static void code_out_of_reach_calls_the_same_functions(void)
 {
-    enum { FAR = 42 };
+    enum { BITS_FAR_AWAY = 42 };
     T2Region ours = t2_region;
     if (T2_REACH >> 30)
         CHECK(!ours.has_ways);
     t2_region = (T2Region){ 0 };
-    CHECK(t2_reserve_near(&t2_region, (uintptr_t)1 << FAR));
+    CHECK(t2_reserve_near(&t2_region, (uintptr_t)1 << BITS_FAR_AWAY));
     CHECK(t2_region.has_ways && !t2_reaches_all(&t2_region.memory));
     JSRuntime *other = JS_NewRuntime(), *before = rt;
     JS_SetMaxStackSize(other, 6 << 20);
