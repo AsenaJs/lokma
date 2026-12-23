@@ -14,6 +14,16 @@ JSValue lk_module_mock_answer(JSContext *ctx, JSValueConst mock, bool is_import)
 /// What `require()` of a builtin gets from its mock, `JS_UNINITIALIZED` if it has none. The caller owns the value.
 JSValue lk_module_mock_require(JSContext *ctx, JSValueConst name);
 
+/// Whether fetching this key would call a factory that nobody has called yet. The loader decides when.
+bool lk_module_mock_is_uncalled_factory(JSContext *ctx, JSValueConst key);
+
+/// Whether the `default` of the mock that is registered for a key is not to be listed: it is the one that a mock of Jest
+/// gets when its factory gives none.
+bool lk_module_mock_hides_default(JSContext *ctx, JSValueConst key);
+
+/// What the factory of the mock under a key has returned, `JS_UNDEFINED` if there is no settled mock. The caller owns it.
+JSValue lk_module_mock_result(JSContext *ctx, JSValueConst key);
+
 /// The key that the loader takes in place of `key`, which it has just resolved: a factory that imports or requires the
 /// module it mocks gets the original. `importer` is the module whose `import` statement asks, `undefined` for `import()` and
 /// `require()`: it is forgotten when the factory ends. Takes `key` over, the caller owns the result.

@@ -2,9 +2,9 @@
 //!
 //! A pattern is text with fields in braces: `{EEEE}, {MMMM} {d}, {y}`.
 
-use crate::parts::Parts;
+use crate::parts::{Parts, Ranged, Source};
 use crate::tables::{self, Key, key};
-use crate::zone::{NAME_LONG, NAME_SHORT, NAME_SHORT_OFFSET, ZoneAt, name_of};
+use crate::zone::{NAME_LONG, NAME_LONG_OFFSET, NAME_SHORT, NAME_SHORT_OFFSET, ZoneAt, name_of};
 use bun_time_zone::{Date, weekday_of_day};
 use std::fmt::Write as _;
 
@@ -51,6 +51,14 @@ const FLEXIBLE: [Key; 3] = [key("date/flexible/narrow"), key("date/flexible/shor
 const NOONS: [Key; 3] = [key("date/noon/narrow"), key("date/noon/short"), key("date/noon/long")];
 /// Full, long, medium, short, and for a time the 12-hour clock first.
 const DATE_STYLES: [Key; 4] = [key("date/style/0"), key("date/style/1"), key("date/style/2"), key("date/style/3")];
+/// What a date style and what joins it to the times are before two times in one day that are written whole. In Turkish
+/// the short style has a month without a leading zero there.
+const DATE_STYLE_PREFIXES: [Key; 4] = [
+    key("date/range/style/0"),
+    key("date/range/style/1"),
+    key("date/range/style/2"),
+    key("date/range/style/3"),
+];
 const TIME_STYLES: [[Key; 4]; 2] = [
     [key("date/time/h12/0"), key("date/time/h12/1"), key("date/time/h12/2"), key("date/time/h12/3")],
     [key("date/time/h23/0"), key("date/time/h23/1"), key("date/time/h23/2"), key("date/time/h23/3")],
@@ -131,7 +139,7 @@ struct Writer<'a> {
     zone: &'a ZoneAt<'a>,
     ms: f64,
     value: String,
-    out: Parts,
+    out: &'a mut Parts,
 }
 
 /// The type of the part that a field of a pattern writes.
@@ -147,7 +155,7 @@ fn part_kind(field: &str) -> &'static str {
         Some(b's') => "second",
         Some(b'S') => "fractionalSecond",
         Some(b'a' | b'B') => "dayPeriod",
-        Some(b'z') => "timeZoneName",
+        Some(b'z' | b'Z' | b'O') => "timeZoneName",
         _ => "literal",
     }
 }
@@ -219,11 +227,17 @@ impl Writer<'_> {
                     4 => NAME_LONG,
                     _ => self.options.zone_name,
                 };
-                let name = name_of(self.options.language, self.zone, kind, self.ms);
-                self.value.push_str(&name);
+                self.zone_name(kind);
             }
+            Some(b'Z') => self.zone_name(if letters == 4 { NAME_LONG } else { NAME_SHORT }),
+            Some(b'O') => self.zone_name(if letters == 4 { NAME_LONG_OFFSET } else { NAME_SHORT_OFFSET }),
             _ => {}
         }
+    }
+
+    fn zone_name(&mut self, kind: u8) {
+        let name = name_of(self.options.language, self.zone, kind, self.ms);
+        self.value.push_str(&name);
     }
 
     fn pattern(&mut self, pattern: &str) {
@@ -284,41 +298,48 @@ fn with_zone_name(time: &str) -> String {
     format!("{time} {{z}}")
 }
 
-/// The pattern for the fields that are asked for.
-fn composed(options: &DateOptions) -> String {
-    let lines = tables::language(options.language).dates.lines();
-    let line = |index: usize| lines.get(index).copied().unwrap_or("");
-    let index = |parts: &[(u8, usize)]| {
-        parts
-            .iter()
-            .fold(0, |sum, &(value, count)| sum * count + usize::from(value).min(count - 1))
-    };
-    let date = line(index(&[
+/// The place of a set of fields among all of them, each with the number of its values.
+fn place_of(fields: &[(u8, usize)]) -> usize {
+    fields
+        .iter()
+        .fold(0, |sum, &(value, count)| sum * count + usize::from(value).min(count - 1))
+}
+
+fn date_index(options: &DateOptions) -> usize {
+    place_of(&[
         (options.era, 4),
         (options.weekday, 4),
         (options.year, 3),
         (options.month, 6),
         (options.day, 3),
-    ]));
-    let time = line(
-        DATE_PATTERNS
-            + index(&[
-                (u8::from(is_24(options)), 2),
-                (options.hour, 3),
-                (options.minute, 3),
-                (options.second, 3),
-                (u8::from(options.day_period != 0), 2),
-                (options.fraction_digits, 4),
-            ]),
-    );
+    ])
+}
+
+fn time_index(options: &DateOptions) -> usize {
+    place_of(&[
+        (u8::from(is_24(options)), 2),
+        (options.hour, 3),
+        (options.minute, 3),
+        (options.second, 3),
+        (u8::from(options.day_period != 0), 2),
+        (options.fraction_digits, 4),
+    ])
+}
+
+/// The pattern for the fields that are asked for.
+fn composed(options: &DateOptions) -> String {
+    let lines = tables::language(options.language).dates.lines();
+    let line = |index: usize| lines.get(index).copied().unwrap_or("");
+    let date = line(date_index(options));
+    let time = line(DATE_PATTERNS + time_index(options));
     let time = match time {
         _ if options.zone_name == 0 => time.to_string(),
         "" => "{z}".to_string(),
         "{B}" => format!("{{z}} ├{}: {{B}}┤", word(options, const { key("date/periodField") })),
         time if options.hour == 1 && is_24(options) && time.contains("{mm}") => {
-            let is_offset = options.zone_name >= NAME_SHORT_OFFSET;
-            let has_seconds = time.contains("{ss}") || time.contains("{S}");
-            let index = usize::from(is_offset) * 2 + usize::from(!has_seconds);
+            let index = usize::from(options.zone_name.clamp(1, 4) - 1) * 6
+                + usize::from(options.minute == 2) * 3
+                + usize::from(options.second.min(2));
             let hour = item(options, const { key("date/zonedHours") }, index);
             with_zone_name(&time.replacen("{HH}", "{H}", 1).replacen("{H}", hour, 1))
         }
@@ -361,17 +382,336 @@ pub fn format_date(options: &DateOptions, ms: f64, zone: &ZoneAt) -> String {
 
 /// What `format_date` writes, in its parts.
 pub fn date_parts(options: &DateOptions, ms: f64, zone: &ZoneAt) -> Parts {
-    let pattern = pattern_of(options);
+    let mut out = Parts::default();
+    write_pattern(&mut out, options, (ms, zone), &pattern_of(options));
+    out
+}
+
+/// An instant with what its zone is then.
+type Instant<'a> = (f64, &'a ZoneAt<'a>);
+
+fn write_pattern(out: &mut Parts, options: &DateOptions, (ms, zone): Instant, pattern: &str) {
+    if pattern.is_empty() {
+        return;
+    }
     let mut writer = Writer {
         options,
         fields: Fields::new(ms, zone.offset),
         zone,
         ms,
         value: String::new(),
-        out: Parts::default(),
+        out,
     };
-    writer.pattern(&pattern);
-    writer.out
+    writer.pattern(pattern);
+}
+
+/// The lines of the ranges table: those of the sets of date fields, those of the sets of time fields with each kind of
+/// zone name, those of the date styles and those of the time styles.
+const RANGE_TIMES: usize = DATE_PATTERNS * DATE_RANGES;
+const RANGE_DATE_STYLES: usize = RANGE_TIMES + 432 * ZONE_NAMES * TIME_RANGES;
+const RANGE_TIME_STYLES: usize = RANGE_DATE_STYLES + 4 * DATE_RANGES;
+/// The greatest field that differs: era, year, month, day. And for one day: half of the day, hour, minute, second,
+/// fraction of a second.
+const DATE_RANGES: usize = 4;
+const TIME_RANGES: usize = 5;
+/// No zone name, and the four kinds.
+const ZONE_NAMES: usize = 5;
+
+/// The line of the ranges table at `index`. The first line has two characters for each index, which count from `0` in
+/// base 64 the lines after it.
+fn range_line(language: u8, index: usize) -> &'static str {
+    let lines = tables::language(language).ranges.lines();
+    let digit = |at: usize| {
+        lines
+            .first()
+            .and_then(|places| places.as_bytes().get(at))
+            .map_or(0, |&digit| usize::from(digit.saturating_sub(b'0')))
+    };
+    let place = digit(2 * index) * 64 + digit(2 * index + 1);
+    lines.get(place + 1).copied().unwrap_or("")
+}
+
+fn date_difference(a: &Fields, b: &Fields) -> Option<usize> {
+    [
+        (a.year > 0) != (b.year > 0),
+        a.year != b.year,
+        a.month != b.month,
+        a.day != b.day,
+    ]
+    .iter()
+    .position(|&differs| differs)
+}
+
+fn time_difference(a: &Fields, b: &Fields) -> Option<usize> {
+    [
+        (a.hour >= 12) != (b.hour >= 12),
+        a.hour != b.hour,
+        a.minute != b.minute,
+        a.second != b.second,
+        a.millisecond != b.millisecond,
+    ]
+    .iter()
+    .position(|&differs| differs)
+}
+
+/// The options without what is of a time.
+fn date_only(options: &DateOptions) -> DateOptions {
+    DateOptions {
+        hour: 0,
+        minute: 0,
+        second: 0,
+        day_period: 0,
+        fraction_digits: 0,
+        zone_name: 0,
+        time_style: 0,
+        ..*options
+    }
+}
+
+/// The options without what is of a date.
+fn time_only(options: &DateOptions) -> DateOptions {
+    DateOptions {
+        era: 0,
+        weekday: 0,
+        year: 0,
+        month: 0,
+        day: 0,
+        date_style: 0,
+        ..*options
+    }
+}
+
+/// The two instants, each as it is written alone, with the separator between them.
+fn two_dates(options: &DateOptions, a: Instant, b: Instant) -> Ranged {
+    let mut range = Ranged::default();
+    add_two(&mut range, options, a, b);
+    range
+}
+
+fn add_two(range: &mut Ranged, options: &DateOptions, a: Instant, b: Instant) {
+    add_two_of(range, options, &pattern_of(options), a, b);
+}
+
+fn add_two_of(range: &mut Ranged, options: &DateOptions, pattern: &str, a: Instant, b: Instant) {
+    range.add_between_literals(Source::Start, |out| write_pattern(out, options, a, pattern));
+    range.add(Source::Shared, |out| out.push("literal", word(options, const { key("date/range/separator") })));
+    range.add_between_literals(Source::End, |out| write_pattern(out, options, b, pattern));
+}
+
+/// The two instants, each in `pattern`, with the separator between them.
+fn two_of(options: &DateOptions, pattern: &str, a: Instant, b: Instant) -> Ranged {
+    let mut range = Ranged::default();
+    add_two_of(&mut range, options, pattern, a, b);
+    range
+}
+
+fn one_date(options: &DateOptions, a: Instant) -> Ranged {
+    let mut range = Ranged::default();
+    range.add(Source::Shared, |out| write_pattern(out, options, a, &pattern_of(options)));
+    range
+}
+
+/// What a line of the ranges table says: the pattern before both instants, of the first, between them, of the second and
+/// after both.
+fn add_segments(range: &mut Ranged, options: &DateOptions, a: Instant, b: Instant, line: &str) {
+    let mut segments = line.split('\t');
+    for (source, instant) in [
+        (Source::Shared, a),
+        (Source::Start, a),
+        (Source::Shared, a),
+        (Source::End, b),
+        (Source::Shared, b),
+    ] {
+        let segment = segments.next().unwrap_or("");
+        range.add(source, |out| write_pattern(out, options, instant, segment));
+    }
+}
+
+/// The options that both instants of two different days are written with, where each of them has a time and is written
+/// whole. What has no date gets one. Where a date does not have the greatest field that differs, it gets that one and
+/// the finer ones, and where only the month differs and there is no year, it gets the day. A 12-hour clock has no
+/// leading zero there. Nothing is added to a date next to a time that has no hour, or that has seconds or a fraction.
+fn with_dates(options: &DateOptions, has_date: bool, difference: usize) -> DateOptions {
+    let mut result = *options;
+    if options.date_style != 0 {
+        return result;
+    }
+    if !is_24(options) {
+        result.hour = result.hour.min(1);
+    }
+    if !has_date {
+        (result.year, result.month, result.day) = (1, 1, 1);
+        if difference == 0 {
+            result.era = 2;
+        }
+        return result;
+    }
+    if options.hour == 0 || options.second != 0 || options.fraction_digits != 0 {
+        return result;
+    }
+    let is_missing = [result.era, result.year, result.month, result.day][difference] == 0;
+    if is_missing {
+        result.day = result.day.max(1);
+        if difference <= 2 {
+            result.month = result.month.max(1);
+        }
+        if difference <= 1 {
+            result.year = result.year.max(1);
+        }
+        if difference == 0 {
+            result.era = 2;
+        }
+    } else if difference == 2 && result.year == 0 {
+        result.day = result.day.max(1);
+    }
+    result
+}
+
+/// The pattern of a date style with the era, which the style itself does not show.
+fn style_with_era(options: &DateOptions) -> String {
+    let style = style_of(options, &DATE_STYLES, options.date_style);
+    let mut date = fields_of(options, style);
+    date.era = 2;
+    composed(&date)
+}
+
+/// `PartitionDateTimeRangePattern`.
+pub fn date_range(options: &DateOptions, start: (f64, &ZoneAt), end: (f64, &ZoneAt)) -> Ranged {
+    let (a, b) = (Fields::new(start.0, start.1.offset), Fields::new(end.0, end.1.offset));
+    let pattern = pattern_of(options);
+    let has = |fields: &[u8]| {
+        pattern
+            .split('{')
+            .skip(1)
+            .any(|field| field.bytes().next().is_some_and(|first| fields.contains(&first)))
+    };
+    let has_date = has(b"GyMdE");
+    let has_time = has(b"hHmsSaB");
+    if let Some(difference) = date_difference(&a, &b) {
+        let alone = options;
+        let mut shown = *options;
+        if !(has_date && has_time) && matches!(shown.zone_name, NAME_SHORT_OFFSET | NAME_LONG_OFFSET) {
+            shown.zone_name = 0;
+        }
+        let options = &shown;
+        if has_time {
+            if options.date_style != 0 && options.time_style == STYLE_SHORT && difference == 0 {
+                let pattern = joined(
+                    style_of(options, &STYLE_JOINS, options.date_style),
+                    &style_with_era(options),
+                    style_of(options, &TIME_STYLES[usize::from(is_24(options))], options.time_style),
+                );
+                return two_of(options, &pattern, start, end);
+            }
+            let options = with_dates(options, has_date, difference);
+            if has_date || options.time_style == 0 {
+                return two_dates(&options, start, end);
+            }
+            let date = DateOptions {
+                year: 1,
+                month: 1,
+                day: 1,
+                era: if difference == 0 { 2 } else { 0 },
+                language: options.language,
+                ..DateOptions::default()
+            };
+            let pattern = joined(
+                word(&options, const { key("date/join/other") }),
+                &composed(&date),
+                &pattern_of(&options),
+            );
+            return two_of(&options, &pattern, start, end);
+        }
+        if alone.zone_name != 0 {
+            let finest = match () {
+                () if has(b"dE") => 3,
+                () if has(b"M") => 2,
+                () if has(b"y") => 1,
+                () => 0,
+            };
+            if difference > finest {
+                return one_date(alone, start);
+            }
+            let is_offset = matches!(alone.zone_name, NAME_SHORT_OFFSET | NAME_LONG_OFFSET);
+            let is_left_out = if has(b"y") {
+                (has(b"M") && has(b"d")) || !has(b"dE")
+            } else {
+                !has(b"G") && has(b"d") && (!has(b"E") || has(b"M")) && !(has(b"M") && difference == 0)
+            };
+            if !(is_offset && is_left_out) {
+                return two_dates(alone, start, end);
+            }
+        }
+        let line = if options.date_style != 0 {
+            let style = usize::from(options.date_style.clamp(STYLE_FULL, STYLE_SHORT) - STYLE_FULL);
+            range_line(options.language, RANGE_DATE_STYLES + style * DATE_RANGES + difference)
+        } else {
+            range_line(options.language, date_index(options) * DATE_RANGES + difference)
+        };
+        return match line {
+            "" => one_date(options, start),
+            "f" => two_dates(options, start, end),
+            line => {
+                let mut range = Ranged::default();
+                add_segments(&mut range, options, start, end, line);
+                range
+            }
+        };
+    }
+    let Some(difference) = time_difference(&a, &b).filter(|_| has_time) else {
+        return one_date(options, start);
+    };
+    let alone = options;
+    let mut shown = *options;
+    if has_date && shown.time_style == STYLE_FULL {
+        shown.time_style = STYLE_LONG;
+    }
+    let options = &shown;
+    let line = if options.time_style != 0 {
+        let style = usize::from(options.time_style.clamp(STYLE_FULL, STYLE_SHORT) - STYLE_FULL);
+        let cycle = usize::from(is_24(options));
+        range_line(
+            options.language,
+            RANGE_TIME_STYLES + (style * 2 + cycle) * TIME_RANGES + difference,
+        )
+    } else {
+        let zone = usize::from(options.zone_name).min(ZONE_NAMES - 1);
+        range_line(
+            options.language,
+            RANGE_TIMES + (time_index(options) * ZONE_NAMES + zone) * TIME_RANGES + difference,
+        )
+    };
+    if line.is_empty() {
+        return one_date(alone, start);
+    }
+    let mut range = Ranged::default();
+    if has_date {
+        let date = date_only(options);
+        let prefix = if date.date_style != 0 && line == "f" {
+            style_of(options, &DATE_STYLE_PREFIXES, date.date_style).to_string()
+        } else {
+            [
+                &*pattern_of(&date),
+                word(options, const { key("date/range/join") }),
+            ]
+            .concat()
+        };
+        range.add(Source::Shared, |out| write_pattern(out, &date, start, &prefix));
+    }
+    let mut time = time_only(options);
+    if line == "f" {
+        if has_date {
+            time.zone_name = match time.zone_name {
+                NAME_LONG => NAME_SHORT,
+                NAME_SHORT_OFFSET | NAME_LONG_OFFSET => 0,
+                name => name,
+            };
+        }
+        add_two(&mut range, &time, start, end);
+    } else {
+        add_segments(&mut range, &time, start, end, line);
+    }
+    range
 }
 
 /// What `resolvedOptions` of a format with these options says: the widths are the ones of its pattern, so a minute
@@ -379,10 +719,23 @@ pub fn date_parts(options: &DateOptions, ms: f64, zone: &ZoneAt) -> Parts {
 pub fn resolved(options: &DateOptions) -> DateOptions {
     let pattern = pattern_of(options);
     let is_styled = options.date_style != 0 || options.time_style != 0;
+    let result = fields_of(options, &pattern);
+    if is_styled {
+        return DateOptions {
+            hour_cycle: result.hour_cycle,
+            language: options.language,
+            date_style: options.date_style,
+            time_style: options.time_style,
+            ..DateOptions::default()
+        };
+    }
+    result
+}
+
+/// The fields that `pattern` shows, with their widths.
+fn fields_of(options: &DateOptions, pattern: &str) -> DateOptions {
     let mut result = DateOptions {
         language: options.language,
-        date_style: options.date_style,
-        time_style: options.time_style,
         ..DateOptions::default()
     };
     for field in pattern.split('{').skip(1) {
@@ -417,15 +770,6 @@ pub fn resolved(options: &DateOptions) -> DateOptions {
             Some(b'z') => result.zone_name = options.zone_name,
             _ => {}
         }
-    }
-    if is_styled {
-        return DateOptions {
-            hour_cycle: result.hour_cycle,
-            language: options.language,
-            date_style: options.date_style,
-            time_style: options.time_style,
-            ..DateOptions::default()
-        };
     }
     result
 }

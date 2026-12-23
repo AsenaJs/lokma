@@ -112,7 +112,8 @@ class ScriptTransformer implements TransformAlgorithms {
 }
 
 /** The internal part of a TransformStream. */
-class Transform {
+class Transform implements SinkAlgorithms, SourceAlgorithms {
+  declare readonly linksAnotherStream: false;
   readonly readable: Readable;
   readonly writable: Writable;
   readonly controller: TransformController;
@@ -121,10 +122,16 @@ class Transform {
   declare codec: Codec | undefined;
   static {
     defineMember(this.prototype, "codec", undefined);
+    defineMember(this.prototype, "linksAnotherStream", false);
   }
+  /** Made when somebody waits for the next change. */
   #backpressureChange: Promise<void> | undefined = undefined;
 
-  /** InitializeTransformStream and SetUpTransformStreamDefaultController. Both sides wait for `started`. */
+  /**
+   * InitializeTransformStream and SetUpTransformStreamDefaultController. Both sides wait for `started`, and both have
+   * this object as their algorithms: the methods of the sink are those of the writable side, the methods of the source
+   * those of the readable side.
+   */
   constructor(
     facade: object,
     algorithms: TransformAlgorithms,
@@ -136,8 +143,8 @@ class Transform {
   ) {
     transformBrand.attach(facade, this);
     this.facade = facade;
-    this.writable = writables.createStream(new TransformSink(this), started, writableHighWaterMark, writableSize);
-    this.readable = readables.createStream(new TransformSource(this), started, readableHighWaterMark, readableSize);
+    this.writable = writables.createStream(this, started, writableHighWaterMark, writableSize);
+    this.readable = readables.createStream(this, started, readableHighWaterMark, readableSize);
     this.setBackpressure(true);
     this.controller = new TransformController(this, algorithms);
   }
@@ -146,7 +153,7 @@ class Transform {
 
   /** [[backpressureChangePromise]] */
   get backpressureChange(): Promise<void> {
-    return this.#backpressureChange!;
+    return (this.#backpressureChange ??= $newPromise<void>());
   }
 
   /** The readable side has no controller any more once native code has read it to its end. */
@@ -156,8 +163,10 @@ class Transform {
 
   /** TransformStreamSetBackpressure */
   setBackpressure(hasBackpressure: boolean): void {
-    if (this.#backpressureChange !== undefined) $resolvePromise(this.#backpressureChange, undefined);
-    this.#backpressureChange = $newPromise<void>();
+    if (this.#backpressureChange !== undefined) {
+      $resolvePromise(this.#backpressureChange, undefined);
+      this.#backpressureChange = undefined;
+    }
     this.hasBackpressure = hasBackpressure;
   }
 
@@ -177,6 +186,68 @@ class Transform {
   /** TransformStreamUnblockWrite */
   unblockWrite(): void {
     if (this.hasBackpressure) this.setBackpressure(false);
+  }
+
+  /** TransformStreamDefaultSinkWriteAlgorithm */
+  write(chunk: unknown): Promise<unknown> {
+    const stream = this;
+    if (!stream.hasBackpressure) return stream.controller.performTransform(chunk);
+    return chain(stream.backpressureChange, () => {
+      const { state, storedError } = stream.writable;
+      if (state === "erroring") throw storedError;
+      return stream.controller.performTransform(chunk);
+    });
+  }
+
+  /** TransformStreamDefaultSinkAbortAlgorithm */
+  abort(reason: unknown): Promise<unknown> {
+    const stream = this;
+    return stream.controller.finish(
+      algorithms => algorithms.cancel(reason),
+      stream.readable,
+      () => stream.readableController?.error(reason),
+      error => stream.readableController?.error(error),
+    );
+  }
+
+  /** TransformStreamDefaultSinkCloseAlgorithm */
+  close(): Promise<unknown> {
+    const stream = this;
+    const { controller } = stream;
+    return controller.finish(
+      algorithms => algorithms.flush(controller),
+      stream.readable,
+      () => stream.readableController?.close(),
+      error => stream.readableController?.error(error),
+    );
+  }
+
+  /** TransformStreamDefaultSourcePullAlgorithm */
+  pull(): Promise<unknown> | undefined {
+    const stream = this;
+    stream.setBackpressure(false);
+    if (stream.codec?.isPending) {
+      stream.codec.resume();
+      if (stream.hasBackpressure) return undefined;
+    }
+    return stream.backpressureChange;
+  }
+
+  /** TransformStreamDefaultSourceCancelAlgorithm */
+  cancel(reason: unknown): Promise<unknown> {
+    const stream = this;
+    const { controller, writable } = stream;
+    stream.codec?.abandon();
+    const errorWritable = (error: unknown) => {
+      writable.controller.errorIfNeeded(error);
+      stream.unblockWrite();
+    };
+    return controller.finish(
+      algorithms => algorithms.cancel(reason),
+      writable,
+      () => errorWritable(reason),
+      errorWritable,
+    );
   }
 }
 
@@ -276,90 +347,6 @@ class TransformController {
       },
     );
     return finished;
-  }
-}
-
-/** What the writable side writes to. */
-class TransformSink implements SinkAlgorithms {
-  readonly #stream: Transform;
-
-  constructor(stream: Transform) {
-    this.#stream = stream;
-  }
-
-  /** TransformStreamDefaultSinkWriteAlgorithm */
-  write(chunk: unknown): Promise<unknown> {
-    const stream = this.#stream;
-    if (!stream.hasBackpressure) return stream.controller.performTransform(chunk);
-    return chain(stream.backpressureChange, () => {
-      const { state, storedError } = stream.writable;
-      if (state === "erroring") throw storedError;
-      return stream.controller.performTransform(chunk);
-    });
-  }
-
-  /** TransformStreamDefaultSinkAbortAlgorithm */
-  abort(reason: unknown): Promise<unknown> {
-    const stream = this.#stream;
-    return stream.controller.finish(
-      algorithms => algorithms.cancel(reason),
-      stream.readable,
-      () => stream.readableController?.error(reason),
-      error => stream.readableController?.error(error),
-    );
-  }
-
-  /** TransformStreamDefaultSinkCloseAlgorithm */
-  close(): Promise<unknown> {
-    const stream = this.#stream;
-    const { controller } = stream;
-    return controller.finish(
-      algorithms => algorithms.flush(controller),
-      stream.readable,
-      () => stream.readableController?.close(),
-      error => stream.readableController?.error(error),
-    );
-  }
-}
-
-/** What the readable side reads from. */
-class TransformSource implements SourceAlgorithms {
-  readonly #stream: Transform;
-  declare readonly linksAnotherStream: false;
-  static {
-    defineMember(this.prototype, "linksAnotherStream", false);
-  }
-
-  constructor(stream: Transform) {
-    this.#stream = stream;
-  }
-
-  /** TransformStreamDefaultSourcePullAlgorithm */
-  pull(): Promise<unknown> | undefined {
-    const stream = this.#stream;
-    stream.setBackpressure(false);
-    if (stream.codec?.isPending) {
-      stream.codec.resume();
-      if (stream.hasBackpressure) return undefined;
-    }
-    return stream.backpressureChange;
-  }
-
-  /** TransformStreamDefaultSourceCancelAlgorithm */
-  cancel(reason: unknown): Promise<unknown> {
-    const stream = this.#stream;
-    const { controller, writable } = stream;
-    stream.codec?.abandon();
-    const errorWritable = (error: unknown) => {
-      writable.controller.errorIfNeeded(error);
-      stream.unblockWrite();
-    };
-    return controller.finish(
-      algorithms => algorithms.cancel(reason),
-      writable,
-      () => errorWritable(reason),
-      errorWritable,
-    );
   }
 }
 
