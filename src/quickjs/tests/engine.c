@@ -210,6 +210,10 @@ static void an_error_keeps_its_async_context(void)
         { "for (const x of [1]) inside(frame, () => { throw 1 })", true },
         { "for (const x of (function* () { try { yield 1 } finally { inside(other, () => 1) } })()) inside(frame, () => { throw 1 })", true },
         { "inside(other, () => { try { inside(frame, () => { null.x }) } finally {} })", true },
+        { "{ using d = { [Symbol.dispose]() {} }; inside(frame, () => { throw 1 }) }", true },
+        { "(() => { using d = { [Symbol.dispose]() {} }, e = null; inside(frame, () => { throw 1 }) })()", true },
+        { "for (using d of [null]) inside(frame, () => { throw 1 })", true },
+        { "{ using d = { [Symbol.dispose]() { throw 2 } }; inside(frame, () => { throw 1 }) }", false },
         { "try { inside(frame, () => { throw 1 }) } catch (e) { throw e }", false },
         { "try { throw 1 } finally { inside(frame, () => 1) }", false },
         { "try { inside(frame, () => { throw 1 }) } finally { null.x }", false },
@@ -229,6 +233,7 @@ static void an_error_keeps_its_async_context(void)
     }
     JSValue left = JS_GetExceptionAsyncContext(rt);
     CHECK(JS_IsUndefined(left));
+    CHECK(holds("(() => { try { using d = { [Symbol.dispose]() { throw 2 } }; inside(frame, () => { throw 1 }) } catch (e) { return e.error + e.suppressed } })() === 3"));
     CHECK(holds("(() => { try { try { inside(frame, () => { throw 7 }) } finally {} } catch (e) { return e } })() === 7"));
     CHECK(holds("(() => { for (;;) { try { inside(frame, () => { throw 7 }) } finally { break } } return 8 })() === 8"));
     CHECK(holds("[...(function* () { try { inside(frame, () => { throw 7 }) } finally { yield 9; return 1 } })()][0] === 9"));

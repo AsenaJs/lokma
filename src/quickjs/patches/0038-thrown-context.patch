@@ -1191,7 +1191,7 @@
      JS_CLASS_C_FUNCTION,        /* u.cfunc */
      JS_CLASS_BYTECODE_FUNCTION, /* u.func */
      JS_CLASS_BOUND_FUNCTION,    /* u.bound_function */
-@@ -371,6 +372,7 @@
+@@ -372,6 +373,7 @@
      uintptr_t stack_limit; /* lower stack limit */
  
      JSValue current_exception;
@@ -1199,7 +1199,7 @@
      /* true if inside an out of memory error, to avoid recursing */
      bool in_out_of_memory;
      /* true if inside build_backtrace, to avoid recursing */
-@@ -1660,6 +1662,8 @@
+@@ -1661,6 +1663,8 @@
  static const JSClassExoticMethods js_module_ns_exotic_methods;
  static const JSClassExoticMethods js_deferred_module_ns_exotic_methods;
  static void js_deferred_module_ns_finalizer(JSRuntime *rt, JSValueConst val);
@@ -1208,7 +1208,7 @@
  
  static inline bool double_is_int32(double d)
  {
-@@ -2328,6 +2332,7 @@
+@@ -2329,6 +2333,7 @@
      { JS_ATOM_Date, js_object_data_finalizer, js_object_data_mark }, /* JS_CLASS_DATE */
      { JS_ATOM_Object, NULL, NULL },                             /* JS_CLASS_MODULE_NS */
      { JS_ATOM_Object, js_deferred_module_ns_finalizer, NULL },
@@ -1216,7 +1216,7 @@
      { JS_ATOM_Function, js_c_function_finalizer, js_c_function_mark }, /* JS_CLASS_C_FUNCTION */
      { JS_ATOM_Function, js_bytecode_function_finalizer, js_bytecode_function_mark }, /* JS_CLASS_BYTECODE_FUNCTION */
      { JS_ATOM_Function, js_bound_function_finalizer, js_bound_function_mark }, /* JS_CLASS_BOUND_FUNCTION */
-@@ -2520,6 +2525,7 @@
+@@ -2521,6 +2526,7 @@
      JS_UpdateStackTop(rt);
  
      rt->current_exception = JS_UNINITIALIZED;
@@ -1224,7 +1224,7 @@
  
      return rt;
   fail:
-@@ -2914,6 +2920,8 @@
+@@ -2915,6 +2921,8 @@
  
      rt->in_free = true;
      JS_FreeValueRT(rt, rt->current_exception);
@@ -1233,7 +1233,7 @@
  
      list_for_each_safe(el, el1, &rt->job_list) {
          JSJobEntry *e = list_entry(el, JSJobEntry, link);
-@@ -8454,9 +8462,90 @@
+@@ -8455,9 +8463,90 @@
      JSRuntime *rt = ctx->rt;
      JS_FreeValue(ctx, rt->current_exception);
      rt->current_exception = obj;
@@ -1324,7 +1324,7 @@
  /* return the pending exception (cannot be called twice). */
  JSValue JS_GetException(JSContext *ctx)
  {
-@@ -8464,6 +8553,7 @@
+@@ -8465,6 +8554,7 @@
      JSRuntime *rt = ctx->rt;
      val = rt->current_exception;
      rt->current_exception = JS_UNINITIALIZED;
@@ -1332,7 +1332,7 @@
      return val;
  }
  
-@@ -8726,7 +8816,7 @@
+@@ -8727,7 +8817,7 @@
                              int line_num, int col_num, int backtrace_flags)
  {
      JSStackFrame *sf, *sf_start, *sf_next, *sf_async;
@@ -1341,7 +1341,7 @@
      DynBuf dbuf;
      const char *func_name_str;
      const char *str1;
-@@ -8752,6 +8842,7 @@
+@@ -8753,6 +8843,7 @@
      error_obj = js_dup(error_val);
  
      // Save exception because conversion to double may fail.
@@ -1349,7 +1349,7 @@
      saved_exception = JS_GetException(ctx);
  
      // Extract stack trace limit.
-@@ -8766,7 +8857,7 @@
+@@ -8767,7 +8858,7 @@
          stack_trace_limit = fabs(d);
  
      // Restore current exception.
@@ -1358,7 +1358,7 @@
      saved_exception = JS_UNINITIALIZED;
  
      stack_trace_limit = min_int(stack_trace_limit, countof(csd));
-@@ -8782,6 +8873,7 @@
+@@ -8783,6 +8874,7 @@
      }
  
      if (has_prepare) {
@@ -1366,7 +1366,7 @@
          saved_exception = JS_GetException(ctx);
          if (stack_trace_limit == 0)
              goto done;
-@@ -8922,7 +9014,7 @@
+@@ -8923,7 +9015,7 @@
          else
              stack = stack2;
          JS_FreeValue(ctx, prepare);
@@ -1375,7 +1375,7 @@
      } else {
          if (dbuf_error(&dbuf))
              stack = JS_NULL;
-@@ -17924,10 +18016,11 @@
+@@ -17925,10 +18017,11 @@
  static int JS_IteratorClose(JSContext *ctx, JSValueConst enum_obj,
                              bool is_exception_pending)
  {
@@ -1388,7 +1388,7 @@
          ex_obj = ctx->rt->current_exception;
          ctx->rt->current_exception = JS_UNINITIALIZED;
          res = -1;
-@@ -17955,7 +18048,7 @@
+@@ -17956,7 +18049,7 @@
      JS_FreeValue(ctx, ret);
   done:
      if (is_exception_pending) {
@@ -1397,7 +1397,7 @@
      }
      return res;
  }
-@@ -19536,9 +19629,14 @@
+@@ -19537,9 +19630,14 @@
              BREAK;
  
          CASE(OP_throw):
@@ -1413,7 +1413,16 @@
          CASE(OP_throw_error):
  #define JS_THROW_VAR_RO             0
  #define JS_THROW_VAR_REDECL         1
-@@ -21810,6 +21908,8 @@
+@@ -20329,7 +20427,7 @@
+                 JSValue error_state = sp[-1];
+                 sp--;
+                 if (!JS_IsUninitialized(error_state)) {
+-                    JS_Throw(ctx, error_state);
++                    js_throw_kept(ctx, error_state);
+                     goto exception;
+                 }
+             }
+@@ -21811,6 +21909,8 @@
                      JS_FreeValueRT(rt, ctx->error_back_trace);
                      ctx->error_back_trace = JS_UNDEFINED;
                      pc = b->byte_code_buf + pos;
@@ -1422,7 +1431,31 @@
                      goto restart;
                  }
              }
-@@ -32179,6 +32279,7 @@
+@@ -30915,6 +31015,7 @@
+ 
+             emit_label(s, label_catch);
+             /* Stack: exception_value (= initial error_state) */
++            emit_op(s, OP_keep_thrown);
+             emit_op(s, OP_dispose_scope);
+             emit_u16(s, scope_level);
+             /* Stack: final_error_state (original or SuppressedError) */
+@@ -31456,6 +31557,7 @@
+ 
+         if (scope_has_using) {
+             emit_label(s, fd->scopes[using_scope_level].using_label_catch);
++            emit_op(s, OP_keep_thrown);
+             emit_op(s, OP_dispose_scope);
+             emit_u16(s, using_scope_level);
+             emit_op(s, OP_throw);
+@@ -31974,6 +32076,7 @@
+ 
+                 /* Catch handler: exception on stack */
+                 emit_label(s, label_catch);
++                emit_op(s, OP_keep_thrown);
+                 emit_op(s, OP_dispose_scope);
+                 emit_u16(s, for_scope_level);
+                 emit_op(s, OP_throw);
+@@ -32231,6 +32334,7 @@
                  /* catch exceptions thrown in the catch block to execute the
                   * finally clause and rethrow the exception */
                  emit_label(s, label_catch2);
@@ -1430,7 +1463,7 @@
                  /* catch value is at TOS, no need to push undefined */
                  emit_goto(s, OP_gosub, label_finally);
                  emit_op(s, OP_throw);
-@@ -32187,6 +32288,7 @@
+@@ -32239,6 +32343,7 @@
                  /* finally without catch : execute the finally clause
                   * and rethrow the exception */
                  emit_label(s, label_catch);
@@ -1438,6 +1471,32 @@
                  /* catch value is at TOS, no need to push undefined */
                  emit_goto(s, OP_gosub, label_finally);
                  emit_op(s, OP_throw);
+@@ -40848,6 +40953,7 @@
+             }
+ 
+             emit_label(s, label_catch);
++            emit_op(s, OP_keep_thrown);
+             emit_op(s, OP_dispose_scope);
+             emit_u16(s, fd->body_scope);
+             emit_op(s, OP_throw);
+@@ -41061,6 +41167,7 @@
+ 
+         /* Catch handler */
+         emit_label(s, label_catch);
++        emit_op(s, OP_keep_thrown);
+         emit_op(s, OP_dispose_scope);
+         emit_u16(s, fd->body_scope);
+         emit_op(s, OP_throw);
+@@ -58560,6 +58667,9 @@
+ {
+     JSValue obj;
+ 
++    if (JS_IsObject(suppressed) && JS_VALUE_GET_OBJ(suppressed)->class_id == JS_CLASS_THROWN)
++        suppressed = ((JSThrown *)JS_VALUE_GET_OBJ(suppressed)->u.opaque)->value;
++
+     /* Construct via the intrinsic prototype rather than going through
+        SuppressedError.prototype.constructor, which is user-writable. */
+     obj = JS_NewObjectProtoClass(ctx,
 --- a/quickjs.h
 +++ b/quickjs.h
 @@ -1404,6 +1404,8 @@

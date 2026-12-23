@@ -20427,7 +20427,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 JSValue error_state = sp[-1];
                 sp--;
                 if (!JS_IsUninitialized(error_state)) {
-                    JS_Throw(ctx, error_state);
+                    js_throw_kept(ctx, error_state);
                     goto exception;
                 }
             }
@@ -30008,6 +30008,7 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
 /* allowed parse_flags: PF_POW_ALLOWED, PF_POW_FORBIDDEN */
 static __exception int js_parse_unary(JSParseState *s, int parse_flags)
 {
+    int await_line_num, await_col_num;
     int op;
 
     switch(s->token.val) {
@@ -30087,10 +30088,14 @@ static __exception int js_parse_unary(JSParseState *s, int parse_flags)
             return js_parse_error(s, "unexpected 'await' keyword");
         if (!s->cur_func->in_function_body)
             return js_parse_error(s, "await in default expression");
+        await_line_num = s->token.line_num;
+        await_col_num = s->token.col_num;
         if (next_token(s))
             return -1;
         if (js_parse_unary(s, PF_POW_FORBIDDEN))
             return -1;
+        if (s->cur_func->module)
+            emit_source_loc_at(s, await_line_num, await_col_num);
         emit_op(s, OP_await);
         s->cur_func->has_await = true;
         parse_flags = 0;
@@ -31015,6 +31020,7 @@ static __exception int js_parse_block(JSParseState *s)
 
             emit_label(s, label_catch);
             /* Stack: exception_value (= initial error_state) */
+            emit_op(s, OP_keep_thrown);
             emit_op(s, OP_dispose_scope);
             emit_u16(s, scope_level);
             /* Stack: final_error_state (original or SuppressedError) */
@@ -31556,6 +31562,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
 
         if (scope_has_using) {
             emit_label(s, fd->scopes[using_scope_level].using_label_catch);
+            emit_op(s, OP_keep_thrown);
             emit_op(s, OP_dispose_scope);
             emit_u16(s, using_scope_level);
             emit_op(s, OP_throw);
@@ -31579,6 +31586,8 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
             emit_op(s, OP_call_method);
             emit_u16(s, 0);
             /* get the result of the promise */
+            if (s->cur_func->module)
+                emit_source_loc_at(s, source_line_num, source_col_num);
             emit_op(s, OP_await);
             /* unwrap the value and done values */
             emit_op(s, OP_iterator_get_value_done);
@@ -32074,6 +32083,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
 
                 /* Catch handler: exception on stack */
                 emit_label(s, label_catch);
+                emit_op(s, OP_keep_thrown);
                 emit_op(s, OP_dispose_scope);
                 emit_u16(s, for_scope_level);
                 emit_op(s, OP_throw);
@@ -40950,6 +40960,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
             }
 
             emit_label(s, label_catch);
+            emit_op(s, OP_keep_thrown);
             emit_op(s, OP_dispose_scope);
             emit_u16(s, fd->body_scope);
             emit_op(s, OP_throw);
@@ -41163,6 +41174,7 @@ static __exception int js_parse_program(JSParseState *s)
 
         /* Catch handler */
         emit_label(s, label_catch);
+        emit_op(s, OP_keep_thrown);
         emit_op(s, OP_dispose_scope);
         emit_u16(s, fd->body_scope);
         emit_op(s, OP_throw);
@@ -58661,6 +58673,9 @@ static JSValue js_new_suppressed_error(JSContext *ctx, JSValueConst error,
                                        JSValueConst suppressed)
 {
     JSValue obj;
+
+    if (JS_IsObject(suppressed) && JS_VALUE_GET_OBJ(suppressed)->class_id == JS_CLASS_THROWN)
+        suppressed = ((JSThrown *)JS_VALUE_GET_OBJ(suppressed)->u.opaque)->value;
 
     /* Construct via the intrinsic prototype rather than going through
        SuppressedError.prototype.constructor, which is user-writable. */

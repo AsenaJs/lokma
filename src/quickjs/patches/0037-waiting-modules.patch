@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -1110,6 +1110,7 @@
+@@ -1115,6 +1115,7 @@
      bool eval_has_exception;
      JSValue eval_exception;
      JSValue completion;
@@ -8,7 +8,7 @@
      JSValue meta_obj; /* for import.meta */
      JSValue private_value; /* private value for C modules */
  };
-@@ -22467,9 +22468,11 @@
+@@ -22586,9 +22587,11 @@
      return JS_UNDEFINED;
  }
  
@@ -23,7 +23,7 @@
  {
      JSValue promise;
      JSAsyncFunctionData *s;
-@@ -22500,11 +22503,21 @@
+@@ -22619,11 +22622,21 @@
      if (!js_async_function_resume(ctx, s))
          goto fail;
  
@@ -46,7 +46,39 @@
  /* AsyncGenerator */
  
  typedef enum JSAsyncGeneratorStateEnum {
-@@ -32411,6 +32424,8 @@
+@@ -29995,6 +30008,7 @@
+ /* allowed parse_flags: PF_POW_ALLOWED, PF_POW_FORBIDDEN */
+ static __exception int js_parse_unary(JSParseState *s, int parse_flags)
+ {
++    int await_line_num, await_col_num;
+     int op;
+ 
+     switch(s->token.val) {
+@@ -30074,10 +30088,14 @@
+             return js_parse_error(s, "unexpected 'await' keyword");
+         if (!s->cur_func->in_function_body)
+             return js_parse_error(s, "await in default expression");
++        await_line_num = s->token.line_num;
++        await_col_num = s->token.col_num;
+         if (next_token(s))
+             return -1;
+         if (js_parse_unary(s, PF_POW_FORBIDDEN))
+             return -1;
++        if (s->cur_func->module)
++            emit_source_loc_at(s, await_line_num, await_col_num);
+         emit_op(s, OP_await);
+         s->cur_func->has_await = true;
+         parse_flags = 0;
+@@ -31568,6 +31586,8 @@
+             emit_op(s, OP_call_method);
+             emit_u16(s, 0);
+             /* get the result of the promise */
++            if (s->cur_func->module)
++                emit_source_loc_at(s, source_line_num, source_col_num);
+             emit_op(s, OP_await);
+             /* unwrap the value and done values */
+             emit_op(s, OP_iterator_get_value_done);
+@@ -32586,6 +32606,8 @@
      JS_MarkValue(rt, m->func_obj, mark_func);
      JS_MarkValue(rt, m->eval_exception, mark_func);
      JS_MarkValue(rt, m->completion, mark_func);
@@ -55,7 +87,7 @@
      JS_MarkValue(rt, m->meta_obj, mark_func);
      JS_MarkValue(rt, m->promise, mark_func);
      JS_MarkValue(rt, m->resolving_funcs[0], mark_func);
-@@ -32419,6 +32434,16 @@
+@@ -32594,6 +32616,16 @@
      JS_MarkValue(rt, m->attributes, mark_func);
  }
  
@@ -72,7 +104,7 @@
  static void js_free_module_def(JSContext *ctx, JSModuleDef *m)
  {
      int i;
-@@ -32450,6 +32475,7 @@
+@@ -32625,6 +32657,7 @@
      js_free(ctx, m->import_entries);
      js_free(ctx, m->async_parent_modules);
  
@@ -80,7 +112,7 @@
      JS_FreeValue(ctx, m->module_ns);
      JS_FreeValue(ctx, m->deferred_ns);
      JS_FreeValue(ctx, m->func_obj);
-@@ -34627,6 +34653,7 @@
+@@ -34802,6 +34835,7 @@
      JSValueConst error = argv[0];
      int i;
  
@@ -88,7 +120,7 @@
      if (js_check_stack_overflow(ctx->rt, 0))
          return JS_ThrowStackOverflow(ctx);
  
-@@ -34678,6 +34705,7 @@
+@@ -34853,6 +34887,7 @@
      ExecModuleList exec_list_s, *exec_list = &exec_list_s;
      int i;
  
@@ -96,7 +128,7 @@
      if (module->status == JS_MODULE_STATUS_EVALUATED) {
          assert(module->eval_has_exception);
          return JS_UNDEFINED;
-@@ -34744,7 +34772,8 @@
+@@ -34919,7 +34954,8 @@
  {
      JSValue promise, m_obj;
      JSValue resolve_funcs[2], ret_val;

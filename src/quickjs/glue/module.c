@@ -4707,23 +4707,15 @@ static int module_compare_awaiting(const void *a, const void *b)
     return (first > second) - (first < second);
 }
 
-static int module_line_of_await(JSContext *ctx, JSModuleDef *definition)
+/// 0 if the place is not known.
+static int module_line_of_await(JSContext *ctx, JSModuleDef *definition, int *column)
 {
-    struct list_head *el;
-    list_for_each(el, &ctx->rt->gc_obj_list) {
-        JSGCObjectHeader *header = list_entry(el, JSGCObjectHeader, link);
-        if (JS_GC_TYPE(header) != JS_GC_OBJ_TYPE_ASYNC_FUNCTION)
-            continue;
-        JSAsyncFunctionData *data = (JSAsyncFunctionData *)header;
-        JSStackFrame *frame = &data->func_state.frame;
-        if (!data->is_active || !frame->cur_pc || JS_VALUE_GET_TAG(frame->cur_func) != JS_TAG_OBJECT
-            || JS_VALUE_GET_PTR(frame->cur_func) != JS_VALUE_GET_PTR(definition->func_obj))
-            continue;
-        JSFunctionBytecode *bytecode = module_bytecode(definition);
-        int column;
-        return find_line_num(ctx, bytecode, frame->cur_pc - bytecode->byte_code_buf - 1, &column);
-    }
-    return 0;
+    const JSAsyncFunctionData *body = definition->body;
+    *column = 0;
+    if (!body || !body->is_active || !body->func_state.frame.cur_pc)
+        return 0;
+    JSFunctionBytecode *bytecode = module_bytecode(definition);
+    return find_line_num(ctx, bytecode, body->func_state.frame.cur_pc - bytecode->byte_code_buf - 1, column);
 }
 
 static bool module_entry_is_settled(ModuleEntry *entry)
@@ -4764,8 +4756,8 @@ void Bun__forEachSuspendedTopLevelAwait(JSContext *ctx, void *context, void (*ca
     ModuleEntry **awaiting = module_awaiting(ctx, module_state(ctx), &count);
     for (int i = 0; i < count; i++) {
         BunString url = module_string_of_atom(ctx, awaiting[i]->key);
-        int32_t line = module_line_of_await(ctx, awaiting[i]->definition);
-        int32_t column = line > 0;
+        int32_t column;
+        int32_t line = module_line_of_await(ctx, awaiting[i]->definition, &column);
         if (line > 0)
             lk_error_remap_position(ctx, &url, &line, &column);
         callback(context, &url, line, column);

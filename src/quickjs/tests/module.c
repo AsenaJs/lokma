@@ -1276,6 +1276,7 @@ static void awaits_at_the_top_level(void)
 
 static int suspended_count;
 static int suspended_line;
+static int suspended_column;
 
 static void note_suspended(void *context, const BunString *url, int32_t line, int32_t column)
 {
@@ -1284,6 +1285,7 @@ static void note_suspended(void *context, const BunString *url, int32_t line, in
     CHECK(strcmp(name, "/app/waits.js") == 0 && context == &suspended_count);
     suspended_count++;
     suspended_line = line;
+    suspended_column = column;
 }
 
 static void lists_what_never_ends(void)
@@ -1307,6 +1309,24 @@ static void lists_what_never_ends(void)
     collect();
     Bun__forEachSuspendedTopLevelAwait(ctx, &suspended_count, note_suspended);
     CHECK(suspended_count == 3 && suspended_line == 104);
+    static const struct {
+        const char *text;
+        int line;
+        int column;
+    } bodies[] = {
+        { "\ntry {\n  const closed = new Promise(() => {});\n  await closed;\n} catch {}", 4, 3 },
+        { "async function* each() {\n  yield 1;\n  await new Promise(() => {});\n}\nfor await (const item of each());", 5, 1 },
+        { "const pending = new Promise(() => {});\nawait 1;\n\nawait pending", 4, 1 },
+        { "const load = () => ({ result: () => new Promise(() => {}) });\nconst value = await load(\n).result()", 2, 15 },
+    };
+    for (size_t i = 0; i < countof(bodies); i++) {
+        reset();
+        file("/app/waits.js", ESM, bodies[i].text);
+        load("/app/waits.js");
+        suspended_line = 0;
+        Bun__forEachSuspendedTopLevelAwait(ctx, &suspended_count, note_suspended);
+        CHECK(suspended_line == bodies[i].line + 100 && suspended_column == bodies[i].column);
+    }
     CHECK(holds("weak.deref() !== undefined"));
 }
 
