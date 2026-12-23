@@ -204,11 +204,13 @@ pub(crate) struct TrimFlags<'a> {
     pub locales: Option<Vec<&'a [u8]>>,
     pub logs: bool,
     pub is_template: bool,
+    pub sealed: bool,
 }
 
 impl TrimFlags<'_> {
     fn asks_to_remove_unused(&self) -> bool {
         self.removes_unused
+            || self.sealed
             || !self.allow.is_empty()
             || !self.remove.is_empty()
             || self.locales.is_some()
@@ -739,6 +741,7 @@ fn resolve_trim<'a>(flags: &CompileFlags<'a>) -> Result<TrimRequest, OptionError
             .map(|tags| tags.iter().map(|tag| Box::from(*tag)).collect()),
         logs: trim.logs,
         is_template: trim.is_template,
+        sealed: trim.sealed,
     })
 }
 
@@ -1117,6 +1120,7 @@ fn read_build_flags<'c>(
         checks_types: args.flag(b"--check"),
         trim: TrimFlags {
             removes_unused: args.flag(b"--trim"),
+            sealed: args.flag(b"--sealed"),
             remove_internal: split_at_commas(args.options(b"--trim-without"))
                 .filter(|name| !name.is_empty())
                 .collect(),

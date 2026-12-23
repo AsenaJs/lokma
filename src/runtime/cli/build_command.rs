@@ -1623,10 +1623,115 @@ pub(crate) fn plan_bundle_trimming(
         .iter()
         .any(|file| file.output_kind == options::OutputKind::Sourcemap);
     let settings = trim_settings_of(flags, exec_argv, embeds_source_maps);
-    let used = bun_trim::UsedFeatures::with_cause(bun_trim::UnseenCodeCause::ProgramNotCompiled);
+    let sealed = trim.sealed.then(|| read_sealed_program(output_files));
+    let used = match &sealed {
+        Some(program) => program.used_features(),
+        None => bun_trim::UsedFeatures::with_cause(bun_trim::UnseenCodeCause::ProgramNotCompiled),
+    };
     let template =
         target_executable(target, env, executable_path).map_err(CompileFailure::Executable)?;
-    plan_trimming(&used, &settings, trim, &template)
+    let plan = plan_trimming(&used, &settings, trim, &template)?;
+    if let (Some(program), Some(plan)) = (&sealed, &plan) {
+        report_sealed_program(program, plan);
+    }
+    Ok(plan)
+}
+
+/// Reads from the bytecode of every file that the executable runs what the program uses.
+fn read_sealed_program(output_files: &[options::OutputFile]) -> bun_trim::SealedProgram {
+    let mut program = bun_trim::SealedProgram::default();
+    for file in output_files {
+        if file.loader == bun_ast::Loader::Html {
+            program.keep_all("everything (the program bundles an HTML page)".into());
+        }
+        if matches!(
+            file.input_loader,
+            bun_ast::Loader::Sqlite | bun_ast::Loader::SqliteEmbedded
+        ) {
+            program.add(bun_trim::ProgramUse::Module(b"bun:sqlite"));
+        }
+        let is_run = matches!(
+            file.output_kind,
+            options::OutputKind::EntryPoint | options::OutputKind::Chunk
+        ) && file.loader.is_javascript_like()
+            && file.side != Some(options::Side::Client);
+        if !is_run {
+            continue;
+        }
+        let is_read = output_files
+            .get(file.bytecode_index as usize)
+            .is_some_and(|bytecode| read_uses(bytecode.value.as_slice(), &mut program));
+        if !is_read {
+            program.keep_all(format!(
+                "everything ({} has no bytecode to read)",
+                bstr::BStr::new(&file.dest_path)
+            ));
+        }
+    }
+    program
+}
+
+unsafe extern "C" {
+    fn lk_uses_of_compiled(
+        bytes: *const u8,
+        length: usize,
+        report: unsafe extern "C" fn(*mut core::ffi::c_void, u32, *const u8, usize),
+        program: *mut core::ffi::c_void,
+    ) -> bool;
+}
+
+/// The `LkUseFunction` of `src/quickjs/uses.h`, with its kinds in their order there.
+///
+/// # Safety
+///
+/// `program` is the `SealedProgram` given to `lk_uses_of_compiled`, and `name` has `length` bytes. Both hold for the
+/// length of the call, as the reader promises.
+unsafe extern "C" fn note_use(
+    program: *mut core::ffi::c_void,
+    kind: u32,
+    name: *const u8,
+    length: usize,
+) {
+    use bun_trim::ProgramUse;
+    let (program, name) = unsafe {
+        (
+            &mut *program.cast::<bun_trim::SealedProgram>(),
+            core::slice::from_raw_parts(name, length),
+        )
+    };
+    program.add(match kind {
+        0 => ProgramUse::Path(name),
+        1 => ProgramUse::AllOf(name),
+        2 => ProgramUse::Module(name),
+        3 => ProgramUse::AnyModule,
+        4 | 5 => return,
+        _ => ProgramUse::Everything(name),
+    });
+}
+
+/// The reader only borrows the bytes, and calls `note_use` before it returns.
+fn read_uses(bytecode: &[u8], program: &mut bun_trim::SealedProgram) -> bool {
+    let program = core::ptr::from_mut(program).cast();
+    unsafe { lk_uses_of_compiled(bytecode.as_ptr(), bytecode.len(), note_use, program) }
+}
+
+/// One line: what `--sealed` left out, and what it kept because of an access that it could not read.
+fn report_sealed_program(program: &bun_trim::SealedProgram, plan: &bun_trim::TrimPlan) {
+    let left_out: Vec<&str> = program
+        .unreached()
+        .iter()
+        .filter(|&feature| plan.decision().unused.contains(feature))
+        .map(|feature| feature.name())
+        .collect();
+    let mut line = format!("sealed: left out {}", left_out.join(", "));
+    if left_out.is_empty() {
+        line = "sealed: left out nothing".into();
+    }
+    if !program.unread().is_empty() {
+        line.push_str("; kept because of an access that could not be read: ");
+        line.push_str(&program.unread().join(", "));
+    }
+    Output::println(format_args!("{line}"));
 }
 
 pub(crate) fn collect_trim_log_lines(

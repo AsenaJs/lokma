@@ -748,6 +748,9 @@ pub(crate) const BUILD_ONLY_PARAMS: &[ParamType] = concat_params!(
             "--trim                           (EXPERIMENTAL) Remove the Bun and Node.js APIs your code never calls from the executable. Requires --compile"
         ),
         parse_param!(
+            "--sealed                         (EXPERIMENTAL) The program loads no code from disk and builds none from text, so parts it does not use are removed. Implies --trim and --bytecode"
+        ),
+        parse_param!(
             "--trim-locales <STR>...          Keep only these locales, such as en,de-AT. Implies --trim"
         ),
         parse_param!(
@@ -2605,6 +2608,7 @@ fn parse_build_command_options(
             ("--compile", args.flag(b"--compile")),
             ("--aot", args.flag(b"--aot")),
             ("--trim", args.flag(b"--trim")),
+            ("--sealed", args.flag(b"--sealed")),
             ("--bytecode", args.flag(b"--bytecode")),
             ("--app", args.flag(b"--app")),
             ("--no-bundle", args.flag(b"--no-bundle")),
@@ -2703,6 +2707,11 @@ fn parse_build_command_options(
 
     if ctx.bundler_options.bytecode {
         ctx.bundler_options.output_format = options::Format::Cjs;
+        ctx.args.target = Some(api::Target::Bun);
+    }
+
+    if args.flag(b"--sealed") {
+        ctx.bundler_options.bytecode = true;
         ctx.args.target = Some(api::Target::Bun);
     }
 

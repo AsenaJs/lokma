@@ -1,0 +1,1207 @@
+#include "../compiled.h"
+#include "../uses.h"
+
+#define USES_DEEPEST_PATH 4
+
+typedef enum UsesKind {
+    USES_NOTHING,
+    USES_TEXT,
+    USES_PLAIN,
+    USES_FUNCTION,
+    USES_OTHER,
+    USES_PATH,
+    USES_MIXED,
+    USES_CATCH,
+} UsesKind;
+
+/// What is known about a value: its kind, and the number of its text, function or path. `USES_PLAIN` is a symbol, a number
+/// or `undefined`, which as a key names nothing that can be cut. The kinds are in the order in which knowledge gets lost,
+/// so a variable changes a few times at most.
+typedef struct UsesValue {
+    uint8_t kind;
+    uint32_t index;
+} UsesValue;
+
+typedef struct UsesPath {
+    uint32_t parent;
+    JSAtom name;
+    uint8_t depth;
+    bool is_read;
+    bool is_whole;
+    bool is_written;
+    bool is_called_as_member;
+} UsesPath;
+
+enum {
+    USES_ROOT,
+    USES_META,
+    USES_REQUIRE,
+    USES_MODULE,
+    USES_FIRST_NAMED,
+};
+
+typedef struct UsesFrame UsesFrame;
+
+struct UsesFrame {
+    UsesFrame *parent;
+    UsesFrame *next;
+    JSFunctionBytecode *code;
+    UsesValue *locals;
+    UsesValue *own;
+    UsesValue **captured;
+    uint32_t index;
+    bool is_open;
+    bool reads_all_arguments;
+};
+
+typedef struct UsesReader {
+    JSContext *ctx;
+    UsesPath *paths;
+    uint32_t path_count;
+    uint32_t path_size;
+    JSAtom *texts;
+    uint32_t text_count;
+    uint32_t text_size;
+    JSAtom *modules;
+    uint32_t module_count;
+    uint32_t module_size;
+    UsesFrame *first;
+    UsesFrame *last;
+    UsesFrame **frames;
+    uint32_t frame_count;
+    uint32_t frame_size;
+    bool is_changed;
+    bool uses_any_module;
+    bool imports_any_module;
+    const char *lost;
+} UsesReader;
+
+typedef struct UsesState {
+    UsesValue *stack;
+    int depth;
+} UsesState;
+
+typedef struct UsesWalk {
+    UsesReader *reader;
+    UsesFrame *frame;
+    UsesState now;
+    UsesState *at;
+    int *waiting;
+    int waiting_count;
+    int capacity;
+    UsesValue missing;
+} UsesWalk;
+
+static void *uses_allocate(size_t count, size_t size)
+{
+    void *memory = calloc(count ? count : 1, size);
+    if (!memory)
+        abort();
+    return memory;
+}
+
+static uint32_t uses_add_atom(JSContext *ctx, JSAtom **list, uint32_t *count, uint32_t *size, JSAtom atom)
+{
+    for (uint32_t i = 0; i < *count; i++)
+        if ((*list)[i] == atom)
+            return i;
+    if (*count == *size) {
+        *size = *size ? *size * 2 : 64;
+        *list = realloc(*list, *size * sizeof(**list));
+        if (!*list)
+            abort();
+    }
+    (*list)[*count] = JS_DupAtom(ctx, atom);
+    return (*count)++;
+}
+
+static uint32_t uses_add_path(UsesReader *reader, uint32_t parent, JSAtom name, uint8_t depth)
+{
+    if (reader->path_count == reader->path_size) {
+        reader->path_size = reader->path_size ? reader->path_size * 2 : 64;
+        reader->paths = realloc(reader->paths, reader->path_size * sizeof(*reader->paths));
+        if (!reader->paths)
+            abort();
+    }
+    reader->paths[reader->path_count] = (UsesPath){ .parent = parent, .name = JS_DupAtom(reader->ctx, name), .depth = depth };
+    return reader->path_count++;
+}
+
+static bool uses_atom_is(JSContext *ctx, JSAtom atom, const char *text)
+{
+    const char *name = JS_AtomToCString(ctx, atom);
+    bool is_same = name && strcmp(name, text) == 0;
+    JS_FreeCString(ctx, name);
+    return is_same;
+}
+
+static bool uses_names_global_object(JSContext *ctx, JSAtom atom)
+{
+    return uses_atom_is(ctx, atom, "globalThis") || uses_atom_is(ctx, atom, "global") || uses_atom_is(ctx, atom, "self") || uses_atom_is(ctx, atom, "window");
+}
+
+static UsesValue uses_other(void)
+{
+    return (UsesValue){ USES_OTHER, 0 };
+}
+
+static UsesValue uses_path(uint32_t index)
+{
+    return (UsesValue){ USES_PATH, index };
+}
+
+static UsesValue uses_plain(void)
+{
+    return (UsesValue){ USES_PLAIN, 0 };
+}
+
+static UsesValue uses_join(UsesReader *reader, UsesValue a, UsesValue b);
+
+static void uses_assign(UsesReader *reader, UsesValue *place, UsesValue value)
+{
+    UsesValue joined = uses_join(reader, *place, value);
+    if (joined.kind == place->kind && joined.index == place->index)
+        return;
+    *place = joined;
+    reader->is_changed = true;
+}
+
+/// From here on anybody may call the function, with anything.
+static void uses_open(UsesReader *reader, UsesFrame *frame)
+{
+    if (frame->is_open)
+        return;
+    frame->is_open = true;
+    reader->is_changed = true;
+    for (int i = 0; i < frame->code->arg_count; i++)
+        uses_assign(reader, &frame->locals[i], uses_other());
+}
+
+/// The value goes to where the reader does not follow it.
+static void uses_let_go(UsesReader *reader, UsesValue value)
+{
+    if (value.kind == USES_PATH)
+        reader->paths[value.index].is_whole = true;
+    else if (value.kind == USES_FUNCTION)
+        uses_open(reader, reader->frames[value.index]);
+}
+
+static bool uses_path_is(const UsesReader *reader, UsesValue value, uint32_t parent, const char *name)
+{
+    return value.kind == USES_PATH && value.index >= USES_FIRST_NAMED && reader->paths[value.index].parent == parent
+        && uses_atom_is(reader->ctx, reader->paths[value.index].name, name);
+}
+
+static bool uses_names_process(JSContext *ctx, JSAtom atom)
+{
+    return uses_atom_is(ctx, atom, "process") || uses_atom_is(ctx, atom, "node:process");
+}
+
+/// The value under a constant name of the object at `parent`. What `Symbol` holds names nothing as a key, except `for`,
+/// which is a function that makes such keys.
+static UsesValue uses_member(UsesReader *reader, uint32_t parent, JSAtom name)
+{
+    if (parent == USES_ROOT && uses_names_global_object(reader->ctx, name))
+        return uses_path(USES_ROOT);
+    if (parent == USES_ROOT && (name == JS_ATOM_undefined || name == JS_ATOM_NaN || name == JS_ATOM_Infinity))
+        return uses_plain();
+    if (name == JS_ATOM_default && uses_path_is(reader, uses_path(parent), USES_ROOT, "process"))
+        return uses_path(parent);
+    uint32_t index = USES_FIRST_NAMED;
+    while (index < reader->path_count && (reader->paths[index].parent != parent || reader->paths[index].name != name))
+        index++;
+    if (index == reader->path_count) {
+        uint8_t depth = reader->paths[parent].depth + 1;
+        if (depth > USES_DEEPEST_PATH) {
+            reader->paths[parent].is_whole = true;
+            return uses_other();
+        }
+        uses_add_path(reader, parent, name, depth);
+    }
+    reader->paths[index].is_read = true;
+    if (name != JS_ATOM_for && uses_path_is(reader, uses_path(parent), USES_ROOT, "Symbol"))
+        return uses_plain();
+    return uses_path(index);
+}
+
+/// The object of the global `process`, which is also what its module gives.
+static UsesValue uses_process(UsesReader *reader)
+{
+    JSAtom name = JS_NewAtom(reader->ctx, "process");
+    UsesValue process = uses_member(reader, USES_ROOT, name);
+    JS_FreeAtom(reader->ctx, name);
+    return process;
+}
+
+/// What a place holds that got `a` first and `b` later. An object that may be there counts as being there.
+static UsesValue uses_join(UsesReader *reader, UsesValue a, UsesValue b)
+{
+    if (a.kind == b.kind && a.index == b.index)
+        return a;
+    if (a.kind == USES_NOTHING)
+        return b;
+    if (b.kind == USES_NOTHING)
+        return a;
+    if (a.kind == USES_MIXED || b.kind == USES_MIXED || (a.kind == USES_PATH && b.kind == USES_PATH)) {
+        uses_let_go(reader, a);
+        uses_let_go(reader, b);
+        return (UsesValue){ USES_MIXED, 0 };
+    }
+    if (a.kind == USES_CATCH || b.kind == USES_CATCH)
+        reader->lost = "a handler and a value meet";
+    if (a.kind != USES_PATH)
+        uses_let_go(reader, a);
+    if (b.kind != USES_PATH)
+        uses_let_go(reader, b);
+    if (a.kind == USES_PATH)
+        return a;
+    return b.kind == USES_PATH ? b : uses_other();
+}
+
+static UsesValue uses_text(UsesReader *reader, JSAtom atom)
+{
+    if (atom == JS_ATOM_NULL || __JS_AtomIsTaggedInt(atom))
+        return uses_other();
+    return (UsesValue){ USES_TEXT, uses_add_atom(reader->ctx, &reader->texts, &reader->text_count, &reader->text_size, atom) };
+}
+
+static UsesValue uses_constant(UsesReader *reader, JSValueConst value)
+{
+    if (!JS_IsString(value))
+        return uses_other();
+    JSAtom atom = JS_ValueToAtom(reader->ctx, value);
+    UsesValue text = uses_text(reader, atom);
+    JS_FreeAtom(reader->ctx, atom);
+    return text;
+}
+
+static void uses_note_module(UsesReader *reader, UsesValue name, bool *unread)
+{
+    if (name.kind == USES_TEXT)
+        uses_add_atom(reader->ctx, &reader->modules, &reader->module_count, &reader->module_size, reader->texts[name.index]);
+    else if (name.kind != USES_NOTHING)
+        *unread = true;
+}
+
+/// `require` itself, and whatever is named like a function that loads modules, wherever it was found.
+static bool uses_is_require(const UsesReader *reader, uint32_t path)
+{
+    if (path < USES_FIRST_NAMED)
+        return path == USES_REQUIRE;
+    JSAtom name = reader->paths[path].name;
+    return uses_atom_is(reader->ctx, name, "require") || uses_atom_is(reader->ctx, name, "getBuiltinModule") || uses_atom_is(reader->ctx, name, "_load");
+}
+
+static bool uses_is_main_module(const UsesReader *reader, uint32_t path)
+{
+    return path >= USES_FIRST_NAMED && uses_atom_is(reader->ctx, reader->paths[path].name, "mainModule")
+        && uses_path_is(reader, uses_path(reader->paths[path].parent), USES_ROOT, "process");
+}
+
+/// Whoever has the value at `path` can get a module object from it, and with that load any module. An entry of
+/// `require.cache` or `module.children` is one.
+static bool uses_hands_out_modules(const UsesReader *reader, uint32_t path)
+{
+    if (path < USES_FIRST_NAMED)
+        return false;
+    if (uses_is_main_module(reader, path))
+        return true;
+    uint32_t holder = reader->paths[path].parent;
+    if (holder >= USES_FIRST_NAMED && (uses_atom_is(reader->ctx, reader->paths[holder].name, "cache") || uses_atom_is(reader->ctx, reader->paths[holder].name, "children"))
+        && uses_hands_out_modules(reader, holder))
+        return true;
+    JSAtom name = reader->paths[path].name;
+    if (!uses_atom_is(reader->ctx, name, "constructor") && !uses_atom_is(reader->ctx, name, "parent") && !uses_atom_is(reader->ctx, name, "main")
+        && !uses_atom_is(reader->ctx, name, "children") && !uses_atom_is(reader->ctx, name, "cache"))
+        return false;
+    for (uint32_t above = reader->paths[path].parent; above != USES_ROOT; above = reader->paths[above].parent)
+        if (above == USES_MODULE || uses_is_require(reader, above) || uses_is_main_module(reader, above))
+            return true;
+    return false;
+}
+
+/// A function that loads modules is called with `argument`, or handed on.
+static void uses_call(UsesReader *reader, UsesValue function, UsesValue argument)
+{
+    if (function.kind != USES_PATH)
+        return;
+    if (uses_is_require(reader, function.index))
+        uses_note_module(reader, argument, &reader->uses_any_module);
+    else if (function.index >= USES_FIRST_NAMED && uses_is_require(reader, reader->paths[function.index].parent))
+        reader->uses_any_module = true;
+}
+
+static void uses_push(UsesWalk *walk, UsesValue value)
+{
+    if (walk->now.depth == walk->capacity) {
+        walk->reader->lost = "the stack is deeper than the function says";
+        return;
+    }
+    walk->now.stack[walk->now.depth++] = value;
+}
+
+static UsesValue uses_pop(UsesWalk *walk)
+{
+    if (walk->now.depth == 0) {
+        walk->reader->lost = "the stack is empty";
+        return uses_other();
+    }
+    return walk->now.stack[--walk->now.depth];
+}
+
+static UsesValue *uses_top(UsesWalk *walk, int below)
+{
+    if (walk->now.depth <= below) {
+        walk->reader->lost = "the stack is empty";
+        walk->missing = uses_other();
+        return &walk->missing;
+    }
+    return &walk->now.stack[walk->now.depth - 1 - below];
+}
+
+/// Replaces the `count` values on top by the ones that `order` names, `0` being the deepest of them.
+static void uses_rearrange(UsesWalk *walk, int count, const char *order)
+{
+    UsesValue values[8];
+    for (int i = count - 1; i >= 0; i--)
+        values[i] = uses_pop(walk);
+    for (; *order; order++)
+        uses_push(walk, values[*order - '0']);
+}
+
+static void uses_arrive(UsesWalk *walk, int position, int extra)
+{
+    if (position < 0 || position >= walk->frame->code->byte_code_len) {
+        walk->reader->lost = "a jump leaves the function";
+        return;
+    }
+    int depth = walk->now.depth;
+    for (int i = 0; i < extra; i++)
+        uses_push(walk, uses_other());
+    UsesState *at = &walk->at[position];
+    if (!at->stack) {
+        at->stack = uses_allocate(walk->now.depth, sizeof(*at->stack));
+        memcpy(at->stack, walk->now.stack, walk->now.depth * sizeof(*at->stack));
+        at->depth = walk->now.depth;
+        walk->waiting[walk->waiting_count++] = position;
+    } else if (at->depth != walk->now.depth) {
+        walk->reader->lost = "two ways to a place have stacks of different depth";
+    } else {
+        bool is_changed = false;
+        for (int i = 0; i < at->depth; i++) {
+            UsesValue joined = uses_join(walk->reader, at->stack[i], walk->now.stack[i]);
+            is_changed |= joined.kind != at->stack[i].kind || joined.index != at->stack[i].index;
+            at->stack[i] = joined;
+        }
+        bool is_waiting = false;
+        for (int i = 0; is_changed && i < walk->waiting_count; i++)
+            is_waiting |= walk->waiting[i] == position;
+        if (is_changed && !is_waiting)
+            walk->waiting[walk->waiting_count++] = position;
+    }
+    walk->now.depth = depth;
+}
+
+static UsesValue uses_result(UsesReader *reader, UsesValue function, UsesValue argument)
+{
+    if (function.kind == USES_PATH && uses_is_require(reader, function.index) && argument.kind == USES_TEXT
+        && uses_names_process(reader->ctx, reader->texts[argument.index]))
+        return uses_process(reader);
+    if (uses_path_is(reader, function, USES_ROOT, "Symbol"))
+        return uses_plain();
+    bool is_member = function.kind == USES_PATH && function.index >= USES_FIRST_NAMED;
+    if (is_member && uses_atom_is(reader->ctx, reader->paths[function.index].name, "for") && uses_path_is(reader, uses_path(reader->paths[function.index].parent), USES_ROOT, "Symbol"))
+        return uses_plain();
+    return uses_other();
+}
+
+static void uses_read_computed(UsesWalk *walk, UsesValue object, UsesValue key, UsesValue *value)
+{
+    *value = uses_other();
+    if (object.kind == USES_FUNCTION)
+        uses_let_go(walk->reader, object);
+    if (object.kind == USES_PATH && key.kind == USES_PLAIN && uses_hands_out_modules(walk->reader, object.index))
+        uses_let_go(walk->reader, object);
+    if (object.kind != USES_PATH || key.kind == USES_NOTHING || key.kind == USES_PLAIN)
+        return;
+    if (key.kind == USES_TEXT)
+        *value = uses_member(walk->reader, object.index, walk->reader->texts[key.index]);
+    else
+        uses_let_go(walk->reader, object);
+}
+
+static void uses_write(UsesWalk *walk, UsesValue object, JSAtom name, UsesValue value)
+{
+    uses_let_go(walk->reader, value);
+    if (object.kind != USES_PATH) {
+        uses_let_go(walk->reader, object);
+        return;
+    }
+    UsesValue member = uses_member(walk->reader, object.index, name);
+    if (member.kind == USES_PATH)
+        walk->reader->paths[member.index].is_written = true;
+}
+
+/// Takes `count` arguments off the stack and gives the first. A function that is known by itself gets them, any other may
+/// do anything with them.
+static UsesValue uses_take_arguments(UsesWalk *walk, int count, UsesValue function)
+{
+    UsesReader *reader = walk->reader;
+    UsesFrame *called = function.kind == USES_FUNCTION ? reader->frames[function.index] : NULL;
+    UsesValue first = uses_plain();
+    for (int i = count - 1; i >= 0; i--) {
+        first = uses_pop(walk);
+        if (called && i < called->code->arg_count)
+            uses_assign(reader, &called->locals[i], first);
+        if (!called || called->reads_all_arguments)
+            uses_let_go(reader, first);
+    }
+    for (int i = count; called && i < called->code->arg_count; i++)
+        uses_assign(reader, &called->locals[i], uses_plain());
+    return first;
+}
+
+/// The object that a method is called on goes to the method. The runtime's own methods do not hand it on, except `valueOf`,
+/// which returns it. A function of the program that was stored there does what it likes with it, see `uses_report`.
+static void uses_call_method(UsesWalk *walk, UsesValue receiver, UsesValue function)
+{
+    UsesReader *reader = walk->reader;
+    if (receiver.kind != USES_PATH) {
+        uses_let_go(reader, receiver);
+        return;
+    }
+    if (function.kind == USES_PATH && uses_atom_is(reader->ctx, reader->paths[function.index].name, "valueOf"))
+        uses_let_go(reader, receiver);
+    else if (function.kind == USES_PATH && reader->paths[function.index].parent == receiver.index && function.index >= USES_FIRST_NAMED)
+        reader->paths[function.index].is_called_as_member = true;
+    else if (function.kind != USES_NOTHING)
+        uses_let_go(reader, receiver);
+}
+
+/// The callee of a call that hands over its arguments in a way that is not followed.
+static void uses_let_go_of_function(UsesReader *reader, UsesValue function)
+{
+    if (function.kind == USES_FUNCTION)
+        uses_let_go(reader, function);
+}
+
+static UsesValue uses_function(UsesWalk *walk, JSValueConst code)
+{
+    for (UsesFrame *frame = walk->frame->next; frame; frame = frame->next)
+        if (frame->parent == walk->frame && frame->code == JS_VALUE_GET_PTR(code))
+            return (UsesValue){ USES_FUNCTION, frame->index };
+    return uses_other();
+}
+
+static UsesValue *uses_local(UsesWalk *walk, int index, bool is_argument)
+{
+    return &walk->frame->locals[is_argument ? index : walk->frame->code->arg_count + index];
+}
+
+static UsesValue *uses_captured(UsesWalk *walk, int index)
+{
+    return walk->frame->captured[index];
+}
+
+static void uses_put(UsesWalk *walk, UsesValue *place)
+{
+    uses_assign(walk->reader, place, uses_pop(walk));
+}
+
+/// Moves on by the counts of the instruction table. What an unknown instruction takes, it may use entirely.
+static void uses_step_by_table(UsesWalk *walk, const JSOpCode *shape, bool is_harmless)
+{
+    for (int i = 0; i < shape->n_pop; i++) {
+        UsesValue value = uses_pop(walk);
+        if (!is_harmless)
+            uses_let_go(walk->reader, value);
+    }
+    for (int i = 0; i < shape->n_push; i++)
+        uses_push(walk, uses_other());
+}
+
+static int32_t uses_offset(const uint8_t *at, int format)
+{
+    switch (format) {
+    case OP_FMT_label8:
+        return (int8_t)at[1] + 1;
+    case OP_FMT_label16:
+        return (int16_t)get_u16(at + 1) + 1;
+    case OP_FMT_atom_label_u8:
+        return (int32_t)get_u32(at + 5) + 5;
+    default:
+        return (int32_t)get_u32(at + 1) + 1;
+    }
+}
+
+/// Runs the instruction at `position` on the model. False if the next one in the text is not reached from it.
+/// Whoever writes to the `arguments` of a sloppy function writes to its parameters.
+static bool uses_step(UsesWalk *walk, int position)
+{
+    UsesReader *reader = walk->reader;
+    JSFunctionBytecode *code = walk->frame->code;
+    const uint8_t *at = code->byte_code_buf + position;
+    int operation = at[0];
+    const JSOpCode *shape = &short_opcode_info(operation);
+    UsesValue value, object, key;
+
+    switch (operation) {
+    case OP_drop: uses_pop(walk); return true;
+    case OP_nip: uses_rearrange(walk, 2, "1"); return true;
+    case OP_nip1: uses_rearrange(walk, 3, "12"); return true;
+    case OP_dup: uses_rearrange(walk, 1, "00"); return true;
+    case OP_dup1: uses_rearrange(walk, 2, "001"); return true;
+    case OP_dup2: uses_rearrange(walk, 2, "0101"); return true;
+    case OP_dup3: uses_rearrange(walk, 3, "012012"); return true;
+    case OP_insert2: uses_rearrange(walk, 2, "101"); return true;
+    case OP_insert3: uses_rearrange(walk, 3, "2012"); return true;
+    case OP_insert4: uses_rearrange(walk, 4, "30123"); return true;
+    case OP_perm3: uses_rearrange(walk, 3, "102"); return true;
+    case OP_perm4: uses_rearrange(walk, 4, "2013"); return true;
+    case OP_perm5: uses_rearrange(walk, 5, "30124"); return true;
+    case OP_swap: uses_rearrange(walk, 2, "10"); return true;
+    case OP_swap2: uses_rearrange(walk, 4, "2301"); return true;
+    case OP_rot3l: uses_rearrange(walk, 3, "120"); return true;
+    case OP_rot3r: uses_rearrange(walk, 3, "201"); return true;
+    case OP_rot4l: uses_rearrange(walk, 4, "1230"); return true;
+    case OP_rot5l: uses_rearrange(walk, 5, "12340"); return true;
+    case OP_check_object:
+    case OP_to_object:
+    case OP_to_propkey:
+    case OP_to_propkey2:
+    case OP_set_name:
+        return true;
+    case OP_undefined:
+    case OP_null:
+    case OP_push_false:
+    case OP_push_true:
+    case OP_push_i32:
+    case OP_push_i8:
+    case OP_push_i16:
+    case OP_push_minus1 ... OP_push_7:
+        uses_push(walk, uses_plain());
+        return true;
+    case OP_fclosure:
+        uses_push(walk, uses_function(walk, code->cpool[get_u32(at + 1)]));
+        return true;
+    case OP_fclosure8:
+        uses_push(walk, uses_function(walk, code->cpool[at[1]]));
+        return true;
+
+    case OP_push_atom_value:
+        uses_push(walk, uses_text(reader, get_u32(at + 1)));
+        return true;
+    case OP_push_const:
+        uses_push(walk, uses_constant(reader, code->cpool[get_u32(at + 1)]));
+        return true;
+    case OP_push_const8:
+        uses_push(walk, uses_constant(reader, code->cpool[at[1]]));
+        return true;
+    case OP_push_this:
+        uses_push(walk, code->is_strict_mode ? uses_other() : uses_path(USES_ROOT));
+        return true;
+    case OP_special_object:
+        if (at[1] == OP_SPECIAL_OBJECT_THIS_FUNC)
+            uses_open(reader, walk->frame);
+        for (int i = 0; at[1] == OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS && i < code->arg_count; i++)
+            uses_assign(reader, uses_local(walk, i, true), uses_other());
+        uses_push(walk, at[1] == OP_SPECIAL_OBJECT_IMPORT_META ? uses_path(USES_META) : uses_other());
+        return true;
+
+    case OP_get_var:
+    case OP_get_var_undef:
+        uses_push(walk, uses_member(reader, USES_ROOT, get_u32(at + 1)));
+        return true;
+    case OP_put_var:
+    case OP_put_var_init:
+        uses_write(walk, uses_path(USES_ROOT), get_u32(at + 1), uses_pop(walk));
+        return true;
+    case OP_make_var_ref:
+        uses_member(reader, USES_ROOT, get_u32(at + 1));
+        uses_push(walk, uses_other());
+        uses_push(walk, uses_other());
+        return true;
+
+    case OP_make_loc_ref:
+    case OP_make_arg_ref:
+    case OP_make_var_ref_ref: {
+        int index = get_u16(at + 5);
+        UsesValue *place = operation == OP_make_var_ref_ref ? uses_captured(walk, index) : uses_local(walk, index, operation == OP_make_arg_ref);
+        uses_let_go(reader, *place);
+        uses_assign(reader, place, uses_other());
+        uses_push(walk, uses_other());
+        uses_push(walk, uses_other());
+        return true;
+    }
+
+    case OP_get_field:
+        object = uses_pop(walk);
+        if (object.kind == USES_FUNCTION)
+            uses_let_go(reader, object);
+        uses_push(walk, object.kind == USES_PATH ? uses_member(reader, object.index, get_u32(at + 1)) : uses_other());
+        return true;
+    case OP_get_field2:
+        object = *uses_top(walk, 0);
+        uses_push(walk, object.kind == USES_PATH ? uses_member(reader, object.index, get_u32(at + 1)) : uses_other());
+        return true;
+    case OP_put_field:
+        value = uses_pop(walk);
+        uses_write(walk, uses_pop(walk), get_u32(at + 1), value);
+        return true;
+    case OP_get_array_el:
+        key = uses_pop(walk);
+        uses_read_computed(walk, uses_pop(walk), key, &value);
+        uses_push(walk, value);
+        return true;
+    case OP_get_array_el2:
+        key = uses_pop(walk);
+        uses_read_computed(walk, *uses_top(walk, 0), key, &value);
+        uses_push(walk, value);
+        return true;
+    case OP_put_array_el:
+        value = uses_pop(walk);
+        key = uses_pop(walk);
+        object = uses_pop(walk);
+        uses_let_go(reader, value);
+        if (key.kind == USES_TEXT)
+            uses_write(walk, object, reader->texts[key.index], value);
+        else if (key.kind != USES_NOTHING && key.kind != USES_PLAIN)
+            uses_let_go(reader, object);
+        return true;
+    case OP_in:
+        object = uses_pop(walk);
+        key = uses_pop(walk);
+        if (object.kind == USES_PATH && key.kind == USES_TEXT)
+            uses_member(reader, object.index, reader->texts[key.index]);
+        uses_let_go(reader, key);
+        uses_push(walk, uses_other());
+        return true;
+
+    case OP_typeof:
+    case OP_typeof_is_undefined:
+    case OP_typeof_is_function:
+    case OP_is_undefined:
+    case OP_is_null:
+    case OP_is_undefined_or_null:
+    case OP_lnot:
+    case OP_strict_eq:
+    case OP_strict_neq:
+    case OP_eq:
+    case OP_neq:
+    case OP_instanceof:
+    case OP_get_length:
+        uses_step_by_table(walk, shape, true);
+        return true;
+
+    case OP_get_loc: uses_push(walk, *uses_local(walk, get_u16(at + 1), false)); return true;
+    case OP_get_loc_check: uses_push(walk, *uses_local(walk, get_u16(at + 1), false)); return true;
+    case OP_get_loc8: uses_push(walk, *uses_local(walk, at[1], false)); return true;
+    case OP_get_loc0 ... OP_get_loc3: uses_push(walk, *uses_local(walk, operation - OP_get_loc0, false)); return true;
+    case OP_get_loc0_loc1:
+        uses_push(walk, *uses_local(walk, 0, false));
+        uses_push(walk, *uses_local(walk, 1, false));
+        return true;
+    case OP_put_loc:
+    case OP_put_loc_check:
+    case OP_put_loc_check_init:
+        uses_put(walk, uses_local(walk, get_u16(at + 1), false));
+        return true;
+    case OP_put_loc8: uses_put(walk, uses_local(walk, at[1], false)); return true;
+    case OP_put_loc0 ... OP_put_loc3: uses_put(walk, uses_local(walk, operation - OP_put_loc0, false)); return true;
+    case OP_set_loc: uses_assign(reader, uses_local(walk, get_u16(at + 1), false), *uses_top(walk, 0)); return true;
+    case OP_set_loc8: uses_assign(reader, uses_local(walk, at[1], false), *uses_top(walk, 0)); return true;
+    case OP_set_loc0 ... OP_set_loc3: uses_assign(reader, uses_local(walk, operation - OP_set_loc0, false), *uses_top(walk, 0)); return true;
+    case OP_inc_loc:
+    case OP_dec_loc:
+        uses_assign(reader, uses_local(walk, at[1], false), uses_other());
+        return true;
+    case OP_add_loc:
+        uses_let_go(reader, uses_pop(walk));
+        uses_assign(reader, uses_local(walk, at[1], false), uses_other());
+        return true;
+    case OP_get_arg: uses_push(walk, *uses_local(walk, get_u16(at + 1), true)); return true;
+    case OP_get_arg0 ... OP_get_arg3: uses_push(walk, *uses_local(walk, operation - OP_get_arg0, true)); return true;
+    case OP_put_arg: uses_put(walk, uses_local(walk, get_u16(at + 1), true)); return true;
+    case OP_put_arg0 ... OP_put_arg3: uses_put(walk, uses_local(walk, operation - OP_put_arg0, true)); return true;
+    case OP_set_arg: uses_assign(reader, uses_local(walk, get_u16(at + 1), true), *uses_top(walk, 0)); return true;
+    case OP_set_arg0 ... OP_set_arg3: uses_assign(reader, uses_local(walk, operation - OP_set_arg0, true), *uses_top(walk, 0)); return true;
+    case OP_get_var_ref:
+    case OP_get_var_ref_check:
+        uses_push(walk, *uses_captured(walk, get_u16(at + 1)));
+        return true;
+    case OP_get_var_ref0 ... OP_get_var_ref3: uses_push(walk, *uses_captured(walk, operation - OP_get_var_ref0)); return true;
+    case OP_put_var_ref:
+    case OP_put_var_ref_check:
+    case OP_put_var_ref_check_init:
+        uses_put(walk, uses_captured(walk, get_u16(at + 1)));
+        return true;
+    case OP_put_var_ref0 ... OP_put_var_ref3: uses_put(walk, uses_captured(walk, operation - OP_put_var_ref0)); return true;
+    case OP_set_var_ref: uses_assign(reader, uses_captured(walk, get_u16(at + 1)), *uses_top(walk, 0)); return true;
+    case OP_set_var_ref0 ... OP_set_var_ref3: uses_assign(reader, uses_captured(walk, operation - OP_set_var_ref0), *uses_top(walk, 0)); return true;
+
+    case OP_call0 ... OP_call3:
+        value = uses_take_arguments(walk, operation - OP_call0, *uses_top(walk, operation - OP_call0));
+        key = uses_pop(walk);
+        uses_call(reader, key, value);
+        uses_push(walk, uses_result(reader, key, value));
+        return true;
+    case OP_call:
+    case OP_tail_call:
+        value = uses_take_arguments(walk, get_u16(at + 1), *uses_top(walk, get_u16(at + 1)));
+        key = uses_pop(walk);
+        uses_call(reader, key, value);
+        if (operation == OP_tail_call) {
+            uses_let_go(reader, uses_result(reader, key, value));
+            return false;
+        }
+        uses_push(walk, uses_result(reader, key, value));
+        return true;
+    case OP_call_method:
+    case OP_tail_call_method:
+        value = uses_take_arguments(walk, get_u16(at + 1), *uses_top(walk, get_u16(at + 1)));
+        key = uses_pop(walk);
+        uses_call_method(walk, uses_pop(walk), key);
+        uses_call(reader, key, value);
+        if (operation == OP_tail_call_method) {
+            uses_let_go(reader, uses_result(reader, key, value));
+            return false;
+        }
+        uses_push(walk, uses_result(reader, key, value));
+        return true;
+    case OP_call_constructor:
+        value = uses_take_arguments(walk, get_u16(at + 1), uses_other());
+        uses_let_go_of_function(reader, uses_pop(walk));
+        key = uses_pop(walk);
+        uses_let_go_of_function(reader, key);
+        uses_call(reader, key, value);
+        uses_push(walk, uses_result(reader, key, value));
+        return true;
+    case OP_array_from:
+        uses_take_arguments(walk, get_u16(at + 1), uses_other());
+        uses_push(walk, uses_other());
+        return true;
+    case OP_eval:
+        for (UsesFrame *frame = reader->first; frame; frame = frame->next)
+            uses_open(reader, frame);
+        uses_take_arguments(walk, get_u16(at + 1), uses_other());
+        uses_pop(walk);
+        uses_push(walk, uses_other());
+        return true;
+    case OP_apply:
+        uses_let_go(reader, uses_pop(walk));
+        object = uses_pop(walk);
+        value = uses_pop(walk);
+        uses_let_go_of_function(reader, value);
+        uses_call_method(walk, object, value);
+        uses_call(reader, value, uses_other());
+        uses_push(walk, uses_other());
+        return true;
+    case OP_import:
+        uses_pop(walk);
+        value = uses_pop(walk);
+        if (value.kind == USES_TEXT && uses_names_process(reader->ctx, reader->texts[value.index]))
+            uses_let_go(reader, uses_process(reader));
+        uses_note_module(reader, value, &reader->imports_any_module);
+        uses_push(walk, uses_other());
+        return true;
+
+    case OP_copy_data_properties:
+        uses_let_go(reader, *uses_top(walk, (at[1] >> 2) & 7));
+        return true;
+    case OP_for_in_next:
+    case OP_for_of_next:
+        uses_push(walk, uses_other());
+        uses_push(walk, uses_other());
+        return true;
+    case OP_for_of_start:
+    case OP_for_await_of_start:
+        uses_let_go(reader, uses_pop(walk));
+        uses_push(walk, uses_other());
+        uses_push(walk, uses_other());
+        uses_push(walk, (UsesValue){ USES_CATCH, 0 });
+        return true;
+    case OP_iterator_next:
+    case OP_iterator_call:
+        uses_let_go(reader, uses_pop(walk));
+        uses_push(walk, uses_other());
+        if (operation == OP_iterator_call)
+            uses_push(walk, uses_other());
+        return true;
+
+    case OP_goto:
+    case OP_goto8:
+    case OP_goto16:
+        uses_arrive(walk, position + uses_offset(at, shape->fmt), 0);
+        return false;
+    case OP_if_true:
+    case OP_if_false:
+    case OP_if_true8:
+    case OP_if_false8:
+        uses_pop(walk);
+        uses_arrive(walk, position + uses_offset(at, shape->fmt), 0);
+        return true;
+    case OP_catch:
+        uses_arrive(walk, position + uses_offset(at, shape->fmt), 1);
+        uses_push(walk, (UsesValue){ USES_CATCH, 0 });
+        return true;
+    case OP_gosub:
+        uses_arrive(walk, position + uses_offset(at, shape->fmt), 1);
+        return true;
+    case OP_nip_catch:
+        value = uses_pop(walk);
+        while (!reader->lost && uses_pop(walk).kind != USES_CATCH)
+            ;
+        uses_push(walk, value);
+        return true;
+    case OP_with_get_var:
+    case OP_with_delete_var:
+        uses_let_go(reader, uses_pop(walk));
+        uses_arrive(walk, position + uses_offset(at, shape->fmt), 1);
+        return true;
+    case OP_with_make_ref:
+    case OP_with_get_ref:
+    case OP_with_get_ref_undef:
+        uses_let_go(reader, uses_pop(walk));
+        uses_arrive(walk, position + uses_offset(at, shape->fmt), 2);
+        return true;
+    case OP_with_put_var:
+        uses_let_go(reader, uses_pop(walk));
+        value = uses_pop(walk);
+        uses_let_go(reader, value);
+        uses_arrive(walk, position + uses_offset(at, shape->fmt), 0);
+        uses_push(walk, value);
+        return true;
+
+    case OP_return:
+    case OP_return_async:
+    case OP_throw:
+        uses_let_go(reader, uses_pop(walk));
+        return false;
+    case OP_return_undef:
+    case OP_throw_error:
+    case OP_ret:
+        return false;
+    default:
+        if (shape->fmt == OP_FMT_npop || shape->fmt == OP_FMT_npopx || shape->fmt == OP_FMT_npop_u16
+            || shape->fmt == OP_FMT_label || shape->fmt == OP_FMT_label8 || shape->fmt == OP_FMT_label16 || shape->fmt == OP_FMT_label_u16) {
+            reader->lost = "an instruction that the reader does not know";
+            return false;
+        }
+        uses_step_by_table(walk, shape, false);
+        return true;
+    }
+}
+
+static void uses_walk_function(UsesReader *reader, UsesFrame *frame)
+{
+    int length = frame->code->byte_code_len;
+    int capacity = frame->code->stack_size + 8;
+    UsesWalk walk = {
+        .reader = reader,
+        .frame = frame,
+        .now = { uses_allocate(capacity, sizeof(UsesValue)), 0 },
+        .at = uses_allocate(length, sizeof(UsesState)),
+        .waiting = uses_allocate(length, sizeof(int)),
+        .capacity = capacity,
+    };
+    bool *is_target = uses_allocate(length, sizeof(bool));
+    for (int position = 0; position < length;) {
+        const uint8_t *at = frame->code->byte_code_buf + position;
+        const JSOpCode *shape = &short_opcode_info(at[0]);
+        if (shape->fmt == OP_FMT_label || shape->fmt == OP_FMT_label8 || shape->fmt == OP_FMT_label16 || shape->fmt == OP_FMT_atom_label_u8) {
+            int target = position + uses_offset(at, shape->fmt);
+            if (target >= 0 && target < length)
+                is_target[target] = true;
+        }
+        position += shape->size;
+    }
+    uses_arrive(&walk, 0, 0);
+    while (walk.waiting_count && !reader->lost) {
+        int position = walk.waiting[--walk.waiting_count];
+        walk.now.depth = walk.at[position].depth;
+        memcpy(walk.now.stack, walk.at[position].stack, walk.now.depth * sizeof(UsesValue));
+        while (uses_step(&walk, position) && !reader->lost) {
+            position += short_opcode_info(frame->code->byte_code_buf[position]).size;
+            if (position >= length) {
+                reader->lost = "a function has no end";
+            } else if (is_target[position]) {
+                uses_arrive(&walk, position, 0);
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < length; i++)
+        free(walk.at[i].stack);
+    free(is_target);
+    free(walk.waiting);
+    free(walk.at);
+    free(walk.now.stack);
+}
+
+static UsesFrame *uses_add_frame(UsesReader *reader, UsesFrame *parent, JSFunctionBytecode *code)
+{
+    UsesFrame *frame = uses_allocate(1, sizeof(*frame));
+    frame->parent = parent;
+    frame->code = code;
+    frame->locals = uses_allocate(code->arg_count + code->var_count, sizeof(UsesValue));
+    frame->own = uses_allocate(code->closure_var_count, sizeof(UsesValue));
+    frame->captured = uses_allocate(code->closure_var_count, sizeof(UsesValue *));
+    for (int position = 0; position < code->byte_code_len; position += short_opcode_info(code->byte_code_buf[position]).size) {
+        const uint8_t *at = code->byte_code_buf + position;
+        bool makes_arguments = at[0] == OP_special_object && (at[1] == OP_SPECIAL_OBJECT_ARGUMENTS || at[1] == OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS);
+        frame->reads_all_arguments |= at[0] == OP_rest || makes_arguments;
+    }
+    if (reader->frame_count == reader->frame_size) {
+        reader->frame_size = reader->frame_size ? reader->frame_size * 2 : 64;
+        reader->frames = realloc(reader->frames, reader->frame_size * sizeof(*reader->frames));
+        if (!reader->frames)
+            abort();
+    }
+    frame->index = reader->frame_count;
+    reader->frames[reader->frame_count++] = frame;
+    for (int i = 0; i < code->closure_var_count; i++) {
+        const JSClosureVar *variable = &code->closure_var[i];
+        frame->captured[i] = &frame->own[i];
+        if (variable->closure_type != JS_CLOSURE_MODULE_DECL)
+            frame->own[i] = uses_other();
+        if (parent && variable->closure_type == JS_CLOSURE_LOCAL)
+            frame->captured[i] = &parent->locals[parent->code->arg_count + variable->var_idx];
+        else if (parent && variable->closure_type == JS_CLOSURE_ARG)
+            frame->captured[i] = &parent->locals[variable->var_idx];
+        else if (parent)
+            frame->captured[i] = parent->captured[variable->var_idx];
+    }
+    if (reader->last)
+        reader->last->next = frame;
+    else
+        reader->first = frame;
+    reader->last = frame;
+    for (int i = 0; i < code->cpool_count; i++)
+        if (JS_VALUE_GET_TAG(code->cpool[i]) == JS_TAG_FUNCTION_BYTECODE)
+            uses_add_frame(reader, frame, JS_VALUE_GET_PTR(code->cpool[i]));
+    return frame;
+}
+
+static void uses_report_atom(UsesReader *reader, JSAtom atom, LkUseKind kind, LkUseFunction *use, void *opaque)
+{
+    size_t length;
+    JSValue text = JS_AtomToString(reader->ctx, atom);
+    const char *name = JS_ToCStringLen(reader->ctx, &length, text);
+    JS_FreeValue(reader->ctx, text);
+    if (name)
+        use(opaque, kind, name, length);
+    JS_FreeCString(reader->ctx, name);
+}
+
+static void uses_write_path(UsesReader *reader, uint32_t path, DynBuf *text)
+{
+    const UsesPath *found = &reader->paths[path];
+    if (path != USES_ROOT && found->parent != USES_ROOT) {
+        uses_write_path(reader, found->parent, text);
+        dbuf_putc(text, '.');
+    }
+    const char *name = JS_AtomToCString(reader->ctx, found->name);
+    if (name)
+        dbuf_putstr(text, name);
+    JS_FreeCString(reader->ctx, name);
+}
+
+/// A template string has its parts in an array, and the raw ones in another beside it.
+static void uses_report_texts(UsesReader *reader, JSValueConst value, int depth, LkUseFunction *use, void *opaque)
+{
+    JSContext *ctx = reader->ctx;
+    if (JS_IsString(value)) {
+        size_t length;
+        const char *text = JS_ToCStringLen(ctx, &length, value);
+        if (text)
+            use(opaque, LK_USE_TEXT, text, length);
+        JS_FreeCString(ctx, text);
+    } else if (depth < 2 && JS_IsArray(value)) {
+        int64_t count = 0;
+        JS_GetLength(ctx, value, &count);
+        for (int64_t i = 0; i < count; i++) {
+            JSValue part = JS_GetPropertyInt64(ctx, value, i);
+            uses_report_texts(reader, part, depth + 1, use, opaque);
+            JS_FreeValue(ctx, part);
+        }
+    }
+}
+
+static void uses_report(UsesReader *reader, LkUseFunction *use, void *opaque)
+{
+    if (reader->lost)
+        use(opaque, LK_USE_EVERYTHING, reader->lost, strlen(reader->lost));
+    for (uint32_t i = USES_FIRST_NAMED; i < reader->path_count; i++)
+        if (reader->paths[i].is_written && reader->paths[i].is_called_as_member)
+            reader->paths[reader->paths[i].parent].is_whole = true;
+    if (reader->paths[USES_META].is_whole || reader->paths[USES_REQUIRE].is_whole || reader->paths[USES_MODULE].is_whole)
+        reader->uses_any_module = true;
+    for (uint32_t i = 0; i < reader->path_count; i++) {
+        if (i >= USES_FIRST_NAMED && reader->paths[i].is_whole && (uses_is_require(reader, i) || uses_hands_out_modules(reader, i)))
+            reader->uses_any_module = true;
+        if (!reader->paths[i].is_read && !reader->paths[i].is_whole)
+            continue;
+        DynBuf text;
+        js_dbuf_init(reader->ctx, &text);
+        uses_write_path(reader, i, &text);
+        if (reader->paths[i].is_read)
+            use(opaque, LK_USE_PATH, text.size ? (const char *)text.buf : "", text.size);
+        if (reader->paths[i].is_whole)
+            use(opaque, LK_USE_ALL_OF, text.size ? (const char *)text.buf : "", text.size);
+        dbuf_free(&text);
+    }
+    for (uint32_t i = 0; i < reader->module_count; i++)
+        uses_report_atom(reader, reader->modules[i], LK_USE_MODULE, use, opaque);
+    if (reader->uses_any_module)
+        use(opaque, LK_USE_ANY_MODULE, "", 0);
+    if (reader->imports_any_module)
+        use(opaque, LK_USE_ANY_IMPORT, "", 0);
+    for (uint32_t i = 0; i < reader->text_count; i++)
+        uses_report_atom(reader, reader->texts[i], LK_USE_TEXT, use, opaque);
+    for (UsesFrame *frame = reader->first; frame; frame = frame->next)
+        for (int i = 0; i < frame->code->cpool_count; i++)
+            if (JS_IsArray(frame->code->cpool[i]))
+                uses_report_texts(reader, frame->code->cpool[i], 0, use, opaque);
+}
+
+static void uses_free(UsesReader *reader)
+{
+    for (UsesFrame *frame = reader->first; frame;) {
+        UsesFrame *next = frame->next;
+        free(frame->locals);
+        free(frame->own);
+        free(frame->captured);
+        free(frame);
+        frame = next;
+    }
+    for (uint32_t i = 0; i < reader->path_count; i++)
+        JS_FreeAtom(reader->ctx, reader->paths[i].name);
+    for (uint32_t i = 0; i < reader->text_count; i++)
+        JS_FreeAtom(reader->ctx, reader->texts[i]);
+    for (uint32_t i = 0; i < reader->module_count; i++)
+        JS_FreeAtom(reader->ctx, reader->modules[i]);
+    free(reader->frames);
+    free(reader->paths);
+    free(reader->texts);
+    free(reader->modules);
+}
+
+static void uses_add_named_root(UsesReader *reader, const char *name)
+{
+    JSAtom atom = JS_NewAtom(reader->ctx, name);
+    uses_add_path(reader, USES_ROOT, atom, 0);
+    JS_FreeAtom(reader->ctx, atom);
+}
+
+/// The wrapper of a CommonJS file gets `require` and `module` as its second and third argument. A wrapper that reads its
+/// arguments in another way has them both.
+static void uses_mark_wrapper(UsesReader *reader)
+{
+    UsesFrame *wrapper = reader->first->next;
+    if (!wrapper || wrapper->parent != reader->first || wrapper->code->arg_count < 3)
+        return;
+    wrapper->locals[1] = uses_path(USES_REQUIRE);
+    wrapper->locals[2] = uses_path(USES_MODULE);
+    if (wrapper->reads_all_arguments) {
+        uses_let_go(reader, wrapper->locals[1]);
+        uses_let_go(reader, wrapper->locals[2]);
+    }
+}
+
+static void uses_let_go_of_reexport(UsesReader *reader, const JSModuleDef *definition, int module)
+{
+    if (uses_names_process(reader->ctx, definition->req_module_entries[module].module_name))
+        uses_let_go(reader, uses_process(reader));
+}
+
+/// What a module exports goes to other files.
+static void uses_let_go_of_exports(UsesReader *reader, const JSModuleDef *definition)
+{
+    for (int i = 0; i < definition->export_entries_count; i++) {
+        const JSExportEntry *entry = &definition->export_entries[i];
+        if (entry->export_type == JS_EXPORT_TYPE_LOCAL)
+            uses_let_go(reader, *reader->first->captured[entry->u.local.var_idx]);
+        else
+            uses_let_go_of_reexport(reader, definition, entry->u.req_module_idx);
+    }
+    for (int i = 0; i < definition->star_export_entries_count; i++)
+        uses_let_go_of_reexport(reader, definition, definition->star_export_entries[i].req_module_idx);
+}
+
+/// What a module imports from "process" is the object that the global of that name holds, or one of its properties.
+static void uses_mark_imports_of_process(UsesReader *reader, const JSModuleDef *definition)
+{
+    for (int i = 0; i < definition->import_entries_count; i++) {
+        const JSImportEntry *entry = &definition->import_entries[i];
+        JSAtom module = definition->req_module_entries[entry->req_module_idx].module_name;
+        if (!uses_names_process(reader->ctx, module))
+            continue;
+        UsesValue value = uses_process(reader);
+        if (entry->import_name != JS_ATOM_default && entry->import_name != JS_ATOM__star_)
+            value = uses_member(reader, value.index, entry->import_name);
+        *reader->first->captured[entry->var_idx] = value;
+    }
+}
+
+/// Without a `definition` the code is a script. Reads until nothing new is found: a variable may get its value after the
+/// function that reads it.
+static void uses_read(UsesReader *reader, JSFunctionBytecode *code, const JSModuleDef *definition)
+{
+    uses_add_path(reader, USES_ROOT, JS_ATOM_empty_string, 0);
+    uses_add_named_root(reader, "import.meta");
+    uses_add_named_root(reader, "require");
+    uses_add_named_root(reader, "module");
+    uses_add_frame(reader, NULL, code);
+    if (!definition)
+        uses_mark_wrapper(reader);
+    else
+        uses_mark_imports_of_process(reader, definition);
+    do {
+        reader->is_changed = false;
+        for (UsesFrame *frame = reader->first; frame && !reader->lost; frame = frame->next)
+            uses_walk_function(reader, frame);
+        if (definition)
+            uses_let_go_of_exports(reader, definition);
+    } while (reader->is_changed && !reader->lost);
+}
+
+bool lk_compiled_uses(JSContext *ctx, const uint8_t *bytes, size_t length, LkUseFunction *use, void *opaque)
+{
+    CompiledHeader header = { 0 };
+    if (length >= sizeof(header))
+        memcpy(&header, bytes, sizeof(header));
+    if (!compiled_open(ctx, bytes, length, header.kind == COMPILED_SCRIPT ? COMPILED_SCRIPT : COMPILED_MODULE, &header))
+        return false;
+    const uint8_t *code = bytes + sizeof(header) + header.attributes_length;
+    JSValue read = JS_ReadObject(ctx, code, bytes + length - code, JS_READ_OBJ_BYTECODE);
+    if (JS_IsException(read))
+        return false;
+    bool is_module = JS_VALUE_GET_TAG(read) == JS_TAG_MODULE;
+    JSModuleDef *definition = is_module ? JS_VALUE_GET_PTR(read) : NULL;
+    UsesReader reader = { .ctx = ctx };
+    for (int i = 0; is_module && i < definition->req_module_entries_count; i++)
+        uses_add_atom(ctx, &reader.modules, &reader.module_count, &reader.module_size, definition->req_module_entries[i].module_name);
+    uses_read(&reader, JS_VALUE_GET_PTR(is_module ? definition->func_obj : read), definition);
+    uses_report(&reader, use, opaque);
+    uses_free(&reader);
+    if (is_module)
+        js_free_module_def(ctx, definition);
+    JS_FreeValue(ctx, read);
+    return true;
+}
+
+bool lk_uses_of_compiled(const uint8_t *bytes, size_t length, LkUseFunction *use, void *opaque)
+{
+    JSRuntime *rt = JS_NewRuntime();
+    if (!rt)
+        return false;
+    JS_SetModuleLoaderFunc(rt, compiled_normalize, compiled_load, NULL);
+    JSContext *ctx = JS_NewContext(rt);
+    bool is_read = ctx && lk_compiled_uses(ctx, bytes, length, use, opaque);
+    if (ctx) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        JS_FreeContext(ctx);
+    }
+    JS_FreeRuntime(rt);
+    return is_read;
+}
